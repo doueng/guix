@@ -70,7 +70,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
 (def added-columns
   "Columns added after the first schema, as [table column type]."
   [["items" "fetch_status" "TEXT"]
-   ["items" "description" "TEXT"]])
+   ["items" "description" "TEXT"]
+   ["items" "summarized_at" "INTEGER"]])
 
 (defn init! []
   (when-let [dir (fs/parent *db*)] (fs/create-dirs dir))

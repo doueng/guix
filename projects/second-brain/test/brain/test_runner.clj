@@ -2,7 +2,8 @@
   (:require [clojure.test :as t]))
 
 (def namespaces '[brain.url-test brain.db-test brain.chrome-test brain.html-test
-                  brain.x-test brain.enrich-test brain.web-test])
+                  brain.x-test brain.enrich-test brain.summarize-test
+                  brain.web-test])
 
 (defn run [& _]
   (apply require namespaces)
