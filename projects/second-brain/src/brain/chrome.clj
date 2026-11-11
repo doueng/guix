@@ -49,20 +49,9 @@
         save (walk (if (= root :synced) "chrome-mobile" "chrome") [] child)]
     save))
 
-(defn snapshot!
-  "Copy PATH into RAW-DIR under its content hash and return the copy."
-  [path raw-dir]
-  (let [bytes (fs/read-all-bytes path)
-        sha (apply str (map #(format "%02x" %)
-                            (.digest (java.security.MessageDigest/getInstance "SHA-256") bytes)))
-        dest (fs/path raw-dir (str (subs sha 0 16) ".json"))]
-    (fs/create-dirs raw-dir)
-    (when-not (fs/exists? dest) (fs/write-bytes dest bytes))
-    (str dest)))
-
 (defn import!
   [path]
-  (let [copy (snapshot! path (fs/path (or (fs/parent db/*db*) ".") "raw" "chrome"))
+  (let [copy (db/snapshot! "chrome" path ".json")
         found (saves (json/parse-string (slurp copy) true))]
     (assoc (db/record-saves! found) :read (count found) :snapshot copy)))
 

@@ -49,6 +49,9 @@
                                           (filter #(= "list" (first %)) query))]
             (and (= host "youtube.com") (= path "/watch"))
             [host path (filter #(#{"v" "list"} (first %)) query)]
+            ;; One post has many addresses: /user/status/ID, /i/web/status/ID, /ID/photo/1.
+            (and (= host "x.com") (re-find #"/status(?:es)?/\d+" path))
+            [host (str "/i/status/" (second (re-find #"/status(?:es)?/(\d+)" path))) nil]
             :else [host path query])
           path (str/replace path #"/+$" "")
           query (->> query (remove #(tracking? host (first %))) (sort-by (juxt first (comp str second))))

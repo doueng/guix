@@ -71,6 +71,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
   (when-let [dir (fs/parent *db*)] (fs/create-dirs dir))
   (exec! schema))
 
+(defn snapshot!
+  "Copy the file at PATH into the raw directory of SOURCE, named by its
+  content hash, and return the copy. Imports parse the copy, so the db can
+  be rebuilt from data/raw."
+  [source path ext]
+  (let [bytes (fs/read-all-bytes path)
+        sha (apply str (map #(format "%02x" %)
+                            (.digest (java.security.MessageDigest/getInstance "SHA-256") bytes)))
+        dir (fs/path (or (fs/parent *db*) ".") "raw" source)
+        dest (fs/path dir (str (subs sha 0 16) ext))]
+    (fs/create-dirs dir)
+    (when-not (fs/exists? dest) (fs/write-bytes dest bytes))
+    (str dest)))
+
 (defn reindex!
   "Rebuild the full-text index from the items and tags."
   []
@@ -85,15 +99,17 @@ COMMIT;"))
 
 (defn save-sql
   "Statements that record one save. SAVE has :norm-url :url :title :site :kind
-  :source :folder :saved-at (epoch seconds) and :tags."
-  [{:keys [norm-url url title site kind source folder saved-at tags]}]
+  :source :folder :saved-at (epoch seconds), :tags and, when the source carries
+  the text itself (a post), :body."
+  [{:keys [norm-url url title site kind source folder saved-at tags body]}]
   (let [item (str "(SELECT id FROM items WHERE norm_url = " (lit norm-url) ")")
         folder (or folder "")]
     (str
-     "INSERT INTO items (norm_url, url, title, site, kind, added_at) VALUES ("
-     (str/join ", " (map lit [norm-url url title site kind saved-at]))
+     "INSERT INTO items (norm_url, url, title, site, kind, added_at, body) VALUES ("
+     (str/join ", " (map lit [norm-url url title site kind saved-at body]))
      ") ON CONFLICT (norm_url) DO UPDATE SET"
      " title = coalesce(nullif(items.title, ''), excluded.title),"
+     " body = coalesce(items.body, excluded.body),"
      " added_at = min(coalesce(items.added_at, excluded.added_at), coalesce(excluded.added_at, items.added_at));\n"
      "INSERT INTO saves (item_id, source, folder, title, saved_at) VALUES ("
      item ", " (str/join ", " (map lit [source folder title saved-at]))

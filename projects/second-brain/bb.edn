@@ -4,5 +4,9 @@
         :task (exec 'brain.test-runner/run)}
   import-chrome {:doc "Import Chrome bookmarks: bb import-chrome [path-to-Bookmarks-json]"
                  :task (exec 'brain.chrome/main)}
+  import-html {:doc "Import a Netscape Bookmarks.html (Safari export): bb import-html FILE [source]"
+               :task (exec 'brain.html/main)}
+  import-x {:doc "Import X saves: bb import-x likes <like.js|archive.zip> or bb import-x export <json>"
+            :task (exec 'brain.x/main)}
   serve {:doc "Serve the web UI on 127.0.0.1: bb serve [--port 8790]"
          :task (exec 'brain.web/main)}}}
