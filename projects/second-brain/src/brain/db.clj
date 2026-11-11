@@ -67,9 +67,17 @@ CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
       (throw (ex-info (str "sqlite3: " (:err r)) {:sql sql})))
     (if (str/blank? (:out r)) [] (json/parse-string (:out r) true))))
 
+(def added-columns
+  "Columns added after the first schema, as [table column type]."
+  [["items" "fetch_status" "TEXT"]
+   ["items" "description" "TEXT"]])
+
 (defn init! []
   (when-let [dir (fs/parent *db*)] (fs/create-dirs dir))
-  (exec! schema))
+  (exec! schema)
+  (doseq [[table column type] added-columns
+          :when (not-any? #(= column (:name %)) (query (str "PRAGMA table_info(" table ")")))]
+    (exec! (str "ALTER TABLE " table " ADD COLUMN " column " " type))))
 
 (defn snapshot!
   "Copy the file at PATH into the raw directory of SOURCE, named by its
@@ -93,7 +101,7 @@ DELETE FROM items_fts;
 INSERT INTO items_fts (rowid, title, tags, summary, url, body)
 SELECT i.id, i.title,
        (SELECT group_concat(tag, ' ') FROM tags t WHERE t.item_id = i.id),
-       i.summary, i.url, i.body
+       coalesce(i.summary, i.description), i.url, i.body
 FROM items i;
 COMMIT;"))
 

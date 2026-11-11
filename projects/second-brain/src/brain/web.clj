@@ -21,7 +21,8 @@
       (str (str/join " " (map #(str \" % \") words)) "*"))))
 
 (def item-columns
-  "i.id, i.url, i.title, i.site, i.kind, i.added_at, i.summary, i.status,
+  "i.id, i.url, i.title, i.site, i.kind, i.added_at, coalesce(i.summary, i.description) AS summary,
+   i.status, i.fetch_status,
    (SELECT group_concat(DISTINCT source) FROM saves s WHERE s.item_id = i.id) AS sources,
    (SELECT group_concat(tag, ' ') FROM tags t WHERE t.item_id = i.id) AS tags")
 
@@ -70,6 +71,7 @@ button{font:600 .8rem system-ui,sans-serif;padding:0 .9rem;border:0;border-radiu
 article{border-bottom:1px solid #e6d9ce;padding:.65rem 0}
 article h2{font-size:1.02rem;margin:0;font-weight:normal;overflow-wrap:anywhere}article h2 a{color:#33302e}
 .meta{color:#807973;margin-top:.15rem}.meta a{color:#807973}.meta .tag{margin-left:.3rem;text-transform:none;letter-spacing:0}
+.meta a.dead{color:#990f3d}
 .summary{font-size:.92rem;margin:.25rem 0 0;color:#4d4845}
 .pager{display:flex;justify-content:space-between;margin-top:1rem}
 .count{color:#807973;font-size:.85rem;margin:.3rem 0}
@@ -111,6 +113,8 @@ article h2{font-size:1.02rem;margin:0;font-weight:normal;overflow-wrap:anywhere}
    [:div.meta
     [:a {:href (:url it) :rel "noreferrer"} (or (:site it) "link")] " · " (date (:added_at it))
     " · " (str/replace (or (:sources it) "") "," ", ")
+    (when (= "dead" (:fetch_status it))
+      (list " · " [:a.dead {:href (str "https://web.archive.org/web/" (:url it)) :rel "noreferrer"} "dead, see archive"]))
     (for [t (some-> (:tags it) (str/split #" "))]
       [:a.tag {:href (href "/" {:tag t})} t])]
    (when-not (str/blank? (:summary it)) [:p.summary (:summary it)])])

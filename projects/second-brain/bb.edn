@@ -8,5 +8,7 @@
                :task (exec 'brain.html/main)}
   import-x {:doc "Import X saves: bb import-x likes <like.js|archive.zip> or bb import-x export <json>"
             :task (exec 'brain.x/main)}
+  enrich {:doc "Fetch pages not yet fetched and keep their text: bb enrich [--limit N]"
+          :task (exec 'brain.enrich/main)}
   serve {:doc "Serve the web UI on 127.0.0.1: bb serve [--port 8790]"
          :task (exec 'brain.web/main)}}}

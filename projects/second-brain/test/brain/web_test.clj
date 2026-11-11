@@ -1,5 +1,6 @@
 (ns brain.web-test
   (:require [brain.chrome :as chrome]
+            [brain.db :as db]
             [brain.db-test :refer [with-db]]
             [brain.web :as web]
             [clojure.string :as str]
@@ -36,6 +37,10 @@
     (is (= 200 (:status (get-page "/" "tag=x%27+OR+1%3D1"))))
     (is (str/includes? (:body (get-page "/topics")) "clojure-stuff"))
     (is (= 200 (:status (get-page "/item/1"))))
+    (db/exec! "UPDATE items SET fetch_status = 'dead', description = 'Fetched words' WHERE id = 1")
+    (let [body (:body (get-page "/item/1"))]
+      (is (str/includes? body "https://web.archive.org/web/https://") "a dead link offers the archive")
+      (is (str/includes? body "Fetched words")))
     (is (= 404 (:status (get-page "/item/999"))))
     (is (= 404 (:status (get-page "/nope"))))
     (is (= 405 (:status (web/handler {:request-method :post :uri "/"}))))))
