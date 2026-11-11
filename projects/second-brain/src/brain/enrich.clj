@@ -88,21 +88,41 @@
                   (second (re-find #"(?i)<meta[^>]+charset=[\"']?([\w-]+)" head)))]
     (try (java.nio.charset.Charset/forName named) (catch Exception _ java.nio.charset.StandardCharsets/UTF_8))))
 
+(def ^:private client (delay (http/client {:follow-redirects :never :connect-timeout 10000})))
+(def max-hops 5)
+
+(defn- allowed? [link]
+  (when-let [host (url/raw-host link)]
+    (or *allow-private* (not (private-host? host)))))
+
+(defn- get-following
+  "GET LINK, following up to max-hops redirects and checking each address on
+  the way, so a public page cannot send the fetcher inside. Returns the last
+  response, or :refused."
+  [link]
+  (loop [link link hops 0]
+    (if-not (allowed? link)
+      :refused
+      (let [r (http/get link {:client @client :as :stream :throw false :timeout 20000
+                              :headers {"User-Agent" "Mozilla/5.0 (X11; Linux) second-brain/1 (personal bookmark archiver)"
+                                        "Accept" "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"}})
+            location (get-in r [:headers "location"])]
+        (if (and (#{301 302 303 307 308} (:status r)) location (< hops max-hops))
+          (do (.close (:body r))
+              (recur (str (.resolve (java.net.URI. link) (str/replace location " " "%20"))) (inc hops)))
+          r)))))
+
 (defn fetch
   "Fetch URL and return {:status ok|dead|skipped|error ...} with :title
   :description :body when the page is HTML."
   [link]
-  (let [host (url/site link)]
-    (cond
-      (nil? host) {:status "skipped"}
-      (and (not *allow-private*) (private-host? (str/replace host #":\d+$" ""))) {:status "skipped"}
-      :else
+  (if-not (allowed? link)
+    {:status "skipped"}
       (try
-        (let [r (http/get link {:as :stream :throw false :timeout 20000
-                                :headers {"User-Agent" "Mozilla/5.0 (X11; Linux) second-brain/1 (personal bookmark archiver)"
-                                          "Accept" "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"}})
-              ctype (get-in r [:headers "content-type"])]
+        (let [r (get-following link)
+              ctype (when (map? r) (get-in r [:headers "content-type"]))]
           (cond
+            (= :refused r) {:status "skipped"}
             (#{404 410} (:status r)) (do (.close (:body r)) {:status "dead"})
             (not (<= 200 (:status r) 299)) (do (.close (:body r)) {:status (str "error " (:status r))})
             (not (re-find #"(?i)html|text/plain" (str ctype))) (do (.close (:body r)) {:status "skipped"})
@@ -117,7 +137,7 @@
         (catch Exception e
           (if (instance? java.net.UnknownHostException (ex-cause e))
             {:status "dead"}
-            {:status (str "error " (.getSimpleName (class e)))}))))))
+            {:status (str "error " (.getSimpleName (class e)))})))))
 
 ;; --- applying
 

@@ -18,6 +18,10 @@
     (is (= ["reading-list"] (:tags (by-title "Read later"))))
     (is (every? #(= "safari" (:source %)) saves))))
 
+(deftest entities
+  (is (= "smile \uD83D\uDE00 'q' &#99999999;" (html/unescape "smile &#128512; &#x27;q&#39; &#99999999;")))
+  (is (= 1 (count (html/saves "safari" "<A HREF=\"https://b.com\">smile &#128512;</A>")))))
+
 (deftest imports
   (with-db
     (let [r (html/import! "safari" fixture)]

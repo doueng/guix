@@ -3,8 +3,8 @@
   (:require [clojure.string :as str]))
 
 (def tracking-params
-  #{"fbclid" "gclid" "dclid" "msclkid" "igshid" "mc_cid" "mc_eid" "ref" "ref_src"
-    "ref_url" "si" "_hsenc" "_hsmi" "yclid" "spm"})
+  #{"fbclid" "gclid" "dclid" "msclkid" "igshid" "mc_cid" "mc_eid" "ref_src"
+    "ref_url" "_hsenc" "_hsmi" "yclid" "spm"})
 
 (defn- tracking? [host k]
   (or (str/starts-with? k "utm_")
@@ -44,8 +44,8 @@
   (when-let [{:keys [host path query fragment]} (parse url)]
     (let [[host path query]
           (cond
-            (= host "youtu.be")
-            ["youtube.com" "/watch" (cons ["v" (subs path (min 1 (count path)))]
+            (and (= host "youtu.be") (re-matches #"/[\w-]+/?" path))
+            ["youtube.com" "/watch" (cons ["v" (second (re-matches #"/([\w-]+)/?" path))]
                                           (filter #(= "list" (first %)) query))]
             (and (= host "youtube.com") (= path "/watch"))
             [host path (filter #(#{"v" "list"} (first %)) query)]
@@ -61,6 +61,13 @@
            (when (seq query)
              (str "?" (str/join "&" (map (fn [[k v]] (if v (str k "=" v) k)) query))))
            (when fragment (str "#" fragment))))))
+
+(defn raw-host
+  "The host exactly as URL names it, lower-cased and without port or login:
+  the name a client would resolve."
+  [url]
+  (some-> (re-matches #"(?i)https?://([^/?#]+).*" (str/trim (str url))) second
+          (str/replace #"^[^@]*@" "") (str/replace #":\d+$" "") str/lower-case))
 
 (defn site
   "The host to show and filter by."

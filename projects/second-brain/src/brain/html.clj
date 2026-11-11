@@ -9,7 +9,12 @@
 
 (defn unescape [s]
   (-> (str s)
-      (str/replace #"&#(\d+);" (fn [[_ n]] (str (char (parse-long n)))))
+      (str/replace #"&#(?:[xX]([0-9a-fA-F]{1,6})|(\d{1,7}));"
+                   (fn [[whole hex dec]]
+                     (let [cp (if hex (Long/parseLong hex 16) (parse-long dec))]
+                       (if (and (pos? cp) (Character/isValidCodePoint cp))
+                         (String. (Character/toChars cp))
+                         whole))))
       (str/replace "&lt;" "<") (str/replace "&gt;" ">") (str/replace "&quot;" "\"")
       (str/replace "&#39;" "'") (str/replace "&apos;" "'") (str/replace "&amp;" "&")))
 

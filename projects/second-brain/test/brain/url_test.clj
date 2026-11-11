@@ -20,6 +20,9 @@
     "https://m.youtube.com/watch?v=dQw4w9WgXcQ&feature=share" "https://youtube.com/watch?v=dQw4w9WgXcQ"
     "https://news.ycombinator.com/item?id=1"           "https://news.ycombinator.com/item?id=1"
     "https://www.co.uk/x"                              "https://co.uk/x"
+    "https://youtu.be/dQw4w9WgXcQ/"                    "https://youtube.com/watch?v=dQw4w9WgXcQ"
+    "https://youtu.be"                                 "https://youtu.be"
+    "https://github.com/o/r/blob/x?ref=main"           "https://github.com/o/r/blob/x?ref=main"
     "javascript:alert(1)"                              nil
     "chrome://settings"                                nil
     ""                                                 nil
@@ -40,6 +43,10 @@
     "https://news.ycombinator.com/item?id=1"   "thread"
     "https://example.com/paper.PDF"            "pdf"
     "https://example.com/"                     "page"))
+
+(deftest raw-host
+  (is (= "www.example.com" (url/raw-host "http://user:pw@WWW.Example.com:8080/a")))
+  (is (nil? (url/raw-host "file:///x"))))
 
 (deftest site
   (is (= "x.com" (url/site "https://twitter.com/jack")))

@@ -9,8 +9,9 @@
 
 (deftest slugs
   (is (= "clojure-stuff" (export/slug "clojure-stuff")))
-  (is (= "etc-passwd" (export/slug "../../etc/passwd")))
-  (is (= "topic" (export/slug "..")))
+  (is (re-matches #"etc-passwd-[0-9a-f]{6}" (export/slug "../../etc/passwd")))
+  (is (re-matches #"topic-[0-9a-f]{6}" (export/slug "..")))
+  (is (not= (export/slug "c++") (export/slug "c#")))
   (is (= "hemförsäkring" (export/slug "hemförsäkring"))))
 
 (deftest lines

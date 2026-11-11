@@ -38,12 +38,18 @@
   (is (enrich/private-host? "guix-builder.tailbf68ad.ts.net"))
   (is (enrich/private-host? "169.254.169.254"))
   (is (not (enrich/private-host? "93.184.216.34")))
-  (is (= {:status "skipped"} (enrich/fetch "http://127.0.0.1:1/x")) "a port does not hide a private host"))
+  (is (= {:status "skipped"} (enrich/fetch "http://127.0.0.1:1/x")) "a port does not hide a private host")
+  (with-redefs [enrich/private-host? #(= % "www.inside.example")]
+    (is (= {:status "skipped"} (enrich/fetch "http://www.inside.example/"))
+        "the name checked is the name fetched, www and all")))
 
 (defn- site [{:keys [uri]}]
   (case uri
     "/article" {:status 200 :headers {"Content-Type" "text/html; charset=utf-8"} :body article}
     "/gone" {:status 404 :body "nope"}
+    "/moved" {:status 302 :headers {"Location" "/article"}}
+    "/inward" {:status 302 :headers {"Location" "http://169.254.169.254/latest"}}
+    "/loop" {:status 302 :headers {"Location" "/loop"}}
     "/boom" {:status 500 :body "oops"}
     "/image" {:status 200 :headers {"Content-Type" "image/png"} :body "png"}
     "/latin1" {:status 200 :headers {"Content-Type" "text/html; charset=iso-8859-1"}
@@ -58,6 +64,8 @@
       (binding [enrich/*allow-private* true]
         (is (= "ok" (:status (enrich/fetch (str base "/article")))))
         (is (= {:status "dead"} (enrich/fetch (str base "/gone"))))
+        (is (= "ok" (:status (enrich/fetch (str base "/moved")))) "redirects are followed")
+        (is (= {:status "error 302"} (enrich/fetch (str base "/loop"))) "but not for ever")
         (is (= {:status "error 500"} (enrich/fetch (str base "/boom"))))
         (is (= {:status "skipped"} (enrich/fetch (str base "/image"))))
         (is (= "caf\u00e9" (:body (enrich/fetch (str base "/latin1")))))
@@ -77,4 +85,8 @@
             (is (str/includes? (:body it) "zettelkasten")))
           (is (= 1 (count (db/query "SELECT rowid FROM items_fts WHERE items_fts MATCH 'body:zettelkasten'"))))
           (is (= [{:fetch_status "dead"}] (db/query "SELECT fetch_status FROM items WHERE title = 'Gone'")))))
+      (with-redefs [enrich/private-host? #(not= % "127.0.0.1")]
+        (is (= "ok" (:status (enrich/fetch (str base "/moved")))))
+        (is (= {:status "skipped"} (enrich/fetch (str base "/inward")))
+            "a redirect to a private address is refused"))
       (finally (stop)))))

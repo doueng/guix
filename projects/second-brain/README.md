@@ -43,8 +43,10 @@ Publish it to your tailnet with `tailscale serve`, never `funnel`, and set
     BRAIN_OWNER=you@example.com bb serve --port 8790
     tailscale serve --bg --https=8443 http://127.0.0.1:8790
 
-With `BRAIN_OWNER` set, requests that do not come through `tailscale serve`
-are refused, including ones from the machine itself.
+With `BRAIN_OWNER` set, a request must carry the login header that
+`tailscale serve` adds. That keeps other tailnet users out. It does not stop
+a program already running on the machine, which can reach the port and
+write the header itself.
 
 ## Settings
 
@@ -59,5 +61,7 @@ are refused, including ones from the machine itself.
 - Fetched pages and posts are untrusted text. They are stored and searched.
   The summary prompt fences them as data, and a reply is kept only as a short
   summary and well-formed tags.
-- The fetcher refuses loopback, private and tailnet addresses. It does not
-  recheck the address a public page redirects to.
+- The fetcher refuses loopback, private and tailnet addresses, at the first
+  address and at every redirect. It resolves a name once to check it and
+  again to connect, so a name that changes its answer in between gets through.
+- The page answers only to a loopback or `.ts.net` host name.

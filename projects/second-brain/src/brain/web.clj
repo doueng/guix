@@ -21,6 +21,9 @@
     (when (seq words)
       (str (str/join " " (map #(str \" % \") words)) "*"))))
 
+(defn page-number [params]
+  (-> (or (some-> (:page params) parse-long) 0) (max 0) (min 100000)))
+
 (def item-columns
   "i.id, i.url, i.title, i.site, i.kind, i.added_at, coalesce(i.summary, i.description) AS summary,
    i.status, i.fetch_status,
@@ -31,7 +34,7 @@
   "One page of items for the filters, newest first, or best match first when searching."
   [{:keys [q tag source site page]}]
   (let [match (fts-query q)
-        page (max 0 (or (some-> page parse-long) 0))
+        page (page-number {:page page})
         where (cond-> []
                 match (conj (str "items_fts MATCH " (db/lit match)))
                 (seq tag) (conj (str "i.id IN (SELECT item_id FROM tags WHERE tag = " (db/lit tag) ")"))
@@ -144,7 +147,7 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
 (defn list-page [params]
   (let [params (into {} (remove (comp str/blank? val)) params)
         rows (items params)
-        page (max 0 (or (some-> (:page params) parse-long) 0))
+        page (page-number params)
         filters (select-keys params [:q :tag :source :site])]
     (layout "Second brain" :recent
             [:form.search {:action "/" :method "get"}
@@ -197,10 +200,13 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
 ;; --- http
 
 (defn parse-params [query-string]
-  (into {}
-        (for [kv (some-> query-string (str/split #"&")) :when (seq kv)
-              :let [[k v] (str/split kv #"=" 2)]]
-          [(keyword (URLDecoder/decode k "UTF-8")) (URLDecoder/decode (or v "") "UTF-8")])))
+  (let [decode #(try (URLDecoder/decode % "UTF-8") (catch IllegalArgumentException _ nil))]
+    (into {}
+          (for [kv (some-> query-string (str/split #"&")) :when (seq kv)
+                :let [[k v] (str/split kv #"=" 2)
+                      k (decode k) v (decode (or v ""))]
+                :when (and (seq k) v)]
+            [(keyword k) v]))))
 
 (defn- html [status body]
   {:status status
@@ -214,6 +220,13 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
   the caller in a header; a request without it did not come through serve."
   (System/getenv "BRAIN_OWNER"))
 
+(defn- known-host?
+  "True when the request names this page by loopback or a tailnet name. A page
+  on another site that points its own name at this port names itself instead."
+  [headers]
+  (boolean (re-matches #"(?i)(127\.0\.0\.1|localhost|\[::1\]|[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net)(:\d+)?"
+                       (str (get headers "host")))))
+
 (defn- same-origin?
   "False when a browser says the request comes from another site."
   [headers]
@@ -223,6 +236,7 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
 (defn handler [{:keys [request-method uri query-string headers body]}]
   (let [params (parse-params query-string)]
     (cond
+      (not (known-host? headers)) (html 403 "Unknown host.")
       (and owner (not= owner (get headers "tailscale-user-login"))) (html 403 "Not yours.")
       (and (= :post request-method) (= uri "/save"))
       (let [form (parse-params (some-> body slurp))]

@@ -20,7 +20,8 @@
   "TAG as a file name that cannot leave its directory."
   [tag]
   (let [s (-> tag (str/replace #"[^\p{L}\p{N}-]+" "-") (str/replace #"^-+|-+$" ""))]
-    (if (seq s) s "topic")))
+    ;; A tag that had to be rewritten gets a mark of its own, so c++ and c# keep separate pages.
+    (if (= s tag) s (str (if (seq s) s "topic") "-" (format "%06x" (bit-and (hash tag) 0xffffff))))))
 
 (defn- one-line [s] (-> (str s) (str/replace #"[\[\]\r\n]+" " ") str/trim))
 
