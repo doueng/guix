@@ -2,6 +2,7 @@
   "The phone page: search, recent saves, topics and one item. Server-rendered,
   no script, bound to loopback."
   (:require [brain.db :as db]
+            [brain.url :as url]
             [clojure.string :as str]
             [hiccup2.core :as h]
             [org.httpkit.server :as http])
@@ -48,6 +49,25 @@
     (assoc it :saves (db/query (str "SELECT source, folder, title, saved_at FROM saves WHERE item_id = "
                                     (db/lit id) " ORDER BY saved_at")))))
 
+(defn resurfaced
+  "One older item for TODAY (a date string): the same all day, another tomorrow."
+  [today]
+  (let [where (str " FROM items i WHERE i.added_at < " (- (quot (System/currentTimeMillis) 1000) (* 90 86400))
+                   " AND coalesce(i.fetch_status, '') <> 'dead'")
+        n (:n (first (db/query (str "SELECT count(*) AS n" where))))]
+    (when (pos? n)
+      (first (db/query (str "SELECT " item-columns where " ORDER BY i.id LIMIT 1 OFFSET "
+                            (mod (hash today) n)))))))
+
+(defn capture!
+  "Record LINK as saved now from the phone or the page. Returns the item id, or nil when it is not a web address."
+  [link title]
+  (when-let [norm (url/normalize link)]
+    (db/record-saves! [{:norm-url norm :url (str/trim link) :title (not-empty (str/trim (or title "")))
+                        :site (url/site link) :kind (url/kind link) :source "capture"
+                        :saved-at (quot (System/currentTimeMillis) 1000) :tags []}])
+    (:id (first (db/query (str "SELECT id FROM items WHERE norm_url = " (db/lit norm)))))))
+
 (defn topics []
   (db/query "SELECT tag, count(*) AS n FROM tags GROUP BY tag ORDER BY n DESC, tag"))
 
@@ -66,12 +86,14 @@ form.search{display:flex;gap:.4rem;margin:.6rem 0}
 input[type=search]{flex:1;font:inherit;padding:.5rem .6rem;border:1px solid #ccc1b7;border-radius:4px;background:#fffaf5;min-width:0}
 button{font:600 .8rem system-ui,sans-serif;padding:0 .9rem;border:0;border-radius:4px;background:#33302e;color:#fff1e5}
 .chips{display:flex;flex-wrap:wrap;gap:.35rem;margin:.8rem 0 .5rem}
-.chips a{border:1px solid #b3a9a0;color:#4d4845;border-radius:999px;padding:.1rem .6rem}.tag{background:#f2dfce;color:#4d4845;border-radius:3px;padding:.05rem .45rem}
+.chips a{border:1px solid #b3a9a0;color:#4d4845;border-radius:999px;padding:.1rem .6rem}.tag{background:#f2dfce;color:#4d4845;border-radius:3px;padding:.05rem .45rem;white-space:nowrap;display:inline-block}
 .chips a.on{background:#990f3d;border-color:#990f3d;color:#fff}
 article{border-bottom:1px solid #e6d9ce;padding:.65rem 0}
 article h2{font-size:1.02rem;margin:0;font-weight:normal;overflow-wrap:anywhere}article h2 a{color:#33302e}
 .meta{color:#807973;margin-top:.15rem}.meta a{color:#807973}.meta .tag{margin-left:.3rem;text-transform:none;letter-spacing:0}
 .meta a.dead{color:#990f3d}
+.again{background:#f2dfce;border-radius:6px;padding:.5rem .7rem;margin:.6rem 0}.again article{border:0;padding:.2rem 0}.again .tag{background:#fff1e5}
+form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inherit;padding:.5rem .6rem;border:1px solid #ccc1b7;border-radius:4px;background:#fffaf5}form.add button{padding:.7rem;margin-top:.5rem}
 .summary{font-size:.92rem;margin:.25rem 0 0;color:#4d4845}
 .pager{display:flex;justify-content:space-between;margin-top:1rem}
 .count{color:#807973;font-size:.85rem;margin:.3rem 0}
@@ -103,7 +125,7 @@ article h2{font-size:1.02rem;margin:0;font-weight:normal;overflow-wrap:anywhere}
           [:style (h/raw css)]]
          [:body
           [:h1 [:a {:href "/"} "Second brain"]]
-          [:nav (for [[id label path] [[:recent "Recent" "/"] [:topics "Topics" "/topics"]]]
+          [:nav (for [[id label path] [[:recent "Recent" "/"] [:topics "Topics" "/topics"] [:add "Add" "/add"]]]
                   [:a {:href path :class (when (= id current) "on")} label])]
           content]])))
 
@@ -120,7 +142,8 @@ article h2{font-size:1.02rem;margin:0;font-weight:normal;overflow-wrap:anywhere}
    (when-not (str/blank? (:summary it)) [:p.summary (:summary it)])])
 
 (defn list-page [params]
-  (let [rows (items params)
+  (let [params (into {} (remove (comp str/blank? val)) params)
+        rows (items params)
         page (max 0 (or (some-> (:page params) parse-long) 0))
         filters (select-keys params [:q :tag :source :site])]
     (layout "Second brain" :recent
@@ -137,6 +160,9 @@ article h2{font-size:1.02rem;margin:0;font-weight:normal;overflow-wrap:anywhere}
                 source " " n])
              (for [k [:tag :site] :when (seq (k params))]
                [:a.on {:href (href "/" (dissoc filters k))} (k params) " ×"])]
+            (when (and (zero? page) (empty? filters))
+              (when-let [it (resurfaced (date (quot (System/currentTimeMillis) 1000)))]
+                [:section.again [:label "From your shelves today"] (card it)]))
             (when (empty? rows) [:p.count "Nothing saved matches."])
             (map card (take page-size rows))
             [:div.pager
@@ -149,6 +175,14 @@ article h2{font-size:1.02rem;margin:0;font-weight:normal;overflow-wrap:anywhere}
           [:ul.topics
            (for [{:keys [tag n]} (topics)]
              [:li [:a {:href (href "/" {:tag tag})} tag] " " [:span n]])]))
+
+(defn add-page [error]
+  (layout "Add" :add
+          (when error [:p.count error])
+          [:form.add {:action "/save" :method "post"}
+           [:label "Link"] [:input {:type "url" :name "url" :required true :placeholder "https://"}]
+           [:label "Title, if you like"] [:input {:type "text" :name "title"}]
+           [:button "Save"]]))
 
 (defn item-page [it]
   (layout (or (:title it) (:url it)) nil
@@ -175,10 +209,30 @@ article h2{font-size:1.02rem;margin:0;font-weight:normal;overflow-wrap:anywhere}
              "X-Content-Type-Options" "nosniff"}
    :body body})
 
-(defn handler [{:keys [request-method uri query-string]}]
+(def owner
+  "When set, the tailnet login that may use the page. tailscale serve names
+  the caller in a header; a request without it did not come through serve."
+  (System/getenv "BRAIN_OWNER"))
+
+(defn- same-origin?
+  "False when a browser says the request comes from another site."
+  [headers]
+  (let [origin (get headers "origin")]
+    (or (nil? origin) (= (str/replace origin #"^https?://" "") (get headers "host")))))
+
+(defn handler [{:keys [request-method uri query-string headers body]}]
   (let [params (parse-params query-string)]
     (cond
+      (and owner (not= owner (get headers "tailscale-user-login"))) (html 403 "Not yours.")
+      (and (= :post request-method) (= uri "/save"))
+      (let [form (parse-params (some-> body slurp))]
+        (cond
+          (not (same-origin? headers)) (html 403 "Cross-site request refused.")
+          :else (if-let [id (capture! (:url form) (:title form))]
+                  {:status 303 :headers {"Location" (str "/item/" id)} :body ""}
+                  (html 400 (add-page "That is not a web address.")))))
       (not= :get request-method) (html 405 "Method not allowed")
+      (= uri "/add") (html 200 (add-page nil))
       (= uri "/") (html 200 (list-page params))
       (= uri "/topics") (html 200 (topics-page))
       :else (if-let [it (some-> (re-matches #"/item/(\d+)" uri) second parse-long item)]

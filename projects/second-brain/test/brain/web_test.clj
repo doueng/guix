@@ -15,6 +15,43 @@
   (is (nil? (web/fts-query "  ")))
   (is (nil? (web/fts-query nil))))
 
+(defn- post-form [body & [headers]]
+  (web/handler {:request-method :post :uri "/save" :headers (merge {"host" "brain.test"} headers)
+                :body (java.io.ByteArrayInputStream. (.getBytes body))}))
+
+(deftest capture
+  (with-db
+    (db/init!)
+    (let [r (post-form "url=https%3A%2F%2Fexample.com%2Fnew%3Futm_source%3Dx&title=New+thing")]
+      (is (= 303 (:status r)))
+      (is (= "/item/1" (get-in r [:headers "Location"]))))
+    (is (= [{:title "New thing" :norm_url "https://example.com/new" :source "capture"}]
+           (db/query "SELECT i.title, i.norm_url, s.source FROM items i JOIN saves s ON s.item_id = i.id")))
+    (is (= 303 (:status (post-form "url=https%3A%2F%2Fexample.com%2Fnew"))) "saving again is fine")
+    (is (= 1 (:n (first (db/query "SELECT count(*) AS n FROM items")))))
+    (is (= 400 (:status (post-form "url=javascript%3Aalert(1)"))))
+    (is (= 400 (:status (post-form ""))))
+    (is (= 403 (:status (post-form "url=https%3A%2F%2Fexample.com%2Fevil" {"origin" "https://evil.test"}))))
+    (is (= 303 (:status (post-form "url=https%3A%2F%2Fexample.com%2Fok" {"origin" "https://brain.test"}))))
+    (is (= 200 (:status (get-page "/add"))))))
+
+(deftest owner-only
+  (with-db
+    (db/init!)
+    (with-redefs [web/owner "me@example.com"]
+      (is (= 403 (:status (get-page "/"))) "no header: not through tailscale serve")
+      (is (= 403 (:status (web/handler {:request-method :get :uri "/" :headers {"tailscale-user-login" "other@example.com"}}))))
+      (is (= 200 (:status (web/handler {:request-method :get :uri "/" :headers {"tailscale-user-login" "me@example.com"}})))))))
+
+(deftest resurfacing
+  (with-db
+    (chrome/import! "test/brain/fixtures/chrome.json")
+    (let [a (web/resurfaced "2026-11-11")]
+      (is (some? a) "old items exist in the fixture")
+      (is (= a (web/resurfaced "2026-11-11")) "the same all day"))
+    (is (str/includes? (:body (get-page "/")) "From your shelves today"))
+    (is (not (str/includes? (:body (get-page "/" "q=baba")) "From your shelves today")))))
+
 (deftest pages
   (with-db
     (chrome/import! "test/brain/fixtures/chrome.json")
