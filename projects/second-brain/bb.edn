@@ -1,0 +1,8 @@
+{:paths ["src" "test"]
+ :tasks
+ {test {:doc "Run the tests"
+        :task (exec 'brain.test-runner/run)}
+  import-chrome {:doc "Import Chrome bookmarks: bb import-chrome [path-to-Bookmarks-json]"
+                 :task (exec 'brain.chrome/main)}
+  serve {:doc "Serve the web UI on 127.0.0.1: bb serve [--port 8790]"
+         :task (exec 'brain.web/main)}}}

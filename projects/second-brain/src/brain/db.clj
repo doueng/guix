@@ -1,0 +1,116 @@
+(ns brain.db
+  "The store: one SQLite file, driven through the sqlite3 command.
+  An item is one normalized URL; a save is one time a source held it."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.string :as str]))
+
+(def ^:dynamic *db* (or (System/getenv "BRAIN_DB") "data/brain.db"))
+
+(def schema
+  "PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY,
+  norm_url TEXT NOT NULL UNIQUE,
+  url TEXT NOT NULL,
+  title TEXT,
+  site TEXT,
+  kind TEXT,
+  status TEXT NOT NULL DEFAULT 'inbox',
+  summary TEXT,
+  body TEXT,
+  added_at INTEGER,
+  fetched_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS saves (
+  id INTEGER PRIMARY KEY,
+  item_id INTEGER NOT NULL REFERENCES items(id),
+  source TEXT NOT NULL,
+  folder TEXT NOT NULL DEFAULT '',
+  title TEXT,
+  saved_at INTEGER,
+  UNIQUE (item_id, source, folder)
+);
+CREATE TABLE IF NOT EXISTS tags (
+  item_id INTEGER NOT NULL REFERENCES items(id),
+  tag TEXT NOT NULL,
+  origin TEXT NOT NULL DEFAULT 'folder',
+  PRIMARY KEY (item_id, tag)
+);
+CREATE INDEX IF NOT EXISTS tags_tag ON tags(tag);
+CREATE INDEX IF NOT EXISTS items_added ON items(added_at);
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+  title, tags, summary, url, body, tokenize='unicode61 remove_diacritics 2');
+")
+
+(defn lit
+  "X as an SQL literal."
+  [x]
+  (cond (nil? x) "NULL"
+        (number? x) (str x)
+        :else (str "'" (str/replace (str/replace (str x) "\u0000" "") "'" "''") "'")))
+
+(defn exec!
+  "Run the SQL script, which may hold many statements."
+  [sql]
+  (let [r @(p/process {:in sql :out :string :err :string} "sqlite3" "-bail" *db*)]
+    (when-not (zero? (:exit r))
+      (throw (ex-info (str "sqlite3: " (:err r)) {:sql (subs sql 0 (min 400 (count sql)))})))
+    (:out r)))
+
+(defn query
+  "Rows of one SELECT, as maps with keyword keys."
+  [sql]
+  (let [r @(p/process {:in sql :out :string :err :string} "sqlite3" "-bail" "-json" *db*)]
+    (when-not (zero? (:exit r))
+      (throw (ex-info (str "sqlite3: " (:err r)) {:sql sql})))
+    (if (str/blank? (:out r)) [] (json/parse-string (:out r) true))))
+
+(defn init! []
+  (when-let [dir (fs/parent *db*)] (fs/create-dirs dir))
+  (exec! schema))
+
+(defn reindex!
+  "Rebuild the full-text index from the items and tags."
+  []
+  (exec! "BEGIN;
+DELETE FROM items_fts;
+INSERT INTO items_fts (rowid, title, tags, summary, url, body)
+SELECT i.id, i.title,
+       (SELECT group_concat(tag, ' ') FROM tags t WHERE t.item_id = i.id),
+       i.summary, i.url, i.body
+FROM items i;
+COMMIT;"))
+
+(defn save-sql
+  "Statements that record one save. SAVE has :norm-url :url :title :site :kind
+  :source :folder :saved-at (epoch seconds) and :tags."
+  [{:keys [norm-url url title site kind source folder saved-at tags]}]
+  (let [item (str "(SELECT id FROM items WHERE norm_url = " (lit norm-url) ")")
+        folder (or folder "")]
+    (str
+     "INSERT INTO items (norm_url, url, title, site, kind, added_at) VALUES ("
+     (str/join ", " (map lit [norm-url url title site kind saved-at]))
+     ") ON CONFLICT (norm_url) DO UPDATE SET"
+     " title = coalesce(nullif(items.title, ''), excluded.title),"
+     " added_at = min(coalesce(items.added_at, excluded.added_at), coalesce(excluded.added_at, items.added_at));\n"
+     "INSERT INTO saves (item_id, source, folder, title, saved_at) VALUES ("
+     item ", " (str/join ", " (map lit [source folder title saved-at]))
+     ") ON CONFLICT (item_id, source, folder) DO UPDATE SET"
+     " title = excluded.title, saved_at = excluded.saved_at;\n"
+     (str/join (for [t (distinct tags)]
+                 (str "INSERT OR IGNORE INTO tags (item_id, tag, origin) VALUES ("
+                      item ", " (lit t) ", 'folder');\n"))))))
+
+(defn record-saves!
+  "Record SAVES in one transaction and refresh the index. Returns counts."
+  [saves]
+  (init!)
+  (let [before (first (query "SELECT (SELECT count(*) FROM items) AS items, (SELECT count(*) FROM saves) AS saves"))]
+    (exec! (str "BEGIN;\n" (str/join (map save-sql saves)) "COMMIT;\n"))
+    (reindex!)
+    (let [after (first (query "SELECT (SELECT count(*) FROM items) AS items, (SELECT count(*) FROM saves) AS saves"))]
+      {:items (:items after) :saves (:saves after)
+       :new-items (- (:items after) (:items before))
+       :new-saves (- (:saves after) (:saves before))})))

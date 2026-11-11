@@ -1,0 +1,58 @@
+{
+  "roots" : {
+    "bookmark_bar" : {
+      "type" : "folder",
+      "name" : "Bookmarks bar",
+      "children" : [ {
+        "type" : "url",
+        "name" : "Babashka",
+        "url" : "https://github.com/babashka/babashka",
+        "date_added" : "13300000000000000"
+      }, {
+        "type" : "folder",
+        "name" : "Clojure Stuff",
+        "children" : [ {
+          "type" : "url",
+          "name" : "Babashka again",
+          "url" : "http://www.github.com/babashka/babashka/?utm_source=x",
+          "date_added" : "13200000000000000"
+        }, {
+          "type" : "url",
+          "name" : "It's a 'quoted' title",
+          "url" : "https://example.com/quote",
+          "date_added" : "13300000000000001"
+        }, {
+          "type" : "folder",
+          "name" : "deep",
+          "children" : [ {
+            "type" : "url",
+            "name" : "Deep",
+            "url" : "https://example.com/deep",
+            "date_added" : "0"
+          } ]
+        } ]
+      }, {
+        "type" : "url",
+        "name" : "bookmarklet",
+        "url" : "javascript:void(0)",
+        "date_added" : "13300000000000000"
+      } ]
+    },
+    "other" : {
+      "type" : "folder",
+      "name" : "Other bookmarks",
+      "children" : [ ]
+    },
+    "synced" : {
+      "type" : "folder",
+      "name" : "Mobile bookmarks",
+      "children" : [ {
+        "type" : "url",
+        "name" : "From phone",
+        "url" : "https://example.com/phone",
+        "date_added" : "13300000000000002"
+      } ]
+    }
+  },
+  "version" : 1
+}

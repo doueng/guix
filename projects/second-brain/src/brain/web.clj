@@ -1,0 +1,190 @@
+(ns brain.web
+  "The phone page: search, recent saves, topics and one item. Server-rendered,
+  no script, bound to loopback."
+  (:require [brain.db :as db]
+            [clojure.string :as str]
+            [hiccup2.core :as h]
+            [org.httpkit.server :as http])
+  (:import (java.net URLDecoder URLEncoder)
+           (java.time Instant ZoneId)
+           (java.time.format DateTimeFormatter)))
+
+(def page-size 50)
+
+;; --- queries
+
+(defn fts-query
+  "The user's words as an FTS5 query: every word must match, the last as a prefix."
+  [q]
+  (let [words (re-seq #"[\p{L}\p{N}_]+" (or q ""))]
+    (when (seq words)
+      (str (str/join " " (map #(str \" % \") words)) "*"))))
+
+(def item-columns
+  "i.id, i.url, i.title, i.site, i.kind, i.added_at, i.summary, i.status,
+   (SELECT group_concat(DISTINCT source) FROM saves s WHERE s.item_id = i.id) AS sources,
+   (SELECT group_concat(tag, ' ') FROM tags t WHERE t.item_id = i.id) AS tags")
+
+(defn items
+  "One page of items for the filters, newest first, or best match first when searching."
+  [{:keys [q tag source site page]}]
+  (let [match (fts-query q)
+        page (max 0 (or (some-> page parse-long) 0))
+        where (cond-> []
+                match (conj (str "items_fts MATCH " (db/lit match)))
+                (seq tag) (conj (str "i.id IN (SELECT item_id FROM tags WHERE tag = " (db/lit tag) ")"))
+                (seq source) (conj (str "i.id IN (SELECT item_id FROM saves WHERE source = " (db/lit source) ")"))
+                (seq site) (conj (str "i.site = " (db/lit site))))]
+    (db/query
+     (str "SELECT " item-columns " FROM items i"
+          (when match " JOIN items_fts ON items_fts.rowid = i.id")
+          (when (seq where) (str " WHERE " (str/join " AND " where)))
+          " ORDER BY " (if match "bm25(items_fts, 10.0, 6.0, 4.0, 2.0, 1.0)" "i.added_at DESC NULLS LAST, i.id DESC")
+          " LIMIT " (inc page-size) " OFFSET " (* page page-size)))))
+
+(defn item [id]
+  (when-let [it (first (db/query (str "SELECT " item-columns ", i.body FROM items i WHERE i.id = " (db/lit id))))]
+    (assoc it :saves (db/query (str "SELECT source, folder, title, saved_at FROM saves WHERE item_id = "
+                                    (db/lit id) " ORDER BY saved_at")))))
+
+(defn topics []
+  (db/query "SELECT tag, count(*) AS n FROM tags GROUP BY tag ORDER BY n DESC, tag"))
+
+(defn sources []
+  (db/query "SELECT source, count(DISTINCT item_id) AS n FROM saves GROUP BY source ORDER BY n DESC"))
+
+;; --- pages
+
+(def css
+  "body{font:17px/1.45 Georgia,serif;background:#fff1e5;color:#33302e;max-width:44rem;margin:0 auto;padding:.6rem .9rem 3rem}
+a{color:#0d7680;text-decoration:none}h1{font-size:1.3rem;margin:.3rem 0 .6rem}h1 a{color:inherit}
+nav,.meta,.chips,label,.pager{font:600 .74rem/1.6 system-ui,sans-serif;letter-spacing:.04em;text-transform:uppercase}
+nav{display:flex;gap:1.1rem;border-bottom:1px solid #ccc1b7;padding-bottom:.45rem;margin-bottom:.7rem}
+nav a{color:#66605c}nav a.on{color:#990f3d}
+form.search{display:flex;gap:.4rem;margin:.6rem 0}
+input[type=search]{flex:1;font:inherit;padding:.5rem .6rem;border:1px solid #ccc1b7;border-radius:4px;background:#fffaf5;min-width:0}
+button{font:600 .8rem system-ui,sans-serif;padding:0 .9rem;border:0;border-radius:4px;background:#33302e;color:#fff1e5}
+.chips{display:flex;flex-wrap:wrap;gap:.35rem;margin:.8rem 0 .5rem}
+.chips a{border:1px solid #b3a9a0;color:#4d4845;border-radius:999px;padding:.1rem .6rem}.tag{background:#f2dfce;color:#4d4845;border-radius:3px;padding:.05rem .45rem}
+.chips a.on{background:#990f3d;border-color:#990f3d;color:#fff}
+article{border-bottom:1px solid #e6d9ce;padding:.65rem 0}
+article h2{font-size:1.02rem;margin:0;font-weight:normal;overflow-wrap:anywhere}article h2 a{color:#33302e}
+.meta{color:#807973;margin-top:.15rem}.meta a{color:#807973}.meta .tag{margin-left:.3rem;text-transform:none;letter-spacing:0}
+.summary{font-size:.92rem;margin:.25rem 0 0;color:#4d4845}
+.pager{display:flex;justify-content:space-between;margin-top:1rem}
+.count{color:#807973;font-size:.85rem;margin:.3rem 0}
+.topics{columns:2;column-gap:1.5rem;padding:0;list-style:none}.topics li{break-inside:avoid;padding:.15rem 0}
+.topics span{color:#66605c;font-size:.85rem}
+.body{white-space:pre-wrap;font-size:.95rem}dl{font-size:.9rem}dt{font:600 .72rem system-ui,sans-serif;text-transform:uppercase;color:#807973;margin-top:.6rem}dd{margin:0;overflow-wrap:anywhere}")
+
+(defn enc [s] (URLEncoder/encode (str s) "UTF-8"))
+
+(defn href
+  "A link to PATH carrying the non-blank PARAMS."
+  [path params]
+  (let [qs (for [[k v] params :when (and v (not= "" (str v)))] (str (name k) "=" (enc v)))]
+    (str path (when (seq qs) (str "?" (str/join "&" qs))))))
+
+(def ^:private day (.withZone (DateTimeFormatter/ofPattern "yyyy-MM-dd") (ZoneId/systemDefault)))
+
+(defn date [epoch]
+  (if epoch (.format day (Instant/ofEpochSecond epoch)) "undated"))
+
+(defn layout [title current & content]
+  (str "<!doctype html>"
+       (h/html
+        [:html {:lang "en"}
+         [:head [:meta {:charset "utf-8"}]
+          [:meta {:name "viewport" :content "width=device-width,initial-scale=1"}]
+          [:meta {:name "referrer" :content "no-referrer"}]
+          [:title title]
+          [:style (h/raw css)]]
+         [:body
+          [:h1 [:a {:href "/"} "Second brain"]]
+          [:nav (for [[id label path] [[:recent "Recent" "/"] [:topics "Topics" "/topics"]]]
+                  [:a {:href path :class (when (= id current) "on")} label])]
+          content]])))
+
+(defn card [it]
+  [:article
+   [:h2 [:a {:href (str "/item/" (:id it))} (if (str/blank? (:title it)) (:url it) (:title it))]]
+   [:div.meta
+    [:a {:href (:url it) :rel "noreferrer"} (or (:site it) "link")] " · " (date (:added_at it))
+    " · " (str/replace (or (:sources it) "") "," ", ")
+    (for [t (some-> (:tags it) (str/split #" "))]
+      [:a.tag {:href (href "/" {:tag t})} t])]
+   (when-not (str/blank? (:summary it)) [:p.summary (:summary it)])])
+
+(defn list-page [params]
+  (let [rows (items params)
+        page (max 0 (or (some-> (:page params) parse-long) 0))
+        filters (select-keys params [:q :tag :source :site])]
+    (layout "Second brain" :recent
+            [:form.search {:action "/" :method "get"}
+             [:input {:type "search" :name "q" :value (:q params) :placeholder "Search your saves"
+                      :autocapitalize "off" :autocomplete "off"}]
+             (for [k [:tag :source :site] :when (seq (k params))]
+               [:input {:type "hidden" :name (name k) :value (k params)}])
+             [:button "Search"]]
+            [:div.chips
+             (for [{:keys [source n]} (sources)
+                   :let [on (= source (:source params))]]
+               [:a {:class (when on "on") :href (href "/" (assoc filters :source (when-not on source)))}
+                source " " n])
+             (for [k [:tag :site] :when (seq (k params))]
+               [:a.on {:href (href "/" (dissoc filters k))} (k params) " ×"])]
+            (when (empty? rows) [:p.count "Nothing saved matches."])
+            (map card (take page-size rows))
+            [:div.pager
+             (if (pos? page) [:a {:href (href "/" (assoc filters :page (dec page)))} "← Newer"] [:span])
+             (when (> (count rows) page-size)
+               [:a {:href (href "/" (assoc filters :page (inc page)))} "Older →"])])))
+
+(defn topics-page []
+  (layout "Topics" :topics
+          [:ul.topics
+           (for [{:keys [tag n]} (topics)]
+             [:li [:a {:href (href "/" {:tag tag})} tag] " " [:span n]])]))
+
+(defn item-page [it]
+  (layout (or (:title it) (:url it)) nil
+          (card it)
+          [:dl
+           [:dt "Link"] [:dd [:a {:href (:url it) :rel "noreferrer"} (:url it)]]
+           [:dt "Saved"]
+           (for [s (:saves it)]
+             [:dd (date (:saved_at s)) " · " (:source s) (when (seq (:folder s)) (str " · " (:folder s)))])]
+          (when-not (str/blank? (:body it)) [:div.body (:body it)])))
+
+;; --- http
+
+(defn parse-params [query-string]
+  (into {}
+        (for [kv (some-> query-string (str/split #"&")) :when (seq kv)
+              :let [[k v] (str/split kv #"=" 2)]]
+          [(keyword (URLDecoder/decode k "UTF-8")) (URLDecoder/decode (or v "") "UTF-8")])))
+
+(defn- html [status body]
+  {:status status
+   :headers {"Content-Type" "text/html; charset=utf-8"
+             "Content-Security-Policy" "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+             "X-Content-Type-Options" "nosniff"}
+   :body body})
+
+(defn handler [{:keys [request-method uri query-string]}]
+  (let [params (parse-params query-string)]
+    (cond
+      (not= :get request-method) (html 405 "Method not allowed")
+      (= uri "/") (html 200 (list-page params))
+      (= uri "/topics") (html 200 (topics-page))
+      :else (if-let [it (some-> (re-matches #"/item/(\d+)" uri) second parse-long item)]
+              (html 200 (item-page it))
+              (html 404 (layout "Not found" nil [:p "No such page."]))))))
+
+(defn main [& _]
+  (let [args (apply hash-map *command-line-args*)
+        port (parse-long (get args "--port" "8790"))]
+    (db/init!)
+    (http/run-server #'handler {:ip "127.0.0.1" :port port})
+    (println (str "second-brain on http://127.0.0.1:" port))
+    @(promise)))
