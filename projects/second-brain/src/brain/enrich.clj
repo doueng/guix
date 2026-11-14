@@ -118,26 +118,26 @@
   [link]
   (if-not (allowed? link)
     {:status "skipped"}
-      (try
-        (let [r (get-following link)
-              ctype (when (map? r) (get-in r [:headers "content-type"]))]
-          (cond
-            (= :refused r) {:status "skipped"}
-            (#{404 410} (:status r)) (do (.close (:body r)) {:status "dead"})
-            (not (<= 200 (:status r) 299)) (do (.close (:body r)) {:status (str "error " (:status r))})
-            (not (re-find #"(?i)html|text/plain" (str ctype))) (do (.close (:body r)) {:status "skipped"})
-            :else (let [bytes (read-capped (:body r))
-                        page (String. bytes (charset ctype bytes))]
-                    (assoc (if (re-find #"(?i)text/plain" (str ctype))
-                             {:body (not-empty (subs page 0 (min max-text (count page))))}
-                             (extract page))
-                           :status "ok"))))
-        (catch java.net.UnknownHostException _ {:status "dead"})
-        (catch java.net.ConnectException _ {:status "dead"})
-        (catch Exception e
-          (if (instance? java.net.UnknownHostException (ex-cause e))
-            {:status "dead"}
-            {:status (str "error " (.getSimpleName (class e)))})))))
+    (try
+      (let [r (get-following link)
+            ctype (when (map? r) (get-in r [:headers "content-type"]))]
+        (cond
+          (= :refused r) {:status "skipped"}
+          (#{404 410} (:status r)) (do (.close (:body r)) {:status "dead"})
+          (not (<= 200 (:status r) 299)) (do (.close (:body r)) {:status (str "error " (:status r))})
+          (not (re-find #"(?i)html|text/plain" (str ctype))) (do (.close (:body r)) {:status "skipped"})
+          :else (let [bytes (read-capped (:body r))
+                      page (String. bytes (charset ctype bytes))]
+                  (assoc (if (re-find #"(?i)text/plain" (str ctype))
+                           {:body (not-empty (subs page 0 (min max-text (count page))))}
+                           (extract page))
+                         :status "ok"))))
+      (catch java.net.UnknownHostException _ {:status "dead"})
+      (catch java.net.ConnectException _ {:status "dead"})
+      (catch Exception e
+        (if (instance? java.net.UnknownHostException (ex-cause e))
+          {:status "dead"}
+          {:status (str "error " (.getSimpleName (class e)))})))))
 
 ;; --- applying
 

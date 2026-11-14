@@ -89,4 +89,4 @@
      {:dir dir :maps (count topics) :log (count days)})))
 
 (defn main [& _]
-  (prn (export! )))
+  (prn (export!)))
