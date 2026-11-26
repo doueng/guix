@@ -576,12 +576,12 @@
 
 (defn sweep-emacs!
   "Have the super-agent's Emacs end the shells of the Workers that ended,
-whose conversations are ENDED, and cancel leftover mailbox timers. Returns
-{:shells-ended :timers-swept :mail-timers}, the last being the mailbox timers
-still running (T163)."
+whose conversations are ENDED, cancel leftover mailbox timers and drop old
+ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
+:buffers-dropped}, :mail-timers being the mailbox timers still running (T163)."
   [ended]
-  (let [[shells swept watching] (map parse-long (re-seq #"\d+" (emacs/call! "eng/bbh-super-sweep" (vec ended))))]
-    {:shells-ended shells :timers-swept swept :mail-timers watching}))
+  (let [[shells swept watching dropped] (map parse-long (re-seq #"\d+" (emacs/call! "eng/bbh-super-sweep" (vec ended))))]
+    {:shells-ended shells :timers-swept swept :mail-timers watching :buffers-dropped dropped}))
 
 (def session-io
   "How the controller reads and ends sessions; a test passes its own as :sessions."
