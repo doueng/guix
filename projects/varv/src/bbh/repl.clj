@@ -191,7 +191,9 @@
    :max-output-chars 8000
    :rollover-at-tokens 350000
    ;; Read when the REPL (re)starts, so a change applies from the next restart.
-   :repl-heap "256m"})
+   :repl-heap "256m"
+   ;; Claude Code ends after this long without a turn and resumes on the next.
+   :claude-idle-ms 600000})
 
 (def ^:private checks
   {:system [string? "a string"]
@@ -201,7 +203,8 @@
    :deadline-ms [pos-int? "a positive integer"]
    :max-output-chars [pos-int? "a positive integer"]
    :rollover-at-tokens [pos-int? "a positive integer"]
-   :repl-heap [#(and (string? %) (re-matches #"\d+[kmg]" %)) "a heap size such as \"512m\""]})
+   :repl-heap [#(and (string? %) (re-matches #"\d+[kmg]" %)) "a heap size such as \"512m\""]
+   :claude-idle-ms [pos-int? "a positive integer"]})
 
 (defn- validate [m]
   (if-not (map? m)

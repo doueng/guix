@@ -64,6 +64,23 @@
                               (apply process opts (if (= "claude" cmd) fixture cmd) args))]
       (f started))))
 
+(deftest an-idle-claude-code-ends-and-the-next-turn-resumes-it
+  (with-recorded-cli
+    (fn [started]
+      (let [{:keys [s events]} (harness)]
+        (try
+          (repl/eval! (:repl @s) "(create-ns 'bbh.env) (intern 'bbh.env 'manifest {:claude-idle-ms 300})" 5000)
+          (is (= :end-turn (session/prompt! s "first")))
+          (let [proc (get-in @s [:claude :proc])]
+            (Thread/sleep 1500)
+            (is (nil? (:claude @s)) "no claude while idle")
+            (is (not (p/alive? proc))))
+          (is (= :end-turn (session/prompt! s "again")))
+          (is (= "=> 42" (:text (last (filter #(= :tool-result (:type %)) @events)))) "the resumed one still calls the tool")
+          (is (= [false true] (for [{:keys [args]} @started] (boolean (some #{"--resume"} args))))
+              "the second start resumes the session")
+          (finally (session/close! s)))))))
+
 (deftest a-full-claude-context-mid-turn-restarts-claude-code-in-a-new-conversation
   (with-recorded-cli
     (fn [started]

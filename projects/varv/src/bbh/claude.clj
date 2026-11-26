@@ -130,6 +130,21 @@
   (when-not (:claude @s)
     (start-claude! s system effort)))
 
+(defn- stop-when-idle!
+  "Stop Claude Code once session S has had no turn for its manifest's
+  :claude-idle-ms; the next turn resumes it. An idle session then holds no
+  claude, and the prompt cache has gone cold by then anyway."
+  [s]
+  (let [gen (:turn-gen @s)
+        ms (get-in @s [:manifest :claude-idle-ms])]
+    (some-> (:idle-stop @s) future-cancel)
+    (when ms
+      (swap! s assoc :idle-stop
+             (future (Thread/sleep (long ms))
+                     (locking s
+                       (when (and (= gen (:turn-gen @s)) (:claude @s))
+                         (session/stop-engine! s))))))))
+
 (defn- request-usage
   "A Messages API usage object as bbh's usage record."
   [{:keys [input_tokens cache_read_input_tokens cache_creation_input_tokens output_tokens output_tokens_details]}]
@@ -179,7 +194,9 @@
 (defmethod session/turn! :claude [s]
   (let [system (session/system-prompt! s)
         prior (pop (:messages @s))
-        _ (ensure-claude! s system (get-in @s [:manifest :effort]))
+        _ (locking s
+            (swap! s update :turn-gen (fnil inc 0))
+            (ensure-claude! s system (get-in @s [:manifest :effort])))
         {:keys [in queue fresh]} (:claude @s)
         missed (when-not fresh
                  (subvec prior (min (count prior) (or (seen s) (count prior)))))
@@ -248,4 +265,5 @@
             (recur texts request-start calls))))
       (finally
         (swap! s assoc :cancel nil)
-        (spit (seen-file s) (str (count (:messages @s))))))))
+        (spit (seen-file s) (str (count (:messages @s))))
+        (stop-when-idle! s)))))
