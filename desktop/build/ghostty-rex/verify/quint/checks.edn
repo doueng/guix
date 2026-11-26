@@ -21,4 +21,8 @@
  ;; The client before T234, and a resumed program that does not report again:
  ;; only their tests, each a trace that breaks a rule.
  {:file "resume.qnt" :main "before"}
- {:file "resume.qnt" :main "silent"}]
+ {:file "resume.qnt" :main "silent"}
+ ;; The windows mode: paint at the window's size; a reload keeps the windows.
+ {:file "windows.qnt" :main "fixed" :states 18
+  :invariants ["typeOK" "keepWindows" "paintFits"]}
+ {:file "windows.qnt" :main "before"}]

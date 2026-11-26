@@ -1,0 +1,289 @@
+(ns rexg.windows-verify
+  "The windows mode end to end (rexg.windows, T225 stage 2): the hub on the
+  hidden test display (a headless sway) against a throwaway Rex server, one
+  Ghostty process holding a window per pane. bb verify runs it after the
+  one-window checks; bb verify:windows runs it alone.
+
+  Checks: the startup tabs open one window each in one Ghostty process,
+  each pane sized to its window and named after its tab; typing in a window
+  reaches its pane, and Ghostty's answer to the pane's question does not;
+  Super+D's rex -C ghostty-rex do mx.tab.select_3 focuses tab 3's window; a
+  closed window parks its pane, whose program goes on, and M-x Windows:
+  show every pane opens it again; a split opens a window; a project switch
+  repoints the windows; M-x Client: reload keeps them; a Kitty graphics
+  image reaches the window. Measured: echo and first paint through a relay
+  in a pty, the switch's paint time, and memory per window."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.string :as str]
+            [rexg.verify :as v]
+            [rexmux.e2e :as e2e]
+            [rexmux.testserver :as ts]))
+
+(def ^:private here (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
+(def display "ghostty-rex-windows")
+(def class "dev.engstrand.RexPane")
+(def results (atom []))
+(def measured (atom {}))
+
+(defn- check! [name ok & [detail]]
+  (swap! results conj {:name name :ok (boolean ok) :detail detail})
+  (println (if ok "PASS" "FAIL") (str "windows: " name) (if detail (str "- " detail) ""))
+  ok)
+
+(defn- measure! [k v] (swap! measured assoc k v) (println "MEASURE" k (pr-str v)) v)
+
+(defn- wait-for [ms f]
+  (loop [t 0]
+    (or (try (f) (catch Exception _ nil))
+        (when (< t ms) (Thread/sleep 100) (recur (+ t 100))))))
+
+(defn- in-display [& argv] (apply p/sh "test-display" "--name" display "exec" "--" argv))
+
+(defn- keys! [& ks]
+  (apply in-display "wtype" "-k" "Shift_L" "-s" "150"
+         (mapcat (fn [k] (concat (if (string? k) [k] ["-k" (second k)]) ["-s" "100"])) ks))
+  (Thread/sleep 300))
+
+(defn- api [s method & [params]]
+  (let [{:keys [exit out err]} (ts/rex! s "api" "call" method (json/generate-string (or params {})))]
+    (when-not (zero? exit) (throw (ex-info (str method ": " err) {})))
+    (json/parse-string out true)))
+
+(defn- session [s label] (some #(when (= label (:label %)) %) (:sessions (api s "session.list"))))
+(defn- view [s sid] (api s "session.view" {:session_id sid}))
+(defn- capture [s sid block] (:out (ts/rex! s "capture" "-s" sid "-b" block "--trim")))
+(defn- block-size [s sid block]
+  (let [r (api s "block.method" {:session_id sid :block_id block :method "size"})] [(:columns r) (:rows r)]))
+(defn- tabs [s sid] (vec (for [w (:windows (view s sid))] {:label (:label w) :block (:focused_block_id w) :id (:window_id w)})))
+(defn- foreground [s sid block]
+  (get-in (api s "block.method" {:session_id sid :block_id block :method "process"}) [:foreground :name]))
+
+(defn- windows
+  "The pane windows on the display: {:id :title :focused :rect}."
+  []
+  (let [t (json/parse-string (:out (in-display "swaymsg" "-t" "get_tree")) true)]
+    (vec (for [n (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) t) :when (= class (:app_id n))]
+           {:id (:id n) :title (:name n) :focused (:focused n) :rect (:rect n) :pid (:pid n)}))))
+
+(defn- window-titled [prefix] (some #(when (str/starts-with? (str (:title %)) prefix) %) (windows)))
+
+(defn- pss
+  "PSS in kB of PID, from smaps_rollup."
+  [pid]
+  (some->> (when pid (:out (p/sh "cat" (str "/proc/" pid "/smaps_rollup"))))
+           (re-find #"(?m)^Pss:\s+(\d+)") second parse-long))
+
+(defn- pids-of [pattern]
+  (keep #(some-> (re-find #"^\d+" (str/trim %)) parse-long)
+        (str/split-lines (str (:out (p/sh "pgrep" "-f" "--" pattern))))))
+
+(defn- pty-relay!
+  "rexg-render --relay as slot SLOT in a COLSxROWS pty made by script(1), as
+  a window would run it, collecting what it writes with times."
+  [env sock slot cols rows]
+  (let [proc (p/process {:env env :err :discard}
+                        "script" "-qfec" (str "stty cols " cols " rows " rows "; exec " (get env "REXG_RENDER") " --relay " sock " " slot) "/dev/null")
+        out (java.io.ByteArrayOutputStream.)
+        marks (atom [])
+        now #(quot (System/nanoTime) 1000000)]
+    (future (let [in (:out proc) buf (byte-array 65536)]
+              (loop [] (let [n (.read ^java.io.InputStream in buf)]
+                         (when (pos? n)
+                           (locking out (.write out buf 0 n) (swap! marks conj [(now) (.size out)]))
+                           (recur))))))
+    {:proc proc :in (:in proc) :now now
+     :size #(locking out (.size out))
+     :text #(locking out (String. (.toByteArray out) "UTF-8"))
+     :wait (fn [t0 pos needle ms]
+             (loop []
+               (let [b (locking out (.toByteArray out))
+                     t (String. ^bytes b (int pos) (int (- (alength ^bytes b) pos)) "ISO-8859-1")
+                     i (str/index-of t needle)]
+                 (cond i (- (some (fn [[tm sz]] (when (> sz (+ pos i)) tm)) @marks) t0)
+                       (> (- (now) t0) ms) nil
+                       :else (do (Thread/sleep 2) (recur))))))}))
+
+(defn- type! [{:keys [in]} s] (.write ^java.io.OutputStream in (.getBytes ^String s "UTF-8")) (.flush ^java.io.OutputStream in))
+
+(defn- median [xs] (when (seq xs) (nth (sort xs) (quot (count xs) 2))))
+(defn- pct [xs q] (when (seq xs) (nth (sort xs) (min (dec (count xs)) (int (* q (count xs)))))))
+
+(defn- echo-times
+  "Type N letters into the relay's pty one at a time and time each echo."
+  [{:keys [now size wait] :as r} n]
+  (vec (for [i (range n)
+             :let [c (str (char (+ 97 (mod i 26)))) t0 (now) pos (size)]]
+         (do (type! r c) (wait t0 pos c 2000)))))
+
+(defn- pixel
+  "The [r g b] at X Y on the display."
+  [x y]
+  (let [f (str (fs/create-temp-file {:suffix ".ppm"}))]
+    (in-display "grim" "-t" "ppm" "-g" (str x "," y " 1x1") f)
+    (let [b (fs/read-all-bytes f) n (alength b)]
+      (fs/delete f)
+      (mapv #(bit-and 0xff (aget b (- n (- 3 %)))) (range 3)))))
+
+(defn- start-hub! [root env]
+  (let [f (str root "/hub.sh")]
+    (spit f (str "#!/bin/sh\n" (str/join "\n" (for [[k x] env] (str "export " k "='" x "'")))
+                 "\ncd '" here "' && '" (fs/which "bb") "' -Xmx32m windows 2>>'" root "/hub.err'\n"
+                 ;; The session bus lives on after a reload, which starts a new hub.
+                 "sleep 100000\n"))
+    (fs/set-posix-file-permissions f "rwxr-xr-x")
+    (p/process {:out (str root "/hub.out") :err (str root "/hub.out")}
+               "test-display" "--name" display "exec" "--" "dbus-run-session" "--" f)))
+
+
+(defn- echo-phase!
+  "Echo and first paint through the relay, timed in a pty: a second hub on
+  a session of one shell tab, which opens no window (GHOSTTY_REX_OPEN=none),
+  so the relay started by hand for its slot 1 shows the pane."
+  [root s env check!]
+  (let [{:keys [session_id]} (api s "session.create" {:label "echo" :initial_windows [{:window_label "sh" :layout {:block {:flavor "com.superlogical.terminal.shell" :options {:command ["bash" "--norc" "--noprofile"] :cwd (:root s)}}}}]})
+        sock2 (str root "/hub2.sock")
+        env2 (merge env {"GHOSTTY_REX_WINDOWS_SOCKET" sock2 "GHOSTTY_REX_OPEN" "none" "GHOSTTY_REX_WM" "none"
+                         "REXG_LOG" (str root "/hub2.log")})
+        hub2 (p/process {:env env2 :dir here :out (str root "/hub2.out") :err (str root "/hub2.out")}
+                        (str (fs/which "bb")) "-Xmx32m" "windows" "--session" session_id)]
+    (try
+      (let [slot (wait-for 20000 #(second (re-find #"slot :open (\d+)" (:out (p/sh "cat" (str root "/hub2.log"))))))
+            _ (check! "a second hub reserves a slot for the echo session" slot)
+            r (pty-relay! env2 sock2 slot 120 30)
+            t0 ((:now r))
+            painted ((:wait r) t0 0 "$ " 5000)]
+        (measure! :first-paint-ms painted)
+        (check! "a relay paints its pane within 300 ms" (and painted (< painted 300)) (str painted " ms"))
+        (Thread/sleep 1000)
+        (let [times (vec (remove nil? (echo-times r 360)))]
+          (measure! :echo-ms {:median (median times) :p90 (pct times 0.9) :n (count times)})
+          (check! "echo: 360 keys come back" (= 360 (count times)) (count times)))
+        (measure! :pss-kb-echo {:hub (pss (.pid ^Process (:proc hub2))) :relay (pss (first (pids-of (str "--relay " sock2))))})
+        (p/destroy-tree (:proc r)))
+      (finally (p/destroy-tree hub2)))))
+
+(defn run!
+  "The windows checks, logs and screenshots in ROOT."
+  [root]
+  (let [bin (e2e/stubs! (str root "/stubs"))
+        s (ts/start! {:path-prepend bin})
+        config (str root "/config.edn")
+        _ (v/config! s config)
+        _ (in-display "true")
+        wd (str/trim (:out (in-display "sh" "-c" "printf %s \"$WAYLAND_DISPLAY\"")))
+        wd (if (str/starts-with? wd "/") wd (str (System/getenv "XDG_RUNTIME_DIR") "/" wd))
+        sock (str root "/hub.sock")
+        env (merge (v/client-env s root config)
+                   {"WAYLAND_DISPLAY" wd "GHOSTTY_REX_WINDOWS_SOCKET" sock "GHOSTTY_REX_WM" "sway"
+                    "REXG_LOG" (str root "/hub.log")})
+        do! (fn [& args] (apply ts/rex! s "-C" "ghostty-rex" "do" args))
+        shot! #(in-display "grim" (str root "/" % ".png"))
+        t-start (System/currentTimeMillis)
+        hub (start-hub! root env)]
+    (try
+      (let [sid (:session_id (wait-for 20000 #(session s "main")))
+            _ (check! "the hub makes the startup session" sid)
+            ts (wait-for 10000 #(let [t (tabs s sid)] (when (= 4 (count t)) t)))
+            ws (wait-for 20000 #(let [w (windows)] (when (= 4 (count w)) w)))]
+        (check! "each startup tab opens a window of class dev.engstrand.RexPane" ws (pr-str (map :title (windows))))
+        (measure! :startup-windows-ms (- (System/currentTimeMillis) t-start))
+        (Thread/sleep 2000)
+        (measure! :ghostty-pss-kb-4-windows (pss (first (pids-of (str "--class=" class " --gtk")))))
+        (check! "the windows are one Ghostty process" (= 1 (count (distinct (map :pid (windows))))) (pr-str (distinct (map :pid (windows)))))
+        (check! "each window is named after its tab: 1 shell .. 4 jjui"
+                (wait-for 10000 #(= #{"1 " "2 bbh" "3 pi" "4 jjui"}
+                                    (set (map (fn [w] (if (str/starts-with? (:title w) "1 ") "1 " (:title w))) (windows)))))
+                (pr-str (map :title (windows))))
+        (check! "each stub's pane shows in its window and is sized to it"
+                (wait-for 15000 #(every? (fn [{:keys [block]}] (let [[c r] (block-size s sid block)] (and (< c 80) (> r 24)))) ts))
+                (pr-str (map #(block-size s sid (:block %)) ts)))
+        (shot! "01-startup")
+        ;; Typing into tab 1's window.
+        (in-display "swaymsg" "[title=\"^1 \"] focus")
+        (Thread/sleep 500)
+        (let [shell (:block (first ts))]
+          (keys! "echo win-$(math 6 x 7)" [:key "Return"])
+          (check! "typing in a window reaches its pane" (wait-for 5000 #(str/includes? (capture s sid shell) "win-42")))
+          (keys! "bash --norc -c 'printf \"\\033[c\"; read -rs -d c r; sleep 1; echo da-answered'" [:key "Return"])
+          (wait-for 6000 #(str/includes? (capture s sid shell) "da-answered"))
+          (Thread/sleep 800)
+          (let [tail (last (str/split-lines (capture s sid shell)))]
+            (check! "Ghostty's answer to the pane's question is not typed into it"
+                    (and (str/includes? (capture s sid shell) "da-answered") (not (re-find #"\d;\d+c|\?6" tail))) (pr-str tail)))
+          ;; Kitty graphics pass straight through: a 40x40 red square at the top left.
+          (keys! "clear; printf '\\033_Ga=T,f=24,s=1,v=1,c=8,r=4;/wAA\\033\\\\'; sleep 5" [:key "Return"])
+          (Thread/sleep 1500)
+          (shot! "02-kitty-image")
+          (let [{:keys [x y]} (:rect (window-titled "1 "))
+                px (pixel (+ x 12) (+ y 12))]
+            (check! "a Kitty graphics image reaches the window (pictures pass through)" (and (> (first px) 200) (< (second px) 60)) (pr-str px)))
+          (Thread/sleep 4000)
+          ;; Super+D.
+          (do! "mx.tab.select_3")
+          (check! "rex -C ghostty-rex do mx.tab.select_3 focuses tab 3's window"
+                  (wait-for 5000 #(str/starts-with? (str (:title (some (fn [w] (when (:focused w) w)) (windows)))) "3 pi"))
+                  (pr-str (map (juxt :title :focused) (windows))))
+          ;; Closing a window parks its pane.
+          (in-display "swaymsg" "[title=\"^4 jjui\"] kill")
+          (check! "a closed window stays closed" (do (Thread/sleep 1500) (not (window-titled "4 jjui"))))
+          (check! "its pane and program go on in Rex" (= "jjui" (:label (nth (tabs s sid) 3))) (pr-str (map :label (tabs s sid))))
+          (do! "mx.windows.show")
+          (check! "M-x Windows: show every pane opens it again" (wait-for 8000 #(window-titled "4 jjui")))
+          ;; A split opens a window.
+          (api s "session.focus_window" {:session_id sid :window_id (:id (first ts))})
+          (Thread/sleep 400)
+          (do! "mx.pane.split_right")
+          (check! "a split opens a fifth window" (wait-for 8000 #(= 5 (count (windows)))) (pr-str (map :title (windows))))
+          (Thread/sleep 1500)
+          (let [ps (concat (pids-of "bb -Xmx32m windows") (pids-of (str "--class=" class)) (pids-of "rexg-render --relay"))
+                hub-pid (first (pids-of "bb -Xmx32m windows"))
+                gh (first (pids-of (str "--class=" class)))
+                relays (pids-of "rexg-render --relay")]
+            (measure! :pss-kb {:hub (pss hub-pid) :ghostty (pss gh) :relays (mapv pss relays) :windows (count (windows))})
+            (check! "each relay stays under 3 MB" (every? #(< (or (pss %) 0) 3072) relays) (pr-str (mapv pss relays))))
+          (shot! "03-split")
+          ;; The hub reloads; the windows stay and work.
+          (let [before (set (map :id (windows)))]
+            (do! "mx.client.reload")
+            (Thread/sleep 6000)
+            (check! "M-x Client: reload keeps every window" (= before (set (map :id (windows)))) (pr-str [before (map :id (windows))]))
+            (in-display "swaymsg" "[title=\"^1 \"] focus")
+            (Thread/sleep 400)
+            (keys! "echo after-$(math 7 x 6)" [:key "Return"])
+            (check! "typing works after the reload" (wait-for 5000 #(str/includes? (capture s sid shell) "after-42"))))
+          ;; A project switch repoints the windows.
+          (let [project (str (:root s) "/projects/demo")
+                _ (fs/create-dirs project)
+                t0 (System/currentTimeMillis)]
+            (do! "mx.session.open_project" (str "dir=" project))
+            (let [sid2 (:session_id (wait-for 20000 #(session s "demo")))]
+              (check! "a project switch makes the project's session" sid2)
+              (check! "its tabs show in the same windows"
+                      (wait-for 15000 #(and (= 4 (count (windows))) (some (fn [w] (str/includes? (:title w) "demo")) (windows))))
+                      (pr-str (map :title (windows))))
+              (measure! :project-switch-ms (- (System/currentTimeMillis) t0))
+              (shot! "04-project")
+              (do! "mx.session.last")
+              (check! "Alt+Space TAB ` goes back" (wait-for 10000 #(some (fn [w] (= "2 bbh" (:title w))) (windows)))
+                      (pr-str (map :title (windows)))))))
+        (p/destroy-tree hub)
+        (Thread/sleep 1000)
+        (echo-phase! root s env check!))
+      (finally
+        (p/destroy-tree hub)
+        (in-display "pkill" "-f" (str "class=" class))
+        (in-display "pkill" "-f" "rexg-render --relay")
+        (try (ts/stop! s) (catch Exception _ nil))))))
+
+(defn -main [& args]
+  (let [root (str (fs/create-temp-dir {:prefix "ghostty-rex-windows-"}))]
+    (println "windows run in" root)
+    (try (run! root) (catch Throwable e (check! "the run" false (ex-message e))))
+    (p/sh "test-display" "--name" display "stop")
+    (let [failed (remove :ok @results)]
+      (spit (str root "/results.edn") (pr-str {:results @results :measured @measured}))
+      (println (format "windows: %d checks, %d failed; logs in %s" (count @results) (count failed) root))
+      (when (and (empty? failed) (not (some #{"--keep"} args))) (fs/delete-tree root))
+      (System/exit (if (empty? failed) 0 1)))))

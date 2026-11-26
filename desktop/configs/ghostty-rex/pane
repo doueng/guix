@@ -1,0 +1,5 @@
+# The windows mode's pane windows (desktop/build/ghostty-rex, rexg.windows):
+# one Ghostty process of class dev.engstrand.RexPane, loaded after your own
+# Ghostty config. Closing a window parks its pane in Rex, nothing is lost, so
+# Ghostty need not ask; Super+B opens it again.
+confirm-close-surface = false

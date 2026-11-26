@@ -5,6 +5,9 @@
          pane {:doc "One Rex pane in this terminal, a popped-out pane's window runs this. Args: --session S --block B [--address A] [--render PATH]."
                :requires ([rexg.pane])
                :task (apply rexg.pane/-main *command-line-args*)}
+         windows {:doc "The windows mode's hub: every Rex pane a Ghostty window of its own, Hyprland the layout (ghostty-rex windows runs this). Args: [--session S] [--render PATH]."
+                  :requires ([rexg.windows])
+                  :task (apply rexg.windows/-main *command-line-args*)}
          build {:doc "Compile rexg-render into target/ (make build NAME=ghostty-rex)."
                 :task (load-file "build.bb")}
          test {:doc "Unit and property tests of the client: keys, model, hints, screen (fast; make lint runs them)."
@@ -30,6 +33,9 @@
          bombadil:cursor {:doc "Only bb verify's cursor spec (test/bombadil/cursor.ts, T223): Bombadil switches modes, tabs, overlays and sizes and checks the drawn cursor. Args: [--time N] [--keep]."
                           :requires ([rexg.verify])
                           :task (apply rexg.verify/cursor-main *command-line-args*)}
+         verify:windows {:doc "Only the windows mode's live checks (test/rexg/windows_verify.clj): the hub, a window per pane in one Ghostty, on the hidden display (bb verify runs them too). Args: [--keep]."
+                         :requires ([rexg.windows-verify])
+                         :task (apply rexg.windows-verify/-main *command-line-args*)}
          verify {:doc "Live tests: the client in Ghostty on the hidden test display against a throwaway Rex server, then Bombadil (make verify ONLY=ghostty-rex). Args: [--keep]."
                  :requires ([rexg.verify])
                  :task (apply rexg.verify/-main *command-line-args*)}}}

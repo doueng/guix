@@ -26,6 +26,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <sys/un.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -987,34 +990,71 @@ static void on_term(int sig) { (void)sig; restore(); _exit(0); }
 
 static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000L; }
 
-// ---- rexg-render --vt: the first paint of a popped-out pane ----
-// stdin is one pane's data stream with Rex's messages taken out (a Ghostty
-// snapshot, then live VT); stdout is the pane's own Ghostty window. The
-// snapshot is decoded once and printed as the escape codes that make it,
-// history first, so Ghostty's copy starts exactly where Rex's live bytes go
-// on; then the bytes pass through untouched. No terminal stays in memory.
-typedef struct { uint8_t *fed; size_t len, cap, given; int eof; } VtRd;
+// ---- the first paint of a pane window: --vt and --relay ----
+// A pane window's stream is a Ghostty snapshot, then live VT. The snapshot
+// is decoded once and printed as the escape codes that make it, history
+// first, so the window's own Ghostty starts exactly where Rex's live bytes
+// go on; then the bytes pass through untouched. No terminal stays in memory.
+// VtRd's fill appends the stream's next bytes to fed; false aborts the paint.
+typedef struct VtRd VtRd;
+struct VtRd { uint8_t *fed; size_t len, cap, given; int eof; bool (*fill)(VtRd *); void *u; };
+static void vt_grow(VtRd *r, size_t need) {
+  if (r->cap - r->len < need) { r->cap = r->cap * 2 + need + (1 << 20); r->fed = realloc(r->fed, r->cap); }
+}
 static bool vt_rd(void *u, uint8_t *buf, size_t cap, size_t *out) {
   VtRd *r = u;
-  if (r->given == r->len && !r->eof) {
-    if (r->cap - r->len < (1 << 20)) { r->cap = r->cap * 2 + (1 << 20); r->fed = realloc(r->fed, r->cap); }
-    ssize_t n;
-    do n = read(0, r->fed + r->len, r->cap - r->len); while (n < 0 && errno == EINTR);
-    if (n < 0) return false;
-    if (n == 0) r->eof = 1; else r->len += (size_t)n;
-  }
+  if (r->given == r->len && !r->eof && !r->fill(r)) return false;
   size_t k = r->len - r->given < cap ? r->len - r->given : cap;
   memcpy(buf, r->fed + r->given, k); r->given += k;
   *out = k;
   return true;
 }
-static bool vt_out(void *u, const uint8_t *b, size_t n) { (void)u; write_all(1, b, n); return true; }
+// In the windows mode the hub names each window after its tab (w frames),
+// so the programs' own titles (OSC 0, 1 and 2) are dropped on the way to
+// the window; Rex still has them, and the tab names use them. tf_write keeps
+// a sequence cut between two reads until it can tell.
+static struct { int st; uint8_t held[8]; int nh; } tf;
+static bool relay_titles_off;
+static void tf_reset(void) { tf.st = 0; tf.nh = 0; }
+static void tf_write(int fd, const uint8_t *b, size_t n) {
+  uint8_t *o = malloc(n + sizeof tf.held); size_t k = 0;
+  for (size_t i = 0; i < n;) {
+    uint8_t c = b[i];
+    switch (tf.st) {
+    case 0:  // text
+      if (c == 0x1b) { tf.held[0] = c; tf.nh = 1; tf.st = 1; } else o[k++] = c;
+      i++; break;
+    case 1:  // ESC
+      if (c == ']') { tf.held[tf.nh++] = c; tf.st = 2; i++; }
+      else { memcpy(o + k, tf.held, (size_t)tf.nh); k += (size_t)tf.nh; tf.nh = 0; tf.st = 0; }
+      break;
+    case 2:  // ESC ] and digits
+      if (c >= '0' && c <= '9' && tf.nh < 5) { tf.held[tf.nh++] = c; i++; }
+      else if (c == ';' && tf.nh == 3 && tf.held[2] >= '0' && tf.held[2] <= '2') { tf.nh = 0; tf.st = 3; i++; }
+      else { memcpy(o + k, tf.held, (size_t)tf.nh); k += (size_t)tf.nh; tf.nh = 0; tf.st = 0; }
+      break;
+    case 3:  // a title, dropped up to BEL or ST
+      if (c == 0x07) tf.st = 0; else if (c == 0x1b) tf.st = 4;
+      i++; break;
+    default:  // ESC inside the title: ST ends it, anything else starts anew
+      if (c == '\\') { tf.st = 0; i++; } else { tf.held[0] = 0x1b; tf.nh = 1; tf.st = 1; }
+      break;
+    }
+  }
+  write_all(fd, o, k);
+  free(o);
+}
+static bool vt_out(void *u, const uint8_t *b, size_t n) {
+  if (relay_titles_off) tf_write(*(int *)u, b, n); else write_all(*(int *)u, b, n);
+  return true;
+}
 
-static int vt_main(void) {
-  signal(SIGPIPE, SIG_IGN);
-  VtRd r = { NULL, 0, 0, 0, 0 };
+// Decode the snapshot R reads and print it to FD. Returns 1 when printed, 0
+// when the snapshot did not decode, -1 when fill aborted. Either way the
+// bytes the decoder read past the snapshot are left in R from r->given.
+static int vt_paint(VtRd *r, int fd) {
   GhosttySnapshotDecoder dec = NULL; GhosttyTerminal term = NULL;
-  GhosttyReader reader = { vt_rd, &r };
+  GhosttyReader reader = { vt_rd, r };
   GhosttyResult res = GHOSTTY_SUCCESS;
   size_t off = 0;
   // A snapshot can end inside an escape sequence the live bytes finish; the
@@ -1023,36 +1063,57 @@ static int vt_main(void) {
   if (ghostty_snapshot_decoder_new(NULL, &dec, reader) != GHOSTTY_SUCCESS ||
       ghostty_snapshot_decoder_set(dec, GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION, &yes) != GHOSTTY_SUCCESS ||
       ghostty_snapshot_decoder_ready(dec, &term) != GHOSTTY_SUCCESS) {
-    fprintf(stderr, "rexg-render --vt: the snapshot did not decode\n");
-    return 1;
+    if (dec) ghostty_snapshot_decoder_free(dec);
+    return r->eof < 0 ? -1 : 0;
   }
   do res = ghostty_snapshot_decoder_next(dec); while (res == GHOSTTY_SUCCESS);
   if (res != GHOSTTY_NO_VALUE ||
       ghostty_snapshot_decoder_get(dec, GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET, &off) != GHOSTTY_SUCCESS) {
-    fprintf(stderr, "rexg-render --vt: the snapshot did not decode\n");
-    return 1;
+    ghostty_snapshot_decoder_free(dec);
+    ghostty_terminal_free(term);
+    return r->eof < 0 ? -1 : 0;
   }
   // A window shown before (a reconnect) starts over: normal screen, modes
   // reset, screen and history cleared.
   const char *reset = "\x1b[?1049l\x1b[!p\x1b[0m\x1b[H\x1b[2J\x1b[3J";
-  write_all(1, (const uint8_t *)reset, strlen(reset));
+  write_all(fd, (const uint8_t *)reset, strlen(reset));
   GhosttyFormatter f = NULL;
   GhosttyFormatterFormat emit = GHOSTTY_FORMATTER_FORMAT_VT;
   // Everything but the palette, so Ghostty keeps its own theme.
   GhosttyFormatterExtras extras = GHOSTTY_FORMATTER_EXTRAS_ALL & ~GHOSTTY_FORMATTER_EXTRA_PALETTE;
-  GhosttyWriter w = { vt_out, NULL };
-  if (ghostty_formatter_terminal_new(NULL, &f, term) != GHOSTTY_SUCCESS ||
-      ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_EMIT, &emit) != GHOSTTY_SUCCESS ||
-      ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_EXTRAS, &extras) != GHOSTTY_SUCCESS ||
-      ghostty_formatter_format(f, w) != GHOSTTY_SUCCESS ||
-      ghostty_terminal_continuation_write(term, w) != GHOSTTY_SUCCESS) {
-    fprintf(stderr, "rexg-render --vt: the screen did not format\n");
-    return 1;
-  }
-  ghostty_formatter_free(f);
+  GhosttyWriter w = { vt_out, &fd };
+  int ok = ghostty_formatter_terminal_new(NULL, &f, term) == GHOSTTY_SUCCESS &&
+           ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_EMIT, &emit) == GHOSTTY_SUCCESS &&
+           ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_EXTRAS, &extras) == GHOSTTY_SUCCESS &&
+           ghostty_formatter_format(f, w) == GHOSTTY_SUCCESS &&
+           ghostty_terminal_continuation_write(term, w) == GHOSTTY_SUCCESS;
+  if (f) ghostty_formatter_free(f);
   ghostty_snapshot_decoder_free(dec);
   ghostty_terminal_free(term);
-  if (off < r.len) write_all(1, r.fed + off, r.len - off);
+  r->given = off < r->len ? off : r->len;
+  return ok ? 1 : 0;
+}
+
+// rexg-render --vt: stdin is one pane's data stream with Rex's messages
+// taken out; stdout is the pane's own Ghostty window (ghostty-rex pane).
+static bool vt_fill_stdin(VtRd *r) {
+  vt_grow(r, 1 << 20);
+  ssize_t n;
+  do n = read(0, r->fed + r->len, r->cap - r->len); while (n < 0 && errno == EINTR);
+  if (n < 0) return false;
+  if (n == 0) r->eof = 1; else r->len += (size_t)n;
+  return true;
+}
+
+static int vt_main(void) {
+  signal(SIGPIPE, SIG_IGN);
+  VtRd r = { NULL, 0, 0, 0, 0, vt_fill_stdin, NULL };
+  int ok = vt_paint(&r, 1);
+  if (ok != 1) {
+    fprintf(stderr, "rexg-render --vt: the snapshot did not decode\n");
+    return 1;
+  }
+  if (r.given < r.len) write_all(1, r.fed + r.given, r.len - r.given);
   free(r.fed);
   uint8_t b[65536];
   for (;;) {
@@ -1063,8 +1124,180 @@ static int vt_main(void) {
   }
 }
 
+// ---- rexg-render --relay SOCKET SLOT: a pane window of the windows mode ----
+// One Ghostty window per Rex pane, all in one Ghostty process; the bb hub
+// (rexg.windows) holds the Rex connections and streams. This relay is the
+// window's whole program: it connects to the hub's socket, says which slot it
+// is and its size, paints each stream the hub starts, passes the live bytes
+// to the terminal and the terminal's input back. Frames both ways are a type
+// byte, a 4-byte big-endian length and the payload.
+//   hub to relay: p (a stream starts: its snapshot and VT follow as d), d
+//                 (stream bytes), w (bytes for the terminal as they are: a
+//                 title), q (the pane is gone: close the window).
+//   relay to hub: h "SLOT COLS ROWS" (on each connect), k (input bytes),
+//                 s "COLS ROWS" (the window's new size).
+// While the hub restarts (M-x Client: reload) the relay connects again for
+// 20 s, so the window stays.
+typedef struct { int fd; uint8_t *b; size_t start, end, cap; } Conn;
+
+static int relay_connect(const char *path) {
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+  struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX;
+  strncpy(a.sun_path, path, sizeof a.sun_path - 1);
+  if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); return -1; }
+  return fd;
+}
+
+static void relay_send(int fd, char type, const void *p, size_t n) {
+  uint8_t h[5] = { (uint8_t)type, (uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n };
+  struct iovec v[2] = { { h, 5 }, { (void *)p, n } };
+  size_t left = 5 + n;
+  while (left) {
+    ssize_t k = writev(fd, v, 2);
+    if (k < 0) { if (errno == EINTR) continue; return; }
+    left -= (size_t)k;
+    for (int i = 0; i < 2; i++) {
+      size_t t = (size_t)k < v[i].iov_len ? (size_t)k : v[i].iov_len;
+      v[i].iov_base = (uint8_t *)v[i].iov_base + t; v[i].iov_len -= t; k -= (ssize_t)t;
+    }
+  }
+}
+
+static void relay_size(int fd) {
+  struct winsize ws;
+  if (ioctl(0, TIOCGWINSZ, &ws) < 0 || !ws.ws_col) return;
+  char s[32]; int n = snprintf(s, sizeof s, "%d %d", ws.ws_col, ws.ws_row);
+  relay_send(fd, 's', s, (size_t)n);
+}
+
+// A whole frame at the front of C's buffer, or none: its type, payload and length.
+static bool conn_frame(Conn *c, char *type, uint8_t **p, size_t *n) {
+  if (c->end - c->start < 5) return false;
+  uint8_t *h = c->b + c->start;
+  size_t len = ((size_t)h[1] << 24) | ((size_t)h[2] << 16) | ((size_t)h[3] << 8) | h[4];
+  if (c->end - c->start < 5 + len) return false;
+  *type = (char)h[0]; *p = h + 5; *n = len;
+  c->start += 5 + len;
+  return true;
+}
+
+// Read what the socket has into C's buffer: false at the end or an error.
+static bool conn_read(Conn *c) {
+  if (c->start == c->end) c->start = c->end = 0;
+  if (c->cap - c->end < 65536) {
+    if (c->start) { memmove(c->b, c->b + c->start, c->end - c->start); c->end -= c->start; c->start = 0; }
+    if (c->cap - c->end < 65536) { c->cap = c->cap * 2 + 65536; c->b = realloc(c->b, c->cap); }
+  }
+  ssize_t n;
+  do n = read(c->fd, c->b + c->end, c->cap - c->end); while (n < 0 && errno == EINTR);
+  if (n <= 0) return false;
+  c->end += (size_t)n;
+  return true;
+}
+
+// During a paint the snapshot's bytes come from the hub's d frames: block
+// for the next. A new p starts the paint over; q or a lost hub aborts it.
+static int relay_quit;
+static bool relay_restart;
+static bool relay_fill(VtRd *r) {
+  Conn *c = r->u;
+  for (;;) {
+    char t; uint8_t *p; size_t n;
+    while (conn_frame(c, &t, &p, &n)) {
+      if (t == 'd') { vt_grow(r, n); memcpy(r->fed + r->len, p, n); r->len += n; return true; }
+      if (t == 'w') write_all(1, p, n);
+      else if (t == 'p') { relay_restart = true; r->eof = -1; return false; }
+      else if (t == 'q') { relay_quit = 1; r->eof = -1; return false; }
+    }
+    if (!conn_read(c)) { r->eof = -1; return false; }
+  }
+}
+
+static void relay_restore(void) { if (have_saved) tcsetattr(0, TCSANOW, &saved); }
+static void relay_term(int sig) { (void)sig; relay_restore(); _exit(0); }
+
+static int relay_main(const char *path, const char *slot) {
+  signal(SIGPIPE, SIG_IGN);
+  signal(SIGTERM, relay_term); signal(SIGHUP, relay_term);
+  if (pipe(winch) < 0) return 1;
+  fcntl(winch[0], F_SETFL, O_NONBLOCK);
+  signal(SIGWINCH, on_winch);
+  if (tcgetattr(0, &saved) == 0) {
+    have_saved = 1;
+    struct termios t = saved; cfmakeraw(&t); tcsetattr(0, TCSANOW, &t);
+  }
+  relay_titles_off = !getenv("REXG_RELAY_TITLES");
+  // The hub finds this window by this title until it names it, again after
+  // each connect (a reloaded hub finds the windows it did not open).
+  char title[160]; int tn = snprintf(title, sizeof title, "\x1b]2;rexg-slot %s\x07", slot);
+  Conn c = { -1, NULL, 0, 0, 0 };
+  uint8_t in[65536];
+  long lost = 0;
+  for (;;) {
+    if (c.fd < 0) {
+      c.fd = relay_connect(path);
+      if (c.fd < 0) {
+        if (!lost) lost = now_ms();
+        if (now_ms() - lost > 20000) { relay_restore(); return 0; }
+        usleep(250000);
+        continue;
+      }
+      lost = 0; c.start = c.end = 0;
+      write_all(1, (const uint8_t *)title, (size_t)tn);
+      struct winsize ws; memset(&ws, 0, sizeof ws); ioctl(0, TIOCGWINSZ, &ws);
+      char h[160]; int hn = snprintf(h, sizeof h, "%s %d %d", slot, ws.ws_col, ws.ws_row);
+      relay_send(c.fd, 'h', h, (size_t)hn);
+    }
+    char t; uint8_t *p; size_t n;
+    bool gone = false;
+    while (!gone && conn_frame(&c, &t, &p, &n)) {
+      if (t == 'd') { if (relay_titles_off) tf_write(1, p, n); else write_all(1, p, n); }
+      else if (t == 'w') write_all(1, p, n);
+      else if (t == 'q') { relay_restore(); return 0; }
+      else if (t == 'p') {
+        // Paint the new stream; a newer p met while painting starts it over.
+        for (;;) {
+          VtRd r = { NULL, 0, 0, 0, 0, relay_fill, &c };
+          relay_restart = false;
+          tf_reset();
+          int ok = vt_paint(&r, 1);
+          if (ok == 1 || ok == 0) {
+            // A stream that is not a snapshot still shows: as it came.
+            if (ok == 0) r.given = 0;
+            if (r.given < r.len) { int one = 1; vt_out(&one, r.fed + r.given, r.len - r.given); }
+          }
+          free(r.fed);
+          if (relay_quit) { relay_restore(); return 0; }
+          if (ok == -1 && relay_restart) continue;
+          if (ok == -1) gone = true;
+          break;
+        }
+      }
+    }
+    if (gone) { close(c.fd); c.fd = -1; continue; }
+    struct pollfd fds[3] = { { 0, POLLIN, 0 }, { c.fd, POLLIN, 0 }, { winch[0], POLLIN, 0 } };
+    int r = poll(fds, 3, -1);
+    if (r < 0 && errno != EINTR) break;
+    if (fds[2].revents & POLLIN) { char b[64]; while (read(winch[0], b, sizeof b) > 0) {} relay_size(c.fd); }
+    if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+      if (!conn_read(&c)) { close(c.fd); c.fd = -1; continue; }
+    }
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t k = read(0, in, sizeof in);
+      if (k < 0 && errno == EINTR) continue;
+      // The window closed: so does the relay, which tells the hub.
+      if (k <= 0) break;
+      relay_send(c.fd, 'k', in, (size_t)k);
+    }
+  }
+  relay_restore();
+  return 0;
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "--vt")) return vt_main();
+  if (argc > 3 && !strcmp(argv[1], "--relay")) return relay_main(argv[2], argv[3]);
   ctl = stderr;
   const char *sync_env = getenv("REXG_SYNC");
   if (sync_env && !strcmp(sync_env, "0")) sync_out = 0;

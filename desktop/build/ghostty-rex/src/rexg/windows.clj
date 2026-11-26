@@ -1,0 +1,522 @@
+(ns rexg.windows
+  "ghostty-rex windows mode (T225 stage 2, docs/ghostty-rex-one-parser.html):
+  every Rex pane is a Ghostty window of its own, and Hyprland tiles them.
+  Two parsers per pane, Rex's and that window's Ghostty; no rexg-render
+  compositor and no chrome drawn by us.
+
+  This bb process is the hub. It holds the Rex connections, the model
+  (rexg.model with :all-panes) and the sidecar, as the one-window client
+  does, and serves a Unix socket the windows' relays connect to. Each window
+  runs rexg-render --relay SOCKET SLOT in one shared Ghostty process (class
+  dev.engstrand.RexPane, started once with --initial-window=false).
+
+  rexg.slots says which window shows which pane. For a pane the hub takes
+  the block, sizes it to its window, waits for Rex's answer, then connects
+  the stream, so the snapshot the relay paints is at the window's size. The
+  stream's bytes go from its reader thread straight to the relay; keys go
+  from the relay's reader thread straight to Rex, less Ghostty's second
+  answers to the program's questions (rexg.replies). A window the person
+  closes parks its pane: the program goes on in Rex, and M-x Windows: show
+  every pane (Super+B) opens it again. rexg.hypr places the windows."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]
+            [rexg.hypr :as hypr]
+            [rexg.main :as main]
+            [rexg.model :as model]
+            [rexg.pane :as pane]
+            [rexg.replies :as replies]
+            [rexg.rex :as rex]
+            [rexg.slots :as slots]
+            [rexg.ws :as ws]
+            [rexmux.proto :as proto]
+            [rexmux.sidecar :as sidecar])
+  (:import [java.io DataInputStream DataOutputStream]
+           [java.net StandardProtocolFamily UnixDomainSocketAddress]
+           [java.nio.channels Channels ServerSocketChannel]
+           [java.util.concurrent LinkedBlockingQueue]))
+
+(def window-class "dev.engstrand.RexPane")
+
+(defn socket-path
+  "The hub's socket: GHOSTTY_REX_WINDOWS_SOCKET, else one per Wayland display
+  in the runtime directory."
+  []
+  (or (not-empty (System/getenv "GHOSTTY_REX_WINDOWS_SOCKET"))
+      (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
+           "/ghostty-rex-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock")))
+
+;; ---- relay frames: a type byte, a 4-byte big-endian length, the payload ----
+
+(defn frame-bytes ^bytes [type ^bytes payload]
+  (let [n (alength payload)
+        out (byte-array (+ 5 n))]
+    (aset out 0 (unchecked-byte (int type)))
+    (aset out 1 (unchecked-byte (bit-shift-right n 24)))
+    (aset out 2 (unchecked-byte (bit-shift-right n 16)))
+    (aset out 3 (unchecked-byte (bit-shift-right n 8)))
+    (aset out 4 (unchecked-byte n))
+    (System/arraycopy payload 0 out 5 n)
+    out))
+
+(defn send!
+  "Send a frame to relay connection C; false when it is gone."
+  [{:keys [^java.io.OutputStream out lock]} type ^bytes payload]
+  (try (locking lock (.write out (frame-bytes type payload)) (.flush out)) true
+       (catch Exception _ false)))
+
+(defn read-frame
+  "The next frame from IN as [type-char payload], or nil at the end."
+  [^DataInputStream in]
+  (try (let [t (.readUnsignedByte in)
+             n (.readInt in)
+             b (byte-array n)]
+         (.readFully in b)
+         [(char t) b])
+       (catch java.io.IOException _ nil)))
+
+(defn title-bytes
+  "The escape code that names a window TITLE, control characters dropped."
+  ^bytes [title]
+  (.getBytes (str "\u001b]2;" (str/replace (str title) #"[\u0000-\u001f\u007f]" " ") "\u0007") "UTF-8"))
+
+(defn join-bytes ^bytes [^bytes a ^bytes b]
+  (let [r (byte-array (+ (alength a) (alength b)))]
+    (System/arraycopy a 0 r 0 (alength a))
+    (System/arraycopy b 0 r (alength a) (alength b))
+    r))
+
+;; ---- Ghostty ----
+
+(defn pane-config
+  "desktop/configs/ghostty-rex/pane, loaded after the person's Ghostty
+  config: no question on close, since a closed window parks its pane."
+  []
+  (let [linked (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "ghostty-rex" "pane"))
+        here (str (fs/normalize (fs/path (fs/parent (System/getProperty "babashka.config")) ".." ".." "configs" "ghostty-rex" "pane")))]
+    (some #(when (fs/exists? %) %) [linked here])))
+
+(defn ghostty-argv
+  "The one Ghostty process every pane window lives in."
+  [class conf]
+  (cond-> ["ghostty" (str "--class=" class) "--gtk-single-instance=true"
+           "--initial-window=false" "--quit-after-last-window-closed=false"]
+    conf (conj (str "--config-file=" conf))))
+
+(defn ghostty-running?
+  "Whether a Ghostty process of CLASS is up: one this hub started, or one
+  an earlier hub left with its windows (M-x Client: reload)."
+  [class]
+  (zero? (:exit (p/sh "pgrep" "-f" "--" (str "--class=" class " --gtk-single-instance=true")))))
+
+(defn new-window-argv [class render sock slot]
+  ["ghostty" "+new-window" (str "--class=" class) "-e" render "--relay" sock (str slot)])
+
+(defn window-title
+  "The title of BLOCK's window, which Hyprland's group bar shows: for a
+  tab's first pane the tab's number and name, else the pane's program and
+  directory; an agent's state icon first."
+  [m block]
+  (let [v (model/view m)
+        tabs (:windows v)
+        i (first (keep-indexed (fn [i w] (when (some #(= block (:block %)) (:tiles w)) i)) tabs))
+        w (when i (nth tabs i))
+        agent (some #(when (= block (:block %)) %) (:agents m))]
+    (when w
+      (str (when agent (str (model/icon (:state agent)) " "))
+           (if (= block (:block (first (:tiles w))))
+             (str (inc i) " " (or (model/tab-label m w) ""))
+             (or (model/pane-title m block) "pane"))))))
+
+;; ---- the hub ----
+
+(defn run
+  "Run the hub. OPTS: :render (rexg-render), :config, :label, :session,
+  :class (the windows' class), :wm (rexg.hypr's window manager, nil for none)."
+  [{:keys [render config label session class wm grace-ms]}]
+  (let [class (or class window-class)
+        sock (socket-path)
+        cfg (assoc (main/load-config (or config (main/config-path)))
+                   :extra-commands [main/reload-command
+                                    {:id :windows/show :title "Windows: show every pane" :category "pane" :source :local
+                                     :doc "Open a window again for each pane whose window was closed."
+                                     :run (fn [_ _] [[:windows/show {}]])}])
+        servers (mapv #(select-keys % [:label :address]) (or (seq (:servers cfg)) [{:label "local" :address nil}]))
+        q (LinkedBlockingQueue.)
+        put! (fn [ev] (.put q ev))
+        log (fn [& xs] (when-let [f (System/getenv "REXG_LOG")] (spit f (str (str/join " " xs) "\n") :append true)))
+        now #(quot (System/nanoTime) 1000000)
+        env (into {} (keep (fn [k] (when-let [v (System/getenv k)] [k v]))) ["REX_SERVER" "HOME"])
+        app (atom {:m (model/new-model servers {:startup (:startup cfg) :shell (:shell cfg) :prefer-session session
+                                                 :all-panes true :parked #{} :env env})
+                   :conns {} :tags {} :streams {} :sidecar (sidecar/initial-state cfg) :tx proto/sender
+;; Slot numbers new to this run, apart from the windows an earlier hub left.
+                   :slots (assoc (slots/new-state) :next (* 1000 (mod (quot (System/currentTimeMillis) 1000) 1000000)))
+                   :relays {} :sizes {} :ready {} :titles {} :wins {} :placed nil})
+        ;; The hot paths read routes: block to its relay and reply filter, slot to block.
+        routes (atom {:block {} :slot {}})
+        sc-io (assoc (sidecar/make-io cfg "ghostty-rex") :log #(log "sidecar" %))
+        sc-exec (java.util.concurrent.Executors/newSingleThreadExecutor)
+        ghostty (atom nil)
+        server (atom nil)
+        settle-at (+ (quot (System/nanoTime) 1000000) (or grace-ms 0))]
+    (letfn [(sidecar-send! [msg]
+              (let [[tx m] (proto/stamp (:tx @app) msg)]
+                (swap! app assoc :tx tx)
+                (.submit sc-exec ^Runnable
+                         (fn []
+                           (try
+                             (let [[s msgs] (sidecar/settle! sc-io (:sidecar @app) #(sidecar/handle % sc-io m))]
+                               (swap! app assoc :sidecar s)
+                               (doseq [o msgs] (put! [:sidecar o])))
+                             (catch Throwable e
+                               (log "sidecar" (ex-message e))
+                               (when (:id m) (put! [:sidecar {:op :reply :id (:id m) :error (str "sidecar: " (ex-message e))}]))))))))
+            (rex-send! [srv method payload tag]
+              (when-let [c (get-in @app [:conns srv])]
+                (try (let [id ((:send! c) method payload)]
+                       (swap! app assoc-in [:tags srv id] tag))
+                     (catch Exception e (log "send" method (ex-message e))))))
+            (follow-events! [srv]
+              (future
+                (try
+                  (let [deliver! (fn [ev]
+                                   (.submit sc-exec ^Runnable
+                                            (fn [] (try (let [ev {:op :rex/event :event ev :server (get-in @app [:m :servers srv :label])}
+                                                              [s msgs] (sidecar/settle! sc-io (:sidecar @app) #(sidecar/deliver % sc-io ev))]
+                                                          (swap! app assoc :sidecar s)
+                                                          (doseq [o msgs] (put! [:sidecar o])))
+                                                        (catch Throwable e (log "sidecar event" (ex-message e)))))))
+                        c (rex/connect! (rex/socket-path (get-in @app [:m :servers srv :address])) (str label "-events")
+                                        (fn [[k payload]] (when (= :event k) (deliver! payload))))]
+                    ((:send! c) "session.attach_all" {:event_scope "all"})
+                    (let [[old] (swap-vals! app assoc-in [:events srv] c)]
+                      (some-> (get-in old [:events srv]) :ws ws/close!)))
+                  (catch Exception e (log "events" (ex-message e))))))
+            (ensure-ghostty! []
+              (locking ghostty
+                (when-not (or (some-> @ghostty p/alive?) (ghostty-running? class))
+                  (let [argv (ghostty-argv class (pane-config))]
+                    (log "ghostty" (pr-str argv))
+                    (reset! ghostty (p/process argv {:out :discard
+                                                     :err (if-let [f (System/getenv "REXG_LOG")] (fs/file (str f ".ghostty")) :discard)}))
+                    ;; Its D-Bus name must be up before +new-window asks for it.
+                    (Thread/sleep 500)))))
+            (open-window! [slot]
+              ;; GHOSTTY_REX_OPEN=none (tests): the slot waits for a relay
+              ;; started by hand, such as one in a pty.
+              (when-not (= "none" (System/getenv "GHOSTTY_REX_OPEN"))
+               (future
+                (try
+                  (ensure-ghostty!)
+                  (loop [i 0]
+                    (let [{:keys [exit err]} (p/sh (new-window-argv class render sock slot))]
+                      (when-not (zero? exit)
+                        (log "new-window" slot exit err)
+                        (when (< i 20) (Thread/sleep 250) (recur (inc i))))))
+                  (catch Exception e (log "new-window" slot (ex-message e)))))))
+            (bind! [slot block]
+              ;; The relay of SLOT shows BLOCK from its next p frame on.
+              (let [c (get-in @app [:relays slot])
+                    old (get-in @routes [:slot slot])]
+                (when (and old (not= old block)) (close-stream! old))
+                (swap! routes (fn [r]
+                                (cond-> (assoc-in r [:slot slot] block)
+                                  (and old (= c (get-in r [:block old :conn]))) (update :block dissoc old)
+                                  c (assoc-in [:block block] {:conn c :filt (atom (replies/new-state))}))))
+                (swap! app #(-> % (update :ready dissoc slot) (update :titles dissoc slot)))
+                (when c (size! slot))))
+            (size! [slot]
+              (let [{:keys [m relays sizes]} @app
+                    block (get-in @routes [:slot slot])
+                    [cols rows] (get sizes slot)
+                    sid (model/session-id m)]
+                (when (and block cols (pos? cols) (get relays slot) sid)
+                  (rex-send! (:current m) "session.own_block" {:session_id sid :block_ids [block] :mode "take"} [:ignore])
+                  (rex-send! (:current m) "com.superlogical.terminal.resize"
+                             {:session_id sid :block_id block :args {:columns cols :rows rows}} [:win/sized slot block]))))
+            (open-stream! [srv block ticket]
+              (let [c (get-in @routes [:block block :conn])
+                    filt (get-in @routes [:block block :filt])
+                    s (rex/socket-path (get-in @app [:m :servers srv :address]))]
+                (close-stream! block)
+                (when c
+                  (send! c \p (byte-array 0))
+                  (try
+                    (let [out! (fn [part]
+                                 (if (map? part)
+                                   (put! [:stream-msg block part])
+                                   (when (= c (get-in @routes [:block block :conn]))
+                                     (swap! filt replies/out part (now))
+                                     (send! c \d part))))
+                          close (rex/open-stream! s ticket out! out! (fn [why] (put! [:stream-closed block why])))]
+                      (swap! app assoc-in [:streams block] close))
+                    (catch Exception e (put! [:stream-closed block (ex-message e)]))))))
+            (close-stream! [block]
+              (when-let [close (get-in @app [:streams block])]
+                (try (close) (catch Exception _))
+                (swap! app update :streams dissoc block)))
+            (keys! [slot ^bytes bs]
+              ;; From the relay's reader thread: straight to Rex.
+              (let [block (get-in @routes [:slot slot])
+                    r (get-in @routes [:block block])
+                    {:keys [m conns]} @app
+                    c (get conns (:current m))
+                    sid (model/session-id m)]
+                (when (and r c sid)
+                  (let [[st out] (replies/in @(:filt r) bs (now))]
+                    (reset! (:filt r) st)
+                    (when (pos? (alength ^bytes out))
+                      (try ((:send! c) "com.superlogical.terminal.write"
+                                       {:session_id sid :block_id block :args {:data (String. ^bytes out "UTF-8")}})
+                           (catch Exception e (log "keys" (ex-message e)))))))))
+            (relay! [ch]
+              ;; One window's relay: its hello, then keys and sizes until it closes.
+              (let [in (DataInputStream. (java.io.BufferedInputStream. (Channels/newInputStream ch) 65536))
+                    c {:ch ch :lock (Object.)
+                       :out (DataOutputStream. (java.io.BufferedOutputStream. (Channels/newOutputStream ch) 65536))}
+                    [t hello] (read-frame in)
+                    [slot cols rows] (when (= \h t) (map parse-long (str/split (String. ^bytes hello "UTF-8") #" ")))]
+                (if-not slot
+                  (.close ch)
+                  (let [pend (atom (byte-array 0))]
+                    (put! [:hello slot [cols rows] c])
+                    (loop []
+                      (when-let [[t b] (read-frame in)]
+                        (case t
+                          \k (let [all (join-bytes @pend b)
+                                   cut (pane/utf8-cut all (alength all))]
+                               (reset! pend (java.util.Arrays/copyOfRange all cut (alength all)))
+                               (keys! slot (java.util.Arrays/copyOfRange all 0 cut)))
+                          \s (let [[cols rows] (map parse-long (str/split (String. ^bytes b "UTF-8") #" "))]
+                               (put! [:size slot [cols rows]]))
+                          nil)
+                        (recur)))
+                    (put! [:relay-closed slot c])))))
+            (serve! []
+              (fs/delete-if-exists sock)
+              (let [ss (doto (ServerSocketChannel/open StandardProtocolFamily/UNIX)
+                         (.bind (UnixDomainSocketAddress/of sock)))]
+                (reset! server ss)
+                (future
+                  (loop []
+                    (let [ch (.accept ss)]
+                      (future (try (relay! ch) (catch Exception e (log "relay" (ex-message e)))))
+                      (recur))))))
+            (reconcile! []
+              ;; Every pane that should show has one window, named and placed.
+              ;; After a reload, first wait for the windows' relays to return.
+              (let [m (:m @app)
+                    v (model/view m)]
+                (when (and v (>= (now) settle-at))
+                  (let [[st acts] (slots/plan (:slots @app) (model/streamed m v))]
+                    (swap! app assoc :slots st)
+                    (doseq [[k slot block] acts]
+                      (log "slot" k slot block)
+                      (case k
+                        :open (open-window! slot)
+                        :assign (when (get-in @app [:found slot]) (bind! slot block))
+                        :close (do (some-> (get-in @app [:relays slot]) (send! \q (byte-array 0)))
+                                   (when-let [old (get-in @routes [:slot slot])] (close-stream! old))
+                                   (swap! routes update :slot dissoc slot))))
+                    (doseq [[slot {:keys [block]}] (:slots st)
+                            :let [c (get-in @app [:relays slot])
+                                  t (window-title m block)]
+                            :when (and c t (get-in @app [:found slot]) (not= t (get-in @app [:titles slot])))]
+                      (send! c \w (title-bytes t))
+                      (swap! app assoc-in [:titles slot] t))
+                    (when wm
+                      (let [wins (into {} (for [[slot {:keys [block]}] (:slots st)
+                                                :let [w (get-in @app [:wins slot])] :when w]
+                                            [block w]))]
+                        (swap! app assoc :placed (hypr/arrange wm v wins (model/focused-block m) (:placed @app)))))))))
+            (perform! [outs]
+              (doseq [[kind & xs :as o] outs]
+                (when-not (= "client.keymap" (nth o 2 nil)) (log "out" (pr-str o)))
+                (case kind
+                  :sidecar (sidecar-send! (first xs))
+                  :rex (apply rex-send! xs)
+                  :open-stream (let [[srv block ticket] xs]
+                                 ;; Only at the window's size: else the resize's answer asks again.
+                                 (if (get-in @app [:ready (slots/slot-of (:slots @app) block)])
+                                   (open-stream! srv block ticket)
+                                   (log "stream waits for its window" block)))
+                  :close-stream (close-stream! (first xs))
+                  :clipboard (let [text (first xs)]
+                               (if-let [f (System/getenv "REXG_CLIPBOARD_FILE")]
+                                 (spit f text)
+                                 (p/process ["wl-copy" "--" text] {:out :discard :err :discard})))
+                  :open (if-let [f (System/getenv "REXG_OPEN_FILE")]
+                          (spit f (first xs))
+                          (p/process ["xdg-open" (first xs)] {:out :discard :err :discard}))
+                  :paste (let [[srv session block text] xs
+                               text (or text (let [{:keys [exit out]} (p/sh "wl-paste" "--no-newline")] (when (zero? exit) out)))]
+                           (when (seq text)
+                             (rex-send! srv "block.event" {:session_id session :block_id block
+                                                           :event {:type "paste" :payload {:text text}}} [:ignore])))
+                  :quit (put! [:quit "quit"])
+                  :reload (put! [:quit "reload"])
+                  :connect (let [[srv gen] xs
+                                 s (rex/socket-path (get-in @app [:m :servers srv :address]))
+                                 c (try (rex/connect! s label (fn [msg] (put! [:rex srv gen msg])))
+                                        (catch Exception e (or (ex-message e) "no server")))]
+                             (put! (if (map? c) [:connected srv gen c] [:connect-failed srv gen c])))
+                  :conn/adopt (let [[srv gen] xs
+                                    c (get-in @app [:attempts [srv gen]])]
+                                (swap! app #(-> % (update :attempts dissoc [srv gen])
+                                                (assoc-in [:conns srv] (assoc c :gen gen))
+                                                (assoc-in [:tags srv] {})))
+                                (follow-events! srv))
+                  :conn/close (let [[srv gen] xs]
+                                (some-> (get-in @app [:attempts [srv gen]]) :ws ws/close!)
+                                (swap! app update :attempts dissoc [srv gen]))
+                  :conn/drop (let [[srv gen] xs
+                                   c (get-in @app [:conns srv])]
+                               (when (= gen (:gen c))
+                                 (try (ws/close! (:ws c)) (catch Exception _))
+                                 (swap! app update :conns dissoc srv)))
+                  :start-local-server (main/start-local! log)
+                  :after (let [[ms ev] xs] (future (Thread/sleep ms) (put! ev)))
+                  :windows/show (put! [:windows-show])
+                  (log "not in the windows mode" kind))))
+            (step! [f & args]
+              (let [[m outs] (apply f (:m @app) args)]
+                (swap! app assoc :m m)
+                (perform! outs)))
+            (ticket! [block]
+              ;; A fresh ticket for BLOCK's stream, now that its window sized it.
+              (let [m (:m @app) sid (model/session-id m)]
+                (when (and sid (contains? (:streams m) block))
+                  (rex-send! (:current m) "data.connect" {:session_id sid :block_id block :data_ref_id "terminal"
+                                                          :subprotocol "rex.data.terminal.v1"}
+                             [:ticket (:current m) block]))))
+            (sized! [slot block]
+              (when (= block (get-in @routes [:slot slot]))
+                (let [first? (not (get-in @app [:ready slot]))]
+                  (swap! app assoc-in [:ready slot] true)
+                  (when first? (ticket! block)))))
+            (closed! [slot c]
+              (when (= c (get-in @app [:relays slot]))
+                (let [block (get-in @routes [:slot slot])
+                      ;; All windows close when Ghostty does: that parks nothing.
+                      crashed? (not (ghostty-running? class))]
+                  (log "window closed" slot block (if crashed? "with Ghostty" ""))
+                  (swap! routes (fn [r] (cond-> (update r :slot dissoc slot)
+                                          (and block (= c (get-in r [:block block :conn]))) (update :block dissoc block))))
+                  (swap! app #(-> % (update :relays dissoc slot) (update :ready dissoc slot) (update :titles dissoc slot) (update :found dissoc slot)
+                                  (update :wins dissoc slot) (update :slots slots/gone slot)))
+                  (when block (close-stream! block))
+                  (if (and block (not crashed?) (some #{block} (model/streamed (:m @app) (model/view (:m @app)))))
+                    (step! #(model/refresh-streams (update % :parked conj block)))
+                    (step! model/refresh-streams)))))
+            (wm-focus! [w]
+              ;; Hyprland focused window W: Rex focuses its pane.
+              (let [{:keys [m wins slots]} @app
+                    slot (some (fn [[s x]] (when (= x w) s)) wins)
+                    block (when slot (get-in slots [:slots slot :block]))
+                    sid (model/session-id m)]
+                (when (and block sid (not= block (model/focused-block m)))
+                  (swap! app assoc-in [:placed :focus] w)
+                  (rex-send! (:current m) "session.focus_block" {:session_id sid :block_id block} [:effect]))))
+            (handle! [[kind & xs]]
+              (case kind
+                :rex (let [[srv gen [k & more]] xs
+                           live? (= gen (get-in @app [:conns srv :gen]))]
+                       (case k
+                         :response (let [[id result] more
+                                         tag (when live? (get-in @app [:tags srv id]))]
+                                     (when tag
+                                       (swap! app update-in [:tags srv] dissoc id)
+                                       (if (= :win/sized (first tag))
+                                         (sized! (nth tag 1) (nth tag 2))
+                                         (step! model/rex-response tag result))))
+                         :event (when live? (step! model/rex-event srv (first more)))
+                         :closed (do (log "lost" srv gen (first more))
+                                     (step! model/closed srv gen (first more)))))
+                :sidecar (step! model/sidecar (first xs))
+                :hello (let [[slot size c] xs]
+                         (log "hello" slot size)
+                         (swap! app #(-> % (assoc-in [:relays slot] c) (assoc-in [:sizes slot] size)
+                                         (update :slots slots/adopt slot)))
+                         ;; The window manager finds the window by the title its
+                         ;; relay gave it, before the pane's own title replaces it.
+                         (if wm
+                           (future (put! [:win slot c (hypr/find-window wm class (str "rexg-slot " slot))]))
+                           (put! [:win slot c nil])))
+                :win (let [[slot c w] xs]
+                       (when (= c (get-in @app [:relays slot]))
+                         (swap! app #(cond-> (assoc-in % [:found slot] true) w (assoc-in [:wins slot] w)))
+                         (when-let [block (get-in @app [:slots :slots slot :block])]
+                           (bind! slot block))))
+                :wm-focus (wm-focus! (first xs))
+                :size (let [[slot size] xs]
+                        (when (not= size (get-in @app [:sizes slot]))
+                          (swap! app assoc-in [:sizes slot] size)
+                          (size! slot)))
+                :relay-closed (apply closed! xs)
+                :windows-show (step! #(model/refresh-streams (assoc % :parked #{})))
+                :stream-msg (let [[block msg] xs]
+                              (when (= "child_exited" (:type msg))
+                                (step! model/child-exited block (:exit_code msg 0))))
+                :stream-closed (let [[block why] xs]
+                                 (when (get-in @app [:streams block])
+                                   (swap! app update :streams dissoc block)
+                                   (log "stream closed" block why)
+                                   (step! model/stream-closed block)))
+                :connect (step! model/connect (first xs))
+                :connected (let [[srv gen c] xs]
+                             (swap! app assoc-in [:attempts [srv gen]] c)
+                             (step! model/connected srv gen (:client-id c)))
+                :connect-failed (let [[srv gen why] xs]
+                                  (log "connect failed" srv gen why)
+                                  (step! model/connect-failed srv gen why))
+                nil))]
+      (serve!)
+      (hypr/events! wm #(put! [:wm-focus %]))
+      (doseq [i (range (count servers))] (put! [:connect i]))
+      (put! [:sidecar {:op :ready}])
+      (when grace-ms (future (Thread/sleep (+ 50 grace-ms)) (put! [:settled])))
+      (loop []
+        (let [ev (.take q)]
+          (if (= :quit (first ev))
+            (do (log "quit" (second ev))
+                (doseq [[_ close] (:streams @app)] (try (close) (catch Exception _)))
+                (doseq [[_ c] (:events @app)] (try (ws/close! (:ws c)) (catch Exception _)))
+                (doseq [[_ c] (:conns @app)] (try (ws/close! (:ws c)) (catch Exception _)))
+                (some-> ^ServerSocketChannel @server .close)
+                (doseq [[_ c] (:relays @app)] (try (.close ^java.nio.channels.SocketChannel (:ch c)) (catch Exception _)))
+                (when (= "reload" (second ev))
+                  ;; The windows outlive this process: their relays connect
+                  ;; again, and the new hub shows the same panes in them. A new
+                  ;; process, not an exec, which would keep every descriptor:
+                  ;; a relay that connected in the last instant hung on one.
+                  (let [bb (or (some-> (fs/which "bb") str) "bb")]
+                    (p/process (into [bb "-Xmx32m"] (concat (when-let [e (System/getProperty "babashka.config")] ["--config" e])
+                                                            ["windows" "--reloaded"]
+                                                            (when config ["--config" config]) (when render ["--render" render])
+                                                             (when session ["--session" session])))
+                               {:inherit true})))
+                (shutdown-agents)
+                (System/exit 0))
+            (do (try (handle! ev)
+                     (loop [] (when-let [e (.poll q)]
+                                (if (= :quit (first e)) (.put q e) (do (handle! e) (recur)))))
+                     (reconcile!)
+                     (catch Throwable e
+                       (log "error" (pr-str ev) (ex-message e))))
+                (recur))))))))
+
+(defn -main [& args]
+  (let [opts (loop [[a b & more :as as] args o {}]
+               (cond (empty? as) o
+                     (= a "--session") (recur more (assoc o :session b))
+                     (= a "--config") (recur more (assoc o :config b))
+                     (= a "--render") (recur more (assoc o :render b))
+                     (= a "--class") (recur more (assoc o :class b))
+                     ;; Exec'd by M-x Client: reload: the windows' relays connect again.
+                     (= a "--reloaded") (recur (rest as) (assoc o :grace-ms 1500))
+                     :else (recur (rest as) o)))]
+    (run (merge {:render (or (System/getenv "REXG_RENDER") "rexg-render")
+                 :label (or (System/getenv "REXG_LABEL") "ghostty-rex")
+                 :wm (hypr/detect)}
+                opts))))

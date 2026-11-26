@@ -290,15 +290,27 @@
       [(cond-> (assoc m :current srv) (and old (not= old session)) (assoc :previous-session old))
        [[:rex srv "session.attach" {:session_id session} [:view srv]]]])))
 
+(declare view-blocks)
+
+(defn streamed
+  "The blocks that need a stream: the visible ones, or with :all-panes (the
+  windows mode, where every pane has a window of its own) every pane of the
+  session except those :parked, whose window is closed (rexg.windows)."
+  [m v]
+  (if (:all-panes m)
+    (remove (set (:parked m)) (view-blocks v))
+    (distinct (map :block (visible v)))))
+
 (defn refresh-streams
   "Open a stream for each visible pane that has none and close the rest, so a
   pane never has two streams (verify/quint/rexmux.qnt, oneStreamPerPane)."
   [m]
   (if-let [v (view m)]
-    (let [vis (set (map :block (visible v)))
+    (let [want (streamed m v)
+          vis (set want)
           stale (remove vis (keys (:streams m)))
           m (update m :streams #(apply dissoc % stale))
-          fresh (remove #(contains? (:streams m) %) (distinct (map :block (visible v))))]
+          fresh (remove #(contains? (:streams m) %) want)]
       [(reduce #(assoc-in %1 [:streams %2] :asked) m fresh)
        (into (mapv #(vector :close-stream %) stale)
              (for [b fresh]
@@ -379,6 +391,7 @@
                       [(assoc m :echo "No border to move that way.") []]))
     "keymap/layer" [m (send-keymap m)]
     "client/reload" [(assoc m :echo "reloading the client") [[:reload]]]
+    "windows/show" [m [[:windows/show]]]
     "pane/pop-out" (if (and (session-id m) (focused-block m))
                      [(assoc m :echo "popping the pane out") [[:pop-out (:current m) (session-id m) (focused-block m)]]]
                      [(assoc m :echo "No focused pane.") []])
