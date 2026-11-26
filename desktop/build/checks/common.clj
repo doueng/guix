@@ -16,8 +16,8 @@
 
 (def terminal-var
   "Variables that say which terminal, multiplexer or Hyprland session a process
-  runs in. A test run from a Rex or Herdr pane would inherit them (T228)."
-  #"^(TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|REX_.*|HERDR_.*|HYPRLAND_.*|HL_.*|GHOSTTY_.*)$")
+  runs in. A test run from a Rex pane would inherit them (T228)."
+  #"^(TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|REX_.*|HYPRLAND_.*|HL_.*|GHOSTTY_.*)$")
 
 (defn hermetic-env
   "The process environment without terminal-var, plus EXTRA: what a test sees

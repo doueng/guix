@@ -47,12 +47,12 @@ hl.window_rule({
   center = true,
 })
 
-hl.bind("SUPER + RETURN", hl.dsp.exec_cmd("~/.local/bin/workspace-or-herdr-tab 1"))
+hl.bind("SUPER + RETURN", hl.dsp.exec_cmd("~/.local/bin/mux-tab 1"))
 hl.bind("SUPER + U", hl.dsp.focus({ workspace = 2 }))
 hl.bind("SUPER + SHIFT + U", hl.dsp.focus({ workspace = 3 }))
-hl.bind("SUPER + E", hl.dsp.exec_cmd("~/.local/bin/workspace-or-herdr-tab 2"))
-hl.bind("SUPER + D", hl.dsp.exec_cmd("~/.local/bin/workspace-or-herdr-tab 3"))
-hl.bind("SUPER + G", hl.dsp.exec_cmd("~/.local/bin/workspace-or-herdr-tab 4"))
+hl.bind("SUPER + E", hl.dsp.exec_cmd("~/.local/bin/mux-tab 2"))
+hl.bind("SUPER + D", hl.dsp.exec_cmd("~/.local/bin/mux-tab 3"))
+hl.bind("SUPER + G", hl.dsp.exec_cmd("~/.local/bin/mux-tab 4"))
 hl.bind("SUPER + B", hl.dsp.exec_cmd("~/.local/bin/mux-terminal"))
 hl.bind("SUPER + COMMA", hl.dsp.exec_cmd("ghostty -e nvim ~/.config/hypr/hyprland.lua"))
 hl.bind("SUPER + SLASH", hl.dsp.exec_cmd("~/.local/bin/keyguide"))
@@ -110,7 +110,7 @@ hl.bind("SUPER + code:133", release_cmd, { release = true, non_consuming = true 
 hl.bind("SUPER + code:134", release_cmd, { release = true, non_consuming = true })
 hl.bind("SUPER + F", hl.dsp.exec_cmd("~/.local/bin/winhint"))
 
-hl.bind("SUPER + Y", keys.herdr_yank)
+hl.bind("SUPER + Y", keys.mux_yank)
 hl.bind("ALT + E", keys.chrome_tab_list)
 hl.bind("CTRL + T", keys.chrome_vomnibar_new_tab)
 hl.bind("CTRL + L", keys.chrome_vomnibar)

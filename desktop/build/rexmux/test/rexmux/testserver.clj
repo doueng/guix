@@ -78,3 +78,29 @@
       (rex! s "server" "stop"))
     (when proc (p/destroy-tree proc) (deref proc 5000 nil))
     (fs/delete-tree root)))
+
+(defn stubs!
+  "Stand-ins for the startup programs in DIR: emacs-bbh, pi and jjui each print
+  their name and arguments, then wait; nvim records the file it edits."
+  [dir]
+  (fs/create-dirs dir)
+  (let [f (str (fs/path dir "nvim"))
+        root (str (fs/parent dir))]
+    (spit f (str "#!" (fs/which "bb") "\n(spit \"" root "/editor-args\" (pr-str *command-line-args*))\n"
+                 "(spit \"" root "/editor-file\" (slurp (last *command-line-args*)))\n"))
+    (fs/set-posix-file-permissions f "rwxr-xr-x"))
+  (doseq [n ["emacs-bbh" "pi" "jjui"]]
+    (let [f (str (fs/path dir n))]
+      (spit f (str "#!" (fs/which "bb") "\n(println \"STUB " n "\" (clojure.string/join \" \" *command-line-args*))\n(println \"see https://example.com/" n " and /tmp/stub-" n "\")\n(Thread/sleep 100000000)\n"))
+      (fs/set-posix-file-permissions f "rwxr-xr-x")))
+  dir)
+
+(defn home!
+  "Server S's HOME for a client test: Rex starts blocks with a login
+  environment, which drops the stubs from PATH, so its fish config puts them
+  back first; and a project directory for the project picker."
+  [s]
+  (let [fish (str (fs/path (:root s) "config" "fish" "config.fish"))]
+    (fs/create-dirs (fs/parent fish))
+    (spit fish (str "set -gx PATH " (:path-prepend s) " $PATH\nset -gx EDITOR nvim\n"))
+    (fs/create-dirs (fs/path (:root s) "projects" "demo"))))

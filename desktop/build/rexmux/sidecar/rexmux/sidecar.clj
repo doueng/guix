@@ -21,7 +21,7 @@
 
 (defn config-path []
   (or (System/getenv "REXMUX_CONFIG")
-      (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (fs/path (System/getProperty "user.home") ".config")) "rexmux" "config.edn"))))
+      (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (fs/path (System/getProperty "user.home") ".config")) "ghostty-rex" "config.edn"))))
 
 (def default-config
   {:servers [{:label "local" :address nil}]

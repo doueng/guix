@@ -18,10 +18,6 @@
   absolute paths, compared by the time their link changed."
   [{:id "hyprland" :label "Hyprland" :argv0 #"^Hyprland$"
     :fix {:cmd "log out and back in" :manual "re-login"}}
-   {:id "hyprland-config" :label "Hyprland config" :of "hyprland"
-    :inputs ["~/.config/engstrand/mux"]
-    :note "Hyprland reloads its own .lua files; this tracks what they read"
-    :fix {:cmd "hyprctl reload" :run [:hyprctl "reload"]}}
    {:id "kanata-config" :label "kanata config" :of-service "kanata"
     :inputs ["/etc/kanata"]
     :fix {:cmd "hyprkan reload" :run [:bin "hyprkan" "reload"]}}
@@ -43,11 +39,7 @@
    {:id "ghostty-rex" :label "ghostty-rex client" :arg #"build/ghostty-rex/bb\.edn$"
     :sources ["desktop/build/ghostty-rex/src/**" "desktop/build/ghostty-rex/bb.edn" "desktop/build/rexmux/sidecar/**"
               "desktop/lib/mux.clj" "desktop/configs/ghostty-rex/config.edn"]
-    :fix {:cmd "rex -C ghostty-rex do mx.client.reload" :run [:rex-client-reload]}}
-   {:id "herdr-server" :label "Herdr server" :argv0 #"^herdr$" :arg #"^server$"
-    :fix {:cmd "herdr server stop; the next window starts a new one" :manual "closes every Herdr session"}}
-   {:id "herdr-config" :label "Herdr config" :of "herdr-server" :sources ["desktop/configs/herdr/**"]
-    :fix {:cmd "herdr server reload-config" :run [:sh "herdr" "server" "reload-config"]}}])
+    :fix {:cmd "rex -C ghostty-rex do mx.client.reload" :run [:rex-client-reload]}}])
 
 (defn store-items
   "The /gnu/store items a string names."
@@ -216,7 +208,7 @@
 (def session-var
   "Variables that name one login, terminal pane or agent session, so a saved copy
   goes stale or leaks (desktop/configs/doom/cli.el keeps them out of doom env)."
-  #"^(HYPRLAND_|HL_|HERDR_|GHOSTTY_|REX_|TERM_PROGRAM|COLORTERM$|VTE_VERSION$|WINDOWID$|TMUX|ZELLIJ|KITTY_|WEZTERM_|NVIM$|DIRENV_|VIRTUAL_ENV|BBH_|WF_RUN$|CLAUDE)")
+  #"^(HYPRLAND_|HL_|GHOSTTY_|REX_|TERM_PROGRAM|COLORTERM$|VTE_VERSION$|WINDOWID$|TMUX|ZELLIJ|KITTY_|WEZTERM_|NVIM$|DIRENV_|VIRTUAL_ENV|BBH_|WF_RUN$|CLAUDE)")
 
 (defn- doom-env-why [{:keys [doom closure]}]
   (let [{:keys [env-vars env-ms env-text deny-ms]} doom

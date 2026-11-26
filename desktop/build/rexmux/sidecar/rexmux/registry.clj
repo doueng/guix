@@ -103,26 +103,11 @@
 
 ;; ---- commands from leader.edn ----
 
-(defn herdr->rex
-  "The rexmux command for a leader.edn binding's :nav or :herdr action, so
-  one leader.edn serves both multiplexers; nil when Rex has no counterpart."
-  [{:keys [nav herdr]}]
-  (cond
-    nav (keyword "pane" (str "focus-" nav))
-    (keyword? herdr) ({:choose-tab :tab/pick :next-tab :tab/next :previous-tab :tab/previous :close-tab :tab/close
-                       :new-tab :tab/new :rename-tab :tab/rename
-                       :close-pane :pane/close :choose-workspace :session/switch :choose-agent :agent/pick
-                       :edit-scrollback :pane/scrollback} herdr)
-    (:tab herdr) (keyword "tab" (str "select-" (:tab herdr)))
-    (vector? herdr) (let [[noun verb & flags] herdr
-                          dir (second (drop-while #(not= "--direction" %) flags))]
-                      (case [noun verb]
-                        ["pane" "split"] ({"down" :pane/split-down "right" :pane/split-right} dir)
-                        ["pane" "zoom"] :pane/zoom
-                        nil))
-    (map? herdr) ({["fullerzz.sesh" "open-picker"] :session/project
-                    ["fullerzz.sesh" "last"] :session/last
-                    ["hotchpotch.herdr-tiny-fingers" "open"] :hints/open} [(:plugin herdr) (:action herdr)])))
+(defn binding->rex
+  "The command for a leader.edn binding: its :rex, else pane/focus-DIR for a
+  :nav binding, which moves through editors and panes alike; nil otherwise."
+  [{:keys [rex nav]}]
+  (or rex (when nav (keyword "pane" (str "focus-" nav)))))
 
 (defn- chord-of
   "A leader.edn key as rexmux names it: TAB is tab, SPC space, D shift+d."
@@ -153,8 +138,7 @@
   (keyword "leader" (str/join "-" (map key-word keys))))
 
 (defn leader-commands
-  "Commands for leader.edn bindings with a :rex implementation, or a :nav or
-  :herdr one that herdr->rex maps: a command id keyword (an alias of another
+  "Commands for leader.edn bindings with a :rex implementation or a :nav one: a command id keyword (an alias of another
   command, run with no arguments), or [method args] for a direct Rex call.
   With a PREFIX, such as [\"alt+space\"], the leader's keys are bound
   under it; without one, keyleader reaches them through rex do."
@@ -167,7 +151,7 @@
             :run (fn [_ _] [[:ui/mx {}]])}])
         (for [b (:bindings leader)
               :let [{:keys [keys label]} b
-                    rex (or (:rex b) (herdr->rex b))]
+                    rex (binding->rex b)]
               :when rex]
           (let [id (leader-id keys)]
             {:id id :title (str "Leader: " label) :category "leader" :doc label

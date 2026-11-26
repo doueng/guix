@@ -31,9 +31,8 @@
 (deftest the-focused-programs-commands-come-before-the-global-ones
   (let [sources (fn [ctx] (distinct (map :source (entries ctx))))]
     (with-redefs [palette/fish-entries (constantly [{:label "ls" :source "History" :value "text:ls"}])]
-      (is (= ["History" "Herdr" "Desktop" "Guide" "Chrome"] (sources {:kind :herdr :program {:id :fish}})))
-      (is (= ["Herdr" "Desktop" "Guide" "Chrome"] (sources {:kind :herdr :program nil}))))
-    (is (= ["jjui" "Herdr" "Desktop" "Guide" "Chrome"] (sources {:kind :herdr :program {:id :jjui}})))
+      (is (= ["History" "Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program {:id :fish} :actions rex-actions})))
+      (is (= ["Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program nil :actions rex-actions}))))
     (is (= ["jjui" "Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program {:id :jjui} :actions rex-actions})))
     (is (= ["Chrome" "Desktop" "Guide"] (sources {:kind :chrome})))
     (is (= "IntelliJ" (first (sources {:kind :idea}))))
@@ -45,8 +44,7 @@
 
 (deftest each-row-shows-its-keys
   (let [chrome (entries {:kind :chrome})
-        rex (entries {:kind :rex :actions rex-actions})
-        herdr (entries {:kind :herdr})]
+        rex (entries {:kind :rex :actions rex-actions})]
     (is (some #(= {:label "New tab" :keys "Alt+Space t n" :value "chord:ctrl+shift+y"} (select-keys % [:label :keys :value])) chrome))
     (is (some #(= {:label "Find in page" :keys "/"} (select-keys % [:label :keys])) chrome) "Vimium keys too")
     (is (= [{:label "New tab" :keys "Alt+Space t n" :value "rex:mx.leader.t_n"}
@@ -55,10 +53,9 @@
         "Rex rows the client declares, Alt+Space keys first")
     (is (= ["Tabs: new" "Agents: pick"] (map :label (remove :keys (filter #(= "Rex" (:source %)) rex))))
         "then the rest of the client's M-x")
-    (is (some #(= {:label "New tab" :keys "Alt+Space t n"} (select-keys % [:label :keys])) herdr))
     (is (some #(= {:label "Choose buffer, tab or window" :keys "Cmd+Space b b" :shortcut "bb"}
                   (select-keys % [:label :keys :shortcut]))
-              herdr)
+              rex)
         "old Cmd+Space sequences show their keys and are typed as shortcuts")))
 
 (deftest rex-rows-name-the-actions-the-sidecar-declares
@@ -78,12 +75,8 @@
     @calls))
 
 (deftest choices-run-where-they-came-from
-  (is (= [["herdr" "pane" "send-text" "w1:p2" "git status"]] (run-with "text:git status" {:kind :herdr :pane "w1:p2"}))
-      "shell text is inserted, never run")
-  (is (= [["rex" "send" "-s" "session:1" "-b" "block:1" "n"]] (run-with "text:n" {:kind :rex :session "session:1" :block "block:1"}))
-      "a jjui key is typed into the Rex pane")
-  (is (= [["herdr" "tab" "close" "w1:t3"]] (run-with "herdr:leader:b d" {:pane "w1:p2" :tab "w1:t3" :workspace "w1"}))
-      "Herdr actions use the focused tab, not the palette's environment")
+  (is (= [["rex" "send" "-s" "session:1" "-b" "block:1" "git status"]] (run-with "text:git status" {:kind :rex :session "session:1" :block "block:1"}))
+      "shell text, or a jjui key, is typed into the Rex pane, never run")
   (is (= [["rex" "-C" "ghostty-rex" "do" "mx.leader.t_n"]] (run-with "rex:mx.leader.t_n" {:kind :rex :client "ghostty-rex"})))
   (is (= [{:chord "ctrl+shift+y"}] (run-with "chord:ctrl+shift+y" {:kind :chrome})))
   (is (= [{:chord "esc"} {:type ":action ReformatCode"} {:chord "enter"}] (run-with "idea:ReformatCode" {})))
@@ -117,7 +110,7 @@
 
 (deftest the-launcher-lists-and-runs-chrome-incognito
   (testing "a global row everywhere, with its Cmd+Space keys"
-    (doseq [ctx [{:kind :desktop} {:kind :herdr} {:kind :chrome}]]
+    (doseq [ctx [{:kind :desktop} {:kind :rex} {:kind :chrome}]]
       (is (some #(= {:label "Open Chrome incognito" :keys "Cmd+Space o n" :shortcut "on" :value "desktop:leader:o n"}
                     (select-keys % [:label :keys :shortcut :value]))
                 (entries ctx))
@@ -154,7 +147,7 @@
   (let [shown (atom nil) rows (atom [])]
     (with-redefs [keyleader/load-grammar (constantly grammar)
                   keylog/log! (fn [& row] (swap! rows conj (vec row)))
-                  palette/context (constantly {:kind :herdr :pane "w1:p2" :program {:id :emacs :pid 42}})
+                  palette/context (constantly {:kind :rex :client "ghostty-rex" :actions rex-actions :program {:id :emacs :pid 42}})
                   palette/sh-out (constantly nil)
                   palette/notify! (fn [_] nil)
                   dusk/pick! (fn [prompt entries] (reset! shown [prompt (count entries)]) nil)]
@@ -167,7 +160,7 @@
 (deftest emacs-lists-its-commands-with-the-launcher-rows-after-them
   (let [asked (atom [])]
     (with-redefs [keyleader/load-grammar (constantly grammar)
-                  palette/context (constantly {:kind :herdr :pane "w1:p2" :program {:id :emacs :pid 42 :name ".emacs-31.1-rea"}})
+                  palette/context (constantly {:kind :rex :client "ghostty-rex" :actions rex-actions :program {:id :emacs :pid 42 :name ".emacs-31.1-rea"}})
                   palette/fish-entries (constantly [{:label "ls" :source "History" :value "text:ls"}])
                   palette/sh-out (fn [& argv] (swap! asked conj (vec argv)) "t")
                   dusk/pick! (fn [& _] (throw (ex-info "must not show the list" {})))]
@@ -176,15 +169,15 @@
           extra (read-string (second (re-matches #"(?s)\(eng/palette-M-x nil (\".*\")\)" form)))
           rows (clojure.edn/read-string extra)]
       (is (= ["emacsclient" "-s" "eng-42" "--eval"] [cmd s server eval]))
-      (is (some #(= {:label "New tab" :keys "Alt+Space t n" :value "ext:herdr:leader:t n"} (select-keys % [:label :keys :value])) rows)
-          "Herdr's rows come back to palette run")
+      (is (some #(= {:label "New tab" :keys "Alt+Space t n" :value "ext:rex:mx.leader.t_n"} (select-keys % [:label :keys :value])) rows)
+          "Rex's rows come back to palette run")
       (is (some #(= "Desktop" (:source %)) rows))
       (is (not-any? #(str/starts-with? (:value %) "ext:text:") rows) "no shell text is typed into Emacs"))))
 
 (deftest an-editor-that-answers-opens-its-own-palette
   (let [asked (atom [])]
     (with-redefs [keyleader/load-grammar (constantly grammar)
-                  palette/context (constantly {:kind :herdr :program {:id :nvim :pid 42}})
+                  palette/context (constantly {:kind :rex :program {:id :nvim :pid 42}})
                   palette/process-tree (constantly ["42"])
                   palette/process-sockets (constantly ["/tmp/custom.nvim"])
                   palette/sh-out (fn [& argv]

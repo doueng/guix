@@ -19,8 +19,10 @@
 
 (defn klm-seconds [n] (+ m-seconds (* k-seconds n)))
 
+;; Herdr's leader, in keylog rows from before Herdr was removed (T236). Its
+;; bindings are the Rex window's now, under the same keys, so they count for :rex.
 (def herdr-leader "Ctrl+b Space")
-(def leaders [[herdr-leader (constantly :herdr)]
+(def leaders [[herdr-leader (constantly :rex)]
               ["Cmd+Space" (constantly :desktop)]
               ["Alt+Space" (constantly :desktop)]
               ["Space" {"emacs" :doom "neovim" :nvim}]])
@@ -93,15 +95,15 @@
 
 (defn binding-uses
   "How often each leader.edn binding ran, by keys, per context. A binding
-  chosen by name in Herdr's palette counts for Herdr."
+  chosen by name in Herdr's palette, in old rows, counts for Rex."
   [rows grammar]
-  (let [herdr-labels (into {} (for [b (keyleader/in-context grammar :herdr)] [(:label b) (:keys b)]))]
+  (let [herdr-labels (into {} (for [b (keyleader/in-context grammar :rex)] [(:label b) (:keys b)]))]
     (frequencies
      (keep (fn [row]
              (when (= "action" (:kind row))
                (or (leader-binding row)
                    (when (and (= "herdr" (:program row)) (= "Ctrl+b Space Space" (:keys row)))
-                     (some->> (herdr-labels (:effect row)) (vector :herdr))))))
+                     (some->> (herdr-labels (:effect row)) (vector :rex))))))
            rows))))
 
 (defn report
@@ -135,7 +137,7 @@
                                      {:keys (:keys b) :label (:label b) :uses n :nav (:nav b)}))))
      :least-single (when least {:keys (:keys least) :uses least-uses})
      :unused (into (sorted-map)
-                   (for [ctx [:doom :nvim :herdr :desktop] :when (logged-contexts ctx)]
+                   (for [ctx [:doom :nvim :rex :desktop] :when (logged-contexts ctx)]
                      [ctx (vec (for [b (keyleader/in-context grammar ctx)
                                      :when (zero? (get uses [ctx (:keys b)] 0))]
                                  (:keys b)))]))

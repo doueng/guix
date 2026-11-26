@@ -2,7 +2,7 @@
 ;; Every keybinding test: kanata chords, generated binds, Hyprland's config, the
 ;; launcher, leader, coach and Neovim. Tests must not write the real keybinding
 ;; log; the Neovim one gets its own. Each runs as from a plain shell, without the
-;; Rex, Herdr or Hyprland variables of the pane that ran make test; the tests set
+;; Rex or Hyprland variables of the pane that ran make test; the tests set
 ;; the context they cover themselves.
 (load-file (str (babashka.fs/parent *file*) "/../checks/common.clj"))
 (require '[checks.common :as c] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])

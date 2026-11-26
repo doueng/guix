@@ -77,7 +77,7 @@ and keep the tty cursor shown or hidden as `cursor-type'."
 (with-eval-after-load 'evil-terminal-cursor-changer
   ;; Rex panes say TERM_PROGRAM=rex, which etcc does not know, and an
   ;; undetected terminal gets no shape at all. Every terminal here (Ghostty,
-  ;; Herdr, Rex) takes DECSCUSR.
+  ;; Rex) takes DECSCUSR.
   (setq etcc-term-type-override 'ghostty)
   (advice-remove #'etcc--set-cursor #'eng/etcc--set-cursor-when-changed)
   (clrhash eng/etcc--cursor-state)

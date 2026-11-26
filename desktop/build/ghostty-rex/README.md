@@ -2,21 +2,19 @@
 
 A [Rex](https://rex.superlogical.com) client with no Rust: Ghostty draws, Rex
 holds the sessions, and Babashka does everything else (T207; design in
-docs/rex-client-languages.html, option 1). It is the third choice of
-`%terminal-mux`, next to Herdr (the default) and rexmux.
+docs/rex-client-languages.html, option 1). Since T236 it is the only
+terminal multiplexer; Herdr and the rexmux window were removed.
 
-One Ghostty window (class `dev.engstrand.Rex`) shows one Rex session the way
-Herdr does: a tab bar, the active tab's panes with title rows and dividers, a
+One Ghostty window (class `dev.engstrand.Rex`) shows one Rex session: a tab bar, the active tab's panes with title rows and dividers, a
 status line and an echo line. Ghostty's own tabs and splits are not used.
 
 - **Client** (bb, `src/rexg/`): the Rex control connection and data streams
   (`rex.clj`, `ws.clj`), keys from Ghostty through the Kitty keyboard
-  protocol (`keys.clj`), the model (`model.clj`, a port of rexmux's model.rs
-  with the same rules and tests), the chrome (`screen.clj`), the names it
+  protocol (`keys.clj`), the model (`model.clj`), the chrome (`screen.clj`), the names it
   shows for tabs, panes and sessions in place of Rex IDs (`names.clj`, from
   Rex's process, title and pwd of each block and their `*_changed` events),
   tiny fingers (`hints.clj`) and the wiring (`main.clj`).
-- **Sidecar**: rexmux's `sidecar/rexmux/`, run in-process. It holds the command
+- **Sidecar**: `desktop/build/rexmux/sidecar/rexmux/`, run in-process. It holds the command
   registry, M-x generated from Rex's API, the leader.edn keymap, agent status
   from OSC 7501, notifications, and bbh routing (`bbh say --from rex`).
 - **rexg-render** (C, `csrc/rexg-render.c`): one libghostty-vt terminal per Rex
@@ -49,26 +47,19 @@ a second for work on the C half; `REXG_RENDER=target/rexg-render` makes the
 client use it. docs/ghostty-rex-dev.html covers the whole loop, logs and
 troubleshooting.
 
-## Switching and rolling back
+## Opening and rolling back
 
-    make mux MUX=ghostty-rex   # set %terminal-mux, home-apply, reload Hyprland
-    # Super+B or Super+Return opens it; Super+Return/E/D/G pick tabs 1-4
-    make mux MUX=herdr         # back to Herdr
-    make mux MUX=rex           # or to rexmux
+Super+B or Super+Return opens it; Super+Return, E, D and G pick tabs 1 to 4
+(`mux-tab`). Hyprland, `mux-terminal`, keyleader and bbh's notifications
+reach it through desktop/lib/mux.clj.
 
-`make mux` edits the one line `(define %terminal-mux 'herdr)` in
-modules/engstrand/config.scm and runs `make home`, which writes the word
-to `~/.config/engstrand/mux`. Hyprland, `mux-terminal`, `workspace-or-herdr-tab`,
-keyleader and bbh's notifications read it (desktop/lib/mux.clj). Herdr, rexmux
-and the Rex server stay installed whatever the choice. `guix home roll-back`
-also restores the previous choice. The Rex sessions persist across a switch.
-Rex keeps them, and the ghostty-rex and rexmux windows show the same `main`
-session.
+    guix home roll-back        # the Home generation from before T236, with Herdr
+    jj new last-herdr          # the last commit that has Herdr
 
 ## Configuration
 
 `desktop/configs/ghostty-rex/config.edn`, linked to
-`~/.config/ghostty-rex/config.edn`, has the same keys as rexmux's: servers,
+`~/.config/ghostty-rex/config.edn`, has the keys: servers,
 leader file, term-nav, shell, and the `:startup` session (shell, bbh, pi and
 jjui tabs in ~/guix). `desktop/configs/ghostty-rex/ghostty` is loaded after
 your Ghostty config. It clears Ghostty's tab and split keys, so every key

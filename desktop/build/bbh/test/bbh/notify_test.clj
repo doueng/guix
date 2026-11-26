@@ -212,10 +212,10 @@
   (is (= "hl.dsp.exec_cmd(\"ghostty -e emacsclient --eval '(f \\\"T1\\\")'\")"
          (notify/exec-dispatch "ghostty -e emacsclient --eval '(f \"T1\")'"))))
 
-(deftest window-pid-walks-up-or-falls-back-to-herdr
+(deftest window-pid-walks-up-or-falls-back-to-the-rex-window
   (let [parent {300 200 200 100 100 1 1 nil}]
     (is (= 100 (notify/window-pid [{:pid 100 :class "ghostty"}] [300] parent)))
-    (is (= 50 (notify/window-pid [{:pid 50 :class "com.mitchellh.ghostty.herdr" :focusHistoryID 0}] [300] parent)))
+    (is (= 50 (notify/window-pid [{:pid 50 :class "dev.engstrand.Rex" :focusHistoryID 0}] [300] parent)))
     (is (= 60 (notify/window-pid [{:pid 60 :class "rexmux" :focusHistoryID 0}] [300] parent)) "or to the rexmux window")
     (is (nil? (notify/window-pid [{:pid 50 :class "google-chrome"}] [300] parent)))))
 

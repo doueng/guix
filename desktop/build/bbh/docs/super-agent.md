@@ -58,7 +58,7 @@ Two identities are kept apart.
 
 | Concept | Example | Purpose |
 |---|---|---|
-| Origin | `:herdr`, `:phone`, `:voice`, `:job` | Where an event arrived. Never used for routing. |
+| Origin | `:rex`, `:emacs`, `:phone`, `:voice` (`:herdr` until T236) | Where an event arrived. Never used for routing. |
 | Thread id | `T12` | The bbh work stream an event belongs to. Used for routing. |
 
 **Thread.** A unit of work you care about, such as "fix the keybinding check" or "Alt+W closes windows everywhere". It has a short handle `T<n>` that every surface shows and that you can type or say anywhere. A thread lives as long as the work matters, which is longer than any one Worker.
@@ -249,9 +249,9 @@ Both surfaces show the same threads, sections and handles. Emacs is the desk, be
 
 ### Emacs: the main desk
 
-The super-agent lives in one Emacs daemon, `bbh-super`, which the `bbh-emacs` Home service runs. You only see it through terminal frames (`emacsclient -s bbh-super -t`), usually in a Herdr pane. The controller talks to the daemon with `emacsclient --eval`. If the daemon is down, starting a Worker fails with an error that says so. There is no fallback to Herdr panes.
+The super-agent lives in one Emacs daemon, `bbh-super`, which the `bbh-emacs` Home service runs. You only see it through terminal frames (`emacsclient -s bbh-super -t`), usually in a ghostty-rex pane (a Herdr pane until T236). The controller talks to the daemon with `emacsclient --eval`. If the daemon is down, starting a Worker fails with an error that says so. There is no fallback to Herdr panes.
 
-- **Inbox buffer, `*bbh inbox*`.** `bbh inbox` (`prefix+t` in Herdr) opens a terminal frame on it. It shows a live org outline of the threads in section order, newest thread first within a section, with the badge and the keys in the header line. When the buffer is created it opens a local port and registers it with the controller. The controller connects to that port whenever an event changes a thread, so the list reloads without polling. The order holds while you look, and new activity waits behind an "N new" line. Each thread's heading starts with its section and id. Under it is a heading per open ask, starting with the ask's id, with the one-line question and numbered options in its body. A folded Details heading holds the ask's `:details` and a link to its `:evidence` file. An Answer heading's body is the only text you can edit, and you type an answer in your own words there. A thread with no open ask shows its latest state, folded. A reload keeps your heading, your folds and any answer you typed but have not saved.
+- **Inbox buffer, `*bbh inbox*`.** `bbh inbox` (Alt+Space t in ghostty-rex) opens a terminal frame on it. It shows a live org outline of the threads in section order, newest thread first within a section, with the badge and the keys in the header line. When the buffer is created it opens a local port and registers it with the controller. The controller connects to that port whenever an event changes a thread, so the list reloads without polling. The order holds while you look, and new activity waits behind an "N new" line. Each thread's heading starts with its section and id. Under it is a heading per open ask, starting with the ask's id, with the one-line question and numbered options in its body. A folded Details heading holds the ask's `:details` and a link to its `:evidence` file. An Answer heading's body is the only text you can edit, and you type an answer in your own words there. A thread with no open ask shows its latest state, folded. A reload keeps your heading, your folds and any answer you typed but have not saved.
 - **Router buffer, `Router`.** The Router conversation (`bbh acp --id router` in agent-shell, sandboxed by `BBH_ROLE=router`). `bbh super start-router` opens it and the Inbox. What you send from its composer or type at its prompt goes through `bbh super say!` with origin `:emacs`, so it gets an `oN` id the Router can start Workers for, and a leading handle ("T12 ...") steers that thread instead.
 
 **Split view, the default (design 4 of T85).** `bbh inbox` lays out two windows. On the left is `*bbh threads*`, one line per thread in section order, so threads waiting on you come first, and newest first within a section. Each line has a `•` for a change you have not opened, a status (● waiting on you, ◐ working, ✖ stuck, ✓ done, from the controller's section and execution), the id, the title, the open-ask count and the age. Archived threads fold into one row. On the right is `*bbh inbox*`, holding only the selected thread: its open asks with the keys below, then its last eight progress events (milestones, notes, asks, replies, starts, finishes and steers), then a link to its Worker's buffer. `bbh inbox split T` feeds both from one controller read. Moving in the list redraws the right side at once from what was loaded, and 0.3 s later one `split T select` fetches that thread's progress and records the selection for voice. A pushed reload keeps the list's selection and screen line, and the right side keeps your place, folds and unsaved answers as before. In a frame narrower than 110 columns the list sits above the thread. `gv` switches to the one-buffer outline of every thread and back.
@@ -296,7 +296,7 @@ Each view takes the whole frame: opening the Router, a Worker or the Inbox first
 
 Each Worker gets one buffer, named after its thread (`T12 keybindings`). The buffer runs `bbh acp --id super-W<n>` in the Worker's jj workspace with its token and `WF_RUN`. It opens in the background and never takes focus. A resumed Worker replaces its old buffer.
 
-- **Toasts.** Only Stopped and Waiting asks raise a Herdr system toast. Progress never does.
+- **Toasts.** Only Stopped and Waiting asks raise a system toast (Herdr's until T236, now ghostty-rex's). Progress never does.
 
 ### iPhone: triage and answers away from the desk
 

@@ -5,10 +5,6 @@ end
 function fish_prompt
     set -l prompt_cell_marker '\u00a0'
 
-    if set -q HERDR_ENV
-        echo
-    end
-
     if ! set -q my_emoji
         set -g my_emoji " 🐟"
     end

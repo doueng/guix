@@ -70,11 +70,11 @@
    (row "2026-10-26T09:00:09" "herdr" "Ctrl+l" "Forwarded to fish" "forward")])
 
 (deftest bindings-are-matched-to-leader-edn-by-the-leader-they-came-through
-  (is (= [:herdr ["w" "l"]] (usage/leader-binding (nth rows 5)))
-      "Herdr's leader counts for Herdr even when Hyprland finally moved focus")
+  (is (= [:rex ["w" "l"]] (usage/leader-binding (nth rows 5)))
+      "an old Herdr leader row counts for Rex, which has its bindings now, even when Hyprland finally moved focus")
   (is (= [:doom ["w" "k"]] (usage/leader-binding (nth rows 8))))
   (is (nil? (usage/leader-binding (row "t" "fish" "Space x" "x" "action"))))
-  (is (= {[:desktop ["w" "h"]] 1 [:herdr ["w" "l"]] 1 [:herdr ["e"]] 1 [:doom ["w" "k"]] 2}
+  (is (= {[:desktop ["w" "h"]] 1 [:rex ["w" "l"]] 1 [:rex ["e"]] 1 [:doom ["w" "k"]] 2}
          (usage/binding-uses rows grammar))
       "a Herdr palette choice counts for its binding"))
 

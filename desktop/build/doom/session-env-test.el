@@ -11,7 +11,7 @@
   (seq-find (lambda (re) (string-match-p re var)) doom-env-deny))
 
 (ert-deftest doom-env-leaves-out-session-variables ()
-  (dolist (var '("HYPRLAND_INSTANCE_SIGNATURE" "HYPRLAND_CMD" "HERDR_PANE_ID"
+  (dolist (var '("HYPRLAND_INSTANCE_SIGNATURE" "HYPRLAND_CMD"
                  "GHOSTTY_SURFACE_ID" "TERM_PROGRAM" "TERM_PROGRAM_VERSION" "HL_INITIAL_WORKSPACE_TOKEN"
                  "REX_BLOCK" "REX_SESSION" "REX_SERVER" "REX_BIN_DIR" "BBH_SUPER_TOKEN" "WF_RUN"
                  "COLORTERM" "EMACSLOADPATH"))

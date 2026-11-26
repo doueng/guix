@@ -1,4 +1,6 @@
 #!/usr/bin/env bb
+;; mux-tab N: Super+Return, E, D and G. Focus the ghostty-rex window, open it
+;; when there is none, or, when it is focused already, show its tab N.
 
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
@@ -6,14 +8,8 @@
 
 (require '[babashka.process :as p]
          '[cheshire.core :as json]
-         '[herdr.client :as herdr]
          '[hypr.dispatch :as hypr]
          '[mux])
-
-;; The multiplexer's window: Herdr's Ghostty, rexmux or ghostty-rex
-;; (~/.config/engstrand/mux).
-(def backend (mux/backend))
-(def mux-class (mux/window-class backend))
 
 (defn hyprctl [& args]
   (let [result @(p/process (into ["hyprctl"] args)
@@ -22,19 +18,18 @@
       (json/parse-string (:out result) true)
       (throw (ex-info "hyprctl failed" {:args args :result result})))))
 
-(defn focus-tab! [tab]
-  (case backend
-    :herdr (herdr/focus-tab! tab)
-    ;; rexmux and ghostty-rex declare mx.tab.select_N and perform it for rex do.
-    (let [{:keys [exit err]} @(p/process ["rex" "-C" (mux/rex-client backend) "do" (str "mx.tab.select_" tab)]
-                                         {:out :string :err :string})]
-      (when-not (zero? exit)
-        (throw (ex-info (str "rex do mx.tab.select_" tab ": " err) {}))))))
+(defn focus-tab!
+  "ghostty-rex declares mx.tab.select_N and performs it for rex do."
+  [tab]
+  (let [{:keys [exit err]} @(p/process ["rex" "-C" mux/rex-client "do" (str "mx.tab.select_" tab)]
+                                       {:out :string :err :string})]
+    (when-not (zero? exit)
+      (throw (ex-info (str "rex do mx.tab.select_" tab ": " err) {})))))
 
 (defn main [& args]
   (if-let [tab (and (= 1 (count args))
                     (some-> (parse-long (first args)) #{1 2 3 4 5 6 7 8 9}))]
-    (let [target (some #(when (= mux-class (:class %)) (:address %))
+    (let [target (some #(when (= mux/window-class (:class %)) (:address %))
                        (hyprctl "clients" "-j"))
           active (:address (hyprctl "activewindow" "-j"))]
       (cond
@@ -48,7 +43,7 @@
         (hypr/dispatch! ["focus" {:window (str "address:" target)}]))
       0)
     (do
-      (herdr/eprintln "Usage: workspace-or-herdr-tab <1..9>")
+      (binding [*out* *err*] (println "Usage: mux-tab <1..9>"))
       2)))
 
 (System/exit (apply main *command-line-args*))

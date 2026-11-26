@@ -25,7 +25,7 @@ RESUME is a saved conversation id the session continues under that id."
 (defun eng/bbh (&optional resume)
   "Start a bbh session in agent-shell.
 RESUME is a saved conversation id to continue, as `emacs-bbh --resume' passes
-when herdr reopens a pane.  A conversation that was never saved starts fresh."
+when a pane reopens.  A conversation that was never saved starts fresh."
   (interactive)
   (require 'agent-shell)
   (let* ((resume (and resume (file-exists-p (eng/bbh--conversation-file resume "messages.jsonl")) resume))
@@ -508,9 +508,6 @@ SHELL busy, as its own turn."
 Messages to the old conversation stay in its mailbox until it is resumed."
   (eng/bbh-mail-watch shell))
 
-(defvar eng/bbh-status--seq 0
-  "The last sequence number sent to herdr.  Herdr drops reports that do not increase it.")
-
 (defun eng/bbh-status--osc (state &optional msg)
   "The OSC 7501 report of STATE, with MSG as one line of base64 UTF-8."
   (concat "\e]7501;state=" (symbol-name state)
@@ -525,34 +522,14 @@ Messages to the old conversation stay in its mailbox until it is resumed."
                      t)))
           "\e\\"))
 
-(defun eng/bbh-status--herdr (state &optional msg conversation)
-  "Report STATE to herdr in the background, when Emacs runs in a herdr pane.
-A saved CONVERSATION goes along as the session herdr reopens after a restart."
-  (let ((bin (getenv "HERDR_BIN_PATH"))
-        (pane (getenv "HERDR_PANE_ID")))
-    (when (and (equal (getenv "HERDR_ENV") "1") bin pane)
-      (setq eng/bbh-status--seq (max (1+ eng/bbh-status--seq)
-                                     (truncate (* 1000 (float-time)))))
-      (ignore-errors
-        (make-process
-         :name "bbh-herdr-status" :noquery t :buffer nil :connection-type 'pipe
-         :command (append (list bin "pane" (if (eq state 'clear) "release-agent" "report-agent")
-                                pane "--source" "bbh-emacs" "--agent" "bbh"
-                                "--seq" (number-to-string eng/bbh-status--seq))
-                          (unless (eq state 'clear)
-                            (list "--state" (if (eq state 'working) "working" "idle")))
-                          (when (and msg (not (eq state 'clear)))
-                            (list "--message" msg))
-                          (when (and conversation (not (eq state 'clear)))
-                            (list "--agent-session-id" conversation
-                                  "--" "emacs-bbh" "--resume" conversation))))))))
-
 (defun eng/bbh-status (state &optional msg conversation)
-  "Report STATE, one of working, done, error or clear, with an optional MSG.
-CONVERSATION is the saved conversation herdr should resume."
+  "Report STATE, one of working, done, error or clear, with an optional MSG,
+to the terminal as OSC 7501, which the Rex window's agent status reads.
+CONVERSATION, the saved conversation, is for resuming the pane after a
+restart, which Rex does not do yet (T234)."
+  (ignore conversation)
   (unless (or noninteractive (display-graphic-p))
-    (send-string-to-terminal (eng/bbh-status--osc state msg)))
-  (eng/bbh-status--herdr state msg conversation))
+    (send-string-to-terminal (eng/bbh-status--osc state msg))))
 
 (defun eng/bbh-status--on-event (shell event)
   (unless (buffer-local-value 'eng/bbh-super-conversation shell)

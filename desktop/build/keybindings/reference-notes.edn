@@ -2,9 +2,9 @@
  [["Keyboard" "The physical MacBook keys."]
   ["kanata" "Caps tapped is Escape and held is Ctrl. Shift tapped types a parenthesis. Cmd chords become Linux chords, and an application layer from kanata/apps.edn can change them per window class."]
   ["Hyprland" "Ctrl+Alt chords, the Alt+Space leader submap and the remaining Super (Cmd) chords. It sees window classes, not the program inside a terminal."]
-  ["Ghostty" "Its own bindings and defaults, such as Ctrl+minus for the font size. Everything else goes to Herdr as terminal input."]
-  ["Herdr" "The Ctrl+b prefix, Ctrl+digits and bare Ctrl+h/j/k/l. It forwards those four to a program that keeps them under leader.edn's :terminal :keeps."]
-  ["Program" "Neovim, Doom, fish or Pi. The editors read the Space leader in normal mode. At an editor's edge, Doom's eng/navigate (doom/key-navigate.el) and Neovim's smart-splits at_edge run keyleader nav, which asks Herdr for the pane's edges and focuses the next pane or the Hyprland window."]]
+  ["Ghostty" "Its own bindings and defaults, such as Ctrl+minus for the font size. Everything else goes to the program, or in the Rex window (class dev.engstrand.Rex) to the ghostty-rex client."]
+  ["Rex (ghostty-rex)" "The Alt+Space prefix, Ctrl+digits and bare Ctrl+h/j/k/l. It forwards those four to a program that keeps them under leader.edn's :terminal :keeps."]
+  ["Program" "Neovim, Doom, fish or Pi. The editors read the Space leader in normal mode. At an editor's edge, Doom's eng/navigate (doom/key-navigate.el) and Neovim's smart-splits at_edge run keyleader nav, which asks Rex to focus the next pane and, at the layout's edge, focuses the next Hyprland window."]]
 
  :philosophy-intro
  "Doom Emacs organises commands under one leader with mnemonic groups, shows which-key after a pause, and gives the most frequent commands single keys. This setup applies that grammar beyond Emacs. Each context enters the leader its own way, and the keys after the leader mean the same thing everywhere. The table records where each Doom principle holds and where it bends."
@@ -24,7 +24,7 @@
    :status :match}
   {:title "Single keys for the most frequent commands"
    :doom "SPC SPC finds a project file, SPC . a file, SPC , a buffer, SPC : runs M-x, SPC ` returns to the last buffer."
-   :here "SPC SPC opens the command palette in every context, which is Doom's SPC :. SPC , switches buffer, Herdr tab or window, SPC ` returns to the last one, and SPC . finds a file or, on the desktop, launches an application. Doom's SPC : still runs M-x."
+   :here "SPC SPC opens the command palette in every context, which is Doom's SPC :. SPC , switches buffer, Rex tab or window, SPC ` returns to the last one, and SPC . finds a file or, on the desktop, launches an application. Doom's SPC : still runs M-x."
    :status :partial}
   {:title "Lowercase acts, uppercase widens"
    :doom "b k kills a buffer and b K kills all, f s saves and f S saves as, s p searches the project and s P another project."
@@ -32,15 +32,15 @@
    :status :match}
   {:title "Paired operations"
    :doom "b n and b p, b ] and b [, TAB ] and TAB [ move to the next and previous item."
-   :here "b n and b p step buffers, Herdr tabs and desktop windows alike."
+   :here "b n and b p step buffers, Rex tabs and desktop windows alike."
    :status :match}
   {:title "Discoverable by pausing"
    :doom "which-key lists the next keys after a prefix, and every binding carries a :desc."
-   :here "which-key in Doom and Neovim (350 ms), a Dusk panel for Alt+Space, a popup menu for Ctrl+b Space, and Cmd+/ for direct chords. leader.edn rejects a binding without a label."
+   :here "which-key in Doom and Neovim (350 ms), a Dusk panel for Alt+Space, the Rex window's own which-key for its Alt+Space, and Cmd+/ for direct chords. leader.edn rejects a binding without a label."
    :status :match}
   {:title "Window keys are Vim's window keys"
    :doom "SPC w is evil-window-map, so SPC w h/j/k/l equal C-w h/j/k/l."
-   :here "In Neovim and Doom, w h/j/k/l and bare Ctrl+h/j/k/l move through editor splits, then Herdr panes, then Hyprland windows. Herdr forwards bare Ctrl+h/j/k/l to the editor under :terminal :keeps, and the editor runs keyleader nav at its edge. IdeaVim cannot run a command, so IntelliJ stops at its own splits."
+   :here "In Neovim and Doom, w h/j/k/l and bare Ctrl+h/j/k/l move through editor splits, then Rex panes, then Hyprland windows. Rex forwards bare Ctrl+h/j/k/l to the editor under :terminal :keeps, and the editor runs keyleader nav at its edge. IdeaVim cannot run a command, so IntelliJ stops at its own splits."
    :status :partial}]
 
  :inconsistencies
@@ -88,13 +88,13 @@
    :evidence "s l, o b and c R read as matching Doom through one shared word, and c x read as different."
    :proposal "leader.edn records :doom-match by hand. A sequence Doom binds without one shows as unverified."
    :status :fixed}
-  {:title "Herdr's Ctrl+b prefix hides readline backward-char"
-   :evidence "Recorded in the decision log. Ctrl+b never reaches a shell inside Herdr."
-   :proposal "Accept it and use Left or Cmd+h, or move the prefix. A prefix change touches every Herdr binding and the Cmd+Space handler."
-   :status :decided}
-  {:title "Cmd+Space typed into Ghostty windows without Herdr"
+  {:title "Herdr's Ctrl+b prefix hid readline backward-char"
+   :evidence "Recorded in the decision log. Ctrl+b never reached a shell inside Herdr."
+   :proposal "Herdr is gone (T236). The Rex window has no Ctrl+b prefix, so Ctrl+b reaches the shell; its verify checks it."
+   :status :fixed}
+  {:title "Cmd+Space typed into Ghostty windows without the multiplexer"
    :evidence "Every Ghostty window shared one class."
-   :proposal "Herdr runs in the class com.mitchellh.ghostty.herdr from desktop/bin/herdr-terminal."
+   :proposal "The Rex window runs in its own class, dev.engstrand.Rex, from desktop/bin/ghostty-rex."
    :status :fixed}
   {:title "Pi received Ctrl+h and fzf lost Ctrl+j/k"
    :evidence "Pass-through was all four keys or none per program."

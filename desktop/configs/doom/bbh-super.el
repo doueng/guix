@@ -771,33 +771,23 @@ In the prompt RET saves the note and C-n saves it and sends."
   (eng/bbh-inbox--run (list "buffer" thread)
                       (lambda (name) (eng/bbh-super-visit (string-trim name)))))
 
-(defvar eng/bbh-inbox-herdr-jjui "herdr-jjui"
-  "The herdr-jjui command, which opens and closes the jjui popup.")
-
 (defvar eng/bbh-inbox-rex-jjui "rex-jjui"
   "The rex-jjui command, which opens and closes jjui in a floating Rex layer.")
 
-(defun eng/bbh-inbox--herdr-jjui (args frame)
-  "Run herdr-jjui ARGS against the Herdr that FRAME is in, as told by the
-frame's HERDR_SOCKET_PATH, or rex-jjui when FRAME is in a Rex pane
-\(TERM_PROGRAM=rex), and show its error if it fails.  Its buffer goes when it
-ends, so repeated calls leave nothing behind."
-  (let* ((out (generate-new-buffer " *herdr-jjui*"))
-         (rex (equal (getenv "TERM_PROGRAM" frame) "rex"))
-         (socket (getenv "HERDR_SOCKET_PATH" frame))
+(defun eng/bbh-inbox--rex-jjui (arg frame)
+  "Run rex-jjui ARG, a directory or --close, in the Rex session FRAME is in,
+as its REX_SESSION tells, and show its error if it fails.  Its buffer goes
+when it ends, so repeated calls leave nothing behind."
+  (let* ((out (generate-new-buffer " *rex-jjui*"))
          (process-environment
-          (cond (rex (append (mapcar (lambda (v) (concat v "=" (or (getenv v frame) "")))
-                                     '("TERM_PROGRAM" "REX_BLOCK" "REX_SESSION"))
-                             process-environment))
-                (socket (cons (concat "HERDR_SOCKET_PATH=" socket) process-environment))
-                (t process-environment)))
+          (append (mapcar (lambda (v) (concat v "=" (or (getenv v frame) "")))
+                          '("TERM_PROGRAM" "REX_BLOCK" "REX_SESSION"))
+                  process-environment))
          (default-directory (expand-file-name "~/")))
     (make-process
-     :name "herdr-jjui" :noquery t :buffer out :connection-type 'pipe
+     :name "rex-jjui" :noquery t :buffer out :connection-type 'pipe
      ;; A Rex layer floats over the Inbox, so nothing needs reopening after jjui.
-     :command (if rex
-                  (cons eng/bbh-inbox-rex-jjui (seq-take args 1))
-                (cons eng/bbh-inbox-herdr-jjui args))
+     :command (list eng/bbh-inbox-rex-jjui arg)
      :sentinel (lambda (process _)
                  (when (memq (process-status process) '(exit signal))
                    (let ((text (with-current-buffer out (string-trim (buffer-string)))))
@@ -807,28 +797,20 @@ ends, so repeated calls leave nothing behind."
 
 (defun eng/bbh-inbox-jjui ()
   "Open jjui on the thread's Worker workspace, or its repo once that is gone.
-It runs in a Herdr popup, `herdr-jjui', which one q in jjui closes, as does
-\[eng/bbh-inbox-jjui-close] here, leaving you where you were.  Herdr shows
-one popup at a time, so jjui replaces an Inbox in a popup, such as Herdr's
-prefix t, and a fresh Inbox frame takes its place when jjui quits.  Over an
-Inbox in an ordinary pane nothing needs bringing back.  J again replaces jjui
-rather than stacking another."
+It floats in a Rex layer, `rex-jjui', over the Inbox, which one q in jjui
+closes, as does \[eng/bbh-inbox-jjui-close] here, leaving you where you were.
+J again replaces jjui rather than stacking another."
   (interactive)
   (let ((frame (selected-frame)))
     (eng/bbh-inbox--run
      (list "dir" (eng/bbh-inbox--thread))
      (lambda (dir)
-       (eng/bbh-inbox--herdr-jjui
-        (append (list (string-trim dir))
-                (unless (display-graphic-p frame) (eng/bbh-inbox--command)))
-        frame)))))
+       (eng/bbh-inbox--rex-jjui (string-trim dir) frame)))))
 
 (defun eng/bbh-inbox-jjui-close ()
-  "Close the jjui popup that `eng/bbh-inbox-jjui' opened, as q in jjui does.
-Herdr closes its open popup and ends jjui.  From the terminal Inbox, which
-jjui replaces, press q in jjui instead."
+  "Close the jjui layer that `eng/bbh-inbox-jjui' opened, as q in jjui does."
   (interactive)
-  (eng/bbh-inbox--herdr-jjui (list "--close") (selected-frame)))
+  (eng/bbh-inbox--rex-jjui "--close" (selected-frame)))
 
 (defvar eng/bbh-inbox-view 'split
   "Which Inbox `eng/bbh-inbox' shows: `split', the thread list beside the
@@ -1325,7 +1307,7 @@ you have not read; m marks it read without opening it."
     ("[t" eng/bbh-inbox-previous-waiting "Previous thread waiting on you")
     ("o" eng/bbh-inbox-other-pane "Go to the thread list, in the split view")
     ("gv" eng/bbh-inbox-toggle-view "Switch between the split view and one buffer")
-    ("J" eng/bbh-inbox-jjui "jjui on the thread's workspace, in a Herdr popup; q in jjui closes it")
+    ("J" eng/bbh-inbox-jjui "jjui on the thread's workspace, in a Rex layer; q in jjui closes it")
     ("gJ" eng/bbh-inbox-jjui-close "Close the jjui popup")
     ("gr" eng/bbh-inbox-refresh "Reload now; pushed changes reload by themselves")
     ("gn" eng/bbh-inbox-do-not-disturb "Turn desktop notifications off or on (do not disturb)")

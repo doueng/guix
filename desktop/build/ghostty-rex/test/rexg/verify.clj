@@ -6,7 +6,7 @@
 
     bb verify [--keep] [--no-bombadil] [--time 60]
 
-  It checks the parity list (docs/rex-parity.html) as rexmux's e2e does:
+  It checks the parity list (docs/rex-parity.html):
   - startup: beside a stray session the shipped config's :startup session
     appears, its tabs in Herdr's order (shell, bbh, pi, jjui) running their
     programs (stubs named emacs-bbh, pi and jjui) in the configured shell;
@@ -42,7 +42,6 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [rexg.model :as model]
-            [rexmux.e2e :as e2e]
             [rexmux.testserver :as ts]))
 
 (def ^:private here (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
@@ -121,10 +120,10 @@
         bin)))
 
 (defn config!
-  "The shipped config, pointed at server S; rexmux.e2e/config! also gives the
-  test HOME a fish config that puts the stubs first on PATH."
+  "The shipped config, pointed at server S, whose HOME gets a fish config
+  that puts the stubs first on PATH."
   [s file]
-  (e2e/config! s (str file ".rexmux"))
+  (ts/home! s)
   (let [shipped (edn/read-string (slurp (str (fs/path checkout "desktop" "configs" "ghostty-rex" "config.edn"))))]
     ;; This checkout's leader.edn, not the one linked into ~/.config.
     (spit file (pr-str (assoc shipped :servers [{:label "test" :address (:address s)}]
@@ -154,7 +153,7 @@
   (merge (ts/env s)
          {"PATH" (hyprland-path (get (ts/env s) "PATH"))
           "KEYLEADER_CONFIG" (str (fs/path checkout "desktop" "configs" "keybindings" "leader.edn"))
-          "REXG_CONFIG" config "REXMUX_CONFIG" config "REXG_RENDER" (render-bin)
+          "REXG_CONFIG" config "REXG_RENDER" (render-bin)
           "REXG_LOG" (str root "/client.log")
           "REXG_CLIPBOARD_FILE" (str root "/clipboard") "REXG_OPEN_FILE" (str root "/opened")
           ;; The test XDG_RUNTIME_DIR has no Wayland socket; a pop-out's Ghostty
@@ -461,7 +460,7 @@
 (defn e2e!
   "The window checks; returns the run directory."
   [root]
-  (let [bin (doto (e2e/stubs! (str root "/stubs")) (desktop-stubs! root))
+  (let [bin (doto (ts/stubs! (str root "/stubs")) (desktop-stubs! root))
         s (ts/start! {:root (str root "/srv") :restore true :path-prepend bin :config (rules)})
         pi-session (resume-stubs! bin (:root s))
         config (str root "/ghostty-rex.edn")
@@ -489,7 +488,7 @@
         (check! "the window is a Ghostty of class dev.engstrand.Rex" (wait-for 15000 window-rect))
         (Thread/sleep 1000)
         (shot! root "01-startup")
-        ;; Hyprland's Super+D: workspace-or-herdr-tab runs this.
+        ;; Hyprland's Super+D: mux-tab runs this.
         (let [{:keys [exit err]} (ts/rex! s "-C" "ghostty-rex" "do" "mx.tab.select_3")]
           (check! "rex -C ghostty-rex do mx.tab.select_3 (Super+D) shows the pi tab"
                   (and (zero? exit) (wait-for 3000 #(= (get-in v [:windows 2 :window_id]) (:active_window_id (view s sid)))))
@@ -779,7 +778,7 @@
   two open projects paints within 300 ms each time."
   [root]
   (let [dir (str root "/switch-timing")
-        bin (e2e/stubs! (str dir "/stubs"))
+        bin (ts/stubs! (str dir "/stubs"))
         _ (spit (str bin "/pi") (str "#!" (fs/which "bb") "\n" (slurp (str (fs/path here "test" "rexg" "image_pi.bb")))))
         s (ts/start! {:root (str dir "/srv") :path-prepend bin})
         config (str dir "/ghostty-rex.edn")
@@ -884,7 +883,7 @@
   check counts red pixels in a screenshot."
   [root]
   (let [dir (str root "/image")
-        bin (e2e/stubs! (str dir "/stubs"))
+        bin (ts/stubs! (str dir "/stubs"))
         images (str dir "/images/batch")
         file (str images "/01.png")
         emacs (str (fs/path (fs/home) ".guix-home" "profile" "bin" "emacs"))
@@ -1058,7 +1057,7 @@
   (let [{:keys [file setup restore sync dir] :or {dir (str (fs/path checkout "desktop" "build" "rexmux" "test" "bombadil"))}} (specs spec)
         spec-file (str (fs/path dir file))
         dir (str root "/bombadil-" spec)
-        s (ts/start! {:root (str dir "/srv") :restore (boolean restore) :path-prepend (e2e/stubs! (str dir "/stubs"))})
+        s (ts/start! {:root (str dir "/srv") :restore (boolean restore) :path-prepend (ts/stubs! (str dir "/stubs"))})
         config (str dir "/ghostty-rex.edn")
         trace (str dir "/trace.bin")
         restarted (volatile! nil)]

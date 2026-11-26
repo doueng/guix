@@ -31,9 +31,7 @@
 
 (defn config-path []
   (or (not-empty (System/getenv "REXG_CONFIG"))
-      (let [base (or (System/getenv "XDG_CONFIG_HOME") (str (fs/path (fs/home) ".config")))
-            own (str (fs/path base "ghostty-rex" "config.edn"))]
-        (if (fs/exists? own) own (str (fs/path base "rexmux" "config.edn"))))))
+      (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/path (fs/home) ".config"))) "ghostty-rex" "config.edn"))))
 
 (defn shell-path
   "The configured shell, a bare name resolved on PATH: a tab Rex restores

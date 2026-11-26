@@ -50,18 +50,6 @@
    "ghostty/config"
    ln)))
 (defn
- herdr!
- []
- (doseq
-  [[ln l]
-   (numbered (path "desktop/configs/herdr/config.toml"))
-   :let
-   [m (re-matches #"\s*([a-z_]+)\s*=\s*\"(.+)\"\s*" l)]
-   :when
-   m]
-  (when (re-matches #"prefix.*|ctrl\+.*|[a-z]" (nth m 2))
-        (emit! "herdr" (nth m 2) (nth m 1) "herdr/config.toml" ln))))
-(defn
  nvim!
  []
  (doseq
@@ -159,7 +147,7 @@
    (emit! "bbh terminal" "/quit" "quit" "main.clj" ln))))
 (def leader-contexts
   {:desktop ["Cmd+Space" "generated hypr/leader.lua"]
-   :herdr ["Ctrl+b Space" "bin/keyleader reads leader.edn at run time"]
+   :rex ["Alt+Space" "the ghostty-rex sidecar reads leader.edn at start"]
    :nvim ["Space" "generated nvim/fnl/config/shared-keys.fnl"]
    :doom ["SPC" "generated doom/shared-keys.el"]
    :idea ["Space" "generated ideavim/.config/ideavim/shared-keys.vim"]})
@@ -169,7 +157,7 @@
       (case context
         :desktop (or (some->> (:desktop-command b) (str/join " "))
                      (if (keyword? (:desktop b)) (name (:desktop b)) ((resolve 'hypr.dispatch/lua) (:desktop b))))
-        :herdr (if (keyword? (:herdr b)) (name (:herdr b)) (str "herdr " (str/join " " (:herdr b))))
+        :rex (let [r (:rex b)] (if (keyword? r) (str (namespace r) "/" (name r)) (pr-str r)))
         (get b context))))
 
 (defn leader! []
@@ -192,4 +180,4 @@
     (when-let [[_ chord action] (re-matches #"map\s+(\S+)\s+(.+)" line)]
       (emit! "vimium" chord action "vimium/keybindings.txt" ln))))
 
-(doseq [f [hypr! kanata! ghostty! herdr! nvim! fish! doom! bbh! bbh-terminal! vimium! leader!]] (f))
+(doseq [f [hypr! kanata! ghostty! nvim! fish! doom! bbh! bbh-terminal! vimium! leader!]] (f))

@@ -37,13 +37,13 @@
    :slow ["for d in desktop/build/chrome/*/bb.edn; do (cd \"$(dirname \"$d\")\" && bb e2e) || exit 1; done"]}
   {:name "rexmux"
    :paths ["desktop/build/rexmux/**" "modules/engstrand/packages/rex.scm" "modules/engstrand/packages/quint.scm" "desktop/build/quint/src/**"
-           "desktop/bin/{mux-terminal,rexmux}" "desktop/lib/mux.clj"]
+           "desktop/configs/ghostty-rex/config.edn"]
    :checks ["make lint" "cd desktop/build/rexmux && bb test" "cd desktop/build/rexmux && bb verify:quint"]
-   :slow ["cd desktop/build/rexmux && bb verify:quint-mc" "cd desktop/build/rexmux && bb verify"]}
+   :slow ["cd desktop/build/rexmux && bb verify:quint-mc" "cd desktop/build/rexmux && bb test:live"]}
   {:name "ghostty-rex"
    :paths ["desktop/build/ghostty-rex/**" "desktop/bin/ghostty-rex" "desktop/configs/ghostty-rex/**"
            "modules/engstrand/packages/ghostty.scm" "modules/engstrand/features/terminal-mux.scm"
-           "desktop/bin/{mux-terminal,workspace-or-herdr-tab}" "desktop/lib/mux.clj"
+           "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj"
            "desktop/build/rexmux/sidecar/**"]
    :checks ["make lint" "cd desktop/build/ghostty-rex && bb test" "cd desktop/build/ghostty-rex && bb gfx-check" "cd desktop/build/rexmux && bb test"
             "cd desktop/build/ghostty-rex && bb verify:quint"]
@@ -95,7 +95,7 @@
    :checks ["emacs --batch -l desktop/build/doom/session-env-test.el"]}
   {:name "keybindings"
    :paths ["desktop/kanata.kbd" "desktop/build/keybindings/**" "desktop/lib/**"
-           "desktop/configs/{keybindings,hypr,doom,nvim,kanata,ideavim,vimium,ghostty,herdr}/**"
+           "desktop/configs/{keybindings,hypr,doom,nvim,kanata,ideavim,vimium,ghostty,ghostty-rex}/**"
            "desktop/bin/{keyleader,keyguide,keylog,palette,winhint,hyprkan}" "desktop/build/checks/common.clj"]
    :checks ["bb desktop/build/keybindings/check.bb"]
    :slow ["bb desktop/build/keybindings/hypr-nested.bb"]}
@@ -130,16 +130,6 @@
    :paths ["desktop/bin/taildrop" "desktop/lib/session.clj" "desktop/build/taildrop/**"
            "modules/engstrand/features/tailscale.scm"]
    :checks ["make lint" "bb desktop/build/taildrop/test.bb"]}
-  {:name "herdr sesh picker"
-   :paths ["desktop/build/herdr/sesh/**"]
-   :checks ["cd desktop/build/herdr/sesh && bb tests.bb"]}
-  {:name "herdr tiny-fingers"
-   :paths ["desktop/build/herdr/tiny-fingers/**"]
-   :checks ["cd desktop/build/herdr/tiny-fingers && bb tests.bb"]}
-  {:name "herdr jjui popup"
-   :paths ["desktop/build/herdr/jjui/**"]
-   :checks ["cd desktop/build/herdr/jjui && bb tests.bb"]
-   :slow ["guix build -L modules -e '(@ (engstrand packages herdr) herdr-jjui)'"]}
   {:name "bbh"
    :paths ["desktop/build/bbh/**" "desktop/configs/bbh/**" "desktop/bin/{bbh,wf,emacs-bbh,emacs-throwaway}"
            "modules/engstrand/features/bbh-web.scm"]

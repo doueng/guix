@@ -8,44 +8,25 @@
 (def grammar
   (keyleader/validate! (edn/read-string (slurp "desktop/configs/keybindings/leader.edn"))))
 
-(defn nav-with [pane edges]
+(defn term-nav-with
+  "What term-nav! does in Rex block:9 for DIRECTION while PROGRAM runs there:
+  [:send KEY] when the program keeps the key, else [:nav DIRECTION]."
+  [program direction]
   (let [calls (atom [])]
-    (with-redefs [keyleader/herdr-json (fn [& _] {:result {:edges edges}})
+    (with-redefs [mux/rex-foreground (constantly program)
+                  mux/rex-send-key! (fn [_ k] (swap! calls conj [:send k]))
                   keylog/log! (fn [& _] nil)
-                  hypr/dispatch! (fn [d] (swap! calls conj d))
-                  keyleader/run! (fn [argv & _] (swap! calls conj (vec argv)) "")]
-      (keyleader/nav! (when pane [:herdr pane]) "left"))
-    @calls))
-
-(deftest navigation-falls-through-from-herdr-to-hyprland
-  (is (= [["herdr" "pane" "focus" "--direction" "left" "--pane" "w1:p2"]]
-         (nav-with "w1:p2" {:left false :right true})))
-  (is (= [["focus" {:direction "left"}]]
-         (nav-with "w1:p2" {:left true :right false})))
-  (is (= [["focus" {:direction "left"}]]
-         (nav-with nil nil))))
-
-(defn term-nav-with [program direction]
-  (let [calls (atom [])]
-    (with-redefs [keyleader/foreground-programs (constantly [program])
-                  keylog/log! (fn [& _] nil)
-                  keyleader/nav! (fn [_ d _] (swap! calls conj [:nav d]))
-                  keyleader/run! (fn [argv & _] (swap! calls conj (vec argv)) "")]
-      (keyleader/term-nav! grammar [:herdr "w1:p2"] direction))
+                  keyleader/nav! (fn [_ d _] (swap! calls conj [:nav d]))]
+      (keyleader/term-nav! grammar [:rex "block:9"] direction))
     @calls))
 
 ;; Each terminal context on purpose: keyleader reads the environment only on
-;; its command line, so a test run from a Rex or Herdr pane cannot steer these.
+;; its command line, so a test run from a Rex pane cannot steer these.
 (deftest the-pane-comes-from-the-innermost-terminal
   (is (nil? (keyleader/pane {})) "a plain shell or the desktop")
   (is (nil? (keyleader/pane {"TERM_PROGRAM" "ghostty"})) "Ghostty without a multiplexer")
-  (is (= [:herdr "w1:p2"] (keyleader/pane {"TERM_PROGRAM" "ghostty" "HERDR_PANE_ID" "w1:p2"})))
-  (is (= [:herdr "w1:p3"] (keyleader/pane {"HERDR_PANE_ID" "" "HERDR_ACTIVE_PANE_ID" "w1:p3"}))
-      "Herdr's commands and popups name the pane as the active one")
   (is (= [:rex "block:9"] (keyleader/pane {"TERM_PROGRAM" "rex" "REX_BLOCK" "block:9" "REX_SESSION" "session:1"})))
-  (is (= [:rex "block:9"] (keyleader/pane {"TERM_PROGRAM" "rex" "REX_BLOCK" "block:9" "HERDR_PANE_ID" "w1:p2"}))
-      "Rex inside a Herdr pane is the innermost terminal")
-  (is (= [:herdr "w1:p2"] (keyleader/pane {"TERM_PROGRAM" "ghostty" "REX_BLOCK" "block:9" "HERDR_PANE_ID" "w1:p2"}))
+  (is (nil? (keyleader/pane {"TERM_PROGRAM" "ghostty" "REX_BLOCK" "block:9"}))
       "a REX_BLOCK inherited from an outer Rex does not count once another terminal sets TERM_PROGRAM")
   (is (nil? (keyleader/pane {"TERM_PROGRAM" "rex" "REX_BLOCK" ""}))))
 
@@ -57,8 +38,6 @@
     (with-redefs [mux/rex-focus! (fn [d] (swap! calls conj [:rex-focus d]) moved)
                   mux/rex-foreground (fn [b] (swap! calls conj [:rex-foreground b]) program)
                   mux/rex-send-key! (fn [b k] (swap! calls conj [:rex-send-key b k]))
-                  keyleader/foreground-programs (fn [& _] (throw (ex-info "asked Herdr inside Rex" {})))
-                  keyleader/herdr-json (fn [& _] (throw (ex-info "asked Herdr inside Rex" {})))
                   keylog/log! (fn [& row] (swap! calls conj (vec row)))
                   hypr/dispatch! (fn [d] (swap! calls conj d))
                   keyleader/run! (fn [argv & _] (swap! calls conj (vec argv)) "")]
@@ -82,34 +61,31 @@
   (let [calls (atom [])]
     (with-redefs [keylog/log! (fn [& _] nil)
                   hypr/dispatch! (fn [d] (swap! calls conj d))
-                  mux/rex-focus! (fn [& _] (throw (ex-info "asked Rex outside it" {})))
-                  keyleader/herdr-json (fn [& _] (throw (ex-info "asked Herdr outside it" {})))]
+                  mux/rex-focus! (fn [& _] (throw (ex-info "asked Rex outside it" {})))]
       (keyleader/nav! nil "right"))
     (is (= [["focus" {:direction "right"}]] @calls))))
 
 (deftest shells-keep-ctrl-l-and-editors-keep-all-four
-  (is (= [["herdr" "pane" "send-keys" "w1:p2" "ctrl+l"]] (term-nav-with "fish" "right")))
+  (is (= [[:send "ctrl+l"]] (term-nav-with "fish" "right")))
   (is (= [[:nav "left"]] (term-nav-with "fish" "left")))
-  (is (= [["herdr" "pane" "send-keys" "w1:p2" "ctrl+h"]] (term-nav-with "nvim" "left")))
+  (is (= [[:send "ctrl+h"]] (term-nav-with "nvim" "left")))
   (is (= [[:nav "right"]] (term-nav-with "btop" "right"))))
 
 (deftest programs-keep-only-the-keys-they-use
   (is (= [[:nav "left"]] (term-nav-with "pi" "left")) "Pi has no Ctrl+h, so focus moves")
-  (is (= [["herdr" "pane" "send-keys" "w1:p2" "ctrl+j"]] (term-nav-with "pi" "down")))
-  (is (= [["herdr" "pane" "send-keys" "w1:p2" "ctrl+k"]] (term-nav-with "fzf" "up")) "fzf moves its selection with Ctrl+j/k")
+  (is (= [[:send "ctrl+j"]] (term-nav-with "pi" "down")))
+  (is (= [[:send "ctrl+k"]] (term-nav-with "fzf" "up")) "fzf moves its selection with Ctrl+j/k")
   (is (= [[:nav "right"]] (term-nav-with "fzf" "right"))))
 
 (deftest window-keys-mean-the-same-in-every-context
-  (doseq [context [:desktop :herdr :nvim :doom :idea]]
+  (doseq [context [:desktop :rex :nvim :doom :idea]]
     (is (= [["h" "Focus left"] ["j" "Focus down"] ["k" "Focus up"] ["l" "Focus right"]]
            (take 4 (keyleader/menu grammar context "w")))
         (str context))))
 
 (deftest root-menu-starts-with-the-palette
-  (is (= ["SPC" "Command palette"] (first (keyleader/menu grammar :herdr nil))))
-  (is (= ["SPC" "Command palette"] (first (keyleader/menu grammar :desktop nil))))
-  (is (not-any? #(= "o" (first %)) (keyleader/menu grammar :herdr nil))
-      "Herdr has no application entries, so its menu must not offer the o group"))
+  (is (= ["SPC" "Command palette"] (first (keyleader/menu grammar :rex nil))))
+  (is (= ["SPC" "Command palette"] (first (keyleader/menu grammar :desktop nil)))))
 
 (deftest dot-picks-and-d-closes-in-one-key
   (is (not-any? #(= "d" (first %)) (keyleader/menu grammar :desktop nil))
@@ -118,38 +94,9 @@
       "Doom's SPC d stays its debugger group")
   (is (not-any? #(str/includes? % "window.close") (str/split-lines (keyleader/hypr-config grammar)))
       "The desktop leader does not duplicate Alt+W")
-  (let [ran (atom [])]
-    (with-redefs [keylog/log! (fn [& _] nil)
-                  keyleader/choose-workspace! (fn [] (swap! ran conj :choose-workspace))
-                  keyleader/run! (fn [argv] (swap! ran conj argv))
-                  keyleader/spawn! (fn [argv] (swap! ran conj argv) (delay nil))]
-      (keyleader/run-herdr! grammar ["."] {:pane "w1:p2" :tab "w1:t1" :workspace "w1"})
-      (keyleader/run-herdr! grammar ["d"] {:pane "w1:p2" :tab "w1:t1" :workspace "w1"})
-      (keyleader/run-herdr! grammar ["a"] {:pane "w1:p2" :tab "w1:t1" :workspace "w1"}))
-    (is (= [:choose-workspace ["herdr" "pane" "close" "w1:p2"] ["~/.local/bin/herdr-agent-pick"]] @ran))))
-
-(deftest herdr-runs-single-keys-and-plugin-actions
-  (is (= [["SPC" "Command palette"] ["," "Switch buffer, tab or window"]
-          ["." "Find file, launch app or switch workspace"] ["d" "Close pane"]
-          ["a" "Agents"] ["e" "Edit scrollback"] ["w" "Windows and panes ..."] ["b" "Buffers, tabs and windows ..."] ["s" "Search ..."]
-          ["p" "Projects ..."] ["TAB" "Workspaces ..."] ["t" "Tabs ..."]]
-         (keyleader/menu grammar :herdr nil)))
-  (is (= [["." "Switch workspace"] ["`" "Last workspace"]] (keyleader/menu grammar :herdr "TAB")))
-  (is (= [["l" "Copy visible text by hint"]] (keyleader/menu grammar :herdr "s"))
-      "Doom's SPC s l jumps to a visible link")
-  (let [calls (atom [])]
-    (with-redefs [keyleader/herdr-pane (constantly "w1:p2")
-                  keylog/log! (fn [& _] nil)
-                  keyleader/herdr-api! (fn [method params] (swap! calls conj [method params]))]
-      (keyleader/run-herdr! grammar ["s" "l"])
-      (keyleader/run-herdr! grammar ["e"])
-      (keyleader/run-herdr! grammar ["TAB" "`"]))
-    (is (= [["plugin.action.invoke" {:plugin_id "hotchpotch.herdr-tiny-fingers" :action_id "open"
-                                     :context {:focused_pane_id "w1:p2"}}]
-            ["pane.edit_scrollback" {:pane_id "w1:p2"}]
-            ["plugin.action.invoke" {:plugin_id "fullerzz.sesh" :action_id "last"
-                                     :context {:focused_pane_id "w1:p2"}}]]
-           @calls))))
+  (is (= {["."] :session/switch ["d"] :pane/close ["a"] :agent/pick}
+         (into {} (for [b (keyleader/in-context grammar :rex) :when (#{["."] ["d"] ["a"]} (:keys b))] [(:keys b) (:rex b)])))
+      "in Rex, . picks a session, d closes the pane and a picks an agent"))
 
 (deftest old-cmd-space-sequences-are-launcher-shortcuts
   (let [es (keyleader/desktop-entries grammar)
@@ -171,8 +118,6 @@
     (is (not (str/includes? config "define_submap(\"leader")) "no desktop leader submap is left")
     (is (str/includes? config "hl.bind(\"ALT + SPACE\", keys.alt_space({"))
     (is (lines "[\"dev.engstrand.Rex\"] = \"pass\",") "the Rex client binds Alt+Space itself")
-    (is (lines "[\"com.mitchellh.ghostty.herdr\"] = { { mods = \"CTRL\", key = \"b\" }, { mods = \"\", key = \"space\" } },")
-        "Herdr gets Ctrl+b Space, its leader popup")
     (is (lines "[\"google-chrome\"] = \"local-chrome\","))
     (is (lines "hl.bind(mods .. \"T\", hl.dsp.submap(\"local-chrome-t\"))"))
     (is (lines "hl.bind(mods .. \"N\", keys.leave_send({ mods = \"CTRL SHIFT\", key = \"y\" }, \"Alt+Space t n\", \"New tab\"))")
@@ -191,46 +136,6 @@
   (is (some #{["n" "New tab"]} (:rows (keyleader/submap-panel grammar "local-chrome-t"))))
   (is (nil? (keyleader/submap-panel grammar "reset"))))
 
-(defn herdr-leader-with
-  "The keylog rows and herdr calls when the Herdr popup reads KEYS."
-  [& keys]
-  (let [rows (atom []) calls (atom []) pending (atom keys)]
-    (with-redefs [keyleader/herdr-pane (constantly "w1:p2")
-                  keyleader/show! (fn [& _] nil)
-                  keyleader/read-key (fn [] (let [k (first @pending)] (swap! pending rest) k))
-                  keylog/log! (fn [& row] (when-not keylog/*silent* (swap! rows conj (vec row))))
-                  keyleader/herdr-api! (fn [method _] (swap! calls conj method))
-                  dusk.palette/pick! (fn [_ entries] (some #(when (= "Edit scrollback" (:label %)) (:value %)) entries))
-                  dusk.palette/by-history (fn [_ entries] entries)
-                  dusk.palette/remember! (fn [& _] nil)]
-      (apply keyleader/herdr-leader! [grammar]))
-    {:rows @rows :calls @calls}))
-
-(deftest herdr-leader-logs-opening-acting-and-cancelling
-  (is (= [["leader" "herdr" "Ctrl+b Space" "Herdr leader menu"]
-          ["action" "herdr" "Ctrl+b Space e" "Edit scrollback"]]
-         (:rows (herdr-leader-with "e"))))
-  (is (= [["leader" "herdr" "Ctrl+b Space" "Herdr leader menu"]
-          ["cancel" "herdr" "Ctrl+b Space" "Cancelled with Escape"]]
-         (:rows (herdr-leader-with :escape))))
-  (is (= [["leader" "herdr" "Ctrl+b Space" "Herdr leader menu"]
-          ["cancel" "herdr" "Ctrl+b Space w" "Cancelled by unbound z"]]
-         (:rows (herdr-leader-with "w" "z"))))
-  (let [{:keys [rows calls]} (herdr-leader-with "SPC")]
-    (is (= ["pane.edit_scrollback"] calls) "the palette runs its choice")
-    (is (= [["leader" "herdr" "Ctrl+b Space" "Herdr leader menu"]
-            ["action" "herdr" "Ctrl+b Space Space" "Edit scrollback"]]
-           rows)
-        "a palette choice is logged once, under the keys that chose it")))
-
-(deftest kept-keys-are-logged-as-forwarded-by-herdr
-  (let [rows (atom [])]
-    (with-redefs [keyleader/foreground-programs (constantly [".emacs-31.1-rea"])
-                  keylog/log! (fn [& row] (swap! rows conj (vec row)))
-                  keyleader/run! (fn [& _] "")]
-      (keyleader/term-nav! grammar [:herdr "w1:p2"] "left"))
-    (is (= [["forward" "herdr" "Ctrl+h" "Forwarded to emacs"]] @rows))))
-
 (defn desktop-run-with [keys]
   (let [calls (atom [])]
     (with-redefs [keyleader/run! (fn [argv & _] (swap! calls conj (vec argv)) "")
@@ -245,37 +150,7 @@
   (is (re-find #"chrome must be a chord" (keyleader/binding-problem {:keys ["b" "b"] :label "x" :desktop :choose-window :chrome "ctrl+f13"})))
   (is (nil? (keyleader/binding-problem {:keys ["e"] :label "x" :chrome "ctrl+shift+e"})))
   (is (not-any? #(= "e" (first %)) (keyleader/menu grammar :desktop nil)) "Alt+E, not a leader key, toggles Chrome's tab list")
-  (is (some #{["e" "Edit scrollback"]} (keyleader/menu grammar :herdr nil))))
-
-(defn herdr-tab-run
-  "The herdr commands that the Herdr leader runs for KEYS, reading LINE when it asks."
-  [keys & [line]]
-  (let [calls (atom [])]
-    (with-redefs [keylog/log! (fn [& _] nil)
-                  keyleader/read-line! (fn [_] line)
-                  keyleader/run! (fn [argv & _]
-                                   (swap! calls conj (vec argv))
-                                   (cond (= ["herdr" "tab" "list"] (take 3 argv))
-                                         "{\"result\":{\"tabs\":[{\"tab_id\":\"w1:t1\"},{\"tab_id\":\"w1:t2\",\"focused\":true},{\"tab_id\":\"w1:t3\"}]}}"
-                                         (= ["herdr" "pane" "list"] (take 3 argv))
-                                         "{\"result\":{\"panes\":[{\"pane_id\":\"w1:p2\",\"cwd\":\"/a\",\"foreground_cwd\":\"/a/b\"}]}}"
-                                         :else ""))]
-      (keyleader/run-herdr! grammar keys {:pane "w1:p2" :tab "w1:t2" :workspace "w1"}))
-    (remove #(#{["herdr" "tab" "list"] ["herdr" "pane" "list"]} (vec (take 3 %))) @calls)))
-
-(deftest alt-space-t-runs-herdr-tab-commands
-  (is (= [["herdr" "tab" "create" "--workspace" "w1" "--focus" "--cwd" "/a/b"]] (herdr-tab-run ["t" "n"]))
-      "a new tab opens in the focused pane's directory, as Herdr's new_cwd = follow")
-  (is (= [["herdr" "tab" "focus" "w1:t3"]] (herdr-tab-run ["t" "l"])))
-  (is (= [["herdr" "tab" "focus" "w1:t1"]] (herdr-tab-run ["t" "h"])))
-  (is (= [["herdr" "tab" "focus" "w1:t3"]] (herdr-tab-run ["t" "3"])))
-  (is (= [["herdr" "tab" "close" "w1:t2"]] (herdr-tab-run ["t" "d"])))
-  (is (= [["herdr" "tab" "rename" "w1:t2" "logs"]] (herdr-tab-run ["t" "r"] "logs")))
-  (is (= [] (herdr-tab-run ["t" "r"] nil)) "an empty name renames nothing")
-  (is (not-any? #(= ["t" "H"] (:keys %)) (keyleader/in-context grammar :herdr)) "Herdr cannot move a tab")
-  (let [es (keyleader/herdr-entries grammar)]
-    (is (some #(= {:label "New tab" :keys "Alt+Space t n"} (select-keys % [:label :keys])) es))
-    (is (not-any? #(= "Rename tab" (:label %)) es) "the palette cannot ask for a name")))
+  (is (some #{["e" "Edit scrollback"]} (keyleader/menu grammar :rex nil))))
 
 (deftest grammar-rejects-ambiguity
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Duplicate leader sequence"
@@ -289,7 +164,7 @@
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one key that is not a group"
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]]
                               :bindings [{:keys ["w" "h"] :label "Left" :nav "left"}
-                                         {:keys ["w"] :label "Edit" :herdr :edit-scrollback}]})))
+                                         {:keys ["w"] :label "Edit" :rex :pane/scrollback}]})))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"alt-space must be"
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]]
                               :apps [{:class "kitty" :alt-space :launcher}]
@@ -298,9 +173,9 @@
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]]
                               :apps [{:class "kitty" :alt-space :pass} {:class "kitty" :alt-space ["ctrl+b"]}]
                               :bindings [{:keys ["w" "h"] :label "Left" :nav "left"}]})))
-  (is (re-find #"either :herdr" (keyleader/binding-problem {:keys ["t" "n"] :label "x" :herdr :new-tab :rex :tab/new})))
+  (is (re-find #"unknown fields" (keyleader/binding-problem {:keys ["t" "n"] :label "x" :herdr :new-tab})) "Herdr is gone")
   (is (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["t" "Tabs"]]
-                            :bindings [{:keys ["t" "h"] :label "Previous" :herdr :previous-tab}
+                            :bindings [{:keys ["t" "h"] :label "Previous" :rex :tab/previous}
                                        {:keys ["t" "H"] :label "Move left" :rex :tab/move-left :chrome "ctrl+shift+pageup"}]})
       "Alt+Space submaps bind Shift, so t h and t H are different keys")
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"KEYS from hjkl"

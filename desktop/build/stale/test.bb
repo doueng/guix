@@ -131,8 +131,8 @@
            (not (stale? (row (assoc-in f [:stamps "kanata-config"] 6000) "kanata-config")))))]
    ["a program name inside an agent's prompt is not that program"
     (let [f (update base :procs conj {:pid 9 :start-ms 1 :exe (str old-bb "/bin/claude")
-                                      :argv ["claude" "--system-prompt" "Hyprland rex server emacs --daemon herdr"]})]
-      (every? nil? (map #(row f %) ["hyprland" "rex-server" "emacs" "herdr-server"])))]
+                                      :argv ["claude" "--system-prompt" "Hyprland rex server emacs --daemon"]})]
+      (every? nil? (map #(row f %) ["hyprland" "rex-server" "emacs"])))]
    ["a missing hyprkan follower in a running Hyprland is down, and refresh starts it"
     (let [hypr {:pid 5 :start-ms 1 :exe (str new-bb "/bin/Hyprland") :argv ["Hyprland"]}
           r (row (update base :procs conj hypr) "hyprkan")]
@@ -172,7 +172,7 @@
    ["a Doom env file naming one Hyprland login, pane or Worker is rewritten by doom env"
     (every? (fn [v] (let [r (row (assoc base :doom {:env-file "/e.el" :env-vars #{"PATH" v} :env-text ""}) "doom-env")]
                       (and (stale? r) (= [:doom-env "/e.el"] (get-in r [:fix :run])))))
-            ["HYPRLAND_INSTANCE_SIGNATURE" "REX_BLOCK" "REX_SERVER" "TERM_PROGRAM_VERSION" "HERDR_PANE_ID" "BBH_SUPER_TOKEN" "WF_RUN"])]
+            ["HYPRLAND_INSTANCE_SIGNATURE" "REX_BLOCK" "REX_SERVER" "TERM_PROGRAM_VERSION" "BBH_SUPER_TOKEN" "WF_RUN"])]
    ["a Doom env file naming an old store path is stale too"
     (stale? (row (assoc base :doom {:env-vars #{"EMACSLOADPATH"} :env-text (str "EMACSLOADPATH=" (item "emacs-30") "/lisp")}) "doom-env"))]
    ["packages.el newer than the last doom sync needs doom sync by hand"

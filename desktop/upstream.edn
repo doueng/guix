@@ -1,13 +1,7 @@
-{"build/herdr/sesh"
- {:repo "fullerzz/herdr-plugin-sesh" :commit "464b0b57d3b0bb023f78d4800651171412438aef" :manual true}
- "build/herdr/tiny-fingers"
- {:repo "hotchpotch/herdr-tiny-fingers" :commit "649c29541069de251daa3d95ceb6795e00ef404e" :manual true}
- "configs/ideavim/.config/ideavim/idea-doom-emacs"
+{"configs/ideavim/.config/ideavim/idea-doom-emacs"
  {:repo "sei40kr/idea-doom-emacs" :commit "48e780b9d17c57e9686d4b73f477df69e907f094"}
  "pi/agent/extensions/pi-vent"
  {:repo "IgorWarzocha/pi-vent" :path "extensions" :commit "866555a83c975bfe2b1c37390517e963aaad935f" :manual true}
- "pi/agent/skills/herdr"
- {:repo "herdrdev/herdr" :path "skills/herdr" :commit "1cbd794559fb139f95f1bdb4b2a8998082017d0e"}
  "pi/agent/skills/librarian"
  {:repo "mitsuhiko/agent-stuff" :path "skills/librarian" :commit "0ad04e3302f30198bf31d4c8b4ba7b5d1d5f6714"}
  "pi/agent/skills/pstack"

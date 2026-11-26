@@ -37,7 +37,7 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 <h1>Ghostty plus Rex, from the ground up</h1>
 <p class=sub>Twelve short steps, then a table and a verdict. Each step uses only the steps before it. Every command shown is safe: it only looks. Facts were checked against the code and this machine on 2026-11-24. Companion pieces: <a href='guix-explained.html'>Guix, from the ground up</a> and <a href='quint-explained.html'>Quint, from the ground up</a>.</p>
 
-<div class='card warn'><b>One correction first.</b> The brief called Ghostty plus Herdr your day-to-day default. On this machine the switch says <b>ghostty-rex</b>: <code>(define %terminal-mux 'ghostty-rex)</code> in /home/engstrand/guix/modules/engstrand/config.scm line 33, and <code>cat ~/.config/engstrand/mux</code> prints <code>ghostty-rex</code>. A ghostty-rex window has been running for almost two days. <span class='tag measured'>measured</span> Herdr 0.9.5 is still installed, one <code>make mux MUX=herdr</code> away. So below, Herdr is the setup you used until about T207 and can go back to.</div>
+<div class='card warn'><b>Update (T236).</b> Herdr has since been removed: ghostty-rex is the only terminal multiplexer, and there is no switch. Below, Herdr is the setup you used until about T207, kept for comparison. To go back, roll Home back to the generation before T236 (<code>guix home roll-back</code>) or check out the jj tag <code>last-herdr</code>.</div>
 
 <nav><details><summary>Contents</summary><ol>
 <li><a href=#s1>A terminal draws a grid of letters</a></li>
@@ -206,7 +206,6 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 <tr><td>what you can ask Rex</td><td><code>rex api list</code></td></tr>
 <tr><td>a pane's screen, as text</td><td><code>rex capture -s main -b ID</code> (ID from a pane's title row)</td></tr>
 <tr><td>what runs old code after an upgrade</td><td><code>make status</code></td></tr>
-<tr><td>which setup is chosen</td><td><code>cat ~/.config/engstrand/mux</code></td></tr>
 <tr><td>reload the client, same session</td><td><code>rex -C ghostty-rex do mx.client.reload</code></td></tr></table></div>
 <p>On this machine just now, the first line showed <span class='tag measured'>measured</span>:</p>
 <pre><code>1585     1  47 MB  rex server run --listen unix:///run/user/1000/rex/server.sock …
@@ -251,10 +250,10 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 
 <h2 id=pick>When to pick which</h2>
 <div class='card good'><b>Plain Ghostty</b> when nothing in the window must outlive it: a quick throwaway terminal, or debugging the multiplexer itself. You already have this: a plain <code>ghostty</code> runs beside the Rex window, and Alt+Space passes straight to it.</div>
-<div class='card good'><b>Ghostty + Herdr</b> when you want it to just work and do not want to own a terminal client: a busy week, a trip where you need SSH remote sessions, or whenever ghostty-rex breaks in a way you do not want to fix now. <code>make mux MUX=herdr</code> switches; Rex keeps its sessions meanwhile.</div>
+<div class='card good'><b>Ghostty + Herdr</b> was the choice when you wanted it to just work, until T236 removed it. Going back now means the jj tag <code>last-herdr</code> and the Home generation from before T236; Rex keeps its sessions meanwhile.</div>
 <div class='card good'><b>ghostty-rex</b> when the agent workflow is the point: the attention list, bbh in the window, Cmd+Space that knows the pane, and changing behaviour in Clojure the same afternoon. It is what you run now, and it is the right default as long as you are willing to fix what breaks. <span class='tag inferred'>inferred</span></div>
-<p>The honest risk is Rex, not your code. Your client is small, tested and yours. The server is a preview with no license and a moving API, and you cannot fix it. If Rex stalls or changes its terms, Herdr is the fallback, and it is still installed.</p>
-<div class=so><b>So:</b> keep ghostty-rex as the daily driver, keep Herdr one command away, and treat a red line or a stale process as something step 7 or step 12 already explains.</div>
+<p>The honest risk is Rex, not your code. Your client is small, tested and yours. The server is a preview with no license and a moving API, and you cannot fix it. If Rex stalls or changes its terms, the fallback is the <code>last-herdr</code> tag, which still builds Herdr.</p>
+<div class=so><b>So:</b> keep ghostty-rex as the daily driver, and treat a red line or a stale process as something step 7 or step 12 already explains.</div>
 
 <h2>The whole thing in one breath</h2>
 <p>A terminal draws a grid from bytes (1) that a program sends through a pty (2). Plain Ghostty holds those ptys, so they die with the window (3). A multiplexer's server holds them instead, and the window becomes a viewer that can come and go (4), which long-running agents need (5). Herdr is a ready-made server and viewer (6). Rex is a server with a live screen copy, snapshots and a clean API, but no Linux viewer (7). So you built one: Ghostty shows, bb decides, rexg-render paints, the sidecar runs commands and watches agents (8). Keys go down three hops (9), output comes back up through three parsers (10), every piece shows in <code>ps</code> and <code>rex</code> (11), and each recent bug sits on one of those pieces (12).</p>

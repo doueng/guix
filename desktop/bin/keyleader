@@ -22,8 +22,7 @@
 
 (def contexts
   {:desktop #(or (:nav %) (:desktop %) (:desktop-command %))
-   :herdr #(or (:nav %) (:herdr %))
-   :rex #(or (:nav %) (:herdr %) (:rex %))
+   :rex #(or (:nav %) (:rex %))
    :chrome :chrome
    :nvim #(or (:nav %) (:nvim %))
    :doom #(or (:nav %) (:doom %))
@@ -35,10 +34,8 @@
            "/keybindings/leader.edn")))
 
 (def directions #{"left" "down" "up" "right"})
-(def action-keywords {:desktop #{:choose-window}
-                      :herdr #{:choose-tab :next-tab :previous-tab :close-tab :close-pane :edit-scrollback
-                               :choose-workspace :choose-agent :new-tab :rename-tab}})
-(def binding-fields #{:keys :label :desktop-label :nav :nvim :doom :idea :desktop :desktop-command :chrome :herdr :rex :doom-match})
+(def action-keywords {:desktop #{:choose-window}})
+(def binding-fields #{:keys :label :desktop-label :nav :nvim :doom :idea :desktop :desktop-command :chrome :rex :doom-match})
 (def doom-matches #{:exact :analogous :differs})
 
 (def keycodes
@@ -71,7 +68,7 @@
       (not (text? (:label b))) "the label must be nonblank text"
       (and (has? :desktop-label) (not (text? (:desktop-label b)))) "the desktop label must be nonblank text"
       (and (has? :nav) (not (directions (:nav b)))) "nav must be left, down, up or right"
-      (and (has? :nav) (some has? [:nvim :doom :idea :desktop :desktop-command :chrome :herdr :rex]))
+      (and (has? :nav) (some has? [:nvim :doom :idea :desktop :desktop-command :chrome :rex]))
       "nav already defines every context, so it takes no other action"
       (some #(and (has? %) (not (text? (get b %)))) [:nvim :doom :idea]) "editor actions must be nonblank text"
       (and (has? :desktop) (has? :desktop-command)) "use either :desktop or :desktop-command"
@@ -79,18 +76,9 @@
       "desktop must be :choose-window or a dispatcher such as [\"focus\" {:workspace 2}]"
       (and (has? :desktop-command) (not (argv? (:desktop-command b)))) "desktop-command must be an argv vector"
       (and (has? :chrome) (not (chord? (:chrome b)))) "chrome must be a chord such as \"ctrl+shift+k\""
-      (and (has? :herdr) (not (or ((action-keywords :herdr) (:herdr b))
-                                  (and (argv? (:herdr b)) (= "pane" (first (:herdr b))))
-                                  (and (map? (:herdr b)) (= #{:plugin :action} (set (keys (:herdr b))))
-                                       (every? text? (vals (:herdr b))))
-                                  (and (map? (:herdr b)) (= #{:tab} (set (keys (:herdr b))))
-                                       (#{1 2 3 4 5 6 7 8 9} (:tab (:herdr b)))))))
-      (str "herdr must be one of " (sort (action-keywords :herdr))
-           ", a herdr pane command vector, {:plugin ID :action ID} or {:tab 1..9}")
       (and (has? :rex) (not (or (qualified-keyword? (:rex b))
                                 (and (vector? (:rex b)) (text? (first (:rex b)))))))
-      "rex must be a rexmux command id such as :tab/new, or [METHOD ARGS]"
-      (and (has? :rex) (has? :herdr)) "use either :herdr, which Rex maps, or :rex"
+      "rex must be a ghostty-rex command id such as :tab/new, or [METHOD ARGS]"
       (and (has? :doom-match) (not (doom-matches (:doom-match b))))
       (str "doom-match must be one of " (sort doom-matches)))))
 
@@ -170,70 +158,27 @@
       (throw (ex-info (str "Command failed: " (str/join " " argv)) {:exit exit :error err})))
     out))
 
-(defn herdr-json [& args] (json/parse-string (apply run! [(into ["herdr"] args)]) true))
-
 (defn expand-home [argv] (mapv #(str/replace % #"^~/" (str (fs/home) "/")) argv))
 
 (defn spawn! [argv]
   (p/process (expand-home argv) {:in :inherit :out :inherit :err :inherit}))
 
-(defn herdr-api!
-  "Send METHOD with PARAMS on Herdr's socket and return the result. The CLI has
-  no command for scrollback editing or for passing a plugin the focused pane."
-  [method params]
-  (let [path (or (System/getenv "HERDR_SOCKET_PATH") (str (fs/home) "/.config/herdr/herdr.sock"))]
-    (with-open [channel (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of path))]
-      (let [out (java.nio.channels.Channels/newOutputStream channel)
-            in (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream channel)))]
-        (.write out (.getBytes (str (json/generate-string {:id "keyleader" :method method :params params}) "\n")))
-        (.flush out)
-        (let [reply (json/parse-string (.readLine in) true)]
-          (if-let [error (:error reply)]
-            (throw (ex-info (str "Herdr " method ": " (:message error)) error))
-            (:result reply)))))))
-
-(defn herdr-pane
-  ([] (herdr-pane (System/getenv)))
-  ([env] (some not-empty [(get env "HERDR_PANE_ID") (get env "HERDR_ACTIVE_PANE_ID")])))
-
 (defn pane
   "The terminal pane the caller runs in, from ENV, a map of environment
-  variables: [:rex block] when Rex is the innermost terminal, [:herdr pane]
-  inside Herdr, and nil in Ghostty or on the desktop. Only the command line
+  variables: [:rex block] when Rex is the innermost terminal, and nil in
+  Ghostty or on the desktop. Only the command line
   reads the real environment; nav! and term-nav! take this as a parameter."
   [env]
-  (if-let [block (mux/rex-block env)]
-    [:rex block]
-    (when-let [p (herdr-pane env)] [:herdr p])))
-
-(defn herdr-target
-  "The pane, tab and workspace that a Herdr action applies to, from the
-  environment Herdr gives its commands and popups."
-  []
-  {:pane (herdr-pane)
-   :tab (System/getenv "HERDR_ACTIVE_TAB_ID")
-   :workspace (System/getenv "HERDR_ACTIVE_WORKSPACE_ID")})
+  (when-let [block (mux/rex-block env)]
+    [:rex block]))
 
 (defn- move-desktop-focus! [direction keys]
   (hypr/dispatch! ["focus" {:direction direction}])
   (keylog/log! "action" "hyprland" keys (str "Focus " direction " window")))
 
-(defn- herdr-nav! [pane direction keys]
-  (let [edges (try (get-in (herdr-json "pane" "edges" "--pane" pane) [:result :edges])
-                   (catch Exception e
-                     (throw (ex-info "Herdr did not report pane edges" {:pane pane} e))))
-        at-edge (get edges (keyword direction))]
-    (cond
-      (or (true? at-edge) (and (false? at-edge) (true? (get-in edges [:layout :zoomed]))))
-      (move-desktop-focus! direction keys)
-      (false? at-edge)
-      (do (run! ["herdr" "pane" "focus" "--direction" direction "--pane" pane])
-          (keylog/log! "action" "herdr" keys (str "Focus " direction " pane")))
-      :else (throw (ex-info "Herdr did not report pane edges" {:pane pane :direction direction})))))
-
 (defn nav!
   "Focus DIRECTION in the innermost layer that has a neighbor: HERE, the
-  Herdr or Rex pane containing the caller (see pane), then Hyprland. Editors
+  Rex pane containing the caller (see pane), then Hyprland. Editors
   call this at their own edge. Inside a multiplexer, focus leaves the
   terminal only at the edge of its layout. A zoomed pane fills the terminal,
   so focus leaves it for Hyprland."
@@ -244,14 +189,9 @@
       :rex (if (mux/rex-focus! direction)
              (keylog/log! "action" "rex" keys (str "Focus " direction " pane"))
              (move-desktop-focus! direction keys))
-      :herdr (herdr-nav! id direction keys)
       (move-desktop-focus! direction keys))))
 
 (def nav-keys {"left" "h" "down" "j" "up" "k" "right" "l"})
-
-(defn foreground-programs [pane]
-  (map :name (get-in (herdr-json "pane" "process-info" "--pane" pane)
-                     [:result :process_info :foreground_processes])))
 
 (defn keeper
   "The first of PROGRAMS that keeps Ctrl+KEY under the :terminal :keeps RULES."
@@ -262,21 +202,17 @@
            program)))
 
 (defn term-nav!
-  "Bare Ctrl+h/j/k/l in Herdr or in rexmux, for the pane HERE (see pane). A
-  program that keeps the key under :terminal :keeps gets it; elsewhere focus
-  moves like Ctrl+b h/j/k/l."
+  "Bare Ctrl+h/j/k/l in the Rex pane HERE (see pane). A program that keeps
+  the key under :terminal :keeps gets it; elsewhere focus moves like
+  Alt+Space w h/j/k/l."
   [grammar here direction]
-  (let [[kind id] here
-        block (when (= :rex kind) id)
-        pane (when (= :herdr kind) id)
+  (let [[_ block] here
         key (str "ctrl+" (nav-keys direction))
         keys (str "Ctrl+" (nav-keys direction))
-        programs (if block [(mux/rex-foreground block)] (foreground-programs pane))]
+        programs (when block [(mux/rex-foreground block)])]
     (if-let [program (keeper (get-in grammar [:terminal :keeps]) (nav-keys direction) programs)]
-      (do (if block
-            (mux/rex-send-key! block key)
-            (run! ["herdr" "pane" "send-keys" pane key]))
-          (keylog/log! "forward" (if block "rex" "herdr") keys (str "Forwarded to " (keylog/program-id program))))
+      (do (mux/rex-send-key! block key)
+          (keylog/log! "forward" "rex" keys (str "Forwarded to " (keylog/program-id program))))
       (nav! here direction keys))))
 
 (defn submap-panel
@@ -456,142 +392,6 @@
       (mapcat app-submaps (distinct (keep :context (:apps grammar))))
       [""]))))
 
-(defn read-key []
-  (let [saved (str/trim (run! ["stty" "-g"] {:in :inherit}))]
-    (run! ["stty" "-icanon" "-echo" "min" "1"] {:in :inherit})
-    (try (let [c (.read System/in)]
-           (case c 27 :escape 32 "SPC" 9 "TAB" (str (char c))))
-         (finally (run! ["stty" saved] {:in :inherit})))))
-
-(defn show! [title rows]
-  (print (str "\u001b[2J\u001b[H" title "\n\n" (menu-text rows) "\n\nEsc  Close\n"))
-  (flush))
-
-(defn tabs [workspace]
-  (get-in (herdr-json "tab" "list" "--workspace" workspace) [:result :tabs]))
-
-(defn choose-tab! [workspace]
-  (when-let [id (palette/pick! "Tab" (for [t (tabs workspace)]
-                                      {:label (str (:label t)) :source "Herdr" :value (:tab_id t)}))]
-    (run! ["herdr" "tab" "focus" id])))
-
-(defn choose-workspace!
-  "Focus an open Herdr workspace, offering the unfocused ones first."
-  []
-  (let [ws (get-in (herdr-json "workspace" "list") [:result :workspaces])]
-    (when-let [id (palette/pick! "Workspace" (for [w (sort-by :focused ws)]
-                                              {:label (str (:label w)) :source "Herdr" :value (:workspace_id w)}))]
-      (run! ["herdr" "workspace" "focus" id]))))
-
-(defn step-tab! [workspace delta]
-  (let [ts (vec (tabs workspace))
-        i (first (keep-indexed #(when (:focused %2) %1) ts))]
-    (cond
-      (empty? ts) (throw (ex-info "Herdr reported no tabs" {}))
-      (nil? i) (throw (ex-info "Herdr reported no focused tab" {:tabs (mapv :tab_id ts)}))
-      :else (run! ["herdr" "tab" "focus" (:tab_id (nth ts (mod (+ i delta) (count ts))))]))))
-
-(defn pane-cwd [pane]
-  (some #(when (= pane (:pane_id %)) (or (:foreground_cwd %) (:cwd %)))
-        (get-in (herdr-json "pane" "list") [:result :panes])))
-
-(defn new-tab!
-  "A new Herdr tab in WORKSPACE, in PANE's directory as Herdr's new_cwd = follow."
-  [workspace pane]
-  (run! (cond-> ["herdr" "tab" "create" "--workspace" workspace "--focus"]
-          (and pane (pane-cwd pane)) (into ["--cwd" (pane-cwd pane)]))))
-
-(defn nth-tab! [workspace n]
-  (if-let [t (get (vec (tabs workspace)) (dec n))]
-    (run! ["herdr" "tab" "focus" (:tab_id t)])
-    (throw (ex-info (str "No tab " n) {:workspace workspace}))))
-
-(defn read-line!
-  "A line typed in the popup after PROMPT, or nil when it is blank."
-  [prompt]
-  (print (str "\u001b[2J\u001b[H" prompt))
-  (flush)
-  (some-> (read-line) str/trim not-empty))
-
-(defn rename-tab! [tab]
-  (when-let [label (read-line! "Tab name: ")]
-    (run! ["herdr" "tab" "rename" tab label])))
-
-;; Hyprland sends Ctrl+b Space for Alt+Space in the Herdr window (leader.edn :apps).
-(def herdr-leader "Ctrl+b Space")
-
-(declare herdr-palette!)
-
-(defn run-herdr!
-  "Run the Herdr leader binding at KEYS for TARGET, which defaults to the
-  pane that Herdr's environment names."
-  [grammar keys & [target]]
-  (if (= keys ["SPC"])
-    (herdr-palette! grammar)
-    (let [b (some #(when (= keys (:keys %)) %) (in-context grammar :herdr))
-          {:keys [pane tab workspace]} (or target (herdr-target))
-          action (:herdr b)
-          pressed (str herdr-leader " " (str/join " " keys))]
-      (when-not (:nav b) (keylog/log! "action" "herdr" pressed (:label b)))
-      (cond
-        (:nav b) (nav! (when pane [:herdr pane]) (:nav b) pressed)
-        (vector? action) (run! (concat ["herdr"] (take 2 action) ["--pane" pane] (drop 2 action)))
-        (= :close-pane action) (run! ["herdr" "pane" "close" pane])
-        (= :edit-scrollback action) (herdr-api! "pane.edit_scrollback" {:pane_id pane})
-        (= :choose-workspace action) (choose-workspace!)
-        (= :choose-agent action) @(spawn! ["~/.local/bin/herdr-agent-pick"])
-        (:tab action) (nth-tab! workspace (:tab action))
-        (map? action) (herdr-api! "plugin.action.invoke" {:plugin_id (:plugin action) :action_id (:action action)
-                                                            :context {:focused_pane_id pane}})
-        (= :close-tab action) (run! ["herdr" "tab" "close" tab])
-        (= :new-tab action) (new-tab! workspace pane)
-        (= :rename-tab action) (rename-tab! tab)
-        (= :next-tab action) (step-tab! workspace 1)
-        (= :previous-tab action) (step-tab! workspace -1)
-        (= :choose-tab action) (choose-tab! workspace)))))
-
-(def tty-actions
-  "Herdr actions that ask in the popup's terminal, so no palette can run them."
-  #{:rename-tab})
-
-(defn herdr-entries
-  "Palette rows for the Herdr leader, shown as Alt+Space, its key everywhere."
-  [grammar]
-  (remove #(tty-actions (:herdr (some (fn [b] (when (= (leader-keys (:value %)) (:keys b)) b)) (:bindings grammar))))
-          (leader-entries grammar :herdr local-prefix "Herdr")))
-
-(defn herdr-palette!
-  "Choose a Herdr leader binding by name. The palette logs the choice, so the
-  binding it runs does not log keys that were never pressed."
-  [grammar]
-  (let [entries (herdr-entries grammar)
-        keys (str herdr-leader " Space")]
-    (if-let [value (palette/pick! "Herdr" (palette/by-history :herdr entries))]
-      (do (palette/remember! :herdr value)
-          (keylog/log! "action" "herdr" keys (some #(when (= value (:value %)) (:label %)) entries))
-          (binding [keylog/*silent* true]
-            (run-herdr! grammar (leader-keys value))))
-      (keylog/log! "cancel" "herdr" keys "Closed the palette"))))
-
-(defn- herdr-cancel! [pressed k]
-  (keylog/log! "cancel" "herdr" (str/join " " (cons herdr-leader pressed))
-               (if (= :escape k) "Cancelled with Escape" (str "Cancelled by unbound " k))))
-
-(defn herdr-leader! [grammar]
-  (keylog/log! "leader" "herdr" herdr-leader "Herdr leader menu")
-  (show! "Leader" (menu grammar :herdr nil))
-  (let [k (read-key)]
-    (cond
-      (= k "SPC") (run-herdr! grammar ["SPC"])
-      (some #(= [k] (:keys %)) (in-context grammar :herdr)) (run-herdr! grammar [k])
-      (some #(= k (first (:keys %))) (in-context grammar :herdr))
-      (do (show! (str "Leader " k) (menu grammar :herdr k))
-          (let [k2 (read-key)]
-            (if (some #(= [k k2] (:keys %)) (in-context grammar :herdr))
-              (run-herdr! grammar [k k2])
-              (herdr-cancel! [k] k2))))
-      :else (herdr-cancel! [] k))))
-
 (defn expected-binds
   "The [submap modmask key] triples that leader.lua binds for GRAMMAR."
   [grammar]
@@ -636,10 +436,8 @@
 
 (defn report-failure! [command e]
   (binding [*out* *err*] (println "keyleader:" (ex-message e)))
-  (if (= "herdr" command)
-    (do (show! "Leader failed" [["" (ex-message e)]]) (read-key))
-    (when (#{"nav" "term-nav" "run"} command)
-      (run! ["notify-send" "-u" "critical" "-a" "Leader" "Leader failed" (ex-message e)]))))
+  (when (#{"nav" "term-nav" "run"} command)
+    (run! ["notify-send" "-u" "critical" "-a" "Leader" "Leader failed" (ex-message e)])))
 
 (defn dispatch [[command & args]]
   (case command
@@ -648,11 +446,10 @@
     ;; Its own name keeps earlyoom's bb preference off this long-lived listener.
     "listen" (do (spit "/proc/self/comm" "keyleader") (listen!))
     "run" (run-desktop! (load-grammar) (vec args))
-    "herdr" (herdr-leader! (load-grammar))
     "--check" (do (load-grammar) (println "Leader grammar is valid"))
     "--verify-hypr" (verify-hypr!)
     (do (binding [*out* *err*]
-          (println "usage: keyleader nav DIR [KEYS] | term-nav DIR | listen | run KEYS... | herdr | --check | --verify-hypr"))
+          (println "usage: keyleader nav DIR [KEYS] | term-nav DIR | listen | run KEYS... | --check | --verify-hypr"))
         (System/exit 2))))
 
 (defn main [args]

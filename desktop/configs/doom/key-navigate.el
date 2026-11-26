@@ -1,4 +1,4 @@
-;;; key-navigate.el --- Window focus across Emacs, Herdr and Hyprland -*- lexical-binding: t; -*-
+;;; key-navigate.el --- Window focus across Emacs, Rex and Hyprland -*- lexical-binding: t; -*-
 
 (require 'windmove)
 
@@ -30,7 +30,7 @@ never typed text."
 (defun eng/navigate (direction)
   "Select the window in DIRECTION, a string such as \"left\".
 Windows marked `no-other-window', such as Treemacs under Doom, are included.
-At the frame edge, ask keyleader to move to the next Herdr pane or Hyprland window."
+At the frame edge, ask keyleader to move to the next Rex pane or Hyprland window."
   (let ((windmove-allow-all-windows t))
     (condition-case nil
         (windmove-do-window-select (intern direction))
@@ -43,7 +43,7 @@ At the frame edge, ask keyleader to move to the next Herdr pane or Hyprland wind
     (defalias (intern (concat "eng/focus-" direction))
       (eng/keylog-command (concat "Ctrl+" (cdr spec)) (concat "Focus " direction)
                           (lambda () (interactive) (eng/navigate direction)))
-      (format "Focus the window %s, falling through to Herdr and Hyprland.
+      (format "Focus the window %s, falling through to Rex and Hyprland.
 Bare Ctrl+%s runs it in every buffer and state." direction (cdr spec)))))
 
 (provide 'key-navigate)

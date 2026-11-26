@@ -18,20 +18,19 @@ STALE := $(BB) desktop/bin/stale
 CHECKS := $(BB) desktop/build/checks/affected.bb
 REV ?= @
 
-.PHONY: help lint test verify build switch home status refresh pull gc mux prebuild builder
+.PHONY: help lint test verify build switch home status refresh pull gc prebuild builder
 
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
 	@echo 'refresh       run every refresh that is safe unattended, then list what needs you (reboot, re-login) and what is pending'
 	@echo 'switch        check system facts, build and check, activate system and Home (sudo; writes ESP), then refresh'
 	@echo 'home          build and activate Home only, link live configs, then refresh'
-	@echo 'build         build without activating: the system, or NAME=home|dusk|rexmux|ghostty-rex|oilfm|pi-sci|pierre-diff-ansi|bbh-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
+	@echo 'build         build without activating: the system, or NAME=home|dusk|ghostty-rex|oilfm|pi-sci|pierre-diff-ansi|bbh-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists'
 	@echo 'verify        test, plus the slow and live checks of the same rules'
 	@echo 'pull          update the user Guix profile from $(CHANNELS)'
 	@echo 'gc            delete generations older than $(GC_AGE), then collect garbage'
-	@echo 'mux           choose the terminal multiplexer: MUX=rex|ghostty-rex|herdr (sets %terminal-mux, then make home)'
 	@echo 'prebuild      push @ to the builder and build system, Home and pull there'
 	@echo 'builder       the Hetzner builder: ACTION=check (default: reachable, last prebuild, nothing to build here), deploy, or create (spends money)'
 
@@ -90,8 +89,6 @@ else ifeq ($(NAME),home)
 	$(HOME_BUILD)
 else ifeq ($(NAME),dusk)
 	desktop/build/dusk/build.bb
-else ifeq ($(NAME),rexmux)
-	desktop/build/rexmux/build.bb
 else ifeq ($(NAME),ghostty-rex)
 	cd desktop/build/ghostty-rex && $(BB) build
 else ifeq ($(NAME),oilfm)
@@ -135,13 +132,6 @@ gc:
 	"$(GUIX)" home delete-generations $(GC_AGE)
 	"$(GUIX)" pull --delete-generations=$(GC_AGE)
 	"$(GUIX)" gc
-
-mux:
-	@test "$(MUX)" = rex -o "$(MUX)" = ghostty-rex -o "$(MUX)" = herdr || { echo 'usage: make mux MUX=rex|ghostty-rex|herdr' >&2; exit 2; }
-	@if [ "$(MUX)" = rex ]; then $(MAKE) build NAME=rexmux; fi
-	$(BB) desktop/build/rexmux/switch.bb $(MUX)
-	$(MAKE) home
-	@echo 'Now on $(MUX): Super+B opens it. make mux MUX=$(if $(filter herdr,$(MUX)),ghostty-rex,herdr) switches back.'
 
 prebuild:
 	desktop/bin/builder-prebuild build

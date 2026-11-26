@@ -35,8 +35,7 @@
 (def proc
   (p/process {:dir work-dir :err :append :err-file (fs/file out-dir "stderr.log")
               :extra-env (cond-> {"BBH_INIT" init
-                                  "XDG_DATA_HOME" (str (fs/absolutize (fs/path out-dir "data")))
-                                  "HERDR_ENV" ""}
+                                  "XDG_DATA_HOME" (str (fs/absolutize (fs/path out-dir "data")))}
                            (not (str/blank? (System/getenv "EVAL_MODEL")))
                            (assoc "BBH_MODEL" (System/getenv "EVAL_MODEL")))}
              (or (System/getenv "BBH_BIN") "bbh") "acp"))

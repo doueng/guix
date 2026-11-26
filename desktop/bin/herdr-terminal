@@ -1,3 +1,0 @@
-#!/usr/bin/env bb
-(require '[babashka.process :as p])
-(apply p/exec "ghostty" "--class=com.mitchellh.ghostty.herdr" "-e" "herdr" *command-line-args*)

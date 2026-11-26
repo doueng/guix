@@ -1,8 +1,7 @@
 #!/usr/bin/env bb
 ;; ghostty-rex, the Rex client in Ghostty (T207, desktop/build/ghostty-rex).
 ;;   ghostty-rex              the window: Ghostty, class dev.engstrand.Rex,
-;;                            running ghostty-rex attach. mux-terminal runs it
-;;                            when ~/.config/engstrand/mux says ghostty-rex.
+;;                            running ghostty-rex attach. mux-terminal runs it.
 ;;   ghostty-rex attach ARGS  the client in this terminal (--session S).
 ;;   ghostty-rex popout ARGS  a popped-out pane: a Ghostty window of class
 ;;                            dev.engstrand.RexPane running ghostty-rex pane
@@ -31,7 +30,7 @@
 (defn bb-task
   "Run bb.edn's TASK in this terminal with ARGS."
   [task args]
-  (let [r (or (render) (fail! "ghostty-rex: rexg-render is missing: make build NAME=ghostty-rex, or make home with MUX=ghostty-rex"))]
+  (let [r (or (render) (fail! "ghostty-rex: rexg-render is missing: make build NAME=ghostty-rex, or make home"))]
     (apply p/exec {:extra-env {"REXG_RENDER" r}}
            ;; The heap cap keeps the client near 35 MB: uncapped, bb grows to its
            ;; peak and keeps it (docs/ghostty-rex-lean.html step 9).

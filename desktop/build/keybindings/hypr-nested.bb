@@ -68,11 +68,11 @@
   (apply sh env "guix" "shell" "wtype" "--" "wtype" args)
   (Thread/sleep 400))
 (defn logged [] (if (fs/exists? keylog) (map #(vec (rest (str/split % #"\t"))) (fs/read-all-lines keylog)) []))
-(defn no-herdr-window!
-  "Wait until no Herdr-class window is left, so the next one client! starts is
-  the only target. Herdr handlers would otherwise start a real Herdr terminal."
+(defn no-rex-window!
+  "Wait until no Rex-class window is left, so the next one client! starts is
+  the only target. The Cmd+Y handler would otherwise start a real Rex window."
   []
-  (wait-for #(not-any? (fn [c] (= "com.mitchellh.ghostty.herdr" (:class c)))
+  (wait-for #(not-any? (fn [c] (= "dev.engstrand.Rex" (:class c)))
                        (json/parse-string (hypr "-j" "clients") true))))
 (defn row [kind keys effect] ["hyprland" keys effect kind "2"])
 (defn client! [class & cmd]
@@ -99,13 +99,13 @@
   (type! "-M" "ctrl" "-M" "alt" "-k" "h" "-m" "alt" "-m" "ctrl")
   (check (= "kt.left" (active)) "Ctrl+Alt+h focuses left")
   (type! "-M" "ctrl" "-M" "alt" "-k" "l" "-m" "alt" "-m" "ctrl")
-  ;; Alt+Space by window class (leader.edn :apps). Only the Herdr window gets
-  ;; Ctrl+b Space; a plain Ghostty gets Alt+Space itself; Chrome enters its submap.
-  (client! "com.mitchellh.ghostty.herdr" "sh" "-c" (str "stty raw -echo; head -c 2 > " work "/received"))
+  ;; Alt+Space by window class (leader.edn :apps). The Rex window and a plain
+  ;; Ghostty get Alt+Space itself; Chrome enters its submap.
+  (client! "dev.engstrand.Rex" "sh" "-c" (str "stty raw -echo; head -c 2 > " work "/received"))
   (type! "-M" "alt" "-k" "space" "-m" "alt")
   (let [f (str work "/received")
         got (when (wait-for #(and (fs/exists? f) (= 2 (fs/size f)))) (slurp f))]
-    (check (= "\u0002 " got) (str "Alt+Space sends Ctrl+b Space to the Herdr terminal, got " (pr-str got))))
+    (check (= "\u001b " got) (str "Alt+Space reaches the Rex window, which binds it, got " (pr-str got))))
   (client! nil "sh" "-c" (str "stty raw -echo; head -c 2 > " work "/plain"))
   (check (= "com.mitchellh.ghostty" (active)) (str "a plain Ghostty window has focus, got " (active)))
   (type! "-M" "alt" "-k" "space" "-m" "alt")
@@ -126,23 +126,22 @@
         got (when (wait-for #(and (fs/exists? f) (= 1 (fs/size f)))) (slurp f))]
     (check (and (= "\u0017" got) (= "default" (submap)))
            (str "Alt+Space t d sends Ctrl+W and leaves the submap, got " (pr-str got))))
-  (wait-for #(= 7 (count (logged))))
+  (wait-for #(= 6 (count (logged))))
   (check (= (frequencies [(row "action" "CTRL+ALT+H" "Focus left")
                           (row "action" "CTRL+ALT+L" "Focus right")
-                          (row "forward" "Alt+Space" "Forwarded to com.mitchellh.ghostty.herdr")
                           (row "leader" "Alt+Space" "Local leader menu")
                           (row "cancel" "Alt+Space" "Cancelled with Escape")
                           (row "leader" "Alt+Space" "Local leader menu")
                           (row "action" "Alt+Space t d" "Close tab")])
             (frequencies (logged)))
          (str "the keybinding log has one row per leader, action, cancel and forward, got " (pr-str (logged))))
-  (no-herdr-window!)
-  (client! "com.mitchellh.ghostty.herdr" "sh" "-c" (str "stty raw -echo; head -c 2 > " work "/yank"))
-  (wait-for #(= "com.mitchellh.ghostty.herdr" (active)))
-  (check (= "ok" (hypr "eval" "require('keys').herdr_yank()")) "the Cmd+Y handler runs")
+  (no-rex-window!)
+  (client! "dev.engstrand.Rex" "sh" "-c" (str "stty raw -echo; head -c 4 > " work "/yank"))
+  (wait-for #(= "dev.engstrand.Rex" (active)))
+  (check (= "ok" (hypr "eval" "require('keys').mux_yank()")) "the Cmd+Y handler runs")
   (let [f (str work "/yank")
-        got (when (wait-for #(and (fs/exists? f) (= 2 (fs/size f)))) (slurp f))]
-    (check (= "\u0002f" got) (str "Cmd+Y sends Ctrl+b f, tiny-fingers, to the Herdr terminal, got " (pr-str got))))
+        got (when (wait-for #(and (fs/exists? f) (= 4 (fs/size f)))) (slurp f))]
+    (check (= "\u001b sl" got) (str "Cmd+Y sends Alt+Space s l, tiny-fingers, to the Rex window, got " (pr-str got))))
   (check (some #(and (= "" (:submap %)) (= 64 (:modmask %)) (= "Y" (:key %)))
                (json/parse-string (hypr "-j" "binds") true))
          "Cmd+Y (SUPER + Y) is bound at the top level")
@@ -151,7 +150,7 @@
   (let [out (sh (assoc env "KEYLEADER_CONFIG" (str repo "/desktop/configs/keybindings/leader.edn"))
                 (str repo "/desktop/bin/keyleader") "--verify-hypr")]
     (check (str/starts-with? out "Hyprland has loaded all") (str "keyleader --verify-hypr: " out)))
-  (let [out (sh (assoc env "HERDR_PANE_ID" "" "HERDR_ACTIVE_PANE_ID" "" "KEYLOG_FILE" keylog)
+  (let [out (sh (assoc env "REX_BLOCK" "" "KEYLOG_FILE" keylog)
                 (str repo "/desktop/bin/keyleader") "nav" "left")]
     (check (str/blank? out) (str "keyleader dispatches in Lua mode" (when-not (str/blank? out) (str ": " out)))))
   (finally

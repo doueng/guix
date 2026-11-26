@@ -6,11 +6,11 @@
 ;; in, and every Emacs loads that file over the environment it inherited. Doom
 ;; already leaves out WAYLAND_DISPLAY, XDG_SESSION_* and *SOCK. Leave out the rest
 ;; of what names one Hyprland login, one terminal pane or one agent session too,
-;; or a saved copy points hyprctl, herdr, Rex and Ghostty at sessions that are
+;; or a saved copy points hyprctl, Rex and Ghostty at sessions that are
 ;; gone (T216), and a Worker's BBH_SUPER_TOKEN lands in a file every Emacs loads
 ;; (T218). desktop/lib/stale.clj flags a file that still holds any of these, so
 ;; keep its session-var in step.
-(dolist (re '("^HYPRLAND_" "^HL_" "^HERDR_" "^GHOSTTY_" "^REX_" "^TERM_PROGRAM" "^TERMINFO$"
+(dolist (re '("^HYPRLAND_" "^HL_" "^GHOSTTY_" "^REX_" "^TERM_PROGRAM" "^TERMINFO$"
               "^COLORTERM$" "^VTE_VERSION$" "^WINDOWID$" "^TMUX" "^ZELLIJ" "^KITTY_" "^WEZTERM_"
               "^NVIM$" "^DIRENV_" "^VIRTUAL_ENV" "^BBH_" "^WF_RUN$" "^CLAUDE" "^EMACS$"
               "^DESKTOP_SESSION$" "^XDG_SEAT" "^fish_" "^EMACSLOADPATH$"))

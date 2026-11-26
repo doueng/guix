@@ -1,7 +1,7 @@
 {:workers 10
  :worker-models ["claude/claude-fable-5-2"]
  :projects {"guix" {:repo "~/guix" :check "make lint"
-                    :about "this Guix system and Home config: desktop, Doom Emacs, Herdr, kanata, bbh and its super-agent"}
+                    :about "this Guix system and Home config: desktop, Doom Emacs, Rex (ghostty-rex), kanata, bbh and its super-agent"}
             "cv" {:repo "~/projects/cv" :check "make"
                   :about "CV and cover letters, Org rendered to PDF with pandoc and Typst"}
             "iphone-agents" {:repo "~/projects/iphone_agents"

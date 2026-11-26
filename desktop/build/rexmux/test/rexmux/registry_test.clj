@@ -123,12 +123,12 @@
         r (reg/merge-sources api commands/all commands/term-nav-commands cmds)
         by-keys (into {} (for [c cmds k (:keys c)] [k c]))]
     (testing "every mapped binding runs a command that exists, with no key conflicts"
-      (is (every? #(or (vector? %) (contains? r %)) (keep (fn [b] (or (:rex b) (reg/herdr->rex b))) (:bindings leader))))
+      (is (every? #(or (vector? %) (contains? r %)) (keep reg/binding->rex (:bindings leader))))
       (is (= [] (reg/key-conflicts r)))
       (is (= (count cmds) (count (distinct (map :id cmds)))) "each leader key has its own action, , . and ? too"))
     (testing "no command binds Ctrl+b, so it reaches the pane"
       (is (= [] (for [c (vals r) ks (:keys c) :when (= "ctrl+b" (first ks))] ks))))
-    (testing "Herdr's leader keys reach the same actions"
+    (testing "the leader's keys reach the actions leader.edn names"
       (is (= :pane/split-right (:alias (by-keys ["alt+space" "w" "v"]))))
       (is (= :pane/focus-left (:alias (by-keys ["alt+space" "w" "h"]))))
       (is (= :agent/pick (:alias (by-keys ["alt+space" "a"]))))
@@ -182,7 +182,7 @@
     (is (false? (:enabled (first (filter #(= :rex/session.view (:id %)) c)))))
     (is (true? (:enabled (first (filter #(= :rex/server.status (:id %)) c)))))))
 
-(deftest herdr-parity-commands-make-their-effects
+(deftest parity-commands-make-their-effects
   (testing "Alt+Space s l opens tiny fingers in the window"
     (is (= [[:hints/open {}]] (:effects (reg/invoke registry ctx :hints/open {})))))
   (testing "copy mode and search float the scrollback helper over the pane"

@@ -1,46 +1,17 @@
 (ns mux
-  "Which terminal multiplexer the desktop uses, Herdr or Rex (T207), and how
-  a program finds the Rex pane it runs in.
-
-  The choice is one word in ~/.config/engstrand/mux, written by Guix Home from
-  %terminal-mux in modules/engstrand/config.scm: herdr (the default, also when
-  the file is missing), rex (the rexmux window) or ghostty-rex (Ghostty with
-  the bb ghostty-rex client). Hyprland, notify.clj and the launch scripts read
-  it; a program inside a pane follows the pane it is in (REX_BLOCK or
-  HERDR_PANE_ID), whatever the file says."
-  (:require [babashka.fs :as fs]
-            [babashka.process :as p]
+  "The terminal multiplexer, Ghostty with the ghostty-rex client on a Rex
+  server (T207, T236), and how a program finds the Rex pane it runs in."
+  (:require [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]))
 
-(def backends #{:herdr :rex :ghostty-rex})
+(def window-class "The Hyprland class of the ghostty-rex window." "dev.engstrand.Rex")
 
-(defn config-file []
-  (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (fs/path (fs/home) ".config")) "engstrand" "mux")))
-
-(defn parse
-  "The backend named by TEXT, the mux file's contents; :herdr for anything else."
-  [text]
-  (let [k (keyword (str/trim (str text)))]
-    (if (backends k) k :herdr)))
-
-(defn backend
-  "The configured backend: MUX in the environment, else the mux file, else :herdr."
-  []
-  (parse (or (not-empty (System/getenv "MUX"))
-             (let [f (config-file)] (when (fs/exists? f) (slurp f))))))
-
-(def window-class
-  "The Hyprland class of each backend's terminal window."
-  {:herdr "com.mitchellh.ghostty.herdr" :rex "rexmux" :ghostty-rex "dev.engstrand.Rex"})
-
-(def rex-client
-  "The client label each Rex backend connects with, for rex -C LABEL do."
-  {:rex "rexmux" :ghostty-rex "ghostty-rex"})
+(def rex-client "The client label ghostty-rex connects with, for rex -C LABEL do." "ghostty-rex")
 
 (defn rex-block
   "The Rex block the caller runs in: REX_BLOCK, when TERM_PROGRAM says Rex is
-  the innermost terminal (a Herdr inside Rex, or the reverse, sets its own).
+  the innermost terminal (a terminal nested inside Rex sets its own).
   ENV, a map of environment variables, defaults to the process's."
   ([] (rex-block (System/getenv)))
   ([env]

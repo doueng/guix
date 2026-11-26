@@ -24,15 +24,13 @@
   (p/process ["notify-send" "-a" "Palette" "Palette" message]))
 
 (def window-contexts
-  {"com.mitchellh.ghostty.herdr" :herdr
-   "dev.engstrand.Rex" :rex
-   "rexmux" :rex
+  {"dev.engstrand.Rex" :rex
    "google-chrome" :chrome
    "jetbrains-idea" :idea})
 
 (def rex-clients
   "The rex -C label of each Rex window class."
-  {"dev.engstrand.Rex" "ghostty-rex" "rexmux" "rexmux"})
+  {"dev.engstrand.Rex" "ghostty-rex"})
 
 ;; Linux truncates process names to 15 chars; Guix's Emacs wrapper shows as .emacs-31.1-rea.
 (def programs
@@ -46,16 +44,6 @@
                proc processes
                :when (re-find re (str/lower-case (str (:name proc))))]
            {:id id :pid (:pid proc) :name (:name proc)})))
-
-(defn herdr-focus
-  "The focused Herdr pane as a keyleader target, with its foreground program."
-  []
-  (let [panes (get-in (keyleader/herdr-json "pane" "list") [:result :panes])
-        pane (first (filter :focused panes))]
-    (when pane
-      (assoc {:pane (:pane_id pane) :tab (:tab_id pane) :workspace (:workspace_id pane)}
-             :program (program-of (get-in (keyleader/herdr-json "pane" "process-info" "--pane" (:pane_id pane))
-                                          [:result :process_info :foreground_processes]))))))
 
 (defn rex-json [& args]
   (some-> (apply sh-out "rex" args) (json/parse-string true)))
@@ -76,7 +64,7 @@
      :program (when fg (program-of [fg]))}))
 
 (defn rex-action
-  "The action rexmux's sidecar declares for the leader.edn binding at KEYS
+  "The action ghostty-rex's sidecar declares for the leader.edn binding at KEYS
   (rexmux.registry/leader-commands)."
   [keys]
   (rexmux/action-name (rexmux/leader-id keys)))
@@ -91,7 +79,6 @@
   (let [window (active-window)
         kind (get window-contexts (:class window) :desktop)]
     (cond-> {:kind kind :window (:address window)}
-      (= :herdr kind) (merge (herdr-focus))
       (= :rex kind) (merge (rex-focus (rex-clients (:class window)))))))
 
 (defn process-sockets
@@ -220,14 +207,12 @@
 
 (defn send-text! [ctx text]
   (case (:kind ctx)
-    :herdr (keyleader/run! ["herdr" "pane" "send-text" (:pane ctx) text])
     :rex (keyleader/run! ["rex" "send" "-s" (:session ctx) "-b" (:block ctx) text])))
 
 (defn run-entry! [grammar ctx value]
   (let [[_ runner arg] (re-matches #"(?s)([a-z]+):(.*)" value)]
     (case runner
       "text" (send-text! ctx arg)
-      "herdr" (keyleader/run-herdr! grammar (keyleader/leader-keys arg) ctx)
       "rex" (keyleader/run! ["rex" "-C" (:client ctx) "do" arg])
       "desktop" (keyleader/run-desktop-entry! grammar arg)
       "chord" (type-keys! {:chord arg})
@@ -243,7 +228,7 @@
   "The focused program's rows: the program in the focused pane, then its window's."
   [grammar {:keys [kind program] :as ctx}]
   (concat
-   (when (#{:herdr :rex} kind)
+   (when (= :rex kind)
      (case (:id program)
        :fish (fish-entries)
        :jjui (jjui-entries)
@@ -251,7 +236,6 @@
    (case kind
      :chrome (concat (chrome-leader-entries grammar) (chrome-entries))
      :idea (idea-entries grammar)
-     :herdr (tagged "herdr" (keyleader/herdr-entries grammar))
      :rex (rex-entries grammar ctx)
      nil)))
 
@@ -263,8 +247,7 @@
           (when-not (= :chrome (:kind ctx)) (chrome-entries true))))
 
 (defn history-key
-  "Where this context's choices are remembered, apart from keyleader's own
-  Herdr palette, whose values differ."
+  "Where this context's choices are remembered."
   [{:keys [kind program]}]
   (keyword (str "global-" (name (or (:id program) kind)))))
 

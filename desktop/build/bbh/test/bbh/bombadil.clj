@@ -460,7 +460,6 @@
                                          (str (fs/path root "emacs-server" "bombadil"))
                                          (str "bbh-bombadil-none-" (fs/file-name root)))
                     "TERM" "xterm-256color"
-                    "HERDR_ENV" ""
                     "BBH_BOMBADIL_BBH" (str (fs/path checkout "desktop" "bin" "bbh"))
                     "BBH_BOMBADIL_SEED" (str (:seed o))
                     "BBH_BOMBADIL_STEP_MS" (str (:step-ms o))

@@ -1,4 +1,4 @@
-(assert (= nil vim.env.HERDR_PANE_ID) "Run outside Herdr so the backend cannot move real panes")
+(assert (= nil vim.env.REX_BLOCK) "Run outside Rex so keyleader nav cannot move real panes")
 (fn desc [lhs] (. (vim.fn.maparg lhs :n false true) :desc))
 (vim.api.nvim_exec_autocmds :User {:pattern :VeryLazy})
 (assert (vim.wait 2000 #(= (desc "<Space>wh") "Focus left")) "Space w h must focus left")

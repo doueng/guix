@@ -92,14 +92,14 @@
                         (= invokes (keep #(when (= :reply (:op %)) (:id %)) out)))))))))
 
 (deftest the-shipped-config-loads-with-the-real-leader-and-no-key-conflicts
-  (let [config (sc/read-config "../../configs/rexmux/config.edn")
+  (let [config (sc/read-config "../../configs/ghostty-rex/config.edn")
         {:keys [registry errors]} (with-redefs [babashka.fs/home (constantly (babashka.fs/path "../.."))]
-                                    (sc/build-registry help (sc/read-config "../../configs/rexmux/config.edn")))]
+                                    (sc/build-registry help (sc/read-config "../../configs/ghostty-rex/config.edn")))]
     (is (str/ends-with? (:leader-file config) "/.config/keybindings/leader.edn") "~ is expanded")
     (is (:term-nav config))
-    ;; The Herdr guix workspace's tabs, in order, so Super+Return E D G match.
+    ;; The guix workspace's tabs, in order, so Super+Return E D G match.
     (is (= ["shell" "bbh" "pi" "jjui"] (map :label (get-in config [:startup :windows]))))
-    (is (= "fish" (:shell config)) "blocks run fish, as Herdr's default_shell")
+    (is (= "fish" (:shell config)) "blocks run fish")
     (doseq [id [:hints/open :pane/scrollback :pane/search :tab/rename :session/rename :session/last
                 :session/project :clipboard/paste :pane/resize-left]]
       (is (contains? registry id) (str id " is in the registry")))

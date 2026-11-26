@@ -1,22 +1,14 @@
 #!/usr/bin/env bb
-;; The terminal multiplexer's window, as ~/.config/engstrand/mux chooses
-;; (T207): Herdr in Ghostty (herdr-terminal, the default), the rexmux window,
-;; or Ghostty with the ghostty-rex client.
-;; Both launchers are this script's siblings, run by path: Hyprland's PATH has
-;; the Guix Home profile but not ~/.local/bin, so a bare rexmux is not found
-;; and Super+Return opens nothing. MUX_TERMINAL_DRY_RUN=1 prints the argv
-;; instead (rexmux.launch-test).
-(require '[babashka.classpath :as classpath]
-         '[babashka.fs :as fs]
+;; The terminal multiplexer's window: Ghostty with the ghostty-rex client
+;; (T207, T236). Hyprland, mux-tab and the launcher open it through this one
+;; name. ghostty-rex is this script's sibling, run by path: Hyprland's PATH
+;; has the Guix Home profile but not ~/.local/bin. MUX_TERMINAL_DRY_RUN=1
+;; prints the argv instead.
+(require '[babashka.fs :as fs]
          '[babashka.process :as p])
 (def here (fs/parent (fs/real-path *file*)))
-(classpath/add-classpath (str (fs/path here "../lib")))
-(require '[mux])
 
-(let [argv (case (mux/backend)
-             :rex (into [(str (fs/path here "rexmux")) "gui"] *command-line-args*)
-             :ghostty-rex (into [(str (fs/path here "ghostty-rex"))] *command-line-args*)
-             (into [(str (fs/path here "herdr-terminal"))] *command-line-args*))]
+(let [argv (into [(str (fs/path here "ghostty-rex"))] *command-line-args*)]
   (if (System/getenv "MUX_TERMINAL_DRY_RUN")
     (prn argv)
     (apply p/exec argv)))

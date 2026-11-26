@@ -224,8 +224,9 @@ Router sees it as [routed to T12 W3 from rex]."
           ;; Left: before the tab now left of it. Right: before the tab two along, or last.
           (< j (dec (count ws))) (assoc :before_window_id (ws (if (neg? delta) j (inc j)))))]])))
 
-(def herdr-parity-commands
-  "What Herdr gave besides panes and tabs (docs/rex-parity.html):
+(def parity-commands
+  "What Herdr gave besides panes and tabs, which this client kept when it
+  replaced Herdr (docs/rex-parity.html):
   tiny fingers, copy mode and search over the scrollback, renaming, resizing,
   paste, and project sessions."
   [{:id :hints/open :title "Copy: tiny fingers, hints over the pane" :category "copy" :source :local
@@ -286,5 +287,5 @@ Router sees it as [routed to T12 W3 from rex]."
          {:id (keyword "pane" (str "resize-" d)) :title (str "Panes: grow " d) :category "pane" :source :local :needs #{:session-id :block-id}
           :run (fn [_ _] [[:pane/resize {:direction d :cells 5}]])})))
 
-(def all (vec (concat agent-commands session-commands pane-commands bbh-commands herdr-parity-commands
+(def all (vec (concat agent-commands session-commands pane-commands bbh-commands parity-commands
                       resize-commands help-commands)))

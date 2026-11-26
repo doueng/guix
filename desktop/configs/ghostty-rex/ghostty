@@ -1,7 +1,7 @@
 # The ghostty-rex window (T207): Ghostty only draws. Panes, splits and tabs
 # are Rex's, and the bb client reads every key, so Ghostty's own tab and
 # split keys are cleared here. Loaded after ~/.config/ghostty/config, so the
-# font, theme and opacity are the same as Herdr's window.
+# font, theme and opacity are the same as a plain Ghostty window.
 
 # The client is not a shell: no shell integration, and no prompt marks.
 shell-integration = none

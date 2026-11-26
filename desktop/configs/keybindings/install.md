@@ -6,8 +6,8 @@
 2. Run `hyprctl reload`.
 3. Run `hyprctl configerrors` and confirm that the output is empty.
 4. Reload Ghostty's configuration with Ctrl+Alt+Shift+R.
-5. Reload Herdr with Ctrl+b Shift+R.
-6. Restart Neovim after installing missing plugins, such as smart-splits and its Herdr backend, with `:Lazy install`.
+5. Reload the ghostty-rex client with `make refresh`.
+6. Restart Neovim after installing missing plugins, such as smart-splits, with `:Lazy install`.
 7. Reload Doom with Space h r r, or restart Emacs.
 8. Start the which-key panel listener once with `setsid -f ~/.local/bin/keyleader listen`. Hyprland starts it at later logins. A second copy exits immediately.
 
@@ -18,10 +18,10 @@ A change to `kanata.kbd` also needs `make switch`; the steps above do not reload
 1. Edit `desktop/configs/keybindings/leader.edn`. Give the entry an action for each context that should have it.
 2. Run `bb desktop/build/keybindings/generate.bb` from the repository root.
 3. Run `make test ONLY=keybindings`.
-4. Run `bb desktop/stow-home` if the change added a file, then `hyprctl reload` and `herdr server reload-config`.
+4. Run `bb desktop/stow-home` if the change added a file, then `hyprctl reload` and `make refresh`.
 5. Restart Neovim, reload Doom with Space h r r, and reload IdeaVim with `:source ~/.ideavimrc` in IntelliJ.
 
-Herdr's popup, the desktop hints, and the desktop palette read `leader.edn` at run time.
+The ghostty-rex leader, the desktop hints, and the desktop palette read `leader.edn` at run time.
 Hyprland only runs the keys compiled into `hypr/leader.lua`. Until you regenerate and reload, the palette can list a sequence that Hyprland does not bind.
 Run `keyleader --verify-hypr` after `hyprctl reload`. It fails when Hyprland's loaded leader binds differ from `leader.edn`.
 
@@ -70,7 +70,7 @@ The Neovim check uses the installed user configuration and needs its plugins ins
 Run `make test ONLY=doom` after Doom changes.
 Run `ghostty +validate-config` after Ghostty changes.
 Run `bb desktop/build/keybindings/verify.bb` to exercise Ctrl+Alt+0, Cmd+Space, Cmd+/, Escape and Alt+Space through kanata on the live desktop.
-That check temporarily changes workspaces, enters the desktop leader with Cmd+Space, opens the guide with Cmd+/, sends Alt+Space to Herdr, and restores the original workspace.
+That check temporarily changes workspaces, enters the desktop leader with Cmd+Space, opens the guide with Cmd+/, sends Alt+Space to the Rex window, and restores the original workspace.
 Run `bb desktop/build/keybindings/hypr-nested.bb` to load `hypr/hyprland.lua` in a nested Hyprland and type the leader, Ctrl+Alt and Cmd+Space keys into it with wtype. The nested window stays on a hidden special workspace, so it does not take focus.
 
 `desktop/build/keybindings/decisions.tsv` records this implementation's decisions and verification gaps.

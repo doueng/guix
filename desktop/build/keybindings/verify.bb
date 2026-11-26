@@ -23,7 +23,6 @@
           :else (do (Thread/sleep 50) (recur (inc attempt))))))
 (defn keys! [& codes] (apply run "ydotool" "key" codes))
 (def keylog (str/trim (run (str (fs/home) "/.local/bin/keylog") "path")))
-(defn recent-log [] (when (fs/exists? keylog) (take-last 5 (fs/read-all-lines keylog))))
 
 (def original (:id (query "activeworkspace")))
 (assert (not (launcher?)) "Close the current Dusk menu before verification")
@@ -40,14 +39,7 @@
   (Thread/sleep 300)
   (keys! "1:1" "1:0")
   (assert (wait-for #(not (launcher?))) "Escape did not close the global guide")
-  (keys! "56:1" "57:1" "57:0" "56:0")
-  (assert (wait-for #(= "com.mitchellh.ghostty.herdr" (:class (query "activewindow"))))
-          "Alt+Space did not focus the Herdr terminal")
-  (assert (wait-for #(some (fn [line] (str/includes? line "\tAlt+Space\tForwarded to herdr\tforward\t2")) (recent-log)))
-          "Alt+Space did not log forwarding to Herdr")
-  (Thread/sleep 700)
-  (keys! "1:1" "1:0")
-  (println "Verified Ctrl+Alt+0, Cmd+Space, Cmd+/ and Alt+Space on the live desktop")
+  (println "Verified Ctrl+Alt+0, Cmd+Space and Cmd+/ on the live desktop")
   (finally
     (when (launcher?) (keys! "1:1" "1:0"))
     (hypr/dispatch! ["focus" {:workspace original}])))

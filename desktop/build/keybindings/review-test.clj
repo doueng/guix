@@ -45,26 +45,9 @@
                                  (keyleader/live-binds (cons (bind ["local-chrome-t" 0 "z"])
                                                              (remove #(= (bind ["local-chrome-t" 0 "n"]) %) loaded))))))))
 
-(defn nav-calls [pane herdr]
-  (let [calls (atom [])]
-    (with-redefs [keylog/log! (fn [& _] nil)
-                  keyleader/herdr-json herdr
-                  hypr/dispatch! (fn [d] (swap! calls conj d))
-                  keyleader/run! (fn [argv & _] (swap! calls conj (vec argv)) "")]
-      (try (keyleader/nav! (when pane [:herdr pane]) "left") (catch clojure.lang.ExceptionInfo e (swap! calls conj (ex-message e)))))
-    @calls))
-
-(deftest herdr-failure-does-not-move-desktop-focus
-  (is (= ["Herdr did not report pane edges"]
-         (nav-calls "w1:p9" (fn [& _] (throw (ex-info "socket gone" {}))))))
-  (is (= ["Herdr did not report pane edges"]
-         (nav-calls "w1:p9" (fn [& _] {:result {:edges {:right true}}}))))
-  (is (= [["focus" {:direction "left"}]]
-         (nav-calls "w1:p9" (fn [& _] {:result {:edges {:left true}}})))))
-
 (deftest grammar-rejects-invalid-actions
   (doseq [[why b] [["direction" {:keys ["w" "h"] :label "x" :nav "sideways"}]
-                   ["Herdr action" {:keys ["w" "h"] :label "x" :herdr :bogus}]
+                   ["Rex action" {:keys ["w" "h"] :label "x" :rex :bogus}]
                    ["desktop action" {:keys ["w" "h"] :label "x" :desktop :bogus}]
                    ["label" {:keys ["w" "h"] :label " " :nav "left"}]
                    ["unknown field" {:keys ["w" "h"] :label "x" :nvm "<cmd>x<cr>"}]
@@ -74,18 +57,12 @@
                  (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]] :bindings [b]}))
         why)))
 
-(deftest tab-cycling-reports-missing-tabs
-  (doseq [[tabs message] [[[] "Herdr reported no tabs"]
-                          [[{:tab_id "w1:t1" :focused false}] "Herdr reported no focused tab"]]]
-    (with-redefs [keyleader/tabs (constantly tabs)]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo (re-pattern message) (keyleader/step-tab! "w1" 1))))))
-
 (deftest inventory-includes-the-leader-grammar
   (let [rows (->> (:out (p/shell {:out :string} "bb" "desktop/pi/agent/skills/keybindings/scripts/inventory.bb" "."))
                   str/split-lines
                   (map #(str/split % #"\t")))
         leader-rows (filter #(str/starts-with? (first %) "leader ") rows)]
-    (doseq [context ["desktop" "herdr" "nvim" "doom" "idea"]]
+    (doseq [context ["desktop" "rex" "nvim" "doom" "idea"]]
       (is (some #(and (= (str "leader " context) (first %)) (= "SPC w h" (second %))) leader-rows) context))
     (is (some #(str/starts-with? (nth % 3) "keybindings/leader.edn:") leader-rows))))
 

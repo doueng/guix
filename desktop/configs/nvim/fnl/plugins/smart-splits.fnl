@@ -5,12 +5,9 @@
                "from Neovim edge"]
               {:detach true}))
 
+;; No multiplexer backend: at Neovim's edge keyleader nav moves to the next
+;; Rex pane, then the next Hyprland window.
 (spec.plugin :smart-splits-nvim/smart-splits.nvim
              {:version "^3.0.0"
               :lazy false
-              :dependencies [(spec.plugin :adriankarlen/smart-splits-backend-herdr
-                                          {:main :smart-splits-backend-herdr
-                                           :opts {:disable_nav_when_zoomed true}})]
-              :opts {:mux {:backend :smart-splits-backend-herdr
-                           :warn_if_unusable false}
-                     :move {:at_edge hand-off}}})
+              :opts {:move {:at_edge hand-off}}})

@@ -103,7 +103,7 @@
                           {:dir c/root} ["bb" "desktop/build/view/test.bb"])]))
 
 (defn rexmux-file? [f]
-  (or (#{"desktop/bin/mux-terminal" "desktop/bin/rexmux" "desktop/lib/mux.clj"} f)
+  (or (= "desktop/configs/ghostty-rex/config.edn" f)
       (and (str/starts-with? f "desktop/build/rexmux/") (re-find #"\.(clj|edn|json|ndjson)$" f))))
 
 (defn rexmux-problems []
@@ -111,7 +111,7 @@
                           {:dir (str c/root "/desktop/build/rexmux")} ["bb" "test"])]))
 
 (defn ghostty-rex-file? [f]
-  (or (#{"desktop/bin/ghostty-rex" "desktop/lib/mux.clj"} f)
+  (or (#{"desktop/bin/ghostty-rex" "desktop/bin/mux-terminal" "desktop/bin/mux-tab" "desktop/lib/mux.clj"} f)
       (and (str/starts-with? f "desktop/build/rexmux/sidecar/") (str/ends-with? f ".clj"))
       (and (str/starts-with? f "desktop/build/ghostty-rex/") (re-find #"\.(clj|edn)$" f))))
 
@@ -152,7 +152,7 @@
           (concat
            (for [t ["leader-test" "palette-test" "review-test"]]
              (tested (str "desktop/build/keybindings/" t ".clj") "keybindings" t own
-                     ;; Run as from a plain shell, even inside Rex or Herdr; the tests set each context themselves.
+                     ;; Run as from a plain shell, even inside Rex; the tests set each context themselves.
                      {:dir c/root :env (c/hermetic-env {"KEYLOG_FILE" "/dev/null"})} ["bb" (str "desktop/build/keybindings/" t ".clj")]))
            [(tested "bb desktop/build/keybindings/generate.bb --check" "keybindings" "generate" own
                     {:dir c/root} ["bb" "desktop/build/keybindings/generate.bb" "--check"])

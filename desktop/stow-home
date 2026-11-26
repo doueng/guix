@@ -13,8 +13,8 @@
   (process/shell {:inherit true} stow (str "--dir=" dir)
                  (str "--target=" target) "--no-folding" "--ignore=node_modules" "--restow" package))
 
-(doseq [app ["bbh" "doom" "fish" "ghostty" "git" "herdr" "hypr" "kanata" "keybindings" "vimium"
-             "jj" "jjui" "dusk" "nvim" "rexmux" "ghostty-rex" "rex"]]
+(doseq [app ["bbh" "doom" "fish" "ghostty" "git" "hypr" "kanata" "keybindings" "vimium"
+             "jj" "jjui" "dusk" "nvim" "ghostty-rex" "rex"]]
   (stow-package! (str repo "/configs") (str home "/.config/" app) app))
 
 (stow-package! (str repo "/configs") home "ideavim")

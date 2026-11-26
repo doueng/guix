@@ -35,30 +35,13 @@ function M.cancel(submap, keys, key)
   end
 end
 
--- The terminal multiplexer's window: Herdr's Ghostty, rexmux when
--- ~/.config/engstrand/mux says rex, or the ghostty-rex Ghostty when it says
--- ghostty-rex (T207; Guix Home writes it).
-local function mux_backend()
-  local ok, word = pcall(function()
-    local home = os.getenv("XDG_CONFIG_HOME") or ((os.getenv("HOME") or "") .. "/.config")
-    local f = io.open(home .. "/engstrand/mux", "r")
-    if not f then return "herdr" end
-    local s = f:read("*l") or ""
-    f:close()
-    return (s:gsub("%s", ""))
-  end)
-  if ok and (word == "rex" or word == "ghostty-rex") then return word end
-  return "herdr"
-end
+-- The terminal multiplexer's window: Ghostty with the ghostty-rex client (T207, T236).
+M.mux_class = "dev.engstrand.Rex"
 
-M.mux = mux_backend()
-M.herdr_class = ({ rex = "rexmux", ["ghostty-rex"] = "dev.engstrand.Rex" })[M.mux]
-  or "com.mitchellh.ghostty.herdr"
-
-local function send_to_herdr(chords)
+local function send_to_mux(chords)
   local active = hl.get_active_window()
-  if not (active and active.class == M.herdr_class) then
-    local terminal = hl.get_windows({ class = M.herdr_class })[1]
+  if not (active and active.class == M.mux_class) then
+    local terminal = hl.get_windows({ class = M.mux_class })[1]
     if not terminal then
       hl.exec_cmd("~/.local/bin/mux-terminal")
       return false
@@ -137,13 +120,11 @@ M.chrome_vomnibar_new_tab = in_chrome("CTRL", "t", "y", "Cmd+T", "Vomnibar, pick
 -- Chrome keeps Ctrl+L for its address bar and never gives it to an extension. Elsewhere Ctrl+L stays clear-screen etc.
 M.chrome_vomnibar = in_chrome("CTRL", "l", "h", "Ctrl+L", "Vomnibar, pick opens in this tab")
 
--- Tiny fingers: Herdr's Ctrl+b f, or Alt+Space s l in Rex, which has no Ctrl+b prefix.
-local yank_chords = M.mux == "herdr"
-  and { { mods = "CTRL", key = "b" }, { mods = "", key = "f" } }
-  or { { mods = "ALT", key = "space" }, { mods = "", key = "s" }, { mods = "", key = "l" } }
+-- Tiny fingers: Alt+Space s l in the ghostty-rex window.
+local yank_chords = { { mods = "ALT", key = "space" }, { mods = "", key = "s" }, { mods = "", key = "l" } }
 
-function M.herdr_yank()
-  if send_to_herdr(yank_chords) then
+function M.mux_yank()
+  if send_to_mux(yank_chords) then
     M.log("Cmd+Y", "Copy visible text by hint")
   end
 end

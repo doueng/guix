@@ -72,8 +72,7 @@
                                           "BBH_TRY_PROMPTS" (clojure.string/join "\n---\n" prompts)
                                           "BBH_ELISP_BUILD" (or (System/getenv "BBH_ELISP_BUILD")
                                                                 (str home "/.config/emacs/.local/straight/build-31.1"))
-                                          "BBH_DOOM_AGENT_SHELL" (str (babashka.fs/absolutize "../../configs/doom/agent-shell.el"))
-                                          "HERDR_ENV" ""}}
+                                          "BBH_DOOM_AGENT_SHELL" (str (babashka.fs/absolutize "../../configs/doom/agent-shell.el"))}}
                              "emacs" "-Q" "--batch" "-l" "test/try.el"))}
          test:doom {:doc "Start real Doom in a PTY and test the installed bbh configuration."
                     :task (let [dir (babashka.fs/create-temp-dir {:prefix "bbh-doom-test"})
@@ -86,8 +85,7 @@
                                                   "XDG_DATA_HOME" (str dir)
                                                   "BBH_MODEL" (str "script/" (babashka.fs/absolutize "test/script.edn"))
                                                   "BBH_STARTUP_REPORT" report
-                                                  "BBH_STARTUP_LAUNCHED" (if launcher? "1" "0")
-                                                  "HERDR_ENV" ""}}
+                                                  "BBH_STARTUP_LAUNCHED" (if launcher? "1" "0")}}
                                      "timeout" "60" "script" "-q" "-e" "-c"
                                      (str (System/getProperty "user.home")
                                           (if launcher? "/.local/bin/emacs-bbh" "/.local/bin/emacs") " -nw -l "
@@ -102,7 +100,6 @@
                                                            "BBH_ELISP_BUILD" (or (System/getenv "BBH_ELISP_BUILD")
                                                                                  (str home "/.config/emacs/.local/straight/build-31.1"))
                                                            "BBH_DOOM_AGENT_SHELL" (str (babashka.fs/absolutize "../../configs/doom/agent-shell.el"))
-                                                           "HERDR_ENV" ""
                                                            "PATH" (str (babashka.fs/absolutize "../../bin") ":" (System/getenv "PATH"))}
                                     ["emacs" "-Q" "--batch" "-l" "test/agent-shell-test.el" "-f" "ert-run-tests-batch-and-exit"]))}
          test:transcript-scroll {:doc "Check in a terminal frame that the transcript does not scroll past its end, and that entering a session shows its latest output in normal state."
