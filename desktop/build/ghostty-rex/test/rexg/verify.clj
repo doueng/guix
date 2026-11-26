@@ -28,7 +28,9 @@
   - tab names (Bombadil, test/bombadil/names.ts): cd, a program and Alt+Space
     t r rename a tab, a cleared name hands it back, and no Rex ID shows (T210);
   - switch timing (switch-timing!, also bb switch-timing): a pi tab whose
-    pane holds a 24 MB image paints within 300 ms of a project switch.
+    pane holds a 24 MB image paints within 300 ms of a project switch;
+  - image (image!, also bb image-check): a PNG named in bbh's transcript in
+    the bbh tab shows inline, though Emacs sent it while the tab was hidden.
   Copies and opened URLs go to files (REXG_CLIPBOARD_FILE, REXG_OPEN_FILE),
   and a screenshot of each step lands in the run's directory, which a
   passing run removes unless --keep."
@@ -802,6 +804,100 @@
       (shutdown-agents)
       (System/exit (if (empty? failed) 0 1)))))
 
+(defn- png
+  "A W x H PNG of (F x y) => [r g b], written with no image library."
+  ^bytes [w h f]
+  (let [out (java.io.ByteArrayOutputStream.)
+        u32 (fn [^java.io.OutputStream o n] (doseq [s [24 16 8 0]] (.write o (int (bit-and 0xff (bit-shift-right n s))))))
+        chunk (fn [^String type ^bytes data]
+                (let [crc (java.util.zip.CRC32.) t (.getBytes type "ISO-8859-1")]
+                  (.update crc t) (.update crc data)
+                  (u32 out (alength data)) (.write out t) (.write out data) (u32 out (.getValue crc))))
+        ihdr (java.io.ByteArrayOutputStream.)
+        raw (java.io.ByteArrayOutputStream.)]
+    (.write out (byte-array (map unchecked-byte [0x89 0x50 0x4e 0x47 0x0d 0x0a 0x1a 0x0a])))
+    (u32 ihdr w) (u32 ihdr h) (.write ihdr (byte-array [8 2 0 0 0]))
+    (chunk "IHDR" (.toByteArray ihdr))
+    (doseq [y (range h)]
+      (.write raw 0)
+      (doseq [x (range w)] (doseq [c (f x y)] (.write raw (int c)))))
+    (let [z (java.io.ByteArrayOutputStream.)]
+      (with-open [d (java.util.zip.DeflaterOutputStream. z)] (.write d (.toByteArray raw)))
+      (chunk "IDAT" (.toByteArray z)))
+    (chunk "IEND" (byte-array 0))
+    (.toByteArray out)))
+
+(defn- red-pixels
+  "How many pixels of PPM (grim -t ppm) are strongly red."
+  [^bytes ppm]
+  (let [s (String. ppm "ISO-8859-1")
+        [_ w h mx] (re-find #"^P6\s+(\d+)\s+(\d+)\s+(\d+)\s" s)
+        off (count (re-find #"^P6\s+\d+\s+\d+\s+\d+\s" s))
+        n (* (parse-long w) (parse-long h))]
+    (when (= "255" mx)
+      (loop [i 0 c 0]
+        (if (= i n) c
+            (let [at (+ off (* 3 i)) px #(bit-and 0xff (aget ppm (+ at %)))]
+              (recur (inc i) (if (and (> (px 0) 180) (< (px 1) 90) (< (px 2) 90)) (inc c) c))))))))
+
+(defn image!
+  "bbh's Emacs shows an image inside ghostty-rex: in the bbh tab, tty Emacs
+  with the Doom bbh config shows a transcript naming a PNG, and the
+  picture, sent as a Kitty graphics command and drawn in Unicode
+  placeholder cells, must reach the screen through Rex and rexg-render
+  (T235). The PNG is a red field unless REXG_IMAGE names another, and the
+  check counts red pixels in a screenshot."
+  [root]
+  (let [dir (str root "/image")
+        bin (e2e/stubs! (str dir "/stubs"))
+        images (str dir "/images/batch")
+        file (str images "/01.png")
+        emacs (str (fs/path (fs/home) ".guix-home" "profile" "bin" "emacs"))
+        build (or (System/getenv "BBH_ELISP_BUILD") (str (fs/home) "/.config/emacs/.local/straight/build-31.1"))]
+    (fs/create-dirs images)
+    (if-let [given (System/getenv "REXG_IMAGE")]
+      (fs/copy given file)
+      (fs/write-bytes file (png 320 200 (fn [x _] [(+ 200 (quot x 8)) 20 30]))))
+    (spit (str bin "/emacs-bbh")
+          (str "#!/bin/sh\n"
+               "export BBH_ELISP_BUILD='" build "' BBH_IMAGE_DIR='" dir "/images' BBH_IMAGE='" file "'\n"
+               "export BBH_DOOM_AGENT_SHELL='" checkout "/desktop/configs/doom/agent-shell.el'\n"
+               "exec '" emacs "' -Q -nw -l '" here "/test/rexg/image_transcript.el'\n"))
+    (fs/set-posix-file-permissions (str bin "/emacs-bbh") "rwxr-xr-x")
+    (let [s (ts/start! {:root (str dir "/srv") :path-prepend bin})
+          config (str dir "/ghostty-rex.edn")
+          _ (config! s config)
+          win (start-window! s dir config)]
+      (try
+        (let [sid (:session_id (wait-for 20000 #(session s "main")))
+              bbh (wait-for 20000 #(some (fn [w] (when (= "bbh" (:label w)) (:focused_block_id w))) (:windows (view s sid))))
+              up (wait-for 30000 #(re-find #"IMAGE-PROOF colours=\d+" (capture s sid bbh)))]
+          (ts/rex! s "-C" "ghostty-rex" "do" "mx.tab.select_2")
+          (Thread/sleep 2500)
+          (let [f (shot! dir "image")
+                ppm (str dir "/image.ppm")
+                _ (in-display "grim" "-t" "ppm" ppm)
+                red (some-> (fs/read-all-bytes ppm) red-pixels)]
+            (println "image screenshot:" f)
+            (check! "image: Emacs in the bbh tab reached truecolour" (some-> up (str/ends-with? "16777216")) (pr-str up))
+            (when-not (System/getenv "REXG_IMAGE")
+              (check! "image: a PNG named in the bbh transcript shows inline in ghostty-rex"
+                      (and red (> red 20000)) (str red " red pixels, " f)))))
+        (finally
+          (stop-window! win)
+          (try (ts/stop! s) (catch Exception _)))))))
+
+(defn image-main
+  "bb image-check [--keep]: only the inline image check; REXG_IMAGE=PNG shows that file and keeps the run."
+  [& args]
+  (let [root (str (fs/create-temp-dir {:prefix "ghostty-rex-image-"}))]
+    (try (image! root) (catch Throwable e (check! "image" false (ex-message e))))
+    (let [failed (remove :ok @results)]
+      (println (format "image: %d checks, %d failed; logs in %s" (count @results) (count failed) root))
+      (when (and (empty? failed) (not (some #{"--keep"} args)) (not (System/getenv "REXG_IMAGE"))) (fs/delete-tree root))
+      (shutdown-agents)
+      (System/exit (if (empty? failed) 0 1)))))
+
 (defn- bombadil-bin []
   (or (some-> (fs/which "bombadil") str)
       (let [{:keys [exit out err]} (p/sh {:dir checkout} "guix" "build" "-L" "modules" "-e" "(@ (engstrand packages bombadil) bombadil)")]
@@ -969,6 +1065,7 @@
     (println "e2e run in" root)
     (e2e! root)
     (try (switch-timing! root) (catch Throwable e (check! "switch timing" false (ex-message e))))
+    (try (image! root) (catch Throwable e (check! "image" false (ex-message e))))
     (when-not (some #{"--no-bombadil"} args)
       (doseq [spec (or (seq (keep #(second (re-matches #"--spec=(.+)" %)) args)) ["cursor" "tabs" "startup" "restored" "names"])]
         (try (bombadil! root spec time)

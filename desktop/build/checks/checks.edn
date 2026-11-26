@@ -45,7 +45,7 @@
            "modules/engstrand/packages/ghostty.scm" "modules/engstrand/features/terminal-mux.scm"
            "desktop/bin/{mux-terminal,workspace-or-herdr-tab}" "desktop/lib/mux.clj"
            "desktop/build/rexmux/sidecar/**"]
-   :checks ["make lint" "cd desktop/build/ghostty-rex && bb test" "cd desktop/build/rexmux && bb test"
+   :checks ["make lint" "cd desktop/build/ghostty-rex && bb test" "cd desktop/build/ghostty-rex && bb gfx-check" "cd desktop/build/rexmux && bb test"
             "cd desktop/build/ghostty-rex && bb verify:quint"]
    :slow ["cd desktop/build/ghostty-rex && bb verify" "cd desktop/build/ghostty-rex && bb verify:quint-mc"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
@@ -77,6 +77,10 @@
    :paths ["desktop/configs/doom/cursor.el" "desktop/build/doom/cursor-test.el"]
    :checks ["emacs --batch -l desktop/build/doom/cursor-test.el"]
    :slow ["cd desktop/build/ghostty-rex && bb bombadil:cursor --time 120"]}
+  {:name "doom bbh image"
+   :paths ["desktop/configs/doom/bbh-image.el" "desktop/build/doom/bbh-image-test.el"]
+   :checks ["emacs --batch -l desktop/build/doom/bbh-image-test.el"]
+   :slow ["cd desktop/build/ghostty-rex && bb image-check"]}
   {:name "doom env"
    :paths ["desktop/configs/doom/{cli,session-env}.el" "desktop/build/doom/session-env-test.el"]
    :checks ["emacs --batch -l desktop/build/doom/session-env-test.el"]}

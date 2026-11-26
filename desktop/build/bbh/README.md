@@ -58,7 +58,7 @@ Skills come from Pi's directories, so the pstack pack and project skills load as
 
 ## Images
 
-`bbh.image` (`image!` in a Worker REPL, `bbh image PROMPT...` in a shell) makes, edits and varies images with the Codex Responses API's `image_generation` tool on the same `openai-codex` login, so they spend ChatGPT plan quota rather than money. Each batch goes to `~/Pictures/bbh-images/DATE/TIME-slug/` (`BBH_IMAGE_DIR`) with an EDN sidecar per image, a `gallery.html` that the phone's Docs list (through policy.edn's `:docs`) and `view` show, and an `index.org` for Emacs. A batch over $0.50 in API terms or over four images needs `:confirmed true`; `ledger.edn` in the folder records every batch. The image-gen skill says when and how to use it.
+`bbh.image` (`image!` in a Worker REPL, `bbh image PROMPT...` in a shell) makes, edits and varies images with the Codex Responses API's `image_generation` tool on the same `openai-codex` login, so they spend ChatGPT plan quota rather than money. Each batch goes to `~/Pictures/bbh-images/DATE/TIME-slug/` (`BBH_IMAGE_DIR`) with an EDN sidecar per image, a `gallery.html` that the phone's Docs list (through policy.edn's `:docs`) and `view` show, and an `index.org`. In Emacs, which is terminal-only, the transcripts, the inbox and `M-x eng/bbh-images` show any PNG under that folder below the line naming its path: `desktop/configs/doom/bbh-image.el` sends it to the terminal as a Kitty graphics command and fills the space with Unicode placeholder cells, which ghostty-rex passes through (T235). A batch over $0.50 in API terms or over four images needs `:confirmed true`; `ledger.edn` in the folder records every batch. The image-gen skill says when and how to use it.
 
 ## Layout
 

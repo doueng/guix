@@ -1583,6 +1583,15 @@ Other runs in the repository are never read, so the header matches the session's
                                                        (buffer-string)))))))
 
 (load (expand-file-name "bbh-super.el" (file-name-directory (or load-file-name buffer-file-name))) nil 'nomessage)
+(load (expand-file-name "bbh-image.el" (file-name-directory (or load-file-name buffer-file-name))) nil 'nomessage)
+;; Generated images under their path, in the Router's and Workers'
+;; transcripts and the inbox; M-x eng/bbh-images lists them all.
+(add-hook 'eng/bbh-transcript-mode-hook #'eng/bbh-image-mode)
+(add-hook 'eng/bbh-inbox-mode-hook #'eng/bbh-image-mode)
+(dolist (buffer (buffer-list))
+  (with-current-buffer buffer
+    (when (derived-mode-p 'eng/bbh-transcript-mode 'eng/bbh-inbox-mode)
+      (eng/bbh-image-mode 1))))
 
 (after! agent-shell-viewport
   (add-hook 'agent-shell-viewport-edit-mode-hook #'eng/bbh-setup-composer)

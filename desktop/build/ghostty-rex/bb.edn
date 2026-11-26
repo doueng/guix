@@ -10,6 +10,12 @@
          test {:doc "Unit and property tests of the client: keys, model, hints, screen (fast; make lint runs them)."
                :requires ([rexg.test-runner])
                :task (rexg.test-runner/-main)}
+         gfx-check {:doc "rexg-render passes Kitty graphics commands with no screen position through to Ghostty, and draws placeholder cells (builds the real binary; seconds)."
+                    :requires ([rexg.gfx-check])
+                    :task (rexg.gfx-check/-main)}
+         image-check {:doc "Only bb verify's inline image check: a PNG named in bbh's transcript shows in the bbh tab of a real ghostty-rex (T235). Args: [--keep]; REXG_IMAGE=PNG shows that file."
+                      :requires ([rexg.verify])
+                      :task (apply rexg.verify/image-main *command-line-args*)}
          switch-timing {:doc "Only ghostty-rex-verify's switch timing checks: a pi tab with a 24 MB snapshot paints within 300 ms (T210)."
                         :requires ([rexg.verify])
                         :task (rexg.verify/switch-timing-main)}

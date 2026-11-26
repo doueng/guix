@@ -7,7 +7,8 @@
 // client's chrome (tab bar, titles, status line, which-key, minibuffer,
 // hints) into the terminal it runs in, Ghostty, as Herdr does. Nothing of
 // the panes' own bytes reaches Ghostty, so Ghostty never answers a pane's
-// terminal queries twice: Rex's terminal already does.
+// terminal queries twice: Rex's terminal already does. Kitty graphics with no
+// screen position are the exception (gfx_scan, gfx_replay).
 //
 // stdin: frames from bb, each a type byte, a 4-byte big-endian length and a
 // payload (see handle()). stdout: the terminal. stderr: lines back to bb
@@ -41,6 +42,10 @@ typedef struct {
   uint8_t fgk, bgk;  // 0 default, 1 palette (in r), 2 rgb
   uint8_t fr, fg, fb, br, bg, bb;
 } Cell;
+
+// A pane's Kitty graphics commands on their way through, read by its
+// thread only (see gfx_scan).
+typedef struct { int st; char *b; size_t n, cap; int over, chain, skip; } Gfx;
 
 typedef struct {
   char id[128];
@@ -84,6 +89,7 @@ typedef struct {
   // keeps its last screen until then, but not its last cursor, which can be
   // stale: the program may have changed mode meanwhile (T223).
   int fresh;
+  Gfx gfx;
 } Pane;
 
 static Pane panes[MAXP];
@@ -150,6 +156,166 @@ static void outf8(uint32_t c) {
   else if (c < 0x10000) { b[0] = (char)(0xE0 | (c >> 12)); b[1] = (char)(0x80 | ((c >> 6) & 0x3F)); b[2] = (char)(0x80 | (c & 0x3F)); n = 3; }
   else { b[0] = (char)(0xF0 | (c >> 18)); b[1] = (char)(0x80 | ((c >> 12) & 0x3F)); b[2] = (char)(0x80 | ((c >> 6) & 0x3F)); b[3] = (char)(0x80 | (c & 0x3F)); n = 4; }
   oput(b, (size_t)n);
+}
+
+// ---- Kitty graphics, passed through ----
+// A pane's cells reach Ghostty, its bytes do not, so a Kitty graphics
+// command would end in the pane's libghostty terminal, which keeps no
+// images. A program that draws with Unicode placeholders (U+10EEEE cells
+// whose colour is the image id, as bbh's Emacs does) needs only the image
+// and its virtual placement in Ghostty: the cells carry where it shows.
+// So the commands that name no screen position go on to Ghostty: transmit
+// (a=t), transmit or place virtually (a=T, a=p with U=1), delete by id or
+// number (a=d, d=i/I/n/N), and the chunks that continue one of them. Direct
+// placements (their cursor is the pane's, not the screen's), queries and
+// every other delete stay in the pane. q=2 on each: Ghostty's answer would
+// arrive as keys.
+static pthread_mutex_t gfx_mu = PTHREAD_MUTEX_INITIALIZER;
+static char *gb; static size_t gn, gcap;
+#define GFX_MAX (64u << 20)  // a longer command is dropped, not buffered
+#define REPLAY_LIMIT (64u << 20)  // the largest snapshot image replayed
+
+static void gfx_put(const char *s, size_t n) {
+  if (gn + n > gcap) { gcap = (gn + n) * 2 + 65536; gb = realloc(gb, gcap); }
+  memcpy(gb + gn, s, n); gn += n;
+}
+
+// The value of KEY in the control data C (up to N bytes), or 0.
+static char gfx_key(const char *c, size_t n, char key) {
+  for (size_t i = 0; i < n; ) {
+    size_t j = i; while (j < n && c[j] != ',') j++;
+    if (j - i >= 3 && c[i] == key && c[i + 1] == '=') return c[i + 2];
+    i = j + 1;
+  }
+  return 0;
+}
+
+// Whether command BODY (after ESC _ G, before ESC \) goes on, and if so
+// queue it with q=2 for the next frame. CHAIN: the previous command was a
+// forwarded one with more chunks to come; SKIP: a dropped one.
+static void gfx_command(Gfx *g, const char *body, size_t n) {
+  const char *semi = memchr(body, ';', n);
+  size_t cn = semi ? (size_t)(semi - body) : n;
+  char a = gfx_key(body, cn, 'a'); if (!a) a = 't';
+  char more = gfx_key(body, cn, 'm');
+  int pass;
+  if (g->chain || g->skip) pass = g->chain;  // a continuation goes where its start went
+  else if (a == 't') pass = 1;
+  else if (a == 'T' || a == 'p') pass = gfx_key(body, cn, 'U') == '1';
+  else if (a == 'd') { char d = gfx_key(body, cn, 'd'); pass = d && strchr("iInN", d); }
+  else pass = 0;
+  g->chain = pass && more == '1';
+  g->skip = !pass && more == '1';
+  if (!pass) return;
+  pthread_mutex_lock(&gfx_mu);
+  gfx_put("\x1b_G", 3);
+  // The control data less any q, then q=2.
+  int first = 1;
+  for (size_t i = 0; i < cn; ) {
+    size_t j = i; while (j < cn && body[j] != ',') j++;
+    if (j > i && !(j - i >= 2 && body[i] == 'q' && body[i + 1] == '=')) {
+      if (!first) gfx_put(",", 1);
+      gfx_put(body + i, j - i); first = 0;
+    }
+    i = j + 1;
+  }
+  gfx_put(first ? "q=2" : ",q=2", first ? 3 : 4);
+  if (semi) gfx_put(semi, n - cn);
+  gfx_put("\x1b\\", 2);
+  pthread_mutex_unlock(&gfx_mu);
+  dirty = 1;
+}
+
+// Scan a pane's bytes for Kitty graphics commands (ESC _ G ... ESC \),
+// across chunks. The bytes themselves go on to the pane's terminal unchanged.
+static void gfx_scan(Gfx *g, const uint8_t *b, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    uint8_t c = b[i];
+    switch (g->st) {
+      case 0: if (c == 0x1b) g->st = 1; break;                       // text
+      case 1: g->st = c == '_' ? 2 : c == 0x1b ? 1 : 0; break;      // ESC
+      case 2:                                                        // ESC _
+        if (c == 'G') { g->st = 3; g->n = 0; g->over = 0; }
+        else g->st = c == 0x1b ? 6 : 5;
+        break;
+      case 3:                                                        // in a command
+        if (c == 0x1b) { g->st = 4; break; }
+        if (g->n == GFX_MAX) { g->over = 1; break; }
+        if (g->n == g->cap) { g->cap = g->cap * 2 + 4096; if (g->cap > GFX_MAX) g->cap = GFX_MAX; g->b = realloc(g->b, g->cap); }
+        g->b[g->n++] = (char)c;
+        break;
+      case 4:                                                        // ESC in a command
+        if (c == '\\') { if (!g->over) gfx_command(g, g->b, g->n); g->st = 0; }
+        else g->st = c == '_' ? 2 : c == 0x1b ? 1 : 0;  // a new sequence cut it short
+        break;
+      case 5: if (c == 0x1b) g->st = 6; break;                       // another APC
+      case 6: g->st = c == '\\' ? 0 : c == '_' ? 2 : c == 0x1b ? 6 : 5; break;
+    }
+  }
+  // A large command's buffer goes once it is done.
+  if (g->st == 0 && g->cap > (1u << 20)) { free(g->b); g->b = NULL; g->cap = 0; }
+}
+
+// A pane's snapshot holds the images its program sent before this client
+// watched it (a hidden tab, an earlier window). Those with a virtual
+// placement are redrawn from Ghostty's side by the pane's placeholder cells,
+// so they go to Ghostty again: the pixels as a=t, then the placement.
+static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static void gfx_put_b64(const uint8_t *s, size_t n) {
+  char q[4];
+  for (size_t i = 0; i < n; i += 3) {
+    uint32_t v = (uint32_t)s[i] << 16 | (i + 1 < n ? (uint32_t)s[i + 1] << 8 : 0) | (i + 2 < n ? s[i + 2] : 0);
+    q[0] = b64[v >> 18]; q[1] = b64[(v >> 12) & 63];
+    q[2] = i + 1 < n ? b64[(v >> 6) & 63] : '='; q[3] = i + 2 < n ? b64[v & 63] : '=';
+    gfx_put(q, 4);
+  }
+}
+static void gfx_replay(GhosttyTerminal term, uint32_t id) {
+  GhosttyKittyGraphics kg = NULL;
+  GhosttyKittyGraphicsPlacementIterator it = NULL;
+  if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &kg) != GHOSTTY_SUCCESS || !kg ||
+      ghostty_kitty_graphics_placement_iterator_new(NULL, &it) != GHOSTTY_SUCCESS) return;
+  int sent = 0;
+  if (ghostty_kitty_graphics_get(kg, GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR, &it) == GHOSTTY_SUCCESS)
+    while (ghostty_kitty_graphics_placement_next(it)) {
+      uint32_t img = 0, pid = 0, cols = 0, rows = 0; bool virt = false;
+      ghostty_kitty_graphics_placement_get(it, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID, &img);
+      ghostty_kitty_graphics_placement_get(it, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IS_VIRTUAL, &virt);
+      if (img != id || !virt) continue;
+      ghostty_kitty_graphics_placement_get(it, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_PLACEMENT_ID, &pid);
+      ghostty_kitty_graphics_placement_get(it, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_COLUMNS, &cols);
+      ghostty_kitty_graphics_placement_get(it, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_ROWS, &rows);
+      char h[160];
+      pthread_mutex_lock(&gfx_mu);
+      if (!sent) {
+        GhosttyKittyGraphicsImage im = ghostty_kitty_graphics_image(kg, id);
+        uint32_t w = 0, ht = 0; GhosttyKittyImageFormat fmt = GHOSTTY_KITTY_IMAGE_FORMAT_RGBA; GhosttyString px = { 0 };
+        if (!im || ghostty_kitty_graphics_image_get(im, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH, &w) != GHOSTTY_SUCCESS ||
+            ghostty_kitty_graphics_image_get(im, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT, &ht) != GHOSTTY_SUCCESS ||
+            ghostty_kitty_graphics_image_get(im, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT, &fmt) != GHOSTTY_SUCCESS ||
+            (fmt != GHOSTTY_KITTY_IMAGE_FORMAT_RGBA && fmt != GHOSTTY_KITTY_IMAGE_FORMAT_RGB) ||
+            ghostty_kitty_graphics_image_get(im, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &px) != GHOSTTY_SUCCESS) {
+          pthread_mutex_unlock(&gfx_mu); break;
+        }
+        // 3072 pixel bytes are 4096 base64 characters, the protocol's chunk.
+        for (size_t at = 0; at < px.len || at == 0; at += 3072) {
+          size_t k = px.len - at < 3072 ? px.len - at : 3072;
+          int more = at + k < px.len;
+          int hn = at == 0 ? snprintf(h, sizeof h, "\x1b_Ga=t,f=%d,s=%u,v=%u,i=%u,q=2,m=%d;",
+                                      fmt == GHOSTTY_KITTY_IMAGE_FORMAT_RGBA ? 32 : 24, w, ht, id, more)
+                           : snprintf(h, sizeof h, "\x1b_Gm=%d,q=2;", more);
+          gfx_put(h, (size_t)hn); gfx_put_b64(px.ptr + at, k); gfx_put("\x1b\\", 2);
+          if (!more) break;
+        }
+        sent = 1;
+      }
+      int hn = pid ? snprintf(h, sizeof h, "\x1b_Ga=p,U=1,i=%u,p=%u,c=%u,r=%u,q=2\x1b\\", id, pid, cols, rows)
+                   : snprintf(h, sizeof h, "\x1b_Ga=p,U=1,i=%u,c=%u,r=%u,q=2\x1b\\", id, cols, rows);
+      gfx_put(h, (size_t)hn);
+      pthread_mutex_unlock(&gfx_mu);
+      dirty = 1;
+    }
+  ghostty_kitty_graphics_placement_iterator_free(it);
 }
 
 // ---- panes ----
@@ -259,9 +425,11 @@ static void *pane_thread(void *arg) {
   Rd r = { p, NULL, 0, 0, 0 };
   GhosttySnapshotDecoder dec = NULL; GhosttyTerminal term = NULL;
   GhosttyReader reader = { rd, &r };
-  // History is restored compressed and no image pixels are kept: this
-  // terminal only feeds cells to Ghostty, which never sees a pane's images.
-  bool yes = true; uint64_t no_images = 0;
+  // History is restored compressed. Images are kept one at a time, for
+  // gfx_replay: once one is in, the virtually placed ones go to Ghostty and
+  // the storage is emptied, so pi's tens of MB of screenshots never pile up.
+  bool yes = true; uint64_t no_images = REPLAY_LIMIT;
+  p->gfx.st = 0; p->gfx.chain = p->gfx.skip = 0;
   if (ghostty_snapshot_decoder_new(NULL, &dec, reader) != GHOSTTY_SUCCESS ||
       ghostty_snapshot_decoder_set(dec, GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY, &yes) != GHOSTTY_SUCCESS ||
       ghostty_snapshot_decoder_set(dec, GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT, &no_images) != GHOSTTY_SUCCESS ||
@@ -296,6 +464,17 @@ static void *pane_thread(void *arg) {
   do {
     pthread_mutex_lock(&p->mu);
     res = ghostty_snapshot_decoder_next(dec);
+    GhosttySnapshotDecoderProgressKind kind = GHOSTTY_SNAPSHOT_DECODER_PROGRESS_KIND_PAGE;
+    uint32_t img = 0;
+    if (res == GHOSTTY_SUCCESS &&
+        ghostty_snapshot_decoder_get(dec, GHOSTTY_SNAPSHOT_DECODER_DATA_PROGRESS_KIND, &kind) == GHOSTTY_SUCCESS &&
+        kind == GHOSTTY_SNAPSHOT_DECODER_PROGRESS_KIND_IMAGE &&
+        ghostty_snapshot_decoder_get(dec, GHOSTTY_SNAPSHOT_DECODER_DATA_PROGRESS_IMAGE_ID, &img) == GHOSTTY_SUCCESS) {
+      gfx_replay(p->term, img);
+      uint64_t z = 0, lim = REPLAY_LIMIT;
+      ghostty_terminal_set(p->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &z);
+      ghostty_terminal_set(p->term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &lim);
+    }
     pthread_mutex_unlock(&p->mu);
     dirty = 1; poke();
   } while (res == GHOSTTY_SUCCESS);
@@ -317,6 +496,7 @@ static void *pane_thread(void *arg) {
     pthread_mutex_lock(&p->qmu);
     size_t lim = p->nsz && p->sz[0].at < r.len ? p->sz[0].at : r.len;
     pthread_mutex_unlock(&p->qmu);
+    gfx_scan(&p->gfx, r.fed + pos, lim - pos);
     pthread_mutex_lock(&p->mu);
     ghostty_terminal_vt_write(p->term, r.fed + pos, lim - pos);
     pthread_mutex_unlock(&p->mu);
@@ -358,6 +538,7 @@ static void *pane_thread(void *arg) {
       if (closed) break;
       continue;
     }
+    gfx_scan(&p->gfx, b, n);
     pthread_mutex_lock(&p->mu);
     ghostty_terminal_vt_write(p->term, b, n);
     pthread_mutex_unlock(&p->mu);
@@ -372,7 +553,7 @@ static void pane_free(Pane *p) {
   if (p->rows) ghostty_render_state_row_iterator_free(p->rows);
   if (p->rs) ghostty_render_state_free(p->rs);
   if (p->term) ghostty_terminal_free(p->term);
-  free(p->q); free(p->gc);
+  free(p->q); free(p->gc); free(p->gfx.b);
   pthread_mutex_destroy(&p->mu); pthread_mutex_destroy(&p->qmu); pthread_cond_destroy(&p->qcv);
   p->used = 0;
   full = 1;
@@ -573,6 +754,10 @@ static void frame(void) {
     if (c->wide == 1 && s->col + 1 < W) blank(&back[s->row * W + s->col + 1]);
     *c = s->c;
   }
+  // Images first, so the placeholder cells below find them.
+  pthread_mutex_lock(&gfx_mu);
+  if (gn) { oput(gb, gn); gn = 0; if (gcap > (1u << 20)) { free(gb); gb = NULL; gcap = 0; } }
+  pthread_mutex_unlock(&gfx_mu);
   if (sync_out) ostr("\x1b[?2026h");
   ostr("\x1b[?25l");
   if (full) { ostr("\x1b[0m\x1b[2J"); for (int i = 0; i < W * H; i++) { blank(&front[i]); front[i].n = 255; } }

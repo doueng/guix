@@ -49,9 +49,11 @@ parameters, revised prompt and actual size; `gallery.html`; `index.org`.
 
 - Phone: pass `:thread`; `gallery.html` is then in the Docs list, images inline.
 - Desktop: `view /path/gallery.html` opens it in Chrome.
-- Emacs: `index.org` shows the images inline in a GUI Emacs built with image
-  support. The current build is terminal-only without it, so from Emacs point
-  the person at `gallery.html` and `view`.
+- Emacs: the bbh transcripts, the inbox and `M-x eng/bbh-images` show a PNG
+  under the image folder inline below any line that names its full path
+  (Kitty graphics in the terminal, through ghostty-rex). So name each image's
+  full path in your reply. `M-x eng/bbh-image-resend` redraws them after a
+  new terminal window.
 
 Give full paths, and look at the result yourself with `look` before you report it.
 

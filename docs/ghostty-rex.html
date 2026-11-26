@@ -110,7 +110,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>Memory.</b> The launcher runs the bb client with <code>-Xmx32m</code>: uncapped, bb's heap grew to its peak and kept it (75 to 110 MB); capped it stays near 32 MB. Measured in /home/engstrand/guix/docs/ghostty-rex-lean.html</li>
 <li><b>The Rex server</b> owns sessions, tabs, panes and their programs. bb talks to it over the socket through one control WebSocket (requests, replies, events) and one data WebSocket per visible pane.</li>
 </ul>
-<div class='card'><b>Why two halves?</b> Pane bytes never reach Ghostty itself. Rex's own terminal already answers a program's queries (cursor position, colours), so nothing answers twice. Ghostty's library does the parsing, and Babashka keeps all the logic editable without Rust or Zig. The cost is that Kitty graphics inside panes are not shown. The design is in /home/engstrand/guix/docs/rex-client-languages.html (option 1).</div>
+<div class='card'><b>Why two halves?</b> Pane bytes never reach Ghostty itself. Rex's own terminal already answers a program's queries (cursor position, colours), so nothing answers twice. Ghostty's library does the parsing, and Babashka keeps all the logic editable without Rust or Zig. The cost was Kitty graphics inside panes. Since T235 rexg-render passes on the ones with no screen position (an image and its virtual placement, with replies turned off) and resends those in a pane's snapshot, so pictures drawn with Unicode placeholder cells, as bbh's Emacs draws them, show in any tab; images placed at the cursor still do not. The design is in /home/engstrand/guix/docs/rex-client-languages.html (option 1).</div>
 
 <h2 id='start'>Cmd+Return to a usable window</h2>
 <ol>
