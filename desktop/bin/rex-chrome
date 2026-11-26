@@ -1,0 +1,41 @@
+#!/usr/bin/env bb
+;; rex-chrome [URL...]        a Chrome window as this Rex pane (T240): run it
+;;                            in a pane, as M-x Chrome: new pane does.
+;; rex-chrome --resume FILE   the same pane after a Rex restart or a reboot,
+;;                            with the window's tabs from FILE.
+;; rex-chrome pane [URL...]   split the focused Rex pane with a new Chrome pane.
+;; --env K=V first sets K for the program: the desktop's variables, which a
+;; client passes, since a pane's first program must be this, not env.
+;;
+;; desktop/lib/rex_chrome.clj is the program; this launcher runs it as
+;; rex-chrome (argv[0]) and reports rex-chrome --resume FILE to Rex (OSC 7577),
+;; which desktop/configs/rex/init.lua trusts.
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+(def lib (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(classpath/add-classpath lib)
+(require '[resume] '[rex-chrome :as rc])
+
+(let [[env args] (loop [env {} [a b & more :as as] *command-line-args*]
+                   (if (and (= "--env" a) b (str/includes? b "="))
+                     (let [[k v] (str/split b #"=" 2)] (recur (assoc env k v) more))
+                     [env as]))
+      [cmd & more] args]
+  (cond
+    (#{"-h" "--help"} cmd)
+    (println (apply str (map #(str (subs % (min 3 (count %))) "\n") (take 9 (rest (fs/read-all-lines (str (fs/real-path *file*))))))))
+
+    (= "pane" cmd)
+    (let [{:keys [exit err]} (apply p/sh "rex" "split" "--shell=none" "--" (str (fs/real-path *file*)) more)]
+      (when-not (zero? exit) (binding [*out* *err*] (println "rex-chrome: rex split:" err)) (System/exit exit)))
+
+    :else
+    (let [{:keys [state resume urls]} (rc/parse-args args)
+          state (or state (rc/new-state-file))
+          bb (or (some-> (fs/which "bb") str) "bb")]
+      (resume/exec! {:env (merge (into {} (System/getenv)) env)
+                     :argv (concat [bb "-cp" lib "-m" "rex-chrome"] (if resume ["--resume" state] ["--state" state]) urls)
+                     :arg0 rc/program
+                     :report {:argv [rc/program "--resume" state]}}))))

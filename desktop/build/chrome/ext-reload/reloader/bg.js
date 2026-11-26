@@ -47,8 +47,31 @@ async function tabAction(action) {
   return { ok: true };
 }
 
-async function handle({ op, extId, url, name, action, matches = [], tabs = 'all' }) {
+// Chrome's windows with their tabs, for rex-chrome (T240), which keeps one window as a Rex pane.
+const windowBrief = (w) => ({ id: w.id, incognito: w.incognito, focused: w.focused, type: w.type,
+  tabs: (w.tabs ?? []).map((t) => ({ url: t.pendingUrl || t.url, title: t.title, active: t.active })) });
+
+async function windowOp({ op, urls, windowId }) {
+  if (op === 'windows') return { ok: true, windows: (await chrome.windows.getAll({ populate: true })).map(windowBrief) };
+  if (op === 'window-open') {
+    const w = await chrome.windows.create({ url: urls?.length ? urls : undefined, focused: true });
+    return { ok: true, window: windowBrief(await chrome.windows.get(w.id, { populate: true })) };
+  }
+  if (op === 'window-focus') {
+    await chrome.windows.update(windowId, { focused: true });
+    return { ok: true };
+  }
+  if (op === 'window-close') {
+    try { await chrome.windows.remove(windowId); } catch { /* already gone */ }
+    return { ok: true };
+  }
+  return null;
+}
+
+async function handle({ op, extId, url, urls, windowId, name, action, matches = [], tabs = 'all' }) {
   if (op === 'list') return { ok: true, extensions: (await dev()).map(brief) };
+  const w = await windowOp({ op, urls, windowId });
+  if (w) return w;
   if (op === 'open') {
     const t = await chrome.tabs.create({ url, active: true });
     await chrome.windows.update(t.windowId, { focused: true });

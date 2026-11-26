@@ -152,6 +152,20 @@ try {
   r = cli('list');
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /ext-reload test target/);
+
+  // rex-chrome's window ops (T240): open a window with tabs, see it in the list, close it.
+  const page = (p) => `http://127.0.0.1:${webPort}/${p}`;
+  r = cli('window', 'open', page('a'), page('b'));
+  assert.equal(r.status, 0, r.stderr);
+  const opened = JSON.parse(r.stdout);
+  assert.deepEqual(opened.tabs.map((t) => t.url), [page('a'), page('b')], 'the new window has the URLs as tabs, in order');
+  r = cli('windows');
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(JSON.parse(r.stdout).some((w) => w.id === opened.id && w.tabs.length === 2), 'windows lists it with its tabs');
+  r = cli('window', 'close', String(opened.id));
+  assert.equal(r.status, 0, r.stderr);
+  for (let i = 0; i < 30 && JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id); i++) await sleep(100);
+  assert.ok(!JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id), 'window close closes it');
   console.log('ext-reload test: ok');
 } finally {
   chrome?.kill('SIGTERM');

@@ -10,6 +10,8 @@
 ;;   ext-reload setup                                         put the helper extension in place
 ;;   ext-reload open URL                                      open URL, chrome:// pages too, in a new tab
 ;;   ext-reload tab pin|mute|duplicate|detach                 act on Chrome's active tab
+;;   ext-reload windows                                       Chrome's windows and their tabs, as JSON
+;;   ext-reload window open [URL...] | close ID               open or close a window (rex-chrome, T240)
 ;;
 (ns ext-reload
   (:require [babashka.fs :as fs]
@@ -241,12 +243,19 @@
 (defn -main [& args]
   (let [{:keys [names] :as opts} (parse-opts args)]
     (case (first names)
-      (nil "-h" "--help") (println (str/join "\n" (->> (str/split-lines (slurp *file*)) (drop 1) (take 12) (map #(subs % (min 3 (count %)))))))
+      (nil "-h" "--help") (println (str/join "\n" (->> (str/split-lines (slurp *file*)) (drop 1) (take 14) (map #(subs % (min 3 (count %)))))))
       "serve" (serve)
       "setup" (do (install-helper!) (println setup-hint))
       "list" (list-all)
       "open" (let [r (hub! {:op "open" :url (second names)})] (when-not (:ok r) (explain r nil)))
       "tab" (let [r (hub! {:op "tab" :action (second names)})] (when-not (:ok r) (explain r nil)))
+      "windows" (let [r (hub! {:op "windows"})] (if (:ok r) (println (json/generate-string (:windows r))) (explain r nil)))
+      "window" (let [[_ what & more] names
+                     r (case what
+                         "open" (hub! {:op "window-open" :urls (vec more)})
+                         "close" (hub! {:op "window-close" :windowId (some-> (first more) parse-long)})
+                         (die "ext-reload window open [URL...] | close ID"))]
+                 (if (:ok r) (some-> (:window r) json/generate-string println) (explain r nil)))
       "load" (doseq [nm (rest names)] (load! nm opts))
       (doseq [nm names] (reload nm opts)))))
 

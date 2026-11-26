@@ -58,6 +58,14 @@
            "modules/engstrand/packages/rex.scm"]
    :checks ["make lint" "cd desktop/build/resume && bb test"]
    :slow ["cd desktop/build/resume && bb e2e"]}
+  ;; Chrome as a Rex pane (T240): rex-chrome's plan, then a throwaway Rex
+  ;; server with a fake Chrome helper, then a real Chrome in the test display.
+  {:name "rex-chrome"
+   :paths ["desktop/build/rex-chrome/**" "desktop/lib/rex_chrome.clj" "desktop/bin/rex-chrome"
+           "desktop/build/chrome/ext-reload/reloader/**" "desktop/configs/rex/**"]
+   :checks ["make lint" "cd desktop/build/rex-chrome && bb test"]
+   :slow ["cd desktop/build/rex-chrome && bb e2e"
+          "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"]}
   {:name "view"
    :paths ["desktop/bin/view" "desktop/build/view/**" "modules/engstrand/features/view.scm"]
    :checks ["make lint" "bb desktop/build/view/test.bb"]}

@@ -36,5 +36,11 @@ rex.set("resume.trust.nvim", {
   command = { "nvim", "-S", rex.match.under("~/.local/state/nvim/sessions") },
 })
 
+-- A Chrome pane, from desktop/bin/rex-chrome (T240): its window again, with
+-- the tabs it had, from the state file it keeps.
+rex.set("resume.trust.rex_chrome", {
+  command = { "rex-chrome", "--resume", rex.match.under("~/.local/state/rex-chrome") },
+})
+
 -- Claude Code keeps Rex's built-in rule, claude --resume UUID, which the hook
 -- that rex skill setup installs reports.

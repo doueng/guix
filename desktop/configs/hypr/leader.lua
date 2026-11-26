@@ -72,6 +72,7 @@ end)
 hl.define_submap("local-rex-o", function()
   for _, mods in ipairs({ "", "ALT + " }) do
     hl.bind(mods .. "G", keys.leave_exec("rex -C ghostty-rex do mx.leader.o_g", "Alt+Space o g", "jjui over the panes"))
+    hl.bind(mods .. "C", keys.leave_exec("rex -C ghostty-rex do mx.leader.o_c", "Alt+Space o c", "Chrome pane"))
   end
   hl.bind("escape", keys.cancel("local-rex-o", "Alt+Space o", "Escape"))
   hl.bind("catchall", keys.cancel("local-rex-o", "Alt+Space o"))

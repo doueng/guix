@@ -106,12 +106,18 @@
 
 (def max-name 16)
 
+(def own-window
+  "Programs whose pane is a window of another app, named by the page or
+  document title they set: rex-chrome's Chrome window (T240)."
+  {"rex-chrome" "Chrome"})
+
 (defn pane-name
   "A pane's short name for its tab: a shell's directory, ssh's host, else the
   program. Nil when Rex has told nothing yet."
   [info home]
   (let [prog (shown-program info)
         n (cond (nil? prog) (dir-name (cwd info) home)
+                (own-window prog) (or (not-empty (str/trim (str (:title info)))) (own-window prog))
                 (shells prog) (or (dir-name (cwd info) home) prog)
                 (= "ssh" prog) (or (ssh-host (:title info)) "ssh")
                 :else prog)]
@@ -124,6 +130,8 @@
   (let [prog (shown-program info)
         dir (short-dir (cwd info) home)]
     (cond (= "ssh" prog) (str "ssh " (or (ssh-host (:title info)) ""))
+          (own-window prog) (let [t (str/trim (str (:title info)))]
+                              (if (str/blank? t) (own-window prog) (str (own-window prog) ": " t)))
           (and prog dir) (str prog " " dir)
           :else (or prog dir))))
 

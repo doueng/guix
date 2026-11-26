@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="How a Chrome window joins a Rex tab as a pane (T240): the placeholder design, resume, and per-tab vs browser-tab grouping">
+<meta name="bbh-doc" content="T240">
+<title>Chrome as a Rex pane</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Chrome as a Rex pane</h1>
+
+<p class=lead>A Chrome window now behaves as a pane of your Rex setup. In ghostty-rex's windows mode (T225) it sits in its Rex tab's Hyprland group like a terminal pane. It takes focus with the other panes, follows tab switches, shows its page title, and comes back after a Rex restart or a reboot.</p>
+
+<h2>The idea: a placeholder pane that owns a window</h2>
+<p>A Rex pane can only hold a terminal. So a Chrome pane is a real Rex pane running <code>rex-chrome</code>, a small bb program that owns one Chrome window. To Rex, the sidecar, the status line, rexctl's pane list and program resume, it is just a pane with a program and a title. Only the windows hub learns one extra fact: this pane's window is a Chrome window, not a Ghostty one.</p>
+<svg viewBox='0 0 640 250' role=img aria-label='rex-chrome connects a Rex pane to a Chrome window'>
+<rect x=10 y=20 width=170 height=70 rx=8 fill='#e6f0f5' stroke='#2f6f8f'/><text x=95 y=48 text-anchor=middle font-size=14 font-weight=700>Rex pane</text><text x=95 y=70 text-anchor=middle font-size=12>runs rex-chrome</text>
+<rect x=235 y=20 width=170 height=70 rx=8 fill='#f0e9f6' stroke='#7a4fa0'/><text x=320 y=48 text-anchor=middle font-size=14 font-weight=700>ext-reload helper</text><text x=320 y=70 text-anchor=middle font-size=12>open, list, focus, close</text>
+<rect x=460 y=20 width=170 height=70 rx=8 fill='#e4f3ea' stroke='#2e7d4f'/><text x=545 y=48 text-anchor=middle font-size=14 font-weight=700>Chrome window</text><text x=545 y=70 text-anchor=middle font-size=12>your profile, extensions</text>
+<line x1=180 y1=55 x2=235 y2=55 stroke='#5d6678' stroke-width=2 marker-end='url(#a)'/><line x1=405 y1=55 x2=460 y2=55 stroke='#5d6678' stroke-width=2 marker-end='url(#a)'/>
+<rect x=10 y=150 width=170 height=80 rx=8 fill='#f7efdc' stroke='#8a6a1f'/><text x=95 y=178 text-anchor=middle font-size=14 font-weight=700>claim file</text><text x=95 y=198 text-anchor=middle font-size=12>block → window address</text><text x=95 y=216 text-anchor=middle font-size=12>$XDG_RUNTIME_DIR/rex-chrome</text>
+<rect x=235 y=150 width=170 height=80 rx=8 fill='#e6f0f5' stroke='#2f6f8f'/><text x=320 y=178 text-anchor=middle font-size=14 font-weight=700>windows hub</text><text x=320 y=198 text-anchor=middle font-size=12>no Ghostty window for it;</text><text x=320 y=216 text-anchor=middle font-size=12>places the claimed one</text>
+<rect x=460 y=150 width=170 height=80 rx=8 fill='#fff' stroke='#5d6678'/><text x=545 y=178 text-anchor=middle font-size=14 font-weight=700>Hyprland</text><text x=545 y=198 text-anchor=middle font-size=12>tab's group, tiles,</text><text x=545 y=216 text-anchor=middle font-size=12>hidden tabs, focus</text>
+<line x1=95 y1=90 x2=95 y2=150 stroke='#5d6678' stroke-width=2 marker-end='url(#a)'/><line x1=180 y1=190 x2=235 y2=190 stroke='#5d6678' stroke-width=2 marker-end='url(#a)'/><line x1=405 y1=190 x2=460 y2=190 stroke='#5d6678' stroke-width=2 marker-end='url(#a)'/>
+<defs><marker id=a viewBox='0 0 10 10' refX=9 refY=5 markerWidth=7 markerHeight=7 orient=auto><path d='M0,0 L10,5 L0,10 z' fill='#5d6678'/></marker></defs>
+</svg>
+<p>The other choice was for the sidecar to map loose Chrome windows to tabs itself. That would make a second source of truth for tabs, order, focus and restart, and the status line, pane list and resume would never see Chrome. The placeholder gives all of that for free.</p>
+
+<h2>What it does</h2>
+<div class=table><table>
+<tr><th>You do</th><th>What happens</th></tr>
+<tr><td>Cmd+Space, Chrome pane (from any window), Alt+Space o c in a Rex pane, or M-x Chrome: new pane</td><td>A split opens right of the focused pane, running rex-chrome. It asks the helper for a new window in your running Chrome, finds that window's Hyprland address and claims it for the pane.</td></tr>
+<tr><td>Browse</td><td>The page title becomes the pane's title (OSC 2). Tabs and the status line read <i>Chrome: page</i>, and rexctl lists the page. The tab URLs go to <code>~/.local/state/rex-chrome/ID.edn</code>.</td></tr>
+<tr><td>Focus, Ctrl+h/j/k/l, switch tabs</td><td>The hub treats the claimed window like any pane window. It sits in the group when it is first in its tab, tiles beside the group when it is in the shown tab, and is hidden with its tab. Focus follows Rex both ways.</td></tr>
+<tr><td>Close the Chrome window</td><td>rex-chrome exits and closes its pane, which also covers a resumed pane that runs under a shell.</td></tr>
+<tr><td>Close the pane</td><td>rex-chrome closes its window. But if the Rex server itself is going away, the window and its state stay, so the resumed pane can take them back.</td></tr>
+<tr><td>Restart Rex, or reboot</td><td>Rex re-runs <code>rex-chrome --resume FILE</code>, which a rule in rex/init.lua trusts. If Chrome still has the window, the pane adopts it again. If Chrome restored the window with the same tabs, it adopts that one. Otherwise it opens a window with the saved URLs.</td></tr>
+</table></div>
+
+<h2>One Chrome window per Rex tab, or a browser tab?</h2>
+<p>Nothing in the design picks one. A Chrome pane lives in whichever Rex tab you open it in, so a dedicated browser tab is just a Rex tab where you open Chrome panes.</p>
+<div class=split>
+<div class='card good'><h3>Beside your work (the default)</h3><ul><li>The docs or PR sit next to the terminal that uses them, and hide with that tab.</li><li>Project sessions keep their own pages: a project switch shows that project's Chrome panes.</li><li>Downside: links from other apps open in the Chrome window you used last, which can be in a hidden tab. Hyprland's activation then focuses it, and the hub switches Rex to that tab.</li></ul></div>
+<div class='card warn'><h3>A browser tab</h3><ul><li>All browsing is in one place, one key away (Super+Return/E/D/G picks Rex tabs).</li><li>Its windows join the group like any tab, and several Chrome panes tile there.</li><li>Downside: a page is never next to the terminal it is about, which is what panes are for. Without a pane, Chrome also has no place in project sessions.</li></ul></div>
+</div>
+
+<h2>Kept as it was</h2>
+<ul>
+<li><b>Incognito</b> (T199, T208): not a pane kind, because a pane saves its URLs for resume. Ctrl+Shift+N, Alt+Space o n and the chrome-incognito launcher still open a plain incognito window, and rex-chrome never adopts or saves one.</li>
+<li><b>Ctrl+L and Cmd+T</b> key off the class google-chrome, which a pane's window keeps, so they still open the Vomnibar.</li>
+<li><b>Alt+Space</b> in a Chrome pane is still Chrome's local leader (b, o, t). You move between panes with Ctrl+h/j/k/l, which reaches Hyprland, whose focus the hub passes to Rex.</li>
+<li><b>One-window mode</b> (the current default): a Chrome pane is a placeholder there. Its terminal shows the page and tabs, and Enter focuses the Chrome window, which Hyprland tiles as a normal window.</li>
+</ul>
+
+<h2>Evidence</h2>
+<ul>
+<li><code>desktop/build/rex-chrome</code>: <code>bb test</code> (the plan), and <code>bb e2e</code> with 14 checks on a throwaway Rex server and a fake helper (resume trust, power cut, Chrome restart, closing either side).</li>
+<li><code>live.mjs</code>: a real flatpak Chrome in the hidden test display. It opens the window, finds its sway id, saves new tabs, adopts after a kill, and handles hangup and close.</li>
+<li><code>bb verify:chrome</code> (ghostty-rex): the windows-mode hub with real Chrome, 14 checks. The Chrome pane gets no Ghostty window, its claim names the window, it is titled by the page, focus goes both ways across tabs, and closing the window closes the pane. Screenshots are in the run's directory.</li>
+<li><code>rexg.external-test</code>: Hyprland placement puts a claimed window in the group or the tiles or hides it, like any pane. The hidden display is sway, which only focuses, so Hyprland grouping is checked here and not live.</li>
+</ul>
+
+<h2>Landing</h2>
+<p>As you asked, this waits for T225. The rex-chrome commit stands on master. The hub part (rexg.external, a few lines in rexg.windows, verify:chrome) sits on W319's windows-mode branch and rebases onto master once T225 lands.</p>
+
+</main></body></html>

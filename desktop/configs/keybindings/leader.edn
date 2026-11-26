@@ -85,6 +85,7 @@
   {:keys ["o" "n"] :label "Open Chrome incognito" :desktop-command ["~/.local/bin/chrome-unified" "--incognito"]
    :chrome "ctrl+shift+n"}
   {:keys ["o" "g"] :label "jjui over the panes" :rex :layer/jjui}
+  {:keys ["o" "c"] :label "Chrome pane" :rex :pane/chrome}
   {:keys ["o" "s"] :label "Send to phone" :doom-match :differs :desktop-command ["~/.local/bin/taildrop" "send"]}
   {:keys ["p" "p"] :label "Switch project" :doom-match :exact :doom "projectile-switch-project"
    :idea "<Action>(ManageRecentProjects)" :rex :session/project}

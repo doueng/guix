@@ -1,0 +1,8 @@
+{:paths ["test" "../../lib" "../rexmux/test"]
+ :tasks {test {:doc "rex-chrome's plan: which window a Chrome pane adopts, the address a new window got, its title (seconds)."
+               :requires ([clojure.test :as t] [rex-chrome-test])
+               :task (let [{:keys [fail error]} (t/run-tests 'rex-chrome-test)]
+                       (System/exit (if (zero? (+ fail error)) 0 1)))}
+         e2e {:doc "A throwaway Rex server and a fake Chrome helper: a Chrome pane opens its window, titles the pane with the page, keeps its tabs, comes back after a power cut on the same window, adopts a window Chrome restored, and ends with its window (a minute; make verify)."
+              :requires ([rex-chrome-e2e])
+              :task (rex-chrome-e2e/-main)}}}

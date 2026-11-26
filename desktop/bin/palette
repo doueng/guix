@@ -216,6 +216,7 @@
     (case runner
       "text" (send-text! ctx arg)
       "rex" (keyleader/run! ["rex" "-C" (:client ctx) "do" arg])
+      "rexg" (keyleader/run! ["rex" "-C" (rex-clients "dev.engstrand.Rex") "do" arg])
       "desktop" (keyleader/run-desktop-entry! grammar arg)
       "chord" (type-keys! {:chord arg})
       "chrome" (run-chrome! (nth (config :chrome) (parse-long arg)))
@@ -241,12 +242,18 @@
      :rex (rex-entries grammar ctx)
      nil)))
 
+(def rex-global
+  "Rex rows that run from any window, in ghostty-rex: a Chrome pane beside
+  the focused pane (T240). A Rex window lists them among its own."
+  [{:label "Chrome pane" :source "Rex" :value "rexg:mx.pane.chrome"}])
+
 (defn global-entries
   "Rows that run from any window: the desktop's, then Chrome pages and tab
-  actions, which Chrome's own rows already hold while it has focus."
+  actions, which Chrome's own rows already hold while it has focus, then Rex's."
   [grammar ctx]
   (concat (tagged "desktop" (keyleader/desktop-entries grammar))
-          (when-not (= :chrome (:kind ctx)) (chrome-entries true))))
+          (when-not (= :chrome (:kind ctx)) (chrome-entries true))
+          (when-not (= :rex (:kind ctx)) rex-global)))
 
 (defn history-key
   "Where this context's choices are remembered."

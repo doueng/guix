@@ -79,6 +79,13 @@
     (is (str/includes? (tab-bar mm) "2 pi") "pi's tab, whatever its interpreter")
     (is (str/includes? (tab-bar (runs mm b2 "fish" "/home/u/src" 10)) "2 src") "back at the shell, its directory")))
 
+(deftest a-chrome-pane-is-named-by-its-page
+  (let [info {:fg {:name "bb" :argv0 "rex-chrome" :cwd "/home/u"} :title "Hacker News"}]
+    (is (= "Hacker News" (names/pane-name info "/home/u")) "the tab, as T240's rex-chrome titles it")
+    (is (= "Chrome: Hacker News" (names/pane-title info "/home/u")) "the status line and title row")
+    (is (= "Chrome" (names/pane-name (assoc info :title "") "/home/u")) "before the page has a title")
+    (is (= "A very long pag…" (names/pane-name (assoc info :title "A very long page title") "/home/u")))))
+
 (deftest ssh-is-named-by-its-host
   (let [mm (-> (shown (rex-view "main" [(window "window:1" "" b1)]))
                (runs b1 "ssh" "/home/u")

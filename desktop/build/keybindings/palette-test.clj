@@ -34,9 +34,9 @@
       (is (= ["History" "Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program {:id :fish} :actions rex-actions})))
       (is (= ["Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program nil :actions rex-actions}))))
     (is (= ["jjui" "Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program {:id :jjui} :actions rex-actions})))
-    (is (= ["Chrome" "Desktop" "Guide"] (sources {:kind :chrome})))
+    (is (= ["Chrome" "Desktop" "Guide" "Rex"] (sources {:kind :chrome})))
     (is (= "IntelliJ" (first (sources {:kind :idea}))))
-    (is (= ["Desktop" "Guide" "Chrome"] (sources {:kind :desktop}))))
+    (is (= ["Desktop" "Guide" "Chrome" "Rex"] (sources {:kind :desktop}))))
   (testing "a recent global choice stays below the local rows"
     (let [es (entries {:kind :chrome} ["desktop:leader:b b"])]
       (is (= "Chrome" (:source (first es))))
@@ -82,6 +82,16 @@
   (is (= [{:chord "esc"} {:type ":action ReformatCode"} {:chord "enter"}] (run-with "idea:ReformatCode" {})))
   (is (= [{:label "New tab" :keys "Ctrl+T" :chord "ctrl+t"}]
          (run-with (str "chrome:" (first (keep-indexed #(when (= "New tab" (:label %2)) %1) (palette/config :chrome)))) {}))))
+
+(deftest a-chrome-pane-opens-from-any-window
+  (testing "outside Rex a global row runs ghostty-rex's M-x Chrome: new pane (T240)"
+    (doseq [ctx [{:kind :desktop} {:kind :chrome}]]
+      (let [row (some #(when (= "Chrome pane" (:label %)) %) (entries ctx))]
+        (is row)
+        (is (= [["rex" "-C" "ghostty-rex" "do" "mx.pane.chrome"]] (run-with (:value row) ctx))))))
+  (testing "a Rex window lists it once, as its Alt+Space o c"
+    (let [rows (filter #(= "Chrome pane" (:label %)) (entries {:kind :rex :actions [{:name "mx.leader.o_c" :title "Leader: Chrome pane"}]}))]
+      (is (= [{:keys "Alt+Space o c" :value "rex:mx.leader.o_c"}] (map #(select-keys % [:keys :value]) rows))))))
 
 (deftest chrome-commands-run-by-their-kind-and-pages-are-global
   (let [row (fn [label] (some #(when (= label (:label %)) %) (entries {:kind :chrome})))

@@ -224,6 +224,29 @@ Router sees it as [routed to T12 W3 from rex]."
           ;; Left: before the tab now left of it. Right: before the tab two along, or last.
           (< j (dec (count ws))) (assoc :before_window_id (ws (if (neg? delta) j (inc j)))))]])))
 
+(defn chrome-pane
+  "The session.new_split arguments for a Chrome pane right of the focused one
+  (T240): desktop/bin/rex-chrome, which owns one Chrome window, with this
+  client's display, which the Rex server may lack. ENV is the client's."
+  [env]
+  {:direction "horizontal" :side "after"
+   :layout {:block {:flavor "com.superlogical.terminal.shell"
+                    ;; rex-chrome first, not env, so the windows hub knows
+                    ;; it at once and opens no Ghostty window for it.
+                    :options {:command (into [(str bin-dir "/rex-chrome")]
+                                             ;; With a test's helper port and claims.
+                                             (mapcat (fn [[k v]] ["--env" (str k "=" v)]))
+                                             (for [[k v] (sort (into {} env))
+                                                   :when (or (#{"WAYLAND_DISPLAY" "HYPRLAND_INSTANCE_SIGNATURE" "SWAYSOCK" "EXT_RELOAD_PORT"} k)
+                                                             (str/starts-with? k "REX_CHROME_"))]
+                                               [k v]))
+                              :exit {:on_completion true}}}}})
+
+(def chrome-commands
+  [{:id :pane/chrome :title "Chrome: new pane" :category "pane" :source :local :needs #{:session-id}
+    :doc "A Chrome window as a pane right of the focused one (desktop/bin/rex-chrome): in windows mode it tiles and moves with its Rex tab, its page titles the pane, and it comes back after a Rex restart with its tabs. Alt+Space o c."
+    :run (fn [_ _] [[:invoke :rex/session.new_split (chrome-pane (System/getenv))]])}])
+
 (def parity-commands
   "What Herdr gave besides panes and tabs, which this client kept when it
   replaced Herdr (docs/rex-parity.html):
@@ -287,5 +310,5 @@ Router sees it as [routed to T12 W3 from rex]."
          {:id (keyword "pane" (str "resize-" d)) :title (str "Panes: grow " d) :category "pane" :source :local :needs #{:session-id :block-id}
           :run (fn [_ _] [[:pane/resize {:direction d :cells 5}]])})))
 
-(def all (vec (concat agent-commands session-commands pane-commands bbh-commands parity-commands
+(def all (vec (concat agent-commands session-commands pane-commands chrome-commands bbh-commands parity-commands
                       resize-commands help-commands)))
