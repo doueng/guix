@@ -1,4 +1,8 @@
 #!/usr/bin/env bb
 (require '[babashka.fs :as fs] '[babashka.process :as p])
-(let [here (fs/parent (fs/real-path *file*))]
-  (apply p/exec "bb" "--config" (str here "/../build/bbh/bb.edn") "-m" "bbh.main" *command-line-args*))
+;; A heap cap by role: bb otherwise grows to its largest heap and keeps it (docs/bbh-memory.html).
+(let [here (fs/parent (fs/real-path *file*))
+      args *command-line-args*
+      cap (cond (= "acp" (first args)) ["-Xmx64m"]
+                (= ["super" "serve"] (take 2 args)) ["-Xmx128m"])]
+  (apply p/exec "bb" (concat cap ["--config" (str here "/../build/bbh/bb.edn") "-m" "bbh.main"] args)))
