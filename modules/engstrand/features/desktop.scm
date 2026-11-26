@@ -80,48 +80,6 @@ MimeType=text/markdown;text/x-markdown;
                   `(("applications/oilfm.desktop" ,%oilfm-desktop-file)
                     ("applications/view.desktop" ,%view-desktop-file))))
 
-;; Delete once ~/.local/share/applications holds no X-Familiar-Flatpak-Copy entry.
-;; Activation snippets run inside a let*, so use-modules can import procedures but not macros such as cut.
-(define %home-flatpak-desktop-entries
-  (simple-service 'familiar-flatpak-desktop-entries home-activation-service-type
-    #~(begin
-        (use-modules (guix build utils) (ice-9 regex) (ice-9 textual-ports)
-                     (srfi srfi-1))
-        (let* ((home (getenv "HOME"))
-               (target (string-append home "/.local/share/applications"))
-               (marker "X-Familiar-Flatpak-Copy=")
-               (store-flatpak (make-regexp "/gnu/store/[^/ \"]+/bin/flatpak"))
-               (stable "/run/current-system/profile/bin/flatpak")
-               (sources
-                (append-map (lambda (dir)
-                              (if (file-exists? dir)
-                                  (find-files dir "\\.desktop$")
-                                  '()))
-                            (list (string-append home "/.local/share/flatpak/exports/share/applications")
-                                  "/var/lib/flatpak/exports/share/applications")))
-               (read-file (lambda (file) (call-with-input-file file get-string-all))))
-          (mkdir-p target)
-          (for-each (lambda (copy)
-                      (when (string-contains (read-file copy) marker)
-                        (delete-file copy)))
-                    (find-files target "\\.desktop$"))
-          (for-each
-           (lambda (source)
-             (let* ((text (read-file source))
-                    (fixed (regexp-substitute/global
-                            #f store-flatpak text 'pre stable 'post))
-                    (header (string-match "\\[Desktop Entry\\]\n" fixed))
-                    (copy (string-append target "/" (basename source))))
-               (when (and header
-                          (not (string=? text fixed))
-                          (not (file-exists? copy)))
-                 (call-with-output-file copy
-                   (lambda (port)
-                     (put-string port
-                       (regexp-substitute #f header
-                                          'pre 0 marker source "\n" 'post)))))))
-           sources)))))
-
 (define %home-mime-service
   (service home-xdg-mime-applications-service-type
     (home-xdg-mime-applications-configuration
@@ -177,6 +135,5 @@ MimeType=text/markdown;text/x-markdown;
                          (service home-pipewire-service-type)
                          %home-mime-service
                          %home-desktop-entries
-                         %home-flatpak-desktop-entries
                          %home-user-dirs-service
                          %clipboard-history-service)))
