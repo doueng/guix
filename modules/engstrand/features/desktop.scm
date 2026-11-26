@@ -25,6 +25,8 @@
                  "xdg-desktop-portal"
                  "xdg-desktop-portal-gtk"
                  "xdg-desktop-portal-hyprland"
+                 "xdg-desktop-portal-wlr"
+                 "wlr-randr"
                  "wl-clipboard"
                  "cliphist"
                  "wtype"))))
@@ -34,6 +36,8 @@
    (map specification->package
         '("bluez"
           "hyprland"
+          ;; A second session at the greeter, run by desktop/configs/river/init.
+          "river"
           "polkit-gnome"
           "grim"
           "slurp"

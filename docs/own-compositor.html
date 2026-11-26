@@ -383,6 +383,28 @@ Name="ydotoold virtual device"</code></pre>
 <p><b>To switch them:</b> set <code>shadow.enabled</code> or <code>blur.enabled</code> in hyprland.lua (Hyprland reloads it on save), or for the running session only:</p>
 <pre>hyprctl eval 'hl.config({decoration={blur={enabled=false},shadow={enabled=true}}})'</pre>
 <p class=so><b>So:</b> the effects cost Hyprland about 2 of its 8.5% of a core. The rest is the work of drawing the frames themselves.</p>
+
+<h3 id=s17-3>Step 3: river with a bb window manager, nested</h3>
+<p>riverwm is step 11's spike grown into a window manager: <code>/home/engstrand/guix/desktop/build/river</code> , about 500 lines of bb in four parts. <i>wire</i> speaks Wayland over river's socket and batches each answer into one write. <i>policy</i> is pure functions from river's events to requests, with 9 tests. <i>input</i> sets keyboard repeat and the touchpad as Hyprland's input block does. <i>main</i> runs the loop. Its settings are in <code>/home/engstrand/guix/desktop/configs/river/wm.edn</code> : master-and-stack tiling with Hyprland's gaps, workspaces 1 to 4, Chrome on 2 and IntelliJ on 4, Super+Return, E, D and G for the Rex window and its tabs, Super+Space for the launcher, Super+M hold-to-talk on press and release, screenshots, volume and brightness. It also switches kanata's layer when focus changes, which hyprkan does under Hyprland. The session starts from <code>/home/engstrand/guix/desktop/configs/river/init</code> and runs Dusk, the polkit agent, the Rex window and Hex, as Hyprland's startup.lua does.</p>
+<p><code>bb check</code> runs river as a window in the hidden test display, on its own D-Bus session, and checks it <span class=dim>(measured, 26 November, a machine with load average 9 to 21)</span>:</p>
+<table><tr><th>check</th><th>result</th><th class=r>pass</th></tr>
+<tr><td>tiling</td><td>two terminals side by side with 9 and 5&nbsp;px gaps; the newest is the master and has focus</td><td class=r>yes</td></tr>
+<tr><td>keys</td><td>Super+U goes to workspace 2, Super+1 back; Super+Space opens Dusk's launcher with the desktop rows; Escape closes it</td><td class=r>yes</td></tr>
+<tr><td>window manager speed</td><td>median answer 0.12&nbsp;ms, 99th percentile 0.85&nbsp;ms, slowest 0.98&nbsp;ms (gate: under 2); the first answer, which creates every key binding, 2.2&nbsp;ms</td><td class=r>yes</td></tr>
+<tr><td>CPU, one terminal redrawing 60 times a second</td><td>river 1.7%, riverwm 0.0% of a core</td><td class=r>yes</td></tr>
+<tr><td>memory (PSS)</td><td>river 25&nbsp;MB, riverwm 30&nbsp;MB with <code>-Xmx32m</code></td><td class=r>yes</td></tr>
+<tr><td>Chrome</td><td>Flatpak Chrome opens and its rule puts it on workspace 2</td><td class=r>yes</td></tr>
+<tr><td>Emacs</td><td>terminal Emacs runs in a Ghostty window</td><td class=r>yes</td></tr>
+<tr><td>Rex panes</td><td>ghostty-rex on a throwaway Rex server: tabs, panes and status bar draw, and typed text runs</td><td class=r>yes</td></tr>
+<tr><td>screenshots</td><td>grim captures the session</td><td class=r>yes</td></tr>
+<tr><td>clipboard</td><td>wl-copy then wl-paste round trip</td><td class=r>yes</td></tr>
+<tr><td>notifications</td><td>Dusk draws the wallpaper and a toast from notify-send</td><td class=r>yes</td></tr>
+<tr><td>Asahi panel at scale 1.6, touchpad, frame pacing, screen sharing, a week of daily use</td><td>only on the real login</td><td class=r>open</td></tr></table>
+<p>Three things surfaced. river shows layer surfaces such as Dusk's only after the window manager names a default output, so riverwm does. river leaves the touchpad and key repeat to the window manager, so riverwm sets them. And the launcher reads its context from <code>hyprctl</code>; under river it falls back to the desktop rows, without the focused program's own commands.<span class=sn></span><span class=sidenote>The nested Hyprland comparison was not possible: Hyprland 0.55 needs xdg_wm_base version 6, and sway, cage and river offer 5, so it nests only inside Hyprland.</span></p>
+<p class=so><b>So:</b> nested, river with a bb window manager does everything checked here, at the 2% of a core that step 10 measured for small compositors. Whether it holds up on the panel and touchpad, and in daily use, only the real login can show.</p>
+
+<h3 id=s17-next>Steps 2 and 4: not started</h3>
+<p>Step 2, folding keyleader, the palette and hyprkan into Dusk's bb process, rewrites the same files as the removal of Herdr (T236), which was in progress. It starts once that change lands. Under river, riverwm already does hyprkan's job. Step 4 waits for step 3's verdict from the real login: try River at the greeter after <code>make switch</code> and <code>make home</code>, and log out with Super+Shift+Escape.</p>
 </section>
 
 <section id=whole>

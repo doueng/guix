@@ -1,0 +1,4 @@
+{:paths ["src" "test" "../ghostty-rex/src" "../rexmux/sidecar" "../ghostty-rex/test" "../rexmux/test" "../rexmux/verify" "../quint/src"]
+ :tasks {test {:doc "Policy and wire tests" :requires ([riverwm.policy-test]) :task (riverwm.policy-test/-main)}
+         check {:doc "The river session's pass/fail checks, nested; run inside test-display. Args: [OUT-DIR]." :requires ([riverwm.check]) :task (apply riverwm.check/-main *command-line-args*)}
+         wm {:doc "Run the window manager (inside river)" :requires ([riverwm.main]) :task (riverwm.main/-main)}}}

@@ -121,6 +121,10 @@
    :paths ["desktop/bin/{chrome-unified,palette,keyleader}" "desktop/configs/keybindings/leader.edn"
            "desktop/build/keybindings/chrome-launch-e2e.bb"]
    :slow ["bb desktop/build/keybindings/chrome-launch-e2e.bb"]}
+  {:name "river session"
+   :paths ["desktop/build/river/**" "desktop/configs/river/**" "desktop/configs/xdg-desktop-portal/**"]
+   :checks ["cd desktop/build/river && bb test"]
+   :slow ["cd desktop/build/river && test-display --name riverwm --size 1600x1000 -- bb check"]}
   {:name "chrome fullscreen"
    :paths ["desktop/configs/hypr/**" "desktop/build/hypr/**"]
    :slow ["bb desktop/build/hypr/chrome-fullscreen-check.bb"]}

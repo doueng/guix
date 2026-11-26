@@ -1,0 +1,44 @@
+;; riverwm (desktop/build/river): key bindings and window rules for the river session.
+;; Hyprland's equivalents are in desktop/configs/hypr/hyprland.lua.
+{:gaps {:inner 5 :outer 9}
+ ;; Hyprland's input block in desktop/configs/hypr/hyprland.lua.
+ :input {:repeat {:rate 30 :delay 250}
+         :touchpad {:natural-scroll true :tap false :dwt true :middle-emulation false :clickfinger true
+                    :accel-speed 0.3 :scroll-factor 0.5}}
+ ;; The Rex window, as desktop/bin/workspace-or-herdr-tab finds it.
+ :mux {:app-id "dev.engstrand.Rex" :select "rex -C ghostty-rex do mx.tab.select_%d"
+       :start "~/.local/bin/mux-terminal"}
+ :rules [{:app-id-re "^jetbrains-idea$" :workspace 4}
+         {:app-id-re "^google-chrome$" :workspace 2}]
+ :binds
+  [{:keys "Super+Return" :action [:mux-tab 1]}
+   {:keys "Super+E" :action [:mux-tab 2]}
+   {:keys "Super+D" :action [:mux-tab 3]}
+   {:keys "Super+G" :action [:mux-tab 4]}
+   {:keys "Super+U" :action [:workspace 2]}
+   {:keys "Super+Shift+U" :action [:workspace 3]}
+   {:keys "Super+1" :action [:workspace 1]}
+   {:keys "Super+2" :action [:workspace 2]}
+   {:keys "Super+3" :action [:workspace 3]}
+   {:keys "Super+4" :action [:workspace 4]}
+   {:keys "Super+Shift+1" :action [:move-to 1]}
+   {:keys "Super+Shift+2" :action [:move-to 2]}
+   {:keys "Super+Shift+3" :action [:move-to 3]}
+   {:keys "Super+Shift+4" :action [:move-to 4]}
+   {:keys "Super+Ctrl+J" :action [:focus :next]}
+   {:keys "Super+Ctrl+K" :action [:focus :prev]}
+   {:keys "Super+Ctrl+Return" :action [:swap-master]}
+   {:keys "Super+Shift+Q" :action [:close]}
+   {:keys "Super+Shift+F" :action [:fullscreen]}
+   {:keys "Super+Shift+Escape" :action [:exit]}
+   {:keys "Super+B" :action [:spawn "~/.local/bin/mux-terminal"]}
+   {:keys "Super+Space" :action [:spawn "~/.local/bin/palette"]}
+   {:keys "Super+Slash" :action [:spawn "~/.local/bin/keyguide"]}
+   {:keys "Super+Ctrl+V" :action [:spawn "~/.local/bin/clipboard-history pick"]}
+   {:keys "Super+M" :action [:spawn "hex dictation start"] :release "hex dictation stop"}
+   {:keys "Print" :action [:spawn "mkdir -p ~/Pictures; grim ~/Pictures/screenshot-$(date +%Y%m%d-%H%M%S).png"]}
+   {:keys "XF86AudioRaiseVolume" :action [:spawn "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"]}
+   {:keys "XF86AudioLowerVolume" :action [:spawn "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"]}
+   {:keys "XF86AudioMute" :action [:spawn "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"]}
+   {:keys "XF86MonBrightnessUp" :action [:spawn "brightnessctl set +5%"]}
+   {:keys "XF86MonBrightnessDown" :action [:spawn "brightnessctl set 5%-"]}]}

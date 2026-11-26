@@ -1,0 +1,27 @@
+#!/usr/bin/env bb
+;; The river session, beside Hyprland: pick River at the greeter.
+;; river runs this once at startup (~/.config/river/init). riverwm, a bb
+;; program in desktop/build/river, is the window manager: tiling, workspaces,
+;; key bindings and the kanata layer of the focused app. Dusk draws the
+;; wallpaper, toasts and launcher as in Hyprland. Log out: Super+Shift+Escape.
+(require '[babashka.fs :as fs] '[babashka.process :as p])
+
+(def repo (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
+(def home (str (fs/home)))
+;; Logs outlive a reboot, unlike /run/user: ~/.local/state/river.
+(def logs (str (or (System/getenv "XDG_STATE_HOME") (str home "/.local/state")) "/river"))
+(fs/create-dirs logs)
+
+(defn start! [& argv]
+  (p/process {:out :discard :err :append :err-file (fs/file logs "session.log")}
+             "setsid" "-f" "sh" "-c" (apply str (interpose " " argv))))
+
+(p/shell {:continue true} "dbus-update-activation-environment" "WAYLAND_DISPLAY" "XDG_CURRENT_DESKTOP=river")
+;; Hyprland's monitor line: the panel at scale 1.6.
+(p/shell {:continue true} "wlr-randr" "--output" "eDP-1" "--scale" "1.6")
+;; The window manager first, so the first windows are placed.
+(start! "cd" (str repo "/desktop/build/river") "&&" (str "exec bb -Xmx32m wm 2>>" logs "/riverwm.log"))
+(start! (str home "/.local/bin/dusk"))
+(start! "/run/current-system/profile/libexec/polkit-gnome-authentication-agent-1")
+(start! (str home "/.local/bin/mux-terminal"))
+(start! "hex start")
