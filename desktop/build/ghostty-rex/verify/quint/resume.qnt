@@ -23,9 +23,14 @@
 //   the program (2.5 s against bash's startup), which `secondLook` assumes.
 // - Reports: the resumed program reports again when it starts, so the next
 //   restart resumes it again instead of skipping it as already tried.
+// - ReadsRecords: the client's connection may read the records, which Rex
+//   allows from API revision 24. The client spoke 18 until T234, so the
+//   second look never saw a record and replaced the bbh pane Rex was
+//   resuming; closing the old block showed stream closed: stream closed.
 module resume {
   const Recheck: bool
   const Reports: bool
+  const ReadsRecords: bool
 
   type Prog = None | Starting | Running
   type Look = Idle | Pending | Done
@@ -110,7 +115,7 @@ module resume {
   // revive-recheck-ms later, which the login shell needs to start it.
   action secondLook(bareAfterStart: bool): bool = all {
     p.up, p.look == Pending, p.prog != Starting,
-    p' = if (p.fresh or not(looksBare(bareAfterStart))) { ...p, look: Done } else replaced(p),
+    p' = if ((ReadsRecords and p.fresh) or not(looksBare(bareAfterStart))) { ...p, look: Done } else replaced(p),
   }
 
   action step = any {
@@ -128,7 +133,7 @@ module resume {
 
 // ghostty-rex and the reporters as T234 leaves them: every rule holds.
 module fixed {
-  import resume(Recheck = true, Reports = true).*
+  import resume(Recheck = true, Reports = true, ReadsRecords = true).*
 
   // Pi reported; a power cut; Rex resumes it; the client looks twice and
   // keeps the pane; a second restart resumes it again.
@@ -151,7 +156,7 @@ module fixed {
 // Before T234: the client replaced a pane at the first look, and a program
 // that did not report again was skipped at the next restart.
 module before {
-  import resume(Recheck = false, Reports = false).*
+  import resume(Recheck = false, Reports = false, ReadsRecords = true).*
 
   run killedWhileStartingTest =
     init.then(start).then(stop).then(restart).then(firstLook(false))
@@ -165,9 +170,20 @@ module before {
 // The client's fix alone still ends a resumed program that does not report
 // again, when Rex shows its pane as the shell.
 module silent {
-  import resume(Recheck = true, Reports = false).*
+  import resume(Recheck = true, Reports = false, ReadsRecords = true).*
 
   run silentKilledTest =
+    init.then(start).then(stop).then(restart).then(firstLook(true)).then(started).then(secondLook(true))
+      .expect(not(noKilledResume))
+}
+
+// The client at API revision 18 (before T234's fix): the records are
+// unreadable, so a resumed program that reported, but whose pane Rex shows as
+// its shell, is replaced all the same.
+module rev18 {
+  import resume(Recheck = true, Reports = true, ReadsRecords = false).*
+
+  run unreadRecordTest =
     init.then(start).then(stop).then(restart).then(firstLook(true)).then(started).then(secondLook(true))
       .expect(not(noKilledResume))
 }

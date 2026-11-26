@@ -10,6 +10,7 @@
   [:quit]. A [:read-text] answer comes back to text-read with WHAT.
   Tags: [:view s] [:effect] [:created s] [:ticket s block] [:sessions s]
   [:revive s block window confirmed?] [:revive-records s block window] [:replaced s block focus?] [:project s label cwd]
+  [:refilled s before-window]
   [:reload-after] [:ignore]."
   (:require [clojure.string :as str]
             [rexg.hints :as hints]
@@ -35,6 +36,7 @@
      :active (:active_window_id v)
      :windows (vec (for [w (:windows v)]
                      {:id (str (:window_id w)) :label (str (:label w))
+                      :block-labels (set (keep :label (mapcat :blocks (:layers w))))
                       :focused (:focused_block_id w) :zoomed (:zoomed_block_id w)
                       :layout (some #(when (= "tiled" (:kind %)) (:layout %)) (:layers w))
                       :tiles (vec (mapcat #(when-not (= "minimized" (:state %))
@@ -137,7 +139,16 @@
     (sequential? v) (mapv #(with-options % opts) v)
     :else v))
 
-(defn block-options [m] (cond-> {} (:shell m) (assoc :shell (:shell m))))
+(def keep-open
+  "The exit option of every shell block the client makes: Rex keeps the
+  block when its program exits. A reboot or a power-off ends with one
+  SIGTERM to every process, and Rex closed each block whose program died
+  first, before its final save, so those panes were gone after the boot
+  (T234). The client closes a pane whose program exits normally itself
+  (child-exited)."
+  {:on_completion false})
+
+(defn block-options [m] (cond-> {:exit keep-open} (:shell m) (assoc :shell (:shell m))))
 
 (defn- rex [m method payload tag]
   [:rex (:current m) method (with-options payload (block-options m)) tag])
@@ -151,20 +162,23 @@
      {:call_id request :result (:ok result)})
    [:ignore]])
 
+(defn startup-window-request
+  "The window of startup tab W of :startup SPEC: a shell block running its
+  command, or a login shell when it has none, kept when its program exits."
+  [spec w shell]
+  (let [opts (cond-> {:exit keep-open}
+               (vector? (:command w)) (assoc :command (:command w))
+               shell (assoc :shell shell)
+               (:cwd spec) (assoc :cwd (:cwd spec)))]
+    {:window_label (or (:label w) "")
+     :layout {:block (cond-> {:flavor "com.superlogical.terminal.shell" :options opts}
+                       (:label w) (assoc :label (:label w)))}}))
+
 (defn startup-request
-  "session.create's payload for a :startup SPEC: one window per entry, each a
-  shell block running its command, or a login shell when it has none."
+  "session.create's payload for a :startup SPEC: one window per entry."
   [spec shell]
   {:label (or (:label spec) "main")
-   :initial_windows (vec (for [w (:windows spec)]
-                           (let [opts (cond-> {}
-                                        (vector? (:command w)) (assoc :command (:command w))
-                                        shell (assoc :shell shell)
-                                        (:cwd spec) (assoc :cwd (:cwd spec)))]
-                             {:window_label (or (:label w) "")
-                              :layout {:block (cond-> {:flavor "com.superlogical.terminal.shell"}
-                                                (:label w) (assoc :label (:label w))
-                                                (seq opts) (assoc :options opts))}})))})
+   :initial_windows (mapv #(startup-window-request spec % shell) (:windows spec))})
 
 (defn shell-quote [s]
   (if (and (seq s) (re-matches #"[A-Za-z0-9\-_./=:@+,]+" s))
@@ -362,7 +376,8 @@
                                  (:argv arg))
                           opts (cond-> {:command argv}
                                  (:cwd arg) (assoc :cwd (:cwd arg))
-                                 (:close-on-exit arg) (assoc :exit {:on_completion true}))]
+                                 ;; A float is a passing tool: it closes with its program.
+                                 true (assoc :exit {:on_completion true}))]
                       [m [(rex m "session.new_layer"
                                {:session_id sid :bounds [(/ (- 1 w) 2) (/ (- 1 h) 2) w h] :focus true
                                 :layout {:block {:flavor "com.superlogical.terminal.shell" :options opts}}}
@@ -454,9 +469,10 @@
        :else
        [(assoc m :echo (if (str/blank? window) "restored a pane's shell" (str "restored tab " window)))
         [[:rex srv "session.new_split"
-          {:session_id sid :anchor_id block :direction "horizontal" :side "after" :focus false
-           :layout {:block (cond-> {:flavor "com.superlogical.terminal.shell" :options opts}
-                             (seq window) (assoc :label window))}}
+          (with-options {:session_id sid :anchor_id block :direction "horizontal" :side "after" :focus false
+                         :layout {:block (cond-> {:flavor "com.superlogical.terminal.shell" :options opts}
+                                           (seq window) (assoc :label window))}}
+                        (block-options m))
           [:replaced srv block focus?]]]]))))
 
 (defn revive-again
@@ -518,22 +534,52 @@
     "pwd" {:pwd (:pwd r) :pwd-owner (:owner r)}
     {}))
 
+(declare child-exited)
+
 (defn proc-answer
-  "Rex's answer about BLOCK of SRV: it fills what no event has told since."
+  "Rex's answer about BLOCK of SRV: it fills what no event has told since.
+  A process answer with no child and a last exit is a pane whose program
+  exited while no stream or event told the client (child-exited)."
   [m srv block what r]
   (if (contains? (get-in m [:servers srv :procs]) block)
-    (ctx-changed (update-in m [:servers srv :procs block] #(merge (proc-fields what r) %)))
+    (let [[m outs] (ctx-changed (update-in m [:servers srv :procs block] #(merge (proc-fields what r) %)))]
+      (if (and (= "process" what) (nil? (:child r)) (:last_exit r))
+        (let [[m more] (child-exited m srv block (get-in r [:last_exit :exit_code]))]
+          [m (into outs more)])
+        [m outs]))
     [m []]))
 
 (defn proc-event
-  "A block_event of the shown session: what runs in a pane changed."
+  "A block_event of the shown session: what runs in a pane changed, or its
+  program exited (child-exited)."
   [m srv {:keys [block_id name payload]}]
   (let [what ({"process_changed" "process" "title_changed" "title" "pwd_changed" "pwd"} name)]
-    (if (and what (contains? (get-in m [:servers srv :procs]) block_id))
+    (cond
+      (= "child_exited" name) (child-exited m srv block_id (:exit_code payload))
+      (and what (contains? (get-in m [:servers srv :procs]) block_id))
       (ctx-changed (update-in m [:servers srv :procs block_id] merge (proc-fields what payload)))
-      [m []])))
+      :else [m []])))
 
 (defn procs [m] (:procs (server m)))
+
+(defn refill-startup
+  "The startup tabs view V of SRV lacks, when V is the startup session: each
+  made again with its program, after the tab that comes before it in the
+  startup order ([:refilled srv before], then session.move_window). Tabs
+  made before T234 closed with their programs, so a reboot could take them."
+  [m srv v]
+  (let [{:keys [label windows] :as spec} (:startup m)
+        ;; A renamed tab keeps its block's label.
+        have (into (set (map :label (:windows v))) (mapcat :block-labels (:windows v)))]
+    (if (and spec (= (or label "main") (:label v)))
+      (vec (for [[i w] (map-indexed vector windows)
+                 :when (and (:label w) (not (have (:label w))))
+                 :let [later (set (keep :label (drop (inc i) windows)))
+                       before (some #(when (later (:label %)) (:id %)) (:windows v))]]
+             [:rex srv "session.new_window"
+              (assoc (startup-window-request spec w (:shell m)) :session_id (:session v) :focus false)
+              [:refilled srv before]]))
+      [])))
 
 (defn set-view [m srv v]
   (let [old (get-in m [:servers srv :view])]
@@ -542,7 +588,7 @@
       (let [m (assoc-in m [:servers srv :view] v)
             [m o0] (ask-procs m srv v)
             [m o1] (if (= srv (:current m)) (refresh-streams m) [m []])
-            o2 (if (:revive-pending m) (revive-checks m srv) [])
+            o2 (if (:revive-pending m) (into (revive-checks m srv) (refill-startup m srv v)) [])
             first-w (first (:windows v))
             o3 (if (and (:focus-first-pending m) first-w (not= (:id first-w) (:active v)))
                  [[:rex srv "session.focus_window" {:session_id (:session v) :window_id (:id first-w)} [:effect]]]
@@ -688,7 +734,7 @@
                             startup-missing (and (nil? (:prefer-session m)) (nil? found))]
                         (if (and (or startup-missing (empty? lst)) (:startup m))
                           [(assoc m :echo "starting the startup session")
-                           [[:rex srv "session.create" (startup-request (:startup m) (:shell m)) [:created srv]]]]
+                           [[:rex srv "session.create" (with-options (startup-request (:startup m) (:shell m)) (block-options m)) [:created srv]]]]
                           (let [m (assoc m :revive-pending (boolean (and found (nil? (:prefer-session m)))))]
                             (if-let [[sid] (or found (last lst))] (attach m srv sid) [m []]))))
                       [m []]))
@@ -699,6 +745,10 @@
                     [m []]))
         :revive (revive m srv (first more) (second more) v (boolean (nth more 2 false)))
         :replaced (replaced m srv (first more) (second more) v)
+        :refilled (let [sid (get-in m [:servers srv :view :session])]
+                    (if (and sid (first more) (:window_id v))
+                      [m [[:rex srv "session.move_window" {:session_id sid :window_id (:window_id v) :before_window_id (first more)} [:effect]]]]
+                      [m []]))
         :project (let [[label cwd] more
                        found (some #(when (= label (:label %)) (:session_id %)) (:sessions v))]
                    (if found
@@ -880,10 +930,37 @@
   [m block bits]
   [(assoc-in m [:panes block] {:mouse (odd? bits) :scrolled (pos? (bit-and bits 2))}) []])
 
+(def close-exited-ms
+  "How long after a pane's program exits normally the client closes the
+  pane. At a reboot the system's last SIGTERM ends the client within this
+  time, so a program that exits in that same kill leaves its pane for the
+  next boot."
+  500)
+
 (defn child-exited
-  "Pane BLOCK's program exited with CODE."
-  [m block code]
-  [(assoc-in m [:panes block :exited] code) []])
+  "Pane BLOCK's program on SRV (the current server when not given) exited
+  with CODE, as its stream or a block event says. Its block is kept open
+  (keep-open), so the client closes it close-exited-ms later when CODE is
+  an exit status. A program a signal ended (CODE -1) leaves its pane."
+  ([m block code] (child-exited m (:current m) block code))
+  ([m srv block code]
+   (let [m (assoc-in m [:panes block :exited] code)]
+     (cond
+       (contains? (:closing m) block) [m []]
+       (and (int? code) (>= code 0))
+       [(update m :closing (fnil conj #{}) block) [[:after close-exited-ms [:close-exited srv block]]]]
+       :else [(assoc m :echo "A pane's program was ended by a signal; Alt+Space w d closes the pane.") []]))))
+
+(defn close-exited
+  "Close BLOCK, whose program exited close-exited-ms ago, if SRV's view
+  still holds it."
+  [m srv block]
+  (let [v (get-in m [:servers srv :view])
+        m (update m :closing (fnil disj #{}) block)]
+    (if (and v (some #{block} (view-blocks v)))
+      [(update m :replaced (fnil conj #{}) block)
+       [[:rex srv "block.close" {:session_id (:session v) :block_id block} [:effect]]]]
+      [m []])))
 
 (defn selected-text
   "The text of LINES between two cells [col row], in reading order, each

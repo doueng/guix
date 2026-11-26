@@ -22,6 +22,12 @@
  ;; only their tests, each a trace that breaks a rule.
  {:file "resume.qnt" :main "before"}
  {:file "resume.qnt" :main "silent"}
+ ;; Panes through a day and a reboot (T234): kept open, closed by the client.
+ {:file "restore.qnt" :main "fixed" :states 126
+  :invariants ["typeOK" "noLostPane" "noLingering" "signalKeeps"]}
+ {:file "restore.qnt" :main "before"}
+ ;; The client at API revision 18, which cannot read the records (T234).
+ {:file "resume.qnt" :main "rev18"}
  ;; The windows mode: paint at the window's size; a reload keeps the windows.
  {:file "windows.qnt" :main "fixed" :states 18
   :invariants ["typeOK" "keepWindows" "paintFits"]}

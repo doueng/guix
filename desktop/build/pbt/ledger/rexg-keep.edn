@@ -1,0 +1,24 @@
+[{:verdict :baseline,
+  :by :W332,
+  :at "2026-11-26T21:32:34.600320550Z",
+  :note
+  "T234: first generator, a day of exits heard by stream, event or a process look, then a reboot whose SIGTERM races the client",
+  :generator-sha "a5f8727d671d51b4",
+  :property-sha "e9a03ef7b1cc9c03",
+  :metrics
+  {:labels
+   [:all-saved
+    :client-died-first
+    :client-outlived-a-program
+    :closed-during-day
+    :signal-during-day],
+   :states 2,
+   :transitions 4,
+   :coverage 17,
+   :histories 6,
+   :ngrams 1,
+   :coverage-total 23,
+   :trials 450,
+   :ms 33,
+   :failures []},
+  :round 0}]

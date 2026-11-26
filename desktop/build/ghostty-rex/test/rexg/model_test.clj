@@ -23,7 +23,9 @@
     (is (= 3 (count ws)))
     (is (= "bbh" (:window_label (ws 1))))
     (is (= ["emacs-bbh"] (get-in ws [1 :layout :block :options :command])))
-    (is (nil? (get-in ws [2 :layout :block :options])) "no command is a login shell")))
+    (is (= {:exit {:on_completion false}} (get-in ws [2 :layout :block :options])) "no command is a login shell")
+    (is (every? #(= {:on_completion false} (get-in % [:layout :block :options :exit])) ws)
+        "every startup tab outlives its program, so a reboot's SIGTERM cannot close it (T234)")))
 
 (deftest a-server-with-only-other-sessions-still-gets-the-startup-session
   (let [[_ [[_ _ method payload]]] (m/rex-response (assoc (with-startup) :shell "fish") [:sessions 0]
@@ -53,7 +55,7 @@
         opts (fn [block window proc] (some-> (out block window proc) (nth 3) :layout :block :options))
         [_ _ method payload tag] (out "block:b" "bbh" bare)]
     (is (= "session.new_split" method) "nothing is typed into the old shell")
-    (is (= {:shell "fish" :command ["emacs-bbh"] :cwd "/home/u/guix"} (get-in payload [:layout :block :options])))
+    (is (= {:shell "fish" :command ["emacs-bbh"] :cwd "/home/u/guix" :exit {:on_completion false}} (get-in payload [:layout :block :options])))
     (is (= "bbh" (get-in payload [:layout :block :label])))
     (is (= ["block:b" "horizontal" "after"] ((juxt :anchor_id :direction :side) payload)))
     (is (= :replaced (first tag)))
@@ -81,9 +83,9 @@
     (testing "a running program, or a fish shell tab, is left alone; a bash shell tab becomes fish"
       (is (nil? (out "block:b" "bbh" {:foreground {:name "emacs"}})))
       (is (nil? (out "block:s" "shell" {:foreground {:name "fish"}})))
-      (is (= {:shell "fish" :cwd "/home/u/guix"} (opts "block:s" "shell" bare))))
+      (is (= {:shell "fish" :cwd "/home/u/guix" :exit {:on_completion false}} (opts "block:s" "shell" bare))))
     (testing "a split's bare bash gets fish, a bash started inside fish does not"
-      (is (= {:shell "fish" :cwd "/home/u/guix"} (opts "block:t" "" bare)))
+      (is (= {:shell "fish" :cwd "/home/u/guix" :exit {:on_completion false}} (opts "block:t" "" bare)))
       (let [nested {:child {:pid 1 :name "fish"} :foreground {:pid 2 :name "bash"}}]
         (is (nil? (out "block:t" "" nested)))
         (is (nil? (out "block:b" "bbh" nested)))))))

@@ -393,12 +393,24 @@
                               (case (:type msg)
                                 "child_exited" (step! model/child-exited block (:exit_code msg 0))
                                 nil))
+                ;; A pane's stream ended: the model opens it again while the pane
+                ;; is shown, later each time it ends again within 10 s. No echo:
+                ;; the client closes streams itself when it replaces or closes a
+                ;; pane, which once showed as stream closed: stream closed (T234).
                 :stream-closed (let [[block why] xs]
                                  (when (get-in @app [:streams block])
                                    (swap! app update :streams dissoc block)
                                    (send-str! r \x block)
-                                   (swap! app update :m assoc :echo (str "stream closed: " why))
-                                   (step! model/stream-closed block)))
+                                   (log "stream closed" block why)
+                                   (let [now (System/currentTimeMillis)
+                                         [t n] (get-in @app [:stream-ends block] [0 0])
+                                         n (if (< (- now t) 10000) (inc n) 0)]
+                                     (swap! app assoc-in [:stream-ends block] [now n])
+                                     (if (pos? n)
+                                       (future (Thread/sleep (min 5000 (* 50 (bit-shift-left 1 (min n 7)))))
+                                               (put! [:stream-retry block]))
+                                       (step! model/stream-closed block)))))
+                :stream-retry (step! model/stream-closed (first xs))
                 :render-line (let [[w a b] (str/split (first xs) #" ")]
                                (log "render" (first xs))
                                (case w
@@ -416,6 +428,7 @@
                 ;; The connection is rexg.model's state machine; this only connects.
                 :connect (step! model/connect (first xs))
                 :revive-again (apply step! model/revive-again xs)
+                :close-exited (apply step! model/close-exited xs)
                 ;; The model adopts the attempt or closes it ([:conn/adopt] or [:conn/close]).
                 :connected (let [[srv gen c] xs]
                              (swap! app assoc-in [:attempts [srv gen]] c)

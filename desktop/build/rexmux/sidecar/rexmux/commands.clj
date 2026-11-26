@@ -240,7 +240,9 @@ Router sees it as [routed to T12 W3 from rex]."
                                                    :when (or (#{"WAYLAND_DISPLAY" "HYPRLAND_INSTANCE_SIGNATURE" "SWAYSOCK" "EXT_RELOAD_PORT"} k)
                                                              (str/starts-with? k "REX_CHROME_"))]
                                                [k v]))
-                              :exit {:on_completion true}}}}})
+                              ;; Kept when rex-chrome ends, so a reboot's SIGTERM cannot
+                              ;; close it; the client closes it when its window closes (T234).
+                              :exit {:on_completion false}}}}})
 
 (def chrome-commands
   [{:id :pane/chrome :title "Chrome: new pane" :category "pane" :source :local :needs #{:session-id}

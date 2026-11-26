@@ -626,6 +626,8 @@
                                                (put! [:stream-retry block]))
                                        (step! model/stream-closed block)))))
                 :stream-retry (step! model/stream-closed (first xs))
+                :revive-again (apply step! model/revive-again xs)
+                :close-exited (apply step! model/close-exited xs)
                 :connect (step! model/connect (first xs))
                 :connected (let [[srv gen c] xs]
                              (swap! app assoc-in [:attempts [srv gen]] c)

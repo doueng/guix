@@ -8,7 +8,9 @@
             [rexg.ws :as ws])
   (:import [java.util Base64]))
 
-(def api-revision 18)
+;; 24 reads the OSC 7577 resume records (block.method program_resume_records),
+;; without which revive replaced programs Rex was resuming (T234).
+(def api-revision 24)
 (def api-min-revision 14)
 
 (defn socket-path
