@@ -9,3 +9,4 @@ desktop/build/pi-sci/.cpcache/
 desktop/build/pierre-diff-ansi/node_modules/
 
 .nrepl-port
+_apalache-out/
