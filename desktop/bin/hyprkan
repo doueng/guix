@@ -7,7 +7,9 @@
             [clojure.java.io :as io]
             [clojure.string :as str]))
 
-(def kanata-address ["127.0.0.1" 7333])
+(def kanata-address
+  "kanata's TCP port; HYPRKAN_KANATA_PORT points the checks at a fake one."
+  ["127.0.0.1" (or (some-> (System/getenv "HYPRKAN_KANATA_PORT") parse-long) 7333)])
 
 (defn apps-path []
   (str (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "/kanata/apps.edn"))
@@ -53,32 +55,10 @@
       (:class (json/parse-string out true))
       (warn "hyprctl failed:" (str/trim (str out err))))))
 
-(defn follow-focus! []
-  (let [socket (str (System/getenv "XDG_RUNTIME_DIR") "/hypr/"
-                    (System/getenv "HYPRLAND_INSTANCE_SIGNATURE") "/.socket2.sock")]
-    (focus! (active-class))
-    (with-open [channel (java.nio.channels.SocketChannel/open
-                         (java.net.UnixDomainSocketAddress/of socket))
-                reader (java.io.BufferedReader.
-                        (java.io.InputStreamReader.
-                         (java.nio.channels.Channels/newInputStream channel)))]
-      (doseq [line (line-seq reader)
-              :let [[_ class] (re-matches #"activewindow>>([^,]*),.*" line)]
-              :when class]
-        (focus! class)))))
-
-(defn name-process!
-  "earlyoom prefers to kill processes named bb (modules/engstrand/system/asahi.scm),
-  under memory pressure. Without this follower kanata stays on the last app
-  layer, so after a terminal Cmd+T and Cmd+W do nothing in Chrome. Under its own
-  name it is ranked by its small memory instead."
-  [name]
-  (try (spit "/proc/self/comm" name)
-       (catch Exception e (warn "cannot rename process:" (ex-message e)))))
-
-(case (first *command-line-args*)
-  nil (do (name-process! "hyprkan") (follow-focus!))
-  "layer" (println (:name (send! {:RequestCurrentLayerName {}} (reply :CurrentLayerName))))
-  "reload" (do (send! {:ReloadFile {:path "/etc/kanata/kanata.kbd"}} reset-after-reload)
-               (some-> (active-class) focus!))
-  (do (warn "usage: hyprkan [layer|reload]") (System/exit 2)))
+;; Dusk's bb follows focus (desktop/lib/dusk/session.clj) and loads this file for focus!.
+(when (= *file* (System/getProperty "babashka.file"))
+  (case (first *command-line-args*)
+    "layer" (println (:name (send! {:RequestCurrentLayerName {}} (reply :CurrentLayerName))))
+    "reload" (do (send! {:ReloadFile {:path "/etc/kanata/kanata.kbd"}} reset-after-reload)
+                 (some-> (active-class) focus!))
+    (do (warn "usage: hyprkan layer|reload") (System/exit 2))))

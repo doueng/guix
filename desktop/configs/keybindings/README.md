@@ -31,7 +31,7 @@ Cmd chords can differ per application. See [Application layers](#application-lay
 
 Kanata owns the keyboard. `desktop/kanata.kbd` turns each Cmd chord into the Linux chord for the same command, such as Cmd+C into Ctrl+Insert. Cmd chords it does not list reach Hyprland as Super chords.
 An application whose native chord differs gets its own layer. That layer lists only the Cmd keys that differ and falls through to the shared ones.
-`hyprkan` follows Hyprland's focus events. It switches kanata to the layer that `~/.config/kanata/apps.edn` names for the focused window class, and to `base` for every other window.
+Dusk's bb process follows Hyprland's focus events (`desktop/lib/dusk/session.clj`, with `hyprkan`'s code). It switches kanata to the layer that `~/.config/kanata/apps.edn` names for the focused window class, and to `base` for every other window. In the river session, riverwm does the same.
 
 | Window class | Layer | Change |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ Alt+Space reaches the Rex window, which reads the leader itself and shows which-
 Alt+E in Chrome shows or hides the tab list in the side panel: Hyprland sends Ctrl+Shift+E, vimium-cljs's tab-panel command (`hypr/keys.lua`), which the extension's manifest suggests, so a fresh load gets it. Every other window receives Alt+E unchanged, so Emacs M-e and fish's Alt+E still work.
 Cmd+T in Chrome opens the vimium-cljs Vomnibar in new-tab mode, so the pick opens in a new tab and Escape opens none: kanata turns Cmd+T into Ctrl+T, and Hyprland sends Ctrl+Shift+Y, the extension's vomnibar-new-tab command, when Chrome is focused (`hypr/keys.lua`). Chrome lets no extension take Ctrl+T, hence the detour. Caps+T in Chrome does the same, and every other window gets Ctrl+T unchanged.
 The desktop leader is a Hyprland submap. It captures the following keys before any application sees them. A panel at the bottom of the screen lists the next keys. Escape or any unbound key cancels.
-`keyleader listen` draws the panel. It follows Hyprland's submap events and asks Dusk to show the menu for the active submap. Hyprland starts it at login.
+Dusk draws the panel. Its bb process follows Hyprland's submap events and shows `keyleader`'s menu for the active submap.
 Release Cmd after Cmd+Space. A key also works with Cmd still held unless kanata rewrites that Cmd chord first, as it does Cmd+W, Cmd+S and Cmd+h/j/k/l.
 
 Single keys after the leader carry the most frequent actions, as in Doom. Groups hold the rest, one object per letter.
@@ -126,7 +126,7 @@ One Dusk palette at the bottom of the screen chooses commands in every applicati
 | fish | Ctrl+Space | History, functions and abbreviations | Inserted at the cursor, never run |
 | Rex window | Alt+Space Space | M-x: leader actions and every other command | the ghostty-rex sidecar |
 
-`desktop/bin/palette` decides from the focused window. In the Rex window it reads the focused pane's foreground program from Rex. Emacs and Neovim are asked to open their own palette, Emacs over the server `eng-PID` that `palette.el` starts and Neovim over a socket owned by its PID, including a custom `--listen` path. A fish pane gets its history and functions, inserted with `rex send`. Chrome gets Vimium and Chrome shortcuts and IntelliJ gets IdeaVim `:action` calls, typed once Dusk releases the keyboard. Those two lists live in `palette.edn`. Plain Ghostty windows share one process, so they get the desktop palette.
+Cmd+Space runs `desktop/bin/palette`, which only asks the running Dusk for `:palette-open`; Dusk's bb has the palette code loaded and opens the list without starting a new bb that loads it. Without a Dusk the script opens it itself. `palette` decides from the focused window. In the Rex window it reads the focused pane's foreground program from Rex. Emacs and Neovim are asked to open their own palette, Emacs over the server `eng-PID` that `palette.el` starts and Neovim over a socket owned by its PID, including a custom `--listen` path. A fish pane gets its history and functions, inserted with `rex send`. Chrome gets Vimium and Chrome shortcuts and IntelliJ gets IdeaVim `:action` calls, typed once Dusk releases the keyboard. Those two lists live in `palette.edn`. Plain Ghostty windows share one process, so they get the desktop palette.
 Emacs caches command entries and escaped text per buffer, rebuilding after files load or the active keymaps change. Applicability and history are still checked on every opening. A new buffer's first opening can still pay the catalogue-building cost.
 `dusk.palette` in `desktop/lib` is the client. It sends `{:op :request :name :palette :args {:prompt :entries}}` on Dusk's socket, and Dusk replies with the chosen entry's `:value`. Choices are remembered under `~/.local/state/palette/`.
 Emacs sends compact `[command keys?]` rows with one source label per request. Dusk computes matches only when the query changes. The [palette performance report](../../build/keybindings/palette-performance.md) records the phase timings and benchmark command.

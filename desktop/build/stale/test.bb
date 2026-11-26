@@ -140,12 +140,17 @@
     (let [f (update base :procs conj {:pid 9 :start-ms 1 :exe (str old-bb "/bin/claude")
                                       :argv ["claude" "--system-prompt" "Hyprland rex server emacs --daemon"]})]
       (every? nil? (map #(row f %) ["hyprland" "rex-server" "emacs"])))]
-   ["a missing hyprkan follower in a running Hyprland is down, and refresh starts it"
+   ["a missing Dusk in a running Hyprland is down, since it follows focus for kanata, and refresh starts it"
     (let [hypr {:pid 5 :start-ms 1 :exe (str new-bb "/bin/Hyprland") :argv ["Hyprland"]}
-          r (row (update base :procs conj hypr) "hyprkan")]
-      (and (= :down (:state r)) (= [:respawn nil ["bb" "~/.local/bin/hyprkan"]] (get-in r [:fix :run]))
+          r (row (update base :procs conj hypr) "dusk")]
+      (and (= :down (:state r)) (= [:respawn nil ["~/.local/bin/dusk"]] (get-in r [:fix :run]))
            (= 1 (:stale (stale/summary [r])))
-           (nil? (row base "hyprkan"))))]
+           (nil? (row base "dusk"))))]
+   ["Dusk is stale after hyprkan changes, since its bb loaded hyprkan at start"
+    (let [f (-> base
+                (update :procs conj {:pid 6 :start-ms 1000 :exe (str new-bb "/bin/bb") :argv ["bb" "--classpath" "x" "-m" "dusk.runtime"]})
+                (assoc-in [:sources "dusk"] ["desktop/bin/hyprkan" 5000]))]
+      (stale? (row f "dusk")))]
    ["an Emacs daemon on an old Emacs needs a restart by hand"
     (let [f (update base :procs conj {:pid 11 :start-ms 1 :exe (str (item "emacs-30") "/bin/emacs")
                                        :argv ["emacs" "--fg-daemon=x"]})

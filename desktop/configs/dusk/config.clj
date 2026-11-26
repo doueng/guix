@@ -1,5 +1,7 @@
 (ns config
-  (:require [clojure.string :as str]
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [clojure.string :as str]
             [dusk.core :as dusk]
             [dusk.ui :as ui]))
 
@@ -258,9 +260,12 @@
 
 (defonce leader-hint (dusk/state nil))
 
+(defn show-leader-hint! [{:keys [rows] :as panel}]
+  (reset! leader-hint (when (seq rows) panel)))
+
 (dusk/on-request :leader-hint
-  (fn [{:keys [rows] :as panel} respond]
-    (reset! leader-hint (when (seq rows) panel))
+  (fn [panel respond]
+    (show-leader-hint! panel)
     (respond true)))
 
 (defn leader-panel []
@@ -336,3 +341,13 @@
    (window-hints-panel)])
 
 (dusk/shell! #'shell)
+
+;; hyprkan's focus-to-kanata layer, keyleader's which-key panel and the
+;; Cmd+Space launcher run in this process; desktop/bin/palette asks for :palette-open.
+(classpath/add-classpath (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." "lib"))))
+(require 'dusk.session)
+(dusk.session/follow! #(show-leader-hint! %))
+(dusk/on-request :palette-open
+  (fn [_ respond]
+    (dusk.session/open-launcher!)
+    (respond true)))

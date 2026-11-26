@@ -10,6 +10,15 @@
             [clojure.edn :as edn]
             [clojure.string :as str]))
 
+;; Cmd+Space: the resident Dusk opens the launcher (desktop/lib/dusk/session.clj),
+;; so a key press loads none of the code below. Without a Dusk, it opens here.
+(when (and (= *file* (System/getProperty "babashka.file")) (empty? *command-line-args*))
+  (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
+  (require 'dusk.palette)
+  (when (try (:ok ((resolve 'dusk.palette/request!) {:op :request :name :palette-open :args {}}))
+             (catch Exception _ nil))
+    (System/exit 0)))
+
 (load-file (str (fs/parent (fs/real-path *file*)) "/keyleader"))
 (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "rexmux" "sidecar")))
 (require '[dusk.palette :as dusk]

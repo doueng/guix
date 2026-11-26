@@ -211,6 +211,11 @@
   {:name "explain"
    :paths ["desktop/pi/agent/skills/explain/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/explain"]}
+  {:name "dusk session"
+   :paths ["desktop/lib/dusk/session.clj" "desktop/build/dusk/session*" "desktop/configs/dusk/**"
+           "desktop/bin/{hyprkan,keyleader,palette}"]
+   :checks ["KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn bb desktop/build/dusk/session_test.bb"]
+   :slow ["bb desktop/build/dusk/session-e2e.bb"]}
   {:name "dusk"
    :paths ["desktop/build/dusk/**" "desktop/configs/dusk/**" "desktop/bin/dusk" "desktop/lib/dusk/**"]
    :checks ["desktop/build/dusk/test.bb"]

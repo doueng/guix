@@ -21,15 +21,12 @@
    {:id "kanata-config" :label "kanata config" :of-service "kanata"
     :inputs ["/etc/kanata"]
     :fix {:cmd "hyprkan reload" :run [:bin "hyprkan" "reload"]}}
-   {:id "hyprkan" :label "hyprkan follower" :arg #"/hyprkan$" :argv-count 2
-    :sources ["desktop/bin/hyprkan"] :fix {:respawn true} :start ["bb" "~/.local/bin/hyprkan"]}
-   {:id "keyleader" :label "keyleader" :arg #"/keyleader$"
-    :sources ["desktop/bin/keyleader" "desktop/lib/**" "desktop/configs/keybindings/*.edn"] :fix {:respawn true}
-    :start ["bb" "~/.local/bin/keyleader" "listen"]}
-   {:id "palette" :label "Cmd+Space palette" :arg #"/palette$"
-    :sources ["desktop/bin/palette" "desktop/lib/**" "desktop/configs/keybindings/*.edn"] :fix {:respawn true}}
-   {:id "dusk" :label "dusk shell" :arg #"build/dusk/target/release/dusk$|^dusk\.runtime$"
-    :sources ["desktop/build/dusk/target/release/dusk" "desktop/build/dusk/runtime/**" "desktop/configs/dusk/**" "desktop/lib/dusk/**"]
+   ;; Dusk's bb also runs hyprkan's focus follower, keyleader's which-key panel and
+   ;; the Cmd+Space launcher (desktop/lib/dusk/session.clj), loading their scripts once.
+   {:id "dusk" :label "dusk shell, keys and launcher" :arg #"build/dusk/target/release/dusk$|^dusk\.runtime$"
+    :sources ["desktop/build/dusk/target/release/dusk" "desktop/build/dusk/runtime/**" "desktop/configs/dusk/**" "desktop/lib/**"
+              "desktop/bin/{hyprkan,keyleader,keyguide,palette}" "desktop/configs/keybindings/*.edn"]
+    :start ["~/.local/bin/dusk"]
     :fix {:cmd "pkill -x dusk; ~/.local/bin/dusk" :manual "restart dusk"}}
    ;; Only a new Emacs binary needs a restart here; emacs-rows reloads its config live.
    {:id "emacs" :label "Emacs daemons" :service "bbh-emacs" :argv0 #"^\.?emacs(-[0-9.]+-real)?$" :arg #"^--(fg-|bg-)?daemon"
