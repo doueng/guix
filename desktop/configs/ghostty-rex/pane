@@ -7,3 +7,5 @@ confirm-close-surface = false
 # bell icon Ghostty would add to the title: the group bar and mux-tab read it.
 # The hub rings it when an agent in an unfocused pane starts wanting you.
 bell-features = no-system,no-audio,attention,no-title,no-border
+# A project switch resizes every window; the hub, not you, did it.
+resize-overlay = never

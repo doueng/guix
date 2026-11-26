@@ -316,6 +316,7 @@
                     {:keys [m conns]} @app
                     c (get conns (:current m))
                     sid (model/session-id m)]
+                (when-not (and r c sid) (log "keys dropped" slot block (boolean r) (boolean c) (boolean sid)))
                 (when (and r c sid)
                   (let [[st out] (replies/in @(:filt r) bs (now))]
                     (reset! (:filt r) st)

@@ -218,7 +218,8 @@
         (Thread/sleep 500)
         (let [shell (:block (first ts))]
           (keys! "echo win-$(math 6 x 7)" [:key "Return"])
-          (check! "typing in a window reaches its pane" (wait-for 5000 #(str/includes? (capture s sid shell) "win-42")))
+          (check! "typing in a window reaches its pane" (wait-for 5000 #(str/includes? (capture s sid shell) "win-42"))
+                  (pr-str (take-last 3 (str/split-lines (str (capture s sid shell))))))
           (keys! "bash --norc -c 'printf \"\\033[c\"; read -rs -d c r; sleep 1; echo da-answered'" [:key "Return"])
           (wait-for 6000 #(str/includes? (capture s sid shell) "da-answered"))
           (Thread/sleep 800)
@@ -287,7 +288,8 @@
             (in-display "swaymsg" "[title=\"^1 \"] focus")
             (Thread/sleep 400)
             (keys! "echo after-$(math 7 x 6)" [:key "Return"])
-            (check! "typing works after the reload" (wait-for 5000 #(str/includes? (capture s sid shell) "after-42"))))
+            (check! "typing works after the reload" (wait-for 5000 #(str/includes? (capture s sid shell) "after-42"))
+                    (pr-str (take-last 3 (str/split-lines (str (capture s sid shell)))))))
           ;; A project switch repoints the windows.
           (let [project (str (:root s) "/projects/demo")
                 _ (fs/create-dirs project)
