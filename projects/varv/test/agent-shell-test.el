@@ -1332,7 +1332,6 @@ session, whatever the environment that ran the tests (T228)."
           (make-temp-file "rex-jjui" nil nil
                           (format "#!/bin/sh\necho \"$TERM_PROGRAM $REX_BLOCK $REX_SESSION $*\" >> %s\n"
                                   (shell-quote-argument log))))
-         (eng/bbh-inbox-herdr-jjui "false")
          (eng/bbh-inbox-bbh (list "sh" "-c" "echo /tmp/T1-repo" "sh")))
     (set-file-modes eng/bbh-inbox-rex-jjui #o755)
     (cl-letf (((symbol-function 'eng/bbh-inbox--thread) (lambda () "T1"))
@@ -1343,40 +1342,39 @@ session, whatever the environment that ran the tests (T228)."
                      ("TERM_PROGRAM" "rex")
                      ("REX_BLOCK" "block:9")
                      ("REX_SESSION" "session:1")
-                     ("HERDR_SOCKET_PATH" "/run/herdr.sock")
                      (_ (funcall getenv var f)))))))
       (eng/bbh-inbox-jjui)
       (should (bbh-test--wait (lambda () (= 1 (length (bbh-test--inbox-log log)))) 10)))
     (should (equal "rex block:9 session:1 /tmp/T1-repo" (car (bbh-test--inbox-log log))))))
 
 (ert-deftest bbh-inbox-jjui-three-times-leaves-no-buffers-or-processes ()
-  (let* ((log (make-temp-file "herdr-jjui-log"))
-         (eng/bbh-inbox-herdr-jjui
-          (make-temp-file "herdr-jjui" nil nil
-                          (format "#!/bin/sh\necho \"$HERDR_SOCKET_PATH $*\" >> %s\n"
+  (let* ((log (make-temp-file "rex-jjui-log"))
+         (eng/bbh-inbox-rex-jjui
+          (make-temp-file "rex-jjui" nil nil
+                          (format "#!/bin/sh\necho \"$REX_SESSION $*\" >> %s\n"
                                   (shell-quote-argument log))))
          (eng/bbh-inbox-bbh (list "sh" "-c" "echo /tmp/T1-repo" "sh"))
          (before (buffer-list)))
-    (set-file-modes eng/bbh-inbox-herdr-jjui #o755)
+    (set-file-modes eng/bbh-inbox-rex-jjui #o755)
     (cl-letf (((symbol-function 'eng/bbh-inbox--thread) (lambda () "T1"))
               ((symbol-function 'getenv)
                (let ((getenv (symbol-function 'getenv)))
                  (lambda (var &optional f)
                    (pcase var
-                     ("HERDR_SOCKET_PATH" "/run/herdr.sock")
-                     ("TERM_PROGRAM" nil)
+                     ("REX_SESSION" "session:1")
+                     ("TERM_PROGRAM" "rex")
                      (_ (funcall getenv var f)))))))
       (dotimes (_ 3) (eng/bbh-inbox-jjui))
       (should (bbh-test--wait (lambda () (= 3 (length (bbh-test--inbox-log log)))) 10))
       (eng/bbh-inbox-jjui-close)
       (should (bbh-test--wait (lambda () (= 4 (length (bbh-test--inbox-log log)))) 10))
-      (should (bbh-test--wait (lambda () (not (seq-some (lambda (p) (and (process-live-p p) (string-match-p "herdr-jjui\\|bbh-inbox-cmd" (process-name p))))
+      (should (bbh-test--wait (lambda () (not (seq-some (lambda (p) (and (process-live-p p) (string-match-p "rex-jjui\\|bbh-inbox-cmd" (process-name p))))
                                                         (process-list))))
                               10)))
     (let ((lines (bbh-test--inbox-log log)))
-      (should (string-prefix-p "/run/herdr.sock /tmp/T1-repo" (car lines)))
-      (should (equal "/run/herdr.sock --close" (nth 3 lines))))
-    (should-not (seq-some (lambda (b) (string-match-p "herdr-jjui\\|bbh inbox" (buffer-name b)))
+      (should (string-prefix-p "session:1 /tmp/T1-repo" (car lines)))
+      (should (equal "session:1 --close" (nth 3 lines))))
+    (should-not (seq-some (lambda (b) (string-match-p "rex-jjui\\|bbh inbox" (buffer-name b)))
                           (seq-difference (buffer-list) before)))))
 
 (defmacro bbh-test--with-fake-inbox (spec &rest body)

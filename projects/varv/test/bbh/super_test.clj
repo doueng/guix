@@ -736,11 +736,11 @@
       (let [token (:token (:ok (call dir {:command :register-router! :args {:conversation "router"}})))
             root (fs/path conversations "router")]
         (is (re-matches #"[0-9a-f]{48}" token))
-        (is (= {:ok {:to :router}} (call dir {:command :say! :args {:text "Make the page show cost per session" :origin :herdr}})))
+        (is (= {:ok {:to :router}} (call dir {:command :say! :args {:text "Make the page show cost per session" :origin :rex}})))
         (is (= {:ok {:to :router}} (call dir {:command :say! :args {:text "and what is T3 doing" :origin :voice}})))
         (is (wait-for #(seq (fs/glob root "mailbox/*.json"))))
         (Thread/sleep 100)
-        (is (= [{:id "0000000001-o1" :text "o1 [herdr] Make the page show cost per session"}
+        (is (= [{:id "0000000001-o1" :text "o1 [rex] Make the page show cost per session"}
                 {:id "0000000002-o2" :text "o2 [voice] (spoken) and what is T3 doing"}]
                (bbh.inbox/pending (str root)))
             "each row is its own message, named after the row, and one turn takes both")
@@ -1471,20 +1471,22 @@
       (run-worker dir "T1")
       (let [router (fs/path conversations "router")
             prompts #(mapv (fn [f] (:text (cheshire.core/parse-string (slurp (str f)) true))) (fs/glob router "mailbox/*.json"))]
-        (call dir {:command :say! :args {:text "T1 keep the alias" :origin :herdr}})
+        (call dir {:command :say! :args {:text "T1 keep the alias" :origin :rex}})
         (is (wait-for #(seq (fs/glob (fs/path conversations "super-W1") "mailbox/*.json"))) "the Worker got it")
         (Thread/sleep 100)
         (is (= [] (prompts)) "a routed message alone wakes no Router")
         (call dir {:command :say! :args {:text "what is running" :origin :phone}})
         (is (wait-for #(seq (prompts))))
         (is (wait-for #(= 2 (count (prompts)))))
-        (is (= ["[routed to T1 W1 from herdr] keep the alias" "o4 [phone] what is running"] (sort (prompts))))
-        (testing "rexmux's typed messages route the same way, from rex"
+        (is (= ["[routed to T1 W1 from rex] keep the alias" "o4 [phone] what is running"] (sort (prompts))))
+        (testing "typed messages from a Rex pane route the same way"
           (call dir {:command :say! :args {:text "T1 and under Rex" :origin :rex}})
           (call dir {:command :say! :args {:text "anything else" :origin :rex}})
           (is (wait-for #(= 4 (count (prompts)))))
           (is (some #{"[routed to T1 W1 from rex] and under Rex"} (prompts)))
-          (is (some #(re-find #"^o\d+ \[rex\] anything else$" %) (prompts))))))))
+          (is (some #(re-find #"^o\d+ \[rex\] anything else$" %) (prompts))))
+        (testing "Herdr is gone, so its origin is refused"
+          (is (= :invalid (:error (call dir {:command :say! :args {:text "T1 hi" :origin :herdr}})))))))))
 
 (deftest approval-binds-to-the-reviewed-revision-and-its-evidence
   (let [dir (str (fs/create-temp-dir {:prefix "bbh-super-ap"}))
