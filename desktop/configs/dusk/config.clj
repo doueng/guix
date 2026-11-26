@@ -179,12 +179,14 @@
     (open-launcher! items prompt respond)))
 
 (dusk/on-request :palette
-  (fn [{:keys [entries prompt source]} respond]
+  (fn [{:keys [entries prompt source free]} respond]
     (open-launcher! (mapv #(if (vector? %)
                             {:label (first %) :value (first %) :keys (second %) :source source}
                             %)
                          entries)
-                    prompt respond)))
+                    prompt respond)
+    ;; :free (ghostty-rex's prompts): Enter with nothing matching returns the typed text.
+    (when free (swap! launcher assoc :free true))))
 
 (defn search-launcher! [query]
   (when (not= query (:query @launcher))
@@ -202,7 +204,8 @@
 (defn launcher-key [{:keys [key ctrl? shift?]}]
   (cond
     (= key "escape") (close-launcher! nil)
-    (= key "enter") (close-launcher! (:value (get (results) (:selected @launcher))))
+    (= key "enter") (close-launcher! (or (:value (get (results) (:selected @launcher)))
+                                         (when (:free @launcher) (:query @launcher))))
     (or (= key "down") (and (= key "tab") (not shift?)) (and ctrl? (#{"n" "j"} key))) (move! 1)
     (or (= key "up") (and (= key "tab") shift?) (and ctrl? (#{"p" "k"} key))) (move! -1)))
 

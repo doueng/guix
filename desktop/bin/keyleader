@@ -7,7 +7,9 @@
             [clojure.string :as str]))
 
 (load-file (str (fs/parent (fs/real-path *file*)) "/keyguide"))
+(babashka.classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "rexmux" "sidecar")))
 (require '[hypr.dispatch :as hypr]
+         '[rexmux.registry :as registry]
          '[dusk.palette :as palette]
          '[keylog]
          '[mux])
@@ -90,7 +92,7 @@
       (not (text? (:class a))) "each app needs a :class, the Hyprland window class"
       (seq (remove #{:class :alt-space :context} (keys a))) (str "unknown fields " (vec (remove #{:class :alt-space :context} (keys a))))
       (= :pass route) (when (:context a) ":pass takes no :context")
-      (= :submap route) (when-not (#{:chrome} (:context a)) ":submap needs :context :chrome")
+      (= :submap route) (when-not (#{:chrome :rex} (:context a)) ":submap needs :context :chrome or :rex")
       (and (vector? route) (seq route) (every? chord? route)) nil
       :else ":alt-space must be :pass, :submap or a vector of chords such as [\"ctrl+b\" \"space\"]")))
 
@@ -322,9 +324,13 @@
               (vector? (:desktop b)) (hypr/dispatch! (:desktop b)))
             (keylog/log! "action" "hyprland" pressed (label-in :desktop b)))))))
 
+(def shifted-symbols "Keys typed with Shift on a US layout, by their base key." {"?" "slash"})
+
 (defn hypr-key [k]
   (get {"=" "equal" "SPC" "SPACE" "/" "slash" "," "comma" "." "period" "`" "grave" "TAB" "TAB"}
-       k (if (re-matches #"[A-Z]" k) (str "SHIFT + " k) (str/upper-case k))))
+       k (cond (re-matches #"[A-Z]" k) (str "SHIFT + " k)
+               (shifted-symbols k) (str "SHIFT + " (shifted-symbols k))
+               :else (str/upper-case k))))
 
 (defn lua-chord
   "The Lua table keys.lua sends for CHORD, such as ctrl+shift+pageup."
@@ -369,8 +375,18 @@
           (let [bs (in-context grammar context)
                 groups (filter (fn [[k]] (some #(= k (first (:keys %))) bs)) (:groups grammar))
                 top (local-submap context)
-                send (fn [b] (str "keys.leave_send(" (lua-chord (get b context)) ", "
-                                  (q (str/join " " (cons local-prefix (:keys b)))) ", " (q (label-in context b)) ")"))]
+                pressed (fn [b] (q (str/join " " (cons local-prefix (:keys b)))))
+                ;; Rex's pane windows (ghostty-rex windows mode) run the
+                ;; binding's leader action in the hub; other apps get its chord.
+                send (fn [b] (cond
+                               ;; Hyprland lays the pane windows out, so it moves focus.
+                               (and (= :rex context) (:nav b))
+                               (str "keys.leave(hl.dsp.focus({ direction = " (q (:nav b)) " }), " (pressed b) ", " (q (label-in context b)) ")")
+                               (= :rex context)
+                               (str "keys.leave_exec(" (q (str "rex -C " mux/rex-client " do " (registry/action-name (registry/leader-id (:keys b)))))
+                                    ", " (pressed b) ", " (q (label-in context b)) ")")
+                               :else
+                               (str "keys.leave_send(" (lua-chord (get b context)) ", " (pressed b) ", " (q (label-in context b)) ")")))]
             (concat
              (submap top local-prefix
                      (concat [(bind "SPC" "keys.leave(hl.dsp.exec_cmd(\"~/.local/bin/palette\"))")]
@@ -398,8 +414,8 @@
   (let [alt (:modmask local-prefix-mod)
         keyed (fn [submap ks]
                 (concat (for [m [0 alt] k ks
-                              :let [shift? (re-matches #"[A-Z]" k)]]
-                          [submap (+ m (if shift? 1 0)) (str/lower-case (if shift? k (hypr-key k)))])
+                              :let [shift? (or (re-matches #"[A-Z]" k) (shifted-symbols k))]]
+                          [submap (+ m (if shift? 1 0)) (str/lower-case (cond (shifted-symbols k) (shifted-symbols k) shift? k :else (hypr-key k)))])
                         [[submap 0 "escape"] [submap 0 "catchall"]]))]
     (set (concat [["" (:modmask desktop-leader-mod) "space"] ["" alt "space"]]
                  (mapcat (fn [context]

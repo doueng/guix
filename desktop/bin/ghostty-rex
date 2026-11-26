@@ -8,10 +8,15 @@
 ;;                            (--session S --block B [--address A]); M-x Pane:
 ;;                            pop out runs it.
 ;;   ghostty-rex pane ARGS    that pane in this terminal.
+;;   ghostty-rex windows ARGS the windows mode's hub (T225): a Ghostty window
+;;                            per pane, Hyprland the layout; when it runs,
+;;                            reopen closed pane windows instead.
+;;   ghostty-rex mode [M]     show or set which a bare ghostty-rex starts:
+;;                            window (the default) or windows.
 ;; The client is bb run from this checkout, so an edit takes effect on the
 ;; next start. rexg-render, its C half, is REXG_RENDER, else the Guix
 ;; package's on PATH, else the target/ build of make build NAME=ghostty-rex in the checkout.
-(require '[babashka.fs :as fs] '[babashka.process :as p])
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
 
 (def here (fs/parent (fs/real-path *file*)))
 (def build (str (fs/normalize (fs/path here ".." "build" "ghostty-rex"))))
@@ -49,9 +54,60 @@
                    ["-e" (str (fs/real-path *file*))]
                    args))))
 
+(def modes
+  {"window" "one Ghostty window that draws every pane, with the bar and overlays (rexg-render)"
+   "windows" "a Ghostty window per pane, Hyprland tiling them, tabs a Hyprland group (T225)"})
+
+(defn mode-file []
+  (str (fs/path (or (System/getenv "XDG_STATE_HOME") (str (fs/home) "/.local/state")) "ghostty-rex" "mode")))
+
+(defn mode
+  "Which client a bare ghostty-rex starts: GHOSTTY_REX_MODE, else what
+  ghostty-rex mode last set, else config.edn's :mode, else window."
+  []
+  (let [conf (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "ghostty-rex" "config.edn"))]
+    (or (not-empty (System/getenv "GHOSTTY_REX_MODE"))
+        (when (fs/exists? (mode-file)) (not-empty (str/trim (slurp (mode-file)))))
+        (some-> (when (fs/exists? conf) (try (:mode (edn/read-string (slurp conf))) (catch Exception _ nil))) name)
+        "window")))
+
+(defn hub-socket []
+  (or (not-empty (System/getenv "GHOSTTY_REX_WINDOWS_SOCKET"))
+      (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
+           "/ghostty-rex-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock")))
+
+(defn hub-up?
+  "Whether a windows-mode hub answers on its socket."
+  []
+  (try (with-open [_ (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (hub-socket)))] true)
+       (catch Exception _ false)))
+
+(defn set-mode! [m]
+  (if-not (modes m)
+    (do (println "usage: ghostty-rex mode [window|windows]")
+        (doseq [[k v] modes] (println (str "  " k ": " v)))
+        (println (str "now: " (mode)))
+        (System/exit (if m 2 0)))
+    (do (fs/create-dirs (fs/parent (mode-file)))
+        (spit (mode-file) m)
+        (println (str "ghostty-rex starts in " m " mode from the next start: " (modes m)))
+        (println "Close the running client (M-x Client: quit) and press Super+Return."))))
+
+(defn windows!
+  "The windows mode: start the hub, or, when one runs, open again any pane
+  whose window was closed."
+  [args]
+  (if (hub-up?)
+    (p/exec "rex" "-C" "ghostty-rex" "do" "mx.windows.show")
+    (bb-task "windows" args)))
+
 (let [[cmd & more] *command-line-args*]
   (case cmd
     "attach" (bb-task "attach" more)
     "pane" (bb-task "pane" more)
     "popout" (window "dev.engstrand.RexPane" false (cons "pane" more))
-    (window "dev.engstrand.Rex" true (cons "attach" *command-line-args*))))
+    "windows" (windows! more)
+    "mode" (set-mode! (first more))
+    (if (= "windows" (mode))
+      (windows! *command-line-args*)
+      (window "dev.engstrand.Rex" true (cons "attach" *command-line-args*)))))

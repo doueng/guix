@@ -4,10 +4,116 @@ local keys = require("keys")
 hl.bind("SUPER + SPACE", keys.launcher)
 hl.bind("ALT + SPACE", keys.alt_space({
   ["dev.engstrand.Rex"] = "pass",
+  ["dev.engstrand.RexPane"] = "local-rex",
   ["google-chrome"] = "local-chrome",
   ["com.mitchellh.ghostty"] = "pass",
   ["emacs"] = "pass",
 }))
+hl.define_submap("local-rex", function()
+  for _, mods in ipairs({ "", "ALT + " }) do
+    hl.bind(mods .. "SPACE", keys.leave(hl.dsp.exec_cmd("~/.local/bin/palette")))
+    hl.bind(mods .. "comma", keys.leave_exec("rex -C ghostty-rex do mx.leader.comma", "Alt+Space ,", "Switch buffer, tab or window"))
+    hl.bind(mods .. "period", keys.leave_exec("rex -C ghostty-rex do mx.leader.period", "Alt+Space .", "Find file, launch app or switch workspace"))
+    hl.bind(mods .. "D", keys.leave_exec("rex -C ghostty-rex do mx.leader.d", "Alt+Space d", "Close pane"))
+    hl.bind(mods .. "A", keys.leave_exec("rex -C ghostty-rex do mx.leader.a", "Alt+Space a", "Agents"))
+    hl.bind(mods .. "E", keys.leave_exec("rex -C ghostty-rex do mx.leader.e", "Alt+Space e", "Edit scrollback"))
+    hl.bind(mods .. "U", keys.leave_exec("rex -C ghostty-rex do mx.leader.u", "Alt+Space u", "Next blocked agent"))
+    hl.bind(mods .. "SHIFT + U", keys.leave_exec("rex -C ghostty-rex do mx.leader.shift_u", "Alt+Space U", "Next agent wanting attention"))
+    hl.bind(mods .. "I", keys.leave_exec("rex -C ghostty-rex do mx.leader.i", "Alt+Space i", "bbh inbox"))
+    hl.bind(mods .. "SHIFT + slash", keys.leave_exec("rex -C ghostty-rex do mx.leader.question", "Alt+Space ?", "Describe a command"))
+    hl.bind(mods .. "W", hl.dsp.submap("local-rex-w"))
+    hl.bind(mods .. "B", hl.dsp.submap("local-rex-b"))
+    hl.bind(mods .. "S", hl.dsp.submap("local-rex-s"))
+    hl.bind(mods .. "O", hl.dsp.submap("local-rex-o"))
+    hl.bind(mods .. "P", hl.dsp.submap("local-rex-p"))
+    hl.bind(mods .. "TAB", hl.dsp.submap("local-rex-TAB"))
+    hl.bind(mods .. "T", hl.dsp.submap("local-rex-t"))
+  end
+  hl.bind("escape", keys.cancel("local-rex", "Alt+Space", "Escape"))
+  hl.bind("catchall", keys.cancel("local-rex", "Alt+Space"))
+end)
+hl.define_submap("local-rex-w", function()
+  for _, mods in ipairs({ "", "ALT + " }) do
+    hl.bind(mods .. "H", keys.leave(hl.dsp.focus({ direction = "left" }), "Alt+Space w h", "Focus left"))
+    hl.bind(mods .. "J", keys.leave(hl.dsp.focus({ direction = "down" }), "Alt+Space w j", "Focus down"))
+    hl.bind(mods .. "K", keys.leave(hl.dsp.focus({ direction = "up" }), "Alt+Space w k", "Focus up"))
+    hl.bind(mods .. "L", keys.leave(hl.dsp.focus({ direction = "right" }), "Alt+Space w l", "Focus right"))
+    hl.bind(mods .. "S", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_s", "Alt+Space w s", "Split below"))
+    hl.bind(mods .. "V", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_v", "Alt+Space w v", "Split right"))
+    hl.bind(mods .. "D", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_d", "Alt+Space w d", "Close window or pane"))
+    hl.bind(mods .. "M", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_m", "Alt+Space w m", "Maximize or zoom"))
+    hl.bind(mods .. "W", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_w", "Alt+Space w w", "Next pane"))
+    hl.bind(mods .. "SHIFT + H", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_shift_h", "Alt+Space w H", "Grow pane left"))
+    hl.bind(mods .. "SHIFT + J", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_shift_j", "Alt+Space w J", "Grow pane down"))
+    hl.bind(mods .. "SHIFT + K", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_shift_k", "Alt+Space w K", "Grow pane up"))
+    hl.bind(mods .. "SHIFT + L", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_shift_l", "Alt+Space w L", "Grow pane right"))
+  end
+  hl.bind("escape", keys.cancel("local-rex-w", "Alt+Space w", "Escape"))
+  hl.bind("catchall", keys.cancel("local-rex-w", "Alt+Space w"))
+end)
+hl.define_submap("local-rex-b", function()
+  for _, mods in ipairs({ "", "ALT + " }) do
+    hl.bind(mods .. "B", keys.leave_exec("rex -C ghostty-rex do mx.leader.b_b", "Alt+Space b b", "Choose buffer, tab or window"))
+    hl.bind(mods .. "N", keys.leave_exec("rex -C ghostty-rex do mx.leader.b_n", "Alt+Space b n", "Next buffer, tab or window"))
+    hl.bind(mods .. "P", keys.leave_exec("rex -C ghostty-rex do mx.leader.b_p", "Alt+Space b p", "Previous buffer, tab or window"))
+    hl.bind(mods .. "D", keys.leave_exec("rex -C ghostty-rex do mx.leader.b_d", "Alt+Space b d", "Close buffer or tab"))
+  end
+  hl.bind("escape", keys.cancel("local-rex-b", "Alt+Space b", "Escape"))
+  hl.bind("catchall", keys.cancel("local-rex-b", "Alt+Space b"))
+end)
+hl.define_submap("local-rex-s", function()
+  for _, mods in ipairs({ "", "ALT + " }) do
+    hl.bind(mods .. "B", keys.leave_exec("rex -C ghostty-rex do mx.leader.s_b", "Alt+Space s b", "Search buffer"))
+    hl.bind(mods .. "L", keys.leave_exec("rex -C ghostty-rex do mx.leader.s_l", "Alt+Space s l", "Copy visible text by hint"))
+  end
+  hl.bind("escape", keys.cancel("local-rex-s", "Alt+Space s", "Escape"))
+  hl.bind("catchall", keys.cancel("local-rex-s", "Alt+Space s"))
+end)
+hl.define_submap("local-rex-o", function()
+  for _, mods in ipairs({ "", "ALT + " }) do
+    hl.bind(mods .. "G", keys.leave_exec("rex -C ghostty-rex do mx.leader.o_g", "Alt+Space o g", "jjui over the panes"))
+  end
+  hl.bind("escape", keys.cancel("local-rex-o", "Alt+Space o", "Escape"))
+  hl.bind("catchall", keys.cancel("local-rex-o", "Alt+Space o"))
+end)
+hl.define_submap("local-rex-p", function()
+  for _, mods in ipairs({ "", "ALT + " }) do
+    hl.bind(mods .. "P", keys.leave_exec("rex -C ghostty-rex do mx.leader.p_p", "Alt+Space p p", "Switch project"))
+  end
+  hl.bind("escape", keys.cancel("local-rex-p", "Alt+Space p", "Escape"))
+  hl.bind("catchall", keys.cancel("local-rex-p", "Alt+Space p"))
+end)
+hl.define_submap("local-rex-TAB", function()
+  for _, mods in ipairs({ "", "ALT + " }) do
+    hl.bind(mods .. "period", keys.leave_exec("rex -C ghostty-rex do mx.leader.tab_period", "Alt+Space TAB .", "Switch workspace"))
+    hl.bind(mods .. "grave", keys.leave_exec("rex -C ghostty-rex do mx.leader.tab_grave", "Alt+Space TAB `", "Last workspace"))
+    hl.bind(mods .. "R", keys.leave_exec("rex -C ghostty-rex do mx.leader.tab_r", "Alt+Space TAB r", "Rename workspace"))
+  end
+  hl.bind("escape", keys.cancel("local-rex-TAB", "Alt+Space TAB", "Escape"))
+  hl.bind("catchall", keys.cancel("local-rex-TAB", "Alt+Space TAB"))
+end)
+hl.define_submap("local-rex-t", function()
+  for _, mods in ipairs({ "", "ALT + " }) do
+    hl.bind(mods .. "N", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_n", "Alt+Space t n", "New tab"))
+    hl.bind(mods .. "L", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_l", "Alt+Space t l", "Next tab"))
+    hl.bind(mods .. "H", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_h", "Alt+Space t h", "Previous tab"))
+    hl.bind(mods .. "D", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_d", "Alt+Space t d", "Close tab"))
+    hl.bind(mods .. "R", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_r", "Alt+Space t r", "Rename tab"))
+    hl.bind(mods .. "1", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_1", "Alt+Space t 1", "Tab 1"))
+    hl.bind(mods .. "2", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_2", "Alt+Space t 2", "Tab 2"))
+    hl.bind(mods .. "3", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_3", "Alt+Space t 3", "Tab 3"))
+    hl.bind(mods .. "4", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_4", "Alt+Space t 4", "Tab 4"))
+    hl.bind(mods .. "5", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_5", "Alt+Space t 5", "Tab 5"))
+    hl.bind(mods .. "6", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_6", "Alt+Space t 6", "Tab 6"))
+    hl.bind(mods .. "7", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_7", "Alt+Space t 7", "Tab 7"))
+    hl.bind(mods .. "8", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_8", "Alt+Space t 8", "Tab 8"))
+    hl.bind(mods .. "9", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_9", "Alt+Space t 9", "Tab 9"))
+    hl.bind(mods .. "SHIFT + H", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_shift_h", "Alt+Space t H", "Move tab left"))
+    hl.bind(mods .. "SHIFT + L", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_shift_l", "Alt+Space t L", "Move tab right"))
+  end
+  hl.bind("escape", keys.cancel("local-rex-t", "Alt+Space t", "Escape"))
+  hl.bind("catchall", keys.cancel("local-rex-t", "Alt+Space t"))
+end)
 hl.define_submap("local-chrome", function()
   for _, mods in ipairs({ "", "ALT + " }) do
     hl.bind(mods .. "SPACE", keys.leave(hl.dsp.exec_cmd("~/.local/bin/palette")))

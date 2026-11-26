@@ -153,3 +153,50 @@
     (is (str/starts-with? (w/window-title mm "a") "1 "))
     (is (str/starts-with? (w/window-title mm "b") "! 2 ") "a blocked agent shows first")
     (is (= "pane" (w/window-title mm "c")) "a split before Rex tells its program")))
+
+;; ---- what the panes cannot show ----
+
+(deftest tiny-fingers-become-a-pick-list-and-a-pick-copies
+  (let [mm (m/open-hints (m/new-model [{:label "local" :address nil}] {:all-panes true}) "b1"
+                         ["see https://example.com/t225 now" "and /tmp/x.txt"] 40)
+        o (m/overlay mm)
+        i (some #(when (= "https://example.com/t225" (:label %)) (:value %)) (:entries o))]
+    (is (some? i) (pr-str (:entries o)))
+    (is (every? :shortcut (:entries o)) "each row keeps its hint, typed to rank it first")
+    (let [[m2 outs] (m/overlay-answer mm (:token o) i)]
+      (is (nil? (:hints m2)))
+      (is (some #{[:clipboard "https://example.com/t225"]} outs))
+      (is (nil? (m/overlay m2))))
+    (testing "a stale answer changes nothing"
+      (is (= [mm []] (m/overlay-answer mm [:hints "other" []] i))))
+    (testing "cancelling closes it"
+      (is (nil? (:hints (first (m/overlay-answer mm (:token o) nil))))))))
+
+(deftest a-prompt-for-text-is-free-and-its-answer-is-the-argument
+  (let [mm (assoc (m/new-model [{:label "local" :address nil}] {:all-panes true})
+                  :minibuffer {:mode {:kind :prompt :command "tab/rename" :index 0 :partial {}
+                                      :specs [{:name "label" :required true :complete nil :doc "" :choices [] :kind "string"}]}
+                               :input "" :selected 0})
+        o (m/overlay mm)]
+    (is (:free o))
+    (is (= [] (:entries o)))
+    (is (str/includes? (:prompt o) "tab/rename label"))
+    (let [[m2 _] (m/overlay-answer mm (:token o) "t225-name")]
+      (is (nil? (:minibuffer m2))))))
+
+(deftest a-choice-prompt-lists-its-choices-and-takes-the-index
+  (let [mm (assoc (m/new-model [{:label "local" :address nil}] {:all-panes true})
+                  :minibuffer {:mode {:kind :prompt :command "x/y" :index 0 :partial {}
+                                      :specs [{:name "side" :required true :complete nil :doc "" :choices ["left" "right"] :kind "string"}
+                                              {:name "n" :required true :complete nil :doc "" :choices [] :kind "integer"}]}
+                               :input "" :selected 0})
+        o (m/overlay mm)
+        [m2 _] (m/overlay-answer mm (:token o) "1")]
+    (is (= ["left" "right"] (map :label (:entries o))))
+    (is (not (:free o)))
+    (is (= {:side "right"} (get-in m2 [:minibuffer :mode :partial])) "the second entry, then the next argument")
+    (is (:free (m/overlay m2)))))
+
+(deftest screen-lines-are-the-last-rows
+  (is (= ["c" "d"] (w/screen-lines "a\nb\nc\nd\n" 2)))
+  (is (= ["a"] (w/screen-lines "a" 5))))

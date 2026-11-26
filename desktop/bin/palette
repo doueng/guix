@@ -25,12 +25,14 @@
 
 (def window-contexts
   {"dev.engstrand.Rex" :rex
+   "dev.engstrand.RexPane" :rex
    "google-chrome" :chrome
    "jetbrains-idea" :idea})
 
 (def rex-clients
   "The rex -C label of each Rex window class."
-  {"dev.engstrand.Rex" "ghostty-rex"})
+  {"dev.engstrand.Rex" "ghostty-rex"
+   "dev.engstrand.RexPane" "ghostty-rex"})
 
 ;; Linux truncates process names to 15 chars; Guix's Emacs wrapper shows as .emacs-31.1-rea.
 (def programs

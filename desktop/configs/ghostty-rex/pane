@@ -3,3 +3,7 @@
 # Ghostty config. Closing a window parks its pane in Rex, nothing is lost, so
 # Ghostty need not ask; Super+B opens it again.
 confirm-close-surface = false
+# A bell asks Hyprland for attention (the window turns urgent), without the
+# bell icon Ghostty would add to the title: the group bar and mux-tab read it.
+# The hub rings it when an agent in an unfocused pane starts wanting you.
+bell-features = no-system,no-audio,attention,no-title,no-border

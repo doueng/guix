@@ -91,6 +91,16 @@ function M.alt_space(routes)
   end
 end
 
+-- Run CMD and leave the submap: a Rex pane window's leader key runs its action
+-- in the ghostty-rex hub (windows mode, T225).
+function M.leave_exec(cmd, keys, effect)
+  return function()
+    hl.dispatch(hl.dsp.submap("reset"))
+    hl.exec_cmd(cmd)
+    M.log(keys, effect)
+  end
+end
+
 -- Send CHORD to the focused window and leave the submap.
 function M.leave_send(chord, keys, effect)
   return function()
@@ -124,7 +134,11 @@ M.chrome_vomnibar = in_chrome("CTRL", "l", "h", "Ctrl+L", "Vomnibar, pick opens 
 local yank_chords = { { mods = "ALT", key = "space" }, { mods = "", key = "s" }, { mods = "", key = "l" } }
 
 function M.mux_yank()
-  if send_to_mux(yank_chords) then
+  -- Windows mode (T225): no ghostty-rex window, so the hub opens tiny fingers.
+  if not hl.get_windows({ class = M.mux_class })[1] and hl.get_windows({ class = "dev.engstrand.RexPane" })[1] then
+    hl.exec_cmd("rex -C ghostty-rex do mx.hints.open")
+    M.log("Cmd+Y", "Copy visible text by hint")
+  elseif send_to_mux(yank_chords) then
     M.log("Cmd+Y", "Copy visible text by hint")
   end
 end

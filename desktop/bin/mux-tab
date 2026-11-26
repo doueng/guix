@@ -1,6 +1,7 @@
 #!/usr/bin/env bb
 ;; mux-tab N: Super+Return, E, D and G. Focus the ghostty-rex window, open it
-;; when there is none, or, when it is focused already, show its tab N.
+;; when there is none, or, when it is focused already, show its tab N. In
+;; windows mode (T225), where each pane is a window, show tab N and focus it.
 
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
@@ -26,22 +27,35 @@
     (when-not (zero? exit)
       (throw (ex-info (str "rex do mx.tab.select_" tab ": " err) {})))))
 
+(defn tab-window
+  "In windows mode, the window of tab N's first pane among PANES: the hub
+  titles it with the tab's number, after an agent's state icon."
+  [panes n]
+  (some #(when (re-find (re-pattern (str "^(?:\\S+ )?" n " ")) (str (:title %))) %) panes))
+
 (defn main [& args]
   (if-let [tab (and (= 1 (count args))
                     (some-> (parse-long (first args)) #{1 2 3 4 5 6 7 8 9}))]
-    (let [target (some #(when (= mux/window-class (:class %)) (:address %))
-                       (hyprctl "clients" "-j"))
-          active (:address (hyprctl "activewindow" "-j"))]
-      (cond
-        (nil? target)
-        (hypr/dispatch! ["exec_cmd" "~/.local/bin/mux-terminal"])
+    (if-let [panes (let [clients (hyprctl "clients" "-j")]
+                     (and (not-any? #(= mux/window-class (:class %)) clients)
+                          (seq (filter #(= mux/pane-class (:class %)) clients))))]
+      (do (focus-tab! tab)
+          (when-let [w (tab-window panes tab)]
+            (hypr/dispatch! ["focus" {:window (str "address:" (:address w))}]))
+          0)
+     (let [target (some #(when (= mux/window-class (:class %)) (:address %))
+                        (hyprctl "clients" "-j"))
+           active (:address (hyprctl "activewindow" "-j"))]
+       (cond
+         (nil? target)
+         (hypr/dispatch! ["exec_cmd" "~/.local/bin/mux-terminal"])
 
-        (= active target)
-        (focus-tab! tab)
+         (= active target)
+         (focus-tab! tab)
 
-        :else
-        (hypr/dispatch! ["focus" {:window (str "address:" target)}]))
-      0)
+         :else
+         (hypr/dispatch! ["focus" {:window (str "address:" target)}]))
+       0))
     (do
       (binding [*out* *err*] (println "Usage: mux-tab <1..9>"))
       2)))

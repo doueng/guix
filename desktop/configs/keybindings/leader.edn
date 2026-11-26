@@ -7,6 +7,9 @@
  ;; vector is sent instead; :submap enters the Hyprland submap generated from
  ;; the :context's bindings. Every other class opens the launcher.
  :apps [{:class "dev.engstrand.Rex" :alt-space :pass}
+        ;; ghostty-rex's windows mode: a pane window's keys go to its program,
+        ;; so Alt+Space opens the Rex leader as a Hyprland submap (T225).
+        {:class "dev.engstrand.RexPane" :alt-space :submap :context :rex}
         {:class "google-chrome" :alt-space :submap :context :chrome}
         {:class "com.mitchellh.ghostty" :alt-space :pass}
         {:class "emacs" :alt-space :pass}]

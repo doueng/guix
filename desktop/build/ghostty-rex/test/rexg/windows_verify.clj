@@ -11,14 +11,16 @@
   closed window parks its pane, whose program goes on, and M-x Windows:
   show every pane opens it again; a split opens a window; a project switch
   repoints the windows; M-x Client: reload keeps them; a Kitty graphics
-  image reaches the window. Measured: echo and first paint through a relay
+  image reaches the window; tiny fingers and a prompt for text go to the
+  launcher (REXG_PICK_CMD stands in for Dusk) and echoes to notifications;
+  an agent blocked in an unfocused pane makes its window urgent; switching
+  back to a session takes under 300 ms. Measured: echo and first paint through a relay
   in a pty, the switch's paint time, and memory per window."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]
             [rexg.verify :as v]
-            [rexmux.e2e :as e2e]
             [rexmux.testserver :as ts]))
 
 (def ^:private here (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
@@ -65,7 +67,7 @@
   []
   (let [t (json/parse-string (:out (in-display "swaymsg" "-t" "get_tree")) true)]
     (vec (for [n (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) t) :when (= class (:app_id n))]
-           {:id (:id n) :title (:name n) :focused (:focused n) :rect (:rect n) :pid (:pid n)}))))
+           {:id (:id n) :title (:name n) :focused (:focused n) :rect (:rect n) :pid (:pid n) :urgent (:urgent n)}))))
 
 (defn- window-titled [prefix] (some #(when (str/starts-with? (str (:title %)) prefix) %) (windows)))
 
@@ -167,7 +169,7 @@
 (defn run!
   "The windows checks, logs and screenshots in ROOT."
   [root]
-  (let [bin (e2e/stubs! (str root "/stubs"))
+  (let [bin (ts/stubs! (str root "/stubs"))
         s (ts/start! {:path-prepend bin})
         config (str root "/config.edn")
         _ (v/config! s config)
@@ -175,9 +177,20 @@
         wd (str/trim (:out (in-display "sh" "-c" "printf %s \"$WAYLAND_DISPLAY\"")))
         wd (if (str/starts-with? wd "/") wd (str (System/getenv "XDG_RUNTIME_DIR") "/" wd))
         sock (str root "/hub.sock")
+        ;; The launcher stands in: it logs each question and picks the URL, else
+        ;; types t225-name into a prompt for text, else takes the first row.
+        pick (str root "/pick.bb")
+        _ (spit pick (str "(require '[clojure.edn :as edn] '[clojure.string :as str])\n"
+                          "(let [o (edn/read-string (slurp *in*))]\n"
+                          "  (spit " (pr-str (str root "/picks.edn")) " (str (pr-str o) \"\\n\") :append true)\n"
+                          "  (println (if (:free o) \"t225-name\"\n"
+                          "             (:value (or (first (filter #(str/includes? (:label %) \"example.com\") (:entries o))) (first (:entries o)))))))\n"))
         env (merge (v/client-env s root config)
                    {"WAYLAND_DISPLAY" wd "GHOSTTY_REX_WINDOWS_SOCKET" sock "GHOSTTY_REX_WM" "sway"
-                    "REXG_LOG" (str root "/hub.log")})
+                    "REXG_LOG" (str root "/hub.log")
+                    "REXG_PICK_CMD" (str "bb " pick) "REXG_ECHO_FILE" (str root "/echo.txt")
+                    "REXG_CLIPBOARD_FILE" (str root "/clipboard.txt") "REXG_OPEN_FILE" (str root "/opened.txt")})
+        slurp? #(try (slurp %) (catch Exception _ ""))
         do! (fn [& args] (apply ts/rex! s "-C" "ghostty-rex" "do" args))
         shot! #(in-display "grim" (str root "/" % ".png"))
         t-start (System/currentTimeMillis)
@@ -213,18 +226,40 @@
             (check! "Ghostty's answer to the pane's question is not typed into it"
                     (and (str/includes? (capture s sid shell) "da-answered") (not (re-find #"\d;\d+c|\?6" tail))) (pr-str tail)))
           ;; Kitty graphics pass straight through: a 40x40 red square at the top left.
-          (keys! "clear; printf '\\033_Ga=T,f=24,s=1,v=1,c=8,r=4;/wAA\\033\\\\'; sleep 5" [:key "Return"])
+          (ts/rex! s "send" "-s" sid "-b" shell "clear; printf '\\033_Ga=T,f=24,s=1,v=1,c=8,r=4;/wAA\\033\\\\'; sleep 5\r")
           (Thread/sleep 1500)
           (shot! "02-kitty-image")
           (let [{:keys [x y]} (:rect (window-titled "1 "))
                 px (pixel (+ x 12) (+ y 12))]
             (check! "a Kitty graphics image reaches the window (pictures pass through)" (and (> (first px) 200) (< (second px) 60)) (pr-str px)))
           (Thread/sleep 4000)
+          ;; Tiny fingers: the hub reads the pane's text from Rex and asks the launcher.
+          (ts/rex! s "send" "-s" sid "-b" shell "clear; echo https://example.com/t225\r")
+          (Thread/sleep 800)
+          (do! "mx.hints.open")
+          (check! "tiny fingers offer the pane's URL in the launcher"
+                  (wait-for 5000 #(str/includes? (slurp? (str root "/picks.edn")) "https://example.com/t225")))
+          (check! "picking it copies it" (wait-for 5000 #(= "https://example.com/t225" (slurp? (str root "/clipboard.txt")))))
+          (check! "the echo line shows as a notification" (wait-for 3000 #(str/includes? (slurp? (str root "/echo.txt")) "Copied")))
+          ;; A command that needs an argument, as Alt+Space TAB r or the launcher run it.
+          (do! "mx.tab.rename")
+          (check! "a prompt for text opens in the launcher and its answer renames the tab"
+                  (wait-for 6000 #(= "t225-name" (:label (first (tabs s sid)))))
+                  (pr-str (map :label (tabs s sid))))
+          (check! "the renamed tab's window is titled after it" (wait-for 5000 #(window-titled "1 t225-name")))
           ;; Super+D.
           (do! "mx.tab.select_3")
           (check! "rex -C ghostty-rex do mx.tab.select_3 focuses tab 3's window"
                   (wait-for 5000 #(str/starts-with? (str (:title (some (fn [w] (when (:focused w) w)) (windows)))) "3 pi"))
                   (pr-str (map (juxt :title :focused) (windows))))
+          ;; An agent in an unfocused pane starts wanting the person: its window turns urgent.
+          (ts/rex! s "send" "-s" sid "-b" shell "sh -c \"printf '\\033]7501;state=blocked:app=pi\\033\\\\'; sleep 6\"\r")
+          (check! "an agent blocked in an unfocused pane rings its window"
+                  (wait-for 6000 #(str/includes? (slurp? (str root "/hub.log")) (str "attention " shell))))
+          (check! "and Hyprland (here sway) marks that window urgent"
+                  (wait-for 4000 #(:urgent (window-titled "! 1 "))) (pr-str (map (juxt :title :urgent) (windows))))
+          ;; Rex forgets the status when its program ends.
+          (wait-for 10000 #(window-titled "1 "))
           ;; Closing a window parks its pane.
           (in-display "swaymsg" "[title=\"^4 jjui\"] kill")
           (check! "a closed window stays closed" (do (Thread/sleep 1500) (not (window-titled "4 jjui"))))
@@ -265,9 +300,15 @@
                       (pr-str (map :title (windows))))
               (measure! :project-switch-ms (- (System/currentTimeMillis) t0))
               (shot! "04-project")
-              (do! "mx.session.last")
-              (check! "Alt+Space TAB ` goes back" (wait-for 10000 #(some (fn [w] (= "2 bbh" (:title w))) (windows)))
-                      (pr-str (map :title (windows)))))))
+              (let [t1 (System/currentTimeMillis)]
+                (do! "mx.session.last")
+                (check! "Alt+Space TAB ` goes back" (wait-for 10000 #(some (fn [w] (= "2 bbh" (:title w))) (windows)))
+                        (pr-str (map :title (windows))))
+                ;; Back to a session that exists: the switch the 300 ms budget is for
+                ;; (the one above also makes the session and starts its programs).
+                (measure! :switch-back-ms (- (System/currentTimeMillis) t1))
+                (check! "switching back to an existing session repaints within 300 ms" (< (:switch-back-ms @measured) 300)
+                        (str (:switch-back-ms @measured) " ms"))))))
         (p/destroy-tree hub)
         (Thread/sleep 1000)
         (echo-phase! root s env check!))

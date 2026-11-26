@@ -39,6 +39,16 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   and sends keys back less Ghostty's second answers to the program's queries
   (`replies.clj`). The main window leaves a popped-out block's size alone until
   that window closes.
+- **Windows mode** (T225, `src/rexg/windows.clj`): every pane is a Ghostty
+  window of class `dev.engstrand.RexPane`, all in one Ghostty process, and
+  Hyprland lays them out; a tab is a Hyprland group whose bar shows the tabs.
+  One bb hub holds the Rex connections and the sidecar; each window runs
+  `rexg-render --relay`, a 0.7 MB pipe. Alt+Space is a Hyprland submap whose
+  keys run `rex -C ghostty-rex do`, M-x and prompts open in the Dusk launcher,
+  echoes are notifications, and a blocked agent's window turns urgent.
+  `ghostty-rex mode windows` makes Super+Return start it, `ghostty-rex mode
+  window` goes back to the one-window client (or `GHOSTTY_REX_MODE`, or
+  config.edn's `:mode`). `bb verify:windows` tests it on the hidden display.
 
 Edit any `.clj` or config.edn and run `rex -C ghostty-rex do mx.client.reload` (M-x Client:
 reload): the client starts anew on the same session in the same window, with

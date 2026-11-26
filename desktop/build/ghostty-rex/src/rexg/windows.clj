@@ -17,9 +17,18 @@
   from the relay's reader thread straight to Rex, less Ghostty's second
   answers to the program's questions (rexg.replies). A window the person
   closes parks its pane: the program goes on in Rex, and M-x Windows: show
-  every pane (Super+B) opens it again. rexg.hypr places the windows."
+  every pane (Super+B) opens it again. rexg.hypr places the windows.
+
+  The panes draw no chrome, so what the one-window client draws goes
+  elsewhere: Alt+Space is a Hyprland submap (keyleader, leader.edn's :apps)
+  whose keys run rex -C ghostty-rex do; the minibuffer (M-x, picks, prompts)
+  and tiny fingers open in the Dusk launcher (rexg.model/overlay); the echo
+  line is a notification; tabs and agent states are the windows' titles in
+  Hyprland's group bar; and an agent that starts wanting the person rings
+  its window's bell, which Hyprland shows as urgent."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [rexg.hypr :as hypr]
             [rexg.main :as main]
@@ -94,7 +103,8 @@
   []
   (let [linked (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "ghostty-rex" "pane"))
         here (str (fs/normalize (fs/path (fs/parent (System/getProperty "babashka.config")) ".." ".." "configs" "ghostty-rex" "pane")))]
-    (some #(when (fs/exists? %) %) [linked here])))
+    ;; The copy beside this code first: it matches the code (a workspace's tests).
+    (some #(when (fs/exists? %) %) [here linked])))
 
 (defn ghostty-argv
   "The one Ghostty process every pane window lives in."
@@ -127,6 +137,49 @@
            (if (= block (:block (first (:tiles w))))
              (str (inc i) " " (or (model/tab-label m w) ""))
              (or (model/pane-title m block) "pane"))))))
+
+;; ---- what the panes cannot show: the minibuffer, tiny fingers, echoes ----
+
+(defn screen-lines
+  "The visible screen in terminal.format's text CONTENT, screen and
+  scrollback: its last ROWS lines."
+  [content rows]
+  (let [ls (str/split (str content) #"\n" -1)
+        ls (if (and (seq ls) (= "" (peek ls))) (pop ls) ls)]
+    (vec (take-last (max 1 rows) ls))))
+
+(defn dusk-request!
+  "One request on the Dusk shell's socket (desktop/lib/dusk/palette.clj)."
+  [req]
+  (let [path (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
+                  "/dusk-" (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") ".sock")]
+    (with-open [ch (java.nio.channels.SocketChannel/open (UnixDomainSocketAddress/of path))]
+      (let [out (Channels/newOutputStream ch)
+            in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))]
+        (.write out (.getBytes (str (pr-str req) "\n") "UTF-8"))
+        (.flush out)
+        (edn/read-string (.readLine in))))))
+
+(defn ask-overlay!
+  "Ask the person rexg.model/overlay O in the Dusk launcher and return the
+  chosen :value, the typed text, or nil. REXG_PICK_CMD (tests) is asked
+  instead: O's EDN on its stdin, the answer on its stdout."
+  [o]
+  (if-let [cmd (not-empty (System/getenv "REXG_PICK_CMD"))]
+    (not-empty (str/trim (:out (p/sh {:in (pr-str (dissoc o :token))} "bash" "-c" cmd))))
+    (let [reply (dusk-request! {:op :request :name :palette
+                                :args {:prompt (:prompt o) :free (:free o) :source "Rex" :entries (:entries o)}})]
+      (when-not (:ok reply) (throw (ex-info (str "Dusk: " (:error reply)) reply)))
+      (:value reply))))
+
+(defn echo!
+  "Show the model's echo line TEXT as a short notification (REXG_ECHO_FILE,
+  for tests, gets it as a line instead)."
+  [text]
+  (if-let [f (System/getenv "REXG_ECHO_FILE")]
+    (spit f (str text "\n") :append true)
+    (p/process ["notify-send" "-a" "Rex" "-t" "2500" "-h" "string:x-canonical-private-synchronous:rex-echo" "Rex" text]
+               {:out :discard :err :discard})))
 
 ;; ---- the hub ----
 
@@ -323,6 +376,7 @@
                             :let [c (get-in @app [:relays slot])
                                   t (window-title m block)]
                             :when (and c t (get-in @app [:found slot]) (not= t (get-in @app [:titles slot])))]
+                      (log "title" slot t)
                       (send! c \w (title-bytes t))
                       (swap! app assoc-in [:titles slot] t))
                     (when wm
@@ -378,11 +432,49 @@
                   :start-local-server (main/start-local! log)
                   :after (let [[ms ev] xs] (future (Thread/sleep ms) (put! ev)))
                   :windows/show (put! [:windows-show])
+                  ;; Tiny fingers and copies read the pane's text from Rex.
+                  :read-text (let [[what block] xs m (:m @app) sid (model/session-id m)]
+                               (when sid
+                                 (rex-send! (:current m) "com.superlogical.terminal.format"
+                                            {:session_id sid :block_id block :args {:format "text"}} [:win/text what block])))
                   (log "not in the windows mode" kind))))
             (step! [f & args]
               (let [[m outs] (apply f (:m @app) args)]
                 (swap! app assoc :m m)
-                (perform! outs)))
+                (perform! outs)
+                (surface!)))
+            (surface! []
+              ;; The model's minibuffer and tiny fingers go to the Dusk
+              ;; launcher, its echo line to a notification.
+              (let [m (:m @app)
+                    o (model/overlay m)
+                    e (:echo m)]
+                (when (and (nil? o) (seq e) (not= e (:echoed @app))) (echo! e))
+                (swap! app assoc :echoed e)
+                ;; An agent that starts wanting the person, in a pane not
+                ;; focused: a bell in its window, which Ghostty turns into an
+                ;; attention request, so Hyprland marks the window urgent.
+                (let [att (set (:attention m))
+                      fb (model/focused-block m)]
+                  (doseq [b att
+                          :when (and (not (contains? (:attended @app #{}) b)) (not= b fb))
+                          :let [c (get-in @routes [:block b :conn])]
+                          :when c]
+                    (log "attention" b)
+                    (send! c \d (.getBytes "\u0007" "UTF-8")))
+                  (swap! app assoc :attended att))
+                ;; The status line's other news: the server lost and back.
+                (let [conn (:conn (model/server m)) was (:conn-shown @app)]
+                  (when (and was (not= (= :up conn) (= :up was)))
+                    (echo! (if (= :up conn)
+                             (str (:label (model/server m)) " connected again")
+                             (str (:label (model/server m)) " not connected, reconnecting"))))
+                  (swap! app assoc :conn-shown conn))
+                (when (not= (:token o) (:asked @app))
+                  (swap! app assoc :asked (:token o))
+                  (when o
+                    (future (let [a (try (ask-overlay! o) (catch Exception ex (log "overlay" (ex-message ex)) nil))]
+                              (put! [:overlay (:token o) a])))))))
             (ticket! [block]
               ;; A fresh ticket for BLOCK's stream, now that its window sized it.
               (let [m (:m @app) sid (model/session-id m)]
@@ -427,8 +519,13 @@
                                          tag (when live? (get-in @app [:tags srv id]))]
                                      (when tag
                                        (swap! app update-in [:tags srv] dissoc id)
-                                       (if (= :win/sized (first tag))
-                                         (sized! (nth tag 1) (nth tag 2))
+                                       (case (first tag)
+                                         :win/sized (sized! (nth tag 1) (nth tag 2))
+                                         :win/text (let [[_ what block] tag
+                                                         [cols rows] (get-in @app [:sizes (slots/slot-of (:slots @app) block)] [80 24])]
+                                                      (if-let [content (:content (:ok result result))]
+                                                        (step! model/text-read what (screen-lines content rows) cols)
+                                                       (log "text" block (pr-str result))))
                                          (step! model/rex-response tag result))))
                          :event (when live? (step! model/rex-event srv (first more)))
                          :closed (do (log "lost" srv gen (first more))
@@ -455,6 +552,7 @@
                           (size! slot)))
                 :relay-closed (apply closed! xs)
                 :windows-show (step! #(model/refresh-streams (assoc % :parked #{})))
+                :overlay (let [[token answer] xs] (step! model/overlay-answer token answer))
                 :stream-msg (let [[block msg] xs]
                               (when (= "child_exited" (:type msg))
                                 (step! model/child-exited block (:exit_code msg 0))))
@@ -462,7 +560,15 @@
                                  (when (get-in @app [:streams block])
                                    (swap! app update :streams dissoc block)
                                    (log "stream closed" block why)
-                                   (step! model/stream-closed block)))
+                                   ;; Rex refusing the stream again and again (seen
+                                   ;; once after a reload): wait longer each time.
+                                   (let [n (if (str/includes? (str why) "rejected") (inc (get-in @app [:rejects block] 0)) 0)]
+                                     (swap! app assoc-in [:rejects block] n)
+                                     (if (pos? n)
+                                       (future (Thread/sleep (min 5000 (* 50 (bit-shift-left 1 (min n 7)))))
+                                               (put! [:stream-retry block]))
+                                       (step! model/stream-closed block)))))
+                :stream-retry (step! model/stream-closed (first xs))
                 :connect (step! model/connect (first xs))
                 :connected (let [[srv gen c] xs]
                              (swap! app assoc-in [:attempts [srv gen]] c)

@@ -244,12 +244,15 @@
 
           (:prompt msg)
           (let [command (get-in m [:invoked id]) m (update m :invoked dissoc id)]
-            (if origin
+            ;; Windows mode (:all-panes): every command arrives as rex do, from
+            ;; Alt+Space or the launcher, so its prompt opens here and the
+            ;; caller is answered.
+            (if (and origin (not (:all-panes m)))
               [m [(perform-reply (first origin) (second origin) {:error "the command needs arguments"})]]
               [(assoc m :minibuffer {:mode {:kind :prompt :command command :specs (mapv spec-of (:prompt msg)) :index 0
                                             :partial (or (:partial msg) {})}
                                      :input "" :selected 0})
-               []]))
+               (if origin [(perform-reply (first origin) (second origin) {:ok {}})] [])]))
 
           :else
           (let [[m outs] (apply-effects (update m :invoked dissoc id) (:effects msg))
@@ -834,6 +837,42 @@
       (if-let [t (and (not (:ctrl k)) (not (:alt k)) (not (:super k)) (:text k))]
         (if (#{"\r" "\t"} t) [m []] [(update m :minibuffer #(-> % (update :input str t) (assoc :selected 0))) []])
         [m []]))))
+
+(declare dispatch-key)
+
+(defn overlay
+  "What the windows mode (rexg.windows) shows outside the panes for M, which
+  draws no chrome: the minibuffer or tiny fingers as a pick list for the Dusk
+  launcher, or nil. :token names the question, so an answer to an older one
+  is dropped; :free asks for typed text rather than a choice."
+  [m]
+  (cond
+    (:hints m) (let [h (:hints m)]
+                 {:token [:hints (:block h) (:targets h)] :prompt "Copy" :free false
+                  :entries (vec (map-indexed (fn [i t] {:label (:text t) :value (str i) :shortcut (:hint t) :keys (:hint t)})
+                                             (:targets h)))})
+    (:minibuffer m) (let [mode (get-in m [:minibuffer :mode])
+                          spec (when (= :prompt (:kind mode)) (get (:specs mode) (:index mode)))
+                          free? (boolean (and spec (empty? (:choices spec)) (not (:complete spec))))]
+                      {:token [:mini mode] :prompt (str/trim (prompt-text m)) :free free?
+                       :entries (if free? []
+                                    (vec (map-indexed (fn [i [l _]] {:label l :value (str i)})
+                                                      (candidates (assoc-in m [:minibuffer :input] "")))))})))
+
+(defn overlay-answer
+  "The person's ANSWER to the overlay named TOKEN: an entry's :value, the typed
+  text when it was :free, or nil when they cancelled."
+  [m token answer]
+  (let [o (overlay m)]
+    (cond
+      (or (nil? o) (not= token (:token o))) [m []]
+      (nil? answer) (dispatch-key m {:key "escape"})
+      (:hints m) (if-let [t (get-in m [:hints :targets (parse-long answer)])]
+                   (reduce (fn [[m outs] c] (let [[m o] (hint-key m {:key (str c)})] [m (into outs o)]))
+                           [(assoc-in m [:hints :input] "") []] (:hint t))
+                   [(assoc m :hints nil) []])
+      (:free o) (mini-accept (update m :minibuffer assoc :input answer :selected 0))
+      :else (mini-accept (update m :minibuffer assoc :input "" :selected (or (parse-long answer) 0))))))
 
 (defn renderer-mode
   "rexg-render's mode line for pane BLOCK: BITS 1, its program wants mouse
