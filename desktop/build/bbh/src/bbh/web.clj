@@ -44,19 +44,29 @@
                     tool_calls)})))
 
 (def ^:private cache
-  "Each transcript's parsed messages by path. A transcript only grows, so its
-  size says whether the entry is current."
+  "Each transcript's parsed messages by path, the `cache-size` used last. A
+  transcript only grows, so its size says whether the entry is current."
   (atom {}))
+
+(def ^:private cache-size 32)
+
+(defn- cache! [dir entry]
+  (swap! cache (fn [c]
+                 (let [c (assoc c dir entry)]
+                   (if (> (count c) cache-size)
+                     (dissoc c (key (apply min-key (comp :used val) c)))
+                     c)))))
 
 (defn- messages-of [dir]
   (let [f (conversation/file dir :messages)
         size (if (fs/exists? f) (fs/size f) 0)
         entry (get @cache dir)]
     (if (= size (:size entry))
-      (:messages entry)
+      (do (cache! dir (assoc entry :used (System/nanoTime)))
+          (:messages entry))
       (try
         (let [messages (transcript/load-messages dir)]
-          (swap! cache assoc dir {:size size :messages messages})
+          (cache! dir {:size size :messages messages :used (System/nanoTime)})
           messages)
         (catch Exception _
           (:messages entry))))))
