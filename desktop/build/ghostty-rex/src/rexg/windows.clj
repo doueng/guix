@@ -1,5 +1,5 @@
 (ns rexg.windows
-  "ghostty-rex windows mode (T225 stage 2, docs/ghostty-rex-one-parser.html):
+  "ghostty-rex windows mode (T225, docs/ghostty-rex-one-parser.html):
   every Rex pane is a Ghostty window of its own, and Hyprland tiles them.
   Two parsers per pane, Rex's and that window's Ghostty; no rexg-render
   compositor and no chrome drawn by us.

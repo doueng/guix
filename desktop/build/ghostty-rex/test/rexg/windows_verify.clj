@@ -1,5 +1,5 @@
 (ns rexg.windows-verify
-  "The windows mode end to end (rexg.windows, T225 stage 2): the hub on the
+  "The windows mode end to end (rexg.windows, T225): the hub on the
   hidden test display (a headless sway) against a throwaway Rex server, one
   Ghostty process holding a window per pane. bb verify runs it after the
   one-window checks; bb verify:windows runs it alone.

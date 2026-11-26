@@ -1106,7 +1106,7 @@
     (e2e! root)
     (try (switch-timing! root) (catch Throwable e (check! "switch timing" false (ex-message e))))
     (try (image! root) (catch Throwable e (check! "image" false (ex-message e))))
-    ;; The windows mode (T225 stage 2), on a display of its own.
+    ;; The windows mode (T225), on a display of its own.
     (let [{:keys [exit out]} (p/sh {:dir here} (str (fs/which "bb")) "verify:windows")]
       (print out)
       (check! "the windows mode's checks (bb verify:windows)" (zero? exit) (last (str/split-lines (str out)))))

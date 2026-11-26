@@ -9,10 +9,10 @@
 // - Keep: M-x Client: reload replaces the hub; the windows stay and their
 //   relays connect again within 250 ms. The new hub waits 1.5 s before it
 //   plans, so it repoints the windows it has instead of opening new ones.
-//   An exec'd hub kept the old one's descriptors, so a relay that connected
-//   in the last instant hung on a socket nobody read (a zombie), and the new
-//   hub opened a second window for its pane. The hub now starts a new
-//   process and exits (Spawn).
+//   An exec'd hub would keep the old one's descriptors, so a relay that
+//   connected in the last instant hangs on a socket nobody reads (a zombie),
+//   and the new hub opens a second window for its pane. So the hub starts a
+//   new process and exits (Spawn).
 //
 // The 1.5 s grace is a timing assumption: settle waits for every live relay
 // that can reconnect.
@@ -123,7 +123,7 @@ module fixed {
       .expect(keepWindows and newWin and painted == Fits)
 }
 
-// The hub before W319's fix: exec'd, and streaming as soon as Rex gave a ticket.
+// A hub without either rule: exec'd, and streaming as soon as Rex gives a ticket.
 module before {
   import windows(Gate = false, Spawn = false).*
 
