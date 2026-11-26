@@ -83,7 +83,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <p class=subtitle>Sixteen short steps, from a pixel on your M1's panel to a plan for one program that would replace Hyprland, Dusk, the key daemons and Ghostty around Rex. Every number was taken on your machine on 25 November 2026 unless a note says where it came from.</p>
 <p>T232, Worker W311. An investigation: nothing in your live setup changed. Each claim is marked <span class=dim>(measured)</span>, <span class=dim>(inferred)</span> or <span class=dim>(guess)</span>. The spikes ran off your screen, in the hidden test display, and their scripts are in the evidence folder named in step 16.</p>
 <div class=contents><ol>
-<li><a href='#s1'>A picture is redrawn 60 times a second</a><li><a href='#s2'>Two chips: one draws, one shows</a><li><a href='#s3'>Many programs, one screen</a><li><a href='#s4'>Keys and the touchpad</a><li><a href='#s5'>The protocol grows by extensions</a><li><a href='#s6'>Your stack today</a><li><a href='#s7'>What it costs today</a><li><a href='#s8'>One keypress today</a><li><a href='#s9'>Building blocks for a compositor</a><li><a href='#s10'>Small compositors, measured</a><li><a href='#s11'>river: window placement as a separate program</a><li><a href='#s12'>Drawing a terminal yourself</a><li><a href='#s13'>What is special about Asahi</a><li><a href='#s14'>The combined design</a><li><a href='#s15'>What it would save, and what it would cost</a><li><a href='#s16'>Three options and a staged path</a>
+<li><a href='#s1'>A picture is redrawn 60 times a second</a><li><a href='#s2'>Two chips: one draws, one shows</a><li><a href='#s3'>Many programs, one screen</a><li><a href='#s4'>Keys and the touchpad</a><li><a href='#s5'>The protocol grows by extensions</a><li><a href='#s6'>Your stack today</a><li><a href='#s7'>What it costs today</a><li><a href='#s8'>One keypress today</a><li><a href='#s9'>Building blocks for a compositor</a><li><a href='#s10'>Small compositors, measured</a><li><a href='#s11'>river: window placement as a separate program</a><li><a href='#s12'>Drawing a terminal yourself</a><li><a href='#s13'>What is special about Asahi</a><li><a href='#s14'>The combined design</a><li><a href='#s15'>What it would save, and what it would cost</a><li><a href='#s16'>Three options and a staged path</a><li><a href='#s17'>Results: carrying out the plan</a>
 </ol></div>
 
 <section id=s1>
@@ -365,6 +365,24 @@ Name="ydotoold virtual device"</code></pre>
 <p><b>My pick:</b> stage 0 and option 1 now. Option 2 as a weekend experiment, since the spike says bb can do the policy. Plan 3a only after option 2 passes its gate, and do not plan 3b.</p>
 <p>The spikes and raw numbers are in the evidence folder: <code>/home/engstrand/.local/state/bbh/workflows/20261125-154042-983-investigation/evidence</code> </p>
 <p class=so><b>So:</b> climb one rung at a time; the gates, not the vision, decide how far.</p>
+</section>
+
+<section id=s17>
+<h2>17. Results: carrying out the plan</h2>
+<p>The plan above, carried out from 26 November 2026 (T232, Worker W322). Each step has its numbers here and its raw data in the evidence folder: <code>/home/engstrand/.local/state/bbh/workflows/20261126-112753-209-change/evidence</code> </p>
+
+<h3 id=s17-1>Step 1: blur and shadows off, measured</h3>
+<p>Hyprland's blur and shadows were switched off in the live session to measure their cost. You chose to keep blur, so <code>/home/engstrand/guix/desktop/configs/hypr/hyprland.lua</code> turns off only the shadows. Rounded corners stay. To measure, a script switched both effects on and off every 60 seconds, eight times each, while you worked as usual, and read Hyprland's CPU time from /proc. The effects were never off and on at the same moment, so whatever you did ran under both settings <span class=dim>(measured)</span>.</p>
+<table><tr><th>Hyprland, live session</th><th class=r>effects on</th><th class=r>effects off</th></tr>
+<tr><td>share of a core, median of 8 one-minute blocks</td><td class=r>8.45%</td><td class=r>6.35%</td></tr>
+<tr><td>mean</td><td class=r>8.6%</td><td class=r>6.3%</td></tr>
+<tr><td>lowest and highest block</td><td class=r>7.7 to 9.6%</td><td class=r>4.8 to 7.1%</td></tr>
+<tr><td>render time per frame, Hyprland's own overlay</td><td class=r>2.16&nbsp;ms</td><td class=r>1.45&nbsp;ms</td></tr></table>
+<p>In every one of the eight pairs, the minute with effects off cost less, by 0.7 to 4.8 points; the median saving is 2.1 points of a core, about a quarter of Hyprland's CPU. Each frame took about a third less time to draw. Both settings ran at 60 frames a second. The render times are a single 6-second reading of each setting, so treat them as rough.<span class=sn></span><span class=sidenote>Chrome's own CPU swung between 19% and 180% a minute during the run, so the comparison rests on the pairing, not on a quiet machine.</span></p>
+<p><b>Caution, learned the hard way.</b> Reading frame times needs Hyprland's debug overlay. The third time it was turned on while grim took a screenshot, Hyprland 0.55.4 deadlocked: its main thread stopped in a futex wait and the screen froze until Hyprland restarted <span class=dim>(measured)</span>. Do not toggle <code>debug:overlay</code> on a live session.</p>
+<p><b>To switch them:</b> set <code>shadow.enabled</code> or <code>blur.enabled</code> in hyprland.lua (Hyprland reloads it on save), or for the running session only:</p>
+<pre>hyprctl eval 'hl.config({decoration={blur={enabled=false},shadow={enabled=true}}})'</pre>
+<p class=so><b>So:</b> the effects cost Hyprland about 2 of its 8.5% of a core. The rest is the work of drawing the frames themselves.</p>
 </section>
 
 <section id=whole>

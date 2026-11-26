@@ -6,7 +6,8 @@ hl.config({
   general = { gaps_in = 5, gaps_out = 9, border_size = 0, layout = "dwindle" },
   decoration = {
     rounding = 11,
-    shadow = { enabled = true, range = 11 },
+    -- Shadows off; blur kept by choice. Both together cost about 2 of Hyprland's 8.5% of a core (docs/own-compositor.html section 17).
+    shadow = { enabled = false, range = 11 },
     blur = { enabled = true, size = 4, passes = 2 },
   },
   animations = { enabled = false },
