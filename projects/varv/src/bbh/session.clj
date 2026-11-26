@@ -160,8 +160,8 @@
   "Start the REPL, load init and replay the checkpoint. Returns a problem description or nil."
   [s]
   (let [{:keys [repl-dir init cwd env]} @s
-        conn (repl/start! {:dir repl-dir :cwd cwd
-                           :env env})
+        conn (repl/start! {:dir repl-dir :cwd cwd :env env
+                           :heap (get-in @s [:manifest :repl-heap] (:repl-heap repl/defaults))})
         r (when (and init (fs/exists? init))
             (repl/eval! conn (str "(load-file " (pr-str (str init)) ")") 30000))]
     (swap! s assoc :repl conn :repl-ns "user" :checkpoint (checkpoint/replay! (checkpoint-path s) conn))
@@ -182,6 +182,13 @@
                  (str " These failed on replay and were dropped: "
                       (str/join "; " (map (fn [[source err]] (str source " (" err ")")) failed)))))
           :else "live definitions are gone and init.clj was reloaded.")))
+
+(defn- collect-garbage!
+  "Have the REPL collect garbage while no one waits on it, so it gives back the
+  heap a big evaluation left behind (docs/bbh-memory.html)."
+  [s]
+  (when-let [conn (:repl @s)]
+    (future (repl/call conn "(System/gc)" 10000))))
 
 (defn restart-repl! [s]
   (some-> (:repl @s) repl/kill!)
@@ -735,7 +742,8 @@
             (let [limited (try (run-turn! s)
                                (catch Exception e
                                  (finish! {:status "error" :error (ex-message e)})
-                                 (throw e)))]
+                                 (throw e))
+                               (finally (collect-garbage! s)))]
               (finish! (cond (:interrupted @s) {:status "interrupted"}
                              limited {:status "limited" :error (:text (:limit @s))})))
             (if (:interrupted @s) :cancelled :end-turn)))))))
