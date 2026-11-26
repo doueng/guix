@@ -1,7 +1,7 @@
 (ns bbh.super.sessions
   "The bbh sessions Workers run in, and reaping them when their Worker ends.
   A session is `bbh.main acp --id <conversation>`, which Emacs starts as its
-  own process group: the ACP server, its nREPL, claude and the MCP server. A
+  own process group: the ACP server, its nREPL and claude. A
   finished Worker's session idles at about 300 MB until killed, and about 22 of
   them held 7.6 GB when the laptop froze (T108). Killing the group ends all of
   it; the transcript stays on disk and in its Emacs buffer."

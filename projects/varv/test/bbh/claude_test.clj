@@ -47,9 +47,12 @@
           (is (= "=> 42" (:text (last (filter #(= :tool-result (:type %)) @events)))))
           (is (= ["tool" "assistant" "user" "assistant" "tool" "assistant"]
                  (mapv :role (take-last 6 (:messages @s)))))
-          (let [server (get-in @s [:bridge :server])]
+          (let [url (get-in @s [:bridge :url])]
             (session/close! s)
-            (is (.isClosed server)))
+            (is (thrown? java.net.ConnectException
+                         (.send (java.net.http.HttpClient/newHttpClient)
+                                (-> (java.net.http.HttpRequest/newBuilder (java.net.URI. url)) (.build))
+                                (java.net.http.HttpResponse$BodyHandlers/discarding)))))
           (finally (session/close! s)))))))
 
 (defn- with-recorded-cli [f]

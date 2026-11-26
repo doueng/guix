@@ -27,8 +27,7 @@
 
 (deftest a-session-is-found-by-its-acp-argv
   (is (= "super-W7" (sessions/conversation-of ["bb" "--config" "x/bb.edn" "-m" "bbh.main" "acp" "--id" "super-W7"])))
-  (is (= "router" (sessions/conversation-of ["bb" "-m" "bbh.main" "acp" "--id" "router"])))
-  (is (nil? (sessions/conversation-of ["bb" "-m" "bbh.mcp"])))
+  (is (= "router" (sessions/conversation-of ["bb" "-Xmx64m" "--config" "x/bb.edn" "-m" "bbh.main" "acp" "--id" "router"])))
   (is (nil? (sessions/conversation-of ["bb" "-m" "bbh.main" "super" "serve" "--id" "x"]))))
 
 (def ^:private state
