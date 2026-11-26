@@ -15,7 +15,13 @@ npm run e2e           # headless flatpak Chrome over test/fixtures
 npm run bombadil      # property run over the fixtures (Bombadil from the guix repo)
 bb test               # tests + release builds + no-eval check + load and guide checks (make lint runs it)
 bb e2e                # the e2e suites (make verify ONLY=chrome-extensions runs them)
+bb backdrop           # no white outside the Vomnibar box: every route, page kind and color scheme, headed Chrome on a test display (~6 min; make verify runs it)
 ```
+
+The Vomnibar frame and ui.html both declare `color-scheme: light dark`. Chrome paints an iframe an opaque canvas
+(white for a light document) whenever the frame element's color-scheme differs from its document's, and
+`normal` on the element follows the page's color-scheme meta (github.com has `light dark`), so neither side may be
+left to the page. `bb backdrop` checks it, `PAGES=name=url,... bb backdrop` on real sites.
 
 Layout: `src/vimium_cljs/{keys,commands,config,hints,exclusions,rank}.cljs` are pure and tested;
 `bg/` is the service worker, `content/` the content script, `ui/` the Vomnibar, help and offscreen pages. `ext/` is the unpacked extension.

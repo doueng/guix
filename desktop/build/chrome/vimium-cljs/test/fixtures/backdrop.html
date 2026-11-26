@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>backdrop</title>
+<script>
+  // ?bg=#111&scheme=dark&meta=dark&iframes=1: the page's background, its color-scheme in CSS and in a meta tag,
+  // and whether it styles every iframe.
+  const q = new URLSearchParams(location.search), s = document.createElement('style');
+  s.textContent = `html, body { margin: 0; height: 100%; background: ${q.get('bg') || '#dcdcdc'}; }`
+    + (q.get('scheme') ? `:root { color-scheme: ${q.get('scheme')}; }` : '')
+    + (q.get('iframes') ? 'iframe { background: #fff !important; color-scheme: light !important; border: 2px solid #fff !important; }' : '');
+  document.head.append(s);
+  if (q.get('meta')) document.head.append(Object.assign(document.createElement('meta'), { name: 'color-scheme', content: q.get('meta') }));
+</script>
+</head>
+<body>
+<p style="padding: 12px; margin: 0; color: #888">Backdrop fixture</p>
+</body>
+</html>

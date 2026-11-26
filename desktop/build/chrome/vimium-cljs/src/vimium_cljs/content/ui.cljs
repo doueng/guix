@@ -17,7 +17,9 @@
 .vimiumHintMarker span { color: #302505; text-transform: uppercase; }
 .vimiumHintMarker .matchingCharacter { color: #d4ac3a; }
 .vimiumHintMarker.hidden { display: none; }
-iframe.ui { position: fixed; z-index: 2147483647; border: 0; background: transparent; color-scheme: normal; }
+/* The same explicit color-scheme as ui.html's root: when they differ Chrome paints the frame an opaque canvas, and
+   normal here would follow the page's color-scheme meta (github.com has light dark). */
+iframe.ui { position: fixed; z-index: 2147483647; border: 0; background: transparent; color-scheme: light dark; }
 iframe.vomnibar { left: 50%; top: 54px; width: min(964px, calc(80vw + 64px)); height: 600px; transform: translateX(-50%); }
 iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh; transform: translateX(-50%); }
 .mode { position: fixed; left: 8px; bottom: 8px; z-index: 2147483646; pointer-events: none; user-select: none;

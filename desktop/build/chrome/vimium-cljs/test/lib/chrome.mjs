@@ -10,11 +10,11 @@ const chromeBin = process.env.CHROME || (flatpak ? null : ['chromium', 'chromium
 export const available = !!(flatpak || chromeBin);
 
 // headed: a real window, only inside desktop/bin/test-display so it never reaches the user's screen.
-export async function launch({ port, width = 1024, height = 768, ext = join(ROOT, 'ext'), headed = false, flags: extra = [] } = {}) {
+export async function launch({ port, width = 1024, height = 768, ext = join(ROOT, 'ext'), headed = false, gpu = false, flags: extra = [] } = {}) {
   if (headed && !process.env.TEST_DISPLAY) throw new Error('headed Chrome runs only inside a test display: test-display -- node ...');
   const profile = mkdtempSync(join(tmpdir(), 'vimium-cljs-e2e-'));
   const flags = [
-    ...(headed ? ['--ozone-platform=wayland'] : ['--headless=new']), `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu',
+    ...(headed ? ['--ozone-platform=wayland'] : ['--headless=new']), `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', ...(gpu ? [] : ['--disable-gpu']),
     '--disable-sync', '--disable-background-networking', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
     `--window-size=${width},${height}`, '--js-flags=--max-old-space-size=512',
     ...(port ? [`--remote-debugging-port=${port}`, '--remote-allow-origins=*'] : []),
