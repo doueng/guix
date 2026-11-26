@@ -1,0 +1,149 @@
+#!/usr/bin/env bb
+;; rex-restart: restart the local Rex server without losing a pane (T219).
+;; make refresh runs it when the server lacks the Guix session env, such as
+;; SSL_CERT_FILE, or runs an old Rex.
+;;
+;;   rex-restart            save, stop, start with the session env, check
+;;   rex-restart --dry-run  print what it would keep and the env it would pass
+;;
+;; rex server stop is a clean shutdown: Rex saves every session, window and
+;; pane, and the next server restores them and starts each pane's program
+;; again through the resume rules in ~/.config/rex/init.lua. A plain fish pane
+;; comes back as a new fish in the same place and directory. The new server
+;; gets the environment of the running ghostty-rex client, or else of the
+;; compositor, minus what describes one terminal, as rexg.main/start-local!
+;; passes it. Then every session and pane must be back, each program running
+;; again and SSL_CERT_FILE in the server's env, or it exits 1 saying what is
+;; missing.
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[cheshire.core :as json]
+         '[clojure.string :as str])
+(classpath/add-classpath (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." "lib"))))
+(require '[session])
+
+(def rex (or (System/getenv "REX_RESTART_REX") "rex"))
+
+(def own-rex-env
+  "Where this rex CLI finds its server, kept when a call replaces the env:
+  REX_RUNTIME_DIR and REX_HOME point a test at a throwaway server."
+  (into {} (filter (comp #{"REX_RUNTIME_DIR" "REX_HOME" "REX_CONFIG"} key)) (System/getenv)))
+
+(defn run [& args]
+  (let [[opts args] (if (map? (first args)) [(first args) (rest args)] [{} args])
+        opts (cond-> opts (:env opts) (update :env merge own-rex-env))]
+    (try (apply p/sh (merge {:continue true :in ""} opts) rex "--autostart=false" args)
+         (catch Exception e {:exit 127 :out "" :err (ex-message e)}))))
+
+(defn rex-json [& args]
+  (let [{:keys [exit out]} (apply run args)]
+    (when (zero? exit) (json/parse-string out true))))
+
+(defn rd
+  "A /proc file's text; slurp reads its size, which /proc reports as 0, and fails."
+  [path]
+  (String. (java.nio.file.Files/readAllBytes (fs/path path))))
+
+(defn environ [pid]
+  (try (into {} (keep #(let [[k v] (str/split % #"=" 2)] (when (and (seq k) v) [k v])))
+             (str/split (rd (str "/proc/" pid "/environ")) #"\x00"))
+       (catch Exception _ nil)))
+
+(defn procs []
+  (for [d (fs/list-dir "/proc")
+        :let [pid (parse-long (str (fs/file-name d)))]
+        :when pid
+        :let [argv (try (remove str/blank? (str/split (rd (str d "/cmdline")) #"\x00")) (catch Exception _ nil))
+              ppid (try (some->> (rd (str d "/status")) (re-find #"(?m)^PPid:\s+(\d+)") second parse-long)
+                        (catch Exception _ nil))]
+        :when (seq argv)]
+    {:pid pid :ppid ppid :argv (vec argv) :name (-> (first argv) (str/replace #".*/" "") (str/replace #"^-" ""))}))
+
+(defn server-env?
+  "The variables a new server gets: rexg.main/server-env?, kept in step."
+  [k]
+  (not (or (#{"TERM" "TERMINFO" "TERM_PROGRAM" "TERM_PROGRAM_VERSION" "PWD" "OLDPWD"
+              "SHLVL" "_" "INSIDE_EMACS"} k)
+           (re-find #"^(REX_|REXG_|GHOSTTY_)" k))))
+
+(defn session-env
+  "[where env] for the new server: the env of a ghostty-rex client holding
+  SSL_CERT_FILE, else of Hyprland or river, with the live Wayland and
+  Hyprland names. With REX_RESTART_OWN_ENV set, a test's, its own."
+  [ps]
+  (let [ok #(when (get % "SSL_CERT_FILE") %)
+        own (when (System/getenv "REX_RESTART_OWN_ENV") (some->> (ok (into {} (System/getenv))) (vector "this process")))
+        client (some #(when (some (fn [a] (str/ends-with? a "build/ghostty-rex/bb.edn")) (:argv %))
+                        (some->> (environ (:pid %)) ok (vector (str "ghostty-rex client " (:pid %)))))
+                     ps)
+        wm (some #(when (#{"Hyprland" "river"} (:name %))
+                    (some->> (environ (:pid %)) ok (vector (str (:name %) " " (:pid %)))))
+                 ps)]
+    (when-let [[where env] (or own client wm)]
+      [where (into {} (filter (comp server-env? key)) (merge env (session/wayland-env)))])))
+
+(defn programs
+  "What runs in the server's panes: each child's name, and for a shell its
+  children's, as a count by name. An idle shell counts as shell, since a
+  restored pane may start another one than it ran."
+  [ps pid]
+  (let [kids (group-by :ppid ps)]
+    (frequencies
+     (for [c (get kids pid)
+           n (if (#{"fish" "bash" "sh" "zsh"} (:name c))
+               (or (seq (map :name (get kids (:pid c)))) ["shell"])
+               [(:name c)])]
+       (str/replace n #"^\.(.*)-real$" "$1")))))
+
+(defn snapshot []
+  (let [st (rex-json "server" "status" "--json")
+        sessions (:sessions (rex-json "ls" "--json"))]
+    (when st
+      {:pid (:pid st)
+       :sessions (into {} (for [{:keys [session_id label]} sessions]
+                            [label (count (:blocks (rex-json "block" "ls" "-s" session_id "--json")))]))
+       :programs (programs (procs) (:pid st))})))
+
+(defn wait-for [ms f]
+  (loop [t 0]
+    (or (try (f) (catch Exception _ nil))
+        (when (< t ms) (Thread/sleep 250) (recur (+ t 250))))))
+
+(defn missing
+  "What BEFORE had that AFTER lacks, as lines."
+  [before after]
+  (concat
+   (for [[l n] (:sessions before) :let [m (get-in after [:sessions l] 0)] :when (< m n)]
+     (str "session " l ": " m " of " n " panes"))
+   (for [[p n] (:programs before) :let [m (get-in after [:programs p] 0)] :when (< m n)]
+     (str "program " p ": " m " of " n))))
+
+(defn fail [& msg]
+  (binding [*out* *err*] (println (str "rex-restart: " (apply str msg))))
+  (System/exit 1))
+
+(let [dry? (some #{"--dry-run"} *command-line-args*)
+      before (or (snapshot) (fail "no local Rex server answers; the next ghostty-rex window starts one"))
+      [where env] (or (session-env (procs)) (fail "no ghostty-rex client, Hyprland or river holds SSL_CERT_FILE to start the server from"))]
+  (println (str "server " (:pid before) ": " (count (:sessions before)) " sessions, "
+                (reduce + (vals (:sessions before))) " panes; programs "
+                (str/join " " (for [[p n] (sort (:programs before))] (if (> n 1) (str p "x" n) p)))))
+  (println (str "env from " where ": " (count env) " variables"))
+  (when dry? (System/exit 0))
+  (let [old (:pid before)
+        {:keys [exit err]} (run "server" "stop")]
+    (when-not (zero? exit) (fail "rex server stop: " (str/trim err)))
+    (or (wait-for 15000 #(not (fs/exists? (str "/proc/" old))))
+        (fail "server " old " still runs 15 s after rex server stop"))
+    ;; The ghostty-rex client starts it too as soon as it sees it gone, from
+    ;; the same env; rex server start does nothing when one already answers.
+    (let [{:keys [exit err]} (apply run {:env env} "server" "start" (mapcat #(vector "--env" %) (sort (keys env))))]
+      (when-not (zero? exit) (fail "rex server start: " (str/trim err))))
+    (let [after (wait-for (or (some-> (System/getenv "REX_RESTART_WAIT_MS") parse-long) 30000) #(let [s (snapshot)] (when (and s (empty? (missing before s))) s)))
+          after (or after (snapshot))
+          new-env (some-> after :pid environ)]
+      (cond (nil? after) (fail "no Rex server answers after the restart")
+            (not (get new-env "SSL_CERT_FILE")) (fail "server " (:pid after) " started without SSL_CERT_FILE")
+            (seq (missing before after)) (fail "server " (:pid after) " is missing " (str/join "; " (missing before after)))
+            :else (println (str "server " (:pid after) ": every session, pane and program is back, with SSL_CERT_FILE"))))))

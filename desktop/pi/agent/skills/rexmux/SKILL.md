@@ -141,7 +141,8 @@ events; stop it when done.
 - Close only panes you created (`rexctl close block:...`), and tabs only with
   the person's say-so. Never close a session or kill Rex.
 - Never run `rex server stop` or restart, and never kill the rex process: it ends
-  every program in every pane. `rex server status`/`stop` ignore `REX_SERVER` and
+  every program in every pane. Only `rex-restart`, which make refresh runs,
+  restarts it and checks each pane came back. `rex server status`/`stop` ignore `REX_SERVER` and
   act on the real server.
 - Experiments go to a throwaway server, never the person's:
   `desktop/build/rexmux/test/rexmux/testserver.clj` starts one on a temp socket;

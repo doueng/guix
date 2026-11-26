@@ -213,16 +213,24 @@
     (let [f (assoc base :extensions [{:name "vim" :src ["src/a.cljs" 300] :built-ms 200}])]
       (and (= [:bin "ext-reload" "vim"] (get-in (row f "ext:vim") [:fix :run]))
            (not (stale? (row (assoc-in f [:stamps "ext:vim"] 400) "ext:vim")))))]
-   ["a Rex server without SSL_CERT_FILE is stale and names how to fix it; with it, fresh"
+   ["a Rex server without SSL_CERT_FILE is stale and make refresh runs rex-restart; with it, fresh"
     (let [r (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? false} {:label "Emacs daemon" :pid 8 :ok? true}]) "ca-env")]
-      (and (stale? r) (not (auto? r)) (str/includes? (:why r) "Rex server 7")
-           (str/includes? (get-in r [:fix :cmd]) "rex server restart")
+      (and (stale? r) (= [:bin "rex-restart"] (get-in r [:fix :run])) (str/includes? (:why r) "Rex server 7")
+           (str/includes? (get-in r [:fix :cmd]) "rex-restart")
            (not (stale? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? true}]) "ca-env")))))]
+   ["an Emacs daemon without SSL_CERT_FILE too leaves the row to you"
+    (not (auto? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? false} {:label "Emacs daemon" :pid 8 :ok? false}]) "ca-env")))]
+   ["a compositor without REX_AUTOSTART=false is stale until a re-login; with it, fresh; none, no row"
+    (let [r #(row (assoc base :ca-env [{:label "Hyprland" :pid 5 :ok? true :autostart-off? %} {:label "Rex server" :pid 7 :ok? true}]) "rex-autostart")]
+      (and (stale? (r false)) (not (auto? (r false))) (str/includes? (:why (r false)) "Hyprland 5")
+           (not (stale? (r true)))
+           (nil? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? true}]) "rex-autostart"))))]
    ["the parents of panes, buffers and services are told apart by argv"
-    (= ["Rex server" "Emacs daemon" "Home Shepherd" nil]
+    (= ["Rex server" "Emacs daemon" "Home Shepherd" "river" nil]
        (map stale/env-holder [["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "u"]
                               ["/h/.guix-home/profile/bin/emacs" "--fg-daemon=bbh-super"]
                               ["guile" "/gnu/store/x-shepherd-for-home-1.0.9/bin/shepherd" "--silent"]
+                              ["/gnu/store/x-river/bin/river"]
                               ["rex" "ls"]]))]
    ["summary splits what refresh fixes from what needs you"
     (let [s (stale/summary (stale/assess (-> (with-service base :home "view" :exe old-bb)
@@ -259,6 +267,8 @@
 (put! (str fake "/proc/47/environ") "HOME=/home/me\u0000PATH=/bin\u0000")
 (proc! 48 ["/bin/emacs" "--fg-daemon=x"] 100 "/nonexistent")
 (put! (str fake "/proc/48/environ") "HOME=/home/me\u0000SSL_CERT_FILE=/c.crt\u0000")
+(proc! 50 ["/gnu/store/x-river/bin/river"] 100 "/nonexistent")
+(put! (str fake "/proc/50/environ") "SSL_CERT_FILE=/c.crt\u0000REX_AUTOSTART=false\u0000")
 (put! (str repo "/desktop/build/bbh/bb.edn") "{:paths [\"src\"]}")
 (put! (str repo "/desktop/build/bbh/src/bbh/main.clj") "(ns bbh.main (:require [bbh.acp :as acp]))\n(defn web [] ((requiring-resolve 'bbh.lazy/f)))")
 (put! (str repo "/desktop/build/bbh/src/bbh/acp.clj") "(ns bbh.acp \"Not bbh.heavy.\")\n(def sessions (atom {}))")
@@ -313,8 +323,11 @@
         (let [g (first (collect/ghostty ctx (:procs facts)))]
           (and (= "font-size = 9" (:snapshot g)) (= ["command"] (:pending g)))))]
    ["a pane parent's environ without SSL_CERT_FILE makes the ca-env row stale"
-    (and (= #{[47 false] [48 true]} (set (map (juxt :pid :ok?) (:ca-env facts))))
+    (and (= #{[47 false] [48 true] [50 true]} (set (map (juxt :pid :ok?) (:ca-env facts))))
          (stale? (crow "ca-env")))]
+   ["a compositor's REX_AUTOSTART=false is read from its environ"
+    (and (= [true] (keep #(when (= 50 (:pid %)) (:autostart-off? %)) (:ca-env facts)))
+         (not (stale? (crow "rex-autostart"))))]
    ["bbh code is mapped to what loads it: requires, requiring-resolve and init.clj's requires"
     (let [{:keys [loads]} (:bbh facts)
           f #(str "desktop/build/bbh/src/bbh/" % ".clj")]

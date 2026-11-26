@@ -72,14 +72,15 @@
 
 (defn ca-env
   "For each process stale/env-holder names whose environ we may read, whether it
-  holds SSL_CERT_FILE."
+  holds SSL_CERT_FILE, and whether it sets REX_AUTOSTART=false."
   [ctx procs]
   (vec (for [{:keys [pid argv]} procs
              :let [label (stale/env-holder argv)]
              :when label
              :let [env (slurp-or (path ctx "proc" (str pid) "environ") nil)]
              :when env]
-         {:label label :pid pid :ok? (boolean (re-find #"(^|\x00)SSL_CERT_FILE=" env))})))
+         {:label label :pid pid :ok? (boolean (re-find #"(^|\x00)SSL_CERT_FILE=" env))
+          :autostart-off? (boolean (re-find #"(^|\x00)REX_AUTOSTART=false(\x00|$)" env))})))
 
 (defn services
   "Running Shepherd services with a process: [{:scope :name :pid :command}]."

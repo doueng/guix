@@ -103,7 +103,7 @@
 (defn rex-clients
   "IDs of the ghostty-rex clients connected to Rex."
   []
-  (let [{:keys [exit out]} (run ["rex" "client" "ls" "--json"])]
+  (let [{:keys [exit out]} (run ["rex" "--autostart=false" "client" "ls" "--json"])]
     (if-not (zero? exit)
       #{}
       (set (keep #(when (and (= "ghostty-rex" (get-in % ["info" "label"])) (= "connected" (get % "connection_state")))
@@ -116,7 +116,7 @@
   new client has attached."
   []
   (let [before (rex-clients)
-        r (run ["rex" "-C" "ghostty-rex" "do" "mx.client.reload"] {:extra-env env})]
+        r (run ["rex" "--autostart=false" "-C" "ghostty-rex" "do" "mx.client.reload"] {:extra-env env})]
     (if (or (zero? (:exit r)) (not (str/includes? (str (:err r) (:out r)) "lost its connection")))
       r
       (loop [n 0]

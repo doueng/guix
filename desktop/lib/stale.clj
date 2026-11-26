@@ -32,7 +32,7 @@
    {:id "emacs" :label "Emacs daemons" :service "bbh-emacs" :argv0 #"^\.?emacs(-[0-9.]+-real)?$" :arg #"^--(fg-|bg-)?daemon"
     :fix {:cmd "restart Emacs (herd restart bbh-emacs for the super-agent's)" :manual "restart Emacs"}}
    {:id "rex-server" :label "Rex server" :argv0 #"^rex$" :arg #"^server$"
-    :fix {:cmd "rex server stop; the next window starts a new one" :manual "closes every Rex session"}}
+    :fix {:cmd "rex-restart" :run [:bin "rex-restart"]}}
    {:id "ghostty-rex" :label "ghostty-rex client" :arg #"build/ghostty-rex/bb\.edn$"
     :sources ["desktop/build/ghostty-rex/src/**" "desktop/build/ghostty-rex/bb.edn" "desktop/build/rexmux/sidecar/**"
               "desktop/lib/mux.clj" "desktop/configs/ghostty-rex/config.edn"]
@@ -339,13 +339,15 @@
     (cond (and (= base "rex") (str/includes? s "server run")) "Rex server"
           (and (str/starts-with? base "emacs") (re-find #"--(fg-|bg-)?daemon" s)) "Emacs daemon"
           (str/includes? s "shepherd-for-home") "Home Shepherd"
-          (= base "Hyprland") "Hyprland")))
+          (= base "Hyprland") "Hyprland"
+          (= base "river") "river")))
 
 (def ca-fix
-  {"Rex server" "rex server restart, which ends its panes; meanwhile a new fish pane loads them itself"
+  {"Rex server" "rex-restart, which saves every pane, starts the server again with the session env and checks each pane and program came back"
    "Emacs daemon" "restart Emacs from a shell that has them"
    "Home Shepherd" "log out and in"
-   "Hyprland" "log out and in"})
+   "Hyprland" "log out and in"
+   "river" "log out and in"})
 
 (defn ca-env-row
   "Whether the processes everything else starts from hold SSL_CERT_FILE: without
@@ -359,8 +361,26 @@
              (assoc :state :stale
                     :why (str (str/join ", " (map #(str (:label %) " " (:pid %)) bad))
                               (if (next bad) " lack" " lacks") " SSL_CERT_FILE, so git and jj in their children fail certificate checks")
-                    :fix {:cmd (str/join "; " (distinct (map #(str (:label %) ": " (ca-fix (:label %))) bad)))
-                          :manual "restart them from the Guix session env"}))))))
+                    :fix (cond-> {:cmd (str/join "; " (distinct (map #(str (:label %) ": " (ca-fix (:label %))) bad)))
+                                  :manual "restart them from the Guix session env"}
+                           (every? #(= "Rex server" (:label %)) bad) (assoc :run [:bin "rex-restart"]))))))))
+
+(defn rex-autostart-row
+  "Whether the compositor's session sets REX_AUTOSTART=false. Any rex command
+  with autostart on, such as a key binding or rex typed in a plain Ghostty,
+  starts a missing server with Rex's allowlist of the env, without
+  SSL_CERT_FILE (T219); only ghostty-rex and rex-restart start it with the
+  whole session env."
+  [{:keys [ca-env]}]
+  (when-let [wm (seq (filter #(#{"Hyprland" "river"} (:label %)) ca-env))]
+    (let [bad (remove :autostart-off? wm)]
+      (row (cond-> {:id "rex-autostart" :label "Rex autostart off in the session env" :group :session
+                    :running (if (seq bad) "REX_AUTOSTART unset" "REX_AUTOSTART=false")}
+             (seq bad)
+             (assoc :state :stale
+                    :why (str (str/join ", " (map #(str (:label %) " " (:pid %)) bad))
+                              " started before Home set REX_AUTOSTART=false, so a rex command can start a Rex server without SSL_CERT_FILE")
+                    :fix {:cmd "log out and in" :manual "re-login"}))))))
 
 (defn links-row [{:keys [links]}]
   (when links
@@ -486,7 +506,7 @@
                          (into (map :pid (apply concat (vals procs-of))))
                          (into (keep #(when (bbh-role (:argv %)) (:pid %)) (:procs facts))))]
     (vec (concat [(boot-row facts) (system-row facts) (home-row facts)]
-                 (keep identity [(links-row facts) (ca-env-row facts) (obs-row facts)])
+                 (keep identity [(links-row facts) (ca-env-row facts) (rex-autostart-row facts) (obs-row facts)])
                  (service-rows facts claimed)
                  (keep #(component-row facts % procs-of) components)
                  (doom-rows facts)
