@@ -22,7 +22,7 @@
               (some-> (try (fs/real-path (fs/path (System/getenv "HOME") ".local/bin/bbh")) (catch Exception _ nil))
                       fs/parent fs/parent fs/parent str)
               here))
-(require '[stale] '[stale.collect :as collect] '[session])
+(require '[stale] '[stale.collect :as collect] '[session] '[obs.span :as span])
 
 (defn run [argv & [opts]]
   (try (apply p/sh (merge {:continue true :in ""} opts) argv)
@@ -203,6 +203,8 @@
        (let [t0 (System/currentTimeMillis)
              _ (do (print (str "refresh: " (:label r) ": " (get-in r [:fix :cmd]) " ... ")) (flush))
              {:keys [exit out err scheduled]} (perform! (get-in r [:fix :run]))]
+         (span/record! "stale.refresh-fix" t0 (- (System/currentTimeMillis) t0)
+                       {:status (if (zero? exit) "ok" "error") :attrs {:component (:id r) :cmd (get-in r [:fix :cmd])}})
          (cond (not (zero? exit)) (println (str "failed: " (str/trim (str err out))))
                scheduled (println scheduled)
                :else (do (collect/stamp! ctx (or (get-in r [:fix :stamp]) (:id r)) t0) (println "ok")))

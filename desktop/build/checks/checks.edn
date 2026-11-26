@@ -22,6 +22,10 @@
            "desktop/bin/reader-push"]
    :checks ["make lint" "bb desktop/build/builder/test.bb"]
    :slow ["make builder"]}
+  {:name "obs"
+   :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/build/obs/**" "modules/engstrand/features/obs.scm"
+           "desktop/pi/agent/skills/obs/**"]
+   :checks ["make lint" "bb desktop/build/obs/test.bb"]}
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**"]
    :checks ["make lint" "bb desktop/build/stale/test.bb"]}
@@ -44,7 +48,7 @@
    :paths ["desktop/build/ghostty-rex/**" "desktop/bin/ghostty-rex" "desktop/configs/ghostty-rex/**"
            "modules/engstrand/packages/ghostty.scm" "modules/engstrand/features/terminal-mux.scm"
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj"
-           "desktop/build/rexmux/sidecar/**"]
+           "desktop/build/rexmux/sidecar/**" "desktop/lib/obs/span.clj"]
    :checks ["make lint" "cd desktop/build/ghostty-rex && bb test" "cd desktop/build/ghostty-rex && bb gfx-check" "cd desktop/build/rexmux && bb test"
             "cd desktop/build/ghostty-rex && bb verify:quint"]
    :slow ["cd desktop/build/ghostty-rex && bb verify" "cd desktop/build/ghostty-rex && bb verify:chrome"

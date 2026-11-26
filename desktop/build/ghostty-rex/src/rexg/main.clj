@@ -17,6 +17,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [rexg.keys :as keys]
+            [rexg.latency :as latency]
             [rexg.model :as model]
             [rexg.rex :as rex]
             [rexg.screen :as screen]
@@ -177,6 +178,7 @@
         ;; Its stderr is this terminal, so the sidecar logs to REXG_LOG.
         sc-io (assoc (sidecar/make-io cfg "ghostty-rex") :log #(log "sidecar" %))
         sc-exec (java.util.concurrent.Executors/newSingleThreadExecutor)]
+    (latency/start!)
     ;; Renderer lines: size, pane readiness and modes, text replies.
     (future
       (with-open [rd (io/reader (:err rproc))]
@@ -197,6 +199,7 @@
             (if (neg? n)
               (put! [:quit "terminal closed"])
               (let [s (str rest-s (String. buf 0 n))
+                    _ (latency/key!)
                     _ (log "input" (pr-str s))
                     [evs more] (keys/read-input s)]
                 (doseq [e evs] (put! e))
@@ -245,7 +248,7 @@
                                          out! (fn [part]
                                                 (let [[k x] (rex/stream-out block part)]
                                                   (case k
-                                                    \d (frame! r \d x)
+                                                    \d (do (latency/output!) (frame! r \d x))
                                                     \r (send-str! r \r x)
                                                     :msg (put! [:stream-msg block x]))))
                                          close (rex/open-stream! sock ticket out! out!

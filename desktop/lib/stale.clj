@@ -127,6 +127,22 @@
            (assoc :state :stale :why (str path " changed after the last switch")
                   :fix {:cmd "make switch" :manual "make switch (sudo)"})))))
 
+(def obs-late-ms
+  "The obs-collector timer samples each minute; three missed is down."
+  (* 3 60 1000))
+
+(defn obs-row
+  "The obs collector, once it has written its store: down when it has not
+  sampled for a while."
+  [{:keys [obs now-ms]}]
+  (when obs
+    (let [age (- now-ms (:last-ms obs))]
+      (row (cond-> {:id "obs-collector" :label "obs collector" :group :home
+                    :running (str "last sample " (quot age 1000) " s ago")}
+             (> age obs-late-ms)
+             (assoc :state :down :why "no sample in the last three minutes"
+                    :fix {:cmd "herd restart obs-collector" :run [:herd :home "obs-collector"]}))))))
+
 (defn home-row [{:keys [home]}]
   (let [{:keys [active latest]} home]
     (row (cond-> {:id "home" :label "Home generation" :group :home
@@ -473,7 +489,7 @@
                          (into (map :pid (apply concat (vals procs-of))))
                          (into (keep #(when (bbh-role (:argv %)) (:pid %)) (:procs facts))))]
     (vec (concat [(boot-row facts) (system-row facts) (home-row facts)]
-                 (keep identity [(links-row facts) (ca-env-row facts)])
+                 (keep identity [(links-row facts) (ca-env-row facts) (obs-row facts)])
                  (service-rows facts claimed)
                  (keep #(component-row facts % procs-of) components)
                  (doom-rows facts)

@@ -1,0 +1,218 @@
+(ns obs.cli
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.edn :as edn]
+            [clojure.pprint :as pprint]
+            [clojure.string :as str]
+            [obs.collect :as collect]
+            [obs.logs :as logs]
+            [obs.span :as span]
+            [obs.trace :as trace]))
+
+(defn- home [] (System/getProperty "user.home"))
+(defn- data-dir [] (or (System/getenv "XDG_DATA_HOME") (str (home) "/.local/share")))
+(defn db-path [] (str (span/state-dir) "/obs.db"))
+(defn- super-db [] (str (data-dir) "/bbh/super/super.db"))
+
+(defn since-ms
+  "Epoch ms for an age such as 30s, 10m, 2h, 1d or 1w before NOW-MS, or
+  `today` for local midnight. nil for nil."
+  [s now-ms]
+  (when s
+    (if (= s "today")
+      (.toEpochMilli (.toInstant (.atStartOfDay (java.time.LocalDate/now) (java.time.ZoneId/systemDefault))))
+      (let [[_ n u] (or (re-matches #"(\d+)([smhdw])" s) (throw (ex-info (str "not an age: " s " (use 30s, 10m, 2h, 1d, 1w or today)") {})))]
+        (- now-ms (* (parse-long n) ({"s" 1000 "m" 60000 "h" 3600000 "d" 86400000 "w" 604800000} u)))))))
+
+(defn parse-args
+  "[positional {flag value}] from ARGS; a flag without a value is true. Repeated
+  --attr flags collect into a vector. Everything after -- is :cmd."
+  [args]
+  (let [[before after] (split-with #(not= "--" %) args)]
+    (loop [[a & more :as xs] before pos [] opts (cond-> {} (seq after) (assoc :cmd (vec (rest after))))]
+      (cond
+        (empty? xs) [pos opts]
+        (re-matches #"--?[a-z-]+" a)
+        (let [k (keyword (str/replace a #"^--?" ""))
+              v? (and (seq more) (not (re-matches #"--?[a-z-]+" (first more))))
+              v (if v? (first more) true)]
+          (recur (if v? (rest more) more) pos (if (= k :attr) (update opts k (fnil conj []) v) (assoc opts k v))))
+        :else (recur more (conj pos a) opts)))))
+
+(defn- iso [ms] (when ms (str (java.time.Instant/ofEpochMilli ms))))
+
+(defn- readable-times
+  "Epoch-ms values under keys ending in -at, and :at, as ISO instants."
+  [x]
+  (clojure.walk/postwalk
+   (fn [v] (if (map-entry? v)
+             (let [[k x] v]
+               (if (and (keyword? k) (or (= k :at) (str/ends-with? (name k) "-at")) (int? x)) [k (iso x)] v))
+             v))
+   x))
+
+(defn- out! [opts x]
+  (let [x (readable-times x)]
+    (if (:json opts) (println (json/generate-string x {:pretty true})) (pprint/pprint x))))
+
+(defn- with-store [f]
+  (require 'obs.store)
+  (let [open-read (resolve 'obs.store/open-read) close! (resolve 'obs.store/close!)]
+    (if-let [db (open-read (db-path))]
+      (try (f db) (finally (close! db)))
+      {:error (str "no store at " (db-path) ": start the collector (herd start obs-collector)")})))
+
+(defn- store-fn [s] (require 'obs.store) (resolve (symbol "obs.store" s)))
+
+(defn- n-of [opts default] (or (some-> (:n opts) str parse-long) (some-> (:top opts) str parse-long)
+                               (some-> (:last opts) str parse-long) default))
+
+(defn cmd-now [opts]
+  (let [prev (atom {})]
+    (collect/sample "/" prev (System/currentTimeMillis))
+    (Thread/sleep 1000)
+    (let [{:keys [host procs]} (collect/sample "/" prev (System/currentTimeMillis))]
+      {:host (dissoc host :collector-ms :collector-rss-kb)
+       :procs (vec (take (n-of opts 15) (map #(-> % (dissoc :at :start)
+                                                    (assoc :pss-mb (some-> (:pss-kb %) (quot 1024)) :rss-mb (quot (:rss-kb %) 1024))
+                                                    (dissoc :pss-kb :rss-kb :swap-kb))
+                                             procs)))
+       :note "cpu-ms is over the last second"})))
+
+(defn cmd-mem [opts now]
+  (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))]
+    (with-store
+      (fn [db]
+        (if-let [label (:label opts)]
+          {:label label :since (iso since)
+           :series ((store-fn "label-series") db label since (- now (or (since-ms (:bucket opts) now) (since-ms "1h" now))))}
+          {:since (iso since) :by (if (= "group" (:by opts)) :group :label)
+           :top ((store-fn "mem-top") db since {:by (if (= "group" (:by opts)) :group :label) :n (n-of opts 15)})})))))
+
+(defn cmd-cpu [opts now]
+  (let [since (or (since-ms (:since opts) now) (since-ms "1h" now))]
+    (with-store
+      #(hash-map :since (iso since)
+                 :top ((store-fn "cpu-top") % since {:by (if (= "group" (:by opts)) :group :label) :n (n-of opts 15)})))))
+
+(defn cmd-host [opts now]
+  (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))]
+    (with-store
+      #(cond-> {:since (iso since) :summary ((store-fn "host-summary") % since)}
+         (:bucket opts) (assoc :series ((store-fn "host-series") % since (- now (since-ms (:bucket opts) now))))))))
+
+(defn- env []
+  {:home (home) :data-dir (data-dir)
+   :runtime-dir (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u")))))})
+
+(defn cmd-logs [opts now]
+  (let [cat (logs/catalog (env))
+        name (or (:source opts) (:service opts))]
+    (if-not name
+      (mapv logs/describe cat)
+      (let [src (or (first (filter #(= name (:name %)) cat))
+                    (throw (ex-info (str "no log source " name "; obs logs lists them") {})))]
+        (cond
+          (= name "bbh-events") {:error "use obs events"}
+          (and (seq (:files src)) (not-any? fs/readable? (filter fs/exists? (:files src))))
+          {:error (str name " is readable by root only: " (str/join ", " (:files src))) :hint "sudo tail it, or ask the person"}
+          :else (logs/read-source src {:since-ms (since-ms (:since opts) now) :grep (:grep opts) :n (n-of opts 200)}))))))
+
+(defn cmd-events [opts now]
+  (require 'bbh.sqlite)
+  (let [query (resolve 'bbh.sqlite/query)
+        since (or (since-ms (:since opts) now) (since-ms "1h" now))
+        rows (query (super-db) ["select seq, at, kind, thread, data from events where at >= ? order by seq desc limit 5000"
+                                (iso since)])
+        re (some-> (:kind opts) re-pattern)]
+    (->> rows
+         (filter #(and (or (nil? re) (re-find re (:kind %))) (or (nil? (:thread opts)) (= (:thread opts) (:thread %)))))
+         (take (n-of opts 50))
+         reverse
+         (mapv #(update % :data (fn [d] (if (> (count d) 600) (str (subs d 0 600) "…") d)))))))
+
+(defn all-spans [since]
+  (require 'bbh.sqlite)
+  (concat (trace/obs-spans (span/state-dir))
+          (trace/bbh-runs (str (data-dir) "/bbh/conversations") since)
+          (when (fs/exists? (super-db))
+            (trace/worker-spans ((resolve 'bbh.sqlite/query) (super-db)
+                                 ["select at, kind, thread, data from events where kind in ('worker-prepared', 'worker-finished') and at >= ? order by seq"
+                                  (iso since)])))))
+
+(defn cmd-trace [opts now]
+  (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))
+        spans (all-spans since)]
+    (cond
+      (:id opts) (trace/tree spans (:id opts))
+      (:summary opts) (trace/summarize (trace/select spans {:name (:name opts) :since-ms since :n Integer/MAX_VALUE}))
+      :else (trace/select spans {:name (:name opts) :since-ms since :n (n-of opts 20)
+                                 :slow-ms (some-> (:slow opts) str parse-long)}))))
+
+(defn cmd-status [_ now]
+  (with-store
+    (fn [db]
+      (let [st ((store-fn "stats") db)
+            cost ((store-fn "host-summary") db (since-ms "1h" now))
+            size #(if (fs/exists? %) (fs/size %) 0)]
+        {:last-sample-age-s (some->> (:last-at st) (- now) (quot 1000))
+         :sample-ms-mean-1h (:collector-mean-ms cost)
+         :collector-rss-max-kb-1h (:collector-rss-max-kb cost)
+         :store {:path (db-path) :bytes (+ (size (db-path)) (size (str (db-path) "-wal")))
+                 :host-rows (:host-rows st) :proc-rows (:proc-rows st) :first-at (:first-at st)}
+         :spans {:path (span/spans-file) :bytes (size (span/spans-file))}}))))
+
+(defn prev-file
+  "The last sample's CPU counters, kept in the runtime directory: tmpfs, gone at
+  reboot with the PIDs they name. Its mtime is the time of the last sample."
+  []
+  (str (or (System/getenv "OBS_RUNTIME_DIR") (:runtime-dir (env))) "/obs-prev.edn"))
+
+(defn cmd-collect
+  "Take one sample into the store; the obs-collector timer runs this each minute."
+  []
+  (require 'obs.store)
+  (let [open! (resolve 'obs.store/open!) write! (resolve 'obs.store/write!) prune! (resolve 'obs.store/prune!)
+        close! (resolve 'obs.store/close!)
+        f (prev-file)
+        prev (atom (or (try (edn/read-string (slurp f)) (catch Exception _ nil)) {}))
+        now (System/currentTimeMillis)
+        db (open! (db-path))]
+    (try
+      (write! db (collect/sample "/" prev now))
+      (prune! db now)
+      (finally (close! db)))
+    (spit f (pr-str @prev))))
+
+(defn- attrs [opts] (into {} (for [a (:attr opts) :let [[k v] (str/split a #"=" 2)]] [k v])))
+
+(defn cmd-run [[name] opts]
+  (let [start (System/currentTimeMillis)
+        exit (:exit @(p/process (:cmd opts) {:inherit true}))]
+    (span/record! name start (- (System/currentTimeMillis) start)
+                  {:status (if (zero? exit) "ok" "error") :attrs (assoc (attrs opts) :exit exit)})
+    exit))
+
+(defn -main [& args]
+  (let [[[cmd & pos] opts] (parse-args args)
+        now (System/currentTimeMillis)]
+    (try
+      (case cmd
+        "now" (out! opts (cmd-now opts))
+        "mem" (out! opts (cmd-mem opts now))
+        "cpu" (out! opts (cmd-cpu opts now))
+        "host" (out! opts (cmd-host opts now))
+        "logs" (out! opts (cmd-logs opts now))
+        "events" (out! opts (cmd-events opts now))
+        "trace" (out! opts (cmd-trace opts now))
+        "status" (out! opts (cmd-status opts now))
+        "collect" (cmd-collect)
+        "begin" (span/begin! (first pos))
+        "end" (span/end! (first pos) (or (:status opts) "ok") (attrs opts))
+        "run" (System/exit (cmd-run pos opts))
+        (do (println "usage: obs now|mem|cpu|host|logs|events|trace|status|collect|begin|end|run; see the header of desktop/bin/obs")
+            (System/exit (if (#{nil "help" "--help" "-h"} cmd) 0 2))))
+      (catch clojure.lang.ExceptionInfo e
+        (binding [*out* *err*] (println (str "obs: " (ex-message e))))
+        (System/exit 2)))))

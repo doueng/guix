@@ -1,0 +1,172 @@
+#!/usr/bin/env bb
+;; obs (desktop/bin/obs, desktop/lib/obs): labels, a sample of a made-up /proc
+;; and /sys, the store's answers, spans, logs and traces, then the CLI on a
+;; scratch store against this machine.
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p]
+         '[cheshire.core :as json] '[clojure.edn :as edn] '[clojure.string :as str])
+(def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
+(classpath/add-classpath (str root "/desktop/lib:" root "/desktop/build/bbh/src"))
+(require '[obs.proc :as proc] '[obs.collect :as collect] '[obs.store :as store] '[obs.span :as span]
+         '[obs.logs :as logs] '[obs.trace :as trace] '[obs.cli :as cli])
+
+(def tmp (str (fs/create-temp-dir {:prefix "obs-test"})))
+(defn put! [rel s] (let [f (str tmp "/" rel)] (fs/create-dirs (fs/parent f)) (spit f s) f))
+
+;; A made-up machine: 16 kB pages, two processes, a battery and one sensor.
+(defn proc! [pid argv comm ticks rss-pages pss-kb]
+  (put! (str "m/proc/" pid "/cmdline") (str (str/join "\u0000" argv) "\u0000"))
+  (put! (str "m/proc/" pid "/stat") (str pid " (" comm ") S 1 0 0 0 0 0 0 0 0 0 " ticks " 0 0 0 0 0 0 0 500 0"))
+  (put! (str "m/proc/" pid "/statm") (str "100 " rss-pages " 0 0 0 0 0"))
+  (when pss-kb (put! (str "m/proc/" pid "/smaps_rollup") (str "Rss: " (* 16 rss-pages) " kB\nPss: " pss-kb " kB\nSwap: 0 kB\n"))))
+(proc! 10 ["bb" "--config" "/r/desktop/build/bbh/bb.edn" "-m" "bbh.main" "acp" "--id" "super-W7"] "bb" 100 4000 50000)
+(proc! 11 ["/app/extra/chrome --type=zygote --x"] "chrome" 300 3000 nil)
+(proc! 12 ["tiny"] "tiny (x) y" 0 10 100)
+(put! "m/proc/self/status" "VmRSS:\t1600 kB\n")
+(put! "m/proc/self/statm" "200 100 0 0 0 0 0")
+(put! "m/proc/meminfo" "MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\nSwapTotal: 4000000 kB\nSwapFree: 3000000 kB\n")
+(put! "m/proc/stat" "cpu  100 0 100 800 0 0 0 0\n")
+(put! "m/proc/loadavg" "0.50 0.40 0.30 1/100 12\n")
+(put! "m/sys/class/hwmon/hwmon2/temp1_label" "Battery Hotspot\n")
+(put! "m/sys/class/hwmon/hwmon2/temp1_input" "37000\n")
+(put! "m/sys/class/hwmon/hwmon2/power1_label" "Total System Power\n")
+(put! "m/sys/class/hwmon/hwmon2/power1_input" "5500000\n")
+(put! "m/sys/class/power_supply/bat/type" "Battery\n")
+(put! "m/sys/class/power_supply/bat/capacity" "80\n")
+(put! "m/sys/class/power_supply/bat/status" "Charging\n")
+
+(def prev (atom {}))
+(def s1 (collect/sample (str tmp "/m") prev 1000))
+;; A minute later: bbh used 2 s of CPU, chrome none, the machine 30% busy.
+(put! "m/proc/10/stat" "10 (bb) S 1 0 0 0 0 0 0 0 0 0 300 0 0 0 0 0 0 0 500 0")
+(put! "m/proc/stat" "cpu  130 0 100 870 0 0 0 0\n")
+(def s2 (collect/sample (str tmp "/m") prev 61000))
+(defn by-label [s l] (some #(when (= l (:label %)) %) (:procs s)))
+
+(def db-file (str tmp "/obs.db"))
+(def db (store/open! db-file))
+(store/write! db s1)
+(store/write! db s2)
+(store/write! db {:host {:at 2000000000000} :procs [{:at 2000000000000 :pid 13 :start 1 :label "chrome renderer" :rss-kb 900000 :pss-kb nil}]})
+
+(binding [span/*dir* (str tmp "/spans")]
+  (span/record! "make-switch" 1000 5000 {:status "error" :attrs {:exit 2}})
+  (span/with-span "stale.refresh" {:what "x"} (Thread/sleep 5))
+  (try (span/with-span "boom" {} (throw (ex-info "no" {}))) (catch Exception _))
+  (span/begin! "make-home")
+  (span/begin! "make-home")
+  (span/end! "make-home" "ok" {}))
+(def spans (vec (trace/obs-spans (str tmp "/spans"))))
+
+(put! "logs/svc.log" "2026-11-26 10:00:00 start\n  a continuation line\n2026-11-26 12:00:00 failed: boom\n2026-11-26 12:01:00 ok\n")
+(def src {:name "svc" :ts :shepherd :files [(str tmp "/logs/svc.log")]})
+(defn local-ms [s] (.toEpochMilli (.toInstant (.atZone (java.time.LocalDateTime/parse s) (java.time.ZoneId/systemDefault)))))
+
+(def conv (str tmp "/conversations"))
+(put! "conversations/router/continued-in" "c2\n")
+(put! "conversations/c2/runs.jsonl"
+      (str (json/generate-string {:kind "turn" :id "t1" :trace "t1" :parent nil :start "2026-11-26T10:00:00Z" :ms 9000 :status "ok"}) "\n"
+           (json/generate-string {:kind "tool" :id "x1" :trace "t1" :parent "t1" :start "2026-11-26T10:00:01Z" :ms 120 :status "ok"}) "\n"
+           "not json\n"))
+(def runs (vec (trace/bbh-runs conv 0)))
+(def workers (vec (trace/worker-spans [{:at "2026-11-26T10:00:00Z" :kind "worker-prepared" :thread "T1" :data "{:worker \"W1\" :wf-run \"r\"}"}
+                                       {:at "2026-11-26T10:10:00Z" :kind "worker-finished" :thread "T1" :data "{:id \"W1\" :state :done :landed \"abc\"}"}
+                                       {:at "2026-11-26T11:00:00Z" :kind "worker-prepared" :thread "T2" :data "{:worker \"W2\"}"}])))
+
+(defn obs [& args]
+  (let [r (apply p/sh {:continue true :extra-env {"OBS_DIR" (str tmp "/live") "OBS_RUNTIME_DIR" (str tmp "/live")}}
+                 "bb" (str root "/desktop/bin/obs") args)]
+    (assoc r :edn (try (edn/read-string (:out r)) (catch Exception _ nil)))))
+(fs/create-dirs (str tmp "/live"))
+(obs "collect")
+(Thread/sleep 1100)
+(obs "collect")
+
+(def results
+  [["bbh's processes are named by role and session, Chrome's by type, ld.so-wrapped programs by argv0"
+    (= ["bbh acp W330" "bbh sandbox" "bbh mcp" "bbh super serve" "chrome renderer" "chrome gpu" "claude-code" "emacs bbh-super" "[kworker/0]" "bb stale"]
+       [(proc/label ["bb" "--config" "/g/desktop/bin/../build/bbh/bb.edn" "-m" "bbh.main" "acp" "--id" "super-W330"] "bb")
+        (proc/label ["bb" "--config" "/g/desktop/build/bbh/bb.edn" "-e" "(require '[babashka.nrepl.server :as srv])"] "bb")
+        (proc/label ["bb" "--config" "/g/desktop/build/bbh/bb.edn" "-m" "bbh.mcp"] "bb")
+        (proc/label ["bb" "--config" "/g/build/bbh/bb.edn" "-m" "bbh.main" "super" "serve"] "bb")
+        (proc/label ["/app/extra/chrome --type=zygote --no-zygote-sandbox"] "chrome")
+        (proc/label ["/app/extra/chrome" "--type=gpu-process"] "chrome")
+        (proc/label ["/p/lib/ld-linux-aarch64.so.1" "--argv0" "/n/@anthropic-ai/claude-agent-sdk-linux-arm64/claude" "/n/claude" "-p"] "ld-linux")
+        (proc/label ["/p/bin/.emacs-31.1-real" "--fg-daemon=bbh-super"] "emacs")
+        (proc/label [] "kworker/0")
+        (proc/label ["bb" "/home/me/.local/bin/stale" "--all"] "bb")])]
+   ["a comm with spaces and parentheses does not shift the stat fields"
+    (= {:comm "tiny (x) y" :ppid 1 :ticks 0 :start 500} (proc/stat (slurp (str tmp "/m/proc/12/stat"))))]
+   ["the first sample has no CPU figures; the next reports CPU over the interval"
+    (and (nil? (get-in s1 [:host :cpu-pct])) (= 30.0 (get-in s2 [:host :cpu-pct]))
+         (= 2000 (:cpu-ms (by-label s2 "bbh acp W7"))) (= 0 (:cpu-ms (by-label s2 "chrome renderer"))))]
+   ["memory: PSS where smaps_rollup is readable, RSS from statm and the page size otherwise; tiny processes are dropped"
+    (and (= 50000 (:pss-kb (by-label s2 "bbh acp W7"))) (= 48000 (:rss-kb (by-label s2 "chrome renderer")))
+         (nil? (:pss-kb (by-label s2 "chrome renderer"))) (nil? (by-label s2 "tiny")))]
+   ["host figures: available memory, swap in use, battery, power and the hottest sensor"
+    (let [h (:host s2)]
+      (and (= 8000000 (:mem-avail-kb h)) (= 1000000 (:swap-used-kb h)) (= 80 (:bat-pct h)) (= "Charging" (:bat-status h))
+           (= 5500 (:power-mw h)) (= 37.0 (:temp-max-c h)) (= 0.5 (:load1 h))))]
+   ["mem-top ranks labels by peak PSS (RSS when PSS is unknown) and groups by first word"
+    (let [top (store/mem-top db 0 {:n 5}) grp (store/mem-top db 0 {:by :group :n 5})]
+      (and (= ["chrome renderer" "bbh acp W7"] (map :name top))
+           (= 878 (:peak-mb (first top))) (= 48 (:peak-mb (second top)))
+           (= ["chrome" "bbh"] (map :name grp))))]
+   ["cpu-top sums CPU per label"
+    (= {"bbh acp W7" 2.0 "chrome renderer" 0.0} (into {} (map (juxt :name :cpu-s)) (store/cpu-top db 0 {})))]
+   ["after two days a label's samples fold into one row per hour: peak memory, CPU summed, answers unchanged"
+    (do (store/compact! db (* 3 86400000))
+        (let [rows (store/q db "select * from proc where at < 86400000 order by label")]
+          (and (= [["bbh acp W7" -1 0 50000 2000 1] ["chrome renderer" -1 0 48000 0 1]]
+                  (map (juxt :label :pid :at :pss-kb :cpu-ms :start) rows))
+               (= ["chrome renderer" "bbh acp W7"] (map :name (store/mem-top db 0 {:n 5})))
+               (= {"bbh acp W7" 2.0 "chrome renderer" 0.0} (into {} (map (juxt :name :cpu-s)) (store/cpu-top db 0 {}))))))]
+   ["retention: process rows older than 14 days and host rows older than 90 go"
+    (let [n (store/prune! db (+ 61000 (* 15 86400000)))]
+      (and (= 2 n) (= 1 (:proc-rows (store/stats db))) (= 3 (:host-rows (store/stats db)))))]
+   ["spans read back in OTel's shape: status, attributes, an exception marks error"
+    (let [by (group-by :name spans)]
+      (and (= "error" (:status (first (by "make-switch")))) (= {:exit 2} (:attrs (first (by "make-switch"))))
+           (= "ok" (:status (first (by "stale.refresh")))) (>= (:ms (first (by "stale.refresh"))) 5)
+           (= "error" (:status (first (by "boom")))) (= "no" (get-in (first (by "boom")) [:attrs :error]))))]
+   ["a begin with no end shows as unfinished when the next begin comes"
+    (= ["unfinished" "ok"] (map :status (filter #(= "make-home" (:name %)) spans)))]
+   ["log lines since a time, continuation lines inheriting the time before, and grep"
+    (and (= ["2026-11-26 12:00:00 failed: boom" "2026-11-26 12:01:00 ok"]
+            (map :line (logs/read-source src {:since-ms (local-ms "2026-11-26T11:00:00")})))
+         (= 2 (count (logs/read-source src {:since-ms (local-ms "2026-11-26T09:00:00") :grep "start|continuation"})))
+         (= ["2026-11-26 12:00:00 failed: boom"] (map :line (logs/read-source src {:grep "fail"}))))]
+   ["the catalog names the Home Shepherd, Hyprland, Rex, Chrome, bbh and system logs"
+    (let [names (set (map :name (logs/catalog {:home tmp :runtime-dir tmp :data-dir tmp})))]
+      (every? names ["shepherd" "hyprland" "rex" "chrome" "bbh-jobs" "bbh-events" "system:messages"]))]
+   ["bbh runs become spans named by kind, the Router's continued conversation keeps the name router"
+    (and (= ["bbh.turn" "bbh.tool"] (map :name runs)) (every? #(= "router" (get-in % [:attrs :conversation])) runs)
+         (= ["bbh.turn" "bbh.tool"] (map :name (trace/tree runs "t1"))) (= [0 1] (map :depth (trace/tree runs "t1"))))]
+   ["a Worker spans prepared to finished; one not finished is running"
+    (and (= 600000 (:ms (first workers))) (= "done" (:status (first workers))) (= "abc" (get-in (first workers) [:attrs :landed]))
+         (= "running" (:status (second workers))) (nil? (:ms (second workers))))]
+   ["ages: 10m, 2h, 1d before now"
+    (= [(- 10000000 600000) (- 10000000 7200000) (- 100000000 86400000)]
+       [(cli/since-ms "10m" 10000000) (cli/since-ms "2h" 10000000) (cli/since-ms "1d" 100000000)])]
+   ["arguments: flags with values, bare flags, repeated --attr, and the command after --"
+    (= [["run" "x"] {:since "1h" :json true :attr ["a=1" "b=2"] :cmd ["make" "-n"]}]
+       (cli/parse-args ["run" "x" "--since" "1h" "--json" "--attr" "a=1" "--attr" "b=2" "--" "make" "-n"]))]
+   ["the CLI collects this machine into a store and answers mem, cpu, host and status in EDN"
+    (let [mem (:edn (obs "mem" "--top" "3")) cpu (:edn (obs "cpu")) host (:edn (obs "host")) st (:edn (obs "status"))]
+      (and (= 3 (count (:top mem))) (every? #(pos? (:peak-mb %)) (:top mem))
+           (seq (:top cpu)) (= 2 (get-in host [:summary :samples]))
+           (< (:last-sample-age-s st) 60) (= 2 (get-in st [:store :host-rows]))))]
+   ["--json prints JSON"
+    (= 2 (get-in (json/parse-string (:out (obs "host" "--json")) true) [:summary :samples]))]
+   ["obs run records the command as a span with its exit code and passes the code on"
+    (let [r (obs "run" "t-fail" "--" "false")
+          t (:edn (obs "trace" "--name" "^t-fail$"))]
+      (and (= 1 (:exit r)) (= "error" (:status (first t))) (= 1 (get-in (first t) [:attrs :exit]))))]
+   ["a root-only log says so instead of answering nothing"
+    (str/includes? (str (:error (:edn (obs "logs" "--source" "system:messages")))) "root only")]
+   ["a bad age is a usage error"
+    (= 2 (:exit (obs "mem" "--since" "yesterday")))]])
+
+(store/close! db)
+(doseq [[name ok] results] (println (if ok "ok  " "FAIL") name))
+(fs/delete-tree tmp)
+(System/exit (if (every? second results) 0 1))

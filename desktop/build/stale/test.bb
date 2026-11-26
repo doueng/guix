@@ -63,6 +63,13 @@
 (def results
   [["a fresh system has no stale row"
     (not-any? stale? (stale/assess base))]
+   ["the obs collector is fresh after a recent sample and down, restarted by refresh, after three missed"
+    (let [f (assoc base :now-ms 1000000)
+          fresh (row (assoc f :obs {:last-ms 940000}) "obs-collector")
+          late (row (assoc f :obs {:last-ms 700000}) "obs-collector")]
+      (and (= :fresh (:state fresh)) (= :down (:state late))
+           (= [:herd :home "obs-collector"] (get-in late [:fix :run]))
+           (nil? (row f "obs-collector"))))]
    ["a new kernel asks for a reboot, which refresh cannot do"
     (let [r (row (assoc-in base [:boot :current :kernel] (item "linux-7.3/Image")) "boot")]
       (and (stale? r) (not (auto? r)) (= "reboot" (get-in r [:fix :manual]))))]

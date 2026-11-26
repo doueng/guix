@@ -6,6 +6,7 @@
             [rexg.revive-test]
             [rexg.hints-test]
             [rexg.keys-test]
+            [rexg.latency-test]
             [rexg.model-test]
             [rexg.names-test]
             [rexg.pane-test]
@@ -17,5 +18,5 @@
             [rexg.windows-test]))
 
 (defn -main [& _]
-  (let [{:keys [fail error]} (t/run-tests 'rexg.keys-test 'rexg.model-test 'rexg.hints-test 'rexg.screen-test 'rexg.connection-test 'rexg.connect-mbt-test 'rexg.names-test 'rexg.rex-test 'rexg.stream-test 'rexg.resize-mbt-test 'rexg.pane-test 'rexg.replies-test 'rexg.revive-test 'rexg.windows-test 'rexg.external-test)]
+  (let [{:keys [fail error]} (t/run-tests 'rexg.keys-test 'rexg.model-test 'rexg.hints-test 'rexg.screen-test 'rexg.connection-test 'rexg.connect-mbt-test 'rexg.names-test 'rexg.rex-test 'rexg.stream-test 'rexg.resize-mbt-test 'rexg.pane-test 'rexg.replies-test 'rexg.revive-test 'rexg.windows-test 'rexg.external-test 'rexg.latency-test)]
     (System/exit (if (zero? (+ fail error)) 0 1))))

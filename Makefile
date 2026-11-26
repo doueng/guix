@@ -16,6 +16,8 @@ COMMON := -L "$(MODULES)"
 CHECK_SHEPHERD := $(BB) desktop/build/home/check-shepherd.bb
 STALE := $(BB) desktop/bin/stale
 CHECKS := $(BB) desktop/build/checks/affected.bb
+# Spans for agents to time switches and refreshes (obs trace --name make).
+OBS := $(BB) desktop/bin/obs
 REV ?= @
 
 .PHONY: help lint test verify build switch home status refresh pull gc prebuild builder
@@ -105,6 +107,7 @@ else
 endif
 
 switch:
+	@-$(OBS) begin make-switch
 	$(SYSTEM_BUILD)
 	sudo rm -f \
 	  /boot/efi/m1n1/boot.bin.old \
@@ -114,18 +117,21 @@ switch:
 	    -L "$(abspath $(MODULES))" \
 	    "$(abspath $(CONFIG))"
 	-$(STALE) refresh
+	@-$(OBS) end make-switch
 
 home: $(PI_SCI_OUTPUTS) $(PIERRE_DIFF)/node_modules
+	@-$(OBS) begin make-home
 	$(HOME_BUILD)
 	"$(GUIX)" home reconfigure $(JOBS_FLAG) $(COMMON) "$(HOME_CONFIG)"
 	$(BB) desktop/stow-home
 	-$(STALE) refresh
+	@-$(OBS) end make-home
 
 status:
 	@$(STALE) $(if $(ALL),--all)
 
 refresh:
-	@$(STALE) refresh
+	@$(OBS) run make-refresh -- $(STALE) refresh
 
 gc:
 	sudo "$(GUIX)" system delete-generations $(GC_AGE)

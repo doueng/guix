@@ -1,0 +1,22 @@
+#!/usr/bin/env bb
+;; obs: what the machine and our programs did, for agents (T243). EDN on stdout,
+;; --json for JSON. The obs skill (desktop/pi/agent/skills/obs/SKILL.md) teaches it.
+;;
+;;   obs now                       a live sample: host figures and the top processes
+;;   obs mem [--top N] [--since 1d] [--by group] [--label L [--bucket 1h]]
+;;   obs cpu [--top N] [--since 1h] [--by group]
+;;   obs host [--since 1d] [--bucket 1h]
+;;   obs logs                      every log source, its files and whether we may read them
+;;   obs logs --source S [--since 10m] [--grep RE] [-n 200]
+;;   obs events [--since 1h] [--kind RE] [--thread T] [-n 50]   bbh super's event log
+;;   obs trace [--name RE] [--since 1d] [--slow MS] [-n 20] [--summary] [--id TRACE]
+;;   obs status                    the collector: last sample, its cost, the store
+;;   obs collect                   one sample into the store (the obs-collector timer, each minute)
+;;   obs begin NAME | obs end NAME [--status ok|error] [--attr k=v]...
+;;   obs run NAME -- CMD...        run CMD as a span
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs])
+(def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(classpath/add-classpath (str here "/desktop/lib:" here "/desktop/build/bbh/src"))
+(require '[obs.cli :as cli])
+(apply cli/-main *command-line-args*)

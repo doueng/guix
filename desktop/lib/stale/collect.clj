@@ -94,6 +94,13 @@
              :when pid]
          {:scope scope :name name :pid pid :command (some->> out (re-find #"Command: (.*)") second)})))
 
+(defn obs
+  "When the obs collector last wrote its store, or nil when it never has."
+  [ctx]
+  (let [dir (path ctx (:home ctx) ".local/state/obs")
+        ts (keep mtime [(str dir "/obs.db") (str dir "/obs.db-wal")])]
+    (when (seq ts) {:last-ms (apply max ts)})))
+
 (defn doom [ctx]
   (let [etc (path ctx (:home ctx) ".config/emacs/.local/etc/@")
         env (str etc "/init.d/05-doom-env.load.el")
@@ -327,6 +334,7 @@
      :links (links ctx)
      :restartable (restartable (:repo ctx))
      :doom (doom ctx)
+     :obs (obs ctx)
      :doom-config (doom-config ctx)
      :extensions (extensions ctx)
      :bbh (bbh ctx @procs)}))
