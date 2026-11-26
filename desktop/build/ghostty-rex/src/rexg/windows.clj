@@ -30,6 +30,7 @@
             [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
+            [rexg.external :as external]
             [rexg.hypr :as hypr]
             [rexg.main :as main]
             [rexg.model :as model]
@@ -363,8 +364,31 @@
               (let [m (:m @app)
                     v (model/view m)]
                 (when (and v (>= (now) settle-at))
-                  (let [[st acts] (slots/plan (:slots @app) (model/streamed m v))]
-                    (swap! app assoc :slots st)
+                  (let [;; A pane with a window of its own, a Chrome pane (T240),
+                        ;; gets no Ghostty window; its claim names its window.
+                        claims (external/read-claims (external/claims-dir))
+                        [want ext] (external/split-want (model/streamed m v) claims
+                                                        #(external/own-window? (model/pane-info m %)))
+                        ext-wins (select-keys claims ext)
+                        ;; A new pane waits up to a second for Rex to say what runs
+                        ;; in it, so a Chrome pane never flashes a Ghostty window.
+                        ;; Not those there at the start or a reload, which take
+                        ;; their windows back in order.
+                        t (now)
+                        seen (merge (select-keys (:seen @app) want)
+                                    (into {} (for [b want :when (not (get-in @app [:seen b]))] [b (if (:seen @app) t 0)])))
+                        held (set (filter #(and (external/undecided? (model/pane-info m %)) (< (- t (seen %)) 1000)) want))
+                        _ (when (seq held) (future (Thread/sleep 250) (put! [:settled])))
+                        want (vec (remove held want))
+                        _ (swap! app assoc :seen seen)
+                        [st acts] (slots/plan (:slots @app) want)
+                        ;; While a pane waits, no free window closes: it may be the
+                        ;; one that pane gets.
+                        [st acts] (if (seq held)
+                                    [(reduce (fn [st [k slot]] (if (= :close k) (assoc-in st [:slots slot] (get-in @app [:slots :slots slot])) st)) st acts)
+                                     (remove #(= :close (first %)) acts)]
+                                    [st acts])]
+                    (swap! app assoc :slots st :ext-wins ext-wins)
                     (doseq [[k slot block] acts]
                       (log "slot" k slot block)
                       (case k
@@ -381,9 +405,9 @@
                       (send! c \w (title-bytes t))
                       (swap! app assoc-in [:titles slot] t))
                     (when wm
-                      (let [wins (into {} (for [[slot {:keys [block]}] (:slots st)
-                                                :let [w (get-in @app [:wins slot])] :when w]
-                                            [block w]))]
+                      (let [wins (into ext-wins (for [[slot {:keys [block]}] (:slots st)
+                                                      :let [w (get-in @app [:wins slot])] :when w]
+                                                  [block w]))]
                         (swap! app assoc :placed (hypr/arrange wm v wins (model/focused-block m) (:placed @app)))))))))
             (perform! [outs]
               (doseq [[kind & xs :as o] outs]
@@ -504,9 +528,10 @@
                     (step! model/refresh-streams)))))
             (wm-focus! [w]
               ;; Hyprland focused window W: Rex focuses its pane.
-              (let [{:keys [m wins slots]} @app
+              (let [{:keys [m wins slots ext-wins]} @app
                     slot (some (fn [[s x]] (when (= x w) s)) wins)
-                    block (when slot (get-in slots [:slots slot :block]))
+                    block (or (when slot (get-in slots [:slots slot :block]))
+                              (some (fn [[b x]] (when (= x w) b)) ext-wins))
                     sid (model/session-id m)]
                 (when (and block sid (not= block (model/focused-block m)))
                   (swap! app assoc-in [:placed :focus] w)

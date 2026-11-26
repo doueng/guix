@@ -47,7 +47,8 @@
            "desktop/build/rexmux/sidecar/**"]
    :checks ["make lint" "cd desktop/build/ghostty-rex && bb test" "cd desktop/build/ghostty-rex && bb gfx-check" "cd desktop/build/rexmux && bb test"
             "cd desktop/build/ghostty-rex && bb verify:quint"]
-   :slow ["cd desktop/build/ghostty-rex && bb verify" "cd desktop/build/ghostty-rex && bb verify:quint-mc"
+   :slow ["cd desktop/build/ghostty-rex && bb verify" "cd desktop/build/ghostty-rex && bb verify:chrome"
+          "cd desktop/build/ghostty-rex && bb verify:quint-mc"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
   ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the
   ;; launchers and the trust rules, against a throwaway Rex server.
@@ -65,7 +66,8 @@
            "desktop/build/chrome/ext-reload/reloader/**" "desktop/configs/rex/**"]
    :checks ["make lint" "cd desktop/build/rex-chrome && bb test"]
    :slow ["cd desktop/build/rex-chrome && bb e2e"
-          "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"]}
+          "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"
+          "cd desktop/build/ghostty-rex && bb verify:chrome"]}
   {:name "view"
    :paths ["desktop/bin/view" "desktop/build/view/**" "modules/engstrand/features/view.scm"]
    :checks ["make lint" "bb desktop/build/view/test.bb"]}

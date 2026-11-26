@@ -36,6 +36,9 @@
          verify:windows {:doc "Only the windows mode's live checks (test/rexg/windows_verify.clj): the hub, a window per pane in one Ghostty, on the hidden display (bb verify runs them too). Args: [--keep]."
                          :requires ([rexg.windows-verify])
                          :task (apply rexg.windows-verify/-main *command-line-args*)}
+         verify:chrome {:doc "Only the Chrome pane's live checks (test/rexg/chrome_verify.clj, T240): M-x Chrome: new pane in the windows mode, a Chrome window and no Ghostty window, focus, closing, on the hidden display. Args: [--keep]."
+                        :requires ([rexg.chrome-verify])
+                        :task (apply rexg.chrome-verify/-main *command-line-args*)}
          verify {:doc "Live tests: the client in Ghostty on the hidden test display against a throwaway Rex server, then Bombadil (make verify ONLY=ghostty-rex). Args: [--keep]."
                  :requires ([rexg.verify])
                  :task (apply rexg.verify/-main *command-line-args*)}}}

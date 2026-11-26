@@ -2,6 +2,7 @@
   (:require [clojure.test :as t]
             [rexg.connect-mbt-test]
             [rexg.connection-test]
+            [rexg.external-test]
             [rexg.revive-test]
             [rexg.hints-test]
             [rexg.keys-test]
@@ -16,5 +17,5 @@
             [rexg.windows-test]))
 
 (defn -main [& _]
-  (let [{:keys [fail error]} (t/run-tests 'rexg.keys-test 'rexg.model-test 'rexg.hints-test 'rexg.screen-test 'rexg.connection-test 'rexg.connect-mbt-test 'rexg.names-test 'rexg.rex-test 'rexg.stream-test 'rexg.resize-mbt-test 'rexg.pane-test 'rexg.replies-test 'rexg.revive-test 'rexg.windows-test)]
+  (let [{:keys [fail error]} (t/run-tests 'rexg.keys-test 'rexg.model-test 'rexg.hints-test 'rexg.screen-test 'rexg.connection-test 'rexg.connect-mbt-test 'rexg.names-test 'rexg.rex-test 'rexg.stream-test 'rexg.resize-mbt-test 'rexg.pane-test 'rexg.replies-test 'rexg.revive-test 'rexg.windows-test 'rexg.external-test)]
     (System/exit (if (zero? (+ fail error)) 0 1))))
