@@ -17,6 +17,12 @@ and stop the daemon serving anyone, the controller included."
   "Non-nil in a Worker's shell once `eng/bbh-super-release' moved it out of its workspace.
 Its Worker is finished, so the shell runs no more prompts.")
 
+(defvar-local eng/bbh-super-ended-at nil
+  "When `eng/bbh-super-end' ended this Worker shell's session, as a float time.")
+
+(defvar eng/bbh-super-keep-ended 10
+  "How many ended Workers' buffers `eng/bbh-super-sweep' keeps, the newest.")
+
 (defun eng/bbh-super--to-router-p (shell)
   "Whether what you type in SHELL goes to the Router: SHELL is the Router or a finished Worker."
   (with-current-buffer shell
@@ -188,26 +194,42 @@ again, then the client and its claude are shut down.  The transcript stays
 readable.  Returns the shell's name, or nil when no session runs CONVERSATION."
   (when-let* ((shell (eng/bbh-super--shell conversation)))
     (with-current-buffer shell
-      (setq eng/bbh-super-finished t)
+      (setq eng/bbh-super-finished t
+            eng/bbh-super-ended-at (float-time))
       (eng/bbh-mail-unwatch shell)
       (ignore-errors (agent-shell--shutdown)))
     (buffer-name shell)))
+
+(defun eng/bbh-super--drop-ended ()
+  "Kill the buffers of ended Workers past the newest `eng/bbh-super-keep-ended',
+except those on screen, then hand the freed memory back to the system.  Their
+transcripts stay on disk and on the phone.  Returns how many shells went."
+  (let* ((ended (sort (seq-filter (lambda (b) (buffer-local-value 'eng/bbh-super-ended-at b)) (buffer-list))
+                      (lambda (a b) (> (buffer-local-value 'eng/bbh-super-ended-at a)
+                                       (buffer-local-value 'eng/bbh-super-ended-at b)))))
+         (old (seq-remove #'eng/bbh-super--on-screen-p (nthcdr eng/bbh-super-keep-ended ended))))
+    (mapc #'eng/bbh-super--kill old)
+    (when (and old (fboundp 'malloc-trim))
+      (garbage-collect)
+      (malloc-trim))
+    (length old)))
 
 (defun eng/bbh-super-sweep (&optional ended)
   "End the shells of ENDED, the conversations of Workers that ended, then
 cancel leftover mailbox timers: those of killed or finished shells, and
 duplicates.  A Worker whose bbh died before the controller reaped it keeps a
-shell nobody ended, which checked its mailbox every second for good.  The
-controller calls this at start and at each health pass and logs the counts.
-Returns (ENDED SWEPT WATCHING): shells ended, timers cancelled, and mailbox
-timers still running."
+shell nobody ended, which checked its mailbox every second for good.  Then
+drop the buffers of all but the newest ended Workers.  The controller calls
+this at start and at each health pass and logs the counts.  Returns (ENDED
+SWEPT WATCHING DROPPED): shells ended, timers cancelled, mailbox timers still
+running and ended shells killed."
   (let* ((ended (seq-count (lambda (conversation)
                              (when-let* ((shell (eng/bbh-super--shell conversation)))
                                (unless (buffer-local-value 'eng/bbh-super-finished shell)
                                  (eng/bbh-super-end conversation))))
                            ended))
          (counts (eng/bbh-mail-sweep)))
-    (list ended (car counts) (cdr counts))))
+    (list ended (car counts) (cdr counts) (eng/bbh-super--drop-ended))))
 
 (defun eng/bbh-super-visit (name)
   "Show the session in buffer NAME as its transcript above its composer, alone in the frame."

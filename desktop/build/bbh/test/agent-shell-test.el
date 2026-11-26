@@ -745,6 +745,22 @@ and the transcript keeps q and focus moves in normal state."
           (should (= 1 (length ended))))
       (kill-buffer shell))))
 
+(ert-deftest bbh-super-sweep-drops-all-but-the-newest-ended-workers ()
+  (let* ((eng/bbh-super-keep-ended 2)
+         (shells (mapcar (lambda (i)
+                           (let ((b (generate-new-buffer (format " bbh-test-ended-%d" i))))
+                             (with-current-buffer b (setq eng/bbh-super-finished t eng/bbh-super-ended-at (+ 1000.0 i)))
+                             b))
+                         '(1 2 3 4)))
+         (live (generate-new-buffer " bbh-test-live")))
+    (unwind-protect
+        (progn
+          (should (= 2 (nth 3 (eng/bbh-super-sweep nil))))
+          (should (equal '(nil nil t t) (mapcar #'buffer-live-p shells)))
+          (should (buffer-live-p live))
+          (should (= 0 (nth 3 (eng/bbh-super-sweep nil)))))
+      (mapc (lambda (b) (when (buffer-live-p b) (kill-buffer b))) (cons live shells)))))
+
 (defun bbh-test--environ (pid)
   (with-temp-buffer
     (insert-file-contents-literally (format "/proc/%d/environ" pid))
