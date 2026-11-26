@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Where bbh's 1.8 GB goes, measured per process on 26 Nov 2026, with three spikes (heap caps, removing the MCP relay, compacting the super state) and a ranked plan.">
+<meta name="description" content="Where bbh's 1.8 GB goes, measured per process on 26 Nov 2026, with three spikes (heap caps, removing the MCP relay, compacting the super state), a ranked plan, the plan done and measured again, and how bbh should run Claude Code.">
 <meta name="bbh-doc" content="T242">
 <title>Where bbh's memory goes, and how to get it back</title>
 <style>
@@ -77,7 +77,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 </style></head>
 <body><article>
 <h1>Where bbh's memory goes, and how to get it back</h1>
-<p class=subtitle>T242, 26 November 2026, Worker W329. Thirteen short steps, from what “memory” means to a ranked plan. All numbers were measured on your M1 today unless marked otherwise. Nothing live was restarted: every experiment ran in a throwaway process.</p>
+<p class=subtitle>T242, 26 November 2026, Worker W329. Thirteen short steps, from what “memory” means to a ranked plan, then two from W331: the plan done and measured, and how bbh should run Claude Code. All numbers were measured on your M1 today unless marked otherwise. Nothing live was restarted: every experiment ran in a throwaway process.</p>
 
 <section id=s1>
 <h2>1. Three ways to count a process's memory</h2>
@@ -231,6 +231,39 @@ then malloc-trim   109 MB</code></pre>
 <p>Together, 1 to 3 take bbh's own 1.1 GB to about 0.5 to 0.6 GB at today's load, with no slower turns or tool calls. inferred from the per-process spikes</p>
 <p>Do 1 first: it is three lines, it is measured, and it shows within a day whether any cap is too tight.</p>
 <p class=so><b>So:</b> cap the heaps, remove the relay, collect when idle; then fix the controller's state for its CPU.</p>
+</section>
+
+<section id=s14>
+<h2>14. The plan, done and measured again</h2>
+<p>Worker W331 landed all six fixes, each as its own commit, and measured each on a throwaway instance against the code before it: the same spike, two or three runs, alternating. Raw numbers are in results.edn and spikes/ under /home/engstrand/.local/state/bbh/workflows/20261126-180508-359-change/evidence/ . measured</p>
+<table><tr><th>fix</th><th class=r>before</th><th class=r>after</th><th>speed</th></tr>
+<tr><td>1. Heap caps in the launcher: acp PSS after 150 turns</td><td class=r>100 MB</td><td class=r>43 MB</td><td>turn 33 to 43 ms either way</td></tr>
+<tr><td>2. MCP served by acp over HTTP: acp plus relay PSS, real Claude Code</td><td class=r>134 MB</td><td class=r>40 MB</td><td>turns 1.5 to 1.9 s either way; one process fewer</td></tr>
+<tr><td>3. REPL capped at 256 MB, GC after each turn: PSS right after a 60 MB eval</td><td class=r>191 to 226 MB</td><td class=r>103 MB</td><td>turn 85 to 96 ms either way</td></tr>
+<tr><td>4. Daily compaction and snapshot: super serve start on a copy of super.db</td><td class=r>527 ms, 73 MB</td><td class=r>40 ms, 62 MB</td><td>outbox-plan 11 to 0.9 ms a pass</td></tr>
+<tr><td>5. Emacs keeps ten ended Workers' buffers, then malloc-trim</td><td class=r colspan=2>W329's spike: 16 MB of buffers back, 9 MB more from the trim</td><td>none</td></tr>
+<tr><td>6. Web transcript cache capped at 32</td><td class=r colspan=2>at most 32 parsed transcripts, about 1 MB each</td><td>9 ms to re-read one</td></tr></table>
+<p>Three findings changed the plan as written. The REPL cap is 256 MB, not 512: under 512 MB a GC brought the REPL back only to 188 MB, under 256 MB to 103 MB, and the 60 MB eval still passes. It is the <code>:repl-heap</code> manifest key, read when a REPL starts. Claude Code aborts an HTTP tool call that stays silent for 300 s, which a long job-wait does; the stdio relay never hit this. A 420 s job-wait failed at 300 s until bbh set <code>CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT</code>, and then passed. And compaction keeps the newest 200 outbox rows, every row to a Worker still running and every row an open reply points at, so the Router can still name a recent message and no view changes: the sections of the compacted copy are identical. A new <code>:compact!</code> command and <code>:compacted</code> event carry it, the fold stays the whole truth, the Quint pause model checks it with the other rules, and the random-sequence property test checks that compaction changes no view.</p>
+<p>Restarts. The controller restarts itself once it is idle after its source changes (T218), which brings in fixes 1, 4 and 6. New sessions get 1 to 3 as they start; a running Worker keeps its relay until it ends, and <code>make refresh</code> restarts the Router when idle and reloads the Emacs config, which brings in 5.</p>
+<p class=so><b>So:</b> at today's load of the Router and three Workers, bbh's own processes give back roughly 0.5 GB, and no turn, call or start is slower.</p>
+</section>
+
+<section id=s15>
+<h2>15. Should bbh run Claude Code differently?</h2>
+<p>bbh already runs the Claude Code binary. Each Router and Worker session starts one <code>claude -p</code> with stream-json in and out, <code>--resume</code>, its own system prompt, no built-in tools and one MCP tool, from /home/engstrand/guix/desktop/build/bbh/src/bbh/claude.clj . The binary is the one pi-claude-bridge installs, run through /home/engstrand/guix/desktop/bin/claude-bridge-cli . There is no ACP adapter and no Agent SDK in the path. So the question becomes how to run that binary, and the two projects show the other two ways.</p>
+<table><tr><th></th><th>pi-claude-bridge</th><th>pi-claude-code</th></tr>
+<tr><td>What it is</td><td>A Pi extension: Claude models in Pi through the Agent SDK in Node, which starts the claude binary. Pi's tools are bridged in over MCP.</td><td>A Pi extension: one <code>claude -p</code> per Pi turn, <code>--max-turns 1</code>, with a local proxy as ANTHROPIC_BASE_URL that rewrites each request to Pi's history. Claude Code never runs a tool.</td></tr>
+<tr><td>Auth</td><td colspan=2>Claude Code's own login, the subscription; neither reads the credentials.</td></tr>
+<tr><td>Sessions</td><td>Resumes Claude Code's session when Pi's history matches; otherwise imports it into a new one.</td><td>No session persistence; replays Pi's whole history each time, keeping at most two warm processes for five minutes.</td></tr>
+<tr><td>Maturity, licence</td><td>v0.13.0, 638 commits since February 2026, active; MIT.</td><td>v0.1.0, 27 commits since September 2026, by Pi's maintainers, marked experimental; MIT. Rewriting requests on the wire is the less clearly allowed design, its README says.</td></tr></table>
+<p>Neither fits bbh as it is: both exist to make Pi own the agent loop, and in bbh Claude Code owns it. What carries over is the measurement of the three ways to run a session. Each turn asked for one word from Haiku, eight turns a run, three runs of each, alternating. measured</p>
+<table><tr><th>how a session runs Claude Code</th><th class=r>held while idle, PSS</th><th class=r>turn, median</th><th class=r>first turn</th></tr>
+<tr><td>one long-lived <code>claude -p</code> (bbh today)</td><td class=r>157 to 179 MB</td><td class=r>1.31 s</td><td class=r>1.3 to 2.5 s</td></tr>
+<tr><td>a <code>claude -p --resume</code> per turn (pi-claude-code)</td><td class=r>0</td><td class=r>1.46 s</td><td class=r>1.9 to 3.1 s</td></tr>
+<tr><td>Agent SDK in Node (pi-claude-bridge)</td><td class=r>269 to 275 MB</td><td class=r>1.32 s</td><td class=r>1.5 to 2.9 s</td></tr></table>
+<p>The SDK adds a Node process of 106 to 108 MB to the same binary, so it costs more for nothing bbh needs. A process per turn holds nothing between turns but pays about 150 ms each turn to start and reload the session, and more as a session's file grows. inferred for long sessions; the spike's sessions were short.</p>
+<p>The useful middle is to keep today's process while a session works and end it once the session has been idle a while, say ten minutes, resuming on the next turn. bbh already does the hard part: <code>session/stop-engine!</code> ends the process and the next turn starts it with <code>--resume</code>, which the usage-limit pause (T233) and resume (T234) rely on. Tool calls, steering and cancel all happen inside a turn, when the process runs. The prompt cache lives on Anthropic's side and expires after five minutes of quiet anyway, so a ten-minute idle loses no cache. An idle Router, or a Worker waiting on an ask, would give back about 160 MB each, for about 150 ms on the turn that wakes it. inferred from the spike</p>
+<p class=so><b>So:</b> keep the binary and the long-lived process; do not move to the SDK or to a process per turn; end Claude Code in sessions idle for ten minutes. That last step changes the live path, so it waits for your yes.</p>
 </section>
 
 <section id=whole>
