@@ -1,5 +1,6 @@
 (define-module (engstrand features shell)
   #:use-module (engstrand features packages)
+  #:use-module (engstrand packages cljsh)
   #:use-module (engstrand packages fd)
   #:use-module (engstrand packages fish)
   #:use-module (engstrand packages fzf)
@@ -12,7 +13,8 @@
 
 (define %shell-home-packages
   (append
-   (list fish fzf zoxide fd)
+   ;; cljsh (T247) is installed to try; fish stays the login shell.
+   (list fish fzf zoxide fd cljsh)
    (map specification->package
         '("ripgrep"
           "git"

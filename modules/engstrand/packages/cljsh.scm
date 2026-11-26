@@ -1,0 +1,64 @@
+(define-module (engstrand packages cljsh)
+  #:use-module (engstrand packages babashka)
+  #:use-module (gnu packages bash)
+  #:use-module (guix build-system copy)
+  #:use-module (guix gexp)
+  #:use-module (guix packages)
+  #:use-module ((guix licenses) #:prefix license:))
+
+;; cljsh, a Clojure shell on bb that passes data like Nushell (T247).
+;; Built from the checkout, like second-brain; not the login shell.
+(define %checkout
+  (or (getenv "CLJSH_DIR")
+      (string-append (or (getenv "HOME") "") "/projects/cljsh")))
+
+(define (source-file? file stat)
+  (let ((rel (if (string-prefix? %checkout file)
+                 (string-drop file (string-length %checkout))
+                 file)))
+    (or (string=? rel "")
+        (member rel '("/bb.edn" "/README.md"))
+        (string-prefix? "/src" rel)
+        (string-prefix? "/test" rel))))
+
+(define-public cljsh
+  (package
+    (name "cljsh")
+    (version "0.1.0")
+    (source (and (file-exists? (string-append %checkout "/bb.edn"))
+                 (local-file %checkout "cljsh-checkout"
+                             #:recursive? #t
+                             #:select? source-file?)))
+    (build-system copy-build-system)
+    (arguments
+     (list
+      #:install-plan #~'(("bb.edn" "share/cljsh/")
+                         ("README.md" "share/cljsh/")
+                         ("src" "share/cljsh/src"))
+      #:phases
+      #~(modify-phases %standard-phases
+          (add-before 'install 'run-tests
+            (lambda* (#:key tests? #:allow-other-keys)
+              ;; The pure tests; the process tests need a terminal and /proc.
+              (when tests?
+                (setenv "HOME" (getcwd))
+                (invoke #$(file-append babashka "/bin/bb") "-cp" "src:test"
+                        "-m" "cljsh.test-runner" "cljsh.parse-test" "cljsh.parse-property-test"))))
+          (add-after 'install 'wrap
+            (lambda _
+              (let ((bin (string-append #$output "/bin/cljsh")))
+                (mkdir-p (dirname bin))
+                (call-with-output-file bin
+                  (lambda (port)
+                    (format port "#!~a/bin/bash
+exec ~a/bin/bb -cp ~a/share/cljsh/src -m cljsh.main \"$@\"~%"
+                            #$bash-minimal #$babashka #$output)))
+                (chmod bin #o555)))))))
+    (inputs (list babashka bash-minimal))
+    (supported-systems '("aarch64-linux"))
+    (synopsis "Clojure shell that passes data between commands")
+    (description "cljsh is an interactive shell on babashka: a line starting with
+a paren is Clojure, anything else is a command line, and built-ins such as ls,
+ps and df return sequences of maps drawn as tables.")
+    (home-page "file:///home/engstrand/projects/cljsh")
+    (license #f)))
