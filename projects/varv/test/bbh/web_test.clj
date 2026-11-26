@@ -6,6 +6,7 @@
             [bbh.inbox :as inbox]
             [bbh.super]
             [bbh.super.client]
+            [bbh.transcript]
             [bbh.web :as web]
             [bbh.web.conversation :as conversation]
             [bbh.web.markdown :as md]
@@ -14,6 +15,19 @@
             [clojure.test :refer [deftest is testing use-fixtures]]))
 
 (use-fixtures :once hermetic/fixture)
+
+(deftest the-transcript-cache-keeps-the-32-read-last
+  (let [root (fs/create-temp-dir {:prefix "bbh-web-cache"})
+        dirs (vec (for [i (range 40)] (doto (str (fs/path root (str "c" i))) fs/create-dirs (bbh.transcript/append! {:role "user" :content (str "hi " i)}))))
+        read (fn [d] (:content (first (#'web/messages-of d))))
+        cache @#'web/cache]
+    (reset! cache {})
+    (run! read dirs)
+    (read (nth dirs 8))
+    (is (= "hi 0" (read (first dirs))) "an evicted transcript reads back from disk")
+    (is (= 32 (count @cache)))
+    (is (contains? @cache (nth dirs 8)) "a transcript read again stays")
+    (is (not (contains? @cache (nth dirs 9))) "the one read longest ago goes")))
 
 (def ^:private owner-headers
   {"tailscale-user-login" "owner@example.com"
