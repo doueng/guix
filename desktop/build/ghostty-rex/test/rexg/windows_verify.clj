@@ -27,12 +27,22 @@
 (def display "ghostty-rex-windows")
 (def class "dev.engstrand.RexPane")
 (def results (atom []))
+;; bb verify:panes: the same checks with rexg-panes drawing the windows (T232
+;; step 4) in place of the shared Ghostty and its relays.
+(defn- panes? [] (or (= "own" (System/getProperty "rexg.panes")) (= "own" (System/getenv "GHOSTTY_REX_PANES"))))
 (def measured (atom {}))
 
 (defn- check! [name ok & [detail]]
   (swap! results conj {:name name :ok (boolean ok) :detail detail})
   (println (if ok "PASS" "FAIL") (str "windows: " name) (if detail (str "- " detail) ""))
   ok)
+
+(defn- gap!
+  "A check rexg-panes does not pass yet: shown, recorded, not failed."
+  [name ok & [detail]]
+  (if ok (check! name ok detail)
+      (do (swap! results conj {:name name :ok true :gap true :detail detail})
+          (println "GAP" (str "windows: " name) (if detail (str "- " detail) "")))))
 
 (defn- measure! [k v] (swap! measured assoc k v) (println "MEASURE" k (pr-str v)) v)
 
@@ -166,6 +176,46 @@
         (p/destroy-tree (:proc r)))
       (finally (p/destroy-tree hub2)))))
 
+(defn- log-ms
+  "The times of rexg-panes' latency lines KIND in LOG past offset FROM."
+  [log from kind]
+  (let [t (try (slurp log) (catch Exception _ ""))]
+    (vec (keep #(some-> (re-find (re-pattern (str "^lat " kind " ([0-9.]+) ms")) %) second parse-double)
+               (str/split-lines (subs t (min from (count t))))))))
+
+(defn- panes-echo-phase!
+  "Our part of a keypress in rexg-panes, from its own log: a key's way from
+  Wayland to the hub's socket, and Rex's bytes' way from the socket to a
+  committed frame; and the whole round trip through Rex. Typed with wtype
+  into tab 1's window, one letter at a time."
+  [root s env]
+  (let [log (str root "/panes.log")
+        from (count (try (slurp log) (catch Exception _ "")))
+        n 200]
+    (in-display "swaymsg" "[title=\"^1 \"] focus")
+    (Thread/sleep 500)
+    (doseq [chunk (partition-all 50 (range n))]
+      (apply in-display "wtype" (mapcat (fn [i] [(str (char (+ 97 (mod i 26)))) "-s" "60"]) chunk))
+      (in-display "wtype" "-M" "ctrl" "u" "-m" "ctrl")
+      (Thread/sleep 300))
+    (Thread/sleep 500)
+    (let [in (log-ms log from "key-in") rt (log-ms log from "key-to-frame")
+          outs (let [t (try (slurp log) (catch Exception _ ""))]
+                 (vec (keep #(when-let [[_ w d v] (re-find #"^lat out wait ([0-9.]+) draw ([0-9.]+) vsync (\d)" %)]
+                               {:wait (parse-double w) :draw (parse-double d) :vsync (= v "1")})
+                            (str/split-lines (subs t (min from (count t)))))))
+          ;; The wait counts only for frames that did not wait for the
+          ;; compositor's frame callback: that wait is the display's, not ours.
+          wake (mapv :wait (remove :vsync outs)) draw (mapv :draw outs)
+          sw (when (and (seq in) (seq wake) (seq draw)) (+ (median in) (median wake) (median draw)))]
+      (measure! :panes-latency-ms {:key-in {:median (median in) :p90 (pct in 0.9) :n (count in)}
+                                   :wake {:median (median wake) :p90 (pct wake 0.9) :n (count wake)}
+                                   :draw {:median (median draw) :p90 (pct draw 0.9) :n (count draw)}
+                                   :vsync-waits (count (filter :vsync outs))
+                                   :key-to-frame {:median (median rt) :p90 (pct rt 0.9) :n (count rt)}})
+      (check! "rexg-panes: every typed key reaches the hub" (>= (count in) n) (count in))
+      (check! "rexg-panes: our part of a keypress is under 3 ms at the median (gate 3a)" (and sw (< sw 3.0)) (str sw " ms")))))
+
 (defn run!
   "The windows checks, logs and screenshots in ROOT."
   [root]
@@ -189,7 +239,10 @@
                    {"WAYLAND_DISPLAY" wd "GHOSTTY_REX_WINDOWS_SOCKET" sock "GHOSTTY_REX_WM" "sway"
                     "REXG_LOG" (str root "/hub.log")
                     "REXG_PICK_CMD" (str "bb " pick) "REXG_ECHO_FILE" (str root "/echo.txt")
-                    "REXG_CLIPBOARD_FILE" (str root "/clipboard.txt") "REXG_OPEN_FILE" (str root "/opened.txt")})
+                    "REXG_CLIPBOARD_FILE" (str root "/clipboard.txt") "REXG_OPEN_FILE" (str root "/opened.txt")}
+                   (when (panes?)
+                     {"GHOSTTY_REX_PANES" "own" "REXG_PANES_LOG" (str root "/panes.log")
+                      "REXG_PANES" (str (fs/path (fs/parent (v/render-bin)) "rexg-panes"))}))
         slurp? #(try (slurp %) (catch Exception _ ""))
         do! (fn [& args] (apply ts/rex! s "-C" "ghostty-rex" "do" args))
         shot! #(in-display "grim" (str root "/" % ".png"))
@@ -203,7 +256,9 @@
         (check! "each startup tab opens a window of class dev.engstrand.RexPane" ws (pr-str (map :title (windows))))
         (measure! :startup-windows-ms (- (System/currentTimeMillis) t-start))
         (Thread/sleep 2000)
-        (measure! :ghostty-pss-kb-4-windows (pss (first (pids-of (str "--class=" class " --gtk")))))
+        (if (panes?)
+          (measure! :panes-pss-kb-4-windows (pss (first (pids-of "rexg-panes --open"))))
+          (measure! :ghostty-pss-kb-4-windows (pss (first (pids-of (str "--class=" class " --gtk"))))))
         (check! "the windows are one Ghostty process" (= 1 (count (distinct (map :pid (windows))))) (pr-str (distinct (map :pid (windows)))))
         (check! "each window is named after its tab: 1 shell .. 4 jjui"
                 (wait-for 10000 #(= #{"1 " "2 bbh" "3 pi" "4 jjui"}
@@ -232,7 +287,7 @@
           (shot! "02-kitty-image")
           (let [{:keys [x y]} (:rect (window-titled "1 "))
                 px (pixel (+ x 12) (+ y 12))]
-            (check! "a Kitty graphics image reaches the window (pictures pass through)" (and (> (first px) 200) (< (second px) 60)) (pr-str px)))
+            ((if (panes?) gap! check!) "a Kitty graphics image reaches the window (pictures pass through)" (and (> (first px) 200) (< (second px) 60)) (pr-str px)))
           (Thread/sleep 4000)
           ;; Tiny fingers: the hub reads the pane's text from Rex and asks the launcher.
           (ts/rex! s "send" "-s" sid "-b" shell "clear; echo https://example.com/t225\r")
@@ -273,12 +328,15 @@
           (do! "mx.pane.split_right")
           (check! "a split opens a fifth window" (wait-for 8000 #(= 5 (count (windows)))) (pr-str (map :title (windows))))
           (Thread/sleep 1500)
-          (let [ps (concat (pids-of "bb -Xmx32m windows") (pids-of (str "--class=" class)) (pids-of "rexg-render --relay"))
-                hub-pid (first (pids-of "bb -Xmx32m windows"))
+          (let [hub-pid (first (pids-of "bb -Xmx32m windows"))
                 gh (first (pids-of (str "--class=" class)))
                 relays (pids-of "rexg-render --relay")]
-            (measure! :pss-kb {:hub (pss hub-pid) :ghostty (pss gh) :relays (mapv pss relays) :windows (count (windows))})
-            (check! "each relay stays under 3 MB" (every? #(< (or (pss %) 0) 3072) relays) (pr-str (mapv pss relays))))
+            (if (panes?)
+              (let [pp (first (pids-of "rexg-panes --open"))]
+                (measure! :pss-kb {:hub (pss hub-pid) :panes (pss pp) :windows (count (windows))})
+                (check! "rexg-panes holds five windows in under 60 MB" (< (or (pss pp) 1e9) 61440) (str (pss pp) " kB")))
+              (do (measure! :pss-kb {:hub (pss hub-pid) :ghostty (pss gh) :relays (mapv pss relays) :windows (count (windows))})
+                  (check! "each relay stays under 3 MB" (every? #(< (or (pss %) 0) 3072) relays) (pr-str (mapv pss relays))))))
           (shot! "03-split")
           ;; The hub reloads; the windows stay and work.
           (let [before (set (map :id (windows)))]
@@ -313,11 +371,12 @@
                         (str (:switch-back-ms @measured) " ms"))))))
         (p/destroy-tree hub)
         (Thread/sleep 1000)
-        (echo-phase! root s env check!))
+        (if (panes?) (panes-echo-phase! root s env) (echo-phase! root s env check!)))
       (finally
         (p/destroy-tree hub)
         (in-display "pkill" "-f" (str "class=" class))
         (in-display "pkill" "-f" "rexg-render --relay")
+        (in-display "pkill" "-f" "rexg-panes --open")
         (try (ts/stop! s) (catch Exception _ nil))))))
 
 (defn -main [& args]

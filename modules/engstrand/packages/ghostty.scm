@@ -13,6 +13,7 @@
   #:use-module (gnu packages ncurses)
   #:use-module (gnu packages pkg-config)
   #:use-module (gnu packages regex)
+  #:use-module (gnu packages xdisorg)
   #:use-module (guix build-system copy)
   #:use-module (guix build-system gnu)
   #:use-module (guix download)
@@ -341,6 +342,61 @@ library: VT parsing, screen state, render state and Ghostty snapshots.")
     (synopsis "Pane compositor of the ghostty-rex Rex client")
     (description "rexg-render keeps a libghostty-vt terminal per Rex block and
 draws the visible ones, with the client's chrome, into its own terminal.")
+    (home-page "https://ghostty.org")
+    (license license:expat)))
+
+;; The windows mode's own pane windows (T232 step 4): one Wayland client
+;; draws every Rex pane as a window of its own from libghostty-vt, in place
+;; of the shared Ghostty and its relays. GHOSTTY_REX_PANES=own picks it.
+(define-public rexg-panes
+  (package
+    (name "rexg-panes")
+    (version "0.1.0")
+    (source (package-asset "desktop/build/ghostty-rex/csrc/rexg-panes.c"))
+    (build-system gnu-build-system)
+    (supported-systems '("aarch64-linux"))
+    (arguments
+     (list
+      #:tests? #f
+      #:phases
+      #~(modify-phases %standard-phases
+          (replace 'unpack
+            (lambda* (#:key source #:allow-other-keys)
+              (copy-file source "rexg-panes.c")))
+          (delete 'configure)
+          (replace 'build
+            (lambda* (#:key inputs #:allow-other-keys)
+              (let ((xml (lambda (x)
+                           (search-input-file inputs
+                                              (string-append "share/wayland-protocols/" x))))
+                    (protocols '("stable/xdg-shell/xdg-shell.xml"
+                                 "staging/fractional-scale/fractional-scale-v1.xml"
+                                 "stable/viewporter/viewporter.xml"
+                                 "staging/xdg-activation/xdg-activation-v1.xml")))
+                (for-each
+                 (lambda (x)
+                   (let ((n (basename x ".xml")))
+                     (invoke "wayland-scanner" "client-header" (xml x)
+                             (string-append n "-client-protocol.h"))
+                     (invoke "wayland-scanner" "private-code" (xml x)
+                             (string-append n "-protocol.c"))))
+                 protocols)
+                (apply invoke "gcc" "-O2" "-Wall" "-I." "-o" "rexg-panes" "rexg-panes.c"
+                       (append
+                        (map (lambda (x) (string-append (basename x ".xml") "-protocol.c"))
+                             protocols)
+                        (list (string-append "-I" (search-input-directory inputs "include/freetype2"))
+                              "-lwayland-client" "-lwayland-cursor" "-lxkbcommon" "-lfreetype"
+                              "-lfontconfig" "-lghostty-vt" "-lpthread" "-lm"))))))
+          (replace 'install
+            (lambda _
+              (install-file "rexg-panes" (string-append #$output "/bin")))))))
+    (native-inputs (list wayland wayland-protocols))
+    (inputs (list libghostty-vt wayland libxkbcommon freetype fontconfig))
+    (synopsis "Pane windows of the ghostty-rex windows mode")
+    (description "rexg-panes draws every Rex pane of the ghostty-rex windows
+mode as a Wayland window of its own, from one libghostty-vt terminal per
+pane.")
     (home-page "https://ghostty.org")
     (license license:expat)))
 

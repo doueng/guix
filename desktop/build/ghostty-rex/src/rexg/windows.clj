@@ -123,6 +123,28 @@
 (defn new-window-argv [class render sock slot]
   ["ghostty" "+new-window" (str "--class=" class) "-e" render "--relay" sock (str slot)])
 
+;; ---- rexg-panes: the windows drawn by our own program (T232 step 4) ----
+
+(defn panes-program
+  "rexg-panes when the windows mode draws its windows itself, in place of
+  the shared Ghostty and its relays: GHOSTTY_REX_PANES=own picks it, from
+  REXG_PANES, else beside RENDER, else on PATH. nil for Ghostty."
+  [render]
+  (when (= "own" (System/getenv "GHOSTTY_REX_PANES"))
+    (or (not-empty (System/getenv "REXG_PANES"))
+        (let [t (some-> render fs/parent (fs/path "rexg-panes") str)]
+          (when (and t (fs/executable? t)) t))
+        (some-> (fs/which "rexg-panes") str)
+        "rexg-panes")))
+
+(defn panes-running?
+  "Whether a rexg-panes process is up."
+  []
+  (zero? (:exit (p/sh "pgrep" "-f" "--" "rexg-panes --(open|serve)"))))
+
+(defn panes-open-argv [panes sock slot]
+  [panes "--open" sock (str slot)])
+
 (defn window-title
   "The title of BLOCK's window, which Hyprland's group bar shows: for a
   tab's first pane the tab's number and name, else the pane's program and
@@ -262,12 +284,21 @@
               (when-not (= "none" (System/getenv "GHOSTTY_REX_OPEN"))
                (future
                 (try
-                  (ensure-ghostty!)
-                  (loop [i 0]
-                    (let [{:keys [exit err]} (p/sh (new-window-argv class render sock slot))]
-                      (when-not (zero? exit)
-                        (log "new-window" slot exit err)
-                        (when (< i 20) (Thread/sleep 250) (recur (inc i))))))
+                  (if-let [panes (panes-program render)]
+                    ;; One rexg-panes process holds every window; --open starts
+                    ;; it when none runs. It reads the person's Ghostty config,
+                    ;; then the pane config, for the look.
+                    (let [env (cond-> {"REXG_PANES_CLASS" class}
+                                (pane-config) (assoc "REXG_PANES_CONFIG" (pane-config)))
+                          {:keys [exit err]} (apply p/sh {:extra-env env} (panes-open-argv panes sock slot))]
+                      (when-not (zero? exit) (log "rexg-panes open" slot exit err)))
+                    (do
+                      (ensure-ghostty!)
+                      (loop [i 0]
+                        (let [{:keys [exit err]} (p/sh (new-window-argv class render sock slot))]
+                          (when-not (zero? exit)
+                            (log "new-window" slot exit err)
+                            (when (< i 20) (Thread/sleep 250) (recur (inc i))))))))
                   (catch Exception e (log "new-window" slot (ex-message e)))))))
             (bind! [slot block]
               ;; The relay of SLOT shows BLOCK from its next p frame on.
@@ -515,8 +546,8 @@
             (closed! [slot c]
               (when (= c (get-in @app [:relays slot]))
                 (let [block (get-in @routes [:slot slot])
-                      ;; All windows close when Ghostty does: that parks nothing.
-                      crashed? (not (ghostty-running? class))]
+                      ;; All windows close when Ghostty (or rexg-panes) does: that parks nothing.
+                      crashed? (if (panes-program render) (not (panes-running?)) (not (ghostty-running? class)))]
                   (log "window closed" slot block (if crashed? "with Ghostty" ""))
                   (swap! routes (fn [r] (cond-> (update r :slot dissoc slot)
                                           (and block (= c (get-in r [:block block :conn]))) (update :block dissoc block))))

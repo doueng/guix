@@ -36,6 +36,12 @@
          verify:windows {:doc "Only the windows mode's live checks (test/rexg/windows_verify.clj): the hub, a window per pane in one Ghostty, on the hidden display (bb verify runs them too). Args: [--keep]."
                          :requires ([rexg.windows-verify])
                          :task (apply rexg.windows-verify/-main *command-line-args*)}
+         verify:panes {:doc "The windows mode's live checks with rexg-panes drawing every pane window itself (T232 step 4, GHOSTTY_REX_PANES=own), on the hidden display. Args: [--keep]."
+                       :requires ([rexg.windows-verify])
+                       :task (do (System/setProperty "rexg.panes" "own") (apply rexg.windows-verify/-main *command-line-args*))}
+         compare:panes {:doc "fish, Emacs, jj and pi drawn by Ghostty and by rexg-panes on the hidden display at scale 1.6, captured and compared pixel by pixel (T232 step 4's gate)."
+                        :requires ([rexg.panes-compare])
+                        :task (rexg.panes-compare/-main)}
          verify:chrome {:doc "Only the Chrome pane's live checks (test/rexg/chrome_verify.clj, T240): M-x Chrome: new pane in the windows mode, a Chrome window and no Ghostty window, focus, closing, on the hidden display. Args: [--keep]."
                         :requires ([rexg.chrome-verify])
                         :task (apply rexg.chrome-verify/-main *command-line-args*)}

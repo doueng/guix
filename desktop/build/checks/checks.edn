@@ -53,6 +53,7 @@
             "cd desktop/build/ghostty-rex && bb verify:quint"]
    :slow ["cd desktop/build/ghostty-rex && bb verify" "cd desktop/build/ghostty-rex && bb verify:chrome"
           "cd desktop/build/ghostty-rex && bb verify:quint-mc"
+          "cd desktop/build/ghostty-rex && bb verify:panes" "cd desktop/build/ghostty-rex && bb compare:panes"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
   ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the
   ;; launchers and the trust rules, against a throwaway Rex server.
