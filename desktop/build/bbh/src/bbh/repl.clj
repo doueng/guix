@@ -132,8 +132,9 @@
       (= "worker" (get e "BBH_ROLE")) (assoc "PATH" (str shims ":" (get e "PATH"))))))
 
 (defn start!
-  "Start a REPL process in CWD that logs to DIR/repl.log."
-  [{:keys [dir cwd env]}]
+  "Start a REPL process in CWD that logs to DIR/repl.log, its heap capped at HEAP
+  such as \"512m\"."
+  [{:keys [dir cwd env heap]}]
   (fs/create-dirs dir)
   (let [port-file (conversation/file dir :repl-port)
         log (fs/file (conversation/file dir :repl-log))
@@ -143,7 +144,7 @@
         proc (apply p/process {:dir cwd :env (repl-env (sysenv/getenv) env port-file)
                                :in (fs/file "/dev/null")
                                :out :append :out-file log}
-                    (concat ["bb"] (when config ["--config" config]) ["-e" bootstrap]))
+                    (concat ["bb"] (when heap [(str "-Xmx" heap)]) (when config ["--config" config]) ["-e" bootstrap]))
         _ (log-stderr! proc log)
         port (wait-for-port port-file proc)
         sock (doto (java.net.Socket. "127.0.0.1" (int port)) (.setTcpNoDelay true) ack-quickly!)
@@ -188,7 +189,9 @@
    :effort "medium"
    :deadline-ms 120000
    :max-output-chars 8000
-   :rollover-at-tokens 350000})
+   :rollover-at-tokens 350000
+   ;; Read when the REPL (re)starts, so a change applies from the next restart.
+   :repl-heap "256m"})
 
 (def ^:private checks
   {:system [string? "a string"]
@@ -197,7 +200,8 @@
    :max-tokens [pos-int? "a positive integer"]
    :deadline-ms [pos-int? "a positive integer"]
    :max-output-chars [pos-int? "a positive integer"]
-   :rollover-at-tokens [pos-int? "a positive integer"]})
+   :rollover-at-tokens [pos-int? "a positive integer"]
+   :repl-heap [#(and (string? %) (re-matches #"\d+[kmg]" %)) "a heap size such as \"512m\""]})
 
 (defn- validate [m]
   (if-not (map? m)
