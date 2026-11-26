@@ -45,7 +45,7 @@
                {:thread! 3 :start-worker! 4 :router-start! 1 :promote-worker! 2 :worker-running! 4 :finish-worker! 2
                 :cancel! 1 :cancel-delivered! 1 :cancel-blocked! 1 :abandon-job! 1 :health! 3 :resume! 2 :steer! 1 :ask! 5 :foreign-ask! 1 :reply! 5
                 :approve! 2 :draft! 1 :read! 1 :dismiss! 1 :archive! 1 :say! 2 :register-router! 1 :note! 1 :answered! 2
-                :outbox! 3 :job-exited! 1 :effect! 3 :repeat 2})))
+                :outbox! 3 :job-exited! 1 :effect! 3 :compact! 2 :repeat 2})))
 
 (defn- pick-id
   "Mostly one of IDS, chosen by N; one time in ten, or when there are none,
@@ -163,6 +163,7 @@
                                :args {:outbox (or (:id row) (pick-id (ids state :outbox) c "o99")) :message "m"}}])
       :job-exited! [:controller {:id id :command :job-exited!
                                  :args {:worker worker :job (str "j" (mod b 2)) :exit (mod c 3) :log "l" :seen (odd? c)}}]
+      :compact! [:controller {:id id :command :compact! :args {:newest (mod b 4)}}]
       :repeat nil)))
 
 (defn- violations
@@ -261,7 +262,9 @@
      [:ask-moved-back id (:state a) s])
    (for [[id r] (:replies before) :when (and (= :answered (:state r)) (not= :answered (get-in after [:replies id :state])))]
      [:reply-moved-back id])
-   (for [[id o] (:outbox before) :let [s (get-in after [:outbox id :state])]
+   (for [[id o] (:outbox before) :when (not (contains? (:outbox after) id)) :when (not (#{:done :dropped} (:state o)))]
+     [:open-outbox-row-lost id (:state o)])
+   (for [[id o] (:outbox before) :let [s (get-in after [:outbox id :state])] :when s
          :when (or (< (outbox-rank s) (outbox-rank (:state o))) (and (= :dropped (:state o)) (not= :dropped s)))]
      [:outbox-moved-back id (:state o) s])))
 
@@ -290,6 +293,12 @@
                (when (not= :forbidden (:error refused)) (bad :foreign-thread-not-forbidden))
                :else (when (= :forbidden (:error refused)) (bad :own-command-forbidden)))))
      (case (when-not (and (vector? principal) (= :forbidden (:error refused))) command)
+       :compact!
+       (let [view (fn [st] [(model/sections st)
+                            (model/outbox-plan st (set (keep #(when (= :sent (:state %)) (:id %)) (vals (:outbox st)))))
+                            (for [w (vals (:workers st))] (dissoc (model/linked st :workers (:id w)) :health :jobs))])]
+         (when (not= (view before) (view after)) (bad :compaction-changed-a-view)))
+
        :health!
        (when-let [p (and (not refused) (get-in args [:health :prompted-at]))]
          (let [w (get-in after [:workers (:worker args)])]

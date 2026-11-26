@@ -670,9 +670,18 @@ module limits {
     l' = { ...l, wstate: l.wstate.set(w, Done), paused: l.paused.set(w, false) },
   }
 
+  // decide* :compact!, fold* :compacted: model/compactable archives a row
+  // taken or dropped, unless a Worker still running is its addressee.
+  action compact(r: int): bool = all {
+    l.rows.get(r).st.in(Set(Taken, Dropped)),
+    l.rows.get(r).to == 0 or not(live(l, l.rows.get(r).to)),
+    l' = { ...l, rows: l.rows.set(r, noRow) },
+  }
+
   action step = any {
     nondet s = subjects.oneOf() any { msg(s), limitHit(s), timerFires(s), resumeNow(s), cancelPause(s), take(s) },
     nondet w = workers.oneOf() any { cancel(w), cancelDelivered(w), finish(w) },
+    nondet r = rowIds.oneOf() compact(r),
     dispatch, tick,
   }
 
@@ -745,4 +754,13 @@ module pause {
       .expect(l.rows.get(2).st == Pending and l.rows.get(3).st == Pending)
       .then(tick).then(timerFires(0)).then(dispatch).then(take(0))
       .expect(l.last.get(0) == 4 and l.rows.get(2).st == Taken and l.rows.get(3).st == Taken and not(l.paused.get(0)))
+
+  // Compaction archives the Router's taken mail but leaves a working Worker's,
+  // and the mail that follows still arrives in order.
+  run compactTest =
+    init.then(msg(0)).then(dispatch).then(take(0)).then(take(1)).then(compact(2))
+      .expect(l.rows.get(2).st == NoRow and l.rows.get(1).st == Taken)
+      .then(msg(0)).then(dispatch).then(take(0))
+      .expect(l.last.get(0) == 3 and not(l.disorder))
+      .then(compact(1)).fail()
 }
