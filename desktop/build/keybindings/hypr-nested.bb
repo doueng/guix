@@ -51,8 +51,9 @@
 (outer "hyprctl" "eval" (str "hl.window_rule({ name = \"test-display-nested-hyprland\", match = { class = \"^aquamarine$\" }, "
                                "workspace = \"special:test-display silent\", no_initial_focus = true })"))
 (def before (instances))
+;; Run in work: Hyprland starts Xwayland with -core, and a dump lands in the cwd.
 (def nested (p/process ["Hyprland" "-c" (str cfg "/hyprland.lua")]
-                       {:out :discard :err :discard :extra-env (assoc user-env "KEYLOG_FILE" keylog)}))
+                       {:dir work :out :discard :err :discard :extra-env (assoc user-env "KEYLOG_FILE" keylog)}))
 (assert (wait-for #(seq (remove before (instances)))) "nested Hyprland did not start")
 (def sig (first (remove before (instances))))
 (def socket (:wl_socket (first (filter #(= sig (:instance %))

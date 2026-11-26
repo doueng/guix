@@ -10,3 +10,10 @@ desktop/build/pierre-diff-ansi/node_modules/
 
 .nrepl-port
 _apalache-out/
+
+# Core dumps, which land in the crashing process's cwd (core_pattern is core).
+# Files only: the negations keep any directory named core visible.
+core
+core.[0-9]*
+!core/
+!core.[0-9]*/
