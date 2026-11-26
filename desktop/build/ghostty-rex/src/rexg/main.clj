@@ -396,6 +396,7 @@
                         (when what (step! model/text-read what lines cols)))
                 ;; The connection is rexg.model's state machine; this only connects.
                 :connect (step! model/connect (first xs))
+                :revive-again (apply step! model/revive-again xs)
                 ;; The model adopts the attempt or closes it ([:conn/adopt] or [:conn/close]).
                 :connected (let [[srv gen c] xs]
                              (swap! app assoc-in [:attempts [srv gen]] c)

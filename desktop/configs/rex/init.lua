@@ -1,0 +1,40 @@
+-- Rex's config (T234). make refresh links this file to ~/.config/rex/init.lua;
+-- rex config reload applies a change, rex config check lists what is in force.
+--
+-- Program resume (OSC 7577): after the Rex server or the machine restarts, Rex
+-- runs again the command a program in a pane reported, when a rule here trusts
+-- it, in the pane's directory. Any other pane comes back as a shell there, and
+-- ghostty-rex makes it fish. docs/ghostty-rex.html#resume has the whole story.
+
+-- Pi, from desktop/pi/agent/extensions/rex-resume.ts: the same conversation,
+-- or a new Pi before the conversation has a file.
+rex.set("resume.trust.pi", {
+  command = { "pi", "--session", rex.match.under("~/.pi/agent/sessions") },
+})
+rex.set("resume.trust.pi_new", { command = { "pi" } })
+
+-- emacs-bbh, from agent-shell.el: Emacs with the same bbh conversation.
+rex.set("resume.trust.bbh_emacs", {
+  command = { "emacs", "--bbh-resume", rex.match.under("~/.local/share/bbh/conversations") },
+})
+
+-- bbh inbox, the terminal frame on the bbh-super daemon where the Router and
+-- the Workers live; they keep running in the daemon, and the frame reattaches.
+rex.set("resume.trust.bbh_inbox", { command = { "bbh", "inbox" } })
+
+-- jjui, from desktop/bin/jjui.
+rex.set("resume.trust.jjui", { command = { "jjui" } })
+
+-- ssh HOST, from desktop/bin/rex-ssh, to the hosts listed here.
+rex.set("resume.trust.rex_ssh", {
+  command = { "rex-ssh", { "guix-builder", "engstrand@guix-builder", "guix-builder.tailbf68ad.ts.net" } },
+})
+
+-- Neovim, with a session saved by :mksession under its sessions directory
+-- (desktop/configs/nvim/lua/rex-resume.lua reports it).
+rex.set("resume.trust.nvim", {
+  command = { "nvim", "-S", rex.match.under("~/.local/state/nvim/sessions") },
+})
+
+-- Claude Code keeps Rex's built-in rule, claude --resume UUID, which the hook
+-- that rex skill setup installs reports.

@@ -1,0 +1,15 @@
+#!/usr/bin/env bb
+;; jjui, reported to Rex (OSC 7577) so that a server restart or a reboot
+;; brings it back in this directory; desktop/configs/rex/init.lua trusts it.
+;; Outside Rex it only execs jjui. First on PATH, so the startup tab's jjui,
+;; a jjui typed in fish and the jjui Rex resumes all come through here.
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(require '[resume])
+
+(if-let [jjui (resume/program "jjui" *file*)]
+  (resume/exec! {:argv (cons jjui *command-line-args*)
+                 :report {:argv ["jjui"] :cwd (str (fs/cwd))}})
+  (do (binding [*out* *err*] (println "jjui: not found on PATH"))
+      (System/exit 127)))

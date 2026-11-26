@@ -1,0 +1,17 @@
+#!/usr/bin/env bb
+;; ssh, which fish's ssh function runs, reported to Rex (OSC 7577) when it is
+;; an interactive login, ssh HOST, so that a restart brings the connection
+;; back; desktop/configs/rex/init.lua lists the hosts it trusts. Any other
+;; use only execs ssh. The token never goes to ssh, so it never leaves the
+;; machine. ssh runs as rex-ssh (argv[0]) so that Rex, which matches the
+;; process against the command it resumes, sees the program it will run.
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[clojure.string :as str])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(require '[resume])
+
+(let [args *command-line-args*
+      login? (and (= 1 (count args)) (re-matches #"[A-Za-z0-9][A-Za-z0-9@._-]*" (first args)))]
+  (resume/exec! (cond-> {:argv (cons (str (or (fs/which "ssh") "ssh")) args)}
+                  login? (assoc :arg0 "rex-ssh" :report {:argv ["rex-ssh" (first args)]}))))

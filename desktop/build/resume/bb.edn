@@ -1,0 +1,9 @@
+{:paths ["test" "../../lib" "../rexmux/test"]
+ :tasks {test {:doc "OSC 7577 reports from desktop/lib/resume.clj and Pi's extension against the protocol's examples, and their properties (seconds)."
+               :requires ([clojure.test :as t] [resume-test])
+               :task (let [{:keys [fail error]} (t/run-tests 'resume-test)
+                           node (babashka.process/shell {:continue true} "node" "--test" "test/pi-extension.test.ts")]
+                       (System/exit (if (and (zero? (+ fail error)) (zero? (:exit node))) 0 1)))}
+         e2e {:doc "A throwaway Rex server: the real launchers (Pi with its extension, jjui, bbh inbox, rex-ssh) come back after a power cut, a server stop and again, and fall back to a shell in their directory (a minute; make verify)."
+              :requires ([resume-e2e])
+              :task (resume-e2e/-main)}}}

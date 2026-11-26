@@ -14,4 +14,11 @@
  ;; Who sizes a popped-out pane.
  {:file "popout.qnt" :main "fixed" :states 20
   :invariants ["typeOK" "mainLeavesPane" "paneHasItsSize" "settledMain"]}
- {:file "popout.qnt" :main "naive"}]
+ {:file "popout.qnt" :main "naive"}
+ ;; Program resume across server restarts and the client's revive (T234).
+ {:file "resume.qnt" :main "fixed" :states 50
+  :invariants ["typeOK" "noKilledResume" "noLostResume"]}
+ ;; The client before T234, and a resumed program that does not report again:
+ ;; only their tests, each a trace that breaks a rule.
+ {:file "resume.qnt" :main "before"}
+ {:file "resume.qnt" :main "silent"}]

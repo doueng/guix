@@ -24,7 +24,9 @@
     a blocked agent in another tab sends one desktop notification (stubs
     record notify-send and bbh);
   - persistence: after the server dies with its programs, as in a reboot,
-    a new client brings each startup tab's program back (pi --continue);
+    Rex resumes pi on the session it reported (OSC 7577, T234) and the
+    client leaves that pane alone, while each other startup tab gets its
+    program back from the client;
   - tab names (Bombadil, test/bombadil/names.ts): cd, a program and Alt+Space
     t r rename a tab, a cleared name hands it back, and no Rex ID shows (T210);
   - switch timing (switch-timing!, also bb switch-timing): a pi tab whose
@@ -202,6 +204,34 @@
   "Every block of session SID's view, floating layers too."
   [s sid]
   (set (keep :block_id (tree-seq coll? seq (:windows (view s sid))))))
+
+(defn- resume-stubs!
+  "The pi stub as the real Pi with its rex-resume extension: it reports
+  (OSC 7577) how Rex brings its session back, pi --session FILE, which
+  desktop/configs/rex/init.lua trusts. A launcher reports after it execs, so
+  Rex sees a program named pi: here a binary, real/pi, that prints what a
+  stub prints.
+  Rex resumes through bash -l, whose PATH the test HOME's .bash_profile gives
+  the stubs (T234)."
+  [dir home]
+  (let [c (str dir "/pi.c")
+        sess (str home "/.pi/agent/sessions/--stub--/2026-11-26T10-00-00-000Z_stub.jsonl")]
+    (fs/create-dirs (fs/parent sess))
+    (spit sess "{}\n")
+    (spit c (str "#include <stdio.h>\n#include <unistd.h>\nint main(int c,char**v){printf(\"STUB pi\");"
+                 "for(int i=1;i<c;i++)printf(\" %s\",v[i]);printf(\"\\nsee https://example.com/pi and /tmp/stub-pi\\n\");"
+                 "fflush(stdout);for(;;)pause();}\n"))
+    (fs/create-dirs (str dir "/real"))
+    (p/shell "gcc" "-O2" "-o" (str dir "/real/pi") c)
+    (fs/delete c)
+    (spit (str dir "/pi")
+          (str "#!" (fs/which "bb") "\n(babashka.classpath/add-classpath " (pr-str (str checkout "/desktop/lib")) ")\n(require 'resume)\n"
+               "(resume/exec! {:argv (into [" (pr-str (str dir "/real/pi")) "] *command-line-args*) :arg0 \"pi\"\n"
+               "               :report {:argv [\"pi\" \"--session\" " (pr-str sess) "] :cwd (str (babashka.fs/cwd))}})\n"))
+    (spit (str home "/.bash_profile") (str "export PATH=" dir ":" (System/getenv "PATH") "\n"))
+    sess))
+
+(defn- rules [] (slurp (str (fs/path checkout "desktop" "configs" "rex" "init.lua"))))
 
 (defn- desktop-stubs!
   "Stand-ins that record what the client asks of the desktop: notify-send
@@ -432,7 +462,8 @@
   "The window checks; returns the run directory."
   [root]
   (let [bin (doto (e2e/stubs! (str root "/stubs")) (desktop-stubs! root))
-        s (ts/start! {:root (str root "/srv") :restore true :path-prepend bin})
+        s (ts/start! {:root (str root "/srv") :restore true :path-prepend bin :config (rules)})
+        pi-session (resume-stubs! bin (:root s))
         config (str root "/ghostty-rex.edn")
         shipped (config! s config)
         labels (mapv :label (get-in shipped [:startup :windows]))]
@@ -619,7 +650,7 @@
         ;; Persistence: the server dies with its programs, as in a reboot.
         (stop-window! win)
         (ts/kill! s)
-        (let [s2 (ts/start! {:root (:root s) :restore true :path-prepend bin})
+        (let [s2 (ts/start! {:root (:root s) :restore true :path-prepend bin :config (rules)})
               win2 (start-window! s2 root config)
               v2 (wait-for 15000 #(view s2 sid))
               ;; The client replaces each restored bash block with a new one,
@@ -630,8 +661,12 @@
               pi-i (first (keep-indexed #(when (= "pi" (:label %2)) %1) (:windows v2)))]
           (check! "after a reboot the session comes back" (= labels (assoc (mapv :label (:windows v2)) 0 (first labels)))
                   (pr-str (mapv :label (:windows v2))))
-          (check! "after a reboot pi resumes with --continue"
-                  (wait-for 20000 #(str/includes? (capture s2 sid (first (tab-blocks pi-i))) "STUB pi --continue")))
+          (let [pi-block (first (tab-blocks pi-i))]
+            (check! "after a reboot Rex resumes pi on its session (OSC 7577)"
+                    (wait-for 20000 #(str/includes? (str/replace (capture s2 sid pi-block) "\n" "") (str "STUB pi --session " pi-session)))
+                    (capture s2 sid pi-block))
+            (Thread/sleep (+ model/revive-recheck-ms 2500))
+            (check! "the client leaves the resumed pi in its pane" (= [pi-block] (tab-blocks pi-i)) (pr-str (tab-blocks pi-i))))
           (check! "after a reboot a renamed tab's panes, a split too, run the configured shell"
                   (wait-for 15000 #(let [panes (tab-blocks 0)]
                                      (and (= 2 (count panes)) (every? (fn [b] (= (:shell shipped) (foreground s2 sid b))) panes))))
@@ -682,7 +717,7 @@
             (wait-for 8000 #(str/includes? (slurp? (str root "/client.log")) "lost")))
     (Thread/sleep 600)
     (shot! root "09-switch-down")
-    (let [s3 (ts/start! {:root (:root s2) :restore true :path-prepend (:path-prepend s2) :bin bin2})
+    (let [s3 (ts/start! {:root (:root s2) :restore true :path-prepend (:path-prepend s2) :bin bin2 :config (rules)})
           shell-blocks #(->> (get-in (view s3 sid) [:windows 0 :layers 0 :layout])
                              (tree-seq map? (comp (juxt :before :after) :split))
                              (keep :block_id))]

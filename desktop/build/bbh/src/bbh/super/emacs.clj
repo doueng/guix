@@ -3,8 +3,15 @@
   a buffer per Worker, the Router and the Inbox. The controller reaches it with
   emacsclient. There is no other place to put them, so a daemon that is not
   running is an error that says how to start it."
-  (:require [babashka.process :as p]
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
             [clojure.string :as str]))
+
+(def ^:private lib-dir
+  "desktop/lib, where resume.clj lives, loaded only by attach!, so that bbh
+  run with -cp src, as its tests do, needs nothing outside it."
+  (some-> *file* fs/real-path (fs/path "../../../../../../lib") fs/normalize str))
 
 (defn server
   "The Emacs server name the super-agent's daemon runs under: bbh-super, or
@@ -76,6 +83,13 @@
   (read-string* (call! "eng/bbh-super-open" conversation dir title env)))
 
 (defn attach!
-  "Replace this process with a terminal Emacs frame on the daemon running FORM."
-  [form]
-  (p/exec *emacsclient* "-s" (server) "-t" "--eval" form))
+  "Replace this process with a terminal Emacs frame on the daemon running FORM.
+  RESUME, a command such as [\"bbh\" \"inbox\"], is what Rex runs to bring the
+  frame back after a restart (OSC 7577, desktop/lib/resume.clj); emacsclient
+  then runs under its program's name, which Rex matches the pane against."
+  ([form] (attach! form nil))
+  ([form resume]
+   (when lib-dir (classpath/add-classpath lib-dir))
+   ((requiring-resolve 'resume/exec!)
+    (cond-> {:argv [*emacsclient* "-s" (server) "-t" "--eval" form]}
+      resume (assoc :report {:argv resume} :arg0 (first resume))))))

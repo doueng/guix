@@ -1,0 +1,23 @@
+[{:verdict :baseline,
+  :by :W313,
+  :at "2026-11-26T12:28:10.241801243Z",
+  :note
+  "T234: first generator, restored panes bare or resumed, reporting or silent",
+  :generator-sha "8c1a4ba0d167c648",
+  :property-sha "11a939b025d13d89",
+  :metrics
+  {:labels
+   [:kept-by-process
+    :kept-by-records
+    :replaced
+    :silent-program-replaced],
+   :states 4,
+   :transitions 5,
+   :coverage 29,
+   :histories 5,
+   :ngrams 2,
+   :coverage-total 35,
+   :trials 450,
+   :ms 9,
+   :failures []},
+  :round 0}]

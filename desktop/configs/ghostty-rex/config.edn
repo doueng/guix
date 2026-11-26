@@ -18,8 +18,10 @@
  :startup {:label "main"
            :cwd "~/guix"
            :windows [{:label "shell"}
+                     ;; After a restart Rex runs again what each program last
+                     ;; reported (OSC 7577, ~/.config/rex/init.lua): bbh and pi
+                     ;; their conversations, jjui itself. A tab left a bare
+                     ;; shell gets its :command again.
                      {:label "bbh" :command ["emacs-bbh"]}
-                     ;; After a reboot Rex brings the tabs back as bare shells;
-                     ;; the client runs :restore (else :command) in them again.
-                     {:label "pi" :command ["pi"] :restore ["pi" "--continue"]}
+                     {:label "pi" :command ["pi"]}
                      {:label "jjui" :command ["jjui"]}]}}

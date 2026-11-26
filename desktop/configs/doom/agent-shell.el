@@ -32,6 +32,7 @@ when herdr reopens a pane.  A conversation that was never saved starts fresh."
          (layout (eng/bbh-layout (agent-shell--start :config (eng/bbh-agent-config resume)
                                                       :new-session t :no-focus t))))
     (when resume
+      (eng/bbh-resume-report resume (eng/bbh--shell))
       (with-current-buffer (eng/bbh--transcript (eng/bbh--shell))
         (eng/bbh-transcript--replay resume)
         (eng/bbh-transcript--edit
@@ -557,6 +558,7 @@ CONVERSATION is the saved conversation herdr should resume."
   (unless (buffer-local-value 'eng/bbh-super-conversation shell)
    (let ((conversation (when-let* ((id (eng/bbh--conversation shell)))
                          (and (file-exists-p (eng/bbh--conversation-file id "messages.jsonl")) id))))
+     (eng/bbh-resume-report conversation shell)
      (pcase (map-elt event :event)
        ('input-submitted (eng/bbh-status 'working "Working" conversation))
        ('turn-complete (eng/bbh-status 'done "bbh is waiting for input" conversation))
@@ -565,6 +567,64 @@ CONVERSATION is the saved conversation herdr should resume."
 
 (defun eng/bbh-status--clear ()
   (eng/bbh-status 'clear))
+
+;; Rex's Program Resume Protocol (OSC 7577, T234): this Emacs tells the Rex
+;; pane it runs in to bring the conversation back as `emacs --bbh-resume DIR'
+;; after the Rex server or the machine restarts, which
+;; desktop/configs/rex/init.lua trusts.  desktop/lib/resume.clj is the same
+;; encoder for bb launchers.
+(defvar eng/bbh-resume--token
+  (prog1 (getenv-internal "OSC7577_TOKEN" initial-environment)
+    (setenv "OSC7577_TOKEN" nil))
+  "The pane's OSC 7577 token, taken out of the environment so that no
+subprocess, such as an agent's tool, can report what Rex runs later.")
+
+(defvar eng/bbh-resume--last nil
+  "The command and directory last reported, so each is reported once.")
+
+(defun eng/bbh-resume--sequence (pid time argv cwd token)
+  "The OSC 7577 report that PID resumes as ARGV in CWD, signed with TOKEN, or
+nil when it cannot be reported."
+  (let ((ok (lambda (s) (and (stringp s) (not (string-match-p (rx (any (0 . 31) (127 . 159))) s)))))
+        (b64 (lambda (s) (base64-encode-string (encode-coding-string s 'utf-8) t))))
+    (when (and argv (seq-every-p ok argv) (funcall ok cwd) (file-name-absolute-p cwd)
+               (not (string-prefix-p "-" (car argv))))
+      (let* ((body (format "pid=%d:time=%d:argv=%s:cwd=%s" pid time
+                           (mapconcat b64 argv ",") (funcall b64 cwd)))
+             (seq (concat "\e]7577;" body ":mac="
+                          (secure-hash 'sha256 (encode-coding-string (concat body ":" token) 'utf-8))
+                          "\e\\")))
+        (when (<= (string-bytes seq) 2048) seq)))))
+
+(defun eng/bbh-resume-report (conversation shell)
+  "Have Rex resume CONVERSATION, SHELL's, in SHELL's directory after a restart."
+  (when (and eng/bbh-resume--token conversation (buffer-live-p shell)
+             (not noninteractive) (not (display-graphic-p)))
+    (let* ((argv (list "emacs" "--bbh-resume"
+                       (directory-file-name (file-name-directory
+                                             (eng/bbh--conversation-file conversation "messages.jsonl")))))
+           (cwd (directory-file-name (expand-file-name (buffer-local-value 'default-directory shell))))
+           (key (cons argv cwd)))
+      (unless (equal key eng/bbh-resume--last)
+        (when-let* ((seq (eng/bbh-resume--sequence (emacs-pid) (truncate (float-time)) argv cwd
+                                                    eng/bbh-resume--token)))
+          (send-string-to-terminal seq)
+          (setq eng/bbh-resume--last key))))))
+
+(defun eng/bbh--resume-switch (_switch)
+  "Handle `--bbh-resume DIR', the command Rex resumes: continue the
+conversation saved in DIR, or exit, leaving the pane's shell, when it is gone."
+  (let* ((dir (directory-file-name (pop command-line-args-left)))
+         (id (file-name-nondirectory dir)))
+    (add-hook 'window-setup-hook
+              (lambda ()
+                (if (file-exists-p (expand-file-name "messages.jsonl" dir))
+                    (eng/bbh id)
+                  (princ (format "bbh: conversation %s is gone; not resuming it\n" id) #'external-debugging-output)
+                  (kill-emacs 1)))
+              100)))
+
+(add-to-list 'command-switch-alist '("--bbh-resume" . eng/bbh--resume-switch))
 
 (defvar-local eng/bbh-transcript nil
   "The org buffer that renders this shell's conversation.")

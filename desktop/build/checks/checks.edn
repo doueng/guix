@@ -49,6 +49,15 @@
             "cd desktop/build/ghostty-rex && bb verify:quint"]
    :slow ["cd desktop/build/ghostty-rex && bb verify" "cd desktop/build/ghostty-rex && bb verify:quint-mc"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
+  ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the
+  ;; launchers and the trust rules, against a throwaway Rex server.
+  {:name "resume"
+   :paths ["desktop/build/resume/**" "desktop/lib/resume.clj" "desktop/bin/{jjui,rex-ssh}"
+           "desktop/pi/agent/extensions/rex-resume.ts" "desktop/configs/rex/**"
+           "desktop/configs/fish/functions/ssh.fish" "desktop/configs/nvim/lua/rex-resume.lua"
+           "modules/engstrand/packages/rex.scm"]
+   :checks ["make lint" "cd desktop/build/resume && bb test"]
+   :slow ["cd desktop/build/resume && bb e2e"]}
   {:name "view"
    :paths ["desktop/bin/view" "desktop/build/view/**" "modules/engstrand/features/view.scm"]
    :checks ["make lint" "bb desktop/build/view/test.bb"]}

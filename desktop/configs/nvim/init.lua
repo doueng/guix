@@ -22,6 +22,8 @@ do
   end
 end
 
+require("rex-resume")
+
 local fennel_bin = vim.fn.exepath("fennel")
 if fennel_bin ~= "" then
   local fennel_path = vim.fn.fnamemodify(fennel_bin, ":p:h:h")

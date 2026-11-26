@@ -42,9 +42,10 @@
   "Start a server; returns {:root :address :bin :proc} once it answers.
   :root reuses a directory, :restore true keeps sessions across restarts
   (as the real server does), :path-prepend puts a directory first on PATH,
-  :bin runs that rex instead of rex-bin's."
+  :bin runs that rex instead of rex-bin's, :config is its init.lua (default
+  empty), such as resume rules (T234)."
   ([] (start! {}))
-  ([{:keys [root restore path-prepend bin]}]
+  ([{:keys [root restore path-prepend bin config]}]
    (let [root (str (or root (fs/create-temp-dir {:prefix "rexmux-test-"})))
          bin (or bin (rex-bin))
          s (cond-> {:root root :address (str "unix://" root "/run/rex.sock") :bin bin}
@@ -52,7 +53,7 @@
          log (str root "/server.log")]
      (fs/create-dirs (str root "/run"))
      (fs/create-dirs (str root "/config/rex"))
-     (spit (str root "/config/rex/init.lua") "")
+     (spit (str root "/config/rex/init.lua") (or config ""))
      (wait-up (assoc s :proc (p/process {:env (env s) :out log :err log}
                                         bin "server" "run" "--listen" (:address s) "--state-dir" (str root "/state/srv")
                                         (str "--restore=" (boolean restore)) "--config" (str root "/config/rex/init.lua")))))))

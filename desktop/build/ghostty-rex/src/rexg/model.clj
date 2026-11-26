@@ -9,7 +9,7 @@
   [:paste server session block text] [:read-text what block] [:scroll block lines]
   [:quit]. A [:read-text] answer comes back to text-read with WHAT.
   Tags: [:view s] [:effect] [:created s] [:ticket s block] [:sessions s]
-  [:revive s block window] [:replaced s block focus?] [:project s label cwd]
+  [:revive s block window confirmed?] [:revive-records s block window] [:replaced s block focus?] [:project s label cwd]
   [:reload-after] [:ignore]."
   (:require [clojure.string :as str]
             [rexg.hints :as hints]
@@ -397,38 +397,71 @@
             [:revive srv (:block t) (if (and (startup-window m (:label w)) (zero? i)) (:label w) "")]]))
     []))
 
+(def revive-recheck-ms
+  "How long a bare shell must stay bare before a revive replaces it. Rex
+  resumes a program that reported OSC 7577 at its shell's first prompt, so a
+  pane can look bare while its login shell starts; replacing it then would
+  end the program Rex is bringing back."
+  2500)
+
 (defn revive
   "After a restart Rex brings each block back as the account's login shell
-  (bash, from /etc/passwd), whatever shell and command it was made with. A
-  startup tab left a bare shell gets its :restore (else :command) again, and
-  any other bare pane the configured shell. Typing exec into the old shell
-  would echo the line on screen, so a new block running the program in the
-  configured shell takes the old one's place: a split beside it, labelled as
-  it was, in its directory, and then the old block closes."
-  [m srv block window process]
-  (let [spec (startup-window m window)
-        fg (get-in process [:foreground :name] "")
-        bare (or (nil? (get-in process [:child :pid])) (= (get-in process [:child :pid]) (get-in process [:foreground :pid])))
-        shell (or (:shell m) "fish")
-        argv (when spec (or (:restore spec) (:command spec)))
-        replace? (and (#{"bash" "sh" "zsh" "fish" "dash"} fg) bare
-                      (or argv (not= fg (last (str/split shell #"/")))))
-        v (get-in m [:servers srv :view])
-        sid (:session v)
-        w (some #(when (some (fn [t] (= block (:block t))) (:tiles %)) %) (:windows v))
-        focus? (and w (= block (:focused w)) (= (:id w) (:active v)))
-        cwd (or (get-in process [:child :cwd]) (get-in process [:foreground :cwd]))
-        opts (cond-> {:shell shell}
-               argv (assoc :command (vec argv))
-               cwd (assoc :cwd cwd))]
-    (if (and replace? sid)
-      [(assoc m :echo (if (str/blank? window) "restored a pane's shell" (str "restored tab " window)))
-       [[:rex srv "session.new_split"
-         {:session_id sid :anchor_id block :direction "horizontal" :side "after" :focus false
-          :layout {:block (cond-> {:flavor "com.superlogical.terminal.shell" :options opts}
-                            (seq window) (assoc :label window))}}
-         [:replaced srv block focus?]]]]
-      [m []])))
+  (bash, from /etc/passwd), whatever shell and command it was made with,
+  running the program it held when that program reported how to resume it
+  (OSC 7577, desktop/configs/rex/init.lua). A startup tab left a bare shell
+  gets its :command again, and any other bare pane the configured shell, once
+  a second look CONFIRMED, revive-recheck-ms later, finds it still bare. Typing
+  exec into the old shell would echo the line on screen, so a new block
+  running the program in the configured shell takes the old one's place: a
+  split beside it, labelled as it was, in its directory, and then the old
+  block closes."
+  ([m srv block window process] (revive m srv block window process true))
+  ([m srv block window process confirmed]
+   (let [spec (startup-window m window)
+         fg (get-in process [:foreground :name] "")
+         bare (or (nil? (get-in process [:child :pid])) (= (get-in process [:child :pid]) (get-in process [:foreground :pid])))
+         shell (or (:shell m) "fish")
+         argv (when spec (:command spec))
+         replace? (and (#{"bash" "sh" "zsh" "fish" "dash"} fg) bare
+                       (or argv (not= fg (last (str/split shell #"/")))))
+         v (get-in m [:servers srv :view])
+         sid (:session v)
+         w (some #(when (some (fn [t] (= block (:block t))) (:tiles %)) %) (:windows v))
+         focus? (and w (= block (:focused w)) (= (:id w) (:active v)))
+         cwd (or (get-in process [:child :cwd]) (get-in process [:foreground :cwd]))
+         opts (cond-> {:shell shell}
+                argv (assoc :command (vec argv))
+                cwd (assoc :cwd cwd))]
+     (cond
+       (not (and replace? sid)) [m []]
+       (not confirmed) [m [[:after revive-recheck-ms [:revive-again srv block window]]]]
+       :else
+       [(assoc m :echo (if (str/blank? window) "restored a pane's shell" (str "restored tab " window)))
+        [[:rex srv "session.new_split"
+          {:session_id sid :anchor_id block :direction "horizontal" :side "after" :focus false
+           :layout {:block (cond-> {:flavor "com.superlogical.terminal.shell" :options opts}
+                             (seq window) (assoc :label window))}}
+          [:replaced srv block focus?]]]]))))
+
+(defn revive-again
+  "Look again at BLOCK, which looked bare revive-recheck-ms ago: first at the
+  OSC 7577 records of its programs, since Rex runs a resumed program in its
+  shell's process group, where the pane can still look like a bare shell."
+  [m srv block window]
+  (if-let [sid (get-in m [:servers srv :view :session])]
+    [m [[:rex srv "block.method" {:session_id sid :block_id block :method "program_resume_records"}
+         [:revive-records srv block window]]]]
+    [m []]))
+
+(defn revive-records
+  "BLOCK's resume RECORDS: a program that reported runs there, so the pane
+  stays; with none, or none to read (nil: Rex wants API revision 24 for
+  them), its process decides as at the first look."
+  [m srv block window records]
+  (let [sid (get-in m [:servers srv :view :session])]
+    (if (or (seq (:records records)) (nil? sid))
+      [m []]
+      [m [[:rex srv "block.method" {:session_id sid :block_id block :method "process"} [:revive srv block window true]]]])))
 
 (defn replaced
   "The new block of a revive is up: close the old one, and focus the new one
@@ -616,6 +649,8 @@
     (= tk :reload-after) [m [[:reload]]]
     ;; A block that is not a terminal has no process; its tab keeps its number.
     (= tk :proc) (if (contains? result :error) [m []] (apply proc-answer m srv (concat more [(:ok result)])))
+    ;; A connection below API revision 24 may not read the records: the process decides.
+    (= tk :revive-records) (revive-records m srv (first more) (second more) (when-not (contains? result :error) (:ok result)))
     (contains? result :error)
     ;; A late request for a block a revive replaced is no news.
     (let [stale (some #(str/includes? (str (:error result)) %) (:replaced m))]
@@ -646,7 +681,7 @@
                   (if (and (:ticket v) (contains? (:streams m) block))
                     [(assoc-in m [:streams block] :open) [[:open-stream srv block (:ticket v)]]]
                     [m []]))
-        :revive (revive m srv (first more) (second more) v)
+        :revive (revive m srv (first more) (second more) v (boolean (nth more 2 false)))
         :replaced (replaced m srv (first more) (second more) v)
         :project (let [[label cwd] more
                        found (some #(when (= label (:label %)) (:session_id %)) (:sessions v))]

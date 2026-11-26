@@ -47,14 +47,13 @@
 
 (deftest a-restored-bare-shell-is-replaced-by-its-program-in-the-configured-shell
   (let [model (-> (with-startup) (assoc :shell "fish")
-                  (assoc-in [:startup :windows 1 :restore] ["emacs-bbh" "--resume" "it's"])
                   (with-view "session:a"))
         bare {:child {:pid 5 :name "bash" :cwd "/home/u/guix"} :foreground {:pid 5 :name "bash"}}
         out (fn [block window proc] (some-> (m/revive model 0 block window proc) second first))
         opts (fn [block window proc] (some-> (out block window proc) (nth 3) :layout :block :options))
         [_ _ method payload tag] (out "block:b" "bbh" bare)]
     (is (= "session.new_split" method) "nothing is typed into the old shell")
-    (is (= {:shell "fish" :command ["emacs-bbh" "--resume" "it's"] :cwd "/home/u/guix"} (get-in payload [:layout :block :options])))
+    (is (= {:shell "fish" :command ["emacs-bbh"] :cwd "/home/u/guix"} (get-in payload [:layout :block :options])))
     (is (= "bbh" (get-in payload [:layout :block :label])))
     (is (= ["block:b" "horizontal" "after"] ((juxt :anchor_id :direction :side) payload)))
     (is (= :replaced (first tag)))
@@ -63,6 +62,22 @@
         (is (= ["block.close" "block:b"] ((juxt #(nth % 2) #(:block_id (nth % 3))) (first outs))))
         (is (nil? (:echo (first (m/rex-response (dissoc m2 :echo) [:ignore] {:error "block not found: block:b (not_found)"}))))
             "a late request for the replaced block shows no error")))
+    (testing "a pane that looks bare is looked at again before it is replaced, since Rex may be resuming its program"
+      (let [[_ [[kind ms again]]] (m/revive model 0 "block:b" "bbh" bare false)]
+        (is (= [:after m/revive-recheck-ms [:revive-again 0 "block:b" "bbh"]] [kind ms again]))
+        (let [[_ [[_ _ method payload tag]]] (m/revive-again model 0 "block:b" "bbh")]
+          (is (= {:block_id "block:b" :method "program_resume_records"} (select-keys payload [:block_id :method])))
+          (is (= [:revive-records 0 "block:b" "bbh"] tag))
+          (testing "a program that reported how to resume runs there, even when the pane looks like its shell"
+            (is (= [] (second (m/rex-response model tag {:ok {:records [{:program "bbh" :trusted true}]}})))))
+          (let [[_ [[_ _ method payload tag]]] (m/rex-response model tag {:ok {:records []}})]
+            (is (= "block.method" method))
+            (is (= {:block_id "block:b" :method "process"} (select-keys payload [:block_id :method])))
+            (is (= [:revive 0 "block:b" "bbh" true] tag) "with no record, its process decides"))
+          (is (= "process" (:method (nth (first (second (m/rex-response model tag {:error "needs API revision 24 (revision_too_low)"}))) 3)))
+              "a connection that may not read the records asks the process"))
+        (is (nil? (some-> (m/revive model 0 "block:b" "bbh" {:foreground {:pid 9 :name "pi"} :child {:pid 5 :name "bash"}} true) second first))
+            "by then the resumed program runs, and the pane stays")))
     (testing "a running program, or a fish shell tab, is left alone; a bash shell tab becomes fish"
       (is (nil? (out "block:b" "bbh" {:foreground {:name "emacs"}})))
       (is (nil? (out "block:s" "shell" {:foreground {:name "fish"}})))
