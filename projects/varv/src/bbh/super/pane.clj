@@ -255,7 +255,7 @@
   [& [verb id n & more]]
   (try
     (case verb
-      nil (emacs/attach! "(eng/bbh-inbox)")
+      nil (emacs/attach! "(eng/bbh-inbox)" ["bbh" "inbox"])
       "org" (let [s (sections)] (println (header s (version/stale (client/data-dir)))) (println (org-view s)))
       "split" (let [s (sections)]
                 (println (header s (version/stale (client/data-dir))))
