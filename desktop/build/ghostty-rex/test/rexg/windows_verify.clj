@@ -302,7 +302,7 @@
               (shot! "04-project")
               (let [t1 (System/currentTimeMillis)]
                 (do! "mx.session.last")
-                (check! "Alt+Space TAB ` goes back" (wait-for 10000 #(some (fn [w] (= "2 bbh" (:title w))) (windows)))
+                (check! "Alt+Space TAB ` goes back" (wait-for 10000 #(window-titled "1 t225-name"))
                         (pr-str (map :title (windows))))
                 ;; Back to a session that exists: the switch the 300 ms budget is for
                 ;; (the one above also makes the session and starts its programs).

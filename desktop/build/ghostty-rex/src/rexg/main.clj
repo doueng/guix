@@ -87,14 +87,31 @@
 
 (defn pop-out!
   "Start ghostty-rex popout, desktop/bin/ghostty-rex beside this checkout's
-  bb.edn, for BLOCK of session SID on server ADDRESS. With REXG_LOG set, its
-  errors go to that file plus .popout."
+  bb.edn, for BLOCK of session SID on server ADDRESS: a window in the one
+  shared Ghostty of pop-outs. Returns the lock file its relay holds while it
+  runs (pop-out-ended!). With REXG_LOG set, its errors go to that file plus
+  .popout."
   [address sid block]
-  (let [launcher (str (fs/normalize (fs/path (fs/parent (System/getProperty "babashka.config")) ".." ".." "bin" "ghostty-rex")))]
-    (p/process (into [launcher "popout" "--session" sid "--block" block] (when address ["--address" address]))
+  (let [launcher (str (fs/normalize (fs/path (fs/parent (System/getProperty "babashka.config")) ".." ".." "bin" "ghostty-rex")))
+        lock (str (fs/create-temp-file {:prefix "rexg-popout-" :suffix ".lock"}))]
+    (p/process (into [launcher "popout" "--session" sid "--block" block "--lock" lock] (when address ["--address" address]))
                (if-let [log (System/getenv "REXG_LOG")]
                  {:out :discard :err :write :err-file (fs/file (str log ".popout"))}
-                 {:out :discard :err :discard}))))
+                 {:out :discard :err :discard}))
+    lock))
+
+(defn pop-out-ended!
+  "Wait until the pop-out holding LOCK has ended: its relay takes the lock
+  and writes LOCK.ready, and the lock comes free when it exits. One that
+  never starts counts as ended after 30 s."
+  [lock]
+  (let [ready (str lock ".ready")]
+    (loop [i 0] (when (and (not (fs/exists? ready)) (< i 300)) (Thread/sleep 100) (recur (inc i))))
+    (when (fs/exists? ready)
+      (with-open [ch (java.nio.channels.FileChannel/open (fs/path lock) (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/WRITE]))]
+        (.lock ch)))
+    (fs/delete-if-exists ready)
+    (fs/delete-if-exists lock)))
 
 (defn reload!
   "Replace this process with a new client on SESSION: the same bb, bb.edn
@@ -237,9 +254,10 @@
                                    (catch Exception e (put! [:stream-closed block (ex-message e)]))))
                   :close-stream (close-stream! (first xs))
                   :pop-out (let [[srv sid block] xs
-                                 proc (pop-out! (get-in @app [:m :servers srv :address]) sid block)]
+                                 lock (pop-out! (get-in @app [:m :servers srv :address]) sid block)]
                              (swap! app update :popped (fnil conj #{}) block)
-                             (future (deref proc) (put! [:popped-closed block])))
+                             (future (try (pop-out-ended! lock) (catch Exception e (log "pop-out" (ex-message e))))
+                                     (put! [:popped-closed block])))
                   ;; OSC 52: Ghostty puts it on the clipboard. Tests also get a file.
                   :clipboard (do (send-str! r \w (str "\u001b]52;c;" (base64 (first xs)) "\u0007"))
                                  (when-let [f (System/getenv "REXG_CLIPBOARD_FILE")] (spit f (first xs))))

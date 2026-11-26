@@ -446,6 +446,12 @@
         (check! "pop out: Ghostty's answer to the pane's question is not typed into it"
                 (and (str/includes? (capture s sid shell) "da-answered") (not (re-find #"\d;\d+c|\?6" tail))) (pr-str tail)))
       (shot! root "03b-pop-out")
+      ;; What a pop-out costs: its window in the shared Ghostty, and its relay.
+      (let [pss (fn [pid] (some->> (when pid (:out (p/sh "cat" (str "/proc/" pid "/smaps_rollup"))))
+                                   (re-find #"(?m)^Pss:\s+(\d+)") second parse-long))
+            pid (fn [pat] (some-> (re-find #"\d+" (str (:out (p/sh "pgrep" "-f" "--" pat)))) parse-long))]
+        (println "MEASURE :pop-out-pss-kb" (pr-str {:ghostty (pss (pid (str "--class=" app " --gtk-single-instance=true")))
+                                                     :relay (pss (pid "bb -Xmx32m --config .* pane "))})))
       ;; The main window shows another tab and back: it lays the pane out again.
       (api s "session.focus_window" {:session_id sid :window_id (get-in v [:windows 1 :window_id])})
       (Thread/sleep 500)

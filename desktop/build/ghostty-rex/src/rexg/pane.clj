@@ -12,7 +12,9 @@
     (rexg.replies);
   - holds the pane's size: the main window skips a pane it popped out, and
     a resize by a client that took the block is put back within 2 s;
-  - reconnects when the stream ends, and exits when the pane is gone."
+  - reconnects when the stream ends, and exits when the pane is gone;
+  - with --lock PATH, holds a lock on PATH while it runs: the main window,
+    which cannot see this process end in a shared Ghostty, waits on it."
   (:require [babashka.process :as p]
             [clojure.string :as str]
             [rexg.replies :as replies]
@@ -50,6 +52,17 @@
   [render]
   (try (str/includes? (:err (p/sh {:in ""} render "--vt")) "rexg-render --vt")
        (catch Exception _ false)))
+
+(defonce ^:private held (atom nil))
+
+(defn hold-lock!
+  "Lock PATH for as long as this process lives, then write PATH.ready."
+  [path]
+  (let [ch (java.nio.channels.FileChannel/open (.toPath (java.io.File. ^String path))
+                                               (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE
+                                                                                     java.nio.file.StandardOpenOption/WRITE]))]
+    (reset! held [ch (.lock ch)])
+    (spit (str path ".ready") "")))
 
 (defn -main [& args]
   (let [opts (apply hash-map args)
@@ -110,6 +123,7 @@
       (println (str "ghostty-rex pane: " render " has no --vt mode; make home (MUX=ghostty-rex) or make build NAME=ghostty-rex installs one."))
       (Thread/sleep 10000)
       (System/exit 1))
+    (some-> (get opts "--lock") hold-lock!)
     (stty! "raw" "-echo")
     (.addShutdownHook (Runtime/getRuntime) (Thread. #(do (some-> @vt p/destroy) (stty! "sane"))))
     (sun.misc.Signal/handle (sun.misc.Signal. "WINCH") (reify sun.misc.SignalHandler (handle [_ _] (future (size!)))))

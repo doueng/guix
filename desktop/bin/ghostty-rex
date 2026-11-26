@@ -3,8 +3,8 @@
 ;;   ghostty-rex              the window: Ghostty, class dev.engstrand.Rex,
 ;;                            running ghostty-rex attach. mux-terminal runs it.
 ;;   ghostty-rex attach ARGS  the client in this terminal (--session S).
-;;   ghostty-rex popout ARGS  a popped-out pane: a Ghostty window of class
-;;                            dev.engstrand.RexPane running ghostty-rex pane
+;;   ghostty-rex popout ARGS  a popped-out pane: a window of the shared Ghostty
+;;                            of class dev.engstrand.RexPane running ghostty-rex pane
 ;;                            (--session S --block B [--address A]); M-x Pane:
 ;;                            pop out runs it.
 ;;   ghostty-rex pane ARGS    that pane in this terminal.
@@ -41,16 +41,40 @@
            ;; peak and keeps it (docs/ghostty-rex-lean.html step 9).
            (or (some-> (fs/which "bb") str) "bb") "-Xmx32m" "--config" (str build "/bb.edn") task args)))
 
+(defn pane-conf
+  "desktop/configs/ghostty-rex/pane, beside this script first."
+  []
+  (some #(when (fs/exists? %) (str %))
+        [(fs/path here ".." "configs" "ghostty-rex" "pane")
+         (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "ghostty-rex" "pane")]))
+
+(defn shared-window
+  "A window of the one Ghostty process of CLASS, running this script with
+  ARGS: started with no window when it is not up, and gone 10 minutes after
+  its last window closes. Each pop-out costs a window, not a Ghostty
+  (about 12 MB, not 80)."
+  [class args]
+  (when-not (zero? (:exit (p/sh "pgrep" "-f" "--" (str "--class=" class " --gtk-single-instance=true"))))
+    (p/process (cond-> ["ghostty" (str "--class=" class) "--gtk-single-instance=true" "--initial-window=false"
+                        "--quit-after-last-window-closed=true" "--quit-after-last-window-closed-delay=10m"]
+                 (pane-conf) (conj (str "--config-file=" (pane-conf))))
+               {:out :discard :err :discard})
+    ;; Its D-Bus name must be up before +new-window asks for it.
+    (Thread/sleep 500))
+  (loop [i 0]
+    (let [{:keys [exit err]} (apply p/sh "ghostty" "+new-window" (str "--class=" class) "-e" (str (fs/real-path *file*)) args)]
+      (when-not (zero? exit)
+        (if (< i 20)
+          (do (Thread/sleep 250) (recur (inc i)))
+          (fail! (str "ghostty-rex: no pop-out window: " err)))))))
+
 (defn window
-  "A Ghostty window of CLASS running this script with ARGS, with the
-  ghostty-rex config when CONF? (a popped-out pane keeps Ghostty's own keys,
-  scrollback and search)."
-  [class conf? args]
+  "The one-window client: a Ghostty process of CLASS, with the ghostty-rex
+  config, running this script with ARGS."
+  [class args]
   (let [conf (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "ghostty-rex" "ghostty"))]
-    ;; Its own process, ended with its window: a pop-out's end is how the
-    ;; main window learns to size the pane again.
     (apply p/exec "ghostty" (str "--class=" class) "--gtk-single-instance=false" "--quit-after-last-window-closed=true"
-           (concat (when (and conf? (fs/exists? conf)) [(str "--config-file=" conf)])
+           (concat (when (fs/exists? conf) [(str "--config-file=" conf)])
                    ["-e" (str (fs/real-path *file*))]
                    args))))
 
@@ -105,9 +129,9 @@
   (case cmd
     "attach" (bb-task "attach" more)
     "pane" (bb-task "pane" more)
-    "popout" (window "dev.engstrand.RexPane" false (cons "pane" more))
+    "popout" (shared-window "dev.engstrand.RexPane" (cons "pane" more))
     "windows" (windows! more)
     "mode" (set-mode! (first more))
     (if (= "windows" (mode))
       (windows! *command-line-args*)
-      (window "dev.engstrand.Rex" true (cons "attach" *command-line-args*)))))
+      (window "dev.engstrand.Rex" (cons "attach" *command-line-args*)))))
