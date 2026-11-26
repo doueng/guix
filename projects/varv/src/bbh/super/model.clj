@@ -14,7 +14,7 @@
 (def ^:private grants
   {:router #{:thread! :start-worker! :steer! :cancel! :abandon-job! :note! :milestone! :pause-ended!}
    :worker #{:ask! :note! :milestone! :answered! :finish-worker!}
-   :controller #{:promote-worker! :issue-token! :register-router! :outbox-sent! :outbox-acked! :outbox-dropped! :worker-running! :worker-prepared! :job-exited! :health! :machine-observed! :finish-worker! :cancel-delivered! :cancel-blocked! :effect-done! :effect-failed! :timer-fired! :limit-hit! :pause-ended!}})
+   :controller #{:promote-worker! :issue-token! :register-router! :outbox-sent! :outbox-acked! :outbox-dropped! :worker-running! :worker-prepared! :job-exited! :health! :machine-observed! :finish-worker! :cancel-delivered! :cancel-blocked! :effect-done! :effect-failed! :timer-fired! :limit-hit! :pause-ended! :compact!}})
 
 (def default-policy
   "What policy.edn says when it is absent: the Worker cap, how long a live
@@ -967,6 +967,38 @@
       {:events [{:kind :outbox-dropped :thread (:thread o) :data {:id outbox}}] :result outbox}
       {:events [] :result outbox})))
 
+(def compact-keep
+  "How many of the newest outbox rows compaction always keeps, so the Router can
+  still name a recent message with :for."
+  200)
+
+(defn compactable
+  "{:outbox :workers}: what STATE holds that no view or rule needs any more.
+  Outbox rows done or dropped, but not the newest N, not one an open reply
+  still points at and not one to a Worker still running; and finished Workers
+  with nothing left to do, whose :jobs and all of :health but its
+  classification can go."
+  [state n]
+  (let [open-replies (set (keep #(when (= :sent (:state %)) (:outbox %)) (vals (:replies state))))
+        running (set (keep #(when-not (#{:done :failed :cancelled} (:state %)) (:conversation %)) (vals (:workers state))))
+        rows (sort-by (comp id-order :id) > (vals (:outbox state)))]
+    {:outbox (vec (sort-by id-order (for [o (drop n rows)
+                                          :when (#{:done :dropped} (:state o))
+                                          :when (not (open-replies (:id o)))
+                                          :when (not (running (:conversation o)))]
+                                      (:id o))))
+     :workers (vec (sort-by id-order (for [w (vals (:workers state))
+                                           :when (#{:done :failed :cancelled} (:state w))
+                                           :when (empty? (obligations state w))
+                                           :when (or (contains? w :jobs)
+                                                     (seq (dissoc (:health w) :classification :problem)))]
+                                       (:id w))))}))
+
+(defmethod decide* :compact! [state {{:keys [newest]} :args}]
+  (let [{:keys [outbox workers] :as c} (compactable state (or newest compact-keep))]
+    {:events (if (or (seq outbox) (seq workers)) [{:kind :compacted :data c}] [])
+     :result {:outbox (count outbox) :workers (count workers)}}))
+
 (defn outbox-plan
   "The effects of one dispatcher pass on STATE. WAITING is the set of :sent
   row ids whose mailbox file is still there, which the controller read. The
@@ -1374,8 +1406,16 @@
 (defmethod fold* :draft-discarded [state {{:keys [thread]} :data}]
   (update-in state [:threads thread] dissoc :draft))
 
+(defmethod fold* :compacted [state {{:keys [outbox workers]} :data}]
+  (-> state
+      (update :outbox #(apply dissoc % outbox))
+      (update :workers (fn [ws] (reduce (fn [ws id]
+                                          (update ws id #(cond-> (dissoc % :jobs)
+                                                           (:health %) (update :health select-keys [:classification :problem]))))
+                                        ws workers)))))
+
 (defmethod fold* :reply-answered [state {{:keys [id]} :data}]
   (let [reply (get-in state [:replies id])]
     (-> state (assoc-in [:replies id :state] :answered)
-        (assoc-in [:outbox (:outbox reply) :state] :done)
+        (cond-> (get-in state [:outbox (:outbox reply)]) (assoc-in [:outbox (:outbox reply) :state] :done))
         (set-states :asks (concat (keys (:picks reply)) (keys (:answers reply)) (keys (:approved reply))) :answered))))

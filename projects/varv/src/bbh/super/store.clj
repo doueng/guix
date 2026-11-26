@@ -28,9 +28,13 @@
 
 (defn snapshot!
   "Append STATE to DB as a snapshot event, so `replay` starts from it and
-  needs no event before it."
+  needs no event before it. Older snapshots are derived data no read uses, so
+  they go."
   [db state]
-  (sq/with-transaction db (append! db [{:kind :snapshot :data {:state state}}])))
+  (sq/with-transaction db
+    (let [[{:keys [seq]} :as written] (append! db [{:kind :snapshot :data {:state state}}])]
+      (sq/execute! db ["delete from events where kind = 'snapshot' and seq < ?" seq])
+      written)))
 
 (defn open
   "Open or create the database at PATH (nil for memory), with the pragmas the

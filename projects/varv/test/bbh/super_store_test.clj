@@ -51,6 +51,34 @@
         (is (= :waiting (model/execution state "T1")))
         (is (= (assoc-in old [:workers "W1" :state] :working) state) "nothing else moved")
         (store/snapshot! db state)
-        (is (= [1 2] (map :v (sq/query db "select v from events order by seq"))) "a new snapshot is written in today's version")
+        (is (= [[2 2]] (map (juxt :seq :v) (sq/query db "select seq, v from events order by seq"))) "a new snapshot is written in today's version, and the old one goes")
         (is (= state (store/replay db))))
+      (finally (store/close! db)))))
+
+(deftest compaction-drops-what-no-view-reads-and-the-snapshot-replays-it
+  (let [db (store/open nil)
+        row (fn [i st conv] {:id (str "o" i) :thread "T1" :conversation conv :state st :text "t"})
+        w {:id "W1" :thread "T1" :state :done :conversation "super-W1"
+           :jobs {"j1" {:id "j1" :exit 0}} :health {:classification :running :problem nil :jobs [] :process {:pid 7}}}
+        state (assoc model/empty-state
+                     :counters {:outbox 6 :workers 2 :threads 1}
+                     :threads {"T1" {:id "T1" :worker "W2"}}
+                     :workers {"W1" w "W2" (assoc w :id "W2" :state :working :conversation "super-W2" :jobs {} :health {:classification :running})}
+                     :replies {"r1" {:id "r1" :state :sent :outbox "o3" :worker "W2"}}
+                     :outbox (into {} (map (juxt :id identity))
+                                   [(row 1 :done "router") (row 2 :dropped "super-W1") (row 3 :done "router")
+                                    (row 4 :done "super-W2") (row 5 :pending "router") (row 6 :done "router")]))]
+    (try
+      (store/snapshot! db state)
+      (let [{after :state} (store/commit! db state :controller {:id "k1" :command :compact! :args {:newest 1}})]
+        (is (= ["o3" "o4" "o5" "o6"] (sort (keys (:outbox after))))
+            "done and dropped rows go, but not the newest, an open reply's, a running Worker's or a pending one")
+        (is (= {:classification :running :problem nil} (get-in after [:workers "W1" :health])))
+        (is (not (contains? (get-in after [:workers "W1"]) :jobs)))
+        (is (= (get-in state [:workers "W2"]) (get-in after [:workers "W2"])) "a running Worker keeps everything")
+        (is (= after (store/replay db)) "the fold is the whole truth")
+        (store/snapshot! db after)
+        (is (= after (store/replay db)))
+        (is (= {:outbox 0 :workers 0} (:result (store/commit! db after :controller {:id "k2" :command :compact! :args {:newest 1}})))
+            "a second pass finds nothing"))
       (finally (store/close! db)))))

@@ -830,6 +830,20 @@ still running (T163)."
       (run! c :controller {:id (str "limit-" subject "-" at) :command :limit-hit!
                            :args {:subject subject :at at :until (when (integer? until) until) :window window :text text}}))))
 
+(def ^:private compact-ms
+  "How often the controller compacts its state and snapshots it."
+  86400000)
+
+(defn- compact!
+  "Once a day, and once after each start: archive what no view needs any more
+  (model/compactable) and snapshot the state, so a start folds only the events
+  since and each dispatcher pass scans less (docs/bbh-memory.html)."
+  [{:keys [db state last-compact] :as c}]
+  (when (> (- (System/currentTimeMillis) @last-compact) compact-ms)
+    (reset! last-compact (System/currentTimeMillis))
+    (run! c :controller {:id (str "compact-" (random-uuid)) :command :compact! :args {}})
+    (locking db (store/snapshot! db @state))))
+
 (defn dispatch!
   "One pass: read which sent rows' mailbox files are still there, then perform
   model/outbox-plan, which sends, acks and drops outbox rows."
@@ -888,7 +902,7 @@ still running (T163)."
                           launch)
            :policy policy
            :sessions (merge session-io sessions) :machine (atom nil) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms
-           :boot-at (System/currentTimeMillis) :now now :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :wf-root wf-root
+           :boot-at (System/currentTimeMillis) :now now :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom (store/replay db)) :server server :lock channel :stopped (atom false) :dispatcher (atom nil)
            :in-flight (atom 0) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
            :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}
@@ -918,6 +932,8 @@ still running (T163)."
                                (catch Exception e (binding [*out* *err*] (println "bbh super: observing sessions failed:" (ex-message e))))))
                         (observe-jobs! c) (observe-limits! c) (dispatch! c) (watch-ended! c)
                         (fire-timers! c)
+                        (try (compact! c)
+                             (catch Exception e (binding [*out* *err*] (println "bbh super: compacting failed:" (ex-message e)))))
                         (try (restart-router-when-idle! c)
                              (catch Exception e (binding [*out* *err*] (println "bbh super: restarting the Router failed:" (ex-message e)))))
                         (catch Exception e (binding [*out* *err*] (println "bbh super dispatch:" (ex-message e)))))
