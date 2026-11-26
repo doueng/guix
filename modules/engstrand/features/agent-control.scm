@@ -1,7 +1,7 @@
 (define-module (engstrand features agent-control)
   #:use-module (engstrand features packages)
   #:use-module (gnu home services)
-  #:use-module (gnu packages wm)
+  #:use-module (gnu packages window-management)
   #:use-module (gnu packages xdisorg)
   #:use-module (gnu services)
   #:use-module (gnu services shepherd)

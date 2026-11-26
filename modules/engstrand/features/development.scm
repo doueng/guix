@@ -28,7 +28,6 @@
                 "python"
                 "python-lsp-server"
                 "python-black"
-                "python-pytest"
                 "node"
                 "make"
                 "gcc-toolchain"

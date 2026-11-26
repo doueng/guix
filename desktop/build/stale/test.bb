@@ -76,6 +76,10 @@
    ["config edited after the last switch asks for make switch"
     (let [r (row (assoc base :config ["modules/a.scm" 6000]) "system")]
       (and (stale? r) (= "make switch" (get-in r [:fix :cmd])) (str/includes? (:why r) "modules/a.scm")))]
+   ["the Home make switch activated through the system is fresh; another one asks for make home"
+    (let [f (assoc-in base [:home :active] (item "home-2"))]
+      (and (not (stale? (row (assoc-in f [:home :in-system] true) "home")))
+           (= "make home" (get-in (row f "home") [:fix :cmd]))))]
    ["a system service on a store path gone from the generation restarts when sudo allows it"
     (let [r (row (with-service base :system "tailscaled" :exe old-bb) "system:tailscaled")]
       (and (stale? r) (= [:herd :system "tailscaled"] (get-in r [:fix :run]))))]

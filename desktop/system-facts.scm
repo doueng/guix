@@ -1,3 +1,8 @@
+;; guix repl does not auto-compile, so a .go that guix build left in ~/.cache/guile
+;; for a module changed since then only earns a "newer than compiled" note.  Skip
+;; that cache and interpret the modules: Guix's own come compiled from the store.
+(set! %fresh-auto-compile #t)
+
 (use-modules (engstrand config)
              (gnu services)
              (gnu services base)

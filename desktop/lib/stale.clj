@@ -141,10 +141,10 @@
                     :fix {:cmd "herd restart obs-collector" :run [:herd :home "obs-collector"]}))))))
 
 (defn home-row [{:keys [home]}]
-  (let [{:keys [active latest]} home]
+  (let [{:keys [active latest in-system]} home]
     (row (cond-> {:id "home" :label "Home generation" :group :home
                   :running (short-name active) :current (short-name latest)}
-           (not= active latest)
+           (and (not= active latest) (not in-system))
            (assoc :state :stale :why "~/.guix-home is not the newest Home generation"
                   :fix {:cmd "make home" :manual "make home"})))))
 

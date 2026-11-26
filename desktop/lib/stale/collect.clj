@@ -310,13 +310,17 @@
         home-active (real (path ctx (:home ctx) ".guix-home"))
         procs (future (procs ctx))
         services (future (services ctx))
-        closure (future (into #{} (mapcat (:requisites ctx)) (remove nil? [current home-active])))]
+        system-closure (future (set (some-> current ((:requisites ctx)))))
+        closure (future (into @system-closure (some-> home-active ((:requisites ctx)))))]
     {:now-ms (System/currentTimeMillis)
      :boot {:current (boot-params ctx "current-system") :booted (boot-params ctx "booted-system")}
      :system {:current current :latest (real system-link)
               :generation-ms (when gen (mtime (str (fs/path (fs/parent system-link) gen))))}
      :config (newest (:repo ctx) config-globs)
      :home {:active home-active
+            ;; make switch activates the Home in the system (guix-home-service) without
+            ;; adding a per-user generation.
+            :in-system (contains? @system-closure home-active)
             :latest (real (path ctx "var/guix/profiles/per-user" (:user ctx) "guix-home"))}
      :closure @closure
      :services @services

@@ -7,6 +7,9 @@
   #:use-module ((gnu packages linux) #:prefix linux:)
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (gnu packages audio)
+  ;; srfi-1 first, so its delete replaces core's and (gnu services)'s re-export of
+  ;; it is no override: interpreted loads warned about one.
+  #:use-module (srfi srfi-1)
   #:use-module (gnu services)
   #:use-module (gnu system pam)
   #:use-module (guix build-system cargo)
