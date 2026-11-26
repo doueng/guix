@@ -1,7 +1,7 @@
 (ns bbh.claude
   "Claude Code as the agent loop. It runs on the user's Claude subscription and
-  calls the session's clojure tool through bbh.mcp, which forwards each call
-  back here over a loopback socket."
+  calls the session's clojure tool over MCP, which this process serves over
+  loopback HTTP."
   (:require [bbh.sysenv :as sysenv]
             [babashka.fs :as fs]
             [babashka.process :as p]
@@ -9,32 +9,47 @@
             [bbh.session :as session]
             [cheshire.core :as json]
             [clojure.java.io :as io]
-            [clojure.string :as str])
-  (:import [java.net InetAddress ServerSocket]
-           [java.util.concurrent LinkedBlockingQueue]))
+            [clojure.string :as str]
+            [org.httpkit.server :as server])
+  (:import [java.util.concurrent LinkedBlockingQueue]))
 
 (def ^:private tool-name "mcp__bbh__clojure")
 
-(defn- serve-bridge
-  "Answer bbh.mcp's describe and call requests for session S."
+(defn- mcp-reply
+  "The JSON-RPC response to MCP request MSG for session S."
+  [s {:keys [id method params]}]
+  (let [result (fn [r] {:jsonrpc "2.0" :id id :result r})]
+    (case method
+      "initialize" (result {:protocolVersion (:protocolVersion params) :capabilities {:tools {}}
+                            :serverInfo {:name "bbh" :version "1"}})
+      "tools/list" (result {:tools [{:name "clojure" :description (get-in @s [:manifest :tool-description])
+                                     :inputSchema session/tool-input-schema}]})
+      "tools/call" (let [{:keys [arguments _meta]} params
+                         text (try (session/run-code! s (get _meta :claudecode/toolUseId (str (random-uuid))) (:code arguments))
+                                   (catch Exception e (str "bbh: " (ex-message e))))]
+                     (result {:content [{:type "text" :text text}] :isError false}))
+      "ping" (result {})
+      {:jsonrpc "2.0" :id id :error {:code -32601 :message (str "Method not found: " method)}})))
+
+(defn- serve-mcp
+  "Serve MCP for session S over loopback HTTP at /mcp/TOKEN, the streamable
+  HTTP transport answered with plain JSON. A call is held open until its
+  evaluation ends, which a job-wait can make 30 minutes."
   [s token]
-  (let [server (ServerSocket. 0 50 (InetAddress/getLoopbackAddress))]
-    (future
-      (loop []
-        (when-let [sock (try (.accept server) (catch Exception _ nil))]
-          (future
-            (with-open [sock sock]
-              (let [in (io/reader sock)
-                    out (io/writer sock)
-                    {:keys [op id code] :as req} (json/parse-string (.readLine in) true)
-                    reply (cond (not= token (:token req)) {:error "bad token"}
-                                (= op "describe") {:description (get-in @s [:manifest :tool-description])}
-                                (= op "call") {:text (session/run-code! s id code)}
-                                :else {:error (str "unknown op " op)})]
-                (.write out (str (json/generate-string reply) "\n"))
-                (.flush out))))
-          (recur))))
-    {:server server :token token}))
+  (let [path (str "/mcp/" token)
+        handler (fn [req]
+                  (cond (not= path (:uri req)) {:status 404}
+                        (not= :post (:request-method req)) {:status 405}
+                        :else
+                        (let [msg (json/parse-string (some-> (:body req) slurp) true)]
+                          (if (nil? (:id msg))
+                            {:status 202}
+                            (server/as-channel req {:on-open (fn [ch]
+                                                               (future
+                                                                 (server/send! ch {:status 200 :headers {"Content-Type" "application/json"}
+                                                                                   :body (json/generate-string (mcp-reply s msg))})))})))))
+        srv (server/run-server handler {:ip "127.0.0.1" :port 0 :legacy-return-value? false})]
+    {:server srv :url (str "http://127.0.0.1:" (server/server-port srv) path)}))
 
 (defn- send-line! [^java.io.Writer w msg]
   (locking w
@@ -65,15 +80,14 @@
 (defn- start-claude! [s system effort]
   (let [{:keys [dir cwd engine bridge]} @s
         resume (let [f (session-file s)] (when (fs/exists? f) (str/trim (slurp f))))
-        mcp {:mcpServers {:bbh {:command "bb"
-                                :args ["--config" (System/getProperty "babashka.config") "-m" "bbh.mcp"]
-                                :env {"BBH_BRIDGE_PORT" (str (.getLocalPort ^ServerSocket (:server bridge)))
-                                      "BBH_BRIDGE_TOKEN" (:token bridge)}}}}
+        mcp {:mcpServers {:bbh {:type "http" :url (:url bridge)}}}
         proc (apply p/process
                     {:dir cwd :err :append :err-file (fs/file (conversation/file dir :claude-log))
                      :extra-env {"DISABLE_AUTOUPDATER" "1" "DISABLE_AUTO_COMPACT" "1"
                                  ;; job-wait may hold one tool call for 10 min past the 120 s deadline.
-                                 "MCP_TOOL_TIMEOUT" "1800000"}}
+                                 "MCP_TOOL_TIMEOUT" "1800000"
+                                 ;; Claude Code also aborts a call silent for 300 s, which a long job-wait is.
+                                 "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT" "1800000"}}
                     (or (sysenv/getenv "BBH_CLAUDE") "claude")
                     "-p" "--input-format" "stream-json" "--output-format" "stream-json"
                     "--verbose" "--include-partial-messages"
@@ -100,8 +114,8 @@
 (defmethod session/stop-engine! :claude [s]
   (when-let [proc (get-in @s [:claude :proc])]
     (p/destroy-tree proc))
-  (when-let [server (get-in @s [:bridge :server])]
-    (.close ^ServerSocket server))
+  (when-let [srv (get-in @s [:bridge :server])]
+    (server/server-stop! srv))
   (swap! s dissoc :claude :bridge))
 
 (defn- ensure-claude!
@@ -112,7 +126,7 @@
     (when (and c (or (not (p/alive? proc)) (not= [system effort] [(:system c) (:effort c)])))
       (session/stop-engine! s)))
   (when-not (:bridge @s)
-    (swap! s assoc :bridge (serve-bridge s (str (random-uuid)))))
+    (swap! s assoc :bridge (serve-mcp s (str (random-uuid)))))
   (when-not (:claude @s)
     (start-claude! s system effort)))
 

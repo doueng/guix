@@ -1,13 +1,10 @@
 #!/usr/bin/env bb
-(require '[babashka.process :as p]
-         '[cheshire.core :as json]
+(require '[cheshire.core :as json]
          '[clojure.java.io :as io])
 
 (def config (json/parse-string (second (drop-while #(not= "--mcp-config" %) *command-line-args*)) true))
 (def mcp (get-in config [:mcpServers :bbh]))
-(def child (apply p/process {:extra-env (:env mcp)} (:command mcp) (:args mcp)))
-(def input (io/writer (:in child)))
-(def output (io/reader (:out child)))
+(def client (java.net.http.HttpClient/newHttpClient))
 (def pending (atom nil))
 (def turns (atom 0))
 (def streaming (atom false))
@@ -18,9 +15,12 @@
     (flush)))
 
 (defn rpc [id method params]
-  (.write input (str (json/generate-string {:jsonrpc "2.0" :id id :method method :params params}) "\n"))
-  (.flush input)
-  (json/parse-string (.readLine output) true))
+  (let [req (-> (java.net.http.HttpRequest/newBuilder (java.net.URI. (:url mcp)))
+                (.header "Content-Type" "application/json")
+                (.POST (java.net.http.HttpRequest$BodyPublishers/ofString
+                        (json/generate-string {:jsonrpc "2.0" :id id :method method :params params})))
+                (.build))]
+    (json/parse-string (.body (.send client req (java.net.http.HttpResponse$BodyHandlers/ofString))) true)))
 
 (rpc 1 "initialize" {:protocolVersion "2024-11-05"})
 (rpc 2 "tools/list" {})
@@ -35,7 +35,6 @@
           "crash"
           (do (println "panic: stray stdout before dying") (flush)
               (binding [*out* *err*] (println "fatal: synthetic crash") (flush))
-              (p/destroy-tree child)
               (System/exit 3))
           "stream"
           (do (reset! streaming true)
@@ -80,5 +79,4 @@
         nil)))
   (finally
     (when @pending (deref @pending 5000 nil))
-    (p/destroy-tree child)
     (shutdown-agents)))
