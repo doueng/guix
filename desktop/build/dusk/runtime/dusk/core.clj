@@ -13,7 +13,9 @@
 (defonce ^:no-doc root (atom nil))
 (defonce ^:no-doc request-handlers (atom {}))
 
-(def ^:private send-lock (Object.))
+(defonce ^:private send-lock
+  ;; defonce: a live reload (desktop/lib/dusk/reload.clj) must not swap the lock under a writer.
+  (Object.))
 
 (defn send!
   "Send one protocol message (EDN map) to the Rust core."

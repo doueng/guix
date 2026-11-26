@@ -4,6 +4,7 @@
 (ns stale.collect
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
+            [dusk.reload]
             [stale]))
 
 (defn- path [ctx & parts] (str (apply fs/path (:root ctx "/") (map #(str/replace % #"^/" "") parts))))
@@ -178,6 +179,25 @@
   (doseq [{:keys [pid start-ms text snapshot]} ghosts :when (nil? snapshot)]
     (ghostty-reloaded! ctx pid start-ms text [])))
 
+(defn dusk
+  "Each Dusk whose bb runs this repo's runtime, or with no bb yet whose core is
+  this repo's build: {:core :runtime :files {repo path ms}} with the core's
+  binary time and every file its bb loads (dusk.reload/sources)."
+  [ctx procs]
+  (let [repo (:repo ctx)
+        in-repo? #(and % (str/starts-with? (str (fs/normalize (path ctx %))) (str repo "/")))
+        files (delay (into {} (for [g dusk.reload/sources
+                                    f (fs/glob repo g)
+                                    :when (fs/regular-file? f)]
+                                [(str (fs/relativize repo f)) (mtime f)])))]
+    (vec (for [core procs
+               :when (stale/dusk-core? core)
+               :let [rt (some #(when (and (= (:pid core) (:ppid %)) (stale/dusk-runtime? %)) %) procs)]
+               :when (if rt (in-repo? (stale/dusk-runtime-dir rt)) (in-repo? (:exe core)))]
+           {:core (cond-> core (:exe core) (assoc :exe-ms (mtime (path ctx (:exe core)))))
+            :runtime rt
+            :files @files}))))
+
 (defn extensions
   "The Chrome extensions ext-reload serves: newest source change and newest build output."
   [ctx]
@@ -327,6 +347,7 @@
      :services @services
      :procs @procs
      :ghostty (ghostty ctx @procs)
+     :dusk (dusk ctx @procs)
      :ca-env (ca-env ctx @procs)
      :sources (into {} (for [{:keys [id sources inputs]} stale/components
                              :let [hit (or (when sources (newest (:repo ctx) sources))

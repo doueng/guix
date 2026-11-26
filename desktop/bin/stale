@@ -6,6 +6,7 @@
 ;;   stale            the stale components, with why and the fix, then the fresh ones
 ;;   stale --all      every component in a table
 ;;   stale refresh    run every fix that is safe unattended, then list what needs you
+;;   stale refresh ID...  only the rows whose id starts with one of the IDs, as dusk:
 ;;   stale --edn      the facts and rows, for debugging
 (require '[babashka.classpath :as classpath]
          '[bencode.core :as bencode]
@@ -167,6 +168,93 @@
     {:exit 0}
     (run ["kill" (str pid)])))
 
+(defn- proc-env
+  "The environment PID runs with, as a map."
+  [pid]
+  (into {} (keep #(let [i (str/index-of % "=")] (when (and i (pos? i)) [(subs % 0 i) (subs % (inc i))])))
+        (str/split (try (slurp (java.io.FileReader. (str "/proc/" pid "/environ"))) (catch Exception _ "")) #"\x00")))
+
+(defn- proc-argv [pid]
+  (vec (remove str/blank? (str/split (try (slurp (java.io.FileReader. (str "/proc/" pid "/cmdline"))) (catch Exception _ "")) #"\x00"))))
+
+(defn- alive?
+  "Whether PID runs: a zombie its parent has yet to reap does not."
+  [pid]
+  (let [stat (try (slurp (java.io.FileReader. (str "/proc/" pid "/stat"))) (catch Exception _ nil))]
+    (boolean (and stat (not (re-find #"\) Z " stat))))))
+
+(defn- wait-until [ms pred]
+  (let [end (+ (System/currentTimeMillis) ms)]
+    (loop [] (or (try (pred) (catch Exception _ nil))
+                 (when (< (System/currentTimeMillis) end) (Thread/sleep 50) (recur))))))
+
+(defn dusk-msg
+  "Ask the Dusk on the session ENV (its WAYLAND_DISPLAY names its socket) through
+  BIN, its binary or launcher; {:exit :out :err}. The timeout keeps a stuck bb from
+  stalling the refresh."
+  [bin env & args]
+  (run (into ["timeout" "30" bin "msg"] args) {:extra-env (select-keys env ["WAYLAND_DISPLAY" "XDG_RUNTIME_DIR"])}))
+
+(defn- exe-of [pid]
+  (some-> (try (str (fs/read-link (str "/proc/" pid "/exe"))) (catch Exception _ nil))
+          (str/replace #" \(deleted\)$" "")))
+
+(defn- dusk-ready?
+  "Whether the Dusk on ENV answers and its bb has loaded the shell config."
+  [bin env]
+  (= "true" (str/trim (:out (dusk-msg bin env "eval" "(boolean (find-ns 'config))")))))
+
+(defn- dusk-runtime-of [core-pid]
+  (some #(when (and (= core-pid (:ppid %)) (stale/dusk-runtime? %)) (:pid %)) (collect/procs ctx)))
+
+(defn dusk-restart-runtime!
+  "Stop Dusk's bb; its core starts a new one, which loads the shell config and
+  follows Hyprland again. The core keeps its surfaces meanwhile."
+  [core-pid rt-pid]
+  (let [env (proc-env core-pid) t0 (System/currentTimeMillis)]
+    (run ["kill" (str rt-pid)])
+    (if (wait-until 15000 #(let [new (dusk-runtime-of core-pid)] (and new (not= new rt-pid) (dusk-ready? (exe-of core-pid) env))))
+      {:exit 0 :out (str "its new bb took over in " (- (System/currentTimeMillis) t0) " ms")}
+      {:exit 1 :err "Dusk's core did not start a new bb within 15 s"})))
+
+(defn dusk-reload!
+  "Reload FILES (repo paths) in the bb of the Dusk core CORE-PID, over its IPC."
+  [core-pid files]
+  (let [env (proc-env core-pid)
+        code (str "(load-file " (pr-str (str repo "/desktop/lib/dusk/reload.clj")) ") "
+                  "(dusk.reload/reload! " (pr-str repo) " '" (pr-str (vec files)) ")")
+        r (dusk-msg (exe-of core-pid) env "eval" code)]
+    (cond (not (zero? (:exit r))) r
+          (str/includes? (:out r) ":restart") (dusk-restart-runtime! core-pid (dusk-runtime-of core-pid))
+          :else r)))
+
+(defn dusk-start!
+  "Start Dusk detached with ARGV, CWD and ENV, its output in the stamps directory's
+  dusk.log; wait until its bb has loaded the config."
+  [argv cwd env]
+  (let [log (str (:stamps ctx) "/dusk.log")]
+    (fs/create-dirs (:stamps ctx))
+    @(p/process (into ["setsid" "-f"] argv) (cond-> {:env env :out :append :out-file (fs/file log) :err :append :err-file (fs/file log) :in ""}
+                                                 cwd (assoc :dir cwd)))
+    (if (wait-until 15000 #(dusk-ready? (first argv) env))
+      {:exit 0}
+      {:exit 1 :err (str "Dusk did not answer within 15 s (" log "): " (str/join " " argv))})))
+
+(defn dusk-restart-core!
+  "Stop the Dusk core PID and start it again with its own arguments, directory
+  and environment, so a nested or test Dusk comes back as it was."
+  [pid]
+  (let [argv (proc-argv pid)
+        env (proc-env pid)
+        cwd (try (str (fs/read-link (str "/proc/" pid "/cwd"))) (catch Exception _ nil))]
+    (if (empty? argv)
+      {:exit 1 :err (str "no Dusk with pid " pid)}
+      (do (run ["kill" (str pid)])
+          (if-not (wait-until 3000 #(not (alive? pid)))
+            {:exit 1 :err (str "Dusk " pid " did not exit")}
+            ;; Its argv0 names the binary itself, which make build NAME=dusk replaced.
+            (dusk-start! argv cwd env))))))
+
 (defn perform!
   "Run one fix's :run; return {:exit :out :err}, with :scheduled when it only
   asked something else to do the work later."
@@ -191,7 +279,17 @@
     :stow (run ["bb" (str repo "/desktop/stow-home")])
     :nrepl-reload (let [[port-file nss] args] (nrepl-eval port-file (reload-form nss)))
     :router-restart (request-router-restart! (first args))
-    :kill (apply kill-leftover! args)))
+    :kill (apply kill-leftover! args)
+    :dusk-reload (apply dusk-reload! args)
+    :dusk-restart-runtime (apply dusk-restart-runtime! args)
+    :dusk-restart-core (apply dusk-restart-core! args)
+    :dusk-start (if-not (get env "HYPRLAND_INSTANCE_SIGNATURE")
+                  {:exit 1 :err "no live Hyprland session to start it in"}
+                  (dusk-start! [(str (System/getenv "HOME") "/.local/bin/dusk")] nil (merge (into {} (System/getenv)) env)))))
+
+(def only
+  "Row id prefixes stale refresh ID... limits itself to, or nil for every row."
+  (seq (rest *command-line-args*)))
 
 (defn refresh-pass!
   "Run the fix of each auto row not in TRIED, stamping the ones that work; return
@@ -199,7 +297,7 @@
   [tried]
   (let [{:keys [auto]} (stale/summary (stale/assess (collect/facts ctx)))]
     (doall
-     (for [r auto :when (not (tried (:id r)))]
+     (for [r auto :when (and (not (tried (:id r))) (or (not only) (some #(str/starts-with? (:id r) %) only)))]
        (let [t0 (System/currentTimeMillis)
              _ (do (print (str "refresh: " (:label r) ": " (get-in r [:fix :cmd]) " ... ")) (flush))
              {:keys [exit out err scheduled]} (perform! (get-in r [:fix :run]))]
@@ -228,4 +326,4 @@
   "--all" (print-all (stale/assess (collect/facts ctx)))
   "--edn" (let [f (collect/facts ctx)] (pprint/pprint {:facts (dissoc f :closure :procs) :rows (stale/assess f)}))
   "refresh" (refresh!)
-  (do (binding [*out* *err*] (println "usage: stale [--all|--edn|refresh]")) (System/exit 2)))
+  (do (binding [*out* *err*] (println "usage: stale [--all|--edn|refresh [ID-PREFIX...]]")) (System/exit 2)))

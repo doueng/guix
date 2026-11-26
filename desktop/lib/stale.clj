@@ -3,7 +3,8 @@
 ;; times) into one map; assess turns them into rows without touching the system,
 ;; so desktop/build/stale/test.bb can feed it made-up profiles and processes.
 (ns stale
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [dusk.reload]))
 
 (def manual-home-services
   "Home services a refresh leaves alone: bbh-emacs is the Emacs the super-agent's
@@ -21,13 +22,6 @@
    {:id "kanata-config" :label "kanata config" :of-service "kanata"
     :inputs ["/etc/kanata"]
     :fix {:cmd "hyprkan reload" :run [:bin "hyprkan" "reload"]}}
-   ;; Dusk's bb also runs hyprkan's focus follower, keyleader's which-key panel and
-   ;; the Cmd+Space launcher (desktop/lib/dusk/session.clj), loading their scripts once.
-   {:id "dusk" :label "dusk shell, keys and launcher" :arg #"build/dusk/target/release/dusk$|^dusk\.runtime$"
-    :sources ["desktop/build/dusk/target/release/dusk" "desktop/build/dusk/runtime/**" "desktop/configs/dusk/**" "desktop/lib/**"
-              "desktop/bin/{hyprkan,keyleader,keyguide,palette}" "desktop/configs/keybindings/*.edn"]
-    :start ["~/.local/bin/dusk"]
-    :fix {:cmd "pkill -x dusk; ~/.local/bin/dusk" :manual "restart dusk"}}
    ;; Only a new Emacs binary needs a restart here; emacs-rows reloads its config live.
    {:id "emacs" :label "Emacs daemons" :service "bbh-emacs" :argv0 #"^\.?emacs(-[0-9.]+-real)?$" :arg #"^--(fg-|bg-)?daemon"
     :fix {:cmd "restart Emacs (herd restart bbh-emacs for the super-agent's)" :manual "restart Emacs"}}
@@ -444,7 +438,7 @@
         shepherd? (fn [p] (or (= 1 (:ppid p)) (some #(re-find #"(^|/)shepherd$" %) (take 3 (get-in pids [(:ppid p) :argv])))))
         acp-of (fn [p] (loop [q p n 0] (cond (nil? q) nil (= :acp (:role q)) q (> n 3) nil
                                                :else (recur (some-> (pids (:ppid q)) (#(assoc % :role (bbh-role (:argv %))))) (inc n)))))
-        changed (fn [p since] (sort (filter #(> (get src % 0) since) (get loads (:role p)))))
+        changed (fn [p since] (sort (filter #(> (or (get src %) 0) since) (get loads (:role p)))))
         since (fn [p] (max (or (:start-ms p) 0) (get stamps (str "bbh-repl:" (:pid p)) 0)))
         why-of (fn [p] (or (when-let [old (seq (sort (remove (:closure facts) (store-items (:exe p)))))]
                              (str "runs " (str/join ", " (map short-name old)) ", gone from the current generation"))
@@ -496,19 +490,83 @@
              :state :stale :why (str "its session is gone: its parent " (if (pids (:ppid p)) "is Shepherd" "exited"))
              :fix {:cmd (str "kill " (:pid p)) :run [:kill (:pid p) (:start-ms p)]}})))))
 
+(defn dusk-core?
+  "A Dusk core: the Rust binary as the daemon, not as a dusk msg or dmenu client."
+  [{:keys [argv exe]}]
+  (and (= "dusk" (str/replace (str (or exe (first argv))) #".*/" ""))
+       (not (#{"msg" "dmenu" "help" "-h" "--help"} (second argv)))))
+
+(defn dusk-runtime?
+  "The bb a Dusk core runs its Lisp in (desktop/build/dusk/runtime)."
+  [{:keys [argv]}]
+  (boolean (some #{"dusk.runtime"} argv)))
+
+(defn dusk-runtime-dir
+  "The runtime directory, first on a Dusk bb's classpath."
+  [{:keys [argv]}]
+  (some->> (second (drop-while #(not= "--classpath" %) argv)) (re-find #"^[^:]*")))
+
+(defn dusk-rows
+  "Rows for each Dusk running this repo's runtime, which is two processes: its
+  Rust core draws the surfaces and keeps notifications, and its bb child runs the
+  shell config, kanata's layer per app, the which-key panel and the launcher.
+  The core restarts only for a new binary. The bb reloads changed code in place
+  (desktop/lib/dusk/reload.clj) unless a change or a bb gone from the generation
+  needs a new bb, which the core starts while its surfaces stay. With no Dusk in
+  a running Hyprland, Dusk is down."
+  [{:keys [dusk procs] :as facts} hyprland?]
+  (if (and hyprland? (not-any? dusk-core? procs))
+    [(row {:id "dusk" :label "Dusk shell, keys and launcher" :group :session :state :down
+           :why "not running in this Hyprland session"
+           :fix {:cmd "~/.local/bin/dusk" :run [:dusk-start]}})]
+    (mapcat
+     (fn [{:keys [core runtime files]}]
+       (let [pid (:pid core)
+             core-why (cond (:deleted? core) "its binary was rebuilt after it started"
+                            (and (:exe-ms core) (:start-ms core) (> (:exe-ms core) (:start-ms core)))
+                            "its binary changed after it started")
+             id (str "dusk:" pid)
+             since (loaded-ms facts id (:start-ms runtime))
+             changed (sort (keep (fn [[f t]] (when (and t (> t since)) f)) files))
+             {:keys [restart]} (dusk.reload/plan changed)
+             old (seq (old-items facts runtime))
+             restart-fix {:cmd "restart Dusk's bb: the core keeps its surfaces and starts a new one"
+                          :run [:dusk-restart-runtime pid (:pid runtime)]}
+             base {:id id :label "Dusk bb (shell, keys, launcher)" :group :session :pid (:pid runtime)
+                   :running (short-name (first-item (:exe runtime)))}]
+         (cons
+          (row (cond-> {:id (str "dusk-core:" pid) :label "Dusk core (surfaces, notifications)" :group :session :pid pid}
+                 core-why (assoc :state :stale :why core-why
+                                 :fix {:cmd "restart Dusk with its own arguments and environment" :run [:dusk-restart-core pid]})))
+          (when runtime
+            [(row (cond
+                    old (assoc base :state :stale :fix restart-fix :current (current-of (:closure facts) (first old))
+                               :why (str "runs " (str/join ", " (map short-name old)) ", gone from the current generation"))
+                    (seq restart) (assoc base :state :stale :fix restart-fix
+                                         :why (str (first restart) " changed after it started; it holds the bb's main loop"))
+                    (seq changed) (assoc base :state :stale
+                                         :why (str (str/join ", " (map #(str/replace % #"^desktop/" "") changed))
+                                                   " changed after it loaded them")
+                                         :fix {:cmd "reloads live over dusk msg eval (desktop/lib/dusk/reload.clj)"
+                                               :run [:dusk-reload pid changed]})
+                    :else base))]))))
+     dusk)))
+
 (defn assess
   "Rows for every component FACTS describe, in display order."
   [facts]
   (let [specs (remove #(or (:of %) (:of-service %)) components)
         procs-of (into {} (for [s specs] [(:id s) (component-procs facts s)]))
         claimed (conj (set (keep :service components)) "bbh-super")
-        claimed-pids (-> (set (keep :pid (:services facts)))
+        dusk-pids (set (keep :pid (filter #(or (dusk-core? %) (dusk-runtime? %)) (:procs facts))))
+        claimed-pids (-> (into dusk-pids (keep :pid (:services facts)))
                          (into (map :pid (apply concat (vals procs-of))))
                          (into (keep #(when (bbh-role (:argv %)) (:pid %)) (:procs facts))))]
     (vec (concat [(boot-row facts) (system-row facts) (home-row facts)]
                  (keep identity [(links-row facts) (ca-env-row facts) (rex-autostart-row facts) (obs-row facts)])
                  (service-rows facts claimed)
                  (keep #(component-row facts % procs-of) components)
+                 (dusk-rows facts (seq (procs-of "hyprland")))
                  (doom-rows facts)
                  (emacs-rows facts (get procs-of "emacs"))
                  (ghostty-rows facts)

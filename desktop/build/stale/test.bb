@@ -23,6 +23,18 @@
 (defn stale? [r] (= :stale (:state r)))
 (defn auto? [r] (some? (get-in r [:fix :run])))
 
+(defn dusk-facts
+  "A Dusk: core 60, its bb 61, both started at 1000, and CHANGED the times of the
+  files its bb loads."
+  [changed]
+  (let [core {:pid 60 :ppid 5 :start-ms 1000 :exe "/r/desktop/build/dusk/target/release/dusk" :exe-ms 900
+              :argv ["/r/desktop/bin/../build/dusk/target/release/dusk"] :files {"desktop/build/dusk/target/release/dusk" 900}}
+        rt {:pid 61 :ppid 60 :start-ms 1000 :exe (str new-bb "/bin/bb") :files {}
+            :argv ["bb" "--classpath" "/r/desktop/build/dusk/runtime:/h/.config/dusk" "-m" "dusk.runtime"]}]
+    (-> base
+        (update :procs into [core rt])
+        (assoc :dusk [{:core core :runtime rt :files (merge {"desktop/bin/keyleader" 500} changed)}]))))
+
 (defn with-service [facts scope name & {:keys [exe start files] :or {exe new-bb start 10000}}]
   (let [pid (+ 100 (count (:procs facts)))]
     (-> facts
@@ -147,14 +159,35 @@
    ["a missing Dusk in a running Hyprland is down, since it follows focus for kanata, and refresh starts it"
     (let [hypr {:pid 5 :start-ms 1 :exe (str new-bb "/bin/Hyprland") :argv ["Hyprland"]}
           r (row (update base :procs conj hypr) "dusk")]
-      (and (= :down (:state r)) (= [:respawn nil ["~/.local/bin/dusk"]] (get-in r [:fix :run]))
+      (and (= :down (:state r)) (= [:dusk-start] (get-in r [:fix :run]))
            (= 1 (:stale (stale/summary [r])))
            (nil? (row base "dusk"))))]
-   ["Dusk is stale after hyprkan changes, since its bb loaded hyprkan at start"
-    (let [f (-> base
-                (update :procs conj {:pid 6 :start-ms 1000 :exe (str new-bb "/bin/bb") :argv ["bb" "--classpath" "x" "-m" "dusk.runtime"]})
-                (assoc-in [:sources "dusk"] ["desktop/bin/hyprkan" 5000]))]
-      (stale? (row f "dusk")))]
+   ["a Dusk client (dusk msg) is no Dusk"
+    (let [hypr {:pid 5 :start-ms 1 :exe (str new-bb "/bin/Hyprland") :argv ["Hyprland"]}
+          client {:pid 7 :start-ms 1 :exe "/r/desktop/build/dusk/target/release/dusk" :argv ["dusk" "msg" "status"]}]
+      (= :down (:state (row (update base :procs conj hypr client) "dusk"))))]
+   ["Dusk's bb reloads live after hyprkan or session.clj changes, and refresh sends just those files"
+    (let [r (row (dusk-facts {"desktop/bin/hyprkan" 5000 "desktop/lib/dusk/session.clj" 5000 "desktop/lib/mux.clj" 500}) "dusk:60")]
+      (and (stale? r) (auto? r) (= 61 (:pid r)) (str/starts-with? (get-in r [:fix :cmd]) "reloads live")
+           (= [:dusk-reload 60 ["desktop/bin/hyprkan" "desktop/lib/dusk/session.clj"]] (get-in r [:fix :run]))))]
+   ["a reload refresh stamped is no reason to reload again; a later change is"
+    (let [f (dusk-facts {"desktop/bin/hyprkan" 5000})]
+      (and (not (stale? (row (assoc f :stamps {"dusk:60" 6000}) "dusk:60")))
+           (stale? (row (assoc f :stamps {"dusk:60" 4000}) "dusk:60"))))]
+   ["a change to runtime.clj, the bb's main loop, restarts the bb instead, and the core stays"
+    (let [f (dusk-facts {"desktop/build/dusk/runtime/dusk/runtime.clj" 5000 "desktop/bin/hyprkan" 5000})]
+      (and (= [:dusk-restart-runtime 60 61] (get-in (row f "dusk:60") [:fix :run]))
+           (not (stale? (row f "dusk-core:60")))))]
+   ["a bb gone from the generation restarts the bb"
+    (let [f (update (dusk-facts {}) :dusk (fn [[d]] [(assoc-in d [:runtime :exe] (str old-bb "/bin/bb"))]))
+          r (row f "dusk:60")]
+      (and (= [:dusk-restart-runtime 60 61] (get-in r [:fix :run])) (str/includes? (:why r) "babashka-1.0")))]
+   ["a rebuilt core binary restarts the core with its own arguments"
+    (let [r (row (update (dusk-facts {}) :dusk (fn [[d]] [(assoc-in d [:core :deleted?] true)])) "dusk-core:60")]
+      (and (stale? r) (= [:dusk-restart-core 60] (get-in r [:fix :run]))))]
+   ["Dusk's processes get no script rows of their own"
+    (let [f (dusk-facts {})]
+      (empty? (filter #(str/starts-with? (:id %) "script:") (stale/assess f))))]
    ["an Emacs daemon on an old Emacs needs a restart by hand"
     (let [f (update base :procs conj {:pid 11 :start-ms 1 :exe (str (item "emacs-30") "/bin/emacs")
                                        :argv ["emacs" "--fg-daemon=x"]})
@@ -269,6 +302,14 @@
 (put! (str fake "/proc/48/environ") "HOME=/home/me\u0000SSL_CERT_FILE=/c.crt\u0000")
 (proc! 50 ["/gnu/store/x-river/bin/river"] 100 "/nonexistent")
 (put! (str fake "/proc/50/environ") "SSL_CERT_FILE=/c.crt\u0000REX_AUTOSTART=false\u0000")
+(proc! 60 ["/repo/desktop/bin/../build/dusk/target/release/dusk"] 100 "/repo/desktop/build/dusk/target/release/dusk")
+(proc! 61 ["bb" "--classpath" "/repo/desktop/build/dusk/target/release/../../runtime:/home/me/.config/dusk" "-m" "dusk.runtime"] 100 (str new-bb "/bin/bb"))
+(put! (str fake "/proc/61/status") "Name:\tdusk-bb\nPPid:\t60\n")
+(proc! 62 ["/other/dusk" "--config" "c.clj"] 100 "/other/dusk")
+(proc! 63 ["bb" "--classpath" "/other/runtime:/c" "-m" "dusk.runtime"] 100 (str new-bb "/bin/bb"))
+(put! (str fake "/proc/63/status") "Name:\tdusk-bb\nPPid:\t62\n")
+(doseq [f ["desktop/lib/stale.clj" "desktop/lib/dusk/session.clj" "desktop/configs/keybindings/leader.edn" "desktop/bin/keyleader"]]
+  (put! (str repo "/" f) ""))
 (put! (str repo "/desktop/build/bbh/bb.edn") "{:paths [\"src\"]}")
 (put! (str repo "/desktop/build/bbh/src/bbh/main.clj") "(ns bbh.main (:require [bbh.acp :as acp]))\n(defn web [] ((requiring-resolve 'bbh.lazy/f)))")
 (put! (str repo "/desktop/build/bbh/src/bbh/acp.clj") "(ns bbh.acp \"Not bbh.heavy.\")\n(def sessions (atom {}))")
@@ -342,6 +383,10 @@
          (= 46 (:ppid (some #(when (= 49 (:pid %)) %) (:procs facts)))))]
    ["a Router restart that refresh asked for is read back"
     (= {:by "make refresh"} (:router-request (:bbh facts)))]
+   ["a Dusk is this repo's when its bb runs this repo's runtime; its bb's files are what that bb loads"
+    (let [[d & more] (:dusk facts)]
+      (and (empty? more) (= 60 (get-in d [:core :pid])) (= 61 (get-in d [:runtime :pid]))
+           (= #{"desktop/lib/dusk/session.clj" "desktop/bin/keyleader"} (set (keys (:files d))))))]
    ["a stamp written by refresh is read back"
     (do (collect/stamp! ctx "ext:vim") (contains? (collect/stamps ctx) "ext:vim"))]])
 
