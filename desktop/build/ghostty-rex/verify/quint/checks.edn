@@ -31,4 +31,9 @@
  ;; The windows mode: paint at the window's size; a reload keeps the windows.
  {:file "windows.qnt" :main "fixed" :states 18
   :invariants ["typeOK" "keepWindows" "paintFits"]}
- {:file "windows.qnt" :main "before"}]
+ {:file "windows.qnt" :main "before"}
+ ;; Two clients on one pane (T248): the laptop claims what it shows again
+ ;; after a reconnect, so the phone's size never sticks.
+ {:file "owner.qnt" :main "fixed" :states 391
+  :invariants ["typeOK" "ownerSizes" "laptopKeepsItsSize" "sizeComesBack"]}
+ {:file "owner.qnt" :main "before"}]

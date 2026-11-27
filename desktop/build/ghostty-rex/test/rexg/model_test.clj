@@ -260,3 +260,28 @@
                                                 :windows [{:id "w1" :focused "block:a" :layout {:block {:id "block:a"}}}]}))]
     (is (= [[:pop-out 0 "session:p" "block:a"]] (second (m/apply-effect model [:pane/pop-out {}]))))
     (is (= [] (second (m/apply-effect (with-startup) [:pane/pop-out {}]))) "no session: nothing to pop out")))
+
+(deftest the-client-claims-a-shown-pane-it-does-not-own
+  ;; T248: Rex sizes a pane by its owner, or by the last resize when it has none.
+  (let [claims (fn [cache me owners] (m/size-claims cache me owners {"b" [132 35]}))
+        [c0 first-claim] (claims {} "me" {"b" nil})
+        [c1 again] (claims c0 "me" {"b" "me"})]
+    (is (= ["b"] first-claim) "a pane shown for the first time")
+    (is (= [] again) "ours at our size: nothing to send")
+    (is (= ["b"] (second (m/size-claims c1 "me" {"b" "me"} {"b" [100 30]}))) "a new size")
+    (testing "a reconnect owns nothing, though the size is unchanged"
+      (is (= ["b"] (second (claims c1 "me2" {"b" nil})))))
+    (testing "the phone gave the pane up and it has no owner: claim it"
+      (is (= ["b"] (second (claims c1 "me" {"b" nil})))))
+    (testing "a phone that took the pane keeps it until it leaves, and no claim repeats"
+      (let [[c2 none] (claims c1 "me" {"b" "phone"})]
+        (is (= [] none))
+        (is (= [] (second (claims c2 "me" {"b" "phone"}))))))
+    (testing "no owner seen yet: a claim on no news does not repeat"
+      (is (= [] (second (claims c0 "me" {"b" nil})))))
+    (testing "M-x Client: fit panes empties the cache, which claims again"
+      (is (= ["b"] (second (claims {} "me" {"b" "phone"})))))))
+
+(deftest the-view-keeps-each-blocks-owner
+  (is (= {"b1" "c1" "b2" nil}
+         (:owners (m/view-of {:session_id "s" :windows [{:window_id "w" :layers [{:kind "tiled" :blocks [{:block_id "b1" :owner "c1"} {:block_id "b2"}]}]}]})))))

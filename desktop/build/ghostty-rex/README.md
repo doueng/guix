@@ -49,6 +49,14 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   `ghostty-rex mode windows` makes Super+Return start it, `ghostty-rex mode
   window` goes back to the one-window client (or `GHOSTTY_REX_MODE`, or
   config.edn's `:mode`). `bb verify:windows` tests it on the hidden display.
+- **Other clients** (T248): Rex sizes a pane by the client that owns it, and
+  a pane with no owner by the last resize. The window claims (own_block take)
+  each pane it shows whenever it is not the owner, after a reconnect too
+  (`model/size-claims`), so the phone's Rex app, which only asks in line,
+  never resizes the laptop's panes and nothing sticks at its size once it
+  leaves. A client that takes a pane outright keeps it until it leaves;
+  typing in the pane here, or M-x Client: fit panes to this window
+  (`rex -C ghostty-rex do mx.client.fit`), takes it back.
 
 Edit any `.clj` or config.edn and run `rex -C ghostty-rex do mx.client.reload` (M-x Client:
 reload): the client starts anew on the same session in the same window, with
@@ -119,6 +127,9 @@ reaches the client, and keeps copy, paste and font size.
   `rexg-replies` suite in `desktop/build/pbt` checks the reply filter against a model;
   `bb verify` pops the shell pane out on the test display, types in it, and checks
   Ghostty's answer to a DA1 query never reaches the pane.
+- Other clients: `verify/quint/owner.qnt` models the laptop and the phone on one
+  pane, with reconnects, and its `before` module keeps the stuck-at-phone-size trace;
+  `bb verify:owner` runs both clients against a throwaway server on the hidden display.
 - `make verify ONLY=rexmux` model-checks the stream, link and agent rules this client
   shares with rexmux. The sidecar runs in-process here, so the model's Crash
   and Restart never happen, and a sidecar exception still answers its request.

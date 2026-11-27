@@ -45,6 +45,9 @@
          verify:chrome {:doc "Only the Chrome pane's live checks (test/rexg/chrome_verify.clj, T240): M-x Chrome: new pane in the windows mode, a Chrome window and no Ghostty window, focus, closing, on the hidden display. Args: [--keep]."
                         :requires ([rexg.chrome-verify])
                         :task (apply rexg.chrome-verify/-main *command-line-args*)}
+         verify:owner {:doc "Only the two-client size checks (test/rexg/owner_verify.clj, T248): a phone stand-in attaches at 49x45 and leaves, cleanly and by dropping, before and after a server restart, and the laptop's pane keeps its size; M-x Client: fit panes takes a pane back, on the hidden display. Args: [--keep]."
+                        :requires ([rexg.owner-verify])
+                        :task (apply rexg.owner-verify/-main *command-line-args*)}
          verify:restore {:doc "Only the restore checks (test/rexg/restore_verify.clj, T234): after a shutdown that kills the programs first, a power cut, a crash and a shutdown through rex-save with an agent's pane, every session, tab and pane comes back in place with its program, on the hidden display (a few minutes). Args: [--keep]."
                          :requires ([rexg.restore-verify])
                          :task (apply rexg.restore-verify/-main *command-line-args*)}

@@ -34,6 +34,8 @@
   (let [v (or (:view v) v)]
     {:session (str (:session_id v)) :label (str (:label v)) :revision (or (:revision v) 0)
      :active (:active_window_id v)
+     ;; Each block's owner, whose size Rex gives it (T248); nil for none.
+     :owners (into {} (for [w (:windows v) l (:layers w) b (:blocks l) :when (:block_id b)] [(:block_id b) (:owner b)]))
      :windows (vec (for [w (:windows v)]
                      {:id (str (:window_id w)) :label (str (:label w))
                       :block-labels (set (keep :label (mapcat :blocks (:layers w))))
@@ -42,6 +44,30 @@
                       :tiles (vec (mapcat #(when-not (= "minimized" (:state %))
                                              (leaves (:layout %) (not= "tiled" (:kind %))))
                                           (:layers w)))}))}))
+
+(defn size-claims
+  "Which shown blocks to claim (session.own_block take) and resize, and the
+  cache after. Rex sizes a block by its owner, or by the last resize when it
+  has none (T248), so the client claims a block when its size for it
+  changes, when it connected anew as ME (a new connection owns nothing), and
+  when the view shows the block with no owner after it was ours, as when
+  the phone gave it up. A client that took the block from us keeps it until
+  it leaves, when Rex hands it back: the latest to take it wins, and M-x
+  Client: fit panes takes it back (an empty CACHE). CACHE is {block {:size
+  [c r] :me id :seen owner}}, SIZES the shown blocks' {block [c r]}, OWNERS
+  the view's {block owner}. Returns [cache blocks]."
+  [cache me owners sizes]
+  (reduce (fn [[cache claim] [block size]]
+            (let [{:keys [seen] :as e} (get cache block)
+                  owner (get owners block ::unknown)
+                  mine? (and (seq me) (= owner me))
+                  stale? (or (nil? e) (not= size (:size e)) (not= me (:me e))
+                             (and (seq me) (nil? owner) (some? seen)))]
+              (cond stale? [(assoc cache block {:size size :me me :seen owner}) (conj claim block)]
+                    mine? [(assoc-in cache [block :seen] me) claim]
+                    :else [cache claim])))
+          [cache []]
+          sizes))
 
 (defn active-window [view]
   (or (some #(when (= (:id %) (:active view)) %) (:windows view)) (first (:windows view))))
@@ -409,6 +435,7 @@
                       [(assoc m :echo "No border to move that way.") []]))
     "keymap/layer" [m (send-keymap m)]
     "client/reload" [(assoc m :echo "reloading the client") [[:reload]]]
+    "client/fit" [(assoc m :echo "fitting the panes to this window") [[:fit]]]
     "windows/show" [m [[:windows/show]]]
     "pane/pop-out" (if (and (session-id m) (focused-block m))
                      [(assoc m :echo "popping the pane out") [[:pop-out (:current m) (session-id m) (focused-block m)]]]

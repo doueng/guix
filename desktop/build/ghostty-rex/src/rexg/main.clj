@@ -79,6 +79,14 @@
    :doc "Run the ghostty-rex client anew in this window, on this session, so an edit to its bb code or config.edn takes effect. Rex keeps the panes and their programs. rexg-render, the C half, needs make build NAME=ghostty-rex or make home."
    :run (fn [_ _] [[:client/reload {}]])})
 
+(def fit-command
+  "M-x Client: fit panes, also rex -C ghostty-rex do mx.client.fit: the
+  panes this window shows take its size again, from a phone or any other
+  client that took them (T248)."
+  {:id :client/fit :title "Client: fit panes to this window, taking them back from the phone" :category "help" :source :local
+   :doc "Claim every pane this window shows and give it this window's size again. Rex sizes a pane by the client that owns it; the phone's Rex app or another client that took a pane keeps it at its size until it leaves, and typing in the pane here takes it back too."
+   :run (fn [_ _] [[:client/fit {}]])})
+
 (def pop-out-command
   "M-x Pane: pop out: the focused pane in a Ghostty window of
   its own, beside this one (ghostty-rex popout, rexg.pane)."
@@ -164,7 +172,7 @@
   [{:keys [render config label session]}]
   (let [;; The client label Rex knows us by, for rex -C LABEL do mx.tab.select_N.
         client-label label
-        cfg (assoc (load-config (or config (config-path))) :extra-commands [reload-command pop-out-command])
+        cfg (assoc (load-config (or config (config-path))) :extra-commands [reload-command fit-command pop-out-command])
         servers (mapv #(select-keys % [:label :address]) (or (seq (:servers cfg)) [{:label "local" :address nil}]))
         q (LinkedBlockingQueue.)
         put! (fn [ev] (.put q ev))
@@ -280,6 +288,8 @@
                   :scroll (let [[block lines] xs] (send-str! r \s (str block " " lines)))
                   :quit (put! [:quit "quit"])
                   :reload (put! [:quit "reload"])
+                  ;; M-x Client: fit panes: claim every shown pane again (T248).
+                  :fit (swap! app assoc :sizes {})
                   ;; Each answer names its attempt; rexg.model drops a stale one.
                   :connect (let [[srv gen] xs
                                  sock (rex/socket-path (get-in @app [:m :servers srv :address]))
@@ -336,12 +346,15 @@
                     sid (model/session-id m)]
                 (when sid
                   ;; A popped-out pane's own window holds its size until it closes.
-                  (doseq [[block [c rr]] (screen/content-sizes m w h)
-                          :when (and (not= [c rr] (get sizes block)) (not (contains? popped block)))]
-                    (swap! app assoc-in [:sizes block] [c rr])
-                    (rex-send! (:current m) "session.own_block" {:session_id sid :block_ids [block] :mode "take"} [:ignore])
-                    (rex-send! (:current m) "com.superlogical.terminal.resize"
-                               {:session_id sid :block_id block :args {:columns c :rows rr}} [:ignore])))))
+                  ;; Rex sizes a pane by its owner: claim what this window shows
+                  ;; whenever it is not ours, as after a reconnect (T248).
+                  (let [shown (into {} (remove (fn [[b]] (contains? popped b))) (screen/content-sizes m w h))
+                        [sizes claim] (model/size-claims sizes (:client-id (model/server m)) (:owners (model/view m)) shown)]
+                    (swap! app assoc :sizes sizes)
+                    (doseq [block claim :let [[c rr] (shown block)]]
+                      (rex-send! (:current m) "session.own_block" {:session_id sid :block_ids [block] :mode "take"} [:ignore])
+                      (rex-send! (:current m) "com.superlogical.terminal.resize"
+                                 {:session_id sid :block_id block :args {:columns c :rows rr}} [:ignore]))))))
             (draw! []
               (let [{:keys [m wh last-draw title]} @app
                     [w h] wh
@@ -367,8 +380,15 @@
                 (step! model/mouse (screen/pane-at m w h x y) ev)))
             (handle! [[kind & xs]]
               (case kind
-                :key (let [k (first xs)]
+                :key (let [k (first xs)
+                           m (:m @app)
+                           b (model/focused-block m)
+                           owner (get (:owners (model/view m)) b)]
                        (log "key" (pr-str k) (keys/chord k))
+                       ;; Typing here makes this the latest active client: a pane
+                       ;; another client took comes back to this window's size.
+                       (when (and owner (not= owner (:client-id (model/server m))))
+                         (swap! app update :sizes dissoc b))
                        (step! model/key k))
                 :paste (let [m (:m @app)]
                          (when (and (model/session-id m) (model/focused-block m))
