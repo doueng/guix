@@ -1,0 +1,5 @@
+;; cljsh keys (T247): merged over cljsh's defaults (src/cljsh/keymap.edn in
+;; ~/projects/cljsh, which are fish's). help keys in cljsh lists them all.
+;; Ctrl+F accepts the autosuggestion and runs it, as your fish does
+;; (desktop/configs/fish/functions/fish_user_key_bindings.fish).
+{:insert {"ctrl+f" "cljsh-accept-suggestion-and-run"}}

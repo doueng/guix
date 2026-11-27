@@ -9,11 +9,12 @@
   (keyleader/validate! (edn/read-string (slurp "desktop/configs/keybindings/leader.edn"))))
 
 (defn term-nav-with
-  "What term-nav! does in Rex block:9 for DIRECTION while PROGRAM runs there:
-  [:send KEY] when the program keeps the key, else [:nav DIRECTION]."
+  "What term-nav! does in Rex block:9 for DIRECTION while PROGRAM runs there
+  (a name, or the names mux/program-names gives): [:send KEY] when the
+  program keeps the key, else [:nav DIRECTION]."
   [program direction]
   (let [calls (atom [])]
-    (with-redefs [mux/rex-foreground (constantly program)
+    (with-redefs [mux/rex-foreground-names (constantly (if (string? program) [program] program))
                   mux/rex-send-key! (fn [_ k] (swap! calls conj [:send k]))
                   keylog/log! (fn [& _] nil)
                   keyleader/nav! (fn [_ d _] (swap! calls conj [:nav d]))]
@@ -36,7 +37,7 @@
   [f moved program]
   (let [calls (atom [])]
     (with-redefs [mux/rex-focus! (fn [d] (swap! calls conj [:rex-focus d]) moved)
-                  mux/rex-foreground (fn [b] (swap! calls conj [:rex-foreground b]) program)
+                  mux/rex-foreground-names (fn [b] (swap! calls conj [:rex-foreground b]) (some-> program vector))
                   mux/rex-send-key! (fn [b k] (swap! calls conj [:rex-send-key b k]))
                   keylog/log! (fn [& row] (swap! calls conj (vec row)))
                   hypr/dispatch! (fn [d] (swap! calls conj d))
@@ -70,6 +71,15 @@
   (is (= [[:nav "left"]] (term-nav-with "fish" "left")))
   (is (= [[:send "ctrl+h"]] (term-nav-with "nvim" "left")))
   (is (= [[:nav "right"]] (term-nav-with "btop" "right"))))
+
+(deftest cljsh-keeps-ctrl-l-by-its-argv0
+  ;; Rex's process method on a live cljsh pane: name bb, argv0 cljsh.
+  (is (= ["bb" "cljsh"] (mux/program-names {:name "bb" :argv0 "cljsh"})))
+  (is (= ["fish"] (mux/program-names {:name "fish" :argv0 "-fish"})) "a login shell's -")
+  (is (= [".emacs-31.1-real" "emacs"] (mux/program-names {:name ".emacs-31.1-real" :argv0 "/home/u/.guix-home/profile/bin/emacs"})))
+  (is (= [[:send "ctrl+l"]] (term-nav-with ["bb" "cljsh"] "right")))
+  (is (= [[:nav "up"]] (term-nav-with ["bb" "cljsh"] "up")) "Ctrl+k stays focus up, as in fish")
+  (is (= [[:nav "right"]] (term-nav-with ["bb"] "right")) "other bb programs do not keep it"))
 
 (deftest programs-keep-only-the-keys-they-use
   (is (= [[:nav "left"]] (term-nav-with "pi" "left")) "Pi has no Ctrl+h, so focus moves")

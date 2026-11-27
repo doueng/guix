@@ -1,7 +1,9 @@
 {:terminal {:keeps [["^(g?(view|l?n?vim?x?)(diff)?|\\.?emacs.*)$" "hjkl"]
                     ["^pi$" "jkl"]
                     ["^fzf$" "jk"]
-                    ["^(fish|bash|zsh)$" "l"]]}
+                    ["^(fish|bash|zsh)$" "l"]
+                    ;; cljsh (T247) runs as bb; Rex's argv[0] names it.
+                    ["^cljsh$" "l"]]}
  ;; Where Alt+Space, the local prefix, goes for each window class (T208).
  ;; :pass hands the key to the window, whose own keymap binds it; a chord
  ;; vector is sent instead; :submap enters the Hyprland submap generated from

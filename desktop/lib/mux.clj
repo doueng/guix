@@ -44,6 +44,19 @@
   [block]
   (get-in (rex-call! "block.method" {:block_id block :method "process"}) [:foreground :name]))
 
+(defn program-names
+  "The names a foreground process FG of Rex's process method goes by: its
+  executable's :name, and its argv[0] without folders or a login shell's -.
+  cljsh runs as bb with argv[0] cljsh (exec -a), so its name is bb."
+  [fg]
+  (let [argv0 (some-> (:argv0 fg) (str/replace #".*/" "") (str/replace #"^-" "") not-empty)]
+    (vec (distinct (remove nil? [(:name fg) argv0])))))
+
+(defn rex-foreground-names
+  "program-names of the program in the foreground of BLOCK."
+  [block]
+  (program-names (:foreground (rex-call! "block.method" {:block_id block :method "process"}))))
+
 (defn rex-focus!
   "Move focus DIRECTION from the focused block. True when it moved; false at
   the layout's edge or when the window is zoomed, where Rex leaves the

@@ -211,7 +211,7 @@
   (let [[_ block] here
         key (str "ctrl+" (nav-keys direction))
         keys (str "Ctrl+" (nav-keys direction))
-        programs (when block [(mux/rex-foreground block)])]
+        programs (when block (mux/rex-foreground-names block))]
     (if-let [program (keeper (get-in grammar [:terminal :keeps]) (nav-keys direction) programs)]
       (do (mux/rex-send-key! block key)
           (keylog/log! "forward" "rex" keys (str "Forwarded to " (keylog/program-id program))))

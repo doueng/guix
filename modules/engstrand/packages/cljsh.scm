@@ -47,7 +47,8 @@
                         "-m" "cljsh.test-runner" "cljsh.parse-test" "cljsh.parse-property-test"
                         "cljsh.prompt-test" "cljsh.resume-test" "cljsh.history-test"
                         "cljsh.parinfer-test" "cljsh.stream-test" "cljsh.std-test"
-                        "cljsh.help-test" "cljsh.errors-test" "cljsh.complete-test"))))
+                        "cljsh.help-test" "cljsh.errors-test" "cljsh.complete-test"
+                        "cljsh.keys-test" "cljsh.edit-test" "cljsh.edit-property-test"))))
           (add-after 'install 'wrap
             (lambda _
               (let ((bin (string-append #$output "/bin/cljsh")))
