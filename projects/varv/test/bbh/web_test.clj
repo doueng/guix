@@ -1,6 +1,7 @@
 (ns bbh.web-test
   (:require [bbh.hermetic :as hermetic :refer [wait-for]]
             [babashka.fs :as fs]
+            [babashka.process]
             [bbh.docs :as docs]
             [bbh.explainer :as explainer]
             [bbh.inbox :as inbox]
@@ -187,6 +188,46 @@
     (testing "a relative path" (is (= 404 (:status (view s "docs/a.html")))))
     (testing "no path" (is (= 404 (:status ((:app s) {:uri "/docs/view" :request-method :get :headers owner-headers})))))
     (testing "a system file" (is (= 404 (:status (view s "/etc/passwd")))))))
+
+(deftest odd-doc-names-list-as-json-and-serve
+  (let [{:keys [page] :as s} (docs-site)
+        names ["docs/with space.html" "docs/hash#and%25?q=1&x.html" "docs/åäö ünï 文档.html"
+               "docs/quote\"back\\slash'.html" "docs/deep/dir with space/x.html"]
+        paths (mapv #(page % (str "<title>" % " \u2028 \\u0000</title>" tag)) names)
+        resp ((:app s) {:uri "/api/docs" :request-method :get :headers owner-headers})
+        listed (json/parse-string (:body resp) true)]
+    (is (= "application/json" (get-in resp [:headers "Content-Type"])))
+    (is (= (set paths) (set (map :path listed))) "every odd name is listed, as valid JSON")
+    (doseq [p paths]
+      (is (= 200 (:status (view s p))) (str "served by its encoded path: " p)))))
+
+(deftest a-huge-or-unreadable-doc-leaves-the-list-whole
+  (let [{:keys [page base]} (docs-site)
+        ok (page "docs/ok.html" (str "<title>Ok</title>" tag))
+        huge (str (fs/path base "docs" "huge.html"))
+        locked (page "docs/locked.html" (str "<title>Locked</title>" tag))]
+    ;; A sparse 200 MB page, more than the capped heap below can hold whole.
+    (spit huge (str "<!doctype html><html><head><title>Huge</title>" tag "</head><body>"))
+    (with-open [f (java.io.RandomAccessFile. huge "rw")] (.setLength f (* 200 1024 1024)))
+    (fs/set-posix-file-permissions locked "---------")
+    (let [{:keys [out err]} (babashka.process/shell
+                             {:out :string :err :string :continue true}
+                             "bb" "-Xmx64m" "--config" "bb.edn" "-e"
+                             (str "(require 'bbh.docs 'cheshire.core) (print (cheshire.core/generate-string (bbh.docs/listing ["
+                                  (pr-str (str (fs/path base "docs"))) "])))"))
+          by-path (into {} (map (juxt :path :title)) (json/parse-string out true))]
+      (is (= "Ok" (by-path ok)) err)
+      (is (= "Huge" (by-path (str (fs/real-path huge)))) "a page larger than the heap is listed from its head")
+      (is (not (contains? by-path locked)) "an unreadable file is left out, not a failure"))
+    (fs/set-posix-file-permissions locked "rw-------")))
+
+(deftest a-server-failure-is-still-json
+  (let [app (web/handler (str (fs/create-temp-dir)) (constantly "owner@example.com") (bbh.super.client/super-dir)
+                         #(throw (ex-info "Array allocation too large." {})))
+        {:keys [status headers body]} (app {:uri "/api/docs" :request-method :get :headers owner-headers})]
+    (is (= 500 status))
+    (is (= "application/json" (headers "Content-Type")))
+    (is (str/includes? (:error (json/parse-string body true)) "Array allocation too large"))))
 
 (deftest a-doc-in-tmp-is-temporary
   (is (:temporary (docs/read-doc "/tmp/x.html" tag)))

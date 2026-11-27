@@ -65,6 +65,18 @@
          :thread (re-find #"T\d+" tag)
          :temporary (str/starts-with? path "/tmp/")}))))
 
+(def head-bytes
+  "How much of a file the listing reads. Its title, metas and first heading sit
+  near the top, and a whole recording or gallery page can be far larger than
+  the server's heap."
+  (* 256 1024))
+
+(defn- head
+  "The first `head-bytes` of file PATH as UTF-8 text."
+  [path]
+  (with-open [in (java.io.FileInputStream. (str path))]
+    (String. (.readNBytes in (int head-bytes)) "UTF-8")))
+
 (def ^:private cache
   "Each file's entry by path, current while its modified time is."
   (atom {}))
@@ -74,7 +86,8 @@
         held (get @cache path)]
     (if (= modified (:modified held))
       (:doc held)
-      (let [doc (some-> (try (read-doc path (slurp path)) (catch Exception _ nil))
+      ;; One unreadable file leaves only itself out of the list.
+      (let [doc (some-> (try (read-doc path (head path)) (catch Throwable _ nil))
                         (assoc :modified (str (java.time.Instant/ofEpochMilli modified))))]
         (swap! cache assoc path {:modified modified :doc doc})
         doc))))
@@ -96,7 +109,8 @@
                     :when (and (str/ends-with? path ".html") (fs/regular-file? path) (under? real-dir path))]
                 path)]
     (->> (distinct found)
-         (keep entry)
+         ;; A file gone since the glob is left out too.
+         (keep #(try (entry %) (catch Throwable _ nil)))
          (sort-by :modified #(compare %2 %1))
          vec)))
 
