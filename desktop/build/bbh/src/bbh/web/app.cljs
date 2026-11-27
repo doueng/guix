@@ -32,14 +32,31 @@
 
 (def markdown (memoize #(md/render % highlighted)))
 
-(defn- request [path options]
+(defn- parse-json
+  "TEXT as JSON, or js/undefined when it is not, since Safari's own parse
+  error reads only `The string did not match the expected pattern`."
+  [text]
+  (try (.parse js/JSON text) (catch :default _ js/undefined)))
+
+(defn- answer
+  "The body of RESPONSE, whose text is TEXT, or an error a person can read."
+  [path response text]
+  (let [body (parse-json text)
+        json? (not (undefined? body))
+        error (when (and json? (some? body)) (.-error body))]
+    (cond (and (.-ok response) json?) (js->clj body :keywordize-keys true)
+          (string? error) (throw (js/Error. error))
+          (.-ok response) (throw (js/Error. (str "The answer from " path " was not JSON")))
+          :else (throw (js/Error. (str "Request failed: " (.-status response) " " (.-statusText response)
+                                       (when-not (str/blank? text)
+                                         (str ": " (subs text 0 (min 200 (count text)))))))))))
+
+(defn- request
+  "The JSON body of PATH, or a rejection a person can read, even when the
+  server answers with an error page or an empty body."
+  [path options]
   (-> (js/fetch path (clj->js options))
-      (.then (fn [response]
-               (-> (.json response)
-                   (.then (fn [body]
-                            (if (.-ok response)
-                              (js->clj body :keywordize-keys true)
-                              (throw (js/Error. (or (.-error body) "Request failed")))))))))))
+      (.then (fn [response] (.then (.text response) #(answer path response %))))))
 
 (defn- conversation-path [id]
   (str "/api/agents/" id "/messages"))
@@ -427,12 +444,14 @@
                 (clj->js {:method "POST" :headers {"Content-Type" "application/json"}
                           :body (js/JSON.stringify (clj->js body))}))
       (.then (fn [response]
-               (-> (.json response)
-                   (.then (fn [b]
-                            (let [b (js->clj b :keywordize-keys true)]
+               (-> (.text response)
+                   (.then (fn [text]
+                            (let [b (js->clj (parse-json text) :keywordize-keys true)]
                               (cond (.-ok response) (swap! state update :conflicts dissoc thread)
-                                    (= 409 (.-status response)) (swap! state assoc-in [:conflicts thread] b)
-                                    :else (swap! state assoc :inbox-error (:error b)))))))))
+                                    (and (= 409 (.-status response)) (map? b)) (swap! state assoc-in [:conflicts thread] b)
+                                    :else (swap! state assoc :inbox-error
+                                                 (or (when (map? b) (:error b))
+                                                     (str "Request failed: " (.-status response) " " (.-statusText response)))))))))))
       (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
       (.finally (fn []
                   (swap! state update :busy-super disj thread)
@@ -639,7 +658,7 @@
                          :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) doc-query))
                          :on {:input (fn [e] (swap! state assoc :doc-query (.. e -target -value)))}}]
      [:main.doclist
-      (cond docs-error [:p.empty docs-error]
+      (cond docs-error [:p.empty (str "Could not load the docs. " docs-error)]
             (nil? docs) [:p.empty "Loading"]
             (empty? shown) [:p.empty (if (seq q) "No doc matches" "No docs yet")])
       (map doc-row shown)]]))
