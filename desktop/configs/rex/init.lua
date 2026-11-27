@@ -30,6 +30,10 @@ rex.set("resume.trust.rex_ssh", {
   command = { "rex-ssh", { "guix-builder", "engstrand@guix-builder", "guix-builder.tailbf68ad.ts.net" } },
 })
 
+-- cljsh (T247), which reports itself at its first prompt and after each line
+-- (src/cljsh/resume.clj in ~/projects/cljsh): cljsh again in its folder.
+rex.set("resume.trust.cljsh", { command = { "cljsh" } })
+
 -- Neovim, with a session saved by :mksession under its sessions directory
 -- (desktop/configs/nvim/lua/rex-resume.lua reports it).
 rex.set("resume.trust.nvim", {

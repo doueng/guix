@@ -3,7 +3,7 @@
   (rexmux.testserver: its own HOME and socket, never yours) with this
   checkout's desktop/configs/rex/init.lua. Panes run the real launchers and
   reporters: Pi with desktop/pi/agent/extensions/rex-resume.ts on a session
-  file, desktop/bin/jjui on real jjui, bbh inbox and rex-ssh over stub
+  file, desktop/bin/jjui on real jjui, cljsh, bbh inbox and rex-ssh over stub
   emacsclient and ssh binaries, and a report as agent-shell.el makes for
   emacs --bbh-resume. Then:
   - a power cut (the server dies first, then its programs): each comes back
@@ -42,6 +42,10 @@
     (p/shell "gcc" "-O2" "-o" path c)
     (fs/delete c)))
 
+(def ^:private cljsh-bin
+  "cljsh's launcher: CLJSH_BIN, else the checkout's bin (T247)."
+  (or (System/getenv "CLJSH_BIN") (str (System/getProperty "user.home") "/projects/cljsh/bin")))
+
 (defn- home!
   "The test HOME: bash's login PATH as Home sets it (stubs first, then this
   checkout's desktop/bin), Pi's agent dir with the extension and a session,
@@ -61,7 +65,7 @@
     (spit (str conv "/messages.jsonl") "")
     (p/shell {:dir (str root "/jj") :out :string :err :string} "jj" "git" "init")
     (spit (str root "/.bash_profile")
-          (str "export PATH=" stubs ":" checkout "/desktop/bin:" (System/getenv "PATH") "\n"
+          (str "export PATH=" stubs ":" checkout "/desktop/bin:" cljsh-bin ":" (System/getenv "PATH") "\n"
                "export BBH_EMACS_SERVER=resume-e2e-none\n"))
     {:proj proj :sess sess :conv conv :jj (str root "/jj")}))
 
@@ -94,6 +98,7 @@
    {:label "jjui" :dir :jj :line (fn [_] "jjui") :want (fn [_] ["jjui"])}
    {:label "inbox" :line (fn [_] "bbh inbox") :want (fn [_] ["bbh" "inbox"])}
    {:label "ssh" :line (fn [_] "rex-ssh guix-builder") :want (fn [_] ["rex-ssh" "guix-builder"])}
+   {:label "cljsh" :line (fn [_] "cljsh") :want (fn [_] ["cljsh"])}
    {:label "bbh" :line (fn [h] (emacs-line (:conv h))) :want (fn [h] ["emacs" "--bbh-resume" (:conv h)])}])
 
 (defn- all-back? [s panes h]

@@ -40,10 +40,13 @@
           (add-before 'install 'run-tests
             (lambda* (#:key tests? #:allow-other-keys)
               ;; The pure tests; the process tests need a terminal and /proc.
+                ;; argv[0] cljsh below: Rex resumes a program only by its name (T234).
               (when tests?
                 (setenv "HOME" (getcwd))
                 (invoke #$(file-append babashka "/bin/bb") "-cp" "src:test"
-                        "-m" "cljsh.test-runner" "cljsh.parse-test" "cljsh.parse-property-test"))))
+                        "-m" "cljsh.test-runner" "cljsh.parse-test" "cljsh.parse-property-test"
+                        "cljsh.prompt-test" "cljsh.resume-test" "cljsh.history-test"
+                        "cljsh.parinfer-test"))))
           (add-after 'install 'wrap
             (lambda _
               (let ((bin (string-append #$output "/bin/cljsh")))
@@ -51,7 +54,7 @@
                 (call-with-output-file bin
                   (lambda (port)
                     (format port "#!~a/bin/bash
-exec ~a/bin/bb -cp ~a/share/cljsh/src -m cljsh.main \"$@\"~%"
+exec -a cljsh ~a/bin/bb -cp ~a/share/cljsh/src -m cljsh.main \"$@\"~%"
                             #$bash-minimal #$babashka #$output)))
                 (chmod bin #o555)))))))
     (inputs (list babashka bash-minimal))
