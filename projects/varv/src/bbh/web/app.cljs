@@ -28,9 +28,18 @@
                                 (js->clj tokens :keywordize-keys true))))
       [code])))
 
-(def highlighted (memoize highlight))
+(def ^:private highlighted-memo (memoize highlight))
 
-(def markdown (memoize #(md/render % highlighted)))
+(defn- highlighted
+  "CODE in LANG highlighted, kept once highlights.js is in. It loads after
+  the first view (T253), so until then code is plain and nothing is kept."
+  [lang code]
+  (if (.-highlightCode js/window) (highlighted-memo lang code) [code]))
+
+(def ^:private markdown-memo (memoize (fn [text _] (md/render text highlighted))))
+
+(defn- markdown [text]
+  (markdown-memo text (boolean (.-highlightCode js/window))))
 
 (defn- parse-json
   "TEXT as JSON, or js/undefined when it is not, since Safari's own parse
@@ -322,8 +331,15 @@
 (defn- open-thread [{:keys [view]}]
   (when (= :thread (first view)) (second view)))
 
+(defn- prefetched
+  "The inbox index.html asked for while Scittle loaded, taken once, or nil."
+  []
+  (when-let [p (.-bbhInbox js/window)]
+    (set! (.-bbhInbox js/window) nil)
+    (.then p (fn [r] (answer "/api/super/threads" r (.-text r))))))
+
 (defn- sync-inbox! []
-  (-> (request "/api/super/threads" {})
+  (-> (or (prefetched) (request "/api/super/threads" {}))
       (.then (fn [inbox]
                (swap! state assoc :inbox inbox :inbox-at (js/Date.now) :inbox-error nil)
                (set! (.-title js/document) (if (pos? (:badge inbox 0)) (str "(" (:badge inbox) ") bbh") "bbh"))))

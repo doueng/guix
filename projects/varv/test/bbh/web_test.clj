@@ -93,7 +93,7 @@
   (let [{:keys [app]} (site)
         {:keys [status headers body]} (app {:uri "/" :request-method :get :headers owner-headers})]
     (is (= 200 status))
-    (is (str/includes? body "app.cljs"))
+    (is (str/includes? (slurp body) "(ns app"))
     (is (str/includes? (headers "Content-Security-Policy") "default-src 'none'"))))
 
 (deftest pages-merge-into-one-ordered-conversation

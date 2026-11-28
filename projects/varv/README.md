@@ -84,6 +84,8 @@ The server shares nothing with a session but files in the conversation's rollove
 - `images/ID-N.jpg` is a picture from the page, which shrinks each one to 2048 px in the browser, so HEIC photos arrive as JPEG. Prompts are text, so the message names the file in a line telling the agent to view it with `look`. The page shows the picture instead of that line, and Emacs shows the line.
 - `messages.jsonl` is read as it is, so the page shows what Emacs typed too. The page polls every 2 s while visible, so a reply appears when its message is complete rather than token by token.
 
+Opening it is quick (T253). `src/bbh/web_assets.clj` reads the files once per process with their gzip and an ETag. The page names each file by content hash (`?v=`), so the phone keeps it for good, carries the Scittle sources inline, and asks for the inbox from an inline script before Scittle is loaded. A service worker (`src/bbh/web/sw.js`) keeps that shell, so the page opens from it at once while a fresh copy loads behind it. JSON answers are gzipped and come back as a 304 when unchanged. `highlights.js` loads after the first view. `bb perf [URL]` loads the site cold and warm in headless Chrome with iPhone emulation, 2x CPU and a Tailscale-like network (60 ms, 10 Mbit/s), and fails over budget: first content under 500 ms and the inbox drawn under 1 s. `make verify` runs it against the running site.
+
 A message reaches an agent with a shell, so the server listens only on loopback, requires `Tailscale-User-Login` to match the node's owner, and takes a POST only with JSON from its own origin. The page renders Markdown to hiccup and never inserts raw HTML, and it sends a Content Security Policy.
 
 ## Super-agent

@@ -2,10 +2,15 @@
   "Linux process identity and detached-job observation. Never signal by pid alone."
   (:require [babashka.fs :as fs] [babashka.process :as p] [bbh.conversation :as conversation] [clojure.string :as str]))
 
-(defn identity-of [pid]
+(defn identity-of
+  "PID's {:pid :start}, its start time telling it from a later process that
+  reuses the pid, or nil when no such process lives. Reads /proc itself, since
+  the website asks for every agent.json on each request (T253)."
+  [pid]
   (when (and (integer? pid) (pos? pid))
     (try
-      (let [s (:out (p/shell {:out :string :err :string :continue true} "cat" (str "/proc/" pid "/stat")))
+      ;; slurp reads procfs files as empty, since they report a size of 0.
+      (let [s (String. (fs/read-all-bytes (str "/proc/" pid "/stat")))
             fields (str/split (subs s (+ 2 (str/last-index-of s ")"))) #"\s+")]
         (when-not (#{"Z" "X"} (first fields))
           {:pid pid :start (nth fields 19)}))

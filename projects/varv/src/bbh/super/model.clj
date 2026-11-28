@@ -1295,7 +1295,10 @@
   within a section, each with its newest open ask,
   all its open :asks and whether an archived one came back."
   [state]
-  (let [rows (for [t (map #(thread-view state %) (sort-by (comp - id-order :id) (vals (:threads state))))
+  (let [;; Each thread's Workers, newest first, grouped once rather than sorting
+        ;; every Worker for every thread (T253).
+        workers-of (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
+        rows (for [t (map #(thread-view state %) (sort-by (comp - id-order :id) (vals (:threads state))))
                    :let [s (section state t)
                          ask (ask-line state (:id t))]]
                (assoc t :section s :status (status s (:execution t)) :unread (unread? t) :ask ask :asks (vec (sort-by :seq (vals (open-asks state (:id t)))))
@@ -1304,11 +1307,10 @@
                                 (some-> (get-in state [:workers (:worker t)]) cancel-blocked)
                                 (get-in state [:workers (:worker t) :health :problem])
                                 (when (= :failed (:execution t)) (get-in state [:workers (peek (:history t)) :reason]))
-                                (some (fn [w] (when (= (:id t) (:thread w))
-                                                (if-let [{:keys [kind error]} (stuck-effect w)]
-                                                  (format "%s finished, but its %s failed %d times: %s" (:id w) (name kind) effect-tries error)
-                                                  (overdue w))))
-                                      (sort-by (comp - id-order :id) (vals (:workers state))))
+                                (some (fn [w] (if-let [{:keys [kind error]} (stuck-effect w)]
+                                                (format "%s finished, but its %s failed %d times: %s" (:id w) (name kind) effect-tries error)
+                                                (overdue w)))
+                                      (workers-of (:id t)))
                                 (:summary t))
                       :came-back (boolean (and (:resolved-at t) (> (:milestone-seq t) (:resolved-at t))))
                       :model (get-in state [:workers (or (:worker t) (peek (:history t))) :model])))

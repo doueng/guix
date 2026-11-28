@@ -11,6 +11,7 @@
             [bbh.super.client :as super]
             [bbh.transcript :as transcript]
             [bbh.version :as version]
+            [bbh.web-assets :as assets]
             [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -85,9 +86,11 @@
 (defn agents
   "The live sessions among the conversations in ROOT, oldest first."
   [root]
-  (vec (for [f (sort (map str (fs/glob root "*/agent.json")))
-             :let [dir (str (fs/parent f))
-                   {:keys [project busy] :as live} (inbox/agent dir)]
+  ;; A directory listing, since fs/glob walks the hundreds of conversations
+  ;; about a hundred times slower, on every request.
+  (vec (for [dir (sort (map str (.listFiles (fs/file root))))
+             :when (fs/exists? (fs/path dir "agent.json"))
+             :let [{:keys [project busy] :as live} (inbox/agent dir)]
              :when live]
          {:id (str (fs/file-name dir)) :project (str (fs/file-name project)) :busy (boolean busy)
           :title (title (messages-of dir))})))
@@ -126,31 +129,29 @@
                                                  "tailscale" "status" "--json")) true)]
     (get-in status [:User (keyword (str (get-in status [:Self :UserID]))) :LoginName])))
 
-(defn- json-response [status body]
+(defn- json-response
+  "BODY as JSON. The phone may keep it, but asks each time, and an unchanged
+  answer comes back as a bodyless 304 (see `assets/compress`)."
+  [status body]
   {:status status :headers {"Content-Type" "application/json"
-                            "Cache-Control" "no-store"}
+                            "Cache-Control" "private, no-cache"}
    :body (json/generate-string body)})
 
-(def ^:private assets
-  {"/" ["index.html" "text/html"]
-   "/app.cljs" ["app.cljs" "text/plain"]
-   "/conversation.cljc" ["conversation.cljc" "text/plain"]
-   "/markdown.cljc" ["markdown.cljc" "text/plain"]
-   "/style.css" ["style.css" "text/css"]
-   "/highlights.js" ["highlights.js" "text/javascript"]
-   "/scittle.js" ["scittle.js" "text/javascript"]
-   "/scittle.replicant.js" ["scittle.replicant.js" "text/javascript"]})
-
 (def ^:private csp
-  (str "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; "
+  (str "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' " (assets/script-hash assets/boot-script) "; "
+       "style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; worker-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
 
-(defn- asset [uri]
-  (when-let [[file content-type] (assets uri)]
-    {:status 200 :headers {"Content-Type" (str content-type "; charset=utf-8")
-                           "Content-Security-Policy" csp
-                           "Cache-Control" (if (str/starts-with? file "scittle") "max-age=604800" "no-cache")}
-     :body (slurp (io/resource (str "bbh/web/" file)))}))
+(defn- asset
+  "The page or one of its files. A path with ?v=, the content hash the page
+  names it by, never changes, so the phone keeps it for good."
+  [{:keys [uri query-string] :as request}]
+  (when-let [entry (assets/lookup uri)]
+    (assets/respond request entry
+                    {"Content-Security-Policy" csp
+                     "Cache-Control" (if (and query-string (str/starts-with? query-string "v="))
+                                       "private, max-age=31536000, immutable"
+                                       "no-cache")})))
 
 (defn- same-origin? [{:keys [headers]}]
   (and (= (headers "origin") (str "https://" (headers "host")))
@@ -355,14 +356,16 @@
      (let [login (headers "tailscale-user-login")]
        ;; A failure is still JSON, so the page can say what went wrong.
        (try
-         (cond (or (nil? login) (not= login (owner))) (json-response 403 {:error "Tailnet owner only"})
-               (str/starts-with? uri "/api/super/") (super-api super-dir request)
-               (= uri "/api/docs") (if (= :get (:request-method request))
-                                       (json-response 200 (docs/listing (doc-roots)))
-                                       (json-response 405 {:error "Method not allowed"}))
-               (= uri "/docs/view") (doc-page (doc-roots) request)
-               (str/starts-with? uri "/api/") (api conversations request)
-               :else (or (asset uri) (json-response 404 {:error "Not found"})))
+         (assets/compress
+          request
+          (cond (or (nil? login) (not= login (owner))) (json-response 403 {:error "Tailnet owner only"})
+                (str/starts-with? uri "/api/super/") (super-api super-dir request)
+                (= uri "/api/docs") (if (= :get (:request-method request))
+                                        (json-response 200 (docs/listing (doc-roots)))
+                                        (json-response 405 {:error "Method not allowed"}))
+                (= uri "/docs/view") (doc-page (doc-roots) request)
+                (str/starts-with? uri "/api/") (api conversations request)
+                :else (or (asset request) (json-response 404 {:error "Not found"}))))
          (catch Throwable e
            (binding [*out* *err*] (println "bbh web:" uri (str e)))
            (json-response 500 {:error (str "Server error: " (or (ex-message e) (.getName (class e))))})))))))
@@ -402,6 +405,10 @@
                   (catch java.net.BindException _ nil))]
     (when stop
       (when publish? (publish! at))
+      ;; The first open after a restart should not pay for gzipping the files or
+      ;; reading every doc's head, so both are done now, off the request path.
+      (future (try (assets/lookup "/") (docs/listing (docs/roots))
+                   (catch Throwable e (binding [*out* *err*] (println "bbh web: warming:" (str e))))))
       ;; A comment now and then keeps Tailscale's proxy from closing an idle stream.
       (let [running (atom true)]
         (doto (Thread. #(while @running

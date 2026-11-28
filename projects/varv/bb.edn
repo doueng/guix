@@ -45,6 +45,9 @@
                        :requires ([babashka.fs :as fs] [quint.checks])
                        :task (apply quint.checks/-main (str (fs/path (fs/parent (System/getProperty "babashka.config")) "verify" "quint"))
                                     *command-line-args*)}
+         perf {:doc "Load the site (default the running one) cold and warm as the phone: headless Chrome with iPhone emulation, 2x CPU and a Tailscale-like network. Prints times and bytes; fails over budget (first content 500 ms, inbox drawn 1 s). Args: [URL]."
+               :requires ([bbh.perf])
+               :task (apply bbh.perf/-main *command-line-args*)}
          test:workflow {:doc "Run the workflow engine tests, including the route check against the Jev extension."
                         :requires ([clojure.test :as t] [bbh.workflow-test])
                         :task (let [{:keys [fail error]} (t/run-tests 'bbh.workflow-test)]
