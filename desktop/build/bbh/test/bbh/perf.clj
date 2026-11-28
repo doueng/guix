@@ -57,13 +57,22 @@
   "Start headless Chrome with DevTools on PORT. Returns {:process :profile}."
   [port]
   (let [profile (str "/tmp/bbh-perf-chrome-" (random-uuid))
+        ;; Inside test-display (T200) Chrome runs headed on its hidden sway
+        ;; display, painting as on a phone; elsewhere headless.
+        headed? (some? (System/getenv "TEST_DISPLAY"))
         proc (p/process {:out :discard :err :discard}
-                        "flatpak" "run" "com.google.Chrome" "--headless=new" "--disable-gpu" "--no-first-run"
+                        "flatpak" "run" "--socket=wayland" "com.google.Chrome"
+                        (if headed? "--ozone-platform=wayland" "--headless=new") "--disable-gpu" "--no-first-run"
+                        ;; A window sway does not show must not be frozen or throttled.
+                        "--disable-renderer-backgrounding" "--disable-backgrounding-occluded-windows"
+                        "--disable-background-timer-throttling"
                         "--no-default-browser-check" (str "--user-data-dir=" profile)
                         (str "--remote-debugging-port=" port) "about:blank")]
-    (loop [n 100]
-      (when (and (pos? n) (not (try (http/get (str "http://127.0.0.1:" port "/json/version")) (catch Exception _ nil))))
-        (Thread/sleep 100) (recur (dec n))))
+    ;; Flatpak Chrome can take many seconds to start on a busy machine.
+    (loop [n 300]
+      (cond (try (http/get (str "http://127.0.0.1:" port "/json/version")) (catch Exception _ nil)) nil
+            (zero? n) (throw (ex-info "Chrome did not start in 30 s" {:port port}))
+            :else (do (Thread/sleep 100) (recur (dec n)))))
     {:process proc :profile profile}))
 
 (defn- stop! [{:keys [process profile]}]
@@ -92,9 +101,11 @@
                              (catch Exception _ nil))]
                   (if (or r (> (System/currentTimeMillis) deadline)) r (do (Thread/sleep 25) (recur)))))
         _ (Thread/sleep 300)
-        timing (get-in (send! "Runtime.evaluate"
-                              {:returnByValue true
-                               :expression "JSON.stringify({nav: performance.getEntriesByType('navigation')[0], fcp: (performance.getEntriesByName('first-contentful-paint')[0]||{}).startTime, resources: performance.getEntriesByType('resource').map(r => ({name: new URL(r.name).pathname, start: Math.round(r.startTime), end: Math.round(r.responseEnd)}))})"})
+        timing (get-in (some (fn [_] (try (send! "Runtime.evaluate"
+                                           {:returnByValue true
+                                            :expression "JSON.stringify({nav: performance.getEntriesByType('navigation')[0], fcp: (performance.getEntriesByName('first-contentful-paint')[0]||{}).startTime, resources: performance.getEntriesByType('resource').map(r => ({name: new URL(r.name).pathname, start: Math.round(r.startTime), end: Math.round(r.responseEnd)}))})"} 3000)
+                                          (catch Exception _ (Thread/sleep 500) nil)))
+                             (range 10))
                        [:result :value])
         {:keys [nav fcp resources]} (json/parse-string timing true)
         evs @events
