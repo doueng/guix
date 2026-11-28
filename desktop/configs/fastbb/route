@@ -1,0 +1,58 @@
+# Which bb runs what: Babashka (bb) or fastbb (T256). bin/bb reads this at
+# every start (desktop/build/fastbb/bb.sh); the first line whose pattern
+# matches the program wins. The key is the script's path, or for a bb.edn
+# PATH:WHAT (the -m namespace, the task, tasks or -e). Patterns are shell
+# globs. Rollout and rollback: desktop/build/fastbb/README.md.
+#
+# To send something back to Babashka at once: a `bb PATTERN` line above its
+# fastbb line, or FBB_ROUTE=bb in its environment; FBB_ROUTE=bb for all.
+
+# Kept on Babashka until their stage (README.md): bbh's tests and the skill
+# adapter that starts a bbh session.
+bb     */desktop/build/bbh/bb.edn:test*
+bb     */desktop/build/skill-diet/*
+
+# Stage 1: short scripts, make tasks and the tests that pass on both.
+fastbb */desktop/build/checks/*
+fastbb */desktop/build/home/check-shepherd.bb
+fastbb */desktop/build/fastbb/*
+fastbb */bin/wf
+fastbb */desktop/build/bbh/bb.edn:bbh.workflow
+fastbb */bin/stale
+fastbb */bin/rex-restart
+fastbb */bin/updates
+fastbb */bin/rexctl
+fastbb */desktop/build/*/*test*.bb
+fastbb */desktop/build/keybindings/*check.bb
+fastbb */desktop/build/doom/doctor.bb
+fastbb */desktop/build/rexmux/bb.edn:*
+fastbb */desktop/build/quint/bb.edn:*
+fastbb */desktop/build/pbt/bb.edn:*
+fastbb */desktop/build/river/bb.edn:*
+fastbb */desktop/build/ghostty-rex/bb.edn:test
+fastbb */desktop/build/ghostty-rex/bb.edn:gfx-check
+fastbb */desktop/build/ghostty-rex/bb.edn:verify:quint
+
+# Stage 2, long-running desktop services: their tests pass on fastbb
+# (README.md). Uncomment a line, then restart its service (herd restart
+# NAME, or make refresh); a `bb` line above it sends it back.
+# fastbb */bin/view
+# fastbb */bin/ext-reload
+# fastbb */bin/obs
+# fastbb */bin/clipboard-history
+# fastbb */bin/taildrop
+# fastbb */bin/keyleader
+# fastbb */bin/hyprkan
+# fastbb *:dusk.runtime
+# fastbb */desktop/build/ghostty-rex/bb.edn:*
+
+# Stage 3, cljsh (its wrapper asks this file through FBB_ROUTE_PRINT).
+# fastbb *:cljsh.main
+
+# Stage 4, the bbh super-agent, Router and Workers: not yet (README.md,
+# Gaps). Until then these stay on Babashka whatever comes below.
+bb     */desktop/build/bbh/bb.edn:bbh.main
+bb     */desktop/build/bbh/bb.edn:-e
+bb     */bin/bbh
+
+default bb

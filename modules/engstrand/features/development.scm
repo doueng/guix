@@ -3,6 +3,7 @@
   #:use-module (engstrand packages babashka)
   #:use-module (engstrand packages bombadil)
   #:use-module (engstrand packages bun)
+  #:use-module (engstrand packages fastbb)
   #:use-module (engstrand packages github-cli)
   #:use-module (engstrand packages pi-coding-agent)
   #:use-module (engstrand packages quint)
@@ -17,7 +18,7 @@
   #:export (feature-familiar-development))
 
 (define %development-home-packages
-  (cons* babashka bombadil bun github-cli pi-coding-agent quint quint-language-server
+  (cons* %bb bombadil bun github-cli pi-coding-agent quint quint-language-server
          hyperfine shellcheck shfmt tree-sitter ty typst uv
          (map specification->package
               '("clojure-tools"

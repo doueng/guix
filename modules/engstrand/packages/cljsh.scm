@@ -1,5 +1,6 @@
 (define-module (engstrand packages cljsh)
   #:use-module (engstrand packages babashka)
+  #:use-module (engstrand packages fastbb)
   #:use-module (gnu packages bash)
   #:use-module (guix build-system copy)
   #:use-module (guix gexp)
@@ -53,13 +54,21 @@
             (lambda _
               (let ((bin (string-append #$output "/bin/cljsh")))
                 (mkdir-p (dirname bin))
+                ;; Through the switch (T256) the route picks the runtime,
+                ;; and bash's exec -a keeps argv[0] cljsh either way.
                 (call-with-output-file bin
                   (lambda (port)
-                    (format port "#!~a/bin/bash
+                    (if #$(bb-routed?)
+                        (format port "#!~a/bin/bash
+args=(-cp ~a/share/cljsh/src -m cljsh.main)
+bb=$(FBB_ROUTE_PRINT=1 ~a/bin/bb \"${args[@]}\")
+exec -a cljsh \"$bb\" \"${args[@]}\" \"$@\"~%"
+                                #$bash-minimal #$output #$%bb)
+                        (format port "#!~a/bin/bash
 exec -a cljsh ~a/bin/bb -cp ~a/share/cljsh/src -m cljsh.main \"$@\"~%"
-                            #$bash-minimal #$babashka #$output)))
+                                #$bash-minimal #$%bb #$output))))
                 (chmod bin #o555)))))))
-    (inputs (list babashka bash-minimal))
+    (inputs (list babashka %bb bash-minimal))
     (supported-systems '("aarch64-linux"))
     (synopsis "Clojure shell that passes data between commands")
     (description "cljsh is an interactive shell on babashka: a line starting with

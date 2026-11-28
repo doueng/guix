@@ -29,6 +29,10 @@
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**" "desktop/lib/dusk/reload.clj"]
    :checks ["make lint" "bb desktop/build/stale/test.bb" "bb desktop/build/stale/rex-restart-test.bb" "bb desktop/build/stale/rex-autostart-test.bb"]}
+  {:name "fastbb switch"
+   :paths ["desktop/build/fastbb/**" "desktop/configs/fastbb/**" "modules/engstrand/packages/fastbb.scm"]
+   :checks ["make lint" "bb desktop/build/fastbb/route-test.bb"]
+   :slow ["make build NAME=home"]}
   {:name "updates"
    :paths ["desktop/bin/updates" "desktop/build/updates/**"]
    :checks ["make lint" "bb desktop/build/updates/test.bb"]}

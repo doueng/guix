@@ -9,8 +9,15 @@
 (defn first-line [f]
   (with-open [r (clojure.java.io/reader (str c/root "/" f))] (or (.readLine r) "")))
 
+(def shell-exceptions
+  ;; bb itself (T256): it picks Babashka or fastbb, so it cannot run on either,
+  ;; and dash starts it in about a millisecond.
+  #{"desktop/build/fastbb/bb.sh"})
+
 (def shell-scripts
-  (filter #(or (re-find #"\.(sh|bash)$" %) (re-find #"^#!.*\b(sh|bash|dash|zsh|ksh)\b" (first-line %))) files))
+  (->> files
+       (filter #(or (re-find #"\.(sh|bash)$" %) (re-find #"^#!.*\b(sh|bash|dash|zsh|ksh)\b" (first-line %))))
+       (remove shell-exceptions)))
 
 (defn run-each
   "Problems from running (cmd file) over files: [file output] where it exits non-zero."
