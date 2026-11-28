@@ -1295,8 +1295,7 @@
   within a section, each with its newest open ask,
   all its open :asks and whether an archived one came back."
   [state]
-  (let [;; Each thread's Workers, newest first, grouped once rather than sorting
-        ;; every Worker for every thread (T253).
+  (let [;; Each thread's Workers, newest first.
         workers-of (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
         rows (for [t (map #(thread-view state %) (sort-by (comp - id-order :id) (vals (:threads state))))
                    :let [s (section state t)

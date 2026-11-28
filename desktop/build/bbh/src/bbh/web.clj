@@ -86,8 +86,8 @@
 (defn agents
   "The live sessions among the conversations in ROOT, oldest first."
   [root]
-  ;; A directory listing, since fs/glob walks the hundreds of conversations
-  ;; about a hundred times slower, on every request.
+  ;; Every request lists hundreds of conversations, so this is one plain
+  ;; directory listing.
   (vec (for [dir (sort (map str (.listFiles (fs/file root))))
              :when (fs/exists? (fs/path dir "agent.json"))
              :let [{:keys [project busy] :as live} (inbox/agent dir)]

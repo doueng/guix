@@ -106,5 +106,5 @@
           r (get! app "/api/agents")
           ms (/ (- (System/nanoTime) t) 1e6)]
       (is (= ["live"] (map :id (json/parse-string (String. (body-bytes r) "UTF-8") true))))
-      ;; Spawning a process per agent.json took about 6 ms each, 2.4 s here.
+      ;; 400 stale agent.json files, each checked against /proc.
       (is (< ms 500) (str "took " ms " ms")))))
