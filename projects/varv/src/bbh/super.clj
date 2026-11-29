@@ -10,6 +10,7 @@
             [bbh.super.client :as client :refer [call! data-dir new-id super-dir]]
             [bbh.super.emacs :as emacs]
             [bbh.super.final :as final]
+            [bbh.super.host :as host]
             [bbh.super.model :as model]
             [bbh.super.notify :as notify]
             [bbh.super.process :as process]
@@ -96,15 +97,18 @@
   one, as BBH_MODEL. BBH_ROLE=worker puts bbh's shims first on its REPL's
   PATH, so it cannot reach the live Emacs. Returns the buffer name."
   [{:keys [workspace thread title conversation token wf-run model]}]
-  (emacs/open! {:conversation conversation :dir workspace :title (str thread " " title)
-                :env (cond-> {"BBH_SUPER_TOKEN" token "WF_RUN" wf-run "BBH_ROLE" "worker"} model (assoc "BBH_MODEL" model))}))
+  ((if (host/use?) #(host/call! :open %) emacs/open!)
+   {:conversation conversation :dir workspace :title (str thread " " title)
+    :env (cond-> {"BBH_SUPER_TOKEN" token "WF_RUN" wf-run "BBH_ROLE" "worker"} model (assoc "BBH_MODEL" model))}))
 
 (defn release!
   "Move the live Emacs session of CONVERSATION out of its workspace into DIR,
   so deleting the workspace cannot leave it stuck busy. Returns its buffer name,
   or nil when none runs."
   [{:keys [conversation dir]}]
-  (some-> (emacs/call! "eng/bbh-super-release" conversation dir) emacs/read-string* (#(when-not (= "nil" %) %))))
+  (if (host/use?)
+    (host/call! :release {:conversation conversation :dir dir})
+    (some-> (emacs/call! "eng/bbh-super-release" conversation dir) emacs/read-string* (#(when-not (= "nil" %) %)))))
 
 (declare run! promote!)
 
@@ -572,7 +576,9 @@
   stays readable, sends what you type to the Router, and shuts its client down
   so it never starts claude again (T55)."
   [{:keys [conversation]}]
-  (emacs/call! "eng/bbh-super-end" conversation))
+  (if (host/use?)
+    (host/call! :end {:conversation conversation})
+    (emacs/call! "eng/bbh-super-end" conversation)))
 
 (defn sweep-emacs!
   "Have the super-agent's Emacs end the shells of the Workers that ended,
@@ -580,7 +586,9 @@ whose conversations are ENDED, cancel leftover mailbox timers and drop old
 ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 :buffers-dropped}, :mail-timers being the mailbox timers still running (T163)."
   [ended]
-  (let [[shells swept watching dropped] (map parse-long (re-seq #"\d+" (emacs/call! "eng/bbh-super-sweep" (vec ended))))]
+  (let [[shells swept watching dropped] (if (host/use?)
+                                          (host/call! :sweep {:ended (vec ended)})
+                                          (map parse-long (re-seq #"\d+" (emacs/call! "eng/bbh-super-sweep" (vec ended)))))]
     {:shells-ended shells :timers-swept swept :mail-timers watching :buffers-dropped dropped}))
 
 (def session-io
@@ -898,7 +906,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :launch (merge workspace/impl
                           {:wf-start! wf-start! :wf-close! wf-close! :open! open! :release! release!
                            :open-router! client/open-router!
-                           :emacs-up? (if (:open! launch) (constantly true) emacs/alive?)}
+                           :emacs-up? (if (:open! launch) (constantly true) #(or (host/use?) (emacs/alive?)))}
                           launch)
            :policy policy
            :sessions (merge session-io sessions) :machine (atom nil) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms

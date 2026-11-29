@@ -60,10 +60,12 @@
                :requires ([bbh.test-runner] [bbh.heavy])
                :task (do (bbh.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test"] *command-line-args*))
                          (bbh.test-runner/-main))}
-         test:bombadil {:doc "Bombadil types into the split Inbox, or with --view worker the Router and Worker transcript and composer, in a capped emacs -nw on a throwaway churning controller and checks test/bombadil/<view>.ts. Not in bb test. Args: [--view inbox|worker] [--time S] [--seed N] [--reproduce TRACE-FILE] [--keep]."
+         test:bombadil {:doc "Bombadil types into the split Inbox, or with --view worker the Router and Worker transcript and composer, in a capped emacs -nw on a throwaway churning controller and checks test/bombadil/<view>.ts; with --frontend tern, Tern's Inbox (BBH_BOMBADIL_TERN, else as test:tern-e2e finds it) against <view>-tern.ts. Not in bb test. Args: [--view inbox|worker] [--frontend emacs|tern] [--time S] [--seed N] [--reproduce TRACE-FILE] [--keep]."
                         :requires ([bbh.heavy])
                         :task (do (bbh.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:bombadil"] *command-line-args*))
                                   ((requiring-resolve 'bbh.bombadil/-main-args) *command-line-args*))}
+         test:tern-e2e {:doc "Tern's bbh module end to end on a pty against a controller in a temp root: answer an ask, write to the Router as [tern], steer a Worker, follow its transcript, open a doc, show an image. BBH_TERN names the binary, else tern on PATH, else build/tern in Tern's checkout (TERN_DIR or ~/projects/editor). Not in bb test. Args: [--keep]."
+                        :task (apply (requiring-resolve 'bbh.tern-e2e/-main) *command-line-args*)}
          test:props {:doc "Run only the property tests, PROPS_SCALE (default 20) times their default trials; BBH_PROP_SEED replays a failure's seed."
                      :requires ([bbh.test-runner] [bbh.heavy])
                      :task (do (bbh.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:props"]))

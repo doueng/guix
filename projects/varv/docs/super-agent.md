@@ -58,7 +58,7 @@ Two identities are kept apart.
 
 | Concept | Example | Purpose |
 |---|---|---|
-| Origin | `:rex`, `:emacs`, `:phone`, `:voice` (`:herdr` until T236) | Where an event arrived. Never used for routing. |
+| Origin | `:rex`, `:emacs`, `:tern`, `:phone`, `:voice` (`:herdr` until T236) | Where an event arrived. Never used for routing. |
 | Thread id | `T12` | The bbh work stream an event belongs to. Used for routing. |
 
 **Thread.** A unit of work you care about, such as "fix the keybinding check" or "Alt+W closes windows everywhere". It has a short handle `T<n>` that every surface shows and that you can type or say anywhere. A thread lives as long as the work matters, which is longer than any one Worker.
@@ -246,6 +246,12 @@ Once the latest Worker's turn is over (it finished, or waits on a stopped ask), 
 ## 7. Surfaces
 
 Both surfaces show the same threads, sections and handles. Emacs is the desk, because that is where the Router, the Inbox and the Workers run, seen through terminal frames in Herdr. The phone is for triage and answers away from it.
+
+### Tern or Emacs: one switch (T258)
+
+`bbh frontend` prints which editor is the desk, `tern` or `emacs`. The choice is the first that is set of `BBH_FRONTEND`, `~/.local/state/bbh/frontend` (`bbh frontend tern|emacs` writes it and `bbh frontend default` removes it), and `~/.config/bbh/frontend`, which Guix Home writes from `feature-familiar-bbh-web`'s `#:frontend`. It is `emacs` otherwise. `bbh inbox`, a notification's click and Alt+Space i follow it.
+
+With `tern`, Tern's bbh module (`tern.mod.bbh` in /home/engstrand/projects/editor) is the desk. It shows the Inbox (split and outline, the same keys as below), the Router's and Workers' transcripts read from their `messages.jsonl` as they grow, Docs, and images inline. It calls the controller's socket through `bbh.super.pane`, as the Inbox verbs do, and what you write goes out with origin `:tern`. The sessions then run in `bbh super host` (`bbh.super.host`, the `bbh-host` Home service) instead of the Emacs daemon. It starts `bbh acp --id CONVERSATION` per session in its own process group and wakes an idle one with `[mail]`, as the daemon does. While no host answers, the controller keeps using the daemon. To roll back, run `bbh frontend emacs` and `herd start bbh-emacs`. Both services are defined whichever is chosen, so no rebuild is needed. Checks: `bb test:tern-e2e [--display]`, `bb test:bombadil --frontend tern`, and `bbh.host-test` in `bb test`.
 
 ### Emacs: the main desk
 

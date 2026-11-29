@@ -147,7 +147,7 @@
       :dismiss! [:owner {:id id :command :dismiss! :args {:thread thread}}]
       :archive! [:owner {:id id :command :archive! :args {:thread thread}}]
       :say! [:owner {:id id :command :say!
-                     :args {:origin (pick [:phone :emacs :rex :voice] c)
+                     :args {:origin (pick [:phone :emacs :tern :rex :voice] c)
                             :text (str (when (odd? b) (str thread " ")) (pick ["use plan B" "what runs"] c))}}]
       :register-router! [:controller {:id id :command :register-router! :token-hash (str "h" i) :args {:conversation "router"}}]
       :note! (when live [[:worker live] {:id id :command (pick [:note! :milestone!] b) :args {:text "looking"}}])

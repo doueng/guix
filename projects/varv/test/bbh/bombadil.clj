@@ -32,13 +32,14 @@
 
 (defn- parse [args]
   (loop [[a v & more :as args] args
-         o {:time 120 :seed (rand-int 1000000) :keep false :rows 40 :columns 140 :view "inbox" :step-ms 1000}]
+         o {:time 120 :seed (rand-int 1000000) :keep false :rows 40 :columns 140 :view "inbox" :step-ms 1000 :frontend "emacs"}]
     (case a
       nil o
       "--time" (recur more (assoc o :time (parse-long v)))
       "--seed" (recur more (assoc o :seed (parse-long v)))
       "--view" (recur more (assoc o :view (or (#{"inbox" "worker"} v) (throw (ex-info (str "bb test:bombadil: --view inbox or worker, not " v) {})))))
       "--step-ms" (recur more (assoc o :step-ms (parse-long v)))
+      "--frontend" (recur more (assoc o :frontend (or (#{"emacs" "tern"} v) (throw (ex-info (str "bb test:bombadil: --frontend emacs or tern, not " v) {})))))
       "--reproduce" (recur more (assoc o :reproduce (str (fs/absolutize v))))
       "--keep" (recur (cons v more) (assoc o :keep true))
       (throw (ex-info (str "bb test:bombadil: unknown argument " a) {})))))
@@ -386,23 +387,27 @@
     "\\u0003i" "C-c i" "\\u0003r" "C-c r" "\\r" "RET"
     (if (re-matches #"[a-z]{3,7}" k) "word" k)))
 
-(defn- run-bombadil! [{:keys [time seed reproduce keep rows columns view]} root]
+(defn- run-bombadil! [{:keys [time seed reproduce keep rows columns view frontend]} root]
   (let [log (str (fs/path root "fixture.log"))
         trace (str (fs/path root "trace.bin"))
         emacs (System/getenv "BBH_BOMBADIL_EMACS")
         worker? (= "worker" view)
+        tern? (= "tern" frontend)
         stop (if worker? (worker-fixture! root seed log) (fixture! root seed log))]
     (try
       (let [cmd (concat [(System/getenv "BBH_BOMBADIL_BIN") "terminal" "test"
-                         "--specification" (str (fs/path here "bombadil" (str view ".ts")))
+                         "--specification" (str (fs/path here "bombadil" (str view (when tern? "-tern") ".ts")))
                          "--time-limit" (str time "s") "--exit-on-violation"
                          "--columns" (str columns) "--rows" (str rows)
                          "--quiescence-timeout-ms" "100"
                          "--output-path" trace "--output-path-overwrite"]
                         (when reproduce ["--reproduce" reproduce])
-                        ;; Soft cap for Emacs; bbh lifts it again since babashka's isolate cannot start under it.
-                        ["--" "prlimit" (str "--as=" (* emacs-mem-mb 1024 1024) ":unlimited") "timeout" (str (+ time 60))
-                         emacs "-Q" "-nw" "-l" (str (fs/path here "bombadil" (str view ".el")))])
+                        (if tern?
+                          ;; Tern on the Inbox (T258), its bbh module on this checkout's bbh.
+                          ["--" "timeout" (str (+ time 60)) "env" (str "TERN_BBH=" view) (System/getenv "BBH_BOMBADIL_TERN")]
+                          ;; Soft cap for Emacs; bbh lifts it again since babashka's isolate cannot start under it.
+                          ["--" "prlimit" (str "--as=" (* emacs-mem-mb 1024 1024) ":unlimited") "timeout" (str (+ time 60))
+                           emacs "-Q" "-nw" "-l" (str (fs/path here "bombadil" (str view ".el")))]))
             started (System/currentTimeMillis)
             proc (apply p/process {:out :string :err :string :in nil} cmd)
             hung (atom false)
@@ -467,6 +472,8 @@
                                           (str home "/.config/emacs/.local/straight/build-31.1"))
                     "BBH_DOOM_AGENT_SHELL" (str (fs/path checkout "desktop" "configs" "doom" "agent-shell.el"))
                     "BBH_BOMBADIL_BIN" (bombadil-bin)
+                    "BBH_BOMBADIL_TERN" (or (System/getenv "BBH_BOMBADIL_TERN") ((requiring-resolve 'bbh.tern-e2e/tern-bin)) "tern")
+                    "TERN_BBH_SRC" (str (fs/path checkout "desktop" "build" "bbh" "src"))
                     ;; Not desktop/bin/emacs: that is babashka, which prlimit's cap stops.
                     "BBH_BOMBADIL_EMACS" (let [e (fs/path home ".guix-home/profile/bin/emacs")] (if (fs/executable? e) (str e) "emacs"))
                     "PATH" (str (when worker? (str (fs/path root "bin") ":")) (fs/path home ".guix-home/profile/bin") ":" (System/getenv "PATH"))}
@@ -480,7 +487,7 @@
     (apply p/exec {:env env :dir (str here "/..")}
            "bb" "--config" (str (fs/path here ".." "bb.edn")) (str "-Duser.home=" root)
            (str "-Djava.io.tmpdir=" root) "-m" "bbh.bombadil"
-           "--seed" (str (:seed o)) "--time" (str (:time o)) "--view" (:view o) "--step-ms" (str (:step-ms o))
+           "--seed" (str (:seed o)) "--time" (str (:time o)) "--view" (:view o) "--step-ms" (str (:step-ms o)) "--frontend" (:frontend o)
            (concat (when (:reproduce o) ["--reproduce" (:reproduce o)])
                    (when (:keep o) ["--keep"])))))
 
