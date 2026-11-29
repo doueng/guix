@@ -8,6 +8,7 @@
             [bbh.conversation :as conversation]
             [bbh.docs :as docs]
             [bbh.inbox :as inbox]
+            [bbh.jj :as jj]
             [bbh.super.client :as super]
             [bbh.transcript :as transcript]
             [bbh.version :as version]
@@ -344,13 +345,103 @@
           (not (string? (:id body))) (json-response 400 {:error (str "A " verb " needs an id")})
           :else (super-call dir {:command (keyword (str verb "!")) :id (:id body) :args {:thread id}} 202))))
 
+(defn- params
+  "The query string of REQUEST as a map of keyword to decoded value."
+  [{:keys [query-string]}]
+  (into {} (for [pair (str/split (str query-string) #"&")
+                 :let [[k v] (str/split pair #"=" 2)]
+                 :when (seq k)]
+             [(keyword (java.net.URLDecoder/decode k "UTF-8")) (java.net.URLDecoder/decode (str v) "UTF-8")])))
+
+(defn jj-repos
+  "The jj repos the jj tab offers, name to path: the controller's projects
+  under SUPER-DIR that are jj repos, else ~/guix alone when it is down."
+  [super-dir]
+  (let [projects (try (:ok (super/call! super-dir {:command :projects}))
+                      (catch Exception _ nil))
+        guix (str (fs/path (fs/home) "guix"))]
+    (into (sorted-map)
+          (filter (comp jj/repo? val))
+          (if (seq projects)
+            (for [[n {:keys [repo]}] projects] [(name n) (str repo)])
+            [["guix" guix]]))))
+
+(defn- stream-diff
+  "/api/jj/diff: one file's git diff, sent as jj writes it, cut at `jj/diff-cap`."
+  [repo {:keys [commit path]} request]
+  (let [proc (jj/diff-process repo commit path)]
+    (server/as-channel
+     request
+     {:on-open (fn [ch]
+                 (server/send! ch {:status 200 :headers {"Content-Type" "text/plain; charset=utf-8"
+                                                         "Cache-Control" "private, no-cache"}}
+                               false)
+                 (future
+                   (try
+                     (with-open [in (io/reader (:out proc) :encoding "UTF-8")]
+                       (let [buf (char-array 65536)]
+                         (loop [sent 0]
+                           (let [n (.read in buf)]
+                             (cond (neg? n) (server/send! ch "" true)
+                                   (>= sent jj/diff-cap) (server/send! ch "\n[bbh: the rest of this diff is not shown]\n" true)
+                                   (server/send! ch (String. buf 0 n) false) (recur (+ sent n)))))))
+                     (catch Throwable e
+                       (binding [*out* *err*] (println "bbh web: jj diff:" (str e))))
+                     (finally
+                       (server/close ch)
+                       (p/destroy-tree proc)))))
+      :on-close (fn [_ _] (p/destroy-tree proc))})))
+
+(defn- jj-error
+  "The response for a failed jj call E."
+  [e]
+  (case (:error (ex-data e))
+    :bad-request (json-response 400 {:error (ex-message e)})
+    :refused (json-response 409 {:error (ex-message e)})
+    :jj (json-response 422 {:error (ex-message e)})
+    (throw e)))
+
+(defn- jj-api
+  "/api/jj: the jj tab over the repos REPOS gives, name to path."
+  [repos {:keys [uri request-method] :as request}]
+  (let [all (repos)
+        get? (= :get request-method)
+        q (params request)
+        body (when (= :post request-method)
+               (try (json/parse-string (slurp (:body request)) true) (catch Exception _ ::bad)))
+        default (if (contains? all "guix") "guix" (first (keys all)))
+        named (not-empty (if get? (:repo q) (when (map? body) (:repo body))))
+        repo (get all (or named default))]
+    (try
+      (cond (= uri "/api/jj/repos")
+            (if get?
+              (json-response 200 {:repos (vec (for [[n path] all] {:name n :path path})) :default default})
+              (json-response 405 {:error "Method not allowed"}))
+            (nil? repo) (json-response 404 {:error (if named (str "No jj repo " named) "No jj repo")})
+            (and get? (= uri "/api/jj/log"))
+            (json-response 200 (assoc (jj/log repo {:revset (:revset q) :from (some-> (:from q) parse-long)
+                                                    :limit (some-> (:limit q) parse-long)})
+                                      :repo (or named default)))
+            (and get? (= uri "/api/jj/change")) (json-response 200 (jj/change repo (:commit q)))
+            (and get? (= uri "/api/jj/diff")) (stream-diff repo q request)
+            (and get? (= uri "/api/jj/oplog")) (json-response 200 {:ops (jj/op-log repo 40)})
+            (not (#{"/api/jj/plan" "/api/jj/run"} uri)) (json-response 404 {:error "Not found"})
+            get? (json-response 405 {:error "Method not allowed"})
+            (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+            (not (map? body)) (json-response 400 {:error "Bad JSON"})
+            (= uri "/api/jj/plan") (json-response 200 (jj/plan repo body))
+            :else (json-response 200 (assoc (jj/act! repo body) :ok true)))
+      (catch clojure.lang.ExceptionInfo e (jj-error e)))))
+
 (defn handler
   "The app for the conversations under CONVERSATIONS, open to tailnet user OWNER,
   a function so that a slow Tailscale start does not stick. SUPER-DIR is the
   controller's directory for the inbox. DOC-ROOTS, a function, gives the roots
-  `bbh.docs` lists and serves explainers from."
+  `bbh.docs` lists and serves explainers from; JJ-REPOS, a function, the repos
+  of the jj tab by name (`jj-repos`)."
   ([conversations owner super-dir] (handler conversations owner super-dir docs/roots))
-  ([conversations owner super-dir doc-roots]
+  ([conversations owner super-dir doc-roots] (handler conversations owner super-dir doc-roots #(jj-repos super-dir)))
+  ([conversations owner super-dir doc-roots repos]
    (super/on-change! super-dir ::stream #(broadcast! super-dir "event: changed\ndata: 1\n\n"))
    (fn [{:keys [uri headers] :as request}]
      (let [login (headers "tailscale-user-login")]
@@ -364,6 +455,7 @@
                                         (json-response 200 (docs/listing (doc-roots)))
                                         (json-response 405 {:error "Method not allowed"}))
                 (= uri "/docs/view") (doc-page (doc-roots) request)
+                (str/starts-with? uri "/api/jj/") (jj-api repos request)
                 (str/starts-with? uri "/api/") (api conversations request)
                 :else (or (asset request) (json-response 404 {:error "Not found"}))))
          (catch Throwable e

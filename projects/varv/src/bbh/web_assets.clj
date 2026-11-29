@@ -21,12 +21,14 @@
    "/highlights.js" ["highlights.js" "text/javascript"]
    "/sw.js" ["sw.js" "text/javascript"]
    "/app.cljs" ["app.cljs" "text/plain"]
+   "/jj.cljs" ["jj.cljs" "text/plain"]
    "/conversation.cljc" ["conversation.cljc" "text/plain"]
    "/markdown.cljc" ["markdown.cljc" "text/plain"]})
 
 (def inlined
   "The Scittle sources index.html carries, in load order. Scittle fetches a
-  src one after another, a round trip each."
+  src one after another, a round trip each. jj.cljs is not one: the page
+  fetches it the first time the jj tab opens (T260)."
   ["conversation.cljc" "markdown.cljc" "app.cljs"])
 
 (defn- sha256 ^bytes [^bytes b]
@@ -74,7 +76,7 @@
                                    (str "<script type=\"application/x-scittle\" data-src=\"/" f "\">\n"
                                         (String. ^bytes (resource-bytes f) "UTF-8") "</script>")))]
     (-> html
-        (str/replace #"(href|src)=\"(/[^\"?]+\.(?:css|js))\"" (fn [[_ attr path]] (str attr "=\"" (versioned path) "\"")))
+        (str/replace #"(href|src)=\"(/[^\"?]+\.(?:css|js|cljs))\"" (fn [[_ attr path]] (str attr "=\"" (versioned path) "\"")))
         (str/replace "<!-- boot -->" (str "<script>" boot-script "</script>"))
         (str/replace #"(?s)<!-- scittle -->.*<!-- /scittle -->" (str/re-quote-replacement inline)))))
 
