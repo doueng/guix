@@ -30,7 +30,7 @@
 
 (def ^:private highlighted-memo (memoize highlight))
 
-(defn- highlighted
+(defn highlighted
   "CODE in LANG highlighted, kept once highlights.js is in. It loads after
   the first view (T253), so until then code is plain and nothing is kept."
   [lang code]
@@ -60,7 +60,7 @@
                                        (when-not (str/blank? text)
                                          (str ": " (subs text 0 (min 200 (count text)))))))))))
 
-(defn- request
+(defn request
   "The JSON body of PATH, or a rejection a person can read, even when the
   server answers with an error page or an empty body."
   [path options]
@@ -284,19 +284,20 @@
   (let [h (str/replace (str hash) #"^#" "")]
     (cond (re-matches #"T\d+" h) [:thread h]
           (str/starts-with? h "s/") [:session (subs h 2)]
+          (re-matches #"jj(/.*)?" h) [:jj (subs h 2)]
           (= h "docs") [:docs]
           (str/starts-with? h "doc/") [:doc (js/decodeURIComponent (subs h 4))]
           :else [:inbox])))
 
 (defonce depth (atom 0))
 
-(defn- go!
+(defn go!
   "Open HASH as a new history entry, so the phone's back button returns."
   [hash]
   (swap! depth inc)
   (set! (.-hash js/location) hash))
 
-(defn- back!
+(defn back!
   "Back to where the page came from, else to HASH, the inbox by default."
   [& [hash]]
   (if (pos? @depth)
@@ -370,7 +371,7 @@
 
 (def needs-you #{"stopped" "holding-up" "waiting" "needs-attention"})
 
-(defn- age-text [iso]
+(defn age-text [iso]
   (when iso
     (let [s (quot (- (js/Date.now) (.getTime (js/Date. iso))) 1000)]
       (cond (< s 60) "now" (< s 3600) (str (quot s 60) "m") (< s 86400) (str (quot s 3600) "h") :else (str (quot s 86400) "d")))))
@@ -436,6 +437,7 @@
                   :on {:click (fn [e] (.preventDefault e) (go! (str "#s/" (or (:current s) (:id (first agents))))))}}
          "Sessions"])
       [:a.link {:href "#docs" :on {:click (fn [e] (.preventDefault e) (go! "#docs"))}} "Docs"]
+      [:a.link {:href "#jj" :on {:click (fn [e] (.preventDefault e) (go! "#jj"))}} "jj"]
       [:span.live {:class (when-not live "off")} (if live "live" "offline")]]
      [:div.chips (chip f "all" "All") (chip f "you" (str "Needs you " n-you)) (chip f "archived" (str "Archived " n-archived))]
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])
@@ -687,9 +689,40 @@
       (when temporary [:b.tmp "temporary"])]
      [:iframe.page {:src (str "/docs/view?path=" (js/encodeURIComponent path)) :title (or title "Doc")}]]))
 
+(defonce lazy
+  (atom {}))
+
+(defn- lazy-src
+  "The versioned path index.html gives the lazy file NAME, as /jj.cljs?v=…."
+  [name]
+  (some-> (.querySelector js/document (str "link[rel=x-bbh-lazy][data-name=" name "]")) (.getAttribute "href")))
+
+(defonce loading (atom #{}))
+
+(defn- load-lazy!
+  "Fetch and evaluate the Scittle file NAME once, the first time its view is
+  opened, so the first load does not carry it (T253). It registers itself in
+  `lazy` and repaints."
+  [name]
+  (when-not (or (get @lazy name) (@loading name))
+    (swap! loading conj name)
+    (-> (js/fetch (or (lazy-src (clojure.core/name name)) (str "/" (clojure.core/name name) ".cljs")))
+        (.then (fn [r] (if (.-ok r) (.text r) (throw (js/Error. (str "Could not load the " (clojure.core/name name) " tab: " (.-status r)))))))
+        (.then (fn [code] (js/scittle.core.eval_string code)))
+        (.catch (fn [e] (swap! state assoc :lazy-error (.-message e))))
+        (.finally (fn [] (swap! loading disj name))))))
+
+(defn- lazy-view [s name title]
+  (if-let [view (get-in @lazy [name :view])]
+    (view s)
+    [:div.shell
+     [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 title]]
+     [:p.empty (or (:lazy-error s) "Loading")]]))
+
 (defn- app-view [{:keys [view] :as s}]
   (case (first view)
     :session (session-view s)
+    :jj (lazy-view s :jj "jj")
     :docs (docs-view s)
     :doc (doc-view s (second view))
     (let [id (open-thread s)]
@@ -791,6 +824,7 @@
                    (sync-agents!))
       :docs (sync-docs!)
       :doc (when-not (:docs @state) (sync-docs!))
+      :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))
       nil)))
 
 (defn- near-bottom? []

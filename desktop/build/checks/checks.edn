@@ -159,7 +159,7 @@
    :paths ["desktop/build/bbh/**" "desktop/configs/bbh/**" "desktop/bin/{bbh,wf,emacs-bbh,emacs-throwaway}"
            "modules/engstrand/features/bbh-web.scm"]
    :checks ["cd desktop/build/bbh && bb test"]
-   :slow ["cd desktop/build/bbh && bb test:props" "cd desktop/build/bbh && bb perf"]}
+   :slow ["cd desktop/build/bbh && bb test:props" "cd desktop/build/bbh && bb perf" "cd desktop/build/bbh && bb test:jj-e2e"]}
   {:name "bbh state machines"
    :paths ["desktop/build/bbh/src/bbh/super/model.clj" "desktop/build/bbh/src/bbh/workflow.clj"
             "desktop/build/bbh/src/bbh/workflows/change.edn" "desktop/build/bbh/verify/**"

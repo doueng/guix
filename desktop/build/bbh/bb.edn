@@ -48,6 +48,9 @@
          perf {:doc "Load the site (default the running one) cold and warm as the phone: headless Chrome with iPhone emulation, 2x CPU and a Tailscale-like network. Prints times and bytes; fails over budget (first content 500 ms, inbox drawn 1 s). Args: [URL]."
                :requires ([bbh.perf])
                :task (apply bbh.perf/-main *command-line-args*)}
+         test:jj-e2e {:doc "The jj tab (T260) in WebKit (MiniBrowser over WebKitWebDriver, from Guix's webkitgtk-for-gtk3) and Chrome with iPhone emulation, on a test-display it starts when not in one, against a throwaway repo. Not in bb test."
+                      :requires ([bbh.jj-e2e])
+                      :task (bbh.jj-e2e/-main)}
          test:workflow {:doc "Run the workflow engine tests, including the route check against the Jev extension."
                         :requires ([clojure.test :as t] [bbh.workflow-test])
                         :task (let [{:keys [fail error]} (t/run-tests 'bbh.workflow-test)]
