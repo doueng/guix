@@ -37,9 +37,12 @@
          (filter #(or (nil? only) (re-find only %))))))
 
 (defn run [rt cmd]
+  ;; FBB_ROUTE pins the runtime for everything the check starts through the
+  ;; profile's bb-switch, so the Babashka column is Babashka even for
+  ;; programs the route sends to fastbb.
   (let [env (if (= rt :fbb)
-              {"PATH" (str shim ":" (System/getenv "PATH"))}
-              {})
+              {"PATH" (str shim ":" (System/getenv "PATH")) "FBB_ROUTE" "fastbb"}
+              {"FBB_ROUTE" "bb"})
         cmd (cond-> cmd (= rt :fbb) (str/replace #"^make (\S+)" (str "make $1 BB=" shim "/bb")))
         t0 (System/nanoTime)
         r @(p/process {:dir root :extra-env env :out :string :err :out :in :string}

@@ -162,8 +162,12 @@
 
 (defn expand-home [argv] (mapv #(str/replace % #"^~/" (str (fs/home) "/")) argv))
 
-(defn spawn! [argv]
-  (p/process (expand-home argv) {:in :inherit :out :inherit :err :inherit}))
+(defn spawn!
+  "Start a desktop program. Inside Dusk's bb, stdin and stdout are its link to
+  the core, so a program that kept them would read its messages, and Dusk could
+  not see its bb exit until every such program did."
+  [argv]
+  (p/process (expand-home argv) {:in "" :out :discard :err :inherit}))
 
 (defn pane
   "The terminal pane the caller runs in, from ENV, a map of environment

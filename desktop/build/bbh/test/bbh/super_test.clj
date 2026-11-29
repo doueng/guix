@@ -1816,6 +1816,13 @@
               "(eng/bbh-super-open \"super-W1\" \"/w\" \"T1 a\" '((\"BBH_SUPER_TOKEN\" . \"tok\") (\"WF_RUN\" . \"run-1\") (\"BBH_ROLE\" . \"worker\")))"]
              (args))))))
 
+(deftest the-sweep-passes-ended-conversations-as-a-quoted-list
+  (let [{:keys [bin args]} (fake-emacsclient 0 "(1 0 2 0)")]
+    (binding [bbh.super.emacs/*emacsclient* bin]
+      (is (= {:shells-ended 1 :timers-swept 0 :mail-timers 2 :buffers-dropped 0} (super/sweep-emacs! ["super-W12" "super-W404"])))
+      (is (= "(eng/bbh-super-sweep '(\"super-W12\" \"super-W404\"))" (last (args)))
+          "unquoted, Emacs would call \"super-W12\" as a function"))))
+
 (deftest a-worker-on-another-model-opens-with-bbh-model-set
   (let [{:keys [bin args]} (fake-emacsclient 0 "\"T1 a\"")]
     (binding [bbh.super.emacs/*emacsclient* bin]

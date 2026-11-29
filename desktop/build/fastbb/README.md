@@ -48,9 +48,9 @@ a while.
 | stage | what | how it is routed | state |
 |---|---|---|---|
 | 1 | short scripts and make tasks: checks (lint, parinfer, affected), wf, stale, rex-restart, updates, rexctl, component tests, keybindings checks, doom doctor, rexmux/quint/pbt/river tasks, ghostty-rex test and verify:quint | route lines under `Stage 1` | on; live after `make switch` |
-| 2 | long-running desktop services: view, ext-reload, the obs collector, clipboard-history, taildrop, keyleader, hyprkan, Dusk's runtime, ghostty-rex's attach client, sidecar and relay (its bb.edn tasks) | commented `fastbb` lines under `Stage 2`; uncomment, then restart the service | ready: their tests pass on fastbb. The end-to-end checks that need headless Chrome or a nested Hyprland fail the same way on Babashka on this machine today |
-| 3 | cljsh | packages/cljsh.scm runs `exec -a cljsh` on the runtime the route names (`FBB_ROUTE_PRINT`), so Rex still sees cljsh | ready: its 51 tests pass on fastbb |
-| 4 | bbh super-agent (Router, Workers, bbh-emacs) | `bb` lines under `Stage 4` keep it on Babashka | not yet: see Gaps. Then prove it on a throwaway instance (its SCI sandbox, nREPL and event log), ask the person, and use T218's graceful restart |
+| 2 | long-running desktop services: view, ext-reload, the obs collector, clipboard-history, taildrop, keyleader, hyprkan, Dusk's runtime, ghostty-rex's attach client, sidecar and relay (its bb.edn tasks) | `fastbb` lines under `Stage 2`; after a change, restart the service | on: view, ext-reload, clipboard-history, taildrop, the obs collector and Dusk's runtime run on fastbb; keyleader and hyprkan on the next key; ghostty-rex's tasks at their next start |
+| 3 | cljsh | packages/cljsh.scm runs `exec -a cljsh` on the runtime the route names (`FBB_ROUTE_PRINT`), so Rex still sees cljsh | on: its 51 tests pass on fastbb; a running cljsh keeps its runtime until it restarts |
+| 4 | bbh super-agent (Router, Workers, bbh-emacs) | `fastbb` lines under `Stage 4` | on: proven on a scratch stack first (Stage 4: the proof) |
 
 Run each stage's checks under fastbb before you route it:
 `bb desktop/build/fastbb/survey.bb --runtime both` runs every bb check of
@@ -80,46 +80,65 @@ Stage 2, one service idle (ext-reload's hub, 3 s after start): Babashka
 rest of fastbb's RSS is its namespace image, clean file pages that every
 fastbb process shares.
 
+hyprkan layer, run on each key: Babashka 13.0 ms, 67 MB; fastbb 2.2 ms,
+9 MB.
+
 ## Gaps
 
-Fixed in fastbb (commit lnsxvnzu in /home/engstrand/projects/fastbb, each
-with a corpus case that fails on the build before it; `check.sh`: all gates
-hold, effects 200/200):
-
-- bb.edn tasks (`bb TASK`, run, tasks, shell, exec, :requires, :init,
-  :depends, current-task), --version, `-X` flags, `-Dkey=value`,
-  :babashka/exit
-- `format` `%n$`, BigInteger(signum, byte[]) past 127 bits,
-  String.startsWith with an offset, java.util.Random as Java's
-- RandomAccessFile and DataInputStream readFully, CRC32, Charset.newDecoder
-  with CodingErrorAction and MalformedInputException,
-  LineNumberingPushbackReader line and column
-- FileChannel lock and tryLock (fcntl record locks, so Babashka and fastbb
-  processes exclude each other; wf, bbh super and ghostty-rex use them)
-- http-kit server WebSockets (ext-reload's hub)
-- processes: a pump waits for a free slot; exited children are reaped as
-  the JVM's reaper does, so there are no zombies; two waiters on one
-  Process. ServerSocket.accept: a closed socket throws, and a fiber woken
-  for a connection another fiber took waits again instead of blocking all
-  of them
-- malformed UTF-8 decodes to U+FFFD
+fastbb runs bbh's whole suite: 385 tests, 0 failures, twice in a row on the
+packaged binary (fastbb xnmnnvrz, check.sh FAST: effects 209/209). The fixes
+since stage 1, each with a corpus case that fails on the build before it:
+closed streams and descriptors throw as Java's, a reused descriptor number
+no longer serves a stopped controller's successor, user.home is the passwd
+home, SCI vars print as `#'user/x`, GZIP and Deflater through zlib, large
+files read through their descriptor, nREPL evals queue per session so an
+interrupt is answered, and the main script's `*file*` is absolute (view,
+ext-reload, clipboard-history, taildrop, keyleader and 11 more scripts did
+nothing and exited 0 when run by a relative path).
 
 Not in fastbb's tasks: `:parallel`, `:enter` and `:leave`, `:extra-deps`
 and the `clojure` task. No bb.edn here uses them. No program here loads a
 pod or uses `:deps`.
 
-Open, which blocks stage 4: bbh's own suite on fastbb has 10 failures and 5
-errors out of 380 tests (survey: `PATH=<dir with fbb as bb>:$PATH bb test`
-in desktop/build/bbh).
+## Stage 4: the proof
 
-- SCI sandbox: a var defined in a Router session prints as
-  `#'sci.c1.user/x`, not `#'user/x`
-- an unresolved symbol's similar-names hint throws a NullPointerException
-- job-wait does not move the evaluation's deadline
-- an interrupt does not kill a running sh's detached command
-- the nREPL server does not log `did not speak nREPL` for an HTTP request
-- LLM streams: a cancelled or broken stream is not an IOException, and
-  `InputStreamReader` lacks a constructor codex uses
-- bbh web: a doc larger than the heap fails (`Array allocation too large`)
+On a scratch stack (desktop/build/bbh/test/scratch-stack.bb with
+FBB_ROUTE=fastbb; a Worker runs it with the bbh shims dir off PATH, since
+the emacsclient shim refuses the stack's daemon by name), the controller,
+Router, Workers, their REPLs and the bbh command all ran on fastbb:
 
-skill-diet's adapter test starts a bbh session, so it moves with stage 4.
+- 22 Workers over 50 minutes, two drivers at once for the second half, all
+  done: REPL helpers, jobs, explainer!, wf attest, super-done!, and 8
+  ask, reply and super-answered! cycles. One start, sent while the
+  controller was down, was refused, as it should be. The controller was stopped and
+  started mid-run, and exited by itself when its source changed (T218's
+  graceful restart), with Workers going on afterwards.
+- The Router's SCI sandbox: `(def x 41)`, `(inc x)` gives 42, `#'x`
+  prints `#'user/x`.
+- Event log: a backup of the live super.db (41,078 events, 257 threads)
+  replays to byte-identical state on both runtimes, from the snapshot
+  (fastbb 33 ms, Babashka 68 ms) and as a full fold (1.5 s each).
+- bbh's suite on fastbb: 0 failures in 9 of 10 runs; one run had a
+  failure that did not come back and was not captured. Babashka had a
+  failure of its own in one run (limits_property_test).
+- A second controller on the same directory is refused by the lock.
+
+| | Babashka | fastbb |
+|---|---|---|
+| bbh super --help | 113 ms | 8.7 ms |
+| bbh super health | 125 ms | 9.5 ms |
+| controller RSS | 50 MB + 21 MB swap (-Xmx128m) | 87 to 104 MB, steady |
+| Router RSS | 29 MB + 13 MB swap | 24 to 35 MB |
+
+fastbb ignores `-Xmx`, so bin/bbh's heap caps do not bound it. The
+controller held at about 100 MB through the soak without growing.
+
+Found on the way, on both runtimes: the controller's Emacs sweep never ran
+(`Invalid function: "super-W160"`, 6628 times in the live log), because
+bbh.super.emacs passed a list unquoted. It is quoted now.
+
+Live switch: the route's Stage 4 lines are `fastbb`. A running process keeps
+its runtime. The controller restarts onto fastbb the next time bbh's source
+changes while it is idle. The Router restarts when idle after
+~/.local/share/bbh/super/restart-router. Workers move at their next session.
+To send it back: `bb` lines above them, then `herd restart bbh-super`.

@@ -83,8 +83,11 @@
       (str (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config"))
            "/keybindings/bindings.edn")))
 
-(defn execute! [argv]
-  (let [result @(p/process argv {:inherit true})]
+(defn execute!
+  "Run ARGV and wait. It gets no stdin or stdout: in Dusk's bb those are the
+  link to its core (keyleader/spawn!)."
+  [argv]
+  (let [result @(p/process argv {:in "" :out :discard :err :inherit})]
     (when-not (zero? (:exit result))
       (throw (ex-info (str "Action failed: " (str/join " " argv)) {:exit (:exit result)})))))
 

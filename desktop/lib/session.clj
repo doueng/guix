@@ -17,18 +17,22 @@
   (let [dir (runtime-dir)
         live-display? #(and % (fs/exists? (fs/path dir %)))
         ;; A crashed or nested Hyprland leaves its socket behind; its lock names the pid.
-        lock-pid #(try (some-> (slurp (java.io.FileReader. (str (fs/path dir "hypr" % "hyprland.lock"))))
-                               str/split-lines first str/trim not-empty)
-                       (catch Exception _ nil))
+        ;; hyprland.lock holds the pid, then the display it serves.
+        lock-lines #(try (some->> (slurp (java.io.FileReader. (str (fs/path dir "hypr" % "hyprland.lock"))))
+                                  str/split-lines (map str/trim))
+                         (catch Exception _ nil))
+        lock-pid #(some-> (lock-lines %) first not-empty)
         live-hypr? #(and % (fs/exists? (fs/path dir "hypr" % ".socket.sock"))
                          (some-> (lock-pid %) (->> (str "/proc/")) fs/exists?))
-        display (some #(when (live-display? %) %)
-                      [(not-empty (System/getenv "WAYLAND_DISPLAY"))
-                       (newest (remove #(re-find #"\.lock$" (str %))
-                                       (fs/glob dir "wayland-[0-9]*")))])
         hypr (some #(when (live-hypr? %) %)
                    [(not-empty (System/getenv "HYPRLAND_INSTANCE_SIGNATURE"))
-                    (newest (filter #(live-hypr? (str (fs/file-name %))) (fs/glob dir "hypr/*")))])]
+                    (newest (filter #(live-hypr? (str (fs/file-name %))) (fs/glob dir "hypr/*")))])
+        ;; A nested or test compositor can own a newer socket than the session's.
+        display (some #(when (live-display? %) %)
+                      [(not-empty (System/getenv "WAYLAND_DISPLAY"))
+                       (some-> hypr lock-lines second not-empty)
+                       (newest (remove #(re-find #"\.lock$" (str %))
+                                       (fs/glob dir "wayland-[0-9]*")))])]
     (when display
       (cond-> {"WAYLAND_DISPLAY" display "XDG_RUNTIME_DIR" dir}
         hypr (assoc "HYPRLAND_INSTANCE_SIGNATURE" hypr)))))

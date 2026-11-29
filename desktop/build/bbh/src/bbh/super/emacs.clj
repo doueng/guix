@@ -31,9 +31,15 @@
 (defn- elisp-string [s]
   (str "\"" (-> (str s) (str/replace "\\" "\\\\") (str/replace "\"" "\\\"")) "\""))
 
+(declare elisp)
+
+(defn- elisp-list [xs]
+  (str "(" (str/join " " (map #(if (sequential? %) (elisp-list %) (elisp %)) xs)) ")"))
+
 (defn elisp
   "Clojure data as an elisp form: strings, keywords as :keywords, symbols,
-  numbers, nil, sequential collections as lists, maps as alists of strings."
+  numbers, nil, sequential collections as quoted lists, maps as quoted alists
+  of strings. Quoted, so a list passed to a function is data, not a call."
   [x]
   (cond (nil? x) "nil"
         (true? x) "t"
@@ -42,7 +48,7 @@
         (symbol? x) (str x)
         (number? x) (str x)
         (map? x) (str "'(" (str/join " " (for [[k v] x] (str "(" (elisp-string (name k)) " . " (elisp-string v) ")"))) ")")
-        (sequential? x) (str "(" (str/join " " (map elisp x)) ")")
+        (sequential? x) (str "'" (elisp-list x))
         :else (throw (ex-info (str "No elisp for " (pr-str x)) {}))))
 
 (defn call!

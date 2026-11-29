@@ -59,10 +59,13 @@
   compared with :states: [{:check :model-check ...}]."
   [models]
   (for [[{:keys [path main states] :as m} tla]
-        ;; Each compile starts an Apalache JVM, so they run in parallel.
-        (map vector models (mapv deref (mapv (fn [{:keys [path main invariants properties]}]
-                                               (future (quint/compile-tla path main (concat invariants properties))))
-                                             models)))
+        ;; Each compile starts an Apalache JVM, so they run in parallel, a few
+        ;; at a time (QUINT_COMPILE_JOBS, default 3): nine at once failed with
+        ;; gRPC RST_STREAM when swap was full (T256).
+        (map vector models
+             (let [jobs (max 1 (or (some-> (System/getenv "QUINT_COMPILE_JOBS") parse-long) 3))
+                   compile #(future (quint/compile-tla (:path %) (:main %) (concat (:invariants %) (:properties %))))]
+               (into [] (mapcat #(mapv deref (mapv compile %))) (partition-all jobs models))))
         r (quint/model-check path main (assoc m :tla tla))
         :let [counted? (or (nil? states) (= states (:states r)))
               ok? (and (:ok? r) counted?)]]
