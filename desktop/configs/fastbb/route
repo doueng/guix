@@ -1,4 +1,6 @@
-# Which bb runs what: Babashka (bb) or fastbb (T256). bin/bb reads this at
+# Which bb runs what: Babashka (bb) or fastbb (T256). Read only while %bb
+# is bb-switch (modules/engstrand/packages/fastbb.scm); since stage 5 bb is
+# fastbb alone and this file is the rollback's. bb-switch's bin/bb reads it at
 # every start (desktop/build/fastbb/bb.sh); the first line whose pattern
 # matches the program wins. The key is the script's path, or for a bb.edn
 # PATH:WHAT (the -m namespace, the task, tasks or -e). Patterns are shell

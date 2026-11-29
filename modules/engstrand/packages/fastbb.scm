@@ -66,11 +66,39 @@ Babashka or on fastbb as ~/.config/fastbb/route says, Babashka by default.")
     (home-page "file:///home/engstrand/guix/desktop/build/fastbb")
     (license #f)))
 
-;; The one switch (T256): the bb that Home's profile and cljsh run. bb-switch
-;; runs Babashka or fastbb per program as ~/.config/fastbb/route says, and
-;; keeps both installed. babashka takes fastbb off everywhere
+;; bb as fastbb alone, without Babashka (T256, stage 5): bin/bb and bin/fbb
+;; are links to fastbb's fbb. The link is named bb, so its processes are
+;; called bb as Babashka's were (earlyoom's prefer-regexp, obs and stale read
+;; that name).
+(define-public fastbb-bb
+  (package
+    (name "fastbb-bb")
+    (version (package-version fastbb))
+    (source #f)
+    (build-system trivial-build-system)
+    (arguments
+     (list
+      #:modules '((guix build utils))
+      #:builder
+      #~(begin
+          (use-modules (guix build utils))
+          (let ((bin (string-append #$output "/bin")))
+            (mkdir-p bin)
+            (symlink #$(file-append fastbb "/bin/fbb") (string-append bin "/bb"))
+            (symlink #$(file-append fastbb "/bin/fbb") (string-append bin "/fbb"))))))
+    (supported-systems '("aarch64-linux"))
+    (synopsis "bb that is fastbb")
+    (description "fastbb-bb installs fastbb as bb, the profile's only Clojure
+scripting runtime.")
+    (home-page "file:///home/engstrand/guix/desktop/build/fastbb")
+    (license #f)))
+
+;; The one switch (T256): the bb that Home's profile and cljsh run. fastbb-bb
+;; is fastbb alone, with Babashka off the profiles. To bring Babashka back:
+;; bb-switch runs Babashka or fastbb per program as ~/.config/fastbb/route
+;; says, and babashka is Babashka alone; set %bb to either and make switch
 ;; (desktop/build/fastbb/README.md, rollback).
-(define-public %bb bb-switch)
+(define-public %bb fastbb-bb)
 
 (define-public (bb-routed?)
   "Whether %bb is the switch, which takes FBB_ROUTE_PRINT."

@@ -1,6 +1,5 @@
 (define-module (engstrand packages cljsh)
   #:use-module (engstrand packages assets)
-  #:use-module (engstrand packages babashka)
   #:use-module (engstrand packages fastbb)
   #:use-module (gnu packages bash)
   #:use-module (guix build-system copy)
@@ -43,7 +42,7 @@
                 ;; argv[0] cljsh below: Rex resumes a program only by its name (T234).
               (when tests?
                 (setenv "HOME" (getcwd))
-                (invoke #$(file-append babashka "/bin/bb") "-cp" "src:test"
+                (invoke #$(file-append %bb "/bin/bb") "-cp" "src:test"
                         "-m" "cljsh.test-runner" "cljsh.parse-test" "cljsh.parse-property-test"
                         "cljsh.prompt-test" "cljsh.resume-test" "cljsh.history-test"
                         "cljsh.parinfer-test" "cljsh.stream-test" "cljsh.std-test"
@@ -67,10 +66,10 @@ exec -a cljsh \"$bb\" \"${args[@]}\" \"$@\"~%"
 exec -a cljsh ~a/bin/bb -cp ~a/share/cljsh/src -m cljsh.main \"$@\"~%"
                                 #$bash-minimal #$%bb #$output))))
                 (chmod bin #o555)))))))
-    (inputs (list babashka %bb bash-minimal))
+    (inputs (list %bb bash-minimal))
     (supported-systems '("aarch64-linux"))
     (synopsis "Clojure shell that passes data between commands")
-    (description "cljsh is an interactive shell on babashka: a line starting with
+    (description "cljsh is an interactive shell on bb: a line starting with
 a paren is Clojure, anything else is a command line, and built-ins such as ls,
 ps and df return sequences of maps drawn as tables.")
     (home-page "file:///home/engstrand/projects/cljsh")

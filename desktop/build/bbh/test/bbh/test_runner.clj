@@ -171,7 +171,7 @@
                          (cond
                            (nil? current) (doseq [l lines] (println l))
                            (empty? lines)
-                           (let [msg (str "\nERROR: the worker died while running " current "\n")]
+                           (let [msg (str "\nERROR: the worker died (exit " (:exit @proc) ") while running " current "\n")]
                              (locking results (print msg) (flush))
                              (swap! results conj {:var current :ms 0 :out msg :counters {:test 1 :error 1}}))
                            (str/starts-with? (first lines) result-prefix)

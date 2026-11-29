@@ -205,7 +205,16 @@
    ["makefile" makefile-problems]
    ["checks.edn" rule-problems]])
 
-(let [results (->> steps (map (fn [[n f]] [n (future (doall (f)))])) (mapv (fn [[n f]] [n @f])))
+;; Every step runs at once, but chrome's tests rebuild each extension's
+;; tracked ext/, so it starts after the steps that read tracked files: they
+;; would otherwise read a file deleted mid-rebuild (FileNotFoundException).
+(def ^:private reads-tree #{"fish" "babashka" "no-shell" "json" "edn"})
+
+(let [readers (into {} (for [[n f] steps :when (reads-tree n)] [n (future (doall (f)))]))
+      start (fn [[n f]] [n (or (readers n)
+                               (future (when (= n "chrome") (run! deref (vals readers)))
+                                       (doall (f))))])
+      results (->> steps (mapv start) (mapv (fn [[n f]] [n @f])))
       failed (filter (comp seq second) results)]
   (doseq [[n problems] results]
     (println (format "%-10s %s" n (if (seq problems) "FAIL" "ok")))

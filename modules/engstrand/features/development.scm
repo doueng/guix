@@ -1,6 +1,5 @@
 (define-module (engstrand features development)
   #:use-module (engstrand features packages)
-  #:use-module (engstrand packages babashka)
   #:use-module (engstrand packages bombadil)
   #:use-module (engstrand packages bun)
   #:use-module (engstrand packages fastbb)

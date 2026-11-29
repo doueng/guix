@@ -1,47 +1,48 @@
 # fastbb rollout (T256)
 
-fastbb (/home/engstrand/projects/fastbb, T249) replaces Babashka one program
-at a time. Both stay installed. Each program gets its runtime from one route
-file, so any piece can go back to Babashka at once.
+fastbb (/home/engstrand/projects/fastbb, T249) replaced Babashka one program
+at a time, through a switch, and then altogether. Babashka is now off the
+laptop's profiles: `bb` is fastbb.
 
-## The switch
+## Now: bb is fastbb (stage 5)
 
-- `bb-switch` (modules/engstrand/packages/fastbb.scm) is the profile's `bb`.
-  `bin/bb` is `bb.sh`, a dash script that reads the route file and execs
-  `bin/bb-real` (Babashka) or `bin/fbb` (fastbb, run through a link named
-  `bb`, so ps, earlyoom, obs and stale still see `bb`). The switch takes about
-  1 ms.
-- `~/.config/fastbb/route` (stowed from desktop/configs/fastbb/route) has
-  lines `RUNTIME PATTERN`. The first line whose shell glob matches the
-  program's key wins. `default RUNTIME` ends the file. If no line matches,
-  the file is missing, or fbb is not there, the program runs on Babashka.
-- The key is the script's absolute path (`bb FILE`, `-f FILE` or a shebang).
-  For a bb.edn it is `PATH:WHAT`, where WHAT is the task, the `-m`
-  namespace, `tasks` or `-e`. For example, `*/desktop/build/bbh/bb.edn:bbh.workflow`
-  is wf and `*/desktop/build/bbh/bb.edn:bbh.main` is the super-agent.
-- `FBB_ROUTE=bb` or `FBB_ROUTE=fastbb` overrides the file for one process
-  and everything it starts. `FBB_ROUTE_DEBUG=1` prints the choice and the
-  reason on stderr.
-- `%bb` in modules/engstrand/packages/fastbb.scm chooses the package, for
-  Home's profile and for cljsh. `bb-switch` routes as above, and
-  `babashka` takes fastbb off everywhere.
+- `%bb` in modules/engstrand/packages/fastbb.scm is `fastbb-bb`: `bin/bb`
+  and `bin/fbb` are links to fastbb's `fbb`. The link is named bb, so ps,
+  earlyoom, obs and stale still see `bb`. Home's profile, the system's and
+  cljsh (its wrapper and its package tests) use it.
+- `~/.config/fastbb/route` and `FBB_ROUTE` do nothing with `fastbb-bb`.
+  They work again if `%bb` goes back to `bb-switch` (rollback, step 1).
+- fastbb is compiled for `neoverse_n1` (its guix.scm), which the M1 and the
+  Neoverse offload builder both run, so packages whose builds run bb, such
+  as cljsh's tests, may offload.
 
-Programs that name Babashka's store path bypass the switch, and stay on
-Babashka: the second-brain wrapper and its system service, and the
-builder's system service. cljsh follows `%bb`.
+Still on Babashka, by design:
+
+- The builder machine (modules/engstrand/system/builder.scm and
+  system/second-brain.scm): another machine, with its own system
+  configuration, whose prebuild and second-brain services name Babashka's
+  store path. fastbb runs there (an offloaded derivation ran fbb on its
+  Neoverse N1), but its services were not moved: that is a change to the
+  builder, deployed on the builder.
+- fastbb's own checks: Babashka is their oracle (bb's answers are the golden
+  ones). check.sh sets `FASTBB_ORACLE` to `bb-real` when installed, else to a
+  `guix build` of `(engstrand packages babashka)`, which no profile holds.
 
 ## Rollback
 
-1. One program: add `bb PATTERN` above its `fastbb` line. This takes effect at
-   its next start. For a service, restart it (`herd restart NAME`).
-2. Everything: put `default bb` as the route file's first line, or set
-   `FBB_ROUTE=bb`. This takes effect at once for new processes.
-3. Remove fastbb altogether: set `(define-public %bb babashka)` in
-   modules/engstrand/packages/fastbb.scm
-   and run `make switch`, or run `guix home roll-back`.
-
-Keep Babashka installed (`bb-real`) until every stage has run on fastbb for
-a while.
+1. Per program: set `(define-public %bb bb-switch)` in
+   modules/engstrand/packages/fastbb.scm and run `make switch`. bb is then
+   the switch again: `bin/bb` (desktop/build/fastbb/bb.sh, a dash script)
+   reads the route file and execs `bin/bb-real` (Babashka) or fastbb. The
+   key is the script's absolute path (`bb FILE`, `-f FILE`, a shebang), or
+   for a bb.edn `PATH:WHAT`, WHAT being the task, the `-m` namespace, `tasks`
+   or `-e`. A `bb PATTERN` line above a program's `fastbb` line sends it
+   back at its next start; `FBB_ROUTE=bb` or `default bb` first sends all.
+   `FBB_ROUTE_DEBUG=1` prints the choice.
+2. Babashka alone: `(define-public %bb babashka)` and `make switch`.
+3. At once, without a build: `guix home roll-back` (and `sudo guix system
+   roll-back` for the system profile's bb) returns to the generation before
+   stage 5, which has the switch.
 
 ## Stages
 
@@ -51,8 +52,9 @@ a while.
 | 2 | long-running desktop services: view, ext-reload, the obs collector, clipboard-history, taildrop, keyleader, hyprkan, Dusk's runtime, ghostty-rex's attach client, sidecar and relay (its bb.edn tasks) | `fastbb` lines under `Stage 2`; after a change, restart the service | on: view, ext-reload, clipboard-history, taildrop, the obs collector and Dusk's runtime run on fastbb; keyleader and hyprkan on the next key; ghostty-rex's tasks at their next start |
 | 3 | cljsh | packages/cljsh.scm runs `exec -a cljsh` on the runtime the route names (`FBB_ROUTE_PRINT`), so Rex still sees cljsh | on: its 51 tests pass on fastbb; a running cljsh keeps its runtime until it restarts |
 | 4 | bbh super-agent (Router, Workers, bbh-emacs) | `fastbb` lines under `Stage 4` | on: proven on a scratch stack first (Stage 4: the proof) |
+| 5 | everything: Babashka off the profiles | `%bb` is `fastbb-bb` | on after `make switch` (W361) |
 
-Run each stage's checks under fastbb before you route it:
+Run each stage's checks under fastbb before you route it (these need the switch, since they compare through it):
 `bb desktop/build/fastbb/survey.bb --runtime both` runs every bb check of
 checks.edn on both runtimes and compares the exits.
 `bb desktop/build/fastbb/measure.bb STAGE` records startup and peak memory
