@@ -46,6 +46,18 @@
           (> n 300) false
           :else (do (Thread/sleep 10) (recur (inc n))))))
 
+(defn own-fixture
+  "A :once fixture like `fixture`, but with a temp home of this namespace's
+  own: the runner's workers share one home, and another namespace's cleanup
+  there can delete files a test is still using."
+  [f]
+  (let [r (str (fs/create-temp-dir {:prefix "bbh-test-own-home"}))
+        e (merge (env) (dirs r))]
+    (try
+      (with-redefs [sysenv/getenv (fn ([] e) ([k] (get e k)))]
+        (f))
+      (finally (fs/delete-tree r)))))
+
 (defn fixture
   "A :once fixture. with-redefs, not binding, so threads the code under test
   starts see it too; child REPLs inherit it through `(sysenv/getenv)`."

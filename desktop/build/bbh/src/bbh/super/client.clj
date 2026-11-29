@@ -95,9 +95,13 @@
   CONVERSATION with TOKEN and BBH_ROLE=router, in buffer Router, and the
   *bbh inbox* buffer."
   [{:keys [conversation token]}]
-  {:router (emacs/open! {:conversation conversation :dir (System/getProperty "user.home") :title "Router"
-                         :env {"BBH_SUPER_TOKEN" token "BBH_ROLE" "router"}})
-   :inbox (emacs/read-string* (emacs/call! "eng/bbh-inbox-buffer"))})
+  (let [spec {:conversation conversation :dir (System/getProperty "user.home") :title "Router"
+              :env {"BBH_SUPER_TOKEN" token "BBH_ROLE" "router"}}]
+    ;; The headless host (T258) when it is chosen and runs; Tern shows the Inbox then.
+    (if ((requiring-resolve 'bbh.super.host/use?))
+      {:router ((requiring-resolve 'bbh.super.host/call!) :open spec)}
+      {:router (emacs/open! spec)
+       :inbox (emacs/read-string* (emacs/call! "eng/bbh-inbox-buffer"))})))
 
 (defn start-router!
   "Start the Router now, as the controller does by itself when none runs.
@@ -114,6 +118,7 @@
   [& [command & args]]
   (case command
     "serve" ((requiring-resolve 'bbh.super/-main))
+    "host" ((requiring-resolve 'bbh.super.host/serve!))
     "start-router" (prn (start-router! (super-dir)))
     "notify-test" (let [critical (some #{"--critical"} args) [t ask] (remove #{"--critical"} args)]
                     ((requiring-resolve 'bbh.super.notify/manual-check!) t ask 60000 (if critical :critical :normal)))

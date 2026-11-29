@@ -6,10 +6,12 @@
   until `send` turns it into one reply, and so is what you have read. The
   selection is this client's and lives in ~/.local/state/bbh/inbox.edn. Bare
   `bbh inbox` opens a terminal frame on that buffer."
-  (:require [bbh.sysenv :as sysenv]
+  (:require [babashka.classpath :as classpath]
+            [bbh.sysenv :as sysenv]
             [babashka.fs :as fs]
             [bbh.super.client :as client]
             [bbh.super.emacs :as emacs]
+            [bbh.super.frontend :as frontend]
             [bbh.super.model :as model]
             [bbh.super.notify :as notify]
             [bbh.version :as version]
@@ -250,12 +252,22 @@
     (or (some #(when (and % (fs/directory? %)) (str %)) [(:workspace w) (:repo w)])
         (throw (ex-info (str id (if w (str "'s Worker " (:id w) " has no workspace or repo") " has no Worker")) {:error :no-dir})))))
 
+(defn- tern-attach!
+  "Replace this process with Tern on the Inbox (T258), reported to Rex as
+  `bbh inbox` so a restart brings it back."
+  []
+  (some-> @#'emacs/lib-dir classpath/add-classpath)
+  ((requiring-resolve 'resume/exec!) {:argv ["tern"] :env (assoc (into {} (System/getenv)) "TERN_BBH" "inbox")
+                                      :report {:argv ["bbh" "inbox"]} :arg0 "tern"}))
+
 (defn -main
-  "bbh inbox opens the Inbox in the super-agent's Emacs; the verbs are what its keys call."
+  "bbh inbox opens the Inbox in the frontend bbh.super.frontend picks; the verbs are what its keys call."
   [& [verb id n & more]]
   (try
     (case verb
-      nil (emacs/attach! "(eng/bbh-inbox)" ["bbh" "inbox"])
+      nil (if (= :tern (frontend/frontend))
+            (tern-attach!)
+            (emacs/attach! "(eng/bbh-inbox)" ["bbh" "inbox"]))
       "org" (let [s (sections)] (println (header s (version/stale (client/data-dir)))) (println (org-view s)))
       "split" (let [s (sections)]
                 (println (header s (version/stale (client/data-dir))))

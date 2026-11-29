@@ -6,6 +6,7 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [bbh.super.emacs :as emacs]
+            [bbh.super.frontend :as frontend]
             [bbh.sysenv :as sysenv]
             [bbh.super.model :as model]
             [cheshire.core :as json]
@@ -353,9 +354,35 @@
   [cmd]
   (str "hl.dsp.exec_cmd(" (lua-string cmd) ")"))
 
+(defn- focus-tty!
+  "Focus the Hyprland window whose terminal is TTY."
+  [tty]
+  (let [clients (try (json/parse-string (:out (run "hyprctl" "-j" "clients")) true) (catch Exception _ []))]
+    (when-let [pid (window-pid clients (tty-pids tty) parent-pid)]
+      (run "hyprctl" "dispatch" (focus-dispatch pid)))))
+
+(defn tern-click!
+  "Show the Inbox at THREAD and ASK in the newest running Tern and focus its
+  window; with none running, open a terminal with Tern on it (T258)."
+  [{:keys [thread ask]}]
+  (if-let [{:keys [tty]} (frontend/tern-goto! thread ask)]
+    (some-> tty focus-tty!)
+    (run "hyprctl" "dispatch" (exec-dispatch (frontend/tern-command (str/join " " (remove nil? ["goto" thread ask])))))))
+
+(declare emacs-click!)
+
 (defn click!
-  "Show the Inbox at notification N's thread and ask in the bbh-super Emacs
-  and focus its window; with no Emacs frame open, open a terminal on it."
+  "Show the Inbox at notification N's thread and ask in the frontend
+  bbh.super.frontend picks. In the bbh-super Emacs: focus its window, or
+  with no Emacs frame open, open a terminal on it."
+  [n]
+  (if (= :tern (frontend/frontend))
+    (tern-click! n)
+    (emacs-click! n)))
+
+(defn emacs-click!
+  "Show the Inbox at THREAD and ASK in the bbh-super Emacs and focus its
+  window; with no Emacs frame open, open a terminal on it."
   [{:keys [thread ask]}]
   (let [form (goto-form thread ask)
         tty (try (emacs/read-string* (emacs/call! "eng/bbh-inbox-goto" thread ask)) (catch Exception _ "nil"))]

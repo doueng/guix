@@ -1,0 +1,347 @@
+(ns bbh.tern-e2e
+  "End to end: Tern's bbh module against a real controller in a temp root.
+  Tern runs on a pseudo-terminal (script(1)); a small screen model reads what
+  it draws, so each step types keys and waits for text, as a person would.
+
+    bb test:tern-e2e [--keep]
+
+  Steps: answer an ask with a pick and s; write to the Router, which the
+  controller queues as [tern]; open a Worker's transcript and watch lines
+  appended to its messages.jsonl appear; open a doc from the Docs list (a
+  stub view records the path); show an image (the Kitty graphics command
+  and its placeholder cells). The Router's transcript shows [routed …] lines
+  and a reply's paths and URLs with nothing attached."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [bbh.hermetic :as hermetic]
+            [cheshire.core :as json]
+            [clojure.string :as str]))
+
+(def ^:private inside-var "BBH_TERN_E2E_ROOT")
+(def ^:private bbh-dir (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
+(def rows 40)
+(def cols 160)
+
+;;; A screen: enough of a VT100 for Tern's output (cursor moves, clears,
+;;; colours ignored) plus the Kitty graphics commands it sends.
+
+(defn screen [] (atom {:grid (vec (repeat rows (vec (repeat cols \space)))) :r 0 :c 0 :apc []}))
+
+(defn- put [s cp]
+  (let [{:keys [r c]} s]
+    (cond
+      ;; A combining mark (the image placeholder's row and column) joins the cell before.
+      (re-matches #"\p{Mn}" (String. (Character/toChars (int cp)))) s
+      (>= c cols) s
+      :else (-> s (assoc-in [:grid (min r (dec rows)) c] (String. (Character/toChars cp))) (update :c inc)))))
+
+(defn- csi [s params final]
+  (let [ns (mapv #(or (parse-long %) 0) (str/split params #";"))
+        n1 (max 1 (get ns 0 1))]
+    (case final
+      \H (assoc s :r (dec (max 1 (get ns 0 1))) :c (dec (max 1 (get ns 1 1))))
+      \J (if (#{2 3} (get ns 0 0)) (assoc s :grid (vec (repeat rows (vec (repeat cols \space))))) s)
+      \K (update-in s [:grid (min (:r s) (dec rows))] (fn [row] (into (subvec row 0 (min cols (:c s))) (repeat (- cols (min cols (:c s))) \space))))
+      \A (update s :r #(max 0 (- % n1)))
+      \B (update s :r #(min (dec rows) (+ % n1)))
+      \C (update s :c #(min (dec cols) (+ % n1)))
+      \D (update s :c #(max 0 (- % n1)))
+      \G (assoc s :c (dec n1))
+      s)))
+
+(defn feed
+  "Screen state S after the terminal output TEXT."
+  [s ^String text]
+  (let [n (.length text)]
+    (loop [s s i 0]
+      (if (>= i n)
+        s
+        (let [ch (.charAt text i)]
+          (cond
+            (= ch \u001b)
+            (let [nx (when (< (inc i) n) (.charAt text (inc i)))]
+              (case nx
+                \[ (let [j (loop [j (+ i 2)] (if (and (< j n) (not (<= 0x40 (int (.charAt text j)) 0x7e))) (recur (inc j)) j))]
+                     (if (>= j n) s (recur (csi s (str/replace (subs text (+ i 2) j) #"[?> ]" "") (.charAt text j)) (inc j))))
+                (\_ \]) (let [end (or (str/index-of text "\u001b\\" i) (when (= nx \]) (str/index-of text "\u0007" i)) n)
+                              body (subs text (+ i 2) (min n end))
+                              s (if (= nx \_) (update s :apc conj body) s)]
+                         (recur s (if (and (< end n) (= \u0007 (.charAt text end))) (inc end) (+ end 2))))
+                (recur s (+ i 2))))
+            (= ch \return) (recur (assoc s :c 0) (inc i))
+            (= ch \newline) (recur (update s :r #(min (dec rows) (inc %))) (inc i))
+            (= ch \backspace) (recur (update s :c #(max 0 (dec %))) (inc i))
+            (< (int ch) 32) (recur s (inc i))
+            :else (let [cp (.codePointAt text i)] (recur (put s cp) (+ i (Character/charCount cp))))))))))
+
+(defn text [s] (str/join "\n" (map #(str/trimr (apply str %)) (:grid @s))))
+
+;;; Tern on a pty.
+
+(defn start-tern!
+  "Tern with ENV on a pty of rows x cols: {:proc :screen :in}."
+  [tern env]
+  (let [scr (screen)
+        proc (p/process {:env env :in :stream :out :stream :err :inherit}
+                        "script" "-qfec" (str "stty rows " rows " cols " cols "; exec " tern) "/dev/null")
+        out (:out proc)]
+    (future
+      (let [buf (byte-array 65536)]
+        (loop [pending (byte-array 0)]
+          (let [k (.read out buf)]
+            (when (pos? k)
+              (let [bs (byte-array (+ (alength pending) k))
+                    _ (System/arraycopy pending 0 bs 0 (alength pending))
+                    _ (System/arraycopy buf 0 bs (alength pending) k)
+                    ;; Keep an incomplete UTF-8 sequence for the next read.
+                    cut (loop [j (alength bs) back 0]
+                          (if (or (zero? j) (> back 3)) (alength bs)
+                              (let [b (bit-and 0xff (aget bs (dec j)))]
+                                (cond (< b 0x80) (alength bs)
+                                      (>= b 0xc0) (let [need (cond (>= b 0xf0) 4 (>= b 0xe0) 3 :else 2)]
+                                                    (if (> need (inc back)) (dec j) (alength bs)))
+                                      :else (recur (dec j) (inc back))))))]
+                (swap! scr feed (String. bs 0 cut "UTF-8"))
+                (recur (java.util.Arrays/copyOfRange bs cut (alength bs)))))))))
+    {:proc proc :screen scr :in (:in proc)}))
+
+(defn type! [{:keys [in]} s]
+  (.write in (.getBytes ^String s "UTF-8"))
+  (.flush in)
+  (Thread/sleep 150))
+
+(defn wait-for
+  "Wait up to MS for (PRED screen-text); the text, or throw with the screen."
+  [{:keys [screen]} what pred & {:keys [ms] :or {ms 15000}}]
+  (let [end (+ (System/currentTimeMillis) ms)]
+    (loop []
+      (let [t (text screen)]
+        (cond (pred t) t
+              (> (System/currentTimeMillis) end) (throw (ex-info (str "timed out waiting for " what "\n" t) {:screen t}))
+              :else (do (Thread/sleep 100) (recur)))))))
+
+(defn has [re] #(re-find re %))
+
+;;; The controller and what it shows.
+
+(defn png
+  "A W x H RGB PNG of a red-to-blue gradient, as bytes."
+  [w h]
+  (let [chunk (fn [^String type ^bytes data]
+                (let [out (java.io.ByteArrayOutputStream.)
+                      tb (.getBytes type "US-ASCII")
+                      crc (doto (java.util.zip.CRC32.) (.update tb) (.update data))
+                      int4 (fn [n] (.write out (byte-array (map #(unchecked-byte (bit-shift-right n %)) [24 16 8 0]))))]
+                  (int4 (alength data)) (.write out tb) (.write out data) (int4 (.getValue crc))
+                  (.toByteArray out)))
+        ihdr (byte-array (map unchecked-byte [0 0 0 w 0 0 0 h 8 2 0 0 0]))
+        raw (byte-array (for [y (range h) b (cons 0 (mapcat (fn [x] [(quot (* 255 x) w) 60 (quot (* 255 y) h)]) (range w)))] (unchecked-byte b)))
+        ;; zlib with stored blocks: bb has no Deflater, and a PNG need not be small.
+        idat (let [out (java.io.ByteArrayOutputStream.)
+                   n (alength raw)
+                   [a b] (reduce (fn [[a b] x] (let [a (mod (+ a (bit-and 0xff x)) 65521)] [a (mod (+ b a) 65521)])) [1 0] raw)]
+               (.write out (byte-array (map unchecked-byte [0x78 0x01])))
+               (doseq [off (range 0 n 65535)
+                       :let [len (min 65535 (- n off))]]
+                 (.write out (byte-array (map unchecked-byte [(if (>= (+ off len) n) 1 0)
+                                                              (bit-and len 0xff) (bit-shift-right len 8)
+                                                              (bit-and (bit-not len) 0xff) (bit-and (bit-shift-right (bit-not len) 8) 0xff)])))
+                 (.write out raw off len))
+               (.write out (byte-array (map #(unchecked-byte (bit-shift-right (bit-or (bit-shift-left b 16) a) %)) [24 16 8 0])))
+               (.toByteArray out))
+        out (java.io.ByteArrayOutputStream.)]
+    (.write out (byte-array (map unchecked-byte [0x89 0x50 0x4e 0x47 0x0d 0x0a 0x1a 0x0a])))
+    (doseq [c [(chunk "IHDR" ihdr) (chunk "IDAT" idat) (chunk "IEND" (byte-array 0))]] (.write out ^bytes c))
+    (.toByteArray out)))
+
+(defn- jsonl! [file msgs]
+  (fs/create-dirs (fs/parent file))
+  (spit (str file) (str/join (map #(str (json/generate-string %) "\n") msgs)) :append true))
+
+(defn- controller!
+  "A controller on ROOT with a stub launch, a Router and one Worker with an
+  open ask: {:dir :conversations :stop :worker-call :state}."
+  [root]
+  (let [dir (str (fs/path root ".local" "share" "bbh" "super"))
+        conversations (str (fs/path root ".local" "share" "bbh" "conversations"))
+        tokens (atom {})
+        c ((requiring-resolve 'bbh.super/start!)
+           {:dir dir :conversations conversations :scan-ms 50
+            :launch {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path root "ws" (str (:thread w) "-" (:generation w))))))
+                     :open! (fn [spec] (swap! tokens assoc (:conversation spec) (:token spec)) "buf")
+                     :land! (fn [_] {:landed nil}) :retire! (constantly nil) :release! (constantly nil)}})
+        call (requiring-resolve 'bbh.super.client/call!)
+        owner (fn [cmd args] (let [r (call dir {:command cmd :args args})] (when (:error r) (throw (ex-info (pr-str r) r))) (:ok r)))]
+    (owner :register-router! {:conversation "router"})
+    (let [t (owner :thread! {:title "Tern e2e thread about larch"})
+          w (owner :start-worker! {:thread t :workflow :investigation :brief "e2e" :repo root})
+          worker-call (fn [cmd args] (call dir {:token (get @tokens (str "super-" (:id w))) :command cmd :args args}))]
+      (worker-call :ask! {:kind :question :text "q001 ship the larch?" :stopped true
+                          :options [{:id "y" :label "Yes"} {:id "n" :label "No"}] :recommended "y"})
+      {:dir dir :conversations conversations :thread t :worker (:id w) :conversation (:conversation w)
+       :owner owner :worker-call worker-call :state (:state c)
+       :stop #((requiring-resolve 'bbh.super/stop!) c)})))
+
+(defn- seed!
+  "Transcripts, a doc, an image and a stub view in ROOT."
+  [root {:keys [conversations conversation thread worker]}]
+  (jsonl! (fs/path conversations "router" "messages.jsonl")
+          [{:role "user" :content "[Mail 0000000001-o1] [phone] what is open?"}
+           {:role "assistant" :content (str "T1 waits on you. Its plan is in\n/tmp/tern-e2e-plan.html\nand the run is at\nhttps://example.org/run/1\n")}])
+  (jsonl! (fs/path conversations conversation "messages.jsonl")
+          [{:role "user" :content (str "[routed to " thread " " worker " from tern] look at the larch first")}
+           {:role "assistant" :content "Reading the larch notes."}])
+  (let [docs (fs/create-dirs (fs/path root ".local" "state" "bbh" "workflows" "run-1" "evidence"))]
+    (spit (str (fs/path docs "tern-e2e-doc.html"))
+          "<!doctype html><html><head><title>Tern e2e doc</title><meta name=\"description\" content=\"A doc the e2e opens\"><meta name=\"bbh-doc\" content=\"T1\"></head><body>e2e</body></html>"))
+  (let [b (fs/create-dirs (fs/path root "images" "2026-11-29" "batch-1"))]
+    (fs/write-bytes (fs/path b "larch.png") (png 64 64))
+    (spit (str (fs/path b "larch.edn")) (pr-str {:prompt "a larch at dawn"})))
+  (let [bin (fs/create-dirs (fs/path root ".local" "bin"))
+        view (fs/path bin "view")]
+    (spit (str view) (str "#!/bin/sh\necho \"$@\" >> " (fs/path root "viewed.txt") "\n"))
+    (fs/set-posix-file-permissions view "rwxr-xr-x")))
+
+;;; The steps.
+
+(defn- step [results what f]
+  (let [t0 (System/currentTimeMillis)
+        r (try (f) {:ok true} (catch Throwable e {:ok false :error (ex-message e)}))]
+    (println (if (:ok r) "ok  " "FAIL") what (str "(" (- (System/currentTimeMillis) t0) " ms)"))
+    (when-not (:ok r) (println (:error r)))
+    (swap! results conj (assoc r :step what))))
+
+(defn- display-shot!
+  "Tern on the Images view in Ghostty on a test display of its own, then a
+  screenshot, root/display.png, for a person or a model to look at."
+  [root env]
+  (let [td (fn [& xs] (apply p/shell {:out :string :err :string :continue true} "test-display" "--name" "tern-e2e" "--size" "1400x900" xs))
+        shot (str (fs/path root "display.png"))
+        envs (for [[k v] (-> env (assoc "TERN_BBH" "images") (dissoc "TERM")) :when (re-matches #"[A-Z_]+" k)] (str k "=" v))]
+    (td "start")
+    (try
+      (let [term (apply p/process {:out :discard :err :discard}
+                        "test-display" "--name" "tern-e2e" "exec" "--" "ghostty" "--window-decoration=false" "-e"
+                        "env" "-i" (concat envs [(or (System/getenv "BBH_TERN") "tern")]))]
+        (Thread/sleep 6000)
+        (td "exec" "--" "grim" shot)
+        (p/destroy-tree term))
+      (finally (td "stop")))
+    (when-not (fs/exists? shot) (throw (ex-info "no screenshot" {})))
+    (println "screenshot:" shot)))
+
+(defn- run! [root args]
+  (let [{:keys [thread worker conversations owner state stop] :as ctl} (controller! root)
+        results (atom [])]
+    (try
+      (seed! root ctl)
+      (let [env (merge (hermetic/env) (hermetic/dirs root)
+                       {"TERM" "xterm-256color" "TERN_BBH" "inbox" "SHELL" "/bin/sh"
+                        "TERN_BBH_SRC" (str (fs/path bbh-dir "src"))
+                        "BBH_IMAGE_DIR" (str (fs/path root "images"))
+                        "TERN_LEADER" "/dev/null"})
+            tern (start-tern! (or (System/getenv "BBH_TERN") "tern") env)
+            ex! (fn [cmd] (type! tern "\u001b") (type! tern (str ":" cmd "\r")))]
+        (try
+          (step results "the Inbox lists the thread and shows its ask"
+                #(wait-for tern "the ask" (has #"q001 ship the larch\?")))
+          (step results "[routed …] and the reply's path and URL show, nothing attached"
+                #(do (ex! "bbh-router")
+                     (wait-for tern "the Router" (has #"(?m)^\s*\d*\s+/tmp/tern-e2e-plan\.html$"))
+                     (wait-for tern "the URL" (has #"(?m)^\s*\d*\s+https://example\.org/run/1$"))))
+          (step results "what you write to the Router is queued as [tern]"
+                #(do (type! tern "i")
+                     (wait-for tern "the composer" (has #"To the Router"))
+                     (type! tern "hello from tern")
+                     (type! tern "\u000e")
+                     (wait-for tern "sent" (has #"sent to the Router"))
+                     (let [said (some (fn [row] (re-find #"\[tern\] hello from tern" (str row))) (vals (:outbox @state)))]
+                       (when-not said (throw (ex-info (str "no [tern] row in the outbox: " (pr-str (:outbox @state))) {}))))))
+          (step results "T1 ... from the Router's composer steers the Worker"
+                #(do (type! tern "i")
+                     (wait-for tern "the composer" (has #"To the Router"))
+                     (type! tern (str thread " check the roots too"))
+                     (type! tern "\u000e")
+                     (wait-for tern "sent" (has (re-pattern (str "sent to " worker " about " thread))))))
+          (step results "a Worker's transcript follows its messages.jsonl"
+                #(do (ex! "bbh-inbox")
+                     (wait-for tern "the Inbox" (has #"q001"))
+                     (type! tern "\r")
+                     (wait-for tern "the transcript" (has #"Reading the larch notes\."))
+                     (wait-for tern "the routed line" (has (re-pattern (str "\\* \\[routed to " thread " " worker " from tern\\] look at the larch first"))))
+                     (jsonl! (fs/path conversations (str "super-" worker) "messages.jsonl")
+                             [{:role "assistant" :content "Streamed line one about the roots."}])
+                     (wait-for tern "the first appended line" (has #"Streamed line one about the roots\.") :ms 5000)
+                     (jsonl! (fs/path conversations (str "super-" worker) "messages.jsonl")
+                             [{:role "assistant" :content "Streamed line two."}])
+                     (wait-for tern "the second appended line" (has #"Streamed line two\.") :ms 5000)))
+          (step results "an ask is answered with 1 and s"
+                #(do (ex! "bbh-inbox")
+                     (wait-for tern "the Inbox" (has #"q001"))
+                     (type! tern "\t")
+                     (type! tern "1")
+                     (wait-for tern "the pick" (has #"<- picked"))
+                     (type! tern "s")
+                     (wait-for tern "sent" (has (re-pattern (str "sent " thread))))
+                     (let [t (owner :thread {:id thread})]
+                       (when (some (fn [a] (= :open (:state a))) (:asks t))
+                         (throw (ex-info "the ask is still open" {}))))))
+          (step results "a doc opens from the Docs list"
+                #(do (ex! "bbh-docs")
+                     (wait-for tern "the doc" (has #"Tern e2e doc"))
+                     (type! tern "/tern-e2e-doc\r")
+                     (type! tern "\r")
+                     (let [f (fs/path root "viewed.txt")
+                           end (+ (System/currentTimeMillis) 5000)]
+                       (while (and (not (fs/exists? f)) (< (System/currentTimeMillis) end)) (Thread/sleep 100))
+                       (when-not (and (fs/exists? f) (str/includes? (slurp (str f)) "tern-e2e-doc.html"))
+                         (throw (ex-info "view did not get the doc" {}))))))
+          (step results "an image shows: a Kitty graphics command and its placeholder cells"
+                #(do (ex! "bbh-images")
+                     (wait-for tern "the batch" (has #"a larch at dawn"))
+                     (wait-for tern "placeholder cells" (has #"\x{10EEEE}"))
+                     (when-not (some (fn [a] (and (str/starts-with? a "G") (str/includes? a "a=T"))) (:apc @(:screen tern)))
+                       (throw (ex-info (str "no Kitty transmit: " (pr-str (take 3 (:apc @(:screen tern))))) {})))))
+          (finally
+            (spit (str (fs/path root "screen.txt")) (text (:screen tern)))
+            (p/destroy-tree (:proc tern))))
+        (when (some #{"--display"} args)
+          (step results "on the hidden display, Ghostty draws the image (screenshot)"
+                #(display-shot! root env))))
+      (finally (stop)))
+    @results))
+
+(defn- inside! [args]
+  (let [root (System/getenv inside-var)
+        results (run! root args)
+        failed (remove :ok results)]
+    (println (count results) "steps," (count failed) "failed; root" root)
+    (spit (str (fs/path root "results.edn")) (pr-str results))
+    (when (and (empty? failed) (not (some #{"--keep"} args))) (fs/delete-tree root))
+    (System/exit (if (empty? failed) 0 1))))
+
+(defn tern-bin
+  "The Tern to test: BBH_TERN, else tern on PATH, else the build in Tern's
+  checkout (TERN_DIR or ~/projects/editor), else nil."
+  []
+  (or (System/getenv "BBH_TERN")
+      (some-> (fs/which "tern") str)
+      (let [built (fs/path (or (System/getenv "TERN_DIR") (fs/path (System/getProperty "user.home") "projects" "editor")) "build" "tern")]
+        (when (fs/executable? built) (str built)))))
+
+(defn- outside! [args]
+  (when-not (tern-bin)
+    (binding [*out* *err*]
+      (println "bbh tern e2e: no Tern to test. Set BBH_TERN, put tern on PATH (make switch installs it), or build it in ~/projects/editor (zig build)."))
+    (System/exit 2))
+  (let [root (str (fs/create-temp-dir {:prefix "bbh-tern-e2e"}))]
+    (apply p/exec {:env (merge (hermetic/env) (hermetic/dirs root) {inside-var root}
+                              {"BBH_TERN" (tern-bin)}
+                              (let [sqlite (fs/path (System/getProperty "user.home") ".guix-home/profile/lib/libsqlite3.so.0")]
+                                (when (fs/exists? sqlite) {"BBH_SQLITE_LIB" (str sqlite)})))
+                   :dir bbh-dir}
+           "bb" "--config" (str (fs/path bbh-dir "bb.edn")) (str "-Duser.home=" root)
+           "-m" "bbh.tern-e2e" args)))
+
+(defn -main [& args]
+  (if (System/getenv inside-var) (inside! args) (outside! args)))

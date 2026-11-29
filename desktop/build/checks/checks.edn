@@ -184,6 +184,11 @@
    :paths ["desktop/configs/doom/{agent-shell,bbh-super}.el" "desktop/build/bbh/test/bombadil/**"
            "desktop/build/bbh/test/bbh/bombadil.clj" "modules/engstrand/packages/bombadil.scm"]
    :slow ["cd desktop/build/bbh && bb test:bombadil --view inbox --time 120 && bb test:bombadil --view worker --time 120"]}
+  {:name "bbh tern frontend"
+   :paths ["desktop/build/bbh/src/bbh/super/{frontend,host,pane,notify,client}.clj" "desktop/build/bbh/test/bbh/tern_e2e.clj"
+           "desktop/build/bbh/test/bombadil/inbox-tern.ts" "modules/engstrand/packages/tern.scm" "modules/engstrand/features/bbh-web.scm"]
+   :checks ["cd desktop/build/bbh && bb test:tern-e2e"]
+   :slow ["cd desktop/build/bbh && bb test:tern-e2e --display && bb test:bombadil --view inbox --frontend tern --time 120"]}
   {:name "bbh inbox"
    :paths ["desktop/build/bbh/src/bbh/{inbox,main,models,repl,session,transcript}.clj"
            "desktop/build/bbh/test/bbh/inbox_*.clj" "desktop/build/bbh/test/agent-shell-test.el"
