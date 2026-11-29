@@ -168,16 +168,13 @@
       (finally (stop)))))
 
 (defn- in-display
-  "Re-run this check inside a test display when it is not in one, and on
-  Babashka when on fastbb, which has no WebSocket client for Chrome's
-  DevTools (T256)."
+  "Re-run this check inside a test display when it is not in one."
   []
-  (let [display? (System/getenv "TEST_DISPLAY")
-        fastbb? (find-ns 'fastbb.impl)]
-    (when (or fastbb? (not display?))
+  (let [display? (System/getenv "TEST_DISPLAY")]
+    (when-not display?
       (let [again ["bb" "--config" (System/getProperty "babashka.config") "test:jj-e2e"]
-            {:keys [exit]} (apply p/shell {:continue true :extra-env {"FBB_ROUTE" "bb"}}
-                                  (if display? again (into ["test-display" "--name" "bbh-jj" "--size" "1280x900" "--"] again)))]
+            {:keys [exit]} (apply p/shell {:continue true}
+                                  (into ["test-display" "--name" "bbh-jj" "--size" "1280x900" "--"] again))]
         (System/exit exit)))))
 
 (defn -main [& _]
