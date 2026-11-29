@@ -62,8 +62,8 @@
 (fs/create-dirs cfg)
 (doseq [f (fs/glob (str here "/desktop/configs/hypr") "*.lua")] (fs/copy f (str cfg "/" (fs/file-name f))))
 (spit (str cfg "/startup.lua") "-- no startup in the check\n")
-(fs/create-dirs (str work "/config/kanata"))
-(spit (str work "/config/kanata/apps.edn") (pr-str {"kt.term" "terminal"}))
+(fs/create-dirs (str work "/config/keybindings"))
+(spit (str work "/config/keybindings/remap.edn") (pr-str {:apps {"kt.term" :terminal}}))
 (sh user-env "hyprctl" "eval" (str "hl.window_rule({ name = \"test-display-nested-hyprland\", match = { class = \"^aquamarine$\" }, "
                                     "workspace = \"special:test-display silent\", no_initial_focus = true })"))
 (def before (set (map :instance (instances))))

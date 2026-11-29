@@ -1,6 +1,8 @@
 #!/usr/bin/env bb
 ;; Run kanata.kbd chord tests in kanata's simulator, built once from the tag that
-;; matches the Guix kanata (desktop/build/keybindings/kanata-test.bb).
+;; matches the Guix kanata (desktop/build/keybindings/kanata-test.bb). With --sim, it
+;; only prints the simulator's path and the LD_LIBRARY_PATH it needs, for keyway's
+;; differential test (desktop/build/keyway/check.bb).
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def version "1.11.0")
@@ -26,6 +28,10 @@
   (let [{:keys [exit out]} (p/sh guix "shell" "gcc-toolchain" "--" "gcc" "-print-file-name=libgcc_s.so.1")]
     (when-not (zero? exit) (die "guix shell gcc-toolchain failed: cannot find libgcc_s for the simulator"))
     (str (fs/parent (fs/canonicalize (str/trim out))))))
+
+(when (= "--sim" (first *command-line-args*))
+  (println sim libgcc-dir)
+  (System/exit 0))
 
 (System/exit (:exit (p/shell {:continue true :extra-env {"LD_LIBRARY_PATH" libgcc-dir}}
                              "bb" "desktop/build/keybindings/kanata-test.bb" sim)))

@@ -45,17 +45,23 @@
   (let [cmd (str/replace cmd #"^~" (str (fs/home)))]
     (p/process {:out :discard :err :discard} "setsid" "-f" "sh" "-c" cmd)))
 
-(defn kanata-layer [app-id]
-  (let [f (str (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "/kanata/apps.edn")]
-    (get (try (edn/read-string (slurp f)) (catch Exception _ {})) app-id "base")))
+(defn kanata-layer
+  "kanata's layer for APP-ID: remap.edn's :apps, whose app names are kanata's layers."
+  [app-id]
+  (let [f (str (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "/keybindings/remap.edn")]
+    (name (get (try (:apps (edn/read-string (slurp f))) (catch Exception _ {})) app-id :base))))
 
+;; keyway (T259) when its socket exists, which looks the app up itself; else kanata.
 (defn tell-kanata! [app-id]
   (future
-    (try (with-open [s (java.net.Socket. "127.0.0.1" 7333)]
-           (doto (.getOutputStream s)
-             (.write (.getBytes (str (json/generate-string {:ChangeLayer {:new (kanata-layer app-id)}}) "\n")))
-             (.flush)))
-         (catch Exception e (log "kanata:" (ex-message e))))))
+    (if (fs/exists? (or (System/getenv "KEYWAY_SOCKET") "/run/keyway.sock"))
+      (let [{:keys [exit err]} (p/sh {:continue true} "keyway" "focus" (str app-id))]
+        (when-not (zero? exit) (log "keyway:" err)))
+      (try (with-open [s (java.net.Socket. "127.0.0.1" 7333)]
+             (doto (.getOutputStream s)
+               (.write (.getBytes (str (json/generate-string {:ChangeLayer {:new (kanata-layer app-id)}}) "\n")))
+               (.flush)))
+           (catch Exception e (log "kanata:" (ex-message e)))))))
 
 (defn effect! [[kind a]]
   (case kind

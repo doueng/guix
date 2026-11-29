@@ -48,8 +48,8 @@
 (spit (str cfg "/startup.lua") "-- no startup in the check\n")
 (spit (str cfg "/hyprland.lua") (str (slurp (str cfg "/hyprland.lua"))
                                     "\nhl.device({ name = \"hl-virtual-keyboard-wtype\", resolve_binds_by_sym = true })\n"))
-(fs/create-dirs (str work "/config/kanata"))
-(spit (str work "/config/kanata/apps.edn") (pr-str {"kt.term" "terminal"}))
+(fs/create-dirs (str work "/config/keybindings"))
+(spit (str work "/config/keybindings/remap.edn") (pr-str {:apps {"kt.term" :terminal}}))
 (fs/create-sym-link (str work "/config/keybindings") (str repo "/desktop/configs/keybindings"))
 (outer "hyprctl" "eval" (str "hl.window_rule({ name = \"test-display-nested-hyprland\", match = { class = \"^aquamarine$\" }, "
                              "workspace = \"special:test-display silent\", no_initial_focus = true })"))

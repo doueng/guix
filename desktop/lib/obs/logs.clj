@@ -32,7 +32,7 @@
        :files (vec (take 20 (g (str data-dir "/bbh/conversations") "*/jobs/*.log")))}
       {:name "bbh-events" :what "bbh super's event log (SQLite); use obs events" :files []}
       {:name "earlyoom-kills" :what "processes earlyoom killed" :ts :iso :files ["/var/log/earlyoom-kills.log"]}]
-     (for [n ["messages" "secure" "debug" "guix-daemon.log" "earlyoom.log" "kanata.log" "tailscaled.log" "dbus-daemon.log" "ntpd.log"]]
+     (for [n ["messages" "secure" "debug" "guix-daemon.log" "earlyoom.log" "keyway.log" "kanata.log" "tailscaled.log" "dbus-daemon.log" "ntpd.log"]]
        {:name (str "system:" (str/replace n #"\.log$" "")) :what "syslog and system daemons (root only)" :ts :syslog
         :files [(str "/var/log/" n)]}))))
 

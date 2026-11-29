@@ -1,0 +1,76 @@
+;; keyway's remaps for the M1's keyboard (desktop/build/keyway). This is the port of
+;; desktop/kanata.kbd, which stays as the fallback; bb desktop/build/keyway/diff.bb
+;; feeds the same key sequences to both and compares what applications receive.
+;;
+;; An action is a key keyword, :none, a vector of keys pressed together, or
+;;   [:tap-hold TAP HOLD]        TAP when released alone within :hold-ms, else HOLD.
+;;                               Another key's press or a trackpad touch means HOLD.
+;;   [:while-held KEY LAYER]     hold KEY and look keys up in LAYER first
+;;   [:unmod MODS KEY ...]       release the held MODS, press the keys, restore MODS
+;;   [:fork A B MODS]            B when any of MODS is held, else A
+;;   [:app {APP ACTION ...} A]   the focused app's ACTION, else A
+;;   [:macro STEP ...]           tap each step in turn; a number pauses that many ms
+;; Keys a layer leaves out fall through to :base, then to themselves.
+{:device "/dev/input/by-path/platform-23510c000.spi-event-kbd"
+ :trackpad "/dev/input/by-path/platform-23510c000.spi-event-mouse"
+ ;; Holding Left Ctrl, Space and Escape together frees the keyboard.
+ :escape [:lctl :spc :esc]
+ :hold-ms 200
+ ;; Window classes, from Hyprland's focus events or riverwm, to app layers.
+ :apps {"jetbrains-idea" :intellij
+        "com.mitchellh.ghostty" :terminal
+        "dev.engstrand.Rex" :terminal}
+ :mods {:meta [:lmet :rmet]
+        :alt [:lalt :ralt]
+        :ctrl [:lctl :rctl]
+        :shift [:lsft :rsft]
+        :meta+shift [:lmet :rmet :lsft :rsft]}
+ :layers
+ {:base {:caps [:tap-hold :esc :lctl]
+         :lsft [:tap-hold [:lsft :9] :lsft]
+         :rsft [:tap-hold [:lsft :0] :rsft]
+         :lalt [:while-held :lalt :alt]
+         :ralt [:while-held :ralt :alt]
+         :lmet [:while-held :lmet :cmd]
+         :rmet [:while-held :rmet :cmd]
+         :sleep :micmute}
+  ;; The app is read when the key is pressed, so Cmd held from a terminal into
+  ;; Chrome still gives Ctrl+T. In terminals Ctrl+Z would suspend the job.
+  :cmd {:c [:unmod :meta :lctl :ins]
+        ;; Cmd+Caps+V stays Super+Ctrl+V for Hyprland: clipboard history.
+        :v [:fork [:unmod :meta :lsft :ins] :v :ctrl]
+        :x [:unmod :meta :lsft :del]
+        :z [:app {:terminal :none
+                  :intellij [:unmod :meta :lctl :z]}
+            [:fork [:unmod :meta :lctl :z] [:unmod :meta+shift :lctl :y] :shift]]
+        :a [:unmod :meta :lctl :a]
+        :s [:unmod :meta :lctl :s]
+        ;; f stays Super+F, which Hyprland runs as winhint. Ctrl+F (Caps+F) still finds.
+        :w [:app {:terminal :none} [:unmod :meta :lctl :w]]
+        :q [:unmod :meta :lctl :q]
+        :n [:unmod :meta :lctl :n]
+        :t [:app {:terminal :none} [:unmod :meta :lctl :t]]
+        :r [:unmod :meta :lctl :r]
+        ;; fish ignores Shift+Home, so terminals delete to the line start with Ctrl+U,
+        ;; which fish, Pi, and Neovim and Doom insert mode share.
+        :bspc [:app {:terminal [:unmod :meta :lctl :u]}
+               [:macro [:unmod :meta :lsft :home] 40 [:unmod :meta :bspc]]]
+        :1 [:unmod :meta :lctl :1]
+        :2 [:unmod :meta :lctl :2]
+        ;; Cmd+Shift+3 and Cmd+Shift+4 take screenshots as on macOS, through Print
+        ;; rather than a Ctrl chord that applications own.
+        :3 [:fork [:unmod :meta :lctl :3] [:unmod :meta+shift :prnt] :shift]
+        :4 [:fork [:unmod :meta :lctl :4] [:unmod :meta :prnt] :shift]
+        :5 [:unmod :meta :lctl :5]
+        :6 [:unmod :meta :lctl :6]
+        :7 [:unmod :meta :lctl :7]
+        :8 [:unmod :meta :lctl :8]
+        :9 [:unmod :meta :lctl :9]
+        :0 [:unmod :meta :lctl :0]
+        :h [:unmod :meta :left]
+        :j [:unmod :meta :down]
+        :k [:unmod :meta :up]
+        :l [:unmod :meta :right]}
+  :alt {:bspc [:unmod :alt :lctl :bspc]
+        :left [:unmod :alt :lctl :left]
+        :right [:unmod :alt :lctl :right]}}}

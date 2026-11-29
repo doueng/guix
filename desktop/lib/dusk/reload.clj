@@ -11,9 +11,10 @@
 
 (def sources
   "Repo globs of every file Dusk's bb loads: its runtime, the shell config, and
-  what desktop/lib/dusk/session.clj loads for kanata's layer, the which-key panel
-  and the launcher. leader.edn and kanata's apps.edn are not here: keyleader and
-  hyprkan read them again on each event, so a change to them needs no reload.
+  what desktop/lib/dusk/session.clj loads for the keyboard's app layer, the
+  which-key panel and the launcher. leader.edn and remap.edn are not here:
+  keyleader and keyway read them again (keyway on keyway reload), so a change to
+  them needs no Dusk reload.
   desktop/build/dusk/session_test.bb checks this against what a bb really loads."
   ["desktop/build/dusk/runtime/**" "desktop/configs/dusk/**"
    "desktop/lib/dusk/**" "desktop/lib/hypr/**" "desktop/lib/keylog.clj" "desktop/lib/mux.clj"

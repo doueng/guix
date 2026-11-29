@@ -4,8 +4,9 @@
 
 | Context | Family | Owner |
 | --- | --- | --- |
-| Physical keyboard | Caps held for Ctrl, Caps tapped for Esc, Shift tapped for parentheses, Cmd rewrites | `desktop/kanata.kbd` |
-| Per-application Cmd chords | Kanata layer for the focused window class | `kanata/apps.edn`, `desktop/bin/hyprkan` |
+| Physical keyboard | Caps held for Ctrl, Caps tapped for Esc, Shift tapped for parentheses, Cmd rewrites | `remap.edn`, run by keyway (`desktop/build/keyway`); `desktop/kanata.kbd` is the fallback |
+| Per-application Cmd chords | The app `remap.edn`'s `:apps` names for the focused window class | `remap.edn`, `desktop/bin/hyprkan` |
+| Synthetic keys and clicks for tests, Workers and the launcher | `keyway key`, `type`, `chord`, `move`, `click` over `/run/keyway.sock` | keyway; ydotool under the fallback |
 | Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | `hypr/hyprland.lua`, `bbh say` |
 | Desktop discovery | Cmd+/ | `desktop/bin/keyguide` and `bindings.edn` |
 | Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the ghostty-rex sidecar, generated files |
@@ -29,9 +30,9 @@ Cmd chords can differ per application. See [Application layers](#application-lay
 
 ## Application layers
 
-Kanata owns the keyboard. `desktop/kanata.kbd` turns each Cmd chord into the Linux chord for the same command, such as Cmd+C into Ctrl+Insert. Cmd chords it does not list reach Hyprland as Super chords.
-An application whose native chord differs gets its own layer. That layer lists only the Cmd keys that differ and falls through to the shared ones.
-Dusk's bb process follows Hyprland's focus events (`desktop/lib/dusk/session.clj`, with `hyprkan`'s code). It switches kanata to the layer that `~/.config/kanata/apps.edn` names for the focused window class, and to `base` for every other window. In the river session, riverwm does the same.
+keyway owns the keyboard (`desktop/build/keyway`, T259). `remap.edn` turns each Cmd chord into the Linux chord for the same command, such as Cmd+C into Ctrl+Insert. Cmd chords it does not list reach Hyprland as Super chords. kanata, with `desktop/kanata.kbd`, is the fallback; `desktop/build/keyway/README.md` says how to switch.
+An application whose native chord differs gets an `[:app ...]` case on the Cmd keys that differ; the others are shared.
+Dusk's bb process follows Hyprland's focus events (`desktop/lib/dusk/session.clj`, with `hyprkan`'s code) and sends keyway the focused window's class (`keyway focus CLASS`), which `:apps` maps to an app, `base` for every other window. Under kanata it sends the layer of the same name. In the river session, riverwm does the same.
 
 | Window class | Layer | Change |
 | --- | --- | --- |
@@ -40,9 +41,9 @@ Dusk's bb process follows Hyprland's focus events (`desktop/lib/dusk/session.clj
 
 Emacs runs inside Ghostty and the Rex window, so Hyprland sees only the terminal's class. A layer cannot single out Emacs or any other terminal program.
 `mux-terminal` starts the Rex window, a Ghostty with its own class. Cmd+Y, Cmd+Return and Cmd+B find it by that class, so they never type into another Ghostty window.
-`hyprkan layer` prints kanata's active layer. After a system switch, `hyprkan reload` makes kanata reread `/etc/kanata/kanata.kbd` without root.
-Hold Left Ctrl, Space and Escape together to stop kanata if a change breaks typing.
-`bb desktop/build/keybindings/kanata-check.bb` replays chords through kanata's simulator and checks that every layer in `apps.edn` exists.
+`hyprkan layer` prints the active app layer. `hyprkan reload` (or `keyway reload`) rereads the remaps without root.
+Hold Left Ctrl, Space and Escape together to free the keyboard if a change breaks typing; press them again to give it back to keyway.
+`bb desktop/build/keybindings/kanata-check.bb` replays chords through kanata's simulator and checks that every app in `remap.edn` is a kanata layer; `cd desktop/build/keyway && bb check` replays the same chords and 1000 random sequences through both and compares them.
 
 ## One leader grammar
 

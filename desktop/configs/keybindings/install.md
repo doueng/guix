@@ -39,12 +39,13 @@ The existing inventory command also includes native application bindings.
 ## Add an application layer
 
 1. Focus the application and read its class from `hyprctl -j activewindow`.
-2. In `desktop/kanata.kbd`, add an empty `deflayermap` named for the application, like `intellij`. For each Cmd key whose chord differs there, add a `((base-layer <name>))` branch to that key's `switch` in the `cmd` layer, on one line. A separate Cmd layer would be chosen when Cmd goes down and would stay active after focus moves while Cmd is held.
-3. Map the class to the new layer in `desktop/configs/kanata/apps.edn`.
-4. Add a case for each changed chord to `desktop/build/keybindings/kanata-test.bb`, then run `bb desktop/build/keybindings/kanata-check.bb`.
-5. Run `make switch`. It ends with `hyprkan reload`, because kanata rereads `/etc/kanata/kanata.kbd` only then or when it restarts.
+2. Map the class to an app name in `:apps` of `desktop/configs/keybindings/remap.edn`, like `:intellij`.
+3. For each Cmd key whose chord differs there, give that key's action in the `:cmd` layer an `[:app {:name ACTION} DEFAULT]` case. The app is read when the key is pressed, so Cmd held across a focus change still uses the app it was pressed in.
+4. While kanata is the fallback, mirror the change in `desktop/kanata.kbd`: an empty `deflayermap` named for the app and a `((base-layer <name>))` branch in the key's `switch`.
+5. Add a case for each changed chord to `desktop/build/keybindings/kanata-test.bb`, then run `cd desktop/build/keyway && bb check`, which replays every case through kanata and keyway and compares them.
+6. Run `keyway reload`. keyway reads `~/.config/keybindings/remap.edn` in place, so no switch is needed.
 
-`hyprkan` rereads `apps.edn` on every focus change, so a class change that reuses an existing layer needs only step 3.
+keyway looks the class up on every focus change, so a class that reuses an existing app needs only step 2 and `keyway reload`.
 
 ## Add Vimium aliases without replacing settings
 

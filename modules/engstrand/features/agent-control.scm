@@ -1,4 +1,5 @@
 (define-module (engstrand features agent-control)
+  #:use-module (engstrand features input)
   #:use-module (engstrand features packages)
   #:use-module (gnu home services)
   #:use-module (gnu packages window-management)
@@ -7,6 +8,7 @@
   #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
   #:use-module (rde system services admin)
+  #:use-module (srfi srfi-1)
   #:export (feature-familiar-agent-control))
 
 ;;; Root equivalents stay out: reconfigure builds whatever the writable repo describes, and
@@ -20,7 +22,8 @@
     (list (shepherd-service
            (provision '(ydotoold))
            (requirement '(udev kernel-module-loader))
-           (documentation "Inject input upstream of kanata for the user.")
+           (documentation "Inject input upstream of kanata for the user (keyway's fallback).")
+           (auto-start? (eq? %remapper 'kanata))
            (start #~(let ((user (getpwnam "engstrand")))
                       (make-forkexec-constructor
                        (list #$(file-append ydotool "/bin/ydotoold")
@@ -36,7 +39,10 @@
 
 ;; NetworkManager and iwd stay out: restarting them restarts ssh-daemon.
 (define %restartable-services
-  '("bluetooth" "kanata" "ntpd" "tailscaled" "upower-daemon" "ydotoold"))
+  '("bluetooth" "kanata" "keyway" "ntpd" "tailscaled" "upower-daemon" "ydotoold"))
+
+;; Swapping keyway for its fallback and back (features/input.scm).
+(define %swappable-services '("kanata" "keyway" "ydotoold"))
 
 (define %agent-sudoers
   (simple-service 'familiar-agent-sudoers sudoers-service-type
@@ -49,7 +55,11 @@
                           (string-append %guix " offload status /etc/guix/machines.scm"))
                     (map (lambda (service)
                            (string-append %herd " restart " service))
-                         %restartable-services))
+                         %restartable-services)
+                    (append-map (lambda (service)
+                                  (list (string-append %herd " start " service)
+                                        (string-append %herd " stop " service)))
+                                %swappable-services))
             ", ")))))
 
 (define (feature-familiar-agent-control)

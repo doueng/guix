@@ -19,8 +19,8 @@ Use `keyguide --list` for the curated discovery menu.
 
 1. Name the action's scope and frequency. If the action exists in more than one of Neovim, Doom, IntelliJ, Rex, and the desktop, it belongs in `desktop/configs/keybindings/leader.edn`. Give it the same leader keys in every context that has it. The most frequent actions take one key after the leader, as Doom's `,` `` ` `` and `.` do. Rarer ones go under the group for their object. Record `:doom-match` for any sequence that upstream Doom also binds.
 2. Check at least three candidate chords in the relevant family.
-3. Trace candidates through `desktop/kanata.kbd`, including the layer `kanata/apps.edn` picks for the focused window, before checking Hyprland and the application.
-4. Inspect `hyprctl -j binds` and exercise the chord through `ydotool` before declaring it reachable. After a leader change, `keyleader --verify-hypr` confirms that Hyprland loaded the generated submaps in order.
+3. Trace candidates through `desktop/configs/keybindings/remap.edn` (keyway), including the app its `:apps` picks for the focused window, before checking Hyprland and the application. `keyway sim` replays a chord: `echo 'd:lmet t:10 d:c t:10 u:c t:10 u:lmet' | keyway sim -c desktop/configs/keybindings/remap.edn`.
+4. Inspect `hyprctl -j binds` and exercise the chord through `keyway key` (codes as ydotool's) before declaring it reachable. After a leader change, `keyleader --verify-hypr` confirms that Hyprland loaded the generated submaps in order.
 5. Put desktop window and workspace actions in `desktop/configs/keybindings/bindings.edn`.
 6. Regenerate `desktop/configs/hypr/keybindings.lua` with `bb desktop/build/keybindings/generate.bb`.
 7. Keep editor, browser, shell, and multiplexer actions in their native configuration.
@@ -34,7 +34,7 @@ Hard constraints override the score.
 
 - Ctrl+Alt is desktop control. Add Shift for the corresponding move action.
 - Plain Alt belongs to applications. Do not globally consume Emacs M-f. The exceptions are Alt+Space, the local prefix, Alt+W, which closes a window (so M-w is shadowed), Alt+E, which toggles Chrome's tab list and reaches every other window unchanged (`hypr/keys.lua`), and Alt and Alt+Shift digits, which focus and move to workspaces by request.
-- Cmd is partly rewritten by kanata. Cmd+S becomes Ctrl+S and Cmd+L becomes Right. Do not assume physical Cmd means Super. In Ghostty and the Rex window the `terminal` layer sends nothing for Cmd+Z, Cmd+Shift+Z, Cmd+W and Cmd+T, because their Ctrl chords suspend or edit there. `hyprkan` reads `apps.edn` live, but kanata reads `kanata.kbd` only after `make switch`, so do not point `apps.edn` at a layer before the switch installs it.
+- Cmd is partly rewritten by keyway's remap.edn. Cmd+S becomes Ctrl+S and Cmd+L becomes Right. Do not assume physical Cmd means Super. In Ghostty and the Rex window the `terminal` layer sends nothing for Cmd+Z, Cmd+Shift+Z, Cmd+W and Cmd+T, because their Ctrl chords suspend or edit there. keyway reads `remap.edn` in place on `keyway reload`. While kanata is the fallback, mirror a change in `kanata.kbd`; `cd desktop/build/keyway && bb check` compares the two.
 - The Rex window runs in the Ghostty class `dev.engstrand.Rex`, started by `desktop/bin/mux-terminal`. Target it by that class, never by `com.mitchellh.ghostty`, which every other Ghostty window shares.
 - Check upstream defaults on the real surface. `ghostty +list-keybinds` lists what Ghostty consumes before a program sees it.
 - Caps held is Ctrl. Caps tapped is Escape. Keep that escape path available.

@@ -200,7 +200,7 @@ document.getElementById('filter').addEventListener('input', e => {
         (table ["Chord" "Action"] (for [[c a] hypr] [[:code c] [:code a]]))
 
         [:h2 "kanata layers"]
-        [:p "hyprkan switches the base layer by window class from kanata/apps.edn. Cmd and Alt layers apply while those keys are held."]
+        [:p "hyprkan sends keyway the window class, which remap.edn's :apps maps to an app. Cmd and Alt layers apply while those keys are held."]
         (for [[layer entries] kanata]
           (list [:h3 layer] (table ["Key" "Action" "Note"] (for [[k a c] entries] [[:code k] [:code a] c]))))
 

@@ -156,7 +156,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
                       (prefer-regexp
                        "^(bb|ld-linux-aarch6|claude|java|chromium|headless_shell)$")
                       (avoid-regexp
-                       "^(Hyprland|start-hyprland|Xwayland|X|\\.sddm.*|\\.?emacs.*|kanata|rex|shepherd|pipewire.*|wireplumber|elogind|dbus-daemon|guix-daemon)$")
+                       "^(Hyprland|start-hyprland|Xwayland|X|\\.sddm.*|\\.?emacs.*|kanata|keyway|rex|shepherd|pipewire.*|wireplumber|elogind|dbus-daemon|guix-daemon)$")
                       (memory-report-interval 60)
                       (send-notification-command %earlyoom-kill-hook)))
             (service btrfs-scrub-service-type

@@ -204,6 +204,17 @@
    :paths ["desktop/bin/rexctl" "desktop/lib/rexctl.clj" "desktop/build/rexctl/**" "desktop/pi/agent/skills/rexmux/**"]
    :checks ["make lint" "bb desktop/build/rexctl/test.bb" "bb desktop/build/rexctl/test.bb --live"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/rexmux"]}
+  ;; keyway (T259): the M1's key remapper and synthetic input, a Zig daemon with
+  ;; kanata as its fallback. check builds it, runs its unit tests, the
+  ;; differential test against kanata-sim and the property tests.
+  {:name "keyway"
+   :paths ["desktop/build/keyway/**" "desktop/configs/keybindings/remap.edn" "desktop/kanata.kbd"
+           "desktop/build/keybindings/kanata-test.bb" "desktop/build/keybindings/kanata-check.bb"
+           "modules/engstrand/packages/keyway.scm" "modules/engstrand/features/input.scm"]
+   :checks ["cd desktop/build/keyway && FAST=1 bb check" "cd desktop/build/keyway && bb verify:quint"
+            "cd desktop/build/pbt && bb replay keyway-engine"]
+   :slow ["cd desktop/build/keyway && bb check" "cd desktop/build/keyway && bb verify:quint-mc"
+          "test-display -- bb desktop/build/keyway/e2e.bb"]}
   {:name "pbt"
    :paths ["desktop/build/pbt/**" "desktop/pi/agent/skills/agentic-pbt/**"
            "desktop/build/bbh/test/bbh/gens/**" "desktop/build/bbh/test/bbh/workers_mbt_test.clj" "desktop/build/bbh/test/bbh/pause_mbt_test.clj"
@@ -214,7 +225,7 @@
            "desktop/build/ghostty-rex/test/rexg/stream_test.clj" "desktop/build/ghostty-rex/test/rexg/resize_mbt_test.clj"
            "desktop/build/ghostty-rex/src/rexg/rex.clj" "desktop/build/ghostty-rex/verify/quint/resize.qnt"
            "desktop/build/ghostty-rex/test/rexg/replies_test.clj" "desktop/build/ghostty-rex/src/rexg/replies.clj"
-           "desktop/build/rexmux/verify/quint/rexmux.qnt"]
+            "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/keyway/test/**"]
    :checks ["make lint" "cd desktop/build/pbt && bb test"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]
    :slow ["cd desktop/build/pbt && bb mbt rexg-connect-mbt --traces 200" "cd desktop/build/pbt && bb mbt bbh-workers-mbt --traces 200"

@@ -182,12 +182,18 @@
       (recur (dec tries))))
   (Thread/sleep 50))
 
+(defn synthetic
+  "The command that types for us: keyway (T259) when it runs, else ydotool, its
+  fallback. Both take `key CODE:VALUE ...` and `type TEXT`."
+  [& args]
+  (into [(if (fs/exists? (or (System/getenv "KEYWAY_SOCKET") "/run/keyway.sock")) "keyway" "ydotool")] args))
+
 (defn type-keys!
   "Send keys to the focused window."
   [{:keys [type chord]}]
   (await-keyboard!)
-  (cond chord @(p/process (into ["ydotool" "key"] (keyleader/chord-events chord)))
-        type @(p/process ["ydotool" "type" type])))
+  (cond chord @(p/process (apply synthetic "key" (keyleader/chord-events chord)))
+        type @(p/process (synthetic "type" type))))
 
 (defn rex-entries
   "The Rex window's commands: leader.edn's, under Alt+Space, then every other

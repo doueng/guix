@@ -1,5 +1,8 @@
 ;; Holding Left Ctrl, Space and Escape together stops kanata and frees the keyboard.
+;; keyway (desktop/configs/keybindings/remap.edn) is the port of this file; kanata
+;; is its fallback. Started while keyway runs, it must not grab keyway's keyboard.
 (defcfg
+  linux-dev-names-exclude "keyway:keyway pointer"
   process-unmapped-keys yes
   delegate-to-first-layer yes
   linux-continue-if-no-devs-found yes)

@@ -1,0 +1,26 @@
+[{:verdict :baseline,
+  :by :W359,
+  :at "2026-11-29T13:28:52.247451Z",
+  :note
+  "T259: first generator: valid press/release sequences over the remapped keys, apps, touches",
+  :generator-sha "08f43437d855b55b",
+  :property-sha "f2eab83e79473689",
+  :metrics
+  {:labels
+   [:cmd-backspace-macro
+    :cmd-copy-or-paste
+    :escape-key
+    :escape-tapped
+    :paren-tapped
+    :screenshot
+    :touch-made-hold],
+   :states 103,
+   :transitions 1017,
+   :coverage 0,
+   :histories 417,
+   :ngrams 136,
+   :coverage-total 0,
+   :trials 450,
+   :ms 924,
+   :failures []},
+  :round 0}]

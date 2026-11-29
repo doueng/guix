@@ -1,6 +1,6 @@
 {:layers
  [["Keyboard" "The physical MacBook keys."]
-  ["kanata" "Caps tapped is Escape and held is Ctrl. Shift tapped types a parenthesis. Cmd chords become Linux chords, and an application layer from kanata/apps.edn can change them per window class."]
+  ["kanata" "Caps tapped is Escape and held is Ctrl. Shift tapped types a parenthesis. Cmd chords become Linux chords, and an app from remap.edn's :apps can change them per window class."]
   ["Hyprland" "Ctrl+Alt chords, the Alt+Space leader submap and the remaining Super (Cmd) chords. It sees window classes, not the program inside a terminal."]
   ["Ghostty" "Its own bindings and defaults, such as Ctrl+minus for the font size. Everything else goes to the program, or in the Rex window (class dev.engstrand.Rex) to the ghostty-rex client."]
   ["Rex (ghostty-rex)" "The Alt+Space prefix, Ctrl+digits and bare Ctrl+h/j/k/l. It forwards those four to a program that keeps them under leader.edn's :terminal :keeps."]

@@ -100,7 +100,7 @@
 
 (def defined-layers
   (set (map second (re-seq #"\(deflayermap \(([^)\s]+)\)" (slurp config)))))
-(def app-layers (vals (edn/read-string (slurp (str root "/desktop/configs/kanata/apps.edn")))))
+(def app-layers (map name (vals (:apps (edn/read-string (slurp (str root "/desktop/configs/keybindings/remap.edn")))))))
 
 (def failures
   (concat
@@ -109,7 +109,7 @@
          :when (not= expected actual)]
      (str label "\n  expected " expected "\n  actual   " actual))
    (for [layer app-layers :when (not (defined-layers layer))]
-     (str "apps.edn names layer " layer ", which kanata.kbd does not define"))))
+     (str "remap.edn's :apps names layer " layer ", which kanata.kbd does not define"))))
 
 (if (seq failures)
   (do (run! println failures) (System/exit 1))
