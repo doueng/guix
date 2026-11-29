@@ -42,16 +42,32 @@
                     (folded shepherd-root-service-type)))
               string<?))
 
-(define errors
+;; A #f in a profile, such as an (and cond pkg) or a package whose checkout
+;; is missing, fails deep in gexp lowering as struct-vtable #f.  Name it here.
+;; make runs this with HOME unset, as under sudo, where make switch evaluates.
+(define (profile-errors where packages)
   (filter-map
-   (lambda (fs)
-     (match (flag-words fs)
-       (() #f)
-       (words
-        (format #f "~a: options ~s are mount(8) flags; use (flags '~s)"
-                (file-system-mount-point fs) words
-                (filter-map (lambda (word) (assoc-ref %flag-words word)) words)))))
-   (operating-system-file-systems os)))
+   (lambda (entry index)
+     (match entry
+       ((? struct?) #f)
+       (((? struct?) (? string?)) #f)
+       (_ (format #f "~a package ~a of ~a is ~s, not a package or file-like"
+                  where index (length packages) entry))))
+   packages (iota (length packages))))
+
+(define errors
+  (append
+   (profile-errors "Home" (rde-config-home-packages %familiar-config))
+   (profile-errors "system" (operating-system-packages os))
+   (filter-map
+    (lambda (fs)
+      (match (flag-words fs)
+        (() #f)
+        (words
+         (format #f "~a: options ~s are mount(8) flags; use (flags '~s)"
+                 (file-system-mount-point fs) words
+                 (filter-map (lambda (word) (assoc-ref %flag-words word)) words)))))
+    (operating-system-file-systems os))))
 
 (for-each (lambda (fs)
             (format #t "file-system ~a ~s ~s~%" (file-system-mount-point fs)

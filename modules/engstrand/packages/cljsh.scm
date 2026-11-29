@@ -1,4 +1,5 @@
 (define-module (engstrand packages cljsh)
+  #:use-module (engstrand packages assets)
   #:use-module (engstrand packages babashka)
   #:use-module (engstrand packages fastbb)
   #:use-module (gnu packages bash)
@@ -9,9 +10,7 @@
 
 ;; cljsh, a Clojure shell on bb that passes data like Nushell (T247).
 ;; Built from the checkout, like second-brain; not the login shell.
-(define %checkout
-  (or (getenv "CLJSH_DIR")
-      (string-append (or (getenv "HOME") "") "/projects/cljsh")))
+(define %checkout (checkout-dir "CLJSH_DIR" "cljsh"))
 
 (define (source-file? file stat)
   (let ((rel (if (string-prefix? %checkout file)

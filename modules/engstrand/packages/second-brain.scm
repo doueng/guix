@@ -1,4 +1,5 @@
 (define-module (engstrand packages second-brain)
+  #:use-module (engstrand packages assets)
   #:use-module (engstrand packages babashka)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
@@ -9,9 +10,7 @@
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:))
 
-(define %checkout
-  (or (getenv "SECOND_BRAIN_DIR")
-      (string-append (or (getenv "HOME") "") "/projects/second-brain")))
+(define %checkout (checkout-dir "SECOND_BRAIN_DIR" "second-brain"))
 
 ;; Only what the app needs, so personal data in data/ never enters the store.
 (define (source-file? file stat)

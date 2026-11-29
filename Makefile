@@ -52,7 +52,9 @@ verify:
 pull:
 	"$(GUIX)" pull $(JOBS_FLAG) -C "$(CHANNELS)"
 
-SYSTEM_BUILD = $(CHANNELS_CURRENT) && "$(GUIX)" repl -L "$(MODULES)" -- desktop/system-facts.scm && \
+SYSTEM_BUILD = $(CHANNELS_CURRENT) && \
+	env HOME=/var/empty XDG_CACHE_HOME="$${XDG_CACHE_HOME:-$$HOME/.cache}" \
+	  "$(GUIX)" repl -L "$(MODULES)" -- desktop/system-facts.scm && \
 	out=$$(GC_FREE_SPACE_DIVISOR=$${GC_FREE_SPACE_DIVISOR:-1} \
 	  "$(GUIX)" system build $(JOBS_FLAG) $(COMMON) "$(CONFIG)") && echo "$$out" && \
 	  $(CHECK_SHEPHERD) "$$out"
