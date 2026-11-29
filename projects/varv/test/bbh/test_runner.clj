@@ -149,7 +149,10 @@
         tmp (str (fs/create-dirs (fs/path root "tmp")))
         before (entries)
         sqlite (str (fs/path (System/getProperty "user.home") ".guix-home/profile/lib/libsqlite3.so.0"))
+        ;; Workers run on this process's runtime, Babashka or fastbb, whatever
+        ;; ~/.config/fastbb/route says for bb -e (T256).
         worker-env (merge {marker-var marker
+                           "FBB_ROUTE" (if (find-ns 'fastbb.impl) "fastbb" "bb")
                            "BBH_EMACS_SERVER" (str "bbh-test-" marker)
                            hermetic/root-var root
                            "TMPDIR" tmp}
