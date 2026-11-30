@@ -20,5 +20,4 @@
   ;; The directory's first letter twenty times: rexg-render rewrites only the
   ;; cells that change, so a marker must differ from the other pane's in each.
   (println (apply str (repeat 20 (first (.getName (java.io.File. (System/getProperty "user.dir")))))))
-  (flush)
   (Thread/sleep 100000000))

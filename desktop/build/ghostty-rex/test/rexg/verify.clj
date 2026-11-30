@@ -237,7 +237,7 @@
   and bbh (inbox waits like a TUI; say writes its arguments)."
   [dir root]
   (doseq [[n body] [["notify-send" (str "(spit \"" root "/notified\" (str (clojure.string/join \" \" *command-line-args*) \"\\n\") :append true)")]
-                    ["bbh" (str "(if (= \"inbox\" (first *command-line-args*)) (do (println \"STUB bbh inbox\") (flush) (Thread/sleep 100000000))"
+                    ["bbh" (str "(if (= \"inbox\" (first *command-line-args*)) (do (println \"STUB bbh inbox\") (Thread/sleep 100000000))"
                                 " (spit \"" root "/bbh-args\" (pr-str *command-line-args*)))")]]]
     (let [f (str (fs/path dir n))]
       (spit f (str "#!" (fs/which "bb") "\n" body "\n"))
@@ -716,8 +716,6 @@
   (let [bin2 (str root "/other-build/bin/rex")]
     (fs/create-dirs (fs/parent bin2))
     (fs/copy (:bin s2) bin2 {:replace-existing true})
-    ;; fastbb's fs/copy drops the executable bit that Babashka's keeps.
-    (fs/set-posix-file-permissions bin2 "rwxr-xr-x")
     (ts/rex! s2 "server" "stop")
     (deref (:proc s2) 5000 nil)
     (check! "switch: with its server gone the window says so and retries"
