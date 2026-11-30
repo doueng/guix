@@ -716,6 +716,8 @@
   (let [bin2 (str root "/other-build/bin/rex")]
     (fs/create-dirs (fs/parent bin2))
     (fs/copy (:bin s2) bin2 {:replace-existing true})
+    ;; fastbb's fs/copy drops the executable bit that Babashka's keeps.
+    (fs/set-posix-file-permissions bin2 "rwxr-xr-x")
     (ts/rex! s2 "server" "stop")
     (deref (:proc s2) 5000 nil)
     (check! "switch: with its server gone the window says so and retries"

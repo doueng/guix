@@ -11,8 +11,10 @@
             [clojure.string :as str]))
 
 ;; Cmd+Space: the resident Dusk opens the launcher (desktop/lib/dusk/session.clj),
-;; so a key press loads none of the code below. Without a Dusk, it opens here.
-(when (and (= *file* (System/getProperty "babashka.file")) (empty? *command-line-args*))
+;; so a key press loads none of the code below. Without a Dusk, it opens here,
+;; as it does under PALETTE_WINDOW, a test's focused window the Dusk cannot see.
+(when (and (= *file* (System/getProperty "babashka.file")) (empty? *command-line-args*)
+           (empty? (System/getenv "PALETTE_WINDOW")))
   (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
   (require 'dusk.palette)
   (when (try (:ok ((resolve 'dusk.palette/request!) {:op :request :name :palette-open :args {}}))
