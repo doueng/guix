@@ -97,7 +97,7 @@
   one, as BBH_MODEL. BBH_ROLE=worker puts bbh's shims first on its REPL's
   PATH, so it cannot reach the live Emacs. Returns the buffer name."
   [{:keys [workspace thread title conversation token wf-run model]}]
-  ((if (host/use?) #(host/call! :open %) emacs/open!)
+  ((if (host/use?) host/open-here! emacs/open!)
    {:conversation conversation :dir workspace :title (str thread " " title)
     :env (cond-> {"BBH_SUPER_TOKEN" token "WF_RUN" wf-run "BBH_ROLE" "worker"} model (assoc "BBH_MODEL" model))}))
 
@@ -106,9 +106,12 @@
   so deleting the workspace cannot leave it stuck busy. Returns its buffer name,
   or nil when none runs."
   [{:keys [conversation dir]}]
-  (if (host/use?)
-    (host/call! :release {:conversation conversation :dir dir})
-    (some-> (emacs/call! "eng/bbh-super-release" conversation dir) emacs/read-string* (#(when-not (= "nil" %) %)))))
+  (let [in-emacs (fn [out] (some-> out emacs/read-string* (#(when-not (= "nil" %) %))))]
+    (if (host/use?)
+      ;; A Worker started in Emacs before the switch to the host is still there.
+      (or (host/call! :release {:conversation conversation :dir dir})
+          (in-emacs (host/in-emacs! "eng/bbh-super-release" conversation dir)))
+      (in-emacs (emacs/call! "eng/bbh-super-release" conversation dir)))))
 
 (declare run! promote!)
 
@@ -577,7 +580,9 @@
   so it never starts claude again (T55)."
   [{:keys [conversation]}]
   (if (host/use?)
-    (host/call! :end {:conversation conversation})
+    ;; One started in Emacs before the switch to the host ends there.
+    (or (host/call! :end {:conversation conversation})
+        (some-> (host/in-emacs! "eng/bbh-super-end" conversation) emacs/read-string* (#(when-not (= "nil" %) %))))
     (emacs/call! "eng/bbh-super-end" conversation)))
 
 (defn sweep-emacs!
@@ -586,9 +591,12 @@ whose conversations are ENDED, cancel leftover mailbox timers and drop old
 ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 :buffers-dropped}, :mail-timers being the mailbox timers still running (T163)."
   [ended]
-  (let [[shells swept watching dropped] (if (host/use?)
-                                          (host/call! :sweep {:ended (vec ended)})
-                                          (map parse-long (re-seq #"\d+" (emacs/call! "eng/bbh-super-sweep" (vec ended)))))]
+  (let [in-emacs #(map parse-long (re-seq #"\d+" (emacs/call! "eng/bbh-super-sweep" (vec ended))))
+        [shells swept watching dropped] (if (host/use?)
+                                          ;; And the daemon's, while it still runs sessions from before the switch.
+                                          (let [h (host/call! :sweep {:ended (vec ended)})]
+                                            (if (emacs/alive?) (map + h (in-emacs)) h))
+                                          (in-emacs))]
     {:shells-ended shells :timers-swept swept :mail-timers watching :buffers-dropped dropped}))
 
 (def session-io

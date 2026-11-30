@@ -15,6 +15,7 @@
             [babashka.process :as p]
             [bbh.hermetic :as hermetic]
             [cheshire.core :as json]
+            [clojure.edn :as edn]
             [clojure.string :as str]))
 
 (def ^:private inside-var "BBH_TERN_E2E_ROOT")
@@ -122,6 +123,16 @@
 
 (defn has [re] #(re-find re %))
 
+(defn until
+  "Wait up to MS for (PRED); its value, or throw naming WHAT."
+  [what pred & {:keys [ms] :or {ms 10000}}]
+  (let [end (+ (System/currentTimeMillis) ms)]
+    (loop []
+      (or (pred)
+          (if (> (System/currentTimeMillis) end)
+            (throw (ex-info (str "timed out waiting for " what) {}))
+            (do (Thread/sleep 100) (recur)))))))
+
 ;;; The controller and what it shows.
 
 (defn png
@@ -165,10 +176,11 @@
   (let [dir (str (fs/path root ".local" "share" "bbh" "super"))
         conversations (str (fs/path root ".local" "share" "bbh" "conversations"))
         tokens (atom {})
+        opens (atom {})
         c ((requiring-resolve 'bbh.super/start!)
            {:dir dir :conversations conversations :scan-ms 50
             :launch {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path root "ws" (str (:thread w) "-" (:generation w))))))
-                     :open! (fn [spec] (swap! tokens assoc (:conversation spec) (:token spec)) "buf")
+                     :open! (fn [spec] (swap! tokens assoc (:conversation spec) (:token spec)) (swap! opens update (:conversation spec) (fnil inc 0)) "buf")
                      :land! (fn [_] {:landed nil}) :retire! (constantly nil) :release! (constantly nil)}})
         call (requiring-resolve 'bbh.super.client/call!)
         owner (fn [cmd args] (let [r (call dir {:command cmd :args args})] (when (:error r) (throw (ex-info (pr-str r) r))) (:ok r)))]
@@ -179,7 +191,16 @@
       (worker-call :ask! {:kind :question :text "q001 ship the larch?" :stopped true
                           :options [{:id "y" :label "Yes"} {:id "n" :label "No"}] :recommended "y"})
       {:dir dir :conversations conversations :thread t :worker (:id w) :conversation (:conversation w)
-       :owner owner :worker-call worker-call :state (:state c)
+       :owner owner :worker-call worker-call :state (:state c) :c c :tokens tokens :opens opens
+       :new-thread! (fn [title]
+                      ;; Another thread with a Worker: {:thread :worker :conversation :call}.
+                      (let [t (owner :thread! {:title title})
+                            w (owner :start-worker! {:thread t :workflow :investigation :brief "e2e" :repo root})]
+                        {:thread t :worker (:id w) :conversation (:conversation w)
+                         :call (fn [cmd args]
+                                 (let [r (call dir {:token (get @tokens (str "super-" (:id w))) :command cmd :args args})]
+                                   (when (:error r) (throw (ex-info (pr-str r) r)))
+                                   (:ok r)))}))
        :stop #((requiring-resolve 'bbh.super/stop!) c)})))
 
 (defn- seed!
@@ -197,10 +218,12 @@
   (let [b (fs/create-dirs (fs/path root "images" "2026-11-29" "batch-1"))]
     (fs/write-bytes (fs/path b "larch.png") (png 64 64))
     (spit (str (fs/path b "larch.edn")) (pr-str {:prompt "a larch at dawn"})))
-  (let [bin (fs/create-dirs (fs/path root ".local" "bin"))
-        view (fs/path bin "view")]
-    (spit (str view) (str "#!/bin/sh\necho \"$@\" >> " (fs/path root "viewed.txt") "\n"))
-    (fs/set-posix-file-permissions view "rwxr-xr-x")))
+  (let [bin (fs/create-dirs (fs/path root ".local" "bin"))]
+    ;; view records the doc it opens, rex-jjui the workspace or --close.
+    (doseq [[stub out] [["view" "viewed.txt"] ["rex-jjui" "jjui.txt"]]
+            :let [f (fs/path bin stub)]]
+      (spit (str f) (str "#!/bin/sh\necho \"$@\" >> " (fs/path root out) "\n"))
+      (fs/set-posix-file-permissions f "rwxr-xr-x"))))
 
 ;;; The steps.
 
@@ -231,7 +254,7 @@
     (println "screenshot:" shot)))
 
 (defn- run! [root args]
-  (let [{:keys [thread worker conversations owner state stop] :as ctl} (controller! root)
+  (let [{:keys [thread worker conversations owner state stop c opens new-thread!] :as ctl} (controller! root)
         results (atom [])]
     (try
       (seed! root ctl)
@@ -239,7 +262,8 @@
                        {"TERM" "xterm-256color" "TERN_BBH" "inbox" "SHELL" "/bin/sh"
                         "TERN_BBH_SRC" (str (fs/path bbh-dir "src"))
                         "BBH_IMAGE_DIR" (str (fs/path root "images"))
-                        "TERN_LEADER" "/dev/null"})
+                        "TERN_LEADER" "/dev/null"
+                        "PATH" (str (fs/path root ".local" "bin") ":" (System/getenv "PATH"))})
             tern (start-tern! (or (System/getenv "BBH_TERN") "tern") env)
             ex! (fn [cmd] (type! tern "\u001b") (type! tern (str ":" cmd "\r")))]
         (try
@@ -302,6 +326,99 @@
                      (wait-for tern "placeholder cells" (has #"\x{10EEEE}"))
                      (when-not (some (fn [a] (and (str/starts-with? a "G") (str/includes? a "a=T"))) (:apc @(:screen tern)))
                        (throw (ex-info (str "no Kitty transmit: " (pr-str (take 3 (:apc @(:screen tern))))) {})))))
+          (let [goto! (fn [t ask]
+                        ;; As a click on a notification: the running Tern shows the thread at the ask.
+                        (when-not ((requiring-resolve 'bbh.super.frontend/tern-goto!) t ask)
+                          (throw (ex-info "no running Tern took the goto" {}))))
+                selected #(:selected ((requiring-resolve 'bbh.super.pane/client-state)))
+                ask-state (fn [t ask] (some #(when (= ask (:id %)) (:state %)) (:asks (owner :thread {:id t}))))
+                tdata (fn [t] (get-in @state [:threads t]))
+                unread? #((requiring-resolve 'bbh.super.model/unread?) (tdata %))
+                yes! (fn [prompt] (wait-for tern "the question" (has prompt)) (type! tern "yes") (type! tern "\r"))]
+            (step results "a click lands on the ask, which voice then answers"
+                  #(let [{t :thread call :call} (new-thread! "Tern e2e voice thread about oak")
+                         ask (identity (call :ask! {:kind :question :text "q002 fell the oak?" :stopped true
+                                                    :options [{:id "y" :label "Yes"} {:id "n" :label "No"}]}))]
+                     (goto! t ask)
+                     (wait-for tern "the oak's ask" (has #"q002 fell the oak\?"))
+                     (until "the selection to name the ask" (fn [] (= [t ask] ((juxt :thread :ask) (selected)))))
+                     ((requiring-resolve 'bbh.super.voice/submit!) "option two, send" :target :selected)
+                     (until "the spoken answer" (fn [] (not= :open (ask-state t ask))))
+                     (when-not (some (fn [r] (= "n" (get-in r [:picks ask]))) (vals (:replies @state)))
+                       (throw (ex-info (str "no reply picks n: " (pr-str (vals (:replies @state)))) {})))))
+            (step results "m, U and M mark threads read and unread"
+                  #(let [{t :thread call :call} (new-thread! "Tern e2e read marks on elm")]
+                     (call :milestone! {:text "the elm grew"})
+                     (until "the milestone" (fn [] (unread? t)))
+                     (goto! t nil)
+                     (wait-for tern "the elm" (has #"read marks on elm"))
+                     (until "the goto to take the cursor" (fn [] (= t (:thread (selected)))))
+                     (type! tern "m")
+                     (until "m to mark it read" (fn [] (not (unread? t))))
+                     (type! tern "U")
+                     (until "U to mark it unread" (fn [] (unread? t)))
+                     (type! tern "M")
+                     (until "M to mark all read" (fn [] (not (unread? t))))))
+            (step results "A approves the review at its revision"
+                  #(let [{t :thread call :call} (new-thread! "Tern e2e review of ash")
+                         ask (identity (call :ask! {:kind :review :text "r001 ship the ash?" :revision "rev-ash" :options []}))]
+                     (goto! t ask)
+                     (wait-for tern "the review" (has #"r001 ship the ash\?"))
+                     (until "the cursor on the review" (fn [] (= [t ask] ((juxt :thread :ask) (selected)))))
+                     (type! tern "A")
+                     (until "the approval" (fn [] (not= :open (ask-state t ask))))
+                     (when-not (some (fn [r] (= "rev-ash" (get-in r [:approved ask]))) (vals (:replies @state)))
+                       (throw (ex-info "no reply approves rev-ash" {})))))
+            (step results "D dismisses the thread's asks, after asking"
+                  #(let [{t :thread call :call} (new-thread! "Tern e2e dismiss on rowan")
+                         ask (identity (call :ask! {:kind :question :text "q003 prune the rowan?" :stopped true
+                                                    :options [{:id "y" :label "Yes"}]}))]
+                     (goto! t ask)
+                     (wait-for tern "the rowan's ask" (has #"q003 prune the rowan\?"))
+                     (until "the cursor on the rowan" (fn [] (= t (:thread (selected)))))
+                     (type! tern "D")
+                     (yes! #"Dismiss .*'s asks\?")
+                     (until "the dismissal" (fn [] (= :dismissed (ask-state t ask))))
+                     (wait-for tern "the message" (has (re-pattern (str "dismissed " t))))
+                     (type! tern "a")
+                     (until "a to archive it" (fn [] (= :archived ((requiring-resolve 'bbh.super.model/section) @state (tdata t)))))))
+            (step results "x cancels a Worker after asking"
+                  #(let [{t :thread w :worker} (new-thread! "Tern e2e cancel on fir")]
+                     (goto! t nil)
+                     (wait-for tern "the fir" (has #"cancel on fir"))
+                     (until "the cursor on the fir" (fn [] (= t (:thread (selected)))))
+                     (type! tern "x")
+                     (yes! #"Cancel .*'s Worker\?")
+                     (until "the cancel" (fn [] (#{:cancelling :cancelled} (get-in @state [:workers w :state]))))))
+            (step results "u resumes a Worker whose session ended; J and gJ open and close jjui on its workspace"
+                  #(let [{t :thread w :worker conv :conversation} (new-thread! "Tern e2e resume on yew")]
+                     (until "the yew's launch" (fn [] (= 1 (get @opens conv))))
+                     ;; As a health pass that found no process.
+                     ((deref (resolve 'bbh.super/run!)) c :controller
+                      {:id (str "health-" w) :command :health!
+                       :args {:worker w :at (System/currentTimeMillis) :health {:classification :session-ended :process {}}}})
+                     (goto! t nil)
+                     (wait-for tern "the yew" (has #"resume on yew"))
+                     (until "the cursor on the yew" (fn [] (= t (:thread (selected)))))
+                     (type! tern "u")
+                     (until "the reopened session" (fn [] (= 2 (get @opens conv))))
+                     (when-not (some (fn [row] (str/starts-with? (str (:text row)) "[Recovery]")) (vals (:outbox @state)))
+                       (throw (ex-info "no [Recovery] message" {})))
+                     (type! tern "J")
+                     (let [f (str (fs/path root "jjui.txt"))
+                           ws (get-in @state [:workers w :workspace])]
+                       (until "rex-jjui on the workspace" (fn [] (and (fs/exists? f) (str/includes? (slurp f) (str ws)))))
+                       (type! tern "gJ")
+                       (until "rex-jjui --close" (fn [] (str/includes? (slurp f) "--close"))))))
+            (step results "gn turns notifications off, then on"
+                  #(let [f (fs/path root ".local" "state" "bbh" "notify.edn")
+                         dnd (fn [] (when (fs/exists? f) (:do-not-disturb (edn/read-string (slurp (str f))))))]
+                     (type! tern "gn")
+                     (wait-for tern "do not disturb" (has #"Do not disturb: bbh notifications are off"))
+                     (until "notify.edn to say off" (fn [] (true? (dnd))))
+                     (type! tern "gn")
+                     (wait-for tern "notifications on" (has #"bbh notifications are on"))
+                     (until "notify.edn to say on" (fn [] (false? (dnd)))))))
           (finally
             (spit (str (fs/path root "screen.txt")) (text (:screen tern)))
             (p/destroy-tree (:proc tern))))
@@ -321,13 +438,15 @@
     (System/exit (if (empty? failed) 0 1))))
 
 (defn tern-bin
-  "The Tern to test: BBH_TERN, else tern on PATH, else the build in Tern's
-  checkout (TERN_DIR or ~/projects/editor), else nil."
+  "The Tern to test: BBH_TERN, else the build in Tern's checkout (TERN_DIR
+  or ~/projects/editor) when there is one, since it has the checkout's
+  latest changes before make switch installs them, else tern on PATH, else
+  nil."
   []
   (or (System/getenv "BBH_TERN")
-      (some-> (fs/which "tern") str)
       (let [built (fs/path (or (System/getenv "TERN_DIR") (fs/path (System/getProperty "user.home") "projects" "editor")) "build" "tern")]
-        (when (fs/executable? built) (str built)))))
+        (when (fs/executable? built) (str built)))
+      (some-> (fs/which "tern") str)))
 
 (defn- outside! [args]
   (when-not (tern-bin)

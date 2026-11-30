@@ -99,7 +99,7 @@
               :env {"BBH_SUPER_TOKEN" token "BBH_ROLE" "router"}}]
     ;; The headless host (T258) when it is chosen and runs; Tern shows the Inbox then.
     (if ((requiring-resolve 'bbh.super.host/use?))
-      {:router ((requiring-resolve 'bbh.super.host/call!) :open spec)}
+      {:router ((requiring-resolve 'bbh.super.host/open-here!) spec)}
       {:router (emacs/open! spec)
        :inbox (emacs/read-string* (emacs/call! "eng/bbh-inbox-buffer"))})))
 

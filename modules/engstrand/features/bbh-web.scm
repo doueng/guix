@@ -74,12 +74,13 @@
            ;; Its shutdown hook ends its sessions, as ending the daemon ends its shells.
            (stop #~(make-kill-destructor))))))
 
-;; FRONTEND, emacs or tern, is where bbh inbox, a notification's click and
-;; Alt+Space i take you (~/.config/bbh/frontend, read by
-;; bbh.super.frontend), and which host starts: the bbh-super Emacs daemon
-;; or bbh-host. Both services exist, so `bbh frontend emacs` and `herd start
-;; bbh-emacs` roll back without a rebuild.
-(define* (feature-familiar-bbh-web #:key (frontend 'emacs))
+;; FRONTEND, tern (the default) or emacs, is where bbh inbox, a
+;; notification's click and Alt+Space i take you (~/.config/bbh/frontend, read by bbh.super.frontend), and which host
+;; starts at login and on make switch: bbh-host or the bbh-super Emacs
+;; daemon. Both services exist, so `bbh frontend emacs`, `herd stop
+;; bbh-host` and `herd start bbh-emacs` roll back without a rebuild;
+;; #:frontend 'emacs makes that last.
+(define* (feature-familiar-bbh-web #:key (frontend 'tern))
   (unless (memq frontend '(emacs tern))
     (error "feature-familiar-bbh-web: #:frontend is emacs or tern, not" frontend))
   (feature-package-set
