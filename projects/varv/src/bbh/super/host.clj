@@ -57,8 +57,9 @@
     (.write in (str (json/generate-string (assoc msg :jsonrpc "2.0")) "\n"))
     (.flush in)))
 
-(defn- request!
-  "Call METHOD on session S and return the result; nil when it errs or times out."
+(defn- reply!
+  "Call METHOD on session S and return its whole JSON-RPC reply, ::timeout
+  after MS, or {:error :exited} when the session exits first."
   [s method params & {:keys [ms]}]
   (let [id (swap! (:next-id s) inc)
         reply (promise)]
@@ -66,7 +67,13 @@
     (send! s {:id id :method method :params params})
     (let [r (if ms (deref reply ms ::timeout) @reply)]
       (swap! (:pending s) dissoc id)
-      (when (and (map? r) (contains? r :result)) (:result r)))))
+      r)))
+
+(defn- request!
+  "Call METHOD on session S and return the result; nil when it errs or times out."
+  [s method params & opts]
+  (let [r (apply reply! s method params opts)]
+    (when (and (map? r) (contains? r :result)) (:result r))))
 
 (defn- read-loop!
   "Answer each response from session S's stdout to the request that waits on it."
@@ -99,13 +106,31 @@
         (signal-group! s "TERM")
         (when-not (exited? 2000) (signal-group! s "KILL"))))))
 
+(defn- login-path
+  "PATH as the person's login shell sets it, followed by the host's own
+  entries it lacks, or nil when bash fails. The bbh-host service runs with
+  only the Guix profiles on PATH, as the Emacs daemon did, but every Emacs
+  loads Doom's envvar file, the login PATH, so its sessions found claude, wf
+  and the other launchers in ~/.local/bin. The host has no such file, so it
+  asks the login shell, as Rex does when it resumes a pane."
+  []
+  (let [{:keys [exit out err]} (p/shell {:env (sysenv/getenv) :out :string :err :string :continue true}
+                                        "bash" "-l" "-c" "printf '\\n%s' \"$PATH\"")
+        path (some-> out str/split-lines last str/trim)
+        dirs #(remove str/blank? (str/split (or % "") #":"))]
+    (if (and (zero? exit) (not (str/blank? path)))
+      (str/join ":" (distinct (concat (dirs path) (dirs (sysenv/getenv "PATH")))))
+      (binding [*out* *err*]
+        (println "bbh host: no login PATH from bash -l, so sessions keep the host's:" (str/trim (str err)))))))
+
 (defn open!
-  "Run CONVERSATION's session in DIR with ENV added to its environment,
-  replacing one already running it. Returns TITLE, its name."
+  "Run CONVERSATION's session in DIR with the login PATH and ENV added to
+  its environment, replacing one already running it. Returns TITLE, its name."
   [{:keys [conversation dir title env]}]
   (when-not (fs/directory? dir) (throw (ex-info (str "No directory " dir " for " conversation) {:error :no-dir})))
   (when-let [old (get @sessions conversation)] (stop-session! old :grace-ms 0))
-  (let [proc (p/process {:dir (str dir) :env (merge (into {} (sysenv/getenv)) env) :err :inherit}
+  (let [proc (p/process {:dir (str dir) :err :inherit
+                         :env (merge (into {} (sysenv/getenv)) (some->> (login-path) (hash-map "PATH")) env)}
                         "setsid" (bbh-command) "acp" "--id" conversation)
         s {:conversation conversation :title title :dir (str dir) :proc proc
            :in (io/writer (:in proc)) :pending (atom {}) :next-id (atom 0) :busy (atom false)}]
@@ -155,13 +180,18 @@
     (boolean (some #(not= "cancel" (:kind %)) (inbox/pending root)))))
 
 (defn wake!
-  "Prompt each idle session with mail waiting with [mail]."
+  "Prompt each idle session with mail waiting with [mail]. A turn that fails
+  goes to stderr, the bbh-host log, as the Emacs daemon showed it in the
+  session's buffer."
   []
   (doseq [{:keys [conversation sid finished busy] :as s} (vals @sessions)
           :when (and sid (not finished) (not @busy) (alive? s) (mail-waiting? conversation))]
     (reset! busy true)
     (future
-      (try (request! s "session/prompt" {:sessionId sid :prompt [{:type "text" :text "[mail]"}]})
+      (try (let [{:keys [error]} (reply! s "session/prompt" {:sessionId sid :prompt [{:type "text" :text "[mail]"}]})]
+             (when error
+               (binding [*out* *err*]
+                 (println "bbh host:" conversation "turn failed:" (if (map? error) (:message error) error)))))
            (finally (reset! busy false))))))
 
 ;;; The socket.
