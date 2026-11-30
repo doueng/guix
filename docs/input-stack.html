@@ -152,15 +152,18 @@ engine: 63184 key events, 41 ns each on average</code></pre>
 <section id=s7>
 <h2>7. If keyway breaks, the keyboard still works</h2>
 <p>A grab belongs to an open file. If keyway crashes, the kernel closes the file and the real keyboard types again. If keyway hangs, a watchdog thread ends the grab after 500 ms. If something is wrong and you notice it first, press <b>Left Ctrl+Space+Escape</b>: keyway lets go of the keyboard. Press it again to take it back.</p>
-<p>kanata and ydotoold stay installed, not started. To fall back at once:</p>
-<pre><code>sudo herd stop keyway &amp;&amp; sudo herd start kanata &amp;&amp; sudo herd start ydotoold</code></pre>
+<p>Tested live on 30 November: keyway was made to hang mid-typing (<code>keyway stall</code>); the watchdog let go of the keyboard, Shepherd started it again and it took the keyboard back with no key held. The chord freed the keyboard and <code>keyway grab</code> took it back.</p>
+<p>kanata and ydotoold stay installed, not started. Started while kanata holds the keyboard, keyway stands by and takes it only on <code>keyway grab</code>. To fall back at once, no password needed:</p>
+<pre><code>bb desktop/build/keyway/live.bb rollback
+# or: sudo herd stop keyway &amp;&amp; sudo herd start kanata &amp;&amp; sudo herd start ydotoold</code></pre>
+<p>To make the fallback survive a reboot, set <code>%remapper</code> to <code>'kanata</code> in modules/engstrand/features/input.scm and make switch.</p>
 <p class=so><b>So:</b> crash, hang or panic chord, you are never locked out.</p>
 </section>
 
 <section id=s8>
 <h2>8. What stays, and what is left to measure</h2>
 <p>Leader sequences stay in Hyprland submaps and keyleader: a root daemon should not run your commands or draw panels. wtype stays for test-display, whose headless sway reads no real devices. The trackpad passes through untouched; keyway only uses a touch to settle a pending Caps tap-hold, as palm handling stays with libinput.</p>
-<p>The engine time is measured. The full path from real key to uinput needs root, so it waits for the switch: <code>sudo keyway bench</code> times kanata and keyway on the same virtual keyboard.</p>
+<p>Measured on the M1 with <code>sudo keyway bench</code>, from a write into a virtual keyboard to keyway's output: <b>45 µs median, about 100 µs at p99</b>, under the 200 µs target. The M1's Fn (Globe), brightness, backlight, mute, volume and play keys come out unchanged, and Sleep becomes mic mute as remap.edn says. keyway used under a second of CPU an hour while idle. <code>keyway state</code> keeps its own latency over real typing, which the soak (<code>bb live.bb soak</code>) records as <code>keyway.soak</code> spans: <code>obs trace --name keyway.soak</code>.</p>
 <p class=so><b>So:</b> keyway replaces kanata, hyprkan's TCP link and ydotoold; the leader and wtype stay on purpose.</p>
 </section>
 

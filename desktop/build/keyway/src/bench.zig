@@ -23,7 +23,11 @@ pub fn run(args: []const []const u8) !void {
     const target: []const u8 = if (args.len > 1) args[1] else "keyway";
     if (!std.mem.eql(u8, target, "keyway") and !std.mem.eql(u8, target, "kanata")) return report("bench [N] [keyway|kanata]");
     const bench_name: []const u8 = if (target[1] == 'e') "keyway-bench" else "kanata-bench";
-    const src = sys.createUinput(bench_name, .{ .bustype = sys.BUS_VIRTUAL, .vendor = 0x6b77, .product = 3, .version = 1 }, &.{ f22, f23 }, false) catch {
+    // kanata takes only devices that look like keyboards, so kanata-bench
+    // declares every key; keyway attaches its own by name.
+    var all: [768]u16 = undefined;
+    const codes: []const u16 = if (bench_name[1] == 'e') &.{ f22, f23 } else sys.keyboardCodes(&all);
+    const src = sys.createUinput(bench_name, .{ .bustype = sys.BUS_VIRTUAL, .vendor = 0x6b77, .product = 3, .version = 1 }, codes, false) catch {
         std.debug.print("keyway bench: /dev/uinput: {s} (run as root)\n", .{@tagName(sys.last_errno)});
         return error.Uinput;
     };
@@ -166,8 +170,8 @@ fn synthCheck() !void {
         const t0 = sys.nowUs();
         const got = client.request(req, &reply) catch return report("keyway's socket refused");
         if (!std.mem.startsWith(u8, got, "ok")) return report(got);
-        const t1 = waitFor(out, code, 1) catch return report("a synthetic key did not come out within a second");
-        _ = waitFor(out, code, 0) catch return report("a synthetic key's release did not come out");
+        // The release can arrive in the same read as the press, so one wait sees both.
+        const t1 = waitPressRelease(out, code) catch return report("a synthetic key or its release did not come out within a second");
         std.debug.print("synth {s}: {d} out after {d}us\n", .{ req[0..3], code, t1 -| t0 });
     }
 }
@@ -195,6 +199,22 @@ fn measure(src: i32, out: i32, samples: []u64) !void {
             if (v == 1) s.* = t1 -| t0;
         }
         std.Thread.sleep(2 * std.time.ns_per_ms);
+    }
+}
+
+/// The time of CODE's press, once its release has come out too.
+fn waitPressRelease(out: i32, code: u16) !u64 {
+    var pfd = [_]linux.pollfd{.{ .fd = out, .events = linux.POLL.IN, .revents = 0 }};
+    var buf: [16]sys.InputEvent = undefined;
+    var pressed: ?u64 = null;
+    while (true) {
+        if (linux.poll(&pfd, 1, 1000) == 0) return error.Timeout;
+        const n = try sys.readEvents(out, &buf);
+        for (buf[0..n]) |ev| {
+            if (ev.type != sys.EV_KEY or ev.code != code) continue;
+            if (ev.value == 1) pressed = ev.us();
+            if (ev.value == 0) if (pressed) |t| return t;
+        }
     }
 }
 
