@@ -19,6 +19,7 @@
             [bbh.conversation :as conversation]
             [bbh.inbox :as inbox]
             [bbh.super.client :as client]
+            [bbh.super.emacs :as emacs]
             [bbh.super.frontend :as frontend]
             [bbh.sysenv :as sysenv]
             [cheshire.core :as json]
@@ -233,6 +234,22 @@
        (.flush out)
        (let [{:keys [ok error message] :as r} (edn/read-string (.readLine in))]
          (if (contains? r :ok) ok (throw (ex-info (str "bbh host: " (name error) (when message (str ": " message))) {:error error}))))))))
+
+(defn in-emacs!
+  "Call elisp F on CONVERSATION in the bbh-super Emacs when that daemon runs,
+  else nil. For the switch from Emacs to the host (T258): sessions opened
+  before bbh-host started still run in the daemon until they end."
+  [f conversation & args]
+  (when (emacs/alive?) (apply emacs/call! f conversation args)))
+
+(defn open-here!
+  "Open SPEC's session in the host, first ending the same conversation's
+  session in the Emacs daemon when one runs there, so a session that moves
+  to the host, as the Router does when it restarts after the switch, never
+  runs twice with both answering its mail. Returns its name."
+  [spec]
+  (in-emacs! "eng/bbh-super-end" (:conversation spec))
+  (call! :open spec))
 
 (defn up?
   "Whether a host answers."

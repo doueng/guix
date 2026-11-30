@@ -85,6 +85,9 @@ export const inList = weighted([
   [2, actions(() => [key("]t"), key("[t")])],
   [2, actions(() => [key("\t")])],
   [1, actions(() => [key("gr")])],
+  // Read marks, resume and do not disturb: harmless on any thread, and a
+  // refusal (u on a live Worker) is bbh's message, not a Tern error.
+  [1, actions(() => [key("m"), key("U"), key("M"), key("u"), key("gn")])],
 ]).when(() => !v().inPane);
 
 export const inPane = weighted([
@@ -93,6 +96,7 @@ export const inPane = weighted([
   [2, actions(() => [key(CN), key("s")])],
   [2, actions(() => [key("o"), key("]t")])],
   [1, actions(() => [key("\t")])],
+  [1, actions(() => [key("m"), key("U"), key("A"), key("u")])],
 ]).when(() => v().inPane);
 
 export const leaveInsert = actions(() => [key(ESC)]).when(() => /INSERT/.test(v().status));
