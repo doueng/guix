@@ -35,8 +35,7 @@
     (when (zero? exit)
       (into {} (for [[_ k v] (re-seq #"(\w+)=(\S+)" out)] [(keyword k) v])))))
 
-;; The synthetic key through the remaps came out. (bench synth before W362's second
-;; switch could miss a release that arrived in the press's read, so raw is not required.)
+;; The synthetic key through the remaps came out; raw is reported but not required.
 (defn synth-ok? [s] (boolean (re-find #"synth key: \d+ out" s)))
 
 (defn running? [svc] (str/includes? (:out (herd "status" svc)) "It is running"))

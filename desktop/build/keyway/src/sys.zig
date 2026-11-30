@@ -85,8 +85,7 @@ pub fn ioctl(f: i32, req: u32, arg: usize) Error!void {
 }
 
 /// Stamp F's events with CLOCK_MONOTONIC, the engine's clock. evdev reads the
-/// clock id through a pointer: passed as a value it fails with EFAULT, which
-/// kept keyway from starting at all (T259).
+/// clock id through a pointer: passed as a value it fails with EFAULT.
 pub fn setClockMonotonic(f: i32) Error!void {
     var clk: c_int = @intFromEnum(linux.CLOCK.MONOTONIC);
     try ioctl(f, EVIOCSCLOCKID, @intFromPtr(&clk));
