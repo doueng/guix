@@ -29,7 +29,7 @@ port and ydotoold. The design and the old stack's costs are in
     keyway focus CLASS | app NAME | state                      app layers
     keyway backlight [N|+N|-N]                                 keyboard backlight
     keyway ungrab | grab                                       let go of the keyboard, take it back
-    sudo keyway bench [N]                                      latency, kanata or keyway
+    sudo keyway bench [N] [keyway|kanata]                      added latency of either, side by side
 
 ## Safety
 

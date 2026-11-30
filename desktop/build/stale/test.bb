@@ -4,7 +4,7 @@
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (classpath/add-classpath (str root "/desktop/lib"))
-(require '[stale] '[stale.collect :as collect])
+(require '[stale] '[stale.collect :as collect] '[runtime-dir])
 
 (defn item [name] (str "/gnu/store/" (apply str (repeat 32 "a")) "-" name))
 (def old-bb (str/replace (item "babashka-1.0") "aaaa" "bbbb"))
@@ -103,6 +103,24 @@
       (and (stale? r) (not (auto? r))))]
    ["a service still on the current store path is fresh"
     (not (stale? (row (with-service base :system "tailscaled") "system:tailscaled")))]
+   ["idle Flatpak /tmp leftovers in the runtime dir are cleaned by refresh; a full dir without them needs you"
+    (let [rt (fn [m] (assoc base :runtime (merge {:dir "/run/user/1" :size 1000e6 :used 100e6 :leftover-bytes 0 :leftover-count 0} m)))
+          left (row (rt {:leftover-bytes 380e6 :leftover-count 160}) "runtime-dir")
+          full (row (rt {:used 900e6}) "runtime-dir")]
+      (and (stale? left) (= [:bin "runtime-clean"] (get-in left [:fix :run]))
+           (stale? full) (not (auto? full))
+           (not (stale? (row (rt {}) "runtime-dir")))
+           (nil? (row base "runtime-dir"))))]
+   ["runtime-clean takes only what nothing holds and what sat idle, and keeps Chrome's socket dirs"
+    (let [d (str (fs/create-temp-dir {:prefix "rt-test"}))
+          tmp (str d "/.flatpak/com.google.Chrome/tmp")
+          old (- (System/currentTimeMillis) (* 2 runtime-dir/idle-ms))
+          mk (fn [n idle?] (let [p (str tmp "/" n)] (fs/create-dirs (str p "/profile")) (spit (str p "/profile/x") "abc")
+                             (when idle? (fs/set-last-modified-time p (java.nio.file.attribute.FileTime/fromMillis old)))))]
+      (mk "keyway-e2e1" true) (mk "held-1" true) (mk "fresh-1" false) (mk "com.google.Chrome.AbC123" true)
+      (let [l (runtime-dir/leftovers d "chrome --user-data-dir=/tmp/held-1/profile" (System/currentTimeMillis))]
+        (fs/delete-tree d)
+        (= [["keyway-e2e1" 3]] (map (juxt #(str (fs/file-name (:path %))) :bytes) l))))]
    ["a home service whose script changed after it started restarts"
     (let [f (with-service base :home "ext-reload" :files {"desktop/bin/ext-reload" 20000})
           r (row f "home:ext-reload")]

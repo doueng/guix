@@ -36,6 +36,7 @@
 
 (define %herd "/run/current-system/profile/bin/herd")
 (define %guix "/run/current-system/profile/bin/guix")
+(define %bin "/run/current-system/profile/bin/")
 
 ;; NetworkManager and iwd stay out: restarting them restarts ssh-daemon.
 (define %restartable-services
@@ -58,8 +59,16 @@
                          %restartable-services)
                     (append-map (lambda (service)
                                   (list (string-append %herd " start " service)
-                                        (string-append %herd " stop " service)))
-                                %swappable-services))
+                                        (string-append %herd " stop " service)
+                                        ;; Shepherd disables a service that keeps failing.
+                                        (string-append %herd " enable " service)
+                                        ;; Root-only logs, read to see why one failed.
+                                        (string-append %bin "tail -n 100 /var/log/" service ".log")))
+                                %swappable-services)
+                    ;; keyway bench measures the running remapper's added latency
+                    ;; through a uinput keyboard of its own, not the real one.
+                    (list (string-append %bin "keyway bench")
+                          (string-append %bin "keyway bench *")))
             ", ")))))
 
 (define (feature-familiar-agent-control)

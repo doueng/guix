@@ -363,4 +363,5 @@
      :obs (obs ctx)
      :doom-config (doom-config ctx)
      :extensions (extensions ctx)
+     :runtime (when-let [f (:runtime ctx)] (f))
      :bbh (bbh ctx @procs)}))

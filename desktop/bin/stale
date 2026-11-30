@@ -39,6 +39,7 @@
    :herd (fn [scope & args]
            (let [{:keys [exit out]} (run (if (= scope :system) (into ["sudo" "-n" herd-bin] args) (into ["herd"] args)))]
              (when (zero? exit) out)))
+   :runtime (fn [] ((requiring-resolve 'runtime-dir/facts)))
    :requisites (fn [item] (str/split-lines (:out (run ["guix" "gc" "-R" item]))))})
 
 (def env (or (session/wayland-env) {}))

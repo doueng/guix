@@ -1,6 +1,8 @@
-//! `keyway bench [N]`, as root: the latency the live remapper adds, kanata or keyway.
-//! It creates a virtual keyboard, keyway-bench, which kanata takes by itself
-//! (it watches /dev/input) and keyway takes on `attach`, then times F23 from
+//! `keyway bench [N] [keyway|kanata]`, as root: the latency the live remapper
+//! adds, keyway's by default. It creates a virtual keyboard: keyway-bench, which
+//! keyway takes on `attach` and kanata's config excludes, or kanata-bench, which
+//! kanata takes by itself (it watches /dev/input), so both can run while one is
+//! measured. Then it times F23 from
 //! the write into keyway-bench to the event on the remapper's own virtual
 //! keyboard. F23 is bound nowhere, so the focused window ignores it. The held
 //! case holds F22 first, the state in which kanata polls every millisecond.
@@ -15,7 +17,10 @@ const f23 = 193;
 pub fn run(args: []const []const u8) !void {
     const n: usize = if (args.len > 0) try std.fmt.parseInt(usize, args[0], 10) else 500;
     if (n == 0 or n > 10000) return error.BadCount;
-    const src = sys.createUinput("keyway-bench", .{ .bustype = sys.BUS_VIRTUAL, .vendor = 0x6b77, .product = 3, .version = 1 }, &.{ f22, f23 }, false) catch {
+    const target: []const u8 = if (args.len > 1) args[1] else "keyway";
+    if (!std.mem.eql(u8, target, "keyway") and !std.mem.eql(u8, target, "kanata")) return report("bench [N] [keyway|kanata]");
+    const bench_name: []const u8 = if (target[1] == 'e') "keyway-bench" else "kanata-bench";
+    const src = sys.createUinput(bench_name, .{ .bustype = sys.BUS_VIRTUAL, .vendor = 0x6b77, .product = 3, .version = 1 }, &.{ f22, f23 }, false) catch {
         std.debug.print("keyway bench: /dev/uinput: {s} (run as root)\n", .{@tagName(sys.last_errno)});
         return error.Uinput;
     };
@@ -32,16 +37,17 @@ pub fn run(args: []const []const u8) !void {
         const p = std.fmt.bufPrint(&pb, "/dev/input/event{d}", .{i}) catch unreachable;
         const f = sys.open(p, false) catch continue;
         const name = sys.deviceName(f, &name_buf);
-        if (std.mem.eql(u8, name, "keyway-bench")) {
+        if (std.mem.eql(u8, name, bench_name)) {
             @memcpy(src_path_buf[0..p.len], p);
             src_path = src_path_buf[0..p.len];
             sys.close(f);
-        } else if (out < 0 and (std.mem.eql(u8, name, "keyway") or std.mem.eql(u8, name, "kanata"))) {
+        } else if (out < 0 and std.mem.eql(u8, name, target)) {
             out = f;
-            out_name = if (name[0] == 'k' and name[1] == 'e') "keyway" else "kanata";
+            out_name = target;
         } else sys.close(f);
     }
-    if (out < 0) return report("no remapper's virtual keyboard (keyway or kanata) found");
+    if (out < 0) return report("the remapper's virtual keyboard was not found; is it running?");
+    if (src_path.len == 0) return report("the bench keyboard did not appear in /dev/input");
     if (std.mem.eql(u8, out_name, "keyway")) {
         var line: [64]u8 = undefined;
         var reply: [256]u8 = undefined;
@@ -50,7 +56,7 @@ pub fn run(args: []const []const u8) !void {
         if (!std.mem.startsWith(u8, got, "ok")) return report(got);
         std.Thread.sleep(100 * std.time.ns_per_ms);
     }
-    try sys.ioctl(out, sys.EVIOCSCLOCKID, @intFromEnum(linux.CLOCK.MONOTONIC));
+    try sys.setClockMonotonic(out);
 
     var idle: [10000]u64 = undefined;
     var held: [10000]u64 = undefined;

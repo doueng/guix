@@ -388,6 +388,24 @@
                     :why (str (count missing) " repo file(s) have no link, such as " (first missing))
                     :fix {:cmd "bb desktop/stow-home" :run [:stow]}))))))
 
+(defn runtime-row
+  "The runtime dir, a tmpfs of a tenth of RAM that sockets and Flatpak's private
+  /tmp share: stale when apps left over 20 MB there (runtime-clean removes it) or
+  it is over 70% full."
+  [{:keys [runtime]}]
+  (when-let [{:keys [dir size used leftover-bytes leftover-count]} runtime]
+    (let [mb #(format "%.0f MB" (/ (double %) 1e6))
+          full? (and size used (> used (* 0.7 size)))
+          left? (> (or leftover-bytes 0) 20e6)]
+      (row (cond-> {:id "runtime-dir" :label (str "runtime dir " dir) :group :session
+                    :running (when size (str (mb used) " of " (mb size) " used"))}
+             left? (assoc :state :stale
+                          :why (str leftover-count " idle Flatpak /tmp entries hold " (mb leftover-bytes))
+                          :fix {:cmd "runtime-clean" :run [:bin "runtime-clean"]})
+             (and full? (not left?)) (assoc :state :stale
+                                            :why (str "over 70% full, " (mb used) " of " (mb size) ", none of it idle leftovers")
+                                            :fix {:cmd (str "du -xsh " dir "/* " dir "/.[a-z]*") :manual "find what holds it"}))))))
+
 (defn extension-rows [{:keys [extensions] :as facts}]
   (for [{:keys [name src built-ms]} extensions
         :let [[path t] src
@@ -566,7 +584,7 @@
                          (into (map :pid (apply concat (vals procs-of))))
                          (into (keep #(when (bbh-role (:argv %)) (:pid %)) (:procs facts))))]
     (vec (concat [(boot-row facts) (system-row facts) (home-row facts)]
-                 (keep identity [(links-row facts) (ca-env-row facts) (rex-autostart-row facts) (obs-row facts)])
+                 (keep identity [(links-row facts) (ca-env-row facts) (rex-autostart-row facts) (obs-row facts) (runtime-row facts)])
                  (service-rows facts claimed)
                  (keep #(component-row facts % procs-of) components)
                  (dusk-rows facts (seq (procs-of "hyprland")))

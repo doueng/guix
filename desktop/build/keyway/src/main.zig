@@ -16,6 +16,7 @@ const sim = @import("sim.zig");
 const daemon = @import("daemon.zig");
 const client = @import("client.zig");
 const bench = @import("bench.zig");
+const sys = @import("sys.zig");
 
 pub const default_config = "/etc/keyway/remap.edn";
 
@@ -98,7 +99,8 @@ pub fn main() !void {
             try load(path);
         }
         eng = engine.Engine.init(&cfg);
-        try daemon.run(.{ .config_path = path, .doc = &doc, .cfg = &cfg, .eng = &eng, .args = run_args[0..run_len] });
+        daemon.run(.{ .config_path = path, .doc = &doc, .cfg = &cfg, .eng = &eng, .args = run_args[0..run_len] }) catch |err|
+            return fatal("run: {s}: {s} ({s})", .{ daemon.stage, @errorName(err), @tagName(sys.last_errno) });
     } else if (std.mem.eql(u8, cmd, "bench")) {
         try bench.run(rest);
     } else if (std.mem.eql(u8, cmd, "help") or std.mem.eql(u8, cmd, "--help")) {

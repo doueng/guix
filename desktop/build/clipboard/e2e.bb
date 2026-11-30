@@ -63,6 +63,9 @@
                     "+" "%20")))
 
 (defn chrome-argv [profile]
+  ;; Flatpak binds --filesystem only for a path that exists; else Chrome makes the
+  ;; profile in its private /tmp on the runtime tmpfs, past our cleanup (T259).
+  (fs/create-dirs profile)
   (let [flags ["--ozone-platform=wayland" (str "--user-data-dir=" profile) "--no-first-run"
                "--no-default-browser-check" "--disable-sync" "--class=clip.chrome" page]]
     (if-let [c (some fs/which (remove nil? [(System/getenv "CHROME") "chromium"]))]

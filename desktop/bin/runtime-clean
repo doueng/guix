@@ -1,0 +1,25 @@
+#!/usr/bin/env bb
+;; runtime-clean: free the user's runtime dir (a tmpfs) of what Flatpak apps left
+;; in their private /tmp: Chrome profiles from tests and finished browsers that
+;; nothing holds and that sat unchanged for 30 minutes (desktop/lib/runtime_dir.clj).
+;; make refresh runs it when make status reports the dir fuller than it should be.
+;;
+;;   runtime-clean        remove the leftovers, printing each and the total
+;;   runtime-clean -n     only list them
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs])
+(classpath/add-classpath (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." "lib"))))
+(require '[runtime-dir :as rd])
+
+(def dry? (some #{"-n" "--dry-run"} *command-line-args*))
+(def dir (rd/dir))
+(def found (rd/leftovers dir (rd/held "/proc") (System/currentTimeMillis)))
+(defn mb [b] (format "%.1f MB" (/ b 1e6)))
+
+(doseq [{:keys [path bytes]} found]
+  (println (str (if dry? "would remove " "removed ") path " (" (mb bytes) ")"))
+  (when-not dry?
+    (try (if (fs/directory? path {:nofollow-links true}) (fs/delete-tree path) (fs/delete path))
+         (catch Exception e (binding [*out* *err*] (println "failed:" path (ex-message e)))))))
+(let [{:keys [size used]} (rd/usage dir)]
+  (println (str (count found) " leftover(s), " (mb (reduce + 0 (map :bytes found)))
+                (when size (str "; " dir " " (mb used) " of " (mb size) " used")))))

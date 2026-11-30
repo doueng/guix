@@ -70,6 +70,10 @@ var spare_src: []const u8 = "";
 
 /// Microsecond time the current batch started, 0 when idle; the watchdog reads it.
 var busy_since = std.atomic.Value(u64).init(0);
+
+/// The startup step under way, so a failure names it: main prints it with the
+/// error and errno instead of a bare `error: Sys`.
+pub var stage: []const u8 = "arguments";
 var watched_fd = std.atomic.Value(i32).init(-1);
 
 pub fn run(o: Options) !void {
@@ -93,6 +97,7 @@ pub fn run(o: Options) !void {
     const cfg = o.cfg;
     if (cfg.device.len == 0) return main.fatal("{s}: no :device", .{o.config_path});
 
+    stage = "epoll, timer";
     var st: State = .{
         .o = o,
         .ep = try sys.fd(linux.epoll_create1(linux.EPOLL.CLOEXEC)),
@@ -104,6 +109,7 @@ pub fn run(o: Options) !void {
         .socket_path = socket_path,
     };
 
+    stage = "signals";
     // Signals arrive as reads, so a stop releases every key before exit.
     var mask = linux.sigemptyset();
     linux.sigaddset(&mask, linux.SIG.TERM);
@@ -113,8 +119,10 @@ pub fn run(o: Options) !void {
     st.sig = try sys.fd(linux.signalfd(-1, &mask, linux.SFD.CLOEXEC | linux.SFD.NONBLOCK));
 
     const kbd = sys.open(cfg.device, false) catch return main.fatal("{s}: {s}", .{ cfg.device, @tagName(sys.last_errno) });
-    try sys.ioctl(kbd, sys.EVIOCSCLOCKID, @intFromEnum(linux.CLOCK.MONOTONIC));
+    stage = "keyboard clock";
+    try sys.setClockMonotonic(kbd);
     var id: sys.InputId = undefined;
+    stage = "keyboard id";
     try sys.ioctl(kbd, sys.EVIOCGID, @intFromPtr(&id));
     st.sources[0] = .{ .fd = kbd, .path = cfg.device };
 
@@ -134,18 +142,22 @@ pub fn run(o: Options) !void {
         } else |_| log("trackpad {s}: {s}; tap-hold waits for its timeout", .{ cfg.trackpad, @tagName(sys.last_errno) });
     }
 
+    stage = "socket";
     st.listen = try listenOn(socket_path, owner);
+    stage = "epoll";
     try add(st.ep, st.timer, tok_timer);
     try add(st.ep, st.listen, tok_listen);
     try add(st.ep, st.sig, tok_signal);
     try add(st.ep, kbd, tok_source);
 
     watched_fd.store(kbd, .release);
+    stage = "watchdog";
     const dog = try std.Thread.spawn(.{ .stack_size = 64 * 1024 }, watchdog, .{});
     dog.detach();
 
     log("keyway: {s}, {d} layers, {d} apps; socket {s}", .{ o.config_path, cfg.layer_count, cfg.app_count, socket_path });
     tryGrab(&st);
+    stage = "loop";
 
     var events: [16]linux.epoll_event = undefined;
     while (true) {
@@ -588,7 +600,10 @@ fn attach(st: *State, path: []const u8) []const u8 {
         sys.close(f);
         return "error: only keyway-bench devices attach";
     }
-    _ = linux.ioctl(f, sys.EVIOCSCLOCKID, @intFromEnum(linux.CLOCK.MONOTONIC));
+    sys.setClockMonotonic(f) catch {
+        sys.close(f);
+        return "error: clock";
+    };
     const slot: u8 = 1;
     if (st.sources[slot].fd >= 0) {
         _ = linux.epoll_ctl(st.ep, linux.EPOLL.CTL_DEL, st.sources[slot].fd, null);

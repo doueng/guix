@@ -250,6 +250,9 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
     (filter :app_id (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) tree))))
 
 (defn chrome-argv [profile url]
+  ;; Flatpak binds --filesystem only for a path that exists; else Chrome makes the
+  ;; profile in its private /tmp on the runtime tmpfs, past our cleanup (T259).
+  (fs/create-dirs profile)
   (let [flags ["--ozone-platform=wayland" (str "--user-data-dir=" profile) "--no-first-run"
                "--no-default-browser-check" "--disable-sync" url]]
     (if-let [c (some fs/which (remove nil? [(System/getenv "CHROME") "chromium"]))]
