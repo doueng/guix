@@ -56,6 +56,46 @@
         (doseq [s (vals @host/sessions)] (some-> (:proc s) :proc .destroyForcibly))
         (reset! host/sessions {})))))
 
+(defn- path-of
+  "The PATH process PID started with."
+  [pid]
+  (some #(second (re-matches #"(?s)PATH=(.*)" %)) (str/split (slurp (str "/proc/" pid "/environ")) #"\x00")))
+
+(deftest a-hosted-session-gets-the-login-path-and-a-failed-turn-is-logged
+  ;; The bbh-host service runs the host with only the Guix profiles on PATH.
+  ;; claude, wf and the other launchers live in ~/.local/bin, which the
+  ;; login profile adds, so a session started with the host's PATH failed
+  ;; every turn, and the host dropped the error.
+  (let [home (bbh.sysenv/getenv "HOME")
+        local-bin (str (fs/path home ".local" "bin"))
+        narrow (str/join ":" (distinct (map #(str (fs/parent %)) [(fs/which "bb") (fs/which "bash")])))
+        dir (str (fs/create-temp-dir {:prefix "bbh-host-path"}))
+        init (str (fs/path dir "init.clj"))
+        conv "super-W2"
+        err (java.io.StringWriter.)
+        e (merge (bbh.sysenv/getenv) {"PATH" narrow "BBH_HOST_BBH" bbh-bin "BBH_INIT" init
+                                      "BBH_MODEL" "claude/claude-opus-5-5"
+                                      "BBH_CLAUDE" (str (fs/path dir "no-such-claude"))})]
+    (spit init "")
+    (fs/create-dirs local-bin)
+    (spit (str (fs/path home ".bash_profile")) "export PATH=\"$HOME/.local/bin:$PATH\"\n")
+    (try
+      (with-redefs [bbh.sysenv/getenv (fn ([] e) ([k] (get e k)))]
+        (host/open! {:conversation conv :dir dir :title "T2 alder" :env {}})
+        (testing "the session's PATH is the login shell's, not the host's"
+          (let [path (path-of (.pid (:proc (:proc (get @host/sessions conv)))))]
+            (is (= local-bin (first (str/split path #":"))) path)))
+        (is (eventually 60000 #(:sid (get @host/sessions conv))) "the session started")
+        (inbox/send! (conversation/dir conv) "look at the alder")
+        (testing "a turn that fails reaches the host's log"
+          (binding [*err* err]
+            (is (eventually 60000 #(do (host/wake!) (str/includes? (str err) "turn failed"))) (str err)))
+          (is (str/includes? (str err) (str "bbh host: " conv " turn failed")))
+          (is (str/includes? (str err) "no-such-claude"))))
+      (finally
+        (doseq [s (vals @host/sessions)] (some-> (:proc s) :proc .destroyForcibly))
+        (reset! host/sessions {})))))
+
 (deftest the-controller-runs-its-router-in-the-host-without-emacs
   (let [sd (client/super-dir)
         script (str (fs/path (fs/create-temp-dir {:prefix "bbh-host-router"}) "script.edn"))
