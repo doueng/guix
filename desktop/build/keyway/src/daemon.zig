@@ -306,6 +306,7 @@ fn source(st: *State, i: u8) void {
             }
             st.o.eng.feed(ev.code, ev.value == 1, ev.ms());
             flush(st);
+            if (i == 0) lat.add(sys.nowUs() -| ev.us());
             if (st.o.eng.escaped) {
                 st.o.eng.escaped = false;
                 st.want_grab = false;
@@ -318,6 +319,34 @@ fn source(st: *State, i: u8) void {
     }
     if (!s.grabbed) tryGrab(st);
 }
+
+/// From each grabbed key's kernel timestamp to its output's write, in real use:
+/// what keyway adds, read back by `keyway state` for the soak (T259).
+const Latency = struct {
+    /// Bucket i counts samples under 2^i us.
+    buckets: [24]u32 = [_]u32{0} ** 24,
+    n: u32 = 0,
+    max: u64 = 0,
+
+    fn add(l: *Latency, us: u64) void {
+        const i: usize = @min(l.buckets.len - 1, std.math.log2_int_ceil(u64, @max(us, 1)));
+        l.buckets[i] +|= 1;
+        l.n +|= 1;
+        l.max = @max(l.max, us);
+    }
+
+    /// The bucket bound under which Q percent of the samples fall, in us.
+    fn quantile(l: *const Latency, q: u32) u64 {
+        if (l.n == 0) return 0;
+        var seen: u64 = 0;
+        for (l.buckets, 0..) |c, i| {
+            seen += c;
+            if (seen * 100 >= @as(u64, l.n) * q) return @as(u64, 1) << @intCast(i);
+        }
+        return l.max;
+    }
+};
+var lat: Latency = .{};
 
 /// Physical keys seen while ungrabbed, for the escape chord.
 var escape_down = std.StaticBitSet(config.max_key).initEmpty();
@@ -550,8 +579,9 @@ fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
         // idle_ms: since the last physical key, so a caller can pick a moment the
         // person is not typing; -1 before any.
         const idle: i64 = if (st.last_key_ms == 0) -1 else @intCast(sys.nowMs() -| st.last_key_ms);
-        return std.fmt.bufPrint(msg, "ok app={s} layer={s} held={d} grabbed={} queued={d} dropped={d} trackpad={} idle_ms={d}", .{
-            cfg.app_names[eng.app], top, eng.phys.count(), st.sources[0].grabbed, st.queue.len, eng.dropped, st.trackpad >= 0, idle,
+        return std.fmt.bufPrint(msg, "ok app={s} layer={s} held={d} grabbed={} queued={d} dropped={d} trackpad={} idle_ms={d} keys={d} lat_p50_us={d} lat_p99_us={d} lat_max_us={d}", .{
+            cfg.app_names[eng.app], top,              eng.phys.count(), st.sources[0].grabbed, st.queue.len, eng.dropped, st.trackpad >= 0, idle,
+            lat.n,                  lat.quantile(50), lat.quantile(99), lat.max,
         }) catch "ok";
     }
     if (std.mem.eql(u8, verb, "grab")) {
@@ -643,4 +673,16 @@ fn attach(st: *State, path: []const u8) []const u8 {
     sys.ioctl(f, sys.EVIOCGRAB, 1) catch return "error: grab";
     st.sources[slot].grabbed = true;
     return "ok";
+}
+
+test "latency quantiles are bucket bounds over the samples" {
+    var l: Latency = .{};
+    try std.testing.expectEqual(@as(u64, 0), l.quantile(50));
+    for (0..98) |_| l.add(40);
+    l.add(900);
+    l.add(5000);
+    try std.testing.expectEqual(@as(u64, 64), l.quantile(50));
+    try std.testing.expectEqual(@as(u64, 1024), l.quantile(99));
+    try std.testing.expectEqual(@as(u64, 5000), l.max);
+    try std.testing.expectEqual(@as(u32, 100), l.n);
 }

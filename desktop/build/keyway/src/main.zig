@@ -169,4 +169,5 @@ test {
     _ = engine;
     _ = @import("engine_test.zig");
     _ = @import("synth.zig");
+    _ = daemon;
 }

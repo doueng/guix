@@ -10,8 +10,12 @@
 ;;   bb live.bb crash       keyway dies mid-typing (watchdog); Shepherd brings it back, grabbed, no key held
 ;;   bb live.bb escape      the escape chord frees the keyboard; keyway grab takes it back
 ;;   bb live.bb rollback    keyway lets go; kanata and ydotoold run again
-;;   bb live.bb soak [MIN]  sample keyway's state every 10 s: held keys while idle, drops, layer
-(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+;;   bb live.bb soak [MIN]  sample keyway's state every 10 s: held keys while idle, drops, layer;
+;;                          each minute is a keyway.soak span (obs trace --name keyway.soak)
+;;                          with keyway's own real-use latency: kernel timestamp to output write
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))) "lib")))
+(require '[obs.span :as span])
 
 (def bin "/run/current-system/profile/bin/")
 (def log-file (or (System/getenv "KEYWAY_LIVE_LOG") "/tmp/keyway-live.edn"))
@@ -152,6 +156,11 @@
               layer (and st idle (> idle 3000) (not= "base" (:layer st)))
               sus (or (nil? st) stuck layer (not= "0" (:dropped st)) (not= "true" (:grabbed st)))]
           (when sus (record! {:step :soak :state st :stuck stuck :layer-left layer}) (say "soak:" (pr-str st)))
+          (when (zero? (mod n 6))
+            (span/record! "keyway.soak" (System/currentTimeMillis) 0
+                          {:status (if sus "error" "ok")
+                           :attrs (merge (select-keys st [:layer :held :dropped :grabbed :idle_ms :keys :lat_p50_us :lat_p99_us :lat_max_us])
+                                         {:stuck (boolean stuck) :layer-left (boolean layer)})}))
           (Thread/sleep 10000)
           (recur (inc n) (if sus (inc bad) bad)))))))
 
