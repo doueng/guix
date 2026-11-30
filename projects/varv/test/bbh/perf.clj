@@ -56,12 +56,14 @@
 (defn- chrome!
   "Start headless Chrome with DevTools on PORT. Returns {:process :profile}."
   [port]
-  (let [profile (str "/tmp/bbh-perf-chrome-" (random-uuid))
+  (let [profile (str (fs/create-temp-dir {:prefix "bbh-perf-chrome-"}))
         ;; Inside test-display (T200) Chrome runs headed on its hidden sway
         ;; display, painting as on a phone; elsewhere headless.
         headed? (some? (System/getenv "TEST_DISPLAY"))
         proc (p/process {:out :discard :err :discard}
-                        "flatpak" "run" "--socket=wayland" "com.google.Chrome"
+                        ;; --filesystem keeps the profile on the host's /tmp, not in Flatpak's
+                        ;; private /tmp on the runtime tmpfs, where stop! cannot reach it.
+                        "flatpak" "run" "--socket=wayland" (str "--filesystem=" profile) "com.google.Chrome"
                         (if headed? "--ozone-platform=wayland" "--headless=new") "--disable-gpu" "--no-first-run"
                         ;; A window sway does not show must not be frozen or throttled.
                         "--disable-renderer-backgrounding" "--disable-backgrounding-occluded-windows"

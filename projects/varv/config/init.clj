@@ -993,9 +993,11 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
    (let [out (str shot-dir "/" (or name (str "shot-" w "x" h "-" (System/currentTimeMillis))) ".png")
          _ (fs/delete-if-exists out)
          ;; One profile per call: Chrome refuses a profile another instance holds, and sessions screenshot concurrently.
-         profile (str "/tmp/bbh-chrome-" (random-uuid))
+         ;; Made here and passed with --filesystem, so it is the host's and the finally
+         ;; deletes it, not left in Flatpak's private /tmp on the runtime tmpfs.
+         profile (str (fs/create-temp-dir {:prefix "bbh-chrome-"}))
          limit (min 60000 (bbh.env/budget-ms))
-         argv ["flatpak" "run" (str "--filesystem=" shot-dir) "com.google.Chrome"
+         argv ["flatpak" "run" (str "--filesystem=" shot-dir) (str "--filesystem=" profile) "com.google.Chrome"
                "--headless=new" "--disable-gpu" "--no-first-run" "--hide-scrollbars"
                (str "--user-data-dir=" profile) (str "--virtual-time-budget=" wait)
                (str "--screenshot=" out) (str "--window-size=" w "," h) url]
