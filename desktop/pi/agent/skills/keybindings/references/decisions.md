@@ -2,6 +2,8 @@
 
 Each entry gives the date, the chord, the decision, the reason, and the status. Add an entry when a choice rejects an alternative for a stated reason, or when verification finds a conflict.
 
+Herdr was removed in T236. Entries that name it are history; its bindings now live under Alt+Space in the Rex window (ghostty-rex).
+
 ## Kanata migration
 
 These entries supersede the keyd and keymapper items below.

@@ -5,7 +5,7 @@
  :input {:repeat {:rate 30 :delay 250}
          :touchpad {:natural-scroll true :tap false :dwt true :middle-emulation false :clickfinger true
                     :accel-speed 0.3 :scroll-factor 0.5}}
- ;; The Rex window, as desktop/bin/workspace-or-herdr-tab finds it.
+ ;; The Rex window, as desktop/bin/mux-tab finds it.
  :mux {:app-id "dev.engstrand.Rex" :select "rex -C ghostty-rex do mx.tab.select_%d"
        :start "~/.local/bin/mux-terminal"}
  :rules [{:app-id-re "^jetbrains-idea$" :workspace 4}

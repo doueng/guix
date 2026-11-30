@@ -128,7 +128,7 @@
                          [[w "exit_fullscreen"] [w "inform_not_fullscreen"]])
                      []]
                     [state [] []]))
-    ;; desktop/bin/workspace-or-herdr-tab: focus the Rex window, or pick its tab A when it has focus.
+    ;; desktop/bin/mux-tab: focus the Rex window, or pick its tab A when it has focus.
     :mux-tab (let [{:keys [app-id select start]} (:mux (:config state))
                    w (first (filter #(= app-id (get-in state [:windows % :app-id])) (:order state)))
                    ws (get-in state [:windows w :ws])]
