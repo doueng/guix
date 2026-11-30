@@ -50,6 +50,8 @@
       :startWorker [:owner {:id id :command :start-worker! :token-hash (str "h" i) :policy policy :requires []
                             :args {:thread y :workflow :change :brief "b" :repo "/r"}}]
       :promoteWorker [:controller {:id id :command :promote-worker! :token-hash (str "h" i) :policy policy}]
+      :workerPrepared [:controller {:id id :command :worker-prepared!
+                                    :args {:worker (wid x) :conversation (str "conv-" x) :wf-run "run" :workspace "/w"}}]
       :workerRunning [:controller {:id id :command :worker-running!
                                    :args {:worker (wid x) :conversation (str "conv-" x) :wf-run "run" :workspace "/w"
                                           :buffer "b" :started-at 0}}]
@@ -79,35 +81,23 @@
     (boolean (some #(= :cancel-delivered! (get-in % [1 :command]))
                    (model/cancel-plan state wk {:agent (when-not (ended? wk) {:live true}) :jobs []})))))
 
-(defn- prepare
-  "STATE with every :starting Worker that has no conversation prepared, as
-  the controller's launch does with :worker-prepared!."
-  [state]
-  (reduce (fn [s {:keys [id]}]
-            (let [n (subs id 1)
-                  s2 (commit s :controller {:id (str "prepared-" id) :command :worker-prepared!
-                                            :args {:worker id :conversation (str "conv-" n) :workspace "/w" :wf-run "run"}})]
-              (if (vector? s2) s s2)))
-          state
-          (filter #(and (= :starting (:state %)) (nil? (:conversation %))) (vals (:workers state)))))
-
 (defn step
   "WORLD after Quint action A, or [:refused ...] when the real code refuses
-  it. With :prepare in WORLD, a Worker that starts is prepared at once."
+  it."
   [world [name x :as a]]
   (let [after (cond (= :takeCancel name) (take-cancel (:state world) x)
                     (and (= :cancelDelivered name) (not (plan-delivers? (:state world) x))) [:refused :not-planned]
                     :else (let [[p cmd] (command world a)] (commit (:state world) p cmd)))]
     (if (vector? after)
       after
-      (-> world (assoc :state (cond-> after (:prepare world) prepare)) (update :i inc)))))
+      (-> world (assoc :state after) (update :i inc)))))
 
 (def ^:private states
   {:queued :Queued :starting :Starting :working :Working :cancelling :Cancelling :done :Done :failed :Failed :cancelled :Cancelled})
 
 (defn abstract
   "The real STATE as super.qnt's s, for module M: wstate, wthread, tworker,
-  resolved, ended and csig."
+  resolved, ended, csig and held (the launch's record)."
   [{:keys [nw threads]} state]
   (let [ws (range 1 (inc nw))
         w-of #(get-in state [:workers (wid %)])]
@@ -117,7 +107,18 @@
                          [t (if (and x (#{:queued :starting :working :cancelling} (get-in state [:workers x :state]))) (parse-long (subs x 1)) 0)]))
      :resolved (into {} (for [t threads] [t (some? (get-in state [:threads t :resolved-at]))]))
      :ended (into {} (for [w ws] [w (boolean (some-> (w-of w) ended?))]))
+     :held (into {} (for [w ws] [w (some? (:workspace (w-of w)))]))
      :csig (into {} (for [w ws] [w (case (:state (cancel-row state w)) nil :NoSig (:pending :sent) :Owed :Taken)]))}))
+
+(defn unowed-cleanup
+  "The finished Workers in STATE that hold a workspace or wf run their end
+  does not owe to clean up."
+  [state]
+  (vec (for [w (vals (:workers state))
+             :when (#{:done :failed :cancelled} (:state w))
+             :when (or (and (:workspace w) (not (some #{:retire} (:owes w))))
+                       (and (:wf-run w) (not (some #{:close-wf} (:owes w)))))]
+         (:id w))))
 
 (defn- action-of
   "The driver action for trace state ST: Quint's action, its picks, and for
@@ -135,13 +136,11 @@
 (defn replay-trace
   "Follow STATES, a quint run --mbt trace of the workers module, on the real
   model. Returns nil when every state agrees, else where they first differ.
-  With PREPARE?, each Worker is prepared as it starts, closing the window
-  super.qnt does not model: a cancel before :worker-prepared! has no
-  conversation to tell."
-  [states & [prepare?]]
+  Every finished Worker that holds a launch's record must owe its cleanup."
+  [states]
   (let [m workers-module
-        want #(select-keys (:s %) [:wstate :wthread :tworker :resolved :ended :csig])]
-    (loop [w (assoc (world m) :prepare prepare?) [st & more] (rest states) i 1]
+        want #(select-keys (:s %) [:wstate :wthread :tworker :resolved :ended :csig :held])]
+    (loop [w (world m) [st & more] (rest states) i 1]
       (cond (nil? st) nil
             :else (let [a (action-of st)
                         w2 (step w a)]
@@ -149,12 +148,23 @@
                           {:step i :action a :problem :refused :why (vec (rest w2)) :quint (want st) :real (abstract m (:state w))}
                           (not= (want st) (abstract m (:state w2)))
                           {:step i :action a :problem :states-differ :quint (want st) :real (abstract m (:state w2))}
+                          (seq (unowed-cleanup (:state w2)))
+                          {:step i :action a :problem :cleanup-not-owed :workers (unowed-cleanup (:state w2))}
                           :else (recur w2 more (inc i))))))))
 
-(defn replay-trace-prepared
-  "replay-trace with each Worker prepared as it starts."
-  [states]
-  (replay-trace states true))
+
+(deftest a-cancel-before-the-launchs-record-still-owes-its-cleanup
+  ;; super.qnt's cancelBeforePreparedTest, on the real model (T231): the
+  ;; launch made a workspace and wf run, then found its Worker cancelled.
+  (let [m workers-module
+        w (reduce step (world m) [[:startWorker 1 "T1"] [:cancel 1]])
+        _ (is (= :NoSig (get-in (abstract m (:state w)) [:csig 1])) "no session to tell yet")
+        w (reduce step w [[:cancelDelivered 1] [:workerPrepared 1]])]
+    (is (map? w) "the launch's record is not refused")
+    (is (= :Cancelled (get-in (abstract m (:state w)) [:wstate 1])))
+    (is (true? (get-in (abstract m (:state w)) [:held 1])))
+    (is (= [:stop-jobs :close-wf :retire] (get-in w [:state :workers "W1" :owes])))
+    (is (empty? (unowed-cleanup (:state w))))))
 
 (deftest the-cap-queues-and-archive-frees-a-slot
   ;; super.qnt's capQueuesTest, on the real model.

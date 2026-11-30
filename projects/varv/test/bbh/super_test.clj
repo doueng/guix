@@ -212,6 +212,35 @@
           (finally (super/stop! c2))))
       (finally (swap! opened dissoc dir) (swap! controllers dissoc dir)))))
 
+(deftest a-cancel-while-the-launch-makes-the-workspace-stops-the-launch-and-owes-its-cleanup
+  ;; T231/T261: cancelled before :worker-prepared!, the Worker ended at once
+  ;; with nothing owed; the launch's record was then refused, so its
+  ;; workspace and wf run leaked.
+  (let [dir (str (fs/create-temp-dir {:prefix "bbh-super"}))
+        conversations (str (fs/create-temp-dir {:prefix "bbh-super-conv"}))
+        ws (str (fs/create-temp-dir {:prefix "bbh-super-ws"}))
+        entered (promise)
+        go (promise)
+        launch (-> (stub-launch dir ws)
+                   (update :workspace! (fn [make] (fn [d w] (deliver entered true) @go (make d w)))))
+        c (super/start! {:dir dir :conversations conversations :scan-ms 10 :launch launch})]
+    (swap! controllers assoc dir c)
+    (try
+      (call dir {:command :thread! :args {:title "cancel mid-launch"}})
+      (let [started (future (call dir {:command :start-worker! :args {:thread "T1" :workflow :investigation :brief "look" :repo (str (fs/home))}}))]
+        (is (deref entered 5000 false) "the launch is making the workspace")
+        (call dir {:command :cancel! :args {:thread "T1" :reason "not now"}})
+        (is (wait-for #(= :cancelled (get-in @(:state c) [:workers "W1" :state]))) "nothing to tell, so the cancel ends at once")
+        (deliver go true)
+        (is (:ok (deref started 10000 nil)) "the start answers")
+        (let [w (get-in @(:state c) [:workers "W1"])]
+          (is (some? (:workspace w)) "the launch's record lands")
+          (is (some? (:wf-run w)))
+          (is (every? (set (:owes w)) [:close-wf :retire]) "its end owes their cleanup")
+          (is (= :cancelled (:state w))))
+        (is (empty? (get @opened dir)) "no session opens for it"))
+      (finally (super/stop! c) (swap! opened dissoc dir) (swap! controllers dissoc dir)))))
+
 (deftest a-deadline-fires-once-across-a-controller-restart
   (let [{:keys [dir conversations] :as opts} (restartable)
         clock (atom (System/currentTimeMillis))

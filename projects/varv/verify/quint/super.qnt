@@ -32,6 +32,7 @@ module super {
     wstate: int -> WState,
     wthread: int -> str,     // :thread of each Worker
     launched: int -> bool,   // the Worker went through :starting, so it has or had a process
+    held: int -> bool,       // :worker-prepared! recorded the conversation, workspace and wf run its launch made
     tworker: str -> int,     // :worker of each thread
     resolved: str -> bool,   // :resolved-at of each thread is set
     asks: int -> Ask,        // :asks, by id
@@ -63,6 +64,7 @@ module super {
     wstate: workers.mapBy(_ => Absent),
     wthread: workers.mapBy(_ => noThread),
     launched: workers.mapBy(_ => false),
+    held: workers.mapBy(_ => false),
     tworker: Threads.mapBy(_ => none),
     resolved: Threads.mapBy(_ => false),
     asks: askIds.mapBy(_ => noAsk),
@@ -151,9 +153,18 @@ module super {
     }
   }
 
-  // decide* :worker-running!, fold* :worker-running
+  // decide* :worker-prepared!, fold* :worker-prepared: the launch records
+  // the conversation, workspace and wf run it made. It made them before it
+  // commits, so a Worker cancelled or finished meanwhile still takes the
+  // record, and its end owes their cleanup (T231: refused, they leaked).
+  action workerPrepared(w: int): bool = all {
+    s.launched.get(w), not(s.held.get(w)), s.wstate.get(w).in(active.union(finished)),
+    s' = { ...s, held: s.held.set(w, true) },
+  }
+
+  // decide* :worker-running!, fold* :worker-running: after the launch's record.
   action workerRunning(w: int): bool = all {
-    s.wstate.get(w) == Starting,
+    s.wstate.get(w) == Starting, s.held.get(w),
     s' = { ...s, wstate: s.wstate.set(w, Working), tworker: s.tworker.set(s.wthread.get(w), w) },
   }
 
@@ -176,11 +187,12 @@ module super {
 
   // decide* :cancel!, fold* :cancel-requested. A Worker that has a
   // conversation is told through an outbox row with :delivery :cancel; a
-  // queued one has none.
+  // queued one has none, nor has one cancelled before its launch's record,
+  // whose launch then stops at the record.
   action cancel(w: int): bool = all {
     s.wstate.get(w).in(running.union(Set(Queued))),
     s' = { ...s, wstate: s.wstate.set(w, Cancelling),
-                 csig: s.csig.set(w, if (s.launched.get(w)) Owed else NoSig) },
+                 csig: s.csig.set(w, if (s.held.get(w)) Owed else NoSig) },
   }
 
   // decide* :cancel-delivered!, which model/cancel-plan asks for once no job
@@ -321,7 +333,7 @@ module super {
   // identified as the process that started it (process state :unknown or
   // :lost).
   action jobLost(w: int): bool = all {
-    s.launched.get(w), s.wstate.get(w).in(active), s.job.get(w) == NoJob,
+    s.held.get(w), s.wstate.get(w).in(active), s.job.get(w) == NoJob,
     s' = { ...s, job: s.job.set(w, Lost) },
   }
 
@@ -351,7 +363,7 @@ module super {
     { nondet w = workers.oneOf() nondet t = Threads.oneOf() startWorker(w, t) },
     promoteWorker,
     { nondet w = workers.oneOf()
-      any { workerRunning(w), cancel(w), cancelDelivered(w), finishWorker(w, Done), finishWorker(w, Failed) } },
+      any { workerPrepared(w), workerRunning(w), cancel(w), cancelDelivered(w), finishWorker(w, Done), finishWorker(w, Failed) } },
     { nondet w = workers.oneOf() nondet a = askIds.oneOf() nondet stopped = Bool.oneOf()
       nondet sup = askIds.powerset().oneOf() ask(w, a, stopped, sup) },
     { nondet t = Threads.oneOf() nondet r = replyIds.oneOf()
@@ -437,7 +449,7 @@ module asks {
   // A reply is answered only once its Worker took it from the mailbox.
   run replyTakenThenAnsweredTest =
     init
-      .then(startWorker(1, "T1")).then(workerRunning(1))
+      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
       .then(ask(1, 1, true, Set()))
       .expect(waiting(s, 1))
       .then(reply("T1", 1, Set(1), Set()))
@@ -456,12 +468,21 @@ module cancel {
   // W262: a cancel held by a lost job shows the person that job.
   run lostJobShownTest =
     init
-      .then(startWorker(1, "T1")).then(workerRunning(1))
+      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
       .then(jobLost(1)).then(cancel(1)).then(takeCancel(1))
       .then(cancelBlocked(1))
       .expect(needsPerson(s, 1))
       .then(abandonJob(1)).then(cancelDelivered(1))
       .expect(s.wstate.get(1) == Cancelled)
+
+  // T231: cancelled before its launch's record, a Worker has no session to
+  // tell, so the cancel ends at once; the launch's record still lands.
+  run cancelBeforePreparedTest =
+    init
+      .then(startWorker(1, "T1")).then(cancel(1))
+      .expect(s.csig.get(1) == NoSig)
+      .then(cancelDelivered(1)).then(workerPrepared(1))
+      .expect(s.wstate.get(1) == Cancelled and s.held.get(1))
 }
 
 // Super.chat: the person answers in the Worker's chat: turns, typed prompts
@@ -473,7 +494,7 @@ module chat {
   // Typing over a stopped ask, then a health pass, closes it.
   run typedOverAskClosesTest =
     init
-      .then(startWorker(1, "T1")).then(workerRunning(1))
+      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
       .then(ask(1, 1, true, Set()))
       .then(turnStarts(1, true)).then(health(1))
       .expect(s.asks.get(1).st == Superseded and not(waiting(s, 1)))
@@ -489,7 +510,7 @@ module timers {
     init
       .then(startWorker(1, "T1")).then(timerFired(1))
       .expect(overdue(s, 1))
-      .then(workerRunning(1))
+      .then(workerPrepared(1)).then(workerRunning(1))
       .expect(not(overdue(s, 1)))
 }
 

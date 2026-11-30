@@ -8,21 +8,21 @@
  {:file "effects.qnt" :main "finish" :states 3120
   :invariants ["changedOnce" "recordedWasPerformed" "triesWithinCap" "inOrder"]
   :properties ["recordsGrow" "stuckIsLeftAlone"]}
- {:file "super.qnt" :main "asks" :states 1352748
+ {:file "super.qnt" :main "asks" :states 1882734
   :invariants ["oneWorkerPerThread" "openAskHasWorker" "stoppedAskWaits" "answeredAfterTaken"
                "noReplyWaitsOnFinished" "cancelledAfterTold"]}
- {:file "super.qnt" :main "cancel" :states 2394
+ {:file "super.qnt" :main "cancel" :states 4830
   :invariants ["capRespected" "oneWorkerPerThread" "cancelledAfterTold" "cancelledNotHeld"]
   :properties ["cancelEnds"]}
- {:file "super.qnt" :main "chat" :states 87756
+ {:file "super.qnt" :main "chat" :states 87778
   :invariants ["openAskHasWorker" "stoppedAskWaits" "answeredAfterTaken" "noReplyWaitsOnFinished"
                "typedAnswerCloses"]}
- {:file "super.qnt" :main "timers" :states 28888
+ {:file "super.qnt" :main "timers" :states 75696
   :invariants ["capRespected" "oneWorkerPerThread" "overdueStartingLaunched"]
   :properties ["timerKillsNothing"]}
  {:file "super.qnt" :main "pause" :states 160780
   :invariants ["inOrder"]
   :properties ["heldWhilePaused" "continueToLive" "pauseFailsNothing" "cancelEnds" "pauseEnds" "mailArrives" "turnContinues"]}
- {:file "super.qnt" :main "workers" :states 852884
+ {:file "super.qnt" :main "workers" :states 3586154
   :invariants ["capRespected" "oneWorkerPerThread" "cancelledAfterTold"]
   :properties ["noLaunchOnArchived"]}]

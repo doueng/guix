@@ -451,8 +451,18 @@
     {:events [] :result nil}))
 
 (defmethod decide* :worker-prepared! [state {{:keys [worker] :as args} :args}]
-  (let [w (worker-of state worker active-states)]
-    {:events [{:kind :worker-prepared :thread (:thread w) :data args}] :result worker}))
+  ;; A launch makes the workspace and wf run before it records them, so a
+  ;; Worker cancelled or finished in between still takes the record: its end
+  ;; then owes their cleanup too, and the launch stops there (T231, T261).
+  (let [w (worker-of state worker)]
+    (cond (active-states (:state w))
+          {:events [{:kind :worker-prepared :thread (:thread w) :data args}] :result worker}
+
+          (and (#{:done :failed :cancelled} (:state w)) (nil? (:workspace w)) (nil? (:wf-run w)) (nil? (:conversation w)))
+          (let [owes (get-in (finished (merge w (dissoc args :worker)) {}) [:data :owes])]
+            {:events [{:kind :worker-prepared :thread (:thread w) :data (assoc args :owes owes)}] :result worker})
+
+          :else (refuse :not-active :worker worker :state (:state w)))))
 
 (defmethod decide* :worker-running! [state {{:keys [worker conversation wf-run workspace buffer started-at]} :args}]
   (let [w (or (get-in state [:workers worker]) (refuse :no-such-worker :worker worker))]
