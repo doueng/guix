@@ -237,7 +237,7 @@
   and bbh (inbox waits like a TUI; say writes its arguments)."
   [dir root]
   (doseq [[n body] [["notify-send" (str "(spit \"" root "/notified\" (str (clojure.string/join \" \" *command-line-args*) \"\\n\") :append true)")]
-                    ["bbh" (str "(if (= \"inbox\" (first *command-line-args*)) (do (println \"STUB bbh inbox\") (Thread/sleep 100000000))"
+                    ["bbh" (str "(if (= \"inbox\" (first *command-line-args*)) (do (println \"STUB bbh inbox\") (flush) (Thread/sleep 100000000))"
                                 " (spit \"" root "/bbh-args\" (pr-str *command-line-args*)))")]]]
     (let [f (str (fs/path dir n))]
       (spit f (str "#!" (fs/which "bb") "\n" body "\n"))

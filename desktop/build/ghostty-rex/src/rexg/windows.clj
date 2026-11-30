@@ -125,17 +125,25 @@
 
 ;; ---- rexg-panes: the windows drawn by our own program (T232 step 4) ----
 
+(defn panes-choice
+  "Who draws the pane windows: \"own\" (rexg-panes, the default) or
+  \"ghostty\" (the shared Ghostty and its relays), from GHOSTTY_REX_PANES,
+  else config.edn's :panes."
+  [cfg-panes]
+  (or (not-empty (System/getenv "GHOSTTY_REX_PANES")) (some-> cfg-panes name) "own"))
+
 (defn panes-program
   "rexg-panes when the windows mode draws its windows itself, in place of
-  the shared Ghostty and its relays: GHOSTTY_REX_PANES=own picks it, from
-  REXG_PANES, else beside RENDER, else on PATH. nil for Ghostty."
-  [render]
-  (when (= "own" (System/getenv "GHOSTTY_REX_PANES"))
+  the shared Ghostty and its relays: from REXG_PANES, else beside RENDER,
+  else on PATH. nil when CHOICE is ghostty, or when no rexg-panes is
+  installed and it was not asked for by name."
+  [render choice explicit?]
+  (when (= "own" choice)
     (or (not-empty (System/getenv "REXG_PANES"))
         (let [t (some-> render fs/parent (fs/path "rexg-panes") str)]
           (when (and t (fs/executable? t)) t))
         (some-> (fs/which "rexg-panes") str)
-        "rexg-panes")))
+        (when explicit? "rexg-panes"))))
 
 (defn panes-running?
   "Whether a rexg-panes process is up."
@@ -218,6 +226,9 @@
                                      :doc "Open a window again for each pane whose window was closed."
                                      :run (fn [_ _] [[:windows/show {}]])}])
         servers (mapv #(select-keys % [:label :address]) (or (seq (:servers cfg)) [{:label "local" :address nil}]))
+        ;; rexg-panes draws the pane windows unless the person picked Ghostty.
+        panes (panes-program render (panes-choice (:panes cfg))
+                             (boolean (or (not-empty (System/getenv "GHOSTTY_REX_PANES")) (:panes cfg))))
         q (LinkedBlockingQueue.)
         put! (fn [ev] (.put q ev))
         log (fn [& xs] (when-let [f (System/getenv "REXG_LOG")] (spit f (str (str/join " " xs) "\n") :append true)))
@@ -284,7 +295,7 @@
               (when-not (= "none" (System/getenv "GHOSTTY_REX_OPEN"))
                (future
                 (try
-                  (if-let [panes (panes-program render)]
+                  (if panes
                     ;; One rexg-panes process holds every window; --open starts
                     ;; it when none runs. It reads the person's Ghostty config,
                     ;; then the pane config, for the look.
@@ -547,7 +558,7 @@
               (when (= c (get-in @app [:relays slot]))
                 (let [block (get-in @routes [:slot slot])
                       ;; All windows close when Ghostty (or rexg-panes) does: that parks nothing.
-                      crashed? (if (panes-program render) (not (panes-running?)) (not (ghostty-running? class)))]
+                      crashed? (if panes (not (panes-running?)) (not (ghostty-running? class)))]
                   (log "window closed" slot block (if crashed? "with Ghostty" ""))
                   (swap! routes (fn [r] (cond-> (update r :slot dissoc slot)
                                           (and block (= c (get-in r [:block block :conn]))) (update :block dissoc block))))

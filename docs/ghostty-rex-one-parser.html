@@ -34,6 +34,8 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <div class='card'><b>Update, 2026-11-25 (W303): time and memory, hop by hop.</b> Every hop of a keypress and of a large cat is now measured, with three spikes: a heap cap for bb, compressed history in rexg-render, and dirty-row drawing. Together they cut the client side from about 233 to 104 MB and take about 1.6 ms off each keypress. The 60 Hz refresh, not our code, is the largest part of keypress-to-glyph. The ranked list and the revised plan, which adds a stage 0 before stage 1 below, are in /home/engstrand/guix/docs/ghostty-rex-lean.html</div>
 
+<div class='card'><b>Update, 2026-11-30 (W364): the windows mode is the default,</b> drawn by rexg-panes, which now shows Kitty images. rexg-render is out of the default path; the one-window client stays one command away. See <a href='#default'>section 4c</a>.</div>
+
 <div class='card'><b>Update, 2026-11-26 (W319): stage 2 is built</b> as a second mode beside the one-window client, which stays the default. Numbers, checks and what to watch for are in <a href='#built'>section 4b</a>.</div>
 
 <div class='card good'><b>Short answer.</b>
@@ -226,6 +228,40 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>Alt+Space in a pane window</b> goes through Hyprland, not the program. Check that keys under Alt+Space still reach Emacs and pi when you expect them to.</li>
 <li><b>Memory over a day:</b> the hub is capped at a 32 MB heap. Watch whether the shared Ghostty grows.</li>
 </ul></div>
+
+<h2 id='default'>4c. rexg-panes draws the windows, and the windows mode is the default (W364, 2026-11-30)</h2>
+<p><b>What changed.</b> rexg-panes, T232's own pane renderer (/home/engstrand/guix/desktop/build/ghostty-rex/csrc/rexg-panes.c), now draws Kitty graphics images, its known gap against Ghostty. It also selects with the mouse, which it could not do before, the way Ghostty does: a click and drag selects cells, a double click a word, a triple click a line, and Shift selects even when the program has the mouse. Cmd+C copies the selection, and with no selection the key goes to the program, as Ghostty's <code>performable:</code> binding does. Typing clears the selection. With those gaps closed, it draws the windows mode's pane windows by default, and the windows mode is what Super+Return starts (config.edn's <code>:mode :windows</code>). So the default way out of a pane is Rex, the hub, then rexg-panes. Neither rexg-render nor an outer terminal is on that path. Your side has one parser, libghostty-vt in rexg-panes, and Rex's is the other. <span class='tag measured'>measured</span></p>
+<p><b>How images work.</b> libghostty-vt keeps each pane's images and lists, for every frame, where each placement goes: its layer, z-index, cell, offset, size and source rectangle. rexg-panes draws them into the frame in Ghostty's order: images below the backgrounds, then cell backgrounds, then images below the text, then text, then images above the text. Each image is clipped to the rows it repaints and scaled bilinearly when its size differs from the source. Several kinds are supported:</p>
+<ul>
+<li>Images sent inline (RGB, RGBA and grey).</li>
+<li>PNG, which libpng decodes when libghostty asks.</li>
+<li>Files named by path. Rex runs on this machine, so a pane can name one.</li>
+<li>The placeholder cells (U+10EEEE) that bbh's Emacs uses for inline pictures.</li>
+</ul>
+<p>A new, moved or changed image repaints the whole window once. Image pixels belong to the terminal, so a frame that has images holds the pane's lock while it draws. The limit is your Ghostty config's <code>image-storage-limit</code>, 320&nbsp;MB per pane by default, as in Ghostty. <span class='tag inferred'>inferred</span></p>
+<p><b>Going back.</b> Nothing was deleted. Each fallback is one setting:</p>
+<ul>
+<li><code>ghostty-rex mode window</code> brings back the one-window client with its bar and overlays (rexg-render).</li>
+<li>config.edn's <code>:panes :ghostty</code>, or <code>GHOSTTY_REX_PANES=ghostty</code>, brings back the shared Ghostty with a relay per window.</li>
+<li>If rexg-panes is not installed, the hub falls back to Ghostty on its own.</li>
+</ul>
+<div class='table-wrap'><table>
+<tr><th>What (hidden display, throwaway Rex)</th><th>rexg-panes, the new default</th><th>Ghostty windows (stage 2)</th><th>Budget</th></tr>
+<tr><td>Our part of a keypress, median</td><td>0.07 to 0.14&nbsp;ms</td><td>about 2.5&nbsp;ms</td><td>3&nbsp;ms (gate 3a)</td></tr>
+<tr><td>Key to new frame through Rex, median / 90th</td><td>1.9 to 3.7 / 2.9 to 6.9&nbsp;ms</td><td>echo 2 / 3&nbsp;ms through a relay</td><td>5&nbsp;ms of software</td></tr>
+<tr><td>Five pane windows</td><td>14 to 17&nbsp;MB, one process</td><td>136&nbsp;MB Ghostty plus 0.7&nbsp;MB per relay</td><td>under 60&nbsp;MB</td></tr>
+<tr><td>Switch back to an existing session</td><td>162 to 165&nbsp;ms</td><td>162&nbsp;ms</td><td>300&nbsp;ms</td></tr>
+<tr><td>A Kitty image; a PNG file in placeholder cells</td><td>both drawn</td><td>both drawn</td><td>shown</td></tr>
+<tr><td>Looks against Ghostty (fish, Emacs, jj, pi)</td><td colspan=2>mean difference 1.3 to 1.5 of 255; at most 0.09% of pixels visibly different</td><td>the same</td></tr>
+</table></div>
+<p><b>Checks.</b> <code>bb verify:panes</code> passes 31 of 31. Its Kitty check used to be recorded as a known gap and is now a real check. Two checks are new: a PNG file shown in placeholder cells, as bbh shows a picture, and a double click, Cmd+C and Shift+Insert, which paste the word back at the prompt. The click comes from a small virtual mouse, /home/engstrand/guix/desktop/build/ghostty-rex/test/rexg/vpointer.c , since the hidden display's seat has no pointer and sway's cursor commands reach no window. <code>bb verify:windows</code> passes both image checks with Ghostty too, and <code>bb compare:panes</code> passes. Every Ghostty-windows test now asks for Ghostty by name, since rexg-panes is the default. <span class='tag measured'>measured</span></p>
+<p><b>What daily use should watch.</b> The list in 4b still applies, most of all the Hyprland groups on your real Hyprland. Also watch these:</p>
+<ul>
+<li>Pictures in pi and bbh: their placement and size.</li>
+<li>rexg-panes' memory when a pane holds big pictures. They are kept decoded, as in Ghostty.</li>
+<li>Anything Ghostty did for a window that rexg-panes does not: search in the scrollback, the right-click menu, middle-click paste of the primary selection, and reloading the config while running.</li>
+</ul>
+<p>Stage 3, deleting the one-window path, waits until this has been your daily mode for a while.</p>
 
 <h2 id='macos'>5. How the macOS app does it</h2>
 <p>I took apart Rex.app from /home/engstrand/Downloads/Rex.dmg (Rex 0.1.0-preview.21, the same server version as yours). I unpacked it into its own folder and only read it: nothing in it was run. One correction first: <b>rea</b> ( https://github.com/morluto/rea ) is not Rex's source code. It is a reverse-engineering tool, so I used its method by hand: list the libraries, read the symbol and file names, read the strings. <span class='tag measured'>measured</span></p>

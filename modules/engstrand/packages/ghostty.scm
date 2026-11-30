@@ -387,12 +387,12 @@ draws the visible ones, with the client's chrome, into its own terminal.")
                              protocols)
                         (list (string-append "-I" (search-input-directory inputs "include/freetype2"))
                               "-lwayland-client" "-lwayland-cursor" "-lxkbcommon" "-lfreetype"
-                              "-lfontconfig" "-lghostty-vt" "-lpthread" "-lm"))))))
+                              "-lfontconfig" "-lpng" "-lghostty-vt" "-lpthread" "-lm"))))))
           (replace 'install
             (lambda _
               (install-file "rexg-panes" (string-append #$output "/bin")))))))
     (native-inputs (list wayland wayland-protocols))
-    (inputs (list libghostty-vt wayland libxkbcommon freetype fontconfig))
+    (inputs (list libghostty-vt wayland libxkbcommon freetype fontconfig libpng))
     (synopsis "Pane windows of the ghostty-rex windows mode")
     (description "rexg-panes draws every Rex pane of the ghostty-rex windows
 mode as a Wayland window of its own, from one libghostty-vt terminal per

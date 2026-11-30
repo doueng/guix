@@ -23,6 +23,7 @@
 #include FT_OUTLINE_H
 #include FT_TRUETYPE_TABLES_H
 #include <fontconfig/fontconfig.h>
+#include <png.h>
 #include <wayland-client.h>
 #include <wayland-cursor.h>
 #include <xkbcommon/xkbcommon.h>
@@ -76,13 +77,14 @@ static struct {
   double points;
   bool thicken;
   double opacity;
-  Rgb bg, fg, cursor, cursor_text, sel_bg, sel_fg; bool has_cursor, has_cursor_text, has_sel;
+  Rgb bg, fg, cursor, cursor_text, sel_bg, sel_fg; bool has_cursor, has_cursor_text, has_sel, has_sel_fg;
   Rgb palette[256];
   GhosttyCursorStyle cursor_style;
   double pad_x, pad_y;  // points
   char theme[128];
-} cfg = { "monospace", 12, false, 1.0, {0x28,0x2c,0x34}, {0xff,0xff,0xff}, {0}, {0}, {0}, {0}, false, false, false, {{0}},
-          GHOSTTY_CURSOR_STYLE_BLOCK, 2, 2, "" };
+  uint64_t image_limit;  // bytes of Kitty images per pane (image-storage-limit)
+} cfg = { "monospace", 12, false, 1.0, {0x28,0x2c,0x34}, {0xff,0xff,0xff}, {0}, {0}, {0}, {0}, false, false, false, false, {{0}},
+          GHOSTTY_CURSOR_STYLE_BLOCK, 2, 2, "", 320000000 };
 
 static bool parse_rgb(const char *s, Rgb *c) {
   while (*s == ' ') s++;
@@ -116,6 +118,7 @@ static void config_line(char *line, bool theme) {
   else if (!strcmp(k, "theme") && !theme) snprintf(cfg.theme, sizeof cfg.theme, "%s", v);
   else if (!strcmp(k, "window-padding-x") && !theme) cfg.pad_x = atof(v);
   else if (!strcmp(k, "window-padding-y") && !theme) cfg.pad_y = atof(v);
+  else if (!strcmp(k, "image-storage-limit") && !theme) cfg.image_limit = strtoull(v, NULL, 10);
   else if (!strcmp(k, "cursor-style") && !theme) {
     if (!strcmp(v, "underline")) cfg.cursor_style = GHOSTTY_CURSOR_STYLE_UNDERLINE;
     else if (!strcmp(v, "bar")) cfg.cursor_style = GHOSTTY_CURSOR_STYLE_BAR;
@@ -127,7 +130,7 @@ static void config_line(char *line, bool theme) {
   else if (!strcmp(k, "cursor-color")) cfg.has_cursor = parse_rgb(v, &cfg.cursor);
   else if (!strcmp(k, "cursor-text")) cfg.has_cursor_text = parse_rgb(v, &cfg.cursor_text);
   else if (!strcmp(k, "selection-background")) cfg.has_sel = parse_rgb(v, &cfg.sel_bg);
-  else if (!strcmp(k, "selection-foreground")) parse_rgb(v, &cfg.sel_fg);
+  else if (!strcmp(k, "selection-foreground")) cfg.has_sel_fg = parse_rgb(v, &cfg.sel_fg);
   else if (!strcmp(k, "palette")) {
     int i = atoi(v); char *c = strchr(v, '=');
     if (c && i >= 0 && i < 256) parse_rgb(c + 1, &cfg.palette[i]);
@@ -391,6 +394,10 @@ typedef struct Win {
   int cols, rows;            // the grid the window shows, 0 until configured
   // the main thread's side
   GhosttyRenderState rs; GhosttyRenderStateRowIterator it; GhosttyRenderStateRowCells cells;
+  GhosttyRenderStateImageIterator iit;
+  uint64_t img_key;          // the placements and image generations last drawn
+  GhosttySelectionGesture gesture;  // the mouse's selection, under mu (it tracks the terminal)
+  bool selecting;            // the left button is down on a selection
   struct wl_surface *surf; struct xdg_surface *xsurf; struct xdg_toplevel *top;
   struct wp_fractional_scale_v1 *frac; struct wp_viewport *vp;
   struct wl_callback *frame_cb;
@@ -489,6 +496,11 @@ static void apply_defaults(Win *w, GhosttyTerminal t) {
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, pal);
   if (cfg.has_cursor) { GhosttyColorRgb c = { cfg.cursor.r, cfg.cursor.g, cfg.cursor.b }; ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &c); }
   GhosttyCursorStyle cs = cfg.cursor_style; ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &cs);
+  // Kitty graphics as Ghostty takes them: up to image-storage-limit per
+  // pane, and from files as well as inline (Rex runs on this machine).
+  uint64_t limit = cfg.image_limit; bool yes = true;
+  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &limit);
+  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE, &yes);
 }
 
 // A snapshot's bytes come from the hub's d frames; a new p starts over, q or
@@ -519,6 +531,9 @@ static bool rd_read(void *u, uint8_t *buf, size_t cap, size_t *out) {
 }
 static void set_term(Win *w, GhosttyTerminal t) {
   pthread_mutex_lock(&w->mu);
+  // A selection belongs to the terminal it was made in.
+  if (w->gesture) { ghostty_selection_gesture_free(w->gesture, w->term); w->gesture = NULL; }
+  w->selecting = false;
   if (w->term) ghostty_terminal_free(w->term);
   w->term = t; w->news = true;
   pthread_mutex_unlock(&w->mu);
@@ -530,10 +545,10 @@ static void set_term(Win *w, GhosttyTerminal t) {
 static int paint(Win *w, Conn *c, Rd *r) {
   GhosttySnapshotDecoder dec = NULL; GhosttyTerminal term = NULL;
   GhosttyReader reader = { rd_read, r };
-  bool yes = true; uint64_t no_images = 0;
+  bool yes = true; uint64_t limit = cfg.image_limit;
   if (ghostty_snapshot_decoder_new(NULL, &dec, reader) != GHOSTTY_SUCCESS ||
       ghostty_snapshot_decoder_set(dec, GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY, &yes) != GHOSTTY_SUCCESS ||
-      ghostty_snapshot_decoder_set(dec, GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT, &no_images) != GHOSTTY_SUCCESS ||
+      ghostty_snapshot_decoder_set(dec, GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT, &limit) != GHOSTTY_SUCCESS ||
       ghostty_snapshot_decoder_ready(dec, &term) != GHOSTTY_SUCCESS) {
     if (dec) ghostty_snapshot_decoder_free(dec);
     if (r->stop) return r->stop;
@@ -541,6 +556,10 @@ static int paint(Win *w, Conn *c, Rd *r) {
     say("slot %s: no snapshot, plain VT\n", w->slot);
     if (ghostty_terminal_new(NULL, &term, (uint16_t)(w->cols ? w->cols : 80), (uint16_t)(w->rows ? w->rows : 24)) != GHOSTTY_SUCCESS) return 3;
     apply_defaults(w, term);
+    // The cell's size in pixels, which sizes Kitty images given in cells.
+    pthread_mutex_lock(&w->mu);
+    if (w->cols > 0 && w->font) ghostty_terminal_resize(term, (uint16_t)w->cols, (uint16_t)w->rows, (uint32_t)w->font->cw, (uint32_t)w->font->ch);
+    pthread_mutex_unlock(&w->mu);
     ghostty_terminal_vt_write(term, (const uint8_t *)"\x1b[0 q", 5);
     ghostty_terminal_vt_write(term, r->fed, r->len);
     r->given = r->len;
@@ -793,6 +812,139 @@ static GhosttyColorRgb faint(GhosttyColorRgb f, GhosttyColorRgb b) {
 }
 static CellInfo *ci; static int ci_cap;
 
+// ---- Kitty graphics images ----
+// The placements libghostty lists for the frame, sorted bottom-up, with
+// their pixels read in place: render() holds the window's mutex while it
+// draws a frame that has any, since the pixels belong to the terminal.
+typedef struct {
+  int layer, z, col, row;
+  uint32_t offx, offy, dw, dh, sx, sy, sw, sh, iw, ih, bpp;
+  const uint8_t *px;
+} Img;
+static Img *imgs; static int nimg, img_cap;
+static int img_cmp(const void *a, const void *b) {
+  const Img *x = a, *y = b;
+  return x->layer != y->layer ? x->layer - y->layer : (x->z > y->z) - (x->z < y->z);
+}
+// List the placements of W's last render state update; returns a key that
+// changes whenever the list or any image's pixels do.
+static uint64_t collect_images(Win *w, GhosttyTerminal term) {
+  nimg = 0;
+  uint64_t key = 0;
+  if (ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION, &key) != GHOSTTY_SUCCESS) return 0;
+  GhosttyKittyGraphics g = NULL;
+  if (ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &g) != GHOSTTY_SUCCESS || !g) return key;
+  if (ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR, &w->iit) != GHOSTTY_SUCCESS) return key;
+  while (ghostty_render_state_image_iterator_next(w->iit)) {
+    GhosttyImageProtocol proto = GHOSTTY_IMAGE_PROTOCOL_KITTY;
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_PROTOCOL, &proto);
+    if (proto != GHOSTTY_IMAGE_PROTOCOL_KITTY) continue;
+    Img m; memset(&m, 0, sizeof m);
+    uint32_t id = 0; uint64_t gen = 0; GhosttyImageLayer layer = GHOSTTY_IMAGE_LAYER_ABOVE_TEXT; int32_t z = 0, col = 0, row = 0;
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_ID, &id);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION, &gen);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_LAYER, &layer);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_Z, &z);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_COL, &col);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_ROW, &row);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_X, &m.offx);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_Y, &m.offy);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_WIDTH, &m.dw);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_HEIGHT, &m.dh);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_X, &m.sx);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_Y, &m.sy);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_WIDTH, &m.sw);
+    ghostty_render_state_image_get(w->iit, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_HEIGHT, &m.sh);
+    m.layer = (int)layer; m.z = z; m.col = col; m.row = row;
+    key = key * 1000003u ^ gen;
+    GhosttyKittyGraphicsImage im = ghostty_kitty_graphics_image(g, id);
+    if (!im) continue;
+    GhosttyKittyImageFormat fmt = GHOSTTY_KITTY_IMAGE_FORMAT_RGBA; GhosttyString pix = { 0 };
+    ghostty_kitty_graphics_image_get(im, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH, &m.iw);
+    ghostty_kitty_graphics_image_get(im, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT, &m.ih);
+    ghostty_kitty_graphics_image_get(im, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT, &fmt);
+    if (ghostty_kitty_graphics_image_get(im, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &pix) != GHOSTTY_SUCCESS) continue;
+    m.bpp = fmt == GHOSTTY_KITTY_IMAGE_FORMAT_RGB ? 3 : fmt == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY ? 1 : fmt == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA ? 2 : 4;
+    m.px = pix.ptr;
+    if (!m.px || !m.iw || !m.ih || !m.dw || !m.dh || pix.len < (size_t)m.iw * m.ih * m.bpp) continue;
+    if (!m.sw || m.sx + m.sw > m.iw) m.sw = m.iw > m.sx ? m.iw - m.sx : 0;
+    if (!m.sh || m.sy + m.sh > m.ih) m.sh = m.ih > m.sy ? m.ih - m.sy : 0;
+    if (!m.sw || !m.sh) continue;
+    if (nimg >= img_cap) { img_cap = img_cap * 2 + 8; imgs = realloc(imgs, sizeof *imgs * (size_t)img_cap); }
+    imgs[nimg++] = m;
+  }
+  qsort(imgs, (size_t)nimg, sizeof *imgs, img_cmp);
+  return key;
+}
+// One image pixel as premultiplied RGBA.
+static inline void texel(const Img *m, uint32_t x, uint32_t y, unsigned o[4]) {
+  const uint8_t *p = m->px + ((size_t)y * m->iw + x) * m->bpp;
+  unsigned r, g, b, a;
+  switch (m->bpp) {
+  case 1: r = g = b = p[0]; a = 255; break;
+  case 2: r = g = b = p[0]; a = p[1]; break;
+  case 3: r = p[0]; g = p[1]; b = p[2]; a = 255; break;
+  default: r = p[0]; g = p[1]; b = p[2]; a = p[3]; break;
+  }
+  o[0] = r * a / 255; o[1] = g * a / 255; o[2] = b * a / 255; o[3] = a;
+}
+// Draw the images of LAYER over the canvas band YLO..YHI, scaled from their
+// source rectangle (bilinear, or 1:1 copies when the sizes match).
+static void draw_images(Win *w, int layer, int ylo, int yhi) {
+  Font *f = w->font;
+  int ox = pad_x(w), oy = pad_y(w);
+  for (int i = 0; i < nimg; i++) {
+    const Img *m = &imgs[i];
+    if (m->layer != layer) continue;
+    int dx0 = ox + m->col * f->cw + (int)m->offx, dy0 = oy + m->row * f->ch + (int)m->offy;
+    int x0 = dx0 < 0 ? 0 : dx0, x1 = dx0 + (int)m->dw > w->pw ? w->pw : dx0 + (int)m->dw;
+    int y0 = dy0 < ylo ? ylo : dy0, y1 = dy0 + (int)m->dh > yhi ? yhi : dy0 + (int)m->dh;
+    bool same = m->dw == m->sw && m->dh == m->sh;
+    double fx = (double)m->sw / m->dw, fy = (double)m->sh / m->dh;
+    for (int y = y0; y < y1; y++) {
+      uint32_t *row = w->canvas + (size_t)y * w->pw;
+      double syf = m->sy + (y - dy0 + 0.5) * fy - 0.5;
+      if (syf < m->sy) syf = m->sy;
+      uint32_t sy0 = (uint32_t)syf, sy1 = sy0 + 1 < m->sy + m->sh ? sy0 + 1 : sy0;
+      unsigned wy = (unsigned)((syf - sy0) * 256);
+      for (int x = x0; x < x1; x++) {
+        unsigned s[4];
+        if (same) texel(m, m->sx + (uint32_t)(x - dx0), m->sy + (uint32_t)(y - dy0), s);
+        else {
+          double sxf = m->sx + (x - dx0 + 0.5) * fx - 0.5;
+          if (sxf < m->sx) sxf = m->sx;
+          uint32_t sx0 = (uint32_t)sxf, sx1 = sx0 + 1 < m->sx + m->sw ? sx0 + 1 : sx0;
+          unsigned wx = (unsigned)((sxf - sx0) * 256);
+          unsigned a[4], b[4], c[4], d[4];
+          texel(m, sx0, sy0, a); texel(m, sx1, sy0, b); texel(m, sx0, sy1, c); texel(m, sx1, sy1, d);
+          for (int k = 0; k < 4; k++) {
+            unsigned top = a[k] * (256 - wx) + b[k] * wx, bot = c[k] * (256 - wx) + d[k] * wx;
+            s[k] = (top * (256 - wy) + bot * wy) >> 16;
+          }
+        }
+        if (!s[3]) continue;
+        uint32_t dst = row[x];
+        unsigned ia = 255 - s[3];
+        unsigned da = dst >> 24, dr = (dst >> 16) & 255, dg = (dst >> 8) & 255, db = dst & 255;
+        row[x] = (s[3] + da * ia / 255) << 24 | (s[0] + dr * ia / 255) << 16 | (s[1] + dg * ia / 255) << 8 | (s[2] + db * ia / 255);
+      }
+    }
+  }
+}
+// PNG images (f=100) arrive as file bytes; libghostty asks us for pixels.
+static bool decode_png(void *u, const GhosttyAllocator *al, const uint8_t *data, size_t len, GhosttySysImage *out) {
+  (void)u;
+  png_image im; memset(&im, 0, sizeof im); im.version = PNG_IMAGE_VERSION;
+  if (!png_image_begin_read_from_memory(&im, data, len)) return false;
+  im.format = PNG_FORMAT_RGBA;
+  size_t n = PNG_IMAGE_SIZE(im);
+  uint8_t *px = ghostty_alloc(al, n);
+  if (!px) { png_image_free(&im); return false; }
+  if (!png_image_finish_read(&im, NULL, px, 0, NULL)) { ghostty_free(al, px, n); return false; }
+  out->width = im.width; out->height = im.height; out->data = px; out->data_len = n;
+  return true;
+}
+
 // Paint row Y of the render state the iterator points at into the canvas.
 static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cur_x, bool cur_here, GhosttyCursorStyle cur_style, GhosttyColorRgb cur_color) {
   Font *f = w->font;
@@ -820,10 +972,21 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
     if (c->st.flags & GHOSTTY_STYLE_FLAG_FAINT) c->fg = faint(c->fg, c->bg);
     c->style = ((c->st.flags & GHOSTTY_STYLE_FLAG_BOLD) ? 1 : 0) | ((c->st.flags & GHOSTTY_STYLE_FLAG_ITALIC) ? 2 : 0);
   }
+  // Selected cells in selection-background and -foreground, else swapped, as in Ghostty.
+  GhosttyRenderStateRowSelection sel = GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
+  if (ghostty_render_state_row_get(w->it, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS)
+    for (int x = sel.start_x; x <= sel.end_x && x < n; x++) {
+      CellInfo *c = &ci[x];
+      GhosttyColorRgb f = c->fg, b = c->bg;
+      c->bg = cfg.has_sel ? (GhosttyColorRgb){ cfg.sel_bg.r, cfg.sel_bg.g, cfg.sel_bg.b } : f;
+      c->fg = cfg.has_sel_fg ? (GhosttyColorRgb){ cfg.sel_fg.r, cfg.sel_fg.g, cfg.sel_fg.b } : cfg.has_sel ? f : b;
+      c->bg_default = false;
+    }
   bool block = cur_here && (cur_style == GHOSTTY_CURSOR_STYLE_BLOCK) && w->focused;
   // Backgrounds: the whole band, then each cell's own.
   uint32_t defbg = argb(col->background, alpha);
   fill(w, 0, y0, w->pw, y1, defbg);
+  if (nimg) draw_images(w, GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND, y0, y1);
   for (int x = 0; x < n; x++) {
     CellInfo *c = &ci[x];
     if (!c->bg_default) fill(w, ox + x * f->cw, y0, ox + (x + 1) * f->cw, y1, argb(c->bg, 255));
@@ -832,6 +995,7 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
     int cells = cur_x < n && ci[cur_x].wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1;
     fill(w, ox + cur_x * f->cw, y0, ox + (cur_x + cells) * f->cw, y1, argb(cur_color, 255));
   }
+  if (nimg) draw_images(w, GHOSTTY_IMAGE_LAYER_BELOW_TEXT, y0, y1);
   // Text, decorations.
   for (int x = 0; x < n; x++) {
     CellInfo *c = &ci[x];
@@ -839,7 +1003,8 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
     int cells = c->wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1;
     GhosttyColorRgb fg = c->fg;
     if (block && x == cur_x) fg = cfg.has_cursor_text ? (GhosttyColorRgb){ cfg.cursor_text.r, cfg.cursor_text.g, cfg.cursor_text.b } : col->background;
-    if (c->cp && c->cp != ' ' && !(c->st.flags & GHOSTTY_STYLE_FLAG_INVISIBLE))
+    // U+10EEEE marks a cell of a Kitty image's virtual placement: the image, not a glyph.
+    if (c->cp && c->cp != ' ' && c->cp != 0x10EEEE && !(c->st.flags & GHOSTTY_STYLE_FLAG_INVISIBLE))
       draw_glyph(w, c->cp, c->style, ox + x * f->cw, y0, cells, fg, y0, y1);
     int ul = GHOSTTY_STYLE_UNDERLINE(c->st);
     if (ul) {
@@ -851,6 +1016,7 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
     if (c->st.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH) fill_blend(w, ox + x * f->cw, y0 + f->st_pos, ox + (x + cells) * f->cw, y0 + f->st_pos + f->st_th, fg, 255);
     if (c->st.flags & GHOSTTY_STYLE_FLAG_OVERLINE) fill_blend(w, ox + x * f->cw, y0, ox + (x + cells) * f->cw, y0 + f->ul_th, fg, 255);
   }
+  if (nimg) draw_images(w, GHOSTTY_IMAGE_LAYER_ABOVE_TEXT, y0, y1);
   if (cur_here && !block) {
     int cx0 = ox + cur_x * f->cw, cx1 = cx0 + f->cw;
     int th = f->ul_th;  // Ghostty's bar and underline cursors are as thick as an underline
@@ -942,8 +1108,16 @@ static void render(Win *w) {
   bool had_news = w->news;
   news_at = w->news_at;
   w->news = false;
-  if (term) ghostty_render_state_update(w->rs, term);
-  pthread_mutex_unlock(&w->mu);
+  nimg = 0;
+  if (term) {
+    ghostty_render_state_update(w->rs, term);
+    // A new image, a moved one or new pixels repaint the whole window.
+    uint64_t key = collect_images(w, term);
+    if (key != w->img_key) { w->img_key = key; w->full = true; }
+  }
+  // Image pixels belong to the terminal: the reader waits while they are drawn.
+  bool held = nimg > 0;
+  if (!held) pthread_mutex_unlock(&w->mu);
   Font *f = w->font;
   uint8_t alpha = (uint8_t)lround(cfg.opacity * 255);
   GhosttyRenderStateColors col = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
@@ -982,6 +1156,8 @@ static void render(Win *w) {
     }
     w->cur_x = cx; w->cur_y = cy;
   }
+  if (held) pthread_mutex_unlock(&w->mu);
+  nimg = 0;
   w->full = false;
   (void)f;
   if (!any) return;
@@ -1069,6 +1245,7 @@ static Win *open_win(const char *sock, const char *slot) {
   ghostty_render_state_new(NULL, &w->rs);
   ghostty_render_state_row_iterator_new(NULL, &w->it);
   ghostty_render_state_row_cells_new(NULL, &w->cells);
+  ghostty_render_state_image_iterator_new(NULL, &w->iit);
   w->surf = wl_compositor_create_surface(compositor);
   wl_surface_add_listener(w->surf, &surf_listener, w);
   if (frac_mgr && viewporter) {
@@ -1102,7 +1279,8 @@ static void destroy_win(Win *w) {
   if (w->vp) wp_viewport_destroy(w->vp);
   if (w->frac) wp_fractional_scale_v1_destroy(w->frac);
   xdg_toplevel_destroy(w->top); xdg_surface_destroy(w->xsurf); wl_surface_destroy(w->surf);
-  ghostty_render_state_row_cells_free(w->cells); ghostty_render_state_row_iterator_free(w->it); ghostty_render_state_free(w->rs);
+  ghostty_render_state_row_cells_free(w->cells); ghostty_render_state_image_iterator_free(w->iit); ghostty_render_state_row_iterator_free(w->it); ghostty_render_state_free(w->rs);
+  if (w->gesture) ghostty_selection_gesture_free(w->gesture, w->term);
   if (w->term) ghostty_terminal_free(w->term);
   free(w->canvas); free(w->row_dirty); free(w->title);
   say("closed slot %s\n", w->slot);
@@ -1117,6 +1295,9 @@ static struct xkb_keymap *keymap;
 static struct xkb_state *xkb_st;
 static int repeat_rate = 25, repeat_delay = 600;
 static int repeat_fd = -1; static uint32_t repeat_key; static Win *repeat_win;
+static uint32_t input_serial;  // the last key or button, which a clipboard offer names
+static bool copy_selection(Win *w);
+static void clear_selection(Win *w);
 static GhosttyKeyEncoder kenc; static GhosttyKeyEvent kev;
 
 static GhosttyKey key_of(uint32_t k) {
@@ -1217,6 +1398,10 @@ static void send_keys(Win *w, const void *b, size_t n) {
 static bool binding(Win *w, GhosttyKey key, GhosttyMods m) {
   GhosttyMods mm = m & (GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER);
   if ((key == GHOSTTY_KEY_INSERT && mm == GHOSTTY_MODS_SHIFT) || (key == GHOSTTY_KEY_V && mm == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT))) { paste(w); return true; }
+  // Cmd+C (kanata sends Ctrl+Insert) copies the selection; with none, the
+  // program gets the key (Ghostty's performable:), so Emacs copies its own.
+  if ((key == GHOSTTY_KEY_INSERT && mm == GHOSTTY_MODS_CTRL) || (key == GHOSTTY_KEY_C && mm == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT)))
+    { bool c = copy_selection(w); say("slot %s: copy key, %s\n", w->slot, c ? "copied" : "no selection"); return c; }
   if (key == GHOSTTY_KEY_ARROW_LEFT && mm == GHOSTTY_MODS_SUPER) { send_keys(w, "\x01", 1); return true; }
   if (key == GHOSTTY_KEY_ARROW_RIGHT && mm == GHOSTTY_MODS_SUPER) { send_keys(w, "\x05", 1); return true; }
   if ((key == GHOSTTY_KEY_ARROW_UP || key == GHOSTTY_KEY_ARROW_DOWN) && (mm == GHOSTTY_MODS_SUPER || mm == (GHOSTTY_MODS_SUPER | GHOSTTY_MODS_SHIFT))) {
@@ -1266,6 +1451,7 @@ static void key_event(Win *w, uint32_t key, GhosttyKeyAction action) {
   pthread_mutex_unlock(&w->mu);
   if (ok && n) {
     send_keys(w, out, n);
+    if (action == GHOSTTY_KEY_ACTION_PRESS) clear_selection(w);  // as Ghostty's selection-clear-on-typing
     say("lat key-in %.3f ms\n", (now_us() - t0) / 1000.0);
     // A key scrolls a pane back to the bottom, as in Ghostty.
     pthread_mutex_lock(&w->mu);
@@ -1315,7 +1501,8 @@ static void kb_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_
   arm_repeat(0, NULL);
 }
 static void kb_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
-  (void)d; (void)k; (void)serial; (void)time;
+  (void)d; (void)k; (void)time;
+  input_serial = serial;
   if (!kbd_focus) return;
   if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
     key_event(kbd_focus, key, GHOSTTY_KEY_ACTION_PRESS);
@@ -1333,6 +1520,7 @@ static void kb_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t dela
 static const struct wl_keyboard_listener kb_listener = { kb_keymap, kb_enter, kb_leave, kb_key, kb_mods, kb_repeat };
 
 // ---- paste: the clipboard's text, framed as the program asked (mode 2004) ----
+static struct wl_data_source *copy_src; static char *copy_text; static size_t copy_len;  // what we copied, while it is the clipboard
 static void offer_mime(void *d, struct wl_data_offer *o, const char *mime) {
   (void)d;
   if (!strcmp(mime, "text/plain;charset=utf-8") || !strcmp(mime, "text/plain") || !strcmp(mime, "UTF8_STRING"))
@@ -1354,12 +1542,18 @@ static void dd_selection(void *d, struct wl_data_device *dd, struct wl_data_offe
 }
 static const struct wl_data_device_listener dd_listener = { dd_offer, dd_enter, dd_leave, dd_motion, dd_drop, dd_selection };
 static void paste(Win *w) {
+  char *data = NULL; size_t len = 0, cap = 0;
+  if (copy_src && copy_text) {
+    // The clipboard is ours: reading it through the compositor would wait
+    // on this very loop to answer.
+    len = copy_len; data = malloc(len + 1); memcpy(data, copy_text, len);
+    goto encode;
+  }
   if (!selection_offer || !selection_text) return;
   int p[2]; if (pipe2(p, O_CLOEXEC) < 0) return;
   wl_data_offer_receive(selection_offer, "text/plain;charset=utf-8", p[1]);
   close(p[1]);
   wl_display_flush(dpy);
-  char *data = NULL; size_t len = 0, cap = 0;
   for (;;) {
     struct pollfd pf = { p[0], POLLIN, 0 };
     if (poll(&pf, 1, 2000) <= 0) break;
@@ -1369,6 +1563,8 @@ static void paste(Win *w) {
     len += (size_t)n;
   }
   close(p[0]);
+encode:
+  say("slot %s: paste %zu bytes%s\n", w->slot, len, copy_src ? " (ours)" : "");
   if (!len) { free(data); return; }
   pthread_mutex_lock(&w->mu);
   bool bracketed = mode_on(w, GHOSTTY_MODE_BRACKETED_PASTE);
@@ -1411,6 +1607,109 @@ static bool tracking(Win *w) {
   pthread_mutex_unlock(&w->mu);
   return t;
 }
+
+// ---- selecting with the mouse, and copying it ----
+// The left button selects (a click a cell, two a word, three a line), unless
+// the program asked for the mouse; Shift selects even then, as in Ghostty.
+// libghostty's gesture turns the presses and drags into a selection, which
+// the terminal keeps and the render state reports row by row.
+static GhosttySelectionGestureEvent sev_press, sev_drag, sev_release;
+// The cell under the pointer, clamped to the grid. Under w->mu.
+static bool pointer_ref(Win *w, GhosttyGridRef *ref, GhosttySurfacePosition *pos) {
+  if (!w->term || !w->font || w->cols < 1) return false;
+  double px = ptr_x * w->scale120 / 120.0, py = ptr_y * w->scale120 / 120.0;
+  int cx = (int)floor((px - pad_x(w)) / w->font->cw), cy = (int)floor((py - pad_y(w)) / w->font->ch);
+  if (cx < 0) cx = 0; if (cx >= w->cols) cx = w->cols - 1;
+  if (cy < 0) cy = 0; if (cy >= w->rows) cy = w->rows - 1;
+  GhosttyPoint pt = { .tag = GHOSTTY_POINT_TAG_VIEWPORT, .value = { .coordinate = { .x = (uint16_t)cx, .y = (uint32_t)cy } } };
+  memset(ref, 0, sizeof *ref);
+  if (ghostty_terminal_grid_ref(w->term, pt, ref) != GHOSTTY_SUCCESS) return false;
+  pos->x = px; pos->y = py;
+  return true;
+}
+static bool has_selection(Win *w) {
+  GhosttySelection s = { 0 };
+  return w->term && ghostty_terminal_get(w->term, GHOSTTY_TERMINAL_DATA_SELECTION, &s) == GHOSTTY_SUCCESS;
+}
+// Make SEL the terminal's selection, or clear it. Under w->mu.
+static void set_selection(Win *w, GhosttyResult r, GhosttySelection *sel) {
+  ghostty_terminal_set(w->term, GHOSTTY_TERMINAL_OPT_SELECTION, r == GHOSTTY_SUCCESS ? (const void *)sel : NULL);
+  w->news = true; w->full = true;
+}
+static void select_event(Win *w, GhosttySelectionGestureEvent ev, uint64_t time_ms) {
+  pthread_mutex_lock(&w->mu);
+  GhosttyGridRef ref; GhosttySurfacePosition pos;
+  if (!w->gesture) ghostty_selection_gesture_new(NULL, &w->gesture);
+  if (w->gesture && pointer_ref(w, &ref, &pos)) {
+    ghostty_selection_gesture_event_set(ev, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref);
+    if (ev != sev_release) ghostty_selection_gesture_event_set(ev, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &pos);
+    if (ev == sev_press) {
+      uint64_t ns = time_ms * 1000000ull, iv = 500000000ull; double dist = w->font->cw;
+      ghostty_selection_gesture_event_set(ev, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_TIME_NS, &ns);
+      ghostty_selection_gesture_event_set(ev, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_INTERVAL_NS, &iv);
+      ghostty_selection_gesture_event_set(ev, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_DISTANCE, &dist);
+    }
+    if (ev == sev_drag) {
+      GhosttySelectionGestureGeometry g = { (uint32_t)w->cols, (uint32_t)w->font->cw, (uint32_t)pad_x(w), (uint32_t)w->ph };
+      ghostty_selection_gesture_event_set(ev, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &g);
+    }
+    GhosttySelection sel = { 0 };
+    GhosttyResult r = ghostty_selection_gesture_event(w->gesture, w->term, ev, &sel);
+    if (ev != sev_release && r != GHOSTTY_INVALID_VALUE) set_selection(w, r, &sel);
+  }
+  pthread_mutex_unlock(&w->mu);
+  render(w);
+}
+static void clear_selection(Win *w) {
+  pthread_mutex_lock(&w->mu);
+  bool had = has_selection(w);
+  if (had) set_selection(w, GHOSTTY_NO_VALUE, NULL);
+  pthread_mutex_unlock(&w->mu);
+  if (had) render(w);
+}
+static void src_target(void *d, struct wl_data_source *s, const char *m) { (void)d; (void)s; (void)m; }
+static void src_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd) {
+  (void)d; (void)s; (void)mime;
+  if (copy_text) { int fl = fcntl(fd, F_GETFL); if (fl >= 0) fcntl(fd, F_SETFL, fl & ~O_NONBLOCK); write_all(fd, copy_text, copy_len); }
+  close(fd);
+}
+static void src_cancelled(void *d, struct wl_data_source *s) { (void)d; wl_data_source_destroy(s); if (copy_src == s) copy_src = NULL; }
+static void src_dnd(void *d, struct wl_data_source *s) { (void)d; (void)s; }
+static void src_action(void *d, struct wl_data_source *s, uint32_t a) { (void)d; (void)s; (void)a; }
+static const struct wl_data_source_listener src_listener = { src_target, src_send, src_cancelled, src_dnd, src_dnd, src_action };
+// Copy the selection to the clipboard, as Ghostty does (unwrapped, trailing
+// spaces trimmed): false when there is none, so the key goes to the program.
+static bool copy_selection(Win *w) {
+  if (!ddm || !data_device) return false;
+  uint8_t *text = NULL; size_t len = 0;
+  pthread_mutex_lock(&w->mu);
+  GhosttySelection s = { 0 };
+  if (w->term && ghostty_terminal_get(w->term, GHOSTTY_TERMINAL_DATA_SELECTION, &s) == GHOSTTY_SUCCESS) {
+    GhosttyFormatter f = NULL;
+    if (ghostty_formatter_terminal_new(NULL, &f, w->term) == GHOSTTY_SUCCESS) {
+      bool yes = true;
+      ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_UNWRAP, &yes);
+      ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_TRIM, &yes);
+      ghostty_formatter_set(f, GHOSTTY_FORMATTER_OPT_SELECTION, &s);
+      if (ghostty_formatter_format_alloc(f, NULL, &text, &len) != GHOSTTY_SUCCESS) { text = NULL; len = 0; }
+      ghostty_formatter_free(f);
+    }
+  }
+  pthread_mutex_unlock(&w->mu);
+  if (!text) return false;
+  free(copy_text); copy_text = malloc(len + 1); memcpy(copy_text, text, len); copy_text[len] = 0; copy_len = len;
+  ghostty_free(NULL, text, len);
+  if (copy_src) wl_data_source_destroy(copy_src);
+  copy_src = wl_data_device_manager_create_data_source(ddm);
+  wl_data_source_add_listener(copy_src, &src_listener, NULL);
+  wl_data_source_offer(copy_src, "text/plain;charset=utf-8");
+  wl_data_source_offer(copy_src, "text/plain");
+  wl_data_source_offer(copy_src, "UTF8_STRING");
+  wl_data_device_set_selection(data_device, copy_src, input_serial);
+  wl_display_flush(dpy);
+  say("slot %s: copied %zu bytes\n", w->slot, len);
+  return true;
+}
 static void pt_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
   (void)d; (void)p; (void)serial;
   ptr_focus = win_of(s); ptr_x = wl_fixed_to_double(x); ptr_y = wl_fixed_to_double(y);
@@ -1420,14 +1719,23 @@ static void pt_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_s
 static void pt_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
   (void)d; (void)p; (void)t;
   ptr_x = wl_fixed_to_double(x); ptr_y = wl_fixed_to_double(y);
-  if (ptr_focus && tracking(ptr_focus)) mouse_send(ptr_focus, GHOSTTY_MOUSE_ACTION_MOTION, 0);
+  if (ptr_focus && ptr_focus->selecting) select_event(ptr_focus, sev_drag, t);
+  else if (ptr_focus && tracking(ptr_focus)) mouse_send(ptr_focus, GHOSTTY_MOUSE_ACTION_MOTION, 0);
 }
 static void pt_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t, uint32_t button, uint32_t state) {
-  (void)d; (void)p; (void)serial; (void)t;
+  (void)d; (void)p;
+  input_serial = serial;
   GhosttyMouseButton b = button == BTN_LEFT ? GHOSTTY_MOUSE_BUTTON_LEFT : button == BTN_RIGHT ? GHOSTTY_MOUSE_BUTTON_RIGHT :
                          button == BTN_MIDDLE ? GHOSTTY_MOUSE_BUTTON_MIDDLE : GHOSTTY_MOUSE_BUTTON_UNKNOWN;
   uint32_t bit = 1u << (button & 31);
   if (state == WL_POINTER_BUTTON_STATE_PRESSED) ptr_buttons |= bit; else ptr_buttons &= ~bit;
+  Win *w = ptr_focus;
+  if (w && b == GHOSTTY_MOUSE_BUTTON_LEFT && state != WL_POINTER_BUTTON_STATE_PRESSED && w->selecting) {
+    w->selecting = false; select_event(w, sev_release, t); return;
+  }
+  if (w && b == GHOSTTY_MOUSE_BUTTON_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED && (!tracking(w) || (mods_now() & GHOSTTY_MODS_SHIFT))) {
+    w->selecting = true; select_event(w, sev_press, t); return;
+  }
   if (ptr_focus && b != GHOSTTY_MOUSE_BUTTON_UNKNOWN && tracking(ptr_focus))
     mouse_send(ptr_focus, state == WL_POINTER_BUTTON_STATE_PRESSED ? GHOSTTY_MOUSE_ACTION_PRESS : GHOSTTY_MOUSE_ACTION_RELEASE, b);
 }
@@ -1616,11 +1924,15 @@ static int serve(const char *first_sock, const char *first_slot) {
   dpy = wl_display_connect(NULL);
   if (!dpy) { fprintf(stderr, "rexg-panes: no Wayland display\n"); return 1; }
   load_config();
+  ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG, (const void *)decode_png);
   if (FT_Init_FreeType(&ft)) return 1;
   find_faces();
   xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
   ghostty_key_encoder_new(NULL, &kenc); ghostty_key_event_new(NULL, &kev);
   ghostty_mouse_encoder_new(NULL, &menc); ghostty_mouse_event_new(NULL, &mev);
+  ghostty_selection_gesture_event_new(NULL, &sev_press, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS);
+  ghostty_selection_gesture_event_new(NULL, &sev_drag, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG);
+  ghostty_selection_gesture_event_new(NULL, &sev_release, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
   wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   repeat_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
   registry = wl_display_get_registry(dpy);

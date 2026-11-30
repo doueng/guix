@@ -31,18 +31,17 @@
 ;; step 4) in place of the shared Ghostty and its relays.
 (defn- panes? [] (or (= "own" (System/getProperty "rexg.panes")) (= "own" (System/getenv "GHOSTTY_REX_PANES"))))
 (def measured (atom {}))
+(def ^:private green-png
+  "A 4 by 4 green PNG."
+  "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAP0lEQVR4AQE0AMv/AAD/AAD/AAD/AAD/AAAA/wAA/wAA/wAA/wAAAP8AAP8AAP8AAP8AAAD/AAD/AAD/AAD/AJ6jD/EEPA7HAAAAAElFTkSuQmCC")
+(def ^:private placeholder
+  "U+10EEEE, the cell a Kitty image's virtual placement is drawn in."
+  (String. (Character/toChars 0x10EEEE)))
 
 (defn- check! [name ok & [detail]]
   (swap! results conj {:name name :ok (boolean ok) :detail detail})
   (println (if ok "PASS" "FAIL") (str "windows: " name) (if detail (str "- " detail) ""))
   ok)
-
-(defn- gap!
-  "A check rexg-panes does not pass yet: shown, recorded, not failed."
-  [name ok & [detail]]
-  (if ok (check! name ok detail)
-      (do (swap! results conj {:name name :ok true :gap true :detail detail})
-          (println "GAP" (str "windows: " name) (if detail (str "- " detail) "")))))
 
 (defn- measure! [k v] (swap! measured assoc k v) (println "MEASURE" k (pr-str v)) v)
 
@@ -52,6 +51,14 @@
         (when (< t ms) (Thread/sleep 100) (recur (+ t 100))))))
 
 (defn- in-display [& argv] (apply p/sh "test-display" "--name" display "exec" "--" argv))
+
+(defn- vpointer
+  "target/vpointer, the virtual mouse (test/rexg/vpointer.c): the hidden
+  display's seat has no pointer, so sway's cursor commands reach no client."
+  []
+  (let [vp (str (fs/path (fs/parent (v/render-bin)) "vpointer"))]
+    (when-not (fs/exists? vp) @(p/process {:dir here :inherit true} "bb" "build"))
+    vp))
 
 (defn- keys! [& ks]
   (apply in-display "wtype" "-k" "Shift_L" "-s" "150"
@@ -240,7 +247,8 @@
                     "REXG_LOG" (str root "/hub.log")
                     "REXG_PICK_CMD" (str "bb " pick) "REXG_ECHO_FILE" (str root "/echo.txt")
                     "REXG_CLIPBOARD_FILE" (str root "/clipboard.txt") "REXG_OPEN_FILE" (str root "/opened.txt")}
-                   (when (panes?)
+                   (if-not (panes?)
+                     {"GHOSTTY_REX_PANES" "ghostty"}
                      {"GHOSTTY_REX_PANES" "own" "REXG_PANES_LOG" (str root "/panes.log")
                       "REXG_PANES" (str (fs/path (fs/parent (v/render-bin)) "rexg-panes"))}))
         slurp? #(try (slurp %) (catch Exception _ ""))
@@ -287,8 +295,46 @@
           (shot! "02-kitty-image")
           (let [{:keys [x y]} (:rect (window-titled "1 "))
                 px (pixel (+ x 12) (+ y 12))]
-            ((if (panes?) gap! check!) "a Kitty graphics image reaches the window (pictures pass through)" (and (> (first px) 200) (< (second px) 60)) (pr-str px)))
+            (check! "a Kitty graphics image reaches the window (pictures pass through)" (and (> (first px) 200) (< (second px) 60)) (pr-str px)))
           (Thread/sleep 4000)
+          ;; As bbh's Emacs shows a picture: a PNG file in a virtual placement,
+          ;; drawn where the pane prints its placeholder cells (4 by 2).
+          (let [png (str root "/green.png")
+                _ (fs/write-bytes png (.decode (java.util.Base64/getDecoder) ^String green-png))
+                path64 (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String png "UTF-8"))
+                esc (fn [& xs] (apply str (map #(if (= % :esc) "\u001b" %) xs)))
+                cells (fn [row] (esc :esc "[38;2;0;0;77m" (apply str (for [c ["\u0305" "\u030d" "\u030e" "\u0310"]] (str placeholder row c))) :esc "[0m\n"))
+                out (str root "/kitty-png.out")]
+            (spit out (str (esc :esc "_Ga=d,d=A" :esc "\\" :esc "_Ga=T,U=1,i=77,c=4,r=2,f=100,t=f,q=2;" path64 :esc "\\")
+                           (cells "\u0305") (cells "\u030d")))
+            (ts/rex! s "send" "-s" sid "-b" shell (str "clear; cat " out "; sleep 5\r"))
+            (Thread/sleep 1500)
+            (shot! "02-kitty-png")
+            (let [{:keys [x y]} (:rect (window-titled "1 "))
+                  px (pixel (+ x 12) (+ y 12))]
+              (check! "a PNG file in placeholder cells shows in the window (bbh's inline images)" (and (> (second px) 200) (< (first px) 60) (< (nth px 2) 60)) (pr-str px)))
+            (Thread/sleep 4000))
+          ;; Mouse selection in rexg-panes: a double click selects a word, Cmd+C
+          ;; (Ctrl+Insert from kanata) copies it, and Shift+Insert pastes it at
+          ;; the prompt. (Ghostty's windows select by Ghostty's own code.)
+          (when (panes?)
+            (ts/rex! s "send" "-s" sid "-b" shell "clear; echo copy-me-t225 rest\r")
+            (Thread/sleep 1000)
+            (let [{:keys [x y]} (:rect (window-titled "1 "))]
+              (in-display (vpointer) "at" (str (+ x 25)) (str (+ y 10)) "click" "2")
+              (Thread/sleep 300)
+              (shot! "02-selection")
+              ;; A first Shift lets the new virtual keyboard settle, as in keys!.
+              (in-display "wtype" "-k" "Shift_L" "-s" "150" "-M" "ctrl" "-k" "Insert" "-m" "ctrl")
+              (Thread/sleep 300)
+              (in-display "wtype" "-k" "Shift_L" "-s" "150" "-M" "shift" "-k" "Insert" "-m" "shift")
+              (Thread/sleep 800)
+              ;; The prompt line may wrap in a narrow window.
+              (let [text (str/replace (str (capture s sid shell)) #"\r?\n" "")]
+                (check! "a double click selects a word, Cmd+C copies it and Shift+Insert pastes it"
+                        (str/includes? text "~> copy-me-t225") (pr-str (subs text (max 0 (- (count text) 60))))))
+              (in-display "wtype" "-k" "Shift_L" "-s" "150" "-M" "ctrl" "u" "-m" "ctrl")
+              (Thread/sleep 300)))
           ;; Tiny fingers: the hub reads the pane's text from Rex and asks the launcher.
           (ts/rex! s "send" "-s" sid "-b" shell "clear; echo https://example.com/t225\r")
           (Thread/sleep 800)
@@ -382,7 +428,7 @@
 (defn -main [& args]
   (let [root (str (fs/create-temp-dir {:prefix "ghostty-rex-windows-"}))]
     (println "windows run in" root)
-    (try (run! root) (catch Throwable e (check! "the run" false (ex-message e))))
+    (try (run! root) (catch Throwable e (check! "the run" false (or (ex-message e) (str e)))))
     (p/sh "test-display" "--name" display "stop")
     (let [failed (remove :ok @results)]
       (spit (str root "/results.edn") (pr-str {:results @results :measured @measured}))

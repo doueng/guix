@@ -91,7 +91,7 @@
     (fs/set-posix-file-permissions f "rwxr-xr-x"))
   (doseq [n ["emacs-bbh" "pi" "jjui"]]
     (let [f (str (fs/path dir n))]
-      (spit f (str "#!" (fs/which "bb") "\n(println \"STUB " n "\" (clojure.string/join \" \" *command-line-args*))\n(println \"see https://example.com/" n " and /tmp/stub-" n "\")\n(Thread/sleep 100000000)\n"))
+      (spit f (str "#!" (fs/which "bb") "\n(println \"STUB " n "\" (clojure.string/join \" \" *command-line-args*))\n(println \"see https://example.com/" n " and /tmp/stub-" n "\")\n(flush)\n(Thread/sleep 100000000)\n"))
       (fs/set-posix-file-permissions f "rwxr-xr-x")))
   dir)
 

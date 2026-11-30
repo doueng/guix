@@ -296,6 +296,16 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 </table></div>
 <p>The checks: <code>bb verify</code> pops the shell pane out on the hidden display. It checks that the window opens and takes its own size, that typing there reaches the pane, and that the main window leaves the size alone and sizes the pane again once the window closes. It also checks Ghostty's answer to a DA1 question: the pane reads one answer, from Rex, and the prompt after it shows no junk. In property tests, the <code>rexg-replies</code> suite of the T231 harness checks the reply filter against a model on bytes cut anywhere. It fails within a few cases if cursor reports are never dropped or if questions never expire. <small>measured</small></p>
 <p><b>Gate.</b> The plan's gate is a week of use with pi and Neovim in popped-out panes: no junk on a prompt and no misplaced first paint. Only daily use can show that. Stage 2, a window per pane as a second mode, waits on it. One number for stage 2: each pop-out is its own Ghostty process, about 112&nbsp;MB in all with its relay and its history. The many-panes gate should measure one Ghostty process holding many windows. <small>measured</small></p>
+<p><b>Stage 2 built, then the default (W319 and W364, 2026-11-26 to 11-30).</b> The windows mode gives each pane its own window, and Hyprland lays them out. Its pane windows are drawn by rexg-panes, a small C program on libghostty-vt (T232). Since W364 it draws Kitty images and selects with the mouse, its last gaps against Ghostty, and Super+Return starts this mode. rexg-render is no longer on the default path: a pane's bytes go from Rex through the hub to rexg-panes and onto the screen. <code>ghostty-rex mode window</code> brings back the one-window client. The details are in section 4c of /home/engstrand/guix/docs/ghostty-rex-one-parser.html <small>measured</small></p>
+<div class=table-wrap><table>
+<tr><th>Budget item</th><th>one window, stage 0</th><th>windows mode with rexg-panes</th></tr>
+<tr><td>Our part of a keypress, median</td><td>about 2.5&nbsp;ms (bb and rexg-render)</td><td>0.07 to 0.14&nbsp;ms</td></tr>
+<tr><td>Key to new frame, median / 90th</td><td>echo 4.1 / 6.5&nbsp;ms</td><td>1.9 to 4.1 / 2.9 to 6.9&nbsp;ms</td></tr>
+<tr><td>Client side, memory</td><td>66&nbsp;MB (bb 30, rexg-render 36) plus one Ghostty window</td><td>hub 40 to 52&nbsp;MB, plus 12 to 18&nbsp;MB for four or five pane windows</td></tr>
+<tr><td>Parsers on your side</td><td>two: rexg-render and Ghostty</td><td>one: libghostty-vt in rexg-panes</td></tr>
+<tr><td>Switch back to a session</td><td>31 to 42&nbsp;ms first paint</td><td>146 to 165&nbsp;ms until every window repaints (budget 300)</td></tr>
+</table></div>
+<p>The hub's memory, 40 to 52&nbsp;MB, is above the 30 to 38&nbsp;MB that W319 measured. bb is now fastbb (T256), which may not keep to <code>-Xmx32m</code> the way Babashka did. I have not checked this. <small>inferred</small></p>
 </section>
 
 <section id=whole>

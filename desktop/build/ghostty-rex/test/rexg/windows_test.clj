@@ -200,3 +200,14 @@
 (deftest screen-lines-are-the-last-rows
   (is (= ["c" "d"] (w/screen-lines "a\nb\nc\nd\n" 2)))
   (is (= ["a"] (w/screen-lines "a" 5))))
+
+;; ---- who draws the pane windows ----
+
+(deftest rexg-panes-draws-the-windows-unless-ghostty-is-picked
+  (when-not (System/getenv "GHOSTTY_REX_PANES")
+    (is (= "own" (w/panes-choice nil)) "rexg-panes by default")
+    (is (= "ghostty" (w/panes-choice :ghostty)) "config.edn's :panes picks Ghostty")
+    (is (nil? (w/panes-program "/nowhere/rexg-render" "ghostty" true)) "Ghostty: no program")
+    (when-not (or (System/getenv "REXG_PANES") (babashka.fs/which "rexg-panes"))
+      (is (nil? (w/panes-program "/nowhere/rexg-render" "own" false)) "by default, Ghostty when rexg-panes is missing")
+      (is (= "rexg-panes" (w/panes-program "/nowhere/rexg-render" "own" true)) "asked for by name, tried anyway"))))

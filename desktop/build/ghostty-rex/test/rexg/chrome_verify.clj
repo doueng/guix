@@ -139,6 +139,7 @@
       (finally
         (p/destroy-tree hub)
         (in-display "pkill" "-f" (str "class=" pane-class))
+        (in-display "pkill" "-f" "rexg-panes --open")
         (in-display "pkill" "-f" "rexg-render --relay")
         (try (.close ^java.io.OutputStream (:in chrome)) (catch Exception _ nil))
         (p/destroy-tree ext-hub)

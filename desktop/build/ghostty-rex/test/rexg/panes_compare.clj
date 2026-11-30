@@ -133,7 +133,7 @@
         session (atom nil)
         shots (atom {})]
     (try
-      (doseq [[tag extra] [["ghostty" {}]
+      (doseq [[tag extra] [["ghostty" {"GHOSTTY_REX_PANES" "ghostty"}]
                            ["panes" {"GHOSTTY_REX_PANES" "own" "REXG_PANES_LOG" (str root "/panes.log")
                                      "REXG_PANES" (str (fs/path (fs/parent (v/render-bin)) "rexg-panes"))}]]]
         (let [hub (start-hub! root (merge base extra) @session tag)]
