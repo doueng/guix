@@ -132,7 +132,8 @@
   [url {:keys [login port runs] :or {port 9339 runs 3}}]
   (let [chrome (chrome! port)]
     (try
-      (let [target (json/parse-string (:body (http/put (str "http://127.0.0.1:" port "/json/new?about:blank"))) true)
+      (let [;; The page Chrome opens with, not /json/new: fastbb's client drops a PUT's body.
+            target (first (filter #(= "page" (:type %)) (json/parse-string (:body (http/get (str "http://127.0.0.1:" port "/json/list"))) true)))
             {:keys [send!] :as c} (cdp (:webSocketDebuggerUrl target))]
         (send! "Network.enable" {})
         (send! "Page.enable" {})
