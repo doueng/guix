@@ -57,6 +57,10 @@ const State = struct {
     queue: synth.Queue = .{},
     /// A reloaded config waiting for every key to be released.
     spare_ready: bool = false,
+    /// Monotonic ms of the last physical key from the keyboard, 0 before any.
+    last_key_ms: u64 = 0,
+    /// The last grab failed because another process holds the device.
+    grab_busy: bool = false,
     socket_path: []const u8,
     batch: [512]sys.InputEvent = undefined,
     batch_len: u16 = 0,
@@ -157,6 +161,12 @@ pub fn run(o: Options) !void {
 
     log("keyway: {s}, {d} layers, {d} apps; socket {s}", .{ o.config_path, cfg.layer_count, cfg.app_count, socket_path });
     tryGrab(&st);
+    if (!st.sources[0].grabbed and st.grab_busy) {
+        // Another remapper (kanata, the fallback) holds the keyboard: stand by
+        // rather than take it at the next key. `keyway grab` takes it over.
+        st.want_grab = false;
+        log("keyway: standby: another process holds the keyboard; `keyway grab` takes it", .{});
+    }
     stage = "loop";
 
     var events: [16]linux.epoll_event = undefined;
@@ -232,6 +242,7 @@ fn watchdog() void {
 
 fn tryGrab(st: *State) void {
     if (!st.want_grab) return;
+    st.grab_busy = false;
     for (&st.sources) |*s| {
         if (s.fd < 0 or s.grabbed) continue;
         // Grabbing while a key is down would keep its release from the compositor,
@@ -240,6 +251,7 @@ fn tryGrab(st: *State) void {
         sys.keysDown(s.fd, &bits) catch continue;
         if (sys.anyDown(&bits)) continue;
         sys.ioctl(s.fd, sys.EVIOCGRAB, 1) catch {
+            st.grab_busy = sys.last_errno == .BUSY;
             log("keyway: grab {s}: {s}", .{ s.path, @tagName(sys.last_errno) });
             continue;
         };
@@ -285,6 +297,7 @@ fn source(st: *State, i: u8) void {
                 continue;
             }
             if (ev.type != sys.EV_KEY or ev.value == 2) continue;
+            if (i == 0) st.last_key_ms = sys.nowMs();
             if (!s.grabbed) {
                 // Ungrabbed, keys reach the compositor raw; keyway only watches for
                 // the escape chord, which takes the keyboard back.
@@ -534,14 +547,22 @@ fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
     }
     if (std.mem.eql(u8, verb, "state")) {
         const top = if (eng.stack_len > 0) cfg.layer_names[eng.stack[eng.stack_len - 1].layer] else "base";
-        return std.fmt.bufPrint(msg, "ok app={s} layer={s} held={d} grabbed={} queued={d} dropped={d}", .{
-            cfg.app_names[eng.app], top, eng.phys.count(), st.sources[0].grabbed, st.queue.len, eng.dropped,
+        // idle_ms: since the last physical key, so a caller can pick a moment the
+        // person is not typing; -1 before any.
+        const idle: i64 = if (st.last_key_ms == 0) -1 else @intCast(sys.nowMs() -| st.last_key_ms);
+        return std.fmt.bufPrint(msg, "ok app={s} layer={s} held={d} grabbed={} queued={d} dropped={d} trackpad={} idle_ms={d}", .{
+            cfg.app_names[eng.app], top, eng.phys.count(), st.sources[0].grabbed, st.queue.len, eng.dropped, st.trackpad >= 0, idle,
         }) catch "ok";
     }
     if (std.mem.eql(u8, verb, "grab")) {
         st.want_grab = true;
         tryGrab(st);
-        return if (st.sources[0].grabbed) "ok" else "ok: grabbing once every key is up";
+        if (st.sources[0].grabbed) return "ok";
+        if (st.grab_busy) {
+            st.want_grab = false;
+            return "error: another process holds the keyboard; stop it first (herd stop kanata)";
+        }
+        return "ok: grabbing once every key is up";
     }
     if (std.mem.eql(u8, verb, "ungrab")) {
         st.want_grab = false;
@@ -549,6 +570,13 @@ fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
         return "ok";
     }
     if (std.mem.eql(u8, verb, "reload")) return reload(st, msg);
+    if (std.mem.eql(u8, verb, "stall")) {
+        // Block the event loop for N ms (at most 2000): the crash-safety check
+        // that the watchdog lets go of the keyboard when a batch hangs.
+        const ms = std.fmt.parseInt(u64, std.mem.trim(u8, arg, " "), 10) catch return "error: stall MS";
+        std.Thread.sleep(@as(u64, @min(ms, 2000)) * std.time.ns_per_ms);
+        return "ok";
+    }
     if (std.mem.eql(u8, verb, "backlight")) return backlight(arg, msg);
     if (std.mem.eql(u8, verb, "attach")) return attach(st, arg);
     if (std.mem.eql(u8, verb, "move") or std.mem.eql(u8, verb, "click") or std.mem.eql(u8, verb, "wheel")) {
@@ -611,6 +639,8 @@ fn attach(st: *State, path: []const u8) []const u8 {
     }
     st.sources[slot] = .{ .fd = f, .path = "bench" };
     add(st.ep, f, tok_source + slot) catch return "error: epoll";
-    tryGrab(st);
+    // Its own grab, even in standby: the bench keyboard is keyway's alone.
+    sys.ioctl(f, sys.EVIOCGRAB, 1) catch return "error: grab";
+    st.sources[slot].grabbed = true;
     return "ok";
 }

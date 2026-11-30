@@ -33,7 +33,9 @@ port and ydotoold. The design and the old stack's costs are in
 
 ## Safety
 
-A crash closes the grabbed fd, so the raw keyboard types again. A watchdog
+Started while another process (kanata) holds the keyboard, keyway stands by:
+it serves the socket but does not take the keyboard until `keyway grab`. A
+crash closes the grabbed fd, so the raw keyboard types again. A watchdog
 thread ends the grab when one batch takes over 500 ms. Left Ctrl+Space+Escape
 ends the grab from the keyboard; press it again to take it back. kanata and
 ydotoold stay installed, not started; `%remapper` in
@@ -43,6 +45,7 @@ ydotoold stay installed, not started; `%remapper` in
 
     bb check          build, unit tests, remap.edn, diff against kanata-sim, properties
     bb verify:quint   the tap-hold and layer model, verify/quint/keyway.qnt
+    bb live.bb status|standby|measure|swap|crash|escape|rollback|soak   on the live system, through the sudo rules
     test-display -- bb e2e.bb   the client and engine path into Chrome on the test display
 
 `make test` runs the first two when these files change (checks.edn rule keyway).
