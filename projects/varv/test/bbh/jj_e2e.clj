@@ -37,8 +37,7 @@
 (defn- chrome []
   (let [port (+ 9400 (rand-int 400))
         c (#'perf/chrome! port)
-        ;; The page Chrome opens with; fastbb's client drops a PUT's body (/json/new).
-        target (first (filter #(= "page" (:type %)) (json/parse-string (:body (http/get (str "http://127.0.0.1:" port "/json/list"))) true)))
+        target (json/parse-string (:body (http/put (str "http://127.0.0.1:" port "/json/new?about:blank"))) true)
         {:keys [send!] :as conn} (#'perf/cdp (:webSocketDebuggerUrl target))]
     (send! "Page.enable" {})
     (send! "Runtime.enable" {})
