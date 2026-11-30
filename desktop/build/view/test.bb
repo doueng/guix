@@ -166,9 +166,9 @@
       (try
         (loop [n 0] (when (and (< n 100) (not= 200 (:status (GET (str stale-origin "/health"))))) (Thread/sleep 100) (recur (inc n))))
         (is (= 404 (:status (GET (str stale-origin "/view?path=" (java.net.URLEncoder/encode (str src) "UTF-8"))))))
-        (let [{:keys [out exit]} (run {"VIEW_PORT" (str stale-port)} "--no-open" (str src))
+        (let [{:keys [out err exit]} (run {"VIEW_PORT" (str stale-port)} "--no-open" (str src))
               page (GET (str/trim out))]
-          (is (zero? exit))
+          (is (zero? exit) err)
           (is (= 200 (:status page)) "the stale server is gone and a current one serves HTML")
           (is (str/includes? (:body page) "Own Doc")))
         (finally

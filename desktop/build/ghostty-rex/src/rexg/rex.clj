@@ -80,19 +80,25 @@
 
 (defn feed!
   [{:keys [^String marker pending]} ^bytes input]
-  (let [vt (fn [parts ^String t] (cond-> parts (seq t) (conj (.getBytes t latin1))))]
-    (loop [s (str @pending (String. input latin1)) parts []]
-      (let [i (str/index-of s marker)]
-        (if i
-          (let [body (+ i (count marker))
-                j (str/index-of s "\u001b\\" body)]
-            (if j
-              (let [m (try (json/parse-string (String. (.getBytes (subs s body j) latin1) "UTF-8") true) (catch Exception _ nil))]
-                (recur (subs s (+ j 2)) (cond-> (vt parts (subs s 0 i)) m (conj m))))
-              (do (reset! pending (subs s i)) (vt parts (subs s 0 i)))))
-          (let [cut (- (count s) (partial-suffix s marker))]
-            (reset! pending (subs s cut))
-            (vt parts (subs s 0 cut))))))))
+  (let [vt (fn [parts ^String t] (cond-> parts (seq t) (conj (.getBytes t latin1))))
+        s0 (str @pending (String. input latin1))]
+    (if (and (= "" @pending) (pos? (alength input)) (nil? (str/index-of s0 marker)) (zero? (partial-suffix s0 marker)))
+      ;; Most chunks, a snapshot's 64 KB pieces among them, hold no message:
+      ;; the chunk itself is the VT, with no copy back from the string
+      ;; (under fastbb that copy cost 2 ms a piece, T261).
+      [input]
+      (loop [s s0 parts []]
+       (let [i (str/index-of s marker)]
+         (if i
+           (let [body (+ i (count marker))
+                 j (str/index-of s "\u001b\\" body)]
+             (if j
+               (let [m (try (json/parse-string (String. (.getBytes (subs s body j) latin1) "UTF-8") true) (catch Exception _ nil))]
+                 (recur (subs s (+ j 2)) (cond-> (vt parts (subs s 0 i)) m (conj m))))
+               (do (reset! pending (subs s i)) (vt parts (subs s 0 i)))))
+           (let [cut (- (count s) (partial-suffix s marker))]
+             (reset! pending (subs s cut))
+             (vt parts (subs s 0 cut)))))))))
 
 (defn stream-out
   "Where pane BLOCK's reader thread sends PART, one of feed!'s parts, so

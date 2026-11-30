@@ -391,9 +391,12 @@
 (defn- cursor-shown?
   "Whether the client's last frame in OUT, its tty output, shows the text
   cursor: rexg-render hides it at a frame's start and shows it at the end
-  only when the focused pane's own cursor is visible."
+  only when the focused pane's own cursor is visible. The renderer's exit
+  restores the terminal, cursor shown, when the kill reaches it in time,
+  which it did under Babashka (T261): that tail is no frame."
   [out]
-  (let [i (str/last-index-of out "\u001b[?25l")]
+  (let [out (subs out 0 (or (str/last-index-of out "\u001b[<u\u001b[?2004l") (count out)))
+        i (str/last-index-of out "\u001b[?25l")]
     (boolean (and i (str/includes? (subs out i) "\u001b[?25h")))))
 
 (defn- cursor-checks!
@@ -406,7 +409,9 @@
     (let [sid (:session_id (session s label))
           t (tty-client! s root config sid)]
       (Thread/sleep 5000)
-      (let [shown (cursor-shown? (stop-tty! t))]
+      (let [out (stop-tty! t)
+            _ (spit (str root "/tty-" label ".out") out)
+            shown (cursor-shown? out)]
         (check! (str "text cursor: " label (if want " shows its cursor" " hides its cursor (ESC [ ?25 l)"))
                 (= want shown) (str "shown " shown)))
       (api s "session.destroy" {:session_id sid}))))

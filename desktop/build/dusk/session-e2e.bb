@@ -48,13 +48,19 @@
 (spit (str cfg "/startup.lua") "-- no startup in the check\n")
 (spit (str cfg "/hyprland.lua") (str (slurp (str cfg "/hyprland.lua"))
                                     "\nhl.device({ name = \"hl-virtual-keyboard-wtype\", resolve_binds_by_sym = true })\n"))
+;; The checkout's keybindings, but remap.edn's apps name the test terminal.
+;; (Since keyway, remap.edn lives in keybindings/, so the directory can no
+;; longer be one link: the link failed with FileAlreadyExistsException.)
 (fs/create-dirs (str work "/config/keybindings"))
+(doseq [f (fs/list-dir (str repo "/desktop/configs/keybindings")) :when (not= "remap.edn" (fs/file-name f))]
+  (fs/create-sym-link (str work "/config/keybindings/" (fs/file-name f)) f))
 (spit (str work "/config/keybindings/remap.edn") (pr-str {:apps {"kt.term" :terminal}}))
-(fs/create-sym-link (str work "/config/keybindings") (str repo "/desktop/configs/keybindings"))
 (outer "hyprctl" "eval" (str "hl.window_rule({ name = \"test-display-nested-hyprland\", match = { class = \"^aquamarine$\" }, "
                              "workspace = \"special:test-display silent\", no_initial_focus = true })"))
 (def before (set (map :instance (instances))))
-(def nested (p/process ["Hyprland" "-c" (str cfg "/hyprland.lua")] {:out :discard :err :discard :extra-env user-env}))
+;; In work: Hyprland starts Xwayland with -core, so a crash dumps core in the
+;; cwd (T244's 28.8 MB Xwayland core landed in ~/guix from this script).
+(def nested (p/process ["Hyprland" "-c" (str cfg "/hyprland.lua")] {:dir work :out :discard :err :discard :extra-env user-env}))
 (assert (wait-for 10000 #(seq (remove before (map :instance (instances))))) "nested Hyprland did not start")
 (def inst (first (remove #(before (:instance %)) (instances))))
 (def env {"HYPRLAND_INSTANCE_SIGNATURE" (:instance inst) "WAYLAND_DISPLAY" (:wl_socket inst)

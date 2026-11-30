@@ -244,6 +244,9 @@
         routes (atom {:block {} :slot {}})
         sc-io (assoc (sidecar/make-io cfg "ghostty-rex") :log #(log "sidecar" %))
         sc-exec (java.util.concurrent.Executors/newSingleThreadExecutor)
+        ;; A request is sent and its tag stored under this lock, which the
+        ;; reply's handler takes too, so a quick reply cannot find no tag.
+        sends (Object.)
         ghostty (atom nil)
         server (atom nil)
         settle-at (+ (quot (System/nanoTime) 1000000) (or grace-ms 0))]
@@ -261,8 +264,9 @@
                                (when (:id m) (put! [:sidecar {:op :reply :id (:id m) :error (str "sidecar: " (ex-message e))}]))))))))
             (rex-send! [srv method payload tag]
               (when-let [c (get-in @app [:conns srv])]
-                (try (let [id ((:send! c) method payload)]
-                       (swap! app assoc-in [:tags srv id] tag))
+                (try (locking sends
+                       (let [id ((:send! c) method payload)]
+                         (swap! app assoc-in [:tags srv id] tag)))
                      (catch Exception e (log "send" method (ex-message e))))))
             (follow-events! [srv]
               (future
@@ -364,9 +368,15 @@
                   (let [[st out] (replies/in @(:filt r) bs (now))]
                     (reset! (:filt r) st)
                     (when (pos? (alength ^bytes out))
-                      (try ((:send! c) "com.superlogical.terminal.write"
-                                       {:session_id sid :block_id block :args {:data (String. ^bytes out "UTF-8")}})
-                           (catch Exception e (log "keys" (ex-message e)))))))))
+                      ;; Rex runs block methods on one connection side by side,
+                      ;; so a write waits for the last one's reply: without
+                      ;; that, quick keys reached the shell as ecoh (T261).
+                      (let [done (promise)]
+                        (rex-send! (:current m) "com.superlogical.terminal.write"
+                                   {:session_id sid :block_id block :args {:data (String. ^bytes out "UTF-8")}}
+                                   [:win/wrote done])
+                        (when (= ::late (deref done 2000 ::late))
+                          (log "keys: no reply to a write in 2 s" block))))))))
             (relay! [ch]
               ;; One window's relay: its hello, then keys and sizes until it closes.
               (let [in (DataInputStream. (java.io.BufferedInputStream. (Channels/newInputStream ch) 65536))
@@ -584,11 +594,12 @@
                            live? (= gen (get-in @app [:conns srv :gen]))]
                        (case k
                          :response (let [[id result] more
-                                         tag (when live? (get-in @app [:tags srv id]))]
+                                         tag (when live? (locking sends (get-in @app [:tags srv id])))]
                                      (when tag
                                        (swap! app update-in [:tags srv] dissoc id)
                                        (case (first tag)
                                          :win/sized (sized! (nth tag 1) (nth tag 2))
+                                         :win/wrote (deliver (nth tag 1) result)
                                          :win/text (let [[_ what block] tag
                                                          [cols rows] (get-in @app [:sizes (slots/slot-of (:slots @app) block)] [80 24])]
                                                       (if-let [content (:content (:ok result result))]

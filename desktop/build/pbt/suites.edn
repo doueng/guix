@@ -114,10 +114,4 @@
  {:doc "bbh.super.model's Worker lifecycle replaying super.qnt's workers traces (bb mbt only)"
   :properties ["desktop/build/bbh/test/bbh/workers_mbt_test.clj" "desktop/build/bbh/verify/quint/super.qnt"]
   :mbt {:file "desktop/build/bbh/verify/quint/super.qnt" :main "workers"
-        :replay bbh.workers-mbt-test/replay-trace
-        ;; Triaged divergences: reported, not failures.
-        :known {[:cancel :states-differ [:csig]]
-                "A Worker cancelled while :starting, before :worker-prepared! gives it a conversation, gets no cancel row,
-                 so cancel-plan ends it at once; super.qnt counts every launched Worker as told (csig Owed). The
-                 launch's :worker-prepared! is then refused. bbh.workers-mbt-test/replay-trace-prepared closes the
-                 window and agrees with the spec."}}}}
+        :replay bbh.workers-mbt-test/replay-trace}}}

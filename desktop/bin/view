@@ -201,11 +201,15 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
   (when (fs/which "herd")
     (apply p/shell {:out :string :err :string :continue true} "herd" args)))
 
-(defn wait-until [pred]
-  (loop [n 0]
-    (cond (pred) true
-          (> n 50) false
-          :else (do (Thread/sleep 100) (recur (inc n))))))
+(defn wait-until
+  "Whether PRED holds within MS (5 s by default), checked every 100 ms."
+  ([pred] (wait-until pred 5000))
+  ([pred ms]
+   (let [end (+ (System/currentTimeMillis) ms)]
+     (loop []
+       (cond (pred) true
+             (> (System/currentTimeMillis) end) false
+             :else (do (Thread/sleep 100) (recur)))))))
 
 (defn stop-stale!
   "Stop a server that runs another version of this script, such as one started
@@ -235,7 +239,14 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
         (fs/create-dirs (fs/parent log))
         (p/process {:out :append :err :append :out-file (fs/file log) :err-file (fs/file log)}
                    "setsid" "-f" script "serve" (str port))
-        (wait-until current?)))))
+        ;; A loaded machine (make lint runs every check at once) can take
+        ;; more than 5 s to start one; printing the URL of none failed
+        ;; T260's lint as a page with no status.
+        (wait-until current? 30000)))
+    (when-not (current?)
+      (binding [*out* *err*]
+        (println "view: no server of this version answers on" origin "- see ~/.local/state/view.log"))
+      (System/exit 1))))
 
 (defn phone!
   "Write SRC where the bbh Docs list finds it and return the path."

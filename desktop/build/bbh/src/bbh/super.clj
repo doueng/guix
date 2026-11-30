@@ -124,11 +124,15 @@
         wf-run (or (:wf-run w) (wf-start! workspace w))
         _ (run! c :controller {:id (str "prepared-" (:id w)) :command :worker-prepared!
                                 :args {:worker (:id w) :workspace workspace :wf-run wf-run
-                                       :conversation (fs/file-name conversation) :started-at (System/currentTimeMillis)}})
-        buffer (open! {:repo (:repo w) :workspace workspace :thread (:thread w) :title (:title t) :model (:model w)
-                       :conversation (fs/file-name conversation) :token token :wf-run wf-run})]
-    (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!
-                         :args {:started-at (System/currentTimeMillis) :worker (:id w) :conversation (fs/file-name conversation) :wf-run wf-run :workspace workspace :buffer buffer}})))
+                                       :conversation (fs/file-name conversation) :started-at (System/currentTimeMillis)}})]
+    ;; Cancelled or finished while the workspace was made: its end owes the
+    ;; cleanup now, and no session opens for it.
+    (when (= :starting (get-in @state [:workers (:id w) :state]))
+      (let [buffer (open! {:repo (:repo w) :workspace workspace :thread (:thread w) :title (:title t) :model (:model w)
+                           :conversation (fs/file-name conversation) :token token :wf-run wf-run})]
+        (when (= :starting (get-in @state [:workers (:id w) :state]))
+          (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!
+                               :args {:started-at (System/currentTimeMillis) :worker (:id w) :conversation (fs/file-name conversation) :wf-run wf-run :workspace workspace :buffer buffer}}))))))
 
 (defn- launch!
   "The side effects that make Worker W a process, then the commit that records
