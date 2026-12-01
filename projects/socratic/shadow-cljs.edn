@@ -1,0 +1,11 @@
+{:source-paths ["src" "app" "test"]
+ :dependencies [[no.cjohansen/replicant "2026.07.1"]]
+ :builds
+ {:app {:target :browser
+        :output-dir "dist/public/assets"
+        :asset-path "/assets"
+        :modules {:app {:init-fn socratic.app.core/init}}
+        :compiler-options {:warnings-as-errors true :infer-externs :auto}}
+  :test {:target :node-test
+         :output-to "out/test.js"
+         :ns-regexp "socratic\\.app\\..*-test$"}}}

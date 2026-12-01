@@ -1,0 +1,16 @@
+{
+  "name": "socratic",
+  "private": true,
+  "description": "A Socratic tutor with FSRS spaced repetition",
+  "type": "module",
+  "dependencies": {
+    "@open-spaced-repetition/binding": "0.6.3",
+    "@open-spaced-repetition/binding-wasm32-wasi": "0.6.3",
+    "ts-fsrs": "6.0.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "@esbuild/linux-arm64": "0.25.12",
+    "shadow-cljs": "3.5.14"
+  }
+}

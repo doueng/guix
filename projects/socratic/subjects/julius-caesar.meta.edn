@@ -1,0 +1,40 @@
+{:id "julius-caesar"
+ :title "Julius Caesar"
+ :author "William Shakespeare"
+ :kind :play
+ :source {:edition "Folger Shakespeare"
+          :editors "Barbara A. Mowat and Paul Werstine, with Michael Poston and Rebecca Niles"
+          :publisher "Folger Shakespeare Library"
+          :url "https://www.folger.edu/explore/shakespeares-works/julius-caesar/"
+          :download "https://folger-main-site-assets.s3.amazonaws.com/uploads/2022/11/julius-caesar_TEIsimple_FolgerShakespeare.xml"
+          :licence "CC BY-NC 3.0"
+          :licence-url "https://creativecommons.org/licenses/by-nc/3.0/"
+          :note "The play is in the public domain; this edited text is the Folger's, used here non-commercially with attribution. Line numbers are Folger's act.scene.line."}
+ :scenes {[1 1] "A Roman street: the tribunes scatter the commoners celebrating Caesar"
+          [1 2] "The Lupercal: the soothsayer's warning; Cassius works on Brutus; Caesar refuses the crown"
+          [1 3] "A night of portents: Cassius recruits Casca and plans to win Brutus"
+          [2 1] "Brutus's orchard: his soliloquy, the conspirators' visit, Portia"
+          [2 2] "Caesar's house: Calphurnia's dream; Decius reinterprets it"
+          [2 3] "A street: Artemidorus reads his warning letter"
+          [2 4] "Before Brutus's house: Portia's anxiety; the soothsayer again"
+          [3 1] "The Capitol: the assassination; Antony's pact and his soliloquy over the body"
+          [3 2] "The Forum: Brutus's speech, then Antony's funeral oration"
+          [3 3] "A street: the mob kills Cinna the poet"
+          [4 1] "Antony's house: the triumvirs prick the names of the condemned"
+          [4 2] "Brutus's camp near Sardis: the strained meeting with Cassius"
+          [4 3] "Brutus's tent: the quarrel, Portia's death, Philippi decided, Caesar's ghost"
+          [5 1] "The plains of Philippi: the parley and the generals' farewells"
+          [5 2] "The battlefield: Brutus sends Messala to attack"
+          [5 3] "Another part of the field: Cassius's mistaken death; Titinius follows"
+          [5 4] "Another part of the field: young Cato falls; Lucilius poses as Brutus"
+          [5 5] "Brutus's death; Antony's tribute to the noblest Roman"}
+ :themes [{:id "ambition" :name "Ambition and power"}
+          {:id "honour" :name "Honour and nobility"}
+          {:id "rhetoric" :name "Rhetoric and persuasion"}
+          {:id "crowd" :name "The crowd and public opinion"}
+          {:id "fate" :name "Fate, omens and free will"}
+          {:id "friendship" :name "Friendship, loyalty and betrayal"}
+          {:id "public-private" :name "The public self and the private self"}
+          {:id "republic" :name "Republic versus tyranny"}
+          {:id "misreading" :name "Misreading and misinterpretation"}
+          {:id "constancy" :name "Constancy, masculinity and the body"}]}

@@ -1,0 +1,952 @@
+{
+  "source" : "ts-fsrs packages/fsrs/src/models/fsrs-7/model.spec.ts (main, fetched 2026-12-01): reference values from fsrs-rs c9562d6 and srs-benchmark b4b0254, evaluated in float32. MIT.",
+  "histories" : [ {
+    "history" : [ {
+      "deltaT" : 0,
+      "rating" : 1
+    }, {
+      "deltaT" : 0,
+      "rating" : 3
+    }, {
+      "deltaT" : 1,
+      "rating" : 3
+    }, {
+      "deltaT" : 3,
+      "rating" : 3
+    }, {
+      "deltaT" : 8,
+      "rating" : 3
+    }, {
+      "deltaT" : 21,
+      "rating" : 3
+    } ],
+    "states" : [ {
+      "stability" : 0.1104,
+      "stabilityFast" : 0.08832,
+      "difficulty" : 6.1686
+    }, {
+      "stability" : 0.11041191,
+      "stabilityFast" : 0.08832,
+      "difficulty" : 6.109214
+    }, {
+      "stability" : 0.91686124,
+      "stabilityFast" : 44.444206,
+      "difficulty" : 6.0504217
+    }, {
+      "stability" : 3.5337858,
+      "stabilityFast" : 193.5973,
+      "difficulty" : 5.9922175
+    }, {
+      "stability" : 10.186002,
+      "stabilityFast" : 407.62646,
+      "difficulty" : 5.934595
+    }, {
+      "stability" : 25.985723,
+      "stabilityFast" : 700.5589,
+      "difficulty" : 5.877549
+    } ],
+    "benchmarkStates" : [ {
+      "stability" : 0.1103999987244606,
+      "stabilityFast" : 0.08832000195980072,
+      "difficulty" : 6.168600082397461
+    }, {
+      "stability" : 0.11041191220283508,
+      "stabilityFast" : 0.08832000195980072,
+      "difficulty" : 6.109213829040527
+    }, {
+      "stability" : 0.9168612360954285,
+      "stabilityFast" : 44.44420623779297,
+      "difficulty" : 6.050421714782715
+    }, {
+      "stability" : 3.533785820007324,
+      "stabilityFast" : 193.59730529785156,
+      "difficulty" : 5.992217540740967
+    }, {
+      "stability" : 10.186001777648926,
+      "stabilityFast" : 407.62646484375,
+      "difficulty" : 5.934595108032227
+    }, {
+      "stability" : 25.985713958740234,
+      "stabilityFast" : 700.5588989257812,
+      "difficulty" : 5.877549171447754
+    } ]
+  }, {
+    "history" : [ {
+      "deltaT" : 0,
+      "rating" : 1
+    }, {
+      "deltaT" : 0.99791664,
+      "rating" : 1
+    }, {
+      "deltaT" : 0.82361114,
+      "rating" : 1
+    }, {
+      "deltaT" : 1.0388889,
+      "rating" : 1
+    }, {
+      "deltaT" : 0.0013888889,
+      "rating" : 3
+    }, {
+      "deltaT" : 0.0020833334,
+      "rating" : 3
+    }, {
+      "deltaT" : 0.0020833334,
+      "rating" : 3
+    }, {
+      "deltaT" : 0.0027777778,
+      "rating" : 3
+    } ],
+    "states" : [ {
+      "stability" : 0.1104,
+      "stabilityFast" : 0.08832,
+      "difficulty" : 6.1686
+    }, {
+      "stability" : 0.06706447,
+      "stabilityFast" : 0.016565936,
+      "difficulty" : 8.047908
+    }, {
+      "stability" : 0.04536918,
+      "stabilityFast" : 0.0034119464,
+      "difficulty" : 8.764432
+    }, {
+      "stability" : 0.0329967,
+      "stabilityFast" : 7.4974925E-4,
+      "difficulty" : 9.098293
+    }, {
+      "stability" : 0.14780034,
+      "stabilityFast" : 2.8802187,
+      "difficulty" : 9.009611
+    }, {
+      "stability" : 0.24254547,
+      "stabilityFast" : 7.019944,
+      "difficulty" : 8.921815
+    }, {
+      "stability" : 0.3307042,
+      "stabilityFast" : 10.166433,
+      "difficulty" : 8.834897
+    }, {
+      "stability" : 0.4365655,
+      "stabilityFast" : 13.619719,
+      "difficulty" : 8.748848
+    } ],
+    "benchmarkStates" : [ {
+      "stability" : 0.1103999987244606,
+      "stabilityFast" : 0.08832000195980072,
+      "difficulty" : 6.168600082397461
+    }, {
+      "stability" : 0.06706447154283524,
+      "stabilityFast" : 0.01656593568623066,
+      "difficulty" : 8.047908782958984
+    }, {
+      "stability" : 0.04536918178200722,
+      "stabilityFast" : 0.003411946352571249,
+      "difficulty" : 8.764432907104492
+    }, {
+      "stability" : 0.03299669921398163,
+      "stabilityFast" : 7.497492479160428E-4,
+      "difficulty" : 9.098294258117676
+    }, {
+      "stability" : 0.1478002816438675,
+      "stabilityFast" : 2.8802170753479004,
+      "difficulty" : 9.009612083435059
+    }, {
+      "stability" : 0.24254533648490906,
+      "stabilityFast" : 7.019941329956055,
+      "difficulty" : 8.921815872192383
+    }, {
+      "stability" : 0.3307039737701416,
+      "stabilityFast" : 10.166431427001953,
+      "difficulty" : 8.834897994995117
+    }, {
+      "stability" : 0.4365651309490204,
+      "stabilityFast" : 13.61971378326416,
+      "difficulty" : 8.748848915100098
+    } ]
+  }, {
+    "history" : [ {
+      "deltaT" : 0,
+      "rating" : 4
+    }, {
+      "deltaT" : 0.001,
+      "rating" : 2
+    }, {
+      "deltaT" : 0.25,
+      "rating" : 1
+    }, {
+      "deltaT" : 0,
+      "rating" : 3
+    }, {
+      "deltaT" : 1.5,
+      "rating" : 4
+    }, {
+      "deltaT" : 2.75,
+      "rating" : 2
+    }, {
+      "deltaT" : 100.5,
+      "rating" : 1
+    } ],
+    "states" : [ {
+      "stability" : 11.7841,
+      "stabilityFast" : 9.427279,
+      "difficulty" : 1
+    }, {
+      "stability" : 12.22947,
+      "stabilityFast" : 13.9512825,
+      "difficulty" : 4.636193
+    }, {
+      "stability" : 2.6588404,
+      "stabilityFast" : 0.3485167,
+      "difficulty" : 9.259369
+    }, {
+      "stability" : 2.6589437,
+      "stabilityFast" : 0.3485167,
+      "difficulty" : 9.169076
+    }, {
+      "stability" : 5.028668,
+      "stabilityFast" : 25.826185,
+      "difficulty" : 8.743264
+    }, {
+      "stability" : 7.37282,
+      "stabilityFast" : 65.00047,
+      "difficulty" : 9.166955
+    }, {
+      "stability" : 2.3163264,
+      "stabilityFast" : 0.89478546,
+      "difficulty" : 9.615685
+    } ],
+    "benchmarkStates" : [ {
+      "stability" : 11.784099578857422,
+      "stabilityFast" : 9.427279472351074,
+      "difficulty" : 1
+    }, {
+      "stability" : 12.229470252990723,
+      "stabilityFast" : 13.951282501220703,
+      "difficulty" : 4.63619327545166
+    }, {
+      "stability" : 2.6588404178619385,
+      "stabilityFast" : 0.34851670265197754,
+      "difficulty" : 9.259368896484375
+    }, {
+      "stability" : 2.6589436531066895,
+      "stabilityFast" : 0.34851670265197754,
+      "difficulty" : 9.169075965881348
+    }, {
+      "stability" : 5.02866792678833,
+      "stabilityFast" : 25.82618522644043,
+      "difficulty" : 8.743264198303223
+    }, {
+      "stability" : 7.372819900512695,
+      "stabilityFast" : 65.00047302246094,
+      "difficulty" : 9.16695499420166
+    }, {
+      "stability" : 2.316326379776001,
+      "stabilityFast" : 0.894785463809967,
+      "difficulty" : 9.61568546295166
+    } ]
+  } ],
+  "cases" : [ {
+    "input" : null,
+    "elapsedDays" : 0,
+    "retrievability" : 0,
+    "next" : [ {
+      "state" : {
+        "stability" : 0.1104,
+        "stabilityFast" : 0.08832,
+        "difficulty" : 6.1686
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 0.05082268
+      }, {
+        "retention" : 0.9,
+        "interval" : 3.8275626E-5
+      }, {
+        "retention" : 0.99,
+        "interval" : 1.4600521E-6
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 0.1103999987244606,
+        "stabilityFast" : 0.08832000195980072,
+        "difficulty" : 6.168600082397461
+      }
+    }, {
+      "state" : {
+        "stability" : 2.2395,
+        "stabilityFast" : 1.7916001,
+        "difficulty" : 5.261278
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 128.5822
+      }, {
+        "retention" : 0.9,
+        "interval" : 0.5974598
+      }, {
+        "retention" : 0.99,
+        "interval" : 1.6643705E-4
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 2.239500045776367,
+        "stabilityFast" : 1.7916001081466675,
+        "difficulty" : 5.26127815246582
+      }
+    }, {
+      "state" : {
+        "stability" : 3.9221,
+        "stabilityFast" : 3.13768,
+        "difficulty" : 3.5307243
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 551.4476
+      }, {
+        "retention" : 0.9,
+        "interval" : 4.7777247
+      }, {
+        "retention" : 0.99,
+        "interval" : 6.202255E-4
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 3.922100067138672,
+        "stabilityFast" : 3.1376800537109375,
+        "difficulty" : 3.530724287033081
+      }
+    }, {
+      "state" : {
+        "stability" : 11.7841,
+        "stabilityFast" : 9.427279,
+        "difficulty" : 1
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 4747.62
+      }, {
+        "retention" : 0.9,
+        "interval" : 53.869392
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.0160555
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 11.784099578857422,
+        "stabilityFast" : 9.427279472351074,
+        "difficulty" : 1
+      }
+    } ],
+    "benchmarkRetrievability" : 0
+  }, {
+    "input" : {
+      "stability" : 10,
+      "stabilityFast" : 8,
+      "difficulty" : 5
+    },
+    "elapsedDays" : 0,
+    "retrievability" : 0.99999,
+    "next" : [ {
+      "state" : {
+        "stability" : 2.2577837,
+        "stabilityFast" : 0.100594744,
+        "difficulty" : 9.405907
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 20.48605
+      }, {
+        "retention" : 0.9,
+        "interval" : 0.0018849585
+      }, {
+        "retention" : 0.99,
+        "interval" : 4.721809E-6
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 2.2577836513519287,
+        "stabilityFast" : 0.10059474408626556,
+        "difficulty" : 9.405906677246094
+      }
+    }, {
+      "state" : {
+        "stability" : 10.000857,
+        "stabilityFast" : 8,
+        "difficulty" : 6.9766846
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 684.7744
+      }, {
+        "retention" : 0.9,
+        "interval" : 6.4759326
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.0018957761
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 10.00085735321045,
+        "stabilityFast" : 8,
+        "difficulty" : 6.9766845703125
+      }
+    }, {
+      "state" : {
+        "stability" : 10.00134,
+        "stabilityFast" : 8,
+        "difficulty" : 4.9522996
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 1267.4237
+      }, {
+        "retention" : 0.9,
+        "interval" : 12.954835
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.0029926773
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 10.00133991241455,
+        "stabilityFast" : 8,
+        "difficulty" : 4.95229959487915
+      }
+    }, {
+      "state" : {
+        "stability" : 10.00134,
+        "stabilityFast" : 8,
+        "difficulty" : 2.927915
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 2281.588
+      }, {
+        "retention" : 0.9,
+        "interval" : 24.618153
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.005193322
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 10.00133991241455,
+        "stabilityFast" : 8,
+        "difficulty" : 2.927915096282959
+      }
+    } ],
+    "benchmarkRetrievability" : 0.9999899864196777
+  }, {
+    "input" : {
+      "stability" : 10,
+      "stabilityFast" : 8,
+      "difficulty" : 5
+    },
+    "elapsedDays" : 0.5,
+    "retrievability" : 0.96410644,
+    "next" : [ {
+      "state" : {
+        "stability" : 2.3247545,
+        "stabilityFast" : 0.32210514,
+        "difficulty" : 9.260623
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 24.85494
+      }, {
+        "retention" : 0.9,
+        "interval" : 0.0075385687
+      }, {
+        "retention" : 0.99,
+        "interval" : 1.6371883E-5
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 2.324754476547241,
+        "stabilityFast" : 0.32210513949394226,
+        "difficulty" : 9.26062297821045
+      }
+    }, {
+      "state" : {
+        "stability" : 13.15481,
+        "stabilityFast" : 70.479515,
+        "difficulty" : 6.9766846
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 1035.9792
+      }, {
+        "retention" : 0.9,
+        "interval" : 11.1759
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.022712797
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 13.154809951782227,
+        "stabilityFast" : 70.4795150756836,
+        "difficulty" : 6.9766845703125
+      }
+    }, {
+      "state" : {
+        "stability" : 14.930931,
+        "stabilityFast" : 109.39487,
+        "difficulty" : 4.9522996
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 2184.7634
+      }, {
+        "retention" : 0.9,
+        "interval" : 24.830954
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.066923104
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 14.930931091308594,
+        "stabilityFast" : 109.39486694335938,
+        "difficulty" : 4.95229959487915
+      }
+    }, {
+      "state" : {
+        "stability" : 14.930931,
+        "stabilityFast" : 118.20608,
+        "difficulty" : 2.927915
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 3812.6233
+      }, {
+        "retention" : 0.9,
+        "interval" : 44.30529
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.135339
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 14.930931091308594,
+        "stabilityFast" : 118.2060775756836,
+        "difficulty" : 2.927915096282959
+      }
+    } ],
+    "benchmarkRetrievability" : 0.9641064405441284
+  }, {
+    "input" : {
+      "stability" : 10,
+      "stabilityFast" : 8,
+      "difficulty" : 5
+    },
+    "elapsedDays" : 21,
+    "retrievability" : 0.8774615,
+    "next" : [ {
+      "state" : {
+        "stability" : 2.4947672,
+        "stabilityFast" : 0.4401131,
+        "difficulty" : 8.909818
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 33.78813
+      }, {
+        "retention" : 0.9,
+        "interval" : 0.018415969
+      }, {
+        "retention" : 0.99,
+        "interval" : 2.4697547E-5
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 2.494767189025879,
+        "stabilityFast" : 0.4401130974292755,
+        "difficulty" : 8.909817695617676
+      }
+    }, {
+      "state" : {
+        "stability" : 21.447685,
+        "stabilityFast" : 133.01303,
+        "difficulty" : 6.9766846
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 1928.8544
+      }, {
+        "retention" : 0.9,
+        "interval" : 21.950428
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.07205106
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 21.44768524169922,
+        "stabilityFast" : 133.01303100585938,
+        "difficulty" : 6.9766845703125
+      }
+    }, {
+      "state" : {
+        "stability" : 27.8926,
+        "stabilityFast" : 210.87737,
+        "difficulty" : 4.9522996
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 4599.419
+      }, {
+        "retention" : 0.9,
+        "interval" : 54.32485
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.2915443
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 27.89259910583496,
+        "stabilityFast" : 210.8773651123047,
+        "difficulty" : 4.95229959487915
+      }
+    }, {
+      "state" : {
+        "stability" : 27.8926,
+        "stabilityFast" : 228.5074,
+        "difficulty" : 2.927915
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 7835.2026
+      }, {
+        "retention" : 0.9,
+        "interval" : 93.77022
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.6741429
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 27.89259910583496,
+        "stabilityFast" : 228.5074005126953,
+        "difficulty" : 2.927915096282959
+      }
+    } ],
+    "benchmarkRetrievability" : 0.8774614930152893
+  }, {
+    "input" : {
+      "stability" : 1.0E-4,
+      "stabilityFast" : 1.0E-4,
+      "difficulty" : 10
+    },
+    "elapsedDays" : 1.1574074E-5,
+    "retrievability" : 0.34352458,
+    "next" : [ {
+      "state" : {
+        "stability" : 1.0E-4,
+        "stabilityFast" : 1.0E-4,
+        "difficulty" : 9.9023
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 0.05710887
+      }, {
+        "retention" : 0.65,
+        "interval" : 1.373549E-7
+      }, {
+        "retention" : 0.9,
+        "interval" : 8.1039175E-9
+      }, {
+        "retention" : 0.99,
+        "interval" : 5.47304E-10
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 9.999999747378752E-5,
+        "stabilityFast" : 9.999999747378752E-5,
+        "difficulty" : 9.902299880981445
+      }
+    }, {
+      "state" : {
+        "stability" : 2.527925E-4,
+        "stabilityFast" : 0.30059442,
+        "difficulty" : 9.9023
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 125.090706
+      }, {
+        "retention" : 0.65,
+        "interval" : 5.2409014E-4
+      }, {
+        "retention" : 0.9,
+        "interval" : 3.3155135E-5
+      }, {
+        "retention" : 0.99,
+        "interval" : 2.2697163E-6
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 2.5279249530285597E-4,
+        "stabilityFast" : 0.3005944490432739,
+        "difficulty" : 9.902299880981445
+      }
+    }, {
+      "state" : {
+        "stability" : 3.388129E-4,
+        "stabilityFast" : 0.48775733,
+        "difficulty" : 9.9023
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 211.37048
+      }, {
+        "retention" : 0.65,
+        "interval" : 8.6739927E-4
+      }, {
+        "retention" : 0.9,
+        "interval" : 5.4908778E-5
+      }, {
+        "retention" : 0.99,
+        "interval" : 3.7600585E-6
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 3.388129116501659E-4,
+        "stabilityFast" : 0.4877573549747467,
+        "difficulty" : 9.902299880981445
+      }
+    }, {
+      "state" : {
+        "stability" : 3.388129E-4,
+        "stabilityFast" : 0.53013474,
+        "difficulty" : 9.9023
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 228.3057
+      }, {
+        "retention" : 0.65,
+        "interval" : 9.4360433E-4
+      }, {
+        "retention" : 0.9,
+        "interval" : 5.9806927E-5
+      }, {
+        "retention" : 0.99,
+        "interval" : 4.0970463E-6
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 3.388129116501659E-4,
+        "stabilityFast" : 0.5301347970962524,
+        "difficulty" : 9.902299880981445
+      }
+    } ],
+    "benchmarkRetrievability" : 0.3435245752334595
+  }, {
+    "input" : {
+      "stability" : 36500,
+      "stabilityFast" : 0.01,
+      "difficulty" : 1
+    },
+    "elapsedDays" : 36500,
+    "retrievability" : 0.973712,
+    "next" : [ {
+      "state" : {
+        "stability" : 390.85403,
+        "stabilityFast" : 0.0025306938,
+        "difficulty" : 8.817285
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 30587.924
+      }, {
+        "retention" : 0.9,
+        "interval" : 367.7285
+      }, {
+        "retention" : 0.99,
+        "interval" : 0.50528693
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 390.8540344238281,
+        "stabilityFast" : 0.0025306937750428915,
+        "difficulty" : 8.81728458404541
+      }
+    }, {
+      "state" : {
+        "stability" : 36500,
+        "stabilityFast" : 48.136513,
+        "difficulty" : 4.636193
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 36500
+      }, {
+        "retention" : 0.9,
+        "interval" : 36500
+      }, {
+        "retention" : 0.99,
+        "interval" : 5114.481
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 36500,
+        "stabilityFast" : 48.136512756347656,
+        "difficulty" : 4.63619327545166
+      }
+    }, {
+      "state" : {
+        "stability" : 36500,
+        "stabilityFast" : 78.11211,
+        "difficulty" : 1
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 36500
+      }, {
+        "retention" : 0.9,
+        "interval" : 36500
+      }, {
+        "retention" : 0.99,
+        "interval" : 12157.432
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 36500,
+        "stabilityFast" : 78.11210632324219,
+        "difficulty" : 1
+      }
+    }, {
+      "state" : {
+        "stability" : 36500,
+        "stabilityFast" : 84.89918,
+        "difficulty" : 1
+      },
+      "intervals" : [ {
+        "retention" : 0.1,
+        "interval" : 36500
+      }, {
+        "retention" : 0.65,
+        "interval" : 36500
+      }, {
+        "retention" : 0.9,
+        "interval" : 36500
+      }, {
+        "retention" : 0.99,
+        "interval" : 12158.069
+      }, {
+        "retention" : 0.9999,
+        "interval" : 0
+      } ],
+      "benchmarkState" : {
+        "stability" : 36500,
+        "stabilityFast" : 84.89917755126953,
+        "difficulty" : 1
+      }
+    } ],
+    "benchmarkRetrievability" : 0.9737120270729065
+  } ]
+}
