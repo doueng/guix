@@ -75,6 +75,10 @@ export const sentAskCloses = always(() => {
     .implies(eventually(() => picked.every((a) => !v().asks.includes(a)) || refused()).within(8, "seconds"));
 });
 
+// The Inbox binds s and the digits in both panes, so the avy jump (s, then
+// "char 1:") never starts there (T265: in the list, s fell through to it).
+export const noJumpInInbox = always(() => !/^char \d:/.test(v().echo));
+
 // An error from Tern itself (not a refusal bbh explains) never shows.
 export const noTernErrors = always(() => !/^(error: |hook |timer |no command )/.test(v().echo));
 
@@ -88,6 +92,8 @@ export const inList = weighted([
   // Read marks, resume and do not disturb: harmless on any thread, and a
   // refusal (u on a live Worker) is bbh's message, not a Tern error.
   [1, actions(() => [key("m"), key("U"), key("M"), key("u"), key("gn")])],
+  // The header's keys, on the selected thread's newest ask (T265).
+  [2, actions(() => [key("1"), key("."), key("s")])],
 ]).when(() => !v().inPane);
 
 export const inPane = weighted([
