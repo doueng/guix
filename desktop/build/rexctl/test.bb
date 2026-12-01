@@ -134,12 +134,17 @@
               (let [{:keys [panes]} (:json (rexctl "snapshot"))]
                 (is (= 3 (count panes)))
                 (is (some #(str/includes? (slurp (:file %)) "FIN-2") panes))))
+            (testing "tab --label opens a tab whose pane has that label (T265: rex window new has no --label)"
+              (let [{:keys [json err]} (rexctl "tab" "--label" "edit" "--" "sleep" "30")]
+                (is (str/starts-with? (str (:pane json)) "block:") err)
+                (is (some #(and (= (:pane json) (:pane %)) (= "edit" (:label %))) (:json (rexctl "ls"))))
+                (when (:pane json) (rexctl "close" (:pane json)))))
             (testing "close removes the pane"
               (rexctl "close" pane)
               (is (not-any? #(= pane (:pane %)) (:json (rexctl "ls"))))))))
       (finally (stop! s)))))
 
-(let [vars (if (some #{"--live"} *command-line-args*) [#'live] [#'panes #'guard #'status #'prompt #'text])
+(let [vars (if (some #{"--live"} *command-line-args*) [#'live] [#'panes #'guard #'status #'prompt #'text #'app-pick])
       {:keys [test pass fail error]} (binding [t/*report-counters* (ref t/*initial-report-counters*)]
                                        (t/test-vars vars)
                                        @t/*report-counters*)]

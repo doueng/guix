@@ -293,9 +293,14 @@
   (let [session (or session (System/getenv "REX_SESSION")
                     (let [ss (sessions)] (when (= 1 (count ss)) (:session_id (first ss))))
                     (fail! "name a session with -s: several exist and REX_SESSION is unset" {}))
+        ;; rex window new has no --label: the pane is renamed once made.
         r (apply rexj (concat ["window" "new" "-s" session] (when name [name]) ["--json"]
-                              (creation-flags o) (when (seq cmd) (cons "--" cmd))))]
-    {:pane (first (:block_ids r)) :tab (:window_id r) :session session}))
+                              (creation-flags (dissoc o :label)) (when (seq cmd) (cons "--" cmd))))
+        pane (first (:block_ids r))]
+    (when (and pane (:label o))
+      (let [{:keys [exit err]} (rex "block" "rename" "-s" session pane (:label o))]
+        (when-not (zero? exit) (fail! (str/trim err) {:pane pane}))))
+    {:pane pane :tab (:window_id r) :session session}))
 
 (defn exec-cmd
   "Run CMD in a new pane that stays open (a split beside :anchor, or a new tab
