@@ -52,6 +52,17 @@
   (is (not (r/at-prompt? {:child {:pid 1 :name "pi"} :foreground {:pid 1 :name "pi"}})) "a pane started on a program")
   (is (not (r/at-prompt? {:last_exit {:exit_code 0}})) "an exited pane has no prompt"))
 
+(deftest app-pick
+  (let [app (fn [id label pid] {:client_id id :info {:kind "app" :name "ghostty-rex" :label label}
+                                :principal {:pid pid} :connection_state "connected"})
+        cli {:client_id "c:cli" :info {:kind "cli" :name "rex"} :principal {:pid 9} :connection_state "connected"}]
+    (testing "ghostty-rex's control and events connections are one app (T265)"
+      (is (= "ghostty-rex" (r/pick-app [(app "c:1" "ghostty-rex" 7) (app "c:2" "ghostty-rex-events" 7) cli]))))
+    (testing "two windows are two apps"
+      (is (thrown? Exception (r/pick-app [(app "c:1" "ghostty-rex" 7) (app "c:3" "ghostty-rex" 8)]))))
+    (testing "none"
+      (is (thrown? Exception (r/pick-app [cli]))))))
+
 (deftest text
   (is (= "c\nd" (r/tail-lines "a\nb\nc\nd" 2)))
   (is (= ["x DONE" "DONE"] (r/hits (r/matcher {:match "DONE"}) "x DONE\ny\nDONE")))

@@ -345,16 +345,26 @@
        (catch Exception e
          [{:label "current" :endpoint (:endpoint (rexj "whoami" "--json")) :hosts_error (ex-message e)}])))
 
+(defn pick-app
+  "The one connected app among CLIENTS (client ls's rows), by label. An app
+  may hold several connections from one process, as ghostty-rex's control
+  and events connections: they count as one app, driven through the
+  connection labelled with the app's name."
+  [clients]
+  (let [apps (filter #(and (= "app" (:kind %)) (= "connected" (:connection_state %)))
+                     (map #(merge % (:info %)) clients))
+        procs (vals (group-by #(or (get-in % [:principal :pid]) (:client_id %)) apps))]
+    (case (count procs)
+      1 (let [conns (first procs)
+              main (or (some #(when (= (:name %) (:label %)) %) conns) (first conns))]
+          (or (:label main) (:client_id main)))
+      0 (fail! "no Rex app is connected" {})
+      (fail! "several Rex apps are connected; pick one with --client" {:apps (map :client_id apps)}))))
+
 (defn app-client
   "The client to drive: CLIENT, else the only connected app."
   [client]
-  (or client
-      (let [apps (filter #(and (= "app" (:kind %)) (= "connected" (:connection_state %)))
-                         (map #(merge % (:info %)) (:clients (rexj "client" "ls" "--json"))))]
-        (case (count apps)
-          1 (or (:label (first apps)) (:client_id (first apps)))
-          0 (fail! "no Rex app is connected" {})
-          (fail! "several Rex apps are connected; pick one with --client" {:apps (map :client_id apps)})))))
+  (or client (pick-app (:clients (rexj "client" "ls" "--json")))))
 
 (defn mx
   "List CLIENT's actions (matching QUERY), or do action NAME with KVS."
