@@ -50,12 +50,16 @@ to it:
  \"focus\": \"id of the subskill now in focus\",
  \"cards\": [{\"kind\": \"rhetoric\", \"refs\": [\"3.2.82-96\"], \"front\": \"question\", \"back\": \"answer\"}]}</app>
 
+  \"phase\" is the skill's current phase: \"teaching\" from the message after
+  you present the diagnostic's skill map, \"assessment\" while you run the
+  final check, and \"done\" when the session ends.
   \"skills\" is the whole skill map with current levels, every turn, once you
   have made it. Levels follow the skill's strict evaluation rules.
   \"cards\" proposes flashcards for spaced repetition, usually none. Propose
   one when the learner has just shown an insight worth keeping, or has
-  missed the same idea twice (a weak spot); make it about that exact idea, at
-  the level they reached. Never propose a card that gives away the answer to
+  missed the same idea twice (a weak spot); always propose one when you
+  explain an idea directly after failed attempts. Make it about that exact
+  idea, at the level they reached. Never propose a card that gives away the answer to
   the question you are asking now. Card kinds:
 " (str/join "\n" (for [[k v] card-kinds] (str "  - " k ": " v))) "
   The front is a question that makes the learner recall, not recognise; the

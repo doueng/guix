@@ -59,7 +59,7 @@
          [:div.skill {:replicant/key id} [:span.sname name] (bar level) [:span.lvl (str level "/5")]])])))
 
 (defn- nav [st due]
-  (let [page (first (:route st))
+  (let [page ({:session :tutor} (first (:route st)) (first (:route st)))
         item (fn [k href label] [:a {:href href :class (when (= page k) "on")} label])]
     [:nav.tabs
      (item :home "#/" "Home")

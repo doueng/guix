@@ -103,6 +103,7 @@
       (check! "its citation shows Folger's lines, with references"
               (wait! d (str "(() => { const f = " (q ".chat .passage") "; return f && f.querySelector('figcaption').textContent === '3.2.82-83'"
                             " && f.textContent.includes('Friends, Romans, countrymen, lend me your ears.') && f.textContent.includes('82'); })()")))
+      (check! "the Tutor tab is marked during a session" (wait! d "[...document.querySelectorAll('nav.tabs a.on')].map(a => a.textContent).join() === 'Tutor'"))
       (check! "the session is on the scene picked" (wait! d (str "(" (text-of "h1") "||'').startsWith('Act 3, Scene 2')")))
       (check! "the citation is drawn once, not also left as text"
               (wait! d "(() => { const c = document.querySelector('.chat').cloneNode(true); c.querySelectorAll('figcaption').forEach(f => f.remove()); return !c.textContent.includes('3.2.82'); })()"))
