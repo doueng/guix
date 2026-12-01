@@ -6,19 +6,18 @@
   deps {:doc "npm install when node_modules is missing"
         :task (when-not (fs/exists? "node_modules/ts-fsrs")
                 (shell "npm install --no-audit --no-fund --omit=optional"))}
-  build {:doc "Build dist/: the phone app (shadow-cljs release), the FSRS bundle, the static files and the optimiser"
+  build {:doc "Build release/: the phone app (shadow-cljs release), the FSRS bundle, the static files and the optimiser"
          :depends [deps]
-         :task (do (fs/delete-tree "dist")
-                   (fs/create-dirs "dist/public/assets")
-                   (fs/copy-tree "web" "dist/public")
-                   (shell "npx esbuild js/fsrs.mjs --bundle --minify --format=iife --global-name=SocraticFSRS --target=es2020,safari15 --outfile=dist/public/assets/fsrs.js --log-level=warning")
-                   (shell "npx esbuild js/optimise.mjs --bundle --platform=node --format=esm --target=node24 --external:@open-spaced-repetition/binding --outfile=dist/optimise.mjs --log-level=warning")
-                   (shadow "release app"))}
-  serve {:doc "Serve on 127.0.0.1:8796 (SOCRATIC_PORT) from dist/public, data in ./data"
-         :task (exec 'socratic.server/-main)}
+         :task (do (fs/delete-tree "release")
+                   (fs/create-dirs "release/public/assets")
+                   (fs/copy-tree "web" "release/public")
+                   (shell "npx esbuild js/fsrs.mjs --bundle --minify --format=iife --global-name=SocraticFSRS --target=es2020,safari15 --outfile=release/public/assets/fsrs.js --log-level=warning")
+                   (shell "npx esbuild js/optimise.mjs --bundle --platform=node --format=esm --target=node24 --external:@open-spaced-repetition/binding --outfile=release/optimise.mjs --log-level=warning")
+                   (shadow "release app")
+                   (fs/delete-if-exists "release/public/assets/manifest.edn"))}
+  serve {:doc "Serve on 127.0.0.1:8796 (SOCRATIC_PORT) from release/public, data in ./data"
+         :task (shell "bb -m socratic.server")}
   e2e {:doc "The app in WebKit on a hidden test display, with a fake Claude (needs bb build)"
-       :extra-paths ["test"]
-       :task (exec 'socratic.e2e/-main)}
+       :task (shell "bb -m socratic.e2e")}
   test {:doc "Clojure unit and property tests"
-        :extra-paths ["test"]
         :task (apply shell "bb -m socratic.test-runner" *command-line-args*)}}}

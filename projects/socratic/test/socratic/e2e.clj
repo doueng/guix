@@ -76,7 +76,7 @@
   (fs/create-dirs data)
   (reset! sessions/data-override data)
   (reset! claude/program ["bb" (str (fs/absolutize "test/fake_claude.clj"))])
-  (server/start! {:port port :static-dir "dist/public" :db-path (str (fs/path data "socratic.db"))}))
+  (server/start! {:port port :static-dir "release/public" :db-path (str (fs/path data "socratic.db"))}))
 
 (defn walk
   "Run the app through D; [[check passed? detail] ...]."
@@ -177,7 +177,7 @@
 
 (defn- in-display []
   (when-not (System/getenv "TEST_DISPLAY")
-    (let [{:keys [exit]} (p/shell {:continue true} "test-display" "--name" "socratic-e2e" "--size" "390x844" "--" "bb" "e2e")]
+    (let [{:keys [exit]} (p/shell {:continue true} "test-display" "--name" "socratic-e2e" "--size" "390x844" "--" "bb" "-m" "socratic.e2e")]
       (System/exit exit))))
 
 (defn -main [& _]

@@ -17,7 +17,8 @@ The design: docs/design.html
 
 ## Use
 
-    bb build          # dist/: the phone app, the FSRS bundle, the optimiser
+    bb build          # release/: the phone app, the FSRS bundle, the optimiser (committed;
+                      # Guix Home packages it, so rebuild and commit after changing app/ or js/)
     bb serve          # http://127.0.0.1:8796, data in ./data
     ./check.sh        # every check, including the WebKit e2e
 
@@ -25,6 +26,13 @@ Environment: SOCRATIC_PORT, SOCRATIC_DATA, SOCRATIC_STATIC, SOCRATIC_SUBJECTS,
 SOCRATIC_NODE, SOCRATIC_OPTIMISE, SOCRATIC_CLAUDE (the claude binary),
 SOCRATIC_CLAUDE_MODEL (default sonnet), SOCRATIC_OWNER (a Tailscale login
 allowed through tailscale serve), SOCRATIC_SQLITE_LIB.
+
+## Served
+
+Guix Home (modules/engstrand/packages/socratic.scm and features/socratic.scm in
+~/guix) installs it as the `socratic` Shepherd service on 127.0.0.1:8796, data
+in ~/.local/share/socratic, and `tailscale serve` publishes it on the tailnet
+at https://asahi-guix.tailbf68ad.ts.net:8445/
 
 ## Layout
 

@@ -211,7 +211,7 @@
         port (parse-long (or (System/getenv "SOCRATIC_PORT") "8796"))]
     (fs/create-dirs data)
     (let [{:keys [port]} (start! {:port port
-                                  :static-dir (or (System/getenv "SOCRATIC_STATIC") "dist/public")
+                                  :static-dir (or (System/getenv "SOCRATIC_STATIC") "release/public")
                                   :db-path (str (fs/path data "socratic.db"))})]
       (println "socratic on http://127.0.0.1:" port)
       @(promise))))

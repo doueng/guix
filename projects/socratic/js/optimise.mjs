@@ -38,9 +38,15 @@ export async function optimise(input) {
   const reviews = input.cards.reduce((n, c) => n + c.logs.length, 0)
   if (items.length === 0) return { model, w: null, reviews, accepted: false, note: 'no reviews to learn from yet' }
   const current = input.current && input.current.length ? input.current : Array.from(s.config.weights)
-  const w = Array.from(await computeParameters(items, { modelVersion: model, enableShortTerm: true, numRelearningSteps: 1, cardIds, timeout: 600000 }))
-  const lossBefore = new FSRSBinding(current).evaluate(items, cardIds).logLoss
-  const lossAfter = new FSRSBinding(w).evaluate(items, cardIds).logLoss
+  let w, lossBefore, lossAfter
+  try {
+    w = Array.from(await computeParameters(items, { modelVersion: model, enableShortTerm: true, numRelearningSteps: 1, cardIds, timeout: 600000 }))
+    lossBefore = new FSRSBinding(current).evaluate(items, cardIds).logLoss
+    lossAfter = new FSRSBinding(w).evaluate(items, cardIds).logLoss
+  } catch (e) {
+    // fsrs-rs refuses histories too small to learn from (NotEnoughData).
+    return { model, w: null, reviews, accepted: false, note: `kept the current parameters: ${e.message}` }
+  }
   const accepted = lossAfter < lossBefore
   return { model, w, reviews, items: items.length, lossBefore, lossAfter, accepted,
            note: accepted ? 'fitted to your history' : 'kept the current parameters: the fit was not better' }

@@ -27,7 +27,7 @@
             :logs (mapv #(select-keys % [:rating :at]) logs)}))))
 
 (defn node [] (or (System/getenv "SOCRATIC_NODE") "node"))
-(defn script [] (or (System/getenv "SOCRATIC_OPTIMISE") "js/optimise.mjs"))
+(defn script [] (or (System/getenv "SOCRATIC_OPTIMISE") "release/optimise.mjs"))
 
 (defonce running (atom false))
 
