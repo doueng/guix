@@ -8,6 +8,9 @@
  ;; The Rex window, as desktop/bin/mux-tab finds it.
  :mux {:app-id "dev.engstrand.Rex" :select "rex -C ghostty-rex do mx.tab.select_%d"
        :start "~/.local/bin/mux-terminal"}
+ ;; Rex's windows open on the workspace they were last moved to (Super+Shift+N),
+ ;; kept in ~/.local/state/river/remember.edn, not on the shown one.
+ :remember {:app-id-re "^dev\\.engstrand\\.Rex(Pane)?$"}
  :rules [{:app-id-re "^jetbrains-idea$" :workspace 4}
          {:app-id-re "^google-chrome$" :workspace 2}]
  :binds

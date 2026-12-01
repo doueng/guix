@@ -29,9 +29,19 @@
 
 ;; ---- state ----
 
-(defn initial-state [config]
-  {:config config :windows {} :order [] :ws 1 :focus {} :output [0 0 1600 1000]
-   :seat nil :pending [] :bindings {} :focused-app nil})
+(defn initial-state
+  "The state at start. REMEMBERED is the workspace :remember's windows were
+  last moved to (main keeps it across restarts)."
+  ([config] (initial-state config nil))
+  ([config remembered]
+   {:config config :windows {} :order [] :ws 1 :focus {} :output [0 0 1600 1000]
+    :seat nil :pending [] :bindings {} :focused-app nil :remembered remembered}))
+
+(defn remembered?
+  "Whether APP-ID's windows go back where they were moved (config :remember,
+  the Rex windows): a restarted Rex opens on its workspace, not the shown one."
+  [config app-id]
+  (boolean (some-> (:remember config) :app-id-re re-pattern (re-find (str app-id)))))
 
 (defn rule-workspace [config app-id]
   (some (fn [{:keys [app-id-re workspace]}] (when (re-find (re-pattern app-id-re) (str app-id)) workspace))
@@ -56,7 +66,9 @@
     ["river_window_manager_v1" "output"] (assoc state :output-id (first vals))
     ["river_window_v1" "app_id"]
     (let [app (first vals)
-          ws (when (get-in state [:windows id :new?]) (rule-workspace (:config state) app))]
+          ws (when (get-in state [:windows id :new?])
+               (or (when (remembered? (:config state) app) (:remembered state))
+                   (rule-workspace (:config state) app)))]
       (cond-> (assoc-in state [:windows id :app-id] app)
         ws (assoc-in [:windows id :ws] ws)))
     ["river_window_v1" "title"] (assoc-in state [:windows id :title] (first vals))
@@ -113,7 +125,11 @@
   (case kind
     :workspace [(assoc state :ws a) [] []]
     :move-to (if-let [w (focused state)]
-               [(-> state (assoc-in [:windows w :ws] a) (update :focus dissoc (:ws state)) (assoc-in [:focus a] w)) [] []]
+               (let [keep? (remembered? (:config state) (get-in state [:windows w :app-id]))]
+                 [(cond-> (-> state (assoc-in [:windows w :ws] a) (update :focus dissoc (:ws state)) (assoc-in [:focus a] w))
+                    keep? (assoc :remembered a))
+                  []
+                  (if keep? [[:remember a]] [])])
                [state [] []])
     :focus [(cycle-focus state (if (= a :next) 1 -1)) [] []]
     :swap-master (if-let [w (focused state)]

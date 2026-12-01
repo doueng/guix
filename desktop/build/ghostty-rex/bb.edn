@@ -51,6 +51,9 @@
          verify:restore {:doc "Only the restore checks (test/rexg/restore_verify.clj, T234): after a shutdown that kills the programs first, a power cut, a crash and a shutdown through rex-save with an agent's pane, every session, tab and pane comes back in place with its program, on the hidden display (a few minutes). Args: [--keep]."
                          :requires ([rexg.restore-verify])
                          :task (apply rexg.restore-verify/-main *command-line-args*)}
+         verify:placement {:doc "Rex's windows come back where they were (test/rexg/placement_e2e.clj, T225): Rex on workspace 2 and Chrome focused on 1, then a restart and a reboot; Rex is back on 2 and the focus stays, on the hidden display and in a nested Hyprland (a few minutes). Args: [--only sway|hyprland] [--keep]."
+                           :requires ([rexg.placement-e2e])
+                           :task (apply rexg.placement-e2e/-main *command-line-args*)}
          verify:reconnect {:doc "The windows hub reconnects on its own and says why, with no display, against a throwaway Rex server: after rex server stop, and after a logout leaves the old server holding the sessions with no socket (test/rexg/reconnect_e2e.clj, T225; about 30 s). Args: [--keep]."
                            :requires ([rexg.reconnect-e2e])
                            :task (apply rexg.reconnect-e2e/-main *command-line-args*)}

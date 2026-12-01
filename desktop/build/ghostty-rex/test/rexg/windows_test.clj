@@ -2,7 +2,8 @@
   "The windows mode's pure parts: which window shows which pane (rexg.slots),
   where Hyprland puts them (rexg.hypr), the relay's frames and the model's
   :all-panes streams."
-  (:require [clojure.string :as str]
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
@@ -117,6 +118,75 @@
     (reset! (:log wm) [])
     (hypr/arrange wm view wins "b" placed)
     (is (empty? @(:log wm)) "the same plan again sends nothing")))
+
+;; ---- where the windows come back (W377) ----
+
+(defn- moves [log] (filter #(and (= "window.move" (first %)) (not= hypr/hidden (get-in % [1 :workspace]))) log))
+(defn- focuses [log] (filter #(= "focus" (first %)) log))
+
+(deftest a-restart-puts-new-windows-on-the-remembered-workspace
+  ;; The hub starts again: every window is new and mapped on workspace 1,
+  ;; where the person is; Rex was on 2.
+  (let [wm {:kind :fake :log (atom []) :workspaces (atom (zipmap (vals wins) (repeat "1"))) :focused "0xchrome"}
+        placed (hypr/arrange wm view wins "b" nil {:remembered "2"})]
+    (is (= #{"0xa" "0xb" "0xc" "0xb2"} (set (map #(subs (get-in % [1 :window]) 8) (moves @(:log wm)))))
+        "each shown window goes to workspace 2")
+    (is (every? #(= {:workspace "2" :follow false} (dissoc (second %) :window)) (moves @(:log wm))) "without following")
+    (is (empty? (focuses @(:log wm))) "Chrome keeps the focus")
+    (is (= "1" (:home (meta placed))) "home reads the windows' workspace as they were when asked")))
+
+(deftest a-window-new-to-a-placed-session-joins-it-where-it-is
+  ;; A split while the session sits on 3: the new window mapped on 1 goes to 3.
+  (let [p1 (hypr/placement view (dissoc wins "b2") "b")
+        wm {:kind :fake :log (atom []) :workspaces (atom (assoc (zipmap (vals wins) (repeat "3")) "0xb2" "1"))}]
+    (hypr/arrange wm view wins "b2" p1 {:remembered "2"})
+    (is (= [["window.move" {:workspace "3" :follow false :window "address:0xb2"}]] (moves @(:log wm)))
+        "the session's own workspace wins over the remembered one")
+    (is (seq (focuses @(:log wm))) "Rex had the focus (no :focused), so the split takes it")))
+
+(deftest focus-moves-only-while-rex-has-it-or-when-asked
+  (let [p1 (hypr/placement view wins "b")
+        away {:kind :fake :log (atom []) :home 2 :focused "0xchrome"}
+        here {:kind :fake :log (atom []) :home 2 :focused "0xb"}]
+    (hypr/arrange away (assoc view :active "w1") wins "a" p1)
+    (is (empty? (focuses @(:log away))) "a tab change elsewhere does not pull the person over")
+    (hypr/arrange here (assoc view :active "w1") wins "a" p1)
+    (is (seq (focuses @(:log here))))
+    (reset! (:log away) [])
+    (hypr/arrange away view wins "b" p1 {:raise? true})
+    (is (= [["focus" {:window "address:0xb"}]] (focuses @(:log away))) "GHOSTTY_REX_FOCUS: one focus, even from elsewhere")))
+
+(deftest group-joins-wait-for-rex-to-have-the-focus-in-hyprland
+  ;; Hyprland joins a group only on a shown workspace, focusing the window:
+  ;; while Chrome has the focus the joins wait, and the plan keeps them to do.
+  (let [joins (atom [])
+        wm {:kind :hyprland}]
+    (with-redefs [hypr/workspaces (constantly (zipmap (vals wins) (repeat "2")))
+                  hypr/focused-window (constantly "0xchrome")
+                  hypr/run-steps! (fn [_ ss] (swap! joins into (filter #(= :join (first %)) ss)) #{})]
+      (let [pl (hypr/arrange wm view wins "b" nil)]
+        (is (empty? @joins))
+        (is (empty? (:group pl)) "no window counts as grouped yet")
+        (with-redefs [hypr/focused-window (constantly "0xb")]
+          (hypr/arrange wm view wins "b" pl)
+          (is (= 3 (count @joins)) "Rex has the focus: the group is built"))))))
+
+(deftest a-refused-join-is-tried-again
+  (with-redefs [hypr/workspaces (constantly {})
+                hypr/run-steps! (fn [_ _] #{"0xc"})]
+    (let [pl (hypr/arrange {:kind :fake :log (atom [])} view wins "b" nil)]
+      (is (= ["0xa" "0xb"] (:group pl)) "0xc stays out of the plan's group")
+      (is (:retry (meta pl)) "and the hub is asked to place again"))))
+
+(deftest the-workspace-is-remembered-per-hub
+  (let [dir (str (fs/create-temp-dir))]
+    (with-redefs [hypr/memory-file (constantly (str dir "/ghostty-rex/placement.edn"))]
+      (is (nil? (hypr/remembered "ghostty-rex")))
+      (hypr/remember! "ghostty-rex" {:workspace "2"})
+      (hypr/remember! "other" {:workspace "5"})
+      (is (= {:workspace "2"} (hypr/remembered "ghostty-rex")))
+      (is (= {:workspace "5"} (hypr/remembered "other"))))
+    (fs/delete-tree dir)))
 
 ;; ---- relay frames and titles ----
 

@@ -219,6 +219,8 @@
   :class (the windows' class), :wm (rexg.hypr's window manager, nil for none)."
   [{:keys [render config label session class wm grace-ms]}]
   (let [class (or class window-class)
+        log (fn [& xs] (when-let [f (System/getenv "REXG_LOG")] (spit f (str (str/join " " xs) "\n") :append true)))
+        wm (some-> wm (assoc :log-fn log))
         sock (socket-path)
         cfg (assoc (main/load-config (or config (main/config-path)))
                    :extra-commands [main/reload-command
@@ -231,7 +233,6 @@
                              (boolean (or (not-empty (System/getenv "GHOSTTY_REX_PANES")) (:panes cfg))))
         q (LinkedBlockingQueue.)
         put! (fn [ev] (.put q ev))
-        log (fn [& xs] (when-let [f (System/getenv "REXG_LOG")] (spit f (str (str/join " " xs) "\n") :append true)))
         now #(quot (System/nanoTime) 1000000)
         env (into {} (keep (fn [k] (when-let [v (System/getenv k)] [k v]))) ["REX_SERVER" "HOME"])
         app (atom {:m (model/new-model servers {:startup (:startup cfg) :shell (:shell cfg) :prefer-session session
@@ -239,7 +240,11 @@
                    :conns {} :tags {} :streams {} :sidecar (sidecar/initial-state cfg) :tx proto/sender
 ;; Slot numbers new to this run, apart from the windows an earlier hub left.
                    :slots (assoc (slots/new-state) :next (* 1000 (mod (quot (System/currentTimeMillis) 1000) 1000000)))
-                   :relays {} :sizes {} :ready {} :titles {} :wins {} :placed nil})
+                   :relays {} :sizes {} :ready {} :titles {} :wins {} :placed nil
+                   ;; Where the session's windows were last (rexg.hypr/remember!),
+                   ;; and GHOSTTY_REX_FOCUS=1 (mux-tab's start): focus them once.
+                   :home (when wm (:workspace (hypr/remembered label)))
+                   :raise? (= "1" (System/getenv "GHOSTTY_REX_FOCUS"))})
         ;; The hot paths read routes: block to its relay and reply filter, slot to block.
         routes (atom {:block {} :slot {}})
         sc-io (assoc (sidecar/make-io cfg "ghostty-rex") :log #(log "sidecar" %))
@@ -293,12 +298,22 @@
                                                      :err (if-let [f (System/getenv "REXG_LOG")] (fs/file (str f ".ghostty")) :discard)}))
                     ;; Its D-Bus name must be up before +new-window asks for it.
                     (Thread/sleep 500)))))
+            (remember-home! [home]
+              ;; Keep the session's workspace for the next start (a restart,
+              ;; a reboot), once it is known and when it changed.
+              (when (and home (not= home (:home @app)))
+                (swap! app assoc :home home)
+                (log "home" home)
+                (try (hypr/remember! label {:workspace home})
+                     (catch Exception e (log "remember" (ex-message e))))))
             (open-window! [slot]
               ;; GHOSTTY_REX_OPEN=none (tests): the slot waits for a relay
               ;; started by hand, such as one in a pty.
               (when-not (= "none" (System/getenv "GHOSTTY_REX_OPEN"))
                (future
                 (try
+                  ;; The window maps on the session's workspace, without the focus.
+                  (when wm (hypr/open-rule! wm class (:home @app)))
                   (if panes
                     ;; One rexg-panes process holds every window; --open starts
                     ;; it when none runs. It reads the person's Ghostty config,
@@ -460,7 +475,19 @@
                       (let [wins (into ext-wins (for [[slot {:keys [block]}] (:slots st)
                                                       :let [w (get-in @app [:wins slot])] :when w]
                                                   [block w]))]
-                        (swap! app assoc :placed (hypr/arrange wm v wins (model/focused-block m) (:placed @app)))))))))
+                        (let [{:keys [placed home raise?]} @app
+                              raise? (and raise? (boolean (seq wins)))
+                              pl (hypr/arrange wm v wins (model/focused-block m) placed {:remembered home :raise? raise?})]
+                          (swap! app assoc :placed pl)
+                          (when raise? (swap! app assoc :raise? false))
+                          ;; Only a placement just made knows where its windows are.
+                          (when-not (identical? pl placed) (remember-home! (:home (meta pl))))
+                          ;; A refused join: try again soon, a few times.
+                          (if (:retry (meta pl))
+                            (when (< (:retries @app 0) 5)
+                              (swap! app update :retries (fnil inc 0))
+                              (future (Thread/sleep 400) (put! [:rearrange])))
+                            (when-not (identical? pl placed) (swap! app assoc :retries 0))))))))))
             (perform! [outs]
               (doseq [[kind & xs :as o] outs]
                 (when-not (= "client.keymap" (nth o 2 nil)) (log "out" (pr-str o)))
@@ -626,6 +653,22 @@
                          (when-let [block (get-in @app [:slots :slots slot :block])]
                            (bind! slot block))))
                 :wm-focus (wm-focus! (first xs))
+                ;; Nothing to do: reconcile! after it places the windows again.
+                :rearrange nil
+                ;; The person moved a window: when it is one of the session's
+                ;; shown windows, remember where they now are.
+                ;; Read once the moves settle: Hyprland moves a group one
+                ;; window at a time.
+                :wm-moved (let [pl (:placed @app)]
+                            (when (and (some #{(first xs)} (concat (:group pl) (:tiled pl)))
+                                       (not (:settling @app)))
+                              (swap! app assoc :settling true)
+                              (future (Thread/sleep 400) (put! [:wm-settled]))))
+                :wm-settled (let [pl (:placed @app)
+                                  home (hypr/home-workspace wm (concat (:group pl) (:tiled pl)))]
+                              (swap! app assoc :settling false)
+                              (log "moved" home)
+                              (remember-home! home))
                 :size (let [[slot size] xs]
                         (when (not= size (get-in @app [:sizes slot]))
                           (swap! app assoc-in [:sizes slot] size)
@@ -660,7 +703,7 @@
                                   (step! model/connect-failed srv gen why))
                 nil))]
       (serve!)
-      (hypr/events! wm #(put! [:wm-focus %]))
+      (hypr/events! wm #(put! [:wm-focus %]) #(put! [:wm-moved %]))
       (doseq [i (range (count servers))] (put! [:connect i]))
       (put! [:sidecar {:op :ready}])
       (when grace-ms (future (Thread/sleep (+ 50 grace-ms)) (put! [:settled])))

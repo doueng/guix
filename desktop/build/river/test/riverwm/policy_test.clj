@@ -97,6 +97,23 @@
               (assoc-in [:windows 1 :node] 11) (assoc-in [:windows 2 :node] 12))]
     (is (= #{[12 "set_position" 9 9] [11 "set_position" 802 9]} (set (p/render s))))))
 
+(deftest rex-comes-back-where-it-was-moved
+  (let [cfg (assoc config :remember {:app-id-re "^dev\\.engstrand\\.Rex(Pane)?$"})
+        start #(-> (p/initial-state cfg %)
+                   (feed [0 "river_window_manager_v1" "seat" [50]]))
+        ;; Rex on workspace 1, moved to 3 (Super+Shift+3).
+        s (managed (open (start nil) 1 "dev.engstrand.RexPane"))
+        [s2 _ effs] (p/manage (update s :pending conj [:move-to 3]))]
+    (is (= 3 (:remembered s2)))
+    (is (some #{[:remember 3]} effs) "main writes it down for the next start")
+    (testing "a restart: Rex's new windows open on 3 while the person stays on 1, focused where they were"
+      (let [s3 (managed (-> (start 3) (open 7 "google-chrome-other") (open 8 "dev.engstrand.RexPane")))]
+        (is (= 3 (get-in s3 [:windows 8 :ws])))
+        (is (= 1 (:ws s3)))
+        (is (= 7 (p/focused s3)))))
+    (testing "other windows still open on the shown workspace"
+      (is (= 1 (get-in (managed (open (start 3) 9 "foot")) [:windows 9 :ws]))))))
+
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'riverwm.policy-test)]
     (System/exit (if (zero? (+ fail error)) 0 1))))

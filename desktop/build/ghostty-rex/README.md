@@ -49,6 +49,16 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   `ghostty-rex mode windows` makes Super+Return start it, `ghostty-rex mode
   window` goes back to the one-window client (or `GHOSTTY_REX_MODE`, or
   config.edn's `:mode`). `bb verify:windows` tests it on the hidden display.
+  Rex's windows come back where they were (W377): the hub keeps the session's
+  workspace in `~/.local/state/ghostty-rex/placement.edn` (updated when you
+  move a Rex window), and windows it opens after a restart, a reboot or a
+  pane made again map there through a Hyprland window rule, silently and
+  without focus. The hub moves the focus only while a Rex window has it, so a
+  restart never pulls you off Chrome; the tabs' group is rebuilt when you go
+  back to Rex, since a Hyprland group join needs the workspace shown and takes
+  the focus. Super+Return or Super+B starting Rex focuses it
+  (`GHOSTTY_REX_FOCUS=1`). The river session keeps it in riverwm
+  (`:remember` in desktop/configs/river/wm.edn).
 - **Other clients** (T248): Rex sizes a pane by the client that owns it, and
   a pane with no owner by the last resize. The window claims (own_block take)
   each pane it shows whenever it is not the owner, after a reconnect too
@@ -130,6 +140,12 @@ reaches the client, and keeps copy, paste and font size.
 - Other clients: `verify/quint/owner.qnt` models the laptop and the phone on one
   pane, with reconnects, and its `before` module keeps the stuck-at-phone-size trace;
   `bb verify:owner` runs both clients against a throwaway server on the hidden display.
+- Placement: `bb verify:placement` (make verify, a few minutes): Rex on workspace 2
+  and a stand-in for Chrome focused on 1, then a restart (hub and pane windows) and a
+  reboot (the Rex server too, restored as Program Resume restores it). Rex must be
+  back on 2, the focus on Chrome and workspace 1 shown, on the hidden display's sway
+  and in a nested Hyprland hidden on a special workspace of yours (`--only sway|hyprland`);
+  there the startup tabs must be one group again once you go to workspace 2.
 - Reconnect: `bb verify:reconnect` (make test) runs the windows hub with no display
   against a throwaway server. It stops the server under the hub, and it simulates a
   logout that leaves the old server holding the saved sessions with no socket. Each

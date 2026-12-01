@@ -48,7 +48,9 @@
            active (:address (hyprctl "activewindow" "-j"))]
        (cond
          (nil? target)
-         (hypr/dispatch! ["exec_cmd" "~/.local/bin/mux-terminal"])
+         ;; Asked for by a key: the windows mode's hub focuses Rex once it is
+         ;; up, wherever it remembered Rex was (rexg.hypr).
+         (hypr/dispatch! ["exec_cmd" "GHOSTTY_REX_FOCUS=1 ~/.local/bin/mux-terminal"])
 
          (= active target)
          (focus-tab! tab)

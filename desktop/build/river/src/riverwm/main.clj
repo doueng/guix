@@ -63,8 +63,18 @@
                (.flush)))
            (catch Exception e (log "kanata:" (ex-message e)))))))
 
+(defn remember-file
+  "Where the :remember windows' workspace outlives riverwm (a restart, a reboot)."
+  []
+  (str (or (System/getenv "XDG_STATE_HOME") (str (fs/home) "/.local/state")) "/river/remember.edn"))
+
+(defn remembered []
+  (try (:workspace (edn/read-string (slurp (remember-file)))) (catch Exception _ nil)))
+
 (defn effect! [[kind a]]
   (case kind
+    :remember (do (fs/create-dirs (fs/parent (remember-file)))
+                  (spit (remember-file) (pr-str {:workspace a})))
     :spawn (spawn! a)
     :focused-app (do (spit (runtime-file "riverwm-focus") (str a))
                      (when-not (System/getenv "RIVERWM_NO_KANATA") (tell-kanata! a)))
@@ -116,7 +126,7 @@
   (let [ifaces (apply merge (map wire/parse-protocol (protocol-paths)))
         conn (wire/connect (str (System/getenv "XDG_RUNTIME_DIR") "/" (System/getenv "WAYLAND_DISPLAY")) ifaces)
         registry (wire/request! conn 1 "get_registry")]
-    (loop [state (policy/initial-state config) wm nil xkb nil]
+    (loop [state (policy/initial-state config (remembered)) wm nil xkb nil]
       (let [[id iface ev vals :as e] (wire/next-event! conn)
             t0 (System/nanoTime)]
         (case [iface ev]

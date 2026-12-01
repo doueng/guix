@@ -47,6 +47,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -1830,16 +1831,23 @@ static void control_path(char *out, size_t n) {
 }
 static int control_listen(void) {
   char path[512]; control_path(path, sizeof path);
+  // Starters take turns (W377): several --open at once after a restart found
+  // the last run's stale file, and one removed the socket another had just
+  // bound, so its first window was never opened.
+  char lpath[530]; snprintf(lpath, sizeof lpath, "%s.lock", path);
+  int lk = open(lpath, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+  if (lk >= 0) flock(lk, LOCK_EX);
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; strncpy(a.sun_path, path, sizeof a.sun_path - 1);
   if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
     // One already answers there: this process is not needed. A stale file goes.
     int c = relay_connect(path);
-    if (c >= 0) { close(c); close(fd); return -2; }
+    if (c >= 0) { close(c); close(fd); if (lk >= 0) close(lk); return -2; }
     unlink(path);
-    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); return -1; }
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); if (lk >= 0) close(lk); return -1; }
   }
   listen(fd, 16);
+  if (lk >= 0) close(lk);
   return fd;
 }
 static bool ask_open(const char *sock, const char *slot) {
