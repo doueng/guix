@@ -168,6 +168,9 @@ try {
   assert.ok(!JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id), 'window close closes it');
   console.log('ext-reload test: ok');
 } finally {
+  // Close this test's Chrome through its own debugging pipe: SIGTERM reaches only flatpak, and the
+  // sandbox's bwrap ignores it, so the headless Chrome would outlive the test (T263).
+  try { chrome?.stdio[3].write(JSON.stringify({ id: 1e9, method: 'Browser.close' }) + '\0'); } catch {}
   chrome?.kill('SIGTERM');
   hub.kill('SIGTERM');
   web.close();

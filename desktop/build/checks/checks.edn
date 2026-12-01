@@ -125,6 +125,14 @@
    :paths ["desktop/configs/keybindings/palette.edn" "desktop/bin/{palette,ext-reload}"
            "desktop/build/chrome/ext-reload/**" "desktop/build/keybindings/chrome-palette-e2e.mjs"]
    :slow ["node desktop/build/keybindings/chrome-palette-e2e.mjs"]}
+  ;; chrome-guard (T263): every suite that touches Chrome or Hyprland, run
+  ;; beside a stand-in for the person's own Chrome, must leave it alone.
+  {:name "chrome guard"
+   :paths ["desktop/build/chrome-guard/**" "desktop/build/keybindings/chrome-*" "desktop/build/hypr/*-check.bb"
+           "desktop/build/chrome/ext-reload/test.mjs" "desktop/build/chrome/*/bb.edn" "desktop/build/rex-chrome/test/**"
+           "desktop/build/ghostty-rex/test/rexg/{chrome_verify,placement_e2e}.clj" "desktop/build/river/test/**"]
+   :checks ["make lint" "bb desktop/build/chrome-guard/guard.bb --self-test"]
+   :slow ["bb desktop/build/chrome-guard/guard.bb"]}
   {:name "chrome launch"
    :paths ["desktop/bin/{chrome-unified,palette,keyleader}" "desktop/configs/keybindings/leader.edn"
            "desktop/build/keybindings/chrome-launch-e2e.bb"]

@@ -3,6 +3,15 @@
 (require '[checks.common :as c] '[babashka.fs :as fs] '[cheshire.core :as json]
          '[clojure.edn :as edn] '[clojure.string :as str] 'edamame.core)
 
+(load-file (str c/root "/desktop/build/chrome-guard/chrome_guard.clj"))
+
+;; lint.bb --hazards FILE...: only the chrome-guard hazard scan, of FILEs
+;; whether tracked or not; exits 1 when it flags a line.
+(when (= "--hazards" (first *command-line-args*))
+  (let [hits (for [f (rest *command-line-args*) [n why] (chrome-guard/hazards (slurp f))] (str f ":" n ": " why))]
+    (run! println hits)
+    (System/exit (if (seq hits) 1 0))))
+
 (def guix (or (System/getenv "GUIX") (str (fs/home) "/.config/guix/current/bin/guix")))
 (def files (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files)))
 
@@ -180,8 +189,19 @@
    (str dir ": its background never calls reread-manifest! (see vimium-cljs bg/main.cljs),"
         " so after ext-reload Chrome keeps running its old manifest.json")))
 
+(defn hazard-problems
+  "Code that could close the person's own Chrome or a window of their Hyprland
+  (T263): Hyprland's kill mode and window closes, signals sent to Chrome by its
+  name, stopping Flatpak apps. desktop/build/chrome-guard/chrome_guard.clj has
+  the rules."
+  []
+  (for [f files :when (chrome-guard/hazard-file? f)
+        [n why] (chrome-guard/hazards (slurp (str c/root "/" f)))]
+    (str f ":" n ": " why " (or say why it is safe: chrome-guard: ok, ...)")))
+
 (def steps
   [["scheme" scheme-problems]
+   ["hazards" hazard-problems]
    ["chrome" chrome-problems]
    ["ext-reload" ext-reload-problems]
    ["view" view-problems]
@@ -208,7 +228,7 @@
 ;; Every step runs at once, but chrome's tests rebuild each extension's
 ;; tracked ext/, so it starts after the steps that read tracked files: they
 ;; would otherwise read a file deleted mid-rebuild (FileNotFoundException).
-(def ^:private reads-tree #{"fish" "babashka" "no-shell" "json" "edn"})
+(def ^:private reads-tree #{"fish" "babashka" "no-shell" "json" "edn" "hazards"})
 
 (let [readers (into {} (for [[n f] steps :when (reads-tree n)] [n (future (doall (f)))]))
       start (fn [[n f]] [n (or (readers n)

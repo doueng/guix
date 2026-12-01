@@ -109,7 +109,8 @@
        :spawn (fn [argv env2] (apply p/process {:out :discard :err (or (get env2 "PLACEMENT_ERR") :discard) :extra-env (merge env2 hub-env)} argv))
        :stop! (fn []
                 (p/destroy-tree proc)
-                (hyprctl uenv "kill")
+                ;; By its pid. hyprctl's kill command is not this: it puts YOUR
+                ;; Hyprland in kill mode, where the next window you click dies (T263).
                 (p/sh {:extra-env uenv} "kill" (str (:pid inst))))})))
 
 ;; ---- the run ----
