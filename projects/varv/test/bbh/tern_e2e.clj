@@ -10,7 +10,10 @@
   appended to its messages.jsonl appear; open a doc from the Docs list (a
   stub view records the path); show an image (the Kitty graphics command
   and its placeholder cells). The Router's transcript shows [routed …] lines
-  and a reply's paths and URLs with nothing attached."
+  and a reply's paths and URLs with nothing attached. The Router and Worker
+  views keep their input box at the bottom while output streams in, and a
+  view scrolled up stays put; with --display, Tern in Ghostty on the hidden
+  test display shows the same (a probe in its init.clj reports its windows)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [bbh.hermetic :as hermetic]
@@ -122,6 +125,23 @@
               :else (do (Thread/sleep 100) (recur)))))))
 
 (defn has [re] #(re-find re %))
+
+(defn row-of
+  "The screen row (0-based) of the last line matching RE in TEXT, or nil."
+  [text re]
+  (last (keep-indexed #(when (re-find re %2) %1) (str/split-lines text))))
+
+(defn input-at-bottom
+  "A predicate on the screen: the composer's mode line (*bbh write*) is the
+  last row above the command line, and NEWEST, the latest output, shows above
+  the box, so the view followed it. With DRAFT, the box still holds it."
+  [newest & [draft]]
+  (fn [t]
+    (let [box (row-of t #"\*bbh write\*")
+          out (row-of t newest)
+          d (when draft (row-of t (re-pattern (java.util.regex.Pattern/quote draft))))]
+      (and box out (= box (- rows 2)) (< out (- box 5))
+           (or (nil? draft) (and d (< out d box)))))))
 
 (defn until
   "Wait up to MS for (PRED); its value, or throw naming WHAT."
@@ -253,6 +273,74 @@
     (when-not (fs/exists? shot) (throw (ex-info "no screenshot" {})))
     (println "screenshot:" shot)))
 
+(def ^:private probe-init
+  "Tern's init.clj for the display run: every 200 ms, its windows (named by
+  buffer) and the current buffer's text to TERN_PROBE, so a test can read
+  what a Tern in Ghostty lays out."
+  (pr-str '(tern.api/every! :e2e/probe 200
+             (fn []
+               (let [names (into {} (map (juxt :handle :name)) (tern.core/buffers))]
+                 (spit (System/getenv "TERN_PROBE")
+                       (pr-str {:windows (mapv (fn [w] (assoc w :name (names (:buffer w)))) (tern.core/windows))
+                                :current (:name (tern.core/current-buffer))
+                                :text (tern.core/text 0 (tern.core/buf-len))})))))))
+
+(defn chat-layout?
+  "PROBE (what probe-init writes) shows the Router as a chat: the input box
+  is the bottom window, compose-rows high, under the transcript, whose last
+  line is its bottom row with the cursor on it, so it follows what comes."
+  [{:keys [windows]}]
+  (let [by (into {} (map (juxt :name identity)) windows)
+        box (by "*bbh write*")
+        tr (by "*bbh Router*")
+        bottom (apply max (map #(+ (:y %) (:h %)) windows))]
+    (and box tr (= 6 (:h box)) (= bottom (+ (:y box) (:h box))) (= (:y box) (+ (:y tr) (:h tr)))
+         (= (:line tr) (:last tr)) (= (:last tr) (+ (:top tr) (:h tr) -2)))))
+
+(defn- display-router!
+  "The Router in Tern in Ghostty on a hidden test display (T200), as a person
+  sees it: a draft typed into the box with wtype while output streams into
+  the transcript. probe-init reports Tern's windows, so the step fails unless
+  the box stays the bottom window and the transcript shows its newest line;
+  root/router.png is the screenshot."
+  [root env conversations]
+  (let [td (fn [& xs] (apply p/shell {:out :string :err :string :continue true} "test-display" "--name" "tern-e2e-router" "--size" "1400x900" xs))
+        probe (str (fs/path root "probe.edn"))
+        init (fs/path root ".config" "tern" "init.clj")
+        shot (str (fs/path root "router.png"))
+        router (fs/path conversations "router" "messages.jsonl")
+        read-probe #(when (fs/exists? probe) (try (edn/read-string (slurp probe)) (catch Exception _ nil)))
+        envs (for [[k v] (-> env (assoc "TERN_BBH" "router" "TERN_PROBE" probe) (dissoc "TERM")) :when (re-matches #"[A-Z_]+" k)] (str k "=" v))]
+    (fs/create-dirs (fs/parent init))
+    (spit (str init) probe-init)
+    (td "start")
+    (try
+      (let [term (apply p/process {:out :discard :err :discard}
+                        "test-display" "--name" "tern-e2e-router" "exec" "--" "ghostty" "--window-decoration=false" "-e"
+                        "env" "-i" (concat envs [(or (System/getenv "BBH_TERN") "tern")]))]
+        (try
+          (until "Tern's Router with its box" #(some (fn [w] (= "*bbh write*" (:name w))) (:windows (read-probe))) :ms 20000)
+          ;; i into the box; wtype can lose the first key while Ghostty takes its keymap, so again until it lands.
+          (until "i to reach the box"
+                 #(or (= "*bbh write*" (:current (read-probe)))
+                      (do (td "exec" "--" "wtype" "-s" "300" "i") (Thread/sleep 600) (= "*bbh write*" (:current (read-probe)))))
+                 :ms 15000)
+          (td "exec" "--" "wtype" "-s" "300" "-d" "10" "a draft on the display")
+          (until "the draft in the box" #(let [r (read-probe)] (and (= "*bbh write*" (:current r)) (= "a draft on the display" (:text r)))))
+          (let [router-last #(:last (some (fn [w] (when (= "*bbh Router*" (:name w)) w)) (:windows (read-probe))))
+                l0 (router-last)]
+            (doseq [[from to] [[0 20] [20 60]]]
+             (jsonl! router (for [i (range from to)] {:role "assistant" :content (str "Display stream line " i ".")}))
+             (Thread/sleep 700))
+            (until "the box at the bottom and the transcript at its end"
+                   #(and (chat-layout? (read-probe)) (>= (router-last) (+ l0 60)))))
+          (when-not (= "a draft on the display" (:text (read-probe)))
+            (throw (ex-info "the streamed output touched the draft" {})))
+          (td "exec" "--" "grim" shot)
+          (finally (p/destroy-tree term))))
+      (finally (td "stop") (fs/delete-if-exists init)))
+    (println "screenshot:" shot)))
+
 (defn- run! [root args]
   (let [{:keys [thread worker conversations owner state stop c opens new-thread!] :as ctl} (controller! root)
         results (atom [])]
@@ -282,11 +370,36 @@
                      (let [said (some (fn [row] (re-find #"\[tern\] hello from tern" (str row))) (vals (:outbox @state)))]
                        (when-not said (throw (ex-info (str "no [tern] row in the outbox: " (pr-str (:outbox @state))) {}))))))
           (step results "T1 ... from the Router's composer steers the Worker"
-                #(do (type! tern "i")
-                     (wait-for tern "the composer" (has #"To the Router"))
+                ;; As a chat, the box kept the cursor after the send.
+                #(do (wait-for tern "the box at the bottom" (input-at-bottom #"https://example\.org/run/1"))
                      (type! tern (str thread " check the roots too"))
                      (type! tern "\u000e")
                      (wait-for tern "sent" (has (re-pattern (str "sent to " worker " about " thread))))))
+          (step results "the Router's input stays at the bottom while output streams in, and a scrolled-up view stays put"
+                #(let [router (fs/path conversations "router" "messages.jsonl")
+                       stream! (fn [from to] (jsonl! router (for [i (range from to)] {:role "assistant" :content (str "Router stream line " i ".")})))
+                       newest (fn [i] (re-pattern (str "Router stream line " i "[.]")))]
+                   (type! tern "a draft in the box")
+                   (doseq [[from to] [[0 10] [10 30] [30 70]]]
+                     (stream! from to)
+                     (wait-for tern (str "line " (dec to) " above the box")
+                               (input-at-bottom (newest (dec to)) "a draft in the box") :ms 5000))
+                   ;; Up into the transcript and to its top: new output leaves it there.
+                   (type! tern "\u001b")
+                   (type! tern "\u000b")
+                   (type! tern "gg")
+                   (wait-for tern "the top" (has #"Router   i or C-n write"))
+                   (stream! 70 72)
+                   (Thread/sleep 1500)
+                   (let [t (text (:screen tern))]
+                     (when (or (re-find (newest 71) t) (not (re-find #"Router   i or C-n write" t)))
+                       (throw (ex-info (str "a scrolled-up view moved\n" t) {})))
+                     (when-not (= (- rows 2) (row-of t #"[*]bbh write[*]"))
+                       (throw (ex-info (str "the box left the bottom\n" t) {}))))
+                   ;; G: at the end again, so it follows once more.
+                   (type! tern "G")
+                   (stream! 72 74)
+                   (wait-for tern "following again" (input-at-bottom (newest 73) "a draft in the box") :ms 5000)))
           (step results "a Worker's transcript follows its messages.jsonl"
                 #(do (ex! "bbh-inbox")
                      (wait-for tern "the Inbox" (has #"q001"))
@@ -298,7 +411,11 @@
                      (wait-for tern "the first appended line" (has #"Streamed line one about the roots\.") :ms 5000)
                      (jsonl! (fs/path conversations (str "super-" worker) "messages.jsonl")
                              [{:role "assistant" :content "Streamed line two."}])
-                     (wait-for tern "the second appended line" (has #"Streamed line two\.") :ms 5000)))
+                     (wait-for tern "the second appended line" (has #"Streamed line two\.") :ms 5000)
+                     (wait-for tern "the steer box under the Worker's transcript" (input-at-bottom #"Streamed line two\."))
+                     (type! tern "i")
+                     (wait-for tern "the Worker's composer" (has (re-pattern (str "To " thread "'s Worker"))))
+                     (type! tern "\u001b")))
           (step results "an ask is answered with 1 and s"
                 #(do (ex! "bbh-inbox")
                      (wait-for tern "the Inbox" (has #"q001"))
@@ -424,7 +541,9 @@
             (p/destroy-tree (:proc tern))))
         (when (some #{"--display"} args)
           (step results "on the hidden display, Ghostty draws the image (screenshot)"
-                #(display-shot! root env))))
+                #(display-shot! root env))
+          (step results "on the hidden display, the Router's input box stays at the bottom while output streams in"
+                #(display-router! root env conversations))))
       (finally (stop)))
     @results))
 
