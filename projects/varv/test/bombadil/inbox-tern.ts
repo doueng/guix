@@ -1,6 +1,6 @@
 // Bombadil drives Tern's bbh Inbox (T258) over the churning controller of
-// bbh.bombadil, as inbox.ts drives the Emacs one: the thread list on the
-// left half, the selected thread on the right.
+// bbh.bombadil, as inbox.ts drives the Emacs one: the thread list on top,
+// list-rows high (10, its mode line included), the selected thread under it.
 import { always, eventually, next, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 
@@ -10,7 +10,10 @@ const ESC = "\x1b";
 type Row = { id: string; glyph: string; asks: number };
 type View = { lines: string[]; rows: Row[]; selected: string | null; asks: string[]; picked: string[];
   listCursor: string | null; inPane: boolean; echo: string; key: string | null; badge: number | null;
-  status: string; drawn: boolean; split: number };
+  status: string; drawn: boolean; mode: number | null };
+
+// The list's height, its mode line included: tern.mod.bbh's default.
+const LIST_ROWS = 10;
 
 function typed(a: any): string | null {
   if (!a || !a.TypeText) return null;
@@ -19,24 +22,24 @@ function typed(a: any): string | null {
 
 const view = extract((s): View => {
   const n = s.grid.size.rows;
-  const cols = s.grid.size.columns;
   const lines: string[] = [];
   for (let i = 0; i < n; i++) lines.push(s.grid.rowText(i));
-  // Tern splits evenly: the list is the left half, then a separator.
-  const split = Math.floor(cols / 2);
+  // The list is the top window: its rows end at its mode line, which names it.
+  const found = lines.findIndex((l) => /\*bbh threads\*/.test(l));
+  const mode = found >= 0 ? found : null;
+  const split = mode ?? -1;
   const cur = s.cursor.position;
   const rows: Row[] = [];
   let listCursor: string | null = null;
-  for (let i = 1; i < n - 2; i++) {
-    const left = lines[i].slice(0, split);
-    const m = left.match(/^\s*\d*\s*.(.) (T\d+)\s/);
+  for (let i = 0; i < split; i++) {
+    const m = lines[i].match(/^\s*\d*\s*.(.) (T\d+)\s/);
     if (m) {
-      const q = left.match(/(\d+)\?\s+\S+\s*$/);
+      const q = lines[i].match(/(\d+)\?\s+\S+\s*$/);
       rows.push({ glyph: m[1], id: m[2], asks: q ? parseInt(q[1], 10) : 0 });
-      if (cur.row === i && cur.column < split) listCursor = m[2];
+      if (cur.row === i) listCursor = m[2];
     }
   }
-  const right = lines.slice(0, n - 2).map((l) => l.slice(split + 1));
+  const right = lines.slice(split + 1, n - 2);
   const head = right.map((l) => l.match(/(T\d+)\s+1-9 pick/)).find((m) => m);
   const asks: string[] = [];
   const picked: string[] = [];
@@ -48,8 +51,8 @@ const view = extract((s): View => {
   }
   const badge = lines.join("\n").match(/bbh inbox · (\d+) need you/);
   return { lines, rows, selected: head ? head[1] : null, asks, picked, listCursor,
-    inPane: cur.column > split, echo: lines[n - 1].trim(), key: typed(s.lastAction),
-    badge: badge ? parseInt(badge[1], 10) : null, status: lines[n - 2], drawn: rows.length > 0, split };
+    inPane: mode !== null && cur.row > mode, echo: lines[n - 1].trim(), key: typed(s.lastAction),
+    badge: badge ? parseInt(badge[1], 10) : null, status: lines[n - 2], drawn: rows.length > 0, mode };
 });
 const v = () => view.current as View;
 const glyphOf = (id: string | null) => v().rows.find((r) => r.id === id)?.glyph ?? null;
@@ -60,9 +63,20 @@ export const rowWithAsksNeverWorking = always(() => v().rows.every((r) => r.asks
 // The list shows a thread, once the controller has any (it starts three).
 export const listFills = eventually(() => v().drawn).within(20, "seconds");
 
-// The list's cursor is on the selected thread, soon after it moves.
+// The list keeps its height on top, whatever the keys and the churn do:
+// list-rows rows, so its mode line is row LIST_ROWS - 1 (T258, o4829).
+export const listHeightFixed = always(() => !v().drawn || v().mode === LIST_ROWS - 1);
+
+// The thread under the list follows the list's cursor, soon after it moves,
+// by j and k or by the engine's own motions (gg, G, C-d), which run no hook.
+// The cursor is on screen, so its row, the selected thread's, is in view.
 const cursorOffSelected = () => !v().inPane && v().listCursor !== null && v().selected !== null && v().listCursor !== v().selected;
 export const listCursorOnSelected = always(now(cursorOffSelected).implies(eventually(() => !cursorOffSelected()).within(2, "seconds")));
+
+// The list scrolls to keep the selected thread's row in view, soon after a
+// move or a reload reorders it.
+const selectedHidden = () => !v().inPane && v().selected !== null && v().drawn && !v().rows.some((r) => r.id === v().selected);
+export const selectedInView = always(now(selectedHidden).implies(eventually(() => !selectedHidden()).within(2, "seconds")));
 
 // A picked ask that is sent leaves the thread, or the controller says why not.
 // Only bbh's refusals count, not any message, so keys that lag (T258: fetches
@@ -86,6 +100,8 @@ const key = (k: string) => ({ TypeText: { Regexp: k.replace(/[.\[\]]/g, (c) => "
 
 export const inList = weighted([
   [6, actions(() => [key("j"), key("k")])],
+  // Motions the engine runs itself, so the list scrolls and the details follow without a command.
+  [2, actions(() => [key("gg"), key("G"), key("\x04"), key("\x15")])],
   [2, actions(() => [key("]t"), key("[t")])],
   [2, actions(() => [key("\t")])],
   [1, actions(() => [key("gr")])],
