@@ -32,6 +32,26 @@
     (is (= [] (:conflicts cat)))
     (is (every? #(proto/op-ok? :to-rust (:op %)) out))))
 
+(deftest hello-before-rex-is-up-still-declares-the-local-commands
+  ;; T259: at login the windows hub said hello before the Rex server was up; rex
+  ;; api list threw, the hello was lost, and every rex -C ghostty-rex do (Cmd+Return,
+  ;; Cmd+E, Alt+Space) failed with no action until the hub restarted.
+  (let [up? (atom false)
+        io (assoc io :load-help (fn [_] (if @up? help (throw (ex-info "no server" {})))))
+        step (fn [[s out] m] (let [[s o] (sc/handle s io m)] [s (into out o)]))
+        [s out] (reduce step [(sc/initial-state sc/default-config) []] (numbered [{:op :hello :client-id "c" :ctx ctx}]))
+        cat (first (filter #(= :commands/changed (:op %)) out))
+        actions (set (map :name (:actions cat)))]
+    (is (contains? actions "mx.tab.select_1") "the local commands are declared without Rex's help")
+    (testing "a later message retries until Rex answers, then sends the full catalogue"
+      (let [[s2 out2] (step [s []] {:op :context :ctx ctx :seq 2})]
+        (is (not-any? #(= :commands/changed (:op %)) out2))
+        (reset! up? true)
+        (let [[_ out3] (step [s2 []] {:op :context :ctx ctx :seq 3})
+              cat3 (first (filter #(= :commands/changed (:op %)) out3))]
+          (is (< (count (:commands cat)) (count (:commands cat3))))
+          (is (contains? (set (map :name (:actions cat3))) "mx.tab.select_1")))))))
+
 (deftest invoke-replies-once-with-its-id
   (let [[_ out] (run (numbered [{:op :hello :ctx ctx}
                                 {:op :commands/invoke :id 7 :command :rex/session.focus_direction :args {:direction "left"}}

@@ -94,6 +94,11 @@
   (check (some #(and (= "" (:submap %)) (= 64 (:modmask %)) (= "SPACE" (:key %)))
                (json/parse-string (hypr "-j" "binds") true))
          "Cmd+Space (SUPER + SPACE), the launcher, is bound at the top level")
+  ;; Cmd+Return and Cmd+E: the terminal's tabs through mux-tab (T259).
+  (doseq [k ["RETURN" "E"]]
+    (check (some #(and (= "" (:submap %)) (= 64 (:modmask %)) (= k (:key %)))
+                 (json/parse-string (hypr "-j" "binds") true))
+           (str "Cmd+" k " (SUPER + " k "), a terminal tab, is bound at the top level")))
   (check (some #(and (= "" (:submap %)) (= 8 (:modmask %)) (= "SPACE" (:key %)))
                (json/parse-string (hypr "-j" "binds") true))
          "Alt+Space, the local prefix, is bound at the top level")

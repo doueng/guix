@@ -14,7 +14,9 @@
   image reaches the window; tiny fingers and a prompt for text go to the
   launcher (REXG_PICK_CMD stands in for Dusk) and echoes to notifications;
   an agent blocked in an unfocused pane makes its window urgent; switching
-  back to a session takes under 300 ms. Measured: echo and first paint through a relay
+  back to a session takes under 300 ms; a hub started before Rex answers
+  rex api list (the login race, T259) still runs Cmd+Return's mx.tab.select_1
+  once Rex is up. Measured: echo and first paint through a relay
   in a pty, the switch's paint time, and memory per window."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -182,6 +184,41 @@
         (measure! :pss-kb-echo {:hub (pss (.pid ^Process (:proc hub2))) :relay (pss (first (pids-of (str "--relay " sock2))))})
         (p/destroy-tree (:proc r)))
       (finally (p/destroy-tree hub2)))))
+
+(defn- login-race-phase!
+  "T259: at login the hub started while the Rex server was still coming up;
+  its sidecar's rex api list failed, and from then on every rex -C ghostty-rex
+  do (Cmd+Return, Cmd+E, Alt+Space) answered no action. A hub whose rex api
+  list fails until a flag file exists must still perform mx.tab.select_N, and
+  pick up Rex's own commands once Rex answers."
+  [root s env check!]
+  (let [flag (str root "/rex-up")
+        stub (str root "/late-rex")
+        label "ghostty-rex-late"
+        sock3 (str root "/hub3.sock")
+        log (str root "/hub3.log")
+        _ (spit stub (str "#!/bin/sh\n"
+                          "case \" $* \" in *' api list '*) [ -e '" flag "' ] || { echo 'no server yet' >&2; exit 1; };; esac\n"
+                          "exec '" (:bin s) "' \"$@\"\n"))
+        _ (fs/set-posix-file-permissions stub "rwxr-xr-x")
+        env3 (merge env {"GHOSTTY_REX_WINDOWS_SOCKET" sock3 "GHOSTTY_REX_OPEN" "none" "GHOSTTY_REX_WM" "none"
+                         "REXG_LOG" log "REXG_LABEL" label "REXMUX_REX" stub})
+        hub3 (p/process {:env env3 :dir here :out (str root "/hub3.out") :err (str root "/hub3.out")}
+                        (str (fs/which "bb")) "-Xmx32m" "windows")
+        actions #(count (:actions (json/parse-string (:out (ts/rex! s "-C" label "actions" "--json")) true)))]
+    (try
+      (check! "login race: the hub's rex api list fails while Rex is not up"
+              (wait-for 20000 #(str/includes? (slurp log) "rex api list failed")))
+      (let [before (wait-for 10000 #(let [n (actions)] (when (pos? n) n)))]
+        (check! "login race: the hub still declares its own commands" before)
+        ;; Rex is up: the very first Cmd+Return works, with no hub restart.
+        (spit flag "")
+        (let [{:keys [exit err]} (ts/rex! s "-C" label "do" "mx.tab.select_1")]
+          (check! "login race: once Rex is up, the first rex -C ghostty-rex do mx.tab.select_1 (Cmd+Return) works"
+                  (zero? exit) err))
+        (check! "login race: and the hub adds Rex's commands"
+                (wait-for 10000 #(< before (actions))) [before (actions)]))
+      (finally (p/destroy-tree hub3)))))
 
 (defn- log-ms
   "The times of rexg-panes' latency lines KIND in LOG past offset FROM."
@@ -417,7 +454,8 @@
                         (str (:switch-back-ms @measured) " ms"))))))
         (p/destroy-tree hub)
         (Thread/sleep 1000)
-        (if (panes?) (panes-echo-phase! root s env) (echo-phase! root s env check!)))
+        (if (panes?) (panes-echo-phase! root s env) (echo-phase! root s env check!))
+        (login-race-phase! root s env check!))
       (finally
         (p/destroy-tree hub)
         (in-display "pkill" "-f" (str "class=" class))

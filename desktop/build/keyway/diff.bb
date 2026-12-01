@@ -47,8 +47,19 @@
     (for [[label input] (edn/read-string (str "[" (second (re-find #"(?s)\(def cases\s*\[(.*?)\]\)\n" src)) "]"))]
       [label (str (str/join " t:10 " (str/split input #" ")) " t:600")])))
 
+;; The Cmd chords Hyprland binds as Super (T259): each must reach it as Super
+;; held around the key, from both remappers, in every app layer. Cmd+Space is
+;; the launcher, Cmd+Return, E, D and G the terminal's tabs, Cmd+B and Y Rex.
+(def cmd-chords
+  (for [layer ["base" "terminal" "intellij"]
+        [meta gui] [["lmet" "LGui"] ["rmet" "RGui"]]
+        [k out] [["spc" "Space"] ["e" "E"] ["ret" "Enter"] ["d" "D"] ["g" "G"] ["b" "B"] ["y" "Y"]]]
+    {:label (str "Cmd chord " layer " " meta "+" k)
+     :events (str "ls:" layer " t:10 d:" meta " t:10 d:" k " t:10 u:" k " t:10 u:" meta " t:600")
+     :expect [(str "↓" gui) (str "↓" out) (str "↑" out) (str "↑" gui)]}))
+
 (def alphabet ["caps" "lsft" "rsft" "lalt" "ralt" "lmet" "rmet" "c" "v" "x" "z" "a" "w" "t" "bspc"
-               "3" "4" "h" "l" "f" "left" "spc" "sleep"])
+               "3" "4" "h" "l" "f" "left" "spc" "sleep" "e" "ret" "d" "g"])
 (def modkeys #{"caps" "lsft" "rsft" "lalt" "ralt" "lmet" "rmet"})
 (def tap-holds #{"caps" "lsft" "rsft"})
 (def gaps [1 3 10 10 10 40 150 199 200 201 250])
@@ -84,7 +95,8 @@
                      (when (tap-holds k) (age [k 0]))))))))))
 
 (def rng (java.util.Random. 259))
-(def cases (concat recorded (for [i (range n)] [(str "random " i) (sequence-of rng 14)])))
+(def cases (concat recorded (map (juxt :label :events) cmd-chords)
+                    (for [i (range n)] [(str "random " i) (sequence-of rng 14)])))
 (def file (str (fs/create-temp-file {:suffix ".sim"})))
 
 (def results
@@ -96,7 +108,13 @@
             :kanata k :keyway w})))))
 (fs/delete-if-exists file)
 
-(def failed (remove :same results))
+(def expected (into {} (map (juxt :label :expect)) cmd-chords))
+(def failed (concat (remove :same results)
+                    ;; Agreeing is not enough for these: both must send Super.
+                    (for [{:keys [label keyway] :as r} results
+                          :let [want (expected label)]
+                          :when (and want (not= want (mapv second keyway)))]
+                      (assoc r :label (str label ", wanted " (str/join " " want))))))
 (doseq [{:keys [label events kanata keyway]} (take 5 failed)]
   (println "DIFFERS:" label "\n  input " events
            "\n  kanata" (str/join " " (map second kanata))
@@ -106,8 +124,8 @@
                  [[tk] [tw]] (map vector kanata keyway)] (- tk tw))
       lags (sort lags)
       at #(nth lags (min (dec (count lags)) (int (* % (count lags)))))]
-  (println (format "%d sequences (%d recorded), %d events: %d differ"
-                   (count results) (count recorded) (count lags) (count failed)))
+  (println (format "%d sequences (%d recorded, %d Cmd chords), %d events: %d differ"
+                   (count results) (count recorded) (count cmd-chords) (count lags) (count failed)))
   (println (format "kanata emits later than keyway by: median %d ms, p90 %d ms, p99 %d ms, max %d ms; %.0f%% of events later"
                    (at 0.5) (at 0.9) (at 0.99) (last lags)
                    (* 100.0 (/ (count (filter pos? lags)) (max 1 (count lags))))))

@@ -132,6 +132,31 @@
             :summary (str (or app "agent") " " ({"blocked" "needs you" "error" "failed" "done" "is done"} state state))
             :body (str (when-not (str/blank? msg) (str msg "\n")) "Alt+Space u goes there: " (agents/line row))}))))
 
+(defn- try-help
+  "Rex's help document, or nil when Rex cannot give it yet: at login the
+  client starts before the Rex server is up (T259), and a hello that threw
+  left the client with no commands at all, so every rex do failed until it
+  restarted."
+  [io state]
+  (try ((:load-help io) (first (:servers state)))
+       (catch Exception e
+         (when-let [log (:log io)] (log (str "rex api list failed, retrying later: " (ex-message e))))
+         nil)))
+
+(defn- retry-help
+  "[state' msgs] after loading the help a hello could not: the registry
+  rebuilt with Rex's commands and the catalogue sent again, or STATE as it was
+  while Rex still cannot answer."
+  [state io]
+  (if-not (:help-missing state)
+    [state []]
+    (if-let [help (try-help io state)]
+      (let [{:keys [registry]} (build-registry help (:config state))
+            s (-> state (assoc :registry registry) (dissoc :help-missing))
+            s (assoc s :enabled (enabled-ids registry (:ctx s)))]
+        [s [(catalogue-msg s)]])
+      [state []])))
+
 (defn deliver
   "[state' outgoing-msgs] for one MSG already accepted. IO holds :load-help
   (fn [server]) and :rex, the read-only calls commands may make. Rex events
@@ -139,13 +164,16 @@
   messages include local-ops, which perform! does and drops; the rest are
   for the window."
   [state io msg]
-  (let [[state msgs]
+  (let [[state early] (if (= :hello (:op msg)) [state []] (retry-help state io))
+        [state msgs]
         (case (:op msg)
-         :hello (let [help ((:load-help io) (first (:servers state)))
+         :hello (let [help (try-help io state)
                            {:keys [registry errors]} (build-registry help (:config state))
                                     synced (reduce agents/report agents/empty-state (when-let [f (:resync io)] (f)))
-                                    s (assoc state :registry registry :client-id (:client-id msg) :ctx (or (:ctx msg) {})
-                                             :agents synced)
+                                    s (cond-> (assoc state :registry registry :client-id (:client-id msg) :ctx (or (:ctx msg) {})
+                                                     :agents synced)
+                                        (nil? help) (assoc :help-missing true)
+                                        help (dissoc :help-missing))
                                 s (assoc s :enabled (enabled-ids registry (:ctx s)))]
                      [s (concat [(catalogue-msg s) (agents-msg s)]
                                 (for [e errors] {:op :log :level :error :text e}))])
@@ -182,7 +210,7 @@
           :ping [state [{:op :pong :id (:id msg)}]]
           :bye [(assoc state :stop true) []]
           [state [{:op :log :level :warn :text (str "unknown op " (:op msg))}]])]
-    (emit state msgs)))
+    (emit state (into early msgs))))
 
 (defn handle
   "[state' outgoing-msgs] for one MSG from the window: checks its :seq first,
