@@ -916,7 +916,8 @@
   (when (str/blank? text) (refuse :invalid :field :text))
   (when-not (#{:phone :emacs :tern :rex :voice} origin) (refuse :invalid :field :origin))
   (let [[thread message] (parse-handle text)
-        t (when thread (or (get-in state [:threads thread]) (refuse :no-such-thread :thread thread)))
+        t (when thread (or (get-in state [:threads thread]) (refuse :no-such-thread :thread thread
+                                                                  :message (str "no thread " thread ", so nothing was sent; write to the Router without it, or name a thread that exists"))))
         w (some-> (get-in state [:workers (:worker t)]) deliverable-worker!)]
     (if w
       {:events [{:kind :worker-steered :thread thread

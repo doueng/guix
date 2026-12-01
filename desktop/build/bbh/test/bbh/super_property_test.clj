@@ -281,6 +281,11 @@
         bad (fn [why & more] [(into [why command] more)])]
     (concat
      (when (and refused (not= before after)) (bad :refusal-changed-state))
+     ;; A refusal is shown to the person as its message, so it names the
+     ;; thread it could not find (T265: say! said only "no-such-thread").
+     (when (and (= :no-such-thread (:error refused)) (:thread refused)
+                (not (str/includes? (str (:message refused)) (str (:thread refused)))))
+       (bad :refusal-names-no-thread (:message refused)))
      (when (and (not refused) (#{:reply! :approve! :ask!} command)
                 (let [t' (get-in after [:threads (:thread (or (get-in after [:replies result]) (get-in after [:asks result])))])]
                   (not (> (:asks-version t' 0) (get-in before [:threads (:id t') :asks-version] 0)))))
