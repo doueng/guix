@@ -17,6 +17,20 @@
 
 (use-fixtures :once hermetic/fixture)
 
+(def ^:private app-cljs (str (fs/path (fs/parent (fs/parent (fs/parent *file*))) "src" "bbh" "web" "app.cljs")))
+
+(deftest the-page-counts-what-the-badge-counts
+  ;; T265: the page's header said "1 need you" while its empty pane, from the
+  ;; badge, said "Nothing needs you": app.cljs counted a stuck thread
+  ;; (Needs attention) that the badge, Tern and Emacs do not.
+  (let [src (slurp app-cljs)
+        page (set (re-seq #"[a-z-]+" (second (re-find #"\(def needs-you #\{([^}]*)\}\)" src))))
+        badge (set (for [s @(requiring-resolve 'bbh.super.model/section-order)
+                         :when (= 1 ((requiring-resolve 'bbh.super.model/badge) [{:section s :threads [:t]}]))]
+                     (name s)))]
+    (is (seq badge))
+    (is (= badge page))))
+
 (deftest the-transcript-cache-keeps-the-32-read-last
   (let [root (fs/create-temp-dir {:prefix "bbh-web-cache"})
         dirs (vec (for [i (range 40)] (doto (str (fs/path root (str "c" i))) fs/create-dirs (bbh.transcript/append! {:role "user" :content (str "hi " i)}))))
