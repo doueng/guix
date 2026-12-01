@@ -9,6 +9,7 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [rexg.hypr :as hypr]
+            [rexg.keys]
             [rexg.model :as m]
             [rexg.slots :as slots]
             [rexg.windows :as w]))
@@ -281,3 +282,13 @@
     (when-not (or (System/getenv "REXG_PANES") (babashka.fs/which "rexg-panes"))
       (is (nil? (w/panes-program "/nowhere/rexg-render" "own" false)) "by default, Ghostty when rexg-panes is missing")
       (is (= "rexg-panes" (w/panes-program "/nowhere/rexg-render" "own" true)) "asked for by name, tried anyway"))))
+
+;; ---- keymap chords from a pane window (T225) ----
+
+(deftest a-pane-windows-chord-is-the-key-the-model-matches
+  (doseq [n (range 1 10) :let [ch (str "ctrl+" n)]]
+    (is (= {:key (str n) :ctrl true} (w/chord-key ch)))
+    (is (= ch (rexg.keys/chord (w/chord-key ch))) "named back as the keymap names it"))
+  (is (= {:key "x" :ctrl true :alt true} (w/chord-key "ctrl+alt+x")))
+  (is (nil? (w/chord-key "hyper+1")))
+  (is (nil? (w/chord-key ""))))

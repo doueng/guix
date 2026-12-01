@@ -61,6 +61,7 @@
           "cd desktop/build/ghostty-rex && bb verify:quint-mc"
           "cd desktop/build/ghostty-rex && bb verify:panes" "cd desktop/build/ghostty-rex && bb compare:panes"
           "cd desktop/build/ghostty-rex && bb verify:owner" "cd desktop/build/ghostty-rex && bb verify:placement"
+          "cd desktop/build/ghostty-rex && bb verify:tabkeys"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
   ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the
   ;; launchers and the trust rules, against a throwaway Rex server.
@@ -227,7 +228,7 @@
    :checks ["cd desktop/build/keyway && FAST=1 bb check" "cd desktop/build/keyway && bb verify:quint"
             "cd desktop/build/pbt && bb replay keyway-engine"]
    :slow ["cd desktop/build/keyway && bb check" "cd desktop/build/keyway && bb verify:quint-mc"
-          "test-display -- bb desktop/build/keyway/e2e.bb"]}
+          "test-display -- bb desktop/build/keyway/e2e.bb" "cd desktop/build/ghostty-rex && bb verify:tabkeys"]}
   {:name "pbt"
    :paths ["desktop/build/pbt/**" "desktop/pi/agent/skills/agentic-pbt/**"
            "desktop/build/bbh/test/bbh/gens/**" "desktop/build/bbh/test/bbh/workers_mbt_test.clj" "desktop/build/bbh/test/bbh/pause_mbt_test.clj"

@@ -108,7 +108,7 @@
   {:keys ["t" "6"] :label "Tab 6" :rex :tab/select-6 :chrome "ctrl+6"}
   {:keys ["t" "7"] :label "Tab 7" :rex :tab/select-7 :chrome "ctrl+7"}
   {:keys ["t" "8"] :label "Tab 8" :rex :tab/select-8 :chrome "ctrl+8"}
-  {:keys ["t" "9"] :label "Tab 9" :rex :tab/select-9 :chrome "ctrl+9"}
+  {:keys ["t" "9"] :label "Last tab" :rex :tab/select-9 :chrome "ctrl+9"}
   {:keys ["t" "H"] :label "Move tab left" :rex :tab/move-left :chrome "ctrl+shift+pageup"}
   {:keys ["t" "L"] :label "Move tab right" :rex :tab/move-right :chrome "ctrl+shift+pagedown"}
   {:keys ["TAB" "1"] :label "Workspace 1" :doom-match :analogous :desktop ["focus" {:workspace 1}]}

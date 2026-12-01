@@ -137,7 +137,7 @@
 
 (def pane-commands
   "Panes and tabs. Their keys are leader.edn's, under Alt+Space, and
-  Ctrl+1..9 picks a tab."
+  Ctrl+1..8 picks a tab and Ctrl+9 the last, as in browsers (T225)."
   (vec (concat
         [(follow-cmd :pane/split-right "Panes: split right" "session.new_split" {:direction "horizontal" :side "after"})
          (follow-cmd :pane/split-down "Panes: split down" "session.new_split" {:direction "vertical" :side "after"})
@@ -162,11 +162,12 @@
         (for [[d k] [["left" "h"] ["down" "j"] ["up" "k"] ["right" "l"]]]
           (rex-cmd (keyword "pane" (str "focus-" d)) (str "Panes: focus " d)
                    "session.focus_direction" {:direction d}))
-        (for [n (range 1 10)]
-          {:id (keyword "tab" (str "select-" n)) :title (str "Tabs: select " n) :category "tab" :source :local
+        (for [n (range 1 10) :let [last? (= 9 n)]]
+          {:id (keyword "tab" (str "select-" n)) :title (if last? "Tabs: select the last" (str "Tabs: select " n))
+           :category "tab" :source :local
            :keys [[(str "ctrl+" n)]] :needs #{:session-id}
            :run (fn [ctx _]
-                  (if-let [w (get (vec (:window-ids ctx)) (dec n))]
+                  (if-let [w (if last? (last (:window-ids ctx)) (get (vec (:window-ids ctx)) (dec n)))]
                     [[:invoke :rex/session.focus_window {:window_id w}]]
                     [[:ui/message (str "No tab " n)]]))}))))
 

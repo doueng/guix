@@ -160,6 +160,10 @@
       (is (= [[:rex/call "session.focus_previous_window" {:session_id "session:1"}]] (run ["alt+space" "t" "h"] ctx)))
       (is (= "session.close_window" (second (first (run ["alt+space" "t" "d"] ctx)))))
       (is (= [[:rex/call "session.focus_window" {:session_id "session:1" :window_id "window:2"}]] (run ["alt+space" "t" "3"] four)))
+      (is (= [[:rex/call "session.focus_window" {:session_id "session:1" :window_id "window:3"}]] (run ["alt+space" "t" "9"] four))
+          "t 9 is the last tab, as Ctrl+9 (Cmd+9) is in browsers")
+      (is (= [[:rex/call "session.focus_window" {:session_id "session:1" :window_id "window:3"}]] (:effects (reg/invoke r four :tab/select-9 {})))
+          "so is Ctrl+9 itself")
       (is (= ["label"] (map (comp name :name) (:prompt (reg/invoke r ctx (:id (by-keys ["alt+space" "t" "r"])) {})))))
       (is (= [[:rex/call "session.set_window_label" {:session_id "session:1" :window_id "window:1" :label "logs"}]]
              (:effects (reg/invoke r ctx (:id (by-keys ["alt+space" "t" "r"])) {:label "logs"})))

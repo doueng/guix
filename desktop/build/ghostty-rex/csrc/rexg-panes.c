@@ -1395,9 +1395,22 @@ static void send_keys(Win *w, const void *b, size_t n) {
   w->key_at = now_us();
   send_frame(w, 'k', b, n);
 }
+// Ctrl+1 to Ctrl+9 (Cmd+N through keyway) are Rex keymap chords, tab N and
+// the last tab (T225): the hub, not the program, gets them, as a 'c' frame
+// naming the chord, and runs what the keymap binds to it.
+static bool tab_chord(GhosttyKey key, GhosttyMods m) {
+  GhosttyMods mm = m & (GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER);
+  return mm == GHOSTTY_MODS_CTRL && key >= GHOSTTY_KEY_DIGIT_1 && key <= GHOSTTY_KEY_DIGIT_9;
+}
 // The person's Ghostty keybinds that act in the window, not the program.
 static bool binding(Win *w, GhosttyKey key, GhosttyMods m) {
   GhosttyMods mm = m & (GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER);
+  if (tab_chord(key, m)) {
+    char ch[16]; int n = snprintf(ch, sizeof ch, "ctrl+%d", 1 + (int)(key - GHOSTTY_KEY_DIGIT_1));
+    say("slot %s: chord %s\n", w->slot, ch);
+    send_frame(w, 'c', ch, (size_t)n);
+    return true;
+  }
   if ((key == GHOSTTY_KEY_INSERT && mm == GHOSTTY_MODS_SHIFT) || (key == GHOSTTY_KEY_V && mm == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT))) { paste(w); return true; }
   // Cmd+C (kanata sends Ctrl+Insert) copies the selection; with none, the
   // program gets the key (Ghostty's performable:), so Emacs copies its own.
@@ -1435,6 +1448,7 @@ static void key_event(Win *w, uint32_t key, GhosttyKeyAction action) {
   if (gk == GHOSTTY_KEY_UNIDENTIFIED) gk = key_of_sym(sym0);
   if (gk == GHOSTTY_KEY_UNIDENTIFIED) gk = key_of(key);
   if (action != GHOSTTY_KEY_ACTION_RELEASE && binding(w, gk, m)) return;
+  if (action == GHOSTTY_KEY_ACTION_RELEASE && tab_chord(gk, m)) return;
   ghostty_key_event_set_action(kev, action);
   ghostty_key_event_set_key(kev, gk);
   ghostty_key_event_set_mods(kev, m);

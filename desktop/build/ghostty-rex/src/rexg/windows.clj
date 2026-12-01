@@ -56,6 +56,21 @@
       (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
            "/ghostty-rex-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock")))
 
+(defn chord-key
+  "The key press a pane window's 'c' frame names, such as ctrl+2, as
+  rexg.keys reads one: {:key \"2\" :ctrl true}. rexg-panes sends Ctrl+1..9
+  (Cmd+N through keyway) this way rather than as terminal bytes, so the hub
+  runs the keymap's command, tab N or the last tab, as the one-window client
+  does (T225). Nil for anything else."
+  [s]
+  (let [parts (str/split (str s) #"\+")
+        mods (set (butlast parts))
+        k (last parts)]
+    (when (and (seq k) (every? #{"ctrl" "alt" "shift" "super"} mods))
+      (cond-> {:key k}
+        (mods "ctrl") (assoc :ctrl true) (mods "alt") (assoc :alt true)
+        (mods "shift") (assoc :shift true) (mods "super") (assoc :super true)))))
+
 ;; ---- relay frames: a type byte, a 4-byte big-endian length, the payload ----
 
 (defn frame-bytes ^bytes [type ^bytes payload]
@@ -412,6 +427,7 @@
                                (keys! slot (java.util.Arrays/copyOfRange all 0 cut)))
                           \s (let [[cols rows] (map parse-long (str/split (String. ^bytes b "UTF-8") #" "))]
                                (put! [:size slot [cols rows]]))
+                          \c (put! [:chord slot (String. ^bytes b "UTF-8")])
                           nil)
                         (recur)))
                     (put! [:relay-closed slot c])))))
@@ -653,6 +669,11 @@
                          (when-let [block (get-in @app [:slots :slots slot :block])]
                            (bind! slot block))))
                 :wm-focus (wm-focus! (first xs))
+                ;; A keymap chord from a pane window (Ctrl+N): the model runs
+                ;; its binding, or hands an unbound one to Rex as a key.
+                :chord (let [[slot ch] xs k (chord-key ch)]
+                         (log "chord" slot ch)
+                         (when k (step! model/key k)))
                 ;; Nothing to do: reconcile! after it places the windows again.
                 :rearrange nil
                 ;; The person moved a window: when it is one of the session's

@@ -54,6 +54,9 @@
          verify:placement {:doc "Rex's windows come back where they were (test/rexg/placement_e2e.clj, T225): Rex on workspace 2 and Chrome focused on 1, then a restart and a reboot; Rex is back on 2 and the focus stays, on the hidden display and in a nested Hyprland (a few minutes). Args: [--only sway|hyprland] [--keep]."
                            :requires ([rexg.placement-e2e])
                            :task (apply rexg.placement-e2e/-main *command-line-args*)}
+         verify:tabkeys {:doc "Cmd+1 to Cmd+9 pick Rex's tabs, Cmd+9 the last (test/rexg/tabkeys_e2e.clj, T225): through keyway's remaps into the one-window client and the windows mode's rexg-panes, with four tabs, on the hidden display (about a minute). Args: [--keep]."
+                         :requires ([rexg.tabkeys-e2e])
+                         :task (apply rexg.tabkeys-e2e/-main *command-line-args*)}
          verify:reconnect {:doc "The windows hub reconnects on its own and says why, with no display, against a throwaway Rex server: after rex server stop, and after a logout leaves the old server holding the sessions with no socket (test/rexg/reconnect_e2e.clj, T225; about 30 s). Args: [--keep]."
                            :requires ([rexg.reconnect-e2e])
                            :task (apply rexg.reconnect-e2e/-main *command-line-args*)}
