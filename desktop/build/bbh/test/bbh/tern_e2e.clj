@@ -13,7 +13,10 @@
   and a reply's paths and URLs with nothing attached. The Router and Worker
   views keep their input box at the bottom while output streams in, and a
   view scrolled up stays put; with --display, Tern in Ghostty on the hidden
-  test display shows the same (a probe in its init.clj reports its windows)."
+  test display shows the same (a probe in its init.clj reports its windows).
+  The Inbox is the thread list on top, list-rows high, over the selected
+  thread: any move in the list shows the thread it lands on and the list
+  scrolls to keep it in view, on the pty and on the display."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [bbh.hermetic :as hermetic]
@@ -130,6 +133,17 @@
   "The screen row (0-based) of the last line matching RE in TEXT, or nil."
   [text re]
   (last (keep-indexed #(when (re-find re %2) %1) (str/split-lines text))))
+
+(defn split-view
+  "The Inbox's split as the screen TEXT shows it: :mode, the row of the
+  list's mode line; :rows, the thread ids the list shows above it, in order;
+  :shown, the thread the pane under it names in its header."
+  [text]
+  (let [ls (str/split-lines text)
+        mode (row-of text #"\*bbh threads\*")]
+    {:mode mode
+     :rows (vec (keep #(second (re-find #"^\s*\S?\S (T\d+)\s" %)) (take (or mode 0) ls)))
+     :shown (some #(second (re-find #"^\s*(T\d+)\s+1-9 pick" %)) (drop (inc (or mode 0)) ls))}))
 
 (defn input-at-bottom
   "A predicate on the screen: the composer's mode line (*bbh write*) is the
@@ -341,6 +355,74 @@
       (finally (td "stop") (fs/delete-if-exists init)))
     (println "screenshot:" shot)))
 
+(defn- display-inbox!
+  "The Inbox in Tern in Ghostty on a hidden test display (T200), with
+  (tern.mod.bbh/list-rows! 12) in init.clj: the list is the top window, 12
+  rows, the selected thread the rest under it, and j with wtype walks the
+  list with the thread under it following the cursor and the cursor's row
+  in view. root/inbox.png is the screenshot."
+  [root env]
+  (let [td (fn [& xs] (apply p/shell {:out :string :err :string :continue true} "test-display" "--name" "tern-e2e-inbox" "--size" "1400x900" xs))
+        probe (str (fs/path root "probe-inbox.edn"))
+        init (fs/path root ".config" "tern" "init.clj")
+        shot (str (fs/path root "inbox.png"))
+        ;; The probe as last written whole: a read can meet it half written.
+        read-probe (fn [] (loop [k 0]
+                            (or (when (fs/exists? probe) (try (edn/read-string (slurp probe)) (catch Exception _ nil)))
+                                (when (< k 40) (Thread/sleep 50) (recur (inc k))))))
+        win (fn [r n] (some #(when (= n (:name %)) %) (:windows r)))
+        envs (for [[k v] (-> env (assoc "TERN_BBH" "inbox" "TERN_PROBE" probe) (dissoc "TERM")) :when (re-matches #"[A-Z_]+" k)] (str k "=" v))]
+    (fs/create-dirs (fs/parent init))
+    (spit (str init) (str "(tern.mod.bbh/list-rows! 12)\n"
+                          (pr-str '(tern.api/every! :e2e/probe 200
+                                     (fn []
+                                       (let [names (into {} (map (juxt :handle :name)) (tern.core/buffers))
+                                             st @tern.mod.bbh/inbox]
+                                         (spit (System/getenv "TERN_PROBE")
+                                               (pr-str {:windows (mapv (fn [w] (assoc w :name (names (:buffer w)))) (tern.core/windows))
+                                                        :current (:name (tern.core/current-buffer))
+                                                        :list-ids (:list-ids st)
+                                                        :shown (:thread-shown st)}))))))))
+    (td "start")
+    (try
+      (let [term (apply p/process {:out :discard :err :discard}
+                        "test-display" "--name" "tern-e2e-inbox" "exec" "--" "ghostty" "--window-decoration=false" "-e"
+                        "env" "-i" (concat envs [(or (System/getenv "BBH_TERN") "tern")]))
+            ;; The thread on the list's cursor line shows, and that line is in view.
+            followed? (fn [r] (let [l (win r "*bbh threads*")
+                                    id (get (:list-ids r) (:line l))]
+                                (and l (string? id) (= id (:shown r))
+                                     (<= (:top l) (:line l) (+ (:top l) (:h l) -2)))))]
+        (try
+          (until "Tern's Inbox with its threads" #(let [r (read-probe)] (and (win r "*bbh thread*") (< 12 (count (filter string? (:list-ids r)))))) :ms 20000)
+          (let [r (read-probe)
+                l (win r "*bbh threads*")
+                t (win r "*bbh thread*")
+                bottom (apply max (map #(+ (:y %) (:h %)) (:windows r)))]
+            (when-not (and (= 0 (:y l)) (= 12 (:h l)) (= 12 (:y t)) (= bottom (+ (:y t) (:h t))) (= (:w l) (:w t)))
+              (throw (ex-info (str "not the list over the thread, 12 rows: " (pr-str (:windows r))) {}))))
+          ;; Down the list with j to its last thread, one key at a time: after each the
+          ;; thread under the cursor shows. wtype can lose a key while Ghostty takes its
+          ;; keymap, so a j that moved nothing is typed again.
+          (let [ids (:list-ids (read-probe))
+                last-thread (last (keep-indexed #(when (string? %2) %1) ids))
+                line #(:line (win (read-probe) "*bbh threads*"))]
+            (loop [k 0]
+              (let [at (line)]
+                (when (and (< at last-thread) (< k 80))
+                  (td "exec" "--" "wtype" "j")
+                  (try (until (str "j from line " at) #(let [r (read-probe)] (and (> (:line (win r "*bbh threads*")) at) (followed? r))) :ms 1500)
+                       (catch clojure.lang.ExceptionInfo _ nil))
+                  (recur (inc k)))))
+            (until "the last thread to show" #(let [r (read-probe)] (and (= last-thread (:line (win r "*bbh threads*"))) (followed? r))))
+            (let [r (read-probe) l (win r "*bbh threads*")]
+              (when-not (pos? (:top l))
+                (throw (ex-info (str "the list did not scroll: " (pr-str l)) {})))))
+          (td "exec" "--" "grim" shot)
+          (finally (p/destroy-tree term))))
+      (finally (td "stop") (fs/delete-if-exists init)))
+    (println "screenshot:" shot)))
+
 (defn- run! [root args]
   (let [{:keys [thread worker conversations owner state stop c opens new-thread!] :as ctl} (controller! root)
         results (atom [])]
@@ -535,6 +617,56 @@
                        (until "rex-jjui on the workspace" (fn [] (and (fs/exists? f) (str/includes? (slurp f) (str ws)))))
                        (type! tern "gJ")
                        (until "rex-jjui --close" (fn [] (str/includes? (slurp f) "--close"))))))
+            (step results "the list is on top, 10 rows; j, k, gg and a search drive the thread under it, and the list scrolls to keep it in view"
+                  ;; T258 (o4829): enough threads that the list must scroll.
+                  #(let [_ (dotimes [i 10] (new-thread! (str "Tern e2e split row " i)))
+                         sel (fn [] (:thread (selected)))
+                         ;; After a key: the details name the thread the cursor is on, and its row shows.
+                         settled (fn [what]
+                                   (until what (fn [] (let [{:keys [shown rows]} (split-view (text (:screen tern)))]
+                                                        (and shown (= shown (sel)) (some #{shown} rows)))))
+                                   (sel))]
+                     (ex! "bbh-inbox")
+                     (wait-for tern "the new threads listed" (has #"split row \d"))
+                     (let [{:keys [mode rows]} (split-view (wait-for tern "the list's mode line on row 9" (fn [t] (= 9 (:mode (split-view t))))))]
+                       ;; Ten rows, mode line included: the header and eight threads at most.
+                       (when-not (= 9 mode) (throw (ex-info (str "the list's mode line is on row " mode) {})))
+                       (when (> (count rows) 8) (throw (ex-info (str "the list shows " (count rows) " rows") {}))))
+                     (type! tern "gg")
+                     (type! tern "j")
+                     (let [first-id (settled "the first thread under the list")
+                           seen (loop [seen [first-id] n 0]
+                                  (if (= n 20)
+                                    seen
+                                    (do (type! tern "j")
+                                        (let [id (settled (str "j number " (inc n) " to show its thread"))]
+                                          (if (= id (peek seen)) seen (recur (conj seen id) (inc n)))))))
+                           t (text (:screen tern))]
+                       (when (< (count seen) 12)
+                         (throw (ex-info (str "j walked only " (count seen) " threads: " seen) {})))
+                       ;; At the end of the list, its first thread has scrolled away.
+                       (when (some #{first-id} (:rows (split-view t)))
+                         (throw (ex-info (str "the list did not scroll\n" t) {})))
+                       (type! tern "k")
+                       (let [up (settled "k to show the thread above")]
+                         (when-not (= up (nth seen (- (count seen) 2)))
+                           (throw (ex-info (str "k showed " up ", not " (nth seen (- (count seen) 2))) {}))))
+                       ;; Any move counts, not only j and k: gg back to the top.
+                       (type! tern "gg")
+                       (type! tern "j")
+                       (when-not (= first-id (settled "gg and j back to the first thread"))
+                         (throw (ex-info "gg j did not show the first thread again" {})))
+                       ;; A search moves the cursor too: the thread it lands on shows.
+                       (type! tern "/split row 3\r")
+                       (let [id (settled "a search to show its thread")]
+                         (when-not (re-find #"split row 3" (str (some (fn [l] (when (str/includes? l (str id " ")) l)) (str/split-lines (text (:screen tern))))))
+                           (throw (ex-info (str "the search showed " id) {})))
+                         ;; o into the thread and back: the keys there act on it, the list keeps its rows.
+                         (type! tern "o")
+                         (until "o into the thread pane" (fn [] (= id (:thread (selected))))))
+                       (type! tern "o")
+                       (type! tern "k")
+                       (settled "k in the list again"))))
             (step results "gn turns notifications off, then on"
                   #(let [f (fs/path root ".local" "state" "bbh" "notify.edn")
                          dnd (fn [] (when (fs/exists? f) (:do-not-disturb (edn/read-string (slurp (str f))))))]
@@ -551,7 +683,9 @@
           (step results "on the hidden display, Ghostty draws the image (screenshot)"
                 #(display-shot! root env))
           (step results "on the hidden display, the Router's input box stays at the bottom while output streams in"
-                #(display-router! root env conversations))))
+                #(display-router! root env conversations))
+          (step results "on the hidden display, the Inbox's list is on top, list-rows! 12 high, and j walks it with the thread under it following"
+                #(display-inbox! root env))))
       (finally (stop)))
     @results))
 
