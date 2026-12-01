@@ -2201,6 +2201,17 @@
       (is (= ["-s" (bbh.super.emacs/server) "--timeout=30" "--eval" "(eng/bbh-super-release \"super-W1\" \"/repo\")"]
              (args))))))
 
+(deftest a-controller-on-a-stub-launch-leaves-the-machines-sessions-alone
+  ;; T265: tern_e2e's controller swept the live bbh-super Emacs on its health
+  ;; pass (refused only by a Worker's guard) and listed the machine's sessions.
+  (let [dir (str (fs/create-temp-dir {:prefix "bbh-super-stub-io"}))
+        c (super/start! {:dir dir :conversations (str (fs/create-temp-dir {:prefix "bbh-super-stub-conv"})) :scan-ms 10
+                         :launch (stub-launch dir (str (fs/create-temp-dir {:prefix "bbh-super-stub-ws"})))})]
+    (swap! controllers assoc dir c)
+    (is (nil? (:sweep! (:sessions c))) "no Emacs sweep")
+    (is (= [] ((:live (:sessions c)))) "none of the machine's sessions are its own")
+    (is (map? (super/observe-machine! c)) "its health pass still reports")))
+
 (defn- apply-cmd
   "[state error events] after PRINCIPAL's CMD on STATE; a refusal leaves STATE."
   [state principal cmd]
