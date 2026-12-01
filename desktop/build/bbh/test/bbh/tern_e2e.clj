@@ -375,6 +375,14 @@
                      (type! tern (str thread " check the roots too"))
                      (type! tern "\u000e")
                      (wait-for tern "sent" (has (re-pattern (str "sent to " worker " about " thread))))))
+          (step results "a message the controller refuses stays in the box, and says why"
+                ;; T265: "T99 ..." with no T99 was refused, and the box had already emptied.
+                #(do (type! tern "T99 about no thread")
+                     (type! tern "\u000e")
+                     (wait-for tern "the refusal" (has #"no thread T99"))
+                     (wait-for tern "the draft back in the box" (input-at-bottom #"https://example\.org/run/1" "T99 about no thread") :ms 3000)
+                     (type! tern "\u0003\u000b")
+                     (wait-for tern "the box emptied" (complement (has #"T99 about no thread")) :ms 3000)))
           (step results "the Router's input stays at the bottom while output streams in, and a scrolled-up view stays put"
                 #(let [router (fs/path conversations "router" "messages.jsonl")
                        stream! (fn [from to] (jsonl! router (for [i (range from to)] {:role "assistant" :content (str "Router stream line " i ".")})))
@@ -419,7 +427,7 @@
           (step results "an ask is answered with 1 and s"
                 #(do (ex! "bbh-inbox")
                      (wait-for tern "the Inbox" (has #"q001"))
-                     (type! tern "\t")
+                     ;; In the thread list, as its header says: 1-9 pick, s sends (T265).
                      (type! tern "1")
                      (wait-for tern "the pick" (has #"<- picked"))
                      (type! tern "s")
