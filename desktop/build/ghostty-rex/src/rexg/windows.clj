@@ -168,6 +168,34 @@
 (defn panes-open-argv [panes sock slot]
   [panes "--open" sock (str slot)])
 
+(defn panes-control-path
+  "rexg-panes' control socket, as csrc/rexg-panes.c names it: one per
+  Wayland display in the runtime directory."
+  []
+  (str (or (not-empty (System/getenv "XDG_RUNTIME_DIR")) "/tmp")
+       "/rexg-panes-" (str/replace (or (not-empty (System/getenv "WAYLAND_DISPLAY")) "wayland-0") "/" "_") ".sock"))
+
+(defn retire-panes!
+  "Make the running rexg-panes stop taking windows, so the next --open
+  starts the installed build: its control line retire frees the path, and
+  it exits once its last window closes. A build from before retire answers
+  nothing, so its socket file goes instead and make refresh stops it by pid.
+  Returns :retired, :unlinked or :none."
+  []
+  (let [path (panes-control-path)]
+    (if-not (fs/exists? path)
+      :none
+      (let [answer (try (with-open [ch (java.nio.channels.SocketChannel/open (UnixDomainSocketAddress/of path))]
+                          (let [out (Channels/newOutputStream ch)
+                                in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))]
+                            (.write out (.getBytes "retire\n" "UTF-8"))
+                            (.flush out)
+                            (deref (future (.readLine in)) 2000 nil)))
+                        (catch Exception _ nil))]
+        (if (some-> answer (str/starts-with? "ok"))
+          :retired
+          (do (fs/delete-if-exists path) :unlinked))))))
+
 (defn window-title
   "The title of BLOCK's window, which Hyprland's group bar shows: for a
   tab's first pane the tab's number and name, else the pane's program and
@@ -379,8 +407,11 @@
                                    (when (= c (get-in @routes [:block block :conn]))
                                      (swap! filt replies/out part (now))
                                      (send! c \d part))))
-                          close (rex/open-stream! s ticket out! out! (fn [why] (put! [:stream-closed block why])))]
-                      (swap! app assoc-in [:streams block] close))
+                          ;; Each stream's close names it: the end of the one this
+                          ;; replaced arrives after it, and must not end it too.
+                          id (Object.)
+                          close (rex/open-stream! s ticket out! out! (fn [why] (put! [:stream-closed block why id])))]
+                      (swap! app #(-> % (assoc-in [:streams block] close) (assoc-in [:stream-ids block] id))))
                     (catch Exception e (put! [:stream-closed block (ex-message e)]))))))
             (close-stream! [block]
               (when-let [close (get-in @app [:streams block])]
@@ -408,14 +439,19 @@
                         (when (= ::late (deref done 2000 ::late))
                           (log "keys: no reply to a write in 2 s" block))))))))
             (relay! [ch]
-              ;; One window's relay: its hello, then keys and sizes until it closes.
+              ;; One window's relay: its hello, then keys and sizes until it
+              ;; closes. An R frame in place of the hello is make refresh
+              ;; asking for the handover to a new rexg-panes (panes-reload!);
+              ;; the answer is an R frame on the same connection.
               (let [in (DataInputStream. (java.io.BufferedInputStream. (Channels/newInputStream ch) 65536))
                     c {:ch ch :lock (Object.)
                        :out (DataOutputStream. (java.io.BufferedOutputStream. (Channels/newOutputStream ch) 65536))}
                     [t hello] (read-frame in)
                     [slot cols rows] (when (= \h t) (map parse-long (str/split (String. ^bytes hello "UTF-8") #" ")))]
-                (if-not slot
-                  (.close ch)
+                (cond
+                  (= \R t) (put! [:panes-reload c])
+                  (not slot) (.close ch)
+                  :else
                   (let [pend (atom (byte-array 0))]
                     (put! [:hello slot [cols rows] c])
                     (loop []
@@ -431,6 +467,34 @@
                           nil)
                         (recur)))
                     (put! [:relay-closed slot c])))))
+            (answer! [c text]
+              ;; The R frame that ends a handover request.
+              (log "panes reload" text)
+              (send! c \R (.getBytes (str text) "UTF-8"))
+              (try (.close ^java.nio.channels.SocketChannel (:ch c)) (catch Exception _)))
+            (panes-reload! [c]
+              ;; Hand every pane window to a new rexg-panes, the installed build:
+              ;; retire the old one, open each slot's window again (the new
+              ;; relay's hello takes the slot, so the old one's close is
+              ;; ignored), and once all are found and placed, close the old
+              ;; windows (:handover-close). Nothing is parked or lost.
+              (cond
+                (not panes) (answer! c "failed: Ghostty draws the pane windows (config.edn :panes)")
+                (:handover @app) (answer! c "failed: a handover is already running")
+                ;; Just after a reload, the windows' relays are still coming back.
+                (< (now) settle-at) (future (Thread/sleep (+ 100 (- settle-at (now)))) (put! [:panes-reload c]))
+                :else
+                (let [old (:relays @app)
+                      how (retire-panes!)]
+                  (log "panes reload" (count old) "windows, old rexg-panes" (name how))
+                  (if (empty? old)
+                    (answer! c (str "done 0 " (name how)))
+                    (do (swap! app assoc :handover {:id (now) :old old :how how :reply c
+                                                    :old-wins (set (keep #(get-in @app [:wins %]) (keys old)))
+                                                    :pending (set (keys old))})
+                        (doseq [slot (keys old)] (open-window! slot))
+                        (let [id (get-in @app [:handover :id])]
+                          (future (Thread/sleep 20000) (put! [:handover-close id]))))))))
             (serve! []
               (fs/delete-if-exists sock)
               (let [ss (doto (ServerSocketChannel/open StandardProtocolFamily/UNIX)
@@ -493,7 +557,10 @@
                                                   [block w]))]
                         (let [{:keys [placed home raise?]} @app
                               raise? (and raise? (boolean (seq wins)))
-                              pl (hypr/arrange wm v wins (model/focused-block m) placed {:remembered home :raise? raise?})]
+                              ;; During a handover the old windows count as Rex's,
+                              ;; so the focus moves to the new ones only if Rex had it.
+                              pl (hypr/arrange wm v wins (model/focused-block m) placed
+                                               {:remembered home :raise? raise? :ours (get-in @app [:handover :old-wins])})]
                           (swap! app assoc :placed pl)
                           (when raise? (swap! app assoc :raise? false))
                           ;; Only a placement just made knows where its windows are.
@@ -667,7 +734,15 @@
                        (when (= c (get-in @app [:relays slot]))
                          (swap! app #(cond-> (assoc-in % [:found slot] true) w (assoc-in [:wins slot] w)))
                          (when-let [block (get-in @app [:slots :slots slot :block])]
-                           (bind! slot block))))
+                           (bind! slot block))
+                         ;; A handover's new window: once all are here, the
+                         ;; next pass closes the old ones, after reconcile!
+                         ;; has placed the new ones.
+                         (let [{:keys [id old pending]} (:handover @app)]
+                           (when (and (contains? pending slot) (not= c (get old slot)))
+                             (swap! app update-in [:handover :pending] disj slot)
+                             (when (empty? (get-in @app [:handover :pending]))
+                               (put! [:handover-close id]))))))
                 :wm-focus (wm-focus! (first xs))
                 ;; A keymap chord from a pane window (Ctrl+N): the model runs
                 ;; its binding, or hands an unbound one to Rex as a key.
@@ -695,13 +770,24 @@
                           (swap! app assoc-in [:sizes slot] size)
                           (size! slot)))
                 :relay-closed (apply closed! xs)
+                :panes-reload (panes-reload! (first xs))
+                :handover-close (let [{:keys [id old pending how reply]} (:handover @app)]
+                                  (when (and id (= id (first xs)))
+                                    (doseq [[slot c] old :when (not (contains? pending slot))]
+                                      (send! c \q (byte-array 0)))
+                                    (swap! app dissoc :handover)
+                                    (answer! reply (if (empty? pending)
+                                                     (str "done " (count old) " " (name how))
+                                                     (str "failed: " (count pending) " of " (count old)
+                                                          " windows did not come back from the new rexg-panes; their old windows stay")))))
                 :windows-show (step! #(model/refresh-streams (assoc % :parked #{})))
                 :overlay (let [[token answer] xs] (step! model/overlay-answer token answer))
                 :stream-msg (let [[block msg] xs]
                               (when (= "child_exited" (:type msg))
                                 (step! model/child-exited block (:exit_code msg 0))))
-                :stream-closed (let [[block why] xs]
-                                 (when (get-in @app [:streams block])
+                :stream-closed (let [[block why id] xs]
+                                 (when (and (get-in @app [:streams block])
+                                            (or (nil? id) (identical? id (get-in @app [:stream-ids block]))))
                                    (swap! app update :streams dissoc block)
                                    (log "stream closed" block why)
                                    ;; Rex refusing the stream again and again (seen

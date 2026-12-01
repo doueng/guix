@@ -29,7 +29,8 @@
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**" "desktop/lib/dusk/reload.clj"
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean"]
-   :checks ["make lint" "bb desktop/build/stale/test.bb" "bb desktop/build/stale/rex-restart-test.bb" "bb desktop/build/stale/rex-autostart-test.bb"]}
+   :checks ["make lint" "bb desktop/build/stale/test.bb" "bb desktop/build/stale/rex-restart-test.bb" "bb desktop/build/stale/rex-autostart-test.bb"]
+   :slow ["cd desktop/build/ghostty-rex && bb verify:panes-reload"]}
   {:name "fastbb switch"
    :paths ["desktop/build/fastbb/**" "desktop/configs/fastbb/**" "modules/engstrand/packages/fastbb.scm"]
    :checks ["make lint" "bb desktop/build/fastbb/route-test.bb"]
@@ -61,7 +62,7 @@
           "cd desktop/build/ghostty-rex && bb verify:quint-mc"
           "cd desktop/build/ghostty-rex && bb verify:panes" "cd desktop/build/ghostty-rex && bb compare:panes"
           "cd desktop/build/ghostty-rex && bb verify:owner" "cd desktop/build/ghostty-rex && bb verify:placement"
-          "cd desktop/build/ghostty-rex && bb verify:tabkeys"
+          "cd desktop/build/ghostty-rex && bb verify:tabkeys" "cd desktop/build/ghostty-rex && bb verify:panes-reload"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
   ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the
   ;; launchers and the trust rules, against a throwaway Rex server.

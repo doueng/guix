@@ -308,6 +308,7 @@
      :deps (into {} (map (fn [[f ns]] [f (set (keep file-of ns))])) deps)
      :reloadable (set (remove #(re-find bbh-unsafe (texts %)) (keys texts)))
      :loads {:controller (with-edn (closure ['bbh.main]))
+             :host (with-edn (closure ['bbh.main]))
              :acp (with-edn (closure ['bbh.main]))
              :mcp (with-edn (closure ['bbh.mcp]))
              :repl (-> (closure (ns-deps (slurp-or init "") known)) with-edn (into configs))}
@@ -357,6 +358,12 @@
                              :when hit]
                          [id hit]))
      :stamps (stamps ctx)
+     ;; What Home's profile runs of each program a component names: a process
+     ;; whose store executable differs runs an old build.
+     :profile-bins (into {} (for [b (distinct (keep :profile-bin stale/components))
+                                  :let [r (real (path ctx (:home ctx) ".guix-home/profile/bin" b))]
+                                  :when r]
+                              [b r]))
      :links (links ctx)
      :restartable (restartable (:repo ctx))
      :doom (doom ctx)

@@ -1843,6 +1843,16 @@ static void control_path(char *out, size_t n) {
   for (char *c = d; *c; c++) if (*c == '/') *c = '_';  // a display named by its full path
   snprintf(out, n, "%s/rexg-panes-%s.sock", rt && *rt ? rt : "/tmp", d);
 }
+// The control socket's file as bound, so this process removes only its own:
+// a retired one (make refresh's handover) leaves the path to its successor.
+static dev_t ctl_dev; static ino_t ctl_ino;
+static bool retired;
+static void unlink_own_control(void) {
+  char path[512]; control_path(path, sizeof path);
+  struct stat st;
+  if (ctl_ino && stat(path, &st) == 0 && st.st_dev == ctl_dev && st.st_ino == ctl_ino) unlink(path);
+  ctl_ino = 0;
+}
 static int control_listen(void) {
   char path[512]; control_path(path, sizeof path);
   // Starters take turns (W377): several --open at once after a restart found
@@ -1861,6 +1871,7 @@ static int control_listen(void) {
     if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); if (lk >= 0) close(lk); return -1; }
   }
   listen(fd, 16);
+  struct stat st; if (stat(path, &st) == 0) { ctl_dev = st.st_dev; ctl_ino = st.st_ino; }
   if (lk >= 0) close(lk);
   return fd;
 }
@@ -1875,8 +1886,8 @@ static bool ask_open(const char *sock, const char *slot) {
   close(c);
   return ok;
 }
-static void control_accept(int lfd) {
-  int c = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+static void control_accept(int *lfd) {
+  int c = accept4(*lfd, NULL, NULL, SOCK_CLOEXEC);
   if (c < 0) return;
   char line[700]; size_t k = 0;
   struct pollfd pf = { c, POLLIN, 0 };
@@ -1889,6 +1900,14 @@ static void control_accept(int lfd) {
   line[k] = 0;
   char sock[512], slot[64];
   if (sscanf(line, "open %511s %63s", sock, slot) == 2) { open_win(sock, slot); write_all(c, "ok\n", 3); }
+  else if (!strncmp(line, "retire", 6)) {
+    // make refresh hands the windows to a new build (rexg.windows' handover):
+    // stop taking windows, free the path for the next --open, and exit once
+    // the hub has closed the last one.
+    unlink_own_control(); close(*lfd); *lfd = -1; retired = true;
+    char o[64]; int n = snprintf(o, sizeof o, "ok %d\n", (int)getpid()); write_all(c, o, (size_t)n);
+    say("retired\n");
+  }
   else if (!strncmp(line, "list", 4)) {
     for (Win *w = wins; w; w = w->next) { char o[700]; int n = snprintf(o, sizeof o, "%s %s %dx%d\n", w->slot, w->sock, w->cols, w->rows); write_all(c, o, (size_t)n); }
   }
@@ -1975,14 +1994,16 @@ static int serve(const char *first_sock, const char *first_slot) {
     if (pf[0].revents & (POLLERR | POLLHUP)) break;
     if (wl_display_dispatch_pending(dpy) < 0) break;
     if (pf[1].revents & POLLIN) on_wake();
-    if (pf[2].revents & POLLIN) control_accept(lfd);
+    if (lfd >= 0 && (pf[2].revents & POLLIN)) control_accept(&lfd);
+    if (retired && !wins) break;
     if (pf[3].revents & POLLIN) {
       uint64_t n; if (read(repeat_fd, &n, 8) == 8 && repeat_key && repeat_win == kbd_focus && kbd_focus)
         for (uint64_t i = 0; i < n && i < 4; i++) key_event(kbd_focus, repeat_key, GHOSTTY_KEY_ACTION_REPEAT);
     }
   }
-  // The display went away (the session ended): the panes stay in Rex.
-  char path[512]; control_path(path, sizeof path); unlink(path);
+  // The display went away (the session ended), or a retired process closed
+  // its last window: the panes stay in Rex.
+  unlink_own_control();
   return 0;
 }
 

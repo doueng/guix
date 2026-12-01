@@ -172,6 +172,30 @@
           (hypr/arrange wm view wins "b" pl)
           (is (= 3 (count @joins)) "Rex has the focus: the group is built"))))))
 
+(deftest a-handover-keeps-the-group-and-focus-when-rex-had-it
+  ;; make refresh's rexg-panes handover (T218): every pane has a new window
+  ;; while the person is still in an old one. The old windows count as Rex's,
+  ;; so the new ones join the group and take the focus; Chrome's focus stays.
+  (let [old (set (vals wins))
+        prev (hypr/placement view wins "b")
+        new (into {} (for [[k v] wins] [k (str v "n")]))
+        run (fn [focused ours]
+              (let [joins (atom []) focus (atom [])]
+                (with-redefs [hypr/workspaces (constantly (zipmap (concat (vals wins) (vals new)) (repeat "2")))
+                              hypr/focused-window (constantly focused)
+                              hypr/run-steps! (fn [_ ss]
+                                                (swap! joins into (filter #(= :join (first %)) ss))
+                                                (swap! focus into (focuses ss)) #{})]
+                  (hypr/arrange {:kind :hyprland} view new "b" prev {:ours ours}))
+                [@joins @focus]))]
+    (let [[joins focus] (run "0xb" old)]
+      (is (= 3 (count joins)) "the new windows make the group again")
+      (is (= ["focus" {:window "address:0xbn"}] (last focus)) "the focus ends on the new window of Rex's focused pane"))
+    (let [[joins] (run "0xb" nil)]
+      (is (empty? joins) "without the old windows counted, Rex looks unfocused and the joins wait"))
+    (let [[joins focus] (run "0xchrome" old)]
+      (is (and (empty? joins) (empty? focus)) "Chrome had the focus: it keeps it"))))
+
 (deftest a-refused-join-is-tried-again
   (with-redefs [hypr/workspaces (constantly {})
                 hypr/run-steps! (fn [_ _] #{"0xc"})]

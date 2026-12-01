@@ -276,13 +276,15 @@
   last placement PREV; returns the new placement, whose metadata's :home is
   the workspace the shown windows are on. OPTS: :remembered, the workspace
   of the last run, for when no window placed before is shown; :raise?, focus
-  the session even when another window has the focus (once, when asked).
+  the session even when another window has the focus (once, when asked);
+  :ours, more windows that count as the session's for the focus (the old
+  windows of a rexg-panes handover).
 
   A window that is new to the plan goes to the session's workspace, moved
   without following, wherever Hyprland mapped it. Focus moves only while one
   of the session's windows has it, so a restart never pulls the person away."
   ([wm view wins focus prev] (arrange wm view wins focus prev nil))
-  ([wm view wins focus prev {:keys [remembered raise?]}]
+  ([wm view wins focus prev {:keys [remembered raise? ours]}]
    (let [next (placement view wins focus)]
      (if (and (= next prev) (not raise?))
        prev
@@ -290,7 +292,7 @@
              shown (vec (concat (:group next) (:tiled next)))
              wsm (workspaces wm)
              home (or (home-workspace wm (filter known shown) wsm) remembered (home-workspace wm shown wsm))
-             ours? (or raise? (focused-ours? wm (vals wins)))
+             ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
              ss (concat (when home
                           (for [w (remove known shown) :when (not= home (get wsm w))]
                             ["window.move" {:workspace (str home) :follow false :window (addr w)}]))

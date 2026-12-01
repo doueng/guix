@@ -23,7 +23,7 @@
               (some-> (try (fs/real-path (fs/path (System/getenv "HOME") ".local/bin/bbh")) (catch Exception _ nil))
                       fs/parent fs/parent fs/parent str)
               here))
-(require '[stale] '[stale.collect :as collect] '[session] '[obs.span :as span])
+(require '[stale] '[stale.collect :as collect] '[stale.panes :as panes] '[session] '[obs.span :as span])
 
 (defn run [argv & [opts]]
   (try (apply p/sh (merge {:continue true :in ""} opts) argv)
@@ -273,6 +273,9 @@
     :sh (run (vec args) {:extra-env env})
     :respawn (respawn! (first args) (second args))
     :rex-client-reload (rex-client-reload!)
+    :rexg-panes-reload (let [[pid start-ms argv] args]
+                         (panes/reload! {:pid pid :start-ms start-ms :argv argv :env (proc-env pid)
+                                         :alive? alive? :stop! kill-leftover!}))
     :ghostty-reload (let [[pid start-ms text pending] args
                           r (run ["kill" "-USR2" (str pid)])]
                       (when (zero? (:exit r)) (collect/ghostty-reloaded! ctx pid start-ms text pending))

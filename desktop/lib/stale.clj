@@ -8,8 +8,10 @@
 
 (def manual-home-services
   "Home services a refresh leaves alone: bbh-emacs is the Emacs the super-agent's
-  Router and Workers run in. bbh-super, its controller, has bbh-rows."
-  {"bbh-emacs" "restarts the Emacs the super-agent draws in"})
+  Router and Workers run in, and bbh-host hosts them when Tern is the frontend.
+  bbh-super, its controller, has bbh-rows."
+  {"bbh-emacs" "restarts the Emacs the super-agent draws in"
+   "bbh-host" "ends the Router and every Worker it hosts"})
 
 (def components
   "Processes outside Shepherd, or more than one process per component. :argv0
@@ -28,12 +30,28 @@
    ;; Only a new Emacs binary needs a restart here; emacs-rows reloads its config live.
    {:id "emacs" :label "Emacs daemons" :service "bbh-emacs" :argv0 #"^\.?emacs(-[0-9.]+-real)?$" :arg #"^--(fg-|bg-)?daemon"
     :fix {:cmd "restart Emacs (herd restart bbh-emacs for the super-agent's)" :manual "restart Emacs"}}
-   {:id "rex-server" :label "Rex server" :argv0 #"^rex$" :arg #"^server$"
+   {:id "rex-server" :label "Rex server" :argv0 #"^rex$" :arg #"^server$" :profile-bin "rex"
     :fix {:cmd "rex-restart" :run [:bin "rex-restart"]}}
    {:id "ghostty-rex" :label "ghostty-rex client" :arg #"build/ghostty-rex/bb\.edn$"
     :sources ["desktop/build/ghostty-rex/src/**" "desktop/build/ghostty-rex/bb.edn" "desktop/build/rexmux/sidecar/**"
               "desktop/lib/mux.clj" "desktop/configs/ghostty-rex/config.edn"]
-    :fix {:cmd "rex -C ghostty-rex do mx.client.reload" :run [:rex-client-reload]}}])
+    :fix {:cmd "rex -C ghostty-rex do mx.client.reload" :run [:rex-client-reload]}}
+   ;; After the hub, so a refresh that reloads both has the new hub hand over.
+   {:id "rexg-panes" :label "rexg-panes (Rex pane windows)" :argv0 #"^rexg-panes$" :profile-bin "rexg-panes"
+    :sources ["desktop/configs/ghostty/**" "desktop/configs/ghostty-rex/pane"]
+    :fix {:cmd "the ghostty-rex hub hands every pane window to a new rexg-panes, then the old one exits"
+          :run [:rexg-panes-reload] :with-proc true}}
+   ;; The one-window client's renderer, which M-x Client: reload starts anew.
+   {:id "rexg-render" :label "rexg-render (one-window client)" :argv0 #"^rexg-render$" :no-arg #"^--relay$"
+    :profile-bin "rexg-render"
+    :fix {:cmd "rex -C ghostty-rex do mx.client.reload" :run [:rex-client-reload]}}
+   ;; A pane window's relay when Ghostty draws the windows (config.edn :panes :ghostty).
+   {:id "rexg-relay" :label "rexg-render relays (Ghostty pane windows)" :argv0 #"^rexg-render$" :arg #"^--relay$"
+    :profile-bin "rexg-render"
+    :fix {:cmd "close those pane windows, then Super+B shows every pane again" :manual "reopen the pane windows"}}
+   ;; Tern, bbh's frontend, runs in a Rex pane under the name bbh.
+   {:id "tern" :label "Tern (bbh inbox)" :exe #"/bin/tern$" :profile-bin "tern"
+    :fix {:cmd "quit Tern and run bbh inbox again; Rex keeps the pane" :manual "restart Tern"}}])
 
 (defn store-items
   "The /gnu/store items a string names."
@@ -86,20 +104,35 @@
           own (str own " changed after it started"))))
 
 (defn- fix-for [spec proc]
-  (let [{:keys [respawn] :as fix} (:fix spec)]
-    (if respawn
-      {:cmd (str "restart: " (str/join " " (:argv proc))) :run [:respawn (:pid proc) (:argv proc)]}
-      fix)))
+  (let [{:keys [respawn with-proc] :as fix} (:fix spec)]
+    (cond respawn {:cmd (str "restart: " (str/join " " (:argv proc))) :run [:respawn (:pid proc) (:argv proc)]}
+          with-proc (-> fix (dissoc :with-proc) (update :run conj (:pid proc) (:start-ms proc) (:argv proc)))
+          :else fix)))
+
+(defn- profile-why
+  "Why PROC runs another build than Home's profile has of the program BIN: its
+  executable is a store file that the profile's link no longer resolves to."
+  [facts bin proc]
+  (let [want (get-in facts [:profile-bins bin])
+        exe (:exe proc)]
+    (when (and bin want exe (str/starts-with? exe "/gnu/store/") (not= exe want))
+      (str "runs " (short-name (first (store-items exe))) ", Home has " (short-name (first (store-items want)))))))
 
 (defn- row [m] (merge {:state :fresh} m))
 
-(defn- matches? [spec {:keys [argv]}]
+(defn- matches?
+  "Whether a process belongs to SPEC: :argv0 the program's file name, :arg one
+  argument, :no-arg none, :exe its executable's path (for a program run under
+  another name)."
+  [spec {:keys [argv exe]}]
   (let [base (some-> (first argv) (str/replace #".*/" ""))]
     (and (seq argv)
          (or (not (:argv-count spec)) (<= (count argv) (:argv-count spec)))
          (if (:argv0 spec) (boolean (re-find (:argv0 spec) (or base ""))) true)
          (if (:arg spec) (boolean (some #(re-find (:arg spec) %) argv)) true)
-         (boolean (or (:argv0 spec) (:arg spec))))))
+         (if (:no-arg spec) (not-any? #(re-find (:no-arg spec) %) argv) true)
+         (if (:exe spec) (boolean (re-find (:exe spec) (or exe ""))) true)
+         (boolean (or (:argv0 spec) (:arg spec) (:exe spec))))))
 
 (defn boot-row [{:keys [boot]}]
   (let [{:keys [current booted]} boot
@@ -192,7 +225,7 @@
                    path (assoc :state :stale :why (str path " changed after it was loaded") :fix fix))))))
       :else
       (let [procs (procs-of id)
-            stale (keep #(when-let [why (proc-why facts id %)] [% why]) procs)]
+            stale (keep #(when-let [why (or (profile-why facts (:profile-bin spec) %) (proc-why facts id %))] [% why]) procs)]
         (cond
           (and (empty? procs) (:start spec) (seq (procs-of "hyprland")))
           (row {:id id :label label :group :session :state :down :why "not running in this Hyprland session"
@@ -303,26 +336,41 @@
   (let [a (ghostty-settings old) b (ghostty-settings new)]
     (set (filter #(not= (a %) (b %)) (into (set (keys a)) (keys b))))))
 
+(defn- ghostty-restart
+  "How to restart a Ghostty of CLASS on its new build without losing work."
+  [class]
+  (case class
+    "dev.engstrand.RexPane" {:cmd "close the pop-out windows (Rex keeps their panes; this Ghostty quits 10 minutes after the last), then pop out again"
+                             :manual "close the pop-outs"}
+    "dev.engstrand.Rex" {:cmd "M-x Client: quit, then Super+Return (Rex keeps the panes)" :manual "restart the Rex window"}
+    {:cmd "quit this Ghostty and start it again" :manual "restart Ghostty"}))
+
 (defn ghostty-rows
   "Per Ghostty process: stale when one of its config files changed after it last
   loaded them, and make refresh sends SIGUSR2, which Ghostty takes as reload_config
   for every window. Settings a reload cannot reach in open windows stay listed
-  for this process, from the snapshot of what it last loaded."
+  for this process, from the snapshot of what it last loaded. A Ghostty whose
+  binary left the generation needs a restart, which only you can time."
   [{:keys [ghostty] :as facts}]
   (for [{:keys [pid start-ms class files text snapshot pending usr2?]} ghostty
-        :let [id (str "ghostty:" pid)
+        :let [old (seq (old-items facts (get (by-pid facts) pid {})))
+              id (str "ghostty:" pid)
               since (loaded-ms facts id start-ms)
               changed (sort (keep (fn [[f t]] (when (and t (> t since)) f)) files))
               new-keys (sort (into (set pending)
                                    (when snapshot (filter ghostty-new-surface-keys (ghostty-changed-keys snapshot text)))))
               label (str "Ghostty (" (or class "default") ")")]]
     (row (cond-> {:id id :label label :group :session :pid pid}
-           (seq changed)
+           old
+           (assoc :state :stale :current (current-of (:closure facts) (first old))
+                  :why (str "runs " (str/join ", " (map short-name old)) ", gone from the current generation")
+                  :fix (ghostty-restart class))
+           (and (not old) (seq changed))
            (assoc :state :stale :why (str (first changed) " changed after it loaded it")
                   :fix (if usr2?
                          {:cmd (str "kill -USR2 " pid) :run [:ghostty-reload pid start-ms text new-keys]}
                          {:cmd "press Ctrl+Shift+Alt+R in its window" :manual "this Ghostty does not reload on SIGUSR2"}))
-           (and (empty? changed) (seq pending))
+           (and (not old) (empty? changed) (seq pending))
            (assoc :state :stale
                   :why (str (str/join ", " pending) " changed; Ghostty applies it only to new windows and panes")
                   :fix {:cmd "open new windows; existing ones keep the old value until this Ghostty restarts"
@@ -417,12 +465,15 @@
 
 (defn bbh-role
   "What a process running bbh code (an argument ending in build/bbh/bb.edn) is:
-  :controller (bbh super serve), :acp (a session, hosted by an Emacs), :repl (the
-  session's nREPL child), :mcp (the MCP server its claude starts) or :other."
+  :controller (bbh super serve), :host (bbh super host, which hosts the sessions
+  when Tern is the frontend), :acp (a session, hosted by an Emacs or the host),
+  :repl (the session's nREPL child), :mcp (the MCP server its claude starts) or
+  :other."
   [argv]
   (when (some #(re-find #"build/bbh/bb\.edn$" %) argv)
     (let [after (fn [x] (second (drop-while #(not= x %) argv)))]
       (cond (and (= "bbh.main" (after "-m")) (= "super" (after "bbh.main")) (= "serve" (after "super"))) :controller
+            (and (= "bbh.main" (after "-m")) (= "super" (after "bbh.main")) (= "host" (after "super"))) :host
             (and (= "bbh.main" (after "-m")) (= "acp" (after "bbh.main"))) :acp
             (= "bbh.mcp" (after "-m")) :mcp
             (some #(str/includes? % "babashka.nrepl.server") argv) :repl
@@ -474,6 +525,12 @@
               why (-> (assoc :why why :note "herd restart bbh-super restarts only the controller; sessions run in the bbh-super Emacs")
                       (pending (if (str/starts-with? why "runs ") "herd restart bbh-super when no Worker is mid-call" "restart pending until idle")
                                "nothing: it exits once its source changed and no request is in flight, and Shepherd respawns it")))))
+     ;; Restarting the host ends the sessions it runs, so it waits for you.
+     (for [p mine :when (= :host (:role p)) :let [why (why-of p)]]
+       (row (cond-> {:id "bbh:host" :label "bbh host (bbh-host, Tern's sessions)" :group :home :pid (:pid p)}
+              why (assoc :state :stale :why why
+                         :fix {:cmd "herd restart bbh-host once no Worker is mid-task"
+                               :manual (manual-home-services "bbh-host")}))))
      (for [[conv ps] (sort-by key (dissoc sessions nil))
            :let [router? (= "router" conv)
                  worker? (str/starts-with? conv "super-W")
@@ -578,7 +635,7 @@
   [facts]
   (let [specs (remove #(or (:of %) (:of-service %)) components)
         procs-of (into {} (for [s specs] [(:id s) (component-procs facts s)]))
-        claimed (conj (set (keep :service components)) "bbh-super")
+        claimed (conj (set (keep :service components)) "bbh-super" "bbh-host")
         dusk-pids (set (keep :pid (filter #(or (dusk-core? %) (dusk-runtime? %)) (:procs facts))))
         claimed-pids (-> (into dusk-pids (keep :pid (:services facts)))
                          (into (map :pid (apply concat (vals procs-of))))

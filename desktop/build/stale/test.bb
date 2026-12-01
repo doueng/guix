@@ -4,7 +4,7 @@
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (classpath/add-classpath (str root "/desktop/lib"))
-(require '[stale] '[stale.collect :as collect] '[runtime-dir])
+(require '[stale] '[stale.collect :as collect] '[stale.panes :as panes] '[runtime-dir])
 
 (defn item [name] (str "/gnu/store/" (apply str (repeat 32 "a")) "-" name))
 (def old-bb (str/replace (item "babashka-1.0") "aaaa" "bbbb"))
@@ -286,7 +286,50 @@
    ["summary splits what refresh fixes from what needs you"
     (let [s (stale/summary (stale/assess (-> (with-service base :home "view" :exe old-bb)
                                              (assoc-in [:boot :current :kernel] "k2"))))]
-      (and (= 2 (:stale s)) (= ["home:view"] (map :id (:auto s))) (= ["boot"] (map :id (:manual s)))))]])
+      (and (= 2 (:stale s)) (= ["home:view"] (map :id (:auto s))) (= ["boot"] (map :id (:manual s)))))]
+   ;; rexg-panes (T218, W384): one process draws every Rex pane window.
+   ["rexg-panes on an older build than Home's is stale, and refresh hands its windows over through the hub, naming the process"
+    (let [old (str (str/replace (item "rexg-panes-0.1.0") "aaaa" "cccc") "/bin/rexg-panes")
+          new (str (item "rexg-panes-0.1.0") "/bin/rexg-panes")
+          argv ["/h/.guix-home/profile/bin/rexg-panes" "--open" "/run/hub.sock" "7"]
+          f (-> base (assoc :profile-bins {"rexg-panes" new})
+                (update :closure conj (item "rexg-panes-0.1.0")))
+          at (fn [exe] (row (update f :procs conj {:pid 70 :start-ms 1000 :exe exe :argv argv :files {}}) "rexg-panes"))
+          r (at old)]
+      (and (stale? r) (= [:rexg-panes-reload 70 1000 argv] (get-in r [:fix :run]))
+           (not (stale? (at new)))
+           ;; A test build outside the store is not Home's to replace.
+           (not (stale? (at "/r/desktop/build/ghostty-rex/target/rexg-panes")))))]
+   ["rexg-panes is stale when the Ghostty or pane config it read at start changed"
+    (let [p {:pid 70 :start-ms 1000 :exe "/x/rexg-panes" :argv ["rexg-panes" "--serve"] :files {}}]
+      (and (stale? (row (-> base (update :procs conj p) (assoc-in [:sources "rexg-panes"] ["desktop/configs/ghostty-rex/pane" 2000])) "rexg-panes"))
+           (not (stale? (row (-> base (update :procs conj p) (assoc-in [:sources "rexg-panes"] ["desktop/configs/ghostty-rex/pane" 500])) "rexg-panes")))))]
+   ["the one-window renderer on an old build reloads with the client; a Ghostty pane relay needs you"
+    (let [old (str (str/replace (item "rexg-render-0.1.0") "aaaa" "cccc") "/bin/rexg-render")
+          f (-> base (assoc :profile-bins {"rexg-render" (str (item "rexg-render-0.1.0") "/bin/rexg-render")})
+                (update :procs into [{:pid 71 :start-ms 1000 :exe old :argv ["rexg-render"] :files {}}
+                                     {:pid 72 :start-ms 1000 :exe old :argv ["rexg-render" "--relay" "/s" "3"] :files {}}]))
+          one (row f "rexg-render") relay (row f "rexg-relay")]
+      (and (stale? one) (= [:rex-client-reload] (get-in one [:fix :run])) (= "71" (:pid one))
+           (stale? relay) (not (auto? relay)) (= "72" (:pid relay))))]
+   ["Tern, run under the name bbh, on an old build is stale and left to you"
+    (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
+                (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["bbh"] :files {}}))
+          r (row f "tern")]
+      (and (stale? r) (not (auto? r))))]
+   ["a Ghostty whose binary left the generation is stale and left to you; a pop-out one says how"
+    (let [f (-> base (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "ghostty-1.3") "/bin/ghostty") :argv ["ghostty"] :files {}})
+                (assoc :ghostty [{:pid 74 :start-ms 1000 :class "dev.engstrand.RexPane" :files {} :text ""}]))
+          r (row f "ghostty:74")
+          fresh (row (update f :closure conj (item "ghostty-1.3")) "ghostty:74")]
+      (and (stale? r) (not (auto? r)) (str/includes? (get-in r [:fix :cmd]) "pop-out") (not (stale? fresh))))]
+   ["bbh-host, Tern's session host, is never restarted by refresh: neither for a new bb nor for changed bbh code"
+    (let [f (-> (bbh-facts {"acp.clj" 2000})
+                (update :services conj {:scope :home :name "bbh-host" :pid 600 :command (str old-bb "/bin/bb")})
+                (update :procs conj (assoc (bbh-proc 600 150 "-m" "bbh.main" "super" "host") :exe (str old-bb "/bin/bb")))
+                (assoc-in [:bbh :loads :host] #{"acp.clj" "bb.edn"}))
+          r (row f "bbh:host")]
+      (and (stale? r) (not (auto? r)) (nil? (row f "home:bbh-host"))))]])
 
 ;; The collector on a made-up root; argv paths are relative to it, as /proc shows them.
 (def fake (str (fs/create-temp-dir {:prefix "stale-test"})))
@@ -408,6 +451,47 @@
    ["a stamp written by refresh is read back"
     (do (collect/stamp! ctx "ext:vim") (contains? (collect/stamps ctx) "ext:vim"))]])
 
+;; stale.panes against a stand-in hub: a socket that reads one frame and
+;; answers with ANSWER, an R frame, or closes when ANSWER is nil.
+(defn fake-hub! [sock answer]
+  (let [ss (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
+             (.bind (java.net.UnixDomainSocketAddress/of sock)))
+        got (promise)]
+    (future (with-open [ch (.accept ss)]
+              (let [in (java.io.DataInputStream. (java.nio.channels.Channels/newInputStream ch))
+                    out (java.io.DataOutputStream. (java.nio.channels.Channels/newOutputStream ch))
+                    t (.readUnsignedByte in) n (.readInt in)]
+                (deliver got [(char t) n])
+                (when answer
+                  (let [b (.getBytes answer "UTF-8")]
+                    (.write out (byte-array [82 0 0 0 (alength b)])) (.write out b) (.flush out)))))
+            (.close ss))
+    got))
+
+(def panes-results
+  (let [run (fn [answer alive?]
+              (let [sock (str fake "/hub-" (rand-int 100000) ".sock")
+                    got (fake-hub! sock answer)
+                    stopped (atom nil)
+                    r (panes/reload! {:pid 70 :start-ms 1000 :argv ["rexg-panes" "--open" sock "7"] :env {}
+                                      :alive? (fn [_] alive?) :stop! (fn [pid ms] (reset! stopped [pid ms]))
+                                      :timeout-ms 3000})]
+                {:r r :stopped @stopped :got (deref got 1000 nil)}))]
+    [["refresh asks the hub named in rexg-panes' argv for the handover, and leaves a retired rexg-panes to exit by itself"
+      (let [{:keys [r stopped got]} (run "done 3 retired" false)]
+        (and (= [\R 0] got) (zero? (:exit r)) (str/starts-with? (:out r) "3 window") (nil? stopped)))]
+     ["a rexg-panes from before retire, still up after the handover, is stopped by its pid and start time"
+      (let [{:keys [r stopped]} (run "done 2 unlinked" true)]
+        (and (zero? (:exit r)) (= [70 1000] stopped)))]
+     ["a hub that fails the handover or predates it stops nothing and fails the fix"
+      (let [a (run "failed: 1 of 2 windows did not come back" true)
+            b (run nil true)]
+        (and (= 1 (:exit (:r a)) (:exit (:r b))) (nil? (:stopped a)) (nil? (:stopped b))
+             (str/includes? (:err (:r b)) "predates")))]
+     ["with no --open in its argv, the hub socket is the display's default"
+      (= "/run/u/ghostty-rex-windows-wayland-1.sock"
+         (panes/hub-socket ["rexg-panes" "--serve"] {"XDG_RUNTIME_DIR" "/run/u" "WAYLAND_DISPLAY" "wayland-1"}))]]))
+
 (fs/delete-tree fake)
-(doseq [[label ok] (concat results collect-results)] (println (if ok "ok  " "FAIL") label))
-(System/exit (if (every? second (concat results collect-results)) 0 1))
+(doseq [[label ok] (concat results collect-results panes-results)] (println (if ok "ok  " "FAIL") label))
+(System/exit (if (every? second (concat results collect-results panes-results)) 0 1))
