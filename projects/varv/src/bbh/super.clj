@@ -607,6 +607,12 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   "How the controller reads and ends sessions; a test passes its own as :sessions."
   {:live sessions/live :kill! sessions/kill! :end! end-session! :machine sessions/machine :sweep! sweep-emacs!})
 
+(def stub-session-io
+  "The sessions of a controller whose launch opens none (a stub :open!, as
+  tests and Tern's e2e start): none live, and no Emacs to sweep, so a
+  throwaway controller never lists, reaps or sweeps the person's (T265)."
+  (assoc session-io :live (constantly []) :sweep! nil))
+
 (defn- session-agents
   "Each conversation of SESSIONS to its announced session, from agent.json."
   [c sessions]
@@ -921,7 +927,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                            :emacs-up? (if (:open! launch) (constantly true) #(or (host/use?) (emacs/alive?)))}
                           launch)
            :policy policy
-           :sessions (merge session-io sessions) :machine (atom nil) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms
+           :sessions (merge (if (:open! launch) stub-session-io session-io) sessions) :machine (atom nil) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms
            :boot-at (System/currentTimeMillis) :now now :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom (store/replay db)) :server server :lock channel :stopped (atom false) :dispatcher (atom nil)
            :in-flight (atom 0) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
