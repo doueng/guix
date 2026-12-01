@@ -506,7 +506,8 @@
                                (when (= gen (:gen c))
                                  (try (ws/close! (:ws c)) (catch Exception _))
                                  (swap! app update :conns dissoc srv)))
-                  :start-local-server (main/start-local! log)
+                  :start-local-server (when-let [news (main/start-local! log)]
+                                        (swap! app update :m update :echo #(if (seq %) (str % "; " news) news)))
                   :after (let [[ms ev] xs] (future (Thread/sleep ms) (put! ev)))
                   :windows/show (put! [:windows-show])
                   ;; Tiny fingers and copies read the pane's text from Rex.

@@ -11,6 +11,38 @@ hl.config({
     blur = { enabled = true, size = 4, passes = 2 },
   },
   animations = { enabled = false },
+  -- The tab bar of a group, which the windows mode of ghostty-rex makes of a
+  -- Rex tab's panes (T225). Hyprland's default draws no fill (gradients off)
+  -- and white text on whatever is behind it, unreadable. Solid fills in the
+  -- one-window tab bar's colours (rexg.screen): inactive #c8ccd4 on #1f2430,
+  -- active #1e1e2e on blue #89b4fa. desktop/build/hypr/groupbar-check.bb
+  -- screenshots it and checks the fills are opaque and the text contrast.
+  group = {
+    groupbar = {
+      enabled = true,
+      gradients = true,
+      render_titles = true,
+      font_family = "JetBrainsMono Nerd Font",
+      font_size = 11,
+      height = 18,
+      indicator_height = 0,
+      rounding = 4,
+      gradient_rounding = 4,
+      gaps_in = 2,
+      gaps_out = 2,
+      blur = false,
+      col = {
+        active = "rgb(89b4fa)",
+        inactive = "rgb(1f2430)",
+        locked_active = "rgb(89b4fa)",
+        locked_inactive = "rgb(1f2430)",
+      },
+      text_color = "rgb(1e1e2e)",
+      text_color_inactive = "rgb(c8ccd4)",
+      text_color_locked_active = "rgb(1e1e2e)",
+      text_color_locked_inactive = "rgb(c8ccd4)",
+    },
+  },
   dwindle = { force_split = 2, preserve_split = true },
   cursor = { inactive_timeout = 2, enable_hyprcursor = false },
   input = {

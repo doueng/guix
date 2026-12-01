@@ -674,6 +674,12 @@
        cur? (assoc :streams {}))
      (if cur? (mapv #(vector :close-stream %) (keys (:streams m))) [])]))
 
+(defn- reason
+  "WHY for the status line: a close that gave none says so (T225: the echo
+  read 'local not connected: ; starting the server')."
+  [why]
+  (if (str/blank? (str why)) "the server closed the connection" why))
+
 (defn disconnected
   "SRV's control connection is gone, or could not be made (WHY): it is down,
   and the status line says when the next try is (IN-MS); connect-failed
@@ -683,7 +689,7 @@
         [m outs] (down m srv)]
     [(-> m
          (assoc-in [:servers srv :attempt] (inc (or (:attempt s) 0)))
-         (assoc :echo (str (:label s) " not connected: " why "; retrying in "
+         (assoc :echo (str (:label s) " not connected: " (reason why) "; retrying in "
                            (format "%.1f" (/ in-ms 1000.0)) " s")))
      outs]))
 
@@ -703,7 +709,7 @@
   (if (and (local-server? m srv) (not (get-in m [:servers srv :started])))
     (let [[m outs] (connect (-> m
                                 (update-in [:servers srv] assoc :conn :down :started true)
-                                (assoc :echo (str (get-in m [:servers srv :label]) " not connected: " why
+                                (assoc :echo (str (get-in m [:servers srv :label]) " not connected: " (reason why)
                                                   "; starting the server")))
                             srv)]
       [m (into [[:start-local-server srv]] outs)])

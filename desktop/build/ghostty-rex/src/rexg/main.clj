@@ -64,12 +64,57 @@
   [env]
   (into ["server" "start"] (mapcat #(when (server-env? %) ["--env" %])) (sort (keys env))))
 
+(defn lock-holder
+  "The server rex server start's error ERR says holds the saved sessions:
+  {:pid :since :lock}, read from the lock file the error names, else nil."
+  [err]
+  (when-let [lock (second (re-find #"\(lock file ([^)]+)\)" (str err)))]
+    (let [h (try (json/parse-string (slurp lock) true) (catch Exception _ nil))]
+      (when (integer? (:pid h))
+        {:pid (:pid h) :since (:since h) :lock lock}))))
+
+(defn- proc-argv [pid]
+  (try (str/split (String. (java.nio.file.Files/readAllBytes (fs/path "/proc" (str pid) "cmdline"))) #"\x00")
+       (catch Exception _ nil)))
+
+(defn orphan?
+  "Whether HOLDER, a server holding the saved sessions while nothing answers
+  at the socket, is one to stop: a live rex server run of this user that
+  took the lock over 30 s before NOW-MS, so not one starting up. It is a
+  server from an earlier login, whose socket went with that login's runtime
+  dir (elogind removes /run/user/UID at logout), or one stuck stopping."
+  [{:keys [pid since]} now-ms]
+  (let [argv (proc-argv pid)
+        t (try (.toEpochMilli (java.time.Instant/parse since)) (catch Exception _ nil))]
+    (boolean (and (some #(str/ends-with? % "rex") (take 1 argv))
+                  (some #{"server"} argv) (some #{"run"} argv)
+                  (= (str (fs/owner (str "/proc/" pid))) (System/getProperty "user.name"))
+                  ;; REXG_ORPHAN_AGE_MS: tests, whose server is seconds old.
+                  t (> (- now-ms t) (or (some-> (System/getenv "REXG_ORPHAN_AGE_MS") parse-long) 30000))))))
+
 (defn start-local!
   "Start the local Rex server, which rex server start does only when none
-  answers, replacing a socket a dead one left."
+  answers, replacing a socket a dead one left. When a server that does not
+  answer still holds the saved sessions (orphan?), as one from an earlier
+  login does for as long as it lives, SIGTERM it, which saves every session
+  and exits, then start again. Returns news for the echo line, else nil."
   [log]
-  (let [{:keys [exit out err]} (apply p/sh (or (System/getenv "REXG_REX") "rex") (start-args (System/getenv)))]
-    (log "rex server start" exit (str/trim (str out err)))))
+  (let [start #(apply p/sh {:continue true :in ""} (or (System/getenv "REXG_REX") "rex") (start-args (System/getenv)))
+        {:keys [exit out err]} (start)
+        _ (log "rex server start" exit (str/trim (str out err)))
+        holder (when-not (zero? exit) (lock-holder err))]
+    (cond
+      (zero? exit) nil
+      (and holder (orphan? holder (System/currentTimeMillis)))
+      (let [pid (:pid holder)]
+        (log "stopping unreachable Rex server" pid "since" (:since holder))
+        (p/sh "kill" "-TERM" (str pid))
+        (loop [n 0] (when (and (seq (proc-argv pid)) (< n 150)) (Thread/sleep 100) (recur (inc n))))
+        (let [r (start)]
+          (log "rex server start" (:exit r) (str/trim (str (:out r) (:err r))))
+          (str "Rex server " pid " from an earlier login held the sessions out of reach; stopped it"
+               (if (zero? (:exit r)) ", started a new one" (str ", but the new one failed: " (first (str/split-lines (str (:err r)))))))))
+      :else (str "rex server start failed: " (or (first (str/split-lines (str/trim (str err)))) exit)))))
 
 (def reload-command
   "M-x Client: reload, also rex -C ghostty-rex do mx.client.reload and make
@@ -310,7 +355,8 @@
                                (when (= gen (:gen c))
                                  (try (ws/close! (:ws c)) (catch Exception _))
                                  (swap! app update :conns dissoc srv)))
-                  :start-local-server (start-local! log)
+                  :start-local-server (when-let [news (start-local! log)]
+                                        (swap! app update :m update :echo #(if (seq %) (str % "; " news) news)))
                   :scroll-bottom (send-str! r \s (str (first xs) " bottom"))
                   :after (let [[ms ev] xs] (future (Thread/sleep ms) (put! ev)))
                   nil)))

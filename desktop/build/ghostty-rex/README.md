@@ -130,6 +130,14 @@ reaches the client, and keeps copy, paste and font size.
 - Other clients: `verify/quint/owner.qnt` models the laptop and the phone on one
   pane, with reconnects, and its `before` module keeps the stuck-at-phone-size trace;
   `bb verify:owner` runs both clients against a throwaway server on the hidden display.
+- Reconnect: `bb verify:reconnect` (make test) runs the windows hub with no display
+  against a throwaway server. It stops the server under the hub, and it simulates a
+  logout that leaves the old server holding the saved sessions with no socket. Each
+  time the hub must reconnect by itself and say why (`rexg.main/start-local!`).
+  `bb desktop/build/hypr/groupbar-check.bb`, run from the repo root, screenshots the
+  group bar, which is the windows mode's tab bar, in a nested Hyprland. It checks
+  that the fills are opaque, the text contrast is at least 4.5, and the active tab
+  stands out.
 - `make verify ONLY=rexmux` model-checks the stream, link and agent rules this client
   shares with rexmux. The sidecar runs in-process here, so the model's Crash
   and Restart never happen, and a sidecar exception still answers its request.

@@ -56,7 +56,7 @@
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj"
            "desktop/build/rexmux/sidecar/**" "desktop/lib/obs/span.clj"]
    :checks ["make lint" "cd desktop/build/ghostty-rex && bb test" "cd desktop/build/ghostty-rex && bb gfx-check" "cd desktop/build/rexmux && bb test"
-            "cd desktop/build/ghostty-rex && bb verify:quint"]
+            "cd desktop/build/ghostty-rex && bb verify:quint" "cd desktop/build/ghostty-rex && bb verify:reconnect"]
    :slow ["cd desktop/build/ghostty-rex && bb verify" "cd desktop/build/ghostty-rex && bb verify:chrome"
           "cd desktop/build/ghostty-rex && bb verify:quint-mc"
           "cd desktop/build/ghostty-rex && bb verify:panes" "cd desktop/build/ghostty-rex && bb compare:panes"
@@ -134,8 +134,11 @@
    :checks ["cd desktop/build/river && bb test"]
    :slow ["cd desktop/build/river && test-display --name riverwm --size 1600x1000 -- bb check"]}
   {:name "chrome fullscreen"
-   :paths ["desktop/configs/hypr/**" "desktop/build/hypr/**"]
+   :paths ["desktop/configs/hypr/**" "desktop/build/hypr/chrome-fullscreen-check.bb"]
    :slow ["bb desktop/build/hypr/chrome-fullscreen-check.bb"]}
+  {:name "hypr group bar"
+   :paths ["desktop/configs/hypr/**" "desktop/build/hypr/groupbar-check.bb"]
+   :slow ["bb desktop/build/hypr/groupbar-check.bb"]}
   {:name "test display"
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
    :checks ["make lint"]
