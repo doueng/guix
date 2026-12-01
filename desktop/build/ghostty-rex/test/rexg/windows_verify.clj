@@ -7,7 +7,7 @@
   Checks: the startup tabs open one window each in one Ghostty process,
   each pane sized to its window and named after its tab; typing in a window
   reaches its pane, and Ghostty's answer to the pane's question does not;
-  Super+D's rex -C ghostty-rex do mx.tab.select_3 focuses tab 3's window; a
+  Super+G's rex -C ghostty-rex do mx.tab.select_3 focuses tab 3's window; a
   closed window parks its pane, whose program goes on, and M-x Windows:
   show every pane opens it again; a split opens a window; a project switch
   repoints the windows; M-x Client: reload keeps them; a Kitty graphics
@@ -296,17 +296,17 @@
     (try
       (let [sid (:session_id (wait-for 20000 #(session s "main")))
             _ (check! "the hub makes the startup session" sid)
-            ts (wait-for 10000 #(let [t (tabs s sid)] (when (= 4 (count t)) t)))
-            ws (wait-for 20000 #(let [w (windows)] (when (= 4 (count w)) w)))]
+            ts (wait-for 10000 #(let [t (tabs s sid)] (when (= 3 (count t)) t)))
+            ws (wait-for 20000 #(let [w (windows)] (when (= 3 (count w)) w)))]
         (check! "each startup tab opens a window of class dev.engstrand.RexPane" ws (pr-str (map :title (windows))))
         (measure! :startup-windows-ms (- (System/currentTimeMillis) t-start))
         (Thread/sleep 2000)
         (if (panes?)
-          (measure! :panes-pss-kb-4-windows (pss (first (pids-of "rexg-panes --open"))))
-          (measure! :ghostty-pss-kb-4-windows (pss (first (pids-of (str "--class=" class " --gtk"))))))
+          (measure! :panes-pss-kb-3-windows (pss (first (pids-of "rexg-panes --open"))))
+          (measure! :ghostty-pss-kb-3-windows (pss (first (pids-of (str "--class=" class " --gtk"))))))
         (check! "the windows are one Ghostty process" (= 1 (count (distinct (map :pid (windows))))) (pr-str (distinct (map :pid (windows)))))
-        (check! "each window is named after its tab: 1 shell .. 4 jjui"
-                (wait-for 10000 #(= #{"1 " "2 bbh" "3 pi" "4 jjui"}
+        (check! "each window is named after its tab: 1 shell .. 3 jjui"
+                (wait-for 10000 #(= #{"1 " "2 bbh" "3 jjui"}
                                     (set (map (fn [w] (if (str/starts-with? (:title w) "1 ") "1 " (:title w))) (windows)))))
                 (pr-str (map :title (windows))))
         (check! "each stub's pane shows in its window and is sized to it"
@@ -386,10 +386,10 @@
                   (wait-for 6000 #(= "t225-name" (:label (first (tabs s sid)))))
                   (pr-str (map :label (tabs s sid))))
           (check! "the renamed tab's window is titled after it" (wait-for 5000 #(window-titled "1 t225-name")))
-          ;; Super+D.
+          ;; Super+G.
           (do! "mx.tab.select_3")
           (check! "rex -C ghostty-rex do mx.tab.select_3 focuses tab 3's window"
-                  (wait-for 5000 #(str/starts-with? (str (:title (some (fn [w] (when (:focused w) w)) (windows)))) "3 pi"))
+                  (wait-for 5000 #(str/starts-with? (str (:title (some (fn [w] (when (:focused w) w)) (windows)))) "3 jjui"))
                   (pr-str (map (juxt :title :focused) (windows))))
           ;; An agent in an unfocused pane starts wanting the person: its window turns urgent.
           (ts/rex! s "send" "-s" sid "-b" shell "sh -c \"printf '\\033]7501;state=blocked:app=pi\\033\\\\'; sleep 6\"\r")
@@ -400,16 +400,16 @@
           ;; Rex forgets the status when its program ends.
           (wait-for 10000 #(window-titled "1 "))
           ;; Closing a window parks its pane.
-          (in-display "swaymsg" "[title=\"^4 jjui\"] kill")
-          (check! "a closed window stays closed" (do (Thread/sleep 1500) (not (window-titled "4 jjui"))))
-          (check! "its pane and program go on in Rex" (= "jjui" (:label (nth (tabs s sid) 3))) (pr-str (map :label (tabs s sid))))
+          (in-display "swaymsg" "[title=\"^3 jjui\"] kill")
+          (check! "a closed window stays closed" (do (Thread/sleep 1500) (not (window-titled "3 jjui"))))
+          (check! "its pane and program go on in Rex" (= "jjui" (:label (nth (tabs s sid) 2))) (pr-str (map :label (tabs s sid))))
           (do! "mx.windows.show")
-          (check! "M-x Windows: show every pane opens it again" (wait-for 8000 #(window-titled "4 jjui")))
+          (check! "M-x Windows: show every pane opens it again" (wait-for 8000 #(window-titled "3 jjui")))
           ;; A split opens a window.
           (api s "session.focus_window" {:session_id sid :window_id (:id (first ts))})
           (Thread/sleep 400)
           (do! "mx.pane.split_right")
-          (check! "a split opens a fifth window" (wait-for 8000 #(= 5 (count (windows)))) (pr-str (map :title (windows))))
+          (check! "a split opens a fourth window" (wait-for 8000 #(= 4 (count (windows)))) (pr-str (map :title (windows))))
           (Thread/sleep 1500)
           (let [hub-pid (first (pids-of "bb -Xmx32m windows"))
                 gh (first (pids-of (str "--class=" class)))
@@ -417,7 +417,7 @@
             (if (panes?)
               (let [pp (first (pids-of "rexg-panes --open"))]
                 (measure! :pss-kb {:hub (pss hub-pid) :panes (pss pp) :windows (count (windows))})
-                (check! "rexg-panes holds five windows in under 60 MB" (< (or (pss pp) 1e9) 61440) (str (pss pp) " kB")))
+                (check! "rexg-panes holds four windows in under 60 MB" (< (or (pss pp) 1e9) 61440) (str (pss pp) " kB")))
               (do (measure! :pss-kb {:hub (pss hub-pid) :ghostty (pss gh) :relays (mapv pss relays) :windows (count (windows))})
                   (check! "each relay stays under 3 MB" (every? #(< (or (pss %) 0) 3072) relays) (pr-str (mapv pss relays))))))
           (shot! "03-split")
@@ -439,7 +439,7 @@
             (let [sid2 (:session_id (wait-for 20000 #(session s "demo")))]
               (check! "a project switch makes the project's session" sid2)
               (check! "its tabs show in the same windows"
-                      (wait-for 15000 #(and (= 4 (count (windows))) (some (fn [w] (str/includes? (:title w) "demo")) (windows))))
+                      (wait-for 15000 #(and (= 3 (count (windows))) (some (fn [w] (str/includes? (:title w) "demo")) (windows))))
                       (pr-str (map :title (windows))))
               (measure! :project-switch-ms (- (System/currentTimeMillis) t0))
               (shot! "04-project")

@@ -13,8 +13,7 @@
  :binds
   [{:keys "Super+Return" :action [:mux-tab 1]}
    {:keys "Super+E" :action [:mux-tab 2]}
-   {:keys "Super+D" :action [:mux-tab 3]}
-   {:keys "Super+G" :action [:mux-tab 4]}
+   {:keys "Super+G" :action [:mux-tab 3]}
    {:keys "Super+U" :action [:workspace 2]}
    {:keys "Super+Shift+U" :action [:workspace 3]}
    {:keys "Super+1" :action [:workspace 1]}

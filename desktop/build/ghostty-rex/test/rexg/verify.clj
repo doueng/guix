@@ -8,9 +8,9 @@
 
   It checks the parity list (docs/rex-parity.html):
   - startup: beside a stray session the shipped config's :startup session
-    appears, its tabs in Herdr's order (shell, bbh, pi, jjui) running their
-    programs (stubs named emacs-bbh, pi and jjui) in the configured shell;
-  - Hyprland's Super+D: rex -C ghostty-rex do mx.tab.select_3 shows tab 3;
+    appears, its tabs in order (shell, bbh, jjui) running their programs
+    (stubs named bbh and jjui) in the configured shell;
+  - Hyprland's Super+G: rex -C ghostty-rex do mx.tab.select_3 shows tab 3;
   - Ctrl+b binds nothing, so fish in a pane gets it;
   - tiny fingers: Alt+Space s l labels a URL and a path, a label copies (and a
     web URL opens), Shift and a label pastes into the pane;
@@ -24,15 +24,15 @@
     a blocked agent in another tab sends one desktop notification (stubs
     record notify-send and bbh);
   - persistence: after the server dies with its programs, as in a reboot,
-    Rex resumes pi on the session it reported (OSC 7577, T234) and the
-    client leaves that pane alone, while each other startup tab gets its
+    Rex resumes pi, in a tab opened beside the startup ones, on the session
+    it reported (OSC 7577, T234) and the client leaves that pane alone, while each other startup tab gets its
     program back from the client;
   - tab names (Bombadil, test/bombadil/names.ts): cd, a program and Alt+Space
     t r rename a tab, a cleared name hands it back, and no Rex ID shows (T210);
   - switch timing (switch-timing!, also bb switch-timing): a pi tab whose
     pane holds a 24 MB image paints within 300 ms of a project switch;
   - image (image!, also bb image-check): a PNG named in bbh's transcript in
-    the bbh tab shows inline, though Emacs sent it while the tab was hidden.
+    a bbh tab running emacs-bbh shows inline, though Emacs sent it while the tab was hidden.
   Copies and opened URLs go to files (REXG_CLIPBOARD_FILE, REXG_OPEN_FILE),
   and a screenshot of each step lands in the run's directory, which a
   passing run removes unless --keep."
@@ -121,10 +121,12 @@
 
 (defn config!
   "The shipped config, pointed at server S, whose HOME gets a fish config
-  that puts the stubs first on PATH."
-  [s file]
+  that puts the stubs first on PATH. WINDOWS, when given, replaces the
+  startup tabs, for a check that needs a program the shipped ones lack."
+  [s file & [windows]]
   (ts/home! s)
-  (let [shipped (edn/read-string (slurp (str (fs/path checkout "desktop" "configs" "ghostty-rex" "config.edn"))))]
+  (let [shipped (cond-> (edn/read-string (slurp (str (fs/path checkout "desktop" "configs" "ghostty-rex" "config.edn"))))
+                  windows (assoc-in [:startup :windows] windows))]
     ;; This checkout's leader.edn, not the one linked into ~/.config.
     (spit file (pr-str (assoc shipped :servers [{:label "test" :address (:address s)}]
                               :leader-file (str (fs/path checkout "desktop" "configs" "keybindings" "leader.edn"))
@@ -499,9 +501,9 @@
         (check! "the window is a Ghostty of class dev.engstrand.Rex" (wait-for 15000 window-rect))
         (Thread/sleep 1000)
         (shot! root "01-startup")
-        ;; Hyprland's Super+D: mux-tab runs this.
+        ;; Hyprland's Super+G: mux-tab runs this.
         (let [{:keys [exit err]} (ts/rex! s "-C" "ghostty-rex" "do" "mx.tab.select_3")]
-          (check! "rex -C ghostty-rex do mx.tab.select_3 (Super+D) shows the pi tab"
+          (check! "rex -C ghostty-rex do mx.tab.select_3 (Super+G) shows the jjui tab"
                   (and (zero? exit) (wait-for 3000 #(= (get-in v [:windows 2 :window_id]) (:active_window_id (view s sid)))))
                   (str exit " " err)))
         (local-prefix-checks! s sid root)
@@ -657,6 +659,12 @@
           (shot! root "08-blocked")
           (when-let [agent-w (first (remove before-windows (map :window_id (:windows (view s sid)))))]
             (api s "session.close_window" {:session_id sid :window_id agent-w})))
+        ;; A pi a person opened beside the startup tabs, which reports its
+        ;; session (resume-stubs!), for the reboot to bring back.
+        (api s "session.new_window" (assoc (model/startup-window-request {:cwd (:root s)} {:label "pi" :command ["pi"]} (str (fs/which (:shell shipped))))
+                                           :session_id sid :focus false))
+        (wait-for 15000 #(some (fn [w] (when (= "pi" (:label w)) w)) (:windows (view s sid))))
+        (Thread/sleep 1500)
         ;; Persistence: the server dies with its programs, as in a reboot.
         (stop-window! win)
         (ts/kill! s)
@@ -669,7 +677,7 @@
                                       (tree-seq map? (comp (juxt :before :after) :split))
                                       (keep :block_id)))
               pi-i (first (keep-indexed #(when (= "pi" (:label %2)) %1) (:windows v2)))]
-          (check! "after a reboot the session comes back" (= labels (assoc (mapv :label (:windows v2)) 0 (first labels)))
+          (check! "after a reboot the session comes back" (= (conj labels "pi") (assoc (mapv :label (:windows v2)) 0 (first labels)))
                   (pr-str (mapv :label (:windows v2))))
           (let [pi-block (first (tab-blocks pi-i))]
             (check! "after a reboot Rex resumes pi on its session (OSC 7577)"
@@ -793,7 +801,7 @@
         _ (spit (str bin "/pi") (str "#!" (fs/which "bb") "\n" (slurp (str (fs/path here "test" "rexg" "image_pi.bb")))))
         s (ts/start! {:root (str dir "/srv") :path-prepend bin})
         config (str dir "/ghostty-rex.edn")
-        _ (config! s config)
+        _ (config! s config [{:label "shell"} {:label "pi" :command ["pi"]}])
         project (str (:root s) "/projects/demo")
         _ (fs/create-dirs project)
         proc (p/process {:env (client-env s dir config) :dir here :err (str dir "/tty.log")}
@@ -808,7 +816,7 @@
         do! #(ts/rex! s "-C" "ghostty-rex" "do" %)
         first-look (fn [what letter]
                      (let [t0 (now) pos (size)]
-                       (do! "mx.tab.select_3")
+                       (do! "mx.tab.select_2")
                        (let [any (wait t0 pos (str (mark letter)) 300)
                              any (or any (wait t0 pos "loading this pane" 300))
                              ;; Wait past the budget, so a slow build shows its time
@@ -911,7 +919,7 @@
     (fs/set-posix-file-permissions (str bin "/emacs-bbh") "rwxr-xr-x")
     (let [s (ts/start! {:root (str dir "/srv") :path-prepend bin})
           config (str dir "/ghostty-rex.edn")
-          _ (config! s config)
+          _ (config! s config [{:label "shell"} {:label "bbh" :command ["emacs-bbh"]}])
           win (start-window! s dir config)]
       (try
         (let [sid (:session_id (wait-for 20000 #(session s "main")))

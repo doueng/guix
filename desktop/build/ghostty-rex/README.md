@@ -67,7 +67,7 @@ troubleshooting.
 
 ## Opening and rolling back
 
-Super+B or Super+Return opens it; Super+Return, E, D and G pick tabs 1 to 4
+Super+B or Super+Return opens it; Super+Return, E and G pick tabs 1 to 3
 (`mux-tab`). Hyprland, `mux-terminal`, keyleader and bbh's notifications
 reach it through desktop/lib/mux.clj.
 
@@ -78,8 +78,8 @@ reach it through desktop/lib/mux.clj.
 
 `desktop/configs/ghostty-rex/config.edn`, linked to
 `~/.config/ghostty-rex/config.edn`, has the keys: servers,
-leader file, term-nav, shell, and the `:startup` session (shell, bbh, pi and
-jjui tabs in ~/guix). `desktop/configs/ghostty-rex/ghostty` is loaded after
+leader file, term-nav, shell, and the `:startup` session (shell, bbh and
+jjui tabs in ~/guix; the bbh tab runs `bbh inbox`, the Inbox in Tern). `desktop/configs/ghostty-rex/ghostty` is loaded after
 your Ghostty config. It clears Ghostty's tab and split keys, so every key
 reaches the client, and keeps copy, paste and font size.
 
@@ -89,11 +89,11 @@ reaches the client, and keeps copy, paste and font size.
 - `make verify ONLY=ghostty-rex` (`test/rexg/verify.clj`, about 5 minutes): a real
   Ghostty on the hidden test display against a throwaway Rex server, through
   the parity list in docs/rex-parity.html: startup tabs and their programs,
-  `rex -C ghostty-rex do mx.tab.select_3` (Super+D), tiny fingers, mouse drag
+  `rex -C ghostty-rex do mx.tab.select_3` (Super+G), tiny fingers, mouse drag
   and wheel, rename, split cwd, resize, bare Ctrl+h and Ctrl+L (keyleader
   term-nav: focus moves left, a shell's screen clears), copy mode and search, Ctrl+Shift+V,
   project sessions, jjui and bbh's inbox layers, bbh say --from rex, session
-  rename, a desktop notification for a blocked agent, a simulated reboot, and
+  rename, a desktop notification for a blocked agent, a simulated reboot (Pi in an extra tab resumes), and
   switch timing: in a pty client, a pi tab holding a 24 MB image (as pi's
   inline screenshots make it) must paint within 300 ms of a project switch
   (`bb switch-timing` runs only this, in about a minute). Then Bombadil types into

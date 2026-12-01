@@ -15,9 +15,8 @@
   {:id "s" :label "Workspaces" :workspace-digits true}
   {:id "a" :label "Applications"
    :entries [{:id "t" :label "Terminal" :chord "Cmd+Return" :command ["~/.local/bin/mux-tab" "1"]}
-             {:id "e" :label "bbh (terminal tab 2)" :chord "Cmd+E" :command ["~/.local/bin/mux-tab" "2"]}
-             {:id "d" :label "Terminal tab 3" :chord "Cmd+D" :command ["~/.local/bin/mux-tab" "3"]}
-             {:id "g" :label "Terminal tab 4" :chord "Cmd+G" :command ["~/.local/bin/mux-tab" "4"]}
+             {:id "e" :label "bbh inbox (terminal tab 2)" :chord "Cmd+E" :command ["~/.local/bin/mux-tab" "2"]}
+             {:id "g" :label "jjui (terminal tab 3)" :chord "Cmd+G" :command ["~/.local/bin/mux-tab" "3"]}
              {:id "b" :label "Browser workspace" :chord "Cmd+U" :dispatch ["focus" {:workspace 2}]}
              {:id "c" :label "Open Chrome" :command ["~/.local/bin/chrome-unified"]}
              {:id "G" :label "Open Ghostty" :command ["ghostty"]}

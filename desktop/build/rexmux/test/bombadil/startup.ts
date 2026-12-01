@@ -1,6 +1,6 @@
 // Bombadil over `rexmux tty` started on an empty Rex server with the shipped
 // config (bb test:bombadil --spec startup): the :startup session's tabs and
-// tiny fingers. Stubs stand in for emacs-bbh, pi and jjui; each prints
+// tiny fingers. Stubs stand in for bbh (the Inbox) and jjui; each prints
 // "STUB <name>" and a line with a URL and a path, as the shell tab's fish does.
 import { always, eventually, next, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
@@ -8,8 +8,8 @@ import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 const ESC = "\x1b";
 // Alt+Space, the local prefix, as a terminal sends it.
 const AS = "\x1b ";
-const STARTUP = ["shell", "bbh", "pi", "jjui"];
-const PROGRAM: Record<string, string> = { bbh: "emacs-bbh", pi: "pi", jjui: "jjui" };
+const STARTUP = ["shell", "bbh", "jjui"];
+const PROGRAM: Record<string, string> = { bbh: "bbh inbox", jjui: "jjui" };
 // hints.rs ALPHABET: with at most 26 targets, target i has letter i.
 const ALPHABET = "asdfqwerzxcvjklmiuopghtybn";
 
@@ -72,7 +72,7 @@ const view = extract((s): View => {
 
 const v = () => view.current as View;
 
-// Startup: an empty server gets the four tabs, in Herdr's order.
+// Startup: an empty server gets the three tabs: shell, bbh, jjui.
 export const startupTabsAppear = eventually(() => appeared(v().labels)).within(30, "seconds");
 
 // Once there, they stay: nothing the client does drops or reorders them.
@@ -83,8 +83,7 @@ export const startupTabsStay = always(() => !v().allSeen || stays(v().labels));
 
 // Each program tab shows its program running.
 const runs = (tab: string) => () => v().active !== tab || v().hints > 0 || v().text.includes("STUB " + PROGRAM[tab]);
-export const bbhRunsEmacsBbh = always(now(() => v().active === "bbh").implies(eventually(runs("bbh")).within(20, "seconds")));
-export const piRunsPi = always(now(() => v().active === "pi").implies(eventually(runs("pi")).within(20, "seconds")));
+export const bbhRunsTheInbox = always(now(() => v().active === "bbh").implies(eventually(runs("bbh")).within(20, "seconds")));
 export const jjuiRunsJjui = always(now(() => v().active === "jjui").implies(eventually(runs("jjui")).within(20, "seconds")));
 
 // Tiny fingers: Alt+Space s l on a pane showing a URL labels at least it.
@@ -114,7 +113,7 @@ export const noTypedExecLine = always(() => !/exec \S*fish -l/.test(v().text));
 const key = (k: string) => ({ TypeText: { Regexp: k.replace(/[.\[\]()?*+|^$\\]/g, (c) => "\\" + c) } });
 
 export const normal = weighted([
-  [4, actions(() => [key(AS + "t1"), key(AS + "t2"), key(AS + "t3"), key(AS + "t4")])],
+  [4, actions(() => [key(AS + "t1"), key(AS + "t2"), key(AS + "t3")])],
   [2, actions(() => [key(AS + "tl"), key(AS + "th")])],
   [4, actions(() => [key(AS + "sl")])],
 ]).when(() => v().hints === 0);

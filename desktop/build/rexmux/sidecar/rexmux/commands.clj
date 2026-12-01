@@ -284,7 +284,7 @@ Router sees it as [routed to T12 W3 from rex]."
    {:id :session/last :title "Sessions: the previous one" :category "session" :source :local
     :run (fn [_ _] [[:session/last {}]])}
    {:id :session/project :title "Sessions: open a project" :category "session" :source :local
-    :doc "Pick a project directory; show its session, made with the startup tabs (shell, bbh, pi, jjui) there when missing. Alt+Space p p, as Herdr's sesh picker."
+    :doc "Pick a project directory; show its session, made with the startup tabs (shell, bbh, jjui) there when missing. Alt+Space p p, as Herdr's sesh picker."
     :run (fn [_ _]
            [[:ui/pick {:title "Project" :then :session/open-project :arg :dir
                        :items (mapv (fn [d] {:label (str (fs/file-name d) "  " d) :value d})

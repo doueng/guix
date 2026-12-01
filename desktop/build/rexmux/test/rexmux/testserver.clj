@@ -80,8 +80,10 @@
     (fs/delete-tree root)))
 
 (defn stubs!
-  "Stand-ins for the startup programs in DIR: emacs-bbh, pi and jjui each print
-  their name and arguments, then wait; nvim records the file it edits."
+  "Stand-ins for the startup programs in DIR: bbh (as in bbh inbox), jjui, and
+  emacs-bbh and pi for tests that open them, each print their name and
+  arguments, then wait, so no test starts the real Tern; nvim records the
+  file it edits."
   [dir]
   (fs/create-dirs dir)
   (let [f (str (fs/path dir "nvim"))
@@ -89,7 +91,7 @@
     (spit f (str "#!" (fs/which "bb") "\n(spit \"" root "/editor-args\" (pr-str *command-line-args*))\n"
                  "(spit \"" root "/editor-file\" (slurp (last *command-line-args*)))\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x"))
-  (doseq [n ["emacs-bbh" "pi" "jjui"]]
+  (doseq [n ["bbh" "emacs-bbh" "pi" "jjui"]]
     (let [f (str (fs/path dir n))]
       (spit f (str "#!" (fs/which "bb") "\n(println \"STUB " n "\" (clojure.string/join \" \" *command-line-args*))\n(println \"see https://example.com/" n " and /tmp/stub-" n "\")\n(flush)\n(Thread/sleep 100000000)\n"))
       (fs/set-posix-file-permissions f "rwxr-xr-x")))

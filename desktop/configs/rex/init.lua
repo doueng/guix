@@ -18,8 +18,9 @@ rex.set("resume.trust.bbh_emacs", {
   command = { "emacs", "--bbh-resume", rex.match.under("~/.local/share/bbh/conversations") },
 })
 
--- bbh inbox, the terminal frame on the bbh-super daemon where the Router and
--- the Workers live; they keep running in the daemon, and the frame reattaches.
+-- bbh inbox, the startup bbh tab: Tern on the Inbox (bbh.super.pane reports
+-- this for it), or with the emacs frontend a frame on the bbh-super daemon.
+-- The Router and the Workers live in the host, so either reattaches.
 rex.set("resume.trust.bbh_inbox", { command = { "bbh", "inbox" } })
 
 -- jjui, from desktop/bin/jjui.

@@ -117,8 +117,9 @@
                                     (sc/build-registry help (sc/read-config "../../configs/ghostty-rex/config.edn")))]
     (is (str/ends-with? (:leader-file config) "/.config/keybindings/leader.edn") "~ is expanded")
     (is (:term-nav config))
-    ;; The guix workspace's tabs, in order, so Super+Return E D G match.
-    (is (= ["shell" "bbh" "pi" "jjui"] (map :label (get-in config [:startup :windows]))))
+    ;; The guix workspace's tabs, in order, so Super+Return E G match 1 2 3.
+    (is (= ["shell" "bbh" "jjui"] (map :label (get-in config [:startup :windows]))))
+    (is (= ["bbh" "inbox"] (get-in config [:startup :windows 1 :command])) "the bbh tab is the Inbox, in Tern")
     (is (= "fish" (:shell config)) "blocks run fish")
     (doseq [id [:hints/open :pane/scrollback :pane/search :tab/rename :session/rename :session/last
                 :session/project :clipboard/paste :pane/resize-left]]

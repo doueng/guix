@@ -3,11 +3,12 @@
   (rexmux.testserver: its own HOME and socket, never yours) with this
   checkout's desktop/configs/rex/init.lua. Panes run the real launchers and
   reporters: Pi with desktop/pi/agent/extensions/rex-resume.ts on a session
-  file, desktop/bin/jjui on real jjui, cljsh, bbh inbox and rex-ssh over stub
-  emacsclient and ssh binaries, and a report as agent-shell.el makes for
-  emacs --bbh-resume. Then:
+  file, desktop/bin/jjui on real jjui, cljsh, bbh inbox (the Rex startup bbh
+  tab, which with the tern frontend execs Tern) and rex-ssh over stub tern
+  and ssh binaries, and a report as agent-shell.el makes for emacs
+  --bbh-resume. Then:
   - a power cut (the server dies first, then its programs): each comes back
-    in its pane and directory and reports again;
+    in its pane and directory and reports again, the Inbox in Tern;
   - rex server stop and start: each comes back again, a second generation;
   - a Pi whose session file is gone, an ssh the user quit and a jjui whose
     directory is gone come back as a plain shell.
@@ -57,7 +58,7 @@
         sess (str agent "/sessions/--proj--/2026-11-26T10-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
         conv (str root "/.local/share/bbh/conversations/20261126-100000-000")]
     (doseq [d [stubs proj (str agent "/extensions") (fs/parent sess) conv (str root "/jj")]] (fs/create-dirs d))
-    (doseq [n ["ssh" "emacsclient" "emacs"]] (stub! (str stubs "/" n)))
+    (doseq [n ["ssh" "emacsclient" "emacs" "tern"]] (stub! (str stubs "/" n)))
     (fs/copy (str checkout "/desktop/pi/agent/extensions/rex-resume.ts") (str agent "/extensions/rex-resume.ts"))
     (spit (str agent "/settings.json") "{\"quietStartup\": true}")
     (spit sess (json/generate-string {:type "session" :version 3 :id "11111111-2222-4333-8444-555555555555"
@@ -66,7 +67,7 @@
     (p/shell {:dir (str root "/jj") :out :string :err :string} "jj" "git" "init")
     (spit (str root "/.bash_profile")
           (str "export PATH=" stubs ":" checkout "/desktop/bin:" cljsh-bin ":" (System/getenv "PATH") "\n"
-               "export BBH_EMACS_SERVER=resume-e2e-none\n"))
+               "export BBH_EMACS_SERVER=resume-e2e-none BBH_FRONTEND=tern\n"))
     {:proj proj :sess sess :conv conv :jj (str root "/jj")}))
 
 (defn- start! [root]
@@ -120,6 +121,10 @@
         (reset! s (start! root))
         (check! "after a power cut each program is back in its pane and directory, and reported again"
                 (wait-for 20000 #(all-back? @s reporting h)) (pr-str (map #(vector (trusted @s (:block %)) (cwd @s (:block %))) reporting)))
+        (check! "after a power cut the bbh inbox is back in Tern"
+                ;; Tern runs as bbh with no arguments; the Emacs frontend's emacsclient has several.
+                (wait-for 10000 #(some #{"STUB bbh"} (map str/trim (str/split-lines (screen @s (:block (nth panes 2)))))))
+                (screen @s (:block (nth panes 2))))
         (check! "after a power cut Emacs is back on its bbh conversation"
                 (wait-for 10000 #(str/includes? (str/replace (screen @s (:block (last panes))) "\n" "") (str "STUB emacs --bbh-resume " (:conv h))))
                 (screen @s (:block (last panes))))

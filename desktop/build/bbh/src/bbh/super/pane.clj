@@ -254,11 +254,13 @@
 
 (defn- tern-attach!
   "Replace this process with Tern on the Inbox (T258), reported to Rex as
-  `bbh inbox` so a restart brings it back."
+  `bbh inbox` so a restart brings it back. Tern runs under the name bbh, the
+  report's program, which Rex matches the pane against; under tern Rex
+  refuses the report."
   []
   (some-> @#'emacs/lib-dir classpath/add-classpath)
   ((requiring-resolve 'resume/exec!) {:argv ["tern"] :env (assoc (into {} (System/getenv)) "TERN_BBH" "inbox")
-                                      :report {:argv ["bbh" "inbox"]} :arg0 "tern"}))
+                                      :report {:argv ["bbh" "inbox"]} :arg0 "bbh"}))
 
 (defn -main
   "bbh inbox opens the Inbox in the frontend bbh.super.frontend picks; the verbs are what its keys call."

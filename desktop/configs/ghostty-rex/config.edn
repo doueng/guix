@@ -22,15 +22,14 @@
  ;; The shell every new block runs; without it Rex uses the server's $SHELL,
  ;; which is bash when a script autostarted it.
  :shell "fish"
- ;; The session shown, made when the server lacks it. Super+Return, E, D and
- ;; G pick its tabs.
+ ;; The session shown, made when the server lacks it. Super+Return, E and G
+ ;; pick its tabs 1, 2 and 3 (mux-tab N).
  :startup {:label "main"
            :cwd "~/guix"
            :windows [{:label "shell"}
                      ;; After a restart Rex runs again what each program last
-                     ;; reported (OSC 7577, ~/.config/rex/init.lua): bbh and pi
-                     ;; their conversations, jjui itself. A tab left a bare
-                     ;; shell gets its :command again.
-                     {:label "bbh" :command ["emacs-bbh"]}
-                     {:label "pi" :command ["pi"]}
+                     ;; reported (OSC 7577, ~/.config/rex/init.lua): Tern on
+                     ;; the Inbox reports bbh inbox, jjui itself. A tab left a
+                     ;; bare shell gets its :command again.
+                     {:label "bbh" :command ["bbh" "inbox"]}
                      {:label "jjui" :command ["jjui"]}]}}

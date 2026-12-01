@@ -1,5 +1,5 @@
 #!/usr/bin/env bb
-;; mux-tab N: Super+Return, E, D and G. Focus the ghostty-rex window, open it
+;; mux-tab N: Super+Return, E and G, tabs 1 to 3. Focus the ghostty-rex window, open it
 ;; when there is none, or, when it is focused already, show its tab N. In
 ;; windows mode (T225), where each pane is a window, show tab N and focus it.
 
