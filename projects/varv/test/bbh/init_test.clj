@@ -161,6 +161,7 @@ case \"$*\" in *hang*) wait;; *) printf png > \"$out\";; esac
         (session/close! s)
         (when (fs/exists? log)
           (doseq [profile (str/split-lines (slurp log))]
+            ;; chrome-guard: ok, the pattern names this test's own profile.
             (p/shell {:continue true} "pkill" "-KILL" "-f" (str "fake-chrome " profile))
             (fs/delete-tree profile)))
         (fs/delete-if-exists (str "/tmp/bbh-shots/" name ".png"))
