@@ -172,6 +172,58 @@
           (hypr/arrange wm view wins "b" pl)
           (is (= 3 (count @joins)) "Rex has the focus: the group is built"))))))
 
+(defn- fake-group
+  "Hyprland's group as it acts on the steps: a join goes after the current
+  member, a focus makes a member current, move_window swaps it back."
+  [g ss]
+  (doseq [s ss]
+    (swap! g (fn [{:keys [order cur] :as st}]
+               (let [[k a b] s]
+                 (cond (and (= :join k) (nil? b)) {:order [a] :cur 0}
+                       (= :join k) {:order (vec (concat (take (inc cur) order) [a] (drop (inc cur) order))) :cur (inc cur)}
+                       (= "focus" k) (let [i (.indexOf ^java.util.List order (subs (:window a) 8))]
+                                       (if (neg? i) st (assoc st :cur i)))
+                       (= "group.move_window" k)
+                       (let [j (if (:forward a) (mod (inc cur) (count order)) (mod (dec cur) (count order)))]
+                         {:order (assoc order cur (order j) j (order cur)) :cur j})
+                       :else st)))))
+  #{})
+
+(deftest the-group-bar-reads-in-tab-order
+  ;; T271: tab 2 made from tab 1, then tab 3 made while tab 1 was shown and
+  ;; tab 4 from tab 3. Hyprland joins each after the shown member, so its
+  ;; bar read 1 3 4 2 while mx.tab.select_N goes by Rex's order.
+  (let [g (atom nil)
+        tab (fn [n] {:id (str "w" n) :tiles [{:block (str "t" n)}]})
+        ws {"t1" "0x1" "t2" "0x2" "t3" "0x3" "t4" "0x4"}
+        v (fn [n active] {:session "s" :active (str "w" active) :windows (mapv tab (range 1 (inc n)))})
+        run (fn [wm]
+              (reset! g nil)
+              (reduce (fn [prev [n active]] (hypr/arrange wm (v n active) ws (str "t" active) prev))
+                      nil [[1 1] [2 2] [2 1] [3 3] [4 4]]))
+        order (fn [] (mapv (fn [w] (subs w 2)) (:order @g)))]
+    (with-redefs [hypr/workspaces (constantly (zipmap (vals ws) (repeat "2")))
+                  hypr/focused-window (constantly "0x1")
+                  hypr/run-steps! (fn [_ ss] (fake-group g ss))]
+      (testing "Hyprland's joins alone give the person's order"
+        (with-redefs [hypr/group-members (constantly [])]
+          (run {:kind :hyprland})
+          (is (= ["1" "3" "4" "2"] (order)))))
+      (testing "the hub puts the group back in tab order"
+        (with-redefs [hypr/group-members (fn [_ _] (:order @g))]
+          (run {:kind :hyprland})
+          (is (= ["1" "2" "3" "4"] (order)))
+          (is (= "0x4" (get-in @g [:order (:cur @g)])) "the active tab is shown"))))))
+
+(deftest group-order-steps-sort-any-order
+  (let [g (atom nil)]
+    (doseq [p [["a" "b" "c" "d"] ["d" "c" "b" "a"] ["b" "d" "a" "c"] ["a" "c" "d" "b"]]]
+      (reset! g {:order p :cur 0})
+      (fake-group g (hypr/group-order-steps p ["a" "b" "c" "d"]))
+      (is (= ["a" "b" "c" "d"] (:order @g)) (pr-str p)))
+    (is (empty? (hypr/group-order-steps ["a" "b"] ["a" "b"])) "in order: nothing sent")
+    (is (= "hl.dsp.group.move_window({ forward = false })" (hypr/lua ["group.move_window" {:forward false}])))))
+
 (deftest a-handover-keeps-the-group-and-focus-when-rex-had-it
   ;; make refresh's rexg-panes handover (T218): every pane has a new window
   ;; while the person is still in an old one. The old windows count as Rex's,

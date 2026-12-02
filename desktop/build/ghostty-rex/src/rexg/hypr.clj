@@ -57,6 +57,31 @@
      :hidden (set (mapcat rest-of (remove #(= % active) tabs)))
      :focus (or (wins focus) (some-> active :tiles first :block wins))}))
 
+(defn group-order-steps
+  "The dispatches that put the group's members ACTUAL (Hyprland's order) in
+  the order WANTED (the plan's :group, Rex's tab order), so the group bar's
+  Nth window is Rex's tab N, the one mx.tab.select_N goes to. Hyprland puts
+  a joining window after the group's current member, not last, so a tab
+  made while an earlier one was shown lands in the middle (T271). Each
+  window, first to last, is focused (which makes it the group's current
+  member) and swapped back to its place; it never sits at the front when
+  swapped, so Hyprland's wrap-around never applies. Windows in ACTUAL that
+  the plan lacks end up after the rest."
+  [actual wanted]
+  (let [actual (vec actual)
+        wanted (filterv (set actual) wanted)]
+    (loop [order actual i 0 out []]
+      (if (>= i (count wanted))
+        out
+        (let [w (nth wanted i)
+              j (.indexOf ^java.util.List order w)]
+          (if (= i j)
+            (recur order (inc i) out)
+            (recur (vec (concat (subvec order 0 i) [w] (subvec order i j) (subvec order (inc j))))
+                   (inc i)
+                   (into (conj out ["focus" {:window (str "address:" w)}])
+                         (repeat (- j i) ["group.move_window" {:forward false}])))))))))
+
 (defn- lua-value [v]
   (cond (map? v) (str "{ " (str/join ", " (for [[k x] (sort-by (comp name key) v)] (str (name k) " = " (lua-value x)))) " }")
         (string? v) (str "\"" (str/escape v {\" "\\\"" \\ "\\\\"}) "\"")
@@ -209,6 +234,15 @@
     true
     (contains? (set wins) (focused-window wm))))
 
+(defn group-members
+  "The members of the group window W is in, in Hyprland's order; [] when
+  unknown or under another window manager."
+  [wm w]
+  (try (case (:kind wm)
+         :hyprland (:grouped (get (clients) w) [])
+         [])
+       (catch Exception _ [])))
+
 (defn run-steps!
   "Run the steps SS; returns the windows whose join Hyprland refused."
   [wm ss]
@@ -316,6 +350,19 @@
                ;; neighbours are not where they will be) stays out of the
                ;; group, so the next arrange tries it again; :retry asks for one.
                next (cond-> next (seq failed) (update :group #(filterv (complement failed) %)))]
+           ;; Hyprland orders the group by when and where each window
+           ;; joined: put it back in tab order, then Rex's pane gets the focus.
+           (when (and ours? (= :hyprland (:kind wm)) (< 1 (count (:group next)))
+                      (or (some #(= :join (first %)) ss) (not= (:group prev) (:group next))))
+             (let [rs (try (group-order-steps (group-members wm (first (:group next))) (:group next))
+                           (catch Exception _ nil))]
+               (when (seq rs)
+                 (try (run-steps! wm (cond-> (vec rs)
+                                        ;; The group shows the active tab again.
+                                        (:active next) (conj ["focus" {:window (addr (:active next))}])
+                                        (and (:focus next) (not= (:focus next) (:active next)))
+                                        (conj ["focus" {:window (addr (:focus next))}])))
+                      (catch Exception _ nil)))))
            (with-meta next {:home (or (home-workspace wm shown) home) :retry (boolean (seq failed))})))))))
 
 (defn events!
