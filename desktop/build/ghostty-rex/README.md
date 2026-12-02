@@ -58,9 +58,12 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   move a Rex window), and windows it opens after a restart, a reboot or a
   pane made again map there through a Hyprland window rule, silently and
   without focus. The hub moves the focus only while a Rex window has it, so a
-  restart never pulls you off Chrome; the tabs' group is rebuilt when you go
-  back to Rex, since a Hyprland group join needs the workspace shown and takes
-  the focus. Super+Return or Super+B starting Rex focuses it
+  restart never pulls you off Chrome. A Hyprland group join takes the focus, so
+  a window that should join the tabs' group while you are elsewhere (a tab an
+  agent opened, the windows after a restart) waits hidden on special:rexg and
+  joins when you go back to Rex. The hub sends each placement to Hyprland as
+  one Lua batch (`hyprctl eval`), which it runs between two frames, so the
+  windows never show half placed (T277). Super+Return or Super+B starting Rex focuses it
   (`GHOSTTY_REX_FOCUS=1`). The river session keeps it in riverwm
   (`:remember` in desktop/configs/river/wm.edn).
 - **Other clients** (T248): Rex sizes a pane by the client that owns it, and
@@ -150,6 +153,12 @@ reaches the client, and keeps copy, paste and font size.
   back on 2, the focus on Chrome and workspace 1 shown, on the hidden display's sway
   and in a nested Hyprland hidden on a special workspace of yours (`--only sway|hyprland`);
   there the startup tabs must be one group again once you go to workspace 2.
+- Steady windows: `bb verify:steady` (make verify, about a minute), in a nested
+  Hyprland: Rex's tabs are a group on workspace 1, a stand-in for Chrome has the
+  focus on 2, and the check samples every Rex window's place across each switch back
+  to 1 (from before the switch, since Hyprland keeps a hidden workspace's layout):
+  with nothing changed, after an agent opened a tab, after M-x Client: reload, and
+  across a project switch and back. Any window that moves fails it (T277).
 - Reconnect: `bb verify:reconnect` (make test) runs the windows hub with no display
   against a throwaway server. It stops the server under the hub, and it simulates a
   logout that leaves the old server holding the saved sessions with no socket. Each

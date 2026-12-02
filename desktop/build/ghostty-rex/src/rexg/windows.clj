@@ -786,9 +786,14 @@
                 :hello (let [[slot size c] xs]
                          (log "hello" slot size)
                          (swap! app #(-> % (assoc-in [:relays slot] c) (assoc-in [:sizes slot] size)
+                                         (update :titles dissoc slot)
                                          (update :slots slots/adopt slot)))
                          ;; The window manager finds the window by the title its
                          ;; relay gave it, before the pane's own title replaces it.
+                         ;; A window that outlived the last hub (M-x Client: reload)
+                         ;; has its pane's title: name it so again, or this hub never
+                         ;; knows where it is and places none of the session (T277).
+                         (when wm (send! c \w (title-bytes (str "rexg-slot " slot))))
                          (if wm
                            (future (put! [:win slot c (hypr/find-window wm class (str "rexg-slot " slot))]))
                            (put! [:win slot c nil])))

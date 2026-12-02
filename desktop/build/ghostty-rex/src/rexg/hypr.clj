@@ -109,9 +109,10 @@
         anchor (or (first (filter grouped (:group next))) (first joins))
         leaves (filter grouped (concat (:tiled next) (:hidden next)))]
     (concat
+     ;; Out of the group first: moving a grouped window moves its group.
+     (for [w leaves] ["window.move" {:out_of_group true :window (addr w)}])
      (for [w to-hide] ["window.move" {:workspace hidden :follow false :window (addr w)}])
      (when home (for [w to-show] ["window.move" {:workspace (str home) :follow false :window (addr w)}]))
-     (for [w leaves] ["window.move" {:out_of_group true :window (addr w)}])
      ;; The group's first member makes it; each one after joins it (join!).
      (for [w joins] [:join w (when (not= w anchor) anchor)])
      (when (and (:active next) (not= (:active next) (:active prev)) (not= (:active next) (:focus next)))
@@ -133,31 +134,102 @@
                             :ws-name (get-in c [:workspace :name])
                             :grouped (vec (:grouped c))}])))
 
-(defn dispatch!
-  "Run one dispatcher; false when Hyprland refused it."
-  [d]
-  (let [out (try (str/trim (hyprctl "dispatch" (lua d))) (catch Exception e (ex-message e)))]
-    (= "ok" out)))
-
 (defn- lua-string [s] (str "\"" (str/escape (str s) {\" "\\\"" \\ "\\\\"}) "\""))
 
-(defn join!
-  "Put window W into the group G is in, or make W a group when G is nil.
-  Hyprland joins a window to the group beside it in a direction, so try each
-  until it holds."
-  [w g]
-  (if (nil? g)
-    (or (seq (:grouped (get (clients) w)))
-        (dispatch! ["group.toggle" {:window (addr w)}]))
-    ;; The join moves the focused window: W first (arrange gives the focus
-    ;; back to Rex's pane after).
-    (loop [[d & more] ["l" "r" "u" "d"]]
-      (if-not d
-        false
-        (do (dispatch! ["focus" {:window (addr w)}])
-            (dispatch! ["window.move" {:into_group d :window (addr w)}])
-            (or (boolean (some #{w} (:grouped (get (clients) g))))
-                (recur more)))))))
+(def ^:private lua-prelude
+  ;; join: put W into the group G is in, or make W a group when G is nil.
+  ;; Hyprland joins a window to the group beside it in a direction, so try
+  ;; each until it holds; the join focuses W (the batch gives the focus back
+  ;; to Rex's pane after). order: what group-order-steps does, reading the
+  ;; group as it is by then.
+  "local function A(w) return 'address:' .. w end
+local function grp(w) local x = hl.get_window(A(w)); return x and x.group end
+local refused = {}
+local function rex_has_focus(mine)
+  if mine == nil then return true end
+  local a = hl.get_active_window()
+  if a ~= nil then return mine[a.address] == true end
+  local ws = hl.get_active_workspace()
+  if ws == nil then return false end
+  for _, w in ipairs(hl.get_windows()) do
+    if mine[w.address] and w.workspace ~= nil and w.workspace.name == ws.name then return true end
+  end
+  return false
+end
+local OURS = rex_has_focus(MINE)
+local function focus(w) if OURS then hl.dispatch(hl.dsp.focus({ window = A(w) })) end end
+local function join(w, g)
+  if g ~= nil then
+    local x, y = grp(w), grp(g)
+    if x ~= nil and y ~= nil and x == y then return end
+    if not OURS then refused[#refused + 1] = w; return end
+  end
+  if g == nil then
+    if grp(w) == nil then hl.dispatch(hl.dsp.group.toggle({ window = A(w) })) end
+    if grp(w) == nil then refused[#refused + 1] = w end
+    return
+  end
+  for _, d in ipairs({ 'l', 'r', 'u', 'd' }) do
+    hl.dispatch(hl.dsp.focus({ window = A(w) }))
+    hl.dispatch(hl.dsp.window.move({ into_group = d, window = A(w) }))
+    local x, y = grp(w), grp(g)
+    if x ~= nil and y ~= nil and x == y then return end
+  end
+  refused[#refused + 1] = w
+end
+local function order(wanted)
+  local g = grp(wanted[1])
+  if g == nil or not OURS then return end
+  local want = {}
+  for _, w in ipairs(wanted) do
+    local x = grp(w)
+    if x ~= nil and x == g then want[#want + 1] = w end
+  end
+  for i, w in ipairs(want) do
+    local j
+    for k, m in ipairs(grp(w).members) do if m.address == w then j = k end end
+    if j and j > i then
+      hl.dispatch(hl.dsp.focus({ window = A(w) }))
+      for _ = 1, j - i do hl.dispatch(hl.dsp.group.move_window({ forward = false })) end
+    end
+  end
+end
+")
+
+(defn batch-lua
+  "Steps SS as one Lua chunk for hyprctl eval: [path args] dispatches,
+  [:join w g] and [:order wanted]. Hyprland runs it in one go and draws no
+  frame in between, so a window that joins the group never shows beside it
+  (T277). MINE, the session's windows, guards the focus: when the person is
+  elsewhere by the time it runs (they switched away while the hub placed),
+  it focuses nothing and refuses the joins, which focus, for the next try.
+  Without MINE (asked to raise Rex) it focuses. A refused join ends it with
+  an error naming the windows."
+  ([ss] (batch-lua ss nil))
+  ([ss mine]
+   (let [q #(lua-value (str %))]
+     (str (if mine
+            (str "local MINE = { " (str/join ", " (for [w mine] (str "[" (q w) "] = true"))) " }\n")
+            "local MINE = nil\n")
+          lua-prelude
+          (str/join "\n" (for [[k a b] ss]
+                             (case k
+                               :join (str "join(" (q a) ", " (if b (q b) "nil") ")")
+                               :order (str "order({ " (str/join ", " (map q a)) " })")
+                               "focus" (str "focus(" (q (subs (:window a) (count "address:"))) ")")
+                               (str "hl.dispatch(" (lua [k a]) ")"))))
+          "\nif #refused > 0 then error('rexg-refused ' .. table.concat(refused, ' ')) end\n"))))
+
+(defn- run-batch!
+  "Run steps SS in Hyprland at once; the windows whose join it refused."
+  [ss mine]
+  (let [{:keys [out err]} (p/sh "hyprctl" "eval" (batch-lua ss mine))
+        out (str/trim (str out err))]
+    (cond (= "ok" out) #{}
+          :else (if-let [[_ ws] (re-find #"rexg-refused ([0-9a-fx ]+)" out)]
+                  (set (str/split (str/trim ws) #" "))
+                  ;; Hyprland ran none of it: every join waits for the retry.
+                  (set (keep (fn [[k w]] (when (= :join k) w)) ss))))))
 
 ;; ---- sway, for the hidden test display ----
 
@@ -216,6 +288,16 @@
      (or (when (seq names) (reduce (fn [best n] (if (> (counts n) (counts best)) n best)) names))
          (when (= :fake (:kind wm)) (some-> (:home wm) str))))))
 
+(defn grouping
+  "Each window's group, in Hyprland's order: {window [member ..]}, only the
+  grouped ones; {} when unknown or under another window manager."
+  [wm]
+  (try (case (:kind wm)
+         :hyprland (into {} (for [[a c] (clients) :when (seq (:grouped c))] [a (:grouped c)]))
+         :fake (or (some-> (:grouping wm) deref) {})
+         {})
+       (catch Exception _ {})))
+
 (defn focused-window
   "The window that has the focus: an address, a sway con id, or :fake's :focused."
   [wm]
@@ -226,22 +308,28 @@
          nil)
        (catch Exception _ nil)))
 
+(defn shown-workspace
+  "The name of the workspace Hyprland shows, or nil."
+  [wm]
+  (try (case (:kind wm)
+         :hyprland (:name (json/parse-string (hyprctl "-j" "activeworkspace") true))
+         :fake (:shown wm)
+         nil)
+       (catch Exception _ nil)))
+
 (defn focused-ours?
-  "Whether one of WINS has the focus. A fake window manager with no
-  :focused counts as focused, as tests of the plan assume."
+  "Whether one of WINS has the focus, or no window has it and one of WINS
+  is on the workspace shown (as after the focused window closed in a
+  project switch): focusing it then pulls the person nowhere. A fake window
+  manager with no :focused counts as focused, as tests of the plan assume."
   [wm wins]
   (if (and (= :fake (:kind wm)) (not (contains? wm :focused)))
     true
-    (contains? (set wins) (focused-window wm))))
-
-(defn group-members
-  "The members of the group window W is in, in Hyprland's order; [] when
-  unknown or under another window manager."
-  [wm w]
-  (try (case (:kind wm)
-         :hyprland (:grouped (get (clients) w) [])
-         [])
-       (catch Exception _ [])))
+    (let [f (focused-window wm)]
+      (or (contains? (set wins) f)
+          (and (nil? f)
+               (when-let [ws (shown-workspace wm)]
+                 (let [wsm (workspaces wm)] (boolean (some #(= ws (get wsm %)) wins)))))))))
 
 (defn- sway-window-rect [id]
   (let [t (sway-tree)
@@ -270,13 +358,12 @@
          nil)
        (catch Exception _ nil)))
 
-(defn run-steps!
-  "Run the steps SS; returns the windows whose join Hyprland refused."
+(defn- run-each!
+  "Run the steps SS one by one, under sway or a fake window manager."
   [wm ss]
   (reduce
    (fn [failed s]
     (let [ok (case (:kind wm)
-               :hyprland (if (= :join (first s)) (join! (second s) (nth s 2)) (dispatch! s))
                ;; sway has no groups or special workspaces: only focus and
                ;; moves between real workspaces.
                :sway (let [[k {:keys [window workspace]}] s
@@ -290,6 +377,19 @@
       (when-let [log (:log-fn wm)] (log "wm" (pr-str s) (if ok "ok" "refused")))
       (cond-> failed (and (not ok) (= :join (first s))) (conj (second s)))))
    #{} ss))
+
+(defn run-steps!
+  "Run the steps SS; returns the windows whose join Hyprland refused.
+  Hyprland runs them all in one batch (batch-lua)."
+  [wm ss]
+  (if (= :hyprland (:kind wm))
+    (if (empty? ss)
+      #{}
+      (let [failed (run-batch! ss (:mine wm))]
+        (when-let [log (:log-fn wm)]
+          (doseq [s ss] (log "wm" (pr-str s) (if (and (= :join (first s)) (failed (second s))) "refused" "ok"))))
+        failed))
+    (run-each! wm ss)))
 
 ;; ---- where the session lives, across restarts ----
 
@@ -346,51 +446,64 @@
   of the session's windows has it, so a restart never pulls the person away."
   ([wm view wins focus prev] (arrange wm view wins focus prev nil))
   ([wm view wins focus prev {:keys [remembered raise? ours]}]
-   (let [next (placement view wins focus)]
-     (if (and (= next prev) (not raise?))
+   (let [full (placement view wins focus)]
+     (if (and (= full prev) (not raise?))
        prev
-       (let [known (into (set (:group prev)) (concat (:tiled prev) (:hidden prev)))
+       (let [hypr? (= :hyprland (:kind wm))
+             ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
+             ;; Windows in one group with a tab of the plan's are in the
+             ;; group, whatever the last plan says: a hub after M-x Client:
+             ;; reload starts with none, and Hyprland's auto_group puts a
+             ;; window that opens beside the focused tab in it. Tabs stay,
+             ;; others leave.
+             actual (grouping wm)
+             together? (fn [w] (some (set (:group full)) (remove #{w} (get actual w))))
+             prev (if-let [more (seq (remove (set (:group prev))
+                                             (filter together? (concat (:group full) (:tiled full) (:hidden full)))))]
+                    (update prev :group #(vec (concat % more)))
+                    prev)
+             grouped (set (:group prev))
+             ;; A join focuses the window, so while another window has the
+             ;; focus the windows that would join the group wait hidden, not
+             ;; tiled beside it: there they would show when the person comes
+             ;; back and then jump into the group (T277). The first of a new
+             ;; group founds it now: that takes no focus.
+             wait (when (and hypr? (not ours?))
+                    (let [joins (remove grouped (:group full))]
+                      (set (if (some grouped (:group full)) joins (rest joins)))))
+             next (cond-> full
+                    (seq wait) (-> (update :group #(filterv (complement wait) %))
+                                   (update :hidden into wait)))
+             known (into grouped (concat (:tiled prev) (:hidden prev)))
              shown (vec (concat (:group next) (:tiled next)))
              wsm (workspaces wm)
              home (or (home-workspace wm (filter known shown) wsm) remembered (home-workspace wm shown wsm))
-             ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
              ss (concat (when home
                           (for [w (remove known shown) :when (not= home (get wsm w))]
                             ["window.move" {:workspace (str home) :follow false :window (addr w)}]))
                         (steps prev next home)
                         (when (and raise? (:focus next)) [["focus" {:window (addr (:focus next))}]]))
-             ;; Hyprland joins a group only on a shown workspace, and the
-             ;; join focuses the window: the joins wait until the session
-             ;; has the focus, when the person comes back to it.
-             defer? (and (not ours?) (= :hyprland (:kind wm)) (some #(= :join (first %)) ss))
-             ss (cond->> ss
-                  (not ours?) (remove #(= "focus" (first %)))
-                  defer? (remove #(= :join (first %))))
-             next (cond-> next defer? (assoc :group (filterv (set (:group prev)) (:group next))))
-             ;; A join moves the focus: Rex's pane gets it back last.
+             ss (cond->> ss (not ours?) (remove #(= "focus" (first %))))
+             joined? (some #(= :join (first %)) ss)
+             ;; Hyprland orders the group by when and where each window
+             ;; joined: put it back in tab order, then the group shows the
+             ;; active tab and Rex's pane gets the focus, which a join moves.
+             order? (and ours? hypr? (< 1 (count (:group next))) (or joined? (not= (:group prev) (:group next))))
              ss (cond-> (vec ss)
-                  (and ours? (:focus next) (some #(= :join (first %)) ss)
-                       (not= ["focus" {:window (addr (:focus next))}] (last ss)))
-                  (conj ["focus" {:window (addr (:focus next))}]))]
-         (let [failed (try (run-steps! wm ss) (catch Exception _ #{}))
-               ;; A refused join (during a workspace switch's animation the
-               ;; neighbours are not where they will be) stays out of the
-               ;; group, so the next arrange tries it again; :retry asks for one.
-               next (cond-> next (seq failed) (update :group #(filterv (complement failed) %)))]
-           ;; Hyprland orders the group by when and where each window
-           ;; joined: put it back in tab order, then Rex's pane gets the focus.
-           (when (and ours? (= :hyprland (:kind wm)) (< 1 (count (:group next)))
-                      (or (some #(= :join (first %)) ss) (not= (:group prev) (:group next))))
-             (let [rs (try (group-order-steps (group-members wm (first (:group next))) (:group next))
-                           (catch Exception _ nil))]
-               (when (seq rs)
-                 (try (run-steps! wm (cond-> (vec rs)
-                                        ;; The group shows the active tab again.
-                                        (:active next) (conj ["focus" {:window (addr (:active next))}])
-                                        (and (:focus next) (not= (:focus next) (:active next)))
-                                        (conj ["focus" {:window (addr (:focus next))}])))
-                      (catch Exception _ nil)))))
-           (with-meta next {:home (or (home-workspace wm shown) home) :retry (boolean (seq failed))})))))))
+                  order? (into (cond-> [[:order (:group next)]]
+                                 (:active next) (conj ["focus" {:window (addr (:active next))}]))))
+             to-focus ["focus" {:window (addr (:focus next))}]
+             ss (cond-> ss
+                  (and ours? (:focus next) (or joined? order?) (not= to-focus (peek ss)))
+                  (conj to-focus))
+             _ (when-let [log (:log-fn wm)]
+                 (when (or (seq wait) (seq ss)) (log "place" (if ours? "with Rex focused" "while away") (pr-str {:wait wait}))))
+             failed (try (run-steps! (cond-> wm (not raise?) (assoc :mine (set (concat (vals wins) ours)))) ss)
+                         (catch Exception _ #{}))
+             ;; A refused join stays out of the group, so the next arrange
+             ;; tries it again; :retry asks for one.
+             next (cond-> next (seq failed) (update :group #(filterv (complement failed) %)))]
+         (with-meta next {:home (or (home-workspace wm shown) home) :retry (boolean (seq failed))}))))))
 
 (defn events!
   "Call (on-focus window) from a thread whenever Hyprland focuses a window,

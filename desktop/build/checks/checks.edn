@@ -63,7 +63,7 @@
           "cd desktop/build/ghostty-rex && bb verify:panes" "cd desktop/build/ghostty-rex && bb compare:panes"
           "cd desktop/build/ghostty-rex && bb verify:owner" "cd desktop/build/ghostty-rex && bb verify:placement"
           "cd desktop/build/ghostty-rex && bb verify:tabkeys" "cd desktop/build/ghostty-rex && bb verify:panes-reload"
-          "cd desktop/build/ghostty-rex && bb verify:hints"
+          "cd desktop/build/ghostty-rex && bb verify:hints" "cd desktop/build/ghostty-rex && bb verify:steady"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
   ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the
   ;; launchers and the trust rules, against a throwaway Rex server.
@@ -138,7 +138,7 @@
   {:name "chrome guard"
    :paths ["desktop/build/chrome-guard/**" "desktop/build/keybindings/chrome-*" "desktop/build/hypr/*-check.bb"
            "desktop/build/chrome/ext-reload/test.mjs" "desktop/build/chrome/*/bb.edn" "desktop/build/rex-chrome/test/**"
-           "desktop/build/ghostty-rex/test/rexg/{chrome_verify,placement_e2e}.clj" "desktop/build/river/test/**"]
+           "desktop/build/ghostty-rex/test/rexg/{chrome_verify,placement_e2e,steady_e2e}.clj" "desktop/build/river/test/**"]
    :checks ["make lint" "bb desktop/build/chrome-guard/guard.bb --self-test"]
    :slow ["bb desktop/build/chrome-guard/guard.bb"]}
   {:name "chrome launch"

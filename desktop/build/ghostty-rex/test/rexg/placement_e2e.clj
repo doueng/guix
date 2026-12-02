@@ -134,8 +134,11 @@
   ;; Gone before the next hub asks: a dying one would take its first window.
   (wait-for 5000 #(not (zero? (:exit (p/sh "pgrep" "-f" (str "rexg-panes --open " sock)))))))
 
-(defn- placed? [wm n]
-  (let [ws (rex-windows wm)] (when (<= n (count ws)) ws)))
+(defn- placed?
+  "N Rex windows, shown or (in Hyprland, those that wait to join the group
+  until the person comes back, T277) hidden."
+  [wm n]
+  (let [ws (all-rex wm)] (when (<= n (count ws)) ws)))
 
 (defn- check-back! [wm what]
   (let [ws (wait-for 30000 #(placed? wm 3))
@@ -145,7 +148,7 @@
     ;; Let the hub place them; a move after the windows map would show here.
     (Thread/sleep 2500)
     (let [ws (rex-windows wm)]
-      (check! (str tag ", every Rex window is back on workspace 2")
+      (check! (str tag ", every shown Rex window is back on workspace 2")
               (and (seq ws) (every? #(= "2" (:ws %)) ws)) (pr-str (map (juxt :id :ws) (all-rex wm)))))
     (check! (str tag ", focus stays on Chrome") (= chrome (:class (focused wm))) (pr-str (select-keys (focused wm) [:class :ws])))
     (check! (str tag ", workspace 1 is still shown") (= "1" ((:shown-ws wm))) ((:shown-ws wm)))
@@ -154,7 +157,7 @@
     (when (= "hyprland" (:name wm))
       ((:show-ws! wm) 2)
       (check! (str tag ", on workspace 2 the startup tabs are one group again")
-              (wait-for 10000 #(let [ws (rex-windows wm)] (and (seq ws) (every? (fn [w] (= (count ws) (:grouped w))) ws))))
+              (wait-for 10000 #(let [ws (rex-windows wm)] (and (= 3 (count ws)) (every? (fn [w] (= (count ws) (:grouped w))) ws))))
               (pr-str (map (juxt :id :grouped) (rex-windows wm))))
       ((:show-ws! wm) 1)
       (some->> ((:windows wm)) (some #(when (= chrome (:class %)) %)) ((:focus! wm)))
