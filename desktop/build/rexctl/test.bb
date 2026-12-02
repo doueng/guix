@@ -50,7 +50,11 @@
   (is (r/at-prompt? {:child {:pid 1 :name "fish"} :foreground {:pid 1 :name "fish"}}))
   (is (not (r/at-prompt? {:child {:pid 1 :name "fish"} :foreground {:pid 2 :name "make"}})))
   (is (not (r/at-prompt? {:child {:pid 1 :name "pi"} :foreground {:pid 1 :name "pi"}})) "a pane started on a program")
-  (is (not (r/at-prompt? {:last_exit {:exit_code 0}})) "an exited pane has no prompt"))
+  (is (not (r/at-prompt? {:last_exit {:exit_code 0}})) "an exited pane has no prompt")
+  (is (r/at-prompt? {:child {:pid 1 :name "fbb" :argv0 "cljsh"} :foreground {:pid 1 :name "fbb" :argv0 "cljsh"}})
+      "cljsh, which runs as fbb with argv0 cljsh (T274)")
+  (is (r/at-prompt? {:child {:pid 1 :name "bash" :argv0 "-bash"} :foreground {:pid 1 :name "bash" :argv0 "-bash"}}) "a login shell")
+  (is (not (r/at-prompt? {:child {:pid 1 :name "fbb" :argv0 "bbh"} :foreground {:pid 1 :name "fbb" :argv0 "bbh"}})) "another bb program"))
 
 (deftest app-pick
   (let [app (fn [id label pid] {:client_id id :info {:kind "app" :name "ghostty-rex" :label label}

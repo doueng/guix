@@ -9,7 +9,8 @@
   pwd_changed events; and :app, the app an agent in it reported (OSC 7501)."
   (:require [clojure.string :as str]))
 
-(def shells #{"fish" "bash" "zsh" "sh" "dash" "nu" "ksh" "tcsh" "elvish" "xonsh"})
+;; cljsh (T274) runs as fbb with argv0 cljsh, which program names it by.
+(def shells #{"fish" "bash" "zsh" "sh" "dash" "nu" "ksh" "tcsh" "elvish" "xonsh" "cljsh"})
 
 (defn- basename [p] (last (str/split (str p) #"/")))
 

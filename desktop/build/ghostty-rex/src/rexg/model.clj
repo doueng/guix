@@ -476,11 +476,12 @@
   ([m srv block window process] (revive m srv block window process true))
   ([m srv block window process confirmed]
    (let [spec (startup-window m window)
-         fg (get-in process [:foreground :name] "")
+         ;; By argv0 too: cljsh runs as fbb (T274).
+         fg (or (names/program (:foreground process)) "")
          bare (or (nil? (get-in process [:child :pid])) (= (get-in process [:child :pid]) (get-in process [:foreground :pid])))
          shell (or (:shell m) "fish")
          argv (when spec (:command spec))
-         replace? (and (#{"bash" "sh" "zsh" "fish" "dash"} fg) bare
+         replace? (and (#{"bash" "sh" "zsh" "fish" "dash" "cljsh"} fg) bare
                        (or argv (not= fg (last (str/split shell #"/")))))
          v (get-in m [:servers srv :view])
          sid (:session v)

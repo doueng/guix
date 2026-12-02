@@ -1,6 +1,5 @@
 (define-module (engstrand packages cljsh)
   #:use-module (engstrand packages assets)
-  #:use-module (engstrand packages babashka)
   #:use-module (engstrand packages fastbb)
   #:use-module (gnu packages bash)
   #:use-module (guix build-system copy)
@@ -9,15 +8,10 @@
   #:use-module ((guix licenses) #:prefix license:))
 
 ;; cljsh, a Clojure shell on bb that passes data like Nushell (T247).
-;; Built from the checkout, like second-brain; not the login shell.
+;; Built from the checkout, like second-brain. It is the shell new Rex,
+;; Ghostty and Emacs terminals open (T274), not the login shell: cljsh -c takes
+;; Clojure, and scripts, ssh and services expect POSIX from the login shell.
 (define %checkout (checkout-dir "CLJSH_DIR" "cljsh"))
-
-;; The runtime the cljsh command runs on. Interactive cljsh needs JLine's line
-;; editor (raw mode, vi keys, widgets, Parser$ParseContext), and fastbb's JLine
-;; is a dumb line reader, so cljsh died at start once bb became fastbb (T256
-;; stage 5; T252 o4845). Its tests, which read no terminal, stay on %bb. Set
-;; this to %bb once fastbb edits lines.
-(define %cljsh-bb babashka)
 
 (define (source-file? file stat)
   (let ((rel (if (string-prefix? %checkout file)
@@ -60,7 +54,8 @@
             (lambda _
               (let ((bin (string-append #$output "/bin/cljsh")))
                 (mkdir-p (dirname bin))
-                ;; Through the switch (T256) the route picks the runtime,
+                ;; cljsh runs on %bb, fastbb, since it has its own line editor (T269);
+                ;; through the switch (T256) the route picks the runtime,
                 ;; and bash's exec -a keeps argv[0] cljsh either way.
                 (call-with-output-file bin
                   (lambda (port)
@@ -72,9 +67,9 @@ exec -a cljsh \"$bb\" \"${args[@]}\" \"$@\"~%"
                                 #$bash-minimal #$output #$%bb)
                         (format port "#!~a/bin/bash
 exec -a cljsh ~a/bin/bb -cp ~a/share/cljsh/src -m cljsh.main \"$@\"~%"
-                                #$bash-minimal #$%cljsh-bb #$output))))
+                                #$bash-minimal #$%bb #$output))))
                 (chmod bin #o555)))))))
-    (inputs (list %bb %cljsh-bb bash-minimal))
+    (inputs (list %bb bash-minimal))
     (supported-systems '("aarch64-linux"))
     (synopsis "Clojure shell that passes data between commands")
     (description "cljsh is an interactive shell on bb: a line starting with

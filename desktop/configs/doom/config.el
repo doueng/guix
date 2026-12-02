@@ -8,8 +8,11 @@
       confirm-kill-processes nil)
 (global-set-key [remap delete-frame] nil)
 
+;; M-x shell is comint, a dumb terminal, so it keeps fish.  Ghostel, a real
+;; terminal, opens cljsh (T274); without cljsh on PATH it opens fish.
 (let ((interactive-shell (or (executable-find "fish") shell-file-name)))
-  (setq-default explicit-shell-file-name interactive-shell))
+  (setq-default explicit-shell-file-name interactive-shell)
+  (setq ghostel-shell (or (executable-find "cljsh") interactive-shell)))
 
 
 (defvar eng/doom-config-dir

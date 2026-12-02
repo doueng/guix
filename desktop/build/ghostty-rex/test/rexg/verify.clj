@@ -42,6 +42,7 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [rexg.model :as model]
+            [rexg.names :as names]
             [rexmux.testserver :as ts]))
 
 (def ^:private here (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
@@ -93,8 +94,11 @@
 
 (defn- session [s label] (some #(when (= label (:label %)) %) (:sessions (api s "session.list"))))
 (defn- view [s sid] (api s "session.view" {:session_id sid}))
-(defn- foreground [s sid block]
-  (get-in (api s "block.method" {:session_id sid :block_id block :method "process"}) [:foreground :name]))
+(defn- foreground
+  "The program in BLOCK's foreground as a person names it (rexg.names/program):
+  cljsh by its argv0, since Rex's name for it is fbb (T274)."
+  [s sid block]
+  (names/program (:foreground (api s "block.method" {:session_id sid :block_id block :method "process"}))))
 (defn- capture [s sid block] (:out (ts/rex! s "capture" "-s" sid "-b" block "--trim")))
 (defn visible-rows
   "The last ROWS lines of CAP, a capture with --format vt: the screen without
@@ -442,7 +446,7 @@
     (Thread/sleep 2500)
     (let [popped (block-size s sid shell)]
       (check! "pop out: the pane takes the new window's size" (not= before popped) (pr-str [before popped]))
-      (keys! "echo popped-$(math 6 x 7)" [:key "Return"])
+      (keys! "printf popped-%s%s 4 2" [:key "Return"])
       (check! "pop out: typing in its window reaches the pane" (wait-for 5000 #(str/includes? (capture s sid shell) "popped-42")))
       ;; The pane asks DA1 and reads one answer; Rex gives it. Ghostty's own
       ;; answer must not reach the pane as typed text.

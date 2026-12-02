@@ -58,7 +58,13 @@
       (or (:effective_app r) (:app r)) (assoc :app (or (:effective_app r) (:app r)))
       (not (rank (:state r))) (assoc :state "idle"))))
 
-(def shells #{"bash" "fish" "zsh" "sh" "dash" "ksh" "mksh" "tcsh" "csh" "nu" "elvish" "xonsh" "ash"})
+(def shells #{"bash" "fish" "zsh" "sh" "dash" "ksh" "mksh" "tcsh" "csh" "nu" "elvish" "xonsh" "ash" "cljsh"})
+
+(defn shell?
+  "Whether process P (a block process's :foreground or :child) is a shell, by
+  its name or by its argv0: cljsh (T274) runs as fbb or bb with argv0 cljsh."
+  [{:keys [name argv0]}]
+  (boolean (some #(shells (str/replace (str (last (str/split (str %) #"/"))) #"^-" "")) [name argv0])))
 
 (defn at-prompt?
   "True when PROCESS (the result of a block's process method) shows a shell
@@ -66,7 +72,7 @@
   runs in it. A pane whose own program is not a shell has no prompt."
   [{:keys [child foreground]}]
   (boolean (and child foreground (= (:pid child) (:pid foreground))
-                (shells (str/replace (str (:name foreground)) #"^-" "")))))
+                (shell? foreground))))
 
 (defn session-panes
   "The panes of INSPECT, a session inspect result, in tab order, without the

@@ -321,7 +321,9 @@
         (in-display "swaymsg" "[title=\"^1 \"] focus")
         (Thread/sleep 500)
         (let [shell (:block (first ts))]
-          (keys! "echo win-$(math 6 x 7)" [:key "Return"])
+          ;; printf runs alike in cljsh (the shipped shell, T274), fish and bash, and
+          ;; only its output holds win-42.
+          (keys! "printf win-%s%s 4 2" [:key "Return"])
           (check! "typing in a window reaches its pane" (wait-for 5000 #(str/includes? (capture s sid shell) "win-42"))
                   (pr-str (take-last 3 (str/split-lines (str (capture s sid shell))))))
           (keys! "bash --norc -c 'printf \"\\033[c\"; read -rs -d c r; sleep 1; echo da-answered'" [:key "Return"])
@@ -432,7 +434,7 @@
             (check! "M-x Client: reload keeps every window" (= before (set (map :id (windows)))) (pr-str [before (map :id (windows))]))
             (in-display "swaymsg" "[title=\"^1 \"] focus")
             (Thread/sleep 400)
-            (keys! "echo after-$(math 7 x 6)" [:key "Return"])
+            (keys! "printf after-%s%s 4 2" [:key "Return"])
             (check! "typing works after the reload" (wait-for 5000 #(str/includes? (capture s sid shell) "after-42"))
                     (pr-str (take-last 3 (str/split-lines (str (capture s sid shell)))))))
           ;; A project switch repoints the windows.

@@ -86,6 +86,10 @@
     (is (= "Chrome" (names/pane-name (assoc info :title "") "/home/u")) "before the page has a title")
     (is (= "A very long pag…" (names/pane-name (assoc info :title "A very long page title") "/home/u")))))
 
+(deftest cljsh-is-named-by-its-directory
+  ;; cljsh (T274) runs as fbb with argv0 cljsh, as Rex reports it.
+  (is (= "guix" (names/pane-name {:fg {:name "fbb" :argv0 "cljsh" :cwd "/home/u/guix"}} "/home/u"))))
+
 (deftest ssh-is-named-by-its-host
   (let [mm (-> (shown (rex-view "main" [(window "window:1" "" b1)]))
                (runs b1 "ssh" "/home/u")

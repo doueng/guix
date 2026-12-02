@@ -4,7 +4,7 @@
 -- Program resume (OSC 7577): after the Rex server or the machine restarts, Rex
 -- runs again the command a program in a pane reported, when a rule here trusts
 -- it, in the pane's directory. Any other pane comes back as a shell there, and
--- ghostty-rex makes it fish. docs/ghostty-rex.html#resume has the whole story.
+-- ghostty-rex makes it cljsh. docs/ghostty-rex.html#resume has the whole story.
 
 -- Pi, from desktop/pi/agent/extensions/rex-resume.ts: the same conversation,
 -- or a new Pi before the conversation has a file.

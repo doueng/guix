@@ -11,8 +11,9 @@ cursor-style = underline
 cursor-style-blink = false
 mouse-hide-while-typing = true
 
-command = fish
-shell-integration = fish
+# cljsh (T274); for the old shell set command = fish and shell-integration = fish.
+command = cljsh
+shell-integration = none
 shell-integration-features = no-cursor,no-sudo
 
 clipboard-read = allow
