@@ -423,16 +423,34 @@
                       {:kind :token-issued :thread thread :data {:hash token-hash :principal [:worker id]}}])
        :result (cond-> {:id id :state (if reason :queued :starting)} reason (assoc :reason reason))})))
 
+(defn- thread-facts
+  "What the controller knows of thread T's last finished Worker, as a paragraph
+  for a brief or a steer, or nil when T has had none. The Router writes intent,
+  and these ids come from state, so it never has to retype them (T267)."
+  [state t]
+  (when-let [{:keys [id landed reason last-note] outcome :state} (get-in state [:workers (peek (:history t))])]
+    ;; A Worker that finished before :last-note was kept, in a snapshot, has its note only in the finish line.
+    (let [last-note (or last-note
+                        (when-let [s (:summary t)]
+                          (when (str/starts-with? s (str id " "))
+                            (second (re-find #"(?s)\. Last note: (.*)" s)))))]
+      (str "Thread facts from the controller, not retyped: the last Worker was " id ", " (name outcome)
+           (when landed (str ", landed change " landed))
+           (when-not (str/blank? reason) (str " (" reason ")"))
+           "."
+           (when-not (str/blank? last-note) (str " Its last note: " last-note))))))
+
 (defn- brief-text
-  "The first mailbox message of Worker W: its brief and how it reports."
-  [{:keys [id thread brief workflow origin repo]} wf-run workspace]
-  (str/join "\n\n" [(format "[%s brief for %s]" thread id)
-                    brief
-                    (format "Requested from %s." (some-> origin name))
-                    (format "You are Worker %s of thread %s. Your wf run is %s (%s workflow; WF_RUN is set, so `wf status` shows it). Use (super-ask! ...) when you need the person and (super-done!) when the run is done."
-                            id thread wf-run (name workflow))
-                    (format "Work only in your jj workspace %s, your current directory. %s is the main checkout: read it if you need to, but do not edit it. Its working-copy change is described [<thread>] wip(<worker>) so jj log shows whose it is; commit your work there with a real description that starts with [<thread>], as in jj commit -m '[T12] bbh super: ...' (landing adds the prefix to any that lack it): (super-done!) lands it on the tip of the person's line and removes the workspace. When it returns :conflicts instead, resolve them in your workspace and call it again."
-                            workspace repo)]))
+  "The first mailbox message of Worker W: its brief, the thread's FACTS and how it reports."
+  [{:keys [id thread brief workflow origin repo]} facts wf-run workspace]
+  (str/join "\n\n" (remove nil? [(format "[%s brief for %s]" thread id)
+                                 brief
+                                 facts
+                                 (format "Requested from %s." (some-> origin name))
+                                 (format "You are Worker %s of thread %s. Your wf run is %s (%s workflow; WF_RUN is set, so `wf status` shows it). Use (super-ask! ...) when you need the person and (super-done!) when the run is done."
+                                         id thread wf-run (name workflow))
+                                 (format "Work only in your jj workspace %s, your current directory. %s is the main checkout: read it if you need to, but do not edit it. Its working-copy change is described [<thread>] wip(<worker>) so jj log shows whose it is; commit your work there with a real description that starts with [<thread>], as in jj commit -m '[T12] bbh super: ...' (landing adds the prefix to any that lack it): (super-done!) lands it on the tip of the person's line and removes the workspace. When it returns :conflicts instead, resolve them in your workspace and call it again."
+                                         workspace repo)])))
 
 (defn- worker-of
   "Worker WORKER of STATE, or a refusal when there is none or, with STATES, when
@@ -469,7 +487,7 @@
     (when-not (= :starting (:state w)) (refuse :not-starting :worker worker :state (:state w)))
     {:events [{:kind :worker-running :thread (:thread w)
                :data {:id worker :conversation conversation :wf-run wf-run :workspace workspace :buffer buffer :started-at started-at
-                      :outbox (next-id state :outbox "o") :text (brief-text w wf-run workspace)}}]
+                      :outbox (next-id state :outbox "o") :text (brief-text w (thread-facts state (thread-of state (:thread w))) wf-run workspace)}}]
      :result worker}))
 
 (defmethod decide* :finish-worker! [state {{:keys [worker state-after reason landed]} :args}]
@@ -697,7 +715,8 @@
     {:events (into (vec resumed)
                    [{:kind :worker-steered :thread thread
                      :data (merge {:worker (:id w) :text text :outbox (next-id state :outbox "o")
-                                   :conversation (:conversation w) :mailbox-text (str "[Steering] " text)}
+                                   :conversation (:conversation w)
+                                   :mailbox-text (str "[Steering] " text (some->> (thread-facts state t) (str "\n\n")))}
                                   (authority state principal for))}])
      :result (cond-> {:worker (:id w)} resumed (assoc :resumed true))}))
 
@@ -1162,6 +1181,7 @@
         (cond-> (contains? #{id nil} (:worker t))
           (-> (assoc-in [:threads thread :worker] nil)
               (update-in [:threads thread :history] conj id)
+              (cond-> (and (:conversation w) (:summary t)) (assoc-in [:workers id :last-note] (:summary t)))
               (assoc-in [:threads thread :milestone-seq] seq)
               (assoc-in [:threads thread :summary] (finish-line t w id outcome reason landed)))))))
 

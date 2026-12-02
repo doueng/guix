@@ -420,6 +420,37 @@
     (is (= ["hello" "answer" "next"] (recorded (:dir h))))
     (is (= [(str (continuation-notice (:dir h) 3) mid-turn-note) "after"] (recorded (:dir @(:s h)))))))
 
+(deftest a-router-continuation-points-at-the-event-log-and-quotes-its-last-request
+  (let [h (harness "" ["answer" {:say "working" :usage {:input 800 :size 1000}} "after"])
+        old (:dir h)]
+    (swap! (:s h) assoc :sandbox? true)
+    (session/prompt! (:s h) "hello")
+    (session/prompt! (:s h) "[Mail o9] start T3 on the flake")
+    (session/prompt! (:s h) "next")
+    (stop! h)
+    (let [notice (first (recorded (:dir @(:s h))))]
+      (is (not= old (:dir @(:s h))) "the Router rolled over")
+      (is (not (str/includes? notice "messages.jsonl")) "the sandbox cannot read the old transcript, so the notice does not point at it")
+      (is (every? #(str/includes? notice %) ["(super-events {:after seq})" "(super-threads)" "(super-thread id)"]))
+      (is (str/includes? notice "Your last user message, copied from the old transcript: [Mail o9] start T3 on the flake")))))
+
+(deftest a-chain-search-reaches-every-transcript-of-the-rollovers
+  (let [root (str (fs/create-temp-dir {:prefix "bbh-chain"}))
+        first-dir (str (fs/path root "first"))
+        _ (transcript/append! first-dir {:role "user" :content "[T1 brief for W1] Fix the Flaky test"})
+        _ (transcript/append! first-dir {:role "assistant" :content "" :tool_calls [{:id "c" :function {:name "clojure" :arguments "{\"code\":\"($ \\\"bb test flaky\\\")\"}"}}]})
+        second-dir (conversation/continue! first-dir "second")
+        _ (transcript/append! second-dir {:role "user" :content "[bbh] This is a continuation session."})
+        third-dir (conversation/continue! second-dir "third")
+        _ (transcript/append! third-dir {:role "assistant" :content "still flaky"})
+        hits (transcript/search-chain third-dir "flaky")]
+    (is (= [[1 3 0 "user"] [1 3 1 "assistant"] [3 3 0 "assistant"]] (mapv (juxt :session :sessions :index :role) hits))
+        "from the latest session it finds the brief and the tool call in the first, oldest first, ignoring case")
+    (is (= first-dir (:dir (first hits))))
+    (is (= 26 (:at (first hits))) "it says where the match starts")
+    (is (= [[1 0]] (mapv (juxt :session :index) (transcript/search-chain second-dir "Flaky"))) "a capital makes a string pattern match case")
+    (is (= 1 (count (transcript/search-chain first-dir #"W\d"))) "a regex works as given")))
+
 (deftest resuming-an-old-conversation-lands-on-its-continuation
   (let [root (str (fs/create-temp-dir {:prefix "bbh-root"}))
         old (str (fs/path root "old"))
