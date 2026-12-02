@@ -16,7 +16,9 @@
   test display shows the same (a probe in its init.clj reports its windows).
   The Inbox is the thread list on top, list-rows high, over the selected
   thread: any move in the list shows the thread it lands on and the list
-  scrolls to keep it in view, on the pty and on the display."
+  scrolls to keep it in view, on the pty and on the display. A thread's last
+  message wider than the window wraps to it, a path whole on one row, and on
+  the display no line of the thread pane runs past its window (T270)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [bbh.hermetic :as hermetic]
@@ -382,7 +384,10 @@
                                                (pr-str {:windows (mapv (fn [w] (assoc w :name (names (:buffer w)))) (tern.core/windows))
                                                         :current (:name (tern.core/current-buffer))
                                                         :list-ids (:list-ids st)
-                                                        :shown (:thread-shown st)}))))))))
+                                                        :shown (:thread-shown st)
+                                                        ;; T270: whether each buffer wraps, and the widest line the thread pane holds.
+                                                        :wrap (into {} (map (juxt :name :wrap)) (tern.core/buffers))
+                                                        :widest (reduce max 0 (map count (:thread-view st)))}))))))))
     (td "start")
     (try
       (let [term (apply p/process {:out :discard :err :discard}
@@ -392,13 +397,22 @@
             followed? (fn [r] (let [l (win r "*bbh threads*")
                                     id (get (:list-ids r) (:line l))]
                                 (and l (string? id) (= id (:shown r))
-                                     (<= (:top l) (:line l) (+ (:top l) (:h l) -2)))))]
+                                     (<= (:top l) (:line l) (+ (:top l) (:h l) -2)))))
+            ;; T270: no line of the thread pane runs past its window: it wraps, or fits.
+            ;; wide counts the threads with a line wider than the window, so the check bites.
+            wide (atom 0)
+            fits! (fn [r] (let [t (win r "*bbh thread*")]
+                            (when (and t (> (:widest r) (:w t)))
+                              (swap! wide inc)
+                              (when-not (get-in r [:wrap "*bbh thread*"])
+                                (throw (ex-info (str "a line of " (:widest r) " cells in a window " (:w t) " wide does not wrap: " (:shown r)) {}))))))]
         (try
           (until "Tern's Inbox with its threads" #(let [r (read-probe)] (and (win r "*bbh thread*") (< 12 (count (filter string? (:list-ids r)))))) :ms 20000)
           (let [r (read-probe)
                 l (win r "*bbh threads*")
                 t (win r "*bbh thread*")
                 bottom (apply max (map #(+ (:y %) (:h %)) (:windows r)))]
+            (fits! r)
             (when-not (and (= 0 (:y l)) (= 12 (:h l)) (= 12 (:y t)) (= bottom (+ (:y t) (:h t))) (= (:w l) (:w t)))
               (throw (ex-info (str "not the list over the thread, 12 rows: " (pr-str (:windows r))) {}))))
           ;; Down the list with j to its last thread, one key at a time: after each the
@@ -413,11 +427,14 @@
                   (td "exec" "--" "wtype" "j")
                   (try (until (str "j from line " at) #(let [r (read-probe)] (and (> (:line (win r "*bbh threads*")) at) (followed? r))) :ms 1500)
                        (catch clojure.lang.ExceptionInfo _ nil))
+                  (fits! (read-probe))
                   (recur (inc k)))))
             (until "the last thread to show" #(let [r (read-probe)] (and (= last-thread (:line (win r "*bbh threads*"))) (followed? r))))
             (let [r (read-probe) l (win r "*bbh threads*")]
               (when-not (pos? (:top l))
-                (throw (ex-info (str "the list did not scroll: " (pr-str l)) {})))))
+                (throw (ex-info (str "the list did not scroll: " (pr-str l)) {}))))
+            (when (zero? @wide)
+              (throw (ex-info "no thread had a line wider than the window, so wrap went unchecked" {}))))
           (td "exec" "--" "grim" shot)
           (finally (p/destroy-tree term))))
       (finally (td "stop") (fs/delete-if-exists init)))
@@ -553,6 +570,22 @@
                      (until "the spoken answer" (fn [] (not= :open (ask-state t ask))))
                      (when-not (some (fn [r] (= "n" (get-in r [:picks ask]))) (vals (:replies @state)))
                        (throw (ex-info (str "no reply picks n: " (pr-str (vals (:replies @state)))) {})))))
+            (step results "a last message wider than the window wraps to it, its path whole on one row (T270)"
+                  ;; Words, then a path that would straddle the right edge (col 160)
+                  ;; at its 3-space indent, then more words: unwrapped, the tail is cut.
+                  (fn []
+                    (let [{t :thread conv :conversation call :call} (new-thread! "Tern e2e wrap on hazel")
+                          path "/tmp/tern-e2e-wrap/a-path-long-enough-to-cross-the-window-edge/report.html"
+                          words (fn [from to] (map (fn [i] (format "wrapword%02d" i)) (range from to)))
+                          msg (str/join " " (concat (words 0 12) [path] (words 12 52)))]
+                      (jsonl! (fs/path conversations conv "messages.jsonl") [{:role "assistant" :content msg}])
+                      (goto! t (call :ask! {:kind :question :text "q004 trim the hazel?" :stopped true
+                                            :options [{:id "y" :label "Yes"}]}))
+                      (let [s (wait-for tern "the hazel's last message, every word"
+                                        (fn [s] (and (re-find #"Last message from" s)
+                                                     (every? (fn [w] (str/includes? s w)) (words 0 52)))))]
+                        (when-not (some (fn [row] (str/includes? row path)) (str/split-lines s))
+                          (throw (ex-info (str "the path is not whole on one row\n" s) {})))))))
             (step results "m, U and M mark threads read and unread"
                   #(let [{t :thread call :call} (new-thread! "Tern e2e read marks on elm")]
                      (call :milestone! {:text "the elm grew"})
