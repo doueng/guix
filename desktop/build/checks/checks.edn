@@ -124,6 +124,11 @@
            "desktop/bin/{keyleader,keyguide,keylog,palette,winhint,hyprkan}" "desktop/build/checks/common.clj"]
    :checks ["bb desktop/build/keybindings/check.bb"]
    :slow ["bb desktop/build/keybindings/hypr-nested.bb"]}
+  ;; Cmd+F inside Ghostty (T273): picking a Tern buffer and bbh's Router on
+  ;; the hidden display. Needs a Tern with tern.control (TERN_BIN picks one).
+  {:name "winhint inner targets"
+   :paths ["desktop/bin/winhint" "desktop/build/keybindings/winhint-e2e.bb" "desktop/configs/dusk/config.clj"]
+   :slow ["test-display --name winhint -- bb desktop/build/keybindings/winhint-e2e.bb"]}
   {:name "chrome launcher rows"
    :paths ["desktop/configs/keybindings/palette.edn" "desktop/bin/{palette,ext-reload}"
            "desktop/build/chrome/ext-reload/**" "desktop/build/keybindings/chrome-palette-e2e.mjs"]

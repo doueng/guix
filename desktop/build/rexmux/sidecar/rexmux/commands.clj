@@ -39,11 +39,13 @@
                            :then :agent/focus :arg :block}]]
                [[:ui/message "No agents."]])))}
    {:id :agent/focus :title "Agents: focus a block" :category "agent" :source :local
-    :args [{:name :block :type "string" :required true :complete :agents}]
-    :schema {:type "object" :properties {:block {:type "string"}} :required ["block"]}
-    :run (fn [ctx {:keys [block]}]
+    :doc "Focus BLOCK, in SESSION when given (Cmd+F's chooser names it for any pane), else the agent's or this one."
+    :args [{:name :block :type "string" :required true :complete :agents}
+           {:name :session :type "string"}]
+    :schema {:type "object" :properties {:block {:type "string"} :session {:type "string"}} :required ["block"]}
+    :run (fn [ctx {:keys [block session]}]
            (let [e (get-in (world ctx) [:agents :blocks block])]
-             [(focus-effect {:block block :session (or (:session e) (:session-id ctx)) :server (:server e)})]))}
+             [(focus-effect {:block block :session (or (not-empty session) (:session e) (:session-id ctx)) :server (:server e)})]))}
    {:id :agent/send :title "Agents: send text to the focused agent" :category "agent" :source :local
     :needs #{:block-id}
     :args [{:name :text :type "string" :required true}]

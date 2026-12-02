@@ -111,9 +111,15 @@ IntelliJ stops at its own splits. IdeaVim cannot run an external command.
 
 ### Pick a window by hint
 
-Cmd+F labels everything you can focus on the current screen, tiny-fingers style: each Hyprland window. The Rex window counts as one, whatever panes it shows. Type a label to focus it. Escape or a key that matches no label cancels.
-`winhint` collects the targets from Hyprland's window rects. Dusk draws the labels and returns the typed one. `winhint --list` prints the targets without showing anything.
-Plain Ghostty windows get one label each, because they share one process and their programs cannot be told apart. Only the focused monitor is labelled.
+Cmd+F labels everything you can focus, tiny-fingers style. Each window on the current screen gets a label over it; a group shows one tab, so its other tabs do not. What lives inside Ghostty and is not on screen gets a label in a list at the bottom, by app and title (T273):
+
+- Rex: every pane of every session without a window on screen, as `session › tab › pane`.
+- Tern: each Tern's windows when it has several, the file buffers no window shows, and its views.
+- bbh: the Inbox, Router, Docs and Images of the Tern that shows bbh, and a Worker view for each thread whose Worker works or waits.
+
+Type a label to go there: winhint focuses the window, then the Rex pane (`rexctl mx mx.agent.focus block=… session=…`, which switches the ghostty-rex window to that session), then the Tern window, buffer or view over Tern's control port. Escape or a key that matches no label cancels; with more targets than the list shows, a label's first key narrows it.
+`winhint` collects the targets from Hyprland (sway on the hidden display), `rexctl ls`, the ghostty-rex hub's block-to-window file (`rexg.windows/windows-file`), each Tern's control port named in `$XDG_RUNTIME_DIR/tern/PID.edn` (`tern.control` in Tern), and bbh's controller. Dusk draws the labels and the list and returns the typed one. `winhint --list` prints the targets without showing anything; `winhint --pick TEXT` goes to the first listed one whose app and title contain TEXT.
+`bb desktop/build/keybindings/winhint-e2e.bb`, run in `test-display`, checks that picking a Tern buffer and bbh's Router lands there; `bb verify:windows` in desktop/build/ghostty-rex checks a Rex pane of a hidden session. Plain Ghostty windows get one label each. Only the focused monitor is labelled.
 
 ## Command palette
 

@@ -14,7 +14,9 @@
   image reaches the window; tiny fingers and a prompt for text go to the
   launcher (REXG_PICK_CMD stands in for Dusk) and echoes to notifications;
   an agent blocked in an unfocused pane makes its window urgent; switching
-  back to a session takes under 300 ms; a hub started before Rex answers
+  back to a session takes under 300 ms; Cmd+F (desktop/bin/winhint) lists a
+  hidden session's pane and picking it shows that session and focuses its
+  window (T273); a hub started before Rex answers
   rex api list (the login race, T259) still runs Cmd+Return's mx.tab.select_1
   once Rex is up. Measured: echo and first paint through a relay
   in a pty, the switch's paint time, and memory per window."
@@ -453,7 +455,30 @@
                 ;; (the one above also makes the session and starts its programs).
                 (measure! :switch-back-ms (- (System/currentTimeMillis) t1))
                 (check! "switching back to an existing session repaints within 300 ms" (< (:switch-back-ms @measured) 300)
-                        (str (:switch-back-ms @measured) " ms"))))))
+                        (str (:switch-back-ms @measured) " ms")))
+              ;; Cmd+F (T273): the demo session's panes have no window now, so
+              ;; winhint lists them; picking one shows its session and focuses it.
+              (let [winhint (fn [& args]
+                              (apply in-display "env" (concat (for [[k x] (merge env {"XDG_STATE_HOME" (str root "/state")
+                                                                                      "XDG_DATA_HOME" (str root "/data")})]
+                                                                 (str k "=" x))
+                                                              [(str (fs/which "bb")) (str (fs/normalize (fs/path here ".." ".." "bin" "winhint")))]
+                                                              args)))
+                    listed (:out (winhint "--list"))
+                    tab1 (:block (first (tabs s sid2)))]
+                (check! "Cmd+F lists the hidden session's panes by name" (str/includes? listed "demo › 1") listed)
+                (let [r (winhint "--pick" "demo › 1")]
+                  (check! "Cmd+F picks one" (zero? (:exit r)) (str/trim (str (:out r) (:err r)))))
+                (check! "picking it shows its session in the windows"
+                        (wait-for 10000 #(some (fn [w] (str/includes? (:title w) "demo")) (windows)))
+                        (pr-str (map :title (windows))))
+                (check! "and focuses its pane"
+                        (wait-for 5000 #(= tab1 (:focused_block_id (some (fn [w] (when (= (:window_id w) (:active_window_id (view s sid2))) w))
+                                                                         (:windows (view s sid2))))))
+                        (pr-str (view s sid2)))
+                (check! "and its window has the focus"
+                        (wait-for 5000 #(str/starts-with? (str (:title (some (fn [w] (when (:focused w) w)) (windows)))) "1 "))
+                        (pr-str (map (juxt :title :focused) (windows))))))))
         (p/destroy-tree hub)
         (Thread/sleep 1000)
         (if (panes?) (panes-echo-phase! root s env) (echo-phase! root s env check!))

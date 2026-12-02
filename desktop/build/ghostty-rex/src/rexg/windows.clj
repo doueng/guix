@@ -59,6 +59,22 @@
       (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
            "/ghostty-rex-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock")))
 
+(defn windows-file
+  "Where the hub says which window shows which pane, beside its socket:
+  {:session id :wins {block window}}. Cmd+F's chooser (desktop/bin/winhint)
+  reads it to name the pane windows it hints and to leave them out of its
+  list (T273)."
+  []
+  (str/replace (socket-path) #"\.sock$" ".edn"))
+
+(defn publish-windows!
+  "Write NOW to windows-file."
+  [now]
+  (try (let [f (windows-file) tmp (str f ".tmp")]
+         (spit tmp (pr-str now))
+         (fs/move tmp f {:replace-existing true :atomic-move true}))
+       (catch Exception _ nil)))
+
 (defn chord-key
   "The key press a pane window's 'c' frame names, such as ctrl+2, as
   rexg.keys reads one: {:key \"2\" :ctrl true}. rexg-panes sends Ctrl+1..9
@@ -593,6 +609,10 @@
                               pl (hypr/arrange wm v wins (model/focused-block m) placed
                                                {:remembered home :raise? raise? :ours (get-in @app [:handover :old-wins])})]
                           (swap! app assoc :placed pl)
+                          (let [now {:session (model/session-id m) :wins wins}]
+                            (when (not= now (:published @app))
+                              (publish-windows! now)
+                              (swap! app assoc :published now)))
                           (when raise? (swap! app assoc :raise? false))
                           ;; Only a placement just made knows where its windows are.
                           (when-not (identical? pl placed) (remember-home! (:home (meta pl))))

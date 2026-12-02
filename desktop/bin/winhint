@@ -1,7 +1,16 @@
 #!/usr/bin/env bb
 (ns winhint
-  (:require [babashka.fs :as fs]
+  "Cmd+F: pick a window by hint. The windows on screen get a label over
+  them; what lives inside Ghostty and is not on screen gets a label in a
+  list, by app and title (T273): Rex tabs and panes, each Tern's windows,
+  file buffers and views, and bbh's Inbox, Router and Workers. A target is
+  a path of focus steps, outermost first: the desktop window, then the Rex
+  pane, then the Tern window, buffer or view."
+  (:require [babashka.classpath :as cp]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
             [cheshire.core :as json]
+            [clojure.edn :as edn]
             [clojure.string :as str]))
 
 (load-file (str (fs/parent (fs/real-path *file*)) "/palette"))
@@ -17,52 +26,295 @@
   (let [keys (map str alphabet)]
     (vec (take n (if (<= n (count keys)) keys (for [a keys b keys] (str a b)))))))
 
+(def rex-classes #{"dev.engstrand.Rex" "dev.engstrand.RexPane"})
+
+;; Beside this script: Hyprland's PATH, which runs Cmd+F, lacks ~/.local/bin.
+(def rexctl (str (fs/path (fs/parent (fs/real-path *file*)) "rexctl")))
+
+;; ---- the window manager: Hyprland, or sway on the hidden test display ----
+
+(defn wm-kind []
+  (if (and (System/getenv "SWAYSOCK") (not (System/getenv "HYPRLAND_INSTANCE_SIGNATURE"))) :sway :hyprland))
+
 (defn hypr-json [& args] (json/parse-string (palette/sh-out "hyprctl" "-j" (str/join " " args)) true))
+
+(defn group-tabs
+  "The members of CLIENTS' groups that their group does not show: all but
+  the one focused last."
+  [clients]
+  (let [by-addr (into {} (map (juxt :address identity)) clients)]
+    (set (for [g (distinct (keep #(not-empty (:grouped %)) clients))
+               :let [ms (keep by-addr g)
+                     front (:address (first (sort-by :focusHistoryID ms)))]
+               m ms :when (not= front (:address m))]
+           (:address m)))))
 
 (defn visible-windows
   "Windows shown on MONITOR, with rects relative to it. A fullscreen window
-  hides the rest of its workspace."
+  hides the rest of its workspace; a group shows one of its members."
   [monitor clients]
-  (let [shown (disj #{(get-in monitor [:activeWorkspace :id]) (get-in monitor [:specialWorkspace :id])} 0)
-        on (filter #(and (:mapped %) (not (:hidden %)) (shown (get-in % [:workspace :id]))) clients)
+  (let [shown (set (remove #(contains? #{0 nil} %) [(get-in monitor [:activeWorkspace :id]) (get-in monitor [:specialWorkspace :id])]))
+        behind (group-tabs clients)
+        on (filter #(and (:mapped %) (not (:hidden %)) (shown (get-in % [:workspace :id])) (not (behind (:address %)))) clients)
         on (or (seq (filter #(pos? (:fullscreen %)) on)) on)]
     (for [{:keys [address class] [x y] :at [w h] :size} on]
-      {:path [[:hypr address]] :class class
+      {:path [[:wm address]] :class class :window address
        :x (- x (:x monitor)) :y (- y (:y monitor)) :w w :h h})))
 
-(defn targets []
-  (let [monitor (first (filter :focused (hypr-json "monitors")))
-        windows (visible-windows monitor (hypr-json "clients"))
-        found (sort-by (juxt :y :x) windows)]
-    (mapv (fn [t label] (assoc (select-keys t [:path]) :label label
-                               :x (Math/round (double (:x t))) :y (Math/round (double (:y t)))
-                               :w (Math/round (double (:w t))) :h (Math/round (double (:h t)))))
-          found (labels (count found)))))
+(defn sway-tree [] (json/parse-string (palette/sh-out "swaymsg" "-t" "get_tree" "-r") true))
 
-(defn focus-step! [[kind a]]
+(defn sway-windows
+  "Every sway window as {:window :pid :class :title :visible :focused :rect}."
+  []
+  (for [n (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) (sway-tree))
+        :when (and (:pid n) (#{"con" "floating_con"} (:type n)))]
+    {:window (str (:id n)) :pid (:pid n) :class (or (:app_id n) (get-in n [:window_properties :class]))
+     :title (:name n) :visible (:visible n) :focused (:focused n) :rect (:rect n)}))
+
+(defn wm-windows
+  "{:shown [hint targets on the focused output] :all [{:window :pid :class :title}]}."
+  []
+  (case (wm-kind)
+    :hyprland (let [clients (hypr-json "clients")
+                    monitor (first (filter :focused (hypr-json "monitors")))]
+                {:shown (visible-windows monitor clients)
+                 :behind (group-tabs clients)
+                 :all (for [c clients] {:window (:address c) :pid (:pid c) :class (:class c) :title (:title c)
+                                        :workspace (get-in c [:workspace :name])})})
+    :sway (let [ws (sway-windows)]
+            {:shown (for [{:keys [window class rect visible]} ws :when visible]
+                      {:path [[:wm window]] :class class :window window
+                       :x (:x rect) :y (:y rect) :w (:width rect) :h (:height rect)})
+             :all ws})))
+
+(defn focused-window []
+  (case (wm-kind)
+    :hyprland (:address (hypr-json "activewindow"))
+    :sway (:window (first (filter :focused (sway-windows))))))
+
+(defn focus-window! [w]
+  (case (wm-kind)
+    :hyprland (hypr/dispatch! ["focus" {:window (str "address:" w)}])
+    :sway (palette/sh-out "swaymsg" (str "[con_id=" w "] focus"))))
+
+(defn await-focus!
+  "Wait, up to MS, until window W has the focus; whether it does."
+  [w ms]
+  (loop [t 0]
+    (cond (= w (focused-window)) true
+          (>= t ms) false
+          :else (do (Thread/sleep 40) (recur (+ t 40))))))
+
+;; ---- what lives inside: Rex, Tern, bbh ----
+
+(defn json-out [& argv] (some-> (apply palette/sh-out argv) (json/parse-string true)))
+
+(defn rex-panes
+  "Every pane of the local Rex server (rexctl ls), or none when Rex is down."
+  []
+  (or (try (json-out rexctl "ls") (catch Exception _ nil)) []))
+
+(defn hub-windows
+  "Which window shows which Rex pane, as the ghostty-rex hub says
+  ({block window}), or {} without a hub in windows mode. Its file sits
+  beside the hub's socket (rexg.windows/windows-file)."
+  []
+  (let [sock (or (not-empty (System/getenv "GHOSTTY_REX_WINDOWS_SOCKET"))
+                 (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
+                      "/ghostty-rex-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock"))
+        f (str/replace sock #"\.sock$" ".edn")]
+    (or (try (:wins (edn/read-string (slurp f))) (catch Exception _ nil)) {})))
+
+(defn tern-run-dir []
+  (str (or (System/getenv "XDG_RUNTIME_DIR") (str "/tmp/tern-" (System/getProperty "user.name"))) "/tern"))
+
+(defn terns
+  "The running Terns that take control requests: their PID.edn maps."
+  []
+  (for [f (when (fs/exists? (tern-run-dir)) (fs/glob (tern-run-dir) "*.edn"))
+        :let [m (try (edn/read-string (slurp (str f))) (catch Exception _ nil))]
+        :when (and (:control m) (:pid m) (fs/exists? (str "/proc/" (:pid m))))]
+    m))
+
+(defn tern-call
+  "REQUEST to the Tern listening on PORT: its reply, or nil when it does not answer."
+  [port request]
+  (try (with-open [s (doto (java.net.Socket.)
+                       (.connect (java.net.InetSocketAddress. "127.0.0.1" (int port)) 500)
+                       (.setSoTimeout 4000))]
+         (let [out (java.io.OutputStreamWriter. (.getOutputStream s) "UTF-8")
+               in (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream s) "UTF-8"))]
+           (.write out (str (pr-str request) "\n"))
+           (.flush out)
+           (edn/read-string (.readLine in))))
+       (catch Exception _ nil)))
+
+(defn bbh-working
+  "bbh's threads whose Worker works or waits, as [{:id :title}], or none
+  when the controller does not answer."
+  []
+  (try
+    (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "bbh" "src")))
+    (let [call! (requiring-resolve 'bbh.super.client/call!)
+          r (deref (future (call! {:command :threads})) 2000 nil)]
+      (vec (for [t (:ok r) :when (and (#{:working :waiting :queued} (keyword (:execution t))) (not (:resolved-at t)))]
+             (select-keys t [:id :title]))))
+    (catch Exception _ [])))
+
+(defn ppid [pid]
+  (try (some-> (slurp (str "/proc/" pid "/stat")) (str/replace #"^.*\) " "") (str/split #" ") second parse-long)
+       (catch Exception _ nil)))
+
+(defn window-of-pid
+  "The window whose process is PID or an ancestor of it."
+  [windows pid]
+  (let [by-pid (group-by :pid windows)]
+    (loop [p pid n 0]
+      (when (and p (pos? p) (< n 30))
+        (or (:window (first (by-pid p))) (recur (ppid p) (inc n)))))))
+
+(defn short-name [s]
+  (let [home (System/getProperty "user.home")]
+    (if (and s (str/starts-with? s (str home "/"))) (str "~" (subs s (count home))) s)))
+
+(defn rex-title
+  "A pane's place: session, tab and, in a tab of several, the pane. TAB-NAME:
+  the tab's title in the hub's group bar (\"2 guix\"), its better name, when known."
+  [{:keys [session_label tab_index tab_label label fg]} alone? tab-name]
+  (str session_label " › " (or tab-name (str tab_index " " tab_label))
+       (when-not alone? (str " › " (or (not-empty label) fg)))))
+
+(defn rex-targets
+  "Rex's panes not on screen, each a list target. HINTED: the blocks whose
+  window is hinted. A pane is reached through a Rex window (REX-WINDOW).
+  TAB-NAMES: {tab its title in the group bar}."
+  [panes hinted rex-window tab-names]
+  (when rex-window
+    (let [per-tab (frequencies (map :tab panes))]
+      (for [{:keys [pane session tab] :as r} panes :when (not (hinted pane))]
+        {:app "Rex" :title (rex-title r (= 1 (per-tab tab)) (tab-names tab))
+         :path [[:wm rex-window] [:rex pane session]]}))))
+
+(defn tern-targets
+  "Tern T's windows (when it has several), the file buffers no window
+  shows and its views, then a Worker view for each of WORKING when it
+  shows bbh. OUTER: the focus steps that reach T's terminal."
+  [{:keys [control]} {:keys [windows buffers views]} working outer]
+  (let [name-of #(short-name (or (:path %) (:name %)))
+        bbh? (some #(= :bbh (:module %)) views)]
+    (concat
+     (when (< 1 (count windows))
+       (for [{:keys [index name current]} windows]
+         {:app "Tern" :title (str "window " (inc index) ": " (short-name name) (when current " (current)"))
+          :path (conj outer [:tern control {:op :window :index index}])}))
+     (for [b buffers :when (and (:path b) (not (:shown b)))]
+       {:app "Tern" :title (name-of b) :path (conj outer [:tern control {:op :buffer :handle (:handle b)}])})
+     (for [{:keys [module id title]} views]
+       {:app (if (= :bbh module) "bbh" (str "Tern " (name module))) :title title
+        :path (conj outer [:tern control {:op :view :module module :id id}])})
+     (when bbh?
+       (for [{:keys [id title]} working]
+         {:app "bbh" :title (str "Worker " id " " title)
+          :path (conj outer [:tern control {:op :view :module :bbh :id (str "worker " id)}])})))))
+
+(defn targets []
+  (let [rex (future (rex-panes))
+        working (future (bbh-working))
+        terns (future (doall (keep #(when-let [l (tern-call (:control %) {:op :list})]
+                                      (when-not (:error l) [% l]))
+                                   (terns))))
+        {:keys [shown all behind]} (wm-windows)
+        wins (hub-windows)
+        block-of (into {} (map (fn [[b w]] [w b])) wins)
+        shown (map #(if-let [b (block-of (:window %))] (assoc % :block b) %) shown)
+        hinted (set (keep :block shown))
+        rex-window (or (some #(when (rex-classes (:class %)) (:window %)) shown)
+                       (some #(when (and (rex-classes (:class %)) (not (str/starts-with? (str (:workspace %)) "special"))) (:window %)) all))
+        panes @rex
+        session-of (into {} (map (juxt :pane :session)) panes)
+        title-of (into {} (map (juxt :window :title)) all)
+        ;; The group bar names a tab by its first pane's window: "2 guix", maybe after an agent's icon.
+        tab-names (into {} (for [[tab ps] (group-by :tab panes)
+                                 :let [t (some #(let [t (some-> (wins (:pane %)) title-of (str/replace #"^\S+ (?=\d+ )" ""))]
+                                                  (when (and t (re-find #"^\d+ " t)) t))
+                                               ps)]
+                                 :when t]
+                             [tab t]))
+        outer (fn [{:keys [rex-block pid]}]
+                (cond (and rex-block (session-of rex-block))
+                      (if-let [w (and (hinted rex-block) (wins rex-block))]
+                        [[:wm w]]
+                        (when rex-window [[:wm rex-window] [:rex rex-block (session-of rex-block)]]))
+                      :else (when-let [w (window-of-pid all pid)] [[:wm w]])))
+        hints (sort-by (juxt :y :x) shown)
+        ;; A group's other tabs; Rex's come from Rex, by its names.
+        tabs (for [{:keys [window class title]} all
+                   :when (and (contains? (set behind) window) (not (and (rex-classes class) (seq panes))))]
+               {:app (str class) :title (str title) :path [[:wm window]]})
+        listed (concat tabs
+                       (rex-targets panes hinted rex-window tab-names)
+                       (mapcat (fn [[t l]] (when-let [o (outer t)] (tern-targets t l @working o))) @terns))
+        all-targets (concat hints listed)]
+    (mapv (fn [t label]
+            (if (:x t)
+              (assoc (select-keys t [:path]) :label label
+                     :x (Math/round (double (:x t))) :y (Math/round (double (:y t)))
+                     :w (Math/round (double (:w t))) :h (Math/round (double (:h t))))
+              (assoc (select-keys t [:path :app :title]) :label label)))
+          all-targets (labels (count all-targets)))))
+
+;; ---- focus ----
+
+(defn rex-focus! [block session]
+  (let [run #(apply p/shell {:out :string :err :string :continue true} rexctl "mx" "mx.agent.focus" (str "block=" block) %&)
+        r (run (str "session=" session))]
+    ;; A ghostty-rex from before T273 takes no session.
+    (when-not (zero? (:exit r))
+      (let [r (run)]
+        (when-not (zero? (:exit r))
+          (throw (ex-info (str "Rex did not focus " block ": " (str/trim (str (:err r) (:out r)))) {})))))))
+
+(defn focus-step! [[kind a b]]
   (case kind
-    :hypr (hypr/dispatch! ["focus" {:window (str "address:" a)}])))
+    :wm (do (focus-window! a)
+            ;; Rex's windows follow its focus only while one of them has it.
+            (await-focus! a 600))
+    :rex (do (Thread/sleep 150) (rex-focus! a b))
+    :tern (let [r (tern-call a b)]
+            (when-not (:ok r)
+              (throw (ex-info (str "Tern: " (or (:error r) "no answer")) {}))))))
 
 (defn pick! [targets]
   (let [reply (dusk/request! {:op :request :name :window-hints
-                              :args {:targets (mapv #(select-keys % [:label :x :y :w :h]) targets)}})]
+                              :args {:targets (mapv #(select-keys % [:label :x :y :w :h :app :title]) targets)}})]
     (when-not (:ok reply)
       (throw (ex-info (str "Dusk window hints failed: " (:error reply)) reply)))
     (:value reply)))
 
+(defn go! [{:keys [path]}]
+  (run! focus-step! path)
+  (keylog/log! "action" "winhint" "Cmd+F" (str "Focus " (name (first (peek path))))))
+
 (defn main! []
   (let [ts (targets)]
     (if-let [label (pick! ts)]
-      (let [{:keys [path]} (first (filter #(= label (:label %)) ts))]
-        (run! focus-step! path)
-        (keylog/log! "action" "winhint" "Cmd+F" (str "Focus " (name (first (peek path))))))
+      (go! (first (filter #(= label (:label %)) ts)))
       (keylog/log! "cancel" "winhint" "Cmd+F" "Closed the hints"))))
+
+(defn matching
+  "The listed target whose app and title contain TEXT, for --pick."
+  [ts text]
+  (first (filter #(str/includes? (str (:app %) " " (:title %)) text) (remove :x ts))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (try
     (case (first *command-line-args*)
       nil (main!)
-      "--list" (run! prn (targets)))
+      "--list" (run! prn (targets))
+      "--pick" (let [text (second *command-line-args*)
+                     t (or (matching (targets) text) (throw (ex-info (str "no target matches " text) {})))]
+                 (go! t)
+                 (prn (select-keys t [:app :title]))))
     (catch Exception e
       (binding [*out* *err*] (println "winhint:" (ex-message e)))
       (palette/notify! (ex-message e))

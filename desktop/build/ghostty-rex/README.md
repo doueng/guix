@@ -48,7 +48,9 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   tiny fingers (Cmd+Y) label the tokens over the pane's cells through Dusk's
   `:window-hints` overlay (`bb verify:hints` checks it on the hidden display),
   echoes are notifications, and a blocked agent's window turns urgent.
-  `ghostty-rex mode windows` makes Super+Return start it, `ghostty-rex mode
+  The hub writes which window shows which pane to
+  `ghostty-rex-windows-DISPLAY.edn` beside its socket, which Cmd+F's
+  chooser (desktop/bin/winhint) reads (T273). `ghostty-rex mode windows` makes Super+Return start it, `ghostty-rex mode
   window` goes back to the one-window client (or `GHOSTTY_REX_MODE`, or
   config.edn's `:mode`). `bb verify:windows` tests it on the hidden display.
   Rex's windows come back where they were (W377): the hub keeps the session's

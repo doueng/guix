@@ -328,6 +328,30 @@
          (ui/text {:font-size fs :font-weight :bold :color (ui/alpha (:on-primary theme) 0.5)} typed))
        (ui/text {:font-size fs :font-weight :bold :color (:on-primary theme)} (subs label (count typed)))))))
 
+(def window-list-rows
+  "How many of the listed targets show at once; typing a label's first key
+  narrows the list to the rest."
+  22)
+
+(defn window-list
+  "The targets with no place on screen (T273: Rex tabs and panes, Tern's
+  windows and buffers, bbh's views), each a row of label, app and title."
+  [listed typed]
+  (when (seq listed)
+    (ui/column (merge (card-style 0.9) {:width 760 :padding [10 14] :gap 2 :occlude true :shadow :lg})
+      (for [{:keys [label app title]} (take window-list-rows listed)]
+        (ui/row {:key label :height 26 :gap 12 :padding [0 6] :radius (* 6 1.3)
+                 :hover {:bg (ui/alpha (:surface-variant theme) 0.8)}
+                 :on-click #(close-window-hints! label)}
+          (ui/row {:width 44}
+            (when (seq typed) (ui/text {:font-size 16 :font-weight :bold :color (:on-surface-variant theme)} typed))
+            (ui/text {:font-size 16 :font-weight :bold :color (:primary theme)} (subs label (count typed))))
+          (ui/text {:width 56 :font-size 12 :color (:on-surface-variant theme)} app)
+          (ui/text {:grow true :line-clamp 1 :font-size 14} title)))
+      (when (< window-list-rows (count listed))
+        (ui/text {:font-size 12 :color (:on-surface-variant theme)}
+                 (str (- (count listed) window-list-rows) " more: type a label's first key"))))))
+
 (defn window-hints-panel []
   (when-let [{:keys [targets typed style]} @window-hints]
     (ui/layer {:id :window-hints
@@ -336,10 +360,14 @@
                :keyboard :exclusive
                :exclusive-zone -1
                :scale 1
-               :on-key window-hints-key}
+               :on-key window-hints-key
+               :align :center
+               :justify :end
+               :padding [0 0 24 0]}
       (dismiss-backdrop close-window-hints!)
+      (window-list (filter #(and (nil? (:x %)) (str/starts-with? (:label %) typed)) targets) typed)
       (for [{:keys [label x y w h] :as t} targets
-            :when (str/starts-with? label typed)]
+            :when (and x (str/starts-with? label typed))]
         (if (= :token style)
           (token-hint t typed)
           (ui/column {:key label :position :absolute :left x :top y :width w :height h

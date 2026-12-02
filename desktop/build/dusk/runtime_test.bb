@@ -108,6 +108,27 @@
         (is (= 0 (:selected @config/launcher)))
         (is (= "save-other" (get-in (first (rows (config/launcher-panel))) [:children 0 :children 0])))))))
 
+(deftest window-hints-list-what-is-not-on-screen
+  ;; Cmd+F (T273): targets with a rect get a hint over them, the rest a row
+  ;; in the list; typing narrows both, a full label answers.
+  (let [answer (atom ::none)
+        listed (fn [tree] (vec (filter :key (map :props (get-in (second (:children tree)) [:children])))))
+        targets [{:label "aa" :x 0 :y 0 :w 100 :h 100}
+                 {:label "as" :app "Rex" :title "main › 2 pi"}
+                 {:label "sa" :app "Tern" :title "~/notes.org"}
+                 {:label "ss" :app "bbh" :title "Router"}]]
+    ((get @core/request-handlers :window-hints) {:targets targets} #(reset! answer %))
+    (let [tree (config/window-hints-panel)]
+      (is (= ["as" "sa" "ss"] (map :key (listed tree))) "three rows in the list")
+      (is (= ["aa"] (keep #(when (= :absolute (get-in % [:props :position])) (get-in % [:props :key])) (flatten (seq (:children tree)))))
+          "one hint over its window")
+      (is (map? (serialize tree)) "the tree serializes"))
+    (config/window-hints-key {:key "s"})
+    (is (= ["sa" "ss"] (map :key (listed (config/window-hints-panel)))) "s narrows the list")
+    (config/window-hints-key {:key "s"})
+    (is (= "ss" @answer) "ss picks bbh's Router")
+    (is (nil? (config/window-hints-panel)) "and closes")))
+
 (deftest sibling-keys-are-validated
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"duplicate sibling key"
         (serialize (ui/column (ui/box {:key "same"}) (ui/box {:key "same"}))))))
