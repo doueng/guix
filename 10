@@ -1,0 +1,15 @@
+{"name":".agents","type":"dir"}
+{"name":".git","type":"dir"}
+{"name":".gitignore","type":"file"}
+{"name":".jj","type":"dir"}
+{"name":".pi","type":"dir"}
+{"name":"AGENTS.md","type":"file"}
+{"name":"Makefile","type":"file"}
+{"name":"README.md","type":"file"}
+{"name":"VENT.md","type":"file"}
+{"name":"channels.scm","type":"file"}
+{"name":"desktop","type":"dir"}
+{"name":"docs","type":"dir"}
+{"name":"modules","type":"dir"}
+{"name":"skills-lock.json","type":"file"}
+{"name":"tmp","type":"dir"}
