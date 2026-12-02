@@ -13,7 +13,8 @@
   and a reply's paths and URLs with nothing attached. The Router and Worker
   views keep their input box at the bottom while output streams in, and a
   view scrolled up stays put; with --display, Tern in Ghostty on the hidden
-  test display shows the same (a probe in its init.clj reports its windows).
+  test display shows the same (a probe in its init.clj reports its windows),
+  and Alt+k and Alt+j typed there page the Router from its box (T283).
   The Inbox is the thread list on top, list-rows high, over the selected
   thread: any move in the list shows the thread it lands on and the list
   scrolls to keep it in view, on the pty and on the display. A thread's last
@@ -353,6 +354,24 @@
           (when-not (= "a draft on the display" (:text (read-probe)))
             (throw (ex-info "the streamed output touched the draft" {})))
           (td "exec" "--" "grim" shot)
+          ;; Alt+k and Alt+j through Ghostty page the transcript from the box,
+          ;; in insert and then normal state, as the Emacs composer's M-k and
+          ;; M-j did (T283); the box keeps the cursor and the draft, and paging
+          ;; down to the end makes the transcript follow again.
+          (let [router-top #(:top (some (fn [w] (when (= "*bbh Router*" (:name w)) w)) (:windows (read-probe))))
+                alt! (fn [k] (td "exec" "--" "wtype" "-M" "alt" k "-m" "alt"))
+                in-box? #(let [r (read-probe)] (and (= "*bbh write*" (:current r)) (= "a draft on the display" (:text r))))]
+            (doseq [state ["insert" "normal"]]
+              (when (= state "normal") (td "exec" "--" "wtype" "-k" "Escape") (Thread/sleep 400))
+              (let [t0 (router-top)]
+                (until (str "Alt+k in " state " state to page the Router up from the box")
+                       #(or (and (< (router-top) t0) (in-box?))
+                            (do (alt! "k") (Thread/sleep 600) (and (< (router-top) t0) (in-box?))))
+                       :ms 8000)
+                (until (str "Alt+j in " state " state to page it down to its end, the draft kept")
+                       #(or (and (chat-layout? (read-probe)) (in-box?))
+                            (do (alt! "j") (Thread/sleep 600) (and (chat-layout? (read-probe)) (in-box?))))
+                       :ms 8000))))
           (finally (p/destroy-tree term))))
       (finally (td "stop") (fs/delete-if-exists init)))
     (println "screenshot:" shot)))
@@ -715,7 +734,7 @@
         (when (some #{"--display"} args)
           (step results "on the hidden display, Ghostty draws the image (screenshot)"
                 #(display-shot! root env))
-          (step results "on the hidden display, the Router's input box stays at the bottom while output streams in"
+          (step results "on the hidden display, the Router's input box stays at the bottom while output streams in, and Alt+k and Alt+j page it from the box"
                 #(display-router! root env conversations))
           (step results "on the hidden display, the Inbox's list is on top, list-rows! 12 high, and j walks it with the thread under it following"
                 #(display-inbox! root env))))
