@@ -25,7 +25,7 @@ REV ?= @
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
 	@echo 'refresh       run every refresh that is safe unattended, then list what needs you (reboot, re-login) and what is pending'
-	@echo 'switch        check system facts, build and check, activate system and Home (sudo; writes ESP), then refresh'
+	@echo 'switch        check system facts, build and check, activate system and Home only when changed (sudo; writes ESP; FORCE=1 always), then refresh'
 	@echo 'home          build and activate Home only, link live configs, then refresh'
 	@echo 'build         build without activating: the system, or NAME=home|dusk|ghostty-rex|oilfm|pi-sci|pierre-diff-ansi|bbh-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
@@ -56,7 +56,7 @@ SYSTEM_BUILD = $(CHANNELS_CURRENT) && \
 	env HOME=/var/empty XDG_CACHE_HOME="$${XDG_CACHE_HOME:-$$HOME/.cache}" \
 	  "$(GUIX)" repl -L "$(MODULES)" -- desktop/system-facts.scm && \
 	out=$$(GC_FREE_SPACE_DIVISOR=$${GC_FREE_SPACE_DIVISOR:-1} \
-	  "$(GUIX)" system build $(JOBS_FLAG) $(COMMON) "$(CONFIG)") && echo "$$out" && \
+	  "$(GUIX)" system build --save-provenance $(JOBS_FLAG) $(COMMON) "$(CONFIG)") && echo "$$out" && \
 	  $(CHECK_SHEPHERD) "$$out"
 HOME_BUILD = $(CHANNELS_CURRENT) && \
 	out=$$("$(GUIX)" home build $(JOBS_FLAG) $(COMMON) "$(HOME_CONFIG)") && echo "$$out" && \
@@ -108,18 +108,11 @@ else
 	@echo 'No component $(NAME); make help lists them' >&2; exit 2
 endif
 
+# Builds from a snapshot, checks, and activates only a changed system; see its header.
 switch:
-	@-$(OBS) begin make-switch
-	$(SYSTEM_BUILD)
-	sudo rm -f \
-	  /boot/efi/m1n1/boot.bin.old \
-	  /boot/efi/m1n1/boot.bin.new
-	sudo env GC_FREE_SPACE_DIVISOR=$${GC_FREE_SPACE_DIVISOR:-1} \
-	  "$(GUIX)" system reconfigure $(RECONFIGURE_FLAGS) $(JOBS_FLAG) \
-	    -L "$(abspath $(MODULES))" \
-	    "$(abspath $(CONFIG))"
-	-$(STALE) refresh
-	@-$(OBS) end make-switch
+	GUIX="$(GUIX)" BB="$(BB)" CONFIG="$(CONFIG)" MODULES="$(MODULES)" JOBS="$(JOBS)" \
+	  RECONFIGURE_FLAGS="$(RECONFIGURE_FLAGS)" FORCE="$(FORCE)" \
+	  $(BB) desktop/build/switch/switch.bb
 
 home: $(PI_SCI_OUTPUTS) $(PIERRE_DIFF)/node_modules
 	@-$(OBS) begin make-home

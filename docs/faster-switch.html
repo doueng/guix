@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="T288: where make switch spent its time, and the changes that make a no-op switch about 25 s instead of 65–107 s">
+<meta name="bbh-doc" content="T288">
+<title>A faster make switch</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>A faster make switch</h1>
+
+<p><b>Goal:</b> make <code>make switch</code>, which you run after most landed changes, finish sooner without checking less.</p>
+
+<h2>Outcome</h2>
+<table>
+<tr><th>Switch</th><th>Before</th><th>After</th></tr>
+<tr><td>No-op (nothing that goes into the system changed)</td><td>≈ 65 s, often 72–107 s; asks for sudo, adds a generation, rewrites boot.bin</td><td><b>≈ 25 s</b> measured; no sudo, no generation, no ESP write</td></tr>
+<tr><td>One small package (rexg-render.c edited)</td><td>≈ 84 s</td><td>≈ 77 s (the second evaluation stays)</td></tr>
+<tr><td>A fastbb change (rebuilds fastbb and Tern on the builder)</td><td>4.5–8 min; on 2 Dec fastbb was built twice</td><td>same builds, built once</td></tr>
+</table>
+<p>About 70% of this repo's last 150 commits touch nothing that goes into the system (docs, scripts, stowed configs), so the no-op path is the common one.</p>
+<svg viewBox='0 0 640 204' width='100%' role='img' style='max-width:640px;font:12px sans-serif'><text x='0' y='28'>No-op, before</text><rect x='150.0' y='10' width='109.7' height='26' fill='#4a6fa5'><title>eval 21.0 s</title></rect><text x='153.0' y='27' fill='#fff'>eval</text><rect x='259.7' y='10' width='109.7' height='26' fill='#c0504d'><title>eval again 21.0 s</title></rect><text x='262.7' y='27' fill='#fff'>eval again</text><rect x='369.3' y='10' width='67.9' height='26' fill='#8064a2'><title>activate 13.0 s</title></rect><text x='372.3' y='27' fill='#fff'>activate</text><rect x='437.2' y='10' width='41.8' height='26' fill='#9bbb59'><title>refresh 8.0 s</title></rect><rect x='479.0' y='10' width='10.4' height='26' fill='#999'><title> 2.0 s</title></rect><text x='493.4' y='28'>≈65 s</text><text x='0' y='74'>No-op, after</text><rect x='150.0' y='56' width='109.7' height='26' fill='#4a6fa5'><title>eval 21.0 s</title></rect><text x='153.0' y='73' fill='#fff'>eval</text><rect x='259.7' y='56' width='8.9' height='26' fill='#999'><title> 1.7 s</title></rect><rect x='268.5' y='56' width='13.1' height='26' fill='#9bbb59'><title>refresh 2.5 s</title></rect><text x='285.6' y='74'>≈25 s</text><text x='0' y='120'>One package, before</text><rect x='150.0' y='102' width='188.0' height='26' fill='#4a6fa5'><title>eval+build 36.0 s</title></rect><text x='153.0' y='119' fill='#fff'>eval+build</text><rect x='338.0' y='102' width='120.1' height='26' fill='#c0504d'><title>eval again 23.0 s</title></rect><text x='341.0' y='119' fill='#fff'>eval again</text><rect x='458.1' y='102' width='78.3' height='26' fill='#8064a2'><title>activate 15.0 s</title></rect><text x='461.1' y='119' fill='#fff'>activate</text><rect x='536.4' y='102' width='41.8' height='26' fill='#9bbb59'><title>refresh 8.0 s</title></rect><rect x='578.2' y='102' width='10.4' height='26' fill='#999'><title> 2.0 s</title></rect><text x='592.7' y='120'>≈84 s</text><text x='0' y='166'>One package, after</text><rect x='150.0' y='148' width='188.0' height='26' fill='#4a6fa5'><title>eval+build 36.0 s</title></rect><text x='153.0' y='165' fill='#fff'>eval+build</text><rect x='338.0' y='148' width='109.7' height='26' fill='#c0504d'><title>eval again 21.0 s</title></rect><text x='341.0' y='165' fill='#fff'>eval again</text><rect x='447.7' y='148' width='78.3' height='26' fill='#8064a2'><title>activate 15.0 s</title></rect><text x='450.7' y='165' fill='#fff'>activate</text><rect x='526.0' y='148' width='13.1' height='26' fill='#9bbb59'><title>refresh 2.5 s</title></rect><rect x='539.1' y='148' width='10.4' height='26' fill='#999'><title> 2.0 s</title></rect><text x='553.5' y='166'>≈77 s</text></svg>
+<p class='note'>Blue: evaluating the config into derivations (≈ 21 s each, 6 s of it grafts). Red: the second evaluation, by sudo guix system reconfigure. Purple: activation, grub.cfg, boot.bin and Shepherd upgrades (13–15 s, from the daemon's build logs of past switches). Green: stale refresh. Grey: the facts check, the Shepherd check and copying the snapshot.</p>
+
+<h2>Where the time went</h2>
+<ul>
+<li><b>Two evaluations.</b> make switch ran guix system build to check the result, then sudo guix system reconfigure evaluated everything again: 21 s each, 18 s of it computing derivations (statprof: profiles and grafts), almost none loading modules.</li>
+<li><b>The checked system was never the activated one.</b> reconfigure saves provenance and build did not, so every switch built a second system (daemon logs: system z9… then 3f… on 2 Dec, n4… then 9p… on 30 Nov; they differ only in provenance.drv). The Shepherd check ran on a system nobody booted.</li>
+<li><b>A race with live checkouts.</b> Both evaluations read ~/guix and ~/projects/{fastbb,editor,cljsh,...} live. On 2 Dec a fastbb file changed between them, so reconfigure built a second fastbb (47 s) and activated a system the check never saw.</li>
+<li><b>No-op switches still activated.</b> Today at 22:25 and 22:26 two switches made generations 123 and 124 of the same system 7f2lj429…, each rewriting boot.bin on the ESP.</li>
+<li><b>stale refresh spent 6 s in one glob.</b> The runtime-dir row walked all of /run/user/1000 to find .flatpak/*/tmp: make status went from 8.1 s to 2.5 s.</li>
+<li><b>Local packages</b> build on guix-builder (local --max-jobs=0): Tern 206 s (build 158, tests 48), fastbb 56 s, cljsh 9 s (tests), rexg-render and rexg-panes 1–3 s. Tern embeds fastbb's checkout, so every fastbb change rebuilds both, one after the other (parallel-builds 1).</li>
+<li>Cheap already: the channels check (≈ 0 s, no pull), system-facts (1.4 s), check-shepherd (0.3 s), copying modules (Guile's cache makes no difference).</li>
+</ul>
+
+<h2>What changed</h2>
+<ol>
+<li><code>make switch</code> runs <code>desktop/build/switch/switch.bb</code>. It copies the repo and each checkout named by checkout-dir into ~/.cache/guix-switch/snapshot (0.2–0.3 s, reflinks), and both evaluations read that copy. A build from the copy gives the same derivation as one from the live tree (system.drv 623d07… both ways).</li>
+<li>The build passes <code>--save-provenance</code>, as reconfigure does, so the checked system is the activated one; make build does too. After reconfigure the script compares /run/current-system with the build and warns and checks it if they ever differ.</li>
+<li>When the build is already the running system and the newest generation, it stops there: no sudo, no reconfigure. stale counts this as a switch (~/.local/state/guix-switch/system-verified), so make status stops asking for one. <code>FORCE=1 make switch</code> reconfigures anyway.</li>
+<li>runtime_dir lists .flatpak instead of globbing the whole runtime dir.</li>
+<li>Each step records an obs span (switch.snapshot, facts, build, check, reconfigure, refresh) under make-switch, so <code>obs trace --since 1d --name switch.reconfigure</code> times the sudo part, which I could not run.</li>
+</ol>
+
+<h2>Not done, and why</h2>
+<ul>
+<li><b>Skip the system when only Home changed:</b> Home is built into the system (integrate-he-in-os), and boot activates the system's Home, so a Home-only reconfigure would be undone at the next boot. make home stays for quick tries.</li>
+<li><b>One evaluation for changed switches:</b> needs the Shepherd check inside the system derivation, or calling Guix's reconfigure internals from a script; both are fragile across Guix updates. The skip covers the common case.</li>
+<li><b>--no-grafts</b> would save 6 s per evaluation but drops security fixes. <b>--no-bootloader</b> would leave the new generation out of grub.cfg.</li>
+<li><b>Builder parallelism:</b> fastbb and Tern build one after the other (laptop parallel-builds 1, builder --max-jobs=1 on a 4-core, 8 GB CAX21). Two at a time could save up to the 56 s fastbb takes, but needs a builder deploy and a memory check. Your call.</li>
+<li><b>fastbb and Tern rebuilds on docs-only commits:</b> their guix.scm select everything except build outputs, so the 6 of fastbb's last 60 commits and 1 of Tern's last 35 that touched only docs, bench, corpus or model still rebuilt both (≈ 4.4 min). An allow-list in those repos would fix it; they are outside this one, so I left them.</li>
+</ul>
+
+<h2>To try it</h2>
+<p>After this lands: run <code>make switch</code> once (it activates what changed since your last switch), then again. The second should print <i>the running system is this build; nothing to activate</i> after about 25 s. <code>obs trace --since 1h | grep switch.</code> shows each step.</p>
+
+</main></body></html>

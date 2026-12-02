@@ -54,7 +54,10 @@
   "Entries in each Flatpak app's private /tmp under DIR that nothing in HELD names,
   unchanged for idle-ms before NOW-MS, as [{:path :bytes}]."
   [dir held now-ms]
-  (vec (for [tmp (fs/glob dir ".flatpak/*/tmp" {:hidden true})
+  (vec (for [;; Listing beats fs/glob, which walks the whole runtime dir (6 s, T288).
+             app (try (fs/list-dir (fs/path dir ".flatpak")) (catch Exception _ []))
+             :let [tmp (fs/path app "tmp")]
+             :when (fs/directory? tmp)
              e (try (fs/list-dir tmp) (catch Exception _ []))
              :let [name (str (fs/file-name e))]
              :when (and (not (singleton? name))

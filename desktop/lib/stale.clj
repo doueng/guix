@@ -143,7 +143,9 @@
                              :fix {:cmd "sudo reboot" :manual "reboot"})))))
 
 (defn system-row [{:keys [system config]}]
-  (let [{:keys [current latest generation-ms]} system
+  (let [{:keys [current latest verified-ms]} system
+        ;; A switch that found nothing to activate counts as one (T288).
+        generation-ms (some->> [(:generation-ms system) verified-ms] (remove nil?) seq (apply max))
         [path t] config]
     (row (cond-> {:id "system" :label "system generation" :group :system
                   :running (short-name current) :current (short-name latest)}

@@ -349,8 +349,12 @@
         closure (future (into @system-closure (some-> home-active ((:requisites ctx)))))]
     {:now-ms (System/currentTimeMillis)
      :boot {:current (boot-params ctx "current-system") :booted (boot-params ctx "booted-system")}
-     :system {:current current :latest (real system-link)
-              :generation-ms (when gen (mtime (str (fs/path (fs/parent system-link) gen))))}
+     :system (let [verified (path ctx (:home ctx) ".local/state/guix-switch/system-verified")]
+               {:current current :latest (real system-link)
+                :generation-ms (when gen (mtime (str (fs/path (fs/parent system-link) gen))))
+                ;; make switch found the config builds the running system (T288).
+                :verified-ms (when (and current (= current (str/trim (slurp-or verified ""))))
+                               (mtime verified))})
      :config (newest (:repo ctx) config-globs)
      :home {:active home-active
             ;; make switch activates the Home in the system (guix-home-service) without
