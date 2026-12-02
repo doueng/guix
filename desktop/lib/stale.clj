@@ -49,9 +49,9 @@
    {:id "rexg-relay" :label "rexg-render relays (Ghostty pane windows)" :argv0 #"^rexg-render$" :arg #"^--relay$"
     :profile-bin "rexg-render"
     :fix {:cmd "close those pane windows, then Super+B shows every pane again" :manual "reopen the pane windows"}}
-   ;; Tern, bbh's frontend, runs in a Rex pane under the name bbh.
-   {:id "tern" :label "Tern (bbh inbox)" :exe #"/bin/tern$" :profile-bin "tern"
-    :fix {:cmd "quit Tern and run bbh inbox again; Rex keeps the pane" :manual "restart Tern"}}])
+   ;; Tern, the editor and bbh's frontend (in a Rex pane under the name bbh):
+   ;; tern-rows judges each one, its build and its config.
+   {:id "tern" :label "Tern" :exe #"/bin/tern$" :profile-bin "tern" :own-rows true}])
 
 (defn store-items
   "The /gnu/store items a string names."
@@ -630,6 +630,42 @@
                     :else base))]))))
      dusk)))
 
+(defn tern-rows
+  "Each running Tern (T252), from its $XDG_RUNTIME_DIR/tern/PID.edn. On another
+  build than Home's, make refresh has it restart on the new one in place (as SPC
+  q r in it does): same pid and pane, its files reopened at their cursors. It
+  refuses while busy or holding typed text; one from before restarts in place
+  has no PID.edn and needs quitting. Its config, init.clj, loads when saved;
+  when reload-on-save is off, refresh has it load the file again, and a load
+  that failed (it kept the config before) waits for a fixed file."
+  [{:keys [tern] :as facts} procs]
+  (mapcat
+   (fn [p]
+     (let [pid (:pid p)
+           r (get tern pid)
+           what (if (:bbh r) (str "Tern (bbh " (:bbh r) ")") "Tern")
+           why (or (profile-why facts "tern" p) (proc-why facts "tern" p))
+           {:keys [mtime ok? error]} (:config r)
+           init-ms (:init-ms r)]
+       [(row (cond-> {:id (str "tern:" pid) :label what :group :session :pid pid
+                      :running (short-name (first-item (:exe p)))}
+               why (assoc :state :stale :why why
+                          :current (some->> (old-items facts p) first (current-of (:closure facts)))
+                          :fix (if r
+                                 {:cmd "it restarts on the new build in place, keeping its files (SPC q r in it)"
+                                  :run [:tern-restart pid]}
+                                 {:cmd "quit it and start it again (bbh inbox for the Inbox); it predates restarts in place"
+                                  :manual "restart Tern"}))))
+        (when (and r init-ms)
+          (row (cond-> {:id (str "tern-config:" pid) :label (str what " config") :group :session :pid pid}
+                 (or (nil? mtime) (> init-ms mtime))
+                 (assoc :state :stale :why (str (:init r) " changed after it loaded it")
+                        :fix {:cmd "it loads init.clj again (SPC h r r)" :run [:tern-reload pid]})
+                 (and mtime (<= init-ms mtime) (false? ok?))
+                 (assoc :state :stale :why (str error "; it kept the config before")
+                        :fix {:cmd "fix init.clj and save it: Tern loads it then" :manual "fix init.clj"}))))]))
+   procs))
+
 (defn assess
   "Rows for every component FACTS describe, in display order."
   [facts]
@@ -643,7 +679,8 @@
     (vec (concat [(boot-row facts) (system-row facts) (home-row facts)]
                  (keep identity [(links-row facts) (ca-env-row facts) (rex-autostart-row facts) (obs-row facts) (runtime-row facts)])
                  (service-rows facts claimed)
-                 (keep #(component-row facts % procs-of) components)
+                 (keep #(component-row facts % procs-of) (remove :own-rows components))
+                 (keep identity (tern-rows facts (get procs-of "tern")))
                  (dusk-rows facts (seq (procs-of "hyprland")))
                  (doom-rows facts)
                  (emacs-rows facts (get procs-of "emacs"))

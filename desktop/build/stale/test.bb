@@ -312,11 +312,31 @@
           one (row f "rexg-render") relay (row f "rexg-relay")]
       (and (stale? one) (= [:rex-client-reload] (get-in one [:fix :run])) (= "71" (:pid one))
            (stale? relay) (not (auto? relay)) (= "72" (:pid relay))))]
-   ["Tern, run under the name bbh, on an old build is stale and left to you"
+   ["Tern, run under the name bbh, on an old build is stale; from before restarts in place (no PID.edn), it is left to you"
     (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
                 (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["bbh"] :files {}}))
-          r (row f "tern")]
-      (and (stale? r) (not (auto? r))))]
+          r (row f "tern:73")]
+      (and (stale? r) (not (auto? r)) (nil? (row f "tern-config:73"))))]
+   ["a registered Tern on an old build restarts in place on make refresh, and one on Home's build is fresh"
+    (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
+                (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["tern"] :files {}})
+                (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "tern-0.2") "/bin/tern") :argv ["tern"] :files {}})
+                (update :closure conj (item "tern-0.2"))
+                (assoc :tern {73 {:pid 73 :bbh "inbox"} 74 {:pid 74}}))
+          r (row f "tern:73")]
+      (and (stale? r) (= [:tern-restart 73] (get-in r [:fix :run])) (= "Tern (bbh inbox)" (:label r))
+           (not (stale? (row f "tern:74")))))]
+   ["a Tern's config: fresh when it loaded init.clj as it is, reloaded by refresh when the file changed after, and left to you when it failed"
+    (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
+                (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "tern-0.2") "/bin/tern") :argv ["tern"] :files {}}))
+          at (fn [init-ms config] (row (assoc f :tern {74 {:pid 74 :init "/h/.config/tern/init.clj" :init-ms init-ms :config config}}) "tern-config:74"))
+          fresh (at 5000 {:mtime 5000 :ok? true})
+          changed (at 6000 {:mtime 5000 :ok? true})
+          failed (at 6000 {:mtime 6000 :ok? false :error "~/.config/tern/init.clj:6: Unable to resolve symbol: x"})]
+      (and (not (stale? fresh))
+           (stale? changed) (= [:tern-reload 74] (get-in changed [:fix :run]))
+           (stale? failed) (not (auto? failed)) (str/includes? (:why failed) "init.clj:6")
+           (nil? (row (assoc f :tern {74 {:pid 74 :init "/h/.config/tern/init.clj" :init-ms nil}}) "tern-config:74"))))]
    ["a Ghostty whose binary left the generation is stale and left to you; a pop-out one says how"
     (let [f (-> base (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "ghostty-1.3") "/bin/ghostty") :argv ["ghostty"] :files {}})
                 (assoc :ghostty [{:pid 74 :start-ms 1000 :class "dev.engstrand.RexPane" :files {} :text ""}]))

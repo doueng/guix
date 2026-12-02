@@ -3,6 +3,7 @@
 ;; point it at a made-up /proc, profiles and herd.
 (ns stale.collect
   (:require [babashka.fs :as fs]
+            [clojure.edn]
             [clojure.string :as str]
             [dusk.reload]
             [stale]))
@@ -321,6 +322,18 @@
      :router-request (some-> (:super-dir ctx) (fs/path "restart-router") str (slurp-or nil)
                              (#(try (read-string %) (catch Exception _ {}))))}))
 
+(defn tern
+  "{pid PID.edn} of each running Tern (T252), from $XDG_RUNTIME_DIR/tern, each
+  with :init-ms, when its init.clj last changed (followed through links, as
+  Tern reads it)."
+  [ctx]
+  (when-let [dir (:tern-run ctx)]
+    (into {} (for [f (when (fs/directory? dir) (fs/glob dir "*.edn"))
+                   :let [m (try (clojure.edn/read-string (slurp (str f))) (catch Exception _ nil))]
+                   :when (and (map? m) (:pid m))]
+               [(:pid m) (assoc m :init-ms (when (:init m)
+                                             (let [i (java.io.File. (str (:init m)))] (when (.exists i) (.lastModified i)))))]))))
+
 (def config-globs
   "What make switch builds into the system and Home."
   ["modules/**" "desktop/system.scm" "desktop/home.scm" "desktop/kanata.kbd" "channels.scm"])
@@ -371,4 +384,5 @@
      :doom-config (doom-config ctx)
      :extensions (extensions ctx)
      :runtime (when-let [f (:runtime ctx)] (f))
-     :bbh (bbh ctx @procs)}))
+     :bbh (bbh ctx @procs)
+     :tern (tern ctx)}))

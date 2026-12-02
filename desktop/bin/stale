@@ -14,6 +14,7 @@
          '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.pprint :as pprint]
+         '[clojure.edn]
          '[clojure.string :as str])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
 (classpath/add-classpath (str here "/desktop/lib"))
@@ -35,6 +36,7 @@
   {:root "/" :repo repo :home (System/getenv "HOME")
    :user (or (System/getenv "USER") (System/getProperty "user.name"))
    :stamps (str (session/runtime-dir) "/stale")
+   :tern-run (str (session/runtime-dir) "/tern")
    :super-dir (str (or (System/getenv "XDG_DATA_HOME") (str (System/getenv "HOME") "/.local/share")) "/bbh/super")
    :herd (fn [scope & args]
            (let [{:keys [exit out]} (run (if (= scope :system) (into ["sudo" "-n" herd-bin] args) (into ["herd"] args)))]
@@ -256,6 +258,54 @@
             ;; Its argv0 names the binary itself, which make build NAME=dusk replaced.
             (dusk-start! argv cwd env))))))
 
+(def tern-asked (atom {}))
+
+(defn tern-ask!
+  "Ask every running Tern to OP (:reload its config, or :refresh: reload and
+  restart in place on a new build) through request.edn, which each Tern polls
+  (T252), unless this refresh asked for OP already. Returns the request's id."
+  [op]
+  (or (get @tern-asked op)
+      ;; A refresh reloads the config too.
+      (get @tern-asked :refresh)
+      (let [dir (:tern-run ctx)
+            id (str (System/currentTimeMillis) "-stale")
+            tmp (str dir "/request.edn.tmp")]
+        (fs/create-dirs dir)
+        (spit tmp (pr-str {:id id :op op :from "make refresh"}))
+        (fs/move tmp (str dir "/request.edn") {:replace-existing true :atomic-move true})
+        (swap! tern-asked assoc op id)
+        id)))
+
+(defn- tern-reg [pid]
+  (try (clojure.edn/read-string (slurp (str (:tern-run ctx) "/" pid ".edn"))) (catch Exception _ nil)))
+
+(defn tern-restart!
+  "Have the Tern PID restart on the new build in place: done once /proc/PID/exe
+  is Home's tern, failed with its reason when it refused."
+  [pid]
+  (let [t0 (System/currentTimeMillis)
+        want (str (fs/real-path (fs/path (System/getenv "HOME") ".guix-home/profile/bin/tern")))
+        _ (tern-ask! :refresh)
+        done (wait-until 15000 #(or (when (= want (exe-of pid)) :ok)
+                                    (when-not (alive? pid) :gone)
+                                    (let [{:keys [restart]} (tern-reg pid)]
+                                      (when (and (:refused restart) (>= (:at restart 0) t0)) restart))))]
+    (cond (= done :ok) {:exit 0 :out "restarted in place"}
+          (= done :gone) {:exit 1 :err "it exited"}
+          (:refused done) {:exit 1 :err (str "it refused: " (:refused done) "; SPC q r in it restarts it")}
+          :else {:exit 1 :err "it did not restart within 15 s"})))
+
+(defn tern-reload!
+  "Have the Tern PID load its init.clj again; fail with the error and line when
+  the file does not load (Tern keeps the config before it)."
+  [pid]
+  (let [id (tern-ask! :reload)
+        r (wait-until 5000 #(let [r (tern-reg pid)] (when (= id (:handled r)) r)))]
+    (cond (nil? r) {:exit 1 :err "it did not answer within 5 s"}
+          (get-in r [:config :ok?]) {:exit 0}
+          :else {:exit 1 :err (str (get-in r [:config :error]) "; it kept the config before")})))
+
 (defn perform!
   "Run one fix's :run; return {:exit :out :err}, with :scheduled when it only
   asked something else to do the work later."
@@ -284,6 +334,8 @@
     :nrepl-reload (let [[port-file nss] args] (nrepl-eval port-file (reload-form nss)))
     :router-restart (request-router-restart! (first args))
     :kill (apply kill-leftover! args)
+    :tern-restart (tern-restart! (first args))
+    :tern-reload (tern-reload! (first args))
     :dusk-reload (apply dusk-reload! args)
     :dusk-restart-runtime (apply dusk-restart-runtime! args)
     :dusk-restart-core (apply dusk-restart-core! args)
