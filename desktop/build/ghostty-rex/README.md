@@ -45,6 +45,8 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   One bb hub holds the Rex connections and the sidecar; each window runs
   `rexg-render --relay`, a 0.7 MB pipe. Alt+Space is a Hyprland submap whose
   keys run `rex -C ghostty-rex do`, M-x and prompts open in the Dusk launcher,
+  tiny fingers (Cmd+Y) label the tokens over the pane's cells through Dusk's
+  `:window-hints` overlay (`bb verify:hints` checks it on the hidden display),
   echoes are notifications, and a blocked agent's window turns urgent.
   `ghostty-rex mode windows` makes Super+Return start it, `ghostty-rex mode
   window` goes back to the one-window client (or `GHOSTTY_REX_MODE`, or

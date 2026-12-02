@@ -22,7 +22,9 @@
   The panes draw no chrome, so what the one-window client draws goes
   elsewhere: Alt+Space is a Hyprland submap (keyleader, leader.edn's :apps)
   whose keys run rex -C ghostty-rex do; the minibuffer (M-x, picks, prompts)
-  and tiny fingers open in the Dusk launcher (rexg.model/overlay); the echo
+  opens in the Dusk launcher (rexg.model/overlay), and tiny fingers label
+  the tokens over the pane's window through Dusk's :window-hints, or list
+  them in the launcher when the window manager cannot say where it is; the echo
   line is a notification; tabs and agent states are the windows' titles in
   Hyprland's group bar; and an agent that starts wanting the person rings
   its window's bell, which Hyprland shows as urgent."
@@ -31,6 +33,7 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [rexg.external :as external]
+            [rexg.hints :as hints]
             [rexg.hypr :as hypr]
             [rexg.main :as main]
             [rexg.model :as model]
@@ -245,6 +248,34 @@
                                 :args {:prompt (:prompt o) :free (:free o) :source "Rex" :entries (:entries o)}})]
       (when-not (:ok reply) (throw (ex-info (str "Dusk: " (:error reply)) reply)))
       (:value reply))))
+
+(defn padding
+  "The pane windows' padding in points, [x y], as rexg-panes reads it: the
+  person's Ghostty config, then REXG_PANES_CONFIG; 2 each by default."
+  []
+  (let [home (or (not-empty (System/getenv "XDG_CONFIG_HOME")) (str (System/getProperty "user.home") "/.config"))
+        lines (mapcat #(when (and % (fs/exists? %)) (str/split-lines (slurp %)))
+                      [(str home "/ghostty/config") (not-empty (System/getenv "REXG_PANES_CONFIG"))])
+        value (fn [k d] (or (some->> lines
+                                     (keep #(second (re-matches (re-pattern (str "\\s*" k "\\s*=\\s*([0-9.]+).*")) %)))
+                                     last parse-double)
+                            d))]
+    [(value "window-padding-x" 2) (value "window-padding-y" 2)]))
+
+(defn ask-hints!
+  "Ask the person to pick one of tiny fingers' TARGETS by its label, drawn
+  over it at RECTS (rexg.hints/rects) by Dusk's :window-hints, as Cmd+F's
+  winhint does for windows. Returns the picked target's index as a string,
+  the answer rexg.model/overlay-answer takes, or nil. REXG_PICK_CMD (tests)
+  gets the request's EDN on its stdin and answers a label."
+  [targets rects]
+  (let [args {:targets rects :style :token}
+        label (if-let [cmd (not-empty (System/getenv "REXG_PICK_CMD"))]
+                (not-empty (str/trim (:out (p/sh {:in (pr-str {:window-hints args :texts (into {} (map (juxt :hint :text)) targets)})} "bash" "-c" cmd))))
+                (let [reply (dusk-request! {:op :request :name :window-hints :args args})]
+                  (when-not (:ok reply) (throw (ex-info (str "Dusk: " (:error reply)) reply)))
+                  (:value reply)))]
+    (some (fn [[i t]] (when (= label (:hint t)) (str i))) (map-indexed vector targets))))
 
 (defn echo!
   "Show the model's echo line TEXT as a short notification (REXG_ECHO_FILE,
@@ -661,8 +692,19 @@
                 (when (not= (:token o) (:asked @app))
                   (swap! app assoc :asked (:token o))
                   (when o
-                    (future (let [a (try (ask-overlay! o) (catch Exception ex (log "overlay" (ex-message ex)) nil))]
-                              (put! [:overlay (:token o) a])))))))
+                    ;; Tiny fingers label the tokens in the pane's window when
+                    ;; the window manager says where it is; else the launcher lists them.
+                    (let [[kind block targets] (:token o)
+                          slot (when (= :hints kind) (slots/slot-of (:slots @app) block))
+                          w (when slot (get-in @app [:wins slot]))
+                          grid (when slot (get-in @app [:sizes slot]))]
+                      (future (let [rect (when (and wm w grid) (hypr/window-rect wm w))
+                                    rs (when rect (hints/rects targets rect grid (padding)))
+                                    _ (when rect (log "hints" (pr-str {:block block :window rect :grid grid :rects rs
+                                                                          :texts (into {} (map (juxt :hint :text)) targets)})))
+                                    a (try (if (seq rs) (ask-hints! targets rs) (ask-overlay! o))
+                                           (catch Exception ex (log "overlay" (ex-message ex)) nil))]
+                                (put! [:overlay (:token o) a]))))))))
             (ticket! [block]
               ;; A fresh ticket for BLOCK's stream, now that its window sized it.
               (let [m (:m @app) sid (model/session-id m)]

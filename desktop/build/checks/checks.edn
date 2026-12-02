@@ -63,6 +63,7 @@
           "cd desktop/build/ghostty-rex && bb verify:panes" "cd desktop/build/ghostty-rex && bb compare:panes"
           "cd desktop/build/ghostty-rex && bb verify:owner" "cd desktop/build/ghostty-rex && bb verify:placement"
           "cd desktop/build/ghostty-rex && bb verify:tabkeys" "cd desktop/build/ghostty-rex && bb verify:panes-reload"
+          "cd desktop/build/ghostty-rex && bb verify:hints"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
   ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the
   ;; launchers and the trust rules, against a throwaway Rex server.

@@ -71,6 +71,34 @@
         digits (loop [d 1 cap (count alphabet)] (if (< cap n) (recur (inc d) (* cap (count alphabet))) d))]
     (vec (map-indexed (fn [i h] (-> h (select-keys [:row :col :text]) (assoc :hint (hint i digits)))) kept))))
 
+(defn rects
+  "Where each of TARGETS shows in its pane's window, for labels drawn over
+  them (Dusk's :window-hints, windows mode): [{:label :x :y :w :h :cw}] in
+  the window's monitor's logical pixels, :cw a cell's width, so a label can
+  cover as many cells as it has letters. WIN is the window's {:x :y :w :h :scale},
+  logical and relative to its monitor; COLS and ROWS its grid; PAD the
+  padding in points as [x y] (Ghostty's window-padding-x and -y, 2 by
+  default). rexg-panes pads by it at 96 dpi and gives the cells the rest, whole
+  physical pixels each, so the cell size is the rest floored by the grid. A
+  target that wraps gets the rest of its first row."
+  ([targets win grid] (rects targets win grid [2 2]))
+  ([targets {:keys [x y w h scale]} [cols rows] [pad-x pad-y]]
+   (let [scale (double (or scale 1))
+         padx (Math/round (* pad-x (/ 96.0 72.0) scale))
+         pady (Math/round (* pad-y (/ 96.0 72.0) scale))
+         cw (quot (- (Math/round (* w scale)) (* 2 padx)) (max 1 cols))
+         ch (quot (- (Math/round (* h scale)) (* 2 pady)) (max 1 rows))
+         px #(/ (double %) scale)]
+     (vec (for [{:keys [row col text hint]} targets
+                :when (< row rows)
+                :let [n (max 1 (min (count text) (- cols col)))]]
+            {:label hint
+             :x (Math/round (+ x (px (+ padx (* col cw)))))
+             :y (Math/round (+ y (px (+ pady (* row ch)))))
+             :w (max 1 (Math/round (px (* n cw))))
+             :h (max 1 (Math/round (px ch)))
+             :cw (/ (Math/round (* 10 (px cw))) 10.0)})))))
+
 (defn web-url? [text] (boolean (re-matches #"https?://[^\s'\"()]+" text)))
 
 (defn step

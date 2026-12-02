@@ -243,6 +243,33 @@
          [])
        (catch Exception _ [])))
 
+(defn- sway-window-rect [id]
+  (let [t (sway-tree)
+        scales (into {} (for [o (json/parse-string (:out (p/sh "swaymsg" "-t" "get_outputs" "-r")) true)]
+                          [(:name o) (:scale o 1)]))]
+    (first (for [out (:nodes t) :when (= "output" (:type out))
+                 n (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) out)
+                 :when (= id (str (:id n)))
+                 :let [{ox :x oy :y} (:rect out) r (:rect n) wr (:window_rect n)]]
+             {:x (+ (- (:x r) ox) (:x wr 0)) :y (+ (- (:y r) oy) (:y wr 0))
+              :w (:width wr (:width r)) :h (:height wr (:height r)) :scale (get scales (:name out) 1)}))))
+
+(defn window-rect
+  "Where window W shows: {:x :y :w :h :scale}, logical pixels relative to its
+  monitor, and that monitor's scale; nil when unknown. Tiny fingers place
+  their labels by it (rexg.hints/rects)."
+  [wm w]
+  (try (case (:kind wm)
+         :hyprland (let [c (some #(when (= w (:address %)) %) (json/parse-string (hyprctl "-j" "clients") true))
+                         m (some #(when (= (:monitor c) (:id %)) %) (json/parse-string (hyprctl "-j" "monitors") true))]
+                     (when (and c m)
+                       (let [[x y] (:at c) [cw ch] (:size c)]
+                         {:x (- x (:x m)) :y (- y (:y m)) :w cw :h ch :scale (:scale m 1)})))
+         :sway (sway-window-rect w)
+         :fake (get (:rects wm) w)
+         nil)
+       (catch Exception _ nil)))
+
 (defn run-steps!
   "Run the steps SS; returns the windows whose join Hyprland refused."
   [wm ss]

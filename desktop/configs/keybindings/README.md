@@ -17,7 +17,7 @@
 | Fullscreen, floating, close | Ctrl+Alt+f, Ctrl+Alt+v, Alt+w | Generated `hypr/keybindings.lua` |
 | Application launch and focus | Unrewritten Cmd chords | `hypr/hyprland.lua` |
 | Terminal multiplexer | Alt+Space prefix, Ctrl+digits | Rex through ghostty-rex: `ghostty-rex/config.edn` and `leader.edn` |
-| Copy visible terminal text by hint (tiny-fingers); web URLs also open in Chrome | Cmd+Y from any window | `hypr/keys.lua`, the Rex window's Alt+Space s l |
+| Copy visible terminal text by hint (tiny-fingers); web URLs also open in Chrome | Cmd+Y from any window | `hypr/keys.lua`, the Rex window's Alt+Space s l; in the windows mode the hub's labels drawn by the Dusk `:window-hints` overlay |
 | Rex terminal window | Ghostty class `dev.engstrand.Rex` | `desktop/bin/mux-terminal`, `desktop/bin/ghostty-rex` |
 | Editor commands | Space leader from `leader.edn`, then native leader keys | Doom, Neovim, IdeaVim |
 | Web pages | Vimium normal mode and ? help | Vimium extension |

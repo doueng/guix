@@ -51,9 +51,17 @@
 (outer "hyprctl" "eval" (str "hl.window_rule({ name = \"test-display-nested-hyprland\", match = { class = \"^aquamarine$\" }, "
                                "workspace = \"special:test-display silent\", no_initial_focus = true })"))
 (def before (instances))
+;; A stand-in rex first on the nested session's PATH: Cmd+Y's windows-mode
+;; branch runs rex -C ghostty-rex do, which it records instead.
+(def stub-bin (str work "/bin"))
+(def rex-args (str work "/rex-args"))
+(fs/create-dirs stub-bin)
+(spit (str stub-bin "/rex") (str "#!/bin/sh\necho \"$*\" >> " rex-args "\n"))
+(fs/set-posix-file-permissions (str stub-bin "/rex") "rwxr-xr-x")
 ;; Run in work: Hyprland starts Xwayland with -core, and a dump lands in the cwd.
 (def nested (p/process ["Hyprland" "-c" (str cfg "/hyprland.lua")]
-                       {:dir work :out :discard :err :discard :extra-env (assoc user-env "KEYLOG_FILE" keylog)}))
+                       {:dir work :out :discard :err :discard
+                        :extra-env (assoc user-env "KEYLOG_FILE" keylog "PATH" (str stub-bin ":" (System/getenv "PATH")))}))
 (assert (wait-for #(seq (remove before (instances)))) "nested Hyprland did not start")
 (def sig (first (remove before (instances))))
 (def socket (:wl_socket (first (filter #(= sig (:instance %))
@@ -142,6 +150,14 @@
             (frequencies (logged)))
          (str "the keybinding log has one row per leader, action, cancel and forward, got " (pr-str (logged))))
   (no-rex-window!)
+  ;; Windows mode (T225, T272): Rex's panes are windows of their own and no
+  ;; Rex window is open, so Cmd+Y asks the hub for tiny fingers.
+  (client! "dev.engstrand.RexPane" "sleep" "300")
+  (wait-for #(= "dev.engstrand.RexPane" (active)))
+  (check (= "ok" (hypr "eval" "require('keys').mux_yank()")) "the Cmd+Y handler runs over a Rex pane window")
+  (check (wait-for #(and (fs/exists? rex-args) (str/includes? (slurp rex-args) "-C ghostty-rex do mx.hints.open")))
+         (str "Cmd+Y with only Rex pane windows runs rex -C ghostty-rex do mx.hints.open, got "
+              (pr-str (when (fs/exists? rex-args) (slurp rex-args)))))
   (client! "dev.engstrand.Rex" "sh" "-c" (str "stty raw -echo; head -c 4 > " work "/yank"))
   (wait-for #(= "dev.engstrand.Rex" (active)))
   (check (= "ok" (hypr "eval" "require('keys').mux_yank()")) "the Cmd+Y handler runs")

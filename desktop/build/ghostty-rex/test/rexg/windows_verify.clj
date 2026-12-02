@@ -271,14 +271,16 @@
         wd (str/trim (:out (in-display "sh" "-c" "printf %s \"$WAYLAND_DISPLAY\"")))
         wd (if (str/starts-with? wd "/") wd (str (System/getenv "XDG_RUNTIME_DIR") "/" wd))
         sock (str root "/hub.sock")
-        ;; The launcher stands in: it logs each question and picks the URL, else
-        ;; types t225-name into a prompt for text, else takes the first row.
+        ;; The launcher stands in: it logs each question and picks the URL (by
+        ;; its label when tiny fingers label the window), else types t225-name
+        ;; into a prompt for text, else takes the first row.
         pick (str root "/pick.bb")
         _ (spit pick (str "(require '[clojure.edn :as edn] '[clojure.string :as str])\n"
                           "(let [o (edn/read-string (slurp *in*))]\n"
                           "  (spit " (pr-str (str root "/picks.edn")) " (str (pr-str o) \"\\n\") :append true)\n"
-                          "  (println (if (:free o) \"t225-name\"\n"
-                          "             (:value (or (first (filter #(str/includes? (:label %) \"example.com\") (:entries o))) (first (:entries o)))))))\n"))
+                          "  (println (cond (:window-hints o) (some (fn [[l t]] (when (str/includes? t \"example.com\") l)) (:texts o))\n"
+                          "                 (:free o) \"t225-name\"\n"
+                          "                 :else (:value (or (first (filter #(str/includes? (:label %) \"example.com\") (:entries o))) (first (:entries o)))))))\n"))
         env (merge (v/client-env s root config)
                    {"WAYLAND_DISPLAY" wd "GHOSTTY_REX_WINDOWS_SOCKET" sock "GHOSTTY_REX_WM" "sway"
                     "REXG_LOG" (str root "/hub.log")
@@ -376,7 +378,7 @@
           (ts/rex! s "send" "-s" sid "-b" shell "clear; echo https://example.com/t225\r")
           (Thread/sleep 800)
           (do! "mx.hints.open")
-          (check! "tiny fingers offer the pane's URL in the launcher"
+          (check! "tiny fingers label the pane's URL over its window"
                   (wait-for 5000 #(str/includes? (slurp? (str root "/picks.edn")) "https://example.com/t225")))
           (check! "picking it copies it" (wait-for 5000 #(= "https://example.com/t225" (slurp? (str root "/clipboard.txt")))))
           (check! "the echo line shows as a notification" (wait-for 3000 #(str/includes? (slurp? (str root "/echo.txt")) "Copied")))

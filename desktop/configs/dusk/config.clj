@@ -294,9 +294,9 @@
     (respond choice)))
 
 (dusk/on-request :window-hints
-  (fn [{:keys [targets]} respond]
+  (fn [{:keys [targets style]} respond]
     (close-window-hints! nil)
-    (reset! window-hints {:targets targets :typed "" :respond respond})))
+    (reset! window-hints {:targets targets :style style :typed "" :respond respond})))
 
 (defn window-hints-key [{:keys [key]}]
   (let [{:keys [targets typed]} @window-hints
@@ -310,8 +310,26 @@
       (some #(= typed (:label %)) matching) (close-window-hints! typed)
       :else (swap! window-hints assoc :typed typed))))
 
+(defn token-hint
+  "A label over a token on screen, as tiny fingers draw it (Rex's Cmd+Y,
+  rexg.windows/ask-hints!): the token outlined and the label over its first
+  cells, one letter a cell when the cell's width :cw is given."
+  [{:keys [label x y w h cw]} typed]
+  (let [fs (max 8 (min 15 (- h 3) (if cw (* 1.5 cw) 15)))]
+    (list
+     (ui/column {:key (str label "-box") :position :absolute :left x :top y :width w :height h
+                 :border 1 :border-color (ui/alpha (:primary theme) 0.7) :radius 2
+                 :on-click #(close-window-hints! label)})
+     (ui/row (merge {:key label :position :absolute :left x :top y :height h :radius 2
+                     :align :center :justify :center :bg (:primary theme) :shadow :md
+                     :on-click #(close-window-hints! label)}
+                    (if cw {:width (* (count label) cw)} {:padding [0 3]}))
+       (when (seq typed)
+         (ui/text {:font-size fs :font-weight :bold :color (ui/alpha (:on-primary theme) 0.5)} typed))
+       (ui/text {:font-size fs :font-weight :bold :color (:on-primary theme)} (subs label (count typed)))))))
+
 (defn window-hints-panel []
-  (when-let [{:keys [targets typed]} @window-hints]
+  (when-let [{:keys [targets typed style]} @window-hints]
     (ui/layer {:id :window-hints
                :layer :overlay
                :anchor #{:top :bottom :left :right}
@@ -320,17 +338,19 @@
                :scale 1
                :on-key window-hints-key}
       (dismiss-backdrop close-window-hints!)
-      (for [{:keys [label x y w h]} targets
+      (for [{:keys [label x y w h] :as t} targets
             :when (str/starts-with? label typed)]
-        (ui/column {:key label :position :absolute :left x :top y :width w :height h
-                    :align :center :justify :center
-                    :border 2 :border-color (:primary theme) :radius radius
-                    :bg (ui/alpha (:surface theme) 0.25)
-                    :on-click #(close-window-hints! label)}
-          (ui/row (merge (card-style 0.9) {:padding [6 16] :shadow :lg})
-            (when (seq typed)
-              (ui/text {:font-size 40 :font-weight :bold :color (:on-surface-variant theme)} typed))
-            (ui/text {:font-size 40 :font-weight :bold :color (:primary theme)} (subs label (count typed)))))))))
+        (if (= :token style)
+          (token-hint t typed)
+          (ui/column {:key label :position :absolute :left x :top y :width w :height h
+                      :align :center :justify :center
+                      :border 2 :border-color (:primary theme) :radius radius
+                      :bg (ui/alpha (:surface theme) 0.25)
+                      :on-click #(close-window-hints! label)}
+           (ui/row (merge (card-style 0.9) {:padding [6 16] :shadow :lg})
+             (when (seq typed)
+               (ui/text {:font-size 40 :font-weight :bold :color (:on-surface-variant theme)} typed))
+             (ui/text {:font-size 40 :font-weight :bold :color (:primary theme)} (subs label (count typed))))))))))
 
 (defn shell []
   [(wallpaper)
