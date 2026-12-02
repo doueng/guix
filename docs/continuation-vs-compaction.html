@@ -225,6 +225,17 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <p class=so><b>So:</b> continuation works; fix the Router's notice, and fix the id slips where briefs are written, not in how sessions continue.</p>
 </section>
 
+<section id=s13>
+<h2>13. What was implemented</h2>
+<p>W390 built the first three changes on 2 December, each with a test. It left out the optional extras and did not add a model-written note or switch to compaction.</p>
+<ol>
+<li><b>The Router's notice.</b> When the Router rolls over, its notice no longer names messages.jsonl. It tells the Router to use (super-events {:after seq}), (super-threads) and (super-thread id), and it quotes the Router's last user message from the old transcript, leaving out bbh's own reminders. No model call is needed. A Worker's notice is unchanged.<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'>roll-over! in desktop/build/bbh/src/bbh/session.clj ; test a-router-continuation-points-at-the-event-log-and-quotes-its-last-request.</span></li>
+<li><b>Thread facts from the controller.</b> A new Worker's brief and every super-steer! now end with a paragraph that the controller writes from its own state: “Thread facts from the controller, not retyped: the last Worker was W1, done, landed change lmulqvuq…. Its last note: …”. That gives the last finished Worker, how it ended, its full landed change id and its last super-note!. The Router writes the intent and no longer has to copy ids. A thread's first Worker gets no such paragraph.<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'>thread-facts in desktop/build/bbh/src/bbh/super/model.clj . A finished Worker now keeps its last note as :last-note. Test a-new-workers-brief-and-a-steer-carry-the-thread-facts-from-state.</span></li>
+<li><b>A chain search for Workers.</b> (history "pattern") searches every transcript in the conversation's chain at once, from the first session on. It checks message text and tool-call arguments, and prints each hit's session, transcript path, line and nearby text. On W345's 18-session chain, (history "T249 brief") finds the brief in session 1.<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'>bbh.transcript/search-chain and history in desktop/configs/bbh/init.clj , listed in the Workers' helper reference. Tests a-chain-search-reaches-every-transcript-of-the-rollovers and history-searches-the-whole-rollover-chain.</span></li>
+</ol>
+<p class=so><b>So:</b> the Router's notice now points to the event log, ids in briefs and steers come from state rather than being retyped, and a Worker can search its whole chain with one call.</p>
+</section>
+
 <section id=whole>
 <h2>The whole picture</h2>
 <p>The model sees only its context, and bbh rolls over to a new conversation at 350,000 tokens. Instead of a summary, the new session gets a notice and the path of the old transcript. Rollover happened 74 times, nearly always mid-turn. A Worker spent about 5 calls, 15 seconds and 12,000 tokens getting its bearings, and named the right task every time. I found no lost-context re-asks or repeated work. The Router is the exception: its notice tells it to read a file its sandbox can't open, and it worked only because the event log held what it needed. Its invented commit ids came from copying slips while writing briefs, mid-session, so they need a fix where briefs are written.</p>

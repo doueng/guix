@@ -23,6 +23,31 @@
   []
   (.format (java.time.LocalDateTime/now) (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss-SSS")))
 
+(defn- searchable
+  "A message's text for search: its content and its tool calls' arguments."
+  [{:keys [content tool_calls]}]
+  (str/join "\n" (remove str/blank? (cons (when (string? content) content)
+                                          (map #(get-in % [:function :arguments]) tool_calls)))))
+
+(defn search-chain
+  "Every message of DIR's whole rollover chain, from its root on, whose content
+  or tool-call arguments match PATTERN, a regex or a string that ignores case
+  unless it has a capital, oldest first. Each hit is {:session :sessions :dir
+  :index :role :text :at}, where :session counts from 1 at the root, :index is
+  the message's place in its own transcript and :at where in :text the first
+  match starts."
+  [dir pattern]
+  (let [re (if (string? pattern)
+             (re-pattern (cond->> pattern (= pattern (str/lower-case pattern)) (str "(?i)")))
+             pattern)
+        dirs (conversation/chain (conversation/root dir))]
+    (for [[n d] (map-indexed vector dirs)
+          [i m] (map-indexed vector (load-messages d))
+          :let [text (searchable m)
+                matcher (re-matcher re text)]
+          :when (.find matcher)]
+      {:session (inc n) :sessions (count dirs) :dir d :index i :role (:role m) :text text :at (.start matcher)})))
+
 (defn- prompts-file [dir] (conversation/file dir :prompts))
 
 (defn load-prompts

@@ -377,7 +377,7 @@
          (cond refused (when (and deliverable? (not (vector? principal)))
                          (when (not= (if (str/blank? (:text args)) :invalid ::accepted) (:error refused))
                            (bad :steer-refused refused)))
-               (not (some #(= (str "[Steering] " (:text args)) (:text %)) (new-rows before after)))
+               (not (some #(str/starts-with? (:text %) (str "[Steering] " (:text args))) (new-rows before after)))
                (bad :steer-not-delivered)))
        :cancel!
        (let [w (get-in before [:workers (get-in before [:threads (:thread args) :worker])])]

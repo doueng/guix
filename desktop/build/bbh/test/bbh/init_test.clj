@@ -3,7 +3,9 @@
   (:require [bbh.hermetic :as hermetic]
             [babashka.fs :as fs]
             [babashka.process :as p]
+            [bbh.conversation :as conversation]
             [bbh.models :as models]
+            [bbh.transcript :as transcript]
             [bbh.repl :as repl]
             [bbh.session :as session]
             [clojure.string :as str]
@@ -91,6 +93,24 @@
       (Thread/sleep (max 0 (- (+ started 3000) (System/currentTimeMillis))))
       (is (not (fs/exists? marker)) "the detached command died with the interrupt")
       (is (empty? (fs/glob (:repl-dir @s) "jobs/*")) "an interrupted sh leaves no job files")
+      (finally (session/close! s)))))
+
+(deftest history-searches-the-whole-rollover-chain
+  (let [s (session-with-deadline 60000)
+        dir (:repl-dir @s)
+        run #(session/run-code! s (str (random-uuid)) %)]
+    (try
+      (transcript/append! dir {:role "user" :content "[T1 brief for W1] fix the flaky build"})
+      (let [next-dir (conversation/continue! dir (str "bbh-history-test-" (random-uuid)))]
+        (transcript/append! next-dir {:role "assistant" :content (str (apply str (repeat 500 "x")) " still flaky")})
+        (let [out (run "(history \"flaky\")")]
+          (is (str/includes? out (str "session 1 of 2: " dir "/messages.jsonl\n  line 1 user: [T1 brief for W1] fix the flaky build")) out)
+          (is (str/includes? out (str "session 2 of 2: " next-dir "/messages.jsonl")) out)
+          (is (str/includes? out "x still flaky") "the snippet shows the text around a late match")
+          (is (< (count out) 1000) "a long message is clipped"))
+        (is (str/includes? (run "(history \"flaky\" :max 1)") "1 more; pass :max"))
+        (is (str/includes? (run "(history \"nowhere\")") "No message in this chain matches"))
+        (fs/delete-tree next-dir))
       (finally (session/close! s)))))
 
 (deftest jobs-survive-a-repl-restart

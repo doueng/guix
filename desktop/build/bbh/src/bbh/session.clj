@@ -431,11 +431,23 @@
          (>= last-input (cond-> (:rollover-at-tokens manifest)
                           context-size (min (long (* 0.8 context-size))))))))
 
+(defn- last-user-message
+  "The text of the last user message of MESSAGES that is not one of bbh's own
+  notes, clipped to N characters."
+  [messages n]
+  (when-let [text (some #(let [c (:content %)]
+                           (when (and (= "user" (:role %)) (string? c) (not (str/blank? c)) (not (str/starts-with? c "[bbh] ")))
+                             (str/trim c)))
+                        (rseq (vec messages)))]
+    (if (> (count text) n) (str (subs text 0 n) " [...]") text)))
+
 (defn- roll-over!
   "Move S to a new conversation that links back to this one, keeping the REPL.
-  Returns the notice for the model."
+  Returns the notice for the model. A SANDBOX? session, the Router, cannot read
+  the old transcript, so its notice points at the event log instead and quotes
+  its last user message."
   [s]
-  (let [{:keys [dir messages last-input]} @s
+  (let [{:keys [dir messages last-input sandbox?]} @s
         id (transcript/new-id)]
     (stop-engine! s)
     (let [new-dir (conversation/continue! dir id)
@@ -444,11 +456,16 @@
       (swap! s assoc :dir new-dir :messages [] :last-input nil :turn-from 0))
     (note! s (str "Context reached " (or last-input "the model's limit of") " tokens, so this continues in conversation " id "."))
     (str "This is a continuation session. The previous session ended because its context filled up. "
-         "Its transcript has " (count messages) " messages, one JSON object per line with role, content and tool_calls, in "
-         (conversation/file dir :messages) ". "
-         "Get context from it only as you need it, during the session, rather than reading it all up front. "
-         "It can start with a link to an earlier session. "
-         "The REPL kept running, so live definitions remain.")))
+         (if sandbox?
+           (str "Your sandbox cannot read its transcript, so get context as you need it from (super-events {:after seq}), "
+                "(super-threads) and (super-thread id), rather than all up front. ")
+           (str "Its transcript has " (count messages) " messages, one JSON object per line with role, content and tool_calls, in "
+                (conversation/file dir :messages) ". "
+                "Get context from it only as you need it, during the session, rather than reading it all up front. "
+                "It can start with a link to an earlier session. "))
+         "The REPL kept running, so live definitions remain."
+         (when-let [m (and sandbox? (last-user-message messages 1500))]
+           (str "\n\nYour last user message, copied from the old transcript: " m)))))
 
 (defn continue-mid-turn!
   "Roll over during a turn, leaving a user message that resumes the work."

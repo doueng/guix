@@ -2252,6 +2252,28 @@
                                                                   :args {:thread "T1" :for "o1" :workflow :change :brief "r" :repo "/r"}})))
           "a Worker whose session still runs is cancelled, not replaced"))))
 
+(deftest a-new-workers-brief-and-a-steer-carry-the-thread-facts-from-state
+  (let [steps (fn [st steps] (reduce (fn [st [p cmd]] (let [[st' err] (apply-cmd st p cmd)] (is (nil? err) (pr-str cmd)) st')) st steps))
+        st (steps model/empty-state
+                  [[:owner {:command :thread! :args {:title "a"}}]
+                   [:owner {:command :start-worker! :token-hash "h1" :args {:thread "T1" :workflow :change :brief "first" :repo "/r"}}]
+                   (running "W1")])
+        first-brief (some #(when (str/includes? (:text %) "[T1 brief for W1]") (:text %)) (vals (:outbox st)))
+        started (steps st [[[:worker "W1"] {:command :note! :args {:thread "T1" :text "panel built, tests green"}}]
+                           [:controller {:command :finish-worker! :args {:worker "W1" :state-after :done :landed "lmulqvuqzyxwvuts"}}]
+                           [:owner {:command :start-worker! :token-hash "h2" :args {:thread "T1" :workflow :change :brief "second" :repo "/r"}}]])
+        st (steps started [(running "W2")])
+        facts "Thread facts from the controller, not retyped: the last Worker was W1, done, landed change lmulqvuqzyxwvuts. Its last note: panel built, tests green"
+        brief (some #(when (str/includes? (:text %) "[T1 brief for W2]") (:text %)) (vals (:outbox st)))]
+    (is (not (str/includes? first-brief "Thread facts")) "a thread's first Worker has no earlier facts")
+    (let [[st'] (apply-cmd (update-in started [:workers "W1"] dissoc :last-note) :controller (second (running "W2")))]
+      (is (str/includes? (some #(when (str/includes? (:text %) "[T1 brief for W2]") (:text %)) (vals (:outbox st'))) facts)
+          "a Worker that finished before notes were kept, as in an old snapshot, still has its note from the thread's finish line"))
+    (is (str/includes? brief (str "second\n\n" facts)) "the brief carries W1's id, landed change and last note after the Router's text")
+    (let [[st' err] (apply-cmd st :router {:command :steer! :args {:thread "T1" :text "also do X"}})]
+      (is (nil? err))
+      (is (some #{(str "[Steering] also do X\n\n" facts)} (map :text (vals (:outbox st')))) "a steer carries them too"))))
+
 (deftest starting-on-an-archived-thread-reopens-it
   (let [st (reduce (fn [st [p cmd]] (first (apply-cmd st p cmd)))
                    model/empty-state

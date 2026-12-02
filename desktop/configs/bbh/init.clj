@@ -28,6 +28,7 @@
 - (edit! path old new) replaces exactly one occurrence, or every one with `:all true`, else throws. (edit! path [[old new] ...]) applies several in order and writes only if all match. It tolerates whitespace and indentation drift in old, keeps BOM and CRLF, and returns a summary with a diff. It refuses a .clj, .bb or .edn result that would not read, unless the file already failed or you pass :force true.
 - (write! path text) writes a whole file, creating directories, and returns line counts and a diff. It refuses unreadable Clojure like edit!.
 - (job cmd) starts a detached command that survives restarts and returns an id. (job-wait id) waits for it to finish, up to 10 min or :ms, and returns {:done? :exit :tail :log}; pass options as (job-wait id :ms 600000) or a map. Run `wf attest` and `wf review` as (job-wait (job \"wf attest ...\")), since they can outlast sh's budget. Waiting does not count against the evaluation's budget, so one call covers a long command. p/shell, http and Thread/sleep do count, so use a job for anything that may approach the deadline. Also job-status and jobs.
+- (history pattern) searches every transcript of this conversation's rollover chain at once, from its first session on, and prints each hit's session, transcript path, line and nearby text; end with :max n. Use it after a continuation to find the brief, a reply or an old command.
 - (shot url) saves a headless Chrome screenshot and returns its path. (look question & paths) has a Claude delegate describe images, since tool results carry text only. (delegate brief) runs a fresh agent, for an independent check.
 - (fs/glob root pattern) needs both arguments. \"**\" includes root-level files and \"**/*\" does not. Results include directories.")
 
@@ -404,6 +405,32 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
             :else (str (format "(%d lines total, showing lines %d-%d)\n\n" total (inc offset) end)
                        (str/join "\n" numbered)
                        (when (< end total) (format "\n\nnext: (read-lines %s %d)" (pr-str (str path)) (inc end)))))))))
+
+(defn history
+  "Print the messages of this conversation's whole rollover chain, from its first session on, whose text or
+  tool-call arguments match PATTERN (a regex, or a string that ignores case unless it has a capital), oldest
+  first: each session's transcript path, then the line and role of each hit with the text around the match.
+  Shows the first MAX (default 20). DIR is a conversation of the chain, by default this one."
+  [pattern & {:keys [max dir] :or {max 20}}]
+  (let [dir (or dir (some-> (System/getenv "BBH_PORT_FILE") fs/parent str)
+                (throw (ex-info "history needs a bbh conversation: pass :dir, as BBH_PORT_FILE is unset" {})))
+        hits ((requiring-resolve 'bbh.transcript/search-chain) dir pattern)
+        snippet (fn [{:keys [text at]}]
+                  (let [from (clojure.core/max 0 (- at 120))
+                        to (min (count text) (+ at 300))]
+                    (str (when (pos? from) "…") (str/replace (subs text from to) #"\s+" " ") (when (< to (count text)) "…"))))
+        shown (take max hits)]
+    (println
+     (if (empty? hits)
+       (str "No message in this chain matches " (pr-str (str pattern)) ".")
+       (str/join "\n"
+                 (concat
+                  (mapcat (fn [[{:keys [session sessions] d :dir} :as hs]]
+                            (cons (format "session %d of %d: %s" session sessions ((requiring-resolve 'bbh.conversation/file) d :messages))
+                                  (map #(format "  line %d %s: %s" (inc (:index %)) (:role %) (snippet %)) hs)))
+                          (partition-by :session shown))
+                  (when (> (count hits) max)
+                    [(format "%d more; pass :max or narrow the pattern." (- (count hits) max))])))))))
 
 (defn- decode-for-edit
   "PATH's text with any BOM removed and CRLF turned into LF, plus what restores both on write."
