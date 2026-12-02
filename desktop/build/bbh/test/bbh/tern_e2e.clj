@@ -10,8 +10,9 @@
   appended to its messages.jsonl appear; open a doc from the Docs list (a
   stub view records the path); show an image (the Kitty graphics command
   and its placeholder cells). The Router's transcript shows [routed …] lines
-  and a reply's paths and URLs with nothing attached. The Router and Worker
-  views keep their input box at the bottom while output streams in, and a
+  and a reply's paths and URLs with nothing attached; the Router's and a
+  Worker's tool call and result show as frames with no #+begin_ or #+end_
+  line (T284, on the display too). The Router and Worker views keep their input box at the bottom while output streams in, and a
   view scrolled up stays put; with --display, Tern in Ghostty on the hidden
   test display shows the same (a probe in its init.clj reports its windows),
   and Alt+k and Alt+j typed there page the Router from its box (T283).
@@ -240,14 +241,29 @@
                                    (:ok r)))}))
        :stop #((requiring-resolve 'bbh.super/stop!) c)})))
 
+(defn- tool-call [id code]
+  {:role "assistant" :content "" :tool_calls [{:id id :type "function" :function {:name "clojure" :arguments (json/generate-string {:code code})}}]})
+
+(defn framed?
+  "Whether TEXT, a transcript's screen or buffer, shows a tool call and its
+  result as frames and no line opens or closes an org block (#+begin_src,
+  #+end_result, ...) after the gutter (T284)."
+  [text]
+  (boolean (and (re-find #"(?m)^\s*\d*\s*╭─ clojure$" text) (re-find #"(?m)^\s*\d*\s*╭─ result$" text)
+                (not (re-find #"(?m)^\s*\d*\s*#\+(?i:begin|end)_" text)))))
+
 (defn- seed!
   "Transcripts, a doc, an image and a stub view in ROOT."
   [root {:keys [conversations conversation thread worker]}]
   (jsonl! (fs/path conversations "router" "messages.jsonl")
           [{:role "user" :content "[Mail 0000000001-o1] [phone] what is open?"}
+           (tool-call "call-r1" "(super-threads)")
+           {:role "tool" :tool_call_id "call-r1" :content "T1 waits on you\n* not a heading"}
            {:role "assistant" :content (str "T1 waits on you. Its plan is in\n/tmp/tern-e2e-plan.html\nand the run is at\nhttps://example.org/run/1\n")}])
   (jsonl! (fs/path conversations conversation "messages.jsonl")
           [{:role "user" :content (str "[routed to " thread " " worker " from tern] look at the larch first")}
+           (tool-call "call-w1" "(read-lines \"larch.org\")")
+           {:role "tool" :tool_call_id "call-w1" :content "larch: 12 m"}
            {:role "assistant" :content "Reading the larch notes."}])
   (let [docs (fs/create-dirs (fs/path root ".local" "state" "bbh" "workflows" "run-1" "evidence"))]
     (spit (str (fs/path docs "tern-e2e-doc.html"))
@@ -318,8 +334,9 @@
   "The Router in Tern in Ghostty on a hidden test display (T200), as a person
   sees it: a draft typed into the box with wtype while output streams into
   the transcript. probe-init reports Tern's windows, so the step fails unless
-  the box stays the bottom window and the transcript shows its newest line;
-  root/router.png is the screenshot."
+  the box stays the bottom window and the transcript shows its newest line,
+  and unless its buffer shows the seeded tool call and result as frames with
+  no #+begin_ or #+end_ line; root/router.png is the screenshot."
   [root env conversations]
   (let [td (fn [& xs] (apply p/shell {:out :string :err :string :continue true} "test-display" "--name" "tern-e2e-router" "--size" "1400x900" xs))
         probe (str (fs/path root "probe.edn"))
@@ -337,6 +354,8 @@
                         "env" "-i" (concat envs [(or (System/getenv "BBH_TERN") "tern")]))]
         (try
           (until "Tern's Router with its box" #(some (fn [w] (= "*bbh write*" (:name w))) (:windows (read-probe))) :ms 20000)
+          (until "the Router's call and result as frames, no #+begin_ or #+end_ line"
+                 #(let [r (read-probe)] (and (= "*bbh Router*" (:current r)) (framed? (:text r)))))
           ;; i into the box; wtype can lose the first key while Ghostty takes its keymap, so again until it lands.
           (until "i to reach the box"
                  #(or (= "*bbh write*" (:current (read-probe)))
@@ -479,6 +498,8 @@
                 #(do (ex! "bbh-router")
                      (wait-for tern "the Router" (has #"(?m)^\s*\d*\s+/tmp/tern-e2e-plan\.html$"))
                      (wait-for tern "the URL" (has #"(?m)^\s*\d*\s+https://example\.org/run/1$"))))
+          (step results "the Router's tool call and result show as frames, no #+begin_ or #+end_ line"
+                #(wait-for tern "the frames" framed? :ms 5000))
           (step results "what you write to the Router is queued as [tern]"
                 #(do (type! tern "i")
                      (wait-for tern "the composer" (has #"To the Router"))
@@ -526,12 +547,13 @@
                    (type! tern "G")
                    (stream! 72 74)
                    (wait-for tern "following again" (input-at-bottom (newest 73) "a draft in the box") :ms 5000)))
-          (step results "a Worker's transcript follows its messages.jsonl"
+          (step results "a Worker's transcript shows its tool call and result as frames and follows its messages.jsonl"
                 #(do (ex! "bbh-inbox")
                      (wait-for tern "the Inbox" (has #"q001"))
                      (type! tern "\r")
                      (wait-for tern "the transcript" (has #"Reading the larch notes\."))
                      (wait-for tern "the routed line" (has (re-pattern (str "\\* \\[routed to " thread " " worker " from tern\\] look at the larch first"))))
+                     (wait-for tern "the Worker's tool call and result as frames, no #+begin_ or #+end_ line" framed? :ms 5000)
                      (jsonl! (fs/path conversations (str "super-" worker) "messages.jsonl")
                              [{:role "assistant" :content "Streamed line one about the roots."}])
                      (wait-for tern "the first appended line" (has #"Streamed line one about the roots\.") :ms 5000)
@@ -734,7 +756,7 @@
         (when (some #{"--display"} args)
           (step results "on the hidden display, Ghostty draws the image (screenshot)"
                 #(display-shot! root env))
-          (step results "on the hidden display, the Router's input box stays at the bottom while output streams in, and Alt+k and Alt+j page it from the box"
+          (step results "on the hidden display, the Router shows its tool call and result as frames, no #+begin_ or #+end_ line, its input box stays at the bottom while output streams in, and Alt+k and Alt+j page it from the box"
                 #(display-router! root env conversations))
           (step results "on the hidden display, the Inbox's list is on top, list-rows! 12 high, and j walks it with the thread under it following"
                 #(display-inbox! root env))))
