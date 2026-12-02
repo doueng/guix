@@ -658,7 +658,9 @@
                                 (swap! app #(-> % (update :attempts dissoc [srv gen])
                                                 (assoc-in [:conns srv] (assoc c :gen gen))
                                                 (assoc-in [:tags srv] {})))
-                                (follow-events! srv))
+                                (follow-events! srv)
+                                (when (and (:tailscale cfg) (model/local-server? (:m @app) srv))
+                                  (future (main/tailnet-on! log))))
                   :conn/close (let [[srv gen] xs]
                                 (some-> (get-in @app [:attempts [srv gen]]) :ws ws/close!)
                                 (swap! app update :attempts dissoc [srv gen]))
@@ -667,7 +669,7 @@
                                (when (= gen (:gen c))
                                  (try (ws/close! (:ws c)) (catch Exception _))
                                  (swap! app update :conns dissoc srv)))
-                  :start-local-server (when-let [news (main/start-local! log)]
+                  :start-local-server (when-let [news (main/start-local! log {:tailscale (:tailscale cfg)})]
                                         (swap! app update :m update :echo #(if (seq %) (str % "; " news) news)))
                   :after (let [[ms ev] xs] (future (Thread/sleep ms) (put! ev)))
                   :windows/show (put! [:windows-show])

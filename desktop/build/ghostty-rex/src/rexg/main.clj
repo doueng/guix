@@ -60,9 +60,28 @@
            (re-find #"^(REX_|REXG_|GHOSTTY_)" k))))
 
 (defn start-args
-  "rex server start, passing the variables of ENV that server-env? keeps."
-  [env]
-  (into ["server" "start"] (mapcat #(when (server-env? %) ["--env" %])) (sort (keys env))))
+  "rex server start, passing the variables of ENV that server-env? keeps,
+  and --tailscale when TAILSCALE?, so the server serves the phone from its
+  start (T282)."
+  [env & [tailscale?]]
+  (cond-> (into ["server" "start"] (mapcat #(when (server-env? %) ["--env" %])) (sort (keys env)))
+    tailscale? (conj "--tailscale")))
+
+(defn tailnet-on!
+  "Serve the local Rex server's API on the tailnet, at rex.<tailnet>.ts.net,
+  where the Rex phone app connects (T248). rex server tailscale on is
+  runtime-only and a server any rex command autostarts has no --tailscale
+  (start-local! passes it only to the servers the client starts), so
+  every server restart took the phone offline until someone ran it again
+  (T282). The client runs it each time it connects to the local server; it is
+  idempotent and quick once the node is signed in. --autostart=false, so it
+  never starts a server of its own. Returns the exit code."
+  [log]
+  (let [{:keys [exit out err]} (p/sh {:continue true :in "" :timeout 30000}
+                                     (or (System/getenv "REXG_REX") "rex")
+                                     "--autostart=false" "server" "tailscale" "on")]
+    (log "rex server tailscale on" exit (str/trim (str out err)))
+    exit))
 
 (defn lock-holder
   "The server rex server start's error ERR says holds the saved sessions:
@@ -97,9 +116,10 @@
   answers, replacing a socket a dead one left. When a server that does not
   answer still holds the saved sessions (orphan?), as one from an earlier
   login does for as long as it lives, SIGTERM it, which saves every session
-  and exits, then start again. Returns news for the echo line, else nil."
-  [log]
-  (let [start #(apply p/sh {:continue true :in ""} (or (System/getenv "REXG_REX") "rex") (start-args (System/getenv)))
+  and exits, then start again. Returns news for the echo line, else nil.
+  OPTS :tailscale starts it with --tailscale."
+  [log & [{:keys [tailscale]}]]
+  (let [start #(apply p/sh {:continue true :in ""} (or (System/getenv "REXG_REX") "rex") (start-args (System/getenv) tailscale))
         {:keys [exit out err]} (start)
         _ (log "rex server start" exit (str/trim (str out err)))
         holder (when-not (zero? exit) (lock-holder err))]
@@ -346,7 +366,9 @@
                                 (swap! app #(-> % (update :attempts dissoc [srv gen])
                                                 (assoc-in [:conns srv] (assoc c :gen gen))
                                                 (assoc-in [:tags srv] {})))
-                                (follow-events! srv))
+                                (follow-events! srv)
+                                (when (and (:tailscale cfg) (model/local-server? (:m @app) srv))
+                                  (future (tailnet-on! log))))
                   :conn/close (let [[srv gen] xs]
                                 (some-> (get-in @app [:attempts [srv gen]]) :ws ws/close!)
                                 (swap! app update :attempts dissoc [srv gen]))
@@ -355,7 +377,7 @@
                                (when (= gen (:gen c))
                                  (try (ws/close! (:ws c)) (catch Exception _))
                                  (swap! app update :conns dissoc srv)))
-                  :start-local-server (when-let [news (start-local! log)]
+                  :start-local-server (when-let [news (start-local! log {:tailscale (:tailscale cfg)})]
                                         (swap! app update :m update :echo #(if (seq %) (str % "; " news) news)))
                   :scroll-bottom (send-str! r \s (str (first xs) " bottom"))
                   :after (let [[ms ev] xs] (future (Thread/sleep ms) (put! ev)))

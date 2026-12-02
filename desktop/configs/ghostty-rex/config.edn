@@ -4,6 +4,10 @@
 {;; Rex servers, the first shown at start. A nil address is the local server,
  ;; which the client starts when it is not running.
  :servers [{:label "local" :address nil}]
+ ;; Serve the local server on the tailnet for the Rex phone app, at
+ ;; https://rex.tailbf68ad.ts.net: the client runs rex server tailscale on at
+ ;; each connect, since that lasts only until the server restarts (T282).
+ :tailscale true
  ;; Which client Super+Return starts: :windows, a window per pane that
  ;; Hyprland tiles, tabs a Hyprland group (T225), or :window, one Ghostty
  ;; window that draws every pane with the bar and overlays (rexg-render).

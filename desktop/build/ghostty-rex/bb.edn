@@ -13,6 +13,9 @@
          test {:doc "Unit and property tests of the client: keys, model, hints, screen (fast; make lint runs them)."
                :requires ([rexg.test-runner])
                :task (rexg.test-runner/-main)}
+         verify:tailnet {:doc "Live: the Rex phone app's endpoint, https://rex.<tailnet>.ts.net/api/control, answers over the tailnet when config.edn has :tailscale (T282; seconds)."
+                         :requires ([rexg.tailnet-check])
+                         :task (rexg.tailnet-check/-main)}
          gfx-check {:doc "rexg-render passes Kitty graphics commands with no screen position through to Ghostty, and draws placeholder cells (builds the real binary; seconds)."
                     :requires ([rexg.gfx-check])
                     :task (rexg.gfx-check/-main)}

@@ -167,6 +167,11 @@ reaches the client, and keeps copy, paste and font size.
   group bar, which is the windows mode's tab bar, in a nested Hyprland. It checks
   that the fills are opaque, the text contrast is at least 4.5, and the active tab
   stands out.
+- Phone: the Rex phone app connects to https://rex.tailbf68ad.ts.net, the local
+  server's embedded tailnet node. `rex server tailscale on` lasts only until the
+  server restarts, so with `:tailscale true` in config.edn the client runs it at
+  each connect to the local server (`rexg.main/tailnet-on!`, T282). `bb verify:tailnet`
+  (make verify) fails when that endpoint does not answer.
 - `make verify ONLY=rexmux` model-checks the stream, link and agent rules this client
   shares with rexmux. The sidecar runs in-process here, so the model's Crash
   and Restart never happen, and a sidecar exception still answers its request.
