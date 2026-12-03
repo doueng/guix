@@ -400,8 +400,9 @@
   (tern.mod.bbh/list-rows! 12) in init.clj: the list is the top window, 12
   rows, the selected thread the rest under it, and j with wtype walks the
   list with the thread under it following the cursor and the cursor's row
-  in view. root/inbox.png is the screenshot."
-  [root env]
+  in view, and r there marks the selected thread read. root/inbox.png is
+  the screenshot."
+  [root env {:keys [owner state]}]
   (let [td (fn [& xs] (apply p/shell {:out :string :err :string :continue true} "test-display" "--name" "tern-e2e-inbox" "--size" "1400x900" xs))
         probe (str (fs/path root "probe-inbox.edn"))
         init (fs/path root ".config" "tern" "init.clj")
@@ -473,6 +474,16 @@
                 (throw (ex-info (str "the list did not scroll: " (pr-str l)) {}))))
             (when (zero? @wide)
               (throw (ex-info "no thread had a line wider than the window, so wrap went unchecked" {}))))
+          ;; r in the list marks the selected thread read (T302): a milestone makes it
+          ;; unread, then r typed with wtype, again if Ghostty lost it, reads it.
+          (let [r (read-probe)
+                id (get (:list-ids r) (:line (win r "*bbh threads*")))
+                unread? #((requiring-resolve 'bbh.super.model/unread?) (get-in @state [:threads id]))]
+            (owner :milestone! {:thread id :text "a milestone to read with r"})
+            (until "the milestone to make it unread" unread?)
+            (until "r in the list to mark it read"
+                   #(or (not (unread?)) (do (td "exec" "--" "wtype" "-s" "300" "r") (Thread/sleep 600) (not (unread?))))
+                   :ms 8000))
           (td "exec" "--" "grim" shot)
           (finally (p/destroy-tree term))))
       (finally (td "stop") (fs/delete-if-exists init)))
@@ -627,7 +638,7 @@
                                                      (every? (fn [w] (str/includes? s w)) (words 0 52)))))]
                         (when-not (some (fn [row] (str/includes? row path)) (str/split-lines s))
                           (throw (ex-info (str "the path is not whole on one row\n" s) {})))))))
-            (step results "m, U and M mark threads read and unread"
+            (step results "m, r, U and M mark threads read and unread"
                   #(let [{t :thread call :call} (new-thread! "Tern e2e read marks on elm")]
                      (call :milestone! {:text "the elm grew"})
                      (until "the milestone" (fn [] (unread? t)))
@@ -638,6 +649,10 @@
                      (until "m to mark it read" (fn [] (not (unread? t))))
                      (type! tern "U")
                      (until "U to mark it unread" (fn [] (unread? t)))
+                     (type! tern "r")
+                     (until "r to mark it read" (fn [] (not (unread? t))))
+                     (type! tern "U")
+                     (until "U to mark it unread again" (fn [] (unread? t)))
                      (type! tern "M")
                      (until "M to mark all read" (fn [] (not (unread? t))))))
             (step results "A approves the review at its revision"
@@ -758,8 +773,8 @@
                 #(display-shot! root env))
           (step results "on the hidden display, the Router shows its tool call and result as frames, no #+begin_ or #+end_ line, its input box stays at the bottom while output streams in, and Alt+k and Alt+j page it from the box"
                 #(display-router! root env conversations))
-          (step results "on the hidden display, the Inbox's list is on top, list-rows! 12 high, and j walks it with the thread under it following"
-                #(display-inbox! root env))))
+          (step results "on the hidden display, the Inbox's list is on top, list-rows! 12 high, j walks it with the thread under it following, and r marks the selected thread read"
+                #(display-inbox! root env ctl))))
       (finally (stop)))
     @results))
 
