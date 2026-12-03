@@ -63,7 +63,7 @@
          verify:panes-reload {:doc "make refresh's handover of a stale rexg-panes (test/rexg/panes_reload_e2e.clj, T218): from Home's build to this checkout's and on to another, with Rex focused and with Chrome focused, through stale.panes/reload!; every pane gets a new window in place, the focus stays, the old process goes, on the hidden display (about a minute). Args: [--keep]."
                                :requires ([rexg.panes-reload-e2e])
                                :task (apply rexg.panes-reload-e2e/-main *command-line-args*)}
-         verify:tabkeys {:doc "Cmd+1 to Cmd+9 pick Rex's tabs, Cmd+9 the last (test/rexg/tabkeys_e2e.clj, T225): through keyway's remaps into the one-window client and the windows mode's rexg-panes, with four tabs, on the hidden display (about a minute). Args: [--keep]."
+         verify:tabkeys {:doc "Cmd+1 to Cmd+9 pick Rex's tabs, Cmd+9 the last (test/rexg/tabkeys_e2e.clj, T225): through keyway's remaps into the one-window client and the windows mode's rexg-panes, with four tabs, and Super+Return's mux-tab from another app landing on the tab left with no intermediate tab (T301), on the hidden display (about a minute). Args: [--keep]."
                          :requires ([rexg.tabkeys-e2e])
                          :task (apply rexg.tabkeys-e2e/-main *command-line-args*)}
          verify:reconnect {:doc "The windows hub reconnects on its own and says why, with no display, against a throwaway Rex server: after rex server stop, and after a logout leaves the old server holding the sessions with no socket (test/rexg/reconnect_e2e.clj, T225; about 30 s). Args: [--keep]."

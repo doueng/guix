@@ -61,7 +61,8 @@
 
 (defn windows-file
   "Where the hub says which window shows which pane, beside its socket:
-  {:session id :wins {block window}}. Cmd+F's chooser (desktop/bin/winhint)
+  {:session id :wins {block window} :focus window}, :focus the window of Rex's
+  focused pane, which mux-tab focuses from another app (T301). Cmd+F's chooser (desktop/bin/winhint)
   reads it to name the pane windows it hints and to leave them out of its
   list (T273)."
   []
@@ -609,7 +610,9 @@
                               pl (hypr/arrange wm v wins (model/focused-block m) placed
                                                {:remembered home :raise? raise? :ours (get-in @app [:handover :old-wins])})]
                           (swap! app assoc :placed pl)
-                          (let [now {:session (model/session-id m) :wins wins}]
+                          (let [now {:session (model/session-id m) :wins wins
+                                     ;; Rex's focused pane's window: mux-tab goes back to it (T301).
+                                     :focus (get wins (model/focused-block m))}]
                             (when (not= now (:published @app))
                               (publish-windows! now)
                               (swap! app assoc :published now)))

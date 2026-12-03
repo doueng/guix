@@ -85,7 +85,8 @@ troubleshooting.
 ## Opening and rolling back
 
 Super+B or Super+Return opens it; Super+Return, E and G pick tabs 1 to 3
-(`mux-tab`). Hyprland, `mux-terminal`, keyleader and bbh's notifications
+(`mux-tab`) once you are in Rex. From another app they go back to the tab you
+left, changing no tab (T301). Hyprland, `mux-terminal`, keyleader and bbh's notifications
 reach it through desktop/lib/mux.clj.
 
     guix home roll-back        # the Home generation from before T236, with Herdr

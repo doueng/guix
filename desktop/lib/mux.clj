@@ -2,6 +2,7 @@
   "The terminal multiplexer, Ghostty with the ghostty-rex client on a Rex
   server (T207, T236), and how a program finds the Rex pane it runs in."
   (:require [babashka.process :as p]
+            [clojure.edn :as edn]
             [cheshire.core :as json]
             [clojure.string :as str]))
 
@@ -10,6 +11,16 @@
 (def pane-class "The class of ghostty-rex's pane windows: pop-outs, and every pane in windows mode (T225)." "dev.engstrand.RexPane")
 
 (def rex-client "The client label ghostty-rex connects with, for rex -C LABEL do." "ghostty-rex")
+
+(defn hub-windows
+  "What the windows mode's hub publishes beside its socket
+  (rexg.windows/windows-file): {:session id :wins {block window} :focus
+  window}, :focus the window of Rex's focused pane; nil without a hub."
+  []
+  (let [sock (or (not-empty (System/getenv "GHOSTTY_REX_WINDOWS_SOCKET"))
+                 (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
+                      "/ghostty-rex-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock"))]
+    (try (edn/read-string (slurp (str/replace sock #"\.sock$" ".edn"))) (catch Exception _ nil))))
 
 (defn rex-block
   "The Rex block the caller runs in: REX_BLOCK, when TERM_PROGRAM says Rex is

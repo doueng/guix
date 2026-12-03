@@ -7,6 +7,9 @@
   sidecar's tab/select-N takes Ctrl+N. Checked in the one-window mode, a
   Ghostty running bb attach, and in the windows mode, the hub with rexg-panes
   drawing a window per pane, where the tab's window must take the focus too.
+  There, Super+Return (desktop/bin/mux-tab 1) from another app must go back
+  to the tab left with no other tab focused or active on the way, a trace of
+  sway's focus events and Rex's active tab, and select tab 1 from Rex (T301).
 
     bb verify:tabkeys [--keep]"
   (:require [babashka.fs :as fs]
@@ -125,6 +128,105 @@
                 (pr-str {:err err :tabs (tab-ids s sid) :want want :active (active s sid)
                          :focused (:title (focused)) :numbers (numbers)}))))))
 
+(defn- focus-trace!
+  "Record sway's window focus events on the test display, in order, into
+  an atom; returns [atom stop!]. Read from sway's IPC socket itself, as
+  rexg.hypr/events! does: swaymsg -m holds its events in a pipe's buffer."
+  []
+  (let [sock (str/trim (:out (in-display "printenv" "SWAYSOCK")))
+        ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of sock))
+        out (java.nio.channels.Channels/newOutputStream ch)
+        in (java.io.DataInputStream. (java.nio.channels.Channels/newInputStream ch))
+        le (fn [n] (let [b (java.nio.ByteBuffer/allocate 4)] (.order b java.nio.ByteOrder/LITTLE_ENDIAN) (.putInt b (int n)) (.array b)))
+        payload (.getBytes "[\"window\"]" "UTF-8")
+        seen (atom [])]
+    (.write out (.getBytes "i3-ipc" "US-ASCII"))
+    (.write out ^bytes (le (alength payload)))
+    (.write out ^bytes (le 2))
+    (.write out payload)
+    (.flush out)
+    (future
+      (try
+        (loop []
+          (let [hdr (byte-array 14)
+                _ (.readFully in hdr)
+                n (.getInt (doto (java.nio.ByteBuffer/wrap hdr) (.order java.nio.ByteOrder/LITTLE_ENDIAN)) 6)
+                body (byte-array n)]
+            (.readFully in body)
+            (let [ev (json/parse-string (String. body "UTF-8") true)]
+              (when (= "focus" (:change ev))
+                (swap! seen conj {:app (get-in ev [:container :app_id]) :title (get-in ev [:container :name])})))
+            (recur)))
+        (catch Exception _ nil)))
+    [seen #(.close ch)]))
+
+(defn- active-trace!
+  "Sample Rex's active tab every 10 ms into an atom, keeping each change;
+  returns [atom stop!]."
+  [s sid]
+  (let [seen (atom []) go (atom true)]
+    (future (while @go
+              (let [a (try (active s sid) (catch Exception _ nil))]
+                (when (and a (not= a (peek @seen))) (swap! seen conj a)))
+              (Thread/sleep 10)))
+    [seen #(reset! go false)]))
+
+(defn- mux-tab!
+  "Run desktop/bin/mux-tab N on the test display, as Super+Return (N 1)
+  does, against server S and the hub's windows file beside SOCK."
+  [s root n]
+  (let [bin (str root "/mux-tab-bin")]
+    (fs/create-dirs bin)
+    (when-not (fs/exists? (str bin "/rex")) (fs/create-sym-link (str bin "/rex") (:bin s)))
+    (apply in-display "env" "-u" "HYPRLAND_INSTANCE_SIGNATURE"
+           (str "PATH=" bin ":" (System/getenv "PATH")) (str "REX_SERVER=" (:address s))
+           "GHOSTTY_REX_WM=sway" (str "GHOSTTY_REX_WINDOWS_SOCKET=" root "/hub.sock")
+           [(str (fs/which "bb")) (str checkout "/desktop/bin/mux-tab") (str n)])))
+
+(defn- super-return!
+  "Super+Return from another app (T301): with tab 2 shown and another app
+  focused, mux-tab 1 goes back to tab 2 in one step. Rex's active tab must
+  stay tab 2 throughout and every pane window that takes the focus must be
+  tab 2's: a flash of tab 1 fails. Pressed again in Rex, it shows tab 1."
+  [s sid root]
+  (let [ids (tab-ids s sid)
+        tab? (fn [n w] (and (= pane-class (:app w)) (str/starts-with? (str (:title w)) (str n " "))))
+        other-app "dev.engstrand.T301Other"
+        other (p/process {:out :discard :err :discard}
+                         "test-display" "--name" display "exec" "--"
+                         "ghostty" "--config-default-files=false" "--gtk-single-instance=false"
+                         (str "--class=" other-app) "--window-decoration=false" "-e" "sleep" "600")]
+    (try
+      (ts/rex! s "-C" "ghostty-rex" "do" "mx.tab.select_2")
+      (check! "Super+Return: tab 2 shown before leaving Rex"
+              (wait-for 5000 #(and (= (get ids 1) (active s sid)) (tab? 2 (focused)))) (pr-str (focused)))
+      (Thread/sleep 500)
+      (in-display "swaymsg" (str "[app_id=\"" other-app "\"] focus"))
+      (check! "Super+Return: another app has the focus" (wait-for 15000 #(= other-app (:app (focused)))) (pr-str (focused)))
+      (Thread/sleep 800)
+      (let [[focuses stop-f] (focus-trace!)
+            [actives stop-a] (active-trace! s sid)
+            _ (Thread/sleep 200)
+            r (mux-tab! s root 1)
+            landed (wait-for 4000 #(tab? 2 (focused)))
+            _ (Thread/sleep 1500)
+            _ (stop-a) _ (stop-f)
+            panes (filter #(= pane-class (:app %)) @focuses)
+            trace {:mux-tab (select-keys r [:exit :err]) :focus @focuses
+                   :active (mapv #(inc (.indexOf ^java.util.List ids %)) @actives) :now (:title (focused))}]
+        (spit (str root "/super-return-trace.edn") (pr-str trace))
+        (check! "Super+Return from another app lands on tab 2, the tab left"
+                (and landed (tab? 2 (focused)) (= (get ids 1) (active s sid))) (pr-str trace))
+        (check! "Super+Return from another app shows no other tab on the way (focus and Rex's active tab)"
+                (and (seq panes) (every? #(tab? 2 %) panes) (= [(get ids 1)] @actives)) (pr-str trace)))
+      (mux-tab! s root 1)
+      (check! "Super+Return again, in Rex, shows tab 1"
+              (wait-for 4000 #(and (= (get ids 0) (active s sid)) (tab? 1 (focused))))
+              (pr-str {:active (active s sid) :focused (focused)}))
+      (finally
+        (p/destroy-tree other) (deref other 3000 nil)
+        (in-display "pkill" "-f" (str "class=" other-app))))))
+
 (defn- one-window! [s root config]
   (let [script (with-redefs [v/display display] (v/attach-script! s root config))
         win (p/process {:out (str root "/ghostty.log") :err (str root "/ghostty.log")}
@@ -181,6 +283,7 @@
                   (str exit " " err " " (pr-str (focused)))))
         (Thread/sleep 500)
         (presses! s sid "windows" (fn [n w] (and (= pane-class (:app w)) (str/starts-with? (str (:title w)) (str n " ")))))
+        (super-return! s sid root)
         (moves! s sid))
       (finally
         (p/destroy-tree hub)
