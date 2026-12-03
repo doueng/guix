@@ -1,17 +1,15 @@
 (ns bbh.super.pane
-  "`bbh inbox`: the verbs behind the Inbox buffer in the super-agent's Emacs,
-  which shows `org` and calls the rest from its keys.
+  "`bbh inbox`: the verbs behind the Inbox in Tern's bbh module, which shows
+  `split` and calls the rest from its keys.
   The controller reloads it through the port `register` records. Picks and
   notes are the thread's draft in the controller, which the phone shows too,
   until `send` turns it into one reply, and so is what you have read. The
   selection is this client's and lives in ~/.local/state/bbh/inbox.edn. Bare
-  `bbh inbox` opens a terminal frame on that buffer."
+  `bbh inbox` replaces itself with Tern on the Inbox."
   (:require [babashka.classpath :as classpath]
             [bbh.sysenv :as sysenv]
             [babashka.fs :as fs]
             [bbh.super.client :as client]
-            [bbh.super.emacs :as emacs]
-            [bbh.super.frontend :as frontend]
             [bbh.super.model :as model]
             [bbh.super.notify :as notify]
             [bbh.version :as version]
@@ -237,7 +235,7 @@
     (call! {:command :read! :args {:threads (vec ids) :read read}})))
 
 (defn- buffer
-  "The Emacs buffer of thread ID's latest Worker, running or finished, or an
+  "The session name of thread ID's latest Worker, running or finished, or an
   error naming why there is none."
   [id]
   (let [w (last (:workers (thread id)))]
@@ -252,24 +250,27 @@
     (or (some #(when (and % (fs/directory? %)) (str %)) [(:workspace w) (:repo w)])
         (throw (ex-info (str id (if w (str "'s Worker " (:id w) " has no workspace or repo") " has no Worker")) {:error :no-dir})))))
 
+(def ^:private lib-dir
+  "desktop/lib, where resume.clj lives, loaded only by tern-attach!, so that
+  bbh run with -cp src, as its tests do, needs nothing outside it."
+  (some-> *file* fs/real-path (fs/path "../../../../../../lib") fs/normalize str))
+
 (defn- tern-attach!
   "Replace this process with Tern on the Inbox (T258), reported to Rex as
   `bbh inbox` so a restart brings it back. Tern runs under the name bbh, the
   report's program, which Rex matches the pane against; under tern Rex
   refuses the report."
   []
-  (some-> @#'emacs/lib-dir classpath/add-classpath)
+  (some-> lib-dir classpath/add-classpath)
   ((requiring-resolve 'resume/exec!) {:argv ["tern"] :env (assoc (into {} (System/getenv)) "TERN_BBH" "inbox")
                                       :report {:argv ["bbh" "inbox"]} :arg0 "bbh"}))
 
 (defn -main
-  "bbh inbox opens the Inbox in the frontend bbh.super.frontend picks; the verbs are what its keys call."
+  "bbh inbox opens the Inbox in Tern; the verbs are what its keys call."
   [& [verb id n & more]]
   (try
     (case verb
-      nil (if (= :tern (frontend/frontend))
-            (tern-attach!)
-            (emacs/attach! "(eng/bbh-inbox)" ["bbh" "inbox"]))
+      nil (tern-attach!)
       "org" (let [s (sections)] (println (header s (version/stale (client/data-dir)))) (println (org-view s)))
       "split" (let [s (sections)]
                 (println (header s (version/stale (client/data-dir))))

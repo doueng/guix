@@ -96,13 +96,13 @@
         (doseq [s (vals @host/sessions)] (some-> (:proc s) :proc .destroyForcibly))
         (reset! host/sessions {})))))
 
-(deftest the-controller-runs-its-router-in-the-host-without-emacs
+(deftest the-controller-runs-its-router-in-the-host
   (let [sd (client/super-dir)
         script (str (fs/path (fs/create-temp-dir {:prefix "bbh-host-router"}) "script.edn"))
         init (str (fs/path (fs/parent script) "init.clj"))
         _ (spit script (pr-str ["Router here."]))
         _ (spit init "")
-        e (merge (bbh.sysenv/getenv) {"BBH_HOST" "headless" "BBH_HOST_BBH" bbh-bin
+        e (merge (bbh.sysenv/getenv) {"BBH_HOST_BBH" bbh-bin
                                       "BBH_MODEL" (str "script/" script) "BBH_INIT" init})]
     (with-redefs [bbh.sysenv/getenv (fn ([] e) ([k] (get e k)))]
       (let [stop-host (host/start! sd)
@@ -124,38 +124,3 @@
             (stop-host)
             (doseq [s (vals @host/sessions)] (some-> (:proc s) :proc .destroyForcibly))
             (reset! host/sessions {})))))))
-
-(deftest sessions-from-before-the-switch-end-in-emacs-and-a-moved-one-runs-once
-  (let [sd (client/super-dir)
-        dir (str (fs/create-temp-dir {:prefix "bbh-host-switch"}))
-        script (str (fs/path dir "script.edn"))
-        init (str (fs/path dir "init.clj"))
-        calls (atom [])
-        e (merge (bbh.sysenv/getenv) {"BBH_HOST" "headless" "BBH_HOST_BBH" bbh-bin
-                                      "BBH_MODEL" (str "script/" script) "BBH_INIT" init})
-        stop (host/start! sd)]
-    (spit script (pr-str ["Moved."]))
-    (spit init "")
-    (try
-      ;; The bbh-super daemon still runs the sessions it had when bbh-host started.
-      (with-redefs [bbh.sysenv/getenv (fn ([] e) ([k] (get e k)))
-                    bbh.super.emacs/alive? (constantly true)
-                    bbh.super.emacs/call! (fn [f & args]
-                                            (swap! calls conj (into [f] args))
-                                            (if (= "eng/bbh-super-sweep" f) "(1 0 2 0)" "\"T9 old\""))]
-        (is (eventually 10000 #(host/use?)) "the host is in use")
-        (testing "a session the host opens is first ended in Emacs, so it never runs twice"
-          (is (= "Router" (host/open-here! {:conversation "router" :dir dir :title "Router" :env {}})))
-          (is (= ["eng/bbh-super-end" "router"] (first @calls))))
-        (testing "a Worker the host never ran ends, and is released, in Emacs"
-          (reset! calls [])
-          (is (= "T9 old" ((requiring-resolve 'bbh.super/end-session!) {:conversation "super-W9"})))
-          (is (= "T9 old" ((requiring-resolve 'bbh.super/release!) {:conversation "super-W9" :dir dir})))
-          (is (= ["eng/bbh-super-end" "eng/bbh-super-release"] (map first @calls))))
-        (testing "a sweep counts the host's and the daemon's"
-          (is (= {:shells-ended 1 :timers-swept 0 :mail-timers 3 :buffers-dropped 0}
-                 ((requiring-resolve 'bbh.super/sweep-emacs!) ["super-W9"])))))
-      (finally
-        (stop)
-        (doseq [s (vals @host/sessions)] (some-> (:proc s) :proc .destroyForcibly))
-        (reset! host/sessions {})))))

@@ -1,17 +1,15 @@
 ;; bb test:host-live: the headless session host (T258) run live, as the
-;; bbh-host Home service runs it, with no Emacs. bbh super host runs as its own
+;; bbh-host Home service runs it. bbh super host runs as its own
 ;; process; a controller with the real launch steps starts its Router there
 ;; and a Worker on a throwaway jj repo; both are real bbh acp sessions on the
 ;; real model, so this spends two short turns. HOME stays yours, for the
 ;; model's credentials; XDG_DATA_HOME and XDG_STATE_HOME are a temp root, so
-;; the live controller, its Router and the bbh-super Emacs are not touched.
-;; An emacsclient stub on PATH records each call and says no daemon runs;
-;; the check fails on any call but that probe (emacs/alive?).
+;; the live controller and its Router are not touched.
 ;;
 ;; Steps: the controller opens its Router in the host; mail from Tern (origin
 ;; :tern) wakes it and it answers; Tern shows that answer; a Worker starts in
 ;; the host, takes its brief as mail, notes, and finishes; the host ends its
-;; session; nothing but the probe called emacsclient.
+;; session.
 (ns bbh.host-live
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -68,7 +66,7 @@
       (step results "bbh super host answers on its port"
             #(until "the host" 30000 (fn [] ((requiring-resolve 'bbh.super.host/up?) super-dir))))
       (reset! c ((requiring-resolve 'bbh.super/start!) {:dir super-dir :manage-router true :scan-ms 500 :health-ms 5000}))
-      (step results "the controller opens its Router in the host, not Emacs"
+      (step results "the controller opens its Router in the host"
             #(do (until "the Router's session" 120000
                         (fn [] (some (fn [s] (and (= "router" (:conversation s)) (:sid s))) (host-call super-dir :list {}))))
                  (until "the Router to announce itself" 120000
@@ -103,10 +101,6 @@
                (spit (str (fs/path root "worker-thread.edn")) (pr-str (call :thread {:id t})))
                (until "the host to end its session" 60000
                       (fn [] (some (fn [s] (and (= conv (:conversation s)) (:finished s) (not (:alive s)))) (host-call super-dir :list {}))))))
-      (step results "nothing but the probe for a daemon called emacsclient"
-            #(let [f (fs/path root "emacsclient.txt")
-                   calls (when (fs/exists? f) (remove (fn [l] (str/ends-with? l "--eval t")) (str/split-lines (slurp (str f)))))]
-               (when (seq calls) (throw (ex-info (str "emacsclient was called: " (str/join "; " calls)) {})))))
       (finally
         (some-> @c ((requiring-resolve 'bbh.super/stop!)))
         (p/destroy-tree host)
@@ -122,19 +116,14 @@
     (System/exit (if (empty? failed) 0 1))))
 
 (defn- outside! []
-  (let [root (str (fs/create-temp-dir {:prefix "bbh-host-live"}))
-        bin (fs/create-dirs (fs/path root "bin"))
-        stub (fs/path bin "emacsclient")]
-    (spit (str stub) (str "#!/bin/sh\necho \"$@\" >> " (fs/path root "emacsclient.txt") "\nexit 1\n"))
-    (fs/set-posix-file-permissions stub "rwxr-xr-x")
+  (let [root (str (fs/create-temp-dir {:prefix "bbh-host-live"}))]
     (p/exec {:env (merge (into {} (remove (fn [[k _]] (re-find #"^(BBH_|WF_)" k))) (System/getenv))
                          {inside-var root
                           "XDG_DATA_HOME" (str (fs/path root "data"))
                           "XDG_STATE_HOME" (str (fs/path root "state"))
-                          "BBH_FRONTEND" "tern" "BBH_HOST" "headless" "BBH_HOST_BBH" bbh-bin
+                          "BBH_HOST_BBH" bbh-bin
                           "BBH_TERN" (or (System/getenv "BBH_TERN") (e2e/tern-bin))
-                          "TERN_BBH_SRC" (str (fs/path bbh-dir "src"))
-                          "PATH" (str bin ":" (System/getenv "PATH"))}
+                          "TERN_BBH_SRC" (str (fs/path bbh-dir "src"))}
                          (when-let [l (System/getenv "BBH_SQLITE_LIB")] {"BBH_SQLITE_LIB" l}))
              :dir bbh-dir}
             "bb" "--config" (str (fs/path bbh-dir "bb.edn")) "-m" "bbh.host-live")))

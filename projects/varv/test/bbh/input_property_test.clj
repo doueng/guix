@@ -1,10 +1,8 @@
 (ns bbh.input-property-test
   "Random tiny inputs where text from voice, the phone and agents' REPLs
   becomes a command: a thread handle at the start of what was said or typed,
-  a super-* helper call in any of the shapes it accepts (T120), and a string
-  sent to Emacs and read back."
+  and a super-* helper call in any of the shapes it accepts (T120)."
   (:require [bbh.props :as props]
-            [bbh.super.emacs :as emacs]
             [bbh.super.model :as model]
             [bbh.super.verbs :as verbs]
             [clojure.string :as str]
@@ -114,8 +112,3 @@
                      (and (= expected (call table sym (pass options)))
                           (= :invalid (call table sym (pass (assoc options :no-such-option "x"))))
                           (or (empty? positional) (= :invalid (call table sym (butlast positional))))))))))
-
-(deftest property-a-string-sent-to-emacs-reads-back-the-same
-  (props/check "elisp string" 500
-               (prop/for-all [s (gen/one-of [gen/string (gen/fmap #(apply str %) (gen/vector (gen/elements ["\\" "\"" "a" "\n" "ü" " "]) 0 12))])]
-                 (= s (emacs/read-string* (emacs/elisp s))))))

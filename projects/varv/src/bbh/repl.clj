@@ -4,7 +4,6 @@
             [babashka.fs :as fs]
             [babashka.process :as p]
             [bbh.conversation :as conversation]
-            [bbh.version :as version]
             [bencode.core :as b]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -118,18 +117,10 @@
     (.setDaemon true)
     (.start)))
 
-(def shims
-  "Commands a super Worker's REPL finds first on its PATH: an emacsclient that
-  refuses the live bbh-super daemon (T163)."
-  (str (fs/path version/root "shims")))
-
 (defn repl-env
-  "The REPL's environment: BASE with ENV and the port file. A super Worker's,
-  BBH_ROLE=worker, has the shims first on its PATH."
+  "The REPL's environment: BASE with ENV and the port file."
   [base env port-file]
-  (let [e (merge base env {"BBH_PORT_FILE" port-file})]
-    (cond-> e
-      (= "worker" (get e "BBH_ROLE")) (assoc "PATH" (str shims ":" (get e "PATH"))))))
+  (merge base env {"BBH_PORT_FILE" port-file}))
 
 (defn start!
   "Start a REPL process in CWD that logs to DIR/repl.log, its heap capped at HEAP
