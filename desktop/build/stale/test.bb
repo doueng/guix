@@ -85,14 +85,21 @@
    ["a new kernel asks for a reboot, which refresh cannot do"
     (let [r (row (assoc-in base [:boot :current :kernel] (item "linux-7.3/Image")) "boot")]
       (and (stale? r) (not (auto? r)) (= "reboot" (get-in r [:fix :manual]))))]
-   ["config edited after the last switch asks for make switch"
+   ["config edited after the last switch asks for make system"
     (let [r (row (assoc base :config ["modules/a.scm" 6000]) "system")]
-      (and (stale? r) (= "make switch" (get-in r [:fix :cmd])) (str/includes? (:why r) "modules/a.scm")))]
+      (and (stale? r) (= "make system" (get-in r [:fix :cmd])) (str/includes? (:why r) "modules/a.scm")))]
    ["a switch that found the config builds the running system counts as one (T288)"
     (let [f (assoc base :config ["modules/a.scm" 6000])]
       (and (stale? (row f "system"))
            (not (stale? (row (assoc-in f [:system :verified-ms] 7000) "system")))
            (stale? (row (assoc-in f [:system :verified-ms] 5500) "system"))))]
+   ["a home build that matched the active Home counts as fresh via home-verified"
+    (let [f (-> base
+                (assoc-in [:home :generation-ms] 5000)
+                (assoc :home-config ["modules/engstrand/features/view.scm" 6000]))]
+      (and (stale? (row f "home"))
+           (= "make home" (get-in (row f "home") [:fix :cmd]))
+           (not (stale? (row (assoc-in f [:home :verified-ms] 7000) "home")))))]
    ["the Home make switch activated through the system is fresh; another one asks for make home"
     (let [f (assoc-in base [:home :active] (item "home-2"))]
       (and (not (stale? (row (assoc-in f [:home :in-system] true) "home")))

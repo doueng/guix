@@ -20,13 +20,14 @@ CHECKS := $(BB) desktop/build/checks/affected.bb
 OBS := $(BB) desktop/bin/obs
 REV ?= @
 
-.PHONY: help lint test verify build switch home status refresh pull gc prebuild builder
+.PHONY: help lint test verify build switch system home status refresh pull gc prebuild builder
 
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
 	@echo 'refresh       run every refresh that is safe unattended, then list what needs you (reboot, re-login) and what is pending'
-	@echo 'switch        check system facts, build and activate the system only when changed (sudo; writes ESP; FORCE=1 always), then refresh'
-	@echo 'home          build, check Shepherd, and activate Home (no sudo; survives reboot), link live configs, then refresh'
+	@echo 'switch        build, check, and activate both system and Home only when changed (sudo only if system changed; FORCE=1 always), link configs, then refresh'
+	@echo 'system        build and activate system only when changed (sudo; writes ESP; FORCE=1 always), then refresh'
+	@echo 'home          build, check Shepherd, and activate Home only when changed (no sudo; survives reboot; FORCE=1 always), link configs, then refresh'
 	@echo 'build         build without activating: the system, or NAME=home|dusk|ghostty-rex|oilfm|pi-sci|pierre-diff-ansi|bbh-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists, NOCACHE=1 ignores stamps'
@@ -107,24 +108,18 @@ else
 	@echo 'No component $(NAME); make help lists them' >&2; exit 2
 endif
 
-# Builds from a snapshot, checks, and activates only a changed system; see its header.
-switch:
-	GUIX="$(GUIX)" BB="$(BB)" CONFIG="$(CONFIG)" MODULES="$(MODULES)" JOBS="$(JOBS)" \
-	  RECONFIGURE_FLAGS="$(RECONFIGURE_FLAGS)" FORCE="$(FORCE)" \
-	  $(BB) desktop/build/switch/switch.bb
+# Builds from a snapshot, checks, and activates only what changed; see switch.bb.
+SWITCH_ENV = GUIX="$(GUIX)" BB="$(BB)" CONFIG="$(CONFIG)" HOME_CONFIG="$(HOME_CONFIG)" \
+	MODULES="$(MODULES)" JOBS="$(JOBS)" RECONFIGURE_FLAGS="$(RECONFIGURE_FLAGS)" FORCE="$(FORCE)"
 
-# survive.bb fails the run when it took down bbh, Rex, the Inbox or keyway (T292).
-SURVIVORS = $${XDG_RUNTIME_DIR:-/tmp}/make-home-survivors.edn
+switch: $(PI_SCI_OUTPUTS) $(PIERRE_DIFF)/node_modules
+	$(SWITCH_ENV) MODE=both $(BB) desktop/build/switch/switch.bb
+
+system:
+	$(SWITCH_ENV) MODE=system $(BB) desktop/build/switch/switch.bb
 
 home: $(PI_SCI_OUTPUTS) $(PIERRE_DIFF)/node_modules
-	@-$(OBS) begin make-home
-	@$(BB) desktop/build/switch/survive.bb snapshot $(SURVIVORS)
-	$(HOME_BUILD)
-	"$(GUIX)" home reconfigure $(JOBS_FLAG) $(COMMON) "$(HOME_CONFIG)"
-	$(BB) desktop/stow-home
-	-$(STALE) refresh
-	@-$(OBS) end make-home
-	@$(BB) desktop/build/switch/survive.bb check $(SURVIVORS)
+	$(SWITCH_ENV) MODE=home $(BB) desktop/build/switch/switch.bb
 
 status:
 	@$(STALE) $(if $(ALL),--all)

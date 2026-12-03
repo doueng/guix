@@ -164,10 +164,10 @@
                   :running (short-name current) :current (short-name latest)}
            (not= current latest)
            (assoc :state :stale :why "the newest generation is not the active one"
-                  :fix {:cmd "make switch" :manual "make switch (sudo)"})
+                  :fix {:cmd "make system" :manual "make system (sudo)"})
            (and (= current latest) t generation-ms (> t generation-ms))
            (assoc :state :stale :why (str path " changed after the last switch")
-                  :fix {:cmd "make switch" :manual "make switch (sudo)"})))))
+                  :fix {:cmd "make system" :manual "make system (sudo)"})))))
 
 (def obs-late-ms
   "The obs-collector timer samples each minute; three missed is down."
@@ -186,7 +186,8 @@
                     :fix {:cmd "herd restart obs-collector" :run [:herd :home "obs-collector"]}))))))
 
 (defn home-row [{:keys [home home-config]}]
-  (let [{:keys [active latest in-system generation-ms]} home
+  (let [{:keys [active latest in-system verified-ms]} home
+        generation-ms (some->> [(:generation-ms home) verified-ms] (remove nil?) seq (apply max))
         [path t] home-config]
     (row (cond-> {:id "home" :label "Home generation" :group :home
                   :running (short-name active) :current (short-name latest)}

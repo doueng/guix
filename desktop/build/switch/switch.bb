@@ -38,10 +38,13 @@
 (def guix (env "GUIX" (str home "/.config/guix/current/bin/guix")))
 (def bb (env "BB" (str home "/.guix-home/profile/bin/bb")))
 (def config (env "CONFIG" "desktop/system.scm"))
+(def home-config (env "HOME_CONFIG" "desktop/home.scm"))
 (def modules (env "MODULES" "modules"))
 (def jobs (env "JOBS" nil))
 (def force? (some? (env "FORCE" nil)))
+(def mode (keyword (env "MODE" "both")))
 (def reconfigure-flags (str/split (env "RECONFIGURE_FLAGS" "--no-kexec") #"\s+"))
+(def user-name (System/getProperty "user.name"))
 ;; desktop/lib/stale/collect.clj reads system-verified here.
 (def state-dir (str home "/.local/state/guix-switch"))
 (def snapshot-dir (str (env "XDG_CACHE_HOME" (str home "/.cache")) "/guix-switch/snapshot"))
@@ -173,38 +176,29 @@
   (not (and (= built current) (= built latest))))
 
 (defn record-verified!
-  "Note that SYSTEM, the running one, matched a fresh build of the config, so
-  stale counts the config as switched without a new generation."
-  [system]
-  (fs/create-dirs state-dir)
-  (spit (str state-dir "/system-verified") system))
+  "Note that PATH (system or home), the active one, matched a fresh build of
+  the config, so stale counts the config as switched without a new generation."
+  ([system] (record-verified! "system-verified" system))
+  ([filename target]
+   (fs/create-dirs state-dir)
+   (spit (str state-dir "/" filename) target)))
 
-(declare switch)
-
-(defn main []
-  (try (switch) (finally (when (fs/exists? snapshot-dir) (fs/delete-tree snapshot-dir)))))
-
-(defn switch []
-  (let [running (survivors/snapshot)
-        jobs-flag (when jobs [(str "--max-jobs=" jobs)])
-        _ (step "channels" channels-current!)
-        {snap :repo snap-env :env} (step "snapshot" #(snapshot! snapshot-dir))
-        eval-env (assoc snap-env "GC_FREE_SPACE_DIVISOR" (env "GC_FREE_SPACE_DIVISOR" "1"))
-        snap-modules (str snap "/" modules)
-        snap-config (str snap "/" config)]
+(defn system-side! [snap snap-modules eval-env jobs-flag]
+  (let [snap-config (str snap "/" config)]
     (step "facts"
-          #(sh! {:dir snap :extra-env (assoc snap-env "HOME" "/var/empty"
-                                              "XDG_CACHE_HOME" (env "XDG_CACHE_HOME" (str home "/.cache")))}
+          #(sh! {:dir snap :extra-env (assoc (dissoc eval-env "GC_FREE_SPACE_DIVISOR")
+                                             "HOME" "/var/empty"
+                                             "XDG_CACHE_HOME" (env "XDG_CACHE_HOME" (str home "/.cache")))}
                 guix "repl" "-L" snap-modules "--" "desktop/system-facts.scm"))
     (let [built (step "build" #(let [s (apply out! {:dir snap :extra-env eval-env}
-                                                   (concat [guix "system" "build" "--save-provenance"] jobs-flag ["-L" snap-modules snap-config]))]
-                                   (println s)
-                                   {:system s}))
+                                              (concat [guix "system" "build" "--save-provenance"] jobs-flag ["-L" snap-modules snap-config]))]
+                                 (println s)
+                                 {:system s}))
           system (:system built)]
       (if (and (not force?)
                (not (activate? system (real "/run/current-system") (real "/var/guix/profiles/system"))))
         (do (println "switch: the running system is this build; nothing to activate (FORCE=1 reconfigures anyway)")
-            (record-verified! system)
+            (record-verified! "system-verified" system)
             (span/record! "switch.reconfigure" (System/currentTimeMillis) 0
                           {:trace trace :parent root-id :attrs {:skipped true}}))
         (step "reconfigure"
@@ -218,21 +212,63 @@
                   (when (not= now system)
                     (binding [*out* *err*]
                       (println "switch: warning: the activated system" now "is not the checked build" system))))
-                {:system system})))
-      (step "refresh" #(let [{:keys [exit]} @(p/process {:inherit true} bb (str repo "/desktop/bin/stale") "refresh")]
-                           (when-not (zero? exit)
-                             (binding [*out* *err*] (println "switch: stale refresh exited" exit)))))
-      ;; Nothing the person works in may go down (T292).
-      (step "survive" #(when-not (survivors/report! running (survivors/await-problems running))
-                          (die "the switch took down work in progress (above)"))))))
+                {:system system}))))))
+
+(defn home-side! [snap snap-modules eval-env jobs-flag]
+  (let [snap-home (str snap "/" home-config)
+        built (step "home-build" #(let [h (apply out! {:dir snap :extra-env eval-env}
+                                                 (concat [guix "home" "build"] jobs-flag ["-L" snap-modules snap-home]))]
+                                    (println h)
+                                    {:home h}))
+        built-home (:home built)
+        home-profile (str "/var/guix/profiles/per-user/" user-name "/guix-home")]
+    (step "home-check" #(sh! {} bb (str repo "/desktop/build/home/check-shepherd.bb") built-home))
+    (if (and (not force?)
+             (not (activate? built-home (real (str home "/.guix-home")) (real home-profile))))
+      (do (println "switch: the active Home is this build; nothing to activate (FORCE=1 reconfigures anyway)")
+          (record-verified! "home-verified" built-home)
+          (span/record! "switch.home-reconfigure" (System/currentTimeMillis) 0
+                        {:trace trace :parent root-id :attrs {:skipped true}}))
+      (step "home-reconfigure"
+            (fn []
+              (apply sh! {:dir snap :extra-env eval-env}
+                     (concat [guix "home" "reconfigure"] jobs-flag ["-L" snap-modules snap-home]))
+              {:home built-home})))
+    (step "stow" #(sh! {} bb (str repo "/desktop/stow-home")))))
+
+(declare switch)
+
+(defn main []
+  (try (switch) (finally (when (fs/exists? snapshot-dir) (fs/delete-tree snapshot-dir)))))
+
+(defn switch []
+  (when-not (#{:both :system :home} mode)
+    (die "unknown MODE" (name mode) "(expected both, system or home)"))
+  (let [running (survivors/snapshot)
+        jobs-flag (when jobs [(str "--max-jobs=" jobs)])
+        _ (step "channels" channels-current!)
+        {snap :repo snap-env :env} (step "snapshot" #(snapshot! snapshot-dir))
+        eval-env (assoc snap-env "GC_FREE_SPACE_DIVISOR" (env "GC_FREE_SPACE_DIVISOR" "1"))
+        snap-modules (str snap "/" modules)]
+    (when (#{:both :system} mode)
+      (system-side! snap snap-modules eval-env jobs-flag))
+    (when (#{:both :home} mode)
+      (home-side! snap snap-modules eval-env jobs-flag))
+    (step "refresh" #(let [{:keys [exit]} @(p/process {:inherit true} bb (str repo "/desktop/bin/stale") "refresh")]
+                       (when-not (zero? exit)
+                         (binding [*out* *err*] (println "switch: stale refresh exited" exit)))))
+    ;; Nothing the person works in may go down (T292).
+    (step "survive" #(when-not (survivors/report! running (survivors/await-problems running))
+                       (die "the switch took down work in progress (above)")))))
 
 (when (= *file* (System/getProperty "babashka.file"))
-  (let [start (System/currentTimeMillis)
+  (let [span-name (case mode :system "make-system" :home "make-home" "make-switch")
+        start (System/currentTimeMillis)
         status (try (main) "ok"
                     (catch clojure.lang.ExceptionInfo e
                       (if (:die (ex-data e))
                         (do (binding [*out* *err*] (println "switch:" (ex-message e))) "error")
                         (throw e))))]
-    (span/record! "make-switch" start (- (System/currentTimeMillis) start)
+    (span/record! span-name start (- (System/currentTimeMillis) start)
                   {:status status :trace trace :id root-id})
     (System/exit (if (= status "ok") 0 1))))
