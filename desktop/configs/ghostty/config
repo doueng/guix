@@ -11,7 +11,7 @@ cursor-style = underline
 cursor-style-blink = false
 mouse-hide-while-typing = true
 
-# cljsh (T274); for the old shell set command = fish and shell-integration = fish.
+# cljsh (T274).
 command = cljsh
 shell-integration = none
 shell-integration-features = no-cursor,no-sudo
@@ -33,7 +33,7 @@ confirm-close-surface = false
 gtk-titlebar = false
 gtk-single-instance = desktop
 
-# kanata sends Ctrl+Insert for Cmd+C. Copy Ghostty's own selection; with none,
+# keyway sends Ctrl+Insert for Cmd+C. Copy Ghostty's own selection; with none,
 # performable: hands the key to the program, so Emacs and Neovim copy theirs.
 # Ghostty 1.4 keeps the default's consuming binding unless it is unbound first.
 keybind = ctrl+insert=unbind

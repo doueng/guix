@@ -1,9 +1,6 @@
 (define-module (engstrand features agent-control)
-  #:use-module (engstrand features input)
   #:use-module (engstrand features packages)
-  #:use-module (gnu home services)
   #:use-module (gnu packages window-management)
-  #:use-module (gnu packages xdisorg)
   #:use-module (gnu services)
   #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
@@ -15,35 +12,16 @@
 ;;; offload may name only the root-owned /etc/guix/machines.scm.  sudoers reads "" as
 ;;; "no arguments" only when it is the whole argument list.
 
-(define %ydotool-socket "/run/ydotoold.socket")
-
-(define %ydotoold-service
-  (simple-service 'familiar-ydotoold shepherd-root-service-type
-    (list (shepherd-service
-           (provision '(ydotoold))
-           (requirement '(udev kernel-module-loader))
-           (documentation "Inject input upstream of kanata for the user (keyway's fallback).")
-           (auto-start? (eq? %remapper 'kanata))
-           (start #~(let ((user (getpwnam "engstrand")))
-                      (make-forkexec-constructor
-                       (list #$(file-append ydotool "/bin/ydotoold")
-                             (string-append "--socket-path=" #$%ydotool-socket)
-                             (string-append "--socket-own="
-                                            (number->string (passwd:uid user)) ":"
-                                            (number->string (passwd:gid user))))
-                       #:log-file "/var/log/ydotoold.log")))
-           (stop #~(make-kill-destructor))))))
-
 (define %herd "/run/current-system/profile/bin/herd")
 (define %guix "/run/current-system/profile/bin/guix")
 (define %bin "/run/current-system/profile/bin/")
 
 ;; NetworkManager and iwd stay out: restarting them restarts ssh-daemon.
 (define %restartable-services
-  '("bluetooth" "kanata" "keyway" "ntpd" "tailscaled" "upower-daemon" "ydotoold"))
+  '("bluetooth" "keyway" "ntpd" "tailscaled" "upower-daemon"))
 
-;; Swapping keyway for its fallback and back (features/input.scm).
-(define %swappable-services '("kanata" "keyway" "ydotoold"))
+;; Stopping and starting keyway (features/input.scm), as its live checks do.
+(define %swappable-services '("keyway"))
 
 (define %agent-sudoers
   (simple-service 'familiar-agent-sudoers sudoers-service-type
@@ -79,9 +57,5 @@
   (feature-package-set
    'familiar-agent-control
    ;; sway runs desktop/bin/test-display's headless compositor.
-   #:home-packages (list ydotool sway)
-   #:home-services
-   (list (simple-service 'familiar-ydotool-socket
-                         home-environment-variables-service-type
-                         `(("YDOTOOL_SOCKET" . ,%ydotool-socket))))
-   #:system-services (list %ydotoold-service %agent-sudoers)))
+   #:home-packages (list sway)
+   #:system-services (list %agent-sudoers)))

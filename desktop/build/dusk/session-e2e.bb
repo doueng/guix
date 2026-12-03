@@ -1,7 +1,7 @@
 #!/usr/bin/env bb
 ;; Dusk's bb as the desktop helpers (desktop/lib/dusk/session.clj), live: a nested
 ;; Hyprland in a hidden special workspace of yours (as keybindings/hypr-nested.bb),
-;; a Dusk on it with this checkout's config, and a fake kanata on its own port.
+;; a Dusk on it with this checkout's config, and a fake keyway on its own socket.
 ;; Checks: focus changes switch the layer, a leader submap shows the which-key
 ;; panel and leaving it hides it, Cmd+Space's palette opens Dusk's launcher, and
 ;; how long that takes against the old way (the script loading everything).
@@ -32,13 +32,16 @@
   (swap! results assoc what {:pass? (boolean ok?) :detail detail})
   (when-not ok? (swap! failures conj what)))
 
-;; ---- fake kanata: records each ChangeLayer ----
-(def layers (atom []))
-(def kanata (java.net.ServerSocket. 0))
+;; ---- fake keyway: records the class of each focus request ----
+(def focuses (atom []))
+(def keyway-socket (str work "/keyway.sock"))
+(def keyway (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
+              (.bind (java.net.UnixDomainSocketAddress/of ^String keyway-socket))))
 (future (loop []
-          (with-open [s (.accept kanata)]
-            (doseq [l (line-seq (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream s))))]
-              (when-let [n (get-in (json/parse-string l true) [:ChangeLayer :new])] (swap! layers conj n))))
+          (with-open [ch (.accept keyway)]
+            (let [l (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch))))]
+              (when-let [[_ c] (some->> l (re-find #"^focus (.*)"))] (swap! focuses conj c))
+              (.write ch (java.nio.ByteBuffer/wrap (.getBytes "ok\n")))))
           (recur)))
 
 ;; ---- nested Hyprland with this checkout's binds, no startup ----
@@ -64,7 +67,7 @@
 (assert (wait-for 10000 #(seq (remove before (map :instance (instances))))) "nested Hyprland did not start")
 (def inst (first (remove #(before (:instance %)) (instances))))
 (def env {"HYPRLAND_INSTANCE_SIGNATURE" (:instance inst) "WAYLAND_DISPLAY" (:wl_socket inst)
-          "XDG_CONFIG_HOME" (str work "/config") "HYPRKAN_KANATA_PORT" (str (.getLocalPort kanata))
+          "XDG_CONFIG_HOME" (str work "/config") "KEYWAY_SOCKET" keyway-socket
           "KEYLEADER_CONFIG" (str repo "/desktop/configs/keybindings/leader.edn")
           "XDG_STATE_HOME" (str work "/state") "KEYLOG_FILE" (str work "/keys.tsv")})
 (defn hypr [& args] (apply sh env "hyprctl" args))
@@ -102,9 +105,9 @@
   (check (wait-for 20000 #(re-find #"loaded" (slurp (str work "/dusk.log")))) "Dusk loads the config"
          (some-> (slurp (str work "/dusk.log")) (str/split-lines) (->> (take-last 3))))
   (client! "kt.term")
-  (check (wait-for 5000 #(= "terminal" (last @layers))) "focusing a terminal switches kanata to its layer" @layers)
+  (check (wait-for 5000 #(= "kt.term" (last @focuses))) "focusing a terminal tells keyway its class" @focuses)
   (client! "kt.other")
-  (check (wait-for 5000 #(= "base" (last @layers))) "focusing another app switches kanata to base" @layers)
+  (check (wait-for 5000 #(= "kt.other" (last @focuses))) "focusing another app tells keyway its class" @focuses)
   (hypr "dispatch" "hl.dsp.submap(\"local-chrome-t\")")
   (check (wait-for 5000 #(contains? (surfaces) "leader-hint")) "a leader submap shows the which-key panel" (surfaces))
   (hypr "dispatch" "hl.dsp.submap(\"reset\")")

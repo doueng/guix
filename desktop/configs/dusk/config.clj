@@ -390,7 +390,7 @@
 
 (dusk/shell! #'shell)
 
-;; hyprkan's focus-to-kanata layer, keyleader's which-key panel and the
+;; hyprkan's focus-to-keyway layer, keyleader's which-key panel and the
 ;; Cmd+Space launcher run in this process; desktop/bin/palette asks for :palette-open.
 (classpath/add-classpath (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." "lib"))))
 (require 'dusk.session)

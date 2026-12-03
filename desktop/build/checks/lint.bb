@@ -18,15 +18,9 @@
 (defn first-line [f]
   (with-open [r (clojure.java.io/reader (str c/root "/" f))] (or (.readLine r) "")))
 
-(def shell-exceptions
-  ;; bb itself (T256): it picks Babashka or fastbb, so it cannot run on either,
-  ;; and dash starts it in about a millisecond.
-  #{"desktop/build/fastbb/bb.sh"})
-
 (def shell-scripts
   (->> files
-       (filter #(or (re-find #"\.(sh|bash)$" %) (re-find #"^#!.*\b(sh|bash|dash|zsh|ksh)\b" (first-line %))))
-       (remove shell-exceptions)))
+       (filter #(or (re-find #"\.(sh|bash)$" %) (re-find #"^#!.*\b(sh|bash|dash|zsh|ksh)\b" (first-line %))))))
 
 (defn run-each
   "Problems from running (cmd file) over files: [file output] where it exits non-zero."
@@ -202,7 +196,6 @@
    ["stale" stale-problems]
    ["pbt" pbt-problems]
    ["keybindings" keybindings-problems]
-   ["fish" #(run-each (fn [f] ["fish" "--no-execute" f]) (filter (fn [f] (str/ends-with? f ".fish")) files))]
    ["babashka" #(parse-each (fn [s] (edamame.core/parse-string-all s {:all true :auto-resolve name :readers (fn [_] identity)}))
                             (filter (fn [f] (or (str/ends-with? f ".bb") (re-find #"^#!.*\bbb\b" (first-line f)))) files))]
    ["no-shell" #(for [f shell-scripts] (str f ": shell script; write it in babashka (#!/usr/bin/env bb)"))]
@@ -220,7 +213,7 @@
 ;; Every step runs at once, but chrome's tests rebuild each extension's
 ;; tracked ext/, so it starts after the steps that read tracked files: they
 ;; would otherwise read a file deleted mid-rebuild (FileNotFoundException).
-(def ^:private reads-tree #{"fish" "babashka" "no-shell" "json" "edn" "hazards"})
+(def ^:private reads-tree #{"babashka" "no-shell" "json" "edn" "hazards"})
 
 (let [readers (into {} (for [[n f] steps :when (reads-tree n)] [n (future (doall (f)))]))
       start (fn [[n f]] [n (or (readers n)

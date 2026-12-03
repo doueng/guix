@@ -1,6 +1,6 @@
-;; Copy and paste right after a focus switch, in Chrome, terminal Emacs and Neovim,
-;; on the hidden test display. Keys are what kanata sends: Cmd+C is Ctrl+Insert,
-;; Cmd+V Shift+Insert (desktop/kanata.kbd). Run it as make verify ONLY=clipboard-e2e, which
+;; Copy and paste right after a focus switch, in Chrome and Ghostty, on the
+;; hidden test display. Keys are what keyway sends: Cmd+C is Ctrl+Insert,
+;; Cmd+V Shift+Insert (desktop/configs/keybindings/remap.edn). Run it as make verify ONLY=clipboard-e2e, which
 ;; wraps it in test-display; see docs/clipboard.html.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -86,31 +86,6 @@
                         (when rex? [(str "--config-file=" root "/desktop/configs/ghostty-rex/ghostty")])
                         [(str "--class=" class) "-e"] cmd)))
 
-(defn emacs! [class rex?]
-  (let [server (str tmp "/" class)]
-    (spit (str server ".el")
-          (str "(load " (pr-str (str root "/desktop/configs/doom/clipboard.el")) ")\n"
-               "(setq server-name " (pr-str server) ")\n(server-start)\n(transient-mark-mode 1)\n"))
-    (ghostty! class rex? "emacs" "-nw" "-Q" "-l" (str server ".el"))
-    server))
-
-(defn elisp [server form]
-  (str/trim (:out (p/sh "emacsclient" "-s" server "--eval"
-                        (str "(with-selected-window (frame-selected-window (car (filtered-frame-list #'frame-live-p))) " form ")")))))
-
-(def nvim-config
-  (let [d (str tmp "/config")]
-    (fs/create-dirs d)
-    (fs/create-sym-link (str d "/nvim") (str root "/desktop/configs/nvim"))
-    d))
-(def nvim-sock (str tmp "/nvim.sock"))
-(defn nvim-expr [e] (str/trim (:out (p/sh "nvim" "--server" nvim-sock "--remote-expr" e))))
-(defn nvim-lines!
-  "Normal mode, with TEXT as the buffer's only line."
-  [text]
-  (p/sh "nvim" "--server" nvim-sock "--remote-send" "<C-\\><C-n>")
-  (nvim-expr (str "setline(1, " (pr-str text) ") + deletebufline('', 2, '$') + cursor(1, 1)")))
-
 (def interrupted (str tmp "/interrupted"))
 
 (try
@@ -118,18 +93,10 @@
     (fs/create-dirs profile)
     (ghostty! "clip.other" false "sh" "-c" "echo GHOSTTY-SELECTION; sleep 600")
     (apply spawn! (chrome-argv profile))
-    (def emacs (emacs! "clip.emacs" false))
-    (def rex-emacs (emacs! "clip.rex" true))
-    (swap! procs conj (p/process ["ghostty" "--gtk-single-instance=false" "--config-default-files=false"
-                                  (str "--config-file=" root "/desktop/configs/ghostty/config") "--class=clip.nvim"
-                                  "-e" "nvim" "-i" "NONE" "--listen" nvim-sock (str tmp "/nvim.txt")]
-                       {:extra-env {"XDG_CONFIG_HOME" nvim-config} :out :discard :err :discard}))
     (ghostty! "clip.sigint" false "sh" "-c" (str "trap 'echo INT > " interrupted "; exit' INT; while :; do sleep 0.1; done"))
-    (check! "windows opened (Chrome and five Ghostty)"
-            (wait-for 60000 #(every? (set (map :app_id (windows))) ["clip.chrome" "clip.other" "clip.emacs" "clip.rex" "clip.nvim" "clip.sigint"]))
+    (check! "windows opened (Chrome and two Ghostty)"
+            (wait-for 60000 #(every? (set (map :app_id (windows))) ["clip.chrome" "clip.other" "clip.sigint"]))
             (map :app_id (windows)))
-    (check! "Emacs servers answer" (wait-for 15000 #(and (= "t" (elisp emacs "t")) (= "t" (elisp rex-emacs "t")))))
-    (check! "Neovim answers" (wait-for 15000 #(= "1" (nvim-expr "1"))))
     (Thread/sleep 1500))
 
   (let [chrome (chrome-app) t (token "chrome")]
@@ -138,50 +105,20 @@
     (check! "Chrome takes typing" (wait-for 3000 #(= t (chrome-text))) (chrome-text))
     (switch-to! chrome)
     (apply keys! (concat ["-M" "ctrl" "a" "-m" "ctrl"] cmd-c))
-    (check! "Cmd+C in Chrome copies, right after a focus switch" (clipboard-is t) (clipboard))
+    (check! "Cmd+C in Chrome copies, right after a focus switch" (clipboard-is t) (clipboard)))
 
-    (elisp emacs "(progn (erase-buffer) t)")
-    (switch-to! "clip.emacs")
-    (apply keys! cmd-v)
-    (check! "Cmd+V in terminal Emacs pastes Chrome's text" (wait-for 3000 #(= (pr-str t) (elisp emacs "(buffer-substring-no-properties (point-min) (point-max))")))
-            (elisp emacs "(buffer-string)")))
-
-  (let [t (token "emacs")]
-    (elisp emacs (str "(progn (erase-buffer) (insert " (pr-str t) ") (push-mark (point-min) t t) t)"))
-    (switch-to! "clip.emacs")
-    (apply keys! cmd-c)
-    (check! "Cmd+C in terminal Emacs copies the region" (clipboard-is t) (clipboard))
-
+  (let [t (token "wl")]
+    (wl-copy! t)
     (switch-to! (chrome-app))
     (apply keys! (concat ["-M" "ctrl" "a" "-m" "ctrl"] cmd-v))
-    (check! "Cmd+V in Chrome pastes Emacs's text" (wait-for 3000 #(= t (chrome-text))) (chrome-text)))
+    (check! "Cmd+V in Chrome pastes the clipboard" (wait-for 3000 #(= t (chrome-text))) (chrome-text)))
 
   (let [t (token "cut")]
     (switch-to! (chrome-app))
     (apply keys! (concat ["-M" "ctrl" "a" "-m" "ctrl" t "-M" "ctrl" "a" "-m" "ctrl"] cmd-x))
     (check! "Cmd+X in Chrome cuts" (and (clipboard-is t) (wait-for 3000 #(= "" (chrome-text)))) [(clipboard) (chrome-text)]))
 
-  (let [t (token "rex")]
-    (elisp rex-emacs (str "(progn (erase-buffer) (insert " (pr-str t) ") (push-mark (point-min) t t) t)"))
-    (switch-to! "clip.rex")
-    (apply keys! cmd-c)
-    (check! "Cmd+C reaches terminal Emacs through the ghostty-rex window's config" (clipboard-is t) (clipboard)))
-
-  (let [t (token "nvim")]
-    (nvim-lines! t)
-    (switch-to! "clip.nvim")
-    (keys! "V")
-    (apply keys! cmd-c)
-    (check! "Cmd+C in Neovim copies the visual selection" (clipboard-is (str t "\n")) (clipboard))
-    (let [t2 (token "wl")]
-      (wl-copy! t2)
-      (nvim-lines! "")
-      (switch-to! "clip.nvim")
-      (apply keys! cmd-v)
-      (check! "Cmd+V in Neovim pastes" (wait-for 3000 #(str/includes? (nvim-expr "join(getline(1,'$'))") t2))
-              (nvim-expr "join(getline(1,'$'))"))))
-
-  (switch-to! "clip.emacs")
+  (switch-to! (chrome-app))
   (focus! "clip.other")
   (apply keys! (concat ["-M" "ctrl" "-M" "shift" "a" "-m" "shift" "-m" "ctrl"] cmd-c))
   (check! "Cmd+C in Ghostty copies Ghostty's own selection"

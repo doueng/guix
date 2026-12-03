@@ -1,5 +1,5 @@
 ;; What must outlive make home and make switch (T292): the bbh super-agent (its
-;; controller, the host of the Router and Workers, its Emacs, the Router and each
+;; controller, the host of the Router and Workers, the Router and each
 ;; Worker session), the session's Rex server, each Tern (the bbh Inbox) and
 ;; keyway. snapshot reads them from /proc; problems compares two snapshots.
 ;; desktop/build/switch/survive.bb is its command line.
@@ -22,8 +22,6 @@
         id-arg (fn [] (second (drop-while #(not= "--id" %) argv)))]
     (cond (pair? argv "super" "serve") {:id "bbh-super" :label "bbh controller (bbh-super)" :may-restart true}
           (pair? argv "super" "host") {:id "bbh-host" :label "bbh host (bbh-host: Router and Workers)"}
-          (and (re-find #"^\.?emacs" (or base "")) (some #{"--fg-daemon=bbh-super"} argv))
-          {:id "bbh-emacs" :label "bbh Emacs (bbh-emacs)"}
           (and (pair? argv "bbh.main" "acp") (= "router" (id-arg))) {:id "router" :label "bbh Router session" :may-restart true}
           (pair? argv "bbh.main" "acp") {:id (str "acp:" (id-arg)) :label (str "bbh session " (id-arg))}
           (= "Rex server" (stale/env-holder argv)) {:id "rex-server" :label "Rex server"}

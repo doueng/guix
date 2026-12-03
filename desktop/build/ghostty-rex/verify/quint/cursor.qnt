@@ -5,7 +5,7 @@
 // A program asks for a cursor with DECSCUSR (shape) and DECTCEM (shown or
 // hidden) in its pane. Rex's terminal for the pane holds what it asked for
 // last; both settings are terminal-wide, so entering or leaving the
-// alternate screen (Emacs, nvim, jjui) is just more requests. The bb client
+// alternate screen (Tern, jjui) is just more requests. The bb client
 // (rexg.main, rexg.screen) decides what the window shows: a tab's panes, an
 // overlay (the M-x minibuffer, which-key, tiny fingers) and where the cursor
 // goes (rexg-render's 'c' message: a pane, the minibuffer, or hidden). It

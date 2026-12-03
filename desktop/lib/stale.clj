@@ -7,11 +7,9 @@
             [dusk.reload]))
 
 (def manual-home-services
-  "Home services a refresh leaves alone: bbh-emacs is the Emacs the super-agent's
-  Router and Workers run in, and bbh-host hosts them when Tern is the frontend.
-  bbh-super, its controller, has bbh-rows."
-  {"bbh-emacs" "restarts the Emacs the super-agent draws in"
-   "bbh-host" "ends the Router and every Worker it hosts"})
+  "Home services a refresh leaves alone: bbh-host hosts the super-agent's
+  Router and Workers. bbh-super, its controller, has bbh-rows."
+  {"bbh-host" "ends the Router and every Worker it hosts"})
 
 (def other-rex-server-arg
   "An argument only a Rex server other than the session's has: a --state-dir,
@@ -37,12 +35,6 @@
    {:id "keyway-config" :label "keyway remaps" :of-service "keyway"
     :inputs ["/etc/keyway"]
     :fix {:cmd "keyway reload" :run [:sh "keyway" "reload"]}}
-   {:id "kanata-config" :label "kanata config" :of-service "kanata"
-    :inputs ["/etc/kanata"]
-    :fix {:cmd "hyprkan reload" :run [:bin "hyprkan" "reload"]}}
-   ;; Only a new Emacs binary needs a restart here; emacs-rows reloads its config live.
-   {:id "emacs" :label "Emacs daemons" :service "bbh-emacs" :argv0 #"^\.?emacs(-[0-9.]+-real)?$" :arg #"^--(fg-|bg-)?daemon"
-    :fix {:cmd "restart Emacs (herd restart bbh-emacs for the super-agent's)" :manual "restart Emacs"}}
    {:id "rex-server" :label "Rex server" :argv0 #"^rex$" :arg #"^server$" :no-arg other-rex-server-arg :profile-bin "rex"
     :fix {:cmd "rex-restart" :manual rex-restart-manual}}
    {:id "ghostty-rex" :label "ghostty-rex client" :arg #"build/ghostty-rex/bb\.edn$"
@@ -322,73 +314,6 @@
            why (assoc :state :stale :why why
                       :fix {:cmd (str "restart: " (str/join " " (:argv proc))) :manual "restart it"})))))
 
-(def session-var
-  "Variables that name one login, terminal pane or agent session, so a saved copy
-  goes stale or leaks (desktop/configs/doom/cli.el keeps them out of doom env)."
-  #"^(HYPRLAND_|HL_|GHOSTTY_|REX_|TERM_PROGRAM|COLORTERM$|VTE_VERSION$|WINDOWID$|TMUX|ZELLIJ|KITTY_|WEZTERM_|NVIM$|DIRENV_|VIRTUAL_ENV|BBH_|WF_RUN$|CLAUDE)")
-
-(defn- doom-env-why [{:keys [doom closure]}]
-  (let [{:keys [env-vars env-ms env-text deny-ms]} doom
-        old (sort (remove closure (store-items env-text)))
-        bad (sort (filter #(re-find session-var %) env-vars))]
-    (cond (seq bad) (str "it saved " (str/join ", " bad) ", which name one login, pane or agent session")
-          (seq old) (str "it names " (str/join ", " (map short-name old)) ", gone from the current generation")
-          (and env-ms deny-ms (> deny-ms env-ms)) "cli.el changed after it was written")))
-
-(def doom-restart-only
-  "Doom config a running Emacs cannot take live: init.el picks the modules and
-  packages.el the packages, which Doom loads once at startup after doom sync."
-  #{"desktop/configs/doom/init.el" "desktop/configs/doom/packages.el"})
-
-(defn daemon-name
-  "The server name an Emacs daemon's ARGV gives it: emacsclient -s takes it."
-  [argv]
-  (some #(when-let [[_ _ n] (re-find #"^--(fg-|bg-)?daemon(?:=(.*))?$" %)] (or n "server")) argv))
-
-(defn emacs-rows
-  "Per Emacs daemon: its Doom config, which make refresh reloads live through
-  emacsclient unless init.el or packages.el changed, and the Doom env file it
-  loaded, which refresh loads again once doom-rows has it fresh."
-  [{:keys [doom] :as facts} daemons]
-  (let [env-ok (and (:env-file doom) (:env-ms doom) (not (doom-env-why facts)))]
-    (mapcat
-     (fn [{:keys [pid argv start-ms]}]
-       (let [server (daemon-name argv)
-             cid (str "emacs-config:" server)
-             eid (str "emacs-env:" server)
-             since (loaded-ms facts cid start-ms)
-             changed (sort (keep (fn [[f t]] (when (> t since) f)) (:doom-config facts)))
-             restart (filter doom-restart-only changed)
-             client (str "emacsclient -s " server " --eval ")
-             restart-cmd (if (= server "bbh-super") "doom sync, then herd restart bbh-emacs" "doom sync, then restart this Emacs")]
-         [(row (cond-> {:id cid :label (str "Emacs config (" server ")") :group :session :pid pid}
-                 (seq restart)
-                 (assoc :state :stale :why (str (first restart) " changed after it started; Doom loads modules and packages only at startup")
-                        :fix {:cmd restart-cmd :manual "doom sync and an Emacs restart"})
-                 (and (seq changed) (empty? restart))
-                 (assoc :state :stale :why (str (str/join ", " (map #(str/replace % #"^desktop/configs/doom/" "") changed))
-                                                " changed after it loaded them")
-                        :fix {:cmd (str client "'(eng/reload-config)'") :run [:emacs server :config]})))
-          (row (cond-> {:id eid :label (str "Emacs env (" server ")") :group :session :pid pid}
-                 (and env-ok (> (:env-ms doom) (loaded-ms facts eid start-ms)))
-                 (assoc :state :stale :why "the Doom env file changed after it loaded it"
-                        :fix {:cmd (str client "'(eng/reload-env-file ...)'") :run [:emacs server :env (:env-file doom)]})))]))
-     (filter #(daemon-name (:argv %)) daemons))))
-
-(defn doom-rows [{:keys [doom] :as facts}]
-  (when doom
-    (let [{:keys [synced-ms sources-ms sources env-file]} doom
-          why (doom-env-why facts)]
-      [(row (cond-> {:id "doom-sync" :label "Doom packages" :group :home}
-              (and sources-ms synced-ms (> sources-ms synced-ms))
-              (assoc :state :stale :why (str sources " changed after the last doom sync")
-                     :fix {:cmd "doom sync, then restart Emacs" :manual "doom sync and an Emacs restart"})))
-       (row (cond-> {:id "doom-env" :label "Doom env file" :group :home}
-              why (assoc :state :stale :why why
-                         :fix (if env-file
-                                {:cmd (str "doom env -r " env-file) :run [:doom-env env-file]}
-                                {:cmd "doom sync" :manual "doom sync writes it"}))))])))
-
 (def ghostty-new-surface-keys
   "Ghostty settings a reload leaves alone in open windows: its docs say they
   affect only new terminals, or cannot be reloaded, or they act when a surface
@@ -456,17 +381,13 @@
   (let [base (str/replace (str (first argv)) #".*/" "")
         s (str/join " " argv)]
     (cond (and (= base "rex") (str/includes? s "server run") (not-any? #(re-find other-rex-server-arg %) argv)) "Rex server"
-          (and (str/starts-with? base "emacs") (re-find #"--(fg-|bg-)?daemon" s)) "Emacs daemon"
           (str/includes? s "shepherd-for-home") "Home Shepherd"
-          (= base "Hyprland") "Hyprland"
-          (= base "river") "river")))
+          (= base "Hyprland") "Hyprland")))
 
 (def ca-fix
   {"Rex server" "rex-restart, which saves every pane, starts the server again with the session env and checks each pane and program came back"
-   "Emacs daemon" "restart Emacs from a shell that has them"
    "Home Shepherd" "log out and in"
-   "Hyprland" "log out and in"
-   "river" "log out and in"})
+   "Hyprland" "log out and in"})
 
 (defn ca-env-row
   "Whether the processes everything else starts from hold SSL_CERT_FILE: without
@@ -492,7 +413,7 @@
   SSL_CERT_FILE (T219); only ghostty-rex and rex-restart start it with the
   whole session env."
   [{:keys [ca-env]}]
-  (when-let [wm (seq (filter #(#{"Hyprland" "river"} (:label %)) ca-env))]
+  (when-let [wm (seq (filter #(= "Hyprland" (:label %)) ca-env))]
     (let [bad (remove :autostart-off? wm)]
       (row (cond-> {:id "rex-autostart" :label "Rex autostart off in the session env" :group :session
                     :running (if (seq bad) "REX_AUTOSTART unset" "REX_AUTOSTART=false")}
@@ -540,8 +461,8 @@
 
 (defn bbh-role
   "What a process running bbh code (an argument ending in build/bbh/bb.edn) is:
-  :controller (bbh super serve), :host (bbh super host, which hosts the sessions
-  when Tern is the frontend), :acp (a session, hosted by an Emacs or the host),
+  :controller (bbh super serve), :host (bbh super host, which hosts the
+  sessions), :acp (a session in the host),
   :repl (the session's nREPL child), :mcp (the MCP server its claude starts) or
   :other."
   [argv]
@@ -597,7 +518,7 @@
     (concat
      (for [p mine :when (= :controller (:role p)) :let [why (why-of p)]]
        (row (cond-> {:id "bbh:controller" :label "bbh controller (bbh-super)" :group :home :pid (:pid p)}
-              why (-> (assoc :why why :note "herd restart bbh-super restarts only the controller; sessions run in the bbh-super Emacs")
+              why (-> (assoc :why why :note "herd restart bbh-super restarts only the controller; sessions run in bbh-host")
                       (pending (if (str/starts-with? why "runs ") "herd restart bbh-super when no Worker is mid-call" "restart pending until idle")
                                "nothing: it exits once its source changed and no request is in flight, and Shepherd respawns it")))))
      ;; Restarting the host ends the sessions it runs, so it waits for you.
@@ -662,7 +583,7 @@
 (defn dusk-rows
   "Rows for each Dusk running this repo's runtime, which is two processes: its
   Rust core draws the surfaces and keeps notifications, and its bb child runs the
-  shell config, kanata's layer per app, the which-key panel and the launcher.
+  shell config, the which-key panel and the launcher.
   The core restarts only for a new binary. The bb reloads changed code in place
   (desktop/lib/dusk/reload.clj) unless a change or a bb gone from the generation
   needs a new bb, which the core starts while its surfaces stay. With no Dusk in
@@ -757,8 +678,6 @@
                  (keep #(component-row facts % procs-of) (remove :own-rows components))
                  (keep identity (tern-rows facts (get procs-of "tern")))
                  (dusk-rows facts (seq (procs-of "hyprland")))
-                 (doom-rows facts)
-                 (emacs-rows facts (get procs-of "emacs"))
                  (ghostty-rows facts)
                  (extension-rows facts)
                  (bbh-rows facts)

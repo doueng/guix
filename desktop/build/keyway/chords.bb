@@ -1,24 +1,29 @@
+#!/usr/bin/env bb
+;; The keyboard's chords through `keyway sim` with remap.edn: each case's key
+;; events, 10 ms apart, must come out as written (T259). The cases began as
+;; kanata.kbd's chord tests.
+;; Usage: bb desktop/build/keyway/chords.bb KEYWAY
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
          '[clojure.string :as str])
 
-(def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
-(def config (str root "/desktop/kanata.kbd"))
-(def sim (or (first *command-line-args*)
-             (throw (ex-info "Pass the kanata_simulated_input binary" {}))))
+(def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))))))
+(def remap (str root "/desktop/configs/keybindings/remap.edn"))
+(def keyway (or (first *command-line-args*) "keyway"))
 
 (defn emitted
-  "Key events kanata emits for INPUT, a space-separated list of sim events."
-  [input]
-  (let [file (str (fs/create-temp-file {:suffix ".txt"}))
-        events (str (str/join " t:10 " (str/split input #" ")) " t:600")]
+  "Key events keyway emits for EVENTS, a space-separated list of sim events."
+  [events]
+  (let [file (str (fs/create-temp-file {:suffix ".sim"}))]
     (try
       (spit file events)
-      (let [{:keys [exit out err]} @(p/process [sim "-c" config "-s" file] {:out :string :err :string})]
-        (when-not (zero? exit) (throw (ex-info "Simulation failed" {:input input :error err})))
+      (let [{:keys [exit out err]} @(p/process [keyway "sim" "-c" remap file] {:out :string :err :string})]
+        (when-not (zero? exit) (throw (ex-info "keyway sim failed" {:events events :error err})))
         (->> (str/split-lines out) (keep #(second (re-matches #"out:(.*)" %))) (str/join " ")))
       (finally (fs/delete-if-exists file)))))
+
+(defn spaced [input] (str (str/join " t:10 " (str/split input #" ")) " t:600"))
 
 (def cases
   [["Cmd+Shift+M reaches Hyprland for agent voice" "d:lmet d:lsft d:m u:m u:lsft u:lmet"
@@ -98,19 +103,30 @@
    ["Cmd+Z outside terminals still undoes" "d:lmet d:z u:z u:lmet"
     "↓LGui ↑LGui ↓LCtrl ↓Z ↑LCtrl ↑Z ↓LGui ↑LGui"]])
 
-(def defined-layers
-  (set (map second (re-seq #"\(deflayermap \(([^)\s]+)\)" (slurp config)))))
-(def app-layers (map name (vals (:apps (edn/read-string (slurp (str root "/desktop/configs/keybindings/remap.edn")))))))
+;; The Cmd chords Hyprland binds as Super (T259): each must reach it as Super
+;; held around the key, from both remappers, in every app layer. Cmd+Space is
+;; the launcher, Cmd+Return, E, D and G the terminal's tabs, Cmd+B and Y Rex.
+(def cmd-chords
+  (for [layer ["base" "terminal" "intellij"]
+        [meta gui] [["lmet" "LGui"] ["rmet" "RGui"]]
+        [k out] [["spc" "Space"] ["e" "E"] ["ret" "Enter"] ["d" "D"] ["g" "G"] ["b" "B"] ["y" "Y"]]]
+    {:label (str "Cmd chord " layer " " meta "+" k)
+     :events (str "ls:" layer " t:10 d:" meta " t:10 d:" k " t:10 u:" k " t:10 u:" meta " t:600")
+     :expect [(str "↓" gui) (str "↓" out) (str "↑" out) (str "↑" gui)]}))
+
+(def app-layers (map name (vals (:apps (edn/read-string (slurp remap))))))
 
 (def failures
   (concat
    (for [[label input expected] cases
-         :let [actual (try (emitted input) (catch clojure.lang.ExceptionInfo e (str/trim (last (str/split-lines (:error (ex-data e)))))))]
+         :let [actual (try (emitted (spaced input)) (catch clojure.lang.ExceptionInfo e (str/trim (str (:error (ex-data e))))))]
          :when (not= expected actual)]
      (str label "\n  expected " expected "\n  actual   " actual))
-   (for [layer app-layers :when (not (defined-layers layer))]
-     (str "remap.edn's :apps names layer " layer ", which kanata.kbd does not define"))))
+   (for [{:keys [label events expect]} cmd-chords
+         :let [actual (try (emitted events) (catch clojure.lang.ExceptionInfo e (str/trim (str (:error (ex-data e))))))]
+         :when (not= (str/join " " expect) actual)]
+     (str label "\n  expected " (str/join " " expect) "\n  actual   " actual))))
 
 (if (seq failures)
   (do (run! println failures) (System/exit 1))
-  (println (count cases) "kanata cases and" (count app-layers) "app layers passed"))
+  (println (count cases) "chord cases and" (count cmd-chords) "Cmd chords passed in" (count app-layers) "app layers"))

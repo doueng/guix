@@ -4,9 +4,7 @@
   checkout's desktop/configs/rex/init.lua. Panes run the real launchers and
   reporters: Pi with desktop/pi/agent/extensions/rex-resume.ts on a session
   file, desktop/bin/jjui on real jjui, cljsh, bbh inbox (the Rex startup bbh
-  tab, which with the tern frontend execs Tern) and rex-ssh over stub tern
-  and ssh binaries, and a report as agent-shell.el makes for emacs
-  --bbh-resume. Then:
+  tab, which execs Tern) and rex-ssh over stub tern and ssh binaries. Then:
   - a power cut (the server dies first, then its programs): each comes back
     in its pane and directory and reports again, the Inbox in Tern;
   - rex server stop and start: each comes back again, a second generation;
@@ -58,7 +56,7 @@
         sess (str agent "/sessions/--proj--/2026-11-26T10-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
         conv (str root "/.local/share/bbh/conversations/20261126-100000-000")]
     (doseq [d [stubs proj (str agent "/extensions") (fs/parent sess) conv (str root "/jj")]] (fs/create-dirs d))
-    (doseq [n ["ssh" "emacsclient" "emacs" "tern"]] (stub! (str stubs "/" n)))
+    (doseq [n ["ssh" "tern"]] (stub! (str stubs "/" n)))
     (fs/copy (str checkout "/desktop/pi/agent/extensions/rex-resume.ts") (str agent "/extensions/rex-resume.ts"))
     (spit (str agent "/settings.json") "{\"quietStartup\": true}")
     (spit sess (json/generate-string {:type "session" :version 3 :id "11111111-2222-4333-8444-555555555555"
@@ -67,7 +65,7 @@
     (p/shell {:dir (str root "/jj") :out :string :err :string} "jj" "git" "init")
     (spit (str root "/.bash_profile")
           (str "export PATH=" stubs ":" checkout "/desktop/bin:" cljsh-bin ":" (System/getenv "PATH") "\n"
-               "export BBH_EMACS_SERVER=resume-e2e-none BBH_FRONTEND=tern\n"))
+               "export BBH_FRONTEND=tern\n"))
     {:proj proj :sess sess :conv conv :jj (str root "/jj")}))
 
 (defn- start! [root]
@@ -86,21 +84,13 @@
     (ts/rex! s "send" "-b" b (str line "\n"))
     b))
 
-(defn- emacs-line
-  "What agent-shell.el does in emacs-bbh: report emacs --bbh-resume CONV for
-  this pane's Emacs, here a stub named emacs, through resume.clj."
-  [conv]
-  (str "bb -cp " checkout "/desktop/lib -e '(require (quote resume)) (resume/exec! {:argv [\"emacs\" \"--bbh-resume\" \"" conv
-       "\"] :arg0 \"emacs\" :report {:argv [\"emacs\" \"--bbh-resume\" \"" conv "\"]}})'"))
-
 (def programs
   "Each pane: what it runs, and the command Rex should hold for it."
   [{:label "pi" :line (fn [h] (str "pi --session " (:sess h))) :want (fn [h] ["pi" "--session" (:sess h)])}
    {:label "jjui" :dir :jj :line (fn [_] "jjui") :want (fn [_] ["jjui"])}
    {:label "inbox" :line (fn [_] "bbh inbox") :want (fn [_] ["bbh" "inbox"])}
    {:label "ssh" :line (fn [_] "rex-ssh guix-builder") :want (fn [_] ["rex-ssh" "guix-builder"])}
-   {:label "cljsh" :line (fn [_] "cljsh") :want (fn [_] ["cljsh"])}
-   {:label "bbh" :line (fn [h] (emacs-line (:conv h))) :want (fn [h] ["emacs" "--bbh-resume" (:conv h)])}])
+   {:label "cljsh" :line (fn [_] "cljsh") :want (fn [_] ["cljsh"])}])
 
 (defn- all-back? [s panes h]
   (every? (fn [{:keys [want block dir]}] (and (= (want h) (trusted s block)) (= dir (cwd s block)))) panes))
@@ -113,8 +103,7 @@
       (let [panes (vec (for [{:keys [label line dir] :as pr} programs
                              :let [d (if dir (dir h) (:proj h))]]
                          (assoc pr :dir d :block (pane! @s label d (line h)))))
-            ;; agent-shell.el's report is a one-off here: its stub does not report again.
-            reporting (remove #(= "bbh" (:label %)) panes)]
+            reporting panes]
         (check! "each program's report is accepted and trusted" (wait-for 20000 #(all-back? @s panes h))
                 (pr-str (map #(trusted @s (:block %)) panes)))
         (ts/kill! @s)
@@ -122,12 +111,9 @@
         (check! "after a power cut each program is back in its pane and directory, and reported again"
                 (wait-for 20000 #(all-back? @s reporting h)) (pr-str (map #(vector (trusted @s (:block %)) (cwd @s (:block %))) reporting)))
         (check! "after a power cut the bbh inbox is back in Tern"
-                ;; Tern runs as bbh with no arguments; the Emacs frontend's emacsclient has several.
+                ;; Tern runs as bbh with no arguments.
                 (wait-for 10000 #(some #{"STUB bbh"} (map str/trim (str/split-lines (screen @s (:block (nth panes 2)))))))
                 (screen @s (:block (nth panes 2))))
-        (check! "after a power cut Emacs is back on its bbh conversation"
-                (wait-for 10000 #(str/includes? (str/replace (screen @s (:block (last panes))) "\n" "") (str "STUB emacs --bbh-resume " (:conv h))))
-                (screen @s (:block (last panes))))
         (ts/rex! @s "server" "stop")
         (deref (:proc @s) 10000 nil)
         (reset! s (start! root))

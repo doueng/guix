@@ -8,8 +8,8 @@
   #:use-module ((guix licenses) #:prefix license:))
 
 ;; cljsh, a Clojure shell on bb that passes data like Nushell (T247).
-;; Built from the checkout, like second-brain. It is the shell new Rex,
-;; Ghostty and Emacs terminals open (T274), not the login shell: cljsh -c takes
+;; Built from the checkout, like second-brain. It is the shell new Rex and
+;; Ghostty terminals open (T274), not the login shell: cljsh -c takes
 ;; Clojure, and scripts, ssh and services expect POSIX from the login shell.
 (define %checkout (checkout-dir "CLJSH_DIR" "cljsh"))
 
@@ -53,20 +53,13 @@
             (lambda _
               (let ((bin (string-append #$output "/bin/cljsh")))
                 (mkdir-p (dirname bin))
-                ;; cljsh runs on %bb, fastbb, since it has its own line editor (T269);
-                ;; through the switch (T256) the route picks the runtime,
-                ;; and bash's exec -a keeps argv[0] cljsh either way.
+                ;; cljsh runs on %bb, fastbb, since it has its own line editor
+                ;; (T269); bash's exec -a keeps argv[0] cljsh.
                 (call-with-output-file bin
                   (lambda (port)
-                    (if #$(bb-routed?)
-                        (format port "#!~a/bin/bash
-args=(-cp ~a/share/cljsh/src -m cljsh.main)
-bb=$(FBB_ROUTE_PRINT=1 ~a/bin/bb \"${args[@]}\")
-exec -a cljsh \"$bb\" \"${args[@]}\" \"$@\"~%"
-                                #$bash-minimal #$output #$%bb)
-                        (format port "#!~a/bin/bash
+                    (format port "#!~a/bin/bash
 exec -a cljsh ~a/bin/bb -cp ~a/share/cljsh/src -m cljsh.main \"$@\"~%"
-                                #$bash-minimal #$%bb #$output))))
+                            #$bash-minimal #$%bb #$output)))
                 (chmod bin #o555)))))))
     (inputs (list %bb bash-minimal))
     (supported-systems '("aarch64-linux"))

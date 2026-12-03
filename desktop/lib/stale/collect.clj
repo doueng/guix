@@ -132,28 +132,6 @@
         ts (keep mtime [(str dir "/obs.db") (str dir "/obs.db-wal")])]
     (when (seq ts) {:last-ms (apply max ts)})))
 
-(defn doom [ctx]
-  (let [etc (path ctx (:home ctx) ".config/emacs/.local/etc/@")
-        env (str etc "/init.d/05-doom-env.load.el")
-        synced (last (sort (keep mtime (fs/glob etc "init.*.el"))))
-        [src src-ms] (newest (:repo ctx) ["desktop/configs/doom/init.el" "desktop/configs/doom/packages.el"])
-        text (slurp-or env nil)]
-    (when (or synced text)
-      {:synced-ms synced :sources src :sources-ms src-ms
-       :env-file (when text env) :env-ms (mtime env) :env-text text
-       :env-vars (set (map second (re-seq #"\"([A-Za-z_][A-Za-z0-9_]*)=" (or text ""))))
-       :deny-ms (second (newest (:repo ctx) ["desktop/configs/doom/cli.el"]))})))
-
-(defn doom-config
-  "{repo path ms} of the Doom config a running Emacs loads: every file in
-  desktop/configs/doom but cli.el, which only the doom CLI reads."
-  [ctx]
-  (into {} (for [f (fs/glob (:repo ctx) "desktop/configs/doom/**")
-                 :when (fs/regular-file? f)
-                 :let [rel (str (fs/relativize (:repo ctx) f))]
-                 :when (not= rel "desktop/configs/doom/cli.el")]
-             [rel (mtime f)])))
-
 (defn- ghostty? [{:keys [argv]}]
   (and (re-find #"^\.?ghostty(-real)?$" (str/replace (str (first argv)) #".*/" ""))
        (not-any? #(str/starts-with? % "+") (rest argv))))
@@ -244,7 +222,7 @@
 
 (def stowed
   "[repo dir, Home dir] pairs desktop/stow-home links file by file."
-  [["desktop/bin" ".local/bin"] ["desktop/pi/agent" ".pi/agent"] ["desktop/configs/ideavim" ""]])
+  [["desktop/bin" ".local/bin"] ["desktop/pi/agent" ".pi/agent"]])
 
 (defn links
   "Repo files desktop/stow-home would link that have no link in Home yet."
@@ -253,7 +231,7 @@
         configs (fs/path repo "desktop/configs")
         apps (for [d (when (fs/directory? configs) (fs/list-dir configs))
                    :let [app (str (fs/file-name d))]
-                   :when (and (fs/directory? d) (not= app "ideavim"))]
+                   :when (fs/directory? d)]
                [(str "desktop/configs/" app) (str ".config/" app)])]
     {:missing (vec (sort (for [[src dst] (concat stowed apps)
                                :let [dir (fs/path repo src)]
@@ -366,7 +344,7 @@
   "What make switch builds into the system."
   ["modules/engstrand/system/**" "modules/engstrand/asahi/**" "modules/engstrand/build/**"
    "modules/engstrand/config.scm" "modules/engstrand/features/{agent-control,desktop,input,packages,remote-access,system-design-prep,tailscale,terminal-mux,video}.scm"
-   "desktop/system.scm" "desktop/kanata.kbd" "channels.scm"])
+   "desktop/system.scm" "channels.scm"])
 
 (def home-config-globs
   "What make home builds into Home."
@@ -425,9 +403,7 @@
                               [b r]))
      :links (links ctx)
      :restartable (restartable (:repo ctx))
-     :doom (doom ctx)
      :obs (obs ctx)
-     :doom-config (doom-config ctx)
      :extensions (extensions ctx)
      :runtime (when-let [f (:runtime ctx)] (f))
      :bbh (bbh ctx @procs)

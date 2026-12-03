@@ -1,75 +1,33 @@
 #!/usr/bin/env bb
 (ns hyprkan
-  (:require [babashka.fs :as fs]
-            [babashka.process :as p]
+  (:require [babashka.process :as p]
             [cheshire.core :as json]
-            [clojure.edn :as edn]
-            [clojure.java.io :as io]
             [clojure.string :as str]))
 
-;; The focused window's class picks the keyboard's app layer. keyway (T259) owns
-;; the keyboard when its socket exists; kanata, its fallback, otherwise.
+;; The focused window's class picks the keyboard's app layer, which keyway
+;; (T259) owns. keyway looks the class up in remap.edn itself.
 
-(def kanata-address
-  "kanata's TCP port; HYPRKAN_KANATA_PORT points the checks at a fake one."
-  ["127.0.0.1" (or (some-> (System/getenv "HYPRKAN_KANATA_PORT") parse-long) 7333)])
-
-(defn keyway?
-  "keyway runs, and the checks have not pointed hyprkan at a fake kanata."
+(defn socket-path
+  "keyway's socket; KEYWAY_SOCKET points the checks at a fake one."
   []
-  (and (not (System/getenv "HYPRKAN_KANATA_PORT"))
-       (fs/exists? (or (System/getenv "KEYWAY_SOCKET") "/run/keyway.sock"))))
+  (or (System/getenv "KEYWAY_SOCKET") "/run/keyway.sock"))
 
-(def repo-remap
-  "The repo's remap.edn beside this script, until stow-home links ~/.config's."
-  (some-> *file* fs/real-path fs/parent (fs/path "../configs/keybindings/remap.edn") fs/normalize str))
-
-(defn remap-path []
-  (let [linked (str (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "/keybindings/remap.edn")]
-    (if (or (fs/exists? linked) (nil? repo-remap)) linked repo-remap)))
-
-(defn layer-for
-  "kanata's layer for CLASS: remap.edn's :apps, whose app names are kanata's layers."
-  [class]
-  (name (get (:apps (edn/read-string (slurp (remap-path)))) class :base)))
-
-(defn keyway! [& args]
-  (let [{:keys [exit out err]} (apply p/sh {:continue true} "keyway" args)]
-    (if (zero? exit) (str/trim out) (throw (ex-info (str/trim (str out err)) {})))))
-
-(defn send!
-  "Send MESSAGE to kanata. With UNTIL, read kanata's messages and return the
-  first non-nil result of UNTIL applied to the sequence of messages so far."
-  ([message] (send! message nil))
-  ([message until]
-   (let [[host port] kanata-address]
-     (with-open [socket (java.net.Socket. ^String host ^int port)]
-       (.setSoTimeout socket 5000)
-       (doto (.getOutputStream socket)
-         (.write (.getBytes (str (json/generate-string message) "\n")))
-         (.flush))
-       (when until
-         (some until (reductions conj [] (map #(json/parse-string % true)
-                                             (line-seq (io/reader (.getInputStream socket)))))))))))
-
-(defn reply [field] (fn [messages] (get (peek messages) field)))
-
-(defn reset-after-reload
-  "kanata reports ConfigFileReload, then the LayerChange that resets it to base."
-  [messages]
-  (some :LayerChange (drop-while (complement :ConfigFileReload) messages)))
+(defn keyway!
+  "Send keyway one request line of ARGS and return its reply line, as the
+  keyway command does (desktop/build/keyway/src/client.zig), without a process."
+  [& args]
+  (with-open [ch (java.nio.channels.SocketChannel/open java.net.StandardProtocolFamily/UNIX)]
+    (.connect ch (java.net.UnixDomainSocketAddress/of ^String (socket-path)))
+    (.write ch (java.nio.ByteBuffer/wrap (.getBytes (str (str/join " " args) "\n"))))
+    (let [reply (str/trim (slurp (java.nio.channels.Channels/newInputStream ch)))]
+      (if (str/starts-with? reply "ok") reply (throw (ex-info reply {}))))))
 
 (defn warn [& parts]
   (binding [*out* *err*] (apply println "hyprkan:" parts)))
 
-;; kanata returns to its first layer on reload/restart, so send the layer on every focus change.
-;; keyway looks the class up in remap.edn itself.
 (defn focus! [class]
-  (if (keyway?)
-    (try (keyway! "focus" (or class ""))
-         (catch Exception e (warn "keyway:" (ex-message e))))
-    (try (send! {:ChangeLayer {:new (layer-for class)}})
-         (catch Exception e (warn "cannot reach kanata:" (ex-message e))))))
+  (try (keyway! "focus" (or class ""))
+       (catch Exception e (warn "keyway:" (ex-message e)))))
 
 (defn active-class
   "The focused window's class, or nil with a one-line warning when hyprctl fails."
@@ -82,11 +40,7 @@
 ;; Dusk's bb follows focus (desktop/lib/dusk/session.clj) and loads this file for focus!.
 (when (= *file* (System/getProperty "babashka.file"))
   (case (first *command-line-args*)
-    "layer" (println (if (keyway?)
-                        (second (re-find #"app=(\S+)" (keyway! "state")))
-                        (:name (send! {:RequestCurrentLayerName {}} (reply :CurrentLayerName)))))
-    "reload" (do (if (keyway?)
-                   (println (keyway! "reload"))
-                   (send! {:ReloadFile {:path "/etc/kanata/kanata.kbd"}} reset-after-reload))
+    "layer" (println (second (re-find #"app=(\S+)" (keyway! "state"))))
+    "reload" (do (println (keyway! "reload"))
                  (some-> (active-class) focus!))
     (do (warn "usage: hyprkan layer|reload") (System/exit 2))))

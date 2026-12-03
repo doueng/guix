@@ -1,6 +1,6 @@
 (ns rexg.panes-compare
-  "Gate 3a's second half (T232 step 4, docs/own-compositor.html): fish,
-  Emacs, jj and pi look the same drawn by rexg-panes as by Ghostty. One
+  "Gate 3a's second half (T232 step 4, docs/own-compositor.html): bash,
+  Tern, jj and pi look the same drawn by rexg-panes as by Ghostty. One
   throwaway Rex server holds a session with a tab for each; the windows
   hub shows it first through Ghostty, then through rexg-panes, on the hidden
   display at the panel's scale of 1.6 with the person's Ghostty config
@@ -67,18 +67,18 @@
                  [label (str f ".ppm")]))))
 
 (defn- demo-files!
-  "What the tabs show: a fish script of colors and styles, a Clojure file
-  for Emacs, and a jj repository with fixed authors and times."
+  "What the tabs show: a bash script of colors and styles, a Clojure file
+  for Tern, and a jj repository with fixed authors and times."
   [root]
-  (spit (str root "/demo.fish")
-        (str "set_color normal; echo 'fish: colors and styles'\n"
-             "for c in black red green yellow blue magenta cyan white brblack brred brgreen bryellow brblue brmagenta brcyan brwhite; set_color $c; printf '%s ' $c; end; set_color normal; echo\n"
+  (spit (str root "/demo.sh")
+        (str "echo 'bash: colors and styles'\n"
+             "for c in $(seq 30 37) $(seq 90 97); do printf '\\e[%sm%s ' $c $c; done; printf '\\e[0m\\n'\n"
              "printf '\\e[1mbold\\e[0m \\e[3mitalic\\e[0m \\e[4munderline\\e[0m \\e[4:3mcurly\\e[0m \\e[9mstrike\\e[0m \\e[2mfaint\\e[0m \\e[7minverse\\e[0m\\n'\n"
-             "for i in (seq 16 51); printf '\\e[48;5;%sm  ' $i; end; printf '\\e[0m\\n'\n"
+             "for i in $(seq 16 51); do printf '\\e[48;5;%sm  ' $i; done; printf '\\e[0m\\n'\n"
              "printf '╭──────────╮\\n│ box │ ██▀▄ │\\n╰──────────╯ ü€→ ✓\\n'\n"
              "ls -la --color=always " (str (fs/path (fs/home) ".guix-home" "profile")) " | head -6\n"))
   (spit (str root "/demo.clj")
-        "(ns demo.core\n  \"A file for Emacs to color.\"\n  (:require [clojure.string :as str]))\n\n(defn greet\n  \"Say hello to NAME.\"\n  [name]\n  (str \"Hello, \" name \"!\")) ; a comment\n\n(def answer 42)\n")
+        "(ns demo.core\n  \"A file for Tern to color.\"\n  (:require [clojure.string :as str]))\n\n(defn greet\n  \"Say hello to NAME.\"\n  [name]\n  (str \"Hello, \" name \"!\")) ; a comment\n\n(def answer 42)\n")
   (let [repo (str root "/repo")
         env {"JJ_USER" "Test" "JJ_EMAIL" "test@example.com" "JJ_TIMESTAMP" "2026-11-26T12:00:00+01:00"
              "JJ_RANDOMNESS_SEED" "7" "HOME" root "JJ_CONFIG" (str root "/jj.toml")}]
@@ -111,12 +111,12 @@
         config (str root "/config.edn")
         _ (v/config! s config)
         repo (demo-files! root)
-        emacs (str (fs/path (fs/home) ".guix-home" "profile" "bin" "emacs"))
+        tern (str (fs/path (fs/home) ".guix-home" "profile" "bin" "tern"))
         _ (spit config (pr-str (assoc (read-string (slurp config))
                                       :startup {:label "main" :cwd (:root s)
-                                                :windows [{:label "fish" :command ["fish" "-C" (str "source " root "/demo.fish")]}
-                                                          {:label "emacs" :command [emacs "-nw" "-Q" (str root "/demo.clj")]}
-                                                          {:label "jj" :command ["fish" "-C" (str "cd " repo "; env JJ_CONFIG=" root "/jj.toml jj log")]}
+                                                :windows [{:label "bash" :command ["bash" "--rcfile" (str root "/demo.sh")]}
+                                                          {:label "tern" :command [tern (str root "/demo.clj")]}
+                                                          {:label "jj" :command ["bash" "-c" (str "cd " repo "; env JJ_CONFIG=" root "/jj.toml jj log; exec bash")]}
                                                           {:label "pi" :command [(str (fs/path (fs/home) ".guix-home" "profile" "bin" "pi"))]}]})))
         ;; The person's Ghostty look, for both: Ghostty and rexg-panes read it.
         gdir (str (:root s) "/config/ghostty")
@@ -166,5 +166,5 @@
           ;; window's pixels visibly different.
           ok? (and (= 4 (count r)) (every? #(< (:visible-share %) 1.0) (vals r)))]
       (println "captures in" root)
-      (println (if ok? "PASS" "FAIL") "panes: fish, Emacs, jj and pi look the same as in Ghostty -" (pr-str r))
+      (println (if ok? "PASS" "FAIL") "panes: bash, Tern, jj and pi look the same as in Ghostty -" (pr-str r))
       (when-not ok? (System/exit 1)))))

@@ -21,7 +21,6 @@
         bbh ["bb" "--config" "/r/desktop/build/bbh/bb.edn" "-m" "bbh.main"]]
     (proc! d 10 (conj bbh "super" "serve") 100)
     (proc! d 11 (conj bbh "super" "host") 100)
-    (proc! d 12 ["/h/.guix-home/profile/bin/emacs" "--fg-daemon=bbh-super"] 100)
     (proc! d 13 (conj bbh "acp" "--id" "router") 100)
     (proc! d 14 (conj bbh "acp" "--id" "super-W1") 100)
     (proc! d 15 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///run/user/1000/rex/server.sock"] 100)
@@ -32,7 +31,7 @@
     (let [before (survivors/snapshot d)
           by-id (into {} (map (juxt :id :pid)) before)
           r [["survive finds bbh, the Router and Workers, the session's Rex, Tern and keyway, and no test server or prompt"
-              (= {"bbh-super" 10 "bbh-host" 11 "bbh-emacs" 12 "router" 13 "acp:super-W1" 14
+              (= {"bbh-super" 10 "bbh-host" 11 "router" 13 "acp:super-W1" 14
                   "rex-server" 15 "tern" 17 "keyway" 18}
                  by-id)]
              ["nothing lost, no problem" (empty? (survivors/problems before before))]

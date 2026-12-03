@@ -7,7 +7,6 @@ hl.bind("ALT + SPACE", keys.alt_space({
   ["dev.engstrand.RexPane"] = "local-rex",
   ["google-chrome"] = "local-chrome",
   ["com.mitchellh.ghostty"] = "pass",
-  ["emacs"] = "pass",
 }))
 hl.define_submap("local-rex", function()
   for _, mods in ipairs({ "", "ALT + " }) do

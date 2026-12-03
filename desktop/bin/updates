@@ -332,71 +332,6 @@ copy; return the files left with conflict markers."
 (defn flatpak-apply! [items]
   (apply run! "flatpak" "update" "-y" (map :name items)))
 
-(def doom-dir (str home "/.config/emacs"))
-
-(defn doom-items []
-  [{:name "doomemacs" :current (sh "git" "-C" doom-dir "rev-parse" "HEAD")}])
-
-(defn doom-refresh [items]
-  (for [item items
-        :let [latest (head-commit (sh "git" "-C" doom-dir "remote" "get-url" "origin") "HEAD")]]
-    (assoc item :latest latest :compare "https://github.com/doomemacs/doomemacs")))
-
-;; doom upgrade needs HEAD on a branch, which colocated jj leaves detached.
-(defn doom-attach! []
-  (let [git #(apply p/shell {:dir doom-dir :continue true :out :string :err :string} "git" %&)]
-    (when-not (zero? (:exit (git "symbolic-ref" "-q" "HEAD")))
-      (let [branch (-> (:out (git "rev-parse" "--abbrev-ref" "origin/HEAD")) str/trim
-                       (str/replace #"^origin/" ""))]
-        (when-not (zero? (:exit (git "merge-base" "--is-ancestor" branch "HEAD")))
-          (throw (ex-info (str "Doom's HEAD is detached and " branch " is not behind it; check out a branch in " doom-dir) {})))
-        (println (str "  attaching Doom's detached HEAD to " branch))
-        (sh {:dir doom-dir} "git" "checkout" "-q" "-B" branch)))))
-
-;; --force answers doom upgrade's prompts but discards edits to tracked files, so refuse those first.
-(defn doom-apply! [_]
-  (when-let [dirty (not-empty (sh {:dir doom-dir} "git" "status" "--porcelain" "-uno"))]
-    (throw (ex-info (str "Doom has local edits; commit or drop them first:\n" dirty) {})))
-  (doom-attach!)
-  (run! (str doom-dir "/bin/doom") "--force" "upgrade"))
-
-(def lazy-lock (in-repo "desktop/configs/nvim/lazy-lock.json"))
-(def lazy-dir (str home "/.local/share/nvim/lazy"))
-
-(defn lazy-items []
-  (for [[plugin {:keys [branch commit]}] (sort-by key (json/parse-string (slurp lazy-lock) true))
-        :let [name (name plugin) dir (str lazy-dir "/" name)]
-        :when (fs/exists? dir)]
-    {:name name :branch branch :current (sh "git" "-C" dir "rev-parse" "HEAD") :locked commit
-     :url (sh "git" "-C" dir "remote" "get-url" "origin")}))
-
-(defn lock-drift
-  "One line naming the plugins whose lazy-lock.json commit is not the
-installed one, or nil."
-  [items]
-  (when-let [names (seq (keep #(when (and (:locked %) (not= (:locked %) (:current %))) (:name %)) items))]
-    (str "lazy: lazy-lock.json pins other commits than installed for " (count names) " plugins ("
-         (str/join ", " (take 5 names)) (when (> (count names) 5) ", ...")
-         "); keep the installed ones with nvim --headless '+lua require(\"lazy.manage.lock\").update()' +qa"
-         " or go back to the lock with nvim --headless '+Lazy! restore' +qa")))
-
-(defn lazy-refresh [items]
-  (let [out (str (fs/create-temp-file))
-        check (str "lua require('lazy').check({ wait = true, show = false }) "
-                   "local lines = {} "
-                   "for _, p in pairs(require('lazy.core.config').plugins) do "
-                   "if p._.updates then table.insert(lines, p.name .. '\\t' .. p._.updates.to.commit) end "
-                   "end vim.fn.writefile(lines, '" out "')")
-        _ (p/shell {:out :string :err :string} "nvim" "--headless" (str "+" check) "+qa")
-        updates (into {} (keep #(let [[name commit] (str/split % #"\t")] (when commit [name commit]))
-                               (str/split-lines (slurp out))))]
-    (fs/delete out)
-    (for [{:keys [name url current] :as item} items]
-      (assoc item :latest (get updates name current) :compare url))))
-
-(defn lazy-apply! [items]
-  (run! "nvim" "--headless" (str "+Lazy! update " (str/join " " (map :name items))) "+qa"))
-
 (def pi-settings (in-repo "desktop/pi/agent/settings.json"))
 
 (defn pi-items []
@@ -607,7 +542,7 @@ that fails and go on, then throw naming the failures."
     (try (latest-bump! {:name name :form form :current current :latest latest})
          (catch Exception e (spit latest-file text) (throw e)))))
 
-(def rebuild-steps ["make prebuild" "make pull" "make home" "make switch" "make test ONLY=doom"])
+(def rebuild-steps ["make prebuild" "make pull" "make home" "make switch"])
 
 (def sources
   {"channel" {:items channel-items :refresh channel-refresh :apply! channel-apply!
@@ -620,8 +555,6 @@ that fails and go on, then throw naming the failures."
                :then #{"make prebuild" "make home"}}
    "skills" {:items skills-items :refresh skills-refresh :apply! skills-apply!}
    "flatpak" {:items flatpak-items :refresh flatpak-refresh :apply! flatpak-apply!}
-   "doom" {:items doom-items :refresh doom-refresh :apply! doom-apply! :then #{"make test ONLY=doom"}}
-   "lazy" {:items lazy-items :refresh lazy-refresh :apply! lazy-apply!}
    "pi" {:items pi-items :refresh pi-refresh :apply! pi-apply!}
    "release" {:items release-items :refresh release-refresh :apply! release-apply! :opt-in? true
                :then #{"make prebuild" "make home" "make switch"}}
@@ -630,7 +563,7 @@ that fails and go on, then throw naming the failures."
    "hand" {:items hand-items :refresh hand-refresh :apply! hand-apply!}})
 
 (def source-order ["channel" "guix" "github" "latest" "hand" "release" "upstream" "skills"
-                   "flatpak" "doom" "lazy" "pi"])
+                   "flatpak" "pi"])
 
 (defn selected? [selectors {:keys [source name]}]
   (or (empty? selectors)
@@ -760,7 +693,6 @@ old the rest of the cache is, in one line."
 (defn print-status [items]
   (let [shown (filter #(and (outdated? %) (not (:error %))) items)]
     (when (seq shown) (print-table shown))
-    (some-> (lock-drift (filter #(= "lazy" (:source %)) items)) println)
     (doseq [[[source error] group] (group-by (juxt :source :error) (filter :error items))]
       (println (str "ERROR " source " (" (count group) " items): " error)))
     (println (str (count (filter outdated? items)) " of " (count items) " have updates; "

@@ -2,12 +2,7 @@
 // would show, as rexg-render draws it into Bombadil's terminal, against what
 // the focused pane's program asked for. Tabs 1 and 2 run test/rexg/modal.bb,
 // whose first row says its mode (MODE=normal, insert or bar, ALT on the
-// alternate screen); tab 3 runs fish with desktop/configs/fish's vi cursor and
-// a mode prompt ([default], [insert], [visual], ...); tab 4 runs terminal
-// Emacs with evil and desktop/configs/doom/cursor.el (test/rexg/emacs-cursor.el),
-// whose mode line says MODE=<evil state> and which redisplays at the end of
-// each command, as the person's Doom did when o left the cursor visible in
-// insert state until the next key. The person's cursors:
+// alternate screen). The person's cursors:
 // none in insert mode, an underscore otherwise; a bar on modal.bb's alternate
 // screen. verify/quint/cursor.qnt models the same rules.
 import { always, eventually, now } from "@antithesishq/bombadil";
@@ -24,7 +19,6 @@ type View = {
   focusTop: number; // the focused pane's title row, -1 without one
   focusBottom: number;
   mode: string | null;
-  emacs: boolean; // the focused pane runs Emacs
   minibuffer: boolean;
   prefix: boolean;
   hints: boolean;
@@ -57,21 +51,17 @@ const view = extract((s): View => {
       if (left < 0 && title(lines[i], "[▶─]")) { bottom = i - 1; break; }
       const text = left >= 0 ? lines[i].slice(left + 1, right) : lines[i];
       const m = text.match(/MODE=(\w+)/) ?? text.match(/\[(default|insert|visual|replace|replace_one)\]/);
-      // The lowest: fish's earlier prompts keep the mode they had.
+      // The lowest: a shell's earlier prompts keep the mode they had.
       if (m) mode = m[1];
     }
   }
-  const emacs = top >= 0 && /▶ \S*emacs/.test(lines[top]);
   return {
     rows: n,
     focusTop: top,
     focusBottom: bottom,
     mode,
-    emacs,
-    // Rex's M-x, or Emacs's own minibuffer (ESC then x is M-x there) on the
-    // pane's last row.
-    minibuffer: (s.cursor.position.row === n - 1 && /^M-x( |$)/.test(last)) ||
-      (emacs && s.cursor.position.row === bottom && (lines[bottom] ?? "").trim() !== ""),
+    // Rex's M-x on the pane's last row.
+    minibuffer: s.cursor.position.row === n - 1 && /^M-x( |$)/.test(last),
     prefix: /^alt\+space( \S+)*-$/.test(last),
     hints: /^\d+ hints: type one/.test(last),
     visible: s.cursor.visible,
@@ -107,15 +97,6 @@ const matches = () => {
 // resize gives it back within a second.
 export const cursorFollowsTheMode = always(now(() => !matches()).implies(eventually(matches).within(1, "seconds")));
 
-// Emacs sends DECTCEM as a state starts, before it draws anything, so no
-// frame shows its insert state with a cursor. Before, a redisplay inside the
-// command left the cursor visible until the next key, which the rule above
-// misses: Bombadil always types again within the second.
-export const emacsInsertHasNoCursor = always(() => {
-  const x = v();
-  return !(x.emacs && x.whole && !x.minibuffer && x.mode === "insert" && x.visible);
-});
-
 // The fixture runs: the focused pane shows its mode, so the rules above are
 // not met by default.
 export const aModeShows = eventually(() => v().mode !== null).within(20, "seconds");
@@ -136,7 +117,7 @@ const key = (k: string) => ({ TypeText: { Regexp: k.replace(/[.\[\]()?*+|^$\\]/g
 
 export const inPane = weighted([
   [6, actions(() => [key("i"), key(ESC), key("a"), key("q"), key("v"), key("x")])],
-  // Every way into insert state in Emacs (fish and modal.bb take some too).
+  // Ways into insert state that modal.bb takes, among others.
   [5, actions(() => [key("o"), key("O"), key("A"), key("I"), key("cc"), key("C"), key("s"), key("gi"), key("cw")])],
   [4, actions(() => [key(AS + "t1"), key(AS + "t2"), key(AS + "t3"), key(AS + "t4")])],
   [2, actions(() => [key(MX)])],

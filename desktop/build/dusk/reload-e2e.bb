@@ -1,10 +1,10 @@
 #!/usr/bin/env bb
 ;; make refresh reloads Dusk live (T245), checked on a Dusk of its own: a copy of
 ;; this checkout's Dusk files as a repo, a nested Hyprland in a hidden special
-;; workspace of yours (as session-e2e.bb), a fake kanata, and a copy of the Dusk
+;; workspace of yours (as session-e2e.bb), a fake keyway, and a copy of the Dusk
 ;; binary. While a thread switches focus every 150 ms, it changes a binding
 ;; and the code the bb runs and runs stale refresh against that repo, then
-;; checks that every focus change still reached kanata, the bb kept its pid and
+;; checks that every focus change still reached keyway, the bb kept its pid and
 ;; runs the new code and binding. Then runtime.clj (the bb restarts, the core
 ;; stays) and the binary (the core restarts with its own arguments), with the
 ;; gap each leaves.
@@ -48,13 +48,16 @@
 ;; make status times a start to the second it began in; start after these files.
 (Thread/sleep 1500)
 
-;; ---- fake kanata: records each ChangeLayer with its time ----
-(def layers (atom []))
-(def kanata (java.net.ServerSocket. 0))
+;; ---- fake keyway: records the class of each focus request with its time ----
+(def focuses (atom []))
+(def keyway-socket (str work "/keyway.sock"))
+(def keyway (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
+              (.bind (java.net.UnixDomainSocketAddress/of ^String keyway-socket))))
 (future (loop []
-          (with-open [s (.accept kanata)]
-            (doseq [l (line-seq (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream s))))]
-              (when-let [n (get-in (json/parse-string l true) [:ChangeLayer :new])] (swap! layers conj [(System/currentTimeMillis) n]))))
+          (with-open [ch (.accept keyway)]
+            (let [l (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch))))]
+              (when-let [[_ c] (some->> l (re-find #"^focus (.*)"))] (swap! focuses conj [(System/currentTimeMillis) c]))
+              (.write ch (java.nio.ByteBuffer/wrap (.getBytes "ok\n")))))
           (recur)))
 
 ;; ---- nested Hyprland with this checkout's binds, no startup ----
@@ -71,7 +74,7 @@
 (assert (wait-for 10000 #(seq (remove before (map :instance (instances))))) "nested Hyprland did not start")
 (def inst (first (remove #(before (:instance %)) (instances))))
 (def env {"HYPRLAND_INSTANCE_SIGNATURE" (:instance inst) "WAYLAND_DISPLAY" (:wl_socket inst)
-          "XDG_CONFIG_HOME" (str work "/config") "HYPRKAN_KANATA_PORT" (str (.getLocalPort kanata))
+          "XDG_CONFIG_HOME" (str work "/config") "KEYWAY_SOCKET" keyway-socket
           "KEYLEADER_CONFIG" (str repo "/desktop/configs/keybindings/leader.edn")
           "XDG_STATE_HOME" (str work "/state") "KEYLOG_FILE" (str work "/keys.tsv")})
 (defn hypr [& args] (apply sh env "hyprctl" args))
@@ -108,13 +111,13 @@
 (defn flipping
   "Run F while a thread switches focus between kt.term and kt.other every 150 ms;
   return {:focuses n :missed n :longest-ms gap}, where a focus change is missed
-  when kanata got no ChangeLayer for it before the next one."
+  when keyway got no focus request for it before the next one."
   [f]
   (let [run? (atom true) log (atom []) replies (atom #{})
         t (future (loop [i 0]
                     (when @run?
                       (let [class (if (even? i) "kt.term" "kt.other")]
-                        (swap! log conj [(System/currentTimeMillis) (if (even? i) "terminal" "base")])
+                        (swap! log conj [(System/currentTimeMillis) class])
                         (swap! replies conj (hypr "dispatch" (str "hl.dsp.focus({ window = \"class:" class "\" })")))
                         (Thread/sleep 150)
                         (recur (inc i))))))
@@ -125,12 +128,12 @@
     (Thread/sleep 300)
     (let [focuses (butlast @log)
           ends (map first (rest @log))
-          served (fn [[t0 layer] t1] (some (fn [[t l]] (and (= l layer) (<= t0 t) (< t (+ t1 50)))) @layers))
+          served (fn [[t0 class] t1] (some (fn [[t c]] (and (= c class) (<= t0 t) (< t (+ t1 50)))) @focuses))
           missed (remove nil? (map (fn [fc t1] (when-not (served fc t1) fc)) focuses ends))
           stretch (reduce (fn [[best start prev] [t]] (if (and prev (< (- t prev) 400)) [(max best (- t start)) start t] [best t t]))
                           [0 nil nil] missed)]
       {:result result :focuses (count focuses) :missed (count missed) :replies @replies
-       :layers (count @layers)
+       :requests (count @focuses)
        :longest-ms (if (seq missed) (+ 150 (first stretch)) 0)})))
 
 (try
@@ -161,7 +164,7 @@
              "make status: the bb reloads live, for keyleader and session.clj, not stale.clj or leader.edn" row))
     (let [{:keys [result] :as gap} (flipping #(stale "refresh" "dusk:"))]
       (check (refreshed? result "Dusk bb") "make refresh reloads the bb" (str/trim result))
-      (check (zero? (:missed gap)) "every focus change during the live reload reached kanata" (dissoc gap :result))
+      (check (zero? (:missed gap)) "every focus change during the live reload reached keyway" (dissoc gap :result))
       (check (and (= core (core-pid)) (= bb (bb-pid))) "the core and the bb keep their pids" {:core (core-pid) :bb (bb-pid)}))
     (hypr "dispatch" "hl.dsp.submap(\"local-chrome-t\")")
     (check (wait-for 5000 #(str/includes? (msg "eval" "(pr-str (:rows @config/leader-hint))") "New tab (T245)"))
@@ -180,7 +183,7 @@
     (let [{:keys [result] :as gap} (flipping #(stale "refresh" "dusk:"))]
       (check (and (refreshed? result "Dusk bb") (= core (core-pid)) (not= bb (bb-pid)))
              "make refresh restarts the bb under the same core" (str/trim result))
-      (check (< (:longest-ms gap) 3000) "kanata follows focus again within 3 s of the bb restart" (dissoc gap :result)))
+      (check (< (:longest-ms gap) 3000) "keyway follows focus again within 3 s of the bb restart" (dissoc gap :result)))
     ;; A new binary: the core restarts with its own arguments.
     (Thread/sleep 1100)
     (fs/set-last-modified-time bin (java.nio.file.attribute.FileTime/fromMillis (System/currentTimeMillis)))
@@ -190,7 +193,7 @@
       (check (and (refreshed? result "Dusk core") (core-pid) (not= core (core-pid)) (bb-pid)
                   (not (fs/exists? (str "/proc/" old-bb))))
              "make refresh restarts the core with its own arguments, and it starts its bb" (str/trim result))
-      (check (< (:longest-ms gap) 5000) "kanata follows focus again within 5 s of the core restart" (dissoc gap :result))))
+      (check (< (:longest-ms gap) 5000) "keyway follows focus again within 5 s of the core restart" (dissoc gap :result))))
   (finally
     (p/destroy-tree dusk)
     (when-let [pid (core-pid)] (sh {} "kill" (str pid)))

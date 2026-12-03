@@ -4,12 +4,9 @@
 ;; appends an EDN line to $KEYWAY_LIVE_LOG (default /tmp/keyway-live.edn).
 ;;
 ;;   bb live.bb status      the services, keyway's state and its log's tail
-;;   bb live.bb standby     start keyway beside kanata: it must stand by, not grab
-;;   bb live.bb measure     latency (keyway and kanata), idle CPU, M1 keys, synthetic keys
-;;   bb live.bb swap        kanata and ydotoold out, keyway takes the keyboard; rolls back on failure
+;;   bb live.bb measure     latency, idle CPU, M1 keys, synthetic keys
 ;;   bb live.bb crash       keyway dies mid-typing (watchdog); Shepherd brings it back, grabbed, no key held
 ;;   bb live.bb escape      the escape chord frees the keyboard; keyway grab takes it back
-;;   bb live.bb rollback    keyway lets go; kanata and ydotoold run again
 ;;   bb live.bb soak [MIN]  sample keyway's state every 10 s: held keys while idle, drops, layer;
 ;;                          each minute is a keyway.soak span (obs trace --name keyway.soak)
 ;;                          with keyway's own real-use latency: kernel timestamp to output write
@@ -46,20 +43,10 @@
   (loop [t 0] (or (f) (when (< t ms) (Thread/sleep 200) (recur (+ t 200))))))
 
 (defn status! []
-  (let [m {:step :status :keyway (running? "keyway") :kanata (running? "kanata") :ydotoold (running? "ydotoold")
-           :state (state)}]
-    (say "keyway" (:keyway m) "kanata" (:kanata m) "ydotoold" (:ydotoold m) "state" (pr-str (:state m)))
+  (let [m {:step :status :keyway (running? "keyway") :state (state)}]
+    (say "keyway" (:keyway m) "state" (pr-str (:state m)))
     (say (str/join "\n" (take-last 8 (str/split-lines (log-tail "keyway")))))
     (record! m)))
-
-(defn standby! []
-  (when-not (running? "keyway")
-    (herd "enable" "keyway")
-    (say "start keyway:" (:out (herd "start" "keyway"))))
-  (let [st (wait-for 5000 state)
-        ok (and st (or (= "false" (:grabbed st)) (not (running? "kanata"))) (= "true" (:trackpad st)))]
-    (say (if ok "PASS" "FAIL") "standby:" (pr-str st))
-    (record! {:step :standby :ok ok :state st})))
 
 (defn parse-bench [s]
   (into {} (for [[_ who case p50 p90 p99 mx] (re-seq #"(\w+) (idle|F22 held): n=\d+ p50=(\d+)us p90=(\d+)us p99=(\d+)us max=(\d+)us" s)]
@@ -86,43 +73,20 @@
 
 (defn measure! []
   (let [kb (parse-bench (bench "500" "keyway"))
-        ka (when (running? "kanata") (parse-bench (bench "500" "kanata")))
-        added (some-> (get-in kb [:keyway-idle :p50]) (- (or (get-in ka [:kanata-idle :p50]) 0)))
         keys-out (apply bench "keys" (map str m1-order))
         got (into {} (for [[_ c outs] (re-seq #"(\d+) ->([^\n]*)" keys-out)]
                        [(parse-long c) (vec (distinct (map #(parse-long (first (str/split % #":"))) (str/split (str/trim outs) #" "))))]))
         keys-ok (every? (fn [[c want]] (= want (get got c))) m1-keys)
         synth (bench "synth")
         synth-ok (synth-ok? synth)
-        cpu (idle-cpu {:keyway (pid "keyway") :kanata (pid "kanata") :ydotoold (pid "ydotoold")} 60)]
+        cpu (idle-cpu {:keyway (pid "keyway")} 60)]
     (say "latency keyway" (pr-str (:keyway-idle kb)) "held" (pr-str (:keyway-held kb)))
-    (say "latency kanata" (pr-str (:kanata-idle ka)) "held" (pr-str (:kanata-held ka)))
     (say (if (and (get-in kb [:keyway-idle :p50]) (< (get-in kb [:keyway-idle :p50]) 200)) "PASS" "FAIL") "keyway adds under 0.2 ms (p50 us):" (get-in kb [:keyway-idle :p50]))
     (say (if keys-ok "PASS" "FAIL") "M1 keys:" (pr-str got))
     (say (if synth-ok "PASS" "FAIL") "synthetic keys:" (str/replace synth "\n" "; "))
     (say "CPU s/hour:" (pr-str cpu))
-    (record! {:step :measure :keyway kb :kanata ka :added-vs-kanata-us added :keys got :keys-ok keys-ok
+    (record! {:step :measure :keyway kb :keys got :keys-ok keys-ok
               :synth synth :synth-ok synth-ok :cpu-s-per-hour cpu})))
-
-(defn rollback! [why]
-  (say "rollback:" why)
-  (kw "ungrab")
-  (herd "enable" "kanata") (herd "start" "kanata")
-  (herd "enable" "ydotoold") (herd "start" "ydotoold")
-  (record! {:step :rollback :why why :kanata (running? "kanata") :ydotoold (running? "ydotoold")}))
-
-(defn swap! []
-  (when-not (state) (standby!))
-  (herd "stop" "ydotoold")
-  (herd "stop" "kanata")
-  (let [r (wait-for 5000 #(let [{:keys [out]} (kw "grab")] (when (str/starts-with? out "ok") out)))
-        st (wait-for 5000 #(let [s (state)] (when (= "true" (:grabbed s)) s)))
-        synth (bench "synth")
-        ok (and st (synth-ok? synth))]
-    (say (if ok "PASS" "FAIL") "swap: grab" (pr-str r) "state" (pr-str st) "synth" (str/replace synth "\n" "; "))
-    (if ok
-      (record! {:step :swap :ok true :state st})
-      (do (rollback! "swap failed") (record! {:step :swap :ok false :grab r :state st :synth synth})))))
 
 (defn crash! []
   (let [before (pid "keyway")
@@ -169,11 +133,8 @@
 
 (case (first *command-line-args*)
   "status" (status!)
-  "standby" (standby!)
   "measure" (measure!)
-  "swap" (swap!)
   "crash" (crash!)
   "escape" (escape!)
-  "rollback" (rollback! "asked")
   "soak" (soak! (or (some-> (second *command-line-args*) parse-long) 60))
-  (do (println "usage: bb live.bb status|standby|measure|swap|crash|escape|rollback|soak [MIN]") (System/exit 2)))
+  (do (println "usage: bb live.bb status|measure|crash|escape|soak [MIN]") (System/exit 2)))

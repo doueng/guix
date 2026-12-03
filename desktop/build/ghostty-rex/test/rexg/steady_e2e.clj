@@ -158,7 +158,7 @@
       (let [sid (:session_id (session s "main"))]
         (api s "session.new_window" {:session_id sid :window_label "agent" :focus false
                                      :layout {:block {:flavor "com.superlogical.terminal.shell" :label "agent"
-                                                      :options {:shell (str (fs/which "fish")) :cwd (:root s)}}}}))
+                                                      :options {:shell (str (fs/which "bash")) :cwd (:root s)}}}}))
       (wait-for 15000 #(= 4 (count (filter (fn [w] (= class (:class w))) ((:windows wm))))))
       (Thread/sleep 2500)
       (steady! wm henv "back after an agent opened a tab")

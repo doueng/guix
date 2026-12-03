@@ -1,6 +1,6 @@
-;; keyway's remaps for the M1's keyboard (desktop/build/keyway). This is the port of
-;; desktop/kanata.kbd, which stays as the fallback; bb desktop/build/keyway/diff.bb
-;; feeds the same key sequences to both and compares what applications receive.
+;; keyway's remaps for the M1's keyboard (desktop/build/keyway), ported from kanata's
+;; config (T259). desktop/build/keyway/chords.bb checks
+;; what applications receive for each chord.
 ;;
 ;; An action is a key keyword, :none, a vector of keys pressed together, or
 ;;   [:tap-hold TAP HOLD]        TAP when released alone within :hold-ms, else HOLD.
@@ -51,8 +51,8 @@
         :n [:unmod :meta :lctl :n]
         :t [:app {:terminal :none} [:unmod :meta :lctl :t]]
         :r [:unmod :meta :lctl :r]
-        ;; fish ignores Shift+Home, so terminals delete to the line start with Ctrl+U,
-        ;; which fish, Pi, and Neovim and Doom insert mode share.
+        ;; Shells ignore Shift+Home, so terminals delete to the line start with Ctrl+U,
+        ;; which cljsh, bash and Pi share.
         :bspc [:app {:terminal [:unmod :meta :lctl :u]}
                [:macro [:unmod :meta :lsft :home] 40 [:unmod :meta :bspc]]]
         :1 [:unmod :meta :lctl :1]

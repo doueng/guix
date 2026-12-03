@@ -27,7 +27,7 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   is Kitty graphics with no screen position (T235): transmits, virtual
   placements (`U=1`) and deletes by id go on to Ghostty with `q=2`, and the
   images with a virtual placement in a pane's snapshot are sent again, so a
-  program drawing Unicode placeholder cells, as bbh's Emacs does, shows its
+  program drawing Unicode placeholder cells shows its
   pictures in any tab. Direct placements and queries stay in the pane. The Guix package
   `rexg-render` builds it on the `libghostty-vt` package, both in
   modules/engstrand/packages/ghostty.scm.
@@ -125,14 +125,11 @@ reaches the client, and keeps copy, paste and font size.
 - Images (T235): `bb gfx-check` (make test) builds rexg-render and feeds it a
   snapshot and Kitty graphics commands: the position-free ones come out with
   `q=2`, the rest do not, and placeholder cells keep their colour and marks.
-  `bb image-check` (in `bb verify`, about 30 s) shows a PNG in the bbh tab's
-  transcript, sent while the tab was hidden, and counts its pixels in a
-  screenshot; `REXG_IMAGE=PNG` shows that file and keeps the run.
 - Cursor (T223): `bb verify:quint` (make test) and `bb verify:quint-mc` (make verify) check
   `verify/quint/cursor.qnt`, a model of the cursor across programs, panes, tabs, snapshot
   replays and overlays, whose `before` module keeps the traces that broke the old renderer.
   `bb verify` also runs Bombadil's `test/bombadil/cursor.ts` over modal panes
-  (`test/rexg/modal.bb`) and fish with the shipped vi cursor, judging every synchronized frame;
+  (`test/rexg/modal.bb`), judging every synchronized frame;
   `bb bombadil:cursor` runs only that. `REXG_TRACE=FILE` keeps a copy of rexg-render's output.
 - Sizes: `verify/quint/resize.qnt` models a pane's size against its bytes: Rex puts
   a resize in the pane's stream, bb sends it to rexg-render from the stream's thread, and

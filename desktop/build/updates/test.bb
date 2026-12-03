@@ -16,38 +16,32 @@
   (is (= "https://x/notes" (u/changelog {:changelog "https://x/notes" :current "1" :latest "2"}))))
 
 (deftest a-row-links-the-installed-commit-even-after-the-cache-was-written
-  (let [cache {:refreshed {"lazy" "2026-11-10T11:00:00Z"}
-               :latest {["lazy" "p"] {:latest b :compare "https://github.com/o/p.git" :current a}}}
-        [item] (u/with-latest cache [{:source "lazy" :name "p" :current c}])
+  (let [cache {:refreshed {"upstream" "2026-11-10T11:00:00Z"}
+               :latest {["upstream" "p"] {:latest b :compare "https://github.com/o/p.git" :current a}}}
+        [item] (u/with-latest cache [{:source "upstream" :name "p" :current c}])
         [[_ _ current latest url]] (u/table-rows [item])]
     (is (= [(subs c 0 12) (subs b 0 12)] [current latest]))
     (is (= (str "https://github.com/o/p/compare/" c "..." b) url))
     (is (not= (subs c 0 12) latest) "a shown row never compares a commit with itself")
-    (is (= {"lazy" "pins changed"} (u/stale-sources cache [item] now)))))
+    (is (= {"upstream" "pins changed"} (u/stale-sources cache [item] now)))))
 
 (deftest an-up-to-date-row-shows-no-link
-  (let [[[_ _ _ latest url]] (u/table-rows (u/with-latest {:latest {["doom" "d"] {:latest a :compare "https://github.com/d/d" :current a}}}
-                                                          [{:source "doom" :name "d" :current a}]))]
+  (let [[[_ _ _ latest url]] (u/table-rows (u/with-latest {:latest {["skills" "d"] {:latest a :compare "https://github.com/d/d" :current a}}}
+                                                          [{:source "skills" :name "d" :current a}]))]
     (is (= ["=" ""] [latest url]))))
 
-(deftest lazy-current-is-the-installed-commit-and-a-differing-lock-is-one-line
-  (is (nil? (u/lock-drift [{:name "p" :current a :locked a}])))
-  (let [line (u/lock-drift [{:name "p" :current a :locked b} {:name "q" :current c :locked c}])]
-    (is (str/starts-with? line "lazy: lazy-lock.json pins other commits than installed for 1 plugins (p);"))
-    (is (= 1 (count (str/split-lines line))))))
-
 (deftest the-cache-says-when-it-needs-a-refresh
-  (let [items [{:source "pi" :name "x" :current "1"} {:source "doom" :name "d" :current a}]
-        fresh {:refreshed {"pi" "2026-11-10T11:00:00Z" "doom" "2026-11-10T11:00:00Z"}
-               :latest {["pi" "x"] {:latest "2" :current "1"} ["doom" "d"] {:latest b :current a}}}]
+  (let [items [{:source "pi" :name "x" :current "1"} {:source "skills" :name "d" :current a}]
+        fresh {:refreshed {"pi" "2026-11-10T11:00:00Z" "skills" "2026-11-10T11:00:00Z"}
+               :latest {["pi" "x"] {:latest "2" :current "1"} ["skills" "d"] {:latest b :current a}}}]
     (is (= {} (u/stale-sources fresh items now)))
     (is (= {"pi" "cached 1d 2h ago"}
            (u/stale-sources (assoc-in fresh [:refreshed "pi"] "2026-11-09T10:00:00Z") items now)))
     (is (= {"pi" "failed last time"} (u/stale-sources (assoc-in fresh [:latest ["pi" "x"] :error] "boom") items now)))
-    (is (= {"doom" "new items"} (u/stale-sources (update fresh :latest dissoc ["doom" "d"]) items now)))
-    (is (= {"doom" "cached by an older updates"}
-           (u/stale-sources (update-in fresh [:latest ["doom" "d"]] dissoc :current) items now)))
-    (is (= {"doom" "never refreshed" "pi" "never refreshed"} (u/stale-sources {:latest {}} items now)))
+    (is (= {"skills" "new items"} (u/stale-sources (update fresh :latest dissoc ["skills" "d"]) items now)))
+    (is (= {"skills" "cached by an older updates"}
+           (u/stale-sources (update-in fresh [:latest ["skills" "d"]] dissoc :current) items now)))
+    (is (= {"skills" "never refreshed" "pi" "never refreshed"} (u/stale-sources {:latest {}} items now)))
     (is (= {} (u/stale-sources {:latest {}} [{:source "pi" :name "?" :error "boom"}] now))
         "a source whose inventory failed is not refreshed")
     (is (= "2026-11-09T10:00:00Z" (u/cached-at {:refreshed-at "2026-11-09T10:00:00Z"} "pi")) "an old cache's stamp")))

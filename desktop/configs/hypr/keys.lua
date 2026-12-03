@@ -134,9 +134,9 @@ local function in_chrome(own_mods, key, chrome_key, keys, effect)
   end
 end
 
--- Non-Chrome windows get Alt+E back for Emacs M-e and fish's edit_command_buffer.
+-- Non-Chrome windows get Alt+E back.
 M.chrome_tab_list = in_chrome("ALT", "e", "e", "Alt+E", "Chrome tab list (side panel)")
--- kanata turns Cmd+T into Ctrl+T. Elsewhere Ctrl+T stays, such as fish's transpose on Caps+T.
+-- keyway turns Cmd+T into Ctrl+T. Elsewhere Ctrl+T stays, such as the shell's transpose on Caps+T.
 M.chrome_vomnibar_new_tab = in_chrome("CTRL", "t", "y", "Cmd+T", "Vomnibar, pick opens in a new tab")
 -- Chrome keeps Ctrl+L for its address bar and never gives it to an extension. Elsewhere Ctrl+L stays clear-screen etc.
 M.chrome_vomnibar = in_chrome("CTRL", "l", "h", "Ctrl+L", "Vomnibar, pick opens in this tab")

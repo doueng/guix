@@ -21,11 +21,11 @@
  ;; Hyprland passes to this window; Alt+Space Space opens M-x.
  :leader-file "~/.config/keybindings/leader.edn"
  :leader-prefix ["alt+space"]
- ;; Bare Ctrl+h/j/k/l through keyleader term-nav, through Vim, Emacs and pi.
+ ;; Bare Ctrl+h/j/k/l through keyleader term-nav, through Vim and pi.
  :term-nav true
  ;; The shell every new block runs; without it Rex uses the server's $SHELL,
- ;; which is bash when a script autostarted it. cljsh (T274); fish stays the
- ;; fallback: REXG_SHELL=fish ghostty-rex, or set "fish" here.
+ ;; which is bash when a script autostarted it. cljsh (T274); REXG_SHELL=bash
+ ;; ghostty-rex, or "bash" here, falls back to bash.
  :shell "cljsh"
  ;; The session shown, made when the server lacks it. Super+Return, E and G
  ;; pick its tabs 1, 2 and 3 (mux-tab N).

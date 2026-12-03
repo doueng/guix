@@ -4,11 +4,9 @@
 
 (def checkout (str (fs/canonicalize (fs/path (fs/parent *file*) ".." ".." ".." ".."))))
 (def root (str (fs/absolutize (or (System/getenv "BBH_STACK") "/tmp/bbh-stack"))))
-(def server (str "stack-" (fs/file-name root)))
-
 (def env
   {"XDG_DATA_HOME" (str root "/data") "XDG_STATE_HOME" (str root "/state")
-   "BBH_EMACS_SERVER" server "BBH_STACK" root
+   "BBH_STACK" root
    "PATH" (str root "/bin:" (System/getenv "PATH"))})
 
 (defn- wrapper! [name ns]
@@ -34,34 +32,18 @@
           (> n 300) (throw (ex-info (str "scratch stack: " what " did not come up; see " root) {}))
           :else (do (Thread/sleep 100) (recur (inc n))))))
 
-(defn- emacs-eval [form]
-  (p/shell {:env (merge (apply dissoc (into {} (System/getenv)) worker-env) env) :out :string :err :string :continue true} "emacsclient" "-s" server "--eval" form))
-
 (defn up []
   (fs/create-dirs (fs/path root "bin"))
   (fs/create-dirs (fs/path root "data" "bbh" "super"))
   (wrapper! "bbh" "bbh.main")
   (wrapper! "wf" "bbh.workflow")
-  (spawn! "emacs" [(str (fs/expand-home "~/.local/bin/emacs")) (str "--fg-daemon=" server)])
-  (wait-for "Emacs" #(zero? (:exit (emacs-eval "t"))))
-  ;; Doom's env file overrides the daemon's environment at startup, so set it again and verify.
-  (emacs-eval (str "(progn "
-                   (str/join " " (for [[k v] env] (format "(setenv %s %s)" (pr-str k) (pr-str v))))
-                   (str/join " " (for [k worker-env] (format "(setenv %s nil)" (pr-str k))))
-                   (format " (setq exec-path (cons %s exec-path)))" (pr-str (str root "/bin")))))
-  (let [seen (:out (emacs-eval "(list (executable-find \"bbh\") (getenv \"XDG_DATA_HOME\"))"))
-        want (pr-str (list (str root "/bin/bbh") (str root "/data")))]
-    (when-not (= want (str/trim seen))
-      (emacs-eval "(kill-emacs)")
-      (throw (ex-info (str "scratch stack: the daemon would reach your live bbh: " seen) {}))))
-  (let [r (emacs-eval (format "(load %s nil t)" (pr-str (str checkout "/desktop/configs/doom/agent-shell.el"))))]
-    (when-not (zero? (:exit r)) (throw (ex-info (str "scratch stack: loading agent-shell.el: " (:err r)) {}))))
+  (spawn! "host" [(str root "/bin/bbh") "super" "host"])
+  (wait-for "the host" #(fs/exists? (fs/path root "data" "bbh" "super" "host.edn")))
   (spawn! "controller" [(str root "/bin/bbh") "super" "serve"])
   (wait-for "the controller" #(fs/exists? (fs/path root "data" "bbh" "super" "port")))
   (println "scratch stack up in" root "on" checkout))
 
 (defn down []
-  (emacs-eval "(kill-emacs)")
   (doseq [f (fs/glob root "*.pid")]
     (let [pid (parse-long (str/trim (slurp (str f))))]
       (some-> (java.lang.ProcessHandle/of pid) (.orElse nil)

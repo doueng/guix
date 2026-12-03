@@ -1,8 +1,8 @@
 {:rules
  [{:name "lint"
    :paths ["Makefile" "AGENTS.md" "channels.scm" "desktop/build/checks/**"
-           "**/*.scm" "**/*.fish" "*.json" "**/*.json" "**/*.edn" "**/*.bb" "desktop/bin/*"
-           "**/*.clj" "**/*.cljs" "**/*.cljc" "**/*.el" "**/*.fnl" "**/*.kbd"]
+           "**/*.scm" "*.json" "**/*.json" "**/*.edn" "**/*.bb" "desktop/bin/*"
+           "**/*.clj" "**/*.cljs" "**/*.cljc"]
    :checks ["make lint"]}
   {:name "checks runner"
    :paths ["desktop/build/checks/{affected,common,lint}.*" "desktop/build/checks/affected-test.bb" "Makefile"]
@@ -39,9 +39,9 @@
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean"]
    :checks ["make lint" "bb desktop/build/stale/test.bb" "bb desktop/build/stale/rex-restart-test.bb" "bb desktop/build/stale/rex-autostart-test.bb"]
    :slow ["cd desktop/build/ghostty-rex && bb verify:panes-reload"]}
-  {:name "fastbb switch"
-   :paths ["desktop/build/fastbb/**" "desktop/configs/fastbb/**" "modules/engstrand/packages/fastbb.scm"]
-   :checks ["make lint" "bb desktop/build/fastbb/route-test.bb"]
+  {:name "fastbb"
+   :paths ["desktop/build/fastbb/**" "modules/engstrand/packages/fastbb.scm"]
+   :checks ["make lint"]
    :slow ["make build NAME=home"]}
   {:name "antigravity cli"
    :paths ["modules/engstrand/packages/antigravity-cli.scm" "desktop/build/antigravity/**"]
@@ -84,7 +84,6 @@
   {:name "resume"
    :paths ["desktop/build/resume/**" "desktop/lib/resume.clj" "desktop/bin/{jjui,rex-ssh}"
            "desktop/pi/agent/extensions/rex-resume.ts" "desktop/configs/rex/**"
-           "desktop/configs/fish/functions/ssh.fish" "desktop/configs/nvim/lua/rex-resume.lua"
            "modules/engstrand/packages/rex.scm"]
    :checks ["make lint" "cd desktop/build/resume && bb test"]
    :slow ["cd desktop/build/resume && bb e2e"]}
@@ -118,23 +117,9 @@
   {:name "hex dictation"
    :paths ["modules/engstrand/packages/hex.scm" "desktop/build/hex/**"]
    :slow ["bb desktop/build/hex/check-transcribe.bb"]}
-  {:name "doom"
-   :paths ["desktop/configs/doom/**" "desktop/build/doom/**"]
-   :checks ["bb desktop/build/doom/doctor.bb"]}
-  {:name "doom cursor"
-   :paths ["desktop/configs/doom/cursor.el" "desktop/build/doom/cursor-test.el"]
-   :checks ["emacs --batch -l desktop/build/doom/cursor-test.el"]
-   :slow ["cd desktop/build/ghostty-rex && bb bombadil:cursor --time 120"]}
-  {:name "doom bbh image"
-   :paths ["desktop/configs/doom/bbh-image.el" "desktop/build/doom/bbh-image-test.el"]
-   :checks ["emacs --batch -l desktop/build/doom/bbh-image-test.el"]
-   :slow ["cd desktop/build/ghostty-rex && bb image-check"]}
-  {:name "doom env"
-   :paths ["desktop/configs/doom/{cli,session-env}.el" "desktop/build/doom/session-env-test.el"]
-   :checks ["emacs --batch -l desktop/build/doom/session-env-test.el"]}
   {:name "keybindings"
-   :paths ["desktop/kanata.kbd" "desktop/build/keybindings/**" "desktop/lib/**"
-           "desktop/configs/{keybindings,hypr,doom,nvim,kanata,ideavim,vimium,ghostty,ghostty-rex}/**"
+   :paths ["desktop/build/keybindings/**" "desktop/lib/**"
+           "desktop/configs/{keybindings,hypr,vimium,ghostty,ghostty-rex}/**"
            "desktop/bin/{keyleader,keyguide,keylog,palette,winhint,hyprkan}" "desktop/build/checks/common.clj"]
    :checks ["bb desktop/build/keybindings/check.bb"]
    :slow ["bb desktop/build/keybindings/hypr-nested.bb"]}
@@ -152,17 +137,13 @@
   {:name "chrome guard"
    :paths ["desktop/build/chrome-guard/**" "desktop/build/keybindings/chrome-*" "desktop/build/hypr/*-check.bb"
            "desktop/build/chrome/ext-reload/test.mjs" "desktop/build/chrome/*/bb.edn" "desktop/build/rex-chrome/test/**"
-           "desktop/build/ghostty-rex/test/rexg/{chrome_verify,placement_e2e,steady_e2e}.clj" "desktop/build/river/test/**"]
+           "desktop/build/ghostty-rex/test/rexg/{chrome_verify,placement_e2e,steady_e2e}.clj"]
    :checks ["make lint" "bb desktop/build/chrome-guard/guard.bb --self-test"]
    :slow ["bb desktop/build/chrome-guard/guard.bb"]}
   {:name "chrome launch"
    :paths ["desktop/bin/{chrome-unified,palette,keyleader}" "desktop/configs/keybindings/leader.edn"
            "desktop/build/keybindings/chrome-launch-e2e.bb"]
    :slow ["bb desktop/build/keybindings/chrome-launch-e2e.bb"]}
-  {:name "river session"
-   :paths ["desktop/build/river/**" "desktop/configs/river/**" "desktop/configs/xdg-desktop-portal/**"]
-   :checks ["cd desktop/build/river && bb test"]
-   :slow ["cd desktop/build/river && test-display --name riverwm --size 1600x1000 -- bb check"]}
   {:name "chrome fullscreen"
    :paths ["desktop/configs/hypr/**" "desktop/build/hypr/chrome-fullscreen-check.bb"]
    :slow ["bb desktop/build/hypr/chrome-fullscreen-check.bb"]}
@@ -173,13 +154,8 @@
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
    :checks ["make lint"]
    :slow ["desktop/bin/test-display check"]}
-  {:name "clipboard"
-   :paths ["desktop/configs/doom/clipboard.el" "desktop/configs/nvim/fnl/config/options.fnl"
-           "desktop/build/clipboard/**"]
-   :slow ["bb desktop/build/clipboard/check.bb"]}
   {:name "clipboard e2e"
-   :paths ["desktop/kanata.kbd" "desktop/configs/ghostty/config" "desktop/configs/ghostty-rex/ghostty"
-           "desktop/configs/nvim/fnl/config/keymaps.fnl" "desktop/configs/doom/clipboard.el"
+   :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config" "desktop/configs/ghostty-rex/ghostty"
            "desktop/build/clipboard/e2e.bb"]
    :slow ["desktop/bin/test-display --name clipboard-e2e -- bb desktop/build/clipboard/e2e.bb"]}
   {:name "clipboard history"
@@ -190,7 +166,7 @@
            "modules/engstrand/features/tailscale.scm"]
    :checks ["make lint" "bb desktop/build/taildrop/test.bb"]}
   {:name "bbh"
-   :paths ["desktop/build/bbh/**" "desktop/configs/bbh/**" "desktop/bin/{bbh,wf,emacs-bbh,emacs-throwaway}"
+   :paths ["desktop/build/bbh/**" "desktop/configs/bbh/**" "desktop/bin/{bbh,wf}"
            "modules/engstrand/features/bbh.scm"]
    :checks ["cd desktop/build/bbh && bb test"]
    :slow ["cd desktop/build/bbh && bb test:props" "cd desktop/build/bbh && bb perf" "cd desktop/build/bbh && bb test:jj-e2e"]}
@@ -203,32 +179,12 @@
    :paths ["desktop/build/quint/**" "modules/engstrand/packages/{quint,quint-language-server}.scm"]
    :checks ["cd desktop/build/quint && bb test"]
    :slow ["bb desktop/build/quint/lsp/test.bb"]}
-  {:name "quint-mode"
-   :paths ["desktop/configs/doom/quint.el" "desktop/build/doom/quint-mode-test.el" "desktop/build/**/*.qnt"]
-   :checks ["emacs --batch -l desktop/build/doom/quint-mode-test.el"]}
-  {:name "bbh voice shortcut"
-   :paths ["desktop/build/bbh/src/bbh/super/voice.clj"]
-   :checks ["bb desktop/build/keybindings/kanata-check.bb"]}
-  {:name "bbh-transcript-scroll"
-   :paths ["desktop/configs/doom/{agent-shell,bbh-super}.el" "desktop/build/bbh/test/tty-scroll-test.el"
-           "desktop/build/bbh/test/tty-visit-test.el"
-           "desktop/build/bbh/bb.edn"]
-   :checks ["cd desktop/build/bbh && bb test:transcript-scroll"]}
-  {:name "bbh bombadil"
-   :paths ["desktop/configs/doom/{agent-shell,bbh-super}.el" "desktop/build/bbh/test/bombadil/**"
-           "desktop/build/bbh/test/bbh/bombadil.clj" "modules/engstrand/packages/bombadil.scm"]
-   :slow ["cd desktop/build/bbh && bb test:bombadil --view inbox --time 120 && bb test:bombadil --view worker --time 120"]}
   {:name "bbh tern frontend"
    :paths ["desktop/build/bbh/src/bbh/super/{frontend,host,pane,notify,client}.clj" "desktop/build/bbh/test/bbh/tern_e2e.clj" "desktop/build/bbh/test/bbh/host_live.clj"
            "desktop/build/bbh/test/bombadil/inbox-tern.ts" "modules/engstrand/packages/tern.scm" "modules/engstrand/features/bbh.scm"]
    :checks ["cd desktop/build/bbh && bb test:tern-e2e"]
    :slow ["cd desktop/build/bbh && bb test:tern-e2e --display && test-display -- bb test:bombadil --view inbox --frontend tern --time 120"
            "cd desktop/build/bbh && bb test:host-live"]}
-  {:name "bbh inbox"
-   :paths ["desktop/build/bbh/src/bbh/{inbox,main,models,repl,session,transcript}.clj"
-           "desktop/build/bbh/test/bbh/inbox_*.clj" "desktop/build/bbh/test/agent-shell-test.el"
-           "desktop/build/bbh/bb.edn" "desktop/configs/bbh/init.clj" "desktop/configs/doom/{agent-shell,bbh-super}.el"]
-   :checks ["cd desktop/build/bbh && bb test:emacs"]}
   {:name "pi-sci"
    :paths ["desktop/build/pi-sci/**" "desktop/pi/agent/extensions/**"]
    :checks ["make build NAME=pi-sci && desktop/build/pi-sci/verify.bb"]}
@@ -239,12 +195,10 @@
    :paths ["desktop/bin/rexctl" "desktop/lib/rexctl.clj" "desktop/build/rexctl/**" "desktop/pi/agent/skills/rexmux/**"]
    :checks ["make lint" "bb desktop/build/rexctl/test.bb" "bb desktop/build/rexctl/test.bb --live"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/rexmux"]}
-  ;; keyway (T259): the M1's key remapper and synthetic input, a Zig daemon with
-  ;; kanata as its fallback. check builds it, runs its unit tests, the
-  ;; differential test against kanata-sim and the property tests.
+  ;; keyway (T259): the M1's key remapper and synthetic input, a Zig daemon.
+  ;; check builds it, runs its unit tests, its chord cases and the property tests.
   {:name "keyway"
-   :paths ["desktop/build/keyway/**" "desktop/configs/keybindings/remap.edn" "desktop/kanata.kbd"
-           "desktop/build/keybindings/kanata-test.bb" "desktop/build/keybindings/kanata-check.bb"
+   :paths ["desktop/build/keyway/**" "desktop/configs/keybindings/remap.edn" "desktop/build/bbh/src/bbh/super/voice.clj"
            "modules/engstrand/packages/keyway.scm" "modules/engstrand/features/input.scm"]
    :checks ["cd desktop/build/keyway && FAST=1 bb check" "cd desktop/build/keyway && bb verify:quint"
             "cd desktop/build/pbt && bb replay keyway-engine"]

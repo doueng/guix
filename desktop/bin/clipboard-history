@@ -59,7 +59,7 @@
 
 (defn paste! []
   ;; Dusk replies before the compositor unmaps its launcher, so wait until the
-  ;; window has the keyboard back. Shift+Insert is what kanata sends for Cmd+V.
+  ;; window has the keyboard back. Shift+Insert is what keyway sends for Cmd+V.
   (loop [tries 40]
     (when (and (pos? tries) (not (launcher-closed?)))
       (Thread/sleep 25)

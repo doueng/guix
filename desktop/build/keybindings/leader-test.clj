@@ -55,8 +55,8 @@
          (rex-nav-with #(keyleader/term-nav! grammar % "left") true "nvim"))
       "an editor in a Rex block keeps Ctrl+h")
   (is (= [[:rex-foreground "block:9"] [:rex-focus "left"] ["action" "rex" "Ctrl+h" "Focus left pane"]]
-         (rex-nav-with #(keyleader/term-nav! grammar % "left") true "fish"))
-      "fish keeps only Ctrl+l, so Ctrl+h moves focus in Rex"))
+         (rex-nav-with #(keyleader/term-nav! grammar % "left") true "bash"))
+      "bash keeps only Ctrl+l, so Ctrl+h moves focus in Rex"))
 
 (deftest ghostty-and-the-desktop-navigate-through-hyprland
   (let [calls (atom [])]
@@ -67,18 +67,18 @@
     (is (= [["focus" {:direction "right"}]] @calls))))
 
 (deftest shells-keep-ctrl-l-and-editors-keep-all-four
-  (is (= [[:send "ctrl+l"]] (term-nav-with "fish" "right")))
-  (is (= [[:nav "left"]] (term-nav-with "fish" "left")))
+  (is (= [[:send "ctrl+l"]] (term-nav-with "bash" "right")))
+  (is (= [[:nav "left"]] (term-nav-with "bash" "left")))
   (is (= [[:send "ctrl+h"]] (term-nav-with "nvim" "left")))
   (is (= [[:nav "right"]] (term-nav-with "btop" "right"))))
 
 (deftest cljsh-keeps-ctrl-l-by-its-argv0
   ;; Rex's process method on a live cljsh pane: name bb, argv0 cljsh.
   (is (= ["bb" "cljsh"] (mux/program-names {:name "bb" :argv0 "cljsh"})))
-  (is (= ["fish"] (mux/program-names {:name "fish" :argv0 "-fish"})) "a login shell's -")
-  (is (= [".emacs-31.1-real" "emacs"] (mux/program-names {:name ".emacs-31.1-real" :argv0 "/home/u/.guix-home/profile/bin/emacs"})))
+  (is (= ["bash"] (mux/program-names {:name "bash" :argv0 "-bash"})) "a login shell's -")
+  (is (= [".nvim-real" "nvim"] (mux/program-names {:name ".nvim-real" :argv0 "/home/u/.guix-home/profile/bin/nvim"})))
   (is (= [[:send "ctrl+l"]] (term-nav-with ["bb" "cljsh"] "right")))
-  (is (= [[:nav "up"]] (term-nav-with ["bb" "cljsh"] "up")) "Ctrl+k stays focus up, as in fish")
+  (is (= [[:nav "up"]] (term-nav-with ["bb" "cljsh"] "up")) "Ctrl+k stays focus up, as in bash")
   (is (= [[:nav "right"]] (term-nav-with ["bb"] "right")) "other bb programs do not keep it"))
 
 (deftest programs-keep-only-the-keys-they-use
@@ -88,7 +88,7 @@
   (is (= [[:nav "right"]] (term-nav-with "fzf" "right"))))
 
 (deftest window-keys-mean-the-same-in-every-context
-  (doseq [context [:desktop :rex :nvim :doom :idea]]
+  (doseq [context [:desktop :rex :idea]]
     (is (= [["h" "Focus left"] ["j" "Focus down"] ["k" "Focus up"] ["l" "Focus right"]]
            (take 4 (keyleader/menu grammar context "w")))
         (str context))))
@@ -100,8 +100,6 @@
 (deftest dot-picks-and-d-closes-in-one-key
   (is (not-any? #(= "d" (first %)) (keyleader/menu grammar :desktop nil))
       "Alt+W alone closes a desktop window")
-  (is (not-any? #(= "d" (first %)) (keyleader/menu grammar :doom nil))
-      "Doom's SPC d stays its debugger group")
   (is (not-any? #(str/includes? % "window.close") (str/split-lines (keyleader/hypr-config grammar)))
       "The desktop leader does not duplicate Alt+W")
   (is (= {["."] :session/switch ["d"] :pane/close ["a"] :agent/pick}
@@ -170,7 +168,7 @@
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]] :bindings [{:keys ["x" "h"] :label "Left" :nav "left"}]})))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"doom-match must be one of"
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]]
-                              :bindings [{:keys [","] :label "Switch" :doom "x" :doom-match :same}]})))
+                              :bindings [{:keys [","] :label "Switch" :rex :tab/pick :doom-match :same}]})))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one key that is not a group"
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]]
                               :bindings [{:keys ["w" "h"] :label "Left" :nav "left"}
@@ -189,7 +187,7 @@
                                        {:keys ["t" "H"] :label "Move left" :rex :tab/move-left :chrome "ctrl+shift+pageup"}]})
       "Alt+Space submaps bind Shift, so t h and t H are different keys")
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"KEYS from hjkl"
-        (keyleader/validate! {:terminal {:keeps [["^fish$" "x"]]} :groups [["w" "W"]]
+        (keyleader/validate! {:terminal {:keeps [["^bash$" "x"]]} :groups [["w" "W"]]
                               :bindings [{:keys ["w" "h"] :label "Left" :nav "left"}]})))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no context"
         (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]] :bindings [{:keys ["w" "h"] :label "x"}]}))))

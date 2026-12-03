@@ -141,7 +141,7 @@
   (let [sid (:session_id (some #(when (= "main" (:label %)) %) (sessions s)))]
     (api s "session.new_window" {:session_id sid :window_label "agent" :focus false
                                  :layout {:block {:flavor "com.superlogical.terminal.shell" :label "agent"
-                                                  :options {:shell (str (fs/which "fish")) :cwd demo}}}})))
+                                                  :options {:shell (str (fs/which "bash")) :cwd demo}}}})))
 
 (defn run!
   [root]

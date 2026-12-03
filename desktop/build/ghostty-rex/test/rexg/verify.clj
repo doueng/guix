@@ -11,7 +11,7 @@
     appears, its tabs in order (shell, bbh, jjui) running their programs
     (stubs named bbh and jjui) in the configured shell;
   - Hyprland's Super+G: rex -C ghostty-rex do mx.tab.select_3 shows tab 3;
-  - Ctrl+b binds nothing, so fish in a pane gets it;
+  - Ctrl+b binds nothing, so the shell in a pane gets it;
   - tiny fingers: Alt+Space s l labels a URL and a path, a label copies (and a
     web URL opens), Shift and a label pastes into the pane;
   - mouse, through the client in a script(1) pty, since the headless display
@@ -30,9 +30,7 @@
   - tab names (Bombadil, test/bombadil/names.ts): cd, a program and Alt+Space
     t r rename a tab, a cleared name hands it back, and no Rex ID shows (T210);
   - switch timing (switch-timing!, also bb switch-timing): a pi tab whose
-    pane holds a 24 MB image paints within 300 ms of a project switch;
-  - image (image!, also bb image-check): a PNG named in bbh's transcript in
-    a bbh tab running emacs-bbh shows inline, though Emacs sent it while the tab was hidden.
+    pane holds a 24 MB image paints within 300 ms of a project switch.
   Copies and opened URLs go to files (REXG_CLIPBOARD_FILE, REXG_OPEN_FILE),
   and a screenshot of each step lands in the run's directory, which a
   passing run removes unless --keep."
@@ -124,7 +122,7 @@
         bin)))
 
 (defn config!
-  "The shipped config, pointed at server S, whose HOME gets a fish config
+  "The shipped config, pointed at server S, whose HOME gets a bash profile
   that puts the stubs first on PATH. WINDOWS, when given, replaces the
   startup tabs, for a check that needs a program the shipped ones lack."
   [s file & [windows]]
@@ -560,7 +558,7 @@
                 (wait-for 3000 #(> (get-in (view s sid) [:windows 0 :layers 0 :layout :split :ratio] 0.5) 0.5))
                 (get-in (view s sid) [:windows 0 :layers 0 :layout :split :ratio]))
         ;; Bare Ctrl+h/j/k/l as in Herdr: Ctrl+h moves to the left pane, and
-        ;; fish keeps Ctrl+L, so it clears the screen and focus stays.
+        ;; the shell keeps Ctrl+L, so it clears the screen and focus stays.
         (let [focused #(get-in (view s sid) [:windows 0 :focused_block_id])]
           (keys! [:ctrl "h"])
           (check! "Ctrl+h focuses the left pane" (wait-for 5000 #(= shell (focused))) (focused))
@@ -571,9 +569,9 @@
                   (wait-for 8000 #(and (not-any? (fn [l] (str/includes? l "before-ctrl-l")) (screen s sid shell))
                                        (= shell (focused))))
                   (pr-str (take 4 (screen s sid shell))))
-          ;; Ctrl+b goes to fish, which moves back a character.
+          ;; Ctrl+b goes to the shell, which moves back a character.
           (keys! "echo ctrlb-ab" [:ctrl "b"] "X" [:key "Return"])
-          (check! "Ctrl+b reaches the shell (fish moves back a character): ctrlb-aXb"
+          (check! "Ctrl+b reaches the shell (it moves back a character): ctrlb-aXb"
                   (wait-for 5000 #(some (fn [l] (= "ctrlb-aXb" (str/trim l))) (screen s sid shell)))
                   (pr-str (take-last 4 (remove str/blank? (screen s sid shell))))))
         (shot! root "04-rename-resize")
@@ -588,9 +586,11 @@
         (check! "Alt+Space e opens the scrollback in the editor"
                 (wait-for 8000 #(str/includes? (slurp? (str root "/editor-file")) "scrollback-marker"))
                 (slurp? (str root "/editor-args")))
+        (fs/delete-if-exists (str root "/editor-args"))
         (keys! [:alt-space] "s" "b" "e2e-path" [:key "Return"])
-        (check! "Alt+Space s b searches the scrollback"
-                (wait-for 8000 #(str/includes? (slurp? (str root "/editor-args")) "e2e-path"))
+        ;; Tern takes no search argument, so the search opens the scrollback.
+        (check! "Alt+Space s b opens the scrollback to search"
+                (wait-for 8000 #(slurp? (str root "/editor-args")))
                 (slurp? (str root "/editor-args")))
         ;; Paste: Ghostty's Ctrl+Shift+V pastes the Wayland clipboard.
         (keys! [:alt-space] "d")
@@ -696,8 +696,8 @@
           (Thread/sleep 1500)
           (let [screens (for [i (range (count (:windows v2))) b (tab-blocks i)] (capture s2 sid b))]
             (check! "after a reboot no tab shows a typed exec line (T210)"
-                    (not-any? #(re-find #"exec \S*fish" %) screens)
-                    (some #(re-find #".*exec \S*fish.*" %) screens)))
+                    (not-any? #(re-find #"exec \S*(bash|cljsh)" %) screens)
+                    (some #(re-find #".*exec \S*(bash|cljsh).*" %) screens)))
           (Thread/sleep 1000)
           (shot! root "06-restored")
           (let [s3 (switch-checks! s2 root sid)]
@@ -897,64 +897,6 @@
             (let [at (+ off (* 3 i)) px #(bit-and 0xff (aget ppm (+ at %)))]
               (recur (inc i) (if (and (> (px 0) 180) (< (px 1) 90) (< (px 2) 90)) (inc c) c))))))))
 
-(defn image!
-  "bbh's Emacs shows an image inside ghostty-rex: in the bbh tab, tty Emacs
-  with the Doom bbh config shows a transcript naming a PNG, and the
-  picture, sent as a Kitty graphics command and drawn in Unicode
-  placeholder cells, must reach the screen through Rex and rexg-render
-  (T235). The PNG is a red field unless REXG_IMAGE names another, and the
-  check counts red pixels in a screenshot."
-  [root]
-  (let [dir (str root "/image")
-        bin (ts/stubs! (str dir "/stubs"))
-        images (str dir "/images/batch")
-        file (str images "/01.png")
-        emacs (str (fs/path (fs/home) ".guix-home" "profile" "bin" "emacs"))
-        build (or (System/getenv "BBH_ELISP_BUILD") (str (fs/home) "/.config/emacs/.local/straight/build-31.1"))]
-    (fs/create-dirs images)
-    (if-let [given (System/getenv "REXG_IMAGE")]
-      (fs/copy given file)
-      (fs/write-bytes file (png 320 200 (fn [x _] [(+ 200 (quot x 8)) 20 30]))))
-    (spit (str bin "/emacs-bbh")
-          (str "#!/bin/sh\n"
-               "export BBH_ELISP_BUILD='" build "' BBH_IMAGE_DIR='" dir "/images' BBH_IMAGE='" file "'\n"
-               "export BBH_DOOM_AGENT_SHELL='" checkout "/desktop/configs/doom/agent-shell.el'\n"
-               "exec '" emacs "' -Q -nw -l '" here "/test/rexg/image_transcript.el'\n"))
-    (fs/set-posix-file-permissions (str bin "/emacs-bbh") "rwxr-xr-x")
-    (let [s (ts/start! {:root (str dir "/srv") :path-prepend bin})
-          config (str dir "/ghostty-rex.edn")
-          _ (config! s config [{:label "shell"} {:label "bbh" :command ["emacs-bbh"]}])
-          win (start-window! s dir config)]
-      (try
-        (let [sid (:session_id (wait-for 20000 #(session s "main")))
-              bbh (wait-for 20000 #(some (fn [w] (when (= "bbh" (:label w)) (:focused_block_id w))) (:windows (view s sid))))
-              up (wait-for 30000 #(re-find #"IMAGE-PROOF colours=\d+" (capture s sid bbh)))]
-          (ts/rex! s "-C" "ghostty-rex" "do" "mx.tab.select_2")
-          (Thread/sleep 2500)
-          (let [f (shot! dir "image")
-                ppm (str dir "/image.ppm")
-                _ (in-display "grim" "-t" "ppm" ppm)
-                red (some-> (fs/read-all-bytes ppm) red-pixels)]
-            (println "image screenshot:" f)
-            (check! "image: Emacs in the bbh tab reached truecolour" (some-> up (str/ends-with? "16777216")) (pr-str up))
-            (when-not (System/getenv "REXG_IMAGE")
-              (check! "image: a PNG named in the bbh transcript shows inline in ghostty-rex"
-                      (and red (> red 20000)) (str red " red pixels, " f)))))
-        (finally
-          (stop-window! win)
-          (try (ts/stop! s) (catch Exception _)))))))
-
-(defn image-main
-  "bb image-check [--keep]: only the inline image check; REXG_IMAGE=PNG shows that file and keeps the run."
-  [& args]
-  (let [root (str (fs/create-temp-dir {:prefix "ghostty-rex-image-"}))]
-    (try (image! root) (catch Throwable e (check! "image" false (ex-message e))))
-    (let [failed (remove :ok @results)]
-      (println (format "image: %d checks, %d failed; logs in %s" (count @results) (count failed) root))
-      (when (and (empty? failed) (not (some #{"--keep"} args)) (not (System/getenv "REXG_IMAGE"))) (fs/delete-tree root))
-      (shutdown-agents)
-      (System/exit (if (empty? failed) 0 1)))))
-
 (defn- bombadil-bin []
   (or (some-> (fs/which "bombadil") str)
       (let [{:keys [exit out err]} (p/sh {:dir checkout} "guix" "build" "-L" "modules" "-e" "(@ (engstrand packages bombadil) bombadil)")]
@@ -973,37 +915,12 @@
                :layout {:block {:flavor "com.superlogical.terminal.shell"
                                 :options {:command ["sh" "-c" (str "printf '\\033]7501;state=" state ":app=" app "\\033\\\\'; exec sleep 100000")]}}}}))))
 
-(defn emacs-cursor-cmd
-  "Terminal Emacs for cursor.ts: evil and evil-terminal-cursor-changer from
-  Doom's straight build for this Emacs (the newest when none matches), then
-  the checkout's cursor.el."
-  []
-  ;; The profile's Emacs itself: ~/.local/bin/emacs is a bb script, and a
-  ;; pane's PATH has no bb.
-  (let [profile (fs/path (System/getProperty "user.home") ".guix-home" "profile" "bin" "emacs")
-        emacs (str (fs/canonicalize (if (fs/exists? profile) profile (fs/which "emacs"))))
-        version (str/trim (:out (p/sh emacs "--batch" "--eval" "(princ emacs-version)")))
-        straight (fs/path (System/getProperty "user.home") ".config" "emacs" ".local" "straight")
-        build (or (first (filter fs/exists? [(fs/path straight (str "build-" version))]))
-                  (last (sort (map str (fs/glob straight "build-*")))))]
-    (when-not build (throw (ex-info (str "no Doom straight build under " straight) {})))
-    [emacs "-nw" "-Q" "--eval" (str "(setq emacs-cursor-straight \"" build "\")")
-     "-l" (str (fs/path here "test" "rexg" "emacs-cursor.el"))]))
-
 (defn- cursor-fixture!
-  "cursor.ts's session: modal.bb in tabs 1 and 2, fish with the shipped vi
-  cursor and a mode prompt in tab 3, and in tab 4 terminal Emacs with evil and
-  the person's cursor.el (test/rexg/emacs-cursor.el)."
+  "cursor.ts's session: modal.bb in tabs 1 and 2."
   [s]
-  (let [modal [(str (fs/which "bb")) (str (fs/path here "test" "rexg" "modal.bb"))]
-        fish [(str (fs/which "fish")) "--no-config" "-C"
-              (str "source " (fs/path checkout "desktop" "configs" "fish" "functions" "fish_vi_cursor.fish")
-                   "; function fish_mode_prompt; echo -n \"[$fish_bind_mode] \"; end"
-                   "; function fish_prompt; echo -n '> '; end"
-                   ;; Setting fish_key_bindings under -C comes too early to take.
-                   "; fish_vi_key_bindings; fish_vi_cursor")]]
+  (let [modal [(str (fs/which "bb")) (str (fs/path here "test" "rexg" "modal.bb"))]]
     (apply ts/rex! s "new" "cur" "--keep-open" "--shell" "none" "--" modal)
-    (doseq [[label cmd] [["modal2" modal] ["fish" fish] ["emacs" (emacs-cursor-cmd)]]]
+    (doseq [[label cmd] [["modal2" modal]]]
       (ts/rex! s "api" "call" "-s" "cur" "session.new_window"
                (json/generate-string
                 {:label label :focus false
@@ -1036,7 +953,7 @@
    "startup" {:file "startup.ts"
               :setup (fn [s config]
                        (config! s config)
-                       (spit (str (fs/path (:root s) "config" "fish" "config.fish"))
+                       (spit (str (fs/path (:root s) ".bash_profile"))
                              "echo 'see https://example.com/shell and /tmp/stub-shell'\n" :append true)
                        nil)}
    ;; startup.ts again on the startup session after a reboot: Rex brings its
@@ -1046,7 +963,7 @@
                :setup (fn [s config]
                         (let [shipped (config! s config)
                               startup (assoc (:startup shipped) :cwd (:root s))]
-                          (spit (str (fs/path (:root s) "config" "fish" "config.fish"))
+                          (spit (str (fs/path (:root s) ".bash_profile"))
                                 "echo 'see https://example.com/shell and /tmp/stub-shell'\n" :append true)
                           (api s "session.create" (model/startup-request startup (str (fs/which (:shell shipped)))))
                           ;; Rex saves each block a moment later; a kill before that
@@ -1063,7 +980,7 @@
                             ;; No --session: the client finds main as its startup
                             ;; session, which is what revives its tabs.
                             {:session nil :server s2})))}
-   ;; names.ts (T210): two tabs Rex made without labels, each fish in the
+   ;; names.ts (T210): two tabs Rex made without labels, each a shell in the
    ;; test HOME, where cd, a program and Alt+Space t r rename them.
    "names" {:file "names.ts"
             :dir (str (fs/path here "test" "bombadil"))
@@ -1122,7 +1039,6 @@
     (println "e2e run in" root)
     (e2e! root)
     (try (switch-timing! root) (catch Throwable e (check! "switch timing" false (ex-message e))))
-    (try (image! root) (catch Throwable e (check! "image" false (ex-message e))))
     ;; The windows mode (T225), on a display of its own.
     (let [{:keys [exit out]} (p/sh {:dir here} (str (fs/which "bb")) "verify:windows")]
       (print out)

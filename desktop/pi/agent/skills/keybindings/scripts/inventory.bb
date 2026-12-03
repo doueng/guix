@@ -19,20 +19,13 @@
           :let [[_ chord action] (re-matches lua-bind l)]
           :when chord]
     (emit! "hypr" chord action file ln)))
-(defn- balanced
-  "S without the closing parentheses that end the enclosing form."
-  [s]
-  (if (> (count (filter #{\)} s)) (count (filter #{\(} s)))
-    (recur (subs s 0 (dec (count s))))
-    s))
-(defn kanata! []
-  (let [layer (atom nil)]
-    (doseq [[ln l] (numbered (path "desktop/kanata.kbd"))]
-      (if-let [[_ name] (re-find #"^\(deflayermap \(([^)]+)\)" l)]
-        (reset! layer name)
-        (if-let [[_ k action] (and @layer (re-matches #"\s+(\S+)\s+(.+)" l))]
-          (emit! (str "kanata " @layer) k (balanced action) "kanata.kbd" ln)
-          (reset! layer nil))))))
+(defn keyway!
+  "Each app layer's remaps in remap.edn, which keyway applies."
+  []
+  (let [file (path "desktop/configs/keybindings/remap.edn")
+        remap (clojure.edn/read-string (slurp file))]
+    (doseq [[layer keys] (:layers remap) [k action] keys]
+      (emit! (str "keyway " (name layer)) (name k) (pr-str action) "keybindings/remap.edn" ""))))
 (defn
  ghostty!
  []
@@ -49,75 +42,7 @@
    (str/trim (nth m 2))
    "ghostty/config"
    ln)))
-(defn
- nvim!
- []
- (doseq
-  [[ln l]
-   (numbered (path "desktop/configs/nvim/fnl/config/keymaps.fnl"))
-   :let
-   [m
-    (re-find
-     #"\(vim\.keymap\.set\s+(\[[^\]]*\]|\S+)\s+(\"[^\"]*\"|\S+)\s*(.*)"
-     l)]
-   :when
-   m]
-  (emit!
-   "nvim"
-   (nth m 2)
-   (str "modes " (nth m 1) " " (str/trim (nth m 3)))
-   "keymaps.fnl"
-   ln)))
-(defn
- fish!
- []
- (doseq
-  [file
-   (cons
-    (path "desktop/configs/fish/config.fish")
-    (map
-     str
-     (fs/glob (path "desktop/configs/fish/functions") "*.fish")))
-   [ln l]
-   (numbered file)
-   :let
-   [m (re-matches #"\s*bind\s+(?:-M\s+(\S+)\s+)?(\S+)\s+(.+)" l)]
-   :when
-   m]
-  (emit!
-   (str "fish" (when (second m) (str " " (second m))))
-   (nth m 2)
-   (nth m 3)
-   (fs/file-name file)
-   ln)))
-(defn
- doom!
- []
- (doseq
-  [file
-   ["desktop/configs/doom/keybindings.el"
-    "desktop/configs/doom/config.el"]
-   [ln l]
-   (numbered (path file))
-   :when
-   (re-find #"\(map!" l)]
-  (emit! "doom" "" (str/trim l) file ln)))
 (println (str/join "\t" ["layer" "chord" "action" "source"]))
-(defn
- bbh!
- []
- (doseq
-  [file ["agent-shell.el" "bbh-super.el"]
-   [ln l] (numbered (path (str "desktop/configs/doom/" file)))]
-  (when-let
-   [[_ chord action] (re-find #"\(\"([^\"]+)\" \. ([^)]+)\)" l)]
-   (emit! "bbh composer" chord action file ln))
-  (when-let
-   [[_ chord action]
-    (re-find
-     #"\(kbd \"([^\"]+)\"\) #'([^)\s]+)"
-     l)]
-   (emit! "bbh transcript" chord action file ln))))
 (defn
  bbh-terminal!
  []
@@ -148,9 +73,7 @@
 (def leader-contexts
   {:desktop ["Cmd+Space" "generated hypr/leader.lua"]
    :rex ["Alt+Space" "the ghostty-rex sidecar reads leader.edn at start"]
-   :nvim ["Space" "generated nvim/fnl/config/shared-keys.fnl"]
-   :doom ["SPC" "generated doom/shared-keys.el"]
-   :idea ["Space" "generated ideavim/.config/ideavim/shared-keys.vim"]})
+   :idea ["Space" "IntelliJ actions the palette offers"]})
 
 (defn leader-action [context b]
   (or (when-let [d (:nav b)] (str "focus " d ", falls through to the next layer"))
@@ -180,4 +103,4 @@
     (when-let [[_ chord action] (re-matches #"map\s+(\S+)\s+(.+)" line)]
       (emit! "vimium" chord action "vimium/keybindings.txt" ln))))
 
-(doseq [f [hypr! kanata! ghostty! nvim! fish! doom! bbh! bbh-terminal! vimium! leader!]] (f))
+(doseq [f [hypr! keyway! ghostty! bbh-terminal! vimium! leader!]] (f))

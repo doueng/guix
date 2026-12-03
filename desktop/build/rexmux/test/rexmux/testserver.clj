@@ -86,7 +86,7 @@
   file it edits."
   [dir]
   (fs/create-dirs dir)
-  (let [f (str (fs/path dir "nvim"))
+  (let [f (str (fs/path dir "tern"))
         root (str (fs/parent dir))]
     (spit f (str "#!" (fs/which "bb") "\n(spit \"" root "/editor-args\" (pr-str *command-line-args*))\n"
                  "(spit \"" root "/editor-file\" (slurp (last *command-line-args*)))\n"))
@@ -99,10 +99,9 @@
 
 (defn home!
   "Server S's HOME for a client test: Rex starts blocks with a login
-  environment, which drops the stubs from PATH, so its fish config puts them
+  environment, which drops the stubs from PATH, so its bash profile puts them
   back first; and a project directory for the project picker."
   [s]
-  (let [fish (str (fs/path (:root s) "config" "fish" "config.fish"))]
-    (fs/create-dirs (fs/parent fish))
-    (spit fish (str "set -gx PATH " (:path-prepend s) " $PATH\nset -gx EDITOR nvim\n"))
+  (let [profile (str (fs/path (:root s) ".bash_profile"))]
+    (spit profile (str "export PATH=" (:path-prepend s) ":$PATH\nexport EDITOR=tern\n"))
     (fs/create-dirs (fs/path (:root s) "projects" "demo"))))

@@ -3,7 +3,7 @@ name = "engstrand"
 email = "doueng@users.noreply.github.com"
 
 [ui]
-editor = "nvim"
+editor = "tern"
 pager = "less"
 default-command = "status"
 paginate = "never"

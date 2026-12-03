@@ -16,8 +16,8 @@
    :system {:current (item "system") :latest (item "system") :generation-ms 5000}
    :config ["modules/a.scm" 4000]
    :home {:active (item "home") :latest (item "home")}
-   :closure #{new-bb (item "kanata-1.11") (item "emacs-31")}
-   :services [] :procs [] :sources {} :stamps {} :restartable #{"tailscaled" "kanata"}})
+   :closure #{new-bb (item "keyway-0.1")}
+   :services [] :procs [] :sources {} :stamps {} :restartable #{"tailscaled" "keyway"}})
 
 (defn row [facts id] (some #(when (= id (:id %)) %) (stale/assess facts)))
 (defn stale? [r] (= :stale (:state r)))
@@ -45,15 +45,15 @@
 (defn bbh-proc [pid ppid & args] {:pid pid :ppid ppid :start-ms 1000 :exe (str new-bb "/bin/bb") :files {} :argv (into ["bb" "--config" bbh-edn] args)})
 
 (defn bbh-facts
-  "A super-agent: the controller under Shepherd, the Router and Worker W9 in an
-  Emacs, each an acp, its REPL, a claude and its MCP server, and an MCP server
+  "A super-agent: the controller under Shepherd, the Router and Worker W9 in the
+  host, each an acp, its REPL, a claude and its MCP server, and an MCP server
   whose claude died. CHANGED maps source files to when they changed; every
   process started at 1000."
   [changed]
   (-> base
       (update :services conj {:scope :home :name "bbh-super" :pid 200 :command "bb bbh super serve"})
       (assoc :procs [{:pid 150 :ppid 1 :argv ["/gnu/bin/guile" "--no-auto-compile" "/gnu/bin/shepherd" "--config" "c.scm"] :start-ms 10}
-                     {:pid 250 :ppid 150 :argv ["emacs" "--fg-daemon=bbh-super"] :start-ms 10 :exe (str (item "emacs-31") "/bin/emacs")}
+                     {:pid 250 :ppid 150 :argv ["session-host"] :start-ms 10}
                      (bbh-proc 200 150 "-m" "bbh.main" "super" "serve")
                      (bbh-proc 300 250 "-m" "bbh.main" "acp" "--id" "router")
                      (bbh-proc 301 300 "-e" "(require '[babashka.nrepl.server :as srv])")
@@ -215,17 +215,17 @@
                 (update :services conj {:scope :home :name "root" :pid 7 :command (str new-bb "/bin/shepherd --config " (item "shepherd.conf"))})
                 (update :procs conj {:pid 7 :start-ms 1 :argv [(str new-bb "/bin/shepherd") "--config" (item "shepherd.conf")]}))]
       (not (stale? (row f "home:root"))))]
-   ["kanata takes a new /etc/kanata after hyprkan reload, recorded as a stamp"
-    (let [f (-> (with-service base :system "kanata" :exe (item "kanata-1.11") :start 1000)
-                (assoc-in [:sources "kanata-config"] ["/etc/kanata" 5000]))]
-      (and (stale? (row f "kanata-config"))
-           (= [:bin "hyprkan" "reload"] (get-in (row f "kanata-config") [:fix :run]))
-           (not (stale? (row (assoc-in f [:stamps "kanata-config"] 6000) "kanata-config")))))]
+   ["keyway takes a new /etc/keyway after keyway reload, recorded as a stamp"
+    (let [f (-> (with-service base :system "keyway" :exe (item "keyway-0.1") :start 1000)
+                (assoc-in [:sources "keyway-config"] ["/etc/keyway" 5000]))]
+      (and (stale? (row f "keyway-config"))
+           (= [:sh "keyway" "reload"] (get-in (row f "keyway-config") [:fix :run]))
+           (not (stale? (row (assoc-in f [:stamps "keyway-config"] 6000) "keyway-config")))))]
    ["a program name inside an agent's prompt is not that program"
     (let [f (update base :procs conj {:pid 9 :start-ms 1 :exe (str old-bb "/bin/claude")
-                                      :argv ["claude" "--system-prompt" "Hyprland rex server emacs --daemon"]})]
-      (every? nil? (map #(row f %) ["hyprland" "rex-server" "emacs"])))]
-   ["a missing Dusk in a running Hyprland is down, since it follows focus for kanata, and refresh starts it"
+                                      :argv ["claude" "--system-prompt" "Hyprland rex server run"]})]
+      (every? nil? (map #(row f %) ["hyprland" "rex-server"])))]
+   ["a missing Dusk in a running Hyprland is down, and refresh starts it"
     (let [hypr {:pid 5 :start-ms 1 :exe (str new-bb "/bin/Hyprland") :argv ["Hyprland"]}
           r (row (update base :procs conj hypr) "dusk")]
       (and (= :down (:state r)) (= [:dusk-start] (get-in r [:fix :run]))
@@ -257,45 +257,6 @@
    ["Dusk's processes get no script rows of their own"
     (let [f (dusk-facts {})]
       (empty? (filter #(str/starts-with? (:id %) "script:") (stale/assess f))))]
-   ["an Emacs daemon on an old Emacs needs a restart by hand"
-    (let [f (update base :procs conj {:pid 11 :start-ms 1 :exe (str (item "emacs-30") "/bin/emacs")
-                                       :argv ["emacs" "--fg-daemon=x"]})
-          r (row f "emacs")]
-      (and (stale? r) (not (auto? r)) (str/includes? (:why r) "emacs-30")))]
-   ["a daemon's server name comes from its --daemon flag"
-    (= ["bbh-super" "server" "y" nil]
-       (map stale/daemon-name [["emacs" "--fg-daemon=bbh-super"] ["emacs" "--daemon"] ["emacs" "--bg-daemon=y"] ["emacs" "-nw"]]))]
-   ["Doom config edited after a daemon started reloads live through emacsclient, and its stamp ends that"
-    (let [f (-> base
-                (update :procs conj {:pid 11 :start-ms 100 :exe (str (item "emacs-31") "/bin/emacs") :argv ["emacs" "--fg-daemon=bbh-super"]})
-                (assoc :doom-config {"desktop/configs/doom/config.el" 200 "desktop/configs/doom/init.el" 50}))
-          r (row f "emacs-config:bbh-super")]
-      (and (stale? r) (= [:emacs "bbh-super" :config] (get-in r [:fix :run])) (str/includes? (:why r) "config.el")
-           (not (stale? (row f "emacs")))
-           (not (stale? (row (assoc-in f [:stamps "emacs-config:bbh-super"] 300) "emacs-config:bbh-super")))))]
-   ["init.el or packages.el edited after a daemon started needs doom sync and a restart"
-    (let [f (-> base
-                (update :procs conj {:pid 11 :start-ms 100 :exe (str (item "emacs-31") "/bin/emacs") :argv ["emacs" "--daemon"]})
-                (assoc :doom-config {"desktop/configs/doom/config.el" 200 "desktop/configs/doom/packages.el" 200}))
-          r (row f "emacs-config:server")]
-      (and (stale? r) (not (auto? r)) (str/includes? (:why r) "packages.el")))]
-   ["a daemon started before the env file was rewritten loads it again, once the file is fresh"
-    (let [f (-> base
-                (update :procs conj {:pid 11 :start-ms 100 :exe (str (item "emacs-31") "/bin/emacs") :argv ["emacs" "--fg-daemon=x"]})
-                (assoc :doom {:env-file "/e.el" :env-ms 200 :env-vars #{"PATH"} :env-text ""}))
-          r (row f "emacs-env:x")]
-      (and (stale? r) (= [:emacs "x" :env "/e.el"] (get-in r [:fix :run]))
-           (not (stale? (row (assoc-in f [:doom :env-vars] #{"PATH" "REX_BLOCK"}) "emacs-env:x")))
-           (not (stale? (row (assoc-in f [:stamps "emacs-env:x"] 300) "emacs-env:x")))))]
-   ["a Doom env file naming one Hyprland login, pane or Worker is rewritten by doom env"
-    (every? (fn [v] (let [r (row (assoc base :doom {:env-file "/e.el" :env-vars #{"PATH" v} :env-text ""}) "doom-env")]
-                      (and (stale? r) (= [:doom-env "/e.el"] (get-in r [:fix :run])))))
-            ["HYPRLAND_INSTANCE_SIGNATURE" "REX_BLOCK" "REX_SERVER" "TERM_PROGRAM_VERSION" "BBH_SUPER_TOKEN" "WF_RUN"])]
-   ["a Doom env file naming an old store path is stale too"
-    (stale? (row (assoc base :doom {:env-vars #{"EMACSLOADPATH"} :env-text (str "EMACSLOADPATH=" (item "emacs-30") "/lisp")}) "doom-env"))]
-   ["packages.el newer than the last doom sync needs doom sync by hand"
-    (let [r (row (assoc base :doom {:synced-ms 1 :sources "packages.el" :sources-ms 2 :env-vars #{}}) "doom-sync")]
-      (and (stale? r) (not (auto? r))))]
    ["a Ghostty whose config changed after it started reloads on SIGUSR2, and its stamp ends that"
     (let [g {:pid 30 :start-ms 100 :class "dev.engstrand.Rex" :usr2? true :files {"/h/.config/ghostty/config" 200} :text "a = 1"}
           f (assoc base :ghostty [g])
@@ -316,12 +277,10 @@
       (and (= [:bin "ext-reload" "vim"] (get-in (row f "ext:vim") [:fix :run]))
            (not (stale? (row (assoc-in f [:stamps "ext:vim"] 400) "ext:vim")))))]
    ["a Rex server without SSL_CERT_FILE is stale and left to you, since a restart ends pane programs (T292); with it, fresh"
-    (let [r (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? false} {:label "Emacs daemon" :pid 8 :ok? true}]) "ca-env")]
+    (let [r (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? false} {:label "Home Shepherd" :pid 8 :ok? true}]) "ca-env")]
       (and (stale? r) (not (auto? r)) (str/includes? (:why r) "Rex server 7")
            (str/includes? (get-in r [:fix :cmd]) "rex-restart")
            (not (stale? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? true}]) "ca-env")))))]
-   ["an Emacs daemon without SSL_CERT_FILE too leaves the row to you"
-    (not (auto? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? false} {:label "Emacs daemon" :pid 8 :ok? false}]) "ca-env")))]
    ["a compositor without REX_AUTOSTART=false is stale until a re-login; with it, fresh; none, no row"
     (let [r #(row (assoc base :ca-env [{:label "Hyprland" :pid 5 :ok? true :autostart-off? %} {:label "Rex server" :pid 7 :ok? true}]) "rex-autostart")]
       (and (stale? (r false)) (not (auto? (r false))) (str/includes? (:why (r false)) "Hyprland 5")
@@ -343,25 +302,23 @@
           r (row (update f :procs conj session) "rex-server")]
       (and (stale? r) (not (auto? r))
            (not (stale? (row (update f :procs conj test-srv) "rex-server")))))]
-   ["no fix make home or make switch runs unattended stops Rex, bbh-host or bbh-emacs (T292)"
+   ["no fix make home or make switch runs unattended stops Rex or bbh-host (T292)"
     (let [rex-old (str (item "rex-0.1") "/bin/rex")
           f (-> base
                 (assoc :profile-bins {"rex" (str (item "rex-0.2") "/bin/rex")}
                        :ca-env [{:label "Rex server" :pid 30 :ok? false}])
                 (update :procs conj {:pid 30 :start-ms 1 :exe rex-old :argv [rex-old "server" "run"]})
-                (with-service :home "bbh-host" :exe old-bb)
-                (with-service :home "bbh-emacs" :exe old-bb))
+                (with-service :home "bbh-host" :exe old-bb))
           {:keys [auto manual]} (stale/summary (stale/assess f))
           runs (map #(get-in % [:fix :run]) auto)]
       (and (seq manual)
            (not-any? #(= [:bin "rex-restart"] %) runs)
-           (not-any? #(and (= :herd (first %)) (#{"bbh-host" "bbh-emacs"} (last %))) runs)))]
+           (not-any? #(and (= :herd (first %)) (= "bbh-host" (last %))) runs)))]
    ["the parents of panes, buffers and services are told apart by argv"
-    (= ["Rex server" "Emacs daemon" "Home Shepherd" "river" nil]
+    (= ["Rex server" "Home Shepherd" "Hyprland" nil]
        (map stale/env-holder [["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "u"]
-                              ["/h/.guix-home/profile/bin/emacs" "--fg-daemon=bbh-super"]
                               ["guile" "/gnu/store/x-shepherd-for-home-1.0.9/bin/shepherd" "--silent"]
-                              ["/gnu/store/x-river/bin/river"]
+                              ["/gnu/store/x-hyprland/bin/Hyprland"]
                               ["rex" "ls"]]))]
    ["summary splits what refresh fixes from what needs you"
     (let [s (stale/summary (stale/assess (-> (with-service base :home "view" :exe old-bb)
@@ -445,8 +402,6 @@
 (put! (str repo "/desktop/configs/hypr/README.md") "")
 (put! (str fake "/home/me/.config/hypr/old.lua") "")
 (put! (str repo "/desktop/bin/view") "")
-(put! (str repo "/desktop/configs/doom/config.el") "")
-(put! (str repo "/desktop/configs/doom/cli.el") "")
 (fs/set-last-modified-time (str repo "/desktop/bin/view") (java.nio.file.attribute.FileTime/fromMillis 1000500))
 (proc! 41 ["bb" "/repo/desktop/bin/ext-reload" "serve"] 100 (str new-bb "/bin/bb"))
 (proc! 42 ["bb" "/repo/desktop/bin/view" "serve"] 100 (str new-bb "/bin/bb"))
@@ -459,9 +414,9 @@
 (proc! 46 ["ghostty" "+show-config"] 100 "/gnu/bin/ghostty")
 (proc! 47 ["/gnu/store/x-rex/bin/rex" "server" "run"] 100 "/nonexistent")
 (put! (str fake "/proc/47/environ") "HOME=/home/me\u0000PATH=/bin\u0000")
-(proc! 48 ["/bin/emacs" "--fg-daemon=x"] 100 "/nonexistent")
+(proc! 48 ["guile" "/gnu/store/x-shepherd-for-home-1.0.9/bin/shepherd" "--silent"] 100 "/nonexistent")
 (put! (str fake "/proc/48/environ") "HOME=/home/me\u0000SSL_CERT_FILE=/c.crt\u0000")
-(proc! 50 ["/gnu/store/x-river/bin/river"] 100 "/nonexistent")
+(proc! 50 ["/gnu/store/x-hyprland/bin/Hyprland"] 100 "/nonexistent")
 (put! (str fake "/proc/50/environ") "SSL_CERT_FILE=/c.crt\u0000REX_AUTOSTART=false\u0000")
 (proc! 60 ["/repo/desktop/bin/../build/dusk/target/release/dusk"] 100 "/repo/desktop/build/dusk/target/release/dusk")
 (proc! 61 ["bb" "--classpath" "/repo/desktop/build/dusk/target/release/../../runtime:/home/me/.config/dusk" "-m" "dusk.runtime"] 100 (str new-bb "/bin/bb"))
@@ -515,12 +470,10 @@
    ["kernel threads, with no command line, are skipped"
     (not-any? #(= 44 (:pid %)) (:procs facts))]
    ["the services sudo may restart come from agent-control.scm"
-    (contains? (collect/restartable root) "kanata")]
+    (contains? (collect/restartable root) "keyway")]
    ["a repo config with no link in Home is linked by refresh; stow's README is not missed"
     (and (= ["desktop/configs/hypr/hyprland.lua"] (filter #(str/includes? % "hypr") (:missing (:links facts))))
          (= [:stow] (get-in (crow "links") [:fix :run])))]
-   ["cli.el is no Doom config a running Emacs loads"
-    (= ["desktop/configs/doom/config.el"] (keys (:doom-config facts)))]
    ["a Ghostty window reads the default config and its --config-file; ghostty +actions are no window"
     (let [[g & more] (:ghostty facts)]
       (and (empty? more) (= 45 (:pid g)) (:usr2? g) (= "dev.engstrand.Rex" (:class g))

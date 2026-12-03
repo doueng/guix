@@ -1,14 +1,11 @@
 (define-module (engstrand features editor)
   #:use-module (engstrand features packages)
-  #:use-module (gnu packages)
+  #:use-module (engstrand packages tern)
   #:export (feature-familiar-editor))
 
-(define %editor-home-packages
-  (map specification->package
-       '("emacs-no-x"
-         "parinfer-rust-emacs")))
-
+;; Tern (T252) is the editor: EDITOR and VISUAL (features/dotfiles.scm), and
+;; bbh's frontend (T258).
 (define (feature-familiar-editor)
   (feature-package-set
    'familiar-editor
-   #:home-packages %editor-home-packages))
+   #:home-packages (list tern)))

@@ -25,6 +25,7 @@
 (def leaders [[herdr-leader (constantly :rex)]
               ["Cmd+Space" (constantly :desktop)]
               ["Alt+Space" (constantly :desktop)]
+              ;; Doom and Neovim, which older usage rows record.
               ["Space" {"emacs" :doom "neovim" :nvim}]])
 
 (defn- seconds-between [a b]
@@ -137,7 +138,7 @@
                                      {:keys (:keys b) :label (:label b) :uses n :nav (:nav b)}))))
      :least-single (when least {:keys (:keys least) :uses least-uses})
      :unused (into (sorted-map)
-                   (for [ctx [:doom :nvim :rex :desktop] :when (logged-contexts ctx)]
+                   (for [ctx [:rex :desktop] :when (logged-contexts ctx)]
                      [ctx (vec (for [b (keyleader/in-context grammar ctx)
                                      :when (zero? (get uses [ctx (:keys b)] 0))]
                                  (:keys b)))]))

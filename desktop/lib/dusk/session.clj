@@ -1,6 +1,6 @@
 (ns dusk.session
   "The desktop helpers that run inside Dusk's bb process instead of as their
-  own: one reader of Hyprland's event socket switches kanata's layer for the
+  own: one reader of Hyprland's event socket switches keyway's layer for the
   focused app (desktop/bin/hyprkan) and shows the leader submap's which-key
   panel (desktop/bin/keyleader), and the Cmd+Space launcher (desktop/bin/palette)
   opens from here. The scripts stay the single source of their behaviour; this
@@ -85,7 +85,7 @@
 
 (defn- name-process!
   "earlyoom prefers to kill processes named bb (modules/engstrand/system/asahi.scm).
-  Killed, this process would leave kanata on the last app's layer, so after a
+  Killed, this process would leave keyway on the last app's layer, so after a
   terminal Cmd+T and Cmd+W would do nothing in Chrome. Under its own name it is
   ranked by its memory instead."
   []
@@ -95,7 +95,7 @@
 (defn- follower-thread
   "A follower of Hyprland's events that takes over from any older one at the
   first event it reads: the older one stops at its next event, so every event
-  reaches one of them. Once connected it sets kanata's layer for the focused window.
+  reaches one of them. Once connected it sets keyway's layer for the focused window.
   It reconnects after a second when the socket drops."
   [show-panel!]
   (let [g (swap! generations inc)]

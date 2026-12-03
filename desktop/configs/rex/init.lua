@@ -13,14 +13,8 @@ rex.set("resume.trust.pi", {
 })
 rex.set("resume.trust.pi_new", { command = { "pi" } })
 
--- emacs-bbh, from agent-shell.el: Emacs with the same bbh conversation.
-rex.set("resume.trust.bbh_emacs", {
-  command = { "emacs", "--bbh-resume", rex.match.under("~/.local/share/bbh/conversations") },
-})
-
 -- bbh inbox, the startup bbh tab: Tern on the Inbox (bbh.super.pane reports
--- this for it), or with the emacs frontend a frame on the bbh-super daemon.
--- The Router and the Workers live in the host, so either reattaches.
+-- this for it). The Router and the Workers live in the host, so it reattaches.
 rex.set("resume.trust.bbh_inbox", { command = { "bbh", "inbox" } })
 
 -- jjui, from desktop/bin/jjui.
@@ -34,12 +28,6 @@ rex.set("resume.trust.rex_ssh", {
 -- cljsh (T247), which reports itself at its first prompt and after each line
 -- (src/cljsh/resume.clj in ~/projects/cljsh): cljsh again in its folder.
 rex.set("resume.trust.cljsh", { command = { "cljsh" } })
-
--- Neovim, with a session saved by :mksession under its sessions directory
--- (desktop/configs/nvim/lua/rex-resume.lua reports it).
-rex.set("resume.trust.nvim", {
-  command = { "nvim", "-S", rex.match.under("~/.local/state/nvim/sessions") },
-})
 
 -- A Chrome pane, from desktop/bin/rex-chrome (T240): its window again, with
 -- the tabs it had, from the state file it keeps.

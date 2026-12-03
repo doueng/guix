@@ -4,7 +4,6 @@
             [clojure.string :as str]))
 (load-file "desktop/bin/keyguide")
 (load-file "desktop/bin/keyleader")
-(load-file "desktop/build/keybindings/reference.clj")
 (require '[hypr.dispatch :as hypr])
 
 ;; This checkout's tables, not the ones linked into ~/.config.
@@ -52,7 +51,7 @@
                    ["label" {:keys ["w" "h"] :label " " :nav "left"}]
                    ["unknown field" {:keys ["w" "h"] :label "x" :nvm "<cmd>x<cr>"}]
                    ["argv shape" {:keys ["w" "h"] :label "x" :desktop-command "launcher"}]
-                   ["nav with another action" {:keys ["w" "h"] :label "x" :nav "left" :nvim "<C-w>h"}]]]
+                   ["nav with another action" {:keys ["w" "h"] :label "x" :nav "left" :rex :pane/close}]]]
     (is (thrown? clojure.lang.ExceptionInfo
                  (keyleader/validate! {:terminal {:keeps [["^nvim$" "hjkl"]]} :groups [["w" "W"]] :bindings [b]}))
         why)))
@@ -62,16 +61,9 @@
                   str/split-lines
                   (map #(str/split % #"\t")))
         leader-rows (filter #(str/starts-with? (first %) "leader ") rows)]
-    (doseq [context ["desktop" "rex" "nvim" "doom" "idea"]]
+    (doseq [context ["desktop" "rex" "idea"]]
       (is (some #(and (= (str "leader " context) (first %)) (= "SPC w h" (second %))) leader-rows) context))
     (is (some #(str/starts-with? (nth % 3) "keybindings/leader.edn:") leader-rows))))
-
-(deftest every-sequence-doom-binds-records-its-match
-  (let [{:keys [upstream mine windows]} (keybindings-reference/sources "." leader-grammar)]
-    (is (seq upstream) "the installed Doom's leader map was read")
-    (is (= [] (for [row (keybindings-reference/leader-rows leader-grammar upstream mine windows)
-                    :when (= :unverified (:alignment row))]
-                (:keys row))))))
 
 (deftest ghostty-leaves-application-chords-alone
   (let [binds (set (re-seq #"(?m)^keybind = ([^=]+)=" (:out (p/shell {:out :string} "ghostty" "+list-keybinds"))))]

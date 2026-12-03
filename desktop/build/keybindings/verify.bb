@@ -21,9 +21,9 @@
     (cond (predicate) true
           (= attempt 40) false
           :else (do (Thread/sleep 50) (recur (inc attempt))))))
-;; Upstream of the remaps: keyway (T259), or ydotool through kanata, its fallback.
+;; Upstream of the remaps: keyway (T259) presses the keys.
 (defn keys! [& codes]
-  (apply run (if (fs/exists? "/run/keyway.sock") "keyway" "ydotool") "key" codes))
+  (apply run "keyway" "key" codes))
 (def keylog (str/trim (run (str (fs/home) "/.local/bin/keylog") "path")))
 
 (def original (:id (query "activeworkspace")))

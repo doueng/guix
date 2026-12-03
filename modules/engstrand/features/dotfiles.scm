@@ -7,9 +7,9 @@
 
 (define %home-environment-service
   (simple-service 'familiar-environment home-environment-variables-service-type
-    `(("EDITOR" . "nvim") ("VISUAL" . "nvim")
+    `(;; Tern (features/editor.scm), for git, jj, sudoedit and the rest.
+      ("EDITOR" . "tern") ("VISUAL" . "tern")
       ("CC" . "gcc")
-      ("DOOMDIR" . "/home/engstrand/.config/doom")
       ("COLORTERM" . "truecolor")
       ("XCURSOR_THEME" . "Adwaita")
       ("XCURSOR_SIZE" . "20")

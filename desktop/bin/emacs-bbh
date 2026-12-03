@@ -1,7 +1,0 @@
-#!/usr/bin/env bb
-(require '[babashka.fs :as fs] '[babashka.process :as p])
-(let [[flag id & more] *command-line-args*
-      [resume args] (if (= "--resume" flag) [id more] [nil *command-line-args*])]
-  (apply p/exec (str (fs/home) "/.local/bin/emacs")
-         (concat args ["--eval" (format "(add-hook 'window-setup-hook (lambda () (eng/bbh %s)) 100)"
-                                         (if resume (pr-str resume) ""))])))

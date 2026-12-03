@@ -35,8 +35,6 @@
   (map specification->package
        '("bluez"
          "hyprland"
-         ;; A second session at the greeter, run by desktop/configs/river/init.
-         "river"
          "polkit-gnome"
          "grim"
          "slurp"

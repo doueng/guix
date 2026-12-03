@@ -1,4 +1,0 @@
-#!/usr/bin/env bb
-(require '[babashka.fs :as fs] '[babashka.process :as p])
-(apply p/exec (str (fs/home) "/.local/bin/emacs")
-       (concat *command-line-args* ["--eval" "(add-hook 'window-setup-hook #'eng/project-session-resume 100)"]))

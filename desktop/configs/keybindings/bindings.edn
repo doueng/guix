@@ -32,20 +32,20 @@
   {:id "b" :label "Chrome and Vimium"
    :entries [{:id "?" :label "Vimium help" :chord "?" :tip "On a web page, press Esc then ?. Vimium does not run on chrome:// pages or the Chrome Web Store."}
              {:id "f" :label "Follow a link" :chord "f / F" :tip "Use f for link hints, F to open in a new tab. Avoid tabbing through every link."}
-             {:id "o" :label "Open URL, bookmark or history" :chord "o / O" :tip "Use o or Ctrl+L for the Vomnibar, O for a new tab. Ctrl+L works from the address bar too. Alt+D focuses the address bar. Cmd+L is an arrow in kanata."}
+             {:id "o" :label "Open URL, bookmark or history" :chord "o / O" :tip "Use o or Ctrl+L for the Vomnibar, O for a new tab. Ctrl+L works from the address bar too. Alt+D focuses the address bar. Cmd+L is an arrow in keyway."}
              {:id "t" :label "Find an open tab" :chord "T" :tip "Use T and type a tab title instead of cycling through tabs. ^ returns to the previous tab."}
              {:id "j" :label "Navigate a long page" :chord "d / u / gg / G" :tip "Use d and u for half pages, gg and G for top and bottom, or / to search instead of repeated j/k."}
              {:id "i" :label "Focus a field or pass keys to a site" :chord "gi / i / Esc" :tip "gi focuses an input. i enters Vimium insert mode. Esc returns to normal mode. Configure site exclusions for web editors."}
              {:id "c" :label "Chrome native shortcuts" :chord "Alt+D / Cmd+T / Cmd+W" :tip "Alt+D focuses the address bar. Cmd+T opens a tab, Cmd+Shift+T restores one, Cmd+W closes it, Ctrl+F (Caps+F) finds text. Cmd+F picks a window by hint."}
              {:id "v" :label "Vimium options" :command ["~/.local/bin/chrome-unified" "chrome-extension://dbepggeogbaibhgnhhndojpepiihcmeb/pages/options.html"]}]}
   {:id "e" :label "Editors and terminal"
-   :entries [{:id "p" :label "Launcher" :chord "Cmd+Space / SPC SPC / Ctrl+Space" :tip "Cmd+Space lists the focused program's commands, then every global one, with their keys. Type an old Cmd+Space sequence such as bb to rank it first. SPC SPC in Doom and Neovim and Ctrl+Space in fish open their own lists."}
+   :entries [{:id "p" :label "Launcher" :chord "Cmd+Space" :tip "Cmd+Space lists the focused program's commands, then every global one, with their keys. Type an old Cmd+Space sequence such as bb to rank it first."}
              {:id "e" :label "Doom discovery" :chord "SPC / SPC h b b" :tip "Pause after SPC for which-key. SPC SPC runs a command. SPC w h/j/k/l continues to Rex panes and the desktop at the edge. SPC h b b describes bindings."}
              {:id "n" :label "Neovim discovery" :chord "SPC / g / z / Ctrl+w" :tip "Pause after a prefix for which-key. SPC SPC is the command palette. SPC w h/j/k/l and Ctrl+h/j/k/l continue to Rex panes and the desktop at the edge."}
-             {:id "i" :label "IntelliJ discovery" :chord "SPC SPC" :tip "Use Goto Action to search IDE commands. IdeaVim leader descriptions come from idea-doom-emacs. Alt+digits switch desktop workspaces, so open tool windows with Goto Action."}
+             {:id "i" :label "IntelliJ discovery" :chord "Ctrl+Shift+A" :tip "Use Goto Action to search IDE commands. Alt+digits switch desktop workspaces, so open tool windows with Goto Action."}
              {:id "h" :label "Rex discovery" :chord "Alt+Space / Alt+Space Space" :tip "In the Rex window, Alt+Space shows which-key for the shared leader, and Alt+Space Space opens M-x, every command with its keys."}
              {:id "m" :label "Move by intent" :chord "w / b / f / s / /" :tip "Prefer words, text objects, search and jump labels over repeated hjkl. Use counts for known distances. Cmd+hjkl remains available as arrows."}
-             {:id "s" :label "Shell editing" :chord "Ctrl+a / Ctrl+e / Ctrl+r" :tip "Use line boundaries and history search. Alt+Backspace deletes a word. kanata sends Ctrl+Left/Right for Alt+Left/Right."}]}
+             {:id "s" :label "Shell editing" :chord "Ctrl+a / Ctrl+e / Ctrl+r" :tip "Use line boundaries and history search. Alt+Backspace deletes a word. keyway sends Ctrl+Left/Right for Alt+Left/Right."}]}
   {:id "rex" :label "Rex prefix"
    :entries [{:id "l" :label "Local prefix" :chord "Alt+Space" :tip "Alt+Space is the focused program's prefix: the Rex window's leader menu, Chrome's tab keys, Doom's leader in Emacs. Alt+Space t n opens a tab, t l and t h step, t d closes, t 1..9 jump."}
              {:id "c" :label "New tab" :chord "Alt+Space t n" :tip "Alt+Space t n opens a tab in Rex and Chrome. Ctrl+1 through Ctrl+9 select Rex tabs directly."}

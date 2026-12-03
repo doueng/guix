@@ -3,7 +3,6 @@
   #:use-module (engstrand asahi services)
   #:use-module ((engstrand asahi sound) #:prefix asahi:)
   #:use-module (engstrand packages flatpak)
-  #:use-module (engstrand packages latest)
   #:use-module (engstrand system bootloader)
   #:use-module (engstrand system builder-keys)
   #:use-module (gnu)
@@ -14,7 +13,6 @@
   #:use-module (gnu packages package-management)
   #:use-module (gnu packages ssh)
   #:use-module (gnu packages version-control)
-  #:use-module (gnu packages vim)
   #:use-module (gnu services base)
   #:use-module (gnu services dbus)
   #:use-module (gnu services desktop)
@@ -129,7 +127,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
               (options "umask=0077"))
             %base-file-systems))
     (packages
-     (cons* flatpak/stable-exports ncurses git (latest-package neovim)
+     (cons* flatpak/stable-exports ncurses git
             brightnessctl alsa-utils network-manager %base-packages))
     (services
      (append
@@ -157,7 +155,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
                       (prefer-regexp
                        "^(bb|ld-linux-aarch6|claude|java|chromium|headless_shell)$")
                       (avoid-regexp
-                       "^(Hyprland|start-hyprland|Xwayland|X|\\.sddm.*|\\.?emacs.*|kanata|keyway|rex|shepherd|pipewire.*|wireplumber|elogind|dbus-daemon|guix-daemon)$")
+                       "^(Hyprland|start-hyprland|Xwayland|X|\\.sddm.*|keyway|rex|shepherd|pipewire.*|wireplumber|elogind|dbus-daemon|guix-daemon)$")
                       (memory-report-interval 60)
                       (send-notification-command %earlyoom-kill-hook)))
             (service btrfs-scrub-service-type

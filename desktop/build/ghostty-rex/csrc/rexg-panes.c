@@ -1412,7 +1412,7 @@ static bool binding(Win *w, GhosttyKey key, GhosttyMods m) {
     return true;
   }
   if ((key == GHOSTTY_KEY_INSERT && mm == GHOSTTY_MODS_SHIFT) || (key == GHOSTTY_KEY_V && mm == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT))) { paste(w); return true; }
-  // Cmd+C (kanata sends Ctrl+Insert) copies the selection; with none, the
+  // Cmd+C (keyway sends Ctrl+Insert) copies the selection; with none, the
   // program gets the key (Ghostty's performable:), so Emacs copies its own.
   if ((key == GHOSTTY_KEY_INSERT && mm == GHOSTTY_MODS_CTRL) || (key == GHOSTTY_KEY_C && mm == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT)))
     { bool c = copy_selection(w); say("slot %s: copy key, %s\n", w->slot, c ? "copied" : "no selection"); return c; }

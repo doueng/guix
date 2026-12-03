@@ -1,80 +1,9 @@
 (ns keybindings-reference
-  "Builds keybindings/reference.html from the binding sources and Doom's leader map."
+  "Builds keybindings/reference.html from the binding sources."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [hiccup2.core :as h]))
-
-(defn- elisp-tokens
-  "Strings, parens and atoms of elisp TEXT, without comments or character literals."
-  [text]
-  (for [[_ comment chr string paren atom] (re-seq #"(;[^\n]*)|(\?\\?.)|(\"(?:[^\"\\]|\\.)*\")|([()])|([^\s()\";]+)" text)
-        :when (not (or comment chr))]
-    (cond string {:string (edn/read-string string)} paren {:paren paren} :else {:atom atom})))
-
-(defn leader-descs
-  "Map of leader sequence, such as \"c d\", to the :desc labels that the
-  (map! :leader ...) forms in elisp TEXT give it."
-  [text]
-  (loop [[t & ts] (elisp-tokens text) stack [] out {}]
-    (cond
-      (nil? t) out
-      (= "(" (:paren t)) (recur ts (conj stack {:items []}) out)
-      (= ")" (:paren t))
-      (let [{:keys [items]} (peek stack)
-            stack (pop stack)
-            [k dot label] items
-            parent (peek stack)]
-        (if (and parent (= "." (:atom dot)) (:string k) (:string label)
-                 (#{":prefix" ":prefix-map"} (:atom (last (:items parent)))))
-          (let [stack (conj (pop stack) (assoc parent :prefix (:string k)))
-                path (str/join " " (keep :prefix stack))]
-            (recur ts stack (update out path #(vec (distinct (conj (or % []) (:string label)))))))
-          (recur ts stack out)))
-      :else
-      (let [frame (update (peek stack) :items conj t)
-            stack (conj (pop stack) frame)
-            [d label k] (take-last 3 (:items frame))
-            leader? (some #(= ["map!" ":leader"] (map :atom (take 2 (:items %)))) stack)]
-        (if (and leader? (= ":desc" (:atom d)) (:string label) (:string k))
-          (let [path (str/join " " (concat (keep :prefix stack) [(:string k)]))]
-            (recur ts stack (update out path #(vec (distinct (conj (or % []) (:string label)))))))
-          (recur ts stack out))))))
-
-(defn- command-label [sym]
-  (-> sym (str/replace #"^#?'" "") (str/replace #"^(\+evil/|evil-|doom/)" "") (str/replace "-" " ")))
-
-(defn window-map
-  "Map of key to label for SPC w, which is evil-window-map. EVIL is evil-maps.el
-  and DOOM is Doom's evil module config, which adds keys such as d and m."
-  [evil doom]
-  (merge (into {} (for [[_ k sym] (re-seq #"\(define-key evil-window-map \"(\w|=)\" '([\w-]+)\)" evil)]
-                    [k (command-label sym)]))
-         (when-let [block (some-> (second (re-find #"(?s)\(:map evil-window-map(.*?)tear-off-window\)" doom))
-                                  (str/replace #"(?s)\(:prefix \(\"m\" \. \"maximize\"\).*?\)\s*\n" ""))]
-           (into {"m" "maximize"}
-                 (for [[_ k sym] (re-seq #"(?m)^\s+\"(\w|=)\"\s+(#'[^\s)]+)" block)
-                       :when (not (re-find #"^\s*\(:prefix" k))]
-                   [k (command-label sym)])))))
-
-(defn kanata-layers
-  "[layer [[key action comment] ...]] for each deflayermap in kanata TEXT."
-  [text]
-  (let [balance #(- (count (re-seq #"\(" %)) (count (re-seq #"\)" %)))]
-    (loop [[line & lines] (str/split-lines text) layer nil comment nil out []]
-      (cond
-        (nil? line) out
-        (re-find #"^\(deflayermap \(" line)
-        (recur lines (second (re-find #"\(deflayermap \(([^)]+)\)" line)) nil (conj out [(second (re-find #"\(deflayermap \(([^)]+)\)" line)) []]))
-        (nil? layer) (recur lines nil nil out)
-        (re-find #"^\s*;;" line) (recur lines layer (str/trim (str comment " " (str/replace line #"^\s*;;\s?" ""))) out)
-        (re-find #"^\s+\S" line)
-        (let [[_ k action] (re-find #"^\s+(\S+)\s+(.+)$" line)
-              closes (- (balance (str k " " action)))
-              action (subs action 0 (- (count action) (max 0 closes)))]
-          (recur (if (pos? closes) (cons "" lines) lines) (when-not (pos? closes) layer) nil
-                 (update-in out [(dec (count out)) 1] conj [k action comment])))
-        :else (recur lines nil nil out)))))
 
 (defn hypr-binds [text]
   (for [line (str/split-lines text)
@@ -86,15 +15,12 @@
   (for [[_ chord action] (re-seq #"(?m)^keybind = (.+?)=(.+)$" text)] [chord action]))
 
 (defn alignment
-  "How binding B compares with Doom's DOOM-LABELS at the same keys, as leader.edn
-  records it in :doom-match. Labels alone cannot tell copying text from jumping
-  to a link, so a sequence Doom binds without a recorded match is unverified."
-  [b doom-labels]
-  (cond (empty? doom-labels) :doom-free
-        (:doom-match b) (:doom-match b)
-        :else :unverified))
+  "How binding B compares with Doom's binding at the same keys, as leader.edn
+  records it in :doom-match, or :doom-free."
+  [b]
+  (or (:doom-match b) :doom-free))
 
-(def contexts [:desktop :rex :nvim :doom :idea])
+(def contexts [:desktop :rex :chrome :idea])
 
 (defn context-action [b context]
   (or (:nav b)
@@ -102,14 +28,10 @@
         :desktop (or (:desktop-command b) (:desktop b))
         (get b context))))
 
-(defn leader-rows [grammar upstream mine windows]
-  (for [b (:bindings grammar)
-        :let [seq-keys (str/join " " (:keys b))
-              doom (or (get upstream seq-keys)
-                       (when (= "w" (first (:keys b)))
-                         (some-> (get windows (second (:keys b))) (#(vector (str % " (C-w " (second (:keys b)) ")"))))))]]
-    {:keys seq-keys :label (:label b) :contexts (into {} (for [c contexts :let [a (context-action b c)] :when a] [c a]))
-     :doom doom :mine (get mine seq-keys) :alignment (alignment b doom)}))
+(defn leader-rows [grammar]
+  (for [b (:bindings grammar)]
+    {:keys (str/join " " (:keys b)) :label (:label b) :alignment (alignment b)
+     :contexts (into {} (for [c contexts :let [a (context-action b c)] :when a] [c a]))}))
 
 (defn- show [v] (if (string? v) v (pr-str v)))
 
@@ -117,7 +39,7 @@
   [:table [:thead [:tr (for [x headers] [:th x])]] [:tbody (for [r rows] [:tr (for [c r] [:td c])])]])
 
 (def status-label {:exact "matches Doom" :analogous "like Doom, another object" :differs "differs from Doom"
-                   :unverified "unverified" :doom-free "Doom binds nothing here"
+                   :unverified "unverified" :doom-free "not compared"
                    :match "matches" :partial "partly" :deviates "deviates" :open "open" :fixed "fixed" :decided "decided"})
 
 (defn- badge [k] [:span {:class (str "badge " (name k))} (status-label k (name k))])
@@ -143,18 +65,17 @@ document.getElementById('filter').addEventListener('input', e => {
   document.querySelectorAll('tbody tr').forEach(r => { r.style.display = r.textContent.toLowerCase().includes(q) ? '' : 'none'; });
 });")
 
-(defn html [{:keys [grammar guide kanata hypr ghostty-rex ghostty upstream mine windows notes doom-source]}]
-  (let [rows (leader-rows grammar upstream mine windows)
+(defn html [{:keys [grammar guide apps hypr ghostty-rex ghostty notes]}]
+  (let [rows (leader-rows grammar)
         counts (frequencies (map :alignment rows))]
     (str
      "<!doctype html>\n"
      (h/html
       [:html {:lang "en"}
-       [:head [:meta {:charset "utf-8"}] [:meta {:name "bbh-doc" :content ""}] [:meta {:name "description" :content "Every keybinding across kanata, Hyprland, Ghostty, Rex and Doom, and how a key travels"}] [:title "Keybinding reference"] [:style (h/raw css)]]
+       [:head [:meta {:charset "utf-8"}] [:meta {:name "bbh-doc" :content ""}] [:meta {:name "description" :content "Every keybinding across keyway, Hyprland, Ghostty and Rex, and how a key travels"}] [:title "Keybinding reference"] [:style (h/raw css)]]
        [:body
         [:h1 "Keybinding reference"]
-        [:p.note "Generated by desktop/build/keybindings/generate.bb from leader.edn, bindings.edn, kanata.kbd, hyprland.lua, the Ghostty and ghostty-rex configs and "
-         [:code doom-source] ". Edit those sources or " [:code "desktop/build/keybindings/reference-notes.edn"] ", then regenerate."]
+        [:p.note "Generated by desktop/build/keybindings/generate.bb from leader.edn, bindings.edn, remap.edn, hyprland.lua and the Ghostty and ghostty-rex configs. Edit those sources or " [:code "desktop/build/keybindings/reference-notes.edn"] ", then regenerate."]
         [:input#filter {:placeholder "Filter every table, for example: Ctrl+b, workspace, Doom"}]
 
         [:h2 "How a key travels"]
@@ -174,18 +95,18 @@ document.getElementById('filter').addEventListener('input', e => {
                  [(inc i) title evidence proposal (badge status)]))
 
         [:h2 "Shared leader against Doom"]
-        [:p "Editors enter the leader with Space, the Rex window (ghostty-rex) with Alt+Space, the desktop with Cmd+Space. "
+        [:p "The Rex window (ghostty-rex) enters the leader with Alt+Space, the desktop with Cmd+Space. "
          (str (get counts :exact 0) " sequences share Doom's meaning, " (get counts :analogous 0) " apply it to another object, "
-              (get counts :differs 0) " differ, " (get counts :unverified 0) " are unverified and " (get counts :doom-free 0)
-              " use keys that Doom leaves free. leader.edn's :doom-match records each comparison by hand, and the Alignment column shows it.")]
-        (table ["Keys" "Label" "Desktop" "Rex" "Neovim" "Doom" "IdeaVim" "Upstream Doom SPC" "Your Doom config" "Alignment"]
-               (for [{:keys [keys label doom mine alignment] actions :contexts} rows]
+              (get counts :differs 0) " differ and " (get counts :doom-free 0)
+              " are not compared. leader.edn's :doom-match records each comparison with Doom by hand, and the Alignment column shows it.")]
+        (table ["Keys" "Label" "Desktop" "Rex" "Chrome" "IntelliJ" "Alignment"]
+               (for [{:keys [keys label alignment] actions :contexts} rows]
                  (concat [[:code keys] label]
                          (for [c contexts] (some-> (get actions c) show (#(vector :code %))))
-                         [(str/join " / " doom) (str/join " / " mine) (badge alignment)])))
+                         [(badge alignment)])))
         [:h3 "Leader groups"]
-        (table ["Key" "Group" "Upstream Doom"]
-               (for [[k label] (:groups grammar)] [[:code k] label (str/join " / " (get upstream k))]))
+        (table ["Key" "Group"]
+               (for [[k label] (:groups grammar)] [[:code k] label]))
 
         [:h2 "Desktop chords and the Cmd+/ guide"]
         (table ["Group" "Entry" "Chord" "Action or tip"]
@@ -199,10 +120,9 @@ document.getElementById('filter').addEventListener('input', e => {
         [:h3 "hyprland.lua"]
         (table ["Chord" "Action"] (for [[c a] hypr] [[:code c] [:code a]]))
 
-        [:h2 "kanata layers"]
-        [:p "hyprkan sends keyway the window class, which remap.edn's :apps maps to an app. Cmd and Alt layers apply while those keys are held."]
-        (for [[layer entries] kanata]
-          (list [:h3 layer] (table ["Key" "Action" "Note"] (for [[k a c] entries] [[:code k] [:code a] c]))))
+        [:h2 "keyway apps"]
+        [:p "hyprkan sends keyway the window class, which remap.edn's :apps maps to an app; its :layers hold each app's remaps. " [:code "keyway sim"] " shows what a chord becomes."]
+        (table ["Window class" "App"] (for [[c a] (sort apps)] [[:code c] [:code (name a)]]))
 
         [:h2 "Rex window (ghostty-rex)"]
         [:p "The ghostty-rex Ghostty clears Ghostty's tab and split keys, so they reach the client; Alt+Space leads its commands, as the leader table shows."]
@@ -214,21 +134,13 @@ document.getElementById('filter').addEventListener('input', e => {
         [:script (h/raw js)]]]))))
 
 (defn sources
-  "Read every input from the repository root ROOT and the installed Doom."
+  "Read every input from the repository root ROOT."
   [root grammar]
-  (let [emacs (str (fs/home) "/.config/emacs")
-        doom (str emacs "/sources/doom+/modules/config/default/+evil-bindings.el")
-        evil (str emacs "/.local/straight/repos/evil/evil-maps.el")
-        doom-evil (str emacs "/sources/doom+/modules/editor/evil/config.el")
-        slurp-root #(slurp (str root "/" %))]
+  (let [slurp-root #(slurp (str root "/" %))]
     {:grammar grammar
      :guide (edn/read-string (slurp-root "desktop/configs/keybindings/bindings.edn"))
-     :kanata (kanata-layers (slurp-root "desktop/kanata.kbd"))
+     :apps (:apps (edn/read-string (slurp-root "desktop/configs/keybindings/remap.edn")))
      :hypr (hypr-binds (slurp-root "desktop/configs/hypr/hyprland.lua"))
      :ghostty-rex (ghostty-keys (slurp-root "desktop/configs/ghostty-rex/ghostty"))
      :ghostty (ghostty-keys (slurp-root "desktop/configs/ghostty/config"))
-     :upstream (if (fs/exists? doom) (leader-descs (slurp doom)) {})
-     :mine (leader-descs (slurp-root "desktop/configs/doom/keybindings.el"))
-     :windows (if (and (fs/exists? evil) (fs/exists? doom-evil)) (window-map (slurp evil) (slurp doom-evil)) {})
-     :notes (edn/read-string (slurp-root "desktop/build/keybindings/reference-notes.edn"))
-     :doom-source (if (fs/exists? doom) "~/.config/emacs/sources/doom+/modules/config/default/+evil-bindings.el" "no installed Doom")}))
+     :notes (edn/read-string (slurp-root "desktop/build/keybindings/reference-notes.edn"))}))

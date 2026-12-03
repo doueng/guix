@@ -19,9 +19,6 @@
          gfx-check {:doc "rexg-render passes Kitty graphics commands with no screen position through to Ghostty, and draws placeholder cells (builds the real binary; seconds)."
                     :requires ([rexg.gfx-check])
                     :task (rexg.gfx-check/-main)}
-         image-check {:doc "Only bb verify's inline image check: a PNG named in bbh's transcript shows in the bbh tab of a real ghostty-rex (T235). Args: [--keep]; REXG_IMAGE=PNG shows that file."
-                      :requires ([rexg.verify])
-                      :task (apply rexg.verify/image-main *command-line-args*)}
          switch-timing {:doc "Only ghostty-rex-verify's switch timing checks: a pi tab with a 24 MB snapshot paints within 300 ms (T210)."
                         :requires ([rexg.verify])
                         :task (rexg.verify/switch-timing-main)}
@@ -42,7 +39,7 @@
          verify:panes {:doc "The windows mode's live checks with rexg-panes drawing every pane window itself (T232 step 4, GHOSTTY_REX_PANES=own), on the hidden display. Args: [--keep]."
                        :requires ([rexg.windows-verify])
                        :task (do (System/setProperty "rexg.panes" "own") (apply rexg.windows-verify/-main *command-line-args*))}
-         compare:panes {:doc "fish, Emacs, jj and pi drawn by Ghostty and by rexg-panes on the hidden display at scale 1.6, captured and compared pixel by pixel (T232 step 4's gate)."
+         compare:panes {:doc "bash, Tern, jj and pi drawn by Ghostty and by rexg-panes on the hidden display at scale 1.6, captured and compared pixel by pixel (T232 step 4's gate)."
                         :requires ([rexg.panes-compare])
                         :task (rexg.panes-compare/-main)}
          verify:chrome {:doc "Only the Chrome pane's live checks (test/rexg/chrome_verify.clj, T240): M-x Chrome: new pane in the windows mode, a Chrome window and no Ghostty window, focus, closing, on the hidden display. Args: [--keep]."

@@ -1,5 +1,5 @@
 #!/usr/bin/env bb
-;; desktop/lib/dusk/session.clj: which Hyprland events reach kanata and the
+;; desktop/lib/dusk/session.clj: which Hyprland events reach keyway and the
 ;; which-key panel, and that the scripts it loads stay quiet as libraries.
 (require '[babashka.classpath :as cp] '[babashka.fs :as fs] '[clojure.test :refer [deftest is run-tests]])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
@@ -8,7 +8,7 @@
 
 (deftest events
   (is (= [[:focus "google-chrome"]] (s/effects "activewindow>>google-chrome,New Tab")))
-  (is (= [[:focus ""]] (s/effects "activewindow>>,")) "no window: kanata goes to base")
+  (is (= [[:focus ""]] (s/effects "activewindow>>,")) "no window: keyway goes to base")
   (is (= [[:submap "local-chrome-t"]] (s/effects "submap>>local-chrome-t")))
   (is (= [[:submap ""]] (s/effects "submap>>")) "leaving a submap hides the panel")
   (is (= [] (s/effects "workspace>>2")))

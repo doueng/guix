@@ -2,7 +2,7 @@
 // themselves from what runs in them, as Herdr and tmux do, a name given by
 // hand stays until cleared, and no Rex ID reaches the chrome (T210). The
 // session has two tabs made without labels, so Rex calls them Window and 8
-// hex digits, each a fish shell in the test HOME.
+// hex digits, each a shell in the test HOME.
 import { always, eventually, next, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 

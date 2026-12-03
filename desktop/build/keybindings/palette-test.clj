@@ -12,12 +12,9 @@
 (alter-var-root #'keyguide/config-path (constantly (constantly "desktop/configs/keybindings/bindings.edn")))
 (def grammar (keyleader/load-grammar))
 
-(deftest editors-win-over-the-shell-that-started-them
+(deftest the-focused-program-is-one-the-palette-knows
   (let [id (fn [ps] (select-keys (palette/program-of ps) [:id :pid]))]
-    (is (= {:id :emacs :pid 7} (id [{:name "fish" :pid 1} {:name ".emacs-31.1-rea" :pid 7}])))
-    (is (= {:id :nvim :pid 3} (id [{:name "nvim" :pid 3}])))
-    (is (= {:id :jjui :pid 4} (id [{:name "jjui" :pid 4}])))
-    (is (= {:id :fish :pid 1} (id [{:name "fish" :pid 1}])))
+    (is (= {:id :jjui :pid 4} (id [{:name "bash" :pid 1} {:name "jjui" :pid 4}])))
     (is (nil? (palette/program-of [{:name "pi" :pid 9}])))))
 
 (def rex-actions
@@ -30,9 +27,7 @@
 
 (deftest the-focused-programs-commands-come-before-the-global-ones
   (let [sources (fn [ctx] (distinct (map :source (entries ctx))))]
-    (with-redefs [palette/fish-entries (constantly [{:label "ls" :source "History" :value "text:ls"}])]
-      (is (= ["History" "Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program {:id :fish} :actions rex-actions})))
-      (is (= ["Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program nil :actions rex-actions}))))
+    (is (= ["Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program nil :actions rex-actions})))
     (is (= ["jjui" "Rex" "Desktop" "Guide" "Chrome"] (sources {:kind :rex :program {:id :jjui} :actions rex-actions})))
     (is (= ["Chrome" "Desktop" "Guide" "Rex"] (sources {:kind :chrome})))
     (is (= "IntelliJ" (first (sources {:kind :idea}))))
@@ -105,7 +100,7 @@
     (testing "Chrome and vimium-cljs shortcuts are sent to Chrome"
       (is (= [{:chord "shift+esc"}] (map #(select-keys % [:chord]) (run-with (:value (row "Task manager")) {:kind :chrome}))))
       (is (= [{:chord "ctrl+shift+e"}] (map #(select-keys % [:chord]) (run-with (:value (row "Side panel: the tab list")) {:kind :chrome})))))
-    (testing "every chord is one ydotool can press"
+    (testing "every chord is one keyway can press"
       (doseq [e (palette/config :chrome) :when (:chord e)]
         (is (seq (keyleader/chord-events (:chord e))) (:chord e)))))
   (testing "pages and tab actions are listed outside Chrome; keys that need Chrome focused are not"
@@ -153,74 +148,17 @@
   (is (= ["29:1" "42:1" "20:1" "20:0" "42:0" "29:0"] (keyleader/chord-events "ctrl+shift+t")))
   (is (= ["29:1" "109:1" "109:0" "29:0"] (keyleader/chord-events "ctrl+pagedown"))))
 
-(deftest an-editor-that-does-not-answer-falls-back-to-the-list
+(deftest closing-the-list-logs-a-cancel
   (let [shown (atom nil) rows (atom [])]
     (with-redefs [keyleader/load-grammar (constantly grammar)
                   keylog/log! (fn [& row] (swap! rows conj (vec row)))
-                  palette/context (constantly {:kind :rex :client "ghostty-rex" :actions rex-actions :program {:id :emacs :pid 42}})
-                  palette/sh-out (constantly nil)
-                  palette/notify! (fn [_] nil)
+                  palette/context (constantly {:kind :rex :client "ghostty-rex" :actions rex-actions :program {:id :jjui :pid 42}})
                   dusk/pick! (fn [prompt entries] (reset! shown [prompt (count entries)]) nil)]
       (palette/open!))
-    (is (= "Emacs" (first @shown)))
+    (is (= "Jjui" (first @shown)))
     (is (pos? (second @shown)))
     (is (= [["cancel" "palette" "Cmd+Space" "Closed the launcher"]] @rows)
         "closing the list logs a cancel")))
-
-(deftest emacs-lists-its-commands-with-the-launcher-rows-after-them
-  (let [asked (atom [])]
-    (with-redefs [keyleader/load-grammar (constantly grammar)
-                  palette/context (constantly {:kind :rex :client "ghostty-rex" :actions rex-actions :program {:id :emacs :pid 42 :name ".emacs-31.1-rea"}})
-                  palette/fish-entries (constantly [{:label "ls" :source "History" :value "text:ls"}])
-                  palette/sh-out (fn [& argv] (swap! asked conj (vec argv)) "t")
-                  dusk/pick! (fn [& _] (throw (ex-info "must not show the list" {})))]
-      (palette/open!))
-    (let [[[cmd s server eval form]] @asked
-          extra (read-string (second (re-matches #"(?s)\(eng/palette-M-x nil (\".*\")\)" form)))
-          rows (clojure.edn/read-string extra)]
-      (is (= ["emacsclient" "-s" "eng-42" "--eval"] [cmd s server eval]))
-      (is (some #(= {:label "New tab" :keys "Alt+Space t n" :value "ext:rex:mx.leader.t_n"} (select-keys % [:label :keys :value])) rows)
-          "Rex's rows come back to palette run")
-      (is (some #(= "Desktop" (:source %)) rows))
-      (is (not-any? #(str/starts-with? (:value %) "ext:text:") rows) "no shell text is typed into Emacs"))))
-
-(deftest an-editor-that-answers-opens-its-own-palette
-  (let [asked (atom [])]
-    (with-redefs [keyleader/load-grammar (constantly grammar)
-                  palette/context (constantly {:kind :rex :program {:id :nvim :pid 42}})
-                  palette/process-tree (constantly ["42"])
-                  palette/process-sockets (constantly ["/tmp/custom.nvim"])
-                  palette/sh-out (fn [& argv]
-                                    (swap! asked conj (vec argv))
-                                    (if (= "getpid()" (last argv)) "42" "1"))
-                  dusk/pick! (fn [& _] (throw (ex-info "must not show the list" {})))]
-      (palette/open!))
-    (is (= [["nvim" "--server" "/tmp/custom.nvim" "--remote-expr" "getpid()"]
-            ["nvim" "--server" "/tmp/custom.nvim" "--remote-expr"
-             "luaeval(\"require('config.palette').open() and 1 or 0\")"]] @asked))))
-
-(deftest nvim-must-acknowledge-opening-and-match-the-target-pid
-  (doseq [reply [nil "0"]]
-    (with-redefs [palette/process-tree (constantly ["42"])
-                  palette/process-sockets (constantly ["/tmp/nvim"])
-                  palette/sh-out (fn [& args] (if (= "getpid()" (last args)) "42" reply))]
-      (is (not (palette/open-nvim! 42)))))
-  (let [calls (atom [])]
-    (with-redefs [palette/process-tree (constantly ["42"])
-                  palette/process-sockets (constantly ["/tmp/wrong-instance"])
-                  palette/sh-out (fn [& args] (swap! calls conj (last args)) "99")]
-      (is (not (palette/open-nvim! 42)))
-      (is (= ["getpid()"] @calls)))))
-
-(deftest a-terminal-nvim-answers-through-its-embedded-server
-  (with-redefs [palette/process-sockets (fn [pid] (if (= "42" pid) ["/run/user/1000/nvim.42.0"] []))
-                palette/sh-out (fn [& argv]
-                                  (case (last argv)
-                                    "/proc/41/task/41/children" "42\n"
-                                    "/proc/42/task/42/children" ""
-                                    "getpid()" "42"
-                                    "1"))]
-    (is (palette/open-nvim! 41))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

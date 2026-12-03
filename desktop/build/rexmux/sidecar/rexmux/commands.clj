@@ -261,7 +261,7 @@ Router sees it as [routed to T12 W3 from rex]."
     :doc "Label each URL, path, hash, UUID, jj change and [bookmark] the focused pane shows; type a label to copy it (a web URL also opens), or Shift and the label to paste it. Alt+Space y, as Super+Y, and Herdr's Ctrl+b f." :needs #{:session-id :block-id}
     :run (fn [_ _] [[:hints/open {}]])}
    {:id :pane/scrollback :title "Copy: the pane's scrollback in the editor" :category "copy" :source :local
-    :doc "Copy mode: the focused pane's whole scrollback in $EDITOR, at the end; search with ? and /, yank with \"+y. Alt+Space e, as Herdr's leader e." :needs #{:session-id :block-id}
+    :doc "Copy mode: the focused pane's whole scrollback in $EDITOR (Tern). Alt+Space e, as Herdr's leader e." :needs #{:session-id :block-id}
     :run (fn [ctx _] (scrollback ctx nil))}
    {:id :pane/search :title "Copy: search the pane's scrollback" :category "copy" :source :local :needs #{:session-id :block-id}
     :args [{:name :text :type "string" :required true}]

@@ -26,8 +26,6 @@
   {:desktop #(or (:nav %) (:desktop %) (:desktop-command %))
    :rex #(or (:nav %) (:rex %))
    :chrome :chrome
-   :nvim #(or (:nav %) (:nvim %))
-   :doom #(or (:nav %) (:doom %))
    :idea #(or (:nav %) (:idea %))})
 
 (defn config-path []
@@ -37,11 +35,11 @@
 
 (def directions #{"left" "down" "up" "right"})
 (def action-keywords {:desktop #{:choose-window}})
-(def binding-fields #{:keys :label :desktop-label :nav :nvim :doom :idea :desktop :desktop-command :chrome :rex :doom-match})
+(def binding-fields #{:keys :label :desktop-label :nav :idea :desktop :desktop-command :chrome :rex :doom-match})
 (def doom-matches #{:exact :analogous :differs})
 
 (def keycodes
-  "Linux key codes for keyway key (or ydotool), by the names chords use."
+  "Linux key codes for keyway key, by the names chords use."
   (merge (zipmap (map str "1234567890") [2 3 4 5 6 7 8 9 10 11])
          (zipmap (map str "qwertyuiop") (range 16 26))
          (zipmap (map str "asdfghjkl") (range 30 39))
@@ -70,9 +68,9 @@
       (not (text? (:label b))) "the label must be nonblank text"
       (and (has? :desktop-label) (not (text? (:desktop-label b)))) "the desktop label must be nonblank text"
       (and (has? :nav) (not (directions (:nav b)))) "nav must be left, down, up or right"
-      (and (has? :nav) (some has? [:nvim :doom :idea :desktop :desktop-command :chrome :rex]))
+      (and (has? :nav) (some has? [:idea :desktop :desktop-command :chrome :rex]))
       "nav already defines every context, so it takes no other action"
-      (some #(and (has? %) (not (text? (get b %)))) [:nvim :doom :idea]) "editor actions must be nonblank text"
+      (and (has? :idea) (not (text? (:idea b)))) "the IntelliJ action must be nonblank text"
       (and (has? :desktop) (has? :desktop-command)) "use either :desktop or :desktop-command"
       (and (has? :desktop) (not (or ((action-keywords :desktop) (:desktop b)) (hypr/valid? (:desktop b)))))
       "desktop must be :choose-window or a dispatcher such as [\"focus\" {:workspace 2}]"

@@ -4,9 +4,9 @@
 
 | Context | Family | Owner |
 | --- | --- | --- |
-| Physical keyboard | Caps held for Ctrl, Caps tapped for Esc, Shift tapped for parentheses, Cmd rewrites | `remap.edn`, run by keyway (`desktop/build/keyway`); `desktop/kanata.kbd` is the fallback |
+| Physical keyboard | Caps held for Ctrl, Caps tapped for Esc, Shift tapped for parentheses, Cmd rewrites | `remap.edn`, run by keyway (`desktop/build/keyway`) |
 | Per-application Cmd chords | The app `remap.edn`'s `:apps` names for the focused window class | `remap.edn`, `desktop/bin/hyprkan` |
-| Synthetic keys and clicks for tests, Workers and the launcher | `keyway key`, `type`, `chord`, `move`, `click` over `/run/keyway.sock` | keyway; ydotool under the fallback |
+| Synthetic keys and clicks for tests, Workers and the launcher | `keyway key`, `type`, `chord`, `move`, `click` over `/run/keyway.sock` | keyway |
 | Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | `hypr/hyprland.lua`, `bbh say` |
 | Desktop discovery | Cmd+/ | `desktop/bin/keyguide` and `bindings.edn` |
 | Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the ghostty-rex sidecar, generated files |
@@ -19,31 +19,31 @@
 | Terminal multiplexer | Alt+Space prefix, Ctrl+digits | Rex through ghostty-rex: `ghostty-rex/config.edn` and `leader.edn` |
 | Copy visible terminal text by hint (tiny-fingers); web URLs also open in Chrome | Cmd+Y from any window | `hypr/keys.lua`, the Rex window's Alt+Space s l; in the windows mode the hub's labels drawn by the Dusk `:window-hints` overlay |
 | Rex terminal window | Ghostty class `dev.engstrand.Rex` | `desktop/bin/mux-terminal`, `desktop/bin/ghostty-rex` |
-| Editor commands | Space leader from `leader.edn`, then native leader keys | Doom, Neovim, IdeaVim |
+| IntelliJ commands | Its native keymap; the palette lists its actions | IntelliJ, `leader.edn`'s `:idea`, `palette.edn` |
 | Web pages | Vimium normal mode and ? help | Vimium extension |
-| Line editing | Native Ctrl and Alt keys | fish and the focused application |
+| Line editing | Native Ctrl and Alt keys | The shell (cljsh or bash) and the focused application |
 
 Caps+Alt provides Ctrl+Alt without reaching for the bottom-left Ctrl key.
-Plain Alt letters belong to applications, not Hyprland. There are three exceptions. Alt+Space is the local prefix, so Emacs M-SPC is not available. Alt+W closes a window everywhere, so Emacs M-w is shadowed. Alt+1..0 focus workspaces 1 to 10 and Alt+Shift+1..0 move the window there, by request, since Cmd+1..9 already switch tabs. Applications lose Alt and Alt+Shift digits: Chrome's Alt+1..9 tab keys, Ghostty's goto_tab, Doom's M-1..M-0 workspace keys (SPC TAB 1..9 remain), Emacs digit-argument (C-u N remains), Emacs M-! M-$ M-% M-& M-( M-) (Doom's :%s and SPC : remain), and IntelliJ's Alt+1..9 tool windows (Goto Action remains).
+Plain Alt letters belong to applications, not Hyprland. There are three exceptions. Alt+Space is the local prefix. Alt+W closes a window everywhere. Alt+1..0 focus workspaces 1 to 10 and Alt+Shift+1..0 move the window there, by request, since Cmd+1..9 already switch tabs. Applications lose Alt and Alt+Shift digits: Chrome's Alt+1..9 tab keys, Ghostty's goto_tab, and IntelliJ's Alt+1..9 tool windows (Goto Action remains).
 Cmd+hjkl remains the existing arrow layer. Cmd+L is not Chrome's address-bar shortcut. In Chrome, Ctrl+L opens the vimium-cljs Vomnibar, even from the address bar, and Alt+D focuses the address bar. Chrome will not give an extension a key its own shortcut uses, so in Chrome Hyprland turns Ctrl+L into Ctrl+Shift+H, the `vomnibar` command's suggested key; other apps get Ctrl+L unchanged.
 Cmd chords can differ per application. See [Application layers](#application-layers).
 
 ## Application layers
 
-keyway owns the keyboard (`desktop/build/keyway`, T259). `remap.edn` turns each Cmd chord into the Linux chord for the same command, such as Cmd+C into Ctrl+Insert. Cmd chords it does not list reach Hyprland as Super chords. kanata, with `desktop/kanata.kbd`, is the fallback; `desktop/build/keyway/README.md` says how to switch.
+keyway owns the keyboard (`desktop/build/keyway`, T259). `remap.edn` turns each Cmd chord into the Linux chord for the same command, such as Cmd+C into Ctrl+Insert. Cmd chords it does not list reach Hyprland as Super chords.
 An application whose native chord differs gets an `[:app ...]` case on the Cmd keys that differ; the others are shared.
-Dusk's bb process follows Hyprland's focus events (`desktop/lib/dusk/session.clj`, with `hyprkan`'s code) and sends keyway the focused window's class (`keyway focus CLASS`), which `:apps` maps to an app, `base` for every other window. Under kanata it sends the layer of the same name. In the river session, riverwm does the same.
+Dusk's bb process follows Hyprland's focus events (`desktop/lib/dusk/session.clj`, with `hyprkan`'s code) and sends keyway the focused window's class (`keyway focus CLASS`), which `:apps` maps to an app, `base` for every other window.
 
 | Window class | Layer | Change |
 | --- | --- | --- |
 | `jetbrains-idea` | `intellij` | Cmd+Shift+Z sends Ctrl+Shift+Z, IntelliJ's redo. Elsewhere it sends Ctrl+Y, which deletes a line in IntelliJ. |
-| `com.mitchellh.ghostty`, `dev.engstrand.Rex` | `terminal` | Cmd+Backspace sends Ctrl+U. Elsewhere it sends Shift+Home then Backspace, and fish ignores Shift+Home. Cmd+Z, Cmd+Shift+Z, Cmd+W and Cmd+T send nothing, so they never suspend Neovim or a job, delete a path component or transpose characters. |
+| `com.mitchellh.ghostty`, `dev.engstrand.Rex` | `terminal` | Cmd+Backspace sends Ctrl+U. Elsewhere it sends Shift+Home then Backspace, which a shell does not read as a selection. Cmd+Z, Cmd+Shift+Z, Cmd+W and Cmd+T send nothing, so they never suspend a job, delete a word or transpose characters. |
 
-Emacs runs inside Ghostty and the Rex window, so Hyprland sees only the terminal's class. A layer cannot single out Emacs or any other terminal program.
+Programs inside Ghostty and the Rex window share the terminal's class, so a layer cannot single out one of them.
 `mux-terminal` starts the Rex window, a Ghostty with its own class. Cmd+Y, Cmd+Return and Cmd+B find it by that class, so they never type into another Ghostty window.
 `hyprkan layer` prints the active app layer. `hyprkan reload` (or `keyway reload`) rereads the remaps without root.
 Hold Left Ctrl, Space and Escape together to free the keyboard if a change breaks typing; press them again to give it back to keyway.
-`bb desktop/build/keybindings/kanata-check.bb` replays chords through kanata's simulator and checks that every app in `remap.edn` is a kanata layer; `cd desktop/build/keyway && bb check` replays the same chords and 1000 random sequences through both and compares them.
+`cd desktop/build/keyway && bb check` builds keyway, checks that `remap.edn` compiles, replays the chord cases in `desktop/build/keyway/chords.bb` and runs the property tests.
 
 ## One leader grammar
 
@@ -51,63 +51,63 @@ Hold Left Ctrl, Space and Escape together to free the keyboard if a change break
 
 | Context | Enter the leader | Space after the leader |
 | --- | --- | --- |
-| Neovim, Doom, IntelliJ | Space in normal mode | Command palette or Goto Action |
 | Rex window (ghostty-rex) | Alt+Space | M-x, every command of the Rex window |
 | Desktop | Cmd+Space | Dusk palette with the desktop leader actions and the guide entries |
+| Chrome | Alt+Space | The palette |
+
+IntelliJ has no leader. The palette lists its `leader.edn` actions under their keys.
 
 The Rex window and the desktop never treat a bare Space as the leader, so typing a space always types a space.
 Alt+Space reaches the Rex window, which reads the leader itself and shows which-key.
-Alt+E in Chrome shows or hides the tab list in the side panel: Hyprland sends Ctrl+Shift+E, vimium-cljs's tab-panel command (`hypr/keys.lua`), which the extension's manifest suggests, so a fresh load gets it. Every other window receives Alt+E unchanged, so Emacs M-e and fish's Alt+E still work.
-Cmd+T in Chrome opens the vimium-cljs Vomnibar in new-tab mode, so the pick opens in a new tab and Escape opens none: kanata turns Cmd+T into Ctrl+T, and Hyprland sends Ctrl+Shift+Y, the extension's vomnibar-new-tab command, when Chrome is focused (`hypr/keys.lua`). Chrome lets no extension take Ctrl+T, hence the detour. Caps+T in Chrome does the same, and every other window gets Ctrl+T unchanged.
+Alt+E in Chrome shows or hides the tab list in the side panel: Hyprland sends Ctrl+Shift+E, vimium-cljs's tab-panel command (`hypr/keys.lua`), which the extension's manifest suggests, so a fresh load gets it. Every other window receives Alt+E unchanged.
+Cmd+T in Chrome opens the vimium-cljs Vomnibar in new-tab mode, so the pick opens in a new tab and Escape opens none: keyway turns Cmd+T into Ctrl+T, and Hyprland sends Ctrl+Shift+Y, the extension's vomnibar-new-tab command, when Chrome is focused (`hypr/keys.lua`). Chrome lets no extension take Ctrl+T, hence the detour. Caps+T in Chrome does the same, and every other window gets Ctrl+T unchanged.
 The desktop leader is a Hyprland submap. It captures the following keys before any application sees them. A panel at the bottom of the screen lists the next keys. Escape or any unbound key cancels.
 Dusk draws the panel. Its bb process follows Hyprland's submap events and shows `keyleader`'s menu for the active submap.
-Release Cmd after Cmd+Space. A key also works with Cmd still held unless kanata rewrites that Cmd chord first, as it does Cmd+W, Cmd+S and Cmd+h/j/k/l.
+Release Cmd after Cmd+Space. A key also works with Cmd still held unless keyway rewrites that Cmd chord first, as it does Cmd+W, Cmd+S and Cmd+h/j/k/l.
 
 Single keys after the leader carry the most frequent actions, as in Doom. Groups hold the rest, one object per letter.
 
 | Keys | Meaning | Contexts |
 | --- | --- | --- |
-| , | Switch buffer, Rex tab, or desktop window | All |
-| ` | Last buffer or window | Neovim, Doom, desktop |
-| . | Find a file, launch an application on the desktop, or choose a Rex session | Doom, IntelliJ, desktop, Rex. Neovim's own Space . finds a file |
-| d | Close the pane | Rex. Doom's SPC d is its debugger group, so editors use w d; Alt+w closes a desktop window |
+| , | Switch IntelliJ file, Rex tab, or desktop window | Desktop, Rex, IntelliJ |
+| ` | Last window | Desktop |
+| . | Find a file, launch an application on the desktop, or choose a Rex session | Desktop, Rex, IntelliJ |
+| d | Close the pane. Alt+w closes a desktop window | Rex |
 | e | Edit scrollback in `$EDITOR`. Alt+E, not the leader, toggles Chrome's tab list | Rex |
-| w h, w j, w k, w l | Focus left, down, up, or right | All |
-| w s, w v | Split below, split right | Editors, Rex |
-| w d | Close the window or pane | Editors, Rex |
-| w m | Maximize or zoom | All |
-| w = | Balance windows | Neovim, Doom |
-| b b | Choose a buffer, Rex tab, or desktop window. In Chrome, search its tabs: keyleader sends Ctrl+Shift+K, vimium-cljs's Search open tabs command (leader.edn `:chrome`) | All |
-| b n, b p | Next or previous buffer, Rex tab, or window in the workspace | All |
-| b d | Close the buffer or Rex tab | Editors, Rex |
-| f s, f r | Save, recent files | Editors |
-| s b | Search the buffer | Editors |
-| c d, c D, c r, c a, c x | Definition, references, rename, code action, diagnostics | Editors |
+| w h, w j, w k, w l | Focus left, down, up, or right | Desktop, Rex |
+| w s, w v | Split below, split right | Rex |
+| w d | Close the pane | Rex |
+| w m | Maximize or zoom | Desktop, Rex, IntelliJ |
+| b b | Choose an IntelliJ file, Rex tab, or desktop window. In Chrome, search its tabs: keyleader sends Ctrl+Shift+K, vimium-cljs's Search open tabs command (leader.edn `:chrome`) | Desktop, Rex, Chrome, IntelliJ |
+| b n, b p | Next or previous IntelliJ tab, Rex tab, or window in the workspace | Desktop, Rex, IntelliJ |
+| b d | Close the IntelliJ tab or Rex tab | Rex, IntelliJ |
+| f s, f r | Save, recent files | IntelliJ |
+| s b | Search the buffer | Rex, IntelliJ |
+| c d, c D, c r, c a, c x | Definition, references, rename, code action, diagnostics | IntelliJ |
 | s l | Copy visible text by hint (tiny-fingers), like Doom's jump to visible link | Rex |
-| o t | Terminal: ghostel, a Snacks terminal, IntelliJ's terminal, or the Rex window | Editors, desktop |
+| o t | Terminal: IntelliJ's terminal or the Rex window | Desktop, IntelliJ |
 | o b, o i | Browser and IntelliJ workspaces | Desktop |
-| p p | Switch project: projectile, IntelliJ recent projects, or the Rex project picker | Doom, IntelliJ, Rex |
-| TAB . | Choose a workspace | Doom, Rex |
-| TAB ` | Last workspace | Doom, Rex, desktop |
+| p p | Switch project: IntelliJ recent projects or the Rex project picker | Rex, IntelliJ |
+| TAB . | Choose a workspace | Rex |
+| TAB ` | Last workspace | Desktop, Rex |
 
-`keyleader --check` rejects a single key that is also a group key. Doom's Treemacs toggle is on its upstream SPC o p and, by request, on SPC e. Ctrl+b f and Ctrl+b Shift+E still work.
+IntelliJ's column lists the `:idea` actions the palette runs. Rows such as w s, whose `:idea` is not an `<Action>(...)`, do not reach it.
+
+`keyleader --check` rejects a single key that is also a group key.
 `keyleader --check` also rejects desktop sequences that differ only by case, because Hyprland submaps cannot tell `c r` from `c R`.
-`reference.html` maps every binding against Doom Emacs; see [Reference](#reference).
+`reference.html` compares every sequence with Doom Emacs's conventions; see [Reference](#reference).
 
 Run `keyleader --check` to validate the table. `make test ONLY=keybindings` also fails when a generated file is stale.
 
 ### Focus falls through to the next layer
 
-Ctrl+h/j/k/l is the same move everywhere. In Neovim, smart-splits moves between windows. In Doom it moves between windows. Both then run keyleader nav at their edge. In a Rex pane, keyleader term-nav forwards the key when the foreground program keeps it under `leader.edn`'s `:terminal :keeps`, and moves between panes otherwise. Vim, Neovim and Emacs keep all four keys, so they can move within their own splits first. Pi keeps Ctrl+j/k/l, fzf keeps Ctrl+j/k for its selection, and shells keep Ctrl+l to clear the screen. Use Alt+Space w h/j/k/l to leave such a pane directly.
+Ctrl+h/j/k/l is the same move everywhere. In a Rex pane, keyleader term-nav forwards the key when the foreground program keeps it under `leader.edn`'s `:terminal :keeps`, and moves between panes otherwise. Vim and Neovim keep all four keys. Pi keeps Ctrl+j/k/l, fzf keeps Ctrl+j/k for its selection, and bash, zsh and cljsh keep Ctrl+l to clear the screen. Use Alt+Space w h/j/k/l to leave such a pane directly.
 Ctrl+k is therefore focus, not kill-line, at a shell prompt.
 At Rex's edge, or from a zoomed pane, focus continues to the next Hyprland window. Ctrl+h no longer acts as Backspace in shells.
-Ctrl+arrows resize the Neovim window. Alt+Space w H/J/K/L resize Rex panes.
+Alt+Space w H/J/K/L resize Rex panes.
 
-Space w h/j/k/l and Ctrl+h/j/k/l move between Neovim or Doom windows first.
-At the editor's edge they run `keyleader nav`. That command focuses the neighboring Rex pane, or the neighboring Hyprland window when the pane is at Rex's edge.
-The Rex window's Alt+Space w h/j/k/l use the same command, so they also continue to Hyprland.
-The desktop leader moves Hyprland windows only, because it cannot see editor windows inside a terminal.
-IntelliJ stops at its own splits. IdeaVim cannot run an external command.
+The Rex window's Alt+Space w h/j/k/l run `keyleader nav`. It focuses the neighboring Rex pane, or the neighboring Hyprland window when the pane is at Rex's edge.
+The desktop leader moves Hyprland windows only, because it cannot see panes inside a terminal.
 
 ### Pick a window by hint
 
@@ -127,16 +127,12 @@ One Dusk palette at the bottom of the screen chooses commands in every applicati
 
 | Where | Key | What it lists | How the choice runs |
 | --- | --- | --- | --- |
-| Any window | Cmd+Space Space | The focused program's commands, then the Rex window's and the desktop's | Where it came from |
-| Doom | M-x, SPC SPC | M-x's commands for the buffer | `execute-extended-command`, so prefix arguments and prompts work |
-| Neovim | SPC SPC | Described mappings and every Ex command | A mapping runs as if typed. An Ex command opens the command line with its name filled in |
-| fish | Ctrl+Space | History, functions and abbreviations | Inserted at the cursor, never run |
+| Any window | Cmd+Space | The focused program's commands, then the Rex window's and the desktop's | Where it came from |
 | Rex window | Alt+Space Space | M-x: leader actions and every other command | the ghostty-rex sidecar |
 
-Cmd+Space runs `desktop/bin/palette`, which only asks the running Dusk for `:palette-open`; Dusk's bb has the palette code loaded and opens the list without starting a new bb that loads it. Without a Dusk the script opens it itself. `palette` decides from the focused window. In the Rex window it reads the focused pane's foreground program from Rex. Emacs and Neovim are asked to open their own palette, Emacs over the server `eng-PID` that `palette.el` starts and Neovim over a socket owned by its PID, including a custom `--listen` path. A fish pane gets its history and functions, inserted with `rex send`. Chrome gets Vimium and Chrome shortcuts and IntelliJ gets IdeaVim `:action` calls, typed once Dusk releases the keyboard. Those two lists live in `palette.edn`. Plain Ghostty windows share one process, so they get the desktop palette.
-Emacs caches command entries and escaped text per buffer, rebuilding after files load or the active keymaps change. Applicability and history are still checked on every opening. A new buffer's first opening can still pay the catalogue-building cost.
+Cmd+Space runs `desktop/bin/palette`, which only asks the running Dusk for `:palette-open`; Dusk's bb has the palette code loaded and opens the list without starting a new bb that loads it. Without a Dusk the script opens it itself. `palette` decides from the focused window. In the Rex window it reads the focused pane's foreground program from Rex. A jjui pane gets jjui's commands from `palette.edn`, inserted with `rex send`. Chrome gets Vimium and Chrome shortcuts and IntelliJ gets `:action` calls, typed once Dusk releases the keyboard. Those two lists live in `palette.edn`; IntelliJ also gets `leader.edn`'s `:idea` actions. Plain Ghostty windows share one process, so they get the desktop palette.
 `dusk.palette` in `desktop/lib` is the client. It sends `{:op :request :name :palette :args {:prompt :entries}}` on Dusk's socket, and Dusk replies with the chosen entry's `:value`. Choices are remembered under `~/.local/state/palette/`.
-Emacs sends compact `[command keys?]` rows with one source label per request. Dusk computes matches only when the query changes. The [palette performance report](../../build/keybindings/palette-performance.md) records the phase timings and benchmark command.
+Dusk computes matches only when the query changes. The [palette performance report](../../build/keybindings/palette-performance.md) records the phase timings and benchmark command.
 
 ## Discovery
 
@@ -145,34 +141,30 @@ Type a group name and press Enter. Select an action with Enter.
 Escape closes without running an action. `.. Back` returns to the groups.
 Entries marked `guide` display advice rather than inject keys into the focused application.
 Window and workspace entries execute their displayed action.
-Closing never asks. Hyprland, Rex, Ghostty and Emacs close windows, panes, tabs and frames straight away. Neovim and Emacs still ask to save unsaved files.
+Closing never asks. Hyprland, Rex and Ghostty close windows, panes and tabs straight away.
 This is an on-demand menu, not an automatic popup after arbitrary application prefixes.
 
-Doom and Neovim show which-key after a 350 ms pause on a prefix.
 The Rex window lists every command with Alt+Space Space. Vimium has native help at ? on supported web pages.
 The global guide remains available on pages where Chrome forbids extensions.
 
 ## Your keybinding log
 
 `keylog` shows the bindings you used, what each did, and which program handled it. Run `keylog` for the last 30, `keylog 100` for more, and `keylog top` for the most used. The file is `~/.local/state/keybindings/keys.tsv`, with one tab-separated row per binding.
-These write to it: every leader sequence in Neovim and Doom, Ctrl+h/j/k/l in Neovim, Doom and Rex, the desktop leader, the Ctrl+Alt desktop bindings, Cmd+F, and choices in Cmd+/ or the palette.
+These write to it: Ctrl+h/j/k/l in Rex, the desktop leader, the Alt+Space local leader, the Ctrl+Alt desktop bindings, Cmd+F, and choices in Cmd+/ or the palette.
 It records bindings and their effects only, never typed text or file names. Native application shortcuts that these configs do not wrap, such as Vimium or IntelliJ keys, are not recorded.
 
-Rows are `TIME PROGRAM KEYS EFFECT KIND 2`, where 2 is the schema version and `desktop/lib/keylog.clj` defines the rest. PROGRAM is a stable lower-case id such as `hyprland`, `rex`, `emacs` or `neovim`; older rows also have `herdr`. KIND is `action` when a binding ran, `leader` when Cmd+Space or Alt+Space starts waiting for keys, `cancel` when a leader or menu closes without acting, and `forward` when a key is passed on, such as Ctrl+l from Rex to fish. A palette choice is one action under the keys that opened the palette. Rows from before 2026-10-26 have four fields; readers treat them as schema 1 and normalise them. Editors log completed bindings only, not Space opening their leader or their palettes.
+Rows are `TIME PROGRAM KEYS EFFECT KIND 2`, where 2 is the schema version and `desktop/lib/keylog.clj` defines the rest. PROGRAM is a stable lower-case id such as `hyprland`, `rex` or `palette`; older rows also have `emacs`, `neovim` and `herdr`. KIND is `action` when a binding ran, `leader` when Cmd+Space or Alt+Space starts waiting for keys, `cancel` when a leader or menu closes without acting, and `forward` when a key is passed on, such as Ctrl+l from Rex to the shell. A palette choice is one action under the keys that opened the palette. Rows from before 2026-10-26 have four fields; readers treat them as schema 1 and normalise them.
 
 `keylog report` weights each binding's cost by how often you used it. Cost is physical key presses, modifiers included, and a Keystroke-Level Model estimate in seconds. It also lists the costliest bindings, longer leader bindings used more than a one-key binding, leader bindings never used, and how often each leader was cancelled. An old Herdr leader row is priced by the chord that opened the leader, so Alt+Space TAB . costs four presses, not Ctrl+b Space's five, and counts for Rex. `--since` and `--until` take dates, so you can compare a period before a redesign with a period after it.
 
 ## Coaching
 
-Doom uses `key-coach.el`. Five repeated eligible Evil motions trigger advice, with a ten-second notification cooldown.
-The coach ignores insert mode, minibuffers, read-only buffers, buffers without files, explicit counts, and macros.
-Space t h toggles it. Space t H shows per-command hint counts for the current session.
-It stores no typed text, file names, or persistent history.
-
-Chrome, fish, and IntelliJ have guidance in the global menu, not automatic habit detection.
+Nothing coaches motions automatically. Chrome, the shell and IntelliJ have guidance in the global menu.
 No global keyboard listener or browser content script has been added.
 
 ## Changed shortcuts
+
+Each reason describes the setup at the time. Emacs, Neovim, IdeaVim and fish have since been removed (T294), and keyway replaced kanata (T259).
 
 | Before | Now | Reason |
 | --- | --- | --- |
@@ -194,18 +186,12 @@ No global keyboard listener or browser content script has been added.
 | Cmd+T in Chrome opens an empty new tab, whose page is the Vomnibar | The Vomnibar over the current page in new-tab mode | Requested (T197). Escape leaves no empty tab, and an open tab can be switched to. Physical Ctrl+T is the same chord, so it changes too |
 | Ctrl+b Space s l copies visible text by hint | Cmd+Y, from any window. s l and Ctrl+b f still work | Yank in two keys. One-key s would clash with the Search group |
 | Ctrl+b Space . was unbound | It chooses a Herdr workspace, like TAB . | `.` opens the main picker in every context |
-| Ctrl+j/k in the bbh transcript move by org heading, Ctrl+k in insert state types a digraph | They move focus | Ctrl+h/j/k/l is focus everywhere. gj, gk, ]h and [h move by heading, as in Doom's evil-org |
 | Herdr Ctrl+b h/j/k/l stop at the last pane | They continue to Hyprland windows | Same behavior as the editors |
-| Neovim and Doom Ctrl+h/j/k/l stop at the last window | They continue to Herdr panes and Hyprland | Same behavior as Space w h/j/k/l |
-| Neovim Space c d shows line diagnostics | Space c d finds the definition, Space c x lists diagnostics | Match Doom and IntelliJ |
-| IntelliJ Space w, b, c follow idea-doom-emacs | They follow `leader.edn` where the table defines them | Same meanings as the editors |
 | Ctrl+b Space f copies text by hint | Ctrl+b Space s l | Doom's SPC f is the file group and SPC s l jumps to a visible link |
 | Alt+Space a a/t/b/i | Alt+Space o a/t/b/i | Doom's SPC o opens terminals and the browser |
 | Alt+Space o a launches an application | Alt+Space . | Two keys for the most used desktop action, like Doom's SPC . |
 | Herdr's Ctrl+b keys in the Herdr window | The same actions under Alt+Space in the Rex window (ghostty-rex) | Herdr was removed (T236). Ctrl+b reaches the shell again |
 | Space c R finds references | Space c D | Doom pairs c d with c D |
-| Doom Space t T toggles vterm | Space o t | Upstream Doom's key. Space e still toggles Treemacs beside Space o p, by request (T153) |
-| IdeaVim Space b b opens recent files | The Switcher | f r already opens recent files |
 | Cmd+Z, Cmd+W and Cmd+T in a terminal send Ctrl+Z, Ctrl+W and Ctrl+T | Nothing | Ctrl+Z suspended Neovim, and fish's vi insert mode has no undo on it |
 | Ctrl+Shift+4 copies a region | Cmd+Shift+4 sends Shift+Print, Cmd+Shift+3 sends Print | Ctrl belongs to applications |
 | Ghostty Ctrl+Enter toggles fullscreen | Ctrl+Enter reaches the program | Ctrl+Alt+f owns fullscreen |
@@ -213,18 +199,18 @@ No global keyboard listener or browser content script has been added.
 | Caps or Shift become modifiers after 500 ms alone | After 200 ms | Ctrl+click and Shift+click lose the modifier until then |
 | Cmd+F sends Ctrl+F, find | Cmd+F picks a window by hint. Ctrl+F (Caps+F) still finds in Chrome, and Vimium has / | One key for window hints in every application |
 
-Rex has no Ctrl+b prefix, so Ctrl+b reaches the shell or Emacs there. Its prefixed keys are `leader.edn` rows with `:rex` or `:nav`, under Alt+Space.
+Rex has no Ctrl+b prefix, so Ctrl+b reaches the shell there. Its prefixed keys are `leader.edn` rows with `:rex` or `:nav`, under Alt+Space.
 Cmd+n still sends a bbh composer message. This existing local override is not a new-window command in that buffer.
 
 ## Reference
 
-`reference.html` is a single page that lists every binding by layer, compares the shared leader with Doom Emacs's `SPC` tree, and records the open inconsistencies. The comparison shows each binding's `:doom-match` from `leader.edn`, and `review-test.clj` fails when a sequence Doom binds has none. `bb desktop/build/keybindings/generate.bb` regenerates it from `leader.edn`, `bindings.edn`, `kanata.kbd`, `ghostty-rex/ghostty`, `hyprland.lua` and the installed Doom's `+evil-bindings.el`.
+`reference.html` is a single page that lists every binding by layer and keyway's apps from `remap.edn`, compares the shared leader with Doom Emacs's `SPC` conventions, and records the open inconsistencies. The comparison shows each binding's `:doom-match` from `leader.edn`, recorded by hand. `bb desktop/build/keybindings/generate.bb` regenerates it from `leader.edn`, `bindings.edn`, `remap.edn`, `ghostty/config`, `ghostty-rex/ghostty`, `hyprland.lua` and `reference-notes.edn`.
 
 ## Maintenance
 
-`leader.edn` owns the leader sequences. `desktop/build/keybindings/generate.bb` writes the Neovim, Doom, IdeaVim, and Hyprland leader files from it.
+`leader.edn` owns the leader sequences. `desktop/build/keybindings/generate.bb` writes `hypr/leader.lua` from it.
 Hyprland reads `hypr/hyprland.lua`. Dispatchers are data such as `["focus" {:direction "left"}]`, and `desktop/lib/hypr/dispatch.clj` renders them for the Lua config and for `hyprctl dispatch`.
-`bindings.edn` owns the direct Ctrl+Alt bindings and the Cmd+/ guide entries.
+`bindings.edn` owns the direct Ctrl+Alt bindings and the Cmd+/ guide entries. The generator writes `hypr/keybindings.lua` from it.
 Application-specific keymaps remain native configuration. Guide entries do not claim to be an exhaustive inventory.
 `make test ONLY=keybindings` compares every generated file with its source. Its `test.clj` also fails when `hyprland.lua` binds a Cmd chord that `bindings.edn` does not list.
 See [the installation instructions](install.md) to regenerate bindings or install Vimium aliases.
