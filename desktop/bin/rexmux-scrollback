@@ -14,17 +14,28 @@
   "The editor's argv for FILE, at the end, searching back for TEXT if given."
   [editor file text]
   (if (re-find #"(^|/)n?vim?$" editor)
-    (cond-> [editor "-R" "-c" "normal! G$"]
+    (cond-> [editor "-R" "-n" "-i" "NONE"
+             "-c" "setlocal noundofile nobackup bufhidden=wipe"
+             "-c" "normal! G$"]
       (seq text) (into ["-c" (str "let @/ = " (vim-string (str "\\V" (str/replace text "\\" "\\\\"))))
                         "-c" "set hlsearch" "-c" "call search(@/, 'bW')"])
       true (conj file))
     [editor file]))
+
+(defn prune-stale-files!
+  "Remove orphaned /tmp/rexmux-scrollback-*.txt files older than an hour."
+  []
+  (let [cutoff (- (System/currentTimeMillis) (* 60 60 1000))]
+    (doseq [f (try (fs/glob "/tmp" "rexmux-scrollback-*.txt") (catch Exception _ []))
+            :when (< (.toMillis (fs/last-modified-time f)) cutoff)]
+      (fs/delete-if-exists f))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (let [[session block text] *command-line-args*
         _ (when-not (and session block)
             (binding [*out* *err*] (println "usage: rexmux-scrollback SESSION BLOCK [TEXT]"))
             (System/exit 2))
+        _ (prune-stale-files!)
         file (str (fs/create-temp-file {:prefix "rexmux-scrollback-" :suffix ".txt"}))
         {:keys [exit out err]} (p/sh "rex" "capture" "-s" session "-b" block "--unwrap" "--trim")]
     (when-not (zero? exit)
