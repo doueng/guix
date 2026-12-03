@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="What negotiates crypto in the laptop, builder and services; what is ML-KEM now, what changed (Tailscale 1.106.3, ML-DSA hybrid host keys offered) and what stays classical upstream.">
+<meta name="bbh-doc" content="T296">
+<title>Post-quantum crypto across your setup</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Post-quantum crypto across your setup</h1>
+
+<p class=sub>T296 · 3 December 2026 · what negotiates or uses cryptography in your setup, what is post-quantum now, what I changed, how each row was checked, and what stays classical and why.</p>
+<nav><a href=#why>Why</a><a href=#summary>Summary</a><a href=#changed>Changed</a><a href=#table>Inventory</a><a href=#classical>Still classical</a><a href=#you>Your steps</a><a href=#check>Re-check</a></nav>
+
+<h2 id=why>Why now, and what the guidance asks</h2>
+<p>The joint ONCD, NSA and CISA statement of 2 December 2026 says frontier AI models have found weaknesses in <i>some</i> cryptography in current use. It calls the threat not immediate or widespread, but asks industry to upgrade quickly, under Executive Order 14412 (June 2026) on post-quantum readiness. It names no algorithms. The standards it points toward are NIST's: ML-KEM (FIPS 203) for key exchange and ML-DSA (FIPS 204) for signatures, deployed as <b>hybrids</b> with X25519 or Ed25519. A hybrid stays as strong as the classical half if the new half turns out weak, and protects against <i>harvest now, decrypt later</i> if the classical half falls.</p>
+<p class=cite>https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities</p>
+<div class=card><b>Two kinds of exposure.</b> Key exchange is the urgent one: traffic recorded today can be decrypted later, so it has to be PQ now. Signatures (host keys, commit and package signing) only matter against an attacker who can forge them at the time of use, so they can follow once the tools support them.</div>
+
+<svg viewBox='0 0 640 150' role=img aria-label='The client lists groups in order; the server picks the first it supports'>
+<rect x=10 y=20 width=230 height=110 rx=10 fill='#e6f0f5' stroke='#2f6f8f'/><text x=125 y=44 text-anchor=middle font-weight=700 fill='#2f6f8f'>client offers, in order</text>
+<text x=30 y=70 font-size=14>1. mlkem768x25519 / X25519MLKEM768</text><text x=30 y=92 font-size=14>2. sntrup761x25519</text><text x=30 y=114 font-size=14>3. x25519 (classical fallback)</text>
+<rect x=400 y=20 width=230 height=110 rx=10 fill='#e4f3ea' stroke='#2e7d4f'/><text x=515 y=44 text-anchor=middle font-weight=700 fill='#2e7d4f'>server</text>
+<text x=420 y=72 font-size=14>takes the client's first</text><text x=420 y=92 font-size=14>choice that it supports</text><text x=420 y=116 font-size=13 fill='#5d6678'>its own order is ignored</text>
+<line x1=245 y1=75 x2=395 y2=75 stroke='#1c2230' stroke-width=2 marker-end='url(#a)'/><defs><marker id=a viewBox='0 0 10 10' refX=9 refY=5 markerWidth=7 markerHeight=7 orient=auto><path d='M0,0L10,5L0,10z'/></marker></defs>
+</svg>
+<p>In SSH and TLS 1.3 the <b>client's</b> preference decides the key exchange. So 'prefer PQ with a classical fallback' is a property of each client (OpenSSH, libssh, OpenSSL, GnuTLS, BoringSSL, Go), and the server only has to support the hybrid. That's why setting <code>KexAlgorithms</code> in sshd would change nothing here, and I left it out.</p>
+
+<h2 id=summary>Summary</h2>
+<div class='card good'><b>Already post-quantum, measured:</b> every SSH connection (laptop sshd, builder OpenSSH and Tailscale SSH, GitHub, guix offload) uses <code>mlkem768x25519-sha256</code>. Every HTTPS endpoint you run (bbh web, Socratic, system-design-prep, Rex, the reader and second-brain on the builder, the GitHub Pages sites) uses <code>X25519MLKEM768</code>, and so do Chrome, the Python suggester, Guix's substitute servers and Codeberg.</div>
+<div class='card warn'><b>Changed:</b> (1) Tailscale 1.104.5 → 1.106.3. That release adds ML-KEM-768 to WireGuard handshakes (Noise IKhfs), the one layer that was classical with a fix available. (2) sshd on the laptop and the builder now also offers the hybrid ML-DSA-44+Ed25519 host key, which you chose as 'server only'. Both take effect after you run <code>make switch</code>, a builder deploy and an sshd restart; Tailscale also needs the iPhone app updated.</div>
+<div class='card bad'><b>Still classical, no supported switch:</b> curl and Guix's own HTTPS (GnuTLS without leancrypto), the reader worker's outbound fetches (workerd), github.com's web/API TLS, and every signature: SSH user keys, Guix channel and substitute signing. Upstream status for each is below.</div>
+
+<h2 id=changed>What changed in the guix repo</h2>
+<ul>
+<li><code>modules/engstrand/packages/tailscale.scm</code>: 1.104.5 → 1.106.3. The hash matches the one pkgs.tailscale.com publishes (<code>d02e9106…f4f2cb</code>). The same package runs on the laptop and the builder.</li>
+<li><code>modules/engstrand/features/remote-access.scm</code> (laptop) and <code>modules/engstrand/system/builder.scm</code> (builder :2222): <code>HostKeyAlgorithms +ssh-mldsa44-ed25519@openssh.com</code>. The <code>+</code> appends to the defaults and removes nothing. Guix's activation runs <code>ssh-keygen -A</code>, which makes <code>/etc/ssh/ssh_host_mldsa44_ed25519_key</code> where it's missing (the laptop already has one). Tested on a throwaway sshd: a client that asks only for the hybrid gets it, and a default client still gets <code>ssh-ed25519</code>, so known_hosts and guix offload's pinned Ed25519 host key keep working.</li>
+<li><code>desktop/build/pq/check.bb</code>: a live check that performs the handshake to each endpoint below and fails on a classical one. It is a <code>make verify</code> rule named <code>post-quantum</code> in <code>checks.edn</code>.</li>
+<li>This page.</li>
+</ul>
+<p>No other repo needs a change. Your servers all terminate TLS in Tailscale serve (Go's crypto/tls, which has preferred X25519MLKEM768 since Go 1.24) or on GitHub Pages. The reader, second-brain, Socratic and bbh only speak plain HTTP on loopback behind it.</p>
+
+<h2 id=table>Inventory</h2>
+<div class=table><table>
+<tr><th>Where</th><th>Software</th><th>Measured</th><th>Status</th></tr>
+<tr><td>SSH into the laptop (sshd :22)</td><td>OpenSSH 10.5</td><td><code>mlkem768x25519-sha256</code></td><td>PQ by default since OpenSSH 10.0, classical fallback kept</td></tr>
+<tr><td>SSH into the builder (:2222: deploy, prebuild, offload, second-brain push)</td><td>OpenSSH 10.5</td><td><code>mlkem768x25519-sha256</code></td><td>PQ</td></tr>
+<tr><td>Tailscale SSH on the builder (:22)</td><td>Go x/crypto/ssh in tailscaled</td><td><code>mlkem768x25519-sha256</code></td><td>PQ</td></tr>
+<tr><td>git and jj over SSH to GitHub</td><td>OpenSSH client → GitHub</td><td><code>mlkem768x25519-sha256</code></td><td>PQ</td></tr>
+<tr><td>guix offload to the builder</td><td>guile-ssh / libssh 0.12</td><td><code>mlkem768x25519-sha256</code> (libssh debug log)</td><td>PQ</td></tr>
+<tr><td>bbh web :8443, system-design-prep :8444, Socratic :8445</td><td>Tailscale serve (Go TLS)</td><td><code>X25519MLKEM768</code></td><td>PQ</td></tr>
+<tr><td>Rex phone API (rex.&lt;tailnet&gt;)</td><td>Rex's embedded tsnet</td><td><code>X25519MLKEM768</code></td><td>PQ</td></tr>
+<tr><td>Reader on the builder :443, second-brain :8443</td><td>Tailscale serve on the builder</td><td><code>X25519MLKEM768</code></td><td>PQ</td></tr>
+<tr><td>Personal site and explainer pages (doueng.github.io, /tern, /fastbb)</td><td>GitHub Pages (Fastly)</td><td><code>X25519MLKEM768</code></td><td>PQ</td></tr>
+<tr><td>Browser</td><td>Chrome 158 (flatpak)</td><td><code>kex=X25519MLKEM768</code> on Cloudflare's trace page, headless with its own profile</td><td>PQ by default since Chrome 131; no policy turns it off</td></tr>
+<tr><td>Reader's suggester, and Python generally</td><td>Guix Python 3.12 with OpenSSL 3.5.7</td><td><code>kex=X25519MLKEM768</code></td><td>PQ (OpenSSL 3.5 makes it the default)</td></tr>
+<tr><td>Tailnet itself (laptop ↔ builder ↔ phone, guix publish :8080 rides inside it)</td><td>WireGuard in tailscaled</td><td>1.104.5: Curve25519 only</td><td><b>Changed</b>: 1.106.3 adds ML-KEM-768 between peers that both run it</td></tr>
+<tr><td>curl, guix pull and substitute downloads</td><td>GnuTLS 3.8.13 (Guix build)</td><td><code>kex=X25519</code></td><td>Classical: see below</td></tr>
+<tr><td>Reader's feed fetching</td><td>workerd (wrangler dev) outbound fetch</td><td><code>kex=X25519</code></td><td>Classical: see below</td></tr>
+<tr><td>gh, jj/git over HTTPS to github.com</td><td>GitHub's TLS front end</td><td><code>X25519</code> (with OpenSSL 3.5 as client)</td><td>Classical, GitHub's side</td></tr>
+<tr><td>Guix substitute servers, Codeberg</td><td>their front ends</td><td><code>X25519MLKEM768</code> (OpenSSL client)</td><td>Ready on their side; Guix's GnuTLS client doesn't ask for it</td></tr>
+<tr><td>Commit signing (jj/git)</td><td>none configured</td><td>no signing key; GitHub has neither GPG nor SSH signing keys for doueng</td><td>Nothing to migrate</td></tr>
+<tr><td>GnuPG</td><td>GnuPG 2.5.21, libgcrypt 1.12.2</td><td>no keys in use</td><td>Kyber (ML-KEM) encryption subkeys work; no ML-DSA signatures yet</td></tr>
+<tr><td>SSH host and user keys</td><td>Ed25519 in use; ML-DSA-44+Ed25519 hybrid host key</td><td>default clients: <code>ssh-ed25519</code>; the hybrid is not offered until the switch</td><td><b>Changed</b>: sshd offers the hybrid too; clients still prefer the Ed25519 key they pinned</td></tr>
+<tr><td>Guix channel authentication and substitute signatures</td><td>OpenPGP (EdDSA/RSA) and Ed25519 ACL keys</td><td><code>/etc/guix/acl</code>: three Ed25519 keys</td><td>Classical: no PQ in Guix</td></tr>
+</table></div>
+
+<h2 id=classical>Still classical, and the upstream status</h2>
+<h3>GnuTLS: curl, guix pull, guix substitute</h3>
+<p>GnuTLS has offered X25519MLKEM768 since 3.8.9, but only when built against <b>leancrypto</b>. Guix's gnutls 3.8.13 is built without it: the library contains no ML-KEM code, and leancrypto is not packaged in Guix. Fixing it means packaging leancrypto and rebuilding gnutls, which sits near the root of the package graph, so it belongs upstream in Guix, not in this config. The servers are ready (bordeaux, ci and Codeberg all negotiate X25519MLKEM768 with OpenSSL), so the fix is client-only. Meanwhile, substitutes are still authenticated by their signatures, and the HTTPS is only for confidentiality of which store items you fetch.</p>
+<h3>workerd (the reader's outbound fetch)</h3>
+<p>workerd's <code>TlsOptions</code> has no key-share or group setting, and its client uses BoringSSL's defaults through KJ, so it offers X25519 only. Upstream issue, open: https://github.com/cloudflare/workerd/issues/9007 (Support hybrid post-quantum key exchange for outbound TLS). The reader's own page is PQ because Tailscale serve fronts it.</p>
+<h3>github.com</h3>
+<p>Git over SSH to GitHub is PQ, but github.com's HTTPS (web, API, <code>gh</code>, HTTPS clones) still negotiates X25519. That's GitHub's side; GitHub Pages already uses PQ. Prefer SSH remotes for pushes.</p>
+<h3>Tailscale nodes that are not tailscaled</h3>
+<p>Rex embeds its own Tailscale node, built from <code>tailscale.com v1.105.0-pre</code> (18 November). Whether that build already contains the ML-KEM handshake depends on Rex upstream: a Rex release built on tailscale ≥ 1.106.3 settles it. The iPhone app needs 1.106.3 or later from the App Store. A WireGuard handshake is hybrid only when both peers support it, and otherwise falls back to the classical one.</p>
+<h3>Signatures</h3>
+<ul>
+<li><b>SSH keys.</b> OpenSSH 10.5 supports the hybrid <code>ssh-mldsa44-ed25519@openssh.com</code>, but neither sshd nor ssh enables it by default. Both servers now offer it. Your clients still verify the host with Ed25519 until you choose to migrate: put <code>HostKeyAlgorithms ^ssh-mldsa44-ed25519@openssh.com</code> in <code>~/.ssh/config</code> and let <code>UpdateHostKeys</code> learn the new keys. That rewrites known_hosts, so it's your call. Your login keys stay Ed25519: GitHub accepts no ML-DSA keys for authentication or signing, and libssh (guix offload) has no ML-DSA either.</li>
+<li><b>GnuPG.</b> You have no OpenPGP key, so nothing to migrate. If you make one, <code>gpg --quick-gen-key 'Name &lt;mail&gt;' ed25519 sign</code> followed by <code>gpg --quick-add-key FPR ky768_cv25519 encr</code> gives an Ed25519 signing key with a hybrid ML-KEM-768+X25519 encryption subkey. I tested that in a throwaway keyring. GnuPG 2.5.21 lists no ML-DSA, so signatures stay classical.</li>
+<li><b>Commit signing.</b> Not configured. Turning it on today would mean Ed25519, a classical signature, so it's a separate decision from this one.</li>
+<li><b>Guix.</b> Channel authentication uses Guix's own OpenPGP reader, which knows RSA, DSA, ECDSA and EdDSA. Substitute and <code>guix publish</code> signatures are Ed25519 sexps. Neither has a PQ algorithm upstream.</li>
+</ul>
+
+<h2 id=you>What you need to run</h2>
+<ol>
+<li>Laptop: <code>make switch</code> (tailscaled on 1.106.3, the new sshd line); I didn't run it (T292). Then <code>sudo herd restart ssh-daemon</code> if <code>make status</code> still lists it. sshd is inetd-style, so open sessions survive the restart.</li>
+<li>Builder: <code>make builder ACTION=deploy</code>, the same two changes on the builder, then restart its <code>ssh-daemon</code> the same way. Tailscale SSH on :22 stays as a second way in. <code>make prebuild</code> first if you want the builds done there.</li>
+<li>iPhone: update the Tailscale app to 1.106.3 or later.</li>
+<li>Then <code>bb desktop/build/pq/check.bb</code>: the Tailscale and both ML-DSA host key rows turn ok.</li>
+</ol>
+
+<h2 id=check>How it was checked, and how to re-check</h2>
+<ul>
+<li>SSH: <code>ssh -vv</code> to each host with <code>PreferredAuthentications=none</code>, read off <code>kex: algorithm</code>. For offload, a guile-ssh session from <code>guix repl</code> with libssh logging read off <code>ssh_kex_select_methods: Negotiated mlkem768x25519-sha256</code>.</li>
+<li>TLS servers: <code>openssl s_client -brief</code> (OpenSSL 3.5.9) read off <code>Negotiated TLS1.3 group</code>.</li>
+<li>TLS clients: Cloudflare's https://www.cloudflare.com/cdn-cgi/trace reports the <code>kex</code> each client got. curl, Guix's Python, workerd (a throwaway worker) and Chrome (headless, own profile) each fetched it.</li>
+<li>Tailscale: version against the changelog entry for 1.106.3 (https://tailscale.com/changelog), and the tarball hash against https://pkgs.tailscale.com/stable/tailscale_1.106.3_arm64.tgz.sha256</li>
+</ul>
+<pre><code>bb desktop/build/pq/check.bb        # or: make verify ONLY=post-quantum</code></pre>
+
+</main></body></html>

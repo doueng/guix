@@ -8,14 +8,14 @@
 (define-public tailscale
   (package
     (name "tailscale")
-    (version "1.104.5")
+    (version "1.106.3")
     (source
      (origin
        (method url-fetch)
        (uri (string-append "https://pkgs.tailscale.com/stable/tailscale_"
                            version "_arm64.tgz"))
        (sha256
-        (base32 "0v1v9630hjbs16hw3y06w0shbsij5b73ghmj0kjs28shwbkb0079"))))
+        (base32 "1jzjyhp40pbaplvmk7gqqanha294vc3d807w3h1vd36bkw392bnh"))))
     (build-system copy-build-system)
     (supported-systems '("aarch64-linux"))
     (arguments

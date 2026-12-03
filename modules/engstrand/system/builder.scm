@@ -114,7 +114,8 @@ to your address."
                         (port-number (if bootstrap? 22 %builder-ssh-port))
                         (permit-root-login 'prohibit-password)
                         (password-authentication? #f)
-                        (extra-content "ClientAliveInterval 30\nClientAliveCountMax 4\n")
+                        ;; Also offer the hybrid ML-DSA-44+Ed25519 host key (T296).
+                        (extra-content "ClientAliveInterval 30\nClientAliveCountMax 4\nHostKeyAlgorithms +ssh-mldsa44-ed25519@openssh.com\n")
                         (authorized-keys
                          (append (authorized '(("root" "deploy.pub")
                                                ("prebuild" "deploy.pub")

@@ -13,4 +13,6 @@
                    (permit-root-login #f)
                    (password-authentication? #f)
                    (allow-empty-passwords? #f)
-                   (extra-content "AllowUsers engstrand\n"))))))
+                   ;; Also offer the hybrid ML-DSA-44+Ed25519 host key that ssh-keygen -A
+                   ;; makes; clients that pinned Ed25519 keep using it (T296).
+                   (extra-content "AllowUsers engstrand\nHostKeyAlgorithms +ssh-mldsa44-ed25519@openssh.com\n"))))))

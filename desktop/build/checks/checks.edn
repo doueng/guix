@@ -25,6 +25,13 @@
            "desktop/bin/reader-push"]
    :checks ["make lint" "bb desktop/build/builder/test.bb"]
    :slow ["make builder"]}
+  {:name "post-quantum"
+   :paths ["desktop/build/pq/**" "modules/engstrand/packages/tailscale.scm" "modules/engstrand/features/tailscale.scm"
+           "modules/engstrand/features/remote-access.scm" "modules/engstrand/system/builder.scm"
+           "docs/post-quantum.html"]
+   :checks ["make lint"]
+   ;; Live: SSH and TLS handshakes to every endpoint we run negotiate ML-KEM (T296).
+   :slow ["bb desktop/build/pq/check.bb"]}
   {:name "obs"
    :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/build/obs/**" "modules/engstrand/features/obs.scm"
            "desktop/pi/agent/skills/obs/**"]
