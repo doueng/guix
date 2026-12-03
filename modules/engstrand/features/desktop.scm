@@ -1,6 +1,7 @@
 (define-module (engstrand features desktop)
   #:use-module (engstrand asahi home-sound)
   #:use-module (engstrand features packages)
+  #:use-module (engstrand features shepherd)
   #:use-module (engstrand packages bluetui)
   #:use-module (engstrand packages ghostty)
   #:use-module (engstrand packages hex)
@@ -12,7 +13,6 @@
   #:use-module (guix gexp)
   #:use-module (gnu services)
   #:use-module (gnu services desktop)
-  #:use-module (gnu services shepherd)
   #:export (feature-familiar-desktop))
 
 (define %desktop-home-packages
@@ -32,27 +32,26 @@
                  "wtype"))))
 
 (define %desktop-system-packages
-  (append
-   (map specification->package
-        '("bluez"
-          "hyprland"
-          ;; A second session at the greeter, run by desktop/configs/river/init.
-          "river"
-          "polkit-gnome"
-          "grim"
-          "slurp"
-          "libnotify"
-          "font-dejavu"
-          "font-et-book"
-          "font-jetbrains-mono"
-          "font-google-noto-emoji"
-          "adwaita-icon-theme"))))
+  (map specification->package
+       '("bluez"
+         "hyprland"
+         ;; A second session at the greeter, run by desktop/configs/river/init.
+         "river"
+         "polkit-gnome"
+         "grim"
+         "slurp"
+         "libnotify"
+         "font-dejavu"
+         "font-et-book"
+         "font-jetbrains-mono"
+         "font-google-noto-emoji"
+         "adwaita-icon-theme")))
 
 ;; Full path: Hyprland's PATH lacks ~/.local/bin and reconfigure evaluates this as root.
 ;; Hand-written because xdg-desktop-entry would spell MimeType as Mimetype.
 (define %oilfm-desktop-file
   (plain-file "oilfm.desktop"
-              (string-append "[Desktop Entry]
+              "[Desktop Entry]
 Type=Application
 Name=oilfm
 GenericName=File Manager
@@ -63,11 +62,11 @@ Terminal=false
 Categories=System;FileTools;FileManager;
 MimeType=inode/directory;
 StartupWMClass=oilfm
-")))
+"))
 
 (define %view-desktop-file
   (plain-file "view.desktop"
-              (string-append "[Desktop Entry]
+              "[Desktop Entry]
 Type=Application
 Name=Markdown Viewer
 Comment=Render markdown and open it in Chrome with live reload
@@ -77,7 +76,7 @@ Terminal=false
 NoDisplay=true
 Categories=Utility;
 MimeType=text/markdown;text/x-markdown;
-")))
+"))
 
 (define %home-desktop-entries
   (simple-service 'familiar-desktop-entries home-xdg-data-files-service-type
@@ -109,24 +108,11 @@ MimeType=text/markdown;text/x-markdown;
 
 (define %clipboard-history-service
   (simple-service 'familiar-clipboard-history home-shepherd-service-type
-    (list (shepherd-service
-           (provision '(clipboard-history))
-           (documentation "Record the Wayland clipboard history with cliphist.")
-           (respawn? #t)
-           (respawn-limit #~'(5 . 60))
-           (respawn-delay 5)
-           (start #~(lambda ()
-                      (let ((home (getenv "HOME")))
-                        ((make-forkexec-constructor
-                          (list (string-append home "/.local/bin/clipboard-history") "watch")
-                          #:environment-variables
-                          (cons* (string-append "PATH=" home "/.guix-home/profile/bin"
-                                                ":/run/current-system/profile/bin")
-                                 (filter (lambda (variable)
-                                           (not (string-prefix? "PATH=" variable)))
-                                         (default-environment-variables)))
-                          #:log-file (string-append home "/.local/state/clipboard-history.log"))))))
-           (stop #~(make-kill-destructor))))))
+    (list (home-forkexec-service
+           'clipboard-history
+           '("~/.local/bin/clipboard-history" "watch")
+           "Record the Wayland clipboard history with cliphist."
+           #:respawn-delay 5))))
 
 (define (feature-familiar-desktop)
   (feature-package-set
@@ -136,7 +122,10 @@ MimeType=text/markdown;text/x-markdown;
    #:system-services (list (service bluetooth-service-type
                                     (bluetooth-configuration (auto-enable? #t))))
    #:home-services (list (service home-dbus-service-type)
-                         (service home-pipewire-service-type)
+                         (service home-pipewire-service-type
+                                  (home-pipewire-configuration
+                                   (pipewire-debug "W")
+                                   (wireplumber-debug "W")))
                          %home-mime-service
                          %home-desktop-entries
                          %home-user-dirs-service

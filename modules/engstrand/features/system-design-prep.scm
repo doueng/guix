@@ -1,35 +1,19 @@
 (define-module (engstrand features system-design-prep)
   #:use-module (engstrand features packages)
+  #:use-module (engstrand features shepherd)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu services)
-  #:use-module (gnu services shepherd)
-  #:use-module (guix gexp)
   #:export (feature-familiar-system-design-prep))
 
 (define %system-design-prep-service
   (simple-service 'familiar-system-design-prep home-shepherd-service-type
-    (list (shepherd-service
-           (provision '(system-design-prep))
-           (documentation "The system design prep flashcard PWA, published to the tailnet.")
-           (respawn? #t)
-           (respawn-limit #~'(5 . 60))
-           (respawn-delay 2)
-           (start #~(lambda ()
-                      (let ((home (getenv "HOME")))
-                        ((make-forkexec-constructor
-                          (list (string-append home "/.guix-home/profile/bin/python3")
-                                "-m" "http.server" "8790" "--bind" "127.0.0.1"
-                                "--directory"
-                                (string-append home "/projects/system-design-prep/app"))
-                          #:environment-variables
-                          (cons* (string-append "PATH=" home "/.guix-home/profile/bin"
-                                                ":/run/current-system/profile/bin")
-                                 "PYTHONUNBUFFERED=1"
-                                 (filter (lambda (variable)
-                                           (not (string-prefix? "PATH=" variable)))
-                                         (default-environment-variables)))
-                          #:log-file (string-append home "/.local/state/system-design-prep.log"))))))
-           (stop #~(make-kill-destructor))))))
+    (list (home-forkexec-service
+           'system-design-prep
+           '("~/.guix-home/profile/bin/python3"
+             "-m" "http.server" "8790" "--bind" "127.0.0.1"
+             "--directory" "~/projects/system-design-prep/app")
+           "The system design prep flashcard PWA, published to the tailnet."
+           #:extra-env '(("PYTHONUNBUFFERED" . "1"))))))
 
 (define (feature-familiar-system-design-prep)
   (feature-package-set

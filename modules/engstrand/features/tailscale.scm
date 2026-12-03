@@ -1,5 +1,6 @@
 (define-module (engstrand features tailscale)
   #:use-module (engstrand features packages)
+  #:use-module (engstrand features shepherd)
   #:use-module (engstrand packages tailscale)
   #:use-module (gnu packages base)
   #:use-module (gnu packages dns)
@@ -8,6 +9,7 @@
   #:use-module (gnu services)
   #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
+  #:use-module (ice-9 match)
   #:export (feature-familiar-tailscale %tailscale-service tailscale-one-shot))
 
 (define %tailscale-service
@@ -47,42 +49,34 @@
 (define (tailscale-one-shot name documentation . arguments)
   "Return a one-shot Shepherd service NAME that runs `tailscale ARGUMENTS...'
 once tailscaled answers, for settings such as `set --ssh' or `serve' that
-tailscaled keeps in its state and that this restates at boot and deploy."
-  (shepherd-service
-   (provision (list name))
-   (requirement '(tailscaled))
-   (one-shot? #t)
-   (documentation documentation)
-   (start #~(lambda _
-              (let loop ((tries 30))
-                (cond ((zero? (system* #$(file-append tailscale "/bin/tailscale")
-                               #$@arguments))
-                       #t)
-                      ((> tries 1) (sleep 1) (loop (- tries 1)))
-                      (else #f)))))))
+tailscaled keeps in its state and that this restates at boot and deploy.
+Pass #:requirement REQ before the arguments to override '(tailscaled)."
+  (match arguments
+    ((#:requirement requirement . args)
+     (shepherd-service
+      (provision (list name))
+      (requirement requirement)
+      (one-shot? #t)
+      (documentation documentation)
+      (start #~(lambda _
+                 (let loop ((tries 30))
+                   (cond ((zero? (system* #$(file-append tailscale "/bin/tailscale")
+                                          #$@args))
+                          #t)
+                         ((> tries 1) (sleep 1) (loop (- tries 1)))
+                         (else #f)))))))
+    (args
+     (apply tailscale-one-shot name documentation #:requirement '(tailscaled) args))))
 
 (define %taildrop-receive-service
   (simple-service 'familiar-taildrop-receive home-shepherd-service-type
-    (list (shepherd-service
-           (provision '(taildrop-receive))
-           (requirement '(dbus))
-           (documentation "Move files sent over Taildrop into ~/Downloads/Taildrop and notify.")
-           (respawn? #t)
-           (respawn-limit #~'(5 . 60))
-           (respawn-delay 5)
-           (start #~(lambda ()
-                      (let ((home (getenv "HOME")))
-                        ((make-forkexec-constructor
-                          (list (string-append home "/.local/bin/taildrop") "receive")
-                          #:environment-variables
-                          (cons* (string-append "PATH=" #$(file-append tailscale "/bin")
-                                                ":" home "/.guix-home/profile/bin"
-                                                ":/run/current-system/profile/bin")
-                                 (filter (lambda (variable)
-                                           (not (string-prefix? "PATH=" variable)))
-                                         (default-environment-variables)))
-                          #:log-file (string-append home "/.local/state/taildrop-receive.log"))))))
-           (stop #~(make-kill-destructor))))))
+    (list (home-forkexec-service
+           'taildrop-receive
+           '("~/.local/bin/taildrop" "receive")
+           "Move files sent over Taildrop into ~/Downloads/Taildrop and notify."
+           #:requirement '(dbus)
+           #:respawn-delay 5
+           #:extra-path (list (file-append tailscale "/bin"))))))
 
 (define (feature-familiar-tailscale)
   (feature-package-set

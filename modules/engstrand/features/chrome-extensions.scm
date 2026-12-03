@@ -1,9 +1,9 @@
 (define-module (engstrand features chrome-extensions)
   #:use-module (engstrand features packages)
+  #:use-module (engstrand features shepherd)
   #:use-module (gnu home services)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu services)
-  #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
   #:export (feature-familiar-chrome-extensions))
 
@@ -19,25 +19,10 @@
 
 (define %hub-service
   (simple-service 'familiar-ext-reload home-shepherd-service-type
-    (list (shepherd-service
-           (provision '(ext-reload))
-           (documentation "Hub between the ext-reload command and its Chrome helper extension.")
-           (respawn? #t)
-           (respawn-limit #~'(5 . 60))
-           (respawn-delay 2)
-           (start #~(lambda ()
-                      (let ((home (getenv "HOME")))
-                        ((make-forkexec-constructor
-                          (list (string-append home "/.guix-home/profile/bin/bb")
-                                (string-append home "/guix/desktop/bin/ext-reload") "serve")
-                          #:environment-variables
-                          (cons* (string-append "PATH=" home "/.guix-home/profile/bin"
-                                                ":/run/current-system/profile/bin")
-                                 (filter (lambda (variable)
-                                           (not (string-prefix? "PATH=" variable)))
-                                         (default-environment-variables)))
-                          #:log-file (string-append home "/.local/state/ext-reload.log"))))))
-           (stop #~(make-kill-destructor))))))
+    (list (home-forkexec-service
+           'ext-reload
+           '("~/.local/bin/ext-reload" "serve")
+           "Hub between the ext-reload command and its Chrome helper extension."))))
 
 (define (feature-familiar-chrome-extensions)
   (feature-package-set
