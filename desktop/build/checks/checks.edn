@@ -38,6 +38,11 @@
    :paths ["desktop/build/fastbb/**" "desktop/configs/fastbb/**" "modules/engstrand/packages/fastbb.scm"]
    :checks ["make lint" "bb desktop/build/fastbb/route-test.bb"]
    :slow ["make build NAME=home"]}
+  {:name "antigravity cli"
+   :paths ["modules/engstrand/packages/antigravity-cli.scm" "desktop/build/antigravity/**"]
+   :checks ["make lint"]
+   :slow ["bb desktop/build/antigravity/update.bb --check"
+          "guix build -L modules -e '(@ (engstrand packages antigravity-cli) antigravity-cli)'"]}
   {:name "updates"
    :paths ["desktop/bin/updates" "desktop/build/updates/**"]
    :checks ["make lint" "bb desktop/build/updates/test.bb"]}
