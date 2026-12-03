@@ -185,12 +185,16 @@
              (assoc :state :down :why "no sample in the last three minutes"
                     :fix {:cmd "herd restart obs-collector" :run [:herd :home "obs-collector"]}))))))
 
-(defn home-row [{:keys [home]}]
-  (let [{:keys [active latest in-system]} home]
+(defn home-row [{:keys [home home-config]}]
+  (let [{:keys [active latest in-system generation-ms]} home
+        [path t] home-config]
     (row (cond-> {:id "home" :label "Home generation" :group :home
                   :running (short-name active) :current (short-name latest)}
            (and (not= active latest) (not in-system))
            (assoc :state :stale :why "~/.guix-home is not the newest Home generation"
+                  :fix {:cmd "make home" :manual "make home"})
+           (and (= active latest) t generation-ms (> t generation-ms))
+           (assoc :state :stale :why (str path " changed after the last make home")
                   :fix {:cmd "make home" :manual "make home"})))))
 
 (defn- service-fix [restartable {:keys [scope name]}]

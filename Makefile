@@ -25,8 +25,8 @@ REV ?= @
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
 	@echo 'refresh       run every refresh that is safe unattended, then list what needs you (reboot, re-login) and what is pending'
-	@echo 'switch        check system facts, build and check, activate system and Home only when changed (sudo; writes ESP; FORCE=1 always), then refresh'
-	@echo 'home          build and activate Home only, link live configs, then refresh'
+	@echo 'switch        check system facts, build and activate the system only when changed (sudo; writes ESP; FORCE=1 always), then refresh'
+	@echo 'home          build, check Shepherd, and activate Home (no sudo; survives reboot), link live configs, then refresh'
 	@echo 'build         build without activating: the system, or NAME=home|dusk|ghostty-rex|oilfm|pi-sci|pierre-diff-ansi|bbh-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists'
@@ -56,8 +56,7 @@ SYSTEM_BUILD = $(CHANNELS_CURRENT) && \
 	env HOME=/var/empty XDG_CACHE_HOME="$${XDG_CACHE_HOME:-$$HOME/.cache}" \
 	  "$(GUIX)" repl -L "$(MODULES)" -- desktop/system-facts.scm && \
 	out=$$(GC_FREE_SPACE_DIVISOR=$${GC_FREE_SPACE_DIVISOR:-1} \
-	  "$(GUIX)" system build --save-provenance $(JOBS_FLAG) $(COMMON) "$(CONFIG)") && echo "$$out" && \
-	  $(CHECK_SHEPHERD) "$$out"
+	  "$(GUIX)" system build --save-provenance $(JOBS_FLAG) $(COMMON) "$(CONFIG)") && echo "$$out"
 HOME_BUILD = $(CHANNELS_CURRENT) && \
 	out=$$("$(GUIX)" home build $(JOBS_FLAG) $(COMMON) "$(HOME_CONFIG)") && echo "$$out" && \
 	  $(CHECK_SHEPHERD) "$$out"

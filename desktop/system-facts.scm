@@ -11,10 +11,9 @@
              (gnu system)
              (gnu system file-systems)
              (ice-9 match)
-             (rde features)
              (srfi srfi-1))
 
-(define os (rde-config-operating-system %familiar-config))
+(define os %familiar-os)
 
 (define (folded type)
   (service-value (fold-services (operating-system-services os)
@@ -57,7 +56,7 @@
 
 (define errors
   (append
-   (profile-errors "Home" (rde-config-home-packages %familiar-config))
+   (profile-errors "Home" %familiar-home-packages)
    (profile-errors "system" (operating-system-packages os))
    (filter-map
     (lambda (fs)

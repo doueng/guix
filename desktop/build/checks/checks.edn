@@ -13,7 +13,7 @@
    :slow ["make build NAME=home"]}
   {:name "home shepherd check"
    :paths ["desktop/build/home/**"]
-   :checks ["make lint" "bb desktop/build/home/check-shepherd.bb /run/current-system"]
+   :checks ["make lint" "bb desktop/build/home/check-shepherd.bb ~/.guix-home"]
    :slow ["make build NAME=home"]}
   {:name "remote builder"
    :paths ["modules/engstrand/system/builder.scm" "modules/engstrand/system/builder-keys.scm" "modules/engstrand/builder/**"

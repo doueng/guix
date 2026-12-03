@@ -1,4 +1,3 @@
-(use-modules (engstrand config)
-             (rde features))
+(use-modules (engstrand config))
 
-(rde-config-operating-system %familiar-config)
+%familiar-os

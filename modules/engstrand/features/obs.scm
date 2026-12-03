@@ -1,7 +1,6 @@
 (define-module (engstrand features obs)
   #:use-module (engstrand features packages)
   #:use-module (engstrand features shepherd)
-  #:use-module (gnu home services admin)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu services)
   #:export (feature-familiar-obs))
@@ -21,8 +20,4 @@
 (define (feature-familiar-obs)
   (feature-package-set
    'familiar-obs
-   #:home-services
-   (list %obs-collector-service
-         ;; Home Shepherd logs grew unrotated (wireplumber.log reached 315 MB):
-         ;; rotate every Home service's log weekly, compressed, as the system does.
-         (service home-log-rotation-service-type))))
+   #:home-services (list %obs-collector-service)))

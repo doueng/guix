@@ -7,7 +7,7 @@
   #:use-module (gnu services)
   #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
-  #:use-module (rde system services admin)
+  #:use-module (engstrand system sudoers)
   #:use-module (srfi srfi-1)
   #:export (feature-familiar-agent-control))
 

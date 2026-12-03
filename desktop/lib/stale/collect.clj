@@ -334,13 +334,22 @@
                [(:pid m) (assoc m :init-ms (when (:init m)
                                              (let [i (java.io.File. (str (:init m)))] (when (.exists i) (.lastModified i)))))]))))
 
-(def config-globs
-  "What make switch builds into the system and Home."
-  ["modules/**" "desktop/system.scm" "desktop/home.scm" "desktop/kanata.kbd" "channels.scm"])
+(def system-config-globs
+  "What make switch builds into the system."
+  ["modules/engstrand/system/**" "modules/engstrand/asahi/**" "modules/engstrand/build/**"
+   "modules/engstrand/config.scm" "modules/engstrand/features/{agent-control,desktop,input,packages,remote-access,tailscale,terminal-mux,video}.scm"
+   "desktop/system.scm" "desktop/kanata.kbd" "channels.scm"])
+
+(def home-config-globs
+  "What make home builds into Home."
+  ["modules/engstrand/features/**" "modules/engstrand/packages/**" "modules/engstrand/asahi/home-sound.scm"
+   "modules/engstrand/config.scm" "desktop/home.scm" "channels.scm"])
 
 (defn facts [ctx]
   (let [system-link (path ctx "var/guix/profiles/system")
         gen (try (str (fs/read-link system-link)) (catch Exception _ nil))
+        home-link (path ctx "var/guix/profiles/per-user" (:user ctx) "guix-home")
+        home-gen (try (str (fs/read-link home-link)) (catch Exception _ nil))
         current (real (path ctx "run/current-system"))
         home-active (real (path ctx (:home ctx) ".guix-home"))
         procs (future (procs ctx))
@@ -355,12 +364,14 @@
                 ;; make switch found the config builds the running system (T288).
                 :verified-ms (when (and current (= current (str/trim (slurp-or verified ""))))
                                (mtime verified))})
-     :config (newest (:repo ctx) config-globs)
+     :config (newest (:repo ctx) system-config-globs)
+     :home-config (newest (:repo ctx) home-config-globs)
      :home {:active home-active
-            ;; make switch activates the Home in the system (guix-home-service) without
-            ;; adding a per-user generation.
+            ;; Legacy integrated Home (before decoupling); kept so a system built
+            ;; before decoupling still reports accurately until the next make home.
             :in-system (contains? @system-closure home-active)
-            :latest (real (path ctx "var/guix/profiles/per-user" (:user ctx) "guix-home"))}
+            :latest (real home-link)
+            :generation-ms (when home-gen (mtime (str (fs/path (fs/parent home-link) home-gen))))}
      :closure @closure
      :services @services
      :procs @procs

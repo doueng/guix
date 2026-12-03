@@ -201,7 +201,6 @@
                                    (println s)
                                    {:system s}))
           system (:system built)]
-      (step "check" #(sh! {} bb (str repo "/desktop/build/home/check-shepherd.bb") system))
       (if (and (not force?)
                (not (activate? system (real "/run/current-system") (real "/var/guix/profiles/system"))))
         (do (println "switch: the running system is this build; nothing to activate (FORCE=1 reconfigures anyway)")
@@ -218,8 +217,7 @@
                 (let [now (real "/run/current-system")]
                   (when (not= now system)
                     (binding [*out* *err*]
-                      (println "switch: warning: the activated system" now "is not the checked build" system))
-                    (sh! {} bb (str repo "/desktop/build/home/check-shepherd.bb") now)))
+                      (println "switch: warning: the activated system" now "is not the checked build" system))))
                 {:system system})))
       (step "refresh" #(let [{:keys [exit]} @(p/process {:inherit true} bb (str repo "/desktop/bin/stale") "refresh")]
                            (when-not (zero? exit)
