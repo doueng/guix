@@ -116,20 +116,6 @@
   [before root]
   (sort (filter #(mentions? % root) (remove before (entries)))))
 
-(defn emacs-suite
-  "Run test:emacs under the hermetic env, CMD with EXTRA env, and fail on writes to the real bbh dirs."
-  [extra cmd]
-  (let [root (hermetic/root)
-        tmp (str (fs/create-dirs (fs/path root "tmp")))
-        before (entries)
-        marker (str (random-uuid))
-        {:keys [exit]} (apply p/shell {:continue true :env (merge (hermetic/env) {"TMPDIR" tmp marker-var marker} extra)} cmd)
-        leaked (report-leaks! marker)
-        written (leaks before root)]
-    (doseq [w written] (println (str "ERROR: a test wrote to the real bbh dirs: " w)))
-    (when (empty? written) (fs/delete-tree root))
-    (System/exit (if (and (zero? exit) (empty? written) (empty? leaked)) 0 1))))
-
 (defn -main
   "Run every test var on BBH_TEST_JOBS workers (default 4, or fewer cores), print failures and the slowest tests,
   and exit nonzero on any failure or error. With --props, run only the property tests, each with
@@ -149,11 +135,7 @@
         tmp (str (fs/create-dirs (fs/path root "tmp")))
         before (entries)
         sqlite (str (fs/path (System/getProperty "user.home") ".guix-home/profile/lib/libsqlite3.so.0"))
-        ;; Workers run on this process's runtime, Babashka or fastbb, whatever
-        ;; ~/.config/fastbb/route says for bb -e (T256).
         worker-env (merge {marker-var marker
-                           "FBB_ROUTE" (if (find-ns 'fastbb.impl) "fastbb" "bb")
-                           "BBH_EMACS_SERVER" (str "bbh-test-" marker)
                            hermetic/root-var root
                            "TMPDIR" tmp}
                           (when props? {"BBH_PROPS" "full"})

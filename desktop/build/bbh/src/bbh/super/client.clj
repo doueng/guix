@@ -4,7 +4,6 @@
   start without libsqlite3."
   (:require [bbh.sysenv :as sysenv]
             [babashka.fs :as fs]
-            [bbh.super.emacs :as emacs]
             [bbh.version :as version]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -74,7 +73,7 @@
   [{:keys [mem-available-mb swap-used-mb sessions worker-sessions active-workers stale mail-timers timers-swept earlyoom-last]}]
   (str (format "%s MB available, %s MB swap used; %d sessions live, %d of them Workers' for %d active Workers"
                (or mem-available-mb "?") (or swap-used-mb "?") (or sessions 0) (or worker-sessions 0) (or active-workers 0))
-       (when mail-timers (format "; %d Emacs mailbox timers" mail-timers))
+       (when mail-timers (format "; %d mailbox timers" mail-timers))
        (when (some-> timers-swept pos?) (format " (%d leftover cancelled)" timers-swept))
        (when (seq stale) (str "; stale: " (str/join ", " stale)))
        (when earlyoom-last (str "; last earlyoom kill: " earlyoom-last))))
@@ -91,17 +90,12 @@
       (when line (println (str "       " line))))))
 
 (defn open-router!
-  "The Router and the Inbox in the super-agent's Emacs: the Router session of
-  CONVERSATION with TOKEN and BBH_ROLE=router, in buffer Router, and the
-  *bbh inbox* buffer."
+  "The Router session of CONVERSATION with TOKEN and BBH_ROLE=router, named
+  Router, in the headless host (T258); Tern shows it and the Inbox."
   [{:keys [conversation token]}]
   (let [spec {:conversation conversation :dir (System/getProperty "user.home") :title "Router"
               :env {"BBH_SUPER_TOKEN" token "BBH_ROLE" "router"}}]
-    ;; The headless host (T258) when it is chosen and runs; Tern shows the Inbox then.
-    (if ((requiring-resolve 'bbh.super.host/use?))
-      {:router ((requiring-resolve 'bbh.super.host/open-here!) spec)}
-      {:router (emacs/open! spec)
-       :inbox (emacs/read-string* (emacs/call! "eng/bbh-inbox-buffer"))})))
+    {:router ((requiring-resolve 'bbh.super.host/call!) :open spec)}))
 
 (defn start-router!
   "Start the Router now, as the controller does by itself when none runs.

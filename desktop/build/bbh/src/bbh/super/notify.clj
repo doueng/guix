@@ -2,10 +2,9 @@
   "Desktop notifications for what waits on the person: an open ask, a Worker
   that needs a human or whose session ended, a long Worker that finished. The
   planning is pure, over controller states, so the website can reuse it for
-  push; the effects run notify-send, busctl, emacsclient and hyprctl."
+  push; the effects run notify-send, busctl and hyprctl."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
-            [bbh.super.emacs :as emacs]
             [bbh.super.frontend :as frontend]
             [bbh.sysenv :as sysenv]
             [bbh.super.model :as model]
@@ -154,11 +153,6 @@
            "--print-id" "--action=default=Open" "--wait"]
     replace-id (conj (str "--replace-id=" replace-id))
     true (conj summary body)))
-
-(defn goto-form
-  "The elisp that shows the Inbox at THREAD and ASK."
-  [thread ask]
-  (str "(eng/bbh-inbox-goto " (emacs/elisp thread) " " (emacs/elisp ask) ")"))
 
 (defn override-file
   "Where the Inbox's do-not-disturb key keeps its choice, which wins over
@@ -361,36 +355,14 @@
     (when-let [pid (window-pid clients (tty-pids tty) parent-pid)]
       (run "hyprctl" "dispatch" (focus-dispatch pid)))))
 
-(defn tern-click!
-  "Show the Inbox at THREAD and ASK in the newest running Tern and focus its
-  window; with none running, open a terminal with Tern on it (T258)."
+(defn click!
+  "Show the Inbox at notification N's THREAD and ASK in the newest running
+  Tern and focus its window; with none running, open a terminal with Tern on
+  it (T258)."
   [{:keys [thread ask]}]
   (if-let [{:keys [tty]} (frontend/tern-goto! thread ask)]
     (some-> tty focus-tty!)
     (run "hyprctl" "dispatch" (exec-dispatch (frontend/tern-command (str/join " " (remove nil? ["goto" thread ask])))))))
-
-(declare emacs-click!)
-
-(defn click!
-  "Show the Inbox at notification N's thread and ask in the frontend
-  bbh.super.frontend picks. In the bbh-super Emacs: focus its window, or
-  with no Emacs frame open, open a terminal on it."
-  [n]
-  (if (= :tern (frontend/frontend))
-    (tern-click! n)
-    (emacs-click! n)))
-
-(defn emacs-click!
-  "Show the Inbox at THREAD and ASK in the bbh-super Emacs and focus its
-  window; with no Emacs frame open, open a terminal on it."
-  [{:keys [thread ask]}]
-  (let [form (goto-form thread ask)
-        tty (try (emacs/read-string* (emacs/call! "eng/bbh-inbox-goto" thread ask)) (catch Exception _ "nil"))]
-    (if (or (str/blank? tty) (= "nil" tty))
-      (run "hyprctl" "dispatch" (exec-dispatch (str "ghostty -e emacsclient -s " (emacs/server) " -t --eval '" form "'")))
-      (let [clients (try (json/parse-string (:out (run "hyprctl" "-j" "clients")) true) (catch Exception _ []))]
-        (when-let [pid (window-pid clients (tty-pids tty) parent-pid)]
-          (run "hyprctl" "dispatch" (focus-dispatch pid)))))))
 
 (defn show!
   "Show N with notify-send, replacing PREV, the handle show! returned for its key.

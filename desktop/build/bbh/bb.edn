@@ -63,7 +63,7 @@
                :requires ([bbh.test-runner] [bbh.heavy])
                :task (do (bbh.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test"] *command-line-args*))
                          (bbh.test-runner/-main))}
-         test:bombadil {:doc "Bombadil types into the split Inbox, or with --view worker the Router and Worker transcript and composer, in a capped emacs -nw on a throwaway churning controller and checks test/bombadil/<view>.ts; with --frontend tern, Tern's Inbox (BBH_BOMBADIL_TERN, else as test:tern-e2e finds it) against <view>-tern.ts. Not in bb test. Args: [--view inbox|worker] [--frontend emacs|tern] [--time S] [--seed N] [--reproduce TRACE-FILE] [--keep]."
+         test:bombadil {:doc "Bombadil types into Tern's split Inbox (BBH_BOMBADIL_TERN, else as test:tern-e2e finds it) on a throwaway churning controller and checks test/bombadil/inbox-tern.ts. Not in bb test. Args: [--time S] [--seed N] [--reproduce TRACE-FILE] [--keep]."
                         :requires ([bbh.heavy])
                         :task (do (bbh.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:bombadil"] *command-line-args*))
                                   ((requiring-resolve 'bbh.bombadil/-main-args) *command-line-args*))}
@@ -74,59 +74,4 @@
          test:props {:doc "Run only the property tests, PROPS_SCALE (default 20) times their default trials; BBH_PROP_SEED replays a failure's seed."
                      :requires ([bbh.test-runner] [bbh.heavy])
                      :task (do (bbh.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:props"]))
-                               (bbh.test-runner/-main "--props"))}
-         try {:doc "bb try MODEL PROMPT...: run real prompts through agent-shell headlessly."
-              :task (let [[model & prompts] *command-line-args*
-                          home (System/getProperty "user.home")]
-                      (shell {:extra-env {"BBH_MODEL" model
-                                          "BBH_TRY_PROMPTS" (clojure.string/join "\n---\n" prompts)
-                                          "BBH_ELISP_BUILD" (or (System/getenv "BBH_ELISP_BUILD")
-                                                                (str home "/.config/emacs/.local/straight/build-31.1"))
-                                          "BBH_DOOM_AGENT_SHELL" (str (babashka.fs/absolutize "../../configs/doom/agent-shell.el"))}}
-                             "emacs" "-Q" "--batch" "-l" "test/try.el"))}
-         test:doom {:doc "Start real Doom in a PTY and test the installed bbh configuration."
-                    :task (let [dir (babashka.fs/create-temp-dir {:prefix "bbh-doom-test"})
-                                report (str (babashka.fs/path dir "report.txt"))
-                                log (str (babashka.fs/path dir "terminal.log"))
-                                launcher? (= "launcher" (first *command-line-args*))]
-                            (try
-                              (shell {:out :string :err :string
-                                      :extra-env {"TERM" "xterm-256color"
-                                                  "XDG_DATA_HOME" (str dir)
-                                                  "BBH_MODEL" (str "script/" (babashka.fs/absolutize "test/script.edn"))
-                                                  "BBH_STARTUP_REPORT" report
-                                                  "BBH_STARTUP_LAUNCHED" (if launcher? "1" "0")}}
-                                     "timeout" "60" "script" "-q" "-e" "-c"
-                                     (str (System/getProperty "user.home")
-                                          (if launcher? "/.local/bin/emacs-bbh" "/.local/bin/emacs") " -nw -l "
-                                          (babashka.fs/absolutize "test/doom-startup-test.el")) log)
-                              (finally
-                                (println (str "Doom startup artifacts: " dir))
-                                (when (babashka.fs/exists? report) (println (slurp report))))))}
-         test:emacs {:doc "Drive bbh acp from Doom's agent-shell config in emacs --batch, with temp HOME and XDG dirs."
-                     :requires ([bbh.test-runner])
-                     :task (let [home (System/getProperty "user.home")]
-                             (bbh.test-runner/emacs-suite {"BBH_MODEL" (str "script/" (babashka.fs/absolutize "test/script.edn"))
-                                                           "BBH_ELISP_BUILD" (or (System/getenv "BBH_ELISP_BUILD")
-                                                                                 (str home "/.config/emacs/.local/straight/build-31.1"))
-                                                           "BBH_DOOM_AGENT_SHELL" (str (babashka.fs/absolutize "../../configs/doom/agent-shell.el"))
-                                                           "PATH" (str (babashka.fs/absolutize "../../bin") ":" (System/getenv "PATH"))}
-                                    ["emacs" "-Q" "--batch" "-l" "test/agent-shell-test.el" "-f" "ert-run-tests-batch-and-exit"]))}
-         test:transcript-scroll {:doc "Check in a terminal frame that the transcript does not scroll past its end, and that entering a session shows its latest output in normal state."
-                                 :task (let [home (System/getProperty "user.home")
-                                             verdicts (for [test ["test/tty-scroll-test.el" "test/tty-visit-test.el"]]
-                                                        (let [result (babashka.fs/create-temp-file {:prefix "bbh-tty"})]
-                                                          (try
-                                                            (shell {:extra-env {"BBH_TTY_RESULT" (str result)
-                                                                                "TERM" "xterm-256color"
-                                                                                "BBH_ELISP_BUILD" (or (System/getenv "BBH_ELISP_BUILD")
-                                                                                                      (str home "/.config/emacs/.local/straight/build-31.1"))
-                                                                                "BBH_DOOM_AGENT_SHELL" (str (babashka.fs/absolutize "../../configs/doom/agent-shell.el"))}
-                                                                    :in nil :out :discard}
-                                                                   "timeout" "60" "script" "-qec"
-                                                                   (str "stty rows 30 cols 100; emacs -Q -nw -l " test) "/dev/null")
-                                                            (let [verdict (clojure.string/trim (slurp (str result)))]
-                                                              (println test verdict)
-                                                              verdict)
-                                                            (finally (babashka.fs/delete-if-exists result)))))]
-                                         (when-not (every? (fn [v] (clojure.string/starts-with? v "ok")) (doall verdicts)) (System/exit 1)))}}}
+                               (bbh.test-runner/-main "--props"))}}}

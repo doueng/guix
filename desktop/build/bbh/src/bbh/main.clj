@@ -110,5 +110,4 @@
     "say" (apply voice/-main (rest args))
     "image" (apply (requiring-resolve 'bbh.image/-main) (rest args))
     "inbox" (apply pane/-main (rest args))
-    "frontend" (apply (requiring-resolve 'bbh.super.frontend/-main) (rest args))
     (terminal args)))

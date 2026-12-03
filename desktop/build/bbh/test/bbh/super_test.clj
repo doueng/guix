@@ -247,8 +247,8 @@
         log (atom [])
         opts (-> opts (assoc :now #(deref clock) :policy {:notify-delay-seconds 5}
                              :notify {:show! (fn [n _] (swap! log conj (:summary n)) {}) :close! (fn [_])})
-                 (update :launch assoc :emacs-up? (constantly false)
-                         :open! (fn [_] (throw (ex-info "no socket" {:error :emacs})))))
+                 (update :launch assoc :host-up? (constantly false)
+                         :open! (fn [_] (throw (ex-info "no host" {:error :no-host})))))
         c (super/start! opts)
         fired (fn [c] (mapv (comp (juxt :kind :subject) :data) (filter #(= :timer-fired (:kind %)) (store/events (:db c)))))
         row (fn [c] (select-keys (first (mapcat :threads (:sections (:ok (call dir {:command :sections}))))) [:section :line]))]
@@ -1104,16 +1104,16 @@
       (is (= :wf-missing (resume missing))))
     (is (not (model/session-ended? (observe {:agent {:pid 1 :start "s"} :repl? true}))) "a live session has not ended")))
 
-(deftest a-launch-that-meets-emacs-down-waits-instead-of-failing
+(deftest a-launch-that-meets-the-host-down-waits-instead-of-failing
   (let [dir (str (fs/create-temp-dir {:prefix "bbh-super-ed"}))
         conversations (str (fs/create-temp-dir {:prefix "bbh-super-edconv"}))
         up (atom false)
         opened (atom [])
         c (super/start! {:dir dir :conversations conversations :scan-ms 10 :restart-grace-ms -1
                          :launch {:wf-start! (fn [_ w] (str "run-" (:id w)))
-                                  :emacs-up? #(deref up)
+                                  :host-up? #(deref up)
                                   :open! (fn [spec] (if @up (do (swap! opened conj (:conversation spec)) "buf")
-                                                        (throw (ex-info "Emacs daemon bbh-super: no socket" {:error :emacs}))))}})]
+                                                        (throw (ex-info "bbh host is not running" {:error :no-host}))))}})]
     (try
       (call dir {:command :thread! :args {:title "t"}})
       (is (= :starting (:state (:ok (start-worker dir "T1" :repo (jj-repo))))))
@@ -1125,21 +1125,21 @@
       (is (= :working (get-in @(:state c) [:workers "W1" :state])))
       (finally (super/stop! c)))))
 
-(deftest the-controller-keeps-a-router-running-once-emacs-is-up
+(deftest the-controller-keeps-a-router-running-once-the-host-is-up
   (let [dir (str (fs/create-temp-dir {:prefix "bbh-super-rt"}))
         conversations (str (fs/create-temp-dir {:prefix "bbh-super-rtconv"}))
         up (atom false)
         opened (atom [])
         session (atom nil)
         c (super/start! {:dir dir :conversations conversations :scan-ms 10 :restart-grace-ms -1 :manage-router true
-                         :launch {:emacs-up? #(deref up)
+                         :launch {:host-up? #(deref up)
                                   :open-router! (fn [{:keys [conversation token]}]
                                                   (swap! opened conj [conversation token])
                                                   (reset! session (bbh.inbox/start! {:root (str (fs/path conversations conversation)) :deliver (fn [_])})))}})]
     (try
       (is (wait-for #(pos? @(:last-health c))) "the dispatcher's first pass is done")
       (super/reconcile! c)
-      (is (= [] @opened) "Emacs down: no Router yet")
+      (is (= [] @opened) "host down: no Router yet")
       (reset! up true)
       (super/reconcile! c)
       (super/reconcile! c)
@@ -1161,7 +1161,7 @@
         request (fs/path dir super/router-restart-file)
         c (super/start! {:dir dir :conversations conversations :scan-ms 10 :restart-grace-ms -1 :router-idle-ms 50 :manage-router true
                          :sessions {:sweep! (fn [_] {:shells-ended 0 :timers-swept 0 :mail-timers 0})}
-                         :launch {:emacs-up? (constantly true)
+                         :launch {:host-up? (constantly true)
                                   :open-router! (fn [{:keys [conversation token]}]
                                                   (some-> @session bbh.inbox/stop!)
                                                   (swap! opened conj [conversation token])
@@ -1599,7 +1599,6 @@
         (is (= 1 (count @launches))))
       (finally (super/stop! c)))))
 
-
 (defn- run-commands
   "Commit each [principal command] in turn on an in-memory store. Returns the
   db, the final state and each result, a refusal as {:error kw}."
@@ -1749,7 +1748,6 @@
     (is (= :starting (get-in state [:workers "W2" :state])))
     (is (= [:worker "W2"] (get-in state [:tokens "hp1" :principal])))))
 
-
 (deftest a-worker-on-an-archived-thread-holds-no-slot
   (let [policy {:workers 1}
         {:keys [results state]}
@@ -1776,7 +1774,6 @@
   (with-controller
     (fn [_ dir _]
       (is (= "rw-------" (java.nio.file.attribute.PosixFilePermissions/toString (fs/posix-file-permissions (fs/path dir "token"))))))))
-
 
 (deftest voice-takes-a-pick-and-send-in-one-breath
   (with-controller
@@ -1814,7 +1811,6 @@
               (is (thrown-with-msg? Exception #"changed" (pane/pick! "T1" 1 :ask "a1")) "a closed one refuses it")
               (is (nil? (draft))))))))))
 
-
 (deftest a-quick-tap-stops-hex-only-after-it-started
   (let [calls (atom [])
         dir (str (fs/create-temp-dir {:prefix "bbh-say"}))]
@@ -1825,38 +1821,33 @@
       (is (= [["dictation" "start"] ["dictation" "stop" "--print"]] @calls))
       (is (empty? (fs/list-dir dir)) "the stop request is used up"))))
 
+(defn- fake-host
+  "Stand in for the host: record each [op args] host/call! gets and answer
+  with OUT, a value, or a fn of op and args."
+  [out]
+  (let [calls (atom [])]
+    {:calls calls
+     :call! (fn [op args] (swap! calls conj [op args]) (if (fn? out) (out op args) out))}))
 
-(defn- fake-emacsclient
-  "A script that prints OUT and exits with EXIT, recording its arguments in a file."
-  [exit out]
-  (let [dir (fs/create-temp-dir {:prefix "bbh-emacsclient"})
-        script (fs/path dir "emacsclient")]
-    (spit (str (fs/path dir "out")) (str out "\n"))
-    (spit (str script) (str "#!/bin/sh\nprintf '%s\\n' \"$@\" > " (fs/path dir "args") "\n"
-                            "cat " (fs/path dir "out") (when-not (zero? exit) " >&2") "\nexit " exit "\n"))
-    (fs/set-posix-file-permissions script "rwx------")
-    {:bin (str script) :args #(clojure.string/split-lines (slurp (str (fs/path dir "args"))))}))
-
-(deftest a-worker-opens-as-an-emacs-buffer-with-its-token-and-run
-  (let [{:keys [bin args]} (fake-emacsclient 0 "\"T1 a\"")]
-    (binding [bbh.super.emacs/*emacsclient* bin]
+(deftest a-worker-opens-in-the-host-with-its-token-and-run
+  (let [{:keys [calls call!]} (fake-host "T1 a")]
+    (with-redefs [bbh.super.host/call! call!]
       (is (= "T1 a" (super/open! {:workspace "/w" :thread "T1" :title "a" :conversation "super-W1" :token "tok" :wf-run "run-1"})))
-      (is (= ["-s" (bbh.super.emacs/server) "--timeout=30" "--eval"
-              "(eng/bbh-super-open \"super-W1\" \"/w\" \"T1 a\" '((\"BBH_SUPER_TOKEN\" . \"tok\") (\"WF_RUN\" . \"run-1\") (\"BBH_ROLE\" . \"worker\")))"]
-             (args))))))
+      (is (= [[:open {:conversation "super-W1" :dir "/w" :title "T1 a"
+                      :env {"BBH_SUPER_TOKEN" "tok" "WF_RUN" "run-1" "BBH_ROLE" "worker"}}]]
+             @calls)))))
 
-(deftest the-sweep-passes-ended-conversations-as-a-quoted-list
-  (let [{:keys [bin args]} (fake-emacsclient 0 "(1 0 2 0)")]
-    (binding [bbh.super.emacs/*emacsclient* bin]
-      (is (= {:shells-ended 1 :timers-swept 0 :mail-timers 2 :buffers-dropped 0} (super/sweep-emacs! ["super-W12" "super-W404"])))
-      (is (= "(eng/bbh-super-sweep '(\"super-W12\" \"super-W404\"))" (last (args)))
-          "unquoted, Emacs would call \"super-W12\" as a function"))))
+(deftest the-sweep-passes-ended-conversations-to-the-host
+  (let [{:keys [calls call!]} (fake-host [1 0 2 0])]
+    (with-redefs [bbh.super.host/call! call!]
+      (is (= {:shells-ended 1 :timers-swept 0 :mail-timers 2 :buffers-dropped 0} (super/sweep-host! ["super-W12" "super-W404"])))
+      (is (= [[:sweep {:ended ["super-W12" "super-W404"]}]] @calls)))))
 
 (deftest a-worker-on-another-model-opens-with-bbh-model-set
-  (let [{:keys [bin args]} (fake-emacsclient 0 "\"T1 a\"")]
-    (binding [bbh.super.emacs/*emacsclient* bin]
+  (let [{:keys [calls call!]} (fake-host "T1 a")]
+    (with-redefs [bbh.super.host/call! call!]
       (super/open! {:workspace "/w" :thread "T1" :title "a" :conversation "super-W1" :token "tok" :wf-run "run-1" :model "claude/claude-fable-5-2"})
-      (is (str/includes? (last (args)) "(\"BBH_MODEL\" . \"claude/claude-fable-5-2\")")))))
+      (is (= "claude/claude-fable-5-2" (get-in (first @calls) [1 :env "BBH_MODEL"]))))))
 
 (deftest a-fable-worker-launches-and-resumes-on-its-model
   (with-workers {:worker-models ["claude/claude-fable-5-2"]}
@@ -1876,33 +1867,29 @@
         (is (= ["super-W1" "claude/claude-fable-5-2"] ((juxt :conversation :model) (last @launches))) "a resume keeps it"))
       (locking (:db c) (is (= (store/replay (:db c)) @(:state c))) "the model survives a restart"))))
 
-(deftest no-emacs-daemon-is-an-error-that-says-how-to-start-it
-  (let [{:keys [bin]} (fake-emacsclient 1 "emacsclient: can't find socket; have you started the server?")]
-    (binding [bbh.super.emacs/*emacsclient* bin]
-      (let [e (try (super/open! {:workspace "/w" :thread "T1" :title "a" :conversation "c" :token "t" :wf-run "r"}) nil
-                   (catch clojure.lang.ExceptionInfo e e))]
-        (is (= :emacs (:error (ex-data e))))
-        (is (clojure.string/includes? (ex-message e) "herd start bbh-emacs"))))))
+(deftest no-host-is-an-error-that-says-so
+  (let [e (try (bbh.super.host/call! (str (fs/create-temp-dir {:prefix "bbh-no-host"})) :open {}) nil
+               (catch clojure.lang.ExceptionInfo e e))]
+    (is (= :no-host (:error (ex-data e))))
+    (is (clojure.string/includes? (ex-message e) "bbh host is not running"))))
 
-(deftest a-launch-waits-for-a-down-daemon-and-fails-on-one-that-refuses
-  (let [down (:bin (fake-emacsclient 1 "emacsclient: can't find socket"))
-        refusing (str (fs/create-temp-file {:prefix "fake-emacsclient"}))
-        dir (str (fs/create-temp-dir {:prefix "bbh-super-em"}))
+(deftest a-launch-waits-for-a-down-host-and-fails-on-one-that-refuses
+  (let [dir (str (fs/create-temp-dir {:prefix "bbh-super-em"}))
         conversations (str (fs/create-temp-dir {:prefix "bbh-super-emconv"}))
         repo (jj-repo)
         c (super/start! {:dir dir :conversations conversations :scan-ms 10 :policy {:workers 2}
                          :launch {:wf-start! (fn [_ w] (str "run-" (:id w)))}})]
-    (spit refusing "#!/bin/sh\nfor a; do last=$a; done\n[ \"$last\" = t ] && { echo t; exit 0; }\necho 'No such directory: /w' >&2\nexit 1\n")
-    (fs/set-posix-file-permissions refusing "rwx------")
     (try
       ;; with-redefs, not binding: the controller launches on its own thread.
-      (with-redefs [bbh.super.emacs/*emacsclient* down]
-        (call dir {:command :thread! :args {:title "no daemon"}})
+      (with-redefs [bbh.super.host/call! (fn [& _] (throw (ex-info "bbh host is not running" {:error :no-host})))
+                    bbh.super.host/up? (constantly false)]
+        (call dir {:command :thread! :args {:title "no host"}})
         (is (= :starting (:state (:ok (start-worker dir "T1" :repo repo)))))
-        (is (= :starting (get-in @(:state c) [:workers "W1" :state])) "it waits for Emacs"))
-      (with-redefs [bbh.super.emacs/*emacsclient* refusing]
+        (is (= :starting (get-in @(:state c) [:workers "W1" :state])) "it waits for the host"))
+      (with-redefs [bbh.super.host/call! (fn [op _] (if (= :open op) (throw (ex-info "bbh host: invalid: No such directory: /w" {:error :invalid})) nil))
+                    bbh.super.host/up? (constantly true)]
         (call dir {:command :thread! :args {:title "refused"}})
-        (is (= :emacs (:error (start-worker dir "T2" :repo repo))))
+        (is (= :invalid (:error (start-worker dir "T2" :repo repo))))
         (is (= :failed (get-in @(:state c) [:workers "W2" :state])))
         (is (clojure.string/includes? (get-in @(:state c) [:workers "W2" :reason]) "No such directory: /w")))
       (finally (super/stop! c)))))
@@ -1924,7 +1911,6 @@
                                             "bb" "-e" "(require 'bbh.super.pane) (bbh.super.pane/-main \"buffer\" \"T2\")")]
               (is (= 1 (:exit r)))
               (is (clojure.string/includes? (:err r) "T2 has no Worker") (:err r)))))))))
-
 
 (defn- jj-in [dir & args]
   ;; A nil DIR would run jj in the checkout the tests run from.
@@ -2194,21 +2180,20 @@
         (is (not (fs/exists? (:workspace w2)))))
       (finally (super/stop! c)))))
 
-(deftest release-asks-emacs-to-move-the-session
-  (let [{:keys [bin args]} (fake-emacsclient 0 "\"T1 a\"")]
-    (binding [bbh.super.emacs/*emacsclient* bin]
+(deftest release-asks-the-host-to-move-the-session
+  (let [{:keys [calls call!]} (fake-host "T1 a")]
+    (with-redefs [bbh.super.host/call! call!]
       (is (= "T1 a" (super/release! {:conversation "super-W1" :dir "/repo"})))
-      (is (= ["-s" (bbh.super.emacs/server) "--timeout=30" "--eval" "(eng/bbh-super-release \"super-W1\" \"/repo\")"]
-             (args))))))
+      (is (= [[:release {:conversation "super-W1" :dir "/repo"}]] @calls)))))
 
 (deftest a-controller-on-a-stub-launch-leaves-the-machines-sessions-alone
-  ;; T265: tern_e2e's controller swept the live bbh-super Emacs on its health
+  ;; T265: tern_e2e's controller swept the live session host on its health
   ;; pass (refused only by a Worker's guard) and listed the machine's sessions.
   (let [dir (str (fs/create-temp-dir {:prefix "bbh-super-stub-io"}))
         c (super/start! {:dir dir :conversations (str (fs/create-temp-dir {:prefix "bbh-super-stub-conv"})) :scan-ms 10
                          :launch (stub-launch dir (str (fs/create-temp-dir {:prefix "bbh-super-stub-ws"})))})]
     (swap! controllers assoc dir c)
-    (is (nil? (:sweep! (:sessions c))) "no Emacs sweep")
+    (is (nil? (:sweep! (:sessions c))) "no host sweep")
     (is (= [] ((:live (:sessions c)))) "none of the machine's sessions are its own")
     (is (map? (super/observe-machine! c)) "its health pass still reports")))
 

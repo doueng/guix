@@ -1,26 +1,21 @@
 (ns bbh.super.host
-  "The headless session host (T258): what the bbh-super Emacs daemon does for
-  the controller, without Emacs, for when Tern is the frontend. It runs each
+  "The session host (T258): it runs each
   Router and Worker session as `bbh acp --id CONVERSATION` in its own process
   group, speaks ACP to it over stdio, and wakes an idle session with the
-  prompt [mail] when its mailbox holds a message, checking every second as
-  eng/bbh-mail-watch does. It lives apart from the controller, which restarts
-  when bbh's code changes, so sessions outlive those restarts as they outlive
-  them in the daemon.
+  prompt [mail] when its mailbox holds a message, checking every second. It
+  lives apart from the controller, which restarts when bbh's code changes, so
+  sessions outlive those restarts.
 
   The controller reaches it over a loopback socket named in
   <super-dir>/host.edn: one EDN request per connection, {:op :args}, as the
-  controller's own socket takes. The ops are those the controller called
-  through emacsclient: :open (eng/bbh-super-open), :release, :end, :sweep and
-  :alive. Transcripts are each session's messages.jsonl, which bbh acp
+  controller's own socket takes. The ops are :open, :release, :end, :sweep
+  and :alive. Transcripts are each session's messages.jsonl, which bbh acp
   writes; Tern shows them."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [bbh.conversation :as conversation]
             [bbh.inbox :as inbox]
             [bbh.super.client :as client]
-            [bbh.super.emacs :as emacs]
-            [bbh.super.frontend :as frontend]
             [bbh.sysenv :as sysenv]
             [cheshire.core :as json]
             [clojure.edn :as edn]
@@ -109,10 +104,9 @@
 (defn- login-path
   "PATH as the person's login shell sets it, followed by the host's own
   entries it lacks, or nil when bash fails. The bbh-host service runs with
-  only the Guix profiles on PATH, as the Emacs daemon did, but every Emacs
-  loads Doom's envvar file, the login PATH, so its sessions found claude, wf
-  and the other launchers in ~/.local/bin. The host has no such file, so it
-  asks the login shell, as Rex does when it resumes a pane."
+  only the Guix profiles on PATH, so to find claude, wf and the other
+  launchers in ~/.local/bin its sessions ask the login shell, as Rex does
+  when it resumes a pane."
   []
   (let [{:keys [exit out err]} (p/shell {:env (sysenv/getenv) :out :string :err :string :continue true}
                                         "bash" "-l" "-c" "printf '\\n%s' \"$PATH\"")
@@ -181,8 +175,7 @@
 
 (defn wake!
   "Prompt each idle session with mail waiting with [mail]. A turn that fails
-  goes to stderr, the bbh-host log, as the Emacs daemon showed it in the
-  session's buffer."
+  goes to stderr, the bbh-host log."
   []
   (doseq [{:keys [conversation sid finished busy] :as s} (vals @sessions)
           :when (and sid (not finished) (not @busy) (alive? s) (mail-waiting? conversation))]
@@ -265,31 +258,8 @@
        (let [{:keys [ok error message] :as r} (edn/read-string (.readLine in))]
          (if (contains? r :ok) ok (throw (ex-info (str "bbh host: " (name error) (when message (str ": " message))) {:error error}))))))))
 
-(defn in-emacs!
-  "Call elisp F on CONVERSATION in the bbh-super Emacs when that daemon runs,
-  else nil. For the switch from Emacs to the host (T258): sessions opened
-  before bbh-host started still run in the daemon until they end."
-  [f conversation & args]
-  (when (emacs/alive?) (apply emacs/call! f conversation args)))
-
-(defn open-here!
-  "Open SPEC's session in the host, first ending the same conversation's
-  session in the Emacs daemon when one runs there, so a session that moves
-  to the host, as the Router does when it restarts after the switch, never
-  runs twice with both answering its mail. Returns its name."
-  [spec]
-  (in-emacs! "eng/bbh-super-end" (:conversation spec))
-  (call! :open spec))
-
 (defn up?
   "Whether a host answers."
   ([] (up? (client/super-dir)))
   ([super-dir] (try (true? (call! super-dir :alive {})) (catch Exception _ false))))
 
-(defn use?
-  "Whether the controller's sessions go to this host: bbh.super.frontend
-  picks it and one answers. While none does, they go to the Emacs daemon, so
-  switching the frontend before the host runs strands no Worker."
-  []
-  (and (= :headless (frontend/host))
-       (up?)))

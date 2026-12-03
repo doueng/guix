@@ -8,7 +8,6 @@
             [bbh.inbox :as inbox]
             [bbh.conversation :as conversation]
             [bbh.super.client :as client :refer [call! data-dir new-id super-dir]]
-            [bbh.super.emacs :as emacs]
             [bbh.super.final :as final]
             [bbh.super.host :as host]
             [bbh.super.model :as model]
@@ -91,27 +90,21 @@
       (workflow/abandon! wf-run (str "its Worker ended " (name state) (when-not (str/blank? reason) (str ": " reason)))))))
 
 (defn open!
-  "The Worker's buffer in the super-agent's Emacs: a bbh session on the
+  "The Worker's session in the host: a bbh session on the
   Worker's conversation in its jj workspace, with its token and wf run in the
   session's environment, named after the thread, and its MODEL, when it has
-  one, as BBH_MODEL. BBH_ROLE=worker puts bbh's shims first on its REPL's
-  PATH, so it cannot reach the live Emacs. Returns the buffer name."
+  one, as BBH_MODEL. Returns the session's name."
   [{:keys [workspace thread title conversation token wf-run model]}]
-  ((if (host/use?) host/open-here! emacs/open!)
-   {:conversation conversation :dir workspace :title (str thread " " title)
-    :env (cond-> {"BBH_SUPER_TOKEN" token "WF_RUN" wf-run "BBH_ROLE" "worker"} model (assoc "BBH_MODEL" model))}))
+  (host/call! :open
+              {:conversation conversation :dir workspace :title (str thread " " title)
+               :env (cond-> {"BBH_SUPER_TOKEN" token "WF_RUN" wf-run "BBH_ROLE" "worker"} model (assoc "BBH_MODEL" model))}))
 
 (defn release!
-  "Move the live Emacs session of CONVERSATION out of its workspace into DIR,
+  "Move the live session of CONVERSATION out of its workspace into DIR,
   so deleting the workspace cannot leave it stuck busy. Returns its buffer name,
   or nil when none runs."
   [{:keys [conversation dir]}]
-  (let [in-emacs (fn [out] (some-> out emacs/read-string* (#(when-not (= "nil" %) %))))]
-    (if (host/use?)
-      ;; A Worker started in Emacs before the switch to the host is still there.
-      (or (host/call! :release {:conversation conversation :dir dir})
-          (in-emacs (host/in-emacs! "eng/bbh-super-release" conversation dir)))
-      (in-emacs (emacs/call! "eng/bbh-super-release" conversation dir)))))
+  (host/call! :release {:conversation conversation :dir dir}))
 
 (declare run! promote!)
 
@@ -139,12 +132,12 @@
   them. Each step is idempotent by the Worker's name, so a repeat after a crash
   reuses what exists. A step that throws fails the Worker with its reason, so it
   frees its slot and its thread shows why, and the caller still gets the error,
-  except a buffer that could not open because Emacs is down: that Worker waits."
+  except a session that could not open because the host is down: that Worker waits."
   [c w token]
   (try (launch-steps! c w token)
        (catch Exception e
-         (if (and (= :emacs (:error (ex-data e))) (not ((get-in c [:launch :emacs-up?]))))
-           (binding [*out* *err*] (println "bbh super:" (:id w) "waits for Emacs:" (ex-message e)))
+         (if (and (= :no-host (:error (ex-data e))) (not ((get-in c [:launch :host-up?]))))
+           (binding [*out* *err*] (println "bbh super:" (:id w) "waits for the host:" (ex-message e)))
            (do (run! c :controller {:id (str "launch-failed-" (:id w)) :command :finish-worker!
                                     :args {:worker (:id w) :state-after :failed :reason (str "Launch failed: " (ex-message e))}})
                (promote! c)
@@ -309,7 +302,7 @@
 
 (defn- sections-with-final
   "SECTIONS with each row's last message: a preview, and the whole text
-  outside Archived when FINAL is :full, as the Emacs Inbox asks."
+  outside Archived when FINAL is :full, as Tern's Inbox asks."
   [c st sections final]
   (vec (for [{:keys [section] :as s} sections]
          (update s :threads #(mapv (partial with-final c st (and (= :full final) (not= :archived section))) %)))))
@@ -376,8 +369,8 @@
 
 (defn- release-session!
   "Move Worker W's session out of its workspace before the workspace goes. Its
-  buffer outlives the Worker, so the person can still talk to it, and a shell
-  whose directory is deleted stays busy forever. With Emacs down there is no
+  transcript outlives the Worker, so the person can still read it, and a session
+  whose directory is deleted stays busy forever. With the host down there is no
   session to move, so a failure is logged and the retire goes on."
   [{:keys [launch]} w]
   (when (:conversation w)
@@ -579,37 +572,27 @@
                                 :seen (fs/exists? (str base ".seen"))}})))
 
 (defn end-session!
-  "Tell the super-agent's Emacs that CONVERSATION's Worker ended: its buffer
-  stays readable, sends what you type to the Router, and shuts its client down
-  so it never starts claude again (T55)."
+  "Tell the host that CONVERSATION's Worker ended, so it ends its session
+  and never starts it again (T55)."
   [{:keys [conversation]}]
-  (if (host/use?)
-    ;; One started in Emacs before the switch to the host ends there.
-    (or (host/call! :end {:conversation conversation})
-        (some-> (host/in-emacs! "eng/bbh-super-end" conversation) emacs/read-string* (#(when-not (= "nil" %) %))))
-    (emacs/call! "eng/bbh-super-end" conversation)))
+  (host/call! :end {:conversation conversation}))
 
-(defn sweep-emacs!
-  "Have the super-agent's Emacs end the shells of the Workers that ended,
+(defn sweep-host!
+  "Have the host end the sessions of the Workers that ended,
 whose conversations are ENDED, cancel leftover mailbox timers and drop old
 ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 :buffers-dropped}, :mail-timers being the mailbox timers still running (T163)."
   [ended]
-  (let [in-emacs #(map parse-long (re-seq #"\d+" (emacs/call! "eng/bbh-super-sweep" (vec ended))))
-        [shells swept watching dropped] (if (host/use?)
-                                          ;; And the daemon's, while it still runs sessions from before the switch.
-                                          (let [h (host/call! :sweep {:ended (vec ended)})]
-                                            (if (emacs/alive?) (map + h (in-emacs)) h))
-                                          (in-emacs))]
+  (let [[shells swept watching dropped] (host/call! :sweep {:ended (vec ended)})]
     {:shells-ended shells :timers-swept swept :mail-timers watching :buffers-dropped dropped}))
 
 (def session-io
   "How the controller reads and ends sessions; a test passes its own as :sessions."
-  {:live sessions/live :kill! sessions/kill! :end! end-session! :machine sessions/machine :sweep! sweep-emacs!})
+  {:live sessions/live :kill! sessions/kill! :end! end-session! :machine sessions/machine :sweep! sweep-host!})
 
 (def stub-session-io
   "The sessions of a controller whose launch opens none (a stub :open!, as
-  tests and Tern's e2e start): none live, and no Emacs to sweep, so a
+  tests and Tern's e2e start): none live, and no host to sweep, so a
   throwaway controller never lists, reaps or sweeps the person's (T265)."
   (assoc session-io :live (constantly []) :sweep! nil))
 
@@ -619,11 +602,11 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   (into {} (keep #(when-let [a (inbox/agent (conversation-root c (:conversation %)))] [(:conversation %) a])) sessions))
 
 (defn- reap!
-  "End session S of a Worker that ended: Emacs first, so its buffer stays and
-  does not respawn, then its process group. Returns whether it is gone."
+  "End session S of a Worker that ended: the host first, so it does not
+  respawn, then its process group. Returns whether it is gone."
   [{:keys [sessions]} s]
   (try ((:end! sessions) s)
-       (catch Exception e (binding [*out* *err*] (println "bbh super: Emacs did not end" (:conversation s) "-" (ex-message e)))))
+       (catch Exception e (binding [*out* *err*] (println "bbh super: the host did not end" (:conversation s) "-" (ex-message e)))))
   (let [gone ((:kill! sessions) s)]
     (println "bbh super: reaped the session of" (:conversation s) (if gone "" "(still running)"))
     gone))
@@ -642,7 +625,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 
 (defn observe-machine!
   "The health pass's sweep and log line: reap the sessions of Workers that
-  ended, have Emacs end their shells and cancel leftover mailbox timers, then
+  ended, have the host end their sessions and cancel leftover mailbox timers, then
   record MemAvailable, swap used, live sessions against active Workers and
   the mailbox timers still running as a :machine-observed event, kept for bbh
   super list."
@@ -653,12 +636,12 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         live (remove (comp (set reaped) :conversation) live)
         ended (keep (fn [[conversation w]] (when (#{:done :failed :cancelled} (:state w)) conversation))
                     (sessions/owners @state))
-        emacs (when-let [sweep! (:sweep! sessions)]
+        swept (when-let [sweep! (:sweep! sessions)]
                 (try (sweep! ended)
-                     (catch Exception e (binding [*out* *err*] (println "bbh super: sweeping Emacs failed:" (ex-message e))))))
+                     (catch Exception e (binding [*out* *err*] (println "bbh super: sweeping the host failed:" (ex-message e))))))
         report (merge ((:machine sessions))
                       (sessions/report @state live (session-agents c live) (sessions/stale @state live) reaped)
-                      emacs
+                      swept
                       {:at (System/currentTimeMillis)})]
     (reset! machine report)
     (run! c :controller {:id (new-id) :command :machine-observed! :args report})
@@ -735,7 +718,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   (locking (:recovery-lock c)
     (let [now (System/currentTimeMillis)
           grace (or (:restart-grace-ms c) 30000)
-          emacs-up? (delay ((get-in c [:launch :emacs-up?])))]
+          host-up? (delay ((get-in c [:launch :host-up?])))]
       (doseq [w (vals (:workers @state))
               :when (or (model/active-states (:state w)) (= :queued (:state w)))
               :let [root (when (:conversation w) (conversation-root c (:conversation w)))
@@ -765,7 +748,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 
           (and (not agent) (= :starting (:state w)) (:workspace w) (:conversation w)
                (> (- now (or (:started-at w) (:boot-at c))) grace)
-               @emacs-up?)
+               @host-up?)
           (let [token (new-token)]
             (run! c :controller {:id (new-id) :command :issue-token! :token-hash (sha256 token) :args {:principal [:worker (:id w)]}})
             (try
@@ -786,7 +769,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 
 (defn- ensure-router!
   "With :manage-router, start the Router session and the Inbox when no Router
-  session runs and Emacs is up, at most once a restart grace. A new
+  session runs and the host is up, at most once a restart grace. A new
   registration revokes the token of the session that died."
   [{:keys [state launch] :as c}]
   (when (:manage-router c)
@@ -794,7 +777,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
           now (System/currentTimeMillis)]
       (when (and (not (inbox/agent (conversation-root c conversation)))
                  (> (- now @(:router-tried c)) (or (:restart-grace-ms c) 30000))
-                 ((:emacs-up? launch)))
+                 ((:host-up? launch)))
         (reset! (:router-tried c) now)
         (let [t (new-token)]
           (run! c :controller {:id (new-id) :command :register-router! :token-hash (sha256 t) :args {:conversation conversation}})
@@ -924,7 +907,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :launch (merge workspace/impl
                           {:wf-start! wf-start! :wf-close! wf-close! :open! open! :release! release!
                            :open-router! client/open-router!
-                           :emacs-up? (if (:open! launch) (constantly true) #(or (host/use?) (emacs/alive?)))}
+                           :host-up? (if (:open! launch) (constantly true) #(host/up?))}
                           launch)
            :policy policy
            :sessions (merge (if (:open! launch) stub-session-io session-io) sessions) :machine (atom nil) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms

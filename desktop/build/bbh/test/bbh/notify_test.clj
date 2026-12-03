@@ -116,8 +116,7 @@
          (notify/notify-send-args {:summary "T1 needs you" :body "body" :urgency :critical :expire-ms 3000} 7)))
   (testing "a notification saved before :expire-ms expires after the default, 5 s"
     (is (some #{"--expire-time=5000"} (notify/notify-send-args {:summary "s" :body "b" :urgency :normal} nil))))
-  (is (not-any? #(str/starts-with? % "--replace-id") (notify/notify-send-args {:summary "s" :body "b" :urgency :normal} nil)))
-  (is (= "(eng/bbh-inbox-goto \"T1\" nil)" (notify/goto-form "T1" nil))))
+  (is (not-any? #(str/starts-with? % "--replace-id") (notify/notify-send-args {:summary "s" :body "b" :urgency :normal} nil))))
 
 (deftest the-inbox-key-overrides-policy
   (let [dir (str (babashka.fs/create-temp-dir))]

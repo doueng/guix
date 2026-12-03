@@ -147,7 +147,7 @@
                (select-keys @(:machine c) [:sessions :worker-sessions :active-workers :stale :mem-available-mb :swap-used-mb])))
         (client/call! dir {:command :finish-worker! :args {:worker "W1" :state-after :failed :reason "test"}})
         (is (wait-for #(not (process/matches? g)) 10000) "the session dies once its Worker ended")
-        (is (= ["super-W1"] @ended) "Emacs was told first, so the buffer stays and does not respawn")
+        (is (= ["super-W1"] @ended) "the host was told first, so the session does not respawn")
         (is (= "" (str/trim (:out (p/shell {:out :string :continue true} "pgrep" "-g" (str (:pid g))))))
             "nothing is left in its process group")
         (is (some? (:other g)))
@@ -155,9 +155,9 @@
         (super/observe-machine! c)
         (is (= 0 (:active-workers @(:machine c))))
         (is (= [] (first @swept)) "no Worker had ended at the first pass")
-        (is (= ["super-W1"] (last @swept)) "Emacs is told which Workers ended, to end their shells")
+        (is (= ["super-W1"] (last @swept)) "the host is told which Workers ended, to end their sessions")
         (is (= {:mail-timers 1 :timers-swept 2} (select-keys @(:machine c) [:mail-timers :timers-swept]))
-            "the health event counts Emacs's mailbox timers")
+            "the health event counts the host's mailbox timers")
         (is (some #(= :machine-observed (:kind %)) (store/events (:db c))) "the health pass logs the machine")
         (is (= (:machine (:ok (client/call! dir {:command :sections}))) @(:machine c)) "bbh super list shows it"))
       (finally
@@ -173,8 +173,8 @@
       (is (process/matches? id))
       (finally (p/destroy proc)))))
 
-(deftest the-list-line-counts-emacs-mailbox-timers
-  (is (= "4000 MB available, 1200 MB swap used; 5 sessions live, 3 of them Workers' for 2 active Workers; 3 Emacs mailbox timers (69 leftover cancelled)"
+(deftest the-list-line-counts-mailbox-timers
+  (is (= "4000 MB available, 1200 MB swap used; 5 sessions live, 3 of them Workers' for 2 active Workers; 3 mailbox timers (69 leftover cancelled)"
          (client/machine-line {:mem-available-mb 4000 :swap-used-mb 1200 :sessions 5 :worker-sessions 3 :active-workers 2 :mail-timers 3 :timers-swept 69}))))
 
 (deftest the-list-line-names-stale-sessions
@@ -196,9 +196,8 @@
       (finally (fs/delete-if-exists f)))))
 
 (deftest heavy-commands-are-recognized
-  (doseq [cmd ["bb test" "cd desktop/build/bbh && bb test:emacs" "make verify" "make test ONLY=doom" "bb desktop/build/doom/doctor.bb" "make home" "guix build -f x.scm"
-               "guix system reconfigure c.scm" "bb verify:quint" "bb eval:replay run1" "flatpak run com.google.Chrome --headless" "quint verify super.qnt"
-               "emacs-throwaway --batch -- -Q -l t.el" "desktop/bin/emacs-throwaway --daemon bench"]]
+  (doseq [cmd ["bb test" "cd desktop/build/bbh && bb test:tern" "make verify" "make test ONLY=keyway" "make home" "guix build -f x.scm"
+               "guix system reconfigure c.scm" "bb verify:quint" "bb eval:replay run1" "flatpak run com.google.Chrome --headless" "quint verify super.qnt"]]
     (is (heavy/heavy? cmd) cmd))
   (doseq [cmd ["make lint" "jj log" "bb lint" "guix describe" "bb testing" "make status" "make refresh" "wf status"]]
     (is (not (heavy/heavy? cmd)) cmd)))
