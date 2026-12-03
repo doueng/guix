@@ -2,6 +2,7 @@
   #:use-module (engstrand asahi boot)
   #:use-module (engstrand asahi kernel)
   #:use-module (engstrand asahi services)
+  #:use-module (engstrand packages assets)
   #:use-module (engstrand packages omarchy-ane)
   #:use-module (gnu bootloader)
   #:use-module (gnu bootloader grub)
@@ -18,10 +19,6 @@
 
 (define-public asahi-dtbs-ane (dtbs-with-ane linux-asahi))
 
-(define %bootloader-module-dir
-  (dirname (canonicalize-path
-            (search-path %load-path "engstrand/system/bootloader.scm"))))
-
 (define-public asahi-u-boot-os-prepare
   (package
     (inherit asahi-u-boot)
@@ -31,8 +28,7 @@
        (inherit (package-source asahi-u-boot))
        (patches
         (append (origin-patches (package-source asahi-u-boot))
-                (list (local-file (string-append %bootloader-module-dir
-                                                 "/u-boot-xhci-dwc3-os-prepare.patch")))))))))
+                (list (package-asset "modules/engstrand/system/u-boot-xhci-dwc3-os-prepare.patch"))))))))
 
 (define m1n1-u-boot-grub-installer
   (with-extensions (list coreutils bash-minimal gzip guile-sqlite3)

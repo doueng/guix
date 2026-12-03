@@ -11,21 +11,7 @@
 ;; picks Babashka or fastbb per program. fastbb is built from its checkout,
 ;; like cljsh: its own guix.scm defines the package (a static aarch64 Zig
 ;; build), so the recipe lives with the code it builds.
-(define %checkout (checkout-dir "FASTBB_DIR" "fastbb"))
-
-(define-public fastbb
-  (let ((recipe (string-append %checkout "/guix.scm")))
-    (unless (file-exists? recipe)
-      (error "fastbb: no package recipe; set FASTBB_DIR or check out fastbb at"
-             recipe))
-    ;; In a module of its own: guix.scm defines fastbb with define-public.
-    (let ((pkg (save-module-excursion
-                (lambda ()
-                  (set-current-module (make-fresh-user-module))
-                  (primitive-load recipe)))))
-      (unless (package? pkg)
-        (error "fastbb: recipe did not end in a package:" recipe pkg))
-      pkg)))
+(define-public fastbb (checkout-package "fastbb" (checkout-dir "FASTBB_DIR" "fastbb")))
 
 ;; The profile's bb: desktop/build/fastbb/bb.sh, which reads
 ;; ~/.config/fastbb/route and execs Babashka or fastbb. Both stay installed

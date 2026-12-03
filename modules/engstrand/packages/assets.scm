@@ -1,6 +1,7 @@
 (define-module (engstrand packages assets)
   #:use-module (guix gexp)
-  #:export (package-asset %repo-dir checkout-dir))
+  #:use-module (guix packages)
+  #:export (package-asset %repo-dir checkout-dir checkout-package))
 
 (define %module-file
   (canonicalize-path (search-path %load-path "engstrand/packages/assets.scm")))
@@ -14,6 +15,19 @@
   (or (getenv var)
       (string-append (passwd:dir (getpwuid (stat:uid (stat %repo-dir))))
                      "/projects/" name)))
+
+(define (checkout-package label dir)
+  "Load guix.scm from checkout DIR in a fresh module and return its package."
+  (let ((recipe (string-append dir "/guix.scm")))
+    (unless (file-exists? recipe)
+      (error (string-append label ": no package recipe at") recipe))
+    (let ((pkg (save-module-excursion
+                (lambda ()
+                  (set-current-module (make-fresh-user-module))
+                  (primitive-load recipe)))))
+      (unless (package? pkg)
+        (error (string-append label ": recipe did not end in a package:") recipe pkg))
+      pkg)))
 
 (define* (package-asset relative #:optional (name (basename relative))
                         #:key (recursive? #f))

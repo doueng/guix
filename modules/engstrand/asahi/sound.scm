@@ -6,6 +6,7 @@
 (define-module (engstrand asahi sound)
   #:use-module ((gnu packages linux) #:prefix linux:)
   #:use-module ((guix licenses) #:prefix license:)
+  #:use-module (engstrand packages assets)
   #:use-module (gnu packages audio)
   ;; srfi-1 first, so its delete replaces core's and (gnu services)'s re-export of
   ;; it is no override: interpreted loads warned about one.
@@ -20,13 +21,6 @@
   #:use-module (guix git-download)
   #:use-module (guix packages)
   #:use-module (guix records))
-
-;; local-file with a relative name resolves against the working directory
-;; when the module is loaded with -L, so name the patches by absolute path.
-(define %asahi-files
-  (string-append (dirname (canonicalize-path
-                           (search-path %load-path "engstrand/asahi/sound.scm")))
-                 "/files"))
 
 (define-public asahi-alsa-ucm-conf
   (package
@@ -90,8 +84,7 @@ hardware.")
                (base32 "12mfl28s70zv37d44l0zqzbbasg2y9l57a0k5zvdsh5nggidmbm5"))
               ;; Aurora Silicon's J313 true-peak limiter (MIT); see the patch.
               (patches
-               (list (local-file (string-append %asahi-files
-                                                "/asahi-audio-j313-limiter.patch"))))))
+               (list (package-asset "modules/engstrand/asahi/files/asahi-audio-j313-limiter.patch")))))
     (build-system gnu-build-system)
     (arguments
      (list

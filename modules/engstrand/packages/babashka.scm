@@ -1,41 +1,19 @@
 (define-module (engstrand packages babashka)
-  #:use-module (gnu packages base)
-  #:use-module (gnu packages elf)
-  #:use-module (guix build-system copy)
-  #:use-module (guix download)
-  #:use-module (guix gexp)
-  #:use-module (guix packages)
+  #:use-module (engstrand packages release-binary)
   #:use-module ((guix licenses) #:prefix license:))
 
 (define babashka-version "1.13.229")
 
 (define-public babashka
-  (package
-    (name "babashka")
-    (version babashka-version)
-    (source
-     (origin
-       (method url-fetch)
-       (uri (string-append "https://github.com/babashka/babashka/releases/download/v"
-                           version "/babashka-" version "-linux-aarch64-static.tar.gz"))
-       (sha256
-        (base32 "15lhszid6nhhfd3h8r2q3kx30gwfjjadbwrlnp9qyvgy1qhrannq"))))
-    (build-system copy-build-system)
-    (supported-systems '("aarch64-linux"))
-    (arguments
-     (list
-      #:install-plan #~'(("bb" "bin/bb"))
-      #:phases
-      #~(modify-phases %standard-phases
-          (delete 'strip)
-          (add-after 'install 'patch-interpreter-and-rpath
-            (lambda _
-              (invoke #$(file-append patchelf "/bin/patchelf")
-                      "--set-interpreter"
-                      #$(file-append glibc "/lib/ld-linux-aarch64.so.1")
-                      "--set-rpath" #$(file-append glibc "/lib")
-                      (string-append #$output "/bin/bb")))))))
-    (synopsis "Native Clojure scripting runtime")
-    (description "Babashka, a fast native Clojure scripting runtime.")
-    (home-page "https://babashka.org/")
-    (license license:epl1.0)))
+  (let ((version babashka-version))
+    (release-binary
+     #:name "babashka"
+     #:version version
+     #:uri (string-append "https://github.com/babashka/babashka/releases/download/v"
+                          version "/babashka-" version "-linux-aarch64-static.tar.gz")
+     #:hash "15lhszid6nhhfd3h8r2q3kx30gwfjjadbwrlnp9qyvgy1qhrannq"
+     #:install-plan '(("bb" "bin/bb"))
+     #:dynamic '("bin/bb")
+     #:synopsis "Native Clojure scripting runtime"
+     #:home-page "https://babashka.org/"
+     #:license license:epl1.0)))

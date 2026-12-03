@@ -1,36 +1,19 @@
 (define-module (engstrand packages bluetui)
-  #:use-module (guix build-system copy)
-  #:use-module (guix download)
-  #:use-module (guix gexp)
-  #:use-module (guix packages)
+  #:use-module (engstrand packages release-binary)
   #:use-module ((guix licenses) #:prefix license:))
 
 (define bluetui-version "0.8.2")
 
 (define-public bluetui
-  (package
-    (name "bluetui")
-    (version bluetui-version)
-    (source
-     (origin
-       (method url-fetch)
-       (uri (string-append "https://github.com/pythops/bluetui/releases/download/v"
-                           version "/bluetui-aarch64-linux-musl"))
-       (file-name "bluetui")
-       (sha256
-        (base32 "0d3dmpagk2mgg4c5rikgzh81hbaam6rwp8h052q52kmgpdhm128i"))))
-    (build-system copy-build-system)
-    (supported-systems '("aarch64-linux"))
-    (arguments
-     (list
-      #:install-plan #~'(("bluetui" "bin/bluetui"))
-      #:phases
-      #~(modify-phases %standard-phases
-          (delete 'strip)
-          (add-after 'install 'make-executable
-            (lambda* (#:key outputs #:allow-other-keys)
-              (chmod (string-append (assoc-ref outputs "out") "/bin/bluetui") #o555))))))
-    (synopsis "Terminal user interface for managing Bluetooth devices")
-    (description "Bluetui manages BlueZ adapters and Bluetooth devices from a terminal.")
-    (home-page "https://github.com/pythops/bluetui")
-    (license license:gpl3)))
+  (let ((version bluetui-version))
+    (release-binary
+     #:name "bluetui"
+     #:version version
+     #:uri (string-append "https://github.com/pythops/bluetui/releases/download/v"
+                          version "/bluetui-aarch64-linux-musl")
+     #:hash "0d3dmpagk2mgg4c5rikgzh81hbaam6rwp8h052q52kmgpdhm128i"
+     #:file "bluetui"
+     #:install-plan '(("bluetui" "bin/"))
+     #:synopsis "Terminal user interface for managing Bluetooth devices"
+     #:home-page "https://github.com/pythops/bluetui"
+     #:license license:gpl3)))
