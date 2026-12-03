@@ -29,6 +29,40 @@
                 text)]
     [name path commit]))
 
+(defn checkouts
+  "[[VAR name] ...] of each (checkout-dir \"VAR\" \"name\") in MODULES-DIR."
+  [modules-dir]
+  (->> (fs/glob modules-dir "**.scm")
+       (mapcat #(re-seq #"\(checkout-dir\s+\"([A-Z_]+)\"\s+\"([^\"]+)\"\)" (slurp (str %))))
+       (map (fn [[_ var name]] [var name]))
+       distinct sort vec))
+
+(defn checkout-head
+  "Return [git-dir commit-id] for a jj or git checkout at DIR, or nil."
+  [dir]
+  (cond
+    (fs/directory? (fs/path dir ".jj"))
+    [(out {:dir dir} "jj" "git" "root")
+     (out {:dir dir} "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")]
+    (fs/exists? (fs/path dir ".git"))
+    (let [gd (out {:dir dir} "git" "rev-parse" "--git-dir")]
+      [(str (fs/normalize (if (fs/absolute? gd) gd (fs/path dir gd))))
+       (out {:dir dir} "git" "rev-parse" "HEAD")])))
+
+(defn retarget-checkout-links!
+  "Rewrite absolute /home/*/projects/NAME symlinks under CHECKOUTS-DIR that point
+  at another materialized checkout in CHECKOUTS-DIR (e.g. editor/deps/fastbb)."
+  [checkouts-dir]
+  (let [known (set (map (comp str fs/file-name)
+                        (filter fs/directory? (fs/list-dir checkouts-dir))))]
+    (doseq [f (fs/glob checkouts-dir "**" {:hidden true :follow-links false})
+            :when (fs/sym-link? f)
+            :let [target (str (fs/read-link f))
+                  [_ proj tail] (re-matches #"/home/[^/]+/projects/([^/]+)(/.*)?" target)]
+            :when (and proj (known proj))]
+      (fs/delete f)
+      (fs/create-sym-link f (str checkouts-dir "/" proj (or tail ""))))))
+
 (defn push-and-build []
   (let [rev (out {:dir @repo} "jj log --no-graph -r @ -T commit_id")
         git-dir (out {:dir @repo} "jj git root")
@@ -41,6 +75,13 @@
     (doseq [[name path commit] (local-channels (slurp (str @repo "/channels.scm")))]
       (println "channel" name commit "from" path)
       (push (out {:dir path} "jj git root") (str commit ":refs/heads/channel-" name)))
+    (doseq [[var name] (checkouts (str @repo "/modules"))
+            :let [src (or (System/getenv var) (str home "/projects/" name))]
+            :when (fs/directory? src)
+            :let [[c-git c-rev] (checkout-head src)]
+            :when (and c-git c-rev)]
+      (println "checkout" name (subs c-rev 0 (min 12 (count c-rev))) "from" src)
+      (push c-git (str c-rev ":refs/heads/checkout-" name)))
     (let [{:keys [exit]} (apply p/shell {:continue true}
                                 (ssh-prebuild "prebuild" "run" rev))]
       (when-not (zero? exit)
@@ -140,12 +181,42 @@
 (def status-file (str state "/status.edn"))
 (def keep-revisions 3)
 
-(defn sh! [log & args]
-  (println "$" (str/join " " args))
-  (spit log (str "$ " (str/join " " args) "\n") :append true)
-  (apply p/shell {:dir (str state "/work")
-                  :extra-env {"PATH" (str bin ":" (System/getenv "PATH"))}
-                  :out :inherit :err :inherit} args))
+(defn sh!
+  ([log & args]
+   (let [[extra-env args] (if (map? (first args)) [(first args) (rest args)] [{} args])]
+     (println "$" (str/join " " args))
+     (spit log (str "$ " (str/join " " args) "\n") :append true)
+     (apply p/shell {:dir (str state "/work")
+                     :extra-env (merge {"PATH" (str bin ":" (System/getenv "PATH"))} extra-env)
+                     :out :inherit :err :inherit} args))))
+
+(defn materialize-checkouts!
+  "Extract each pushed refs/remotes/origin/checkout-NAME into STATE/checkouts/NAME,
+  retarget inter-checkout symlinks, and return {VAR path}."
+  [work state-dir]
+  (let [root-dir (str state-dir "/checkouts")
+        found (for [[var name] (checkouts (str work "/modules"))
+                    :let [ref (str "refs/remotes/origin/checkout-" name)
+                          exists? (zero? (:exit (p/shell {:dir work :out :string :err :string :continue true}
+                                                         "git" "rev-parse" "--verify" "-q" ref)))]
+                    :when exists?]
+                [var name ref])]
+    (when (seq found)
+      (fs/create-dirs root-dir)
+      (doseq [[_ name ref] found
+              :let [dst (str root-dir "/" name)
+                    tmp (str dst ".tmp")]]
+        (when (fs/exists? tmp) (fs/delete-tree tmp))
+        (fs/create-dirs tmp)
+        (let [arch (p/process {:dir work} "git" "archive" ref)
+              untar (p/process {:in (:out arch)} "tar" "-x" "-C" tmp)]
+          (when-not (and (zero? (:exit @arch)) (zero? (:exit @untar)))
+            (fs/delete-tree tmp)
+            (die "failed to extract checkout" name "from" ref)))
+        (when (fs/exists? dst) (fs/delete-tree dst))
+        (fs/move tmp dst))
+      (retarget-checkout-links! root-dir))
+    (into {} (for [[var name _] found] [var (str root-dir "/" name)]))))
 
 (defn read-status [] (if (fs/exists? status-file) (edn/read-string (slurp status-file)) {}))
 
@@ -187,15 +258,16 @@
       (try
         (sh! log "git" "fetch" "--quiet" "origin" "+refs/heads/*:refs/remotes/origin/*")
         (sh! log "git" "checkout" "--quiet" "--detach" rev)
-        (spit channels (str/replace (slurp (str work "/channels.scm"))
-                                    #"\(url \"file://[^\"]+\"\)"
-                                    (str "(url \"file://" state "/guix.git\")")))
-        (apply sh! log (concat tm ["describe"]))
-        (apply sh! log (concat tm ["system" "build" "-L" "modules" "desktop/system.scm" "-r" (root "system")]))
-        ;; guix home build has no --root; guix build lowers the home environment the same way.
-        (apply sh! log (concat tm ["build" "-L" "modules" "-f" "desktop/home.scm" "-r" (root "home")]))
-        (doseq [m (manifests work)]
-          (apply sh! log (concat tm ["shell" "-m" (str m) "-r" (root (manifest-root m)) "--" "true"])))
+        (let [c-env (materialize-checkouts! work state)]
+          (spit channels (str/replace (slurp (str work "/channels.scm"))
+                                      #"\(url \"file://[^\"]+\"\)"
+                                      (str "(url \"file://" state "/guix.git\")")))
+          (apply sh! log c-env (concat tm ["describe"]))
+          (apply sh! log c-env (concat tm ["system" "build" "-L" "modules" "desktop/system.scm" "-r" (root "system")]))
+          ;; guix home build has no --root; guix build lowers the home environment the same way.
+          (apply sh! log c-env (concat tm ["build" "-L" "modules" "-f" "desktop/home.scm" "-r" (root "home")]))
+          (doseq [m (manifests work)]
+            (apply sh! log c-env (concat tm ["shell" "-m" (str m) "-r" (root (manifest-root m)) "--" "true"]))))
         (let [items (apply out (str bin "/guix") "gc" "-R" (root "system") (root "home")
                            (map (comp root manifest-root) (manifests work)))]
           (spit (str state "/items") items)

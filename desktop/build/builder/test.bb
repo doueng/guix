@@ -54,5 +54,26 @@
            (set (map (comp str fs/file-name) (fs/list-dir (fs/path dir "roots"))))))
     (fs/delete-tree dir)))
 
+(deftest checkouts-and-symlink-retargeting
+  (let [modules (str (fs/path (fs/parent *file*) "../../../modules"))
+        found (set (bp/checkouts modules))]
+    (is (contains? found ["FASTBB_DIR" "fastbb"]))
+    (is (contains? found ["TERN_DIR" "editor"]))
+    (is (contains? found ["CLJSH_DIR" "cljsh"]))
+    (is (contains? found ["SOCRATIC_DIR" "socratic"]))
+    (is (contains? found ["SECOND_BRAIN_DIR" "second-brain"])))
+  (let [dir (str (fs/create-temp-dir {:prefix "bp-retarget-"}))]
+    (try
+      (fs/create-dirs (str dir "/fastbb"))
+      (fs/create-dirs (str dir "/editor/deps"))
+      (fs/create-sym-link (fs/path dir "editor/deps/fastbb") "/home/engstrand/projects/fastbb")
+      (fs/create-sym-link (fs/path dir "editor/deps/rel") "../fastbb")
+      (fs/create-sym-link (fs/path dir "editor/deps/other") "/home/engstrand/projects/missing")
+      (bp/retarget-checkout-links! dir)
+      (is (= (str dir "/fastbb") (str (fs/read-link (fs/path dir "editor/deps/fastbb")))))
+      (is (= "../fastbb" (str (fs/read-link (fs/path dir "editor/deps/rel")))))
+      (is (= "/home/engstrand/projects/missing" (str (fs/read-link (fs/path dir "editor/deps/other")))))
+      (finally (fs/delete-tree dir)))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
