@@ -88,6 +88,48 @@
       (fs/delete-tree d)
       r)))
 
-(def all-results (concat results survive-results))
+(defn jj! [dir & args]
+  (let [{:keys [exit err]} @(apply p/process {:dir dir :out :string :err :string} "jj" args)]
+    (when-not (zero? exit) (throw (ex-info (str "jj " (str/join " " args) ": " err) {})))))
+
+(def committed-results
+  (let [d (str (fs/create-temp-dir {:prefix "switch-committed"}))
+        src (str d "/fastbb") dst (str d "/snap") dst2 (str d "/snap2")]
+    (fs/create-dirs src)
+    (jj! src "git" "init" "--colocate")
+    (mk src "keep.txt" "k") (mk src "mod.txt" "old") (mk src "gone.txt" "g") (mk src "cache" "tracked")
+    (fs/set-posix-file-permissions (mk src "run.sh" "#!/bin/sh") "rwxr-xr-x")
+    (fs/create-sym-link (fs/path src "link") "keep.txt")
+    (jj! src "commit" "-m" "base")
+    ;; Unfinished work in the working copy, undescribed:
+    (mk src "mod.txt" "new") (mk src "sub/dir/new.zig" "wip") (fs/delete (fs/path src "gone.txt"))
+    (fs/set-posix-file-permissions (str src "/run.sh") "rw-r--r--")
+    (fs/delete (fs/path src "link")) (fs/create-sym-link (fs/path src "link") "mod.txt")
+    ;; A once-tracked path now ignored, with an ignored directory in its place (editor's deps):
+    (fs/delete (fs/path src "cache")) (mk src ".gitignore" "cache/\n") (mk src "cache/x" "ignored")
+    (copy-tree! src dst #{})
+    (let [undescribed (keep-committed! src dst)
+          _ (jj! src "describe" "-m" "ship me")
+          _ (copy-tree! src dst2 #{})
+          described (keep-committed! src dst2)
+          r [["an undescribed working copy is left out: changed, added, deleted, re-moded and re-linked paths are as committed"
+              (and (= 6 (:left-out undescribed))
+                   (= "old" (slurp (str dst "/mod.txt"))) (= "k" (slurp (str dst "/keep.txt")))
+                   (= "g" (slurp (str dst "/gone.txt")))
+                   (not (fs/exists? (str dst "/sub")))
+                   (fs/executable? (str dst "/run.sh"))
+                   (= "keep.txt" (str (fs/read-link (str dst "/link"))))
+                   (not (fs/exists? (str dst "/.gitignore"))))]
+             ["an ignored file standing where a tracked one was stays"
+              (= "ignored" (slurp (str dst "/cache/x")))]
+             ["a described working copy is the committed one and ships as it is"
+              (and (= 0 (:left-out described)) (= "new" (slurp (str dst2 "/mod.txt")))
+                   (fs/exists? (str dst2 "/sub/dir/new.zig")) (not (fs/exists? (str dst2 "/gone.txt"))))]
+             ["a directory that is not a jj checkout is copied as it is"
+              (nil? (keep-committed! (str d "/snap") (str d "/snap")))]]]
+      (fs/delete-tree d)
+      r)))
+
+(def all-results (concat results committed-results survive-results))
 (doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
 (System/exit (if (every? second all-results) 0 1))

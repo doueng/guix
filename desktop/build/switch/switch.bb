@@ -10,6 +10,14 @@
 ;; reconfigure built a second fastbb (47 s) and activated a system nobody
 ;; had checked.
 ;;
+;; A sibling checkout goes into the snapshot as committed, not as its working
+;; copy: a checkout's working copy holds whatever some task is in the middle
+;; of, and on 3 Dec an unrelated make home built bb from fastbb's unfinished
+;; JIT, which panicked in every bbh process (bbh-super crash-looped). The
+;; committed revision is the working-copy commit when it has a description,
+;; else its parent; ignored files are kept as they are. This repo itself
+;; keeps its working copy, since make home is how its edits are tried.
+;;
 ;; The build saves provenance as reconfigure does; without it the two systems
 ;; differ in their provenance item, so reconfigure built a system of its own
 ;; and the check never saw the one it activated.
@@ -142,8 +150,81 @@
     (fs/delete f)
     (fs/create-sym-link f (str to (subs target (count from))))))
 
+(defn- jj-out
+  "Run jj ARGS in the checkout SRC; return its stdout or throw."
+  [src & args]
+  (let [{:keys [exit out err]} @(apply p/process {:dir src :out :string :err :string} "jj" "--no-pager" args)]
+    (when-not (zero? exit) (die "jj" (str/join " " args) "in" src "failed:" (str/trim err)))
+    out))
+
+(def ^:private shipped-rev "coalesce(@ ~ description(exact:\"\"), @-)")
+
+(defn- tracked
+  "{path {:type file|symlink|... :exec? bool}} of revision REV in SRC."
+  [src rev]
+  (into {} (for [l (str/split-lines (jj-out src "file" "list" "-r" rev "-T"
+                                             "path ++ \"\\t\" ++ file_type ++ \"\\t\" ++ executable ++ \"\\n\""))
+                 :when (not (str/blank? l))
+                 :let [[path type exec] (str/split l #"\t")]]
+             [path {:type type :exec? (= "true" exec)}])))
+
+(defn- fileset [path] (str "root-file:\"" (str/replace path #"[\\\"]" #(str "\\" %)) "\""))
+
+(defn- prune-empty-parents! [root f]
+  (loop [d (fs/parent f)]
+    (when (and d (not= (str d) (str root)) (fs/directory? d) (empty? (fs/list-dir d)))
+      (fs/delete d) (recur (fs/parent d)))))
+
+(defn keep-committed!
+  "Make DST, a copy-tree! of the jj checkout SRC, hold SRC's committed tree:
+  the working-copy commit when it has a description, else its parent. A path
+  the working copy changed gets its committed content back, one it added is
+  removed, and one it stopped tracking comes back unless something (an
+  ignored file) is there now. Untouched and ignored files stay as copied.
+  Returns {:rev short-id :left-out n}, or nil when SRC is not a jj checkout."
+  [src dst]
+  (when (fs/exists? (fs/path src ".jj"))
+    (let [revs (str/split-lines (str/trim (jj-out src "log" "--no-graph" "-r" shipped-rev "-T" "commit_id ++ \"\\n\"")))
+          _ (when (not= 1 (count revs))
+              (die src ": the working copy is an undescribed merge; describe it (jj describe) or resolve it, so one revision is the committed one"))
+          rev (first revs)
+          changed (->> (str/split-lines (jj-out src "diff" "--from" rev "--to" "@" "--name-only"))
+                       (remove str/blank?)
+                       (remove #(some skipped-names (str/split % #"/"))))
+          left-out (volatile! 0)]
+      (when (seq changed)
+        (let [at-rev (tracked src rev) at-wc (tracked src "@")]
+          (doseq [path changed
+                  :let [target (fs/path dst path) was (at-rev path)]]
+            (cond
+              (and was (or (at-wc path) (not (fs/exists? target {:nofollow-links true}))))
+              (do (vswap! left-out inc)
+                  (when (fs/exists? target {:nofollow-links true})
+                    (if (fs/directory? target {:nofollow-links true}) (fs/delete-tree target) (fs/delete target)))
+                  (fs/create-dirs (fs/parent target))
+                  (case (:type was)
+                    "file" (do (let [{:keys [exit err]} @(p/process {:dir src :out :write :out-file (fs/file target) :err :string}
+                                                                    "jj" "--no-pager" "file" "show" "-r" rev (fileset path))]
+                                 (when-not (zero? exit) (die "jj file show" path "in" src "failed:" (str/trim err))))
+                               (fs/set-posix-file-permissions target (if (:exec? was) "rwxr-xr-x" "rw-r--r--")))
+                    "symlink" (if (fs/exists? (fs/path src ".git"))
+                                  (let [{:keys [exit out]} @(p/process {:dir src :out :string :err :string}
+                                                                       "git" "cat-file" "blob" (str rev ":" path))]
+                                    (when-not (zero? exit) (die "git cat-file" path "in" src "failed"))
+                                    (fs/create-sym-link target out))
+                                  (die src ": cannot restore the committed symlink" path "without git; commit or revert it"))
+                    (die src ": cannot restore committed" (:type was) path "; commit or revert it")))
+              was nil ; no longer tracked and an ignored file is there: keep it
+              (at-wc path)
+              (when (fs/exists? target {:nofollow-links true})
+                (vswap! left-out inc)
+                (if (fs/directory? target {:nofollow-links true}) (fs/delete-tree target) (fs/delete target))
+                (prune-empty-parents! dst target))))))
+      {:rev (subs rev 0 12) :left-out @left-out})))
+
 (defn snapshot!
-  "Copy the repo and the checkouts into DIR; return {:repo path :env {VAR path}}."
+  "Copy the repo and the checkouts into DIR; return {:repo path :env {VAR path}}.
+  Each checkout is copied as committed (keep-committed!)."
   [dir]
   (when (fs/exists? dir) (fs/delete-tree dir))
   (let [repo-copy (str dir "/repo")
@@ -153,7 +234,13 @@
                 {:var var :src (str (fs/real-path src)) :dst (str dir "/checkouts/" name)})
         ;; local/ is private and the evaluation never reads it.
         _ (copy-tree! repo repo-copy #{"local"})
-        _ (doseq [{:keys [src dst]} found] (copy-tree! src dst #{}))
+        _ (doseq [{:keys [src dst]} found]
+            (copy-tree! src dst #{})
+            (when-let [{:keys [rev left-out]} (keep-committed! src dst)]
+              (when (pos? left-out)
+                (binding [*out* *err*]
+                  (println (str "switch: " (fs/file-name src) ": built as committed (" rev "), leaving out " left-out
+                                " uncommitted path" (when (> left-out 1) "s") "; jj describe its working copy to build that"))))))
         roots (cons [(str (fs/real-path repo)) repo-copy] (map (juxt :src :dst) found))]
     (doseq [[_ to] roots] (retarget-links! to roots))
     {:repo repo-copy :env (into {} (map (juxt :var :dst) found))}))
