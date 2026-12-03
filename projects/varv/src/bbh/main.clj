@@ -110,4 +110,5 @@
     "say" (apply voice/-main (rest args))
     "image" (apply (requiring-resolve 'bbh.image/-main) (rest args))
     "inbox" (apply pane/-main (rest args))
+    "queue" (apply (requiring-resolve 'bbh.queue/-main) (rest args))
     (terminal args)))
