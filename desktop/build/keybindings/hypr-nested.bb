@@ -158,6 +158,26 @@
   (check (wait-for #(and (fs/exists? rex-args) (str/includes? (slurp rex-args) "-C ghostty-rex do mx.hints.open")))
          (str "Cmd+Y with only Rex pane windows runs rex -C ghostty-rex do mx.hints.open, got "
               (pr-str (when (fs/exists? rex-args) (slurp rex-args)))))
+  ;; Alt+Space t H over a pane window (T293): Shift's own press reached the
+  ;; submap's catch-all, which left the submap before H.
+  (type! "-M" "alt" "-k" "space" "-m" "alt")
+  (type! "-k" "t")
+  (check (= "local-rex-t" (submap)) "Alt+Space t over a Rex pane window enters the Tabs group")
+  (type! "-P" "Shift_L")
+  (check (= "local-rex-t" (submap)) (str "pressing Shift there keeps the submap, got " (submap)))
+  (type! "-M" "shift" "-k" "H" "-m" "shift" "-p" "Shift_L")
+  (check (and (wait-for #(str/includes? (slurp rex-args) "-C ghostty-rex do mx.leader.t_shift_h")) (= "default" (submap)))
+         (str "Alt+Space t H runs rex -C ghostty-rex do mx.leader.t_shift_h and leaves the submap, got "
+              (pr-str (slurp rex-args)) " in " (submap)))
+  (type! "-M" "alt" "-k" "space" "-m" "alt")
+  (type! "-k" "t")
+  (type! "-P" "Shift_R" "-M" "shift" "-k" "L" "-m" "shift" "-p" "Shift_R")
+  (check (wait-for #(str/includes? (slurp rex-args) "-C ghostty-rex do mx.leader.t_shift_l"))
+         (str "Alt+Space t L runs rex -C ghostty-rex do mx.leader.t_shift_l, got " (pr-str (slurp rex-args))))
+  (type! "-M" "alt" "-k" "space" "-m" "alt")
+  (type! "-k" "t")
+  (type! "-k" "x")
+  (check (= "default" (submap)) "an unbound key still cancels the Tabs group")
   (client! "dev.engstrand.Rex" "sh" "-c" (str "stty raw -echo; head -c 4 > " work "/yank"))
   (wait-for #(= "dev.engstrand.Rex" (active)))
   (check (= "ok" (hypr "eval" "require('keys').mux_yank()")) "the Cmd+Y handler runs")

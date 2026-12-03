@@ -286,7 +286,15 @@
         (do
           (run {:kind :hyprland})
           (is (= ["1" "2" "3" "4"] (order)))
-          (is (= "0x4" (get-in @g [:order (:cur @g)])) "the active tab is shown"))))))
+          (is (= "0x4" (get-in @g [:order (:cur @g)])) "the active tab is shown")))
+      (testing "Alt+Space t L and t H (T293): a moved tab moves in the bar too"
+        (let [prev (run {:kind :hyprland})
+              moved (fn [ns active] {:session "s" :active (str "w" active) :windows (mapv tab ns)})
+              prev (hypr/arrange {:kind :hyprland} (moved [1 3 2 4] 2) ws "t2" prev)]
+          (is (= ["1" "3" "2" "4"] (order)))
+          (is (= "0x2" (get-in @g [:order (:cur @g)])) "the moved tab stays shown")
+          (hypr/arrange {:kind :hyprland} (moved [2 1 3 4] 2) ws "t2" prev)
+          (is (= ["2" "1" "3" "4"] (order))))))))
 
 (deftest group-order-steps-sort-any-order
   (let [g (atom nil)]

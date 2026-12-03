@@ -99,6 +99,32 @@
         (check! (str mode ": " what) ok
                 (pr-str {:keyway args :active (active s sid) :want (get ids (dec want)) :focused (:title (focused))}))))))
 
+(defn- moves!
+  "Alt+Space t H and t L (T293): Hyprland's leader submap runs rex -C
+  ghostty-rex do mx.leader.t_shift_h or t_shift_l, which must move the shown
+  tab one place in Rex's order, keep it shown, and leave the windows' tab
+  numbers in order: the moved tab's window is numbered by its new place."
+  [s sid]
+  (let [[a b c d] (tab-ids s sid)
+        do! (fn [action] (let [{:keys [exit err]} (ts/rex! s "-C" "ghostty-rex" "do" action)]
+                           (when-not (zero? exit) (str action ": " err))))
+        titled? (fn [n] (wait-for 5000 #(str/starts-with? (str (:title (focused))) (str n " "))))
+        numbers #(sort (keep (fn [w] (when (= pane-class (:app w)) (re-find #"^\d+" (str (:title w))))) (sway-windows)))]
+    (do! "mx.tab.select_2")
+    (wait-for 4000 #(= b (active s sid)))
+    (doseq [[action want n what] [["mx.leader.t_shift_l" [a c b d] 3 "t L moves tab 2 to 3"]
+                                  ["mx.leader.t_shift_l" [a c d b] 4 "t L again moves it last"]
+                                  ["mx.leader.t_shift_l" [a c d b] 4 "t L on the last tab leaves the order"]
+                                  ["mx.leader.t_shift_h" [a c b d] 3 "t H moves it back to 3"]
+                                  ["mx.leader.t_shift_h" [a b c d] 2 "t H moves it to 2"]
+                                  ["mx.leader.t_shift_h" [b a c d] 1 "t H moves it first"]
+                                  ["mx.leader.t_shift_h" [b a c d] 1 "t H on the first tab leaves the order"]]]
+      (let [err (do! action)
+            ok (wait-for 5000 #(and (= want (tab-ids s sid)) (= b (active s sid))))]
+        (check! (str "windows: " what) (and (nil? err) ok (titled? n) (= (map str (range 1 5)) (numbers)))
+                (pr-str {:err err :tabs (tab-ids s sid) :want want :active (active s sid)
+                         :focused (:title (focused)) :numbers (numbers)}))))))
+
 (defn- one-window! [s root config]
   (let [script (with-redefs [v/display display] (v/attach-script! s root config))
         win (p/process {:out (str root "/ghostty.log") :err (str root "/ghostty.log")}
@@ -154,7 +180,8 @@
           (check! "windows: tab 1's window has the focus" (wait-for 5000 #(str/starts-with? (:title (focused)) "1 "))
                   (str exit " " err " " (pr-str (focused)))))
         (Thread/sleep 500)
-        (presses! s sid "windows" (fn [n w] (and (= pane-class (:app w)) (str/starts-with? (str (:title w)) (str n " "))))))
+        (presses! s sid "windows" (fn [n w] (and (= pane-class (:app w)) (str/starts-with? (str (:title w)) (str n " ")))))
+        (moves! s sid))
       (finally
         (p/destroy-tree hub)
         (in-display "pkill" "-f" (str "class=" pane-class))

@@ -29,6 +29,7 @@ hl.define_submap("local-rex", function()
     hl.bind(mods .. "TAB", hl.dsp.submap("local-rex-TAB"))
     hl.bind(mods .. "T", hl.dsp.submap("local-rex-t"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-rex", "Alt+Space", "Escape"))
   hl.bind("catchall", keys.cancel("local-rex", "Alt+Space"))
 end)
@@ -48,6 +49,7 @@ hl.define_submap("local-rex-w", function()
     hl.bind(mods .. "SHIFT + K", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_shift_k", "Alt+Space w K", "Grow pane up"))
     hl.bind(mods .. "SHIFT + L", keys.leave_exec("rex -C ghostty-rex do mx.leader.w_shift_l", "Alt+Space w L", "Grow pane right"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-rex-w", "Alt+Space w", "Escape"))
   hl.bind("catchall", keys.cancel("local-rex-w", "Alt+Space w"))
 end)
@@ -58,6 +60,7 @@ hl.define_submap("local-rex-b", function()
     hl.bind(mods .. "P", keys.leave_exec("rex -C ghostty-rex do mx.leader.b_p", "Alt+Space b p", "Previous buffer, tab or window"))
     hl.bind(mods .. "D", keys.leave_exec("rex -C ghostty-rex do mx.leader.b_d", "Alt+Space b d", "Close buffer or tab"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-rex-b", "Alt+Space b", "Escape"))
   hl.bind("catchall", keys.cancel("local-rex-b", "Alt+Space b"))
 end)
@@ -66,6 +69,7 @@ hl.define_submap("local-rex-s", function()
     hl.bind(mods .. "B", keys.leave_exec("rex -C ghostty-rex do mx.leader.s_b", "Alt+Space s b", "Search buffer"))
     hl.bind(mods .. "L", keys.leave_exec("rex -C ghostty-rex do mx.leader.s_l", "Alt+Space s l", "Copy visible text by hint"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-rex-s", "Alt+Space s", "Escape"))
   hl.bind("catchall", keys.cancel("local-rex-s", "Alt+Space s"))
 end)
@@ -74,6 +78,7 @@ hl.define_submap("local-rex-o", function()
     hl.bind(mods .. "G", keys.leave_exec("rex -C ghostty-rex do mx.leader.o_g", "Alt+Space o g", "jjui over the panes"))
     hl.bind(mods .. "C", keys.leave_exec("rex -C ghostty-rex do mx.leader.o_c", "Alt+Space o c", "Chrome pane"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-rex-o", "Alt+Space o", "Escape"))
   hl.bind("catchall", keys.cancel("local-rex-o", "Alt+Space o"))
 end)
@@ -81,6 +86,7 @@ hl.define_submap("local-rex-p", function()
   for _, mods in ipairs({ "", "ALT + " }) do
     hl.bind(mods .. "P", keys.leave_exec("rex -C ghostty-rex do mx.leader.p_p", "Alt+Space p p", "Switch project"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-rex-p", "Alt+Space p", "Escape"))
   hl.bind("catchall", keys.cancel("local-rex-p", "Alt+Space p"))
 end)
@@ -90,6 +96,7 @@ hl.define_submap("local-rex-TAB", function()
     hl.bind(mods .. "grave", keys.leave_exec("rex -C ghostty-rex do mx.leader.tab_grave", "Alt+Space TAB `", "Last workspace"))
     hl.bind(mods .. "R", keys.leave_exec("rex -C ghostty-rex do mx.leader.tab_r", "Alt+Space TAB r", "Rename workspace"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-rex-TAB", "Alt+Space TAB", "Escape"))
   hl.bind("catchall", keys.cancel("local-rex-TAB", "Alt+Space TAB"))
 end)
@@ -112,6 +119,7 @@ hl.define_submap("local-rex-t", function()
     hl.bind(mods .. "SHIFT + H", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_shift_h", "Alt+Space t H", "Move tab left"))
     hl.bind(mods .. "SHIFT + L", keys.leave_exec("rex -C ghostty-rex do mx.leader.t_shift_l", "Alt+Space t L", "Move tab right"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-rex-t", "Alt+Space t", "Escape"))
   hl.bind("catchall", keys.cancel("local-rex-t", "Alt+Space t"))
 end)
@@ -122,6 +130,7 @@ hl.define_submap("local-chrome", function()
     hl.bind(mods .. "O", hl.dsp.submap("local-chrome-o"))
     hl.bind(mods .. "T", hl.dsp.submap("local-chrome-t"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-chrome", "Alt+Space", "Escape"))
   hl.bind("catchall", keys.cancel("local-chrome", "Alt+Space"))
 end)
@@ -129,6 +138,7 @@ hl.define_submap("local-chrome-b", function()
   for _, mods in ipairs({ "", "ALT + " }) do
     hl.bind(mods .. "B", keys.leave_send({ mods = "CTRL SHIFT", key = "k" }, "Alt+Space b b", "Choose buffer, tab or window"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-chrome-b", "Alt+Space b", "Escape"))
   hl.bind("catchall", keys.cancel("local-chrome-b", "Alt+Space b"))
 end)
@@ -136,6 +146,7 @@ hl.define_submap("local-chrome-o", function()
   for _, mods in ipairs({ "", "ALT + " }) do
     hl.bind(mods .. "N", keys.leave_send({ mods = "CTRL SHIFT", key = "n" }, "Alt+Space o n", "Open Chrome incognito"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-chrome-o", "Alt+Space o", "Escape"))
   hl.bind("catchall", keys.cancel("local-chrome-o", "Alt+Space o"))
 end)
@@ -157,6 +168,7 @@ hl.define_submap("local-chrome-t", function()
     hl.bind(mods .. "SHIFT + H", keys.leave_send({ mods = "CTRL SHIFT", key = "Page_Up" }, "Alt+Space t H", "Move tab left"))
     hl.bind(mods .. "SHIFT + L", keys.leave_send({ mods = "CTRL SHIFT", key = "Page_Down" }, "Alt+Space t L", "Move tab right"))
   end
+  for _, mod in ipairs({ "Shift_L", "Shift_R", "Alt_L", "Alt_R" }) do hl.bind(mod, keys.modifier) end
   hl.bind("escape", keys.cancel("local-chrome-t", "Alt+Space t", "Escape"))
   hl.bind("catchall", keys.cancel("local-chrome-t", "Alt+Space t"))
 end)

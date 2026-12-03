@@ -310,6 +310,11 @@
 
 (defn local-submap [context] (str "local-" (name context)))
 
+(def modifier-keys
+  "The modifiers each local submap binds to keys.modifier, so pressing one on
+  its own, as Shift before H in Alt+Space t H, does not cancel it (T293)."
+  ["Shift_L" "Shift_R" "Alt_L" "Alt_R"])
+
 (defn alt-space-routes
   "The Lua table that keys.alt_space routes by window class: \"pass\", a list
   of chords to send, or the name of a local submap."
@@ -334,6 +339,8 @@
                           (str "  for _, mods in ipairs({ \"\", " (q (str (:hypr local-prefix-mod) " + ")) " }) do")]
                          (map #(str "    " %) lines)
                          ["  end"
+                          ;; Before the catch-all, which a modifier's own press also reaches (T293).
+                          (str "  for _, mod in ipairs({ " (str/join ", " (map q modifier-keys)) " }) do hl.bind(mod, keys.modifier) end")
                           (str "  hl.bind(\"escape\", keys.cancel(" (q name) ", " (q pressed) ", \"Escape\"))")
                           (str "  hl.bind(\"catchall\", keys.cancel(" (q name) ", " (q pressed) "))")
                           "end)"]))
@@ -384,7 +391,8 @@
                 (concat (for [m [0 alt] k ks
                               :let [shift? (or (re-matches #"[A-Z]" k) (shifted-symbols k))]]
                           [submap (+ m (if shift? 1 0)) (str/lower-case (cond (shifted-symbols k) (shifted-symbols k) shift? k :else (hypr-key k)))])
-                        [[submap 0 "escape"] [submap 0 "catchall"]]))]
+                        [[submap 0 "escape"] [submap 0 "catchall"]]
+                        (for [k modifier-keys] [submap 0 (str/lower-case k)])))]
     (set (concat [["" (:modmask desktop-leader-mod) "space"] ["" alt "space"]]
                  (mapcat (fn [context]
                            (let [bs (in-context grammar context)

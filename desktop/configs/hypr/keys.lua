@@ -25,10 +25,21 @@ function M.leave(dispatcher, keys, effect)
   end
 end
 
+-- A modifier pressed on its own, such as Shift for Alt+Space t H, reaches the
+-- catch-all too, since Hyprland matches its press with no mods held (T293). The
+-- submap binds the modifiers to this before its catch-all, so Hyprland runs it
+-- first and the catch-all then lets that press go.
+local modifier_pressed = false
+function M.modifier()
+  modifier_pressed = true
+end
+
 -- Hyprland also runs the catch-all after a bound key in the same submap, so leave only if that key did not.
 function M.cancel(submap, keys, key)
   return function()
-    if hl.get_current_submap() == submap then
+    if modifier_pressed then
+      modifier_pressed = false
+    elseif hl.get_current_submap() == submap then
       hl.dispatch(hl.dsp.submap("reset"))
       M.log(keys, key and ("Cancelled with " .. key) or "Cancelled by an unbound key", "cancel")
     end
