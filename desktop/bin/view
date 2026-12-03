@@ -1,7 +1,8 @@
 #!/usr/bin/env bb
 (ns view
   "Render Markdown or Org with pandoc, or take an HTML file as it is, and show it in
-  Chrome with live reload, in a terminal pane, or in the phone's bbh Docs list."
+  Chrome with live reload, in a terminal pane, or in the phone's bbh Docs list.
+  A PDF opens in Chrome's own viewer, served as it is."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -72,6 +73,11 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
 (defn html? [path] (= "html" (input-format path)))
 
 (defn doc? [path] (boolean (and path (input-format path) (fs/regular-file? path))))
+
+(defn pdf?
+  "A PDF, which the server hands Chrome as it is, for its own viewer."
+  [path]
+  (boolean (and path (re-find #"(?i)\.pdf$" (str path)) (fs/regular-file? path))))
 
 (defn ->path [arg]
   (fs/canonicalize (if (str/starts-with? arg "file:") (fs/path (URI. arg)) arg)))
@@ -162,8 +168,8 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
       (when (str/starts-with? s "/") (fs/canonicalize s)))))
 
 (defn handler
-  "Serve only Markdown, Org and HTML files, and only to a page this server's own origin
-  named, so a web page cannot read files through a rebound DNS name."
+  "Serve only Markdown, Org, HTML and PDF files, and only to a page this server's own
+  origin named, so a web page cannot read files through a rebound DNS name."
   [{:keys [uri query-string headers]}]
   (let [path (query-path query-string)
         text (fn [status body] {:status status :headers {"content-type" "text/plain; charset=utf-8"} :body body})]
@@ -171,8 +177,9 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
       (not (#{(str "127.0.0.1:" port) (str "localhost:" port)} (get headers "host"))) (text 403 "forbidden host")
       (= uri "/health") (text 200 (str "view " @version))
       (not (#{"/view" "/stamp"} uri)) (text 404 "not found")
-      (not (doc? path)) (text 404 "not a Markdown, Org or HTML file")
+      (not (or (doc? path) (pdf? path))) (text 404 "not a Markdown, Org, HTML or PDF file")
       (= uri "/stamp") (assoc-in (text 200 (stamp path)) [:headers "cache-control"] "no-store")
+      (pdf? path) {:status 200 :headers {"content-type" "application/pdf"} :body (fs/file path)}
       :else (try {:status 200 :headers {"content-type" "text/html; charset=utf-8"}
                   :body (page path {:link-doc view-url :live? true})}
                  (catch Exception e (text 500 (ex-message e)))))))
@@ -350,9 +357,11 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
         mode (some #{"--term" "-t" "--phone" "--no-open"} flags)]
     (cond
       (= "serve" (first args)) (serve!)
-      (or (empty? files) (seq (remove #{"--term" "-t" "--phone" "--no-open"} flags)) (not-every? doc? files))
+      (or (empty? files) (seq (remove #{"--term" "-t" "--phone" "--no-open"} flags)) (not-every? #(or (doc? %) (pdf? %)) files)
+          (and (#{"-t" "--term" "--phone"} mode) (some pdf? files)))
       (do (binding [*out* *err*]
             (println "usage: view [-t|--term|--phone|--no-open] FILE.md|FILE.org|FILE.html|file://URI ...")
+            (println "       view [--no-open] FILE.pdf ...   in Chrome's own PDF viewer")
             (println "       view serve [PORT]"))
           (System/exit 2))
       (#{"-t" "--term"} mode) (run! term! files)
@@ -361,7 +370,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
               (ensure-server!)
               (if (= "--no-open" mode)
                 (run! println urls)
-                (apply p/exec (str home "/.local/bin/chrome-unified") urls))))))
+                (apply p/exec (or (System/getenv "VIEW_CHROME") (str home "/.local/bin/chrome-unified")) urls))))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (-main *command-line-args*))

@@ -177,6 +177,28 @@
                   :out str/split-lines
                   (->> (remove str/blank?) (run! #(p/shell {:continue true} "kill" %)))))))))
 
+(deftest opens-a-pdf-in-chrome-through-the-server
+  ;; Through the server, as Chrome's flatpak cannot read most of home by file://.
+  (fs/with-temp-dir [d {}]
+    (let [pdf (fs/path (fs/canonicalize d) "CV Scarlet.pdf")
+          chrome (fs/path d "chrome")
+          log (fs/path d "chrome-args")]
+      (fs/write-bytes pdf (.getBytes "%PDF-1.4\n"))
+      (spit (str chrome) (str "#!/bin/sh\nprintf '%s\\n' \"$@\" > " log "\n"))
+      (fs/set-posix-file-permissions chrome "rwxr-xr-x")
+      (let [{:keys [out exit]} (run {} "--no-open" (str pdf))
+            res (GET (str/trim out))]
+        (is (zero? exit))
+        (is (= (view pdf) (str/trim out)))
+        (is (= 200 (:status res)))
+        (is (= "application/pdf" (get-in res [:headers :content-type])))
+        (is (str/starts-with? (str (:body res)) "%PDF-1.4") "the file as it is"))
+      (let [{:keys [exit err]} (run {"VIEW_CHROME" (str chrome)} (str pdf))]
+        (is (zero? exit) err)
+        (is (= (view pdf) (str/trim (slurp (str log)))) "view FILE.pdf hands Chrome that URL"))
+      (is (= 2 (:exit (run {} "-t" (str pdf)))) "no text view of a PDF")
+      (is (= 2 (:exit (run {} "--phone" (str pdf))))))))
+
 (deftest rejects-files-it-cannot-render
   (fs/with-temp-dir [d {}]
     (spit (str (fs/path d "x.txt")) "x")
