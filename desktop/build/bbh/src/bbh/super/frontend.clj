@@ -8,7 +8,7 @@
   The choice, first that is set: BBH_FRONTEND; ~/.local/state/bbh/frontend,
   which `bbh frontend tern|emacs` writes and `bbh frontend default` removes;
   ~/.config/bbh/frontend, which Guix Home writes from
-  feature-familiar-bbh-web's #:frontend; else :emacs."
+  feature-familiar-bbh's #:frontend; else :emacs."
   (:require [babashka.fs :as fs]
             [bbh.sysenv :as sysenv]
             [clojure.edn :as edn]

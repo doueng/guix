@@ -188,7 +188,7 @@
    :checks ["make lint" "bb desktop/build/taildrop/test.bb"]}
   {:name "bbh"
    :paths ["desktop/build/bbh/**" "desktop/configs/bbh/**" "desktop/bin/{bbh,wf,emacs-bbh,emacs-throwaway}"
-           "modules/engstrand/features/bbh-web.scm"]
+           "modules/engstrand/features/bbh.scm"]
    :checks ["cd desktop/build/bbh && bb test"]
    :slow ["cd desktop/build/bbh && bb test:props" "cd desktop/build/bbh && bb perf" "cd desktop/build/bbh && bb test:jj-e2e"]}
   {:name "bbh state machines"
@@ -217,7 +217,7 @@
    :slow ["cd desktop/build/bbh && bb test:bombadil --view inbox --time 120 && bb test:bombadil --view worker --time 120"]}
   {:name "bbh tern frontend"
    :paths ["desktop/build/bbh/src/bbh/super/{frontend,host,pane,notify,client}.clj" "desktop/build/bbh/test/bbh/tern_e2e.clj" "desktop/build/bbh/test/bbh/host_live.clj"
-           "desktop/build/bbh/test/bombadil/inbox-tern.ts" "modules/engstrand/packages/tern.scm" "modules/engstrand/features/bbh-web.scm"]
+           "desktop/build/bbh/test/bombadil/inbox-tern.ts" "modules/engstrand/packages/tern.scm" "modules/engstrand/features/bbh.scm"]
    :checks ["cd desktop/build/bbh && bb test:tern-e2e"]
    :slow ["cd desktop/build/bbh && bb test:tern-e2e --display && test-display -- bb test:bombadil --view inbox --frontend tern --time 120"
            "cd desktop/build/bbh && bb test:host-live"]}
