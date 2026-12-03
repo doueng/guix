@@ -365,7 +365,7 @@
 (def system-config-globs
   "What make switch builds into the system."
   ["modules/engstrand/system/**" "modules/engstrand/asahi/**" "modules/engstrand/build/**"
-   "modules/engstrand/config.scm" "modules/engstrand/features/{agent-control,desktop,input,packages,remote-access,tailscale,terminal-mux,video}.scm"
+   "modules/engstrand/config.scm" "modules/engstrand/features/{agent-control,desktop,input,packages,remote-access,system-design-prep,tailscale,terminal-mux,video}.scm"
    "desktop/system.scm" "desktop/kanata.kbd" "channels.scm"])
 
 (def home-config-globs

@@ -1,21 +1,22 @@
 (define-module (engstrand features system-design-prep)
   #:use-module (engstrand features packages)
-  #:use-module (engstrand features shepherd)
-  #:use-module (gnu home services shepherd)
+  #:use-module (engstrand features tailscale)
   #:use-module (gnu services)
+  #:use-module (gnu services shepherd)
   #:export (feature-familiar-system-design-prep))
 
+;; Serve the static flashcard PWA directly from tailscaled on port 8444, with
+;; no resident python3 http.server daemon. Runs as a system one-shot because
+;; `tailscale serve` requires root for filesystem targets.
 (define %system-design-prep-service
-  (simple-service 'familiar-system-design-prep home-shepherd-service-type
-    (list (home-forkexec-service
-           'system-design-prep
-           '("~/.guix-home/profile/bin/python3"
-             "-m" "http.server" "8790" "--bind" "127.0.0.1"
-             "--directory" "~/projects/system-design-prep/app")
-           "The system design prep flashcard PWA, published to the tailnet."
-           #:extra-env '(("PYTHONUNBUFFERED" . "1"))))))
+  (simple-service 'familiar-system-design-prep shepherd-root-service-type
+    (list (tailscale-one-shot
+           'system-design-prep-serve
+           "Serve the system design prep PWA on the tailnet over HTTPS (port 8444)."
+           "serve" "--bg" "--https=8444"
+           "/home/engstrand/projects/system-design-prep/app"))))
 
 (define (feature-familiar-system-design-prep)
   (feature-package-set
    'familiar-system-design-prep
-   #:home-services (list %system-design-prep-service)))
+   #:system-services (list %system-design-prep-service)))
