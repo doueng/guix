@@ -56,6 +56,10 @@
    :paths ["desktop/build/fastbb/**" "modules/engstrand/packages/fastbb.scm"]
    :checks ["make lint"]
    :slow ["make build NAME=home"]}
+  {:name "vela"
+   :paths ["modules/engstrand/packages/vela.scm"]
+   :checks ["make lint"]
+   :slow ["guix build -L modules -e '(@ (engstrand packages vela) vela)'"]}
   {:name "antigravity cli"
    :paths ["modules/engstrand/packages/antigravity-cli.scm" "desktop/build/antigravity/**"]
    :checks ["make lint"]

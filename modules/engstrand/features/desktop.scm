@@ -5,6 +5,7 @@
   #:use-module (engstrand packages bluetui)
   #:use-module (engstrand packages ghostty)
   #:use-module (engstrand packages hex)
+  #:use-module (engstrand packages vela)
   #:use-module (gnu home services)
   #:use-module (gnu home services desktop)
   #:use-module (gnu home services shepherd)
@@ -18,7 +19,8 @@
 (define %desktop-home-packages
   (append (list bluetui
                 hex
-                ghostty)
+                ghostty
+                vela)
           (map specification->package
                '("imv"
                  "xdg-utils"
