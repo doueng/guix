@@ -38,7 +38,7 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
 
 (def blocked-always
   "Commands with effects outside the replay: privileges, services, the desktop and GitHub."
-  #{"sudo" "herd" "systemctl" "loginctl" "reboot" "shutdown" "hyprctl" "ydotool" "keyway" "emacsclient" "notify-send" "gh"})
+  #{"sudo" "herd" "systemctl" "loginctl" "reboot" "shutdown" "hyprctl" "keyway" "notify-send" "gh"})
 
 (def blocked-when
   "Commands blocked only with these arguments, as a source predicate over the argument vector."

@@ -1,5 +1,5 @@
 (ns bbh.super.frontend
-  "Tern, the editor that shows the super-agent to you (T258, T294): its bbh
+  "Tern, the editor that shows the super-agent to you (T258): its bbh
   module is where `bbh inbox`, a notification's click and Alt+Space i take
   you. The Router's and Workers' sessions run in the headless host
   (bbh.super.host)."
