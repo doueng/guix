@@ -8,21 +8,41 @@
 (def home (or (System/getenv "HOME") (throw (ex-info "HOME is not set" {}))))
 (def stow (or (System/getenv "STOW") (str home "/.guix-home/profile/bin/stow")))
 
+;; Every package to link: [stow dir, target, package]. Removing an app's
+;; configs/ directory means removing it here too; `stow-home --check`, run by
+;; make lint, fails on a package whose directory is gone (T303).
+(def packages
+  (concat
+   (for [app ["bbh" "cljsh" "dusk" "ghostty" "ghostty-rex" "git" "hypr" "jj" "jjui"
+              "keybindings" "rex" "vimium"]]
+     [(str repo "/configs") (str home "/.config/" app) app])
+   [[repo (str home "/.local/bin") "bin"]
+    [(str repo "/pi") (str home "/.pi/agent") "agent"]]
+   ;; Claude Code reads ~/.claude/skills; Pi and bbh already see every skill above.
+   (for [skill ["explain" "rexmux"]]
+     [(str repo "/pi/agent/skills") (str home "/.claude/skills/" skill) skill])))
+
+(def missing
+  (for [[dir _ package] packages :when (not (fs/directory? (fs/path dir package)))]
+    (str dir "/" package)))
+
+(when (seq missing)
+  (binding [*out* *err*]
+    (println "stow-home: no such package directory, so drop it from desktop/stow-home:")
+    (run! #(println "  " %) missing))
+  (System/exit 1))
+
+(when (= "--check" (first *command-line-args*))
+  (println "stow-home:" (count packages) "packages present")
+  (System/exit 0))
+
 (defn stow-package! [dir target package]
   (fs/create-dirs target)
   (process/shell {:inherit true} stow (str "--dir=" dir)
                  (str "--target=" target) "--no-folding" "--ignore=node_modules" "--restow" package))
 
-(doseq [app ["bbh" "cljsh" "doom" "fastbb" "fish" "ghostty" "git" "hypr" "keybindings" "vimium"
-             "jj" "jjui" "dusk" "nvim" "ghostty-rex" "rex" "river" "xdg-desktop-portal"]]
-  (stow-package! (str repo "/configs") (str home "/.config/" app) app))
-
-(stow-package! (str repo "/configs") home "ideavim")
-(stow-package! repo (str home "/.local/bin") "bin")
-(stow-package! (str repo "/pi") (str home "/.pi/agent") "agent")
-;; Claude Code reads ~/.claude/skills; Pi and bbh already see every skill above.
-(doseq [skill ["explain" "rexmux"]]
-  (stow-package! (str repo "/pi/agent/skills") (str home "/.claude/skills/" skill) skill))
+(doseq [[dir target package] packages]
+  (stow-package! dir target package))
 
 (defn dangling-repo-link? [path]
   (and (fs/sym-link? path)

@@ -51,6 +51,8 @@ profiles on PATH and logs at ~/.local/state/NAME.log."
      (provision (list name))
      (requirement requirement)
      (documentation documentation)
+     ;; env-gexp's filter calls SRFI-1 any when the service file loads (T303).
+     (modules (cons '(srfi srfi-1) %default-modules))
      (auto-start? auto-start?)
      (respawn? respawn?)
      (respawn-limit respawn-limit)
@@ -88,7 +90,7 @@ Home and system profiles on PATH and logs at ~/.local/state/NAME.log."
      (provision (list name))
      (requirement requirement)
      (documentation documentation)
-     (modules (cons '(shepherd service timer) %default-modules))
+     (modules (cons* '(shepherd service timer) '(srfi srfi-1) %default-modules))
      (start #~(let ((home (getenv "HOME")))
                 (make-timer-constructor
                  (cron-string->calendar-event #$cron)

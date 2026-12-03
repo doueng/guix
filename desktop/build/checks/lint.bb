@@ -196,6 +196,8 @@
    ["stale" stale-problems]
    ["pbt" pbt-problems]
    ["keybindings" keybindings-problems]
+   ["stow" #(let [{:keys [exit out err]} (c/sh "bb" "desktop/stow-home" "--check")]
+               (when-not (zero? exit) [(str/trim (str out err))]))]
    ["babashka" #(parse-each (fn [s] (edamame.core/parse-string-all s {:all true :auto-resolve name :readers (fn [_] identity)}))
                             (filter (fn [f] (or (str/ends-with? f ".bb") (re-find #"^#!.*\bbb\b" (first-line f)))) files))]
    ["no-shell" #(for [f shell-scripts] (str f ": shell script; write it in babashka (#!/usr/bin/env bb)"))]

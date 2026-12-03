@@ -21,7 +21,7 @@
    ;; Live: the installed Home's value, through cljsh -c nmtui; needs make home.
    :slow ["bb desktop/build/home/newt-colors-test.bb --live"]}
   {:name "home shepherd check"
-   :paths ["desktop/build/home/**"]
+   :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm"]
    :checks ["make lint" "bb desktop/build/home/check-shepherd.bb ~/.guix-home"]
    :slow ["make build NAME=home"]}
   {:name "remote builder"

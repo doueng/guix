@@ -50,6 +50,10 @@
 (defn program [paths conf]
   (str paths "
 (use-modules (shepherd service) (ice-9 match))
+;; shepherd's main fills this before loading its config; left empty, a
+;; service's environment filter never runs and its unbound variables, such as
+;; SRFI-1 any without the import, would pass here and fail in herd load (T303).
+(default-environment-variables (environ))
 (define failed #f)
 (define registered 0)
 (define m (make-fresh-user-module))
