@@ -12,9 +12,10 @@
 (defalias "lla" "ls -la")
 (defalias "sl" "ls")
 (defalias "dc" "cd")
-(defalias "vi" "nvim")
-(defalias "iv" "nvim")
-(defalias "vim" "nvim")
+;; vi, its typo iv and vim open Tern, the editor since vim left (T294, T304).
+(defalias "vi" "tern")
+(defalias "iv" "tern")
+(defalias "vim" "tern")
 (defalias "wa" "which -a")
 ;; tree: every file below as a map with :path, node_modules and hidden ones left out.
 (defalias "tree" "find -exclude node_modules -exclude '.*'")
