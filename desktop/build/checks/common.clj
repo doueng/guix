@@ -58,3 +58,35 @@
   "The target in a check command such as `make lint`, or nil."
   [cmd]
   (second (re-find #"^make ([A-Za-z0-9_-]+)" cmd)))
+
+(defn sha256
+  "Hex SHA-256 of PARTS (strings or byte arrays)."
+  [& parts]
+  (let [md (java.security.MessageDigest/getInstance "SHA-256")]
+    (doseq [p parts] (.update md (if (string? p) (.getBytes ^String p "UTF-8") ^bytes p)))
+    (format "%064x" (BigInteger. 1 (.digest md)))))
+
+(defn cache-dir []
+  (fs/path (or (System/getenv "XDG_CACHE_HOME") (str (fs/home) "/.cache")) "guix-lint"))
+
+(defn stamp-path [name]
+  (fs/path (cache-dir) name))
+
+(defn files-key
+  "Content-addressed SHA-256 of SEED and every tracked file in OWN."
+  [seed own]
+  (apply sha256 seed
+         (mapcat (fn [f] [f (sha256 (fs/read-all-bytes (str root "/" f)))])
+                 (sort (distinct own)))))
+
+(defn write-stamp!
+  "Record stamp NAME under cache-dir and prune older entries matching PREFIX past KEEP."
+  [name prefix keep]
+  (let [p (stamp-path name)
+        dir (fs/parent p)]
+    (fs/create-dirs dir)
+    (spit (str p) "")
+    (when keep
+      (let [matching (filter #(str/starts-with? (str (fs/file-name %)) prefix) (fs/list-dir dir))]
+        (doseq [old (drop keep (sort-by #(- (.toMillis (fs/last-modified-time %))) matching))]
+          (fs/delete-if-exists old))))))

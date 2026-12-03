@@ -70,25 +70,17 @@
         :when (not-any? (c/matcher glob) files)]
     (str "checks.edn rule " name ": " glob " matches no tracked file")))
 
-(defn sha256 [& parts]
-  (let [md (java.security.MessageDigest/getInstance "SHA-256")]
-    (doseq [p parts] (.update md (if (string? p) (.getBytes ^String p "UTF-8") ^bytes p)))
-    (format "%064x" (BigInteger. 1 (.digest md)))))
-
 (defn scheme-problems []
   (let [scm (sort (filter #(str/ends-with? % ".scm") files))
-        key (apply sha256 (str (fs/real-path guix)) (slurp (str c/root "/desktop/build/checks/scheme.scm"))
-                   (mapcat (fn [f] [f (sha256 (fs/read-all-bytes (str c/root "/" f)))])
+        key (apply c/sha256 (str (fs/real-path guix)) (slurp (str c/root "/desktop/build/checks/scheme.scm"))
+                   (mapcat (fn [f] [f (c/sha256 (fs/read-all-bytes (str c/root "/" f)))])
                            (sort (distinct (concat scm (filter #(str/starts-with? % "modules/") files))))))
-        stamp (fs/path (or (System/getenv "XDG_CACHE_HOME") (str (fs/home) "/.cache")) "guix-lint" key)]
+        name (str "scheme-" key)
+        stamp (c/stamp-path name)]
     (when-not (fs/exists? stamp)
       (let [{:keys [exit out err]} (apply c/sh guix "repl" "-L" "modules" "--" "desktop/build/checks/scheme.scm" scm)]
         (if (zero? exit)
-          (do (fs/create-dirs (fs/parent stamp))
-              (spit (str stamp) "")
-              (doseq [old (drop 20 (sort-by #(- (.toMillis (fs/last-modified-time %))) (fs/list-dir (fs/parent stamp))))]
-                (fs/delete-if-exists old))
-              nil)
+          (do (c/write-stamp! name "scheme-" 20) nil)
           [(str/trim (str err out))])))))
 
 (defn tested
@@ -96,12 +88,12 @@
   nil. It reruns only when a file in OWN changed since it last passed; the stamp is
   PREFIX-sha256(SEED, OWN)."
   [what prefix seed own opts argv]
-  (let [key (apply sha256 seed (mapcat (fn [f] [f (sha256 (fs/read-all-bytes (str c/root "/" f)))]) (sort own)))
-        stamp (fs/path (or (System/getenv "XDG_CACHE_HOME") (str (fs/home) "/.cache")) "guix-lint" (str prefix "-" key))]
+  (let [name (str prefix "-" (c/files-key seed own))
+        stamp (c/stamp-path name)]
     (when-not (fs/exists? stamp)
       (let [{:keys [exit out err]} (apply c/sh opts argv)]
         (if (zero? exit)
-          (do (fs/create-dirs (fs/parent stamp)) (spit (str stamp) "") nil)
+          (do (c/write-stamp! name (str prefix "-") 20) nil)
           (str what " failed:\n" (str/join "\n" (take-last 30 (c/lines (str out err))))))))))
 
 (defn chrome-problems []

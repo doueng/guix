@@ -4,6 +4,9 @@
            "**/*.scm" "**/*.fish" "*.json" "**/*.json" "**/*.edn" "**/*.bb" "desktop/bin/*"
            "**/*.clj" "**/*.cljs" "**/*.cljc" "**/*.el" "**/*.fnl" "**/*.kbd"]
    :checks ["make lint"]}
+  {:name "checks runner"
+   :paths ["desktop/build/checks/{affected,common,lint}.*" "desktop/build/checks/affected-test.bb" "Makefile"]
+   :checks ["make lint" "bb desktop/build/checks/affected-test.bb"]}
   {:name "guix system"
    :paths ["modules/**" "desktop/system.scm" "desktop/system-facts.scm" "channels.scm"]
    :checks ["make lint"]

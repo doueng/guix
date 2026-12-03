@@ -29,7 +29,7 @@ help:
 	@echo 'home          build, check Shepherd, and activate Home (no sudo; survives reboot), link live configs, then refresh'
 	@echo 'build         build without activating: the system, or NAME=home|dusk|ghostty-rex|oilfm|pi-sci|pierre-diff-ansi|bbh-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
-	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists'
+	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists, NOCACHE=1 ignores stamps'
 	@echo 'verify        test, plus the slow and live checks of the same rules'
 	@echo 'pull          update the user Guix profile from $(CHANNELS)'
 	@echo 'gc            delete generations older than $(GC_AGE), then collect garbage'
@@ -44,10 +44,10 @@ lint:
 	$(BB) desktop/build/checks/lint.bb
 
 test:
-	@$(CHECKS) $(if $(LIST),,--run) $(if $(ONLY),--only "$(ONLY)") $(if $(ALL),--all) $(REV)
+	@$(CHECKS) $(if $(LIST),,--run) $(if $(NOCACHE),--no-cache) $(if $(ONLY),--only "$(ONLY)") $(if $(ALL),--all) $(REV)
 
 verify:
-	@$(CHECKS) $(if $(LIST),,--run) --slow $(if $(ONLY),--only "$(ONLY)") $(if $(ALL),--all) $(REV)
+	@$(CHECKS) $(if $(LIST),,--run) --slow $(if $(NOCACHE),--no-cache) $(if $(ONLY),--only "$(ONLY)") $(if $(ALL),--all) $(REV)
 
 pull:
 	"$(GUIX)" pull $(JOBS_FLAG) -C "$(CHANNELS)"
