@@ -14,6 +14,12 @@
   {:name "guix home"
    :paths ["modules/engstrand/features/**" "desktop/home.scm"]
    :slow ["make build NAME=home"]}
+  {:name "nmtui theme"
+   ;; NEWT_COLORS in Home's session env themes nmtui from cljsh, Rex and launchers (T295).
+   :paths ["modules/engstrand/features/dotfiles.scm" "desktop/build/home/newt-colors-test.bb"]
+   :checks ["bb desktop/build/home/newt-colors-test.bb"]
+   ;; Live: the installed Home's value, through cljsh -c nmtui; needs make home.
+   :slow ["bb desktop/build/home/newt-colors-test.bb --live"]}
   {:name "home shepherd check"
    :paths ["desktop/build/home/**"]
    :checks ["make lint" "bb desktop/build/home/check-shepherd.bb ~/.guix-home"]
