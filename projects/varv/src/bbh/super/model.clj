@@ -933,7 +933,7 @@
 
 (defmethod decide* :say! [state {{:keys [text origin]} :args :keys [id]}]
   (when (str/blank? text) (refuse :invalid :field :text))
-  (when-not (#{:phone :emacs :tern :rex :voice} origin) (refuse :invalid :field :origin))
+  (when-not (#{:phone :emacs :tern :rex :voice :popup} origin) (refuse :invalid :field :origin))
   (let [[thread message] (parse-handle text)
         t (when thread (or (get-in state [:threads thread]) (refuse :no-such-thread :thread thread
                                                                   :message (str "no thread " thread ", so nothing was sent; write to the Router without it, or name a thread that exists"))))
