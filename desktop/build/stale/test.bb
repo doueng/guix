@@ -116,16 +116,21 @@
            (stale? full) (not (auto? full))
            (not (stale? (row (rt {}) "runtime-dir")))
            (nil? (row base "runtime-dir"))))]
-   ["runtime-clean takes only what nothing holds and what sat idle, and keeps Chrome's socket dirs"
+   ["runtime-clean takes only what nothing holds and what sat idle, and keeps Chrome's socket dirs and live Hyprland dirs"
     (let [d (str (fs/create-temp-dir {:prefix "rt-test"}))
           tmp (str d "/.flatpak/com.google.Chrome/tmp")
+          hypr (str d "/hypr")
           old (- (System/currentTimeMillis) (* 2 runtime-dir/idle-ms))
-          mk (fn [n idle?] (let [p (str tmp "/" n)] (fs/create-dirs (str p "/profile")) (spit (str p "/profile/x") "abc")
-                             (when idle? (fs/set-last-modified-time p (java.nio.file.attribute.FileTime/fromMillis old)))))]
-      (mk "keyway-e2e1" true) (mk "held-1" true) (mk "fresh-1" false) (mk "com.google.Chrome.AbC123" true)
+          mk (fn [base n idle?]
+               (let [p (str base "/" n)] (fs/create-dirs p) (spit (str p "/x") "abc")
+                    (when idle? (fs/set-last-modified-time p (java.nio.file.attribute.FileTime/fromMillis old)))))]
+      (mk tmp "keyway-e2e1" true) (mk tmp "held-1" true) (mk tmp "fresh-1" false) (mk tmp "com.google.Chrome.AbC123" true)
+      (mk hypr "dead-sig" true) (mk hypr "live-sig" true) (spit (str hypr "/live-sig/hyprland.lock") "123")
+      (fs/set-last-modified-time (str hypr "/live-sig") (java.nio.file.attribute.FileTime/fromMillis old))
       (let [l (runtime-dir/leftovers d "chrome --user-data-dir=/tmp/held-1/profile" (System/currentTimeMillis))]
         (fs/delete-tree d)
-        (= [["keyway-e2e1" 3]] (map (juxt #(str (fs/file-name (:path %))) :bytes) l))))]
+        (= #{["keyway-e2e1" 3] ["dead-sig" 3]}
+           (set (map (juxt #(str (fs/file-name (:path %))) :bytes) l)))))]
    ["a home service whose script changed after it started restarts"
     (let [f (with-service base :home "ext-reload" :files {"desktop/bin/ext-reload" 20000})
           r (row f "home:ext-reload")]
