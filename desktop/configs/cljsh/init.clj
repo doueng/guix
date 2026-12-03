@@ -155,5 +155,7 @@
 
 (defalias "bluetooth_airpods" "connect-airpods")
 
-;; The prompt is fish's (🐟, cell markers, folder in bold magenta). To change it:
-;; (set-prompt! (fn [] (str (cwd) " λ ")))
+;; The prompt is fish's (🐟, cell markers, folder in bold magenta), with λ
+;; before the input (T291). To replace it: (set-prompt! (fn [] (str (cwd) " λ ")))
+;; resolve: a cljsh older than set-prompt-symbol! keeps its blank, without an error.
+(when-let [f (resolve 'set-prompt-symbol!)] (f "λ"))
