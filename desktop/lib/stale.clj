@@ -13,6 +13,19 @@
   {"bbh-emacs" "restarts the Emacs the super-agent draws in"
    "bbh-host" "ends the Router and every Worker it hosts"})
 
+(def other-rex-server-arg
+  "An argument only a Rex server other than the session's has: a --state-dir,
+  or a socket other than /run/user/UID/rex/server.sock, as the throwaway servers
+  of tests and test-display listen on. Such a server's env and build are no
+  reason to restart the session's server, which rex-restart would (T292)."
+  #"^(--state-dir|(--listen=)?unix://(?!/run/user/\d+/rex/server\.sock$))")
+
+(def rex-restart-manual
+  "Why a refresh leaves a Rex server restart to you: the stop ends every pane's
+  program that has no resume rule, among them a make home or make switch
+  running in a pane and the refresh itself (T292)."
+  "run rex-restart when no pane is mid-work: it ends pane programs Rex cannot resume")
+
 (def components
   "Processes outside Shepherd, or more than one process per component. :argv0
   matches the program's file name, :arg any one argument; argv is never matched
@@ -30,8 +43,8 @@
    ;; Only a new Emacs binary needs a restart here; emacs-rows reloads its config live.
    {:id "emacs" :label "Emacs daemons" :service "bbh-emacs" :argv0 #"^\.?emacs(-[0-9.]+-real)?$" :arg #"^--(fg-|bg-)?daemon"
     :fix {:cmd "restart Emacs (herd restart bbh-emacs for the super-agent's)" :manual "restart Emacs"}}
-   {:id "rex-server" :label "Rex server" :argv0 #"^rex$" :arg #"^server$" :profile-bin "rex"
-    :fix {:cmd "rex-restart" :run [:bin "rex-restart"]}}
+   {:id "rex-server" :label "Rex server" :argv0 #"^rex$" :arg #"^server$" :no-arg other-rex-server-arg :profile-bin "rex"
+    :fix {:cmd "rex-restart" :manual rex-restart-manual}}
    {:id "ghostty-rex" :label "ghostty-rex client" :arg #"build/ghostty-rex/bb\.edn$"
     :sources ["desktop/build/ghostty-rex/src/**" "desktop/build/ghostty-rex/bb.edn" "desktop/build/rexmux/sidecar/**"
               "desktop/lib/mux.clj" "desktop/configs/ghostty-rex/config.edn"]
@@ -383,7 +396,7 @@
   [argv]
   (let [base (str/replace (str (first argv)) #".*/" "")
         s (str/join " " argv)]
-    (cond (and (= base "rex") (str/includes? s "server run")) "Rex server"
+    (cond (and (= base "rex") (str/includes? s "server run") (not-any? #(re-find other-rex-server-arg %) argv)) "Rex server"
           (and (str/starts-with? base "emacs") (re-find #"--(fg-|bg-)?daemon" s)) "Emacs daemon"
           (str/includes? s "shepherd-for-home") "Home Shepherd"
           (= base "Hyprland") "Hyprland"
@@ -408,9 +421,10 @@
              (assoc :state :stale
                     :why (str (str/join ", " (map #(str (:label %) " " (:pid %)) bad))
                               (if (next bad) " lack" " lacks") " SSL_CERT_FILE, so git and jj in their children fail certificate checks")
-                    :fix (cond-> {:cmd (str/join "; " (distinct (map #(str (:label %) ": " (ca-fix (:label %))) bad)))
-                                  :manual "restart them from the Guix session env"}
-                           (every? #(= "Rex server" (:label %)) bad) (assoc :run [:bin "rex-restart"]))))))))
+                    :fix {:cmd (str/join "; " (distinct (map #(str (:label %) ": " (ca-fix (:label %))) bad)))
+                          :manual (if (every? #(= "Rex server" (:label %)) bad)
+                                    rex-restart-manual
+                                    "restart them from the Guix session env")}))))))
 
 (defn rex-autostart-row
   "Whether the compositor's session sets REX_AUTOSTART=false. Any rex command

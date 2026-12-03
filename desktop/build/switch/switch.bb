@@ -30,7 +30,7 @@
 
 (def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." ".."))))
 (classpath/add-classpath (str repo "/desktop/lib"))
-(require '[obs.span :as span])
+(require '[obs.span :as span] '[survivors])
 
 (defn env [k default] (let [v (System/getenv k)] (if (str/blank? v) default v)))
 
@@ -185,7 +185,8 @@
   (try (switch) (finally (when (fs/exists? snapshot-dir) (fs/delete-tree snapshot-dir)))))
 
 (defn switch []
-  (let [jobs-flag (when jobs [(str "--max-jobs=" jobs)])
+  (let [running (survivors/snapshot)
+        jobs-flag (when jobs [(str "--max-jobs=" jobs)])
         _ (step "channels" channels-current!)
         {snap :repo snap-env :env} (step "snapshot" #(snapshot! snapshot-dir))
         eval-env (assoc snap-env "GC_FREE_SPACE_DIVISOR" (env "GC_FREE_SPACE_DIVISOR" "1"))
@@ -222,7 +223,10 @@
                 {:system system})))
       (step "refresh" #(let [{:keys [exit]} @(p/process {:inherit true} bb (str repo "/desktop/bin/stale") "refresh")]
                            (when-not (zero? exit)
-                             (binding [*out* *err*] (println "switch: stale refresh exited" exit))))))))
+                             (binding [*out* *err*] (println "switch: stale refresh exited" exit)))))
+      ;; Nothing the person works in may go down (T292).
+      (step "survive" #(when-not (survivors/report! running (survivors/await-problems running))
+                          (die "the switch took down work in progress (above)"))))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (let [start (System/currentTimeMillis)

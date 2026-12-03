@@ -114,13 +114,18 @@ switch:
 	  RECONFIGURE_FLAGS="$(RECONFIGURE_FLAGS)" FORCE="$(FORCE)" \
 	  $(BB) desktop/build/switch/switch.bb
 
+# survive.bb fails the run when it took down bbh, Rex, the Inbox or keyway (T292).
+SURVIVORS = $${XDG_RUNTIME_DIR:-/tmp}/make-home-survivors.edn
+
 home: $(PI_SCI_OUTPUTS) $(PIERRE_DIFF)/node_modules
 	@-$(OBS) begin make-home
+	@$(BB) desktop/build/switch/survive.bb snapshot $(SURVIVORS)
 	$(HOME_BUILD)
 	"$(GUIX)" home reconfigure $(JOBS_FLAG) $(COMMON) "$(HOME_CONFIG)"
 	$(BB) desktop/stow-home
 	-$(STALE) refresh
 	@-$(OBS) end make-home
+	@$(BB) desktop/build/switch/survive.bb check $(SURVIVORS)
 
 status:
 	@$(STALE) $(if $(ALL),--all)

@@ -27,8 +27,10 @@
            "desktop/pi/agent/skills/obs/**"]
    :checks ["make lint" "bb desktop/build/obs/test.bb"]}
   {:name "switch"
-   :paths ["desktop/build/switch/**" "Makefile" "modules/engstrand/packages/assets.scm"]
-   :checks ["make lint" "bb desktop/build/switch/test.bb"]}
+   :paths ["desktop/build/switch/**" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj"]
+   :checks ["make lint" "bb desktop/build/switch/test.bb"]
+   ;; Live: a real make home (no sudo), failing when it took down bbh, Rex, the Inbox or keyway (T292).
+   :slow ["bb desktop/build/switch/survive.bb -- make home"]}
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**" "desktop/lib/dusk/reload.clj"
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean"]

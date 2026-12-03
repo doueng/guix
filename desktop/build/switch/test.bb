@@ -1,10 +1,51 @@
 #!/usr/bin/env bb
 ;; make switch's snapshot and skip rule (desktop/build/switch/switch.bb) on a
-;; made-up repo and checkouts; nothing here runs guix or sudo.
+;; made-up repo and checkouts, and survive's guard (desktop/lib/survivors.clj)
+;; on a made-up /proc; nothing here runs guix or sudo.
 (require '[babashka.fs :as fs] '[clojure.string :as str])
 (load-file (str (fs/parent (fs/real-path *file*)) "/switch.bb"))
 
 (defn mk [root rel text] (let [p (fs/path root rel)] (fs/create-dirs (fs/parent p)) (spit (str p) text) (str p)))
+
+(require '[survivors])
+
+(defn proc! [root pid argv start & [exe]]
+  (let [d (str root "/proc/" pid)]
+    (fs/create-dirs d)
+    (spit (str d "/cmdline") (str (str/join "\u0000" argv) "\u0000"))
+    (spit (str d "/stat") (str pid " (x) S 1 " (str/join " " (concat (repeat 18 "0") [start "0"]))))
+    (when exe (fs/create-sym-link (str d "/exe") exe))))
+
+(def survive-results
+  (let [d (str (fs/create-temp-dir {:prefix "survive-test"}))
+        bbh ["bb" "--config" "/r/desktop/build/bbh/bb.edn" "-m" "bbh.main"]]
+    (proc! d 10 (conj bbh "super" "serve") 100)
+    (proc! d 11 (conj bbh "super" "host") 100)
+    (proc! d 12 ["/h/.guix-home/profile/bin/emacs" "--fg-daemon=bbh-super"] 100)
+    (proc! d 13 (conj bbh "acp" "--id" "router") 100)
+    (proc! d 14 (conj bbh "acp" "--id" "super-W1") 100)
+    (proc! d 15 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///run/user/1000/rex/server.sock"] 100)
+    (proc! d 16 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///tmp/t/rex.sock" "--state-dir" "/tmp/t"] 100)
+    (proc! d 17 ["bbh"] 100 "/gnu/store/x-tern/bin/tern")
+    (proc! d 18 ["/gnu/store/x-keyway/bin/keyway" "run" "-c" "r.edn"] 100)
+    (proc! d 19 ["claude" "--system-prompt" "bbh.main super serve; rex server run"] 100)
+    (let [before (survivors/snapshot d)
+          by-id (into {} (map (juxt :id :pid)) before)
+          r [["survive finds bbh, the Router and Workers, the session's Rex, Tern and keyway, and no test server or prompt"
+              (= {"bbh-super" 10 "bbh-host" 11 "bbh-emacs" 12 "router" 13 "acp:super-W1" 14
+                  "rex-server" 15 "tern" 17 "keyway" 18}
+                 by-id)]
+             ["nothing lost, no problem" (empty? (survivors/problems before before))]
+             ["a restarted Rex server, host or Tern, or a gone Worker, is a problem"
+              (let [after (map #(cond-> % (#{"rex-server" "bbh-host" "tern"} (:id %)) (assoc :start "999")) before)
+                    after (remove #(= "acp:super-W1" (:id %)) after)]
+                (= 4 (count (survivors/problems before after))))]
+             ["bbh-super, the Router and keyway may restart, but must run again"
+              (let [after (map #(cond-> % (#{"bbh-super" "router" "keyway"} (:id %)) (assoc :pid 99 :start "999")) before)]
+                (and (empty? (survivors/problems before after))
+                     (= 1 (count (survivors/problems before (remove #(= "router" (:id %)) after))))))]]]
+      (fs/delete-tree d)
+      r)))
 
 (def results
   (let [d (str (fs/create-temp-dir {:prefix "switch-test"}))
@@ -48,5 +89,6 @@
       (fs/delete-tree d)
       r)))
 
-(doseq [[name ok?] results] (println (if ok? "ok  " "FAIL") name))
-(System/exit (if (every? second results) 0 1))
+(def all-results (concat results survive-results))
+(doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
+(System/exit (if (every? second all-results) 0 1))

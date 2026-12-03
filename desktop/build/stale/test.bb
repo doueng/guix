@@ -269,9 +269,9 @@
     (let [f (assoc base :extensions [{:name "vim" :src ["src/a.cljs" 300] :built-ms 200}])]
       (and (= [:bin "ext-reload" "vim"] (get-in (row f "ext:vim") [:fix :run]))
            (not (stale? (row (assoc-in f [:stamps "ext:vim"] 400) "ext:vim")))))]
-   ["a Rex server without SSL_CERT_FILE is stale and make refresh runs rex-restart; with it, fresh"
+   ["a Rex server without SSL_CERT_FILE is stale and left to you, since a restart ends pane programs (T292); with it, fresh"
     (let [r (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? false} {:label "Emacs daemon" :pid 8 :ok? true}]) "ca-env")]
-      (and (stale? r) (= [:bin "rex-restart"] (get-in r [:fix :run])) (str/includes? (:why r) "Rex server 7")
+      (and (stale? r) (not (auto? r)) (str/includes? (:why r) "Rex server 7")
            (str/includes? (get-in r [:fix :cmd]) "rex-restart")
            (not (stale? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? true}]) "ca-env")))))]
    ["an Emacs daemon without SSL_CERT_FILE too leaves the row to you"
@@ -281,6 +281,35 @@
       (and (stale? (r false)) (not (auto? (r false))) (str/includes? (:why (r false)) "Hyprland 5")
            (not (stale? (r true)))
            (nil? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? true}]) "rex-autostart"))))]
+   ["a test's Rex server, on its own socket or state dir, is not the session's (T292)"
+    (= ["Rex server" "Rex server" nil nil nil]
+       (map stale/env-holder [["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///run/user/1000/rex/server.sock" "--tailscale"]
+                              ["/gnu/store/x-rex/bin/rex" "server" "run"]
+                              ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///tmp/rexmux-test-1/run/rex.sock" "--state-dir" "/tmp/rexmux-test-1/state/srv"]
+                              ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen=unix:///run/user/1000/test-display/x/rex/server.sock"]
+                              ["/gnu/store/x-rex/bin/rex" "server" "run" "--state-dir" "/tmp/s"]]))]
+   ["a Rex server on an old build is left to you, and a test's one is no row (T292)"
+    (let [rex-new (str (item "rex-0.2") "/bin/rex")
+          rex-old (str (item "rex-0.1") "/bin/rex")
+          f (assoc base :profile-bins {"rex" rex-new})
+          session {:pid 30 :start-ms 1 :exe rex-old :argv [rex-old "server" "run" "--listen" "unix:///run/user/1000/rex/server.sock"]}
+          test-srv {:pid 31 :start-ms 1 :exe rex-old :argv [rex-old "server" "run" "--listen" "unix:///tmp/t/rex.sock" "--state-dir" "/tmp/t/s"]}
+          r (row (update f :procs conj session) "rex-server")]
+      (and (stale? r) (not (auto? r))
+           (not (stale? (row (update f :procs conj test-srv) "rex-server")))))]
+   ["no fix make home or make switch runs unattended stops Rex, bbh-host or bbh-emacs (T292)"
+    (let [rex-old (str (item "rex-0.1") "/bin/rex")
+          f (-> base
+                (assoc :profile-bins {"rex" (str (item "rex-0.2") "/bin/rex")}
+                       :ca-env [{:label "Rex server" :pid 30 :ok? false}])
+                (update :procs conj {:pid 30 :start-ms 1 :exe rex-old :argv [rex-old "server" "run"]})
+                (with-service :home "bbh-host" :exe old-bb)
+                (with-service :home "bbh-emacs" :exe old-bb))
+          {:keys [auto manual]} (stale/summary (stale/assess f))
+          runs (map #(get-in % [:fix :run]) auto)]
+      (and (seq manual)
+           (not-any? #(= [:bin "rex-restart"] %) runs)
+           (not-any? #(and (= :herd (first %)) (#{"bbh-host" "bbh-emacs"} (last %))) runs)))]
    ["the parents of panes, buffers and services are told apart by argv"
     (= ["Rex server" "Emacs daemon" "Home Shepherd" "river" nil]
        (map stale/env-holder [["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "u"]
