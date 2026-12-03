@@ -26,16 +26,38 @@
 
 ;; The flatpak Chrome has its own libva and sees neither the Home profile nor
 ;; the store.  The driver needs only libva.so.2 and libc.so.6, which Chrome
-;; has already loaded, so it runs from the store as it is.
+;; has already loaded, so it runs from the store as it is.  Strip stale
+;; store-path grants for previous libva-v4l2-request-avd builds first so the
+;; override file does not accumulate dead paths across upgrades.
 (define %chrome-libva-service
   (simple-service 'familiar-chrome-libva home-activation-service-type
-    #~(let ((flatpak "/run/current-system/profile/bin/flatpak"))
-        (when (file-exists? flatpak)
-          (system* flatpak "override" "--user"
-                   (string-append "--filesystem=" #$libva-v4l2-request-avd ":ro")
-                   (string-append "--env=LIBVA_DRIVERS_PATH="
-                                  #$libva-v4l2-request-avd "/lib/dri")
-                   "com.google.Chrome")))))
+    #~(begin
+        (use-modules (ice-9 textual-ports)
+                     (srfi srfi-1))
+        (let ((flatpak "/run/current-system/profile/bin/flatpak")
+              (override (string-append (getenv "HOME")
+                                       "/.local/share/flatpak/overrides/com.google.Chrome")))
+          (when (file-exists? override)
+            (let* ((lines (string-split (call-with-input-file override get-string-all) #\newline))
+                   (clean (map (lambda (line)
+                                 (if (string-prefix? "filesystems=" line)
+                                     (let* ((rest (substring line (string-length "filesystems=")))
+                                            (items (filter (lambda (item)
+                                                             (not (or (string-null? item)
+                                                                      (string-contains item "-libva-v4l2-request-avd-"))))
+                                                           (string-split rest #\;))))
+                                       (string-append "filesystems=" (string-join items ";")
+                                                      (if (null? items) "" ";")))
+                                     line))
+                               lines)))
+              (call-with-output-file override
+                (lambda (port) (display (string-join clean "\n") port)))))
+          (when (file-exists? flatpak)
+            (system* flatpak "override" "--user"
+                     (string-append "--filesystem=" #$libva-v4l2-request-avd ":ro")
+                     (string-append "--env=LIBVA_DRIVERS_PATH="
+                                    #$libva-v4l2-request-avd "/lib/dri")
+                     "com.google.Chrome"))))))
 
 ;; Adds a denoised node beside the apple-isp camera; the camera is touched only
 ;; while an app streams from it.  Settings: ~/.config/aurora-camera-denoise/.

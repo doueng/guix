@@ -3,6 +3,7 @@
   #:use-module (engstrand asahi services)
   #:use-module ((engstrand asahi sound) #:prefix asahi:)
   #:use-module (engstrand packages flatpak)
+  #:use-module (engstrand packages latest)
   #:use-module (engstrand system bootloader)
   #:use-module (engstrand system builder-keys)
   #:use-module (gnu)
@@ -128,8 +129,8 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
               (options "umask=0077"))
             %base-file-systems))
     (packages
-     (cons* flatpak/stable-exports ncurses git neovim brightnessctl alsa-utils
-            e2fsprogs network-manager %base-packages))
+     (cons* flatpak/stable-exports ncurses git (latest-package neovim)
+            brightnessctl alsa-utils network-manager %base-packages))
     (services
      (append
       (list %udev-backlight-service
@@ -188,8 +189,8 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
                      (authorized-keys (append (if %builder? (list %builder-signing-key) '())
                                               (guix-configuration-authorized-keys config)))
                      (substitute-urls (append (if %builder? (list %builder-publish-url) '())
-                                              '("https://bordeaux.guix.gnu.org")
-                                              '("https://ci.guix.gnu.org")))
+                                              '("https://bordeaux.guix.gnu.org"
+                                                "https://ci.guix.gnu.org")))
                      (build-machines (append %builder-machines
                                              (guix-configuration-build-machines config)))
                      (extra-options (list (string-append "--max-jobs=" %local-max-jobs)

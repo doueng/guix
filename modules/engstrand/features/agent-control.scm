@@ -47,29 +47,33 @@
 
 (define %agent-sudoers
   (simple-service 'familiar-agent-sudoers sudoers-service-type
-    (list (string-append
-           "engstrand ALL=(root) NOPASSWD: "
-           (string-join
-            (append (list (string-append %herd " status")
-                          (string-append %herd " status *")
-                          (string-append %guix " offload test /etc/guix/machines.scm")
-                          (string-append %guix " offload status /etc/guix/machines.scm"))
-                    (map (lambda (service)
-                           (string-append %herd " restart " service))
-                         %restartable-services)
-                    (append-map (lambda (service)
-                                  (list (string-append %herd " start " service)
-                                        (string-append %herd " stop " service)
-                                        ;; Shepherd disables a service that keeps failing.
-                                        (string-append %herd " enable " service)
-                                        ;; Root-only logs, read to see why one failed.
-                                        (string-append %bin "tail -n 100 /var/log/" service ".log")))
-                                %swappable-services)
-                    ;; keyway bench measures the running remapper's added latency
-                    ;; through a uinput keyboard of its own, not the real one.
-                    (list (string-append %bin "keyway bench")
-                          (string-append %bin "keyway bench *")))
-            ", ")))))
+    (list
+     ;; Guix Home also installs herd; resolve system binaries first so bare
+     ;; `sudo herd ...` matches the NOPASSWD rules below.
+     "Defaults:engstrand secure_path=\"/run/current-system/profile/sbin:/run/current-system/profile/bin:/run/privileged/bin\""
+     (string-append
+      "engstrand ALL=(root) NOPASSWD: "
+      (string-join
+       (append (list (string-append %herd " status")
+                     (string-append %herd " status *")
+                     (string-append %guix " offload test /etc/guix/machines.scm")
+                     (string-append %guix " offload status /etc/guix/machines.scm"))
+               (map (lambda (service)
+                      (string-append %herd " restart " service))
+                    %restartable-services)
+               (append-map (lambda (service)
+                             (list (string-append %herd " start " service)
+                                   (string-append %herd " stop " service)
+                                   ;; Shepherd disables a service that keeps failing.
+                                   (string-append %herd " enable " service)
+                                   ;; Root-only logs, read to see why one failed.
+                                   (string-append %bin "tail -n 100 /var/log/" service ".log")))
+                           %swappable-services)
+               ;; keyway bench measures the running remapper's added latency
+               ;; through a uinput keyboard of its own, not the real one.
+               (list (string-append %bin "keyway bench")
+                     (string-append %bin "keyway bench *")))
+       ", ")))))
 
 (define (feature-familiar-agent-control)
   (feature-package-set
