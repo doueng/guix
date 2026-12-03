@@ -114,7 +114,7 @@
 (defn header
   "The Inbox's first line: what needs you, a paused Router, the processes on older code, then the keys."
   [{:keys [badge router]} stale]
-  (format "bbh inbox · %d need you%s%s   1-9 pick  . recommended  i answer  s/C-n send  S send all  TAB fold  RET open  A approve  r note  m read  M all read  U unread  D dismiss  a archive  x cancel  R router  J jjui (q closes)  gJ close jjui  gr reload  g? help" badge
+  (format "bbh inbox · %d need you%s%s   1-9 pick  . recommended  i answer/note  s/C-n send  S send all  TAB fold  RET open  A approve  r/m read  M all read  U unread  D dismiss  a archive  x cancel  R router  J jjui (q closes)  gJ close jjui  gr reload  g? help" badge
           (if-let [l (:line router)] (str " · " l) "")
           (if (seq stale) (str " · old code: " (str/join ", " stale)) "")))
 
