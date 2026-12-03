@@ -8,7 +8,7 @@
             [cheshire.core :as json]
             [clojure.string :as str]))
 
-(def usage "usage: test-display [--name N] [--size WxH] -- CMD ARG...   run CMD in a throwaway test display
+(def usage "usage: test-display [--name N] [--size WxH] [--no-unshare] -- CMD ARG...   run CMD in a throwaway test display
        test-display [--name N] [--size WxH] start               start (or reuse) display N, print its env
        test-display [--name N] env                              print export lines for display N
        test-display [--name N] exec -- CMD ARG...               run CMD in display N, starting it if needed
@@ -19,6 +19,10 @@ Inside, WAYLAND_DISPLAY and SWAYSOCK name the test display, TEST_DISPLAY is its 
 DISPLAY and HYPRLAND_INSTANCE_SIGNATURE are unset, sway, swaymsg, grim and wtype are
 on PATH, and ydotool and keyway's typing commands refuse, since they type into
 whatever the user has focused.
+One-shot runs (`-- CMD`) also isolate in a rootless Linux user+PID+mount namespace
+(`unshare`) with a private XDG_RUNTIME_DIR so tests cannot see or signal the user's
+processes and every child process and socket is reaped atomically on exit (--no-unshare
+opts out).
 Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 
 (defn die [& msg] (binding [*out* *err*] (println (apply str msg))) (System/exit 2))
@@ -31,6 +35,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
       "--name" (recur (rest more) (assoc o :name (first more)))
       "--size" (recur (rest more) (assoc o :size (first more)))
       "--keep" (recur (rest more) (assoc o :keep (first more)))
+      "--no-unshare" (recur more (assoc o :no-unshare true))
       ("start" "env" "exec" "stop" "check") (recur more (assoc o :mode (keyword a)))
       ("-h" "--help") (assoc o :mode :help)
       (die "test-display: unknown argument " a "\n" usage))))
@@ -288,6 +293,12 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
           (ok (str/includes? (str (:err docs) (:out docs)) "ServiceUnknown")
               (str "a test's dbus-run-session cannot start the document portal, which would take the user's /run/user/<uid>/doc over: "
                    (str/trim (str (:err docs))))))
+        (let [ns-out (:out (p/sh [(str (fs/real-path *file*)) "--name" "ns-check" "--"
+                                  "sh" "-c" "printf '%s\\n' \"$XDG_RUNTIME_DIR\"; ls /proc | grep -E '^[0-9]+$' | wc -l"]))
+              [ns-rt ns-pids] (str/split-lines (str/trim (or ns-out "")))]
+          (ok (and (str/starts-with? (str ns-rt) "/tmp/test-display-ns-")
+                   (some-> ns-pids parse-long (< 30)))
+              (str "one-shot test-display runs in an isolated PID+runtime namespace (" ns-rt ", " ns-pids " pids)")))
         (let [after (user-view uenv)]
           (p/sh ["grim" "-o" (:monitor after) (str out "/user-output.png")] {:extra-env uenv})
           (println "user output" (:monitor after) "captured:" (str out "/user-output.png"))
@@ -300,12 +311,34 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
     (Thread/sleep 1600)
     (if (seq @failures) (do (println "FAILED:" (count @failures)) 1) (do (println "test-display check passed") 0))))
 
-(let [{:keys [mode name cmd] :as o} (parse *command-line-args*)]
+(defn run-isolated!
+  "Re-run this script in a rootless user+PID+mount namespace with a private
+  XDG_RUNTIME_DIR so the test display, its Wayland/Flatpak sockets, and every
+  child process are isolated from the user's session and reaped atomically on exit."
+  [args]
+  (let [unshare (str (fs/which "unshare"))
+        rt (str (fs/create-temp-dir {:prefix "test-display-ns-"}))]
+    (fs/set-posix-file-permissions rt "rwx------")
+    (try
+      (let [env (merge (apply dissoc (into {} (System/getenv)) "WAYLAND_DISPLAY" "SWAYSOCK" dropped)
+                       {"XDG_RUNTIME_DIR" rt "TEST_DISPLAY_NS" "1"})
+            argv (into [unshare "--user" "--map-current-user" "--pid" "--fork"
+                        "--mount-proc" "--kill-child" (str (fs/real-path *file*))]
+                       args)]
+        (:exit @(p/process argv {:env env :inherit true})))
+      (finally
+        (fs/delete-tree rt)))))
+
+(let [{:keys [mode name cmd no-unshare] :as o} (parse *command-line-args*)]
   (System/exit
    (case mode
      :help (do (println usage) 0)
-     :run (let [s (start! (update o :name #(str % "-" (System/currentTimeMillis))))]
-            (try (run-in s cmd) (finally (stop! s))))
+     :run (if (and (not no-unshare)
+                   (not= "1" (System/getenv "TEST_DISPLAY_NS"))
+                   (fs/which "unshare"))
+            (run-isolated! *command-line-args*)
+            (let [s (start! (update o :name #(str % "-" (System/currentTimeMillis))))]
+              (try (run-in s cmd) (finally (stop! s)))))
      :start (do (print-env (or (read-state name) (start! o))) 0)
      :env (if-let [s (read-state name)] (do (print-env s) 0) (die "test-display: display " name " is not running; use test-display start"))
      :exec (run-in (or (read-state name) (start! o)) cmd)
