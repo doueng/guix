@@ -9,7 +9,7 @@ laptop's profiles: `bb` is fastbb.
 - `%bb` in modules/engstrand/packages/fastbb.scm is `fastbb-bb`: `bin/bb`
   and `bin/fbb` are links to fastbb's `fbb`. The link is named bb, so ps,
   earlyoom, obs and stale still see `bb`. Home's profile, the system's and
-  cljsh's package tests use it; its wrapper runs Babashka (below).
+  cljsh (both its tests and its wrapper) use it.
 - `~/.config/fastbb/route` and `FBB_ROUTE` do nothing with `fastbb-bb`.
   They work again if `%bb` goes back to `bb-switch` (rollback, step 1).
 - fastbb is compiled for `neoverse_n1` (its guix.scm), which the M1 and the
@@ -24,10 +24,6 @@ Still on Babashka, by design:
   store path. fastbb runs there (an offloaded derivation ran fbb on its
   Neoverse N1), but its services were not moved: that is a change to the
   builder, deployed on the builder.
-- cljsh's command (modules/engstrand/packages/cljsh.scm, `%cljsh-bb`):
-  interactive cljsh needs JLine's line editor, and fastbb's JLine is a dumb
-  line reader, so `cljsh` died at start with `Unable to resolve symbol:
-  Parser$ParseContext/ACCEPT_LINE` (T252). Its tests still run on fastbb.
 - fastbb's own checks: Babashka is their oracle (bb's answers are the golden
   ones). check.sh sets `FASTBB_ORACLE` to `bb-real` when installed, else to a
   `guix build` of `(engstrand packages babashka)`, which no profile holds.

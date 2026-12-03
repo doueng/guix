@@ -13,7 +13,7 @@
 
 (define %shell-home-packages
   (append
-   ;; cljsh (T247) is installed to try; fish stays the login shell.
+   ;; cljsh (T247, T274) is the interactive terminal shell; fish stays available.
    (list fish fzf zoxide fd cljsh)
    (map specification->package
         '("ripgrep"

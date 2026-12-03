@@ -41,7 +41,6 @@
           (add-before 'install 'run-tests
             (lambda* (#:key tests? #:allow-other-keys)
               ;; The pure tests; the process tests need a terminal and /proc.
-                ;; argv[0] cljsh below: Rex resumes a program only by its name (T234).
               (when tests?
                 (setenv "HOME" (getcwd))
                 (invoke #$(file-append %bb "/bin/bb") "-cp" "src:test"
