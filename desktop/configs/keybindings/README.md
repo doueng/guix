@@ -8,6 +8,7 @@
 | Per-application Cmd chords | The app `remap.edn`'s `:apps` names for the focused window class | `remap.edn`, `desktop/bin/hyprkan` |
 | Synthetic keys and clicks for tests, Workers and the launcher | `keyway key`, `type`, `chord`, `move`, `click` over `/run/keyway.sock` | keyway |
 | Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | `hypr/hyprland.lua`, `bbh say` |
+| Write to bbh's Router from anywhere | Cmd+I opens a Tern popup; C-n or Return in Normal sends, Escape keeps the draft | `hypr/hyprland.lua`, `desktop/bin/bbh-popup`, Tern's popup view |
 | Desktop discovery | Cmd+/ | `desktop/bin/keyguide` and `bindings.edn` |
 | Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the ghostty-rex sidecar, generated files |
 | Window focus | Ctrl+Alt+h/j/k/l | Generated `hypr/keybindings.lua` |

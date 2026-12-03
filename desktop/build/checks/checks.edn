@@ -163,6 +163,9 @@
   {:name "hypr group bar"
    :paths ["desktop/configs/hypr/**" "desktop/build/hypr/groupbar-check.bb"]
    :slow ["bb desktop/build/hypr/groupbar-check.bb"]}
+  {:name "hypr bbh popup"
+   :paths ["desktop/configs/hypr/hyprland.lua" "desktop/bin/bbh-popup" "desktop/build/hypr/popup-check.bb"]
+   :slow ["bb desktop/build/hypr/popup-check.bb"]}
   {:name "test display"
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
    :checks ["make lint"]
@@ -198,6 +201,9 @@
    :checks ["cd desktop/build/bbh && bb test:tern-e2e"]
    :slow ["cd desktop/build/bbh && bb test:tern-e2e --display && test-display -- bb test:bombadil --view inbox --frontend tern --time 120"
            "cd desktop/build/bbh && bb test:host-live"]}
+  {:name "bbh popup"
+   :paths ["desktop/bin/bbh-popup" "desktop/build/bbh/test/bbh/popup_e2e.clj" "modules/engstrand/packages/tern.scm"]
+   :checks ["cd desktop/build/bbh && bb test:popup-e2e"]}
   {:name "pi-sci"
    :paths ["desktop/build/pi-sci/**" "desktop/pi/agent/extensions/**"]
    :checks ["make build NAME=pi-sci && desktop/build/pi-sci/verify.bb"]}

@@ -1,0 +1,52 @@
+#!/usr/bin/env bb
+;; Cmd+I, anywhere (T298): a small window to write to bbh's Router, in Tern.
+;; Ghostty runs Tern on its popup view (TERN_BBH=popup, tern.mod.bbh): C-n,
+;; or RET in Normal state, sends what you wrote through bbh's say! as
+;; [popup] and closes; ESC in Normal state closes and keeps the draft, which
+;; the next popup opens with. Hyprland's rule for the class floats it and
+;; centres it on the focused monitor (desktop/configs/hypr/hyprland.lua), in
+;; Dusk's popup colours. A popup already open is focused, not doubled.
+;;
+;;   bbh-popup            open it, or focus the open one
+;;   bbh-popup --print    print the command it would run
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[cheshire.core :as json]
+         '[clojure.string :as str])
+
+(def class "dev.engstrand.BbhPopup")
+
+;; Dusk's theme (desktop/configs/dusk/config.clj): surface, on-surface and
+;; primary, at the launcher card's opacity.
+(def style {"background" "#1e1e2e" "foreground" "#cdd6f4" "cursor-color" "#cba6f7"
+            "selection-background" "#313244" "background-opacity" "0.85"
+            "window-padding-x" "10" "window-padding-y" "8"})
+
+(defn tern []
+  ;; BBH_POPUP_TERN for tests. Hyprland's PATH may lack Home's profile when
+  ;; it started before it.
+  (or (System/getenv "BBH_POPUP_TERN")
+      (some-> (fs/which "tern") str)
+      (let [t (str (fs/expand-home "~/.guix-home/profile/bin/tern"))] (when (fs/executable? t) t))
+      "tern"))
+
+(defn command []
+  (concat ["ghostty" "--gtk-single-instance=false" (str "--class=" class) "--title=bbh: write to the Router"
+           "--window-decoration=false" "--confirm-close-surface=false" "--wait-after-command=false"]
+          (for [[k v] (sort style)] (str "--" k "=" v))
+          ["-e" (tern)]))
+
+(defn open-popup
+  "The open popup's address, when Hyprland runs one."
+  []
+  (when (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")
+    (let [{:keys [out exit]} (p/shell {:out :string :err :string :continue true} "hyprctl" "-j" "clients")]
+      (when (zero? exit)
+        (some #(when (= class (:class %)) (:address %)) (json/parse-string out true))))))
+
+(cond
+  (some #{"--print"} *command-line-args*) (println (str/join " " (command)))
+  :else
+  (if-let [a (open-popup)]
+    (p/shell {:out :string :err :string :continue true} "hyprctl" "dispatch" (str "hl.dsp.focus({ window = \"address:" a "\" })"))
+    (apply p/exec {:extra-env {"TERN_BBH" "popup"}} (command))))

@@ -80,6 +80,18 @@ hl.window_rule({
   center = true,
 })
 
+-- Cmd+I's popup to write to bbh's Router (desktop/bin/bbh-popup, T298): floats, centred on
+-- the focused monitor, the Dusk launcher card's width, with its outline.
+hl.window_rule({
+  name = "bbh-popup",
+  match = { class = "^dev\\.engstrand\\.BbhPopup$" },
+  float = true,
+  size = "760 300",
+  center = true,
+  border_size = 1,
+  border_color = "rgb(4c4f69)",
+})
+
 hl.bind("SUPER + RETURN", hl.dsp.exec_cmd("~/.local/bin/mux-tab 1"))
 hl.bind("SUPER + U", hl.dsp.focus({ workspace = 2 }))
 hl.bind("SUPER + SHIFT + U", hl.dsp.focus({ workspace = 3 }))
@@ -141,6 +153,7 @@ hl.bind("SUPER + M", release_cmd, { release = true })
 hl.bind("SUPER + code:133", release_cmd, { release = true, non_consuming = true })
 hl.bind("SUPER + code:134", release_cmd, { release = true, non_consuming = true })
 hl.bind("SUPER + F", hl.dsp.exec_cmd("~/.local/bin/winhint"))
+hl.bind("SUPER + I", hl.dsp.exec_cmd("~/.local/bin/bbh-popup"))
 
 hl.bind("SUPER + Y", keys.mux_yank)
 hl.bind("ALT + E", keys.chrome_tab_list)

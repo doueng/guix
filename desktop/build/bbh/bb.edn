@@ -71,6 +71,8 @@
                          :task (apply (requiring-resolve 'bbh.host-live/-main) *command-line-args*)}
          test:tern-e2e {:doc "Tern's bbh module end to end on a pty against a controller in a temp root: answer an ask, write to the Router as [tern], steer a Worker, follow its transcript, open a doc, show an image, land a notification's click on its ask and answer it by voice, mark read and unread, approve, dismiss, archive, cancel, resume, jjui and do not disturb. BBH_TERN names the binary, else build/tern in Tern's checkout (TERN_DIR or ~/projects/editor) when built, else tern on PATH. Not in bb test. Args: [--keep]."
                         :task (apply (requiring-resolve 'bbh.tern-e2e/-main) *command-line-args*)}
+         test:popup-e2e {:doc "Cmd+I's popup (T298) on the hidden test display: desktop/bin/bbh-popup opens Ghostty on Tern's popup view against a controller in a temp root; C-n sends to the Router as [popup] and closes, ESC in Normal keeps the draft, RET in Normal sends it. Tern: BBH_TERN, else as test:tern-e2e. Args: [--keep]."
+                         :task (apply (requiring-resolve 'bbh.popup-e2e/-main) *command-line-args*)}
          test:props {:doc "Run only the property tests, PROPS_SCALE (default 20) times their default trials; BBH_PROP_SEED replays a failure's seed."
                      :requires ([bbh.test-runner] [bbh.heavy])
                      :task (do (bbh.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:props"]))
