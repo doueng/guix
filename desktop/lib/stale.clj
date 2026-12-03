@@ -206,23 +206,77 @@
         (restartable name) {:cmd (str "sudo herd restart " name) :run [:herd :system name]}
         :else {:cmd (str "sudo herd restart " name " (or reboot)") :manual "needs your sudo password"}))
 
+(def optional-stopped-services
+  "Shepherd services configured with auto-start? #f (fallbacks): staying stopped
+  while enabled is normal, though Shepherd disabling them is still surfaced."
+  #{"kanata" "ydotoold" "bbh-emacs"})
+
+(def crash-window-ms
+  "A running service that exited crash-threshold times in this window is crash-looping."
+  (* 5 60 1000))
+
+(def crash-threshold 3)
+
+(defn- recent-exits [now-ms exits]
+  (when (and now-ms (seq exits))
+    (let [cutoff (- now-ms crash-window-ms)]
+      (vec (filter #(>= (:at %) cutoff) exits)))))
+
+(defn- stopped-service-fix [restartable {:keys [scope name disabled?]} recent]
+  (let [cmd (if (= scope :system)
+              (if disabled?
+                (str "sudo herd enable " name " && sudo herd start " name)
+                (str "sudo herd start " name))
+              (if disabled?
+                (str "herd enable " name " && herd start " name)
+                (str "herd start " name)))]
+    (cond
+      (seq recent) {:cmd cmd :manual "repeated recent exits; inspect log before restarting"}
+      (and (= scope :home) (manual-home-services name)) {:cmd cmd :manual (manual-home-services name)}
+      (= scope :home) {:cmd cmd :run [:herd-enable-start :home name]}
+      (restartable name) {:cmd cmd :run [:herd-enable-start :system name]}
+      :else {:cmd cmd :manual "needs your sudo password"})))
+
 (defn service-rows
-  "A row per Shepherd service with a process, except the ones a component claims."
+  "A row per Shepherd service: running ones with a process (catching stale code
+  and crash loops) plus stopped/disabled ones that should be running."
   [facts claimed]
-  (let [procs (by-pid facts)]
-    (for [{:keys [scope name pid command] :as svc} (:services facts)
-          :when (not (claimed name))
-          :let [proc (cond-> (merge {:argv (str/split (or command "") #" ")} (procs pid))
-                       ;; Guix loads each new Home config into the running Shepherd, so
-                       ;; the one it started with going away is no reason to restart.
-                       (= name "root") (update :argv #(vec (remove (fn [a] (str/ends-with? a "shepherd.conf")) %))))
-                why (proc-why facts (str "service:" name) proc)]]
-      (row (cond-> {:id (str (clojure.core/name scope) ":" name)
-                    :label (if (= name "root") (str "Shepherd (" (clojure.core/name scope) ")") name)
-                    :group scope :pid pid
-                    :running (or (short-name (apply first-item (:exe proc) (:argv proc))) command)}
-             why (assoc :state :stale :why why :fix (service-fix (set (:restartable facts)) svc)
-                        :current (some->> (old-items facts proc) first (current-of (:closure facts)))))))))
+  (let [procs (by-pid facts)
+        now-ms (:now-ms facts)
+        restartable (set (:restartable facts))]
+    (keep
+     (fn [{:keys [scope name pid command stopped? disabled? exits] :as svc}]
+       (cond
+         stopped?
+         (when (or disabled? (not (optional-stopped-services name)))
+           (let [recent (recent-exits now-ms exits)]
+             (row {:id (str (clojure.core/name scope) ":" name)
+                   :label name :group scope :state :down
+                   :running (if disabled? "disabled" "stopped")
+                   :why (if disabled?
+                          (str "stopped and disabled by Shepherd"
+                               (when-let [r (:reason (last exits))] (str " (" r ")")))
+                          "stopped")
+                   :fix (stopped-service-fix restartable svc recent)})))
+         (not (claimed name))
+         (let [proc (cond-> (merge {:argv (str/split (or command "") #" ")} (procs pid))
+                      ;; Guix loads each new Home config into the running Shepherd, so
+                      ;; the one it started with going away is no reason to restart.
+                      (= name "root") (update :argv #(vec (remove (fn [a] (str/ends-with? a "shepherd.conf")) %))))
+               recent (recent-exits now-ms exits)
+               why (proc-why facts (str "service:" name) proc)]
+           (row (cond-> {:id (str (clojure.core/name scope) ":" name)
+                         :label (if (= name "root") (str "Shepherd (" (clojure.core/name scope) ")") name)
+                         :group scope :pid pid
+                         :running (or (short-name (apply first-item (:exe proc) (:argv proc))) command)}
+                  (>= (count recent) crash-threshold)
+                  (assoc :state :down
+                         :why (str "crash-looping: " (count recent) " exits in the last 5 min (" (:reason (last recent)) ")")
+                         :fix {:cmd (str "check ~/.local/state/" name ".log") :manual "fix crash loop"})
+                  (and (< (count recent) crash-threshold) why)
+                  (assoc :state :stale :why why :fix (service-fix restartable svc)
+                         :current (some->> (old-items facts proc) first (current-of (:closure facts)))))))))
+     (:services facts))))
 
 (defn- component-procs [facts spec]
   (let [svc (some #(when (= (:name %) (:service spec)) %) (:services facts))]

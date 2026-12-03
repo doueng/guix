@@ -131,6 +131,40 @@
           r (row f "home:ext-reload")]
       (and (stale? r) (= [:herd :home "ext-reload"] (get-in r [:fix :run]))
            (not (stale? (row (with-service base :home "ext-reload" :files {"desktop/bin/ext-reload" 9000}) "home:ext-reload")))))]
+   ["a disabled or unexpectedly stopped Shepherd service is down; optional fallbacks stay silent while enabled"
+    (let [f (-> base
+                (assoc :now-ms 1000000)
+                (update :services into
+                        [{:scope :home :name "ext-reload" :stopped? true :disabled? true
+                          :exits [{:at 100000 :reason "Process terminated with signal 15."}]}
+                         {:scope :home :name "socratic" :stopped? true :disabled? false}
+                         {:scope :system :name "kanata" :stopped? true :disabled? false}
+                         {:scope :home :name "bbh-emacs" :stopped? true :disabled? false}]))
+          ext (row f "home:ext-reload")
+          soc (row f "home:socratic")]
+      (and (= :down (:state ext)) (str/includes? (:why ext) "disabled")
+           (= [:herd-enable-start :home "ext-reload"] (get-in ext [:fix :run]))
+           (= :down (:state soc)) (= "stopped" (:why soc))
+           (nil? (row f "system:kanata")) (nil? (row f "home:bbh-emacs"))))]
+   ["a running Shepherd service with 3+ exits in the last 5 minutes is down as crash-looping; older exits are fresh"
+    (let [now 1000000
+          hot (update (with-service (assoc base :now-ms now) :home "view")
+                      :services #(mapv (fn [s] (assoc s :exits [{:at (- now 180000) :reason "Process terminated with signal 6."}
+                                                                {:at (- now 120000) :reason "Process terminated with signal 6."}
+                                                                {:at (- now 60000) :reason "Process terminated with signal 6."}])) %))
+          old (update (with-service (assoc base :now-ms now) :home "view")
+                      :services #(mapv (fn [s] (assoc s :exits [{:at (- now 900000) :reason "Process terminated with signal 6."}
+                                                                {:at (- now 840000) :reason "Process terminated with signal 6."}
+                                                                {:at (- now 780000) :reason "Process terminated with signal 6."}])) %))
+          r-hot (row hot "home:view")
+          r-old (row old "home:view")]
+      (and (= :down (:state r-hot)) (str/includes? (:why r-hot) "crash-looping") (not (auto? r-hot))
+           (= :fresh (:state r-old))))]
+   ["collect/parse-exits reads Shepherd's Latest exits block"
+    (let [out "● Status of view:\n  Latest exits:\n    - 2026-12-03 11:22:05  Process terminated with signal 6.\n    - 2026-12-03 11:23:15  Process terminated with signal 6.\n"
+          exits (collect/parse-exits out)]
+      (and (= 2 (count exits)) (= "Process terminated with signal 6." (:reason (first exits)))
+           (< (:at (first exits)) (:at (second exits)))))]
    ["a REPL-only namespace that holds no state is hot-reloaded in each session's REPL, and its stamp ends that"
     (let [f (bbh-facts {"heavy.clj" 2000})
           r (row f "bbh:router") w (row f "bbh:super-W9")]
@@ -443,7 +477,8 @@
   {:home {["status"] "Started:\n + ext-reload\n + view\n + root\nStopped:\n - x\n"
           ["status" "ext-reload" "-n" "0"] "  Main PID: 41\n  Command: bb ext-reload serve\n"
           ["status" "view" "-n" "0"] "  Main PID: 42\n  Command: bb view serve\n"
-          ["status" "root" "-n" "0"] "  It is started.\n"}})
+          ["status" "root" "-n" "0"] "  It is started.\n"
+          ["status" "x" "-n" "0"] "  It is stopped.\n  It is disabled.\n"}})
 (def ctx {:root fake :repo repo :home "/home/me" :user "me" :stamps (str fake "/stamps") :super-dir (str fake "/super")
           :herd (fn [scope & args] (get-in herd [scope (vec args)]))
           :requisites (fn [_] [new-bb])})
@@ -454,8 +489,13 @@
 (def collect-results
   [["a process's start time comes from /proc/PID/stat and the boot time"
     (= 1001000 (:start-ms (some #(when (= 41 (:pid %)) %) (:procs facts))))]
-   ["Shepherd services with a process are found, the rest are not"
-    (= #{"ext-reload" "view"} (set (map :name (:services facts))))]
+   ["Shepherd services with a process and stopped/disabled ones are found; pid-less started ones are not"
+    (let [svcs (:services facts)
+          running (set (map :name (remove :stopped? svcs)))
+          stopped (filter :stopped? svcs)]
+      (and (= #{"ext-reload" "view"} running)
+           (= 1 (count stopped)) (= "x" (:name (first stopped))) (:disabled? (first stopped))
+           (= :down (:state (crow "home:x")))))]
    ["a service whose script changed after it started is stale"
     (and (stale? (crow "home:ext-reload")) (str/includes? (:why (crow "home:ext-reload")) "desktop/bin/ext-reload"))]
    ["a service whose script is older than the process is fresh"

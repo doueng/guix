@@ -84,18 +84,46 @@
          {:label label :pid pid :ok? (boolean (re-find #"(^|\x00)SSL_CERT_FILE=" env))
           :autostart-off? (boolean (re-find #"(^|\x00)REX_AUTOSTART=false(\x00|$)" env))})))
 
+(defn parse-exits
+  "Timestamped exits under 'Latest exits:' in `herd status NAME`, oldest first."
+  [out]
+  (when-let [block (second (re-find #"(?s)Latest exits:\n((?:    - .*\n?)*)" (or out "")))]
+    (let [fmt (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss")
+          zone (java.time.ZoneId/systemDefault)]
+      (vec (for [[_ ts reason] (re-seq #"(?m)^    - (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(.+)$" block)
+                 :let [ms (try (-> (java.time.LocalDateTime/parse ts fmt)
+                                   (.atZone zone) .toInstant .toEpochMilli)
+                               (catch Exception _ nil))]
+                 :when ms]
+             {:at ms :reason (str/trim reason)})))))
+
 (defn services
-  "Running Shepherd services with a process: [{:scope :name :pid :command}]."
+  "Shepherd services across :system and :home: running ones with a PID (plus
+  recent exits) and stopped ones (with :stopped? and :disabled?)."
   [ctx]
   (vec (for [scope [:system :home]
              :let [herd (fn [& args] (apply (:herd ctx) scope args))
-                   started (some->> (herd "status") (re-find #"(?s)Started:\n(.*?)(\n\S|$)") second
-                                    (re-seq #"(?m)^ \+ (\S+)") (map second))]
-             name started
-             :let [out (herd "status" name "-n" "0")
-                   pid (some->> out (re-find #"Main PID: (\d+)") second parse-long)]
-             :when pid]
-         {:scope scope :name name :pid pid :command (some->> out (re-find #"Command: (.*)") second)})))
+                   status (herd "status")
+                   started (some->> status (re-find #"(?s)Started:\n(.*?)(\n\S|$)") second
+                                    (re-seq #"(?m)^ \+ (\S+)") (map second))
+                   stopped (some->> status (re-find #"(?s)Stopped:\n(.*?)(\n\S|$)") second
+                                    (re-seq #"(?m)^ - (\S+)") (map second))]
+             entry (concat
+                    (for [name started
+                          :let [out (herd "status" name "-n" "0")
+                                pid (some->> out (re-find #"Main PID: (\d+)") second parse-long)
+                                exits (parse-exits out)]
+                          :when pid]
+                      (cond-> {:scope scope :name name :pid pid
+                               :command (some->> out (re-find #"Command: (.*)") second)}
+                        (seq exits) (assoc :exits exits)))
+                    (for [name stopped
+                          :let [out (herd "status" name "-n" "0")
+                                exits (parse-exits out)]]
+                      (cond-> {:scope scope :name name :stopped? true
+                               :disabled? (boolean (re-find #"It is disabled\." (or out "")))}
+                        (seq exits) (assoc :exits exits))))]
+         entry)))
 
 (defn obs
   "When the obs collector last wrote its store, or nil when it never has."

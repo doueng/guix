@@ -318,6 +318,10 @@
     :doom-env (run [(str (System/getenv "HOME") "/.config/emacs/bin/doom") "env" "-r" (first args)])
     :herd (let [[scope name] args]
             (run (if (= scope :system) ["sudo" "-n" herd-bin "restart" name] ["herd" "restart" name])))
+    :herd-enable-start (let [[scope name] args
+                             cmd (fn [action] (if (= scope :system) ["sudo" "-n" herd-bin action name] ["herd" action name]))
+                             r (run (cmd "enable"))]
+                         (if (zero? (:exit r)) (run (cmd "start")) r))
     :hyprctl (run (into ["hyprctl"] args) {:extra-env env})
     :bin (run (into [(str repo "/desktop/bin/" (first args))] (rest args)) {:extra-env env})
     :sh (run (vec args) {:extra-env env})
