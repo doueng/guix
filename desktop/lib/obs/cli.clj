@@ -150,6 +150,27 @@
       :else (trace/select spans {:name (:name opts) :since-ms since :n (n-of opts 20)
                                  :slow-ms (some-> (:slow opts) str parse-long)}))))
 
+(defn cmd-kills [opts now]
+  (require 'obs.incidents)
+  (let [since (or (since-ms (:since opts) now) (since-ms "1w" now))
+        log (or (System/getenv "OBS_KILLS_LOG") @(resolve 'obs.incidents/kills-log))
+        ks (if-let [db ((store-fn "open-read") (db-path))]
+             (try ((resolve 'obs.incidents/kills) log since db) (finally ((store-fn "close!") db)))
+             ((resolve 'obs.incidents/kills) log since nil))]
+    (if (:list opts)
+      (vec (take-last (n-of opts 50) ks))
+      {:since (iso since) :kills (count ks) :by-day ((resolve 'obs.incidents/kills-summary) ks)})))
+
+(defn cmd-crashes [opts now]
+  (require 'obs.incidents)
+  (let [since (or (since-ms (:since opts) now) (since-ms "1w" now))
+        local (.format (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli since) (java.time.ZoneId/systemDefault))
+                       (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss"))
+        f (or (System/getenv "OBS_SHEPHERD_LOG") (str (home) "/.local/state/shepherd/shepherd.log"))]
+    (if (fs/exists? f)
+      ((resolve 'obs.incidents/crashes) (str/split-lines (slurp f)) local)
+      {:error (str "no Shepherd log at " f)})))
+
 (defn cmd-status [_ now]
   (with-store
     (fn [db]
@@ -207,11 +228,13 @@
         "events" (out! opts (cmd-events opts now))
         "trace" (out! opts (cmd-trace opts now))
         "status" (out! opts (cmd-status opts now))
+        "kills" (out! opts (cmd-kills opts now))
+        "crashes" (out! opts (cmd-crashes opts now))
         "collect" (cmd-collect)
         "begin" (span/begin! (first pos))
         "end" (span/end! (first pos) (or (:status opts) "ok") (attrs opts))
         "run" (System/exit (cmd-run pos opts))
-        (do (println "usage: obs now|mem|cpu|host|logs|events|trace|status|collect|begin|end|run; see the header of desktop/bin/obs")
+        (do (println "usage: obs now|mem|cpu|host|logs|events|trace|kills|crashes|status|collect|begin|end|run; see the header of desktop/bin/obs")
             (System/exit (if (#{nil "help" "--help" "-h"} cmd) 0 2))))
       (catch clojure.lang.ExceptionInfo e
         (binding [*out* *err*] (println (str "obs: " (ex-message e))))

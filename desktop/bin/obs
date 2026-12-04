@@ -10,6 +10,8 @@
 ;;   obs logs --source S [--since 10m] [--grep RE] [-n 200]
 ;;   obs events [--since 1h] [--kind RE] [--thread T] [-n 50]   bbh super's event log
 ;;   obs trace [--name RE] [--since 1d] [--slow MS] [-n 20] [--summary] [--id TRACE]
+;;   obs kills [--since 1w] [--list [-n 50]]   earlyoom's kills by day and label, with memory at the time
+;;   obs crashes [--since 1w]      Home Shepherd services that crashed or were disabled, per day
 ;;   obs status                    the collector: last sample, its cost, the store
 ;;   obs collect                   one sample into the store (the obs-collector timer, each minute)
 ;;   obs begin NAME | obs end NAME [--status ok|error] [--attr k=v]...

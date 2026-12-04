@@ -39,6 +39,8 @@ obs logs                                         # every source: files, sizes, r
 obs logs --source bbh-super --since 30m
 obs logs --source wireplumber --since 1h --grep 'error|fail' -n 50
 obs events --since 2h --kind 'worker|ask' --thread T243   # bbh super's event log
+obs kills --since 1w                             # earlyoom's kills by day and label (--list: each, with memory then)
+obs crashes --since 1w                           # Home services that crashed or were disabled, per day
 ```
 
 Sources: `shepherd` and one per Home service log (~/.local/state/shepherd/*.log,
@@ -46,7 +48,7 @@ Sources: `shepherd` and one per Home service log (~/.local/state/shepherd/*.log,
 only checks the file changed), `rex`, `chrome` (no dates), `bbh-jobs`,
 `earlyoom-kills`, and `system:messages`, `system:guix-daemon` and the other
 /var/log files, which are root only: obs says so, and you ask the person.
-A line without a timestamp takes the one before it.
+Untimed lines take the time before.
 
 ## Why was it slow: spans
 

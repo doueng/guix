@@ -7,7 +7,7 @@
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (classpath/add-classpath (str root "/desktop/lib:" root "/desktop/build/bbh/src"))
 (require '[obs.proc :as proc] '[obs.collect :as collect] '[obs.store :as store] '[obs.span :as span]
-         '[obs.logs :as logs] '[obs.trace :as trace] '[obs.cli :as cli])
+         '[obs.logs :as logs] '[obs.trace :as trace] '[obs.cli :as cli] '[obs.incidents :as inc])
 
 (def tmp (str (fs/create-temp-dir {:prefix "obs-test"})))
 (defn put! [rel s] (let [f (str tmp "/" rel)] (fs/create-dirs (fs/parent f)) (spit f s) f))
@@ -60,6 +60,20 @@
 (put! "logs/svc.log" "2026-11-26 10:00:00 start\n  a continuation line\n2026-11-26 12:00:00 failed: boom\n2026-11-26 12:01:00 ok\n")
 (def src {:name "svc" :ts :shepherd :files [(str tmp "/logs/svc.log")]})
 (defn local-ms [s] (.toEpochMilli (.toInstant (.atZone (java.time.LocalDateTime/parse s) (java.time.ZoneId/systemDefault)))))
+
+(def kdb (store/open! (str tmp "/kills.db")))
+(store/write! kdb {:host {:at 1796421000000 :mem-avail-kb 1024000 :swap-used-kb 6144000}
+                   :procs [{:at 1796421000000 :pid 77 :start 1 :label "bbh super serve" :rss-kb 600000 :pss-kb 512000 :swap-kb 0}]})
+(put! "kills.log" "2026-12-04T21:51:00+0000 pid=77 uid=1000 name=bb\n2026-12-04T21:51:01+0000 pid=78 uid=1000 name=java\ngarbage\n")
+(def ks (inc/kills (str tmp "/kills.log") 0 kdb))
+(store/close! kdb)
+(def shep ["2026-12-03 16:00:00 Service view (PID 1) terminated with signal 6."
+           "2026-12-03 16:00:01 Service view (PID 2) terminated with signal 6."
+           "2026-12-03 16:00:02 Service view has been disabled."
+           "2026-12-03 16:00:03 Service bbh-super (PID 3) terminated with signal 15."
+           "2026-12-03 16:00:04 Service bbh-super (PID 4) exited with 143."
+           "2026-12-04 09:00:00 Service socratic (PID 5) exited with 1."
+           "2026-12-04 09:00:00 Timer 'obs-collector' spawned process 6."])
 
 (def conv (str tmp "/conversations"))
 (put! "conversations/router/continued-in" "c2\n")
@@ -163,6 +177,16 @@
       (and (= 1 (:exit r)) (= "error" (:status (first t))) (= 1 (get-in (first t) [:attrs :exit]))))]
    ["a root-only log says so instead of answering nothing"
     (str/includes? (str (:error (:edn (obs "logs" "--source" "system:messages")))) "root only")]
+   ["a kill joins the store: the pid's label and memory before it and the host's then; an unsampled pid keeps its name"
+    (and (= 2 (count ks))
+         (= {:label "bbh super serve" :pss-mb 500 :host-avail-mb 1000 :host-swap-mb 6000}
+            (select-keys (first ks) [:label :pss-mb :host-avail-mb :host-swap-mb]))
+         (nil? (:label (second ks)))
+         (= [["bbh super serve" 1] ["name=java" 1]] (:by-label (first (inc/kills-summary ks)))))]
+   ["crashes count abnormal exits and disables per service and day; SIGTERM and exit 143 are stops"
+    (= [{:service "view" :day "2026-12-03" :stops 0 :crashes 2 :disabled 1 :how {"SIGABRT" 2 "disabled (respawning too fast)" 1}}
+        {:service "socratic" :day "2026-12-04" :stops 0 :crashes 1 :disabled 0 :how {"exit 1" 1}}]
+       (inc/crashes shep "2026-12-01 00:00:00"))]
    ["a bad age is a usage error"
     (= 2 (:exit (obs "mem" "--since" "yesterday")))]])
 
