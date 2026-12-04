@@ -1,0 +1,28 @@
+;; Roles jobhunt seed puts on the Shortlist before the first scan (T313):
+;; the applications already under way in ~/projects/cv.
+[{:company "Scarlet"
+  :role "Software Engineer"
+  :url "https://jobs.ashbyhq.com/scarlet/e62ddb46-0fa6-4050-baa5-fa1860ef898c"
+  :pay "€100K–€175K + equity"
+  :location "Remote (±2h of UK time), London twice a year"
+  :status "Drafted"
+  :fit 8
+  :source "Company board"
+  :wants "• 3+ years of professional programming, with professional full-stack web experience\n• Superb written and verbal communication; first-principles thinking\n• Preferred: professional Clojure, health-tech or regulatory experience"
+  :proof ["End-to-end ownership when building a data-deletion capability for a card-tokenisation service to meet a national regulator's deadline."
+          "Re-encrypted over 600 million stored credit cards in under a week with no production impact, by redesigning the key-rotation pipeline with rate-limiting and fixing its auto-scaling."]
+  :gaps ["professional full-stack web (backend so far)" "Clojure only in personal work" "health-tech"]
+  :notes "Application drafted in T299: ~/projects/cv/applications/scarlet/index.html has the form answers, CV and cover letter. Submit it, then set Status to Applied."}
+ {:company "Focused"
+  :role "Senior Software Engineer"
+  :url nil
+  :pay nil
+  :location "London, 4 days a week on site"
+  :status "Drafted"
+  :fit 7
+  :source "Manual"
+  :wants "• Senior backend engineer who works closely with other teams\n• Interest in AI coding tools"
+  :proof ["Worked on a platform team whose payment services sat underneath many other teams' products."
+          "Mentored and onboarded multiple engineers (including pair-programming their first landed changes) and led knowledge-transfer, fix-it weeks and internal tech talks, raising the capability and onboarding speed of the wider engineering team."]
+  :gaps ["AI coding only in personal projects"]
+  :notes "Cover letter: ~/projects/cv/cover-letters/focused.md. Add the advert's link, and set Status to Applied if you sent it."}]

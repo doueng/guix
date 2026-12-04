@@ -92,6 +92,17 @@ hl.window_rule({
   border_color = "rgb(4c4f69)",
 })
 
+-- The 21:30 diary prompt (desktop/bin/jobhunt diary-window, T313): a small floating window.
+hl.window_rule({
+  name = "jobhunt-diary",
+  match = { class = "^dev\\.engstrand\\.JobhuntDiary$" },
+  float = true,
+  size = "760 160",
+  center = true,
+  border_size = 1,
+  border_color = "rgb(4c4f69)",
+})
+
 hl.bind("SUPER + RETURN", hl.dsp.exec_cmd("~/.local/bin/mux-tab 1"))
 hl.bind("SUPER + U", hl.dsp.focus({ workspace = 2 }))
 hl.bind("SUPER + SHIFT + U", hl.dsp.focus({ workspace = 3 }))

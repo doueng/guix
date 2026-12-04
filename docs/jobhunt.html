@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Your Notion Job Hunt HQ: the five databases, the 07:30 brief and scan, the 21:30 diary prompt, how fit scores work and what could be automated next.">
+<meta name="bbh-doc" content="T313">
+<title>Job Hunt HQ: how to use it</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Job Hunt HQ: how to use it</h1>
+
+<p class="sub">Everything is built. Your Notion page <b>Job Hunt HQ</b> now holds five databases, the Shortlist has 17 roles with fit scores, and today's brief is written. After one <code>make home</code>, it runs every morning and evening without you.</p>
+
+<div class="card good"><b>Open it:</b> <a href="https://www.notion.so/42c44564fa038043be21e65ab72d8add">Job Hunt HQ in Notion</a><br>
+<b>One step left:</b> run <code>make home</code> in ~/guix. It installs <code>ntn</code> (Notion's CLI), links <code>jobhunt</code> into ~/.local/bin and starts the two timers. Hyprland picks up the diary window's rule by itself.</div>
+
+<h2>Your day</h2>
+<svg viewBox="0 0 640 150" role="img" aria-label="Daily rhythm">
+<rect x="8" y="20" width="190" height="110" rx="10" fill="#e6f0f5" stroke="#2f6f8f"/>
+<text x="103" y="48" text-anchor="middle" font-size="15" font-weight="700" fill="#2f6f8f">07:30 morning</text>
+<text x="103" y="72" text-anchor="middle" font-size="12.5">scans 25 company boards,</text>
+<text x="103" y="90" text-anchor="middle" font-size="12.5">Remotive, WWR, HN hiring</text>
+<text x="103" y="108" text-anchor="middle" font-size="12.5">adds new roles, writes brief</text>
+<rect x="225" y="20" width="190" height="110" rx="10" fill="#fff" stroke="#dedad0"/>
+<text x="320" y="48" text-anchor="middle" font-size="15" font-weight="700">During the day</text>
+<text x="320" y="72" text-anchor="middle" font-size="12.5">apply, set Status,</text>
+<text x="320" y="90" text-anchor="middle" font-size="12.5">log DMs in Offer Inbox,</text>
+<text x="320" y="108" text-anchor="middle" font-size="12.5">plan posts in the Calendar</text>
+<rect x="442" y="20" width="190" height="110" rx="10" fill="#f0e9f6" stroke="#7a4fa0"/>
+<text x="537" y="48" text-anchor="middle" font-size="15" font-weight="700" fill="#7a4fa0">21:30 evening</text>
+<text x="537" y="72" text-anchor="middle" font-size="12.5">a small window asks for</text>
+<text x="537" y="90" text-anchor="middle" font-size="12.5">one line about today;</text>
+<text x="537" y="108" text-anchor="middle" font-size="12.5">Enter saves it to the Diary</text>
+</svg>
+<ol>
+<li><b>Morning.</b> A notification lists the 3 roles to apply for, who to reply to and what to post. The full brief is the newest page in <b>Daily Brief</b>.</li>
+<li><b>When you act,</b> change a role's <b>Status</b> (New, To apply, Drafted, Applied, Interviewing, Offer, Rejected, Not for me). Only New, To apply and Drafted roles reach the brief, drafted ones first because they are nearly sent.</li>
+<li><b>When someone writes to you,</b> add a row to <b>Offer Inbox</b> with Status <i>Needs reply</i>. It stays in the brief until you set Done or Waiting on them.</li>
+<li><b>Evening.</b> Type one line and press Enter, or press Enter on an empty line to skip. A second entry on the same day is added to the first.</li>
+</ol>
+
+<h2>The five databases</h2>
+<div class="table"><table>
+<tr><th>Database</th><th>Columns</th><th>Views</th><th>Filled by</th></tr>
+<tr><td>Job Shortlist</td><td>Company, Role, Link, Pay, Location, What they want, My proof (two CV lines), My gaps, Fit (out of 10), Status, Source, Found, Notes</td><td>Best fit (open roles by fit), Pipeline (board by Status), All</td><td>the morning scan; you, for Status</td></tr>
+<tr><td>Offer Inbox</td><td>Who, Company, Channel, What they said, Next step, Status, Received, Due, Link</td><td>Needs reply, By status</td><td>you</td></tr>
+<tr><td>Content Calendar</td><td>Post, Link, Date, Views, Saves, Platform, Status (Idea, Drafted, Scheduled, Posted)</td><td>Calendar, Next up, Results (by views)</td><td>you</td></tr>
+<tr><td>Diary</td><td>Day, Date, Entry</td><td>Recent, Calendar</td><td>the 21:30 prompt</td></tr>
+<tr><td>Daily Brief</td><td>Brief, Date, and the brief as the page's text</td><td>Latest</td><td>the 07:30 timer</td></tr>
+</table></div>
+
+<h3>Already on the Shortlist</h3>
+<ul>
+<li><b>Scarlet, Software Engineer</b>: status Drafted, fit 8. The T299 application is ready to send (form answers in ~/projects/cv/applications/scarlet/index.html). Submit it, then set Applied.</li>
+<li><b>Focused, Senior Software Engineer</b>: status Drafted, fit 7, from your cover letter. It has no link yet; add it, and set Applied if you already sent it.</li>
+<li><b>15 roles from today's scan</b>, fit 8 to 9: Griffin (two), Ebury (two), Airwallex (two), Anthropic (two), Lovable, Airbnb Payments, Mercury, Customer.io, Clover Health, CircleCI and Legion.</li>
+</ul>
+
+<h2>How a role gets its fit score</h2>
+<p>Plain rules from your CV (~/projects/cv/cv.org), so you can argue with them in desktop/lib/jobhunt/fit.clj:</p>
+<ul>
+<li>Start at 3. Add what the advert and your CV share, at most 4: payments 1.5, Clojure 2, Java or Go 1, compliance 1, LLMs and agents 1, and half points for APIs, distributed systems, AWS, security and on-call.</li>
+<li>Add 1 for a backend, platform or payments title, 0.5 for a senior one, and 1 for London.</li>
+<li>Subtract 0.75 for each gap, such as Kotlin, Scala, Rust, Ruby, React or health-tech, or 0.25 for a tool such as Kubernetes, GCP or Kafka. At most 3 comes off.</li>
+<li><b>My proof</b> is the two CV lines that share the most topics and words with the advert. <b>What they want</b> quotes up to three of the advert's requirement sentences.</li>
+</ul>
+<p>The scan keeps only engineering titles (no managers, mobile, front-end, data or sales roles) in London, the UK or remote work open to the UK or Europe. It adds roles scoring 6 or more, at most 12 a day and two per company, and never adds the same link, or the same company and title, twice. It remembers every role it added in ~/.local/state/jobhunt/seen.edn, so a role you delete stays gone.</p>
+
+<h2>Where roles come from</h2>
+<p>Public APIs and RSS only, once a day:</p>
+<ul>
+<li>The job boards of 25 companies that fit you, on Greenhouse, Lever or Ashby: Scarlet, Griffin, Monzo, GoCardless, Wise, Stripe, Adyen, TrueLayer, Primer, Paddle, Pleo, Ebury, Airwallex, Ramp, Anthropic, ElevenLabs, Synthesia, Modal, Lovable, PostHog, Intercom, Cloudflare, Datadog, Vercel and Metabase.</li>
+<li>Remotive's API (one call a day; they ask for at most four), We Work Remotely's back-end and full-stack RSS feeds, and Hacker News' monthly <i>Who is hiring</i> thread through the Algolia HN API.</li>
+<li>Not LinkedIn, Indeed or Glassdoor: their terms forbid automated collection, and they have no public search API.</li>
+</ul>
+<p>To add a company, copy desktop/lib/jobhunt/sources.edn to ~/.config/jobhunt/sources.edn and add a line such as <code>{:company "Monzo" :ats :greenhouse :board "monzo"}</code>. The board name is the last part of the company's jobs page address (jobs.ashbyhq.com/NAME, boards.greenhouse.io/NAME or jobs.lever.co/NAME). The same file sets min-fit, max-new and the post ideas the brief suggests when your Content Calendar is empty.</p>
+
+<h2>What could be automated next (each needs your yes)</h2>
+<div class="card warn">Nothing reads your accounts today. These would each need access that only you can grant, so I have not set any of them up:</div>
+<ul>
+<li><b>Email into the Offer Inbox.</b> A read-only Gmail connection could add a row for each message under a label such as <i>Recruiters</i>, with sender, first lines and a suggested next step. It needs a Google OAuth app with gmail.readonly scope, or an app password for IMAP. This is the one I would recommend.</li>
+<li><b>LinkedIn DMs and post stats.</b> LinkedIn has no API for personal messages or personal post analytics, and its terms forbid scraping. The practical route is LinkedIn's email notifications, which the Gmail connection above would catch.</li>
+<li><b>Calendar.</b> Interviews from Google Calendar could feed the Pipeline. This needs a calendar.readonly connection.</li>
+</ul>
+
+<h2>Commands</h2>
+<pre><code>jobhunt status               links to the HQ and how many rows each database has
+jobhunt scan --dry-run       what the scan would add, without writing
+jobhunt scan [--max N]       scan now
+jobhunt brief                write today's brief now (replaces this morning's)
+jobhunt diary "text"         write tonight's line from a terminal
+jobhunt morning              scan and brief, as the 07:30 timer does
+herd trigger jobhunt-morning run the timer's job now</code></pre>
+<p>Logs: ~/.local/state/jobhunt-morning.log and ~/.local/state/jobhunt-diary.log. A board that fails is listed at the end of that day's brief, and the rest still run.</p>
+
+<h2>Where things live</h2>
+<div class="table"><table>
+<tr><th>What</th><th>Where</th></tr>
+<tr><td>Notion token (mode 600, outside git)</td><td>~/.config/jobhunt/notion-token</td></tr>
+<tr><td>HQ page and database ids</td><td>~/.config/jobhunt/hq.edn</td></tr>
+<tr><td>Roles already added</td><td>~/.local/state/jobhunt/seen.edn</td></tr>
+<tr><td>Code</td><td>desktop/bin/jobhunt, desktop/lib/jobhunt/ and its tests in desktop/build/jobhunt/test.bb</td></tr>
+<tr><td>Notion CLI package</td><td>modules/engstrand/packages/ntn.scm</td></tr>
+<tr><td>Timers</td><td>modules/engstrand/features/jobhunt.scm</td></tr>
+</table></div>
+
+<h2>Why ntn</h2>
+<p><code>ntn</code> is Notion's own CLI (github.com/makenotion/cli, MIT, version 0.23.35 from this week). It ships a static arm64 binary, so the Guix package only copies it. It wraps the whole public API (<code>ntn api</code>), including the views API that set up the database views. The unofficial CLIs had far fewer users or would need a Node or Go build. To upgrade, change the version and hash in ntn.scm; <code>ntn update</code> cannot replace a file in the store.</p>
+<p>To revoke access, delete the integration at notion.so/profile/integrations. To rotate the token, write the new secret over ~/.config/jobhunt/notion-token.</p>
+
+</main></body></html>

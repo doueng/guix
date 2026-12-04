@@ -1,0 +1,50 @@
+;; Where jobhunt's morning scan looks for roles (T313). Copy this file to
+;; ~/.config/jobhunt/sources.edn to keep your own list; that copy wins.
+;; Public APIs and RSS only: LinkedIn, Indeed and Glassdoor forbid automated
+;; collection and have no public search API.
+{;; Company job boards. :ats is :ashby, :greenhouse or :lever; :board is the
+ ;; name in the board's URL (jobs.ashbyhq.com/NAME, boards.greenhouse.io/NAME,
+ ;; jobs.lever.co/NAME).
+ :boards [{:company "Scarlet" :ats :ashby :board "scarlet"}
+          {:company "Griffin" :ats :ashby :board "griffin"}
+          {:company "Monzo" :ats :greenhouse :board "monzo"}
+          {:company "GoCardless" :ats :greenhouse :board "gocardless"}
+          {:company "Wise" :ats :greenhouse :board "wise"}
+          {:company "Stripe" :ats :greenhouse :board "stripe"}
+          {:company "Adyen" :ats :greenhouse :board "adyen"}
+          {:company "TrueLayer" :ats :ashby :board "truelayer"}
+          {:company "Primer" :ats :ashby :board "primer"}
+          {:company "Paddle" :ats :ashby :board "paddle"}
+          {:company "Pleo" :ats :ashby :board "pleo"}
+          {:company "Ebury" :ats :greenhouse :board "ebury"}
+          {:company "Airwallex" :ats :ashby :board "airwallex"}
+          {:company "Ramp" :ats :ashby :board "ramp"}
+          {:company "Anthropic" :ats :greenhouse :board "anthropic"}
+          {:company "ElevenLabs" :ats :ashby :board "elevenlabs"}
+          {:company "Synthesia" :ats :ashby :board "synthesia"}
+          {:company "Modal" :ats :ashby :board "modal"}
+          {:company "Lovable" :ats :ashby :board "lovable"}
+          {:company "PostHog" :ats :ashby :board "posthog"}
+          {:company "Intercom" :ats :greenhouse :board "intercom"}
+          {:company "Cloudflare" :ats :greenhouse :board "cloudflare"}
+          {:company "Datadog" :ats :greenhouse :board "datadog"}
+          {:company "Vercel" :ats :greenhouse :board "vercel"}
+          {:company "Metabase" :ats :lever :board "metabase"}]
+ ;; Remotive's public API: one request a day (they ask for at most four).
+ :remotive "https://remotive.com/api/remote-jobs?category=software-dev&limit=200"
+ :wwr ["https://weworkremotely.com/categories/remote-back-end-programming-jobs.rss"
+       "https://weworkremotely.com/categories/remote-full-stack-programming-jobs.rss"]
+ ;; Hacker News' monthly Who is hiring thread, through the Algolia HN API.
+ :hn true
+ ;; Only roles scoring at least this go on the Shortlist, at most :max-new a day.
+ :min-fit 6
+ :max-new 12
+ ;; What to post when the Content Calendar has nothing due; the brief picks one by date.
+ :post-ideas ["How I re-encrypted 600 million stored cards in under a week without an outage"
+              "What a regulator's deadline taught me about deleting 18 million tokens safely"
+              "Cutting a payment API's p90 from 87 ms to 34 ms: the investigation, step by step"
+              "Why my coding agent's only tool is a Clojure REPL (bbh)"
+              "Evals for a coding agent: trace assertions, hand labels and an LLM judge"
+              "fastbb: writing a Babashka-compatible Clojure runtime in Zig"
+              "Six years of client SDKs in Java and Go: what platform teams owe their callers"
+              "Learning LangGraph by building a research agent that resumes after a crash"]}

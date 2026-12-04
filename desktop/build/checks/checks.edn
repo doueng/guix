@@ -85,6 +85,12 @@
   {:name "updates"
    :paths ["desktop/bin/updates" "desktop/build/updates/**"]
    :checks ["make lint" "bb desktop/build/updates/test.bb"]}
+  {:name "jobhunt"
+   ;; The Job Hunt HQ in Notion (T313): offline tests; live, a dry-run scan of the job boards.
+   :paths ["desktop/bin/jobhunt" "desktop/lib/jobhunt/**" "desktop/build/jobhunt/**"
+           "modules/engstrand/features/jobhunt.scm" "modules/engstrand/packages/ntn.scm" "docs/jobhunt.html"]
+   :checks ["make lint" "bb desktop/build/jobhunt/test.bb"]
+   :slow ["guix build -L modules -e '(@ (engstrand packages ntn) ntn)'" "desktop/bin/jobhunt scan --dry-run"]}
   {:name "ext-reload"
    :paths ["desktop/bin/ext-reload" "desktop/build/chrome/ext-reload/**" "modules/engstrand/features/chrome-extensions.scm"]
    :checks ["make lint" "node desktop/build/chrome/ext-reload/test.mjs"]}
