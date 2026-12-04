@@ -316,6 +316,7 @@
                  (spit (System/getenv "TERN_PROBE")
                        (pr-str {:windows (mapv (fn [w] (assoc w :name (names (:buffer w)))) (tern.core/windows))
                                 :current (:name (tern.core/current-buffer))
+                                :mode (tern.core/mode)
                                 :text (tern.core/text 0 (tern.core/buf-len))})))))))
 
 (defn chat-layout?
@@ -381,7 +382,12 @@
                 alt! (fn [k] (td "exec" "--" "wtype" "-M" "alt" k "-m" "alt"))
                 in-box? #(let [r (read-probe)] (and (= "*bbh write*" (:current r)) (= "a draft on the display" (:text r))))]
             (doseq [state ["insert" "normal"]]
-              (when (= state "normal") (td "exec" "--" "wtype" "-k" "Escape") (Thread/sleep 400))
+              ;; wtype can lose the key while Ghostty takes its keymap: Escape until the probe says normal.
+              (when (= state "normal")
+                (until "Escape to normal state in the box"
+                       #(or (= :normal (:mode (read-probe)))
+                            (do (td "exec" "--" "wtype" "-s" "300" "-k" "Escape") (Thread/sleep 600) (= :normal (:mode (read-probe)))))
+                       :ms 8000))
               (let [t0 (router-top)]
                 (until (str "Alt+k in " state " state to page the Router up from the box")
                        #(or (and (< (router-top) t0) (in-box?))
@@ -390,7 +396,29 @@
                 (until (str "Alt+j in " state " state to page it down to its end, the draft kept")
                        #(or (and (chat-layout? (read-probe)) (in-box?))
                             (do (alt! "j") (Thread/sleep 600) (and (chat-layout? (read-probe)) (in-box?))))
-                       :ms 8000))))
+                       :ms 8000)))
+            ;; Ctrl+k and Ctrl+j through Ghostty move from the box up to the
+            ;; transcript and back down (T297), in normal and then insert
+            ;; state. Ghostty sends Ctrl+j as LF, which Tern read as Enter;
+            ;; and in insert the box comes back in insert, the draft kept.
+            (let [ctrl! (fn [k] (td "exec" "--" "wtype" "-M" "ctrl" k "-m" "ctrl"))
+                  on-router? #(= "*bbh Router*" (:current (read-probe)))]
+              (doseq [state ["normal" "insert"]]
+                (when (= state "insert")
+                  (until "A for insert in the box"
+                         #(or (= :insert (:mode (read-probe)))
+                              (do (td "exec" "--" "wtype" "-s" "300" "A") (Thread/sleep 600) (= :insert (:mode (read-probe)))))
+                         :ms 8000))
+                (until (str "Ctrl+k in " state " state to move up from the box to the Router")
+                       #(or (on-router?) (do (ctrl! "k") (Thread/sleep 600) (on-router?)))
+                       :ms 8000)
+                (until (str "Ctrl+j in " state " state to move back down to the box, the draft kept")
+                       #(or (and (in-box?) (= (keyword state) (:mode (read-probe))))
+                            (do (ctrl! "j") (Thread/sleep 600) (and (in-box?) (= (keyword state) (:mode (read-probe))))))
+                       :ms 8000))
+              (td "exec" "--" "wtype" "-s" "300" "!")
+              (until "typing in the box goes on after the draft"
+                     #(= "a draft on the display!" (:text (read-probe))))))
           (finally (p/destroy-tree term))))
       (finally (td "stop") (fs/delete-if-exists init)))
     (println "screenshot:" shot)))
@@ -771,7 +799,7 @@
         (when (some #{"--display"} args)
           (step results "on the hidden display, Ghostty draws the image (screenshot)"
                 #(display-shot! root env))
-          (step results "on the hidden display, the Router shows its tool call and result as frames, no #+begin_ or #+end_ line, its input box stays at the bottom while output streams in, and Alt+k and Alt+j page it from the box"
+          (step results "on the hidden display, the Router shows its tool call and result as frames, no #+begin_ or #+end_ line, its input box stays at the bottom while output streams in, Alt+k and Alt+j page it from the box, and Ctrl+k and Ctrl+j move between the box and the Router in normal and insert state"
                 #(display-router! root env conversations))
           (step results "on the hidden display, the Inbox's list is on top, list-rows! 12 high, j walks it with the thread under it following, and r marks the selected thread read"
                 #(display-inbox! root env ctl))))

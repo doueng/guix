@@ -254,16 +254,39 @@
         (.flush out)
         (edn/read-string (.readLine in))))))
 
+(defn- vela-request!
+  "One interactive overlay request on vela's IPC socket ($VELA_SOCKET)."
+  [req]
+  (let [path (or (not-empty (System/getenv "VELA_SOCKET")) "/tmp/vela.sock")]
+    (with-open [ch (java.nio.channels.SocketChannel/open (UnixDomainSocketAddress/of path))]
+      (let [out (Channels/newOutputStream ch)
+            in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))]
+        (.write out (.getBytes (str (pr-str [:request req]) "\n") "UTF-8"))
+        (.flush out)
+        (.shutdownOutput ch)
+        (edn/read-string (.readLine in))))))
+
+(defn- overlay-request!
+  "Route an interactive overlay request to vela when running under vela, else Dusk."
+  [req]
+  (let [want (System/getenv "GHOSTTY_REX_WM")]
+    (if (or (= "vela" want)
+            (and (nil? want)
+                 (not-empty (System/getenv "VELA_SOCKET"))
+                 (nil? (System/getenv "HYPRLAND_INSTANCE_SIGNATURE"))))
+      (vela-request! req)
+      (dusk-request! req))))
+
 (defn ask-overlay!
-  "Ask the person rexg.model/overlay O in the Dusk launcher and return the
+  "Ask the person rexg.model/overlay O in the Dusk or vela launcher and return the
   chosen :value, the typed text, or nil. REXG_PICK_CMD (tests) is asked
   instead: O's EDN on its stdin, the answer on its stdout."
   [o]
   (if-let [cmd (not-empty (System/getenv "REXG_PICK_CMD"))]
     (not-empty (str/trim (:out (p/sh {:in (pr-str (dissoc o :token))} "bash" "-c" cmd))))
-    (let [reply (dusk-request! {:op :request :name :palette
-                                :args {:prompt (:prompt o) :free (:free o) :source "Rex" :entries (:entries o)}})]
-      (when-not (:ok reply) (throw (ex-info (str "Dusk: " (:error reply)) reply)))
+    (let [reply (overlay-request! {:op :request :name :palette
+                                   :args {:prompt (:prompt o) :free (:free o) :source "Rex" :entries (:entries o)}})]
+      (when-not (:ok reply) (throw (ex-info (str "Overlay: " (:error reply)) reply)))
       (:value reply))))
 
 (defn padding
@@ -289,8 +312,8 @@
   (let [args {:targets rects :style :token}
         label (if-let [cmd (not-empty (System/getenv "REXG_PICK_CMD"))]
                 (not-empty (str/trim (:out (p/sh {:in (pr-str {:window-hints args :texts (into {} (map (juxt :hint :text)) targets)})} "bash" "-c" cmd))))
-                (let [reply (dusk-request! {:op :request :name :window-hints :args args})]
-                  (when-not (:ok reply) (throw (ex-info (str "Dusk: " (:error reply)) reply)))
+                (let [reply (overlay-request! {:op :request :name :window-hints :args args})]
+                  (when-not (:ok reply) (throw (ex-info (str "Overlay: " (:error reply)) reply)))
                   (:value reply)))]
     (some (fn [[i t]] (when (= label (:hint t)) (str i))) (map-indexed vector targets))))
 
@@ -764,7 +787,9 @@
                               (some (fn [[b x]] (when (= x w) b)) ext-wins))
                     sid (model/session-id m)]
                 (when (and block sid (not= block (model/focused-block m)))
-                  (swap! app assoc-in [:placed :focus] w)
+                  ;; Do not mutate :placed before Rex confirms session.focus_block:
+                  ;; reconcile! runs immediately after this event and would otherwise
+                  ;; see (not= full placed) and snap WM focus back to the old window.
                   (rex-send! (:current m) "session.focus_block" {:session_id sid :block_id block} [:effect]))))
             (handle! [[kind & xs]]
               (case kind

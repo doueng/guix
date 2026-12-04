@@ -10,12 +10,14 @@
   (some->> (seq paths) (sort-by #(fs/last-modified-time %)) last fs/file-name str))
 
 (defn wayland-env
-  "WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE of the running session, as
-  an env map, or nil while no compositor runs. A variable already set wins
-  while its socket exists; a stale one from an earlier session does not."
+  "WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE or VELA_SOCKET of the
+  running session, as an env map, or nil while no compositor runs. A variable
+  already set wins while its socket exists; a stale one from an earlier session
+  does not."
   []
   (let [dir (runtime-dir)
         live-display? #(and % (fs/exists? (fs/path dir %)))
+        live-path? #(and % (fs/exists? %))
         ;; A crashed or nested Hyprland leaves its socket behind; its lock names the pid.
         ;; hyprland.lock holds the pid, then the display it serves.
         lock-lines #(try (some->> (slurp (java.io.FileReader. (str (fs/path dir "hypr" % "hyprland.lock"))))
@@ -32,10 +34,14 @@
                       [(not-empty (System/getenv "WAYLAND_DISPLAY"))
                        (some-> hypr lock-lines second not-empty)
                        (newest (remove #(re-find #"\.lock$" (str %))
-                                       (fs/glob dir "wayland-[0-9]*")))])]
+                                       (fs/glob dir "wayland-[0-9]*")))])
+        vela (some #(when (live-path? %) %)
+                   [(not-empty (System/getenv "VELA_SOCKET"))
+                    (when display (str (fs/path dir (str "vela-" display ".sock"))))])]
     (when display
       (cond-> {"WAYLAND_DISPLAY" display "XDG_RUNTIME_DIR" dir}
-        hypr (assoc "HYPRLAND_INSTANCE_SIGNATURE" hypr)))))
+        (and hypr (not vela)) (assoc "HYPRLAND_INSTANCE_SIGNATURE" hypr)
+        vela (assoc "VELA_SOCKET" vela)))))
 
 (defn await-wayland-env
   "wayland-env, polling every few seconds until a compositor runs."

@@ -93,7 +93,7 @@
    :checks ["make lint"]
    :slow ["make build NAME=home"]}
   {:name "vela"
-   :paths ["modules/engstrand/packages/vela.scm"]
+   :paths ["modules/engstrand/packages/vela.scm" "desktop/configs/vela/**" "desktop/bin/hyprctl"]
    :checks ["make lint"]
    :slow ["guix build -L modules -e '(@ (engstrand packages vela) vela)'"]}
   {:name "antigravity cli"

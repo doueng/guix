@@ -36,17 +36,42 @@
           (for [[k v] (sort style)] (str "--" k "=" v))
           ["-e" (tern)]))
 
+(defn- vela-mode? []
+  (and (not-empty (System/getenv "VELA_SOCKET"))
+       (str/blank? (or (System/getenv "HYPRLAND_INSTANCE_SIGNATURE") ""))))
+
+(defn- vela-bin []
+  (or (some-> (fs/which "vela") str)
+      (first (filter fs/executable?
+                     ["/run/current-system/profile/bin/vela"
+                      (str (fs/expand-home "~/.guix-home/profile/bin/vela"))]))
+      "vela"))
+
 (defn open-popup
-  "The open popup's address, when Hyprland runs one."
+  "The open popup's address, when Hyprland or vela runs one."
   []
-  (when (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")
+  (cond
+    (vela-mode?)
+    (let [{:keys [out exit]} (p/shell {:out :string :err :string :continue true} (vela-bin) "ctl" "[:hyprctl \"clients\"]")]
+      (when (zero? exit)
+        (some #(when (= class (:class %)) (:address %)) (json/parse-string out true))))
+
+    (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")
     (let [{:keys [out exit]} (p/shell {:out :string :err :string :continue true} "hyprctl" "-j" "clients")]
       (when (zero? exit)
         (some #(when (= class (:class %)) (:address %)) (json/parse-string out true))))))
+
+(defn focus-popup! [addr]
+  (if (vela-mode?)
+    (when-let [[_ hex] (re-find #"0x([0-9a-fA-F]+)" (str addr))]
+      (p/shell {:out :string :err :string :continue true}
+               (vela-bin) "ctl" (str "(vela.main/focus! " (Long/parseLong hex 16) ")")))
+    (p/shell {:out :string :err :string :continue true}
+             "hyprctl" "dispatch" (str "hl.dsp.focus({ window = \"address:" addr "\" })"))))
 
 (cond
   (some #{"--print"} *command-line-args*) (println (str/join " " (command)))
   :else
   (if-let [a (open-popup)]
-    (p/shell {:out :string :err :string :continue true} "hyprctl" "dispatch" (str "hl.dsp.focus({ window = \"address:" a "\" })"))
+    (focus-popup! a)
     (apply p/exec {:extra-env {"TERN_BBH" "popup"}} (command))))

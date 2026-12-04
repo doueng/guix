@@ -1,0 +1,77 @@
+#!/usr/bin/env bb
+;; hyprctl shim for vela: when running inside vela (VELA_SOCKET set, no
+;; HYPRLAND_INSTANCE_SIGNATURE), translates `hyprctl -j <cmd>` and basic
+;; `hyprctl dispatch` calls to `vela ctl`; otherwise execs the real Hyprland
+;; hyprctl untouched.
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(def real-hyprctl
+  (or (System/getenv "REAL_HYPRCTL")
+      "/run/current-system/profile/bin/hyprctl"))
+
+(defn vela-bin []
+  (or (some-> (fs/which "vela") str)
+      (first (filter fs/executable?
+                     ["/run/current-system/profile/bin/vela"
+                      (str (fs/expand-home "~/.guix-home/profile/bin/vela"))]))
+      "vela"))
+
+(defn vela-ctl [expr]
+  (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true} (vela-bin) "ctl" expr)]
+    (if (zero? exit)
+      (do (print out) (flush) 0)
+      (do (binding [*out* *err*] (print err)) 1))))
+
+(defn parse-win-id [addr]
+  (when-let [[_ hex] (re-find #"0x([0-9a-fA-F]+)" (str addr))]
+    (Long/parseLong hex 16)))
+
+(defn handle-dispatch [expr]
+  (cond
+    (re-find #"hl\.dsp\.focus\(\{\s*window\s*=" expr)
+    (if-let [id (parse-win-id expr)]
+      (let [{:keys [exit err]} (p/shell {:out :string :err :string :continue true}
+                                        (vela-bin) "ctl" (str "(vela.main/focus! " id ")"))]
+        (if (zero? exit)
+          (do (println "ok") 0)
+          (do (binding [*out* *err*] (print err)) 1)))
+      (do (binding [*out* *err*] (println "vela hyprctl shim: could not parse window id from" expr)) 1))
+
+    (re-find #"hl\.dsp\.exec_cmd\(" expr)
+    (if-let [[_ cmd] (re-find #"hl\.dsp\.exec_cmd\(\"((?:[^\"\\]|\\.)*)\"\)" expr)]
+      (let [unesc (str/replace cmd #"\\([\"\\])" "$1")
+            {:keys [exit err]} (p/shell {:out :string :err :string :continue true}
+                                        (vela-bin) "ctl" (pr-str (list 'vela.default/spawn! "sh" "-c" unesc)))]
+        (if (zero? exit)
+          (do (println "ok") 0)
+          (do (binding [*out* *err*] (print err)) 1)))
+      (do (binding [*out* *err*] (println "vela hyprctl shim: could not parse exec_cmd from" expr)) 1))
+
+    :else
+    (do (binding [*out* *err*] (println "vela hyprctl shim: unsupported dispatch:" expr)) 1)))
+
+(defn vela-mode? []
+  (and (not-empty (System/getenv "VELA_SOCKET"))
+       (str/blank? (or (System/getenv "HYPRLAND_INSTANCE_SIGNATURE") ""))))
+
+(let [args (vec *command-line-args*)]
+  (if-not (vela-mode?)
+    (apply p/exec real-hyprctl args)
+    (let [json? (boolean (some #{"-j" "--json"} args))
+          pos (vec (remove #{"-j" "--json"} args))]
+      (cond
+        (and json? (= 1 (count pos)))
+        (System/exit (vela-ctl (pr-str [:hyprctl (first pos)])))
+
+        (and (= "dispatch" (first pos)) (second pos))
+        (System/exit (handle-dispatch (str/join " " (rest pos))))
+
+        (and (= "notify" (first pos)) (>= (count pos) 5))
+        (System/exit (vela-ctl (pr-str (list 'vela.main/notify! "vela" (str/join " " (subvec pos 4))))))
+
+        :else
+        (do (binding [*out* *err*]
+              (println "vela hyprctl shim: unsupported args:" (str/join " " args)))
+            (System/exit 1))))))

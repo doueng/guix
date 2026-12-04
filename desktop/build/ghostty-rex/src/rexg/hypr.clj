@@ -35,6 +35,7 @@
   []
   (let [want (System/getenv "GHOSTTY_REX_WM")]
     (cond (= "none" want) nil
+          (or (= "vela" want) (and (nil? want) (not-empty (System/getenv "VELA_SOCKET")) (nil? (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")))) {:kind :vela}
           (or (= "sway" want) (and (nil? want) (System/getenv "SWAYSOCK") (nil? (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")))) {:kind :sway}
           (System/getenv "HYPRLAND_INSTANCE_SIGNATURE") {:kind :hyprland}
           :else nil)))
@@ -231,6 +232,36 @@ end
                   ;; Hyprland ran none of it: every join waits for the retry.
                   (set (keep (fn [[k w]] (when (= :join k) w)) ss))))))
 
+;; ---- vela, via its Unix domain control socket ($VELA_SOCKET) ----
+
+(defn- vela-socket []
+  (or (not-empty (System/getenv "VELA_SOCKET")) "/tmp/vela.sock"))
+
+(defn- vela-ctl
+  "Send one EDN/Clojure expression to vela's IPC socket and return its trimmed reply."
+  [expr]
+  (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (vela-socket)))]
+    (let [out (java.nio.channels.Channels/newOutputStream ch)
+          in (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch) "UTF-8"))]
+      (.write out (.getBytes (str expr "\n") "UTF-8"))
+      (.flush out)
+      (.shutdownOutput ch)
+      (str/trim (or (.readLine in) "")))))
+
+(defn- vela-id [w]
+  (cond
+    (integer? w) (long w)
+    (string? w) (if-let [[_ hex] (re-find #"^0x([0-9a-fA-F]+)$" w)]
+                  (Long/parseLong hex 16)
+                  (parse-long w))
+    :else nil))
+
+(defn- vela-clients []
+  (into {} (for [c (json/parse-string (vela-ctl "[:hyprctl \"clients\"]") true)]
+             [(:address c) {:class (:class c) :title (:title c) :workspace (get-in c [:workspace :id])
+                            :ws-name (get-in c [:workspace :name])
+                            :grouped (vec (:grouped c))}])))
+
 ;; ---- sway, for the hidden test display ----
 
 (defn- sway-tree []
@@ -258,6 +289,7 @@ end
   (loop [i 0]
     (let [w (try (case (:kind wm)
                    :hyprland (some (fn [[a c]] (when (and (= class (:class c)) (= title (:title c))) a)) (clients))
+                   :vela (some (fn [[a c]] (when (and (= class (:class c)) (= title (:title c))) a)) (vela-clients))
                    :sway (some #(when (and (= class (:app_id %)) (= title (:name %))) (str (:id %))) (sway-windows))
                    :fake (get @(:titles wm) title)
                    nil)
@@ -271,6 +303,7 @@ end
   [wm]
   (try (case (:kind wm)
          :hyprland (into {} (for [[a c] (clients)] [a (:ws-name c)]))
+         :vela (into {} (for [[a c] (vela-clients)] [a (:ws-name c)]))
          :sway (sway-workspaces)
          :fake (or (some-> (:workspaces wm) deref) {})
          {})
@@ -294,6 +327,7 @@ end
   [wm]
   (try (case (:kind wm)
          :hyprland (into {} (for [[a c] (clients) :when (seq (:grouped c))] [a (:grouped c)]))
+         :vela (into {} (for [[a c] (vela-clients) :when (seq (:grouped c))] [a (:grouped c)]))
          :fake (or (some-> (:grouping wm) deref) {})
          {})
        (catch Exception _ {})))
@@ -303,6 +337,7 @@ end
   [wm]
   (try (case (:kind wm)
          :hyprland (:address (json/parse-string (hyprctl "-j" "activewindow") true))
+         :vela (:address (json/parse-string (vela-ctl "[:hyprctl \"activewindow\"]") true))
          :sway (some #(when (:focused %) (str (:id %))) (sway-windows))
          :fake (:focused wm)
          nil)
@@ -313,6 +348,7 @@ end
   [wm]
   (try (case (:kind wm)
          :hyprland (:name (json/parse-string (hyprctl "-j" "activeworkspace") true))
+         :vela (:name (json/parse-string (vela-ctl "[:hyprctl \"activeworkspace\"]") true))
          :fake (:shown wm)
          nil)
        (catch Exception _ nil)))
@@ -353,6 +389,11 @@ end
                      (when (and c m)
                        (let [[x y] (:at c) [cw ch] (:size c)]
                          {:x (- x (:x m)) :y (- y (:y m)) :w cw :h ch :scale (:scale m 1)})))
+         :vela (let [c (some #(when (= w (:address %)) %) (json/parse-string (vela-ctl "[:hyprctl \"clients\"]") true))
+                     m (first (json/parse-string (vela-ctl "[:hyprctl \"monitors\"]") true))]
+                 (when (and c m)
+                   (let [[x y] (:at c) [cw ch] (:size c)]
+                     {:x (- x (:x m 0)) :y (- y (:y m 0)) :w cw :h ch :scale (:scale m 1)})))
          :sway (sway-window-rect w)
          :fake (get (:rects wm) w)
          nil)
@@ -427,10 +468,50 @@ end
         :hyprland (try (hyprctl "eval" (str "hl.window_rule({ name = \"ghostty-rex-home\", match = { class = " (lua-string re) " }, "
                                              "workspace = " (lua-string (str (hypr-workspace home) " silent")) ", no_initial_focus = true })"))
                        (catch Exception _ nil))
+        :vela (when-let [ws (parse-long (str home))]
+                (try (vela-ctl (pr-str (list 'vela.main/set-rule!
+                                             {:name "ghostty-rex-home" :class re :workspace ws :no-focus true})))
+                     (catch Exception _ nil)))
         :sway (do (sway-msg! (str "assign [app_id=\"" sway-re "\"] workspace " home))
                   (sway-msg! (str "no_focus [app_id=\"" sway-re "\"]")))
         :fake (swap! (:log wm) conj [:open-rule home])
         nil))))
+
+(defn- arrange-vela
+  "Declaratively reconcile Rex tabs and tiled panes in vela via one IPC call."
+  [wm full prev wins ours remembered raise?]
+  (let [ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
+        known (into (set (:group prev)) (concat (:tiled prev) (:hidden prev)))
+        shown (vec (concat (:group full) (:tiled full)))
+        wsm (workspaces wm)
+        home (or (home-workspace wm (filter known shown) wsm)
+                 remembered
+                 (home-workspace wm shown wsm)
+                 (shown-workspace wm)
+                 "1")
+        ws (or (parse-long (str home)) 1)
+        spec {:workspace ws
+              :tabs (vec (keep vela-id (:group full)))
+              :active (some-> (:active full) vela-id)
+              :tiled (vec (keep vela-id (:tiled full)))
+              :hidden (vec (keep vela-id (:hidden full)))
+              :focus (some-> (:focus full) vela-id)
+              :ours? (boolean ours?)
+              :raise? (boolean raise?)}
+        ok? (try
+              (let [reply (vela-ctl (pr-str (list 'vela.main/reconcile-rex! spec)))
+                    parsed (try (edn/read-string reply) (catch Exception _ nil))]
+                (if (and (map? parsed) (:error parsed))
+                  (do (when-let [log (:log-fn wm)] (log "wm" (pr-str [:reconcile-rex! spec]) (:error parsed)))
+                      false)
+                  (do (when-let [log (:log-fn wm)] (log "wm" (pr-str [:reconcile-rex! spec]) "ok"))
+                      true)))
+              (catch Exception e
+                (when-let [log (:log-fn wm)] (log "wm" (pr-str [:reconcile-rex! spec]) (ex-message e)))
+                false))]
+    (if ok?
+      (with-meta full {:home (str ws) :retry false})
+      (with-meta (or prev {}) {:home (str ws) :retry true}))))
 
 (defn arrange
   "Place the windows for VIEW, WINS (block to window) and FOCUS, given the
@@ -447,8 +528,14 @@ end
   ([wm view wins focus prev] (arrange wm view wins focus prev nil))
   ([wm view wins focus prev {:keys [remembered raise? ours]}]
    (let [full (placement view wins focus)]
-     (if (and (= full prev) (not raise?))
+     (cond
+       (and (= full prev) (not raise?))
        prev
+
+       (= :vela (:kind wm))
+       (arrange-vela wm full prev wins ours remembered raise?)
+
+       :else
        (let [hypr? (= :hyprland (:kind wm))
              ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
              ;; Windows in one group with a tab of the plan's are in the
@@ -538,6 +625,28 @@ end
                    (on-move (str (get-in ev [:container :id])))))
                (recur))))
          (catch Exception _ nil))))
+   (when (= :vela (:kind wm))
+     (future
+       (loop []
+         (when-not (.isInterrupted (Thread/currentThread))
+           (try
+             (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (vela-socket)))]
+               (let [out (java.nio.channels.Channels/newOutputStream ch)
+                     rd (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch) "UTF-8"))]
+                 (.write out (.getBytes ":subscribe\n" "UTF-8"))
+                 (.flush out)
+                 (loop []
+                   (when-let [l (.readLine rd)]
+                     (let [ev (try (edn/read-string l) (catch Exception _ nil))]
+                       (when (map? ev)
+                         (case (:event ev)
+                           :window-focus (when-let [id (:id ev)] (on-focus (format "0x%x" id)))
+                           :window-move (when-let [id (:id ev)] (on-move (format "0x%x" id)))
+                           nil)))
+                     (recur)))))
+             (catch Exception _ nil))
+           (try (Thread/sleep 1000) (catch InterruptedException _ nil))
+           (recur)))))
    (when (= :hyprland (:kind wm))
      (future
        (try

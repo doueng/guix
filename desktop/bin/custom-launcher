@@ -42,14 +42,24 @@
                 (when (= name (str/trim (:out result))) command))
               (apps))))))
 
+(defn vela-mode? []
+  (and (not-empty (System/getenv "VELA_SOCKET"))
+       (str/blank? (or (System/getenv "HYPRLAND_INSTANCE_SIGNATURE") ""))))
+
 (defn main []
-  (when-let [command (choose (find-executable "dusk"))]
-    (try
-      ;; Pipes would close when bb exits, killing apps that write to stdout.
-      (p/process command {:inherit true})
-      (catch Exception error
-        (binding [*out* *err*]
-          (println "Unable to launch" (first command) ":" (.getMessage error)))
-        (System/exit 1)))))
+  (if (vela-mode?)
+    (let [{:keys [exit err]} @(p/process [(executable "vela") "ctl" "(user.config/open-apps!)"]
+                                         {:out :string :err :string})]
+      (when-not (zero? exit)
+        (binding [*out* *err*] (print err))
+        (System/exit exit)))
+    (when-let [command (choose (find-executable "dusk"))]
+      (try
+        ;; Pipes would close when bb exits, killing apps that write to stdout.
+        (p/process command {:inherit true})
+        (catch Exception error
+          (binding [*out* *err*]
+            (println "Unable to launch" (first command) ":" (.getMessage error)))
+          (System/exit 1))))))
 
 (main)

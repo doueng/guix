@@ -32,6 +32,8 @@
   absolute paths, compared by the time their link changed."
   [{:id "hyprland" :label "Hyprland" :argv0 #"^Hyprland$"
     :fix {:cmd "log out and back in" :manual "re-login"}}
+   {:id "vela" :label "vela" :argv0 #"^vela$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval))$"
+    :fix {:cmd "log out and back in" :manual "re-login"}}
    {:id "keyway-config" :label "keyway remaps" :of-service "keyway"
     :inputs ["/etc/keyway"]
     :fix {:cmd "keyway reload" :run [:sh "keyway" "reload"]}}

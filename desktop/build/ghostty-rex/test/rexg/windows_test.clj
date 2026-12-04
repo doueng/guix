@@ -347,6 +347,26 @@
       (is (= {:workspace "5"} (hypr/remembered "other"))))
     (fs/delete-tree dir)))
 
+(deftest vela-arrange-reconciles-and-retries-on-ipc-error
+  (let [sent (atom [])
+        v-wins {"a" "0x1" "b" "0x2" "b2" "0x3" "c" "0x4"}]
+    (with-redefs [hypr/workspaces (constantly {"0x1" "2" "0x2" "2" "0x3" "2" "0x4" "2"})
+                  hypr/focused-window (constantly "0x2")
+                  hypr/shown-workspace (constantly "2")
+                  hypr/vela-ctl (fn [expr] (swap! sent conj expr) ":ok")]
+      (let [pl (hypr/arrange {:kind :vela} view v-wins "b" nil {:remembered "2"})]
+        (is (= (hypr/placement view v-wins "b") pl))
+        (is (= "2" (:home (meta pl))))
+        (is (false? (:retry (meta pl))))
+        (is (= 1 (count @sent)))
+        (is (str/includes? (first @sent) "vela.main/reconcile-rex!"))))
+    (with-redefs [hypr/workspaces (constantly {"0x1" "2"})
+                  hypr/focused-window (constantly "0x2")
+                  hypr/shown-workspace (constantly "2")
+                  hypr/vela-ctl (fn [_] (throw (ex-info "socket gone" {})))]
+      (let [pl (hypr/arrange {:kind :vela} view v-wins "b" nil {:remembered "2"})]
+        (is (true? (:retry (meta pl))) "failed IPC asks the hub to retry")))))
+
 ;; ---- relay frames and titles ----
 
 (deftest frames-round-trip

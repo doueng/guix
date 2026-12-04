@@ -21,8 +21,7 @@
 (define %desktop-home-packages
   (append (list bluetui
                 hex
-                ghostty
-                vela)
+                ghostty)
           (map specification->package
                '("imv"
                  "xdg-utils"
@@ -36,18 +35,19 @@
                  "wtype"))))
 
 (define %desktop-system-packages
-  (map specification->package
-       '("bluez"
-         "hyprland"
-         "polkit-gnome"
-         "grim"
-         "slurp"
-         "libnotify"
-         "font-dejavu"
-         "font-et-book"
-         "font-jetbrains-mono"
-         "font-google-noto-emoji"
-         "adwaita-icon-theme")))
+  (cons vela
+        (map specification->package
+             '("bluez"
+               "hyprland"
+               "polkit-gnome"
+               "grim"
+               "slurp"
+               "libnotify"
+               "font-dejavu"
+               "font-et-book"
+               "font-jetbrains-mono"
+               "font-google-noto-emoji"
+               "adwaita-icon-theme"))))
 
 ;; Full path: Hyprland's PATH lacks ~/.local/bin and reconfigure evaluates this as root.
 ;; Hand-written because xdg-desktop-entry would spell MimeType as Mimetype.

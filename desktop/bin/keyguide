@@ -98,15 +98,39 @@
     (hypr/dispatch! d)
     (execute! (argv entry))))
 
+(defn- vela-mode? []
+  (and (not-empty (System/getenv "VELA_SOCKET"))
+       (str/blank? (or (System/getenv "HYPRLAND_INSTANCE_SIGNATURE") ""))))
+
+(defn- choose-vela [prompt items]
+  (let [entries (mapv (fn [it] {:label (line it) :value (line it) :source "guide"}) items)
+        req [:request {:op :request :name :palette
+                       :args {:prompt prompt :source "Keyguide" :entries entries}}]
+        reply (with-open [ch (java.nio.channels.SocketChannel/open
+                              (java.net.UnixDomainSocketAddress/of (System/getenv "VELA_SOCKET")))]
+                (let [out (java.nio.channels.Channels/newOutputStream ch)
+                      in (java.io.BufferedReader.
+                          (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch) "UTF-8"))]
+                  (.write out (.getBytes (str (pr-str req) "\n") "UTF-8"))
+                  (.flush out)
+                  (.shutdownOutput ch)
+                  (edn/read-string (.readLine in))))]
+    (when-not (:ok reply)
+      (throw (ex-info "vela menu failed" {:reply reply})))
+    (when-let [chosen (:value reply)]
+      (some #(when (= (line %) chosen) %) items))))
+
 (defn choose [prompt items]
-  (let [{:keys [exit out err]}
-        @(p/process [(str (fs/home) "/.local/bin/dusk") "dmenu" "-p" prompt]
-                    {:in (str (str/join "\n" (map line items)) "\n")
-                     :out :string :err :string})]
-    (cond
-      (zero? exit) (some #(when (= (line %) (str/trim-newline out)) %) items)
-      (and (= 1 exit) (str/blank? err)) nil
-      :else (throw (ex-info "Dusk menu failed" {:exit exit :error err})))))
+  (if (vela-mode?)
+    (choose-vela prompt items)
+    (let [{:keys [exit out err]}
+          @(p/process [(str (fs/home) "/.local/bin/dusk") "dmenu" "-p" prompt]
+                      {:in (str (str/join "\n" (map line items)) "\n")
+                       :out :string :err :string})]
+      (cond
+        (zero? exit) (some #(when (= (line %) (str/trim-newline out)) %) items)
+        (and (= 1 exit) (str/blank? err)) nil
+        :else (throw (ex-info "Dusk menu failed" {:exit exit :error err}))))))
 
 (defn browse! [gs start]
   (loop [group (some #(when (= start (:id %)) %) gs)]
