@@ -1,0 +1,77 @@
+#!/usr/bin/env bb
+;; Check that this session has sound: the Home audio services run, their
+;; sockets in XDG_RUNTIME_DIR accept connections, and PipeWire has a default
+;; sink (T312). A quick re-login once left pipewire running with its
+;; pipewire-0 socket deleted, so nothing could play.
+;;
+;;   audio-check            check now; exit 1 on a failure
+;;   audio-check --wait N   retry for up to N seconds before failing
+;;   audio-check --notify   also raise a desktop notification on failure
+;;
+;; The Home service audio-check runs it after each login with both flags.
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(import '[java.net UnixDomainSocketAddress]
+        '[java.nio.channels SocketChannel])
+
+(def services ["dbus" "pipewire" "wireplumber" "pipewire-pulseaudio"])
+
+(defn runtime-dir []
+  (or (System/getenv "XDG_RUNTIME_DIR")
+      (str "/run/user/" (str/trim (:out (p/sh "id" "-u"))))))
+
+(defn connectable? [path]
+  (try (with-open [_ (SocketChannel/open (UnixDomainSocketAddress/of path))] true)
+       (catch Exception _ false)))
+
+(defn running? [service]
+  (let [{:keys [exit out]} (p/sh "herd" "status" service)]
+    (and (zero? exit) (str/includes? out "It is running"))))
+
+(defn default-sink []
+  (let [{:keys [exit out]} (p/sh "wpctl" "inspect" "@DEFAULT_AUDIO_SINK@")]
+    (when (zero? exit)
+      (or (second (re-find #"node\.description = \"([^\"]*)\"" out))
+          (second (re-find #"node\.name = \"([^\"]*)\"" out))
+          "unnamed sink"))))
+
+(defn problems
+  "The failures, as strings, and the notes worth printing."
+  []
+  (let [run (runtime-dir)
+        down (remove running? services)
+        sockets (for [s ["pipewire-0" "pulse/native"]
+                      :let [path (str run "/" s)]
+                      :when (not (connectable? path))]
+                  path)
+        sink (default-sink)]
+    {:failures (concat (for [s down] (str "Home service " s " is not running"))
+                       (for [path sockets]
+                         (str path (if (fs/exists? path) " refuses connections" " is missing")))
+                       (when-not sink ["PipeWire has no default sink"]))
+     :sink sink}))
+
+(defn -main [& args]
+  (let [wait (some-> (second (drop-while #(not= "--wait" %) args)) parse-long)
+        notify? (some #{"--notify"} args)
+        deadline (+ (System/currentTimeMillis) (* 1000 (or wait 0)))
+        {:keys [failures sink]} (loop []
+                                  (let [r (problems)]
+                                    (if (and (seq (:failures r)) (< (System/currentTimeMillis) deadline))
+                                      (do (Thread/sleep 2000) (recur))
+                                      r)))]
+    (if (empty? failures)
+      (let [vol (str/trim (:out (p/sh "wpctl" "get-volume" "@DEFAULT_AUDIO_SINK@")))]
+        (println (str "ok   sound: default sink " sink ", " vol)))
+      (do
+        (doseq [f failures] (println (str "FAIL " f)))
+        (println "Fix it now with: herd restart pipewire")
+        (when notify?
+          (p/sh "notify-send" "-u" "critical" "-a" "Sound" "No sound in this session"
+                (str (str/join "\n" failures) "\nRun: herd restart pipewire")))
+        (System/exit 1)))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

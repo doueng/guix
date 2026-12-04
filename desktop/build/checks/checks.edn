@@ -24,9 +24,17 @@
    :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm" "modules/engstrand/features/desktop.scm"]
    :checks ["make lint" "bb desktop/build/home/check-shepherd.bb ~/.guix-home"
             ;; The session bus survives a quick re-login (T311).
-            "bb desktop/build/home/session-bus-test.bb"]
-   ;; Live: the installed Home's dbus service, in a throwaway Shepherd; needs make home.
-   :slow ["make build NAME=home" "bb desktop/build/home/session-bus-test.bb ~/.guix-home"]}
+            "bb desktop/build/home/session-bus-test.bb"
+            ;; A quick re-login's new services keep their sockets (T312).
+            "bb desktop/build/home/retire-shepherds-test.bb"]
+   ;; Live: the installed Home's dbus and retire services, in throwaway Shepherds; needs make home.
+   :slow ["make build NAME=home" "bb desktop/build/home/session-bus-test.bb ~/.guix-home"
+          "bb desktop/build/home/retire-shepherds-test.bb ~/.guix-home"]}
+  {:name "sound"
+   :paths ["desktop/bin/audio-check" "modules/engstrand/features/desktop.scm" "modules/engstrand/asahi/**"]
+   :checks ["make lint"]
+   ;; Live: this session's audio services run, their sockets answer and a default sink exists (T312).
+   :slow ["bb desktop/bin/audio-check"]}
   {:name "remote builder"
    :paths ["modules/engstrand/system/builder.scm" "modules/engstrand/system/builder-keys.scm" "modules/engstrand/builder/**"
            "desktop/builder.scm" "desktop/bin/builder-prebuild" "desktop/build/builder/**"

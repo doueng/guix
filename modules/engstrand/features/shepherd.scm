@@ -2,6 +2,7 @@
   #:use-module (gnu home services shepherd)
   #:use-module (gnu services)
   #:use-module (gnu services shepherd)
+  #:use-module (engstrand packages assets)
   #:use-module (guix gexp)
   #:export (home-forkexec-service
             home-timer-service
@@ -33,50 +34,29 @@
                                     '#$prefixes)))
                         (default-environment-variables))))))
 
-;; A home Shepherd can outlive its runtime dir: when elogind detaches the
-;; /run/user/UID tmpfs instead of unlinking the socket, Shepherd's inotify
-;; watch never fires, and the next login starts a second Shepherd whose
-;; services then fail on the ports and locks the first one's still hold.
-;; This one-shot stops every other home Shepherd of this user serving the same
-;; XDG_RUNTIME_DIR, and waits for it to stop its services, before any of ours
-;; start.  Only the Shepherd that owns the live socket is reachable, so the
-;; others are stale by definition.
+;; Stop a previous login's home Shepherd still serving this XDG_RUNTIME_DIR,
+;; and wait for it to stop its services, before any of ours start (T312).
+;; desktop/build/home/retire-shepherds.scm explains why. The work happens when
+;; Shepherd loads this service's file, which precedes the start of every
+;; service, including those that Guix's own Home services define and that do
+;; not require this one (dbus, pipewire, wireplumber, pipewire-pulseaudio).
+;; Started as a one-shot, it does nothing more. Only a Shepherd retires: a
+;; check that loads the configuration in plain Guile leaves the live one be.
 (define %retire-stale-shepherds-service
   (shepherd-service
    (provision '(retire-stale-shepherds))
    (documentation "Stop older home Shepherds still serving this XDG_RUNTIME_DIR.")
    (one-shot? #t)
-   (modules (cons* '(ice-9 ftw) '(ice-9 textual-ports) '(srfi srfi-1)
-                   %default-modules))
+   (modules (cons* '(ice-9 textual-ports) '(srfi srfi-1) %default-modules))
    (start
-    #~(lambda _
-        (define runtime
-          (string-append "XDG_RUNTIME_DIR=" (or (getenv "XDG_RUNTIME_DIR") "")))
-        (define (proc pid file) (string-append "/proc/" pid "/" file))
-        (define (fields pid file)
-          (catch #t
-            (lambda ()
-              (string-split (call-with-input-file (proc pid file) get-string-all)
-                            #\nul))
-            (const '())))
-        (define (stale? pid)
-          (and (not (= (string->number pid) (getpid)))
-               (false-if-exception (= (stat:uid (stat (proc pid ""))) (getuid)))
-               (any (lambda (arg) (string-suffix? "/bin/shepherd" arg))
-                    (fields pid "cmdline"))
-               (member runtime (fields pid "environ"))))
-        (let ((stale (filter stale? (or (scandir "/proc" string->number) '()))))
-          (for-each (lambda (pid)
-                      (format #t "Stopping stale home Shepherd ~a.~%" pid)
-                      (false-if-exception (kill (string->number pid) SIGTERM)))
-                    stale)
-          ;; SIGTERM makes it stop its services first; give it 10 seconds.
-          (let wait ((tries 50))
-            (when (and (> tries 0)
-                       (any (lambda (pid) (file-exists? (proc pid ""))) stale))
-              ((@ (fibers) sleep) 0.2)
-              (wait (- tries 1)))))
-        #t))))
+    #~(begin
+        (when (and (getenv "XDG_RUNTIME_DIR")
+                   (any (lambda (arg) (string-suffix? "/bin/shepherd" arg))
+                        (string-split (call-with-input-file "/proc/self/cmdline" get-string-all)
+                                      #\nul)))
+          ((primitive-load #$(package-asset "desktop/build/home/retire-shepherds.scm"))
+           (getenv "XDG_RUNTIME_DIR")))
+        (const #t)))))
 
 (define* (home-forkexec-service name command documentation
                                 #:key

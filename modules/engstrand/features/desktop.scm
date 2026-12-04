@@ -156,6 +156,25 @@ MimeType=text/markdown;text/x-markdown;
    (default-value #f)
    (description "Run the session D-Bus daemon, safe across a quick re-login.")))
 
+;; After each login, check that the session has sound and notify when it has
+;; not: the audio services run, their sockets answer and a default sink exists
+;; (T312). The check runs in the background, so the one-shot never holds up
+;; the login; its output goes to ~/.local/state/audio-check.log.
+(define %audio-check-service
+  (simple-service 'familiar-audio-check home-shepherd-service-type
+    (list (shepherd-service
+           (provision '(audio-check))
+           (requirement '(pipewire wireplumber pipewire-pulseaudio))
+           (documentation "Check after login that the session has sound.")
+           (one-shot? #t)
+           (start #~(lambda _
+                      (let ((home (getenv "HOME")))
+                        (fork+exec-command
+                         (list (string-append home "/.local/bin/audio-check")
+                               "--wait" "60" "--notify")
+                         #:log-file (string-append home "/.local/state/audio-check.log")))
+                      #t))))))
+
 (define (feature-familiar-desktop)
   (feature-package-set
    'familiar-desktop
@@ -171,4 +190,5 @@ MimeType=text/markdown;text/x-markdown;
                          %home-mime-service
                          %home-desktop-entries
                          %home-user-dirs-service
-                         %clipboard-history-service)))
+                         %clipboard-history-service
+                         %audio-check-service)))
