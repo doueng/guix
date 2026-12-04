@@ -39,6 +39,19 @@
   (is (= "sudo: a password is required"
          (:error (queue/builder-status "sudo: a password is required\nexit: 1\n")))))
 
+(deftest an-unresolvable-builder-name-is-flagged
+  (is (= "b.ts.net" (queue/builder-host "(list (build-machine (name \"b.ts.net\") (port 2222)))")))
+  (is (= queue/builder-host-default (queue/builder-host nil)))
+  (is (= {:state "NoState" :health "You are logged out."}
+         (queue/tailscale-state "{\"BackendState\":\"NoState\",\"Health\":[\"You are logged out.\"]}")))
+  (is (nil? (queue/name-warning {:host "b" :resolves? true :tailscale {:state "Running"}})))
+  (is (re-find #"network's resolver" (queue/name-warning {:host "b" :resolves? false :dns :network :tailscale {}})))
+  (let [s {:now 0 :waiters [] :jobs [] :guix [] :machine {}
+           :builder {:name {:host "b.ts.net" :resolves? false
+                            :tailscale {:state "NoState" :health "logged out"}}}}]
+    (is (re-find #"(?m)^  ! b.ts.net does not resolve, so offload fails; tailscale NoState: logged out$"
+                 (queue/render s)))))
+
 (deftest the-slot-holder-and-its-waiters-are-named-by-worker
   (let [dir (fs/create-temp-dir)
         lock (str (fs/path dir "heavy.lock"))
