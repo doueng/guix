@@ -216,9 +216,10 @@
   [super-dir]
   (let [server (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))
         f (host-file super-dir)
+        entry {:port (.getLocalPort server) :pid (.pid (java.lang.ProcessHandle/current))}
         running (atom true)]
     (fs/create-dirs (fs/parent f))
-    (spit (str f) (pr-str {:port (.getLocalPort server) :pid (.pid (java.lang.ProcessHandle/current))}))
+    (spit (str f) (pr-str entry))
     (doto (Thread. #(while @running
                       (try (wake!) (catch Exception e (binding [*out* *err*] (println "bbh host: wake:" (ex-message e)))))
                       (Thread/sleep mail-ms)))
@@ -230,7 +231,9 @@
     (fn []
       (reset! running false)
       (.close server)
-      (fs/delete-if-exists f))))
+      ;; A newer host may have taken the file over; leave its entry.
+      (when (= entry (try (edn/read-string (slurp (str f))) (catch Exception _ nil)))
+        (fs/delete-if-exists f)))))
 
 (defn serve!
   "`bbh super host`: host sessions until the process ends. Ending it ends them."

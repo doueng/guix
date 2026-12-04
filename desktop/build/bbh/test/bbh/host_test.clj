@@ -56,6 +56,16 @@
         (doseq [s (vals @host/sessions)] (some-> (:proc s) :proc .destroyForcibly))
         (reset! host/sessions {})))))
 
+(deftest a-replaced-host-leaves-its-successor-reachable
+  (let [sd (client/super-dir)
+        stop-old (host/start! sd)
+        stop-new (host/start! sd)]
+    (try
+      (stop-old)
+      (is (host/up? sd) "the old host's exit keeps the new host's entry")
+      (finally (stop-new)))
+    (is (not (host/up? sd)) "the last host's exit removes its entry")))
+
 (defn- path-of
   "The PATH process PID started with."
   [pid]

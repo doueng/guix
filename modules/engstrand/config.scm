@@ -12,6 +12,7 @@
   #:use-module (engstrand features packages)
   #:use-module (engstrand features remote-access)
   #:use-module (engstrand features second-brain)
+  #:use-module (engstrand features shepherd)
   #:use-module (engstrand features shell)
   #:use-module (engstrand features socratic)
   #:use-module (engstrand features system-design-prep)
@@ -88,6 +89,7 @@
    (services
     (append (list (service home-shepherd-service-type
                            (home-shepherd-configuration
-                            (shepherd shepherd-1.0))))
+                            (shepherd shepherd-1.0)
+                            (services (list %retire-stale-shepherds-service)))))
             (features->home-services %features)
             %base-home-services))))
