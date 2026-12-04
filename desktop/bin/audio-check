@@ -9,6 +9,10 @@
 ;;   audio-check --notify   also raise a desktop notification on failure
 ;;
 ;; The Home service audio-check runs it after each login with both flags.
+;;
+;; TODO(T315): a canary for a quick re-login's lost sockets. Under elogind
+;; linger (Guix bug 76998, PR 12720) it runs once per boot; see
+;; docs/shepherd-multi-login.html, then remove after a quiet week.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])

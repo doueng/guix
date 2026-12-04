@@ -6,6 +6,10 @@
 ;;
 ;;   bb desktop/build/home/retire-shepherds-test.bb [HOME]
 ;;
+;; TODO(T315): elogind linger (Guix bug 76998, PR 12720) makes this
+;; unnecessary; see docs/shepherd-multi-login.html, then remove with
+;; retire-shepherds.scm and its checks.edn commands.
+;;
 ;; Without HOME the new Shepherd loads a retire service written here the way
 ;; modules/engstrand/features/shepherd.scm writes it; with HOME, a built Home
 ;; such as ~/.guix-home or make build NAME=home's output, it loads that Home's

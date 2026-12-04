@@ -29,6 +29,9 @@
   {:name "home shepherd check"
    :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm" "modules/engstrand/features/desktop.scm"]
    :checks ["make lint" "bb desktop/build/home/check-shepherd.bb ~/.guix-home"
+            ;; TODO(T315): elogind linger (Guix bug 76998, PR 12720) makes the
+            ;; next two and the two :slow tests below unnecessary; see
+            ;; docs/shepherd-multi-login.html, then remove them.
             ;; The session bus survives a quick re-login (T311).
             "bb desktop/build/home/session-bus-test.bb"
             ;; A quick re-login's new services keep their sockets (T312).

@@ -1,5 +1,9 @@
 ;; Clear the way for a login's session bus (T311).
 ;;
+;; TODO(T315): elogind linger (Guix bug 76998, PR 12720) makes this
+;; unnecessary; see docs/shepherd-multi-login.html, then remove with
+;; session-bus-test.bb and home-session-dbus-service-type.
+;;
 ;; Every login's Home Shepherd runs dbus-daemon on the same address,
 ;; unix:path=$XDG_RUNTIME_DIR/bus. At a quick re-login the previous login's
 ;; Shepherd can still be stopping when the new one starts its bus, and

@@ -34,6 +34,10 @@
                                     '#$prefixes)))
                         (default-environment-variables))))))
 
+;; TODO(T315): works around a previous login's Shepherd outliving it;
+;; elogind linger (Guix bug 76998, PR 12720) makes it unnecessary; see
+;; docs/shepherd-multi-login.html, then remove this service
+;; and its requirement in home-forkexec-service and home-timer-service.
 ;; Stop a previous login's home Shepherd still serving this XDG_RUNTIME_DIR,
 ;; and wait for it to stop its services, before any of ours start (T312).
 ;; desktop/build/home/retire-shepherds.scm explains why. The work happens when
@@ -75,6 +79,8 @@ profiles on PATH and logs at ~/.local/state/NAME.log."
   (let ((log (string-append "~/.local/state/" (symbol->string name) ".log")))
     (shepherd-service
      (provision (list name))
+     ;; TODO(T315): drop retire-stale-shepherds once elogind linger is on; see
+     ;; docs/shepherd-multi-login.html.
      (requirement (cons 'retire-stale-shepherds requirement))
      (documentation documentation)
      ;; env-gexp's filter calls SRFI-1 any when the service file loads (T303).
@@ -114,6 +120,8 @@ Home and system profiles on PATH and logs at ~/.local/state/NAME.log."
   (let ((log (string-append "~/.local/state/" (symbol->string name) ".log")))
     (shepherd-service
      (provision (list name))
+     ;; TODO(T315): drop retire-stale-shepherds once elogind linger is on; see
+     ;; docs/shepherd-multi-login.html.
      (requirement (cons 'retire-stale-shepherds requirement))
      (documentation documentation)
      (modules (cons* '(shepherd service timer) '(srfi srfi-1) %default-modules))

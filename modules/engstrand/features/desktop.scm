@@ -116,6 +116,10 @@ MimeType=text/markdown;text/x-markdown;
            "Record the Wayland clipboard history with cliphist."
            #:respawn-delay 5))))
 
+;; TODO(T315): works around a previous login's dbus-daemon deleting the new
+;; bus socket (T311). elogind linger (Guix bug 76998, PR 12720) makes it
+;; unnecessary; see docs/shepherd-multi-login.html, then remove this type,
+;; session-bus.scm and session-bus-test.bb, and use home-dbus-service-type.
 ;; Guix's home-dbus-service-type, except that start first kills a previous
 ;; login's dbus-daemon on the same socket. At a quick re-login the old Home
 ;; Shepherd stopped its bus after the new one had started, and the old daemon
@@ -156,6 +160,9 @@ MimeType=text/markdown;text/x-markdown;
    (default-value #f)
    (description "Run the session D-Bus daemon, safe across a quick re-login.")))
 
+;; TODO(T315): a canary for a quick re-login's lost audio sockets (T312). Under
+;; elogind linger (Guix bug 76998, PR 12720) it runs once per boot; see
+;; docs/shepherd-multi-login.html, then remove after a quiet week.
 ;; After each login, check that the session has sound and notify when it has
 ;; not: the audio services run, their sockets answer and a default sink exists
 ;; (T312). The check runs in the background, so the one-shot never holds up

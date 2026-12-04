@@ -52,6 +52,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>Config links in Home</td><td>a repo config or script has no link yet</td><td><code>bb desktop/stow-home</code></td><td>refresh</td></tr>
 <tr><td>Each system Shepherd service</td><td>store rule on its command</td><td><code>sudo herd restart NAME</code></td><td>refresh for bluetooth, kanata, ntpd, tailscaled, upower-daemon, ydotoold; you for the rest</td></tr>
 <tr><td>Each home Shepherd service</td><td>store rule, or its checkout script changed</td><td><code>herd restart NAME</code></td><td>refresh, except bbh-emacs and bbh-host; bbh-super and bbh-host have their own rows below</td></tr>
+<!-- TODO(T315): under elogind linger (Guix bug 76998, PR 12720) a re-login no longer restarts the Home Shepherd; see docs/shepherd-multi-login.html, then say home-shepherd-restart. -->
 <tr><td>Shepherd itself</td><td>its own Guile or Shepherd left the generation (its first config going away does not count)</td><td>reboot, or log out and back in for Home</td><td>you</td></tr>
 <tr><td>Hyprland</td><td>store rule</td><td>log out and back in</td><td>you</td></tr>
 <tr><td>Hyprland config</td><td>its <code>.lua</code> files reload by themselves; <code>~/.config/engstrand/mux</code> changed after the last load</td><td><code>hyprctl reload</code></td><td>refresh</td></tr>

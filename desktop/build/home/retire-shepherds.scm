@@ -1,6 +1,10 @@
 ;; Retire a previous login's home Shepherd before this one starts anything
 ;; (T312).
 ;;
+;; TODO(T315): elogind linger (Guix bug 76998, PR 12720) makes this
+;; unnecessary; see docs/shepherd-multi-login.html, then remove with
+;; retire-shepherds-test.bb and %retire-stale-shepherds-service.
+;;
 ;; A home Shepherd can outlive its login: when elogind detaches the
 ;; /run/user/UID tmpfs instead of unlinking the socket, its inotify watch never
 ;; fires, and the next login starts a second Shepherd on the same

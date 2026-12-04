@@ -5,6 +5,10 @@
 ;;
 ;;   bb desktop/build/home/session-bus-test.bb [HOME]
 ;;
+;; TODO(T315): elogind linger (Guix bug 76998, PR 12720) makes this
+;; unnecessary; see docs/shepherd-multi-login.html, then remove with
+;; session-bus.scm and its checks.edn commands.
+;;
 ;; With HOME, a built Home such as ~/.guix-home or make build NAME=home's
 ;; output, its own dbus service also starts in a throwaway Shepherd while a
 ;; previous login's bus holds the socket.

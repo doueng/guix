@@ -92,6 +92,8 @@
     (append (list (service home-shepherd-service-type
                            (home-shepherd-configuration
                             (shepherd shepherd-1.0)
+                            ;; TODO(T315): drop once elogind linger is on (Guix bug
+                            ;; 76998, PR 12720); see docs/shepherd-multi-login.html.
                             (services (list %retire-stale-shepherds-service)))))
             (features->home-services %features)
             %base-home-services))))
