@@ -78,9 +78,18 @@ Pass #:requirement REQ before the arguments to override '(tailscaled)."
            #:respawn-delay 5
            #:extra-path (list (file-append tailscale "/bin"))))))
 
+(define %dns-fallback-service
+  (simple-service 'familiar-dns-fallback home-shepherd-service-type
+    (list (home-forkexec-service
+           'dns-fallback
+           '("~/.local/bin/dns-fallback" "run")
+           "Pin DNS to Cloudflare while it answers, else use the network's; notify at each switch."
+           #:requirement '(dbus)
+           #:respawn-delay 5))))
+
 (define (feature-familiar-tailscale)
   (feature-package-set
    'familiar-tailscale
    #:system-packages (list tailscale)
    #:system-services (list %tailscale-service)
-   #:home-services (list %taildrop-receive-service)))
+   #:home-services (list %taildrop-receive-service %dns-fallback-service)))

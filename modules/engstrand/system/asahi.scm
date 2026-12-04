@@ -40,6 +40,36 @@
              (chmod key #o600)
              (chmod (string-append key ".pub") #o644)))))))
 
+;; T309: some networks' resolvers (IBMGuest's OpenDNS) sinkhole tailscale.com,
+;; so tailscaled cannot reach its control server, logs out, and MagicDNS names
+;; such as the offload builder stop resolving.  The dns-fallback Home service
+;; pins all DNS to Cloudflare while Cloudflare answers.  When it is held on the
+;; network's resolver, or not running, NetworkManager's dnsmasq still sends
+;; Tailscale's own domains to public resolvers.
+(define %tailscale-control-dns
+  (plain-file "tailscale-control.conf"
+              (string-append
+               "server=/tailscale.com/1.1.1.1\n"
+               "server=/tailscale.com/9.9.9.9\n"
+               "server=/tailscale.io/1.1.1.1\n"
+               "server=/tailscale.io/9.9.9.9\n")))
+
+;; Lets dns-fallback, running as the user, set NetworkManager's global DNS
+;; without a password prompt.  It grants only that action.
+(define %global-dns-polkit
+  (file-union
+   "polkit-nm-global-dns"
+   `(("share/polkit-1/rules.d/50-nm-global-dns.rules"
+      ,(plain-file
+        "50-nm-global-dns.rules"
+        "polkit.addRule(function(action, subject) {
+    if (action.id == \"org.freedesktop.NetworkManager.settings.modify.global-dns\" &&
+        subject.user == \"engstrand\") {
+        return polkit.Result.YES;
+    }
+});
+")))))
+
 (define %builder-signing-key (builder-key-file "builder-signing.pub"))
 (define %builder-host-key (builder-key-string "host-key.pub"))
 (define %builder? (and %builder-signing-key %builder-host-key #t))
@@ -168,6 +198,8 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
             (service dbus-root-service-type)
             (service polkit-service-type)
             polkit-wheel-service
+            (simple-service 'polkit-nm-global-dns polkit-service-type
+                            (list %global-dns-polkit))
             (service udisks-service-type)
             (service upower-service-type)
             (service ntp-service-type)
@@ -177,7 +209,10 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
                               (service iwd-service-type)
                               (service network-manager-service-type
                                        (network-manager-configuration
-                                        (shepherd-requirement '(iwd))))
+                                        (shepherd-requirement '(iwd))
+                                        (dns "dnsmasq")
+                                        (dnsmasq-configuration-files
+                                         `(("tailscale-control.conf" ,%tailscale-control-dns)))))
                               %base-services)
         (console-font-service-type config => (console-font-terminus config))
         (guix-service-type

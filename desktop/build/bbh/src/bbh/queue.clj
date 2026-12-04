@@ -14,6 +14,8 @@
             [bbh.super.process :as process]
             [bbh.super.sessions :as sessions]
             [bbh.sysenv :as sysenv]
+            [cheshire.core :as json]
+            [clojure.edn]
             [clojure.string :as str]))
 
 (defn- proc-text [path]
@@ -167,6 +169,41 @@
       (assoc (builder-status (slurp cache)) :age-s age-s)
       {:error "no answer yet; asked in the background"})))
 
+(def builder-host-default "guix-builder.tailbf68ad.ts.net")
+
+(defn builder-host
+  "The builder's host name in /etc/guix/machines.scm TEXT."
+  ([] (builder-host (try (slurp "/etc/guix/machines.scm") (catch Exception _ nil))))
+  ([text] (or (some->> text (re-find #"\(name \"([^\"]+)\"") second) builder-host-default)))
+
+(defn tailscale-state
+  "tailscale status --json TEXT as {:state :health}, health its first warning."
+  [text]
+  (let [m (try (json/parse-string (or text "") true) (catch Exception _ nil))]
+    {:state (:BackendState m) :health (first (:Health m))}))
+
+(defn- within [ms f] (deref (future (try (f) (catch Exception _ nil))) ms nil))
+
+(defn- builder-name
+  "Whether the builder's MagicDNS name resolves, which offload needs, and
+  Tailscale's state: {:host :resolves? :tailscale}."
+  []
+  (let [host (builder-host)
+        ts (future (within 2000 #(:out (p/shell {:out :string :err :discard :continue true :in ""}
+                                                "tailscale" "status" "--json"))))
+        ok (within 2000 #(seq (java.net.InetAddress/getAllByName host)))]
+    {:host host :resolves? (boolean ok) :tailscale (tailscale-state @ts)
+     :dns (try (:mode (clojure.edn/read-string (slurp (str (fs/path (or (sysenv/getenv "XDG_STATE_HOME") (fs/expand-home "~/.local/state")) "dns-fallback.edn")))))
+               (catch Exception _ nil))}))
+
+(defn name-warning
+  "The line bbh queue prints when the builder's name does not resolve, else nil."
+  [{:keys [host resolves? dns] {:keys [state health]} :tailscale}]
+  (when (and host (not resolves?))
+    (str "  ! " host " does not resolve, so offload fails; tailscale " (or state "not answering")
+         (when health (str ": " (str/replace health #"\s+" " ")))
+         (when (= :network dns) "; DNS is on the network's resolver (dns-fallback status says why)"))))
+
 (defn- controller []
   (try {:threads (:ok (client/call! {:command :threads}))
         :health (:ok (client/call! {:command :health}))}
@@ -218,7 +255,7 @@
                        (guix-sessions @guix))]
     {:now now :holder holder :waiters waiters :jobs jobs :guix sessions :offloads offloads
      :controller-error (:error ctl)
-     :builder (builder builder?)
+     :builder (cond-> (builder builder?) builder? (assoc :name (builder-name)))
      :machine (assoc (sessions/machine)
                      :earlyoom-recent (earlyoom-recent (try (slurp sessions/earlyoom-kills-log) (catch Exception _ nil)) now))}))
 
@@ -280,6 +317,7 @@
                                              (when (:disk builder) (str (:disk builder) " free"))
                                              (when (:error builder) (str "unreachable: " (:error builder)))
                                              (when (:age-s builder) (str "as of " (dur (* 1000 (:age-s builder))) " ago"))])))]
+      (some-> (:name builder) name-warning vector)
       ["" (format "LAPTOP  %s of %s MB available, %s MB swap used, %d earlyoom kills in 24h"
                    (or mem-available-mb "?") (or mem-total-mb "?") (or swap-used-mb "?") (count earlyoom-recent))]
       (when-let [k (last earlyoom-recent)] [(str "  last kill: " k)])

@@ -181,6 +181,9 @@
   {:name "clipboard history"
    :paths ["desktop/bin/clipboard-history" "desktop/lib/session.clj" "desktop/build/clipboard/history-test.bb"]
    :checks ["make lint" "bb desktop/build/clipboard/history-test.bb"]}
+  {:name "dns-fallback"
+   :paths ["desktop/bin/dns-fallback" "desktop/build/dns-fallback/**"]
+   :checks ["make lint" "bb desktop/build/dns-fallback/test.bb"]}
   {:name "taildrop"
    :paths ["desktop/bin/taildrop" "desktop/lib/session.clj" "desktop/build/taildrop/**"
            "modules/engstrand/features/tailscale.scm"]
