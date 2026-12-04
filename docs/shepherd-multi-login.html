@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Why a quick re-login gives two Home Shepherds, and how elogind linger replaces the T311/T312 guards; VM proof and migration plan.">
+<meta name="bbh-doc" content="T315">
+<title>One Home Shepherd per user: retiring the re-login workarounds</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>One Home Shepherd per user: retiring the re-login workarounds</h1>
+
+<p class='sub'>T315 · W447 investigation · 2026-12-04. Tags: <span class='tag measured'>measured</span> = run or read here, <span class='tag inferred'>inferred</span> = follows from code or docs, <span class='tag guess'>guess</span> = untested.</p>
+
+<div class='card good'><b>Recommendation.</b> Turn on elogind <i>linger</i> for <code>engstrand</code>. Then <code>/run/user/1000</code> exists from boot to shutdown, so the Home Shepherd that the first login starts stays the only one, and later logins (quick, overlapping or hours apart) reuse it. That makes the Home Shepherd per user, as <code>systemd --user</code> is. It is one system-side file plus deleting code: the retire-stale-shepherds service and the dbus SIGKILL fork both go, and Home goes back to the stock <code>home-dbus-service-type</code>. Upstream Guix is adding the same switch as an elogind field (PR 12720, open). In a throwaway Guix VM, stock Guix Home reproduced T311 and T312 exactly, and with linger every scenario kept one Shepherd, one bus and one PipeWire. <span class='tag measured'>measured</span></div>
+
+<h2>1. Why there are two Shepherds</h2>
+<p>The Home Shepherd is <b>per runtime directory</b>, and on elogind the runtime directory lasts only while some session is open:</p>
+<ol>
+<li><b>Start.</b> <code>~/.profile</code> runs <code>~/.guix-home/on-first-login</code>. That script runs only once per runtime directory: it creates <code>$XDG_RUNTIME_DIR/on-first-login-executed</code> with <code>O_EXCL</code>, and launches <code>shepherd</code> unless <code>$XDG_RUNTIME_DIR/shepherd/socket</code> exists. <span class='tag measured'>measured</span> <span class='cite'>gnu/home/services.scm lines 447-486, gnu/home/services/shepherd.scm lines 118-133 in ~/.config/guix/current</span></li>
+<li><b>Last logout.</b> elogind's user record is garbage-collected as soon as the last session closes. Its stop delay is 0, because elogind has no user service manager, so it never waits. <code>user_free</code> then runs <code>rm -rf /run/user/1000</code>, followed by a lazy (MNT_DETACH) unmount. <span class='tag measured'>measured</span> <span class='cite'>elogind-257.14 src/login/logind-core.c lines 48-55, logind-user.c line 154, user-runtime-dir.c lines 135-151</span></li>
+<li><b>The old Shepherd notices.</b> Since 1.0.6, an unprivileged Shepherd watches its socket with inotify and stops itself when the socket is deleted (Guix bug 76998). Stopping takes as long as its slowest service: 16 s for socratic-serve in T312. <span class='tag measured'>measured</span> <span class='cite'>shepherd-1.0.9 NEWS lines 196-205; modules/shepherd.scm socket-monitor</span></li>
+<li><b>Quick re-login.</b> elogind mounts a fresh <code>/run/user/1000</code> with no flag and no socket, so <code>on-first-login</code> starts a <b>second Shepherd</b>, which starts a second dbus-daemon, PipeWire and the rest. The old daemons, still stopping, then <code>unlink()</code> their socket paths. Those paths now resolve into the <i>new</i> tmpfs, so they delete <code>bus</code>, <code>pipewire-0</code> and <code>pulse/native</code> under the new daemons. Those daemons keep running, but nothing can connect to them. That is T311 (Chrome needs the bus) and T312 (no sound). <span class='tag measured'>measured in the VM, section 3</span></li>
+</ol>
+<p>Overlapping logins (two sessions at once) were never the problem: the second session finds the flag and starts nothing. The trouble is only the gap between the last logout and the next login. <span class='tag measured'>measured</span></p>
+
+<svg viewBox='0 0 720 230' width='100%' role='img' aria-label='timeline of a quick re-login today and with linger' style='max-width:720px;font:12px system-ui'>
+<text x='0' y='16' font-weight='700'>Today (per login)</text>
+<rect x='0' y='26' width='250' height='22' fill='#dbe8f6'/><text x='6' y='41'>login 1: Shepherd A + bus + pipewire</text>
+<line x1='250' y1='20' x2='250' y2='100' stroke='#b3261e' stroke-dasharray='4 3'/><text x='254' y='18' fill='#b3261e'>logout: rm -rf /run/user/1000</text>
+<rect x='250' y='54' width='210' height='22' fill='#f6dddb'/><text x='256' y='69'>A stopping (slow services first)</text>
+<rect x='270' y='82' width='450' height='22' fill='#dbe8f6'/><text x='276' y='97'>login 2: Shepherd B + new bus + new pipewire</text>
+<line x1='460' y1='50' x2='460' y2='110' stroke='#b3261e'/><text x='466' y='122' fill='#b3261e'>A's dbus/pipewire exit and unlink B's sockets</text>
+<text x='0' y='160' font-weight='700'>With linger (per user)</text>
+<rect x='0' y='170' width='720' height='22' fill='#dcefe0'/><text x='6' y='185'>/run/user/1000 from boot to shutdown · one Shepherd · one bus · one pipewire</text>
+<rect x='0' y='198' width='250' height='18' fill='#eee'/><text x='6' y='211'>session 1</text>
+<rect x='270' y='198' width='450' height='18' fill='#eee'/><text x='276' y='211'>session 2 reuses everything (flag + socket still there)</text>
+</svg>
+
+<h2>2. How it is meant to work, upstream and elsewhere</h2>
+<div class='table'><table>
+<tr><th></th><th>Guix Home on elogind (today)</th><th>systemd (and NixOS)</th></tr>
+<tr><td>User service manager</td><td>Shepherd, launched from <code>~/.profile</code> on the first login of each runtime directory</td><td><code>user@UID.service</code> (<code>systemd --user</code>), started by logind once per user at the first session</td></tr>
+<tr><td>Lifetime after last logout</td><td>Runtime dir removed at once (stop delay 0); Shepherd stops when it sees its socket go</td><td>Manager kept for <code>UserStopDelaySec=10s</code>, which is precisely the quick re-login guard, then stopped. Session processes live in <code>session-N.scope</code>, user services in <code>user@.service</code></td></tr>
+<tr><td>Linger</td><td><code>loginctl enable-linger</code> works: elogind keeps the user record and its runtime dir and creates it at boot, but starts no manager</td><td><code>enable-linger</code> starts <code>user@</code> at boot and keeps it; NixOS: <code>users.users.&lt;name&gt;.linger = true</code></td></tr>
+<tr><td>Session bus, PipeWire</td><td><code>home-dbus-service-type</code>, <code>home-pipewire-service-type</code> under the Home Shepherd. Every Guix config I checked uses them as-is (Rosenthal, asahi-guix channel, r0man, berkeley, aurtzy, fishinthecalculator)</td><td><code>dbus.socket</code> / <code>pipewire.socket</code> user units, once per user</td></tr>
+<tr><td>Per-login environment</td><td>Hyprland's startup runs <code>dbus-update-activation-environment</code></td><td>The compositor runs <code>dbus-update-activation-environment --systemd</code> and starts <code>graphical-session.target</code>; services that need Wayland are <code>PartOf=</code> it</td></tr>
+</table></div>
+<p class='cite'>Sources: elogind-257.14 source (logind-user.c lines 406-417, 846-854; logind.c lines 331-373, 1260); Guix bug 76998 / 74912 https://issues.guix.gnu.org/76998; Guix PR 12720 https://codeberg.org/guix/guix/pulls/12720; Guix issue 2901 https://codeberg.org/guix/guix/issues/2901; ~/.cache/checkouts. Systemd and NixOS behaviour is from their documentation, not run here <span class='tag inferred'>inferred</span>.</p>
+<p><b>What upstream says.</b> In bug 76998 ('Guix Home leaves user shepherd on logout, starts new instance on login'), Ludovic Courtès fixed only the symptoms in Shepherd. 1.0.4 refuses to start while another instance listens on the socket, which doesn't help here because the new socket lives in a new tmpfs. 1.0.6 makes the user Shepherd quit when its socket is deleted. He also conceded that keeping the socket in <code>XDG_RUNTIME_DIR</code>, whose lifetime the XDG spec binds to the user being logged in, was 'probably a bad idea in the first place', and floated <code>$XDG_STATE_HOME</code> for Shepherd 1.1. Danny Milosavljevic's elogind patch to run <code>herd stop root</code> at user stop was not merged. In issue 2901 he warns against <code>kill-user-processes? #t</code> with Guix Home, because the user Shepherd lives in the first session's cgroup. The upstream move that matches this problem is PR 12720, 'services: Add linger management to elogind' (open, reviewed by apteryx on 2026-12-02). It adds <code>(elogind-configuration (linger-user-names '("engstrand")))</code>, which writes <code>/var/lib/elogind/linger/NAME</code> at activation. <span class='tag measured'>measured (read)</span></p>
+
+<h2>3. Prototype: throwaway Guix VM</h2>
+<p>This ran as a Guix VM under qemu TCG on the laptop, with the image built and offloaded on guix-builder, and never touched the live session. It had user <code>alice</code>, stock elogind, and a Home with stock <code>home-dbus-service-type</code> and <code>home-pipewire-service-type</code>, plus a <code>probe</code> service. The probe requires dbus and pipewire and takes 8 s to stop, standing in for socratic or bbh. Logins are real elogind sessions opened with <code>su -l alice</code> through pam_elogind, which runs <code>~/.profile</code> and therefore <code>on-first-login</code>. Each snapshot counts alice's processes and connects to <code>bus</code> and <code>pipewire-0</code>. <span class='tag measured'>measured</span></p>
+<div class='table'><table>
+<tr><th>Scenario</th><th>Stock (no linger)</th><th>Linger</th></tr>
+<tr><td>1. Log out, log straight back in; check 45 s later</td><td class='bad'>New Shepherd 374 with dbus 375 and pipewire 376 running, but <b>bus: UNREACHABLE</b> and <b>pipewire-0: UNREACHABLE</b> (No such file or directory): T311 + T312 reproduced</td><td>Same Shepherd 1331, dbus 1333, pipewire 1334 throughout; bus and pipewire-0 reachable</td></tr>
+<tr><td>2. Two sessions at once, then each logs out</td><td>One Shepherd while both are open; everything gone after both log out</td><td>One Shepherd; still running and reachable after both log out (user state <code>lingering</code>)</td></tr>
+<tr><td>3. Full logout, 5 s pause, log in</td><td>Fresh Shepherd, healthy, because the pause was longer than the old one's stop</td><td>Same Shepherd 1331, healthy</td></tr>
+<tr><td>4. Restart the Home Shepherd in place (linger only)</td><td>n/a</td><td><code>herd stop root</code>, remove the stale socket and flag, run <code>on-first-login</code>: old 247 gone, new 382 with one dbus and one pipewire, reachable, and they survive logout</td></tr>
+</table></div>
+<p>Scenario 4 also found a trap. <code>herd stop root</code> leaves a dead <code>shepherd/socket</code> file behind (Connection refused), and <code>on-first-login</code> then starts nothing because the file exists. The restart helper has to delete it. <span class='tag measured'>measured</span></p>
+<p class='cite'>Evidence: /home/engstrand/.local/state/bbh/workflows/20261204-201627-764-investigation/evidence/ holds vm.scm, race-test.sh, nolinger-run1.log, linger-run1.log, linger-restart.log, and the upstream threads (guix-bug-76998.txt, guix-pr-12720.md, guix-issue-2901.md).</p>
+
+<h2>4. Workarounds in the repo and what linger does to each</h2>
+<div class='table'><table>
+<tr><th>Workaround</th><th>Guards against</th><th>Under linger</th></tr>
+<tr><td><code>%retire-stale-shepherds-service</code> in modules/engstrand/features/shepherd.scm lines 37-59, required by every <code>home-forkexec-service</code> and <code>home-timer-service</code> (lines 78, 117) and listed in modules/engstrand/config.scm line 93; its work is in desktop/build/home/retire-shepherds.scm, tested by retire-shepherds-test.bb (commit 9ea73968, then T312 269c7008)</td><td>The previous login's Shepherd still running or stopping: its services hold ports and locks (bbh-super, view, socratic, ext-reload) or unlink the new sockets (pipewire-0, pulse/native). It SIGTERMs every other Shepherd serving the same runtime dir and waits up to 40 s while loading the config</td><td class='good'><b>Remove.</b> There is never a previous login's Shepherd</td></tr>
+<tr><td><code>home-session-dbus-service-type</code> in modules/engstrand/features/desktop.scm lines 119-157, with desktop/build/home/session-bus.scm and session-bus-test.bb (T311, 9b8056dc)</td><td>The old dbus-daemon deleting the new bus socket on exit. It SIGKILLs any other dbus-daemon of this user on <code>$XDG_RUNTIME_DIR/bus</code> before binding</td><td class='good'><b>Remove</b>; go back to the stock <code>home-dbus-service-type</code></td></tr>
+<tr><td>The 'home shepherd check' rule in desktop/build/checks/checks.edn lines 23-32 (the session-bus and retire-shepherds tests, fast and slow)</td><td>Regressions of the two items above</td><td class='good'><b>Remove those commands</b>; keep make lint and check-shepherd.bb</td></tr>
+<tr><td>The <code>audio-check</code> Home one-shot and desktop/bin/audio-check (T312)</td><td>Detects, doesn't prevent: notifies when a login has no sound</td><td class='warn'><b>Optional.</b> It runs only when the Shepherd starts, once per boot under linger. Keep it as a canary for a while, or drop it</td></tr>
+<tr><td>bbh host keeps a successor's host.edn: desktop/build/bbh/src/bbh/super/host.clj (9ea73968)</td><td>An old bbh-host stopping after the new one started and deleting its host.edn</td><td class='warn'><b>Keep.</b> No longer needed for logins, but cheap and right for any restart overlap</td></tr>
+<tr><td>desktop/lib/session.clj <code>wayland-env</code> (ignores stale WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE), used by clipboard-history</td><td>A service started before or outside the current compositor</td><td class='good'><b>Keep; it matters more.</b> Under linger, Home services outlive compositors</td></tr>
+<tr><td>desktop/bin/chrome-unified restarts a stale xdg-document-portal whose <code>$XDG_RUNTIME_DIR/doc</code> mount is gone (T208)</td><td>The portal's FUSE mount vanishing while the portal runs</td><td class='warn'><b>Keep.</b> Linger probably removes the usual cause (the runtime dir wiped at logout) <span class='tag guess'>guess</span></td></tr>
+<tr><td>T292 desktop/build/switch/survive.bb, and stale.clj counting only the Rex server on /run/user/UID/rex/server.sock (1437b151)</td><td>make home and make switch taking down bbh, Rex and Tern; a test Rex counted as the session's</td><td class='good'><b>Unrelated to logins; keep.</b> Linger also stops the duplicate Rex: today Rex survives logout but loses its socket with the runtime dir, so the next login starts a second server <span class='tag inferred'>inferred</span></td></tr>
+<tr><td>desktop/lib/stale.clj lines 195 and 389 and docs/reloading.html line 55 say 'log out and back in' to restart the Home Shepherd. Lines 34 and 424 and reloading.html line 71 are about Hyprland and still hold</td><td>Not a workaround; it relies on per-login Shepherds</td><td class='bad'><b>Must change.</b> Under linger, a re-login no longer restarts the Home Shepherd; use a <code>home-shepherd-restart</code> command (scenario 4)</td></tr>
+<tr><td>T311 W443 (vela exiting) and T312</td><td>T311-2 is an empty change (f2e1c352) and T312 has landed (269c7008); nothing else is in flight in these files</td><td>Nothing more to fold in</td></tr>
+</table></div>
+
+<h2>5. Design</h2>
+<ol>
+<li><b>System</b> (needs <code>make switch</code>): mark <code>engstrand</code> as lingering. Until PR 12720 lands, add a small activation snippet that creates an empty <code>/var/lib/elogind/linger/engstrand</code>, next to <code>(service elogind-service-type)</code> in modules/engstrand/system/asahi.scm. After the PR lands, replace it with <code>(linger-user-names '("engstrand"))</code>. elogind re-reads the file whenever it considers GC, so the change takes effect at the next logout with no elogind restart. At boot, elogind creates <code>/run/user/1000</code> for lingering users before anyone logs in. <span class='tag measured'>measured (VM, and source logind.c lines 331-373)</span></li>
+<li><b>Keep</b> <code>kill-user-processes?</code> at its default <code>#f</code>. Turning it on would kill the Home Shepherd, which lives in the first session's cgroup (issue 2901). <span class='tag inferred'>inferred</span></li>
+<li><b>Home</b>: remove the workarounds in section 4 and use stock <code>home-dbus-service-type</code> and <code>home-pipewire-service-type</code>. Leave the Shepherd launch to upstream <code>on-first-login</code> unchanged.</li>
+<li><b>Per login</b>: the compositor (Hyprland's startup.lua, and vela if it starts its own) keeps running <code>dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE</code>, which is the systemd-style way to hand a session's environment to a long-lived bus. Home services that need the compositor discover it with session.clj, as clipboard-history already does. Today only clipboard-history needs Wayland. <span class='tag measured'>measured (grep)</span></li>
+<li><b>Restarting the Home Shepherd</b> becomes an explicit command, <code>home-shepherd-restart</code> (a bb script): <code>herd stop root</code>, wait until it no longer answers, delete <code>$XDG_RUNTIME_DIR/shepherd/socket</code> and <code>on-first-login-executed</code>, then run <code>~/.guix-home/on-first-login</code>. stale.clj and docs/reloading.html offer it instead of re-login. <span class='tag measured'>measured (VM scenario 4)</span></li>
+</ol>
+<div class='card warn'><b>What changes for you.</b> Logging out no longer stops Home services: sound, bbh-super, socratic, view and Rex keep running until reboot, as a lingering systemd user does. Their environment is the first login's after boot, and a later login's <code>~/.profile</code> changes reach them only through <code>home-shepherd-restart</code>. If the Home Shepherd crashes, a re-login won't bring it back, because the flag survives; run <code>home-shepherd-restart</code>. Optionally, a guarded line in <code>~/.profile</code> could do that when <code>herd status</code> fails. <span class='tag inferred'>inferred</span></div>
+
+<h3>Alternatives considered</h3>
+<ul>
+<li><b>Keep adding per-service guards</b> (status quo). Each new service with a socket or lock needs its own fix, as T311 and then T312 showed, and they race against each other.</li>
+<li><b><code>UserStopDelaySec</code></b> in logind.conf. elogind still parses it and honours it in <code>user_may_gc</code>, but Guix's <code>elogind-configuration</code> has no field for it. It covers only re-logins inside the delay, and the race returns as soon as a re-login lands just after the delay while the old Shepherd is still stopping. <span class='tag inferred'>inferred (source)</span></li>
+<li><b>Patching elogind to run <code>herd stop root</code></b> at user stop (Danny's patch). Unmerged, and it keeps Shepherds per login.</li>
+<li><b>A system Shepherd service per user</b> (a <code>user@</code> equivalent). The most systemd-like, but no upstream Guix service exists, and it still needs a runtime dir with the right lifetime, which means linger anyway.</li>
+</ul>
+
+<h2>6. Migration plan</h2>
+<ol>
+<li><b>System commit.</b> Add the linger activation file, then <code>make switch</code> (you). Check with <code>loginctl show-user engstrand -p Linger</code> (expect <code>Linger=yes</code>) and <code>ls /var/lib/elogind/linger</code>. The workarounds are still in place and harmless meanwhile.</li>
+<li><b>Home commit.</b> Remove <code>%retire-stale-shepherds-service</code> and its requirement in both helpers, plus config.scm line 93. Swap <code>home-session-dbus-service-type</code> for <code>home-dbus-service-type</code>. Delete desktop/build/home/session-bus.scm, session-bus-test.bb, retire-shepherds.scm and retire-shepherds-test.bb, and their commands in checks.edn. Add desktop/bin/home-shepherd-restart, and point stale.clj and docs/reloading.html at it. Then <code>make home</code>, which loads the new definitions with <code>herd load root</code>; running services keep going until restarted.</li>
+<li><b>One deliberate restart</b> so the stock dbus service is the one running: <code>home-shepherd-restart</code>, or a reboot.</li>
+<li><b>Live check.</b> Log out and straight back in, Hyprland to vela and back. <code>pgrep -cu engstrand -f bin/shepherd</code> should print 1 and the Shepherd's pid should stay the same; <code>audio-check</code> passes; the chrome-launch-e2e check opens Chrome.</li>
+<li><b>Optional.</b> Keep this VM prototype as a slow <code>make verify</code> check (about 10 min under TCG), and drop the audio-check login one-shot after a quiet week.</li>
+<li><b>Later.</b> When Guix PR 12720 lands, replace the activation snippet with <code>linger-user-names</code>.</li>
+</ol>
+<p><b>Rollback:</b> <code>sudo rm /var/lib/elogind/linger/engstrand</code> restores per-login behaviour at the next logout. Reverting the Home commit brings the guards back.</p>
+
+</main></body></html>
