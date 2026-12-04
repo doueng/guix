@@ -45,11 +45,12 @@
 ;; gg: cd to the root of the git work tree.
 (defcmd "gg" (fn [& _] (run (str "cd " (clojure.string/trim (sh "git rev-parse --show-toplevel")))) nil))
 
-;; battery: the charge as a number.
-(defcmd "battery" (fn [& _] (some->> (seq (.listFiles (java.io.File. "/sys/class/power_supply")))
-                                     (map #(java.io.File. % "capacity"))
-                                     (filter #(.canRead %))
-                                     first slurp clojure.string/trim parse-long)))
+;; battery: the charge and whether it charges, as "25% charging".
+(defcmd "battery" (fn [& _] (when-let [dir (->> (seq (.listFiles (java.io.File. "/sys/class/power_supply")))
+                                                (filter #(.canRead (java.io.File. % "capacity")))
+                                                first)]
+                               (let [field #(clojure.string/trim (slurp (java.io.File. dir %)))]
+                                 (str (field "capacity") "% " (clojure.string/lower-case (field "status")))))))
 
 ;; ---------------------------------------------------------------------------
 ;; The rest of your fish config (T285): desktop/configs/fish/functions and
