@@ -279,6 +279,14 @@
             "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/vela-netem/vela_netem/*.py desktop/build/vela-netem/test_vela_netem.py"]
    ;; Needs vela, unshare and, the first time, PyPI for hegeltest.
    :slow ["bb desktop/build/vela-netem/run.bb self-test"]}
+  {:name "rex-netem"
+   ;; Rex under netem with Hegel properties (T319), on vela-netem's shaper and
+   ;; venv; findings in docs/rex-netem.html.
+   :paths ["desktop/build/rex-netem/**" "desktop/build/vela-netem/vela_netem/{shaper,actions,relay}.py" "docs/rex-netem.html"]
+   :checks ["make lint"
+            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/rex-netem/rex_netem/*.py desktop/build/rex-netem/test_rex_netem.py"]
+   ;; Needs rex, unshare and, the first time, PyPI for hegeltest.
+   :slow ["bb desktop/build/rex-netem/run.bb self-test"]}
   {:name "explain"
    :paths ["desktop/pi/agent/skills/explain/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/explain"]}

@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Hegel properties drive a throwaway Rex server behind impaired laptop and phone links. Rex never crashed or lost input and held T248 sizes, but three data-stream findings: unbounded buffering for slow readers, RESUME that never replays in-flight bytes, and a 1 MiB resume window.">
+<meta name="bbh-doc" content="T319">
+<title>Rex under netem: what broke</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+.m,.i,.g{font-size:.75em;padding:1px 5px;border-radius:4px;margin-right:4px;white-space:nowrap}.m{background:#d8f0dc;color:#14532d}.i{background:#dde7fb;color:#1e3a8a}.g{background:#fbe8d0;color:#7c2d12}
+</style></head>
+<body><main>
+<h1>Rex under netem: what broke</h1>
+<p class=sub>T319 · Hegel properties against a throwaway Rex server (rex 0.1.0-preview.25, API revision 24) behind impaired links · 4 December 2026</p>
+
+<p class=lede>I built a harness (desktop/build/rex-netem) that starts a fresh Rex server for each case, in a private user and network namespace with its own HOME and socket. It puts a laptop link and a phone link in front of the server, and Hegel draws the client actions and netem profiles. <b>Rex never crashed, logged no panic, lost, repeated or reordered no input, and held the laptop's pane size against every phone (T248).</b> It also leaked no fds, threads or client records over laps, and shrugged off 19 kinds of malformed peer. What broke is how it handles a client that falls behind: <b>three findings, all on the data stream</b>. Each has a repro that fails 3 of 3 times on the laptop's software shaper and on real <code>tc netem</code> on guix-builder.</p>
+
+<p>Each claim is labelled <span class=m>measured</span>, <span class=i>inferred</span> or <span class=g>guess</span>. Rex ships as a closed release binary (/home/engstrand/guix/modules/engstrand/packages/rex.scm line 9), so there is no Rex source to cite. Each likely cause is inferred from behaviour and from the server's own protocol reference, saved as /home/engstrand/.local/state/bbh/workflows/20261204-214242-952-investigation/evidence/rex-llms-rev24.txt (the server's <code>GET /llms.txt</code>). Line numbers below refer to that file.</p>
+
+<h2>Pick what to fix</h2>
+<div class=table><table>
+<tr><th>#</th><th>Finding</th><th>Hurts</th><th>Repro (desktop/build/rex-netem/repros)</th></tr>
+<tr><td>1</td><td>A client that stops reading, or sits on a slow link, makes Rex buffer that pane's output without limit. 300 MB of output took the server from 48 MB to 552 MB, and it kept 220 MB after the client was gone.</td><td>high</td><td>slow-reader-memory, slow-link-memory</td></tr>
+<tr><td>2</td><td>RESUME never replays bytes Rex already wrote. One byte in flight when the link drops is enough to refuse it, so a phone that changes networks mid-output always starts over with a full snapshot.</td><td>medium</td><td>resume-in-flight</td></tr>
+<tr><td>3</td><td>A dropped stream keeps only 1 MiB of new output for RESUME, not the 60 s the protocol reference promises.</td><td>medium</td><td>resume-window</td></tr>
+</table></div>
+<p>All three are one design question: how much Rex holds for a client that is behind. A connected client that is behind gets an unlimited queue (1). A disconnected one gets 1 MiB of unsent output (3) and none of what was already sent (2). <b>My pick:</b> report 1 upstream first, since it is the only one that can take the laptop down. Then report 2 and 3 together, because one replay buffer fixes both. Rex is a closed binary, so these are upstream reports with repros attached. No local change fixes them (see Fix order).</p>
+
+<h2>How the harness works</h2>
+<svg viewBox='0 0 640 250' role=img aria-label='harness diagram'>
+<defs><marker id=a viewBox='0 0 10 10' refX=9 refY=5 markerWidth=6 markerHeight=6 orient=auto><path d='M0,0L10,5L0,10z' fill='#5d6678'/></marker></defs>
+<g font-size=13 fill=none stroke='#5d6678'>
+<rect x=10 y=20 width=150 height=50 rx=6 /><rect x=10 y=100 width=150 height=50 rx=6 /><rect x=10 y=180 width=150 height=50 rx=6 />
+<rect x=230 y=20 width=160 height=50 rx=6 fill='#e4f3ea'/><rect x=230 y=100 width=160 height=50 rx=6 fill='#f7efdc'/>
+<rect x=460 y=60 width=170 height=130 rx=8 fill='#e6f0f5'/>
+<path d='M160,45H230' marker-end='url(#a)'/><path d='M160,125H230' marker-end='url(#a)'/>
+<path d='M390,45L460,95' marker-end='url(#a)'/><path d='M390,125L460,125' marker-end='url(#a)'/><path d='M160,205C300,215 400,200 460,170' marker-end='url(#a)'/>
+</g>
+<g font-size=13 fill='#1c2230'>
+<text x=20 y=42>laptop client</text><text x=20 y=60 font-size=11 fill='#5d6678'>claims panes at its size</text>
+<text x=20 y=122>phone client</text><text x=20 y=140 font-size=11 fill='#5d6678'>asks in line, 49x45</text>
+<text x=20 y=202>probe (clean)</text><text x=20 y=220 font-size=11 fill='#5d6678'>types into pane 0, times echo</text>
+<text x=240 y=42>lan link</text><text x=240 y=60 font-size=11 fill='#5d6678'>shaper, backpressure</text>
+<text x=240 y=122>wan link</text><text x=240 y=140 font-size=11 fill='#5d6678'>shaper or tc netem</text>
+<text x=470 y=85>rex server run</text><text x=470 y=105 font-size=11 fill='#5d6678'>--restore=false, scratch HOME</text>
+<text x=470 y=125 font-size=11 fill='#5d6678'>panes run pane_prog.py,</text><text x=470 y=141 font-size=11 fill='#5d6678'>which logs every input line</text>
+<text x=470 y=165 font-size=11 fill='#5d6678'>unshare -rn</text>
+</g></svg>
+<ul>
+<li><b>Server.</b> <code>rex server run --listen unix://SCRATCH/run/rex.sock --restore=false</code> runs with its own HOME, XDG dirs, state and empty init.lua, in <code>unshare -rn</code>. The person's Rex under /run/user/UID/rex is never named or reachable.</li>
+<li><b>Clients.</b> A Python client speaks the protocol from the reference. Control is a WebSocket at <code>/api/control</code> (line 198). Data is a WebSocket per pane at <code>/api/data</code> with HELLO, RESUME, WELCOME and REJECT (lines 572 to 705). The laptop does what ghostty-rex does after every connect: it takes its panes and sizes them (/home/engstrand/guix/desktop/build/ghostty-rex/README.md line 69). The phone does what the Rex app does: it asks in line (<code>own_block mode request</code>) at a phone size.</li>
+<li><b>Links.</b> The links reuse vela-netem's profiles, software shaper and kernel backend. One change: the shaper here stops reading once 256 KB wait in a direction (desktop/build/rex-netem/rex_netem/links.py). vela-netem's shaper reads everything, so it would soak up a slow client's backlog itself and hide finding 1. On guix-builder the phone link is real <code>tc netem</code> on a veth pair.</li>
+<li><b>Actions.</b> Connect a laptop, phone or cli client at any size, type, paste (one paste, or many pipelined), print big outputs (to 64 MB) and Kitty images, resize, open, split, close, swap and focus panes and tabs, stall a reader, detach cleanly, drop without a close frame, and reconnect mid-output with RESUME. The rex CLI runs over the phone link. Network actions change the profile, partition and reset. Malformed peers come in 19 kinds, including slowloris, no hello, bad tickets and resumes, oversize, endless fragments, deep JSON, duplicate ids, ping floods, and event and stream hogs.</li>
+<li><b>Invariants.</b> After every action, the server is alive with no panic in its log. A clean-path request, plus a keystroke echoed to a clean-path stream, takes at most 1 s. Memory stays within 256 MB of the start. After healing:
+ <ul><li>every client reconnects, resumed if it dropped;</li>
+ <li>every acknowledged input line reached its pane exactly once, and in order when sent in order;</li>
+ <li>every client's stream shows exactly what the pane printed since its snapshot, with no gap or repeat, across resumes;</li>
+ <li>a pane the laptop shows has the laptop's size and owner;</li>
+ <li>clients, fds and memory are released when everyone leaves, and level off over six laps.</li></ul></li>
+</ul>
+<pre><code>cd /home/engstrand/guix/desktop/build/rex-netem
+bb run.bb self-test                      # 3 smoke cases, about 15 s
+bb run.bb --cases 20 -k reconnect        # one property
+bb run.bb repro repros/resume-in-flight.json --times 3</code></pre>
+
+<h2>1. A slow reader makes Rex buffer without limit</h2>
+<div class='card bad'>
+<p><span class=m>measured</span> On the clean path, a client opened a pane's data stream and stopped reading. The pane then printed in 50 MB steps, and Rex's RSS went 48 → 101 → 233 → 309 → 402 → 462 → 552 MB at 300 MB of output. When the reader resumed it was sent all 41 MB it had missed in an earlier run, so Rex queues every byte and drops nothing. (evidence/edge2.py, edge3.py)</p>
+<p><span class=m>measured</span> A slow link does it too. A phone on 64 kbit with 150 ms delay grew Rex by 273 and 274 MB on the laptop's shaper. Under real <code>tc netem</code> on guix-builder it grew by 306 and 298 MB (aarch64, same binary). Repros: <code>slow-link-memory.json</code> and <code>slow-reader-memory.json</code>, each 2 of 2 or 3 of 3 failures. Hegel shrank the stalled case to 5 × 32 MB of output, which gave 337 MB of growth.</p>
+<p><span class=m>measured</span> The memory does not come back. 160 MB to a stalled phone took Rex to 281 MB. Once the phone dropped, it was still 219 MB at 5 s and 220 MB at 90 s, after the 60 s client record had expired (evidence/edge6.py).</p>
+<p><span class=m>measured</span> Nobody else waits. With the stalled reader queued, the probe's request plus echo on the same pane stayed under 20 ms. The cost is only memory.</p>
+<p><b>Why it matters.</b> <span class=i>inferred</span> A phone on cellular, or one that sleeps without a TCP reset (the usual case over Tailscale), stops draining while a pane keeps printing: an agent, a build log, a <code>cat</code>. Rex only finds out at its keepalive, a ping every 120 s with 3 misses allowed (reference line 524), so for minutes. Meanwhile it holds every byte, once per such client and pane. ghostty-rex is exposed the same way if its reader thread stalls: rexg's <code>open-stream!</code> calls the renderer from the reading thread (/home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/rex.clj line 141).</p>
+<p><b>Likely cause.</b> <span class=i>inferred</span> The data connection's send queue has no high-water mark. The control connection has one: it closes a client that falls 8 MiB of events behind (reference line 505, <code>event backlog exceeded</code>). The data side has no counterpart in the close table (lines 690 to 698).</p>
+<p><b>Fix (upstream).</b> Give each data connection the same kind of cap, say a few MiB. Past it, drop the queued bytes and either close with a resumable status or send a fresh snapshot in their place. The client then catches up from the current screen, not from history it will never show. Also let Go return the freed heap (<code>debug.FreeOSMemory</code> after a big queue drains, or a smaller GOGC for those buffers).</p>
+</div>
+
+<h2>2. RESUME never replays what was already written</h2>
+<div class='card warn'>
+<p><span class=m>measured</span> A client got every byte of a stream, dropped it, and resumed at an exact count with the latest token. That was accepted. Every other count was refused: <b>count − 1 and count − 200 with reason 3</b>, count + 1 and count + 200 with reason 5 (evidence/mut.py).</p>
+<p><span class=m>measured</span> Hegel shrank the drop case to its minimum, <code>resume-in-flight.json</code>. The phone link is 64 kbit, the pane prints 1 KB, and the link resets while that 1 KB is on its way. The phone resumes at the 1,422 bytes it got and is refused with reason 3. It failed 3 of 3 times on the shaper, and Hegel found the same minimal case under real <code>tc netem</code> on guix-builder (kb = 1, rate 64 kbit).</p>
+<p><b>Why it matters.</b> <span class=i>inferred</span> RESUME exists for exactly this drop: a phone changing networks while a pane prints. The reference says to count only the bytes your code used, not ones a library read ahead (line 683). That only makes sense if Rex replays from the client's count. As it is, RESUME works only if nothing was in flight. Otherwise the client has to HELLO again and download a whole snapshot, which for an agent's pane with images can be tens of MB (ghostty-rex README line 22) over the slow link that just dropped. ghostty-rex never sends RESUME. It always HELLOs (rex.clj line 128) on a local socket, so this costs it nothing. The phone app is the client that pays.</p>
+<p><b>Likely cause.</b> <span class=i>inferred</span> Rex drops bytes from its buffer once it has written them to the socket, not once the client has them. The protocol has no acknowledgment, so the client's count is the only acknowledgment. The reference's reject table says as much (line 633, reason 3: <q>a RESUME counted fewer bytes than the server sent</q>), against its own resume steps.</p>
+<p><b>Fix (upstream).</b> Keep a replay ring of the last N bytes written per stream, for a few MiB, and serve a RESUME from any count inside it. Refuse only counts older than the ring.</p>
+</div>
+
+<h2>3. The resume window is 1 MiB, not 60 seconds</h2>
+<div class='card warn'>
+<p><span class=m>measured</span> A client dropped an idle stream, the pane printed, and the client resumed within seconds. Bisection: it was accepted with 1,049,960 bytes of output on the wire and refused (reason 3) with 1,051,556. Every run agreed, so the limit is about 1 MiB of unsent output (evidence/edge5.py). Repro: <code>resume-window.json</code>, 1718 KB, 3 of 3. Hegel's shrinker landed on the same case.</p>
+<p><b>Why it matters.</b> <span class=i>inferred</span> The reference promises that Rex <q>keeps the stream running for 60 seconds and holds on to its output</q> (line 671), with no size limit. In practice a phone that is away for one build's worth of output gets a full snapshot back, however brief the drop. That is fine if documented, but it is not documented. Together with 1, the policy is upside down: a connected client that is behind gets unlimited memory, and a disconnected one gets 1 MiB.</p>
+<p><b>Fix (upstream).</b> The replay ring from 2 covers this too, if it also holds output written while the client is away. Size it once, document it, and send a snapshot when it overflows, in both the connected and the disconnected case.</p>
+</div>
+
+<h2>What held</h2>
+<div class='card good'><ul>
+<li><span class=m>measured</span> No crash and no panic in any case. That covers about 300 Hegel cases on the laptop over the eight broad and focused properties, plus about 50 under real netem on guix-builder.</li>
+<li><span class=m>measured</span> Input: no acknowledged line lost, none delivered twice, and pipelined <code>block.event</code> pastes on one connection arrived in order. This held through drops, resets and partitions.</li>
+<li><span class=m>measured</span> Streams: every resumed stream continued byte-exact. After healing, each client's stream matched the pane's output from its snapshot on.</li>
+<li><span class=m>measured</span> T248: in every case, a pane the laptop shows ended at the laptop's size and owner, whatever phones did (connect at any size, resize to 1x1 or 400x200, drop, reconnect). This depends on the laptop taking its panes back after a reconnect, as ghostty-rex does. <span class=i>inferred</span> Rex alone passes a dropped owner's panes to a phone in line, and does not give them back if the owner changed meanwhile (reference, <code>session.own_block</code> notes).</li>
+<li><span class=m>measured</span> Slow and idle clients block nobody: the worst clean-path request plus echo was 16 ms with stalled readers, event hogs, stream hogs and ping floods. Half-sent HTTP headers and silent sockets are closed after about 10 s (200 + 50 held, fds back to baseline by 12 s). A WebSocket that never says hello is dropped as documented.</li>
+<li><span class=m>measured</span> No leaks over six laps of connect, type, open, split and close panes, drop, reconnect, reset and malformed peers. fds, threads and RSS levelled off, and closed clients left <code>client.list</code>.</li>
+<li><span class=m>measured</span> The rex CLI over the impaired link kept to its <code>--timeout</code>: 2.4 s worst with <code>--timeout 2s</code>, and it never hung.</li>
+</ul></div>
+
+<h2>Fix order</h2>
+<ol>
+<li><b>Finding 1</b>, upstream: cap the data connection's queue and snapshot on overflow. It is the only one that threatens the machine, and the cap gives 2 and 3 a natural place to land.</li>
+<li><b>Findings 2 and 3 together</b>, upstream: one replay ring by bytes written, a few MiB, serving RESUME from the client's count, and documented. Attach <code>resume-in-flight.json</code> and <code>resume-window.json</code>.</li>
+<li>Local, optional: an obs alert on the Rex server's RSS (for example over 1 GB), so finding 1 shows before it bites. Nothing in ghostty-rex needs to change for these findings.</li>
+</ol>
+
+<h2>Notes on the harness</h2>
+<ul>
+<li>Two problems in vela-netem's pieces surfaced while reusing them. Its shaper has no backpressure, so a slow client's backlog lands in the shaper and not the server. Its <code>Profile.tc_args</code> emits jitter or reorder with a 0 ms delay, which <code>tc</code> rejects, so those kernel-backend cases crash. rex-netem works around both in desktop/build/rex-netem/rex_netem/links.py. vela-netem's own findings came from the clean path and are not affected, but its kernel runs skip those profiles.</li>
+<li>On the kernel backend, healing deletes and re-adds the qdisc, because <code>tc qdisc change</code> keeps packets netem already queued on their old 64 kbit schedule.</li>
+<li>Not covered: Tailscale itself. The built-in tsnet node and its QUIC carrier can't run offline, so the phone link is a shaped Unix socket on the laptop, or TCP over a veth with tc netem on guix-builder. The real Rex iOS app isn't covered either: its behaviour here is modelled from T248 and the reference.</li>
+</ul>
+</main></body></html>
