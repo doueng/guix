@@ -2,7 +2,7 @@
 ;; vela under netem, driven by Hegel properties. See README.md.
 ;;   bb run.bb [--cases N] [-k EXPR] [--backend shaper|kernel|auto] [--out DIR]
 ;;   bb run.bb repro CASE.json [--times N] [--keep]
-;;   bb run.bb self-test        quick: 3 cases of test_smoke, which vela passes today
+;;   bb run.bb self-test        every property, 2 cases each, and every repro in repros/
 ;; Everything runs in a fresh user and network namespace (unshare -rn), with a
 ;; headless vela in a scratch directory; nothing reaches the session.
 (require '[babashka.fs :as fs]
@@ -46,8 +46,7 @@
   (binding [*out* *err*] (println "vela-netem: backend" backend))
   (case (first args)
     "repro" (apply in-netns! env py "-m" "vela_netem.repro" (rest args))
-    "self-test" (in-netns! (assoc env "VELA_NETEM_CASES" "3" "HEGEL_DATABASE" "disabled")
-                           py "-m" "pytest" "-x" "-q" "-p" "no:cacheprovider" "test_vela_netem.py"
-                           "-k" "smoke")
+    "self-test" (in-netns! (assoc env "VELA_NETEM_CASES" (opt args "--cases" "2") "HEGEL_DATABASE" "disabled")
+                           py "-m" "pytest" "-q" "-p" "no:cacheprovider" "test_vela_netem.py")
     (apply in-netns! env py "-m" "pytest" "-q" "-p" "no:cacheprovider" "test_vela_netem.py"
            (if-let [k (opt args "-k" nil)] ["-k" k] []))))

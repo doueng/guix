@@ -72,6 +72,7 @@ class Client:
         self.closed = False
         self.error = None
         self.configures = {}    # xdg_surface id -> last serial
+        self.wins_by_xdg = {}   # xdg_surface id -> the window toplevel() made
         self.toplevel_size = {} # toplevel id -> (w, h)
         self.done_callbacks = set()
         self.sends = 0
@@ -183,6 +184,11 @@ class Client:
             self.configures[obj] = serial
             if self.auto:
                 self.send(message(obj, XDG_SURFACE_ACK, struct.pack('<I', serial)))
+                # A real client commits right after acking (an ack applies on
+                # the next commit), so vela's configure barrier can complete.
+                win = self.wins_by_xdg.get(obj)
+                if win and win.get('bufs'):
+                    self.send(message(win['surface'], SURFACE_COMMIT))
         elif iface == 'xdg_toplevel' and op == 0:
             w, h = struct.unpack_from('<ii', body)
             self.toplevel_size[obj] = (w, h)
@@ -290,7 +296,9 @@ class Client:
         self.send(message(tl, TOPLEVEL_SET_APP_ID, _string(app_id)))
         self.send(message(tl, TOPLEVEL_SET_TITLE, _string(title)))
         self.send(message(surf, SURFACE_COMMIT))
-        return {'surface': surf, 'xdg': xs, 'toplevel': tl, 'fds': []}
+        win = {'surface': surf, 'xdg': xs, 'toplevel': tl, 'fds': []}
+        self.wins_by_xdg[xs] = win
+        return win
 
     def map(self, win, w=400, h=300, timeout=2.0):
         end = time.monotonic() + timeout

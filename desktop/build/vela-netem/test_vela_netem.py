@@ -19,10 +19,11 @@ import socket
 import time
 
 import hegel
+import pytest
 from hegel import generators as gs
 
 from vela_netem import wire
-from vela_netem.actions import IPC_GARBAGE, MALFORMED, VELA_OPS, World, dump_case
+from vela_netem.actions import IPC_GARBAGE, MALFORMED, VELA_OPS, World, dump_case, load_case
 from vela_netem.vela import ctl
 from vela_netem.shaper import Profile
 
@@ -80,6 +81,7 @@ ipc_actions = gs.one_of(
     gs.tuples(gs.just('ipc_garbage'), gs.sampled_from(IPC_GARBAGE), gs.integers(0, 40)),
     gs.tuples(gs.just('ipc_burst'), gs.integers(1, 12), gs.integers(1, 64)),
     gs.tuples(gs.just('ipc_reply'), gs.integers(1, 400000), gs.sampled_from([0, 300])),
+    gs.tuples(gs.just('subscriber_overflow'), gs.integers(1, 30000), gs.sampled_from([0, 500])),
 )
 
 
@@ -99,8 +101,7 @@ def play(tc, name, actions_gen, max_actions):
         w.close()
 
 
-# Actions vela survives today: the harness self-test, so known findings do not
-# make it fail. A failure here is new.
+# Small, quick actions: the smoke property.
 smoke_actions = gs.one_of(
     gs.tuples(gs.just('connect'), gs.booleans(), gs.integers(0, 4)),
     gs.tuples(gs.just('resize_storm'), ci, gs.lists(size, min_size=1, max_size=10)),
@@ -258,6 +259,23 @@ def test_no_growth_over_laps(tc):
         raise
     finally:
         tc.note(f'lap RSS {getattr(w, "lap_rss", None)} fds {getattr(w, "lap_fds", None)}')
+        w.close()
+
+
+# -- regressions: every finding in docs/vela-netem.html, replayed ----------------
+
+REPROS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'repros')
+
+
+@pytest.mark.parametrize('case', sorted(os.listdir(REPROS)))
+def test_repro(case):
+    """Each minimal case in repros/ once broke an invariant; it must pass now."""
+    profile, actions, _ = load_case(os.path.join(REPROS, case))
+    w = World(backend=BACKEND)
+    try:
+        w.run(profile, actions)
+        w.heal_and_check()
+    finally:
         w.close()
 
 

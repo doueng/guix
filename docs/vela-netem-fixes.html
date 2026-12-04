@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="W451&#39;s fixes for the vela bugs W446 found under netem, with the tests that guard them and what to run">
+<meta name="bbh-doc" content="T314">
+<title>vela IPC fixes: the seven netem findings</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>vela IPC fixes: the seven netem findings</h1>
+
+<p class="lede"><b>Goal:</b> fix the seven vela bugs W446 found with the Hegel and netem harness, turn each repro into a regression test, and say what to run to get the fixed vela. <b>Done:</b> all seven are fixed in one vela commit. The harness self-test now runs every property plus all seven repros, and passes 16 of 16 in 52 s against the fixed build.</p>
+
+<h2>What to run</h2>
+<p>The fix is commit <code>rmnkpnon</code> (a50061c4) in /home/engstrand/projects/vela, on top of <code>toyzlyxl</code>, where your empty working copy sits. To build it into your system:</p>
+<pre>cd ~/projects/vela &amp;&amp; jj new rmnkpnon
+cd ~/guix &amp;&amp; make switch</pre>
+<p>vela is in the system profile, so it takes <code>make switch</code>; it runs on your next vela login. The switch builds vela from that checkout, offloaded to guix-builder as usual.</p>
+
+<h2>The seven findings</h2>
+<table>
+<tr><th>#</th><th>Finding</th><th>Fix</th><th>Installed vela</th><th>Fixed</th></tr>
+<tr><td>1</td><td>Replies over about 200 KB were cut off</td><td>Each client gets a growable output queue that is written as the socket accepts it. The old write gave up after 64 tries and still reported success.</td><td>fails</td><td>pass</td></tr>
+<tr><td>2</td><td>31 idle connections locked everyone out</td><td>A full table evicts the longest-idle client: no request in flight, nothing left to write, not subscribed, idle for 100 ms. If no client qualifies, the newcomer waits in the listen backlog (now 64) instead of being accepted and closed.</td><td>fails</td><td>pass</td></tr>
+<tr><td>3</td><td>A burst of more than 256 requests lost replies and leaked fds and slots</td><td>Backpressure: at most 128 IPC requests sit in the event queue. Further lines stay unread in their client's buffer until there is room.</td><td>fails</td><td>pass</td></tr>
+<tr><td>4</td><td>After a burst, requests over 512 bytes failed until restart</td><td>The cause was 3: a dropped event never freed its payload slot. Now no IPC event is dropped, and a busy slot means waiting instead of an error.</td><td>fails</td><td>pass</td></tr>
+<tr><td>5</td><td>A slow subscriber silently lost events</td><td>Each subscriber has a 256 KB queue. Events past that are counted, and once the subscriber catches up it gets <code>{:event :overflow :dropped N}</code>, its cue to re-read state.</td><td>fails: 276 of 20000 arrived, none reported</td><td>pass</td></tr>
+<tr><td>6</td><td>More than 128 windows closing at once left ghosts</td><td>The event queue grows from 256 to as many as 16384 events instead of dropping at 256.</td><td>fails (ghosts, 8 dropped events)</td><td>pass</td></tr>
+<tr><td>7</td><td>The 257th window was never configured</td><td>The limit is now 1024 windows. Past it, vela posts <code>no_memory</code> to the client and logs a line, so the app fails visibly instead of hanging.</td><td>fails</td><td>pass</td></tr>
+</table>
+<p>Two more safety fixes in the same code:</p>
+<ul>
+<li>A reply carries a ticket made of the slot and its generation, so a reply for a client that left never reaches the next client in that slot.</li>
+<li>A client whose unread replies pass 1 MB is not read until it catches up. Past 64 MB its connection is closed, instead of sending part of a reply.</li>
+</ul>
+<p>When work is left over (queued events, held-back requests, or a reply partly written to a reader that is keeping up), the main loop polls instead of sleeping 16 ms. A deaf subscriber does not count as leftover work, so it costs no CPU.</p>
+
+<h2>Tests</h2>
+<ul>
+<li><b>Zig unit tests</b> (vela <code>zig build test</code>, 12 pass): the ring grows and keeps FIFO order, and at its maximum it refuses and counts instead of overwriting. The output queue takes a message whole or not at all. Tickets carry the generation. A 600 KB reply over a socketpair arrives whole, and the connection then closes.</li>
+<li><b>Harness</b>: <code>test_repro</code> replays every file in repros/ as a regression test, including a new ipc-slow-subscriber.json for finding 5. <code>bb run.bb self-test</code> now runs every property with 2 cases plus every repro. The new <code>subscriber_overflow</code> action is also among the IPC properties' generated actions.</li>
+<li><b>Also run against the fixed build:</b> every property at 8 cases each, in about 55 minutes on a loaded machine. Smoke, wayland, ipc, replies-whole, idle-peers, burst and mass-disconnect passed. Laps failed on RSS, as described below, and the run stopped there.</li>
+<li><b>vela's own checks</b> with the guix-built binary: 47 Clojure assertions and the Quint model pass, and the session regressions and the rest of the headless e2e pass. The e2e's 3 ms p99 render gate failed for the installed vela and the fixed one alike while other Workers loaded the machine (load average 14). It is a timing gate, not something this change touches.</li>
+</ul>
+
+<h2>The 12 ms layout timeout</h2>
+<p>Measured: This is a harness artifact, not a vela bug. The harness's raw clients acked each configure but never committed afterwards, and an ack only takes effect on the next commit, so vela never saw it. With a commit after each ack, as real clients do, timeouts fell from 5 of 6 layout changes to 1 of 6 in the same scenario. wire.py now does that. A client more than 12 ms away still always times out, by design: vela flips the layout without waiting so input never freezes. I left that alone.</p>
+
+<h2>Harness changes you should know about</h2>
+<ul>
+<li><b>RSS slack:</b> the per-run slack went from 128 to 192 MB. Measured: vela's fastbb heap grows to a 128 MB high-water mark under a burst of window maps and keeps it: 132 windows took RSS from 86 to 287 MB, and it stayed at 225 MB after they closed, with the 128 MB in the heap mapping. The installed vela does the same.</li>
+<li><b>Laps:</b> the laps property now compares RSS outside the fastbb heap. On a 90-window-per-lap case, both the installed vela and the fixed one grew 90 to 158 MB in total and then held flat. Outside the heap, both grew a steady 0.26 MB per lap: 84 to 86 MB over 8 laps. That is about 3 KB per window opened and closed. It is small, but it is real growth on both versions and worth a look someday.</li>
+</ul>
+
+<h2>Coordination</h2>
+<p>W450's Zig 0.17.1 port (vela workspace w450, commit ntvvkrtw) rewrites the posix calls in ipc.zig, compositor.zig and natives.zig, so whichever change lands second has to merge those files. Mine is ready now. W449 (T317) has no vela source changes yet.</p>
+<p>Not done: subscribers are never evicted, so 32 subscribers could still fill the table. Nothing subscribes today. rexg and the hyprctl shim make one-shot requests, so they need no re-sync code.</p>
+
+</main></body></html>

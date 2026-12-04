@@ -15,13 +15,15 @@ vela and checks that it
 Hegel shrinks each failure. The shrunk case is written to
 `$VELA_NETEM_OUT/<property>.json` (default /tmp/vela-netem-out), which
 `repro` replays. `repros/` keeps the minimal cases behind the findings in
-docs/vela-netem.html.
+docs/vela-netem.html; `test_repro` replays each one as a regression test, so a
+new finding's shrunk case goes there once vela is fixed.
 
 ## Run
 
-    bb run.bb self-test                  # 3 cases of test_smoke, about 10 s
+    bb run.bb self-test                  # every property (2 cases) and every repro
     bb run.bb --cases 40 -k ipc          # one property
-    bb run.bb repro repros/ipc-slot-exhaustion.json --times 5
+    bb run.bb -k test_repro              # the regressions only, about 20 s
+    bb run.bb repro repros/ipc-idle-lockout.json --times 5
 
 Everything runs in `unshare -rn` (a fresh user and network namespace), with
 vela started `--headless` in a scratch directory with its own runtime dir,

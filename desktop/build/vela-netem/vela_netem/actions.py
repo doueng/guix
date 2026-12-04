@@ -16,7 +16,10 @@ from .vela import CtlTimeout, Sentinel, Vela, ctl
 RESPONSIVE_S = 1.0      # a clean-path vela ctl must answer within this
 FRAME_GAP_S = 1.0       # the sentinel must get a frame callback at least this often
 FD_SLACK = 6            # fds vela may keep above its baseline after everything heals
-RSS_SLACK_KB = 128 * 1024   # one run's high-water mark; growth across laps is checked by laps()
+# One run's high-water mark; growth across laps is checked by laps(). vela's
+# fastbb heap grows to 128 MB under a burst of window maps (132 windows: 86 ->
+# 287 MB RSS, 225 MB after they close) and keeps it, so this allows that.
+RSS_SLACK_KB = 192 * 1024
 # RSS growth allowed between lap 2 and the last lap. vela's RSS climbs about
 # 130 KB per window opened and closed until it levels off some 135 MB up
 # (finding in docs/vela-netem.html), so a tighter bound flags that every time.
@@ -407,6 +410,53 @@ class World:
             raise InvariantBroken(f'a {n}-char ctl reply arrived as {len(out)} of {n + 3} bytes'
                                   f'{"" if out.endswith(b"\n") else ", no final newline"}')
 
+    def do_subscriber_overflow(self, n, read_delay_ms):
+        """A subscriber with a 1 KB receive buffer sleeps through n events.
+        Every event must arrive in order or be counted in an overflow notice
+        ({:event :overflow :dropped k}), so it knows to re-sync."""
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+        # Straight to vela: a relay would read for it and hide the backlog.
+        s.connect(self.vela.ipc_path)
+        s.sendall(b':subscribe\n')
+        s.settimeout(3)
+        got = b''
+        while b':subscribed\n' not in got:
+            d = s.recv(4096)
+            if not d:
+                raise InvariantBroken('subscriber closed before :subscribed')
+            got += d
+        got = got.split(b':subscribed\n', 1)[1]
+        ctl(self.vela.ipc_path, f'(dotimes [i {n}] (core/ipc-broadcast! (str "{{:event :netem :i " i "}}\\n")))',
+            timeout=10)
+        time.sleep(read_delay_ms / 1000.0)
+        seen, dropped, last, end = 0, 0, -1, time.monotonic() + 10
+        s.settimeout(0.2)
+        while seen + dropped < n and time.monotonic() < end:
+            try:
+                d = s.recv(65536)
+            except socket.timeout:
+                continue
+            if not d:
+                break
+            got += d
+            *lines, got = got.split(b'\n')
+            for ln in lines:
+                if ln.startswith(b'{:event :netem :i '):
+                    i = int(ln[len(b'{:event :netem :i '):-1])
+                    if i <= last:
+                        raise InvariantBroken(f'subscriber got event {i} after {last}')
+                    last = i
+                    seen += 1
+                elif ln.startswith(b'{:event :overflow :dropped '):
+                    dropped += int(ln[len(b'{:event :overflow :dropped '):-1])
+        s.close()
+        # The notices also count other events dropped meanwhile (window map
+        # and focus), so they may cover more than the missing netem events.
+        if seen + dropped < n:
+            raise InvariantBroken(f'a slow subscriber got {seen} of {n} events and was told of '
+                                  f'{dropped} dropped: {n - seen - dropped} vanished unannounced')
+
     def do_mass_vanish(self, n, m):
         """n direct clients map m windows each, then all vanish at once."""
         cs = []
@@ -520,12 +570,13 @@ class World:
             while time.monotonic() < end and self.vela.windows() != '[[1 "netem.sentinel"]]':
                 time.sleep(0.1)
             time.sleep(0.5)
-            rss.append(self.vela.rss_kb())
+            # Outside fastbb's heap, which grows to a high-water mark and keeps it.
+            rss.append(self.vela.rss_kb() - self.vela.heap_rss_kb())
             fds.append(self.vela.fds())
             self.probe(f'lap {lap}')
         self.lap_rss, self.lap_fds = rss, fds
         if rss[-1] - rss[1] > LAP_GROWTH_KB:
-            raise InvariantBroken(f'RSS keeps growing over laps: {[r // 1024 for r in rss]} MB')
+            raise InvariantBroken(f'RSS outside the fastbb heap keeps growing over laps: {[r // 1024 for r in rss]} MB')
         if fds[-1] > fds[1] + 1 and fds[-2] > fds[1]:
             raise InvariantBroken(f'fds keep growing over laps: {fds} ({self.vela.fd_kinds()})')
 

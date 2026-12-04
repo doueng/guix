@@ -194,6 +194,23 @@ class Vela:
             return -1
         return -1
 
+    def heap_rss_kb(self):
+        """RSS of fastbb's heap: the anonymous mapping reserved after vela's
+        core image at 0x1000_0000_0000. It grows to a high-water mark (about
+        128 MB under bursts of window maps) and keeps it, so leak checks
+        subtract it."""
+        kb, cur = 0, False
+        try:
+            for line in open(f'/proc/{self.pid}/smaps'):
+                f = line.split()
+                if '-' in f[0] and len(f) >= 5 and ':' in f[3]:
+                    cur = f[0].startswith('1000') and len(f) == 5
+                elif cur and f[0] == 'Rss:':
+                    kb += int(f[1])
+        except FileNotFoundError:
+            return 0
+        return kb
+
     def windows(self):
         return self.ctl('(mapv (juxt :id :class) (vela.main/windows))')
 

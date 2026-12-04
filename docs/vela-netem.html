@@ -36,6 +36,8 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <p>Each claim is labelled <span class="m">measured</span>, <span class="i">inferred</span> (from reading code) or <span class="g">guess</span>. Source paths are in /home/engstrand/projects/vela at the commit that was current today (vuquxsxs).</p>
 
+<p><b>Status (T314, W451):</b> all seven findings are fixed in vela commit rmnkpnon, and every repro below is now a regression test (<code>test_repro</code>). See /home/engstrand/guix/docs/vela-netem-fixes.html for the fixes and what to run.</p>
+
 <h2>Pick what to fix</h2>
 <table>
 <tr><th>#</th><th>Finding</th><th>Hurts</th><th>Repro</th></tr>
@@ -128,7 +130,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2>Run it</h2>
 <pre>cd desktop/build/vela-netem
-bb run.bb self-test                 # 3 smoke cases, about 10 s
+bb run.bb self-test                 # every property (2 cases) and every repro, about 1 min
 bb run.bb --cases 40 -k wayland     # one property, about 6 min
 bb run.bb repro repros/ipc-idle-lockout.json --times 3</pre>
 <p>Properties: <code>smoke</code>, <code>wayland_clients_under_netem</code>, <code>ipc_under_netem</code>, <code>everything_under_netem</code>, <code>ipc_replies_arrive_whole</code>, <code>ipc_serves_with_idle_peers</code>, <code>ipc_burst_is_served</code>, <code>mass_disconnect_converges</code>, <code>no_growth_over_laps</code>. A failing case is written to /tmp/vela-netem-out as JSON for <code>repro</code>. <code>--backend kernel</code> needs a kernel with netem (guix-builder), and vela would have to be built there first. I only ran the backend itself there, against an echo server.</p>
