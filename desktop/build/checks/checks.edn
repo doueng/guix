@@ -11,6 +11,12 @@
    :paths ["modules/**" "desktop/system.scm" "desktop/system-facts.scm" "channels.scm"]
    :checks ["make lint"]
    :slow ["make build"]}
+  {:name "vela session"
+   ;; vela's SDDM session records how vela ended, its stderr and its core (T311).
+   :paths ["desktop/build/vela/**" "modules/engstrand/packages/vela.scm"]
+   :checks ["bb desktop/build/vela/session-test.bb"]
+   ;; Hidden display: the built package's session runs vela --nested, Chrome opens from the launcher.
+   :slow ["bb desktop/build/vela/session-test.bb --e2e"]}
   {:name "guix home"
    :paths ["modules/engstrand/features/**" "desktop/home.scm"]
    :slow ["make build NAME=home"]}
