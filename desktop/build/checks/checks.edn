@@ -21,9 +21,12 @@
    ;; Live: the installed Home's value, through cljsh -c nmtui; needs make home.
    :slow ["bb desktop/build/home/newt-colors-test.bb --live"]}
   {:name "home shepherd check"
-   :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm"]
-   :checks ["make lint" "bb desktop/build/home/check-shepherd.bb ~/.guix-home"]
-   :slow ["make build NAME=home"]}
+   :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm" "modules/engstrand/features/desktop.scm"]
+   :checks ["make lint" "bb desktop/build/home/check-shepherd.bb ~/.guix-home"
+            ;; The session bus survives a quick re-login (T311).
+            "bb desktop/build/home/session-bus-test.bb"]
+   ;; Live: the installed Home's dbus service, in a throwaway Shepherd; needs make home.
+   :slow ["make build NAME=home" "bb desktop/build/home/session-bus-test.bb ~/.guix-home"]}
   {:name "remote builder"
    :paths ["modules/engstrand/system/builder.scm" "modules/engstrand/system/builder-keys.scm" "modules/engstrand/builder/**"
            "desktop/builder.scm" "desktop/bin/builder-prebuild" "desktop/build/builder/**"
@@ -158,7 +161,7 @@
    :checks ["make lint" "bb desktop/build/chrome-guard/guard.bb --self-test"]
    :slow ["bb desktop/build/chrome-guard/guard.bb"]}
   {:name "chrome launch"
-   :paths ["desktop/bin/{chrome-unified,palette,keyleader}" "desktop/configs/keybindings/leader.edn"
+   :paths ["desktop/bin/{chrome-unified,palette,keyleader}" "desktop/configs/keybindings/{leader,bindings}.edn"
            "desktop/build/keybindings/chrome-launch-e2e.bb"]
    :slow ["bb desktop/build/keybindings/chrome-launch-e2e.bb"]}
   {:name "chrome fullscreen"

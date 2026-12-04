@@ -3,6 +3,7 @@
   #:use-module (engstrand features packages)
   #:use-module (engstrand features shepherd)
   #:use-module (engstrand packages bluetui)
+  #:use-module (engstrand packages assets)
   #:use-module (engstrand packages ghostty)
   #:use-module (engstrand packages hex)
   #:use-module (engstrand packages vela)
@@ -11,6 +12,7 @@
   #:use-module (gnu home services shepherd)
   #:use-module (gnu home services xdg)
   #:use-module (gnu packages)
+  #:use-module (gnu packages glib)
   #:use-module (guix gexp)
   #:use-module (gnu services)
   #:use-module (gnu services desktop)
@@ -114,6 +116,46 @@ MimeType=text/markdown;text/x-markdown;
            "Record the Wayland clipboard history with cliphist."
            #:respawn-delay 5))))
 
+;; Guix's home-dbus-service-type, except that start first kills a previous
+;; login's dbus-daemon on the same socket. At a quick re-login the old Home
+;; Shepherd stopped its bus after the new one had started, and the old daemon
+;; deleted the shared socket file on exit: the new bus ran unreachable, and
+;; flatpak Chrome would not start from the launcher (T311). The procedure is
+;; desktop/build/home/session-bus.scm, tested by session-bus-test.bb there.
+(define (home-session-dbus-shepherd-services _)
+  (list (shepherd-service
+         (documentation "Run the session D-Bus daemon, after killing a previous login's on its socket.")
+         (provision '(dbus))
+         (modules '((shepherd support)))
+         (start #~(let ((clear-stale-buses!
+                         (primitive-load #$(package-asset "desktop/build/home/session-bus.scm")))
+                        (socket (string-append (or (getenv "XDG_RUNTIME_DIR")
+                                                   (format #f "/run/user/~a" (getuid)))
+                                               "/bus")))
+                    (lambda args
+                      (clear-stale-buses! socket)
+                      (apply (make-forkexec-constructor
+                              (list #$(file-append dbus "/bin/dbus-daemon")
+                                    "--nofork" "--session"
+                                    (string-append "--address=unix:path=" socket))
+                              #:environment-variables
+                              (cons "DBUS_VERBOSE=1" (default-environment-variables))
+                              #:log-file (string-append %user-log-dir "/dbus.log"))
+                             args))))
+         (stop #~(make-kill-destructor)))))
+
+(define home-session-dbus-service-type
+  (service-type
+   (name 'home-session-dbus)
+   (extensions
+    (list (service-extension home-shepherd-service-type
+                             home-session-dbus-shepherd-services)
+          (service-extension home-environment-variables-service-type
+                             (const '(("DBUS_SESSION_BUS_ADDRESS"
+                                       . "unix:path=${XDG_RUNTIME_DIR:-/run/user/$UID}/bus"))))))
+   (default-value #f)
+   (description "Run the session D-Bus daemon, safe across a quick re-login.")))
+
 (define (feature-familiar-desktop)
   (feature-package-set
    'familiar-desktop
@@ -121,7 +163,7 @@ MimeType=text/markdown;text/x-markdown;
    #:system-packages %desktop-system-packages
    #:system-services (list (service bluetooth-service-type
                                     (bluetooth-configuration (auto-enable? #t))))
-   #:home-services (list (service home-dbus-service-type)
+   #:home-services (list (service home-session-dbus-service-type)
                          (service home-pipewire-service-type
                                   (home-pipewire-configuration
                                    (pipewire-debug "W")

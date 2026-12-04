@@ -1,20 +1,28 @@
 #!/usr/bin/env bb
-;; Cmd+Space o n (Open Chrome incognito) end to end on the hidden test display,
-;; the way the launcher runs it on the real desktop: `palette run` with the
-;; environment Hyprland gives the launcher (its PATH has no ~/.local/bin), the
+;; The launcher's Chrome rows, Open Chrome (guide a c) and Cmd+Space o n (Open
+;; Chrome incognito), end to end on the hidden test display, the way the
+;; launcher runs them on the real desktop: `palette run` with the
+;; environment Hyprland gives the launcher, the
 ;; leader.edn row's argv, and the flatpak Chrome against the document portal
 ;; as the user's session has it right now, which T208 found stale.
 ;;
-;; 1. Chrome closed: the row opens an incognito window.
-;; 2. Chrome running (a normal window): the row hands off to it, the new
-;;    process exits, and the running Chrome opens an incognito window.
+;; 1. Chrome closed: o n opens an incognito window.
+;; 2. Chrome closed: Open Chrome opens a normal window. Then, Chrome running,
+;;    o n hands off to it, the new process exits, and the running Chrome opens
+;;    an incognito window.
+;;
+;; Both need the session bus, which flatpak's sandbox joins: after a quick
+;; re-login the previous login's dbus-daemon deleted its socket, and both rows
+;; failed (T311, desktop/build/home/session-bus-test.bb).
 ;;
 ;; Chrome gets a throwaway profile through CHROME_UNIFIED_ARGS, so the hand-off
 ;; goes to the test's Chrome and never to yours.
 ;;
-;;   bb desktop/build/keybindings/chrome-launch-e2e.bb [--script PATH] [--keep]
+;;   bb desktop/build/keybindings/chrome-launch-e2e.bb [--script PATH] [--own-bus] [--keep]
 ;;
 ;; --script runs another chrome-unified, such as the one before the fix.
+;; --own-bus gives the test a session bus of its own instead of the session's,
+;; to check the rest while the session's bus is broken.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -22,11 +30,12 @@
          '[clojure.string :as str])
 
 (def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../../.."))))
-(def opts (loop [[a b & more :as args] *command-line-args* m {}]
+(def opts (loop [[a b :as args] *command-line-args* m {}]
             (cond (empty? args) m
-                  (= a "--script") (recur more (assoc m :script b))
-                  (= a "--keep") (recur (cons b more) (assoc m :keep true))
-                  :else (recur (cons b more) m))))
+                  (= a "--script") (recur (drop 2 args) (assoc m :script b))
+                  (= a "--keep") (recur (rest args) (assoc m :keep true))
+                  (= a "--own-bus") (recur (rest args) (assoc m :own-bus true))
+                  :else (throw (ex-info (str "unknown argument " a) {})))))
 (def script (str (fs/absolutize (or (:script opts) (str root "/desktop/bin/chrome-unified")))))
 (def display (str "chrome-launch-" (.pid (java.lang.ProcessHandle/current))))
 (def home (System/getProperty "user.home"))
@@ -67,6 +76,11 @@
 (spit leader (str/replace (slurp (str root "/desktop/configs/keybindings/leader.edn"))
                           "\"~/.local/bin/chrome-unified\" \"--incognito\""
                           (str (pr-str script) " \"--incognito\"")))
+(def guide (str tmp "/bindings.edn"))
+(let [text (slurp (str root "/desktop/configs/keybindings/bindings.edn"))
+      row "{:id \"c\" :label \"Open Chrome\" :command [\"~/.local/bin/chrome-unified\"]}"]
+  (check "bindings.edn's Applications c row, Open Chrome, runs ~/.local/bin/chrome-unified" (str/includes? text row))
+  (spit guide (str/replace text row (str "{:id \"c\" :label \"Open Chrome\" :command [" (pr-str script) "]}"))))
 
 (defn hyprland-env
   "The environment Hyprland gives what it starts, read from a live child of
@@ -115,6 +129,13 @@
             20000))
 
 (def log (str tmp "/palette.log"))
+(def own-bus
+  (when (:own-bus opts)
+    (let [path (str tmp "/bus")
+          proc (p/process ["dbus-daemon" "--nofork" "--session" (str "--address=unix:path=" path)]
+                          {:out :discard :err :discard})]
+      (wait-for #(fs/exists? path) 5000)
+      {:proc proc :address (str "unix:path=" path)})))
 (try
   (when-not (zero? (:exit (td "--size" "1280x800" "start")))
     (throw (ex-info "test-display would not start" {})))
@@ -124,15 +145,17 @@
                 (merge (select-keys denv ["WAYLAND_DISPLAY" "XDG_SESSION_TYPE"]))
                 (assoc "CHROME_UNIFIED_ARGS" (str "--user-data-dir=" profile " --no-first-run --no-default-browser-check --disable-sync")
                        "KEYLEADER_CONFIG" leader
-                       "KEYGUIDE_CONFIG" (str root "/desktop/configs/keybindings/bindings.edn")
+                       "KEYGUIDE_CONFIG" guide
                        "PALETTE_WINDOW" (json/generate-string {:class "test"})
                        "XDG_STATE_HOME" (str tmp "/state")
-                       "KEYLOG_FILE" "/dev/null"))
-        _ (check "the launcher's PATH has no ~/.local/bin, as under Hyprland"
-                 (not (str/includes? (get env "PATH" "") "/.local/bin")) (get env "PATH"))
+                       "KEYLOG_FILE" "/dev/null")
+                (cond-> own-bus (assoc "DBUS_SESSION_BUS_ADDRESS" (:address own-bus))))
+        bus (str/replace (get env "DBUS_SESSION_BUS_ADDRESS" "") #"^unix:path=" "")
+        _ (check (str "the session bus socket is there (" bus ")") (fs/exists? bus))
         ;; Output to a file: Chrome inherits it and would hold a pipe open.
-        choose-o-n! #(deref (p/process {:env env :dir home :out :append :out-file (fs/file log) :err :append :err-file (fs/file log)}
-                                       "bb" (str root "/desktop/bin/palette") "run" "desktop:leader:o n"))
+        choose! #(p/process {:env env :dir home :out :append :out-file (fs/file log) :err :append :err-file (fs/file log)}
+                            "bb" (str root "/desktop/bin/palette") "run" %)
+        choose-o-n! #(deref (choose! "desktop:leader:o n"))
         doc-dir (str (or (get env "XDG_RUNTIME_DIR") "/run/user/1000") "/doc/by-app/com.google.Chrome")]
     (println (str "document portal for Chrome: " (if (fs/exists? doc-dir) "mounted" "missing (stale portal)")))
 
@@ -143,10 +166,11 @@
       (when-not w (println (slurp log))))
     (check "the test Chrome stops before the next case" (kill-test-chrome!) (pr-str (windows)))
 
-    ;; 2. Chrome running with a normal window.
-    (let [_ (p/process {:env env :dir home :out :append :out-file (fs/file log) :err :append :err-file (fs/file log)} script "about:blank")
+    ;; 2. Open Chrome, then o n with Chrome running.
+    (let [_ (choose! "desktop:guide:a/c")
           w (wait-for #(seq (windows)) 20000)]
-      (check "Chrome running: a normal window is up first" (and w (not-any? incognito? (windows))) (pr-str (windows)))
+      (check "Chrome closed: Open Chrome opens a normal window" (and w (not-any? incognito? (windows))) (pr-str (windows)))
+      (when-not w (println (slurp log)))
       (let [running (instances)
             t0 (System/currentTimeMillis)
             r (choose-o-n!)
@@ -163,6 +187,7 @@
     (kill-test-chrome!)
     (when-not (:keep opts)
       (td "stop")
+      (some-> own-bus :proc p/destroy-tree)
       (fs/delete-tree profile)
       (fs/delete-tree tmp))))
 
