@@ -14,7 +14,13 @@ from .shaper import CLEAN, KernelNetem, Profile, Shaper
 from .vela import CtlTimeout, Sentinel, Vela, ctl
 
 RESPONSIVE_S = 1.0      # a clean-path vela ctl must answer within this
-FRAME_GAP_S = 1.0       # the sentinel must get a frame callback at least this often
+FRAME_GAP_S = 1.0       # the shown sentinel must get a frame callback at least this often
+
+# Bring the sentinel on screen the way the person would: focus it (which
+# switches to its workspace, its tab, and ends a fullscreen that covers it).
+REVEAL_SENTINEL = ('(let [s (some #(when (= "netem.sentinel" (:class %)) %) (vela.main/windows))]'
+                   ' (when s (vela.main/focus! (:id s))) :ok)')
+
 FD_SLACK = 6            # fds vela may keep above its baseline after everything heals
 # One run's high-water mark; growth across laps is checked by laps(). vela's
 # fastbb heap grows to 128 MB under a burst of window maps (132 windows: 86 ->
@@ -484,9 +490,25 @@ class World:
                 c.auto = True
         self.pump(0.5)
         problems = []
-        gap = self.sentinel.max_gap(self.t0)
+        # vela sends no frame callbacks to a window it does not show (a
+        # workspace away, a background tab, under a fullscreen window), as
+        # other compositors do. So show the sentinel, then its frames must
+        # flow again.
+        try:
+            r = self.vela.ctl(REVEAL_SENTINEL, timeout=2.0)
+            if r != ':ok':
+                problems.append(f'could not show the sentinel: {r[:200]}')
+        except (CtlTimeout, OSError) as e:
+            problems.append(f'could not show the sentinel: {e}')
+        shown = time.monotonic()
+        self.pump(FRAME_GAP_S + 0.2)
+        gap = self.sentinel.max_gap(shown)
         if gap > FRAME_GAP_S:
-            problems.append(f'frames stalled: the sentinel waited {gap:.2f}s for a frame callback')
+            try:
+                st = self.vela.ctl('[(vela.main/active-workspace) (vela.main/focused) (:ws-fullscreen @vela.main/wm) (mapv :id (:windows (vela.state/solve-active @vela.main/wm)))]', timeout=2.0)
+            except (CtlTimeout, OSError) as e:
+                st = f'<ctl failed: {e}>'
+            problems.append(f'frames stalled: the shown sentinel waited {gap:.2f}s for a frame callback; vela [workspace focused fullscreen shown]: {st[:300]}')
         # A fresh client through the healed shaped path must map a window,
         # and a fresh shaped ctl must answer.
         try:

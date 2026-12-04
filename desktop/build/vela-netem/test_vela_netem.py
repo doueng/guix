@@ -6,7 +6,7 @@ drawn list of actions, then heals the network and checks that vela
 
   * never exits (probed after every action),
   * answers a clean-path vela ctl within RESPONSIVE_S,
-  * keeps sending a well-behaved client frame callbacks (FRAME_GAP_S),
+  * keeps sending a well-behaved client it shows frame callbacks (FRAME_GAP_S),
   * converges once healed: a new client maps, shaped ctl answers, the window
     list is the sentinel alone, no dropped events,
   * keeps its fd count and RSS near the baseline.
