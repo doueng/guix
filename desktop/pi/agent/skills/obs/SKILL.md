@@ -11,11 +11,12 @@ for JSON. Times in the output are UTC instants. Ages are `30s`, `10m`, `2h`,
 
 ## Memory and CPU
 
-The obs-collector Shepherd timer samples once a minute into
+The obs-collector service samples once a minute into
 ~/.local/state/obs/obs.db: the host (available memory, swap, CPU %, load,
-battery, system and heatpipe power, hottest sensor) and each process that
-holds 20 MB or more or used 100 ms of CPU, at most 40, under a label such as
-`bbh acp W330`, `bbh sandbox`, `chrome renderer`, `emacs bbh-super`.
+battery, system and heatpipe power, hottest sensor, memory pressure) and each
+process that holds 20 MB or more or used 100 ms of CPU, at most 40, under a
+label such as `bbh acp W330`, `bbh sandbox`, `chrome renderer`, `emacs
+bbh-super`, with its command line once (scrubbed of secrets, 120 characters).
 
 ```bash
 obs now                                  # live, needs no collector
@@ -24,7 +25,14 @@ obs mem --since today --top 10           # per label: peak, mean, now, swap, whe
 obs mem --label 'bbh sandbox' --since 1d --bucket 1h   # one label over time
 obs cpu --since 1h --by group            # CPU seconds and share of one core
 obs host --since 1d --bucket 1h          # memory, swap, CPU, temperature, power, battery
+obs pressure --since 6h --bucket 10m     # swap in/out, major faults, reclaim stalls, refaults, zram's RAM, PSI, kills
+obs cmdline --label nvim                 # which nvim, pytest or java that was (--pid P)
 ```
+
+Pressure is the change per minute of /proc/vmstat counters: `allocstall`
+(a process had to reclaim memory itself, so it stalled), `scan-direct`,
+`refault` (thrashing), `majflt`, swap traffic, and `psi-*` stall seconds once
+the kernel has PSI (CONFIG_PSI, T322).
 
 Memory is PSS (shared pages split fairly, so labels add up); root's processes
 show RSS, since only root may read their smaps. A label sums its processes in
@@ -41,13 +49,16 @@ obs logs --source wireplumber --since 1h --grep 'error|fail' -n 50
 obs events --since 2h --kind 'worker|ask' --thread T243   # bbh super's event log
 obs kills --since 1w                             # earlyoom's kills by day and label (--list: each, with memory then)
 obs crashes --since 1w                           # Home services that crashed or were disabled, per day
+obs alert --list                                 # the notifications obs sent: kills, crash loops, builder
 ```
 
 Sources: `shepherd` and one per Home service log (~/.local/state/shepherd/*.log,
 ~/.local/state/*.log), `hyprland` (this login, no timestamps, so `--since`
 only checks the file changed), `rex`, `chrome` (no dates), `bbh-jobs`,
-`earlyoom-kills`, and `system:messages`, `system:guix-daemon` and the other
-/var/log files, which are root only: obs says so, and you ask the person.
+`earlyoom-kills`, `system-public` (the offload, DNS and earlyoom lines of the
+root-only logs, copied by the root helper), and `system:messages`,
+`system:guix-daemon` and the other /var/log files, which are root only: obs
+says so, and you ask the person.
 Untimed lines take the time before.
 
 ## Why was it slow: spans
@@ -63,9 +74,11 @@ obs trace --id TRACE                       # one turn's tree: its llm and tool s
 |---|---|---|
 | `bbh.turn`, `bbh.llm`, `bbh.tool` | each conversation's runs.jsonl | a turn, its model calls and its sandbox calls; `:attrs :conversation` is `router` or `super-W330` |
 | `bbh.worker` | super.db events | a Worker from prepared to finished, `running` until then |
-| `make-switch`, `make-home`, `make-refresh` | the Makefile | `unfinished` when a step failed before the end |
+| `make-switch`, `make-home`, `make-system` | desktop/build/switch/switch.bb | `error` with `:failed-step` and `:exit`; `incomplete` with no `ms` and its `:last-step` when the run died (`unfinished` before T322: ignore its ms) |
+| `heavy.wait`, `heavy.hold` | the heavy-job slot (bbh.heavy) | a wait (`ok` or `timeout`, `:holder`) and a hold (`:who`, `:cmd`, `:exit`, `:capped` under the memory cap) |
 | `stale.refresh-fix` | desktop/bin/stale | each fix refresh ran, with its component |
-| `ghostty-rex.key-to-output` | the ghostty-rex client | per minute of typing: count, p50, p90, max ms from a key to the pane's next output |
+| `ghostty-rex.key-to-frame` | rexg-panes | per minute of typing: count, p50, p90, max ms from a key to the frame showing its answer |
+| `ghostty-rex.key-to-output` | the old bb client, until 27 Nov | the same to the pane's next output, without the paint |
 
 To time your own code, append a span: in bb, `(obs.span/with-span "name"
 {:k v} body)` with desktop/lib on the classpath; in Make or a shell,

@@ -71,6 +71,11 @@
                 (:landed fin) (assoc :landed (:landed fin))
                 (:reason fin) (assoc :reason (str (:reason fin))))})))
 
+(def incomplete?
+  "Statuses of runs that never recorded their end: incomplete, or unfinished
+  as older Make spans say. Their ms says nothing."
+  #{"incomplete" "unfinished"})
+
 (defn select
   "Spans matching NAME (a regex string), since SINCE-MS, at least SLOW-MS long,
   newest last, at most N."
@@ -79,7 +84,7 @@
     (->> spans
          (filter #(and (or (nil? re) (re-find re (str (:name %))))
                        (or (nil? since-ms) (some-> (:start %) ms-of (>= since-ms)))
-                       (or (nil? slow-ms) (>= (or (:ms %) 0) slow-ms))))
+                       (or (nil? slow-ms) (and (not (incomplete? (:status %))) (>= (or (:ms %) 0) slow-ms)))))
          (sort-by :start)
          (take-last n)
          vec)))
@@ -94,14 +99,16 @@
     (vec (mapcat #(walk % 0) (filter #(or (nil? (:parent %)) (not (ids (:parent %))) (= (:parent %) (:id %))) mine)))))
 
 (defn summarize
-  "Per span name: count, p50, p90 and max ms."
+  "Per span name: count, p50, p90 and max ms of the runs that ended, and how
+  many never did."
   [spans]
   (->> (group-by :name spans)
        (map (fn [[n ss]]
-              (let [v (vec (sort (keep :ms ss)))
+              (let [v (vec (sort (keep :ms (remove (comp incomplete? :status) ss))))
                     at (fn [q] (when (seq v) (v (min (dec (count v)) (int (* q (count v)))))))]
-                {:name n :count (count ss) :p50-ms (at 0.5) :p90-ms (at 0.9) :max-ms (peek v)
-                 :errors (count (remove #(#{"ok" "done" "running" nil} (:status %)) ss))})))
+                (cond-> {:name n :count (count ss) :p50-ms (at 0.5) :p90-ms (at 0.9) :max-ms (peek v)
+                         :errors (count (remove #(or (#{"ok" "done" "running" nil} (:status %)) (incomplete? (:status %))) ss))}
+                  (some (comp incomplete? :status) ss) (assoc :incomplete (count (filter (comp incomplete? :status) ss)))))))
        (sort-by (comp - :count))
        vec))
 

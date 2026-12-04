@@ -61,10 +61,13 @@
 
 (def trace (span/new-id))
 (def root-id (span/new-id))
+(def span-name (case mode :system "make-system" :home "make-home" "make-switch"))
+(def failed-step (atom nil))
 
 (defn step
   "Run F as span switch.NAME under this switch's trace, printing how long it took."
   [name f]
+  (span/step! span-name name)
   (let [start (System/currentTimeMillis) t0 (System/nanoTime)
         done (fn [status attrs]
                (let [ms (quot (- (System/nanoTime) t0) 1000000)]
@@ -72,7 +75,10 @@
                                {:status status :trace trace :parent root-id :attrs attrs})
                  (binding [*out* *err*] (println (format "switch: %s %.1f s" name (/ ms 1000.0))))))]
     (try (let [r (f)] (done "ok" (when (map? r) (select-keys r [:skipped :system]))) r)
-         (catch Throwable e (done "error" {:error (ex-message e)}) (throw e)))))
+         (catch Throwable e
+           (swap! failed-step #(or % name))
+           (done "error" (cond-> {:error (ex-message e)} (:exit (ex-data e)) (assoc :exit (:exit (ex-data e)))))
+           (throw e)))))
 
 (defn die [& msg]
   (throw (ex-info (str/join " " msg) {:die true})))
@@ -81,7 +87,8 @@
   "Run ARGV with the terminal; throw when it fails."
   [opts & argv]
   (let [{:keys [exit]} @(apply p/process (merge {:inherit true} opts) (map str argv))]
-    (when-not (zero? exit) (die (str/join " " argv) "failed with exit" exit))))
+    (when-not (zero? exit)
+      (throw (ex-info (str (str/join " " argv) " failed with exit " exit) {:die true :exit exit})))))
 
 (defn out!
   "Run ARGV, its stderr on the terminal; return its trimmed stdout or throw."
@@ -349,13 +356,20 @@
                        (die "the switch took down work in progress (above)")))))
 
 (when (= *file* (System/getProperty "babashka.file"))
-  (let [span-name (case mode :system "make-system" :home "make-home" "make-switch")
-        start (System/currentTimeMillis)
+  ;; Marked open first, so a run killed before its end is recorded as
+  ;; incomplete (no duration) by the next run or obs trace, not lost.
+  (span/open! span-name {:trace trace :id root-id})
+  (let [error (atom nil)
         status (try (main) "ok"
                     (catch clojure.lang.ExceptionInfo e
+                      (reset! error e)
                       (if (:die (ex-data e))
                         (do (binding [*out* *err*] (println "switch:" (ex-message e))) "error")
-                        (throw e))))]
-    (span/record! span-name start (- (System/currentTimeMillis) start)
-                  {:status status :trace trace :id root-id})
+                        (do (span/close! span-name "error" {:failed-step @failed-step :error (ex-message e)})
+                            (throw e)))))]
+    (span/close! span-name status
+                 (when-let [e @error]
+                   (cond-> {:error (ex-message e)}
+                     @failed-step (assoc :failed-step @failed-step)
+                     (:exit (ex-data e)) (assoc :exit (:exit (ex-data e))))))
     (System/exit (if (= status "ok") 0 1))))

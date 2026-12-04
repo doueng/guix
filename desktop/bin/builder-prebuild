@@ -63,9 +63,14 @@
       (fs/delete f)
       (fs/create-sym-link f (str checkouts-dir "/" proj (or tail ""))))))
 
-(defn push-and-build []
-  (let [rev (out {:dir @repo} "jj log --no-graph -r @ -T commit_id")
-        git-dir (out {:dir @repo} "jj git root")
+(defn push!
+  "Push REVSET (default @) and the local channels and checkouts it needs to the
+  builder as its prebuild ref, which the nightly builds; returns the commit.
+  QUIET? (from a timer) leaves working copies unsnapshotted."
+  [& [revset quiet?]]
+  (let [jj (if quiet? ["jj" "--ignore-working-copy"] ["jj"])
+        rev (apply out {:dir @repo} (concat jj ["log" "--no-graph" "-r" (or revset "@") "-T" "commit_id"]))
+        git-dir (apply out {:dir @repo} (concat jj ["git" "root"]))
         push (fn [git-dir refspec]
                (p/shell {:extra-env {"GIT_SSH_COMMAND" ssh-cmd}}
                         "git" (str "--git-dir=" git-dir) "push" "--force" "--quiet"
@@ -74,7 +79,7 @@
     (push git-dir (str rev ":refs/heads/prebuild"))
     (doseq [[name path commit] (local-channels (slurp (str @repo "/channels.scm")))]
       (println "channel" name commit "from" path)
-      (push (out {:dir path} "jj git root") (str commit ":refs/heads/channel-" name)))
+      (push (apply out {:dir path} (concat jj ["git" "root"])) (str commit ":refs/heads/channel-" name)))
     (doseq [[var name] (checkouts (str @repo "/modules"))
             :let [src (or (System/getenv var) (str home "/projects/" name))]
             :when (fs/directory? src)
@@ -82,6 +87,12 @@
             :when (and c-git c-rev)]
       (println "checkout" name (subs c-rev 0 (min 12 (count c-rev))) "from" src)
       (push c-git (str c-rev ":refs/heads/checkout-" name)))
+    rev))
+
+(defn push-and-build
+  "push! REVSET, then build it on the builder now."
+  [& [revset]]
+  (let [rev (push! revset)]
     (let [{:keys [exit]} (apply p/shell {:continue true}
                                 (ssh-prebuild "prebuild" "run" rev))]
       (when-not (zero? exit)
@@ -160,35 +171,93 @@
                                   (ssh-prebuild "prebuild" "status"))]
     (if (zero? exit) {:status (parse-status out)} {:unreachable true})))
 
+(def notify-after-hours
+  "A failed prebuild notifies once it has stayed failed this long: the next
+  hourly check after a fix or a newer push often clears it first."
+  3)
+
+(def unreachable-hours "The builder unreachable this long notifies." 2)
+
+(def advance-after-hours
+  "A good build older than this gives way to the line's newest commit."
+  24)
+
+(def renotify-ms "The same builder alert at most this often." (* 6 3600000))
+
+(defn plan
+  "What the hourly check does about STATUS at the Instant NOW, given
+  UNREACHABLE-SINCE (an ISO instant, or nil when the builder answered) and TIP,
+  the newest commit of the person's line: {:line, :notify? and :advance?, to
+  push TIP as the next prebuild rather than retry a broken commit or keep an
+  old one.}"
+  [status now {:keys [unreachable-since tip]}]
+  (if unreachable-since
+    {:line (str "builder prebuild: builder unreachable at " host " since " unreachable-since)
+     :notify? (>= (hours-since now unreachable-since) unreachable-hours)}
+    (let [{:keys [rev state ok? started finished]} status
+          line (alert status now)
+          failed? (or (= state :failed) (false? ok?))]
+      {:line line
+       :notify? (boolean (and line (or (not failed?) (>= (or (hours-since now (or finished started)) 0) notify-after-hours))))
+       :advance? (boolean (and tip status (not= tip rev) (not= state :running)
+                               (or failed? (>= (or (hours-since now finished) 0) advance-after-hours))))})))
+
+(defn line-tip
+  "The newest commit of the person's line: @- of the main checkout, read
+  without snapshotting its working copy."
+  []
+  (try (out {:dir @repo} "jj" "--ignore-working-copy" "log" "--no-graph" "-r" "@-" "-T" "commit_id")
+       (catch Exception _ nil)))
+
 (defn alert-command [args]
-  (let [notify? (some #{"--notify"} args)
-        seen (str home "/.cache/builder-prebuild/notified")
+  (let [notify-flag (some #{"--notify"} args)
+        since-file (str home "/.cache/builder-prebuild/unreachable-since")
+        now (java.time.Instant/now)
         {:keys [status unreachable]} (remote-status)
-        line (when-not unreachable (alert status (java.time.Instant/now)))]
+        unreachable-since (when unreachable
+                            (or (when (fs/exists? since-file) (str/trim (slurp since-file)))
+                                (do (fs/create-dirs (fs/parent since-file)) (spit since-file (str now)) (str now))))
+        _ (when-not unreachable (fs/delete-if-exists since-file))
+        tip (when-not unreachable (line-tip))
+        {:keys [line notify? advance?]} (plan status now {:unreachable-since unreachable-since :tip tip})]
+    (when advance?
+      (try (push! "@-" true)
+           (println "builder prebuild: pushed" (subs tip 0 12) "for the next nightly, instead of" (some-> (:rev status) (subs 0 12)))
+           (catch Exception e (println "builder prebuild: could not push" (subs tip 0 12) ":" (ex-message e)))))
     (cond
-      unreachable (do (println "builder prebuild: builder unreachable at" host) (System/exit 2))
       line (do (println line)
-               (when (and notify? (not= line (when (fs/exists? seen) (slurp seen))))
-                 (p/shell {:continue true} "notify-send" "-u" "critical" "-a" "builder" "Builder prebuild" line)
-                 (fs/create-dirs (fs/parent seen))
-                 (spit seen line))
-               (System/exit 1))
-      :else (do (fs/delete-if-exists seen)
-                (println (ok-line status (java.time.Instant/now)))))))
+               (when (and notify-flag notify?)
+                 (require 'obs.alert)
+                 ((resolve 'obs.alert/notify!) (if unreachable :builder-unreachable :prebuild)
+                  (if unreachable "Builder unreachable" "Builder prebuild") line renotify-ms))
+               (System/exit (if unreachable 2 1)))
+      :else (println (ok-line status now)))))
 
 (def state "/var/lib/prebuild")
 (def bin "/run/current-system/profile/bin")
 (def status-file (str state "/status.edn"))
 (def keep-revisions 3)
 
+(defn error-line
+  "The last line of LOG-TEXT that says what went wrong, for the status."
+  [log-text]
+  (last (filter #(re-find #"(?i)\berror\b|unbound variable|failed|no such file" %)
+                (remove #(str/starts-with? % "$ ") (str/split-lines (or log-text ""))))))
+
 (defn sh!
+  "Run ARGS in the work tree, their output both here (mcron's log) and in LOG.
+  Throws with :cmd and :error-line when they fail."
   ([log & args]
    (let [[extra-env args] (if (map? (first args)) [(first args) (rest args)] [{} args])]
      (println "$" (str/join " " args))
      (spit log (str "$ " (str/join " " args) "\n") :append true)
-     (apply p/shell {:dir (str state "/work")
-                     :extra-env (merge {"PATH" (str bin ":" (System/getenv "PATH"))} extra-env)
-                     :out :inherit :err :inherit} args))))
+     (let [{:keys [exit]} (apply p/shell {:dir (str state "/work") :continue true
+                                          :extra-env (merge {"PATH" (str bin ":" (System/getenv "PATH")) "PREBUILD_LOG" log} extra-env)
+                                          :out :inherit :err :inherit}
+                                 (str bin "/bash") "-c" "\"$@\" 2>&1 | tee -a \"$PREBUILD_LOG\"; exit ${PIPESTATUS[0]}" "bash" args)]
+       (when-not (zero? exit)
+         (throw (ex-info (str (str/join " " args) " failed with exit " exit)
+                         {:cmd args :exit exit :error-line (error-line (slurp log))})))))))
 
 (defn materialize-checkouts!
   "Extract each pushed refs/remotes/origin/checkout-NAME into STATE/checkouts/NAME,
@@ -282,7 +351,8 @@
         (catch Exception e
           (spit status-file (pr-str {:rev rev :state :failed :ok? false :started started :checked checked
                                      :finished (str (java.time.Instant/now)) :log log
-                                     :error (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e))}))
+                                     :error (str (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e))
+                                                 (some->> (:error-line (ex-data e)) (str ": ")))}))
           (die "prebuild failed:" (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e)) "; log" log))))))
 
 (defn nightly []
@@ -298,10 +368,10 @@
 (when (= *file* (System/getProperty "babashka.file"))
   (let [[cmd & args] *command-line-args*]
     (case cmd
-      "build" (push-and-build)
+      "build" (push-and-build (first args))
       "check" (check)
       "alert" (alert-command args)
       "run" (run-prebuild (first args))
       "nightly" (nightly)
       "status" (prn (read-status))
-      (die "usage: builder-prebuild build|check|alert [--notify] (laptop) or run REV|nightly|status (builder)"))))
+      (die "usage: builder-prebuild build [REVSET]|check|alert [--notify] (laptop) or run REV|nightly|status (builder)"))))

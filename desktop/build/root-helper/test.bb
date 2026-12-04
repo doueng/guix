@@ -1,0 +1,90 @@
+#!/usr/bin/env bb
+;; desktop/build/root-helper/root-helper.scm against a fixture tree: one pass
+;; (--once) under --root, as the user, so every file is the user's own.
+;;
+;;   bb desktop/build/root-helper/test.bb
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(def script (str (fs/canonicalize (fs/path (fs/parent *file*) "root-helper.scm"))))
+(def uid (str/trim (:out (p/sh "id" "-u"))))
+(def failures (atom 0))
+
+(defn check [name ok & [detail]]
+  (when-not ok (swap! failures inc))
+  (println (str (if ok "PASS " "FAIL ") name (when (and detail (not ok)) (str " - " detail))))
+  ok)
+
+(defn put [root f s] (let [f (str root f)] (fs/create-dirs (fs/parent f)) (spit f s)))
+
+(defn proc! [root pid argv env & [adj]]
+  (put root (str "/proc/" pid "/cmdline") (str (str/join "\u0000" argv) "\u0000"))
+  (put root (str "/proc/" pid "/environ") (str (str/join "\u0000" env) "\u0000"))
+  (put root (str "/proc/" pid "/oom_score_adj") (str (or adj 0) "\n")))
+
+(defn run! [root & args]
+  (apply p/sh "guile" "--no-auto-compile" script "--once" "--root" root "--uid" uid "--heavy-max" "1000" args))
+
+(defn adj [root pid] (str/trim (slurp (str root "/proc/" pid "/oom_score_adj"))))
+
+(let [root (str (fs/create-temp-dir {:prefix "root-helper-test-"}))]
+  (proc! root 100 ["bb" "-Xmx128m" "--config" "/x/bb.edn" "-m" "bbh.main" "super" "serve"] ["HOME=/h"])
+  (proc! root 101 ["bb" "/home/u/guix/desktop/bin/bbh" "super" "serve"] [])
+  (proc! root 102 ["bb" "-m" "bbh.main" "acp" "--id" "router"] ["BBH_ROLE=router"])
+  (proc! root 103 ["/lib/ld-linux-aarch64.so.1" "--argv0" "/n/claude-agent-sdk/claude" "-p"] ["BBH_ROLE=router"])
+  (proc! root 104 ["bb" "-m" "bbh.main" "acp" "--id" "super-W1"] ["BBH_ROLE=worker"])
+  (proc! root 105 ["/lib/ld-linux-aarch64.so.1" "--argv0" "/n/claude" "-p"] [])
+  (proc! root 106 ["bb" "-e" "(nrepl)"] ["BBH_ROLE=router"])
+  (proc! root 107 ["bb" "-m" "bbh.main" "super" "serve"] [] -900)
+  (proc! root 108 ["python" "-m" "pytest"] [])
+  (put root "/sys/fs/cgroup/cgroup.subtree_control" "")
+  (put root "/run/root-helper/requests/heavy-108" "")
+  (put root "/run/root-helper/requests/heavy-999" "")
+  (put root "/run/root-helper/requests/junk" "")
+  (put root "/sys/fs/cgroup/heavy/job-56/cgroup.events" "populated 1\nfrozen 0\n")
+  (put root "/var/log/messages" (str "Dec  4 13:54:00 localhost guix-daemon[1]: offload: cannot connect to guix-builder\n"
+                                      "Dec  4 13:54:01 localhost kernel: usb 1-1: new device\n"
+                                      "Dec  4 13:54:02 localhost NetworkManager[2]: dns: could not set global DNS\n"))
+  (put root "/var/log/earlyoom.log" (str "mem avail:  1200 of 15000 MiB\n"
+                                         "low memory! at or below SIGTERM limits\n"
+                                         "sending SIGTERM to process 42 uid 1000 \"python\": badness 600\n"))
+  (let [{:keys [exit err out]} (run! root)]
+    (check "one pass exits 0" (zero? exit) (str out err))
+    (check "the controller gets -500 (bbh.main form)" (= "-500" (adj root 100)))
+    (check "the controller gets -500 (desktop/bin/bbh form, before its exec)" (= "-500" (adj root 101)))
+    (check "the Router's bbh acp gets -500" (= "-500" (adj root 102)))
+    (check "the Router's Claude Code gets -500" (= "-500" (adj root 103)))
+    (check "a Worker's bbh acp is left alone" (= "0" (adj root 104)))
+    (check "a Claude Code without the Router's role is left alone" (= "0" (adj root 105)))
+    (check "the Router's REPL sandbox is left alone" (= "0" (adj root 106)))
+    (check "a lower adj is not raised" (= "-900" (adj root 107)))
+    (check "memory is enabled for the root's children" (str/includes? (slurp (str root "/sys/fs/cgroup/cgroup.subtree_control")) "memory"))
+    (check "the heavy cgroup gets its cap" (= "1000" (str/trim (slurp (str root "/sys/fs/cgroup/heavy/memory.max")))))
+    (check "a heavy request moves the pid into its own job cgroup"
+           (= "108" (str/trim (slurp (str root "/sys/fs/cgroup/heavy/job-108/cgroup.procs")))))
+    (check "a job's OOM kills the whole job" (= "1" (slurp (str root "/sys/fs/cgroup/heavy/job-108/memory.oom.group"))))
+    (check "a request for a missing pid makes no cgroup" (not (fs/exists? (str root "/sys/fs/cgroup/heavy/job-999"))))
+    (check "every request file is consumed" (empty? (fs/list-dir (str root "/run/root-helper/requests"))))
+    (check "a populated job cgroup stays" (fs/exists? (str root "/sys/fs/cgroup/heavy/job-56")))
+    (let [log (slurp (str root "/var/log/root-helper/system.log"))]
+      (check "offload and DNS lines are copied" (and (str/includes? log "messages: Dec  4 13:54:00 localhost guix-daemon[1]: offload")
+                                                    (str/includes? log "could not set global DNS")) log)
+      (check "other lines are not" (not (str/includes? log "usb 1-1")) log)
+      (check "earlyoom's kills are copied, its minute reports are not"
+             (and (str/includes? log "earlyoom.log: sending SIGTERM") (not (str/includes? log "mem avail"))) log)
+      (check "the copy is readable by everyone"
+             (= "644" (str/trim (:out (p/sh "stat" "-c" "%a" (str root "/var/log/root-helper/system.log"))))))
+      (spit (str root "/var/log/messages") "Dec  4 14:00:00 localhost NetworkManager[2]: dns: second\n" :append true)
+      (run! root)
+      (let [log2 (slurp (str root "/var/log/root-helper/system.log"))]
+        (check "a second pass copies only new lines"
+               (and (= 1 (count (re-seq #"offload" log2))) (str/includes? log2 "dns: second")) log2))
+      (spit (str root "/var/log/messages") "Dec  4 15:00:00 localhost NetworkManager[2]: dns: after rotation\n")
+      (run! root)
+      (check "a rotated (shorter) log is read from its start"
+             (str/includes? (slurp (str root "/var/log/root-helper/system.log")) "after rotation"))))
+  (fs/delete-tree root))
+
+(println (if (zero? @failures) "root-helper: all passed" (str "root-helper: " @failures " failed")))
+(System/exit (if (zero? @failures) 0 1))

@@ -50,6 +50,72 @@
     {:mem-total-kb (m "MemTotal") :mem-avail-kb (m "MemAvailable")
      :swap-used-kb (when (m "SwapTotal") (- (m "SwapTotal") (m "SwapFree" 0)))}))
 
+(def vmstat-keys
+  "Counters of /proc/vmstat that show memory pressure without PSI, as the keys
+  a sample keeps: swap traffic (pages), major faults, direct reclaim (the
+  allocating process does the work, so it stalls), refaults (pages read back
+  soon after eviction: thrashing) and the kernel's own OOM kills."
+  {"pswpin" :swap-in-pages "pswpout" :swap-out-pages "pgmajfault" :majflt
+   "allocstall" :allocstall "pgscan_direct" :scan-direct
+   "workingset_refault" :refault "oom_kill" :oom-kill})
+
+(defn vmstat
+  "The pressure counters of /proc/vmstat TEXT, cumulative since boot. Counters
+  the kernel splits by zone or type (allocstall_normal, workingset_refault_anon)
+  are summed under their prefix."
+  [text]
+  (reduce (fn [m [_ k v]]
+            (if-let [kw (or (vmstat-keys k) (some (fn [[p kw]] (when (str/starts-with? k (str p "_")) kw)) vmstat-keys))]
+              (update m kw (fnil + 0) (parse-long v))
+              m))
+          {} (re-seq #"(?m)^(\w+) (\d+)$" (or text ""))))
+
+(defn deltas
+  "Counter increases from BEFORE to AFTER, per key both have; nil after a
+  reset (a reboot), so a sample never shows a negative rate."
+  [before after]
+  (when (and (seq before) (seq after))
+    (into {} (for [[k v] after :let [b (get before k)] :when (and b (>= v b))] [k (- v b)]))))
+
+(defn zram
+  "{:zram-orig-kb :zram-used-kb} from /sys/block/zram0/mm_stat TEXT: what swap
+  holds, and the RAM it really costs."
+  [text]
+  (let [[orig _compr used] (some->> (str/split (str/trim (or text "")) #"\s+") (take 3) (map parse-long))]
+    (when (and orig used) {:zram-orig-kb (quot orig 1024) :zram-used-kb (quot used 1024)})))
+
+(defn psi
+  "Cumulative stall µs from /proc/pressure/memory TEXT: {:psi-some-us :psi-full-us},
+  or nil where the kernel has no PSI."
+  [text]
+  (let [total (fn [kind] (some-> (re-find (re-pattern (str "(?m)^" kind " .*total=(\\d+)")) (or text "")) second parse-long))]
+    (when-let [s (total "some")] {:psi-some-us s :psi-full-us (total "full")})))
+
+(def argv-max
+  "Characters of a command line kept: enough to tell which nvim or pytest."
+  120)
+
+(def ^:private secret-res
+  [;; --token=x, --password x, -p x after a secret-looking flag
+   [#"(?i)(--?[\w-]*(?:token|passw(?:or)?d|secret|api[-_]?key|auth\w*|cookie|credential|private[-_]?key)s?[= ])\S+" "$1***"]
+   ;; NAME_TOKEN=x in an env-style argument
+   [#"(?i)\b([\w]*(?:token|secret|passw(?:or)?d|api[-_]?key)[\w]*=)\S+" "$1***"]
+   [#"(?i)(bearer\s+)\S+" "$1***"]
+   ;; user:password@ in a URL
+   [#"(://)[^/\s:@]+:[^/\s@]+@" "$1***@"]
+   ;; well-known token shapes
+   [#"\b(?:sk-[\w-]{8,}|gh[pousr]_\w{8,}|github_pat_\w{8,}|xox[abpr]-[\w-]{8,}|AKIA[0-9A-Z]{12,}|tskey-[\w-]{8,})" "***"]
+   ;; any long opaque run (base64, hex), not across / or -: a store hash is 32 and stays
+   [#"[A-Za-z0-9+_=]{40,}" "***"]])
+
+(defn scrub-argv
+  "ARGV as one line of at most argv-max characters, with what looks like a
+  secret replaced by ***."
+  [argv]
+  (let [s (str/join " " (map #(str/replace (str %) #"[\n\r\t]" " ") argv))
+        s (reduce (fn [s [re rep]] (str/replace s re rep)) s secret-res)]
+    (if (> (count s) argv-max) (str (subs s 0 (dec argv-max)) "…") s)))
+
 (defn- base [s] (-> (str s) (str/replace #".*/" "") (str/replace #"^\." "") (str/replace #"-real$" "")
                     (str/replace #"-[0-9][0-9.]*$" "")))
 

@@ -11,8 +11,8 @@
            'builder-alert
            "23 * * * *"
            '("~/.local/bin/builder-prebuild" "alert" "--notify")
-           "Notify when the builder's nightly prebuild failed or stopped."
-           #:max-duration 120))))
+           "Notify when the builder's prebuild has failed for 3 hours, stopped, or the builder is unreachable for 2; push the line's newest commit for the nightly when the last one failed or is a day old."
+           #:max-duration 300))))
 
 (define (feature-familiar-builder-alert)
   (feature-package-set

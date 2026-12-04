@@ -4,6 +4,7 @@
   #:use-module (gnu home services)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu services)
+  #:use-module (guix gexp)
   #:export (feature-familiar-bbh))
 
 ;; bbh's super-agent: the controller, and the host of its Router and Worker
@@ -16,7 +17,12 @@
            (list (home-forkexec-service
                   'bbh-super
                   '("~/.local/bin/bbh" "super" "serve")
-                  "The bbh super-agent controller, its SQLite store and the website.")
+                  "The bbh super-agent controller, its SQLite store and the website."
+                  ;; A crash loop retries every 5 s and is never disabled, since
+                  ;; the whole agent system stops with it; a start waits for or
+                  ;; takes over the old holder's lock (bbh.super.lock).
+                  #:respawn-delay 5
+                  #:respawn-limit #~'(20 . 60))
                  (home-forkexec-service
                   'bbh-host
                   '("~/.local/bin/bbh" "super" "host")

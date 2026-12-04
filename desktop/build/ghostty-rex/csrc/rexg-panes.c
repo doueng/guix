@@ -57,6 +57,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "obs-latency.h"
 
 static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000L; }
 static double now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e6 + t.tv_nsec / 1e3; }
@@ -1181,7 +1182,12 @@ static void render(Win *w) {
   // drawing to commit; a frame that waited for the compositor's callback
   // shows that wait in the first number, marked vsync 1.
   if (had_news && news_at > 0) say("lat out wait %.3f draw %.3f vsync %d\n", (t_start - news_at) / 1000.0, (now_us() - t_start) / 1000.0, w->vsync ? 1 : 0);
-  if (had_news && w->key_at > 0) { say("lat key-to-frame %.3f ms\n", (now_us() - w->key_at) / 1000.0); w->key_at = 0; }
+  if (had_news && w->key_at > 0) {
+    double ms = (now_us() - w->key_at) / 1000.0;
+    say("lat key-to-frame %.3f ms\n", ms);
+    obs_lat_add(ms);
+    w->key_at = 0;
+  }
 }
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
   (void)t; Win *w = data;

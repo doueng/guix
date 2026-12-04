@@ -60,7 +60,11 @@
         page (page-kb root)
         rows (proc-rows root page)
         [busy total] (proc/cpu-ticks (slurp-or (p root "proc/stat")))
-        {last-busy :busy last-total :total last-ticks :ticks} @prev
+        {last-busy :busy last-total :total last-ticks :ticks last-vm :vmstat last-psi :psi} @prev
+        vm (proc/vmstat (slurp-or (p root "proc/vmstat")))
+        psi (proc/psi (slurp-or (p root "proc/pressure/memory")))
+        vm-d (proc/deltas last-vm vm)
+        psi-d (proc/deltas last-psi psi)
         ticks (into {} (map (juxt (juxt :pid :start) :ticks)) rows)
         with-cpu (for [r rows
                        :let [before (get last-ticks [(:pid r) (:start r)])]]
@@ -74,7 +78,7 @@
         temps (keep (fn [[k v]] (when (re-find #"(?i)temp|hotspot" k) v)) hw)
         load1 (some-> (slurp-or (p root "proc/loadavg")) (str/split #" ") first parse-double)
         self (get (proc/kv-kb (slurp-or (p root "proc/self/status"))) "VmRSS")]
-    (reset! prev {:busy busy :total total :ticks ticks})
+    (reset! prev {:busy busy :total total :ticks ticks :vmstat vm :psi psi})
     {:host (merge {:at at-ms
                    :cpu-pct (when (and last-total (> total last-total))
                               (double (/ (Math/round (* 1000.0 (/ (- busy last-busy) (- total last-total)))) 10)))
@@ -85,7 +89,17 @@
                    :collector-rss-kb self
                    :collector-ms (quot (- (System/nanoTime) t0) 1000000)}
                   (proc/meminfo (slurp-or (p root "proc/meminfo")))
+                  (proc/zram (slurp-or (p root "sys/block/zram0/mm_stat")))
+                  ;; Pressure over the interval since the last sample: swap in
+                  ;; and out in kB, the rest as counts, PSI stalls in ms.
+                  (when vm-d
+                    (cond-> (dissoc vm-d :swap-in-pages :swap-out-pages)
+                      (:swap-in-pages vm-d) (assoc :swap-in-kb (* page (:swap-in-pages vm-d)))
+                      (:swap-out-pages vm-d) (assoc :swap-out-kb (* page (:swap-out-pages vm-d)))))
+                  (when psi-d
+                    {:psi-some-ms (some-> (:psi-some-us psi-d) (quot 1000))
+                     :psi-full-ms (some-> (:psi-full-us psi-d) (quot 1000))})
                   (battery root))
-     :procs (mapv (fn [r] (-> r (assoc :at at-ms :label (proc/label (:argv r) (:comm r)))
-                              (select-keys [:at :pid :start :label :rss-kb :pss-kb :swap-kb :cpu-ms])))
+     :procs (mapv (fn [r] (-> r (assoc :at at-ms :label (proc/label (:argv r) (:comm r)) :cmd (proc/scrub-argv (:argv r)))
+                              (select-keys [:at :pid :start :label :rss-kb :pss-kb :swap-kb :cpu-ms :cmd])))
                   kept)}))

@@ -33,6 +33,7 @@
         "|(bb\\s+)?desktop/build/(keybindings/(check|hypr-nested)|dusk/(test|verify))\\.bb"
         "|guix\\s+(build|system|home|pull|package|time-machine)"
         "|quint\\s+(verify|run|test)|apalache-mc|chrome|chromium|com\\.google\\.Chrome|playwright"
+        "|(\\S*/)?py\\.?test|python[\\d.]*\\s+(-\\S+\\s+)*-m\\s+pytest"
         ")(?=$|[\\s;&|)])")))
 
 (defn heavy?
@@ -68,6 +69,44 @@
   [s]
   (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
+(defn requests-dir
+  "Where a slot holder asks the root helper for its memory cap
+  (desktop/build/root-helper/root-helper.scm): BBH_HEAVY_CGROUP_REQUESTS, else
+  /run/root-helper/requests."
+  []
+  (or (sysenv/getenv "BBH_HEAVY_CGROUP_REQUESTS") "/run/root-helper/requests"))
+
+(defn- json-str
+  "S as a JSON string literal, ASCII only, so bash can paste it as is."
+  [s]
+  (str "\""
+       (apply str (map (fn [c] (let [n (int c)]
+                                 (cond (= c \") "\\\"" (= c \\) "\\\\"
+                                       (or (< n 32) (> n 126)) (format "\\u%04x" n)
+                                       :else (str c))))
+                       (str s)))
+       "\""))
+
+(defn obs-dir
+  "obs's state directory, as desktop/lib/obs/span.clj finds it, through
+  bbh.sysenv so a hermetic test writes its own."
+  []
+  (or (sysenv/getenv "OBS_DIR")
+      (str (or (sysenv/getenv "XDG_STATE_HOME") (str (or (sysenv/getenv "HOME") (System/getProperty "user.home")) "/.local/state")) "/obs")))
+
+(defn- span-fn
+  "The bash function that appends one obs span (desktop/lib/obs/span.clj's
+  format) to the spans file in DIR: span NAME START-MS STATUS ATTRS-JSON."
+  [dir]
+  (str "span() {\n"
+       "  local d=" (q dir) " now; now=$(date +%s%3N)\n"
+       "  mkdir -p \"$d\" 2>/dev/null || return 0\n"
+       "  printf '{\"traceId\":\"%04x%04x%04x%04x\",\"spanId\":\"%04x%04x%04x%04x\",\"name\":\"%s\",\"start\":\"%s\",\"ms\":%s,\"status\":\"%s\",\"attributes\":%s}\\n' "
+       "$RANDOM $RANDOM $RANDOM $RANDOM $RANDOM $RANDOM $RANDOM $RANDOM \"$1\" "
+       "\"$(date -u -d @$(($2 / 1000)) +%Y-%m-%dT%H:%M:%S).$(printf %03d $(($2 % 1000)))Z\" $((now - $2)) \"$3\" \"$4\" "
+       ">> \"$d/spans.jsonl\" 2>/dev/null || true\n"
+       "}\n"))
+
 (defn label
   "The first line of CMD, cut to 80 characters, for the holder file."
   [cmd]
@@ -79,24 +118,46 @@
   when free, else after printing who holds it and waiting up to TIMEOUT-S
   seconds, exiting 75 if it stays taken. The exit status is CMD's. The lock's
   descriptor is closed for CMD, so a process CMD leaves behind cannot hold the
-  slot."
-  [cmd & {:keys [who timeout-s lock]}]
+  slot.
+
+  Once it holds the slot it asks the root helper to move it into its own
+  memory-capped cgroup, so a runaway job meets its own OOM, and goes on
+  uncapped after 3 s without one. A wait records an obs span heavy.wait (ok
+  or timeout, with the holder) and the hold one heavy.hold (with CMD's exit
+  and whether it ran capped), so obs trace --name heavy shows the queue."
+  [cmd & {:keys [who timeout-s lock requests]}]
   (let [timeout-s (or timeout-s (default-timeout-s))
         lock (or lock (lock-file))
         holder (holder-file lock)
-        who (or who (bbh.heavy/who))]
-    (str "mkdir -p " (q (str (fs/parent lock))) "\n"
+        requests (or requests (requests-dir))
+        who (or who (bbh.heavy/who))
+        attrs (str "\"who\":" (json-str who) ",\"cmd\":" (json-str (label cmd)))]
+    (str (span-fn (obs-dir))
+         "mkdir -p " (q (str (fs/parent lock))) "\n"
          "exec 9>>" (q lock) "\n"
+         "asked=$(date +%s%3N)\n"
          "if ! flock -n 9; then\n"
-         "  echo \"bbh: waiting for the heavy-job slot held by $(cat " (q holder) " 2>/dev/null || echo another process); one heavy command runs at a time (timeout " timeout-s " s)\" >&2\n"
+         "  held_by=$(head -c 200 " (q holder) " 2>/dev/null | tr -d '\"\\\\\\n\\r' || true)\n"
+         "  echo \"bbh: waiting for the heavy-job slot held by ${held_by:-another process}; one heavy command runs at a time (timeout " timeout-s " s)\" >&2\n"
          "  if ! flock -w " timeout-s " 9; then\n"
          "    echo \"bbh: gave up after " timeout-s " s waiting for the heavy-job slot held by $(cat " (q holder) " 2>/dev/null || echo another process)\" >&2\n"
+         "    span heavy.wait \"$asked\" timeout " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
          "    exit " timeout-exit "\n"
          "  fi\n"
+         "  span heavy.wait \"$asked\" ok " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
          "fi\n"
          "printf '%s\\n' " (q (str who ": " (label cmd))) "\" since $(date +%H:%M:%S), pid $$\" > " (q holder) "\n"
+         "capped=false\n"
+         "if [ -d " (q requests) " ] && : > " (q requests) "/heavy-$$ 2>/dev/null; then\n"
+         "  for _ in $(seq 30); do grep -q '^0::/heavy/' /proc/$$/cgroup && { capped=true; break; }; sleep 0.1; done\n"
+         "  $capped || echo 'bbh: the heavy job runs without its memory cap (the root helper did not move it)' >&2\n"
+         "fi\n"
          "export " held-var "=1\n"
-         "bash -c " (q cmd) " bash 9>&-\n")))
+         "started=$(date +%s%3N)\n"
+         "bash -c " (q cmd) " bash 9>&-\n"
+         "rc=$?\n"
+         "span heavy.hold \"$started\" \"$([ $rc = 0 ] && echo ok || echo error)\" " (q (str "{" attrs ",\"exit\":")) "$rc" (q ",\"capped\":") "$capped" (q "}") "\n"
+         "exit $rc\n")))
 
 (defn command
   "CMD as it should run: wrapped in the slot when heavy? and not already held?."

@@ -116,7 +116,7 @@
         (cond
           (= name "bbh-events") {:error "use obs events"}
           (and (seq (:files src)) (not-any? fs/readable? (filter fs/exists? (:files src))))
-          {:error (str name " is readable by root only: " (str/join ", " (:files src))) :hint "sudo tail it, or ask the person"}
+          {:error (str name " is readable by root only: " (str/join ", " (:files src))) :hint "its offload, DNS and earlyoom lines are in obs logs --source system-public; else sudo tail it, or ask the person"}
           :else (logs/read-source src {:since-ms (since-ms (:since opts) now) :grep (:grep opts) :n (n-of opts 200)}))))))
 
 (defn cmd-events [opts now]
@@ -134,6 +134,7 @@
 
 (defn all-spans [since]
   (require 'bbh.sqlite)
+  (span/sweep!)
   (concat (trace/obs-spans (span/state-dir))
           (trace/bbh-runs (str (data-dir) "/bbh/conversations") since)
           (when (fs/exists? (super-db))
@@ -149,6 +150,46 @@
       (:summary opts) (trace/summarize (trace/select spans {:name (:name opts) :since-ms since :n Integer/MAX_VALUE}))
       :else (trace/select spans {:name (:name opts) :since-ms since :n (n-of opts 20)
                                  :slow-ms (some-> (:slow opts) str parse-long)}))))
+
+(defn cmd-pressure
+  "Memory pressure per bucket, with earlyoom's kills in each."
+  [opts now]
+  (require 'obs.incidents)
+  (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))
+        bucket (- now (or (since-ms (:bucket opts) now) (since-ms "1h" now)))
+        log (or (System/getenv "OBS_KILLS_LOG") @(resolve 'obs.incidents/kills-log))
+        kills (frequencies (map #(* bucket (quot (:at %) bucket)) ((resolve 'obs.incidents/kills) log since nil)))]
+    (with-store
+      (fn [db]
+        {:since (iso since)
+         :note "per bucket: least available, most swap, zram's real RAM; swap traffic and counts summed; psi only where the kernel has PSI"
+         :series (mapv #(let [k (kills (:at %))] (cond-> % k (assoc :earlyoom-kills k)))
+                       ((store-fn "pressure-series") db since bucket))}))))
+
+(defn cmd-cmdline
+  "Command lines the collector saw, for a label or a pid."
+  [opts now]
+  (let [since (or (since-ms (:since opts) now) (since-ms "1w" now))]
+    (with-store
+      #((store-fn "cmds") % since {:label (:label opts) :pid (some-> (:pid opts) str parse-long) :n (n-of opts 20)}))))
+
+(defn cmd-alert
+  "Check earlyoom's kills and service crash loops and notify; the obs-collector
+  loop runs this every five minutes. With --list, the alerts sent lately instead."
+  [opts now]
+  (require 'obs.alert 'obs.incidents)
+  (if (:list opts)
+    (let [f ((resolve 'obs.alert/log-file))]
+      (if (fs/exists? f)
+        (vec (take-last (n-of opts 20) (map #(json/parse-string % true) (str/split-lines (slurp f)))))
+        []))
+    (let [db ((store-fn "open-read") (db-path))]
+      (try
+        ((resolve 'obs.alert/check!)
+         {:kills-log (or (System/getenv "OBS_KILLS_LOG") @(resolve 'obs.incidents/kills-log))
+          :shepherd-log (or (System/getenv "OBS_SHEPHERD_LOG") (str (home) "/.local/state/shepherd/shepherd.log"))
+          :db db :now now})
+        (finally (some-> db ((store-fn "close!"))))))))
 
 (defn cmd-kills [opts now]
   (require 'obs.incidents)
@@ -191,7 +232,7 @@
   (str (or (System/getenv "OBS_RUNTIME_DIR") (:runtime-dir (env))) "/obs-prev.edn"))
 
 (defn cmd-collect
-  "Take one sample into the store; the obs-collector timer runs this each minute."
+  "Take one sample into the store; the obs-collector loop runs this each minute."
   []
   (require 'obs.store)
   (let [open! (resolve 'obs.store/open!) write! (resolve 'obs.store/write!) prune! (resolve 'obs.store/prune!)
@@ -229,12 +270,15 @@
         "trace" (out! opts (cmd-trace opts now))
         "status" (out! opts (cmd-status opts now))
         "kills" (out! opts (cmd-kills opts now))
+        "pressure" (out! opts (cmd-pressure opts now))
+        "alert" (out! opts (cmd-alert opts now))
+        "cmdline" (out! opts (cmd-cmdline opts now))
         "crashes" (out! opts (cmd-crashes opts now))
         "collect" (cmd-collect)
         "begin" (span/begin! (first pos))
         "end" (span/end! (first pos) (or (:status opts) "ok") (attrs opts))
         "run" (System/exit (cmd-run pos opts))
-        (do (println "usage: obs now|mem|cpu|host|logs|events|trace|kills|crashes|status|collect|begin|end|run; see the header of desktop/bin/obs")
+        (do (println "usage: obs now|mem|cpu|host|pressure|cmdline|logs|events|trace|kills|crashes|alert|status|collect|begin|end|run; see the header of desktop/bin/obs")
             (System/exit (if (#{nil "help" "--help" "-h"} cmd) 0 2))))
       (catch clojure.lang.ExceptionInfo e
         (binding [*out* *err*] (println (str "obs: " (ex-message e))))

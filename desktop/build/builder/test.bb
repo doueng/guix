@@ -30,6 +30,29 @@
   (is (re-find #"has not run since 2026-11-08T03:00:00Z"
                (bp/alert {:rev rev :ok? true :finished "2026-11-08T03:00:00Z"} now))))
 
+(deftest plan-notifies-late-and-moves-to-the-newest-commit
+  (let [tip "b000000000000000000000000000000000000000"
+        failed {:rev rev :state :failed :ok? false :started "2026-11-10T03:00:00Z" :finished "2026-11-10T03:00:10Z" :error "x" :log "/l"}]
+    (is (= {:notify? true :advance? true} (select-keys (bp/plan failed now {:tip tip}) [:notify? :advance?]))
+        "failed 9 hours ago: notify, and push the tip instead of retrying")
+    (is (false? (:notify? (bp/plan (assoc failed :finished "2026-11-10T10:30:00Z") now {:tip tip})))
+        "failed 1.5 hours ago: not yet")
+    (is (false? (:advance? (bp/plan failed now {:tip rev}))) "the tip is the failed commit: nothing newer to push")
+    (is (false? (:advance? (bp/plan failed now {:tip nil}))))
+    (is (false? (:advance? (bp/plan {:rev rev :state :running :started "2026-11-10T11:00:00Z"} now {:tip tip}))))
+    (is (true? (:advance? (bp/plan {:rev rev :state :ok :ok? true :finished "2026-11-08T04:00:00Z" :checked "2026-11-10T03:00:00Z"} now {:tip tip})))
+        "an ok build two days old gives way to the newest commit")
+    (is (false? (:advance? (bp/plan {:rev rev :state :ok :ok? true :finished "2026-11-10T04:00:00Z"} now {:tip tip}))))
+    (is (= {:notify? false} (select-keys (bp/plan nil now {:unreachable-since "2026-11-10T11:00:00Z"}) [:notify?])))
+    (let [p (bp/plan nil now {:unreachable-since "2026-11-10T09:00:00Z"})]
+      (is (:notify? p) "unreachable for three hours")
+      (is (re-find #"unreachable .* since 2026-11-10T09:00:00Z" (:line p))))))
+
+(deftest error-line-names-what-failed
+  (is (= "error: %familiar-os: unbound variable"
+         (bp/error-line "$ guix system build\nwarning: channel 'rde' is not trusted\nerror: %familiar-os: unbound variable\nhint: Did you forget\n")))
+  (is (nil? (bp/error-line "$ git fetch\nall good\n"))))
+
 (deftest ok-line
   (is (= "builder prebuild: ok, a66eefb3964b built 8h ago, nightly checked 9h ago"
          (bp/ok-line {:rev rev :state :ok :ok? true :finished "2026-11-10T04:00:00Z" :checked "2026-11-10T03:00:00Z"} now)))

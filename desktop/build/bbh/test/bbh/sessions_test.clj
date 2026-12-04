@@ -197,9 +197,11 @@
 
 (deftest heavy-commands-are-recognized
   (doseq [cmd ["bb test" "cd desktop/build/bbh && bb test:tern" "make verify" "make test ONLY=keyway" "make home" "guix build -f x.scm"
-               "guix system reconfigure c.scm" "bb verify:quint" "bb eval:replay run1" "flatpak run com.google.Chrome --headless" "quint verify super.qnt"]]
+               "guix system reconfigure c.scm" "bb verify:quint" "bb eval:replay run1" "flatpak run com.google.Chrome --headless" "quint verify super.qnt"
+               "pytest tests/test_rex_netem.py -k slow_clients" "cd vela-netem && .venv/bin/pytest -x" "python -m pytest" "python3.11 -u -m pytest -q"
+               "uv run pytest"]]
     (is (heavy/heavy? cmd) cmd))
-  (doseq [cmd ["make lint" "jj log" "bb lint" "guix describe" "bb testing" "make status" "make refresh" "wf status"]]
+  (doseq [cmd ["make lint" "jj log" "bb lint" "guix describe" "bb testing" "make status" "make refresh" "wf status" "python script.py" "pip install pytest-xdist"]]
     (is (not (heavy/heavy? cmd)) cmd)))
 
 (deftest one-heavy-command-runs-at-a-time-and-a-waiter-says-who-holds-the-slot
@@ -215,6 +217,46 @@
       (is (str/includes? (:err waiter) "waiting for the heavy-job slot held by W1"))
       (is (= {:exit 0 :out "1\n"} (select-keys waiter [:exit :out])) "it runs after, with the slot marked held")
       (is (= "held\n" (:out @holder))))))
+
+(defn- spans [dir]
+  (let [f (fs/path dir "spans.jsonl")]
+    (if (fs/exists? f) (mapv #(json/parse-string % true) (str/split-lines (slurp (str f)))) [])))
+
+(deftest the-slot-records-its-waits-and-holds-as-obs-spans
+  (let [tmp (fs/create-temp-dir)
+        obs (str (fs/path tmp "obs"))
+        lock (str (fs/path tmp "heavy.lock"))
+        run #(p/process {:out :string :err :string :extra-env {"OBS_DIR" obs}}
+                        "bash" "-c" (heavy/wrap %1 :who %2 :lock lock :timeout-s %3 :requests (str (fs/path tmp "none"))))]
+    (with-redefs [heavy/obs-dir (constantly obs)]
+      (let [holder (run "sleep 1; exit 3" "W1" 10)]
+        (is (wait-for #(fs/exists? (heavy/holder-file lock)) 3000))
+        (let [timed-out @(run "echo never" "W2" 0)
+              waiter @(run "echo \"quoted\" 'x'" "W3" 10)]
+          (is (= 3 (:exit @holder)) "the wrapper passes the command's exit on")
+          (is (= 75 (:exit timed-out)))
+          (is (= 0 (:exit waiter)))
+          (let [ss (spans obs)
+                by (fn [n w] (filter #(and (= n (:name %)) (= w (get-in % [:attributes :who]))) ss))]
+            (is (= 4 (count ss)) (pr-str ss))
+            (is (= "timeout" (:status (first (by "heavy.wait" "W2")))))
+            (is (str/starts-with? (get-in (first (by "heavy.wait" "W2")) [:attributes :holder]) "W1: sleep 1"))
+            (is (= "ok" (:status (first (by "heavy.wait" "W3")))))
+            (is (>= (:ms (first (by "heavy.wait" "W3"))) 500) "W3 waited for W1's second")
+            (is (= {:status "error" :exit 3 :capped false}
+                   (let [s (first (by "heavy.hold" "W1"))] {:status (:status s) :exit (get-in s [:attributes :exit]) :capped (get-in s [:attributes :capped])})))
+            (is (= "echo \"quoted\" 'x'" (get-in (first (by "heavy.hold" "W3")) [:attributes :cmd])) "quotes survive into JSON")
+            (is (re-matches #"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z" (:start (first ss))))))))))
+
+(deftest a-slot-holder-asks-the-root-helper-for-its-memory-cap
+  (let [tmp (fs/create-temp-dir)
+        req (fs/create-dirs (fs/path tmp "req"))
+        lock (str (fs/path tmp "heavy.lock"))
+        r @(p/process {:out :string :err :string :extra-env {"OBS_DIR" (str (fs/path tmp "obs"))}}
+                      "bash" "-c" (heavy/wrap "echo ran" :who "W1" :lock lock :requests (str req)))]
+    (is (= "ran\n" (:out r)))
+    (is (= 1 (count (fs/glob req "heavy-*"))) "the request names the wrapper's pid")
+    (is (str/includes? (:err r) "without its memory cap") "no helper moved it, so it says so and runs")))
 
 (deftest a-command-already-in-the-slot-does-not-wait-for-its-parent
   (with-redefs [heavy/held? (constantly false)]

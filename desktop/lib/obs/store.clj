@@ -22,10 +22,23 @@
    "create table if not exists proc (at integer not null, pid integer not null, start integer, label text not null,
      grp text not null, rss_kb integer, pss_kb integer, swap_kb integer, cpu_ms integer)"
    "create index if not exists proc_at on proc (at)"
-   "create index if not exists proc_label on proc (label, at)"])
+   "create index if not exists proc_label on proc (label, at)"
+   ;; A process's command line, once per process (pid and start), scrubbed of
+   ;; secrets and cut to 120 characters, so obs can say which nvim it saw.
+   "create table if not exists cmd (pid integer not null, start integer not null, at integer not null,
+     label text not null, argv text not null, primary key (pid, start))"
+   "create index if not exists cmd_label on cmd (label, at)"])
 
-(def host-cols [:at :mem-total-kb :mem-avail-kb :swap-used-kb :cpu-pct :load1 :bat-pct :bat-status :power-mw
-                :heatpipe-mw :temp-max-c :collector-ms :collector-rss-kb])
+(def pressure-cols
+  "Host columns added after the first stores, so open! adds them to an old one:
+  memory pressure over the interval since the last sample (PSI only where the
+  kernel has it), and what zram swap really costs."
+  [:swap-in-kb :swap-out-kb :majflt :allocstall :scan-direct :refault :oom-kill
+   :psi-some-ms :psi-full-ms :zram-orig-kb :zram-used-kb])
+
+(def host-cols (into [:at :mem-total-kb :mem-avail-kb :swap-used-kb :cpu-pct :load1 :bat-pct :bat-status :power-mw
+                      :heatpipe-mw :temp-max-c :collector-ms :collector-rss-kb]
+                     pressure-cols))
 (def proc-cols [:at :pid :start :label :grp :rss-kb :pss-kb :swap-kb :cpu-ms])
 
 (defn- col [k] (str/replace (name k) "-" "_"))
@@ -40,6 +53,9 @@
   (fs/create-dirs (fs/parent (fs/absolutize path)))
   (let [db (sq/open path)]
     (doseq [s schema] (sq/query db s))
+    (let [have (set (map :name (sq/query db "pragma table_info(host)")))]
+      (doseq [c pressure-cols :when (not (have (col c)))]
+        (sq/query db (str "alter table host add column " (col c) " integer"))))
     db))
 
 (defn open-read
@@ -61,7 +77,10 @@
     (sq/execute! db (into [(insert-sql "host" host-cols)] (map host host-cols)))
     (doseq [r procs]
       (sq/execute! db (into [(insert-sql "proc" proc-cols)]
-                            (map (assoc r :grp (first (str/split (:label r) #" "))) proc-cols))))
+                            (map (assoc r :grp (first (str/split (:label r) #" "))) proc-cols)))
+      (when (and (:cmd r) (:start r))
+        (sq/execute! db ["insert or ignore into cmd (pid, start, at, label, argv) values (?, ?, ?, ?, ?)"
+                         (:pid r) (:start r) (:at r) (:label r) (:cmd r)])))
     (sq/execute! db "commit")
     (catch Exception e (sq/execute! db "rollback") (throw e))))
 
@@ -89,7 +108,8 @@
   (compact! db now-ms)
   (let [day (* 24 3600 1000)]
     (+ (:rows-changed (sq/execute! db ["delete from proc where at < ?" (- now-ms (* day (:proc retention-days)))]))
-       (:rows-changed (sq/execute! db ["delete from host where at < ?" (- now-ms (* day (:host retention-days)))])))))
+       (:rows-changed (sq/execute! db ["delete from host where at < ?" (- now-ms (* day (:host retention-days)))]))
+       (:rows-changed (sq/execute! db ["delete from cmd where at < ?" (- now-ms (* day (:proc retention-days)))])))))
 
 (defn mem-top
   "Per label (or group when BY is :group), PSS summed over its processes in
@@ -140,6 +160,25 @@
   (q db "select (at / ?) * ? at, max(kb) / 1024 peak_mb, max(n) procs from
           (select at, sum(coalesce(pss_kb, rss_kb)) kb, count(*) n from proc where label = ? and at >= ? group by at)
           group by at / ? order by 1" bucket-ms bucket-ms label since-ms bucket-ms))
+
+(defn pressure-series
+  "Memory pressure since SINCE-MS in BUCKET-MS buckets: least available memory,
+  most swap and zram's real RAM, swap traffic in MB, and the counts of major
+  faults, direct reclaim stalls and scans, refaults and kernel OOM kills;
+  PSI stall seconds where the kernel has PSI."
+  [db since-ms bucket-ms]
+  (q db "select (at / ?) * ? at, min(mem_avail_kb) / 1024 avail_mb, max(swap_used_kb) / 1024 swap_mb,
+          max(zram_used_kb) / 1024 zram_ram_mb, sum(swap_in_kb) / 1024 swap_in_mb, sum(swap_out_kb) / 1024 swap_out_mb,
+          sum(majflt) majflt, sum(allocstall) allocstall, sum(scan_direct) scan_direct, sum(refault) refault,
+          sum(oom_kill) oom_kill, round(sum(psi_some_ms) / 1000.0, 1) psi_some_s, round(sum(psi_full_ms) / 1000.0, 1) psi_full_s
+          from host where at >= ? group by at / ? order by 1" bucket-ms bucket-ms since-ms bucket-ms))
+
+(defn cmds
+  "Command lines seen since SINCE-MS, newest first: of LABEL, or of PID, at most N."
+  [db since-ms {:keys [label pid n] :or {n 20}}]
+  (apply q db (str "select pid, at, label, argv from cmd where at >= ?"
+                   (when label " and label = ?") (when pid " and pid = ?") " order by at desc limit ?")
+         (concat [since-ms] (when label [label]) (when pid [pid]) [n])))
 
 (defn stats [db]
   (first (q db "select (select count(*) from host) host_rows, (select count(*) from proc) proc_rows,

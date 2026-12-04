@@ -59,9 +59,12 @@
    ;; Live: SSH and TLS handshakes to every endpoint we run negotiate ML-KEM (T296).
    :slow ["bb desktop/build/pq/check.bb"]}
   {:name "obs"
-   :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/build/obs/**" "modules/engstrand/features/obs.scm"
+   :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/build/obs/**" "modules/engstrand/features/obs.scm" "desktop/build/switch/switch.bb"
            "desktop/pi/agent/skills/obs/**"]
    :checks ["make lint" "bb desktop/build/obs/test.bb"]}
+  {:name "root helper"
+   :paths ["desktop/build/root-helper/**" "modules/engstrand/system/asahi.scm"]
+   :checks ["make lint" "bb desktop/build/root-helper/test.bb"]}
   {:name "switch"
    :paths ["desktop/build/switch/**" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj"]
    :checks ["make lint" "bb desktop/build/switch/test.bb"]

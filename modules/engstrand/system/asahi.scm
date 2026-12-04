@@ -2,12 +2,14 @@
   #:use-module (engstrand asahi kernel)
   #:use-module (engstrand asahi services)
   #:use-module ((engstrand asahi sound) #:prefix asahi:)
+  #:use-module (engstrand packages assets)
   #:use-module (engstrand packages flatpak)
   #:use-module (engstrand system bootloader)
   #:use-module (engstrand system builder-keys)
   #:use-module (gnu)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages gnome)
+  #:use-module (gnu packages guile)
   #:use-module (gnu packages linux)
   #:use-module (gnu packages ncurses)
   #:use-module (gnu packages package-management)
@@ -20,6 +22,7 @@
   #:use-module (gnu services networking)
   #:use-module (gnu services sound)
   #:use-module (gnu services ssh)
+  #:use-module (gnu services shepherd)
   #:use-module (gnu services sysctl)
   #:use-module (guix gexp)
   #:use-module (srfi srfi-1)
@@ -111,6 +114,26 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
         (close-port (open-file log "a"))
         (chmod log #o644))))
 
+;; Root work for the desktop, from the store (T322): oom_score_adj -500 for
+;; the bbh super controller and Router, the heavy-job slot's memory cap
+;; (requests under /run/root-helper/requests from bbh.heavy), and a copy of the
+;; offload, DNS and earlyoom lines of root-only logs in
+;; /var/log/root-helper/system.log, which obs logs reads.  See
+;; desktop/build/root-helper/root-helper.scm.
+(define %root-helper-service
+  (simple-service 'familiar-root-helper shepherd-root-service-type
+    (list (shepherd-service
+           (provision '(root-helper))
+           (requirement '(user-processes))
+           (documentation "Protect bbh's controller and Router from earlyoom, cap heavy jobs' memory, and copy offload, DNS and earlyoom log lines for the user.")
+           (start #~(make-forkexec-constructor
+                     (list #$(file-append guile-3.0 "/bin/guile") "--no-auto-compile"
+                           #$(package-asset "desktop/build/root-helper/root-helper.scm")
+                           "--user" "engstrand")
+                     #:log-file "/var/log/root-helper.log"))
+           (stop #~(make-kill-destructor))
+           (respawn? #t)))))
+
 (define %grub-keyboard-layout
   (keyboard-layout "us" #:options '("caps:ctrl_modifier" "terminate:ctrl_alt_bksp")))
 
@@ -164,6 +187,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
       (list %udev-backlight-service
             %offload-key-activation
             %earlyoom-kills-log-activation
+            %root-helper-service
             (udev-rules-service 'ane-accel
                                 (udev-rule "70-ane-accel.rules"
                                            "SUBSYSTEM==\"accel\", GROUP=\"video\", MODE=\"0660\"\n"))
@@ -182,8 +206,13 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
                      (earlyoom-configuration
                       (minimum-available-memory 10)
                       (minimum-free-swap 40)
+                      ;; Only programs that hold real memory.  bb and Claude Code
+                      ;; (ld-linux-aarch6, its loader's name) are many small
+                      ;; processes, so preferring them kills dozens and spares the
+                      ;; hog.  The controller and Router get oom_score_adj -500
+                      ;; from %root-helper-service.
                       (prefer-regexp
-                       "^(bb|ld-linux-aarch6|claude|java|chromium|headless_shell)$")
+                       "^(java|chromium|headless_shell)$")
                       (avoid-regexp
                        "^(Hyprland|start-hyprland|Xwayland|X|\\.sddm.*|keyway|rex|shepherd|pipewire.*|wireplumber|elogind|dbus-daemon|guix-daemon)$")
                       (memory-report-interval 60)

@@ -7,7 +7,8 @@
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (classpath/add-classpath (str root "/desktop/lib:" root "/desktop/build/bbh/src"))
 (require '[obs.proc :as proc] '[obs.collect :as collect] '[obs.store :as store] '[obs.span :as span]
-         '[obs.logs :as logs] '[obs.trace :as trace] '[obs.cli :as cli] '[obs.incidents :as inc])
+         '[obs.logs :as logs] '[obs.trace :as trace] '[obs.cli :as cli] '[obs.incidents :as inc]
+         '[obs.alert :as alert])
 
 (def tmp (str (fs/create-temp-dir {:prefix "obs-test"})))
 (defn put! [rel s] (let [f (str tmp "/" rel)] (fs/create-dirs (fs/parent f)) (spit f s) f))
@@ -33,12 +34,17 @@
 (put! "m/sys/class/power_supply/bat/type" "Battery\n")
 (put! "m/sys/class/power_supply/bat/capacity" "80\n")
 (put! "m/sys/class/power_supply/bat/status" "Charging\n")
+(put! "m/proc/vmstat" "pswpin 100\npswpout 200\npgmajfault 50\nallocstall_dma 1\nallocstall_normal 2\npgscan_direct 400\nworkingset_refault_anon 10\nworkingset_refault_file 5\noom_kill 0\nnr_free_pages 9\n")
+(put! "m/proc/pressure/memory" "some avg10=0.00 avg60=0.00 avg300=0.00 total=1000000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=500000\n")
+(put! "m/sys/block/zram0/mm_stat" "4194304000 1811606708 2097152000 0 2664153088 4982 239233 66507 129281\n")
 
 (def prev (atom {}))
 (def s1 (collect/sample (str tmp "/m") prev 1000))
 ;; A minute later: bbh used 2 s of CPU, chrome none, the machine 30% busy.
 (put! "m/proc/10/stat" "10 (bb) S 1 0 0 0 0 0 0 0 0 0 300 0 0 0 0 0 0 0 500 0")
 (put! "m/proc/stat" "cpu  130 0 100 870 0 0 0 0\n")
+(put! "m/proc/vmstat" "pswpin 110\npswpout 260\npgmajfault 80\nallocstall_dma 1\nallocstall_normal 5\npgscan_direct 900\nworkingset_refault_anon 30\nworkingset_refault_file 5\noom_kill 1\n")
+(put! "m/proc/pressure/memory" "some avg10=0.00 avg60=0.00 avg300=0.00 total=4000000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1500000\n")
 (def s2 (collect/sample (str tmp "/m") prev 61000))
 (defn by-label [s l] (some #(when (= l (:label %)) %) (:procs s)))
 
@@ -54,7 +60,12 @@
   (try (span/with-span "boom" {} (throw (ex-info "no" {}))) (catch Exception _))
   (span/begin! "make-home")
   (span/begin! "make-home")
-  (span/end! "make-home" "ok" {}))
+  (span/end! "make-home" "ok" {})
+  ;; make switch: one run killed mid-step (its pid gone), then one that ends.
+  (put! "spans/open/make-switch.999999999.edn" (pr-str {:name "make-switch" :start 5000 :pid 999999999 :trace "t9" :id "r9" :step "home-build"}))
+  (span/open! "make-switch" {:trace "t10" :id "r10"})
+  (span/step! "make-switch" "reconfigure")
+  (span/close! "make-switch" "error" {:failed-step "reconfigure" :exit 1}))
 (def spans (vec (trace/obs-spans (str tmp "/spans"))))
 
 (put! "logs/svc.log" "2026-11-26 10:00:00 start\n  a continuation line\n2026-11-26 12:00:00 failed: boom\n2026-11-26 12:01:00 ok\n")
@@ -63,7 +74,8 @@
 
 (def kdb (store/open! (str tmp "/kills.db")))
 (store/write! kdb {:host {:at 1796421000000 :mem-avail-kb 1024000 :swap-used-kb 6144000}
-                   :procs [{:at 1796421000000 :pid 77 :start 1 :label "bbh super serve" :rss-kb 600000 :pss-kb 512000 :swap-kb 0}]})
+                   :procs [{:at 1796421000000 :pid 77 :start 1 :label "bbh super serve" :rss-kb 600000 :pss-kb 512000 :swap-kb 0
+                            :cmd "bb -Xmx128m -m bbh.main super serve"}]})
 (put! "kills.log" "2026-12-04T21:51:00+0000 pid=77 uid=1000 name=bb\n2026-12-04T21:51:01+0000 pid=78 uid=1000 name=java\ngarbage\n")
 (def ks (inc/kills (str tmp "/kills.log") 0 kdb))
 (store/close! kdb)
@@ -136,14 +148,60 @@
                (= {"bbh acp W7" 2.0 "chrome renderer" 0.0} (into {} (map (juxt :name :cpu-s)) (store/cpu-top db 0 {}))))))]
    ["retention: process rows older than 14 days and host rows older than 90 go"
     (let [n (store/prune! db (+ 61000 (* 15 86400000)))]
-      (and (= 2 n) (= 1 (:proc-rows (store/stats db))) (= 3 (:host-rows (store/stats db)))))]
+      (and (= 4 n) (= 1 (:proc-rows (store/stats db))) (= 3 (:host-rows (store/stats db)))))]
    ["spans read back in OTel's shape: status, attributes, an exception marks error"
     (let [by (group-by :name spans)]
       (and (= "error" (:status (first (by "make-switch")))) (= {:exit 2} (:attrs (first (by "make-switch"))))
            (= "ok" (:status (first (by "stale.refresh")))) (>= (:ms (first (by "stale.refresh"))) 5)
            (= "error" (:status (first (by "boom")))) (= "no" (get-in (first (by "boom")) [:attrs :error]))))]
-   ["a begin with no end shows as unfinished when the next begin comes"
-    (= ["unfinished" "ok"] (map :status (filter #(= "make-home" (:name %)) spans)))]
+   ["a begin with no end shows as incomplete, with no duration, when the next begin comes"
+    (let [[a b] (filter #(= "make-home" (:name %)) spans)]
+      (and (= ["incomplete" "ok"] [(:status a) (:status b)]) (nil? (:ms a)) (number? (:ms b))))]
+   ["a make switch killed mid-run is swept up as incomplete, naming its last step; one that ends says where it failed"
+    (let [ms (filter #(= "make-switch" (:name %)) (trace/obs-spans (str tmp "/spans")))
+          dead (first (filter #(= "r9" (:id %)) ms))
+          ended (first (filter #(= "r10" (:id %)) ms))]
+      (and (= "incomplete" (:status dead)) (nil? (:ms dead)) (= "home-build" (get-in dead [:attrs :last-step]))
+           (= "t9" (:trace dead))
+           (= "error" (:status ended)) (= {:failed-step "reconfigure" :exit 1} (:attrs ended)) (= "t10" (:trace ended))
+           (empty? (fs/list-dir (str tmp "/spans/open")))))]
+   ["summaries leave incomplete runs out of the timings and count them"
+    (let [s (first (trace/summarize [{:name "m" :ms 100 :status "ok"} {:name "m" :ms 23000000 :status "unfinished"}
+                                     {:name "m" :ms nil :status "incomplete"} {:name "m" :ms 300 :status "error"}]))]
+      (and (= 300 (:max-ms s)) (= 2 (:incomplete s)) (= 1 (:errors s)) (= 4 (:count s))))]
+   ["pressure without PSI: vmstat counter deltas per interval, swap traffic in kB, zram's real RAM"
+    (let [h1 (:host s1) h2 (:host s2)]
+      (and (nil? (:majflt h1))
+           (= {:swap-in-kb 160 :swap-out-kb 960 :majflt 30 :allocstall 3 :scan-direct 500 :refault 20 :oom-kill 1}
+              (select-keys h2 [:swap-in-kb :swap-out-kb :majflt :allocstall :scan-direct :refault :oom-kill]))
+           (= 4096000 (:zram-orig-kb h2)) (= 2048000 (:zram-used-kb h2))
+           (= 3000 (:psi-some-ms h2)) (= 1000 (:psi-full-ms h2))))]
+   ["a counter that went down (a reboot) gives no delta"
+    (= {} (proc/deltas {:majflt 10} {:majflt 3}))]
+   ["no PSI in the kernel, no PSI figures"
+    (nil? (proc/psi nil))]
+   ["pressure-series sums the deltas per bucket"
+    (let [[r] (store/pressure-series db 0 3600000)]
+      (and (= 30 (:majflt r)) (= 3 (:allocstall r)) (= 2000 (:zram-ram-mb r)) (= 3.0 (:psi-some-s r))))]
+   ["command lines are kept once per process, scrubbed and cut to 120 characters"
+    (let [cdb (store/open! (str tmp "/cmd.db"))]
+      (store/write! cdb s1)
+      (store/write! cdb s2)
+      (and (= ["bb --config /r/desktop/build/bbh/bb.edn -m bbh.main acp --id super-W7"]
+              (map :argv (store/cmds cdb 0 {:label "bbh acp W7"})))
+           (= 2 (count (store/q cdb "select * from cmd"))) "one row per process, not per sample"
+           (= [10] (map :pid (store/cmds cdb 0 {:pid 10})))))]
+   ["scrubbing hides tokens, passwords, URL credentials and long opaque strings, keeps paths and store hashes"
+    (= ["curl -H Authorization: Bearer *** https://***@x.org/a"
+        "tool --token=*** --password *** API_KEY=*** -v"
+        "git push *** /gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/lib/x"
+        "/home/engstrand/projects/vela-netem/tests/test_rex_netem.py -k slow_clients"]
+       [(proc/scrub-argv ["curl" "-H" "Authorization: Bearer abc.def" "https://me:hunter2@x.org/a"])
+        (proc/scrub-argv ["tool" "--token=s3cret" "--password" "hunter2" "API_KEY=xyz" "-v"])
+        (proc/scrub-argv ["git" "push" "ghp_abcdefghijklmnopqrstuvwxyz0123456789" "/gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/lib/x"])
+        (proc/scrub-argv ["/home/engstrand/projects/vela-netem/tests/test_rex_netem.py" "-k" "slow_clients"])])]
+   ["a long command line is cut to 120 characters"
+    (= 120 (count (proc/scrub-argv (repeat 100 "word"))))]
    ["log lines since a time, continuation lines inheriting the time before, and grep"
     (and (= ["2026-11-26 12:00:00 failed: boom" "2026-11-26 12:01:00 ok"]
             (map :line (logs/read-source src {:since-ms (local-ms "2026-11-26T11:00:00")})))
@@ -182,7 +240,36 @@
          (= {:label "bbh super serve" :pss-mb 500 :host-avail-mb 1000 :host-swap-mb 6000}
             (select-keys (first ks) [:label :pss-mb :host-avail-mb :host-swap-mb]))
          (nil? (:label (second ks)))
+         (= "bb -Xmx128m -m bbh.main super serve" (:cmd (first ks))) "and the command line, to tell which bb"
          (= [["bbh super serve" 1] ["name=java" 1]] (:by-label (first (inc/kills-summary ks)))))]
+   ["an earlyoom alert counts the kills since the last check and names the biggest"
+    (let [[a] (alert/kill-alerts ks 0)]
+      (and (= :earlyoom (:key a)) (= "earlyoom killed 2 processes" (:title a))
+           (str/starts-with? (:text a) "bbh super serve 500 MB, java")
+           (empty? (alert/kill-alerts ks (:at (second ks))))))]
+   ["a crash loop is 5 abnormal exits of one service in 10 minutes; a disable alerts at once; stops never"
+    (let [t0 1796421000000
+          ex (fn [svc how s] {:service svc :how how :ms (+ t0 (* 1000 s))})
+          loop5 (for [i (range 5)] (ex "bbh-super" "SIGABRT" (* 60 i)))
+          alerts (alert/crash-alerts (concat loop5 [(ex "view" "disabled (respawning too fast)" 10)
+                                                    (ex "socratic" "exit 1" 20)]
+                                             (for [i (range 9)] (ex "pipewire" "SIGTERM" i)))
+                                     (dec t0) (+ t0 300000))]
+      (and (= [[:crash "bbh-super"] [:crash "view"]] (map :key alerts))
+           (= "bbh-super is crash-looping" (:title (first alerts)))
+           (str/includes? (:text (first alerts)) "5 abnormal exits in 10 minutes (SIGABRT)")
+           (str/includes? (:text (second alerts)) "herd start view")
+           (empty? (alert/crash-alerts loop5 0 (+ t0 3600000))) "an hour later the loop is old"))]
+   ["an alert goes out at most once per interval per key, and is logged"
+    (binding [span/*dir* (str tmp "/alerts")]
+      (let [sent (atom [])
+            send! (fn [title text _] (swap! sent conj title))
+            n! #(alert/notify! :k "T" "x" 1000 {:now % :send! send!})]
+        (and (n! 5000) (not (n! 5500)) (n! 6000) (alert/notify! :other "O" "y" 1000 {:now 5600 :send! send!})
+             (= ["T" "T" "O"] @sent)
+             (= 3 (count (str/split-lines (slurp (alert/log-file))))))))]
+   ["the root helper's copy of root-only lines is a source"
+    (some #(= "system-public" (:name %)) (logs/catalog {:home tmp :runtime-dir tmp :data-dir tmp}))]
    ["crashes count abnormal exits and disables per service and day; SIGTERM and exit 143 are stops"
     (= [{:service "view" :day "2026-12-03" :stops 0 :crashes 2 :disabled 1 :how {"SIGABRT" 2 "disabled (respawning too fast)" 1}}
         {:service "socratic" :day "2026-12-04" :stops 0 :crashes 1 :disabled 0 :how {"exit 1" 1}}]

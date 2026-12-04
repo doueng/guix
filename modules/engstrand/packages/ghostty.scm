@@ -329,7 +329,9 @@ draws the visible ones, with the client's chrome, into its own terminal.")
       #~(modify-phases %standard-phases
           (replace 'unpack
             (lambda* (#:key source #:allow-other-keys)
-              (copy-file source "rexg-panes.c")))
+              (copy-file source "rexg-panes.c")
+              (copy-file #$(package-asset "desktop/build/ghostty-rex/csrc/obs-latency.h")
+                         "obs-latency.h")))
           (delete 'configure)
           (replace 'build
             (lambda* (#:key inputs #:allow-other-keys)

@@ -162,7 +162,7 @@
                   :fix {:cmd "make system" :manual "make system (sudo)"})))))
 
 (def obs-late-ms
-  "The obs-collector timer samples each minute; three missed is down."
+  "The obs-collector loop samples each minute; three missed is down."
   (* 3 60 1000))
 
 (defn obs-row

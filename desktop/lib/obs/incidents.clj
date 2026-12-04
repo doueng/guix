@@ -29,10 +29,13 @@
   (let [p (first (store/q db "select label, pss_kb, rss_kb, swap_kb, at from proc where pid = ? and at <= ? and at > ? order by at desc limit 1"
                           pid at (- at window-ms)))
         h (first (store/q db "select mem_avail_kb, swap_used_kb from host where at <= ? and at > ? order by at desc limit 1"
-                          at (- at 180000)))]
+                          at (- at 180000)))
+        c (first (store/q db "select argv from cmd where pid = ? and at <= ? and at > ? order by at desc limit 1"
+                          pid at (- at (* 14 86400000))))]
     (cond-> kill
       p (assoc :label (:label p) :pss-mb (some-> (or (:pss-kb p) (:rss-kb p)) (quot 1024))
                :swap-mb (some-> (:swap-kb p) (quot 1024)))
+      c (assoc :cmd (:argv c))
       h (assoc :host-avail-mb (some-> (:mem-avail-kb h) (quot 1024)) :host-swap-mb (some-> (:swap-used-kb h) (quot 1024))))))
 
 (defn kills
