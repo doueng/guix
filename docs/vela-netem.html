@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Hegel properties drive a headless vela behind an impaired link. vela never crashed, but its IPC socket truncates, locks out and leaks under bursts and slow readers. Seven findings with repros.">
+<meta name="bbh-doc" content="T314">
+<title>vela under netem: what broke</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+.m,.i,.g{font-size:.75em;padding:1px 5px;border-radius:4px;margin-right:4px;white-space:nowrap}.m{background:#d8f0dc;color:#14532d}.i{background:#dde7fb;color:#1e3a8a}.g{background:#fbe8d0;color:#7c2d12}
+</style></head>
+<body><main>
+<h1>vela under netem: what broke</h1>
+
+<p class="lede">I built a harness that runs a headless vela in a private network namespace, puts an impaired link in front of its Wayland and IPC sockets, and drives it with Hegel properties. <b>vela never crashed and kept drawing frames</b> under every network profile and every kind of malformed Wayland input I tried. What broke is its IPC socket, the one <code>vela ctl</code>, the hyprctl shim, rexg and the launchers use: <b>seven findings, six with a one-line repro that fails 3 of 3 times.</b> All of them reproduce on a clean link. A bad network makes them likely, because stalled links hold connections open, recovering links deliver queued requests in one burst, and slow relays read slowly.</p>
+
+<p>Each claim is labelled <span class="m">measured</span>, <span class="i">inferred</span> (from reading code) or <span class="g">guess</span>. Source paths are in /home/engstrand/projects/vela at the commit that was current today (vuquxsxs).</p>
+
+<h2>Pick what to fix</h2>
+<table>
+<tr><th>#</th><th>Finding</th><th>Hurts</th><th>Repro</th></tr>
+<tr><td>1</td><td>Replies over about 200 KB are cut off, and sometimes only the final newline is lost</td><td>high</td><td>ipc-truncated-reply</td></tr>
+<tr><td>2</td><td>31 idle IPC connections lock every other client out</td><td>high</td><td>ipc-idle-lockout</td></tr>
+<tr><td>3</td><td>A burst of more than 256 requests loses replies and leaks the fd and slot for good</td><td>high</td><td>ipc-burst-lost-replies</td></tr>
+<tr><td>4</td><td>After one such burst, every request over 512 bytes fails until restart</td><td>medium</td><td>ipc-payload-slot-leak</td></tr>
+<tr><td>5</td><td>A subscriber that falls behind silently loses about half its events</td><td>medium</td><td>(below)</td></tr>
+<tr><td>6</td><td>More than 128 windows closing at once leave ghost windows in vela's state</td><td>low</td><td>ghost-windows</td></tr>
+<tr><td>7</td><td>The 257th toplevel is never configured, so its app hangs</td><td>low</td><td>window-cap</td></tr>
+</table>
+<p>Findings 3, 4 and 6 share one cause: a fixed 256-entry event queue that drops silently. If you fix that, fix the per-client write path (1 and 5) at the same time, since both come from one function. My pick: fix the queue and the write path together, then add an idle timeout (2).</p>
+
+<h2>How the harness works</h2>
+<svg viewBox="0 0 640 230" width="100%" role="img" aria-label="harness diagram">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>
+<g font-size="13" fill="none" stroke="currentColor">
+<rect x="10" y="20" width="150" height="60" rx="6"/><rect x="10" y="140" width="150" height="60" rx="6"/>
+<rect x="230" y="20" width="170" height="180" rx="6" stroke-dasharray="4 3"/>
+<rect x="470" y="60" width="160" height="100" rx="6"/>
+<path d="M160 50H230" marker-end="url(#a)"/><path d="M160 170H230" marker-end="url(#a)"/>
+<path d="M400 80H470" marker-end="url(#a)"/><path d="M400 140H470" marker-end="url(#a)"/>
+<path d="M550 200V160" marker-end="url(#a)"/>
+</g>
+<g font-size="12" fill="currentColor">
+<text x="20" y="45">Hegel draws a netem</text><text x="20" y="62">profile + actions</text>
+<text x="20" y="165">raw Wayland clients</text><text x="20" y="182">and IPC clients</text>
+<text x="240" y="45">impaired link</text><text x="240" y="70">delay, jitter, loss stall,</text><text x="240" y="88">rate, fragmentation,</text><text x="240" y="106">partition, reset;</text><text x="240" y="124">fds pass through</text><text x="240" y="150">(or tc netem on a</text><text x="240" y="168">veth pair, IPC only)</text>
+<text x="480" y="85">headless vela</text><text x="480" y="105">in unshare -rn,</text><text x="480" y="125">scratch sockets</text><text x="480" y="145">and state</text>
+<text x="455" y="218">sentinel + probe, clean path</text>
+</g></svg>
+<ul>
+<li>Each test case boots a fresh <code>vela --headless</code> with its own runtime dir, IPC socket, keyway socket and state, no session bus and no autostart, in a fresh user and network namespace. Nothing touches your session. One vela uses 80 to 220 MB, so it runs on the laptop.</li>
+<li>The laptop's kernel is built without netem (<code>CONFIG_NET_SCH_NETEM is not set</code> in /proc/config.gz, <span class="m">measured</span>). The default backend is a userspace shaper that applies the netem profile to the byte stream the way TCP presents it to an application: loss becomes a retransmission stall, reorder and duplication are absorbed, and rate, delay and jitter hold chunks back. It forwards SCM_RIGHTS fds as waypipe would, so Wayland clients work through it. The <code>kernel</code> backend puts <code>tc qdisc netem</code> on a veth pair. On guix-builder it measured a 403 ms first round trip at 100 ms of delay, and 1.1 s and 2.4 s stalls at 30% loss (<span class="m">measured</span>, 5 trials).</li>
+<li>After every action, the harness checks that vela is alive and that a clean-path ctl answers within 1 s. At the end it heals the link and checks that the sentinel got frames with no gap over 1 s, that a new client maps, that ctl answers short and 700-byte requests, that the window list shrinks back to the sentinel, that no events were dropped, and that fds and RSS returned to baseline. A separate laps property repeats the same actions six times to tell a leak from a high-water mark.</li>
+</ul>
+
+<h2>Findings</h2>
+
+<h3>1. Large replies are cut off without notice</h3>
+<p><span class="m">measured</span> A 210,000-character reply arrives without its final newline, 3 of 3 runs. A 300,000-character reply reaches a fast local reader as 292,992 of 300,003 bytes. The cut-off is about 203 KB when the reader starts 0.5 s late and about 225 KB when it reads at once (bisection, 1 run each). Below that, a 220,000-character reply still lost its newline in 1 of 3 runs. Hegel's largest case, a 524,288-character reply behind a 64 kbit link, arrived as 244,160 bytes (failed 19 of 20 replays).</p>
+<p><span class="i">inferred</span> <code>writeAllNonBlocking</code> (/home/engstrand/projects/vela/src/bridge/ipc.zig line 174) retries EAGAIN 64 times in a tight loop without waiting, then returns success. <code>reply</code> writes the trailing newline as a second call that can fail the same way. The client gets a truncated, unterminated reply and cannot tell. <code>vela ctl</code> prints it as if it were whole. A slow relay makes the cut-off smaller.</p>
+<p>Fix idea: give each client an output buffer and flush it on EPOLLOUT. If a client falls too far behind, close it rather than drop bytes.</p>
+<pre>bb run.bb repro repros/ipc-truncated-reply.json</pre>
+
+<h3>2. Thirty-one idle connections lock everyone out</h3>
+<p><span class="m">measured</span> With 31 connections open that never send, the next client's connect is reset (<code>ECONNRESET</code>), 3 of 3 runs. Hegel shrank the idle count from up to 64 down to 31, on a clean link. Closing the idle connections restores service.</p>
+<p><span class="i">inferred</span> The table holds 32 clients (/home/engstrand/projects/vela/src/limits.zig line 63). When it is full, <code>acceptPending</code> closes the new connection (ipc.zig line 80), and nothing ever times out a client that has sent nothing. In your setup, rexg.hypr holds a <code>:subscribe</code> stream (/home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/hypr.clj line 636). <code>vela-request!</code> holds a connection while an overlay waits for you (/home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 257). Anything stuck behind a stalled link holds its slot too. <span class="g">guess</span> With many Rex windows each running rexg, plus launchers and the hyprctl shim, 32 slots is not much headroom.</p>
+<p>Fix idea: time out connections that haven't sent a complete line within a few seconds, and keep subscribers in their own table.</p>
+<pre>bb run.bb repro repros/ipc-idle-lockout.json</pre>
+
+<h3>3. A burst of requests loses replies and leaks the connection</h3>
+<p><span class="m">measured</span> 3 clients each pipeline 99 requests and half-close, as queued requests arrive together when a stalled link recovers. They got 99, 99 and 58 replies, and vela kept one more fd after they left (36 to 37). With one client sending 300 requests and half-closing, three times over, vela went from 31 to 34 fds and never let go. The perf counter <code>:dropped-events</code> climbed by 245 for one 500-request burst.</p>
+<p><span class="i">inferred</span> Each request line becomes an event in a 256-entry queue that drops when full (/home/engstrand/projects/vela/src/hal/compositor.zig line 102). A dropped <code>ipc_eval</code> never gets a reply, so the client's <code>pending_replies</code> never reaches 0. <code>drainClients</code> skips half-closed clients (ipc.zig line 104), so vela never sees the peer go away, and the fd and slot stay taken until vela restarts. Thirty-two such clients make finding 2 permanent.</p>
+<p>Fix idea: stop reading IPC sockets when the queue is nearly full, so the bytes wait in the kernel. Then nothing needs dropping, and the socket gives the client backpressure. Keep polling half-closed clients for HUP.</p>
+<pre>bb run.bb repro repros/ipc-burst-lost-replies.json</pre>
+
+<h3>4. One burst breaks every long request until restart</h3>
+<p><span class="m">measured</span> After one client sends 260 short requests followed by 8 requests over 512 bytes, every later request over 512 bytes gets <code>{:error "ipc payload queue full"}</code>, 3 of 3 runs. Short requests still work.</p>
+<p><span class="i">inferred</span> A line over 512 bytes takes one of 8 payload slots, marked <code>used</code> before <code>events.push</code> (compositor.zig line 837). When the push is dropped, the slot is never freed, because only the code that reads the event frees it (/home/engstrand/projects/vela/src/bridge/natives.zig line 108).</p>
+<pre>bb run.bb repro repros/ipc-payload-slot-leak.json</pre>
+
+<h3>5. A subscriber that falls behind loses events silently</h3>
+<p><span class="m">measured</span> Two subscribers watched the same 30 rounds of map and close (120 windows). The one reading at once got 600 events. The one with a small receive buffer that read at the end got 277, and was neither told nor disconnected. I saw no torn lines in this run.</p>
+<p><span class="i">inferred</span> <code>broadcastEvent</code> uses the same give-up-after-64-tries write (ipc.zig line 85) and closes only on hard errors. rexg's tab-group view, built from these events, can drift from vela's actual windows with no way to notice. Fix idea: the output buffer from finding 1, plus an <code>{:event :overflow}</code> marker that tells the subscriber to resync.</p>
+
+<h3>6. Ghost windows after a mass disconnect</h3>
+<p><span class="m">measured</span> Hegel shrank this to 11 clients with 12 windows each vanishing together (132 windows): 4 windows stay in <code>(vela.main/windows)</code> forever and 8 events are dropped, 3 of 3 runs. 128 windows converge. In the same vela, 160 windows then left 28 more.</p>
+<p><span class="i">inferred</span> Each window sends an unmap event and a destroy event through the same 256-entry queue (compositor.zig line 1357), so more than 128 windows closing in one dispatch overflow it. This is what happens when a waypipe-style relay loses its link and all its remote apps go at once, but it needs that many windows. Fix idea: never drop lifecycle events, or have Clojure diff its window map against the Zig window table now and then.</p>
+<pre>bb run.bb repro repros/ghost-windows.json</pre>
+
+<h3>7. The 257th window is ignored</h3>
+<p><span class="m">measured</span> One client asking for 300 toplevels got 255 configures (the sentinel holds the other slot). The rest wait forever, with no protocol error. When the client then closed, the 256 windows hit finding 6.</p>
+<p><span class="i">inferred</span> <code>onNewToplevel</code> has no branch for a full table (compositor.zig line 1317). Fix idea: send close, or post an error, so the app fails instead of hanging.</p>
+<pre>bb run.bb repro repros/window-cap.json</pre>
+
+<h2>What held up</h2>
+<p><span class="m">measured</span> 40 cases of the Wayland property, 40 of the everything property (before I added the burst actions) and every smoke case passed. Across those runs vela never exited and the sentinel's frames never stalled. The slowest clean-path ctl I saw reported was 13 ms. That held through profiles up to 400 ms delay with 80 ms jitter, 30% loss, 64 kbit, partitions of up to 1.5 s, and random fragmentation. The actions included mid-frame disconnects and resets, clients that stop reading or stop answering pings and configures, resize storms up to 2600 by 1700, title storms, fullscreen and size-hint changes, data-control copy with a source that never writes, paste, drags with bogus serials, and malformed input:</p>
+<ul><li>truncated headers, sizes under 8 or near 64 KB, unknown objects and opcodes, unterminated strings, a reused new_id, random bytes</li>
+<li>create_pool with no fd, a pool claiming 1 GB, a buffer past its pool, and a pool shrunk to 0 after commit (the SIGBUS case, which wlroots catches)</li></ul>
+
+<h2>Other things I measured</h2>
+<ul>
+<li><span class="m">measured</span> RSS climbs about 130 KB per window opened and closed, from 84 MB to 218 MB over 47 rounds of 22 windows, then holds flat at 218 MB for 13 more rounds and after 20 s idle. fds stayed at 36 throughout, and vela's window, rule and key state did not grow. <span class="g">guess</span> This is the fastbb heap or the allocator reaching a ceiling, not a leak. Worth a look on an 8 GB laptop, since that is 135 MB of headroom spent on garbage. The laps property allows 32 MB of growth (<code>VELA_NETEM_LAP_GROWTH_MB</code>) so this doesn't drown out new findings.</li>
+<li><span class="m">measured</span> In the same run, 60 of 61 configure barriers timed out (<code>:barrier-timeout</code>), even though every client was local and prompt. <span class="i">inferred</span> The timeout is 12 ms (limits.zig line 26), so a client more than 12 ms away never gets an atomic layout. <span class="g">guess</span> Why local clients miss it too is unexplained. It may be the harness's commit order.</li>
+</ul>
+
+<h2>For T311 (vela exits after Chrome starts)</h2>
+<p><span class="m">measured</span> None of this client-side abuse crashed vela. That fits W443's finding that the exit happens only on the real hardware. <span class="g">guess</span> Chrome's GPU path uses dmabuf and explicit sync (<code>zwp_linux_dmabuf_v1</code>, <code>wp_linux_drm_syncobj_manager_v1</code>, both offered by vela), which this harness does not exercise. It sends SHM buffers only. W443 had already finished, so there was no one to hand this to. The session.log W443 set up is the next step there.</p>
+
+<h2>Run it</h2>
+<pre>cd desktop/build/vela-netem
+bb run.bb self-test                 # 3 smoke cases, about 10 s
+bb run.bb --cases 40 -k wayland     # one property, about 6 min
+bb run.bb repro repros/ipc-idle-lockout.json --times 3</pre>
+<p>Properties: <code>smoke</code>, <code>wayland_clients_under_netem</code>, <code>ipc_under_netem</code>, <code>everything_under_netem</code>, <code>ipc_replies_arrive_whole</code>, <code>ipc_serves_with_idle_peers</code>, <code>ipc_burst_is_served</code>, <code>mass_disconnect_converges</code>, <code>no_growth_over_laps</code>. A failing case is written to /tmp/vela-netem-out as JSON for <code>repro</code>. <code>--backend kernel</code> needs a kernel with netem (guix-builder), and vela would have to be built there first. I only ran the backend itself there, against an echo server.</p>
+<p>Limits: the shaper models TCP's effect on the application, not packets. It doesn't model SYN loss (1 s per retry, which the kernel run shows), and real waypipe compresses and batches differently. Hegel's shrinking stalled on the timing-dependent cases (it stops after 300 s), so for those I narrowed the threshold with a direct sweep and say so above.</p>
+
+</main></body></html>

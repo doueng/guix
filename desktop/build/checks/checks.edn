@@ -269,6 +269,13 @@
    :slow ["cd desktop/build/pbt && bb mbt rexg-connect-mbt --traces 200" "cd desktop/build/pbt && bb mbt bbh-workers-mbt --traces 200"
           "cd desktop/build/pbt && bb mbt bbh-pause-mbt --traces 200"
           "cd desktop/build/pbt && bb mbt rexg-resize-mbt --traces 200"]}
+  {:name "vela-netem"
+   ;; vela under netem with Hegel properties (T314); findings in docs/vela-netem.html.
+   :paths ["desktop/build/vela-netem/**" "docs/vela-netem.html"]
+   :checks ["make lint"
+            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/vela-netem/vela_netem/*.py desktop/build/vela-netem/test_vela_netem.py"]
+   ;; Needs vela, unshare and, the first time, PyPI for hegeltest.
+   :slow ["bb desktop/build/vela-netem/run.bb self-test"]}
   {:name "explain"
    :paths ["desktop/pi/agent/skills/explain/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/explain"]}
