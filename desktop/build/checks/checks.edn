@@ -13,10 +13,15 @@
    :slow ["make build"]}
   {:name "vela session"
    ;; vela's SDDM session records how vela ended, its stderr and its core (T311).
-   :paths ["desktop/build/vela/**" "modules/engstrand/packages/vela.scm"]
+   :paths ["desktop/build/vela/*" "modules/engstrand/packages/vela.scm"]
    :checks ["bb desktop/build/vela/session-test.bb"]
    ;; Hidden display: the built package's session runs vela --nested, Chrome opens from the launcher.
    :slow ["bb desktop/build/vela/session-test.bb --e2e"]}
+  {:name "vela bombadil"
+   ;; Bombadil drives a headless vela with random windows, clients, keys, layouts and outputs (T317).
+   :paths ["desktop/build/vela/bombadil/**" "modules/engstrand/packages/vela.scm" "modules/engstrand/packages/bombadil.scm"]
+   :checks ["bb desktop/build/vela/bombadil/build.bb"]
+   :slow ["bb desktop/build/vela/bombadil/run.bb --time 120"]}
   {:name "guix home"
    :paths ["modules/engstrand/features/**" "desktop/home.scm"]
    :slow ["make build NAME=home"]}
