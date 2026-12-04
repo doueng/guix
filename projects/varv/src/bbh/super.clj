@@ -10,6 +10,7 @@
             [bbh.super.client :as client :refer [call! data-dir new-id super-dir]]
             [bbh.super.final :as final]
             [bbh.super.host :as host]
+            [bbh.super.lock :as lock]
             [bbh.super.model :as model]
             [bbh.super.notify :as notify]
             [bbh.super.process :as process]
@@ -891,16 +892,11 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   "Open the store under DIR, listen on a loopback port written to <dir>/port,
   and run the dispatcher every SCAN-MS. Returns the controller; `stop!` ends it.
   The controller is the store's only writer, so a second start on the same
-  directory is refused while <dir>/lock is held."
-  [{:keys [dir conversations scan-ms launch policy health-ms restart-grace-ms router-idle-ms wf-root manage-router web sessions reap-grace-ms notify now] :or {scan-ms 500 health-ms 120000 now #(System/currentTimeMillis)}}]
+  directory is refused while the holder of <dir>/lock answers; one that stays
+  silent is stopped (`bbh.super.lock/acquire!`, LOCK-OPTS)."
+  [{:keys [dir conversations scan-ms launch policy health-ms restart-grace-ms router-idle-ms wf-root manage-router web sessions reap-grace-ms notify now lock-opts] :or {scan-ms 500 health-ms 120000 now #(System/currentTimeMillis)}}]
   (fs/create-dirs dir)
-  (let [channel (java.nio.channels.FileChannel/open (fs/path dir "lock")
-                                                    (into-array java.nio.file.OpenOption
-                                                                [java.nio.file.StandardOpenOption/CREATE
-                                                                 java.nio.file.StandardOpenOption/WRITE]))
-        _ (when-not (try (.tryLock channel) (catch Exception _ nil))
-            (.close channel)
-            (throw (ex-info (str "bbh super is already running on " dir) {:dir dir})))
+  (let [channel (lock/acquire! dir lock-opts)
         db (store/open (str (fs/path dir "super.db")))
         server (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))
         c {:dir dir :conversations (or conversations (conversation/base))
