@@ -1,6 +1,6 @@
 (define-module (engstrand packages keyway)
   #:use-module (engstrand packages assets)
-  #:use-module (gnu packages zig)
+  #:use-module (engstrand packages zig)
   #:use-module (guix build-system zig)
   #:use-module (guix gexp)
   #:use-module (guix packages)
@@ -21,7 +21,7 @@
     (build-system zig-build-system)
     (arguments
      (list
-      #:zig zig-0.15
+      #:zig zig-0.17
       #:zig-build-target "aarch64-linux-musl"
       #:zig-release-type "safe"
       #:install-source? #f

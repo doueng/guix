@@ -50,8 +50,8 @@ const State = struct {
     out: i32,
     pointer: i32,
     trackpad: i32 = -1,
-    sources: [max_sources]Source = [_]Source{.{}} ** max_sources,
-    clients: [max_clients]Client = [_]Client{.{}} ** max_clients,
+    sources: [max_sources]Source = @splat(.{}),
+    clients: [max_clients]Client = @splat(.{}),
     /// The user wants the keyboard grabbed; it is, once no key is down.
     want_grab: bool = true,
     queue: synth.Queue = .{},
@@ -212,7 +212,7 @@ fn add(ep: i32, f: i32, token: u64) !void {
 
 fn listenOn(path: []const u8, owner: ?[2]u32) !i32 {
     const s = try sys.fd(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0));
-    var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = [_]u8{0} ** 108 };
+    var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = @splat(0) };
     if (path.len >= addr.path.len) return main.fatal("socket path too long", .{});
     @memcpy(addr.path[0..path.len], path);
     _ = linux.unlink(@ptrCast(&addr.path));
@@ -229,7 +229,7 @@ fn listenOn(path: []const u8, owner: ?[2]u32) !i32 {
 
 fn watchdog() void {
     while (true) {
-        std.Thread.sleep(std.time.ns_per_s);
+        sys.sleepNs(std.time.ns_per_s);
         const since = busy_since.load(.acquire);
         if (since != 0 and sys.nowUs() -| since > 500_000) {
             const f = watched_fd.load(.acquire);
@@ -312,8 +312,8 @@ fn source(st: *State, i: u8) void {
                 st.want_grab = false;
                 ungrab(st, "escape chord");
                 // Forget the chord's own keys: their releases go to the compositor.
-                st.o.eng.phys = @TypeOf(st.o.eng.phys).initEmpty();
-                escape_down = @TypeOf(escape_down).initEmpty();
+                st.o.eng.phys = @TypeOf(st.o.eng.phys).empty;
+                escape_down = @TypeOf(escape_down).empty;
             }
         }
     }
@@ -324,7 +324,7 @@ fn source(st: *State, i: u8) void {
 /// what keyway adds, read back by `keyway state` for the soak (T259).
 const Latency = struct {
     /// Bucket i counts samples under 2^i us.
-    buckets: [24]u32 = [_]u32{0} ** 24,
+    buckets: [24]u32 = @splat(0),
     n: u32 = 0,
     max: u64 = 0,
 
@@ -349,7 +349,7 @@ const Latency = struct {
 var lat: Latency = .{};
 
 /// Physical keys seen while ungrabbed, for the escape chord.
-var escape_down = std.StaticBitSet(config.max_key).initEmpty();
+var escape_down = std.StaticBitSet(config.max_key).empty;
 
 fn watchEscape(st: *State, code: u16, down: bool) void {
     if (code >= config.max_key) return;
@@ -450,8 +450,8 @@ fn arm(st: *State) void {
 
 fn signal(st: *State) bool {
     var info: linux.signalfd_siginfo = undefined;
-    while (linux.E.init(linux.read(st.sig, @ptrCast(&info), @sizeOf(linux.signalfd_siginfo))) == .SUCCESS) {
-        if (info.signo == linux.SIG.HUP) {
+    while (linux.errno(linux.read(st.sig, @ptrCast(&info), @sizeOf(linux.signalfd_siginfo))) == .SUCCESS) {
+        if (info.signo == @backingInt(linux.SIG.HUP)) {
             var msg: [160]u8 = undefined;
             log("keyway: SIGHUP: {s}", .{reload(st, &msg)});
             continue;
@@ -471,7 +471,7 @@ fn cleanup(st: *State) void {
     };
     _ = linux.ioctl(st.out, sys.UI_DEV_DESTROY, 0);
     _ = linux.ioctl(st.pointer, sys.UI_DEV_DESTROY, 0);
-    var addr: [109]u8 = [_]u8{0} ** 109;
+    var addr: [109]u8 = @splat(0);
     @memcpy(addr[0..st.socket_path.len], st.socket_path);
     _ = linux.unlink(@ptrCast(&addr));
 }
@@ -511,7 +511,7 @@ fn swap(st: *State) void {
 fn accept(st: *State) void {
     while (true) {
         const rc = linux.accept4(st.listen, null, null, linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK);
-        if (linux.E.init(rc) != .SUCCESS) return;
+        if (linux.errno(rc) != .SUCCESS) return;
         const f: i32 = @intCast(rc);
         const slot = for (&st.clients, 0..) |*c, i| {
             if (c.fd < 0) break i;
@@ -531,7 +531,7 @@ fn accept(st: *State) void {
 fn clientRead(st: *State, i: u8) void {
     const c = &st.clients[i];
     const rc = linux.read(c.fd, c.buf[c.len..].ptr, c.buf.len - c.len);
-    const e = linux.E.init(rc);
+    const e = linux.errno(rc);
     if (e == .AGAIN) return;
     if (e != .SUCCESS or rc == 0) return clientClose(st, i);
     c.len += @intCast(rc);
@@ -604,7 +604,7 @@ fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
         // Block the event loop for N ms (at most 2000): the crash-safety check
         // that the watchdog lets go of the keyboard when a batch hangs.
         const ms = std.fmt.parseInt(u64, std.mem.trim(u8, arg, " "), 10) catch return "error: stall MS";
-        std.Thread.sleep(@as(u64, @min(ms, 2000)) * std.time.ns_per_ms);
+        sys.sleepNs(@as(u64, @min(ms, 2000)) * std.time.ns_per_ms);
         return "ok";
     }
     if (std.mem.eql(u8, verb, "backlight")) return backlight(arg, msg);
@@ -646,7 +646,7 @@ fn readNumber(path: []const u8) ?i64 {
     defer sys.close(f);
     var buf: [32]u8 = undefined;
     const rc = linux.read(f, &buf, buf.len);
-    if (linux.E.init(rc) != .SUCCESS) return null;
+    if (linux.errno(rc) != .SUCCESS) return null;
     return std.fmt.parseInt(i64, std.mem.trim(u8, buf[0..rc], " \n"), 10) catch null;
 }
 

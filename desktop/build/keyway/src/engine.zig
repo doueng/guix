@@ -32,14 +32,14 @@ pub const Engine = struct {
     /// The focused app, from :apps; 0 is base.
     app: u8 = 0,
     /// Output presses per key, and how many unmods hold it released.
-    count: [max_key]u8 = [_]u8{0} ** max_key,
-    supp: [max_key]u8 = [_]u8{0} ** max_key,
+    count: [max_key]u8 = @splat(0),
+    supp: [max_key]u8 = @splat(0),
     /// When each output key was first pressed, to release modifiers in press
     /// order as kanata does.
-    since: [max_key]u32 = [_]u32{0} ** max_key,
+    since: [max_key]u32 = @splat(0),
     clock: u32 = 0,
-    held: [max_key]Held = [_]Held{.{}} ** max_key,
-    phys: std.StaticBitSet(max_key) = std.StaticBitSet(max_key).initEmpty(),
+    held: [max_key]Held = @splat(.{}),
+    phys: std.StaticBitSet(max_key) = std.StaticBitSet(max_key).empty,
     /// Layers held by :while-held keys, newest last.
     stack: [max_stack]struct { key: u16, layer: u8 } = undefined,
     stack_len: u8 = 0,

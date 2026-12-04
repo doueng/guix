@@ -26,10 +26,11 @@ var cfg: config.Config = .{};
 var eng: engine.Engine = undefined;
 var input_buf: [1 << 20]u8 = undefined;
 
-pub fn main() !void {
+pub fn main(init: std.process.Init.Minimal) !void {
+    sys.environ = init.environ;
     var args_buf: [64][]const u8 = undefined;
     var argc: usize = 0;
-    var it = std.process.args();
+    var it = std.process.Args.Iterator.init(init.args);
     _ = it.skip();
     while (it.next()) |a| {
         if (argc == args_buf.len) return fatal("too many arguments", .{});
@@ -39,7 +40,7 @@ pub fn main() !void {
     const args = args_buf[0..argc];
     if (args.len == 0) return usage();
     const cmd = args[0];
-    var path: []const u8 = std.posix.getenv("KEYWAY_CONFIG") orelse default_config;
+    var path: []const u8 = sys.getenv("KEYWAY_CONFIG") orelse default_config;
     var rest_buf: [64][]const u8 = undefined;
     var rest_len: usize = 0;
     var i: usize = 1;
@@ -63,9 +64,9 @@ pub fn main() !void {
         for (rest) |a| {
             if (std.mem.eql(u8, a, "--trace")) trace = true else if (std.mem.eql(u8, a, "--time")) timed = true else file = a;
         }
-        const n = if (file) |f| try readFile(f, &input_buf) else try std.fs.File.stdin().readAll(&input_buf);
+        const n = if (file) |f| try readFile(f, &input_buf) else try sys.readAll(0, &input_buf);
         var buf: [4096]u8 = undefined;
-        var w = std.fs.File.stdout().writer(&buf);
+        var w = std.Io.File.stdout().writerStreaming(sys.io(), &buf);
         sim.run(&cfg, &eng, input_buf[0..n], &w.interface, trace) catch |err| {
             w.interface.flush() catch {};
             return fatal("sim: {s}", .{@errorName(err)});
@@ -129,11 +130,11 @@ fn tryLoad(path: []const u8) ?[]const u8 {
 }
 
 pub fn mapFile(path: []const u8) ![]const u8 {
-    const f = try std.fs.cwd().openFile(path, .{});
-    defer f.close();
-    const size = (try f.stat()).size;
+    const f = try sys.open(path, false);
+    defer sys.close(f);
+    const size = try sys.check(std.os.linux.lseek(f, 0, std.os.linux.SEEK.END));
     if (size == 0 or size > 1 << 20) return error.BadSize;
-    const m = try std.posix.mmap(null, size, std.posix.PROT.READ, .{ .TYPE = .PRIVATE }, f.handle, 0);
+    const m = try std.posix.mmap(null, size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, f, 0);
     return m[0..size];
 }
 
@@ -142,9 +143,9 @@ pub fn lineOf(src: []const u8, at: u32) usize {
 }
 
 fn readFile(path: []const u8, buf: []u8) !usize {
-    const f = try std.fs.cwd().openFile(path, .{});
-    defer f.close();
-    return f.readAll(buf);
+    const f = try sys.open(path, false);
+    defer sys.close(f);
+    return sys.readAll(f, buf);
 }
 
 fn usage() void {

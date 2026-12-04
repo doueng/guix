@@ -1,5 +1,6 @@
 (define-module (engstrand packages ghostty)
   #:use-module (engstrand packages assets)
+  #:use-module (engstrand packages zig)
   #:use-module (gnu packages base)
   #:use-module (gnu packages compression)
   #:use-module (gnu packages fontutils)
@@ -21,40 +22,6 @@
   #:use-module (guix packages)
   #:use-module (ice-9 match)
   #:use-module ((guix licenses) #:prefix license:))
-
-;; Static zig finds glibc via /usr/bin/env's ELF header, absent in the build
-;; container, else targets musl; /tmp/zig-env (same length) is patched in.
-(define zig-0.17
-  (package
-    (name "zig")
-    (version "0.17.0")
-    (source (origin
-              (method url-fetch)
-              (uri (string-append "https://ziglang.org/download/" version
-                                  "/zig-aarch64-linux-" version ".tar.xz"))
-              (sha256 (base32 "1y2g4djkyl6dbimf362pvqfibb933rw34f1af1bvvqsa3mk133cy"))))
-    (build-system copy-build-system)
-    (supported-systems '("aarch64-linux"))
-    (arguments
-     (list
-      #:install-plan #~'(("." "lib/zig/"))
-      #:phases
-      #~(modify-phases %standard-phases
-          (delete 'strip)
-          (add-before 'install 'use-tmp-env
-            (lambda _
-              (setenv "LC_ALL" "C")
-              (invoke "sed" "-i" "s|/usr/bin/env|/tmp/zig-env|g"
-                      "zig" "lib/std/zig/system.zig")))
-          (add-after 'install 'link-bin
-            (lambda _
-              (mkdir-p (string-append #$output "/bin"))
-              (symlink "../lib/zig/zig" (string-append #$output "/bin/zig")))))))
-    (synopsis "Zig compiler, upstream's static release, for building Ghostty")
-    (description "Upstream's prebuilt Zig, patched to detect the native libc
-through /tmp/zig-env instead of /usr/bin/env.")
-    (home-page "https://ziglang.org")
-    (license license:expat)))
 
 (define %ghostty-zig-deps
   '(

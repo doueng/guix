@@ -25,7 +25,8 @@
   output events it caused and the engine state after it."
   [{:keys [events]}]
   (when-not (fs/exists? keyway)
-    (p/shell {:dir (str dir)} "guix" "shell" "zig@0.15" "--" "zig" "build" "--release=safe"))
+    (p/shell {:dir (str dir)} "guix" "shell" "-L" (str (fs/path dir ".." ".." ".." "modules"))
+             "-e" "(@ (engstrand packages zig) zig-0.17)" "--" "zig" "build" "--release=safe"))
   (let [{:keys [exit out err]} @(p/process [keyway "sim" "-c" remap "--trace"]
                                            {:in (str/join " " events) :out :string :err :string})]
     (when-not (zero? exit) (throw (ex-info (str "keyway sim failed: " err) {:events events})))

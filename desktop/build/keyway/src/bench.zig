@@ -32,7 +32,7 @@ pub fn run(args: []const []const u8) !void {
         return error.Uinput;
     };
     defer _ = linux.ioctl(src, sys.UI_DEV_DESTROY, 0);
-    std.Thread.sleep(300 * std.time.ns_per_ms);
+    sys.sleepNs(300 * std.time.ns_per_ms);
 
     var name_buf: [80]u8 = undefined;
     var out_name: []const u8 = "";
@@ -61,7 +61,7 @@ pub fn run(args: []const []const u8) !void {
         const req = try std.fmt.bufPrint(&line, "attach {s}\n", .{src_path});
         const got = client.request(req, &reply) catch return report("keyway's socket refused attach");
         if (!std.mem.startsWith(u8, got, "ok")) return report(got);
-        std.Thread.sleep(100 * std.time.ns_per_ms);
+        sys.sleepNs(100 * std.time.ns_per_ms);
     }
     try sys.setClockMonotonic(out);
 
@@ -69,7 +69,7 @@ pub fn run(args: []const []const u8) !void {
     var held: [10000]u64 = undefined;
     measure(src, out, idle[0..n]) catch return report("no F23 came out of the remapper within a second");
     try key(src, f22, 1);
-    std.Thread.sleep(5 * std.time.ns_per_ms);
+    sys.sleepNs(5 * std.time.ns_per_ms);
     measure(src, out, held[0..n]) catch {};
     try key(src, f22, 0);
     print(out_name, "idle", idle[0..n]);
@@ -91,7 +91,7 @@ fn keys(args: []const []const u8, chord: bool) !void {
         return error.Uinput;
     };
     defer _ = linux.ioctl(src, sys.UI_DEV_DESTROY, 0);
-    std.Thread.sleep(300 * std.time.ns_per_ms);
+    sys.sleepNs(300 * std.time.ns_per_ms);
     var name_buf: [80]u8 = undefined;
     var out: i32 = -1;
     var src_path_buf: [32]u8 = undefined;
@@ -113,20 +113,20 @@ fn keys(args: []const []const u8, chord: bool) !void {
     var reply: [256]u8 = undefined;
     const got = client.request(try std.fmt.bufPrint(&line, "attach {s}\n", .{src_path}), &reply) catch return report("keyway's socket refused attach");
     if (!std.mem.startsWith(u8, got, "ok")) return report(got);
-    std.Thread.sleep(100 * std.time.ns_per_ms);
+    sys.sleepNs(100 * std.time.ns_per_ms);
     var buf: [64]sys.InputEvent = undefined;
     while ((sys.readEvents(out, &buf) catch 0) > 0) {}
     if (chord) {
         for (codes[0..args.len]) |c| {
             try key(src, c, 1);
-            std.Thread.sleep(50 * std.time.ns_per_ms);
+            sys.sleepNs(50 * std.time.ns_per_ms);
         }
         var j = args.len;
         while (j > 0) : (j -= 1) {
             try key(src, codes[j - 1], 0);
-            std.Thread.sleep(20 * std.time.ns_per_ms);
+            sys.sleepNs(20 * std.time.ns_per_ms);
         }
-        std.Thread.sleep(250 * std.time.ns_per_ms);
+        sys.sleepNs(250 * std.time.ns_per_ms);
         std.debug.print("chord ->", .{});
         while (true) {
             const n = sys.readEvents(out, &buf) catch 0;
@@ -138,9 +138,9 @@ fn keys(args: []const []const u8, chord: bool) !void {
     }
     for (codes[0..args.len]) |c| {
         try key(src, c, 1);
-        std.Thread.sleep(30 * std.time.ns_per_ms);
+        sys.sleepNs(30 * std.time.ns_per_ms);
         try key(src, c, 0);
-        std.Thread.sleep(250 * std.time.ns_per_ms);
+        sys.sleepNs(250 * std.time.ns_per_ms);
         std.debug.print("{d} ->", .{c});
         while (true) {
             const n = sys.readEvents(out, &buf) catch 0;
@@ -198,7 +198,7 @@ fn measure(src: i32, out: i32, samples: []u64) !void {
             const t1 = try waitFor(out, f23, v);
             if (v == 1) s.* = t1 -| t0;
         }
-        std.Thread.sleep(2 * std.time.ns_per_ms);
+        sys.sleepNs(2 * std.time.ns_per_ms);
     }
 }
 

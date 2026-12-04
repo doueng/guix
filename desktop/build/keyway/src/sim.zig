@@ -7,6 +7,7 @@ const std = @import("std");
 const config = @import("config.zig");
 const engine = @import("engine.zig");
 const keys = @import("keys.zig");
+const sys = @import("sys.zig");
 
 pub const Error = error{BadToken} || std.Io.Writer.Error;
 
@@ -44,9 +45,9 @@ pub fn run(cfg: *const config.Config, eng: *engine.Engine, input: []const u8, w:
             eng.focus(cfg.appNamed(arg) orelse return bad(w, tok));
         } else if (std.mem.eql(u8, kind, "d") or std.mem.eql(u8, kind, "u")) {
             const code = config.keyCode(arg) orelse return bad(w, tok);
-            var timer = std.time.Timer.start() catch unreachable;
+            const t0 = sys.nowNs();
             eng.feed(code, kind[0] == 'd', now);
-            engine_ns += timer.read();
+            engine_ns += sys.nowNs() - t0;
             engine_events += 1;
             try flush(eng, now, &last, w);
         } else return bad(w, tok);

@@ -12,8 +12,10 @@
   (let [{:keys [exit]} (apply p/shell {:continue true :dir here} cmd)]
     (when-not (zero? exit) (System/exit exit))))
 
-(step "build" "guix" "shell" "zig@0.15" "--" "zig" "build" "--release=safe")
-(step "unit tests" "guix" "shell" "zig@0.15" "--" "zig" "build" "test")
+(def zig ["guix" "shell" "-L" (str root "/modules") "-e" "(@ (engstrand packages zig) zig-0.17)" "--"])
+
+(apply step "build" (concat zig ["zig" "build" "--release=safe"]))
+(apply step "unit tests" (concat zig ["zig" "build" "test"]))
 (step "remap.edn compiles" keyway "check" "-c" (str root "/desktop/configs/keybindings/remap.edn"))
 (step "chords" "bb" (str here "/chords.bb") keyway)
 (step "property tests" "bb" "-cp" "test" "-e"

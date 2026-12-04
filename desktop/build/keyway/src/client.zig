@@ -4,7 +4,7 @@ const linux = std.os.linux;
 const sys = @import("sys.zig");
 
 pub fn socketPath() []const u8 {
-    return std.posix.getenv("KEYWAY_SOCKET") orelse "/run/keyway.sock";
+    return sys.getenv("KEYWAY_SOCKET") orelse "/run/keyway.sock";
 }
 
 /// Send VERB and ARGS joined by spaces; print the reply. Exit status 0 on ok.
@@ -29,14 +29,14 @@ pub fn run(verb: []const u8, args: []const []const u8) u8 {
         std.debug.print("keyway: {s}: {s}\n", .{ socketPath(), @tagName(sys.last_errno) });
         return 1;
     };
-    std.fs.File.stdout().writeAll(got) catch {};
+    sys.writeAll(1, got) catch {};
     return if (std.mem.startsWith(u8, got, "ok")) 0 else 1;
 }
 
 pub fn request(line: []const u8, reply: []u8) sys.Error![]const u8 {
     const s = try sys.fd(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0));
     defer sys.close(s);
-    var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = [_]u8{0} ** 108 };
+    var addr: linux.sockaddr.un = .{ .family = linux.AF.UNIX, .path = @splat(0) };
     const path = socketPath();
     if (path.len >= addr.path.len) return error.Sys;
     @memcpy(addr.path[0..path.len], path);
