@@ -3,7 +3,7 @@
      Parts: newthought opener, sidenote (numbered), marginnote (unnumbered), figure with
      margin caption, small multiples, command + output, table, the so: line, the closing picture. -->
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Rex on this laptop from the ground up: the Rex server, the ghostty-rex hub and pane windows, keyway and Hyprland, cljsh, the rex CLI and API, the phone over Tailscale, keys, startup, fixes and known issues, with live output from 5 December 2026.">
+<meta name="description" content="Rex on this laptop from the ground up, under vela: keyway, vela, the rexg-panes windows, the ghostty-rex hub, the Rex server, the phone and cljsh; each one's data structures with file and line, every channel between them with real messages, and sequence diagrams for a keypress and a new tab. Live output from 5 December 2026.">
 <meta name="bbh-doc" content="T329">
 <title>Rex on your laptop, from the ground up</title>
 <style>
@@ -77,27 +77,33 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
  pre{font-size:.85rem;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
  table{display:block;overflow-x:auto}
 }
+/* Long paths in prose wrap on a phone rather than run off the page. */
+p,li,td,.sidenote,.marginnote,figcaption{overflow-wrap:anywhere}
 </style></head>
 <body><article>
 <h1>Rex on your laptop, from the ground up</h1>
-<p class=subtitle>Fourteen short steps. Each uses only the steps before it. Every example is from your own machine on Saturday 5 December 2026, and every command shown only looks. Sources are /home/engstrand/guix at the T328 commit and the live system, read without restarting anything.</p>
-
+<p class=subtitle>Twenty short steps, from a pipe to every byte between seven programs: keyway, vela, the pane windows, the hub, the Rex server, the phone and the shell. Each step uses only the steps before it. Live output is from your machine on Saturday 5 December 2026; every command shown only looks.</p>
 <nav class=contents><ol>
 <li><a href='#s1'>A terminal is a window and a shell, joined by a pipe</a></li>
 <li><a href='#s2'>Let a server hold the shells</a></li>
-<li><a href='#s3'>Rex: sessions, tabs and blocks</a></li>
-<li><a href='#s4'>Anything can drive Rex: the rex CLI and its API</a></li>
+<li><a href='#s3'>Rex: sessions, tabs and blocks, as a tree</a></li>
+<li><a href='#s4'>Clients talk to Rex in JSON messages</a></li>
 <li><a href='#s5'>Linux has no Rex viewer, so you built one</a></li>
-<li><a href='#s6'>The processes running right now</a></li>
-<li><a href='#s7'>Tabs are a Hyprland group</a></li>
-<li><a href='#s8'>A keypress, from the key to cljsh</a></li>
-<li><a href='#s9'>The leader keys take another road</a></li>
-<li><a href='#s10'>Which shell a tab runs</a></li>
-<li><a href='#s11'>How it all starts at login, and its config files</a></li>
-<li><a href='#s12'>The phone, over Tailscale</a></li>
-<li><a href='#s13'>The keys you use</a></li>
-<li><a href='#s14'>When it breaks</a></li>
-<li><a href='#s15'>Recent changes and known issues</a></li>
+<li><a href='#s6'>The processes, and what each holds</a></li>
+<li><a href='#s7'>Inside a pane window: a grid of cells</a></li>
+<li><a href='#s8'>Inside the hub: one model, one queue</a></li>
+<li><a href='#s9'>vela puts the windows on screen</a></li>
+<li><a href='#s10'>Rex tabs are a tab node in vela's layout tree</a></li>
+<li><a href='#s11'>Talking to vela: its socket and event stream</a></li>
+<li><a href='#s12'>keyway, under everything</a></li>
+<li><a href='#s13'>A keypress, from the key to cljsh</a></li>
+<li><a href='#s14'>The leader keys: a trie inside vela</a></li>
+<li><a href='#s15'>Opening a tab, end to end</a></li>
+<li><a href='#s16'>The shell at the end of the pipe</a></li>
+<li><a href='#s17'>The phone, over Tailscale</a></li>
+<li><a href='#s18'>Every channel on one page</a></li>
+<li><a href='#s19'>Login, config files and keys</a></li>
+<li><a href='#s20'>When it breaks, and what is still open</a></li>
 </ol></nav>
 
 <section id=s1>
@@ -115,96 +121,126 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <p>A program that does this is a terminal <b>multiplexer</b>. tmux is an old one. Rex is the one you run.</p>
 <p class=so><b>So:</b> a multiplexer's server holds the ptys, so a window becomes a viewer you can close and reopen without losing anything.</p>
 </section>
-
 <section id=s3>
-<h2>3. Rex: sessions, tabs and blocks</h2>
-<p><span class=newthought>Rex is one Go program,</span> rex, from Superlogical. You run a preview build, 0.1.0-preview.25, which speaks API revision 24.<span class=sn></span><span class=sidenote>It is a closed release binary with no published license, packaged in /home/engstrand/guix/modules/engstrand/packages/rex.scm</span> Its server runs as <code>rex server run</code> and listens on a socket file.</p>
+<h2>3. Rex: sessions, tabs and blocks, as a tree</h2>
+<p><span class=newthought>Rex is one Go program,</span> rex, from Superlogical. You run a preview build, 0.1.0-preview.25, which speaks API revision 24.<span class=sn></span><span class=sidenote>It is a closed release binary with no published license. So this page shows Rex's state as Rex itself reports it; how it stores that inside is not public. The package is /home/engstrand/guix/modules/engstrand/packages/rex.scm</span> Its server runs as <code>rex server run</code> and listens on a socket file.</p>
 <pre><code>rex server status</code></pre>
 <pre class=out><code>endpoint: unix:///run/user/1000/rex/server.sock
 pid: 14661
 started: 2026-12-04T20:00:15Z
-version: 0.1.0-preview.25
 api: revision 24 (supports 0 to 24)
 sessions: 2
-tailscale: running · rex.tailbf68ad.ts.net
-  https: https://rex.tailbf68ad.ts.net
-log: /home/engstrand/.local/state/rex/servers/b956719a….log</code></pre>
+tailscale: running · rex.tailbf68ad.ts.net</code></pre>
 <p>Rex has three words for its parts. A <b>block</b> is one pty with one program: what you would call a pane. A Rex <b>window</b> is a screenful of blocks: what you would call a tab. To avoid mixing it up with a desktop window, this page says <b>tab</b> from now on. A <b>session</b> is a named set of tabs, like your <code>main</code>.</p>
-<pre><code>rex window list</code></pre>
-<pre class=out><code>SESSION      #  LABEL            ID      BLOCKS  ACTIVE
-tidal-creek  1  Window e14c3b5d  4c3b5d  1       *
-main         1  shell            08c169  1
-main         2  bbh              ba6078  1       *
-main         3  jjui             4b36ac  1
-main         4  Window bbc341dd  c341dd  1
-main         5  Window c247db25  47db25  1</code></pre>
+<p>Rex hands out a whole session as one tree, its <b>view</b>. Here is yours, trimmed to the first tab:</p>
+<pre><code>rex api call -s main session.view</code></pre>
+<pre class=out><code>{"revision":56000000138, "label":"main",
+ "active_window_id":"window:…c169",
+ "windows":[{"window_id":"window:…c169", "label":"shell",
+   "focused_block_id":"block:…10c6",
+   "layers":[{"kind":"tiled", "bounds":[0,0,1,1],
+     "layout":{"rect":[0,0,1,1], "block_id":"block:…10c6"},
+     "blocks":[{"block_id":"block:…10c6", "label":"shell",
+       "flavor":"com.superlogical.terminal.shell",
+       "owner":"client:…6f94"}]}]},
+   … four more tabs …]}</code></pre>
+<figure>
+<figcaption>Rex's view of a session. A tab's layout is a binary tree: a leaf names a block, a split has a direction, a ratio and two halves. Rects are fractions of the tab, 0 to 1.</figcaption>
+<svg viewBox='0 0 360 250' role=img aria-label='The Rex view tree'>
+<g font-size=12 fill='#33302e'>
+<rect x=120 y=4 width=120 height=30 fill=none stroke='#33302e'/><text x=130 y=24>session main</text>
+<line x1=180 y1=34 x2=70 y2=64 stroke='#33302e'/><line x1=180 y1=34 x2=180 y2=64 stroke='#33302e'/><line x1=180 y1=34 x2=300 y2=64 stroke='#33302e'/>
+<rect x=20 y=64 width=100 height=30 fill=none stroke='#33302e'/><text x=28 y=84>tab shell</text>
+<rect x=135 y=64 width=90 height=30 fill=none stroke='#33302e'/><text x=143 y=84>tab bbh</text>
+<text x=262 y=84 fill='#66605c'>… tabs 3 to 5</text>
+<line x1=70 y1=94 x2=70 y2=120 stroke='#33302e'/>
+<rect x=10 y=120 width=150 height=30 fill=none stroke='#33302e'/><text x=18 y=140>layer: tiled</text>
+<line x1=85 y1=150 x2=85 y2=172 stroke='#33302e'/>
+<rect x=10 y=172 width=150 height=30 fill=none stroke='#990f3d'/><text x=18 y=192>split: before | after</text>
+<line x1=50 y1=202 x2=40 y2=222 stroke='#33302e'/><line x1=120 y1=202 x2=130 y2=222 stroke='#33302e'/>
+<text x=10 y=238>block cljsh</text><text x=100 y=238>block pi</text>
+<text x=180 y=140 fill='#66605c'>also: floating layers,</text><text x=180 y=156 fill='#66605c'>minimized blocks</text>
+<text x=180 y=192 fill='#66605c'>direction, ratio 0.1 to 0.9</text>
+<text x=180 y=238 fill='#66605c'>owner: the client that sizes it</text>
+</g></svg>
+</figure>
+<p>Your tabs each hold one block today, so each layout is a single leaf. A split shows up as <code>{"split":{"direction":…, "ratio":…, "before":…, "after":…}}</code>.<span class=sn></span><span class=sidenote>The hub walks this tree in rexg.model/view-of, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/model.clj line 31, and finds splits at line 90.</span> The <code>revision</code> goes up on every change, so a client can tell an old view from a new one.</p>
 <p>Rex does one more thing. It keeps its own copy of each block's screen. So a client that connects gets a picture of the screen at once, then the live bytes, and never a blank pane.</p>
-<p class=so><b>So:</b> Rex's server holds every pane (block) in tabs (windows) in sessions, and keeps a live copy of each screen.</p>
+<p class=so><b>So:</b> Rex's server holds every pane (block) in tabs (windows) in sessions, hands them out as one view tree, and keeps a live copy of each screen.</p>
 </section>
-
 <section id=s4>
-<h2>4. Anything can drive Rex: the rex CLI and its API</h2>
+<h2>4. Clients talk to Rex in JSON messages</h2>
 <p><span class=newthought>Clients talk to the server</span> in requests such as “split this block” or “rename this tab”. The full list of requests is Rex's <b>API</b>. On your server it has 105 methods.</p>
-<pre><code>rex api list | head -4</code></pre>
+<pre><code>rex api list | head -3</code></pre>
 <pre class=out><code>METHOD             DESCRIPTION
 block.close        Close a block and end the program running in it.
-block.event        Send an input event, such as a key press or a paste, to a block.
-block.method       Call a method that a block provides and return its result.</code></pre>
-<p>The same rex program is also the command line: <code>rex window list</code>, <code>rex send</code>, <code>rex capture</code>, <code>rex api call</code>. Each run is a short-lived client. Your agents use <code>rexctl</code>, a bb wrapper over it,<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/bin/rexctl, taught by the rexmux skill</span> to read and type into panes.</p>
-<p>A client can also offer <b>actions</b> of its own, by name. Another client asks Rex, and Rex hands the request to the client that offers it. <code>rex -C ghostty-rex do NAME</code> means “ask the client labelled ghostty-rex to do NAME”. Step 9 shows why this matters.</p>
+block.event        Send an input event, such as a key press or a paste, to a block.</code></pre>
+<p>The same rex program is also the command line: <code>rex window list</code>, <code>rex send</code>, <code>rex api call</code>. Each run is a short-lived client. Your agents use <code>rexctl</code>, a bb wrapper over it,<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/bin/rexctl — taught by the rexmux skill.</span> to read and type into panes.</p>
+<p><b>The wire.</b> A client opens the socket file and speaks HTTP on it, then upgrades to a <b>WebSocket</b>: a connection that carries whole messages both ways. Rex has two kinds. The <b>control</b> connection, at path /api/control, carries JSON text messages. Each request has an id, and its response carries the same id. Events arrive whenever Rex has news. This is the start of your hub's control connection:<span class=sn></span><span class=sidenote>rexg.rex/connect!, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/rex.clj line 26. Events are handled in rexg.model/rex-event, model.clj line 798.</span></p>
+<pre class=out><code>→ {"type":"hello","api_revision":24,"api_min_revision":14,
+   "client":{"kind":"app","platform":"linux",
+             "name":"ghostty-rex","label":"ghostty-rex"}}
+← {"type":"welcome","api_revision":24,"client":{"id":"client:…6f94"}}
+→ {"type":"request","id":"41","method":"session.view",
+   "payload":{"session_id":"session:…5768"}}
+← {"type":"response","id":"41","payload":{ …the view… }}
+← {"type":"event","payload":{"type":"session_event",
+   "payload":{"session_id":"session:…5768",
+              "event":{"type":"window_created", …}}}}</code></pre>
+<p>The <b>data</b> connection, at /api/data, carries one block's screen. The client first asks the control connection for a one-time <b>ticket</b> (<code>data.connect</code>), then opens /api/data and sends a binary message: the byte 1 and the ticket. Rex answers with a binary welcome whose bytes 24 to 31 hold a random number, the nonce. From then on every binary message is terminal bytes: first the snapshot of the screen, then the live output. Rex's own notes, such as a resize, ride inside the bytes as <code>ESC _ rex1;NONCE;{json} ESC \</code>, which no program would print by chance because it does not know the nonce.<span class=sn></span><span class=sidenote>rex.clj, open-stream! at line 119, the welcome check at line 133 and the splitter at line 69.</span></p>
+<p>A client can also offer <b>actions</b> of its own, by name. Another client asks Rex, and Rex hands the request to the client that offers it, as a <code>client_perform_requested</code> event. <code>rex -C ghostty-rex do NAME</code> means “ask the client labelled ghostty-rex to do NAME”.</p>
 <pre><code>rex client list</code></pre>
-<pre class=out><code>LABEL               CLIENT             KIND  AGE      ID
-ghostty-rex         ghostty-rex 0.1.0  app   11h ago  b76f94
-ghostty-rex-events  ghostty-rex 0.1.0  app   11h ago  16a849</code></pre>
-<p class=so><b>So:</b> everything that touches Rex, from your window to a one-line shell command, is a client calling the same API.</p>
+<pre class=out><code>LABEL               CLIENT             KIND  PRINCIPAL                  ID
+ghostty-rex         ghostty-rex 0.1.0  app   uid 1000 over unix         b76f94
+ghostty-rex-events  ghostty-rex 0.1.0  app   uid 1000 over unix         16a849
+iPhone              Rex 1.0.0          app   … over tailscale           7930bd
+                                             from iphone183</code></pre>
+<p>The phone was connected as this was written, at 17:30.</p>
+<p class=so><b>So:</b> every client, from your window to a one-line shell command, sends JSON requests over a WebSocket on Rex's socket, and reads each pane's screen as bytes on a second WebSocket.</p>
 </section>
-
 <section id=s5>
 <h2>5. Linux has no Rex viewer, so you built one</h2>
-<p><span class=newthought>Rex's own viewer is a Mac app.</span> On Linux it ships only the server. Your viewer is <b>ghostty-rex</b>, in /home/engstrand/guix/desktop/build/ghostty-rex. It has three parts.</p>
+<p><span class=newthought>Rex's own viewer is a Mac app.</span> On Linux it ships only the server. Your viewer is <b>ghostty-rex</b>. It has three parts. Its code is in /home/engstrand/guix/desktop/build/ghostty-rex</p>
 <ul>
 <li>The <b>hub</b>: one bb process, the Clojure in src/rexg/. It connects to Rex as the client labelled ghostty-rex, knows every tab and pane, decides where each goes, and runs the <b>sidecar</b>, the command registry behind M-x, the leader keys, agent status and bbh routing.<span class=sn></span><span class=sidenote>The sidecar's code lives in /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux and runs inside the hub.</span></li>
 <li>The <b>pane windows</b>: one desktop window per Rex pane, all drawn by one C program, <b>rexg-panes</b>. Each window keeps that pane's screen in libghostty-vt, the terminal engine of Ghostty, and paints it with FreeType. It talks only to the hub, over the hub's socket.</li>
-<li>The launcher, /home/engstrand/guix/desktop/bin/ghostty-rex, which starts the hub, or reopens closed pane windows when the hub already runs.</li>
+<li>The launcher, /home/engstrand/guix/desktop/bin/ghostty-rex — which starts the hub, or reopens closed pane windows when the hub already runs.</li>
 </ul>
-<p>Your tabs usually hold one pane each, so in practice you see one window per tab. They are not Ghostty windows any more. Since 30 November (T225, W364) rexg-panes draws them with Ghostty's engine but without Ghostty itself. That cut five windows from 136 MB in Ghostty to 18 MB.<span class=sn></span><span class=sidenote>Two older ways still work. <code>:panes :ghostty</code> in config.edn, or GHOSTTY_REX_PANES=ghostty, puts each pane back in a real Ghostty window. <code>ghostty-rex mode window</code> goes back to one Ghostty window that draws every pane itself, with its own tab bar (rexg-render).</span></p>
+<p>Your tabs usually hold one pane each, so you see one window per tab. They are not Ghostty windows: rexg-panes draws them with Ghostty's engine but without Ghostty itself, which cut five windows from 136 MB to 18 MB (T225, 30 November). Their class, the name other programs know them by, is <code>dev.engstrand.RexPane</code>.<span class=sn></span><span class=sidenote><code>:panes :ghostty</code> in config.edn, or GHOSTTY_REX_PANES=ghostty, puts each pane back in a real Ghostty window. <code>ghostty-rex mode window</code> goes back to one Ghostty window that draws every pane itself.</span></p>
 <p class=so><b>So:</b> ghostty-rex is a bb hub that talks to Rex plus one small C program that draws a window per pane.</p>
 </section>
-
 <section id=s6>
-<h2>6. The processes running right now</h2>
-<p><span class=newthought>Here is your machine at 09:56,</span> trimmed to the Rex side.</p>
+<h2>6. The processes, and what each holds</h2>
+<p><span class=newthought>Here is your machine at 17:15,</span> trimmed to the Rex side.</p>
 <pre><code>ps -eo pid,ppid,rss,etime,args</code></pre>
-<pre class=out><code>  PID  PPID    RSS  ELAPSED  COMMAND
-  323     1    432 18:58:15  keyway run -c ~/.config/keybindings/remap.edn …
-  779     1  49856 18:58:13  tailscaled --state=/var/lib/tailscale.state …
-12804 12735 105792 13:58:02  Hyprland --watchdog-fd 4
-14661     1 112608 13:57:37  rex server run --listen unix:///run/user/1000/rex/server.sock
-                             … --tailscale --tailscale-hostname rex
-14695 14661   1968 13:57:33  -bash +m -ilc … rex-run bash -bash cljsh
-14768 14695   1456 13:57:33  cljsh -cp …/cljsh-0.1.0/share/cljsh/src -m cljsh.main
-14701 14661   2016 13:57:33  -bash +m -ilc … rex-run bash -bash jjui
- 8988 12804  71280 11:37:59  bb -Xmx32m --config …/ghostty-rex/bb.edn windows
-18767     1 193904 02:24:01  rexg-panes --open /run/user/1000/ghostty-rex-windows-wayland-1.sock …</code></pre>
+<pre class=out><code>  PID  PPID    RSS     ELAPSED  COMMAND
+  323     1    400  1-02:15:10  keyway run -c ~/.config/keybindings/remap.edn
+                                  --socket /run/keyway.sock …
+  779     1  63680  1-02:15:08  tailscaled --state=/var/lib/tailscale.state …
+12804 12735 104768    21:14:57  Hyprland --watchdog-fd 4
+14661     1  76080    21:14:32  rex server run --listen unix:///run/user/1000/rex/server.sock …
+14695 14661   1968    21:14:32  -bash +m -ilc … rex-run bash -bash cljsh
+ 8988 12804  77312    18:54:54  bb -Xmx32m --config …/ghostty-rex/bb.edn windows
+18767     1 160768    09:40:55  rexg-panes --open /run/user/1000/ghostty-rex-windows-wayland-1.sock 422793021</code></pre>
+<p>One box on this list is about to change. The program that owns the screen, the <b>compositor</b>, is Hyprland in this login. Your own compositor, <b>vela</b>, is installed beside it and is the one this page describes from step 9 on.<span class=sn></span><span class=sidenote>SDDM lists both: /run/current-system/profile/share/wayland-sessions has hyprland.desktop and vela.desktop. No vela login has happened on this laptop yet: the log vela-session writes at every vela login (T311) does not exist. It would be /home/engstrand/.local/state/vela/session.log Every vela fact here comes from its source, /home/engstrand/projects/vela at change upqotzytrpty (5 December), and from a vela I ran headless in a private folder for this page.</span> Under vela, vela takes Hyprland's place in the list and is the hub's parent.</p>
 <figure>
-<figcaption>Who holds what. The server and its shells do not depend on the hub or the windows: either can die and come back.</figcaption>
-<svg viewBox='0 0 360 330' role=img aria-label='Process diagram of Rex on the laptop'>
+<figcaption>Who holds what. The server and its shells do not depend on the hub, the windows or the compositor: any of those can die and come back.</figcaption>
+<svg viewBox='0 0 360 300' role=img aria-label='Process diagram of Rex on the laptop'>
 <defs><marker id=ah viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker></defs>
 <g font-size=12 fill='#33302e'>
 <rect x=2 y=4 width=160 height=40 fill=none stroke='#33302e'/>
-<text x=10 y=21>keyway 323 (root)</text><text x=10 y=37 fill='#66605c'>remaps the keyboard</text>
+<text x=10 y=21>keyway (root)</text><text x=10 y=37 fill='#66605c'>remaps the keyboard</text>
 <rect x=198 y=4 width=160 height=40 fill=none stroke='#33302e'/>
-<text x=206 y=21>Hyprland 12804</text><text x=206 y=37 fill='#66605c'>windows, binds, groups</text>
+<text x=206 y=21>vela</text><text x=206 y=37 fill='#66605c'>windows, keys, tab bar</text>
 <line x1=162 y1=24 x2=196 y2=24 stroke='#33302e' marker-end='url(#ah)'/>
 <line x1=278 y1=44 x2=278 y2=84 stroke='#33302e' marker-end='url(#ah)'/>
 <text x=284 y=68 fill='#66605c'>starts</text>
-<rect x=198 y=86 width=160 height=40 fill=none stroke='#990f3d' stroke-width=1.5/>
-<text x=206 y=103>hub (bb) 8988</text><text x=206 y=119 fill='#66605c'>model, sidecar, M-x</text>
+<rect x=198 y=86 width=160 height=40 fill=none stroke='#990f3d' stroke-width='1.5'/>
+<text x=206 y=103>hub (bb)</text><text x=206 y=119 fill='#66605c'>model, slots, sidecar</text>
 <rect x=2 y=86 width=160 height=40 fill=none stroke='#33302e'/>
-<text x=10 y=103>rexg-panes 18767</text><text x=10 y=119 fill='#66605c'>5 pane windows</text>
+<text x=10 y=103>rexg-panes</text><text x=10 y=119 fill='#66605c'>5 pane windows</text>
 <line x1=164 y1=100 x2=196 y2=100 stroke='#33302e' marker-end='url(#ah)'/>
 <line x1=196 y1=112 x2=164 y2=112 stroke='#33302e' marker-end='url(#ah)'/>
-
 <line x1=278 y1=126 x2=278 y2=176 stroke='#33302e' marker-end='url(#ah)'/>
 <line x1=268 y1=176 x2=268 y2=128 stroke='#33302e' marker-end='url(#ah)'/>
 <text x=286 y=156 fill='#66605c'>server.sock</text>
@@ -218,254 +254,565 @@ ghostty-rex-events  ghostty-rex 0.1.0  app   11h ago  16a849</code></pre>
 <text x=300 y=272>→ jjui</text><text x=300 y=288 fill='#66605c'>tab 3</text>
 <rect x=2 y=178 width=108 height=40 fill=none stroke='#33302e'/>
 <text x=10 y=195>tailscaled</text><text x=10 y=211 fill='#66605c'>asahi-guix</text>
-<text x=4 y=318 fill='#66605c'>Rex also runs its own tailnet node, rex (step 12).</text>
 </g></svg>
 </figure>
-<p>Three things stand out. The Rex server's parent is pid 1: it was started once and left to run on its own, so it outlives the hub. The hub's parent is Hyprland, and it is younger than the server, because it has been reloaded since. And each shell sits under a <code>bash -ilc</code> that Rex puts in front of every program it starts.</p>
-<p>rexg-panes holds 190 MB today, more than the 18 MB of the test, since each pane keeps its scrollback and any pictures, such as pi's screenshots.<span class=marginnote>measured, ps RSS, 5 Dec 09:56</span></p>
-<p class=so><b>So:</b> five processes do the work: keyway, Hyprland, the hub, rexg-panes and the Rex server with its shells under it.</p>
+<p>The Rex server's parent is pid 1: it was started once and left to run on its own, so it outlives the hub. The hub is younger than the server, because it has been reloaded since. And each shell sits under a <code>bash -ilc</code> that Rex puts in front of every program it starts.</p>
+<p>Each of these keeps its own state, and the steps ahead open them one by one. In one table:</p>
+<table>
+<tr><th>Process</th><th>Written in</th><th>Its main state</th><th>Step</th></tr>
+<tr><td>Rex server</td><td>Go, closed</td><td>sessions → tabs → layout trees → blocks; a pty and a screen copy per block</td><td>3</td></tr>
+<tr><td>rexg-panes</td><td>C</td><td>a window list; per window a libghostty terminal: grid of cells and scrollback</td><td>7</td></tr>
+<tr><td>hub</td><td>bb</td><td>the model (Rex's view), slots, routes, one event queue</td><td>8</td></tr>
+<tr><td>vela</td><td>Zig and Clojure</td><td>window slots, an event ring, the wm map of workspaces and layout trees, key tables</td><td>9 to 11</td></tr>
+<tr><td>keyway</td><td>Zig</td><td>a layer × key table of actions, held keys, the focused app</td><td>12</td></tr>
+<tr><td>cljsh</td><td>Clojure</td><td>the edit line, kill ring, history in SQLite</td><td>16</td></tr>
+<tr><td>Rex iPhone app</td><td>closed</td><td>its own copy of the view and of each screen it shows</td><td>17</td></tr>
+</table>
+<p class=so><b>So:</b> seven programs do the work, each with its own state, and the Rex server is the one that must never die.</p>
 </section>
-
 <section id=s7>
-<h2>7. Tabs are a Hyprland group</h2>
-<p><span class=newthought>The pane windows draw no tab bar.</span> Someone still has to show tabs. Hyprland can stack several windows in one slot and show a bar of their titles on top; that stack is a <b>group</b>. The hub puts the first pane of each Rex tab into one group, in tab order. So the group bar is your tab bar, and the group's front window is your active tab.</p>
-<pre><code>hyprctl -j clients   # class, title, workspace, windows in its group</code></pre>
-<pre class=out><code>dev.engstrand.RexPane | 1 guix | ws 1 | grouped 5
-dev.engstrand.RexPane | 2 bbh  | ws 1 | grouped 5
-dev.engstrand.RexPane | 3 jjui | ws 1 | grouped 5
-dev.engstrand.RexPane | 4 guix | ws 1 | grouped 5
-dev.engstrand.RexPane | 5 guix | ws 1 | grouped 5
-google-chrome         | Sweden - Google Chrome | ws 2</code></pre>
-<p><b>Numbering.</b> The hub writes each title as the tab's place plus its name: <code>1 guix</code>. The place is counted fresh each time, from Rex's tab order, so the numbers are always 1, 2, 3 with no gaps.<span class=sn></span><span class=sidenote>rexg.windows/window-title, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 219. The name comes from the program or folder (names.clj), which is why Rex's label shell shows as guix. An agent waiting on you gets its state icon in front.</span> Close tab 2 and the old tab 3 becomes 2.</p>
-<p><b>Moves.</b> Alt+Space t H and t L move the active tab one place left or right. The sidecar calls Rex's session.move_window to put it before its new neighbour; the hub then re-sorts the group and renames every title.<span class=sn></span><span class=sidenote>commands.clj move-tab, line 216 of /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux/commands.clj. T271 made the group bar keep tab order; T293 fixed t H and t L, which a bare Shift press used to cancel.</span></p>
-<p>A tab with two panes shows its first pane in the group and tiles the others beside it. Panes of the tabs you are not looking at wait on a hidden workspace, special:rexg. The hub remembers which workspace Rex lives on in /home/engstrand/.local/state/ghostty-rex/placement.edn, which now says <code>{"ghostty-rex" {:workspace "1"}}</code>, so after a restart the windows come back there without stealing focus from Chrome (W377, T277).</p>
-<p class=so><b>So:</b> Rex decides the tabs, the hub turns them into one Hyprland group titled 1, 2, 3, and Hyprland draws the bar.</p>
-</section>
-
-<section id=s8>
-<h2>8. A keypress, from the key to cljsh</h2>
-<p><span class=newthought>Press e in the shell tab.</span> The letter passes six programs before cljsh sees it, and the answer comes back through three of them.</p>
+<h2>7. Inside a pane window: a grid of cells</h2>
+<p><span class=newthought>A pane window must remember the screen</span> to redraw it: after a resize, when you scroll back, when it is shown again. Each window keeps one <b>terminal</b> from libghostty-vt: give it bytes and it keeps the screen, the scrollback, the cursor, the styles and the modes.<span class=sn></span><span class=sidenote>/gnu/store/swm4fagkjaqz4sbyycj74xy5nc22n0yj-libghostty-vt-1.0.1/include/ghostty/vt/terminal.h line 33. The library is libghostty-vt 1.0.1 in the store.</span></p>
+<p>The screen is a <b>grid</b>: rows of cells. A cell is one 64-bit number, packed, that holds the character, whether it is wide, a style id and a few flags; the style itself (colors, bold, underline) sits once in a table, and cells point at it.<span class=sn></span><span class=sidenote>GhosttyCell is a uint64_t, /gnu/store/swm4fagkjaqz4sbyycj74xy5nc22n0yj-libghostty-vt-1.0.1/include/ghostty/vt/screen.h line 56, a row too at line 67. The fields are listed at line 161 on: codepoint, wide, style id, hyperlink, and more.</span> Rows are kept in <b>pages</b>, memory blocks of many rows. Scrollback is simply the older pages above what you see, and libghostty can compress old pages to save memory.</p>
 <figure>
-<figcaption>The road of one key, down, and of its echo, back up. The hub is the only bb on the way; everything else is C, Zig or Go.</figcaption>
-<svg viewBox='0 0 360 440' role=img aria-label='A keypress from keyboard to cljsh and back'>
-<defs><marker id=ah2 viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker>
-<marker id=ahr viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#990f3d'/></marker></defs>
+<figcaption>One pane's terminal. Programs like jjui switch to the alternate screen, which has no scrollback; when they quit, the primary screen comes back as it was.</figcaption>
+<svg viewBox='0 0 360 210' role=img aria-label='The grid, pages and scrollback of a pane terminal'>
 <g font-size=12 fill='#33302e'>
-<text x=2 y=16 font-weight=bold>M1 keyboard</text><text x=120 y=16 fill='#66605c'>raw key code 18 (E)</text>
-<line x1=40 y1=22 x2=40 y2=44 stroke='#33302e' marker-end='url(#ah2)'/>
-<text x=2 y=60 font-weight=bold>keyway</text><text x=120 y=60 fill='#66605c'>grabs it, applies remap.edn,</text><text x=120 y=75 fill='#66605c'>writes a virtual keyboard</text>
-<line x1=40 y1=80 x2=40 y2=102 stroke='#33302e' marker-end='url(#ah2)'/>
-<text x=2 y=118 font-weight=bold>Hyprland</text><text x=120 y=118 fill='#66605c'>not a bind, so it goes to</text><text x=120 y=133 fill='#66605c'>the focused window</text>
-<line x1=40 y1=138 x2=40 y2=160 stroke='#33302e' marker-end='url(#ah2)'/>
-<text x=2 y=176 font-weight=bold>rexg-panes</text><text x=120 y=176 fill='#66605c'>Ghostty's key encoder turns it</text><text x=120 y=191 fill='#66605c'>into the bytes the program wants</text>
-<line x1=40 y1=196 x2=40 y2=218 stroke='#33302e' marker-end='url(#ah2)'/>
-<text x=2 y=234 font-weight=bold>hub (bb)</text><text x=120 y=234 fill='#66605c'>a k frame on its socket; sends</text><text x=120 y=249 fill='#66605c'>it to Rex, in order</text>
-<line x1=40 y1=254 x2=40 y2=276 stroke='#33302e' marker-end='url(#ah2)'/>
-<text x=2 y=292 font-weight=bold>Rex server</text><text x=120 y=292 fill='#66605c'>writes it into the block's pty</text>
-<line x1=40 y1=298 x2=40 y2=320 stroke='#33302e' marker-end='url(#ah2)'/>
-<text x=2 y=336 font-weight=bold>cljsh</text><text x=120 y=336 fill='#66605c'>reads e, echoes e</text>
-<line x1=56 y1=320 x2=56 y2=300 stroke='#990f3d' marker-end='url(#ahr)'/>
-<text x=2 y=370 fill='#990f3d'>back up: Rex updates its copy of the screen</text>
-<text x=2 y=386 fill='#990f3d'>and streams the bytes on the block's data</text>
-<text x=2 y=402 fill='#990f3d'>stream → hub → d frame → rexg-panes, whose</text>
-<text x=2 y=418 fill='#990f3d'>libghostty-vt redraws the changed rows</text>
+<text x=4 y=14 fill='#66605c'>primary screen</text>
+<rect x=4 y=22 width=200 height=44 fill='#e6d9ce' stroke='#ccc1b7'/><text x=12 y=48>scrollback: older pages</text>
+<rect x=4 y=70 width=200 height=80 fill=none stroke='#990f3d' stroke-width='1.5'/>
+<text x=12 y=90>viewport: rows × cols</text>
+<g stroke='#ccc1b7'><line x1=4 y1=100 x2=204 y2='100'/><line x1=4 y1=120 x2=204 y2='120'/><line x1=4 y1=140 x2=204 y2='140'/>
+<line x1=24 y1=100 x2=24 y2='150'/><line x1=44 y1=100 x2=44 y2='150'/><line x1=64 y1=100 x2=64 y2='150'/></g>
+<text x=9 y=115>$</text><text x=30 y=115>l</text><text x=50 y=115>s</text>
+<line x1=34 y1=150 x2=222 y2=166 stroke='#33302e'/>
+<text x=226 y=170>one cell, 64 bits:</text>
+<text x=226 y=186 fill='#66605c'>character, wide,</text>
+<text x=226 y=202 fill='#66605c'>style id, flags</text>
+<text x=226 y=48 fill='#66605c'>alternate screen:</text>
+<text x=226 y=64 fill='#66605c'>no scrollback</text>
+<text x=4 y=172 fill='#66605c'>cursor, modes, title,</text>
+<text x=4 y=188 fill='#66605c'>Kitty images (320 MB cap)</text>
+</g></svg>
+</figure>
+<p>Around that terminal, rexg-panes keeps one <code>Win</code> record per window:<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/ghostty-rex/csrc/rexg-panes.c line 383. The reader thread decodes the snapshot and writes live bytes under <code>mu</code>; the main thread draws.</span> its slot (the hub's number for this window) and the hub's socket, the terminal, the grid size it shows, its title and bell, the Wayland surface, a canvas of pixels, which canvas rows changed, and three shared-memory buffers it hands to the compositor in turn.</p>
+<p><b>Frames to the hub.</b> A window and the hub talk over the hub's socket, /run/user/1000/ghostty-rex-windows-wayland-1.sock — in <b>frames</b>: one type byte, a 4-byte length, then that many bytes.<span class=sn></span><span class=sidenote>frame-bytes and read-frame, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 94; the hub reads a window's frames at line 512, rexg-panes reads the hub's at rexg-panes.c line 609.</span></p>
+<figure>
+<figcaption>A k frame carrying the letter e: five bytes of header, one of payload.</figcaption>
+<svg viewBox='0 0 360 70' role=img aria-label='Frame layout'>
+<g font-size=12 fill='#33302e'>
+<rect x=4 y=8 width=40 height=28 fill=none stroke='#990f3d'/><text x=16 y=27>'k'</text>
+<rect x=44 y=8 width=40 height=28 fill=none stroke='#33302e'/><text x=56 y=27>00</text>
+<rect x=84 y=8 width=40 height=28 fill=none stroke='#33302e'/><text x=96 y=27>00</text>
+<rect x=124 y=8 width=40 height=28 fill=none stroke='#33302e'/><text x=136 y=27>00</text>
+<rect x=164 y=8 width=40 height=28 fill=none stroke='#33302e'/><text x=176 y=27>01</text>
+<rect x=204 y=8 width=60 height=28 fill=none stroke='#33302e'/><text x=226 y=27>e</text>
+<text x=4 y=56 fill='#66605c'>type</text><text x=74 y=56 fill='#66605c'>length, big-endian</text><text x=210 y=56 fill='#66605c'>payload</text>
+</g></svg>
+</figure>
+<table>
+<tr><th>Frame</th><th>Goes</th><th>Payload, and an example</th></tr>
+<tr><td>h</td><td>to hub</td><td>hello: slot, columns, rows: <code>422793021 COLS ROWS</code>, the slot being the one in step 6's rexg-panes line</td></tr>
+<tr><td>k</td><td>to hub</td><td>bytes for the program, already encoded: <code>e</code>, or <code>\e[A</code> for Up</td></tr>
+<tr><td>c</td><td>to hub</td><td>a chord for the hub, not the program: <code>ctrl+2</code></td></tr>
+<tr><td>s</td><td>to hub</td><td>a new grid size: <code>COLS ROWS</code></td></tr>
+<tr><td>p</td><td>to window</td><td>empty: a snapshot follows, start over</td></tr>
+<tr><td>d</td><td>to window</td><td>terminal bytes, the snapshot then the live output</td></tr>
+<tr><td>w</td><td>to window</td><td>a title (<code>ESC ]2;1 guix BEL</code>) or a bell</td></tr>
+<tr><td>q</td><td>to window</td><td>empty: close this window</td></tr>
+<tr><td>R</td><td>both</td><td>make refresh's handover to a new rexg-panes</td></tr>
+</table>
+<p class=so><b>So:</b> each pane window holds a libghostty terminal, a grid of 64-bit cells with scrollback in pages, and trades small typed frames with the hub.</p>
+</section>
+<section id=s8>
+<h2>8. Inside the hub: one model, one queue</h2>
+<p><span class=newthought>The hub hears from many places at once:</span> Rex's control connection, one data stream per pane, one socket connection per window, the sidecar, the compositor. Threads read each of them, but none of them changes anything. Each turns what it read into a small vector and puts it on one queue, such as <code>[:hello slot [cols rows] conn]</code> or <code>[:stream-closed block why]</code>. One loop takes them off in order and is the only code that changes the hub's state.<span class=sn></span><span class=sidenote>The queue is a LinkedBlockingQueue, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 348. Keys are the one exception, for speed: the window's reader thread sends them to Rex itself (line 491).</span></p>
+<p>That state is one map in an atom, <code>app</code>:<span class=sn></span><span class=sidenote>windows.clj line 352; the model is rexg.model/new-model, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/model.clj line 102.</span></p>
+<table>
+<tr><th>Key</th><th>What it holds</th></tr>
+<tr><td>:m</td><td>the <b>model</b>: Rex's view of the session (step 3) as the hub reads it, the command catalogue, key bindings, open streams, agents, hints, the minibuffer</td></tr>
+<tr><td>:slots</td><td>which window shows which pane: <code>{:slots {slot {:block b}} :next n}</code></td></tr>
+<tr><td>:relays</td><td>each slot's open socket connection</td></tr>
+<tr><td>:sizes</td><td>each slot's grid, from its h and s frames</td></tr>
+<tr><td>:wins</td><td>each slot's compositor window id, such as <code>"0x111e09f0"</code></td></tr>
+<tr><td>:streams</td><td>each pane's open data stream, to close it</td></tr>
+<tr><td>:sidecar</td><td>the M-x command registry and its state</td></tr>
+<tr><td>:placed</td><td>where it last asked the compositor to put the windows (step 10)</td></tr>
+</table>
+<p>A second, smaller atom, <code>routes</code>, maps a pane to its window's connection and a slot to its pane. The hot paths read only that one.</p>
+<p>The <b>slot</b> rule is short.<span class=sn></span><span class=sidenote>rexg.slots/plan, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/slots.clj line 20, checked by the Quint model verify/quint/windows.qnt.</span> Every pane that should show has exactly one slot, and no slot shows two panes. A slot whose pane still shows keeps it. A pane without a slot takes a free one, so a project switch repoints windows instead of closing them. Otherwise a new window opens. The plan comes out as actions: <code>[:open slot block]</code>, <code>[:assign slot block]</code>, <code>[:close slot]</code>.</p>
+<p>The hub also publishes a summary for other programs, such as Cmd+F's chooser:</p>
+<pre><code>cat /run/user/1000/ghostty-rex-windows-wayland-1.edn</code></pre>
+<pre class=out><code>{:session "session:…5768",
+ :wins {"block:…10c6" "0x111e09f0", "block:…2cea" "0x111c89f0",
+        "block:…51e7" "0x111dc650", …},
+ :focus "0x111e09f0"}</code></pre>
+<p class=so><b>So:</b> the hub turns everything it hears into events on one queue, and one loop keeps one map: Rex's view, which slot shows which pane, and where each window is.</p>
+</section>
+<section id=s9>
+<h2>9. vela puts the windows on screen</h2>
+<p><span class=newthought>A window does not draw on the screen.</span> On Wayland, each app draws its pixels into a buffer and hands it to the <b>compositor</b> over a socket. The compositor decides where every buffer goes, paints the screen, and decides which window gets your keys. That is the whole of its job, and the reason it owns tabs, workspaces and focus. Here the socket is /run/user/1000/wayland-1</p>
+<p>vela is the compositor you wrote for this laptop. It replaces Hyprland and, in the same process, Dusk's bars, notifications and palette, hyprkan and keyleader.<span class=sn></span><span class=sidenote>Built into Home from /home/engstrand/projects/vela since 4 December. The README is /home/engstrand/projects/vela/README.md and the package /home/engstrand/guix/modules/engstrand/packages/vela.scm</span> It has two halves in one thread:</p>
+<ul>
+<li>a <b>Zig</b> half on wlroots for everything that must be fast: the Wayland protocol, input, drawing with the GPU;</li>
+<li>a <b>Clojure</b> half, run by fastbb inside the same process, that makes every decision: which workspace, which layout, which focus, which key does what.</li>
+</ul>
+<figure>
+<figcaption>The two halves of vela. Zig never decides; Clojure never touches a pixel. Red is the event queue between them.</figcaption>
+<svg viewBox='0 0 360 200' role=img aria-label='vela Zig and Clojure halves'>
+<defs><marker id=ah4 viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker></defs>
+<g font-size=12 fill='#33302e'>
+<rect x=4 y=4 width=150 height=110 fill=none stroke='#33302e'/>
+<text x=12 y=22 font-weight=bold>Zig</text>
+<text x=12 y=42 fill='#66605c'>window slots (≤ 1024)</text>
+<text x=12 y=58 fill='#66605c'>key tables, leader keys</text>
+<text x=12 y=74 fill='#66605c'>IPC client slots (32)</text>
+<text x=12 y=90 fill='#66605c'>scene, GPU, outputs</text>
+<text x=12 y=106 fill='#66605c'>D-Bus notifications</text>
+<rect x=206 y=4 width=150 height=110 fill=none stroke='#33302e'/>
+<text x=214 y=22 font-weight=bold>Clojure (fastbb)</text>
+<text x=214 y=42 fill='#66605c'>wm: workspaces,</text>
+<text x=214 y=58 fill='#66605c'>layout trees, focus</text>
+<text x=214 y=74 fill='#66605c'>keyreg: binds, actions</text>
+<text x=214 y=90 fill='#66605c'>ui: palette, which-key</text>
+<text x=214 y=106 fill='#66605c'>init.clj, your config</text>
+<line x1=154 y1=36 x2=204 y2=36 stroke='#990f3d' stroke-width=1.5 marker-end='url(#ah4)'/>
+<text x=160 y=30 fill='#990f3d'>events</text>
+<line x1=204 y1=92 x2=156 y2=92 stroke='#33302e' marker-end='url(#ah4)'/>
+<text x=158 y=86 fill='#66605c'>rects</text>
+<text x=4 y=140>Wayland apps ↔ Zig: buffers, configures, keys</text>
+<text x=4 y=160>vela ctl, hub, mux-tab ↔ IPC socket → events</text>
+<text x=4 y=180>focus changes → keyway: focus CLASS</text>
+</g></svg>
+</figure>
+<p><b>The event queue.</b> Zig turns each thing that happens into an <b>event</b>: a fixed record with a kind, an id, two numbers and two short texts.<span class=sn></span><span class=sidenote>EventKind and Event, /home/engstrand/projects/vela/src/hal/compositor.zig lines 31 and 60. The texts are 512 and 256 bytes.</span> There are 24 kinds, among them window_new, window_map, window_title, window_focus, bind_fire, leader_enter, leader_fire, overlay_key, ipc_eval and output_change. The queue is a <b>ring</b>: an array used in a circle, with a head and a count. It starts at 256 events and doubles up to 16,384; an event past that is dropped and counted, never lost unseen.<span class=sn></span><span class=sidenote>/home/engstrand/projects/vela/src/ring.zig line 7; sizes in /home/engstrand/projects/vela/src/limits.zig line 98. IPC requests may take at most 128 of the places (line 94), so a flood of vela ctl calls cannot crowd out your keys.</span> Clojure drains up to 256 events per step and answers with rectangles for every window.</p>
+<p><b>Window slots.</b> On the Zig side every window is a record in a fixed table: its id, its app id (the class, such as dev.engstrand.RexPane), title, last size, and the serial of the last resize it was sent.<span class=sn></span><span class=sidenote>Window, compositor.zig line 123. Every table has a fixed size chosen once, in limits.zig: 1024 windows, 10 workspaces, 512 binds, 256 leader nodes, 32 IPC clients.</span> The serial matters: after a layout change, vela waits up to 80 ms for the windows to draw at their new sizes, then shows the frame whole, so you never see a half-resized tab.</p>
+<p><b>The wm map.</b> On the Clojure side all window-manager state is one map in the atom <code>wm</code>:<span class=sn></span><span class=sidenote>initial-state, /home/engstrand/projects/vela/src/clj/vela/state.clj line 22. Every change is a pure function of this map, mirrored by the Quint spec specs/quint/vela.qnt.</span></p>
+<table>
+<tr><th>Key</th><th>Holds</th></tr>
+<tr><td>:windows</td><td>id → {:class :title :ws :floating :urgent …}</td></tr>
+<tr><td>:active-ws, :last-ws</td><td>the workspace shown, 1 to 10, and the one before</td></tr>
+<tr><td>:focused</td><td>the window id with the keys</td></tr>
+<tr><td>:ws-order</td><td>each workspace's windows, oldest first</td></tr>
+<tr><td>:ws-trees</td><td>a workspace's explicit layout tree, if any (step 10)</td></tr>
+<tr><td>:ws-hidden</td><td>windows kept but not shown</td></tr>
+<tr><td>:ws-focus</td><td>the last focused window per workspace</td></tr>
+<tr><td>:rules</td><td>window rules: IntelliJ to workspace 4, popups float</td></tr>
+</table>
+<p><b>Placing and focusing a new window.</b> A new window goes to the workspace a rule names, else the one shown, and takes the focus if it lands there. vela even sizes it before its first frame, so it opens at its final size. Here is a headless vela I started with its own folders, and a window with the pane class opened in it:</p>
+<pre><code>vela ctl '[:hyprctl "clients"]'</code></pre>
+<pre class=out><code>[{"address":"0x1","class":"dev.engstrand.RexPane","title":"1 guix",
+  "workspace":{"id":1,"name":"1"},"at":[9,9],"size":[1582,982],
+  "grouped":[],"floating":false,"mapped":true, …}]</code></pre>
+<p>The screen is 1600 by 1000 logical pixels (2560 by 1600 at scale 1.6); the window fills it less a 9-pixel gap.</p>
+<p class=so><b>So:</b> vela's Zig half speaks Wayland and turns what happens into events on a ring; its Clojure half keeps one map of workspaces, windows and focus and answers with rectangles.</p>
+</section>
+<section id=s10>
+<h2>10. Rex tabs are a tab node in vela's layout tree</h2>
+<p><span class=newthought>The pane windows draw no tab bar.</span> Someone still has to show tabs, and only the compositor knows where windows are. So vela lays out each workspace from a <b>layout tree</b>, a nested vector whose leaves are window ids:<span class=sn></span><span class=sidenote>tree-ids, /home/engstrand/projects/vela/src/clj/vela/state.clj line 50; the solver is vela.layout.</span></p>
+<table>
+<tr><th>Node</th><th>Means</th></tr>
+<tr><td><code>[:win 7]</code></td><td>window 7 fills the space</td></tr>
+<tr><td><code>[:hsplit {:ratio 0.55} A B]</code></td><td>A left, B right; <code>:vsplit</code> is top and bottom</td></tr>
+<tr><td><code>[:dwindle [4 5 6]]</code></td><td>tile these, each new one halving the last</td></tr>
+<tr><td><code>[:tabs {:active 2} [1 2 3]]</code></td><td>one shows at a time, with a bar of all their titles</td></tr>
+</table>
+<p>A workspace with no explicit tree is <code>[:dwindle every-window]</code>. Rex gets an explicit one. The hub works out a <b>placement</b> from Rex's view: the first pane of each tab in tab order, the active one, the other panes of the active tab, and the panes of hidden tabs.<span class=sn></span><span class=sidenote>rexg.hypr/placement, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/hypr.clj line 45.</span> Then it sends vela one call that says all of it:</p>
+<pre class=out><code>(vela.main/reconcile-rex!
+  {:workspace 1 :tabs [0x111e09f0 0x111c89f0 0x111dc650]
+   :active 0x111c89f0 :tiled [] :hidden [] :focus 0x111c89f0
+   :ours? true :raise? false})</code></pre>
+<p>vela turns it into a tree, moves every named window to that workspace, and focuses the pane if the focus was in Rex already (<code>:ours?</code>) or the hub asks (<code>:raise?</code>, from Super+Return).<span class=sn></span><span class=sidenote>reconcile-rex-tabs, state.clj line 380, called by reconcile-rex! in /home/engstrand/projects/vela/src/clj/vela/main.clj line 150; the hub's side is arrange-vela, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/hypr.clj line 480.</span> Run through vela's own code, with your three ids:</p>
+<pre class=out><code>{:ws-trees {1 [:tabs {:id :rex-tabs, :active 287082992,
+                      :always-bar true}
+               [287181296 287082992 287163984]]},
+ :focused 287082992,
+ :solved {:windows  [{:id 287082992 :x 9 :y 29 :w 1582 :h 962 …}],
+          :tab-bars [{:id :rex-tabs :x 9 :y 9 :w 1582 :h 18
+                      :members [287181296 287082992 287163984]
+                      :active 287082992}]}}</code></pre>
+<p>Only the active tab's window gets a rectangle; vela draws the 18-pixel bar above it from the windows' titles. The other tabs' windows are sized too, at the same rectangle, but not shown, so switching tabs needs no resize.<span class=sn></span><span class=sidenote>hidden-placements, state.clj line 143.</span></p>
+<figure>
+<figcaption>A tab with two panes. The tab node holds every tab's first pane; the active tab's second pane tiles beside it. Red is what shows.</figcaption>
+<svg viewBox='0 0 360 150' role=img aria-label='Layout tree for Rex tabs and the screen it gives'>
+<g font-size=12 fill='#33302e'>
+<text x=4 y=16>[:hsplit {:ratio 0.55}</text>
+<text x=16 y=34>[:tabs {:active 2}</text>
+<text x=28 y=52 class=mono>[1 2 3]]</text>
+<text x=16 y=70>[:dwindle [2b]]]</text>
+<rect x=186 y=6 width=170 height=100 fill=none stroke='#33302e'/>
+<rect x=190 y=10 width=88 height=12 fill='#e6d9ce'/><text x=194 y=20 font-size=11>1  2  3</text>
+<rect x=190 y=24 width=88 height=78 fill=none stroke='#990f3d' stroke-width='1.5'/><text x=200 y=66>tab 2</text>
+<rect x=282 y=10 width=70 height=92 fill=none stroke='#990f3d' stroke-width='1.5'/><text x=292 y=60>pane 2b</text>
+<text x=4 y=100 fill='#66605c'>ratio 0.55: tabs take</text>
+<text x=4 y=116 fill='#66605c'>55 % of the width</text>
+<text x=186 y=126 fill='#66605c'>tabs 1, 3: sized, hidden</text>
+<text x=186 y=142 fill='#66605c'>tab bar: drawn by vela</text>
+</g></svg>
+</figure>
+<p><b>Titles and numbers.</b> The hub names each window by its tab's place and name, <code>1 guix</code>, counted fresh from Rex's tab order each time, so the numbers stay 1, 2, 3 with no gaps.<span class=sn></span><span class=sidenote>rexg.windows/window-title, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 219, sent as a w frame. An agent waiting on you gets its state icon in front, and rings the bell, which vela marks urgent.</span> Clicking a title in vela's bar, or focusing any window in a tab node, makes that tab the active one in the tree.</p>
+<p><b>Which compositor.</b> The hub checks once at start: GHOSTTY_REX_WM if set, else vela when VELA_SOCKET (step 11) is set and Hyprland's variable is not, else sway for the hidden test display, else Hyprland.<span class=sn></span><span class=sidenote>rexg.hypr/detect, hypr.clj line 32. mux-tab and the hyprctl shim make the same test.</span> Under Hyprland, which you run today and which stays the fallback, the same placement becomes a Hyprland group, and the panes of hidden tabs wait on a hidden workspace, special:rexg.</p>
+<p class=so><b>So:</b> the hub turns Rex's tabs into one reconcile call; vela makes it a tabs node in the workspace's layout tree, draws the bar, and shows only the active tab.</p>
+</section>
+<section id=s11>
+<h2>11. Talking to vela: its socket and event stream</h2>
+<p><span class=newthought>The hub is not the only one</span> that needs vela: mux-tab, scripts written for Hyprland and you at a prompt do too. vela opens a control socket, $XDG_RUNTIME_DIR/vela-wayland-1.sock, and puts its path in <b>VELA_SOCKET</b> for every program it starts.<span class=sn></span><span class=sidenote>/home/engstrand/projects/vela/src/hal/compositor.zig lines 508 and 522; the wire is described at the top of /home/engstrand/projects/vela/src/bridge/ipc.zig</span></p>
+<p>The wire is one line per message. A client writes a Clojure form and a newline; vela evaluates it in its Clojure half and writes back one line, the printed result. <code>vela ctl FORM</code> does exactly that. These are the replies from the headless vela of step 9:</p>
+<pre><code>vela ctl '[:hyprctl "activeworkspace"]'
+vela ctl '(vela.main/reconcile-rex! {:workspace 1 :tabs [1] :active 1 :focus 1})'
+vela ctl '(select-keys (vela.main/perf) [:p50-us :p99-us])'</code></pre>
+<pre class=out><code>{"id":1,"name":"1","monitor":"eDP-1","windows":0}
+:ok
+{:p50-us 239, :p99-us 898}</code></pre>
+<p>Three kinds of line are understood.<span class=sn></span><span class=sidenote>eval-ipc-expr and handle-ipc-eval!, /home/engstrand/projects/vela/src/clj/vela/main.clj lines 410 and 450.</span> <code>[:hyprctl "clients"]</code> answers in Hyprland's JSON, so old scripts keep working. <code>[:request {:op :palette …}]</code> opens vela's palette and answers only when you pick, which is how the hub's M-x and pickers appear under vela.<span class=sn></span><span class=sidenote>vela-request!, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 257; under Hyprland the same requests go to Dusk.</span> Anything else is evaluated as Clojure, so anyone who can open the socket can run code in your compositor; the socket sits in your private runtime folder for that reason.</p>
+<p><b>The event stream.</b> A client that sends <code>:subscribe</code> keeps the connection and gets one EDN map per change. Here is the stream while a pane window opened and closed:</p>
+<pre class=out><code>:subscribed
+{:event :window-map, :id 1, :class "dev.engstrand.RexPane", :title "1 guix"}
+{:event :window-focus, :id 1}
+{:event :window-unmap, :id 1}
+{:event :window-destroy, :id 1}</code></pre>
+<p>There are also <code>:window-move</code>, <code>:window-tag</code>, and <code>{:event :overflow :dropped N}</code>, which tells a slow reader it missed N events and should read the state again. The hub subscribes and listens for focus and moves, so a pane you focus with the mouse becomes Rex's focused pane too.<span class=sn></span><span class=sidenote>hypr.clj line 628. Events are sent from main.clj, for example window-map at line 486.</span></p>
+<p><b>Client slots.</b> vela serves at most 32 connections at once, each a fixed record: its socket, a generation number, whether it subscribed, a 64 KB input buffer and an output queue.<span class=sn></span><span class=sidenote>Client and IpcServer, /home/engstrand/projects/vela/src/bridge/ipc.zig lines 88 and 122. A request carries a ticket, the generation shifted left 8 bits plus the slot (line 114), so a late reply never reaches the next client in a reused slot. Limits in limits.zig lines 69 to 94.</span> A reply is written whole however slowly its reader reads. vela stops reading a client that leaves 1 MB of replies unread, drops events for a subscriber more than 256 KB behind, and, when all 32 slots are busy, closes the one idle longest.</p>
+<p><b>The hyprctl shim.</b> Many of your scripts call hyprctl. /home/engstrand/guix/desktop/bin/hyprctl stands in front of the real one: under vela it turns <code>hyprctl -j clients</code> into <code>[:hyprctl "clients"]</code>, a focus dispatch into <code>(vela.main/focus! id)</code>, an exec dispatch into <code>(vela.default/spawn! …)</code> and <code>hyprctl notify</code> into a vela toast. Anything else it refuses, aloud. Outside vela it runs the real hyprctl.</p>
+<p class=so><b>So:</b> vela's socket takes one Clojure form per line and answers one line; a subscriber gets one EDN event per change; the hub, mux-tab and the hyprctl shim all go through it.</p>
+</section>
+<section id=s12>
+<h2>12. keyway, under everything</h2>
+<p><span class=newthought>Your fingers learned a Mac.</span> Cmd+C should copy in Chrome and in a terminal, Caps Lock should be Escape when tapped and Ctrl when held. The compositor sees keys too late to do that well, so a small daemon below it does: <b>keyway</b>, in Zig, run as root by Shepherd. It grabs the M1 keyboard's device, so nothing else reads it, and types the result on a virtual keyboard that vela reads like any other.<span class=sn></span><span class=sidenote>It replaced kanata and ydotoold on 29 November (T259). Left Ctrl+Space+Escape makes it let go of the keyboard. Its code is in /home/engstrand/guix/desktop/build/keyway</span></p>
+<p>Its config, /home/engstrand/guix/desktop/configs/keybindings/remap.edn — compiles at start into flat tables:<span class=sn></span><span class=sidenote>Config, /home/engstrand/guix/desktop/build/keyway/src/config.zig line 47; Action at line 24; Tag at line 20.</span></p>
+<ul>
+<li>a <b>layer table</b>, one row per layer (base, cmd, alt) and one column per key code, each cell the number of an action, 0 for “not mapped, fall through to base, then to the key itself”;</li>
+<li>an <b>action array</b>: each action a tag (key, chord, tap-hold, while-held, unmod, fork, app, macro) and up to two other action numbers, so <code>[:tap-hold :esc :lctl]</code> is one action pointing at two;</li>
+<li>a <b>class list</b> from window class to app: com.mitchellh.ghostty and dev.engstrand.Rex are the terminal app, jetbrains-idea is intellij.</li>
+</ul>
+<table>
+<tr><th>Layer</th><th>Key</th><th>Action</th></tr>
+<tr><td>base</td><td>Caps</td><td>tap-hold: Escape tapped, Left Ctrl held</td></tr>
+<tr><td>base</td><td>Left Cmd</td><td>while-held: look in layer cmd first</td></tr>
+<tr><td>cmd</td><td>c</td><td>unmod Cmd, press Ctrl+Insert (copy)</td></tr>
+<tr><td>cmd</td><td>2</td><td>unmod Cmd, press Ctrl+2</td></tr>
+<tr><td>cmd</td><td>z</td><td>app: nothing in a terminal, else undo</td></tr>
+</table>
+<p>The running state, the <b>engine</b>, is per key: up, pending (a tap-hold not yet decided) or held with the action it chose; a stack of up to 8 held layers; at most one pending tap-hold with its deadline, 200 ms; and a buffer of key presses to send.<span class=sn></span><span class=sidenote>Engine and Held, /home/engstrand/guix/desktop/build/keyway/src/engine.zig lines 29 and 15.</span></p>
+<p><b>Which app is focused?</b> keyway cannot see windows. It listens on /run/keyway.sock for lines such as <code>focus dev.engstrand.RexPane</code> and answers <code>ok base</code>, the app it now uses. vela sends that line from Zig on every focus change, skipping repeats, in under 10 µs; under Hyprland a helper Dusk runs, hyprkan, does it.<span class=sn></span><span class=sidenote>vela's side: /home/engstrand/projects/vela/src/hal/keyway.zig line 30. keyway's: request, /home/engstrand/guix/desktop/build/keyway/src/daemon.zig line 563.</span> You can ask it how it is:</p>
+<pre><code>keyway state</code></pre>
+<pre class=out><code>ok app=base layer=base held=0 grabbed=true queued=0 dropped=0
+   trackpad=true keys=24774 lat_p50_us=128 lat_p99_us=4096</code></pre>
+<p>24,774 keys since it started yesterday, at a median of 128 µs each.</p>
+<p class=so><b>So:</b> keyway turns the M1 keyboard into your Mac habits with a layer × key table of actions, and learns the focused app from one line vela sends on every focus change.</p>
+</section>
+<section id=s13>
+<h2>13. A keypress, from the key to cljsh</h2>
+<p><span class=newthought>Press e in the shell tab.</span> The letter passes five programs before cljsh sees it, and its echo comes back through three of them. Every arrow is a different channel.</p>
+<figure>
+<figcaption>Sequence of one key. Time runs down. Red arrows are the echo coming back.</figcaption>
+<svg viewBox='0 0 360 380' role=img aria-label='Sequence diagram of a keypress'>
+<defs><marker id=sa viewBox='0 0 8 8' refX=7 refY=4 markerWidth=6 markerHeight=6 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker>
+<marker id=sr viewBox='0 0 8 8' refX=7 refY=4 markerWidth=6 markerHeight=6 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#990f3d'/></marker></defs>
+<g font-size=12 fill='#33302e'>
+<text x=8 y=14>keyway</text><text x=74 y=14>vela</text><text x=122 y=14>panes</text><text x=190 y=14>hub</text><text x=248 y=14>Rex</text><text x=306 y=14>cljsh</text>
+<g stroke='#ccc1b7'><line x1=28 y1=20 x2=28 y2='370'/><line x1=86 y1=20 x2=86 y2='370'/><line x1=144 y1=20 x2=144 y2='370'/><line x1=202 y1=20 x2=202 y2='370'/><line x1=260 y1=20 x2=260 y2='370'/><line x1=322 y1=20 x2=322 y2='370'/></g>
+<line x1=28 y1=40 x2=84 y2=40 stroke='#33302e' marker-end='url(#sa)'/><text x=32 y=35 font-size=11>1 key 18</text>
+<text x=90 y=62 font-size=11 fill='#66605c'>2 no bind</text>
+<line x1=86 y1=80 x2=142 y2=80 stroke='#33302e' marker-end='url(#sa)'/><text x=90 y=75 font-size=11>3 wl key</text>
+<line x1=144 y1=112 x2=200 y2=112 stroke='#33302e' marker-end='url(#sa)'/><text x=148 y=107 font-size=11>4 k “e”</text>
+<line x1=202 y1=144 x2=258 y2=144 stroke='#33302e' marker-end='url(#sa)'/><text x=204 y=139 font-size=11>5 write</text>
+<line x1=260 y1=176 x2=320 y2=176 stroke='#33302e' marker-end='url(#sa)'/><text x=266 y=171 font-size=11>6 pty</text>
+<line x1=258 y1=200 x2=204 y2=200 stroke='#33302e' marker-end='url(#sa)'/><text x=206 y=195 font-size=11>7 ok</text>
+<line x1=322 y1=232 x2=262 y2=232 stroke='#990f3d' marker-end='url(#sr)'/><text x=266 y=227 font-size=11 fill='#990f3d'>8 “e”</text>
+<line x1=260 y1=264 x2=204 y2=264 stroke='#990f3d' marker-end='url(#sr)'/><text x=206 y=259 font-size=11 fill='#990f3d'>9 data</text>
+<line x1=202 y1=296 x2=146 y2=296 stroke='#990f3d' marker-end='url(#sr)'/><text x=150 y=291 font-size=11 fill='#990f3d'>10 d</text>
+<line x1=144 y1=328 x2=88 y2=328 stroke='#990f3d' marker-end='url(#sr)'/><text x=92 y=323 font-size=11 fill='#990f3d'>11 commit</text>
+<text x=90 y=360 font-size=11 fill='#66605c'>12 paint</text>
+
 </g></svg>
 </figure>
 <ol>
-<li><b>keyway</b> is a small Zig daemon run as root by Shepherd. It grabs the M1 keyboard, applies /home/engstrand/guix/desktop/configs/keybindings/remap.edn (so Cmd works like your Mac habits, and per-app layers), and types the result on a virtual keyboard.<span class=sn></span><span class=sidenote>It replaced kanata and ydotoold on 29 November (T259). Left Ctrl+Space+Escape makes it let go of the keyboard if it ever misbehaves.</span></li>
-<li><b>Hyprland</b>, your compositor, checks its binds. Super+Return, Alt+Space and the rest stop here (steps 9 and 13). A plain e goes on to the focused window.<span class=sn></span><span class=sidenote>vela, a compositor of your own that is installed beside Hyprland, can take this place: the hub and mux-tab notice VELA_SOCKET and place windows through vela. Today's session runs Hyprland.</span></li>
-<li><b>rexg-panes</b> gets the key from Wayland. It asks libghostty which bytes this program expects, since a program like pi may have asked for the Kitty keyboard protocol, and sends them to the hub as a <code>k</code> frame. Cmd+1 to 9, which keyway makes Ctrl+1 to 9, go up as a <code>c</code> frame instead, so the hub can switch tabs.</li>
-<li>The <b>hub</b> sends the bytes to Rex as a write to that block, each write waiting for the last one's answer.<span class=sn></span><span class=sidenote>Without that wait, fast typing reached the shell as ecoh (T261); /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 503.</span></li>
-<li>The <b>Rex server</b> writes them into the pty, and cljsh reads them.</li>
+<li><b>keyway</b> reads key 18 (E) from the keyboard device, finds nothing in its tables for it, and presses E on its virtual keyboard: a Linux input event.</li>
+<li><b>vela</b>'s Zig router decides every key in a fixed order: its own escape hatch, an open overlay (palette, hints), a held hold-to-talk key, an active leader sequence, the focused app's routes, the global binds, and last, the focused window.<span class=sn></span><span class=sidenote>/home/engstrand/projects/vela/src/input/router.zig lines 4 to 11. The router decides in Zig without waking Clojure; only a bind that fires becomes an event.</span> A bare e is none of these.</li>
+<li>vela sends it to the focused window over Wayland, as a <code>wl_keyboard.key</code> event.</li>
+<li><b>rexg-panes</b> asks libghostty's key encoder which bytes this program expects (pi may have asked for the Kitty keyboard protocol) and sends them to the hub as a <code>k</code> frame. Cmd+1 to 9, which keyway makes Ctrl+1 to 9, go up as a <code>c</code> frame instead, so the hub can switch tabs.<span class=sn></span><span class=sidenote>rexg-panes.c lines 1402 and 1417.</span></li>
+<li>The <b>hub</b>'s reader thread for that window sends a request on the control WebSocket: <code>com.superlogical.terminal.write</code> with <code>{"session_id":…, "block_id":…, "args":{"data":"e"}}</code>.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 507.</span></li>
+<li>The <b>Rex server</b> writes e into the block's pty.</li>
+<li>Rex answers the request. The hub waits for that answer before it sends the next key, since Rex runs block methods side by side: without the wait, fast typing reached the shell as ecoh (T261).</li>
+<li><b>cljsh</b> reads e, puts it in its line and writes back e, with color if it needs any.</li>
+<li>Rex updates its copy of the screen and sends the bytes on the block's data WebSocket.</li>
+<li>The hub passes them to the window as a <code>d</code> frame. Programs that ask the terminal a question get one answer, from Rex; the hub drops the window's copy.</li>
+<li>rexg-panes feeds the terminal, repaints only the changed rows into a free buffer and commits it to vela.</li>
+<li>vela shows it with the next frame.</li>
 </ol>
-<p>The echo returns the other way. Rex keeps its own copy of the screen up to date, then streams the bytes to the hub, which passes them to the pane window as a <code>d</code> frame. rexg-panes feeds them to its terminal and repaints only the rows that changed. Programs that ask the terminal a question, such as “where is the cursor?”, get exactly one answer, from Rex; the hub drops the window's second answer.</p>
-<p class=so><b>So:</b> a key goes keyway → Hyprland → rexg-panes → hub → Rex → cljsh, and the output comes back Rex → hub → rexg-panes.</p>
+<p class=so><b>So:</b> a key goes keyway → vela → rexg-panes → hub → Rex → cljsh over five different channels, and the echo comes back Rex → hub → rexg-panes → vela.</p>
 </section>
-
-<section id=s9>
-<h2>9. The leader keys take another road</h2>
-<p><span class=newthought>Alt+Space t n opens a new tab.</span> That is not a byte for the shell, so it must never reach the pty. Hyprland catches it.</p>
-<p>When the focused window is a Rex pane, Alt+Space puts Hyprland in a <b>submap</b>, a set of binds that holds for the next key only. Dusk shows the which-key panel meanwhile. In the submap, t n runs a command:<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/configs/hypr/leader.lua line 104. That file is generated from /home/engstrand/guix/desktop/configs/keybindings/leader.edn by desktop/build/keybindings/generate.bb; edit leader.edn, not the Lua.</span></p>
+<section id=s14>
+<h2>14. The leader keys: a trie inside vela</h2>
+<p><span class=newthought>Alt+Space t n opens a new tab.</span> That is not a byte for the shell, so it must never reach the pty. vela catches it, in two tables.</p>
+<p>The first is the <b>app routes</b>: for a window class and a chord, what to do. Four kinds: pass the key on, remap it to another chord, start a leader, or run an action.<span class=sn></span><span class=sidenote>register-app-route, /home/engstrand/projects/vela/src/clj/vela/keys.clj line 179; your routes, /home/engstrand/projects/vela/src/clj/vela/default.clj lines 184 to 191; in Zig, AppRoute, /home/engstrand/projects/vela/src/input/router.zig line 93.</span></p>
+<table>
+<tr><th>Class</th><th>Chord</th><th>Route</th></tr>
+<tr><td>dev.engstrand.RexPane</td><td>Alt+Space</td><td>leader :local-rex</td></tr>
+<tr><td>google-chrome</td><td>Alt+Space</td><td>leader :local-chrome</td></tr>
+<tr><td>com.mitchellh.ghostty, dev.engstrand.Rex</td><td>Alt+Space</td><td>pass to the app</td></tr>
+<tr><td>google-chrome</td><td>Ctrl+L</td><td>remap to Ctrl+Shift+H (Vimium)</td></tr>
+<tr><td>any other</td><td>Alt+Space</td><td>vela's palette</td></tr>
+</table>
+<p>The second is the leader menu itself. You write it as a nested map of keys; vela compiles it into a <b>trie</b>, a tree where each node is one key and the path from the root spells a sequence. Each node is a flat record: its id, its parent, the key and modifiers, whether it is the root, a prefix or a leaf, and for a leaf the action it runs.<span class=sn></span><span class=sidenote>register-leader-tree, keys.clj line 126; LeaderNode, router.zig line 76. At most 256 nodes and 8 keys deep (limits.zig line 41).</span></p>
+<figure>
+<figcaption>Part of the :local-rex trie. Every leaf in red sends an action to the hub; w h, j, k and l move vela's focus itself.</figcaption>
+<svg viewBox='0 0 360 170' role=img aria-label='Leader trie'>
+<g font-size=12 fill='#33302e'>
+<rect x=140 y=4 width=80 height=24 fill=none stroke='#33302e'/><text x=148 y=21>Alt+Space</text>
+<g stroke='#33302e'><line x1=180 y1=28 x2=40 y2='56'/><line x1=180 y1=28 x2=130 y2='56'/><line x1=180 y1=28 x2=230 y2='56'/><line x1=180 y1=28 x2=320 y2='56'/></g>
+<text x=30 y=70>t</text><text x=124 y=70>w</text><text x=222 y=70>a</text><text x=300 y=70>SPC</text>
+<g stroke='#33302e'><line x1=34 y1=76 x2=14 y2='104'/><line x1=34 y1=76 x2=40 y2='104'/><line x1=34 y1=76 x2=66 y2='104'/><line x1=128 y1=76 x2=106 y2='104'/><line x1=128 y1=76 x2=150 y2='104'/></g>
+<text x=8 y=118 fill='#990f3d'>n</text><text x=36 y=118 fill='#990f3d'>d</text><text x=62 y=118 fill='#990f3d'>H</text>
+<text x=100 y=118>h</text><text x=146 y=118 fill='#990f3d'>v</text>
+<text x=218 y=90 fill='#990f3d'>leaf</text><text x=296 y=90 fill='#990f3d'>leaf</text>
+<text x=4 y=146 fill='#990f3d'>t n → rex -C ghostty-rex do mx.leader.t_n</text>
+<text x=4 y=164 fill='#66605c'>w h → (focus-dir! :left), inside vela</text>
+</g></svg>
+</figure>
+<p>When Alt+Space arrives with a pane focused, the Zig router enters the trie and Clojure gets a leader_enter event, which opens the which-key panel. Each next key walks one node down; a bare Shift does not cancel. At a leaf, Zig sends leader_fire and Clojure runs the leaf's function.<span class=sn></span><span class=sidenote>main.clj lines 542 to 556.</span> For t n that function starts a process:</p>
 <pre><code>rex -C ghostty-rex do mx.leader.t_n</code></pre>
-<p>That is step 4's action call. The rex CLI asks the server; the server asks the client labelled ghostty-rex, which is your hub; the hub's sidecar makes the tab and answers. The same road serves every M-x command. You can list them:</p>
-<pre><code>rex actions -C ghostty-rex | head -5</code></pre>
+<p>That is step 4's action call. The rex command asks the server; the server sends the hub a <code>client_perform_requested</code> event; the hub's sidecar runs the command bound to it and answers with <code>client.reply</code>.<span class=sn></span><span class=sidenote>rexg.model/rex-event, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/model.clj line 811, and perform-reply at line 184.</span> The same road serves every M-x command:</p>
+<pre><code>rex actions -C ghostty-rex | head -3</code></pre>
 <pre class=out><code>NAME                       TITLE
 mx.agent.broadcast         Agents: send text to every agent
-mx.agent.collect_results   Agents: collect what each agent shows
-mx.agent.focus             Agents: focus a block
-mx.agent.new_worktree      Agents: new jj workspace with an agent</code></pre>
-<p>Things the pane windows cannot draw go elsewhere: M-x and pickers open in the Dusk launcher, tiny fingers (Cmd+Y) label words over the pane through Dusk's overlay, messages are notifications, and an agent waiting for you rings its window's bell, so Hyprland marks it urgent.</p>
-<p class=so><b>So:</b> plain keys flow to the pane; leader keys become a Hyprland submap that runs <code>rex -C ghostty-rex do …</code>, which Rex hands to the hub.</p>
+mx.agent.collect_results   Agents: collect what each agent shows</code></pre>
+<p>One difference from Hyprland matters when you change a key. Under Hyprland the leader binds are generated from /home/engstrand/guix/desktop/configs/keybindings/leader.edn vela's Rex menu is written out by hand in vela.default, a copy of leader.edn's Rex part: a key you add to leader.edn also needs a line there or in your vela config, /home/engstrand/.config/vela/init.clj <span class=sn></span><span class=sidenote>/home/engstrand/projects/vela/src/clj/vela/default.clj line 116. The hub's sidecar still reads leader.edn for the action names, so the mx.leader.* names match.</span></p>
+<p class=so><b>So:</b> vela's app routes send Alt+Space in a pane to a leader trie; its leaves run <code>rex -C ghostty-rex do …</code>, which Rex hands to the hub.</p>
 </section>
-
-<section id=s10>
-<h2>10. Which shell a tab runs</h2>
-<p><span class=newthought>Rex ignores $SHELL.</span> When a tab names no program, Rex starts the account's login shell, which is bash. But you want cljsh everywhere.</p>
-<p>The hub names it. config.edn says <code>:shell "cljsh"</code>, so every tab or pane the hub makes asks Rex for cljsh. Rex runs it through a login bash, which is the <code>-bash +m -ilc … rex-run bash -bash cljsh</code> in step 6.</p>
-<p>Other clients name nothing: the phone app, <code>rex new</code>, <code>rex api</code>. Those tabs used to land in bare bash. T328 (5 December, this morning) adds a few lines to ~/.bash_profile: an interactive login bash inside a Rex block (REX_BLOCK set) runs cljsh, and ends the tab when cljsh ends. If cljsh is missing or dies within 5 seconds, it stays in bash and says why:</p>
-<pre class=out><code>rex: cljsh exited 1 as it started, so this tab runs bash</code></pre>
-<p>A REX_CLJSH guard stops loops: a bash you start from cljsh stays bash.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/home/rex-cljsh.bash_profile, added to Home by modules/engstrand/features/shell.scm line 41. Tested by bb desktop/build/home/rex-cljsh-test.bb and bb verify:shell.</span></p>
-<p>The fix is committed but not yet in your Home:</p>
+<section id=s15>
+<h2>15. Opening a tab, end to end</h2>
+<p><span class=newthought>Now put it all together.</span> Alt+Space t n touches every channel so far, in this order.</p>
+<figure>
+<figcaption>Sequence of a new tab. Time runs down. The red arrow is the one call that makes the new tab show and take the focus.</figcaption>
+<svg viewBox='0 0 360 520' role=img aria-label='Sequence diagram of opening a tab'>
+<defs><marker id=ta viewBox='0 0 8 8' refX=7 refY=4 markerWidth=6 markerHeight=6 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker>
+<marker id=tr viewBox='0 0 8 8' refX=7 refY=4 markerWidth=6 markerHeight=6 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#990f3d'/></marker></defs>
+<g font-size=12 fill='#33302e'>
+<text x=14 y=14>vela</text><text x=78 y=14>rex cli</text><text x=158 y=14>Rex</text><text x=230 y=14>hub</text><text x=292 y=14>panes</text>
+<g stroke='#ccc1b7'><line x1=30 y1=20 x2=30 y2='515'/><line x1=100 y1=20 x2=100 y2='515'/><line x1=170 y1=20 x2=170 y2='515'/><line x1=240 y1=20 x2=240 y2='515'/><line x1=310 y1=20 x2=310 y2='515'/></g>
+<line x1=30 y1=40 x2=98 y2=40 stroke='#33302e' marker-end='url(#ta)'/><text x=34 y=35 font-size=11>1 spawn</text>
+<line x1=100 y1=68 x2=168 y2=68 stroke='#33302e' marker-end='url(#ta)'/><text x=104 y=63 font-size=11>2 perform</text>
+<line x1=170 y1=96 x2=238 y2=96 stroke='#33302e' marker-end='url(#ta)'/><text x=174 y=91 font-size=11>3 event</text>
+<line x1=240 y1=124 x2=172 y2=124 stroke='#33302e' marker-end='url(#ta)'/><text x=176 y=119 font-size=11>4 new_window</text>
+<text x=176 y=150 font-size=11 fill='#66605c'>5 pty, cljsh</text>
+<line x1=170 y1=172 x2=238 y2=172 stroke='#33302e' marker-end='url(#ta)'/><text x=174 y=167 font-size=11>6 created</text>
+<line x1=240 y1=198 x2=172 y2=198 stroke='#33302e' marker-end='url(#ta)'/><text x=176 y=193 font-size=11>7 view, reply</text>
+<line x1=170 y1=214 x2=102 y2=214 stroke='#33302e' marker-end='url(#ta)'/><text x=104 y=210 font-size=11>done</text>
+<line x1=240 y1=250 x2=308 y2=250 stroke='#33302e' marker-end='url(#ta)'/><text x=244 y=245 font-size=11>8 --open</text>
+<line x1=310 y1=280 x2=32 y2=280 stroke='#33302e' marker-end='url(#ta)'/><text x=120 y=275 font-size=11>9 new toplevel (Wayland)</text>
+<line x1=310 y1=310 x2=242 y2=310 stroke='#33302e' marker-end='url(#ta)'/><text x=246 y=305 font-size=11>10 h</text>
+<line x1=240 y1=340 x2=172 y2=340 stroke='#33302e' marker-end='url(#ta)'/><text x=176 y=335 font-size=11>11 own, resize</text>
+<line x1=240 y1=370 x2=172 y2=370 stroke='#33302e' marker-end='url(#ta)'/><text x=176 y=365 font-size=11>12 data.connect</text>
+<line x1=170 y1=400 x2=238 y2=400 stroke='#33302e' marker-end='url(#ta)'/><text x=174 y=395 font-size=11>13 snapshot</text>
+<line x1=240 y1=430 x2=308 y2=430 stroke='#33302e' marker-end='url(#ta)'/><text x=244 y=425 font-size=11>14 p, d</text>
+<line x1=240 y1=466 x2=32 y2=466 stroke='#990f3d' stroke-width=1.5 marker-end='url(#tr)'/><text x=70 y=461 font-size=11 fill='#990f3d'>15 reconcile-rex! (vela socket)</text>
+<text x=34 y=500 font-size=11 fill='#66605c'>16 focus line to keyway</text>
+</g></svg>
+</figure>
+<ol>
+<li>vela's leaf for t n starts <code>rex -C ghostty-rex do mx.leader.t_n</code>.</li>
+<li>The rex command connects to Rex's socket and calls <code>client.perform</code>.</li>
+<li>Rex sends the hub a <code>client_perform_requested</code> event.</li>
+<li>The hub's sidecar runs Tabs: new, which calls <code>session.new_window</code> with a shell in the focused pane's folder.<span class=sn></span><span class=sidenote>follow-cmd :tab/new, /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux/commands.clj line 151.</span></li>
+<li>Rex makes the tab and its block, opens a pty and starts bash, which starts cljsh (step 16).</li>
+<li>Rex sends a <code>session_event</code> whose event is <code>window_created</code>.</li>
+<li>The hub asks for the new <code>session.view</code> and answers the perform; the rex command exits.</li>
+<li>The hub's slot plan says <code>[:open slot block]</code>, so it runs <code>rexg-panes --open SOCK SLOT</code>. That short process hands the request to the running rexg-panes over its own socket, /run/user/1000/rexg-panes-wayland-1.sock — and exits.</li>
+<li>rexg-panes makes a new Wayland window with class dev.engstrand.RexPane. vela sizes it before its first frame, maps it and sends <code>{:event :window-map …}</code> to subscribers.</li>
+<li>Once vela has told the window its size, rexg-panes connects to the hub and sends its <code>h</code> frame with slot, columns and rows.</li>
+<li>The hub takes the block (<code>session.own_block</code>, mode take) and sizes it (<code>com.superlogical.terminal.resize</code>), so Rex sizes the pane to this window and not the phone.<span class=sn></span><span class=sidenote>size!, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 458.</span></li>
+<li>When Rex confirms the size, the hub asks for a ticket, <code>data.connect</code>.<span class=sn></span><span class=sidenote>ticket! and sized!, windows.clj lines 756 and 763.</span></li>
+<li>It opens the data WebSocket with that ticket; Rex sends the screen's snapshot, then live bytes.</li>
+<li>The hub sends the window a <code>p</code> frame, then the bytes as <code>d</code> frames. The window paints the prompt.</li>
+<li>The hub sends vela one <code>reconcile-rex!</code> with the new tab in the list, active and focused. vela rebuilds the tab node, redraws the bar and moves the focus.</li>
+<li>The focus moved, so vela tells keyway <code>focus dev.engstrand.RexPane</code>.</li>
+</ol>
+<p class=so><b>So:</b> a new tab is a chain of messages: vela's trie starts a rex command, Rex asks the hub, the hub asks Rex for the tab, opens a window for it, streams it, and tells vela to show it.</p>
+</section>
+<section id=s16>
+<h2>16. The shell at the end of the pipe</h2>
+<p><span class=newthought>Back to step 1's pipe.</span> The block's pty has two ends. Rex holds one; the shell's end is a file like /dev/pts/3, which is what cljsh in your first tab has as its input right now. Normally the kernel collects a whole line before the shell sees it. cljsh switches that off, into <b>raw mode</b>, while you edit, so it gets each byte, draws the line itself and handles Tab, arrows and Ctrl keys.<span class=sn></span><span class=sidenote>raw!, /home/engstrand/projects/cljsh/src/cljsh/term.clj line 24, through libc's termios. cljsh's source is /home/engstrand/projects/cljsh</span></p>
+<p>Its line editor is one map and a pure step function, from a state and an action to the next state:<span class=sn></span><span class=sidenote>/home/engstrand/projects/cljsh/src/cljsh/edit.clj line 2, modelled in verify/quint/editor.qnt.</span></p>
+<table>
+<tr><th>Key</th><th>Holds</th></tr>
+<tr><td>:buf, :cur</td><td>the line and the cursor's place in it</td></tr>
+<tr><td>:kill, :yank</td><td>the kill ring, 10 entries, and a yank under way</td></tr>
+<tr><td>:hist, :tok, :arg</td><td>an Up search, an Alt+Up token search, an Alt+. cycle</td></tr>
+</table>
+<p>History is 10,000 lines, in /home/engstrand/.local/share/cljsh/history and a SQLite copy beside it, history.db, for search.<span class=sn></span><span class=sidenote>/home/engstrand/projects/cljsh/src/cljsh/history.clj line 14.</span></p>
+<p><b>Which shell a tab runs.</b> Rex ignores $SHELL. When a tab names no program, Rex starts the account's login shell, bash. The hub names cljsh: config.edn says <code>:shell "cljsh"</code>, and Rex runs it through a login bash, the <code>-bash +m -ilc … rex-run bash -bash cljsh</code> in step 6. Other clients name nothing: the phone, <code>rex new</code>, <code>rex api</code>. For them, T328 adds a few lines to your bash profile, /home/engstrand/.bash_profile — an interactive login bash inside a Rex block runs cljsh, and stays in bash, saying why, if cljsh is missing or dies within 5 seconds.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/home/rex-cljsh.bash_profile — added to Home by modules/engstrand/features/shell.scm line 41.</span> It is committed but not yet in your Home:</p>
 <pre><code>grep -c REX_CLJSH ~/.bash_profile</code></pre>
 <pre class=out><code>0</code></pre>
-<p>It arrives with the next <code>make home</code>. Until then, a tab from the phone still opens bash.</p>
-<p class=so><b>So:</b> the hub asks for cljsh by name; every other tab gets cljsh from ~/.bash_profile once T328 is in Home.</p>
+<p>It arrives with the next <code>make home</code>; until then a tab from the phone opens bash.</p>
+<p class=so><b>So:</b> the shell owns the far end of the pty, edits one line at a time in raw mode from a small state map, and is cljsh whenever the hub asks for it.</p>
 </section>
-
-<section id=s11>
-<h2>11. How it all starts at login, and its config files</h2>
-<p><span class=newthought>You log in through SDDM.</span> Hyprland starts and runs /home/engstrand/guix/desktop/configs/hypr/startup.lua, which starts Dusk and <code>~/.local/bin/mux-terminal</code>. From there:</p>
-<ol>
-<li><b>mux-terminal</b> runs <b>ghostty-rex</b>, the launcher. It reads the mode (config.edn's <code>:mode :windows</code>) and starts the hub: <code>bb -Xmx32m --config …/ghostty-rex/bb.edn windows</code>.</li>
-<li>The hub looks for the Rex server on /run/user/1000/rex/server.sock. If there is none it runs <code>rex server start --tailscale</code> with the session's environment, so the server gets SSL_CERT_FILE and the rest.<span class=sn></span><span class=sidenote>Home sets REX_AUTOSTART=false so that no stray rex command starts a server with too little environment (T219). If an old server from the last login still holds the sessions with no socket, the hub stops it so they save, then starts again (rexg.main/start-local!).</span></li>
-<li>A new server restores every session from disk. Each pane's program comes back if a rule in ~/.config/rex/init.lua trusts it: pi with its conversation, bbh inbox, jjui, cljsh, rex-ssh, rex-chrome. Any other pane comes back as a shell in its folder.</li>
-<li>The hub runs <code>rex server tailscale on</code> (step 12), and opens the <code>main</code> session, making it with its three tabs, shell, bbh and jjui, when the server lacks it.</li>
-<li>For each pane it asks rexg-panes for a window (starting rexg-panes if needed), takes the pane, sizes it to the window, then streams it. It places the windows in one group on the remembered workspace.</li>
-</ol>
-<table>
-<tr><th>File</th><th>What it sets</th></tr>
-<tr><td>/home/engstrand/guix/desktop/configs/ghostty-rex/config.edn</td><td>server, :tailscale, :mode, :panes, leader file, :shell, the startup session and its tabs</td></tr>
-<tr><td>/home/engstrand/guix/desktop/configs/rex/init.lua</td><td>Rex's own config: which programs resume after a restart</td></tr>
-<tr><td>/home/engstrand/guix/desktop/configs/keybindings/leader.edn</td><td>the Alt+Space leader keys, generated into hypr/leader.lua</td></tr>
-<tr><td>/home/engstrand/guix/desktop/configs/keybindings/remap.edn</td><td>keyway's remaps and app layers</td></tr>
-<tr><td>/home/engstrand/guix/desktop/configs/hypr/hyprland.lua</td><td>Super+Return, E, G, B, F, Y and the group bar's look</td></tr>
-<tr><td>/home/engstrand/guix/desktop/configs/ghostty-rex/pane</td><td>the Ghostty settings for pane windows, when :panes is :ghostty</td></tr>
-<tr><td>/home/engstrand/.local/state/ghostty-rex/placement.edn</td><td>which workspace Rex lives on (written by the hub)</td></tr>
-<tr><td>/run/user/1000/ghostty-rex-windows-wayland-1.edn</td><td>which window shows which pane, for Cmd+F (written by the hub)</td></tr>
-</table>
-<p>The repo files are linked into ~/.config by <code>make refresh</code>, so an edit there is live. The hub reads config.edn only at start, so after editing it run M-x Client: reload, which is <code>rex -C ghostty-rex do mx.client.reload</code>. No build is needed for the bb half; rexg-panes is a Guix package, built by <code>make home</code>.</p>
-<p class=so><b>So:</b> Hyprland starts the hub, the hub starts or finds the Rex server, Rex brings back every pane, and the hub opens a window for each.</p>
-</section>
-
-<section id=s12>
-<h2>12. The phone, over Tailscale</h2>
+<section id=s17>
+<h2>17. The phone, over Tailscale</h2>
 <p><span class=newthought>Rex's iPhone app is just another client</span> (step 4). It needs to reach your server from anywhere. Your devices already share a private network, your tailnet, through Tailscale. The Rex server joins it as a device of its own: started with <code>--tailscale --tailscale-hostname rex</code>, it runs a small built-in Tailscale node named rex, beside the laptop's own tailscaled.</p>
 <pre><code>tailscale status</code></pre>
 <pre class=out><code>100.74.116.113  asahi-guix    linux
-100.123.26.40   guix-builder  linux  active; direct …
 100.101.44.80   iphone183     iOS
 100.66.76.90    rex           linux</code></pre>
-<p>The node serves Rex's API over HTTPS on the usual port 443, at https://rex.tailbf68ad.ts.net (step 3's status shows it). Nothing listens on the laptop's own tailnet address for this; only devices signed in to your tailnet can reach it. <code>rex server tailscale pair</code> shows a QR code to pair a new device.</p>
-<p><b>Staying on (T282).</b> <code>rex server tailscale on</code> lasted only until the server restarted, so the phone went dark after every restart. Now the hub passes <code>--tailscale</code> to every server it starts and runs <code>rex server tailscale on</code> each time it connects. <code>bb verify:tailnet</code> fails when the endpoint stops answering.</p>
-<p><b>Sizing (T248).</b> A pane has one size, and Rex sizes it to the client that <b>owns</b> it. Ownership is the problem: if the phone owned a pane, your laptop window would shrink to 49 by 45 cells and stay there. So the hub takes every pane it shows, again after each reconnect. The phone only asks in line, and gets the pane at the laptop's size. You can see the owner:</p>
+<p>The node serves the same API over HTTPS on port 443. So the phone's messages are step 4's, byte for byte: the JSON control WebSocket and one data WebSocket per pane it shows, inside TLS, inside Tailscale's encrypted tunnel, instead of over the local socket file. Only devices signed in to your tailnet can reach it. Step 4's client list showed the phone as <code>iPhone · Rex 1.0.0 · over tailscale from iphone183</code>. The node's address is https://rex.tailbf68ad.ts.net</p>
+<p>What the app keeps inside is not public: it is a closed app. From the protocol it must hold a copy of the view tree and a terminal per pane it shows, fed by the same snapshot and live bytes as rexg-panes.</p>
+<p><b>Who sizes a pane (T248).</b> A pane has one size, and Rex sizes it to the client that <b>owns</b> it. If the phone owned a pane, your laptop window would shrink to 49 by 45 cells. So the hub takes every pane it shows (step 15, message 11), again after each reconnect, and the phone gets the pane at the laptop's size.</p>
 <pre><code>rex block list</code></pre>
 <pre class=out><code>SESSION  WINDOW  ID      LABEL  OWNER
 main     1       5d10c6  shell  b76f94
-main     2       e02cea  bbh    b76f94
-main     3       4351e7  jjui   b76f94</code></pre>
-<p>b76f94 is the ghostty-rex client from step 4. If the phone does take a pane outright, it keeps it until it leaves; typing in that pane on the laptop, or M-x Client: fit panes to this window, takes it back.</p>
-<p><b>On a bad link (T319).</b> A property test ran Rex behind simulated slow and lossy links, laptop and phone. Rex never crashed, lost or reordered input, and the laptop always kept its pane sizes. Three problems remain, all in Rex itself:<span class=sn></span><span class=sidenote>/home/engstrand/guix/docs/rex-netem.html, with repros in /home/engstrand/guix/desktop/build/rex-netem. Rex is a closed binary, so these are upstream reports; nothing in ghostty-rex needs to change.</span></p>
-<ul>
-<li>A client on a slow link, or one that stops reading, makes Rex queue that pane's output without limit: 300 MB of output took the server from 48 MB to 552 MB, and 220 MB stayed after the client left.</li>
-<li>A phone that changes network mid-output always starts over with a full screen picture, never a resume.</li>
-<li>A dropped stream keeps only 1 MiB of new output for resuming, not the 60 seconds Rex's protocol notes promise.</li>
-</ul>
-<p class=so><b>So:</b> the phone reaches Rex through Rex's own tailnet node at rex.tailbf68ad.ts.net, sees panes at the laptop's size, and a slow phone can make the server grow.</p>
+main     2       e02cea  bbh    b76f94</code></pre>
+<p>b76f94 is the hub. <b>Staying on (T282):</b> the hub passes <code>--tailscale</code> to every server it starts and runs <code>rex server tailscale on</code> each time it connects, so the phone survives server restarts.</p>
+<p><b>On a bad link (T319).</b> Rex never crashed, lost or reordered input under simulated slow and lossy links, but three problems remain in Rex itself: a slow reader makes Rex queue that pane's output without limit (300 MB of output took the server from 48 MB to 552 MB); a phone that changes network always starts over with a full screen; and a dropped stream keeps only 1 MiB for resuming.<span class=sn></span><span class=sidenote>/home/engstrand/guix/docs/rex-netem.html — with repros in /home/engstrand/guix/desktop/build/rex-netem</span></p>
+<p class=so><b>So:</b> the phone speaks the same WebSocket API to Rex's own tailnet node, sees panes at the laptop's size, and a slow phone can make the server grow.</p>
 </section>
-
-<section id=s13>
-<h2>13. The keys you use</h2>
-<p><span class=newthought>Cmd is the Super key</span> after keyway. All of these are Hyprland binds, so they work the same in any Rex pane.</p>
+<section id=s18>
+<h2>18. Every channel on one page</h2>
+<p><span class=newthought>Thirteen kinds of wire</span> join the seven programs. Each names both ends, then what travels, with one real message.</p>
+<ul>
+<li><i>Input devices</i>, keyboard → keyway → vela. Linux input events: key 18 down, key 18 up.</li>
+<li><i>keyway's socket</i>, vela → keyway. One text line: <code>focus dev.engstrand.RexPane</code>, answered <code>ok base</code>. The socket is /run/keyway.sock</li>
+<li><i>Wayland</i>, every window ↔ vela. Binary Wayland messages: set_app_id, configure to 1582×962, key, commit. The socket is /run/user/1000/wayland-1</li>
+<li><i>vela's socket</i>, the hub, mux-tab, the hyprctl shim and you → vela. One Clojure line each way: <code>(vela.main/focus! 1)</code>; after :subscribe, lines like <code>{:event :window-focus, :id 1}</code>.</li>
+<li><i>D-Bus session bus</i>, any program → vela. org.freedesktop.Notifications Notify: the hub's echo line, agent alerts.</li>
+<li><i>The hub's socket</i>, rexg-panes ↔ hub. Frames of type, length and bytes: <code>k e</code>, <code>d …</code>, <code>c ctrl+2</code>. The socket is /run/user/1000/ghostty-rex-windows-wayland-1.sock</li>
+<li><i>rexg-panes' own socket</i>, rexg-panes --open → the running rexg-panes: open a window for slot N.</li>
+<li><i>Rex control</i>, the hub, rex and rexctl → Rex. JSON over a WebSocket at /api/control on server.sock: <code>{"type":"request","method":"session.new_window",…}</code>.</li>
+<li><i>Rex data</i>, Rex → hub. A binary WebSocket at /api/data: a snapshot, then terminal bytes, with <code>ESC _ rex1;…</code> notes.</li>
+<li><i>Tailscale</i>, phone ↔ Rex. The same two WebSockets, in TLS, in the tailnet, at https://rex.tailbf68ad.ts.net</li>
+<li><i>ptys</i>, Rex ↔ each program. Raw bytes: <code>e</code> in, <code>e</code> out.</li>
+<li><i>Command lines and environment</i>, vela → rex, hub → rexg-panes, Rex → bash: <code>rex -C ghostty-rex do mx.leader.t_n</code>, VELA_SOCKET, REX_BLOCK.</li>
+<li><i>Files</i>, hub → Cmd+F's chooser, mux-tab and the next hub. EDN: the windows file of step 8 and placement.edn.</li>
+</ul>
+<p><b>Who owns what.</b> Each piece of state has one owner, and everyone else keeps a copy that the owner's messages refresh:</p>
+<ul>
+<li><b>Rex</b> owns the truth: sessions, tabs, layouts, panes, their programs and screens, and who sizes each pane. Lose the hub and nothing here is lost.</li>
+<li><b>The hub</b> owns only what it derives: which window shows which pane, and the placement it last sent.</li>
+<li><b>vela</b> owns where windows are, which workspace shows, and which window has the keys.</li>
+<li><b>rexg-panes</b> owns the pixels and a copy of each screen.</li>
+<li><b>keyway</b> owns what a key means; it borrows the focused app from vela.</li>
+<li><b>cljsh</b> owns the line you are typing and its history.</li>
+</ul>
+<p>There are two focuses, Rex's focused pane and vela's focused window, and the hub keeps them in step both ways: a <code>:window-focus</code> event from vela becomes a focus request to Rex, and a new view from Rex becomes a <code>reconcile-rex!</code> with a new <code>:focus</code>.<span class=sn></span><span class=sidenote>The vela event becomes <code>session.focus_block</code> in /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 793.</span></p>
+<p class=so><b>So:</b> Rex owns the panes, vela owns the screen, keyway owns the keys, and the hub is the translator between them, over a dozen small, plain channels.</p>
+</section>
+<section id=s19>
+<h2>19. Login, config files and keys</h2>
+<p><span class=newthought>You pick vela in SDDM's session list.</span> From there:</p>
+<ol>
+<li>SDDM runs <b>vela-session</b>, a small wrapper that starts vela and keeps a core file if it crashed, and writes how vela started and ended to /home/engstrand/.local/state/vela/session.log (T311).</li>
+<li>vela loads its defaults, vela.default, then your vela config, /home/engstrand/.config/vela/init.clj — and reloads that file whenever you save it; a broken file keeps the last good keymap and shows an error banner. The file is a link to /home/engstrand/guix/desktop/configs/vela/init.clj</li>
+<li>Once per login, init.clj starts the session's helpers: it passes WAYLAND_DISPLAY and VELA_SOCKET to D-Bus, starts the polkit agent, hex, and <code>~/.local/bin/mux-terminal</code>.</li>
+<li>mux-terminal runs <b>ghostty-rex</b>, which starts the hub: <code>bb -Xmx32m --config …/ghostty-rex/bb.edn windows</code>. The hub sees VELA_SOCKET and picks vela (step 10).</li>
+<li>The hub finds the Rex server on /run/user/1000/rex/server.sock — or starts one with <code>rex server start --tailscale</code>. A new server restores every session from disk, and each pane's program comes back if /home/engstrand/.config/rex/init.lua trusts it: pi, bbh inbox, jjui, cljsh.</li>
+<li>The hub opens the <code>main</code> session, opens a window per pane (step 15, from message 8 on) and sends vela one reconcile.</li>
+</ol>
+<table>
+<tr><th>File</th><th>What it sets</th></tr>
+<tr><td>/home/engstrand/guix/desktop/configs/vela/init.clj</td><td>vela: looks, launcher entries, extra binds, autostart</td></tr>
+<tr><td>/home/engstrand/projects/vela/src/clj/vela/default.clj</td><td>vela's default binds, the Rex and Chrome leader menus, app routes</td></tr>
+<tr><td>/home/engstrand/guix/desktop/configs/keybindings/remap.edn</td><td>keyway's layers and app classes</td></tr>
+<tr><td>/home/engstrand/guix/desktop/configs/keybindings/leader.edn</td><td>leader keys for Hyprland and the sidecar's action names</td></tr>
+<tr><td>/home/engstrand/guix/desktop/configs/ghostty-rex/config.edn</td><td>the hub: server, :tailscale, :panes, :shell, startup tabs</td></tr>
+<tr><td>/home/engstrand/guix/desktop/configs/rex/init.lua</td><td>Rex: which programs resume after a restart</td></tr>
+<tr><td>/home/engstrand/.local/state/ghostty-rex/placement.edn</td><td>which workspace Rex lives on (written by the hub)</td></tr>
+</table>
+<p><b>The keys you use under vela.</b> Cmd is Super after keyway.<span class=sn></span><span class=sidenote>All from /home/engstrand/projects/vela/src/clj/vela/default.clj lines 39 to 113, except Cmd+1 to 9, which vela does not bind: they reach the pane as Ctrl+1 to 9 and go to the hub as a c frame.</span></p>
 <table>
 <tr><th>Key</th><th>Does</th></tr>
-<tr><td>Super+Return</td><td>from another app, back to Rex as you left it (T301); in Rex, tab 1</td></tr>
-<tr><td>Super+E, Super+G</td><td>tab 2, tab 3</td></tr>
+<tr><td>Super+Return, Super+E, Super+G</td><td>from another app, back to Rex as you left it; in Rex, tab 1, 2, 3 (<code>mux-tab N</code>)</td></tr>
 <tr><td>Cmd+1 … Cmd+9</td><td>tab 1 to 8, Cmd+9 the last tab</td></tr>
 <tr><td>Super+B</td><td>start Rex, or reopen every pane window you closed</td></tr>
-<tr><td>Alt+Space Space</td><td>the palette: M-x for the focused program</td></tr>
-<tr><td>Alt+Space t n, t d, t r</td><td>new tab, close tab, rename tab</td></tr>
-<tr><td>Alt+Space t h, t l, t 1 … t 9</td><td>previous, next, or numbered tab</td></tr>
-<tr><td>Alt+Space t H, t L</td><td>move the tab left or right (step 7)</td></tr>
-<tr><td>Alt+Space w v, w s</td><td>split right, split below</td></tr>
-<tr><td>Alt+Space w w, w d, w m</td><td>next pane, close pane, zoom</td></tr>
-<tr><td>Ctrl+h j k l</td><td>move between panes, also through Vim and pi</td></tr>
-<tr><td>Alt+Space a, u, U</td><td>agents list, next blocked agent, next wanting you</td></tr>
-<tr><td>Alt+Space i</td><td>the bbh Inbox</td></tr>
-<tr><td>Alt+Space e</td><td>the pane's scrollback in an editor</td></tr>
-<tr><td>Cmd+Y</td><td>tiny fingers: copy a word on screen by its label</td></tr>
-<tr><td>Cmd+F</td><td>go to any window, Rex pane or Tern buffer by hint (T273)</td></tr>
-<tr><td>Cmd+C, Shift+Insert</td><td>copy the selection, paste</td></tr>
+<tr><td>Alt+Space t n, t d, t r, t H, t L</td><td>new, close, rename, move tab left or right</td></tr>
+<tr><td>Alt+Space w v, w s, w d, w m</td><td>split right, split below, close pane, zoom</td></tr>
+<tr><td>Alt+Space Space, a, i, e</td><td>M-x, agents, bbh Inbox, scrollback in an editor</td></tr>
+<tr><td>Super+Y</td><td>tiny fingers: copy a word on screen by its label</td></tr>
+<tr><td>Super+F</td><td>vela's window hints: jump to any window</td></tr>
+<tr><td>Super+Space, Super+Ctrl+V</td><td>vela's palette, clipboard history</td></tr>
+<tr><td>Alt+1 … Alt+0, Alt+Shift+N</td><td>show workspace 1 to 10, move the window there</td></tr>
+<tr><td>Ctrl+Alt+H J K L</td><td>move the focus between windows</td></tr>
+<tr><td>Super+Shift+M, held</td><td>talk to an agent while held (bbh say)</td></tr>
 </table>
-<p class=so><b>So:</b> Super keys pick tabs, Alt+Space is the leader for everything else, and Cmd+Y and Cmd+F find text and windows.</p>
+<p class=so><b>So:</b> SDDM starts vela, vela's init.clj starts mux-terminal, which starts the hub, which finds Rex and opens a window per pane; keys live in vela.default, init.clj and remap.edn.</p>
 </section>
-
-<section id=s14>
-<h2>14. When it breaks</h2>
-<p><span class=newthought>Find the piece first.</span> Each symptom sits on one box of step 6. Start with the commands that only look; the fixes are in the last column.</p>
+<section id=s20>
+<h2>20. When it breaks, and what is still open</h2>
+<p><span class=newthought>Find the program first.</span> Each symptom sits on one row of step 6. Start with the commands that only look.</p>
 <table>
 <tr><th>You see</th><th>Look</th><th>Fix</th></tr>
-<tr><td>A Rex window is gone</td><td><code>hyprctl clients</code></td><td>Super+B; the pane was only parked</td></tr>
-<tr><td>No Rex windows, hub gone</td><td><code>pgrep -af 'ghostty-rex/bb.edn'</code></td><td>Super+B or Super+Return starts it; sessions are safe in the server</td></tr>
-<tr><td>Behaves like old code after an edit</td><td><code>make status</code></td><td><code>rex -C ghostty-rex do mx.client.reload</code></td></tr>
-<tr><td>A key does nothing anywhere</td><td><code>bb desktop/build/keyway/live.bb status</code></td><td>Left Ctrl+Space+Escape releases keyway's grab</td></tr>
-<tr><td>Alt+Space is stuck</td><td><code>hyprctl submap</code></td><td>Escape leaves the submap</td></tr>
+<tr><td>A Rex window is gone</td><td><code>vela ctl '[:hyprctl "clients"]'</code></td><td>Super+B; the pane was only parked</td></tr>
+<tr><td>Tabs in the wrong place</td><td><code>vela ctl '(:ws-trees @vela.main/wm)'</code></td><td><code>rex -C ghostty-rex do mx.client.reload</code>: the new hub places them again</td></tr>
+<tr><td>No Rex windows, hub gone</td><td><code>pgrep -af 'ghostty-rex/bb.edn'</code></td><td>Super+B starts it; sessions are safe in the server</td></tr>
+<tr><td>vela feels slow</td><td><code>vela ctl '(vela.main/perf)'</code>, Super+Shift+P</td><td>/home/engstrand/.local/state/vela/vela.log</td></tr>
+<tr><td>vela itself died</td><td>/home/engstrand/.local/state/vela/session.log</td><td>log in to Hyprland from SDDM: everything works there</td></tr>
+<tr><td>A key does nothing anywhere</td><td><code>keyway state</code></td><td>Left Ctrl+Space+Escape releases keyway's grab</td></tr>
 <tr><td>Pane stuck small</td><td><code>rex block list</code>, OWNER</td><td>type in it, or <code>rex -C ghostty-rex do mx.client.fit</code></td></tr>
 <tr><td>Phone cannot connect</td><td><code>rex server status</code>, the tailscale line</td><td><code>rex server tailscale on</code></td></tr>
-<tr><td>A tab opened bash</td><td>the rex: cljsh … line in the tab</td><td><code>make home</code> (T328)</td></tr>
-<tr><td>Rex server slow or huge</td><td><code>rex server status</code>, its log; <code>ps -o rss -p 14661</code></td><td><code>rex-restart</code>: saves, restarts, checks every pane came back</td></tr>
+<tr><td>Rex server slow or huge</td><td><code>rex server status</code>, its log</td><td><code>rex-restart</code>, last</td></tr>
 </table>
-<p>Two rules. Restarting the Rex server is your call: since T292, <code>make home</code> and <code>make refresh</code> never do it for you, because it ends what runs in the panes until they resume. And the hub and the windows are disposable: reload or restart them freely.<span class=sn></span><span class=sidenote>The server log is the file rex server status names, under /home/engstrand/.local/state/rex/servers. The obs skill reads it, and the per-minute key-to-frame latency rexg-panes records as ghostty-rex.key-to-frame. More: /home/engstrand/guix/docs/ghostty-rex-dev.html</span></p>
-<p>To step back from the newest parts: <code>ghostty-rex mode window</code> returns to the one-window client, and <code>:panes :ghostty</code> in config.edn puts real Ghostty windows back under the hub.</p>
-<p class=so><b>So:</b> name the broken box from step 6, look with a read-only command, and reach for rex-restart last.</p>
-</section>
-
-<section id=s15>
-<h2>15. Recent changes and known issues</h2>
-<p><span class=newthought>Most of what this page describes is under two weeks old.</span> From jj log, newest last:</p>
+<p>Two rules. Restarting the Rex server is your call: since T292, <code>make home</code> and <code>make refresh</code> never do it, because it ends what runs in the panes until they resume. The hub, the pane windows and even vela are disposable: the panes live in Rex.</p>
+<p><b>Recent changes</b>, from jj log:</p>
 <table>
 <tr><th>Date</th><th>Thread</th><th>Change</th></tr>
-<tr><td>26 Nov</td><td>T219, T234</td><td>the server always gets the session's environment; rex-restart; every pane survives a reboot</td></tr>
-<tr><td>27 Nov</td><td>T248</td><td>the laptop keeps its pane sizes when the phone attaches</td></tr>
 <tr><td>29 Nov</td><td>T259</td><td>keyway replaces kanata and ydotoold</td></tr>
-<tr><td>30 Nov</td><td>T225, W364</td><td>a window per pane, drawn by rexg-panes, becomes the default</td></tr>
+<tr><td>30 Nov</td><td>T225</td><td>a window per pane, drawn by rexg-panes</td></tr>
 <tr><td>1 Dec</td><td>T261</td><td>keys to Rex wait their turn, so fast typing stays in order</td></tr>
-<tr><td>2 Dec</td><td>T271 to T282</td><td>group bar in tab order, Cmd+Y and Cmd+F over pane windows, cljsh the default shell (T274), windows hold still on a workspace switch, the phone stays on across server restarts</td></tr>
-<tr><td>4 Dec</td><td>T292, T293, T301</td><td>make home stops restarting Rex; t H and t L work again; Super+Return goes back to the tab you left</td></tr>
-<tr><td>4 Dec</td><td>T319</td><td>Rex tested under bad links: three findings (step 12)</td></tr>
-<tr><td>5 Dec</td><td>T328</td><td>cljsh in tabs that name no shell (step 10)</td></tr>
+<tr><td>4 Dec</td><td></td><td>vela built from /home/engstrand/projects/vela into Home, beside Hyprland</td></tr>
+<tr><td>4 Dec</td><td>T311, T314</td><td>vela-session records how vela ended; vela tested under bad links</td></tr>
+<tr><td>5 Dec</td><td>T317, T324</td><td>vela property tests on a headless vela; overnight report</td></tr>
+<tr><td>5 Dec</td><td>T328</td><td>cljsh in tabs that name no shell (step 16)</td></tr>
 </table>
 <p><b>Known issues today.</b></p>
 <ul>
-<li>T328 is committed but not in Home: ~/.bash_profile still lacks it, so a tab from the phone, <code>rex new</code> or <code>rex api</code> opens bash until <code>make home</code>.</li>
-<li><code>make status</code> says the hub's config.edn changed after it started. The change is the T328 comment, so a reload is harmless but not needed.</li>
-<li>T319's three Rex findings are open upstream: unbounded queues for a slow client, no resume after a network change, a 1 MiB resume window. The server holds 113 MB now, against 48 MB fresh in the test.</li>
-<li>Rex is a closed preview (0.1.0-preview.25, API 24). You cannot fix it, and its API has moved often.</li>
-<li>/home/engstrand/guix/docs/ghostty-rex-explained.html, from 24 November, describes the one-window client that was the default then. This page replaces it for the current setup.</li>
+<li>No vela login yet on this laptop, so the vela path of steps 9 to 15 is tested headless and in vela's own suites, not in daily use.<span class=sn></span><span class=sidenote>What was tested and what is still rough: /home/engstrand/guix/docs/vela-overnight.html and /home/engstrand/guix/docs/vela-bombadil.html</span></li>
+<li>vela's Rex leader menu is a hand copy of leader.edn (step 14), so the two can drift.</li>
+<li>keyway's app list names dev.engstrand.Rex but not dev.engstrand.RexPane, the pane windows' class, and it matches classes exactly. So in a pane window keyway uses its base layer, not the terminal one: Cmd+Z sends Ctrl+Z, which suspends the shell's job, where a terminal gets nothing.<span class=sn></span><span class=sidenote>remap.edn lines 20 to 22; keyway's appFor, /home/engstrand/guix/desktop/build/keyway/src/config.zig line 85. Read from the code, not tried, since a try would type into your session.</span></li>
+<li>T328 is committed but not in Home: a tab from the phone opens bash until <code>make home</code>.</li>
+<li>T319's three Rex findings are open upstream (step 17). Rex is a closed preview, and its API has moved often.</li>
 </ul>
-<p class=so><b>So:</b> the setup is new and settling; the open problems are a pending make home and three upstream Rex bugs.</p>
+<p class=so><b>So:</b> name the broken program, look with a read-only command, keep Hyprland as the way back, and reach for rex-restart last.</p>
 </section>
-
 <section id=whole>
 <h2>The whole picture</h2>
-<p>A shell lives as long as someone holds its pty (1), so a server holds them all (2). That server is Rex, with sessions of tabs of blocks and a copy of each screen (3), and an API that the rex CLI, rexctl, the phone and your viewer all call (4). Your viewer, ghostty-rex, is a bb hub plus rexg-panes, a window per pane (5, 6), and its tabs are a Hyprland group titled 1, 2, 3 (7). A key goes keyway → Hyprland → rexg-panes → hub → Rex → cljsh (8), while leader keys run <code>rex -C ghostty-rex do</code> through Rex back to the hub (9). The hub asks for cljsh, and ~/.bash_profile catches the rest (10). Hyprland starts the hub at login, and the hub starts or finds the server (11). The phone reaches the same server over Rex's own tailnet node, at the laptop's pane sizes (12).</p>
+<p>A shell lives as long as someone holds its pty (1), so a server holds them all (2). That server is Rex: sessions of tabs of blocks, handed out as one view tree, with a copy of each screen (3), spoken to in JSON over a WebSocket, with each screen on a second one (4). Your viewer is a bb hub plus rexg-panes, a window per pane (5, 6). Each window keeps a libghostty grid of cells (7) and trades frames with the hub, whose one loop keeps one map (8). vela, your compositor, places the windows from a Zig half and a Clojure half joined by an event ring (9), shows Rex's tabs as a tabs node (10), and takes requests and gives events on its socket (11). keyway remaps every key first (12). A key goes keyway → vela → rexg-panes → hub → Rex → cljsh (13); leader keys walk a trie in vela and come back through Rex to the hub (14); a new tab touches every channel (15). The shell edits one line in raw mode (16). The phone speaks the same API over Rex's tailnet node (17). Rex owns the panes, vela the screen, keyway the keys (18). vela's init.clj starts the hub at login (19), and Hyprland stays the way back (20).</p>
 <figure>
-<figcaption>Everything on one page. Red is the one process you built that everything passes through: the hub.</figcaption>
-<svg viewBox='0 0 360 400' role=img aria-label='The whole Rex setup on the laptop and phone'>
+<figcaption>Everything on one page, with the channel on each arrow. Red is the one process you built that everything passes through: the hub.</figcaption>
+<svg viewBox='0 0 360 400' role=img aria-label='The whole Rex setup with vela'>
 <defs><marker id=ah3 viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker></defs>
 <g font-size=12 fill='#33302e'>
-<rect x=2 y=20 width=110 height=34 fill=none stroke='#33302e'/><text x=10 y=42>keyboard</text>
-<line x1=112 y1=37 x2=136 y2=37 stroke='#33302e' marker-end='url(#ah3)'/>
-<rect x=138 y=20 width=90 height=34 fill=none stroke='#33302e'/><text x=146 y=42>keyway</text>
-<line x1=228 y1=37 x2=250 y2=37 stroke='#33302e' marker-end='url(#ah3)'/>
-<rect x=252 y=20 width=106 height=34 fill=none stroke='#33302e'/><text x=260 y=42>Hyprland</text>
-<line x1=345 y1=54 x2=345 y2=82 stroke='#33302e' marker-end='url(#ah3)'/>
-<text x=278 y=72 fill='#66605c'>plain keys</text>
-<line x1=255 y1=54 x2=120 y2=140 stroke='#33302e' marker-end='url(#ah3)'/>
-<text x=96 y=96 fill='#66605c'>Alt+Space …</text>
-<rect x=220 y=84 width=138 height=40 fill=none stroke='#33302e'/><text x=228 y=101>rexg-panes</text><text x=228 y=117 fill='#66605c'>a window per pane</text>
-<line x1=290 y1=124 x2=290 y2=164 stroke='#33302e' marker-end='url(#ah3)'/>
-<rect x=10 y=142 width=170 height=34 fill=none stroke='#33302e'/><text x=18 y=164>rex -C ghostty-rex do …</text>
-<rect x=200 y=166 width=158 height=40 fill=none stroke='#990f3d' stroke-width=1.5/><text x=208 y=183>hub (bb)</text><text x=208 y=199 fill='#66605c'>model, sidecar, group</text>
-<line x1=95 y1=176 x2=95 y2=244 stroke='#33302e' marker-end='url(#ah3)'/>
-<line x1=279 y1=206 x2=279 y2=244 stroke='#33302e' marker-end='url(#ah3)'/>
-<line x1=268 y1=244 x2=268 y2=208 stroke='#33302e' marker-end='url(#ah3)'/>
-<rect x=10 y=246 width=348 height=40 fill=none stroke='#33302e'/><text x=18 y=263>Rex server</text><text x=18 y=279 fill='#66605c'>/run/user/1000/rex/server.sock · tailnet node rex</text>
-<line x1=180 y1=286 x2=180 y2=314 stroke='#33302e' marker-end='url(#ah3)'/>
-<text x=60 y=330>ptys: cljsh, bbh inbox, jjui, pi …</text>
-<rect x=10 y=350 width=150 height=40 fill=none stroke='#33302e'/><text x=18 y=367>Rex iPhone app</text><text x=18 y=383 fill='#66605c'>over Tailscale, 443</text>
-<path d='M160,360 C250,360 330,330 330,288' fill=none stroke='#33302e' marker-end='url(#ah3)'/>
+<rect x=2 y=8 width=86 height=36 fill=none stroke='#33302e'/><text x=10 y=31>keyway</text>
+<line x1=88 y1=20 x2=146 y2=20 stroke='#33302e' marker-end='url(#ah3)'/><text x=94 y=14 font-size=11 fill='#66605c'>keys</text>
+<line x1=148 y1=36 x2=90 y2=36 stroke='#33302e' marker-end='url(#ah3)'/><text x=94 y=54 font-size=11 fill='#66605c'>focus</text>
+<rect x=148 y=4 width=210 height=44 fill=none stroke='#33302e'/><text x=156 y=22>vela</text><text x=156 y=40 fill='#66605c'>wm map, tabs node, trie</text>
+<line x1=160 y1=48 x2=70 y2=118 stroke='#33302e' marker-end='url(#ah3)'/><text x=50 y=78 font-size=11 fill='#66605c'>Wayland</text>
+<line x1=210 y1=118 x2=210 y2=50 stroke='#33302e' marker-end='url(#ah3)'/><text x=214 y=90 font-size=11 fill='#66605c'>socket</text>
+<line x1=320 y1=48 x2=320 y2=118 stroke='#33302e' marker-end='url(#ah3)'/><text x=268 y=72 font-size=11 fill='#66605c'>spawns</text>
+<rect x=2 y=120 width=120 height=40 fill=none stroke='#33302e'/><text x=10 y=137>rexg-panes</text><text x=10 y=153 fill='#66605c'>a grid each</text>
+<line x1=122 y1=134 x2=156 y2=134 stroke='#33302e' marker-end='url(#ah3)'/>
+<line x1=156 y1=148 x2=124 y2=148 stroke='#33302e' marker-end='url(#ah3)'/>
+<text x=118 y=176 font-size=11 fill='#66605c'>frames</text>
+<rect x=158 y=120 width=110 height=40 fill=none stroke='#990f3d' stroke-width='1.5'/><text x=166 y=137>hub (bb)</text><text x=166 y=153 fill='#66605c'>model, slots</text>
+<rect x=280 y=120 width=78 height=40 fill=none stroke='#33302e'/><text x=288 y=137>rex CLI</text><text x=288 y=153 fill='#66605c'>do mx.…</text>
+<line x1=200 y1=160 x2=200 y2=238 stroke='#33302e' marker-end='url(#ah3)'/>
+<line x1=226 y1=238 x2=226 y2=162 stroke='#33302e' marker-end='url(#ah3)'/>
+<line x1=320 y1=160 x2=320 y2=238 stroke='#33302e' marker-end='url(#ah3)'/>
+<text x=104 y=196 font-size=11 fill='#66605c'>JSON and bytes,</text><text x=104 y=210 font-size=11 fill='#66605c'>WebSockets</text>
+<rect x=2 y=240 width=356 height=40 fill=none stroke='#33302e'/><text x=10 y=257>Rex server</text><text x=10 y=273 fill='#66605c'>sessions → tabs → blocks · tailnet node rex</text>
+<line x1=180 y1=280 x2=180 y2=306 stroke='#33302e' marker-end='url(#ah3)'/><text x=186 y=298 font-size=11 fill='#66605c'>ptys</text>
+<text x=60 y=324>cljsh, bbh inbox, jjui, pi …</text>
+<rect x=2 y=350 width=170 height=40 fill=none stroke='#33302e'/><text x=10 y=367>Rex iPhone app</text><text x=10 y=383 fill='#66605c'>same API, Tailscale</text>
+<path d='M172,370 C260,370 330,340 330,282' fill=none stroke='#33302e' marker-end='url(#ah3)'/>
 </g></svg>
 </figure>
-<p>Where your setup touches each part: keys in /home/engstrand/guix/desktop/configs/keybindings, the client in /home/engstrand/guix/desktop/build/ghostty-rex, its config in /home/engstrand/guix/desktop/configs/ghostty-rex/config.edn, Rex's rules in /home/engstrand/guix/desktop/configs/rex/init.lua, the Rex package in /home/engstrand/guix/modules/engstrand/packages/rex.scm, and the deeper dives in /home/engstrand/guix/docs/ghostty-rex.html and /home/engstrand/guix/docs/ghostty-rex-dev.html</p>
+<p>Where your setup touches each part:</p>
+<ul>
+<li>keys: /home/engstrand/guix/desktop/configs/keybindings</li>
+<li>vela's config: /home/engstrand/guix/desktop/configs/vela/init.clj</li>
+<li>vela itself: /home/engstrand/projects/vela</li>
+<li>the viewer: /home/engstrand/guix/desktop/build/ghostty-rex</li>
+<li>its config: /home/engstrand/guix/desktop/configs/ghostty-rex/config.edn</li>
+<li>Rex's rules: /home/engstrand/guix/desktop/configs/rex/init.lua</li>
+<li>deeper dives: /home/engstrand/guix/docs/ghostty-rex-dev.html and /home/engstrand/guix/docs/vela-overnight.html</li>
+</ul>
 </section>
 </article></body></html>
