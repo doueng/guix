@@ -1,0 +1,6 @@
+{
+  "property" : "retries",
+  "seed" : 1,
+  "actions" : [ [ "thread", "none" ], [ "start", 0, "none" ], [ "flaky", "ctl", 50.0 ], [ "steer", 0, "new" ], [ "steer", 0, "new" ], [ "steer", 0, "new" ] ],
+  "error" : "duplicate-steer"
+}

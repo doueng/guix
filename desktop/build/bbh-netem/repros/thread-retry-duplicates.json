@@ -1,0 +1,25 @@
+{
+ "property": "retries",
+ "seed": 1,
+ "actions": [
+  [
+   "thread",
+   "none"
+  ],
+  [
+   "start",
+   0,
+   "none"
+  ],
+  [
+   "flaky",
+   "ctl",
+   50.0
+  ],
+  [
+   "thread",
+   "new"
+  ]
+ ],
+ "error": "duplicate-thread: title-003 as ['T2', 'T3'] after new retries ['reset', 'ok']"
+}

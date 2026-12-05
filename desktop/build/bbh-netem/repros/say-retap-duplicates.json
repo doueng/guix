@@ -1,0 +1,6 @@
+{
+  "property" : "retries",
+  "seed" : 1,
+  "actions" : [ [ "thread", "none" ], [ "start", 0, "none" ], [ "partition", "web", 8000 ], [ "say", "new" ] ],
+  "error" : "duplicate-say"
+}

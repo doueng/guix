@@ -1,0 +1,6 @@
+{
+  "property" : "views",
+  "seed" : 1,
+  "actions" : [ [ "thread", "none" ], [ "start", 0, "none" ], [ "view_open" ], [ "view_busy", 0, true ], [ "burst", 60 ] ],
+  "error" : "command-blocked"
+}

@@ -1,0 +1,6 @@
+{
+  "property" : "vanish",
+  "seed" : 3499,
+  "actions" : [ [ "thread", "none" ], [ "start", 0, "none" ], [ "sse_open" ], [ "sleep", 1000 ], [ "sse_vanish", 0 ], [ "note", 0 ], [ "sleep", 60000 ] ],
+  "error" : "streams-after-clients-closed"
+}

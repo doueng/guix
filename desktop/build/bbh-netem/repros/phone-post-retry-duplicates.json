@@ -1,0 +1,25 @@
+{
+ "property": "phone-post",
+ "seed": 3,
+ "actions": [
+  [
+   "thread",
+   "none"
+  ],
+  [
+   "start",
+   0,
+   "none"
+  ],
+  [
+   "partition",
+   "both",
+   8000
+  ],
+  [
+   "post",
+   "new"
+  ]
+ ],
+ "error": "delivered-twice: post-003 to router as ['1796438843398-01ad', '1796438843399-56af']; duplicate-post: post-003 as ['1796438843398-01ad', '1796438843399-56af'] after new retries ['timeout', 202]"
+}

@@ -287,6 +287,14 @@
             "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/rex-netem/rex_netem/*.py desktop/build/rex-netem/test_rex_netem.py"]
    ;; Needs rex, unshare and, the first time, PyPI for hegeltest.
    :slow ["bb desktop/build/rex-netem/run.bb self-test"]}
+  {:name "bbh-netem"
+   ;; bbh super under netem with Hegel properties (T325), on rex-netem's shaper
+   ;; and vela-netem's venv; findings in docs/bbh-netem.html.
+   :paths ["desktop/build/bbh-netem/**" "desktop/build/rex-netem/rex_netem/links.py" "docs/bbh-netem.html"]
+   :checks ["make lint"
+            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/bbh-netem/bbh_netem/*.py desktop/build/bbh-netem/test_bbh_netem.py"]
+   ;; Needs unshare and, the first time, PyPI for hegeltest.
+   :slow ["bb desktop/build/bbh-netem/run.bb self-test"]}
   {:name "explain"
    :paths ["desktop/pi/agent/skills/explain/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/explain"]}
