@@ -31,6 +31,14 @@
    :checks ["bb desktop/build/home/newt-colors-test.bb"]
    ;; Live: the installed Home's value, through cljsh -c nmtui; needs make home.
    :slow ["bb desktop/build/home/newt-colors-test.bb --live"]}
+  {:name "rex cljsh"
+   ;; A Rex tab that names no shell (the phone app, rex new, rex api) starts
+   ;; the login bash, whose profile runs cljsh (T328).
+   :paths ["desktop/build/home/rex-cljsh.bash_profile" "desktop/build/home/rex-cljsh-test.bb"
+           "modules/engstrand/features/shell.scm" "desktop/build/ghostty-rex/test/rexg/shell_verify.clj"]
+   :checks ["make lint" "bb desktop/build/home/rex-cljsh-test.bb"]
+   ;; The client on the hidden display; and the installed Home, after make home.
+   :slow ["cd desktop/build/ghostty-rex && bb verify:shell" "bb desktop/build/home/rex-cljsh-test.bb --live"]}
   {:name "home shepherd check"
    :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm" "modules/engstrand/features/desktop.scm"]
    :checks ["make lint" "bb desktop/build/home/check-shepherd.bb ~/.guix-home"

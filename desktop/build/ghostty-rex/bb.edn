@@ -36,6 +36,9 @@
          verify:windows {:doc "Only the windows mode's live checks (test/rexg/windows_verify.clj): the hub, a window per pane in one Ghostty, on the hidden display (bb verify runs them too). Args: [--keep]."
                          :requires ([rexg.windows-verify])
                          :task (apply rexg.windows-verify/-main *command-line-args*)}
+         verify:shell {:doc "Every new tab and pane runs cljsh (test/rexg/shell_verify.clj, T328): the startup tab, Alt+Space t n, a split, a tab rex api opens with no shell as the phone app does, and a rex new session, under the login profile Home ships, on the hidden display (under a minute). Args: [--keep]."
+                       :requires ([rexg.shell-verify])
+                       :task (apply rexg.shell-verify/-main *command-line-args*)}
          verify:panes {:doc "The windows mode's live checks with rexg-panes drawing every pane window itself (T232 step 4, GHOSTTY_REX_PANES=own), on the hidden display. Args: [--keep]."
                        :requires ([rexg.windows-verify])
                        :task (do (System/setProperty "rexg.panes" "own") (apply rexg.windows-verify/-main *command-line-args*))}

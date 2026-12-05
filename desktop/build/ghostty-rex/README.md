@@ -170,6 +170,13 @@ reaches the client, and keeps copy, paste and font size.
   server restarts, so with `:tailscale true` in config.edn the client runs it at
   each connect to the local server (`rexg.main/tailnet-on!`, T282). `bb verify:tailnet`
   (make verify) fails when that endpoint does not answer.
+- Shell: the client's blocks run config.edn's `:shell`, cljsh. A tab that names no
+  shell, which is every tab the phone app, `rex new` and `rex api` make, runs the
+  login shell, bash, since Rex ignores `$SHELL`; Home's
+  desktop/build/home/rex-cljsh.bash_profile starts cljsh there, and leaves bash with
+  a message when cljsh fails (T328). `bb verify:shell` checks every way a tab opens
+  on the hidden display; `bb desktop/build/home/rex-cljsh-test.bb` checks the
+  fallbacks.
 - `make verify ONLY=rexmux` model-checks the stream, link and agent rules this client
   shares with rexmux. The sidecar runs in-process here, so the model's Crash
   and Restart never happen, and a sidecar exception still answers its request.
