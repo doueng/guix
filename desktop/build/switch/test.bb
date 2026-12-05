@@ -1,7 +1,7 @@
 #!/usr/bin/env bb
 ;; make switch's snapshot and skip rule (desktop/build/switch/switch.bb) on a
-;; made-up repo and checkouts, and survive's guard (desktop/lib/survivors.clj)
-;; on a made-up /proc; nothing here runs guix or sudo.
+;; made-up repo and checkouts, survive's guard (desktop/lib/survivors.clj)
+;; on a made-up /proc, and when sudo may ask; nothing here runs guix or sudo.
 (require '[babashka.fs :as fs] '[clojure.string :as str])
 (load-file (str (fs/parent (fs/real-path *file*)) "/switch.bb"))
 
@@ -130,6 +130,69 @@
       (fs/delete-tree d)
       r)))
 
-(def all-results (concat results committed-results survive-results))
+;; sudo (T331): the run below is switch itself with every command recorded
+;; instead of run. The only sudo that may prompt is sudo -v, and it must come
+;; before the first long step; a no-op or Home-only run must not run sudo.
+(def long-steps #{"build" "reconfigure" "home-build" "home-check" "home-reconfigure" "stow" "refresh" "survive"})
+
+(defn run-switch
+  "Events of a recorded switch in MODE: [:step name] and [:cmd argv]."
+  [mode force? planned]
+  (let [log (atom []) running "/gnu/store/r-system" home-built "/gnu/store/h-home"
+        cmd! (fn [argv] (swap! log conj [:cmd (vec argv)]))]
+    (with-redefs [user/mode mode
+                  user/force? force?
+                  span/step! (fn [_ name] (swap! log conj [:step name]))
+                  span/record! (fn [& _])
+                  sh! (fn [_ & argv] (cmd! argv))
+                  out! (fn [_ & argv]
+                         (cmd! argv)
+                         (cond (some #{"-d"} argv) "/gnu/store/x-system.drv"
+                               (= ["build" "/gnu/store/x-system.drv"] (take-last 2 argv)) planned
+                               :else home-built))
+                  drv-output (fn [_] planned)
+                  real (fn [p] (if (str/includes? p "guix-home") home-built running))
+                  keep-sudo! (fn [] (cmd! ["keep-alive"]) (fn []))
+                  channels-current! (fn [])
+                  snapshot! (fn [_] {:repo "/snap/repo" :env {}})
+                  record-verified! (fn [& _])
+                  refresh! (fn [])
+                  survivors/snapshot (fn [& _] [])
+                  survivors/await-problems (fn [& _] [])
+                  survivors/report! (fn [& _] true)]
+      (reset! sudo-stop nil)
+      (binding [*out* (java.io.StringWriter.) *err* (java.io.StringWriter.)]
+        (main))
+      @log)))
+
+(defn sudo? [[k argv]] (and (= :cmd k) (= "sudo" (first argv))))
+(defn prompting? [[_ argv :as e]] (and (sudo? e) (not= "-n" (second argv))))
+
+(defn prompts-only-before-long-steps? [log]
+  (let [[before after] (split-with #(not (and (= :step (first %)) (long-steps (second %)))) log)]
+    (and (<= (count (filter prompting? before)) 1)
+         (not-any? prompting? after))))
+
+(def sudo-results
+  (let [no-op (run-switch :both false "/gnu/store/r-system")
+        changed (run-switch :both false "/gnu/store/n-system")
+        forced (run-switch :system true "/gnu/store/r-system")
+        home-only (run-switch :home false "/gnu/store/n-system")
+        source (slurp (str (fs/parent (fs/real-path *file*)) "/switch.bb"))]
+    [["a changed system asks sudo -v once, before the build, then keeps it alive"
+      (and (= 1 (count (filter prompting? changed)))
+           (prompts-only-before-long-steps? changed)
+           (some #{[:cmd ["keep-alive"]]} changed)
+           (< (.indexOf changed [:cmd ["sudo" "-v"]]) (.indexOf changed [:step "build"])))]
+     ["after the prompt, every sudo runs with -n, so none can ask again"
+      (let [later (filter sudo? (drop-while #(not= % [:step "reconfigure"]) changed))]
+        (and (seq later) (not-any? prompting? later)))]
+     ["FORCE=1 asks up front too" (and (= 1 (count (filter prompting? forced))) (prompts-only-before-long-steps? forced))]
+     ["a no-op switch runs no sudo" (not-any? sudo? no-op)]
+     ["make home runs no sudo" (not-any? sudo? home-only)]
+     ["switch.bb has one sudo that may prompt, sudo -v"
+      (= ["\"sudo\" \"-v\""] (remove #(str/includes? % "-n") (re-seq #"\"sudo\"\s+[^\s)]+" source)))]]))
+
+(def all-results (concat results committed-results survive-results sudo-results))
 (doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
 (System/exit (if (every? second all-results) 0 1))

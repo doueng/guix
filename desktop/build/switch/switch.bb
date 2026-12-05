@@ -27,6 +27,14 @@
 ;; newest generation, there is nothing to activate: no second evaluation, no
 ;; sudo, no bootloader write. FORCE=1 reconfigures anyway.
 ;;
+;; sudo asks for its password at most once, before the first long step
+;; (T331): the system is evaluated to its derivation first (seconds), and
+;; only when that derivation's output needs activating does sudo -v ask,
+;; before the build, which can take an hour. A keep-alive then refreshes
+;; sudo's timestamp until the switch ends, and every later sudo runs with
+;; -n, so it fails rather than prompting halfway. A no-op or Home-only run
+;; never asks.
+;;
 ;; Each step records an obs span under make-switch: obs trace --name switch
 ;; --since 1d shows where a switch spent its time.
 ;;
@@ -263,6 +271,54 @@
 
 (defn real [p] (try (str (fs/real-path p)) (catch Exception _ nil)))
 
+(defn drv-output
+  "The out path of the derivation file DRV."
+  [drv]
+  (or (second (re-find #"^Derive\(\[\(\"out\",\"([^\"]+)\"" (slurp drv)))
+      (die "cannot read the output of" drv)))
+
+;;; sudo, asked up front
+
+(defn keep-sudo!
+  "Refresh sudo's timestamp every minute, without prompting, until the
+  returned fn is called or the process exits (a daemon thread, so Ctrl-C or
+  an error ends it too)."
+  []
+  (let [stop (promise)]
+    (doto (Thread. ^Runnable
+                   (fn []
+                     (loop []
+                       (when (= ::wait (deref stop 60000 ::wait))
+                         (try @(p/process {:out :string :err :string} "sudo" "-n" "-v")
+                              (catch Exception _ nil))
+                         (recur)))))
+      (.setDaemon true)
+      (.start))
+    #(deliver stop true)))
+
+(def sudo-stop (atom nil))
+
+(defn sudo-up-front!
+  "Get sudo's timestamp now, asking for the password if it is not cached, and
+  keep it fresh until the switch ends. The one sudo here that may prompt."
+  []
+  (when-not @sudo-stop
+    (step "ask-sudo"
+          (fn []
+            (binding [*out* *err*]
+              (println "switch: the system changed; sudo asks for your password now, once, before the build"))
+            (try (sh! {} "sudo" "-v")
+                 (catch clojure.lang.ExceptionInfo _
+                   (die "sudo did not authenticate; nothing was built or activated")))
+            (reset! sudo-stop (keep-sudo!))))))
+
+(defn sudo!
+  "Run ARGV as root without prompting: sudo-up-front! has the timestamp."
+  [opts & argv]
+  (try (apply sh! opts "sudo" "-n" argv)
+       (catch clojure.lang.ExceptionInfo e
+         (die (ex-message e) "(if sudo's timestamp expired, run it again: the build is cached)"))))
+
 (defn activate?
   "Whether BUILT needs activating: it is not both the running system and the
   newest generation."
@@ -284,24 +340,33 @@
                                              "HOME" "/var/empty"
                                              "XDG_CACHE_HOME" (env "XDG_CACHE_HOME" (str home "/.cache")))}
                 guix "repl" "-L" snap-modules "--" "desktop/system-facts.scm"))
-    (let [built (step "build" #(let [s (apply out! {:dir snap :extra-env eval-env}
-                                              (concat [guix "system" "build" "--save-provenance"] jobs-flag ["-L" snap-modules snap-config]))]
+    ;; Evaluate only (seconds), so whether root is needed is known before the
+    ;; build, which can take an hour, and sudo can ask first.
+    (let [drv (:drv (step "evaluate" #(hash-map :drv (apply out! {:dir snap :extra-env eval-env}
+                                                             (concat [guix "system" "build" "-d" "--save-provenance"]
+                                                                     ["-L" snap-modules snap-config])))))
+          planned (drv-output drv)
+          activate (or force? (activate? planned (real "/run/current-system") (real "/var/guix/profiles/system")))
+          _ (when activate (sudo-up-front!))
+          built (step "build" #(let [s (apply out! {:dir snap :extra-env eval-env}
+                                              (concat [guix "build"] jobs-flag [drv]))]
                                  (println s)
                                  {:system s}))
           system (:system built)]
-      (if (and (not force?)
-               (not (activate? system (real "/run/current-system") (real "/var/guix/profiles/system"))))
+      (when (not= system planned)
+        (die "the build made" system "but the derivation's output is" planned))
+      (if-not activate
         (do (println "switch: the running system is this build; nothing to activate (FORCE=1 reconfigures anyway)")
             (record-verified! "system-verified" system)
             (span/record! "switch.reconfigure" (System/currentTimeMillis) 0
                           {:trace trace :parent root-id :attrs {:skipped true}}))
         (step "reconfigure"
               (fn []
-                (sh! {} "sudo" "rm" "-f" "/boot/efi/m1n1/boot.bin.old" "/boot/efi/m1n1/boot.bin.new")
-                (apply sh! {:dir snap}
-                       "sudo" "env" (concat (for [[k v] eval-env] (str k "=" v))
-                                            [guix "system" "reconfigure"] reconfigure-flags jobs-flag
-                                            ["-L" snap-modules snap-config]))
+                (sudo! {} "rm" "-f" "/boot/efi/m1n1/boot.bin.old" "/boot/efi/m1n1/boot.bin.new")
+                (apply sudo! {:dir snap}
+                       "env" (concat (for [[k v] eval-env] (str k "=" v))
+                                     [guix "system" "reconfigure"] reconfigure-flags jobs-flag
+                                     ["-L" snap-modules snap-config]))
                 (let [now (real "/run/current-system")]
                   (when (not= now system)
                     (binding [*out* *err*]
@@ -332,8 +397,16 @@
 
 (declare switch)
 
+(defn refresh! []
+  (let [{:keys [exit]} @(p/process {:inherit true} bb (str repo "/desktop/bin/stale") "refresh")]
+    (when-not (zero? exit)
+      (binding [*out* *err*] (println "switch: stale refresh exited" exit)))))
+
 (defn main []
-  (try (switch) (finally (when (fs/exists? snapshot-dir) (fs/delete-tree snapshot-dir)))))
+  (try (switch)
+       (finally
+         (when-let [stop @sudo-stop] (stop) (reset! sudo-stop nil))
+         (when (fs/exists? snapshot-dir) (fs/delete-tree snapshot-dir)))))
 
 (defn switch []
   (when-not (#{:both :system :home} mode)
@@ -348,9 +421,7 @@
       (system-side! snap snap-modules eval-env jobs-flag))
     (when (#{:both :home} mode)
       (home-side! snap snap-modules eval-env jobs-flag))
-    (step "refresh" #(let [{:keys [exit]} @(p/process {:inherit true} bb (str repo "/desktop/bin/stale") "refresh")]
-                       (when-not (zero? exit)
-                         (binding [*out* *err*] (println "switch: stale refresh exited" exit)))))
+    (step "refresh" refresh!)
     ;; Nothing the person works in may go down (T292).
     (step "survive" #(when-not (survivors/report! running (survivors/await-problems running))
                        (die "the switch took down work in progress (above)")))))
