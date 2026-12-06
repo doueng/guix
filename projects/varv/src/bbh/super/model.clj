@@ -101,19 +101,27 @@
   `waiting?` reads from the asks."
   #{:starting :working :cancelling})
 
+(defn- waiting-in?
+  "Whether Worker W waits on the person, given ASKS, which hold at least W's."
+  [asks w]
+  (boolean (and (= :working (:state w))
+                (some #(and (= (:id w) (:worker %)) (= :open (:state %)) (:stopped %)) asks))))
+
 (defn waiting?
   "Whether Worker W waits on the person: it is working and one of its stopped
   asks is open. The asks alone say so, so no event has to keep a second copy
   in step with them."
   [state w]
-  (boolean (and (= :working (:state w))
-                (some #(and (= (:id w) (:worker %)) (= :open (:state %)) (:stopped %)) (vals (:asks state))))))
+  (waiting-in? (vals (:asks state)) w))
+
+(defn- shown-state-in [asks w]
+  (if (and (waiting-in? asks w) (not (get-in w [:health :busy]))) :waiting (:state w)))
 
 (defn shown-state
   "Worker W's state as reads show it: :waiting while it waits on the person
   and its session was not seen in a turn, else the state it holds."
   [state w]
-  (if (and (waiting? state w) (not (get-in w [:health :busy]))) :waiting (:state w)))
+  (shown-state-in (vals (:asks state)) w))
 
 (defn session-ended?
   "Whether health found Worker W's session gone while it was working or
@@ -1268,39 +1276,62 @@
   {:queued :queued :starting :working :working :working :cancelling :working :waiting :waiting
    :done :done :failed :failed :cancelled :cancelled})
 
+(defn- index
+  "STATE's Workers, asks and replies grouped by thread, and asks by Worker,
+  so a read over every thread scans each once rather than once per thread."
+  [state]
+  {:workers (group-by :thread (vals (:workers state)))
+   :asks (group-by :thread (vals (:asks state)))
+   :replies (group-by :thread (vals (:replies state)))
+   :worker-asks (group-by :worker (vals (:asks state)))})
+
+(defn- execution-in [state ix thread]
+  (let [t (get-in state [:threads thread])
+        w (->> (get-in ix [:workers thread]) (sort-by (comp id-order :id)) last)
+        e (get execution-of (shown-state-in (get-in ix [:worker-asks (:id w)]) w) :none)]
+    (if (and (:resolved-at t) (not (#{:queued :starting :working} (:state w)))) :none e)))
+
 (defn execution
   "What THREAD's work is doing, from its latest Worker: :none without one,
   :queued, :working, :waiting, or how it finished. An archived thread shows
   :none unless its Worker is queued, starting, working or waiting."
   [state thread]
-  (let [t (get-in state [:threads thread])
-        w (->> (vals (:workers state)) (filter #(= thread (:thread %))) (sort-by (comp id-order :id)) last)
-        e (get execution-of (shown-state state w) :none)]
-    (if (and (:resolved-at t) (not (#{:queued :starting :working} (:state w)))) :none e)))
+  (execution-in state (index state) thread))
+
+(defn- thread-view-in [state ix t]
+  (assoc t :execution (execution-in state ix (:id t))))
 
 (defn thread-view
   "Thread record T as reads show it, with its derived :execution."
   [state t]
-  (assoc t :execution (execution state (:id t))))
+  (thread-view-in state (index state) t))
 
-(defn section
-  "THREAD's section in STATE, by the doc's rule, first match wins. Its
-  :read-seq is the last milestone the owner has read."
-  [state {:keys [id resolved-at] :as t}]
-  (let [execution (execution state id)
-        asks (filter #(= id (:thread %)) (vals (:asks state)))
-        open (filter #(= :open (:state %)) asks)
-        replies (filter #(= id (:thread %)) (vals (:replies state)))]
+(defn threads-view
+  "Every thread of STATE as reads show it, in id order."
+  [state]
+  (let [ix (index state)]
+    (mapv #(thread-view-in state ix %) (sort-by (comp id-order :id) (vals (:threads state))))))
+
+(defn- section-in [state ix {:keys [id resolved-at] :as t}]
+  (let [execution (execution-in state ix id)
+        open (filter #(= :open (:state %)) (get-in ix [:asks id]))
+        replies (get-in ix [:replies id])]
     (cond (some :stopped open) :stopped
           (some :holds-up open) :holding-up
           (seq open) :waiting
           resolved-at :archived
           (and (or (= :failed execution) (#{:needs-human :session-ended} (get-in state [:workers (:worker (get-in state [:threads id])) :health :classification]))) (empty? open)) :needs-attention
-          (some (some-fn stuck-effect overdue cancel-blocked) (filter #(= id (:thread %)) (vals (:workers state)))) :needs-attention
+          (some (some-fn stuck-effect overdue cancel-blocked) (get-in ix [:workers id])) :needs-attention
           (some #(= :sent (:state %)) replies) :sent
           (unread? t) :new
           (#{:working :queued} execution) :working
           :else :quiet)))
+
+(defn section
+  "THREAD's section in STATE, by the doc's rule, first match wins. Its
+  :read-seq is the last milestone the owner has read."
+  [state t]
+  (section-in state (index state) t))
 
 (defn status
   "The one status every view shows for a thread in SECTION whose work is
@@ -1314,24 +1345,24 @@
         (= :done execution) :done
         :else :quiet))
 
-(defn ask-line
-  "The open ask of THREAD to show on its row, or nil."
-  [state thread-id]
-  (->> (vals (:asks state))
-       (filter #(and (= thread-id (:thread %)) (= :open (:state %))))
-       (sort-by :seq) last))
+(defn- open-asks-in
+  "THREAD-ID's open asks, oldest first; the last shows on its row."
+  [ix thread-id]
+  (sort-by :seq (filter #(= :open (:state %)) (get-in ix [:asks thread-id]))))
 
 (defn sections
   "Threads of STATE grouped in the doc's order, newest (highest number) first
   within a section, each with its newest open ask,
   all its open :asks and whether an archived one came back."
   [state]
-  (let [;; Each thread's Workers, newest first.
+  (let [ix (index state)
+        ;; Each thread's Workers, newest first.
         workers-of (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
-        rows (for [t (map #(thread-view state %) (sort-by (comp - id-order :id) (vals (:threads state))))
-                   :let [s (section state t)
-                         ask (ask-line state (:id t))]]
-               (assoc t :section s :status (status s (:execution t)) :unread (unread? t) :ask ask :asks (vec (sort-by :seq (vals (open-asks state (:id t)))))
+        rows (for [t (map #(thread-view-in state ix %) (sort-by (comp - id-order :id) (vals (:threads state))))
+                   :let [s (section-in state ix t)
+                         open (open-asks-in ix (:id t))
+                         ask (last open)]]
+               (assoc t :section s :status (status s (:execution t)) :unread (unread? t) :ask ask :asks (vec open)
                       :line (or (:text ask)
                                 (some-> (get-in state [:workers (:worker t) :paused]) pause-line)
                                 (some-> (get-in state [:workers (:worker t)]) cancel-blocked)

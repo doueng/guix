@@ -6,6 +6,7 @@
   still runs older code."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [bbh.sysenv :as sysenv]
             [clojure.edn :as edn]
             [clojure.string :as str])
   (:import [java.security MessageDigest]))
@@ -14,19 +15,49 @@
   "The bbh directory this code was loaded from: the one holding bb.edn and src."
   (str (-> *file* fs/absolutize fs/parent fs/parent fs/parent)))
 
+(defn- cache-file
+  "Where the last fingerprint of each root is kept for the next process, so a
+  new Tern or CLI does not hash the source again."
+  []
+  (fs/path (or (sysenv/getenv "XDG_CACHE_HOME") (fs/path (or (sysenv/getenv "HOME") (fs/home)) ".cache")) "bbh" "fingerprints.edn"))
+
+(defn- read-cache []
+  (try (edn/read-string (slurp (str (cache-file)))) (catch Exception _ {})))
+
+(defn- write-cache! [m]
+  (try (let [f (cache-file)
+             tmp (str f "." (.pid (java.lang.ProcessHandle/current)))]
+         (fs/create-dirs (fs/parent f))
+         (spit tmp (pr-str m))
+         (fs/move tmp f {:replace-existing true :atomic-move true}))
+       (catch Exception _ nil)))
+
+(defonce ^:private hashed
+  ;; ROOT -> [stat fingerprint], the last hash and the file sizes and times it
+  ;; read; loaded from cache-file on the first look.
+  (atom nil))
+
 (defn fingerprint
   "The version of the bbh source under ROOT: sha256 over each file's path and
   bytes, for bb.edn and everything under src, in path order. Its first 12 hex
-  digits."
+  digits. Hashing takes a few hundred ms, so it is redone only when a file's
+  path, size or modification time changed since the last hash of ROOT."
   ([] (fingerprint root))
   ([root]
-   (let [md (MessageDigest/getInstance "SHA-256")
-         files (sort-by str (cons (fs/path root "bb.edn")
-                                  (filter fs/regular-file? (fs/glob (fs/path root "src") "**"))))]
-     (doseq [f files :when (fs/exists? f)]
-       (.update md (.getBytes (str (fs/relativize root f) "\n") "UTF-8"))
-       (.update md (fs/read-all-bytes f)))
-     (subs (apply str (map #(format "%02x" %) (.digest md))) 0 12))))
+   (let [files (filter fs/exists? (sort-by str (cons (fs/path root "bb.edn")
+                                                     (filter fs/regular-file? (fs/glob (fs/path root "src") "**")))))
+         stat (mapv (fn [f] [(str f) (fs/size f) (.toMillis (fs/last-modified-time f))]) files)
+         _ (when (nil? @hashed) (compare-and-set! hashed nil (read-cache)))
+         [seen v] (get @hashed (str root))]
+     (if (= seen stat)
+       v
+       (let [md (MessageDigest/getInstance "SHA-256")]
+         (doseq [f files]
+           (.update md (.getBytes (str (fs/relativize root f) "\n") "UTF-8"))
+           (.update md (fs/read-all-bytes f)))
+         (let [v (subs (apply str (map #(format "%02x" %) (.digest md))) 0 12)]
+           (write-cache! (swap! hashed assoc (str root) [stat v]))
+           v))))))
 
 (defn- versions-dir [data-dir] (fs/path data-dir "versions"))
 
