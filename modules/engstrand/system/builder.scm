@@ -71,7 +71,9 @@
   (list #~(job "0 3 * * *"
                #$(file-append %prebuild-command " nightly")
                #:user "prebuild")
-        #~(job "0 5 * * *" "guix gc --free-space=20G")))
+        ;; 40G: a linux-asahi build with full debug info and BTF needs about
+        ;; 20G of build tree, and 15G free ran out mid-build (T332).
+        #~(job "0 5 * * *" "guix gc --free-space=40G")))
 
 (define %tailscale-ssh-service
   (simple-service 'tailscale-ssh shepherd-root-service-type
