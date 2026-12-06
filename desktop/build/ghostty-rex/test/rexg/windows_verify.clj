@@ -12,7 +12,7 @@
   show every pane opens it again; a split opens a window; a project switch
   repoints the windows; M-x Client: reload keeps them; a Kitty graphics
   image reaches the window; tiny fingers and a prompt for text go to the
-  launcher (REXG_PICK_CMD stands in for Dusk) and echoes to notifications;
+  launcher (REXG_PICK_CMD stands in for vela) and echoes to notifications;
   an agent blocked in an unfocused pane makes its window urgent; switching
   back to a session takes under 300 ms; Cmd+F (desktop/bin/winhint) lists a
   hidden session's pane and picking it shows that session and focuses its
@@ -401,7 +401,7 @@
           (ts/rex! s "send" "-s" sid "-b" shell "sh -c \"printf '\\033]7501;state=blocked:app=pi\\033\\\\'; sleep 6\"\r")
           (check! "an agent blocked in an unfocused pane rings its window"
                   (wait-for 6000 #(str/includes? (slurp? (str root "/hub.log")) (str "attention " shell))))
-          (check! "and Hyprland (here sway) marks that window urgent"
+          (check! "and the compositor (here sway) marks that window urgent"
                   (wait-for 4000 #(:urgent (window-titled "! 1 "))) (pr-str (map (juxt :title :urgent) (windows))))
           ;; Rex forgets the status when its program ends.
           (wait-for 10000 #(window-titled "1 "))

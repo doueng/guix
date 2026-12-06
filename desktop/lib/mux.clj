@@ -6,7 +6,7 @@
             [cheshire.core :as json]
             [clojure.string :as str]))
 
-(def window-class "The Hyprland class of the ghostty-rex window." "dev.engstrand.Rex")
+(def window-class "The window class of the ghostty-rex window." "dev.engstrand.Rex")
 
 (def pane-class "The class of ghostty-rex's pane windows: pop-outs, and every pane in windows mode (T225)." "dev.engstrand.RexPane")
 

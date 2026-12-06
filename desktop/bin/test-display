@@ -1,12 +1,15 @@
 #!/usr/bin/env bb
 ;; Run live tests in a headless sway that has its own Wayland socket, seat, focus and
-;; output, so their windows, keys and screenshots never touch the user's Hyprland.
+;; output, so their windows, keys and screenshots never touch the user's vela.
 ;; See /home/engstrand/guix/docs/test-display.html for why.
 (ns test-display
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]))
+
+(babashka.classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
+(require '[session] '[vela-ipc :as vela])
 
 (def usage "usage: test-display [--name N] [--size WxH] [--no-unshare] -- CMD ARG...   run CMD in a throwaway test display
        test-display [--name N] [--size WxH] start               start (or reuse) display N, print its env
@@ -16,7 +19,7 @@
        test-display check [--keep DIR]                          prove a headed Chrome stays off the user's screen
 
 Inside, WAYLAND_DISPLAY and SWAYSOCK name the test display, TEST_DISPLAY is its name,
-DISPLAY and HYPRLAND_INSTANCE_SIGNATURE are unset, sway, swaymsg, grim and wtype are
+DISPLAY and VELA_SOCKET are unset, sway, swaymsg, grim and wtype are
 on PATH, and keyway's typing commands refuse, since they type into
 whatever the user has focused.
 One-shot runs (`-- CMD`) also isolate in a rootless Linux user+PID+mount namespace
@@ -68,7 +71,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
   {"WAYLAND_DISPLAY" wayland "SWAYSOCK" swaysock "TEST_DISPLAY" name "XDG_SESSION_TYPE" "wayland"
    "PATH" (str dir "/shim:" bin ":" (System/getenv "PATH"))})
 
-(def dropped ["DISPLAY" "HYPRLAND_INSTANCE_SIGNATURE" "HYPRLAND_CMD"])
+(def dropped ["DISPLAY" "VELA_SOCKET" "VELA_LISTEN_SOCKET"])
 
 (defn child-env [s] (merge (apply dissoc (into {} (System/getenv)) dropped) (env-of s)))
 
@@ -225,24 +228,17 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 
 ;;; check: the proof that a headed test leaves the user's session alone.
 
-(defn user-hypr
-  "Env reaching the user's live Hyprland, or nil. The inherited signature can be stale
-  after a restart, so take the live instance hyprctl lists."
+(defn user-vela
+  "Env reaching the user's live vela, or nil: its Wayland display and socket."
   []
-  (when (fs/which "hyprctl")
-    (let [r (p/sh ["hyprctl" "-j" "instances"])
-          live (when (zero? (:exit r))
-                 (filter #(alive? (:pid %)) (json/parse-string (:out r) true)))]
-      (when-let [i (first (sort-by :time live))]
-        {"HYPRLAND_INSTANCE_SIGNATURE" (:instance i) "WAYLAND_DISPLAY" (:wl_socket i)}))))
-
-(defn hypr-json [env & args]
-  (json/parse-string (:out (p/sh (into ["hyprctl" "-j"] args) {:extra-env env})) true))
+  (let [env (session/wayland-env)]
+    (when (get env "VELA_SOCKET") env)))
 
 (defn user-view [env]
-  {:active (select-keys (hypr-json env "activewindow") [:address :class])
-   :clients (set (map :address (hypr-json env "clients")))
-   :monitor (:name (first (filter :focused (hypr-json env "monitors"))))})
+  (binding [vela/*socket* (get env "VELA_SOCKET")]
+    {:active (select-keys (vela/active-window) [:address :class])
+     :clients (set (map :address (vela/clients)))
+     :monitor (:name (first (filter :focused (vela/monitors))))}))
 
 (defn sway-windows [s]
   (let [tree (json/parse-string (:out (p/sh [(str (:bin s) "/swaymsg") "-t" "get_tree"] {:env (child-env s)})) true)]
@@ -260,7 +256,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 
 (defn check! [{:keys [keep]}]
   (let [out (str (if keep (fs/create-dirs keep) (fs/create-temp-dir {:prefix "test-display-check"})))
-        uenv (or (user-hypr) (die "test-display check: no live Hyprland to compare against"))
+        uenv (or (user-vela) (die "test-display check: no live vela to compare against"))
         s (start! {:name (str "check-" (System/currentTimeMillis)) :size "1280x800"})
         profile (str (fs/create-temp-dir {:prefix "test-display-chrome"}))
         failures (atom [])
@@ -296,7 +292,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
           (p/sh ["grim" "-o" (:monitor after) (str out "/user-output.png")] {:extra-env uenv})
           (println "user output" (:monitor after) "captured:" (str out "/user-output.png"))
           (ok (= (:active before) (:active after)) (str "the user's focused window is unchanged: " (pr-str (:active after))))
-          (ok (= (:clients before) (:clients after)) (str "no window appeared in the user's Hyprland (" (count (:clients after)) " clients before and after)"))))
+          (ok (= (:clients before) (:clients after)) (str "no window appeared in the user's vela (" (count (:clients after)) " clients before and after)"))))
       (finally
         (p/destroy-tree chrome)
         (stop! s)

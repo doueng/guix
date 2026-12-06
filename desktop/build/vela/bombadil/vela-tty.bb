@@ -83,7 +83,7 @@
 
 (def base-env
   (-> (into {} (System/getenv))
-      (dissoc "WAYLAND_DISPLAY" "DISPLAY" "HYPRLAND_INSTANCE_SIGNATURE" "HYPRLAND_CMD" "SWAYSOCK"
+      (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK"
               "VELA_SOCKET" "DBUS_SESSION_BUS_ADDRESS" "WAYLAND_SOCKET")
       (assoc "XDG_RUNTIME_DIR" runtime
              "HOME" home

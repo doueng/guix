@@ -11,7 +11,7 @@
 (fs/delete db)
 (def env {"PATH" (str cliphist-dir ":" (System/getenv "PATH"))
           "CLIPHIST_DB_PATH" db
-          "HYPRLAND_INSTANCE_SIGNATURE" "none"})
+          "VELA_SOCKET" "/nonexistent/vela.sock"})
 
 (defn store! [in & [state]]
   (p/sh {:in in :extra-env (cond-> env state (assoc "CLIPBOARD_STATE" state))} "bb" script "store"))

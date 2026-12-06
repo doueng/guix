@@ -1,7 +1,7 @@
 #!/usr/bin/env bb
-;; Stands in for hyprctl, pkill, killall, kill and flatpak while guard.bb runs
+;; Stands in for vela, pkill, killall, kill and flatpak while guard.bb runs
 ;; a suite (T263): each is a link to this script on the suite's PATH. A call
-;; that would close the person's Chrome or a window in their Hyprland is
+;; that would close the person's Chrome or a window in their vela is
 ;; refused and logged; anything else runs the real program.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (load-file (str (fs/parent (fs/real-path *file*)) "/chrome_guard.clj"))
@@ -21,8 +21,8 @@
 (def why
   (let [protected (chrome-guard/protected)]
     (case tool
-      "hyprctl" (chrome-guard/hyprctl-verdict args (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")
-                                              (System/getenv "CHROME_GUARD_USER_HIS"))
+      "vela" (chrome-guard/vela-verdict args (System/getenv "VELA_SOCKET")
+                                        (System/getenv "CHROME_GUARD_USER_VELA"))
       "pkill" (chrome-guard/match-verdict "pkill" args (matched (chrome-guard/pgrep-args args)) protected)
       "killall" (let [regex? (some #{"-r" "--regexp"} args)
                       names (remove #(str/starts-with? % "-") args)]

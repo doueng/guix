@@ -3,7 +3,7 @@
             [clojure.edn :as edn]
             [clojure.string :as str]))
 (load-file "desktop/bin/keyleader")
-(require '[hypr.dispatch :as hypr])
+(require '[vela-ipc :as vela])
 
 (def grammar
   (keyleader/validate! (edn/read-string (slurp "desktop/configs/keybindings/leader.edn"))))
@@ -40,7 +40,7 @@
                   mux/rex-foreground-names (fn [b] (swap! calls conj [:rex-foreground b]) (some-> program vector))
                   mux/rex-send-key! (fn [b k] (swap! calls conj [:rex-send-key b k]))
                   keylog/log! (fn [& row] (swap! calls conj (vec row)))
-                  hypr/dispatch! (fn [d] (swap! calls conj d))
+                  vela/dispatch! (fn [d] (swap! calls conj d))
                   keyleader/run! (fn [argv & _] (swap! calls conj (vec argv)) "")]
       (f [:rex "block:9"]))
     @calls))
@@ -48,9 +48,9 @@
 (deftest rex-panes-navigate-through-rex
   (is (= [[:rex-focus "left"] ["action" "rex" "focus left" "Focus left pane"]]
          (rex-nav-with #(keyleader/nav! % "left") true nil)))
-  (is (= [[:rex-focus "left"] ["focus" {:direction "left"}] ["action" "hyprland" "focus left" "Focus left window"]]
+  (is (= [[:rex-focus "left"] ["focus" {:direction "left"}] ["action" "desktop" "focus left" "Focus left window"]]
          (rex-nav-with #(keyleader/nav! % "left") false nil))
-      "at Rex's edge focus leaves for Hyprland")
+      "at Rex's edge focus leaves for vela")
   (is (= [[:rex-foreground "block:9"] [:rex-send-key "block:9" "ctrl+h"] ["forward" "rex" "Ctrl+h" "Forwarded to neovim"]]
          (rex-nav-with #(keyleader/term-nav! grammar % "left") true "nvim"))
       "an editor in a Rex block keeps Ctrl+h")
@@ -58,10 +58,10 @@
          (rex-nav-with #(keyleader/term-nav! grammar % "left") true "bash"))
       "bash keeps only Ctrl+l, so Ctrl+h moves focus in Rex"))
 
-(deftest ghostty-and-the-desktop-navigate-through-hyprland
+(deftest ghostty-and-the-desktop-navigate-through-vela
   (let [calls (atom [])]
     (with-redefs [keylog/log! (fn [& _] nil)
-                  hypr/dispatch! (fn [d] (swap! calls conj d))
+                  vela/dispatch! (fn [d] (swap! calls conj d))
                   mux/rex-focus! (fn [& _] (throw (ex-info "asked Rex outside it" {})))]
       (keyleader/nav! nil "right"))
     (is (= [["focus" {:direction "right"}]] @calls))))
@@ -100,8 +100,6 @@
 (deftest dot-picks-and-d-closes-in-one-key
   (is (not-any? #(= "d" (first %)) (keyleader/menu grammar :desktop nil))
       "Alt+W alone closes a desktop window")
-  (is (not-any? #(str/includes? % "window.close") (str/split-lines (keyleader/hypr-config grammar)))
-      "The desktop leader does not duplicate Alt+W")
   (is (= {["."] :session/switch ["d"] :pane/close ["a"] :agent/pick}
          (into {} (for [b (keyleader/in-context grammar :rex) :when (#{["."] ["d"] ["a"]} (:keys b))] [(:keys b) (:rex b)])))
       "in Rex, . picks a session, d closes the pane and a picks an agent"))
@@ -119,27 +117,7 @@
       (keyleader/run-desktop! grammar ["."]))
     (is (= [["~/.local/bin/custom-launcher"]] @ran) "choosing the row runs what Cmd+Space . ran")))
 
-(deftest cmd-space-opens-the-launcher-and-alt-space-routes-by-class
-  (let [config (keyleader/hypr-config grammar)
-        lines (set (map str/trim (str/split-lines config)))]
-    (is (lines "hl.bind(\"SUPER + SPACE\", keys.launcher)"))
-    (is (not (str/includes? config "define_submap(\"leader")) "no desktop leader submap is left")
-    (is (str/includes? config "hl.bind(\"ALT + SPACE\", keys.alt_space({"))
-    (is (lines "[\"dev.engstrand.Rex\"] = \"pass\",") "the Rex client binds Alt+Space itself")
-    (is (lines "[\"google-chrome\"] = \"local-chrome\","))
-    (is (lines "hl.bind(mods .. \"T\", hl.dsp.submap(\"local-chrome-t\"))"))
-    (is (lines "hl.bind(mods .. \"N\", keys.leave_send({ mods = \"CTRL SHIFT\", key = \"y\" }, \"Alt+Space t n\", \"New tab\"))")
-        "Alt+Space t n in Chrome opens the Vomnibar in new-tab mode, as Cmd+T")
-    (is (lines "hl.bind(mods .. \"SHIFT + H\", keys.leave_send({ mods = \"CTRL SHIFT\", key = \"Page_Up\" }, \"Alt+Space t H\", \"Move tab left\"))"))
-    (is (lines "hl.bind(mods .. \"B\", keys.leave_send({ mods = \"CTRL SHIFT\", key = \"k\" }, \"Alt+Space b b\", \"Choose buffer, tab or window\"))")
-        "Alt+Space b b searches Chrome's tabs")
-    (is (lines "hl.bind(\"escape\", keys.cancel(\"local-chrome-t\", \"Alt+Space t\", \"Escape\"))"))
-    (is (not-any? #(str/includes? % "window.close") lines) "Alt+W alone closes a window"))
-  (let [expected (keyleader/expected-binds grammar)]
-    (is (every? expected [["" 64 "space"] ["" 8 "space"] ["local-chrome-t" 0 "n"] ["local-chrome-t" 8 "n"]
-                          ["local-chrome-t" 1 "h"] ["local-chrome-t" 0 "h"] ["local-chrome" 0 "catchall"]])
-        "verify-hypr expects Super+Space, Alt+Space and each Chrome key, with and without Alt held")
-    (is (not-any? #(str/starts-with? (first %) "leader") expected)))
+(deftest the-which-key-panel-follows-the-leader-submap
   (is (= {:title "Alt+Space t" :rows (keyleader/menu grammar :chrome "t")} (keyleader/submap-panel grammar "local-chrome-t")))
   (is (some #{["n" "New tab"]} (:rows (keyleader/submap-panel grammar "local-chrome-t"))))
   (is (nil? (keyleader/submap-panel grammar "reset"))))

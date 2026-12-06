@@ -1,7 +1,7 @@
 #!/usr/bin/env bb
 ;; The terminal multiplexer's window: Ghostty with the ghostty-rex client
-;; (T207, T236). Hyprland, mux-tab and the launcher open it through this one
-;; name. ghostty-rex is this script's sibling, run by path: Hyprland's PATH
+;; (T207, T236). vela, mux-tab and the launcher open it through this one
+;; name. ghostty-rex is this script's sibling, run by path: the compositor's PATH
 ;; has the Guix Home profile but not ~/.local/bin. MUX_TERMINAL_DRY_RUN=1
 ;; prints the argv instead.
 (require '[babashka.fs :as fs]

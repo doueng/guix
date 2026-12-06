@@ -29,7 +29,7 @@ help:
 	@echo 'switch        build, check, and activate both system and Home only when changed (sudo only if system changed, asked once before the build; FORCE=1 always), link configs, then refresh'
 	@echo 'system        build and activate system only when changed (sudo, asked once before the build; writes ESP; FORCE=1 always), then refresh'
 	@echo 'home          build, check Shepherd, and activate Home only when changed (no sudo; survives reboot; FORCE=1 always), link configs, then refresh'
-	@echo 'build         build without activating: the system, or NAME=home|dusk|ghostty-rex|oilfm|pi-sci|pierre-diff-ansi|bbh-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
+	@echo 'build         build without activating: the system, or NAME=home|ghostty-rex|oilfm|pi-sci|pierre-diff-ansi|bbh-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists, NOCACHE=1 ignores stamps'
 	@echo 'verify        test, plus the slow and live checks of the same rules'
@@ -92,8 +92,6 @@ else
 endif
 else ifeq ($(NAME),home)
 	$(HOME_BUILD)
-else ifeq ($(NAME),dusk)
-	desktop/build/dusk/build.bb
 else ifeq ($(NAME),ghostty-rex)
 	cd desktop/build/ghostty-rex && $(BB) build
 else ifeq ($(NAME),oilfm)

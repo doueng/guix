@@ -50,8 +50,8 @@
 (defn server-env?
   "Whether a new Rex server should get variable K from the session. Rex
   starts its server from an allowlist that keeps WAYLAND_DISPLAY but drops
-  the rest of the Guix session env: HYPRLAND_INSTANCE_SIGNATURE, so hyprctl
-  in every pane failed (T216), and SSL_CERT_FILE, GIT_SSL_CAINFO and
+  the rest of the Guix session env: VELA_SOCKET, so vela ctl in every pane
+  fails (T216), and SSL_CERT_FILE, GIT_SSL_CAINFO and
   GUIX_LOCPATH, so jj git push failed certificate checks (T219). So pass
   everything but what describes this terminal or process."
   [k]

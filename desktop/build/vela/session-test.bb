@@ -88,7 +88,7 @@
       (let [td (:out (p/sh "test-display" "--name" display "--size" "1600x1000" "start"))
             outer (into {} (for [[_ k v] (re-seq #"export (\w+)=\"([^\"]*)\"" td)] [k v]))
             env (-> (into {} (System/getenv))
-                    (dissoc "WAYLAND_DISPLAY" "DISPLAY" "HYPRLAND_INSTANCE_SIGNATURE" "HYPRLAND_CMD" "SWAYSOCK")
+                    (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK")
                     (merge outer)
                     (assoc "KEYWAY_SOCKET" (str dir "/keyway.sock")
                            "VELA_LISTEN_SOCKET" (str dir "/vela.sock")

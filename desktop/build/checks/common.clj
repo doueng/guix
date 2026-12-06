@@ -15,9 +15,9 @@
     (apply p/shell (merge {:dir root :out :string :err :string :continue true} opts) args)))
 
 (def terminal-var
-  "Variables that say which terminal, multiplexer or Hyprland session a process
+  "Variables that say which terminal, multiplexer or vela session a process
   runs in. A test run from a Rex pane would inherit them (T228)."
-  #"^(TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|REX_.*|HYPRLAND_.*|HL_.*|GHOSTTY_.*)$")
+  #"^(TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|REX_.*|VELA_.*|GHOSTTY_.*)$")
 
 (defn hermetic-env
   "The process environment without terminal-var, plus EXTRA: what a test sees

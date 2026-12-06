@@ -10,20 +10,11 @@
             [clojure.edn :as edn]
             [clojure.string :as str]))
 
-;; Cmd+Space: the resident Dusk opens the launcher (desktop/lib/dusk/session.clj),
-;; so a key press loads none of the code below. Without a Dusk, it opens here,
-;; as it does under PALETTE_WINDOW, a test's focused window the Dusk cannot see.
-(when (and (= *file* (System/getProperty "babashka.file")) (empty? *command-line-args*)
-           (empty? (System/getenv "PALETTE_WINDOW")))
-  (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
-  (require 'dusk.palette)
-  (when (try (:ok ((resolve 'dusk.palette/request!) {:op :request :name :palette-open :args {}}))
-             (catch Exception _ nil))
-    (System/exit 0)))
-
 (load-file (str (fs/parent (fs/real-path *file*)) "/keyleader"))
 (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "rexmux" "sidecar")))
-(require '[dusk.palette :as dusk]
+(cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
+(require '[picker]
+         '[vela-ipc :as vela]
          '[keylog]
          '[rexmux.registry :as rexmux])
 
@@ -79,10 +70,12 @@
   (rexmux/action-name (rexmux/leader-id keys)))
 
 (defn active-window
-  "Hyprland's focused window. PALETTE_WINDOW, its JSON, stands in for tests
-  on a display without Hyprland."
+  "vela's focused window. PALETTE_WINDOW, its JSON, stands in for tests
+  on a display without vela."
   []
-  (json/parse-string (or (not-empty (System/getenv "PALETTE_WINDOW")) (sh-out "hyprctl" "-j" "activewindow")) true))
+  (if-let [w (not-empty (System/getenv "PALETTE_WINDOW"))]
+    (json/parse-string w true)
+    (vela/active-window)))
 
 (defn context []
   (let [window (active-window)
@@ -122,18 +115,10 @@
       (assoc (select-keys e [:label :keys]) :source "IntelliJ" :value (str "idea:" (:action e))))))
 
 
-(defn launcher-closed?
-  []
-  (not (str/includes? (str (sh-out "hyprctl" "layers")) "dusk-launcher")))
-
 (defn await-keyboard!
-  "Wait until Dusk's launcher layer is gone, so the window has the keyboard
-  again. Dusk replies before the compositor unmaps the layer."
+  "Give vela a moment to close its pick list and return the keyboard to the
+  window: it replies before it redraws."
   []
-  (loop [tries 40]
-    (when (and (pos? tries) (not (launcher-closed?)))
-      (Thread/sleep 25)
-      (recur (dec tries))))
   (Thread/sleep 50))
 
 (defn synthetic
@@ -165,7 +150,7 @@
               {:label (:title a) :source "Rex" :value (str "rex:" (:name a))}))))
 
 (def ext-reload
-  "The ext-reload helper beside this script; a window Hyprland starts has no ~/.local/bin on PATH."
+  "The ext-reload helper beside this script; a window the compositor starts may have no ~/.local/bin on PATH."
   (str (fs/path (fs/parent (fs/real-path *file*)) "ext-reload")))
 
 (defn run-chrome!
@@ -232,8 +217,8 @@
   "Local rows, then global rows, each with the recent choices first."
   [grammar ctx]
   (let [k (history-key ctx)]
-    (concat (dusk/by-history k (local-entries grammar ctx))
-            (dusk/by-history k (global-entries grammar ctx)))))
+    (concat (picker/by-history k (local-entries grammar ctx))
+            (picker/by-history k (global-entries grammar ctx)))))
 
 (defn log-choice! [value entries]
   (keylog/log! "action" "palette" "Cmd+Space"
@@ -245,8 +230,8 @@
         program (:program ctx)
         es (launcher-entries grammar ctx)
         k (history-key ctx)]
-    (if-let [value (dusk/pick! (str/capitalize (name (or (:id program) (:kind ctx)))) es)]
-      (do (dusk/remember! k value)
+    (if-let [value (picker/pick! (str/capitalize (name (or (:id program) (:kind ctx)))) es)]
+      (do (picker/remember! k value)
           (log-choice! value es)
           (binding [keylog/*silent* true]
             (run-entry! grammar ctx value)))
@@ -257,7 +242,7 @@
   [value]
   (let [grammar (keyleader/load-grammar)
         ctx (context)]
-    (dusk/remember! (history-key ctx) value)
+    (picker/remember! (history-key ctx) value)
     (log-choice! value (launcher-entries grammar ctx))
     (binding [keylog/*silent* true]
       (run-entry! grammar ctx value))))

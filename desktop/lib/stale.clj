@@ -3,8 +3,7 @@
 ;; times) into one map; assess turns them into rows without touching the system,
 ;; so desktop/build/stale/test.bb can feed it made-up profiles and processes.
 (ns stale
-  (:require [clojure.string :as str]
-            [dusk.reload]))
+  (:require [clojure.string :as str]))
 
 (def manual-home-services
   "Home services a refresh leaves alone: bbh-host hosts the super-agent's
@@ -30,9 +29,7 @@
   as a whole, since agent prompts quote every program name. :sources are repo
   globs whose newest change the process must have started after; :inputs are
   absolute paths, compared by the time their link changed."
-  [{:id "hyprland" :label "Hyprland" :argv0 #"^Hyprland$"
-    :fix {:cmd "log out and back in" :manual "re-login"}}
-   {:id "vela" :label "vela" :argv0 #"^vela$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval))$"
+  [{:id "vela" :label "vela" :argv0 #"^vela$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval))$"
     :fix {:cmd "log out and back in" :manual "re-login"}}
    {:id "keyway-config" :label "keyway remaps" :of-service "keyway"
     :inputs ["/etc/keyway"]
@@ -298,8 +295,8 @@
       (let [procs (procs-of id)
             stale (keep #(when-let [why (or (profile-why facts (:profile-bin spec) %) (proc-why facts id %))] [% why]) procs)]
         (cond
-          (and (empty? procs) (:start spec) (seq (procs-of "hyprland")))
-          (row {:id id :label label :group :session :state :down :why "not running in this Hyprland session"
+          (and (empty? procs) (:start spec) (seq (procs-of "vela")))
+          (row {:id id :label label :group :session :state :down :why "not running in this vela session"
                 :fix {:cmd (str/join " " (:start spec)) :run [:respawn nil (:start spec)]}})
           (seq procs)
           (row (cond-> {:id id :label label :group :session :pid (str/join "," (map :pid procs)) :note note
@@ -387,14 +384,14 @@
         s (str/join " " argv)]
     (cond (and (= base "rex") (str/includes? s "server run") (not-any? #(re-find other-rex-server-arg %) argv)) "Rex server"
           (str/includes? s "shepherd-for-home") "Home Shepherd"
-          (= base "Hyprland") "Hyprland")))
+          (and (= base "vela") (not-any? #(re-find #"^(ctl|--(headless|headless-eval|nested|eval))$" %) (rest argv))) "vela")))
 
 (def ca-fix
   {"Rex server" "rex-restart, which saves every pane, starts the server again with the session env and checks each pane and program came back"
    ;; TODO(T315): home-shepherd-restart once elogind linger is on; see
    ;; docs/shepherd-multi-login.html.
    "Home Shepherd" "log out and in"
-   "Hyprland" "log out and in"})
+   "vela" "log out and in"})
 
 (defn ca-env-row
   "Whether the processes everything else starts from hold SSL_CERT_FILE: without
@@ -420,7 +417,7 @@
   SSL_CERT_FILE (T219); only ghostty-rex and rex-restart start it with the
   whole session env."
   [{:keys [ca-env]}]
-  (when-let [wm (seq (filter #(= "Hyprland" (:label %)) ca-env))]
+  (when-let [wm (seq (filter #(= "vela" (:label %)) ca-env))]
     (let [bad (remove :autostart-off? wm)]
       (row (cond-> {:id "rex-autostart" :label "Rex autostart off in the session env" :group :session
                     :running (if (seq bad) "REX_AUTOSTART unset" "REX_AUTOSTART=false")}
@@ -571,68 +568,6 @@
              :state :stale :why (str "its session is gone: its parent " (if (pids (:ppid p)) "is Shepherd" "exited"))
              :fix {:cmd (str "kill " (:pid p)) :run [:kill (:pid p) (:start-ms p)]}})))))
 
-(defn dusk-core?
-  "A Dusk core: the Rust binary as the daemon, not as a dusk msg or dmenu client."
-  [{:keys [argv exe]}]
-  (and (= "dusk" (str/replace (str (or exe (first argv))) #".*/" ""))
-       (not (#{"msg" "dmenu" "help" "-h" "--help"} (second argv)))))
-
-(defn dusk-runtime?
-  "The bb a Dusk core runs its Lisp in (desktop/build/dusk/runtime)."
-  [{:keys [argv]}]
-  (boolean (some #{"dusk.runtime"} argv)))
-
-(defn dusk-runtime-dir
-  "The runtime directory, first on a Dusk bb's classpath."
-  [{:keys [argv]}]
-  (some->> (second (drop-while #(not= "--classpath" %) argv)) (re-find #"^[^:]*")))
-
-(defn dusk-rows
-  "Rows for each Dusk running this repo's runtime, which is two processes: its
-  Rust core draws the surfaces and keeps notifications, and its bb child runs the
-  shell config, the which-key panel and the launcher.
-  The core restarts only for a new binary. The bb reloads changed code in place
-  (desktop/lib/dusk/reload.clj) unless a change or a bb gone from the generation
-  needs a new bb, which the core starts while its surfaces stay. With no Dusk in
-  a running Hyprland, Dusk is down."
-  [{:keys [dusk procs] :as facts} hyprland?]
-  (if (and hyprland? (not-any? dusk-core? procs))
-    [(row {:id "dusk" :label "Dusk shell, keys and launcher" :group :session :state :down
-           :why "not running in this Hyprland session"
-           :fix {:cmd "~/.local/bin/dusk" :run [:dusk-start]}})]
-    (mapcat
-     (fn [{:keys [core runtime files]}]
-       (let [pid (:pid core)
-             core-why (cond (:deleted? core) "its binary was rebuilt after it started"
-                            (and (:exe-ms core) (:start-ms core) (> (:exe-ms core) (:start-ms core)))
-                            "its binary changed after it started")
-             id (str "dusk:" pid)
-             since (loaded-ms facts id (:start-ms runtime))
-             changed (sort (keep (fn [[f t]] (when (and t (> t since)) f)) files))
-             {:keys [restart]} (dusk.reload/plan changed)
-             old (seq (old-items facts runtime))
-             restart-fix {:cmd "restart Dusk's bb: the core keeps its surfaces and starts a new one"
-                          :run [:dusk-restart-runtime pid (:pid runtime)]}
-             base {:id id :label "Dusk bb (shell, keys, launcher)" :group :session :pid (:pid runtime)
-                   :running (short-name (first-item (:exe runtime)))}]
-         (cons
-          (row (cond-> {:id (str "dusk-core:" pid) :label "Dusk core (surfaces, notifications)" :group :session :pid pid}
-                 core-why (assoc :state :stale :why core-why
-                                 :fix {:cmd "restart Dusk with its own arguments and environment" :run [:dusk-restart-core pid]})))
-          (when runtime
-            [(row (cond
-                    old (assoc base :state :stale :fix restart-fix :current (current-of (:closure facts) (first old))
-                               :why (str "runs " (str/join ", " (map short-name old)) ", gone from the current generation"))
-                    (seq restart) (assoc base :state :stale :fix restart-fix
-                                         :why (str (first restart) " changed after it started; it holds the bb's main loop"))
-                    (seq changed) (assoc base :state :stale
-                                         :why (str (str/join ", " (map #(str/replace % #"^desktop/" "") changed))
-                                                   " changed after it loaded them")
-                                         :fix {:cmd "reloads live over dusk msg eval (desktop/lib/dusk/reload.clj)"
-                                               :run [:dusk-reload pid changed]})
-                    :else base))]))))
-     dusk)))
-
 (defn tern-rows
   "Each running Tern (T252), from its $XDG_RUNTIME_DIR/tern/PID.edn. On another
   build than Home's, make refresh has it restart on the new one in place (as SPC
@@ -675,8 +610,7 @@
   (let [specs (remove #(or (:of %) (:of-service %)) components)
         procs-of (into {} (for [s specs] [(:id s) (component-procs facts s)]))
         claimed (conj (set (keep :service components)) "bbh-super" "bbh-host")
-        dusk-pids (set (keep :pid (filter #(or (dusk-core? %) (dusk-runtime? %)) (:procs facts))))
-        claimed-pids (-> (into dusk-pids (keep :pid (:services facts)))
+        claimed-pids (-> (set (keep :pid (:services facts)))
                          (into (map :pid (apply concat (vals procs-of))))
                          (into (keep #(when (bbh-role (:argv %)) (:pid %)) (:procs facts))))]
     (vec (concat [(boot-row facts) (system-row facts) (home-row facts)]
@@ -684,7 +618,6 @@
                  (service-rows facts claimed)
                  (keep #(component-row facts % procs-of) (remove :own-rows components))
                  (keep identity (tern-rows facts (get procs-of "tern")))
-                 (dusk-rows facts (seq (procs-of "hyprland")))
                  (ghostty-rows facts)
                  (extension-rows facts)
                  (bbh-rows facts)

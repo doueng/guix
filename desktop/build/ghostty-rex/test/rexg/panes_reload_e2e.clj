@@ -138,7 +138,7 @@
           _ (v/config! s config)
           sock (str root "/hub.sock")
           env (merge (ts/env s)
-                     {"PATH" (v/hyprland-path (get (ts/env s) "PATH")) "REXG_CONFIG" config "REXG_RENDER" (v/render-bin)
+                     {"PATH" (v/session-path (get (ts/env s) "PATH")) "REXG_CONFIG" config "REXG_RENDER" (v/render-bin)
                       "GHOSTTY_REX_WINDOWS_SOCKET" sock "GHOSTTY_REX_PANES" "own" "REXG_PANES" link
                       "REXG_PANES_LOG" (str root "/panes.log") "REXG_LOG" (str root "/hub.log")
                       "PLACEMENT_ERR" (str root "/hub.err")}
@@ -151,7 +151,7 @@
         (doseq [w (rex-windows wm)] ((:move! wm) w 2))
         ((:show-ws! wm) 2)
         (check! "Rex's windows are on workspace 2" (wait-for 5000 #(every? (fn [w] (= "2" (:ws w))) (rex-windows wm))))
-        ;; sway tells the hub nothing of focus (Hyprland does), so the person's
+        ;; sway tells the hub nothing of focus (vela does), so the person's
         ;; window is the one of Rex's focused pane, the first tab's.
         ((:focus! wm) (some (fn [[id t]] (when (str/starts-with? t "1 ") {:id id})) (sway-titles)))
         (wait-for 5000 #(= class (:class (focused wm))))

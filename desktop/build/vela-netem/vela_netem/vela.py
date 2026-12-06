@@ -112,7 +112,7 @@ class Vela:
         self.ipc_path = os.path.join(self.dir, 'vela.sock')
         self.log_path = os.path.join(self.dir, 'vela.log')
         env = {k: v for k, v in os.environ.items()
-               if k not in ('WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'HYPRLAND_INSTANCE_SIGNATURE',
+               if k not in ('WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS',
                             'DISPLAY', 'VELA_SOCKET')}
         env.update(KEYWAY_SOCKET=os.path.join(self.dir, 'keyway.sock'),
                    VELA_LISTEN_SOCKET=self.ipc_path, VELA_SOCKET=self.ipc_path,

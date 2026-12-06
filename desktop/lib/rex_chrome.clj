@@ -20,7 +20,9 @@
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.edn :as edn]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [session]
+            [vela-ipc :as vela]))
 
 (def program "rex-chrome")
 
@@ -131,18 +133,15 @@
 
 (defn session-env
   "The desktop's variables, filled from the runtime directory when this runs
-  without them, as a pane Rex resumes does under the server's environment:
-  the oldest running Hyprland, the person's session rather than a nested
-  test's."
+  without them, as a pane Rex resumes does under the server's environment."
   []
   (let [env (into {} (System/getenv))
-        hypr (when-not (or (get env "HYPRLAND_INSTANCE_SIGNATURE") (get env "SWAYSOCK"))
-               (try (first (sort-by :time (json/parse-string (:out (p/sh "hyprctl" "-j" "instances")) true)))
-                    (catch Exception _ nil)))]
+        found (when-not (or (get env "VELA_SOCKET") (get env "SWAYSOCK"))
+                (session/wayland-env))]
     (into {} (remove (comp nil? val))
           {"SWAYSOCK" (get env "SWAYSOCK")
-           "HYPRLAND_INSTANCE_SIGNATURE" (or (get env "HYPRLAND_INSTANCE_SIGNATURE") (:instance hypr))
-           "WAYLAND_DISPLAY" (or (get env "WAYLAND_DISPLAY") (:wl_socket hypr))})))
+           "VELA_SOCKET" (or (get env "VELA_SOCKET") (get found "VELA_SOCKET"))
+           "WAYLAND_DISPLAY" (or (get env "WAYLAND_DISPLAY") (get found "WAYLAND_DISPLAY"))})))
 
 (def env (delay (session-env)))
 
@@ -152,7 +151,7 @@
   []
   (cond (= "none" (System/getenv "REX_CHROME_WM")) nil
         (get @env "SWAYSOCK") :sway
-        (get @env "HYPRLAND_INSTANCE_SIGNATURE") :hyprland))
+        (get @env "VELA_SOCKET") :vela))
 
 (defn- wm-sh [& args] (apply p/sh {:extra-env @env} args))
 
@@ -166,9 +165,9 @@
   []
   (try
     (case (wm-kind)
-      :hyprland (vec (for [c (json/parse-string (:out (wm-sh "hyprctl" "-j" "clients")) true)
-                           :when (= "google-chrome" (:class c))]
-                       {:address (:address c) :title (:title c)}))
+      :vela (binding [vela/*socket* (get @env "VELA_SOCKET")]
+              (vec (for [c (vela/clients) :when (= "google-chrome" (:class c))]
+                     {:address (:address c) :title (:title c)})))
       :sway (vec (for [n (sway-leaves (json/parse-string (:out (wm-sh "swaymsg" "-t" "get_tree")) true))
                        :when (and (:pid n) (re-find #"(?i)chrome" (str (:app_id n))))]
                    {:address (str (:id n)) :title (:name n) :focused (:focused n)}))
@@ -178,8 +177,9 @@
 (defn wm-focused-chrome []
   (try
     (case (wm-kind)
-      :hyprland (let [a (json/parse-string (:out (wm-sh "hyprctl" "-j" "activewindow")) true)]
-                  (when (= "google-chrome" (:class a)) (:address a)))
+      :vela (binding [vela/*socket* (get @env "VELA_SOCKET")]
+              (let [a (vela/active-window)]
+                (when (= "google-chrome" (:class a)) (:address a))))
       :sway (some #(when (:focused %) (:address %)) (wm-chrome-windows))
       nil)
     (catch Exception _ nil)))

@@ -52,7 +52,7 @@
 
 (defn leftovers
   "Entries in each Flatpak app's private /tmp and dead Hyprland instance dirs
-  under DIR that nothing in HELD names, unchanged for idle-ms before NOW-MS,
+  (left from before vela) under DIR that nothing in HELD names, unchanged for idle-ms before NOW-MS,
   as [{:path :bytes}]."
   [dir held now-ms]
   (let [cutoff (- now-ms idle-ms)

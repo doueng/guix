@@ -122,7 +122,7 @@
 
 (defn request-stop!
   "End dictation TAKE: leave a stop request for the process recording it,
-  which stops Hex only after its own start returned. Hyprland runs the press
+  which stops Hex only after its own start returned. vela runs the press
   and the release as two processes, and on a quick tap the release can run
   first."
   [take & {:keys [dir] :or {dir (say-dir)}}]

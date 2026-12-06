@@ -10,7 +10,7 @@
   - startup: beside a stray session the shipped config's :startup session
     appears, its tabs in order (shell, bbh, jjui) running their programs
     (stubs named bbh and jjui) in the configured shell;
-  - Hyprland's Super+G: rex -C ghostty-rex do mx.tab.select_3 shows tab 3;
+  - Super+G: rex -C ghostty-rex do mx.tab.select_3 shows tab 3;
   - Ctrl+b binds nothing, so the shell in a pane gets it;
   - tiny fingers: Alt+Space s l labels a URL and a path, a label copies (and a
     web URL opens), Shift and a label pastes into the pane;
@@ -41,6 +41,7 @@
             [clojure.string :as str]
             [rexg.model :as model]
             [rexg.names :as names]
+            [rexg.nested-vela :as nv]
             [rexmux.testserver :as ts]))
 
 (def ^:private here (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
@@ -135,8 +136,8 @@
                               :startup (assoc (:startup shipped) :cwd (:root s)))))
     shipped))
 
-(defn hyprland-path
-  "PATH as a window Hyprland opens has it: no ~/.local/bin, where make refresh
+(defn session-path
+  "PATH as a window the compositor opens has it: no ~/.local/bin, where make refresh
   links keyleader and bbh, and no bbh shims. The client must find its
   helpers without them (Ctrl+L failed with keyleader not found, T207)."
   [path]
@@ -151,11 +152,11 @@
 
 (defn client-env
   "The client's environment against server S: the test HOME, the config,
-  Hyprland's PATH, the checkout's leader.edn, and files in place of the
+  the compositor's PATH, the checkout's leader.edn, and files in place of the
   clipboard and the browser."
   [s root config]
   (merge (ts/env s)
-         {"PATH" (hyprland-path (get (ts/env s) "PATH"))
+         {"PATH" (session-path (get (ts/env s) "PATH"))
           "KEYLEADER_CONFIG" (str (fs/path checkout "desktop" "configs" "keybindings" "leader.edn"))
           "REXG_CONFIG" config "REXG_RENDER" (render-bin)
           "REXG_LOG" (str root "/client.log")
@@ -255,40 +256,12 @@
 (defn- send-bytes! [{:keys [in]} s] (.write in (.getBytes ^String s "UTF-8")) (.flush in))
 (defn- stop-tty! [{:keys [proc]}] (p/destroy-tree proc) (str (:out (deref proc 3000 {}))))
 
-(defn dusk-bin
-  "DUSK_BIN, else this checkout's build, else the one make refresh links."
-  []
-  (or (System/getenv "DUSK_BIN")
-      (some #(when (fs/executable? %) (str %))
-            [(fs/path checkout "desktop" "build" "dusk" "target" "release" "dusk")
-             (fs/path (fs/parent (fs/real-path (fs/path (fs/home) ".local" "bin" "dusk"))) ".." "build" "dusk" "target" "release" "dusk")])
-      "dusk"))
-
-(defn- dusk-msg [& args]
-  (str/trim (str (:out (apply in-display (dusk-bin) "msg" args)))))
-
-(defn- start-dusk!
-  "Dusk with this checkout's config in the test display, on a D-Bus session
-  of its own so it never takes your notification name."
-  [root]
-  (let [proc (p/process {:out (str root "/dusk.log") :err (str root "/dusk.log")}
-                        "test-display" "--name" display "exec" "--" "dbus-run-session" "--"
-                        (dusk-bin) "--config" (str checkout "/desktop/configs/dusk/config.clj"))]
-    (wait-for 10000 #(str/includes? (dusk-msg "surfaces") "wallpaper"))
-    proc))
-
-(defn- launcher-matches
-  "The first N rows the open launcher shows, as [label keys source]."
-  [n]
-  (some-> (dusk-msg "eval" (str "(mapv (juxt :label :keys :source) (take " n " (:matches @config/launcher)))"))
-          not-empty edn/read-string))
-
 (defn- launch!
   "Open the launcher (desktop/bin/palette) as Cmd+Space would with the Rex
-  window focused, type QUERY and return the rows shown, then press KEY,
-  Return to run the first or Escape to close. It runs on a D-Bus session of
-  its own, so a Ghostty it starts opens here."
-  [s root query key]
+  window focused, in the nested vela V, type QUERY and return the rows shown,
+  then press KEY, Return to run the first or Escape to close. It runs on a
+  D-Bus session of its own, so a Ghostty it starts opens here."
+  [s root v query key]
   (let [proc (p/process {:out (str root "/palette.log") :err (str root "/palette.log")
                          ;; Only a local command needs the test server; a Ghostty
                          ;; given REX_SERVER would attach to it as a stray tab.
@@ -298,15 +271,16 @@
                                             "KEYGUIDE_CONFIG" (str checkout "/desktop/configs/keybindings/bindings.edn")
                                             "XDG_STATE_HOME" (str root "/state")
                                             "KEYLOG_FILE" (str root "/keys.tsv")})}
-                        "test-display" "--name" display "exec" "--" "dbus-run-session" "--"
-                        (str checkout "/desktop/bin/palette"))
-        opened (wait-for 10000 #(str/includes? (dusk-msg "surfaces") "launcher"))]
+                        ;; test-display drops VELA_SOCKET from what it passes on.
+                        "test-display" "--name" display "exec" "--" "env" (str "VELA_SOCKET=" (:socket v))
+                        "dbus-run-session" "--" (str checkout "/desktop/bin/palette"))
+        opened (wait-for 10000 #(nv/launcher v))]
     (Thread/sleep 300)
-    (keys! query)
-    (let [rows (launcher-matches 3)]
-      (keys! [:key key])
+    (nv/type! v query)
+    (let [rows (:rows (nv/launcher v 3))]
+      (nv/key! v (case key "Return" "enter" "Escape" "escape"))
       (deref proc 15000 nil)
-      {:opened opened :rows rows})))
+      {:opened (boolean opened) :rows rows})))
 
 (defn- sway-apps []
   (let [tree (json/parse-string (:out (in-display "swaymsg" "-t" "get_tree")) true)]
@@ -318,7 +292,7 @@
   (Thread/sleep 300))
 
 (defn- local-prefix-checks!
-  "T208: Alt+Space is the window's local prefix (Hyprland passes it to this
+  "T208: Alt+Space is the window's local prefix (the compositor passes it to this
   class), and Cmd+Space's launcher lists the window's commands first and the
   global ones after."
   [s sid root]
@@ -333,31 +307,30 @@
       (alt-space! "t" "d")
       (check! "Alt+Space t d closes it" (wait-for 5000 #(= n (count (:windows (view s sid))))))))
   (shot! root "01b-alt-space")
-  (let [dusk (start-dusk! root)]
+  (let [v (nv/start! root display (str checkout "/desktop/configs/vela"))]
     (try
       (let [before (set (map :window_id (:windows (view s sid))))
             n (count before)
-            {:keys [opened rows]} (launch! s root "new tab" "Return")]
+            {:keys [opened rows]} (launch! s root v "new tab" "Return")]
         (check! "Cmd+Space opens the launcher" opened)
         (check! "typing filters it to the Rex window's own New tab first, with its keys"
                 (= ["New tab" "Alt+Space t n" "Rex"] (first rows)) (pr-str rows))
         (when (check! "choosing it opens a tab (a local command)" (wait-for 5000 #(= (inc n) (count (:windows (view s sid))))))
           (doseq [w (:windows (view s sid)) :when (not (before (:window_id w)))]
             (api s "session.close_window" {:session_id sid :window_id (:window_id w)}))))
-      (let [{:keys [rows]} (launch! s root "bb" "Escape")]
+      (let [{:keys [rows]} (launch! s root v "bb" "Escape")]
         (check! "an old Cmd+Space sequence, b b, is a launcher shortcut"
                 (= ["Choose buffer, tab or window" "Cmd+Space b b" "Desktop"] (first (filter #(= "Desktop" (nth % 2)) rows)))
                 (pr-str rows)))
       (let [before (count (filter #{"com.mitchellh.ghostty"} (sway-apps)))
-            {:keys [rows]} (launch! s root "open ghostty" "Return")]
+            {:keys [rows]} (launch! s root v "open ghostty" "Return")]
         (check! "typing filters to the global Open Ghostty" (= "Open Ghostty" (ffirst rows)) (pr-str rows))
         (check! "choosing it opens a Ghostty window (a global command)"
                 (wait-for 10000 #(< before (count (filter #{"com.mitchellh.ghostty"} (sway-apps)))))))
       (shot! root "01c-launcher")
       (finally
         (in-display "swaymsg" "[app_id=\"^com.mitchellh.ghostty$\"] kill")
-        (dusk-msg "quit")
-        (when-not (deref dusk 3000 nil) (p/destroy-tree dusk))))))
+        (nv/stop! v)))))
 
 (declare switch-checks! term-checks! client-pids)
 
@@ -503,7 +476,7 @@
         (check! "the window is a Ghostty of class dev.engstrand.Rex" (wait-for 15000 window-rect))
         (Thread/sleep 1000)
         (shot! root "01-startup")
-        ;; Hyprland's Super+G: mux-tab runs this.
+        ;; Super+G: mux-tab runs this.
         (let [{:keys [exit err]} (ts/rex! s "-C" "ghostty-rex" "do" "mx.tab.select_3")]
           (check! "rex -C ghostty-rex do mx.tab.select_3 (Super+G) shows the jjui tab"
                   (and (zero? exit) (wait-for 3000 #(= (get-in v [:windows 2 :window_id]) (:active_window_id (view s sid)))))

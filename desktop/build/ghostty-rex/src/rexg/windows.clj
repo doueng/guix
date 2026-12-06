@@ -1,6 +1,6 @@
 (ns rexg.windows
   "ghostty-rex windows mode (T225, docs/ghostty-rex-one-parser.html):
-  every Rex pane is a Ghostty window of its own, and Hyprland tiles them.
+  every Rex pane is a Ghostty window of its own, and the compositor tiles them.
   Two parsers per pane, Rex's and that window's Ghostty; no rexg-render
   compositor and no chrome drawn by us.
 
@@ -17,24 +17,24 @@
   from the relay's reader thread straight to Rex, less Ghostty's second
   answers to the program's questions (rexg.replies). A window the person
   closes parks its pane: the program goes on in Rex, and M-x Windows: show
-  every pane (Super+B) opens it again. rexg.hypr places the windows.
+  every pane (Super+B) opens it again. rexg.place places the windows.
 
   The panes draw no chrome, so what the one-window client draws goes
-  elsewhere: Alt+Space is a Hyprland submap (keyleader, leader.edn's :apps)
-  whose keys run rex -C ghostty-rex do; the minibuffer (M-x, picks, prompts)
-  opens in the Dusk launcher (rexg.model/overlay), and tiny fingers label
-  the tokens over the pane's window through Dusk's :window-hints, or list
-  them in the launcher when the window manager cannot say where it is; the echo
-  line is a notification; tabs and agent states are the windows' titles in
-  Hyprland's group bar; and an agent that starts wanting the person rings
-  its window's bell, which Hyprland shows as urgent."
+  elsewhere: Alt+Space is vela's leader tree for Rex (local-rex), whose keys run
+  rex -C ghostty-rex do; the minibuffer (M-x, picks, prompts) opens in
+  vela's palette (rexg.model/overlay), and
+  tiny fingers label the tokens over the pane's window, or list them in the
+  launcher when the window manager cannot say where it is; the echo line is
+  a notification; tabs and agent states are the windows' titles in vela's
+  tab bar; and an agent that starts wanting the person rings its window's
+  bell, which vela shows as urgent."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [rexg.external :as external]
             [rexg.hints :as hints]
-            [rexg.hypr :as hypr]
+            [rexg.place :as place]
             [rexg.main :as main]
             [rexg.model :as model]
             [rexg.pane :as pane]
@@ -217,7 +217,7 @@
           (do (fs/delete-if-exists path) :unlinked))))))
 
 (defn window-title
-  "The title of BLOCK's window, which Hyprland's group bar shows: for a
+  "The title of BLOCK's window, which the compositor's tab bar shows: for a
   tab's first pane the tab's number and name, else the pane's program and
   directory; an agent's state icon first."
   [m block]
@@ -242,18 +242,6 @@
         ls (if (and (seq ls) (= "" (peek ls))) (pop ls) ls)]
     (vec (take-last (max 1 rows) ls))))
 
-(defn dusk-request!
-  "One request on the Dusk shell's socket (desktop/lib/dusk/palette.clj)."
-  [req]
-  (let [path (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
-                  "/dusk-" (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") ".sock")]
-    (with-open [ch (java.nio.channels.SocketChannel/open (UnixDomainSocketAddress/of path))]
-      (let [out (Channels/newOutputStream ch)
-            in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))]
-        (.write out (.getBytes (str (pr-str req) "\n") "UTF-8"))
-        (.flush out)
-        (edn/read-string (.readLine in))))))
-
 (defn- vela-request!
   "One interactive overlay request on vela's IPC socket ($VELA_SOCKET)."
   [req]
@@ -267,18 +255,12 @@
         (edn/read-string (.readLine in))))))
 
 (defn- overlay-request!
-  "Route an interactive overlay request to vela when running under vela, else Dusk."
+  "An interactive overlay request, which vela draws."
   [req]
-  (let [want (System/getenv "GHOSTTY_REX_WM")]
-    (if (or (= "vela" want)
-            (and (nil? want)
-                 (not-empty (System/getenv "VELA_SOCKET"))
-                 (nil? (System/getenv "HYPRLAND_INSTANCE_SIGNATURE"))))
-      (vela-request! req)
-      (dusk-request! req))))
+  (vela-request! req))
 
 (defn ask-overlay!
-  "Ask the person rexg.model/overlay O in the Dusk or vela launcher and return the
+  "Ask the person rexg.model/overlay O in vela's launcher and return the
   chosen :value, the typed text, or nil. REXG_PICK_CMD (tests) is asked
   instead: O's EDN on its stdin, the answer on its stdout."
   [o]
@@ -304,7 +286,7 @@
 
 (defn ask-hints!
   "Ask the person to pick one of tiny fingers' TARGETS by its label, drawn
-  over it at RECTS (rexg.hints/rects) by Dusk's :window-hints, as Cmd+F's
+  over it at RECTS (rexg.hints/rects) by vela's :window-hints, as Cmd+F's
   winhint does for windows. Returns the picked target's index as a string,
   the answer rexg.model/overlay-answer takes, or nil. REXG_PICK_CMD (tests)
   gets the request's EDN on its stdin and answers a label."
@@ -330,7 +312,7 @@
 
 (defn run
   "Run the hub. OPTS: :render (rexg-render), :config, :label, :session,
-  :class (the windows' class), :wm (rexg.hypr's window manager, nil for none)."
+  :class (the windows' class), :wm (rexg.place's window manager, nil for none)."
   [{:keys [render config label session class wm grace-ms]}]
   (let [class (or class window-class)
         log (fn [& xs] (when-let [f (System/getenv "REXG_LOG")] (spit f (str (str/join " " xs) "\n") :append true)))
@@ -355,9 +337,9 @@
 ;; Slot numbers new to this run, apart from the windows an earlier hub left.
                    :slots (assoc (slots/new-state) :next (* 1000 (mod (quot (System/currentTimeMillis) 1000) 1000000)))
                    :relays {} :sizes {} :ready {} :titles {} :wins {} :placed nil
-                   ;; Where the session's windows were last (rexg.hypr/remember!),
+                   ;; Where the session's windows were last (rexg.place/remember!),
                    ;; and GHOSTTY_REX_FOCUS=1 (mux-tab's start): focus them once.
-                   :home (when wm (:workspace (hypr/remembered label)))
+                   :home (when wm (:workspace (place/remembered label)))
                    :raise? (= "1" (System/getenv "GHOSTTY_REX_FOCUS"))})
         ;; The hot paths read routes: block to its relay and reply filter, slot to block.
         routes (atom {:block {} :slot {}})
@@ -418,7 +400,7 @@
               (when (and home (not= home (:home @app)))
                 (swap! app assoc :home home)
                 (log "home" home)
-                (try (hypr/remember! label {:workspace home})
+                (try (place/remember! label {:workspace home})
                      (catch Exception e (log "remember" (ex-message e))))))
             (open-window! [slot]
               ;; GHOSTTY_REX_OPEN=none (tests): the slot waits for a relay
@@ -427,7 +409,7 @@
                (future
                 (try
                   ;; The window maps on the session's workspace, without the focus.
-                  (when wm (hypr/open-rule! wm class (:home @app)))
+                  (when wm (place/open-rule! wm class (:home @app)))
                   (if panes
                     ;; One rexg-panes process holds every window; --open starts
                     ;; it when none runs. It reads the person's Ghostty config,
@@ -630,7 +612,7 @@
                               raise? (and raise? (boolean (seq wins)))
                               ;; During a handover the old windows count as Rex's,
                               ;; so the focus moves to the new ones only if Rex had it.
-                              pl (hypr/arrange wm v wins (model/focused-block m) placed
+                              pl (place/arrange wm v wins (model/focused-block m) placed
                                                {:remembered home :raise? raise? :ours (get-in @app [:handover :old-wins])})]
                           (swap! app assoc :placed pl)
                           (let [now {:session (model/session-id m) :wins wins
@@ -711,7 +693,7 @@
                 (perform! outs)
                 (surface!)))
             (surface! []
-              ;; The model's minibuffer and tiny fingers go to the Dusk
+              ;; The model's minibuffer and tiny fingers go to vela's
               ;; launcher, its echo line to a notification.
               (let [m (:m @app)
                     o (model/overlay m)
@@ -720,7 +702,7 @@
                 (swap! app assoc :echoed e)
                 ;; An agent that starts wanting the person, in a pane not
                 ;; focused: a bell in its window, which Ghostty turns into an
-                ;; attention request, so Hyprland marks the window urgent.
+                ;; attention request, so the compositor marks the window urgent.
                 (let [att (set (:attention m))
                       fb (model/focused-block m)]
                   (doseq [b att
@@ -746,7 +728,7 @@
                           slot (when (= :hints kind) (slots/slot-of (:slots @app) block))
                           w (when slot (get-in @app [:wins slot]))
                           grid (when slot (get-in @app [:sizes slot]))]
-                      (future (let [rect (when (and wm w grid) (hypr/window-rect wm w))
+                      (future (let [rect (when (and wm w grid) (place/window-rect wm w))
                                     rs (when rect (hints/rects targets rect grid (padding)))
                                     _ (when rect (log "hints" (pr-str {:block block :window rect :grid grid :rects rs
                                                                           :texts (into {} (map (juxt :hint :text)) targets)})))
@@ -780,7 +762,7 @@
                     (step! #(model/refresh-streams (update % :parked conj block)))
                     (step! model/refresh-streams)))))
             (wm-focus! [w]
-              ;; Hyprland focused window W: Rex focuses its pane.
+              ;; The compositor focused window W: Rex focuses its pane.
               (let [{:keys [m wins slots ext-wins]} @app
                     slot (some (fn [[s x]] (when (= x w) s)) wins)
                     block (or (when slot (get-in slots [:slots slot :block]))
@@ -825,7 +807,7 @@
                          ;; knows where it is and places none of the session (T277).
                          (when wm (send! c \w (title-bytes (str "rexg-slot " slot))))
                          (if wm
-                           (future (put! [:win slot c (hypr/find-window wm class (str "rexg-slot " slot))]))
+                           (future (put! [:win slot c (place/find-window wm class (str "rexg-slot " slot))]))
                            (put! [:win slot c nil])))
                 :win (let [[slot c w] xs]
                        (when (= c (get-in @app [:relays slot]))
@@ -850,15 +832,15 @@
                 :rearrange nil
                 ;; The person moved a window: when it is one of the session's
                 ;; shown windows, remember where they now are.
-                ;; Read once the moves settle: Hyprland moves a group one
-                ;; window at a time.
+                ;; Read once the moves settle: a tab bar moves one window
+                ;; at a time.
                 :wm-moved (let [pl (:placed @app)]
                             (when (and (some #{(first xs)} (concat (:group pl) (:tiled pl)))
                                        (not (:settling @app)))
                               (swap! app assoc :settling true)
                               (future (Thread/sleep 400) (put! [:wm-settled]))))
                 :wm-settled (let [pl (:placed @app)
-                                  home (hypr/home-workspace wm (concat (:group pl) (:tiled pl)))]
+                                  home (place/home-workspace wm (concat (:group pl) (:tiled pl)))]
                               (swap! app assoc :settling false)
                               (log "moved" home)
                               (remember-home! home))
@@ -907,7 +889,7 @@
                                   (step! model/connect-failed srv gen why))
                 nil))]
       (serve!)
-      (hypr/events! wm #(put! [:wm-focus %]) #(put! [:wm-moved %]))
+      (place/events! wm #(put! [:wm-focus %]) #(put! [:wm-moved %]))
       (doseq [i (range (count servers))] (put! [:connect i]))
       (put! [:sidecar {:op :ready}])
       (when grace-ms (future (Thread/sleep (+ 50 grace-ms)) (put! [:settled])))
@@ -953,5 +935,5 @@
                      :else (recur (rest as) o)))]
     (run (merge {:render (or (System/getenv "REXG_RENDER") "rexg-render")
                  :label (or (System/getenv "REXG_LABEL") "ghostty-rex")
-                 :wm (hypr/detect)}
+                 :wm (place/detect)}
                 opts))))

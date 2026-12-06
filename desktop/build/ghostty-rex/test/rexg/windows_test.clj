@@ -1,6 +1,6 @@
 (ns rexg.windows-test
   "The windows mode's pure parts: which window shows which pane (rexg.slots),
-  where Hyprland puts them (rexg.hypr), the relay's frames and the model's
+  where the compositor puts them (rexg.place), the relay's frames and the model's
   :all-panes streams."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
@@ -8,7 +8,7 @@
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
-            [rexg.hypr :as hypr]
+            [rexg.place :as place]
             [rexg.keys]
             [rexg.model :as m]
             [rexg.slots :as slots]
@@ -70,7 +70,7 @@
                     (and (ok-plan? st2 want) (recur st2 want more)))))))]
     (is (:pass? r) (pr-str (:shrunk r)))))
 
-;; ---- Hyprland ----
+;; ---- placement ----
 
 (def view
   {:session "s" :active "w2"
@@ -80,7 +80,7 @@
 (def wins {"a" "0xa" "a2" "0xa2" "b" "0xb" "b2" "0xb2" "c" "0xc"})
 
 (deftest tabs-are-a-group-and-the-active-tabs-splits-tile-beside-it
-  (let [pl (hypr/placement view wins "b2")]
+  (let [pl (place/placement view wins "b2")]
     (is (= ["0xa" "0xb" "0xc"] (:group pl)) "each tab's first pane, in tab order")
     (is (= "0xb" (:active pl)))
     (is (= #{"0xb2"} (:tiled pl)))
@@ -88,48 +88,43 @@
     (is (= "0xb2" (:focus pl)))))
 
 (deftest switching-tabs-swaps-the-splits-and-focuses
-  (let [p1 (hypr/placement view wins "b")
-        p2 (hypr/placement (assoc view :active "w1") wins "a")
-        ss (hypr/steps p1 p2 3)]
-    (is (some #{["window.move" {:workspace hypr/hidden :follow false :window "address:0xb2"}]} ss))
+  (let [p1 (place/placement view wins "b")
+        p2 (place/placement (assoc view :active "w1") wins "a")
+        ss (place/steps p1 p2 3)]
+    (is (some #{["window.move" {:workspace place/hidden :follow false :window "address:0xb2"}]} ss))
     (is (some #{["window.move" {:workspace "3" :follow false :window "address:0xa2"}]} ss))
     (is (= ["focus" {:window "address:0xa"}] (last ss)))
     (is (= 1 (count (filter #(= "focus" (first %)) ss))) "the shown tab is the focused pane: one focus")))
 
 (deftest the-first-placement-builds-the-group
-  (let [ss (hypr/steps nil (hypr/placement view wins "b") 1)
+  (let [ss (place/steps nil (place/placement view wins "b") 1)
         joins (filter #(= :join (first %)) ss)]
     (is (= [[:join "0xa" nil] [:join "0xb" "0xa"] [:join "0xc" "0xa"]] joins)
         "the first tab's window founds the group; join! puts the rest in it")))
 
 (deftest nothing-changes-nothing-is-sent
-  (let [pl (hypr/placement view wins "b")]
-    (is (empty? (hypr/steps pl pl 1)))))
-
-(deftest dispatchers-are-lua-hyprctl-takes
-  (is (= "hl.dsp.window.move({ follow = false, window = \"address:0x1\", workspace = \"special:rexg\" })"
-         (hypr/lua ["window.move" {:workspace "special:rexg" :follow false :window "address:0x1"}])))
-  (is (= "hl.dsp.group.toggle({ window = \"address:0x1\" })" (hypr/lua ["group.toggle" {:window "address:0x1"}]))))
+  (let [pl (place/placement view wins "b")]
+    (is (empty? (place/steps pl pl 1)))))
 
 (deftest a-fake-window-manager-records-the-steps
   (let [wm {:kind :fake :log (atom []) :home 2}
-        placed (hypr/arrange wm view wins "b" nil)]
-    (is (= placed (hypr/placement view wins "b")))
+        placed (place/arrange wm view wins "b" nil)]
+    (is (= placed (place/placement view wins "b")))
     (is (seq @(:log wm)))
     (reset! (:log wm) [])
-    (hypr/arrange wm view wins "b" placed)
+    (place/arrange wm view wins "b" placed)
     (is (empty? @(:log wm)) "the same plan again sends nothing")))
 
 ;; ---- where the windows come back (W377) ----
 
-(defn- moves [log] (filter #(and (= "window.move" (first %)) (not= hypr/hidden (get-in % [1 :workspace]))) log))
+(defn- moves [log] (filter #(and (= "window.move" (first %)) (not= place/hidden (get-in % [1 :workspace]))) log))
 (defn- focuses [log] (filter #(= "focus" (first %)) log))
 
 (deftest a-restart-puts-new-windows-on-the-remembered-workspace
   ;; The hub starts again: every window is new and mapped on workspace 1,
   ;; where the person is; Rex was on 2.
   (let [wm {:kind :fake :log (atom []) :workspaces (atom (zipmap (vals wins) (repeat "1"))) :focused "0xchrome"}
-        placed (hypr/arrange wm view wins "b" nil {:remembered "2"})]
+        placed (place/arrange wm view wins "b" nil {:remembered "2"})]
     (is (= #{"0xa" "0xb" "0xc" "0xb2"} (set (map #(subs (get-in % [1 :window]) 8) (moves @(:log wm)))))
         "each shown window goes to workspace 2")
     (is (every? #(= {:workspace "2" :follow false} (dissoc (second %) :window)) (moves @(:log wm))) "without following")
@@ -138,233 +133,102 @@
 
 (deftest a-window-new-to-a-placed-session-joins-it-where-it-is
   ;; A split while the session sits on 3: the new window mapped on 1 goes to 3.
-  (let [p1 (hypr/placement view (dissoc wins "b2") "b")
+  (let [p1 (place/placement view (dissoc wins "b2") "b")
         wm {:kind :fake :log (atom []) :workspaces (atom (assoc (zipmap (vals wins) (repeat "3")) "0xb2" "1"))}]
-    (hypr/arrange wm view wins "b2" p1 {:remembered "2"})
+    (place/arrange wm view wins "b2" p1 {:remembered "2"})
     (is (= [["window.move" {:workspace "3" :follow false :window "address:0xb2"}]] (moves @(:log wm)))
         "the session's own workspace wins over the remembered one")
     (is (seq (focuses @(:log wm))) "Rex had the focus (no :focused), so the split takes it")))
 
 (deftest focus-moves-only-while-rex-has-it-or-when-asked
-  (let [p1 (hypr/placement view wins "b")
+  (let [p1 (place/placement view wins "b")
         away {:kind :fake :log (atom []) :home 2 :focused "0xchrome"}
         here {:kind :fake :log (atom []) :home 2 :focused "0xb"}]
-    (hypr/arrange away (assoc view :active "w1") wins "a" p1)
+    (place/arrange away (assoc view :active "w1") wins "a" p1)
     (is (empty? (focuses @(:log away))) "a tab change elsewhere does not pull the person over")
-    (hypr/arrange here (assoc view :active "w1") wins "a" p1)
+    (place/arrange here (assoc view :active "w1") wins "a" p1)
     (is (seq (focuses @(:log here))))
     (reset! (:log away) [])
-    (hypr/arrange away view wins "b" p1 {:raise? true})
+    (place/arrange away view wins "b" p1 {:raise? true})
     (is (= [["focus" {:window "address:0xb"}]] (focuses @(:log away))) "GHOSTTY_REX_FOCUS: one focus, even from elsewhere")))
-
-(deftest group-joins-wait-hidden-for-rex-to-have-the-focus-in-hyprland
-  ;; A join focuses the window: while Chrome has the focus the joins wait,
-  ;; and the windows that would join wait hidden, not tiled beside the group
-  ;; where the person would see them jump into it on coming back (T277).
-  (let [log (atom [])
-        wm {:kind :hyprland}
-        joins #(filter (fn [s] (= :join (first s))) @log)
-        hide (fn [w] ["window.move" {:workspace hypr/hidden :follow false :window (str "address:" w)}])]
-    (with-redefs [hypr/workspaces (constantly (zipmap (vals wins) (repeat "2")))
-                  hypr/focused-window (constantly "0xchrome")
-                  hypr/run-steps! (fn [_ ss] (swap! log into ss) #{})]
-      (let [pl (hypr/arrange wm view wins "b" nil)]
-        (is (= [[:join "0xa" nil]] (joins)) "only the group's founding, which takes no focus")
-        (is (= ["0xa"] (:group pl)))
-        (is (every? (set @log) (map hide ["0xb" "0xc"])) "the rest wait hidden")
-        (is (empty? (filter #(= "focus" (first %)) @log)))
-        (reset! log [])
-        (is (= pl (hypr/arrange wm view wins "b" pl)) "still away: nothing to do")
-        (with-redefs [hypr/focused-window (constantly "0xa")]
-          (let [pl2 (hypr/arrange wm view wins "b" pl)
-                ss @log
-                at (fn [x] (.indexOf ^java.util.List ss x))]
-            (is (= [[:join "0xb" "0xa"] [:join "0xc" "0xa"]] (joins)) "Rex has the focus: the group is built")
-            (is (< (at ["window.move" {:workspace "2" :follow false :window "address:0xc"}]) (at [:join "0xc" "0xa"]))
-                "each comes out of hiding before it joins")
-            (is (= [:order ["0xa" "0xb" "0xc"]] (some #(when (= :order (first %)) %) ss)) "then the group goes in tab order")
-            (is (= ["focus" {:window "address:0xb"}] (last ss)) "and Rex's pane has the focus")
-            (is (= ["0xa" "0xb" "0xc"] (:group pl2)))))))))
 
 (deftest windows-already-grouped-stay-put-after-a-hub-reload
   ;; M-x Client: reload: the new hub knows no placement, but the tabs are
   ;; still one group. Hiding one would move the whole group (T277).
   (let [log (atom [])
         group ["0xa" "0xb" "0xc"]]
-    (with-redefs [hypr/workspaces (constantly (zipmap (vals wins) (repeat "2")))
-                  hypr/grouping (constantly (zipmap group (repeat group)))
-                  hypr/run-steps! (fn [_ ss] (swap! log into ss) #{})]
-      (with-redefs [hypr/focused-window (constantly "0xchrome")]
-        (let [pl (hypr/arrange {:kind :hyprland} view wins "b" nil)]
+    (with-redefs [place/workspaces (constantly (zipmap (vals wins) (repeat "2")))
+                  place/grouping (constantly (zipmap group (repeat group)))
+                  place/run-steps! (fn [_ ss] (swap! log into ss) #{})]
+      (with-redefs [place/focused-window (constantly "0xchrome")]
+        (let [pl (place/arrange {:kind :fake :log (atom [])} view wins "b" nil)]
           (is (= group (:group pl)))
           (is (empty? (filter #(or (= :join (first %))
-                                   (and (= hypr/hidden (get-in % [1 :workspace]))
+                                   (and (= place/hidden (get-in % [1 :workspace]))
                                         (some #{(get-in % [1 :window])} (map (fn [w] (str "address:" w)) group))))
                                @log))
               "no join, and no group member goes to hide")))
       (reset! log [])
-      (with-redefs [hypr/focused-window (constantly "0xa")]
-        (hypr/arrange {:kind :hyprland} view wins "b" nil)
+      (with-redefs [place/focused-window (constantly "0xa")]
+        (place/arrange {:kind :fake :log (atom [])} view wins "b" nil)
         (is (empty? (filter #(= :join (first %)) @log)) "with Rex focused neither")))))
 
-(deftest a-split-that-hyprland-grouped-leaves-the-group
-  ;; Hyprland's auto_group puts a window that opens beside the focused tab
-  ;; into its group; the active tab's split tiles beside it instead.
+(deftest a-split-in-the-group-leaves-it
+  ;; A window that opens beside the focused tab can land in its tab bar; the
+  ;; active tab's split tiles beside it instead.
   (let [log (atom [])
         group ["0xa" "0xb" "0xb2" "0xc"]
-        prev (hypr/placement view (dissoc wins "b2") "b")]
-    (with-redefs [hypr/workspaces (constantly (zipmap (vals wins) (repeat "2")))
-                  hypr/grouping (constantly (zipmap group (repeat group)))
-                  hypr/focused-window (constantly "0xb")
-                  hypr/run-steps! (fn [_ ss] (swap! log into ss) #{})]
-      (hypr/arrange {:kind :hyprland} view wins "b2" prev)
+        prev (place/placement view (dissoc wins "b2") "b")]
+    (with-redefs [place/workspaces (constantly (zipmap (vals wins) (repeat "2")))
+                  place/grouping (constantly (zipmap group (repeat group)))
+                  place/focused-window (constantly "0xb")
+                  place/run-steps! (fn [_ ss] (swap! log into ss) #{})]
+      (place/arrange {:kind :fake :log (atom [])} view wins "b2" prev)
       (is (= ["window.move" {:out_of_group true :window "address:0xb2"}] (first @log)))
       (is (empty? (filter #(= :join (first %)) @log))))))
 
 (deftest no-focus-on-rexs-workspace-counts-as-rexs
   ;; A project switch can close the focused window, leaving none focused.
-  (is (hypr/focused-ours? {:kind :fake :focused nil :shown "2" :workspaces (atom {"0xa" "2"})} ["0xa"]))
-  (is (not (hypr/focused-ours? {:kind :fake :focused nil :shown "3" :workspaces (atom {"0xa" "2"})} ["0xa"]))
+  (is (place/focused-ours? {:kind :fake :focused nil :shown "2" :workspaces (atom {"0xa" "2"})} ["0xa"]))
+  (is (not (place/focused-ours? {:kind :fake :focused nil :shown "3" :workspaces (atom {"0xa" "2"})} ["0xa"]))
       "on another workspace with nothing focused, a join would pull the person over")
-  (is (not (hypr/focused-ours? {:kind :fake :focused "0xchrome" :shown "2" :workspaces (atom {"0xa" "2"})} ["0xa"]))))
-
-(deftest hyprland-runs-the-steps-in-one-batch
-  (let [lua (hypr/batch-lua [["window.move" {:workspace "2" :follow false :window "address:0xc"}]
-                             [:join "0xc" "0xa"] [:join "0xd" nil] [:order ["0xa" "0xc"]]
-                             ["focus" {:window "address:0xb"}]])]
-    (is (str/includes? lua "hl.dispatch(hl.dsp.window.move({ follow = false, window = \"address:0xc\", workspace = \"2\" }))"))
-    (is (str/includes? lua "join(\"0xc\", \"0xa\")"))
-    (is (str/includes? lua "join(\"0xd\", nil)"))
-    (is (str/includes? lua "order({ \"0xa\", \"0xc\" })"))
-    (is (str/includes? lua "focus(\"0xb\")") "a focus goes through the guard")
-    (is (str/starts-with? lua "local MINE = nil") "no windows given: the batch focuses (raise)")
-    (is (str/starts-with? (hypr/batch-lua [] ["0xa"]) "local MINE = { [\"0xa\"] = true }"))
-    (is (str/ends-with? (str/trim lua) "if #refused > 0 then error('rexg-refused ' .. table.concat(refused, ' ')) end"))))
-
-(defn- fake-group
-  "Hyprland's group as it acts on the steps: a join goes after the current
-  member, a focus makes a member current, move_window swaps it back, and
-  :order runs group-order-steps on the group as it is by then (batch-lua's
-  order), unless ORDER? is false."
-  [g ss & [order?]]
-  (doseq [s ss]
-    (if (= :order (first s))
-      (when-not (false? order?) (fake-group g (hypr/group-order-steps (:order @g) (second s))))
-      (swap! g (fn [{:keys [order cur] :as st}]
-                (let [[k a b] s]
-                  (cond (and (= :join k) (nil? b)) {:order [a] :cur 0}
-                        (= :join k) {:order (vec (concat (take (inc cur) order) [a] (drop (inc cur) order))) :cur (inc cur)}
-                        (= "focus" k) (let [i (.indexOf ^java.util.List order (subs (:window a) 8))]
-                                        (if (neg? i) st (assoc st :cur i)))
-                        (= "group.move_window" k)
-                        (let [j (if (:forward a) (mod (inc cur) (count order)) (mod (dec cur) (count order)))]
-                          {:order (assoc order cur (order j) j (order cur)) :cur j})
-                        :else st))))))
-  #{})
-
-(deftest the-group-bar-reads-in-tab-order
-  ;; T271: tab 2 made from tab 1, then tab 3 made while tab 1 was shown and
-  ;; tab 4 from tab 3. Hyprland joins each after the shown member, so its
-  ;; bar read 1 3 4 2 while mx.tab.select_N goes by Rex's order.
-  (let [g (atom nil)
-        tab (fn [n] {:id (str "w" n) :tiles [{:block (str "t" n)}]})
-        ws {"t1" "0x1" "t2" "0x2" "t3" "0x3" "t4" "0x4"}
-        v (fn [n active] {:session "s" :active (str "w" active) :windows (mapv tab (range 1 (inc n)))})
-        run (fn [wm]
-              (reset! g nil)
-              (reduce (fn [prev [n active]] (hypr/arrange wm (v n active) ws (str "t" active) prev))
-                      nil [[1 1] [2 2] [2 1] [3 3] [4 4]]))
-        order (fn [] (mapv (fn [w] (subs w 2)) (:order @g)))]
-    (with-redefs [hypr/workspaces (constantly (zipmap (vals ws) (repeat "2")))
-                  hypr/focused-window (constantly "0x1")
-                  hypr/run-steps! (fn [_ ss] (fake-group g ss))]
-      (testing "Hyprland's joins alone give the person's order"
-        (with-redefs [hypr/run-steps! (fn [_ ss] (fake-group g ss false))]
-          (run {:kind :hyprland})
-          (is (= ["1" "3" "4" "2"] (order)))))
-      (testing "the hub puts the group back in tab order"
-        (do
-          (run {:kind :hyprland})
-          (is (= ["1" "2" "3" "4"] (order)))
-          (is (= "0x4" (get-in @g [:order (:cur @g)])) "the active tab is shown")))
-      (testing "Alt+Space t L and t H (T293): a moved tab moves in the bar too"
-        (let [prev (run {:kind :hyprland})
-              moved (fn [ns active] {:session "s" :active (str "w" active) :windows (mapv tab ns)})
-              prev (hypr/arrange {:kind :hyprland} (moved [1 3 2 4] 2) ws "t2" prev)]
-          (is (= ["1" "3" "2" "4"] (order)))
-          (is (= "0x2" (get-in @g [:order (:cur @g)])) "the moved tab stays shown")
-          (hypr/arrange {:kind :hyprland} (moved [2 1 3 4] 2) ws "t2" prev)
-          (is (= ["2" "1" "3" "4"] (order))))))))
-
-(deftest group-order-steps-sort-any-order
-  (let [g (atom nil)]
-    (doseq [p [["a" "b" "c" "d"] ["d" "c" "b" "a"] ["b" "d" "a" "c"] ["a" "c" "d" "b"]]]
-      (reset! g {:order p :cur 0})
-      (fake-group g (hypr/group-order-steps p ["a" "b" "c" "d"]))
-      (is (= ["a" "b" "c" "d"] (:order @g)) (pr-str p)))
-    (is (empty? (hypr/group-order-steps ["a" "b"] ["a" "b"])) "in order: nothing sent")
-    (is (= "hl.dsp.group.move_window({ forward = false })" (hypr/lua ["group.move_window" {:forward false}])))))
-
-(deftest a-handover-keeps-the-group-and-focus-when-rex-had-it
-  ;; make refresh's rexg-panes handover (T218): every pane has a new window
-  ;; while the person is still in an old one. The old windows count as Rex's,
-  ;; so the new ones join the group and take the focus; Chrome's focus stays.
-  (let [old (set (vals wins))
-        prev (hypr/placement view wins "b")
-        new (into {} (for [[k v] wins] [k (str v "n")]))
-        run (fn [focused ours]
-              (let [joins (atom []) focus (atom [])]
-                (with-redefs [hypr/workspaces (constantly (zipmap (concat (vals wins) (vals new)) (repeat "2")))
-                              hypr/focused-window (constantly focused)
-                              hypr/run-steps! (fn [_ ss]
-                                                (swap! joins into (filter #(= :join (first %)) ss))
-                                                (swap! focus into (focuses ss)) #{})]
-                  (hypr/arrange {:kind :hyprland} view new "b" prev {:ours ours}))
-                [@joins @focus]))]
-    (let [[joins focus] (run "0xb" old)]
-      (is (= 3 (count joins)) "the new windows make the group again")
-      (is (= ["focus" {:window "address:0xbn"}] (last focus)) "the focus ends on the new window of Rex's focused pane"))
-    (let [[joins] (run "0xb" nil)]
-      (is (= [[:join "0xan" nil]] joins) "without the old windows counted, Rex looks unfocused and the joins wait"))
-    (let [[joins focus] (run "0xchrome" old)]
-      (is (= [[:join "0xan" nil]] joins) "Chrome had the focus: only the group's founding")
-      (is (empty? focus) "and Chrome keeps the focus"))))
+  (is (not (place/focused-ours? {:kind :fake :focused "0xchrome" :shown "2" :workspaces (atom {"0xa" "2"})} ["0xa"]))))
 
 (deftest a-refused-join-is-tried-again
-  (with-redefs [hypr/workspaces (constantly {})
-                hypr/run-steps! (fn [_ _] #{"0xc"})]
-    (let [pl (hypr/arrange {:kind :fake :log (atom [])} view wins "b" nil)]
+  (with-redefs [place/workspaces (constantly {})
+                place/run-steps! (fn [_ _] #{"0xc"})]
+    (let [pl (place/arrange {:kind :fake :log (atom [])} view wins "b" nil)]
       (is (= ["0xa" "0xb"] (:group pl)) "0xc stays out of the plan's group")
       (is (:retry (meta pl)) "and the hub is asked to place again"))))
 
 (deftest the-workspace-is-remembered-per-hub
   (let [dir (str (fs/create-temp-dir))]
-    (with-redefs [hypr/memory-file (constantly (str dir "/ghostty-rex/placement.edn"))]
-      (is (nil? (hypr/remembered "ghostty-rex")))
-      (hypr/remember! "ghostty-rex" {:workspace "2"})
-      (hypr/remember! "other" {:workspace "5"})
-      (is (= {:workspace "2"} (hypr/remembered "ghostty-rex")))
-      (is (= {:workspace "5"} (hypr/remembered "other"))))
+    (with-redefs [place/memory-file (constantly (str dir "/ghostty-rex/placement.edn"))]
+      (is (nil? (place/remembered "ghostty-rex")))
+      (place/remember! "ghostty-rex" {:workspace "2"})
+      (place/remember! "other" {:workspace "5"})
+      (is (= {:workspace "2"} (place/remembered "ghostty-rex")))
+      (is (= {:workspace "5"} (place/remembered "other"))))
     (fs/delete-tree dir)))
 
 (deftest vela-arrange-reconciles-and-retries-on-ipc-error
   (let [sent (atom [])
         v-wins {"a" "0x1" "b" "0x2" "b2" "0x3" "c" "0x4"}]
-    (with-redefs [hypr/workspaces (constantly {"0x1" "2" "0x2" "2" "0x3" "2" "0x4" "2"})
-                  hypr/focused-window (constantly "0x2")
-                  hypr/shown-workspace (constantly "2")
-                  hypr/vela-ctl (fn [expr] (swap! sent conj expr) ":ok")]
-      (let [pl (hypr/arrange {:kind :vela} view v-wins "b" nil {:remembered "2"})]
-        (is (= (hypr/placement view v-wins "b") pl))
+    (with-redefs [place/workspaces (constantly {"0x1" "2" "0x2" "2" "0x3" "2" "0x4" "2"})
+                  place/focused-window (constantly "0x2")
+                  place/shown-workspace (constantly "2")
+                  place/vela-ctl (fn [expr] (swap! sent conj expr) ":ok")]
+      (let [pl (place/arrange {:kind :vela} view v-wins "b" nil {:remembered "2"})]
+        (is (= (place/placement view v-wins "b") pl))
         (is (= "2" (:home (meta pl))))
         (is (false? (:retry (meta pl))))
         (is (= 1 (count @sent)))
         (is (str/includes? (first @sent) "vela.main/reconcile-rex!"))))
-    (with-redefs [hypr/workspaces (constantly {"0x1" "2"})
-                  hypr/focused-window (constantly "0x2")
-                  hypr/shown-workspace (constantly "2")
-                  hypr/vela-ctl (fn [_] (throw (ex-info "socket gone" {})))]
-      (let [pl (hypr/arrange {:kind :vela} view v-wins "b" nil {:remembered "2"})]
+    (with-redefs [place/workspaces (constantly {"0x1" "2"})
+                  place/focused-window (constantly "0x2")
+                  place/shown-workspace (constantly "2")
+                  place/vela-ctl (fn [_] (throw (ex-info "socket gone" {})))]
+      (let [pl (place/arrange {:kind :vela} view v-wins "b" nil {:remembered "2"})]
         (is (true? (:retry (meta pl))) "failed IPC asks the hub to retry")))))
 
 ;; ---- relay frames and titles ----

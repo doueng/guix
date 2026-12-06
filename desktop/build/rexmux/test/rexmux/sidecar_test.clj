@@ -128,8 +128,8 @@
     (is (= [] (rexmux.registry/key-conflicts registry)))
     (is (contains? registry :pane/term-nav-left))))
 
-(deftest spawned-helpers-are-found-on-hyprlands-path
-  ;; A window Hyprland opens has no ~/.local/bin on PATH, so a bare keyleader
+(deftest spawned-helpers-are-found-on-the-compositors-path
+  ;; A window the compositor opens has no ~/.local/bin on PATH, so a bare keyleader
   ;; (bare Ctrl+h/j/k/l, Ctrl+L in a shell) was not found (T207).
   (let [hypr "/gnu/profile/bin:/run/current-system/profile/bin"
         env (sc/spawn-env {"TERM_PROGRAM" "rex"} "unix:///tmp/r.sock" hypr)]
@@ -192,7 +192,7 @@
         (is (not-any? #(= :spawn (first %)) (:effects reply)))
         (is (= (into [(str stubs "/" (first argv))] (rest argv)) (:argv spec)) "found on the child's PATH, a test's stubs first")
         (is (= (merge env {"PATH" (str hypr ":" rexmux.commands/bin-dir) "REX_SERVER" "unix:///tmp/far.sock"}) (:env spec)))))
-    (testing "without stubs, the helpers resolve to desktop/bin, which Hyprland's PATH lacks"
+    (testing "without stubs, the helpers resolve to desktop/bin, which the compositor's PATH lacks"
       (let [[[spawn]] (invoke-spawns :bbh/say {:text "hi"} (dissoc ctx :server))
             spec (sc/spawn-spec config spawn "/run/current-system/profile/bin")]
         (is (= (str (babashka.fs/path rexmux.commands/bin-dir "bbh")) (first (:argv spec))))

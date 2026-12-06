@@ -203,7 +203,7 @@ class World:
 
     def do_vela_storm(self, ops):
         """Layout changes asked for over the shaped IPC path, each from its
-        own connection, the way hyprctl and rexg do."""
+        own connection, the way vela ctl and rexg do."""
         for op in ops:
             try:
                 ctl(self.ipc_shaped, VELA_OPS[op % len(VELA_OPS)], timeout=0.5)

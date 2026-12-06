@@ -176,7 +176,7 @@
 (def term-nav-commands
   "Bare Ctrl+h/j/k/l as in Herdr (config :term-nav true): keyleader term-nav
   gives the key to Vim, Emacs and friends, and otherwise moves focus, leaving
-  the window for Hyprland at the layout's edge."
+  the window for the compositor at the layout's edge."
   (vec (for [[d k] [["left" "h"] ["down" "j"] ["up" "k"] ["right" "l"]]]
          {:id (keyword "pane" (str "term-nav-" d)) :title (str "Panes: " d ", or the key to an editor")
           :category "pane" :source :local :keys [[(str "ctrl+" k)]] :needs #{:session-id :block-id}
@@ -240,7 +240,7 @@ Router sees it as [routed to T12 W3 from rex]."
                                              ;; With a test's helper port and claims.
                                              (mapcat (fn [[k v]] ["--env" (str k "=" v)]))
                                              (for [[k v] (sort (into {} env))
-                                                   :when (or (#{"WAYLAND_DISPLAY" "HYPRLAND_INSTANCE_SIGNATURE" "SWAYSOCK" "EXT_RELOAD_PORT"} k)
+                                                   :when (or (#{"WAYLAND_DISPLAY" "VELA_SOCKET" "SWAYSOCK" "EXT_RELOAD_PORT"} k)
                                                              (str/starts-with? k "REX_CHROME_"))]
                                                [k v]))
                               ;; Kept when rex-chrome ends, so a reboot's SIGTERM cannot

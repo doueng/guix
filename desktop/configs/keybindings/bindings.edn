@@ -1,16 +1,16 @@
 {:groups
  [{:id "w" :label "Windows"
-   :entries [{:id "h" :label "Focus left" :hypr ["CTRL ALT" "H" ["focus" {:direction "left"}]]}
-             {:id "j" :label "Focus down" :hypr ["CTRL ALT" "J" ["focus" {:direction "down"}]]}
-             {:id "k" :label "Focus up" :hypr ["CTRL ALT" "K" ["focus" {:direction "up"}]]}
-             {:id "l" :label "Focus right" :hypr ["CTRL ALT" "L" ["focus" {:direction "right"}]]}
-             {:id "H" :label "Move left" :hypr ["CTRL ALT SHIFT" "H" ["window.move" {:direction "left"}]]}
-             {:id "J" :label "Move down" :hypr ["CTRL ALT SHIFT" "J" ["window.move" {:direction "down"}]]}
-             {:id "K" :label "Move up" :hypr ["CTRL ALT SHIFT" "K" ["window.move" {:direction "up"}]]}
-             {:id "L" :label "Move right" :hypr ["CTRL ALT SHIFT" "L" ["window.move" {:direction "right"}]]}
-             {:id "f" :label "Fullscreen" :hypr ["CTRL ALT" "F" ["window.fullscreen"]]}
-             {:id "v" :label "Toggle floating" :hypr ["CTRL ALT" "V" ["window.float" {:action "toggle"}]]}
-             {:id "w" :label "Close window" :hypr ["ALT" "W" ["window.close"]]}
+   :entries [{:id "h" :label "Focus left" :bind ["CTRL ALT" "H" ["focus" {:direction "left"}]]}
+             {:id "j" :label "Focus down" :bind ["CTRL ALT" "J" ["focus" {:direction "down"}]]}
+             {:id "k" :label "Focus up" :bind ["CTRL ALT" "K" ["focus" {:direction "up"}]]}
+             {:id "l" :label "Focus right" :bind ["CTRL ALT" "L" ["focus" {:direction "right"}]]}
+             {:id "H" :label "Move left" :bind ["CTRL ALT SHIFT" "H" ["window.move" {:direction "left"}]]}
+             {:id "J" :label "Move down" :bind ["CTRL ALT SHIFT" "J" ["window.move" {:direction "down"}]]}
+             {:id "K" :label "Move up" :bind ["CTRL ALT SHIFT" "K" ["window.move" {:direction "up"}]]}
+             {:id "L" :label "Move right" :bind ["CTRL ALT SHIFT" "L" ["window.move" {:direction "right"}]]}
+             {:id "f" :label "Fullscreen" :bind ["CTRL ALT" "F" ["window.fullscreen"]]}
+             {:id "v" :label "Toggle floating" :bind ["CTRL ALT" "V" ["window.float" {:action "toggle"}]]}
+             {:id "w" :label "Close window" :bind ["ALT" "W" ["window.close"]]}
              {:id "p" :label "Pick a window, pane or editor window by hint" :chord "Cmd+F" :command ["~/.local/bin/winhint"]}]}
   {:id "s" :label "Workspaces" :workspace-digits true}
   {:id "a" :label "Applications"
@@ -23,7 +23,7 @@
              {:id "E" :label "Open Emacs" :command ["ghostty" "-e" "emacs"]}
              {:id "u" :label "Workspace 3" :chord "Cmd+Shift+U" :dispatch ["focus" {:workspace 3}]}
              {:id "h" :label "Terminal window (Rex)" :chord "Cmd+B" :command ["~/.local/bin/mux-terminal"]}
-             {:id "," :label "Edit hyprland.lua" :chord "Cmd+," :command ["ghostty" "nvim" "~/.config/hypr/hyprland.lua"]}
+             {:id "," :label "Edit vela config" :chord "Cmd+," :command ["ghostty" "-e" "tern" "~/.config/vela/init.clj"]}
              {:id "m" :label "Dictate with Hex: hold to talk" :chord "Cmd+M" :tip "Hold Cmd+M and speak; Hex pastes the text when you let go. Run hex for its settings and history."}
              {:id "M" :label "Agent voice: hold to talk to bbh" :chord "Cmd+Shift+M" :tip "Hold Cmd+Shift+M and speak. Nothing is pasted: the words go to the Router. Start with a thread handle, as in tee twelve, option two, send, to pick or send on that thread instead."}
              {:id "i" :label "Write to bbh's Router: C-n sends, Esc keeps the draft" :chord "Cmd+I" :command ["~/.local/bin/bbh-popup"]}
@@ -56,6 +56,4 @@
   {:id "p" :label "Power"
    :entries [{:id "s" :label "Suspend" :command ["loginctl" "suspend"] :confirm true}
              {:id "r" :label "Reboot" :command ["loginctl" "reboot"] :confirm true}
-             {:id "o" :label "Power off" :command ["loginctl" "poweroff"] :confirm true}]}
-  {:id "n" :label "Notifications"
-   :entries [{:id "e" :label "Dismiss Hyprland error" :command ["hyprctl" "seterror" "disable"]}]}]}
+             {:id "o" :label "Power off" :command ["loginctl" "poweroff"] :confirm true}]}]}

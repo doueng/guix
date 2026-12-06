@@ -11,14 +11,6 @@
  emit!
  [layer chord action source line]
  (println (str/join "\t" [layer chord action (str source ":" line)])))
-(def lua-bind
-  #"\s*(?:hl|keys)\.bind\(\"([^\"]+)\",\s*(hl\.dsp\.[\w.]+\((?:[^()]|\([^()]*\))*\)|[\w.]+(?:\([^()]*\))?).*")
-(defn hypr! []
-  (doseq [file ["desktop/configs/hypr/hyprland.lua" "desktop/configs/hypr/keybindings.lua"]
-          [ln l] (numbered (path file))
-          :let [[_ chord action] (re-matches lua-bind l)]
-          :when chord]
-    (emit! "hypr" chord action file ln)))
 (defn keyway!
   "Each app layer's remaps in remap.edn, which keyway applies."
   []
@@ -71,7 +63,7 @@
    (re-find #"\"/quit\"" l)
    (emit! "bbh terminal" "/quit" "quit" "main.clj" ln))))
 (def leader-contexts
-  {:desktop ["Cmd+Space" "generated hypr/leader.lua"]
+  {:desktop ["Cmd+Space" "keyleader through vela"]
    :rex ["Alt+Space" "the ghostty-rex sidecar reads leader.edn at start"]
    :idea ["Space" "IntelliJ actions the palette offers"]})
 
@@ -79,7 +71,7 @@
   (or (when-let [d (:nav b)] (str "focus " d ", falls through to the next layer"))
       (case context
         :desktop (or (some->> (:desktop-command b) (str/join " "))
-                     (if (keyword? (:desktop b)) (name (:desktop b)) ((resolve 'hypr.dispatch/lua) (:desktop b))))
+                     (if (keyword? (:desktop b)) (name (:desktop b)) (pr-str (:desktop b))))
         :rex (let [r (:rex b)] (if (keyword? r) (str (namespace r) "/" (name r)) (pr-str r)))
         (get b context))))
 
@@ -103,4 +95,4 @@
     (when-let [[_ chord action] (re-matches #"map\s+(\S+)\s+(.+)" line)]
       (emit! "vimium" chord action "vimium/keybindings.txt" ln))))
 
-(doseq [f [hypr! keyway! ghostty! bbh-terminal! vimium! leader!]] (f))
+(doseq [f [keyway! ghostty! bbh-terminal! vimium! leader!]] (f))

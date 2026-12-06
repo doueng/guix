@@ -4,7 +4,7 @@
             [clojure.string :as str]))
 (load-file "desktop/bin/keyguide")
 (load-file "desktop/bin/keyleader")
-(require '[hypr.dispatch :as hypr])
+(require '[vela-ipc :as vela])
 
 ;; This checkout's tables, not the ones linked into ~/.config.
 (alter-var-root #'keyleader/config-path (constantly (constantly "desktop/configs/keybindings/leader.edn")))
@@ -16,7 +16,7 @@
     (with-redefs [keylog/log! (fn [& _] nil)
                   keyleader/spawn! (fn [argv] (swap! ran conj argv))
                   keyleader/run! (fn [argv & _] (swap! ran conj (vec argv)) "")
-                  hypr/dispatch! (fn [d] (swap! ran conj d))
+                  vela/dispatch! (fn [d] (swap! ran conj d))
                   keyguide/execute! (fn [argv] (swap! ran conj argv))]
       (doseq [label @answers]
         (keyleader/run-desktop-entry! leader-grammar
@@ -30,19 +30,6 @@
   (is (= [["~/.local/bin/custom-launcher"]] (palette-run ["Find file, launch app or switch workspace"])))
   (is (not-any? #(= "leader:w h" (:value %)) (keyleader/desktop-entries leader-grammar))
       "the leader's focus moves are left out; the guide's Ctrl+Alt chords teach them"))
-
-(deftest hyprland-drift-reports-missing-and-unexpected-binds
-  (let [expected (keyleader/expected-binds leader-grammar)
-        bind (fn [[submap modmask key]] {:submap submap :modmask modmask :key (str/upper-case key)
-                                         :catch_all (= "catchall" key)})
-        loaded (map bind expected)
-        unrelated {:submap "" :modmask 64 :key "Q"}]
-    (is (contains? expected ["local-chrome-t" 8 "n"]) "keys also bind with Alt still held")
-    (is (nil? (keyleader/hypr-drift expected (keyleader/live-binds (cons unrelated loaded)))))
-    (is (= {:missing [["local-chrome-t" 0 "n"]] :unexpected [["local-chrome-t" 0 "z"]]}
-           (keyleader/hypr-drift expected
-                                 (keyleader/live-binds (cons (bind ["local-chrome-t" 0 "z"])
-                                                             (remove #(= (bind ["local-chrome-t" 0 "n"]) %) loaded))))))))
 
 (deftest grammar-rejects-invalid-actions
   (doseq [[why b] [["direction" {:keys ["w" "h"] :label "x" :nav "sideways"}]

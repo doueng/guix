@@ -103,7 +103,7 @@
                 (pr-str {:keyway args :active (active s sid) :want (get ids (dec want)) :focused (:title (focused))}))))))
 
 (defn- moves!
-  "Alt+Space t H and t L (T293): Hyprland's leader submap runs rex -C
+  "Alt+Space t H and t L (T293): the Rex leader tree runs rex -C
   ghostty-rex do mx.leader.t_shift_h or t_shift_l, which must move the shown
   tab one place in Rex's order, keep it shown, and leave the windows' tab
   numbers in order: the moved tab's window is numbered by its new place."
@@ -131,7 +131,7 @@
 (defn- focus-trace!
   "Record sway's window focus events on the test display, in order, into
   an atom; returns [atom stop!]. Read from sway's IPC socket itself, as
-  rexg.hypr/events! does: swaymsg -m holds its events in a pipe's buffer."
+  rexg.place/events! does: swaymsg -m holds its events in a pipe's buffer."
   []
   (let [sock (str/trim (:out (in-display "printenv" "SWAYSOCK")))
         ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of sock))
@@ -178,7 +178,7 @@
   (let [bin (str root "/mux-tab-bin")]
     (fs/create-dirs bin)
     (when-not (fs/exists? (str bin "/rex")) (fs/create-sym-link (str bin "/rex") (:bin s)))
-    (apply in-display "env" "-u" "HYPRLAND_INSTANCE_SIGNATURE"
+    (apply in-display "env" "-u" "VELA_SOCKET"
            (str "PATH=" bin ":" (System/getenv "PATH")) (str "REX_SERVER=" (:address s))
            "GHOSTTY_REX_WM=sway" (str "GHOSTTY_REX_WINDOWS_SOCKET=" root "/hub.sock")
            [(str (fs/which "bb")) (str checkout "/desktop/bin/mux-tab") (str n)])))

@@ -4,7 +4,7 @@
 ;;
 ;; T216: a service that read %user-log-dir without importing (shepherd
 ;; support) made shepherd.conf die with "Unbound variable", so no user
-;; service (dbus, pipewire) started and Hyprland exited back to the greeter.
+;; service (dbus, pipewire) started and the session exited back to the greeter.
 ;;
 ;; Usage: bb desktop/build/home/check-shepherd.bb PATH...
 ;; PATH is a Home (it has on-first-login) or a system, whose closure is

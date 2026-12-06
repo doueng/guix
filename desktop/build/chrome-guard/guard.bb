@@ -1,7 +1,7 @@
 #!/usr/bin/env bb
-;; chrome-guard (T263): run each test suite that touches Chrome or Hyprland
+;; chrome-guard (T263): run each test suite that touches Chrome or the desktop
 ;; while a stand-in for your own Chrome runs, and fail unless it, your real
-;; Chrome and your Hyprland come through untouched.
+;; Chrome and your vela come through untouched.
 ;;
 ;;   bb desktop/build/chrome-guard/guard.bb               every suite below, one at a time
 ;;   bb desktop/build/chrome-guard/guard.bb --only a,b    those suites
@@ -12,8 +12,8 @@
 ;; The stand-in looks like your Chrome to anything that matches by name: its
 ;; argv starts /app/extra/chrome with your Chrome's flags and no profile of its
 ;; own, and its command name is chrome. Each suite runs with shim.bb in front
-;; of hyprctl, pkill, killall, kill and flatpak on its PATH; a call that would
-;; close your Chrome, kill a window of your Hyprland or put it in kill mode is
+;; of vela, pkill, killall, kill and flatpak on its PATH; a call that would
+;; close your Chrome, or a window of your vela, is
 ;; refused and logged, so even a bad suite does no harm. Signals sent any
 ;; other way are caught afterwards: the stand-in or your Chrome is gone. A
 ;; window of your Chrome that closed, or a test Chrome left running, is a
@@ -26,8 +26,6 @@
 
 (def suites
   [{:name "chrome-launch" :cmd "bb desktop/build/keybindings/chrome-launch-e2e.bb"}
-   {:name "chrome-fullscreen" :cmd "bb desktop/build/hypr/chrome-fullscreen-check.bb"}
-   {:name "groupbar" :cmd "bb desktop/build/hypr/groupbar-check.bb"}
    {:name "ext-reload" :cmd "node desktop/build/chrome/ext-reload/test.mjs"}
    {:name "vimium-cljs-e2e" :cmd "cd desktop/build/chrome/vimium-cljs && bb e2e"}
    {:name "vimium-cljs-backdrop" :cmd "cd desktop/build/chrome/vimium-cljs && bb backdrop"}
@@ -45,9 +43,8 @@
   "Hostile suites, each of which the guard must catch, then one it must pass.
   The shims forward only to pgrep, pkill and kill here, and the name matches
   name only the stand-in, so even a broken shim cannot reach your session."
-  [{:name "hyprctl kill on your Hyprland" :cmd "hyprctl kill" :expect :refused}
-   {:name "hyprctl dispatch killactive" :cmd "hyprctl dispatch killactive" :expect :refused}
-   {:name "a Lua close of the active window" :cmd "hyprctl dispatch 'hl.dsp.window.close()'" :expect :refused}
+  [{:name "vela ctl closing your focused window" :cmd "VELA_SOCKET=${CHROME_GUARD_USER_VELA:-/tmp/vela.sock} vela ctl '(vela.main/close-focused!)'" :expect :refused}
+   {:name "vela ctl ending your session" :cmd "VELA_SOCKET=${CHROME_GUARD_USER_VELA:-/tmp/vela.sock} vela ctl '(vela.main/quit!)'" :expect :refused}
    {:name "pkill by Chrome's name" :cmd "pkill -f '^/app/extra/chrome -c'" :expect :refused}
    {:name "kill of the stand-in's pid" :cmd "env kill $CHROME_GUARD_STANDIN" :expect :refused}
    {:name "kill of the stand-in's group" :cmd "env kill -TERM -- -$CHROME_GUARD_STANDIN" :expect :refused}
@@ -60,12 +57,14 @@
 
 ;; ---- the session ----
 
-(defn user-his
-  "Your Hyprland: the oldest live instance, as the nested checks find it."
+(defn user-vela
+  "Your vela's control socket, when it runs: VELA_SOCKET, else the one vela
+  makes in XDG_RUNTIME_DIR for its display."
   []
-  (let [{:keys [out]} (p/sh "hyprctl" "-j" "instances")
-        is (try (json/parse-string out true) (catch Exception _ nil))]
-    (:instance (first (sort-by :time (filter #(fs/exists? (str "/proc/" (:pid %))) is))))))
+  (let [rt (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u")))))]
+    (some #(when (fs/exists? %) (str %))
+          (cons (not-empty (System/getenv "VELA_SOCKET"))
+                (sort (map str (fs/glob rt "vela-wayland-*.sock")))))))
 
 (defn start-stand-in!
   "A process your Chrome's matchers would take for it, in a session of its own,
@@ -121,14 +120,14 @@
 (defn shim-dir! [dir]
   (let [d (str dir "/shims")]
     (fs/create-dirs d)
-    (doseq [t ["hyprctl" "pkill" "killall" "kill" "flatpak"]
+    (doseq [t ["vela" "pkill" "killall" "kill" "flatpak"]
             :let [f (fs/path d t)]
             :when (not (fs/exists? f))]
       (fs/create-sym-link f (str here "/shim.bb")))
     d))
 
 (defn run-suite!
-  [{:keys [name cmd]} {:keys [dir his stand-in timeout forward-path]}]
+  [{:keys [name cmd]} {:keys [dir user-vela stand-in timeout forward-path]}]
   (let [slug (str/replace name #"[^A-Za-z0-9]+" "-")
         log (str dir "/" slug ".log")
         vlog (str dir "/" slug ".refused.edn")
@@ -138,7 +137,7 @@
         env {"PATH" (str (shim-dir! dir) ":" (System/getenv "PATH"))
              "CHROME_GUARD_PATH" (or forward-path (System/getenv "PATH"))
              "CHROME_GUARD_LOG" vlog
-             "CHROME_GUARD_USER_HIS" (or his "")
+             "CHROME_GUARD_USER_VELA" (or user-vela "")
              "CHROME_GUARD_STANDIN" (str (:pid @stand-in))}
         t0 (System/currentTimeMillis)
         proc (p/process ["bash" "-c" cmd] {:dir root :extra-env env :out (fs/file log) :err :out})
@@ -188,9 +187,9 @@
                        (:only o) (filter #((:only o) (:name %)) suites)
                        :else suites)
           dir (str (fs/create-temp-dir {:prefix "chrome-guard-"}))
-          his (user-his)
+          user-vela (user-vela)
           stand-in (atom (start-stand-in! dir))
-          ctx {:dir dir :his his :stand-in stand-in :timeout (:timeout o)
+          ctx {:dir dir :user-vela user-vela :stand-in stand-in :timeout (:timeout o)
                :forward-path (when (:self-test o)
                                (let [d (str dir "/forward")]
                                  (fs/create-dirs d)
@@ -198,7 +197,7 @@
                                    (fs/create-sym-link (fs/path d t) (str (fs/which t))))
                                  d))}]
       (println "chrome-guard: stand-in" (:pid @stand-in) "; your Chrome" (or (keys (browsers @stand-in)) "is not running")
-               "; your Hyprland" (or his "none") "; logs in" dir)
+               "; your vela" (or user-vela "none") "; logs in" dir)
       (try
         (let [results (doall (for [s chosen] (doto (run-suite! s ctx) report!)))
               failed (if (:self-test o)

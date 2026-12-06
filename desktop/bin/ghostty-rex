@@ -10,7 +10,7 @@
 ;;   ghostty-rex pane ARGS    that pane in this terminal.
 ;;   ghostty-rex windows ARGS the windows mode's hub (T225): a window per
 ;;                            pane, drawn by rexg-panes (or Ghostty, config.edn's
-;;                            :panes), Hyprland the layout; when it runs,
+;;                            :panes), vela the layout; when it runs,
 ;;                            reopen closed pane windows instead.
 ;;   ghostty-rex mode [M]     show or set which a bare ghostty-rex starts:
 ;;                            windows (config.edn's default) or window.
@@ -29,7 +29,7 @@
 
 (defn fail! [msg]
   (binding [*out* *err*] (println msg))
-  (try (p/shell {:continue true :out :string :err :string} "hyprctl" "notify" "3" "30000" "0" msg)
+  (try (p/shell {:continue true :out :string :err :string} "notify-send" "-u" "critical" "ghostty-rex" msg)
        (catch Exception _))
   (System/exit 1))
 
@@ -81,7 +81,7 @@
 
 (def modes
   {"window" "one Ghostty window that draws every pane, with the bar and overlays (rexg-render)"
-   "windows" "a window per pane, drawn by rexg-panes, Hyprland tiling them, tabs a Hyprland group (T225)"})
+   "windows" "a window per pane, drawn by rexg-panes, vela tiling them, tabs a vela tab bar (T225)"})
 
 (defn mode-file []
   (str (fs/path (or (System/getenv "XDG_STATE_HOME") (str (fs/home) "/.local/state")) "ghostty-rex" "mode")))

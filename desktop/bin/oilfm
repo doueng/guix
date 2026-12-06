@@ -4,7 +4,7 @@
   (when-not (fs/executable? bin)
     (let [msg (str "oilfm is not built (" bin " is missing): run make build NAME=oilfm")]
       (binding [*out* *err*] (println msg))
-      (try (p/shell {:continue true :out :string :err :string} "hyprctl" "notify" "3" "10000" "0" msg)
+      (try (p/shell {:continue true :out :string :err :string} "notify-send" "oilfm" msg)
            (catch Exception _))
       (System/exit 1)))
   (apply p/exec bin *command-line-args*))

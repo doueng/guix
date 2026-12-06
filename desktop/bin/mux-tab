@@ -3,7 +3,8 @@
 ;; Rex as it was left: focus the ghostty-rex window, or in windows mode (T225),
 ;; where each pane is a window, the window of Rex's focused pane, without
 ;; changing its tab (T301). Open Rex when there is none. From Rex, show tab N.
-;; Runs under Hyprland, and under sway for the hidden test display.
+;; Runs under vela, and under sway: the hidden test display and the fallback
+;; session.
 
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
@@ -11,33 +12,15 @@
 
 (require '[babashka.process :as p]
          '[cheshire.core :as json]
-         '[clojure.string :as str]
-         '[hypr.dispatch :as hypr]
-         '[mux])
+         '[mux]
+         '[vela-ipc :as vela])
 
 (defn sway?
-  "Under sway: the hidden test display, where GHOSTTY_REX_WM=sway as for the hub."
+  "Under sway (the hidden test display, where GHOSTTY_REX_WM=sway as for the
+  hub, or the fallback session); else vela."
   []
   (or (= "sway" (System/getenv "GHOSTTY_REX_WM"))
-      (and (System/getenv "SWAYSOCK") (not (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")))))
-
-(defn vela?
-  "Under vela: VELA_SOCKET set (or GHOSTTY_REX_WM=vela), without Hyprland."
-  []
-  (or (= "vela" (System/getenv "GHOSTTY_REX_WM"))
-      (and (not-empty (System/getenv "VELA_SOCKET"))
-           (not (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")))))
-
-(defn- vela-bin []
-  (or (some-> (fs/which "vela") str)
-      (first (filter fs/executable?
-                     ["/run/current-system/profile/bin/vela"
-                      (str (fs/expand-home "~/.guix-home/profile/bin/vela"))]))
-      "vela"))
-
-(defn- vela-id [address]
-  (when-let [[_ hex] (re-find #"0x([0-9a-fA-F]+)" (str address))]
-    (Long/parseLong hex 16)))
+      (and (System/getenv "SWAYSOCK") (not= "vela" (System/getenv "GHOSTTY_REX_WM")))))
 
 (defn- run-json [argv]
   (let [{:keys [exit out err]} @(p/process argv {:out :string :err :string})]
@@ -47,8 +30,8 @@
 
 (defn windows
   "Every window as {:class :address :title :focused :history}; :history is
-  Hyprland's focusHistoryID (0 the focused one, then the ones before), nil
-  under sway."
+  vela's focusHistoryID (0 the focused one, then the others), nil under
+  sway."
   []
   (cond
     (sway?)
@@ -56,25 +39,16 @@
           :when (:app_id n)]
       {:class (:app_id n) :address (str (:id n)) :title (:name n) :focused (boolean (:focused n))})
 
-    (vela?)
-    (let [vb (vela-bin)
-          active (:address (run-json [vb "ctl" "[:hyprctl \"activewindow\"]"]))]
-      (for [c (run-json [vb "ctl" "[:hyprctl \"clients\"]"])]
-        {:class (:class c) :address (:address c) :title (:title c) :focused (= active (:address c))
-         :history (:focusHistoryID c) :special false}))
-
     :else
-    (let [active (:address (run-json ["hyprctl" "activewindow" "-j"]))]
-      (for [c (run-json ["hyprctl" "clients" "-j"])]
+    (let [active (:address (vela/active-window))]
+      (for [c (vela/clients)]
         {:class (:class c) :address (:address c) :title (:title c) :focused (= active (:address c))
-         :history (:focusHistoryID c) :special (str/starts-with? (str (get-in c [:workspace :name])) "special")}))))
+         :history (:focusHistoryID c) :special false}))))
 
 (defn focus! [address]
   (cond
     (sway?) @(p/process ["swaymsg" (str "[con_id=" address "] focus")] {:out :string :err :string})
-    (vela?) (when-let [id (vela-id address)]
-              @(p/process [(vela-bin) "ctl" (str "(vela.main/focus! " id ")")] {:out :string :err :string}))
-    :else (hypr/dispatch! ["focus" {:window (str "address:" address)}])))
+    :else (vela/focus! address)))
 
 (defn focus-tab!
   "ghostty-rex declares mx.tab.select_N and performs it for rex do."
@@ -119,10 +93,10 @@
         (nil? target)
         ;; Asked for by a key: the windows mode's hub focuses Rex once it is
         ;; up, wherever it remembered Rex was (rexg.hypr).
-        (if (vela?)
-          @(p/process [(vela-bin) "ctl" "(vela.default/spawn! \"sh\" \"-c\" \"GHOSTTY_REX_FOCUS=1 ~/.local/bin/mux-terminal\")"]
-                      {:out :string :err :string})
-          (hypr/dispatch! ["exec_cmd" "GHOSTTY_REX_FOCUS=1 ~/.local/bin/mux-terminal"]))
+        (let [cmd "GHOSTTY_REX_FOCUS=1 ~/.local/bin/mux-terminal"]
+          (if (sway?)
+            @(p/process ["swaymsg" "exec" cmd] {:out :string :err :string})
+            (vela/spawn! "sh" "-c" cmd)))
 
         (= (:address active) (:address target))
         (focus-tab! tab)

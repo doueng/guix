@@ -14,7 +14,12 @@
                     :blur-offset 2.0
                     :radius 11.0})
 
-;; App launcher entries (matches desktop/bin/custom-launcher).
+;; The wallpaper, linked into ~/.config/vela by desktop/stow-home.
+(let [wallpaper (str (System/getenv "HOME") "/.config/vela/wallpaper.jpg")]
+  (when (fs/exists? wallpaper)
+    (core/load-wallpaper! wallpaper)))
+
+;; App launcher entries (desktop/bin/custom-launcher opens them).
 (def ^:private home (or (System/getenv "HOME") (System/getProperty "user.home")))
 
 (defn- executable [name]

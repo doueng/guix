@@ -6,7 +6,7 @@
 ;;   stale            the stale components, with why and the fix, then the fresh ones
 ;;   stale --all      every component in a table
 ;;   stale refresh    run every fix that is safe unattended, then list what needs you
-;;   stale refresh ID...  only the rows whose id starts with one of the IDs, as dusk:
+;;   stale refresh ID...  only the rows whose id starts with one of the IDs, as tern:
 ;;   stale --edn      the facts and rows, for debugging
 (require '[babashka.classpath :as classpath]
          '[bencode.core :as bencode]
@@ -76,7 +76,7 @@
                      (or (get-in r [:fix :cmd]) "")))))
 
 (defn respawn!
-  "Stop PID, if any, and start ARGV detached in the Hyprland session; fail unless
+  "Stop PID, if any, and start ARGV detached in the vela session; fail unless
   it still runs two seconds later."
   [pid argv]
   (let [argv (mapv #(str/replace-first % #"^~/" (str (System/getenv "HOME") "/")) argv)
@@ -85,8 +85,8 @@
     (when pid
       (run ["kill" (str pid)])
       (loop [n 0] (when (and (< n 30) (fs/exists? (str "/proc/" pid))) (Thread/sleep 100) (recur (inc n)))))
-    (if-not (get env "HYPRLAND_INSTANCE_SIGNATURE")
-      {:exit 1 :err "no live Hyprland session to start it in"}
+    (if-not (get env "WAYLAND_DISPLAY")
+      {:exit 1 :err "no live vela session to start it in"}
       (do @(p/process (into ["setsid" "-f"] argv) {:extra-env env :out :discard :err :discard :in ""})
           (Thread/sleep 2000)
           (if (seq (remove (disj before (str pid)) (running)))
@@ -180,72 +180,9 @@
     (loop [] (or (try (pred) (catch Exception _ nil))
                  (when (< (System/currentTimeMillis) end) (Thread/sleep 50) (recur))))))
 
-(defn dusk-msg
-  "Ask the Dusk on the session ENV (its WAYLAND_DISPLAY names its socket) through
-  BIN, its binary or launcher; {:exit :out :err}. The timeout keeps a stuck bb from
-  stalling the refresh."
-  [bin env & args]
-  (run (into ["timeout" "30" bin "msg"] args) {:extra-env (select-keys env ["WAYLAND_DISPLAY" "XDG_RUNTIME_DIR"])}))
-
 (defn- exe-of [pid]
   (some-> (try (str (fs/read-link (str "/proc/" pid "/exe"))) (catch Exception _ nil))
           (str/replace #" \(deleted\)$" "")))
-
-(defn- dusk-ready?
-  "Whether the Dusk on ENV answers and its bb has loaded the shell config."
-  [bin env]
-  (= "true" (str/trim (:out (dusk-msg bin env "eval" "(boolean (find-ns 'config))")))))
-
-(defn- dusk-runtime-of [core-pid]
-  (some #(when (and (= core-pid (:ppid %)) (stale/dusk-runtime? %)) (:pid %)) (collect/procs ctx)))
-
-(defn dusk-restart-runtime!
-  "Stop Dusk's bb; its core starts a new one, which loads the shell config and
-  follows Hyprland again. The core keeps its surfaces meanwhile."
-  [core-pid rt-pid]
-  (let [env (proc-env core-pid) t0 (System/currentTimeMillis)]
-    (run ["kill" (str rt-pid)])
-    (if (wait-until 15000 #(let [new (dusk-runtime-of core-pid)] (and new (not= new rt-pid) (dusk-ready? (exe-of core-pid) env))))
-      {:exit 0 :out (str "its new bb took over in " (- (System/currentTimeMillis) t0) " ms")}
-      {:exit 1 :err "Dusk's core did not start a new bb within 15 s"})))
-
-(defn dusk-reload!
-  "Reload FILES (repo paths) in the bb of the Dusk core CORE-PID, over its IPC."
-  [core-pid files]
-  (let [env (proc-env core-pid)
-        code (str "(load-file " (pr-str (str repo "/desktop/lib/dusk/reload.clj")) ") "
-                  "(dusk.reload/reload! " (pr-str repo) " '" (pr-str (vec files)) ")")
-        r (dusk-msg (exe-of core-pid) env "eval" code)]
-    (cond (not (zero? (:exit r))) r
-          (str/includes? (:out r) ":restart") (dusk-restart-runtime! core-pid (dusk-runtime-of core-pid))
-          :else r)))
-
-(defn dusk-start!
-  "Start Dusk detached with ARGV, CWD and ENV, its output in the stamps directory's
-  dusk.log; wait until its bb has loaded the config."
-  [argv cwd env]
-  (let [log (str (:stamps ctx) "/dusk.log")]
-    (fs/create-dirs (:stamps ctx))
-    @(p/process (into ["setsid" "-f"] argv) (cond-> {:env env :out :append :out-file (fs/file log) :err :append :err-file (fs/file log) :in ""}
-                                                 cwd (assoc :dir cwd)))
-    (if (wait-until 15000 #(dusk-ready? (first argv) env))
-      {:exit 0}
-      {:exit 1 :err (str "Dusk did not answer within 15 s (" log "): " (str/join " " argv))})))
-
-(defn dusk-restart-core!
-  "Stop the Dusk core PID and start it again with its own arguments, directory
-  and environment, so a nested or test Dusk comes back as it was."
-  [pid]
-  (let [argv (proc-argv pid)
-        env (proc-env pid)
-        cwd (try (str (fs/read-link (str "/proc/" pid "/cwd"))) (catch Exception _ nil))]
-    (if (empty? argv)
-      {:exit 1 :err (str "no Dusk with pid " pid)}
-      (do (run ["kill" (str pid)])
-          (if-not (wait-until 3000 #(not (alive? pid)))
-            {:exit 1 :err (str "Dusk " pid " did not exit")}
-            ;; Its argv0 names the binary itself, which make build NAME=dusk replaced.
-            (dusk-start! argv cwd env))))))
 
 (def tern-asked (atom {}))
 
@@ -306,7 +243,6 @@
                              cmd (fn [action] (if (= scope :system) ["sudo" "-n" herd-bin action name] ["herd" action name]))
                              r (run (cmd "enable"))]
                          (if (zero? (:exit r)) (run (cmd "start")) r))
-    :hyprctl (run (into ["hyprctl"] args) {:extra-env env})
     :bin (run (into [(str repo "/desktop/bin/" (first args))] (rest args)) {:extra-env env})
     :sh (run (vec args) {:extra-env env})
     :respawn (respawn! (first args) (second args))
@@ -323,13 +259,7 @@
     :router-restart (request-router-restart! (first args))
     :kill (apply kill-leftover! args)
     :tern-restart (tern-restart! (first args))
-    :tern-reload (tern-reload! (first args))
-    :dusk-reload (apply dusk-reload! args)
-    :dusk-restart-runtime (apply dusk-restart-runtime! args)
-    :dusk-restart-core (apply dusk-restart-core! args)
-    :dusk-start (if-not (get env "HYPRLAND_INSTANCE_SIGNATURE")
-                  {:exit 1 :err "no live Hyprland session to start it in"}
-                  (dusk-start! [(str (System/getenv "HOME") "/.local/bin/dusk")] nil (merge (into {} (System/getenv)) env)))))
+    :tern-reload (tern-reload! (first args))))
 
 (def only
   "Row id prefixes stale refresh ID... limits itself to, or nil for every row."

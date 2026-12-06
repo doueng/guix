@@ -3,11 +3,9 @@
 ## Apply desktop changes
 
 1. Run `bb desktop/stow-home` from the repository root.
-2. Run `hyprctl reload`.
-3. Run `hyprctl configerrors` and confirm that the output is empty.
-4. Reload Ghostty's configuration with Ctrl+Alt+Shift+R.
-5. Reload the ghostty-rex client with `make refresh`.
-6. Start the which-key panel listener once with `setsid -f ~/.local/bin/keyleader listen`. Hyprland starts it at later logins. A second copy exits immediately.
+2. Save `~/.config/vela/init.clj` (Super+Comma opens it) if vela's bindings changed; vela reloads it on save.
+3. Reload Ghostty's configuration with Ctrl+Alt+Shift+R.
+4. Reload the ghostty-rex client with `make refresh`.
 
 A change to `remap.edn` needs `keyway reload`.
 
@@ -16,26 +14,22 @@ A change to `remap.edn` needs `keyway reload`.
 1. Edit `desktop/configs/keybindings/leader.edn`. Give the entry an action for each context that should have it.
 2. Run `bb desktop/build/keybindings/generate.bb` from the repository root.
 3. Run `make test ONLY=keybindings`.
-4. Run `bb desktop/stow-home` if the change added a file, then `hyprctl reload` and `make refresh`.
+4. Run `bb desktop/stow-home` if the change added a file, then `make refresh`.
 
 The ghostty-rex leader, the desktop hints, and the palette, including its IntelliJ rows, read `leader.edn` at run time.
-Hyprland only runs the keys compiled into `hypr/leader.lua`. Until you regenerate and reload, the palette can list a sequence that Hyprland does not bind.
-Run `keyleader --verify-hypr` after `hyprctl reload`. It fails when Hyprland's loaded leader binds differ from `leader.edn`.
 
 ## Add a direct desktop shortcut
 
-1. Edit `desktop/configs/keybindings/bindings.edn`.
-2. Run `bb desktop/build/keybindings/generate.bb` from the repository root. It rewrites `hypr/keybindings.lua`.
-
+1. Bind it in `desktop/configs/vela/init.clj` (`keys/register-bind` on `vela.main/keyreg`); vela reloads the file on save.
+2. List it for Cmd+/ in `desktop/configs/keybindings/bindings.edn`, then run `bb desktop/build/keybindings/generate.bb` from the repository root.
 3. Run `make test ONLY=keybindings`.
-4. Run `hyprctl reload`.
 
 Use `keyguide --list` for a terminal reference.
 The existing inventory command also includes native application bindings.
 
 ## Add an application layer
 
-1. Focus the application and read its class from `hyprctl -j activewindow`.
+1. Focus the application and read its class from `vela ctl '[:hyprctl "activewindow"]'`.
 2. Map the class to an app name in `:apps` of `desktop/configs/keybindings/remap.edn`, like `:intellij`.
 3. For each Cmd key whose chord differs there, give that key's action in the `:cmd` layer an `[:app {:name ACTION} DEFAULT]` case. The app is read when the key is pressed, so Cmd held across a focus change still uses the app it was pressed in.
 4. Add a case for each changed chord to `desktop/build/keyway/chords.bb`, then run `cd desktop/build/keyway && bb check`, which replays every case through `keyway sim`.
@@ -62,10 +56,8 @@ Vimium cannot run on Chrome internal pages or the Chrome Web Store.
 
 ## Run verification
 
-Run `make test ONLY=keybindings` for the generated files, Hyprland's config, and the leader, palette, hint and keylog tests.
+Run `make test ONLY=keybindings` for the generated files and the leader, palette, hint and keylog tests.
 Run `ghostty +validate-config` after Ghostty changes.
-Run `bb desktop/build/keybindings/verify.bb` to exercise Ctrl+Alt+0, Cmd+Space, Cmd+/, Escape and Alt+Space through keyway on the live desktop.
-That check temporarily changes workspaces, enters the desktop leader with Cmd+Space, opens the guide with Cmd+/, sends Alt+Space to the Rex window, and restores the original workspace.
-Run `bb desktop/build/keybindings/hypr-nested.bb` to load `hypr/hyprland.lua` in a nested Hyprland and type the leader, Ctrl+Alt and Cmd+Space keys into it with wtype. The nested window stays on a hidden special workspace, so it does not take focus.
+Run `cd desktop/build/ghostty-rex && bb verify:hints` to check vela's window hints over Rex panes in a nested vela on the hidden display (`test/rexg/nested_vela.clj` starts one for any test).
 
 `desktop/build/keybindings/decisions.tsv` records this implementation's decisions and verification gaps.

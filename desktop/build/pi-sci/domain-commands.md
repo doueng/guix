@@ -102,7 +102,7 @@ Search and filesystem operations accept `:cwd` and `:timeout_ms`. They reject me
 
 `make/run` takes a target string, vector, or map with `:targets`. Options include `:file`, `:jobs`, `:variables`, and lower-level `:args`. `make/dry-run` accepts targets/file. `make/targets` reads the Make database with built-in rules disabled and returns explicit target names. Evaluation can execute Makefile shell expressions even when recipes are not run. Version returns textual output.
 
-`repo/check`, `repo/system-build`, `repo/home-build`, `repo/pi-sci-build`, `repo/pi-sci-test`, `repo/dusk-build`, and `repo/dusk-test` select verified targets in this Guix checkout. They reject unrelated working directories, validate the checkout marker, and execute at its root. `:dry_run` supports inspection. No ambiguous generic build/test action, stow, activation, or pull action is exposed.
+`repo/check`, `repo/system-build`, `repo/home-build`, `repo/pi-sci-build`, and `repo/pi-sci-test` select verified targets in this Guix checkout. They reject unrelated working directories, validate the checkout marker, and execute at its root. `:dry_run` supports inspection. No ambiguous generic build/test action, stow, activation, or pull action is exposed.
 
 ## Command results and lifecycle
 

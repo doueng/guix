@@ -30,7 +30,7 @@
         "(^|[\\s;&|(])("
         "bb\\s+(test(:[\\w-]+)?|verify:quint(-mc)?|eval:(replay|fork|tools|contracts|review|judge|graders|agreement))"
         "|make\\s+(\\S+\\s+)*?(test|verify|build|switch|home|mux)"
-        "|(bb\\s+)?desktop/build/(keybindings/(check|hypr-nested)|dusk/(test|verify))\\.bb"
+        "|(bb\\s+)?desktop/build/keybindings/check\\.bb"
         "|guix\\s+(build|system|home|pull|package|time-machine)"
         "|quint\\s+(verify|run|test)|apalache-mc|chrome|chromium|com\\.google\\.Chrome|playwright"
         "|(\\S*/)?py\\.?test|python[\\d.]*\\s+(-\\S+\\s+)*-m\\s+pytest"

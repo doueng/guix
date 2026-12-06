@@ -1,5 +1,5 @@
-;; What may not touch the person's own Chrome or Hyprland session (T263).
-;; Shared by shim.bb, which stands in for hyprctl, pkill, killall, kill and
+;; What may not touch the person's own Chrome or vela session (T263, T341).
+;; Shared by shim.bb, which stands in for vela, pkill, killall, kill and
 ;; flatpak while guard.bb runs a suite, and by guard.bb itself.
 (ns chrome-guard
   (:require [babashka.fs :as fs]
@@ -57,18 +57,20 @@
 ;; ---- verdicts: nil lets the call through, a string refuses it ----
 
 (def wm-kill
-  "A Hyprland command that closes or kills a window, or the session: hyprctl
-  kill is its kill mode, where the next window clicked dies."
-  #"(?i)^kill$|killactive|killwindow|closewindow|forcekill|signalwindow|^exit$|hl\.dsp\.(window\.(close|kill)|exit)")
+  "A vela form that closes a window or ends the session."
+  #"close-focused!|vela\.core/close!|\(close!|\((vela\.\w+/)?(quit|exit)!?[\s)]")
 
-(defn hyprctl-verdict
-  "ARGS to hyprctl with HIS, the instance in its environment, while the
-  person's Hyprland is USER-HIS."
-  [args his user-his]
-  (let [[_ inst] (some #(when (#{"-i" "--instance"} (first %)) %) (partition 2 1 args))
-        target (or inst his)]
-    (when (and (or (nil? target) (= target user-his)) (some #(re-find wm-kill %) args))
-      (str "hyprctl " (str/join " " args) " would close or kill windows in your own Hyprland"))))
+(def default-vela-socket "/tmp/vela.sock")
+
+(defn vela-verdict
+  "ARGS to vela with SOCKET, the VELA_SOCKET in its environment, while the
+  person's vela listens on USER-SOCKET."
+  [args socket user-socket]
+  (let [target (or (not-empty socket) default-vela-socket)]
+    (when (and (= "ctl" (first args))
+               (= target (or (not-empty user-socket) default-vela-socket))
+               (some #(re-find wm-kill %) (rest args)))
+      (str "vela " (str/join " " args) " would close windows in your own vela"))))
 
 (defn signal-arg? [a]
   (boolean (re-matches #"-([0-9]+|[A-Z][A-Z0-9+-]*)" a)))
@@ -113,9 +115,9 @@
 ;; ---- hazards: code that could reach the person's session, for lint.bb ----
 
 (def hazard-rules
-  [{:why "closes or kills windows in a Hyprland (hyprctl kill is click-to-kill mode); a test must use its own nested or sway session and stop it by pid"
-    :when #"(?i)hyprctl|\bdispatch\b"
-    :match #"(?i)\"kill\"|\bhyprctl\s+(-\S+\s+)*kill\b|killactive|killwindow|closewindow|forcekill|signalwindow|hl\.dsp\.(window\.(close|kill)|exit)|dispatch\W+exit\b"}
+  [{:why "closes windows in a vela, or ends it; a test must use its own nested vela (rexg.nested-vela) or sway session and stop it by pid"
+    :when #"\bvela\b\W+ctl\b|vela/ctl|vela-ctl"
+    :match #"close-focused!|vela\.core/close!|\((vela\.\w+/)?(quit|exit)!?[\s)]"}
    {:why "matches Chrome by name; kill a test's Chrome by its pid, or by its own --user-data-dir"
     :when #"(?i)\b(pkill|killall)\b"
     :match #"(?i)chrom"
@@ -131,7 +133,7 @@
 
 (defn hazards
   "[line-number why] for each line of TEXT that could close the person's Chrome
-  or a window of their Hyprland."
+  or a window of their vela."
   [text]
   (for [[i [above line]] (map-indexed vector (partition 2 1 (cons "" (str/split-lines text))))
         :when (not (or (re-find hazard-ok line) (re-find hazard-ok above)))
@@ -141,11 +143,11 @@
 
 (defn hazard-file?
   "Whether lint scans tracked file F: code, outside the guard itself and the
-  person's own Hyprland config, whose binds close windows on purpose."
+  person's own vela config, whose binds close windows on purpose."
   [f]
   (and (or (re-find #"\.(clj|cljs|cljc|bb|edn|mjs|js|ts|scm|el|lua|fnl|py)$" f)
            (re-find #"^desktop/bin/[^/]+$" f))
-       (not (re-find #"^desktop/build/chrome-guard/|^desktop/configs/hypr/" f))))
+       (not (re-find #"^desktop/build/chrome-guard/|^desktop/configs/vela/" f))))
 
 (defn flatpak-verdict [args]
   (when (some #{"kill"} args)

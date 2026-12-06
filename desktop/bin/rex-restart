@@ -8,8 +8,8 @@
 ;;
 ;; rex server stop is a clean shutdown: Rex saves every session, window and
 ;; pane, and the next server restores them and starts each pane's program
-;; again through the resume rules in ~/.config/rex/init.lua. A plain fish pane
-;; comes back as a new fish in the same place and directory. The new server
+;; again through the resume rules in ~/.config/rex/init.lua. A plain shell pane
+;; comes back as a new shell in the same place and directory. The new server
 ;; gets the environment of the running ghostty-rex client, or else of the
 ;; compositor, minus what describes one terminal, as rexg.main/start-local!
 ;; passes it. Then every session and pane must be back, each program running
@@ -69,15 +69,15 @@
 
 (defn session-env
   "[where env] for the new server: the env of a ghostty-rex client holding
-  SSL_CERT_FILE, else of Hyprland or river, with the live Wayland and
-  Hyprland names. With REX_RESTART_OWN_ENV set, a test's, its own."
+  SSL_CERT_FILE, else of vela or river, with the live Wayland display and
+  vela socket. With REX_RESTART_OWN_ENV set, a test's, its own."
   [ps]
   (let [ok #(when (get % "SSL_CERT_FILE") %)
         own (when (System/getenv "REX_RESTART_OWN_ENV") (some->> (ok (into {} (System/getenv))) (vector "this process")))
         client (some #(when (some (fn [a] (str/ends-with? a "build/ghostty-rex/bb.edn")) (:argv %))
                         (some->> (environ (:pid %)) ok (vector (str "ghostty-rex client " (:pid %)))))
                      ps)
-        wm (some #(when (#{"Hyprland" "river"} (:name %))
+        wm (some #(when (#{"vela" "river"} (:name %))
                     (some->> (environ (:pid %)) ok (vector (str (:name %) " " (:pid %)))))
                  ps)]
     (when-let [[where env] (or own client wm)]
@@ -91,7 +91,7 @@
   (let [kids (group-by :ppid ps)]
     (frequencies
      (for [c (get kids pid)
-           n (if (#{"fish" "bash" "sh" "zsh"} (:name c))
+           n (if (#{"cljsh" "bash" "sh" "zsh"} (:name c))
                (or (seq (map :name (get kids (:pid c)))) ["shell"])
                [(:name c)])]
        (str/replace n #"^\.(.*)-real$" "$1")))))
@@ -125,7 +125,7 @@
 
 (let [dry? (some #{"--dry-run"} *command-line-args*)
       before (or (snapshot) (fail "no local Rex server answers; the next ghostty-rex window starts one"))
-      [where env] (or (session-env (procs)) (fail "no ghostty-rex client, Hyprland or river holds SSL_CERT_FILE to start the server from"))]
+      [where env] (or (session-env (procs)) (fail "no ghostty-rex client, vela or river holds SSL_CERT_FILE to start the server from"))]
   (println (str "server " (:pid before) ": " (count (:sessions before)) " sessions, "
                 (reduce + (vals (:sessions before))) " panes; programs "
                 (str/join " " (for [[p n] (sort (:programs before))] (if (> n 1) (str p "x" n) p)))))

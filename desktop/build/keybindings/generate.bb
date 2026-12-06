@@ -5,10 +5,7 @@
 (load-file "desktop/build/keybindings/reference.clj")
 
 (defn outputs [grammar]
-  {"desktop/configs/hypr/leader.lua" (keyleader/hypr-config grammar)
-   "desktop/configs/hypr/keybindings.lua"
-   (keyguide/hypr-config (keyguide/validate! (keyguide/groups (edn/read-string (slurp "desktop/configs/keybindings/bindings.edn")))))
-   "desktop/configs/keybindings/reference.html"
+  {"desktop/configs/keybindings/reference.html"
    (keybindings-reference/html (keybindings-reference/sources "." grammar))})
 
 (let [grammar (keyleader/validate! (edn/read-string (slurp "desktop/configs/keybindings/leader.edn")))

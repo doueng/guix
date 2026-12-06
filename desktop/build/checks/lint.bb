@@ -141,13 +141,12 @@
                             {:dir (str c/root "/desktop/build/pbt")} ["bb" "guard"])])))
 
 (defn keybindings-file? [f]
-  (or (#{"desktop/bin/keyleader" "desktop/bin/palette" "desktop/bin/keyguide" "desktop/configs/dusk/config.clj"} f)
-      (re-find #"^desktop/(configs/keybindings|configs/hypr|build/keybindings|lib/dusk|lib/hypr|build/rexmux/sidecar)/" f)))
+  (or (#{"desktop/bin/keyleader" "desktop/bin/palette" "desktop/bin/keyguide" "desktop/lib/picker.clj" "desktop/lib/vela_ipc.clj"} f)
+      (re-find #"^desktop/(configs/keybindings|build/keybindings|build/rexmux/sidecar)/" f)))
 
 (defn keybindings-problems
-  "The Cmd+Space launcher and Alt+Space tests (T208): the leader grammar and the
-  Hyprland binds generated from it, the launcher's rows and runners, and
-  Dusk's ranking of typed shortcuts. desktop/build/keybindings/check.bb runs these and more."
+  "The Cmd+Space launcher and Alt+Space tests (T208): the leader grammar, the
+  launcher's rows and runners. desktop/build/keybindings/check.bb runs these and more."
   []
   (let [own (filter keybindings-file? files)]
     (keep identity
@@ -155,11 +154,12 @@
            (for [t ["leader-test" "palette-test" "review-test"]]
              (tested (str "desktop/build/keybindings/" t ".clj") "keybindings" t own
                      ;; Run as from a plain shell, even inside Rex; the tests set each context themselves.
-                     {:dir c/root :env (c/hermetic-env {"KEYLOG_FILE" "/dev/null"})} ["bb" (str "desktop/build/keybindings/" t ".clj")]))
+                     {:dir c/root :env (c/hermetic-env {"KEYLOG_FILE" "/dev/null"
+                                                          ;; This checkout's registries, not the ones ~/.config links to.
+                                                          "KEYGUIDE_CONFIG" "desktop/configs/keybindings/bindings.edn"
+                                                          "KEYLEADER_CONFIG" "desktop/configs/keybindings/leader.edn"})} ["bb" (str "desktop/build/keybindings/" t ".clj")]))
            [(tested "bb desktop/build/keybindings/generate.bb --check" "keybindings" "generate" own
-                    {:dir c/root} ["bb" "desktop/build/keybindings/generate.bb" "--check"])
-            (tested "Dusk launcher ranking (desktop/build/dusk/runtime_test.bb)" "keybindings" "dusk-runtime" own
-                    {:dir (str c/root "/desktop/build/dusk")} ["bb" "--classpath" "runtime:../../configs/dusk" "runtime_test.bb"])]))))
+                    {:dir c/root} ["bb" "desktop/build/keybindings/generate.bb" "--check"])]))))
 
 (defn ext-reload-problems
   "Each extension ext-reload serves must reload itself when its manifest.json changed: ext-reload's disable and
@@ -176,8 +176,8 @@
         " so after ext-reload Chrome keeps running its old manifest.json")))
 
 (defn hazard-problems
-  "Code that could close the person's own Chrome or a window of their Hyprland
-  (T263): Hyprland's kill mode and window closes, signals sent to Chrome by its
+  "Code that could close the person's own Chrome or a window of their vela
+  (T263): vela ctl window closes, signals sent to Chrome by its
   name, stopping Flatpak apps. desktop/build/chrome-guard/chrome_guard.clj has
   the rules."
   []

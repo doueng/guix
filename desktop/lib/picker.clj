@@ -1,21 +1,16 @@
-(ns dusk.palette
-  "Ask the running Dusk shell to choose a palette entry, and remember choices."
+(ns picker
+  "Ask vela to show a pick list or window hints, and remember choices. vela
+  answers {:op :request :name :palette|:window-hints :args {..}} with
+  {:ok :value} over its control socket (vela-ipc)."
   (:require [babashka.fs :as fs]
-            [clojure.edn :as edn]))
-
-(defn socket-path []
-  (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
-       "/dusk-" (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") ".sock"))
+            [clojure.edn :as edn]
+            [vela-ipc :as vela]))
 
 (defn request!
-  "Send REQ, an EDN map, as one line on Dusk's socket and return the reply map."
+  "Send REQ, an EDN map such as {:op :request :name :palette :args {..}}, to
+  vela and return its reply map. Blocks until the person picks or cancels."
   [req]
-  (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (socket-path)))]
-    (let [out (java.nio.channels.Channels/newOutputStream ch)
-          in (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch) "UTF-8"))]
-      (.write out (.getBytes (str (pr-str req) "\n") "UTF-8"))
-      (.flush out)
-      (edn/read-string (.readLine in)))))
+  (edn/read-string (vela/ctl req)))
 
 (defn pick!
   "Show ENTRIES, maps of :label :keys :source :value and an optional
@@ -25,7 +20,7 @@
   (let [reply (request! {:op :request :name :palette
                          :args {:prompt prompt :entries (mapv #(select-keys % [:label :keys :source :value :shortcut]) entries)}})]
     (when-not (:ok reply)
-      (throw (ex-info (str "Dusk palette failed: " (:error reply)) reply)))
+      (throw (ex-info (str "vela palette failed: " (:error reply)) reply)))
     (:value reply)))
 
 (defn history-path [context]

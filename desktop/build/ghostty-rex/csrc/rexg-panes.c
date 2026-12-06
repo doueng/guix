@@ -1922,7 +1922,7 @@ static void control_accept(int *lfd) {
 
 // A bell asks for attention: an activation request with a token no input
 // event backs, which the compositor shows as an urgent window, not a focus
-// change (Hyprland and sway do so).
+// change (sway does so).
 static void token_done(void *data, struct xdg_activation_token_v1 *t, const char *token) {
   Win *w = data;
   for (Win *o = wins; o; o = o->next) if (o == w) { xdg_activation_v1_activate(activation, token, w->surf); break; }

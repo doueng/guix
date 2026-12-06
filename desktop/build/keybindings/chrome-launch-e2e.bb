@@ -2,7 +2,7 @@
 ;; The launcher's Chrome rows, Open Chrome (guide a c) and Cmd+Space o n (Open
 ;; Chrome incognito), end to end on the hidden test display, the way the
 ;; launcher runs them on the real desktop: `palette run` with the
-;; environment Hyprland gives the launcher, the
+;; environment vela gives the launcher, the
 ;; leader.edn row's argv, and the flatpak Chrome against the document portal
 ;; as the user's session has it right now, which T208 found stale.
 ;;
@@ -82,12 +82,12 @@
   (check "bindings.edn's Applications c row, Open Chrome, runs ~/.local/bin/chrome-unified" (str/includes? text row))
   (spit guide (str/replace text row (str "{:id \"c\" :label \"Open Chrome\" :command [" (pr-str script) "]}"))))
 
-(defn hyprland-env
-  "The environment Hyprland gives what it starts, read from a live child of
-  Hyprland, else this one's."
+(defn session-env
+  "The environment vela gives what it starts, read from a live child of the
+  session's vela (the oldest), else this one's."
   []
-  (let [hypr (some-> (sh "pgrep" "-x" "Hyprland") :out str/split-lines first str/trim not-empty)
-        child (when hypr (some-> (sh "pgrep" "-P" hypr) :out str/split-lines first str/trim not-empty))
+  (let [vela (some-> (sh "pgrep" "-o" "-x" "vela") :out str/split-lines first str/trim not-empty)
+        child (when vela (some-> (sh "pgrep" "-P" vela) :out str/split-lines first str/trim not-empty))
         f (when child (fs/file "/proc" child "environ"))]
     (if (and f (fs/readable? f))
       (into {} (keep #(let [[k v] (str/split % #"=" 2)] (when v [k v])) (str/split (slurp f) #"\u0000")))
@@ -140,8 +140,8 @@
   (when-not (zero? (:exit (td "--size" "1280x800" "start")))
     (throw (ex-info "test-display would not start" {})))
   (let [denv (display-env)
-        env (-> (hyprland-env)
-                (dissoc "DISPLAY" "HYPRLAND_INSTANCE_SIGNATURE" "HYPRLAND_CMD" "SWAYSOCK")
+        env (-> (session-env)
+                (dissoc "DISPLAY" "VELA_SOCKET" "VELA_LISTEN_SOCKET" "SWAYSOCK")
                 (merge (select-keys denv ["WAYLAND_DISPLAY" "XDG_SESSION_TYPE"]))
                 (assoc "CHROME_UNIFIED_ARGS" (str "--user-data-dir=" profile " --no-first-run --no-default-browser-check --disable-sync")
                        "KEYLEADER_CONFIG" leader

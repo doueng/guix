@@ -3,7 +3,7 @@
             [clojure.test :refer [deftest is testing run-tests]]
             [clojure.string :as str]))
 (load-file "desktop/bin/palette")
-(require '[dusk.palette :as dusk])
+(require '[picker])
 (cp/add-classpath "desktop/build/rexmux/sidecar")
 (require '[rexmux.registry :as reg])
 
@@ -22,7 +22,7 @@
    {:name "mx.tab.new" :title "Tabs: new"} {:name "mx.agent.pick" :title "Agents: pick"}])
 
 (defn entries [ctx & [history]]
-  (with-redefs [dusk/history (constantly (or history []))]
+  (with-redefs [picker/history (constantly (or history []))]
     (palette/launcher-entries grammar ctx)))
 
 (deftest the-focused-programs-commands-come-before-the-global-ones
@@ -137,10 +137,10 @@
     (is entry)
     (with-redefs [keyguide/run-entry! (fn [e] (swap! ran conj (:label e)))
                   keylog/log! (fn [& _] nil)]
-      (with-redefs [dusk/pick! (fn [_ _] "no")]
+      (with-redefs [picker/pick! (fn [_ _] "no")]
         (keyleader/run-desktop-entry! grammar (get-in entry [:palette :value])))
       (is (= [] @ran) "Cancel runs nothing")
-      (with-redefs [dusk/pick! (fn [_ _] "yes")]
+      (with-redefs [picker/pick! (fn [_ _] "yes")]
         (keyleader/run-desktop-entry! grammar (get-in entry [:palette :value])))
       (is (= ["Power off"] @ran)))))
 
@@ -153,7 +153,7 @@
     (with-redefs [keyleader/load-grammar (constantly grammar)
                   keylog/log! (fn [& row] (swap! rows conj (vec row)))
                   palette/context (constantly {:kind :rex :client "ghostty-rex" :actions rex-actions :program {:id :jjui :pid 42}})
-                  dusk/pick! (fn [prompt entries] (reset! shown [prompt (count entries)]) nil)]
+                  picker/pick! (fn [prompt entries] (reset! shown [prompt (count entries)]) nil)]
       (palette/open!))
     (is (= "Jjui" (first @shown)))
     (is (pos? (second @shown)))

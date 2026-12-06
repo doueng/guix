@@ -34,7 +34,7 @@ first run creates a venv in ~/.cache/vela-netem with hegeltest and pytest.
 ## Network paths
 
 vela listens on two Unix sockets: Wayland and IPC ($VELA_SOCKET, which
-`vela ctl`, the hyprctl shim and rexg use). Remote traffic reaches them
+`vela ctl`, desktop/lib/vela_ipc.clj and rexg use). Remote traffic reaches them
 through a relay (Rex over Tailscale into rexg, waypipe for Wayland), so the
 harness puts a relay with an impaired link in front of each:
 

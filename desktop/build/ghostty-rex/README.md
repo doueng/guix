@@ -41,12 +41,11 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   that window closes.
 - **Windows mode** (T225, `src/rexg/windows.clj`): every pane is a Ghostty
   window of class `dev.engstrand.RexPane`, all in one Ghostty process, and
-  Hyprland lays them out; a tab is a Hyprland group whose bar shows the tabs.
-  One bb hub holds the Rex connections and the sidecar; each window runs
-  `rexg-render --relay`, a 0.7 MB pipe. Alt+Space is a Hyprland submap whose
-  keys run `rex -C ghostty-rex do`, M-x and prompts open in the Dusk launcher,
-  tiny fingers (Cmd+Y) label the tokens over the pane's cells through Dusk's
-  `:window-hints` overlay (`bb verify:hints` checks it on the hidden display),
+  vela lays them out; the tabs are one vela tab bar. One bb hub holds the Rex
+  connections and the sidecar; each window runs `rexg-render --relay`, a
+  0.7 MB pipe. Alt+Space is vela's Rex leader tree, whose keys run
+  `rex -C ghostty-rex do`; M-x and prompts open in vela's palette, tiny fingers (Cmd+Y) label the tokens over the
+  pane's cells (`bb verify:hints` checks it on the hidden display),
   echoes are notifications, and a blocked agent's window turns urgent.
   The hub writes which window shows which pane to
   `ghostty-rex-windows-DISPLAY.edn` beside its socket, which Cmd+F's
@@ -56,14 +55,11 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   Rex's windows come back where they were (W377): the hub keeps the session's
   workspace in `~/.local/state/ghostty-rex/placement.edn` (updated when you
   move a Rex window), and windows it opens after a restart, a reboot or a
-  pane made again map there through a Hyprland window rule, silently and
-  without focus. The hub moves the focus only while a Rex window has it, so a
-  restart never pulls you off Chrome. A Hyprland group join takes the focus, so
-  a window that should join the tabs' group while you are elsewhere (a tab an
-  agent opened, the windows after a restart) waits hidden on special:rexg and
-  joins when you go back to Rex. The hub sends each placement to Hyprland as
-  one Lua batch (`hyprctl eval`), which it runs between two frames, so the
-  windows never show half placed (T277). Super+Return or Super+B starting Rex focuses it
+  pane made again map there through a vela window rule, silently and without
+  focus. The hub moves the focus only while a Rex window has it, so a restart
+  never pulls you off Chrome. The hub sends each placement to vela as one
+  declarative call (`vela.main/reconcile-rex!`), so the windows never show
+  half placed (T277). Super+Return or Super+B starting Rex focuses it
   (`GHOSTTY_REX_FOCUS=1`). The river session keeps it in riverwm
   (`:remember` in desktop/configs/river/wm.edn).
 - **Other clients** (T248): Rex sizes a pane by the client that owns it, and
@@ -86,7 +82,7 @@ troubleshooting.
 
 Super+B or Super+Return opens it; Super+Return, E and G pick tabs 1 to 3
 (`mux-tab`) once you are in Rex. From another app they go back to the tab you
-left, changing no tab (T301). Hyprland, `mux-terminal`, keyleader and bbh's notifications
+left, changing no tab (T301). vela, `mux-terminal`, keyleader and bbh's notifications
 reach it through desktop/lib/mux.clj.
 
     guix home roll-back        # the Home generation from before T236, with Herdr
@@ -121,7 +117,7 @@ reaches the client, and keeps copy, paste and font size.
   `--no-bombadil`, `--spec=names` for one, `--keep`), with
   `REXG_SYNC=0` so the renderer drops synchronized output and Bombadil
   judges the screen after a quiet gap, not at a pane-output frame. The
-  client runs with Hyprland's PATH, which lacks ~/.local/bin, as the real
+  client runs with the compositor's PATH, which lacks ~/.local/bin, as the real
   window does.
 - Images (T235): `bb gfx-check` (make test) builds rexg-render and feeds it a
   snapshot and Kitty graphics commands: the position-free ones come out with
@@ -148,23 +144,11 @@ reaches the client, and keeps copy, paste and font size.
 - Placement: `bb verify:placement` (make verify, a few minutes): Rex on workspace 2
   and a stand-in for Chrome focused on 1, then a restart (hub and pane windows) and a
   reboot (the Rex server too, restored as Program Resume restores it). Rex must be
-  back on 2, the focus on Chrome and workspace 1 shown, on the hidden display's sway
-  and in a nested Hyprland hidden on a special workspace of yours (`--only sway|hyprland`);
-  there the startup tabs must be one group again once you go to workspace 2.
-- Steady windows: `bb verify:steady` (make verify, about a minute), in a nested
-  Hyprland: Rex's tabs are a group on workspace 1, a stand-in for Chrome has the
-  focus on 2, and the check samples every Rex window's place across each switch back
-  to 1 (from before the switch, since Hyprland keeps a hidden workspace's layout):
-  with nothing changed, after an agent opened a tab, after M-x Client: reload, and
-  across a project switch and back. Any window that moves fails it (T277).
+  back on 2, the focus on Chrome and workspace 1 shown, on the hidden display's sway.
 - Reconnect: `bb verify:reconnect` (make test) runs the windows hub with no display
   against a throwaway server. It stops the server under the hub, and it simulates a
   logout that leaves the old server holding the saved sessions with no socket. Each
   time the hub must reconnect by itself and say why (`rexg.main/start-local!`).
-  `bb desktop/build/hypr/groupbar-check.bb`, run from the repo root, screenshots the
-  group bar, which is the windows mode's tab bar, in a nested Hyprland. It checks
-  that the fills are opaque, the text contrast is at least 4.5, and the active tab
-  stands out.
 - Phone: the Rex phone app connects to https://rex.tailbf68ad.ts.net, the local
   server's embedded tailnet node. `rex server tailscale on` lasts only until the
   server restarts, so with `:tailscale true` in config.edn the client runs it at

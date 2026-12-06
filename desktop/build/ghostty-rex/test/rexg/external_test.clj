@@ -5,7 +5,7 @@
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is testing]]
             [rexg.external :as ext]
-            [rexg.hypr :as hypr]))
+            [rexg.place :as place]))
 
 (deftest own-window
   (testing "rex-chrome, whether Rex names it by argv0, its script or the launcher's path"
@@ -44,7 +44,7 @@
   (let [view {:active "w1" :windows [{:id "w1" :tiles [{:block "sh"} {:block "web"}]}
                                      {:id "w2" :tiles [{:block "web2"} {:block "sh2"}]}]}
         wins {"sh" "0x1" "web" "0xc" "web2" "0xd" "sh2" "0x2"}
-        pl (hypr/placement view wins "web")]
+        pl (place/placement view wins "web")]
     (is (= ["0x1" "0xd"] (:group pl)) "a Chrome pane first in its tab is that tab's member of the group")
     (is (= #{"0xc"} (:tiled pl)) "a Chrome pane of the shown tab tiles beside it")
     (is (= #{"0x2"} (:hidden pl)))

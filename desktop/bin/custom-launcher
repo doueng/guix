@@ -1,65 +1,21 @@
 #!/usr/bin/env bb
+;; The app launcher: vela's Apps list (user.config/open-apps! in
+;; desktop/configs/vela/init.clj, which names the apps).
 
 (require '[babashka.fs :as fs]
-         '[babashka.process :as p]
-         '[clojure.string :as str])
+         '[babashka.process :as p])
 
-(def home (System/getProperty "user.home"))
-
-(defn find-executable [name]
+(defn executable [name]
   (or (some-> (fs/which name) str)
       (some (fn [directory]
               (let [candidate (str directory "/" name)]
                 (when (fs/executable? candidate) candidate)))
-            [(str home "/.local/bin")
-             (str home "/.guix-home/profile/bin")])))
+            [(str (System/getProperty "user.home") "/.local/bin")
+             (str (System/getProperty "user.home") "/.guix-home/profile/bin")])
+      name))
 
-(defn executable [name]
-  (or (find-executable name) name))
-
-(defn apps []
-  (let [chrome [(executable "chrome-unified")]]
-    [["ghostty" [(executable "ghostty")]]
-     ["chrome-incognito" (conj chrome "--incognito")]
-     ["chrome" chrome]
-     ["oilfm" [(executable "oilfm") home]]]))
-
-(defn run [command options]
-  @(p/process command options))
-
-(defn choose [dusk]
-  (let [entries (str (str/join "\n" (map first (apps))) "\n")
-        result (when dusk
-                 (run [dusk "dmenu" "-p" ""]
-                      {:in entries :out :string :err :string}))]
-    (when-not dusk
-      (binding [*out* *err*]
-        (println "dusk is unavailable; cannot open launcher")))
-    (when result
-      (if-not (zero? (:exit result))
-        (System/exit (:exit result))
-        (some (fn [[name command]]
-                (when (= name (str/trim (:out result))) command))
-              (apps))))))
-
-(defn vela-mode? []
-  (and (not-empty (System/getenv "VELA_SOCKET"))
-       (str/blank? (or (System/getenv "HYPRLAND_INSTANCE_SIGNATURE") ""))))
-
-(defn main []
-  (if (vela-mode?)
-    (let [{:keys [exit err]} @(p/process [(executable "vela") "ctl" "(user.config/open-apps!)"]
-                                         {:out :string :err :string})]
-      (when-not (zero? exit)
-        (binding [*out* *err*] (print err))
-        (System/exit exit)))
-    (when-let [command (choose (find-executable "dusk"))]
-      (try
-        ;; Pipes would close when bb exits, killing apps that write to stdout.
-        (p/process command {:inherit true})
-        (catch Exception error
-          (binding [*out* *err*]
-            (println "Unable to launch" (first command) ":" (.getMessage error)))
-          (System/exit 1))))))
-
-(main)
+(let [{:keys [exit err]} @(p/process [(executable "vela") "ctl" "(user.config/open-apps!)"]
+                                     {:out :string :err :string})]
+  (when-not (zero? exit)
+    (binding [*out* *err*] (print err))
+    (System/exit exit)))

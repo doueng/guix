@@ -2,7 +2,6 @@
   "jobhunt: the Job Hunt HQ in Notion (T313). See docs/jobhunt.html."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
-            [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -11,7 +10,8 @@
             [jobhunt.fit :as fit]
             [jobhunt.notion :as n]
             [jobhunt.schema :as schema]
-            [jobhunt.sources :as sources]))
+            [jobhunt.sources :as sources]
+            [session]))
 
 (def usage
   "jobhunt: the Job Hunt HQ in Notion (docs/jobhunt.html)
@@ -170,18 +170,15 @@
           (n/create-row! ds {"Day" [:title (day-title d)] "Date" [:date d] "Entry" [:text line]}))
         (println "Saved to the Diary.")))))
 
-(defn hyprland-env
-  "The person's Hyprland session, for a timer that runs without it: the
-  oldest instance hyprctl lists."
+(defn desktop-env
+  "The person's Wayland session, for a timer that runs without it."
   []
   (if (System/getenv "WAYLAND_DISPLAY")
     {}
-    (try (let [i (first (sort-by :time (json/parse-string (:out (p/sh "hyprctl" "-j" "instances")) true)))]
-           (if i {"HYPRLAND_INSTANCE_SIGNATURE" (:instance i) "WAYLAND_DISPLAY" (:wl_socket i)} {}))
-         (catch Exception _ {}))))
+    (or (session/wayland-env) {})))
 
 (defn diary-window! []
-  (let [env (hyprland-env)
+  (let [env (desktop-env)
         self (str (or (some-> (System/getProperty "babashka.file") fs/real-path)
                       (fs/expand-home "~/.local/bin/jobhunt")))]
     (if (or (System/getenv "WAYLAND_DISPLAY") (get env "WAYLAND_DISPLAY"))

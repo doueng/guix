@@ -17,7 +17,7 @@
       (when-not (= 4 (count args)) (fail "usage: keylog add KIND PROGRAM KEYS EFFECT"))
       (when-not (keylog/kinds kind) (fail (str "keylog: unknown kind " kind)))
       (when-not (re-matches #"[a-z0-9-]+" program)
-        (fail (str "keylog: program ids are lower-case, such as hyprland: " program)))
+        (fail (str "keylog: program ids are lower-case, such as desktop: " program)))
       (keylog/log! kind program keys effect))
 
     "top"

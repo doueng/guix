@@ -2,25 +2,20 @@
 (ns keyleader
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
-            [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.string :as str]))
 
 (load-file (str (fs/parent (fs/real-path *file*)) "/keyguide"))
-(babashka.classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "rexmux" "sidecar")))
-(require '[hypr.dispatch :as hypr]
-         '[rexmux.registry :as registry]
-         '[dusk.palette :as palette]
+(require '[picker]
          '[keylog]
-         '[mux])
+         '[mux]
+         '[vela-ipc :as vela])
 
 ;; Cmd+Space opens the launcher (desktop/bin/palette); the old desktop leader
 ;; sequences are its shortcuts. Alt+Space is the local prefix, routed by
 ;; window class from leader.edn's :apps (T208).
 (def desktop-leader "Cmd+Space")
-(def desktop-leader-mod {:hypr "SUPER" :modmask 64})
 (def local-prefix "Alt+Space")
-(def local-prefix-mod {:hypr "ALT" :modmask 8})
 
 (def contexts
   {:desktop #(or (:nav %) (:desktop %) (:desktop-command %))
@@ -72,7 +67,7 @@
       "nav already defines every context, so it takes no other action"
       (and (has? :idea) (not (text? (:idea b)))) "the IntelliJ action must be nonblank text"
       (and (has? :desktop) (has? :desktop-command)) "use either :desktop or :desktop-command"
-      (and (has? :desktop) (not (or ((action-keywords :desktop) (:desktop b)) (hypr/valid? (:desktop b)))))
+      (and (has? :desktop) (not (or ((action-keywords :desktop) (:desktop b)) (vela/action? (:desktop b)))))
       "desktop must be :choose-window or a dispatcher such as [\"focus\" {:workspace 2}]"
       (and (has? :desktop-command) (not (argv? (:desktop-command b)))) "desktop-command must be an argv vector"
       (and (has? :chrome) (not (chord? (:chrome b)))) "chrome must be a chord such as \"ctrl+shift+k\""
@@ -87,7 +82,7 @@
   [a]
   (let [route (:alt-space a)]
     (cond
-      (not (text? (:class a))) "each app needs a :class, the Hyprland window class"
+      (not (text? (:class a))) "each app needs a :class, the window class"
       (seq (remove #{:class :alt-space :context} (keys a))) (str "unknown fields " (vec (remove #{:class :alt-space :context} (keys a))))
       (= :pass route) (when (:context a) ":pass takes no :context")
       (= :submap route) (when-not (#{:chrome :rex} (:context a)) ":submap needs :context :chrome or :rex")
@@ -161,9 +156,7 @@
 (defn expand-home [argv] (mapv #(str/replace % #"^~/" (str (fs/home) "/")) argv))
 
 (defn spawn!
-  "Start a desktop program. Inside Dusk's bb, stdin and stdout are its link to
-  the core, so a program that kept them would read its messages, and Dusk could
-  not see its bb exit until every such program did."
+  "Start a desktop program, detached from this one's stdin and stdout."
   [argv]
   (p/process (expand-home argv) {:in "" :out :discard :err :inherit}))
 
@@ -177,15 +170,15 @@
     [:rex block]))
 
 (defn- move-desktop-focus! [direction keys]
-  (hypr/dispatch! ["focus" {:direction direction}])
-  (keylog/log! "action" "hyprland" keys (str "Focus " direction " window")))
+  (vela/dispatch! ["focus" {:direction direction}])
+  (keylog/log! "action" "desktop" keys (str "Focus " direction " window")))
 
 (defn nav!
   "Focus DIRECTION in the innermost layer that has a neighbor: HERE, the
-  Rex pane containing the caller (see pane), then Hyprland. Editors
+  Rex pane containing the caller (see pane), then the compositor. Editors
   call this at their own edge. Inside a multiplexer, focus leaves the
   terminal only at the edge of its layout. A zoomed pane fills the terminal,
-  so focus leaves it for Hyprland."
+  so focus leaves it for the compositor."
   [here direction & [keys]]
   (let [keys (or keys (str "focus " direction))
         [kind id] here]
@@ -220,7 +213,7 @@
       (nav! here direction keys))))
 
 (defn submap-panel
-  "The which-key panel for Hyprland submap NAME, local-CONTEXT or
+  "The which-key panel for leader submap NAME, local-CONTEXT or
   local-CONTEXT-GROUP, or nil when no local submap is active."
   [grammar name]
   (when-let [[_ context group] (re-matches #"local-([a-z]+)(?:-(.+))?" (str name))]
@@ -230,10 +223,10 @@
          :rows (menu grammar context group)}))))
 
 (defn choose-window! []
-  (let [clients (json/parse-string (run! ["hyprctl" "-j" "clients"]) true)]
-    (when-let [address (palette/pick! "Window" (for [c clients]
+  (let [clients (vela/clients)]
+    (when-let [address (picker/pick! "Window" (for [c clients]
                                                  {:label (:title c) :source (:class c) :value (:address c)}))]
-      (hypr/dispatch! ["focus" {:window (str "address:" address)}]))))
+      (vela/focus! address))))
 
 (defn shortcut
   "What to type in the launcher to rank the binding at KEYS first: the keys
@@ -271,11 +264,11 @@
     (run-desktop! grammar keys)
     (when-let [entry (some #(when (= value (get-in % [:palette :value])) %) (guide-entries))]
       (when (or (not (:confirm entry))
-                (= "yes" (palette/pick! (str (:label entry) "?")
-                                        [{:label "Cancel" :value "no"}
-                                         {:label (str "Yes: " (:label entry)) :value "yes"}])))
+                (= "yes" (picker/pick! (str (:label entry) "?")
+                                       [{:label "Cancel" :value "no"}
+                                        {:label (str "Yes: " (:label entry)) :value "yes"}])))
         (keyguide/run-entry! entry)
-        (keylog/log! "action" "hyprland" desktop-leader (:label entry))))))
+        (keylog/log! "action" "desktop" desktop-leader (:label entry))))))
 
 (defn run-desktop! [grammar keys]
   (if (= keys ["SPC"])
@@ -287,142 +280,8 @@
         (do (cond
               (:desktop-command b) (spawn! (:desktop-command b))
               (= :choose-window (:desktop b)) (choose-window!)
-              (vector? (:desktop b)) (hypr/dispatch! (:desktop b)))
-            (keylog/log! "action" "hyprland" pressed (label-in :desktop b)))))))
-
-(def shifted-symbols "Keys typed with Shift on a US layout, by their base key." {"?" "slash"})
-
-(defn hypr-key [k]
-  (get {"=" "equal" "SPC" "SPACE" "/" "slash" "," "comma" "." "period" "`" "grave" "TAB" "TAB"}
-       k (cond (re-matches #"[A-Z]" k) (str "SHIFT + " k)
-               (shifted-symbols k) (str "SHIFT + " (shifted-symbols k))
-               :else (str/upper-case k))))
-
-(defn lua-chord
-  "The Lua table keys.lua sends for CHORD, such as ctrl+shift+pageup."
-  [chord]
-  (let [parts (str/split chord #"\+")
-        key (last parts)]
-    (str "{ mods = " (hypr/lua-value (str/join " " (map str/upper-case (butlast parts))))
-         ", key = " (hypr/lua-value (get {"pageup" "Page_Up" "pagedown" "Page_Down" "tab" "Tab"} key key)) " }")))
-
-(defn local-submap [context] (str "local-" (name context)))
-
-(def modifier-keys
-  "The modifiers each local submap binds to keys.modifier, so pressing one on
-  its own, as Shift before H in Alt+Space t H, does not cancel it (T293)."
-  ["Shift_L" "Shift_R" "Alt_L" "Alt_R"])
-
-(defn alt-space-routes
-  "The Lua table that keys.alt_space routes by window class: \"pass\", a list
-  of chords to send, or the name of a local submap."
-  [grammar]
-  (str "{\n"
-       (str/join (for [{:keys [class alt-space context]} (:apps grammar)]
-                   (str "  [" (hypr/lua-value class) "] = "
-                        (cond (= :pass alt-space) "\"pass\""
-                              (= :submap alt-space) (hypr/lua-value (local-submap context))
-                              :else (str "{ " (str/join ", " (map lua-chord alt-space)) " }"))
-                        ",\n")))
-       "}"))
-
-(defn hypr-config
-  "leader.lua, generated from the grammar: Cmd+Space opens the launcher,
-  Alt+Space routes by window class, and each :submap app gets a local submap
-  whose keys send that app's chords. Each key also works with Alt still held."
-  [grammar]
-  (let [q hypr/lua-value
-        submap (fn [name pressed lines]
-                 (concat [(str "hl.define_submap(" (q name) ", function()")
-                          (str "  for _, mods in ipairs({ \"\", " (q (str (:hypr local-prefix-mod) " + ")) " }) do")]
-                         (map #(str "    " %) lines)
-                         ["  end"
-                          ;; Before the catch-all, which a modifier's own press also reaches (T293).
-                          (str "  for _, mod in ipairs({ " (str/join ", " (map q modifier-keys)) " }) do hl.bind(mod, keys.modifier) end")
-                          (str "  hl.bind(\"escape\", keys.cancel(" (q name) ", " (q pressed) ", \"Escape\"))")
-                          (str "  hl.bind(\"catchall\", keys.cancel(" (q name) ", " (q pressed) "))")
-                          "end)"]))
-        bind (fn [k action] (str "hl.bind(mods .. " (q (hypr-key k)) ", " action ")"))
-        app-submaps
-        (fn [context]
-          (let [bs (in-context grammar context)
-                groups (filter (fn [[k]] (some #(= k (first (:keys %))) bs)) (:groups grammar))
-                top (local-submap context)
-                pressed (fn [b] (q (str/join " " (cons local-prefix (:keys b)))))
-                ;; Rex's pane windows (ghostty-rex windows mode) run the
-                ;; binding's leader action in the hub; other apps get its chord.
-                send (fn [b] (cond
-                               ;; Hyprland lays the pane windows out, so it moves focus.
-                               (and (= :rex context) (:nav b))
-                               (str "keys.leave(hl.dsp.focus({ direction = " (q (:nav b)) " }), " (pressed b) ", " (q (label-in context b)) ")")
-                               (= :rex context)
-                               (str "keys.leave_exec(" (q (str "rex -C " mux/rex-client " do " (registry/action-name (registry/leader-id (:keys b)))))
-                                    ", " (pressed b) ", " (q (label-in context b)) ")")
-                               :else
-                               (str "keys.leave_send(" (lua-chord (get b context)) ", " (pressed b) ", " (q (label-in context b)) ")")))]
-            (concat
-             (submap top local-prefix
-                     (concat [(bind "SPC" "keys.leave(hl.dsp.exec_cmd(\"~/.local/bin/palette\"))")]
-                             (for [b bs :when (= 1 (count (:keys b)))] (bind (first (:keys b)) (send b)))
-                             (for [[k] groups] (bind k (str "hl.dsp.submap(" (q (str top "-" k)) ")")))))
-             (mapcat (fn [[g]]
-                       (submap (str top "-" g) (str local-prefix " " g)
-                               (for [b bs :when (= 2 (count (:keys b))) :when (= g (first (:keys b)))]
-                                 (bind (second (:keys b)) (send b)))))
-                     groups))))]
-    (str/join
-     "\n"
-     (concat
-      ["-- Generated by desktop/build/keybindings/generate.bb. Edit keybindings/leader.edn."
-       "-- Dusk shows the which-key panel from Hyprland's submap events (desktop/lib/dusk/session.clj)."
-       "local keys = require(\"keys\")"
-       (str "hl.bind(" (q (str (:hypr desktop-leader-mod) " + SPACE")) ", keys.launcher)")
-       (str "hl.bind(" (q (str (:hypr local-prefix-mod) " + SPACE")) ", keys.alt_space(" (alt-space-routes grammar) "))")]
-      (mapcat app-submaps (distinct (keep :context (:apps grammar))))
-      [""]))))
-
-(defn expected-binds
-  "The [submap modmask key] triples that leader.lua binds for GRAMMAR."
-  [grammar]
-  (let [alt (:modmask local-prefix-mod)
-        keyed (fn [submap ks]
-                (concat (for [m [0 alt] k ks
-                              :let [shift? (or (re-matches #"[A-Z]" k) (shifted-symbols k))]]
-                          [submap (+ m (if shift? 1 0)) (str/lower-case (cond (shifted-symbols k) (shifted-symbols k) shift? k :else (hypr-key k)))])
-                        [[submap 0 "escape"] [submap 0 "catchall"]]
-                        (for [k modifier-keys] [submap 0 (str/lower-case k)])))]
-    (set (concat [["" (:modmask desktop-leader-mod) "space"] ["" alt "space"]]
-                 (mapcat (fn [context]
-                           (let [bs (in-context grammar context)
-                                 groups (filter (fn [[k]] (some #(= k (first (:keys %))) bs)) (:groups grammar))
-                                 top (local-submap context)]
-                             (concat (keyed top (concat ["SPC"] (for [b bs :when (= 1 (count (:keys b)))] (first (:keys b)))
-                                                        (map first groups)))
-                                     (mapcat (fn [[g]] (keyed (str top "-" g)
-                                                              (for [b bs :when (= 2 (count (:keys b))) :when (= g (first (:keys b)))]
-                                                                (second (:keys b)))))
-                                             groups))))
-                         (distinct (keep :context (:apps grammar))))))))
-
-(defn live-binds
-  "The launcher and local-prefix binds Hyprland reports, as [submap modmask key] triples."
-  [binds]
-  (set (for [b binds
-             :when (or (str/starts-with? (:submap b) "local-")
-                       (and (= "" (:submap b)) (#{(:modmask desktop-leader-mod) (:modmask local-prefix-mod)} (:modmask b))
-                            (= "space" (str/lower-case (:key b)))))]
-         [(:submap b) (:modmask b) (if (:catch_all b) "catchall" (str/lower-case (:key b)))])))
-
-(defn hypr-drift [expected live]
-  (when-not (= expected live)
-    {:missing (sort (remove live expected)) :unexpected (sort (remove expected live))}))
-
-(defn verify-hypr! []
-  (let [expected (expected-binds (load-grammar))
-        live (live-binds (json/parse-string (run! ["hyprctl" "-j" "binds"]) true))]
-    (if-let [drift (hypr-drift expected live)]
-      (throw (ex-info (str "Hyprland's loaded launcher and Alt+Space binds differ from leader.edn: " (pr-str drift)) drift))
-      (println (str "Hyprland has loaded all " (count expected) " leader binds")))))
+              (vector? (:desktop b)) (vela/dispatch! (:desktop b)))
+            (keylog/log! "action" "desktop" pressed (label-in :desktop b)))))))
 
 (defn report-failure! [command e]
   (binding [*out* *err*] (println "keyleader:" (ex-message e)))
@@ -435,9 +294,8 @@
     "term-nav" (term-nav! (load-grammar) (pane (System/getenv)) (first args))
     "run" (run-desktop! (load-grammar) (vec args))
     "--check" (do (load-grammar) (println "Leader grammar is valid"))
-    "--verify-hypr" (verify-hypr!)
     (do (binding [*out* *err*]
-          (println "usage: keyleader nav DIR [KEYS] | term-nav DIR | run KEYS... | --check | --verify-hypr"))
+          (println "usage: keyleader nav DIR [KEYS] | term-nav DIR | run KEYS... | --check"))
         (System/exit 2))))
 
 (defn main [args]

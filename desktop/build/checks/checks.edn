@@ -93,7 +93,7 @@
    ;; Live: a real make home (no sudo), failing when it took down bbh, Rex, the Inbox or keyway (T292).
    :slow ["bb desktop/build/switch/survive.bb -- make home"]}
   {:name "stale"
-   :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**" "desktop/lib/dusk/reload.clj"
+   :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**"
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean"]
    :checks ["make lint" "bb desktop/build/stale/test.bb" "bb desktop/build/stale/rex-restart-test.bb" "bb desktop/build/stale/rex-autostart-test.bb"]
    :slow ["cd desktop/build/ghostty-rex && bb verify:panes-reload"]}
@@ -101,8 +101,12 @@
    :paths ["desktop/build/fastbb/**" "modules/engstrand/packages/fastbb.scm"]
    :checks ["make lint"]
    :slow ["make build NAME=home"]}
+  ;; The fallback session SDDM lists beside vela (T341).
+  {:name "sway fallback"
+   :paths ["desktop/configs/sway/**"]
+   :checks ["WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WAYLAND_DISPLAY= sway -C -c desktop/configs/sway/config"]}
   {:name "vela"
-   :paths ["modules/engstrand/packages/vela.scm" "desktop/configs/vela/**" "desktop/bin/hyprctl"]
+   :paths ["modules/engstrand/packages/vela.scm" "desktop/configs/vela/**"]
    :checks ["make lint"]
    :slow ["guix build -L modules -e '(@ (engstrand packages vela) vela)'"]}
   {:name "antigravity cli"
@@ -144,7 +148,7 @@
           "cd desktop/build/ghostty-rex && bb verify:panes" "cd desktop/build/ghostty-rex && bb compare:panes"
           "cd desktop/build/ghostty-rex && bb verify:owner" "cd desktop/build/ghostty-rex && bb verify:placement"
           "cd desktop/build/ghostty-rex && bb verify:tabkeys" "cd desktop/build/ghostty-rex && bb verify:panes-reload"
-          "cd desktop/build/ghostty-rex && bb verify:hints" "cd desktop/build/ghostty-rex && bb verify:steady"
+          "cd desktop/build/ghostty-rex && bb verify:hints"
           "cd desktop/build/ghostty-rex && bb verify:tailnet"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
   ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the
@@ -187,40 +191,30 @@
    :slow ["bb desktop/build/hex/check-transcribe.bb"]}
   {:name "keybindings"
    :paths ["desktop/build/keybindings/**" "desktop/lib/**"
-           "desktop/configs/{keybindings,hypr,vimium,ghostty,ghostty-rex}/**"
-           "desktop/bin/{keyleader,keyguide,keylog,palette,winhint,hyprkan}" "desktop/build/checks/common.clj"]
-   :checks ["bb desktop/build/keybindings/check.bb"]
-   :slow ["bb desktop/build/keybindings/hypr-nested.bb"]}
+           "desktop/configs/{keybindings,vimium,ghostty,ghostty-rex}/**" "desktop/pi/agent/skills/keybindings/**"
+           "desktop/bin/{keyleader,keyguide,keylog,palette,winhint}" "desktop/build/checks/common.clj"]
+   :checks ["bb desktop/build/keybindings/check.bb"]}
   ;; Cmd+F inside Ghostty (T273): picking a Tern buffer and bbh's Router on
   ;; the hidden display. Needs a Tern with tern.control (TERN_BIN picks one).
   {:name "winhint inner targets"
-   :paths ["desktop/bin/winhint" "desktop/build/keybindings/winhint-e2e.bb" "desktop/configs/dusk/config.clj"]
+   :paths ["desktop/bin/winhint" "desktop/build/keybindings/winhint-e2e.bb" "desktop/lib/picker.clj"]
    :slow ["test-display --name winhint -- bb desktop/build/keybindings/winhint-e2e.bb"]}
   {:name "chrome launcher rows"
    :paths ["desktop/configs/keybindings/palette.edn" "desktop/bin/{palette,ext-reload}"
            "desktop/build/chrome/ext-reload/**" "desktop/build/keybindings/chrome-palette-e2e.mjs"]
    :slow ["node desktop/build/keybindings/chrome-palette-e2e.mjs"]}
-  ;; chrome-guard (T263): every suite that touches Chrome or Hyprland, run
+  ;; chrome-guard (T263): every suite that touches Chrome or the desktop, run
   ;; beside a stand-in for the person's own Chrome, must leave it alone.
   {:name "chrome guard"
-   :paths ["desktop/build/chrome-guard/**" "desktop/build/keybindings/chrome-*" "desktop/build/hypr/*-check.bb"
+   :paths ["desktop/build/chrome-guard/**" "desktop/build/keybindings/chrome-*"
            "desktop/build/chrome/ext-reload/test.mjs" "desktop/build/chrome/*/bb.edn" "desktop/build/rex-chrome/test/**"
-           "desktop/build/ghostty-rex/test/rexg/{chrome_verify,placement_e2e,steady_e2e}.clj"]
+           "desktop/build/ghostty-rex/test/rexg/{chrome_verify,placement_e2e}.clj"]
    :checks ["make lint" "bb desktop/build/chrome-guard/guard.bb --self-test"]
    :slow ["bb desktop/build/chrome-guard/guard.bb"]}
   {:name "chrome launch"
    :paths ["desktop/bin/{chrome-unified,palette,keyleader}" "desktop/configs/keybindings/{leader,bindings}.edn"
            "desktop/build/keybindings/chrome-launch-e2e.bb"]
    :slow ["bb desktop/build/keybindings/chrome-launch-e2e.bb"]}
-  {:name "chrome fullscreen"
-   :paths ["desktop/configs/hypr/**" "desktop/build/hypr/chrome-fullscreen-check.bb"]
-   :slow ["bb desktop/build/hypr/chrome-fullscreen-check.bb"]}
-  {:name "hypr group bar"
-   :paths ["desktop/configs/hypr/**" "desktop/build/hypr/groupbar-check.bb"]
-   :slow ["bb desktop/build/hypr/groupbar-check.bb"]}
-  {:name "hypr bbh popup"
-   :paths ["desktop/configs/hypr/hyprland.lua" "desktop/bin/bbh-popup" "desktop/build/hypr/popup-check.bb"]
-   :slow ["bb desktop/build/hypr/popup-check.bb"]}
   {:name "test display"
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
    :checks ["make lint"]
@@ -323,16 +317,6 @@
   {:name "explain"
    :paths ["desktop/pi/agent/skills/explain/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/explain"]}
-  {:name "dusk session"
-   :paths ["desktop/lib/dusk/session.clj" "desktop/lib/dusk/reload.clj" "desktop/build/dusk/session*"
-           "desktop/build/dusk/reload-e2e.bb" "desktop/configs/dusk/**" "desktop/bin/{hyprkan,keyleader,keyguide,palette}"
-           "desktop/bin/stale" "desktop/lib/stale.clj" "desktop/lib/stale/**"]
-   :checks ["KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn bb desktop/build/dusk/session_test.bb"]
-   :slow ["bb desktop/build/dusk/session-e2e.bb" "bb desktop/build/dusk/reload-e2e.bb"]}
-  {:name "dusk"
-   :paths ["desktop/build/dusk/**" "desktop/configs/dusk/**" "desktop/bin/dusk" "desktop/lib/dusk/**"]
-   :checks ["desktop/build/dusk/test.bb"]
-   :slow ["bb desktop/build/dusk/verify.bb"]}
   {:name "pierre-diff-ansi"
    :paths ["desktop/build/pierre-diff-ansi/**" "desktop/bin/{pierre-diff-ansi,jj-diff-pierre}"
            "desktop/build/bbh/src/bbh/web/highlights.js"]

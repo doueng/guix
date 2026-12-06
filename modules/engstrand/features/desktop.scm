@@ -27,7 +27,7 @@
                  "xdg-utils"
                  "xdg-desktop-portal"
                  "xdg-desktop-portal-gtk"
-                 "xdg-desktop-portal-hyprland"
+                 ;; Screen sharing under vela, which serves wlr-screencopy.
                  "xdg-desktop-portal-wlr"
                  "wlr-randr"
                  "wl-clipboard"
@@ -38,7 +38,9 @@
   (cons vela
         (map specification->package
              '("bluez"
-               "hyprland"
+               ;; The fallback session, for when vela will not run (T341):
+               ;; SDDM lists it beside vela; desktop/configs/sway/config.
+               "sway"
                "polkit-gnome"
                "grim"
                "slurp"
@@ -51,7 +53,7 @@
                "font-inter"
                "adwaita-icon-theme"))))
 
-;; Full path: Hyprland's PATH lacks ~/.local/bin and reconfigure evaluates this as root.
+;; Full path: the session's PATH lacks ~/.local/bin and reconfigure evaluates this as root.
 ;; Hand-written because xdg-desktop-entry would spell MimeType as Mimetype.
 (define %oilfm-desktop-file
   (plain-file "oilfm.desktop"

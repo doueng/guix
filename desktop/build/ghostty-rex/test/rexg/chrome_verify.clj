@@ -8,7 +8,7 @@
   that window; the pane is titled with the page; Rex focusing the pane focuses
   the Chrome window, and focusing another tab's pane leaves it; closing the
   Chrome window closes the pane. Screenshots in the run's directory. Sway only
-  focuses (rexg.hypr); placement in Hyprland groups is rexg.external-test's.
+  focuses (rexg.place); placement in tab bars is rexg.external-test's.
 
     bb verify:chrome [--keep]   (from desktop/build/ghostty-rex)"
   (:require [babashka.fs :as fs]

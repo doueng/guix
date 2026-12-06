@@ -299,8 +299,6 @@ const actions = {
 	"home-build": "home-build",
 	"pi-sci-build": "pi-sci",
 	"pi-sci-test": "pi-sci-test",
-	"dusk-build": "dusk",
-	"dusk-test": "dusk-test",
 };
 async function repoRoot(a: Options, e: Execution) {
 	const cwd = resolve(e.ctx.cwd, a.cwd ?? ".");

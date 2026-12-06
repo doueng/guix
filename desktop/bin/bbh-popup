@@ -3,31 +3,31 @@
 ;; Ghostty runs Tern on its popup view (TERN_BBH=popup, tern.mod.bbh): C-n,
 ;; or RET in Normal state, sends what you wrote through bbh's say! as
 ;; [popup] and closes; ESC in Normal state closes and keeps the draft, which
-;; the next popup opens with. Hyprland's rule for the class floats it and
-;; centres it on the focused monitor (desktop/configs/hypr/hyprland.lua), in
-;; Dusk's popup colours. A popup already open is focused, not doubled. When
-;; the popup closes, the window that had focus before it opened gets it back
+;; the next popup opens with. vela's rule for the class floats it and
+;; centres it on the focused monitor, in the colours below. A popup already
+;; open is focused, not doubled. When the popup closes, the window that had focus before it opened gets it back
 ;; (T336): vela would otherwise pick the last window mapped, which is the
 ;; last Rex tab.
 ;;
 ;;   bbh-popup            open it, or focus the open one
 ;;   bbh-popup --print    print the command it would run
-(require '[babashka.fs :as fs]
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
          '[babashka.process :as p]
-         '[cheshire.core :as json]
          '[clojure.string :as str])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(require '[vela-ipc :as vela])
 
 (def class "dev.engstrand.BbhPopup")
 
-;; Dusk's theme (desktop/configs/dusk/config.clj): surface, on-surface and
-;; primary, at the launcher card's opacity.
+;; Catppuccin Mocha's surface, on-surface and primary, at 85% opacity.
 (def style {"background" "#1e1e2e" "foreground" "#cdd6f4" "cursor-color" "#cba6f7"
             "selection-background" "#313244" "background-opacity" "0.85"
             "window-padding-x" "10" "window-padding-y" "8"})
 
 (defn tern []
-  ;; BBH_POPUP_TERN for tests. Hyprland's PATH may lack Home's profile when
-  ;; it started before it.
+  ;; BBH_POPUP_TERN for tests. The compositor's PATH may lack Home's
+  ;; profile when it started before it.
   (or (System/getenv "BBH_POPUP_TERN")
       (some-> (fs/which "tern") str)
       (let [t (str (fs/expand-home "~/.guix-home/profile/bin/tern"))] (when (fs/executable? t) t))
@@ -39,63 +39,25 @@
           (for [[k v] (sort style)] (str "--" k "=" v))
           ["-e" (tern)]))
 
-(defn- vela-mode? []
-  (and (not-empty (System/getenv "VELA_SOCKET"))
-       (str/blank? (or (System/getenv "HYPRLAND_INSTANCE_SIGNATURE") ""))))
-
-(defn- vela-bin []
-  (or (some-> (fs/which "vela") str)
-      (first (filter fs/executable?
-                     ["/run/current-system/profile/bin/vela"
-                      (str (fs/expand-home "~/.guix-home/profile/bin/vela"))]))
-      "vela"))
+(defn- quietly [f] (try (f) (catch Exception _ nil)))
 
 (defn open-popup
-  "The open popup's address, when Hyprland or vela runs one."
+  "The open popup's address, when vela runs one."
   []
-  (cond
-    (vela-mode?)
-    (let [{:keys [out exit]} (p/shell {:out :string :err :string :continue true} (vela-bin) "ctl" "[:hyprctl \"clients\"]")]
-      (when (zero? exit)
-        (some #(when (= class (:class %)) (:address %)) (json/parse-string out true))))
-
-    (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")
-    (let [{:keys [out exit]} (p/shell {:out :string :err :string :continue true} "hyprctl" "-j" "clients")]
-      (when (zero? exit)
-        (some #(when (= class (:class %)) (:address %)) (json/parse-string out true))))))
+  (quietly #(some (fn [c] (when (= class (:class c)) (:address c))) (vela/clients))))
 
 (defn focused-window
-  "The window that has focus now: vela's id, or Hyprland's address."
+  "The window that has focus now, vela's id."
   []
-  (cond
-    (vela-mode?)
-    (let [{:keys [out exit]} (p/shell {:out :string :err :string :continue true} (vela-bin) "ctl" "(vela.main/focused)")
-          id (str/trim out)]
-      (when (and (zero? exit) (re-matches #"\d+" id)) (Long/parseLong id)))
-
-    (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")
-    (let [{:keys [out exit]} (p/shell {:out :string :err :string :continue true} "hyprctl" "-j" "activewindow")]
-      (when (zero? exit) (:address (try (json/parse-string out true) (catch Exception _ nil)))))))
+  (quietly #(parse-long (vela/ctl '(vela.main/focused)))))
 
 (defn refocus!
   "Give focus back to WIN, from focused-window, if it still exists."
   [win]
-  (cond
-    (nil? win) nil
-    (vela-mode?)
-    (p/shell {:out :string :err :string :continue true}
-             (vela-bin) "ctl" (str "(let [id " win "] (when (some #(= id (:id %)) (vela.main/windows)) (vela.main/focus! id)))"))
-    :else
-    (p/shell {:out :string :err :string :continue true}
-             "hyprctl" "dispatch" (str "hl.dsp.focus({ window = \"address:" win "\" })"))))
+  (when win (quietly #(vela/focus! win))))
 
 (defn focus-popup! [addr]
-  (if (vela-mode?)
-    (when-let [[_ hex] (re-find #"0x([0-9a-fA-F]+)" (str addr))]
-      (p/shell {:out :string :err :string :continue true}
-               (vela-bin) "ctl" (str "(vela.main/focus! " (Long/parseLong hex 16) ")")))
-    (p/shell {:out :string :err :string :continue true}
-             "hyprctl" "dispatch" (str "hl.dsp.focus({ window = \"address:" addr "\" })"))))
+  (quietly #(vela/focus! addr)))
 
 (cond
   (some #{"--print"} *command-line-args*) (println (str/join " " (command)))

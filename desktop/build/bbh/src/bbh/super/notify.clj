@@ -2,7 +2,7 @@
   "Desktop notifications for what waits on the person: an open ask, a Worker
   that needs a human or whose session ended, a long Worker that finished. The
   planning is pure, over controller states, so the website can reuse it for
-  push; the effects run notify-send, busctl and hyprctl."
+  push; the effects run notify-send, busctl and vela ctl."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [bbh.super.frontend :as frontend]
@@ -292,20 +292,20 @@
 (defn- runtime-dir []
   (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (uid))))
 
-(defn- hyprland-signature
-  "The live Hyprland instance: the newest under $XDG_RUNTIME_DIR/hypr with a
-  socket, since a service's environment can name one that has gone."
+(defn- vela-socket
+  "The live vela's control socket: the newest $XDG_RUNTIME_DIR/vela-*.sock,
+  since a service's environment can name one that has gone."
   []
-  (some->> (fs/glob (fs/path (runtime-dir) "hypr") "*/.socket.sock" {:hidden true})
-           seq (sort-by #(.toMillis (fs/last-modified-time (fs/parent %)))) last fs/parent fs/file-name str))
+  (some->> (fs/glob (runtime-dir) "vela-*.sock")
+           seq (sort-by #(.toMillis (fs/last-modified-time %))) last str))
 
 (defn desktop-env
-  "What notify-send, busctl and hyprctl need, whatever the service's environment."
+  "What notify-send, busctl and vela ctl need, whatever the service's environment."
   []
   (let [rt (runtime-dir)]
     (cond-> {"XDG_RUNTIME_DIR" rt
              "DBUS_SESSION_BUS_ADDRESS" (or (System/getenv "DBUS_SESSION_BUS_ADDRESS") (str "unix:path=" rt "/bus"))}
-      (hyprland-signature) (assoc "HYPRLAND_INSTANCE_SIGNATURE" (hyprland-signature)))))
+      (vela-socket) (assoc "VELA_SOCKET" (vela-socket)))))
 
 (defn- run [& args]
   (try (apply p/shell {:out :string :err :string :continue true :extra-env (desktop-env)} args)
@@ -323,37 +323,35 @@
         :when (and pid (= tty (try (str (fs/read-link (fs/path d "fd" "0"))) (catch Exception _ nil))))]
     pid))
 
-(defn window-pid
-  "Of CLIENTS (hyprctl clients), the pid of the window whose process is
-  among ANCESTORS (pid -> parent pid) of PIDS; else the multiplexer's window,
-  the ghostty-rex Ghostty or rexmux, where a pane's tty belongs to the multiplexer's
-  server, not to the window; else nil."
+(defn window-of
+  "Of CLIENTS (vela's clients), the window whose process is among ANCESTORS
+  (pid -> parent pid) of PIDS, when the clients say their pid; else the
+  multiplexer's window, the ghostty-rex Ghostty, a Rex pane window or rexmux,
+  where a pane's tty belongs to the multiplexer's server, not to the window;
+  else nil."
   [clients pids parent]
-  (let [windows (set (map :pid clients))
+  (let [by-pid (into {} (keep #(when (:pid %) [(:pid %) %])) clients)
         up (fn [pid] (take-while some? (take 64 (iterate parent pid))))]
-    (or (some #(some windows (up %)) pids)
-        (some #(when (re-find #"^rexmux$|^dev\.engstrand\.Rex$" (str (:class %))) (:pid %)) (sort-by :focusHistoryID clients)))))
+    (or (some #(some by-pid (up %)) pids)
+        (some #(when (re-find #"^rexmux$|^dev\.engstrand\.Rex(Pane)?$" (str (:class %))) %)
+              (sort-by :focusHistoryID clients)))))
 
-(defn- lua-string [s]
-  (str "\"" (-> s (str/replace "\\" "\\\\") (str/replace "\"" "\\\"")) "\""))
+(defn focus-form
+  "The vela ctl form that focuses the window at ADDRESS (\"0x2a\")."
+  [address]
+  (pr-str (list 'vela.main/focus! (Long/parseLong (subs address 2) 16))))
 
-(defn focus-dispatch
-  "The hyprctl dispatch that focuses the window of PID; Hyprland's Lua config
-  takes only Lua dispatchers."
-  [pid]
-  (str "hl.dsp.focus({ window = " (lua-string (str "pid:" pid)) " })"))
-
-(defn exec-dispatch
-  "The hyprctl dispatch that runs shell command CMD in Hyprland's environment."
+(defn spawn-form
+  "The vela ctl form that runs shell command CMD in vela's environment."
   [cmd]
-  (str "hl.dsp.exec_cmd(" (lua-string cmd) ")"))
+  (pr-str (list 'vela.default/spawn! "sh" "-c" cmd)))
 
 (defn- focus-tty!
-  "Focus the Hyprland window whose terminal is TTY."
+  "Focus the window whose terminal is TTY."
   [tty]
-  (let [clients (try (json/parse-string (:out (run "hyprctl" "-j" "clients")) true) (catch Exception _ []))]
-    (when-let [pid (window-pid clients (tty-pids tty) parent-pid)]
-      (run "hyprctl" "dispatch" (focus-dispatch pid)))))
+  (let [clients (try (json/parse-string (:out (run "vela" "ctl" "[:hyprctl \"clients\"]")) true) (catch Exception _ []))]
+    (when-let [{:keys [address]} (window-of clients (tty-pids tty) parent-pid)]
+      (run "vela" "ctl" (focus-form address)))))
 
 (defn click!
   "Show the Inbox at notification N's THREAD and ASK in the newest running
@@ -362,7 +360,7 @@
   [{:keys [thread ask]}]
   (if-let [{:keys [tty]} (frontend/tern-goto! thread ask)]
     (some-> tty focus-tty!)
-    (run "hyprctl" "dispatch" (exec-dispatch (frontend/tern-command (str/join " " (remove nil? ["goto" thread ask])))))))
+    (run "vela" "ctl" (spawn-form (frontend/tern-command (str/join " " (remove nil? ["goto" thread ask])))))))
 
 (defn show!
   "Show N with notify-send, replacing PREV, the handle show! returned for its key.
