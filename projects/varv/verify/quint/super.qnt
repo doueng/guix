@@ -1,8 +1,8 @@
 // -*- mode: quint; -*-
-// The Worker, ask and reply lifecycles of bbh super, from
-// desktop/build/bbh/src/bbh/super/model.clj. One action is one command: the
+// The Worker, ask and reply lifecycles of varv super, from
+// desktop/build/varv/src/varv/super/model.clj. One action is one command: the
 // checks in its decide* method and the fold* of the events it returns, which
-// bbh.super.store commits in one transaction. Each action names them.
+// varv.super.store commits in one transaction. Each action names them.
 module super {
   const NW: int            // Workers 1..NW
   const Threads: Set[str]
@@ -252,7 +252,7 @@ module super {
     }
   }
 
-  // bbh acp takes the reply's mailbox file into a turn and deletes it;
+  // varv acp takes the reply's mailbox file into a turn and deletes it;
   // reconcile! then marks its outbox row :done. The file is in the
   // conversation of the Worker the reply went to, so only that Worker's live
   // session takes it. The Worker learns the reply id only from it, which
@@ -283,7 +283,7 @@ module super {
     s' = { ...s, ended: s.ended.set(w, true), busy: s.busy.set(w, false), hbusy: s.hbusy.set(w, false) },
   }
 
-  // bbh acp session/prompt: a live session starts a turn. A prompt other
+  // varv acp session/prompt: a live session starts a turn. A prompt other
   // than the mail wake [mail] is the person typing, so agent.json
   // :prompted-at moves past every open ask of the Worker.
   action turnStarts(w: int, typed: bool): bool = all {
@@ -529,7 +529,7 @@ module workers {
       .expect(s.wstate.get(3) == Starting and capRespected)
 }
 
-// The usage-limit pause of bbh super, from desktop/build/bbh/src/bbh/super/model.clj:
+// The usage-limit pause of varv super, from desktop/build/varv/src/varv/super/model.clj:
 // a session's agent.json names a limit, the controller pauses it and holds its
 // mail, and a timer, the person or the Router ends the pause. Subject 0 is the
 // Router, 1..NW are Workers, each working from the start with its brief in

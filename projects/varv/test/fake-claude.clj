@@ -3,7 +3,7 @@
          '[clojure.java.io :as io])
 
 (def config (json/parse-string (second (drop-while #(not= "--mcp-config" %) *command-line-args*)) true))
-(def mcp (get-in config [:mcpServers :bbh]))
+(def mcp (get-in config [:mcpServers :varv]))
 (def client (java.net.http.HttpClient/newHttpClient))
 (def pending (atom nil))
 (def turns (atom 0))
@@ -56,7 +56,7 @@
                                  "(+ 40 2)")]
                       (when (= "full" (:content message))
                         (emit {:type "stream_event" :event {:type "message_delta" :usage {:input_tokens 350000 :output_tokens 7}}}))
-                      (emit {:type "assistant" :message {:content [{:type "tool_use" :id id :name "mcp__bbh__clojure" :input {:code code}}]}})
+                      (emit {:type "assistant" :message {:content [{:type "tool_use" :id id :name "mcp__varv__clojure" :input {:code code}}]}})
                       (let [result (rpc 3 "tools/call" {:name "clojure" :arguments {:code code}
                                                         :_meta {:claudecode/toolUseId id}})]
                         (emit {:type "user" :message {:content [{:type "tool_result" :tool_use_id id

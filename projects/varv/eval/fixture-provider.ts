@@ -9,14 +9,14 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 type Step = string | { name: string; arguments: JsonObject };
 
 export default function (pi: ExtensionAPI) {
-	const path = process.env.BBH_EVAL_SCRIPT;
-	if (!path) throw new Error("BBH_EVAL_SCRIPT is required");
+	const path = process.env.VARV_EVAL_SCRIPT;
+	if (!path) throw new Error("VARV_EVAL_SCRIPT is required");
 	const steps: Step[] = JSON.parse(readFileSync(path, "utf8"));
 	let index = 0;
-	pi.registerProvider("bbh-eval", {
+	pi.registerProvider("varv-eval", {
 		apiKey: "fixture",
 		baseUrl: "http://127.0.0.1/unused",
-		api: "bbh-eval",
+		api: "varv-eval",
 		models: [
 			{
 				id: "script",

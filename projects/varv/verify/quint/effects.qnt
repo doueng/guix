@@ -1,6 +1,6 @@
 // -*- mode: quint; -*-
-// What one finished Worker still owes, from desktop/build/bbh/src/bbh/super.clj
-// (settle!, effect!) and src/bbh/super/model.clj (obligations, stuck-effect,
+// What one finished Worker still owes, from desktop/build/varv/src/varv/super.clj
+// (settle!, effect!) and src/varv/super/model.clj (obligations, stuck-effect,
 // the effect-done! and effect-failed! commands). The controller performs the
 // first effect the Worker owes and then records it, two steps with a crash
 // possible between them. An effect looks at the world first, so performing it

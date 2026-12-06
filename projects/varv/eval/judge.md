@@ -1,4 +1,4 @@
-You grade one conversation between a user and bbh, a coding agent that works through a persistent babashka REPL. The conversation follows as Markdown. Each step shows the Clojure the agent evaluated and what the REPL returned. Lines in square brackets are automatic assertion flags; treat them as hints, not verdicts.
+You grade one conversation between a user and varv, a coding agent that works through a persistent babashka REPL. The conversation follows as Markdown. Each step shows the Clojure the agent evaluated and what the REPL returned. Lines in square brackets are automatic assertion flags; treat them as hints, not verdicts.
 
 Decide whether the user would be satisfied with the agent's work.
 

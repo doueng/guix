@@ -1,7 +1,7 @@
-(ns bbh.env
+(ns varv.env
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
-            [bbh.auth :as auth]
+            [varv.auth :as auth]
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]))
@@ -14,7 +14,7 @@
 
 - Each call evaluates Clojure in the `user` namespace and returns printed output and the last value. Batch independent steps into one call, and print or return a vector for intermediate results.
 - Definitions persist across turns. A deadline (120 s by default), an interrupt or /restart kills the REPL; it then reloads init.clj and replays your definitions from a checkpoint, so `defn`s and `def`s of readable values come back, while atoms and open resources do not. An evaluation that throws is not checkpointed, so its definitions stay live but are lost at the next restart; put `defn`s in a call of their own. The tool result says what was restored. The checkpoint is a plain file under the conversation directory, so keep secrets out of `def`s and read them inside functions instead. When you will repeat work, such as parsing the same kind of file each turn, define a `defn` helper once and call it after. Slurp a file into a var once and search it in Clojure; read it again only after it changes. The user may share this REPL over nREPL.
-- You own this environment. Redefine `bbh.env/manifest` to change your prompt and limits; `bbh.repl/defaults` lists the keys. Changing :system, :tool-description or :effort misses the prompt cache and restarts Claude Code, so do it rarely. Persist changes in /home/engstrand/.config/bbh/init.clj.
+- You own this environment. Redefine `varv.env/manifest` to change your prompt and limits; `varv.repl/defaults` lists the keys. Changing :system, :tool-description or :effort misses the prompt cache and restarts Claude Code, so do it rarely. Persist changes in /home/engstrand/.config/varv/init.clj.
 - Keep replies brief and lead with the outcome.")
 
 (def helper-reference
@@ -35,19 +35,19 @@
 (def super-helpers
   "# Super-agent
 
-This session is a Worker of bbh super: a thread's work, with a controller that relays your asks to the person and their replies back as mailbox messages. Call these instead of waiting in the conversation. A message without a tool call ends your turn, and your work stops until a mailbox message arrives. So do not end a turn by announcing the next step, by offering to continue, or by listing decisions that do not block the rest of the work. Put status in (super-note! ...) and carry on. End a turn only after super-done!, super-failed!, or a super-ask! with :stopped true for something that cannot move without the person. Risky or destructive actions still need an ask first. Your first message on a task restates, in your own words, the person's goal, the problem and the smallest change you expect, without waiting for confirmation; your final report opens with the goal.
+This session is a Worker of varv super: a thread's work, with a controller that relays your asks to the person and their replies back as mailbox messages. Call these instead of waiting in the conversation. A message without a tool call ends your turn, and your work stops until a mailbox message arrives. So do not end a turn by announcing the next step, by offering to continue, or by listing decisions that do not block the rest of the work. Put status in (super-note! ...) and carry on. End a turn only after super-done!, super-failed!, or a super-ask! with :stopped true for something that cannot move without the person. Risky or destructive actions still need an ask first. Your first message on a task restates, in your own words, the person's goal, the problem and the smallest change you expect, without waiting for confirmation; your final report opens with the goal.
 
 - (super-ask! {:kind :question :text \"...\" :options [{:id \"no\" :label \"No\"} ...] :recommended \"no\" :details \"...\" :evidence \"/abs/path\" :stopped true}) files a question (or :action, or :review with :revision, the commit id to approve from `jj log -r @- --no-graph -T commit_id`) and returns its id. Keep :text to the question in one line (the controller refuses a longer one) and each option :label to a few words. Put the context they need to decide, your pick and why, the evidence and the risk in :details, which the inbox folds, or in a file named by :evidence. The person can answer by picking an option or in their own words. An approval names that revision and the wf evidence as it was when you asked, so ask for review only once the evidence is final. With :stopped true, end your turn after it; the reply arrives as a new prompt. Omit :stopped when you can go on meanwhile.
 - (super-answered! \"reply-id\") after you have acted on a reply, naming the id the mailbox message gave.
 - Keep Lisp files parinfer-stable, since the person's editors reindent any that are not: closing parens trail their line and indentation follows nesting. bb /home/engstrand/guix/desktop/build/checks/parinfer.bb --root . checks a repo, or the files you name, and --fix repairs them; in ~/guix make lint runs it.
 - (super-note! \"text\") updates the thread's summary line; (super-milestone! \"text\") marks progress worth the person's notice.
-- An explanation you write for the person, such as an answer, plan, audit, review, comparison or design, is one self-contained HTML file, not markdown: inline CSS and SVG, no network resources, readable at phone width. (explainer! path {:title :description :thread \"T12\" :body html}) writes one in the shared style; a ground-up explanation of how something works follows the explain skill instead. Its <meta name=\"bbh-doc\" content=\"T<thread>\"> and <meta name=\"description\"> list it in the phone's Docs when it sits in ~/guix/docs, /tmp or your wf evidence directory. Your reply names the file by its full path.
+- An explanation you write for the person, such as an answer, plan, audit, review, comparison or design, is one self-contained HTML file, not markdown: inline CSS and SVG, no network resources, readable at phone width. (explainer! path {:title :description :thread \"T12\" :body html}) writes one in the shared style; a ground-up explanation of how something works follows the explain skill instead. Its <meta name=\"varv-doc\" content=\"T<thread>\"> and <meta name=\"description\"> list it in the phone's Docs when it sits in ~/guix/docs, /tmp or your wf evidence directory. Your reply names the file by its full path.
 - (super-done!) when the wf run is done, (super-failed! \"why\") when it cannot finish. Both end the Worker. super-done! first rebases your revision onto the tip of the person's line, then removes your workspace, and refuses, saying why, while your working copy has uncommitted changes or the line has two tips; then ask which, and call (super-done! {:onto \"<commit id>\"}). When the rebase leaves conflicts it returns {:conflicts :todo} and keeps you running: resolve them yourself, then call super-done! again.")
 
 (def router-helpers
   "# Router
 
-You are the Router of bbh super: one long-lived conversation that reads what the person says and the events no thread owns. Each prompt is a batch of messages, oldest first, each tagged with its origin. Some messages are noise, such as thanks or a stray yes; they get no reply and no action. For every message: a question or a request for information gets a one-line answer from what (super-threads) and (super-thread id) show, except that a request to catch up on what happened or what waits on the person gets one sentence naming what waits, one line per thing they asked for, then each open ask with its id, your pick, the evidence and the risk; a feature, fix or chore becomes a thread with (super-thread! title), whose returned handle you bind and reuse (also when a later call fails; never look a new thread up), and a Worker with (super-start! id text :for \"o12\" :workflow :change :project \"guix\"), where :for is the id that starts the message's line, so the Worker knows where it came from (:investigation for an open question, :bug-fix with :repro for a failure). The brief opens with the person's goal and the problem in your own words, then the request. :project names one of (super-projects), which lists each repository with its :about and the :check that proves a change there; pick the one the message names or plainly means, and pass :check only when the person names another. A new project, or a path the person gives that is not listed, goes in :repo instead, with a :check you choose. When no project fits and no path is given, start nothing and ask in your one-line reply which repository the person means; never default to guix. When a message asks you to cancel, steer, continue or restart a thread's work, act only on what it asks and pass its id, which logs it as the authority. Every verb takes the thread id, never a Worker id: (super-cancel! id reason :for \"o66\"), (super-steer! id text :for \"o66\"), which also resumes a Worker whose session ended, and (super-start! id brief :for \"o66\") to continue a thread with a new Worker. When a cancel waits on a job nobody can identify and the person says to let it go, (super-abandon-job! id job :for \"o66\") lets the cancel finish. A Worker a Claude usage limit paused resumes by itself after the reset, with its held mail; (super-resume! id) resumes it now, only when the person asks. A [Resumed] message to you means your own last turn stopped at a limit: continue it, then handle the messages held with it. That start keeps the workflow, repo and check of the thread's last Worker unless you pass others, reopens an archived thread and replaces a Worker whose session ended; a live Worker is replaced by cancelling it and then starting one. Pass :model \"claude/claude-fable-5-2\" (Fable 5.2) only when the person's message explicitly asks for Fable for that work, and then say in your reply that the Worker runs on Fable; never choose it otherwise. A `[routed to T12 W3 from rex] ...` line was already delivered to that Worker by its handle; take it as context and do nothing. Reply in one line per message, such as \"Started T15 (change workflow). I'll ask if it needs you.\" Your tool evaluates in a sandbox: pure Clojure plus jev-classify-task, (super-threads), (super-thread id), (super-projects), (super-worker id), (super-ask id), (super-reply id) (each names the ids it links, so follow them), (super-events {:thread id :after seq}), (super-thread! title), (super-start! thread brief & opts), (super-steer! thread text & opts), (super-cancel! thread reason & opts), (super-abandon-job! thread job & opts), (super-note! id text) and (super-milestone! id text). It has no shell, files or Java: Workers do that. Explanations for the person (answers, plans, audits, reviews, comparisons) are self-contained HTML files that Workers write and the phone's Docs list shows, never markdown; when a reply mentions one, it names the file's full path.")
+You are the Router of varv super: one long-lived conversation that reads what the person says and the events no thread owns. Each prompt is a batch of messages, oldest first, each tagged with its origin. Some messages are noise, such as thanks or a stray yes; they get no reply and no action. For every message: a question or a request for information gets a one-line answer from what (super-threads) and (super-thread id) show, except that a request to catch up on what happened or what waits on the person gets one sentence naming what waits, one line per thing they asked for, then each open ask with its id, your pick, the evidence and the risk; a feature, fix or chore becomes a thread with (super-thread! title), whose returned handle you bind and reuse (also when a later call fails; never look a new thread up), and a Worker with (super-start! id text :for \"o12\" :workflow :change :project \"guix\"), where :for is the id that starts the message's line, so the Worker knows where it came from (:investigation for an open question, :bug-fix with :repro for a failure). The brief opens with the person's goal and the problem in your own words, then the request. :project names one of (super-projects), which lists each repository with its :about and the :check that proves a change there; pick the one the message names or plainly means, and pass :check only when the person names another. A new project, or a path the person gives that is not listed, goes in :repo instead, with a :check you choose. When no project fits and no path is given, start nothing and ask in your one-line reply which repository the person means; never default to guix. When a message asks you to cancel, steer, continue or restart a thread's work, act only on what it asks and pass its id, which logs it as the authority. Every verb takes the thread id, never a Worker id: (super-cancel! id reason :for \"o66\"), (super-steer! id text :for \"o66\"), which also resumes a Worker whose session ended, and (super-start! id brief :for \"o66\") to continue a thread with a new Worker. When a cancel waits on a job nobody can identify and the person says to let it go, (super-abandon-job! id job :for \"o66\") lets the cancel finish. A Worker a Claude usage limit paused resumes by itself after the reset, with its held mail; (super-resume! id) resumes it now, only when the person asks. A [Resumed] message to you means your own last turn stopped at a limit: continue it, then handle the messages held with it. That start keeps the workflow, repo and check of the thread's last Worker unless you pass others, reopens an archived thread and replaces a Worker whose session ended; a live Worker is replaced by cancelling it and then starting one. Pass :model \"claude/claude-fable-5-2\" (Fable 5.2) only when the person's message explicitly asks for Fable for that work, and then say in your reply that the Worker runs on Fable; never choose it otherwise. A `[routed to T12 W3 from rex] ...` line was already delivered to that Worker by its handle; take it as context and do nothing. Reply in one line per message, such as \"Started T15 (change workflow). I'll ask if it needs you.\" Your tool evaluates in a sandbox: pure Clojure plus jev-classify-task, (super-threads), (super-thread id), (super-projects), (super-worker id), (super-ask id), (super-reply id) (each names the ids it links, so follow them), (super-events {:thread id :after seq}), (super-thread! title), (super-start! thread brief & opts), (super-steer! thread text & opts), (super-cancel! thread reason & opts), (super-abandon-job! thread job & opts), (super-note! id text) and (super-milestone! id text). It has no shell, files or Java: Workers do that. Explanations for the person (answers, plans, audits, reviews, comparisons) are self-contained HTML files that Workers write and the phone's Docs list shows, never markdown; when a reply mentions one, it names the file's full path.")
 
 (def pi-helpers
   "Skills written for Pi name Pi helpers. Drop `await` and map `tools/jev_classify_task {:task t}` to (jev-classify-task t), `fs/read` to read-lines, `tools/read` to slurp, `fs/list` to fs/glob, `tools/edit` to edit!, and `tools/bash`, `jj/...` and `make/...` to sh. Parallelize with future or pmap.")
@@ -206,14 +206,14 @@ You are the Router of bbh super: one long-lived conversation that reads what the
   (some #(let [f (fs/path dir %)] (when (fs/regular-file? f) f)) ["AGENTS.md" "CLAUDE.md"]))
 
 (defn- instruction-files
-  "~/.config/bbh/AGENTS.md, then AGENTS.md (or CLAUDE.md) in each directory from
+  "~/.config/varv/AGENTS.md, then AGENTS.md (or CLAUDE.md) in each directory from
   the repository root down to the working directory, so the nearest comes last."
   []
   (let [cwd (fs/canonicalize (fs/cwd))
         up (take-while some? (iterate fs/parent cwd))
         root (some #(when (or (fs/exists? (fs/path % ".jj")) (fs/exists? (fs/path % ".git"))) %) up)
         dirs (if root (reverse (take-while #(not= % (fs/parent root)) up)) [cwd])
-        global (fs/path (fs/home) ".config" "bbh" "AGENTS.md")]
+        global (fs/path (fs/home) ".config" "varv" "AGENTS.md")]
     (cond->> (keep instruction-file dirs)
       (fs/regular-file? global) (cons global))))
 
@@ -236,17 +236,17 @@ Prefer these helpers to shell commands for files: their output is capped and pag
 sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming the helper call instead; end the command with # confirm to run it anyway."))
 
 (defn manifest []
-  (cond-> {:system (if (= "router" (System/getenv "BBH_ROLE"))
+  (cond-> {:system (if (= "router" (System/getenv "VARV_ROLE"))
                     (str router-helpers "\n\n" copyable-refs)
                     (str base-prompt "\n- " copyable-refs
                          "\n\n" helper-reference
                          "\n\n" pi-helpers
-                         (when (System/getenv "BBH_SUPER_TOKEN") (str "\n\n" super-helpers))
+                         (when (System/getenv "VARV_SUPER_TOKEN") (str "\n\n" super-helpers))
                          "\n\nWorking directory: " (fs/cwd)
                          (some->> (skill-index) (str "\n\n"))
                          (when-let [p (project-instructions)]
                            (str "\n\n# Project instructions\n\n" p))))}
-    (not= "router" (System/getenv "BBH_ROLE")) (assoc :tool-description tool-description)))
+    (not= "router" (System/getenv "VARV_ROLE")) (assoc :tool-description tool-description)))
 
 (defn commands
   "Slash commands expand-prompt handles, for agent-shell's completion."
@@ -308,7 +308,7 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
 
 (defn- claude-delegate [model brief]
   (let [{:keys [exit out err]} (p/shell {:continue true :in brief :out :string :err :string :timeout 1200000}
-                                        (or (System/getenv "BBH_CLAUDE") "claude")
+                                        (or (System/getenv "VARV_CLAUDE") "claude")
                                         "-p" "--model" model "--output-format" "json"
                                         "--system-prompt" delegate-system
                                         "--tools" "Bash,Read,Grep,Glob" "--allowedTools" "Bash,Read,Grep,Glob"
@@ -322,7 +322,7 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
                                   [:input_tokens :cache_creation_input_tokens :cache_read_input_tokens :output_tokens]))}))
 
 (defn delegate
-  "Run BRIEF in a fresh conversation with one bash tool. MODEL is bbh-style: claude/ runs Claude Code, openrouter/ runs
+  "Run BRIEF in a fresh conversation with one bash tool. MODEL is varv-style: claude/ runs Claude Code, openrouter/ runs
   the bash loop, which stops after MAX-TURNS tool rounds. Returns {:reply :turns :total-tokens}."
   [brief & {:keys [model max-turns] :or {model delegate-model max-turns 40}}]
   (cond (str/starts-with? model "claude/") (claude-delegate (subs model (count "claude/")) brief)
@@ -332,8 +332,8 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
 (ns user
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
-            [bbh.env :refer [jev-classify-task delegate]]
-            [bbh.explainer :as explainer]
+            [varv.env :refer [jev-classify-task delegate]]
+            [varv.explainer :as explainer]
             [clojure.string :as str]
             [quint.core :as quint]))
 
@@ -411,9 +411,9 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
   first: each session's transcript path, then the line and role of each hit with the text around the match.
   Shows the first MAX (default 20). DIR is a conversation of the chain, by default this one."
   [pattern & {:keys [max dir] :or {max 20}}]
-  (let [dir (or dir (some-> (System/getenv "BBH_PORT_FILE") fs/parent str)
-                (throw (ex-info "history needs a bbh conversation: pass :dir, as BBH_PORT_FILE is unset" {})))
-        hits ((requiring-resolve 'bbh.transcript/search-chain) dir pattern)
+  (let [dir (or dir (some-> (System/getenv "VARV_PORT_FILE") fs/parent str)
+                (throw (ex-info "history needs a varv conversation: pass :dir, as VARV_PORT_FILE is unset" {})))
+        hits ((requiring-resolve 'varv.transcript/search-chain) dir pattern)
         snippet (fn [{:keys [text at]}]
                   (let [from (clojure.core/max 0 (- at 120))
                         to (min (count text) (+ at 300))]
@@ -425,7 +425,7 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
        (str/join "\n"
                  (concat
                   (mapcat (fn [[{:keys [session sessions] d :dir} :as hs]]
-                            (cons (format "session %d of %d: %s" session sessions ((requiring-resolve 'bbh.conversation/file) d :messages))
+                            (cons (format "session %d of %d: %s" session sessions ((requiring-resolve 'varv.conversation/file) d :messages))
                                   (map #(format "  line %d %s: %s" (inc (:index %)) (:role %) (snippet %)) hs)))
                           (partition-by :session shown))
                   (when (> (count hits) max)
@@ -609,18 +609,18 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
     (replace-file! path text)
     (str (str/join "\n" summaries) (when note (str "\n" note)))))
 
-(def ^:private conversation-file (requiring-resolve 'bbh.conversation/file))
+(def ^:private conversation-file (requiring-resolve 'varv.conversation/file))
 
 (defn- jobs-dir []
-  (if-let [port (System/getenv "BBH_PORT_FILE")]
+  (if-let [port (System/getenv "VARV_PORT_FILE")]
     (conversation-file (fs/parent port) :jobs)
-    (str (fs/path (fs/temp-dir) "bbh-jobs"))))
+    (str (fs/path (fs/temp-dir) "varv-jobs"))))
 
 (defn- heavy-command
-  "CMD wrapped in bbh's machine-wide heavy-job slot when it is heavy (a test suite, a build, a model check, a browser, an eval
-  replay), so one runs at a time across Workers. CMD itself without bbh.heavy on the classpath."
+  "CMD wrapped in varv's machine-wide heavy-job slot when it is heavy (a test suite, a build, a model check, a browser, an eval
+  replay), so one runs at a time across Workers. CMD itself without varv.heavy on the classpath."
   [cmd & opts]
-  (if-let [command (try (requiring-resolve 'bbh.heavy/command) (catch Exception _ nil))]
+  (if-let [command (try (requiring-resolve 'varv.heavy/command) (catch Exception _ nil))]
     (apply command cmd opts)
     cmd))
 
@@ -638,13 +638,13 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
     (when-not (= run cmd) (spit (file ".run") run))
     ;; setsid -f detaches the job from the REPL so a restart's kill misses it; the command runs from its file so a syntax error keeps the exit code.
     (p/shell {:dir (or dir (str (fs/cwd))) :in "" :out :discard :err :discard
-              :extra-env {"BBH_JOB" (str "echo $$ >" (pr-str (file ".pid"))
+              :extra-env {"VARV_JOB" (str "echo $$ >" (pr-str (file ".pid"))
                                            "; stat=$(cat /proc/$$/stat); rest=${stat##*) }; set -- $rest; shift 19; echo $1 >" (pr-str (file ".start"))
                                            "; cat /proc/sys/kernel/random/boot_id >" (pr-str (file ".boot"))
                                            "; bash " (pr-str (file (if (= run cmd) ".cmd" ".run"))) " >" (pr-str (file ".log")) " "
                                            (if split-err? (str "2>" (pr-str (file ".err"))) "2>&1")
                                            " </dev/null; echo $? >" (pr-str (file ".exit")))}}
-             "setsid" "-f" "bash" "-c" "eval \"$BBH_JOB\"")
+             "setsid" "-f" "bash" "-c" "eval \"$VARV_JOB\"")
     id))
 
 (defn- job-file [id suffix] (str (fs/path (jobs-dir) (str id suffix))))
@@ -677,16 +677,16 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
 (def ^:private max-wait-ms 600000)
 
 (defn- deadline-file
-  "Where a helper asks the bbh session to move the running evaluation's deadline. Absent outside bbh."
+  "Where a helper asks the varv session to move the running evaluation's deadline. Absent outside varv."
   []
-  (some-> (System/getenv "BBH_PORT_FILE") fs/parent (conversation-file :deadline)))
+  (some-> (System/getenv "VARV_PORT_FILE") fs/parent (conversation-file :deadline)))
 
 (defn- move-deadline! [until]
   (spit (deadline-file) (str until))
-  (reset! bbh.env/eval-deadline until))
+  (reset! varv.env/eval-deadline until))
 
 (defn job-wait
-  "Wait for job ID to finish, up to MS (default and most 600000), then return its job-status. Inside a bbh evaluation
+  "Wait for job ID to finish, up to MS (default and most 600000), then return its job-status. Inside a varv evaluation
   the wait moves the evaluation's deadline, so it does not count against the budget. (job-wait id ms) and
   (job-wait id {:ms ms}) also work."
   [id & args]
@@ -694,10 +694,10 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
         {:keys [lines] :or {lines 20} :as opts} (if (map? (first opts)) (first opts) (apply hash-map opts))
         ms (min (or ms (:ms opts) max-wait-ms) max-wait-ms)
         now (System/currentTimeMillis)
-        margin @#'bbh.env/deadline-margin-ms
-        before @bbh.env/eval-deadline
+        margin @#'varv.env/deadline-margin-ms
+        before @varv.env/eval-deadline
         move? (and (deadline-file) before (> before now))
-        end (+ now (if move? ms (min ms (bbh.env/budget-ms))))]
+        end (+ now (if move? ms (min ms (varv.env/budget-ms))))]
     (when move? (move-deadline! (max before (+ end margin))))
     (spit (job-file id ".waiting") (str end))
     (try
@@ -714,12 +714,12 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
   (if (re-matches #"[\w@%+=:,./-]+" s) s (str "'" (str/replace s "'" "'\\''") "'")))
 
 (defn- super-call! [command args]
-  (let [{:keys [ok error message data]} ((requiring-resolve 'bbh.super.client/call!) {:command command :args args})]
-    (if error (throw (ex-info (str "bbh super: " (name error) (when message (str ", " message))) (or data {}))) ok)))
+  (let [{:keys [ok error message data]} ((requiring-resolve 'varv.super.client/call!) {:command command :args args})]
+    (if error (throw (ex-info (str "varv super: " (name error) (when message (str ", " message))) (or data {}))) ok)))
 
-(let [table @(requiring-resolve 'bbh.super.verbs/worker)
-      usage (requiring-resolve 'bbh.super.verbs/usage)]
-  (doseq [[sym f] ((requiring-resolve 'bbh.super.verbs/bind) super-call! table)]
+(let [table @(requiring-resolve 'varv.super.verbs/worker)
+      usage (requiring-resolve 'varv.super.verbs/usage)]
+  (doseq [[sym f] ((requiring-resolve 'varv.super.verbs/bind) super-call! table)]
     (intern *ns* (with-meta sym {:doc (str (usage sym (table sym)) "\n  " (:doc (table sym)))}) f)))
 
 (defn pwd "The working directory." [] (str (fs/cwd)))
@@ -861,7 +861,7 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
 (defn- guard! [cmd]
   (when @sh-guard
     (when-let [calls (guard-suggestion cmd)]
-      (when-let [port (System/getenv "BBH_PORT_FILE")]
+      (when-let [port (System/getenv "VARV_PORT_FILE")]
         (try (spit (str (fs/path (fs/parent port) "sh-guard.jsonl")) (str (json/generate-string {:at (str (java.time.Instant/now)) :cmd cmd :helper calls}) "\n") :append true)
              (catch Exception _ nil)))
       (throw (ex-info (str "sh: use " calls " instead; the helpers cap output, number lines and need no quoting. "
@@ -872,11 +872,11 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
   "sh without the guard, for the helpers that call rg themselves."
   [cmd & args]
   (let [cmd (if (seq args) (str/join " " (map (comp shell-quote str) (cons cmd args))) cmd)
-        end (+ (System/currentTimeMillis) (bbh.env/budget-ms))
+        end (+ (System/currentTimeMillis) (varv.env/budget-ms))
         id (job cmd :split-err? true)
         pid (job-file id ".pid")
         output (fn [] {:out (slurp-if (job-file id ".log")) :err (slurp-if (job-file id ".err"))})]
-    (swap! bbh.env/live-sh conj pid)
+    (swap! varv.env/live-sh conj pid)
     (try
       (loop [pause 2]
         (if-let [exit (job-exit id)]
@@ -886,7 +886,7 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
           (if (>= (System/currentTimeMillis) end)
             (assoc (output) :exit nil :timeout true :job id)
             (do (Thread/sleep pause) (recur (min 100 (* 2 pause)))))))
-      (finally (swap! bbh.env/live-sh disj pid)))))
+      (finally (swap! varv.env/live-sh disj pid)))))
 
 (defn sh
   "Run CMD with bash and an empty stdin. Returns {:exit :out :err}. With ARGS, CMD and ARGS are one argv, each word
@@ -1008,7 +1008,7 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
            (sort-by #(parse-long (first (str/split % #"-")))) reverse
            (mapv #(dissoc (job-status % :lines 0) :tail))))))
 
-(def shot-dir "/tmp/bbh-shots")
+(def shot-dir "/tmp/varv-shots")
 
 (defn shot
   "Headless screenshot of URL (default localhost:8787) with flatpak Chrome. Waits WAIT ms of virtual time for JS.
@@ -1021,8 +1021,8 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
          ;; One profile per call: Chrome refuses a profile another instance holds, and sessions screenshot concurrently.
          ;; Made here and passed with --filesystem, so it is the host's and the finally
          ;; deletes it, not left in Flatpak's private /tmp on the runtime tmpfs.
-         profile (str (fs/create-temp-dir {:prefix "bbh-chrome-"}))
-         limit (min 60000 (bbh.env/budget-ms))
+         profile (str (fs/create-temp-dir {:prefix "varv-chrome-"}))
+         limit (min 60000 (varv.env/budget-ms))
          argv ["flatpak" "run" (str "--filesystem=" shot-dir) (str "--filesystem=" profile) "com.google.Chrome"
                "--headless=new" "--disable-gpu" "--no-first-run" "--hide-scrollbars"
                (str "--user-data-dir=" profile) (str "--virtual-time-budget=" wait)
@@ -1033,7 +1033,7 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
                          "bash" "-c" (heavy-command (str/join " " (map shell-quote argv)) :timeout-s (max 1 (quot limit 2000))))
          ;; Always SIGKILL the tree: Chrome can leave its sandbox behind, and SIGTERM strands flatpak's bwrap with Chrome inside.
          r (try (deref proc limit nil)
-                (finally ((requiring-resolve 'bbh.repl/kill-tree!) proc)
+                (finally ((requiring-resolve 'varv.repl/kill-tree!) proc)
                          (p/shell {:continue true :out :discard :err :discard} "pkill" "-KILL" "-f" profile)
                          (fs/delete-tree profile)))
          err (str/join "\n" (take-last 5 (str/split-lines (str (when (fs/exists? err-file) (slurp err-file))))))]
@@ -1054,11 +1054,11 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
   (str (fs/absolutize path)))
 
 (defn image!
-  "Make images with bbh.image on the ChatGPT subscription and return {:dir :images :gallery :org :estimate-usd}.
-  OPTS as for bbh.image/generate!: :n :size :quality :format :background, :images (paths to edit), :mask (inpaint),
+  "Make images with varv.image on the ChatGPT subscription and return {:dir :images :gallery :org :estimate-usd}.
+  OPTS as for varv.image/generate!: :n :size :quality :format :background, :images (paths to edit), :mask (inpaint),
   :thread (lists the gallery in the phone's Docs) and :confirmed. Read the image-gen skill first."
   [prompt & {:as opts}]
-  ((requiring-resolve 'bbh.image/generate!) (assoc opts :prompt prompt)))
+  ((requiring-resolve 'varv.image/generate!) (assoc opts :prompt prompt)))
 
 (defn look
   "Have a Claude delegate view the png PATHS and answer QUESTION in text."

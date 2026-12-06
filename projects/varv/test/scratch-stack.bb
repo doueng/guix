@@ -3,10 +3,10 @@
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def checkout (str (fs/canonicalize (fs/path (fs/parent *file*) ".." ".." ".." ".."))))
-(def root (str (fs/absolutize (or (System/getenv "BBH_STACK") "/tmp/bbh-stack"))))
+(def root (str (fs/absolutize (or (System/getenv "VARV_STACK") "/tmp/varv-stack"))))
 (def env
   {"XDG_DATA_HOME" (str root "/data") "XDG_STATE_HOME" (str root "/state")
-   "BBH_STACK" root
+   "VARV_STACK" root
    "PATH" (str root "/bin:" (System/getenv "PATH"))})
 
 (defn- wrapper! [name ns]
@@ -14,12 +14,12 @@
     (spit (str f) (str "#!/usr/bin/env bb\n"
                        "(require '[babashka.process :as p])\n"
                        "(apply p/exec {:extra-env " (pr-str (dissoc env "PATH")) "} \"bb\" \"--config\" "
-                       (pr-str (str checkout "/desktop/build/bbh/bb.edn")) " \"-m\" " (pr-str ns) " *command-line-args*)\n"))
+                       (pr-str (str checkout "/desktop/build/varv/bb.edn")) " \"-m\" " (pr-str ns) " *command-line-args*)\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")))
 
 (def ^:private worker-env
   "What a Worker running this script carries and the stack must not inherit."
-  ["BBH_SUPER_TOKEN" "WF_RUN" "BBH_ROLE"])
+  ["VARV_SUPER_TOKEN" "WF_RUN" "VARV_ROLE"])
 
 (defn- spawn! [name cmd]
   (let [proc (apply p/process {:env (merge (apply dissoc (into {} (System/getenv)) worker-env) env) :out (str root "/" name ".log") :err :out} cmd)]
@@ -34,13 +34,13 @@
 
 (defn up []
   (fs/create-dirs (fs/path root "bin"))
-  (fs/create-dirs (fs/path root "data" "bbh" "super"))
-  (wrapper! "bbh" "bbh.main")
-  (wrapper! "wf" "bbh.workflow")
-  (spawn! "host" [(str root "/bin/bbh") "super" "host"])
-  (wait-for "the host" #(fs/exists? (fs/path root "data" "bbh" "super" "host.edn")))
-  (spawn! "controller" [(str root "/bin/bbh") "super" "serve"])
-  (wait-for "the controller" #(fs/exists? (fs/path root "data" "bbh" "super" "port")))
+  (fs/create-dirs (fs/path root "data" "varv" "super"))
+  (wrapper! "varv" "varv.main")
+  (wrapper! "wf" "varv.workflow")
+  (spawn! "host" [(str root "/bin/varv") "super" "host"])
+  (wait-for "the host" #(fs/exists? (fs/path root "data" "varv" "super" "host.edn")))
+  (spawn! "controller" [(str root "/bin/varv") "super" "serve"])
+  (wait-for "the controller" #(fs/exists? (fs/path root "data" "varv" "super" "port")))
   (println "scratch stack up in" root "on" checkout))
 
 (defn down []

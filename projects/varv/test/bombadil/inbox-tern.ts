@@ -1,5 +1,5 @@
-// Bombadil drives Tern's bbh Inbox (T258) over the churning controller of
-// bbh.bombadil, as inbox.ts drives the Emacs one: the thread list on top,
+// Bombadil drives Tern's varv Inbox (T258) over the churning controller of
+// varv.bombadil, as inbox.ts drives the Emacs one: the thread list on top,
 // list-rows high (10, its mode line included), the selected thread under it.
 import { always, eventually, next, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
@@ -12,7 +12,7 @@ type View = { lines: string[]; rows: Row[]; selected: string | null; asks: strin
   listCursor: string | null; inPane: boolean; echo: string; key: string | null; badge: number | null;
   status: string; drawn: boolean; mode: number | null };
 
-// The list's height, its mode line included: tern.mod.bbh's default.
+// The list's height, its mode line included: tern.mod.varv's default.
 const LIST_ROWS = 10;
 
 function typed(a: any): string | null {
@@ -25,7 +25,7 @@ const view = extract((s): View => {
   const lines: string[] = [];
   for (let i = 0; i < n; i++) lines.push(s.grid.rowText(i));
   // The list is the top window: its rows end at its mode line, which names it.
-  const found = lines.findIndex((l) => /\*bbh threads\*/.test(l));
+  const found = lines.findIndex((l) => /\*varv threads\*/.test(l));
   const mode = found >= 0 ? found : null;
   const split = mode ?? -1;
   const cur = s.cursor.position;
@@ -49,7 +49,7 @@ const view = extract((s): View => {
     if (a) { ask = a[1]; asks.push(ask); }
     if (ask && /<- picked\s*$/.test(l) && !picked.includes(ask)) picked.push(ask);
   }
-  const badge = lines.join("\n").match(/bbh inbox · (\d+) need you/);
+  const badge = lines.join("\n").match(/varv inbox · (\d+) need you/);
   return { lines, rows, selected: head ? head[1] : null, asks, picked, listCursor,
     inPane: mode !== null && cur.row > mode, echo: lines[n - 1].trim(), key: typed(s.lastAction),
     badge: badge ? parseInt(badge[1], 10) : null, status: lines[n - 2], drawn: rows.length > 0, mode };
@@ -79,9 +79,9 @@ const selectedHidden = () => !v().inPane && v().selected !== null && v().drawn &
 export const selectedInView = always(now(selectedHidden).implies(eventually(() => !selectedHidden()).within(2, "seconds")));
 
 // A picked ask that is sent leaves the thread, or the controller says why not.
-// Only bbh's refusals count, not any message, so keys that lag (T258: fetches
+// Only varv's refusals count, not any message, so keys that lag (T258: fetches
 // on Tern's fibers held them for seconds) fail it.
-const refused = () => /^(sent T\d+|bbh: (stale|no-such-ask|The ask on T\d+ changed))/.test(v().echo);
+const refused = () => /^(sent T\d+|varv: (stale|no-such-ask|The ask on T\d+ changed))/.test(v().echo);
 export const sentAskCloses = always(() => {
   const picked = v().picked;
   return now(() => picked.length > 0)
@@ -93,7 +93,7 @@ export const sentAskCloses = always(() => {
 // "char 1:") never starts there (T265: in the list, s fell through to it).
 export const noJumpInInbox = always(() => !/^char \d:/.test(v().echo));
 
-// An error from Tern itself (not a refusal bbh explains) never shows.
+// An error from Tern itself (not a refusal varv explains) never shows.
 export const noTernErrors = always(() => !/^(error: |hook |timer |no command )/.test(v().echo));
 
 const key = (k: string) => ({ TypeText: { Regexp: k.replace(/[.\[\]]/g, (c) => "\\" + c) } });
@@ -106,7 +106,7 @@ export const inList = weighted([
   [2, actions(() => [key("\t")])],
   [1, actions(() => [key("gr")])],
   // Read marks, resume and do not disturb: harmless on any thread, and a
-  // refusal (u on a live Worker) is bbh's message, not a Tern error.
+  // refusal (u on a live Worker) is varv's message, not a Tern error.
   [1, actions(() => [key("m"), key("U"), key("M"), key("u"), key("gn")])],
   // The header's keys, on the selected thread's newest ask (T265).
   [2, actions(() => [key("1"), key("."), key("s")])],

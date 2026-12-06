@@ -1,6 +1,6 @@
 // -*- mode: quint; -*-
-// A wf run of the change workflow, from desktop/build/bbh/src/bbh/workflow.clj
-// and src/bbh/workflows/change.edn. The journal is the state: fold-event
+// A wf run of the change workflow, from desktop/build/varv/src/varv/workflow.clj
+// and src/varv/workflows/change.edn. The journal is the state: fold-event
 // applies each appended line. attest! is two steps, because it reads the
 // journal (current), runs the phase's gates (run-gates, which runs the :check
 // command and can take minutes), and only then appends the :attest line and

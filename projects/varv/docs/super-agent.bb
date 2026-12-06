@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
 (require '[babashka.fs :as fs]
-         '[bbh.web.markdown :as md]
+         '[varv.web.markdown :as md]
          '[clojure.string :as str]
          '[hiccup2.core :as h])
 
@@ -44,11 +44,11 @@
 (def herdr-mockup
   [:figure.mock
    [:div.term
-    [:div.tabs [:span.tab.active "*bbh inbox*"] [:span.tab "Router"] [:span.tab "T14 Herdr key"] [:span.tab "T15 web cost"]
-     [:span.right "emacsclient -s bbh-super -t"]]
+    [:div.tabs [:span.tab.active "*varv inbox*"] [:span.tab "Router"] [:span.tab "T14 Herdr key"] [:span.tab "T15 web cost"]
+     [:span.right "emacsclient -s varv-super -t"]]
     [:div.panes
      [:div.pane.inbox
-      [:div.ptitle "bbh inbox · 2 need you"]
+      [:div.ptitle "varv inbox · 2 need you"]
       [:div.sec "Stopped on you"]
       [:div.row.sel "● T14  Herdr key for the thread picker               3m"]
       [:div.sec "Waiting on you"]
@@ -67,21 +67,21 @@
        [:div.dim "stopped · W9 · wf change: implement"]]
       [:div.keys "j/k  1-4 pick  s send  A approve  r note  m read  a archive  n new  RET open"]]
      [:div.pane.router
-      [:div.ptitle "bbh · Router"]
-      [:div.you "> make the bbh web page show cost per session"]
+      [:div.ptitle "varv · Router"]
+      [:div.you "> make the varv web page show cost per session"]
       [:div.bot "Started T15 (change). I'll ask if it needs you."]
       [:div.you "> T11 also handle the phone layout"]
       [:div.bot "Steered T11."]
       [:div.you "> what's open?"]
       [:div.bot "T14 stopped on a key choice. T9 waits for your review. T15 and T16 are working, T16 waits for guix-build."]
       [:div.cursor "> "]]]]
-   [:figcaption "Terminal Emacs on the bbh-super daemon: the *bbh inbox* buffer on the left with the selected ask in its preview, the Router buffer on the right. Each Worker has its own buffer, named after its thread."]])
+   [:figcaption "Terminal Emacs on the varv-super daemon: the *varv inbox* buffer on the left with the selected ask in its preview, the Router buffer on the right. Each Worker has its own buffer, named after its thread."]])
 
 (def phone-mockup
   [:figure.mock.phones
    [:div.phone
     [:div.bar "9:41"]
-    [:div.masthead "bbh"]
+    [:div.masthead "varv"]
     [:div.ptabs [:span.ptab.current "Inbox " [:span.badge "2"]] [:span.ptab "guix"] [:span.ptab "research_lab"]]
     [:div.label.claret "Stopped on you"]
     [:div.prow [:div.ph "T14 · Herdr key for the thread picker"] [:div.pd "Which key should open the inbox pane?"] [:div.pm "W9 · wf change · 3m"]]
@@ -93,7 +93,7 @@
     [:div.compose [:span "Tell the Router"] [:span.mic "mic"]]]
    [:div.phone
     [:div.bar "9:41"]
-    [:div.masthead "bbh"]
+    [:div.masthead "varv"]
     [:div.crumb "‹ Inbox"]
     [:div.thead [:div.kicker.claret "Stopped on you"] [:div.ttitle "T14 · Herdr key for the thread picker"] [:div.pm "W9 · wf change: implement · 14m"]]
     [:div.ev [:div.pm "W9"] "Alt+Space a already opens the agent picker. The inbox pane needs its own key."]
@@ -110,7 +110,7 @@
   [:figure.mock
    [:div.flow
     [:span.box "hold Cmd+Shift+M"] [:span.arrow "→"] [:span.box "Hex transcribes"] [:span.arrow "→"]
-    [:span.box "bbh say"] [:span.arrow "→"] [:span.box.ctl "controller"] [:span.arrow "→"]
+    [:span.box "varv say"] [:span.arrow "→"] [:span.box.ctl "controller"] [:span.arrow "→"]
     [:span.stack [:span.box "spoken handle: that thread"] [:span.box "otherwise: Router"]]]
    [:figcaption "Voice. Nothing is pasted; the transcript becomes a voice event. Plain Cmd+M still pastes at the cursor."]])
 
@@ -182,7 +182,7 @@ figure.mock{margin:1.2rem 0 1.6rem;}figcaption{font-size:.9rem;color:#555;margin
     (str "<!doctype html>"
          (h/html
           [:html {:lang "en"}
-           [:head [:meta {:charset "utf-8"}] [:meta {:name "bbh-doc" :content ""}] [:meta {:name "description" :content "The super-agent design: Router, Workers and Inbox, with mockups and journeys"}] [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
+           [:head [:meta {:charset "utf-8"}] [:meta {:name "varv-doc" :content ""}] [:meta {:name "description" :content "The super-agent design: Router, Workers and Inbox, with mockups and journeys"}] [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
             [:title (:title title)] [:style (h/raw css)]]
            (into [:body [:h1 (:title title)] [:p.status status]]
                  (concat (md/render (str/join "\n" intro))
