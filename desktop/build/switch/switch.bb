@@ -333,6 +333,15 @@
    (fs/create-dirs state-dir)
    (spit (str state-dir "/" filename) target)))
 
+(defn refresh-fonts!
+  "Rebuild the user's font cache after an activation, so fonts it added are
+  found; fontconfig kept a cache that missed a new profile directory
+  (docs/fonts.html). A failure only warns."
+  []
+  (try (sh! {} "/run/current-system/profile/bin/fc-cache" "-f")
+       (catch Exception e
+         (binding [*out* *err*] (println "switch: warning: fc-cache:" (ex-message e))))))
+
 (defn system-side! [snap snap-modules eval-env jobs-flag]
   (let [snap-config (str snap "/" config)]
     (step "facts"
@@ -360,7 +369,7 @@
             (record-verified! "system-verified" system)
             (span/record! "switch.reconfigure" (System/currentTimeMillis) 0
                           {:trace trace :parent root-id :attrs {:skipped true}}))
-        (step "reconfigure"
+        (do (step "reconfigure"
               (fn []
                 (sudo! {} "rm" "-f" "/boot/efi/m1n1/boot.bin.old" "/boot/efi/m1n1/boot.bin.new")
                 (apply sudo! {:dir snap}
@@ -371,7 +380,8 @@
                   (when (not= now system)
                     (binding [*out* *err*]
                       (println "switch: warning: the activated system" now "is not the checked build" system))))
-                {:system system}))))))
+                {:system system}))
+            (step "fonts" refresh-fonts!))))))
 
 (defn home-side! [snap snap-modules eval-env jobs-flag]
   (let [snap-home (str snap "/" home-config)
@@ -388,11 +398,12 @@
           (record-verified! "home-verified" built-home)
           (span/record! "switch.home-reconfigure" (System/currentTimeMillis) 0
                         {:trace trace :parent root-id :attrs {:skipped true}}))
-      (step "home-reconfigure"
+      (do (step "home-reconfigure"
             (fn []
               (apply sh! {:dir snap :extra-env eval-env}
                      (concat [guix "home" "reconfigure"] jobs-flag ["-L" snap-modules snap-home]))
-              {:home built-home})))
+              {:home built-home}))
+          (step "fonts" refresh-fonts!)))
     (step "stow" #(sh! {} bb (str repo "/desktop/stow-home")))))
 
 (declare switch)

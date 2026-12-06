@@ -75,7 +75,7 @@
     (fs/create-dirs (fs/parent bin))
     (when-not (fs/exists? bin) (fs/create-sym-link bin (str (fs/which "bash"))))
     (let [proc (p/process ["setsid" "bash" "-c" (str "exec -a /app/extra/chrome " bin
-                                                     " -c 'read -r _' --ozone-platform=wayland --enable-font-antialiasing --enable-lcd-text")]
+                                                     " -c 'read -r _' --ozone-platform=wayland")]
                           ;; It reads the guard's pipe, so it ends with the guard, however that ends.
                           {:out :discard :err :discard})
           pid (.pid ^Process (:proc proc))]

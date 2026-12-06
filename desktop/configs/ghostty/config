@@ -1,7 +1,8 @@
-font-family = JetBrainsMono Nerd Font
+# JetBrains Mono, not the Nerd Font, which is not installed; Ghostty has the
+# Nerd symbols built in. font-thicken is macOS only.
+font-family = JetBrains Mono
 font-feature = -calt, -liga, -dlig
 font-size = 9.375
-font-thicken = true
 
 theme = catppuccin-mocha
 

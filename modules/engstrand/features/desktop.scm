@@ -43,10 +43,12 @@
                "grim"
                "slurp"
                "libnotify"
+               ;; Fonts go in the system profile: flatpak Chrome sees only these.
                "font-dejavu"
-               "font-et-book"
                "font-jetbrains-mono"
                "font-google-noto-emoji"
+               "font-google-noto-sans-cjk"
+               "font-inter"
                "adwaita-icon-theme"))))
 
 ;; Full path: Hyprland's PATH lacks ~/.local/bin and reconfigure evaluates this as root.
@@ -182,6 +184,22 @@ MimeType=text/markdown;text/x-markdown;
                          #:log-file (string-append home "/.local/state/audio-check.log")))
                       #t))))))
 
+;; Chrome's sandbox fontconfig rejects the system profile's web fonts
+;; (docs/fonts.html). A copy, not a link: the sandbox cannot see the store.
+(define %chrome-fontconfig-service
+  (simple-service 'familiar-chrome-fontconfig home-activation-service-type
+    #~(let* ((dir (string-append (getenv "HOME")
+                                 "/.var/app/com.google.Chrome/config/fontconfig"))
+             (file (string-append dir "/fonts.conf")))
+        (for-each (lambda (d) (unless (file-exists? d) (mkdir d)))
+                  (let loop ((d dir) (acc '()))
+                    (if (or (string=? d "/") (file-exists? d))
+                        acc
+                        (loop (dirname d) (cons d acc)))))
+        (when (file-exists? file) (delete-file file))
+        (copy-file #$(package-asset "desktop/build/home/chrome-fonts.conf") file)
+        (chmod file #o644))))
+
 (define (feature-familiar-desktop)
   (feature-package-set
    'familiar-desktop
@@ -198,4 +216,5 @@ MimeType=text/markdown;text/x-markdown;
                          %home-desktop-entries
                          %home-user-dirs-service
                          %clipboard-history-service
-                         %audio-check-service)))
+                         %audio-check-service
+                         %chrome-fontconfig-service)))

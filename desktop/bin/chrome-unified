@@ -20,9 +20,7 @@
 (def extension-path (str home "/.var/app/" flatpak-app
                          "/config/chromium/extensions/old-reddit-redirect"))
 (def chrome-flags
-  ["--ozone-platform=wayland"
-   "--enable-font-antialiasing"
-   "--enable-lcd-text"])
+  ["--ozone-platform=wayland"])
 
 (defn show-help []
   (println "Chrome Unified Launcher")

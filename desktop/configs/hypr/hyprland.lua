@@ -22,7 +22,7 @@ hl.config({
       enabled = true,
       gradients = true,
       render_titles = true,
-      font_family = "JetBrainsMono Nerd Font",
+      font_family = "JetBrains Mono",
       font_size = 11,
       height = 18,
       indicator_height = 0,

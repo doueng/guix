@@ -25,6 +25,10 @@
   {:name "guix home"
    :paths ["modules/engstrand/features/**" "desktop/home.scm"]
    :slow ["make build NAME=home"]}
+  {:name "chrome fonts"
+   ;; Chrome's sandbox fontconfig rejects the system profile's fonts/web/ files (T337).
+   :paths ["desktop/build/home/chrome-fonts.conf" "desktop/build/home/chrome-fonts-test.bb"]
+   :checks ["bb desktop/build/home/chrome-fonts-test.bb"]}
   {:name "nmtui theme"
    ;; NEWT_COLORS in Home's session env themes nmtui from cljsh, Rex and launchers (T295).
    :paths ["modules/engstrand/features/dotfiles.scm" "desktop/build/home/newt-colors-test.bb"]

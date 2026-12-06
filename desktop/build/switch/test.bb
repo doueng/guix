@@ -190,6 +190,10 @@
      ["FORCE=1 asks up front too" (and (= 1 (count (filter prompting? forced))) (prompts-only-before-long-steps? forced))]
      ["a no-op switch runs no sudo" (not-any? sudo? no-op)]
      ["make home runs no sudo" (not-any? sudo? home-only)]
+     ["an activation refreshes the font cache as the user, after reconfigure; a no-op does not"
+      (let [fc [:cmd ["/run/current-system/profile/bin/fc-cache" "-f"]]]
+        (and (< (.indexOf changed [:step "reconfigure"]) (.indexOf changed fc))
+             (not-any? #{fc} no-op)))]
      ["switch.bb has one sudo that may prompt, sudo -v"
       (= ["\"sudo\" \"-v\""] (remove #(str/includes? % "-n") (re-seq #"\"sudo\"\s+[^\s)]+" source)))]]))
 
