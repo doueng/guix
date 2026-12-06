@@ -100,7 +100,7 @@
     (testing "Chrome and vimium-cljs shortcuts are sent to Chrome"
       (is (= [{:chord "shift+esc"}] (map #(select-keys % [:chord]) (run-with (:value (row "Task manager")) {:kind :chrome}))))
       (is (= [{:chord "ctrl+shift+e"}] (map #(select-keys % [:chord]) (run-with (:value (row "Side panel: the tab list")) {:kind :chrome})))))
-    (testing "every chord is one keyway can press"
+    (testing "every chord is one roder can press"
       (doseq [e (palette/config :chrome) :when (:chord e)]
         (is (seq (keyleader/chord-events (:chord e))) (:chord e)))))
   (testing "pages and tab actions are listed outside Chrome; keys that need Chrome focused are not"

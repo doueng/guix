@@ -36,7 +36,7 @@
       {:name "earlyoom-kills" :what "processes earlyoom killed" :ts :iso :files ["/var/log/earlyoom-kills.log"]}
       {:name "system-public" :what "offload, DNS and earlyoom lines of the root-only logs below, copied by the root helper (T322)"
        :ts :iso :files ["/var/log/root-helper/system.log"]}]
-     (for [n ["messages" "secure" "debug" "guix-daemon.log" "earlyoom.log" "keyway.log" "tailscaled.log" "dbus-daemon.log" "ntpd.log"]]
+     (for [n ["messages" "secure" "debug" "guix-daemon.log" "earlyoom.log" "roder.log" "tailscaled.log" "dbus-daemon.log" "ntpd.log"]]
        {:name (str "system:" (str/replace n #"\.log$" "")) :what "syslog and system daemons (root only)" :ts :syslog
         :files [(str "/var/log/" n)]}))))
 

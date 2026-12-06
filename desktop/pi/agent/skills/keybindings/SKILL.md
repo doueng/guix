@@ -1,6 +1,6 @@
 ---
 name: keybindings
-description: Choose, place, verify, and discover keybindings across keyway, segel, Ghostty, Rex (ghostty-rex), IntelliJ, Chrome, and Vimium. Use when adding a shortcut, checking conflicts, or changing the leader or palette.
+description: Choose, place, verify, and discover keybindings across roder, segel, Ghostty, Rex (ghostty-rex), IntelliJ, Chrome, and Vimium. Use when adding a shortcut, checking conflicts, or changing the leader or palette.
 ---
 
 # Keybindings
@@ -19,8 +19,8 @@ Use `keyguide --list` for the curated discovery menu.
 
 1. Name the action's scope and frequency. If the action exists in more than one of IntelliJ, Chrome, Rex, and the desktop, it belongs in `desktop/configs/keybindings/leader.edn`. Give it the same leader keys in every context that has it. The most frequent actions take one key after the leader, as Doom's `,` `` ` `` and `.` do. Rarer ones go under the group for their object. Record `:doom-match` when Doom binds the same sequence.
 2. Check at least three candidate chords in the relevant family.
-3. Trace candidates through `desktop/configs/keybindings/remap.edn` (keyway), including the app its `:apps` picks for the focused window, before checking segel and the application. `keyway sim` replays a chord: `echo 'd:lmet t:10 d:c t:10 u:c t:10 u:lmet' | keyway sim -c desktop/configs/keybindings/remap.edn`.
-4. Inspect segel's bindings (`segel ctl '(mapv (juxt :chord :label) (:bindings @segel.main/keyreg))'`) and exercise the chord through `keyway key` (Linux key codes) before declaring it reachable.
+3. Trace candidates through `desktop/configs/keybindings/remap.edn` (roder), including the app its `:apps` picks for the focused window, before checking segel and the application. `roder sim` replays a chord: `echo 'd:lmet t:10 d:c t:10 u:c t:10 u:lmet' | roder sim -c desktop/configs/keybindings/remap.edn`.
+4. Inspect segel's bindings (`segel ctl '(mapv (juxt :chord :label) (:bindings @segel.main/keyreg))'`) and exercise the chord through `roder key` (Linux key codes) before declaring it reachable.
 5. Bind desktop window and workspace actions in `desktop/configs/segel/init.clj`, list them for Cmd+/ in `bindings.edn`, and regenerate with `bb desktop/build/keybindings/generate.bb`.
 6. Keep browser, shell, and multiplexer actions in their native configuration.
 7. Run `make test ONLY=keybindings` and the affected application's checks.
@@ -33,7 +33,7 @@ Hard constraints override the score.
 
 - Ctrl+Alt is desktop control. Add Shift for the corresponding move action.
 - Plain Alt belongs to applications. The exceptions are Alt+Space, the local prefix, Alt+W, which closes a window, Alt+E, which toggles Chrome's tab list and reaches every other window unchanged (a segel app route), and Alt and Alt+Shift digits, which focus and move to workspaces by request.
-- Cmd is partly rewritten by keyway's `remap.edn`. Cmd+S becomes Ctrl+S and Cmd+L becomes Right. Do not assume physical Cmd means Super. In Ghostty and the Rex window the `terminal` layer sends nothing for Cmd+Z, Cmd+Shift+Z, Cmd+W and Cmd+T, because their Ctrl chords suspend or edit there. keyway rereads `remap.edn` on `keyway reload`.
+- Cmd is partly rewritten by roder's `remap.edn`. Cmd+S becomes Ctrl+S and Cmd+L becomes Right. Do not assume physical Cmd means Super. In Ghostty and the Rex window the `terminal` layer sends nothing for Cmd+Z, Cmd+Shift+Z, Cmd+W and Cmd+T, because their Ctrl chords suspend or edit there. roder rereads `remap.edn` on `roder reload`.
 - The Rex window runs in the Ghostty class `dev.engstrand.Rex`, started by `desktop/bin/mux-terminal`. Target it by that class, never by `com.mitchellh.ghostty`, which every other Ghostty window shares.
 - Check upstream defaults on the real surface. `ghostty +list-keybinds` lists what Ghostty consumes before a program sees it.
 - Caps held is Ctrl. Caps tapped is Escape. Keep that escape path available.
@@ -42,7 +42,7 @@ Hard constraints override the score.
 - Window focus falls through from Rex to segel through `keyleader nav`. Keep Alt+Space w h/j/k/l on that path.
 - Write window actions as data, such as `["focus" {:direction "left"}]`, and run them with `desktop/lib/segel_ipc.clj`.
 - Do not hand-edit `keybindings/reference.html`. Edit `leader.edn` or `bindings.edn` and run the generator.
-- Application layers change Cmd chords only, and only by window class. Programs inside a terminal share its class, so no layer can target them. Every changed chord needs a case in `desktop/build/keyway/chords.bb`.
+- Application layers change Cmd chords only, and only by window class. Programs inside a terminal share its class, so no layer can target them. Every changed chord needs a case in `desktop/build/roder/chords.bb`.
 - Ctrl belongs to applications. Rex has no Ctrl+b prefix: put a Rex action in `leader.edn` with `:rex`, and it runs under Alt+Space.
 - One chord has one action in each context. Name any replaced binding and its reason.
 - Keep paired operations consistent. Rare commands use mnemonic prefix sequences rather than another global modifier chord.
@@ -51,7 +51,7 @@ Hard constraints override the score.
 
 ## Discovery
 
-Cmd+Space opens segel's palette for the focused window. The README's Command palette section explains it. Add IntelliJ actions as `:idea` in `leader.edn` or to `keybindings/palette.edn`, and Chrome commands to `palette.edn`. Test it in a nested segel (`desktop/build/ghostty-rex/test/rexg/nested_segel.clj`), not with `keyway key` on the live desktop.
+Cmd+Space opens segel's palette for the focused window. The README's Command palette section explains it. Add IntelliJ actions as `:idea` in `leader.edn` or to `keybindings/palette.edn`, and Chrome commands to `palette.edn`. Test it in a nested segel (`desktop/build/ghostty-rex/test/rexg/nested_segel.clj`), not with `roder key` on the live desktop.
 
 Cmd+/ opens `desktop/bin/keyguide`. Entries marked `guide` explain native shortcuts without injecting input.
 The Rex window shows which-key after Alt+Space. Vimium uses ? on supported pages.

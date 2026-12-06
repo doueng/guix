@@ -1,6 +1,6 @@
 # The fallback session (T341): pick Sway in SDDM when segel will not start or
 # keeps crashing. It is small on purpose: Ghostty, Chrome and Rex, workspaces
-# and a clock. keyway remaps below the compositor, so Cmd is Super here too.
+# and a clock. roder remaps below the compositor, so Cmd is Super here too.
 # Rex runs as one window (ghostty-rex mode window), which draws its own M-x,
 # hints and tab bar, so it needs nothing from the compositor.
 # The hidden test display runs sway with its own config, not this one.

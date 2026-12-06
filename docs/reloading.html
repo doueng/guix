@@ -85,7 +85,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>The hub</b> (<code>ghostty-rex windows</code>) and <b>the one-window client</b> (<code>ghostty-rex attach</code>): the ghostty-rex client row. The sidecar runs inside them, so its code is in that row's sources.</li>
 <li><b>rexg-panes</b>: its own row, handed over by the hub. <b>rexg-render</b>: the one-window client's renderer reloads with the client; the relays of Ghostty-drawn pane windows need you.</li>
 <li><b>The shared Ghostty of pop-outs</b> and the one-window client's Ghostty: the Ghostty rows, for their config and now their binary.</li>
-<li><b>keyway</b>: a system service (store rule) and the keyway remaps row. Its client is segel, which sends it the focused class; the keyway CLI runs and exits.</li>
+<li><b>roder</b>: a system service (store rule) and the roder remaps row. Its client is segel, which sends it the focused class; the roder CLI runs and exits.</li>
 <li><b>Tern</b>: its daemon is <code>bbh-host</code>, now never restarted unattended, with its own row; the Tern UI in a Rex pane has its own row.</li>
 <li><b>Socratic</b> (T266): the <code>socratic</code> home service, whose command names its store item, so a new build is restarted by refresh.</li>
 </ul>

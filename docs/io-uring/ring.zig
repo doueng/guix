@@ -1,5 +1,5 @@
 // zig build-exe ring.zig && ./ring FILE   (Zig 0.17, Linux)
-// The ring by hand with std.os.linux.IoUring, as keyway and snabb do:
+// The ring by hand with std.os.linux.IoUring, as roder and snabb do:
 // one SQE in, one io_uring_enter, one CQE out.
 const std = @import("std");
 const linux = std.os.linux;

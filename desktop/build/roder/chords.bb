@@ -1,8 +1,8 @@
 #!/usr/bin/env bb
-;; The keyboard's chords through `keyway sim` with remap.edn: each case's key
+;; The keyboard's chords through `roder sim` with remap.edn: each case's key
 ;; events, 10 ms apart, must come out as written (T259). The cases began as
 ;; kanata.kbd's chord tests.
-;; Usage: bb desktop/build/keyway/chords.bb KEYWAY
+;; Usage: bb desktop/build/roder/chords.bb RODER
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -10,16 +10,16 @@
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))))))
 (def remap (str root "/desktop/configs/keybindings/remap.edn"))
-(def keyway (or (first *command-line-args*) "keyway"))
+(def roder (or (first *command-line-args*) "roder"))
 
 (defn emitted
-  "Key events keyway emits for EVENTS, a space-separated list of sim events."
+  "Key events roder emits for EVENTS, a space-separated list of sim events."
   [events]
   (let [file (str (fs/create-temp-file {:suffix ".sim"}))]
     (try
       (spit file events)
-      (let [{:keys [exit out err]} @(p/process [keyway "sim" "-c" remap file] {:out :string :err :string})]
-        (when-not (zero? exit) (throw (ex-info "keyway sim failed" {:events events :error err})))
+      (let [{:keys [exit out err]} @(p/process [roder "sim" "-c" remap file] {:out :string :err :string})]
+        (when-not (zero? exit) (throw (ex-info "roder sim failed" {:events events :error err})))
         (->> (str/split-lines out) (keep #(second (re-matches #"out:(.*)" %))) (str/join " ")))
       (finally (fs/delete-if-exists file)))))
 

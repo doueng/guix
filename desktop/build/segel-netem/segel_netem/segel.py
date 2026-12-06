@@ -1,5 +1,5 @@
 """A headless segel in a scratch directory, with its own runtime dir, IPC
-socket, keyway socket and state, and no session bus or autostart. Never the
+socket, roder socket and state, and no session bus or autostart. Never the
 person's session: it refuses to start if it would share a socket path with
 one, and it runs in whatever network namespace the caller is in."""
 import ctypes
@@ -114,7 +114,7 @@ class Segel:
         env = {k: v for k, v in os.environ.items()
                if k not in ('WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS',
                             'DISPLAY', 'SEGEL_SOCKET')}
-        env.update(KEYWAY_SOCKET=os.path.join(self.dir, 'keyway.sock'),
+        env.update(RODER_SOCKET=os.path.join(self.dir, 'roder.sock'),
                    SEGEL_LISTEN_SOCKET=self.ipc_path, SEGEL_SOCKET=self.ipc_path,
                    SEGEL_NO_AUTOSTART='1', XDG_RUNTIME_DIR=self.run_dir,
                    XDG_STATE_HOME=os.path.join(self.dir, 'state'),

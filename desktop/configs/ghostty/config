@@ -34,7 +34,7 @@ confirm-close-surface = false
 gtk-titlebar = false
 gtk-single-instance = desktop
 
-# keyway sends Ctrl+Insert for Cmd+C. Copy Ghostty's own selection; with none,
+# roder sends Ctrl+Insert for Cmd+C. Copy Ghostty's own selection; with none,
 # performable: hands the key to the program, so Emacs and Neovim copy theirs.
 # Ghostty 1.4 keeps the default's consuming binding unless it is unbound first.
 keybind = ctrl+insert=unbind

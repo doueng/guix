@@ -122,10 +122,10 @@
   (Thread/sleep 50))
 
 (defn synthetic
-  "The command that types for us: keyway (T259), as `key CODE:VALUE ...` or
+  "The command that types for us: roder (T259), as `key CODE:VALUE ...` or
   `type TEXT`."
   [& args]
-  (into ["keyway"] args))
+  (into ["roder"] args))
 
 (defn type-keys!
   "Send keys to the focused window."

@@ -1,4 +1,4 @@
-//! `keyway run`: one thread reads the keyboard (grabbed), the trackpad (not
+//! `roder run`: one thread reads the keyboard (grabbed), the trackpad (not
 //! grabbed, only touches) and the socket via io_uring; the engine's output goes
 //! to a uinput keyboard. Nothing allocates after start, and an idle keyboard
 //! costs no wakeups.
@@ -170,7 +170,7 @@ fn enterWait(ring: *linux.IoUring, to_submit: u32, min_complete: u32, timeout: ?
 }
 
 pub fn run(o: Options) !void {
-    var socket_path: []const u8 = "/run/keyway.sock";
+    var socket_path: []const u8 = "/run/roder.sock";
     var owner: ?[2]u32 = null;
     var i: usize = 0;
     while (i < o.args.len) : (i += 1) {
@@ -223,9 +223,9 @@ pub fn run(o: Options) !void {
     // Apple SPI quirk tags it internal and disable-while-typing still pairs it
     // with the trackpad.
     var codes: [768]u16 = undefined;
-    st.out = sys.createUinput("keyway", id, sys.keyboardCodes(&codes), false) catch
+    st.out = sys.createUinput("roder", id, sys.keyboardCodes(&codes), false) catch
         return main.fatal("/dev/uinput: {s}", .{@tagName(sys.last_errno)});
-    st.pointer = sys.createUinput("keyway pointer", .{ .bustype = sys.BUS_VIRTUAL, .vendor = 0x6b77, .product = 2, .version = 1 }, &.{}, true) catch
+    st.pointer = sys.createUinput("roder pointer", .{ .bustype = sys.BUS_VIRTUAL, .vendor = 0x6b77, .product = 2, .version = 1 }, &.{}, true) catch
         return main.fatal("/dev/uinput: {s}", .{@tagName(sys.last_errno)});
 
     if (cfg.trackpad.len > 0) {
@@ -249,13 +249,13 @@ pub fn run(o: Options) !void {
     const dog = try std.Thread.spawn(.{ .stack_size = 64 * 1024 }, watchdog, .{});
     dog.detach();
 
-    log("keyway: {s}, {d} layers, {d} apps; socket {s} (io_uring)", .{ o.config_path, cfg.layer_count, cfg.app_count, socket_path });
+    log("roder: {s}, {d} layers, {d} apps; socket {s} (io_uring)", .{ o.config_path, cfg.layer_count, cfg.app_count, socket_path });
     tryGrab(&st);
     if (!st.sources[0].grabbed and st.grab_busy) {
         // Another remapper (kanata, the fallback) holds the keyboard: stand by
-        // rather than take it at the next key. `keyway grab` takes it over.
+        // rather than take it at the next key. `roder grab` takes it over.
         st.want_grab = false;
-        log("keyway: standby: another process holds the keyboard; `keyway grab` takes it", .{});
+        log("roder: standby: another process holds the keyboard; `roder grab` takes it", .{});
     }
     stage = "loop";
 
@@ -296,7 +296,7 @@ pub fn run(o: Options) !void {
                     .write => {
                         st.tx_inflight = false;
                         if (cqe.res < 0) {
-                            log("keyway: uinput write: {s}", .{@tagName(cqe.err())});
+                            log("roder: uinput write: {s}", .{@tagName(cqe.err())});
                         }
                     },
                     .source => handleSource(&st, tok.idx, tok.gen, cqe.res),
@@ -391,7 +391,7 @@ fn waitTx(st: *State) void {
             switch (tok.kind) {
                 .write => {
                     st.tx_inflight = false;
-                    if (cqe.res < 0) log("keyway: uinput write: {s}", .{@tagName(cqe.err())});
+                    if (cqe.res < 0) log("roder: uinput write: {s}", .{@tagName(cqe.err())});
                 },
                 .source => handleSource(st, tok.idx, tok.gen, cqe.res),
                 .trackpad => handleTrackpad(st, cqe.res),
@@ -454,7 +454,7 @@ fn watchdog() void {
         if (since != 0 and sys.nowUs() -| since > 500_000) {
             const f = watched_fd.load(.acquire);
             _ = linux.ioctl(f, sys.EVIOCGRAB, 0);
-            log("keyway: watchdog: a batch took over 500 ms; keyboard released", .{});
+            log("roder: watchdog: a batch took over 500 ms; keyboard released", .{});
             linux.exit_group(70);
         }
     }
@@ -472,11 +472,11 @@ fn tryGrab(st: *State) void {
         if (sys.anyDown(&bits)) continue;
         sys.ioctl(s.fd, sys.EVIOCGRAB, 1) catch {
             st.grab_busy = sys.last_errno == .BUSY;
-            log("keyway: grab {s}: {s}", .{ s.path, @tagName(sys.last_errno) });
+            log("roder: grab {s}: {s}", .{ s.path, @tagName(sys.last_errno) });
             continue;
         };
         s.grabbed = true;
-        log("keyway: grabbed {s}", .{s.path});
+        log("roder: grabbed {s}", .{s.path});
     }
 }
 
@@ -488,7 +488,7 @@ fn ungrab(st: *State, why: []const u8) void {
         _ = linux.ioctl(s.fd, sys.EVIOCGRAB, 0);
         s.grabbed = false;
     }
-    log("keyway: keyboard released ({s})", .{why});
+    log("roder: keyboard released ({s})", .{why});
 }
 
 fn grabbed(st: *const State, i: u8) bool {
@@ -503,7 +503,7 @@ fn handleSource(st: *State, i: u8, gen: u16, res: i32) void {
     if (res < 0) {
         const e: linux.E = @enumFromInt(-res);
         if (e == .AGAIN or e == .INTR or e == .CANCELED) return;
-        log("keyway: read {s}: {s}", .{ s.path, @tagName(e) });
+        log("roder: read {s}: {s}", .{ s.path, @tagName(e) });
         if (i == 0) {
             cleanup(st);
             linux.exit_group(1);
@@ -525,7 +525,7 @@ fn handleSource(st: *State, i: u8, gen: u16, res: i32) void {
         if (ev.type != sys.EV_KEY or ev.value == 2) continue;
         if (i == 0) st.last_key_ms = sys.nowMs();
         if (!s.grabbed) {
-            // Ungrabbed, keys reach the compositor raw; keyway only watches for
+            // Ungrabbed, keys reach the compositor raw; roder only watches for
             // the escape chord, which takes the keyboard back.
             watchEscape(st, ev.code, ev.value == 1);
             continue;
@@ -546,7 +546,7 @@ fn handleSource(st: *State, i: u8, gen: u16, res: i32) void {
 }
 
 /// From each grabbed key's kernel timestamp to its output's write, in real use:
-/// what keyway adds, read back by `keyway state` for the soak (T259).
+/// what roder adds, read back by `roder state` for the soak (T259).
 const Latency = struct {
     /// Bucket i counts samples under 2^i us.
     buckets: [24]u32 = @splat(0),
@@ -583,7 +583,7 @@ fn watchEscape(st: *State, code: u16, down: bool) void {
     for (keys) |k| if (!escape_down.isSet(k)) return;
     if (!st.want_grab) {
         st.want_grab = true;
-        log("keyway: escape chord again; grabbing once every key is up", .{});
+        log("roder: escape chord again; grabbing once every key is up", .{});
     }
 }
 
@@ -646,13 +646,13 @@ fn writeBatchSync(st: *State) void {
     if (st.tx_inflight) waitTx(st);
     if (st.batch_len == 0) return;
     sys.writeAll(st.out, std.mem.sliceAsBytes(st.batch[0..st.batch_len])) catch
-        log("keyway: uinput write: {s}", .{@tagName(sys.last_errno)});
+        log("roder: uinput write: {s}", .{@tagName(sys.last_errno)});
     st.batch_len = 0;
 }
 
 fn pointerEvents(st: *State, evs: []const sys.InputEvent) void {
     sys.writeAll(st.pointer, std.mem.sliceAsBytes(evs)) catch
-        log("keyway: pointer write: {s}", .{@tagName(sys.last_errno)});
+        log("roder: pointer write: {s}", .{@tagName(sys.last_errno)});
 }
 
 /// Run synthetic events that are due: one keystroke per millisecond, so the
@@ -675,10 +675,10 @@ fn handleSignal(st: *State, res: i32) bool {
     if (res < @sizeOf(linux.signalfd_siginfo)) return false;
     if (st.sig_info.signo == @backingInt(linux.SIG.HUP)) {
         var msg: [160]u8 = undefined;
-        log("keyway: SIGHUP: {s}", .{reload(st, &msg)});
+        log("roder: SIGHUP: {s}", .{reload(st, &msg)});
         return false;
     }
-    log("keyway: signal {d}; releasing keys and exiting", .{st.sig_info.signo});
+    log("roder: signal {d}; releasing keys and exiting", .{st.sig_info.signo});
     cleanup(st);
     return true;
 }
@@ -725,7 +725,7 @@ fn swap(st: *State) void {
     st.o.eng.* = engine.Engine.init(st.o.cfg);
     st.o.eng.app = if (app < st.o.cfg.app_count) app else 0;
     st.spare_ready = false;
-    log("keyway: config reloaded", .{});
+    log("roder: config reloaded", .{});
 }
 
 fn handleAccept(st: *State, res: i32) void {
@@ -871,13 +871,13 @@ fn readNumber(path: []const u8) ?i64 {
     return std.fmt.parseInt(i64, std.mem.trim(u8, buf[0..rc], " \n"), 10) catch null;
 }
 
-/// Take a bench keyboard (keyway bench) as a second source, so its latency is keyway's.
+/// Take a bench keyboard (roder bench) as a second source, so its latency is roder's.
 fn attach(st: *State, path: []const u8) []const u8 {
     const f = sys.openBlocking(path, false) catch return "error: open";
     var nb: [80]u8 = undefined;
-    if (!std.mem.startsWith(u8, sys.deviceName(f, &nb), "keyway-bench")) {
+    if (!std.mem.startsWith(u8, sys.deviceName(f, &nb), "roder-bench")) {
         sys.close(f);
-        return "error: only keyway-bench devices attach";
+        return "error: only roder-bench devices attach";
     }
     sys.setClockMonotonic(f) catch {
         sys.close(f);
@@ -905,7 +905,7 @@ fn attach(st: *State, path: []const u8) []const u8 {
             st.fixed_files = false;
         };
     }
-    // Its own grab, even in standby: the bench keyboard is keyway's alone.
+    // Its own grab, even in standby: the bench keyboard is roder's alone.
     sys.ioctl(f, sys.EVIOCGRAB, 1) catch return "error: grab";
     st.sources[slot].grabbed = true;
     return "ok";

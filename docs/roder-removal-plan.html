@@ -2,7 +2,7 @@
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="T259: when and how kanata and ydotoold leave the system, what is checked first, and how to roll back">
 <meta name="bbh-doc" content="T259">
-<title>Retiring kanata and ydotool after keyway&#39;s grace period</title>
+<title>Retiring kanata and ydotool after roder&#39;s grace period</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
 *{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
@@ -29,18 +29,18 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 @media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
 </style></head>
 <body><main>
-<h1>Retiring kanata and ydotool after keyway&#39;s grace period</h1>
+<h1>Retiring kanata and ydotool after roder&#39;s grace period</h1>
 
 <h2>Where things stand (30 November)</h2>
-<p>keyway is the live remapper: it holds the M1's keyboard, and kanata and ydotoold are stopped but installed. The system config already says keyway (<code>%remapper 'keyway</code> in modules/engstrand/features/input.scm), so a reboot keeps keyway. No reconfigure or re-login was needed for the swap.</p>
+<p>roder is the live remapper: it holds the M1's keyboard, and kanata and ydotoold are stopped but installed. The system config already says roder (<code>%remapper 'roder</code> in modules/engstrand/features/input.scm), so a reboot keeps roder. No reconfigure or re-login was needed for the swap.</p>
 <table>
 <tr><th>Check</th><th>Result</th></tr>
-<tr><td>Added latency, sudo keyway bench</td><td>45 µs median, ~100 µs p99 (target 200 µs)</td></tr>
+<tr><td>Added latency, sudo roder bench</td><td>45 µs median, ~100 µs p99 (target 200 µs)</td></tr>
 <tr><td>M1 keys: Fn/Globe, brightness, backlight, mute, volume, play, Sleep→mic mute</td><td>pass</td></tr>
-<tr><td>Synthetic keys over /run/keyway.sock (replaces ydotool)</td><td>pass, 0.1–0.2 ms</td></tr>
+<tr><td>Synthetic keys over /run/roder.sock (replaces ydotool)</td><td>pass, 0.1–0.2 ms</td></tr>
 <tr><td>Hang mid-typing: watchdog, Shepherd respawn, regrab, no key held</td><td>pass</td></tr>
-<tr><td>Escape chord frees the keyboard; keyway grab takes it back</td><td>pass</td></tr>
-<tr><td>Rollback to kanata and back</td><td>pass; kanata now ignores keyway's virtual keyboard</td></tr>
+<tr><td>Escape chord frees the keyboard; roder grab takes it back</td><td>pass</td></tr>
+<tr><td>Rollback to kanata and back</td><td>pass; kanata now ignores roder's virtual keyboard</td></tr>
 <tr><td>Idle CPU</td><td>under 1 s an hour</td></tr>
 </table>
 <p>What is missing is real use: no one had typed on the laptop since the swap when this was written, so the soak has no keys yet.</p>
@@ -48,27 +48,27 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>Grace period: seven days of normal use</h2>
 <p>Remove kanata and ydotool only when all of these hold over seven days:</p>
 <ul>
-<li><code>obs trace --name keyway.soak --since 7d</code> has no <code>error</code> status: no key held while idle 3 s, no layer left on, no dropped events, keyboard grabbed.</li>
-<li><code>bb desktop/build/keyway/live.bb status</code> shows no watchdog line or restart in keyway's log that a test did not cause.</li>
-<li>keyway's own real-use latency (<code>keyway state</code>: lat_p99_us) stays under 200 µs.</li>
+<li><code>obs trace --name roder.soak --since 7d</code> has no <code>error</code> status: no key held while idle 3 s, no layer left on, no dropped events, keyboard grabbed.</li>
+<li><code>bb desktop/build/roder/live.bb status</code> shows no watchdog line or restart in roder's log that a test did not cause.</li>
+<li>roder's own real-use latency (<code>roder state</code>: lat_p99_us) stays under 200 µs.</li>
 <li>You never needed <code>live.bb rollback</code> or the escape chord for a real problem.</li>
 </ul>
-<p>Run the soak during real use with <code>bb desktop/build/keyway/live.bb soak 240</code>. Each run checks four hours.</p>
+<p>Run the soak during real use with <code>bb desktop/build/roder/live.bb soak 240</code>. Each run checks four hours.</p>
 
 <h2>The removal, one commit</h2>
 <ol>
 <li>input.scm: drop <code>%kanata-service</code>, the kanata package, /etc/kanata and <code>%remapper</code>.</li>
 <li>agent-control.scm: drop <code>%ydotoold-service</code>, the ydotool package, <code>YDOTOOL_SOCKET</code>, and kanata and ydotoold from the sudo rules.</li>
-<li>Clients: drop the kanata TCP path from hyprkan and the ydotool fallback from palette and keybindings/verify.bb. test-display keeps its keyway shim. Keep wtype: the headless test display reads no real devices.</li>
-<li>Keep desktop/kanata.kbd and kanata-check.bb as the <em>test oracle only</em>: diff.bb compares keyway with kanata's simulator, which builds from source and installs nothing.</li>
+<li>Clients: drop the kanata TCP path from hyprkan and the ydotool fallback from palette and keybindings/verify.bb. test-display keeps its roder shim. Keep wtype: the headless test display reads no real devices.</li>
+<li>Keep desktop/kanata.kbd and kanata-check.bb as the <em>test oracle only</em>: diff.bb compares roder with kanata's simulator, which builds from source and installs nothing.</li>
 <li>AGENTS.md, docs/input-stack.html, the keybindings skill: drop the fallback lines.</li>
 <li>make lint, make test, make build, then make switch.</li>
 </ol>
 
 <h2>Rollback</h2>
 <ul>
-<li>Before the removal: <code>bb desktop/build/keyway/live.bb rollback</code>, which needs no password. To keep kanata across reboots, set <code>%remapper</code> to <code>'kanata</code> and make switch.</li>
-<li>After the removal: <code>sudo guix system roll-back</code> brings the previous generation with kanata and ydotoold, then <code>sudo herd stop keyway; sudo herd start kanata; sudo herd start ydotoold</code>. For good, <code>jj revert</code> the removal commit and make switch.</li>
+<li>Before the removal: <code>bb desktop/build/roder/live.bb rollback</code>, which needs no password. To keep kanata across reboots, set <code>%remapper</code> to <code>'kanata</code> and make switch.</li>
+<li>After the removal: <code>sudo guix system roll-back</code> brings the previous generation with kanata and ydotoold, then <code>sudo herd stop roder; sudo herd start kanata; sudo herd start ydotoold</code>. For good, <code>jj revert</code> the removal commit and make switch.</li>
 <li>At any time, keyboard trouble: Left Ctrl+Space+Escape lets go of the keyboard; a crash or hang lets go by itself.</li>
 </ul>
 

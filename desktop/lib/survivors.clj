@@ -1,7 +1,7 @@
 ;; What must outlive make home and make switch (T292): the bbh super-agent (its
 ;; controller, the host of the Router and Workers, the Router and each
 ;; Worker session), the session's Rex server, each Tern (the bbh Inbox) and
-;; keyway. snapshot reads them from /proc; problems compares two snapshots.
+;; roder. snapshot reads them from /proc; problems compares two snapshots.
 ;; desktop/build/switch/survive.bb is its command line.
 (ns survivors
   (:require [babashka.fs :as fs]
@@ -14,7 +14,7 @@
   "What a process of ARGV and EXE is to the person's work, or nil: {:id :label
   :may-restart}. One that may restart has to run again afterwards; the rest
   must keep their process. bbh-super restarts itself once idle, the controller
-  restarts the Router once idle (stale refresh asks both), and keyway's
+  restarts the Router once idle (stale refresh asks both), and roder's
   service may take a new build. Arguments are matched one by one, never argv
   as a whole, since agent prompts quote every program name."
   [{:keys [argv exe]}]
@@ -26,7 +26,7 @@
           (pair? argv "bbh.main" "acp") {:id (str "acp:" (id-arg)) :label (str "bbh session " (id-arg))}
           (= "Rex server" (stale/env-holder argv)) {:id "rex-server" :label "Rex server"}
           (some-> exe (str/ends-with? "/bin/tern")) {:id "tern" :label "Tern (bbh Inbox)"}
-          (and (= "keyway" base) (= "run" (second argv))) {:id "keyway" :label "keyway" :may-restart true})))
+          (and (= "roder" base) (= "run" (second argv))) {:id "roder" :label "roder" :may-restart true})))
 
 (defn- read-proc [path]
   (try (String. (java.nio.file.Files/readAllBytes (fs/path path))) (catch Exception _ nil)))
@@ -55,7 +55,7 @@
 
 (defn await-problems
   "problems of BEFORE against what runs now, waiting up to MS (30 s) for a
-  controller, Router or keyway that is restarting."
+  controller, Router or roder that is restarting."
   [before & [ms]]
   (let [deadline (+ (System/currentTimeMillis) (or ms 30000))]
     (loop []

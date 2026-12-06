@@ -11,13 +11,13 @@
  emit!
  [layer chord action source line]
  (println (str/join "\t" [layer chord action (str source ":" line)])))
-(defn keyway!
-  "Each app layer's remaps in remap.edn, which keyway applies."
+(defn roder!
+  "Each app layer's remaps in remap.edn, which roder applies."
   []
   (let [file (path "desktop/configs/keybindings/remap.edn")
         remap (clojure.edn/read-string (slurp file))]
     (doseq [[layer keys] (:layers remap) [k action] keys]
-      (emit! (str "keyway " (name layer)) (name k) (pr-str action) "keybindings/remap.edn" ""))))
+      (emit! (str "roder " (name layer)) (name k) (pr-str action) "keybindings/remap.edn" ""))))
 (defn
  ghostty!
  []
@@ -95,4 +95,4 @@
     (when-let [[_ chord action] (re-matches #"map\s+(\S+)\s+(.+)" line)]
       (emit! "vimium" chord action "vimium/keybindings.txt" ln))))
 
-(doseq [f [keyway! ghostty! bbh-terminal! vimium! leader!]] (f))
+(doseq [f [roder! ghostty! bbh-terminal! vimium! leader!]] (f))

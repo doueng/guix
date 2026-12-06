@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="T289: where Zig build time goes in Tern, snabb and keyway, measured on guix-builder; Bazel verdict and three cheap wins">
+<meta name="description" content="T289: where Zig build time goes in Tern, snabb and roder, measured on guix-builder; Bazel verdict and three cheap wins">
 <meta name="bbh-doc" content="T289">
-<title>Faster Zig builds for Tern, snabb and keyway, and whether to use Bazel</title>
+<title>Faster Zig builds for Tern, snabb and roder, and whether to use Bazel</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
 *{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
@@ -29,10 +29,10 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 @media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
 </style></head>
 <body><main>
-<h1>Faster Zig builds for Tern, snabb and keyway, and whether to use Bazel</h1>
+<h1>Faster Zig builds for Tern, snabb and roder, and whether to use Bazel</h1>
 
 <p class=sub>T289 · W417 · investigation · numbers from guix-builder (4 Neoverse N1 cores, 8 GB) unless marked laptop</p>
-<p><b>Goal:</b> make Tern, snabb and keyway compile faster, and decide whether Bazel is the way to get there.</p>
+<p><b>Goal:</b> make Tern, snabb and roder compile faster, and decide whether Bazel is the way to get there.</p>
 
 <h2>Answer</h2>
 <div class='card good'><p><b>Don't adopt Bazel.</b> It can't speed up the step that costs you time. That step is one LLVM codegen of the whole program, which takes 25 s in Debug and 108 s in ReleaseSafe on the builder for a one-line Tern edit. Bazel would run that same single action. Zig's own cache already skips the work that can be skipped: a no-op build takes 0.07 s, and C objects already come from its cache <span class='tag measured'>measured</span>.</p>
@@ -52,7 +52,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>Measurements</h2>
 <p>The benchmark is one offloaded Guix derivation per project. It copies the checkout, then times a fixed sequence with GNU time: cold, no-op, a one-function edit, the test step and the probes. Zig is 0.15.2, the version all three projects pin. The edit adds a statement to the first function of src/editor.zig, runtime/lib_time.zig or src/engine.zig. A comment-only edit would be unfair, because <code>-fincremental</code> skips comment changes entirely. Scripts: /home/engstrand/.local/state/bbh/workflows/20261203-103856-388-investigation/evidence/bench/run.sh</p>
 <div class=table><table>
-<tr><th>guix-builder, seconds (peak RSS)</th><th>keyway</th><th>snabb</th><th>Tern</th></tr>
+<tr><th>guix-builder, seconds (peak RSS)</th><th>roder</th><th>snabb</th><th>Tern</th></tr>
 <tr><td>Clean ReleaseSafe build, empty caches (what Guix does)</td><td>19.5</td><td>173 (1.2 GB)</td><td>178 (1.5 GB)</td></tr>
 <tr><td>Clean Debug build, empty caches</td><td>19.7</td><td>60.5</td><td>65.0</td></tr>
 <tr><td>Clean Debug, warm global cache (new checkout)</td><td>12.2</td><td>37.7</td><td>42.4</td></tr>
@@ -69,7 +69,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <p>All rows are <span class='tag measured'>measured</span>. Under <code>--watch</code>, alternate edits took about 40 ms and about 5 s, the latter as long as a plain check, on all three projects. The compiler seems to redo full analysis on every second update. I didn't chase why <span class='tag guess'>guess</span>.</p>
 
 <h3>On the 16 GB M1</h3>
-<p>Before the no-laptop rule, I ran the same series once on the laptop (<span class='tag measured'>measured</span>, /home/engstrand/.local/state/bbh/workflows/20261203-103856-388-investigation/evidence/bench/res-tern15.edn). Tern: Debug edit 9.7 s, ReleaseSafe edit 41.9 s, test no-op 6.1 s. snabb: 8.1 s and 33.4 s. keyway: 1.2 s and 1.6 s. Each single-threaded edit runs <b>2.6–2.7× faster on the M1 than on the builder</b>: Tern 25.5/9.65 = 2.64 and 107.7/41.9 = 2.57, snabb 2.67 and 2.58. So expect the check step to take about 2 s on the laptop and an incremental check a few tens of milliseconds <span class='tag inferred'>inferred</span>.</p>
+<p>Before the no-laptop rule, I ran the same series once on the laptop (<span class='tag measured'>measured</span>, /home/engstrand/.local/state/bbh/workflows/20261203-103856-388-investigation/evidence/bench/res-tern15.edn). Tern: Debug edit 9.7 s, ReleaseSafe edit 41.9 s, test no-op 6.1 s. snabb: 8.1 s and 33.4 s. roder: 1.2 s and 1.6 s. Each single-threaded edit runs <b>2.6–2.7× faster on the M1 than on the builder</b>: Tern 25.5/9.65 = 2.64 and 107.7/41.9 = 2.57, snabb 2.67 and 2.58. So expect the check step to take about 2 s on the laptop and an incremental check a few tens of milliseconds <span class='tag inferred'>inferred</span>.</p>
 <div class='card warn'><p><b>Memory is a build-time factor on this laptop.</b> A Tern or snabb compile peaks at 1.1–1.5 GB RSS, and a check-only compile at 0.3–0.4 GB. While I measured, swap sat at 6–8 GB of 8 and available RAM at 3–5 GB. earlyoom killed bb processes twice, and the bbh REPL went down with them. The 6 GB blow-ups came from my own probe of the self-hosted aarch64 backend in Zig 0.16 and 0.17 (table below), and from nothing in your normal builds. A normal 1.4 GB ReleaseSafe compile still pushes a laptop that low on memory into swap, so its wall time grows beyond the numbers above <span class='tag inferred'>inferred</span>. The check step and Debug builds use less memory and finish sooner, so they help here too. All later numbers come from the builder.</p></div>
 
 <h2>Where the time goes</h2>
@@ -80,7 +80,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>-fincremental only helps without a binary.</b> With the binary emitted under <code>--watch</code>, 0.15 printed "install cached" after the edit. My edit produces no machine code, so this run doesn't show whether the binary was updated. As far as I know, Zig 0.15 doesn't support incremental with LLVM <span class='tag guess'>guess</span>. It's useful today only as a fast check.</li>
 <li><b>C dependencies cost only on cold builds.</b> SQLite (270k lines), PCRE2 and zlib compile once per mode, then come from <code>.zig-cache</code>. In a clean ReleaseSafe build they take most of the gap between the cold build and an edit, about 70–87 s across 4 cores. libc and compiler_rt add about 20 s, the gap between a cold build and one with a warm global cache <span class='tag inferred'>inferred</span>.</li>
 <li><b>Caches.</b> Development uses ~/.cache/zig (867 MB) plus each project's .zig-cache (Tern 3.1 GB, never pruned). check.sh keeps both. Its <code>guix shell zig@0.15</code> wrapper costs 0.17 s. Guix builds point both caches at /tmp/zig-cache inside a fresh container, so every package build starts cold (/home/engstrand/.config/guix/current/share/guile/site/3.0/guix/build/zig-utils.scm line 31) <span class='tag measured'>measured</span>.</li>
-<li><b>keyway is already fast.</b> At 3k lines it builds in about 1 s on the laptop. Its build.zig comment says plain <code>zig build</code> is ReleaseSafe, but without <code>--release</code> it is Debug.</li>
+<li><b>roder is already fast.</b> At 3k lines it builds in about 1 s on the laptop. Its build.zig comment says plain <code>zig build</code> is ReleaseSafe, but without <code>--release</code> it is Debug.</li>
 </ul>
 
 <h2 id=guix>Guix and make switch</h2>

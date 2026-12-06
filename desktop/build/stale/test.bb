@@ -16,8 +16,8 @@
    :system {:current (item "system") :latest (item "system") :generation-ms 5000}
    :config ["modules/a.scm" 4000]
    :home {:active (item "home") :latest (item "home")}
-   :closure #{new-bb (item "keyway-0.1")}
-   :services [] :procs [] :sources {} :stamps {} :restartable #{"tailscaled" "keyway"}})
+   :closure #{new-bb (item "roder-0.1")}
+   :services [] :procs [] :sources {} :stamps {} :restartable #{"tailscaled" "roder"}})
 
 (defn row [facts id] (some #(when (= id (:id %)) %) (stale/assess facts)))
 (defn stale? [r] (= :stale (:state r)))
@@ -119,12 +119,12 @@
           mk (fn [base n idle?]
                (let [p (str base "/" n)] (fs/create-dirs p) (spit (str p "/x") "abc")
                     (when idle? (fs/set-last-modified-time p (java.nio.file.attribute.FileTime/fromMillis old)))))]
-      (mk tmp "keyway-e2e1" true) (mk tmp "held-1" true) (mk tmp "fresh-1" false) (mk tmp "com.google.Chrome.AbC123" true)
+      (mk tmp "roder-e2e1" true) (mk tmp "held-1" true) (mk tmp "fresh-1" false) (mk tmp "com.google.Chrome.AbC123" true)
       (mk hypr "dead-sig" true) (mk hypr "live-sig" true) (spit (str hypr "/live-sig/hyprland.lock") "123")
       (fs/set-last-modified-time (str hypr "/live-sig") (java.nio.file.attribute.FileTime/fromMillis old))
       (let [l (runtime-dir/leftovers d "chrome --user-data-dir=/tmp/held-1/profile" (System/currentTimeMillis))]
         (fs/delete-tree d)
-        (= #{["keyway-e2e1" 3] ["dead-sig" 3]}
+        (= #{["roder-e2e1" 3] ["dead-sig" 3]}
            (set (map (juxt #(str (fs/file-name (:path %))) :bytes) l)))))]
    ["a home service whose script changed after it started restarts"
     (let [f (with-service base :home "ext-reload" :files {"desktop/bin/ext-reload" 20000})
@@ -203,12 +203,12 @@
                 (update :services conj {:scope :home :name "root" :pid 7 :command (str new-bb "/bin/shepherd --config " (item "shepherd.conf"))})
                 (update :procs conj {:pid 7 :start-ms 1 :argv [(str new-bb "/bin/shepherd") "--config" (item "shepherd.conf")]}))]
       (not (stale? (row f "home:root"))))]
-   ["keyway takes a new /etc/keyway after keyway reload, recorded as a stamp"
-    (let [f (-> (with-service base :system "keyway" :exe (item "keyway-0.1") :start 1000)
-                (assoc-in [:sources "keyway-config"] ["/etc/keyway" 5000]))]
-      (and (stale? (row f "keyway-config"))
-           (= [:sh "keyway" "reload"] (get-in (row f "keyway-config") [:fix :run]))
-           (not (stale? (row (assoc-in f [:stamps "keyway-config"] 6000) "keyway-config")))))]
+   ["roder takes a new /etc/roder after roder reload, recorded as a stamp"
+    (let [f (-> (with-service base :system "roder" :exe (item "roder-0.1") :start 1000)
+                (assoc-in [:sources "roder-config"] ["/etc/roder" 5000]))]
+      (and (stale? (row f "roder-config"))
+           (= [:sh "roder" "reload"] (get-in (row f "roder-config") [:fix :run]))
+           (not (stale? (row (assoc-in f [:stamps "roder-config"] 6000) "roder-config")))))]
    ["a program name inside an agent's prompt is not that program"
     (let [f (update base :procs conj {:pid 9 :start-ms 1 :exe (str old-bb "/bin/claude")
                                       :argv ["claude" "--system-prompt" "segel rex server run"]})]
@@ -421,7 +421,7 @@
    ["kernel threads, with no command line, are skipped"
     (not-any? #(= 44 (:pid %)) (:procs facts))]
    ["the services sudo may restart come from agent-control.scm"
-    (contains? (collect/restartable root) "keyway")]
+    (contains? (collect/restartable root) "roder")]
    ["a repo config with no link in Home is linked by refresh; stow's README is not missed"
     (and (= ["desktop/configs/sway/config"] (filter #(str/includes? % "sway") (:missing (:links facts))))
          (= [:stow] (get-in (crow "links") [:fix :run])))]

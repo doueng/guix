@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
 ;; Every keybinding test: the generated reference, the launcher, leader and
-;; coach (keyway's chords are in desktop/build/keyway/check.bb). Tests must not
+;; coach (roder's chords are in desktop/build/roder/check.bb). Tests must not
 ;; write the real keybinding log. Each runs as from a plain shell, without the
 ;; Rex or segel variables of the pane that ran make test; the tests set
 ;; the context they cover themselves.

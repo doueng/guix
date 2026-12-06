@@ -34,7 +34,7 @@
 (def doom-matches #{:exact :analogous :differs})
 
 (def keycodes
-  "Linux key codes for keyway key, by the names chords use."
+  "Linux key codes for roder key, by the names chords use."
   (merge (zipmap (map str "1234567890") [2 3 4 5 6 7 8 9 10 11])
          (zipmap (map str "qwertyuiop") (range 16 26))
          (zipmap (map str "asdfghjkl") (range 30 39))
@@ -43,7 +43,7 @@
           "tab" 15 "space" 57 "pageup" 104 "pagedown" 109}))
 
 (defn chord-events
-  "keyway key events for CHORD, such as \"ctrl+shift+t\": press in order, release in reverse."
+  "roder key events for CHORD, such as \"ctrl+shift+t\": press in order, release in reverse."
   [chord]
   (let [codes (mapv #(or (keycodes %) (throw (ex-info (str "No keycode for " %) {:chord chord})))
                     (str/split chord #"\+"))]

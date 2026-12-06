@@ -1,7 +1,7 @@
-(ns keyway.gens.sequences
-  "Generators for keyway.property-test: key sequences in kanata-sim's format
-  for `keyway sim`. Agents may rewrite this file (desktop/build/pbt, bb try
-  keyway-engine); the properties stay in the test file."
+(ns roder.gens.sequences
+  "Generators for roder.property-test: key sequences in kanata-sim's format
+  for `roder sim`. Agents may rewrite this file (desktop/build/pbt, bb try
+  roder-engine); the properties stay in the test file."
   (:require [clojure.test.check.generators :as gen]))
 
 (def mods ["caps" "lsft" "rsft" "lalt" "ralt" "lmet" "rmet"])

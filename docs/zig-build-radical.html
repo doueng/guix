@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="T289: radical options for Zig compile times in Tern, snabb and keyway, measured on guix-builder: hot reload, self-hosted backends, incremental, caches; two working prototypes and a recommended path">
+<meta name="description" content="T289: radical options for Zig compile times in Tern, snabb and roder, measured on guix-builder: hot reload, self-hosted backends, incremental, caches; two working prototypes and a recommended path">
 <meta name="bbh-doc" content="T289">
-<title>Edit to running in milliseconds: radical options for Zig builds of Tern, snabb and keyway</title>
+<title>Edit to running in milliseconds: radical options for Zig builds of Tern, snabb and roder</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
 *{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
@@ -34,26 +34,26 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 </style></head>
 <body><main>
 
-<h1>Edit to running in milliseconds: radical options for Zig builds of Tern, snabb and keyway</h1>
+<h1>Edit to running in milliseconds: radical options for Zig builds of Tern, snabb and roder</h1>
 <p class=sub>T289 · W423 · investigation · builds on W417's /home/engstrand/guix/docs/zig-build-speed.html · compiles on guix-builder (4 Neoverse N1 cores, 8 GB) through Guix offload; the laptop ran only the installed Tern for prototype 1</p>
-<p><b>Goal:</b> a radical leap, not tuning: from saving a source file to the change running in tens of milliseconds, and no-op builds near zero, for Tern, snabb and keyway.</p>
+<p><b>Goal:</b> a radical leap, not tuning: from saving a source file to the change running in tens of milliseconds, and no-op builds near zero, for Tern, snabb and roder.</p>
 <nav><a href=#answer>Answer</a><a href=#options>Options</a><a href=#clj>Prototype 1</a><a href=#x64>Prototype 2</a><a href=#native>Native</a><a href=#cache>Caches</a><a href=#path>Path</a></nav>
 
 <h2 id=answer>Answer</h2>
-<div class='card good'><p><b>Tens of milliseconds is real today for the part of Tern written in Clojure. For Zig code it's real only on a self-hosted backend, and so far only for keyway.</b> Measured end to end:</p>
+<div class='card good'><p><b>Tens of milliseconds is real today for the part of Tern written in Clojure. For Zig code it's real only on a self-hosted backend, and so far only for roder.</b> Measured end to end:</p>
 <ol>
 <li><b>Hot-reload Tern's Clojure into the running editor</b>: 10–50 ms from save to new code running, editor state kept, no build, on the installed Tern <span class='tag measured'>measured</span>. That covers keymaps, commands, the main loop and every module: 4,109 of Tern's 18k own lines.</li>
-<li><b>Zig's self-hosted x86_64 backend under <code>zig build --watch -fincremental</code></b>, for keyway: the compiler patches the binary in 54–84 ms, and an edit becomes a runnable new binary in 0.13–0.19 s, against 3.1–3.4 s today <span class='tag measured'>measured</span>. The binaries are x86_64, so on this aarch64 hardware they run under qemu. For Tern and snabb, the same backend builds the whole program in 5–8 s instead of 23–25 s. But the incremental update fails at link time, and the binaries hang under qemu, so it doesn't reach a running Tern yet <span class='tag measured'>measured</span>.</li>
+<li><b>Zig's self-hosted x86_64 backend under <code>zig build --watch -fincremental</code></b>, for roder: the compiler patches the binary in 54–84 ms, and an edit becomes a runnable new binary in 0.13–0.19 s, against 3.1–3.4 s today <span class='tag measured'>measured</span>. The binaries are x86_64, so on this aarch64 hardware they run under qemu. For Tern and snabb, the same backend builds the whole program in 5–8 s instead of 23–25 s. But the incremental update fails at link time, and the binaries hang under qemu, so it doesn't reach a running Tern yet <span class='tag measured'>measured</span>.</li>
 </ol>
-<p><b>What doesn't get there:</b> Zig's aarch64 backend, which would make prototype 2 native and allow patching the running process in place, segfaults on keyway in 0.15.2 and on hello world in 0.17.1 and master. Remote caches, Bazel/Buck2 remote execution and distributed compilation can't help, because an edit is always a cache miss for one single-threaded compile <span class='tag measured'>measured</span>.</p>
-<p><b>Recommended path:</b> adopt prototype 1 now (a dev-only file, nothing in Tern changes), move logic that changes often from Zig into Clojure, keep W417's <code>check --watch</code> for the Zig that remains, and re-run <code>bench.bb</code> on each Zig release. The day the aarch64 backend builds keyway, prototype 2 goes native.</p></div>
+<p><b>What doesn't get there:</b> Zig's aarch64 backend, which would make prototype 2 native and allow patching the running process in place, segfaults on roder in 0.15.2 and on hello world in 0.17.1 and master. Remote caches, Bazel/Buck2 remote execution and distributed compilation can't help, because an edit is always a cache miss for one single-threaded compile <span class='tag measured'>measured</span>.</p>
+<p><b>Recommended path:</b> adopt prototype 1 now (a dev-only file, nothing in Tern changes), move logic that changes often from Zig into Clojure, keep W417's <code>check --watch</code> for the Zig that remains, and re-run <code>bench.bb</code> on each Zig release. The day the aarch64 backend builds roder, prototype 2 goes native.</p></div>
 
 <h2 id=options>Every option, judged against tens of milliseconds</h2>
 <div class=table><table>
 <tr><th>Option</th><th>Best number here</th><th>Status</th></tr>
 <tr><td><b>Interpreter tier: hot-reload Tern's Clojure into the running editor</b> (prototype 1)</td><td>10–50 ms save → new code running, state kept (M1)</td><td><span class='st real'>works today</span></td></tr>
-<tr><td><b>Zig's self-hosted x86_64 backend + <code>--watch -fincremental</code></b>, binaries run under qemu-x86_64 (prototype 2)</td><td>keyway: 0.13–0.19 s save → new binary, compiler 54–84 ms; Tern/snabb: full build 5–8 s (LLVM 23 s), but the incremental relink fails on their C objects and the binaries hang under qemu</td><td><span class='st spike'>works with 3 small snabb patches</span></td></tr>
-<tr><td>Self-hosted <b>aarch64</b> backend + incremental + in-place patching of the running process</td><td>hello world only (0.15.2); segfaults on keyway, and on hello in 0.17.1 and master</td><td><span class='st spec'>not usable yet</span></td></tr>
+<tr><td><b>Zig's self-hosted x86_64 backend + <code>--watch -fincremental</code></b>, binaries run under qemu-x86_64 (prototype 2)</td><td>roder: 0.13–0.19 s save → new binary, compiler 54–84 ms; Tern/snabb: full build 5–8 s (LLVM 23 s), but the incremental relink fails on their C objects and the binaries hang under qemu</td><td><span class='st spike'>works with 3 small snabb patches</span></td></tr>
+<tr><td>Self-hosted <b>aarch64</b> backend + incremental + in-place patching of the running process</td><td>hello world only (0.15.2); segfaults on roder, and on hello in 0.17.1 and master</td><td><span class='st spec'>not usable yet</span></td></tr>
 <tr><td>Zig's built-in hot code swap (<code>hot_update</code>: ptrace + <code>process_vm_writev</code> into the child)</td><td>exists in 0.15.2 for ELF with a self-hosted backend; never reached here (needs native x86_64 or a working aarch64 backend)</td><td><span class='st spec'>future, cheap once the backend works</span></td></tr>
 <tr><td><code>--watch -fincremental</code> with LLVM (today's toolchain)</td><td>22–23 s per real edit; the 80 ms rounds in between are no-ops that leave the old binary</td><td><span class='st no'>no gain for binaries</span></td></tr>
 <tr><td>Persistent compile server</td><td>that is <code>zig build --watch</code>; it is what makes 54–84 ms possible on x86_64</td><td><span class='st real'>part of prototype 2</span></td></tr>
@@ -98,15 +98,15 @@ After:
 
 <h2 id=x64>Prototype 2: Zig's self-hosted x86_64 backend, incremental, on the builder</h2>
 <p>Zig 0.15.2's x86_64 backend is the only self-hosted one the compiler trusts (Debug defaults to it on x86_64 Linux). With <code>-fincremental</code> it re-analyses only what an edit touched, emits machine code for just those functions, and patches them into the existing ELF file. <code>zig build --watch</code> keeps the compiler process alive between edits, so this <i>is</i> the persistent compile server the brief asks about. The builder is aarch64, so it cross-compiles for x86_64-linux-musl and runs the result under qemu-x86_64.</p>
-<p>The probe: <code>HOT_PROBE=1</code> makes main print <code>hotProbe()</code>, a function at the end of a deep source file (keyway src/engine.zig, Tern src/editor.zig). Each edit changes its return value. Running the binary after each rebuild shows whether the edit really landed.</p>
+<p>The probe: <code>HOT_PROBE=1</code> makes main print <code>hotProbe()</code>, a function at the end of a deep source file (roder src/engine.zig, Tern src/editor.zig). Each edit changes its return value. Running the binary after each rebuild shows whether the edit really landed.</p>
 <div class=table><table>
-<tr><th>keyway, guix-builder</th><th>x86_64 self-hosted, --watch -fincremental</th><th>aarch64 LLVM (today)</th></tr>
+<tr><th>roder, guix-builder</th><th>x86_64 self-hosted, --watch -fincremental</th><th>aarch64 LLVM (today)</th></tr>
 <tr><td>Cold build</td><td>17.4 s (14.1 s under watch)</td><td>19.7 s (W417)</td></tr>
 <tr><td>Edit → new binary, 6 edits</td><td><b>0.13–0.19 s</b> in two runs (0.13, 0.14, 0.15, 0.16, 0.15, 0.16 s in the second); the binary printed probe 1…6 each time</td><td>3.4 s under --watch (and only every second edit was built; see below), 3.1 s one-shot (W417)</td></tr>
 <tr><td>Compiler time in that (Build Summary)</td><td><b>54–84 ms</b></td><td>–</td></tr>
 <tr><td>Unit tests, one-shot</td><td>0.66 s, 12/12 pass under qemu</td><td>3.21 s</td></tr>
 </table></div>
-<p class=cite>/home/engstrand/.local/state/bbh/workflows/20261203-124808-605-investigation/evidence/records/stage2/times.txt and x64-keyway-watch.log; stage1/times.txt for the one-shot rows</p>
+<p class=cite>/home/engstrand/.local/state/bbh/workflows/20261203-124808-605-investigation/evidence/records/stage2/times.txt and x64-roder-watch.log; stage1/times.txt for the one-shot rows</p>
 <p>Tern's tests also compile with the x86_64 backend: 6 s to compile 49 tests, all of which pass under qemu (3 minutes of emulated run time) <span class='tag measured'>measured</span>.</p>
 <h3>What snabb needed</h3>
 <p>snabb is aarch64-only in three places, and the x86_64 backend needs three small patches, all in bench.bb and in the evidence's snabb-x86_64-spike.diff:</p>
@@ -137,10 +137,10 @@ After:
 <div class=table><table>
 <tr><th>aarch64 self-hosted backend</th><th>0.15.2 (Guix)</th><th>0.15.2 (ziglang.org)</th><th>0.17.1 (ziglang.org)</th><th>master 0.18.0-dev.1385</th></tr>
 <tr><td>hello world, cold</td><td>11.1 s, runs</td><td>15.3 s, runs</td><td>segfault after 48 s, 4.6 GB</td><td>segfault after 30 s</td></tr>
-<tr><td>keyway (3k lines)</td><td>segfault in 0.5 s</td><td>–</td><td>–</td><td>–</td></tr>
+<tr><td>roder (3k lines)</td><td>segfault in 0.5 s</td><td>–</td><td>–</td><td>–</td></tr>
 <tr><td>behavior tests it skips (x86_64 skips)</td><td colspan=2>329 (36)</td><td>340 (12)</td><td>342 (12)</td></tr>
 </table></div>
-<p>Upstream's own binaries crash too, so Guix's packaging isn't the cause. The skip count hasn't fallen since 0.15. Nobody is finishing this backend right now <span class='tag inferred'>inferred</span> from the counts in the tagged sources. Reinventing the world here means completing Zig's aarch64 backend, roughly 340 failing behavior tests' worth of codegen. That's months, not a side project <span class='tag guess'>guess</span>. The cheap move is to re-run the probe on each Zig release (<code>bb desktop/build/zig-radical/bench.bb</code> carries the method). The day keyway builds, prototype 2's loop works natively, without qemu, and <code>hot_update</code> takes the restart out too.</p>
+<p>Upstream's own binaries crash too, so Guix's packaging isn't the cause. The skip count hasn't fallen since 0.15. Nobody is finishing this backend right now <span class='tag inferred'>inferred</span> from the counts in the tagged sources. Reinventing the world here means completing Zig's aarch64 backend, roughly 340 failing behavior tests' worth of codegen. That's months, not a side project <span class='tag guess'>guess</span>. The cheap move is to re-run the probe on each Zig release (<code>bb desktop/build/zig-radical/bench.bb</code> carries the method). The day roder builds, prototype 2's loop works natively, without qemu, and <code>hot_update</code> takes the restart out too.</p>
 
 <h2 id=cache>Caches, remote execution and distribution</h2>
 <p>W417 measured a no-op build at 0.07 s, so Zig's cache is already near zero when nothing changed. Everything this brief is about is the <i>miss</i> after an edit. A content-addressed cache can't help a miss. Bazel or Buck2 remote execution would ship that same single action (one <code>zig build-exe</code> of the whole program) to the builder, whose cores run it 2.6× slower than the M1's (W417: 25.5 s against 9.7 s for a Tern Debug edit). Zig can't split one module across machines either. Codegen of a module is one LLVM run on one thread, so there is nothing to distribute <span class='tag measured'>measured</span> by W417.</p>
@@ -153,14 +153,14 @@ After:
 <li><b>Now, an hour:</b> put desktop/build/zig-radical/tern-hot.clj (or a <code>TERN_DEV</code> switch in Tern itself) in your init.clj while you work on Tern. Clojure edits land in 10–50 ms. For a <code>def</code> that holds state, use <code>defonce</code> so a reload keeps it.</li>
 <li><b>This month:</b> when a Tern feature is mostly policy (what a key does, how a list is filtered or ranked), write it in Clojure over a small Zig native, not in Zig. That puts most edits on the 30 ms path. Keep in Zig what must be fast: buffer, piece table, drawing, regex.</li>
 <li><b>Keep W417's three cheap wins</b> for the Zig that remains: <code>zig build check --watch -fincremental</code> for errors in 0.04 s, Debug while iterating, a fixed test seed.</li>
-<li><b>Optional, for Zig logic and tests:</b> an x86_64 dev target (prototype 2) gives sub-second edit → test runs for pure logic such as keyway's engine or Tern's piece table, run under qemu. Tern and snabb also need the C deps split out, so the incremental relink works, and the qemu hang fixed. Do this only for keyway-sized code for now.</li>
-<li><b>Watch, don't build:</b> re-run <code>bb desktop/build/zig-radical/bench.bb</code> on each Zig release. When the aarch64 backend compiles keyway and Tern, switch the dev build to it and drive Zig's <code>hot_update</code> for in-place swaps into the running process. That's the real tens-of-milliseconds end state for Zig code. Finishing that backend ourselves is months of compiler work, so I don't recommend it <span class='tag guess'>guess</span>.</li>
+<li><b>Optional, for Zig logic and tests:</b> an x86_64 dev target (prototype 2) gives sub-second edit → test runs for pure logic such as roder's engine or Tern's piece table, run under qemu. Tern and snabb also need the C deps split out, so the incremental relink works, and the qemu hang fixed. Do this only for roder-sized code for now.</li>
+<li><b>Watch, don't build:</b> re-run <code>bb desktop/build/zig-radical/bench.bb</code> on each Zig release. When the aarch64 backend compiles roder and Tern, switch the dev build to it and drive Zig's <code>hot_update</code> for in-place swaps into the running process. That's the real tens-of-milliseconds end state for Zig code. Finishing that backend ourselves is months of compiler work, so I don't recommend it <span class='tag guess'>guess</span>.</li>
 </ol>
 <h2 id=before>Before and after</h2>
 <div class=table><table>
 <tr><th>Loop</th><th>Before (W417)</th><th>After</th></tr>
 <tr><td>Edit a Tern Clojure file → running in the open editor</td><td>25.5 s Debug build on the builder (9.7 s M1) plus restart; 108 s ReleaseSafe</td><td><b>10–50 ms</b>, no restart <span class='tag measured'>measured</span></td></tr>
-<tr><td>Edit keyway's Zig → new binary</td><td>3.1 s (LLVM Debug, builder)</td><td><b>0.13–0.19 s</b> x86_64 self-hosted, qemu <span class='tag measured'>measured</span></td></tr>
+<tr><td>Edit roder's Zig → new binary</td><td>3.1 s (LLVM Debug, builder)</td><td><b>0.13–0.19 s</b> x86_64 self-hosted, qemu <span class='tag measured'>measured</span></td></tr>
 <tr><td>Edit Tern's Zig → new binary</td><td>22–23 s under --watch (LLVM)</td><td>25.2 s save → screen with LLVM and restart in place (measured, the baseline). x86_64 self-hosted: 5.3 s builds, but no running Tern yet</td></tr>
 <tr><td>No-op build</td><td>0.07 s</td><td>0.07 s (already near zero)</td></tr>
 </table></div>

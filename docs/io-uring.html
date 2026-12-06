@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="io_uring from the ground up: rings, SQEs and CQEs, SQPOLL, fixed files, multishot, zero-copy, security and when to use it, with benchmarks run on this M1 Air and notes on keyway, snabb, Tern, segel, Rex and Zig 0.17 std.Io">
+<meta name="description" content="io_uring from the ground up: rings, SQEs and CQEs, SQPOLL, fixed files, multishot, zero-copy, security and when to use it, with benchmarks run on this M1 Air and notes on roder, snabb, Tern, segel, Rex and Zig 0.17 std.Io">
 <meta name="bbh-doc" content="T338">
 <title>io_uring, from the ground up</title>
 <style>
@@ -226,7 +226,7 @@ s-&gt;flags |= IOSQE_FIXED_FILE;</code></pre>
 <section id=s9>
 <h2>9. Chains</h2>
 <p>Sometimes one request must wait for another. For example, write a reply and then read the next request. Set <code>IOSQE_IO_LINK</code> on an SQE and the next SQE starts only after it succeeds. If one link fails, the rest of the chain is cancelled. These are <b>linked operations</b>.</p>
-<p>A link can also end in a timeout, such as "read, but give up after 5 ms". The keyway port in your main checkout uses this idea in its hot path. One <code>io_uring_enter</code> carries the uinput write, the re-armed evdev read and the next deadline. A keystroke then costs one syscall.</p>
+<p>A link can also end in a timeout, such as "read, but give up after 5 ms". The roder port in your main checkout uses this idea in its hot path. One <code>io_uring_enter</code> carries the uinput write, the re-armed evdev read and the next deadline. A keystroke then costs one syscall.</p>
 <p class=so><b>So:</b> linked SQEs let the kernel run a short sequence of steps without coming back to you in between.</p>
 </section>
 
@@ -345,7 +345,7 @@ CONFIG_IO_URING_BPF=y
 <p>So io_uring is built in and open to every user. Nothing in your Guix kernel config sets it; the upstream default is on.<span class=sn></span><span class=sidenote>Neither /home/engstrand/guix/modules nor the asahi build directory mentions IO_URING, and the kernel docs in /home/engstrand/guix/docs do not discuss it. If you ever want it off, <code>kernel.io_uring_disabled = 2</code> in your sysctl config is the one-line switch.</span> Only zcrx is unusable here, because Wi-Fi has no zero-copy receive path (step 11).</p>
 <p><span class=newthought>Your projects</span>, one at a time:</p>
 <ul>
-<li><b>keyway.</b> The running build uses epoll. An io_uring port is in your main checkout's working copy today, a 682-line change to daemon.zig. Reads stay armed on evdev, and the uinput write, the re-armed read and the next deadline go in one <code>io_uring_enter</code>. A good fit: a keystroke goes from several syscalls to one. Latency is already low (p50 128 µs in <code>keyway state</code>), so the gain is small but real.</li>
+<li><b>roder.</b> The running build uses epoll. An io_uring port is in your main checkout's working copy today, a 682-line change to daemon.zig. Reads stay armed on evdev, and the uinput write, the re-armed read and the next deadline go in one <code>io_uring_enter</code>. A good fit: a keystroke goes from several syscalls to one. Latency is already low (p50 128 µs in <code>roder state</code>), so the gain is small but real.</li>
 <li><b>snabb.</b> A new <code>runtime/uring.zig</code>, uncommitted today, gives the evaluator thread one ring for fibers and process pumps. It uses SINGLE_ISSUER and DEFER_TASKRUN, with 256 SQEs and 1024 CQEs. It falls back to <code>poll</code> when setup fails or <code>FBB_NO_URING</code> is set. A good fit, and the fallback is the right call, since Docker and other sandboxes refuse <code>io_uring_setup</code> (step 14).</li>
 <li><b>Tern.</b> Blocking calls through Zig's single-threaded <code>Threaded</code> engine (src/sys.zig line 476), and no event loop of its own. It does not need a ring: an editor reads a few files and waits on the person typing.</li>
 <li><b>segel.</b> One single-threaded epoll loop, as its README says; the running segel has three eventpoll fds open. Keep epoll. Wayland, D-Bus and GPU fences are readiness sources, and the loop is idle most of the time.</li>
@@ -395,8 +395,8 @@ pub fn main(init: std.process.Init) !void {
 <pre class=out><code>/home/engstrand/guix/Makefile: 6898 bytes
 /home/engstrand/guix/AGENTS.md: 3813 bytes
 /nope: FileNotFound</code></pre>
-<p>For a ring you need today, do what keyway and snabb do: use <code>std.os.linux.IoUring</code> directly (step 6).</p>
-<p class=so><b>So:</b> your kernel is ready, keyway and snabb are moving to rings where it pays, Tern, segel and Rex are right to stay as they are, and Zig's own io_uring engine is not usable yet.</p>
+<p>For a ring you need today, do what roder and snabb do: use <code>std.os.linux.IoUring</code> directly (step 6).</p>
+<p class=so><b>So:</b> your kernel is ready, roder and snabb are moving to rings where it pays, Tern, segel and Rex are right to stay as they are, and Zig's own io_uring engine is not usable yet.</p>
 </section>
 
 <section id=s16>
@@ -405,7 +405,7 @@ pub fn main(init: std.process.Init) !void {
 <tr><th>situation</th><th>choose</th></tr>
 <tr><td>Many small file reads or writes in flight: database, storage engine, indexer</td><td><b>io_uring</b>. One thread replaces a pool, at a third of the CPU per read here (step 12).</td></tr>
 <tr><td>Thousands of busy sockets on a Linux host you control: server, proxy, file server</td><td><b>io_uring</b>. Batching and multishot cut trips and buffer memory.</td></tr>
-<tr><td>A latency-critical daemon with several syscalls per event, like keyway</td><td><b>io_uring</b>, with a fallback. It folds a write, a re-armed read and a timeout into one trip.</td></tr>
+<tr><td>A latency-critical daemon with several syscalls per event, like roder</td><td><b>io_uring</b>, with a fallback. It folds a write, a re-armed read and a timeout into one trip.</td></tr>
 <tr><td>Ships in Docker, Android, ChromeOS, gVisor or a locked-down CI</td><td><b>epoll</b> or threads. io_uring is blocked there by default.</td></tr>
 <tr><td>Must also run on macOS, BSD or Windows</td><td><b>An abstraction</b>: Zig std.Io, libxev or tokio, with kqueue and IOCP underneath.</td></tr>
 <tr><td>A few connections, mostly idle: segel, Rex</td><td><b>epoll</b>. Nothing to batch, and simpler code and tools.</td></tr>
@@ -429,17 +429,17 @@ pub fn main(init: std.process.Init) !void {
 <text x='0' y='90' font-size='14' font-weight='600' fill='#33302e'>epoll</text>
 <g stroke='#33302e' stroke-width='2'><line x1='180' y1='77' x2='180' y2='93'/><line x1='200' y1='77' x2='200' y2='93'/><line x1='220' y1='77' x2='220' y2='93'/><line x1='240' y1='77' x2='240' y2='93'/></g>
 <text x='0' y='110' font-size='12' fill='#66605c'>1 thread: a wait, then 3 reads</text>
-<text x='0' y='128' font-size='12' fill='#990f3d'>segel, Rex, keyway as it runs today</text>
+<text x='0' y='128' font-size='12' fill='#990f3d'>segel, Rex, roder as it runs today</text>
 <line x1='0' y1='138' x2='360' y2='138' stroke='#e6d9ce'/>
 <text x='0' y='162' font-size='14' font-weight='600' fill='#33302e'>io_uring</text>
 <g stroke='#990f3d' stroke-width='2'><line x1='180' y1='149' x2='180' y2='165'/></g>
 <text x='0' y='182' font-size='12' fill='#66605c'>1 thread: 1 enter with 3 SQEs, 3 CQEs back</text>
-<text x='0' y='200' font-size='12' fill='#990f3d'>snabb, and keyway's port</text>
+<text x='0' y='200' font-size='12' fill='#990f3d'>snabb, and roder's port</text>
 <line x1='0' y1='210' x2='360' y2='210' stroke='#e6d9ce'/>
 <text x='0' y='234' font-size='12' fill='#66605c'>With SQPOLL: no trips; a kernel thread watches the ring.</text>
 </svg>
 </figure>
-<p>On your laptop: the kernel has io_uring on (15). keyway and snabb are adding rings with fallbacks. Tern, segel and Rex do not need one. Zig 0.17's std.Io is the clean way in once its Evented engine compiles. Step 16 is the rule of thumb.</p>
+<p>On your laptop: the kernel has io_uring on (15). roder and snabb are adding rings with fallbacks. Tern, segel and Rex do not need one. Zig 0.17's std.Io is the clean way in once its Evented engine compiles. Step 16 is the rule of thumb.</p>
 <p class=dim>Sources and code: the benchmark and example programs ran from /tmp/uring-bench and are kept beside this page in /home/engstrand/guix/docs/io-uring/ (echo.c, fileread.c, hello.c, ring.zig, sizes.zig). Build the C ones with <code>gcc -O2 FILE.c -luring -lpthread</code> and liburing from Guix, and the Zig ones with Zig 0.17.1. Zig facts are from std/Io.zig and std/Io/Uring.zig in the 0.17.1 store path. Kernel version dates are from the io_uring man pages in liburing 2.15.</p>
 </section>
 </article></body></html>

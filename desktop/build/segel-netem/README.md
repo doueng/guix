@@ -27,7 +27,7 @@ new finding's shrunk case goes there once segel is fixed.
 
 Everything runs in `unshare -rn` (a fresh user and network namespace), with
 segel started `--headless` in a scratch directory with its own runtime dir,
-IPC socket, keyway socket and state, and no session bus or autostart. The
+IPC socket, roder socket and state, and no session bus or autostart. The
 first run creates a venv in ~/.cache/segel-netem with hegeltest and pytest.
 `SEGEL_BIN` picks the segel binary (default: the one on PATH).
 

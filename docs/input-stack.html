@@ -3,7 +3,7 @@
      Parts: newthought opener, sidenote (numbered), marginnote (unnumbered), figure with
      margin caption, small multiples, command + output, table, the so: line, the closing picture. -->
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="The M1's input stack today (kanata, hyprkan, ydotool, wtype, keyleader, Hyprland binds) and keyway, the Zig daemon that replaces kanata and ydotoold">
+<meta name="description" content="The M1's input stack today (kanata, hyprkan, ydotool, wtype, keyleader, Hyprland binds) and roder, the Zig daemon that replaces kanata and ydotoold">
 <meta name="bbh-doc" content="T259">
 <title>Your keyboard, from key to window</title>
 <style>
@@ -80,7 +80,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 </style></head>
 <body><article>
 <h1>Your keyboard, from key to window</h1>
-<p class=subtitle>Eight short steps: what sits between the M1's keys and your apps today, what each piece costs, and keyway, the one small daemon that replaces most of them. Measured on this laptop, 29 November 2026.</p>
+<p class=subtitle>Eight short steps: what sits between the M1's keys and your apps today, what each piece costs, and roder, the one small daemon that replaces most of them. Measured on this laptop, 29 November 2026.</p>
 
 <section id=s1>
 <h2>1. A key press is a tiny message</h2>
@@ -125,64 +125,64 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 </section>
 
 <section id=s4>
-<h2>4. keyway: one process for remaps and fake keys</h2>
-<p><b>keyway</b> is a Zig program in /home/engstrand/guix/desktop/build/keyway that does kanata's job and ydotoold's job at once. It grabs the keyboard, reads the trackpad without grabbing it, and writes to one uinput keyboard. It also listens on <code>/run/keyway.sock</code>, owned by you, for requests: <code>focus CLASS</code> from hyprkan and riverwm, and <code>key</code>, <code>chord</code>, <code>type</code>, <code>move</code>, <code>click</code> and <code>backlight</code> from the palette, tests and Workers.</p>
-<pre><code>keyway check -c desktop/configs/keybindings/remap.edn</code></pre>
+<h2>4. roder: one process for remaps and fake keys</h2>
+<p><b>roder</b> is a Zig program in /home/engstrand/guix/desktop/build/roder that does kanata's job and ydotoold's job at once. It grabs the keyboard, reads the trackpad without grabbing it, and writes to one uinput keyboard. It also listens on <code>/run/roder.sock</code>, owned by you, for requests: <code>focus CLASS</code> from hyprkan and riverwm, and <code>key</code>, <code>chord</code>, <code>type</code>, <code>move</code>, <code>click</code> and <code>backlight</code> from the palette, tests and Workers.</p>
+<pre><code>roder check -c desktop/configs/keybindings/remap.edn</code></pre>
 <pre class=out><code>remap.edn: 3 layers, 3 apps, 63 actions, 3 window classes</code></pre>
 <p class=so><b>So:</b> one daemon, one socket, no TCP port, no second root service.</p>
 </section>
 
 <section id=s5>
 <h2>5. The bindings are data, read in place</h2>
-<p>Your kanata.kbd and kanata/apps.edn are ported to <code>desktop/configs/keybindings/remap.edn</code>, next to T208's bindings.edn. keyway maps the file into memory and points into it rather than copying it. At start it compiles the file into fixed tables: for each layer, one slot per key. After that it never allocates. Queues have fixed sizes and the code asserts their bounds (TIGER_STYLE).<span class=sn></span><span class=sidenote>An action is a key, <code>[:tap-hold tap hold]</code>, <code>[:layer-while-held key layer]</code>, <code>[:unmod mods keys]</code>, <code>[:fork a b mods]</code>, <code>[:app {app action} default]</code> or <code>[:macro ...]</code>.</span></p>
-<p class=so><b>So:</b> editing remap.edn and running <code>keyway reload</code> changes the keyboard, with no translation step.</p>
+<p>Your kanata.kbd and kanata/apps.edn are ported to <code>desktop/configs/keybindings/remap.edn</code>, next to T208's bindings.edn. roder maps the file into memory and points into it rather than copying it. At start it compiles the file into fixed tables: for each layer, one slot per key. After that it never allocates. Queues have fixed sizes and the code asserts their bounds (TIGER_STYLE).<span class=sn></span><span class=sidenote>An action is a key, <code>[:tap-hold tap hold]</code>, <code>[:layer-while-held key layer]</code>, <code>[:unmod mods keys]</code>, <code>[:fork a b mods]</code>, <code>[:app {app action} default]</code> or <code>[:macro ...]</code>.</span></p>
+<p class=so><b>So:</b> editing remap.edn and running <code>roder reload</code> changes the keyboard, with no translation step.</p>
 </section>
 
 <section id=s6>
 <h2>6. The engine does not touch the system</h2>
-<p>The part that decides what a key means, the <b>engine</b>, takes key records and time in and gives key records out. It makes no system calls. So the same code runs inside the daemon and inside <code>keyway sim</code>, which reads kanata's simulator format. That lets one test feed the same key sequences to both and compare.</p>
-<pre><code>cd desktop/build/keyway &amp;&amp; bb check</code></pre>
+<p>The part that decides what a key means, the <b>engine</b>, takes key records and time in and gives key records out. It makes no system calls. So the same code runs inside the daemon and inside <code>roder sim</code>, which reads kanata's simulator format. That lets one test feed the same key sequences to both and compare.</p>
+<pre><code>cd desktop/build/roder &amp;&amp; bb check</code></pre>
 <pre class=out><code>1045 sequences (45 recorded), 16892 events: 0 differ
-kanata emits later than keyway by: median 0 ms, p99 6 ms
+kanata emits later than roder by: median 0 ms, p99 6 ms
 engine: 63184 key events, 41 ns each on average</code></pre>
-<p>41 nanoseconds is 0.000041 ms, far under the 0.2 ms budget. A Quint model checks the tap-hold and layer rules, and a property suite checks that every key pressed is released.<span class=sn></span><span class=sidenote>The model is keyway.qnt under desktop/build/keyway/verify/quint. The property suite is keyway-engine in the pbt harness.</span></p>
-<p class=so><b>So:</b> keyway types exactly what kanata types, and decides it in 41 ns.</p>
+<p>41 nanoseconds is 0.000041 ms, far under the 0.2 ms budget. A Quint model checks the tap-hold and layer rules, and a property suite checks that every key pressed is released.<span class=sn></span><span class=sidenote>The model is roder.qnt under desktop/build/roder/verify/quint. The property suite is roder-engine in the pbt harness.</span></p>
+<p class=so><b>So:</b> roder types exactly what kanata types, and decides it in 41 ns.</p>
 </section>
 
 <section id=s7>
-<h2>7. If keyway breaks, the keyboard still works</h2>
-<p>A grab belongs to an open file. If keyway crashes, the kernel closes the file and the real keyboard types again. If keyway hangs, a watchdog thread ends the grab after 500 ms. If something is wrong and you notice it first, press <b>Left Ctrl+Space+Escape</b>: keyway lets go of the keyboard. Press it again to take it back.</p>
-<p>Tested live on 30 November: keyway was made to hang mid-typing (<code>keyway stall</code>); the watchdog let go of the keyboard, Shepherd started it again and it took the keyboard back with no key held. The chord freed the keyboard and <code>keyway grab</code> took it back.</p>
-<p>kanata and ydotoold stay installed, not started. Started while kanata holds the keyboard, keyway stands by and takes it only on <code>keyway grab</code>. To fall back at once, no password needed:</p>
-<pre><code>bb desktop/build/keyway/live.bb rollback
-# or: sudo herd stop keyway &amp;&amp; sudo herd start kanata &amp;&amp; sudo herd start ydotoold</code></pre>
+<h2>7. If roder breaks, the keyboard still works</h2>
+<p>A grab belongs to an open file. If roder crashes, the kernel closes the file and the real keyboard types again. If roder hangs, a watchdog thread ends the grab after 500 ms. If something is wrong and you notice it first, press <b>Left Ctrl+Space+Escape</b>: roder lets go of the keyboard. Press it again to take it back.</p>
+<p>Tested live on 30 November: roder was made to hang mid-typing (<code>roder stall</code>); the watchdog let go of the keyboard, Shepherd started it again and it took the keyboard back with no key held. The chord freed the keyboard and <code>roder grab</code> took it back.</p>
+<p>kanata and ydotoold stay installed, not started. Started while kanata holds the keyboard, roder stands by and takes it only on <code>roder grab</code>. To fall back at once, no password needed:</p>
+<pre><code>bb desktop/build/roder/live.bb rollback
+# or: sudo herd stop roder &amp;&amp; sudo herd start kanata &amp;&amp; sudo herd start ydotoold</code></pre>
 <p>To make the fallback survive a reboot, set <code>%remapper</code> to <code>'kanata</code> in modules/engstrand/features/input.scm and make switch.</p>
 <p class=so><b>So:</b> crash, hang or panic chord, you are never locked out.</p>
 </section>
 
 <section id=s8>
 <h2>8. What stays, and what is left to measure</h2>
-<p>Leader sequences stay in Hyprland submaps and keyleader: a root daemon should not run your commands or draw panels. wtype stays for test-display, whose headless sway reads no real devices. The trackpad passes through untouched; keyway only uses a touch to settle a pending Caps tap-hold, as palm handling stays with libinput.</p>
-<p>Measured on the M1 with <code>sudo keyway bench</code>, from a write into a virtual keyboard to keyway's output: <b>45 µs median, about 100 µs at p99</b>, under the 200 µs target. The M1's Fn (Globe), brightness, backlight, mute, volume and play keys come out unchanged, and Sleep becomes mic mute as remap.edn says. keyway used under a second of CPU an hour while idle. <code>keyway state</code> keeps its own latency over real typing, which the soak (<code>bb live.bb soak</code>) records as <code>keyway.soak</code> spans: <code>obs trace --name keyway.soak</code>.</p>
-<p class=so><b>So:</b> keyway replaces kanata, hyprkan's TCP link and ydotoold; the leader and wtype stay on purpose.</p>
+<p>Leader sequences stay in Hyprland submaps and keyleader: a root daemon should not run your commands or draw panels. wtype stays for test-display, whose headless sway reads no real devices. The trackpad passes through untouched; roder only uses a touch to settle a pending Caps tap-hold, as palm handling stays with libinput.</p>
+<p>Measured on the M1 with <code>sudo roder bench</code>, from a write into a virtual keyboard to roder's output: <b>45 µs median, about 100 µs at p99</b>, under the 200 µs target. The M1's Fn (Globe), brightness, backlight, mute, volume and play keys come out unchanged, and Sleep becomes mic mute as remap.edn says. roder used under a second of CPU an hour while idle. <code>roder state</code> keeps its own latency over real typing, which the soak (<code>bb live.bb soak</code>) records as <code>roder.soak</code> spans: <code>obs trace --name roder.soak</code>.</p>
+<p class=so><b>So:</b> roder replaces kanata, hyprkan's TCP link and ydotoold; the leader and wtype stay on purpose.</p>
 </section>
 
 <section id=whole>
 <h2>The whole picture</h2>
 <figure>
-<figcaption>After the switch. One root daemon, keyway, sits between the keyboard and Hyprland, and everything that used to talk to kanata or ydotoold talks to its socket.</figcaption>
-<svg viewBox='0 0 360 130' role=img aria-label='keyboard and trackpad to keyway to uinput to Hyprland; socket clients'>
+<figcaption>After the switch. One root daemon, roder, sits between the keyboard and Hyprland, and everything that used to talk to kanata or ydotoold talks to its socket.</figcaption>
+<svg viewBox='0 0 360 130' role=img aria-label='keyboard and trackpad to roder to uinput to Hyprland; socket clients'>
 <defs><marker id=ah2 viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker></defs>
 <text x=0 y=24 font-size=13>keyboard</text><text x=0 y=50 font-size=13 fill='#66605c'>trackpad</text>
 <line x1=58 y1=20 x2=96 y2=34 stroke='#33302e' marker-end='url(#ah2)'/><line x1=58 y1=46 x2=96 y2=38 stroke='#66605c' marker-end='url(#ah2)'/>
-<text x=100 y=40 font-size=14 fill='#990f3d'>keyway</text><line x1=148 y1=36 x2=180 y2=36 stroke='#33302e' marker-end='url(#ah2)'/>
+<text x=100 y=40 font-size=14 fill='#990f3d'>roder</text><line x1=148 y1=36 x2=180 y2=36 stroke='#33302e' marker-end='url(#ah2)'/>
 <text x=184 y=40 font-size=13>uinput</text><line x1=226 y1=36 x2=254 y2=36 stroke='#33302e' marker-end='url(#ah2)'/><text x=258 y=40 font-size=13>Hyprland</text>
 <line x1=122 y1=96 x2=122 y2=46 stroke='#33302e' marker-end='url(#ah2)'/>
-<text x=122 y=112 font-size=13 text-anchor=middle>/run/keyway.sock</text>
+<text x=122 y=112 font-size=13 text-anchor=middle>/run/roder.sock</text>
 <text x=122 y=127 font-size=12 text-anchor=middle fill='#66605c'>hyprkan, riverwm, palette, tests, Workers</text>
 <line x1=160 y1=72 x2=134 y2=46 stroke='#66605c'/><text x=164 y=78 font-size=12 fill='#66605c'>remap.edn, read in place</text>
 </svg>
 </figure>
-<p>Keys are small records (1). A remapper grabs them and types into a fake keyboard (2). Today six pieces share that job (3). keyway does it in one process with one socket (4), from remap.edn read in place (5), with an engine that matches kanata on 1045 sequences at 41 ns a key (6), and it lets go of the keyboard on a crash, a hang or Left Ctrl+Space+Escape (7). The leader and wtype stay (8).</p>
+<p>Keys are small records (1). A remapper grabs them and types into a fake keyboard (2). Today six pieces share that job (3). roder does it in one process with one socket (4), from remap.edn read in place (5), with an engine that matches kanata on 1045 sequences at 41 ns a key (6), and it lets go of the keyboard on a crash, a hang or Left Ctrl+Space+Escape (7). The leader and wtype stay (8).</p>
 </section>
 </article></body></html>

@@ -1,5 +1,5 @@
-;; keyway's remaps for the M1's keyboard (desktop/build/keyway), ported from kanata's
-;; config (T259). desktop/build/keyway/chords.bb checks
+;; roder's remaps for the M1's keyboard (desktop/build/roder), ported from kanata's
+;; config (T259). desktop/build/roder/chords.bb checks
 ;; what applications receive for each chord.
 ;;
 ;; An action is a key keyword, :none, a vector of keys pressed together, or
@@ -16,7 +16,7 @@
  ;; Holding Left Ctrl, Space and Escape together frees the keyboard.
  :escape [:lctl :spc :esc]
  :hold-ms 200
- ;; Window classes, which segel sends keyway on each focus change, to app layers.
+ ;; Window classes, which segel sends roder on each focus change, to app layers.
  :apps {"jetbrains-idea" :intellij
         "com.mitchellh.ghostty" :terminal
         "dev.engstrand.Rex" :terminal}

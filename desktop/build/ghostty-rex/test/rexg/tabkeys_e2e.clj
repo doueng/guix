@@ -1,7 +1,7 @@
 (ns rexg.tabkeys-e2e
   "Cmd+1 to Cmd+9 pick Rex's tabs, Cmd+9 the last, as in Chrome (T225).
-  Each Cmd+N goes through keyway's remaps (keyway sim with remap.edn, as
-  desktop/build/keyway/e2e.bb does), which make it Ctrl+N, and what keyway
+  Each Cmd+N goes through roder's remaps (roder sim with remap.edn, as
+  desktop/build/roder/e2e.bb does), which make it Ctrl+N, and what roder
   would emit is typed with wtype into the focused Rex window on the hidden
   test display (T200), against a throwaway Rex server with four tabs. The
   sidecar's tab/select-N takes Ctrl+N. Checked in the one-window mode, a
@@ -48,23 +48,23 @@
 (defn- tab-ids [s sid] (mapv :window_id (:windows (view s sid))))
 (defn- active [s sid] (:active_window_id (view s sid)))
 
-(defn- keyway-bin
-  "This checkout's keyway build, else the installed one; sim reads the remap
+(defn- roder-bin
+  "This checkout's roder build, else the installed one; sim reads the remap
   file it is given, so either checks this checkout's remap.edn."
   []
-  (let [local (str (fs/path checkout "desktop" "build" "keyway" "zig-out" "bin" "keyway"))]
-    (if (fs/exists? local) local (some-> (fs/which "keyway") str))))
+  (let [local (str (fs/path checkout "desktop" "build" "roder" "zig-out" "bin" "roder"))]
+    (if (fs/exists? local) local (some-> (fs/which "roder") str))))
 
 (def ^:private modifiers {"LCtrl" "ctrl" "RCtrl" "ctrl" "LShift" "shift" "RShift" "shift"
                           "LAlt" "alt" "RAlt" "altgr" "LGui" "logo" "RGui" "logo"})
 
 (defn emitted
-  "What keyway emits for the physical EVENTS (kanata-sim's text), as wtype
+  "What roder emits for the physical EVENTS (kanata-sim's text), as wtype
   arguments."
   [events]
-  (let [{:keys [out err exit]} @(p/process [(keyway-bin) "sim" "-c" (str checkout "/desktop/configs/keybindings/remap.edn")]
+  (let [{:keys [out err exit]} @(p/process [(roder-bin) "sim" "-c" (str checkout "/desktop/configs/keybindings/remap.edn")]
                                            {:in events :out :string :err :string})]
-    (when-not (zero? exit) (throw (ex-info (str "keyway sim: " err) {})))
+    (when-not (zero? exit) (throw (ex-info (str "roder sim: " err) {})))
     (vec (mapcat (fn [line]
                    (if-let [[_ ms] (re-matches #"t:(\d+)ms" line)]
                      (when (>= (parse-long ms) 5) ["-s" ms])
@@ -75,7 +75,7 @@
                  (str/split-lines out)))))
 
 (defn- cmd!
-  "Press Cmd+N on the keyboard, as keyway would pass it on. Returns the wtype args."
+  "Press Cmd+N on the keyboard, as roder would pass it on. Returns the wtype args."
   [n]
   (let [args (emitted (str "d:lmet t:10 d:" n " t:10 u:" n " t:10 u:lmet t:100"))]
     (apply in-display "wtype" "-k" "Shift_L" "-s" "150" args)
@@ -100,7 +100,7 @@
             ok (wait-for 4000 #(and (= (get ids (dec want)) (active s sid))
                                     (or (nil? window?) (window? want (focused)))))]
         (check! (str mode ": " what) ok
-                (pr-str {:keyway args :active (active s sid) :want (get ids (dec want)) :focused (:title (focused))}))))))
+                (pr-str {:roder args :active (active s sid) :want (get ids (dec want)) :focused (:title (focused))}))))))
 
 (defn- moves!
   "Alt+Space t H and t L (T293): the Rex leader tree runs rex -C
@@ -306,7 +306,7 @@
       (finally (try (ts/stop! s) (catch Exception _ nil))))))
 
 (defn run! [root]
-  (when-not (keyway-bin) (throw (ex-info "keyway not found: make build NAME=keyway, or install it" {})))
+  (when-not (roder-bin) (throw (ex-info "roder not found: make build NAME=roder, or install it" {})))
   (p/sh "test-display" "--name" display "--size" "1200x800" "start")
   (try
     (phase! root "one-window" one-window!)

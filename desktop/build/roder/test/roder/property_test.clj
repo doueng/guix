@@ -1,6 +1,6 @@
-(ns keyway.property-test
-  "Properties of keyway's engine, run through `keyway sim --trace`
-  (desktop/build/keyway): whatever keys are pressed in whatever order and
+(ns roder.property-test
+  "Properties of roder's engine, run through `roder sim --trace`
+  (desktop/build/roder): whatever keys are pressed in whatever order and
   timing, applications never see a key pressed twice or released while up,
   nothing stays down once every key is up, the escape chord releases
   everything, and a letter typed with nothing else held arrives as itself."
@@ -10,10 +10,10 @@
             [clojure.test :refer [deftest is]]
             [clojure.test.check :as tc]
             [clojure.test.check.properties :as prop]
-            [keyway.gens.sequences :as gens]))
+            [roder.gens.sequences :as gens]))
 
 (def ^:private dir (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))))
-(def keyway (str (fs/path dir "zig-out" "bin" "keyway")))
+(def roder (str (fs/path dir "zig-out" "bin" "roder")))
 (def remap (str (fs/path dir ".." ".." "configs" "keybindings" "remap.edn")))
 
 (def modifier-outs #{"LShift" "RShift" "LCtrl" "RCtrl" "LAlt" "RAlt" "LGui" "RGui"})
@@ -21,15 +21,15 @@
 (def escape-chord #{"lctl" "spc" "esc"})
 
 (defn run
-  "INPUT's events through `keyway sim --trace`: one step per event, with the
+  "INPUT's events through `roder sim --trace`: one step per event, with the
   output events it caused and the engine state after it."
   [{:keys [events]}]
-  (when-not (fs/exists? keyway)
+  (when-not (fs/exists? roder)
     (p/shell {:dir (str dir)} "guix" "shell" "-L" (str (fs/path dir ".." ".." ".." "modules"))
              "-e" "(@ (engstrand packages zig) zig-0.17)" "--" "zig" "build" "--release=safe"))
-  (let [{:keys [exit out err]} @(p/process [keyway "sim" "-c" remap "--trace"]
+  (let [{:keys [exit out err]} @(p/process [roder "sim" "-c" remap "--trace"]
                                            {:in (str/join " " events) :out :string :err :string})]
-    (when-not (zero? exit) (throw (ex-info (str "keyway sim failed: " err) {:events events})))
+    (when-not (zero? exit) (throw (ex-info (str "roder sim failed: " err) {:events events})))
     (loop [[l & ls] (str/split-lines out) evs events outs [] acc []]
       (cond
         (nil? l) acc

@@ -1,11 +1,11 @@
 #!/usr/bin/env bb
-;; keyway's checks without root: build, unit tests, the config compiles, its
+;; roder's checks without root: build, unit tests, the config compiles, its
 ;; chords come out as written, and the property suite.
 (require '[babashka.fs :as fs] '[babashka.process :as p])
 
 (def here (str (fs/parent (fs/absolutize *file*))))
 (def root (str (fs/parent (fs/parent (fs/parent here)))))
-(def keyway (str here "/zig-out/bin/keyway"))
+(def roder (str here "/zig-out/bin/roder"))
 
 (defn step [title & cmd]
   (println "==" title)
@@ -16,7 +16,7 @@
 
 (apply step "build" (concat zig ["zig" "build" "--release=safe"]))
 (apply step "unit tests" (concat zig ["zig" "build" "test"]))
-(step "remap.edn compiles" keyway "check" "-c" (str root "/desktop/configs/keybindings/remap.edn"))
-(step "chords" "bb" (str here "/chords.bb") keyway)
+(step "remap.edn compiles" roder "check" "-c" (str root "/desktop/configs/keybindings/remap.edn"))
+(step "chords" "bb" (str here "/chords.bb") roder)
 (step "property tests" "bb" "-cp" "test" "-e"
-      "(require 'keyway.property-test) (let [{:keys [fail error]} (clojure.test/run-tests 'keyway.property-test)] (System/exit (+ fail error)))")
+      "(require 'roder.property-test) (let [{:keys [fail error]} (clojure.test/run-tests 'roder.property-test)] (System/exit (+ fail error)))")

@@ -4,9 +4,9 @@
 
 | Context | Family | Owner |
 | --- | --- | --- |
-| Physical keyboard | Caps held for Ctrl, Caps tapped for Esc, Shift tapped for parentheses, Cmd rewrites | `remap.edn`, run by keyway (`desktop/build/keyway`) |
-| Per-application Cmd chords | The app `remap.edn`'s `:apps` names for the focused window class | `remap.edn`; segel tells keyway the focused class |
-| Synthetic keys and clicks for tests, Workers and the launcher | `keyway key`, `type`, `chord`, `move`, `click` over `/run/keyway.sock` | keyway |
+| Physical keyboard | Caps held for Ctrl, Caps tapped for Esc, Shift tapped for parentheses, Cmd rewrites | `remap.edn`, run by roder (`desktop/build/roder`) |
+| Per-application Cmd chords | The app `remap.edn`'s `:apps` names for the focused window class | `remap.edn`; segel tells roder the focused class |
+| Synthetic keys and clicks for tests, Workers and the launcher | `roder key`, `type`, `chord`, `move`, `click` over `/run/roder.sock` | roder |
 | Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | segel's bindings (`segel.default`), `bbh say` |
 | Write to bbh's Router from anywhere | Cmd+I opens a Tern popup; C-n or Return in Normal sends, Escape keeps the draft | segel's bindings, `desktop/bin/bbh-popup`, Tern's popup view |
 | Desktop discovery | Cmd+/ | `desktop/bin/keyguide` and `bindings.edn` |
@@ -31,9 +31,9 @@ Cmd chords can differ per application. See [Application layers](#application-lay
 
 ## Application layers
 
-keyway owns the keyboard (`desktop/build/keyway`, T259). `remap.edn` turns each Cmd chord into the Linux chord for the same command, such as Cmd+C into Ctrl+Insert. Cmd chords it does not list reach segel as Super chords.
+roder owns the keyboard (`desktop/build/roder`, T259). `remap.edn` turns each Cmd chord into the Linux chord for the same command, such as Cmd+C into Ctrl+Insert. Cmd chords it does not list reach segel as Super chords.
 An application whose native chord differs gets an `[:app ...]` case on the Cmd keys that differ; the others are shared.
-segel sends keyway the focused window's class (`focus CLASS` on keyway's socket) whenever focus changes, which `:apps` maps to an app, `base` for every other window.
+segel sends roder the focused window's class (`focus CLASS` on roder's socket) whenever focus changes, which `:apps` maps to an app, `base` for every other window.
 
 | Window class | Layer | Change |
 | --- | --- | --- |
@@ -42,9 +42,9 @@ segel sends keyway the focused window's class (`focus CLASS` on keyway's socket)
 
 Programs inside Ghostty and the Rex window share the terminal's class, so a layer cannot single out one of them.
 `mux-terminal` starts the Rex window, a Ghostty with its own class. Cmd+Y, Cmd+Return and Cmd+B find it by that class, so they never type into another Ghostty window.
-`keyway reload` rereads the remaps without root.
-Hold Left Ctrl, Space and Escape together to free the keyboard if a change breaks typing; press them again to give it back to keyway.
-`cd desktop/build/keyway && bb check` builds keyway, checks that `remap.edn` compiles, replays the chord cases in `desktop/build/keyway/chords.bb` and runs the property tests.
+`roder reload` rereads the remaps without root.
+Hold Left Ctrl, Space and Escape together to free the keyboard if a change breaks typing; press them again to give it back to roder.
+`cd desktop/build/roder && bb check` builds roder, checks that `remap.edn` compiles, replays the chord cases in `desktop/build/roder/chords.bb` and runs the property tests.
 
 ## One leader grammar
 
@@ -61,10 +61,10 @@ IntelliJ has no leader. The palette lists its `leader.edn` actions under their k
 The Rex window and the desktop never treat a bare Space as the leader, so typing a space always types a space.
 Alt+Space reaches the Rex window, which reads the leader itself and shows which-key.
 Alt+E in Chrome shows or hides the tab list in the side panel: segel sends Ctrl+Shift+E, vimium-cljs's tab-panel command (an app route in `segel.default`), which the extension's manifest suggests, so a fresh load gets it. Every other window receives Alt+E unchanged.
-Cmd+T in Chrome opens the vimium-cljs Vomnibar in new-tab mode, so the pick opens in a new tab and Escape opens none: keyway turns Cmd+T into Ctrl+T, and segel sends Ctrl+Shift+Y, the extension's vomnibar-new-tab command, when Chrome is focused (an app route in `segel.default`). Chrome lets no extension take Ctrl+T, hence the detour. Caps+T in Chrome does the same, and every other window gets Ctrl+T unchanged.
+Cmd+T in Chrome opens the vimium-cljs Vomnibar in new-tab mode, so the pick opens in a new tab and Escape opens none: roder turns Cmd+T into Ctrl+T, and segel sends Ctrl+Shift+Y, the extension's vomnibar-new-tab command, when Chrome is focused (an app route in `segel.default`). Chrome lets no extension take Ctrl+T, hence the detour. Caps+T in Chrome does the same, and every other window gets Ctrl+T unchanged.
 The desktop leader is one of segel's leader trees. It captures the following keys before any application sees them. A panel at the bottom of the screen lists the next keys. Escape or any unbound key cancels.
 segel draws the panel.
-Release Cmd after Cmd+Space. A key also works with Cmd still held unless keyway rewrites that Cmd chord first, as it does Cmd+W, Cmd+S and Cmd+h/j/k/l.
+Release Cmd after Cmd+Space. A key also works with Cmd still held unless roder rewrites that Cmd chord first, as it does Cmd+W, Cmd+S and Cmd+h/j/k/l.
 
 Single keys after the leader carry the most frequent actions, as in Doom. Groups hold the rest, one object per letter.
 
@@ -164,7 +164,7 @@ No global keyboard listener or browser content script has been added.
 
 ## Changed shortcuts
 
-Each reason describes the setup at the time. Emacs, Neovim, IdeaVim and fish have since been removed (T294), and keyway replaced kanata (T259).
+Each reason describes the setup at the time. Emacs, Neovim, IdeaVim and fish have since been removed (T294), and roder replaced kanata (T259).
 
 | Before | Now | Reason |
 | --- | --- | --- |
@@ -204,7 +204,7 @@ Cmd+n still sends a bbh composer message. This existing local override is not a 
 
 ## Reference
 
-`reference.html` is a single page that lists every binding by layer and keyway's apps from `remap.edn`, compares the shared leader with Doom Emacs's `SPC` conventions, and records the open inconsistencies. The comparison shows each binding's `:doom-match` from `leader.edn`, recorded by hand. `bb desktop/build/keybindings/generate.bb` regenerates it from `leader.edn`, `bindings.edn`, `remap.edn`, `ghostty/config`, `ghostty-rex/ghostty` and `reference-notes.edn`.
+`reference.html` is a single page that lists every binding by layer and roder's apps from `remap.edn`, compares the shared leader with Doom Emacs's `SPC` conventions, and records the open inconsistencies. The comparison shows each binding's `:doom-match` from `leader.edn`, recorded by hand. `bb desktop/build/keybindings/generate.bb` regenerates it from `leader.edn`, `bindings.edn`, `remap.edn`, `ghostty/config`, `ghostty-rex/ghostty` and `reference-notes.edn`.
 
 ## Maintenance
 

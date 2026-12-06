@@ -358,7 +358,7 @@
               (check! "a PNG file in placeholder cells shows in the window (bbh's inline images)" (and (> (second px) 200) (< (first px) 60) (< (nth px 2) 60)) (pr-str px)))
             (Thread/sleep 4000))
           ;; Mouse selection in rexg-panes: a double click selects a word, Cmd+C
-          ;; (Ctrl+Insert from keyway) copies it, and Shift+Insert pastes it at
+          ;; (Ctrl+Insert from roder) copies it, and Shift+Insert pastes it at
           ;; the prompt. (Ghostty's windows select by Ghostty's own code.)
           (when (panes?)
             (ts/rex! s "send" "-s" sid "-b" shell "clear; echo copy-me-t225 rest\r")

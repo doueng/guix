@@ -4,7 +4,7 @@ Each entry gives the date, the chord, the decision, the reason, and the status. 
 
 Herdr was removed in T236. Entries that name it are history; its bindings now live under Alt+Space in the Rex window (ghostty-rex).
 
-keyway replaced kanata in T259. Emacs, Doom, Neovim, IdeaVim and fish were removed in T294, and kanata's fallback with them. Entries that name them are history.
+roder replaced kanata in T259. Emacs, Doom, Neovim, IdeaVim and fish were removed in T294, and kanata's fallback with them. Entries that name them are history.
 
 ## Kanata migration
 

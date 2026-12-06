@@ -1,5 +1,5 @@
 ;; Copy and paste right after a focus switch, in Chrome and Ghostty, on the
-;; hidden test display. Keys are what keyway sends: Cmd+C is Ctrl+Insert,
+;; hidden test display. Keys are what roder sends: Cmd+C is Ctrl+Insert,
 ;; Cmd+V Shift+Insert (desktop/configs/keybindings/remap.edn). Run it as make verify ONLY=clipboard-e2e, which
 ;; wraps it in test-display; see docs/clipboard.html.
 (require '[babashka.fs :as fs]

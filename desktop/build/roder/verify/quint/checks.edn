@@ -2,7 +2,7 @@
 ;; bb verify:quint-mc (make verify) checks each with TLC over every state.
 ;; :states is the number of distinct states TLC finds; update it when the
 ;; model's state space changes.
-[{:file "keyway.qnt" :main "engine" :states 96
+[{:file "roder.qnt" :main "engine" :states 96
   :invariants ["typeOK" "noDoubleEmit" "emittedMatchesCounts" "noStuckKeys" "pendingIsHeld"
                "onePending" "layerWhileM" "upWhileUnmod"]
   :properties ["decides"]}]

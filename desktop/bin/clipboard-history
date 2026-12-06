@@ -55,7 +55,7 @@
 
 (defn paste! []
   ;; segel replies before it closes its pick list, so give the window a moment to
-  ;; get the keyboard back. Shift+Insert is what keyway sends for Cmd+V.
+  ;; get the keyboard back. Shift+Insert is what roder sends for Cmd+V.
   (Thread/sleep 50)
   (p/sh {:continue true} "wtype" "-M" "shift" "-k" "Insert" "-m" "shift"))
 

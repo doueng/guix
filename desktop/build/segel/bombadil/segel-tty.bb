@@ -89,7 +89,7 @@
              "HOME" home
              "XDG_CONFIG_HOME" (str root "/config")
              "XDG_STATE_HOME" (str root "/state")
-             "KEYWAY_SOCKET" (str runtime "/keyway.sock")
+             "RODER_SOCKET" (str runtime "/roder.sock")
              "SEGEL_LISTEN_SOCKET" sock
              "SEGEL_SOCKET" sock
              "SEGEL_NO_AUTOSTART" "1"

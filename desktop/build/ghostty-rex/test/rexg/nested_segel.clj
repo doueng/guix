@@ -39,7 +39,7 @@
         (fs/copy f (str cfg "/segel/" (fs/file-name f)) {:replace-existing true})))
     (spit script (str "#!/bin/sh\n"
                       "export XDG_CONFIG_HOME='" cfg "' XDG_STATE_HOME='" dir "/state'"
-                      " SEGEL_LISTEN_SOCKET='" socket "' KEYWAY_SOCKET='" dir "/keyway.sock'\n"
+                      " SEGEL_LISTEN_SOCKET='" socket "' RODER_SOCKET='" dir "/roder.sock'\n"
                       "exec dbus-run-session -- '" (bin) "' --nested\n"))
     (fs/set-posix-file-permissions script "rwxr-xr-x")
     (let [proc (p/process {:out out :err out} "test-display" "--name" display "exec" "--" script)

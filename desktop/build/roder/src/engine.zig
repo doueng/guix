@@ -1,5 +1,5 @@
 //! The remapping state machine: physical key events in, output key events out.
-//! Pure and static: no allocation and no syscalls, so the daemon, `keyway sim`,
+//! Pure and static: no allocation and no syscalls, so the daemon, `roder sim`,
 //! the property tests and the Quint traces all run this same code.
 const std = @import("std");
 const assert = std.debug.assert;

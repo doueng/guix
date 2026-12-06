@@ -3,7 +3,7 @@
      Parts: newthought opener, sidenote (numbered), marginnote (unnumbered), figure with
      margin caption, small multiples, command + output, table, the so: line, the closing picture. -->
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Data-oriented design from the ground up, measured on the M1 against snabb, Tern and keyway: where layout pays, two spikes that won, one that lost.">
+<meta name="description" content="Data-oriented design from the ground up, measured on the M1 against snabb, Tern and roder: where layout pays, two spikes that won, one that lost.">
 <meta name="bbh-doc" content="T268">
 <title>Data-oriented Zig, from the ground up</title>
 <style>
@@ -80,7 +80,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 </style></head>
 <body><article>
 <h1>Data-oriented Zig, from the ground up</h1>
-<p class=subtitle>Thirteen short steps through your own Zig code: snabb, Tern and keyway. Each step uses only the steps before it. Every number was measured on this M1 on 2 December 2026, unless it is marked as an estimate.</p>
+<p class=subtitle>Thirteen short steps through your own Zig code: snabb, Tern and roder. Each step uses only the steps before it. Every number was measured on this M1 on 2 December 2026, unless it is marked as an estimate.</p>
 
 <section id=s1>
 <h2>1. The CPU mostly waits for memory</h2>
@@ -230,14 +230,14 @@ while (at + 16 &lt;= bytes.len)
 </section>
 
 <section id=s11>
-<h2>11. keyway is already built this way</h2>
-<p>keyway compiles remap.edn into fixed tables at start-up. It has one u16 action number per key per layer, u16 spans into a shared pool instead of slices, and one plain array per key for counts, press times and held state. It allocates nothing after start-up. This is the TigerBeetle style: static allocation, explicit limits and assertions.<span class=sn></span><span class=sidenote><code>/home/engstrand/guix/desktop/build/keyway/src/config.zig</code> lines 20 to 77, and engine.zig lines 29 to 55. TigerBeetle's TIGER_STYLE.md is the source of the style.</span></p>
-<pre><code>keyway sim --time \
+<h2>11. roder is already built this way</h2>
+<p>roder compiles remap.edn into fixed tables at start-up. It has one u16 action number per key per layer, u16 spans into a shared pool instead of slices, and one plain array per key for counts, press times and held state. It allocates nothing after start-up. This is the TigerBeetle style: static allocation, explicit limits and assertions.<span class=sn></span><span class=sidenote><code>/home/engstrand/guix/desktop/build/roder/src/config.zig</code> lines 20 to 77, and engine.zig lines 29 to 55. TigerBeetle's TIGER_STYLE.md is the source of the style.</span></p>
+<pre><code>roder sim --time \
   -c desktop/configs/keybindings/remap.edn \
   sim.txt</code></pre>
 <pre class=out><code>engine: 15000 key events, 128 ns each on average</code></pre>
 <p>The whole path from keyboard to output takes 45 µs at the median (docs/input-stack.html). The engine is 0.3 % of that. Its layer table is 16 × 768 × 2 bytes, 24 KB, so it and the engine's state fit in L1.</p>
-<p class=so><b>So:</b> keyway leaves nothing to win. Its time goes to the kernel's input path, not to its data.</p>
+<p class=so><b>So:</b> roder leaves nothing to win. Its time goes to the kernel's input path, not to its data.</p>
 </section>
 
 <section id=s12>
@@ -259,15 +259,15 @@ while (at + 16 &lt;= bytes.len)
 <tr><td>snabb: flat AST</td><td class=r>0–5&nbsp;%, estimate</td><td>weeks</td></tr>
 <tr><td>snabb: CHAMP maps</td><td class=r>rejected</td><td>output order would differ from bb</td></tr>
 <tr><td>Tern: SoA sums</td><td class=r>+31&nbsp;% slower, measured</td><td>don't</td></tr>
-<tr><td>keyway</td><td class=r>&lt;&nbsp;0.3&nbsp;%, measured</td><td>nothing to do</td></tr></table>
+<tr><td>roder</td><td class=r>&lt;&nbsp;0.3&nbsp;%, measured</td><td>nothing to do</td></tr></table>
 <p class=so><b>So:</b> land the two measured spikes, and leave the big layout rewrites until a profile shows cache misses.</p>
 </section>
 
 <section id=whole>
 <h2>The whole picture</h2>
-<p>The CPU waits on memory, and its counters show when (steps 1–2). On your M1, snabb's evaluator rarely waits, so Kelley's flat tree would not help it (3, 5). What did help was cutting copies: growing vector tails in place, and maybe not zeroing memory twice (6, 8). Safety checks are a measurable cost to spend carefully (7). Tern's text scans were byte-at-a-time, and 16-byte NEON blocks with rare lane sums doubled or quintupled them (9). Splitting its counts into separate arrays made things worse, because the loop reads all three (10). keyway already follows the style (11). The terminal grids would shrink with the same encoding, but they are not slow yet (12).</p>
+<p>The CPU waits on memory, and its counters show when (steps 1–2). On your M1, snabb's evaluator rarely waits, so Kelley's flat tree would not help it (3, 5). What did help was cutting copies: growing vector tails in place, and maybe not zeroing memory twice (6, 8). Safety checks are a measurable cost to spend carefully (7). Tern's text scans were byte-at-a-time, and 16-byte NEON blocks with rare lane sums doubled or quintupled them (9). Splitting its counts into separate arrays made things worse, because the loop reads all three (10). roder already follows the style (11). The terminal grids would shrink with the same encoding, but they are not slow yet (12).</p>
 <figure><figcaption>Each idea by measured or estimated gain and by effort. Red: spiked and won.</figcaption>
-<svg viewBox='0 0 360 225' role=img aria-label='Each idea placed by gain and effort'><line x1='40' y1='205' x2='350' y2='205' stroke='#ccc1b7'/><line x1='40' y1='10' x2='40' y2='205' stroke='#ccc1b7'/><line x1='40' y1='170' x2='350' y2='170' stroke='#e6d9ce'/><text x='346' y='221' font-size='12' text-anchor='end' fill='#66605c'>effort and risk →</text><text x='44' y='22' font-size='12' fill='#66605c'>↑ gain</text><text x='36' y='174' font-size='12' text-anchor='end' fill='#66605c'>0</text><circle cx='120.0' cy='20.0' r='4' fill='#990f3d'/><text x='127.0' y='24.0' font-size='12' fill='#990f3d'>NEON scans</text><circle cx='136.0' cy='59.999999999999986' r='4' fill='#990f3d'/><text x='143.0' y='63.999999999999986' font-size='12' fill='#990f3d'>vec tail</text><circle cx='216.0' cy='90.0' r='4' fill='#33302e'/><text x='209.0' y='94.0' font-size='12' text-anchor='end' fill='#33302e'>safety off in kernels</text><circle cx='232.0' cy='135.0' r='4' fill='#33302e'/><text x='225.0' y='139.0' font-size='12' text-anchor='end' fill='#33302e'>no hole zeroing</text><circle cx='264.0' cy='117.5' r='4' fill='#33302e'/><text x='271.0' y='121.5' font-size='12' fill='#33302e'>rexg cells</text><circle cx='328.0' cy='155.0' r='4' fill='#33302e'/><text x='321.0' y='159.0' font-size='12' text-anchor='end' fill='#33302e'>flat AST</text><circle cx='168.0' cy='200.0' r='4' fill='#33302e'/><text x='175.0' y='204.0' font-size='12' fill='#33302e'>SoA sums</text><circle cx='120.0' cy='166.0' r='4' fill='#33302e'/><text x='127.0' y='170.0' font-size='12' fill='#33302e'>keyway</text></svg>
+<svg viewBox='0 0 360 225' role=img aria-label='Each idea placed by gain and effort'><line x1='40' y1='205' x2='350' y2='205' stroke='#ccc1b7'/><line x1='40' y1='10' x2='40' y2='205' stroke='#ccc1b7'/><line x1='40' y1='170' x2='350' y2='170' stroke='#e6d9ce'/><text x='346' y='221' font-size='12' text-anchor='end' fill='#66605c'>effort and risk →</text><text x='44' y='22' font-size='12' fill='#66605c'>↑ gain</text><text x='36' y='174' font-size='12' text-anchor='end' fill='#66605c'>0</text><circle cx='120.0' cy='20.0' r='4' fill='#990f3d'/><text x='127.0' y='24.0' font-size='12' fill='#990f3d'>NEON scans</text><circle cx='136.0' cy='59.999999999999986' r='4' fill='#990f3d'/><text x='143.0' y='63.999999999999986' font-size='12' fill='#990f3d'>vec tail</text><circle cx='216.0' cy='90.0' r='4' fill='#33302e'/><text x='209.0' y='94.0' font-size='12' text-anchor='end' fill='#33302e'>safety off in kernels</text><circle cx='232.0' cy='135.0' r='4' fill='#33302e'/><text x='225.0' y='139.0' font-size='12' text-anchor='end' fill='#33302e'>no hole zeroing</text><circle cx='264.0' cy='117.5' r='4' fill='#33302e'/><text x='271.0' y='121.5' font-size='12' fill='#33302e'>rexg cells</text><circle cx='328.0' cy='155.0' r='4' fill='#33302e'/><text x='321.0' y='159.0' font-size='12' text-anchor='end' fill='#33302e'>flat AST</text><circle cx='168.0' cy='200.0' r='4' fill='#33302e'/><text x='175.0' y='204.0' font-size='12' fill='#33302e'>SoA sums</text><circle cx='120.0' cy='166.0' r='4' fill='#33302e'/><text x='127.0' y='170.0' font-size='12' fill='#33302e'>roder</text></svg>
 </figure>
 <p>The spikes live in snapshots under /tmp/w387 (snabb-vec, snabb-fast, tern-neon). The diffs, the piece-tree benchmark and every raw measurement are in the evidence folder. Nothing was landed on snabb's or Tern's main line.</p>
 </section>

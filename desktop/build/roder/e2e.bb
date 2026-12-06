@@ -1,25 +1,25 @@
-;; keyway's remaps in a real application on the hidden test display (T200): each
-;; physical chord goes through `keyway sim` with remap.edn, and what keyway would
+;; roder's remaps in a real application on the hidden test display (T200): each
+;; physical chord goes through `roder sim` with remap.edn, and what roder would
 ;; emit is typed with wtype into a Chrome textarea, since the test display's
 ;; headless sway reads no evdev device. So this checks that remap.edn's chords do
 ;; what the person means in Chrome: Cmd+Backspace deletes to the line start,
 ;; Cmd+A and Cmd+C copy, Cmd+V pastes, Caps held is Ctrl. A tapped Shift (Shift+9)
 ;; is left to diff.bb: wtype's keymap has one keysym per key, so it types 9. The daemon's own path (evdev, uinput) needs root; see README.
-;; Run: test-display -- bb desktop/build/keyway/e2e.bb   (make verify ONLY=keyway)
+;; Run: test-display -- bb desktop/build/roder/e2e.bb   (make verify ONLY=roder)
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.string :as str])
 
 (when-not (System/getenv "TEST_DISPLAY")
-  (println "run inside test-display: test-display -- bb desktop/build/keyway/e2e.bb")
+  (println "run inside test-display: test-display -- bb desktop/build/roder/e2e.bb")
   (System/exit 2))
 
 (def here (str (fs/parent (fs/absolutize *file*))))
 (def root (str (fs/parent (fs/parent (fs/parent here)))))
-(def keyway (str here "/zig-out/bin/keyway"))
+(def roder (str here "/zig-out/bin/roder"))
 (def remap (str root "/desktop/configs/keybindings/remap.edn"))
-(def tmp (str (fs/create-temp-dir {:prefix "keyway-e2e"})))
+(def tmp (str (fs/create-temp-dir {:prefix "roder-e2e"})))
 (def results (atom []))
 
 (defn check! [name ok & [detail]]
@@ -38,9 +38,9 @@
 (defn keysym [k] (or (keysyms k) (if (re-matches #"[A-Z]" k) (str/lower-case k) k)))
 
 (defn emitted
-  "What keyway emits for the physical EVENTS, as wtype arguments."
+  "What roder emits for the physical EVENTS, as wtype arguments."
   [events]
-  (let [{:keys [out err exit]} @(p/process [keyway "sim" "-c" remap] {:in events :out :string :err :string})]
+  (let [{:keys [out err exit]} @(p/process [roder "sim" "-c" remap] {:in events :out :string :err :string})]
     (when-not (zero? exit) (throw (ex-info err {})))
     (vec (mapcat (fn [line]
                    (if-let [[_ ms] (re-matches #"t:(\d+)ms" line)]
@@ -74,7 +74,7 @@
   ;; profile in its private /tmp on the runtime tmpfs, past our cleanup (T259).
   (fs/create-dirs profile)
   (let [flags ["--ozone-platform=wayland" (str "--user-data-dir=" profile) "--no-first-run"
-               "--no-default-browser-check" "--disable-sync" "--class=keyway.chrome" page]]
+               "--no-default-browser-check" "--disable-sync" "--class=roder.chrome" page]]
     (if-let [c (some fs/which (remove nil? [(System/getenv "CHROME") "chromium"]))]
       (into [(str c)] flags)
       (into ["flatpak" "run" "--no-documents-portal" "--socket=wayland" "--nosocket=x11"

@@ -18,10 +18,11 @@
 
 ;; NetworkManager and iwd stay out: restarting them restarts ssh-daemon.
 (define %restartable-services
-  '("bluetooth" "keyway" "ntpd" "tailscaled" "upower-daemon"))
+  '("bluetooth" "roder" "keyway" "ntpd" "tailscaled" "upower-daemon"))
 
-;; Stopping and starting keyway (features/input.scm), as its live checks do.
-(define %swappable-services '("keyway"))
+;; Stopping and starting roder (features/input.scm), as its live checks do.
+;; keyway: roder's old name; the first restart after the switch names it.
+(define %swappable-services '("roder" "keyway"))
 
 (define %agent-sudoers
   (simple-service 'familiar-agent-sudoers sudoers-service-type
@@ -47,10 +48,10 @@
                                    ;; Root-only logs, read to see why one failed.
                                    (string-append %bin "tail -n 100 /var/log/" service ".log")))
                            %swappable-services)
-               ;; keyway bench measures the running remapper's added latency
+               ;; roder bench measures the running remapper's added latency
                ;; through a uinput keyboard of its own, not the real one.
-               (list (string-append %bin "keyway bench")
-                     (string-append %bin "keyway bench *")))
+               (list (string-append %bin "roder bench")
+                     (string-append %bin "roder bench *")))
        ", ")))))
 
 (define (feature-familiar-agent-control)

@@ -1,5 +1,5 @@
 {:paths ["test" "../quint/src"]
- :tasks {check {:doc "Build, unit tests, remap.edn, its chords through keyway sim and the property tests (about a minute; make test)."
+ :tasks {check {:doc "Build, unit tests, remap.edn, its chords through roder sim and the property tests (about a minute; make test)."
                 :task (shell "bb check.bb")}
          verify:quint {:doc "verify/quint: typecheck, tests and a seeded simulation (seconds; make test)."
                        :requires ([babashka.fs :as fs] [quint.checks])

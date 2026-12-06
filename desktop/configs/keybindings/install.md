@@ -7,7 +7,7 @@
 3. Reload Ghostty's configuration with Ctrl+Alt+Shift+R.
 4. Reload the ghostty-rex client with `make refresh`.
 
-A change to `remap.edn` needs `keyway reload`.
+A change to `remap.edn` needs `roder reload`.
 
 ## Add or change a leader sequence
 
@@ -32,10 +32,10 @@ The existing inventory command also includes native application bindings.
 1. Focus the application and read its class from `segel ctl '[:hyprctl "activewindow"]'`.
 2. Map the class to an app name in `:apps` of `desktop/configs/keybindings/remap.edn`, like `:intellij`.
 3. For each Cmd key whose chord differs there, give that key's action in the `:cmd` layer an `[:app {:name ACTION} DEFAULT]` case. The app is read when the key is pressed, so Cmd held across a focus change still uses the app it was pressed in.
-4. Add a case for each changed chord to `desktop/build/keyway/chords.bb`, then run `cd desktop/build/keyway && bb check`, which replays every case through `keyway sim`.
-5. Run `keyway reload`. keyway reads `~/.config/keybindings/remap.edn` in place, so no switch is needed.
+4. Add a case for each changed chord to `desktop/build/roder/chords.bb`, then run `cd desktop/build/roder && bb check`, which replays every case through `roder sim`.
+5. Run `roder reload`. roder reads `~/.config/keybindings/remap.edn` in place, so no switch is needed.
 
-keyway looks the class up on every focus change, so a class that reuses an existing app needs only step 2 and `keyway reload`.
+roder looks the class up on every focus change, so a class that reuses an existing app needs only step 2 and `roder reload`.
 
 ## Add Vimium aliases without replacing settings
 

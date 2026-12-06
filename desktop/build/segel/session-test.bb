@@ -11,7 +11,7 @@
 ;;       segel is aborted and session.log names SIGABRT and keeps its core.
 ;;
 ;; Nothing reaches the user's session: the display is test-display's, the bus,
-;; state and keyway socket are temporary, Chrome gets its own profile, and only
+;; state and roder socket are temporary, Chrome gets its own profile, and only
 ;; processes this test started are killed, by pid.
 
 (require '[babashka.fs :as fs]
@@ -90,7 +90,7 @@
             env (-> (into {} (System/getenv))
                     (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK")
                     (merge outer)
-                    (assoc "KEYWAY_SOCKET" (str dir "/keyway.sock")
+                    (assoc "RODER_SOCKET" (str dir "/roder.sock")
                            "SEGEL_LISTEN_SOCKET" (str dir "/segel.sock")
                            "SEGEL_SOCKET" (str dir "/segel.sock")
                            "DBUS_SESSION_BUS_ADDRESS" (str "unix:path=" dir "/bus")

@@ -1,13 +1,13 @@
 #!/usr/bin/env bb
 ;; survive: run a command and fail if it took down the work in progress (T292):
 ;; the bbh super-agent, the Router and Workers, the session's Rex server, each
-;; Tern (the bbh Inbox) or keyway (desktop/lib/survivors.clj says which).
+;; Tern (the bbh Inbox) or roder (desktop/lib/survivors.clj says which).
 ;;
 ;;   survive.bb -- CMD ARG...   run CMD, then check; exit 1 when CMD failed or
 ;;                              anything went down
 ;;   survive.bb snapshot FILE   save what runs now
 ;;   survive.bb check FILE      compare with FILE, waiting up to 30 s for a
-;;                              controller, Router or keyway that restarts
+;;                              controller, Router or roder that restarts
 ;;
 ;; make home snapshots before and checks after; make verify runs
 ;; survive.bb -- make home, a live check that needs no sudo.

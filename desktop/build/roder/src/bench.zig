@@ -1,9 +1,9 @@
-//! `keyway bench [N] [keyway|kanata]`, as root: the latency the live remapper
-//! adds, keyway's by default. It creates a virtual keyboard: keyway-bench, which
-//! keyway takes on `attach` and kanata's config excludes, or kanata-bench, which
+//! `roder bench [N] [roder|kanata]`, as root: the latency the live remapper
+//! adds, roder's by default. It creates a virtual keyboard: roder-bench, which
+//! roder takes on `attach` and kanata's config excludes, or kanata-bench, which
 //! kanata takes by itself (it watches /dev/input), so both can run while one is
 //! measured. Then it times F23 from
-//! the write into keyway-bench to the event on the remapper's own virtual
+//! the write into roder-bench to the event on the remapper's own virtual
 //! keyboard. F23 is bound nowhere, so the focused window ignores it. The held
 //! case holds F22 first, the state in which kanata polls every millisecond.
 const std = @import("std");
@@ -20,15 +20,15 @@ pub fn run(args: []const []const u8) !void {
     if (args.len > 0 and std.mem.eql(u8, args[0], "synth")) return synthCheck();
     const n: usize = if (args.len > 0) try std.fmt.parseInt(usize, args[0], 10) else 500;
     if (n == 0 or n > 10000) return error.BadCount;
-    const target: []const u8 = if (args.len > 1) args[1] else "keyway";
-    if (!std.mem.eql(u8, target, "keyway") and !std.mem.eql(u8, target, "kanata")) return report("bench [N] [keyway|kanata]");
-    const bench_name: []const u8 = if (target[1] == 'e') "keyway-bench" else "kanata-bench";
+    const target: []const u8 = if (args.len > 1) args[1] else "roder";
+    if (!std.mem.eql(u8, target, "roder") and !std.mem.eql(u8, target, "kanata")) return report("bench [N] [roder|kanata]");
+    const bench_name: []const u8 = if (target[1] == 'e') "roder-bench" else "kanata-bench";
     // kanata takes only devices that look like keyboards, so kanata-bench
-    // declares every key; keyway attaches its own by name.
+    // declares every key; roder attaches its own by name.
     var all: [768]u16 = undefined;
     const codes: []const u16 = if (bench_name[1] == 'e') &.{ f22, f23 } else sys.keyboardCodes(&all);
     const src = sys.createUinput(bench_name, .{ .bustype = sys.BUS_VIRTUAL, .vendor = 0x6b77, .product = 3, .version = 1 }, codes, false) catch {
-        std.debug.print("keyway bench: /dev/uinput: {s} (run as root)\n", .{@tagName(sys.last_errno)});
+        std.debug.print("roder bench: /dev/uinput: {s} (run as root)\n", .{@tagName(sys.last_errno)});
         return error.Uinput;
     };
     defer _ = linux.ioctl(src, sys.UI_DEV_DESTROY, 0);
@@ -55,11 +55,11 @@ pub fn run(args: []const []const u8) !void {
     }
     if (out < 0) return report("the remapper's virtual keyboard was not found; is it running?");
     if (src_path.len == 0) return report("the bench keyboard did not appear in /dev/input");
-    if (std.mem.eql(u8, out_name, "keyway")) {
+    if (std.mem.eql(u8, out_name, "roder")) {
         var line: [64]u8 = undefined;
         var reply: [256]u8 = undefined;
         const req = try std.fmt.bufPrint(&line, "attach {s}\n", .{src_path});
-        const got = client.request(req, &reply) catch return report("keyway's socket refused attach");
+        const got = client.request(req, &reply) catch return report("roder's socket refused attach");
         if (!std.mem.startsWith(u8, got, "ok")) return report(got);
         sys.sleepNs(100 * std.time.ns_per_ms);
     }
@@ -76,18 +76,18 @@ pub fn run(args: []const []const u8) !void {
     print(out_name, "F22 held", held[0..n]);
 }
 
-/// `keyway bench keys CODE...`: press and release each key code on a keyway-bench
-/// keyboard attached to keyway and print what keyway's virtual keyboard emits for
+/// `roder bench keys CODE...`: press and release each key code on a roder-bench
+/// keyboard attached to roder and print what roder's virtual keyboard emits for
 /// it, one line per code: `CODE -> C:V C:V ...`. The live check compares this with
-/// `keyway sim`, for the M1's Fn, media, brightness and backlight keys.
-/// `keyway bench chord CODE...` presses them all, then releases them in reverse,
+/// `roder sim`, for the M1's Fn, media, brightness and backlight keys.
+/// `roder bench chord CODE...` presses them all, then releases them in reverse,
 /// and prints one line: the escape chord's check.
 fn keys(args: []const []const u8, chord: bool) !void {
     var codes: [64]u16 = undefined;
     if (args.len == 0 or args.len > codes.len) return report("bench keys CODE... (1 to 64 codes)");
     for (args, 0..) |a, i| codes[i] = std.fmt.parseInt(u16, a, 10) catch return report("a code is a number");
-    const src = sys.createUinput("keyway-bench", .{ .bustype = sys.BUS_VIRTUAL, .vendor = 0x6b77, .product = 3, .version = 1 }, codes[0..args.len], false) catch {
-        std.debug.print("keyway bench: /dev/uinput: {s} (run as root)\n", .{@tagName(sys.last_errno)});
+    const src = sys.createUinput("roder-bench", .{ .bustype = sys.BUS_VIRTUAL, .vendor = 0x6b77, .product = 3, .version = 1 }, codes[0..args.len], false) catch {
+        std.debug.print("roder bench: /dev/uinput: {s} (run as root)\n", .{@tagName(sys.last_errno)});
         return error.Uinput;
     };
     defer _ = linux.ioctl(src, sys.UI_DEV_DESTROY, 0);
@@ -101,17 +101,17 @@ fn keys(args: []const []const u8, chord: bool) !void {
         const p = std.fmt.bufPrint(&pb, "/dev/input/event{d}", .{i}) catch unreachable;
         const f = sys.open(p, false) catch continue;
         const name = sys.deviceName(f, &name_buf);
-        if (std.mem.eql(u8, name, "keyway-bench")) {
+        if (std.mem.eql(u8, name, "roder-bench")) {
             @memcpy(src_path_buf[0..p.len], p);
             src_path = src_path_buf[0..p.len];
             sys.close(f);
-        } else if (out < 0 and std.mem.eql(u8, name, "keyway")) out = f else sys.close(f);
+        } else if (out < 0 and std.mem.eql(u8, name, "roder")) out = f else sys.close(f);
     }
-    if (out < 0) return report("keyway's virtual keyboard was not found; is it running?");
+    if (out < 0) return report("roder's virtual keyboard was not found; is it running?");
     if (src_path.len == 0) return report("the bench keyboard did not appear in /dev/input");
     var line: [64]u8 = undefined;
     var reply: [256]u8 = undefined;
-    const got = client.request(try std.fmt.bufPrint(&line, "attach {s}\n", .{src_path}), &reply) catch return report("keyway's socket refused attach");
+    const got = client.request(try std.fmt.bufPrint(&line, "attach {s}\n", .{src_path}), &reply) catch return report("roder's socket refused attach");
     if (!std.mem.startsWith(u8, got, "ok")) return report(got);
     sys.sleepNs(100 * std.time.ns_per_ms);
     var buf: [64]sys.InputEvent = undefined;
@@ -151,7 +151,7 @@ fn keys(args: []const []const u8, chord: bool) !void {
     }
 }
 
-/// `keyway bench synth`: the socket's synthetic keys come out of keyway's virtual
+/// `roder bench synth`: the socket's synthetic keys come out of roder's virtual
 /// keyboard: `key` (through the remaps) as F23 and `raw` (past them) as F24, keys
 /// bound nowhere. Prints each with its latency from the request.
 fn synthCheck() !void {
@@ -161,14 +161,14 @@ fn synthCheck() !void {
         var pb: [32]u8 = undefined;
         const p = std.fmt.bufPrint(&pb, "/dev/input/event{d}", .{i}) catch unreachable;
         const f = sys.open(p, false) catch continue;
-        if (out < 0 and std.mem.eql(u8, sys.deviceName(f, &name_buf), "keyway")) out = f else sys.close(f);
+        if (out < 0 and std.mem.eql(u8, sys.deviceName(f, &name_buf), "roder")) out = f else sys.close(f);
     }
-    if (out < 0) return report("keyway's virtual keyboard was not found; is it running?");
+    if (out < 0) return report("roder's virtual keyboard was not found; is it running?");
     try sys.setClockMonotonic(out);
     var reply: [256]u8 = undefined;
     for ([_][]const u8{ "key 193:1 193:0\n", "raw 194:1 194:0\n" }, [_]u16{ f23, 194 }) |req, code| {
         const t0 = sys.nowUs();
-        const got = client.request(req, &reply) catch return report("keyway's socket refused");
+        const got = client.request(req, &reply) catch return report("roder's socket refused");
         if (!std.mem.startsWith(u8, got, "ok")) return report(got);
         // The release can arrive in the same read as the press, so one wait sees both.
         const t1 = waitPressRelease(out, code) catch return report("a synthetic key or its release did not come out within a second");
@@ -177,7 +177,7 @@ fn synthCheck() !void {
 }
 
 fn report(msg: []const u8) error{Bench} {
-    std.debug.print("keyway bench: {s}\n", .{msg});
+    std.debug.print("roder bench: {s}\n", .{msg});
     return error.Bench;
 }
 

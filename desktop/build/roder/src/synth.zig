@@ -1,4 +1,4 @@
-//! Synthetic input requests from the socket: what ydotool did, in keyway.
+//! Synthetic input requests from the socket: what ydotool did, in roder.
 //! `key` events go through the remaps, as ydotool's did through kanata; `raw`
 //! events go straight to the virtual keyboard. Every request lands in one
 //! bounded queue, paced at one keystroke per millisecond.

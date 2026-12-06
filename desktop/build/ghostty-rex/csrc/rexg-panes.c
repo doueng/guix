@@ -1401,7 +1401,7 @@ static void send_keys(Win *w, const void *b, size_t n) {
   w->key_at = now_us();
   send_frame(w, 'k', b, n);
 }
-// Ctrl+1 to Ctrl+9 (Cmd+N through keyway) are Rex keymap chords, tab N and
+// Ctrl+1 to Ctrl+9 (Cmd+N through roder) are Rex keymap chords, tab N and
 // the last tab (T225): the hub, not the program, gets them, as a 'c' frame
 // naming the chord, and runs what the keymap binds to it.
 static bool tab_chord(GhosttyKey key, GhosttyMods m) {
@@ -1418,7 +1418,7 @@ static bool binding(Win *w, GhosttyKey key, GhosttyMods m) {
     return true;
   }
   if ((key == GHOSTTY_KEY_INSERT && mm == GHOSTTY_MODS_SHIFT) || (key == GHOSTTY_KEY_V && mm == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT))) { paste(w); return true; }
-  // Cmd+C (keyway sends Ctrl+Insert) copies the selection; with none, the
+  // Cmd+C (roder sends Ctrl+Insert) copies the selection; with none, the
   // program gets the key (Ghostty's performable:), so Emacs copies its own.
   if ((key == GHOSTTY_KEY_INSERT && mm == GHOSTTY_MODS_CTRL) || (key == GHOSTTY_KEY_C && mm == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT)))
     { bool c = copy_selection(w); say("slot %s: copy key, %s\n", w->slot, c ? "copied" : "no selection"); return c; }

@@ -1,32 +1,32 @@
 #!/usr/bin/env bb
-;; keyway on the live system (T259), through the sudo rules in
+;; roder on the live system (T259), through the sudo rules in
 ;; modules/engstrand/features/agent-control.scm. Each step prints what it saw and
-;; appends an EDN line to $KEYWAY_LIVE_LOG (default /tmp/keyway-live.edn).
+;; appends an EDN line to $RODER_LIVE_LOG (default /tmp/roder-live.edn).
 ;;
-;;   bb live.bb status      the services, keyway's state and its log's tail
+;;   bb live.bb status      the services, roder's state and its log's tail
 ;;   bb live.bb measure     latency, idle CPU, M1 keys, synthetic keys
-;;   bb live.bb crash       keyway dies mid-typing (watchdog); Shepherd brings it back, grabbed, no key held
-;;   bb live.bb escape      the escape chord frees the keyboard; keyway grab takes it back
-;;   bb live.bb soak [MIN]  sample keyway's state every 10 s: held keys while idle, drops, layer;
-;;                          each minute is a keyway.soak span (obs trace --name keyway.soak)
-;;                          with keyway's own real-use latency: kernel timestamp to output write
+;;   bb live.bb crash       roder dies mid-typing (watchdog); Shepherd brings it back, grabbed, no key held
+;;   bb live.bb escape      the escape chord frees the keyboard; roder grab takes it back
+;;   bb live.bb soak [MIN]  sample roder's state every 10 s: held keys while idle, drops, layer;
+;;                          each minute is a roder.soak span (obs trace --name roder.soak)
+;;                          with roder's own real-use latency: kernel timestamp to output write
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))) "lib")))
 (require '[obs.span :as span])
 
 (def bin "/run/current-system/profile/bin/")
-(def log-file (or (System/getenv "KEYWAY_LIVE_LOG") "/tmp/keyway-live.edn"))
+(def log-file (or (System/getenv "RODER_LIVE_LOG") "/tmp/roder-live.edn"))
 
 (defn sh [& argv] (let [r (apply p/sh {:continue true :in ""} argv)] (assoc r :out (str/trim (:out r)) :err (str/trim (:err r)))))
 (defn sudo [& args] (apply sh "sudo" "-n" args))
 (defn herd [verb svc] (sudo (str bin "herd") verb svc))
-(defn kw [& args] (apply sh (str bin "keyway") args))
-(defn bench [& args] (let [r (apply sudo (str bin "keyway") "bench" args)] (str (:out r) (:err r))))
+(defn kw [& args] (apply sh (str bin "roder") args))
+(defn bench [& args] (let [r (apply sudo (str bin "roder") "bench" args)] (str (:out r) (:err r))))
 (defn record! [m] (spit log-file (str (pr-str (assoc m :at (str (java.time.Instant/now)))) "\n") :append true) m)
 (defn say [& xs] (println (str/join " " xs)) (flush))
 
 (defn state
-  "keyway's state as a map of keywords to strings, or nil when it does not answer."
+  "roder's state as a map of keywords to strings, or nil when it does not answer."
   []
   (let [{:keys [exit out]} (kw "state")]
     (when (zero? exit)
@@ -43,9 +43,9 @@
   (loop [t 0] (or (f) (when (< t ms) (Thread/sleep 200) (recur (+ t 200))))))
 
 (defn status! []
-  (let [m {:step :status :keyway (running? "keyway") :state (state)}]
-    (say "keyway" (:keyway m) "state" (pr-str (:state m)))
-    (say (str/join "\n" (take-last 8 (str/split-lines (log-tail "keyway")))))
+  (let [m {:step :status :roder (running? "roder") :state (state)}]
+    (say "roder" (:roder m) "state" (pr-str (:state m)))
+    (say (str/join "\n" (take-last 8 (str/split-lines (log-tail "roder")))))
     (record! m)))
 
 (defn parse-bench [s]
@@ -72,31 +72,31 @@
 (def m1-order [464 225 224 230 229 113 113 115 114 164 164 142 142])
 
 (defn measure! []
-  (let [kb (parse-bench (bench "500" "keyway"))
+  (let [kb (parse-bench (bench "500" "roder"))
         keys-out (apply bench "keys" (map str m1-order))
         got (into {} (for [[_ c outs] (re-seq #"(\d+) ->([^\n]*)" keys-out)]
                        [(parse-long c) (vec (distinct (map #(parse-long (first (str/split % #":"))) (str/split (str/trim outs) #" "))))]))
         keys-ok (every? (fn [[c want]] (= want (get got c))) m1-keys)
         synth (bench "synth")
         synth-ok (synth-ok? synth)
-        cpu (idle-cpu {:keyway (pid "keyway")} 60)]
-    (say "latency keyway" (pr-str (:keyway-idle kb)) "held" (pr-str (:keyway-held kb)))
-    (say (if (and (get-in kb [:keyway-idle :p50]) (< (get-in kb [:keyway-idle :p50]) 200)) "PASS" "FAIL") "keyway adds under 0.2 ms (p50 us):" (get-in kb [:keyway-idle :p50]))
+        cpu (idle-cpu {:roder (pid "roder")} 60)]
+    (say "latency roder" (pr-str (:roder-idle kb)) "held" (pr-str (:roder-held kb)))
+    (say (if (and (get-in kb [:roder-idle :p50]) (< (get-in kb [:roder-idle :p50]) 200)) "PASS" "FAIL") "roder adds under 0.2 ms (p50 us):" (get-in kb [:roder-idle :p50]))
     (say (if keys-ok "PASS" "FAIL") "M1 keys:" (pr-str got))
     (say (if synth-ok "PASS" "FAIL") "synthetic keys:" (str/replace synth "\n" "; "))
     (say "CPU s/hour:" (pr-str cpu))
-    (record! {:step :measure :keyway kb :keys got :keys-ok keys-ok
+    (record! {:step :measure :roder kb :keys got :keys-ok keys-ok
               :synth synth :synth-ok synth-ok :cpu-s-per-hour cpu})))
 
 (defn crash! []
-  (let [before (pid "keyway")
+  (let [before (pid "roder")
         ;; 200 F23 events queue at one a millisecond; the stall lands mid-way.
         _ (kw "key" (str/join " " (repeat 100 "193:1 193:0")))
         _ (Thread/sleep 50)
         _ (future (kw "stall" "1500"))
-        after (wait-for 15000 #(let [p (pid "keyway")] (when (and p (not= p before)) p)))
+        after (wait-for 15000 #(let [p (pid "roder")] (when (and p (not= p before)) p)))
         st (wait-for 5000 #(let [s (state)] (when (= "true" (:grabbed s)) s)))
-        tail (log-tail "keyway")
+        tail (log-tail "roder")
         ok (and after st (= "0" (:held st)) (str/includes? tail "watchdog"))]
     (say (if ok "PASS" "FAIL") "crash mid-typing: pid" before "->" after "state" (pr-str st))
     (say (str/join "\n" (take-last 6 (str/split-lines tail))))
@@ -124,7 +124,7 @@
               sus (or (nil? st) stuck layer (not= "0" (:dropped st)) (not= "true" (:grabbed st)))]
           (when sus (record! {:step :soak :state st :stuck stuck :layer-left layer}) (say "soak:" (pr-str st)))
           (when (zero? (mod n 6))
-            (span/record! "keyway.soak" (System/currentTimeMillis) 0
+            (span/record! "roder.soak" (System/currentTimeMillis) 0
                           {:status (if sus "error" "ok")
                            :attrs (merge (select-keys st [:layer :held :dropped :grabbed :idle_ms :keys :lat_p50_us :lat_p99_us :lat_max_us])
                                          {:stuck (boolean stuck) :layer-left (boolean layer)})}))

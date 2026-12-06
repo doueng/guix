@@ -1,4 +1,4 @@
-//! zig build             -> zig-out/bin/keyway (ReleaseSafe, static musl, M1)
+//! zig build             -> zig-out/bin/roder (ReleaseSafe, static musl, M1)
 //! zig build test        -> unit tests
 const std = @import("std");
 
@@ -16,7 +16,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .strip = optimize != .debug,
     });
-    const exe = b.addExecutable(.{ .name = "keyway", .root_module = mod });
+    const exe = b.addExecutable(.{ .name = "roder", .root_module = mod });
     b.installArtifact(exe);
 
     const tests = b.addTest(.{ .root_module = b.createModule(.{

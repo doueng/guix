@@ -90,7 +90,7 @@
   {:name "switch"
    :paths ["desktop/build/switch/**" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj"]
    :checks ["make lint" "bb desktop/build/switch/test.bb"]
-   ;; Live: a real make home (no sudo), failing when it took down bbh, Rex, the Inbox or keyway (T292).
+   ;; Live: a real make home (no sudo), failing when it took down bbh, Rex, the Inbox or roder (T292).
    :slow ["bb desktop/build/switch/survive.bb -- make home"]}
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**"
@@ -266,15 +266,15 @@
    :paths ["desktop/bin/rexctl" "desktop/lib/rexctl.clj" "desktop/build/rexctl/**" "desktop/pi/agent/skills/rexmux/**"]
    :checks ["make lint" "bb desktop/build/rexctl/test.bb" "bb desktop/build/rexctl/test.bb --live"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/rexmux"]}
-  ;; keyway (T259): the M1's key remapper and synthetic input, a Zig daemon.
+  ;; roder (T259): the M1's key remapper and synthetic input, a Zig daemon.
   ;; check builds it, runs its unit tests, its chord cases and the property tests.
-  {:name "keyway"
-   :paths ["desktop/build/keyway/**" "desktop/configs/keybindings/remap.edn" "desktop/build/bbh/src/bbh/super/voice.clj"
-           "modules/engstrand/packages/keyway.scm" "modules/engstrand/features/input.scm"]
-   :checks ["cd desktop/build/keyway && FAST=1 bb check" "cd desktop/build/keyway && bb verify:quint"
-            "cd desktop/build/pbt && bb replay keyway-engine"]
-   :slow ["cd desktop/build/keyway && bb check" "cd desktop/build/keyway && bb verify:quint-mc"
-          "test-display -- bb desktop/build/keyway/e2e.bb" "cd desktop/build/ghostty-rex && bb verify:tabkeys"]}
+  {:name "roder"
+   :paths ["desktop/build/roder/**" "desktop/configs/keybindings/remap.edn" "desktop/build/bbh/src/bbh/super/voice.clj"
+           "modules/engstrand/packages/roder.scm" "modules/engstrand/features/input.scm"]
+   :checks ["cd desktop/build/roder && FAST=1 bb check" "cd desktop/build/roder && bb verify:quint"
+            "cd desktop/build/pbt && bb replay roder-engine"]
+   :slow ["cd desktop/build/roder && bb check" "cd desktop/build/roder && bb verify:quint-mc"
+          "test-display -- bb desktop/build/roder/e2e.bb" "cd desktop/build/ghostty-rex && bb verify:tabkeys"]}
   {:name "pbt"
    :paths ["desktop/build/pbt/**" "desktop/pi/agent/skills/agentic-pbt/**"
            "desktop/build/bbh/test/bbh/gens/**" "desktop/build/bbh/test/bbh/workers_mbt_test.clj" "desktop/build/bbh/test/bbh/pause_mbt_test.clj"
@@ -285,7 +285,7 @@
            "desktop/build/ghostty-rex/test/rexg/stream_test.clj" "desktop/build/ghostty-rex/test/rexg/resize_mbt_test.clj"
            "desktop/build/ghostty-rex/src/rexg/rex.clj" "desktop/build/ghostty-rex/verify/quint/resize.qnt"
            "desktop/build/ghostty-rex/test/rexg/replies_test.clj" "desktop/build/ghostty-rex/src/rexg/replies.clj"
-            "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/keyway/test/**"]
+            "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/roder/test/**"]
    :checks ["make lint" "cd desktop/build/pbt && bb test"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]
    :slow ["cd desktop/build/pbt && bb mbt rexg-connect-mbt --traces 200" "cd desktop/build/pbt && bb mbt bbh-workers-mbt --traces 200"

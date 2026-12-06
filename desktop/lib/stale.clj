@@ -31,9 +31,9 @@
   absolute paths, compared by the time their link changed."
   [{:id "segel" :label "segel" :argv0 #"^segel$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval))$"
     :fix {:cmd "log out and back in" :manual "re-login"}}
-   {:id "keyway-config" :label "keyway remaps" :of-service "keyway"
-    :inputs ["/etc/keyway"]
-    :fix {:cmd "keyway reload" :run [:sh "keyway" "reload"]}}
+   {:id "roder-config" :label "roder remaps" :of-service "roder"
+    :inputs ["/etc/roder"]
+    :fix {:cmd "roder reload" :run [:sh "roder" "reload"]}}
    {:id "rex-server" :label "Rex server" :argv0 #"^rex$" :arg #"^server$" :no-arg other-rex-server-arg :profile-bin "rex"
     :fix {:cmd "rex-restart" :manual rex-restart-manual}}
    {:id "ghostty-rex" :label "ghostty-rex client" :arg #"build/ghostty-rex/bb\.edn$"

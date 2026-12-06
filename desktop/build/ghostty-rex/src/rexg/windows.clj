@@ -79,7 +79,7 @@
 (defn chord-key
   "The key press a pane window's 'c' frame names, such as ctrl+2, as
   rexg.keys reads one: {:key \"2\" :ctrl true}. rexg-panes sends Ctrl+1..9
-  (Cmd+N through keyway) this way rather than as terminal bytes, so the hub
+  (Cmd+N through roder) this way rather than as terminal bytes, so the hub
   runs the keymap's command, tab N or the last tab, as the one-window client
   does (T225). Nil for anything else."
   [s]

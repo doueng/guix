@@ -3,7 +3,7 @@
      Parts: newthought opener, sidenote (numbered), marginnote (unnumbered), figure with
      margin caption, small multiples, command + output, table, the so: line, the closing picture. -->
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Rex on this laptop from the ground up, under segel: keyway, segel, the rexg-panes windows, the ghostty-rex hub, the Rex server, the phone and skal; each one's data structures with file and line, every channel between them with real messages, and sequence diagrams for a keypress and a new tab. Live output from 5 December 2026.">
+<meta name="description" content="Rex on this laptop from the ground up, under segel: roder, segel, the rexg-panes windows, the ghostty-rex hub, the Rex server, the phone and skal; each one's data structures with file and line, every channel between them with real messages, and sequence diagrams for a keypress and a new tab. Live output from 5 December 2026.">
 <meta name="bbh-doc" content="T329">
 <title>Rex on your laptop, from the ground up</title>
 <style>
@@ -82,7 +82,7 @@ p,li,td,.sidenote,.marginnote,figcaption{overflow-wrap:anywhere}
 </style></head>
 <body><article>
 <h1>Rex on your laptop, from the ground up</h1>
-<p class=subtitle>Twenty short steps, from a pipe to every byte between seven programs: keyway, segel, the pane windows, the hub, the Rex server, the phone and the shell. Each step uses only the steps before it. Live output is from your machine on Saturday 5 December 2026; every command shown only looks.</p>
+<p class=subtitle>Twenty short steps, from a pipe to every byte between seven programs: roder, segel, the pane windows, the hub, the Rex server, the phone and the shell. Each step uses only the steps before it. Live output is from your machine on Saturday 5 December 2026; every command shown only looks.</p>
 <nav class=contents><ol>
 <li><a href='#s1'>A terminal is a window and a shell, joined by a pipe</a></li>
 <li><a href='#s2'>Let a server hold the shells</a></li>
@@ -95,7 +95,7 @@ p,li,td,.sidenote,.marginnote,figcaption{overflow-wrap:anywhere}
 <li><a href='#s9'>segel puts the windows on screen</a></li>
 <li><a href='#s10'>Rex tabs are a tab node in segel's layout tree</a></li>
 <li><a href='#s11'>Talking to segel: its socket and event stream</a></li>
-<li><a href='#s12'>keyway, under everything</a></li>
+<li><a href='#s12'>roder, under everything</a></li>
 <li><a href='#s13'>A keypress, from the key to skal</a></li>
 <li><a href='#s14'>The leader keys: a trie inside segel</a></li>
 <li><a href='#s15'>Opening a tab, end to end</a></li>
@@ -214,8 +214,8 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <p><span class=newthought>Here is your machine at 17:15,</span> trimmed to the Rex side.</p>
 <pre><code>ps -eo pid,ppid,rss,etime,args</code></pre>
 <pre class=out><code>  PID  PPID    RSS     ELAPSED  COMMAND
-  323     1    400  1-02:15:10  keyway run -c ~/.config/keybindings/remap.edn
-                                  --socket /run/keyway.sock …
+  323     1    400  1-02:15:10  roder run -c ~/.config/keybindings/remap.edn
+                                  --socket /run/roder.sock …
   779     1  63680  1-02:15:08  tailscaled --state=/var/lib/tailscale.state …
 12804 12735 104768    21:14:57  Hyprland --watchdog-fd 4
 14661     1  76080    21:14:32  rex server run --listen unix:///run/user/1000/rex/server.sock …
@@ -229,7 +229,7 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <defs><marker id=ah viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker></defs>
 <g font-size=12 fill='#33302e'>
 <rect x=2 y=4 width=160 height=40 fill=none stroke='#33302e'/>
-<text x=10 y=21>keyway (root)</text><text x=10 y=37 fill='#66605c'>remaps the keyboard</text>
+<text x=10 y=21>roder (root)</text><text x=10 y=37 fill='#66605c'>remaps the keyboard</text>
 <rect x=198 y=4 width=160 height=40 fill=none stroke='#33302e'/>
 <text x=206 y=21>segel</text><text x=206 y=37 fill='#66605c'>windows, keys, tab bar</text>
 <line x1=162 y1=24 x2=196 y2=24 stroke='#33302e' marker-end='url(#ah)'/>
@@ -264,7 +264,7 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <tr><td>rexg-panes</td><td>C</td><td>a window list; per window a libghostty terminal: grid of cells and scrollback</td><td>7</td></tr>
 <tr><td>hub</td><td>bb</td><td>the model (Rex's view), slots, routes, one event queue</td><td>8</td></tr>
 <tr><td>segel</td><td>Zig and Clojure</td><td>window slots, an event ring, the wm map of workspaces and layout trees, key tables</td><td>9 to 11</td></tr>
-<tr><td>keyway</td><td>Zig</td><td>a layer × key table of actions, held keys, the focused app</td><td>12</td></tr>
+<tr><td>roder</td><td>Zig</td><td>a layer × key table of actions, held keys, the focused app</td><td>12</td></tr>
 <tr><td>skal</td><td>Clojure</td><td>the edit line, kill ring, history in SQLite</td><td>16</td></tr>
 <tr><td>Rex iPhone app</td><td>closed</td><td>its own copy of the view and of each screen it shows</td><td>17</td></tr>
 </table>
@@ -382,7 +382,7 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <text x=158 y=86 fill='#66605c'>rects</text>
 <text x=4 y=140>Wayland apps ↔ Zig: buffers, configures, keys</text>
 <text x=4 y=160>segel ctl, hub, mux-tab ↔ IPC socket → events</text>
-<text x=4 y=180>focus changes → keyway: focus CLASS</text>
+<text x=4 y=180>focus changes → roder: focus CLASS</text>
 </g></svg>
 </figure>
 <p><b>The event queue.</b> Zig turns each thing that happens into an <b>event</b>: a fixed record with a kind, an id, two numbers and two short texts.<span class=sn></span><span class=sidenote>EventKind and Event, /home/engstrand/projects/segel/src/hal/compositor.zig lines 31 and 60. The texts are 512 and 256 bytes.</span> There are 24 kinds, among them window_new, window_map, window_title, window_focus, bind_fire, leader_enter, leader_fire, overlay_key, ipc_eval and output_change. The queue is a <b>ring</b>: an array used in a circle, with a head and a count. It starts at 256 events and doubles up to 16,384; an event past that is dropped and counted, never lost unseen.<span class=sn></span><span class=sidenote>/home/engstrand/projects/segel/src/ring.zig line 7; sizes in /home/engstrand/projects/segel/src/limits.zig line 98. IPC requests may take at most 128 of the places (line 94), so a flood of segel ctl calls cannot crowd out your keys.</span> Clojure drains up to 256 events per step and answers with rectangles for every window.</p>
@@ -477,9 +477,9 @@ segel ctl '(select-keys (segel.main/perf) [:p50-us :p99-us])'</code></pre>
 <p class=so><b>So:</b> segel's socket takes one Clojure form per line and answers one line; a subscriber gets one EDN event per change; the hub, mux-tab and the hyprctl shim all go through it.</p>
 </section>
 <section id=s12>
-<h2>12. keyway, under everything</h2>
-<p><span class=newthought>Your fingers learned a Mac.</span> Cmd+C should copy in Chrome and in a terminal, Caps Lock should be Escape when tapped and Ctrl when held. The compositor sees keys too late to do that well, so a small daemon below it does: <b>keyway</b>, in Zig, run as root by Shepherd. It grabs the M1 keyboard's device, so nothing else reads it, and types the result on a virtual keyboard that segel reads like any other.<span class=sn></span><span class=sidenote>It replaced kanata and ydotoold on 29 November (T259). Left Ctrl+Space+Escape makes it let go of the keyboard. Its code is in /home/engstrand/guix/desktop/build/keyway</span></p>
-<p>Its config, /home/engstrand/guix/desktop/configs/keybindings/remap.edn — compiles at start into flat tables:<span class=sn></span><span class=sidenote>Config, /home/engstrand/guix/desktop/build/keyway/src/config.zig line 47; Action at line 24; Tag at line 20.</span></p>
+<h2>12. roder, under everything</h2>
+<p><span class=newthought>Your fingers learned a Mac.</span> Cmd+C should copy in Chrome and in a terminal, Caps Lock should be Escape when tapped and Ctrl when held. The compositor sees keys too late to do that well, so a small daemon below it does: <b>roder</b>, in Zig, run as root by Shepherd. It grabs the M1 keyboard's device, so nothing else reads it, and types the result on a virtual keyboard that segel reads like any other.<span class=sn></span><span class=sidenote>It replaced kanata and ydotoold on 29 November (T259). Left Ctrl+Space+Escape makes it let go of the keyboard. Its code is in /home/engstrand/guix/desktop/build/roder</span></p>
+<p>Its config, /home/engstrand/guix/desktop/configs/keybindings/remap.edn — compiles at start into flat tables:<span class=sn></span><span class=sidenote>Config, /home/engstrand/guix/desktop/build/roder/src/config.zig line 47; Action at line 24; Tag at line 20.</span></p>
 <ul>
 <li>a <b>layer table</b>, one row per layer (base, cmd, alt) and one column per key code, each cell the number of an action, 0 for “not mapped, fall through to base, then to the key itself”;</li>
 <li>an <b>action array</b>: each action a tag (key, chord, tap-hold, while-held, unmod, fork, app, macro) and up to two other action numbers, so <code>[:tap-hold :esc :lctl]</code> is one action pointing at two;</li>
@@ -493,13 +493,13 @@ segel ctl '(select-keys (segel.main/perf) [:p50-us :p99-us])'</code></pre>
 <tr><td>cmd</td><td>2</td><td>unmod Cmd, press Ctrl+2</td></tr>
 <tr><td>cmd</td><td>z</td><td>app: nothing in a terminal, else undo</td></tr>
 </table>
-<p>The running state, the <b>engine</b>, is per key: up, pending (a tap-hold not yet decided) or held with the action it chose; a stack of up to 8 held layers; at most one pending tap-hold with its deadline, 200 ms; and a buffer of key presses to send.<span class=sn></span><span class=sidenote>Engine and Held, /home/engstrand/guix/desktop/build/keyway/src/engine.zig lines 29 and 15.</span></p>
-<p><b>Which app is focused?</b> keyway cannot see windows. It listens on /run/keyway.sock for lines such as <code>focus dev.engstrand.RexPane</code> and answers <code>ok base</code>, the app it now uses. segel sends that line from Zig on every focus change, skipping repeats, in under 10 µs; under Hyprland a helper Dusk runs, hyprkan, does it.<span class=sn></span><span class=sidenote>segel's side: /home/engstrand/projects/segel/src/hal/keyway.zig line 30. keyway's: request, /home/engstrand/guix/desktop/build/keyway/src/daemon.zig line 563.</span> You can ask it how it is:</p>
-<pre><code>keyway state</code></pre>
+<p>The running state, the <b>engine</b>, is per key: up, pending (a tap-hold not yet decided) or held with the action it chose; a stack of up to 8 held layers; at most one pending tap-hold with its deadline, 200 ms; and a buffer of key presses to send.<span class=sn></span><span class=sidenote>Engine and Held, /home/engstrand/guix/desktop/build/roder/src/engine.zig lines 29 and 15.</span></p>
+<p><b>Which app is focused?</b> roder cannot see windows. It listens on /run/roder.sock for lines such as <code>focus dev.engstrand.RexPane</code> and answers <code>ok base</code>, the app it now uses. segel sends that line from Zig on every focus change, skipping repeats, in under 10 µs; under Hyprland a helper Dusk runs, hyprkan, does it.<span class=sn></span><span class=sidenote>segel's side: /home/engstrand/projects/segel/src/hal/roder.zig line 30. roder's: request, /home/engstrand/guix/desktop/build/roder/src/daemon.zig line 563.</span> You can ask it how it is:</p>
+<pre><code>roder state</code></pre>
 <pre class=out><code>ok app=base layer=base held=0 grabbed=true queued=0 dropped=0
    trackpad=true keys=24774 lat_p50_us=128 lat_p99_us=4096</code></pre>
 <p>24,774 keys since it started yesterday, at a median of 128 µs each.</p>
-<p class=so><b>So:</b> keyway turns the M1 keyboard into your Mac habits with a layer × key table of actions, and learns the focused app from one line segel sends on every focus change.</p>
+<p class=so><b>So:</b> roder turns the M1 keyboard into your Mac habits with a layer × key table of actions, and learns the focused app from one line segel sends on every focus change.</p>
 </section>
 <section id=s13>
 <h2>13. A keypress, from the key to skal</h2>
@@ -510,7 +510,7 @@ segel ctl '(select-keys (segel.main/perf) [:p50-us :p99-us])'</code></pre>
 <defs><marker id=sa viewBox='0 0 8 8' refX=7 refY=4 markerWidth=6 markerHeight=6 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker>
 <marker id=sr viewBox='0 0 8 8' refX=7 refY=4 markerWidth=6 markerHeight=6 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#990f3d'/></marker></defs>
 <g font-size=12 fill='#33302e'>
-<text x=8 y=14>keyway</text><text x=74 y=14>segel</text><text x=122 y=14>panes</text><text x=190 y=14>hub</text><text x=248 y=14>Rex</text><text x=306 y=14>skal</text>
+<text x=8 y=14>roder</text><text x=74 y=14>segel</text><text x=122 y=14>panes</text><text x=190 y=14>hub</text><text x=248 y=14>Rex</text><text x=306 y=14>skal</text>
 <g stroke='#ccc1b7'><line x1=28 y1=20 x2=28 y2='370'/><line x1=86 y1=20 x2=86 y2='370'/><line x1=144 y1=20 x2=144 y2='370'/><line x1=202 y1=20 x2=202 y2='370'/><line x1=260 y1=20 x2=260 y2='370'/><line x1=322 y1=20 x2=322 y2='370'/></g>
 <line x1=28 y1=40 x2=84 y2=40 stroke='#33302e' marker-end='url(#sa)'/><text x=32 y=35 font-size=11>1 key 18</text>
 <text x=90 y=62 font-size=11 fill='#66605c'>2 no bind</text>
@@ -528,10 +528,10 @@ segel ctl '(select-keys (segel.main/perf) [:p50-us :p99-us])'</code></pre>
 </g></svg>
 </figure>
 <ol>
-<li><b>keyway</b> reads key 18 (E) from the keyboard device, finds nothing in its tables for it, and presses E on its virtual keyboard: a Linux input event.</li>
+<li><b>roder</b> reads key 18 (E) from the keyboard device, finds nothing in its tables for it, and presses E on its virtual keyboard: a Linux input event.</li>
 <li><b>segel</b>'s Zig router decides every key in a fixed order: its own escape hatch, an open overlay (palette, hints), a held hold-to-talk key, an active leader sequence, the focused app's routes, the global binds, and last, the focused window.<span class=sn></span><span class=sidenote>/home/engstrand/projects/segel/src/input/router.zig lines 4 to 11. The router decides in Zig without waking Clojure; only a bind that fires becomes an event.</span> A bare e is none of these.</li>
 <li>segel sends it to the focused window over Wayland, as a <code>wl_keyboard.key</code> event.</li>
-<li><b>rexg-panes</b> asks libghostty's key encoder which bytes this program expects (pi may have asked for the Kitty keyboard protocol) and sends them to the hub as a <code>k</code> frame. Cmd+1 to 9, which keyway makes Ctrl+1 to 9, go up as a <code>c</code> frame instead, so the hub can switch tabs.<span class=sn></span><span class=sidenote>rexg-panes.c lines 1402 and 1417.</span></li>
+<li><b>rexg-panes</b> asks libghostty's key encoder which bytes this program expects (pi may have asked for the Kitty keyboard protocol) and sends them to the hub as a <code>k</code> frame. Cmd+1 to 9, which roder makes Ctrl+1 to 9, go up as a <code>c</code> frame instead, so the hub can switch tabs.<span class=sn></span><span class=sidenote>rexg-panes.c lines 1402 and 1417.</span></li>
 <li>The <b>hub</b>'s reader thread for that window sends a request on the control WebSocket: <code>com.superlogical.terminal.write</code> with <code>{"session_id":…, "block_id":…, "args":{"data":"e"}}</code>.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 507.</span></li>
 <li>The <b>Rex server</b> writes e into the block's pty.</li>
 <li>Rex answers the request. The hub waits for that answer before it sends the next key, since Rex runs block methods side by side: without the wait, fast typing reached the shell as ecoh (T261).</li>
@@ -541,7 +541,7 @@ segel ctl '(select-keys (segel.main/perf) [:p50-us :p99-us])'</code></pre>
 <li>rexg-panes feeds the terminal, repaints only the changed rows into a free buffer and commits it to segel.</li>
 <li>segel shows it with the next frame.</li>
 </ol>
-<p class=so><b>So:</b> a key goes keyway → segel → rexg-panes → hub → Rex → skal over five different channels, and the echo comes back Rex → hub → rexg-panes → segel.</p>
+<p class=so><b>So:</b> a key goes roder → segel → rexg-panes → hub → Rex → skal over five different channels, and the echo comes back Rex → hub → rexg-panes → segel.</p>
 </section>
 <section id=s14>
 <h2>14. The leader keys: a trie inside segel</h2>
@@ -608,7 +608,7 @@ mx.agent.collect_results   Agents: collect what each agent shows</code></pre>
 <line x1=170 y1=400 x2=238 y2=400 stroke='#33302e' marker-end='url(#ta)'/><text x=174 y=395 font-size=11>13 snapshot</text>
 <line x1=240 y1=430 x2=308 y2=430 stroke='#33302e' marker-end='url(#ta)'/><text x=244 y=425 font-size=11>14 p, d</text>
 <line x1=240 y1=466 x2=32 y2=466 stroke='#990f3d' stroke-width=1.5 marker-end='url(#tr)'/><text x=70 y=461 font-size=11 fill='#990f3d'>15 reconcile-rex! (segel socket)</text>
-<text x=34 y=500 font-size=11 fill='#66605c'>16 focus line to keyway</text>
+<text x=34 y=500 font-size=11 fill='#66605c'>16 focus line to roder</text>
 </g></svg>
 </figure>
 <ol>
@@ -627,7 +627,7 @@ mx.agent.collect_results   Agents: collect what each agent shows</code></pre>
 <li>It opens the data WebSocket with that ticket; Rex sends the screen's snapshot, then live bytes.</li>
 <li>The hub sends the window a <code>p</code> frame, then the bytes as <code>d</code> frames. The window paints the prompt.</li>
 <li>The hub sends segel one <code>reconcile-rex!</code> with the new tab in the list, active and focused. segel rebuilds the tab node, redraws the bar and moves the focus.</li>
-<li>The focus moved, so segel tells keyway <code>focus dev.engstrand.RexPane</code>.</li>
+<li>The focus moved, so segel tells roder <code>focus dev.engstrand.RexPane</code>.</li>
 </ol>
 <p class=so><b>So:</b> a new tab is a chain of messages: segel's trie starts a rex command, Rex asks the hub, the hub asks Rex for the tab, opens a window for it, streams it, and tells segel to show it.</p>
 </section>
@@ -670,8 +670,8 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <h2>18. Every channel on one page</h2>
 <p><span class=newthought>Thirteen kinds of wire</span> join the seven programs. Each names both ends, then what travels, with one real message.</p>
 <ul>
-<li><i>Input devices</i>, keyboard → keyway → segel. Linux input events: key 18 down, key 18 up.</li>
-<li><i>keyway's socket</i>, segel → keyway. One text line: <code>focus dev.engstrand.RexPane</code>, answered <code>ok base</code>. The socket is /run/keyway.sock</li>
+<li><i>Input devices</i>, keyboard → roder → segel. Linux input events: key 18 down, key 18 up.</li>
+<li><i>roder's socket</i>, segel → roder. One text line: <code>focus dev.engstrand.RexPane</code>, answered <code>ok base</code>. The socket is /run/roder.sock</li>
 <li><i>Wayland</i>, every window ↔ segel. Binary Wayland messages: set_app_id, configure to 1582×962, key, commit. The socket is /run/user/1000/wayland-1</li>
 <li><i>segel's socket</i>, the hub, mux-tab, the hyprctl shim and you → segel. One Clojure line each way: <code>(segel.main/focus! 1)</code>; after :subscribe, lines like <code>{:event :window-focus, :id 1}</code>.</li>
 <li><i>D-Bus session bus</i>, any program → segel. org.freedesktop.Notifications Notify: the hub's echo line, agent alerts.</li>
@@ -690,11 +690,11 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <li><b>The hub</b> owns only what it derives: which window shows which pane, and the placement it last sent.</li>
 <li><b>segel</b> owns where windows are, which workspace shows, and which window has the keys.</li>
 <li><b>rexg-panes</b> owns the pixels and a copy of each screen.</li>
-<li><b>keyway</b> owns what a key means; it borrows the focused app from segel.</li>
+<li><b>roder</b> owns what a key means; it borrows the focused app from segel.</li>
 <li><b>skal</b> owns the line you are typing and its history.</li>
 </ul>
 <p>There are two focuses, Rex's focused pane and segel's focused window, and the hub keeps them in step both ways: a <code>:window-focus</code> event from segel becomes a focus request to Rex, and a new view from Rex becomes a <code>reconcile-rex!</code> with a new <code>:focus</code>.<span class=sn></span><span class=sidenote>The segel event becomes <code>session.focus_block</code> in /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 793.</span></p>
-<p class=so><b>So:</b> Rex owns the panes, segel owns the screen, keyway owns the keys, and the hub is the translator between them, over a dozen small, plain channels.</p>
+<p class=so><b>So:</b> Rex owns the panes, segel owns the screen, roder owns the keys, and the hub is the translator between them, over a dozen small, plain channels.</p>
 </section>
 <section id=s19>
 <h2>19. Login, config files and keys</h2>
@@ -711,13 +711,13 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <tr><th>File</th><th>What it sets</th></tr>
 <tr><td>/home/engstrand/guix/desktop/configs/segel/init.clj</td><td>segel: looks, launcher entries, extra binds, autostart</td></tr>
 <tr><td>/home/engstrand/projects/segel/src/clj/segel/default.clj</td><td>segel's default binds, the Rex and Chrome leader menus, app routes</td></tr>
-<tr><td>/home/engstrand/guix/desktop/configs/keybindings/remap.edn</td><td>keyway's layers and app classes</td></tr>
+<tr><td>/home/engstrand/guix/desktop/configs/keybindings/remap.edn</td><td>roder's layers and app classes</td></tr>
 <tr><td>/home/engstrand/guix/desktop/configs/keybindings/leader.edn</td><td>leader keys for Hyprland and the sidecar's action names</td></tr>
 <tr><td>/home/engstrand/guix/desktop/configs/ghostty-rex/config.edn</td><td>the hub: server, :tailscale, :panes, :shell, startup tabs</td></tr>
 <tr><td>/home/engstrand/guix/desktop/configs/rex/init.lua</td><td>Rex: which programs resume after a restart</td></tr>
 <tr><td>/home/engstrand/.local/state/ghostty-rex/placement.edn</td><td>which workspace Rex lives on (written by the hub)</td></tr>
 </table>
-<p><b>The keys you use under segel.</b> Cmd is Super after keyway.<span class=sn></span><span class=sidenote>All from /home/engstrand/projects/segel/src/clj/segel/default.clj lines 39 to 113, except Cmd+1 to 9, which segel does not bind: they reach the pane as Ctrl+1 to 9 and go to the hub as a c frame.</span></p>
+<p><b>The keys you use under segel.</b> Cmd is Super after roder.<span class=sn></span><span class=sidenote>All from /home/engstrand/projects/segel/src/clj/segel/default.clj lines 39 to 113, except Cmd+1 to 9, which segel does not bind: they reach the pane as Ctrl+1 to 9 and go to the hub as a c frame.</span></p>
 <table>
 <tr><th>Key</th><th>Does</th></tr>
 <tr><td>Super+Return, Super+E, Super+G</td><td>from another app, back to Rex as you left it; in Rex, tab 1, 2, 3 (<code>mux-tab N</code>)</td></tr>
@@ -745,7 +745,7 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <tr><td>No Rex windows, hub gone</td><td><code>pgrep -af 'ghostty-rex/bb.edn'</code></td><td>Super+B starts it; sessions are safe in the server</td></tr>
 <tr><td>segel feels slow</td><td><code>segel ctl '(segel.main/perf)'</code>, Super+Shift+P</td><td>/home/engstrand/.local/state/segel/segel.log</td></tr>
 <tr><td>segel itself died</td><td>/home/engstrand/.local/state/segel/session.log</td><td>log in to Hyprland from SDDM: everything works there</td></tr>
-<tr><td>A key does nothing anywhere</td><td><code>keyway state</code></td><td>Left Ctrl+Space+Escape releases keyway's grab</td></tr>
+<tr><td>A key does nothing anywhere</td><td><code>roder state</code></td><td>Left Ctrl+Space+Escape releases roder's grab</td></tr>
 <tr><td>Pane stuck small</td><td><code>rex block list</code>, OWNER</td><td>type in it, or <code>rex -C ghostty-rex do mx.client.fit</code></td></tr>
 <tr><td>Phone cannot connect</td><td><code>rex server status</code>, the tailscale line</td><td><code>rex server tailscale on</code></td></tr>
 <tr><td>Rex server slow or huge</td><td><code>rex server status</code>, its log</td><td><code>rex-restart</code>, last</td></tr>
@@ -754,7 +754,7 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <p><b>Recent changes</b>, from jj log:</p>
 <table>
 <tr><th>Date</th><th>Thread</th><th>Change</th></tr>
-<tr><td>29 Nov</td><td>T259</td><td>keyway replaces kanata and ydotoold</td></tr>
+<tr><td>29 Nov</td><td>T259</td><td>roder replaces kanata and ydotoold</td></tr>
 <tr><td>30 Nov</td><td>T225</td><td>a window per pane, drawn by rexg-panes</td></tr>
 <tr><td>1 Dec</td><td>T261</td><td>keys to Rex wait their turn, so fast typing stays in order</td></tr>
 <tr><td>4 Dec</td><td></td><td>segel built from /home/engstrand/projects/segel into Home, beside Hyprland</td></tr>
@@ -766,7 +766,7 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <ul>
 <li>No segel login yet on this laptop, so the segel path of steps 9 to 15 is tested headless and in segel's own suites, not in daily use.<span class=sn></span><span class=sidenote>What was tested and what is still rough: /home/engstrand/guix/docs/segel-overnight.html and /home/engstrand/guix/docs/segel-bombadil.html</span></li>
 <li>segel's Rex leader menu is a hand copy of leader.edn (step 14), so the two can drift.</li>
-<li>keyway's app list names dev.engstrand.Rex but not dev.engstrand.RexPane, the pane windows' class, and it matches classes exactly. So in a pane window keyway uses its base layer, not the terminal one: Cmd+Z sends Ctrl+Z, which suspends the shell's job, where a terminal gets nothing.<span class=sn></span><span class=sidenote>remap.edn lines 20 to 22; keyway's appFor, /home/engstrand/guix/desktop/build/keyway/src/config.zig line 85. Read from the code, not tried, since a try would type into your session.</span></li>
+<li>roder's app list names dev.engstrand.Rex but not dev.engstrand.RexPane, the pane windows' class, and it matches classes exactly. So in a pane window roder uses its base layer, not the terminal one: Cmd+Z sends Ctrl+Z, which suspends the shell's job, where a terminal gets nothing.<span class=sn></span><span class=sidenote>remap.edn lines 20 to 22; roder's appFor, /home/engstrand/guix/desktop/build/roder/src/config.zig line 85. Read from the code, not tried, since a try would type into your session.</span></li>
 <li>T328 is committed but not in Home: a tab from the phone opens bash until <code>make home</code>.</li>
 <li>T319's three Rex findings are open upstream (step 17). Rex is a closed preview, and its API has moved often.</li>
 </ul>
@@ -774,13 +774,13 @@ main     2       e02cea  bbh    b76f94</code></pre>
 </section>
 <section id=whole>
 <h2>The whole picture</h2>
-<p>A shell lives as long as someone holds its pty (1), so a server holds them all (2). That server is Rex: sessions of tabs of blocks, handed out as one view tree, with a copy of each screen (3), spoken to in JSON over a WebSocket, with each screen on a second one (4). Your viewer is a bb hub plus rexg-panes, a window per pane (5, 6). Each window keeps a libghostty grid of cells (7) and trades frames with the hub, whose one loop keeps one map (8). segel, your compositor, places the windows from a Zig half and a Clojure half joined by an event ring (9), shows Rex's tabs as a tabs node (10), and takes requests and gives events on its socket (11). keyway remaps every key first (12). A key goes keyway → segel → rexg-panes → hub → Rex → skal (13); leader keys walk a trie in segel and come back through Rex to the hub (14); a new tab touches every channel (15). The shell edits one line in raw mode (16). The phone speaks the same API over Rex's tailnet node (17). Rex owns the panes, segel the screen, keyway the keys (18). segel's init.clj starts the hub at login (19), and Hyprland stays the way back (20).</p>
+<p>A shell lives as long as someone holds its pty (1), so a server holds them all (2). That server is Rex: sessions of tabs of blocks, handed out as one view tree, with a copy of each screen (3), spoken to in JSON over a WebSocket, with each screen on a second one (4). Your viewer is a bb hub plus rexg-panes, a window per pane (5, 6). Each window keeps a libghostty grid of cells (7) and trades frames with the hub, whose one loop keeps one map (8). segel, your compositor, places the windows from a Zig half and a Clojure half joined by an event ring (9), shows Rex's tabs as a tabs node (10), and takes requests and gives events on its socket (11). roder remaps every key first (12). A key goes roder → segel → rexg-panes → hub → Rex → skal (13); leader keys walk a trie in segel and come back through Rex to the hub (14); a new tab touches every channel (15). The shell edits one line in raw mode (16). The phone speaks the same API over Rex's tailnet node (17). Rex owns the panes, segel the screen, roder the keys (18). segel's init.clj starts the hub at login (19), and Hyprland stays the way back (20).</p>
 <figure>
 <figcaption>Everything on one page, with the channel on each arrow. Red is the one process you built that everything passes through: the hub.</figcaption>
 <svg viewBox='0 0 360 400' role=img aria-label='The whole Rex setup with segel'>
 <defs><marker id=ah3 viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker></defs>
 <g font-size=12 fill='#33302e'>
-<rect x=2 y=8 width=86 height=36 fill=none stroke='#33302e'/><text x=10 y=31>keyway</text>
+<rect x=2 y=8 width=86 height=36 fill=none stroke='#33302e'/><text x=10 y=31>roder</text>
 <line x1=88 y1=20 x2=146 y2=20 stroke='#33302e' marker-end='url(#ah3)'/><text x=94 y=14 font-size=11 fill='#66605c'>keys</text>
 <line x1=148 y1=36 x2=90 y2=36 stroke='#33302e' marker-end='url(#ah3)'/><text x=94 y=54 font-size=11 fill='#66605c'>focus</text>
 <rect x=148 y=4 width=210 height=44 fill=none stroke='#33302e'/><text x=156 y=22>segel</text><text x=156 y=40 fill='#66605c'>wm map, tabs node, trie</text>

@@ -1,13 +1,13 @@
-//! keyway: the M1's key remapper and synthetic input, one process.
-//!   keyway run [-c remap.edn] [--fallback FILE] [--socket PATH] [--owner UID:GID]   the daemon (root)
-//!   keyway sim [-c remap.edn] [--trace] [--time] [FILE]   kanata-sim's format, for the tests
-//!   keyway check [-c remap.edn]          compile the config and report
-//!   keyway key 29:1 46:1 46:0 29:0       synthetic keys, through the remaps
-//!   keyway raw 29:1 ...                  synthetic keys, past the remaps
-//!   keyway chord ctrl+shift+t | type TEXT | focus CLASS | app NAME | state
-//!   keyway move DX DY | click left|right|middle | wheel N | backlight [N|+N|-N]
-//!   keyway grab | ungrab | reload | attach BENCH-DEVICE
-//!   keyway bench [N]                     added latency of the live remapper (root)
+//! roder: the M1's key remapper and synthetic input, one process.
+//!   roder run [-c remap.edn] [--fallback FILE] [--socket PATH] [--owner UID:GID]   the daemon (root)
+//!   roder sim [-c remap.edn] [--trace] [--time] [FILE]   kanata-sim's format, for the tests
+//!   roder check [-c remap.edn]          compile the config and report
+//!   roder key 29:1 46:1 46:0 29:0       synthetic keys, through the remaps
+//!   roder raw 29:1 ...                  synthetic keys, past the remaps
+//!   roder chord ctrl+shift+t | type TEXT | focus CLASS | app NAME | state
+//!   roder move DX DY | click left|right|middle | wheel N | backlight [N|+N|-N]
+//!   roder grab | ungrab | reload | attach BENCH-DEVICE
+//!   roder bench [N]                     added latency of the live remapper (root)
 const std = @import("std");
 const config = @import("config.zig");
 const edn = @import("edn.zig");
@@ -18,7 +18,7 @@ const client = @import("client.zig");
 const bench = @import("bench.zig");
 const sys = @import("sys.zig");
 
-pub const default_config = "/etc/keyway/remap.edn";
+pub const default_config = "/etc/roder/remap.edn";
 
 /// The parsed file and compiled tables are static: one of each per process.
 var doc: edn.Doc = .{ .src = "" };
@@ -40,7 +40,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const args = args_buf[0..argc];
     if (args.len == 0) return usage();
     const cmd = args[0];
-    var path: []const u8 = sys.getenv("KEYWAY_CONFIG") orelse default_config;
+    var path: []const u8 = sys.getenv("RODER_CONFIG") orelse default_config;
     var rest_buf: [64][]const u8 = undefined;
     var rest_len: usize = 0;
     var i: usize = 1;
@@ -95,7 +95,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
         if (tryLoad(path)) |msg| {
             const fb = fallback orelse return fatal("{s}", .{msg});
-            std.debug.print("keyway: {s}; running {s}\n", .{ msg, fb });
+            std.debug.print("roder: {s}; running {s}\n", .{ msg, fb });
             path = fb;
             try load(path);
         }
@@ -150,17 +150,17 @@ fn readFile(path: []const u8, buf: []u8) !usize {
 
 fn usage() void {
     std.debug.print(
-        \\usage: keyway run|sim|check|bench [-c remap.edn] ...
-        \\       keyway key|raw CODE:VALUE ... | chord CHORD | type TEXT | focus CLASS
-        \\       keyway app NAME | state | move DX DY | click BUTTON | wheel N | backlight [N|+N|-N]
-        \\       keyway grab | ungrab | reload
+        \\usage: roder run|sim|check|bench [-c remap.edn] ...
+        \\       roder key|raw CODE:VALUE ... | chord CHORD | type TEXT | focus CLASS
+        \\       roder app NAME | state | move DX DY | click BUTTON | wheel N | backlight [N|+N|-N]
+        \\       roder grab | ungrab | reload
         \\
     , .{});
     std.process.exit(2);
 }
 
 pub fn fatal(comptime fmt: []const u8, args: anytype) error{Fatal} {
-    std.debug.print("keyway: " ++ fmt ++ "\n", args);
+    std.debug.print("roder: " ++ fmt ++ "\n", args);
     std.process.exit(1);
 }
 

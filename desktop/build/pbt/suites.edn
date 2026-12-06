@@ -91,15 +91,15 @@
   :cover {rexg.model #{child-exited close-exited proc-event proc-answer}}
   :budget {:seeds [1 2 3] :trials 150 :max-size 100}}
 
- :keyway-engine
- {:doc "keyway's remapping engine through keyway sim: no key doubled or left down, the escape chord frees everything, plain letters pass"
-  :gen keyway.gens.sequences/gen-input
-  :check keyway.property-test/check
-  :observe keyway.property-test/observe
-  :generators ["desktop/build/keyway/test/keyway/gens/sequences.clj"]
-  :properties ["desktop/build/keyway/test/keyway/property_test.clj"]
+ :roder-engine
+ {:doc "roder's remapping engine through roder sim: no key doubled or left down, the escape chord frees everything, plain letters pass"
+  :gen roder.gens.sequences/gen-input
+  :check roder.property-test/check
+  :observe roder.property-test/observe
+  :generators ["desktop/build/roder/test/roder/gens/sequences.clj"]
+  :properties ["desktop/build/roder/test/roder/property_test.clj"]
   ;; The engine is Zig, outside the harness's coverage; states and transitions
-  ;; come from keyway sim --trace.
+  ;; come from roder sim --trace.
   :cover {}
   :budget {:seeds [1 2 3] :trials 150 :max-size 100}}
 

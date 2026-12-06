@@ -1,5 +1,5 @@
 // -*- mode: quint; -*-
-// keyway's remapping engine (desktop/build/keyway/src/engine.zig) on five
+// roder's remapping engine (desktop/build/roder/src/engine.zig) on five
 // physical keys, enough for every rule remap.edn uses:
 //   T  a tap-hold: tapped it types E, held it is the modifier C (Caps: Esc/Ctrl)
 //   S  a second tap-hold: tap P, hold H (Shift: parenthesis/Shift)
@@ -11,7 +11,7 @@
 // key down when it is pressed and no unmod holds it up. The engine emits only
 // changes, so applications never see a key pressed twice or released unpressed,
 // and once every physical key is up nothing is left down.
-module keyway {
+module roder {
   type Leaf = Up | Pend | Own | Hold | Layer | Unmod
 
   pure val physKeys = Set("T", "S", "M", "X", "A")
@@ -140,7 +140,7 @@ module keyway {
 }
 
 module engine {
-  import keyway.*
+  import roder.*
 
   run capsTapIsEscapeTest = init.then(pressKey("T")).then(releaseKey("T"))
     .expect(out.app == Set() and out.count.get("E") == 0 and not(out.bad))
