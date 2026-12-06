@@ -22,15 +22,15 @@ diff -ru a/rust/bindgen_parameters b/rust/bindgen_parameters
 +--opaque-type ns_common__bindgen_ty_.*
 +
  # enums that appear in indirect function calls should specify a cfi type
- --newtype-enum lru_status
- --with-attribute-custom-enum=lru_status='#[cfi_encoding="10lru_status"]'
+ --newtype-enum fwctl_rpc_scope
+ --with-attribute-custom-enum=fwctl_rpc_scope='#[cfi_encoding="15fwctl_rpc_scope"]'
 diff -ru a/rust/Makefile b/rust/Makefile
 --- a/rust/Makefile
 +++ b/rust/Makefile
-@@ -502,10 +502,12 @@
- bindgen_c_flags_final = $(bindgen_c_flags_lto) -fno-builtin -D__BINDGEN__
- 
- # `--rust-target` points to our minimum supported Rust version.
+@@ -520,10 +520,12 @@
+ # reach. Derive `Zeroable` for those wrappers, so that a struct embedding such
+ # an opaque type (e.g. `spinlock_t` with lockdep) is still `Zeroable`. The
+ # pattern also matches the unformatted output used when `rustfmt` is missing.
 +# Layout tests stay on: they are const assertions that fail the build when
 +# the Rust and C size, alignment or field offsets of a type differ.
  quiet_cmd_bindgen = BINDGEN $@
@@ -40,4 +40,4 @@ diff -ru a/rust/Makefile b/rust/Makefile
 +		--use-core --with-derive-default --ctypes-prefix ffi \
  		--no-debug '.*' --enable-function-attribute-detection \
  		-o $@ -- $(bindgen_c_flags_final) -DMODULE \
- 		$(bindgen_target_cflags) $(bindgen_target_extra)
+ 		$(bindgen_target_cflags) $(bindgen_target_extra); \

@@ -21,9 +21,9 @@
 
 ;; Bump by changing these three and building on guix-builder; tags are listed
 ;; at https://github.com/AsahiLinux/linux/tags.
-(define %version "7.2.15")
+(define %version "7.3.7")
 (define %revision "1")
-(define %hash "0w1kb68ki0fcdg7h9x6qqmbgmw2n2yq8wj1hcicp5gb8dipkk9g3")
+(define %hash "14i1jq6s3fw67b13x0m59w8ics11q7ik0capq18zs3as7xljh476")
 
 (define %kernel-config
   (call-with-input-file
