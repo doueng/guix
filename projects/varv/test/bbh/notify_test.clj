@@ -206,17 +206,20 @@
     (is (seq (notify/unnotified (-> done (assoc-in [:threads "T1" :resolved-at] 5) (assoc-in [:threads "T1" :milestone-seq] 6)) {}))
         "unless it came back")))
 
-(deftest hyprland-dispatchers-are-lua
-  (is (= "hl.dsp.focus({ window = \"pid:42\" })" (notify/focus-dispatch 42)))
-  (is (= "hl.dsp.exec_cmd(\"ghostty -e emacsclient --eval '(f \\\"T1\\\")'\")"
-         (notify/exec-dispatch "ghostty -e emacsclient --eval '(f \"T1\")'"))))
+(deftest vela-forms-are-edn
+  (is (= "(vela.main/focus! 42)" (notify/focus-form "0x2a")))
+  (is (= "(vela.default/spawn! \"sh\" \"-c\" \"ghostty -e tern '(f \\\"T1\\\")'\")"
+         (notify/spawn-form "ghostty -e tern '(f \"T1\")'"))))
 
-(deftest window-pid-walks-up-or-falls-back-to-the-rex-window
-  (let [parent {300 200 200 100 100 1 1 nil}]
-    (is (= 100 (notify/window-pid [{:pid 100 :class "ghostty"}] [300] parent)))
-    (is (= 50 (notify/window-pid [{:pid 50 :class "dev.engstrand.Rex" :focusHistoryID 0}] [300] parent)))
-    (is (= 60 (notify/window-pid [{:pid 60 :class "rexmux" :focusHistoryID 0}] [300] parent)) "or to the rexmux window")
-    (is (nil? (notify/window-pid [{:pid 50 :class "google-chrome"}] [300] parent)))))
+(deftest window-of-walks-up-or-falls-back-to-the-rex-window
+  (let [parent {300 200 200 100 100 1 1 nil}
+        pid-of #(:pid (notify/window-of % [300] parent))]
+    (is (= 100 (pid-of [{:pid 100 :class "ghostty"}])))
+    (is (= 50 (pid-of [{:pid 50 :class "dev.engstrand.Rex" :focusHistoryID 0}])))
+    (is (= 60 (pid-of [{:pid 60 :class "rexmux" :focusHistoryID 0}])) "or to the rexmux window")
+    (is (= "0x3" (:address (notify/window-of [{:address "0x3" :class "dev.engstrand.RexPane" :focusHistoryID 0}] [300] parent)))
+        "vela says no pid: a Rex pane window")
+    (is (nil? (notify/window-of [{:pid 50 :class "google-chrome"}] [300] parent)))))
 
 (deftest a-finish-shows-the-worker-s-last-message-and-waits-a-little-for-it
   (let [done (-> base (assoc-in [:workers "W1"] {:id "W1" :thread "T1" :state :done :started-at 0 :state-at 1000000})
