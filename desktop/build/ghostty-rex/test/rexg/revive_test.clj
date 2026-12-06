@@ -75,14 +75,14 @@
                    (when (and (= :resumed (:kind pane)) (not (:reports pane)) (some (fn [[_ _ outs]] (replaces? outs)) looks))
                      [:silent-program-replaced])))}))
 
-(deftest a-startup-tab-left-in-cljsh-gets-its-command-back
-  ;; cljsh reports itself (OSC 7577), so Rex resumes it, not bash: Rex names it
-  ;; fbb, with argv0 cljsh (T274).
-  (let [cljsh {:pid 5 :name "fbb" :argv0 "cljsh" :cwd "/home/u/proj"}
-        m0 (assoc (model "bash") :shell "/x/bin/cljsh")
-        revive #(second (m/revive m0 0 block % {:child cljsh :foreground cljsh} true))]
+(deftest a-startup-tab-left-in-skal-gets-its-command-back
+  ;; skal reports itself (OSC 7577), so Rex resumes it, not bash: Rex names it
+  ;; fbb, with argv0 skal (T274).
+  (let [skal {:pid 5 :name "fbb" :argv0 "skal" :cwd "/home/u/proj"}
+        m0 (assoc (model "bash") :shell "/x/bin/skal")
+        revive #(second (m/revive m0 0 block % {:child skal :foreground skal} true))]
     (is (replaces? (revive "bbh")) "the bbh tab runs emacs-bbh again")
-    (is (not (replaces? (revive ""))) "any other pane keeps its cljsh")))
+    (is (not (replaces? (revive ""))) "any other pane keeps its skal")))
 
 (deftest the-client-keeps-resumed-programs-and-revives-bare-shells
   (let [r (tc/quick-check 300 (prop/for-all [pane gens/gen-case] (empty? (check pane))) :seed 7577)]

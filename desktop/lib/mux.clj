@@ -58,7 +58,7 @@
 (defn program-names
   "The names a foreground process FG of Rex's process method goes by: its
   executable's :name, and its argv[0] without folders or a login shell's -.
-  cljsh runs as bb with argv[0] cljsh (exec -a), so its name is bb."
+  skal runs as bb with argv[0] skal (exec -a), so its name is bb."
   [fg]
   (let [argv0 (some-> (:argv0 fg) (str/replace #".*/" "") (str/replace #"^-" "") not-empty)]
     (vec (distinct (remove nil? [(:name fg) argv0])))))

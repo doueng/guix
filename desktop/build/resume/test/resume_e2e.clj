@@ -3,7 +3,7 @@
   (rexmux.testserver: its own HOME and socket, never yours) with this
   checkout's desktop/configs/rex/init.lua. Panes run the real launchers and
   reporters: Pi with desktop/pi/agent/extensions/rex-resume.ts on a session
-  file, desktop/bin/jjui on real jjui, cljsh, bbh inbox (the Rex startup bbh
+  file, desktop/bin/jjui on real jjui, skal, bbh inbox (the Rex startup bbh
   tab, which execs Tern) and rex-ssh over stub tern and ssh binaries. Then:
   - a power cut (the server dies first, then its programs): each comes back
     in its pane and directory and reports again, the Inbox in Tern;
@@ -41,9 +41,9 @@
     (p/shell "gcc" "-O2" "-o" path c)
     (fs/delete c)))
 
-(def ^:private cljsh-bin
-  "cljsh's launcher: CLJSH_BIN, else the checkout's bin (T247)."
-  (or (System/getenv "CLJSH_BIN") (str (System/getProperty "user.home") "/projects/cljsh/bin")))
+(def ^:private skal-bin
+  "skal's launcher: SKAL_BIN, else the checkout's bin (T247)."
+  (or (System/getenv "SKAL_BIN") (str (System/getProperty "user.home") "/projects/skal/bin")))
 
 (defn- home!
   "The test HOME: bash's login PATH as Home sets it (stubs first, then this
@@ -64,7 +64,7 @@
     (spit (str conv "/messages.jsonl") "")
     (p/shell {:dir (str root "/jj") :out :string :err :string} "jj" "git" "init")
     (spit (str root "/.bash_profile")
-          (str "export PATH=" stubs ":" checkout "/desktop/bin:" cljsh-bin ":" (System/getenv "PATH") "\n"
+          (str "export PATH=" stubs ":" checkout "/desktop/bin:" skal-bin ":" (System/getenv "PATH") "\n"
                "export BBH_FRONTEND=tern\n"))
     {:proj proj :sess sess :conv conv :jj (str root "/jj")}))
 
@@ -90,7 +90,7 @@
    {:label "jjui" :dir :jj :line (fn [_] "jjui") :want (fn [_] ["jjui"])}
    {:label "inbox" :line (fn [_] "bbh inbox") :want (fn [_] ["bbh" "inbox"])}
    {:label "ssh" :line (fn [_] "rex-ssh guix-builder") :want (fn [_] ["rex-ssh" "guix-builder"])}
-   {:label "cljsh" :line (fn [_] "cljsh") :want (fn [_] ["cljsh"])}])
+   {:label "skal" :line (fn [_] "skal") :want (fn [_] ["skal"])}])
 
 (defn- all-back? [s panes h]
   (every? (fn [{:keys [want block dir]}] (and (= (want h) (trusted s block)) (= dir (cwd s block)))) panes))

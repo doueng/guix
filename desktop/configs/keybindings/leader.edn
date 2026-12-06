@@ -2,8 +2,8 @@
                     ["^pi$" "jkl"]
                     ["^fzf$" "jk"]
                     ["^(bash|zsh)$" "l"]
-                    ;; cljsh (T247) runs as bb; Rex's argv[0] names it.
-                    ["^cljsh$" "l"]]}
+                    ;; skal (T247) runs as bb; Rex's argv[0] names it.
+                    ["^(skal|cljsh)$" "l"]]}
  ;; Where Alt+Space, the local prefix, goes for each window class (T208).
  ;; :pass hands the key to the window, whose own keymap binds it; a chord
  ;; vector is sent instead; :submap opens vela's leader tree for the

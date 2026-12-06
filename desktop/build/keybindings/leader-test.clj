@@ -72,13 +72,13 @@
   (is (= [[:send "ctrl+h"]] (term-nav-with "nvim" "left")))
   (is (= [[:nav "right"]] (term-nav-with "btop" "right"))))
 
-(deftest cljsh-keeps-ctrl-l-by-its-argv0
-  ;; Rex's process method on a live cljsh pane: name bb, argv0 cljsh.
-  (is (= ["bb" "cljsh"] (mux/program-names {:name "bb" :argv0 "cljsh"})))
+(deftest skal-keeps-ctrl-l-by-its-argv0
+  ;; Rex's process method on a live skal pane: name bb, argv0 skal.
+  (is (= ["bb" "skal"] (mux/program-names {:name "bb" :argv0 "skal"})))
   (is (= ["bash"] (mux/program-names {:name "bash" :argv0 "-bash"})) "a login shell's -")
   (is (= [".nvim-real" "nvim"] (mux/program-names {:name ".nvim-real" :argv0 "/home/u/.guix-home/profile/bin/nvim"})))
-  (is (= [[:send "ctrl+l"]] (term-nav-with ["bb" "cljsh"] "right")))
-  (is (= [[:nav "up"]] (term-nav-with ["bb" "cljsh"] "up")) "Ctrl+k stays focus up, as in bash")
+  (is (= [[:send "ctrl+l"]] (term-nav-with ["bb" "skal"] "right")))
+  (is (= [[:nav "up"]] (term-nav-with ["bb" "skal"] "up")) "Ctrl+k stays focus up, as in bash")
   (is (= [[:nav "right"]] (term-nav-with ["bb"] "right")) "other bb programs do not keep it"))
 
 (deftest programs-keep-only-the-keys-they-use

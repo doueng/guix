@@ -1,7 +1,7 @@
 (define-module (engstrand features shell)
   #:use-module (engstrand features packages)
   #:use-module (engstrand packages assets)
-  #:use-module (engstrand packages cljsh)
+  #:use-module (engstrand packages skal)
   #:use-module (engstrand packages fd)
   #:use-module (engstrand packages fzf)
   #:use-module (engstrand packages zoxide)
@@ -13,8 +13,8 @@
 
 (define %shell-home-packages
   (append
-   ;; cljsh (T247, T274) is the interactive terminal shell.
-   (list fzf zoxide fd cljsh)
+   ;; skal (T247, T274) is the interactive terminal shell.
+   (list fzf zoxide fd skal)
    (map specification->package
         '("ripgrep"
           "git"
@@ -34,8 +34,8 @@
                    ;; the login shell, bash, which then finds the launchers
                    ;; there, such as bbh, jjui and rex-ssh.
                    ;; A Rex tab that names no shell, as the phone app's do,
-                   ;; runs this login bash, which starts cljsh (T328).
+                   ;; runs this login bash, which starts skal (T328).
                    (bash-profile
                     (list (plain-file "local-bin.sh"
                                       "export PATH=\"$HOME/.local/bin:$PATH\"\n")
-                          (package-asset "desktop/build/home/rex-cljsh.bash_profile"))))))))
+                          (package-asset "desktop/build/home/rex-skal.bash_profile"))))))))

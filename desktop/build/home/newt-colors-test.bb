@@ -1,13 +1,13 @@
 #!/usr/bin/env bb
 ;; nmtui must open in the desktop's theme, not newt's blue and red (T295).
 ;; The theme is NEWT_COLORS in Home's session env
-;; (modules/engstrand/features/dotfiles.scm), so cljsh, Rex and launchers all
+;; (modules/engstrand/features/dotfiles.scm), so skal, Rex and launchers all
 ;; inherit it. This checks the value's syntax, then runs nmtui in a pty with it
 ;; and fails when newt still paints a blue or red background.
 ;; --live instead takes the value from the installed Home
 ;; (~/.guix-home/setup-environment, or GUIX_HOME_DIR's, such as a make build
 ;; NAME=home result), as a fresh login does, and runs nmtui
-;; through cljsh -c, as a Rex pane does.
+;; through skal -c, as a Rex pane does.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (def live? (some #{"--live"} *command-line-args*))
@@ -43,7 +43,7 @@
     err))
 
 (defn nmtui-screen [v]
-  (let [cmd (if live? "stty rows 24 cols 80; cljsh -c nmtui" "stty rows 24 cols 80; nmtui")
+  (let [cmd (if live? "stty rows 24 cols 80; skal -c nmtui" "stty rows 24 cols 80; nmtui")
         env (-> (into {} (System/getenv)) (assoc "TERM" "xterm-256color") (dissoc "NEWT_COLORS" "NEWT_COLORS_FILE")
                 (cond-> v (assoc "NEWT_COLORS" v)))]
     (:out (p/sh {:env env :in "" :continue true} "timeout" "-s" "KILL" "3" "script" "-qfec" cmd "/dev/null"))))

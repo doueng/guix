@@ -1,10 +1,10 @@
-;; cljsh config (T247): plain Clojure, loaded into the user namespace at start.
-;; Functions from cljsh.api are referred: defalias, defcmd, set-prompt!, sh,
+;; skal config (T247): plain Clojure, loaded into the user namespace at start.
+;; Functions from skal.api are referred: defalias, defcmd, set-prompt!, sh,
 ;; lines, run, getenv, setenv!, ls, ps, df, which, open, from, to, parse, http-get.
 
-;; Your fish aliases (desktop/configs/fish/conf.d/aliases.fish), as in cljsh's
-;; config/init.clj (T276): each runs cljsh's data commands so it returns data,
-;; as ls does: ls -l adds :user :group, which and find are cljsh's too. ^ls,
+;; Your fish aliases (desktop/configs/fish/conf.d/aliases.fish), as in skal's
+;; config/init.clj (T276): each runs skal's data commands so it returns data,
+;; as ls does: ls -l adds :user :group, which and find are skal's too. ^ls,
 ;; ^which, ^tree and ^date are the programs.
 (defalias "ll" "ls -l")
 (defalias "l" "ls -l")
@@ -55,7 +55,7 @@
 ;; ---------------------------------------------------------------------------
 ;; The rest of your fish config (T285): desktop/configs/fish/functions and
 ;; conf.d/aliases.fish. .. and ..., prevd/nextd (Ctrl+O, Tab), !! and !$,
-;; Ctrl+L, z and the prompt are cljsh's own; Ctrl+F is in keymap.edn.
+;; Ctrl+L, z and the prompt are skal's own; Ctrl+F is in keymap.edn.
 
 (require '[babashka.fs :as fs] '[babashka.process :as proc] '[clojure.string :as str])
 
@@ -149,7 +149,7 @@
                              (throw (ex-info "copy_full_path: clipboard does not contain a path" {:exit 1})))))
 
 ;; nvim_resume: Neovim, resuming the project's last session. A defcmd, since
-;; cljsh drops an alias's own VAR=value prefix.
+;; skal drops an alias's own VAR=value prefix.
 (defcmd "nvim_resume" (fn [& args] (run (str "NVIM_RESTORE_LAST_SESSION=1 nvim " (shq args))) nil))
 
 ;; ssh: in a Rex pane, through rex-ssh, so a Rex restart brings it back (T234).
@@ -159,5 +159,5 @@
 
 ;; The prompt is fish's (cell markers, folder in bold magenta) with λ in place
 ;; of its 🐟 (T291). To replace it: (set-prompt! (fn [] (str (cwd) " λ ")))
-;; resolve: a cljsh older than set-prompt-symbol! keeps its 🐟, without an error.
+;; resolve: a skal older than set-prompt-symbol! keeps its 🐟, without an error.
 (when-let [f (resolve 'set-prompt-symbol!)] (f "λ"))

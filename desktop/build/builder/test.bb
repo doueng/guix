@@ -82,7 +82,7 @@
         found (set (bp/checkouts modules))]
     (is (contains? found ["FASTBB_DIR" "fastbb"]))
     (is (contains? found ["TERN_DIR" "editor"]))
-    (is (contains? found ["CLJSH_DIR" "cljsh"]))
+    (is (contains? found ["SKAL_DIR" "skal"]))
     (is (contains? found ["SOCRATIC_DIR" "socratic"]))
     (is (contains? found ["SECOND_BRAIN_DIR" "second-brain"])))
   (let [dir (str (fs/create-temp-dir {:prefix "bp-retarget-"}))]

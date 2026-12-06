@@ -48,10 +48,10 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ul>
 <li><b>Two evaluations.</b> make switch ran guix system build to check the result, then sudo guix system reconfigure evaluated everything again: 21 s each, 18 s of it computing derivations (statprof: profiles and grafts), almost none loading modules.</li>
 <li><b>The checked system was never the activated one.</b> reconfigure saves provenance and build did not, so every switch built a second system (daemon logs: system z9… then 3f… on 2 Dec, n4… then 9p… on 30 Nov; they differ only in provenance.drv). The Shepherd check ran on a system nobody booted.</li>
-<li><b>A race with live checkouts.</b> Both evaluations read ~/guix and ~/projects/{fastbb,editor,cljsh,...} live. On 2 Dec a fastbb file changed between them, so reconfigure built a second fastbb (47 s) and activated a system the check never saw.</li>
+<li><b>A race with live checkouts.</b> Both evaluations read ~/guix and ~/projects/{fastbb,editor,skal,...} live. On 2 Dec a fastbb file changed between them, so reconfigure built a second fastbb (47 s) and activated a system the check never saw.</li>
 <li><b>No-op switches still activated.</b> Today at 22:25 and 22:26 two switches made generations 123 and 124 of the same system 7f2lj429…, each rewriting boot.bin on the ESP.</li>
 <li><b>stale refresh spent 6 s in one glob.</b> The runtime-dir row walked all of /run/user/1000 to find .flatpak/*/tmp: make status went from 8.1 s to 2.5 s.</li>
-<li><b>Local packages</b> build on guix-builder (local --max-jobs=0): Tern 206 s (build 158, tests 48), fastbb 56 s, cljsh 9 s (tests), rexg-render and rexg-panes 1–3 s. Tern embeds fastbb's checkout, so every fastbb change rebuilds both, one after the other (parallel-builds 1).</li>
+<li><b>Local packages</b> build on guix-builder (local --max-jobs=0): Tern 206 s (build 158, tests 48), fastbb 56 s, skal 9 s (tests), rexg-render and rexg-panes 1–3 s. Tern embeds fastbb's checkout, so every fastbb change rebuilds both, one after the other (parallel-builds 1).</li>
 <li>Cheap already: the channels check (≈ 0 s, no pull), system-facts (1.4 s), check-shepherd (0.3 s), copying modules (Guile's cache makes no difference).</li>
 </ul>
 

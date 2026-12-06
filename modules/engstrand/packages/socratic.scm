@@ -1,5 +1,5 @@
 ;; Socratic (T266): a Socratic tutor with FSRS spaced repetition, served to
-;; the phone. Built from the checkout, like second-brain and cljsh: the
+;; the phone. Built from the checkout, like second-brain and skal: the
 ;; server's Clojure, the subjects, and release/, the phone app and parameter
 ;; optimiser that `bb build` compiles there. The optimiser's npm runtime
 ;; (fsrs-rs as WebAssembly and its loader) comes from the npm registry by hash.

@@ -91,7 +91,7 @@
   (let [kids (group-by :ppid ps)]
     (frequencies
      (for [c (get kids pid)
-           n (if (#{"cljsh" "bash" "sh" "zsh"} (:name c))
+           n (if (#{"skal" "bash" "sh" "zsh"} (:name c))
                (or (seq (map :name (get kids (:pid c)))) ["shell"])
                [(:name c)])]
        (str/replace n #"^\.(.*)-real$" "$1")))))

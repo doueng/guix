@@ -120,7 +120,7 @@
     ;; The guix workspace's tabs, in order, so Super+Return E G match 1 2 3.
     (is (= ["shell" "bbh" "jjui"] (map :label (get-in config [:startup :windows]))))
     (is (= ["bbh" "inbox"] (get-in config [:startup :windows 1 :command])) "the bbh tab is the Inbox, in Tern")
-    (is (= "cljsh" (:shell config)) "blocks run cljsh (T274)")
+    (is (= "skal" (:shell config)) "blocks run skal (T274)")
     (doseq [id [:hints/open :pane/scrollback :pane/search :tab/rename :session/rename :session/last
                 :session/project :clipboard/paste :pane/resize-left]]
       (is (contains? registry id) (str id " is in the registry")))

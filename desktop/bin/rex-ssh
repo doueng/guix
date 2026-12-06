@@ -1,5 +1,5 @@
 #!/usr/bin/env bb
-;; ssh, which cljsh's ssh runs, reported to Rex (OSC 7577) when it is
+;; ssh, which skal's ssh runs, reported to Rex (OSC 7577) when it is
 ;; an interactive login, ssh HOST, so that a restart brings the connection
 ;; back; desktop/configs/rex/init.lua lists the hosts it trusts. Any other
 ;; use only execs ssh. The token never goes to ssh, so it never leaves the

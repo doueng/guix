@@ -58,11 +58,11 @@
       (or (:effective_app r) (:app r)) (assoc :app (or (:effective_app r) (:app r)))
       (not (rank (:state r))) (assoc :state "idle"))))
 
-(def shells #{"bash" "fish" "zsh" "sh" "dash" "ksh" "mksh" "tcsh" "csh" "nu" "elvish" "xonsh" "ash" "cljsh"})
+(def shells #{"bash" "fish" "zsh" "sh" "dash" "ksh" "mksh" "tcsh" "csh" "nu" "elvish" "xonsh" "ash" "skal" "cljsh"})
 
 (defn shell?
   "Whether process P (a block process's :foreground or :child) is a shell, by
-  its name or by its argv0: cljsh (T274) runs as fbb or bb with argv0 cljsh."
+  its name or by its argv0: skal (T274) runs as fbb or bb with argv0 skal."
   [{:keys [name argv0]}]
   (boolean (some #(shells (str/replace (str (last (str/split (str %) #"/"))) #"^-" "")) [name argv0])))
 

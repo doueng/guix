@@ -1,18 +1,18 @@
 (ns rexg.shell-verify
-  "Every new Rex tab and pane runs cljsh (T328), on the hidden test display
+  "Every new Rex tab and pane runs skal (T328), on the hidden test display
   (test-display, a headless sway) against a throwaway Rex server whose HOME
   has the login profile Guix Home ships: its PATH, then
-  desktop/build/home/rex-cljsh.bash_profile, which modules/engstrand/features/
+  desktop/build/home/rex-skal.bash_profile, which modules/engstrand/features/
   shell.scm adds to ~/.bash_profile.
 
   Rex starts a tab that asks for no shell in the account's login shell, bash,
-  whatever its $SHELL says; ghostty-rex asks for its :shell, cljsh, but the
+  whatever its $SHELL says; ghostty-rex asks for its :shell, skal, but the
   Rex phone app, rex new and rex api do not. Checks, with the shipped config's
   windows-mode hub on the display: the startup shell tab, a new tab (Alt+Space
   t n, rex -C ghostty-rex do mx.leader.t_n), a split (Alt+Space w v), a tab
   that rex api's session.new_window opens in the shown session without a
   shell, as the phone app does, and which the hub opens a window for, and a
-  session that rex new makes, each run cljsh.
+  session that rex new makes, each run skal.
 
     bb verify:shell [--keep]"
   (:require [babashka.fs :as fs]
@@ -50,7 +50,7 @@
 (defn- blocks [s sid]
   (set (keep :block_id (tree-seq coll? seq (:windows (api s "session.view" {:session_id sid}))))))
 (defn- program
-  "The program in BLOCK's foreground as a person names it: cljsh by its
+  "The program in BLOCK's foreground as a person names it: skal by its
   argv0, since Rex's name for it is fbb."
   [s sid block]
   (names/program (:foreground (api s "block.method" {:session_id sid :block_id block :method "process"}))))
@@ -60,14 +60,14 @@
     (vec (for [n (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) t) :when (= class (:app_id n))]
            (:name n)))))
 
-(def fragment (str (fs/path checkout "desktop" "build" "home" "rex-cljsh.bash_profile")))
+(def fragment (str (fs/path checkout "desktop" "build" "home" "rex-skal.bash_profile")))
 
 (defn home-profile!
   "Server S's HOME gets the login profile Home ships: PATH with the stubs and
-  the Home profile's bin (where cljsh is), then the Rex fragment when this
+  the Home profile's bin (where skal is), then the Rex fragment when this
   checkout has it."
   [s]
-  (let [bin (str (fs/parent (fs/which "cljsh")))]
+  (let [bin (str (fs/parent (fs/which "skal")))]
     (spit (str (fs/path (:root s) ".bash_profile"))
           (str "export PATH=" (:path-prepend s) ":" bin ":$PATH\n"
                (when (fs/exists? fragment) (slurp fragment))))))
@@ -77,9 +77,9 @@
   [s sid before]
   (wait-for 10000 #(first (remove before (blocks s sid)))))
 
-(defn- runs-cljsh! [what s sid block]
-  (check! (str what " runs cljsh")
-          (and block (wait-for 15000 #(= "cljsh" (program s sid block))))
+(defn- runs-skal! [what s sid block]
+  (check! (str what " runs skal")
+          (and block (wait-for 15000 #(= "skal" (program s sid block))))
           (when block (str "runs " (try (program s sid block) (catch Exception e (ex-message e)))))))
 
 (defn run! [root]
@@ -102,30 +102,30 @@
         hub (p/process {:out (str root "/hub.out") :err (str root "/hub.out")}
                        "test-display" "--name" display "exec" "--" "dbus-run-session" "--" hub-sh)
         do! (fn [& args] (apply ts/rex! s "-C" "ghostty-rex" "do" args))]
-    (check! (str "the shipped config's :shell is cljsh") (= "cljsh" (:shell shipped)) (pr-str (:shell shipped)))
+    (check! (str "the shipped config's :shell is skal") (= "skal" (:shell shipped)) (pr-str (:shell shipped)))
     (try
       (let [sid (:session_id (wait-for 20000 #(session s "main")))
             _ (check! "the hub makes the startup session" sid)
             _ (wait-for 20000 #(= 3 (count (windows))))
             first-tab (get-in (api s "session.view" {:session_id sid}) [:windows 0 :focused_block_id])]
-        (runs-cljsh! "the startup shell tab" s sid first-tab)
+        (runs-skal! "the startup shell tab" s sid first-tab)
         (let [before (blocks s sid)]
           (do! "mx.leader.t_n")
-          (runs-cljsh! "a new tab (Alt+Space t n)" s sid (new-block s sid before)))
+          (runs-skal! "a new tab (Alt+Space t n)" s sid (new-block s sid before)))
         (let [before (blocks s sid)]
           (do! "mx.leader.w_v")
-          (runs-cljsh! "a split (Alt+Space w v)" s sid (new-block s sid before)))
+          (runs-skal! "a split (Alt+Space w v)" s sid (new-block s sid before)))
         (let [before (blocks s sid)
               n (count (windows))]
           ;; As the Rex phone app opens a tab: a shell block with no options.
           (api s "session.new_window" {:session_id sid :label "phone"
                                         :layout {:block {:flavor "com.superlogical.terminal.shell"}}})
-          (runs-cljsh! "a tab rex api opens with no shell, as the phone app does" s sid (new-block s sid before))
+          (runs-skal! "a tab rex api opens with no shell, as the phone app does" s sid (new-block s sid before))
           (check! "the hub opens a window for it" (wait-for 10000 #(> (count (windows)) n)) (pr-str (windows))))
         (in-display "grim" (str root "/tabs.png"))
         (let [{:keys [out]} (ts/rex! s "new" "cli" "--json")
               sid2 (:session_id (json/parse-string out true))]
-          (runs-cljsh! "a session rex new makes" s sid2 (first (blocks s sid2)))))
+          (runs-skal! "a session rex new makes" s sid2 (first (blocks s sid2)))))
       (finally
         (p/destroy-tree hub)
         (in-display "pkill" "-f" "rexg-panes --open")

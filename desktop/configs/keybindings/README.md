@@ -22,7 +22,7 @@
 | Rex terminal window | Ghostty class `dev.engstrand.Rex` | `desktop/bin/mux-terminal`, `desktop/bin/ghostty-rex` |
 | IntelliJ commands | Its native keymap; the palette lists its actions | IntelliJ, `leader.edn`'s `:idea`, `palette.edn` |
 | Web pages | Vimium normal mode and ? help | Vimium extension |
-| Line editing | Native Ctrl and Alt keys | The shell (cljsh or bash) and the focused application |
+| Line editing | Native Ctrl and Alt keys | The shell (skal or bash) and the focused application |
 
 Caps+Alt provides Ctrl+Alt without reaching for the bottom-left Ctrl key.
 Plain Alt letters belong to applications, not vela. There are three exceptions. Alt+Space is the local prefix. Alt+W closes a window everywhere. Alt+1..0 focus workspaces 1 to 10 and Alt+Shift+1..0 move the window there, by request, since Cmd+1..9 already switch tabs. Applications lose Alt and Alt+Shift digits: Chrome's Alt+1..9 tab keys, Ghostty's goto_tab, and IntelliJ's Alt+1..9 tool windows (Goto Action remains).
@@ -102,7 +102,7 @@ Run `keyleader --check` to validate the table. `make test ONLY=keybindings` also
 
 ### Focus falls through to the next layer
 
-Ctrl+h/j/k/l is the same move everywhere. In a Rex pane, keyleader term-nav forwards the key when the foreground program keeps it under `leader.edn`'s `:terminal :keeps`, and moves between panes otherwise. Vim and Neovim keep all four keys. Pi keeps Ctrl+j/k/l, fzf keeps Ctrl+j/k for its selection, and bash, zsh and cljsh keep Ctrl+l to clear the screen. Use Alt+Space w h/j/k/l to leave such a pane directly.
+Ctrl+h/j/k/l is the same move everywhere. In a Rex pane, keyleader term-nav forwards the key when the foreground program keeps it under `leader.edn`'s `:terminal :keeps`, and moves between panes otherwise. Vim and Neovim keep all four keys. Pi keeps Ctrl+j/k/l, fzf keeps Ctrl+j/k for its selection, and bash, zsh and skal keep Ctrl+l to clear the screen. Use Alt+Space w h/j/k/l to leave such a pane directly.
 Ctrl+k is therefore focus, not kill-line, at a shell prompt.
 At Rex's edge, or from a zoomed pane, focus continues to the next vela window. Ctrl+h no longer acts as Backspace in shells.
 Alt+Space w H/J/K/L resize Rex panes.

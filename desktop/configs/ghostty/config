@@ -12,8 +12,8 @@ cursor-style = underline
 cursor-style-blink = false
 mouse-hide-while-typing = true
 
-# cljsh (T274).
-command = cljsh
+# skal (T274).
+command = skal
 shell-integration = none
 shell-integration-features = no-cursor,no-sudo
 

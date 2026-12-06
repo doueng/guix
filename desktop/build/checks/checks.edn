@@ -35,19 +35,19 @@
    :paths ["desktop/build/home/chrome-fonts.conf" "desktop/build/home/chrome-fonts-test.bb"]
    :checks ["bb desktop/build/home/chrome-fonts-test.bb"]}
   {:name "nmtui theme"
-   ;; NEWT_COLORS in Home's session env themes nmtui from cljsh, Rex and launchers (T295).
+   ;; NEWT_COLORS in Home's session env themes nmtui from skal, Rex and launchers (T295).
    :paths ["modules/engstrand/features/dotfiles.scm" "desktop/build/home/newt-colors-test.bb"]
    :checks ["bb desktop/build/home/newt-colors-test.bb"]
-   ;; Live: the installed Home's value, through cljsh -c nmtui; needs make home.
+   ;; Live: the installed Home's value, through skal -c nmtui; needs make home.
    :slow ["bb desktop/build/home/newt-colors-test.bb --live"]}
-  {:name "rex cljsh"
+  {:name "rex skal"
    ;; A Rex tab that names no shell (the phone app, rex new, rex api) starts
-   ;; the login bash, whose profile runs cljsh (T328).
-   :paths ["desktop/build/home/rex-cljsh.bash_profile" "desktop/build/home/rex-cljsh-test.bb"
+   ;; the login bash, whose profile runs skal (T328).
+   :paths ["desktop/build/home/rex-skal.bash_profile" "desktop/build/home/rex-skal-test.bb"
            "modules/engstrand/features/shell.scm" "desktop/build/ghostty-rex/test/rexg/shell_verify.clj"]
-   :checks ["make lint" "bb desktop/build/home/rex-cljsh-test.bb"]
+   :checks ["make lint" "bb desktop/build/home/rex-skal-test.bb"]
    ;; The client on the hidden display; and the installed Home, after make home.
-   :slow ["cd desktop/build/ghostty-rex && bb verify:shell" "bb desktop/build/home/rex-cljsh-test.bb --live"]}
+   :slow ["cd desktop/build/ghostty-rex && bb verify:shell" "bb desktop/build/home/rex-skal-test.bb --live"]}
   {:name "home shepherd check"
    :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm" "modules/engstrand/features/desktop.scm"]
    :checks ["make lint" "bb desktop/build/home/check-shepherd.bb ~/.guix-home"

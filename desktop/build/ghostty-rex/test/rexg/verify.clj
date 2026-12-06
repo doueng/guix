@@ -95,7 +95,7 @@
 (defn- view [s sid] (api s "session.view" {:session_id sid}))
 (defn- foreground
   "The program in BLOCK's foreground as a person names it (rexg.names/program):
-  cljsh by its argv0, since Rex's name for it is fbb (T274)."
+  skal by its argv0, since Rex's name for it is fbb (T274)."
   [s sid block]
   (names/program (:foreground (api s "block.method" {:session_id sid :block_id block :method "process"}))))
 (defn- capture [s sid block] (:out (ts/rex! s "capture" "-s" sid "-b" block "--trim")))
@@ -669,8 +669,8 @@
           (Thread/sleep 1500)
           (let [screens (for [i (range (count (:windows v2))) b (tab-blocks i)] (capture s2 sid b))]
             (check! "after a reboot no tab shows a typed exec line (T210)"
-                    (not-any? #(re-find #"exec \S*(bash|cljsh)" %) screens)
-                    (some #(re-find #".*exec \S*(bash|cljsh).*" %) screens)))
+                    (not-any? #(re-find #"exec \S*(bash|skal)" %) screens)
+                    (some #(re-find #".*exec \S*(bash|skal).*" %) screens)))
           (Thread/sleep 1000)
           (shot! root "06-restored")
           (let [s3 (switch-checks! s2 root sid)]

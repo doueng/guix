@@ -321,7 +321,7 @@
         (in-display "swaymsg" "[title=\"^1 \"] focus")
         (Thread/sleep 500)
         (let [shell (:block (first ts))]
-          ;; printf runs alike in cljsh (the shipped shell, T274), fish and bash, and
+          ;; printf runs alike in skal (the shipped shell, T274), fish and bash, and
           ;; only its output holds win-42.
           (keys! "printf win-%s%s 4 2" [:key "Return"])
           (check! "typing in a window reaches its pane" (wait-for 5000 #(str/includes? (capture s sid shell) "win-42"))

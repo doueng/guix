@@ -23,11 +23,11 @@
  :leader-prefix ["alt+space"]
  ;; Bare Ctrl+h/j/k/l through keyleader term-nav, through Vim and pi.
  :term-nav true
- ;; The shell every block this client makes runs: cljsh (T274). REXG_SHELL=bash
+ ;; The shell every block this client makes runs: skal (T274). REXG_SHELL=bash
  ;; ghostty-rex, or "bash" here, falls back to bash. Without one Rex starts the
  ;; login shell, bash, whatever $SHELL says; a tab of the phone app, rex new or
- ;; rex api gets cljsh from desktop/build/home/rex-cljsh.bash_profile (T328).
- :shell "cljsh"
+ ;; rex api gets skal from desktop/build/home/rex-skal.bash_profile (T328).
+ :shell "skal"
  ;; The session shown, made when the server lacks it. Super+Return, E and G
  ;; pick its tabs 1, 2 and 3 (mux-tab N).
  :startup {:label "main"

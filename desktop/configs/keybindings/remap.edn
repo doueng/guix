@@ -52,7 +52,7 @@
         :t [:app {:terminal :none} [:unmod :meta :lctl :t]]
         :r [:unmod :meta :lctl :r]
         ;; Shells ignore Shift+Home, so terminals delete to the line start with Ctrl+U,
-        ;; which cljsh, bash and Pi share.
+        ;; which skal, bash and Pi share.
         :bspc [:app {:terminal [:unmod :meta :lctl :u]}
                [:macro [:unmod :meta :lsft :home] 40 [:unmod :meta :bspc]]]
         :1 [:unmod :meta :lctl :1]

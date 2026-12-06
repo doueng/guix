@@ -5,7 +5,7 @@
   #:use-module (guix packages))
 
 ;; fastbb (T249), the Babashka replacement. It is built from its checkout,
-;; like cljsh: its own guix.scm defines the package (a static aarch64 Zig
+;; like skal: its own guix.scm defines the package (a static aarch64 Zig
 ;; build), so the recipe lives with the code it builds.
 (define-public fastbb (checkout-package "fastbb" (checkout-dir "FASTBB_DIR" "fastbb")))
 
@@ -35,7 +35,7 @@ scripting runtime.")
     (home-page "file:///home/engstrand/guix/desktop/build/fastbb")
     (license #f)))
 
-;; The bb that Home's profile and cljsh run. Babashka is off the profiles;
+;; The bb that Home's profile and skal run. Babashka is off the profiles;
 ;; (engstrand packages babashka) stays only as the oracle of
 ;; fastbb's own checks and for the builder machine.
 (define-public %bb fastbb-bb)

@@ -23,7 +23,7 @@
       ;; certificate checks (T219). Only ghostty-rex and rex-restart start it,
       ;; with the whole session env.
       ("REX_AUTOSTART" . "false")
-      ;; nmtui's theme. In the session env, not fish's conf.d, so cljsh, Rex
+      ;; nmtui's theme. In the session env, not fish's conf.d, so skal, Rex
       ;; and launchers see it too (T295). Newt takes slang colour names, not
       ;; lightcyan or lightblue, and ignores NEWT_COLORS_FILE;
       ;; desktop/build/home/newt-colors-test.bb checks it.

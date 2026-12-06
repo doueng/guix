@@ -4,7 +4,7 @@
   ["vela" "Ctrl+Alt chords, the Alt+Space leader trees and the remaining Super (Cmd) chords. It sees window classes, not the program inside a terminal."]
   ["Ghostty" "Its own bindings and defaults, such as Ctrl+minus for the font size. Everything else goes to the program, or in the Rex window (class dev.engstrand.Rex) to the ghostty-rex client."]
   ["Rex (ghostty-rex)" "The Alt+Space prefix, Ctrl+digits and bare Ctrl+h/j/k/l. It forwards those four to a program that keeps them under leader.edn's :terminal :keeps."]
-  ["Program" "Tern, cljsh or Pi. Ctrl+h/j/k/l reach it only when it keeps them; otherwise keyleader nav asks Rex to focus the next pane and, at the layout's edge, focuses the next vela window."]]
+  ["Program" "Tern, skal or Pi. Ctrl+h/j/k/l reach it only when it keeps them; otherwise keyleader nav asks Rex to focus the next pane and, at the layout's edge, focuses the next vela window."]]
 
  :philosophy-intro
  "Doom Emacs organises commands under one leader with mnemonic groups, shows which-key after a pause, and gives the most frequent commands single keys. This setup applies that grammar beyond Emacs. Each context enters the leader its own way, and the keys after the leader mean the same thing everywhere. The table records where each Doom principle holds and where it bends."
