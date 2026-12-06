@@ -34,8 +34,8 @@ first run creates a venv in ~/.cache/segel-netem with hegeltest and pytest.
 ## Network paths
 
 segel listens on two Unix sockets: Wayland and IPC ($SEGEL_SOCKET, which
-`segel ctl`, desktop/lib/segel_ipc.clj and rexg use). Remote traffic reaches them
-through a relay (Rex over Tailscale into rexg, waypipe for Wayland), so the
+`segel ctl`, desktop/lib/segel_ipc.clj and brygga use). Remote traffic reaches them
+through a relay (Rex over Tailscale into brygga, waypipe for Wayland), so the
 harness puts a relay with an impaired link in front of each:
 
 - `shaper` (default): a userspace proxy applying the netem profile to the

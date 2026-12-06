@@ -20,7 +20,7 @@
       ("UV_SYSTEM_CERTS" . "1")
       ;; A rex command finding no server starts one with Rex's allowlist of
       ;; the env, without SSL_CERT_FILE, so git and jj in its panes failed
-      ;; certificate checks (T219). Only ghostty-rex and rex-restart start it,
+      ;; certificate checks (T219). Only brygga and rex-restart start it,
       ;; with the whole session env.
       ("REX_AUTOSTART" . "false")
       ;; nmtui's theme. In the session env, not fish's conf.d, so skal, Rex

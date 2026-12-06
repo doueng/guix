@@ -5,7 +5,7 @@
 1. Run `bb desktop/stow-home` from the repository root.
 2. Save `~/.config/segel/init.clj` (Super+Comma opens it) if segel's bindings changed; segel reloads it on save.
 3. Reload Ghostty's configuration with Ctrl+Alt+Shift+R.
-4. Reload the ghostty-rex client with `make refresh`.
+4. Reload the brygga client with `make refresh`.
 
 A change to `remap.edn` needs `roder reload`.
 
@@ -16,7 +16,7 @@ A change to `remap.edn` needs `roder reload`.
 3. Run `make test ONLY=keybindings`.
 4. Run `bb desktop/stow-home` if the change added a file, then `make refresh`.
 
-The ghostty-rex leader, the desktop hints, and the palette, including its IntelliJ rows, read `leader.edn` at run time.
+The brygga leader, the desktop hints, and the palette, including its IntelliJ rows, read `leader.edn` at run time.
 
 ## Add a direct desktop shortcut
 
@@ -58,6 +58,6 @@ Vimium cannot run on Chrome internal pages or the Chrome Web Store.
 
 Run `make test ONLY=keybindings` for the generated files and the leader, palette, hint and keylog tests.
 Run `ghostty +validate-config` after Ghostty changes.
-Run `cd desktop/build/ghostty-rex && bb verify:hints` to check segel's window hints over Rex panes in a nested segel on the hidden display (`test/rexg/nested_segel.clj` starts one for any test).
+Run `cd desktop/build/brygga && bb verify:hints` to check segel's window hints over Rex panes in a nested segel on the hidden display (`test/brygga/nested_segel.clj` starts one for any test).
 
 `desktop/build/keybindings/decisions.tsv` records this implementation's decisions and verification gaps.

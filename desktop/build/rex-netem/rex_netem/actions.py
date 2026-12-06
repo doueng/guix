@@ -48,7 +48,7 @@ def pane_options(log):
 
 class Client:
     """One Rex client: a control connection and a stream per pane it shows.
-    A laptop claims what it shows (take) at its window's size, as ghostty-rex
+    A laptop claims what it shows (take) at its window's size, as brygga
     does after every connect (T248); a phone asks in line (request) at its
     size, as the Rex app does; a cli client only types."""
 

@@ -358,7 +358,7 @@
 
 (defn pick-app
   "The one connected app among CLIENTS (client ls's rows), by label. An app
-  may hold several connections from one process, as ghostty-rex's control
+  may hold several connections from one process, as brygga's control
   and events connections: they count as one app, driven through the
   connection labelled with the app's name."
   [clients]

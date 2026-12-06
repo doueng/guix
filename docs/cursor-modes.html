@@ -48,7 +48,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ul>
 <li><b>Ghostty</b> already had <code>cursor-style = underline</code>, and shell integration's cursor feature is off (<code>no-cursor</code>), so shapes that programs request win. No change.</li>
 <li><b>Herdr</b> passes both the shape and the visibility through. I checked this with screenshots on the hidden display. No change.</li>
-<li><b>ghostty-rex</b> (rexg-render) handled the underscore and DECTCEM, but the Quint model and the Bombadil spec found five cursor bugs, now fixed. They included a frame that mixed an old cursor with a new overlay, a cursor that vanished until the pane printed something, and a stale cursor after a tab switch. See /home/engstrand/guix/docs/ghostty-rex.html, section The cursor.</li>
+<li><b>brygga</b> (brygga-render) handled the underscore and DECTCEM, but the Quint model and the Bombadil spec found five cursor bugs, now fixed. They included a frame that mixed an old cursor with a new overlay, a cursor that vanished until the pane printed something, and a stale cursor after a tab switch. See /home/engstrand/guix/docs/brygga.html, section The cursor.</li>
 </ul>
 
 <h2>The o bug (W301)</h2>
@@ -59,17 +59,17 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2>Checks</h2>
 <ul>
-<li>A Quint model of the cursor across programs, panes, tabs, replays and overlays: desktop/build/ghostty-rex/verify/quint/cursor.qnt. It runs in make test, and make verify model-checks it.</li>
-<li>A Bombadil spec drives a real ghostty-rex with modal panes and fish switching modes, and judges every frame: desktop/build/ghostty-rex/test/bombadil/cursor.ts. It runs in make verify, or alone with bb bombadil:cursor.</li>
+<li>A Quint model of the cursor across programs, panes, tabs, replays and overlays: desktop/build/brygga/verify/quint/cursor.qnt. It runs in make test, and make verify model-checks it.</li>
+<li>A Bombadil spec drives a real brygga with modal panes and fish switching modes, and judges every frame: desktop/build/brygga/test/bombadil/cursor.ts. It runs in make verify, or alone with bb bombadil:cursor.</li>
 <li>An ERT test, desktop/build/doom/cursor-test.el, runs cursor.el with Doom's evil and checks that each way into insert state hides the cursor without post-command-hook, and that Escape shows it again (make test, rule doom cursor).</li>
-<li>The Bombadil spec has a fourth tab with terminal Emacs, evil and cursor.el (desktop/build/ghostty-rex/test/rexg/emacs-cursor.el). It redisplays inside each command, and a strict rule says no frame shows Emacs's insert state with a cursor. It fails within seconds on the old code. The spec's title and status-line patterns had gone stale after T210, so before W301 it saw no mode and its frame rules never applied. They match the screen again.</li>
+<li>The Bombadil spec has a fourth tab with terminal Emacs, evil and cursor.el (desktop/build/brygga/test/brygga/emacs-cursor.el). It redisplays inside each command, and a strict rule says no frame shows Emacs's insert state with a cursor. It fails within seconds on the old code. The spec's title and status-line patterns had gone stale after T210, so before W301 it saw no mode and its frame rules never applied. They match the screen again.</li>
 <li>Screenshots of both modes for Doom in a terminal and in the GUI, fish, Neovim, Herdr and Rex are in the run's evidence directory:<br> /home/engstrand/.local/state/bbh/workflows/20261124-162923-828-change/evidence/shots </li>
 <li>make lint and make test pass. The keybindings check failed because the kanata simulator, built under guix shell, has no runpath to libgcc_s.so.1. desktop/build/keybindings/kanata-check.bb now runs it with gcc-toolchain's lib (W301).</li>
 </ul>
 
 <h2>What to reload</h2>
 <ul>
-<li><b>rexg-render</b> is a Guix package, so it needs <code>make home</code> (no sudo). After that, <code>make refresh</code> restarts the ghostty-rex client.</li>
+<li><b>brygga-render</b> is a Guix package, so it needs <code>make home</code> (no sudo). After that, <code>make refresh</code> restarts the brygga client.</li>
 <li><b>Doom</b>: reload the config (M-x <code>eng/reload-config</code>) or restart Emacs. <b>Neovim</b>: restart it.</li>
 <li><b>fish</b>: new shells pick it up. In an open shell, run <code>exec fish</code>.</li>
 <li><b>vimium-cljs</b>: <code>make refresh</code> reloads the extension. Pages that are already open need a reload.</li>

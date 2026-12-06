@@ -2,7 +2,7 @@
   "A Chrome window as a Rex pane (T240). The pane runs this program, which
   owns one window of the person's Chrome through the ext-reload helper
   (desktop/bin/ext-reload, its op window-open, windows, window-focus and
-  window-close): it opens or adopts the window, writes a claim the ghostty-rex
+  window-close): it opens or adopts the window, writes a claim the brygga
   windows hub reads to put that window where the pane's window goes, titles
   the pane with the page, and keeps the window's URLs in a state file that
   `rex-chrome --resume FILE` opens again after a Rex restart or a reboot

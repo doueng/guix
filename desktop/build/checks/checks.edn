@@ -44,10 +44,10 @@
    ;; A Rex tab that names no shell (the phone app, rex new, rex api) starts
    ;; the login bash, whose profile runs skal (T328).
    :paths ["desktop/build/home/rex-skal.bash_profile" "desktop/build/home/rex-skal-test.bb"
-           "modules/engstrand/features/shell.scm" "desktop/build/ghostty-rex/test/rexg/shell_verify.clj"]
+           "modules/engstrand/features/shell.scm" "desktop/build/brygga/test/brygga/shell_verify.clj"]
    :checks ["make lint" "bb desktop/build/home/rex-skal-test.bb"]
    ;; The client on the hidden display; and the installed Home, after make home.
-   :slow ["cd desktop/build/ghostty-rex && bb verify:shell" "bb desktop/build/home/rex-skal-test.bb --live"]}
+   :slow ["cd desktop/build/brygga && bb verify:shell" "bb desktop/build/home/rex-skal-test.bb --live"]}
   {:name "home shepherd check"
    :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm" "modules/engstrand/features/desktop.scm"]
    :checks ["make lint" "bb desktop/build/home/check-shepherd.bb ~/.guix-home"
@@ -96,7 +96,7 @@
    :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**"
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean"]
    :checks ["make lint" "bb desktop/build/stale/test.bb" "bb desktop/build/stale/rex-restart-test.bb" "bb desktop/build/stale/rex-autostart-test.bb"]
-   :slow ["cd desktop/build/ghostty-rex && bb verify:panes-reload"]}
+   :slow ["cd desktop/build/brygga && bb verify:panes-reload"]}
   {:name "snabb"
    :paths ["desktop/build/snabb/**" "modules/engstrand/packages/snabb.scm"]
    :checks ["make lint"]
@@ -133,23 +133,23 @@
           "cd desktop/build/chrome/vimium-cljs && bb backdrop"]}
   {:name "rexmux"
    :paths ["desktop/build/rexmux/**" "modules/engstrand/packages/rex.scm" "modules/engstrand/packages/quint.scm" "desktop/build/quint/src/**"
-           "desktop/configs/ghostty-rex/config.edn"]
+           "desktop/configs/brygga/config.edn"]
    :checks ["make lint" "cd desktop/build/rexmux && bb test" "cd desktop/build/rexmux && bb verify:quint"]
    :slow ["cd desktop/build/rexmux && bb verify:quint-mc" "cd desktop/build/rexmux && bb test:live"]}
-  {:name "ghostty-rex"
-   :paths ["desktop/build/ghostty-rex/**" "desktop/bin/ghostty-rex" "desktop/configs/ghostty-rex/**"
+  {:name "brygga"
+   :paths ["desktop/build/brygga/**" "desktop/bin/brygga" "desktop/configs/brygga/**"
            "modules/engstrand/packages/ghostty.scm" "modules/engstrand/features/terminal-mux.scm"
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj"
            "desktop/build/rexmux/sidecar/**" "desktop/lib/obs/span.clj"]
-   :checks ["make lint" "cd desktop/build/ghostty-rex && bb test" "cd desktop/build/ghostty-rex && bb gfx-check" "cd desktop/build/rexmux && bb test"
-            "cd desktop/build/ghostty-rex && bb verify:quint" "cd desktop/build/ghostty-rex && bb verify:reconnect"]
-   :slow ["cd desktop/build/ghostty-rex && bb verify" "cd desktop/build/ghostty-rex && bb verify:chrome"
-          "cd desktop/build/ghostty-rex && bb verify:quint-mc"
-          "cd desktop/build/ghostty-rex && bb verify:panes" "cd desktop/build/ghostty-rex && bb compare:panes"
-          "cd desktop/build/ghostty-rex && bb verify:owner" "cd desktop/build/ghostty-rex && bb verify:placement"
-          "cd desktop/build/ghostty-rex && bb verify:tabkeys" "cd desktop/build/ghostty-rex && bb verify:panes-reload"
-          "cd desktop/build/ghostty-rex && bb verify:hints"
-          "cd desktop/build/ghostty-rex && bb verify:tailnet"
+   :checks ["make lint" "cd desktop/build/brygga && bb test" "cd desktop/build/brygga && bb gfx-check" "cd desktop/build/rexmux && bb test"
+            "cd desktop/build/brygga && bb verify:quint" "cd desktop/build/brygga && bb verify:reconnect"]
+   :slow ["cd desktop/build/brygga && bb verify" "cd desktop/build/brygga && bb verify:chrome"
+          "cd desktop/build/brygga && bb verify:quint-mc"
+          "cd desktop/build/brygga && bb verify:panes" "cd desktop/build/brygga && bb compare:panes"
+          "cd desktop/build/brygga && bb verify:owner" "cd desktop/build/brygga && bb verify:placement"
+          "cd desktop/build/brygga && bb verify:tabkeys" "cd desktop/build/brygga && bb verify:panes-reload"
+          "cd desktop/build/brygga && bb verify:hints"
+          "cd desktop/build/brygga && bb verify:tailnet"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
   ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the
   ;; launchers and the trust rules, against a throwaway Rex server.
@@ -167,7 +167,7 @@
    :checks ["make lint" "cd desktop/build/rex-chrome && bb test"]
    :slow ["cd desktop/build/rex-chrome && bb e2e"
           "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"
-          "cd desktop/build/ghostty-rex && bb verify:chrome"]}
+          "cd desktop/build/brygga && bb verify:chrome"]}
   {:name "view"
    :paths ["desktop/bin/view" "desktop/build/view/**" "modules/engstrand/features/view.scm"]
    :checks ["make lint" "bb desktop/build/view/test.bb"]}
@@ -191,7 +191,7 @@
    :slow ["bb desktop/build/hex/check-transcribe.bb"]}
   {:name "keybindings"
    :paths ["desktop/build/keybindings/**" "desktop/lib/**"
-           "desktop/configs/{keybindings,vimium,ghostty,ghostty-rex}/**" "desktop/pi/agent/skills/keybindings/**"
+           "desktop/configs/{keybindings,vimium,ghostty,brygga}/**" "desktop/pi/agent/skills/keybindings/**"
            "desktop/bin/{keyleader,keyguide,keylog,palette,winhint}" "desktop/build/checks/common.clj"]
    :checks ["bb desktop/build/keybindings/check.bb"]}
   ;; Cmd+F inside Ghostty (T273): picking a Tern buffer and bbh's Router on
@@ -208,7 +208,7 @@
   {:name "chrome guard"
    :paths ["desktop/build/chrome-guard/**" "desktop/build/keybindings/chrome-*"
            "desktop/build/chrome/ext-reload/test.mjs" "desktop/build/chrome/*/bb.edn" "desktop/build/rex-chrome/test/**"
-           "desktop/build/ghostty-rex/test/rexg/{chrome_verify,placement_e2e}.clj"]
+           "desktop/build/brygga/test/brygga/{chrome_verify,placement_e2e}.clj"]
    :checks ["make lint" "bb desktop/build/chrome-guard/guard.bb --self-test"]
    :slow ["bb desktop/build/chrome-guard/guard.bb"]}
   {:name "chrome launch"
@@ -220,7 +220,7 @@
    :checks ["make lint"]
    :slow ["desktop/bin/test-display check"]}
   {:name "clipboard e2e"
-   :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config" "desktop/configs/ghostty-rex/ghostty"
+   :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config" "desktop/configs/brygga/ghostty"
            "desktop/build/clipboard/e2e.bb"]
    :slow ["desktop/bin/test-display --name clipboard-e2e -- bb desktop/build/clipboard/e2e.bb"]}
   {:name "clipboard history"
@@ -274,23 +274,23 @@
    :checks ["cd desktop/build/roder && FAST=1 bb check" "cd desktop/build/roder && bb verify:quint"
             "cd desktop/build/pbt && bb replay roder-engine"]
    :slow ["cd desktop/build/roder && bb check" "cd desktop/build/roder && bb verify:quint-mc"
-          "test-display -- bb desktop/build/roder/e2e.bb" "cd desktop/build/ghostty-rex && bb verify:tabkeys"]}
+          "test-display -- bb desktop/build/roder/e2e.bb" "cd desktop/build/brygga && bb verify:tabkeys"]}
   {:name "pbt"
    :paths ["desktop/build/pbt/**" "desktop/pi/agent/skills/agentic-pbt/**"
            "desktop/build/bbh/test/bbh/gens/**" "desktop/build/bbh/test/bbh/workers_mbt_test.clj" "desktop/build/bbh/test/bbh/pause_mbt_test.clj"
            "desktop/build/bbh/test/bbh/outbox_plan_property_test.clj" "desktop/build/bbh/src/bbh/super/model.clj"
            "desktop/build/bbh/verify/quint/super.qnt"
-           "desktop/build/ghostty-rex/test/rexg/gens/**" "desktop/build/ghostty-rex/test/rexg/connect_mbt_test.clj"
-           "desktop/build/ghostty-rex/test/rexg/connection_test.clj" "desktop/build/ghostty-rex/src/rexg/model.clj"
-           "desktop/build/ghostty-rex/test/rexg/stream_test.clj" "desktop/build/ghostty-rex/test/rexg/resize_mbt_test.clj"
-           "desktop/build/ghostty-rex/src/rexg/rex.clj" "desktop/build/ghostty-rex/verify/quint/resize.qnt"
-           "desktop/build/ghostty-rex/test/rexg/replies_test.clj" "desktop/build/ghostty-rex/src/rexg/replies.clj"
+           "desktop/build/brygga/test/brygga/gens/**" "desktop/build/brygga/test/brygga/connect_mbt_test.clj"
+           "desktop/build/brygga/test/brygga/connection_test.clj" "desktop/build/brygga/src/brygga/model.clj"
+           "desktop/build/brygga/test/brygga/stream_test.clj" "desktop/build/brygga/test/brygga/resize_mbt_test.clj"
+           "desktop/build/brygga/src/brygga/rex.clj" "desktop/build/brygga/verify/quint/resize.qnt"
+           "desktop/build/brygga/test/brygga/replies_test.clj" "desktop/build/brygga/src/brygga/replies.clj"
             "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/roder/test/**"]
    :checks ["make lint" "cd desktop/build/pbt && bb test"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]
-   :slow ["cd desktop/build/pbt && bb mbt rexg-connect-mbt --traces 200" "cd desktop/build/pbt && bb mbt bbh-workers-mbt --traces 200"
+   :slow ["cd desktop/build/pbt && bb mbt brygga-connect-mbt --traces 200" "cd desktop/build/pbt && bb mbt bbh-workers-mbt --traces 200"
           "cd desktop/build/pbt && bb mbt bbh-pause-mbt --traces 200"
-          "cd desktop/build/pbt && bb mbt rexg-resize-mbt --traces 200"]}
+          "cd desktop/build/pbt && bb mbt brygga-resize-mbt --traces 200"]}
   {:name "segel-netem"
    ;; segel under netem with Hegel properties (T314); findings in docs/segel-netem.html.
    :paths ["desktop/build/segel-netem/**" "docs/segel-netem.html"]

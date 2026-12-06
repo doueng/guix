@@ -1,6 +1,6 @@
 ---
 name: keybindings
-description: Choose, place, verify, and discover keybindings across roder, segel, Ghostty, Rex (ghostty-rex), IntelliJ, Chrome, and Vimium. Use when adding a shortcut, checking conflicts, or changing the leader or palette.
+description: Choose, place, verify, and discover keybindings across roder, segel, Ghostty, Rex (brygga), IntelliJ, Chrome, and Vimium. Use when adding a shortcut, checking conflicts, or changing the leader or palette.
 ---
 
 # Keybindings
@@ -51,7 +51,7 @@ Hard constraints override the score.
 
 ## Discovery
 
-Cmd+Space opens segel's palette for the focused window. The README's Command palette section explains it. Add IntelliJ actions as `:idea` in `leader.edn` or to `keybindings/palette.edn`, and Chrome commands to `palette.edn`. Test it in a nested segel (`desktop/build/ghostty-rex/test/rexg/nested_segel.clj`), not with `roder key` on the live desktop.
+Cmd+Space opens segel's palette for the focused window. The README's Command palette section explains it. Add IntelliJ actions as `:idea` in `leader.edn` or to `keybindings/palette.edn`, and Chrome commands to `palette.edn`. Test it in a nested segel (`desktop/build/brygga/test/brygga/nested_segel.clj`), not with `roder key` on the live desktop.
 
 Cmd+/ opens `desktop/bin/keyguide`. Entries marked `guide` explain native shortcuts without injecting input.
 The Rex window shows which-key after Alt+Space. Vimium uses ? on supported pages.

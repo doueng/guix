@@ -51,7 +51,7 @@ parameters, revised prompt and actual size; `gallery.html`; `index.org`.
 - Desktop: `view /path/gallery.html` opens it in Chrome.
 - Emacs: the bbh transcripts, the inbox and `M-x eng/bbh-images` show a PNG
   under the image folder inline below any line that names its full path
-  (Kitty graphics in the terminal, through ghostty-rex). So name each image's
+  (Kitty graphics in the terminal, through brygga). So name each image's
   full path in your reply. `M-x eng/bbh-image-resend` redraws them after a
   new terminal window.
 

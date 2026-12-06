@@ -33,8 +33,8 @@
    {:name "chrome-palette" :cmd "node desktop/build/keybindings/chrome-palette-e2e.mjs"}
    {:name "rex-chrome-e2e" :cmd "cd desktop/build/rex-chrome && bb e2e"}
    {:name "rex-chrome-live" :cmd "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"}
-   {:name "verify-chrome" :cmd "cd desktop/build/ghostty-rex && bb verify:chrome"}
-   {:name "placement" :cmd "cd desktop/build/ghostty-rex && bb verify:placement"}
+   {:name "verify-chrome" :cmd "cd desktop/build/brygga && bb verify:chrome"}
+   {:name "placement" :cmd "cd desktop/build/brygga && bb verify:placement"}
    {:name "jj-e2e" :cmd "cd desktop/build/bbh && bb test:jj-e2e"}
    {:name "bbh-perf" :cmd "cd desktop/build/bbh && bb perf"}
    {:name "riverwm" :cmd "cd desktop/build/river && test-display --name riverwm --size 1600x1000 -- bb check"}])

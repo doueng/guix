@@ -72,18 +72,18 @@
 (deftest choices-run-where-they-came-from
   (is (= [["rex" "send" "-s" "session:1" "-b" "block:1" "git status"]] (run-with "text:git status" {:kind :rex :session "session:1" :block "block:1"}))
       "shell text, or a jjui key, is typed into the Rex pane, never run")
-  (is (= [["rex" "-C" "ghostty-rex" "do" "mx.leader.t_n"]] (run-with "rex:mx.leader.t_n" {:kind :rex :client "ghostty-rex"})))
+  (is (= [["rex" "-C" "brygga" "do" "mx.leader.t_n"]] (run-with "rex:mx.leader.t_n" {:kind :rex :client "brygga"})))
   (is (= [{:chord "ctrl+shift+y"}] (run-with "chord:ctrl+shift+y" {:kind :chrome})))
   (is (= [{:chord "esc"} {:type ":action ReformatCode"} {:chord "enter"}] (run-with "idea:ReformatCode" {})))
   (is (= [{:label "New tab" :keys "Ctrl+T" :chord "ctrl+t"}]
          (run-with (str "chrome:" (first (keep-indexed #(when (= "New tab" (:label %2)) %1) (palette/config :chrome)))) {}))))
 
 (deftest a-chrome-pane-opens-from-any-window
-  (testing "outside Rex a global row runs ghostty-rex's M-x Chrome: new pane (T240)"
+  (testing "outside Rex a global row runs brygga's M-x Chrome: new pane (T240)"
     (doseq [ctx [{:kind :desktop} {:kind :chrome}]]
       (let [row (some #(when (= "Chrome pane" (:label %)) %) (entries ctx))]
         (is row)
-        (is (= [["rex" "-C" "ghostty-rex" "do" "mx.pane.chrome"]] (run-with (:value row) ctx))))))
+        (is (= [["rex" "-C" "brygga" "do" "mx.pane.chrome"]] (run-with (:value row) ctx))))))
   (testing "a Rex window lists it once, as its Alt+Space o c"
     (let [rows (filter #(= "Chrome pane" (:label %)) (entries {:kind :rex :actions [{:name "mx.leader.o_c" :title "Leader: Chrome pane"}]}))]
       (is (= [{:keys "Alt+Space o c" :value "rex:mx.leader.o_c"}] (map #(select-keys % [:keys :value]) rows))))))
@@ -152,7 +152,7 @@
   (let [shown (atom nil) rows (atom [])]
     (with-redefs [keyleader/load-grammar (constantly grammar)
                   keylog/log! (fn [& row] (swap! rows conj (vec row)))
-                  palette/context (constantly {:kind :rex :client "ghostty-rex" :actions rex-actions :program {:id :jjui :pid 42}})
+                  palette/context (constantly {:kind :rex :client "brygga" :actions rex-actions :program {:id :jjui :pid 42}})
                   picker/pick! (fn [prompt entries] (reset! shown [prompt (count entries)]) nil)]
       (palette/open!))
     (is (= "Jjui" (first @shown)))

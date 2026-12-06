@@ -191,7 +191,7 @@
                 "chrome" [(str real-home "/.local/bin/chrome-unified")]
                 "ghostty" ["ghostty" "--gtk-single-instance=false" "-e" "sh" "-c" "echo segel-tty; sleep 600"]
                 "tern" ["ghostty" "--gtk-single-instance=false" "-e" "tern" (str dir "/scratch.txt")]
-                "rex" [(str real-home "/.local/bin/ghostty-rex")]
+                "rex" [(str real-home "/.local/bin/brygga")]
                 [kind])
           proc (own! (p/process cmd {:env env :dir dir :in nil :out (str dir "/out.log") :err (str dir "/err.log")}))]
       (swap! reals assoc id {:proc proc :bus bus :dir dir :kind kind})

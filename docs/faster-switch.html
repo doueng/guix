@@ -37,7 +37,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <table>
 <tr><th>Switch</th><th>Before</th><th>After</th></tr>
 <tr><td>No-op (nothing that goes into the system changed)</td><td>≈ 65 s, often 72–107 s; asks for sudo, adds a generation, rewrites boot.bin</td><td><b>≈ 25 s</b> measured; no sudo, no generation, no ESP write</td></tr>
-<tr><td>One small package (rexg-render.c edited)</td><td>≈ 84 s</td><td>≈ 77 s (the second evaluation stays)</td></tr>
+<tr><td>One small package (brygga-render.c edited)</td><td>≈ 84 s</td><td>≈ 77 s (the second evaluation stays)</td></tr>
 <tr><td>A snabb change (rebuilds snabb and Tern on the builder)</td><td>4.5–8 min; on 2 Dec snabb was built twice</td><td>same builds, built once</td></tr>
 </table>
 <p>About 70% of this repo's last 150 commits touch nothing that goes into the system (docs, scripts, stowed configs), so the no-op path is the common one.</p>
@@ -51,7 +51,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>A race with live checkouts.</b> Both evaluations read ~/guix and ~/projects/{snabb,editor,skal,...} live. On 2 Dec a snabb file changed between them, so reconfigure built a second snabb (47 s) and activated a system the check never saw.</li>
 <li><b>No-op switches still activated.</b> Today at 22:25 and 22:26 two switches made generations 123 and 124 of the same system 7f2lj429…, each rewriting boot.bin on the ESP.</li>
 <li><b>stale refresh spent 6 s in one glob.</b> The runtime-dir row walked all of /run/user/1000 to find .flatpak/*/tmp: make status went from 8.1 s to 2.5 s.</li>
-<li><b>Local packages</b> build on guix-builder (local --max-jobs=0): Tern 206 s (build 158, tests 48), snabb 56 s, skal 9 s (tests), rexg-render and rexg-panes 1–3 s. Tern embeds snabb's checkout, so every snabb change rebuilds both, one after the other (parallel-builds 1).</li>
+<li><b>Local packages</b> build on guix-builder (local --max-jobs=0): Tern 206 s (build 158, tests 48), snabb 56 s, skal 9 s (tests), brygga-render and brygga-panes 1–3 s. Tern embeds snabb's checkout, so every snabb change rebuilds both, one after the other (parallel-builds 1).</li>
 <li>Cheap already: the channels check (≈ 0 s, no pull), system-facts (1.4 s), check-shepherd (0.3 s), copying modules (Guile's cache makes no difference).</li>
 </ul>
 

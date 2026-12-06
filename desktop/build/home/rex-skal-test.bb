@@ -11,7 +11,7 @@
 ;; --live tests the installed Home instead: its ~/.bash_profile, or the built
 ;; BASH_PROFILE, with ~/.profile, ~/.bashrc and ~/.guix-home linked into the
 ;; throwaway HOME (needs make home).
-;; desktop/build/ghostty-rex's bb verify:shell checks the same through the
+;; desktop/build/brygga's bb verify:shell checks the same through the
 ;; client on the hidden display.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]

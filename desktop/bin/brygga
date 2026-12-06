@@ -1,0 +1,149 @@
+#!/usr/bin/env bb
+;; brygga, the Rex client in Ghostty (T207, desktop/build/brygga).
+;;   brygga              the window: Ghostty, class dev.engstrand.Rex,
+;;                            running brygga attach. mux-terminal runs it.
+;;   brygga attach ARGS  the client in this terminal (--session S).
+;;   brygga popout ARGS  a popped-out pane: a window of the shared Ghostty
+;;                            of class dev.engstrand.RexPane running brygga pane
+;;                            (--session S --block B [--address A]); M-x Pane:
+;;                            pop out runs it.
+;;   brygga pane ARGS    that pane in this terminal.
+;;   brygga windows ARGS the windows mode's hub (T225): a window per
+;;                            pane, drawn by brygga-panes (or Ghostty, config.edn's
+;;                            :panes), segel the layout; when it runs,
+;;                            reopen closed pane windows instead.
+;;   brygga mode [M]     show or set which a bare brygga starts:
+;;                            windows (config.edn's default) or window.
+;; The client is bb run from this checkout, so an edit takes effect on the
+;; next start. brygga-render, its C half, is BRYGGA_RENDER, else the Guix
+;; package's on PATH, else the target/ build of make build NAME=brygga in the checkout.
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
+
+(def here (fs/parent (fs/real-path *file*)))
+
+;; ghostty-rex is brygga's old name: its state folder (placement, mode)
+;; moves to the new name once, leaving a ghostty-rex link for one cycle.
+(let [state (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (fs/home) "/.local/state"))
+      new (fs/path state "brygga") old (fs/path state "ghostty-rex")]
+  (when (and (not (fs/exists? new)) (fs/directory? old) (not (fs/sym-link? old)))
+    (try (fs/move old new)
+         (fs/create-sym-link old "brygga")
+         (catch Exception _))))
+(def build (str (fs/normalize (fs/path here ".." "build" "brygga"))))
+
+(defn render []
+  (or (not-empty (System/getenv "BRYGGA_RENDER"))
+      (some-> (fs/which "brygga-render") str)
+      (let [t (str build "/target/brygga-render")] (when (fs/executable? t) t))
+      ;; rexg-render: brygga-render's old name, until make home installs brygga-render.
+      (some-> (fs/which "rexg-render") str)))
+
+(defn fail! [msg]
+  (binding [*out* *err*] (println msg))
+  (try (p/shell {:continue true :out :string :err :string} "notify-send" "-u" "critical" "brygga" msg)
+       (catch Exception _))
+  (System/exit 1))
+
+(defn bb-task
+  "Run bb.edn's TASK in this terminal with ARGS."
+  [task args]
+  (let [r (or (render) (fail! "brygga: brygga-render is missing: make build NAME=brygga, or make home"))]
+    (apply p/exec {:extra-env {"BRYGGA_RENDER" r}}
+           ;; The heap cap keeps the client near 35 MB: uncapped, bb grows to its
+           ;; peak and keeps it (docs/brygga-lean.html step 9).
+           (or (some-> (fs/which "bb") str) "bb") "-Xmx32m" "--config" (str build "/bb.edn") task args)))
+
+(defn pane-conf
+  "desktop/configs/brygga/pane, beside this script first."
+  []
+  (some #(when (fs/exists? %) (str %))
+        [(fs/path here ".." "configs" "brygga" "pane")
+         (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "brygga" "pane")]))
+
+(defn shared-window
+  "A window of the one Ghostty process of CLASS, running this script with
+  ARGS: started with no window when it is not up, and gone 10 minutes after
+  its last window closes. Each pop-out costs a window, not a Ghostty
+  (about 12 MB, not 80)."
+  [class args]
+  (when-not (zero? (:exit (p/sh "pgrep" "-f" "--" (str "--class=" class " --gtk-single-instance=true"))))
+    (p/process (cond-> ["ghostty" (str "--class=" class) "--gtk-single-instance=true" "--initial-window=false"
+                        "--quit-after-last-window-closed=true" "--quit-after-last-window-closed-delay=10m"]
+                 (pane-conf) (conj (str "--config-file=" (pane-conf))))
+               {:out :discard :err :discard})
+    ;; Its D-Bus name must be up before +new-window asks for it.
+    (Thread/sleep 500))
+  (loop [i 0]
+    (let [{:keys [exit err]} (apply p/sh "ghostty" "+new-window" (str "--class=" class) "-e" (str (fs/real-path *file*)) args)]
+      (when-not (zero? exit)
+        (if (< i 20)
+          (do (Thread/sleep 250) (recur (inc i)))
+          (fail! (str "brygga: no pop-out window: " err)))))))
+
+(defn window
+  "The one-window client: a Ghostty process of CLASS, with the brygga
+  config, running this script with ARGS."
+  [class args]
+  (let [conf (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "brygga" "ghostty"))]
+    (apply p/exec "ghostty" (str "--class=" class) "--gtk-single-instance=false" "--quit-after-last-window-closed=true"
+           (concat (when (fs/exists? conf) [(str "--config-file=" conf)])
+                   ["-e" (str (fs/real-path *file*))]
+                   args))))
+
+(def modes
+  {"window" "one Ghostty window that draws every pane, with the bar and overlays (brygga-render)"
+   "windows" "a window per pane, drawn by brygga-panes, segel tiling them, tabs a segel tab bar (T225)"})
+
+(defn mode-file []
+  (str (fs/path (or (System/getenv "XDG_STATE_HOME") (str (fs/home) "/.local/state")) "brygga" "mode")))
+
+(defn mode
+  "Which client a bare brygga starts: BRYGGA_MODE, else what
+  brygga mode last set, else config.edn's :mode, else window."
+  []
+  (let [conf (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "brygga" "config.edn"))]
+    (or (not-empty (System/getenv "BRYGGA_MODE"))
+        (when (fs/exists? (mode-file)) (not-empty (str/trim (slurp (mode-file)))))
+        (some-> (when (fs/exists? conf) (try (:mode (edn/read-string (slurp conf))) (catch Exception _ nil))) name)
+        "window")))
+
+(defn hub-socket []
+  (or (not-empty (System/getenv "BRYGGA_WINDOWS_SOCKET"))
+      (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
+           "/brygga-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock")))
+
+(defn hub-up?
+  "Whether a windows-mode hub answers on its socket."
+  []
+  (try (with-open [_ (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (hub-socket)))] true)
+       (catch Exception _ false)))
+
+(defn set-mode! [m]
+  (if-not (modes m)
+    (do (println "usage: brygga mode [window|windows]")
+        (doseq [[k v] modes] (println (str "  " k ": " v)))
+        (println (str "now: " (mode)))
+        (System/exit (if m 2 0)))
+    (do (fs/create-dirs (fs/parent (mode-file)))
+        (spit (mode-file) m)
+        (println (str "brygga starts in " m " mode from the next start: " (modes m)))
+        (println "Close the running client (M-x Client: quit) and press Super+Return."))))
+
+(defn windows!
+  "The windows mode: start the hub, or, when one runs, open again any pane
+  whose window was closed."
+  [args]
+  (if (hub-up?)
+    (p/exec "rex" "-C" "brygga" "do" "mx.windows.show")
+    (bb-task "windows" args)))
+
+(let [[cmd & more] *command-line-args*]
+  (case cmd
+    "attach" (bb-task "attach" more)
+    "pane" (bb-task "pane" more)
+    "popout" (shared-window "dev.engstrand.RexPane" (cons "pane" more))
+    "windows" (windows! more)
+    "mode" (set-mode! (first more))
+    (if (= "windows" (mode))
+      (windows! *command-line-args*)
+      (window "dev.engstrand.Rex" (cons "attach" *command-line-args*)))))

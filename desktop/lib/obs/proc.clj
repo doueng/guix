@@ -135,7 +135,7 @@
                                                   (first (remove #(str/starts-with? % "-") more)))])))
       (= main "bbh.mcp") "bbh mcp"
       (and config (str/includes? config "/bbh/") (some #(str/includes? % "nrepl.server") args)) "bbh sandbox"
-      (and config (str/includes? config "ghostty-rex")) (str "ghostty-rex " (or (first (remove #(str/starts-with? % "-") (rest (drop-while #(not= config %) args)))) ""))
+      (and config (str/includes? config "brygga")) (str "brygga " (or (first (remove #(str/starts-with? % "-") (rest (drop-while #(not= config %) args)))) ""))
       main (str "bb " main)
       (and script (not (str/starts-with? script "("))) (str "bb " (base script))
       :else "bb")))
@@ -174,7 +174,7 @@
       :else prog)))
 
 (defn group
-  "The first word of a label: bbh, chrome, emacs, ghostty-rex."
+  "The first word of a label: bbh, chrome, emacs, brygga."
   [label]
   (first (str/split label #" ")))
 

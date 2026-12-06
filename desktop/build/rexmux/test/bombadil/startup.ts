@@ -25,7 +25,7 @@ type View = {
   sidecarDown: boolean;
 };
 
-// Tab 1 runs no program: rexmux shows its label, ghostty-rex its directory.
+// Tab 1 runs no program: rexmux shows its label, brygga its directory.
 function appeared(labels: string[]): boolean {
   return labels.length === STARTUP.length && (labels[0] === "shell" || labels[0] === "~") &&
     labels.slice(1).join(",") === STARTUP.slice(1).join(",");
@@ -76,7 +76,7 @@ const v = () => view.current as View;
 export const startupTabsAppear = eventually(() => appeared(v().labels)).within(30, "seconds");
 
 // Once there, they stay: nothing the client does drops or reorders them.
-// ghostty-rex names a tab by its pane while no startup program runs in it
+// brygga names a tab by its pane while no startup program runs in it
 // (T210): ~, the test HOME, for the shell tab, and for a tab a revive is
 // still bringing back.
 export const startupTabsStay = always(() => !v().allSeen || stays(v().labels));

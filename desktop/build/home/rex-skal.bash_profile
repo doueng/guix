@@ -1,9 +1,9 @@
 # skal in every Rex tab (T328). modules/engstrand/features/shell.scm adds this
 # to ~/.bash_profile, after PATH is set; desktop/build/home/rex-skal-test.bb and
-# desktop/build/ghostty-rex's bb verify:shell test it.
+# desktop/build/brygga's bb verify:shell test it.
 #
 # A Rex tab that names no shell starts the account's login shell, bash: Rex
-# ignores $SHELL and has no setting for it. ghostty-rex names skal (its :shell),
+# ignores $SHELL and has no setting for it. brygga names skal (its :shell),
 # but the Rex phone app, rex new and rex api name none. So an interactive login
 # bash in a Rex block (REX_BLOCK) runs skal, ends the tab when skal ends, and
 # stays bash, saying why, when skal is missing or fails as it starts.

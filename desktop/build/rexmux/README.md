@@ -1,9 +1,9 @@
 # rexmux
 
-The sidecar of the [Rex](https://rex.superlogical.com) client ghostty-rex
-(desktop/build/ghostty-rex/README.md), which runs it in-process (T194 design:
+The sidecar of the [Rex](https://rex.superlogical.com) client brygga
+(desktop/build/brygga/README.md), which runs it in-process (T194 design:
 docs/rex-client-design.html; T207 build). The rexmux window, a Rust client,
-was removed with Herdr in T236; ghostty-rex is the only terminal multiplexer.
+was removed with Herdr in T236; brygga is the only terminal multiplexer.
 
 - **Sidecar** (Babashka, `sidecar/rexmux/`): the command registry (generated
   from Rex's `rex api list --json`, leader.edn entries with `:rex`, local

@@ -3,7 +3,7 @@
      Parts: newthought opener, sidenote (numbered), marginnote (unnumbered), figure with
      margin caption, small multiples, command + output, table, the so: line, the closing picture. -->
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Rex on this laptop from the ground up, under segel: roder, segel, the rexg-panes windows, the ghostty-rex hub, the Rex server, the phone and skal; each one's data structures with file and line, every channel between them with real messages, and sequence diagrams for a keypress and a new tab. Live output from 5 December 2026.">
+<meta name="description" content="Rex on this laptop from the ground up, under segel: roder, segel, the brygga-panes windows, the brygga hub, the Rex server, the phone and skal; each one's data structures with file and line, every channel between them with real messages, and sequence diagrams for a keypress and a new tab. Live output from 5 December 2026.">
 <meta name="bbh-doc" content="T329">
 <title>Rex on your laptop, from the ground up</title>
 <style>
@@ -164,7 +164,7 @@ tailscale: running · rex.tailbf68ad.ts.net</code></pre>
 <text x=180 y=238 fill='#66605c'>owner: the client that sizes it</text>
 </g></svg>
 </figure>
-<p>Your tabs each hold one block today, so each layout is a single leaf. A split shows up as <code>{"split":{"direction":…, "ratio":…, "before":…, "after":…}}</code>.<span class=sn></span><span class=sidenote>The hub walks this tree in rexg.model/view-of, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/model.clj line 31, and finds splits at line 90.</span> The <code>revision</code> goes up on every change, so a client can tell an old view from a new one.</p>
+<p>Your tabs each hold one block today, so each layout is a single leaf. A split shows up as <code>{"split":{"direction":…, "ratio":…, "before":…, "after":…}}</code>.<span class=sn></span><span class=sidenote>The hub walks this tree in brygga.model/view-of, /home/engstrand/guix/desktop/build/brygga/src/brygga/model.clj line 31, and finds splits at line 90.</span> The <code>revision</code> goes up on every change, so a client can tell an old view from a new one.</p>
 <p>Rex does one more thing. It keeps its own copy of each block's screen. So a client that connects gets a picture of the screen at once, then the live bytes, and never a blank pane.</p>
 <p class=so><b>So:</b> Rex's server holds every pane (block) in tabs (windows) in sessions, hands them out as one view tree, and keeps a live copy of each screen.</p>
 </section>
@@ -176,10 +176,10 @@ tailscale: running · rex.tailbf68ad.ts.net</code></pre>
 block.close        Close a block and end the program running in it.
 block.event        Send an input event, such as a key press or a paste, to a block.</code></pre>
 <p>The same rex program is also the command line: <code>rex window list</code>, <code>rex send</code>, <code>rex api call</code>. Each run is a short-lived client. Your agents use <code>rexctl</code>, a bb wrapper over it,<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/bin/rexctl — taught by the rexmux skill.</span> to read and type into panes.</p>
-<p><b>The wire.</b> A client opens the socket file and speaks HTTP on it, then upgrades to a <b>WebSocket</b>: a connection that carries whole messages both ways. Rex has two kinds. The <b>control</b> connection, at path /api/control, carries JSON text messages. Each request has an id, and its response carries the same id. Events arrive whenever Rex has news. This is the start of your hub's control connection:<span class=sn></span><span class=sidenote>rexg.rex/connect!, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/rex.clj line 26. Events are handled in rexg.model/rex-event, model.clj line 798.</span></p>
+<p><b>The wire.</b> A client opens the socket file and speaks HTTP on it, then upgrades to a <b>WebSocket</b>: a connection that carries whole messages both ways. Rex has two kinds. The <b>control</b> connection, at path /api/control, carries JSON text messages. Each request has an id, and its response carries the same id. Events arrive whenever Rex has news. This is the start of your hub's control connection:<span class=sn></span><span class=sidenote>brygga.rex/connect!, /home/engstrand/guix/desktop/build/brygga/src/brygga/rex.clj line 26. Events are handled in brygga.model/rex-event, model.clj line 798.</span></p>
 <pre class=out><code>→ {"type":"hello","api_revision":24,"api_min_revision":14,
    "client":{"kind":"app","platform":"linux",
-             "name":"ghostty-rex","label":"ghostty-rex"}}
+             "name":"brygga","label":"brygga"}}
 ← {"type":"welcome","api_revision":24,"client":{"id":"client:…6f94"}}
 → {"type":"request","id":"41","method":"session.view",
    "payload":{"session_id":"session:…5768"}}
@@ -188,11 +188,11 @@ block.event        Send an input event, such as a key press or a paste, to a blo
    "payload":{"session_id":"session:…5768",
               "event":{"type":"window_created", …}}}}</code></pre>
 <p>The <b>data</b> connection, at /api/data, carries one block's screen. The client first asks the control connection for a one-time <b>ticket</b> (<code>data.connect</code>), then opens /api/data and sends a binary message: the byte 1 and the ticket. Rex answers with a binary welcome whose bytes 24 to 31 hold a random number, the nonce. From then on every binary message is terminal bytes: first the snapshot of the screen, then the live output. Rex's own notes, such as a resize, ride inside the bytes as <code>ESC _ rex1;NONCE;{json} ESC \</code>, which no program would print by chance because it does not know the nonce.<span class=sn></span><span class=sidenote>rex.clj, open-stream! at line 119, the welcome check at line 133 and the splitter at line 69.</span></p>
-<p>A client can also offer <b>actions</b> of its own, by name. Another client asks Rex, and Rex hands the request to the client that offers it, as a <code>client_perform_requested</code> event. <code>rex -C ghostty-rex do NAME</code> means “ask the client labelled ghostty-rex to do NAME”.</p>
+<p>A client can also offer <b>actions</b> of its own, by name. Another client asks Rex, and Rex hands the request to the client that offers it, as a <code>client_perform_requested</code> event. <code>rex -C brygga do NAME</code> means “ask the client labelled brygga to do NAME”.</p>
 <pre><code>rex client list</code></pre>
 <pre class=out><code>LABEL               CLIENT             KIND  PRINCIPAL                  ID
-ghostty-rex         ghostty-rex 0.1.0  app   uid 1000 over unix         b76f94
-ghostty-rex-events  ghostty-rex 0.1.0  app   uid 1000 over unix         16a849
+brygga         brygga 0.1.0  app   uid 1000 over unix         b76f94
+brygga-events  brygga 0.1.0  app   uid 1000 over unix         16a849
 iPhone              Rex 1.0.0          app   … over tailscale           7930bd
                                              from iphone183</code></pre>
 <p>The phone was connected as this was written, at 17:30.</p>
@@ -200,14 +200,14 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 </section>
 <section id=s5>
 <h2>5. Linux has no Rex viewer, so you built one</h2>
-<p><span class=newthought>Rex's own viewer is a Mac app.</span> On Linux it ships only the server. Your viewer is <b>ghostty-rex</b>. It has three parts. Its code is in /home/engstrand/guix/desktop/build/ghostty-rex</p>
+<p><span class=newthought>Rex's own viewer is a Mac app.</span> On Linux it ships only the server. Your viewer is <b>brygga</b>. It has three parts. Its code is in /home/engstrand/guix/desktop/build/brygga</p>
 <ul>
-<li>The <b>hub</b>: one bb process, the Clojure in src/rexg/. It connects to Rex as the client labelled ghostty-rex, knows every tab and pane, decides where each goes, and runs the <b>sidecar</b>, the command registry behind M-x, the leader keys, agent status and bbh routing.<span class=sn></span><span class=sidenote>The sidecar's code lives in /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux and runs inside the hub.</span></li>
-<li>The <b>pane windows</b>: one desktop window per Rex pane, all drawn by one C program, <b>rexg-panes</b>. Each window keeps that pane's screen in libghostty-vt, the terminal engine of Ghostty, and paints it with FreeType. It talks only to the hub, over the hub's socket.</li>
-<li>The launcher, /home/engstrand/guix/desktop/bin/ghostty-rex — which starts the hub, or reopens closed pane windows when the hub already runs.</li>
+<li>The <b>hub</b>: one bb process, the Clojure in src/brygga/. It connects to Rex as the client labelled brygga, knows every tab and pane, decides where each goes, and runs the <b>sidecar</b>, the command registry behind M-x, the leader keys, agent status and bbh routing.<span class=sn></span><span class=sidenote>The sidecar's code lives in /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux and runs inside the hub.</span></li>
+<li>The <b>pane windows</b>: one desktop window per Rex pane, all drawn by one C program, <b>brygga-panes</b>. Each window keeps that pane's screen in libghostty-vt, the terminal engine of Ghostty, and paints it with FreeType. It talks only to the hub, over the hub's socket.</li>
+<li>The launcher, /home/engstrand/guix/desktop/bin/brygga — which starts the hub, or reopens closed pane windows when the hub already runs.</li>
 </ul>
-<p>Your tabs usually hold one pane each, so you see one window per tab. They are not Ghostty windows: rexg-panes draws them with Ghostty's engine but without Ghostty itself, which cut five windows from 136 MB to 18 MB (T225, 30 November). Their class, the name other programs know them by, is <code>dev.engstrand.RexPane</code>.<span class=sn></span><span class=sidenote><code>:panes :ghostty</code> in config.edn, or GHOSTTY_REX_PANES=ghostty, puts each pane back in a real Ghostty window. <code>ghostty-rex mode window</code> goes back to one Ghostty window that draws every pane itself.</span></p>
-<p class=so><b>So:</b> ghostty-rex is a bb hub that talks to Rex plus one small C program that draws a window per pane.</p>
+<p>Your tabs usually hold one pane each, so you see one window per tab. They are not Ghostty windows: brygga-panes draws them with Ghostty's engine but without Ghostty itself, which cut five windows from 136 MB to 18 MB (T225, 30 November). Their class, the name other programs know them by, is <code>dev.engstrand.RexPane</code>.<span class=sn></span><span class=sidenote><code>:panes :ghostty</code> in config.edn, or BRYGGA_PANES_MODE=ghostty, puts each pane back in a real Ghostty window. <code>brygga mode window</code> goes back to one Ghostty window that draws every pane itself.</span></p>
+<p class=so><b>So:</b> brygga is a bb hub that talks to Rex plus one small C program that draws a window per pane.</p>
 </section>
 <section id=s6>
 <h2>6. The processes, and what each holds</h2>
@@ -220,8 +220,8 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 12804 12735 104768    21:14:57  Hyprland --watchdog-fd 4
 14661     1  76080    21:14:32  rex server run --listen unix:///run/user/1000/rex/server.sock …
 14695 14661   1968    21:14:32  -bash +m -ilc … rex-run bash -bash skal
- 8988 12804  77312    18:54:54  bb -Xmx32m --config …/ghostty-rex/bb.edn windows
-18767     1 160768    09:40:55  rexg-panes --open /run/user/1000/ghostty-rex-windows-wayland-1.sock 422793021</code></pre>
+ 8988 12804  77312    18:54:54  bb -Xmx32m --config …/brygga/bb.edn windows
+18767     1 160768    09:40:55  brygga-panes --open /run/user/1000/brygga-windows-wayland-1.sock 422793021</code></pre>
 <p>One box on this list is about to change. The program that owns the screen, the <b>compositor</b>, is Hyprland in this login. Your own compositor, <b>segel</b>, is installed beside it and is the one this page describes from step 9 on.<span class=sn></span><span class=sidenote>SDDM lists both: /run/current-system/profile/share/wayland-sessions has hyprland.desktop and segel.desktop. No segel login has happened on this laptop yet: the log segel-session writes at every segel login (T311) does not exist. It would be /home/engstrand/.local/state/segel/session.log Every segel fact here comes from its source, /home/engstrand/projects/segel at change upqotzytrpty (5 December), and from a segel I ran headless in a private folder for this page.</span> Under segel, segel takes Hyprland's place in the list and is the hub's parent.</p>
 <figure>
 <figcaption>Who holds what. The server and its shells do not depend on the hub, the windows or the compositor: any of those can die and come back.</figcaption>
@@ -238,7 +238,7 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <rect x=198 y=86 width=160 height=40 fill=none stroke='#990f3d' stroke-width='1.5'/>
 <text x=206 y=103>hub (bb)</text><text x=206 y=119 fill='#66605c'>model, slots, sidecar</text>
 <rect x=2 y=86 width=160 height=40 fill=none stroke='#33302e'/>
-<text x=10 y=103>rexg-panes</text><text x=10 y=119 fill='#66605c'>5 pane windows</text>
+<text x=10 y=103>brygga-panes</text><text x=10 y=119 fill='#66605c'>5 pane windows</text>
 <line x1=164 y1=100 x2=196 y2=100 stroke='#33302e' marker-end='url(#ah)'/>
 <line x1=196 y1=112 x2=164 y2=112 stroke='#33302e' marker-end='url(#ah)'/>
 <line x1=278 y1=126 x2=278 y2=176 stroke='#33302e' marker-end='url(#ah)'/>
@@ -261,7 +261,7 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <table>
 <tr><th>Process</th><th>Written in</th><th>Its main state</th><th>Step</th></tr>
 <tr><td>Rex server</td><td>Go, closed</td><td>sessions → tabs → layout trees → blocks; a pty and a screen copy per block</td><td>3</td></tr>
-<tr><td>rexg-panes</td><td>C</td><td>a window list; per window a libghostty terminal: grid of cells and scrollback</td><td>7</td></tr>
+<tr><td>brygga-panes</td><td>C</td><td>a window list; per window a libghostty terminal: grid of cells and scrollback</td><td>7</td></tr>
 <tr><td>hub</td><td>bb</td><td>the model (Rex's view), slots, routes, one event queue</td><td>8</td></tr>
 <tr><td>segel</td><td>Zig and Clojure</td><td>window slots, an event ring, the wm map of workspaces and layout trees, key tables</td><td>9 to 11</td></tr>
 <tr><td>roder</td><td>Zig</td><td>a layer × key table of actions, held keys, the focused app</td><td>12</td></tr>
@@ -295,8 +295,8 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <text x=4 y=188 fill='#66605c'>Kitty images (320 MB cap)</text>
 </g></svg>
 </figure>
-<p>Around that terminal, rexg-panes keeps one <code>Win</code> record per window:<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/ghostty-rex/csrc/rexg-panes.c line 383. The reader thread decodes the snapshot and writes live bytes under <code>mu</code>; the main thread draws.</span> its slot (the hub's number for this window) and the hub's socket, the terminal, the grid size it shows, its title and bell, the Wayland surface, a canvas of pixels, which canvas rows changed, and three shared-memory buffers it hands to the compositor in turn.</p>
-<p><b>Frames to the hub.</b> A window and the hub talk over the hub's socket, /run/user/1000/ghostty-rex-windows-wayland-1.sock — in <b>frames</b>: one type byte, a 4-byte length, then that many bytes.<span class=sn></span><span class=sidenote>frame-bytes and read-frame, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 94; the hub reads a window's frames at line 512, rexg-panes reads the hub's at rexg-panes.c line 609.</span></p>
+<p>Around that terminal, brygga-panes keeps one <code>Win</code> record per window:<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/brygga/csrc/brygga-panes.c line 383. The reader thread decodes the snapshot and writes live bytes under <code>mu</code>; the main thread draws.</span> its slot (the hub's number for this window) and the hub's socket, the terminal, the grid size it shows, its title and bell, the Wayland surface, a canvas of pixels, which canvas rows changed, and three shared-memory buffers it hands to the compositor in turn.</p>
+<p><b>Frames to the hub.</b> A window and the hub talk over the hub's socket, /run/user/1000/brygga-windows-wayland-1.sock — in <b>frames</b>: one type byte, a 4-byte length, then that many bytes.<span class=sn></span><span class=sidenote>frame-bytes and read-frame, /home/engstrand/guix/desktop/build/brygga/src/brygga/windows.clj line 94; the hub reads a window's frames at line 512, brygga-panes reads the hub's at brygga-panes.c line 609.</span></p>
 <figure>
 <figcaption>A k frame carrying the letter e: five bytes of header, one of payload.</figcaption>
 <svg viewBox='0 0 360 70' role=img aria-label='Frame layout'>
@@ -312,7 +312,7 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 </figure>
 <table>
 <tr><th>Frame</th><th>Goes</th><th>Payload, and an example</th></tr>
-<tr><td>h</td><td>to hub</td><td>hello: slot, columns, rows: <code>422793021 COLS ROWS</code>, the slot being the one in step 6's rexg-panes line</td></tr>
+<tr><td>h</td><td>to hub</td><td>hello: slot, columns, rows: <code>422793021 COLS ROWS</code>, the slot being the one in step 6's brygga-panes line</td></tr>
 <tr><td>k</td><td>to hub</td><td>bytes for the program, already encoded: <code>e</code>, or <code>\e[A</code> for Up</td></tr>
 <tr><td>c</td><td>to hub</td><td>a chord for the hub, not the program: <code>ctrl+2</code></td></tr>
 <tr><td>s</td><td>to hub</td><td>a new grid size: <code>COLS ROWS</code></td></tr>
@@ -320,14 +320,14 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <tr><td>d</td><td>to window</td><td>terminal bytes, the snapshot then the live output</td></tr>
 <tr><td>w</td><td>to window</td><td>a title (<code>ESC ]2;1 guix BEL</code>) or a bell</td></tr>
 <tr><td>q</td><td>to window</td><td>empty: close this window</td></tr>
-<tr><td>R</td><td>both</td><td>make refresh's handover to a new rexg-panes</td></tr>
+<tr><td>R</td><td>both</td><td>make refresh's handover to a new brygga-panes</td></tr>
 </table>
 <p class=so><b>So:</b> each pane window holds a libghostty terminal, a grid of 64-bit cells with scrollback in pages, and trades small typed frames with the hub.</p>
 </section>
 <section id=s8>
 <h2>8. Inside the hub: one model, one queue</h2>
-<p><span class=newthought>The hub hears from many places at once:</span> Rex's control connection, one data stream per pane, one socket connection per window, the sidecar, the compositor. Threads read each of them, but none of them changes anything. Each turns what it read into a small vector and puts it on one queue, such as <code>[:hello slot [cols rows] conn]</code> or <code>[:stream-closed block why]</code>. One loop takes them off in order and is the only code that changes the hub's state.<span class=sn></span><span class=sidenote>The queue is a LinkedBlockingQueue, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 348. Keys are the one exception, for speed: the window's reader thread sends them to Rex itself (line 491).</span></p>
-<p>That state is one map in an atom, <code>app</code>:<span class=sn></span><span class=sidenote>windows.clj line 352; the model is rexg.model/new-model, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/model.clj line 102.</span></p>
+<p><span class=newthought>The hub hears from many places at once:</span> Rex's control connection, one data stream per pane, one socket connection per window, the sidecar, the compositor. Threads read each of them, but none of them changes anything. Each turns what it read into a small vector and puts it on one queue, such as <code>[:hello slot [cols rows] conn]</code> or <code>[:stream-closed block why]</code>. One loop takes them off in order and is the only code that changes the hub's state.<span class=sn></span><span class=sidenote>The queue is a LinkedBlockingQueue, /home/engstrand/guix/desktop/build/brygga/src/brygga/windows.clj line 348. Keys are the one exception, for speed: the window's reader thread sends them to Rex itself (line 491).</span></p>
+<p>That state is one map in an atom, <code>app</code>:<span class=sn></span><span class=sidenote>windows.clj line 352; the model is brygga.model/new-model, /home/engstrand/guix/desktop/build/brygga/src/brygga/model.clj line 102.</span></p>
 <table>
 <tr><th>Key</th><th>What it holds</th></tr>
 <tr><td>:m</td><td>the <b>model</b>: Rex's view of the session (step 3) as the hub reads it, the command catalogue, key bindings, open streams, agents, hints, the minibuffer</td></tr>
@@ -340,9 +340,9 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <tr><td>:placed</td><td>where it last asked the compositor to put the windows (step 10)</td></tr>
 </table>
 <p>A second, smaller atom, <code>routes</code>, maps a pane to its window's connection and a slot to its pane. The hot paths read only that one.</p>
-<p>The <b>slot</b> rule is short.<span class=sn></span><span class=sidenote>rexg.slots/plan, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/slots.clj line 20, checked by the Quint model verify/quint/windows.qnt.</span> Every pane that should show has exactly one slot, and no slot shows two panes. A slot whose pane still shows keeps it. A pane without a slot takes a free one, so a project switch repoints windows instead of closing them. Otherwise a new window opens. The plan comes out as actions: <code>[:open slot block]</code>, <code>[:assign slot block]</code>, <code>[:close slot]</code>.</p>
+<p>The <b>slot</b> rule is short.<span class=sn></span><span class=sidenote>brygga.slots/plan, /home/engstrand/guix/desktop/build/brygga/src/brygga/slots.clj line 20, checked by the Quint model verify/quint/windows.qnt.</span> Every pane that should show has exactly one slot, and no slot shows two panes. A slot whose pane still shows keeps it. A pane without a slot takes a free one, so a project switch repoints windows instead of closing them. Otherwise a new window opens. The plan comes out as actions: <code>[:open slot block]</code>, <code>[:assign slot block]</code>, <code>[:close slot]</code>.</p>
 <p>The hub also publishes a summary for other programs, such as Cmd+F's chooser:</p>
-<pre><code>cat /run/user/1000/ghostty-rex-windows-wayland-1.edn</code></pre>
+<pre><code>cat /run/user/1000/brygga-windows-wayland-1.edn</code></pre>
 <pre class=out><code>{:session "session:…5768",
  :wins {"block:…10c6" "0x111e09f0", "block:…2cea" "0x111c89f0",
         "block:…51e7" "0x111dc650", …},
@@ -417,12 +417,12 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <tr><td><code>[:dwindle [4 5 6]]</code></td><td>tile these, each new one halving the last</td></tr>
 <tr><td><code>[:tabs {:active 2} [1 2 3]]</code></td><td>one shows at a time, with a bar of all their titles</td></tr>
 </table>
-<p>A workspace with no explicit tree is <code>[:dwindle every-window]</code>. Rex gets an explicit one. The hub works out a <b>placement</b> from Rex's view: the first pane of each tab in tab order, the active one, the other panes of the active tab, and the panes of hidden tabs.<span class=sn></span><span class=sidenote>rexg.hypr/placement, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/hypr.clj line 45.</span> Then it sends segel one call that says all of it:</p>
+<p>A workspace with no explicit tree is <code>[:dwindle every-window]</code>. Rex gets an explicit one. The hub works out a <b>placement</b> from Rex's view: the first pane of each tab in tab order, the active one, the other panes of the active tab, and the panes of hidden tabs.<span class=sn></span><span class=sidenote>brygga.hypr/placement, /home/engstrand/guix/desktop/build/brygga/src/brygga/hypr.clj line 45.</span> Then it sends segel one call that says all of it:</p>
 <pre class=out><code>(segel.main/reconcile-rex!
   {:workspace 1 :tabs [0x111e09f0 0x111c89f0 0x111dc650]
    :active 0x111c89f0 :tiled [] :hidden [] :focus 0x111c89f0
    :ours? true :raise? false})</code></pre>
-<p>segel turns it into a tree, moves every named window to that workspace, and focuses the pane if the focus was in Rex already (<code>:ours?</code>) or the hub asks (<code>:raise?</code>, from Super+Return).<span class=sn></span><span class=sidenote>reconcile-rex-tabs, state.clj line 380, called by reconcile-rex! in /home/engstrand/projects/segel/src/clj/segel/main.clj line 150; the hub's side is arrange-segel, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/hypr.clj line 480.</span> Run through segel's own code, with your three ids:</p>
+<p>segel turns it into a tree, moves every named window to that workspace, and focuses the pane if the focus was in Rex already (<code>:ours?</code>) or the hub asks (<code>:raise?</code>, from Super+Return).<span class=sn></span><span class=sidenote>reconcile-rex-tabs, state.clj line 380, called by reconcile-rex! in /home/engstrand/projects/segel/src/clj/segel/main.clj line 150; the hub's side is arrange-segel, /home/engstrand/guix/desktop/build/brygga/src/brygga/hypr.clj line 480.</span> Run through segel's own code, with your three ids:</p>
 <pre class=out><code>{:ws-trees {1 [:tabs {:id :rex-tabs, :active 287082992,
                       :always-bar true}
                [287181296 287082992 287163984]]},
@@ -450,8 +450,8 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <text x=186 y=142 fill='#66605c'>tab bar: drawn by segel</text>
 </g></svg>
 </figure>
-<p><b>Titles and numbers.</b> The hub names each window by its tab's place and name, <code>1 guix</code>, counted fresh from Rex's tab order each time, so the numbers stay 1, 2, 3 with no gaps.<span class=sn></span><span class=sidenote>rexg.windows/window-title, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 219, sent as a w frame. An agent waiting on you gets its state icon in front, and rings the bell, which segel marks urgent.</span> Clicking a title in segel's bar, or focusing any window in a tab node, makes that tab the active one in the tree.</p>
-<p><b>Which compositor.</b> The hub checks once at start: GHOSTTY_REX_WM if set, else segel when SEGEL_SOCKET (step 11) is set and Hyprland's variable is not, else sway for the hidden test display, else Hyprland.<span class=sn></span><span class=sidenote>rexg.hypr/detect, hypr.clj line 32. mux-tab and the hyprctl shim make the same test.</span> Under Hyprland, which you run today and which stays the fallback, the same placement becomes a Hyprland group, and the panes of hidden tabs wait on a hidden workspace, special:rexg.</p>
+<p><b>Titles and numbers.</b> The hub names each window by its tab's place and name, <code>1 guix</code>, counted fresh from Rex's tab order each time, so the numbers stay 1, 2, 3 with no gaps.<span class=sn></span><span class=sidenote>brygga.windows/window-title, /home/engstrand/guix/desktop/build/brygga/src/brygga/windows.clj line 219, sent as a w frame. An agent waiting on you gets its state icon in front, and rings the bell, which segel marks urgent.</span> Clicking a title in segel's bar, or focusing any window in a tab node, makes that tab the active one in the tree.</p>
+<p><b>Which compositor.</b> The hub checks once at start: BRYGGA_WM if set, else segel when SEGEL_SOCKET (step 11) is set and Hyprland's variable is not, else sway for the hidden test display, else Hyprland.<span class=sn></span><span class=sidenote>brygga.hypr/detect, hypr.clj line 32. mux-tab and the hyprctl shim make the same test.</span> Under Hyprland, which you run today and which stays the fallback, the same placement becomes a Hyprland group, and the panes of hidden tabs wait on a hidden workspace, special:brygga.</p>
 <p class=so><b>So:</b> the hub turns Rex's tabs into one reconcile call; segel makes it a tabs node in the workspace's layout tree, draws the bar, and shows only the active tab.</p>
 </section>
 <section id=s11>
@@ -464,7 +464,7 @@ segel ctl '(select-keys (segel.main/perf) [:p50-us :p99-us])'</code></pre>
 <pre class=out><code>{"id":1,"name":"1","monitor":"eDP-1","windows":0}
 :ok
 {:p50-us 239, :p99-us 898}</code></pre>
-<p>Three kinds of line are understood.<span class=sn></span><span class=sidenote>eval-ipc-expr and handle-ipc-eval!, /home/engstrand/projects/segel/src/clj/segel/main.clj lines 410 and 450.</span> <code>[:hyprctl "clients"]</code> answers in Hyprland's JSON, so old scripts keep working. <code>[:request {:op :palette …}]</code> opens segel's palette and answers only when you pick, which is how the hub's M-x and pickers appear under segel.<span class=sn></span><span class=sidenote>segel-request!, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 257; under Hyprland the same requests go to Dusk.</span> Anything else is evaluated as Clojure, so anyone who can open the socket can run code in your compositor; the socket sits in your private runtime folder for that reason.</p>
+<p>Three kinds of line are understood.<span class=sn></span><span class=sidenote>eval-ipc-expr and handle-ipc-eval!, /home/engstrand/projects/segel/src/clj/segel/main.clj lines 410 and 450.</span> <code>[:hyprctl "clients"]</code> answers in Hyprland's JSON, so old scripts keep working. <code>[:request {:op :palette …}]</code> opens segel's palette and answers only when you pick, which is how the hub's M-x and pickers appear under segel.<span class=sn></span><span class=sidenote>segel-request!, /home/engstrand/guix/desktop/build/brygga/src/brygga/windows.clj line 257; under Hyprland the same requests go to Dusk.</span> Anything else is evaluated as Clojure, so anyone who can open the socket can run code in your compositor; the socket sits in your private runtime folder for that reason.</p>
 <p><b>The event stream.</b> A client that sends <code>:subscribe</code> keeps the connection and gets one EDN map per change. Here is the stream while a pane window opened and closed:</p>
 <pre class=out><code>:subscribed
 {:event :window-map, :id 1, :class "dev.engstrand.RexPane", :title "1 guix"}
@@ -531,17 +531,17 @@ segel ctl '(select-keys (segel.main/perf) [:p50-us :p99-us])'</code></pre>
 <li><b>roder</b> reads key 18 (E) from the keyboard device, finds nothing in its tables for it, and presses E on its virtual keyboard: a Linux input event.</li>
 <li><b>segel</b>'s Zig router decides every key in a fixed order: its own escape hatch, an open overlay (palette, hints), a held hold-to-talk key, an active leader sequence, the focused app's routes, the global binds, and last, the focused window.<span class=sn></span><span class=sidenote>/home/engstrand/projects/segel/src/input/router.zig lines 4 to 11. The router decides in Zig without waking Clojure; only a bind that fires becomes an event.</span> A bare e is none of these.</li>
 <li>segel sends it to the focused window over Wayland, as a <code>wl_keyboard.key</code> event.</li>
-<li><b>rexg-panes</b> asks libghostty's key encoder which bytes this program expects (pi may have asked for the Kitty keyboard protocol) and sends them to the hub as a <code>k</code> frame. Cmd+1 to 9, which roder makes Ctrl+1 to 9, go up as a <code>c</code> frame instead, so the hub can switch tabs.<span class=sn></span><span class=sidenote>rexg-panes.c lines 1402 and 1417.</span></li>
-<li>The <b>hub</b>'s reader thread for that window sends a request on the control WebSocket: <code>com.superlogical.terminal.write</code> with <code>{"session_id":…, "block_id":…, "args":{"data":"e"}}</code>.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 507.</span></li>
+<li><b>brygga-panes</b> asks libghostty's key encoder which bytes this program expects (pi may have asked for the Kitty keyboard protocol) and sends them to the hub as a <code>k</code> frame. Cmd+1 to 9, which roder makes Ctrl+1 to 9, go up as a <code>c</code> frame instead, so the hub can switch tabs.<span class=sn></span><span class=sidenote>brygga-panes.c lines 1402 and 1417.</span></li>
+<li>The <b>hub</b>'s reader thread for that window sends a request on the control WebSocket: <code>com.superlogical.terminal.write</code> with <code>{"session_id":…, "block_id":…, "args":{"data":"e"}}</code>.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/brygga/src/brygga/windows.clj line 507.</span></li>
 <li>The <b>Rex server</b> writes e into the block's pty.</li>
 <li>Rex answers the request. The hub waits for that answer before it sends the next key, since Rex runs block methods side by side: without the wait, fast typing reached the shell as ecoh (T261).</li>
 <li><b>skal</b> reads e, puts it in its line and writes back e, with color if it needs any.</li>
 <li>Rex updates its copy of the screen and sends the bytes on the block's data WebSocket.</li>
 <li>The hub passes them to the window as a <code>d</code> frame. Programs that ask the terminal a question get one answer, from Rex; the hub drops the window's copy.</li>
-<li>rexg-panes feeds the terminal, repaints only the changed rows into a free buffer and commits it to segel.</li>
+<li>brygga-panes feeds the terminal, repaints only the changed rows into a free buffer and commits it to segel.</li>
 <li>segel shows it with the next frame.</li>
 </ol>
-<p class=so><b>So:</b> a key goes roder → segel → rexg-panes → hub → Rex → skal over five different channels, and the echo comes back Rex → hub → rexg-panes → segel.</p>
+<p class=so><b>So:</b> a key goes roder → segel → brygga-panes → hub → Rex → skal over five different channels, and the echo comes back Rex → hub → brygga-panes → segel.</p>
 </section>
 <section id=s14>
 <h2>14. The leader keys: a trie inside segel</h2>
@@ -567,19 +567,19 @@ segel ctl '(select-keys (segel.main/perf) [:p50-us :p99-us])'</code></pre>
 <text x=8 y=118 fill='#990f3d'>n</text><text x=36 y=118 fill='#990f3d'>d</text><text x=62 y=118 fill='#990f3d'>H</text>
 <text x=100 y=118>h</text><text x=146 y=118 fill='#990f3d'>v</text>
 <text x=218 y=90 fill='#990f3d'>leaf</text><text x=296 y=90 fill='#990f3d'>leaf</text>
-<text x=4 y=146 fill='#990f3d'>t n → rex -C ghostty-rex do mx.leader.t_n</text>
+<text x=4 y=146 fill='#990f3d'>t n → rex -C brygga do mx.leader.t_n</text>
 <text x=4 y=164 fill='#66605c'>w h → (focus-dir! :left), inside segel</text>
 </g></svg>
 </figure>
 <p>When Alt+Space arrives with a pane focused, the Zig router enters the trie and Clojure gets a leader_enter event, which opens the which-key panel. Each next key walks one node down; a bare Shift does not cancel. At a leaf, Zig sends leader_fire and Clojure runs the leaf's function.<span class=sn></span><span class=sidenote>main.clj lines 542 to 556.</span> For t n that function starts a process:</p>
-<pre><code>rex -C ghostty-rex do mx.leader.t_n</code></pre>
-<p>That is step 4's action call. The rex command asks the server; the server sends the hub a <code>client_perform_requested</code> event; the hub's sidecar runs the command bound to it and answers with <code>client.reply</code>.<span class=sn></span><span class=sidenote>rexg.model/rex-event, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/model.clj line 811, and perform-reply at line 184.</span> The same road serves every M-x command:</p>
-<pre><code>rex actions -C ghostty-rex | head -3</code></pre>
+<pre><code>rex -C brygga do mx.leader.t_n</code></pre>
+<p>That is step 4's action call. The rex command asks the server; the server sends the hub a <code>client_perform_requested</code> event; the hub's sidecar runs the command bound to it and answers with <code>client.reply</code>.<span class=sn></span><span class=sidenote>brygga.model/rex-event, /home/engstrand/guix/desktop/build/brygga/src/brygga/model.clj line 811, and perform-reply at line 184.</span> The same road serves every M-x command:</p>
+<pre><code>rex actions -C brygga | head -3</code></pre>
 <pre class=out><code>NAME                       TITLE
 mx.agent.broadcast         Agents: send text to every agent
 mx.agent.collect_results   Agents: collect what each agent shows</code></pre>
 <p>One difference from Hyprland matters when you change a key. Under Hyprland the leader binds are generated from /home/engstrand/guix/desktop/configs/keybindings/leader.edn segel's Rex menu is written out by hand in segel.default, a copy of leader.edn's Rex part: a key you add to leader.edn also needs a line there or in your segel config, /home/engstrand/.config/segel/init.clj <span class=sn></span><span class=sidenote>/home/engstrand/projects/segel/src/clj/segel/default.clj line 116. The hub's sidecar still reads leader.edn for the action names, so the mx.leader.* names match.</span></p>
-<p class=so><b>So:</b> segel's app routes send Alt+Space in a pane to a leader trie; its leaves run <code>rex -C ghostty-rex do …</code>, which Rex hands to the hub.</p>
+<p class=so><b>So:</b> segel's app routes send Alt+Space in a pane to a leader trie; its leaves run <code>rex -C brygga do …</code>, which Rex hands to the hub.</p>
 </section>
 <section id=s15>
 <h2>15. Opening a tab, end to end</h2>
@@ -612,17 +612,17 @@ mx.agent.collect_results   Agents: collect what each agent shows</code></pre>
 </g></svg>
 </figure>
 <ol>
-<li>segel's leaf for t n starts <code>rex -C ghostty-rex do mx.leader.t_n</code>.</li>
+<li>segel's leaf for t n starts <code>rex -C brygga do mx.leader.t_n</code>.</li>
 <li>The rex command connects to Rex's socket and calls <code>client.perform</code>.</li>
 <li>Rex sends the hub a <code>client_perform_requested</code> event.</li>
 <li>The hub's sidecar runs Tabs: new, which calls <code>session.new_window</code> with a shell in the focused pane's folder.<span class=sn></span><span class=sidenote>follow-cmd :tab/new, /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux/commands.clj line 151.</span></li>
 <li>Rex makes the tab and its block, opens a pty and starts bash, which starts skal (step 16).</li>
 <li>Rex sends a <code>session_event</code> whose event is <code>window_created</code>.</li>
 <li>The hub asks for the new <code>session.view</code> and answers the perform; the rex command exits.</li>
-<li>The hub's slot plan says <code>[:open slot block]</code>, so it runs <code>rexg-panes --open SOCK SLOT</code>. That short process hands the request to the running rexg-panes over its own socket, /run/user/1000/rexg-panes-wayland-1.sock — and exits.</li>
-<li>rexg-panes makes a new Wayland window with class dev.engstrand.RexPane. segel sizes it before its first frame, maps it and sends <code>{:event :window-map …}</code> to subscribers.</li>
-<li>Once segel has told the window its size, rexg-panes connects to the hub and sends its <code>h</code> frame with slot, columns and rows.</li>
-<li>The hub takes the block (<code>session.own_block</code>, mode take) and sizes it (<code>com.superlogical.terminal.resize</code>), so Rex sizes the pane to this window and not the phone.<span class=sn></span><span class=sidenote>size!, /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 458.</span></li>
+<li>The hub's slot plan says <code>[:open slot block]</code>, so it runs <code>brygga-panes --open SOCK SLOT</code>. That short process hands the request to the running brygga-panes over its own socket, /run/user/1000/brygga-panes-wayland-1.sock — and exits.</li>
+<li>brygga-panes makes a new Wayland window with class dev.engstrand.RexPane. segel sizes it before its first frame, maps it and sends <code>{:event :window-map …}</code> to subscribers.</li>
+<li>Once segel has told the window its size, brygga-panes connects to the hub and sends its <code>h</code> frame with slot, columns and rows.</li>
+<li>The hub takes the block (<code>session.own_block</code>, mode take) and sizes it (<code>com.superlogical.terminal.resize</code>), so Rex sizes the pane to this window and not the phone.<span class=sn></span><span class=sidenote>size!, /home/engstrand/guix/desktop/build/brygga/src/brygga/windows.clj line 458.</span></li>
 <li>When Rex confirms the size, the hub asks for a ticket, <code>data.connect</code>.<span class=sn></span><span class=sidenote>ticket! and sized!, windows.clj lines 756 and 763.</span></li>
 <li>It opens the data WebSocket with that ticket; Rex sends the screen's snapshot, then live bytes.</li>
 <li>The hub sends the window a <code>p</code> frame, then the bytes as <code>d</code> frames. The window paints the prompt.</li>
@@ -656,7 +656,7 @@ mx.agent.collect_results   Agents: collect what each agent shows</code></pre>
 100.101.44.80   iphone183     iOS
 100.66.76.90    rex           linux</code></pre>
 <p>The node serves the same API over HTTPS on port 443. So the phone's messages are step 4's, byte for byte: the JSON control WebSocket and one data WebSocket per pane it shows, inside TLS, inside Tailscale's encrypted tunnel, instead of over the local socket file. Only devices signed in to your tailnet can reach it. Step 4's client list showed the phone as <code>iPhone · Rex 1.0.0 · over tailscale from iphone183</code>. The node's address is https://rex.tailbf68ad.ts.net</p>
-<p>What the app keeps inside is not public: it is a closed app. From the protocol it must hold a copy of the view tree and a terminal per pane it shows, fed by the same snapshot and live bytes as rexg-panes.</p>
+<p>What the app keeps inside is not public: it is a closed app. From the protocol it must hold a copy of the view tree and a terminal per pane it shows, fed by the same snapshot and live bytes as brygga-panes.</p>
 <p><b>Who sizes a pane (T248).</b> A pane has one size, and Rex sizes it to the client that <b>owns</b> it. If the phone owned a pane, your laptop window would shrink to 49 by 45 cells. So the hub takes every pane it shows (step 15, message 11), again after each reconnect, and the phone gets the pane at the laptop's size.</p>
 <pre><code>rex block list</code></pre>
 <pre class=out><code>SESSION  WINDOW  ID      LABEL  OWNER
@@ -675,13 +675,13 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <li><i>Wayland</i>, every window ↔ segel. Binary Wayland messages: set_app_id, configure to 1582×962, key, commit. The socket is /run/user/1000/wayland-1</li>
 <li><i>segel's socket</i>, the hub, mux-tab, the hyprctl shim and you → segel. One Clojure line each way: <code>(segel.main/focus! 1)</code>; after :subscribe, lines like <code>{:event :window-focus, :id 1}</code>.</li>
 <li><i>D-Bus session bus</i>, any program → segel. org.freedesktop.Notifications Notify: the hub's echo line, agent alerts.</li>
-<li><i>The hub's socket</i>, rexg-panes ↔ hub. Frames of type, length and bytes: <code>k e</code>, <code>d …</code>, <code>c ctrl+2</code>. The socket is /run/user/1000/ghostty-rex-windows-wayland-1.sock</li>
-<li><i>rexg-panes' own socket</i>, rexg-panes --open → the running rexg-panes: open a window for slot N.</li>
+<li><i>The hub's socket</i>, brygga-panes ↔ hub. Frames of type, length and bytes: <code>k e</code>, <code>d …</code>, <code>c ctrl+2</code>. The socket is /run/user/1000/brygga-windows-wayland-1.sock</li>
+<li><i>brygga-panes' own socket</i>, brygga-panes --open → the running brygga-panes: open a window for slot N.</li>
 <li><i>Rex control</i>, the hub, rex and rexctl → Rex. JSON over a WebSocket at /api/control on server.sock: <code>{"type":"request","method":"session.new_window",…}</code>.</li>
 <li><i>Rex data</i>, Rex → hub. A binary WebSocket at /api/data: a snapshot, then terminal bytes, with <code>ESC _ rex1;…</code> notes.</li>
 <li><i>Tailscale</i>, phone ↔ Rex. The same two WebSockets, in TLS, in the tailnet, at https://rex.tailbf68ad.ts.net</li>
 <li><i>ptys</i>, Rex ↔ each program. Raw bytes: <code>e</code> in, <code>e</code> out.</li>
-<li><i>Command lines and environment</i>, segel → rex, hub → rexg-panes, Rex → bash: <code>rex -C ghostty-rex do mx.leader.t_n</code>, SEGEL_SOCKET, REX_BLOCK.</li>
+<li><i>Command lines and environment</i>, segel → rex, hub → brygga-panes, Rex → bash: <code>rex -C brygga do mx.leader.t_n</code>, SEGEL_SOCKET, REX_BLOCK.</li>
 <li><i>Files</i>, hub → Cmd+F's chooser, mux-tab and the next hub. EDN: the windows file of step 8 and placement.edn.</li>
 </ul>
 <p><b>Who owns what.</b> Each piece of state has one owner, and everyone else keeps a copy that the owner's messages refresh:</p>
@@ -689,11 +689,11 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <li><b>Rex</b> owns the truth: sessions, tabs, layouts, panes, their programs and screens, and who sizes each pane. Lose the hub and nothing here is lost.</li>
 <li><b>The hub</b> owns only what it derives: which window shows which pane, and the placement it last sent.</li>
 <li><b>segel</b> owns where windows are, which workspace shows, and which window has the keys.</li>
-<li><b>rexg-panes</b> owns the pixels and a copy of each screen.</li>
+<li><b>brygga-panes</b> owns the pixels and a copy of each screen.</li>
 <li><b>roder</b> owns what a key means; it borrows the focused app from segel.</li>
 <li><b>skal</b> owns the line you are typing and its history.</li>
 </ul>
-<p>There are two focuses, Rex's focused pane and segel's focused window, and the hub keeps them in step both ways: a <code>:window-focus</code> event from segel becomes a focus request to Rex, and a new view from Rex becomes a <code>reconcile-rex!</code> with a new <code>:focus</code>.<span class=sn></span><span class=sidenote>The segel event becomes <code>session.focus_block</code> in /home/engstrand/guix/desktop/build/ghostty-rex/src/rexg/windows.clj line 793.</span></p>
+<p>There are two focuses, Rex's focused pane and segel's focused window, and the hub keeps them in step both ways: a <code>:window-focus</code> event from segel becomes a focus request to Rex, and a new view from Rex becomes a <code>reconcile-rex!</code> with a new <code>:focus</code>.<span class=sn></span><span class=sidenote>The segel event becomes <code>session.focus_block</code> in /home/engstrand/guix/desktop/build/brygga/src/brygga/windows.clj line 793.</span></p>
 <p class=so><b>So:</b> Rex owns the panes, segel owns the screen, roder owns the keys, and the hub is the translator between them, over a dozen small, plain channels.</p>
 </section>
 <section id=s19>
@@ -703,7 +703,7 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <li>SDDM runs <b>segel-session</b>, a small wrapper that starts segel and keeps a core file if it crashed, and writes how segel started and ended to /home/engstrand/.local/state/segel/session.log (T311).</li>
 <li>segel loads its defaults, segel.default, then your segel config, /home/engstrand/.config/segel/init.clj — and reloads that file whenever you save it; a broken file keeps the last good keymap and shows an error banner. The file is a link to /home/engstrand/guix/desktop/configs/segel/init.clj</li>
 <li>Once per login, init.clj starts the session's helpers: it passes WAYLAND_DISPLAY and SEGEL_SOCKET to D-Bus, starts the polkit agent, hex, and <code>~/.local/bin/mux-terminal</code>.</li>
-<li>mux-terminal runs <b>ghostty-rex</b>, which starts the hub: <code>bb -Xmx32m --config …/ghostty-rex/bb.edn windows</code>. The hub sees SEGEL_SOCKET and picks segel (step 10).</li>
+<li>mux-terminal runs <b>brygga</b>, which starts the hub: <code>bb -Xmx32m --config …/brygga/bb.edn windows</code>. The hub sees SEGEL_SOCKET and picks segel (step 10).</li>
 <li>The hub finds the Rex server on /run/user/1000/rex/server.sock — or starts one with <code>rex server start --tailscale</code>. A new server restores every session from disk, and each pane's program comes back if /home/engstrand/.config/rex/init.lua trusts it: pi, bbh inbox, jjui, skal.</li>
 <li>The hub opens the <code>main</code> session, opens a window per pane (step 15, from message 8 on) and sends segel one reconcile.</li>
 </ol>
@@ -713,9 +713,9 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <tr><td>/home/engstrand/projects/segel/src/clj/segel/default.clj</td><td>segel's default binds, the Rex and Chrome leader menus, app routes</td></tr>
 <tr><td>/home/engstrand/guix/desktop/configs/keybindings/remap.edn</td><td>roder's layers and app classes</td></tr>
 <tr><td>/home/engstrand/guix/desktop/configs/keybindings/leader.edn</td><td>leader keys for Hyprland and the sidecar's action names</td></tr>
-<tr><td>/home/engstrand/guix/desktop/configs/ghostty-rex/config.edn</td><td>the hub: server, :tailscale, :panes, :shell, startup tabs</td></tr>
+<tr><td>/home/engstrand/guix/desktop/configs/brygga/config.edn</td><td>the hub: server, :tailscale, :panes, :shell, startup tabs</td></tr>
 <tr><td>/home/engstrand/guix/desktop/configs/rex/init.lua</td><td>Rex: which programs resume after a restart</td></tr>
-<tr><td>/home/engstrand/.local/state/ghostty-rex/placement.edn</td><td>which workspace Rex lives on (written by the hub)</td></tr>
+<tr><td>/home/engstrand/.local/state/brygga/placement.edn</td><td>which workspace Rex lives on (written by the hub)</td></tr>
 </table>
 <p><b>The keys you use under segel.</b> Cmd is Super after roder.<span class=sn></span><span class=sidenote>All from /home/engstrand/projects/segel/src/clj/segel/default.clj lines 39 to 113, except Cmd+1 to 9, which segel does not bind: they reach the pane as Ctrl+1 to 9 and go to the hub as a c frame.</span></p>
 <table>
@@ -741,12 +741,12 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <table>
 <tr><th>You see</th><th>Look</th><th>Fix</th></tr>
 <tr><td>A Rex window is gone</td><td><code>segel ctl '[:hyprctl "clients"]'</code></td><td>Super+B; the pane was only parked</td></tr>
-<tr><td>Tabs in the wrong place</td><td><code>segel ctl '(:ws-trees @segel.main/wm)'</code></td><td><code>rex -C ghostty-rex do mx.client.reload</code>: the new hub places them again</td></tr>
-<tr><td>No Rex windows, hub gone</td><td><code>pgrep -af 'ghostty-rex/bb.edn'</code></td><td>Super+B starts it; sessions are safe in the server</td></tr>
+<tr><td>Tabs in the wrong place</td><td><code>segel ctl '(:ws-trees @segel.main/wm)'</code></td><td><code>rex -C brygga do mx.client.reload</code>: the new hub places them again</td></tr>
+<tr><td>No Rex windows, hub gone</td><td><code>pgrep -af 'brygga/bb.edn'</code></td><td>Super+B starts it; sessions are safe in the server</td></tr>
 <tr><td>segel feels slow</td><td><code>segel ctl '(segel.main/perf)'</code>, Super+Shift+P</td><td>/home/engstrand/.local/state/segel/segel.log</td></tr>
 <tr><td>segel itself died</td><td>/home/engstrand/.local/state/segel/session.log</td><td>log in to Hyprland from SDDM: everything works there</td></tr>
 <tr><td>A key does nothing anywhere</td><td><code>roder state</code></td><td>Left Ctrl+Space+Escape releases roder's grab</td></tr>
-<tr><td>Pane stuck small</td><td><code>rex block list</code>, OWNER</td><td>type in it, or <code>rex -C ghostty-rex do mx.client.fit</code></td></tr>
+<tr><td>Pane stuck small</td><td><code>rex block list</code>, OWNER</td><td>type in it, or <code>rex -C brygga do mx.client.fit</code></td></tr>
 <tr><td>Phone cannot connect</td><td><code>rex server status</code>, the tailscale line</td><td><code>rex server tailscale on</code></td></tr>
 <tr><td>Rex server slow or huge</td><td><code>rex server status</code>, its log</td><td><code>rex-restart</code>, last</td></tr>
 </table>
@@ -755,7 +755,7 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <table>
 <tr><th>Date</th><th>Thread</th><th>Change</th></tr>
 <tr><td>29 Nov</td><td>T259</td><td>roder replaces kanata and ydotoold</td></tr>
-<tr><td>30 Nov</td><td>T225</td><td>a window per pane, drawn by rexg-panes</td></tr>
+<tr><td>30 Nov</td><td>T225</td><td>a window per pane, drawn by brygga-panes</td></tr>
 <tr><td>1 Dec</td><td>T261</td><td>keys to Rex wait their turn, so fast typing stays in order</td></tr>
 <tr><td>4 Dec</td><td></td><td>segel built from /home/engstrand/projects/segel into Home, beside Hyprland</td></tr>
 <tr><td>4 Dec</td><td>T311, T314</td><td>segel-session records how segel ended; segel tested under bad links</td></tr>
@@ -774,7 +774,7 @@ main     2       e02cea  bbh    b76f94</code></pre>
 </section>
 <section id=whole>
 <h2>The whole picture</h2>
-<p>A shell lives as long as someone holds its pty (1), so a server holds them all (2). That server is Rex: sessions of tabs of blocks, handed out as one view tree, with a copy of each screen (3), spoken to in JSON over a WebSocket, with each screen on a second one (4). Your viewer is a bb hub plus rexg-panes, a window per pane (5, 6). Each window keeps a libghostty grid of cells (7) and trades frames with the hub, whose one loop keeps one map (8). segel, your compositor, places the windows from a Zig half and a Clojure half joined by an event ring (9), shows Rex's tabs as a tabs node (10), and takes requests and gives events on its socket (11). roder remaps every key first (12). A key goes roder → segel → rexg-panes → hub → Rex → skal (13); leader keys walk a trie in segel and come back through Rex to the hub (14); a new tab touches every channel (15). The shell edits one line in raw mode (16). The phone speaks the same API over Rex's tailnet node (17). Rex owns the panes, segel the screen, roder the keys (18). segel's init.clj starts the hub at login (19), and Hyprland stays the way back (20).</p>
+<p>A shell lives as long as someone holds its pty (1), so a server holds them all (2). That server is Rex: sessions of tabs of blocks, handed out as one view tree, with a copy of each screen (3), spoken to in JSON over a WebSocket, with each screen on a second one (4). Your viewer is a bb hub plus brygga-panes, a window per pane (5, 6). Each window keeps a libghostty grid of cells (7) and trades frames with the hub, whose one loop keeps one map (8). segel, your compositor, places the windows from a Zig half and a Clojure half joined by an event ring (9), shows Rex's tabs as a tabs node (10), and takes requests and gives events on its socket (11). roder remaps every key first (12). A key goes roder → segel → brygga-panes → hub → Rex → skal (13); leader keys walk a trie in segel and come back through Rex to the hub (14); a new tab touches every channel (15). The shell edits one line in raw mode (16). The phone speaks the same API over Rex's tailnet node (17). Rex owns the panes, segel the screen, roder the keys (18). segel's init.clj starts the hub at login (19), and Hyprland stays the way back (20).</p>
 <figure>
 <figcaption>Everything on one page, with the channel on each arrow. Red is the one process you built that everything passes through: the hub.</figcaption>
 <svg viewBox='0 0 360 400' role=img aria-label='The whole Rex setup with segel'>
@@ -787,7 +787,7 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <line x1=160 y1=48 x2=70 y2=118 stroke='#33302e' marker-end='url(#ah3)'/><text x=50 y=78 font-size=11 fill='#66605c'>Wayland</text>
 <line x1=210 y1=118 x2=210 y2=50 stroke='#33302e' marker-end='url(#ah3)'/><text x=214 y=90 font-size=11 fill='#66605c'>socket</text>
 <line x1=320 y1=48 x2=320 y2=118 stroke='#33302e' marker-end='url(#ah3)'/><text x=268 y=72 font-size=11 fill='#66605c'>spawns</text>
-<rect x=2 y=120 width=120 height=40 fill=none stroke='#33302e'/><text x=10 y=137>rexg-panes</text><text x=10 y=153 fill='#66605c'>a grid each</text>
+<rect x=2 y=120 width=120 height=40 fill=none stroke='#33302e'/><text x=10 y=137>brygga-panes</text><text x=10 y=153 fill='#66605c'>a grid each</text>
 <line x1=122 y1=134 x2=156 y2=134 stroke='#33302e' marker-end='url(#ah3)'/>
 <line x1=156 y1=148 x2=124 y2=148 stroke='#33302e' marker-end='url(#ah3)'/>
 <text x=118 y=176 font-size=11 fill='#66605c'>frames</text>
@@ -809,10 +809,10 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <li>keys: /home/engstrand/guix/desktop/configs/keybindings</li>
 <li>segel's config: /home/engstrand/guix/desktop/configs/segel/init.clj</li>
 <li>segel itself: /home/engstrand/projects/segel</li>
-<li>the viewer: /home/engstrand/guix/desktop/build/ghostty-rex</li>
-<li>its config: /home/engstrand/guix/desktop/configs/ghostty-rex/config.edn</li>
+<li>the viewer: /home/engstrand/guix/desktop/build/brygga</li>
+<li>its config: /home/engstrand/guix/desktop/configs/brygga/config.edn</li>
 <li>Rex's rules: /home/engstrand/guix/desktop/configs/rex/init.lua</li>
-<li>deeper dives: /home/engstrand/guix/docs/ghostty-rex-dev.html and /home/engstrand/guix/docs/segel-overnight.html</li>
+<li>deeper dives: /home/engstrand/guix/docs/brygga-dev.html and /home/engstrand/guix/docs/segel-overnight.html</li>
 </ul>
 </section>
 </article></body></html>

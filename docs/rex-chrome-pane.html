@@ -31,7 +31,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <body><main>
 <h1>Chrome as a Rex pane</h1>
 
-<p class=lead>A Chrome window now behaves as a pane of your Rex setup. In ghostty-rex's windows mode (T225) it sits in its Rex tab's Hyprland group like a terminal pane. It takes focus with the other panes, follows tab switches, shows its page title, and comes back after a Rex restart or a reboot.</p>
+<p class=lead>A Chrome window now behaves as a pane of your Rex setup. In brygga's windows mode (T225) it sits in its Rex tab's Hyprland group like a terminal pane. It takes focus with the other panes, follows tab switches, shows its page title, and comes back after a Rex restart or a reboot.</p>
 
 <h2>The idea: a placeholder pane that owns a window</h2>
 <p>A Rex pane can only hold a terminal. So a Chrome pane is a real Rex pane running <code>rex-chrome</code>, a small bb program that owns one Chrome window. To Rex, the sidecar, the status line, rexctl's pane list and program resume, it is just a pane with a program and a title. Only the windows hub learns one extra fact: this pane's window is a Chrome window, not a Ghostty one.</p>
@@ -78,11 +78,11 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ul>
 <li><code>desktop/build/rex-chrome</code>: <code>bb test</code> (the plan), and <code>bb e2e</code> with 14 checks on a throwaway Rex server and a fake helper (resume trust, power cut, Chrome restart, closing either side).</li>
 <li><code>live.mjs</code>: a real flatpak Chrome in the hidden test display. It opens the window, finds its sway id, saves new tabs, adopts after a kill, and handles hangup and close.</li>
-<li><code>bb verify:chrome</code> (ghostty-rex): the windows-mode hub with real Chrome, 14 checks. The Chrome pane gets no Ghostty window, its claim names the window, it is titled by the page, focus goes both ways across tabs, and closing the window closes the pane. Screenshots are in the run's directory.</li>
-<li><code>rexg.external-test</code>: Hyprland placement puts a claimed window in the group or the tiles or hides it, like any pane. The hidden display is sway, which only focuses, so Hyprland grouping is checked here and not live.</li>
+<li><code>bb verify:chrome</code> (brygga): the windows-mode hub with real Chrome, 14 checks. The Chrome pane gets no Ghostty window, its claim names the window, it is titled by the page, focus goes both ways across tabs, and closing the window closes the pane. Screenshots are in the run's directory.</li>
+<li><code>brygga.external-test</code>: Hyprland placement puts a claimed window in the group or the tiles or hides it, like any pane. The hidden display is sway, which only focuses, so Hyprland grouping is checked here and not live.</li>
 </ul>
 
 <h2>Landing</h2>
-<p>As you asked, this waits for T225. The rex-chrome commit stands on master. The hub part (rexg.external, a few lines in rexg.windows, verify:chrome) sits on W319's windows-mode branch and rebases onto master once T225 lands.</p>
+<p>As you asked, this waits for T225. The rex-chrome commit stands on master. The hub part (brygga.external, a few lines in brygga.windows, verify:chrome) sits on W319's windows-mode branch and rebases onto master once T225 lands.</p>
 
 </main></body></html>

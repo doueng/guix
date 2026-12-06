@@ -225,7 +225,7 @@ unpacks them.")
 
 (define libghostty-vt-version "1.0.1")
 
-;; libghostty-vt alone, for the ghostty-rex client's compositor (T207): the
+;; libghostty-vt alone, for the brygga client's compositor (T207): the
 ;; terminal emulator library rexmux links, at the release whose headers match
 ;; rexmux's pin. Its deps tarball is the --system directory zig reads, so the
 ;; build fetches nothing (PACKAGING-LIBGHOSTTY.md in the source).
@@ -279,14 +279,14 @@ library: VT parsing, screen state, render state and Ghostty snapshots.")
     (home-page "https://ghostty.org")
     (license license:expat)))
 
-;; The drawing half of the ghostty-rex Rex client (T207): one libghostty-vt
+;; The drawing half of the brygga Rex client (T207): one libghostty-vt
 ;; terminal per Rex block, composed into the Ghostty window it runs in. The
-;; bb client in desktop/build/ghostty-rex runs it.
-(define-public rexg-render
+;; bb client in desktop/build/brygga runs it.
+(define-public brygga-render
   (package
-    (name "rexg-render")
+    (name "brygga-render")
     (version "0.1.0")
-    (source (package-asset "desktop/build/ghostty-rex/csrc/rexg-render.c"))
+    (source (package-asset "desktop/build/brygga/csrc/brygga-render.c"))
     (build-system gnu-build-system)
     (supported-systems '("aarch64-linux"))
     (arguments
@@ -296,30 +296,30 @@ library: VT parsing, screen state, render state and Ghostty snapshots.")
       #~(modify-phases %standard-phases
           (replace 'unpack
             (lambda* (#:key source #:allow-other-keys)
-              (copy-file source "rexg-render.c")))
+              (copy-file source "brygga-render.c")))
           (delete 'configure)
           (replace 'build
             (lambda _
-              (invoke "gcc" "-O2" "-Wall" "-o" "rexg-render" "rexg-render.c"
+              (invoke "gcc" "-O2" "-Wall" "-o" "brygga-render" "brygga-render.c"
                       "-lghostty-vt" "-lpthread")))
           (replace 'install
             (lambda _
-              (install-file "rexg-render" (string-append #$output "/bin")))))))
+              (install-file "brygga-render" (string-append #$output "/bin")))))))
     (inputs (list libghostty-vt))
-    (synopsis "Pane compositor of the ghostty-rex Rex client")
-    (description "rexg-render keeps a libghostty-vt terminal per Rex block and
+    (synopsis "Pane compositor of the brygga Rex client")
+    (description "brygga-render keeps a libghostty-vt terminal per Rex block and
 draws the visible ones, with the client's chrome, into its own terminal.")
     (home-page "https://ghostty.org")
     (license license:expat)))
 
 ;; The windows mode's own pane windows (T232 step 4): one Wayland client
 ;; draws every Rex pane as a window of its own from libghostty-vt, in place
-;; of the shared Ghostty and its relays. GHOSTTY_REX_PANES=own picks it.
-(define-public rexg-panes
+;; of the shared Ghostty and its relays. BRYGGA_PANES_MODE=own picks it.
+(define-public brygga-panes
   (package
-    (name "rexg-panes")
+    (name "brygga-panes")
     (version "0.1.0")
-    (source (package-asset "desktop/build/ghostty-rex/csrc/rexg-panes.c"))
+    (source (package-asset "desktop/build/brygga/csrc/brygga-panes.c"))
     (build-system gnu-build-system)
     (supported-systems '("aarch64-linux"))
     (arguments
@@ -329,8 +329,8 @@ draws the visible ones, with the client's chrome, into its own terminal.")
       #~(modify-phases %standard-phases
           (replace 'unpack
             (lambda* (#:key source #:allow-other-keys)
-              (copy-file source "rexg-panes.c")
-              (copy-file #$(package-asset "desktop/build/ghostty-rex/csrc/obs-latency.h")
+              (copy-file source "brygga-panes.c")
+              (copy-file #$(package-asset "desktop/build/brygga/csrc/obs-latency.h")
                          "obs-latency.h")))
           (delete 'configure)
           (replace 'build
@@ -350,7 +350,7 @@ draws the visible ones, with the client's chrome, into its own terminal.")
                      (invoke "wayland-scanner" "private-code" (xml x)
                              (string-append n "-protocol.c"))))
                  protocols)
-                (apply invoke "gcc" "-O2" "-Wall" "-I." "-o" "rexg-panes" "rexg-panes.c"
+                (apply invoke "gcc" "-O2" "-Wall" "-I." "-o" "brygga-panes" "brygga-panes.c"
                        (append
                         (map (lambda (x) (string-append (basename x ".xml") "-protocol.c"))
                              protocols)
@@ -359,11 +359,11 @@ draws the visible ones, with the client's chrome, into its own terminal.")
                               "-lfontconfig" "-lpng" "-lghostty-vt" "-lpthread" "-lm"))))))
           (replace 'install
             (lambda _
-              (install-file "rexg-panes" (string-append #$output "/bin")))))))
+              (install-file "brygga-panes" (string-append #$output "/bin")))))))
     (native-inputs (list wayland wayland-protocols))
     (inputs (list libghostty-vt wayland libxkbcommon freetype fontconfig libpng))
-    (synopsis "Pane windows of the ghostty-rex windows mode")
-    (description "rexg-panes draws every Rex pane of the ghostty-rex windows
+    (synopsis "Pane windows of the brygga windows mode")
+    (description "brygga-panes draws every Rex pane of the brygga windows
 mode as a Wayland window of its own, from one libghostty-vt terminal per
 pane.")
     (home-page "https://ghostty.org")

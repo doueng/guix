@@ -203,7 +203,7 @@ class World:
 
     def do_segel_storm(self, ops):
         """Layout changes asked for over the shaped IPC path, each from its
-        own connection, the way segel ctl and rexg do."""
+        own connection, the way segel ctl and brygga do."""
         for op in ops:
             try:
                 ctl(self.ipc_shaped, SEGEL_OPS[op % len(SEGEL_OPS)], timeout=0.5)

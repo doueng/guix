@@ -33,7 +33,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <body><main>
 
 <h1>A Rex client driven by Clojure: design and setup audit</h1>
-<div class='historical' style='border:2px solid #b8860b;background:#fff8e1;padding:.6rem .8rem;border-radius:6px;margin:.8rem 0'><b>Historical.</b> The design for rexmux, a Rust Rex client meant to replace Herdr. ghostty-rex replaced both, and Herdr and the rexmux window were removed (T236). Current: /home/engstrand/guix/docs/ghostty-rex.html</div>
+<div class='historical' style='border:2px solid #b8860b;background:#fff8e1;padding:.6rem .8rem;border-radius:6px;margin:.8rem 0'><b>Historical.</b> The design for rexmux, a Rust Rex client meant to replace Herdr. brygga replaced both, and Herdr and the rexmux window were removed (T236). Current: /home/engstrand/guix/docs/brygga.html</div>
 <p class=sub>T194, by W242 on 2026-11-17. Follows <a href='rex-vs-herdr.html'>rex-vs-herdr.html</a> (W229, W230), which decided whether to replace Herdr with Rex. This page designs the client and audits what it could replace.</p>
 
 <p class=lead><b>Goal:</b> turn the pasted design (a thin Rust GUI, Rex for sessions, libghostty for terminals, a babashka sidecar that owns commands and an Emacs-style M-x) into a concrete architecture; check its claims; settle UI-in-Clojure or not, and egui or GPUI; prototype stage 1; and say what in /home/engstrand/guix it would remove or merge.</p>

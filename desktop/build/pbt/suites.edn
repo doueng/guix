@@ -14,28 +14,28 @@
                             "fold* :outbox-sent" "fold* :outbox-acked" "fold* :outbox-dropped"}}
   :budget {:seeds [1 2 3] :trials 150 :max-size 100}}
 
- :rexg-connection
- {:doc "ghostty-rex's control connection against a server that dies, answers late and drops"
-  :gen rexg.gens.connection/gen-case
-  :check rexg.connection-test/check
-  :observe rexg.connection-test/observe
-  :generators ["desktop/build/ghostty-rex/test/rexg/gens/connection.clj"]
-  :properties ["desktop/build/ghostty-rex/test/rexg/connection_test.clj"]
-  :cover {rexg.model #{connect connected connect-failed closed failed disconnected down retry-ms current? local-server?}}
+ :brygga-connection
+ {:doc "brygga's control connection against a server that dies, answers late and drops"
+  :gen brygga.gens.connection/gen-case
+  :check brygga.connection-test/check
+  :observe brygga.connection-test/observe
+  :generators ["desktop/build/brygga/test/brygga/gens/connection.clj"]
+  :properties ["desktop/build/brygga/test/brygga/connection_test.clj"]
+  :cover {brygga.model #{connect connected connect-failed closed failed disconnected down retry-ms current? local-server?}}
   :budget {:seeds [1 2 3] :trials 150 :max-size 100}}
 
- :rexg-connect-mbt
- {:doc "rexg.model driven by rexmux.qnt's connect actions; Quint traces replayed (bb mbt)"
-  :gen rexg.gens.connect-actions/gen-input
-  :check rexg.connect-mbt-test/check
-  :observe rexg.connect-mbt-test/observe
-  :generators ["desktop/build/ghostty-rex/test/rexg/gens/connect_actions.clj"]
-  :properties ["desktop/build/ghostty-rex/test/rexg/connect_mbt_test.clj"
+ :brygga-connect-mbt
+ {:doc "brygga.model driven by rexmux.qnt's connect actions; Quint traces replayed (bb mbt)"
+  :gen brygga.gens.connect-actions/gen-input
+  :check brygga.connect-mbt-test/check
+  :observe brygga.connect-mbt-test/observe
+  :generators ["desktop/build/brygga/test/brygga/gens/connect_actions.clj"]
+  :properties ["desktop/build/brygga/test/brygga/connect_mbt_test.clj"
                "desktop/build/rexmux/verify/quint/rexmux.qnt"]
-  :cover {rexg.model #{connect connected connect-failed closed failed disconnected down retry-ms current? local-server?}}
+  :cover {brygga.model #{connect connected connect-failed closed failed disconnected down retry-ms current? local-server?}}
   :budget {:seeds [1 2 3] :trials 150 :max-size 100}
   :mbt {:file "desktop/build/rexmux/verify/quint/rexmux.qnt" :main "connect"
-        :replay rexg.connect-mbt-test/replay-trace}}
+        :replay brygga.connect-mbt-test/replay-trace}}
 
  :bbh-pause-mbt
  {:doc "bbh.super.model's usage-limit pause: generated pause, mail, timer and cancel sequences, and super.qnt's pause traces replayed (bb mbt)"
@@ -51,44 +51,44 @@
         :replay bbh.pause-mbt-test/replay-trace
         :known {}}}
 
- :rexg-stream-order
- {:doc "a pane's data stream into rexg-render: VT and Rex's messages keep their order across any chunks"
-  :gen rexg.gens.stream/gen-input
-  :check rexg.stream-test/check
-  :observe rexg.stream-test/observe
-  :generators ["desktop/build/ghostty-rex/test/rexg/gens/stream.clj"]
-  :properties ["desktop/build/ghostty-rex/test/rexg/stream_test.clj"]
-  :cover {rexg.rex #{splitter partial-suffix feed! stream-out}}
+ :brygga-stream-order
+ {:doc "a pane's data stream into brygga-render: VT and Rex's messages keep their order across any chunks"
+  :gen brygga.gens.stream/gen-input
+  :check brygga.stream-test/check
+  :observe brygga.stream-test/observe
+  :generators ["desktop/build/brygga/test/brygga/gens/stream.clj"]
+  :properties ["desktop/build/brygga/test/brygga/stream_test.clj"]
+  :cover {brygga.rex #{splitter partial-suffix feed! stream-out}}
   :budget {:seeds [1 2 3] :trials 150 :max-size 100}}
 
- :rexg-replies
+ :brygga-replies
  {:doc "a popped-out pane's reply filter: only Ghostty's answers to open questions are dropped, keys never"
-  :gen rexg.gens.replies/gen-input
-  :check rexg.replies-test/check
-  :observe rexg.replies-test/observe
-  :generators ["desktop/build/ghostty-rex/test/rexg/gens/replies.clj"]
-  :properties ["desktop/build/ghostty-rex/test/rexg/replies_test.clj"]
-  :cover {rexg.replies :all}
+  :gen brygga.gens.replies/gen-input
+  :check brygga.replies-test/check
+  :observe brygga.replies-test/observe
+  :generators ["desktop/build/brygga/test/brygga/gens/replies.clj"]
+  :properties ["desktop/build/brygga/test/brygga/replies_test.clj"]
+  :cover {brygga.replies :all}
   :budget {:seeds [1 2 3] :trials 150 :max-size 100}}
 
- :rexg-revive
- {:doc "ghostty-rex's revive after a Rex restart: a program Rex resumed (OSC 7577) stays, a bare pane gets fish or its tab's program"
-  :gen rexg.gens.revive/gen-case
-  :check rexg.revive-test/check
-  :observe rexg.revive-test/observe
-  :generators ["desktop/build/ghostty-rex/test/rexg/gens/revive.clj"]
-  :properties ["desktop/build/ghostty-rex/test/rexg/revive_test.clj"]
-  :cover {rexg.model #{revive revive-again revive-records}}
+ :brygga-revive
+ {:doc "brygga's revive after a Rex restart: a program Rex resumed (OSC 7577) stays, a bare pane gets fish or its tab's program"
+  :gen brygga.gens.revive/gen-case
+  :check brygga.revive-test/check
+  :observe brygga.revive-test/observe
+  :generators ["desktop/build/brygga/test/brygga/gens/revive.clj"]
+  :properties ["desktop/build/brygga/test/brygga/revive_test.clj"]
+  :cover {brygga.model #{revive revive-again revive-records}}
   :budget {:seeds [1 2 3] :trials 150 :max-size 100}}
 
- :rexg-keep
- {:doc "ghostty-rex panes through a day and a reboot (T234): kept when a signal ends their program or the reboot's SIGTERM outruns the client, closed when it exits normally"
-  :gen rexg.gens.keep/gen-case
-  :check rexg.keep-test/check
-  :observe rexg.keep-test/observe
-  :generators ["desktop/build/ghostty-rex/test/rexg/gens/keep.clj"]
-  :properties ["desktop/build/ghostty-rex/test/rexg/keep_test.clj"]
-  :cover {rexg.model #{child-exited close-exited proc-event proc-answer}}
+ :brygga-keep
+ {:doc "brygga panes through a day and a reboot (T234): kept when a signal ends their program or the reboot's SIGTERM outruns the client, closed when it exits normally"
+  :gen brygga.gens.keep/gen-case
+  :check brygga.keep-test/check
+  :observe brygga.keep-test/observe
+  :generators ["desktop/build/brygga/test/brygga/gens/keep.clj"]
+  :properties ["desktop/build/brygga/test/brygga/keep_test.clj"]
+  :cover {brygga.model #{child-exited close-exited proc-event proc-answer}}
   :budget {:seeds [1 2 3] :trials 150 :max-size 100}}
 
  :roder-engine
@@ -103,12 +103,12 @@
   :cover {}
   :budget {:seeds [1 2 3] :trials 150 :max-size 100}}
 
- :rexg-resize-mbt
+ :brygga-resize-mbt
  {:doc "bb's half of a pane's resize on the real splitter, replaying resize.qnt's fixed traces (bb mbt only)"
-  :properties ["desktop/build/ghostty-rex/test/rexg/resize_mbt_test.clj"
-               "desktop/build/ghostty-rex/verify/quint/resize.qnt"]
-  :mbt {:file "desktop/build/ghostty-rex/verify/quint/resize.qnt" :main "fixed"
-        :replay rexg.resize-mbt-test/replay-trace}}
+  :properties ["desktop/build/brygga/test/brygga/resize_mbt_test.clj"
+               "desktop/build/brygga/verify/quint/resize.qnt"]
+  :mbt {:file "desktop/build/brygga/verify/quint/resize.qnt" :main "fixed"
+        :replay brygga.resize-mbt-test/replay-trace}}
 
  :bbh-workers-mbt
  {:doc "bbh.super.model's Worker lifecycle replaying super.qnt's workers traces (bb mbt only)"

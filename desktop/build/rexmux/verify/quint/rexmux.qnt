@@ -18,9 +18,9 @@
 // the window's list once the events have arrived, and pressing next-blocked
 // must eventually reach every agent that stays blocked.
 //
-// Control connection (Control). ghostty-rex's connection to Rex is
-// rexg.model's state machine: connect, connect-failed, closed and connected
-// in desktop/build/ghostty-rex/src/rexg/model.clj; rexg.main only performs
+// Control connection (Control). brygga's connection to Rex is
+// brygga.model's state machine: connect, connect-failed, closed and connected
+// in desktop/build/brygga/src/brygga/model.clj; brygga.main only performs
 // [:connect srv gen], [:conn/adopt|close|drop srv gen], [:start-local-server]
 // and [:after ms ev]. Each try is an attempt with an id, and every answer
 // (connected, failed, closed) names it and may arrive in any order, late, or
@@ -29,7 +29,7 @@
 // try again, must attach once the server answers, and must leave no socket
 // open but its live one.
 //
-// ghostty-rex (desktop/build/ghostty-rex) runs the same sidecar in-process:
+// brygga (desktop/build/brygga) runs the same sidecar in-process:
 // its two pipes are a single-thread executor and the client's event queue,
 // both FIFO, and a sidecar exception answers the request with an error, so it
 // is this model without crash and restart, and the rules below hold for it
@@ -88,14 +88,14 @@ module rexmux {
   type Ctrl = {
     srvUp: bool,               // the Rex server answers
     local: bool,               // local-server?: the client may start it
-    conn: Conn,                // :conn of the server in rexg.model
+    conn: Conn,                // :conn of the server in brygga.model
     try: Try,
     started: bool,             // this try already started the local server
     losses: int,
     gen: int,                  // :gen, the id of the model's current attempt
-    live: int,                 // the attempt rexg.main adopted, or noConn
+    live: int,                 // the attempt brygga.main adopted, or noConn
     inflight: Set[int],        // attempts the server has not answered yet
-    open: Set[int],            // attempts whose socket is open in rexg.main
+    open: Set[int],            // attempts whose socket is open in brygga.main
     answers: Set[(Kind, int)], // answers queued for the model
     lates: int,
   }
@@ -290,7 +290,7 @@ module rexmux {
   pure def take(c: Ctrl, a: (Kind, int)): Ctrl = { ...c, answers: c.answers.exclude(Set(a)) }
   pure def current(c: Ctrl, g: int, k: Conn): bool = g == c.gen and c.conn == k
 
-  // A socket rexg.main closes reports its own close, as a server's does.
+  // A socket brygga.main closes reports its own close, as a server's does.
   pure def close(c: Ctrl, socks: Set[int]): Ctrl =
     { ...c,
       open: c.open.exclude(socks),
@@ -301,7 +301,7 @@ module rexmux {
   def fresh(g: int): bool =
     not(ctrl.inflight.contains(g)) and not(ctrl.open.contains(g)) and g != ctrl.live and not(named(ctrl, g))
 
-  // model/connect: a new attempt; rexg.main performs [:connect srv gen].
+  // model/connect: a new attempt; brygga.main performs [:connect srv gen].
   action tryConnect = all {
     ctrl.try == ToConnect, ctrl.conn == Down, fresh(nextId),
     control({ ...ctrl, gen: nextId, conn: Connecting, try: Nothing, inflight: ctrl.inflight.union(Set(nextId)) }),
@@ -442,7 +442,7 @@ module rexmux {
     ctrl.conn == Down implies ctrl.try != Nothing,
     ctrl.conn == Connecting implies (ctrl.inflight.contains(ctrl.gen) or named(ctrl, ctrl.gen)),
   }
-  // The model is up on exactly the attempt rexg.main adopted, whose socket is
+  // The model is up on exactly the attempt brygga.main adopted, whose socket is
   // open or whose close is still coming (so it is never up on a dead one).
   val upIsLive = and {
     (ctrl.conn == Up) iff (ctrl.live == ctrl.gen),

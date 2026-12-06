@@ -2,8 +2,8 @@
  [["Keyboard" "The physical MacBook keys."]
   ["roder" "Caps tapped is Escape and held is Ctrl. Shift tapped types a parenthesis. Cmd chords become Linux chords, and an app from remap.edn's :apps can change them per window class."]
   ["segel" "Ctrl+Alt chords, the Alt+Space leader trees and the remaining Super (Cmd) chords. It sees window classes, not the program inside a terminal."]
-  ["Ghostty" "Its own bindings and defaults, such as Ctrl+minus for the font size. Everything else goes to the program, or in the Rex window (class dev.engstrand.Rex) to the ghostty-rex client."]
-  ["Rex (ghostty-rex)" "The Alt+Space prefix, Ctrl+digits and bare Ctrl+h/j/k/l. It forwards those four to a program that keeps them under leader.edn's :terminal :keeps."]
+  ["Ghostty" "Its own bindings and defaults, such as Ctrl+minus for the font size. Everything else goes to the program, or in the Rex window (class dev.engstrand.Rex) to the brygga client."]
+  ["Rex (brygga)" "The Alt+Space prefix, Ctrl+digits and bare Ctrl+h/j/k/l. It forwards those four to a program that keeps them under leader.edn's :terminal :keeps."]
   ["Program" "Tern, skal or Pi. Ctrl+h/j/k/l reach it only when it keeps them; otherwise keyleader nav asks Rex to focus the next pane and, at the layout's edge, focuses the next segel window."]]
 
  :philosophy-intro
@@ -94,7 +94,7 @@
    :status :fixed}
   {:title "Cmd+Space typed into Ghostty windows without the multiplexer"
    :evidence "Every Ghostty window shared one class."
-   :proposal "The Rex window runs in its own class, dev.engstrand.Rex, from desktop/bin/ghostty-rex."
+   :proposal "The Rex window runs in its own class, dev.engstrand.Rex, from desktop/bin/brygga."
    :status :fixed}
   {:title "Pi received Ctrl+h and fzf lost Ctrl+j/k"
    :evidence "Pass-through was all four keys or none per program."

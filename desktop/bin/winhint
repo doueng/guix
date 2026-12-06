@@ -113,13 +113,13 @@
   (or (try (json-out rexctl "ls") (catch Exception _ nil)) []))
 
 (defn hub-windows
-  "Which window shows which Rex pane, as the ghostty-rex hub says
+  "Which window shows which Rex pane, as the brygga hub says
   ({block window}), or {} without a hub in windows mode. Its file sits
-  beside the hub's socket (rexg.windows/windows-file)."
+  beside the hub's socket (brygga.windows/windows-file)."
   []
-  (let [sock (or (not-empty (System/getenv "GHOSTTY_REX_WINDOWS_SOCKET"))
+  (let [sock (or (not-empty (System/getenv "BRYGGA_WINDOWS_SOCKET"))
                  (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
-                      "/ghostty-rex-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock"))
+                      "/brygga-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock"))
         f (str/replace sock #"\.sock$" ".edn")]
     (or (try (:wins (edn/read-string (slurp f))) (catch Exception _ nil)) {})))
 
@@ -266,7 +266,7 @@
 (defn rex-focus! [block session]
   (let [run #(apply p/shell {:out :string :err :string :continue true} rexctl "mx" "mx.agent.focus" (str "block=" block) %&)
         r (run (str "session=" session))]
-    ;; A ghostty-rex from before T273 takes no session.
+    ;; A brygga from before T273 takes no session.
     (when-not (zero? (:exit r))
       (let [r (run)]
         (when-not (zero? (:exit r))

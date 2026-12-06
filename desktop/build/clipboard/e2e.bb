@@ -78,12 +78,12 @@
                              (as-> s (when (str/starts-with? s "v:") (subs s 2)))))
 (defn chrome-app [] (some #(when (str/includes? (str (:app_id %)) "chrome") (:app_id %)) (windows)))
 
-;; Ghostty with the repo's configs. :rex adds the ghostty-rex window's config,
+;; Ghostty with the repo's configs. :rex adds the brygga window's config,
 ;; whose keybind = clear drops Ghostty's defaults.
 (defn ghostty! [class rex? & cmd]
   (apply spawn! (concat ["ghostty" "--gtk-single-instance=false" "--config-default-files=false"
                          (str "--config-file=" root "/desktop/configs/ghostty/config")]
-                        (when rex? [(str "--config-file=" root "/desktop/configs/ghostty-rex/ghostty")])
+                        (when rex? [(str "--config-file=" root "/desktop/configs/brygga/ghostty")])
                         [(str "--class=" class) "-e"] cmd)))
 
 (def interrupted (str tmp "/interrupted"))

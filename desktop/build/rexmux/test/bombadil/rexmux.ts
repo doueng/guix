@@ -45,7 +45,7 @@ const view = extract((s): View => {
   for (let i = 0; i < n; i++) lines.push(s.grid.rowText(i));
   const status = lines[n - 2] ?? "";
   const last = (lines[n - 1] ?? "").trimEnd();
-  // A pane's title: rexmux's short block ID, or ghostty-rex's program and
+  // A pane's title: rexmux's short block ID, or brygga's program and
   // directory (T210), then an agent's state, as ▶ fish ~/guix ! pi ───.
   const titles = lines.slice(1, n - 2).flatMap((l) => [...l.matchAll(/([▶─]) ([^─│┌┐└┘]*[^─│┌┐└┘ ])(?= *(?:─|│|$))/g)]);
   const marked = titles.filter((m) => m[1] === "▶");
@@ -53,7 +53,7 @@ const view = extract((s): View => {
   // The tty frontend puts the cursor on the last row only while the minibuffer is open.
   const mb = s.cursor.position.row === n - 1;
   const cands = lines.slice(1, n - 2).filter((l) => /^[> ] \S/.test(l));
-  // rexmux says focus ID; ghostty-rex names the pane just before agents.
+  // rexmux says focus ID; brygga names the pane just before agents.
   const fields = status.trim().split(" │ ");
   const fm = status.match(/focus (\S+)/) ??
     [null, fields[fields.findIndex((f) => f.startsWith("agents ")) - 1] ?? "-"];

@@ -21,7 +21,7 @@
 
 (defn config-path []
   (or (System/getenv "REXMUX_CONFIG")
-      (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (fs/path (System/getProperty "user.home") ".config")) "ghostty-rex" "config.edn"))))
+      (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (fs/path (System/getProperty "user.home") ".config")) "brygga" "config.edn"))))
 
 (def default-config
   {:servers [{:label "local" :address nil}]
@@ -57,7 +57,7 @@
                                   (reg/leader-commands leader (:leader-prefix config))
                                   commands/all
                                   (when (:term-nav config) commands/term-nav-commands)
-                                  ;; A client's own commands, such as ghostty-rex's reload.
+                                  ;; A client's own commands, such as brygga's reload.
                                   (:extra-commands config)
                                   (:cmds ext))
      :errors (:errors ext)}))
@@ -313,7 +313,7 @@
 (defn make-io
   "The :io map handle gets in a live process: Rex through the rex CLI,
   desktop notifications as APP, and programs started as spawn-spec says.
-  The rexmux sidecar process and the ghostty-rex client, which runs the
+  The rexmux sidecar process and the brygga client, which runs the
   sidecar in-process, both use it."
   [config app]
   {:load-help rex/help

@@ -5,7 +5,7 @@
             [pbt.harness :as h]
             [pbt.mbt :as mbt]
             [pbt.fixture :as fx]
-            [rexg.model]))
+            [brygga.model]))
 
 (deftest instrumented-code-computes-the-same-and-counts-its-branches
   (let [cases [[fx/classify [-3 0 1 2 5 12 13]] [fx/sum-to [0 10 100]] [fx/flags [{} {:a 1 :b 2} {:d 1 :e 3} {:e -1}]]
@@ -57,20 +57,20 @@
     (is (= :accepted (:verdict (h/judge (m 10 10 100) (m 10 10 100 :fails [[:boom]])))) "a new failure")))
 
 (deftest the-guard-refuses-files-outside-the-generators
-  (let [s (h/suite :rexg-connection)]
-    (is (empty? (h/guard-problems s ["desktop/build/ghostty-rex/test/rexg/gens/connection.clj"])))
-    (is (= [[:outside-allowlist "desktop/build/ghostty-rex/test/rexg/connection_test.clj"]]
+  (let [s (h/suite :brygga-connection)]
+    (is (empty? (h/guard-problems s ["desktop/build/brygga/test/brygga/gens/connection.clj"])))
+    (is (= [[:outside-allowlist "desktop/build/brygga/test/brygga/connection_test.clj"]]
            (vec (filter #(= :outside-allowlist (first %))
-                        (h/guard-problems s ["desktop/build/ghostty-rex/test/rexg/gens/connection.clj"
-                                             "desktop/build/ghostty-rex/test/rexg/connection_test.clj"])))))))
+                        (h/guard-problems s ["desktop/build/brygga/test/brygga/gens/connection.clj"
+                                             "desktop/build/brygga/test/brygga/connection_test.clj"])))))))
 
 (deftest quint-traces-replay-on-the-real-code
   (let [spec (fn [id] (update (:mbt (h/suite id)) :file #(str h/repo "/" %)))]
-    (testing "the connect module agrees with rexg.model"
-      (is (empty? (:divergences (mbt/replay (spec :rexg-connect-mbt) 8 :seed 2)))))
+    (testing "the connect module agrees with brygga.model"
+      (is (empty? (:divergences (mbt/replay (spec :brygga-connect-mbt) 8 :seed 2)))))
     (testing "a connect-failed that does nothing diverges"
-      (with-redefs [rexg.model/connect-failed (fn [m _ _ _] [m []])]
-        (is (seq (:divergences (mbt/replay (spec :rexg-connect-mbt) 8 :seed 2))))))
+      (with-redefs [brygga.model/connect-failed (fn [m _ _ _] [m []])]
+        (is (seq (:divergences (mbt/replay (spec :brygga-connect-mbt) 8 :seed 2))))))
     (testing "the workers module agrees with bbh.super.model but for the known window"
       (let [{:keys [known]} (spec :bbh-workers-mbt)]
         (is (every? known (keys (:signatures (mbt/replay (spec :bbh-workers-mbt) 8 :seed 2)))))))))

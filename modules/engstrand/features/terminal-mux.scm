@@ -11,10 +11,10 @@
   #:export (feature-familiar-terminal-mux))
 
 ;; The terminal multiplexer: Ghostty drawing a Rex session through the bb
-;; ghostty-rex client (T207, T236). The client starts the local Rex server
-;; itself, with the window's environment. rexg-render is its C half, built on
-;; libghostty-vt; rexg-panes draws the windows mode's pane windows itself when
-;; GHOSTTY_REX_PANES=own (T232 step 4); jjui and jj run in its startup tabs.
+;; brygga client (T207, T236). The client starts the local Rex server
+;; itself, with the window's environment. brygga-render is its C half, built on
+;; libghostty-vt; brygga-panes draws the windows mode's pane windows itself when
+;; BRYGGA_PANES_MODE=own (T232 step 4); jjui and jj run in its startup tabs.
 
 ;; A reboot or power-off ends with one SIGTERM to every process (the stop of
 ;; user-processes). Rex closes a pane whose program exits, so a program that
@@ -44,5 +44,5 @@
 (define (feature-familiar-terminal-mux)
   (feature-package-set
    'familiar-terminal-mux
-   #:home-packages (list rex rexg-render rexg-panes jjui jujutsu)
+   #:home-packages (list rex brygga-render brygga-panes jjui jujutsu)
    #:system-services (list %rex-save-service)))

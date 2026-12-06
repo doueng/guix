@@ -1,7 +1,7 @@
 # The fallback session (T341): pick Sway in SDDM when segel will not start or
 # keeps crashing. It is small on purpose: Ghostty, Chrome and Rex, workspaces
 # and a clock. roder remaps below the compositor, so Cmd is Super here too.
-# Rex runs as one window (ghostty-rex mode window), which draws its own M-x,
+# Rex runs as one window (brygga mode window), which draws its own M-x,
 # hints and tab bar, so it needs nothing from the compositor.
 # The hidden test display runs sway with its own config, not this one.
 
@@ -16,7 +16,7 @@ input type:touchpad {
 exec dbus-update-activation-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP
 exec /run/current-system/profile/libexec/polkit-gnome-authentication-agent-1
 
-bindsym $mod+Return exec env GHOSTTY_REX_MODE=window ~/.local/bin/mux-terminal
+bindsym $mod+Return exec env BRYGGA_MODE=window ~/.local/bin/mux-terminal
 bindsym $mod+t exec ghostty
 bindsym $mod+c exec ~/.local/bin/chrome-unified
 bindsym $mod+i exec ~/.local/bin/bbh-popup
@@ -58,4 +58,4 @@ bar {
     status_command while date +'%a %d %b %H:%M'; do sleep 30; done
 }
 
-exec env GHOSTTY_REX_MODE=window ~/.local/bin/mux-terminal
+exec env BRYGGA_MODE=window ~/.local/bin/mux-terminal

@@ -1,5 +1,5 @@
 ;; Spans from three places, read in place into one shape:
-;;   obs's spans file (Make, stale refresh, ghostty-rex, the collector),
+;;   obs's spans file (Make, stale refresh, brygga, the collector),
 ;;   bbh's per-conversation runs.jsonl (turn, llm and tool: a Router turn and its sandbox calls),
 ;;   bbh super's event log (a Worker from prepared to finished).
 ;; Shape: {:name :start :ms :status :trace :id :parent :attrs}, :start an ISO instant.

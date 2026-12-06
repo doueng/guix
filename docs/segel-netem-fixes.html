@@ -76,6 +76,6 @@ cd ~/guix &amp;&amp; make switch</pre>
 
 <h2>Coordination</h2>
 <p>W450's Zig 0.17.1 port (segel workspace w450, commit ntvvkrtw) rewrites the posix calls in ipc.zig, compositor.zig and natives.zig, so whichever change lands second has to merge those files. Mine is ready now. W449 (T317) has no segel source changes yet.</p>
-<p>Not done: subscribers are never evicted, so 32 subscribers could still fill the table. Nothing subscribes today. rexg and the hyprctl shim make one-shot requests, so they need no re-sync code.</p>
+<p>Not done: subscribers are never evicted, so 32 subscribers could still fill the table. Nothing subscribes today. brygga and the hyprctl shim make one-shot requests, so they need no re-sync code.</p>
 
 </main></body></html>

@@ -281,29 +281,29 @@
     (let [s (stale/summary (stale/assess (-> (with-service base :home "view" :exe old-bb)
                                              (assoc-in [:boot :current :kernel] "k2"))))]
       (and (= 2 (:stale s)) (= ["home:view"] (map :id (:auto s))) (= ["boot"] (map :id (:manual s)))))]
-   ;; rexg-panes (T218, W384): one process draws every Rex pane window.
-   ["rexg-panes on an older build than Home's is stale, and refresh hands its windows over through the hub, naming the process"
-    (let [old (str (str/replace (item "rexg-panes-0.1.0") "aaaa" "cccc") "/bin/rexg-panes")
-          new (str (item "rexg-panes-0.1.0") "/bin/rexg-panes")
-          argv ["/h/.guix-home/profile/bin/rexg-panes" "--open" "/run/hub.sock" "7"]
-          f (-> base (assoc :profile-bins {"rexg-panes" new})
-                (update :closure conj (item "rexg-panes-0.1.0")))
-          at (fn [exe] (row (update f :procs conj {:pid 70 :start-ms 1000 :exe exe :argv argv :files {}}) "rexg-panes"))
+   ;; brygga-panes (T218, W384): one process draws every Rex pane window.
+   ["brygga-panes on an older build than Home's is stale, and refresh hands its windows over through the hub, naming the process"
+    (let [old (str (str/replace (item "brygga-panes-0.1.0") "aaaa" "cccc") "/bin/brygga-panes")
+          new (str (item "brygga-panes-0.1.0") "/bin/brygga-panes")
+          argv ["/h/.guix-home/profile/bin/brygga-panes" "--open" "/run/hub.sock" "7"]
+          f (-> base (assoc :profile-bins {"brygga-panes" new})
+                (update :closure conj (item "brygga-panes-0.1.0")))
+          at (fn [exe] (row (update f :procs conj {:pid 70 :start-ms 1000 :exe exe :argv argv :files {}}) "brygga-panes"))
           r (at old)]
-      (and (stale? r) (= [:rexg-panes-reload 70 1000 argv] (get-in r [:fix :run]))
+      (and (stale? r) (= [:brygga-panes-reload 70 1000 argv] (get-in r [:fix :run]))
            (not (stale? (at new)))
            ;; A test build outside the store is not Home's to replace.
-           (not (stale? (at "/r/desktop/build/ghostty-rex/target/rexg-panes")))))]
-   ["rexg-panes is stale when the Ghostty or pane config it read at start changed"
-    (let [p {:pid 70 :start-ms 1000 :exe "/x/rexg-panes" :argv ["rexg-panes" "--serve"] :files {}}]
-      (and (stale? (row (-> base (update :procs conj p) (assoc-in [:sources "rexg-panes"] ["desktop/configs/ghostty-rex/pane" 2000])) "rexg-panes"))
-           (not (stale? (row (-> base (update :procs conj p) (assoc-in [:sources "rexg-panes"] ["desktop/configs/ghostty-rex/pane" 500])) "rexg-panes")))))]
+           (not (stale? (at "/r/desktop/build/brygga/target/brygga-panes")))))]
+   ["brygga-panes is stale when the Ghostty or pane config it read at start changed"
+    (let [p {:pid 70 :start-ms 1000 :exe "/x/brygga-panes" :argv ["brygga-panes" "--serve"] :files {}}]
+      (and (stale? (row (-> base (update :procs conj p) (assoc-in [:sources "brygga-panes"] ["desktop/configs/brygga/pane" 2000])) "brygga-panes"))
+           (not (stale? (row (-> base (update :procs conj p) (assoc-in [:sources "brygga-panes"] ["desktop/configs/brygga/pane" 500])) "brygga-panes")))))]
    ["the one-window renderer on an old build reloads with the client; a Ghostty pane relay needs you"
-    (let [old (str (str/replace (item "rexg-render-0.1.0") "aaaa" "cccc") "/bin/rexg-render")
-          f (-> base (assoc :profile-bins {"rexg-render" (str (item "rexg-render-0.1.0") "/bin/rexg-render")})
-                (update :procs into [{:pid 71 :start-ms 1000 :exe old :argv ["rexg-render"] :files {}}
-                                     {:pid 72 :start-ms 1000 :exe old :argv ["rexg-render" "--relay" "/s" "3"] :files {}}]))
-          one (row f "rexg-render") relay (row f "rexg-relay")]
+    (let [old (str (str/replace (item "brygga-render-0.1.0") "aaaa" "cccc") "/bin/brygga-render")
+          f (-> base (assoc :profile-bins {"brygga-render" (str (item "brygga-render-0.1.0") "/bin/brygga-render")})
+                (update :procs into [{:pid 71 :start-ms 1000 :exe old :argv ["brygga-render"] :files {}}
+                                     {:pid 72 :start-ms 1000 :exe old :argv ["brygga-render" "--relay" "/s" "3"] :files {}}]))
+          one (row f "brygga-render") relay (row f "brygga-relay")]
       (and (stale? one) (= [:rex-client-reload] (get-in one [:fix :run])) (= "71" (:pid one))
            (stale? relay) (not (auto? relay)) (= "72" (:pid relay))))]
    ["Tern, run under the name bbh, on an old build is stale; from before restarts in place (no PID.edn), it is left to you"
@@ -479,14 +479,14 @@
               (let [sock (str fake "/hub-" (rand-int 100000) ".sock")
                     got (fake-hub! sock answer)
                     stopped (atom nil)
-                    r (panes/reload! {:pid 70 :start-ms 1000 :argv ["rexg-panes" "--open" sock "7"] :env {}
+                    r (panes/reload! {:pid 70 :start-ms 1000 :argv ["brygga-panes" "--open" sock "7"] :env {}
                                       :alive? (fn [_] alive?) :stop! (fn [pid ms] (reset! stopped [pid ms]))
                                       :timeout-ms 3000})]
                 {:r r :stopped @stopped :got (deref got 1000 nil)}))]
-    [["refresh asks the hub named in rexg-panes' argv for the handover, and leaves a retired rexg-panes to exit by itself"
+    [["refresh asks the hub named in brygga-panes' argv for the handover, and leaves a retired brygga-panes to exit by itself"
       (let [{:keys [r stopped got]} (run "done 3 retired" false)]
         (and (= [\R 0] got) (zero? (:exit r)) (str/starts-with? (:out r) "3 window") (nil? stopped)))]
-     ["a rexg-panes from before retire, still up after the handover, is stopped by its pid and start time"
+     ["a brygga-panes from before retire, still up after the handover, is stopped by its pid and start time"
       (let [{:keys [r stopped]} (run "done 2 unlinked" true)]
         (and (zero? (:exit r)) (= [70 1000] stopped)))]
      ["a hub that fails the handover or predates it stops nothing and fails the fix"
@@ -495,8 +495,8 @@
         (and (= 1 (:exit (:r a)) (:exit (:r b))) (nil? (:stopped a)) (nil? (:stopped b))
              (str/includes? (:err (:r b)) "predates")))]
      ["with no --open in its argv, the hub socket is the display's default"
-      (= "/run/u/ghostty-rex-windows-wayland-1.sock"
-         (panes/hub-socket ["rexg-panes" "--serve"] {"XDG_RUNTIME_DIR" "/run/u" "WAYLAND_DISPLAY" "wayland-1"}))]]))
+      (= "/run/u/brygga-windows-wayland-1.sock"
+         (panes/hub-socket ["brygga-panes" "--serve"] {"XDG_RUNTIME_DIR" "/run/u" "WAYLAND_DISPLAY" "wayland-1"}))]]))
 
 (fs/delete-tree fake)
 (doseq [[label ok] (concat results collect-results panes-results)] (println (if ok "ok  " "FAIL") label))

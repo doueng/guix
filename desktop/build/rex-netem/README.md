@@ -40,7 +40,7 @@ run is not stopped by the known memory finding.
 The protocol is the server's own `/llms.txt` (API revision 24): a control
 WebSocket (`/api/control`, JSON requests and events) and a data WebSocket per
 pane (`/api/data`, HELLO or RESUME, then the terminal stream). The cast is a
-laptop on the `lan` link that claims what it shows at its size, as ghostty-rex
+laptop on the `lan` link that claims what it shows at its size, as brygga
 does after every connect, and a phone on the `wan` link (Rex over Tailscale)
 that asks in line at its size, as the Rex app does. A probe on the server's
 own socket types into pane 0 after every action and times the echo.

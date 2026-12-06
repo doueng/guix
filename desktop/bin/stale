@@ -94,22 +94,22 @@
             {:exit 1 :err (str "it exited at once: " (str/join " " argv))})))))
 
 (defn rex-clients
-  "IDs of the ghostty-rex clients connected to Rex."
+  "IDs of the brygga clients connected to Rex."
   []
   (let [{:keys [exit out]} (run ["rex" "--autostart=false" "client" "ls" "--json"])]
     (if-not (zero? exit)
       #{}
-      (set (keep #(when (and (= "ghostty-rex" (get-in % ["info" "label"])) (= "connected" (get % "connection_state")))
+      (set (keep #(when (and (= "brygga" (get-in % ["info" "label"])) (= "connected" (get % "connection_state")))
                     (get % "client_id"))
                  (get (json/parse-string out) "clients"))))))
 
 (defn rex-client-reload!
-  "Reload the ghostty-rex client. One that predates T218 execs before Rex passes
+  "Reload the brygga client. One that predates T218 execs before Rex passes
   on its answer, so the caller hears a lost connection: count that as done once a
   new client has attached."
   []
   (let [before (rex-clients)
-        r (run ["rex" "--autostart=false" "-C" "ghostty-rex" "do" "mx.client.reload"] {:extra-env env})]
+        r (run ["rex" "--autostart=false" "-C" "brygga" "do" "mx.client.reload"] {:extra-env env})]
     (if (or (zero? (:exit r)) (not (str/includes? (str (:err r) (:out r)) "lost its connection")))
       r
       (loop [n 0]
@@ -247,9 +247,9 @@
     :sh (run (vec args) {:extra-env env})
     :respawn (respawn! (first args) (second args))
     :rex-client-reload (rex-client-reload!)
-    :rexg-panes-reload (let [[pid start-ms argv] args]
-                         (panes/reload! {:pid pid :start-ms start-ms :argv argv :env (proc-env pid)
-                                         :alive? alive? :stop! kill-leftover!}))
+    :brygga-panes-reload (let [[pid start-ms argv] args]
+                          (panes/reload! {:pid pid :start-ms start-ms :argv argv :env (proc-env pid)
+                                          :alive? alive? :stop! kill-leftover!}))
     :ghostty-reload (let [[pid start-ms text pending] args
                           r (run ["kill" "-USR2" (str pid)])]
                       (when (zero? (:exit r)) (collect/ghostty-reloaded! ctx pid start-ms text pending))

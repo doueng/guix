@@ -10,16 +10,16 @@
 | Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | segel's bindings (`segel.default`), `bbh say` |
 | Write to bbh's Router from anywhere | Cmd+I opens a Tern popup; C-n or Return in Normal sends, Escape keeps the draft | segel's bindings, `desktop/bin/bbh-popup`, Tern's popup view |
 | Desktop discovery | Cmd+/ | `desktop/bin/keyguide` and `bindings.edn` |
-| Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the ghostty-rex sidecar, segel's leader trees |
+| Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the brygga sidecar, segel's leader trees |
 | Window focus | Ctrl+Alt+h/j/k/l | segel's bindings |
 | Window hints | Cmd+F | segel's window hints; `desktop/bin/winhint` adds Rex, Tern and bbh targets |
 | Move windows | Ctrl+Alt+Shift+h/j/k/l | segel's bindings |
 | Workspaces | Alt+1..0 or Ctrl+Alt+1..0, add Shift to move a window | segel's bindings |
 | Fullscreen, floating, close | Ctrl+Alt+f, Ctrl+Alt+v, Alt+w | segel's bindings |
 | Application launch and focus | Unrewritten Cmd chords | segel's bindings, `desktop/configs/segel/init.clj` |
-| Terminal multiplexer | Alt+Space prefix, Ctrl+digits | Rex through ghostty-rex: `ghostty-rex/config.edn` and `leader.edn` |
-| Copy visible terminal text by hint (tiny-fingers); web URLs also open in Chrome | Cmd+Y from any window | segel's Super+Y runs `rex -C ghostty-rex do mx.hints.open`, the Rex window's Alt+Space s l; in the windows mode segel draws the hub's labels (`:window-hints`) |
-| Rex terminal window | Ghostty class `dev.engstrand.Rex` | `desktop/bin/mux-terminal`, `desktop/bin/ghostty-rex` |
+| Terminal multiplexer | Alt+Space prefix, Ctrl+digits | Rex through brygga: `brygga/config.edn` and `leader.edn` |
+| Copy visible terminal text by hint (tiny-fingers); web URLs also open in Chrome | Cmd+Y from any window | segel's Super+Y runs `rex -C brygga do mx.hints.open`, the Rex window's Alt+Space s l; in the windows mode segel draws the hub's labels (`:window-hints`) |
+| Rex terminal window | Ghostty class `dev.engstrand.Rex` | `desktop/bin/mux-terminal`, `desktop/bin/brygga` |
 | IntelliJ commands | Its native keymap; the palette lists its actions | IntelliJ, `leader.edn`'s `:idea`, `palette.edn` |
 | Web pages | Vimium normal mode and ? help | Vimium extension |
 | Line editing | Native Ctrl and Alt keys | The shell (skal or bash) and the focused application |
@@ -52,7 +52,7 @@ Hold Left Ctrl, Space and Escape together to free the keyboard if a change break
 
 | Context | Enter the leader | Space after the leader |
 | --- | --- | --- |
-| Rex window (ghostty-rex) | Alt+Space | M-x, every command of the Rex window |
+| Rex window (brygga) | Alt+Space | M-x, every command of the Rex window |
 | Desktop | Cmd+Space | segel's palette with the desktop leader actions and the guide entries |
 | Chrome | Alt+Space | The palette |
 
@@ -118,9 +118,9 @@ Cmd+F labels everything you can focus, tiny-fingers style. Each window on the cu
 - Tern: each Tern's windows when it has several, the file buffers no window shows, and its views.
 - bbh: the Inbox, Router, Docs and Images of the Tern that shows bbh, and a Worker view for each thread whose Worker works or waits.
 
-Type a label to go there: winhint focuses the window, then the Rex pane (`rexctl mx mx.agent.focus block=… session=…`, which switches the ghostty-rex window to that session), then the Tern window, buffer or view over Tern's control port. Escape or a key that matches no label cancels; with more targets than the list shows, a label's first key narrows it.
-`winhint` collects the targets from segel (sway on the hidden display), `rexctl ls`, the ghostty-rex hub's block-to-window file (`rexg.windows/windows-file`), each Tern's control port named in `$XDG_RUNTIME_DIR/tern/PID.edn` (`tern.control` in Tern), and bbh's controller. segel draws the labels and the list and returns the typed one. `winhint --list` prints the targets without showing anything; `winhint --pick TEXT` goes to the first listed one whose app and title contain TEXT.
-`bb desktop/build/keybindings/winhint-e2e.bb`, run in `test-display`, checks that picking a Tern buffer and bbh's Router lands there; `bb verify:windows` in desktop/build/ghostty-rex checks a Rex pane of a hidden session. Plain Ghostty windows get one label each. Only the focused monitor is labelled.
+Type a label to go there: winhint focuses the window, then the Rex pane (`rexctl mx mx.agent.focus block=… session=…`, which switches the brygga window to that session), then the Tern window, buffer or view over Tern's control port. Escape or a key that matches no label cancels; with more targets than the list shows, a label's first key narrows it.
+`winhint` collects the targets from segel (sway on the hidden display), `rexctl ls`, the brygga hub's block-to-window file (`brygga.windows/windows-file`), each Tern's control port named in `$XDG_RUNTIME_DIR/tern/PID.edn` (`tern.control` in Tern), and bbh's controller. segel draws the labels and the list and returns the typed one. `winhint --list` prints the targets without showing anything; `winhint --pick TEXT` goes to the first listed one whose app and title contain TEXT.
+`bb desktop/build/keybindings/winhint-e2e.bb`, run in `test-display`, checks that picking a Tern buffer and bbh's Router lands there; `bb verify:windows` in desktop/build/brygga checks a Rex pane of a hidden session. Plain Ghostty windows get one label each. Only the focused monitor is labelled.
 
 ## Command palette
 
@@ -129,7 +129,7 @@ One segel palette at the bottom of the screen chooses commands in every applicat
 | Where | Key | What it lists | How the choice runs |
 | --- | --- | --- | --- |
 | Any window | Cmd+Space | The focused program's commands, then the Rex window's and the desktop's | Where it came from |
-| Rex window | Alt+Space Space | M-x: leader actions and every other command | the ghostty-rex sidecar |
+| Rex window | Alt+Space Space | M-x: leader actions and every other command | the brygga sidecar |
 
 `desktop/bin/palette` builds the list for the focused window and asks segel to show it. It decides from the focused window. In the Rex window it reads the focused pane's foreground program from Rex. A jjui pane gets jjui's commands from `palette.edn`, inserted with `rex send`. Chrome gets Vimium and Chrome shortcuts and IntelliJ gets `:action` calls, typed once segel releases the keyboard. Those two lists live in `palette.edn`; IntelliJ also gets `leader.edn`'s `:idea` actions. Plain Ghostty windows share one process, so they get the desktop palette.
 `picker` in `desktop/lib` is the client. It sends `{:op :request :name :palette :args {:prompt :entries}}` on segel's socket, and segel replies with the chosen entry's `:value`. Choices are remembered under `~/.local/state/palette/`.
@@ -190,7 +190,7 @@ Each reason describes the setup at the time. Emacs, Neovim, IdeaVim and fish hav
 | Ctrl+b Space f copies text by hint | Ctrl+b Space s l | Doom's SPC f is the file group and SPC s l jumps to a visible link |
 | Alt+Space a a/t/b/i | Alt+Space o a/t/b/i | Doom's SPC o opens terminals and the browser |
 | Alt+Space o a launches an application | Alt+Space . | Two keys for the most used desktop action, like Doom's SPC . |
-| Herdr's Ctrl+b keys in the Herdr window | The same actions under Alt+Space in the Rex window (ghostty-rex) | Herdr was removed (T236). Ctrl+b reaches the shell again |
+| Herdr's Ctrl+b keys in the Herdr window | The same actions under Alt+Space in the Rex window (brygga) | Herdr was removed (T236). Ctrl+b reaches the shell again |
 | Space c R finds references | Space c D | Doom pairs c d with c D |
 | Cmd+Z, Cmd+W and Cmd+T in a terminal send Ctrl+Z, Ctrl+W and Ctrl+T | Nothing | Ctrl+Z suspended Neovim, and fish's vi insert mode has no undo on it |
 | Ctrl+Shift+4 copies a region | Cmd+Shift+4 sends Shift+Print, Cmd+Shift+3 sends Print | Ctrl belongs to applications |
@@ -204,11 +204,11 @@ Cmd+n still sends a bbh composer message. This existing local override is not a 
 
 ## Reference
 
-`reference.html` is a single page that lists every binding by layer and roder's apps from `remap.edn`, compares the shared leader with Doom Emacs's `SPC` conventions, and records the open inconsistencies. The comparison shows each binding's `:doom-match` from `leader.edn`, recorded by hand. `bb desktop/build/keybindings/generate.bb` regenerates it from `leader.edn`, `bindings.edn`, `remap.edn`, `ghostty/config`, `ghostty-rex/ghostty` and `reference-notes.edn`.
+`reference.html` is a single page that lists every binding by layer and roder's apps from `remap.edn`, compares the shared leader with Doom Emacs's `SPC` conventions, and records the open inconsistencies. The comparison shows each binding's `:doom-match` from `leader.edn`, recorded by hand. `bb desktop/build/keybindings/generate.bb` regenerates it from `leader.edn`, `bindings.edn`, `remap.edn`, `ghostty/config`, `brygga/ghostty` and `reference-notes.edn`.
 
 ## Maintenance
 
-`leader.edn` owns the leader sequences; `keyleader` and the ghostty-rex sidecar read it.
+`leader.edn` owns the leader sequences; `keyleader` and the brygga sidecar read it.
 Window actions are data such as `["focus" {:direction "left"}]`, and `desktop/lib/segel_ipc.clj` runs them in segel.
 `bindings.edn` owns the Cmd+/ guide entries.
 Application-specific keymaps remain native configuration. Guide entries do not claim to be an exhaustive inventory.

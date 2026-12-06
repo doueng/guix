@@ -30,13 +30,13 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 </style></head>
 <body><main>
 <h1>Key bindings: Cmd+Space launcher, Alt+Space local prefix</h1>
-<div class='historical' style='border:2px solid #b8860b;background:#fff8e1;padding:.6rem .8rem;border-radius:6px;margin:.8rem 0'><b>Historical in part.</b> This T208 design names Herdr, which was removed in T236; leader.edn rows now carry only <code>:rex</code> for the terminal, and ghostty-rex is the only multiplexer. Current: /home/engstrand/guix/docs/ghostty-rex.html</div>
-<p class='sub'>The current terminal tab keys: <a href='#terminal-tabs'>Terminal tabs</a>. How the Ghostty plus Rex setup works end to end, from Cmd+Return to the status line: <a href='ghostty-rex.html'>ghostty-rex.html</a>.</p>
+<div class='historical' style='border:2px solid #b8860b;background:#fff8e1;padding:.6rem .8rem;border-radius:6px;margin:.8rem 0'><b>Historical in part.</b> This T208 design names Herdr, which was removed in T236; leader.edn rows now carry only <code>:rex</code> for the terminal, and brygga is the only multiplexer. Current: /home/engstrand/guix/docs/brygga.html</div>
+<p class='sub'>The current terminal tab keys: <a href='#terminal-tabs'>Terminal tabs</a>. How the Ghostty plus Rex setup works end to end, from Cmd+Return to the status line: <a href='brygga.html'>brygga.html</a>.</p>
 
 <p class="sub">Design note for T208, written before the change. Two keys, one table.</p>
 
 <h2 id="terminal-tabs">Terminal tabs (current, T225)</h2>
-<p>The Rex window opens the <code>main</code> session with three startup tabs in ~/guix (<code>:startup</code> in desktop/configs/ghostty-rex/config.edn). Each key runs <code>~/.local/bin/mux-tab N</code>: it focuses the Rex window, or opens one, and shows tab N when the window already has focus. The launcher's Applications group lists the same entries.</p>
+<p>The Rex window opens the <code>main</code> session with three startup tabs in ~/guix (<code>:startup</code> in desktop/configs/brygga/config.edn). Each key runs <code>~/.local/bin/mux-tab N</code>: it focuses the Rex window, or opens one, and shows tab N when the window already has focus. The launcher's Applications group lists the same entries.</p>
 <div class="table"><table>
 <tr><th>Key</th><th>Tab</th><th>Runs</th></tr>
 <tr><td>Cmd+Return (Super+Return)</td><td>1 shell</td><td>fish</td></tr>
@@ -46,7 +46,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>Cmd+1 … Cmd+8 (Ctrl+1 … Ctrl+8)</td><td>tab N</td><td>Rex's tab N, when a Rex window has focus, in the windows mode and the one-window mode</td></tr>
 <tr><td>Cmd+9 (Ctrl+9), Alt+Space t 9</td><td>the last tab</td><td>as in Chrome, Ghostty and macOS terminals</td></tr>
 </table></div>
-<p>Cmd+digits were already free for this: workspaces are on Alt+1 … Alt+0 (T159), and roder (kanata as its fallback) turns Cmd+N into Ctrl+N, the key Chrome and Rex both use for tab N. Rex's Ctrl+N is <code>tab/select-N</code> in the rexmux sidecar; T225 made Ctrl+9 the last tab, so nothing moved. <code>bb verify:tabkeys</code> in desktop/build/ghostty-rex presses Cmd+2, Cmd+4 and Cmd+9 through roder's remaps on the hidden display, with four tabs, in both modes.</p>
+<p>Cmd+digits were already free for this: workspaces are on Alt+1 … Alt+0 (T159), and roder (kanata as its fallback) turns Cmd+N into Ctrl+N, the key Chrome and Rex both use for tab N. Rex's Ctrl+N is <code>tab/select-N</code> in the rexmux sidecar; T225 made Ctrl+9 the last tab, so nothing moved. <code>bb verify:tabkeys</code> in desktop/build/brygga presses Cmd+2, Cmd+4 and Cmd+9 through roder's remaps on the hidden display, with four tabs, in both modes.</p>
 <p>Cmd+D used to open tab 3, Pi. The pi tab is gone, so Cmd+D is unbound. Pi still runs in any tab you open, and Rex brings it back after a restart. Cmd+G was tab 4 and is now tab 3. Alt+Space i still floats the Inbox over the panes.</p>
 
 <div class="card good"><b>Cmd+Space</b> opens one launcher: the focused program's commands first, then every global command, each row with its key binding. <b>Alt+Space</b> is the local prefix: the same keys do the same thing in the focused program, such as <code>Alt+Space t n</code> for a new tab. Both come from <code>desktop/configs/keybindings/leader.edn</code>.</div>
@@ -102,7 +102,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 </ul>
 <h3>Incognito that did nothing (T208, W273)</h3>
 <p>On the real desktop, Cmd+Space o n ran <code>chrome-unified --incognito</code> and nothing opened. The launcher did run the row, and its environment was fine. The new <code>flatpak run</code> died in bwrap before Chrome started: <code>Can't find source path /run/user/1000/doc/by-app/com.google.Chrome</code>. The launcher's output goes to /dev/null, so you saw nothing. It failed the same way with Chrome closed and with Chrome running, because the hand-off to a running Chrome happens only once Chrome has started.</p>
-<p>The mount was gone because of our own tests. ghostty-rex's e2e starts the launcher under <code>dbus-run-session</code> on the hidden display. That private bus started a second document portal on your <code>/run/user/1000/doc</code>, which took the mount over and removed it when the test ended. Your portal kept running without a mount, and no new flatpak app could start after that.</p>
+<p>The mount was gone because of our own tests. brygga's e2e starts the launcher under <code>dbus-run-session</code> on the hidden display. That private bus started a second document portal on your <code>/run/user/1000/doc</code>, which took the mount over and removed it when the test ended. Your portal kept running without a mount, and no new flatpak app could start after that.</p>
 <ul>
 <li><code>test-display</code> now puts its own <code>dbus-run-session</code> on the display's PATH: a bus with every session service except the portals. <code>test-display check</code> proves a test's bus cannot start the document portal.</li>
 <li><code>chrome-unified</code> recovers a session that is already broken. With no flatpak app running, it restarts the stale portal. With Chrome running, it hands off without the portal. It sends a notification when Chrome fails to start.</li>

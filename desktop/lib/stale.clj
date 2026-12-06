@@ -36,22 +36,22 @@
     :fix {:cmd "roder reload" :run [:sh "roder" "reload"]}}
    {:id "rex-server" :label "Rex server" :argv0 #"^rex$" :arg #"^server$" :no-arg other-rex-server-arg :profile-bin "rex"
     :fix {:cmd "rex-restart" :manual rex-restart-manual}}
-   {:id "ghostty-rex" :label "ghostty-rex client" :arg #"build/ghostty-rex/bb\.edn$"
-    :sources ["desktop/build/ghostty-rex/src/**" "desktop/build/ghostty-rex/bb.edn" "desktop/build/rexmux/sidecar/**"
-              "desktop/lib/mux.clj" "desktop/configs/ghostty-rex/config.edn"]
-    :fix {:cmd "rex -C ghostty-rex do mx.client.reload" :run [:rex-client-reload]}}
+   {:id "brygga" :label "brygga client" :arg #"build/brygga/bb\.edn$"
+    :sources ["desktop/build/brygga/src/**" "desktop/build/brygga/bb.edn" "desktop/build/rexmux/sidecar/**"
+              "desktop/lib/mux.clj" "desktop/configs/brygga/config.edn"]
+    :fix {:cmd "rex -C brygga do mx.client.reload" :run [:rex-client-reload]}}
    ;; After the hub, so a refresh that reloads both has the new hub hand over.
-   {:id "rexg-panes" :label "rexg-panes (Rex pane windows)" :argv0 #"^rexg-panes$" :profile-bin "rexg-panes"
-    :sources ["desktop/configs/ghostty/**" "desktop/configs/ghostty-rex/pane"]
-    :fix {:cmd "the ghostty-rex hub hands every pane window to a new rexg-panes, then the old one exits"
-          :run [:rexg-panes-reload] :with-proc true}}
+   {:id "brygga-panes" :label "brygga-panes (Rex pane windows)" :argv0 #"^brygga-panes$" :profile-bin "brygga-panes"
+    :sources ["desktop/configs/ghostty/**" "desktop/configs/brygga/pane"]
+    :fix {:cmd "the brygga hub hands every pane window to a new brygga-panes, then the old one exits"
+          :run [:brygga-panes-reload] :with-proc true}}
    ;; The one-window client's renderer, which M-x Client: reload starts anew.
-   {:id "rexg-render" :label "rexg-render (one-window client)" :argv0 #"^rexg-render$" :no-arg #"^--relay$"
-    :profile-bin "rexg-render"
-    :fix {:cmd "rex -C ghostty-rex do mx.client.reload" :run [:rex-client-reload]}}
+   {:id "brygga-render" :label "brygga-render (one-window client)" :argv0 #"^brygga-render$" :no-arg #"^--relay$"
+    :profile-bin "brygga-render"
+    :fix {:cmd "rex -C brygga do mx.client.reload" :run [:rex-client-reload]}}
    ;; A pane window's relay when Ghostty draws the windows (config.edn :panes :ghostty).
-   {:id "rexg-relay" :label "rexg-render relays (Ghostty pane windows)" :argv0 #"^rexg-render$" :arg #"^--relay$"
-    :profile-bin "rexg-render"
+   {:id "brygga-relay" :label "brygga-render relays (Ghostty pane windows)" :argv0 #"^brygga-render$" :arg #"^--relay$"
+    :profile-bin "brygga-render"
     :fix {:cmd "close those pane windows, then Super+B shows every pane again" :manual "reopen the pane windows"}}
    ;; Tern, the editor and bbh's frontend (in a Rex pane under the name bbh):
    ;; tern-rows judges each one, its build and its config.
@@ -414,7 +414,7 @@
   "Whether the compositor's session sets REX_AUTOSTART=false. Any rex command
   with autostart on, such as a key binding or rex typed in a plain Ghostty,
   starts a missing server with Rex's allowlist of the env, without
-  SSL_CERT_FILE (T219); only ghostty-rex and rex-restart start it with the
+  SSL_CERT_FILE (T219); only brygga and rex-restart start it with the
   whole session env."
   [{:keys [ca-env]}]
   (when-let [wm (seq (filter #(= "segel" (:label %)) ca-env))]

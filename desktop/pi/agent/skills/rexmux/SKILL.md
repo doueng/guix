@@ -1,11 +1,11 @@
 ---
 name: rexmux
-description: "Read and drive the person's Rex terminal sessions with rexctl: list sessions, tabs and panes, read a pane's screen or scrollback, type text or keys, split or open panes, run commands and read their output, watch for output or an agent's status, snapshot every pane, and run the ghostty-rex window's M-x commands. Use when the person mentions Rex, rexmux, ghostty-rex or a Rex pane, tab or session, or asks you to look at or act in their terminal, which runs Rex."
+description: "Read and drive the person's Rex terminal sessions with rexctl: list sessions, tabs and panes, read a pane's screen or scrollback, type text or keys, split or open panes, run commands and read their output, watch for output or an agent's status, snapshot every pane, and run the brygga window's M-x commands. Use when the person mentions Rex, rexmux, brygga or a Rex pane, tab or session, or asks you to look at or act in their terminal, which runs Rex."
 ---
 
 # Rex panes with rexctl
 
-Rex is the terminal server behind the ghostty-rex window. It holds
+Rex is the terminal server behind the brygga window. It holds
 sessions; a session holds tabs (Rex calls them windows); a tab holds panes (Rex
 calls them blocks). `rexctl` wraps the `rex` CLI in stable verbs that print JSON
 (`--edn` for EDN; `read` prints text). Its usage is the authority for flags:
@@ -115,7 +115,7 @@ rexctl snapshot                       # every pane's text and the layout, writte
 rexctl servers                        # this machine's server and your Rex hosts
 rexctl -S studio ls                   # any verb on another server (label or address)
 rexctl ls --all-servers               # every server's panes, each tagged with server
-rexctl mx --grep split                # the ghostty-rex window's M-x commands
+rexctl mx --grep split                # the brygga window's M-x commands
 rexctl mx mx.tab.select_2             # do one in the person's window
 ```
 

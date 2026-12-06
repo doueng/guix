@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Agentic property-based testing as Datadog's Ephyra does it, rebuilt on test.check and babashka in this repo: generators an agent rewrites, a deterministic judge, a ledger, Quint traces replayed on rexg and bbh, with the numbers from nine rounds.">
+<meta name="description" content="Agentic property-based testing as Datadog's Ephyra does it, rebuilt on test.check and babashka in this repo: generators an agent rewrites, a deterministic judge, a ledger, Quint traces replayed on brygga and bbh, with the numbers from nine rounds.">
 <meta name="bbh-doc" content="T231">
 <title>Agentic property-based testing, from the ground up</title>
 <style>
@@ -88,7 +88,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 
 <section id=s2>
 <h2>2. A generator decides which inputs the rule meets</h2>
-<p>A <b>generator</b> is a small program that makes random inputs. test.check, the Clojure library we use, builds them from parts. This is ghostty-rex's, the moves of a client against a server that dies, answers late and drops:</p>
+<p>A <b>generator</b> is a small program that makes random inputs. test.check, the Clojure library we use, builds them from parts. This is brygga's, the moves of a client against a server that dies, answers late and drops:</p>
 <pre><code>(gen/vector
  (gen/frequency [[6 (gen/return :process)]
                  [3 (gen/return :answer)]
@@ -114,13 +114,13 @@ Location: riddley/compiler.clj:2:3</code></pre>
 <pre><code>(if (current? m srv gen :connecting)
   (failed m srv why)
   [m []])
-;; becomes, in rexg.model's connect-failed
+;; becomes, in brygga.model's connect-failed
 (if (current? m srv gen :connecting)
-  (do (pbt.cover/hit! :rexg.model/417)
+  (do (pbt.cover/hit! :brygga.model/417)
       (failed m srv why))
-  (do (pbt.cover/hit! :rexg.model/418)
+  (do (pbt.cover/hit! :brygga.model/418)
       [m []]))</code></pre>
-<p>rexg.model has 683 arms and bbh.super.model 799. A suite names the definitions it is about, so its coverage is the arms of those only: 34 for the connection code.</p>
+<p>brygga.model has 683 arms and bbh.super.model 799. A suite names the definitions it is about, so its coverage is the arms of those only: 34 for the connection code.</p>
 <p class=so><b>So:</b> rewriting the source gives babashka branch coverage, and the report lists every arm never reached.</p>
 </section>
 
@@ -129,15 +129,15 @@ Location: riddley/compiler.clj:2:3</code></pre>
 <p>The connection code is short. A few hundred random inputs run nearly all of its arms. Its bugs live in <i>orders</i>: a close that arrives before the connect it belongs to, an answer that comes after a newer attempt.</p>
 <p>So each property also has an <b>observer</b>, written by a person. It turns one input into a list of steps, each a coarse <b>state</b> and the action that led to it. From those the harness counts distinct states, <b>transitions</b> (state, action, next state), runs of three actions in a row, and whole histories. The observer also names <b>labels</b>, paths that matter, such as a stale connected answer being closed:</p>
 <pre><code>cd /home/engstrand/guix/desktop/build/pbt
-bb measure rexg-connect-mbt</code></pre>
-<pre class=out><code>rexg-connect-mbt  450 trials in 183 ms (seeds [1 2 3])
-coverage  28 of 34 sites (82.4%)  rexg.model 28/34
+bb measure brygga-connect-mbt</code></pre>
+<pre class=out><code>brygga-connect-mbt  450 trials in 183 ms (seeds [1 2 3])
+coverage  28 of 34 sites (82.4%)  brygga.model 28/34
 behaviour states 57  actions 12  transitions 209
           3-grams 353  histories 382
 labels    closed-before-connected 130
           hangup-kills-server 35 ...
 never reached (6):
-  rexg.model/connect line 522 then</code></pre>
+  brygga.model/connect line 522 then</code></pre>
 <p class=so><b>So:</b> transitions and labels show which orders of events a generator tried, which is where the bugs of waiting code live.</p>
 </section>
 
@@ -168,7 +168,7 @@ never reached (6):
 <p>Two checks hold the line. <code>bb try</code> refuses a change that touched any other file, or whose property files differ from the last kept round. <code>make lint</code> runs <code>bb guard</code>, which refuses a generator file that asserts anything and a property file that builds generators. Here an agent edits a property:</p>
 <pre class=out><code>:verdict :rejected
 :reason "guard: [[:outside-allowlist
-  \"…/ghostty-rex/test/rexg/connection_test.clj\"]
+  \"…/brygga/test/brygga/connection_test.clj\"]
   [:properties-changed
   \"78b5b285bc9dd04d\" \"2ebb5fcd0ef32bd7\"]]"</code></pre>
 <p class=so><b>So:</b> the agent can change what is tried but never what counts as correct.</p>
@@ -184,13 +184,13 @@ never reached (6):
 <section id=s9>
 <h2>9. What nine rounds did here</h2>
 <p>A fresh Claude agent, given only the skill and a suite name, ran three rounds on each of three suites.<span class=sn></span><span class=sidenote>The skill is /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>pi/<wbr>agent/<wbr>skills/<wbr>agentic-pbt/<wbr>SKILL.md . Each agent was a separate conversation with one shell tool, started from bbh.</span> Transitions per round:</p>
-<figure><figcaption>Transitions after each round, as a rise over round 0, one scale for all three suites. A rejected round leaves the kept generator as it was, so its line runs flat; the rejected candidate is the hollow dot.</figcaption><svg viewBox='0 0 360 200' role=img aria-label='Transitions per round for three suites'><line x1=30 y1=170.0 x2=240 y2=170.0 stroke='#ccc1b7'/><text x=24 y=174.0 font-size=12 text-anchor=end fill='#66605c'>0</text><line x1=30 y1=130.0 x2=240 y2=130.0 stroke='#e6d9ce'/><text x=24 y=134.0 font-size=12 text-anchor=end fill='#66605c'>+10%</text><line x1=30 y1=90.0 x2=240 y2=90.0 stroke='#e6d9ce'/><text x=24 y=94.0 font-size=12 text-anchor=end fill='#66605c'>+20%</text><line x1=30 y1=50.0 x2=240 y2=50.0 stroke='#e6d9ce'/><text x=24 y=54.0 font-size=12 text-anchor=end fill='#66605c'>+30%</text><text x=30 y=192 font-size=12 text-anchor=middle fill='#66605c'>round 0</text><text x=100 y=192 font-size=12 text-anchor=middle fill='#66605c'>1</text><text x=170 y=192 font-size=12 text-anchor=middle fill='#66605c'>2</text><text x=240 y=192 font-size=12 text-anchor=middle fill='#66605c'>3</text><polyline fill=none stroke='#33302e' stroke-width=1.5 points='30,170.0 100,168.68 170,167.32 240,166.0'/><circle cx=30 cy=170.0 r=3 fill='#33302e'/><circle cx=100 cy=168.68 r=3 fill='#33302e'/><circle cx=170 cy=167.32 r=3 fill='#33302e'/><circle cx=240 cy=166.0 r=3 fill='#33302e'/><text x=248 y=174 font-size=12>rexg-connection 303</text><polyline fill=none stroke='#33302e' stroke-width=1.5 points='30,170.0 100,108.8 170,108.8 240,108.8'/><circle cx=30 cy=170.0 r=3 fill='#33302e'/><circle cx=100 cy=108.8 r=3 fill='#33302e'/><circle cx=170 cy=108.8 r=3 fill='#33302e'/><circle cx=240 cy=108.8 r=3 fill='#33302e'/><circle cx=170 cy=30.0 r=3.5 fill='#fff1e5' stroke='#66605c'/><circle cx=240 cy=84.8 r=3.5 fill='#fff1e5' stroke='#66605c'/><text x=248 y=113 font-size=12>outbox-plan 876</text><polyline fill=none stroke='#33302e' stroke-width=1.5 points='30,170.0 100,102.4 170,47.599999999999994 240,47.599999999999994'/><circle cx=30 cy=170.0 r=3 fill='#33302e'/><circle cx=100 cy=102.4 r=3 fill='#33302e'/><circle cx=170 cy=47.599999999999994 r=3 fill='#33302e'/><circle cx=240 cy=47.599999999999994 r=3 fill='#33302e'/><circle cx=240 cy=64.8 r=3.5 fill='#fff1e5' stroke='#66605c'/><text x=248 y=52 font-size=12>rexg-connect-mbt 209</text></svg></figure>
+<figure><figcaption>Transitions after each round, as a rise over round 0, one scale for all three suites. A rejected round leaves the kept generator as it was, so its line runs flat; the rejected candidate is the hollow dot.</figcaption><svg viewBox='0 0 360 200' role=img aria-label='Transitions per round for three suites'><line x1=30 y1=170.0 x2=240 y2=170.0 stroke='#ccc1b7'/><text x=24 y=174.0 font-size=12 text-anchor=end fill='#66605c'>0</text><line x1=30 y1=130.0 x2=240 y2=130.0 stroke='#e6d9ce'/><text x=24 y=134.0 font-size=12 text-anchor=end fill='#66605c'>+10%</text><line x1=30 y1=90.0 x2=240 y2=90.0 stroke='#e6d9ce'/><text x=24 y=94.0 font-size=12 text-anchor=end fill='#66605c'>+20%</text><line x1=30 y1=50.0 x2=240 y2=50.0 stroke='#e6d9ce'/><text x=24 y=54.0 font-size=12 text-anchor=end fill='#66605c'>+30%</text><text x=30 y=192 font-size=12 text-anchor=middle fill='#66605c'>round 0</text><text x=100 y=192 font-size=12 text-anchor=middle fill='#66605c'>1</text><text x=170 y=192 font-size=12 text-anchor=middle fill='#66605c'>2</text><text x=240 y=192 font-size=12 text-anchor=middle fill='#66605c'>3</text><polyline fill=none stroke='#33302e' stroke-width=1.5 points='30,170.0 100,168.68 170,167.32 240,166.0'/><circle cx=30 cy=170.0 r=3 fill='#33302e'/><circle cx=100 cy=168.68 r=3 fill='#33302e'/><circle cx=170 cy=167.32 r=3 fill='#33302e'/><circle cx=240 cy=166.0 r=3 fill='#33302e'/><text x=248 y=174 font-size=12>brygga-connection 303</text><polyline fill=none stroke='#33302e' stroke-width=1.5 points='30,170.0 100,108.8 170,108.8 240,108.8'/><circle cx=30 cy=170.0 r=3 fill='#33302e'/><circle cx=100 cy=108.8 r=3 fill='#33302e'/><circle cx=170 cy=108.8 r=3 fill='#33302e'/><circle cx=240 cy=108.8 r=3 fill='#33302e'/><circle cx=170 cy=30.0 r=3.5 fill='#fff1e5' stroke='#66605c'/><circle cx=240 cy=84.8 r=3.5 fill='#fff1e5' stroke='#66605c'/><text x=248 y=113 font-size=12>outbox-plan 876</text><polyline fill=none stroke='#33302e' stroke-width=1.5 points='30,170.0 100,102.4 170,47.599999999999994 240,47.599999999999994'/><circle cx=30 cy=170.0 r=3 fill='#33302e'/><circle cx=100 cy=102.4 r=3 fill='#33302e'/><circle cx=170 cy=47.599999999999994 r=3 fill='#33302e'/><circle cx=240 cy=47.599999999999994 r=3 fill='#33302e'/><circle cx=240 cy=64.8 r=3.5 fill='#fff1e5' stroke='#66605c'/><text x=248 y=52 font-size=12>brygga-connect-mbt 209</text></svg></figure>
 <table><tr><th>suite</th><th class=r>transitions</th><th class=r>coverage</th><th>what changed</th></tr>
-<tr><td>rexg-connection</td><td class=r>300 → 303</td><td class=r>29/34</td><td>bursts of one move, late answers behind a close</td></tr>
+<tr><td>brygga-connection</td><td class=r>300 → 303</td><td class=r>29/34</td><td>bursts of one move, late answers behind a close</td></tr>
 <tr><td>outbox-plan</td><td class=r>760 → 876</td><td class=r>35/42</td><td>crashes right after a send, then a recovery pass; crash-after-send 37 → 67</td></tr>
-<tr><td>rexg-connect-mbt</td><td class=r>160 → 209</td><td class=r>28/34</td><td>per-input action mixes and short race scripts; stale-connected-closed 13 → 67</td></tr></table>
+<tr><td>brygga-connect-mbt</td><td class=r>160 → 209</td><td class=r>28/34</td><td>per-input action mixes and short race scripts; stale-connected-closed 13 → 67</td></tr></table>
 <p>Coverage did not move in any suite. The agents worked out why: every arm left needs something the property's driver never sets up, such as a keymap or a second server. Only a person can change the driver.</p>
-<p>No round broke a property, so these runs found no bug in rexg or the outbox plan.</p>
+<p>No round broke a property, so these runs found no bug in brygga or the outbox plan.</p>
 <p class=so><b>So:</b> rounds raised the orders of events tried by up to 31%, and showed where the people's side has to grow next.</p>
 </section>
 
@@ -213,7 +213,7 @@ never reached (6):
 <line x1=40 y1=48 x2=40 y2=78 stroke='#33302e' marker-end='url(#ah2)'/>
 <text x=4 y=96 font-size=14>driver</text>
 <line x1=52 y1=92 x2=120 y2=92 stroke='#33302e' marker-end='url(#ah2)'/>
-<text x=126 y=96 font-size=14>rexg.model</text>
+<text x=126 y=96 font-size=14>brygga.model</text>
 <line x1=208 y1=92 x2=246 y2=92 stroke='#33302e' marker-end='url(#ah2)'/>
 <text x=252 y=96 font-size=14>abstract</text>
 <line x1=278 y1=104 x2=278 y2=132 stroke='#33302e' marker-end='url(#ah2)'/>
@@ -221,8 +221,8 @@ never reached (6):
 <line x1=345 y1=18 x2=345 y2=146 stroke='#33302e'/><line x1=345 y1=146 x2=312 y2=146 stroke='#33302e' marker-end='url(#ah2)'/>
 <text x=254 y=150 font-size=14 fill='#990f3d'>equal?</text>
 </svg></figure>
-<pre><code>bb mbt rexg-connect-mbt --traces 200 --seed 11</code></pre>
-<pre class=out><code>rexg-connect-mbt: 200 Quint traces,
+<pre><code>bb mbt brygga-connect-mbt --traces 200 --seed 11</code></pre>
+<pre class=out><code>brygga-connect-mbt: 200 Quint traces,
 3865 steps replayed on the real code</code></pre>
 <p>No step differed. To check that it could, a test breaks <code>connect-failed</code> on purpose; replay then differs in 18 of 30 traces. The same action names also drive generated sequences, with the spec's invariants checked after each step.</p>
 <p class=so><b>So:</b> one action vocabulary links the proved design and the running code, step by step.</p>
@@ -240,9 +240,9 @@ never reached (6):
 <section id=s13>
 <h2>13. What it cost</h2>
 <table><tr><th>suite</th><th class=r>rounds kept</th><th class=r>minutes</th><th class=r>agent turns</th><th class=r>tokens</th></tr>
-<tr><td>rexg-connection</td><td class=r>3 of 3</td><td class=r>about 5</td><td class=r>33</td><td class=r>1,066,562</td></tr>
+<tr><td>brygga-connection</td><td class=r>3 of 3</td><td class=r>about 5</td><td class=r>33</td><td class=r>1,066,562</td></tr>
 <tr><td>outbox-plan</td><td class=r>1 of 3</td><td class=r>about 2</td><td class=r>21</td><td class=r>439,622</td></tr>
-<tr><td>rexg-connect-mbt</td><td class=r>2 of 3</td><td class=r>about 2</td><td class=r>17</td><td class=r>370,203</td></tr></table>
+<tr><td>brygga-connect-mbt</td><td class=r>2 of 3</td><td class=r>about 2</td><td class=r>17</td><td class=r>370,203</td></tr></table>
 <p>Most tokens are the same context read again each turn from the cache, so the bill is far below the raw count. A measurement takes well under a second, so the harness is never the slow part.<span class=sn></span><span class=sidenote>Ephyra's closed-loop campaign gave each of five targets about eight hours and a $100 budget, $330 spent in all, for 80 bugs.</span></p>
 <p class=so><b>So:</b> a round costs minutes and a few hundred thousand mostly cached tokens.</p>
 </section>
@@ -275,7 +275,7 @@ never reached (6):
 <text x=196 y=150 font-size=14 fill='#990f3d'>generator</text><text x=196 y=166 font-size=12 fill='#990f3d'>gens/*.clj</text>
 <line x1=230 y1=136 x2=230 y2=102 stroke='#990f3d' marker-end='url(#ah3)'/>
 <line x1=40 y1=100 x2=40 y2=186 stroke='#33302e' marker-end='url(#ah3)'/><line x1=310 y1=100 x2=280 y2=186 stroke='#33302e' marker-end='url(#ah3)'/>
-<text x=4 y=204 font-size=14>real code: rexg.model, bbh.super.model</text>
+<text x=4 y=204 font-size=14>real code: brygga.model, bbh.super.model</text>
 <text x=4 y=232 font-size=12 fill='#66605c'>the ledger, regressions/ and bb guard keep it honest</text>
 </svg></figure>
 <p>In this repo: <code>cd /home/engstrand/guix/desktop/build/pbt</code>, then <code>bb list</code>, <code>bb measure</code>, <code>bb try</code>, <code>bb ledger</code> and <code>bb mbt</code>. Agents follow the agentic-pbt skill.</p>

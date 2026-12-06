@@ -56,7 +56,7 @@ desktop/bin/test-display check         # the proof below</pre>
 <p>Wired in: <code>vimium-cljs</code>'s <code>launch({headed: true})</code> refuses to run outside a test display. <code>scripts/vomnibar-live.mjs</code> and cookie-autoaccept's <code>bombadil --headed</code> re-run themselves inside one.</p>
 
 <h2>A segel of its own: segel --nested</h2>
-<p>A test that needs segel itself, such as its launcher or window hints, starts <code>segel --nested</code> as a window inside the test display, with its own control socket, config and D-Bus session (<code>desktop/build/ghostty-rex/test/rexg/nested_segel.clj</code>, T341). Its clients get that socket as <code>SEGEL_SOCKET</code>; <code>test-display</code> drops yours, so nothing a test runs can reach your segel.</p>
+<p>A test that needs segel itself, such as its launcher or window hints, starts <code>segel --nested</code> as a window inside the test display, with its own control socket, config and D-Bus session (<code>desktop/build/brygga/test/brygga/nested_segel.clj</code>, T341). Its clients get that socket as <code>SEGEL_SOCKET</code>; <code>test-display</code> drops yours, so nothing a test runs can reach your segel.</p>
 
 <h2>Proof</h2>
 <p><code>test-display check</code> opened a headed flatpak Chrome in the test display, typed with wtype and read the text back from the window title, took a grim screenshot, and confirmed that ydotool refused. It then compared your compositor's state from before and after the run.</p>

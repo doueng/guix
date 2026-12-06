@@ -73,7 +73,7 @@
       (and (has? :chrome) (not (chord? (:chrome b)))) "chrome must be a chord such as \"ctrl+shift+k\""
       (and (has? :rex) (not (or (qualified-keyword? (:rex b))
                                 (and (vector? (:rex b)) (text? (first (:rex b)))))))
-      "rex must be a ghostty-rex command id such as :tab/new, or [METHOD ARGS]"
+      "rex must be a brygga command id such as :tab/new, or [METHOD ARGS]"
       (and (has? :doom-match) (not (doom-matches (:doom-match b))))
       (str "doom-match must be one of " (sort doom-matches)))))
 

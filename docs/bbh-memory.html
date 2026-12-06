@@ -135,7 +135,7 @@ after the 60 MB eval  357 MB, and it stays there</code></pre>
 
 <section id=s6>
 <h2>6. Spike one: a heap cap</h2>
-<p>bb takes one flag, <b>-Xmx</b>, that caps the heap. W307 put <code>-Xmx32m</code> on the ghostty-rex client and saved about 43 MB.<span class=sn></span><span class=sidenote><code>/home/engstrand/guix/docs/ghostty-rex-lean.html</code> step 9.</span> I drove a throwaway <code>bbh acp</code> through 200 turns with bbh's scripted model. Each turn ran a tool call printing 6 KB and streamed a 2 KB answer in 40 pieces.</p>
+<p>bb takes one flag, <b>-Xmx</b>, that caps the heap. W307 put <code>-Xmx32m</code> on the brygga client and saved about 43 MB.<span class=sn></span><span class=sidenote><code>/home/engstrand/guix/docs/brygga-lean.html</code> step 9.</span> I drove a throwaway <code>bbh acp</code> through 200 turns with bbh's scripted model. Each turn ran a tool call printing 6 KB and streamed a 2 KB answer in 40 pieces.</p>
 <table><tr><th>acp heap cap</th><th class=r>private MB at turn 200</th><th class=r>turn ms, median</th><th class=r>session start ms</th></tr>
 <tr><td>none (today)</td><td class=r>95, 97</td><td class=r>47, 51</td><td class=r>203, 207</td></tr>
 <tr><td>64 MB</td><td class=r>29, 34</td><td class=r>50, 50</td><td class=r>235, 256</td></tr>

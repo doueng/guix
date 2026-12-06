@@ -105,21 +105,21 @@
                           {:dir c/root} ["bb" "desktop/build/view/test.bb"])]))
 
 (defn rexmux-file? [f]
-  (or (= "desktop/configs/ghostty-rex/config.edn" f)
+  (or (= "desktop/configs/brygga/config.edn" f)
       (and (str/starts-with? f "desktop/build/rexmux/") (re-find #"\.(clj|edn|json|ndjson)$" f))))
 
 (defn rexmux-problems []
   (keep identity [(tested "desktop/build/rexmux: bb test" "rexmux" "rexmux" (filter rexmux-file? files)
                           {:dir (str c/root "/desktop/build/rexmux")} ["bb" "test"])]))
 
-(defn ghostty-rex-file? [f]
-  (or (#{"desktop/bin/ghostty-rex" "desktop/bin/mux-terminal" "desktop/bin/mux-tab" "desktop/lib/mux.clj"} f)
+(defn brygga-file? [f]
+  (or (#{"desktop/bin/brygga" "desktop/bin/mux-terminal" "desktop/bin/mux-tab" "desktop/lib/mux.clj"} f)
       (and (str/starts-with? f "desktop/build/rexmux/sidecar/") (str/ends-with? f ".clj"))
-      (and (str/starts-with? f "desktop/build/ghostty-rex/") (re-find #"\.(clj|edn)$" f))))
+      (and (str/starts-with? f "desktop/build/brygga/") (re-find #"\.(clj|edn)$" f))))
 
-(defn ghostty-rex-problems []
-  (keep identity [(tested "desktop/build/ghostty-rex: bb test" "ghostty-rex" "ghostty-rex" (filter ghostty-rex-file? files)
-                          {:dir (str c/root "/desktop/build/ghostty-rex")} ["bb" "test"])]))
+(defn brygga-problems []
+  (keep identity [(tested "desktop/build/brygga: bb test" "brygga" "brygga" (filter brygga-file? files)
+                          {:dir (str c/root "/desktop/build/brygga")} ["bb" "test"])]))
 
 (defn stale-problems
   "make status's rules and collector on made-up profiles and processes (T218)."
@@ -192,7 +192,7 @@
    ["ext-reload" ext-reload-problems]
    ["view" view-problems]
    ["rexmux" rexmux-problems]
-   ["ghostty-rex" ghostty-rex-problems]
+   ["brygga" brygga-problems]
    ["stale" stale-problems]
    ["pbt" pbt-problems]
    ["keybindings" keybindings-problems]

@@ -170,7 +170,7 @@ Pss:   48653 kB</code></pre>
 <section id=s9>
 <h2>9. Why was it slow: spans</h2>
 <p>A log line says something happened. To know how long it took, you need its start and its duration. A record of one piece of work, with a name, a start, a duration and a status, is a <b>span</b>. A span can have a parent, so a Router turn holds its model calls and its sandbox calls.</p>
-<p>bbh already writes spans: every conversation has a runs.jsonl with one line per turn, model call and tool call. obs reads those, and turns super’s events into one span per Worker, from start to landing. It adds spans where we had none: <code>make switch</code>, <code>make home</code> and <code>make refresh</code>, each fix that refresh runs, and the time from a key in ghostty-rex to the pane’s next output.<span class=sn></span><span class=sidenote>That is the Rex round trip and the program’s echo, not the paint. Keys are timed in memory and written once a minute as one span with the count and quantiles, so typing writes nothing.</span></p>
+<p>bbh already writes spans: every conversation has a runs.jsonl with one line per turn, model call and tool call. obs reads those, and turns super’s events into one span per Worker, from start to landing. It adds spans where we had none: <code>make switch</code>, <code>make home</code> and <code>make refresh</code>, each fix that refresh runs, and the time from a key in brygga to the pane’s next output.<span class=sn></span><span class=sidenote>That is the Rex round trip and the program’s echo, not the paint. Keys are timed in memory and written once a minute as one span with the count and quantiles, so typing writes nothing.</span></p>
 <pre><code>obs trace --summary --since 1d</code></pre>
 <pre class=out><code>{:name "bbh.tool", :count 3013, :p50-ms 69, :p90-ms 24092}
 {:name "bbh.llm", :count 3004, :p50-ms 3523, :p90-ms 11800}
@@ -236,7 +236,7 @@ Pss:   48653 kB</code></pre>
 <text x=215 y=236 font-size=12 fill='#66605c'>obs skill, make status</text>
 </svg>
 </figure>
-<p>The kernel knows every program’s memory and CPU, but only now. A Shepherd timer reads it once a minute, about 95 ms of CPU and nothing resident, and keeps the big programs, by a stable label, in a SQLite file that trims itself to 14 and 90 days. Logs stay where they are; a catalog names them and reads lines by time, and Home logs now rotate weekly. Spans, bbh’s own plus new ones for make, refresh and ghostty-rex keys, show where the time went. One command, obs, answers all three in EDN, and the obs skill tells agents which verb fits the question.</p>
+<p>The kernel knows every program’s memory and CPU, but only now. A Shepherd timer reads it once a minute, about 95 ms of CPU and nothing resident, and keeps the big programs, by a stable label, in a SQLite file that trims itself to 14 and 90 days. Logs stay where they are; a catalog names them and reads lines by time, and Home logs now rotate weekly. Spans, bbh’s own plus new ones for make, refresh and brygga keys, show where the time went. One command, obs, answers all three in EDN, and the obs skill tells agents which verb fits the question.</p>
 <p>To turn it on: <code>make home</code> installs the timer and the log rotation; then <code>herd status obs-collector</code> shows the timer and <code>obs status</code> the first sample a minute later.</p>
 </section>
 </article></body></html>

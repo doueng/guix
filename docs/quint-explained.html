@@ -363,7 +363,7 @@ false</code></pre>
 <section id=s11>
 <h2>11. Your Rexmux connection</h2>
 <p><span class=newthought>Now the same ideas on real code.</span> The spec is <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/rexmux/verify/quint/rexmux.qnt</span></p>
-<p>The story it models: ghostty-rex, your terminal window, keeps a connection to the Rex server. That sounds simple. It is not:</p>
+<p>The story it models: brygga, your terminal window, keeps a connection to the Rex server. That sounds simple. It is not:</p>
 <ul>
 <li>the server can be down, can stop, and can drop the connection at any moment;</li>
 <li>the client retries after a timer, and may start a local server itself;</li>
@@ -426,7 +426,7 @@ ok   rexmux.qnt connect localAttaches  (3034 states)</code></pre>
 
 <section id=s12>
 <h2>12. The stale-close race, caught again</h2>
-<p><span class=newthought>Before T211, a code review found a race</span> in ghostty-rex. Two attempts both connected. The client kept one and closed the extra one, which is right. But closing a socket makes a closed answer. When that stale answer came back, the client took it as “my connection closed”. It dropped its live connection and forgot it, while that socket stayed open.</p>
+<p><span class=newthought>Before T211, a code review found a race</span> in brygga. Two attempts both connected. The client kept one and closed the extra one, which is right. But closing a socket makes a closed answer. When that stale answer came back, the client took it as “my connection closed”. It dropped its live connection and forgot it, while that socket stayed open.</p>
 <p>The fix was the attempt number: <code>closed(g)</code> only counts if <code>g</code> is the attempt the client is on. In the spec it is this line:</p>
 <pre><code>control(if (current(ctrl, g, Up)
             or current(ctrl, g, Connecting))
@@ -548,7 +548,7 @@ error: Invariant violated</code></pre>
 <tr><td><code>super.qnt</code></td><td>bbh super</td><td class=r>5</td><td class=r>1,352,748</td></tr>
 <tr><td><code>rexmux.qnt</code></td><td>Rexmux</td><td class=r>4</td><td class=r>100,961</td></tr>
 <tr><td><code>cursor.qnt</code></td><td>cursor, T223</td><td class=r>1</td><td class=r>3,830,112</td></tr></table>
-<p>The cursor spec came after T220 and was written in Quint from the start.<span class=sn></span><span class=sidenote>Counts from the checks.edn files in <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/bbh/verify/quint</span>, <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/rexmux/verify/quint</span> and <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/ghostty-rex/verify/quint</span> on 25 November 2026. <code>cursor.qnt</code> also has a model of the old code that only runs its tests.</span></p>
+<p>The cursor spec came after T220 and was written in Quint from the start.<span class=sn></span><span class=sidenote>Counts from the checks.edn files in <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/bbh/verify/quint</span>, <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/rexmux/verify/quint</span> and <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/brygga/verify/quint</span> on 25 November 2026. <code>cursor.qnt</code> also has a model of the old code that only runs its tests.</span></p>
 <p>Two tools from T220 make Quint feel at home. The first, <b>quint.core</b>, is a Babashka library that runs the <code>quint</code> command and returns EDN. In a bbh REPL it is called <code>quint</code>, and the trace from step 7 comes back as data:</p>
 <pre><code>(quint/run "docs/quint-explained/race.qnt"
            {:invariant "bothCounted"})</code></pre>
@@ -570,7 +570,7 @@ ok   the fixed file has no diagnostics
 ok   hover shows the type
 ok   go-to-definition finds the def</code></pre>
 <p>One road was looked at and not taken. <b>Choreo</b> is a Quint library for specs of many similar processes that send each other messages, as in consensus protocols. T220 ported Rexmux's link model to it: the same 205 states, but a third more code, and Apalache could not check it. Your other specs are one store or one controller, not many peers, so they stay plain Quint. Choreo is worth another look for a new spec of peers exchanging messages.<span class=sn></span><span class=sidenote>The assessment, with the port and its numbers, is section 4 of <span style='overflow-wrap:anywhere'>/home/engstrand/guix/docs/quint.html</span></span></p>
-<p class=so><b>So:</b> five Quint files guard bbh, Rexmux and ghostty-rex, with pinned state counts, a Babashka library that returns EDN, and a language server in Doom.</p>
+<p class=so><b>So:</b> five Quint files guard bbh, Rexmux and brygga, with pinned state counts, a Babashka library that returns EDN, and a language server in Doom.</p>
 </section>
 
 <section id=whole>
@@ -611,6 +611,6 @@ make test ONLY=rexmux
 # Rexmux, every state
 cd desktop/build/rexmux
 bb verify:quint-mc connect</code></pre>
-<p>Further reading: the Quint docs at https://quint.sh/docs/why ; the migration report <a href='quint.html'>Quint replaces TLA+ in this repo</a>, /home/engstrand/guix/docs/quint.html ; and the companion pieces <a href='guix-explained.html'>Guix, from the ground up</a> and <a href='ghostty-rex-explained.html'>ghostty-rex, from the ground up</a>.</p>
+<p>Further reading: the Quint docs at https://quint.sh/docs/why ; the migration report <a href='quint.html'>Quint replaces TLA+ in this repo</a>, /home/engstrand/guix/docs/quint.html ; and the companion pieces <a href='guix-explained.html'>Guix, from the ground up</a> and <a href='brygga-explained.html'>brygga, from the ground up</a>.</p>
 </section>
 </article></body></html>

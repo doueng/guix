@@ -1,4 +1,4 @@
-{:paths ["src" "test" "../bbh/src" "../bbh/test" "../ghostty-rex/src" "../ghostty-rex/test"
+{:paths ["src" "test" "../bbh/src" "../bbh/test" "../brygga/src" "../brygga/test"
          "../rexmux/sidecar" "../quint/src" "../roder/test"]
  :tasks {list {:doc "The property suites in suites.edn."
                :requires ([pbt.harness :as h])

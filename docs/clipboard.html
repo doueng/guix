@@ -65,7 +65,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>Cmd+Caps+V</td><td>Super+Ctrl+V</td><td>Clipboard history</td></tr>
 </table>
 <ul>
-<li>Ghostty (Herdr's window and the ghostty-rex window) unbinds its default and rebinds Ctrl+Insert with <code>performable:</code>. Cmd+C now copies Ghostty's own selection (Shift+drag) when there is one, and otherwise passes the key to the program.</li>
+<li>Ghostty (Herdr's window and the brygga window) unbinds its default and rebinds Ctrl+Insert with <code>performable:</code>. Cmd+C now copies Ghostty's own selection (Shift+drag) when there is one, and otherwise passes the key to the program.</li>
 <li>Neovim copies and cuts on &lt;C-Insert&gt; and &lt;S-Del&gt;. Its Ctrl+C, Ctrl+X and Ctrl+V clipboard maps are gone, so Ctrl keeps Vim's meaning. Cmd+V reaches it as Ghostty's paste.</li>
 <li>Emacs needed no change: C-&lt;insert&gt;, S-&lt;insert&gt; and S-&lt;delete&gt; are its built-in copy, paste and cut.</li>
 </ul>

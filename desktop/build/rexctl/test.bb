@@ -20,7 +20,7 @@
                                                {:block_id "block:v" :label "diff" :creator_name "com.superlogical.viewer"}]}]}]
    :clients [{:info {:kind "cli"} :connection_state "connected"}]})
 
-(def viewed (update inspect :clients conj {:info {:kind "app" :name "ghostty-rex"} :connection_state "connected"}))
+(def viewed (update inspect :clients conj {:info {:kind "app" :name "brygga"} :connection_state "connected"}))
 
 (deftest panes
   (let [ps (r/session-panes inspect)]
@@ -57,13 +57,13 @@
   (is (not (r/at-prompt? {:child {:pid 1 :name "snabb" :argv0 "bbh"} :foreground {:pid 1 :name "snabb" :argv0 "bbh"}})) "another bb program"))
 
 (deftest app-pick
-  (let [app (fn [id label pid] {:client_id id :info {:kind "app" :name "ghostty-rex" :label label}
+  (let [app (fn [id label pid] {:client_id id :info {:kind "app" :name "brygga" :label label}
                                 :principal {:pid pid} :connection_state "connected"})
         cli {:client_id "c:cli" :info {:kind "cli" :name "rex"} :principal {:pid 9} :connection_state "connected"}]
-    (testing "ghostty-rex's control and events connections are one app (T265)"
-      (is (= "ghostty-rex" (r/pick-app [(app "c:1" "ghostty-rex" 7) (app "c:2" "ghostty-rex-events" 7) cli]))))
+    (testing "brygga's control and events connections are one app (T265)"
+      (is (= "brygga" (r/pick-app [(app "c:1" "brygga" 7) (app "c:2" "brygga-events" 7) cli]))))
     (testing "two windows are two apps"
-      (is (thrown? Exception (r/pick-app [(app "c:1" "ghostty-rex" 7) (app "c:3" "ghostty-rex" 8)]))))
+      (is (thrown? Exception (r/pick-app [(app "c:1" "brygga" 7) (app "c:3" "brygga" 8)]))))
     (testing "none"
       (is (thrown? Exception (r/pick-app [cli]))))))
 

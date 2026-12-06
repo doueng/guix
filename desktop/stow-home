@@ -13,7 +13,7 @@
 ;; make lint, fails on a package whose directory is gone (T303).
 (def packages
   (concat
-   (for [app ["bbh" "skal" "ghostty" "ghostty-rex" "git" "jj" "jjui"
+   (for [app ["bbh" "skal" "ghostty" "brygga" "git" "jj" "jjui"
               "keybindings" "rex" "sway" "segel" "vimium"]]
      [(str repo "/configs") (str home "/.config/" app) app])
    [[repo (str home "/.local/bin") "bin"]

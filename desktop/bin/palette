@@ -33,8 +33,8 @@
 
 (def rex-clients
   "The rex -C label of each Rex window class."
-  {"dev.engstrand.Rex" "ghostty-rex"
-   "dev.engstrand.RexPane" "ghostty-rex"})
+  {"dev.engstrand.Rex" "brygga"
+   "dev.engstrand.RexPane" "brygga"})
 
 (def programs
   [[:jjui #"^jjui$"]])
@@ -64,7 +64,7 @@
      :program (when fg (program-of [fg]))}))
 
 (defn rex-action
-  "The action ghostty-rex's sidecar declares for the leader.edn binding at KEYS
+  "The action brygga's sidecar declares for the leader.edn binding at KEYS
   (rexmux.registry/leader-commands)."
   [keys]
   (rexmux/action-name (rexmux/leader-id keys)))
@@ -170,7 +170,7 @@
     (case runner
       "text" (send-text! ctx arg)
       "rex" (keyleader/run! ["rex" "-C" (:client ctx) "do" arg])
-      "rexg" (keyleader/run! ["rex" "-C" (rex-clients "dev.engstrand.Rex") "do" arg])
+      "brygga" (keyleader/run! ["rex" "-C" (rex-clients "dev.engstrand.Rex") "do" arg])
       "desktop" (keyleader/run-desktop-entry! grammar arg)
       "chord" (type-keys! {:chord arg})
       "chrome" (run-chrome! (nth (config :chrome) (parse-long arg)))
@@ -196,9 +196,9 @@
      nil)))
 
 (def rex-global
-  "Rex rows that run from any window, in ghostty-rex: a Chrome pane beside
+  "Rex rows that run from any window, in brygga: a Chrome pane beside
   the focused pane (T240). A Rex window lists them among its own."
-  [{:label "Chrome pane" :source "Rex" :value "rexg:mx.pane.chrome"}])
+  [{:label "Chrome pane" :source "Rex" :value "brygga:mx.pane.chrome"}])
 
 (defn global-entries
   "Rows that run from any window: the desktop's, then Chrome pages and tab

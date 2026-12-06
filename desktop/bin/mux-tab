@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
 ;; mux-tab N: Super+Return, E and G, tabs 1 to 3. From another app, go back to
-;; Rex as it was left: focus the ghostty-rex window, or in windows mode (T225),
+;; Rex as it was left: focus the brygga window, or in windows mode (T225),
 ;; where each pane is a window, the window of Rex's focused pane, without
 ;; changing its tab (T301). Open Rex when there is none. From Rex, show tab N.
 ;; Runs under segel, and under sway: the hidden test display and the fallback
@@ -16,11 +16,11 @@
          '[segel-ipc :as segel])
 
 (defn sway?
-  "Under sway (the hidden test display, where GHOSTTY_REX_WM=sway as for the
+  "Under sway (the hidden test display, where BRYGGA_WM=sway as for the
   hub, or the fallback session); else segel."
   []
-  (or (= "sway" (System/getenv "GHOSTTY_REX_WM"))
-      (and (System/getenv "SWAYSOCK") (not= "segel" (System/getenv "GHOSTTY_REX_WM")))))
+  (or (= "sway" (System/getenv "BRYGGA_WM"))
+      (and (System/getenv "SWAYSOCK") (not= "segel" (System/getenv "BRYGGA_WM")))))
 
 (defn- run-json [argv]
   (let [{:keys [exit out err]} @(p/process argv {:out :string :err :string})]
@@ -51,7 +51,7 @@
     :else (segel/focus! address)))
 
 (defn focus-tab!
-  "ghostty-rex declares mx.tab.select_N and performs it for rex do."
+  "brygga declares mx.tab.select_N and performs it for rex do."
   [tab]
   (let [{:keys [exit err]} @(p/process ["rex" "-C" mux/rex-client "do" (str "mx.tab.select_" tab)]
                                        {:out :string :err :string})]
@@ -92,8 +92,8 @@
 
         (nil? target)
         ;; Asked for by a key: the windows mode's hub focuses Rex once it is
-        ;; up, wherever it remembered Rex was (rexg.hypr).
-        (let [cmd "GHOSTTY_REX_FOCUS=1 ~/.local/bin/mux-terminal"]
+        ;; up, wherever it remembered Rex was (brygga.hypr).
+        (let [cmd "BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal"]
           (if (sway?)
             @(p/process ["swaymsg" "exec" cmd] {:out :string :err :string})
             (segel/spawn! "sh" "-c" cmd)))

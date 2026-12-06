@@ -1,6 +1,6 @@
 ---
 name: obs
-description: "Answer what happened on this laptop from its metrics, logs and spans with the obs CLI: which processes used memory or CPU today and when they peaked, available memory, swap, battery, power and temperature over time, every log (Home Shepherd services, segel, Rex, Chrome, bbh jobs, system logs) read in place, bbh super's event log, and how long Router turns, sandbox calls, Workers, make switch and refresh, and ghostty-rex keys took. Use when the person asks what used memory, why something was slow, what a service logged, whether the machine was hot or swapping, or how long a step took, and before guessing at a cause you can measure."
+description: "Answer what happened on this laptop from its metrics, logs and spans with the obs CLI: which processes used memory or CPU today and when they peaked, available memory, swap, battery, power and temperature over time, every log (Home Shepherd services, segel, Rex, Chrome, bbh jobs, system logs) read in place, bbh super's event log, and how long Router turns, sandbox calls, Workers, make switch and refresh, and brygga keys took. Use when the person asks what used memory, why something was slow, what a service logged, whether the machine was hot or swapping, or how long a step took, and before guessing at a cause you can measure."
 ---
 
 # Observability with obs
@@ -78,8 +78,8 @@ obs trace --id TRACE                       # one turn's tree: its llm and tool s
 | `make-switch`, `make-home`, `make-system` | desktop/build/switch/switch.bb | `error` with `:failed-step` and `:exit`; `incomplete` with no `ms` and its `:last-step` when the run died (`unfinished` before T322: ignore its ms) |
 | `heavy.wait`, `heavy.hold` | the heavy-job slot (bbh.heavy) | a wait (`ok` or `timeout`, `:holder`) and a hold (`:who`, `:cmd`, `:exit`, `:capped` under the memory cap) |
 | `stale.refresh-fix` | desktop/bin/stale | each fix refresh ran, with its component |
-| `ghostty-rex.key-to-frame` | rexg-panes | per minute of typing: count, p50, p90, max ms from a key to the frame showing its answer |
-| `ghostty-rex.key-to-output` | the old bb client, until 27 Nov | the same to the pane's next output, without the paint |
+| `brygga.key-to-frame` | brygga-panes | per minute of typing: count, p50, p90, max ms from a key to the frame showing its answer |
+| `brygga.key-to-output` | the old bb client, until 27 Nov | the same to the pane's next output, without the paint |
 
 To time your own code, append a span: in bb, `(obs.span/with-span "name"
 {:k v} body)` with desktop/lib on the classpath; in Make or a shell,

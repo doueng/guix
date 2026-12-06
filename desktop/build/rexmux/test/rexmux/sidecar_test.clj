@@ -34,7 +34,7 @@
 
 (deftest hello-before-rex-is-up-still-declares-the-local-commands
   ;; T259: at login the windows hub said hello before the Rex server was up; rex
-  ;; api list threw, the hello was lost, and every rex -C ghostty-rex do (Cmd+Return,
+  ;; api list threw, the hello was lost, and every rex -C brygga do (Cmd+Return,
   ;; Cmd+E, Alt+Space) failed with no action until the hub restarted.
   (let [up? (atom false)
         io (assoc io :load-help (fn [_] (if @up? help (throw (ex-info "no server" {})))))
@@ -112,9 +112,9 @@
                         (= invokes (keep #(when (= :reply (:op %)) (:id %)) out)))))))))
 
 (deftest the-shipped-config-loads-with-the-real-leader-and-no-key-conflicts
-  (let [config (sc/read-config "../../configs/ghostty-rex/config.edn")
+  (let [config (sc/read-config "../../configs/brygga/config.edn")
         {:keys [registry errors]} (with-redefs [babashka.fs/home (constantly (babashka.fs/path "../.."))]
-                                    (sc/build-registry help (sc/read-config "../../configs/ghostty-rex/config.edn")))]
+                                    (sc/build-registry help (sc/read-config "../../configs/brygga/config.edn")))]
     (is (str/ends-with? (:leader-file config) "/.config/keybindings/leader.edn") "~ is expanded")
     (is (:term-nav config))
     ;; The guix workspace's tabs, in order, so Super+Return E G match 1 2 3.

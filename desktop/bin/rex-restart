@@ -10,8 +10,8 @@
 ;; pane, and the next server restores them and starts each pane's program
 ;; again through the resume rules in ~/.config/rex/init.lua. A plain shell pane
 ;; comes back as a new shell in the same place and directory. The new server
-;; gets the environment of the running ghostty-rex client, or else of the
-;; compositor, minus what describes one terminal, as rexg.main/start-local!
+;; gets the environment of the running brygga client, or else of the
+;; compositor, minus what describes one terminal, as brygga.main/start-local!
 ;; passes it. Then every session and pane must be back, each program running
 ;; again and SSL_CERT_FILE in the server's env, or it exits 1 saying what is
 ;; missing.
@@ -61,21 +61,21 @@
     {:pid pid :ppid ppid :argv (vec argv) :name (-> (first argv) (str/replace #".*/" "") (str/replace #"^-" ""))}))
 
 (defn server-env?
-  "The variables a new server gets: rexg.main/server-env?, kept in step."
+  "The variables a new server gets: brygga.main/server-env?, kept in step."
   [k]
   (not (or (#{"TERM" "TERMINFO" "TERM_PROGRAM" "TERM_PROGRAM_VERSION" "PWD" "OLDPWD"
               "SHLVL" "_" "INSIDE_EMACS"} k)
-           (re-find #"^(REX_|REXG_|GHOSTTY_)" k))))
+           (re-find #"^(REX_|BRYGGA_|GHOSTTY_)" k))))
 
 (defn session-env
-  "[where env] for the new server: the env of a ghostty-rex client holding
+  "[where env] for the new server: the env of a brygga client holding
   SSL_CERT_FILE, else of segel or river, with the live Wayland display and
   segel socket. With REX_RESTART_OWN_ENV set, a test's, its own."
   [ps]
   (let [ok #(when (get % "SSL_CERT_FILE") %)
         own (when (System/getenv "REX_RESTART_OWN_ENV") (some->> (ok (into {} (System/getenv))) (vector "this process")))
-        client (some #(when (some (fn [a] (str/ends-with? a "build/ghostty-rex/bb.edn")) (:argv %))
-                        (some->> (environ (:pid %)) ok (vector (str "ghostty-rex client " (:pid %)))))
+        client (some #(when (some (fn [a] (str/ends-with? a "build/brygga/bb.edn")) (:argv %))
+                        (some->> (environ (:pid %)) ok (vector (str "brygga client " (:pid %)))))
                      ps)
         wm (some #(when (#{"segel" "river"} (:name %))
                     (some->> (environ (:pid %)) ok (vector (str (:name %) " " (:pid %)))))
@@ -124,8 +124,8 @@
   (System/exit 1))
 
 (let [dry? (some #{"--dry-run"} *command-line-args*)
-      before (or (snapshot) (fail "no local Rex server answers; the next ghostty-rex window starts one"))
-      [where env] (or (session-env (procs)) (fail "no ghostty-rex client, segel or river holds SSL_CERT_FILE to start the server from"))]
+      before (or (snapshot) (fail "no local Rex server answers; the next brygga window starts one"))
+      [where env] (or (session-env (procs)) (fail "no brygga client, segel or river holds SSL_CERT_FILE to start the server from"))]
   (println (str "server " (:pid before) ": " (count (:sessions before)) " sessions, "
                 (reduce + (vals (:sessions before))) " panes; programs "
                 (str/join " " (for [[p n] (sort (:programs before))] (if (> n 1) (str p "x" n) p)))))
@@ -136,7 +136,7 @@
     (when-not (zero? exit) (fail "rex server stop: " (str/trim err)))
     (or (wait-for 15000 #(not (fs/exists? (str "/proc/" old))))
         (fail "server " old " still runs 15 s after rex server stop"))
-    ;; The ghostty-rex client starts it too as soon as it sees it gone, from
+    ;; The brygga client starts it too as soon as it sees it gone, from
     ;; the same env; rex server start does nothing when one already answers.
     (let [{:keys [exit err]} (apply run {:env env} "server" "start" (mapcat #(vector "--env" %) (sort (keys env))))]
       (when-not (zero? exit) (fail "rex server start: " (str/trim err))))
