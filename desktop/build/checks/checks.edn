@@ -17,6 +17,10 @@
    :checks ["bb desktop/build/vela/session-test.bb"]
    ;; Hidden display: the built package's session runs vela --nested, Chrome opens from the launcher.
    :slow ["bb desktop/build/vela/session-test.bb --e2e"]}
+  {:name "vela osd"
+   ;; Volume keys show the level wpctl reports, on a private PipeWire null sink (T340).
+   :paths ["desktop/configs/vela/init.clj" "desktop/build/vela/osd-test.bb"]
+   :checks ["bb desktop/build/vela/osd-test.bb"]}
   {:name "vela bombadil"
    ;; Bombadil drives a headless vela with random windows, clients, keys, layouts and outputs (T317).
    :paths ["desktop/build/vela/bombadil/**" "modules/engstrand/packages/vela.scm" "modules/engstrand/packages/bombadil.scm"]
