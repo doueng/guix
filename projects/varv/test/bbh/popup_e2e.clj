@@ -100,7 +100,7 @@
                             "test-display" "--name" display "exec" "--" "env"
                             (concat envs extra cmd)))
         segel-env [(str "SEGEL_LISTEN_SOCKET=" sock) (str "SEGEL_SOCKET=" sock) "SEGEL_NO_AUTOSTART=1"
-                   (str "KEYWAY_SOCKET=" (fs/path root "keyway.sock"))]
+                   (str "RODER_SOCKET=" (fs/path root "roder.sock"))]
         v (in-display segel-env [segel "--nested"])
         procs (atom [v])]
     (try
