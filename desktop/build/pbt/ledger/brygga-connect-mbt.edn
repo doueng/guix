@@ -155,4 +155,30 @@
    :coverage-total 34,
    :trials 450,
    :ms 170,
-   :failures []}}]
+   :failures []}}
+ {:verdict :baseline,
+  :by :W481,
+  :at "2026-12-06T20:16:55.492353Z",
+  :note
+  "T342 rename (bbh to varv, rexg to brygga): property files changed in names only",
+  :generator-sha "0b4f843ad61321e7",
+  :property-sha "2e1c314e0df32af8",
+  :metrics
+  {:labels
+   [:closed-before-connected
+    :hangup-kills-server
+    :late-delivered
+    :local-start-fails
+    :local-start-works
+    :retry-after-wait
+    :stale-connected-closed],
+   :states 57,
+   :transitions 209,
+   :coverage 28,
+   :histories 382,
+   :ngrams 353,
+   :coverage-total 34,
+   :trials 450,
+   :ms 321,
+   :failures []},
+  :round 4}]

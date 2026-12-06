@@ -1,5 +1,5 @@
-(ns bbh.gens.outbox-plan
-  "Generators for bbh.outbox-plan-property-test. Agents may rewrite this file
+(ns varv.gens.outbox-plan
+  "Generators for varv.outbox-plan-property-test. Agents may rewrite this file
   to explore more of model/outbox-plan (desktop/build/pbt, bb try
   outbox-plan); the property and what it checks stay in the test file."
   (:require [clojure.test.check.generators :as gen]))

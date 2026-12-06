@@ -184,17 +184,17 @@
                  [[:spawn {:server (:server ctx) :argv ["keyleader" "term-nav" d]
                            :env {"REX_BLOCK" (:block-id ctx) "REX_SESSION" (:session-id ctx) "TERM_PROGRAM" "rex"}}]])})))
 
-(def bbh-commands
-  "bbh from rexmux, as Herdr's prefix t popup and typed messages had it."
-  [{:id :bbh/inbox :title "bbh: inbox, the threads that need you" :category "bbh" :source :local :needs #{:session-id}
-    :run (fn [_ _] [[:layer/float {:argv ["bbh" "inbox"] :size [0.85 0.8] :close-on-exit true}]])}
-   {:id :bbh/say :title "bbh: tell the Router, or a thread as T12 ..." :category "bbh" :source :local
-    :doc "Sends TEXT with bbh say --from rex: to the thread it starts with, else the Router. A Worker's
+(def varv-commands
+  "varv from rexmux, as Herdr's prefix t popup and typed messages had it."
+  [{:id :varv/inbox :title "varv: inbox, the threads that need you" :category "varv" :source :local :needs #{:session-id}
+    :run (fn [_ _] [[:layer/float {:argv ["varv" "inbox"] :size [0.85 0.8] :close-on-exit true}]])}
+   {:id :varv/say :title "varv: tell the Router, or a thread as T12 ..." :category "varv" :source :local
+    :doc "Sends TEXT with varv say --from rex: to the thread it starts with, else the Router. A Worker's
 Router sees it as [routed to T12 W3 from rex]."
     :args [{:name :text :type "string" :required true}]
     :schema {:type "object" :properties {:text {:type "string"}} :required ["text"]}
     :run (fn [ctx {:keys [text]}]
-           [[:spawn {:server (:server ctx) :argv ["bbh" "say" "--from" "rex" text] :env {}}]
+           [[:spawn {:server (:server ctx) :argv ["varv" "say" "--from" "rex" text] :env {}}]
             [:ui/message (str "Sent: " text)]])}])
 
 (def bin-dir
@@ -287,7 +287,7 @@ Router sees it as [routed to T12 W3 from rex]."
    {:id :session/last :title "Sessions: the previous one" :category "session" :source :local
     :run (fn [_ _] [[:session/last {}]])}
    {:id :session/project :title "Sessions: open a project" :category "session" :source :local
-    :doc "Pick a project directory; show its session, made with the startup tabs (shell, bbh, jjui) there when missing. Alt+Space p p, as Herdr's sesh picker."
+    :doc "Pick a project directory; show its session, made with the startup tabs (shell, varv, jjui) there when missing. Alt+Space p p, as Herdr's sesh picker."
     :run (fn [_ _]
            [[:ui/pick {:title "Project" :then :session/open-project :arg :dir
                        :items (mapv (fn [d] {:label (str (fs/file-name d) "  " d) :value d})
@@ -315,5 +315,5 @@ Router sees it as [routed to T12 W3 from rex]."
          {:id (keyword "pane" (str "resize-" d)) :title (str "Panes: grow " d) :category "pane" :source :local :needs #{:session-id :block-id}
           :run (fn [_ _] [[:pane/resize {:direction d :cells 5}]])})))
 
-(def all (vec (concat agent-commands session-commands pane-commands chrome-commands bbh-commands parity-commands
+(def all (vec (concat agent-commands session-commands pane-commands chrome-commands varv-commands parity-commands
                       resize-commands help-commands)))

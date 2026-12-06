@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Hegel properties drive a throwaway Rex server behind impaired laptop and phone links. Rex never crashed or lost input and held T248 sizes, but three data-stream findings: unbounded buffering for slow readers, RESUME that never replays in-flight bytes, and a 1 MiB resume window.">
-<meta name="bbh-doc" content="T319">
+<meta name="varv-doc" content="T319">
 <title>Rex under netem: what broke</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -35,7 +35,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <p class=lede>I built a harness (desktop/build/rex-netem) that starts a fresh Rex server for each case, in a private user and network namespace with its own HOME and socket. It puts a laptop link and a phone link in front of the server, and Hegel draws the client actions and netem profiles. <b>Rex never crashed, logged no panic, lost, repeated or reordered no input, and held the laptop's pane size against every phone (T248).</b> It also leaked no fds, threads or client records over laps, and shrugged off 19 kinds of malformed peer. What broke is how it handles a client that falls behind: <b>three findings, all on the data stream</b>. Each has a repro that fails 3 of 3 times on the laptop's software shaper and on real <code>tc netem</code> on guix-builder.</p>
 
-<p>Each claim is labelled <span class=m>measured</span>, <span class=i>inferred</span> or <span class=g>guess</span>. Rex ships as a closed release binary (/home/engstrand/guix/modules/engstrand/packages/rex.scm line 9), so there is no Rex source to cite. Each likely cause is inferred from behaviour and from the server's own protocol reference, saved as /home/engstrand/.local/state/bbh/workflows/20261204-214242-952-investigation/evidence/rex-llms-rev24.txt (the server's <code>GET /llms.txt</code>). Line numbers below refer to that file.</p>
+<p>Each claim is labelled <span class=m>measured</span>, <span class=i>inferred</span> or <span class=g>guess</span>. Rex ships as a closed release binary (/home/engstrand/guix/modules/engstrand/packages/rex.scm line 9), so there is no Rex source to cite. Each likely cause is inferred from behaviour and from the server's own protocol reference, saved as /home/engstrand/.local/state/varv/workflows/20261204-214242-952-investigation/evidence/rex-llms-rev24.txt (the server's <code>GET /llms.txt</code>). Line numbers below refer to that file.</p>
 
 <h2>Pick what to fix</h2>
 <div class=table><table>

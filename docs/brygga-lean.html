@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name='description' content='Ghostty plus Rex, measured hop by hop on your M1: where a keypress spends its time, what each process holds in memory, three spikes that cut memory and CPU, and a ranked plan'>
-<meta name='bbh-doc' content='T225'>
+<meta name='varv-doc' content='T225'>
 <title>Ghostty plus Rex, lean and fast, from the ground up</title>
 <style>
 /* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
@@ -90,7 +90,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
  9296  32480 rex events --all --json
  1315  55264 rex server run ...
  9289  15296 brygga-render</code></pre>
-<p>To time each hand-off, I ran a throwaway Rex server with its own socket, the client in a 200 by 55 pty, and a probe with its own Rex connection that can type and watch like a client.<span class=sn></span><span class=sidenote>The evidence folder, with every script and raw result, is /<wbr>home/<wbr>engstrand/<wbr>.local/<wbr>state/<wbr>bbh/<wbr>workflows/<wbr>20261125-110600-429-investigation/<wbr>evidence ; the summary is measurements.edn there. Your live Rex was never touched. The machine was busy with other Workers (load average 4.3), so medians moved by up to 2&nbsp;ms between runs; comparisons below always come from the same run.</span></p>
+<p>To time each hand-off, I ran a throwaway Rex server with its own socket, the client in a 200 by 55 pty, and a probe with its own Rex connection that can type and watch like a client.<span class=sn></span><span class=sidenote>The evidence folder, with every script and raw result, is /<wbr>home/<wbr>engstrand/<wbr>.local/<wbr>state/<wbr>varv/<wbr>workflows/<wbr>20261125-110600-429-investigation/<wbr>evidence ; the summary is measurements.edn there. Your live Rex was never touched. The machine was busy with other Workers (load average 4.3), so medians moved by up to 2&nbsp;ms between runs; comparisons below always come from the same run.</span></p>
 <p class=so><b>So:</b> a keypress passes five programs going in and coming back, and each one costs time and memory.</p>
 </section>
 
@@ -192,7 +192,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <tr><td>after a 24&nbsp;MB image pane loaded</td><td class=r>99&nbsp;MB</td><td class=r>39&nbsp;MB</td></tr>
 <tr><td>image pane whole on screen</td><td class=r>638&nbsp;ms</td><td class=r>636&nbsp;ms</td></tr>
 <tr><td>echo, median (same run, with change 2)</td><td class=r>4.7&nbsp;ms</td><td class=r>5.1&nbsp;ms</td></tr></table>
-<p>The 0.4&nbsp;ms is within the noise of a busy machine. The client did not run out of memory, even with the 24&nbsp;MB picture going through it. <small>measured</small><span class=sn></span><span class=sidenote>The same flag would shrink every long-running bb on your machine. bbh's own bb processes held 100 to 160&nbsp;MB each today. Not measured beyond that. <small>guess</small></span></p>
+<p>The 0.4&nbsp;ms is within the noise of a busy machine. The client did not run out of memory, even with the 24&nbsp;MB picture going through it. <small>measured</small><span class=sn></span><span class=sidenote>The same flag would shrink every long-running bb on your machine. varv's own bb processes held 100 to 160&nbsp;MB each today. Not measured beyond that. <small>guess</small></span></p>
 <p class=so><b>So:</b> one flag saves about 45&nbsp;MB, 60&nbsp;MB after big pictures, at no measurable cost.</p>
 </section>
 
@@ -312,6 +312,6 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <h2>The whole picture</h2>
 <p>A keypress passes Ghostty, bb, Rex, bb again, brygga-render and Ghostty again, and then waits for the panel. At the median that is about 7&nbsp;ms of software and 8&nbsp;ms of waiting for the 60&nbsp;Hz refresh. Our two programs own about 2.5&nbsp;ms of it. Under 10&nbsp;ms on glass is luck at 60&nbsp;Hz; under 5&nbsp;ms of software is a fair target. Big output and idle are already fine. Memory is the big win: bb keeps a heap it does not need, and brygga-render keeps a second, uncompressed copy of every pane's history. Three small changes, each spiked and measured here, cut the client side from 233 to 104&nbsp;MB and brygga-render's work per frame by two thirds, which takes about 1.6&nbsp;ms off each keypress.</p>
 <p>Where your setup touches each part: the launcher /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>bin/<wbr>brygga (change 1); /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>brygga/<wbr>csrc/<wbr>brygga-render.c draw_pane and pane_thread (changes 2 and 3); /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>rexmux/<wbr>sidecar/<wbr>rexmux/<wbr>rex.clj events! (change 4); /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>brygga/<wbr>src/<wbr>brygga/<wbr>rex.clj open-stream! (change 5).</p>
-<p>How this was checked: everything ran against a throwaway Rex server under /tmp, the client in script(1) ptys, and Ghostty only on the hidden test display. Evidence folder: /<wbr>home/<wbr>engstrand/<wbr>.local/<wbr>state/<wbr>bbh/<wbr>workflows/<wbr>20261125-110600-429-investigation/<wbr>evidence , with the spike sources and binaries in spike-memory and spike-dirty, and the screenshots in perf/pixels. Related: /home/engstrand/guix/docs/brygga-one-parser.html , /home/engstrand/guix/docs/brygga-explained.html</p>
+<p>How this was checked: everything ran against a throwaway Rex server under /tmp, the client in script(1) ptys, and Ghostty only on the hidden test display. Evidence folder: /<wbr>home/<wbr>engstrand/<wbr>.local/<wbr>state/<wbr>varv/<wbr>workflows/<wbr>20261125-110600-429-investigation/<wbr>evidence , with the spike sources and binaries in spike-memory and spike-dirty, and the screenshots in perf/pixels. Related: /home/engstrand/guix/docs/brygga-one-parser.html , /home/engstrand/guix/docs/brygga-explained.html</p>
 </section>
 </article></body></html>

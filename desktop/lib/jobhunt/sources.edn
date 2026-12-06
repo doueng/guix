@@ -43,7 +43,7 @@
  :post-ideas ["How I re-encrypted 600 million stored cards in under a week without an outage"
               "What a regulator's deadline taught me about deleting 18 million tokens safely"
               "Cutting a payment API's p90 from 87 ms to 34 ms: the investigation, step by step"
-              "Why my coding agent's only tool is a Clojure REPL (bbh)"
+              "Why my coding agent's only tool is a Clojure REPL (varv)"
               "Evals for a coding agent: trace assertions, hand labels and an LLM judge"
               "snabb: writing a Babashka-compatible Clojure runtime in Zig"
               "Six years of client SDKs in Java and Go: what platform teams owe their callers"

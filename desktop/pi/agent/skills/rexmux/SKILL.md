@@ -25,7 +25,7 @@ rexctl whoami
 
 `in_rex` true means you run in a Rex pane: `pane` (`$REX_BLOCK`) is yours and
 `session` (`$REX_SESSION`) your session, and verbs default to them. False means
-you run elsewhere, such as a bbh Worker or an Emacs shell: name every pane, and
+you run elsewhere, such as a varv Worker or an Emacs shell: name every pane, and
 `tab` needs `-s SESSION` when several sessions exist.
 
 ```bash
@@ -94,7 +94,7 @@ rexctl keys block:... enter                # keys: enter, ctrl+c, escape, up, sh
 
 ## Watch an agent
 
-A program that reports OSC 7501 status shows it here (bbh's agent-shell does).
+A program that reports OSC 7501 status shows it here (varv's agent-shell does).
 Many agents report nothing: then `fg` names the program, and reading the pane
 tells you whether it waits.
 

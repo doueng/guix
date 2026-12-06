@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Poteto mode
 
-Workflows are defined in `desktop/build/bbh/src/bbh/workflows/`. Run them with `wf`, from bash in Pi or with `(sh "wf ...")` in bbh. The runner executes every gate itself. A claim never advances a phase.
+Workflows are defined in `desktop/build/varv/src/varv/workflows/`. Run them with `wf`, from bash in Pi or with `(sh "wf ...")` in varv. The runner executes every gate itself. A claim never advances a phase.
 
 ## Rules
 
@@ -16,7 +16,7 @@ Workflows are defined in `desktop/build/bbh/src/bbh/workflows/`. Run them with `
 
 ## Steps
 
-1. Classify the task with `jev_classify_task`. In bbh, call `(jev-classify-task task)`. Skip this only for a continuation such as "continue", and only inside a run that is already active.
+1. Classify the task with `jev_classify_task`. In varv, call `(jev-classify-task task)`. Skip this only for a continuation such as "continue", and only inside a run that is already active.
 2. Pick the workflow from the route table. A route with no workflow is manual. Say so, then do the work directly.
 3. Start the run before any edit: `wf start <workflow> --task "<task>" --cwd <repo> [--repro "<cmd>"] [--check "<cmd>"] [--bench "<cmd>"]`.
 4. Follow the brief that `wf` prints. Write the evidence files it names into the evidence directory. Then run `wf attest --claim "<what you did>"`.

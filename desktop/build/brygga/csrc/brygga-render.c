@@ -165,7 +165,7 @@ static void outf8(uint32_t c) {
 // A pane's cells reach Ghostty, its bytes do not, so a Kitty graphics
 // command would end in the pane's libghostty terminal, which keeps no
 // images. A program that draws with Unicode placeholders (U+10EEEE cells
-// whose colour is the image id, as bbh's Emacs does) needs only the image
+// whose colour is the image id, as varv's Emacs does) needs only the image
 // and its virtual placement in Ghostty: the cells carry where it shows.
 // So the commands that name no screen position go on to Ghostty: transmit
 // (a=t), transmit or place virtually (a=T, a=p with U=1), delete by id or

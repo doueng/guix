@@ -1,71 +1,8 @@
 #!/usr/bin/env bb
-;; Cmd+I, anywhere (T298): a small window to write to bbh's Router, in Tern.
-;; Ghostty runs Tern on its popup view (TERN_BBH=popup, tern.mod.bbh): C-n,
-;; or RET in Normal state, sends what you wrote through bbh's say! as
-;; [popup] and closes; ESC in Normal state closes and keeps the draft, which
-;; the next popup opens with. segel's rule for the class floats it and
-;; centres it on the focused monitor, in the colours below. A popup already
-;; open is focused, not doubled. When the popup closes, the window that had focus before it opened gets it back
-;; (T336): segel would otherwise pick the last window mapped, which is the
-;; last Rex tab.
-;;
-;;   bbh-popup            open it, or focus the open one
-;;   bbh-popup --print    print the command it would run
-(require '[babashka.classpath :as classpath]
-         '[babashka.fs :as fs]
-         '[babashka.process :as p]
-         '[clojure.string :as str])
-(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[segel-ipc :as segel])
+;; bbh-popup is varv-popup's old name. This shim stays for one cycle
+;; so scripts, services started before the migration and muscle memory keep
+;; working: it says so and runs varv-popup.
+(require '[babashka.fs :as fs] '[babashka.process :as p])
 
-(def class "dev.engstrand.BbhPopup")
-
-;; Catppuccin Mocha's surface, on-surface and primary, at 85% opacity.
-(def style {"background" "#1e1e2e" "foreground" "#cdd6f4" "cursor-color" "#cba6f7"
-            "selection-background" "#313244" "background-opacity" "0.85"
-            "window-padding-x" "10" "window-padding-y" "8"})
-
-(defn tern []
-  ;; BBH_POPUP_TERN for tests. The compositor's PATH may lack Home's
-  ;; profile when it started before it.
-  (or (System/getenv "BBH_POPUP_TERN")
-      (some-> (fs/which "tern") str)
-      (let [t (str (fs/expand-home "~/.guix-home/profile/bin/tern"))] (when (fs/executable? t) t))
-      "tern"))
-
-(defn command []
-  (concat ["ghostty" "--gtk-single-instance=false" (str "--class=" class) "--title=bbh: write to the Router"
-           "--window-decoration=false" "--confirm-close-surface=false" "--wait-after-command=false"]
-          (for [[k v] (sort style)] (str "--" k "=" v))
-          ["-e" (tern)]))
-
-(defn- quietly [f] (try (f) (catch Exception _ nil)))
-
-(defn open-popup
-  "The open popup's address, when segel runs one."
-  []
-  (quietly #(some (fn [c] (when (= class (:class c)) (:address c))) (segel/clients))))
-
-(defn focused-window
-  "The window that has focus now, segel's id."
-  []
-  (quietly #(parse-long (segel/ctl '(segel.main/focused)))))
-
-(defn refocus!
-  "Give focus back to WIN, from focused-window, if it still exists."
-  [win]
-  (when win (quietly #(segel/focus! win))))
-
-(defn focus-popup! [addr]
-  (quietly #(segel/focus! addr)))
-
-(cond
-  (some #{"--print"} *command-line-args*) (println (str/join " " (command)))
-  :else
-  (if-let [a (open-popup)]
-    (focus-popup! a)
-    (let [before (focused-window)
-          {:keys [exit]} @(apply p/process {:extra-env {"TERN_BBH" "popup"} :in :inherit :out :inherit :err :inherit}
-                                           (command))]
-      (refocus! before)
-      (System/exit exit))))
+(binding [*out* *err*] (println "bbh-popup is now varv-popup; run varv-popup"))
+(apply p/exec (str (fs/path (fs/parent (fs/real-path *file*)) "varv-popup")) *command-line-args*)

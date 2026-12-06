@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Quint from the ground up in 16 steps: states and actions, behaviours, invariants, quint run against a model checker, counterexamples, liveness and fairness, Quint against TLA+, using a two-worker counter and your Rexmux connection spec, with every command rerun on 25 November 2026.">
-<meta name="bbh-doc" content="T222">
+<meta name="varv-doc" content="T222">
 <title>Quint, from the ground up</title>
 <style>
 /* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
@@ -442,7 +442,7 @@ quint run /tmp/broken.qnt --main=connect \
 <pre class=out><code>[violation] Found an issue (81ms at 1086 traces/second).
   ❌ noLeak
 error: Invariant violated</code></pre>
-<p>Under a tenth of a second. TLC gives the shortest story, in seven states:<span class=sn></span><span class=sidenote>From a bbh REPL, where <code>quint</code> names the Babashka runner of step 16: <code>(quint/model-check "/tmp/broken.qnt" "connect" {:invariants ["noLeak"]})</code>. It found the bad state after 564 states.</span></p>
+<p>Under a tenth of a second. TLC gives the shortest story, in seven states:<span class=sn></span><span class=sidenote>From a varv REPL, where <code>quint</code> names the Babashka runner of step 16: <code>(quint/model-check "/tmp/broken.qnt" "connect" {:invariants ["noLeak"]})</code>. It found the bad state after 564 states.</span></p>
 <table><tr><th class=r>#</th><th>conn</th><th>live</th><th>open</th><th>what happened</th></tr>
 <tr><td class=r>0</td><td>Down</td><td>none</td><td>{}</td><td>start, server up</td></tr>
 <tr><td class=r>1</td><td>Connecting</td><td>none</td><td>{}</td><td>tryConnect: attempt 1</td></tr>
@@ -535,7 +535,7 @@ error: Invariant violated</code></pre>
 <tr><td><span class=dim>always, eventually</span><br><code>always(P)</code>, <code>eventually(P)</code></td><td><br><code>[]P</code>, <code>&lt;&gt;P</code></td></tr>
 <tr><td><span class=dim>fairness</span><br><code>weakFair(A, v)</code></td><td><br><code>WF_v(A)</code></td></tr></table>
 <p>Quint adds types, a type checker, tests, a REPL and a fast simulator. It drops a few rarely used TLA+ features. There is no <code>CHOOSE</code>, for example, so <code>rexmux.qnt</code> picks the least number in a set with <code>fold</code>. And <code>quint compile</code> turns a Quint spec into TLA+. That is how TLC checks your Quint at all.</p>
-<p>Your repo made this move in T220. Every TLA+ spec, bbh's Workflow, Effects and Super and Rexmux's, with their 12 configurations, became Quint. Each of the 12 models has the same number of distinct states under TLC as before, from 615 to 1,352,748. Eleven deliberately broken versions break the same rules in both. Then TLA+ and its tools left the repo.<span class=sn></span><span class=sidenote>The migration report, with every count and broken version: <span style='overflow-wrap:anywhere'>/home/engstrand/guix/docs/quint.html</span></span></p>
+<p>Your repo made this move in T220. Every TLA+ spec, varv's Workflow, Effects and Super and Rexmux's, with their 12 configurations, became Quint. Each of the 12 models has the same number of distinct states under TLC as before, from 615 to 1,352,748. Eleven deliberately broken versions break the same rules in both. Then TLA+ and its tools left the repo.<span class=sn></span><span class=sidenote>The migration report, with every count and broken version: <span style='overflow-wrap:anywhere'>/home/engstrand/guix/docs/quint.html</span></span></p>
 <p class=so><b>So:</b> Quint is TLA+'s logic with a programmer's syntax, types, tests and a REPL, and it compiles to TLA+ when a TLA+ tool is needed.</p>
 </section>
 
@@ -544,12 +544,12 @@ error: Invariant violated</code></pre>
 <p><span class=newthought>Five spec files guard your code today,</span> each with a <code>checks.edn</code> next to it. That file lists each model, its rules and its number of states. A change that grows or shrinks a model's states fails the check until you update the number, so the state space never changes unnoticed.</p>
 <table><tr><th>file</th><th>guards</th><th class=r>models</th><th class=r>largest, states</th></tr>
 <tr><td><code>workflow.qnt</code></td><td>wf runs</td><td class=r>2</td><td class=r>315,676</td></tr>
-<tr><td><code>effects.qnt</code></td><td>bbh finish</td><td class=r>1</td><td class=r>3,120</td></tr>
-<tr><td><code>super.qnt</code></td><td>bbh super</td><td class=r>5</td><td class=r>1,352,748</td></tr>
+<tr><td><code>effects.qnt</code></td><td>varv finish</td><td class=r>1</td><td class=r>3,120</td></tr>
+<tr><td><code>super.qnt</code></td><td>varv super</td><td class=r>5</td><td class=r>1,352,748</td></tr>
 <tr><td><code>rexmux.qnt</code></td><td>Rexmux</td><td class=r>4</td><td class=r>100,961</td></tr>
 <tr><td><code>cursor.qnt</code></td><td>cursor, T223</td><td class=r>1</td><td class=r>3,830,112</td></tr></table>
-<p>The cursor spec came after T220 and was written in Quint from the start.<span class=sn></span><span class=sidenote>Counts from the checks.edn files in <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/bbh/verify/quint</span>, <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/rexmux/verify/quint</span> and <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/brygga/verify/quint</span> on 25 November 2026. <code>cursor.qnt</code> also has a model of the old code that only runs its tests.</span></p>
-<p>Two tools from T220 make Quint feel at home. The first, <b>quint.core</b>, is a Babashka library that runs the <code>quint</code> command and returns EDN. In a bbh REPL it is called <code>quint</code>, and the trace from step 7 comes back as data:</p>
+<p>The cursor spec came after T220 and was written in Quint from the start.<span class=sn></span><span class=sidenote>Counts from the checks.edn files in <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/varv/verify/quint</span>, <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/rexmux/verify/quint</span> and <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/brygga/verify/quint</span> on 25 November 2026. <code>cursor.qnt</code> also has a model of the old code that only runs its tests.</span></p>
+<p>Two tools from T220 make Quint feel at home. The first, <b>quint.core</b>, is a Babashka library that runs the <code>quint</code> command and returns EDN. In a varv REPL it is called <code>quint</code>, and the trace from step 7 comes back as data:</p>
 <pre><code>(quint/run "docs/quint-explained/race.qnt"
            {:invariant "bothCounted"})</code></pre>
 <pre class=out><code>{:ok? false,
@@ -570,7 +570,7 @@ ok   the fixed file has no diagnostics
 ok   hover shows the type
 ok   go-to-definition finds the def</code></pre>
 <p>One road was looked at and not taken. <b>Choreo</b> is a Quint library for specs of many similar processes that send each other messages, as in consensus protocols. T220 ported Rexmux's link model to it: the same 205 states, but a third more code, and Apalache could not check it. Your other specs are one store or one controller, not many peers, so they stay plain Quint. Choreo is worth another look for a new spec of peers exchanging messages.<span class=sn></span><span class=sidenote>The assessment, with the port and its numbers, is section 4 of <span style='overflow-wrap:anywhere'>/home/engstrand/guix/docs/quint.html</span></span></p>
-<p class=so><b>So:</b> five Quint files guard bbh, Rexmux and brygga, with pinned state counts, a Babashka library that returns EDN, and a language server in Doom.</p>
+<p class=so><b>So:</b> five Quint files guard varv, Rexmux and brygga, with pinned state counts, a Babashka library that returns EDN, and a language server in Doom.</p>
 </section>
 
 <section id=whole>

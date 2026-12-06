@@ -35,7 +35,7 @@
   {:keys ["e"] :label "Edit scrollback" :rex :pane/scrollback}
   {:keys ["u"] :label "Next blocked agent" :doom-match :differs :rex :agent/next-blocked}
   {:keys ["U"] :label "Next agent wanting attention" :rex :agent/next-attention}
-  {:keys ["i"] :label "bbh inbox" :doom-match :differs :rex :bbh/inbox}
+  {:keys ["i"] :label "varv inbox" :doom-match :differs :rex :varv/inbox}
   {:keys ["?"] :label "Describe a command" :rex :mx/describe-command}
   {:keys ["w" "h"] :label "Focus left" :doom-match :exact :nav "left"}
   {:keys ["w" "j"] :label "Focus down" :doom-match :exact :nav "down"}

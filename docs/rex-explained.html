@@ -4,7 +4,7 @@
      margin caption, small multiples, command + output, table, the so: line, the closing picture. -->
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Rex on this laptop from the ground up, under segel: roder, segel, the brygga-panes windows, the brygga hub, the Rex server, the phone and skal; each one's data structures with file and line, every channel between them with real messages, and sequence diagrams for a keypress and a new tab. Live output from 5 December 2026.">
-<meta name="bbh-doc" content="T329">
+<meta name="varv-doc" content="T329">
 <title>Rex on your laptop, from the ground up</title>
 <style>
 /* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
@@ -116,7 +116,7 @@ p,li,td,.sidenote,.marginnote,figcaption{overflow-wrap:anywhere}
 
 <section id=s2>
 <h2>2. Let a server hold the shells</h2>
-<p><span class=newthought>Your agents run for hours.</span> pi, Claude and the bbh Inbox live in terminals. If the window holds their ptys, a window crash or a new build kills them all.</p>
+<p><span class=newthought>Your agents run for hours.</span> pi, Claude and the varv Inbox live in terminals. If the window holds their ptys, a window crash or a new build kills them all.</p>
 <p>The fix is to move the ptys out of the window. A background program with no window holds them instead. That program is a <b>server</b>. A window that connects to it, shows what the programs print and passes your keys on is a <b>client</b>. Close the client and nothing hangs up. Open another and you are back where you were.</p>
 <p>A program that does this is a terminal <b>multiplexer</b>. tmux is an old one. Rex is the one you run.</p>
 <p class=so><b>So:</b> a multiplexer's server holds the ptys, so a window becomes a viewer you can close and reopen without losing anything.</p>
@@ -151,7 +151,7 @@ tailscale: running · rex.tailbf68ad.ts.net</code></pre>
 <rect x=120 y=4 width=120 height=30 fill=none stroke='#33302e'/><text x=130 y=24>session main</text>
 <line x1=180 y1=34 x2=70 y2=64 stroke='#33302e'/><line x1=180 y1=34 x2=180 y2=64 stroke='#33302e'/><line x1=180 y1=34 x2=300 y2=64 stroke='#33302e'/>
 <rect x=20 y=64 width=100 height=30 fill=none stroke='#33302e'/><text x=28 y=84>tab shell</text>
-<rect x=135 y=64 width=90 height=30 fill=none stroke='#33302e'/><text x=143 y=84>tab bbh</text>
+<rect x=135 y=64 width=90 height=30 fill=none stroke='#33302e'/><text x=143 y=84>tab varv</text>
 <text x=262 y=84 fill='#66605c'>… tabs 3 to 5</text>
 <line x1=70 y1=94 x2=70 y2=120 stroke='#33302e'/>
 <rect x=10 y=120 width=150 height=30 fill=none stroke='#33302e'/><text x=18 y=140>layer: tiled</text>
@@ -202,7 +202,7 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <h2>5. Linux has no Rex viewer, so you built one</h2>
 <p><span class=newthought>Rex's own viewer is a Mac app.</span> On Linux it ships only the server. Your viewer is <b>brygga</b>. It has three parts. Its code is in /home/engstrand/guix/desktop/build/brygga</p>
 <ul>
-<li>The <b>hub</b>: one bb process, the Clojure in src/brygga/. It connects to Rex as the client labelled brygga, knows every tab and pane, decides where each goes, and runs the <b>sidecar</b>, the command registry behind M-x, the leader keys, agent status and bbh routing.<span class=sn></span><span class=sidenote>The sidecar's code lives in /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux and runs inside the hub.</span></li>
+<li>The <b>hub</b>: one bb process, the Clojure in src/brygga/. It connects to Rex as the client labelled brygga, knows every tab and pane, decides where each goes, and runs the <b>sidecar</b>, the command registry behind M-x, the leader keys, agent status and varv routing.<span class=sn></span><span class=sidenote>The sidecar's code lives in /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux and runs inside the hub.</span></li>
 <li>The <b>pane windows</b>: one desktop window per Rex pane, all drawn by one C program, <b>brygga-panes</b>. Each window keeps that pane's screen in libghostty-vt, the terminal engine of Ghostty, and paints it with FreeType. It talks only to the hub, over the hub's socket.</li>
 <li>The launcher, /home/engstrand/guix/desktop/bin/brygga — which starts the hub, or reopens closed pane windows when the hub already runs.</li>
 </ul>
@@ -250,7 +250,7 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <line x1=238 y1=218 x2=238 y2=256 stroke='#33302e' marker-end='url(#ah)'/>
 <line x1=310 y1=218 x2=320 y2=256 stroke='#33302e' marker-end='url(#ah)'/>
 <text x=4 y=272>bash -ilc → skal</text><text x=4 y=288 fill='#66605c'>tabs 1, 4, 5</text>
-<text x=196 y=272>→ bbh inbox</text><text x=196 y=288 fill='#66605c'>tab 2</text>
+<text x=196 y=272>→ varv inbox</text><text x=196 y=288 fill='#66605c'>tab 2</text>
 <text x=300 y=272>→ jjui</text><text x=300 y=288 fill='#66605c'>tab 3</text>
 <rect x=2 y=178 width=108 height=40 fill=none stroke='#33302e'/>
 <text x=10 y=195>tailscaled</text><text x=10 y=211 fill='#66605c'>asahi-guix</text>
@@ -661,7 +661,7 @@ mx.agent.collect_results   Agents: collect what each agent shows</code></pre>
 <pre><code>rex block list</code></pre>
 <pre class=out><code>SESSION  WINDOW  ID      LABEL  OWNER
 main     1       5d10c6  shell  b76f94
-main     2       e02cea  bbh    b76f94</code></pre>
+main     2       e02cea  varv    b76f94</code></pre>
 <p>b76f94 is the hub. <b>Staying on (T282):</b> the hub passes <code>--tailscale</code> to every server it starts and runs <code>rex server tailscale on</code> each time it connects, so the phone survives server restarts.</p>
 <p><b>On a bad link (T319).</b> Rex never crashed, lost or reordered input under simulated slow and lossy links, but three problems remain in Rex itself: a slow reader makes Rex queue that pane's output without limit (300 MB of output took the server from 48 MB to 552 MB); a phone that changes network always starts over with a full screen; and a dropped stream keeps only 1 MiB for resuming.<span class=sn></span><span class=sidenote>/home/engstrand/guix/docs/rex-netem.html — with repros in /home/engstrand/guix/desktop/build/rex-netem</span></p>
 <p class=so><b>So:</b> the phone speaks the same WebSocket API to Rex's own tailnet node, sees panes at the laptop's size, and a slow phone can make the server grow.</p>
@@ -704,7 +704,7 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <li>segel loads its defaults, segel.default, then your segel config, /home/engstrand/.config/segel/init.clj — and reloads that file whenever you save it; a broken file keeps the last good keymap and shows an error banner. The file is a link to /home/engstrand/guix/desktop/configs/segel/init.clj</li>
 <li>Once per login, init.clj starts the session's helpers: it passes WAYLAND_DISPLAY and SEGEL_SOCKET to D-Bus, starts the polkit agent, hex, and <code>~/.local/bin/mux-terminal</code>.</li>
 <li>mux-terminal runs <b>brygga</b>, which starts the hub: <code>bb -Xmx32m --config …/brygga/bb.edn windows</code>. The hub sees SEGEL_SOCKET and picks segel (step 10).</li>
-<li>The hub finds the Rex server on /run/user/1000/rex/server.sock — or starts one with <code>rex server start --tailscale</code>. A new server restores every session from disk, and each pane's program comes back if /home/engstrand/.config/rex/init.lua trusts it: pi, bbh inbox, jjui, skal.</li>
+<li>The hub finds the Rex server on /run/user/1000/rex/server.sock — or starts one with <code>rex server start --tailscale</code>. A new server restores every session from disk, and each pane's program comes back if /home/engstrand/.config/rex/init.lua trusts it: pi, varv inbox, jjui, skal.</li>
 <li>The hub opens the <code>main</code> session, opens a window per pane (step 15, from message 8 on) and sends segel one reconcile.</li>
 </ol>
 <table>
@@ -725,13 +725,13 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <tr><td>Super+B</td><td>start Rex, or reopen every pane window you closed</td></tr>
 <tr><td>Alt+Space t n, t d, t r, t H, t L</td><td>new, close, rename, move tab left or right</td></tr>
 <tr><td>Alt+Space w v, w s, w d, w m</td><td>split right, split below, close pane, zoom</td></tr>
-<tr><td>Alt+Space Space, a, i, e</td><td>M-x, agents, bbh Inbox, scrollback in an editor</td></tr>
+<tr><td>Alt+Space Space, a, i, e</td><td>M-x, agents, varv Inbox, scrollback in an editor</td></tr>
 <tr><td>Super+Y</td><td>tiny fingers: copy a word on screen by its label</td></tr>
 <tr><td>Super+F</td><td>segel's window hints: jump to any window</td></tr>
 <tr><td>Super+Space, Super+Ctrl+V</td><td>segel's palette, clipboard history</td></tr>
 <tr><td>Alt+1 … Alt+0, Alt+Shift+N</td><td>show workspace 1 to 10, move the window there</td></tr>
 <tr><td>Ctrl+Alt+H J K L</td><td>move the focus between windows</td></tr>
-<tr><td>Super+Shift+M, held</td><td>talk to an agent while held (bbh say)</td></tr>
+<tr><td>Super+Shift+M, held</td><td>talk to an agent while held (varv say)</td></tr>
 </table>
 <p class=so><b>So:</b> SDDM starts segel, segel's init.clj starts mux-terminal, which starts the hub, which finds Rex and opens a window per pane; keys live in segel.default, init.clj and remap.edn.</p>
 </section>
@@ -799,7 +799,7 @@ main     2       e02cea  bbh    b76f94</code></pre>
 <text x=104 y=196 font-size=11 fill='#66605c'>JSON and bytes,</text><text x=104 y=210 font-size=11 fill='#66605c'>WebSockets</text>
 <rect x=2 y=240 width=356 height=40 fill=none stroke='#33302e'/><text x=10 y=257>Rex server</text><text x=10 y=273 fill='#66605c'>sessions → tabs → blocks · tailnet node rex</text>
 <line x1=180 y1=280 x2=180 y2=306 stroke='#33302e' marker-end='url(#ah3)'/><text x=186 y=298 font-size=11 fill='#66605c'>ptys</text>
-<text x=60 y=324>skal, bbh inbox, jjui, pi …</text>
+<text x=60 y=324>skal, varv inbox, jjui, pi …</text>
 <rect x=2 y=350 width=170 height=40 fill=none stroke='#33302e'/><text x=10 y=367>Rex iPhone app</text><text x=10 y=383 fill='#66605c'>same API, Tailscale</text>
 <path d='M172,370 C260,370 330,340 330,282' fill=none stroke='#33302e' marker-end='url(#ah3)'/>
 </g></svg>

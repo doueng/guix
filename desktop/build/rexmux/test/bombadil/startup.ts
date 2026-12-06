@@ -1,6 +1,6 @@
 // Bombadil over `rexmux tty` started on an empty Rex server with the shipped
 // config (bb test:bombadil --spec startup): the :startup session's tabs and
-// tiny fingers. Stubs stand in for bbh (the Inbox) and jjui; each prints
+// tiny fingers. Stubs stand in for varv (the Inbox) and jjui; each prints
 // "STUB <name>" and a line with a URL and a path, as the shell tab's fish does.
 import { always, eventually, next, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
@@ -8,8 +8,8 @@ import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 const ESC = "\x1b";
 // Alt+Space, the local prefix, as a terminal sends it.
 const AS = "\x1b ";
-const STARTUP = ["shell", "bbh", "jjui"];
-const PROGRAM: Record<string, string> = { bbh: "bbh inbox", jjui: "jjui" };
+const STARTUP = ["shell", "varv", "jjui"];
+const PROGRAM: Record<string, string> = { varv: "varv inbox", jjui: "jjui" };
 // hints.rs ALPHABET: with at most 26 targets, target i has letter i.
 const ALPHABET = "asdfqwerzxcvjklmiuopghtybn";
 
@@ -72,7 +72,7 @@ const view = extract((s): View => {
 
 const v = () => view.current as View;
 
-// Startup: an empty server gets the three tabs: shell, bbh, jjui.
+// Startup: an empty server gets the three tabs: shell, varv, jjui.
 export const startupTabsAppear = eventually(() => appeared(v().labels)).within(30, "seconds");
 
 // Once there, they stay: nothing the client does drops or reorders them.
@@ -83,7 +83,7 @@ export const startupTabsStay = always(() => !v().allSeen || stays(v().labels));
 
 // Each program tab shows its program running.
 const runs = (tab: string) => () => v().active !== tab || v().hints > 0 || v().text.includes("STUB " + PROGRAM[tab]);
-export const bbhRunsTheInbox = always(now(() => v().active === "bbh").implies(eventually(runs("bbh")).within(20, "seconds")));
+export const varvRunsTheInbox = always(now(() => v().active === "varv").implies(eventually(runs("varv")).within(20, "seconds")));
 export const jjuiRunsJjui = always(now(() => v().active === "jjui").implies(eventually(runs("jjui")).within(20, "seconds")));
 
 // Tiny fingers: Alt+Space s l on a pane showing a URL labels at least it.

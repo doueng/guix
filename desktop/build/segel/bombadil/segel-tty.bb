@@ -63,7 +63,7 @@
 (def sock (str runtime "/segel.sock"))
 
 ;; segel's default binds run these; in a test they must not touch the machine.
-(def shimmed ["wpctl" "brightnessctl" "hex" "rex" "bbh" "grim" "slurp" "wl-copy" "ghostty" "tern"
+(def shimmed ["wpctl" "brightnessctl" "hex" "rex" "varv" "grim" "slurp" "wl-copy" "ghostty" "tern"
               "flatpak" "notify-send" "loginctl" "systemctl" "herd" "shutdown" "reboot"])
 
 (defn setup-dirs! []

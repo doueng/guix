@@ -90,7 +90,7 @@
   {:name "switch"
    :paths ["desktop/build/switch/**" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj"]
    :checks ["make lint" "bb desktop/build/switch/test.bb"]
-   ;; Live: a real make home (no sudo), failing when it took down bbh, Rex, the Inbox or roder (T292).
+   ;; Live: a real make home (no sudo), failing when it took down varv, Rex, the Inbox or roder (T292).
    :slow ["bb desktop/build/switch/survive.bb -- make home"]}
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**"
@@ -194,7 +194,7 @@
            "desktop/configs/{keybindings,vimium,ghostty,brygga}/**" "desktop/pi/agent/skills/keybindings/**"
            "desktop/bin/{keyleader,keyguide,keylog,palette,winhint}" "desktop/build/checks/common.clj"]
    :checks ["bb desktop/build/keybindings/check.bb"]}
-  ;; Cmd+F inside Ghostty (T273): picking a Tern buffer and bbh's Router on
+  ;; Cmd+F inside Ghostty (T273): picking a Tern buffer and varv's Router on
   ;; the hidden display. Needs a Tern with tern.control (TERN_BIN picks one).
   {:name "winhint inner targets"
    :paths ["desktop/bin/winhint" "desktop/build/keybindings/winhint-e2e.bb" "desktop/lib/picker.clj"]
@@ -233,29 +233,29 @@
    :paths ["desktop/bin/taildrop" "desktop/lib/session.clj" "desktop/build/taildrop/**"
            "modules/engstrand/features/tailscale.scm"]
    :checks ["make lint" "bb desktop/build/taildrop/test.bb"]}
-  {:name "bbh"
-   :paths ["desktop/build/bbh/**" "desktop/configs/bbh/**" "desktop/bin/{bbh,wf}"
-           "modules/engstrand/features/bbh.scm"]
-   :checks ["cd desktop/build/bbh && bb test"]
-   :slow ["cd desktop/build/bbh && bb test:props" "cd desktop/build/bbh && bb perf" "cd desktop/build/bbh && bb test:jj-e2e"]}
-  {:name "bbh state machines"
-   :paths ["desktop/build/bbh/src/bbh/super/model.clj" "desktop/build/bbh/src/bbh/workflow.clj"
-            "desktop/build/bbh/src/bbh/workflows/change.edn" "desktop/build/bbh/verify/**"
-            ".agents/skills/verify-bbh-state-machines/**" "desktop/build/quint/src/**"]
-   :checks ["cd desktop/build/bbh && bb verify:quint"]}
+  {:name "varv"
+   :paths ["desktop/build/varv/**" "desktop/configs/varv/**" "desktop/bin/{varv,wf}"
+           "modules/engstrand/features/varv.scm"]
+   :checks ["cd desktop/build/varv && bb test" "bb desktop/build/varv/test/migrate_test.bb"]
+   :slow ["cd desktop/build/varv && bb test:props" "cd desktop/build/varv && bb perf" "cd desktop/build/varv && bb test:jj-e2e"]}
+  {:name "varv state machines"
+   :paths ["desktop/build/varv/src/varv/super/model.clj" "desktop/build/varv/src/varv/workflow.clj"
+            "desktop/build/varv/src/varv/workflows/change.edn" "desktop/build/varv/verify/**"
+            ".agents/skills/verify-varv-state-machines/**" "desktop/build/quint/src/**"]
+   :checks ["cd desktop/build/varv && bb verify:quint"]}
   {:name "quint"
    :paths ["desktop/build/quint/**" "modules/engstrand/packages/{quint,quint-language-server}.scm"]
    :checks ["cd desktop/build/quint && bb test"]
    :slow ["bb desktop/build/quint/lsp/test.bb"]}
-  {:name "bbh tern frontend"
-   :paths ["desktop/build/bbh/src/bbh/super/{frontend,host,pane,notify,client}.clj" "desktop/build/bbh/test/bbh/tern_e2e.clj" "desktop/build/bbh/test/bbh/host_live.clj"
-           "desktop/build/bbh/test/bombadil/inbox-tern.ts" "modules/engstrand/packages/tern.scm" "modules/engstrand/features/bbh.scm"]
-   :checks ["cd desktop/build/bbh && bb test:tern-e2e"]
-   :slow ["cd desktop/build/bbh && bb test:tern-e2e --display && test-display -- bb test:bombadil --view inbox --frontend tern --time 120"
-           "cd desktop/build/bbh && bb test:host-live"]}
-  {:name "bbh popup"
-   :paths ["desktop/bin/bbh-popup" "desktop/build/bbh/test/bbh/popup_e2e.clj" "modules/engstrand/packages/tern.scm"]
-   :checks ["cd desktop/build/bbh && bb test:popup-e2e"]}
+  {:name "varv tern frontend"
+   :paths ["desktop/build/varv/src/varv/super/{frontend,host,pane,notify,client}.clj" "desktop/build/varv/test/varv/tern_e2e.clj" "desktop/build/varv/test/varv/host_live.clj"
+           "desktop/build/varv/test/bombadil/inbox-tern.ts" "modules/engstrand/packages/tern.scm" "modules/engstrand/features/varv.scm"]
+   :checks ["cd desktop/build/varv && bb test:tern-e2e"]
+   :slow ["cd desktop/build/varv && bb test:tern-e2e --display && test-display -- bb test:bombadil --view inbox --frontend tern --time 120"
+           "cd desktop/build/varv && bb test:host-live"]}
+  {:name "varv popup"
+   :paths ["desktop/bin/varv-popup" "desktop/build/varv/test/varv/popup_e2e.clj" "modules/engstrand/packages/tern.scm"]
+   :checks ["cd desktop/build/varv && bb test:popup-e2e"]}
   {:name "pi-sci"
    :paths ["desktop/build/pi-sci/**" "desktop/pi/agent/extensions/**"]
    :checks ["make build NAME=pi-sci && desktop/build/pi-sci/verify.bb"]}
@@ -269,7 +269,7 @@
   ;; roder (T259): the M1's key remapper and synthetic input, a Zig daemon.
   ;; check builds it, runs its unit tests, its chord cases and the property tests.
   {:name "roder"
-   :paths ["desktop/build/roder/**" "desktop/configs/keybindings/remap.edn" "desktop/build/bbh/src/bbh/super/voice.clj"
+   :paths ["desktop/build/roder/**" "desktop/configs/keybindings/remap.edn" "desktop/build/varv/src/varv/super/voice.clj"
            "modules/engstrand/packages/roder.scm" "modules/engstrand/features/input.scm"]
    :checks ["cd desktop/build/roder && FAST=1 bb check" "cd desktop/build/roder && bb verify:quint"
             "cd desktop/build/pbt && bb replay roder-engine"]
@@ -277,9 +277,9 @@
           "test-display -- bb desktop/build/roder/e2e.bb" "cd desktop/build/brygga && bb verify:tabkeys"]}
   {:name "pbt"
    :paths ["desktop/build/pbt/**" "desktop/pi/agent/skills/agentic-pbt/**"
-           "desktop/build/bbh/test/bbh/gens/**" "desktop/build/bbh/test/bbh/workers_mbt_test.clj" "desktop/build/bbh/test/bbh/pause_mbt_test.clj"
-           "desktop/build/bbh/test/bbh/outbox_plan_property_test.clj" "desktop/build/bbh/src/bbh/super/model.clj"
-           "desktop/build/bbh/verify/quint/super.qnt"
+           "desktop/build/varv/test/varv/gens/**" "desktop/build/varv/test/varv/workers_mbt_test.clj" "desktop/build/varv/test/varv/pause_mbt_test.clj"
+           "desktop/build/varv/test/varv/outbox_plan_property_test.clj" "desktop/build/varv/src/varv/super/model.clj"
+           "desktop/build/varv/verify/quint/super.qnt"
            "desktop/build/brygga/test/brygga/gens/**" "desktop/build/brygga/test/brygga/connect_mbt_test.clj"
            "desktop/build/brygga/test/brygga/connection_test.clj" "desktop/build/brygga/src/brygga/model.clj"
            "desktop/build/brygga/test/brygga/stream_test.clj" "desktop/build/brygga/test/brygga/resize_mbt_test.clj"
@@ -288,8 +288,8 @@
             "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/roder/test/**"]
    :checks ["make lint" "cd desktop/build/pbt && bb test"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]
-   :slow ["cd desktop/build/pbt && bb mbt brygga-connect-mbt --traces 200" "cd desktop/build/pbt && bb mbt bbh-workers-mbt --traces 200"
-          "cd desktop/build/pbt && bb mbt bbh-pause-mbt --traces 200"
+   :slow ["cd desktop/build/pbt && bb mbt brygga-connect-mbt --traces 200" "cd desktop/build/pbt && bb mbt varv-workers-mbt --traces 200"
+          "cd desktop/build/pbt && bb mbt varv-pause-mbt --traces 200"
           "cd desktop/build/pbt && bb mbt brygga-resize-mbt --traces 200"]}
   {:name "segel-netem"
    ;; segel under netem with Hegel properties (T314); findings in docs/segel-netem.html.
@@ -306,18 +306,18 @@
             "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/rex-netem/rex_netem/*.py desktop/build/rex-netem/test_rex_netem.py"]
    ;; Needs rex, unshare and, the first time, PyPI for hegeltest.
    :slow ["bb desktop/build/rex-netem/run.bb self-test"]}
-  {:name "bbh-netem"
-   ;; bbh super under netem with Hegel properties (T325), on rex-netem's shaper
-   ;; and segel-netem's venv; findings in docs/bbh-netem.html.
-   :paths ["desktop/build/bbh-netem/**" "desktop/build/rex-netem/rex_netem/links.py" "docs/bbh-netem.html"]
+  {:name "varv-netem"
+   ;; varv super under netem with Hegel properties (T325), on rex-netem's shaper
+   ;; and segel-netem's venv; findings in docs/varv-netem.html.
+   :paths ["desktop/build/varv-netem/**" "desktop/build/rex-netem/rex_netem/links.py" "docs/varv-netem.html"]
    :checks ["make lint"
-            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/bbh-netem/bbh_netem/*.py desktop/build/bbh-netem/test_bbh_netem.py"]
+            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/varv-netem/varv_netem/*.py desktop/build/varv-netem/test_varv_netem.py"]
    ;; Needs unshare and, the first time, PyPI for hegeltest.
-   :slow ["bb desktop/build/bbh-netem/run.bb self-test"]}
+   :slow ["bb desktop/build/varv-netem/run.bb self-test"]}
   {:name "explain"
    :paths ["desktop/pi/agent/skills/explain/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/explain"]}
   {:name "pierre-diff-ansi"
    :paths ["desktop/build/pierre-diff-ansi/**" "desktop/bin/{pierre-diff-ansi,jj-diff-pierre}"
-           "desktop/build/bbh/src/bbh/web/highlights.js"]
+           "desktop/build/varv/src/varv/web/highlights.js"]
    :checks ["make build NAME=pierre-diff-ansi && bb desktop/build/pierre-diff-ansi/test.bb"]}]}

@@ -310,7 +310,7 @@
           (measure! :ghostty-pss-kb-3-windows (pss (first (pids-of (str "--class=" class " --gtk"))))))
         (check! "the windows are one Ghostty process" (= 1 (count (distinct (map :pid (windows))))) (pr-str (distinct (map :pid (windows)))))
         (check! "each window is named after its tab: 1 shell .. 3 jjui"
-                (wait-for 10000 #(= #{"1 " "2 bbh" "3 jjui"}
+                (wait-for 10000 #(= #{"1 " "2 varv" "3 jjui"}
                                     (set (map (fn [w] (if (str/starts-with? (:title w) "1 ") "1 " (:title w))) (windows)))))
                 (pr-str (map :title (windows))))
         (check! "each stub's pane shows in its window and is sized to it"
@@ -340,7 +340,7 @@
                 px (pixel (+ x 12) (+ y 12))]
             (check! "a Kitty graphics image reaches the window (pictures pass through)" (and (> (first px) 200) (< (second px) 60)) (pr-str px)))
           (Thread/sleep 4000)
-          ;; As bbh's Emacs shows a picture: a PNG file in a virtual placement,
+          ;; As varv's Emacs shows a picture: a PNG file in a virtual placement,
           ;; drawn where the pane prints its placeholder cells (4 by 2).
           (let [png (str root "/green.png")
                 _ (fs/write-bytes png (.decode (java.util.Base64/getDecoder) ^String green-png))
@@ -355,7 +355,7 @@
             (shot! "02-kitty-png")
             (let [{:keys [x y]} (:rect (window-titled "1 "))
                   px (pixel (+ x 12) (+ y 12))]
-              (check! "a PNG file in placeholder cells shows in the window (bbh's inline images)" (and (> (second px) 200) (< (first px) 60) (< (nth px 2) 60)) (pr-str px)))
+              (check! "a PNG file in placeholder cells shows in the window (varv's inline images)" (and (> (second px) 200) (< (first px) 60) (< (nth px 2) 60)) (pr-str px)))
             (Thread/sleep 4000))
           ;; Mouse selection in brygga-panes: a double click selects a word, Cmd+C
           ;; (Ctrl+Insert from roder) copies it, and Shift+Insert pastes it at

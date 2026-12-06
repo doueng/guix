@@ -245,8 +245,8 @@
            (re-find #"(?s)\(define %restartable-services\s+'\(([^)]*)\)") second
            (re-seq #"\"([^\"]+)\"") (map second) set))
 
-(def bbh-unsafe
-  "Text that marks a bbh namespace as holding state or types a reload would
+(def varv-unsafe
+  "Text that marks a varv namespace as holding state or types a reload would
   replace under the code that uses them: such a namespace is never hot-reloaded."
   #"\(defonce|\(atom[\s)]|\(volatile!|\(defrecord|\(deftype|\(defprotocol|\(defmulti|\(Thread\.|\(future[\s)]|\(promise\)|\(agent |\(ref |\(Object\.\)|\(start[\w-]*!")
 
@@ -254,7 +254,7 @@
   (some-> (re-find #"src/(.+)\.clj$" rel) second (str/replace "/" ".") (str/replace "_" "-") symbol))
 
 (defn- ns-deps
-  "The bbh namespaces TEXT requires: those in its ns form and any it quotes, as
+  "The varv namespaces TEXT requires: those in its ns form and any it quotes, as
   requiring-resolve does, or names first in a vector, as a require spread over
   lines does."
   [text known]
@@ -263,17 +263,17 @@
                  (for [clause (rest form) :when (and (seq? clause) (= :require (first clause)))
                        spec (rest clause)]
                    (if (vector? spec) (first spec) spec)))
-        quoted (map (comp symbol second) (re-seq #"['\[](bbh(?:\.[\w-]+)+)" text))]
+        quoted (map (comp symbol second) (re-seq #"['\[](varv(?:\.[\w-]+)+)" text))]
     (set (filter known (concat listed quoted)))))
 
-(defn bbh
-  "What bbh code each kind of bbh process loads, read from the source:
+(defn varv
+  "What varv code each kind of varv process loads, read from the source:
   {:src {file ms} :ns {file ns} :reloadable #{file} :loads {role #{file}}
   :ports {pid port-file} :router-request {...}}. The controller and every
-  session's acp run bbh.main, the MCP server bbh.mcp, and a session's REPL
+  session's acp run varv.main, the MCP server varv.mcp, and a session's REPL
   loads init.clj and what it requires."
   [ctx procs]
-  (let [root (str (:repo ctx) "/desktop/build/bbh")
+  (let [root (str (:repo ctx) "/desktop/build/varv")
         rel #(str (fs/relativize (:repo ctx) %))
         srcs (filter fs/regular-file? (fs/glob root "src/**.clj"))
         texts (into {} (map (fn [f] [(rel f) (slurp (str f))])) srcs)
@@ -287,22 +287,22 @@
                       (recur (conj seen f) (into (pop todo) (remove seen (keep file-of (deps f)))))
                       seen)))
         bb-edn (rel (fs/path root "bb.edn"))
-        configs (map rel (filter fs/regular-file? (fs/glob (fs/path (:repo ctx) "desktop/configs/bbh") "**")))
-        init (str (:repo ctx) "/desktop/configs/bbh/init.clj")
+        configs (map rel (filter fs/regular-file? (fs/glob (fs/path (:repo ctx) "desktop/configs/varv") "**")))
+        init (str (:repo ctx) "/desktop/configs/varv/init.clj")
         with-edn #(conj % bb-edn)]
     {:src (into {} (map (fn [f] [f (mtime (str (fs/path (:repo ctx) f)))])) (concat (keys texts) [bb-edn] configs))
      :ns by-ns
      :deps (into {} (map (fn [[f ns]] [f (set (keep file-of ns))])) deps)
-     :reloadable (set (remove #(re-find bbh-unsafe (texts %)) (keys texts)))
-     :loads {:controller (with-edn (closure ['bbh.main]))
-             :host (with-edn (closure ['bbh.main]))
-             :acp (with-edn (closure ['bbh.main]))
-             :mcp (with-edn (closure ['bbh.mcp]))
+     :reloadable (set (remove #(re-find varv-unsafe (texts %)) (keys texts)))
+     :loads {:controller (with-edn (closure ['varv.main]))
+             :host (with-edn (closure ['varv.main]))
+             :acp (with-edn (closure ['varv.main]))
+             :mcp (with-edn (closure ['varv.mcp]))
              :repl (-> (closure (ns-deps (slurp-or init "") known)) with-edn (into configs))}
      :ports (into {} (for [{:keys [pid argv]} procs
                            :when (some #(str/includes? % "babashka.nrepl.server") argv)
                            :let [env (slurp-or (path ctx "proc" (str pid) "environ") "")
-                                 port-file (some->> (re-find #"(?:^|\x00)BBH_PORT_FILE=([^\x00]+)" env) second)]
+                                 port-file (some->> (re-find #"(?:^|\x00)VARV_PORT_FILE=([^\x00]+)" env) second)]
                            :when port-file]
                        [pid port-file]))
      :router-request (some-> (:super-dir ctx) (fs/path "restart-router") str (slurp-or nil)
@@ -385,5 +385,5 @@
      :obs (obs ctx)
      :extensions (extensions ctx)
      :runtime (when-let [f (:runtime ctx)] (f))
-     :bbh (bbh ctx @procs)
+     :varv (varv ctx @procs)
      :tern (tern ctx)}))

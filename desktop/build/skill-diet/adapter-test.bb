@@ -3,7 +3,7 @@
          '[cheshire.core :as json]
          '[clojure.string :as str])
 
-(def adapter (str (fs/absolutize (fs/path (fs/parent *file*) "../../pi/agent/skills/skill-diet/adapters/bbh"))))
+(def adapter (str (fs/absolutize (fs/path (fs/parent *file*) "../../pi/agent/skills/skill-diet/adapters/varv"))))
 (def tmp (fs/create-temp-dir {:prefix "skill-diet-adapter-test"}))
 (def failures (atom 0))
 (defn check [ok what] (println (if ok "PASS" "FAIL") what) (when-not ok (swap! failures inc)))
@@ -16,7 +16,7 @@
     (fs/create-dirs (fs/path work ".git"))
     (spit (str (fs/path work "AGENTS.md")) "LEAKED-INSTRUCTIONS")
     (spit script (pr-str [{:code (str "(do " (when skill-dir (str "(slurp \"" skill-dir "/SKILL.md\") "))
-                                      "[(mapv :name (bbh.env/skills)) (count (#'bbh.env/instruction-files))])")
+                                      "[(mapv :name (varv.env/skills)) (count (#'varv.env/instruction-files))])")
                            :usage {:input 100 :cached 60 :written 10 :output 5}}
                           {:text "PLUM" :usage {:input 120 :cached 100 :written 0 :output 3}}]))
     (let [{:keys [exit]} (p/shell {:continue true :out :string :err :string

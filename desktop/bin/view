@@ -1,7 +1,7 @@
 #!/usr/bin/env bb
 (ns view
   "Render Markdown or Org with pandoc, or take an HTML file as it is, and show it in
-  Chrome with live reload, in a terminal pane, or in the phone's bbh Docs list.
+  Chrome with live reload, in a terminal pane, or in the phone's varv Docs list.
   A PDF opens in Chrome's own viewer, served as it is."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -256,13 +256,13 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
       (System/exit 1))))
 
 (defn phone!
-  "Write SRC where the bbh Docs list finds it and return the path."
+  "Write SRC where the varv Docs list finds it and return the path."
   [src]
   (let [out (fs/path (or (System/getenv "VIEW_PHONE_DIR") "/tmp")
                      (str "view-" (str/replace (fs/strip-ext (fs/file-name src)) #"[^\w.-]" "_")
                           "-" (subs (sha1 src) 0 8) ".html"))]
     (spit (str out) (page src {:head (let [has? #(and (html? src) (re-find (re-pattern (str "(?i)<meta[^>]+name=\"?" % "\"?[\\s>/]")) (slurp (str src))))]
-                                      (str (when-not (has? "bbh-doc") "<meta name=\"bbh-doc\" content=\"view\">")
+                                      (str (when-not (has? "varv-doc") "<meta name=\"varv-doc\" content=\"view\">")
                                            (when-not (has? "description") (str "<meta name=\"description\" content=\"" (escape src) "\">"))))}))
     (str out)))
 

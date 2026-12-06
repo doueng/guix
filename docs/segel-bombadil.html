@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Bombadil drives a headless segel with random input, windows, outputs and real Chrome: 3 bugs fixed, 5 listed, no crash reproduced for T311.">
-<meta name="bbh-doc" content="T317">
+<meta name="varv-doc" content="T317">
 <title>Bombadil on segel: what it found</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -44,10 +44,10 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <path d='M125 60h60M310 50l65-20M310 70l65 25M440 45v28' stroke='#444' fill='none' marker-end='url(#a)'/>
 <defs><marker id='a' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0 0L8 4L0 8z' fill='#444'/></marker></defs>
 </g></svg>
-<p>Nothing touches your session. segel runs in a scratch directory with its own runtime dir, sockets, HOME and state. The programs its default binds run (wpctl, brightnessctl, grim, bbh and so on) are stubs that only log. Real clients get a private D-Bus, Chrome gets its own profile, and the harness kills only the processes it started, by pid, even when Bombadil kills the harness itself.</p>
+<p>Nothing touches your session. segel runs in a scratch directory with its own runtime dir, sockets, HOME and state. The programs its default binds run (wpctl, brightnessctl, grim, varv and so on) are stubs that only log. Real clients get a private D-Bus, Chrome gets its own profile, and the harness kills only the processes it started, by pid, even when Bombadil kills the harness itself.</p>
 
 <h2>Fixed in segel</h2>
-<p>These are in change <code>rmpxnnqm</code> in a segel workspace at /home/engstrand/.local/share/bbh/super/workspaces/T317-segel with regression tests in <code>test/clj_tests.clj</code>. The tests fail on the old build and pass on the new one.</p>
+<p>These are in change <code>rmpxnnqm</code> in a segel workspace at /home/engstrand/.local/share/varv/super/workspaces/T317-segel with regression tests in <code>test/clj_tests.clj</code>. The tests fail on the old build and pass on the new one.</p>
 <div class='card'><b>1. A fullscreen window moved to another workspace stayed fullscreen on the old one</b> and covered it, while focus sat on a window you could not see. <i>Repro:</i> open two windows, fullscreen one (Ctrl+Alt+F) and move it away (Alt+Shift+3). The workspace still shows it. Property <code>onlyActiveWorkspaceShows</code>, found twice on its own. Fix: <code>move-to-workspace</code> clears the old workspace's fullscreen.</div>
 <div class='card'><b>2. A layout tree that named a missing window left a hole, and a nil id broke the layout.</b> A Rex reconcile with a stale id reserved screen space for a window that did not exist. <code>[:win nil]</code> made every later <code>commit-layout!</code> throw <code>expected integer</code>, so that workspace's layout froze. Property <code>layoutOnlyHasWindows</code>. Fix: the effective tree drops ids that are not tiled windows on that workspace.</div>
 <div class='card'><b>3. A Rex tab made to float was laid out twice</b>, once in its tab slot and once floating. Seen in a run with Chrome and Ghostty; it is now property <code>eachWindowLaidOutOnce</code>. The same fix covers it.</div>

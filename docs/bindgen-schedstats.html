@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Aurora&#39;s bindgen sched_statistics layout bug: measured on your kernel (task_struct.mm is correct with bindgen 0.71.1), other reports, and the fix with build-time layout assertions.">
-<meta name="bbh-doc" content="T215">
+<meta name="varv-doc" content="T215">
 <title>bindgen, CONFIG_SCHEDSTATS and Rust struct layouts in your Asahi kernel</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -93,6 +93,6 @@ make switch    # reconfigure, then reboot into the new kernel</code></pre>
 <p>Nothing was reconfigured or rebooted. The kernel changes only in its Rust bindings (layout-neutral for <code>task_struct</code>), so the risk is the same as any kernel update. Your previous generation stays in GRUB.</p>
 
 <h2>Evidence</h2>
-<p class=cite>/home/engstrand/.local/state/bbh/workflows/20261122-142400-798-bug-fix/evidence has repro.bb, repro.scm, repro-before.txt, repro-before-rust.log, repro-after.txt, mechanism.md, lore-patch.mbox and lore-thread.atom.</p>
+<p class=cite>/home/engstrand/.local/state/varv/workflows/20261122-142400-798-bug-fix/evidence has repro.bb, repro.scm, repro-before.txt, repro-before-rust.log, repro-after.txt, mechanism.md, lore-patch.mbox and lore-thread.atom.</p>
 
 </main></body></html>

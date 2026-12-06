@@ -23,7 +23,7 @@
 
 (def tls-probes
   ;; [label host:port expect-pq?]
-  [["bbh web (tailscale serve)" (str laptop ":8443") true]
+  [["varv web (tailscale serve)" (str laptop ":8443") true]
    ["system-design-prep" (str laptop ":8444") true]
    ["Socratic" (str laptop ":8445") true]
    ["Rex phone API" (str "rex." tailnet ":443") true]

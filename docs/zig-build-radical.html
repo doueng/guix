@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="T289: radical options for Zig compile times in Tern, snabb and roder, measured on guix-builder: hot reload, self-hosted backends, incremental, caches; two working prototypes and a recommended path">
-<meta name="bbh-doc" content="T289">
+<meta name="varv-doc" content="T289">
 <title>Edit to running in milliseconds: radical options for Zig builds of Tern, snabb and roder</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -77,7 +77,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <div class='card good'><div class=big>0 s</div><small>of Zig build. The installed Tern runs it unchanged <span class='tag measured'>measured</span></small></div>
 </div>
 <h3>Recorded before and after</h3>
-<p><code>bb desktop/build/zig-radical/demo.bb clj</code> runs the installed Tern in a pty, using Tern's own test/screen.py as the terminal. It presses <code>SPC w =</code>, edits a temp copy of tern/default.clj five times, saves each edit and presses the key again. From /home/engstrand/.local/state/bbh/workflows/20261203-124808-605-investigation/evidence/records/clj-demo-m1.json:</p>
+<p><code>bb desktop/build/zig-radical/demo.bb clj</code> runs the installed Tern in a pty, using Tern's own test/screen.py as the terminal. It presses <code>SPC w =</code>, edits a temp copy of tern/default.clj five times, saves each edit and presses the key again. From /home/engstrand/.local/state/varv/workflows/20261203-124808-605-investigation/evidence/records/clj-demo-m1.json:</p>
 <pre><code>Before (SPC w = in the running Tern):
  6| NORMAL  a.txt                                     text  1:1 |
  7|windows split evenly                                         |
@@ -106,7 +106,7 @@ After:
 <tr><td>Compiler time in that (Build Summary)</td><td><b>54–84 ms</b></td><td>–</td></tr>
 <tr><td>Unit tests, one-shot</td><td>0.66 s, 12/12 pass under qemu</td><td>3.21 s</td></tr>
 </table></div>
-<p class=cite>/home/engstrand/.local/state/bbh/workflows/20261203-124808-605-investigation/evidence/records/stage2/times.txt and x64-roder-watch.log; stage1/times.txt for the one-shot rows</p>
+<p class=cite>/home/engstrand/.local/state/varv/workflows/20261203-124808-605-investigation/evidence/records/stage2/times.txt and x64-roder-watch.log; stage1/times.txt for the one-shot rows</p>
 <p>Tern's tests also compile with the x86_64 backend: 6 s to compile 49 tests, all of which pass under qemu (3 minutes of emulated run time) <span class='tag measured'>measured</span>.</p>
 <h3>What snabb needed</h3>
 <p>snabb is aarch64-only in three places, and the x86_64 backend needs three small patches, all in bench.bb and in the evidence's snabb-x86_64-spike.diff:</p>
@@ -117,7 +117,7 @@ After:
 </ul>
 <h3>Tern end to end</h3>
 
-<p>The same loop on Tern and snabb got further than expected and stopped at two walls. Records: /home/engstrand/.local/state/bbh/workflows/20261203-124808-605-investigation/evidence/records/stage34</p>
+<p>The same loop on Tern and snabb got further than expected and stopped at two walls. Records: /home/engstrand/.local/state/varv/workflows/20261203-124808-605-investigation/evidence/records/stage34</p>
 <div class=table><table>
 <tr><th>Tern, guix-builder</th><th>x86_64 self-hosted</th><th>aarch64 LLVM (today)</th></tr>
 <tr><td>Build of the whole program, C deps cached</td><td><b>5.3 s</b> under --watch, 8 s one-shot</td><td>23 s (50 s with a cold cache)</td></tr>
@@ -169,7 +169,7 @@ After:
 <li>/home/engstrand/guix/desktop/build/zig-radical/demo.bb (clj, live, zig)</li>
 <li>/home/engstrand/guix/desktop/build/zig-radical/tern-hot.clj</li>
 <li>/home/engstrand/guix/desktop/build/zig-radical/bench.bb (the builder experiment; snabb's x86_64 patches are inside it)</li>
-<li>Evidence: /home/engstrand/.local/state/bbh/workflows/20261203-124808-605-investigation/evidence</li>
+<li>Evidence: /home/engstrand/.local/state/varv/workflows/20261203-124808-605-investigation/evidence</li>
 </ul>
 
 </main></body></html>

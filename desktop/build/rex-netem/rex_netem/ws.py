@@ -22,7 +22,7 @@ def frame(opcode, payload, fin=True, mask=True, rsv=0):
     if n < 126:
         hdr = struct.pack('!BB', b0, m | n)
     elif n < 65536:
-        hdr = struct.pack('!BBH', b0, m | 126, n)
+        hdr = struct.pack('!VARV', b0, m | 126, n)
     else:
         hdr = struct.pack('!BBQ', b0, m | 127, n)
     if not mask:

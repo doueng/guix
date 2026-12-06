@@ -2,7 +2,7 @@
 ;; host has a row per sample; proc a row per kept process per sample.
 (ns obs.store
   (:require [babashka.fs :as fs]
-            [bbh.sqlite :as sq]
+            [varv.sqlite :as sq]
             [clojure.string :as str]))
 
 (def retention-days {:proc 14 :host 90})

@@ -77,14 +77,14 @@
       (is (not (str/includes? out "<")))
       (is (not (str/includes? out "\u001b[")) "no escape codes in a pipe"))))
 
-(deftest phone-writes-a-doc-the-bbh-docs-list-shows
+(deftest phone-writes-a-doc-the-varv-docs-list-shows
   (fs/with-temp-dir [d {}]
     (let [dir (fixture d)
           {:keys [out exit]} (run {"VIEW_PHONE_DIR" (str dir)} "--phone" (str (fs/path dir "README.md")))
           html (slurp (str/trim out))]
       (is (zero? exit))
       (is (str/starts-with? (str/trim out) (str dir "/view-README-")))
-      (is (str/includes? html "<meta name=\"bbh-doc\""))
+      (is (str/includes? html "<meta name=\"varv-doc\""))
       (is (str/includes? html "src=\"data:image/png;base64,"))
       (is (not (str/includes? html "<script>")) "a snapshot, no poller"))))
 
@@ -140,15 +140,15 @@
   (fs/with-temp-dir [d {}]
     (let [dir (html-fixture d)
           own (fs/path dir "own.html")
-          _ (spit (str own) "<html><head><meta name=\"bbh-doc\" content=\"T9\"><meta name=\"description\" content=\"Mine\"></head><body>x</body></html>")
+          _ (spit (str own) "<html><head><meta name=\"varv-doc\" content=\"T9\"><meta name=\"description\" content=\"Mine\"></head><body>x</body></html>")
           phone #(slurp (str/trim (:out (run {"VIEW_PHONE_DIR" (str dir)} "--phone" (str %)))))
           html (phone (fs/path dir "doc.html"))
           kept (phone own)]
-      (is (str/includes? html "<meta name=\"bbh-doc\" content=\"view\"><meta name=\"description\""))
+      (is (str/includes? html "<meta name=\"varv-doc\" content=\"view\"><meta name=\"description\""))
       (is (str/includes? html "<style>.own{color:red}</style>"))
       (is (str/includes? html "src=\"data:image/png;base64,"))
       (is (not (str/includes? html "<script>(()=>")) "a snapshot, no poller")
-      (is (= 1 (count (re-seq #"bbh-doc" kept))))
+      (is (= 1 (count (re-seq #"varv-doc" kept))))
       (is (str/includes? kept "content=\"Mine\""))
       (is (= 1 (count (re-seq #"name=\"description\"" kept)))))))
 

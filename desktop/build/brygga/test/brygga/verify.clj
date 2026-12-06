@@ -8,8 +8,8 @@
 
   It checks the parity list (docs/rex-parity.html):
   - startup: beside a stray session the shipped config's :startup session
-    appears, its tabs in order (shell, bbh, jjui) running their programs
-    (stubs named bbh and jjui) in the configured shell;
+    appears, its tabs in order (shell, varv, jjui) running their programs
+    (stubs named varv and jjui) in the configured shell;
   - Super+G: rex -C brygga do mx.tab.select_3 shows tab 3;
   - Ctrl+b binds nothing, so the shell in a pane gets it;
   - tiny fingers: Alt+Space s l labels a URL and a path, a label copies (and a
@@ -19,10 +19,10 @@
   - rename, split in the pane's directory, resize, copy mode and search
     (the scrollback in a stub $EDITOR), Ghostty's Ctrl+Shift+V paste,
     project sessions (Alt+Space p p) and Alt+Space TAB ` back;
-  - jjui and bbh's inbox float over the panes and close when they exit,
-    M-x bbh: tell runs bbh say --from rex, Alt+Space TAB r renames the session, and
+  - jjui and varv's inbox float over the panes and close when they exit,
+    M-x varv: tell runs varv say --from rex, Alt+Space TAB r renames the session, and
     a blocked agent in another tab sends one desktop notification (stubs
-    record notify-send and bbh);
+    record notify-send and varv);
   - persistence: after the server dies with its programs, as in a reboot,
     Rex resumes pi, in a tab opened beside the startup ones, on the session
     it reported (OSC 7577, T234) and the client leaves that pane alone, while each other startup tab gets its
@@ -138,10 +138,10 @@
 
 (defn session-path
   "PATH as a window the compositor opens has it: no ~/.local/bin, where make refresh
-  links keyleader and bbh, and no bbh shims. The client must find its
+  links keyleader and varv, and no varv shims. The client must find its
   helpers without them (Ctrl+L failed with keyleader not found, T207)."
   [path]
-  (str/join ":" (remove #(or (= % (str (fs/path (fs/home) ".local" "bin"))) (str/includes? % "/bbh/shims"))
+  (str/join ":" (remove #(or (= % (str (fs/path (fs/home) ".local" "bin"))) (str/includes? % "/varv/shims"))
                          (str/split (str path) #":"))))
 
 (defn- display-socket
@@ -239,11 +239,11 @@
 
 (defn- desktop-stubs!
   "Stand-ins that record what the client asks of the desktop: notify-send
-  and bbh (inbox waits like a TUI; say writes its arguments)."
+  and varv (inbox waits like a TUI; say writes its arguments)."
   [dir root]
   (doseq [[n body] [["notify-send" (str "(spit \"" root "/notified\" (str (clojure.string/join \" \" *command-line-args*) \"\\n\") :append true)")]
-                    ["bbh" (str "(if (= \"inbox\" (first *command-line-args*)) (do (println \"STUB bbh inbox\") (Thread/sleep 100000000))"
-                                " (spit \"" root "/bbh-args\" (pr-str *command-line-args*)))")]]]
+                    ["varv" (str "(if (= \"inbox\" (first *command-line-args*)) (do (println \"STUB varv inbox\") (Thread/sleep 100000000))"
+                                " (spit \"" root "/varv-args\" (pr-str *command-line-args*)))")]]]
     (let [f (str (fs/path dir n))]
       (spit f (str "#!" (fs/which "bb") "\n" body "\n"))
       (fs/set-posix-file-permissions f "rwxr-xr-x"))))
@@ -597,9 +597,9 @@
           (when-not (get-in (view s sid) [:windows 0 :layers 0 :layout :split])
             (keys! [:alt-space] "w" "v")
             (wait-for 3000 #(get-in (view s sid) [:windows 0 :layers 0 :layout :split]))))
-        ;; jjui and bbh's inbox float over the panes; Ctrl+C ends each, and its layer closes.
+        ;; jjui and varv's inbox float over the panes; Ctrl+C ends each, and its layer closes.
         (doseq [[ks text name] [[["o" "g"] "STUB jjui" "Alt+Space o g floats jjui over the panes"]
-                                [["i"] "STUB bbh inbox" "Alt+Space i floats bbh's inbox over the panes"]]]
+                                [["i"] "STUB varv inbox" "Alt+Space i floats varv's inbox over the panes"]]]
           (let [before (blocks-of s sid)]
             (apply keys! [:alt-space] ks)
             (let [b (new-block! s sid before text)]
@@ -608,13 +608,13 @@
               (when b
                 (ts/rex! s "send" "-s" sid "-b" b "\u0003")
                 (check! (str name ", and closes when it exits") (wait-for 5000 #(not ((blocks-of s sid) b))))))))
-        ;; bbh routing: M-x bbh: tell sends bbh say with the rex origin.
-        (keys! [:alt "x"] "bbh: tell" [:key "Return"])
+        ;; varv routing: M-x varv: tell sends varv say with the rex origin.
+        (keys! [:alt "x"] "varv: tell" [:key "Return"])
         (Thread/sleep 500)
         (keys! "T207 hello from brygga" [:key "Return"])
-        (check! "M-x bbh: tell runs bbh say --from rex"
-                (wait-for 5000 #(= ["say" "--from" "rex" "T207 hello from brygga"] (some-> (slurp? (str root "/bbh-args")) edn/read-string)))
-                (slurp? (str root "/bbh-args")))
+        (check! "M-x varv: tell runs varv say --from rex"
+                (wait-for 5000 #(= ["say" "--from" "rex" "T207 hello from brygga"] (some-> (slurp? (str root "/varv-args")) edn/read-string)))
+                (slurp? (str root "/varv-args")))
         ;; Session rename, then back.
         (keys! [:alt-space] [:key "Tab"] "r" "renamed" [:key "Return"])
         (check! "Alt+Space TAB r renames the session" (wait-for 3000 #(= "renamed" (:label (view s sid)))) (:label (view s sid)))

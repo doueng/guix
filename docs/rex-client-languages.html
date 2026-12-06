@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Rust rexmux versus Lisps and hot-reloadable stacks for the Rex client: measured rebuild times, three spikes (xterm.js webview, Emacs eat/vterm, FFI to libghostty from JVM, Guile and Jolt), a ranked recommendation and a migration path. Updated after measuring Ghostty itself, Ghostel, ghostty-web and Chrome's real cost: Ghostty plus a bb sidecar is now first.">
-<meta name="bbh-doc" content="T207">
+<meta name="varv-doc" content="T207">
 <title>Which language for the Rex client</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -218,11 +218,11 @@ nav a{white-space:nowrap}
 
 <h2 id=sources>Sources</h2>
 <ul>
-<li>Spike code and raw numbers: <code>/home/engstrand/.local/state/bbh/workflows/20261120-142008-592-investigation/evidence/spikes/</code> (<code>rex-vt.c</code>, <code>rexws.clj</code>, <code>bridge.clj</code>, <code>pane.clj</code>, <code>app.js</code>, <code>bench.el</code>, <code>ffm.clj</code>, <code>ffi.scm</code>, jolt <code>ffi.clj</code>, <code>measurements.edn</code>, <code>xterm-shot.png</code>)</li>
+<li>Spike code and raw numbers: <code>/home/engstrand/.local/state/varv/workflows/20261120-142008-592-investigation/evidence/spikes/</code> (<code>rex-vt.c</code>, <code>rexws.clj</code>, <code>bridge.clj</code>, <code>pane.clj</code>, <code>app.js</code>, <code>bench.el</code>, <code>ffm.clj</code>, <code>ffi.scm</code>, jolt <code>ffi.clj</code>, <code>measurements.edn</code>, <code>xterm-shot.png</code>)</li>
 <li>Rust timings: a copy of <code>desktop/build/rexmux</code> at rromotxl in <code>/tmp/w256</code>, built with its own Guix profile and env as in <code>build.bb</code></li>
 <li>Rex protocol: <code>/llms.txt</code> from a throwaway server started with <code>test/rexmux/testserver.clj</code> (rex 0.1.0-preview.21)</li>
 <li>libghostty-vt headers: <code>snapshot.h</code>, <code>formatter.h</code>, <code>wasm.h</code> in rexmux's build tree</li>
-<li>W258 follow-up (Ghostty, Ghostel, ghostty-web, Chrome memory, frozen rexmux): <code>/home/engstrand/.local/state/bbh/workflows/20261120-145655-204-investigation/evidence/spikes/</code> (<code>attach.clj</code>, <code>harness.clj</code>, <code>bench-ghostel.el</code>, <code>rex-vt.c</code> with the free, <code>web-bench.js</code>, <code>measurements.edn</code>, <code>ghostty-attach.png</code>). Ghostty sources at the libghostty-vt commit rexmux pins: <code>src/cli/new_tab.zig</code>, <code>src/config/Config.zig</code>. Ghostel v0.66.0: <a href='https://github.com/dakra/ghostel'>github.com/dakra/ghostel</a></li>
+<li>W258 follow-up (Ghostty, Ghostel, ghostty-web, Chrome memory, frozen rexmux): <code>/home/engstrand/.local/state/varv/workflows/20261120-145655-204-investigation/evidence/spikes/</code> (<code>attach.clj</code>, <code>harness.clj</code>, <code>bench-ghostel.el</code>, <code>rex-vt.c</code> with the free, <code>web-bench.js</code>, <code>measurements.edn</code>, <code>ghostty-attach.png</code>). Ghostty sources at the libghostty-vt commit rexmux pins: <code>src/cli/new_tab.zig</code>, <code>src/config/Config.zig</code>. Ghostel v0.66.0: <a href='https://github.com/dakra/ghostel'>github.com/dakra/ghostel</a></li>
 <li>Earlier docs: <code>docs/guix-in-clojure.html</code> (Jolt), <code>docs/rex-vs-herdr.html</code>, <code>docs/rex-client-design.html</code>, <code>docs/rex-parity.html</code></li>
 </ul>
 

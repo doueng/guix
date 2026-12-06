@@ -32,7 +32,7 @@
                   (home-bash-configuration
                    ;; Rex resumes a pane's program (OSC 7577, T234) through
                    ;; the login shell, bash, which then finds the launchers
-                   ;; there, such as bbh, jjui and rex-ssh.
+                   ;; there, such as varv, jjui and rex-ssh.
                    ;; A Rex tab that names no shell, as the phone app's do,
                    ;; runs this login bash, which starts skal (T328).
                    (bash-profile

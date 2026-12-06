@@ -7,12 +7,12 @@
 | Physical keyboard | Caps held for Ctrl, Caps tapped for Esc, Shift tapped for parentheses, Cmd rewrites | `remap.edn`, run by roder (`desktop/build/roder`) |
 | Per-application Cmd chords | The app `remap.edn`'s `:apps` names for the focused window class | `remap.edn`; segel tells roder the focused class |
 | Synthetic keys and clicks for tests, Workers and the launcher | `roder key`, `type`, `chord`, `move`, `click` over `/run/roder.sock` | roder |
-| Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | segel's bindings (`segel.default`), `bbh say` |
-| Write to bbh's Router from anywhere | Cmd+I opens a Tern popup; C-n or Return in Normal sends, Escape keeps the draft | segel's bindings, `desktop/bin/bbh-popup`, Tern's popup view |
+| Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | segel's bindings (`segel.default`), `varv say` |
+| Write to varv's Router from anywhere | Cmd+I opens a Tern popup; C-n or Return in Normal sends, Escape keeps the draft | segel's bindings, `desktop/bin/varv-popup`, Tern's popup view |
 | Desktop discovery | Cmd+/ | `desktop/bin/keyguide` and `bindings.edn` |
 | Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the brygga sidecar, segel's leader trees |
 | Window focus | Ctrl+Alt+h/j/k/l | segel's bindings |
-| Window hints | Cmd+F | segel's window hints; `desktop/bin/winhint` adds Rex, Tern and bbh targets |
+| Window hints | Cmd+F | segel's window hints; `desktop/bin/winhint` adds Rex, Tern and varv targets |
 | Move windows | Ctrl+Alt+Shift+h/j/k/l | segel's bindings |
 | Workspaces | Alt+1..0 or Ctrl+Alt+1..0, add Shift to move a window | segel's bindings |
 | Fullscreen, floating, close | Ctrl+Alt+f, Ctrl+Alt+v, Alt+w | segel's bindings |
@@ -116,11 +116,11 @@ Cmd+F labels everything you can focus, tiny-fingers style. Each window on the cu
 
 - Rex: every pane of every session without a window on screen, as `session › tab › pane`.
 - Tern: each Tern's windows when it has several, the file buffers no window shows, and its views.
-- bbh: the Inbox, Router, Docs and Images of the Tern that shows bbh, and a Worker view for each thread whose Worker works or waits.
+- varv: the Inbox, Router, Docs and Images of the Tern that shows varv, and a Worker view for each thread whose Worker works or waits.
 
 Type a label to go there: winhint focuses the window, then the Rex pane (`rexctl mx mx.agent.focus block=… session=…`, which switches the brygga window to that session), then the Tern window, buffer or view over Tern's control port. Escape or a key that matches no label cancels; with more targets than the list shows, a label's first key narrows it.
-`winhint` collects the targets from segel (sway on the hidden display), `rexctl ls`, the brygga hub's block-to-window file (`brygga.windows/windows-file`), each Tern's control port named in `$XDG_RUNTIME_DIR/tern/PID.edn` (`tern.control` in Tern), and bbh's controller. segel draws the labels and the list and returns the typed one. `winhint --list` prints the targets without showing anything; `winhint --pick TEXT` goes to the first listed one whose app and title contain TEXT.
-`bb desktop/build/keybindings/winhint-e2e.bb`, run in `test-display`, checks that picking a Tern buffer and bbh's Router lands there; `bb verify:windows` in desktop/build/brygga checks a Rex pane of a hidden session. Plain Ghostty windows get one label each. Only the focused monitor is labelled.
+`winhint` collects the targets from segel (sway on the hidden display), `rexctl ls`, the brygga hub's block-to-window file (`brygga.windows/windows-file`), each Tern's control port named in `$XDG_RUNTIME_DIR/tern/PID.edn` (`tern.control` in Tern), and varv's controller. segel draws the labels and the list and returns the typed one. `winhint --list` prints the targets without showing anything; `winhint --pick TEXT` goes to the first listed one whose app and title contain TEXT.
+`bb desktop/build/keybindings/winhint-e2e.bb`, run in `test-display`, checks that picking a Tern buffer and varv's Router lands there; `bb verify:windows` in desktop/build/brygga checks a Rex pane of a hidden session. Plain Ghostty windows get one label each. Only the focused monitor is labelled.
 
 ## Command palette
 
@@ -200,7 +200,7 @@ Each reason describes the setup at the time. Emacs, Neovim, IdeaVim and fish hav
 | Cmd+F sends Ctrl+F, find | Cmd+F picks a window by hint. Ctrl+F (Caps+F) still finds in Chrome, and Vimium has / | One key for window hints in every application |
 
 Rex has no Ctrl+b prefix, so Ctrl+b reaches the shell there. Its prefixed keys are `leader.edn` rows with `:rex` or `:nav`, under Alt+Space.
-Cmd+n still sends a bbh composer message. This existing local override is not a new-window command in that buffer.
+Cmd+n still sends a varv composer message. This existing local override is not a new-window command in that buffer.
 
 ## Reference
 

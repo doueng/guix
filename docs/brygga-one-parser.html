@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Where pane output is parsed today (three places), the options for fewer, a measured spike of one Ghostty window per pane, and a staged plan.">
-<meta name="bbh-doc" content="T225">
+<meta name="varv-doc" content="T225">
 <title>Ghostty plus Rex with fewer parsers</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -97,7 +97,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>2. The recent bugs, by parser</h2>
 <div class='table'><table>
 <tr><th>Bug</th><th>Where it lived</th><th>Parser's fault?</th></tr>
-<tr><td>T223 cursor: missing, stale, wrong shape</td><td>brygga-render glue. W293's fix (not landed yet, in /home/engstrand/.local/share/bbh/super/workspaces/T223-1 ) shows three causes: the cursor was read with a lock that could fail, a pane shown again kept an old cursor, and layout and cursor arrived as separate messages. <span class='tag measured'>measured</span></td><td>Yes, of having parser 2 and re-sending its cursor to parser 3.</td></tr>
+<tr><td>T223 cursor: missing, stale, wrong shape</td><td>brygga-render glue. W293's fix (not landed yet, in /home/engstrand/.local/share/varv/super/workspaces/T223-1 ) shows three causes: the cursor was read with a lock that could fail, a pane shown again kept an old cursor, and layout and cursor arrived as separate messages. <span class='tag measured'>measured</span></td><td>Yes, of having parser 2 and re-sending its cursor to parser 3.</td></tr>
 <tr><td>T210 slow project switch (10 s)</td><td>brygga-render read the 51 MB snapshot one byte per system call and drew nothing until done. Fixed on 11-21. Today a 25 MB pane paints in 47 ms and is whole in 614 ms. <span class='tag measured'>measured</span></td><td>Yes: the cost of copying parser 1's state into parser 2. Already fixed.</td></tr>
 <tr><td>Reconnect issues</td><td>The control connection in bb (T210, T211).</td><td>No. No option below changes them.</td></tr>
 </table></div>
@@ -106,7 +106,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h3>(a) Ghostty is the only parser on your side</h3>
 <p>A tiny relay runs inside a Ghostty surface. It copies the pane's bytes to the screen and your keys back. No libghostty-vt, no compositor.</p>
-<p><b>Spike.</b> /home/engstrand/.local/state/bbh/workflows/20261124-180329-007-investigation/evidence/spike/rex-pane.bb , 63 lines of bb. It skips the snapshot without decoding it (the format is a list of length-prefixed records, 10 lines to walk), asks Rex to print the screen once as escape codes (<code>terminal.format</code>, 2 ms), then copies bytes. I ran it in a real Ghostty on the hidden test display against a throwaway Rex server: colours, scrollback and typing worked. <span class='tag measured'>measured</span></p>
+<p><b>Spike.</b> /home/engstrand/.local/state/varv/workflows/20261124-180329-007-investigation/evidence/spike/rex-pane.bb , 63 lines of bb. It skips the snapshot without decoding it (the format is a list of length-prefixed records, 10 lines to walk), asks Rex to print the screen once as escape codes (<code>terminal.format</code>, 2 ms), then copies bytes. I ran it in a real Ghostty on the hidden test display against a throwaway Rex server: colours, scrollback and typing worked. <span class='tag measured'>measured</span></p>
 <div class='table'><table>
 <tr><th>Measure</th><th>Today</th><th>Relay</th></tr>
 <tr><td>Type a letter, see it echoed (median of 240)</td><td>5.4 ms</td><td>3.7 ms</td></tr>
@@ -166,7 +166,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <div class='card'><b>Stage 2. A second mode beside the first</b> (several days <span class='tag guess'>guess</span>)
 <p>A new <code>MUX=</code> choice next to brygga. One bb process holds the Rex connections; each pane is a Ghostty window; Hyprland tiles them; tabs become Hyprland workspaces or groups; menus stay with keyleader and Cmd+Space; agent attention goes to a bar or notification. <code>make mux</code> switches back in one command, as it does now.</p>
-<p><b>Gate:</b> the parts of the parity list that still apply pass (startup tabs, project switch within 300 ms, rename, split, reboot restore, bbh routing), and you prefer it after a week.</p></div>
+<p><b>Gate:</b> the parts of the parity list that still apply pass (startup tabs, project switch within 300 ms, rename, split, reboot restore, varv routing), and you prefer it after a week.</p></div>
 
 <div class='card'><b>Stage 3. Delete</b>
 <p>Only if stage 2 becomes your daily mode: remove brygga-render, screen.clj, the copy-mode, scroll and mouse code, and the two Guix packages. Until then both modes share rex.clj, names.clj, model's connection machine and the sidecar.</p></div>
@@ -236,7 +236,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li>Images sent inline (RGB, RGBA and grey).</li>
 <li>PNG, which libpng decodes when libghostty asks.</li>
 <li>Files named by path. Rex runs on this machine, so a pane can name one.</li>
-<li>The placeholder cells (U+10EEEE) that bbh's Emacs uses for inline pictures.</li>
+<li>The placeholder cells (U+10EEEE) that varv's Emacs uses for inline pictures.</li>
 </ul>
 <p>A new, moved or changed image repaints the whole window once. Image pixels belong to the terminal, so a frame that has images holds the pane's lock while it draws. The limit is your Ghostty config's <code>image-storage-limit</code>, 320&nbsp;MB per pane by default, as in Ghostty. <span class='tag inferred'>inferred</span></p>
 <p><b>Going back.</b> Nothing was deleted. Each fallback is one setting:</p>
@@ -254,10 +254,10 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>A Kitty image; a PNG file in placeholder cells</td><td>both drawn</td><td>both drawn</td><td>shown</td></tr>
 <tr><td>Looks against Ghostty (fish, Emacs, jj, pi)</td><td colspan=2>mean difference 1.3 to 1.5 of 255; at most 0.09% of pixels visibly different</td><td>the same</td></tr>
 </table></div>
-<p><b>Checks.</b> <code>bb verify:panes</code> passes 31 of 31. Its Kitty check used to be recorded as a known gap and is now a real check. Two checks are new: a PNG file shown in placeholder cells, as bbh shows a picture, and a double click, Cmd+C and Shift+Insert, which paste the word back at the prompt. The click comes from a small virtual mouse, /home/engstrand/guix/desktop/build/brygga/test/brygga/vpointer.c , since the hidden display's seat has no pointer and sway's cursor commands reach no window. <code>bb verify:windows</code> passes both image checks with Ghostty too, and <code>bb compare:panes</code> passes. Every Ghostty-windows test now asks for Ghostty by name, since brygga-panes is the default. <span class='tag measured'>measured</span></p>
+<p><b>Checks.</b> <code>bb verify:panes</code> passes 31 of 31. Its Kitty check used to be recorded as a known gap and is now a real check. Two checks are new: a PNG file shown in placeholder cells, as varv shows a picture, and a double click, Cmd+C and Shift+Insert, which paste the word back at the prompt. The click comes from a small virtual mouse, /home/engstrand/guix/desktop/build/brygga/test/brygga/vpointer.c , since the hidden display's seat has no pointer and sway's cursor commands reach no window. <code>bb verify:windows</code> passes both image checks with Ghostty too, and <code>bb compare:panes</code> passes. Every Ghostty-windows test now asks for Ghostty by name, since brygga-panes is the default. <span class='tag measured'>measured</span></p>
 <p><b>What daily use should watch.</b> The list in 4b still applies, most of all the Hyprland groups on your real Hyprland. Also watch these:</p>
 <ul>
-<li>Pictures in pi and bbh: their placement and size.</li>
+<li>Pictures in pi and varv: their placement and size.</li>
 <li>brygga-panes' memory when a pane holds big pictures. They are kept decoded, as in Ghostty.</li>
 <li>Anything Ghostty did for a window that brygga-panes does not: search in the scrollback, the right-click menu, middle-click paste of the primary selection, and reloading the config while running.</li>
 </ul>
@@ -336,11 +336,11 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>6. How this was checked</h2>
 <ul>
 <li>Read brygga-render.c, brygga's bb sources, rexmux's gui.rs, and W293's unlanded T223 work. W291's T210 work is on main (commit “tabs name themselves”), and this doc is based on it.</li>
-<li>Section 5: Rex.dmg unpacked with 7z into /tmp/W297-rexdmg, never run; read with strings, llvm-nm and llvm-objdump. File lists and library lists: /home/engstrand/.local/state/bbh/workflows/20261124-182419-940-investigation/evidence</li>
+<li>Section 5: Rex.dmg unpacked with 7z into /tmp/W297-rexdmg, never run; read with strings, llvm-nm and llvm-objdump. File lists and library lists: /home/engstrand/.local/state/varv/workflows/20261124-182419-940-investigation/evidence</li>
 <li>Rex 0.1.0-preview.21, throwaway server with its own socket; your live server was only asked for its status and API list.</li>
 <li>Ghostty 1.4.0 actions from <code>ghostty +list-actions</code> and <code>busctl --user call com.mitchellh.ghostty /com/mitchellh/ghostty org.gtk.Actions List</code>.</li>
-<li>Numbers and raw results: /home/engstrand/.local/state/bbh/workflows/20261124-180329-007-investigation/evidence/measurements.edn </li>
-<li>Screenshots of the spike in Ghostty: /home/engstrand/.local/state/bbh/workflows/20261124-180329-007-investigation/evidence/spike/shot1.png </li>
+<li>Numbers and raw results: /home/engstrand/.local/state/varv/workflows/20261124-180329-007-investigation/evidence/measurements.edn </li>
+<li>Screenshots of the spike in Ghostty: /home/engstrand/.local/state/varv/workflows/20261124-180329-007-investigation/evidence/spike/shot1.png </li>
 <li>Not tested: Neovim, pi or mouse programs through the relay; opening many Ghostty windows; Hyprland layout glue. Echo timing was in a pty, not through Ghostty's renderer, so it leaves out the time Ghostty takes to draw, which is the same for both.</li>
 </ul>
 <p>Related: /home/engstrand/guix/docs/brygga.html , /home/engstrand/guix/docs/brygga-explained.html , /home/engstrand/guix/docs/rex-client-languages.html </p>

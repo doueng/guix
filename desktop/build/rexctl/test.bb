@@ -54,7 +54,7 @@
   (is (r/at-prompt? {:child {:pid 1 :name "snabb" :argv0 "skal"} :foreground {:pid 1 :name "snabb" :argv0 "skal"}})
       "skal, which runs as snabb with argv0 skal (T274)")
   (is (r/at-prompt? {:child {:pid 1 :name "bash" :argv0 "-bash"} :foreground {:pid 1 :name "bash" :argv0 "-bash"}}) "a login shell")
-  (is (not (r/at-prompt? {:child {:pid 1 :name "snabb" :argv0 "bbh"} :foreground {:pid 1 :name "snabb" :argv0 "bbh"}})) "another bb program"))
+  (is (not (r/at-prompt? {:child {:pid 1 :name "snabb" :argv0 "varv"} :foreground {:pid 1 :name "snabb" :argv0 "varv"}})) "another bb program"))
 
 (deftest app-pick
   (let [app (fn [id label pid] {:client_id id :info {:kind "app" :name "brygga" :label label}

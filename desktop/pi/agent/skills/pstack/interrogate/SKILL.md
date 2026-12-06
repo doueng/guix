@@ -14,7 +14,7 @@ The scope is what the user names. Otherwise it is the current change, `jj diff -
 
 ## Fan out
 
-Give two to four independent adversaries the scope, the intent and this brief. In bbh use `(delegate brief)` in parallel with `future`. In Pi, use delegation only where a local workflow provides it; otherwise play each adversary yourself in turn and say so.
+Give two to four independent adversaries the scope, the intent and this brief. In varv use `(delegate brief)` in parallel with `future`. In Pi, use delegation only where a local workflow provides it; otherwise play each adversary yourself in turn and say so.
 
 > Break this change. Prove each finding with a run against the real code, such as a failing test, a repro script, or command output that shows the wrong behavior. For a design or plan, run a prototype or probe the current tree. Keep repros outside the repo. Report each finding with a title, the exact command, the output it printed, and the output the intent requires. Leave out anything you did not run. That covers style, naming, structure, and risks that need a future change to matter. No findings is a valid result.
 

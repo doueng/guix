@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Where IO is tangled with logic in bbh super and brygga, what a pure plan plus thin interpreter would look like, what it buys against W262, reconnect and PATH bugs, costs, and a ranked migration order.">
-<meta name="bbh-doc" content="T211">
-<title>Functional core, imperative shell for bbh and brygga</title>
+<meta name="description" content="Where IO is tangled with logic in varv super and brygga, what a pure plan plus thin interpreter would look like, what it buys against W262, reconnect and PATH bugs, costs, and a ranked migration order.">
+<meta name="varv-doc" content="T211">
+<title>Functional core, imperative shell for varv and brygga</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
 *{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
@@ -29,13 +29,13 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 @media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
 </style></head>
 <body><main>
-<h1>Functional core, imperative shell for bbh and brygga</h1>
+<h1>Functional core, imperative shell for varv and brygga</h1>
 <p class=sub>T211 · W269 · investigation, 2026-11-21. No code was changed. Tags: <span class='tag measured'>measured</span> read from code, logs or the super.db event log; <span class='tag inferred'>inferred</span> follows from what was read; <span class='tag guess'>guess</span> is judgment.</p>
 <nav><details><summary>Contents</summary><ol>
 <li><a href='#verdict'>Verdict</a></li>
 <li><a href='#map'>Where IO and logic are tangled today</a></li>
 <li><a href='#shape'>The shape: observe, plan, perform</a></li>
-<li><a href='#bbh'>bbh, area by area</a></li>
+<li><a href='#varv'>varv, area by area</a></li>
 <li><a href='#brygga'>brygga, area by area</a></li>
 <li><a href='#buys'>What it buys, bug by bug</a></li>
 <li><a href='#costs'>Costs, risks, and where it is not worth it</a></li>
@@ -45,11 +45,11 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2 id=verdict>Verdict</h2>
 <div class='card good'><b>Most of the state is already a functional core.</b> <span class='tag measured'>measured</span>
 <ul>
-<li>bbh super: <code>bbh.super.model</code> is pure. <code>decide</code> turns a command into events and <code>fold</code> applies them. The state is a fold over the event log in super.db, which holds 24,984 events since 2 November. <code>store/commit!</code> is the only SQL. A property test drives random command sequences through it and checks Super.tla's rules.</li>
+<li>varv super: <code>varv.super.model</code> is pure. <code>decide</code> turns a command into events and <code>fold</code> applies them. The state is a fold over the event log in super.db, which holds 24,984 events since 2 November. <code>store/commit!</code> is the only SQL. A property test drives random command sequences through it and checks Super.tla's rules.</li>
 <li>wf: <code>workflow/fold-event</code>, <code>replay</code> and <code>decide</code> are pure. <code>run-gates</code> and <code>attest!</code> are the shell.</li>
 <li>brygga: <code>brygga.model</code> is pure. Keys, Rex results and sidecar messages go in, and <code>[m outs]</code> comes back. The rexmux sidecar's <code>deliver</code> and <code>handle</code> return <code>[state msgs]</code>.</li>
 </ul></div>
-<div class='card warn'><b>What is still tangled is the layer that reacts to the world.</b> <span class='tag inferred'>inferred</span> These loops read processes, files and sockets, then decide what to do and do it in the same function. That layer is <code>reconcile!</code>, <code>dispatch!</code>, <code>launch-steps!</code> and <code>ensure-router!</code> in bbh/super.clj, <code>notify/tick!</code>, <code>voice/submit!</code>, the <code>handle!</code> and <code>:connect</code> code in brygga/main.clj, and the sidecar commands that spawn inside <code>:run</code>. Their decisions are not in the pure model, so property tests and TLA+ do not cover them. Two of the three recent bugs came from this layer.</div>
+<div class='card warn'><b>What is still tangled is the layer that reacts to the world.</b> <span class='tag inferred'>inferred</span> These loops read processes, files and sockets, then decide what to do and do it in the same function. That layer is <code>reconcile!</code>, <code>dispatch!</code>, <code>launch-steps!</code> and <code>ensure-router!</code> in varv/super.clj, <code>notify/tick!</code>, <code>voice/submit!</code>, the <code>handle!</code> and <code>:connect</code> code in brygga/main.clj, and the sidecar commands that spawn inside <code>:run</code>. Their decisions are not in the pure model, so property tests and TLA+ do not cover them. Two of the three recent bugs came from this layer.</div>
 <div class='card'><b>My opinion.</b> <span class='tag guess'>guess</span> Don't do a big refactor. The pure parts are already sound, and rewriting them buys little. Instead, take the decision out of each reactor into a pure <code>plan</code> function that returns effect data, and leave a dumb interpreter behind it. Do this one reactor at a time, starting with the ones behind real bugs: the cancel path (W262), the Rex reconnect, and sidecar spawning. Each step is small, keeps behavior, and adds a property test or a TLA+ action that matches the new code. Stop when what is left in the shell is IO with no <code>if</code> worth testing. Skip brygga-render, the SQL store, the jj, inbox and Emacs adapters, the web handlers and the sandbox.</div>
 <h2 id=map>Where IO and logic are tangled today</h2>
 <p>Per area: where the rules live, and whether a decision sits inside an IO function. Line counts are <span class='tag measured'>measured</span>.</p>
@@ -67,15 +67,15 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>Phone (web.clj), Emacs (emacs.clj)</td><td>views from <code>model/sections</code></td><td>thin adapters</td><td>no</td></tr>
 <tr><td>Sandbox (32 lines)</td><td>n/a</td><td>none</td><td>no</td></tr>
 <tr><td>brygga key dispatch</td><td>keys.clj <code>read-input</code>, <code>model/key</code></td><td>main <code>:key</code>: scroll-to-bottom and selection reset done outside the model</td><td>low</td></tr>
-<tr><td>Command registry</td><td>registry.clj; most <code>:run</code> return effect vectors</td><td><b>term-nav and bbh say call <code>(rex ctx :spawn ...)</code> inside <code>:run</code></b>; <code>deliver</code> fires <code>notify-attention!</code></td><td><b>high</b> (PATH bugs)</td></tr>
+<tr><td>Command registry</td><td>registry.clj; most <code>:run</code> return effect vectors</td><td><b>term-nav and varv say call <code>(rex ctx :spawn ...)</code> inside <code>:run</code></b>; <code>deliver</code> fires <code>notify-attention!</code></td><td><b>high</b> (PATH bugs)</td></tr>
 <tr><td>Layout and screen</td><td>screen.clj <code>render</code>, <code>pane-at</code>, <code>content-sizes</code></td><td>main <code>draw!</code> diff, <code>sync-sizes!</code>, <code>mouse!</code> selection rules (main 262-295)</td><td>medium</td></tr>
 <tr><td>Rex protocol</td><td><code>view-of</code>, <code>rex-response</code> by tag</td><td>request tags, <code>:text-reqs</code>, <code>:next-req</code> kept in main's <code>app</code> atom</td><td>medium</td></tr>
 <tr><td>Reconnect</td><td><code>disconnected</code>, <code>retry-ms</code></td><td><b>main <code>:connect</code> 356-378 and <code>lost!</code> 213-222</b>: start-local decision, retry scheduling, local? from REX_SERVER</td><td><b>high</b></td></tr>
 <tr><td>Spawning</td><td><code>spawn-env</code>, <code>resolve-argv</code> (pure since T207)</td><td><code>System/getenv</code> read in model.clj 307 (WAYLAND_DISPLAY) and in main; <code>start-local!</code>, <code>reload!</code></td><td>medium</td></tr>
 <tr><td>brygga-render (C, 584 lines)</td><td>it is the renderer</td><td>n/a</td><td>no</td></tr>
 </table></div>
-<div class=cite>/home/engstrand/guix/desktop/build/bbh/src/bbh/super.clj · /home/engstrand/guix/desktop/build/bbh/src/bbh/super/model.clj · /home/engstrand/guix/desktop/build/brygga/src/brygga/main.clj · /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux/sidecar.clj</div><h2 id=shape>The shape: observe, plan, perform</h2>
-<p>bbh super already has the inner loop: a command goes through <code>decide</code>, and the events it returns go through <code>fold</code>. What it lacks is an outer loop with the same discipline. Each reactor would split into three parts:</p><svg viewBox='0 0 640 200' role=img aria-label='observe, plan, perform loop'>
+<div class=cite>/home/engstrand/guix/desktop/build/varv/src/varv/super.clj · /home/engstrand/guix/desktop/build/varv/src/varv/super/model.clj · /home/engstrand/guix/desktop/build/brygga/src/brygga/main.clj · /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux/sidecar.clj</div><h2 id=shape>The shape: observe, plan, perform</h2>
+<p>varv super already has the inner loop: a command goes through <code>decide</code>, and the events it returns go through <code>fold</code>. What it lacks is an outer loop with the same discipline. Each reactor would split into three parts:</p><svg viewBox='0 0 640 200' role=img aria-label='observe, plan, perform loop'>
 <defs><marker id=ar viewBox='0 0 10 10' refX=9 refY=5 markerWidth=7 markerHeight=7 orient=auto><path d='M0,0L10,5L0,10z' fill='#5d6678'/></marker></defs>
 <rect x=10 y=60 width=150 height=70 rx=10 fill='#f7efdc' stroke='#8a6a1f'/><text x=85 y=88 text-anchor=middle font-size=15 font-weight=700>observe!</text><text x=85 y=110 text-anchor=middle font-size=12>ps, files, sockets, clock</text>
 <rect x=245 y=60 width=150 height=70 rx=10 fill='#e4f3ea' stroke='#2e7d4f'/><text x=320 y=88 text-anchor=middle font-size=15 font-weight=700>plan (pure)</text><text x=320 y=110 text-anchor=middle font-size=12>state + obs + now</text>
@@ -89,7 +89,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ol><li><b>observe!</b> reads the world into a plain map and decides nothing. It may stay lazy, as <code>emacs-up?</code> is a <code>delay</code> today.</li>
 <li><b>plan</b> is pure. From state, observations, now and policy it returns a vector of effects. All the <code>cond</code>s live here.</li>
 <li><b>perform!</b> is one <code>case</code> per effect kind. It contains no decisions. A failure becomes an event, or the next pass retries.</li></ol>
-<h3>Effect vocabulary, bbh super</h3>
+<h3>Effect vocabulary, varv super</h3>
 <pre><code>[:command {:id &quot;cancelled-W262&quot; :command :cancel-delivered! :args {...}}] ; commit via store, as run! does
 [:job/stop job]                       ; process/stop-job!, then write &lt;base&gt;.exit 137
 [:mailbox/send conv {:message-id m :text t :kind k}] then [:command :outbox-sent!]
@@ -118,7 +118,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 [:render type payload]      ; one renderer frame: l v c w t s x o
 [:exec-reload {:session s}]</code></pre>
 <p>Its input events gain <code>[:connected srv client]</code>, <code>[:connect-failed srv why]</code> and <code>[:renderer-mode block bits]</code>. The environment it needs, such as <code>REX_SERVER</code> and <code>WAYLAND_DISPLAY</code>, is passed in once to <code>new-model</code> as <code>:env</code>.</p>
-<h2 id=bbh>bbh, area by area</h2>
+<h2 id=varv>varv, area by area</h2>
 
 <h3>1. Worker lifecycle: the cancel that never finished (W262)</h3>
 <div class='card bad'><b>What the event log shows</b> <span class='tag measured'>measured</span>
@@ -141,7 +141,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
       (promote! c))))</code></pre>
 <p>An <code>:unknown</code> job makes <code>blocked</code> non-empty, so the branch does nothing on every pass, and nothing records why. Super.tla models the guard as <code>csig[w] /= "owed" \/ ended[w]</code>, without the job condition, and has no liveness rule that a cancel ends. The model checker passed while the code could wait forever. The person found out through the deadline timer. The deadline caught the hang, but it couldn't say what was blocking or offer a way out.</p>
 <p><b>After</b>: the decision moves into the model, where every outcome is named.</p>
-<pre><code>;; bbh.super.model, pure
+<pre><code>;; varv.super.model, pure
 (defn cancel-plan
   &quot;Effects that move :cancelling Worker W on, from OBS (its :agent and :jobs).&quot;
   [state w {:keys [agent jobs]}]
@@ -157,7 +157,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
        [:promote]]
       :else [])))
 
-;; bbh.super, the shell
+;; varv.super, the shell
 (defn- perform! [c [kind x]]
   (case kind
     :command  (run! c :controller x)
@@ -253,7 +253,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 :run (fn [ctx _]
        [[:spawn {:server (:server ctx) :argv [&quot;keyleader&quot; &quot;term-nav&quot; d]
                  :env {&quot;REX_BLOCK&quot; (:block-id ctx) &quot;REX_SESSION&quot; (:session-id ctx) &quot;TERM_PROGRAM&quot; &quot;rex&quot;}}]])</code></pre>
-<p>A test can then assert the exact argv and env every command produces. The one PATH rule, desktop/bin last via <code>spawn-env</code> and resolution against the child's PATH via <code>resolve-argv</code>, is applied in one interpreter and tested with a fake PATH. Ctrl+L or <code>bbh say</code> could no longer bypass it. In the same way, <code>notify-attention!</code> inside <code>sidecar/deliver</code> becomes an outgoing <code>{:op :notify ...}</code>, which makes <code>deliver</code> fully pure. The <code>:eval</code> op stays an intentional escape hatch.</p>
+<p>A test can then assert the exact argv and env every command produces. The one PATH rule, desktop/bin last via <code>spawn-env</code> and resolution against the child's PATH via <code>resolve-argv</code>, is applied in one interpreter and tested with a fake PATH. Ctrl+L or <code>varv say</code> could no longer bypass it. In the same way, <code>notify-attention!</code> inside <code>sidecar/deliver</code> becomes an outgoing <code>{:op :notify ...}</code>, which makes <code>deliver</code> fully pure. The <code>:eval</code> op stays an intentional escape hatch.</p>
 <p>Limits <span class='tag inferred'>inferred</span>: the root of the PATH bugs is that Hyprland's environment differs from a terminal's. A pure core cannot observe that. The e2e that runs the client with Hyprland's PATH (verify.clj) stays necessary.</p>
 
 <h3>3. Rex protocol bookkeeping</h3>
@@ -273,7 +273,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>W262 stuck cancelling</td><td>A guard in <code>reconcile!</code> (unknown job) that no model contains, and no liveness rule</td><td><b>Likely yes</b> <span class='tag inferred'>inferred</span>. Once the guard sits in <code>cancel-plan</code>, the TLA+ action has to mirror it, and a liveness rule "cancel ends or needs the person" fails at once.</td></tr>
 <tr><td>'local not connected' (b): no reconnect</td><td>Reconnect was missing from both the model and the shell</td><td><b>Yes, with the TLA+ addition</b> <span class='tag inferred'>inferred</span>. A Drop action with a liveness rule shows the client never reattaches.</td></tr>
 <tr><td>'local not connected' (a): tests stop the live server</td><td>The Rex CLI ignores <code>REX_SERVER</code> for <code>server stop</code></td><td><b>No.</b> This was an environment and tooling bug. Explicit addresses in the test harness fixed it.</td></tr>
-<tr><td>PATH: keyleader and bbh not found from Hyprland</td><td>Spawn inside <code>:run</code> with the JVM's PATH</td><td><b>Partly</b> <span class='tag inferred'>inferred</span>. With one spawn interpreter there is a single place to fix and test. Noticing that Hyprland's PATH differs still takes the e2e.</td></tr>
+<tr><td>PATH: keyleader and varv not found from Hyprland</td><td>Spawn inside <code>:run</code> with the JVM's PATH</td><td><b>Partly</b> <span class='tag inferred'>inferred</span>. With one spawn interpreter there is a single place to fix and test. Noticing that Hyprland's PATH differs still takes the e2e.</td></tr>
 <tr><td>Echoed <code>exec fish -l</code> (T210)</td><td>Rex restores blocks with the passwd shell</td><td><b>Already pure:</b> <code>revive</code> is in the model, and the fix there was a pure change.</td></tr>
 </table></div>
 <ul>
@@ -287,27 +287,27 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2 id=costs>Costs, risks, and where it is not worth it</h2>
 <div class='card warn'><ul>
 <li><b>Results that feed the next step.</b> When an effect's result decides the next effect, as in launch (workspace, then wf run, then buffer) or connect (then attach), a plan needs one pass per step and the result fed back as an event. This is correct but indirect. Reading the code means following a loop instead of a <code>let</code>.</li>
-<li><b>Staleness.</b> A plan is computed from a snapshot. The shell must perform it under the same lock, or re-check, as <code>attest!</code> does with "the run moved while the gates ran". Commands with fixed ids keep this safe in bbh. In brygga everything runs on one thread, so it's free there.</li>
+<li><b>Staleness.</b> A plan is computed from a snapshot. The shell must perform it under the same lock, or re-check, as <code>attest!</code> does with "the run moved while the gates ran". Commands with fixed ids keep this safe in varv. In brygga everything runs on one thread, so it's free there.</li>
 <li><b>Observation cost.</b> A pure plan wants all its inputs up front. Today <code>emacs-up?</code> is lazy because checking costs a subprocess. Keep the observation lazy, or split observation by need.</li>
 <li><b>Two vocabularies to keep in sync</b>: the effect kinds and the interpreter's <code>case</code>. An unknown effect has to fail loudly, not hit <code>nil</code> as main's <code>perform!</code> does today.</li>
-<li><b>Regression risk on a live system.</b> bbh super runs every session, and a bad step stalls every Worker. Each step must keep command ids and event kinds unchanged, so the log stays replayable without upcasts.</li>
+<li><b>Regression risk on a live system.</b> varv super runs every session, and a bad step stalls every Worker. Each step must keep command ids and event kinds unchanged, so the log stays replayable without upcasts.</li>
 <li><b>The pattern can become a goal in itself.</b> Building an effect monad or a generic interpreter framework would add code without catching bugs.</li>
 </ul></div>
 <p><b>Where it is not worth it</b> <span class='tag guess'>guess</span>: brygga-render, store.clj, inbox.clj file ops, workspace.clj (jj), emacs.clj, web.clj handlers, sandbox.clj, the CLI entry points, and <code>launch-steps!</code>'s sequence. Also anything already pure: the model, wf decide, the registry's non-spawning commands, screen and keys. The pane byte path in brygga must stay out of any queue. It goes reader → renderer directly today, and that is right.</p>
 <h2 id=order>Migration order</h2>
 <p>Ranked by value per unit of risk. Each step is one small change through the <code>change</code> workflow. Behavior stays the same except where noted, and existing checks stay green.</p>
 <ol>
-<li><b>✓ Done (W270).</b> <b>Cancel path → <code>model/cancel-plan</code>, plus a TLA+ guard and liveness rule.</b> Landed as <code>:cancel-blocked!</code> and <code>:abandon-job!</code> (<code>bbh inbox abandon T JOB</code>, Router <code>super-abandon-job!</code>), cancel_plan_property_test.clj, and Super.cancel.cfg with <code>CancelEnds</code>, which fails with the W262 trace when the blocked step is removed. Takes effect after a restart of bbh super. This is the one behavior change: an unknown job now raises a visible <code>:cancel-blocked</code> entry with an abandon command, instead of a silent stall.</li>
+<li><b>✓ Done (W270).</b> <b>Cancel path → <code>model/cancel-plan</code>, plus a TLA+ guard and liveness rule.</b> Landed as <code>:cancel-blocked!</code> and <code>:abandon-job!</code> (<code>varv inbox abandon T JOB</code>, Router <code>super-abandon-job!</code>), cancel_plan_property_test.clj, and Super.cancel.cfg with <code>CancelEnds</code>, which fails with the W262 trace when the blocked step is removed. Takes effect after a restart of varv super. This is the one behavior change: an unknown job now raises a visible <code>:cancel-blocked</code> entry with an abandon command, instead of a silent stall.</li>
 <li><b>✓ Done (W270, W271).</b> <b>brygga connection state machine</b> (<code>connect-failed</code>, <code>[:after ...]</code>, <code>[:start-local-server]</code>, <code>:env</code> into <code>new-model</code>), plus Drop and Reconnect in Rexmux.tla. Landed as <code>model/connect</code>, <code>connected</code>, <code>connect-failed</code> and <code>closed</code>. After review (W271) each try is an attempt with an id: the model has a <code>:connecting</code> state, every answer names its attempt, a stale one changes nothing, and brygga.main adopts, closes or drops sockets only as <code>[:conn/adopt|close|drop srv gen]</code> say. connection_test.clj simulates attempts answered late, server deaths, hangups and replayed answers; Rexmux.connect.cfg checks <code>NeverStranded</code>, <code>UpIsLive</code>, <code>NoLeak</code>, <code>ServerUpAttaches</code> and <code>LocalAttaches</code>. A lost local connection starts the server and reconnects at once, and says so on the status line. Takes effect on the next client reload.</li>
 <li><b>✓ Done (W270, W271).</b> <b>Sidecar <code>[:spawn ...]</code> and <code>:notify</code> as data.</b> Landed as <code>local-ops</code> (<code>{:op :spawn}</code>, <code>{:op :notify}</code>, and since W271 <code>{:op :workspace/create}</code>) that take no sequence number and that <code>sidecar/perform!</code> does; <code>settle!</code> feeds a workspace's result back to <code>deliver</code>, and both the rexmux sidecar and brygga drive the sidecar through it. A local op that fails is logged and turns its invoke's reply into an error with the same number. <code>spawn-spec</code> is the one PATH rule, tested per spawning command with a fake PATH.</li>
 <li><b>✓ Done (W270, W271).</b> <b><code>voice/interpret</code></b>, with a generative test that voice never approves. Landed as <code>voice/resolve-target</code>, <code>voice/interpret</code> and <code>voice/send-refusal</code>; <code>submit!</code> only fetches the thread and performs <code>[:pick ...]</code>, <code>[:send ...]</code> and <code>[:say ...]</code>. Voice also refuses to send a draft that picks an action or a review ask.</li>
-<li><b>Not started.</b> <b>The rest of <code>reconcile!</code> → <code>reconcile-plan</code></b>: health, running, relaunch, and the Router-start decision with <code>router-tried</code> as state. 1-2 days <span class='tag guess'>guess</span>. This is the largest step; do it once step 1 has been stable for a while, and step 1 is not live until bbh super restarts.</li>
-<li><b>✓ Done (W270, W271).</b> <b><code>dispatch!</code> → <code>outbox-plan</code></b>. Landed as <code>model/outbox-plan</code> with <code>[:mailbox/send ...]</code>, <code>[:mailbox/delete ...]</code> and <code>[:command ...]</code> under the same fixed ids; <code>dispatch!</code> only reads which sent rows still wait, and asserts that the mailbox wrote the message id it records. outbox_plan_property_test.clj crashes passes between effects and checks that a finished Worker's row is never sent, the Router batch goes as one, every send is recorded under its message, a row's message id never changes, a message is delivered at most once, and every readable row ends done after it was read. Takes effect after a restart of bbh super.</li>
+<li><b>Not started.</b> <b>The rest of <code>reconcile!</code> → <code>reconcile-plan</code></b>: health, running, relaunch, and the Router-start decision with <code>router-tried</code> as state. 1-2 days <span class='tag guess'>guess</span>. This is the largest step; do it once step 1 has been stable for a while, and step 1 is not live until varv super restarts.</li>
+<li><b>✓ Done (W270, W271).</b> <b><code>dispatch!</code> → <code>outbox-plan</code></b>. Landed as <code>model/outbox-plan</code> with <code>[:mailbox/send ...]</code>, <code>[:mailbox/delete ...]</code> and <code>[:command ...]</code> under the same fixed ids; <code>dispatch!</code> only reads which sent rows still wait, and asserts that the mailbox wrote the message id it records. outbox_plan_property_test.clj crashes passes between effects and checks that a finished Worker's row is never sent, the Router batch goes as one, every send is recorded under its message, a row's message id never changes, a message is delivered at most once, and every readable row ends done after it was read. Takes effect after a restart of varv super.</li>
 <li><b>◐ In part (W270, W271).</b> <b>brygga <code>app</code> bookkeeping → pure reducers</b> (link tags, text requests, mouse and selection, the <code>:key</code> side rules). <code>model/key</code> now emits <code>[:scroll-bottom block]</code> and drops the selection; pane modes and exits live in the model (<code>renderer-mode</code>, <code>child-exited</code>), so <code>main</code> keeps no <code>:panes</code>. Since W271 <code>model/mouse</code> decides focus, mouse reports, wheel, selection, paste and copy from a hit <code>screen/pane-at</code> found, and <code>[:read-text what block]</code> comes back to <code>model/text-read</code> for tiny fingers and copies; <code>main</code> only numbers the request. Link tags (request ids to response tags) are left; they are per-connection plumbing, not decisions.</li>
 <li><b>Not started.</b> <b><code>notify/step</code></b>, when a notification bug shows up. Not before.</li>
 <li><b>Not started.</b> <b>Observation logging for replay</b>, only if 1 and 5 leave hangs that are hard to diagnose. Measure the event volume first.</li>
 </ol>
 <p>Steps 1-4 take about three days in total and cover the three bug classes the brief names <span class='tag guess'>guess</span>. After step 4, look at what is left and decide whether 5-9 are still worth doing.</p>
 <h3>Evidence</h3>
-<div class=cite>/home/engstrand/guix/desktop/build/bbh/src/bbh/super.clj line 642 (reconcile!) · /home/engstrand/guix/desktop/build/bbh/verify/tla/Super.tla line 148 (CancelDelivered) · /home/engstrand/.local/share/bbh/super/super.db events 24246, 24511-24522 (W262) · /home/engstrand/.local/state/bbh/workflows/20261121-151744-633-bug-fix/evidence/mechanism.md (T210) · /home/engstrand/guix/desktop/build/brygga/src/brygga/main.clj line 356 (:connect) · /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux/commands.clj line 178 (term-nav spawn) · /home/engstrand/guix/desktop/build/rexmux/verify/tla/Rexmux.tla</div>
+<div class=cite>/home/engstrand/guix/desktop/build/varv/src/varv/super.clj line 642 (reconcile!) · /home/engstrand/guix/desktop/build/varv/verify/tla/Super.tla line 148 (CancelDelivered) · /home/engstrand/.local/share/varv/super/super.db events 24246, 24511-24522 (W262) · /home/engstrand/.local/state/varv/workflows/20261121-151744-633-bug-fix/evidence/mechanism.md (T210) · /home/engstrand/guix/desktop/build/brygga/src/brygga/main.clj line 356 (:connect) · /home/engstrand/guix/desktop/build/rexmux/sidecar/rexmux/commands.clj line 178 (term-nav spawn) · /home/engstrand/guix/desktop/build/rexmux/verify/tla/Rexmux.tla</div>
 </main></body></html>

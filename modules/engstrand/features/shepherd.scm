@@ -65,6 +65,7 @@
 (define* (home-forkexec-service name command documentation
                                 #:key
                                 (requirement '())
+                                (aliases '())
                                 (auto-start? #t)
                                 (respawn? #t)
                                 (respawn-limit #~'(5 . 60))
@@ -75,10 +76,12 @@
                                 (directory #f)
                                 (create-directory? #f))
   "Return a Home Shepherd service for NAME running COMMAND with Home and system
-profiles on PATH and logs at ~/.local/state/NAME.log."
+profiles on PATH and logs at ~/.local/state/NAME.log. ALIASES are further names
+it provides, such as a renamed service's old name, so that the running old
+service is replaced when it stops."
   (let ((log (string-append "~/.local/state/" (symbol->string name) ".log")))
     (shepherd-service
-     (provision (list name))
+     (provision (cons name aliases))
      ;; TODO(T315): drop retire-stale-shepherds once elogind linger is on; see
      ;; docs/shepherd-multi-login.html.
      (requirement (cons 'retire-stale-shepherds requirement))

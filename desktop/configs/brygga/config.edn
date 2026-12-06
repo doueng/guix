@@ -35,7 +35,7 @@
            :windows [{:label "shell"}
                      ;; After a restart Rex runs again what each program last
                      ;; reported (OSC 7577, ~/.config/rex/init.lua): Tern on
-                     ;; the Inbox reports bbh inbox, jjui itself. A tab left a
+                     ;; the Inbox reports varv inbox, jjui itself. A tab left a
                      ;; bare shell gets its :command again.
-                     {:label "bbh" :command ["bbh" "inbox"]}
+                     {:label "varv" :command ["varv" "inbox"]}
                      {:label "jjui" :command ["jjui"]}]}}

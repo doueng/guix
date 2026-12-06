@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name='description' content='Your Ghostty plus Rex terminal explained from the ground up in plain English: terminals, ptys, multiplexers, Herdr, Rex and each brygga piece, with pros and cons against plain Ghostty and Ghostty plus Herdr.'>
-<meta name='bbh-doc' content='T224'>
+<meta name='varv-doc' content='T224'>
 <title>Ghostty plus Rex, from the ground up</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -93,7 +93,7 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 <path d='M100 64 H126' stroke='#5d6678' stroke-width=2 stroke-dasharray='4 3'/><text x=113 y=110 text-anchor=middle font-size=10 fill='#5d6678'>link can drop</text>
 <g font-size=11 text-anchor=middle><rect x=250 y=6 width=82 height=26 rx=5 fill='#e4f3ea' stroke='#2e7d4f'/><text x=291 y=23>fish</text>
 <rect x=250 y=38 width=82 height=26 rx=5 fill='#e4f3ea' stroke='#2e7d4f'/><text x=291 y=55>pi</text>
-<rect x=250 y=70 width=82 height=26 rx=5 fill='#e4f3ea' stroke='#2e7d4f'/><text x=291 y=87>emacs-bbh</text>
+<rect x=250 y=70 width=82 height=26 rx=5 fill='#e4f3ea' stroke='#2e7d4f'/><text x=291 y=87>emacs-varv</text>
 <rect x=250 y=102 width=82 height=26 rx=5 fill='#e4f3ea' stroke='#2e7d4f'/><text x=291 y=119>jjui</text></g>
 <path d='M218 50 L250 19 M218 58 L250 51 M218 70 L250 83 M218 78 L250 115' stroke='#7a4fa0' stroke-width=1.5/>
 </svg>
@@ -106,11 +106,11 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 <div class=so><b>So:</b> a multiplexer splits “holding the programs” (server) from “showing them” (client), so the window becomes disposable.</div>
 
 <h2 id=s5>5. Why you want that</h2>
-<ul><li><b>Agents run for hours.</b> pi and the bbh agent shells work while you do other things. A window crash must not kill them.</li>
-<li><b>bbh lives in a tab.</b> The bbh tab runs <code>emacs-bbh</code>, a terminal frame of the bbh-super Emacs, where Workers report and you answer.</li>
+<ul><li><b>Agents run for hours.</b> pi and the varv agent shells work while you do other things. A window crash must not kill them.</li>
+<li><b>varv lives in a tab.</b> The varv tab runs <code>emacs-varv</code>, a terminal frame of the varv-super Emacs, where Workers report and you answer.</li>
 <li><b>You need to know who is waiting.</b> With ten agents, you want a list: blocked, failed, done. Only something that sees every pane can make it.</li>
 <li><b>Upgrades.</b> <code>make home</code> brings new builds. You want to restart the viewer to pick up its new code, without restarting your work.</li>
-<li><b>The phone.</b> Honest note: today the phone reaches your agents through bbh web (/home/engstrand/guix/desktop/build/bbh/src/bbh/web.clj), not through any multiplexer. <span class='tag measured'>measured</span> A multiplexer would matter for the phone only if you wanted to see the actual panes from it.</li></ul>
+<li><b>The phone.</b> Honest note: today the phone reaches your agents through varv web (/home/engstrand/guix/desktop/build/varv/src/varv/web.clj), not through any multiplexer. <span class='tag measured'>measured</span> A multiplexer would matter for the phone only if you wanted to see the actual panes from it.</li></ul>
 <div class=so><b>So:</b> long-lived agents and a status list are the real reasons; the window must be cheap to lose.</div>
 
 <h2 id=s6>6. How Herdr does it</h2>
@@ -118,7 +118,7 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 <ul><li>The first <code>herdr</code> you run starts a <b>server</b> in the background. It holds every pane's pty (step 4).</li>
 <li>The same <code>herdr</code>, running inside a Ghostty window, is the <b>client</b>. It draws everything as letters in Ghostty's grid: the tab bar, the borders, each pane, the popups.</li>
 <li>To draw a pane, Herdr must understand that pane's escape codes. So Herdr has its own VT parser per pane (step 1), and Ghostty only shows the finished, combined grid.</li></ul>
-<p>Herdr knows about agents by itself. It sees pi or Claude in a pane, tracks idle, working, blocked and done, and can resume them after a restart. Your Emacs tells it about bbh with <code>herdr pane report-agent</code>. It also does <b>remote</b> out of the box: <code>herdr --remote HOST</code> or <code>herdr machine add</code> over SSH.</p>
+<p>Herdr knows about agents by itself. It sees pi or Claude in a pane, tracks idle, working, blocked and done, and can resume them after a restart. Your Emacs tells it about varv with <code>herdr pane report-agent</code>. It also does <b>remote</b> out of the box: <code>herdr --remote HOST</code> or <code>herdr machine add</code> over SSH.</p>
 <p>Your additions are on the outside: a <code>Ctrl+b</code> prefix in /home/engstrand/guix/desktop/configs/herdr/config.toml, Hyprland sending Alt+Space as <code>Ctrl+b Space</code>, and three small Babashka plugins (sesh, tiny-fingers, jjui) packaged in /home/engstrand/guix/modules/engstrand/packages/herdr.scm</p>
 <div class=so><b>So:</b> Herdr is a ready-made server plus a text-drawing client; you configure it and add plugins, but its core is someone else's compiled program.</div>
 
@@ -135,7 +135,7 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 <p>Clients talk to the server through a socket file, <code>/run/user/1000/rex/server.sock</code>, in two kinds of connection:</p>
 <ul><li>One <b>control</b> connection: requests (“split this block”, “rename this tab”), replies, and events (“a block's program exited”, “pi is now blocked”).</li>
 <li>One <b>data stream</b> per visible block: the snapshot, then the program's output bytes.</li></ul>
-<p>Agents report their state by printing a special escape code, OSC 7501, into their own pane, for example <code>state=working:app=bbh</code>. Rex stores it on the block and announces it as an event.</p>
+<p>Agents report their state by printing a special escape code, OSC 7501, into their own pane, for example <code>state=working:app=varv</code>. Rex stores it on the block and announces it as an event.</p>
 <p>The catch: Rex's main client is a macOS app. Its Linux client is not public. <span class='tag measured'>measured</span> So on Linux, Rex is a server with no screen. You have to bring the viewer. That is what brygga is.</p>
 <p>Try: <code>rex server status</code> (version, pid, log), <code>rex session list</code> (you have <code>main</code>, <code>personal-site</code>, <code>quiet-tundra</code>), <code>rex api list</code> (about 99 methods you can call).</p>
 <div class=so><b>So:</b> Rex is a server that keeps a live copy of every screen and speaks a clean API, but on Linux it ships no viewer, so you wrote one.</div>
@@ -150,9 +150,9 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 <p>A small C program, /home/engstrand/guix/desktop/build/brygga/csrc/brygga-render.c (about 700 lines). It uses <b>libghostty-vt</b>, the VT parser from inside Ghostty, packaged on its own. It keeps one little terminal per visible pane, feeds each one that pane's bytes, then glues them into one big grid with the borders and bars bb asked for. It writes <i>only the squares that changed</i> to Ghostty.</p>
 <p>Why C and not Clojure? Parsing every byte of every pane is the hot loop. Babashka has no way to call a C library, so the parser runs in its own process and bb sends it short text lines. <span class='tag inferred'>inferred</span> from /home/engstrand/guix/docs/rex-client-languages.html</p>
 <h3>d. The sidecar, the command layer</h3>
-<p>Loaded into the same bb process from /home/engstrand/guix/desktop/build/rexmux/sidecar/ (about 1,200 lines). It owns M-x, the leader keys, the agent list and the bbh commands. It runs one child, <code>rex events --all --json</code>, to hear every agent report, ranks them (blocked first, then error, then unseen done), and sends desktop notifications such as “bbh needs you”.</p>
+<p>Loaded into the same bb process from /home/engstrand/guix/desktop/build/rexmux/sidecar/ (about 1,200 lines). It owns M-x, the leader keys, the agent list and the varv commands. It runs one child, <code>rex events --all --json</code>, to hear every agent report, ranks them (blocked first, then error, then unseen done), and sends desktop notifications such as “varv needs you”.</p>
 <h3>e. The Alt+Space keys</h3>
-<p>Alt+Space is your one prefix. Hyprland checks /home/engstrand/guix/desktop/configs/keybindings/leader.edn: for the class <code>dev.engstrand.Rex</code> it says <code>:pass</code>, so the key goes to the window. bb then reads the next keys from the same file: <code>w v</code> splits right, <code>t r</code> renames the tab, <code>u</code> jumps to the next blocked agent, <code>i</code> floats the bbh inbox. A menu shows what can follow. Ctrl+b is free again for fish and Emacs.</p>
+<p>Alt+Space is your one prefix. Hyprland checks /home/engstrand/guix/desktop/configs/keybindings/leader.edn: for the class <code>dev.engstrand.Rex</code> it says <code>:pass</code>, so the key goes to the window. bb then reads the next keys from the same file: <code>w v</code> splits right, <code>t r</code> renames the tab, <code>u</code> jumps to the next blocked agent, <code>i</code> floats the varv inbox. A menu shows what can follow. Ctrl+b is free again for fish and Emacs.</p>
 <h3>f. The Cmd+Space launcher</h3>
 <p>Cmd+Space runs <code>~/.local/bin/palette</code>. When the Rex window has focus, it asks Rex what the client offers and what program runs in the focused pane, then lists that program's entries, the leader rows (with their Alt+Space keys, so you learn them), and every M-x command. Picking one runs <code>rex -C brygga do ACTION</code>: Rex passes it to your client, which does it. Cmd+Return, E, D and G switch tabs the same way.</p>
 <div class=so><b>So:</b> Ghostty shows, bb decides, brygga-render paints, the sidecar runs commands and watches agents, and Rex holds the programs.</div>
@@ -166,7 +166,7 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 <rect x=8 y=96 width=160 height=50 rx=6 fill='#f7efdc' stroke='#8a6a1f'/><text x=88 y=114>bb attach + sidecar</text><text x=88 y=129 font-size=10 fill='#5d6678'>decides layout, keys, M-x</text><text x=88 y=141 font-size=10 fill='#5d6678'>Clojure, no build</text>
 <rect x=192 y=96 width=160 height=50 rx=6 fill='#f0e9f6' stroke='#7a4fa0'/><text x=272 y=114>brygga-render</text><text x=272 y=129 font-size=10 fill='#5d6678'>libghostty-vt per pane</text><text x=272 y=141 font-size=10 fill='#5d6678'>paints changed cells, C</text>
 <rect x=60 y=192 width=240 height=40 rx=6 fill='#f8e3e0' stroke='#b3382c'/><text x=180 y=209>Rex server</text><text x=180 y=224 font-size=10 fill='#5d6678'>holds ptys, keeps a screen copy</text>
-<rect x=60 y=266 width=240 height=32 rx=6 fill='#e4f3ea' stroke='#2e7d4f'/><text x=180 y=287>fish, pi, emacs-bbh, jjui</text>
+<rect x=60 y=266 width=240 height=32 rx=6 fill='#e4f3ea' stroke='#2e7d4f'/><text x=180 y=287>fish, pi, emacs-varv, jjui</text>
 </g>
 <g font-size=10>
 <path d='M120 42 L100 96' stroke='#2f6f8f' stroke-width=2 marker-end='url(#ab)'/><text x=8 y=66 fill='#2f6f8f'>1 key bytes</text>
@@ -236,11 +236,11 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 <tr><th>Reliability</th><td style='background:#e4f3ea'>Fewest parts. But a crash or quit loses everything.</td><td>Mature released program; few bugs of yours. Upstream bugs wait for upstream.</td><td>Newest code: four bug classes in a week (above), each fixed with a test; Rex itself is a preview. <span class='tag measured'>measured</span></td></tr>
 <tr><th>After make switch / home</th><td>Restart the window and lose the shells.</td><td>Window and herdr server; stopping the server ends programs, Herdr resumes agents.</td><td>Five processes to keep fresh; <code>make status</code> and <code>make refresh</code> handle the client; the server restart revives tabs (T210).</td></tr>
 <tr><th>Persistence</th><td>None.</td><td style='background:#e4f3ea'>Yes; resumes agents after restart.</td><td style='background:#e4f3ea'>Yes; revives startup tabs and <code>pi --continue</code> after a reboot.</td></tr>
-<tr><th>Agents</th><td>None; bells only.</td><td>Built in: detects pi and Claude, states, picker.</td><td style='background:#e4f3ea'>OSC 7501 from Rex, ranked list, status line, Alt+Space u, notifications, bbh inbox and say. Your rules, your code.</td></tr>
+<tr><th>Agents</th><td>None; bells only.</td><td>Built in: detects pi and Claude, states, picker.</td><td style='background:#e4f3ea'>OSC 7501 from Rex, ranked list, status line, Alt+Space u, notifications, varv inbox and say. Your rules, your code.</td></tr>
 <tr><th>Remote</th><td>ssh in a tab; dies with the tab.</td><td style='background:#e4f3ea'>Built in over SSH: <code>herdr --remote</code>, <code>herdr machine add</code>.</td><td>Rex can listen over SSH or Tailscale, but your client only knows the local server today. <span class='tag measured'>measured</span> (config.edn)</td></tr>
 <tr><th>Tiny fingers (hint copy)</th><td>No. <span class='tag inferred'>inferred</span></td><td>Yes, bb plugin.</td><td>Yes, built in (hints.clj).</td></tr>
 <tr><th>Tab naming</th><td>Titles come from the program; nothing keeps them. <span class='tag inferred'>inferred</span></td><td>Rename, kept by the server.</td><td>Alt+Space t r, kept by Rex.</td></tr>
-<tr><th>Pictures in panes</th><td style='background:#e4f3ea'>Yes, full Kitty graphics.</td><td>Depends on Herdr's support. <span class='tag guess'>guess</span></td><td>Images placed with Unicode placeholders, as bbh's Emacs draws them, show (T235); images at a cursor position do not. <span class='tag measured'>measured</span> (bb image-check)</td></tr>
+<tr><th>Pictures in panes</th><td style='background:#e4f3ea'>Yes, full Kitty graphics.</td><td>Depends on Herdr's support. <span class='tag guess'>guess</span></td><td>Images placed with Unicode placeholders, as varv's Emacs draws them, show (T235); images at a cursor position do not. <span class='tag measured'>measured</span> (bb image-check)</td></tr>
 <tr><th>Cmd+Space knows the pane</th><td>No.</td><td>Partly, through pickers.</td><td style='background:#e4f3ea'>Yes: the focused program's entries, leader rows with their keys, all M-x.</td></tr>
 <tr><th>Hackability</th><td>Config only. Ghostty itself is Zig.</td><td>Config and bb plugins. The core is upstream's compiled release; changing it means a fork.</td><td style='background:#e4f3ea'>About 3,100 lines of bb run from the checkout: edit, reload, same session, no compile. Only the 700-line C painter needs <code>make home</code>.</td></tr>
 <tr><th>Maintenance cost</th><td style='background:#e4f3ea'>Nearly zero.</td><td>Low: bump the release, keep three plugins.</td><td>High: about 3,800 lines of yours, end-to-end, Bombadil and Quint checks, and a server whose API moved from revision 14 to 18 between 11-16 and 11-19. <span class='tag measured'>measured</span></td></tr>
@@ -251,7 +251,7 @@ pre{font-size:12px}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.sub{ove
 <h2 id=pick>When to pick which</h2>
 <div class='card good'><b>Plain Ghostty</b> when nothing in the window must outlive it: a quick throwaway terminal, or debugging the multiplexer itself. You already have this: a plain <code>ghostty</code> runs beside the Rex window, and Alt+Space passes straight to it.</div>
 <div class='card good'><b>Ghostty + Herdr</b> was the choice when you wanted it to just work, until T236 removed it. Going back now means the jj tag <code>last-herdr</code> and the Home generation from before T236; Rex keeps its sessions meanwhile.</div>
-<div class='card good'><b>brygga</b> when the agent workflow is the point: the attention list, bbh in the window, Cmd+Space that knows the pane, and changing behaviour in Clojure the same afternoon. It is what you run now, and it is the right default as long as you are willing to fix what breaks. <span class='tag inferred'>inferred</span></div>
+<div class='card good'><b>brygga</b> when the agent workflow is the point: the attention list, varv in the window, Cmd+Space that knows the pane, and changing behaviour in Clojure the same afternoon. It is what you run now, and it is the right default as long as you are willing to fix what breaks. <span class='tag inferred'>inferred</span></div>
 <p>The honest risk is Rex, not your code. Your client is small, tested and yours. The server is a preview with no license and a moving API, and you cannot fix it. If Rex stalls or changes its terms, the fallback is the <code>last-herdr</code> tag, which still builds Herdr.</p>
 <div class=so><b>So:</b> keep brygga as the daily driver, and treat a red line or a stale process as something step 7 or step 12 already explains.</div>
 

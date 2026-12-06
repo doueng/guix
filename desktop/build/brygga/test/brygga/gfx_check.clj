@@ -1,7 +1,7 @@
 (ns brygga.gfx-check
   "brygga-render passes a pane's position-free Kitty graphics commands on to
   Ghostty, with q=2, and draws the pane's Unicode placeholder cells, which
-  is how bbh's Emacs shows images inside brygga. The real binary is
+  is how varv's Emacs shows images inside brygga. The real binary is
   built, given a snapshot (test/brygga/snapshot.c) and graphics bytes in the
   frames bb would send, and its terminal output is read.
   bb gfx-check, in make test ONLY=brygga."

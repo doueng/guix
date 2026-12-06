@@ -17,7 +17,7 @@
 (def terminal-var
   "Variables that say which terminal, multiplexer or segel session a process
   runs in. A test run from a Rex pane would inherit them (T228)."
-  #"^(TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|REX_.*|SEGEL_.*|GHOSTTY_.*)$")
+  #"^(TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|REX_.*|SEGEL_.*|VELA_.*|BRYGGA_.*|GHOSTTY_.*)$")
 
 (defn hermetic-env
   "The process environment without terminal-var, plus EXTRA: what a test sees

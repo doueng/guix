@@ -240,7 +240,7 @@
   "The environment a command the sidecar spawns gets on top of its own: ENV,
   REX_SERVER when ADDRESS is set, and desktop/bin last on PATH. The window
   inherits the compositor's PATH, which lacks ~/.local/bin, so a bare keyleader or
-  bbh was not found and Ctrl+L showed an error instead of clearing (T207).
+  varv was not found and Ctrl+L showed an error instead of clearing (T207).
   Last, so what PATH already has, such as a test's stubs, comes first."
   [env address path]
   (cond-> (assoc env "PATH" (str (when-not (str/blank? path) (str path ":")) commands/bin-dir))

@@ -5,7 +5,7 @@
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p]
          '[cheshire.core :as json] '[clojure.edn :as edn] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
-(classpath/add-classpath (str root "/desktop/lib:" root "/desktop/build/bbh/src"))
+(classpath/add-classpath (str root "/desktop/lib:" root "/desktop/build/varv/src"))
 (require '[obs.proc :as proc] '[obs.collect :as collect] '[obs.store :as store] '[obs.span :as span]
          '[obs.logs :as logs] '[obs.trace :as trace] '[obs.cli :as cli] '[obs.incidents :as inc]
          '[obs.alert :as alert])
@@ -19,7 +19,7 @@
   (put! (str "m/proc/" pid "/stat") (str pid " (" comm ") S 1 0 0 0 0 0 0 0 0 0 " ticks " 0 0 0 0 0 0 0 500 0"))
   (put! (str "m/proc/" pid "/statm") (str "100 " rss-pages " 0 0 0 0 0"))
   (when pss-kb (put! (str "m/proc/" pid "/smaps_rollup") (str "Rss: " (* 16 rss-pages) " kB\nPss: " pss-kb " kB\nSwap: 0 kB\n"))))
-(proc! 10 ["bb" "--config" "/r/desktop/build/bbh/bb.edn" "-m" "bbh.main" "acp" "--id" "super-W7"] "bb" 100 4000 50000)
+(proc! 10 ["bb" "--config" "/r/desktop/build/varv/bb.edn" "-m" "varv.main" "acp" "--id" "super-W7"] "bb" 100 4000 50000)
 (proc! 11 ["/app/extra/chrome --type=zygote --x"] "chrome" 300 3000 nil)
 (proc! 12 ["tiny"] "tiny (x) y" 0 10 100)
 (put! "m/proc/self/status" "VmRSS:\t1600 kB\n")
@@ -40,7 +40,7 @@
 
 (def prev (atom {}))
 (def s1 (collect/sample (str tmp "/m") prev 1000))
-;; A minute later: bbh used 2 s of CPU, chrome none, the machine 30% busy.
+;; A minute later: varv used 2 s of CPU, chrome none, the machine 30% busy.
 (put! "m/proc/10/stat" "10 (bb) S 1 0 0 0 0 0 0 0 0 0 300 0 0 0 0 0 0 0 500 0")
 (put! "m/proc/stat" "cpu  130 0 100 870 0 0 0 0\n")
 (put! "m/proc/vmstat" "pswpin 110\npswpout 260\npgmajfault 80\nallocstall_dma 1\nallocstall_normal 5\npgscan_direct 900\nworkingset_refault_anon 30\nworkingset_refault_file 5\noom_kill 1\n")
@@ -74,16 +74,16 @@
 
 (def kdb (store/open! (str tmp "/kills.db")))
 (store/write! kdb {:host {:at 1796421000000 :mem-avail-kb 1024000 :swap-used-kb 6144000}
-                   :procs [{:at 1796421000000 :pid 77 :start 1 :label "bbh super serve" :rss-kb 600000 :pss-kb 512000 :swap-kb 0
-                            :cmd "bb -Xmx128m -m bbh.main super serve"}]})
+                   :procs [{:at 1796421000000 :pid 77 :start 1 :label "varv super serve" :rss-kb 600000 :pss-kb 512000 :swap-kb 0
+                            :cmd "bb -Xmx128m -m varv.main super serve"}]})
 (put! "kills.log" "2026-12-04T21:51:00+0000 pid=77 uid=1000 name=bb\n2026-12-04T21:51:01+0000 pid=78 uid=1000 name=java\ngarbage\n")
 (def ks (inc/kills (str tmp "/kills.log") 0 kdb))
 (store/close! kdb)
 (def shep ["2026-12-03 16:00:00 Service view (PID 1) terminated with signal 6."
            "2026-12-03 16:00:01 Service view (PID 2) terminated with signal 6."
            "2026-12-03 16:00:02 Service view has been disabled."
-           "2026-12-03 16:00:03 Service bbh-super (PID 3) terminated with signal 15."
-           "2026-12-03 16:00:04 Service bbh-super (PID 4) exited with 143."
+           "2026-12-03 16:00:03 Service varv-super (PID 3) terminated with signal 15."
+           "2026-12-03 16:00:04 Service varv-super (PID 4) exited with 143."
            "2026-12-04 09:00:00 Service socratic (PID 5) exited with 1."
            "2026-12-04 09:00:00 Timer 'obs-collector' spawned process 6."])
 
@@ -93,7 +93,7 @@
       (str (json/generate-string {:kind "turn" :id "t1" :trace "t1" :parent nil :start "2026-11-26T10:00:00Z" :ms 9000 :status "ok"}) "\n"
            (json/generate-string {:kind "tool" :id "x1" :trace "t1" :parent "t1" :start "2026-11-26T10:00:01Z" :ms 120 :status "ok"}) "\n"
            "not json\n"))
-(def runs (vec (trace/bbh-runs conv 0)))
+(def runs (vec (trace/varv-runs conv 0)))
 (def workers (vec (trace/worker-spans [{:at "2026-11-26T10:00:00Z" :kind "worker-prepared" :thread "T1" :data "{:worker \"W1\" :wf-run \"r\"}"}
                                        {:at "2026-11-26T10:10:00Z" :kind "worker-finished" :thread "T1" :data "{:id \"W1\" :state :done :landed \"abc\"}"}
                                        {:at "2026-11-26T11:00:00Z" :kind "worker-prepared" :thread "T2" :data "{:worker \"W2\"}"}])))
@@ -108,25 +108,25 @@
 (obs "collect")
 
 (def results
-  [["bbh's processes are named by role and session, Chrome's by type, ld.so-wrapped programs by argv0"
-    (= ["bbh acp W330" "bbh sandbox" "bbh mcp" "bbh super serve" "chrome renderer" "chrome gpu" "claude-code" "emacs bbh-super" "[kworker/0]" "bb stale"]
-       [(proc/label ["bb" "--config" "/g/desktop/bin/../build/bbh/bb.edn" "-m" "bbh.main" "acp" "--id" "super-W330"] "bb")
-        (proc/label ["bb" "--config" "/g/desktop/build/bbh/bb.edn" "-e" "(require '[babashka.nrepl.server :as srv])"] "bb")
-        (proc/label ["bb" "--config" "/g/desktop/build/bbh/bb.edn" "-m" "bbh.mcp"] "bb")
-        (proc/label ["bb" "--config" "/g/build/bbh/bb.edn" "-m" "bbh.main" "super" "serve"] "bb")
+  [["varv's processes are named by role and session, Chrome's by type, ld.so-wrapped programs by argv0"
+    (= ["varv acp W330" "varv sandbox" "varv mcp" "varv super serve" "chrome renderer" "chrome gpu" "claude-code" "emacs varv-super" "[kworker/0]" "bb stale"]
+       [(proc/label ["bb" "--config" "/g/desktop/bin/../build/varv/bb.edn" "-m" "varv.main" "acp" "--id" "super-W330"] "bb")
+        (proc/label ["bb" "--config" "/g/desktop/build/varv/bb.edn" "-e" "(require '[babashka.nrepl.server :as srv])"] "bb")
+        (proc/label ["bb" "--config" "/g/desktop/build/varv/bb.edn" "-m" "varv.mcp"] "bb")
+        (proc/label ["bb" "--config" "/g/build/varv/bb.edn" "-m" "varv.main" "super" "serve"] "bb")
         (proc/label ["/app/extra/chrome --type=zygote --no-zygote-sandbox"] "chrome")
         (proc/label ["/app/extra/chrome" "--type=gpu-process"] "chrome")
         (proc/label ["/p/lib/ld-linux-aarch64.so.1" "--argv0" "/n/@anthropic-ai/claude-agent-sdk-linux-arm64/claude" "/n/claude" "-p"] "ld-linux")
-        (proc/label ["/p/bin/.emacs-31.1-real" "--fg-daemon=bbh-super"] "emacs")
+        (proc/label ["/p/bin/.emacs-31.1-real" "--fg-daemon=varv-super"] "emacs")
         (proc/label [] "kworker/0")
         (proc/label ["bb" "/home/me/.local/bin/stale" "--all"] "bb")])]
    ["a comm with spaces and parentheses does not shift the stat fields"
     (= {:comm "tiny (x) y" :ppid 1 :ticks 0 :start 500} (proc/stat (slurp (str tmp "/m/proc/12/stat"))))]
    ["the first sample has no CPU figures; the next reports CPU over the interval"
     (and (nil? (get-in s1 [:host :cpu-pct])) (= 30.0 (get-in s2 [:host :cpu-pct]))
-         (= 2000 (:cpu-ms (by-label s2 "bbh acp W7"))) (= 0 (:cpu-ms (by-label s2 "chrome renderer"))))]
+         (= 2000 (:cpu-ms (by-label s2 "varv acp W7"))) (= 0 (:cpu-ms (by-label s2 "chrome renderer"))))]
    ["memory: PSS where smaps_rollup is readable, RSS from statm and the page size otherwise; tiny processes are dropped"
-    (and (= 50000 (:pss-kb (by-label s2 "bbh acp W7"))) (= 48000 (:rss-kb (by-label s2 "chrome renderer")))
+    (and (= 50000 (:pss-kb (by-label s2 "varv acp W7"))) (= 48000 (:rss-kb (by-label s2 "chrome renderer")))
          (nil? (:pss-kb (by-label s2 "chrome renderer"))) (nil? (by-label s2 "tiny")))]
    ["host figures: available memory, swap in use, battery, power and the hottest sensor"
     (let [h (:host s2)]
@@ -134,18 +134,18 @@
            (= 5500 (:power-mw h)) (= 37.0 (:temp-max-c h)) (= 0.5 (:load1 h))))]
    ["mem-top ranks labels by peak PSS (RSS when PSS is unknown) and groups by first word"
     (let [top (store/mem-top db 0 {:n 5}) grp (store/mem-top db 0 {:by :group :n 5})]
-      (and (= ["chrome renderer" "bbh acp W7"] (map :name top))
+      (and (= ["chrome renderer" "varv acp W7"] (map :name top))
            (= 878 (:peak-mb (first top))) (= 48 (:peak-mb (second top)))
-           (= ["chrome" "bbh"] (map :name grp))))]
+           (= ["chrome" "varv"] (map :name grp))))]
    ["cpu-top sums CPU per label"
-    (= {"bbh acp W7" 2.0 "chrome renderer" 0.0} (into {} (map (juxt :name :cpu-s)) (store/cpu-top db 0 {})))]
+    (= {"varv acp W7" 2.0 "chrome renderer" 0.0} (into {} (map (juxt :name :cpu-s)) (store/cpu-top db 0 {})))]
    ["after two days a label's samples fold into one row per hour: peak memory, CPU summed, answers unchanged"
     (do (store/compact! db (* 3 86400000))
         (let [rows (store/q db "select * from proc where at < 86400000 order by label")]
-          (and (= [["bbh acp W7" -1 0 50000 2000 1] ["chrome renderer" -1 0 48000 0 1]]
+          (and (= [["chrome renderer" -1 0 48000 0 1] ["varv acp W7" -1 0 50000 2000 1]]
                   (map (juxt :label :pid :at :pss-kb :cpu-ms :start) rows))
-               (= ["chrome renderer" "bbh acp W7"] (map :name (store/mem-top db 0 {:n 5})))
-               (= {"bbh acp W7" 2.0 "chrome renderer" 0.0} (into {} (map (juxt :name :cpu-s)) (store/cpu-top db 0 {}))))))]
+               (= ["chrome renderer" "varv acp W7"] (map :name (store/mem-top db 0 {:n 5})))
+               (= {"varv acp W7" 2.0 "chrome renderer" 0.0} (into {} (map (juxt :name :cpu-s)) (store/cpu-top db 0 {}))))))]
    ["retention: process rows older than 14 days and host rows older than 90 go"
     (let [n (store/prune! db (+ 61000 (* 15 86400000)))]
       (and (= 4 n) (= 1 (:proc-rows (store/stats db))) (= 3 (:host-rows (store/stats db)))))]
@@ -187,8 +187,8 @@
     (let [cdb (store/open! (str tmp "/cmd.db"))]
       (store/write! cdb s1)
       (store/write! cdb s2)
-      (and (= ["bb --config /r/desktop/build/bbh/bb.edn -m bbh.main acp --id super-W7"]
-              (map :argv (store/cmds cdb 0 {:label "bbh acp W7"})))
+      (and (= ["bb --config /r/desktop/build/varv/bb.edn -m varv.main acp --id super-W7"]
+              (map :argv (store/cmds cdb 0 {:label "varv acp W7"})))
            (= 2 (count (store/q cdb "select * from cmd"))) "one row per process, not per sample"
            (= [10] (map :pid (store/cmds cdb 0 {:pid 10})))))]
    ["scrubbing hides tokens, passwords, URL credentials and long opaque strings, keeps paths and store hashes"
@@ -207,12 +207,12 @@
             (map :line (logs/read-source src {:since-ms (local-ms "2026-11-26T11:00:00")})))
          (= 2 (count (logs/read-source src {:since-ms (local-ms "2026-11-26T09:00:00") :grep "start|continuation"})))
          (= ["2026-11-26 12:00:00 failed: boom"] (map :line (logs/read-source src {:grep "fail"}))))]
-   ["the catalog names the Home Shepherd, segel, Rex, Chrome, bbh and system logs"
+   ["the catalog names the Home Shepherd, segel, Rex, Chrome, varv and system logs"
     (let [names (set (map :name (logs/catalog {:home tmp :runtime-dir tmp :data-dir tmp})))]
-      (every? names ["shepherd" "segel" "segel-session" "rex" "chrome" "bbh-jobs" "bbh-events" "system:messages"]))]
-   ["bbh runs become spans named by kind, the Router's continued conversation keeps the name router"
-    (and (= ["bbh.turn" "bbh.tool"] (map :name runs)) (every? #(= "router" (get-in % [:attrs :conversation])) runs)
-         (= ["bbh.turn" "bbh.tool"] (map :name (trace/tree runs "t1"))) (= [0 1] (map :depth (trace/tree runs "t1"))))]
+      (every? names ["shepherd" "segel" "segel-session" "rex" "chrome" "varv-jobs" "varv-events" "system:messages"]))]
+   ["varv runs become spans named by kind, the Router's continued conversation keeps the name router"
+    (and (= ["varv.turn" "varv.tool"] (map :name runs)) (every? #(= "router" (get-in % [:attrs :conversation])) runs)
+         (= ["varv.turn" "varv.tool"] (map :name (trace/tree runs "t1"))) (= [0 1] (map :depth (trace/tree runs "t1"))))]
    ["a Worker spans prepared to finished; one not finished is running"
     (and (= 600000 (:ms (first workers))) (= "done" (:status (first workers))) (= "abc" (get-in (first workers) [:attrs :landed]))
          (= "running" (:status (second workers))) (nil? (:ms (second workers))))]
@@ -237,26 +237,26 @@
     (str/includes? (str (:error (:edn (obs "logs" "--source" "system:messages")))) "root only")]
    ["a kill joins the store: the pid's label and memory before it and the host's then; an unsampled pid keeps its name"
     (and (= 2 (count ks))
-         (= {:label "bbh super serve" :pss-mb 500 :host-avail-mb 1000 :host-swap-mb 6000}
+         (= {:label "varv super serve" :pss-mb 500 :host-avail-mb 1000 :host-swap-mb 6000}
             (select-keys (first ks) [:label :pss-mb :host-avail-mb :host-swap-mb]))
          (nil? (:label (second ks)))
-         (= "bb -Xmx128m -m bbh.main super serve" (:cmd (first ks))) "and the command line, to tell which bb"
-         (= [["bbh super serve" 1] ["name=java" 1]] (:by-label (first (inc/kills-summary ks)))))]
+         (= "bb -Xmx128m -m varv.main super serve" (:cmd (first ks))) "and the command line, to tell which bb"
+         (= [["varv super serve" 1] ["name=java" 1]] (:by-label (first (inc/kills-summary ks)))))]
    ["an earlyoom alert counts the kills since the last check and names the biggest"
     (let [[a] (alert/kill-alerts ks 0)]
       (and (= :earlyoom (:key a)) (= "earlyoom killed 2 processes" (:title a))
-           (str/starts-with? (:text a) "bbh super serve 500 MB, java")
+           (str/starts-with? (:text a) "varv super serve 500 MB, java")
            (empty? (alert/kill-alerts ks (:at (second ks))))))]
    ["a crash loop is 5 abnormal exits of one service in 10 minutes; a disable alerts at once; stops never"
     (let [t0 1796421000000
           ex (fn [svc how s] {:service svc :how how :ms (+ t0 (* 1000 s))})
-          loop5 (for [i (range 5)] (ex "bbh-super" "SIGABRT" (* 60 i)))
+          loop5 (for [i (range 5)] (ex "varv-super" "SIGABRT" (* 60 i)))
           alerts (alert/crash-alerts (concat loop5 [(ex "view" "disabled (respawning too fast)" 10)
                                                     (ex "socratic" "exit 1" 20)]
                                              (for [i (range 9)] (ex "pipewire" "SIGTERM" i)))
                                      (dec t0) (+ t0 300000))]
-      (and (= [[:crash "bbh-super"] [:crash "view"]] (map :key alerts))
-           (= "bbh-super is crash-looping" (:title (first alerts)))
+      (and (= [[:crash "varv-super"] [:crash "view"]] (map :key alerts))
+           (= "varv-super is crash-looping" (:title (first alerts)))
            (str/includes? (:text (first alerts)) "5 abnormal exits in 10 minutes (SIGABRT)")
            (str/includes? (:text (second alerts)) "herd start view")
            (empty? (alert/crash-alerts loop5 0 (+ t0 3600000))) "an hour later the loop is old"))]

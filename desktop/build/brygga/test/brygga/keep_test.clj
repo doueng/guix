@@ -159,14 +159,14 @@
 
 (deftest missing-startup-tabs-come-back-in-their-place
   (let [model (-> (m/new-model [{:label "t" :address nil}]
-                               {:startup {:label "main" :cwd "/home/u" :windows [{:label "shell"} {:label "bbh" :command ["emacs-bbh"]}
+                               {:startup {:label "main" :cwd "/home/u" :windows [{:label "shell"} {:label "varv" :command ["emacs-varv"]}
                                                                                  {:label "pi" :command ["pi"]} {:label "jjui" :command ["jjui"]}]}})
                   (assoc :shell "fish"))
         v {:session "session:a" :label "main" :windows [{:id "w1" :label "renamed" :block-labels #{"shell"}} {:id "w3" :label "pi"}]}
         outs (m/refill-startup model 0 v)]
-    (is (= ["bbh" "jjui"] (map #(:window_label (nth % 3)) outs)) "a renamed tab keeps its block's label")
-    (is (= [[:refilled 0 "w3"] [:refilled 0 nil]] (map #(nth % 4) outs)) "bbh goes before pi, jjui at the end")
-    (is (= {:shell "fish" :command ["emacs-bbh"] :cwd "/home/u" :exit {:on_completion false}}
+    (is (= ["varv" "jjui"] (map #(:window_label (nth % 3)) outs)) "a renamed tab keeps its block's label")
+    (is (= [[:refilled 0 "w3"] [:refilled 0 nil]] (map #(nth % 4) outs)) "varv goes before pi, jjui at the end")
+    (is (= {:shell "fish" :command ["emacs-varv"] :cwd "/home/u" :exit {:on_completion false}}
            (get-in (nth (first outs) 3) [:layout :block :options])))
     (is (false? (:focus (nth (first outs) 3))))
     (is (empty? (m/refill-startup model 0 (assoc v :label "demo"))) "another session is left as it is")

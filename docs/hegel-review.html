@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Should bbh replace test.check and seeded ERT with Hegel? Spike results and recommendation.">
-<meta name="bbh-doc" content="T176">
-<title>Hegel property testing for bbh: review</title>
+<meta name="description" content="Should varv replace test.check and seeded ERT with Hegel? Spike results and recommendation.">
+<meta name="varv-doc" content="T176">
+<title>Hegel property testing for varv: review</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
 *{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
@@ -29,7 +29,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 @media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
 </style></head>
 <body><main>
-<h1>Hegel property testing for bbh: review</h1>
+<h1>Hegel property testing for varv: review</h1>
 
 <p><b>Verdict: skip the babashka migration, and maybe use Hegel for new Emacs Lisp properties.</b> Hegel works on this machine. My spike drove it from both bb and batch Emacs. But bb cannot load a C library (it has no FFI), so every bb test would run a helper process I wrote and talk to it over a pipe. That adds a native binary to build and pin, adds 0.2 to 0.5 s to cheap properties, and ties the suite to a 0.x C ABI that shipped 22 releases in the last month. Shrinking was about as good as test.check. One stateful bug was missed in 2 of 3 runs because Hegel's lists are shorter by default. The clear gain is in Emacs, where the one random test has no shrinking at all. I have migrated nothing.</p>
 <p class=muted>Labels: <b>measured</b> = I ran it on this M1 with bb 1.13.229 and Emacs batch. <b>read</b> = taken from Hegel's source or docs. <b>inferred</b> = my reasoning, not tested.</p>
@@ -47,21 +47,21 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>Maturity</b> (read): 96 libhegel releases since 0.24.0 (2026-07-03), 22 of them in the last 30 days, and 28 minor bumps. Breaking ABI renames ship without shims, such as <code>hegel_test_case_is_nondeterministic</code> becoming <code>hegel_test_case_should_capture</code>.</li>
 </ul>
 
-<h2>2. bbh's current property tests</h2>
+<h2>2. varv's current property tests</h2>
 <table>
 <tr><th>File</th><th>Properties</th><th>Origin</th><th>Shape</th></tr>
-<tr><td>test/bbh/props.clj</td><td>shared runner</td><td>T170</td><td>trial budget, PROPS_SCALE, BBH_PROP_SEED replay</td></tr>
-<tr><td>test/bbh/input_property_test.clj</td><td>5: spoken handle, typed handle, any text, verb call shapes, elisp string</td><td>T170</td><td>pure, 300 to 500 trials</td></tr>
-<tr><td>test/bbh/landing_property_test.clj</td><td>1: random stacks, 4 trials</td><td>T170</td><td>op sequence on real jj, slow</td></tr>
-<tr><td>test/bbh/harness_property_test.clj</td><td>6: wf journal fold, torn journal line, mailbox, mailbox across crashes, checkpoint replay, transcript</td><td>T154</td><td>op sequences on files</td></tr>
-<tr><td>test/bbh/super_property_test.clj</td><td>1: random command sequences, 150 trials</td><td>model-based (T76 per the brief)</td><td>stateful: commands through the store, then replay</td></tr>
-<tr><td>test/bbh/sessions_test.clj, test/bbh/workflow_test.clj</td><td>1 each</td><td>-</td><td>choice sequences</td></tr>
+<tr><td>test/varv/props.clj</td><td>shared runner</td><td>T170</td><td>trial budget, PROPS_SCALE, VARV_PROP_SEED replay</td></tr>
+<tr><td>test/varv/input_property_test.clj</td><td>5: spoken handle, typed handle, any text, verb call shapes, elisp string</td><td>T170</td><td>pure, 300 to 500 trials</td></tr>
+<tr><td>test/varv/landing_property_test.clj</td><td>1: random stacks, 4 trials</td><td>T170</td><td>op sequence on real jj, slow</td></tr>
+<tr><td>test/varv/harness_property_test.clj</td><td>6: wf journal fold, torn journal line, mailbox, mailbox across crashes, checkpoint replay, transcript</td><td>T154</td><td>op sequences on files</td></tr>
+<tr><td>test/varv/super_property_test.clj</td><td>1: random command sequences, 150 trials</td><td>model-based (T76 per the brief)</td><td>stateful: commands through the store, then replay</td></tr>
+<tr><td>test/varv/sessions_test.clj, test/varv/workflow_test.clj</td><td>1 each</td><td>-</td><td>choice sequences</td></tr>
 <tr><td>test/agent-shell-test.el line 1581</td><td>1: random inbox rows, 60 trials</td><td>T170</td><td>seeded <code>random</code>, <b>no shrinking</b></td></tr>
 </table>
 <p>That is 15 bb properties and 1 Emacs one. The Bombadil specs (T174) are UI exploration and are out of scope.</p>
 
 <h2>3. The spike</h2>
-<p>All spike files are in /home/engstrand/.local/state/bbh/workflows/20261114-102612-099-investigation/evidence/spike</p>
+<p>All spike files are in /home/engstrand/.local/state/varv/workflows/20261114-102612-099-investigation/evidence/spike</p>
 <ul>
 <li><code>hegel-pipe.c</code> (113 lines): a line-protocol bridge over libhegel. It handles start, next, integer, boolean, collection, span and complete.</li>
 <li><code>hegel.clj</code> (80 lines): a bb client with integer, elements, one-of, tuple, fmap, vector-of, such-that, assume and check.</li>

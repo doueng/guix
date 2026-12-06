@@ -12,7 +12,7 @@
                 :start (gen/choose 0 2)
                 :reports (gen/frequency [[3 (gen/return true)] [1 (gen/return false)]])
                 :shows-shell gen/boolean
-                :window (gen/elements ["bbh" ""])
+                :window (gen/elements ["varv" ""])
                 :shell (gen/elements ["bash" "fish"])))
 
 (def gen-case gen-pane)

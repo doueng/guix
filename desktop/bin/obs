@@ -8,7 +8,7 @@
 ;;   obs host [--since 1d] [--bucket 1h]
 ;;   obs logs                      every log source, its files and whether we may read them
 ;;   obs logs --source S [--since 10m] [--grep RE] [-n 200]
-;;   obs events [--since 1h] [--kind RE] [--thread T] [-n 50]   bbh super's event log
+;;   obs events [--since 1h] [--kind RE] [--thread T] [-n 50]   varv super's event log
 ;;   obs trace [--name RE] [--since 1d] [--slow MS] [-n 20] [--summary] [--id TRACE]
 ;;   obs kills [--since 1w] [--list [-n 50]]   earlyoom's kills by day and label, with memory at the time
 ;;   obs crashes [--since 1w]      Home Shepherd services that crashed or were disabled, per day
@@ -22,6 +22,6 @@
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
-(classpath/add-classpath (str here "/desktop/lib:" here "/desktop/build/bbh/src"))
+(classpath/add-classpath (str here "/desktop/lib:" here "/desktop/build/varv/src"))
 (require '[obs.cli :as cli])
 (apply cli/-main *command-line-args*)

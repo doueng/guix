@@ -9,7 +9,7 @@
 (defn- with-startup []
   (m/new-model [{:label "t" :address nil}]
                {:startup {:label "main" :windows [{:label "emacs" :command ["emacs-project-start"]}
-                                                  {:label "bbh" :command ["emacs-bbh"]}
+                                                  {:label "varv" :command ["emacs-varv"]}
                                                   {:label "shell"}]}}))
 
 (defn- with-view [model session]
@@ -21,8 +21,8 @@
     (is (= "session.create" method))
     (is (= "main" (:label payload)))
     (is (= 3 (count ws)))
-    (is (= "bbh" (:window_label (ws 1))))
-    (is (= ["emacs-bbh"] (get-in ws [1 :layout :block :options :command])))
+    (is (= "varv" (:window_label (ws 1))))
+    (is (= ["emacs-varv"] (get-in ws [1 :layout :block :options :command])))
     (is (= {:exit {:on_completion false}} (get-in ws [2 :layout :block :options])) "no command is a login shell")
     (is (every? #(= {:on_completion false} (get-in % [:layout :block :options :exit])) ws)
         "every startup tab outlives its program, so a reboot's SIGTERM cannot close it (T234)")))
@@ -53,10 +53,10 @@
         bare {:child {:pid 5 :name "bash" :cwd "/home/u/guix"} :foreground {:pid 5 :name "bash"}}
         out (fn [block window proc] (some-> (m/revive model 0 block window proc) second first))
         opts (fn [block window proc] (some-> (out block window proc) (nth 3) :layout :block :options))
-        [_ _ method payload tag] (out "block:b" "bbh" bare)]
+        [_ _ method payload tag] (out "block:b" "varv" bare)]
     (is (= "session.new_split" method) "nothing is typed into the old shell")
-    (is (= {:shell "fish" :command ["emacs-bbh"] :cwd "/home/u/guix" :exit {:on_completion false}} (get-in payload [:layout :block :options])))
-    (is (= "bbh" (get-in payload [:layout :block :label])))
+    (is (= {:shell "fish" :command ["emacs-varv"] :cwd "/home/u/guix" :exit {:on_completion false}} (get-in payload [:layout :block :options])))
+    (is (= "varv" (get-in payload [:layout :block :label])))
     (is (= ["block:b" "horizontal" "after"] ((juxt :anchor_id :direction :side) payload)))
     (is (= :replaced (first tag)))
     (testing "the new block up, the old one closes"
@@ -65,30 +65,30 @@
         (is (nil? (:echo (first (m/rex-response (dissoc m2 :echo) [:ignore] {:error "block not found: block:b (not_found)"}))))
             "a late request for the replaced block shows no error")))
     (testing "a pane that looks bare is looked at again before it is replaced, since Rex may be resuming its program"
-      (let [[_ [[kind ms again]]] (m/revive model 0 "block:b" "bbh" bare false)]
-        (is (= [:after m/revive-recheck-ms [:revive-again 0 "block:b" "bbh"]] [kind ms again]))
-        (let [[_ [[_ _ method payload tag]]] (m/revive-again model 0 "block:b" "bbh")]
+      (let [[_ [[kind ms again]]] (m/revive model 0 "block:b" "varv" bare false)]
+        (is (= [:after m/revive-recheck-ms [:revive-again 0 "block:b" "varv"]] [kind ms again]))
+        (let [[_ [[_ _ method payload tag]]] (m/revive-again model 0 "block:b" "varv")]
           (is (= {:block_id "block:b" :method "program_resume_records"} (select-keys payload [:block_id :method])))
-          (is (= [:revive-records 0 "block:b" "bbh"] tag))
+          (is (= [:revive-records 0 "block:b" "varv"] tag))
           (testing "a program that reported how to resume runs there, even when the pane looks like its shell"
-            (is (= [] (second (m/rex-response model tag {:ok {:records [{:program "bbh" :trusted true}]}})))))
+            (is (= [] (second (m/rex-response model tag {:ok {:records [{:program "varv" :trusted true}]}})))))
           (let [[_ [[_ _ method payload tag]]] (m/rex-response model tag {:ok {:records []}})]
             (is (= "block.method" method))
             (is (= {:block_id "block:b" :method "process"} (select-keys payload [:block_id :method])))
-            (is (= [:revive 0 "block:b" "bbh" true] tag) "with no record, its process decides"))
+            (is (= [:revive 0 "block:b" "varv" true] tag) "with no record, its process decides"))
           (is (= "process" (:method (nth (first (second (m/rex-response model tag {:error "needs API revision 24 (revision_too_low)"}))) 3)))
               "a connection that may not read the records asks the process"))
-        (is (nil? (some-> (m/revive model 0 "block:b" "bbh" {:foreground {:pid 9 :name "pi"} :child {:pid 5 :name "bash"}} true) second first))
+        (is (nil? (some-> (m/revive model 0 "block:b" "varv" {:foreground {:pid 9 :name "pi"} :child {:pid 5 :name "bash"}} true) second first))
             "by then the resumed program runs, and the pane stays")))
     (testing "a running program, or a fish shell tab, is left alone; a bash shell tab becomes fish"
-      (is (nil? (out "block:b" "bbh" {:foreground {:name "emacs"}})))
+      (is (nil? (out "block:b" "varv" {:foreground {:name "emacs"}})))
       (is (nil? (out "block:s" "shell" {:foreground {:name "fish"}})))
       (is (= {:shell "fish" :cwd "/home/u/guix" :exit {:on_completion false}} (opts "block:s" "shell" bare))))
     (testing "a split's bare bash gets fish, a bash started inside fish does not"
       (is (= {:shell "fish" :cwd "/home/u/guix" :exit {:on_completion false}} (opts "block:t" "" bare)))
       (let [nested {:child {:pid 1 :name "fish"} :foreground {:pid 2 :name "bash"}}]
         (is (nil? (out "block:t" "" nested)))
-        (is (nil? (out "block:b" "bbh" nested)))))))
+        (is (nil? (out "block:b" "varv" nested)))))))
 
 (deftest a-lost-connection-retries-and-reattaches-the-session-it-showed
   (let [model (-> (with-startup) (with-view "session:p") (assoc :streams {"block:a" :open}))

@@ -4,7 +4,7 @@
   #:use-module (guix gexp)
   #:use-module (guix packages))
 
-;; Tern (T252), the editor bbh's frontend can be (T258). Built from its
+;; Tern (T252), the editor varv's frontend can be (T258). Built from its
 ;; checkout like snabb: its guix.scm defines the package (a static aarch64
 ;; Zig build that embeds snabb), so the recipe lives with the code.
 (define-public tern (checkout-package "tern" (checkout-dir "TERN_DIR" "editor")))

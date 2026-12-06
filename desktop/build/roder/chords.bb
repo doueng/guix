@@ -94,7 +94,7 @@
    ["Terminal Cmd+Shift+Z sends nothing" "ls:terminal d:lmet d:lsft d:z u:z u:lsft u:lmet" "↓LGui ↓LShift ↑LShift ↑LGui"]
    ["Terminal Cmd+W sends nothing" "ls:terminal d:lmet d:w u:w u:lmet" "↓LGui ↑LGui"]
    ["Terminal Cmd+T sends nothing" "ls:terminal d:lmet d:t u:t u:lmet" "↓LGui ↑LGui"]
-   ["Terminal Cmd+N still sends Ctrl+N for Pi and bbh" "ls:terminal d:lmet d:n u:n u:lmet"
+   ["Terminal Cmd+N still sends Ctrl+N for Pi and varv" "ls:terminal d:lmet d:n u:n u:lmet"
     "↓LGui ↑LGui ↓LCtrl ↓N ↑LCtrl ↑N ↓LGui ↑LGui"]
    ["Cmd held from a terminal through Cmd+U into Chrome sends Ctrl+T" "ls:terminal d:lmet d:u u:u ls:base d:t u:t u:lmet"
     "↓LGui ↓U ↑U ↑LGui ↓LCtrl ↓T ↑LCtrl ↑T ↓LGui ↑LGui"]

@@ -92,7 +92,7 @@
                          :ping {:op :ping :id i}
                          :context {:op :context :ctx (assoc ctx :block-id (str "block:" (mod i 3)))}
                          :invoke {:op :commands/invoke :id i :command :agent/next-blocked}
-                         :say {:op :commands/invoke :id i :command :bbh/say :args {:text "hi"}}
+                         :say {:op :commands/invoke :id i :command :varv/say :args {:text "hi"}}
                          :event {:op :rex/event :event (nth events (mod i (count events))) :server "local"}))
                      ops)))
 
@@ -118,8 +118,8 @@
     (is (str/ends-with? (:leader-file config) "/.config/keybindings/leader.edn") "~ is expanded")
     (is (:term-nav config))
     ;; The guix workspace's tabs, in order, so Super+Return E G match 1 2 3.
-    (is (= ["shell" "bbh" "jjui"] (map :label (get-in config [:startup :windows]))))
-    (is (= ["bbh" "inbox"] (get-in config [:startup :windows 1 :command])) "the bbh tab is the Inbox, in Tern")
+    (is (= ["shell" "varv" "jjui"] (map :label (get-in config [:startup :windows]))))
+    (is (= ["varv" "inbox"] (get-in config [:startup :windows 1 :command])) "the varv tab is the Inbox, in Tern")
     (is (= "skal" (:shell config)) "blocks run skal (T274)")
     (doseq [id [:hints/open :pane/scrollback :pane/search :tab/rename :session/rename :session/last
                 :session/project :clipboard/paste :pane/resize-left]]
@@ -136,7 +136,7 @@
     (is (= (str hypr ":" rexmux.commands/bin-dir) (get env "PATH")))
     (is (= "unix:///tmp/r.sock" (get env "REX_SERVER")))
     (is (not (contains? (sc/spawn-env {} nil hypr) "REX_SERVER")))
-    (doseq [helper ["keyleader" "bbh"]]
+    (doseq [helper ["keyleader" "varv"]]
       (is (= [(str (babashka.fs/path rexmux.commands/bin-dir helper)) "x"] (sc/resolve-argv [helper "x"] env))
           (str helper " resolves to desktop/bin")))
     (is (= ["/bin/sh" "-c"] (sc/resolve-argv ["/bin/sh" "-c"] env)) "a path stays as it is")
@@ -177,14 +177,14 @@
   (let [ctx {:session-id "session:1" :block-id "block:9" :server "far"}
         config {:servers [{:label "local" :address nil} {:label "far" :address "unix:///tmp/far.sock"}]}
         stubs (str (babashka.fs/create-temp-dir {:prefix "rexmux-path"}))
-        _ (doseq [p ["keyleader" "bbh"]]
+        _ (doseq [p ["keyleader" "varv"]]
             (spit (str stubs "/" p) "#!/bin/sh\n") (babashka.fs/set-posix-file-permissions (str stubs "/" p) "rwxr-xr-x"))
         hypr (str stubs ":/run/current-system/profile/bin")]
     (doseq [[command args argv env] [[:pane/term-nav-left {} ["keyleader" "term-nav" "left"]
                                       {"REX_BLOCK" "block:9" "REX_SESSION" "session:1" "TERM_PROGRAM" "rex"}]
                                      [:pane/term-nav-down {} ["keyleader" "term-nav" "down"]
                                       {"REX_BLOCK" "block:9" "REX_SESSION" "session:1" "TERM_PROGRAM" "rex"}]
-                                     [:bbh/say {:text "T12 go on"} ["bbh" "say" "--from" "rex" "T12 go on"] {}]]]
+                                     [:varv/say {:text "T12 go on"} ["varv" "say" "--from" "rex" "T12 go on"] {}]]]
       (let [[spawns reply] (invoke-spawns command args ctx)
             spec (sc/spawn-spec config (first spawns) hypr)]
         (is (= [{:op :spawn :server "far" :argv argv :env env :for 5}] spawns) (str command))
@@ -193,9 +193,9 @@
         (is (= (into [(str stubs "/" (first argv))] (rest argv)) (:argv spec)) "found on the child's PATH, a test's stubs first")
         (is (= (merge env {"PATH" (str hypr ":" rexmux.commands/bin-dir) "REX_SERVER" "unix:///tmp/far.sock"}) (:env spec)))))
     (testing "without stubs, the helpers resolve to desktop/bin, which the compositor's PATH lacks"
-      (let [[[spawn]] (invoke-spawns :bbh/say {:text "hi"} (dissoc ctx :server))
+      (let [[[spawn]] (invoke-spawns :varv/say {:text "hi"} (dissoc ctx :server))
             spec (sc/spawn-spec config spawn "/run/current-system/profile/bin")]
-        (is (= (str (babashka.fs/path rexmux.commands/bin-dir "bbh")) (first (:argv spec))))
+        (is (= (str (babashka.fs/path rexmux.commands/bin-dir "varv")) (first (:argv spec))))
         (is (not (contains? (:env spec) "REX_SERVER")) "the first server, local, has no address")))
     (testing "perform! starts each spawn and passes the rest on"
       (let [started (atom [])
@@ -206,10 +206,10 @@
 (deftest a-spawn-that-throws-answers-its-invoke-with-an-error-and-loses-nothing
   (let [logged (atom [])
         io (assoc io :log #(swap! logged conj %)
-                  :spawn! (fn [_] (throw (java.io.IOException. "Cannot run program \"bbh\"")))
+                  :spawn! (fn [_] (throw (java.io.IOException. "Cannot run program \"varv\"")))
                   :notify (fn [_ _] (throw (java.io.IOException. "Cannot run program \"notify-send\""))))
         steps (numbered [{:op :hello :ctx ctx}
-                         {:op :commands/invoke :id 5 :command :bbh/say :args {:text "T12 go on"} :ctx ctx}
+                         {:op :commands/invoke :id 5 :command :varv/say :args {:text "T12 go on"} :ctx ctx}
                          {:op :ping :id 6}])
         [state window] (reduce (fn [[s acc] m] (let [[s out] (sc/settle! io s #(sc/handle % io m))] [s (into acc out)]))
                                [(sc/initial-state sc/default-config) []] steps)
@@ -222,7 +222,7 @@
     (is (some #(= :pong (:op %)) window) "a later message still arrives")
     (is (= (range 1 (inc (count window))) (map :seq window)) "numbered from 1 without a gap")
     (is (not-any? #(sc/local-ops (:op %)) window))
-    (is (some #(str/includes? % "bbh") @logged) "the failure is logged")))
+    (is (some #(str/includes? % "varv") @logged) "the failure is logged")))
 
 (deftest a-new-worktree-is-an-effect-whose-result-answers-the-invoke
   (let [made (atom [])

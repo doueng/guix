@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Results of /doctor prompt-audit on /home/engstrand/guix, checked against T148, T87 and T155">
-<meta name="bbh-doc" content="T160">
+<meta name="varv-doc" content="T160">
 <title>Claude Code prompt audit of the guix repo</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -36,8 +36,8 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>Bottom line</h2>
 <ul>
 <li>The repo's own instruction files came out clean. The audit found no stale paths, no stale make targets and no dated prompt patterns in AGENTS.md. It proposed no edit to any project file. <i>measured</i></li>
-<li>It reported 4 findings, all in vendored or account-synced files or about scope. Only one comes with an edit: the all-caps CRITICAL line in the synced pdf skill. My pick is to <b>apply nothing</b>. That file is overwritten on each account sync, and bbh sessions never load it. <i>inferred</i></li>
-<li>The audit <b>does not</b> cover the bbh Router or Worker prompts, the pstack and Pi skills, or .agents/skills/guix and verify-bbh-state-machines. It covers only what Claude Code itself loads. T148 and T87 already reviewed those. <i>measured</i> scope, <i>inferred</i> overlap</li>
+<li>It reported 4 findings, all in vendored or account-synced files or about scope. Only one comes with an edit: the all-caps CRITICAL line in the synced pdf skill. My pick is to <b>apply nothing</b>. That file is overwritten on each account sync, and varv sessions never load it. <i>inferred</i></li>
+<li>The audit <b>does not</b> cover the varv Router or Worker prompts, the pstack and Pi skills, or .agents/skills/guix and verify-varv-state-machines. It covers only what Claude Code itself loads. T148 and T87 already reviewed those. <i>measured</i> scope, <i>inferred</i> overlap</li>
 </ul>
 
 <h2>What the feature is</h2>
@@ -55,22 +55,22 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>/home/engstrand/guix/AGENTS.md and /home/engstrand/guix/desktop/pi/agent/AGENTS.md</td><td>Yes</td></tr>
 <tr><td>.claude/skills/typesafe-ai, a link to .agents/skills/typesafe-ai</td><td>Yes, report only (hash-locked in skills-lock.json)</td></tr>
 <tr><td>13 synced skills in ~/.claude/skills/synced</td><td>Yes (they affect all projects)</td></tr>
-<tr><td>bbh Worker and Router prompts: /home/engstrand/.config/bbh/init.clj and /home/engstrand/guix/desktop/build/bbh/src/bbh/super/model.clj</td><td><b>No</b></td></tr>
+<tr><td>varv Worker and Router prompts: /home/engstrand/.config/varv/init.clj and /home/engstrand/guix/desktop/build/varv/src/varv/super/model.clj</td><td><b>No</b></td></tr>
 <tr><td>pstack, herdr, keybindings, librarian, retro and skill-diet in /home/engstrand/guix/desktop/pi/agent/skills</td><td><b>No</b></td></tr>
-<tr><td>.agents/skills/guix and .agents/skills/verify-bbh-state-machines</td><td><b>No</b> (not linked into .claude/skills)</td></tr>
+<tr><td>.agents/skills/guix and .agents/skills/verify-varv-state-machines</td><td><b>No</b> (not linked into .claude/skills)</td></tr>
 </table>
-<p>Why the bbh prompts fall outside: bbh starts Claude Code with <code>--tools ""</code>, <code>--setting-sources ""</code> and its own <code>--system-prompt</code> (/home/engstrand/guix/desktop/build/bbh/src/bbh/claude.clj line 80). bbh then adds AGENTS.md itself (/home/engstrand/guix/desktop/configs/bbh/init.clj line 211). So the root AGENTS.md that bbh Workers read was audited. The ~/.claude skills, however, never reach a bbh session. <i>measured</i> flags, <i>inferred</i> effect</p>
+<p>Why the varv prompts fall outside: varv starts Claude Code with <code>--tools ""</code>, <code>--setting-sources ""</code> and its own <code>--system-prompt</code> (/home/engstrand/guix/desktop/build/varv/src/varv/claude.clj line 80). varv then adds AGENTS.md itself (/home/engstrand/guix/desktop/configs/varv/init.clj line 211). So the root AGENTS.md that varv Workers read was audited. The ~/.claude skills, however, never reach a varv session. <i>measured</i> flags, <i>inferred</i> effect</p>
 
 <h2>Findings and my assessment</h2>
 <table>
 <tr><th>#</th><th>Finding</th><th>Assessment</th><th>Overlap</th></tr>
 <tr><td>1</td><td>~/.claude/skills/synced/&lt;id&gt;/pdf/FORMS.md line 1: <code>**CRITICAL: You MUST complete these steps in order...**</code>. All-caps pressure with no reason given. The audit offers a rewrite.</td>
-<td><b>Agree</b> with the diagnosis (checked: the line is there). Still, I would <b>skip</b> it: the next account sync would overwrite the edit, and bbh Workers never load it. If anything, report it upstream.</td>
+<td><b>Agree</b> with the diagnosis (checked: the line is there). Still, I would <b>skip</b> it: the next account sync would overwrite the edit, and varv Workers never load it. If anything, report it upstream.</td>
 <td>New. T148 noted that Fable 5.2 applies rules literally, but it never looked at ~/.claude.</td></tr>
 <tr><td>2</td><td>skill-creator/references/schemas.md line 312: the example value <code>claude-sonnet-4-20250514</code>, a retired model id</td>
-<td><b>Agree</b>, and it needs no action. It is an example value, not an instruction, in a synced file.</td><td>New. T148's model-id fix (R2c) was about bbh's own models.clj, not this.</td></tr>
+<td><b>Agree</b>, and it needs no action. It is an example value, not an instruction, in a synced file.</td><td>New. T148's model-id fix (R2c) was about varv's own models.clj, not this.</td></tr>
 <tr><td>3</td><td>.agents/skills/typesafe-ai/SKILL.md line 151: "As of Jev 1.14 ...", a claim pinned to a version</td>
-<td><b>Agree</b>, report only. The file is vendored and hash-locked, so a fix has to come upstream.</td><td>Related to T87, which proposed cutting this skill's 660-char description in bbh's skill index. That is still open: the description is unchanged. This is a separate line in the body.</td></tr>
+<td><b>Agree</b>, report only. The file is vendored and hash-locked, so a fix has to come upstream.</td><td>Related to T87, which proposed cutting this skill's 660-char description in varv's skill index. That is still open: the description is unchanged. This is a separate line in the body.</td></tr>
 <tr><td>4</td><td>/home/engstrand/guix/desktop/pi/agent/AGENTS.md line 5 (the audit cites line 3): "do not generate temporary ... Babashka programs" looks like it contradicts the root rule "write scripts in babashka".</td>
 <td><b>Agree, no edit.</b> The rule applies only to Pi's tools, and the audit says the same.</td><td>Already handled. T148 edited this file for the path reason and left this rule alone.</td></tr>
 <tr><td>-</td><td>Root AGENTS.md: all paths and make targets exist, the lint claims hold, and each prohibition gives its reason.</td><td><b>Already handled.</b></td><td>T155 added the HTML rule line. T148 R3 gave the path rule its reason.</td></tr>
@@ -78,7 +78,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2>Gaps the audit leaves, and who covers them</h2>
 <ul>
-<li><b>bbh Worker and Router prompts</b>: T148 checked init.clj and workflow.clj against the Opus 5.5 and Fable 5.2 guides, and R2 to R4 have landed. Its R5 (style rules and the Communicating clearly block) is deferred until Fable Workers run. T87 measured the prompt at about 3,200 tokens, 2.9% of input. Its diet cuts and Finding A (phase principles do not reach Workers) are still open. <i>measured</i> from those runs' answer.md</li>
+<li><b>varv Worker and Router prompts</b>: T148 checked init.clj and workflow.clj against the Opus 5.5 and Fable 5.2 guides, and R2 to R4 have landed. Its R5 (style rules and the Communicating clearly block) is deferred until Fable Workers run. T87 measured the prompt at about 3,200 tokens, 2.9% of input. Its diet cuts and Finding A (phase principles do not reach Workers) are still open. <i>measured</i> from those runs' answer.md</li>
 <li><b>pstack and Pi skills</b>: T148 regex-checked 85 skill files for dated patterns and found none apart from technical-writing line 67. T87 advised against a full pstack diet and proposed slimming herdr. <i>measured</i> in those runs</li>
 <li>Running <code>/doctor prompt-audit &lt;path&gt;</code> on init.clj or a skill folder might audit those with the same guide. I did not try it, because the brief said to ask before improvising. <i>guess</i> that it would add little beyond T148</li>
 </ul>
@@ -87,7 +87,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ol>
 <li><b>Apply nothing</b> (my pick). The project is clean, and the only edit would be overwritten on the next sync.</li>
 <li>Apply finding 1's rewrite to the synced FORMS.md locally, knowing a sync may undo it.</li>
-<li>Also run <code>/doctor prompt-audit</code> with a path, on /home/engstrand/.config/bbh/init.clj and /home/engstrand/guix/desktop/pi/agent/skills. That is one more session of about 10 minutes.</li>
+<li>Also run <code>/doctor prompt-audit</code> with a path, on /home/engstrand/.config/varv/init.clj and /home/engstrand/guix/desktop/pi/agent/skills. That is one more session of about 10 minutes.</li>
 </ol>
 
 <details><summary>Raw audit output (claude -p '/doctor prompt-audit', 59 lines)</summary>
@@ -108,7 +108,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 ## Summary
 
 The project's own instructions have no dated patterns. In the root `AGENTS.md`:
-- **Paths:** every path it names exists (`desktop/stow-home`, `desktop/build/checks/checks.edn`, `desktop/build/doom/doctor-baseline.txt`, `desktop/build/bbh/src/bbh/explainer.clj`, `modules/engstrand/features/agent-control.scm`).
+- **Paths:** every path it names exists (`desktop/stow-home`, `desktop/build/checks/checks.edn`, `desktop/build/doom/doctor-baseline.txt`, `desktop/build/varv/src/varv/explainer.clj`, `modules/engstrand/features/agent-control.scm`).
 - **Make targets:** every target it names is defined in `Makefile` (`lint`, `affected`, `verify`, `doom-check`, `kanata-check`, `switch`, `help`).
 - **Lint claims:** `desktop/build/checks/lint.bb` does reject shell scripts, and it does check that the Makefile, `AGENTS.md` and `checks.edn` agree.
 - **Service list:** `%restartable-services` and the `offload test` and `offload status` commands for `/etc/guix/machines.scm` are defined in `agent-control.scm`.
@@ -151,6 +151,6 @@ There are no changes to project files. One hunk for a user-level file (it affect
 
 Because this skill is synced from your account, the lasting fix is upstream. If you'd rather not keep a local change that a sync will overwrite, skip this hunk; the rest of the configuration needs no changes.
 </pre></details>
-<p>Evidence: /home/engstrand/.local/state/bbh/workflows/20261112-115517-603-investigation/evidence/raw-audit.txt</p>
+<p>Evidence: /home/engstrand/.local/state/varv/workflows/20261112-115517-603-investigation/evidence/raw-audit.txt</p>
 
 </main></body></html>

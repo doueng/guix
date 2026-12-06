@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Jolt vs Babashka on this machine: inventory of bb processes, three spikes, and a no-go verdict">
-<meta name="bbh-doc" content="T241">
+<meta name="varv-doc" content="T241">
 <title>Jolt or Babashka, measured</title>
 <style>
 /* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
@@ -93,17 +93,17 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <p>I counted the bb processes running at 17:20 and sampled each for 30 seconds. There were 21 long-running ones. Memory has two honest numbers. <b>RSS</b> counts every page a process touches, including pages it shares with others. <b>Private</b> memory counts only pages no one else uses; that is what a process really adds.</p>
 <table>
 <tr><th>process</th><th class=r>count</th><th class=r>RSS MB</th><th class=r>private MB</th><th class=r>CPU at idle</th></tr>
-<tr><td>bbh REPL, one per agent session</td><td class=r>4</td><td class=r>432</td><td class=r>228</td><td class=r>2.3%</td></tr>
-<tr><td>bbh acp Worker</td><td class=r>3</td><td class=r>350</td><td class=r>198</td><td class=r>0.8%</td></tr>
-<tr><td>bbh MCP, one per session</td><td class=r>4</td><td class=r>316</td><td class=r>113</td><td class=r>0%</td></tr>
-<tr><td>bbh acp Router</td><td class=r>1</td><td class=r>136</td><td class=r>83</td><td class=r>0.2%</td></tr>
-<tr><td class=red>bbh super serve</td><td class=r>1</td><td class=r>100</td><td class=r>45</td><td class='r red'>18.9%</td></tr>
+<tr><td>varv REPL, one per agent session</td><td class=r>4</td><td class=r>432</td><td class=r>228</td><td class=r>2.3%</td></tr>
+<tr><td>varv acp Worker</td><td class=r>3</td><td class=r>350</td><td class=r>198</td><td class=r>0.8%</td></tr>
+<tr><td>varv MCP, one per session</td><td class=r>4</td><td class=r>316</td><td class=r>113</td><td class=r>0%</td></tr>
+<tr><td>varv acp Router</td><td class=r>1</td><td class=r>136</td><td class=r>83</td><td class=r>0.2%</td></tr>
+<tr><td class=red>varv super serve</td><td class=r>1</td><td class=r>100</td><td class=r>45</td><td class='r red'>18.9%</td></tr>
 <tr><td>brygga attach</td><td class=r>1</td><td class=r>118</td><td class=r>65</td><td class=r>0%</td></tr>
 <tr><td>Dusk</td><td class=r>1</td><td class=r>49</td><td class=r>10</td><td class=r>0%</td></tr>
 <tr><td>hyprkan, keyleader, view, ext-reload, clipboard-history, taildrop</td><td class=r>6</td><td class=r>269</td><td class=r>13</td><td class=r>0.1%</td></tr>
 <tr><td><b>all 21</b></td><td class=r></td><td class=r>1,770</td><td class=r>755</td><td class=r>22%</td></tr>
 </table>
-<p>Memory is 755 MB, and nearly nine tenths of it is bbh. CPU is almost all one process: bbh super serve, at 19% of one core while nothing happens. <span class=dim>measured</span><span class=sn></span><span class=sidenote>Sample from /proc/PID/smaps_rollup and /proc/PID/stat over 30 s. Raw rows: /home/engstrand/.local/state/bbh/workflows/20261126-171141-645-investigation/evidence/measurements.edn</span></p>
+<p>Memory is 755 MB, and nearly nine tenths of it is varv. CPU is almost all one process: varv super serve, at 19% of one core while nothing happens. <span class=dim>measured</span><span class=sn></span><span class=sidenote>Sample from /proc/PID/smaps_rollup and /proc/PID/stat over 30 s. Raw rows: /home/engstrand/.local/state/varv/workflows/20261126-171141-645-investigation/evidence/measurements.edn</span></p>
 <p class=so><b>So:</b> your bb processes cost about 755 MB and a fifth of a core, and the CPU is one process.</p>
 </section>
 
@@ -161,7 +161,7 @@ Jolt hyprkan         → No dependency provides java.net.UnixDomainSocketAddress
 
 <section id=s7>
 <h2>7. Spike two: the super state machine</h2>
-<p>bbh's super-agent keeps its state as events in super.db and rebuilds it by folding each event into a map.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/bbh/src/bbh/super/model.clj, 1,381 lines, and bbh.limits. Copied unchanged into /tmp/jolt-spike/spikes/src.</span> I exported the 19,562 real events since the last snapshot and replayed them on both runtimes. The model loaded in Jolt unchanged. The final states were equal (<code>=</code> on the two EDN dumps). <span class=dim>measured</span></p>
+<p>varv's super-agent keeps its state as events in super.db and rebuilds it by folding each event into a map.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/varv/src/varv/super/model.clj, 1,381 lines, and varv.limits. Copied unchanged into /tmp/jolt-spike/spikes/src.</span> I exported the 19,562 real events since the last snapshot and replayed them on both runtimes. The model loaded in Jolt unchanged. The final states were equal (<code>=</code> on the two EDN dumps). <span class=dim>measured</span></p>
 <table>
 <tr><th></th><th class=r>read EDN</th><th class=r>fold</th><th class=r>peak memory</th></tr>
 <tr><td>bb</td><td class=r>600 ms</td><td class=r>68 ms</td><td class=r>210 MB</td></tr>
@@ -169,7 +169,7 @@ Jolt hyprkan         → No dependency provides java.net.UnixDomainSocketAddress
 <tr><td>Jolt, <code>jolt build</code> binary</td><td class=r>408 ms</td><td class=r>80 ms</td><td class=r>375 MB</td></tr>
 </table>
 <p>Reading is a third faster. Folding is the same, because folding is mostly <code>assoc</code> and <code>update</code>, which are already native in bb. Peak memory roughly doubles. Holding the state afterwards, idle, took 108 MB in bb and 299 MB in the Jolt binary. After a forced garbage collection it was 90 MB against 124 MB: Chez grows its heap freely and gives it back only when asked. <span class=dim>measured</span></p>
-<p class=so><b>So:</b> on real bbh work Jolt gives the same answer at about the same speed, using more memory.</p>
+<p class=so><b>So:</b> on real varv work Jolt gives the same answer at about the same speed, using more memory.</p>
 </section>
 
 <section id=s8>
@@ -209,10 +209,10 @@ Jolt hyprkan         → No dependency provides java.net.UnixDomainSocketAddress
 
 <section id=s11>
 <h2>11. Where your CPU actually goes</h2>
-<p>The one busy process is bbh super serve. Its threads show where the time went:</p>
+<p>The one busy process is varv super serve. Its threads show where the time went:</p>
 <pre class=out><code>Thread-1   405 s of CPU in 55 min    (the 500 ms dispatcher loop)
 Thread-3    14 s</code></pre>
-<p>The dispatcher wakes every 500 ms and reconciles, observes jobs, limits and sessions, and dispatches.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/bbh/src/bbh/super.clj line 910, scan-ms 500 at line 872</span> That costs about 95 ms of CPU per wake. Whether that time is interpretation, which Jolt would speed up, or I/O, map work and process checks, which it would not, is not measured. <span class=dim>inferred</span> make status is similar: 2.2 s wall, of which bb's own CPU is 0.93 s and the rest is child processes. <span class=dim>measured</span></p>
+<p>The dispatcher wakes every 500 ms and reconciles, observes jobs, limits and sessions, and dispatches.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/build/varv/src/varv/super.clj line 910, scan-ms 500 at line 872</span> That costs about 95 ms of CPU per wake. Whether that time is interpretation, which Jolt would speed up, or I/O, map work and process checks, which it would not, is not measured. <span class=dim>inferred</span> make status is similar: 2.2 s wall, of which bb's own CPU is 0.93 s and the rest is child processes. <span class=dim>measured</span></p>
 <p class=so><b>So:</b> the CPU problem is one polling loop, and profiling it is cheaper than changing runtimes.</p>
 </section>
 
@@ -220,7 +220,7 @@ Thread-3    14 s</code></pre>
 <h2>12. What would gain, what would break, and the cost</h2>
 <table>
 <tr><th>part</th><th class=r>lines</th><th>blocks it in Jolt</th><th>gain</th></tr>
-<tr><td>bbh (super, Router, Worker, REPL, MCP)</td><td class=r>9,220</td><td>babashka.ffi SQLite, http-kit web, nREPL middleware, SCI sandbox, SHA-256, java.time formatters, eval speed</td><td>maybe super serve CPU</td></tr>
+<tr><td>varv (super, Router, Worker, REPL, MCP)</td><td class=r>9,220</td><td>babashka.ffi SQLite, http-kit web, nREPL middleware, SCI sandbox, SHA-256, java.time formatters, eval speed</td><td>maybe super serve CPU</td></tr>
 <tr><td>brygga attach and windows</td><td class=r>3,681</td><td>Unix sockets (9 uses); regex filter slower</td><td>none</td></tr>
 <tr><td>Dusk, keyleader, hyprkan</td><td class=r>1,051</td><td>Unix sockets; Dusk's nREPL</td><td>none, they idle</td></tr>
 <tr><td>view, ext-reload</td><td class=r>619</td><td>http-kit server, SHA-256, http-client</td><td>none, they idle</td></tr>
@@ -247,7 +247,7 @@ Thread-3    14 s</code></pre>
 
 <section id=whole>
 <h2>The whole picture</h2>
-<p>bb is a shared native program that interprets your code and runs its libraries natively. Your 21 long-running bb processes cost 755 MB, cheap because they share one binary, and 22% of a core, almost all from one 500 ms loop in bbh super serve. Jolt compiles Clojure to native code through Chez. It builds here from source and runs most of your core Clojure; it gave the same super state from 19,562 real events. But each Jolt process costs 67 MB before doing anything, about ten times bb's start time, more peak memory, and it lacks Unix sockets, digests, formatters, pods and bb's nREPL. A lazy-read difference also hung hyprkan. It wins 4 to 11 times on loops in your own code, but your hot paths are regex, maps and I/O, where it ties or loses. Verdict: no-go; profile the dispatcher instead.</p>
-<p>Where your setup touches each part: bbh (/home/engstrand/guix/desktop/build/bbh), brygga (/home/engstrand/guix/desktop/build/brygga), Dusk (/home/engstrand/guix/desktop/build/dusk), hyprkan and the other scripts (/home/engstrand/guix/desktop/bin). Spike code: /tmp/jolt-spike/spikes and a copy in /home/engstrand/.local/state/bbh/workflows/20261126-171141-645-investigation/evidence/spikes. Earlier looks: /home/engstrand/guix/docs/guix-in-clojure.html and /home/engstrand/guix/docs/rex-client-languages.html</p>
+<p>bb is a shared native program that interprets your code and runs its libraries natively. Your 21 long-running bb processes cost 755 MB, cheap because they share one binary, and 22% of a core, almost all from one 500 ms loop in varv super serve. Jolt compiles Clojure to native code through Chez. It builds here from source and runs most of your core Clojure; it gave the same super state from 19,562 real events. But each Jolt process costs 67 MB before doing anything, about ten times bb's start time, more peak memory, and it lacks Unix sockets, digests, formatters, pods and bb's nREPL. A lazy-read difference also hung hyprkan. It wins 4 to 11 times on loops in your own code, but your hot paths are regex, maps and I/O, where it ties or loses. Verdict: no-go; profile the dispatcher instead.</p>
+<p>Where your setup touches each part: varv (/home/engstrand/guix/desktop/build/varv), brygga (/home/engstrand/guix/desktop/build/brygga), Dusk (/home/engstrand/guix/desktop/build/dusk), hyprkan and the other scripts (/home/engstrand/guix/desktop/bin). Spike code: /tmp/jolt-spike/spikes and a copy in /home/engstrand/.local/state/varv/workflows/20261126-171141-645-investigation/evidence/spikes. Earlier looks: /home/engstrand/guix/docs/guix-in-clojure.html and /home/engstrand/guix/docs/rex-client-languages.html</p>
 </section>
 </article></body></html>

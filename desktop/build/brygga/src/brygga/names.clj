@@ -151,7 +151,7 @@
 
 (defn tab-name
   "The name tab WIN shows: the user's label; a startup tab's label while
-  its own program runs (bbh, pi), since it says more than the program's;
+  its own program runs (varv, pi), since it says more than the program's;
   else the name of the tab's focused pane, from INFO; else the startup label
   or nil, the tab number alone. STARTUP is config.edn's :startup :windows."
   [win info home startup]

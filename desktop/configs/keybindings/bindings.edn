@@ -15,7 +15,7 @@
   {:id "s" :label "Workspaces" :workspace-digits true}
   {:id "a" :label "Applications"
    :entries [{:id "t" :label "Terminal" :chord "Cmd+Return" :command ["~/.local/bin/mux-tab" "1"]}
-             {:id "e" :label "bbh inbox (terminal tab 2)" :chord "Cmd+E" :command ["~/.local/bin/mux-tab" "2"]}
+             {:id "e" :label "varv inbox (terminal tab 2)" :chord "Cmd+E" :command ["~/.local/bin/mux-tab" "2"]}
              {:id "g" :label "jjui (terminal tab 3)" :chord "Cmd+G" :command ["~/.local/bin/mux-tab" "3"]}
              {:id "b" :label "Browser workspace" :chord "Cmd+U" :dispatch ["focus" {:workspace 2}]}
              {:id "c" :label "Open Chrome" :command ["~/.local/bin/chrome-unified"]}
@@ -25,8 +25,8 @@
              {:id "h" :label "Terminal window (Rex)" :chord "Cmd+B" :command ["~/.local/bin/mux-terminal"]}
              {:id "," :label "Edit segel config" :chord "Cmd+," :command ["ghostty" "-e" "tern" "~/.config/segel/init.clj"]}
              {:id "m" :label "Dictate with Hex: hold to talk" :chord "Cmd+M" :tip "Hold Cmd+M and speak; Hex pastes the text when you let go. Run hex for its settings and history."}
-             {:id "M" :label "Agent voice: hold to talk to bbh" :chord "Cmd+Shift+M" :tip "Hold Cmd+Shift+M and speak. Nothing is pasted: the words go to the Router. Start with a thread handle, as in tee twelve, option two, send, to pick or send on that thread instead."}
-             {:id "i" :label "Write to bbh's Router: C-n sends, Esc keeps the draft" :chord "Cmd+I" :command ["~/.local/bin/bbh-popup"]}
+             {:id "M" :label "Agent voice: hold to talk to varv" :chord "Cmd+Shift+M" :tip "Hold Cmd+Shift+M and speak. Nothing is pasted: the words go to the Router. Start with a thread handle, as in tee twelve, option two, send, to pick or send on that thread instead."}
+             {:id "i" :label "Write to varv's Router: C-n sends, Esc keeps the draft" :chord "Cmd+I" :command ["~/.local/bin/varv-popup"]}
              {:id "v" :label "Clipboard history" :chord "Cmd+Ctrl+V / Cmd+Caps+V" :command ["~/.local/bin/clipboard-history" "pick"]}
              {:id "p" :label "Send to phone (Taildrop)" :chord "Cmd+Space o s" :command ["~/.local/bin/taildrop" "send"]}
              {:id "/" :label "This guide" :chord "Cmd+/" :tip "Cmd+/ opens this menu from any window. Type a group name, then an action."}]}

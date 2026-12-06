@@ -1,9 +1,9 @@
 ;; The root helper (T322): the few things the desktop needs root for, done for
 ;; one user only, from the store, so nothing the user can edit runs as root.
 ;;
-;;   - Protect the bbh super controller and the Router from earlyoom: their
+;;   - Protect the varv super controller and the Router from earlyoom: their
 ;;     processes get oom_score_adj -500 (earlyoom's --avoid matches names only,
-;;     and every bbh process is called bb).
+;;     and every varv process is called bb).
 ;;   - Run heavy jobs under a memory cap: a process of the user asks with an
 ;;     empty file REQUESTS/heavy-PID; the helper moves PID into its own child of
 ;;     the heavy cgroup, whose memory.max caps every heavy job together, so a
@@ -74,16 +74,16 @@
 
 (define (protect? argv env)
   "Whether a process with ARGV and ENV, lists of strings, is the controller
-or the Router: bbh super serve, or the Router's bbh acp and Claude Code."
+or the Router: varv super serve, or the Router's varv acp and Claude Code."
   (let ((has (lambda (xs . seq)
                (let loop ((xs xs))
                  (cond ((< (length xs) (length seq)) #f)
                        ((equal? (list-head xs (length seq)) seq) #t)
                        (else (loop (cdr xs))))))))
-    ;; desktop/bin/bbh execs bb -m bbh.main in the same pid, so either form.
+    ;; desktop/bin/varv execs bb -m varv.main in the same pid, so either form.
     (or (and (has argv "super" "serve")
-             (or (member "bbh.main" argv) (any (cut string-suffix? "/bbh" <>) argv)))
-        (and (member "BBH_ROLE=router" env)
+             (or (member "varv.main" argv) (any (cut string-suffix? "/varv" <>) argv)))
+        (and (member "VARV_ROLE=router" env)
              (or (has argv "acp")
                  (any (cut string-contains <> "claude") (list-head argv (min 3 (length argv)))))))))
 

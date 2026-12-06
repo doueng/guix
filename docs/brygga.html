@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="How the brygga terminal works: the Ghostty window, the bb client, brygga-render and the Rex server; startup, keys, output, the status line, agents, Cmd+Space, Guix, processes and recovery.">
-<meta name="bbh-doc" content="T210">
+<meta name="varv-doc" content="T210">
 <title>How Ghostty plus Rex works (brygga)</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -40,14 +40,14 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <nav><details><summary>Contents</summary><ol>
 <li><a href='#short'>In short</a></li><li><a href='#picture'>The big picture</a></li><li><a href='#start'>Cmd+Return to a usable window</a></li>
 <li><a href='#keys'>A keypress</a></li><li><a href='#output'>Output to the screen</a></li><li><a href='#popout'>Pop out a pane</a></li><li><a href='#screen'>Reading the screen: main, tab and pane names, the status line</a></li>
-<li><a href='#agents'>Agent status and bbh</a></li><li><a href='#resume'>Coming back after a restart</a></li><li><a href='#launcher'>Cmd+Space</a></li><li><a href='#guix'>Guix packaging and the MUX switch</a></li>
+<li><a href='#agents'>Agent status and varv</a></li><li><a href='#resume'>Coming back after a restart</a></li><li><a href='#launcher'>Cmd+Space</a></li><li><a href='#guix'>Guix packaging and the MUX switch</a></li>
 <li><a href='#procs'>The processes, and how to see them</a></li><li><a href='#debug'>Debug and recover</a></li><li><a href='#more'>Other Rex docs</a></li></ol></details></nav>
 
 <h2 id='short'>In short</h2>
 <div class='card good'>Your terminal window is a plain <b>Ghostty</b> that only draws. Your shells and agents live in the <b>Rex server</b>, a separate daemon, so closing the window or reloading the client loses nothing. Between the two sit two processes: <b>bb attach</b>, a Babashka program that talks to Rex, reads your keys and decides what to draw, and <b>brygga-render</b>, a small C program on Ghostty's own terminal library that turns each pane's output into cells and composes the window. Herdr is still installed, and <code>make mux MUX=herdr</code> switches back.</div>
 <div class='table'><table><tr><th>Herdr word</th><th>Rex word</th><th>On screen</th></tr>
 <tr><td>workspace</td><td>session (here <code>main</code>)</td><td>left of the tab bar</td></tr>
-<tr><td>tab</td><td>window</td><td><code>[1 shell]  2 bbh  3 pi  4 jjui</code></td></tr>
+<tr><td>tab</td><td>window</td><td><code>[1 shell]  2 varv  3 pi  4 jjui</code></td></tr>
 <tr><td>pane</td><td>block (a pty, Rex's VT and a program)</td><td>a title row like <code>▶ 4c19ab</code></td></tr>
 <tr><td>floating pane</td><td>layer</td><td>framed box over the panes</td></tr></table></div>
 
@@ -68,7 +68,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <text x='36' y='166' font-size='11.5' font-weight='700' fill='#7a4fa0'>sidecar (in-process)</text>
 <text x='36' y='181' font-size='11'>M-x, leader.edn keys</text>
 <text x='36' y='195' font-size='11'>agent status, notify-send</text>
-<text x='36' y='209' font-size='11'>bbh inbox, bbh say</text>
+<text x='36' y='209' font-size='11'>varv inbox, varv say</text>
 <text x='36' y='223' font-size='11'>events connection (attach_all)</text>
 <rect x='214' y='96' width='126' height='148' rx='7' fill='#e4f3ea' stroke='#2e7d4f'/>
 <text x='222' y='113' font-size='12' font-weight='700' fill='#2e7d4f'>brygga-render</text>
@@ -93,7 +93,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <rect x='20' y='350' width='320' height='132' rx='7' fill='#e4f3ea' stroke='#2e7d4f'/>
 <text x='28' y='367' font-size='12' font-weight='700'>session main (ID df5e10)</text>
 <rect x='28' y='376' width='72' height='22' rx='4' fill='#3b4252'/><text x='36' y='391' font-size='11' fill='#fff'>1 shell</text>
-<rect x='106' y='376' width='72' height='22' rx='4' fill='#fff' stroke='#2e7d4f'/><text x='114' y='391' font-size='11'>2 bbh</text>
+<rect x='106' y='376' width='72' height='22' rx='4' fill='#fff' stroke='#2e7d4f'/><text x='114' y='391' font-size='11'>2 varv</text>
 <rect x='184' y='376' width='72' height='22' rx='4' fill='#fff' stroke='#2e7d4f'/><text x='192' y='391' font-size='11'>3 pi</text>
 <rect x='262' y='376' width='70' height='22' rx='4' fill='#fff' stroke='#2e7d4f'/><text x='270' y='391' font-size='11'>4 jjui</text>
 <text x='28' y='414' font-size='11'>tabs are Rex windows; each holds a tiled</text>
@@ -105,12 +105,12 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ul>
 <li><b>Ghostty</b> is started with its own class and an extra config, /home/engstrand/.config/brygga/ghostty, which clears Ghostty's tab and split keys so every key reaches the client. Its only job is to show what brygga-render writes and to send keys and mouse reports back.</li>
 <li><b>bb attach</b> (desktop/build/brygga/src/brygga/) runs straight from the checkout, so an edit needs no build. One thread handles every change in order: keys, Rex replies and events, sidecar messages, renderer lines. After each batch it draws once.</li>
-<li><b>The sidecar</b> is the command layer kept from the retired rexmux window (desktop/build/rexmux/sidecar/), loaded into the same bb process. It owns M-x, the leader keys, agent status and bbh. It follows agent reports over a second control connection of its own, labelled <code>brygga-events</code>, which asks Rex for every event (<code>session.attach_all</code>). Until T225 that was a child process, <code>rex events --all --json</code>, which cost about 20 MB.</li>
+<li><b>The sidecar</b> is the command layer kept from the retired rexmux window (desktop/build/rexmux/sidecar/), loaded into the same bb process. It owns M-x, the leader keys, agent status and varv. It follows agent reports over a second control connection of its own, labelled <code>brygga-events</code>, which asks Rex for every event (<code>session.attach_all</code>). Until T225 that was a child process, <code>rex events --all --json</code>, which cost about 20 MB.</li>
 <li><b>brygga-render</b> (csrc/brygga-render.c, about 860 lines of C) keeps one libghostty-vt terminal per visible pane. bb tells it the layout, the chrome text and the cursor, and it writes only changed cells to Ghostty. Since T225 it re-reads only the rows libghostty marks changed, about a third of the work per frame, and compresses a pane's history after a second without output, so a pane that printed 15 MB holds about 7 MB instead of 71.</li>
 <li><b>Memory.</b> The launcher runs the bb client with <code>-Xmx32m</code>: uncapped, bb's heap grew to its peak and kept it (75 to 110 MB); capped it stays near 32 MB. Measured in /home/engstrand/guix/docs/brygga-lean.html</li>
 <li><b>The Rex server</b> owns sessions, tabs, panes and their programs. bb talks to it over the socket through one control WebSocket (requests, replies, events) and one data WebSocket per visible pane.</li>
 </ul>
-<div class='card'><b>Why two halves?</b> Pane bytes never reach Ghostty itself. Rex's own terminal already answers a program's queries (cursor position, colours), so nothing answers twice. Ghostty's library does the parsing, and Babashka keeps all the logic editable without Rust or Zig. The cost was Kitty graphics inside panes. Since T235 brygga-render passes on the ones with no screen position (an image and its virtual placement, with replies turned off) and resends those in a pane's snapshot, so pictures drawn with Unicode placeholder cells, as bbh's Emacs draws them, show in any tab; images placed at the cursor still do not. The design is in /home/engstrand/guix/docs/rex-client-languages.html (option 1).</div>
+<div class='card'><b>Why two halves?</b> Pane bytes never reach Ghostty itself. Rex's own terminal already answers a program's queries (cursor position, colours), so nothing answers twice. Ghostty's library does the parsing, and Babashka keeps all the logic editable without Rust or Zig. The cost was Kitty graphics inside panes. Since T235 brygga-render passes on the ones with no screen position (an image and its virtual placement, with replies turned off) and resends those in a pane's snapshot, so pictures drawn with Unicode placeholder cells, as varv's Emacs draws them, show in any tab; images placed at the cursor still do not. The design is in /home/engstrand/guix/docs/rex-client-languages.html (option 1).</div>
 
 <h2 id='start'>Cmd+Return to a usable window</h2>
 <ol>
@@ -121,7 +121,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>bb starts.</b> It reads /home/engstrand/.config/brygga/config.edn (servers, shell <code>skal</code>, leader file, startup tabs) and starts brygga-render as a child. brygga-render switches Ghostty to the alternate screen, turns on mouse reports, bracketed paste and the Kitty keyboard protocol, and reports the size.</li>
 <li><b>Server.</b> The socket is $XDG_RUNTIME_DIR/rex/server.sock. If it is missing, or a connection fails, bb runs <code>rex server start</code>. That command does nothing when a server already runs, and it replaces a socket a dead server left. The server is a daemon, so it outlives the window, as Herdr's does.</li>
 <li><b>Connect.</b> bb opens the control WebSocket, says hello as client <code>brygga</code> and gets a welcome with its client ID. It registers its keymap and its commands, so <code>rex -C brygga do …</code> works, and asks for the session list.</li>
-<li><b>Pick the session.</b> If <code>main</code> exists, bb attaches to it. If not, bb creates it from <code>:startup</code>: three tabs in ~/guix, <code>shell</code> (skal), <code>bbh</code> (<code>bbh inbox</code>, the Inbox in Tern) and <code>jjui</code>, each a Rex block running its program, which Rex starts directly; a tab without one runs skal. Then it focuses tab 1.</li>
+<li><b>Pick the session.</b> If <code>main</code> exists, bb attaches to it. If not, bb creates it from <code>:startup</code>: three tabs in ~/guix, <code>shell</code> (skal), <code>varv</code> (<code>varv inbox</code>, the Inbox in Tern) and <code>jjui</code>, each a Rex block running its program, which Rex starts directly; a tab without one runs skal. Then it focuses tab 1.</li>
 <li><b>Revive after a reboot.</b> When Rex restarts, it brings each pane back as your login shell, bash, without its program. For the startup session, bb asks each pane what runs in it. A bare shell gets a new block beside it running the configured shell (skal), or the tab's program (<code>pi --continue</code> for pi), with the same label and directory. Then the bare shell's block closes. Nothing is typed into the old shell, so no exec line shows (T210). The echo line says <code>restored tab pi</code>.</li>
 <li><b>Streams and sizes.</b> For each visible pane, bb asks Rex for a data ticket (<code>data.connect</code>) and opens a data WebSocket. It takes ownership of the pane's size and tells Rex its size in cells, so programs lay out for the space they have. The first frame shows a snapshot of each pane.</li>
 </ol>
@@ -160,7 +160,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ul>
 <li><b>Hyprland keeps the Cmd chords</b> for the desktop. Alt+Space is routed per window class by leader.edn's <code>:apps</code>: for <code>dev.engstrand.Rex</code> it is <code>:pass</code>, so Hyprland sends Alt+Space on to the window. In most other windows it opens the launcher.</li>
 <li><b>Ghostty keeps</b> Ctrl+Shift+C and V, Shift+Insert, font size (Ctrl+= and Ctrl+-) and config reload (Ctrl+Shift+Alt+R). Cmd+Left and Cmd+Right become Ctrl+A and Ctrl+E. Everything else goes through the Kitty keyboard protocol, so chords such as Ctrl+Enter or Alt+Space arrive whole.</li>
-<li><b>Alt+Space is the only prefix</b> (T208). It starts a sequence from leader.edn: <code>w v</code> splits right, <code>t r</code> renames the tab, <code>u</code> jumps to the next blocked agent, <code>i</code> opens the bbh inbox, <code>Space</code> opens M-x, and so on. Which-key lists what can follow, and Escape or Ctrl+G cancels. <b>Ctrl+b is not a prefix here</b>: it reaches fish or Emacs. Alt+x also opens M-x.</li>
+<li><b>Alt+Space is the only prefix</b> (T208). It starts a sequence from leader.edn: <code>w v</code> splits right, <code>t r</code> renames the tab, <code>u</code> jumps to the next blocked agent, <code>i</code> opens the varv inbox, <code>Space</code> opens M-x, and so on. Which-key lists what can follow, and Escape or Ctrl+G cancels. <b>Ctrl+b is not a prefix here</b>: it reaches fish or Emacs. Alt+x also opens M-x.</li>
 <li><b>Bare Ctrl+h/j/k/l</b> go through keyleader's term-nav. Vim, Emacs, pi and fzf keep the keys they use, and otherwise focus moves to the neighbouring pane.</li>
 <li><b>Everything else</b> is sent to Rex as <code>client.key</code> for the focused pane. Rex encodes it for that program's keyboard mode and writes it to the pane. Typing also leaves scrollback and clears a mouse selection.</li>
 <li><b>Mouse.</b> A click focuses a pane. A program that asked for mouse reports, such as Vim or jjui, gets them. Otherwise a drag selects and copies, the wheel scrolls into history, and a middle click pastes. Hold Shift to use Ghostty's own selection instead.</li>
@@ -219,7 +219,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2 id='screen'>Reading the screen</h2>
 <p>A sketch of the window with two panes. The lines are as wide as the real ones, so on a phone it scrolls sideways.</p>
-<div class='scr'><div class='r bar'><span class='n'>A</span><b> main │</b><span class='act'> [1 guix]</span>  2 bbh   3 pi   4 jjui </div><div class='r'><span class='n'>B</span><span class='foc'>▶ fish ~/guix ─────</span><span class='ttl'>│─ emacs ~/guix ● bbh</span></div><div class='r'><span class='g'></span>~/guix&gt; jj st      │ (bbh inbox)</div><div class='r'><span class='n'>C</span>Working copy (@) … │</div><div class='r'><span class='g'></span>~/guix&gt; █          │</div><div class='r st'><span class='n'>D</span> fish ~/guix │ agents 1 │ blocked 0 │ attention 0 </div><div class='r'><span class='n'>E</span>Copied 42 characters</div></div>
+<div class='scr'><div class='r bar'><span class='n'>A</span><b> main │</b><span class='act'> [1 guix]</span>  2 varv   3 pi   4 jjui </div><div class='r'><span class='n'>B</span><span class='foc'>▶ fish ~/guix ─────</span><span class='ttl'>│─ emacs ~/guix ● varv</span></div><div class='r'><span class='g'></span>~/guix&gt; jj st      │ (varv inbox)</div><div class='r'><span class='n'>C</span>Working copy (@) … │</div><div class='r'><span class='g'></span>~/guix&gt; █          │</div><div class='r st'><span class='n'>D</span> fish ~/guix │ agents 1 │ blocked 0 │ attention 0 </div><div class='r'><span class='n'>E</span>Copied 42 characters</div></div>
 <div class='table'><table><tr><th></th><th>What it is</th></tr>
 <tr><td>A</td><td><b>Tab bar.</b> <code>main</code> is the Rex session's label, from <code>:startup :label</code> in config.edn. A session without a label shows its place in the session list, as <code>session 2</code>. Then the tabs, numbered and named, with the active one in brackets. Each tab names itself from its focused pane, as below, unless you named it. Cmd+Return, E and G pick 1 to 3.</td></tr>
 <tr><td>B</td><td><b>Pane title rows.</b> <code>▶</code> marks the focused pane, and <code>─</code> marks the others. Then what runs in the pane and its directory, <code>fish ~/guix</code>, with <code>~</code> for home and only the last two parts of a deep one (<code>…/src/app</code>); an ssh pane shows <code>ssh</code> and the host. <code>…</code> means Rex has not answered yet. An agent's pane adds its state icon and app: <code>●</code> working, <code>○</code> idle, <code>✓</code> done, <code>!</code> blocked (in red), <code>✗</code> error. Dividers <code>│</code> separate tiled panes, and floating layers get a full frame.</td></tr>
@@ -232,32 +232,32 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ol>
 <li><b>Where the facts come from.</b> When a session is shown, bb asks Rex about each of its panes: <code>block.method process</code> (the foreground program and its directory), <code>title</code> (the OSC 0 or 2 title a program set) and <code>pwd</code> (the directory a shell reported with OSC 7). After that Rex's events keep them current on the same connection: <code>process_changed</code> when a program starts or ends or the shell changes directory, <code>title_changed</code> and <code>pwd_changed</code>. Nothing polls.</li>
 <li><b>The name.</b> A shell (fish, bash, zsh) is named by its directory's last part, <code>~</code> at home: <code>guix</code>. ssh is named by the host in the title the far side sets, else <code>ssh</code>. Any other program by its own name, cleaned up: <code>.emacs-31.1-real</code> reads <code>emacs</code>, <code>-fish</code> <code>fish</code>, emacsclient <code>emacs</code>. A script run by node, python or bb is named by the script, the app its agent reports (OSC 7501), or the command fish put in the title. Names are cut to 16 characters.</li>
-<li><b>Startup tabs.</b> <code>bbh</code>, <code>pi</code> and <code>jjui</code> keep their config.edn label while their program runs, since <code>bbh</code> says more than <code>emacs</code>. Quit the program and the tab takes the shell's directory. The <code>shell</code> tab runs no program, so it always shows its directory. The labels stay in Rex, because a revive after a reboot finds the tabs by them.</li>
+<li><b>Startup tabs.</b> <code>varv</code>, <code>pi</code> and <code>jjui</code> keep their config.edn label while their program runs, since <code>varv</code> says more than <code>emacs</code>. Quit the program and the tab takes the shell's directory. The <code>shell</code> tab runs no program, so it always shows its directory. The labels stay in Rex, because a revive after a reboot finds the tabs by them.</li>
 <li><b>Your name wins.</b> Alt+Space t r names the tab by hand; that name stays whatever runs, until you rename it with an empty name, which hands the tab back to its pane. Rex's own default label, <code>Window</code> and 8 hex digits, counts as no name.</li>
 </ol>
 
-<h2 id='agents'>Agent status and bbh</h2>
+<h2 id='agents'>Agent status and varv</h2>
 <ol>
-<li><b>Reporting.</b> A program reports its state by printing OSC 7501 into its own terminal. For example, the bbh agent shell in Emacs prints <code>ESC ]7501;state=working:app=bbh ESC \</code> (desktop/configs/doom/agent-shell.el). Rex stores the record on that block.</li>
+<li><b>Reporting.</b> A program reports its state by printing OSC 7501 into its own terminal. For example, the varv agent shell in Emacs prints <code>ESC ]7501;state=working:app=varv ESC \</code> (desktop/configs/doom/agent-shell.el). Rex stores the record on that block.</li>
 <li><b>Following.</b> The sidecar reads every Rex event through <code>rex events --all --json</code>. When it starts, it also loads every record Rex already holds, so it agrees with Rex from the start. It ranks blocks blocked first, then error, then unseen done, and sends the list to the model. That list is what you see in the titles and the status line.</li>
-<li><b>Notifications.</b> When an agent first becomes blocked, fails or finishes, the sidecar runs <code>notify-send --app-name=brygga</code>, for example <i>bbh needs you</i>. bbh's own notifications focus this window when the source is a pane, since they match the class <code>dev.engstrand.Rex</code> (bbh/super/notify.clj).</li>
+<li><b>Notifications.</b> When an agent first becomes blocked, fails or finishes, the sidecar runs <code>notify-send --app-name=brygga</code>, for example <i>varv needs you</i>. varv's own notifications focus this window when the source is a pane, since they match the class <code>dev.engstrand.Rex</code> (varv/super/notify.clj).</li>
 <li><b>Getting there.</b> Alt+Space u focuses the next blocked agent, and Alt+Space U the next one wanting attention. Focusing a finished agent marks it seen.</li>
-<li><b>bbh from the window.</b> Alt+Space i floats <code>bbh inbox</code> over the panes, and the layer closes when it exits. M-x <i>bbh: tell the Router, or a thread as T12 …</i> runs <code>bbh say --from rex TEXT</code>, which goes to the thread the text names, else to the Router. The <code>bbh</code> tab runs emacs-bbh, which is <code>emacsclient -s bbh-super -t</code>.</li>
+<li><b>varv from the window.</b> Alt+Space i floats <code>varv inbox</code> over the panes, and the layer closes when it exits. M-x <i>varv: tell the Router, or a thread as T12 …</i> runs <code>varv say --from rex TEXT</code>, which goes to the thread the text names, else to the Router. The <code>varv</code> tab runs emacs-varv, which is <code>emacsclient -s varv-super -t</code>.</li>
 </ol>
 
 <h2 id='resume'>Coming back after a restart (program resume, T234)</h2>
-<p>Rex keeps your sessions, tabs and panes across a server restart or a reboot. On its own it brings each pane back as a shell in that pane's directory. Rex 0.1.0-preview.25 adds <b>program resume</b> (OSC 7577), which lets a pane's program come back too: Pi on the same conversation, jjui, emacs-bbh, ssh to the same host.</p>
+<p>Rex keeps your sessions, tabs and panes across a server restart or a reboot. On its own it brings each pane back as a shell in that pane's directory. Rex 0.1.0-preview.25 adds <b>program resume</b> (OSC 7577), which lets a pane's program come back too: Pi on the same conversation, jjui, emacs-varv, ssh to the same host.</p>
 <ol>
 <li><b>Rex hands each pane a secret.</b> The first process in a pane gets a random token in <code>OSC7577_TOKEN</code>. Each launcher and extension below takes the token out of its environment, so no child process, such as an agent's tool, can report.</li>
 <li><b>The program reports how to restart it.</b> It prints <code>ESC ]7577;pid=P:time=T:argv=B64,B64…:cwd=B64:mac=M ESC \</code> into its own pane. <code>argv</code> is the command and <code>cwd</code> the directory, each base64. <code>mac</code> is the SHA-256 of the body and the token. Rex keeps the record while process P lives, and drops it when P exits. That is why a Pi or ssh you quit is not brought back.</li>
 <li><b>A trust rule must match.</b> After a restart, Rex runs a record's command again only when a rule in <code>~/.config/rex/init.lua</code> trusts it, and only when P's program name matched the command's when it reported. Otherwise the pane is a plain shell in its directory. The rules live in desktop/configs/rex/init.lua, which make refresh links into place.</li>
 <li><b>Rex restores the pane.</b> It starts the account's login shell (bash) in the pane's directory, and that shell runs the command. bash reads <code>~/.local/bin</code> from its profile, so it finds the same launchers fish does (modules/engstrand/features/shell.scm).</li>
-<li><b>The client makes it whole.</b> brygga looks at each restored pane. A startup tab left a bare shell gets its <code>:command</code> again, so the bbh tab runs <code>bbh inbox</code> again if Tern had not reported yet, and a startup tab whose program's state is gone runs that program fresh. Any other bare pane gets fish in place of bash. It waits 2.5 s and looks again before it replaces a pane, since a resumed program starts only at the login shell's first prompt. With API revision 24 it also reads the pane's resume records (<code>block.method program_resume_records</code>). Over an older connection, the pane's process decides (brygga/model.clj <code>revive</code>).</li>
+<li><b>The client makes it whole.</b> brygga looks at each restored pane. A startup tab left a bare shell gets its <code>:command</code> again, so the varv tab runs <code>varv inbox</code> again if Tern had not reported yet, and a startup tab whose program's state is gone runs that program fresh. Any other bare pane gets fish in place of bash. It waits 2.5 s and looks again before it replaces a pane, since a resumed program starts only at the login shell's first prompt. With API revision 24 it also reads the pane's resume records (<code>block.method program_resume_records</code>). Over an older connection, the pane's process decides (brygga/model.clj <code>revive</code>).</li>
 </ol>
 <div class='table'><table><tr><th>Program</th><th>Who reports</th><th>Comes back as</th><th>If its state is gone</th></tr>
 <tr><td>Pi</td><td>desktop/pi/agent/extensions/rex-resume.ts, at each session's start and each turn's end</td><td><code>pi --session FILE</code> in the session's directory, or <code>pi</code> before the session has a file</td><td>A plain shell in Pi's directory.</td></tr>
-<tr><td>emacs-bbh and other bbh conversations in Emacs</td><td>desktop/configs/doom/agent-shell.el, once the conversation is saved</td><td><code>emacs --bbh-resume DIR</code>, the same conversation</td><td>Emacs prints that it is gone and exits, back to the shell.</td></tr>
-<tr><td>bbh inbox (the bbh tab, Alt+Space i, or typed)</td><td>bbh.super.pane, through desktop/lib/resume.clj, as it execs Tern under the name bbh (or, with the emacs frontend, a frame on the bbh-super daemon)</td><td><code>bbh inbox</code>, Tern on the Inbox again. The Router and the Workers kept running in the bbh host, and T233 pauses and resumes them.</td><td>A plain shell</td></tr>
+<tr><td>emacs-varv and other varv conversations in Emacs</td><td>desktop/configs/doom/agent-shell.el, once the conversation is saved</td><td><code>emacs --varv-resume DIR</code>, the same conversation</td><td>Emacs prints that it is gone and exits, back to the shell.</td></tr>
+<tr><td>varv inbox (the varv tab, Alt+Space i, or typed)</td><td>varv.super.pane, through desktop/lib/resume.clj, as it execs Tern under the name varv (or, with the emacs frontend, a frame on the varv-super daemon)</td><td><code>varv inbox</code>, Tern on the Inbox again. The Router and the Workers kept running in the varv host, and T233 pauses and resumes them.</td><td>A plain shell</td></tr>
 <tr><td>jjui</td><td>desktop/bin/jjui</td><td><code>jjui</code> in its directory</td><td>A plain shell</td></tr>
 <tr><td>ssh HOST</td><td>fish's ssh function runs desktop/bin/rex-ssh, for an interactive login only</td><td><code>rex-ssh HOST</code>, to the hosts init.lua lists</td><td>A quit ssh is not brought back</td></tr>
 <tr><td>Neovim</td><td>desktop/configs/nvim/lua/rex-resume.lua, on :mksession</td><td><code>nvim -S SESSION</code></td><td>A plain shell</td></tr>
@@ -282,7 +282,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td><code>ghostty</code> 1.4.0</td><td>the window, same file</td></tr>
 <tr><td>bb client and sidecar</td><td>not packaged: run from /home/engstrand/guix/desktop/build/brygga by the launcher</td></tr>
 <tr><td>configs</td><td>desktop/configs/brygga/, which <code>make refresh</code> links to ~/.config/brygga/</td></tr></table></div>
-<p><b>The only multiplexer.</b> Since T236 brygga is the only terminal multiplexer: Herdr and the rexmux window are gone, and there is no switch. feature-familiar-terminal-mux (modules/engstrand/features/terminal-mux.scm) installs the packages above. Hyprland's keys.lua, mux-terminal, mux-tab, the palette and bbh's notify find the window by its class, <code>dev.engstrand.Rex</code>.</p>
+<p><b>The only multiplexer.</b> Since T236 brygga is the only terminal multiplexer: Herdr and the rexmux window are gone, and there is no switch. feature-familiar-terminal-mux (modules/engstrand/features/terminal-mux.scm) installs the packages above. Hyprland's keys.lua, mux-terminal, mux-tab, the palette and varv's notify find the window by its class, <code>dev.engstrand.Rex</code>.</p>
 <pre><code>guix home roll-back        # the Home generation from before T236, with Herdr
 jj new last-herdr          # the last commit that has Herdr</code></pre>
 
@@ -296,7 +296,7 @@ jj new last-herdr          # the last commit that has Herdr</code></pre>
 9025   ├ -fish          the startup tabs' shells
 9039   ├ -fish
 9042   └ -fish
-9195       └ emacsclient -s bbh-super -t --eval (eng/bbh-inbox)</code></pre>
+9195       └ emacsclient -s varv-super -t --eval (eng/varv-inbox)</code></pre>
 <div class='table'><table><tr><th>To see</th><th>Run</th></tr>
 <tr><td>the window and its processes</td><td><code>ps -eo pid,ppid,etime,args | rg 'dev.engstrand|brygga|brygga-render|rex '</code></td></tr>
 <tr><td>the server, its version and log path</td><td><code>rex server status</code></td></tr>

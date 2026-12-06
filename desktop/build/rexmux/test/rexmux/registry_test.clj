@@ -137,7 +137,7 @@
       (is (= :session/switch (:alias (by-keys ["alt+space" "."]))))
       (is (= :session/switch (:alias (by-keys ["alt+space" "tab" "."])))))
     (testing "what Rex's Ctrl+b keys did has an Alt+Space sequence"
-      (doseq [[ks id] [[["u"] :agent/next-blocked] [["shift+u"] :agent/next-attention] [["i"] :bbh/inbox]
+      (doseq [[ks id] [[["u"] :agent/next-blocked] [["shift+u"] :agent/next-attention] [["i"] :varv/inbox]
                        [["?"] :mx/describe-command] [["e"] :pane/scrollback] [["s" "b"] :pane/search]
                        [["s" "l"] :hints/open] [["w" "w"] :pane/next] [["w" "shift+l"] :pane/resize-right]
                        [["o" "g"] :layer/jjui] [["p" "p"] :session/project] [["tab" "`"] :session/last]

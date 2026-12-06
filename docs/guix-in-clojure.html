@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Jolt and other Clojure dialects measured on Asahi, a map of Guix&#39;s parts, four porting levels with effort and risk, and a recommendation backed by a working Babashka store-protocol spike.">
-<meta name="bbh-doc" content="T201">
+<meta name="varv-doc" content="T201">
 <title>Guix in Clojure: what it would take</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -32,7 +32,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h1>Guix in Clojure: what it would take</h1>
 
 <p class=sub>T201 · W243 · 2026-11-17 · each claim tagged <span class='tag measured'>measured</span>, <span class='tag inferred'>inferred</span> or <span class='tag guess'>guess</span>. The spikes ran on this M1 (aarch64, Asahi, Guix), outside the repo. Scripts are in the evidence directory, listed at the end.</p>
-<nav><a href='#answer'>Answer</a><a href='#jolt'>Jolt</a><a href='#dialects'>Other dialects</a><a href='#guix'>Guix's parts</a><a href='#spikes'>Spikes</a><a href='#levels'>Levels</a><a href='#course'>Course and bbh</a><a href='#rec'>Recommendation</a></nav>
+<nav><a href='#answer'>Answer</a><a href='#jolt'>Jolt</a><a href='#dialects'>Other dialects</a><a href='#guix'>Guix's parts</a><a href='#spikes'>Spikes</a><a href='#levels'>Levels</a><a href='#course'>Course and varv</a><a href='#rec'>Recommendation</a></nav>
 
 <h2 id=answer>Answer</h2>
 <div class='card good'><b>Build level 1 in Babashka, with a small amount of level 2. Leave the daemon, the bootstrap and the 33k packages to Guix.</b> A Clojure front end that talks to the real <code>guix-daemon</code> took about 100 lines here. It wrote a <code>.drv</code>, the daemon accepted it and built it, and the output landed at the store path the Clojure code had computed <span class='tag measured'>measured</span>. From there your derivations can depend on any <code>.drv</code> Guix produces, so you keep all of Guix's packages and substitutes. You'd be writing glue in Clojure, not running a fork.</div>
@@ -57,7 +57,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2 id=dialects>Other dialects</h2>
 <div class=table><table>
 <tr><th>Option</th><th>Fit for a Guix port</th></tr>
-<tr><td><b>Babashka / SCI</b></td><td>Already your stack (bbh, wf, scripts). Starts in 0.01 s. Has the JDK classes Guix needs: Unix sockets, MessageDigest, ProcessBuilder, threads. The store client spike ran unchanged <span class='tag measured'>measured</span>. Drawbacks: the interpreter is slow for heavy computation, you can't add reader macros, and the Guix package is a prebuilt GraalVM binary (modules/engstrand/packages/babashka.scm), so bb can't be a from-source builder input <span class='tag measured'>measured</span>. SCI is the interpreter inside bb, so you could embed it in a JVM daemon to evaluate configs <span class='tag inferred'>inferred</span></td></tr>
+<tr><td><b>Babashka / SCI</b></td><td>Already your stack (varv, wf, scripts). Starts in 0.01 s. Has the JDK classes Guix needs: Unix sockets, MessageDigest, ProcessBuilder, threads. The store client spike ran unchanged <span class='tag measured'>measured</span>. Drawbacks: the interpreter is slow for heavy computation, you can't add reader macros, and the Guix package is a prebuilt GraalVM binary (modules/engstrand/packages/babashka.scm), so bb can't be a from-source builder input <span class='tag measured'>measured</span>. SCI is the interpreter inside bb, so you could embed it in a JVM daemon to evaluate configs <span class='tag inferred'>inferred</span></td></tr>
 <tr><td><b>Clojure on the JVM</b></td><td>The most complete, and OpenJDK 25 is built from source in Guix. Startup 0.26–0.9 s <span class='tag measured'>measured</span>. Fine for a long-running service such as a daemon or a build coordinator. Too slow for a CLI you run many times. A daemon would need the FFM API for namespaces, chroot, setuid and mounts <span class='tag inferred'>inferred</span></td></tr>
 <tr><td><b>Jank</b></td><td>Clojure on C++/LLVM. Not in Guix <span class='tag measured'>measured</span>, alpha, and pulls in all of LLVM <span class='tag inferred'>inferred</span>. Not a near-term base</td></tr>
 <tr><td><b>ClojureCLR</b></td><td>Needs .NET, which Guix supports poorly (Mono only) <span class='tag inferred'>inferred</span>. No</td></tr>
@@ -106,7 +106,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <p><b>What:</b> a <code>guix.store</code> library (RPCs including <code>add-to-store</code> with nar streaming, <code>build-things</code>, <code>query-path-info</code>, GC roots), <code>guix.drv</code> (ATerm read/write, hashing modulo inputs, fixed outputs), <code>guix.nar</code> and <code>guix.base32</code>. About 600–900 lines. The course's reference has the same parts in 578 lines of Guile (store 207, derivation 226, nar 145) <span class='tag measured'>measured</span>.<br>
 <b>Reusing Guix:</b> get a package's .drv from <code>guix build -d hello</code> (or read Guix's .drv files) and list it as an input. Your derivations then sit on top of the whole collection and its substitutes <span class='tag inferred'>inferred</span>.<br>
 <b>Risks:</b> protocol drift (low: it's at 0x164 and keeps backwards compatibility). Builder code is whatever you can run in the sandbox, which today means bash, Guile, or a binary you copy into the store.<br>
-<b>Gain:</b> scripting the store from bbh/wf at bb speed, inspecting the store and deps graph from your REPL, and an understanding of Guix's core that you can test.</p></div>
+<b>Gain:</b> scripting the store from varv/wf at bb speed, inspecting the store and deps graph from your REPL, and an understanding of Guix's core that you can test.</p></div>
 
 <div class='card'><h3>Level 2: a Clojure package and service DSL</h3>
 <p><b>2a, compile to Guix Scheme:</b> EDN or Clojure macros print <code>(package …)</code> and <code>(service …)</code> forms into a channel module, and Guix does everything else. Gexps go across as quoted Guile forms. A few weeks gets a subset that covers your 54 modules in modules/engstrand <span class='tag measured'>measured</span>/<span class='tag guess'>guess</span>. Risks: two languages per bug, errors point at generated Scheme, and every Guix service record needs a mapping. The gain is small, since Guix's Scheme <em>is</em> already a Lisp DSL.<br>
@@ -118,10 +118,10 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <div class='card bad'><h3>Level 4: translating the package collection</h3>
 <p>32,957 packages. The forms translate mechanically, but phases and snippets are Guile that runs in builds, and the bootstrap (commencement.scm) is Guile all the way down. Guix gets many commits a day <span class='tag guess'>guess</span>, so the translation is stale within a week unless you re-run it on a schedule. And it still wouldn't give you substitutes unless the .drvs come out identical. Not worth doing.</p></div>
 
-<h2 id=course>How it relates to the course and bbh</h2>
+<h2 id=course>How it relates to the course and varv</h2>
 <ul>
 <li><b>Course (T191, /home/engstrand/projects/build-your-own-guix):</b> its tester only runs <code>./byog</code> as a process, so stages 01–11 and 13–17 work in any language (README) <span class='tag measured'>measured</span>. Stages 12 (package language) and 18 (gexp) need a Lisp, and Clojure is one. <b>A Clojure track of the course is level 1 plus a toy level 2</b>, and stages 01–07 already check against real Guix values. That's the natural home for this work.</li>
-<li><b>bbh/Babashka:</b> level 1 as a bb library drops straight into bbh. For example, wf could query <code>query-path-info</code>/references, check a revision's derivation without <code>guix repl</code>, or build ad-hoc derivations <span class='tag inferred'>inferred</span>. The spike code is already bb.</li>
+<li><b>varv/Babashka:</b> level 1 as a bb library drops straight into varv. For example, wf could query <code>query-path-info</code>/references, check a revision's derivation without <code>guix repl</code>, or build ad-hoc derivations <span class='tag inferred'>inferred</span>. The spike code is already bb.</li>
 <li><b>Your Guix config:</b> keep it in Scheme. Level 2a only pays off if a Clojure DSL removes real pain, and nothing in this investigation showed that pain <span class='tag guess'>guess</span>.</li>
 </ul>
 
@@ -135,7 +135,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2>Evidence</h2>
 <ul class=cite>
-<li>Spike scripts and logs: /home/engstrand/.local/state/bbh/workflows/20261117-145041-211-investigation/evidence/spikes</li>
+<li>Spike scripts and logs: /home/engstrand/.local/state/varv/workflows/20261117-145041-211-investigation/evidence/spikes</li>
 <li>Jolt checkout: /home/engstrand/.cache/checkouts/github.com/jolt-lang/jolt (README.md, llms.txt, Makefile, host/chez/provision-chez.sh, stdlib/jolt/socket.clj)</li>
 <li>Jolt build tree: /tmp/jolt-spike/jolt, patched Chez at /tmp/jolt-spike/local/chezscheme-10.4.1</li>
 <li>Guix modules: /gnu/store/agjym83nqgwcvwa46a1wl5lizsyp2bph-guix-704ad8ced-modules/share/guile/site/3.0/guix/remote-procedures.scm and store.scm</li>

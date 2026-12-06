@@ -4,7 +4,7 @@
 
     <dir>/adapter <skill-dir> <prompt> <out-dir> <work-dir>
 
-`<skill-dir>` is the version's skill folder, or "" for the no-skill version. Use the model in `$EVAL_MODEL` (set by `run --model`). For bbh, copy [../adapters/bbh](../adapters/bbh). Otherwise copy the adapter from an earlier eval when you have one; otherwise write it from the agent's `--help` and the output you see when you run it, since flags and formats change between versions.
+`<skill-dir>` is the version's skill folder, or "" for the no-skill version. Use the model in `$EVAL_MODEL` (set by `run --model`). For varv, copy [../adapters/varv](../adapters/varv). Otherwise copy the adapter from an earlier eval when you have one; otherwise write it from the agent's `--help` and the output you see when you run it, since flags and formats change between versions.
 
 The run must be fair:
 - The agent works in `<work-dir>` and sees exactly one skill: `<skill-dir>`, under its folder name, or none when it is "". Hide every installed skill, plugin, memory and user-level instruction file (AGENTS.md, CLAUDE.md, rules). Keep the user logged in without changing their real config or login files.

@@ -6,5 +6,5 @@
   (run "npm" "run" "check")
   (run "npm" "run" "lint")
   (run "npm" "test")
-  (p/shell {:dir (str here "/../bbh")} "bb" "test:workflow")
+  (p/shell {:dir (str here "/../varv")} "bb" "test:workflow")
   (run "npm" "audit" "--audit-level=high"))

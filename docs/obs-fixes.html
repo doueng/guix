@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="earlyoom targeting, controller lock takeover, capped heavy slot, builder prebuild alerts, and obs pressure, argv, spans, alerts">
-<meta name="bbh-doc" content="T322">
+<meta name="varv-doc" content="T322">
 <title>obs fixes and gaps, done (T322)</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -44,9 +44,9 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>Fixes</h2>
 <table>
 <tr><th>#</th><th>change</th><th>where</th></tr>
-<tr><td>1</td><td>earlyoom prefers only <code>java|chromium|headless_shell</code>. bb and ld-linux-aarch6 are gone, as you asked, and so is claude, as you chose. A root helper gives oom_score_adj −500 to <code>bbh super serve</code>, to the Router's <code>bbh acp</code>, and to its Claude Code (BBH_ROLE=router), checking new processes every 2 s.</td><td>modules/engstrand/system/asahi.scm, desktop/build/root-helper/root-helper.scm</td></tr>
-<tr><td>3</td><td>The controller's lock does not outlive a process that dies; the kernel releases it. What blocked restarts was a holder that was still alive, either exiting or hung. A new start now waits up to 30 s for a dying holder, refuses a holder that answers on the port, and stops a <code>super serve</code> that has been silent for 10 s (SIGTERM, then SIGKILL). The service now respawns every 5 s, and a crash loop no longer gets it disabled.</td><td>bbh/super/lock.clj, features/bbh.scm</td></tr>
-<tr><td>4</td><td>pytest (<code>pytest</code>, <code>.venv/bin/pytest</code>, <code>python -m pytest</code>, <code>uv run pytest</code>) counts as heavy. The slot holder asks the root helper for its own child of the <code>heavy</code> cgroup. Together the heavy jobs are capped at 6 GB of RAM and 2 GB of swap, and memory.oom.group is set, so a runaway job gets its own OOM. Without the helper, the job runs uncapped and says so.</td><td>bbh/heavy.clj</td></tr>
+<tr><td>1</td><td>earlyoom prefers only <code>java|chromium|headless_shell</code>. bb and ld-linux-aarch6 are gone, as you asked, and so is claude, as you chose. A root helper gives oom_score_adj −500 to <code>varv super serve</code>, to the Router's <code>varv acp</code>, and to its Claude Code (VARV_ROLE=router), checking new processes every 2 s.</td><td>modules/engstrand/system/asahi.scm, desktop/build/root-helper/root-helper.scm</td></tr>
+<tr><td>3</td><td>The controller's lock does not outlive a process that dies; the kernel releases it. What blocked restarts was a holder that was still alive, either exiting or hung. A new start now waits up to 30 s for a dying holder, refuses a holder that answers on the port, and stops a <code>super serve</code> that has been silent for 10 s (SIGTERM, then SIGKILL). The service now respawns every 5 s, and a crash loop no longer gets it disabled.</td><td>varv/super/lock.clj, features/varv.scm</td></tr>
+<tr><td>4</td><td>pytest (<code>pytest</code>, <code>.venv/bin/pytest</code>, <code>python -m pytest</code>, <code>uv run pytest</code>) counts as heavy. The slot holder asks the root helper for its own child of the <code>heavy</code> cgroup. Together the heavy jobs are capped at 6 GB of RAM and 2 GB of swap, and memory.oom.group is set, so a runaway job gets its own OOM. Without the helper, the job runs uncapped and says so.</td><td>varv/heavy.clj</td></tr>
 <tr><td>5</td><td>The hourly builder-alert now notifies when the prebuild has been failing for 3 h, or the builder has been unreachable for 2 h, at most once every 6 h. When the last prebuild failed or is a day old, it pushes the newest commit of your line (@- of the main checkout, read without snapshotting the working copy) for the nightly. On the builder, each command's output now also goes into the prebuild log, and the status names the error line.</td><td>desktop/bin/builder-prebuild</td></tr>
 <tr><td>8</td><td>PipeWire and WirePlumber were already at warning level (T312's change zuzvtkkn); their logs have had no info lines since. The obs collector is now a 3 MB bash loop instead of a Shepherd timer, so it no longer writes three lines a minute to shepherd.log.</td><td>features/obs.scm</td></tr>
 </table>
@@ -64,7 +64,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 </table>
 
 <h2>Checks</h2>
-<p>All pass: the obs test (31 checks), the root helper test (22, with Guile on a fixture tree), the builder test, the switch test, bbh's lock, heavy-slot and queue tests, and brygga's C latency test. The full bbh and brygga suites ran too; their results are in my final message. brygga-panes builds with no new warnings. make lint passes except for one Scheme warning that main has too. At 05:51 today, the guix.scm recipes in ~/projects/snabb, editor and segel started using <code>load</code>, and compiling desktop/home.scm turns that into a warning. Those files are outside this repo, so I left them alone.</p>
+<p>All pass: the obs test (31 checks), the root helper test (22, with Guile on a fixture tree), the builder test, the switch test, varv's lock, heavy-slot and queue tests, and brygga's C latency test. The full varv and brygga suites ran too; their results are in my final message. brygga-panes builds with no new warnings. make lint passes except for one Scheme warning that main has too. At 05:51 today, the guix.scm recipes in ~/projects/snabb, editor and segel started using <code>load</code>, and compiling desktop/home.scm turns that into a warning. Those files are outside this repo, so I left them alone.</p>
 
 <h2>Notes</h2>
 <ul>

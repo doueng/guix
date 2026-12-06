@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="The make commands in ~/guix: what make status, refresh, home, switch, build, lint, test, verify, pull, gc, prebuild and builder each do, when to run which, sudo, time and what they restart">
-<meta name="bbh-doc" content="T290">
+<meta name="varv-doc" content="T290">
 <title>The make commands, from the ground up</title>
 <style>
 /* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
@@ -99,7 +99,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <text x='12' y='64' font-size='12' fill='#66605c'>from modules/ · needs sudo · make switch</text>
 <rect x='2' y='88' width='356' height='70' fill='none' stroke='#33302e'/>
 <text x='12' y='110' font-size='15' font-weight='600'>Home</text>
-<text x='12' y='128' font-size='12'>your packages, user services (view, bbh-host)</text>
+<text x='12' y='128' font-size='12'>your packages, user services (view, varv-host)</text>
 <text x='12' y='146' font-size='12' fill='#66605c'>from modules/ · make home, or make switch</text>
 <rect x='2' y='170' width='356' height='70' fill='none' stroke='#990f3d'/>
 <text x='12' y='192' font-size='15' font-weight='600' fill='#990f3d'>Live links</text>
@@ -133,8 +133,8 @@ make refresh fixes 10, 1 need you
     fix      kill -USR2 3593
              (make refresh)
 
-  bbh host (pid 1734)
-    fix      herd restart bbh-host once
+  varv host (pid 1734)
+    fix      herd restart varv-host once
              no Worker is mid-task
              (manual: ends the Router
              and every Worker it hosts)</code></pre>
@@ -144,7 +144,7 @@ make refresh fixes 10, 1 need you
 
 <section id=s4>
 <h2>4. make refresh: tell running programs</h2>
-<p><code>make refresh</code> runs every fix from step 3 marked <code>(make refresh)</code>. It restarts user services with <code>herd restart</code>, reloads roder's remaps, Emacs's config, Ghostty's config and Rex clients, restarts Dusk's bb, and restarts the bbh Router once it is idle. It never runs a fix marked manual. At the end it prints what still needs you.</p>
+<p><code>make refresh</code> runs every fix from step 3 marked <code>(make refresh)</code>. It restarts user services with <code>herd restart</code>, reloads roder's remaps, Emacs's config, Ghostty's config and Rex clients, restarts Dusk's bb, and restarts the varv Router once it is idle. It never runs a fix marked manual. At the end it prints what still needs you.</p>
 <p>Six runs this week took 15 to 28 s. No sudo. It is safe to run any time.</p>
 <p>This is the whole job after a live-link change. Edit Hyprland's or Ghostty's config, land it, run <code>make refresh</code>.</p>
 <p class=so><b>So:</b> for config files and scripts, <code>make refresh</code> is the only command you need.</p>
@@ -152,7 +152,7 @@ make refresh fixes 10, 1 need you
 
 <section id=s5>
 <h2>5. What still needs you</h2>
-<p>Some things refresh will not do alone, because they would lose your work. A new kernel needs a reboot. A new Hyprland or home Shepherd needs a log-out. A new Emacs needs an Emacs restart, and an <code>init.el</code> or <code>packages.el</code> change needs <code>doom sync</code> first. Restarting bbh-host ends every Worker. Refresh and status list each with its command.<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'>The full list is in /home/engstrand/guix/docs/reloading.html</span></p>
+<p>Some things refresh will not do alone, because they would lose your work. A new kernel needs a reboot. A new Hyprland or home Shepherd needs a log-out. A new Emacs needs an Emacs restart, and an <code>init.el</code> or <code>packages.el</code> change needs <code>doom sync</code> first. Restarting varv-host ends every Worker. Refresh and status list each with its command.<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'>The full list is in /home/engstrand/guix/docs/reloading.html</span></p>
 <p class=so><b>So:</b> after any of the commands below, the last lines of output tell you whether anything waits on you.</p>
 </section>
 
@@ -208,7 +208,7 @@ make refresh fixes 10, 1 need you
 <h2>8. make build: build, activate nothing</h2>
 <p><code>make build</code> runs switch's checks and build and stops: nothing changes on the machine. Use it to see whether a change builds before you switch.</p>
 <ul>
-<li><code>NAME=home</code> builds the Home instead. Other names build one project: <code>dusk</code>, <code>brygga</code>, <code>oilfm</code>, <code>pi-sci</code>, <code>pierre-diff-ansi</code>, <code>bbh-web-highlights</code>.</li>
+<li><code>NAME=home</code> builds the Home instead. Other names build one project: <code>dusk</code>, <code>brygga</code>, <code>oilfm</code>, <code>pi-sci</code>, <code>pierre-diff-ansi</code>, <code>varv-web-highlights</code>.</li>
 <li><code>DRY=1</code> only shows what it would fetch or build.</li>
 <li><code>REPRO=1</code> builds with exactly the pinned channels, through <code>guix time-machine</code>.</li>
 </ul>

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Agentic property-based testing as Datadog's Ephyra does it, rebuilt on test.check and babashka in this repo: generators an agent rewrites, a deterministic judge, a ledger, Quint traces replayed on brygga and bbh, with the numbers from nine rounds.">
-<meta name="bbh-doc" content="T231">
+<meta name="description" content="Agentic property-based testing as Datadog's Ephyra does it, rebuilt on test.check and babashka in this repo: generators an agent rewrites, a deterministic judge, a ledger, Quint traces replayed on brygga and varv, with the numbers from nine rounds.">
+<meta name="varv-doc" content="T231">
 <title>Agentic property-based testing, from the ground up</title>
 <style>
 /* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
@@ -81,7 +81,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 
 <section id=s1>
 <h2>1. A property is a rule, not an example</h2>
-<p><span class=newthought>An ordinary test checks one example.</span> It builds one outbox, runs one pass, and compares the result with what you wrote down. A <b>property</b> is a rule that must hold for every input: bbh's outbox plan never sends a row to a finished Worker and sends each row once, even when a pass crashes halfway.<span class=sn></span><span class=sidenote>The rule is written out in /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>bbh/<wbr>test/<wbr>bbh/<wbr>outbox_plan_property_test.clj</span></p>
+<p><span class=newthought>An ordinary test checks one example.</span> It builds one outbox, runs one pass, and compares the result with what you wrote down. A <b>property</b> is a rule that must hold for every input: varv's outbox plan never sends a row to a finished Worker and sends each row once, even when a pass crashes halfway.<span class=sn></span><span class=sidenote>The rule is written out in /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>varv/<wbr>test/<wbr>varv/<wbr>outbox_plan_property_test.clj</span></p>
 <p>The test code calls the rule on hundreds of made-up inputs. In this repo each property is a function named <code>check</code>. It takes one input and returns the rules it broke, or an empty list.</p>
 <p class=so><b>So:</b> a property states what is true; the inputs it meets are a separate question.</p>
 </section>
@@ -120,7 +120,7 @@ Location: riddley/compiler.clj:2:3</code></pre>
       (failed m srv why))
   (do (pbt.cover/hit! :brygga.model/418)
       [m []]))</code></pre>
-<p>brygga.model has 683 arms and bbh.super.model 799. A suite names the definitions it is about, so its coverage is the arms of those only: 34 for the connection code.</p>
+<p>brygga.model has 683 arms and varv.super.model 799. A suite names the definitions it is about, so its coverage is the arms of those only: 34 for the connection code.</p>
 <p class=so><b>So:</b> rewriting the source gives babashka branch coverage, and the report lists every arm never reached.</p>
 </section>
 
@@ -183,7 +183,7 @@ never reached (6):
 
 <section id=s9>
 <h2>9. What nine rounds did here</h2>
-<p>A fresh Claude agent, given only the skill and a suite name, ran three rounds on each of three suites.<span class=sn></span><span class=sidenote>The skill is /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>pi/<wbr>agent/<wbr>skills/<wbr>agentic-pbt/<wbr>SKILL.md . Each agent was a separate conversation with one shell tool, started from bbh.</span> Transitions per round:</p>
+<p>A fresh Claude agent, given only the skill and a suite name, ran three rounds on each of three suites.<span class=sn></span><span class=sidenote>The skill is /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>pi/<wbr>agent/<wbr>skills/<wbr>agentic-pbt/<wbr>SKILL.md . Each agent was a separate conversation with one shell tool, started from varv.</span> Transitions per round:</p>
 <figure><figcaption>Transitions after each round, as a rise over round 0, one scale for all three suites. A rejected round leaves the kept generator as it was, so its line runs flat; the rejected candidate is the hollow dot.</figcaption><svg viewBox='0 0 360 200' role=img aria-label='Transitions per round for three suites'><line x1=30 y1=170.0 x2=240 y2=170.0 stroke='#ccc1b7'/><text x=24 y=174.0 font-size=12 text-anchor=end fill='#66605c'>0</text><line x1=30 y1=130.0 x2=240 y2=130.0 stroke='#e6d9ce'/><text x=24 y=134.0 font-size=12 text-anchor=end fill='#66605c'>+10%</text><line x1=30 y1=90.0 x2=240 y2=90.0 stroke='#e6d9ce'/><text x=24 y=94.0 font-size=12 text-anchor=end fill='#66605c'>+20%</text><line x1=30 y1=50.0 x2=240 y2=50.0 stroke='#e6d9ce'/><text x=24 y=54.0 font-size=12 text-anchor=end fill='#66605c'>+30%</text><text x=30 y=192 font-size=12 text-anchor=middle fill='#66605c'>round 0</text><text x=100 y=192 font-size=12 text-anchor=middle fill='#66605c'>1</text><text x=170 y=192 font-size=12 text-anchor=middle fill='#66605c'>2</text><text x=240 y=192 font-size=12 text-anchor=middle fill='#66605c'>3</text><polyline fill=none stroke='#33302e' stroke-width=1.5 points='30,170.0 100,168.68 170,167.32 240,166.0'/><circle cx=30 cy=170.0 r=3 fill='#33302e'/><circle cx=100 cy=168.68 r=3 fill='#33302e'/><circle cx=170 cy=167.32 r=3 fill='#33302e'/><circle cx=240 cy=166.0 r=3 fill='#33302e'/><text x=248 y=174 font-size=12>brygga-connection 303</text><polyline fill=none stroke='#33302e' stroke-width=1.5 points='30,170.0 100,108.8 170,108.8 240,108.8'/><circle cx=30 cy=170.0 r=3 fill='#33302e'/><circle cx=100 cy=108.8 r=3 fill='#33302e'/><circle cx=170 cy=108.8 r=3 fill='#33302e'/><circle cx=240 cy=108.8 r=3 fill='#33302e'/><circle cx=170 cy=30.0 r=3.5 fill='#fff1e5' stroke='#66605c'/><circle cx=240 cy=84.8 r=3.5 fill='#fff1e5' stroke='#66605c'/><text x=248 y=113 font-size=12>outbox-plan 876</text><polyline fill=none stroke='#33302e' stroke-width=1.5 points='30,170.0 100,102.4 170,47.599999999999994 240,47.599999999999994'/><circle cx=30 cy=170.0 r=3 fill='#33302e'/><circle cx=100 cy=102.4 r=3 fill='#33302e'/><circle cx=170 cy=47.599999999999994 r=3 fill='#33302e'/><circle cx=240 cy=47.599999999999994 r=3 fill='#33302e'/><circle cx=240 cy=64.8 r=3.5 fill='#fff1e5' stroke='#66605c'/><text x=248 y=52 font-size=12>brygga-connect-mbt 209</text></svg></figure>
 <table><tr><th>suite</th><th class=r>transitions</th><th class=r>coverage</th><th>what changed</th></tr>
 <tr><td>brygga-connection</td><td class=r>300 → 303</td><td class=r>29/34</td><td>bursts of one move, late answers behind a close</td></tr>
@@ -229,10 +229,10 @@ never reached (6):
 </section>
 
 <section id=s12>
-<h2>12. What replay found in bbh</h2>
-<p>The same replay runs super.qnt's <code>workers</code> module against bbh.super.model, the controller's state machine. In 200 traces and 2870 steps, one kind of step differs, in 111 traces:</p>
+<h2>12. What replay found in varv</h2>
+<p>The same replay runs super.qnt's <code>workers</code> module against varv.super.model, the controller's state machine. In 200 traces and 2870 steps, one kind of step differs, in 111 traces:</p>
 <pre class=out><code>known     [:cancel :states-differ [:csig]] in 111 traces</code></pre>
-<p>super.qnt says a cancelled Worker that was launched is owed a cancel message, which its session must take. The code writes that message only for a Worker that has a conversation. A Worker gets one from <code>:worker-prepared!</code>, a moment after it starts. Cancel it in between and no message is written, so the controller ends it at once; the launch's next step is then refused.<span class=sn></span><span class=sidenote>model/<wbr>cancel-plan at /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>bbh/<wbr>src/<wbr>bbh/<wbr>super/<wbr>model.clj line 403 and launch-steps! at /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>bbh/<wbr>src/<wbr>bbh/<wbr>super.clj line 111. With each Worker prepared as it starts, 120 traces agree fully.</span></p>
+<p>super.qnt says a cancelled Worker that was launched is owed a cancel message, which its session must take. The code writes that message only for a Worker that has a conversation. A Worker gets one from <code>:worker-prepared!</code>, a moment after it starts. Cancel it in between and no message is written, so the controller ends it at once; the launch's next step is then refused.<span class=sn></span><span class=sidenote>model/<wbr>cancel-plan at /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>varv/<wbr>src/<wbr>varv/<wbr>super/<wbr>model.clj line 403 and launch-steps! at /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>varv/<wbr>src/<wbr>varv/<wbr>super.clj line 111. With each Worker prepared as it starts, 120 traces agree fully.</span></p>
 <p>The window is short, and nothing runs away. But the model and the code disagree about who is told. Either super.qnt should model the window or the cancel should wait for it. Neither was changed here. A person decides.</p>
 <p class=so><b>So:</b> replay found a gap between spec and code that both the model checker and the property tests had passed.</p>
 </section>
@@ -275,7 +275,7 @@ never reached (6):
 <text x=196 y=150 font-size=14 fill='#990f3d'>generator</text><text x=196 y=166 font-size=12 fill='#990f3d'>gens/*.clj</text>
 <line x1=230 y1=136 x2=230 y2=102 stroke='#990f3d' marker-end='url(#ah3)'/>
 <line x1=40 y1=100 x2=40 y2=186 stroke='#33302e' marker-end='url(#ah3)'/><line x1=310 y1=100 x2=280 y2=186 stroke='#33302e' marker-end='url(#ah3)'/>
-<text x=4 y=204 font-size=14>real code: brygga.model, bbh.super.model</text>
+<text x=4 y=204 font-size=14>real code: brygga.model, varv.super.model</text>
 <text x=4 y=232 font-size=12 fill='#66605c'>the ledger, regressions/ and bb guard keep it honest</text>
 </svg></figure>
 <p>In this repo: <code>cd /home/engstrand/guix/desktop/build/pbt</code>, then <code>bb list</code>, <code>bb measure</code>, <code>bb try</code>, <code>bb ledger</code> and <code>bb mbt</code>. Agents follow the agentic-pbt skill.</p>

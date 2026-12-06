@@ -1,7 +1,7 @@
 #!/usr/bin/env bb
 ;; jjui in a floating Rex layer over the caller's window: rex-jjui DIR opens
 ;; it in DIR (one at a time: a second call replaces the first), rex-jjui
-;; --close closes it. Rex removes the layer when jjui quits. bbh-super.el's
+;; --close closes it. Rex removes the layer when jjui quits. varv-super.el's
 ;; J opens it (T207).
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])

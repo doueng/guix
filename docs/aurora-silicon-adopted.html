@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="J313 speaker limiter verified offline; AVD firmware, VA-API driver and camera-denoise packaged and wired; how to switch, test and roll back">
-<meta name="bbh-doc" content="T213">
+<meta name="varv-doc" content="T213">
 <title>Aurora Silicon parts adopted: speaker limiter, video decode, camera denoise</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -53,7 +53,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>Kick + bass</td><td>+2.13 → −1.00</td><td>352 → 0</td></tr>
 <tr><td>Pink noise −30</td><td>−11.81, same</td><td>0</td></tr>
 </table></div>
-<p>The level (RMS) on the kick and bass mix stayed at −12.6 dB. On the pink noise it went from −8.3 to −9.3 dB, and on the sweep from −5.3 to −7.6 dB. The −30 dBFS signal came out identical sample by sample.The old RMS counts energy above full scale that the amps would have squared off anyway. So the louder old numbers on the sweep are distortion, not lost bass. Data: /home/engstrand/.local/state/bbh/workflows/20261122-130738-704-change/evidence/limiter-render.txt</p>
+<p>The level (RMS) on the kick and bass mix stayed at −12.6 dB. On the pink noise it went from −8.3 to −9.3 dB, and on the sweep from −5.3 to −7.6 dB. The −30 dBFS signal came out identical sample by sample.The old RMS counts energy above full scale that the amps would have squared off anyway. So the louder old numbers on the sweep are distortion, not lost bass. Data: /home/engstrand/.local/state/varv/workflows/20261122-130738-704-change/evidence/limiter-render.txt</p>
 <p><b>What to listen for after switching.</b> Use music you know with deep kicks or synth bass, at your usual loud level. You don't need to go to full volume. The crackle or pop on bass hits should be gone. Normal-level listening should sound the same. Very loud sustained bass may sound slightly less punchy, by up to about 1 dB. To check that the limiter is live, run <code>pw-dump | grep -c woofer_peak</code>, which should print 1 or more.</p>
 
 <h2>2. Video decode on the AVD</h2>

@@ -1,7 +1,7 @@
 ;; Spans from three places, read in place into one shape:
 ;;   obs's spans file (Make, stale refresh, brygga, the collector),
-;;   bbh's per-conversation runs.jsonl (turn, llm and tool: a Router turn and its sandbox calls),
-;;   bbh super's event log (a Worker from prepared to finished).
+;;   varv's per-conversation runs.jsonl (turn, llm and tool: a Router turn and its sandbox calls),
+;;   varv super's event log (a Worker from prepared to finished).
 ;; Shape: {:name :start :ms :status :trace :id :parent :attrs}, :start an ISO instant.
 (ns obs.trace
   (:require [babashka.fs :as fs]
@@ -36,9 +36,9 @@
         root (fn root [n seen] (if-let [from (and (not (seen n)) (links n))] (root from (conj seen n)) n))]
     (fn [n] (root n #{}))))
 
-(defn bbh-runs
+(defn varv-runs
   "Spans from runs.jsonl of conversations modified since SINCE-MS, named
-  bbh.turn, bbh.llm and bbh.tool."
+  varv.turn, varv.llm and varv.tool."
   [conv-dir since-ms]
   (when (fs/exists? conv-dir)
     (let [named (conversation-names conv-dir)]
@@ -47,7 +47,7 @@
             :when (and (fs/exists? f) (>= (fs/file-time->millis (fs/last-modified-time f)) since-ms))
             r (read-jsonl f)
             :when (some-> (:start r) ms-of (>= since-ms))]
-        {:name (str "bbh." (:kind r)) :start (:start r) :ms (:ms r) :status (:status r)
+        {:name (str "varv." (:kind r)) :start (:start r) :ms (:ms r) :status (:status r)
          :trace (:trace r) :id (:id r) :parent (:parent r)
          :attrs (cond-> {:conversation (named (str (fs/file-name d)))}
                   (:model r) (assoc :model (:model r))
@@ -55,7 +55,7 @@
                   (:chars r) (assoc :chars (:chars r)))}))))
 
 (defn worker-spans
-  "bbh.worker spans from super event rows {:at :kind :thread :data}: prepared to
+  "varv.worker spans from super event rows {:at :kind :thread :data}: prepared to
   finished, or still running."
   [events]
   (let [rows (map #(update % :data (fn [d] (try (edn/read-string d) (catch Exception _ {})))) events)
@@ -65,7 +65,7 @@
           :let [w (:worker data)
                 [end fin] (finished w)
                 start (ms-of at)]]
-      {:name "bbh.worker" :start at :ms (when end (- (ms-of end) start))
+      {:name "varv.worker" :start at :ms (when end (- (ms-of end) start))
        :status (if fin (name (or (:state fin) :done)) "running") :trace w :id w
        :attrs (cond-> {:worker w :thread thread :wf-run (:wf-run data)}
                 (:landed fin) (assoc :landed (:landed fin))

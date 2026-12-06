@@ -29,36 +29,36 @@
         (update :services conj {:scope scope :name name :pid pid :command (str exe "/bin/x")})
         (update :procs conj {:pid pid :start-ms start :argv [(str exe "/bin/x")] :exe (str exe "/bin/x") :files (or files {})}))))
 
-(def bbh-edn "/r/desktop/build/bbh/bb.edn")
-(defn bbh-proc [pid ppid & args] {:pid pid :ppid ppid :start-ms 1000 :exe (str new-bb "/bin/bb") :files {} :argv (into ["bb" "--config" bbh-edn] args)})
+(def varv-edn "/r/desktop/build/varv/bb.edn")
+(defn varv-proc [pid ppid & args] {:pid pid :ppid ppid :start-ms 1000 :exe (str new-bb "/bin/bb") :files {} :argv (into ["bb" "--config" varv-edn] args)})
 
-(defn bbh-facts
+(defn varv-facts
   "A super-agent: the controller under Shepherd, the Router and Worker W9 in the
   host, each an acp, its REPL, a claude and its MCP server, and an MCP server
   whose claude died. CHANGED maps source files to when they changed; every
   process started at 1000."
   [changed]
   (-> base
-      (update :services conj {:scope :home :name "bbh-super" :pid 200 :command "bb bbh super serve"})
+      (update :services conj {:scope :home :name "varv-super" :pid 200 :command "bb varv super serve"})
       (assoc :procs [{:pid 150 :ppid 1 :argv ["/gnu/bin/guile" "--no-auto-compile" "/gnu/bin/shepherd" "--config" "c.scm"] :start-ms 10}
                      {:pid 250 :ppid 150 :argv ["session-host"] :start-ms 10}
-                     (bbh-proc 200 150 "-m" "bbh.main" "super" "serve")
-                     (bbh-proc 300 250 "-m" "bbh.main" "acp" "--id" "router")
-                     (bbh-proc 301 300 "-e" "(require '[babashka.nrepl.server :as srv])")
-                     {:pid 302 :ppid 300 :argv ["claude" "--mcp-config" (str "{\"args\":[\"" bbh-edn "\"]}")] :start-ms 1000}
-                     (bbh-proc 303 302 "-m" "bbh.mcp")
-                     (bbh-proc 400 250 "-m" "bbh.main" "acp" "--id" "super-W9")
-                     (bbh-proc 401 400 "-e" "(require '[babashka.nrepl.server :as srv])")
+                     (varv-proc 200 150 "-m" "varv.main" "super" "serve")
+                     (varv-proc 300 250 "-m" "varv.main" "acp" "--id" "router")
+                     (varv-proc 301 300 "-e" "(require '[babashka.nrepl.server :as srv])")
+                     {:pid 302 :ppid 300 :argv ["claude" "--mcp-config" (str "{\"args\":[\"" varv-edn "\"]}")] :start-ms 1000}
+                     (varv-proc 303 302 "-m" "varv.mcp")
+                     (varv-proc 400 250 "-m" "varv.main" "acp" "--id" "super-W9")
+                     (varv-proc 401 400 "-e" "(require '[babashka.nrepl.server :as srv])")
                      {:pid 402 :ppid 400 :argv ["claude"] :start-ms 1000}
-                     (bbh-proc 403 402 "-m" "bbh.mcp")
-                     (bbh-proc 500 1 "-m" "bbh.mcp")
-                     (bbh-proc 501 150 "-m" "bbh.mcp")])
-      (assoc :bbh {:src (merge {"heavy.clj" 500 "acp.clj" 500 "bb.edn" 100} changed)
-                   :ns {"heavy.clj" 'bbh.heavy "acp.clj" 'bbh.acp} :deps {}
-                   :reloadable #{"heavy.clj"}
-                   :loads {:controller #{"acp.clj" "bb.edn"} :acp #{"acp.clj" "bb.edn"} :mcp #{"bb.edn"}
-                           :repl #{"heavy.clj" "acp.clj" "bb.edn"}}
-                   :ports {301 "/c/router/repl.port" 401 "/c/super-W9/repl.port"}})))
+                     (varv-proc 403 402 "-m" "varv.mcp")
+                     (varv-proc 500 1 "-m" "varv.mcp")
+                     (varv-proc 501 150 "-m" "varv.mcp")])
+      (assoc :varv {:src (merge {"heavy.clj" 500 "acp.clj" 500 "bb.edn" 100} changed)
+                    :ns {"heavy.clj" 'varv.heavy "acp.clj" 'varv.acp} :deps {}
+                    :reloadable #{"heavy.clj"}
+                    :loads {:controller #{"acp.clj" "bb.edn"} :acp #{"acp.clj" "bb.edn"} :mcp #{"bb.edn"}
+                            :repl #{"heavy.clj" "acp.clj" "bb.edn"}}
+                    :ports {301 "/c/router/repl.port" 401 "/c/super-W9/repl.port"}})))
 
 (def results
   [["a fresh system has no stale row"
@@ -139,13 +139,13 @@
                           :exits [{:at 100000 :reason "Process terminated with signal 15."}]}
                          {:scope :home :name "socratic" :stopped? true :disabled? false}
                          {:scope :system :name "kanata" :stopped? true :disabled? false}
-                         {:scope :home :name "bbh-emacs" :stopped? true :disabled? false}]))
+                         {:scope :home :name "varv-emacs" :stopped? true :disabled? false}]))
           ext (row f "home:ext-reload")
           soc (row f "home:socratic")]
       (and (= :down (:state ext)) (str/includes? (:why ext) "disabled")
            (= [:herd-enable-start :home "ext-reload"] (get-in ext [:fix :run]))
            (= :down (:state soc)) (= "stopped" (:why soc))
-           (nil? (row f "system:kanata")) (nil? (row f "home:bbh-emacs"))))]
+           (nil? (row f "system:kanata")) (nil? (row f "home:varv-emacs"))))]
    ["a running Shepherd service with 3+ exits in the last 5 minutes is down as crash-looping; older exits are fresh"
     (let [now 1000000
           hot (update (with-service (assoc base :now-ms now) :home "view")
@@ -166,37 +166,37 @@
       (and (= 2 (count exits)) (= "Process terminated with signal 6." (:reason (first exits)))
            (< (:at (first exits)) (:at (second exits)))))]
    ["a REPL-only namespace that holds no state is hot-reloaded in each session's REPL, and its stamp ends that"
-    (let [f (bbh-facts {"heavy.clj" 2000})
-          r (row f "bbh:router") w (row f "bbh:super-W9")]
-      (and (stale? r) (= [:nrepl-reload "/c/router/repl.port" ['bbh.heavy]] (get-in r [:fix :run]))
-           (= "300,301,303" (:pid r)) (= "bbh Router session" (:label r))
-           (= [:nrepl-reload "/c/super-W9/repl.port" ['bbh.heavy]] (get-in w [:fix :run]))
-           (not (stale? (row f "bbh:controller")))
-           (not (stale? (row (assoc-in f [:stamps (get-in r [:fix :stamp])] 3000) "bbh:router")))))]
+    (let [f (varv-facts {"heavy.clj" 2000})
+          r (row f "varv:router") w (row f "varv:super-W9")]
+      (and (stale? r) (= [:nrepl-reload "/c/router/repl.port" ['varv.heavy]] (get-in r [:fix :run]))
+           (= "300,301,303" (:pid r)) (= "varv Router session" (:label r))
+           (= [:nrepl-reload "/c/super-W9/repl.port" ['varv.heavy]] (get-in w [:fix :run]))
+           (not (stale? (row f "varv:controller")))
+           (not (stale? (row (assoc-in f [:stamps (get-in r [:fix :stamp])] 3000) "varv:router")))))]
    ["a namespace with state is never hot-reloaded: the Router restarts through the controller instead"
-    (let [r (row (update-in (bbh-facts {"heavy.clj" 2000}) [:bbh :reloadable] disj "heavy.clj") "bbh:router")]
+    (let [r (row (update-in (varv-facts {"heavy.clj" 2000}) [:varv :reloadable] disj "heavy.clj") "varv:router")]
       (and (stale? r) (= :router-restart (first (get-in r [:fix :run])))))]
    ["session code the acp loads: the controller restarts itself, the Router is drained and reopened, a Worker keeps its code"
-    (let [f (bbh-facts {"acp.clj" 2000})
-          c (row f "bbh:controller") r (row f "bbh:router") w (row f "bbh:super-W9")
+    (let [f (varv-facts {"acp.clj" 2000})
+          c (row f "varv:controller") r (row f "varv:router") w (row f "varv:super-W9")
           s (stale/summary (stale/assess f))]
       (and (= :pending (:state c)) (= "restart pending until idle" (get-in c [:fix :pending]))
            (stale? r) (= :router-restart (first (get-in r [:fix :run]))) (str/includes? (:why r) "acp.clj")
            (= :pending (:state w)) (not (auto? w))
-           (= #{"bbh:controller" "bbh:super-W9"} (set (map :id (:pending s))))
-           (not-any? #(str/starts-with? (:id %) "bbh:") (:manual s))))]
+           (= #{"varv:controller" "varv:super-W9"} (set (map :id (:pending s))))
+           (not-any? #(str/starts-with? (:id %) "varv:") (:manual s))))]
    ["once refresh asked for it, the Router shows its restart pending until idle"
-    (let [r (row (assoc-in (bbh-facts {"acp.clj" 2000}) [:bbh :router-request] {:by "make refresh"}) "bbh:router")]
+    (let [r (row (assoc-in (varv-facts {"acp.clj" 2000}) [:varv :router-request] {:by "make refresh"}) "varv:router")]
       (and (= :pending (:state r)) (= "restart pending until idle" (get-in r [:fix :pending])) (not (auto? r))))]
    ["a session process whose parent died is a leftover refresh kills; live sessions' are not"
-    (let [f (bbh-facts {})
-          rows (filter #(str/starts-with? (:id %) "bbh:leftover:") (stale/assess f))]
-      (and (= ["bbh:leftover:500" "bbh:leftover:501"] (map :id rows)) (= [:kill 500 1000] (get-in (first rows) [:fix :run]))))]
-   ["a fresh super-agent has no stale bbh row, and bbh-super is no plain service row"
-    (let [f (bbh-facts {})]
-      (and (not-any? #(and (str/starts-with? (:id %) "bbh:") (not (str/starts-with? (:id %) "bbh:leftover:")) (not= :fresh (:state %)))
+    (let [f (varv-facts {})
+          rows (filter #(str/starts-with? (:id %) "varv:leftover:") (stale/assess f))]
+      (and (= ["varv:leftover:500" "varv:leftover:501"] (map :id rows)) (= [:kill 500 1000] (get-in (first rows) [:fix :run]))))]
+   ["a fresh super-agent has no stale varv row, and varv-super is no plain service row"
+    (let [f (varv-facts {})]
+      (and (not-any? #(and (str/starts-with? (:id %) "varv:") (not (str/starts-with? (:id %) "varv:leftover:")) (not= :fresh (:state %)))
                      (stale/assess f))
-           (nil? (row f "home:bbh-super"))
+           (nil? (row f "home:varv-super"))
            (not-any? #(str/starts-with? (:id %) "script:") (stale/assess f))))]
    ["the home Shepherd keeps running when only its first config is gone"
     (let [f (-> base
@@ -258,18 +258,18 @@
           r (row (update f :procs conj session) "rex-server")]
       (and (stale? r) (not (auto? r))
            (not (stale? (row (update f :procs conj test-srv) "rex-server")))))]
-   ["no fix make home or make switch runs unattended stops Rex or bbh-host (T292)"
+   ["no fix make home or make switch runs unattended stops Rex or varv-host (T292)"
     (let [rex-old (str (item "rex-0.1") "/bin/rex")
           f (-> base
                 (assoc :profile-bins {"rex" (str (item "rex-0.2") "/bin/rex")}
                        :ca-env [{:label "Rex server" :pid 30 :ok? false}])
                 (update :procs conj {:pid 30 :start-ms 1 :exe rex-old :argv [rex-old "server" "run"]})
-                (with-service :home "bbh-host" :exe old-bb))
+                (with-service :home "varv-host" :exe old-bb))
           {:keys [auto manual]} (stale/summary (stale/assess f))
           runs (map #(get-in % [:fix :run]) auto)]
       (and (seq manual)
            (not-any? #(= [:bin "rex-restart"] %) runs)
-           (not-any? #(and (= :herd (first %)) (= "bbh-host" (last %))) runs)))]
+           (not-any? #(and (= :herd (first %)) (= "varv-host" (last %))) runs)))]
    ["the parents of panes, buffers and services are told apart by argv"
     (= ["Rex server" "Home Shepherd" "segel" nil nil]
        (map stale/env-holder [["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "u"]
@@ -306,9 +306,9 @@
           one (row f "brygga-render") relay (row f "brygga-relay")]
       (and (stale? one) (= [:rex-client-reload] (get-in one [:fix :run])) (= "71" (:pid one))
            (stale? relay) (not (auto? relay)) (= "72" (:pid relay))))]
-   ["Tern, run under the name bbh, on an old build is stale; from before restarts in place (no PID.edn), it is left to you"
+   ["Tern, run under the name varv, on an old build is stale; from before restarts in place (no PID.edn), it is left to you"
     (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
-                (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["bbh"] :files {}}))
+                (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["varv"] :files {}}))
           r (row f "tern:73")]
       (and (stale? r) (not (auto? r)) (nil? (row f "tern-config:73"))))]
    ["a registered Tern on an old build restarts in place on make refresh, and one on Home's build is fresh"
@@ -316,9 +316,9 @@
                 (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["tern"] :files {}})
                 (update :procs conj {:pid 74 :start-ms 1000 :exe (str (item "tern-0.2") "/bin/tern") :argv ["tern"] :files {}})
                 (update :closure conj (item "tern-0.2"))
-                (assoc :tern {73 {:pid 73 :bbh "inbox"} 74 {:pid 74}}))
+                (assoc :tern {73 {:pid 73 :varv "inbox"} 74 {:pid 74}}))
           r (row f "tern:73")]
-      (and (stale? r) (= [:tern-restart 73] (get-in r [:fix :run])) (= "Tern (bbh inbox)" (:label r))
+      (and (stale? r) (= [:tern-restart 73] (get-in r [:fix :run])) (= "Tern (varv inbox)" (:label r))
            (not (stale? (row f "tern:74")))))]
    ["a Tern's config: fresh when it loaded init.clj as it is, reloaded by refresh when the file changed after, and left to you when it failed"
     (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
@@ -337,13 +337,13 @@
           r (row f "ghostty:74")
           fresh (row (update f :closure conj (item "ghostty-1.3")) "ghostty:74")]
       (and (stale? r) (not (auto? r)) (str/includes? (get-in r [:fix :cmd]) "pop-out") (not (stale? fresh))))]
-   ["bbh-host, Tern's session host, is never restarted by refresh: neither for a new bb nor for changed bbh code"
-    (let [f (-> (bbh-facts {"acp.clj" 2000})
-                (update :services conj {:scope :home :name "bbh-host" :pid 600 :command (str old-bb "/bin/bb")})
-                (update :procs conj (assoc (bbh-proc 600 150 "-m" "bbh.main" "super" "host") :exe (str old-bb "/bin/bb")))
-                (assoc-in [:bbh :loads :host] #{"acp.clj" "bb.edn"}))
-          r (row f "bbh:host")]
-      (and (stale? r) (not (auto? r)) (nil? (row f "home:bbh-host"))))]])
+   ["varv-host, Tern's session host, is never restarted by refresh: neither for a new bb nor for changed varv code"
+    (let [f (-> (varv-facts {"acp.clj" 2000})
+                (update :services conj {:scope :home :name "varv-host" :pid 600 :command (str old-bb "/bin/bb")})
+                (update :procs conj (assoc (varv-proc 600 150 "-m" "varv.main" "super" "host") :exe (str old-bb "/bin/bb")))
+                (assoc-in [:varv :loads :host] #{"acp.clj" "bb.edn"}))
+          r (row f "varv:host")]
+      (and (stale? r) (not (auto? r)) (nil? (row f "home:varv-host"))))]])
 
 ;; The collector on a made-up root; argv paths are relative to it, as /proc shows them.
 (def fake (str (fs/create-temp-dir {:prefix "stale-test"})))
@@ -377,15 +377,15 @@
 (put! (str fake "/proc/50/environ") "SSL_CERT_FILE=/c.crt\u0000REX_AUTOSTART=false\u0000")
 (doseq [f ["desktop/lib/stale.clj" "desktop/configs/keybindings/leader.edn" "desktop/bin/keyleader"]]
   (put! (str repo "/" f) ""))
-(put! (str repo "/desktop/build/bbh/bb.edn") "{:paths [\"src\"]}")
-(put! (str repo "/desktop/build/bbh/src/bbh/main.clj") "(ns bbh.main (:require [bbh.acp :as acp]))\n(defn web [] ((requiring-resolve 'bbh.lazy/f)))")
-(put! (str repo "/desktop/build/bbh/src/bbh/acp.clj") "(ns bbh.acp \"Not bbh.heavy.\")\n(def sessions (atom {}))")
-(put! (str repo "/desktop/build/bbh/src/bbh/lazy.clj") "(ns bbh.lazy)\n(defn f [] 1)")
-(put! (str repo "/desktop/build/bbh/src/bbh/mcp.clj") "(ns bbh.mcp)")
-(put! (str repo "/desktop/build/bbh/src/bbh/heavy.clj") "(ns bbh.heavy)\n(defn command [c] c)")
-(put! (str repo "/desktop/configs/bbh/init.clj") "(ns bbh.env (:require [bbh.mcp]))\n(require '[clojure.string :as str]\n         [bbh.lazy :as lazy])\n(def run (requiring-resolve 'bbh.heavy/command))")
-(proc! 49 ["bb" "--config" (str repo "/desktop/build/bbh/bb.edn") "-e" "(require '[babashka.nrepl.server :as srv])"] 100 (str new-bb "/bin/bb"))
-(put! (str fake "/proc/49/environ") "HOME=/home/me\u0000BBH_PORT_FILE=/home/me/.local/share/bbh/conversations/router/repl.port\u0000")
+(put! (str repo "/desktop/build/varv/bb.edn") "{:paths [\"src\"]}")
+(put! (str repo "/desktop/build/varv/src/varv/main.clj") "(ns varv.main (:require [varv.acp :as acp]))\n(defn web [] ((requiring-resolve 'varv.lazy/f)))")
+(put! (str repo "/desktop/build/varv/src/varv/acp.clj") "(ns varv.acp \"Not varv.heavy.\")\n(def sessions (atom {}))")
+(put! (str repo "/desktop/build/varv/src/varv/lazy.clj") "(ns varv.lazy)\n(defn f [] 1)")
+(put! (str repo "/desktop/build/varv/src/varv/mcp.clj") "(ns varv.mcp)")
+(put! (str repo "/desktop/build/varv/src/varv/heavy.clj") "(ns varv.heavy)\n(defn command [c] c)")
+(put! (str repo "/desktop/configs/varv/init.clj") "(ns varv.env (:require [varv.mcp]))\n(require '[clojure.string :as str]\n         [varv.lazy :as lazy])\n(def run (requiring-resolve 'varv.heavy/command))")
+(proc! 49 ["bb" "--config" (str repo "/desktop/build/varv/bb.edn") "-e" "(require '[babashka.nrepl.server :as srv])"] 100 (str new-bb "/bin/bb"))
+(put! (str fake "/proc/49/environ") "HOME=/home/me\u0000VARV_PORT_FILE=/home/me/.local/share/varv/conversations/router/repl.port\u0000")
 (put! (str fake "/proc/49/status") "Name:\tbb\nPPid:\t46\n")
 (put! (str fake "/super/restart-router") "{:by \"make refresh\"}")
 (fs/create-dirs (str fake "/gnu/store/sys-1"))
@@ -440,20 +440,20 @@
    ["a compositor's REX_AUTOSTART=false is read from its environ"
     (and (= [true] (keep #(when (= 50 (:pid %)) (:autostart-off? %)) (:ca-env facts)))
          (not (stale? (crow "rex-autostart"))))]
-   ["bbh code is mapped to what loads it: requires, requiring-resolve and init.clj's requires"
-    (let [{:keys [loads]} (:bbh facts)
-          f #(str "desktop/build/bbh/src/bbh/" % ".clj")]
-      (and (= #{(f "main") (f "acp") (f "lazy") "desktop/build/bbh/bb.edn"} (:acp loads) (:controller loads))
-           (= #{(f "mcp") "desktop/build/bbh/bb.edn"} (:mcp loads))
-           (= #{(f "mcp") (f "lazy") (f "heavy") "desktop/build/bbh/bb.edn" "desktop/configs/bbh/init.clj"} (:repl loads))))]
+   ["varv code is mapped to what loads it: requires, requiring-resolve and init.clj's requires"
+    (let [{:keys [loads]} (:varv facts)
+          f #(str "desktop/build/varv/src/varv/" % ".clj")]
+      (and (= #{(f "main") (f "acp") (f "lazy") "desktop/build/varv/bb.edn"} (:acp loads) (:controller loads))
+           (= #{(f "mcp") "desktop/build/varv/bb.edn"} (:mcp loads))
+           (= #{(f "mcp") (f "lazy") (f "heavy") "desktop/build/varv/bb.edn" "desktop/configs/varv/init.clj"} (:repl loads))))]
    ["a namespace that keeps an atom is not reloadable; one of plain functions is"
-    (let [{:keys [reloadable]} (:bbh facts)]
-      (and (reloadable "desktop/build/bbh/src/bbh/heavy.clj") (not (reloadable "desktop/build/bbh/src/bbh/acp.clj"))))]
+    (let [{:keys [reloadable]} (:varv facts)]
+      (and (reloadable "desktop/build/varv/src/varv/heavy.clj") (not (reloadable "desktop/build/varv/src/varv/acp.clj"))))]
    ["a REPL's port file comes from its environment, a process's parent from its status"
-    (and (= {49 "/home/me/.local/share/bbh/conversations/router/repl.port"} (:ports (:bbh facts)))
+    (and (= {49 "/home/me/.local/share/varv/conversations/router/repl.port"} (:ports (:varv facts)))
          (= 46 (:ppid (some #(when (= 49 (:pid %)) %) (:procs facts)))))]
    ["a Router restart that refresh asked for is read back"
-    (= {:by "make refresh"} (:router-request (:bbh facts)))]
+    (= {:by "make refresh"} (:router-request (:varv facts)))]
    ["a stamp written by refresh is read back"
     (do (collect/stamp! ctx "ext:vim") (contains? (collect/stamps ctx) "ext:vim"))]])
 

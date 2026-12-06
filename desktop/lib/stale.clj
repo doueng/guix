@@ -6,9 +6,9 @@
   (:require [clojure.string :as str]))
 
 (def manual-home-services
-  "Home services a refresh leaves alone: bbh-host hosts the super-agent's
-  Router and Workers. bbh-super, its controller, has bbh-rows."
-  {"bbh-host" "ends the Router and every Worker it hosts"})
+  "Home services a refresh leaves alone: varv-host hosts the super-agent's
+  Router and Workers. varv-super, its controller, has varv-rows."
+  {"varv-host" "ends the Router and every Worker it hosts"})
 
 (def other-rex-server-arg
   "An argument only a Rex server other than the session's has: a --state-dir,
@@ -53,7 +53,7 @@
    {:id "brygga-relay" :label "brygga-render relays (Ghostty pane windows)" :argv0 #"^brygga-render$" :arg #"^--relay$"
     :profile-bin "brygga-render"
     :fix {:cmd "close those pane windows, then Super+B shows every pane again" :manual "reopen the pane windows"}}
-   ;; Tern, the editor and bbh's frontend (in a Rex pane under the name bbh):
+   ;; Tern, the editor and varv's frontend (in a Rex pane under the name varv):
    ;; tern-rows judges each one, its build and its config.
    {:id "tern" :label "Tern" :exe #"/bin/tern$" :profile-bin "tern" :own-rows true}])
 
@@ -204,7 +204,7 @@
 (def optional-stopped-services
   "Shepherd services configured with auto-start? #f (fallbacks): staying stopped
   while enabled is normal, though Shepherd disabling them is still surfaced."
-  #{"kanata" "ydotoold" "bbh-emacs"})
+  #{"kanata" "ydotoold" "varv-emacs"})
 
 (def crash-window-ms
   "A running service that exited crash-threshold times in this window is crash-looping."
@@ -463,19 +463,19 @@
            (assoc :state :stale :why (str path " changed after the last build")
                   :fix {:cmd (str "ext-reload " name) :run [:bin "ext-reload" name] :stamp (str "ext:" name)})))))
 
-(defn bbh-role
-  "What a process running bbh code (an argument ending in build/bbh/bb.edn) is:
-  :controller (bbh super serve), :host (bbh super host, which hosts the
+(defn varv-role
+  "What a process running varv code (an argument ending in build/varv/bb.edn) is:
+  :controller (varv super serve), :host (varv super host, which hosts the
   sessions), :acp (a session in the host),
   :repl (the session's nREPL child), :mcp (the MCP server its claude starts) or
   :other."
   [argv]
-  (when (some #(re-find #"build/bbh/bb\.edn$" %) argv)
+  (when (some #(re-find #"build/varv/bb\.edn$" %) argv)
     (let [after (fn [x] (second (drop-while #(not= x %) argv)))]
-      (cond (and (= "bbh.main" (after "-m")) (= "super" (after "bbh.main")) (= "serve" (after "super"))) :controller
-            (and (= "bbh.main" (after "-m")) (= "super" (after "bbh.main")) (= "host" (after "super"))) :host
-            (and (= "bbh.main" (after "-m")) (= "acp" (after "bbh.main"))) :acp
-            (= "bbh.mcp" (after "-m")) :mcp
+      (cond (and (= "varv.main" (after "-m")) (= "super" (after "varv.main")) (= "serve" (after "super"))) :controller
+            (and (= "varv.main" (after "-m")) (= "super" (after "varv.main")) (= "host" (after "super"))) :host
+            (and (= "varv.main" (after "-m")) (= "acp" (after "varv.main"))) :acp
+            (= "varv.mcp" (after "-m")) :mcp
             (some #(str/includes? % "babashka.nrepl.server") argv) :repl
             :else :other))))
 
@@ -494,24 +494,24 @@
                       (sort todo))]
         (recur (into out ready) (reduce disj todo ready))))))
 
-(defn bbh-rows
-  "Rows for the processes running bbh code: the controller, which restarts
+(defn varv-rows
+  "Rows for the processes running varv code: the controller, which restarts
   itself once idle, and each session (the Router, a Worker, or one of yours) with
   its acp, REPL and MCP server. A session whose only changed code is namespaces its
   REPL loads that hold no state is hot-reloaded there; otherwise the Router
   restarts through the controller once idle, a Worker keeps its code until it
   ends, and your own sessions are yours to restart. A session process whose
   parent died is a leftover, which refresh kills."
-  [{:keys [bbh procs stamps] :as facts}]
-  (let [{:keys [src loads reloadable ports router-request] ns-of :ns deps :deps} bbh
+  [{:keys [varv procs stamps] :as facts}]
+  (let [{:keys [src loads reloadable ports router-request] ns-of :ns deps :deps} varv
         pids (into {} (map (juxt :pid identity)) procs)
-        mine (keep #(when-let [r (bbh-role (:argv %))] (assoc % :role r)) procs)
+        mine (keep #(when-let [r (varv-role (:argv %))] (assoc % :role r)) procs)
         ;; Shepherd runs as guile with the shepherd script as an argument.
         shepherd? (fn [p] (or (= 1 (:ppid p)) (some #(re-find #"(^|/)shepherd$" %) (take 3 (get-in pids [(:ppid p) :argv])))))
         acp-of (fn [p] (loop [q p n 0] (cond (nil? q) nil (= :acp (:role q)) q (> n 3) nil
-                                               :else (recur (some-> (pids (:ppid q)) (#(assoc % :role (bbh-role (:argv %))))) (inc n)))))
+                                               :else (recur (some-> (pids (:ppid q)) (#(assoc % :role (varv-role (:argv %))))) (inc n)))))
         changed (fn [p since] (sort (filter #(> (or (get src %) 0) since) (get loads (:role p)))))
-        since (fn [p] (max (or (:start-ms p) 0) (get stamps (str "bbh-repl:" (:pid p)) 0)))
+        since (fn [p] (max (or (:start-ms p) 0) (get stamps (str "varv-repl:" (:pid p)) 0)))
         why-of (fn [p] (or (when-let [old (seq (sort (remove (:closure facts) (store-items (:exe p)))))]
                              (str "runs " (str/join ", " (map short-name old)) ", gone from the current generation"))
                            (when-let [f (first (changed p (since p)))] (str f " changed after it started"))))
@@ -521,16 +521,16 @@
                            (filter #(and (#{:acp :repl :mcp} (:role %)) (not (leftover? %))) mine))]
     (concat
      (for [p mine :when (= :controller (:role p)) :let [why (why-of p)]]
-       (row (cond-> {:id "bbh:controller" :label "bbh controller (bbh-super)" :group :home :pid (:pid p)}
-              why (-> (assoc :why why :note "herd restart bbh-super restarts only the controller; sessions run in bbh-host")
-                      (pending (if (str/starts-with? why "runs ") "herd restart bbh-super when no Worker is mid-call" "restart pending until idle")
+       (row (cond-> {:id "varv:controller" :label "varv controller (varv-super)" :group :home :pid (:pid p)}
+              why (-> (assoc :why why :note "herd restart varv-super restarts only the controller; sessions run in varv-host")
+                      (pending (if (str/starts-with? why "runs ") "herd restart varv-super when no Worker is mid-call" "restart pending until idle")
                                "nothing: it exits once its source changed and no request is in flight, and Shepherd respawns it")))))
      ;; Restarting the host ends the sessions it runs, so it waits for you.
      (for [p mine :when (= :host (:role p)) :let [why (why-of p)]]
-       (row (cond-> {:id "bbh:host" :label "bbh host (bbh-host, Tern's sessions)" :group :home :pid (:pid p)}
+       (row (cond-> {:id "varv:host" :label "varv host (varv-host, Tern's sessions)" :group :home :pid (:pid p)}
               why (assoc :state :stale :why why
-                         :fix {:cmd "herd restart bbh-host once no Worker is mid-task"
-                               :manual (manual-home-services "bbh-host")}))))
+                         :fix {:cmd "herd restart varv-host once no Worker is mid-task"
+                               :manual (manual-home-services "varv-host")}))))
      (for [[conv ps] (sort-by key (dissoc sessions nil))
            :let [router? (= "router" conv)
                  worker? (str/starts-with? conv "super-W")
@@ -542,14 +542,14 @@
                                     (not (str/starts-with? (second (first stale)) "runs ")))
                            fs)))
                  [p why] (first stale)
-                 base {:id (str "bbh:" conv) :group :session :pid (str/join "," (sort (map :pid ps)))
-                       :label (cond router? "bbh Router session" worker? (str "bbh Worker session " (subs conv 6)) :else (str "bbh session " conv))}]]
+                 base {:id (str "varv:" conv) :group :session :pid (str/join "," (sort (map :pid ps)))
+                       :label (cond router? "varv Router session" worker? (str "varv Worker session " (subs conv 6)) :else (str "varv session " conv))}]]
        (row (cond
               (empty? stale) base
               hot (let [nss (reload-order hot ns-of deps)]
                     (assoc base :state :stale :why (str why " (its REPL)")
                            :fix {:cmd (str "reload " (str/join " " nss) " in its REPL")
-                                 :run [:nrepl-reload (ports (:pid repl)) nss] :stamp (str "bbh-repl:" (:pid repl))}))
+                                 :run [:nrepl-reload (ports (:pid repl)) nss] :stamp (str "varv-repl:" (:pid repl))}))
               (and router? router-request)
               (pending (assoc base :why (str why " (its " (name (:role p)) ")")) "restart pending until idle"
                        "the controller reopens the Router on its conversation once no turn runs and its mailbox is empty")
@@ -562,9 +562,9 @@
                        "nothing: a running Worker keeps its session; its next session, or the next Worker, runs the new code")
               :else
               (assoc base :state :stale :why (str why " (its " (name (:role p)) ")")
-                     :fix {:cmd (str "restart it; bbh --resume " conv " continues the conversation") :manual "restart this bbh session"}))))
+                     :fix {:cmd (str "restart it; varv --resume " conv " continues the conversation") :manual "restart this varv session"}))))
      (for [p mine :when (leftover? p)]
-       (row {:id (str "bbh:leftover:" (:pid p)) :label (str "leftover bbh " (name (:role p))) :group :session :pid (:pid p)
+       (row {:id (str "varv:leftover:" (:pid p)) :label (str "leftover varv " (name (:role p))) :group :session :pid (:pid p)
              :state :stale :why (str "its session is gone: its parent " (if (pids (:ppid p)) "is Shepherd" "exited"))
              :fix {:cmd (str "kill " (:pid p)) :run [:kill (:pid p) (:start-ms p)]}})))))
 
@@ -581,7 +581,7 @@
    (fn [p]
      (let [pid (:pid p)
            r (get tern pid)
-           what (if (:bbh r) (str "Tern (bbh " (:bbh r) ")") "Tern")
+           what (if (:varv r) (str "Tern (varv " (:varv r) ")") "Tern")
            why (or (profile-why facts "tern" p) (proc-why facts "tern" p))
            {:keys [mtime ok? error]} (:config r)
            init-ms (:init-ms r)]
@@ -592,7 +592,7 @@
                           :fix (if r
                                  {:cmd "it restarts on the new build in place, keeping its files (SPC q r in it)"
                                   :run [:tern-restart pid]}
-                                 {:cmd "quit it and start it again (bbh inbox for the Inbox); it predates restarts in place"
+                                 {:cmd "quit it and start it again (varv inbox for the Inbox); it predates restarts in place"
                                   :manual "restart Tern"}))))
         (when (and r init-ms)
           (row (cond-> {:id (str "tern-config:" pid) :label (str what " config") :group :session :pid pid}
@@ -609,10 +609,10 @@
   [facts]
   (let [specs (remove #(or (:of %) (:of-service %)) components)
         procs-of (into {} (for [s specs] [(:id s) (component-procs facts s)]))
-        claimed (conj (set (keep :service components)) "bbh-super" "bbh-host")
+        claimed (conj (set (keep :service components)) "varv-super" "varv-host")
         claimed-pids (-> (set (keep :pid (:services facts)))
                          (into (map :pid (apply concat (vals procs-of))))
-                         (into (keep #(when (bbh-role (:argv %)) (:pid %)) (:procs facts))))]
+                         (into (keep #(when (varv-role (:argv %)) (:pid %)) (:procs facts))))]
     (vec (concat [(boot-row facts) (system-row facts) (home-row facts)]
                  (keep identity [(links-row facts) (ca-env-row facts) (rex-autostart-row facts) (obs-row facts) (runtime-row facts)])
                  (service-rows facts claimed)
@@ -620,12 +620,12 @@
                  (keep identity (tern-rows facts (get procs-of "tern")))
                  (ghostty-rows facts)
                  (extension-rows facts)
-                 (bbh-rows facts)
+                 (varv-rows facts)
                  (script-rows facts claimed-pids)))))
 
 (defn summary
   "Counts and the stale rows split by whether refresh can fix them. Pending rows
-  run old code that something already scheduled to replace, such as the bbh
+  run old code that something already scheduled to replace, such as the varv
   controller's restart once idle: they need neither refresh nor you."
   [rows]
   (let [stale (filter #(#{:stale :down} (:state %)) rows)]

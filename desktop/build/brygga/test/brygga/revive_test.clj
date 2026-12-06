@@ -17,9 +17,9 @@
 
 (defn- model [shell]
   (-> (m/new-model [{:label "t" :address nil}]
-                   {:startup {:label "main" :windows [{:label "bbh" :command ["emacs-bbh"]} {:label "shell"}]}})
+                   {:startup {:label "main" :windows [{:label "varv" :command ["emacs-varv"]} {:label "shell"}]}})
       (assoc :shell "fish")
-      (assoc-in [:servers 0 :view] {:session "session:a" :windows [{:id "w" :label "bbh" :tiles [{:block block}] :focused block}] :active "w"})
+      (assoc-in [:servers 0 :view] {:session "session:a" :windows [{:id "w" :label "varv" :tiles [{:block block}] :focused block}] :active "w"})
       (assoc :restored-shell shell)))
 
 (defn- running? [{:keys [kind start]} t] (and (= :resumed kind) (>= t start)))
@@ -81,7 +81,7 @@
   (let [skal {:pid 5 :name "snabb" :argv0 "skal" :cwd "/home/u/proj"}
         m0 (assoc (model "bash") :shell "/x/bin/skal")
         revive #(second (m/revive m0 0 block % {:child skal :foreground skal} true))]
-    (is (replaces? (revive "bbh")) "the bbh tab runs emacs-bbh again")
+    (is (replaces? (revive "varv")) "the varv tab runs emacs-varv again")
     (is (not (replaces? (revive ""))) "any other pane keeps its skal")))
 
 (deftest the-client-keeps-resumed-programs-and-revives-bare-shells

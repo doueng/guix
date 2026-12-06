@@ -115,8 +115,8 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
         (chmod log #o644))))
 
 ;; Root work for the desktop, from the store (T322): oom_score_adj -500 for
-;; the bbh super controller and Router, the heavy-job slot's memory cap
-;; (requests under /run/root-helper/requests from bbh.heavy), and a copy of the
+;; the varv super controller and Router, the heavy-job slot's memory cap
+;; (requests under /run/root-helper/requests from varv.heavy), and a copy of the
 ;; offload, DNS and earlyoom lines of root-only logs in
 ;; /var/log/root-helper/system.log, which obs logs reads.  See
 ;; desktop/build/root-helper/root-helper.scm.
@@ -125,7 +125,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
     (list (shepherd-service
            (provision '(root-helper))
            (requirement '(user-processes))
-           (documentation "Protect bbh's controller and Router from earlyoom, cap heavy jobs' memory, and copy offload, DNS and earlyoom log lines for the user.")
+           (documentation "Protect varv's controller and Router from earlyoom, cap heavy jobs' memory, and copy offload, DNS and earlyoom log lines for the user.")
            (start #~(make-forkexec-constructor
                      (list #$(file-append guile-3.0 "/bin/guile") "--no-auto-compile"
                            #$(package-asset "desktop/build/root-helper/root-helper.scm")

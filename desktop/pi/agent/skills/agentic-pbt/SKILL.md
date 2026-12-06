@@ -74,8 +74,8 @@ also names `:mbt {:file :main :replay}`: a driver that performs each Quint
 action on the real code and compares an abstraction of the real state with
 the trace's.
 
-## Under a bbh Worker, Pi or Claude Code
+## Under a varv Worker, Pi or Claude Code
 
-The commands are the same everywhere. A bbh Worker commits its rounds in its
+The commands are the same everywhere. A varv Worker commits its rounds in its
 workspace and asks for review of the ledger; Pi and Claude Code run them in a
 checkout. `bb try` needs jj for the allowlist.

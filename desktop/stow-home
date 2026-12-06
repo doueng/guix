@@ -13,12 +13,12 @@
 ;; make lint, fails on a package whose directory is gone (T303).
 (def packages
   (concat
-   (for [app ["bbh" "skal" "ghostty" "brygga" "git" "jj" "jjui"
+   (for [app ["varv" "skal" "ghostty" "brygga" "git" "jj" "jjui"
               "keybindings" "rex" "sway" "segel" "vimium"]]
      [(str repo "/configs") (str home "/.config/" app) app])
    [[repo (str home "/.local/bin") "bin"]
     [(str repo "/pi") (str home "/.pi/agent") "agent"]]
-   ;; Claude Code reads ~/.claude/skills; Pi and bbh already see every skill above.
+   ;; Claude Code reads ~/.claude/skills; Pi and varv already see every skill above.
    (for [skill ["explain" "rexmux"]]
      [(str repo "/pi/agent/skills") (str home "/.claude/skills/" skill) skill])))
 

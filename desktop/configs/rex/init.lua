@@ -13,9 +13,9 @@ rex.set("resume.trust.pi", {
 })
 rex.set("resume.trust.pi_new", { command = { "pi" } })
 
--- bbh inbox, the startup bbh tab: Tern on the Inbox (bbh.super.pane reports
+-- varv inbox, the startup varv tab: Tern on the Inbox (varv.super.pane reports
 -- this for it). The Router and the Workers live in the host, so it reattaches.
-rex.set("resume.trust.bbh_inbox", { command = { "bbh", "inbox" } })
+rex.set("resume.trust.varv_inbox", { command = { "varv", "inbox" } })
 
 -- jjui, from desktop/bin/jjui.
 rex.set("resume.trust.jjui", { command = { "jjui" } })

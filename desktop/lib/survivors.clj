@@ -1,6 +1,6 @@
-;; What must outlive make home and make switch (T292): the bbh super-agent (its
+;; What must outlive make home and make switch (T292): the varv super-agent (its
 ;; controller, the host of the Router and Workers, the Router and each
-;; Worker session), the session's Rex server, each Tern (the bbh Inbox) and
+;; Worker session), the session's Rex server, each Tern (the varv Inbox) and
 ;; roder. snapshot reads them from /proc; problems compares two snapshots.
 ;; desktop/build/switch/survive.bb is its command line.
 (ns survivors
@@ -13,19 +13,19 @@
 (defn role
   "What a process of ARGV and EXE is to the person's work, or nil: {:id :label
   :may-restart}. One that may restart has to run again afterwards; the rest
-  must keep their process. bbh-super restarts itself once idle, the controller
+  must keep their process. varv-super restarts itself once idle, the controller
   restarts the Router once idle (stale refresh asks both), and roder's
   service may take a new build. Arguments are matched one by one, never argv
   as a whole, since agent prompts quote every program name."
   [{:keys [argv exe]}]
   (let [base (some-> (first argv) (str/replace #".*/" ""))
         id-arg (fn [] (second (drop-while #(not= "--id" %) argv)))]
-    (cond (pair? argv "super" "serve") {:id "bbh-super" :label "bbh controller (bbh-super)" :may-restart true}
-          (pair? argv "super" "host") {:id "bbh-host" :label "bbh host (bbh-host: Router and Workers)"}
-          (and (pair? argv "bbh.main" "acp") (= "router" (id-arg))) {:id "router" :label "bbh Router session" :may-restart true}
-          (pair? argv "bbh.main" "acp") {:id (str "acp:" (id-arg)) :label (str "bbh session " (id-arg))}
+    (cond (pair? argv "super" "serve") {:id "varv-super" :label "varv controller (varv-super)" :may-restart true}
+          (pair? argv "super" "host") {:id "varv-host" :label "varv host (varv-host: Router and Workers)"}
+          (and (pair? argv "varv.main" "acp") (= "router" (id-arg))) {:id "router" :label "varv Router session" :may-restart true}
+          (pair? argv "varv.main" "acp") {:id (str "acp:" (id-arg)) :label (str "varv session " (id-arg))}
           (= "Rex server" (stale/env-holder argv)) {:id "rex-server" :label "Rex server"}
-          (some-> exe (str/ends-with? "/bin/tern")) {:id "tern" :label "Tern (bbh Inbox)"}
+          (some-> exe (str/ends-with? "/bin/tern")) {:id "tern" :label "Tern (varv Inbox)"}
           (and (= "roder" base) (= "run" (second argv))) {:id "roder" :label "roder" :may-restart true})))
 
 (defn- read-proc [path]
@@ -72,7 +72,7 @@
     (binding [*out* *err*]
       (println "survive: this run took down work in progress:")
       (doseq [l bad] (println (str "  " l)))
-      (println "  (a bbh session that finished its work by itself during the run is no fault)")
+      (println "  (a varv session that finished its work by itself during the run is no fault)")
       false)
     (do (println (str "survive: all " (count before) " processes of the work in progress still run"))
         true)))

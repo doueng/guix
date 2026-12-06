@@ -18,29 +18,29 @@
 
 (def survive-results
   (let [d (str (fs/create-temp-dir {:prefix "survive-test"}))
-        bbh ["bb" "--config" "/r/desktop/build/bbh/bb.edn" "-m" "bbh.main"]]
-    (proc! d 10 (conj bbh "super" "serve") 100)
-    (proc! d 11 (conj bbh "super" "host") 100)
-    (proc! d 13 (conj bbh "acp" "--id" "router") 100)
-    (proc! d 14 (conj bbh "acp" "--id" "super-W1") 100)
+        varv ["bb" "--config" "/r/desktop/build/varv/bb.edn" "-m" "varv.main"]]
+    (proc! d 10 (conj varv "super" "serve") 100)
+    (proc! d 11 (conj varv "super" "host") 100)
+    (proc! d 13 (conj varv "acp" "--id" "router") 100)
+    (proc! d 14 (conj varv "acp" "--id" "super-W1") 100)
     (proc! d 15 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///run/user/1000/rex/server.sock"] 100)
     (proc! d 16 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///tmp/t/rex.sock" "--state-dir" "/tmp/t"] 100)
-    (proc! d 17 ["bbh"] 100 "/gnu/store/x-tern/bin/tern")
+    (proc! d 17 ["varv"] 100 "/gnu/store/x-tern/bin/tern")
     (proc! d 18 ["/gnu/store/x-roder/bin/roder" "run" "-c" "r.edn"] 100)
-    (proc! d 19 ["claude" "--system-prompt" "bbh.main super serve; rex server run"] 100)
+    (proc! d 19 ["claude" "--system-prompt" "varv.main super serve; rex server run"] 100)
     (let [before (survivors/snapshot d)
           by-id (into {} (map (juxt :id :pid)) before)
-          r [["survive finds bbh, the Router and Workers, the session's Rex, Tern and roder, and no test server or prompt"
-              (= {"bbh-super" 10 "bbh-host" 11 "router" 13 "acp:super-W1" 14
+          r [["survive finds varv, the Router and Workers, the session's Rex, Tern and roder, and no test server or prompt"
+              (= {"varv-super" 10 "varv-host" 11 "router" 13 "acp:super-W1" 14
                   "rex-server" 15 "tern" 17 "roder" 18}
                  by-id)]
              ["nothing lost, no problem" (empty? (survivors/problems before before))]
              ["a restarted Rex server, host or Tern, or a gone Worker, is a problem"
-              (let [after (map #(cond-> % (#{"rex-server" "bbh-host" "tern"} (:id %)) (assoc :start "999")) before)
+              (let [after (map #(cond-> % (#{"rex-server" "varv-host" "tern"} (:id %)) (assoc :start "999")) before)
                     after (remove #(= "acp:super-W1" (:id %)) after)]
                 (= 4 (count (survivors/problems before after))))]
-             ["bbh-super, the Router and roder may restart, but must run again"
-              (let [after (map #(cond-> % (#{"bbh-super" "router" "roder"} (:id %)) (assoc :pid 99 :start "999")) before)]
+             ["varv-super, the Router and roder may restart, but must run again"
+              (let [after (map #(cond-> % (#{"varv-super" "router" "roder"} (:id %)) (assoc :pid 99 :start "999")) before)]
                 (and (empty? (survivors/problems before after))
                      (= 1 (count (survivors/problems before (remove #(= "router" (:id %)) after))))))]]]
       (fs/delete-tree d)

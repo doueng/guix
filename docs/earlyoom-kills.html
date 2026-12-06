@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="T165: earlyoom kill hook writes a world-readable log; bbh list shows the last kill">
-<meta name="bbh-doc" content="T165">
+<meta name="description" content="T165: earlyoom kill hook writes a world-readable log; varv list shows the last kill">
+<meta name="varv-doc" content="T165">
 <title>earlyoom kills readable without root</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
@@ -32,7 +32,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h1>earlyoom kills readable without root</h1>
 
 <h2>Outcome</h2>
-<p>earlyoom now writes one line per kill to <b>/var/log/earlyoom-kills.log</b>, mode 0644, so you and agents can read it without sudo. <code>bbh super list</code> shows the last kill on its machine line. Built and committed, not applied yet: applying it needs sudo.</p>
+<p>earlyoom now writes one line per kill to <b>/var/log/earlyoom-kills.log</b>, mode 0644, so you and agents can read it without sudo. <code>varv super list</code> shows the last kill on its machine line. Built and committed, not applied yet: applying it needs sudo.</p>
 <h2>Apply and check</h2>
 <pre>make switch</pre>
 <p>Then:</p>
@@ -52,9 +52,9 @@ sudo herd status earlyoom</pre>
 <ul>
 <li><code>make lint</code> and <code>make build</code> pass (offloaded to the builder). The built earlyoom service passes <code>-N /gnu/store/…-earlyoom-kill-hook</code>.</li>
 <li>I ran the built hook against a temporary file. A name containing a space and a newline came out as <code>ld-linux_aarch6_</code>, and a secret in EARLYOOM_CMDLINE didn't appear in the output.</li>
-<li><code>bbh super list</code>'s line read the last line from that file: <code>…; last earlyoom kill: 2026-11-12T21:55:24+0000 pid=43 uid=1000 name=bb</code>. bbh.sessions-test passes (12 tests).</li>
+<li><code>varv super list</code>'s line read the last line from that file: <code>…; last earlyoom kill: 2026-11-12T21:55:24+0000 pid=43 uid=1000 name=bb</code>. varv.sessions-test passes (12 tests).</li>
 </ul>
 <h2>Limits</h2>
 <p>The new file records kills from now on only. To check the 2026-11-12 exits 137 and 143 you still need <code>sudo grep -i sending /var/log/earlyoom.log</code>. The hook isn't told whether the signal was SIGTERM or SIGKILL. That detail stays in the root-only log.</p>
-<p>Changed: /home/engstrand/guix/modules/engstrand/system/asahi.scm and bbh's super/sessions.clj and super/client.clj. T163's earlier sessions changes are already in the base, so this doesn't conflict with them.</p>
+<p>Changed: /home/engstrand/guix/modules/engstrand/system/asahi.scm and varv's super/sessions.clj and super/client.clj. T163's earlier sessions changes are already in the base, so this doesn't conflict with them.</p>
 </main></body></html>

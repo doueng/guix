@@ -36,14 +36,14 @@
    ln)))
 (println (str/join "\t" ["layer" "chord" "action" "source"]))
 (defn
- bbh-terminal!
+ varv-terminal!
  []
  (doseq
-  [[ln l] (numbered (path "desktop/build/bbh/src/bbh/main.clj"))]
+  [[ln l] (numbered (path "desktop/build/varv/src/varv/main.clj"))]
   (when
    (re-find #"Signal\. \"INT\"" l)
    (emit!
-    "bbh terminal"
+    "varv terminal"
     "C-c"
     "interrupt the running turn"
     "main.clj"
@@ -51,17 +51,17 @@
   (when
    (re-find #"catch UserInterruptException" l)
    (emit!
-    "bbh terminal"
+    "varv terminal"
     "C-c at prompt"
     "clear the line"
     "main.clj"
     ln))
   (when
    (re-find #"catch EndOfFileException" l)
-   (emit! "bbh terminal" "C-d" "quit" "main.clj" ln))
+   (emit! "varv terminal" "C-d" "quit" "main.clj" ln))
   (when
    (re-find #"\"/quit\"" l)
-   (emit! "bbh terminal" "/quit" "quit" "main.clj" ln))))
+   (emit! "varv terminal" "/quit" "quit" "main.clj" ln))))
 (def leader-contexts
   {:desktop ["Cmd+Space" "keyleader through segel"]
    :rex ["Alt+Space" "the brygga sidecar reads leader.edn at start"]
@@ -95,4 +95,4 @@
     (when-let [[_ chord action] (re-matches #"map\s+(\S+)\s+(.+)" line)]
       (emit! "vimium" chord action "vimium/keybindings.txt" ln))))
 
-(doseq [f [roder! ghostty! bbh-terminal! vimium! leader!]] (f))
+(doseq [f [roder! ghostty! varv-terminal! vimium! leader!]] (f))

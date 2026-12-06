@@ -129,12 +129,12 @@
         after-main (when main (rest (drop-while #(not= main %) args)))
         script (first (remove #(str/starts-with? % "-") (remove (set [config main]) args)))]
     (cond
-      (= main "bbh.main")
+      (= main "varv.main")
       (let [[cmd & more] after-main]
-        (str/join " " (remove nil? ["bbh" cmd (or (some-> (arg-after more "--id") (str/replace #"^super-" ""))
+        (str/join " " (remove nil? ["varv" cmd (or (some-> (arg-after more "--id") (str/replace #"^super-" ""))
                                                   (first (remove #(str/starts-with? % "-") more)))])))
-      (= main "bbh.mcp") "bbh mcp"
-      (and config (str/includes? config "/bbh/") (some #(str/includes? % "nrepl.server") args)) "bbh sandbox"
+      (= main "varv.mcp") "varv mcp"
+      (and config (str/includes? config "/varv/") (some #(str/includes? % "nrepl.server") args)) "varv sandbox"
       (and config (str/includes? config "brygga")) (str "brygga " (or (first (remove #(str/starts-with? % "-") (rest (drop-while #(not= config %) args)))) ""))
       main (str "bb " main)
       (and script (not (str/starts-with? script "("))) (str "bb " (base script))
@@ -142,7 +142,7 @@
 
 (defn label
   "A short, stable name for the process ARGV runs, grouping what is the same
-  program: `bbh acp W330`, `bbh sandbox`, `chrome renderer`, `emacs bbh-super`.
+  program: `varv acp W330`, `varv sandbox`, `chrome renderer`, `emacs varv-super`.
   COMM, the kernel's name, stands in when argv is empty (kernel threads)."
   [argv comm]
   (let [argv (vec argv)
@@ -174,7 +174,7 @@
       :else prog)))
 
 (defn group
-  "The first word of a label: bbh, chrome, emacs, brygga."
+  "The first word of a label: varv, chrome, emacs, brygga."
   [label]
   (first (str/split label #" ")))
 

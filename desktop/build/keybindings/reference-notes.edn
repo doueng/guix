@@ -66,7 +66,7 @@
    :status :fixed}
   {:title "Cmd chords in a terminal reached the shell as Ctrl keys"
    :evidence "Cmd+Z sent Ctrl+Z, which suspends Neovim or a running job. fish uses vi key bindings here, and its insert mode has no undo on Ctrl+Z. Cmd+W and Cmd+T deleted a path component and transposed characters."
-   :proposal "The terminal layer sends nothing for Cmd+Z, Cmd+Shift+Z, Cmd+W and Cmd+T. Cmd+N still submits in Pi and bbh. A Herdr-only Cmd+T for a new tab needs its own layer, which hyprkan would select before make switch installs it."
+   :proposal "The terminal layer sends nothing for Cmd+Z, Cmd+Shift+Z, Cmd+W and Cmd+T. Cmd+N still submits in Pi and varv. A Herdr-only Cmd+T for a new tab needs its own layer, which hyprkan would select before make switch installs it."
    :status :fixed}
   {:title "Ghostty keeps the font-size chords"
    :evidence "Ghostty consumed Ctrl+minus in a probe window, and its defaults also bind Ctrl+equal, Ctrl+plus and Ctrl+0. Emacs reads C-- as a negative argument."

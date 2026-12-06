@@ -13,7 +13,7 @@
 (defn- home [] (System/getProperty "user.home"))
 (defn- data-dir [] (or (System/getenv "XDG_DATA_HOME") (str (home) "/.local/share")))
 (defn db-path [] (str (span/state-dir) "/obs.db"))
-(defn- super-db [] (str (data-dir) "/bbh/super/super.db"))
+(defn- super-db [] (str (data-dir) "/varv/super/super.db"))
 
 (defn since-ms
   "Epoch ms for an age such as 30s, 10m, 2h, 1d or 1w before NOW-MS, or
@@ -114,14 +114,14 @@
       (let [src (or (first (filter #(= name (:name %)) cat))
                     (throw (ex-info (str "no log source " name "; obs logs lists them") {})))]
         (cond
-          (= name "bbh-events") {:error "use obs events"}
+          (= name "varv-events") {:error "use obs events"}
           (and (seq (:files src)) (not-any? fs/readable? (filter fs/exists? (:files src))))
           {:error (str name " is readable by root only: " (str/join ", " (:files src))) :hint "its offload, DNS and earlyoom lines are in obs logs --source system-public; else sudo tail it, or ask the person"}
           :else (logs/read-source src {:since-ms (since-ms (:since opts) now) :grep (:grep opts) :n (n-of opts 200)}))))))
 
 (defn cmd-events [opts now]
-  (require 'bbh.sqlite)
-  (let [query (resolve 'bbh.sqlite/query)
+  (require 'varv.sqlite)
+  (let [query (resolve 'varv.sqlite/query)
         since (or (since-ms (:since opts) now) (since-ms "1h" now))
         rows (query (super-db) ["select seq, at, kind, thread, data from events where at >= ? order by seq desc limit 5000"
                                 (iso since)])
@@ -133,12 +133,12 @@
          (mapv #(update % :data (fn [d] (if (> (count d) 600) (str (subs d 0 600) "…") d)))))))
 
 (defn all-spans [since]
-  (require 'bbh.sqlite)
+  (require 'varv.sqlite)
   (span/sweep!)
   (concat (trace/obs-spans (span/state-dir))
-          (trace/bbh-runs (str (data-dir) "/bbh/conversations") since)
+          (trace/varv-runs (str (data-dir) "/varv/conversations") since)
           (when (fs/exists? (super-db))
-            (trace/worker-spans ((resolve 'bbh.sqlite/query) (super-db)
+            (trace/worker-spans ((resolve 'varv.sqlite/query) (super-db)
                                  ["select at, kind, thread, data from events where kind in ('worker-prepared', 'worker-finished') and at >= ? order by seq"
                                   (iso since)])))))
 

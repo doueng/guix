@@ -1,8 +1,8 @@
 # quint
 
-Quint from Babashka. The specs in this repo are Quint (`desktop/build/bbh/verify/quint`,
+Quint from Babashka. The specs in this repo are Quint (`desktop/build/varv/verify/quint`,
 `desktop/build/rexmux/verify/quint`), and this library runs them for `bb verify:quint`,
-for tests, and for Workers in a bbh REPL, where `quint` aliases `quint.core`.
+for tests, and for Workers in a varv REPL, where `quint` aliases `quint.core`.
 
 ## quint.core
 

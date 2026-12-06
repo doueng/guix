@@ -30,9 +30,9 @@
        :files (vec (g (str st "/segel") "session.log"))}
       {:name "rex" :what "Rex servers" :ts :slash :files (vec (g (str st "/rex/servers") "*.log"))}
       {:name "chrome" :what "Chrome's stderr, one file per launch (no dates)" :files (vec (take 3 (g (str st "/chrome-unified") "*.log")))}
-      {:name "bbh-jobs" :what "bbh Worker and Router job output, newest first"
-       :files (vec (take 20 (g (str data-dir "/bbh/conversations") "*/jobs/*.log")))}
-      {:name "bbh-events" :what "bbh super's event log (SQLite); use obs events" :files []}
+      {:name "varv-jobs" :what "varv Worker and Router job output, newest first"
+       :files (vec (take 20 (g (str data-dir "/varv/conversations") "*/jobs/*.log")))}
+      {:name "varv-events" :what "varv super's event log (SQLite); use obs events" :files []}
       {:name "earlyoom-kills" :what "processes earlyoom killed" :ts :iso :files ["/var/log/earlyoom-kills.log"]}
       {:name "system-public" :what "offload, DNS and earlyoom lines of the root-only logs below, copied by the root helper (T322)"
        :ts :iso :files ["/var/log/root-helper/system.log"]}]

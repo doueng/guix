@@ -16,7 +16,7 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   tiny fingers (`hints.clj`) and the wiring (`main.clj`).
 - **Sidecar**: `desktop/build/rexmux/sidecar/rexmux/`, run in-process. It holds the command
   registry, M-x generated from Rex's API, the leader.edn keymap, agent status
-  from OSC 7501, notifications, and bbh routing (`bbh say --from rex`).
+  from OSC 7501, notifications, and varv routing (`varv say --from rex`).
 - **brygga-render** (C, `csrc/brygga-render.c`): one libghostty-vt terminal per Rex
   block. It decodes the stream's Ghostty snapshot and composes the visible
   panes and the client's chrome into the terminal it runs in. The snapshot's
@@ -82,7 +82,7 @@ troubleshooting.
 
 Super+B or Super+Return opens it; Super+Return, E and G pick tabs 1 to 3
 (`mux-tab`) once you are in Rex. From another app they go back to the tab you
-left, changing no tab (T301). segel, `mux-terminal`, keyleader and bbh's notifications
+left, changing no tab (T301). segel, `mux-terminal`, keyleader and varv's notifications
 reach it through desktop/lib/mux.clj.
 
     guix home roll-back        # the Home generation from before T236, with Herdr
@@ -92,8 +92,8 @@ reach it through desktop/lib/mux.clj.
 
 `desktop/configs/brygga/config.edn`, linked to
 `~/.config/brygga/config.edn`, has the keys: servers,
-leader file, term-nav, shell, and the `:startup` session (shell, bbh and
-jjui tabs in ~/guix; the bbh tab runs `bbh inbox`, the Inbox in Tern). `desktop/configs/brygga/ghostty` is loaded after
+leader file, term-nav, shell, and the `:startup` session (shell, varv and
+jjui tabs in ~/guix; the varv tab runs `varv inbox`, the Inbox in Tern). `desktop/configs/brygga/ghostty` is loaded after
 your Ghostty config. It clears Ghostty's tab and split keys, so every key
 reaches the client, and keeps copy, paste and font size.
 
@@ -106,7 +106,7 @@ reaches the client, and keeps copy, paste and font size.
   `rex -C brygga do mx.tab.select_3` (Super+G), tiny fingers, mouse drag
   and wheel, rename, split cwd, resize, bare Ctrl+h and Ctrl+L (keyleader
   term-nav: focus moves left, a shell's screen clears), copy mode and search, Ctrl+Shift+V,
-  project sessions, jjui and bbh's inbox layers, bbh say --from rex, session
+  project sessions, jjui and varv's inbox layers, varv say --from rex, session
   rename, a desktop notification for a blocked agent, a simulated reboot (Pi in an extra tab resumes), and
   switch timing: in a pty client, a pi tab holding a 24 MB image (as pi's
   inline screenshots make it) must paint within 300 ms of a project switch

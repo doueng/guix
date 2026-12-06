@@ -19,7 +19,7 @@ exec /run/current-system/profile/libexec/polkit-gnome-authentication-agent-1
 bindsym $mod+Return exec env BRYGGA_MODE=window ~/.local/bin/mux-terminal
 bindsym $mod+t exec ghostty
 bindsym $mod+c exec ~/.local/bin/chrome-unified
-bindsym $mod+i exec ~/.local/bin/bbh-popup
+bindsym $mod+i exec ~/.local/bin/varv-popup
 bindsym $mod+q kill
 bindsym $mod+f fullscreen toggle
 bindsym $mod+Shift+space floating toggle

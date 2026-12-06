@@ -1,10 +1,10 @@
 #!/usr/bin/env bb
 ;; Cmd+F reaches inside Ghostty (T273), on the hidden test display: a Ghostty
-;; window runs Tern as bbh's frontend (TERN_BBH=router) on two files, beside
+;; window runs Tern as varv's frontend (TERN_VARV=router) on two files, beside
 ;; another Ghostty that has the focus. winhint --pick, which takes what the
-;; overlay would, picks Tern's hidden file buffer, then bbh's Router; each
+;; overlay would, picks Tern's hidden file buffer, then varv's Router; each
 ;; time sway's focus must be on Tern's window and Tern's current buffer the
-;; one picked. Tern, Rex and bbh are its own: a temporary runtime, data and
+;; one picked. Tern, Rex and varv are its own: a temporary runtime, data and
 ;; state directory, and no Rex server.
 ;;   test-display --name winhint -- bb desktop/build/keybindings/winhint-e2e.bb
 ;; TERN_BIN picks the Tern (default: tern on PATH); it needs tern.control.
@@ -75,26 +75,26 @@
 (try
   (ghostty! "dev.engstrand.WinhintTern" "env"
             (str "XDG_RUNTIME_DIR=" run-dir) (str "XDG_DATA_HOME=" (str work "/data")) (str "XDG_STATE_HOME=" (str work "/state"))
-            (str "XDG_CONFIG_HOME=" (str work "/config")) "TERN_BBH=router" (str "TERN_BBH_SRC=" here "/desktop/build/bbh/src")
+            (str "XDG_CONFIG_HOME=" (str work "/config")) "TERN_VARV=router" (str "TERN_VARV_SRC=" here "/desktop/build/varv/src")
             "TERN_LEADER=/dev/null" tern a-file b-file)
   (check (wait-for 20000 #(:pid (tern-entry))) "Tern starts and registers" (str (fs/glob run-dir "tern/*")))
   (when-not (:control (tern-entry))
     (println "FAIL: this Tern has no control port (tern.control, T273): make switch, or TERN_BIN=~/projects/editor/rel/tern")
     (throw (ex-info "no tern.control" {})))
-  (check (wait-for 10000 #(= "*bbh Router*" (current-buffer))) "Tern opens on bbh's Router" (current-buffer))
+  (check (wait-for 10000 #(= "*varv Router*" (current-buffer))) "Tern opens on varv's Router" (current-buffer))
   (ghostty! "dev.engstrand.WinhintOther" "sleep" "600")
   (check (wait-for 10000 #(= "dev.engstrand.WinhintOther" (focused-class))) "the other window has the focus")
 
   (let [{:keys [out]} (winhint "--list")
         listed (keep #(try (edn/read-string %) (catch Exception _ nil)) (str/split-lines out))
         titles (set (map (juxt :app :title) listed))]
-    (check (contains? titles ["bbh" "Router"]) "--list offers bbh's Router" titles)
-    (check (contains? titles ["bbh" "Inbox"]) "--list offers bbh's Inbox")
+    (check (contains? titles ["varv" "Router"]) "--list offers varv's Router" titles)
+    (check (contains? titles ["varv" "Inbox"]) "--list offers varv's Inbox")
     (check (some #(and (= "Tern" (first %)) (str/includes? (second %) "alpha-t273.txt")) titles) "--list offers Tern's hidden file")
     (check (some :x listed) "the windows on screen get hints"))
 
   (pick-and-check! "alpha-t273.txt" "dev.engstrand.WinhintTern" a-file "a Tern buffer")
-  (pick-and-check! "bbh Router" "dev.engstrand.WinhintTern" "*bbh Router*" "bbh's Router")
+  (pick-and-check! "varv Router" "dev.engstrand.WinhintTern" "*varv Router*" "varv's Router")
   (catch Exception e (check false "the run" (ex-message e)))
   (finally
     (doseq [pr @procs] (p/destroy-tree pr))

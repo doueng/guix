@@ -71,6 +71,6 @@
     (testing "a connect-failed that does nothing diverges"
       (with-redefs [brygga.model/connect-failed (fn [m _ _ _] [m []])]
         (is (seq (:divergences (mbt/replay (spec :brygga-connect-mbt) 8 :seed 2))))))
-    (testing "the workers module agrees with bbh.super.model but for the known window"
-      (let [{:keys [known]} (spec :bbh-workers-mbt)]
-        (is (every? known (keys (:signatures (mbt/replay (spec :bbh-workers-mbt) 8 :seed 2)))))))))
+    (testing "the workers module agrees with varv.super.model but for the known window"
+      (let [{:keys [known]} (spec :varv-workers-mbt)]
+        (is (every? known (keys (:signatures (mbt/replay (spec :varv-workers-mbt) 8 :seed 2)))))))))

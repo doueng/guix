@@ -4,7 +4,7 @@
      margin caption, small multiples, command + output, table, the so: line, the closing picture. -->
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="How obs gives agents memory, CPU, logs and spans on this laptop: a minute timer, a SQLite file and one EDN command, explained from /proc up">
-<meta name="bbh-doc" content="T243">
+<meta name="varv-doc" content="T243">
 <title>Observability on your laptop, from the ground up</title>
 <style>
 /* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
@@ -84,7 +84,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 
 <section id=s1>
 <h2>1. The kernel already knows</h2>
-<p><span class=newthought>Every running program has a folder</span> under /proc, named by its process number. The files in it are not on disk. The kernel writes them the moment you read them. One of them, <code>smaps_rollup</code>, says how much memory the program holds right now. Here is bbh’s controller:</p>
+<p><span class=newthought>Every running program has a folder</span> under /proc, named by its process number. The files in it are not on disk. The kernel writes them the moment you read them. One of them, <code>smaps_rollup</code>, says how much memory the program holds right now. Here is varv’s controller:</p>
 <pre><code>cat /proc/$(pgrep -f 'super serve')/smaps_rollup</code></pre>
 <pre class=out><code>Rss:   96928 kB
 Pss:   48653 kB</code></pre>
@@ -101,14 +101,14 @@ Pss:   48653 kB</code></pre>
 
 <section id=s3>
 <h2>3. Which number is “memory”</h2>
-<p>Many programs share pages, such as the code of bb, which every bbh process runs. <b>RSS</b> counts every page a program touches, shared or not, so adding RSS up counts shared pages many times. <b>PSS</b> splits each shared page among the programs that share it, so PSS adds up.<span class=sn></span><span class=sidenote>T242’s investigation explains this in depth, with bbh as the example: /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>docs/<wbr>bbh-memory.html</span> The store keeps PSS. The kernel lets you read PSS only for your own programs; for root’s, such as the system daemons, it keeps RSS.</p>
+<p>Many programs share pages, such as the code of bb, which every varv process runs. <b>RSS</b> counts every page a program touches, shared or not, so adding RSS up counts shared pages many times. <b>PSS</b> splits each shared page among the programs that share it, so PSS adds up.<span class=sn></span><span class=sidenote>T242’s investigation explains this in depth, with varv as the example: /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>docs/<wbr>varv-memory.html</span> The store keeps PSS. The kernel lets you read PSS only for your own programs; for root’s, such as the system daemons, it keeps RSS.</p>
 <p class=so><b>So:</b> PSS is the number that adds up, and that is the one stored.</p>
 </section>
 
 <section id=s4>
 <h2>4. A name for each program</h2>
-<p>Process numbers change with every start, so a day of samples needs a name that stays. The collector turns each command line into a short <b>label</b>: <code>bbh acp W330</code> for a Worker’s session, <code>bbh sandbox</code> for its REPL, <code>chrome renderer</code>, <code>emacs bbh-super</code>, <code>claude-code</code>. The first word of a label is its <b>group</b>: bbh, chrome, emacs. A label adds up all its processes in each sample, so thirty Chrome renderers read as one line.</p>
-<p>Only the label is kept, never the command line, which can hold tokens.<span class=sn></span><span class=sidenote>Claude Code’s command line carries the bbh bridge token. /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>lib/<wbr>obs/<wbr>proc.clj makes the label.</span></p>
+<p>Process numbers change with every start, so a day of samples needs a name that stays. The collector turns each command line into a short <b>label</b>: <code>varv acp W330</code> for a Worker’s session, <code>varv sandbox</code> for its REPL, <code>chrome renderer</code>, <code>emacs varv-super</code>, <code>claude-code</code>. The first word of a label is its <b>group</b>: varv, chrome, emacs. A label adds up all its processes in each sample, so thirty Chrome renderers read as one line.</p>
+<p>Only the label is kept, never the command line, which can hold tokens.<span class=sn></span><span class=sidenote>Claude Code’s command line carries the varv bridge token. /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>lib/<wbr>obs/<wbr>proc.clj makes the label.</span></p>
 <p class=so><b>So:</b> labels let you compare a program with itself across a day, and groups add up whole apps.</p>
 </section>
 
@@ -136,14 +136,14 @@ Pss:   48653 kB</code></pre>
 <pre><code>obs mem --by group --top 5</code></pre>
 <pre class=out><code>{:name "chrome", :peak-mb 5563, :mean-mb 5275, :now-mb 4742, :procs 28}
 {:name "claude-code", :peak-mb 1275, :mean-mb 1030, :now-mb 1275, :procs 8}
-{:name "bbh", :peak-mb 865, :mean-mb 651, :now-mb 865, :procs 8}
+{:name "varv", :peak-mb 865, :mean-mb 651, :now-mb 865, :procs 8}
 …</code></pre>
 <pre><code>obs cpu --by group --top 4</code></pre>
 <pre class=out><code>{:name "chrome", :cpu-s 318.68, :core-pct 52.7}
 {:name "emacs", :cpu-s 34.93, :core-pct 5.8}
 {:name "claude-code", :cpu-s 28.25, :core-pct 4.7}
-{:name "bbh", :cpu-s 11.77, :core-pct 1.9}</code></pre>
-<p>In those ten minutes Chrome held 5.5 GB at its peak and used half of one core, far more than bbh’s 0.9 GB. Each line also says the mean, the latest, and when the peak was (trimmed here).</p><p><code>obs mem --label 'bbh sandbox' --bucket 1h</code> follows one label through the day; <code>obs host --bucket 1h</code> does the same for the machine; <code>obs now</code> takes a live sample and needs no store.</p>
+{:name "varv", :cpu-s 11.77, :core-pct 1.9}</code></pre>
+<p>In those ten minutes Chrome held 5.5 GB at its peak and used half of one core, far more than varv’s 0.9 GB. Each line also says the mean, the latest, and when the peak was (trimmed here).</p><p><code>obs mem --label 'varv sandbox' --bucket 1h</code> follows one label through the day; <code>obs host --bucket 1h</code> does the same for the machine; <code>obs now</code> takes a live sample and needs no store.</p>
 <p class=so><b>So:</b> “what used memory today” is one command with an answer an agent can parse.</p>
 </section>
 
@@ -155,27 +155,27 @@ Pss:   48653 kB</code></pre>
 <tr><td>Hyprland</td><td>$XDG_RUNTIME_DIR/<wbr>hypr/<wbr>…/<wbr>hyprland.log, no timestamps</td></tr>
 <tr><td>Rex servers</td><td>~/<wbr>.local/<wbr>state/<wbr>rex/<wbr>servers/<wbr>*.log</td></tr>
 <tr><td>Chrome</td><td>~/<wbr>.local/<wbr>state/<wbr>chrome-unified/<wbr>PID.log</td></tr>
-<tr><td>bbh Worker jobs</td><td>~/<wbr>.local/<wbr>share/<wbr>bbh/<wbr>conversations/<wbr>*/<wbr>jobs/<wbr>*.log</td></tr>
-<tr><td>bbh super’s events</td><td>super.db, a SQLite table</td></tr>
+<tr><td>varv Worker jobs</td><td>~/<wbr>.local/<wbr>share/<wbr>varv/<wbr>conversations/<wbr>*/<wbr>jobs/<wbr>*.log</td></tr>
+<tr><td>varv super’s events</td><td>super.db, a SQLite table</td></tr>
 <tr><td>syslog and system daemons</td><td>/<wbr>var/<wbr>log, readable by root only</td></tr></table>
 <p>There is no journal: Guix uses Shepherd, not systemd, and syslogd writes /var/log. Two problems showed up. The Home Shepherd never rotates its logs: they hold 575 MB, wireplumber.log alone 301 MB. And agents cannot read /var/log at all.</p>
 <p>Copying every log into one place would double the disk use and need a daemon. Instead obs keeps a <b>catalog</b>: a list of sources, their files and how each line shows its time. It reads them in place, only when asked.</p>
-<pre><code>obs logs --source bbh-super --since 30m --grep failed</code></pre>
-<pre class=out><code>{:line "2026-11-26 21:02:01 bbh super: sweeping Emacs failed: …
+<pre><code>obs logs --source varv-super --since 30m --grep failed</code></pre>
+<pre class=out><code>{:line "2026-11-26 21:02:01 varv super: sweeping Emacs failed: …
         Invalid function: \"super-W160\""}</code></pre>
-<p>That line repeats every two minutes, all day: a bug nobody had noticed.<span class=sn></span><span class=sidenote>The same look found 13 leftover <code>hexl</code> helper processes under the bbh-super Emacs, the oldest 4½ hours old.</span> For the rotation, the new feature adds Guix’s <code>home-log-rotation-service-type</code>: every Home log is rotated on Sunday nights and compressed with zstd, as the system already does for /var/log. For root’s logs, obs says “root only” rather than answering nothing.</p>
+<p>That line repeats every two minutes, all day: a bug nobody had noticed.<span class=sn></span><span class=sidenote>The same look found 13 leftover <code>hexl</code> helper processes under the varv-super Emacs, the oldest 4½ hours old.</span> For the rotation, the new feature adds Guix’s <code>home-log-rotation-service-type</code>: every Home log is rotated on Sunday nights and compressed with zstd, as the system already does for /var/log. For root’s logs, obs says “root only” rather than answering nothing.</p>
 <p class=so><b>So:</b> one catalog, read in place, makes every log reachable by name and time, and rotation stops them growing.</p>
 </section>
 
 <section id=s9>
 <h2>9. Why was it slow: spans</h2>
 <p>A log line says something happened. To know how long it took, you need its start and its duration. A record of one piece of work, with a name, a start, a duration and a status, is a <b>span</b>. A span can have a parent, so a Router turn holds its model calls and its sandbox calls.</p>
-<p>bbh already writes spans: every conversation has a runs.jsonl with one line per turn, model call and tool call. obs reads those, and turns super’s events into one span per Worker, from start to landing. It adds spans where we had none: <code>make switch</code>, <code>make home</code> and <code>make refresh</code>, each fix that refresh runs, and the time from a key in brygga to the pane’s next output.<span class=sn></span><span class=sidenote>That is the Rex round trip and the program’s echo, not the paint. Keys are timed in memory and written once a minute as one span with the count and quantiles, so typing writes nothing.</span></p>
+<p>varv already writes spans: every conversation has a runs.jsonl with one line per turn, model call and tool call. obs reads those, and turns super’s events into one span per Worker, from start to landing. It adds spans where we had none: <code>make switch</code>, <code>make home</code> and <code>make refresh</code>, each fix that refresh runs, and the time from a key in brygga to the pane’s next output.<span class=sn></span><span class=sidenote>That is the Rex round trip and the program’s echo, not the paint. Keys are timed in memory and written once a minute as one span with the count and quantiles, so typing writes nothing.</span></p>
 <pre><code>obs trace --summary --since 1d</code></pre>
-<pre class=out><code>{:name "bbh.tool", :count 3013, :p50-ms 69, :p90-ms 24092}
-{:name "bbh.llm", :count 3004, :p50-ms 3523, :p90-ms 11800}
-{:name "bbh.turn", :count 63, :p50-ms 21340, :p90-ms 3670158}
-{:name "bbh.worker", :count 28, :p50-ms 4880162, :p90-ms 18225601}</code></pre>
+<pre class=out><code>{:name "varv.tool", :count 3013, :p50-ms 69, :p90-ms 24092}
+{:name "varv.llm", :count 3004, :p50-ms 3523, :p90-ms 11800}
+{:name "varv.turn", :count 63, :p50-ms 21340, :p90-ms 3670158}
+{:name "varv.worker", :count 28, :p50-ms 4880162, :p90-ms 18225601}</code></pre>
 <p>The spans file uses OpenTelemetry’s field names (traceId, spanId, parentSpanId), the standard for spans. If you ever want a trace viewer, an export is a mapping, not a rewrite. Until then there is no collector process.</p>
 <p class=so><b>So:</b> spans answer “why was that slow” by splitting a slow thing into the parts that took the time.</p>
 </section>
@@ -188,7 +188,7 @@ Pss:   48653 kB</code></pre>
 <tr><td>Prometheus + node_exporter</td><td class=r>100 MB +</td><td>PromQL; no per-process PSS without more exporters</td></tr>
 <tr><td>VictoriaMetrics</td><td class=r>50–100 MB</td><td>lighter Prometheus; still needs exporters</td></tr>
 <tr><td>Grafana Alloy</td><td class=r>100 MB +</td><td>a collector that ships to a backend you would also run</td></tr>
-<tr><td>obs (this)</td><td class=r>0 MB</td><td>EDN for agents, bbh’s spans and events included</td></tr></table>
+<tr><td>obs (this)</td><td class=r>0 MB</td><td>EDN for agents, varv’s spans and events included</td></tr></table>
 <p class=dim>The memory figures are typical published ones, not measured here.</p>
 <p>Two machines, one person and agents that read EDN do not need scraping, dashboards or PromQL. The one thing a stack would add, a chart, an agent can draw from <code>obs host --bucket 1h</code>.</p>
 <p class=so><b>So:</b> a stack costs a resident daemon for features nobody here uses; a minute timer and a SQLite file cost nothing between samples.</p>
@@ -201,7 +201,7 @@ Pss:   48653 kB</code></pre>
 <tr><td>what used memory today</td><td><code>obs mem --since today --by group</code></td></tr>
 <tr><td>was the machine swapping or hot</td><td><code>obs host --since 1d --bucket 1h</code></td></tr>
 <tr><td>what did a service log</td><td><code>obs logs --source NAME --since 1h</code></td></tr>
-<tr><td>why was that turn slow</td><td><code>obs trace --name bbh.turn</code>, then <code>--id</code></td></tr>
+<tr><td>why was that turn slow</td><td><code>obs trace --name varv.turn</code>, then <code>--id</code></td></tr>
 <tr><td>how long did make switch take</td><td><code>obs trace --name make</code></td></tr></table>
 <p><code>make status</code> gets an <b>obs collector</b> row: fresh when the store was written in the last three minutes, down otherwise, and <code>make refresh</code> restarts the timer.</p>
 <p class=so><b>So:</b> the skill turns the person’s question into one obs command, and make status watches the watcher.</p>
@@ -209,19 +209,19 @@ Pss:   48653 kB</code></pre>
 
 <section id=s12>
 <h2>12. What T242 found, and how obs keeps watching</h2>
-<p>T242 measured bbh at about 1.8 GB of PSS, 1.1 GB of it bbh’s own bb processes and Emacs, and its controller at 14% of a core while idle. Those were snapshots. With obs, <code>obs mem --by group --since 1w</code> and <code>obs cpu --label 'bbh super serve'</code> show whether its fixes (heap caps, the compacted snapshot) hold over weeks.</p>
+<p>T242 measured varv at about 1.8 GB of PSS, 1.1 GB of it varv’s own bb processes and Emacs, and its controller at 14% of a core while idle. Those were snapshots. With obs, <code>obs mem --by group --since 1w</code> and <code>obs cpu --label 'varv super serve'</code> show whether its fixes (heap caps, the compacted snapshot) hold over weeks.</p>
 <p class=so><b>So:</b> a one-off investigation becomes a number anyone can re-check.</p>
 </section>
 
 <section id=whole>
 <h2>The whole picture</h2>
 <figure>
-<figcaption>Once a minute a timer samples /proc and /sys into a SQLite file. Logs and bbh’s spans stay where they are. obs reads all three; the skill tells agents which verb to use.</figcaption>
+<figcaption>Once a minute a timer samples /proc and /sys into a SQLite file. Logs and varv’s spans stay where they are. obs reads all three; the skill tells agents which verb to use.</figcaption>
 <svg viewBox='0 0 360 250' role=img aria-label='obs data flow'>
 <defs><marker id=ah viewBox='0 0 8 8' refX=7 refY=4 markerWidth=7 markerHeight=7 orient=auto><path d='M0,1 L7,4 L0,7' fill=none stroke='#33302e'/></marker></defs>
 <text x=0 y=20 font-size=13>/proc, /sys</text>
 <text x=0 y=95 font-size=13>log files</text>
-<text x=0 y=110 font-size=12 fill='#66605c'>Shepherd, Rex, bbh…</text>
+<text x=0 y=110 font-size=12 fill='#66605c'>Shepherd, Rex, varv…</text>
 <text x=0 y=165 font-size=13>spans</text>
 <text x=0 y=180 font-size=12 fill='#66605c'>runs.jsonl, spans.jsonl</text>
 <line x1=80 y1=16 x2=150 y2=16 stroke='#33302e' marker-end='url(#ah)'/>
@@ -236,7 +236,7 @@ Pss:   48653 kB</code></pre>
 <text x=215 y=236 font-size=12 fill='#66605c'>obs skill, make status</text>
 </svg>
 </figure>
-<p>The kernel knows every program’s memory and CPU, but only now. A Shepherd timer reads it once a minute, about 95 ms of CPU and nothing resident, and keeps the big programs, by a stable label, in a SQLite file that trims itself to 14 and 90 days. Logs stay where they are; a catalog names them and reads lines by time, and Home logs now rotate weekly. Spans, bbh’s own plus new ones for make, refresh and brygga keys, show where the time went. One command, obs, answers all three in EDN, and the obs skill tells agents which verb fits the question.</p>
+<p>The kernel knows every program’s memory and CPU, but only now. A Shepherd timer reads it once a minute, about 95 ms of CPU and nothing resident, and keeps the big programs, by a stable label, in a SQLite file that trims itself to 14 and 90 days. Logs stay where they are; a catalog names them and reads lines by time, and Home logs now rotate weekly. Spans, varv’s own plus new ones for make, refresh and brygga keys, show where the time went. One command, obs, answers all three in EDN, and the obs skill tells agents which verb fits the question.</p>
 <p>To turn it on: <code>make home</code> installs the timer and the log rotation; then <code>herd status obs-collector</code> shows the timer and <code>obs status</code> the first sample a minute later.</p>
 </section>
 </article></body></html>

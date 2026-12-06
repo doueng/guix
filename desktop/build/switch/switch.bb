@@ -13,7 +13,7 @@
 ;; A sibling checkout goes into the snapshot as committed, not as its working
 ;; copy: a checkout's working copy holds whatever some task is in the middle
 ;; of, and on 3 Dec an unrelated make home built bb from snabb's unfinished
-;; JIT, which panicked in every bbh process (bbh-super crash-looped). The
+;; JIT, which panicked in every varv process (varv-super crash-looped). The
 ;; committed revision is the working-copy commit when it has a description,
 ;; else its parent; ignored files are kept as they are. This repo itself
 ;; keeps its working copy, since make home is how its edits are tried.

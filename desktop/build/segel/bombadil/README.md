@@ -7,7 +7,7 @@ says what segel and its clients report. `segel-tty.ts` holds the properties.
 
 Nothing touches the person's session: segel runs `--headless` in a scratch
 directory with its own runtime dir, sockets, HOME and state; the commands its
-default binds run (wpctl, brightnessctl, grim, bbh and so on) are stubs that
+default binds run (wpctl, brightnessctl, grim, varv and so on) are stubs that
 only log; real clients get a private D-Bus and, for Chrome, their own profile;
 and only processes the harness started are killed, by pid.
 

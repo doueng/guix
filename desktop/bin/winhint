@@ -3,7 +3,7 @@
   "Cmd+F: pick a window by hint. The windows on screen get a label over
   them; what lives inside Ghostty and is not on screen gets a label in a
   list, by app and title (T273): Rex tabs and panes, each Tern's windows,
-  file buffers and views, and bbh's Inbox, Router and Workers. A target is
+  file buffers and views, and varv's Inbox, Router and Workers. A target is
   a path of focus steps, outermost first: the desktop window, then the Rex
   pane, then the Tern window, buffer or view."
   (:require [babashka.classpath :as cp]
@@ -103,7 +103,7 @@
           (>= t ms) false
           :else (do (Thread/sleep 40) (recur (+ t 40))))))
 
-;; ---- what lives inside: Rex, Tern, bbh ----
+;; ---- what lives inside: Rex, Tern, varv ----
 
 (defn json-out [& argv] (some-> (apply palette/sh-out argv) (json/parse-string true)))
 
@@ -147,13 +147,13 @@
            (edn/read-string (.readLine in))))
        (catch Exception _ nil)))
 
-(defn bbh-working
-  "bbh's threads whose Worker works or waits, as [{:id :title}], or none
+(defn varv-working
+  "varv's threads whose Worker works or waits, as [{:id :title}], or none
   when the controller does not answer."
   []
   (try
-    (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "bbh" "src")))
-    (let [call! (requiring-resolve 'bbh.super.client/call!)
+    (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "varv" "src")))
+    (let [call! (requiring-resolve 'varv.super.client/call!)
           r (deref (future (call! {:command :threads})) 2000 nil)]
       (vec (for [t (:ok r) :when (and (#{:working :waiting :queued} (keyword (:execution t))) (not (:resolved-at t)))]
              (select-keys t [:id :title]))))
@@ -196,10 +196,10 @@
 (defn tern-targets
   "Tern T's windows (when it has several), the file buffers no window
   shows and its views, then a Worker view for each of WORKING when it
-  shows bbh. OUTER: the focus steps that reach T's terminal."
+  shows varv. OUTER: the focus steps that reach T's terminal."
   [{:keys [control]} {:keys [windows buffers views]} working outer]
   (let [name-of #(short-name (or (:path %) (:name %)))
-        bbh? (some #(= :bbh (:module %)) views)]
+        varv? (some #(= :varv (:module %)) views)]
     (concat
      (when (< 1 (count windows))
        (for [{:keys [index name current]} windows]
@@ -208,16 +208,16 @@
      (for [b buffers :when (and (:path b) (not (:shown b)))]
        {:app "Tern" :title (name-of b) :path (conj outer [:tern control {:op :buffer :handle (:handle b)}])})
      (for [{:keys [module id title]} views]
-       {:app (if (= :bbh module) "bbh" (str "Tern " (name module))) :title title
+       {:app (if (= :varv module) "varv" (str "Tern " (name module))) :title title
         :path (conj outer [:tern control {:op :view :module module :id id}])})
-     (when bbh?
+     (when varv?
        (for [{:keys [id title]} working]
-         {:app "bbh" :title (str "Worker " id " " title)
-          :path (conj outer [:tern control {:op :view :module :bbh :id (str "worker " id)}])})))))
+         {:app "varv" :title (str "Worker " id " " title)
+          :path (conj outer [:tern control {:op :view :module :varv :id (str "worker " id)}])})))))
 
 (defn targets []
   (let [rex (future (rex-panes))
-        working (future (bbh-working))
+        working (future (varv-working))
         terns (future (doall (keep #(when-let [l (tern-call (:control %) {:op :list})]
                                       (when-not (:error l) [% l]))
                                    (terns))))

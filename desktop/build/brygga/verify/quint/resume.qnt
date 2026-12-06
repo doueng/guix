@@ -25,7 +25,7 @@
 //   restart resumes it again instead of skipping it as already tried.
 // - ReadsRecords: the client's connection may read the records, which Rex
 //   allows from API revision 24. The client spoke 18 until T234, so the
-//   second look never saw a record and replaced the bbh pane Rex was
+//   second look never saw a record and replaced the varv pane Rex was
 //   resuming; closing the old block showed stream closed: stream closed.
 module resume {
   const Recheck: bool

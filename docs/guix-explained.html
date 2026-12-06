@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
 <meta name="description" content="Guix from the ground up in 15 steps, from a program's files to the store, recipes, grafts (the live openssl graft), generations and channels, using this MacBook as the example.">
-<meta name="bbh-doc" content="T227">
+<meta name="varv-doc" content="T227">
 <title>Guix, from the ground up</title>
 <style>
 /* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
@@ -368,11 +368,11 @@ kernel  locale  parameters  profile  provenance</code></pre>
 
 <section id=s14>
 <h2>14. What keeps running</h2>
-<p>A machine is more than files. Some programs must keep running: audio, networking, your bbh daemons. In the description, each such part is a <b>service</b>. A service adds something to the build: a config file, a user account, or a program to keep running.</p>
+<p>A machine is more than files. Some programs must keep running: audio, networking, your varv daemons. In the description, each such part is a <b>service</b>. A service adds something to the build: a config file, a user account, or a program to keep running.</p>
 <p>Guix hands those programs to <b>Shepherd</b>, its service manager. One Shepherd runs the system as process 1. Guix Home starts another just for you:</p>
 <pre><code>herd status</code></pre>
 <pre class=out><code>Started:
- + bbh-super
+ + varv-super
  + camera-denoise
  + pipewire
  + …</code></pre>
