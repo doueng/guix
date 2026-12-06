@@ -92,11 +92,20 @@ pub fn setClockMonotonic(f: i32) Error!void {
 }
 
 pub fn open(path: []const u8, write: bool) Error!i32 {
+    return openFlags(path, .{ .ACCMODE = if (write) .WRONLY else .RDONLY, .NONBLOCK = true, .CLOEXEC = true });
+}
+
+/// Open without O_NONBLOCK so io_uring IORING_OP_READ arms kernel poll instead
+/// of completing immediately with -EAGAIN.
+pub fn openBlocking(path: []const u8, write: bool) Error!i32 {
+    return openFlags(path, .{ .ACCMODE = if (write) .WRONLY else .RDONLY, .CLOEXEC = true });
+}
+
+fn openFlags(path: []const u8, flags: linux.O) Error!i32 {
     var buf: [256]u8 = undefined;
     if (path.len >= buf.len) return error.Sys;
     @memcpy(buf[0..path.len], path);
     buf[path.len] = 0;
-    const flags: linux.O = .{ .ACCMODE = if (write) .WRONLY else .RDONLY, .NONBLOCK = true, .CLOEXEC = true };
     return fd(linux.open(@ptrCast(&buf), flags, 0));
 }
 
