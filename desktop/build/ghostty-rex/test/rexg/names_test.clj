@@ -87,8 +87,8 @@
     (is (= "A very long pag…" (names/pane-name (assoc info :title "A very long page title") "/home/u")))))
 
 (deftest skal-is-named-by-its-directory
-  ;; skal (T274) runs as fbb with argv0 skal, as Rex reports it.
-  (is (= "guix" (names/pane-name {:fg {:name "fbb" :argv0 "skal" :cwd "/home/u/guix"}} "/home/u"))))
+  ;; skal (T274) runs as snabb with argv0 skal, as Rex reports it.
+  (is (= "guix" (names/pane-name {:fg {:name "snabb" :argv0 "skal" :cwd "/home/u/guix"}} "/home/u"))))
 
 (deftest ssh-is-named-by-its-host
   (let [mm (-> (shown (rex-view "main" [(window "window:1" "" b1)]))

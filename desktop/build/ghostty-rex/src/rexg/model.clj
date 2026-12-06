@@ -476,7 +476,7 @@
   ([m srv block window process] (revive m srv block window process true))
   ([m srv block window process confirmed]
    (let [spec (startup-window m window)
-         ;; By argv0 too: skal runs as fbb (T274).
+         ;; By argv0 too: skal runs as snabb (T274).
          fg (or (names/program (:foreground process)) "")
          bare (or (nil? (get-in process [:child :pid])) (= (get-in process [:child :pid]) (get-in process [:foreground :pid])))
          shell (or (:shell m) "bash")

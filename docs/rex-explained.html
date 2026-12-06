@@ -355,7 +355,7 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <p>vela is the compositor you wrote for this laptop. It replaces Hyprland and, in the same process, Dusk's bars, notifications and palette, hyprkan and keyleader.<span class=sn></span><span class=sidenote>Built into Home from /home/engstrand/projects/vela since 4 December. The README is /home/engstrand/projects/vela/README.md and the package /home/engstrand/guix/modules/engstrand/packages/vela.scm</span> It has two halves in one thread:</p>
 <ul>
 <li>a <b>Zig</b> half on wlroots for everything that must be fast: the Wayland protocol, input, drawing with the GPU;</li>
-<li>a <b>Clojure</b> half, run by fastbb inside the same process, that makes every decision: which workspace, which layout, which focus, which key does what.</li>
+<li>a <b>Clojure</b> half, run by snabb inside the same process, that makes every decision: which workspace, which layout, which focus, which key does what.</li>
 </ul>
 <figure>
 <figcaption>The two halves of vela. Zig never decides; Clojure never touches a pixel. Red is the event queue between them.</figcaption>
@@ -370,7 +370,7 @@ iPhone              Rex 1.0.0          app   … over tailscale           7930bd
 <text x=12 y=90 fill='#66605c'>scene, GPU, outputs</text>
 <text x=12 y=106 fill='#66605c'>D-Bus notifications</text>
 <rect x=206 y=4 width=150 height=110 fill=none stroke='#33302e'/>
-<text x=214 y=22 font-weight=bold>Clojure (fastbb)</text>
+<text x=214 y=22 font-weight=bold>Clojure (snabb)</text>
 <text x=214 y=42 fill='#66605c'>wm: workspaces,</text>
 <text x=214 y=58 fill='#66605c'>layout trees, focus</text>
 <text x=214 y=74 fill='#66605c'>keyreg: binds, actions</text>

@@ -73,7 +73,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>bbh web :8443, system-design-prep :8444, Socratic :8445</td><td>Tailscale serve (Go TLS)</td><td><code>X25519MLKEM768</code></td><td>PQ</td></tr>
 <tr><td>Rex phone API (rex.&lt;tailnet&gt;)</td><td>Rex's embedded tsnet</td><td><code>X25519MLKEM768</code></td><td>PQ</td></tr>
 <tr><td>Reader on the builder :443, second-brain :8443</td><td>Tailscale serve on the builder</td><td><code>X25519MLKEM768</code></td><td>PQ</td></tr>
-<tr><td>Personal site and explainer pages (doueng.github.io, /tern, /fastbb)</td><td>GitHub Pages (Fastly)</td><td><code>X25519MLKEM768</code></td><td>PQ</td></tr>
+<tr><td>Personal site and explainer pages (doueng.github.io, /tern, /snabb)</td><td>GitHub Pages (Fastly)</td><td><code>X25519MLKEM768</code></td><td>PQ</td></tr>
 <tr><td>Browser</td><td>Chrome 158 (flatpak)</td><td><code>kex=X25519MLKEM768</code> on Cloudflare's trace page, headless with its own profile</td><td>PQ by default since Chrome 131; no policy turns it off</td></tr>
 <tr><td>Reader's suggester, and Python generally</td><td>Guix Python 3.12 with OpenSSL 3.5.7</td><td><code>kex=X25519MLKEM768</code></td><td>PQ (OpenSSL 3.5 makes it the default)</td></tr>
 <tr><td>Tailnet itself (laptop ↔ builder ↔ phone, guix publish :8080 rides inside it)</td><td>WireGuard in tailscaled</td><td>1.104.5: Curve25519 only</td><td><b>Changed</b>: 1.106.3 adds ML-KEM-768 between peers that both run it</td></tr>

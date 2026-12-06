@@ -45,6 +45,6 @@
               "Cutting a payment API's p90 from 87 ms to 34 ms: the investigation, step by step"
               "Why my coding agent's only tool is a Clojure REPL (bbh)"
               "Evals for a coding agent: trace assertions, hand labels and an LLM judge"
-              "fastbb: writing a Babashka-compatible Clojure runtime in Zig"
+              "snabb: writing a Babashka-compatible Clojure runtime in Zig"
               "Six years of client SDKs in Java and Go: what platform teams owe their callers"
               "Learning LangGraph by building a research agent that resumes after a crash"]}

@@ -5,9 +5,9 @@
   #:use-module (guix gexp)
   #:use-module (guix packages))
 
-;; vela, the Zig Wayland compositor with fastbb embedded. Built from its
-;; checkout like Tern: its guix.scm defines the package and takes fastbb from
-;; the checkout's deps/fastbb link, else FASTBB_DIR, else ../fastbb.
+;; vela, the Zig Wayland compositor with snabb embedded. Built from its
+;; checkout like Tern: its guix.scm defines the package and takes snabb from
+;; the checkout's deps/snabb link, else SNABB_DIR, else ../snabb.
 (define vela-build (checkout-package "vela" (checkout-dir "VELA_DIR" "vela")))
 
 ;; The installed vela: the build, except that its SDDM session runs through

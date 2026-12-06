@@ -23,7 +23,7 @@ REVEAL_SENTINEL = ('(let [s (some #(when (= "netem.sentinel" (:class %)) %) (vel
 
 FD_SLACK = 6            # fds vela may keep above its baseline after everything heals
 # One run's high-water mark; growth across laps is checked by laps(). vela's
-# fastbb heap grows to 128 MB under a burst of window maps (132 windows: 86 ->
+# snabb heap grows to 128 MB under a burst of window maps (132 windows: 86 ->
 # 287 MB RSS, 225 MB after they close) and keeps it, so this allows that.
 RSS_SLACK_KB = 192 * 1024
 # RSS growth allowed between lap 2 and the last lap. vela's RSS climbs about
@@ -592,13 +592,13 @@ class World:
             while time.monotonic() < end and self.vela.windows() != '[[1 "netem.sentinel"]]':
                 time.sleep(0.1)
             time.sleep(0.5)
-            # Outside fastbb's heap, which grows to a high-water mark and keeps it.
+            # Outside snabb's heap, which grows to a high-water mark and keeps it.
             rss.append(self.vela.rss_kb() - self.vela.heap_rss_kb())
             fds.append(self.vela.fds())
             self.probe(f'lap {lap}')
         self.lap_rss, self.lap_fds = rss, fds
         if rss[-1] - rss[1] > LAP_GROWTH_KB:
-            raise InvariantBroken(f'RSS outside the fastbb heap keeps growing over laps: {[r // 1024 for r in rss]} MB')
+            raise InvariantBroken(f'RSS outside the snabb heap keeps growing over laps: {[r // 1024 for r in rss]} MB')
         if fds[-1] > fds[1] + 1 and fds[-2] > fds[1]:
             raise InvariantBroken(f'fds keep growing over laps: {fds} ({self.vela.fd_kinds()})')
 

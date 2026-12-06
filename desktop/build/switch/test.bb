@@ -48,7 +48,7 @@
 
 (def results
   (let [d (str (fs/create-temp-dir {:prefix "switch-test"}))
-        src (str d "/editor") other (str d "/fastbb") dst (str d "/snap/editor")]
+        src (str d "/editor") other (str d "/snabb") dst (str d "/snap/editor")]
     (mk src "src/main.zig" "x")
     (mk src ".jj/repo/store" "vcs")
     (mk src "zig-out/bin/tern" "built")
@@ -57,14 +57,14 @@
     (let [exe (mk src "run.sh" "#!/bin/sh")] (fs/set-posix-file-permissions exe "rwxr-xr-x"))
     (mk other "build.zig" "y")
     (fs/create-dirs (fs/path src "deps"))
-    (fs/create-sym-link (fs/path src "deps/fastbb") other)
+    (fs/create-sym-link (fs/path src "deps/snabb") other)
     (fs/create-sym-link (fs/path src "rel-link") "src/main.zig")
     (copy-tree! src dst #{})
-    (retarget-links! dst [[src dst] [other (str d "/snap/fastbb")]])
+    (retarget-links! dst [[src dst] [other (str d "/snap/snabb")]])
     (let [r [["checkout-dir calls in the modules name the checkouts to snapshot"
-              (= [["FASTBB_DIR" "fastbb"] ["TERN_DIR" "editor"]]
+              (= [["SNABB_DIR" "snabb"] ["TERN_DIR" "editor"]]
                  (do (mk d "modules/a.scm" "(define %checkout (checkout-dir \"TERN_DIR\" \"editor\"))")
-                     (mk d "modules/b/c.scm" "(define x (checkout-dir \"FASTBB_DIR\"  \"fastbb\"))")
+                     (mk d "modules/b/c.scm" "(define x (checkout-dir \"SNABB_DIR\"  \"snabb\"))")
                      (checkouts (str d "/modules"))))]
              ["the snapshot keeps sources, empty dirs and modes, and drops VCS state and build outputs"
               (and (= "x" (slurp (str dst "/src/main.zig")))
@@ -77,7 +77,7 @@
               (let [d2 (str d "/snap2")] (copy-tree! src d2 #{"local" "main.zig"})
                 (and (not (fs/exists? (str d2 "/local"))) (fs/exists? (str d2 "/src/main.zig"))))]
              ["an absolute link into another snapshotted checkout points at its snapshot; a relative one stays"
-              (and (= (str d "/snap/fastbb") (str (fs/read-link (str dst "/deps/fastbb"))))
+              (and (= (str d "/snap/snabb") (str (fs/read-link (str dst "/deps/snabb"))))
                    (= "src/main.zig" (str (fs/read-link (str dst "/rel-link")))))]
              ["a build that is the running system and the newest generation needs no activation"
               (and (not (activate? "/gnu/store/a-system" "/gnu/store/a-system" "/gnu/store/a-system"))
@@ -94,7 +94,7 @@
 
 (def committed-results
   (let [d (str (fs/create-temp-dir {:prefix "switch-committed"}))
-        src (str d "/fastbb") dst (str d "/snap") dst2 (str d "/snap2")]
+        src (str d "/snabb") dst (str d "/snap") dst2 (str d "/snap2")]
     (fs/create-dirs src)
     (jj! src "git" "init" "--colocate")
     (mk src "keep.txt" "k") (mk src "mod.txt" "old") (mk src "gone.txt" "g") (mk src "cache" "tracked")

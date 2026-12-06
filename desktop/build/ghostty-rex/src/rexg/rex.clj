@@ -85,7 +85,7 @@
     (if (and (= "" @pending) (pos? (alength input)) (nil? (str/index-of s0 marker)) (zero? (partial-suffix s0 marker)))
       ;; Most chunks, a snapshot's 64 KB pieces among them, hold no message:
       ;; the chunk itself is the VT, with no copy back from the string
-      ;; (under fastbb that copy cost 2 ms a piece, T261).
+      ;; (under snabb that copy cost 2 ms a piece, T261).
       [input]
       (loop [s s0 parts []]
        (let [i (str/index-of s marker)]

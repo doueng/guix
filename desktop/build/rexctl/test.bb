@@ -51,10 +51,10 @@
   (is (not (r/at-prompt? {:child {:pid 1 :name "fish"} :foreground {:pid 2 :name "make"}})))
   (is (not (r/at-prompt? {:child {:pid 1 :name "pi"} :foreground {:pid 1 :name "pi"}})) "a pane started on a program")
   (is (not (r/at-prompt? {:last_exit {:exit_code 0}})) "an exited pane has no prompt")
-  (is (r/at-prompt? {:child {:pid 1 :name "fbb" :argv0 "skal"} :foreground {:pid 1 :name "fbb" :argv0 "skal"}})
-      "skal, which runs as fbb with argv0 skal (T274)")
+  (is (r/at-prompt? {:child {:pid 1 :name "snabb" :argv0 "skal"} :foreground {:pid 1 :name "snabb" :argv0 "skal"}})
+      "skal, which runs as snabb with argv0 skal (T274)")
   (is (r/at-prompt? {:child {:pid 1 :name "bash" :argv0 "-bash"} :foreground {:pid 1 :name "bash" :argv0 "-bash"}}) "a login shell")
-  (is (not (r/at-prompt? {:child {:pid 1 :name "fbb" :argv0 "bbh"} :foreground {:pid 1 :name "fbb" :argv0 "bbh"}})) "another bb program"))
+  (is (not (r/at-prompt? {:child {:pid 1 :name "snabb" :argv0 "bbh"} :foreground {:pid 1 :name "snabb" :argv0 "bbh"}})) "another bb program"))
 
 (deftest app-pick
   (let [app (fn [id label pid] {:client_id id :info {:kind "app" :name "ghostty-rex" :label label}

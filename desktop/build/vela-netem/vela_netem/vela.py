@@ -195,7 +195,7 @@ class Vela:
         return -1
 
     def heap_rss_kb(self):
-        """RSS of fastbb's heap: the anonymous mapping reserved after vela's
+        """RSS of snabb's heap: the anonymous mapping reserved after vela's
         core image at 0x1000_0000_0000. It grows to a high-water mark (about
         128 MB under bursts of window maps) and keeps it, so leak checks
         subtract it."""

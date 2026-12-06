@@ -62,7 +62,7 @@
 
 (defn shell?
   "Whether process P (a block process's :foreground or :child) is a shell, by
-  its name or by its argv0: skal (T274) runs as fbb or bb with argv0 skal."
+  its name or by its argv0: skal (T274) runs as snabb or bb with argv0 skal."
   [{:keys [name argv0]}]
   (boolean (some #(shells (str/replace (str (last (str/split (str %) #"/"))) #"^-" "")) [name argv0])))
 

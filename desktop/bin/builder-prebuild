@@ -51,7 +51,7 @@
 
 (defn retarget-checkout-links!
   "Rewrite absolute /home/*/projects/NAME symlinks under CHECKOUTS-DIR that point
-  at another materialized checkout in CHECKOUTS-DIR (e.g. editor/deps/fastbb)."
+  at another materialized checkout in CHECKOUTS-DIR (e.g. editor/deps/snabb)."
   [checkouts-dir]
   (let [known (set (map (comp str fs/file-name)
                         (filter fs/directory? (fs/list-dir checkouts-dir))))]

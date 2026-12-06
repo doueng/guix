@@ -80,21 +80,21 @@
 (deftest checkouts-and-symlink-retargeting
   (let [modules (str (fs/path (fs/parent *file*) "../../../modules"))
         found (set (bp/checkouts modules))]
-    (is (contains? found ["FASTBB_DIR" "fastbb"]))
+    (is (contains? found ["SNABB_DIR" "snabb"]))
     (is (contains? found ["TERN_DIR" "editor"]))
     (is (contains? found ["SKAL_DIR" "skal"]))
     (is (contains? found ["SOCRATIC_DIR" "socratic"]))
     (is (contains? found ["SECOND_BRAIN_DIR" "second-brain"])))
   (let [dir (str (fs/create-temp-dir {:prefix "bp-retarget-"}))]
     (try
-      (fs/create-dirs (str dir "/fastbb"))
+      (fs/create-dirs (str dir "/snabb"))
       (fs/create-dirs (str dir "/editor/deps"))
-      (fs/create-sym-link (fs/path dir "editor/deps/fastbb") "/home/engstrand/projects/fastbb")
-      (fs/create-sym-link (fs/path dir "editor/deps/rel") "../fastbb")
+      (fs/create-sym-link (fs/path dir "editor/deps/snabb") "/home/engstrand/projects/snabb")
+      (fs/create-sym-link (fs/path dir "editor/deps/rel") "../snabb")
       (fs/create-sym-link (fs/path dir "editor/deps/other") "/home/engstrand/projects/missing")
       (bp/retarget-checkout-links! dir)
-      (is (= (str dir "/fastbb") (str (fs/read-link (fs/path dir "editor/deps/fastbb")))))
-      (is (= "../fastbb" (str (fs/read-link (fs/path dir "editor/deps/rel")))))
+      (is (= (str dir "/snabb") (str (fs/read-link (fs/path dir "editor/deps/snabb")))))
+      (is (= "../snabb" (str (fs/read-link (fs/path dir "editor/deps/rel")))))
       (is (= "/home/engstrand/projects/missing" (str (fs/read-link (fs/path dir "editor/deps/other")))))
       (finally (fs/delete-tree dir)))))
 

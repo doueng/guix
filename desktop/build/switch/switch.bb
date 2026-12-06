@@ -7,12 +7,12 @@
 ;; system guix system build checks is the one sudo guix system reconfigure
 ;; activates, even when a Worker lands a change or a checkout is edited
 ;; mid-switch. Without it, the two evaluations could differ: on 2 Dec the
-;; reconfigure built a second fastbb (47 s) and activated a system nobody
+;; reconfigure built a second snabb (47 s) and activated a system nobody
 ;; had checked.
 ;;
 ;; A sibling checkout goes into the snapshot as committed, not as its working
 ;; copy: a checkout's working copy holds whatever some task is in the middle
-;; of, and on 3 Dec an unrelated make home built bb from fastbb's unfinished
+;; of, and on 3 Dec an unrelated make home built bb from snabb's unfinished
 ;; JIT, which panicked in every bbh process (bbh-super crash-looped). The
 ;; committed revision is the working-copy commit when it has a description,
 ;; else its parent; ignored files are kept as they are. This repo itself
@@ -153,7 +153,7 @@
 
 (defn retarget-links!
   "Point absolute symlinks under DST that lead into one of ROOTS (source path to
-  snapshot path) at the snapshot instead, so a link such as editor/deps/fastbb
+  snapshot path) at the snapshot instead, so a link such as editor/deps/snabb
   does not read the live checkout."
   [dst roots]
   (doseq [f (fs/glob dst "**" {:hidden true :follow-links false})

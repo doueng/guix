@@ -5,7 +5,7 @@
 ;; (fsrs-rs as WebAssembly and its loader) comes from the npm registry by hash.
 (define-module (engstrand packages socratic)
   #:use-module (engstrand packages assets)
-  #:use-module (engstrand packages fastbb)
+  #:use-module (engstrand packages snabb)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages compression)

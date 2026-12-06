@@ -1,6 +1,6 @@
 (define-module (engstrand packages skal)
   #:use-module (engstrand packages assets)
-  #:use-module (engstrand packages fastbb)
+  #:use-module (engstrand packages snabb)
   #:use-module (gnu packages bash)
   #:use-module (guix build-system copy)
   #:use-module (guix gexp)
@@ -53,7 +53,7 @@
             (lambda _
               (let ((bin (string-append #$output "/bin/skal")))
                 (mkdir-p (dirname bin))
-                ;; skal runs on %bb, fastbb, since it has its own line editor
+                ;; skal runs on %bb, snabb, since it has its own line editor
                 ;; (T269); bash's exec -a keeps argv[0] skal.
                 (call-with-output-file bin
                   (lambda (port)

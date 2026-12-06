@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="T289: where Zig build time goes in Tern, fastbb and keyway, measured on guix-builder; Bazel verdict and three cheap wins">
+<meta name="description" content="T289: where Zig build time goes in Tern, snabb and keyway, measured on guix-builder; Bazel verdict and three cheap wins">
 <meta name="bbh-doc" content="T289">
-<title>Faster Zig builds for Tern, fastbb and keyway, and whether to use Bazel</title>
+<title>Faster Zig builds for Tern, snabb and keyway, and whether to use Bazel</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
 *{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
@@ -29,10 +29,10 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 @media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
 </style></head>
 <body><main>
-<h1>Faster Zig builds for Tern, fastbb and keyway, and whether to use Bazel</h1>
+<h1>Faster Zig builds for Tern, snabb and keyway, and whether to use Bazel</h1>
 
 <p class=sub>T289 · W417 · investigation · numbers from guix-builder (4 Neoverse N1 cores, 8 GB) unless marked laptop</p>
-<p><b>Goal:</b> make Tern, fastbb and keyway compile faster, and decide whether Bazel is the way to get there.</p>
+<p><b>Goal:</b> make Tern, snabb and keyway compile faster, and decide whether Bazel is the way to get there.</p>
 
 <h2>Answer</h2>
 <div class='card good'><p><b>Don't adopt Bazel.</b> It can't speed up the step that costs you time. That step is one LLVM codegen of the whole program, which takes 25 s in Debug and 108 s in ReleaseSafe on the builder for a one-line Tern edit. Bazel would run that same single action. Zig's own cache already skips the work that can be skipped: a no-op build takes 0.07 s, and C objects already come from its cache <span class='tag measured'>measured</span>.</p>
@@ -52,7 +52,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>Measurements</h2>
 <p>The benchmark is one offloaded Guix derivation per project. It copies the checkout, then times a fixed sequence with GNU time: cold, no-op, a one-function edit, the test step and the probes. Zig is 0.15.2, the version all three projects pin. The edit adds a statement to the first function of src/editor.zig, runtime/lib_time.zig or src/engine.zig. A comment-only edit would be unfair, because <code>-fincremental</code> skips comment changes entirely. Scripts: /home/engstrand/.local/state/bbh/workflows/20261203-103856-388-investigation/evidence/bench/run.sh</p>
 <div class=table><table>
-<tr><th>guix-builder, seconds (peak RSS)</th><th>keyway</th><th>fastbb</th><th>Tern</th></tr>
+<tr><th>guix-builder, seconds (peak RSS)</th><th>keyway</th><th>snabb</th><th>Tern</th></tr>
 <tr><td>Clean ReleaseSafe build, empty caches (what Guix does)</td><td>19.5</td><td>173 (1.2 GB)</td><td>178 (1.5 GB)</td></tr>
 <tr><td>Clean Debug build, empty caches</td><td>19.7</td><td>60.5</td><td>65.0</td></tr>
 <tr><td>Clean Debug, warm global cache (new checkout)</td><td>12.2</td><td>37.7</td><td>42.4</td></tr>
@@ -69,13 +69,13 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <p>All rows are <span class='tag measured'>measured</span>. Under <code>--watch</code>, alternate edits took about 40 ms and about 5 s, the latter as long as a plain check, on all three projects. The compiler seems to redo full analysis on every second update. I didn't chase why <span class='tag guess'>guess</span>.</p>
 
 <h3>On the 16 GB M1</h3>
-<p>Before the no-laptop rule, I ran the same series once on the laptop (<span class='tag measured'>measured</span>, /home/engstrand/.local/state/bbh/workflows/20261203-103856-388-investigation/evidence/bench/res-tern15.edn). Tern: Debug edit 9.7 s, ReleaseSafe edit 41.9 s, test no-op 6.1 s. fastbb: 8.1 s and 33.4 s. keyway: 1.2 s and 1.6 s. Each single-threaded edit runs <b>2.6–2.7× faster on the M1 than on the builder</b>: Tern 25.5/9.65 = 2.64 and 107.7/41.9 = 2.57, fastbb 2.67 and 2.58. So expect the check step to take about 2 s on the laptop and an incremental check a few tens of milliseconds <span class='tag inferred'>inferred</span>.</p>
-<div class='card warn'><p><b>Memory is a build-time factor on this laptop.</b> A Tern or fastbb compile peaks at 1.1–1.5 GB RSS, and a check-only compile at 0.3–0.4 GB. While I measured, swap sat at 6–8 GB of 8 and available RAM at 3–5 GB. earlyoom killed bb processes twice, and the bbh REPL went down with them. The 6 GB blow-ups came from my own probe of the self-hosted aarch64 backend in Zig 0.16 and 0.17 (table below), and from nothing in your normal builds. A normal 1.4 GB ReleaseSafe compile still pushes a laptop that low on memory into swap, so its wall time grows beyond the numbers above <span class='tag inferred'>inferred</span>. The check step and Debug builds use less memory and finish sooner, so they help here too. All later numbers come from the builder.</p></div>
+<p>Before the no-laptop rule, I ran the same series once on the laptop (<span class='tag measured'>measured</span>, /home/engstrand/.local/state/bbh/workflows/20261203-103856-388-investigation/evidence/bench/res-tern15.edn). Tern: Debug edit 9.7 s, ReleaseSafe edit 41.9 s, test no-op 6.1 s. snabb: 8.1 s and 33.4 s. keyway: 1.2 s and 1.6 s. Each single-threaded edit runs <b>2.6–2.7× faster on the M1 than on the builder</b>: Tern 25.5/9.65 = 2.64 and 107.7/41.9 = 2.57, snabb 2.67 and 2.58. So expect the check step to take about 2 s on the laptop and an incremental check a few tens of milliseconds <span class='tag inferred'>inferred</span>.</p>
+<div class='card warn'><p><b>Memory is a build-time factor on this laptop.</b> A Tern or snabb compile peaks at 1.1–1.5 GB RSS, and a check-only compile at 0.3–0.4 GB. While I measured, swap sat at 6–8 GB of 8 and available RAM at 3–5 GB. earlyoom killed bb processes twice, and the bbh REPL went down with them. The 6 GB blow-ups came from my own probe of the self-hosted aarch64 backend in Zig 0.16 and 0.17 (table below), and from nothing in your normal builds. A normal 1.4 GB ReleaseSafe compile still pushes a laptop that low on memory into swap, so its wall time grows beyond the numbers above <span class='tag inferred'>inferred</span>. The check step and Debug builds use less memory and finish sooner, so they help here too. All later numbers come from the builder.</p></div>
 
 <h2>Where the time goes</h2>
 <ul>
 <li><b>LLVM, on one thread.</b> In a Tern Debug edit, Zig's frontend (semantic analysis, the check step) takes 5.3 s of 25.5 s. About 19 s is LLVM codegen and linking, and about 1 s is the run that dumps the core image. In ReleaseSafe, LLVM's optimizer takes most of the 108 s. User CPU roughly equals wall time, and -j1 is as fast as -j4: Zig hands LLVM the whole program as one module, so more cores don't help an edit <span class='tag measured'>measured</span>.</li>
-<li><b>One compilation unit.</b> Tern imports fastbb as a module, so a Tern edit re-runs codegen for fastbb's 24k lines along with Tern's 14k. Zig modules are namespaces and don't split compilation. Splitting into separately built units would mean a C-ABI boundary between Tern and fastbb, a large refactor. It might halve Tern's edit time <span class='tag guess'>guess</span>.</li>
+<li><b>One compilation unit.</b> Tern imports snabb as a module, so a Tern edit re-runs codegen for snabb's 24k lines along with Tern's 14k. Zig modules are namespaces and don't split compilation. Splitting into separately built units would mean a C-ABI boundary between Tern and snabb, a large refactor. It might halve Tern's edit time <span class='tag guess'>guess</span>.</li>
 <li><b>The self-hosted backend isn't an option on aarch64 yet.</b> It works on a 9-line hello world in 0.15 (0.14 s against 2.25 s with LLVM). On real code 0.15 segfaults. On hello world, 0.16 and 0.17 segfault cold and grow past 6 GB on an edit. Their LLVM path is also slower than 0.15's (hello edit 4.1 and 4.5 s against 2.25 s) <span class='tag measured'>measured</span>, /home/engstrand/.local/state/bbh/workflows/20261203-103856-388-investigation/evidence/bench/builder-hello-times.txt. Upgrading Zig buys no speed today, and 0.17 needs build.zig changes (<code>.Debug</code> was renamed).</li>
 <li><b>-fincremental only helps without a binary.</b> With the binary emitted under <code>--watch</code>, 0.15 printed "install cached" after the edit. My edit produces no machine code, so this run doesn't show whether the binary was updated. As far as I know, Zig 0.15 doesn't support incremental with LLVM <span class='tag guess'>guess</span>. It's useful today only as a fast check.</li>
 <li><b>C dependencies cost only on cold builds.</b> SQLite (270k lines), PCRE2 and zlib compile once per mode, then come from <code>.zig-cache</code>. In a clean ReleaseSafe build they take most of the gap between the cold build and an edit, about 70–87 s across 4 cores. libc and compiler_rt add about 20 s, the gap between a cold build and one with a warm global cache <span class='tag inferred'>inferred</span>.</li>
@@ -85,9 +85,9 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2 id=guix>Guix and make switch</h2>
 <ul>
-<li><b>Tern</b> builds on the builder: build phase 158.3 s, check phase 47.7 s (/var/log/guix/drvs/iz/2n8dbk7msxlvwq71cwf1l129prxsby-tern-0.1.0.drv.gz). The check phase runs <code>zig build test</code> without <code>--release</code>, so it builds a second, Debug copy of Tern, fastbb and the C deps, then runs tests that check.sh already ran <span class='tag measured'>measured</span>.</li>
-<li><b>fastbb</b> builds on the <b>laptop</b>: build 46.0 s, check 9.1 s. Its guix.scm sets <code>#:local-build? #t</code>, which the daemon honours even with <code>--max-jobs=0</code>. 46 s matches the laptop's 53 s, not the builder's 173 s <span class='tag inferred'>inferred</span>. Every fastbb change therefore runs a 1.2 GB compile on the laptop during make switch. Its comment says it stays local because the build runs fbb. Since it now targets neoverse_n1, the builder can run fbb too: it already runs Tern, which embeds fastbb.</li>
-<li>Cheap cuts: <code>#:tests? #f</code> in Tern's guix.scm saves 48 s per rebuild. A Guix package of prebuilt SQLite, PCRE2 and zlib objects, linked by both builds, would save about 70 s of builder time per rebuild of each <span class='tag inferred'>inferred</span>. Moving fastbb to the builder frees the laptop. But the builder runs one job at a time, so a fastbb change would then wait for fastbb and Tern in sequence, roughly 380 s instead of about 206 s.</li>
+<li><b>Tern</b> builds on the builder: build phase 158.3 s, check phase 47.7 s (/var/log/guix/drvs/iz/2n8dbk7msxlvwq71cwf1l129prxsby-tern-0.1.0.drv.gz). The check phase runs <code>zig build test</code> without <code>--release</code>, so it builds a second, Debug copy of Tern, snabb and the C deps, then runs tests that check.sh already ran <span class='tag measured'>measured</span>.</li>
+<li><b>snabb</b> builds on the <b>laptop</b>: build 46.0 s, check 9.1 s. Its guix.scm sets <code>#:local-build? #t</code>, which the daemon honours even with <code>--max-jobs=0</code>. 46 s matches the laptop's 53 s, not the builder's 173 s <span class='tag inferred'>inferred</span>. Every snabb change therefore runs a 1.2 GB compile on the laptop during make switch. Its comment says it stays local because the build runs snabb. Since it now targets neoverse_n1, the builder can run snabb too: it already runs Tern, which embeds snabb.</li>
+<li>Cheap cuts: <code>#:tests? #f</code> in Tern's guix.scm saves 48 s per rebuild. A Guix package of prebuilt SQLite, PCRE2 and zlib objects, linked by both builds, would save about 70 s of builder time per rebuild of each <span class='tag inferred'>inferred</span>. Moving snabb to the builder frees the laptop. But the builder runs one job at a time, so a snabb change would then wait for snabb and Tern in sequence, roughly 380 s instead of about 206 s.</li>
 <li>A ccache-style shared cache in Guix builds would break their purity. The daemon gives each build a fresh /tmp, and the clean way to reuse work is a separate package, as above.</li>
 </ul>
 
@@ -97,7 +97,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td><b>Bazel + rules_zig</b></td><td>Nothing on an edit: <code>zig_binary</code> is still one zig build-exe action, the 25 s or 108 s single-threaded LLVM run. It caches C objects as Zig already does. Its remote cache helps only when another machine has built the exact same action, which for one person means CI, and you have none.</td><td>rules_zig is pre-1.0: v0.17.0 in Oct 2026, 82 stars, 51 open issues, now under hermeticbuild/rules_zig <span class='tag measured'>measured</span> from the GitHub API. Bazel wants to download hermetic toolchains, which fights Guix's no-network builds, so you would keep zig build for Guix and maintain two build descriptions per repo, plus a Bazel install.</td><td><b>No</b></td></tr>
 <tr><td>Builder as a remote cache</td><td>Zig has no remote cache protocol, and edits miss any cache anyway.</td><td>Sync scripts.</td><td>No</td></tr>
 <tr><td>Shared global cache</td><td>Already shared via ~/.cache/zig. It saves about 20 s of libc and compiler_rt on a fresh checkout, which happens rarely.</td><td>None.</td><td>Already have it</td></tr>
-<tr><td>Split modules or libraries</td><td>A Tern edit would stop recompiling fastbb.</td><td>A C-ABI boundary through Tern's use of fastbb.</td><td>Later, if 1–3 aren't enough</td></tr>
+<tr><td>Split modules or libraries</td><td>A Tern edit would stop recompiling snabb.</td><td>A C-ABI boundary through Tern's use of snabb.</td><td>Later, if 1–3 aren't enough</td></tr>
 <tr><td>Newer Zig (0.16, 0.17)</td><td>Slower LLVM, and the aarch64 backend crashes.</td><td>Port build.zig and std uses.</td><td>Not for speed</td></tr>
 </table></div>
 

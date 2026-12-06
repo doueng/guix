@@ -121,7 +121,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2>Other things I measured</h2>
 <ul>
-<li><span class="m">measured</span> RSS climbs about 130 KB per window opened and closed, from 84 MB to 218 MB over 47 rounds of 22 windows, then holds flat at 218 MB for 13 more rounds and after 20 s idle. fds stayed at 36 throughout, and vela's window, rule and key state did not grow. <span class="g">guess</span> This is the fastbb heap or the allocator reaching a ceiling, not a leak. Worth a look on an 8 GB laptop, since that is 135 MB of headroom spent on garbage. The laps property allows 32 MB of growth (<code>VELA_NETEM_LAP_GROWTH_MB</code>) so this doesn't drown out new findings.</li>
+<li><span class="m">measured</span> RSS climbs about 130 KB per window opened and closed, from 84 MB to 218 MB over 47 rounds of 22 windows, then holds flat at 218 MB for 13 more rounds and after 20 s idle. fds stayed at 36 throughout, and vela's window, rule and key state did not grow. <span class="g">guess</span> This is the snabb heap or the allocator reaching a ceiling, not a leak. Worth a look on an 8 GB laptop, since that is 135 MB of headroom spent on garbage. The laps property allows 32 MB of growth (<code>VELA_NETEM_LAP_GROWTH_MB</code>) so this doesn't drown out new findings.</li>
 <li><span class="m">measured</span> In the same run, 60 of 61 configure barriers timed out (<code>:barrier-timeout</code>), even though every client was local and prompt. <span class="i">inferred</span> The timeout is 12 ms (limits.zig line 26), so a client more than 12 ms away never gets an atomic layout. <span class="g">guess</span> Why local clients miss it too is unexplained. It may be the harness's commit order.</li>
 </ul>
 

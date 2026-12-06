@@ -97,8 +97,8 @@
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean"]
    :checks ["make lint" "bb desktop/build/stale/test.bb" "bb desktop/build/stale/rex-restart-test.bb" "bb desktop/build/stale/rex-autostart-test.bb"]
    :slow ["cd desktop/build/ghostty-rex && bb verify:panes-reload"]}
-  {:name "fastbb"
-   :paths ["desktop/build/fastbb/**" "modules/engstrand/packages/fastbb.scm"]
+  {:name "snabb"
+   :paths ["desktop/build/snabb/**" "modules/engstrand/packages/snabb.scm"]
    :checks ["make lint"]
    :slow ["make build NAME=home"]}
   ;; The fallback session SDDM lists beside vela (T341).

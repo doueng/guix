@@ -11,7 +11,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]))
 
-;; curl, not babashka.http-client: fastbb's client aborts on some Ashby
+;; curl, not babashka.http-client: snabb's client aborts on some Ashby
 ;; boards (T313).
 (defn fetch [url]
   (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true :in ""}

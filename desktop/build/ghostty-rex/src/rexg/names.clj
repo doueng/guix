@@ -9,7 +9,7 @@
   pwd_changed events; and :app, the app an agent in it reported (OSC 7501)."
   (:require [clojure.string :as str]))
 
-;; skal (T274) runs as fbb with argv0 skal, which program names it by.
+;; skal (T274) runs as snabb with argv0 skal, which program names it by.
 (def shells #{"fish" "bash" "zsh" "sh" "dash" "nu" "ksh" "tcsh" "elvish" "xonsh" "skal" "cljsh"})
 
 (defn- basename [p] (last (str/split (str p) #"/")))

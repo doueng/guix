@@ -5,8 +5,8 @@
   #:use-module (guix packages))
 
 ;; Tern (T252), the editor bbh's frontend can be (T258). Built from its
-;; checkout like fastbb: its guix.scm defines the package (a static aarch64
-;; Zig build that embeds fastbb), so the recipe lives with the code.
+;; checkout like snabb: its guix.scm defines the package (a static aarch64
+;; Zig build that embeds snabb), so the recipe lives with the code.
 (define-public tern (checkout-package "tern" (checkout-dir "TERN_DIR" "editor")))
 
 ;; vi as Tern (T304): bin/vi links to tern, so vi opens Tern from any shell

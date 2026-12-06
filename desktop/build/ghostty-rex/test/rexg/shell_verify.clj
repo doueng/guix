@@ -51,7 +51,7 @@
   (set (keep :block_id (tree-seq coll? seq (:windows (api s "session.view" {:session_id sid}))))))
 (defn- program
   "The program in BLOCK's foreground as a person names it: skal by its
-  argv0, since Rex's name for it is fbb."
+  argv0, since Rex's name for it is snabb."
   [s sid block]
   (names/program (:foreground (api s "block.method" {:session_id sid :block_id block :method "process"}))))
 

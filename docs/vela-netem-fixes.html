@@ -70,8 +70,8 @@ cd ~/guix &amp;&amp; make switch</pre>
 
 <h2>Harness changes you should know about</h2>
 <ul>
-<li><b>RSS slack:</b> the per-run slack went from 128 to 192 MB. Measured: vela's fastbb heap grows to a 128 MB high-water mark under a burst of window maps and keeps it: 132 windows took RSS from 86 to 287 MB, and it stayed at 225 MB after they closed, with the 128 MB in the heap mapping. The installed vela does the same.</li>
-<li><b>Laps:</b> the laps property now compares RSS outside the fastbb heap. On a 90-window-per-lap case, both the installed vela and the fixed one grew 90 to 158 MB in total and then held flat. Outside the heap, both grew a steady 0.26 MB per lap: 84 to 86 MB over 8 laps. That is about 3 KB per window opened and closed. It is small, but it is real growth on both versions and worth a look someday.</li>
+<li><b>RSS slack:</b> the per-run slack went from 128 to 192 MB. Measured: vela's snabb heap grows to a 128 MB high-water mark under a burst of window maps and keeps it: 132 windows took RSS from 86 to 287 MB, and it stayed at 225 MB after they closed, with the 128 MB in the heap mapping. The installed vela does the same.</li>
+<li><b>Laps:</b> the laps property now compares RSS outside the snabb heap. On a 90-window-per-lap case, both the installed vela and the fixed one grew 90 to 158 MB in total and then held flat. Outside the heap, both grew a steady 0.26 MB per lap: 84 to 86 MB over 8 laps. That is about 3 KB per window opened and closed. It is small, but it is real growth on both versions and worth a look someday.</li>
 </ul>
 
 <h2>Coordination</h2>

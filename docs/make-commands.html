@@ -121,8 +121,8 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 make refresh fixes 10, 1 need you
 
   view (pid 20321)
-    running  fastbb-0.5.0
-    why      runs fastbb-0.5.0, gone from
+    running  snabb-0.5.0
+    why      runs snabb-0.5.0, gone from
              the current generation
     fix      herd restart view
              (make refresh)
@@ -197,8 +197,8 @@ make refresh fixes 10, 1 need you
 <text x='4' y='310' fill='#66605c' font-size='12'>Whole run: ≈ 25 s when nothing changed,</text><text x='4' y='326' fill='#66605c' font-size='12'>85 s to 7 min when it activates, more if packages build.</text>
 </g></svg>
 </figure>
-<p>The <b>snapshot</b> is a copy of ~/guix and the project checkouts it builds from, such as ~/projects/fastbb. Both the check and the activation read the copy, so a Worker landing mid-switch cannot slip in an unchecked change.</p>
-<p>About 70% of recent commits touch nothing in the system: docs, scripts, live links. For those the evaluated system is the one running, and switch never runs sudo: about 25 s, no password, no new boot entry. When it differs, sudo asks for your password at step 4, about 15 s in, before anything long. After that a keep-alive refreshes sudo's timestamp every minute until the run ends, on success, error or Ctrl-C. Step 6 runs <code>sudo -n guix system reconfigure</code>, which cannot prompt. It writes the boot partition, adds a generation and starts new root services. So you can type the password and walk away. Before T331 the prompt came only after the build: on 5 December a 73-minute build ended in a prompt that timed out after 5 minutes. Root services already running keep their old version until restarted; <code>make status</code> lists them. Reconfigure took 58 s on its own on 2 December. A change that rebuilds a package such as fastbb takes minutes more, since the builder compiles it.</p>
+<p>The <b>snapshot</b> is a copy of ~/guix and the project checkouts it builds from, such as ~/projects/snabb. Both the check and the activation read the copy, so a Worker landing mid-switch cannot slip in an unchecked change.</p>
+<p>About 70% of recent commits touch nothing in the system: docs, scripts, live links. For those the evaluated system is the one running, and switch never runs sudo: about 25 s, no password, no new boot entry. When it differs, sudo asks for your password at step 4, about 15 s in, before anything long. After that a keep-alive refreshes sudo's timestamp every minute until the run ends, on success, error or Ctrl-C. Step 6 runs <code>sudo -n guix system reconfigure</code>, which cannot prompt. It writes the boot partition, adds a generation and starts new root services. So you can type the password and walk away. Before T331 the prompt came only after the build: on 5 December a 73-minute build ended in a prompt that timed out after 5 minutes. Root services already running keep their old version until restarted; <code>make status</code> lists them. Reconfigure took 58 s on its own on 2 December. A change that rebuilds a package such as snabb takes minutes more, since the builder compiles it.</p>
 <p>If you wait too long at the prompt or press Ctrl-C there, nothing is built or activated. <code>make home</code> never asks. <code>bb desktop/build/switch/test.bb</code> checks the rule: the only sudo that can prompt is the <code>sudo -v</code> before the build.</p>
 <p><code>FORCE=1 make switch</code> runs step 6 even when nothing changed.</p>
 <p class=so><b>So:</b> <code>make switch</code> is the durable command for any change in <code>modules/</code>, and it only asks for sudo when there is something to activate, then once, at the start.</p>

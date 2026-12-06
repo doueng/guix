@@ -77,8 +77,8 @@
 
 (deftest a-startup-tab-left-in-skal-gets-its-command-back
   ;; skal reports itself (OSC 7577), so Rex resumes it, not bash: Rex names it
-  ;; fbb, with argv0 skal (T274).
-  (let [skal {:pid 5 :name "fbb" :argv0 "skal" :cwd "/home/u/proj"}
+  ;; snabb, with argv0 skal (T274).
+  (let [skal {:pid 5 :name "snabb" :argv0 "skal" :cwd "/home/u/proj"}
         m0 (assoc (model "bash") :shell "/x/bin/skal")
         revive #(second (m/revive m0 0 block % {:child skal :foreground skal} true))]
     (is (replaces? (revive "bbh")) "the bbh tab runs emacs-bbh again")

@@ -84,7 +84,7 @@
 
 (defn program
   "BLOCK's foreground program as a person names it: its argv0 without a
-  login shell's dash, so skal (Rex's name for it is fbb)."
+  login shell's dash, so skal (Rex's name for it is snabb)."
   [rx block]
   (some-> (:out (rx "block" "call" "process" "--block" block)) not-empty (json/parse-string true)
           (get-in [:foreground :argv0]) (str/replace #"^-" "") fs/file-name str))

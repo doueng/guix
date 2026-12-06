@@ -3,7 +3,7 @@
   #:use-module (engstrand packages antigravity-cli)
   #:use-module (engstrand packages bombadil)
   #:use-module (engstrand packages bun)
-  #:use-module (engstrand packages fastbb)
+  #:use-module (engstrand packages snabb)
   #:use-module (engstrand packages github-cli)
   #:use-module (engstrand packages pi-coding-agent)
   #:use-module (engstrand packages quint)

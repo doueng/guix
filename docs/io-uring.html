@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="io_uring from the ground up: rings, SQEs and CQEs, SQPOLL, fixed files, multishot, zero-copy, security and when to use it, with benchmarks run on this M1 Air and notes on keyway, fastbb, Tern, vela, Rex and Zig 0.17 std.Io">
+<meta name="description" content="io_uring from the ground up: rings, SQEs and CQEs, SQPOLL, fixed files, multishot, zero-copy, security and when to use it, with benchmarks run on this M1 Air and notes on keyway, snabb, Tern, vela, Rex and Zig 0.17 std.Io">
 <meta name="bbh-doc" content="T338">
 <title>io_uring, from the ground up</title>
 <style>
@@ -204,7 +204,7 @@ first line: CONFIG ?= desktop/system.scm</code></pre>
 <h2>7. One trip for many jobs, or none</h2>
 <p>The kernel does not watch the ring by default. You tell it to look with one syscall, <code>io_uring_enter</code>. That one call can carry every SQE you have queued, and it can also wait for some number of CQEs. So 100 reads cost one trip, not 100. The echo server in step 12 pays one <code>io_uring_enter</code> per batch, where epoll paid a <code>read</code> and a <code>write</code> per message.</p>
 <p>You can go further. With <b>SQPOLL</b>, the kernel starts its own thread that keeps polling your submission ring. You write SQEs and the kernel picks them up with no syscall at all. The cost is a CPU core that spins while there is work, then sleeps after an idle timeout you set. It pays off on a busy server with cores to spare. On a laptop running on battery it rarely does.</p>
-<p>Two newer setup flags matter more for most programs. <code>SINGLE_ISSUER</code> promises that only one thread submits. <code>DEFER_TASKRUN</code> makes the kernel finish completions only when you call <code>io_uring_enter</code>, so it does not interrupt you in between. fastbb's new ring uses both.</p>
+<p>Two newer setup flags matter more for most programs. <code>SINGLE_ISSUER</code> promises that only one thread submits. <code>DEFER_TASKRUN</code> makes the kernel finish completions only when you call <code>io_uring_enter</code>, so it does not interrupt you in between. snabb's new ring uses both.</p>
 <p class=so><b>So:</b> one <code>io_uring_enter</code> submits a whole batch and waits for results, and SQPOLL can remove even that call.</p>
 </section>
 
@@ -346,7 +346,7 @@ CONFIG_IO_URING_BPF=y
 <p><span class=newthought>Your projects</span>, one at a time:</p>
 <ul>
 <li><b>keyway.</b> The running build uses epoll. An io_uring port is in your main checkout's working copy today, a 682-line change to daemon.zig. Reads stay armed on evdev, and the uinput write, the re-armed read and the next deadline go in one <code>io_uring_enter</code>. A good fit: a keystroke goes from several syscalls to one. Latency is already low (p50 128 µs in <code>keyway state</code>), so the gain is small but real.</li>
-<li><b>fastbb.</b> A new <code>runtime/uring.zig</code>, uncommitted today, gives the evaluator thread one ring for fibers and process pumps. It uses SINGLE_ISSUER and DEFER_TASKRUN, with 256 SQEs and 1024 CQEs. It falls back to <code>poll</code> when setup fails or <code>FBB_NO_URING</code> is set. A good fit, and the fallback is the right call, since Docker and other sandboxes refuse <code>io_uring_setup</code> (step 14).</li>
+<li><b>snabb.</b> A new <code>runtime/uring.zig</code>, uncommitted today, gives the evaluator thread one ring for fibers and process pumps. It uses SINGLE_ISSUER and DEFER_TASKRUN, with 256 SQEs and 1024 CQEs. It falls back to <code>poll</code> when setup fails or <code>FBB_NO_URING</code> is set. A good fit, and the fallback is the right call, since Docker and other sandboxes refuse <code>io_uring_setup</code> (step 14).</li>
 <li><b>Tern.</b> Blocking calls through Zig's single-threaded <code>Threaded</code> engine (src/sys.zig line 476), and no event loop of its own. It does not need a ring: an editor reads a few files and waits on the person typing.</li>
 <li><b>vela.</b> One single-threaded epoll loop, as its README says; the running vela has three eventpoll fds open. Keep epoll. Wayland, D-Bus and GPU fences are readiness sources, and the loop is idle most of the time.</li>
 <li><b>Rex.</b> The Rex server holds two eventpoll fds, and your client side, rexg, is babashka plus C. Rex is not yours to change, and terminal bytes are far below the rate where trips matter.</li>
@@ -395,8 +395,8 @@ pub fn main(init: std.process.Init) !void {
 <pre class=out><code>/home/engstrand/guix/Makefile: 6898 bytes
 /home/engstrand/guix/AGENTS.md: 3813 bytes
 /nope: FileNotFound</code></pre>
-<p>For a ring you need today, do what keyway and fastbb do: use <code>std.os.linux.IoUring</code> directly (step 6).</p>
-<p class=so><b>So:</b> your kernel is ready, keyway and fastbb are moving to rings where it pays, Tern, vela and Rex are right to stay as they are, and Zig's own io_uring engine is not usable yet.</p>
+<p>For a ring you need today, do what keyway and snabb do: use <code>std.os.linux.IoUring</code> directly (step 6).</p>
+<p class=so><b>So:</b> your kernel is ready, keyway and snabb are moving to rings where it pays, Tern, vela and Rex are right to stay as they are, and Zig's own io_uring engine is not usable yet.</p>
 </section>
 
 <section id=s16>
@@ -434,12 +434,12 @@ pub fn main(init: std.process.Init) !void {
 <text x='0' y='162' font-size='14' font-weight='600' fill='#33302e'>io_uring</text>
 <g stroke='#990f3d' stroke-width='2'><line x1='180' y1='149' x2='180' y2='165'/></g>
 <text x='0' y='182' font-size='12' fill='#66605c'>1 thread: 1 enter with 3 SQEs, 3 CQEs back</text>
-<text x='0' y='200' font-size='12' fill='#990f3d'>fastbb, and keyway's port</text>
+<text x='0' y='200' font-size='12' fill='#990f3d'>snabb, and keyway's port</text>
 <line x1='0' y1='210' x2='360' y2='210' stroke='#e6d9ce'/>
 <text x='0' y='234' font-size='12' fill='#66605c'>With SQPOLL: no trips; a kernel thread watches the ring.</text>
 </svg>
 </figure>
-<p>On your laptop: the kernel has io_uring on (15). keyway and fastbb are adding rings with fallbacks. Tern, vela and Rex do not need one. Zig 0.17's std.Io is the clean way in once its Evented engine compiles. Step 16 is the rule of thumb.</p>
+<p>On your laptop: the kernel has io_uring on (15). keyway and snabb are adding rings with fallbacks. Tern, vela and Rex do not need one. Zig 0.17's std.Io is the clean way in once its Evented engine compiles. Step 16 is the rule of thumb.</p>
 <p class=dim>Sources and code: the benchmark and example programs ran from /tmp/uring-bench and are kept beside this page in /home/engstrand/guix/docs/io-uring/ (echo.c, fileread.c, hello.c, ring.zig, sizes.zig). Build the C ones with <code>gcc -O2 FILE.c -luring -lpthread</code> and liburing from Guix, and the Zig ones with Zig 0.17.1. Zig facts are from std/Io.zig and std/Io/Uring.zig in the 0.17.1 store path. Kernel version dates are from the io_uring man pages in liburing 2.15.</p>
 </section>
 </article></body></html>
