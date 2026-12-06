@@ -327,6 +327,9 @@
       (try
         (sh! log "git" "fetch" "--quiet" "origin" "+refs/heads/*:refs/remotes/origin/*")
         (sh! log "git" "checkout" "--quiet" "--detach" rev)
+        ;; A rerun of the same commit (after a failure or a dropped ssh)
+        ;; finds its old roots, and guix refuses -r onto an existing link.
+        (doseq [old (fs/glob (str state "/roots") (str "*-" rev))] (fs/delete old))
         (let [c-env (materialize-checkouts! work state)]
           (spit channels (str/replace (slurp (str work "/channels.scm"))
                                       #"\(url \"file://[^\"]+\"\)"
