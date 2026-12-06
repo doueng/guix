@@ -198,7 +198,7 @@
 (deftest heavy-commands-are-recognized
   (doseq [cmd ["bb test" "cd desktop/build/bbh && bb test:tern" "make verify" "make test ONLY=keyway" "make home" "guix build -f x.scm"
                "guix system reconfigure c.scm" "bb verify:quint" "bb eval:replay run1" "flatpak run com.google.Chrome --headless" "quint verify super.qnt"
-               "pytest tests/test_rex_netem.py -k slow_clients" "cd vela-netem && .venv/bin/pytest -x" "python -m pytest" "python3.11 -u -m pytest -q"
+               "pytest tests/test_rex_netem.py -k slow_clients" "cd segel-netem && .venv/bin/pytest -x" "python -m pytest" "python3.11 -u -m pytest -q"
                "uv run pytest"]]
     (is (heavy/heavy? cmd) cmd))
   (doseq [cmd ["make lint" "jj log" "bb lint" "guix describe" "bb testing" "make status" "make refresh" "wf status" "python script.py" "pip install pytest-xdist"]]

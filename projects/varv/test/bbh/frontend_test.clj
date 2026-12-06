@@ -38,4 +38,4 @@
   (let [ran (atom [])]
     (with-redefs [notify/run (fn [& args] (swap! ran conj (vec args)) {:exit 0 :out "[]"})]
       (notify/click! {:thread "T5" :ask "a9"}))
-    (is (= [["vela" "ctl" (notify/spawn-form "ghostty -e env TERN_BBH='goto T5 a9' tern")]] @ran))))
+    (is (= [["segel" "ctl" (notify/spawn-form "ghostty -e env TERN_BBH='goto T5 a9' tern")]] @ran))))
