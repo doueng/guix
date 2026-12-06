@@ -196,12 +196,14 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
             (service zram-device-service-type
                      (zram-device-configuration
                       (size "8G")
-                      ;; The Asahi kernel builds only the LZO zram backend.
-                      (compression-algorithm 'lzo-rle)
+                      ;; zstd stores the same pages in about a third less RAM than
+                      ;; lzo-rle (docs/kernel-tuning.html).
+                      (compression-algorithm 'zstd)
                       (priority 100)))
             (simple-service 'familiar-zram-sysctl sysctl-service-type
                             '(("vm.swappiness" . "100")
-                              ("vm.page-cluster" . "0")))
+                              ("vm.page-cluster" . "0")
+                              ("net.core.default_qdisc" . "fq_codel")))
             (service earlyoom-service-type
                      (earlyoom-configuration
                       (minimum-available-memory 10)

@@ -76,6 +76,7 @@
       (native-inputs
        (modify-inputs (package-native-inputs base)
          (prepend clang-19
+                  dwarves
                   cpio
                   ncurses
                   python
