@@ -326,7 +326,7 @@
 (defn window-of
   "Of CLIENTS (segel's clients), the window whose process is among ANCESTORS
   (pid -> parent pid) of PIDS, when the clients say their pid; else the
-  multiplexer's window, the ghostty-rex Ghostty, a Rex pane window or rexmux,
+  multiplexer's window, the brygga Ghostty, a Rex pane window or rexmux,
   where a pane's tty belongs to the multiplexer's server, not to the window;
   else nil."
   [clients pids parent]
