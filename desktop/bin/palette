@@ -14,7 +14,7 @@
 (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "rexmux" "sidecar")))
 (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
 (require '[picker]
-         '[vela-ipc :as vela]
+         '[segel-ipc :as segel]
          '[keylog]
          '[rexmux.registry :as rexmux])
 
@@ -70,12 +70,12 @@
   (rexmux/action-name (rexmux/leader-id keys)))
 
 (defn active-window
-  "vela's focused window. PALETTE_WINDOW, its JSON, stands in for tests
-  on a display without vela."
+  "segel's focused window. PALETTE_WINDOW, its JSON, stands in for tests
+  on a display without segel."
   []
   (if-let [w (not-empty (System/getenv "PALETTE_WINDOW"))]
     (json/parse-string w true)
-    (vela/active-window)))
+    (segel/active-window)))
 
 (defn context []
   (let [window (active-window)
@@ -116,7 +116,7 @@
 
 
 (defn await-keyboard!
-  "Give vela a moment to close its pick list and return the keyboard to the
+  "Give segel a moment to close its pick list and return the keyboard to the
   window: it replies before it redraws."
   []
   (Thread/sleep 50))

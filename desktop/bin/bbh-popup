@@ -3,10 +3,10 @@
 ;; Ghostty runs Tern on its popup view (TERN_BBH=popup, tern.mod.bbh): C-n,
 ;; or RET in Normal state, sends what you wrote through bbh's say! as
 ;; [popup] and closes; ESC in Normal state closes and keeps the draft, which
-;; the next popup opens with. vela's rule for the class floats it and
+;; the next popup opens with. segel's rule for the class floats it and
 ;; centres it on the focused monitor, in the colours below. A popup already
 ;; open is focused, not doubled. When the popup closes, the window that had focus before it opened gets it back
-;; (T336): vela would otherwise pick the last window mapped, which is the
+;; (T336): segel would otherwise pick the last window mapped, which is the
 ;; last Rex tab.
 ;;
 ;;   bbh-popup            open it, or focus the open one
@@ -16,7 +16,7 @@
          '[babashka.process :as p]
          '[clojure.string :as str])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[vela-ipc :as vela])
+(require '[segel-ipc :as segel])
 
 (def class "dev.engstrand.BbhPopup")
 
@@ -42,22 +42,22 @@
 (defn- quietly [f] (try (f) (catch Exception _ nil)))
 
 (defn open-popup
-  "The open popup's address, when vela runs one."
+  "The open popup's address, when segel runs one."
   []
-  (quietly #(some (fn [c] (when (= class (:class c)) (:address c))) (vela/clients))))
+  (quietly #(some (fn [c] (when (= class (:class c)) (:address c))) (segel/clients))))
 
 (defn focused-window
-  "The window that has focus now, vela's id."
+  "The window that has focus now, segel's id."
   []
-  (quietly #(parse-long (vela/ctl '(vela.main/focused)))))
+  (quietly #(parse-long (segel/ctl '(segel.main/focused)))))
 
 (defn refocus!
   "Give focus back to WIN, from focused-window, if it still exists."
   [win]
-  (when win (quietly #(vela/focus! win))))
+  (when win (quietly #(segel/focus! win))))
 
 (defn focus-popup! [addr]
-  (quietly #(vela/focus! addr)))
+  (quietly #(segel/focus! addr)))
 
 (cond
   (some #{"--print"} *command-line-args*) (println (str/join " " (command)))

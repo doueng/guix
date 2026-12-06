@@ -41,7 +41,7 @@
             [clojure.string :as str]
             [rexg.model :as model]
             [rexg.names :as names]
-            [rexg.nested-vela :as nv]
+            [rexg.nested-segel :as nv]
             [rexmux.testserver :as ts]))
 
 (def ^:private here (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
@@ -258,7 +258,7 @@
 
 (defn- launch!
   "Open the launcher (desktop/bin/palette) as Cmd+Space would with the Rex
-  window focused, in the nested vela V, type QUERY and return the rows shown,
+  window focused, in the nested segel V, type QUERY and return the rows shown,
   then press KEY, Return to run the first or Escape to close. It runs on a
   D-Bus session of its own, so a Ghostty it starts opens here."
   [s root v query key]
@@ -271,8 +271,8 @@
                                             "KEYGUIDE_CONFIG" (str checkout "/desktop/configs/keybindings/bindings.edn")
                                             "XDG_STATE_HOME" (str root "/state")
                                             "KEYLOG_FILE" (str root "/keys.tsv")})}
-                        ;; test-display drops VELA_SOCKET from what it passes on.
-                        "test-display" "--name" display "exec" "--" "env" (str "VELA_SOCKET=" (:socket v))
+                        ;; test-display drops SEGEL_SOCKET from what it passes on.
+                        "test-display" "--name" display "exec" "--" "env" (str "SEGEL_SOCKET=" (:socket v))
                         "dbus-run-session" "--" (str checkout "/desktop/bin/palette"))
         opened (wait-for 10000 #(nv/launcher v))]
     (Thread/sleep 300)
@@ -307,7 +307,7 @@
       (alt-space! "t" "d")
       (check! "Alt+Space t d closes it" (wait-for 5000 #(= n (count (:windows (view s sid))))))))
   (shot! root "01b-alt-space")
-  (let [v (nv/start! root display (str checkout "/desktop/configs/vela"))]
+  (let [v (nv/start! root display (str checkout "/desktop/configs/segel"))]
     (try
       (let [before (set (map :window_id (:windows (view s sid))))
             n (count before)

@@ -38,7 +38,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ol>
 <li><b>make switch</b> in /home/engstrand/guix. Its sudo step reconfigures the system: earlyoom's new prefer list, the new <code>root-helper</code> service, and CONFIG_PSI=y. PSI rebuilds linux-asahi and the ANE module, which offload to guix-builder, so expect a long system build.</li>
 <li><b>sudo reboot</b> when convenient. PSI needs the new kernel. Until you reboot, run <code>sudo herd restart earlyoom</code> so earlyoom drops bb, Claude Code and ld-linux from its prefer list. Check that the helper runs with <code>sudo herd status root-helper</code>.</li>
-<li><b>make builder ACTION=deploy</b>. The builder has run a 12 Nov copy of its prebuild script, which never unpacks the snabb, skal, vela and other checkouts, so every prebuild since 3 Dec failed with <i>%bb: unbound variable</i> and then <i>%familiar-os: unbound variable</i>. The fixed commit alone cannot help; the deploy is what unsticks it. After that, <b>make prebuild</b> builds the newest commit at once; otherwise the next 03:00 nightly does.</li>
+<li><b>make builder ACTION=deploy</b>. The builder has run a 12 Nov copy of its prebuild script, which never unpacks the snabb, skal, segel and other checkouts, so every prebuild since 3 Dec failed with <i>%bb: unbound variable</i> and then <i>%familiar-os: unbound variable</i>. The fixed commit alone cannot help; the deploy is what unsticks it. After that, <b>make prebuild</b> builds the newest commit at once; otherwise the next 03:00 nightly does.</li>
 </ol>
 
 <h2>Fixes</h2>
@@ -64,7 +64,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 </table>
 
 <h2>Checks</h2>
-<p>All pass: the obs test (31 checks), the root helper test (22, with Guile on a fixture tree), the builder test, the switch test, bbh's lock, heavy-slot and queue tests, and ghostty-rex's C latency test. The full bbh and ghostty-rex suites ran too; their results are in my final message. rexg-panes builds with no new warnings. make lint passes except for one Scheme warning that main has too. At 05:51 today, the guix.scm recipes in ~/projects/snabb, editor and vela started using <code>load</code>, and compiling desktop/home.scm turns that into a warning. Those files are outside this repo, so I left them alone.</p>
+<p>All pass: the obs test (31 checks), the root helper test (22, with Guile on a fixture tree), the builder test, the switch test, bbh's lock, heavy-slot and queue tests, and ghostty-rex's C latency test. The full bbh and ghostty-rex suites ran too; their results are in my final message. rexg-panes builds with no new warnings. make lint passes except for one Scheme warning that main has too. At 05:51 today, the guix.scm recipes in ~/projects/snabb, editor and segel started using <code>load</code>, and compiling desktop/home.scm turns that into a warning. Those files are outside this repo, so I left them alone.</p>
 
 <h2>Notes</h2>
 <ul>

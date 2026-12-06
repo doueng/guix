@@ -16,7 +16,7 @@
 (load-file (str (fs/parent (fs/real-path *file*)) "/palette"))
 (require '[picker]
          '[keylog]
-         '[vela-ipc :as vela])
+         '[segel-ipc :as segel])
 
 (def alphabet "asdfghjklqwertyuiopzxcvbnm")
 
@@ -31,10 +31,10 @@
 ;; Beside this script: the compositor's PATH, which runs Cmd+F, lacks ~/.local/bin.
 (def rexctl (str (fs/path (fs/parent (fs/real-path *file*)) "rexctl")))
 
-;; ---- the window manager: vela, or sway on the hidden test display ----
+;; ---- the window manager: segel, or sway on the hidden test display ----
 
 (defn wm-kind []
-  (if (and (System/getenv "SWAYSOCK") (not (System/getenv "VELA_SOCKET"))) :sway :vela))
+  (if (and (System/getenv "SWAYSOCK") (not (System/getenv "SEGEL_SOCKET"))) :sway :segel))
 
 (defn group-tabs
   "The members of CLIENTS' tab bars that their bar does not show: all but
@@ -73,8 +73,8 @@
   "{:shown [hint targets on the focused output] :all [{:window :pid :class :title}]}."
   []
   (case (wm-kind)
-    :vela (let [clients (vela/clients)
-                monitor (first (filter :focused (vela/monitors)))]
+    :segel (let [clients (segel/clients)
+                 monitor (first (filter :focused (segel/monitors)))]
             {:shown (visible-windows monitor clients)
              :behind (group-tabs clients)
              :all (for [c clients] {:window (:address c) :pid (:pid c) :class (:class c) :title (:title c)
@@ -87,12 +87,12 @@
 
 (defn focused-window []
   (case (wm-kind)
-    :vela (:address (vela/active-window))
+    :segel (:address (segel/active-window))
     :sway (:window (first (filter :focused (sway-windows))))))
 
 (defn focus-window! [w]
   (case (wm-kind)
-    :vela (vela/focus! w)
+    :segel (segel/focus! w)
     :sway (palette/sh-out "swaymsg" (str "[con_id=" w "] focus"))))
 
 (defn await-focus!
@@ -286,7 +286,7 @@
   (let [reply (picker/request! {:op :request :name :window-hints
                                 :args {:targets (mapv #(select-keys % [:label :x :y :w :h :app :title]) targets)}})]
     (when-not (:ok reply)
-      (throw (ex-info (str "vela window hints failed: " (:error reply)) reply)))
+      (throw (ex-info (str "segel window hints failed: " (:error reply)) reply)))
     (:value reply)))
 
 (defn go! [{:keys [path]}]

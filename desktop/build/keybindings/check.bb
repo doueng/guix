@@ -2,7 +2,7 @@
 ;; Every keybinding test: the generated reference, the launcher, leader and
 ;; coach (keyway's chords are in desktop/build/keyway/check.bb). Tests must not
 ;; write the real keybinding log. Each runs as from a plain shell, without the
-;; Rex or vela variables of the pane that ran make test; the tests set
+;; Rex or segel variables of the pane that ran make test; the tests set
 ;; the context they cover themselves.
 (load-file (str (babashka.fs/parent *file*) "/../checks/common.clj"))
 (require '[checks.common :as c] '[babashka.process :as p] '[clojure.string :as str])

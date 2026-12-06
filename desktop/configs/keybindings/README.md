@@ -5,35 +5,35 @@
 | Context | Family | Owner |
 | --- | --- | --- |
 | Physical keyboard | Caps held for Ctrl, Caps tapped for Esc, Shift tapped for parentheses, Cmd rewrites | `remap.edn`, run by keyway (`desktop/build/keyway`) |
-| Per-application Cmd chords | The app `remap.edn`'s `:apps` names for the focused window class | `remap.edn`; vela tells keyway the focused class |
+| Per-application Cmd chords | The app `remap.edn`'s `:apps` names for the focused window class | `remap.edn`; segel tells keyway the focused class |
 | Synthetic keys and clicks for tests, Workers and the launcher | `keyway key`, `type`, `chord`, `move`, `click` over `/run/keyway.sock` | keyway |
-| Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | vela's bindings (`vela.default`), `bbh say` |
-| Write to bbh's Router from anywhere | Cmd+I opens a Tern popup; C-n or Return in Normal sends, Escape keeps the draft | vela's bindings, `desktop/bin/bbh-popup`, Tern's popup view |
+| Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | segel's bindings (`segel.default`), `bbh say` |
+| Write to bbh's Router from anywhere | Cmd+I opens a Tern popup; C-n or Return in Normal sends, Escape keeps the draft | segel's bindings, `desktop/bin/bbh-popup`, Tern's popup view |
 | Desktop discovery | Cmd+/ | `desktop/bin/keyguide` and `bindings.edn` |
-| Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the ghostty-rex sidecar, vela's leader trees |
-| Window focus | Ctrl+Alt+h/j/k/l | vela's bindings |
-| Window hints | Cmd+F | vela's window hints; `desktop/bin/winhint` adds Rex, Tern and bbh targets |
-| Move windows | Ctrl+Alt+Shift+h/j/k/l | vela's bindings |
-| Workspaces | Alt+1..0 or Ctrl+Alt+1..0, add Shift to move a window | vela's bindings |
-| Fullscreen, floating, close | Ctrl+Alt+f, Ctrl+Alt+v, Alt+w | vela's bindings |
-| Application launch and focus | Unrewritten Cmd chords | vela's bindings, `desktop/configs/vela/init.clj` |
+| Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the ghostty-rex sidecar, segel's leader trees |
+| Window focus | Ctrl+Alt+h/j/k/l | segel's bindings |
+| Window hints | Cmd+F | segel's window hints; `desktop/bin/winhint` adds Rex, Tern and bbh targets |
+| Move windows | Ctrl+Alt+Shift+h/j/k/l | segel's bindings |
+| Workspaces | Alt+1..0 or Ctrl+Alt+1..0, add Shift to move a window | segel's bindings |
+| Fullscreen, floating, close | Ctrl+Alt+f, Ctrl+Alt+v, Alt+w | segel's bindings |
+| Application launch and focus | Unrewritten Cmd chords | segel's bindings, `desktop/configs/segel/init.clj` |
 | Terminal multiplexer | Alt+Space prefix, Ctrl+digits | Rex through ghostty-rex: `ghostty-rex/config.edn` and `leader.edn` |
-| Copy visible terminal text by hint (tiny-fingers); web URLs also open in Chrome | Cmd+Y from any window | vela's Super+Y runs `rex -C ghostty-rex do mx.hints.open`, the Rex window's Alt+Space s l; in the windows mode vela draws the hub's labels (`:window-hints`) |
+| Copy visible terminal text by hint (tiny-fingers); web URLs also open in Chrome | Cmd+Y from any window | segel's Super+Y runs `rex -C ghostty-rex do mx.hints.open`, the Rex window's Alt+Space s l; in the windows mode segel draws the hub's labels (`:window-hints`) |
 | Rex terminal window | Ghostty class `dev.engstrand.Rex` | `desktop/bin/mux-terminal`, `desktop/bin/ghostty-rex` |
 | IntelliJ commands | Its native keymap; the palette lists its actions | IntelliJ, `leader.edn`'s `:idea`, `palette.edn` |
 | Web pages | Vimium normal mode and ? help | Vimium extension |
 | Line editing | Native Ctrl and Alt keys | The shell (skal or bash) and the focused application |
 
 Caps+Alt provides Ctrl+Alt without reaching for the bottom-left Ctrl key.
-Plain Alt letters belong to applications, not vela. There are three exceptions. Alt+Space is the local prefix. Alt+W closes a window everywhere. Alt+1..0 focus workspaces 1 to 10 and Alt+Shift+1..0 move the window there, by request, since Cmd+1..9 already switch tabs. Applications lose Alt and Alt+Shift digits: Chrome's Alt+1..9 tab keys, Ghostty's goto_tab, and IntelliJ's Alt+1..9 tool windows (Goto Action remains).
-Cmd+hjkl remains the existing arrow layer. Cmd+L is not Chrome's address-bar shortcut. In Chrome, Ctrl+L opens the vimium-cljs Vomnibar, even from the address bar, and Alt+D focuses the address bar. Chrome will not give an extension a key its own shortcut uses, so in Chrome vela turns Ctrl+L into Ctrl+Shift+H, the `vomnibar` command's suggested key; other apps get Ctrl+L unchanged.
+Plain Alt letters belong to applications, not segel. There are three exceptions. Alt+Space is the local prefix. Alt+W closes a window everywhere. Alt+1..0 focus workspaces 1 to 10 and Alt+Shift+1..0 move the window there, by request, since Cmd+1..9 already switch tabs. Applications lose Alt and Alt+Shift digits: Chrome's Alt+1..9 tab keys, Ghostty's goto_tab, and IntelliJ's Alt+1..9 tool windows (Goto Action remains).
+Cmd+hjkl remains the existing arrow layer. Cmd+L is not Chrome's address-bar shortcut. In Chrome, Ctrl+L opens the vimium-cljs Vomnibar, even from the address bar, and Alt+D focuses the address bar. Chrome will not give an extension a key its own shortcut uses, so in Chrome segel turns Ctrl+L into Ctrl+Shift+H, the `vomnibar` command's suggested key; other apps get Ctrl+L unchanged.
 Cmd chords can differ per application. See [Application layers](#application-layers).
 
 ## Application layers
 
-keyway owns the keyboard (`desktop/build/keyway`, T259). `remap.edn` turns each Cmd chord into the Linux chord for the same command, such as Cmd+C into Ctrl+Insert. Cmd chords it does not list reach vela as Super chords.
+keyway owns the keyboard (`desktop/build/keyway`, T259). `remap.edn` turns each Cmd chord into the Linux chord for the same command, such as Cmd+C into Ctrl+Insert. Cmd chords it does not list reach segel as Super chords.
 An application whose native chord differs gets an `[:app ...]` case on the Cmd keys that differ; the others are shared.
-vela sends keyway the focused window's class (`focus CLASS` on keyway's socket) whenever focus changes, which `:apps` maps to an app, `base` for every other window.
+segel sends keyway the focused window's class (`focus CLASS` on keyway's socket) whenever focus changes, which `:apps` maps to an app, `base` for every other window.
 
 | Window class | Layer | Change |
 | --- | --- | --- |
@@ -53,17 +53,17 @@ Hold Left Ctrl, Space and Escape together to free the keyboard if a change break
 | Context | Enter the leader | Space after the leader |
 | --- | --- | --- |
 | Rex window (ghostty-rex) | Alt+Space | M-x, every command of the Rex window |
-| Desktop | Cmd+Space | vela's palette with the desktop leader actions and the guide entries |
+| Desktop | Cmd+Space | segel's palette with the desktop leader actions and the guide entries |
 | Chrome | Alt+Space | The palette |
 
 IntelliJ has no leader. The palette lists its `leader.edn` actions under their keys.
 
 The Rex window and the desktop never treat a bare Space as the leader, so typing a space always types a space.
 Alt+Space reaches the Rex window, which reads the leader itself and shows which-key.
-Alt+E in Chrome shows or hides the tab list in the side panel: vela sends Ctrl+Shift+E, vimium-cljs's tab-panel command (an app route in `vela.default`), which the extension's manifest suggests, so a fresh load gets it. Every other window receives Alt+E unchanged.
-Cmd+T in Chrome opens the vimium-cljs Vomnibar in new-tab mode, so the pick opens in a new tab and Escape opens none: keyway turns Cmd+T into Ctrl+T, and vela sends Ctrl+Shift+Y, the extension's vomnibar-new-tab command, when Chrome is focused (an app route in `vela.default`). Chrome lets no extension take Ctrl+T, hence the detour. Caps+T in Chrome does the same, and every other window gets Ctrl+T unchanged.
-The desktop leader is one of vela's leader trees. It captures the following keys before any application sees them. A panel at the bottom of the screen lists the next keys. Escape or any unbound key cancels.
-vela draws the panel.
+Alt+E in Chrome shows or hides the tab list in the side panel: segel sends Ctrl+Shift+E, vimium-cljs's tab-panel command (an app route in `segel.default`), which the extension's manifest suggests, so a fresh load gets it. Every other window receives Alt+E unchanged.
+Cmd+T in Chrome opens the vimium-cljs Vomnibar in new-tab mode, so the pick opens in a new tab and Escape opens none: keyway turns Cmd+T into Ctrl+T, and segel sends Ctrl+Shift+Y, the extension's vomnibar-new-tab command, when Chrome is focused (an app route in `segel.default`). Chrome lets no extension take Ctrl+T, hence the detour. Caps+T in Chrome does the same, and every other window gets Ctrl+T unchanged.
+The desktop leader is one of segel's leader trees. It captures the following keys before any application sees them. A panel at the bottom of the screen lists the next keys. Escape or any unbound key cancels.
+segel draws the panel.
 Release Cmd after Cmd+Space. A key also works with Cmd still held unless keyway rewrites that Cmd chord first, as it does Cmd+W, Cmd+S and Cmd+h/j/k/l.
 
 Single keys after the leader carry the most frequent actions, as in Doom. Groups hold the rest, one object per letter.
@@ -104,11 +104,11 @@ Run `keyleader --check` to validate the table. `make test ONLY=keybindings` also
 
 Ctrl+h/j/k/l is the same move everywhere. In a Rex pane, keyleader term-nav forwards the key when the foreground program keeps it under `leader.edn`'s `:terminal :keeps`, and moves between panes otherwise. Vim and Neovim keep all four keys. Pi keeps Ctrl+j/k/l, fzf keeps Ctrl+j/k for its selection, and bash, zsh and skal keep Ctrl+l to clear the screen. Use Alt+Space w h/j/k/l to leave such a pane directly.
 Ctrl+k is therefore focus, not kill-line, at a shell prompt.
-At Rex's edge, or from a zoomed pane, focus continues to the next vela window. Ctrl+h no longer acts as Backspace in shells.
+At Rex's edge, or from a zoomed pane, focus continues to the next segel window. Ctrl+h no longer acts as Backspace in shells.
 Alt+Space w H/J/K/L resize Rex panes.
 
-The Rex window's Alt+Space w h/j/k/l run `keyleader nav`. It focuses the neighboring Rex pane, or the neighboring vela window when the pane is at Rex's edge.
-The desktop leader moves vela windows only, because it cannot see panes inside a terminal.
+The Rex window's Alt+Space w h/j/k/l run `keyleader nav`. It focuses the neighboring Rex pane, or the neighboring segel window when the pane is at Rex's edge.
+The desktop leader moves segel windows only, because it cannot see panes inside a terminal.
 
 ### Pick a window by hint
 
@@ -119,29 +119,29 @@ Cmd+F labels everything you can focus, tiny-fingers style. Each window on the cu
 - bbh: the Inbox, Router, Docs and Images of the Tern that shows bbh, and a Worker view for each thread whose Worker works or waits.
 
 Type a label to go there: winhint focuses the window, then the Rex pane (`rexctl mx mx.agent.focus block=… session=…`, which switches the ghostty-rex window to that session), then the Tern window, buffer or view over Tern's control port. Escape or a key that matches no label cancels; with more targets than the list shows, a label's first key narrows it.
-`winhint` collects the targets from vela (sway on the hidden display), `rexctl ls`, the ghostty-rex hub's block-to-window file (`rexg.windows/windows-file`), each Tern's control port named in `$XDG_RUNTIME_DIR/tern/PID.edn` (`tern.control` in Tern), and bbh's controller. vela draws the labels and the list and returns the typed one. `winhint --list` prints the targets without showing anything; `winhint --pick TEXT` goes to the first listed one whose app and title contain TEXT.
+`winhint` collects the targets from segel (sway on the hidden display), `rexctl ls`, the ghostty-rex hub's block-to-window file (`rexg.windows/windows-file`), each Tern's control port named in `$XDG_RUNTIME_DIR/tern/PID.edn` (`tern.control` in Tern), and bbh's controller. segel draws the labels and the list and returns the typed one. `winhint --list` prints the targets without showing anything; `winhint --pick TEXT` goes to the first listed one whose app and title contain TEXT.
 `bb desktop/build/keybindings/winhint-e2e.bb`, run in `test-display`, checks that picking a Tern buffer and bbh's Router lands there; `bb verify:windows` in desktop/build/ghostty-rex checks a Rex pane of a hidden session. Plain Ghostty windows get one label each. Only the focused monitor is labelled.
 
 ## Command palette
 
-One vela palette at the bottom of the screen chooses commands in every application. Each row shows the command, its keys and where it comes from, so a search also teaches the direct binding. Recent choices come first.
+One segel palette at the bottom of the screen chooses commands in every application. Each row shows the command, its keys and where it comes from, so a search also teaches the direct binding. Recent choices come first.
 
 | Where | Key | What it lists | How the choice runs |
 | --- | --- | --- | --- |
 | Any window | Cmd+Space | The focused program's commands, then the Rex window's and the desktop's | Where it came from |
 | Rex window | Alt+Space Space | M-x: leader actions and every other command | the ghostty-rex sidecar |
 
-`desktop/bin/palette` builds the list for the focused window and asks vela to show it. It decides from the focused window. In the Rex window it reads the focused pane's foreground program from Rex. A jjui pane gets jjui's commands from `palette.edn`, inserted with `rex send`. Chrome gets Vimium and Chrome shortcuts and IntelliJ gets `:action` calls, typed once vela releases the keyboard. Those two lists live in `palette.edn`; IntelliJ also gets `leader.edn`'s `:idea` actions. Plain Ghostty windows share one process, so they get the desktop palette.
-`picker` in `desktop/lib` is the client. It sends `{:op :request :name :palette :args {:prompt :entries}}` on vela's socket, and vela replies with the chosen entry's `:value`. Choices are remembered under `~/.local/state/palette/`.
+`desktop/bin/palette` builds the list for the focused window and asks segel to show it. It decides from the focused window. In the Rex window it reads the focused pane's foreground program from Rex. A jjui pane gets jjui's commands from `palette.edn`, inserted with `rex send`. Chrome gets Vimium and Chrome shortcuts and IntelliJ gets `:action` calls, typed once segel releases the keyboard. Those two lists live in `palette.edn`; IntelliJ also gets `leader.edn`'s `:idea` actions. Plain Ghostty windows share one process, so they get the desktop palette.
+`picker` in `desktop/lib` is the client. It sends `{:op :request :name :palette :args {:prompt :entries}}` on segel's socket, and segel replies with the chosen entry's `:value`. Choices are remembered under `~/.local/state/palette/`.
 
 ## Discovery
 
-Cmd+/ opens a grouped, searchable menu in vela's palette in every application.
+Cmd+/ opens a grouped, searchable menu in segel's palette in every application.
 Type a group name and press Enter. Select an action with Enter.
 Escape closes without running an action. `.. Back` returns to the groups.
 Entries marked `guide` display advice rather than inject keys into the focused application.
 Window and workspace entries execute their displayed action.
-Closing never asks. vela, Rex and Ghostty close windows, panes and tabs straight away.
+Closing never asks. segel, Rex and Ghostty close windows, panes and tabs straight away.
 This is an on-demand menu, not an automatic popup after arbitrary application prefixes.
 
 The Rex window lists every command with Alt+Space Space. Vimium has native help at ? on supported web pages.
@@ -209,7 +209,7 @@ Cmd+n still sends a bbh composer message. This existing local override is not a 
 ## Maintenance
 
 `leader.edn` owns the leader sequences; `keyleader` and the ghostty-rex sidecar read it.
-Window actions are data such as `["focus" {:direction "left"}]`, and `desktop/lib/vela_ipc.clj` runs them in vela.
+Window actions are data such as `["focus" {:direction "left"}]`, and `desktop/lib/segel_ipc.clj` runs them in segel.
 `bindings.edn` owns the Cmd+/ guide entries.
 Application-specific keymaps remain native configuration. Guide entries do not claim to be an exhaustive inventory.
 `make test ONLY=keybindings` checks the registries and that `reference.html` matches its sources.

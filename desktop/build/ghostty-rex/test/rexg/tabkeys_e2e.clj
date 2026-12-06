@@ -178,7 +178,7 @@
   (let [bin (str root "/mux-tab-bin")]
     (fs/create-dirs bin)
     (when-not (fs/exists? (str bin "/rex")) (fs/create-sym-link (str bin "/rex") (:bin s)))
-    (apply in-display "env" "-u" "VELA_SOCKET"
+    (apply in-display "env" "-u" "SEGEL_SOCKET"
            (str "PATH=" bin ":" (System/getenv "PATH")) (str "REX_SERVER=" (:address s))
            "GHOSTTY_REX_WM=sway" (str "GHOSTTY_REX_WINDOWS_SOCKET=" root "/hub.sock")
            [(str (fs/which "bb")) (str checkout "/desktop/bin/mux-tab") (str n)])))

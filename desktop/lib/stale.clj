@@ -29,7 +29,7 @@
   as a whole, since agent prompts quote every program name. :sources are repo
   globs whose newest change the process must have started after; :inputs are
   absolute paths, compared by the time their link changed."
-  [{:id "vela" :label "vela" :argv0 #"^vela$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval))$"
+  [{:id "segel" :label "segel" :argv0 #"^segel$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval))$"
     :fix {:cmd "log out and back in" :manual "re-login"}}
    {:id "keyway-config" :label "keyway remaps" :of-service "keyway"
     :inputs ["/etc/keyway"]
@@ -295,8 +295,8 @@
       (let [procs (procs-of id)
             stale (keep #(when-let [why (or (profile-why facts (:profile-bin spec) %) (proc-why facts id %))] [% why]) procs)]
         (cond
-          (and (empty? procs) (:start spec) (seq (procs-of "vela")))
-          (row {:id id :label label :group :session :state :down :why "not running in this vela session"
+          (and (empty? procs) (:start spec) (seq (procs-of "segel")))
+          (row {:id id :label label :group :session :state :down :why "not running in this segel session"
                 :fix {:cmd (str/join " " (:start spec)) :run [:respawn nil (:start spec)]}})
           (seq procs)
           (row (cond-> {:id id :label label :group :session :pid (str/join "," (map :pid procs)) :note note
@@ -384,14 +384,14 @@
         s (str/join " " argv)]
     (cond (and (= base "rex") (str/includes? s "server run") (not-any? #(re-find other-rex-server-arg %) argv)) "Rex server"
           (str/includes? s "shepherd-for-home") "Home Shepherd"
-          (and (= base "vela") (not-any? #(re-find #"^(ctl|--(headless|headless-eval|nested|eval))$" %) (rest argv))) "vela")))
+          (and (= base "segel") (not-any? #(re-find #"^(ctl|--(headless|headless-eval|nested|eval))$" %) (rest argv))) "segel")))
 
 (def ca-fix
   {"Rex server" "rex-restart, which saves every pane, starts the server again with the session env and checks each pane and program came back"
    ;; TODO(T315): home-shepherd-restart once elogind linger is on; see
    ;; docs/shepherd-multi-login.html.
    "Home Shepherd" "log out and in"
-   "vela" "log out and in"})
+   "segel" "log out and in"})
 
 (defn ca-env-row
   "Whether the processes everything else starts from hold SSL_CERT_FILE: without
@@ -417,7 +417,7 @@
   SSL_CERT_FILE (T219); only ghostty-rex and rex-restart start it with the
   whole session env."
   [{:keys [ca-env]}]
-  (when-let [wm (seq (filter #(= "vela" (:label %)) ca-env))]
+  (when-let [wm (seq (filter #(= "segel" (:label %)) ca-env))]
     (let [bad (remove :autostart-off? wm)]
       (row (cond-> {:id "rex-autostart" :label "Rex autostart off in the session env" :group :session
                     :running (if (seq bad) "REX_AUTOSTART unset" "REX_AUTOSTART=false")}

@@ -41,10 +41,10 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   that window closes.
 - **Windows mode** (T225, `src/rexg/windows.clj`): every pane is a Ghostty
   window of class `dev.engstrand.RexPane`, all in one Ghostty process, and
-  vela lays them out; the tabs are one vela tab bar. One bb hub holds the Rex
+  segel lays them out; the tabs are one segel tab bar. One bb hub holds the Rex
   connections and the sidecar; each window runs `rexg-render --relay`, a
-  0.7 MB pipe. Alt+Space is vela's Rex leader tree, whose keys run
-  `rex -C ghostty-rex do`; M-x and prompts open in vela's palette, tiny fingers (Cmd+Y) label the tokens over the
+  0.7 MB pipe. Alt+Space is segel's Rex leader tree, whose keys run
+  `rex -C ghostty-rex do`; M-x and prompts open in segel's palette, tiny fingers (Cmd+Y) label the tokens over the
   pane's cells (`bb verify:hints` checks it on the hidden display),
   echoes are notifications, and a blocked agent's window turns urgent.
   The hub writes which window shows which pane to
@@ -55,10 +55,10 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   Rex's windows come back where they were (W377): the hub keeps the session's
   workspace in `~/.local/state/ghostty-rex/placement.edn` (updated when you
   move a Rex window), and windows it opens after a restart, a reboot or a
-  pane made again map there through a vela window rule, silently and without
+  pane made again map there through a segel window rule, silently and without
   focus. The hub moves the focus only while a Rex window has it, so a restart
-  never pulls you off Chrome. The hub sends each placement to vela as one
-  declarative call (`vela.main/reconcile-rex!`), so the windows never show
+  never pulls you off Chrome. The hub sends each placement to segel as one
+  declarative call (`segel.main/reconcile-rex!`), so the windows never show
   half placed (T277). Super+Return or Super+B starting Rex focuses it
   (`GHOSTTY_REX_FOCUS=1`). The river session keeps it in riverwm
   (`:remember` in desktop/configs/river/wm.edn).
@@ -82,7 +82,7 @@ troubleshooting.
 
 Super+B or Super+Return opens it; Super+Return, E and G pick tabs 1 to 3
 (`mux-tab`) once you are in Rex. From another app they go back to the tab you
-left, changing no tab (T301). vela, `mux-terminal`, keyleader and bbh's notifications
+left, changing no tab (T301). segel, `mux-terminal`, keyleader and bbh's notifications
 reach it through desktop/lib/mux.clj.
 
     guix home roll-back        # the Home generation from before T236, with Herdr

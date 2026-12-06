@@ -69,15 +69,15 @@
 
 (defn session-env
   "[where env] for the new server: the env of a ghostty-rex client holding
-  SSL_CERT_FILE, else of vela or river, with the live Wayland display and
-  vela socket. With REX_RESTART_OWN_ENV set, a test's, its own."
+  SSL_CERT_FILE, else of segel or river, with the live Wayland display and
+  segel socket. With REX_RESTART_OWN_ENV set, a test's, its own."
   [ps]
   (let [ok #(when (get % "SSL_CERT_FILE") %)
         own (when (System/getenv "REX_RESTART_OWN_ENV") (some->> (ok (into {} (System/getenv))) (vector "this process")))
         client (some #(when (some (fn [a] (str/ends-with? a "build/ghostty-rex/bb.edn")) (:argv %))
                         (some->> (environ (:pid %)) ok (vector (str "ghostty-rex client " (:pid %)))))
                      ps)
-        wm (some #(when (#{"vela" "river"} (:name %))
+        wm (some #(when (#{"segel" "river"} (:name %))
                     (some->> (environ (:pid %)) ok (vector (str (:name %) " " (:pid %)))))
                  ps)]
     (when-let [[where env] (or own client wm)]
@@ -125,7 +125,7 @@
 
 (let [dry? (some #{"--dry-run"} *command-line-args*)
       before (or (snapshot) (fail "no local Rex server answers; the next ghostty-rex window starts one"))
-      [where env] (or (session-env (procs)) (fail "no ghostty-rex client, vela or river holds SSL_CERT_FILE to start the server from"))]
+      [where env] (or (session-env (procs)) (fail "no ghostty-rex client, segel or river holds SSL_CERT_FILE to start the server from"))]
   (println (str "server " (:pid before) ": " (count (:sessions before)) " sessions, "
                 (reduce + (vals (:sessions before))) " panes; programs "
                 (str/join " " (for [[p n] (sort (:programs before))] (if (> n 1) (str p "x" n) p)))))

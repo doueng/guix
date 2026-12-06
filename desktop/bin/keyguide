@@ -8,7 +8,7 @@
 
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
 (require '[keylog]
-         '[vela-ipc :as vela])
+         '[segel-ipc :as segel])
 
 (defn groups [config]
   (mapv (fn [group]
@@ -36,11 +36,11 @@
       (when-not (and (= 3 (count binding))
                      (string? mods) (re-matches #"[A-Z ]*" mods)
                      (string? key) (re-matches #"[A-Za-z0-9]+" key)
-                     (vela/valid? d))
+                     (segel/valid? d))
         (throw (ex-info "Invalid desktop binding" {:binding binding}))))
     (when-let [d (:dispatch entry)]
-      (when-not (vela/valid? d)
-        (throw (ex-info "Invalid vela action" {:dispatch d})))))
+      (when-not (segel/valid? d)
+        (throw (ex-info "Invalid segel action" {:dispatch d})))))
   (let [chords (mapcat #(concat (some-> (:bind %) (subvec 0 2) list) (:aliases %)) (mapcat :entries gs))]
     (when-not (= (count chords) (count (distinct chords)))
       (throw (ex-info "Duplicate desktop shortcut" {}))))
@@ -80,19 +80,19 @@
   "Run ENTRY. Every menu that runs guide entries goes through here."
   [entry]
   (if-let [d (dispatcher entry)]
-    (vela/dispatch! d)
+    (segel/dispatch! d)
     (execute! (argv entry))))
 
 (defn choose
-  "Show ITEMS in vela's pick list under PROMPT and return the chosen one, or
+  "Show ITEMS in segel's pick list under PROMPT and return the chosen one, or
   nil when cancelled."
   [prompt items]
   (let [entries (mapv (fn [it] {:label (line it) :value (line it) :source "guide"}) items)
         req [:request {:op :request :name :palette
                        :args {:prompt prompt :source "Keyguide" :entries entries}}]
-        reply (edn/read-string (vela/ctl req))]
+        reply (edn/read-string (segel/ctl req))]
     (when-not (:ok reply)
-      (throw (ex-info "vela menu failed" {:reply reply})))
+      (throw (ex-info "segel menu failed" {:reply reply})))
     (when-let [chosen (:value reply)]
       (some #(when (= (line %) chosen) %) items))))
 

@@ -151,7 +151,7 @@
         (doseq [w (rex-windows wm)] ((:move! wm) w 2))
         ((:show-ws! wm) 2)
         (check! "Rex's windows are on workspace 2" (wait-for 5000 #(every? (fn [w] (= "2" (:ws w))) (rex-windows wm))))
-        ;; sway tells the hub nothing of focus (vela does), so the person's
+        ;; sway tells the hub nothing of focus (segel does), so the person's
         ;; window is the one of Rex's focused pane, the first tab's.
         ((:focus! wm) (some (fn [[id t]] (when (str/starts-with? t "1 ") {:id id})) (sway-titles)))
         (wait-for 5000 #(= class (:class (focused wm))))

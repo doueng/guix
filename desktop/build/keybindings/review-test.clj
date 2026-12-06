@@ -4,7 +4,7 @@
             [clojure.string :as str]))
 (load-file "desktop/bin/keyguide")
 (load-file "desktop/bin/keyleader")
-(require '[vela-ipc :as vela])
+(require '[segel-ipc :as segel])
 
 ;; This checkout's tables, not the ones linked into ~/.config.
 (alter-var-root #'keyleader/config-path (constantly (constantly "desktop/configs/keybindings/leader.edn")))
@@ -16,7 +16,7 @@
     (with-redefs [keylog/log! (fn [& _] nil)
                   keyleader/spawn! (fn [argv] (swap! ran conj argv))
                   keyleader/run! (fn [argv & _] (swap! ran conj (vec argv)) "")
-                  vela/dispatch! (fn [d] (swap! ran conj d))
+                  segel/dispatch! (fn [d] (swap! ran conj d))
                   keyguide/execute! (fn [argv] (swap! ran conj argv))]
       (doseq [label @answers]
         (keyleader/run-desktop-entry! leader-grammar

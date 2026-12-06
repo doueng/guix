@@ -274,7 +274,7 @@ class RexServer:
         self.sock = os.path.join(self.run_dir, 'rex.sock')
         self.log_path = os.path.join(self.dir, 'server.log')
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(('REX_', 'WAYLAND', 'VELA_', 'DBUS', 'TMUX'))}
+               if not k.startswith(('REX_', 'WAYLAND', 'SEGEL_', 'DBUS', 'TMUX'))}
         env.update(HOME=self.dir, XDG_RUNTIME_DIR=self.run_dir,
                    XDG_CONFIG_HOME=os.path.join(self.dir, 'config'),
                    XDG_STATE_HOME=os.path.join(self.dir, 'state'),

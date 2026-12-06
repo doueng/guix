@@ -6,7 +6,7 @@
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages ghostty)
   #:use-module (engstrand packages hex)
-  #:use-module (engstrand packages vela)
+  #:use-module (engstrand packages segel)
   #:use-module (gnu home services)
   #:use-module (gnu home services desktop)
   #:use-module (gnu home services shepherd)
@@ -27,7 +27,7 @@
                  "xdg-utils"
                  "xdg-desktop-portal"
                  "xdg-desktop-portal-gtk"
-                 ;; Screen sharing under vela, which serves wlr-screencopy.
+                 ;; Screen sharing under segel, which serves wlr-screencopy.
                  "xdg-desktop-portal-wlr"
                  "wlr-randr"
                  "wl-clipboard"
@@ -35,11 +35,11 @@
                  "wtype"))))
 
 (define %desktop-system-packages
-  (cons vela
+  (cons segel
         (map specification->package
              '("bluez"
-               ;; The fallback session, for when vela will not run (T341):
-               ;; SDDM lists it beside vela; desktop/configs/sway/config.
+               ;; The fallback session, for when segel will not run (T341):
+               ;; SDDM lists it beside segel; desktop/configs/sway/config.
                "sway"
                "polkit-gnome"
                "grim"

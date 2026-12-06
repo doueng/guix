@@ -1,6 +1,6 @@
 ---
 name: obs
-description: "Answer what happened on this laptop from its metrics, logs and spans with the obs CLI: which processes used memory or CPU today and when they peaked, available memory, swap, battery, power and temperature over time, every log (Home Shepherd services, vela, Rex, Chrome, bbh jobs, system logs) read in place, bbh super's event log, and how long Router turns, sandbox calls, Workers, make switch and refresh, and ghostty-rex keys took. Use when the person asks what used memory, why something was slow, what a service logged, whether the machine was hot or swapping, or how long a step took, and before guessing at a cause you can measure."
+description: "Answer what happened on this laptop from its metrics, logs and spans with the obs CLI: which processes used memory or CPU today and when they peaked, available memory, swap, battery, power and temperature over time, every log (Home Shepherd services, segel, Rex, Chrome, bbh jobs, system logs) read in place, bbh super's event log, and how long Router turns, sandbox calls, Workers, make switch and refresh, and ghostty-rex keys took. Use when the person asks what used memory, why something was slow, what a service logged, whether the machine was hot or swapping, or how long a step took, and before guessing at a cause you can measure."
 ---
 
 # Observability with obs
@@ -53,8 +53,8 @@ obs alert --list                                 # the notifications obs sent: k
 ```
 
 Sources: `shepherd` and one per Home service log (~/.local/state/shepherd/*.log,
-~/.local/state/*.log), `vela` (its stderr, times of day only, so `--since`
-only checks the file changed) and `vela-session` (each start, end, signal and
+~/.local/state/*.log), `segel` (its stderr, times of day only, so `--since`
+only checks the file changed) and `segel-session` (each start, end, signal and
 saved core), `rex`, `chrome` (no dates), `bbh-jobs`,
 `earlyoom-kills`, `system-public` (the offload, DNS and earlyoom lines of the
 root-only logs, copied by the root helper), and `system:messages`,

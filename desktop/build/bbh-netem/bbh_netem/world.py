@@ -47,7 +47,7 @@ class CallError(Exception):
 
 def scrubbed_env(root):
     keep = {k: v for k, v in os.environ.items()
-            if not re.match(r'^(BBH_(?!SQLITE_LIB)|WF_|PI_|DBUS_|EMACS|REX_|VELA_|GHOSTTY|TERM_PROGRAM|WAYLAND|DISPLAY|XDG_)', k)}
+            if not re.match(r'^(BBH_(?!SQLITE_LIB)|WF_|PI_|DBUS_|EMACS|REX_|SEGEL_|GHOSTTY|TERM_PROGRAM|WAYLAND|DISPLAY|XDG_)', k)}
     keep.update(HOME=root, XDG_DATA_HOME=os.path.join(root, 'data'), XDG_STATE_HOME=os.path.join(root, 'state'),
                 XDG_CONFIG_HOME=os.path.join(root, 'config'), XDG_RUNTIME_DIR=os.path.join(root, 'run'),
                 XDG_CACHE_HOME=os.path.join(root, 'cache'))

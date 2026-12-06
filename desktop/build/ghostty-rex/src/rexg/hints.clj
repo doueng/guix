@@ -73,7 +73,7 @@
 
 (defn rects
   "Where each of TARGETS shows in its pane's window, for labels drawn over
-  them (vela's :window-hints, windows mode): [{:label :x :y :w :h :cw}] in
+  them (segel's :window-hints, windows mode): [{:label :x :y :w :h :cw}] in
   the window's monitor's logical pixels, :cw a cell's width, so a label can
   cover as many cells as it has letters. WIN is the window's {:x :y :w :h :scale},
   logical and relative to its monitor; COLS and ROWS its grid; PAD the

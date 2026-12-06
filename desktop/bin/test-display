@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
 ;; Run live tests in a headless sway that has its own Wayland socket, seat, focus and
-;; output, so their windows, keys and screenshots never touch the user's vela.
+;; output, so their windows, keys and screenshots never touch the user's segel.
 ;; See /home/engstrand/guix/docs/test-display.html for why.
 (ns test-display
   (:require [babashka.fs :as fs]
@@ -9,7 +9,7 @@
             [clojure.string :as str]))
 
 (babashka.classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
-(require '[session] '[vela-ipc :as vela])
+(require '[session] '[segel-ipc :as segel])
 
 (def usage "usage: test-display [--name N] [--size WxH] [--no-unshare] -- CMD ARG...   run CMD in a throwaway test display
        test-display [--name N] [--size WxH] start               start (or reuse) display N, print its env
@@ -19,7 +19,7 @@
        test-display check [--keep DIR]                          prove a headed Chrome stays off the user's screen
 
 Inside, WAYLAND_DISPLAY and SWAYSOCK name the test display, TEST_DISPLAY is its name,
-DISPLAY and VELA_SOCKET are unset, sway, swaymsg, grim and wtype are
+DISPLAY and SEGEL_SOCKET are unset, sway, swaymsg, grim and wtype are
 on PATH, and keyway's typing commands refuse, since they type into
 whatever the user has focused.
 One-shot runs (`-- CMD`) also isolate in a rootless Linux user+PID+mount namespace
@@ -71,7 +71,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
   {"WAYLAND_DISPLAY" wayland "SWAYSOCK" swaysock "TEST_DISPLAY" name "XDG_SESSION_TYPE" "wayland"
    "PATH" (str dir "/shim:" bin ":" (System/getenv "PATH"))})
 
-(def dropped ["DISPLAY" "VELA_SOCKET" "VELA_LISTEN_SOCKET"])
+(def dropped ["DISPLAY" "SEGEL_SOCKET" "SEGEL_LISTEN_SOCKET"])
 
 (defn child-env [s] (merge (apply dissoc (into {} (System/getenv)) dropped) (env-of s)))
 
@@ -228,17 +228,17 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 
 ;;; check: the proof that a headed test leaves the user's session alone.
 
-(defn user-vela
-  "Env reaching the user's live vela, or nil: its Wayland display and socket."
+(defn user-segel
+  "Env reaching the user's live segel, or nil: its Wayland display and socket."
   []
   (let [env (session/wayland-env)]
-    (when (get env "VELA_SOCKET") env)))
+    (when (get env "SEGEL_SOCKET") env)))
 
 (defn user-view [env]
-  (binding [vela/*socket* (get env "VELA_SOCKET")]
-    {:active (select-keys (vela/active-window) [:address :class])
-     :clients (set (map :address (vela/clients)))
-     :monitor (:name (first (filter :focused (vela/monitors))))}))
+  (binding [segel/*socket* (get env "SEGEL_SOCKET")]
+    {:active (select-keys (segel/active-window) [:address :class])
+     :clients (set (map :address (segel/clients)))
+     :monitor (:name (first (filter :focused (segel/monitors))))}))
 
 (defn sway-windows [s]
   (let [tree (json/parse-string (:out (p/sh [(str (:bin s) "/swaymsg") "-t" "get_tree"] {:env (child-env s)})) true)]
@@ -256,7 +256,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 
 (defn check! [{:keys [keep]}]
   (let [out (str (if keep (fs/create-dirs keep) (fs/create-temp-dir {:prefix "test-display-check"})))
-        uenv (or (user-vela) (die "test-display check: no live vela to compare against"))
+        uenv (or (user-segel) (die "test-display check: no live segel to compare against"))
         s (start! {:name (str "check-" (System/currentTimeMillis)) :size "1280x800"})
         profile (str (fs/create-temp-dir {:prefix "test-display-chrome"}))
         failures (atom [])
@@ -292,7 +292,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
           (p/sh ["grim" "-o" (:monitor after) (str out "/user-output.png")] {:extra-env uenv})
           (println "user output" (:monitor after) "captured:" (str out "/user-output.png"))
           (ok (= (:active before) (:active after)) (str "the user's focused window is unchanged: " (pr-str (:active after))))
-          (ok (= (:clients before) (:clients after)) (str "no window appeared in the user's vela (" (count (:clients after)) " clients before and after)"))))
+          (ok (= (:clients before) (:clients after)) (str "no window appeared in the user's segel (" (count (:clients after)) " clients before and after)"))))
       (finally
         (p/destroy-tree chrome)
         (stop! s)

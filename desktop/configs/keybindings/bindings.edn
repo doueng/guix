@@ -23,7 +23,7 @@
              {:id "E" :label "Open Emacs" :command ["ghostty" "-e" "emacs"]}
              {:id "u" :label "Workspace 3" :chord "Cmd+Shift+U" :dispatch ["focus" {:workspace 3}]}
              {:id "h" :label "Terminal window (Rex)" :chord "Cmd+B" :command ["~/.local/bin/mux-terminal"]}
-             {:id "," :label "Edit vela config" :chord "Cmd+," :command ["ghostty" "-e" "tern" "~/.config/vela/init.clj"]}
+             {:id "," :label "Edit segel config" :chord "Cmd+," :command ["ghostty" "-e" "tern" "~/.config/segel/init.clj"]}
              {:id "m" :label "Dictate with Hex: hold to talk" :chord "Cmd+M" :tip "Hold Cmd+M and speak; Hex pastes the text when you let go. Run hex for its settings and history."}
              {:id "M" :label "Agent voice: hold to talk to bbh" :chord "Cmd+Shift+M" :tip "Hold Cmd+Shift+M and speak. Nothing is pasted: the words go to the Router. Start with a thread handle, as in tee twelve, option two, send, to pick or send on that thread instead."}
              {:id "i" :label "Write to bbh's Router: C-n sends, Esc keeps the draft" :chord "Cmd+I" :command ["~/.local/bin/bbh-popup"]}

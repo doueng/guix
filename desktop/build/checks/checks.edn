@@ -11,22 +11,22 @@
    :paths ["modules/**" "desktop/system.scm" "desktop/system-facts.scm" "channels.scm"]
    :checks ["make lint"]
    :slow ["make build"]}
-  {:name "vela session"
-   ;; vela's SDDM session records how vela ended, its stderr and its core (T311).
-   :paths ["desktop/build/vela/*" "modules/engstrand/packages/vela.scm"]
-   :checks ["bb desktop/build/vela/session-test.bb"]
-   ;; Hidden display: the built package's session runs vela --nested, Chrome opens from the launcher.
-   :slow ["bb desktop/build/vela/session-test.bb --e2e"]}
-  {:name "vela osd"
-   ;; This init.clj on vela's own OSD test: volume and brightness keys show the real
-   ;; level, on a private PipeWire dummy sink (T340). Uses the installed vela.
-   :paths ["desktop/configs/vela/init.clj"]
-   :checks ["VELA_INIT=desktop/configs/vela/init.clj VELA_BIN=$(command -v vela) bb ${VELA_DIR:-$HOME/projects/vela}/test/osd_e2e.bb"]}
-  {:name "vela bombadil"
-   ;; Bombadil drives a headless vela with random windows, clients, keys, layouts and outputs (T317).
-   :paths ["desktop/build/vela/bombadil/**" "modules/engstrand/packages/vela.scm" "modules/engstrand/packages/bombadil.scm"]
-   :checks ["bb desktop/build/vela/bombadil/build.bb"]
-   :slow ["bb desktop/build/vela/bombadil/run.bb --time 120"]}
+  {:name "segel session"
+   ;; segel's SDDM session records how segel ended, its stderr and its core (T311).
+   :paths ["desktop/build/segel/*" "modules/engstrand/packages/segel.scm"]
+   :checks ["bb desktop/build/segel/session-test.bb"]
+   ;; Hidden display: the built package's session runs segel --nested, Chrome opens from the launcher.
+   :slow ["bb desktop/build/segel/session-test.bb --e2e"]}
+  {:name "segel osd"
+   ;; This init.clj on segel's own OSD test: volume and brightness keys show the real
+   ;; level, on a private PipeWire dummy sink (T340). Uses the installed segel.
+   :paths ["desktop/configs/segel/init.clj"]
+   :checks ["SEGEL_INIT=desktop/configs/segel/init.clj SEGEL_BIN=$(command -v segel) bb ${SEGEL_DIR:-$HOME/projects/segel}/test/osd_e2e.bb"]}
+  {:name "segel bombadil"
+   ;; Bombadil drives a headless segel with random windows, clients, keys, layouts and outputs (T317).
+   :paths ["desktop/build/segel/bombadil/**" "modules/engstrand/packages/segel.scm" "modules/engstrand/packages/bombadil.scm"]
+   :checks ["bb desktop/build/segel/bombadil/build.bb"]
+   :slow ["bb desktop/build/segel/bombadil/run.bb --time 120"]}
   {:name "guix home"
    :paths ["modules/engstrand/features/**" "desktop/home.scm"]
    :slow ["make build NAME=home"]}
@@ -101,14 +101,14 @@
    :paths ["desktop/build/snabb/**" "modules/engstrand/packages/snabb.scm"]
    :checks ["make lint"]
    :slow ["make build NAME=home"]}
-  ;; The fallback session SDDM lists beside vela (T341).
+  ;; The fallback session SDDM lists beside segel (T341).
   {:name "sway fallback"
    :paths ["desktop/configs/sway/**"]
    :checks ["WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WAYLAND_DISPLAY= sway -C -c desktop/configs/sway/config"]}
-  {:name "vela"
-   :paths ["modules/engstrand/packages/vela.scm" "desktop/configs/vela/**"]
+  {:name "segel"
+   :paths ["modules/engstrand/packages/segel.scm" "desktop/configs/segel/**"]
    :checks ["make lint"]
-   :slow ["guix build -L modules -e '(@ (engstrand packages vela) vela)'"]}
+   :slow ["guix build -L modules -e '(@ (engstrand packages segel) segel)'"]}
   {:name "antigravity cli"
    :paths ["modules/engstrand/packages/antigravity-cli.scm" "desktop/build/antigravity/**"]
    :checks ["make lint"]
@@ -291,24 +291,24 @@
    :slow ["cd desktop/build/pbt && bb mbt rexg-connect-mbt --traces 200" "cd desktop/build/pbt && bb mbt bbh-workers-mbt --traces 200"
           "cd desktop/build/pbt && bb mbt bbh-pause-mbt --traces 200"
           "cd desktop/build/pbt && bb mbt rexg-resize-mbt --traces 200"]}
-  {:name "vela-netem"
-   ;; vela under netem with Hegel properties (T314); findings in docs/vela-netem.html.
-   :paths ["desktop/build/vela-netem/**" "docs/vela-netem.html"]
+  {:name "segel-netem"
+   ;; segel under netem with Hegel properties (T314); findings in docs/segel-netem.html.
+   :paths ["desktop/build/segel-netem/**" "docs/segel-netem.html"]
    :checks ["make lint"
-            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/vela-netem/vela_netem/*.py desktop/build/vela-netem/test_vela_netem.py"]
-   ;; Needs vela, unshare and, the first time, PyPI for hegeltest.
-   :slow ["bb desktop/build/vela-netem/run.bb self-test"]}
+            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/segel-netem/segel_netem/*.py desktop/build/segel-netem/test_segel_netem.py"]
+   ;; Needs segel, unshare and, the first time, PyPI for hegeltest.
+   :slow ["bb desktop/build/segel-netem/run.bb self-test"]}
   {:name "rex-netem"
-   ;; Rex under netem with Hegel properties (T319), on vela-netem's shaper and
+   ;; Rex under netem with Hegel properties (T319), on segel-netem's shaper and
    ;; venv; findings in docs/rex-netem.html.
-   :paths ["desktop/build/rex-netem/**" "desktop/build/vela-netem/vela_netem/{shaper,actions,relay}.py" "docs/rex-netem.html"]
+   :paths ["desktop/build/rex-netem/**" "desktop/build/segel-netem/segel_netem/{shaper,actions,relay}.py" "docs/rex-netem.html"]
    :checks ["make lint"
             "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/rex-netem/rex_netem/*.py desktop/build/rex-netem/test_rex_netem.py"]
    ;; Needs rex, unshare and, the first time, PyPI for hegeltest.
    :slow ["bb desktop/build/rex-netem/run.bb self-test"]}
   {:name "bbh-netem"
    ;; bbh super under netem with Hegel properties (T325), on rex-netem's shaper
-   ;; and vela-netem's venv; findings in docs/bbh-netem.html.
+   ;; and segel-netem's venv; findings in docs/bbh-netem.html.
    :paths ["desktop/build/bbh-netem/**" "desktop/build/rex-netem/rex_netem/links.py" "docs/bbh-netem.html"]
    :checks ["make lint"
             "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/bbh-netem/bbh_netem/*.py desktop/build/bbh-netem/test_bbh_netem.py"]

@@ -3,7 +3,7 @@
 A test case is a netem profile for the remote link plus a list of actions;
 World.run plays them, probing after each, and World.heal_and_check heals the
 links, reconnects every client and asserts the invariants. Cases are dumped
-and loaded in vela-netem's JSON format.
+and loaded in segel-netem's JSON format.
 
 Links: 'wan' is the phone's path (Rex over Tailscale), shaped by the drawn
 profile; 'lan' is the laptop's own path, clean unless an action shapes,
@@ -20,8 +20,8 @@ import struct
 import sys
 import time
 
-from vela_netem.shaper import CLEAN, KernelNetem, Profile, Shaper
-from vela_netem.actions import dump_case, load_case  # noqa: F401  (same repro format)
+from segel_netem.shaper import CLEAN, KernelNetem, Profile, Shaper
+from segel_netem.actions import dump_case, load_case  # noqa: F401  (same repro format)
 
 from . import ws as wsmod
 from .links import BoundedShaper, KernelLink

@@ -1,6 +1,6 @@
 #!/usr/bin/env bb
-;; The app launcher: vela's Apps list (user.config/open-apps! in
-;; desktop/configs/vela/init.clj, which names the apps).
+;; The app launcher: segel's Apps list (user.config/open-apps! in
+;; desktop/configs/segel/init.clj, which names the apps).
 
 (require '[babashka.fs :as fs]
          '[babashka.process :as p])
@@ -14,7 +14,7 @@
              (str (System/getProperty "user.home") "/.guix-home/profile/bin")])
       name))
 
-(let [{:keys [exit err]} @(p/process [(executable "vela") "ctl" "(user.config/open-apps!)"]
+(let [{:keys [exit err]} @(p/process [(executable "segel") "ctl" "(user.config/open-apps!)"]
                                      {:out :string :err :string})]
   (when-not (zero? exit)
     (binding [*out* *err*] (print err))

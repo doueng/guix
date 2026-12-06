@@ -106,7 +106,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ul>
 <li><b>Isolation.</b> Everything runs under <code>unshare -rn</code>, so the person's controller and its loopback port are out of reach. Each case gets a scratch root with its own HOME, XDG dirs and runtime dir, and a scrubbed environment. <code>controller.bb</code> runs the real <code>bbh.super/start!</code> and <code>bbh.web/serve!</code> with the tests' stub launch: no jj, wf, Emacs or sessions. Its sessions io ends and kills nothing, and notifications and Router management are off. One instance runs at a time, and a case takes 1 to 20 s.</li>
 <li><b>Model side.</b> No model is called. A FakeSession takes each mailbox file and deletes it after a turn, as agent-shell acks. It can stall (a long or hung model call) or die (the session ends), and comes back at the heal. A Worker's own commands use its token from the stub launch.</li>
-<li><b>Links.</b> rex-netem's BoundedShaper, moved to loopback TCP, with vela-netem's profiles. It adds lost replies (<code>flaky</code>), refusal while the controller is down, and a peer that vanishes and leaves its end open.</li>
+<li><b>Links.</b> rex-netem's BoundedShaper, moved to loopback TCP, with segel-netem's profiles. It adds lost replies (<code>flaky</code>), refusal while the controller is down, and a peer that vanishes and leaves its end open.</li>
 <li><b>Run it.</b> <code>bb run.bb self-test</code> (10 s), <code>bb run.bb --cases 40 -k mail</code>, <code>bb run.bb repro repros/busy-view-blocks-commits.json</code>. <code>python -m bbh_netem.probes view50 restart crash mutate-crash stalled frozen</code> runs the probes (see the README).</li>
 </ul>
 
@@ -124,6 +124,6 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>Stable ids on the phone</b> (finding 3): app.cljs <code>send!</code> and <code>say!</code>, and <code>send-message</code> in web.clj.</li>
 <li><b>Stream and request hygiene</b> (findings 6 and 7): drop streams that do not drain, and add a request deadline on a bounded executor.</li>
 </ol>
-<p>Each repro in desktop/build/bbh-netem/repros fails today and should pass after its fix. Add one to a <code>test_repro</code> once its fix lands, as vela-netem does.</p>
+<p>Each repro in desktop/build/bbh-netem/repros fails today and should pass after its fix. Add one to a <code>test_repro</code> once its fix lands, as segel-netem does.</p>
 
 </main></body></html>

@@ -9,7 +9,7 @@
  ;; each connect, since that lasts only until the server restarts (T282).
  :tailscale true
  ;; Which client Super+Return starts: :windows, a window per pane that
- ;; vela tiles and tabs (T225), or :window, one Ghostty
+ ;; segel tiles and tabs (T225), or :window, one Ghostty
  ;; window that draws every pane with the bar and overlays (rexg-render).
  ;; ghostty-rex mode window|windows overrides it on this machine.
  :mode :windows
@@ -18,7 +18,7 @@
  ;; relay per window. GHOSTTY_REX_PANES=own|ghostty overrides it.
  :panes :own
  ;; leader.edn's :rex and :nav actions run the matching command under Alt+Space, the local prefix (T208), which
- ;; vela passes to this window; Alt+Space Space opens M-x.
+ ;; segel passes to this window; Alt+Space Space opens M-x.
  :leader-file "~/.config/keybindings/leader.edn"
  :leader-prefix ["alt+space"]
  ;; Bare Ctrl+h/j/k/l through keyleader term-nav, through Vim and pi.

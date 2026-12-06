@@ -18,8 +18,8 @@
     its windows has it, or once when asked to (GHOSTTY_REX_FOCUS=1).
 
   placement is the plan, pure; arrange diffs it against the last one and
-  dispatches only the change. A window manager is a map: {:kind :vela}, which
-  places the session itself from one declarative call (arrange-vela), {:kind
+  dispatches only the change. A window manager is a map: {:kind :segel}, which
+  places the session itself from one declarative call (arrange-segel), {:kind
   :sway} (the hidden test display and the fallback session: focus and
   workspaces) or {:kind :fake} (tests: dispatches are recorded in :log)."
   (:require [babashka.fs :as fs]
@@ -36,7 +36,7 @@
   []
   (let [want (System/getenv "GHOSTTY_REX_WM")]
     (cond (= "none" want) nil
-          (or (= "vela" want) (and (nil? want) (not-empty (System/getenv "VELA_SOCKET")))) {:kind :vela}
+          (or (= "segel" want) (and (nil? want) (not-empty (System/getenv "SEGEL_SOCKET")))) {:kind :segel}
           (or (= "sway" want) (and (nil? want) (System/getenv "SWAYSOCK"))) {:kind :sway}
           :else nil)))
 
@@ -85,15 +85,15 @@
      (when (and (:focus next) (or (not= (:focus next) (:focus prev)) (not= (:active next) (:active prev))))
        [["focus" {:window (addr (:focus next))}]]))))
 
-;; ---- vela, via its Unix domain control socket ($VELA_SOCKET) ----
+;; ---- segel, via its Unix domain control socket ($SEGEL_SOCKET) ----
 
-(defn- vela-socket []
-  (or (not-empty (System/getenv "VELA_SOCKET")) "/tmp/vela.sock"))
+(defn- segel-socket []
+  (or (not-empty (System/getenv "SEGEL_SOCKET")) "/tmp/segel.sock"))
 
-(defn- vela-ctl
-  "Send one EDN/Clojure expression to vela's IPC socket and return its trimmed reply."
+(defn- segel-ctl
+  "Send one EDN/Clojure expression to segel's IPC socket and return its trimmed reply."
   [expr]
-  (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (vela-socket)))]
+  (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (segel-socket)))]
     (let [out (java.nio.channels.Channels/newOutputStream ch)
           in (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch) "UTF-8"))]
       (.write out (.getBytes (str expr "\n") "UTF-8"))
@@ -101,7 +101,7 @@
       (.shutdownOutput ch)
       (str/trim (or (.readLine in) "")))))
 
-(defn- vela-id [w]
+(defn- segel-id [w]
   (cond
     (integer? w) (long w)
     (string? w) (if-let [[_ hex] (re-find #"^0x([0-9a-fA-F]+)$" w)]
@@ -109,8 +109,8 @@
                   (parse-long w))
     :else nil))
 
-(defn- vela-clients []
-  (into {} (for [c (json/parse-string (vela-ctl "[:hyprctl \"clients\"]") true)]
+(defn- segel-clients []
+  (into {} (for [c (json/parse-string (segel-ctl "[:hyprctl \"clients\"]") true)]
              [(:address c) {:class (:class c) :title (:title c) :workspace (get-in c [:workspace :id])
                             :ws-name (get-in c [:workspace :name])
                             :grouped (vec (:grouped c))}])))
@@ -141,7 +141,7 @@
   [wm class title]
   (loop [i 0]
     (let [w (try (case (:kind wm)
-                   :vela (some (fn [[a c]] (when (and (= class (:class c)) (= title (:title c))) a)) (vela-clients))
+                   :segel (some (fn [[a c]] (when (and (= class (:class c)) (= title (:title c))) a)) (segel-clients))
                    :sway (some #(when (and (= class (:app_id %)) (= title (:name %))) (str (:id %))) (sway-windows))
                    :fake (get @(:titles wm) title)
                    nil)
@@ -154,7 +154,7 @@
   "The workspace name of each window: {window name}; {} when unknown."
   [wm]
   (try (case (:kind wm)
-         :vela (into {} (for [[a c] (vela-clients)] [a (:ws-name c)]))
+         :segel (into {} (for [[a c] (segel-clients)] [a (:ws-name c)]))
          :sway (sway-workspaces)
          :fake (or (some-> (:workspaces wm) deref) {})
          {})
@@ -177,7 +177,7 @@
   grouped ones; {} when unknown or under another window manager."
   [wm]
   (try (case (:kind wm)
-         :vela (into {} (for [[a c] (vela-clients) :when (seq (:grouped c))] [a (:grouped c)]))
+         :segel (into {} (for [[a c] (segel-clients) :when (seq (:grouped c))] [a (:grouped c)]))
          :fake (or (some-> (:grouping wm) deref) {})
          {})
        (catch Exception _ {})))
@@ -186,7 +186,7 @@
   "The window that has the focus: an address, a sway con id, or :fake's :focused."
   [wm]
   (try (case (:kind wm)
-         :vela (:address (json/parse-string (vela-ctl "[:hyprctl \"activewindow\"]") true))
+         :segel (:address (json/parse-string (segel-ctl "[:hyprctl \"activewindow\"]") true))
          :sway (some #(when (:focused %) (str (:id %))) (sway-windows))
          :fake (:focused wm)
          nil)
@@ -196,7 +196,7 @@
   "The name of the workspace the compositor shows, or nil."
   [wm]
   (try (case (:kind wm)
-         :vela (:name (json/parse-string (vela-ctl "[:hyprctl \"activeworkspace\"]") true))
+         :segel (:name (json/parse-string (segel-ctl "[:hyprctl \"activeworkspace\"]") true))
          :fake (:shown wm)
          nil)
        (catch Exception _ nil)))
@@ -232,8 +232,8 @@
   their labels by it (rexg.hints/rects)."
   [wm w]
   (try (case (:kind wm)
-         :vela (let [c (some #(when (= w (:address %)) %) (json/parse-string (vela-ctl "[:hyprctl \"clients\"]") true))
-                     m (first (json/parse-string (vela-ctl "[:hyprctl \"monitors\"]") true))]
+         :segel (let [c (some #(when (= w (:address %)) %) (json/parse-string (segel-ctl "[:hyprctl \"clients\"]") true))
+                      m (first (json/parse-string (segel-ctl "[:hyprctl \"monitors\"]") true))]
                  (when (and c m)
                    (let [[x y] (:at c) [cw ch] (:size c)]
                      {:x (- x (:x m 0)) :y (- y (:y m 0)) :w cw :h ch :scale (:scale m 1)})))
@@ -290,7 +290,7 @@
 
 (defn open-rule!
   "Before the hub opens a window of CLASS: make it map on workspace HOME
-  without taking the focus. vela: one named window rule, replaced each time
+  without taking the focus. segel: one named window rule, replaced each time
   (a window's title is set after it maps, so the rule matches the class).
   sway: an assign and a no_focus, which sway keeps until it exits."
   [wm class home]
@@ -298,8 +298,8 @@
     (let [re (str "^" (str/replace class "." "\\.") "$")
           sway-re (str "^" class "$")]
       (case (:kind wm)
-        :vela (when-let [ws (parse-long (str home))]
-                (try (vela-ctl (pr-str (list 'vela.main/set-rule!
+        :segel (when-let [ws (parse-long (str home))]
+                (try (segel-ctl (pr-str (list 'segel.main/set-rule!
                                              {:name "ghostty-rex-home" :class re :workspace ws :no-focus true})))
                      (catch Exception _ nil)))
         :sway (do (sway-msg! (str "assign [app_id=\"" sway-re "\"] workspace " home))
@@ -307,8 +307,8 @@
         :fake (swap! (:log wm) conj [:open-rule home])
         nil))))
 
-(defn- arrange-vela
-  "Declaratively reconcile Rex tabs and tiled panes in vela via one IPC call."
+(defn- arrange-segel
+  "Declaratively reconcile Rex tabs and tiled panes in segel via one IPC call."
   [wm full prev wins ours remembered raise?]
   (let [ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
         known (into (set (:group prev)) (concat (:tiled prev) (:hidden prev)))
@@ -321,15 +321,15 @@
                  "1")
         ws (or (parse-long (str home)) 1)
         spec {:workspace ws
-              :tabs (vec (keep vela-id (:group full)))
-              :active (some-> (:active full) vela-id)
-              :tiled (vec (keep vela-id (:tiled full)))
-              :hidden (vec (keep vela-id (:hidden full)))
-              :focus (some-> (:focus full) vela-id)
+              :tabs (vec (keep segel-id (:group full)))
+              :active (some-> (:active full) segel-id)
+              :tiled (vec (keep segel-id (:tiled full)))
+              :hidden (vec (keep segel-id (:hidden full)))
+              :focus (some-> (:focus full) segel-id)
               :ours? (boolean ours?)
               :raise? (boolean raise?)}
         ok? (try
-              (let [reply (vela-ctl (pr-str (list 'vela.main/reconcile-rex! spec)))
+              (let [reply (segel-ctl (pr-str (list 'segel.main/reconcile-rex! spec)))
                     parsed (try (edn/read-string reply) (catch Exception _ nil))]
                 (if (and (map? parsed) (:error parsed))
                   (do (when-let [log (:log-fn wm)] (log "wm" (pr-str [:reconcile-rex! spec]) (:error parsed)))
@@ -362,8 +362,8 @@
        (and (= full prev) (not raise?))
        prev
 
-       (= :vela (:kind wm))
-       (arrange-vela wm full prev wins ours remembered raise?)
+       (= :segel (:kind wm))
+       (arrange-segel wm full prev wins ours remembered raise?)
 
        :else
        (let [ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
@@ -436,12 +436,12 @@
                    (on-move (str (get-in ev [:container :id])))))
                (recur))))
          (catch Exception _ nil))))
-   (when (= :vela (:kind wm))
+   (when (= :segel (:kind wm))
      (future
        (loop []
          (when-not (.isInterrupted (Thread/currentThread))
            (try
-             (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (vela-socket)))]
+             (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (segel-socket)))]
                (let [out (java.nio.channels.Channels/newOutputStream ch)
                      rd (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch) "UTF-8"))]
                  (.write out (.getBytes ":subscribe\n" "UTF-8"))

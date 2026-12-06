@@ -141,7 +141,7 @@
                             {:dir (str c/root "/desktop/build/pbt")} ["bb" "guard"])])))
 
 (defn keybindings-file? [f]
-  (or (#{"desktop/bin/keyleader" "desktop/bin/palette" "desktop/bin/keyguide" "desktop/lib/picker.clj" "desktop/lib/vela_ipc.clj"} f)
+  (or (#{"desktop/bin/keyleader" "desktop/bin/palette" "desktop/bin/keyguide" "desktop/lib/picker.clj" "desktop/lib/segel_ipc.clj"} f)
       (re-find #"^desktop/(configs/keybindings|build/keybindings|build/rexmux/sidecar)/" f)))
 
 (defn keybindings-problems
@@ -176,8 +176,8 @@
         " so after ext-reload Chrome keeps running its old manifest.json")))
 
 (defn hazard-problems
-  "Code that could close the person's own Chrome or a window of their vela
-  (T263): vela ctl window closes, signals sent to Chrome by its
+  "Code that could close the person's own Chrome or a window of their segel
+  (T263): segel ctl window closes, signals sent to Chrome by its
   name, stopping Flatpak apps. desktop/build/chrome-guard/chrome_guard.clj has
   the rules."
   []

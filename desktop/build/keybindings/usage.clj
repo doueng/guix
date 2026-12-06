@@ -143,7 +143,7 @@
                                      :when (zero? (get uses [ctx (:keys b)] 0))]
                                  (:keys b)))]))
      :leaders (for [[program prefix] [["desktop" "Cmd+Space"] ["desktop" "Alt+Space"]
-                                         ;; Rows from before vela (T341) and Rex.
+                                         ;; Rows from before segel (T341) and Rex.
                                          ["hyprland" "Cmd+Space"] ["hyprland" "Alt+Space"] ["herdr" herdr-leader]]
                     :let [mine #(and (= program (:program %)) (= prefix (:keys %)))
                           under #(str/starts-with? (:keys %) prefix)

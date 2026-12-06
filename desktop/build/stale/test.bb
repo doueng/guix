@@ -211,8 +211,8 @@
            (not (stale? (row (assoc-in f [:stamps "keyway-config"] 6000) "keyway-config")))))]
    ["a program name inside an agent's prompt is not that program"
     (let [f (update base :procs conj {:pid 9 :start-ms 1 :exe (str old-bb "/bin/claude")
-                                      :argv ["claude" "--system-prompt" "vela rex server run"]})]
-      (every? nil? (map #(row f %) ["vela" "rex-server"])))]
+                                      :argv ["claude" "--system-prompt" "segel rex server run"]})]
+      (every? nil? (map #(row f %) ["segel" "rex-server"])))]
    ["a Ghostty whose config changed after it started reloads on SIGUSR2, and its stamp ends that"
     (let [g {:pid 30 :start-ms 100 :class "dev.engstrand.Rex" :usr2? true :files {"/h/.config/ghostty/config" 200} :text "a = 1"}
           f (assoc base :ghostty [g])
@@ -238,8 +238,8 @@
            (str/includes? (get-in r [:fix :cmd]) "rex-restart")
            (not (stale? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? true}]) "ca-env")))))]
    ["a compositor without REX_AUTOSTART=false is stale until a re-login; with it, fresh; none, no row"
-    (let [r #(row (assoc base :ca-env [{:label "vela" :pid 5 :ok? true :autostart-off? %} {:label "Rex server" :pid 7 :ok? true}]) "rex-autostart")]
-      (and (stale? (r false)) (not (auto? (r false))) (str/includes? (:why (r false)) "vela 5")
+    (let [r #(row (assoc base :ca-env [{:label "segel" :pid 5 :ok? true :autostart-off? %} {:label "Rex server" :pid 7 :ok? true}]) "rex-autostart")]
+      (and (stale? (r false)) (not (auto? (r false))) (str/includes? (:why (r false)) "segel 5")
            (not (stale? (r true)))
            (nil? (row (assoc base :ca-env [{:label "Rex server" :pid 7 :ok? true}]) "rex-autostart"))))]
    ["a test's Rex server, on its own socket or state dir, is not the session's (T292)"
@@ -271,12 +271,12 @@
            (not-any? #(= [:bin "rex-restart"] %) runs)
            (not-any? #(and (= :herd (first %)) (= "bbh-host" (last %))) runs)))]
    ["the parents of panes, buffers and services are told apart by argv"
-    (= ["Rex server" "Home Shepherd" "vela" nil nil]
+    (= ["Rex server" "Home Shepherd" "segel" nil nil]
        (map stale/env-holder [["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "u"]
                               ["guile" "/gnu/store/x-shepherd-for-home-1.0.9/bin/shepherd" "--silent"]
-                              ["/gnu/store/x-vela/bin/vela"]
+                              ["/gnu/store/x-segel/bin/segel"]
                               ["rex" "ls"]
-                              ["/gnu/store/x-vela/bin/vela" "ctl" "(vela.main/windows)"]]))]
+                              ["/gnu/store/x-segel/bin/segel" "ctl" "(segel.main/windows)"]]))]
    ["summary splits what refresh fixes from what needs you"
     (let [s (stale/summary (stale/assess (-> (with-service base :home "view" :exe old-bb)
                                              (assoc-in [:boot :current :kernel] "k2"))))]
@@ -373,7 +373,7 @@
 (put! (str fake "/proc/47/environ") "HOME=/home/me\u0000PATH=/bin\u0000")
 (proc! 48 ["guile" "/gnu/store/x-shepherd-for-home-1.0.9/bin/shepherd" "--silent"] 100 "/nonexistent")
 (put! (str fake "/proc/48/environ") "HOME=/home/me\u0000SSL_CERT_FILE=/c.crt\u0000")
-(proc! 50 ["/gnu/store/x-vela/bin/vela"] 100 "/nonexistent")
+(proc! 50 ["/gnu/store/x-segel/bin/segel"] 100 "/nonexistent")
 (put! (str fake "/proc/50/environ") "SSL_CERT_FILE=/c.crt\u0000REX_AUTOSTART=false\u0000")
 (doseq [f ["desktop/lib/stale.clj" "desktop/configs/keybindings/leader.edn" "desktop/bin/keyleader"]]
   (put! (str repo "/" f) ""))

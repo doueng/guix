@@ -12,7 +12,7 @@
   show every pane opens it again; a split opens a window; a project switch
   repoints the windows; M-x Client: reload keeps them; a Kitty graphics
   image reaches the window; tiny fingers and a prompt for text go to the
-  launcher (REXG_PICK_CMD stands in for vela) and echoes to notifications;
+  launcher (REXG_PICK_CMD stands in for segel) and echoes to notifications;
   an agent blocked in an unfocused pane makes its window urgent; switching
   back to a session takes under 300 ms; Cmd+F (desktop/bin/winhint) lists a
   hidden session's pane and picking it shows that session and focuses its

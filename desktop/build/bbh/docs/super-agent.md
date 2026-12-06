@@ -318,7 +318,7 @@ The `bbh web` page gains an Inbox view next to the session tabs. It stays loopba
 
 Dictation is a way of talking to the agent, not only a way of typing into a window. It works the same from every surface and arrives as an ordinary event with `:channel :voice` and the transcript, so the Router and Workers know the text was spoken and may contain recognition errors.
 
-- **At the desk, hold to talk to the agent.** Holding Cmd+Shift+M runs `hex dictation start`. Releasing it runs `hex dictation stop --print` and hands the transcript to `bbh say`, which appends a voice event. Nothing is pasted, so it works whatever window has focus. vela binds it (SUPER+SHIFT+M, Agent dictation (hold)), checked with keyway's application layers; releasing Shift first suppresses plain Cmd+M dictation until the chord ends.
+- **At the desk, hold to talk to the agent.** Holding Cmd+Shift+M runs `hex dictation start`. Releasing it runs `hex dictation stop --print` and hands the transcript to `bbh say`, which appends a voice event. Nothing is pasted, so it works whatever window has focus. segel binds it (SUPER+SHIFT+M, Agent dictation (hold)), checked with keyway's application layers; releasing Shift first suppresses plain Cmd+M dictation until the chord ends.
 - **Where it goes.** A spoken handle ("T twelve, use plan B") goes to that thread. Anything else goes to the Router, whatever the Inbox cursor is on. Only `bbh say --selected` acts on the thread the Inbox selected in the last minute; no binding uses it. Thread handles and project names are added to Hex's vocabulary so they are recognized, and the controller also accepts spoken forms such as "tee twelve".
 - **Answering asks by voice.** "Option two", "the recommended one" or "yes, for a week" after a handle ("tee twelve, option two") become picks on that thread's ask, shown in the Inbox. A dictated reply is a draft until you say "send" or press s. Voice never approves an `action` ask on its own, such as `make switch`.
 - **Plain Cmd+M stays as it is.** It pastes at the cursor, so you can still dictate a note in the Inbox's `r` prompt, the Router buffer or a Worker's buffer.
@@ -438,7 +438,7 @@ The hard correctness properties come first, and the surfaces grow beside them. E
 ## 14. Decisions
 
 - This version has two surfaces, terminal Emacs (in the `bbh-super` daemon, seen through Herdr) and the phone, and only your own input. GitHub and CI integrations and work the agent starts on its own wait for section 11.
-- Voice uses Cmd+Shift+M for now, bound in vela; keyway's application layers are checked when the bind is added, with the keybindings skill.
+- Voice uses Cmd+Shift+M for now, bound in segel; keyway's application layers are checked when the bind is added, with the keybindings skill.
 - Router replies are text only, also when the request was spoken.
 - No push notifications. The phone shows what needs you when you open it, and the badge in the page title does the rest. The laptop cannot notify while asleep in any case.
 - Plannotator: the phase 0 spike sent a question over its MCP HTTP endpoint and read it back, but replies reach an agent only by polling, the installed version lacks the documented `inbox call`, and a bridge would mirror its ask states into the controller. The ask lifecycle and both views are built in bbh. Plannotator can become a later surface through `send_message` and `wait_for_reply`.

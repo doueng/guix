@@ -206,9 +206,9 @@
     (is (seq (notify/unnotified (-> done (assoc-in [:threads "T1" :resolved-at] 5) (assoc-in [:threads "T1" :milestone-seq] 6)) {}))
         "unless it came back")))
 
-(deftest vela-forms-are-edn
-  (is (= "(vela.main/focus! 42)" (notify/focus-form "0x2a")))
-  (is (= "(vela.default/spawn! \"sh\" \"-c\" \"ghostty -e tern '(f \\\"T1\\\")'\")"
+(deftest segel-forms-are-edn
+  (is (= "(segel.main/focus! 42)" (notify/focus-form "0x2a")))
+  (is (= "(segel.default/spawn! \"sh\" \"-c\" \"ghostty -e tern '(f \\\"T1\\\")'\")"
          (notify/spawn-form "ghostty -e tern '(f \"T1\")'"))))
 
 (deftest window-of-walks-up-or-falls-back-to-the-rex-window
@@ -218,7 +218,7 @@
     (is (= 50 (pid-of [{:pid 50 :class "dev.engstrand.Rex" :focusHistoryID 0}])))
     (is (= 60 (pid-of [{:pid 60 :class "rexmux" :focusHistoryID 0}])) "or to the rexmux window")
     (is (= "0x3" (:address (notify/window-of [{:address "0x3" :class "dev.engstrand.RexPane" :focusHistoryID 0}] [300] parent)))
-        "vela says no pid: a Rex pane window")
+        "segel says no pid: a Rex pane window")
     (is (nil? (notify/window-of [{:pid 50 :class "google-chrome"}] [300] parent)))))
 
 (deftest a-finish-shows-the-worker-s-last-message-and-waits-a-little-for-it

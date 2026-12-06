@@ -9,7 +9,7 @@
 (require '[picker]
          '[keylog]
          '[mux]
-         '[vela-ipc :as vela])
+         '[segel-ipc :as segel])
 
 ;; Cmd+Space opens the launcher (desktop/bin/palette); the old desktop leader
 ;; sequences are its shortcuts. Alt+Space is the local prefix, routed by
@@ -67,7 +67,7 @@
       "nav already defines every context, so it takes no other action"
       (and (has? :idea) (not (text? (:idea b)))) "the IntelliJ action must be nonblank text"
       (and (has? :desktop) (has? :desktop-command)) "use either :desktop or :desktop-command"
-      (and (has? :desktop) (not (or ((action-keywords :desktop) (:desktop b)) (vela/action? (:desktop b)))))
+      (and (has? :desktop) (not (or ((action-keywords :desktop) (:desktop b)) (segel/action? (:desktop b)))))
       "desktop must be :choose-window or a dispatcher such as [\"focus\" {:workspace 2}]"
       (and (has? :desktop-command) (not (argv? (:desktop-command b)))) "desktop-command must be an argv vector"
       (and (has? :chrome) (not (chord? (:chrome b)))) "chrome must be a chord such as \"ctrl+shift+k\""
@@ -170,7 +170,7 @@
     [:rex block]))
 
 (defn- move-desktop-focus! [direction keys]
-  (vela/dispatch! ["focus" {:direction direction}])
+  (segel/dispatch! ["focus" {:direction direction}])
   (keylog/log! "action" "desktop" keys (str "Focus " direction " window")))
 
 (defn nav!
@@ -223,10 +223,10 @@
          :rows (menu grammar context group)}))))
 
 (defn choose-window! []
-  (let [clients (vela/clients)]
+  (let [clients (segel/clients)]
     (when-let [address (picker/pick! "Window" (for [c clients]
                                                  {:label (:title c) :source (:class c) :value (:address c)}))]
-      (vela/focus! address))))
+      (segel/focus! address))))
 
 (defn shortcut
   "What to type in the launcher to rank the binding at KEYS first: the keys
@@ -280,7 +280,7 @@
         (do (cond
               (:desktop-command b) (spawn! (:desktop-command b))
               (= :choose-window (:desktop b)) (choose-window!)
-              (vector? (:desktop b)) (vela/dispatch! (:desktop b)))
+              (vector? (:desktop b)) (segel/dispatch! (:desktop b)))
             (keylog/log! "action" "desktop" pressed (label-in :desktop b)))))))
 
 (defn report-failure! [command e]

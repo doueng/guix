@@ -14,7 +14,7 @@
 (def packages
   (concat
    (for [app ["bbh" "skal" "ghostty" "ghostty-rex" "git" "jj" "jjui"
-              "keybindings" "rex" "sway" "vela" "vimium"]]
+              "keybindings" "rex" "sway" "segel" "vimium"]]
      [(str repo "/configs") (str home "/.config/" app) app])
    [[repo (str home "/.local/bin") "bin"]
     [(str repo "/pi") (str home "/.pi/agent") "agent"]]

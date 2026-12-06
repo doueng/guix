@@ -1,6 +1,6 @@
 """Impaired TCP links in front of the throwaway controller.
 
-rex-netem's BoundedShaper (vela-netem's shaper with a 256 KB window per
+rex-netem's BoundedShaper (segel-netem's shaper with a 256 KB window per
 direction) moved from Unix sockets to loopback TCP. The target is a function,
 since a restarted controller listens on a new port. While the target refuses,
 an accepted client is reset at once, which the client reads as the connection
@@ -8,7 +8,7 @@ refused or reset errors the person sees while bbh super restarts."""
 import socket
 
 from rex_netem.links import BoundedShaper
-from vela_netem.shaper import CLEAN, Profile  # noqa: F401  (re-exported)
+from segel_netem.shaper import CLEAN, Profile  # noqa: F401  (re-exported)
 import random
 import threading
 
@@ -62,7 +62,7 @@ class TcpLink(BoundedShaper):
             c.setblocking(False)
             v.setblocking(False)
             self.conns.append((c, v))
-            from vela_netem.shaper import _Pipe
+            from segel_netem.shaper import _Pipe
             self.pipes.append(_Pipe(self, c, v))
             self.pipes.append(_Pipe(self, v, c))
 

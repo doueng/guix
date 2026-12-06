@@ -2,7 +2,7 @@
 ;; The launcher's Chrome rows, Open Chrome (guide a c) and Cmd+Space o n (Open
 ;; Chrome incognito), end to end on the hidden test display, the way the
 ;; launcher runs them on the real desktop: `palette run` with the
-;; environment vela gives the launcher, the
+;; environment segel gives the launcher, the
 ;; leader.edn row's argv, and the flatpak Chrome against the document portal
 ;; as the user's session has it right now, which T208 found stale.
 ;;
@@ -83,11 +83,11 @@
   (spit guide (str/replace text row (str "{:id \"c\" :label \"Open Chrome\" :command [" (pr-str script) "]}"))))
 
 (defn session-env
-  "The environment vela gives what it starts, read from a live child of the
-  session's vela (the oldest), else this one's."
+  "The environment segel gives what it starts, read from a live child of the
+  session's segel (the oldest), else this one's."
   []
-  (let [vela (some-> (sh "pgrep" "-o" "-x" "vela") :out str/split-lines first str/trim not-empty)
-        child (when vela (some-> (sh "pgrep" "-P" vela) :out str/split-lines first str/trim not-empty))
+  (let [segel (some-> (sh "pgrep" "-o" "-x" "segel") :out str/split-lines first str/trim not-empty)
+        child (when segel (some-> (sh "pgrep" "-P" segel) :out str/split-lines first str/trim not-empty))
         f (when child (fs/file "/proc" child "environ"))]
     (if (and f (fs/readable? f))
       (into {} (keep #(let [[k v] (str/split % #"=" 2)] (when v [k v])) (str/split (slurp f) #"\u0000")))
@@ -141,7 +141,7 @@
     (throw (ex-info "test-display would not start" {})))
   (let [denv (display-env)
         env (-> (session-env)
-                (dissoc "DISPLAY" "VELA_SOCKET" "VELA_LISTEN_SOCKET" "SWAYSOCK")
+                (dissoc "DISPLAY" "SEGEL_SOCKET" "SEGEL_LISTEN_SOCKET" "SWAYSOCK")
                 (merge (select-keys denv ["WAYLAND_DISPLAY" "XDG_SESSION_TYPE"]))
                 (assoc "CHROME_UNIFIED_ARGS" (str "--user-data-dir=" profile " --no-first-run --no-default-browser-check --disable-sync")
                        "KEYLEADER_CONFIG" leader

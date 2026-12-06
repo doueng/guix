@@ -1,5 +1,5 @@
-;; What may not touch the person's own Chrome or vela session (T263, T341).
-;; Shared by shim.bb, which stands in for vela, pkill, killall, kill and
+;; What may not touch the person's own Chrome or segel session (T263, T341).
+;; Shared by shim.bb, which stands in for segel, pkill, killall, kill and
 ;; flatpak while guard.bb runs a suite, and by guard.bb itself.
 (ns chrome-guard
   (:require [babashka.fs :as fs]
@@ -57,20 +57,20 @@
 ;; ---- verdicts: nil lets the call through, a string refuses it ----
 
 (def wm-kill
-  "A vela form that closes a window or ends the session."
-  #"close-focused!|vela\.core/close!|\(close!|\((vela\.\w+/)?(quit|exit)!?[\s)]")
+  "A segel form that closes a window or ends the session."
+  #"close-focused!|segel\.core/close!|\(close!|\((segel\.\w+/)?(quit|exit)!?[\s)]")
 
-(def default-vela-socket "/tmp/vela.sock")
+(def default-segel-socket "/tmp/segel.sock")
 
-(defn vela-verdict
-  "ARGS to vela with SOCKET, the VELA_SOCKET in its environment, while the
-  person's vela listens on USER-SOCKET."
+(defn segel-verdict
+  "ARGS to segel with SOCKET, the SEGEL_SOCKET in its environment, while the
+  person's segel listens on USER-SOCKET."
   [args socket user-socket]
-  (let [target (or (not-empty socket) default-vela-socket)]
+  (let [target (or (not-empty socket) default-segel-socket)]
     (when (and (= "ctl" (first args))
-               (= target (or (not-empty user-socket) default-vela-socket))
+               (= target (or (not-empty user-socket) default-segel-socket))
                (some #(re-find wm-kill %) (rest args)))
-      (str "vela " (str/join " " args) " would close windows in your own vela"))))
+      (str "segel " (str/join " " args) " would close windows in your own segel"))))
 
 (defn signal-arg? [a]
   (boolean (re-matches #"-([0-9]+|[A-Z][A-Z0-9+-]*)" a)))
@@ -115,9 +115,9 @@
 ;; ---- hazards: code that could reach the person's session, for lint.bb ----
 
 (def hazard-rules
-  [{:why "closes windows in a vela, or ends it; a test must use its own nested vela (rexg.nested-vela) or sway session and stop it by pid"
-    :when #"\bvela\b\W+ctl\b|vela/ctl|vela-ctl"
-    :match #"close-focused!|vela\.core/close!|\((vela\.\w+/)?(quit|exit)!?[\s)]"}
+  [{:why "closes windows in a segel, or ends it; a test must use its own nested segel (rexg.nested-segel) or sway session and stop it by pid"
+    :when #"\bsegel\b\W+ctl\b|segel/ctl|segel-ctl"
+    :match #"close-focused!|segel\.core/close!|\((segel\.\w+/)?(quit|exit)!?[\s)]"}
    {:why "matches Chrome by name; kill a test's Chrome by its pid, or by its own --user-data-dir"
     :when #"(?i)\b(pkill|killall)\b"
     :match #"(?i)chrom"
@@ -133,7 +133,7 @@
 
 (defn hazards
   "[line-number why] for each line of TEXT that could close the person's Chrome
-  or a window of their vela."
+  or a window of their segel."
   [text]
   (for [[i [above line]] (map-indexed vector (partition 2 1 (cons "" (str/split-lines text))))
         :when (not (or (re-find hazard-ok line) (re-find hazard-ok above)))
@@ -143,11 +143,11 @@
 
 (defn hazard-file?
   "Whether lint scans tracked file F: code, outside the guard itself and the
-  person's own vela config, whose binds close windows on purpose."
+  person's own segel config, whose binds close windows on purpose."
   [f]
   (and (or (re-find #"\.(clj|cljs|cljc|bb|edn|mjs|js|ts|scm|el|lua|fnl|py)$" f)
            (re-find #"^desktop/bin/[^/]+$" f))
-       (not (re-find #"^desktop/build/chrome-guard/|^desktop/configs/vela/" f))))
+       (not (re-find #"^desktop/build/chrome-guard/|^desktop/configs/segel/" f))))
 
 (defn flatpak-verdict [args]
   (when (some #{"kill"} args)

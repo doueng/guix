@@ -29,7 +29,7 @@ controller, a busy Inbox view).
     bb run.bb self-test                    # 2 cases of test_smoke, about 10 s
     bb run.bb --cases 40 -k mail           # one property
     bb run.bb repro repros/busy-view-blocks-commits.json --times 3
-    unshare -rn sh -c 'ip link set lo up && PYTHONPATH=.:../vela-netem:../rex-netem ~/.cache/vela-netem/venv/bin/python -m bbh_netem.probes view50'
+    unshare -rn sh -c 'ip link set lo up && PYTHONPATH=.:../segel-netem:../rex-netem ~/.cache/segel-netem/venv/bin/python -m bbh_netem.probes view50'
 
 ## Isolation
 
@@ -51,7 +51,7 @@ a case takes 1 to 20 s.
 The controller's EDN command socket (ctl, what the CLI, Router, Workers and
 views use) and the website (web, what the phone reaches through tailscale
 serve) each sit behind a `TcpLink`: rex-netem's `BoundedShaper` on loopback TCP,
-with vela-netem's profiles. On top it partitions, resets, loses a share of
+with segel-netem's profiles. On top it partitions, resets, loses a share of
 replies after the request went through (`flaky`), refuses while the
 controller is down, and can hold a client's connection open unread after the
 client vanished. Kernel netem is not wired up (the Asahi kernel lacks it).

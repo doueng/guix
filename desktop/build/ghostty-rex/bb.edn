@@ -5,7 +5,7 @@
          pane {:doc "One Rex pane in this terminal, a popped-out pane's window runs this. Args: --session S --block B [--address A] [--render PATH]."
                :requires ([rexg.pane])
                :task (apply rexg.pane/-main *command-line-args*)}
-         windows {:doc "The windows mode's hub: every Rex pane a Ghostty window of its own, vela the layout (ghostty-rex windows runs this). Args: [--session S] [--render PATH]."
+         windows {:doc "The windows mode's hub: every Rex pane a Ghostty window of its own, segel the layout (ghostty-rex windows runs this). Args: [--session S] [--render PATH]."
                   :requires ([rexg.windows])
                   :task (apply rexg.windows/-main *command-line-args*)}
          build {:doc "Compile rexg-render into target/ (make build NAME=ghostty-rex)."
@@ -57,7 +57,7 @@
          verify:placement {:doc "Rex's windows come back where they were (test/rexg/placement_e2e.clj, T225): Rex on workspace 2 and Chrome focused on 1, then a restart and a reboot; Rex is back on 2 and the focus stays, on the hidden display (a few minutes). Args: [--keep]."
                            :requires ([rexg.placement-e2e])
                            :task (apply rexg.placement-e2e/-main *command-line-args*)}
-         verify:hints {:doc "Tiny fingers in the windows mode (test/rexg/hints_e2e.clj, T272, T341): in a nested vela on the hidden display, mx.hints.open (vela's Super+Y) has vela label the URL, path and hash over the rexg-panes window, and typing the URL's label copies it (under a minute). Args: [--keep]."
+         verify:hints {:doc "Tiny fingers in the windows mode (test/rexg/hints_e2e.clj, T272, T341): in a nested segel on the hidden display, mx.hints.open (segel's Super+Y) has segel label the URL, path and hash over the rexg-panes window, and typing the URL's label copies it (under a minute). Args: [--keep]."
                        :requires ([rexg.hints-e2e])
                        :task (apply rexg.hints-e2e/-main *command-line-args*)}
          verify:panes-reload {:doc "make refresh's handover of a stale rexg-panes (test/rexg/panes_reload_e2e.clj, T218): from Home's build to this checkout's and on to another, with Rex focused and with Chrome focused, through stale.panes/reload!; every pane gets a new window in place, the focus stays, the old process goes, on the hidden display (about a minute). Args: [--keep]."

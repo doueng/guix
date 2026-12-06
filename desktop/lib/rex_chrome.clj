@@ -22,7 +22,7 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [session]
-            [vela-ipc :as vela]))
+            [segel-ipc :as segel]))
 
 (def program "rex-chrome")
 
@@ -136,11 +136,11 @@
   without them, as a pane Rex resumes does under the server's environment."
   []
   (let [env (into {} (System/getenv))
-        found (when-not (or (get env "VELA_SOCKET") (get env "SWAYSOCK"))
+        found (when-not (or (get env "SEGEL_SOCKET") (get env "SWAYSOCK"))
                 (session/wayland-env))]
     (into {} (remove (comp nil? val))
           {"SWAYSOCK" (get env "SWAYSOCK")
-           "VELA_SOCKET" (or (get env "VELA_SOCKET") (get found "VELA_SOCKET"))
+           "SEGEL_SOCKET" (or (get env "SEGEL_SOCKET") (get found "SEGEL_SOCKET"))
            "WAYLAND_DISPLAY" (or (get env "WAYLAND_DISPLAY") (get found "WAYLAND_DISPLAY"))})))
 
 (def env (delay (session-env)))
@@ -151,7 +151,7 @@
   []
   (cond (= "none" (System/getenv "REX_CHROME_WM")) nil
         (get @env "SWAYSOCK") :sway
-        (get @env "VELA_SOCKET") :vela))
+        (get @env "SEGEL_SOCKET") :segel))
 
 (defn- wm-sh [& args] (apply p/sh {:extra-env @env} args))
 
@@ -165,8 +165,8 @@
   []
   (try
     (case (wm-kind)
-      :vela (binding [vela/*socket* (get @env "VELA_SOCKET")]
-              (vec (for [c (vela/clients) :when (= "google-chrome" (:class c))]
+      :segel (binding [segel/*socket* (get @env "SEGEL_SOCKET")]
+              (vec (for [c (segel/clients) :when (= "google-chrome" (:class c))]
                      {:address (:address c) :title (:title c)})))
       :sway (vec (for [n (sway-leaves (json/parse-string (:out (wm-sh "swaymsg" "-t" "get_tree")) true))
                        :when (and (:pid n) (re-find #"(?i)chrome" (str (:app_id n))))]
@@ -177,8 +177,8 @@
 (defn wm-focused-chrome []
   (try
     (case (wm-kind)
-      :vela (binding [vela/*socket* (get @env "VELA_SOCKET")]
-              (let [a (vela/active-window)]
+      :segel (binding [segel/*socket* (get @env "SEGEL_SOCKET")]
+              (let [a (segel/active-window)]
                 (when (= "google-chrome" (:class a)) (:address a))))
       :sway (some #(when (:focused %) (:address %)) (wm-chrome-windows))
       nil)

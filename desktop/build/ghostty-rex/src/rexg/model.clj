@@ -926,7 +926,7 @@
 
 (defn overlay
   "What the windows mode (rexg.windows) shows outside the panes for M, which
-  draws no chrome: the minibuffer or tiny fingers as a pick list for vela's
+  draws no chrome: the minibuffer or tiny fingers as a pick list for segel's
   launcher, or nil. :token names the question, so an answer to an older one
   is dropped; :free asks for typed text rather than a choice."
   [m]

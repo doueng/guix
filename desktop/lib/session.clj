@@ -9,7 +9,7 @@
   (some->> (seq paths) (sort-by #(fs/last-modified-time %)) last fs/file-name str))
 
 (defn wayland-env
-  "WAYLAND_DISPLAY and, under vela, VELA_SOCKET of the running session, as an
+  "WAYLAND_DISPLAY and, under segel, SEGEL_SOCKET of the running session, as an
   env map, or nil while no compositor runs. A variable already set wins while
   its socket exists; a stale one from an earlier session does not."
   []
@@ -21,12 +21,12 @@
                       [(not-empty (System/getenv "WAYLAND_DISPLAY"))
                        (newest (remove #(re-find #"\.lock$" (str %))
                                        (fs/glob dir "wayland-[0-9]*")))])
-        vela (some #(when (live-path? %) %)
-                   [(not-empty (System/getenv "VELA_SOCKET"))
-                    (when display (str (fs/path dir (str "vela-" display ".sock"))))])]
+        segel (some #(when (live-path? %) %)
+                   [(not-empty (System/getenv "SEGEL_SOCKET"))
+                    (when display (str (fs/path dir (str "segel-" display ".sock"))))])]
     (when display
       (cond-> {"WAYLAND_DISPLAY" display "XDG_RUNTIME_DIR" dir}
-        vela (assoc "VELA_SOCKET" vela)))))
+        segel (assoc "SEGEL_SOCKET" segel)))))
 
 (defn await-wayland-env
   "wayland-env, polling every few seconds until a compositor runs."

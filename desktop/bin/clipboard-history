@@ -5,7 +5,7 @@
          '[cheshire.core :as json]
          '[clojure.string :as str])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[picker] '[session] '[vela-ipc :as vela])
+(require '[picker] '[session] '[segel-ipc :as segel])
 
 (def max-items 200)
 (def max-bytes (* 5 1024 1024))
@@ -31,7 +31,7 @@
       (recur))))
 
 (defn secret-window? []
-  (let [w (try (vela/active-window) (catch Exception _ nil))]
+  (let [w (try (segel/active-window) (catch Exception _ nil))]
     (boolean (and (map? w)
                   (or (re-find secret-class-re (str (:class w)))
                       (re-find secret-title-re (str (:title w))))))))
@@ -54,7 +54,7 @@
               (log "skipped an entry over" max-bytes "bytes")))))
 
 (defn paste! []
-  ;; vela replies before it closes its pick list, so give the window a moment to
+  ;; segel replies before it closes its pick list, so give the window a moment to
   ;; get the keyboard back. Shift+Insert is what keyway sends for Cmd+V.
   (Thread/sleep 50)
   (p/sh {:continue true} "wtype" "-M" "shift" "-k" "Insert" "-m" "shift"))

@@ -3,7 +3,7 @@
             [clojure.edn :as edn]
             [clojure.string :as str]))
 (load-file "desktop/bin/keyleader")
-(require '[vela-ipc :as vela])
+(require '[segel-ipc :as segel])
 
 (def grammar
   (keyleader/validate! (edn/read-string (slurp "desktop/configs/keybindings/leader.edn"))))
@@ -40,7 +40,7 @@
                   mux/rex-foreground-names (fn [b] (swap! calls conj [:rex-foreground b]) (some-> program vector))
                   mux/rex-send-key! (fn [b k] (swap! calls conj [:rex-send-key b k]))
                   keylog/log! (fn [& row] (swap! calls conj (vec row)))
-                  vela/dispatch! (fn [d] (swap! calls conj d))
+                  segel/dispatch! (fn [d] (swap! calls conj d))
                   keyleader/run! (fn [argv & _] (swap! calls conj (vec argv)) "")]
       (f [:rex "block:9"]))
     @calls))
@@ -50,7 +50,7 @@
          (rex-nav-with #(keyleader/nav! % "left") true nil)))
   (is (= [[:rex-focus "left"] ["focus" {:direction "left"}] ["action" "desktop" "focus left" "Focus left window"]]
          (rex-nav-with #(keyleader/nav! % "left") false nil))
-      "at Rex's edge focus leaves for vela")
+      "at Rex's edge focus leaves for segel")
   (is (= [[:rex-foreground "block:9"] [:rex-send-key "block:9" "ctrl+h"] ["forward" "rex" "Ctrl+h" "Forwarded to neovim"]]
          (rex-nav-with #(keyleader/term-nav! grammar % "left") true "nvim"))
       "an editor in a Rex block keeps Ctrl+h")
@@ -58,10 +58,10 @@
          (rex-nav-with #(keyleader/term-nav! grammar % "left") true "bash"))
       "bash keeps only Ctrl+l, so Ctrl+h moves focus in Rex"))
 
-(deftest ghostty-and-the-desktop-navigate-through-vela
+(deftest ghostty-and-the-desktop-navigate-through-segel
   (let [calls (atom [])]
     (with-redefs [keylog/log! (fn [& _] nil)
-                  vela/dispatch! (fn [d] (swap! calls conj d))
+                  segel/dispatch! (fn [d] (swap! calls conj d))
                   mux/rex-focus! (fn [& _] (throw (ex-info "asked Rex outside it" {})))]
       (keyleader/nav! nil "right"))
     (is (= [["focus" {:direction "right"}]] @calls))))

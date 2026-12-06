@@ -24,10 +24,10 @@
            :let [n (str/replace (fs/file-name f) #"\.log$" "")]
            :when (not= n "shepherd")]
        {:name n :what "a Home Shepherd service's output" :ts :shepherd :files [f]})
-     [{:name "vela" :what "vela's stderr, this login (times of day only)"
-       :files (vec (g (str st "/vela") "vela.log"))}
-      {:name "vela-session" :what "how each vela session started and ended, and its cores (vela-session)"
-       :files (vec (g (str st "/vela") "session.log"))}
+     [{:name "segel" :what "segel's stderr, this login (times of day only)"
+       :files (vec (g (str st "/segel") "segel.log"))}
+      {:name "segel-session" :what "how each segel session started and ended, and its cores (segel-session)"
+       :files (vec (g (str st "/segel") "session.log"))}
       {:name "rex" :what "Rex servers" :ts :slash :files (vec (g (str st "/rex/servers") "*.log"))}
       {:name "chrome" :what "Chrome's stderr, one file per launch (no dates)" :files (vec (take 3 (g (str st "/chrome-unified") "*.log")))}
       {:name "bbh-jobs" :what "bbh Worker and Router job output, newest first"

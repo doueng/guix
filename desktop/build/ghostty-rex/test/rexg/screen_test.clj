@@ -8,9 +8,9 @@
 
 ;; Not a layout test, but this namespace already loads rexg.main.
 (deftest a-new-server-keeps-the-session-env
-  (is (= ["server" "start" "--env" "GIT_SSL_CAINFO" "--env" "SSL_CERT_FILE"
-          "--env" "VELA_SOCKET"]
-         (main/start-args {"VELA_SOCKET" "/run/user/1000/vela-wayland-0.sock" "SSL_CERT_FILE" "/c.crt"
+  (is (= ["server" "start" "--env" "GIT_SSL_CAINFO" "--env" "SEGEL_SOCKET"
+          "--env" "SSL_CERT_FILE"]
+         (main/start-args {"SEGEL_SOCKET" "/run/user/1000/segel-wayland-0.sock" "SSL_CERT_FILE" "/c.crt"
                            "GIT_SSL_CAINFO" "/c.crt" "TERM" "xterm-ghostty" "PWD" "/"
                            "REX_SERVER" "unix:///s" "REXG_LOG" "/l" "GHOSTTY_RESOURCES_DIR" "/g"})))
   (is (= ["server" "start"] (main/start-args {})))

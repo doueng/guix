@@ -16,7 +16,7 @@
  ;; Holding Left Ctrl, Space and Escape together frees the keyboard.
  :escape [:lctl :spc :esc]
  :hold-ms 200
- ;; Window classes, which vela sends keyway on each focus change, to app layers.
+ ;; Window classes, which segel sends keyway on each focus change, to app layers.
  :apps {"jetbrains-idea" :intellij
         "com.mitchellh.ghostty" :terminal
         "dev.engstrand.Rex" :terminal}
@@ -37,7 +37,7 @@
   ;; The app is read when the key is pressed, so Cmd held from a terminal into
   ;; Chrome still gives Ctrl+T. In terminals Ctrl+Z would suspend the job.
   :cmd {:c [:unmod :meta :lctl :ins]
-        ;; Cmd+Caps+V stays Super+Ctrl+V for vela: clipboard history.
+        ;; Cmd+Caps+V stays Super+Ctrl+V for segel: clipboard history.
         :v [:fork [:unmod :meta :lsft :ins] :v :ctrl]
         :x [:unmod :meta :lsft :del]
         :z [:app {:terminal :none
@@ -45,7 +45,7 @@
             [:fork [:unmod :meta :lctl :z] [:unmod :meta+shift :lctl :y] :shift]]
         :a [:unmod :meta :lctl :a]
         :s [:unmod :meta :lctl :s]
-        ;; f stays Super+F, vela's window hints. Ctrl+F (Caps+F) still finds.
+        ;; f stays Super+F, segel's window hints. Ctrl+F (Caps+F) still finds.
         :w [:app {:terminal :none} [:unmod :meta :lctl :w]]
         :q [:unmod :meta :lctl :q]
         :n [:unmod :meta :lctl :n]

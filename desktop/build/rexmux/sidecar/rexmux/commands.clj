@@ -240,7 +240,7 @@ Router sees it as [routed to T12 W3 from rex]."
                                              ;; With a test's helper port and claims.
                                              (mapcat (fn [[k v]] ["--env" (str k "=" v)]))
                                              (for [[k v] (sort (into {} env))
-                                                   :when (or (#{"WAYLAND_DISPLAY" "VELA_SOCKET" "SWAYSOCK" "EXT_RELOAD_PORT"} k)
+                                                   :when (or (#{"WAYLAND_DISPLAY" "SEGEL_SOCKET" "SWAYSOCK" "EXT_RELOAD_PORT"} k)
                                                              (str/starts-with? k "REX_CHROME_"))]
                                                [k v]))
                               ;; Kept when rex-chrome ends, so a reboot's SIGTERM cannot

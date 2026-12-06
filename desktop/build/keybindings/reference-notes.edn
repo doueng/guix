@@ -1,10 +1,10 @@
 {:layers
  [["Keyboard" "The physical MacBook keys."]
   ["keyway" "Caps tapped is Escape and held is Ctrl. Shift tapped types a parenthesis. Cmd chords become Linux chords, and an app from remap.edn's :apps can change them per window class."]
-  ["vela" "Ctrl+Alt chords, the Alt+Space leader trees and the remaining Super (Cmd) chords. It sees window classes, not the program inside a terminal."]
+  ["segel" "Ctrl+Alt chords, the Alt+Space leader trees and the remaining Super (Cmd) chords. It sees window classes, not the program inside a terminal."]
   ["Ghostty" "Its own bindings and defaults, such as Ctrl+minus for the font size. Everything else goes to the program, or in the Rex window (class dev.engstrand.Rex) to the ghostty-rex client."]
   ["Rex (ghostty-rex)" "The Alt+Space prefix, Ctrl+digits and bare Ctrl+h/j/k/l. It forwards those four to a program that keeps them under leader.edn's :terminal :keeps."]
-  ["Program" "Tern, skal or Pi. Ctrl+h/j/k/l reach it only when it keeps them; otherwise keyleader nav asks Rex to focus the next pane and, at the layout's edge, focuses the next vela window."]]
+  ["Program" "Tern, skal or Pi. Ctrl+h/j/k/l reach it only when it keeps them; otherwise keyleader nav asks Rex to focus the next pane and, at the layout's edge, focuses the next segel window."]]
 
  :philosophy-intro
  "Doom Emacs organises commands under one leader with mnemonic groups, shows which-key after a pause, and gives the most frequent commands single keys. This setup applies that grammar beyond Emacs. Each context enters the leader its own way, and the keys after the leader mean the same thing everywhere. The table records where each Doom principle holds and where it bends."
@@ -16,7 +16,7 @@
    :status :match}
   {:title "Alternative leader where Space types text"
    :doom "doom-leader-alt-key is M-SPC for insert and Emacs states."
-   :here "The desktop leader is Alt+Space, the same chord, so vela takes it before Emacs. Doom's insert-state leader is unreachable. Press Escape, then SPC."
+   :here "The desktop leader is Alt+Space, the same chord, so segel takes it before Emacs. Doom's insert-state leader is unreachable. Press Escape, then SPC."
    :status :partial}
   {:title "Localleader for the current mode"
    :doom "SPC m holds major-mode commands."
@@ -36,11 +36,11 @@
    :status :match}
   {:title "Discoverable by pausing"
    :doom "which-key lists the next keys after a prefix, and every binding carries a :desc."
-   :here "which-key in Doom and Neovim (350 ms), vela's leader panel for Alt+Space, the Rex window's own which-key for its Alt+Space, and Cmd+/ for direct chords. leader.edn rejects a binding without a label."
+   :here "which-key in Doom and Neovim (350 ms), segel's leader panel for Alt+Space, the Rex window's own which-key for its Alt+Space, and Cmd+/ for direct chords. leader.edn rejects a binding without a label."
    :status :match}
   {:title "Window keys are Vim's window keys"
    :doom "SPC w is evil-window-map, so SPC w h/j/k/l equal C-w h/j/k/l."
-   :here "In Neovim and Doom, w h/j/k/l and bare Ctrl+h/j/k/l move through editor splits, then Rex panes, then vela windows. Rex forwards bare Ctrl+h/j/k/l to the editor under :terminal :keeps, and the editor runs keyleader nav at its edge. IdeaVim cannot run a command, so IntelliJ stops at its own splits."
+   :here "In Neovim and Doom, w h/j/k/l and bare Ctrl+h/j/k/l move through editor splits, then Rex panes, then segel windows. Rex forwards bare Ctrl+h/j/k/l to the editor under :terminal :keeps, and the editor runs keyleader nav at its edge. IdeaVim cannot run a command, so IntelliJ stops at its own splits."
    :status :partial}]
 
  :inconsistencies

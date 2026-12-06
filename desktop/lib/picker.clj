@@ -1,16 +1,16 @@
 (ns picker
-  "Ask vela to show a pick list or window hints, and remember choices. vela
+  "Ask segel to show a pick list or window hints, and remember choices. segel
   answers {:op :request :name :palette|:window-hints :args {..}} with
-  {:ok :value} over its control socket (vela-ipc)."
+  {:ok :value} over its control socket (segel-ipc)."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
-            [vela-ipc :as vela]))
+            [segel-ipc :as segel]))
 
 (defn request!
   "Send REQ, an EDN map such as {:op :request :name :palette :args {..}}, to
-  vela and return its reply map. Blocks until the person picks or cancels."
+  segel and return its reply map. Blocks until the person picks or cancels."
   [req]
-  (edn/read-string (vela/ctl req)))
+  (edn/read-string (segel/ctl req)))
 
 (defn pick!
   "Show ENTRIES, maps of :label :keys :source :value and an optional
@@ -20,7 +20,7 @@
   (let [reply (request! {:op :request :name :palette
                          :args {:prompt prompt :entries (mapv #(select-keys % [:label :keys :source :value :shortcut]) entries)}})]
     (when-not (:ok reply)
-      (throw (ex-info (str "vela palette failed: " (:error reply)) reply)))
+      (throw (ex-info (str "segel palette failed: " (:error reply)) reply)))
     (:value reply)))
 
 (defn history-path [context]

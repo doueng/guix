@@ -3,7 +3,7 @@
 ;; Rex as it was left: focus the ghostty-rex window, or in windows mode (T225),
 ;; where each pane is a window, the window of Rex's focused pane, without
 ;; changing its tab (T301). Open Rex when there is none. From Rex, show tab N.
-;; Runs under vela, and under sway: the hidden test display and the fallback
+;; Runs under segel, and under sway: the hidden test display and the fallback
 ;; session.
 
 (require '[babashka.classpath :as classpath]
@@ -13,14 +13,14 @@
 (require '[babashka.process :as p]
          '[cheshire.core :as json]
          '[mux]
-         '[vela-ipc :as vela])
+         '[segel-ipc :as segel])
 
 (defn sway?
   "Under sway (the hidden test display, where GHOSTTY_REX_WM=sway as for the
-  hub, or the fallback session); else vela."
+  hub, or the fallback session); else segel."
   []
   (or (= "sway" (System/getenv "GHOSTTY_REX_WM"))
-      (and (System/getenv "SWAYSOCK") (not= "vela" (System/getenv "GHOSTTY_REX_WM")))))
+      (and (System/getenv "SWAYSOCK") (not= "segel" (System/getenv "GHOSTTY_REX_WM")))))
 
 (defn- run-json [argv]
   (let [{:keys [exit out err]} @(p/process argv {:out :string :err :string})]
@@ -30,7 +30,7 @@
 
 (defn windows
   "Every window as {:class :address :title :focused :history}; :history is
-  vela's focusHistoryID (0 the focused one, then the others), nil under
+  segel's focusHistoryID (0 the focused one, then the others), nil under
   sway."
   []
   (cond
@@ -40,15 +40,15 @@
       {:class (:app_id n) :address (str (:id n)) :title (:name n) :focused (boolean (:focused n))})
 
     :else
-    (let [active (:address (vela/active-window))]
-      (for [c (vela/clients)]
+    (let [active (:address (segel/active-window))]
+      (for [c (segel/clients)]
         {:class (:class c) :address (:address c) :title (:title c) :focused (= active (:address c))
          :history (:focusHistoryID c) :special false}))))
 
 (defn focus! [address]
   (cond
     (sway?) @(p/process ["swaymsg" (str "[con_id=" address "] focus")] {:out :string :err :string})
-    :else (vela/focus! address)))
+    :else (segel/focus! address)))
 
 (defn focus-tab!
   "ghostty-rex declares mx.tab.select_N and performs it for rex do."
@@ -96,7 +96,7 @@
         (let [cmd "GHOSTTY_REX_FOCUS=1 ~/.local/bin/mux-terminal"]
           (if (sway?)
             @(p/process ["swaymsg" "exec" cmd] {:out :string :err :string})
-            (vela/spawn! "sh" "-c" cmd)))
+            (segel/spawn! "sh" "-c" cmd)))
 
         (= (:address active) (:address target))
         (focus-tab! tab)

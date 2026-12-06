@@ -20,14 +20,14 @@
   every pane (Super+B) opens it again. rexg.place places the windows.
 
   The panes draw no chrome, so what the one-window client draws goes
-  elsewhere: Alt+Space is vela's leader tree for Rex (local-rex), whose keys run
+  elsewhere: Alt+Space is segel's leader tree for Rex (local-rex), whose keys run
   rex -C ghostty-rex do; the minibuffer (M-x, picks, prompts) opens in
-  vela's palette (rexg.model/overlay), and
+  segel's palette (rexg.model/overlay), and
   tiny fingers label the tokens over the pane's window, or list them in the
   launcher when the window manager cannot say where it is; the echo line is
-  a notification; tabs and agent states are the windows' titles in vela's
+  a notification; tabs and agent states are the windows' titles in segel's
   tab bar; and an agent that starts wanting the person rings its window's
-  bell, which vela shows as urgent."
+  bell, which segel shows as urgent."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
@@ -242,10 +242,10 @@
         ls (if (and (seq ls) (= "" (peek ls))) (pop ls) ls)]
     (vec (take-last (max 1 rows) ls))))
 
-(defn- vela-request!
-  "One interactive overlay request on vela's IPC socket ($VELA_SOCKET)."
+(defn- segel-request!
+  "One interactive overlay request on segel's IPC socket ($SEGEL_SOCKET)."
   [req]
-  (let [path (or (not-empty (System/getenv "VELA_SOCKET")) "/tmp/vela.sock")]
+  (let [path (or (not-empty (System/getenv "SEGEL_SOCKET")) "/tmp/segel.sock")]
     (with-open [ch (java.nio.channels.SocketChannel/open (UnixDomainSocketAddress/of path))]
       (let [out (Channels/newOutputStream ch)
             in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))]
@@ -255,12 +255,12 @@
         (edn/read-string (.readLine in))))))
 
 (defn- overlay-request!
-  "An interactive overlay request, which vela draws."
+  "An interactive overlay request, which segel draws."
   [req]
-  (vela-request! req))
+  (segel-request! req))
 
 (defn ask-overlay!
-  "Ask the person rexg.model/overlay O in vela's launcher and return the
+  "Ask the person rexg.model/overlay O in segel's launcher and return the
   chosen :value, the typed text, or nil. REXG_PICK_CMD (tests) is asked
   instead: O's EDN on its stdin, the answer on its stdout."
   [o]
@@ -286,7 +286,7 @@
 
 (defn ask-hints!
   "Ask the person to pick one of tiny fingers' TARGETS by its label, drawn
-  over it at RECTS (rexg.hints/rects) by vela's :window-hints, as Cmd+F's
+  over it at RECTS (rexg.hints/rects) by segel's :window-hints, as Cmd+F's
   winhint does for windows. Returns the picked target's index as a string,
   the answer rexg.model/overlay-answer takes, or nil. REXG_PICK_CMD (tests)
   gets the request's EDN on its stdin and answers a label."
@@ -693,7 +693,7 @@
                 (perform! outs)
                 (surface!)))
             (surface! []
-              ;; The model's minibuffer and tiny fingers go to vela's
+              ;; The model's minibuffer and tiny fingers go to segel's
               ;; launcher, its echo line to a notification.
               (let [m (:m @app)
                     o (model/overlay m)

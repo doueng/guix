@@ -195,11 +195,11 @@
     (= ["curl -H Authorization: Bearer *** https://***@x.org/a"
         "tool --token=*** --password *** API_KEY=*** -v"
         "git push *** /gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/lib/x"
-        "/home/engstrand/projects/vela-netem/tests/test_rex_netem.py -k slow_clients"]
+        "/home/engstrand/projects/segel-netem/tests/test_rex_netem.py -k slow_clients"]
        [(proc/scrub-argv ["curl" "-H" "Authorization: Bearer abc.def" "https://me:hunter2@x.org/a"])
         (proc/scrub-argv ["tool" "--token=s3cret" "--password" "hunter2" "API_KEY=xyz" "-v"])
         (proc/scrub-argv ["git" "push" "ghp_abcdefghijklmnopqrstuvwxyz0123456789" "/gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/lib/x"])
-        (proc/scrub-argv ["/home/engstrand/projects/vela-netem/tests/test_rex_netem.py" "-k" "slow_clients"])])]
+        (proc/scrub-argv ["/home/engstrand/projects/segel-netem/tests/test_rex_netem.py" "-k" "slow_clients"])])]
    ["a long command line is cut to 120 characters"
     (= 120 (count (proc/scrub-argv (repeat 100 "word"))))]
    ["log lines since a time, continuation lines inheriting the time before, and grep"
@@ -207,9 +207,9 @@
             (map :line (logs/read-source src {:since-ms (local-ms "2026-11-26T11:00:00")})))
          (= 2 (count (logs/read-source src {:since-ms (local-ms "2026-11-26T09:00:00") :grep "start|continuation"})))
          (= ["2026-11-26 12:00:00 failed: boom"] (map :line (logs/read-source src {:grep "fail"}))))]
-   ["the catalog names the Home Shepherd, vela, Rex, Chrome, bbh and system logs"
+   ["the catalog names the Home Shepherd, segel, Rex, Chrome, bbh and system logs"
     (let [names (set (map :name (logs/catalog {:home tmp :runtime-dir tmp :data-dir tmp})))]
-      (every? names ["shepherd" "vela" "vela-session" "rex" "chrome" "bbh-jobs" "bbh-events" "system:messages"]))]
+      (every? names ["shepherd" "segel" "segel-session" "rex" "chrome" "bbh-jobs" "bbh-events" "system:messages"]))]
    ["bbh runs become spans named by kind, the Router's continued conversation keeps the name router"
     (and (= ["bbh.turn" "bbh.tool"] (map :name runs)) (every? #(= "router" (get-in % [:attrs :conversation])) runs)
          (= ["bbh.turn" "bbh.tool"] (map :name (trace/tree runs "t1"))) (= [0 1] (map :depth (trace/tree runs "t1"))))]

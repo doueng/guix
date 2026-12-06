@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Bombadil drives a headless segel with random input, windows, outputs and real Chrome: 3 bugs fixed, 5 listed, no crash reproduced for T311.">
+<meta name="bbh-doc" content="T317">
+<title>Bombadil on segel: what it found</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Bombadil on segel: what it found</h1>
+
+<div class='card'><b>Goal:</b> more Bombadil property tests for segel, since it has been crashing (T311). <b>Result:</b> Bombadil now drives a headless segel with random keys, clicks, windows, workspaces, layouts, popups, output hotplug and real Chrome and Ghostty, and judges 24 properties. It found three real bugs, now fixed in segel, and several smaller ones listed below. In about 2.5 hours of runs segel never exited, hung or stopped drawing frames, including runs where flatpak Chrome started and stopped again and again.</div>
+
+<h2>How it works</h2>
+<p>Bombadil's terminal mode types random keys into <code>segel-tty.bb</code>. Each key is one action on a headless segel of its own, for example <code>n</code> opens a test client, <code>!</code> moves the focused window to workspace 1, <code>Y</code> presses one of segel's key binds and <code>+</code> plugs in an output. After each key the harness draws what segel and its clients report. Every broken rule shows as a <code>BAD</code> line, and <code>segel-tty.ts</code> turns each kind of BAD line into a property. Keys reach segel through a long-lived virtual keyboard that sends real evdev codes, so they go through segel's own key router, the same path as the laptop's keyboard.</p>
+<svg viewBox='0 0 640 120' width='100%' role='img' aria-label='Bombadil types keys into segel-tty, which drives a headless segel and its clients'>
+<g font-size='13' text-anchor='middle'>
+<rect x='5' y='35' width='120' height='50' rx='8' fill='#eef' stroke='#669'/><text x='65' y='57'>Bombadil</text><text x='65' y='74'>segel-tty.ts</text>
+<rect x='190' y='35' width='120' height='50' rx='8' fill='#efe' stroke='#696'/><text x='250' y='57'>segel-tty.bb</text><text x='250' y='74'>screen, BAD lines</text>
+<rect x='380' y='5' width='120' height='40' rx='8' fill='#fee' stroke='#966'/><text x='440' y='30'>segel --headless</text>
+<rect x='380' y='75' width='250' height='40' rx='8' fill='#ffe' stroke='#996'/><text x='505' y='100'>probe, vkbd, Ghostty, Chrome</text>
+<path d='M125 60h60M310 50l65-20M310 70l65 25M440 45v28' stroke='#444' fill='none' marker-end='url(#a)'/>
+<defs><marker id='a' markerWidth='8' markerHeight='8' refX='7' refY='4' orient='auto'><path d='M0 0L8 4L0 8z' fill='#444'/></marker></defs>
+</g></svg>
+<p>Nothing touches your session. segel runs in a scratch directory with its own runtime dir, sockets, HOME and state. The programs its default binds run (wpctl, brightnessctl, grim, bbh and so on) are stubs that only log. Real clients get a private D-Bus, Chrome gets its own profile, and the harness kills only the processes it started, by pid, even when Bombadil kills the harness itself.</p>
+
+<h2>Fixed in segel</h2>
+<p>These are in change <code>rmpxnnqm</code> in a segel workspace at /home/engstrand/.local/share/bbh/super/workspaces/T317-segel with regression tests in <code>test/clj_tests.clj</code>. The tests fail on the old build and pass on the new one.</p>
+<div class='card'><b>1. A fullscreen window moved to another workspace stayed fullscreen on the old one</b> and covered it, while focus sat on a window you could not see. <i>Repro:</i> open two windows, fullscreen one (Ctrl+Alt+F) and move it away (Alt+Shift+3). The workspace still shows it. Property <code>onlyActiveWorkspaceShows</code>, found twice on its own. Fix: <code>move-to-workspace</code> clears the old workspace's fullscreen.</div>
+<div class='card'><b>2. A layout tree that named a missing window left a hole, and a nil id broke the layout.</b> A Rex reconcile with a stale id reserved screen space for a window that did not exist. <code>[:win nil]</code> made every later <code>commit-layout!</code> throw <code>expected integer</code>, so that workspace's layout froze. Property <code>layoutOnlyHasWindows</code>. Fix: the effective tree drops ids that are not tiled windows on that workspace.</div>
+<div class='card'><b>3. A Rex tab made to float was laid out twice</b>, once in its tab slot and once floating. Seen in a run with Chrome and Ghostty; it is now property <code>eachWindowLaidOutOnce</code>. The same fix covers it.</div>
+<p>The change also adds <code>segel.core/add-headless-output!</code> and <code>remove-output!</code>, which work only under <code>--headless</code>, so the harness can test hotplug.</p>
+
+<h2>Found, not fixed</h2>
+<div class='card'><b>4. A key release whose press segel kept still reaches the client.</b> This happens when a bind, the palette or window hints take a key: the client gets the release without the press. <i>Repro:</i> two windows, open window hints (Super+F), press a: the newly focused window gets <code>key 30 0</code> only. The same happens with Escape and Alt+W. Clients mostly ignore it. Hyprland and sway hold back such releases. Run with <code>--strict</code> to test it as <code>noStrayKeyRelease</code>.</div>
+<div class='card'><b>5. A modifier can stay held in a client.</b> When Alt+Space opens the palette, the client saw the Alt press but never gets the Alt release. Clients that track keys rather than the modifier state may treat Alt as still down.</div>
+<div class='card'><b>6. Window hints stay open across a workspace switch.</b> Picking one then jumps to a window on the old workspace. <i>Repro:</i> open hints (Super+F), switch workspace (Alt+2), press a.</div>
+<div class='card'><b>7. segel lays windows out on one 1600x1000 output only.</b> A plugged-in output gets drawn, but no window is ever placed on it. Removing every output stops frames, as it should, and frames come back when one returns. In many hotplug cycles nothing crashed. Multi-monitor needs a design decision, not a quick fix.</div>
+<div class='card'><b>8. IPC: a client can wait forever for segel to close its connection.</b> This happens when the client writes <code>expr\n</code> and half-closes in one go, as a Java SocketChannel does; <code>segel ctl</code> itself works. Each such client also keeps one of the 32 IPC slots. I have not confirmed the cause. Worth a look in <code>src/bridge/ipc.zig</code>, since one stuck client per slot could lock out <code>segel ctl</code> and hyprctl.</div>
+
+<h2>Chrome (T311)</h2>
+<p>flatpak Chrome, started through <code>chrome-unified</code> as the launcher starts it, maps in the headless segel, and segel stays up. Runs that started and stopped Chrome and Ghostty many times among random actions found no exit (900 s and 120 s with Chrome, 20 min with Ghostty). So the logout after Chrome starts does not reproduce headless. It is more likely tied to the DRM backend (dmabuf, explicit sync, real outputs) than to window management. To reproduce on the real backend, <code>run.bb --real chrome</code> is the starting point. Chrome needs your real XDG_RUNTIME_DIR, with segel's socket given by its full path in WAYLAND_DISPLAY, or the flatpak portal on the private bus cannot find the instance.</p>
+
+<h2>Run it</h2>
+<pre>bb desktop/build/segel/bombadil/run.bb --time 900
+bb desktop/build/segel/bombadil/run.bb --real ghostty,chrome
+bb desktop/build/segel/bombadil/run.bb --reproduce TRACE --seed N
+bb desktop/build/segel/bombadil/run.bb --shrink TRACE --seed N --time 900
+make verify ONLY='segel bombadil'</pre>
+<p>A failure prints the property, the screen, the last keys and the commands that replay or shrink it. Replays are deterministic enough: three out of three calibration replays reproduced the fullscreen bug. Shrinking works but runs at about two actions a second, so a 130-action trace needs well over 10 minutes. Runs stay on the laptop and are kept light: one headless segel at about 100 MB, plus Chrome only when you ask for it. They do not go to guix-builder, because they need the graphics stack and the flatpak.</p>
+<p>The netem and Hegel side (T314) is in desktop/build/segel-netem. It shares the same isolation rules (scratch runtime dir, private sockets) but no code.</p>
+
+</main></body></html>

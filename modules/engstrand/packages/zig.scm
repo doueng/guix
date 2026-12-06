@@ -1,5 +1,5 @@
 ;; Zig 0.17.1, upstream's static aarch64 release: Guix packages Zig only up
-;; to 0.16. keyway and Ghostty build with it; snabb, Tern and vela load the
+;; to 0.16. keyway and Ghostty build with it; snabb, Tern and segel load the
 ;; same release from snabb's zig.scm, since their repositories stand alone.
 (define-module (engstrand packages zig)
   #:use-module (guix build-system copy)
