@@ -5,7 +5,10 @@
 ;; [popup] and closes; ESC in Normal state closes and keeps the draft, which
 ;; the next popup opens with. Hyprland's rule for the class floats it and
 ;; centres it on the focused monitor (desktop/configs/hypr/hyprland.lua), in
-;; Dusk's popup colours. A popup already open is focused, not doubled.
+;; Dusk's popup colours. A popup already open is focused, not doubled. When
+;; the popup closes, the window that had focus before it opened gets it back
+;; (T336): vela would otherwise pick the last window mapped, which is the
+;; last Rex tab.
 ;;
 ;;   bbh-popup            open it, or focus the open one
 ;;   bbh-popup --print    print the command it would run
@@ -61,6 +64,31 @@
       (when (zero? exit)
         (some #(when (= class (:class %)) (:address %)) (json/parse-string out true))))))
 
+(defn focused-window
+  "The window that has focus now: vela's id, or Hyprland's address."
+  []
+  (cond
+    (vela-mode?)
+    (let [{:keys [out exit]} (p/shell {:out :string :err :string :continue true} (vela-bin) "ctl" "(vela.main/focused)")
+          id (str/trim out)]
+      (when (and (zero? exit) (re-matches #"\d+" id)) (Long/parseLong id)))
+
+    (System/getenv "HYPRLAND_INSTANCE_SIGNATURE")
+    (let [{:keys [out exit]} (p/shell {:out :string :err :string :continue true} "hyprctl" "-j" "activewindow")]
+      (when (zero? exit) (:address (try (json/parse-string out true) (catch Exception _ nil)))))))
+
+(defn refocus!
+  "Give focus back to WIN, from focused-window, if it still exists."
+  [win]
+  (cond
+    (nil? win) nil
+    (vela-mode?)
+    (p/shell {:out :string :err :string :continue true}
+             (vela-bin) "ctl" (str "(let [id " win "] (when (some #(= id (:id %)) (vela.main/windows)) (vela.main/focus! id)))"))
+    :else
+    (p/shell {:out :string :err :string :continue true}
+             "hyprctl" "dispatch" (str "hl.dsp.focus({ window = \"address:" win "\" })"))))
+
 (defn focus-popup! [addr]
   (if (vela-mode?)
     (when-let [[_ hex] (re-find #"0x([0-9a-fA-F]+)" (str addr))]
@@ -74,4 +102,8 @@
   :else
   (if-let [a (open-popup)]
     (focus-popup! a)
-    (apply p/exec {:extra-env {"TERN_BBH" "popup"}} (command))))
+    (let [before (focused-window)
+          {:keys [exit]} @(apply p/process {:extra-env {"TERN_BBH" "popup"} :in :inherit :out :inherit :err :inherit}
+                                           (command))]
+      (refocus! before)
+      (System/exit exit))))
