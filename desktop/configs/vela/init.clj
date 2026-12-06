@@ -14,6 +14,18 @@
                     :blur-offset 2.0
                     :radius 11.0})
 
+;; Touchpad: tap to click with libinput's :lrm map, so a two-finger tap is a
+;; right click (one finger left, three middle; :lmr swaps right and middle).
+;; Keys left out take these defaults; :drag-lock is :off, :timeout or :sticky.
+;; Resolved, so a vela without set-touchpad! (before segel) skips it.
+(some-> (resolve 'segel.core/set-touchpad!)
+        deref
+        (apply [{:tap true
+                 :tap-button-map :lrm
+                 :tap-drag true
+                 :drag-lock :off
+                 :dwt true}]))
+
 ;; The wallpaper, linked into ~/.config/vela by desktop/stow-home.
 (let [wallpaper (str (System/getenv "HOME") "/.config/vela/wallpaper.jpg")]
   (when (fs/exists? wallpaper)
