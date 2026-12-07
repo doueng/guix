@@ -334,6 +334,14 @@
                      (mapv remove-ws! (jjws-pick rows))
                      rows))))
 
+;; repos (T365): the guix checkout and the Zig projects, each with how clean
+;; its trunk is. repos opens segel's picker (as Cmd+Shift+G does) and shows
+;; the pick's jjui in its own Rex tab; repos ls returns the status rows.
+(defcmd "repos" (fn [& [sub]]
+                  (let [r (apply proc/sh {:env (getenv)} "repos" (when (= "ls" sub) ["ls" "--edn"]))]
+                    (when-not (zero? (:exit r)) (throw (ex-info (str "repos: " (str/trim (:err r))) {:exit 1})))
+                    (when (= "ls" sub) (edn/read-string (:out r))))))
+
 ;; The prompt is fish's (cell markers, folder in bold magenta) with λ in place
 ;; of its 🐟 (T291). To replace it: (set-prompt! (fn [] (str (cwd) " λ ")))
 ;; resolve: a skal older than set-prompt-symbol! keeps its 🐟, without an error.

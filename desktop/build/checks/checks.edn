@@ -243,6 +243,10 @@
   {:name "dns-fallback"
    :paths ["desktop/bin/dns-fallback" "desktop/build/dns-fallback/**"]
    :checks ["make lint" "bb desktop/build/dns-fallback/test.bb"]}
+  ;; The repos picker (T365): status of throwaway jj repos and its Rex tab in a sandbox.
+  {:name "repos"
+   :paths ["desktop/bin/repos" "desktop/lib/repos.clj" "desktop/lib/rexctl.clj" "desktop/build/repos/**"]
+   :checks ["make lint" "bb desktop/build/repos/test.bb"]}
   {:name "taildrop"
    :paths ["desktop/bin/taildrop" "desktop/lib/session.clj" "desktop/build/taildrop/**"
            "modules/engstrand/features/tailscale.scm"]

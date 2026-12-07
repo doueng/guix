@@ -1,0 +1,50 @@
+#!/usr/bin/env bb
+;; repos (T365): pick one of the guix checkout and the Zig projects in
+;; ~/projects by how clean its trunk is, and see jjui in its Rex tab (one per
+;; repo, reused). Cmd+Shift+G (segel) and skal's repos run it.
+;;   repos              the picker (segel's palette), then open the pick
+;;   repos ls [--edn]   the status rows
+;;   repos open NAME    open by repo name or directory
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(require '[clojure.string :as str]
+         '[mux]
+         '[picker]
+         '[repos]
+         '[segel-ipc :as segel]
+         '[session])
+
+(defn- fail! [msg] (binding [*out* *err*] (println "repos:" msg)) (System/exit 1))
+
+(defn- raise-rex!
+  "Run by segel, as from the chord, which sets SEGEL_SOCKET: focus the Rex
+  window. Never guesses segel's socket, so a test cannot reach it."
+  []
+  (when (and (not (mux/rex-session)) (System/getenv "SEGEL_SOCKET"))
+    (try (some-> (some #(when (= mux/window-class (:class %)) %) (segel/clients)) :address segel/focus!)
+         (catch Exception _ nil))))
+
+(defn- open! [repo]
+  (repos/open! (repos/viewed-session) repo)
+  (raise-rex!))
+
+(let [[cmd arg] *command-line-args*
+      all (repos/discover)]
+  (case cmd
+    nil (let [rows (repos/cached-statuses all)
+              ;; From a Rex pane (skal's repos) SEGEL_SOCKET may be unset:
+              ;; find the session's socket as other desktop scripts do.
+              dir (binding [segel/*socket* (get (session/wayland-env) "SEGEL_SOCKET")]
+                    (picker/pick! "Repo" (picker/by-history :repos (for [r rows] {:label (repos/line r) :value (:dir r)}))))]
+          (when-let [r (some #(when (= dir (:dir %)) %) all)]
+            (picker/remember! :repos dir)
+            (open! r)))
+    "ls" (let [rows (repos/statuses all)]
+           (if (= "--edn" arg) (prn rows) (doseq [r rows] (println (repos/line r)))))
+    "open" (if-let [r (some #(when (or (= arg (:name %)) (and arg (= (str (fs/absolutize arg)) (:dir %)))) %) all)]
+             (open! r)
+             (if (and arg (fs/exists? (fs/path arg ".jj")))
+               (open! (repos/repo (fs/absolutize arg)))
+               (fail! (str "no repo " arg))))
+    (fail! "usage: repos | repos ls [--edn] | repos open NAME|DIR")))
