@@ -269,8 +269,8 @@
    :paths ["desktop/pi/agent/skills/skill-diet/**" "desktop/build/skill-diet/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/skill-diet && bb desktop/build/skill-diet/adapter-test.bb"]}
   {:name "rexctl"
-   :paths ["desktop/bin/rexctl" "desktop/lib/rexctl.clj" "desktop/build/rexctl/**" "desktop/pi/agent/skills/rexmux/**"]
-   :checks ["make lint" "bb desktop/build/rexctl/test.bb" "bb desktop/build/rexctl/test.bb --live"
+   :paths ["desktop/bin/rexctl" "desktop/bin/rex-sandbox" "desktop/build/rexmux/test/rexmux/testserver.clj" "desktop/lib/rexctl.clj" "desktop/build/rexctl/**" "desktop/pi/agent/skills/rexmux/**"]
+   :checks ["make lint" "bb desktop/build/rexctl/test.bb" "bb desktop/build/rexctl/test.bb --live" "bb desktop/build/rexctl/sandbox-test.bb"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/rexmux"]}
   ;; roder (T259): the M1's key remapper and synthetic input, a Zig daemon.
   ;; check builds it, runs its unit tests, its chord cases and the property tests.

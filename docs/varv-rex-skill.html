@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="T356: Workers get rexmux but rarely load it; they hand-roll Rex servers with sleeps. rex-sandbox prototype landed.">
+<meta name="varv-doc" content="T356">
+<title>Does varv use the Rex skill?</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Does varv use the Rex skill?</h1>
+
+<h2>Goal</h2>
+<p>Do varv's Router and Workers get the Rex skill (rexmux), do they use it, and how could it be better? T320 found that adding text rarely helps, so this report counts what agents actually did. The fix it lands is a tool, not more text.</p>
+
+<h2>Answer</h2>
+<ul>
+<li><b>Workers get it. The Router does not.</b> <i>measured</i>. A Worker's system prompt has a skill index built from <code>~/.pi/agent/skills</code>, which includes rexmux (/home/engstrand/guix/desktop/configs/varv/init.clj line 232). The Router's prompt is <code>router-helpers</code> with no index (same file, line 226). Claude Code starts with <code>--setting-sources ""</code> (desktop/build/varv/src/varv/claude.clj line 95), so <code>~/.claude/skills/rexmux</code> is never loaded directly. The index in varv's prompt is the only way a Worker finds the skill.</li>
+<li><b>It matches the installed Rex.</b> <i>measured</i>. Rex is 0.1.0-preview.25 (API revision 24). <code>bb desktop/build/rexctl/test.bb --live</code> passes all 24 of its assertions against that binary. For the raw CLI the skill defers to <code>rex skill show</code>, which comes from the installed binary, so that part cannot go stale. Rex's own Claude skill (<code>rex skill setup</code>) is not installed, and the Router could not load it anyway.</li>
+<li><b>Few Workers read it when they need it.</b> <i>measured</i>. 53 Worker conversations since the skill landed (2026-11-25) worked with a Rex server. Only 13 of them (25%) read rexmux/SKILL.md.</li>
+<li><b>Instead, they build their own Rex servers and wait with sleeps.</b> <i>measured</i>. 18 conversations started a server by hand with <code>rex server run</code>. In code that touches Rex, 39 conversations contain 375 fixed <code>Thread/sleep</code> calls, and 131 of them sleep 2 seconds or more. Only 32 conversations used a real wait (<code>rexctl wait</code>, <code>--match</code> or a poll). The skill's description only covers the person's own sessions, so it never comes up when a Worker needs to test a terminal program. <i>inferred</i></li>
+<li><b>wtype is mostly the right tool where it was used.</b> <i>measured, then judged</i>. 40 conversations used wtype, almost all of them to type into a compositor, into Chrome, or into Ghostty to check what it draws. Those need real input, so rexctl would not have helped there.</li>
+</ul>
+
+<h2>Where rexctl would have saved time or flakiness</h2>
+<table>
+<tr><th>Worker</th><th>What it did</th><th>With rex-sandbox and rexctl</th></tr>
+<tr><td>W463 (cljsh in every Rex pane)</td><td>Started its own server, then waited fixed times: <code>Thread/sleep 1500</code>, <code>2500</code>, <code>3500</code>, <code>4000</code>. It ran 28 raw <code>rex</code> calls and read no skill.</td><td><code>rexctl wait --prompt</code> returned in 42 to 46 ms in this run's tests. <i>measured</i></td></tr>
+<tr><td>W420 (make home took down the Inbox)</td><td>A test Rex server left behind by an earlier test was mistaken for the session's server, so every refresh ran rex-restart on the real one.</td><td>Every sandbox records itself and gets removed. <code>rex-sandbox ls</code> and <code>stop --all</code> clean up leftovers. <i>inferred</i></td></tr>
+<tr><td>W303, W313, W322, W370 and others</td><td>Each wrote its own throwaway server with a temp HOME and socket, and its own cleanup.</td><td>One command. <i>inferred</i></td></tr>
+</table>
+
+<h2>What landed (the prototype)</h2>
+<p><code>rex-sandbox</code> ( /home/engstrand/guix/desktop/bin/rex-sandbox ) wraps the existing <code>rexmux.testserver</code>, which gives a server its own HOME and a socket under /tmp.</p>
+<pre>rex-sandbox run -- bb my-e2e.clj     # REX_SERVER and REX_SANDBOX_PANE set; server stopped after
+rex-sandbox start                    # keep one across calls; prints address, pane, export line
+rex-sandbox stop ROOT|ADDRESS|--all  # recorded sandboxes only; refuses the person's socket</pre>
+<p>The skill changed in two places. Its description now also fires for <i>testing a terminal program end to end (Tern, cljsh, skal, a TUI or shell) in a throwaway Rex server instead of wtype or fixed sleeps</i>. Its throwaway-server bullet now names rex-sandbox and <code>rexctl wait</code>. The skill grew by about 300 bytes. A new check, <code>bb desktop/build/rexctl/sandbox-test.bb</code>, is part of the rexctl rule. It runs rexctl inside a sandbox, confirms nothing is left behind, and confirms the person's socket is refused. It passes, and so does <code>make lint</code>. <i>measured</i></p>
+<p><code>make home</code> links the new command into ~/.local/bin.</p>
+
+<h2>Recommendations, cheapest first</h2>
+<ol>
+<li><b>Done here:</b> rex-sandbox plus the sharper trigger.</li>
+<li><b>Measure it.</b> In 2 weeks, run the same transcript scan again: the share of Rex-server Workers that read the skill (now 25%), how many start a server by hand (now 18), and how many sleeps of 2 s or more appear in Rex code (now 131). If those numbers do not move, take the description change back out. Scan code: <code>conv-calls</code> and <code>pats</code> in this Worker's REPL, over ~/.local/share/bbh/conversations/super-W*/messages.jsonl</li>
+<li><b>A Worker guard in rexctl.</b> When <code>VARV_SUPER_TOKEN</code> is set and <code>REX_SERVER</code> is not, require <code>--force</code> for send, keys, run and close on the live server. That turns "never touch the person's panes" from text into code. It is cheap, but it changes how a Worker behaves when the person asked it to act, so it needs the person's yes.</li>
+<li><b>The Router gets no skill index, on purpose.</b> It does not run terminal work. It only needs to know rexctl exists to write a brief. Adding the index would cost tokens on every turn for no measured use. Not recommended.</li>
+<li><b>Examples for Tern, skal, segel and brygga:</b> wait for evidence. segel and brygga are GUI work for test-display. Tern and cljsh in a sandbox are covered by the one <code>run</code> example. Add an example only after a transcript shows a Worker getting it wrong.</li>
+</ol>
+
+<h2>How it was measured</h2>
+<p>The scan parsed the tool-call code in 694 conversations. 492 were Workers, and 199 of those ran on or after 2026-11-25. Each call was matched against regexes for rexmux/SKILL.md, rexctl, raw <code>rex</code> verbs, testserver, wtype, test-display, tmux and sleeps. Sleeps are counted where they appear in the code, not as time actually spent waiting. The figures leave out this Worker (W496).</p>
+
+</main></body></html>

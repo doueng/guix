@@ -1,6 +1,6 @@
 ---
 name: rexmux
-description: "Read and drive the person's Rex terminal sessions with rexctl: list sessions, tabs and panes, read a pane's screen or scrollback, type text or keys, split or open panes, run commands and read their output, watch for output or an agent's status, snapshot every pane, and run the brygga window's M-x commands. Use when the person mentions Rex, rexmux, brygga or a Rex pane, tab or session, or asks you to look at or act in their terminal, which runs Rex."
+description: "Read and drive the person's Rex terminal sessions with rexctl: list sessions, tabs and panes, read a pane's screen or scrollback, type text or keys, split or open panes, run commands and read their output, watch for output or an agent's status, snapshot every pane, and run the brygga window's M-x commands. Use when the person mentions Rex, rexmux, brygga or a Rex pane, tab or session, or asks you to look at or act in their terminal, which runs Rex, and to test a terminal program end to end (Tern, cljsh, skal, a TUI or shell) in a throwaway Rex server instead of wtype or fixed sleeps."
 ---
 
 # Rex panes with rexctl
@@ -144,7 +144,9 @@ events; stop it when done.
   every program in every pane. Only `rex-restart`, which make refresh runs,
   restarts it and checks each pane came back. `rex server status`/`stop` ignore `REX_SERVER` and
   act on the real server.
-- Experiments go to a throwaway server, never the person's:
-  `desktop/build/rexmux/test/rexmux/testserver.clj` starts one on a temp socket;
-  set `REX_SERVER` (or `-S`) to its address.
+- Experiments and e2e tests go to a throwaway server, never the person's:
+  `rex-sandbox run -- CMD` starts one, runs CMD with `REX_SERVER` and
+  `REX_SANDBOX_PANE` set, and stops it; `rex-sandbox start`/`stop` keep one
+  across calls. Wait with `rexctl wait --match --new` or `--prompt`, not sleeps.
+  Test code can use `desktop/build/rexmux/test/rexmux/testserver.clj`.
 - A timed-out create may have worked: `rexctl ls` before you retry.

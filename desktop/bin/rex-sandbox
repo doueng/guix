@@ -1,0 +1,67 @@
+#!/usr/bin/env bb
+;; rex-sandbox: a throwaway Rex server for agents and tests (T356), so terminal
+;; e2e work never touches the person's Rex and needs no hand-rolled server or
+;; fixed sleeps. Each sandbox lives under /tmp/rex-sandbox-*, with its own HOME,
+;; socket and state (rexmux.testserver), and records itself in sandbox.edn;
+;; stop acts only on recorded sandboxes and stops their server with -S.
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs])
+(def repo (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." "..")))
+(classpath/add-classpath (str (fs/path repo "desktop" "build" "rexmux" "test")))
+(require '[rexmux.testserver :as ts] '[babashka.process :as p] '[cheshire.core :as json]
+         '[clojure.edn :as edn] '[clojure.string :as str])
+
+(def usage "rex-sandbox start [--session NAME]   start a throwaway Rex server with one session (default sbx); prints JSON
+rex-sandbox run [--session NAME] -- CMD...   start one, run CMD with REX_SERVER set, stop it; exits with CMD's code
+rex-sandbox ls                       the sandboxes still recorded
+rex-sandbox stop ROOT|ADDRESS|--all  stop recorded sandboxes only, never the person's Rex
+In a sandbox, drive panes with rexctl (REX_SERVER=ADDRESS rexctl ls, run --wait, wait --match --new, read).")
+
+(defn- fail [msg] (binding [*out* *err*] (println (json/generate-string {:error msg}))) (System/exit 1))
+
+(defn- records []
+  (->> (fs/glob (fs/temp-dir) "rex-sandbox-*/sandbox.edn")
+       (keep #(try (edn/read-string (slurp (str %))) (catch Exception _ nil)))
+       (map #(assoc % :alive (some-> (:pid %) (java.lang.ProcessHandle/of) (.orElse nil) .isAlive)))))
+
+(defn- start! [session]
+  (let [root (str (fs/create-temp-dir {:prefix "rex-sandbox-"}))
+        bin (or (System/getenv "REXMUX_REX") (some-> (fs/which "rex") str) (fail "no rex on PATH"))
+        s (ts/start! {:root root :bin bin})
+        made (ts/rex! s "new" session "--json")
+        pane (re-find #"block:[0-9a-f-]+" (:out made))
+        rec {:root root :address (:address s) :bin bin :session session :pane pane
+             :pid (.pid ^Process (:proc (:proc s)))}]
+    (when-not pane (ts/stop! s) (fail (str "rex new failed: " (:err made))))
+    (spit (str root "/sandbox.edn") (pr-str rec))
+    (assoc rec :export (str "export REX_SERVER=" (:address s) " REX_AUTOSTART=false"))))
+
+(defn- stop! [{:keys [root address bin pid]}]
+  (let [s {:root root :address address :bin bin}]
+    (when (fs/exists? root)
+      (ts/rex! s "server" "stop")
+      (some-> (java.lang.ProcessHandle/of pid) (.orElse nil)
+              (#(do (doseq [k (vec (.toArray (.descendants %)))] (.destroy ^java.lang.ProcessHandle k)) (.destroy %))))
+      (fs/delete-tree root))
+    {:stopped root}))
+
+(defn- session-arg [args] (or (second (drop-while #(not= "--session" %) args)) "sbx"))
+
+(let [[verb & args] *command-line-args*
+      out #(println (json/generate-string % {:pretty true}))]
+  (case verb
+    "start" (out (start! (session-arg args)))
+    "ls" (out (vec (records)))
+    "stop" (let [[target] args
+                 hits (if (= "--all" target) (records) (filter #(#{(:root %) (:address %)} target) (records)))]
+             (when (and (not= "--all" target) (empty? hits))
+               (fail (str "not a recorded sandbox: " target "; rex-sandbox ls lists them")))
+             (out (mapv stop! hits)))
+    "run" (let [cmd (vec (rest (drop-while #(not= "--" %) args)))]
+            (when (empty? cmd) (fail "run needs -- CMD..."))
+            (let [rec (start! (session-arg args))
+                  r (try @(apply p/process {:inherit true :extra-env {"REX_SERVER" (:address rec) "REX_AUTOSTART" "false"
+                                                                      "REX_SANDBOX_PANE" (:pane rec) "REX_SANDBOX_ROOT" (:root rec)}}
+                                     cmd)
+                         (finally (stop! rec)))]
+              (System/exit (:exit r))))
+    (do (println usage) (System/exit (if (#{"-h" "--help" nil} verb) 0 2)))))
