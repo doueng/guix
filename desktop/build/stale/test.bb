@@ -464,7 +464,23 @@
    ["a Router restart that refresh asked for is read back"
     (= {:by "make refresh"} (:router-request (:varv facts)))]
    ["a stamp written by refresh is read back"
-    (do (collect/stamp! ctx "ext:vim") (contains? (collect/stamps ctx) "ext:vim"))]])
+    (do (collect/stamp! ctx "ext:vim") (contains? (collect/stamps ctx) "ext:vim"))]
+   ;; varv in its own repo (T359): ~/.local/bin/varv links to CHECKOUT/bin/varv.
+   ["varv from its own checkout: the role reads its bb.edn, its code is named by absolute path"
+    (let [checkout (str fake "/projects/varv")
+          link (str fake "/home/me/.local/bin/varv")]
+      (put! (str checkout "/bb.edn") "{:paths [\"src\"]}")
+      (put! (str checkout "/bin/varv") "")
+      (put! (str checkout "/src/varv/main.clj") "(ns varv.main)")
+      (fs/create-dirs (fs/parent link))
+      (fs/create-sym-link link (str checkout "/bin/varv"))
+      (let [found (collect/varv-root ctx)
+            v (collect/varv ctx [])]
+        (fs/delete link)
+        (and (= checkout found)
+             (= :controller (stale/varv-role ["bb" "-Xmx128m" "--config" (str checkout "/bb.edn") "-m" "varv.main" "super" "serve"]))
+             (contains? (:src v) (str checkout "/src/varv/main.clj"))
+             (= #{(str checkout "/src/varv/main.clj") (str checkout "/bb.edn")} (:controller (:loads v))))))]])
 
 ;; stale.panes against a stand-in hub: a socket that reads one frame and
 ;; answers with ANSWER, an R frame, or closes when ANSWER is nil.

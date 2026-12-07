@@ -266,15 +266,26 @@
         quoted (map (comp symbol second) (re-seq #"['\[](varv(?:\.[\w-]+)+)" text))]
     (set (filter known (concat listed quoted)))))
 
+(defn varv-root
+  "varv's checkout: the directory holding bb.edn above the real bin/ of
+  ~/.local/bin/varv (~/projects/varv since T359), else the repo's
+  desktop/build/varv, where varv lived before."
+  [ctx]
+  (or (some-> (real (path ctx (:home ctx) ".local/bin/varv")) fs/parent fs/parent
+              (#(when (fs/exists? (fs/path % "bb.edn")) (str %))))
+      (str (:repo ctx) "/desktop/build/varv")))
+
 (defn varv
   "What varv code each kind of varv process loads, read from the source:
   {:src {file ms} :ns {file ns} :reloadable #{file} :loads {role #{file}}
   :ports {pid port-file} :router-request {...}}. The controller and every
   session's acp run varv.main, the MCP server varv.mcp, and a session's REPL
-  loads init.clj and what it requires."
+  loads init.clj and what it requires. Files in the repo are named relative to
+  it, others (a varv checkout outside it) by absolute path."
   [ctx procs]
-  (let [root (str (:repo ctx) "/desktop/build/varv")
-        rel #(str (fs/relativize (:repo ctx) %))
+  (let [root (varv-root ctx)
+        rel #(let [p (str %)] (if (str/starts-with? p (str (:repo ctx) "/")) (str (fs/relativize (:repo ctx) p)) p))
+        abs #(if (fs/absolute? %) % (str (fs/path (:repo ctx) %)))
         srcs (filter fs/regular-file? (fs/glob root "src/**.clj"))
         texts (into {} (map (fn [f] [(rel f) (slurp (str f))])) srcs)
         by-ns (into {} (keep (fn [f] (some->> (file-ns f) (vector f)))) (keys texts))
@@ -287,10 +298,11 @@
                       (recur (conj seen f) (into (pop todo) (remove seen (keep file-of (deps f)))))
                       seen)))
         bb-edn (rel (fs/path root "bb.edn"))
-        configs (map rel (filter fs/regular-file? (fs/glob (fs/path (:repo ctx) "desktop/configs/varv") "**")))
-        init (str (:repo ctx) "/desktop/configs/varv/init.clj")
+        init (or (real (path ctx (:home ctx) ".config/varv/init.clj")) (str (:repo ctx) "/desktop/configs/varv/init.clj"))
+        configs (distinct (map rel (concat (filter fs/regular-file? (fs/glob (fs/path (:repo ctx) "desktop/configs/varv") "**"))
+                                           (when (fs/regular-file? init) [init]))))
         with-edn #(conj % bb-edn)]
-    {:src (into {} (map (fn [f] [f (mtime (str (fs/path (:repo ctx) f)))])) (concat (keys texts) [bb-edn] configs))
+    {:src (into {} (map (fn [f] [f (mtime (abs f))])) (concat (keys texts) [bb-edn] configs))
      :ns by-ns
      :deps (into {} (map (fn [[f ns]] [f (set (keep file-of ns))])) deps)
      :reloadable (set (remove #(re-find varv-unsafe (texts %)) (keys texts)))

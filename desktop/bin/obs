@@ -22,6 +22,12 @@
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
-(classpath/add-classpath (str here "/desktop/lib:" here "/desktop/build/varv/src"))
+(def varv-src
+  ;; varv's source (obs reads super.db through varv.sqlite): beside the bin/
+  ;; ~/.local/bin/varv links into, ~/projects/varv since T359, else guix's copy.
+  (or (some-> (fs/path (fs/home) ".local/bin/varv") (#(when (fs/exists? %) (fs/real-path %)))
+              fs/parent fs/parent (fs/path "src") (#(when (fs/directory? %) (str %))))
+      (str here "/desktop/build/varv/src")))
+(classpath/add-classpath (str here "/desktop/lib:" varv-src))
 (require '[obs.cli :as cli])
 (apply cli/-main *command-line-args*)

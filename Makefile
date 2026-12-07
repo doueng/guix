@@ -134,7 +134,7 @@ refresh:
 	@$(OBS) run make-refresh -- $(STALE) refresh
 
 queue:
-	@$(BB) desktop/bin/varv queue $(if $(WATCH),--watch)
+	@$(BB) $(HOME)/.local/bin/varv queue $(if $(WATCH),--watch)
 
 gc:
 	sudo "$(GUIX)" system delete-generations $(GC_AGE)

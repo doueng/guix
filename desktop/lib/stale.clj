@@ -471,13 +471,14 @@
                   :fix {:cmd (str "ext-reload " name) :run [:bin "ext-reload" name] :stamp (str "ext:" name)})))))
 
 (defn varv-role
-  "What a process running varv code (an argument ending in build/varv/bb.edn) is:
+  "What a process running varv code (an argument ending in varv/bb.edn: guix's
+  desktop/build/varv before T359, ~/projects/varv after) is:
   :controller (varv super serve), :host (varv super host, which hosts the
   sessions), :acp (a session in the host),
   :repl (the session's nREPL child), :mcp (the MCP server its claude starts) or
   :other."
   [argv]
-  (when (some #(re-find #"build/varv/bb\.edn$" %) argv)
+  (when (some #(re-find #"(?:^|/)varv/bb\.edn$" %) argv)
     (let [after (fn [x] (second (drop-while #(not= x %) argv)))]
       (cond (and (= "varv.main" (after "-m")) (= "super" (after "varv.main")) (= "serve" (after "super"))) :controller
             (and (= "varv.main" (after "-m")) (= "super" (after "varv.main")) (= "host" (after "super"))) :host
