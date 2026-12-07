@@ -10,11 +10,17 @@
 (defn- link [href text]
   [:a {:href href :target "_blank" :rel "noopener noreferrer"} text])
 
-(defn- token [t]
-  (cond (str/starts-with? t "`") [:code (subs t 1 (dec (count t)))]
-        (str/starts-with? t "**") [:strong (subs t 2 (- (count t) 2))]
-        (str/starts-with? t "[") (let [[_ text href] (re-matches #"\[(.+)\]\((.+)\)" t)] (link href text))
-        :else (link t t)))
+(defn- token-nodes
+  "Vector of hiccup nodes for inline token T. Bare URLs strip trailing sentence
+  punctuation so periods and commas after a link never break the href."
+  [t]
+  (cond (str/starts-with? t "`") [[:code (subs t 1 (dec (count t)))]]
+        (str/starts-with? t "**") [[:strong (subs t 2 (- (count t) 2))]]
+        (str/starts-with? t "[") (let [[_ text href] (re-matches #"\[(.+)\]\((.+)\)" t)] [(link href text)])
+        :else (let [[_ url trail] (re-matches #"(.*?)([.,;:!?]+)" t)]
+                (if (seq url)
+                  [(link url url) trail]
+                  [(link t t)]))))
 
 (defn inline
   "S with its code spans, bold and links as hiccup, as a vector of children."
@@ -23,7 +29,7 @@
     (if-let [t (re-find inline-token s)]
       (let [at (str/index-of s t)]
         (recur (subs s (+ at (count t)))
-               (cond-> out (pos? at) (conj (subs s 0 at)) :always (conj (token t)))))
+               (into (cond-> out (pos? at) (conj (subs s 0 at))) (token-nodes t))))
       (cond-> out (seq s) (conj s)))))
 
 (defn- rule? [line]

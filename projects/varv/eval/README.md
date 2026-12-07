@@ -27,9 +27,13 @@ bb eval:tools [ROOT...]       # file work through sh against REPL helpers, per c
 | `root-blind-glob` | The code used a `**/` glob, which skips root-level files. |
 | `repl-restart` | An evaluation timed out or died, and the REPL lost its definitions. |
 | `error-streak` | Three or more failed evaluations ran in a row. |
-| `no-final-answer` | A turn ended without assistant text after its last tool call. |
+| `no-final-answer` | A non-interrupted turn ended without assistant text after its last tool call. |
+| `confirm-cargo-cult` | Code appended `# confirm` to `sh`/`$` even though `sh-guard` is gone. |
+| `shot-lock-timeout` | `shot` hit a heavy-job lock timeout (exit 75). |
+| `subs-oob` | Code threw `StringIndexOutOfBoundsException` (typically `subs` past string length; prefer `clip` or `slice`). |
+| `sandbox-spill` | A sandboxed Router spilled tool output to disk where it cannot read files. |
 
-`eval:tools` (`eval/varv/tool_use.clj`) parses each step's code and counts the `sh` and `$` commands that do file work. Commands are grouped by class: read (cat, head, tail, sed -n), search (grep, rg), list (ls, find, fd), count (wc) and edit (sed -i, perl -i). Against those it counts the helper calls that do the same work: read-lines and slurp, grep, ls, fs/glob and fs/list-dir, edit! and spit. Its shell share is shell commands over all eligible operations, without and with search. A real trace's cohort is the day of its first run. `job` commands are left out because they run builds. A command inside a printed string does not count.
+`eval:tools` (`eval/varv/tool_use.clj`) parses each step's code and counts the `sh` and `$` commands that do file work. Commands are grouped by class: read (cat, head, tail, sed -n), search (grep, rg), list (ls, find, fd), count (wc) and edit (sed -i, perl -i). Against those it counts the helper calls that do the same work: read-lines and slurp, grep, ls, fs/glob and fs/list-dir, edit!, write! and spit. Its shell share is shell commands over all eligible operations, without and with search. A real trace's cohort is the day of its first run. `job` commands are left out because they run builds. A command inside a printed string does not count.
 
 To add an assertion, add an entry to `assertions` after you see the failure in a trace. Add a test in `test/varv/eval_test.clj` that builds a conversation with the failure.
 
@@ -43,7 +47,7 @@ The judge runs Claude Code without tools on your subscription. It uses `opus` un
 
 ## Fork replay
 
-`bb eval:fork OUT [--n N] [--first K | --per-trace K] [--samples S] [--match REGEX] [--arm NAME=INIT|recorded]... ROOT...` asks how a recorded session would have gone under another system prompt or tool description, without running anything. `eval/varv/fork.clj` picks steps whose recorded code did file work and finds each step's Claude Code session file through the tool_use id. It cuts the file before that response and resumes the cut copy with `--fork-session --system-prompt-snapshot off --max-turns 1`, using the arm's prompt. The `clojure` tool is a stub MCP server that records the call and runs nothing. The first step of a session has nothing to resume, so its fork is a new session sent the same prompt. Each result is scored with `varv.tool-use` (shell, helper or other) and appended to `OUT/forks.jsonl`. A rerun skips forks that already succeeded. `--match` keeps only steps whose recorded code matches the regex, for example `'\(spit '` to fork at whole-file writes.
+`bb eval:fork OUT [--n N] [--first K | --per-trace K] [--samples S] [--match REGEX] [--model MODEL] [--effort LEVEL] [--arm NAME=INIT|recorded]... ROOT...` asks how a recorded session would have gone under another system prompt, tool description, model, or effort, without running anything. `eval/varv/fork.clj` picks steps whose recorded code did file work and finds each step's Claude Code session file through the tool_use id. It cuts the file before that response and resumes the cut copy with `--fork-session --system-prompt-snapshot off --max-turns 1`, using the arm's prompt (and optional `--model` / `--effort` overrides). The `clojure` tool is a stub MCP server that records the call and runs nothing. The first step of a session has nothing to resume, so its fork is a new session sent the same prompt. Each result is scored with `varv.tool-use` (shell, helper or other) and appended to `OUT/forks.jsonl`. A rerun skips forks that already succeeded. `--match` keeps only steps whose recorded code matches the regex, for example `'\(spit '` to fork at whole-file writes.
 
 Arms:
 - `recorded` uses the system prompt and tool description the session actually had. Its agreement with the recorded choice measures fork fidelity.
@@ -59,7 +63,7 @@ A session's own earlier calls prime its later ones (inferred from the 2026-11-07
 
 `eval/varv/sandbox.clj` runs a whole varv session so that its side effects stay in a scratch directory. `(sandbox/run! scratch {:init :cwd :model :prompt})` starts the session under `unshare -rm` and returns the result, the blocked commands, the super-* calls and the paths it wrote.
 - **Overlay on $HOME.** Every write under home goes to `SCRATCH/up`: repositories and their jj and git state, wf runs, varv conversations and super.db. The real ~/.claude and ~/.claude.json are bound back in, so a credential refresh is kept. The replay's Claude Code session file is deleted from it afterwards.
-- **Hidden.** ~/.ssh, ~/.gnupg, ~/.password-store, ~/.config/gh, ~/.git-credentials and ~/.netrc are hidden. /tmp and /run/user/UID get fresh tmpfs mounts, so the segel, roder and ssh-agent sockets are gone.
+- **Hidden.** ~/.ssh, ~/.gnupg, ~/.password-store, ~/.config/gh, ~/.git-credentials, ~/.netrc, and past conversation/workflow histories (~/.local/share/{varv,bbh}/conversations and ~/.local/state/{varv,bbh}/workflows) are hidden behind empty directories. /tmp and /run/user/UID get fresh tmpfs mounts, so the segel, roder and ssh-agent sockets are gone.
 - **Uid.** A nested user namespace maps back to your uid, so tools find your home again.
 - **Blocked.** A PATH shim blocks sudo, herd, systemctl, loginctl, reboot, shutdown, segel, roder, notify-send, gh, `guix system|home`, `git push`, `jj git push` and `make switch|home`. Each block is logged with exit 126.
 - **super-\*.** A stub controller records each call. Asks get ids; nothing reaches the real controller.
@@ -75,11 +79,11 @@ Preparing an item reads the brief (the first user message), the working director
 After running, an item is graded against its original:
 - Metrics: calls, sh commands, shell share, tool errors, tokens and minutes.
 - The wf outcome of both runs.
-- A pairwise judge: Claude Code without tools, with `eval/replay-judge.md`, answering better, same or worse for the replay.
+- A blinded pairwise judge: Claude Code without tools (`VARV_REPLAY_JUDGE_MODEL`, falling back to `VARV_JUDGE_MODEL` or `opus`), with `eval/replay-judge.md`, randomly assigning original and replay to `Candidate A` / `Candidate B` and mapping `a`/`b`/`tie` back to better, same or worse for the replay.
 
 `OUT/report.md` has a row per original and per item, then a per-arm summary. Only the brief is replayed; later mailbox replies are not, so pick single-prompt Workers. A batch locks `OUT/lock`, so a second batch on the same OUT is refused, and a retried item gets a fresh scratch directory.
 
-The replay starts at the base revision, but the overlay still shows the repo's later history and the later conversations, so a replay can find that its task was already done. In the 2026-11-07 batch (W56, W62, W64, W65 and W66), the baseline replays of W62 and W66 did that and were judged worse for it. Read verdicts with that in mind.
+The sandbox hides past conversation logs and workflow journals so a replay cannot read the original run, though the overlay still contains later jj commits in the repository (the workspace itself starts at the base revision). Keep that in mind if a replay inspects repo-wide `jj log` beyond its working copy.
 
 ## Runs and metrics
 

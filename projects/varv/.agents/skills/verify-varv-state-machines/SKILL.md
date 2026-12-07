@@ -1,6 +1,6 @@
 ---
 name: verify-varv-state-machines
-description: Model-check the varv super Worker, ask and reply lifecycles, its finish effects and deadlines, and the wf run phases with Quint. Use when a change touches desktop/build/varv/src/varv/super/model.clj, the effects in src/varv/super.clj, src/varv/workflow.clj or src/varv/workflows/change.edn, or when you need to know whether an ordering of commands, attests or abandons can break one of their rules.
+description: Model-check varv super Worker/ask/reply and wf phase state machines with Quint. Use when editing super/model.clj, super.clj, workflow.clj, or workflows/change.edn.
 ---
 
 # Verify the varv state machines
