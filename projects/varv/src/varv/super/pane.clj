@@ -251,9 +251,13 @@
         (throw (ex-info (str id (if w (str "'s Worker " (:id w) " has no workspace or repo") " has no Worker")) {:error :no-dir})))))
 
 (def ^:private lib-dir
-  "desktop/lib, where resume.clj lives, loaded only by tern-attach!, so that
-  varv run with -cp src, as its tests do, needs nothing outside it."
-  (some-> *file* fs/real-path (fs/path "../../../../../../lib") fs/normalize str))
+  "guix's desktop/lib, where resume.clj lives, loaded only by tern-attach!, so
+  that varv run with -cp src, as its tests do, needs nothing outside it:
+  VARV_DESKTOP_LIB, else the guix checkout this varv sits in, else
+  ~/guix/desktop/lib (varv in its own repo, T359)."
+  (or (sysenv/getenv "VARV_DESKTOP_LIB")
+      (some-> *file* fs/real-path (fs/path "../../../../../../lib") fs/normalize (#(when (fs/exists? (fs/path % "resume.clj")) (str %))))
+      (str (fs/path (fs/home) "guix" "desktop" "lib"))))
 
 (defn- tern-attach!
   "Replace this process with Tern on the Inbox (T258), reported to Rex as

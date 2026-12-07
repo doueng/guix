@@ -9,6 +9,32 @@
   (:require [babashka.fs :as fs]
             [varv.sysenv :as sysenv]))
 
+(def varv-dir
+  "This varv's root, holding bb.edn, src and test: desktop/build/varv inside
+  ~/guix, or ~/projects/varv on its own (T359)."
+  (str (fs/normalize (fs/path (fs/absolutize *file*) ".." ".." ".."))))
+
+(def guix-dir
+  "The guix checkout holding the desktop pieces some tests drive (the popup,
+  rexdrive, desktop/lib, the Guix modules): the one this varv sits in, else
+  VARV_GUIX, else ~/guix."
+  (let [up (fs/normalize (fs/path varv-dir ".." ".." ".."))]
+    (str (if (fs/exists? (fs/path up "desktop" "build" "varv" "bb.edn"))
+           up
+           (or (System/getenv "VARV_GUIX") (fs/path (System/getProperty "user.home") "guix"))))))
+
+(defn- first-existing [& paths] (some #(when (fs/exists? %) (str %)) paths))
+
+(def init-file
+  "The sessions' init.clj: config/init.clj in varv's own repo, else guix's
+  desktop/configs/varv/init.clj."
+  (first-existing (fs/path varv-dir "config" "init.clj")
+                  (fs/path guix-dir "desktop" "configs" "varv" "init.clj")))
+
+(def bin-dir
+  "Where the varv and wf launchers are: bin in varv's own repo, else guix's desktop/bin."
+  (first-existing (fs/path varv-dir "bin") (fs/path guix-dir "desktop" "bin")))
+
 (def root-var
   "Names the temp root the test runner made for this suite, so every worker shares it."
   "BB_TEST_HOME")

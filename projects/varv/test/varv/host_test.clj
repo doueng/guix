@@ -14,7 +14,7 @@
 (use-fixtures :once hermetic/own-fixture)
 
 (def ^:private varv-bin
-  (str (fs/path (fs/parent (fs/parent (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))))) "bin" "varv")))
+  (str (fs/path hermetic/bin-dir "varv")))
 
 (defn- eventually [ms pred]
   (let [end (+ (System/currentTimeMillis) ms)]

@@ -14,10 +14,10 @@
 (use-fixtures :once hermetic/fixture)
 
 (deftest init-loads-in-a-real-session
-  (let [init (str (fs/absolutize "../../configs/varv/init.clj"))
+  (let [init hermetic/init-file
         s (session/new-session {:dir (str (fs/create-temp-dir {:prefix "varv-init-test"}))
                                 :init init
-                                :cwd (str (fs/absolutize "../.."))
+                                :cwd hermetic/varv-dir
                                 :model (models/default-model)
                                 :make-engine models/engine
                                 :emit (fn [_])})]
@@ -38,8 +38,8 @@
 
 (defn- session-with-deadline [ms]
   (let [s (session/new-session {:dir (str (fs/create-temp-dir {:prefix "varv-budget-test"}))
-                                :init (str (fs/absolutize "../../configs/varv/init.clj"))
-                                :cwd (str (fs/absolutize "../.."))
+                                :init hermetic/init-file
+                                :cwd hermetic/varv-dir
                                 :model (models/default-model)
                                 :make-engine models/engine
                                 :emit (fn [_])})]
@@ -114,10 +114,10 @@
       (finally (session/close! s)))))
 
 (deftest jobs-survive-a-repl-restart
-  (let [init (str (fs/absolutize "../../configs/varv/init.clj"))
+  (let [init hermetic/init-file
         s (session/new-session {:dir (str (fs/create-temp-dir {:prefix "varv-job-test"}))
                                 :init init
-                                :cwd (str (fs/absolutize "../.."))
+                                :cwd hermetic/varv-dir
                                 :model (models/default-model)
                                 :make-engine models/engine
                                 :emit (fn [_])})]
@@ -159,8 +159,8 @@ case \"$*\" in *hang*) wait;; *) printf png > \"$out\";; esac
         _ (spit (str (fs/path bin "flatpak")) fake-flatpak)
         _ (fs/set-posix-file-permissions (fs/path bin "flatpak") "rwx------")
         s (session/new-session {:dir (str (fs/create-temp-dir {:prefix "varv-shot-test"}))
-                                :init (str (fs/absolutize "../../configs/varv/init.clj"))
-                                :cwd (str (fs/absolutize "../.."))
+                                :init hermetic/init-file
+                                :cwd hermetic/varv-dir
                                 :env {"PATH" (str bin ":" (System/getenv "PATH")) "FAKE_CHROME_LOG" log "VARV_HEAVY_SLOT" "1"}
                                 :model (models/default-model)
                                 :make-engine models/engine

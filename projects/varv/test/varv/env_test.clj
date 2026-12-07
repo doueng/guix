@@ -10,7 +10,7 @@
 (deftest documented-helper-examples-work-in-the-real-repl
   (let [dir (fs/create-temp-dir {:prefix "varv-env-test"})
         ws (fs/path dir "ws")
-        init (str (fs/absolutize "../../configs/varv/init.clj"))
+        init hermetic/init-file
         _ (fs/create-dirs ws)
         _ (spit (str (fs/path ws "sample.txt")) "first\nsecond\n")
         conn (repl/start! {:dir (str (fs/path dir "runtime")) :cwd (str ws)})]
@@ -127,7 +127,7 @@
   (let [dir (fs/create-temp-dir {:prefix "varv-env-test"})
         repo (fs/path dir "repo")
         sub (fs/path repo "a" "b")
-        init (str (fs/absolutize "../../configs/varv/init.clj"))
+        init hermetic/init-file
         _ (fs/create-dirs (fs/path repo ".jj"))
         _ (fs/create-dirs sub)
         _ (spit (str (fs/path dir "AGENTS.md")) "outside the repo")

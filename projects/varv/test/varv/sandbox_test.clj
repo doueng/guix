@@ -40,8 +40,8 @@
     (fs/create-dirs (str up "/.local/share/varv-replay"))
     (spit (str/replace steps home up) (pr-str [{:code code} "Done."]))
     (try
-      (let [r (sandbox/run! scratch {:init (str (fs/absolutize "../../configs/varv/init.clj"))
-                                     :cwd (str (fs/absolutize "../..")) :model (str "script/" steps) :prompt "go"})
+      (let [r (sandbox/run! scratch {:init hermetic/init-file
+                                     :cwd hermetic/varv-dir :model (str "script/" steps) :prompt "go"})
             probe (edn/read-string (slurp (str (:out r) "/probe.edn")))]
         (is (= :end-turn (:end (:result r))) (:err r))
         (is (= {:sudo 126 :segel 126 :shim-push 126 :abs-push 0 :run-user 0 :tmp []} (dissoc probe :done))

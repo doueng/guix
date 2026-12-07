@@ -1,4 +1,4 @@
-{:paths ["src" "test" "eval" "../quint/src"]
+{:paths ["src" "test" "eval" "vendor/quint/src" "../quint/src"]
  :tasks {eval:compare {:doc "Live Pi, Pi/SCI and varv comparison. Spends OpenRouter credits. Args: OUTPUT-DIR REPETITIONS."
                        :requires ([varv.compare])
                        :task (apply varv.compare/-main *command-line-args*)}

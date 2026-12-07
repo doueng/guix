@@ -17,7 +17,7 @@
 
 (deftest a-temp-xdg-state-home-isolates-child-wf-runs
   (let [real-root (wf/state-root)
-        wf-bin (str (fs/absolutize "../../bin/wf"))
+        wf-bin (str (fs/path hermetic/bin-dir "wf"))
         repo (str (fs/create-temp-dir {:prefix "wf-eval-iso"}))
         home (str (fs/create-temp-dir {:prefix "wf-eval-state"}))]
     (with-redefs [wf/state-root (constantly (str (fs/path home "varv" "workflows")))]

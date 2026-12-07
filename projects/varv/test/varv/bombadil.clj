@@ -16,7 +16,8 @@
             [clojure.string :as str]))
 
 (def ^:private here (fs/parent (fs/parent (fs/absolutize *file*))))
-(def ^:private checkout (str (fs/canonicalize (fs/path here ".." ".." ".." ".."))))
+;; guix's checkout, for its modules (the pinned Bombadil).
+(def ^:private checkout hermetic/guix-dir)
 (def ^:private inside-var "VARV_BOMBADIL_ROOT")
 
 (defn- parse [args]
@@ -171,7 +172,7 @@
                     "VARV_BOMBADIL_SEED" (str (:seed o))
                     "VARV_BOMBADIL_BIN" (bombadil-bin)
                     "VARV_BOMBADIL_TERN" (or (System/getenv "VARV_BOMBADIL_TERN") ((requiring-resolve 'varv.tern-e2e/tern-bin)) "tern")
-                    "TERN_VARV_SRC" (str (fs/path checkout "desktop" "build" "varv" "src"))
+                    "TERN_VARV_SRC" (str (fs/path hermetic/varv-dir "src"))
                     "PATH" (str (fs/path home ".guix-home/profile/bin") ":" (System/getenv "PATH"))}
                    (when (fs/exists? sqlite) {"VARV_SQLITE_LIB" sqlite})
                    (when (System/getenv "VARV_HEAVY_SLOT") {"VARV_HEAVY_SLOT" (System/getenv "VARV_HEAVY_SLOT")}))]

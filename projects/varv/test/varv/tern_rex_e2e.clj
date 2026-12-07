@@ -17,7 +17,7 @@
 
 (def ^:private inside-var "VARV_TERN_REX_E2E_ROOT")
 (def ^:private varv-dir (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
-(cp/add-classpath (str (fs/path varv-dir ".." "rexdrive" "src")))
+(cp/add-classpath (str (fs/path hermetic/guix-dir "desktop" "build" "rexdrive" "src")))
 (require '[rexdrive :as rd])
 
 (defn scenario [root]

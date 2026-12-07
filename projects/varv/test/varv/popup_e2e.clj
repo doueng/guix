@@ -31,7 +31,8 @@
 
 (def ^:private inside-var "VARV_POPUP_E2E_ROOT")
 (def ^:private varv-dir (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
-(def ^:private repo (str (fs/parent (fs/parent (fs/parent varv-dir)))))
+;; guix's checkout, which holds the popup launcher.
+(def ^:private repo hermetic/guix-dir)
 (def ^:private display "varv-popup-e2e")
 (def ^:private class "dev.engstrand.VarvPopup")
 
