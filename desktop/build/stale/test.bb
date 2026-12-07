@@ -281,6 +281,15 @@
     (let [s (stale/summary (stale/assess (-> (with-service base :home "view" :exe old-bb)
                                              (assoc-in [:boot :current :kernel] "k2"))))]
       (and (= 2 (:stale s)) (= ["home:view"] (map :id (:auto s))) (= ["boot"] (map :id (:manual s)))))]
+   ;; segel builds from its own checkout (T363): a change there after segel
+   ;; started needs make system and a re-login, though the profile still runs it.
+   ["segel is stale when its checkout changed after it started, and the fix names make system"
+    (let [p {:pid 50 :start-ms 1000 :exe "/gnu/store/x-segel/bin/segel" :argv ["/gnu/store/x-segel/bin/segel"] :files {}}
+          at (fn [t] (row (-> base (update :procs conj p) (assoc-in [:sources "segel"] ["/h/projects/segel/src/main.zig" t])) "segel"))
+          r (at 2000)]
+      (and (stale? r) (not (auto? r)) (str/includes? (:why r) "/h/projects/segel/src/main.zig")
+           (str/includes? (get-in r [:fix :cmd]) "make system")
+           (not (stale? (at 500)))))]
    ;; brygga-panes (T218, W384): one process draws every Rex pane window.
    ["brygga-panes on an older build than Home's is stale, and refresh hands its windows over through the hub, naming the process"
     (let [old (str (str/replace (item "brygga-panes-0.1.0") "aaaa" "cccc") "/bin/brygga-panes")

@@ -27,10 +27,17 @@
   "Processes outside Shepherd, or more than one process per component. :argv0
   matches the program's file name, :arg any one argument; argv is never matched
   as a whole, since agent prompts quote every program name. :sources are repo
-  globs whose newest change the process must have started after; :inputs are
+  globs (globs in :source-root when it names another checkout, which its
+  :source-env variable overrides) whose newest change the process must have
+  started after; :inputs are
   absolute paths, compared by the time their link changed."
+  ;; segel builds from its own checkout (modules/engstrand/packages/segel.scm),
+  ;; so a change there needs make system as well as a re-login (T363: a session
+  ;; from before the xdg_popup fix showed no menus while make status said fresh).
   [{:id "segel" :label "segel" :argv0 #"^segel$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval))$"
-    :fix {:cmd "log out and back in" :manual "re-login"}}
+    :source-root "~/projects/segel" :source-env "SEGEL_DIR"
+    :sources ["src/**" "build.zig" "build.zig.zon" "guix.scm" "protocols/**"]
+    :fix {:cmd "log out and back in (after make system when segel's checkout changed)" :manual "re-login"}}
    {:id "roder-config" :label "roder remaps" :of-service "roder"
     :inputs ["/etc/roder"]
     :fix {:cmd "roder reload" :run [:sh "roder" "reload"]}}

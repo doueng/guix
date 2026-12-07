@@ -366,8 +366,13 @@
      :procs @procs
      :ghostty (ghostty ctx @procs)
      :ca-env (ca-env ctx @procs)
-     :sources (into {} (for [{:keys [id sources inputs]} stale/components
-                             :let [hit (or (when sources (newest (:repo ctx) sources))
+     :sources (into {} (for [{:keys [id sources inputs source-root source-env]} stale/components
+                             :let [root (or (some-> source-env System/getenv not-empty)
+                                            (some->> source-root (expand ctx)))
+                                   root (some->> root (path ctx))
+                                   hit (or (when (and sources root (fs/directory? root))
+                                             (some-> (newest root sources) (update 0 #(str root "/" %))))
+                                           (when (and sources (not source-root)) (newest (:repo ctx) sources))
                                            (last (sort-by second (keep (fn [p] (let [p (path ctx (expand ctx p))]
                                                                                  (some->> (mtime p) (vector p))))
                                                                        inputs))))]
