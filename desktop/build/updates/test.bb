@@ -55,6 +55,33 @@
   (is (= "1.4.0" (u/hand-version "(define-public zig\n (package (version \"0.17.0\")))\n(define-public ghostty\n  (package\n    (name \"ghostty\")\n    (version \"1.4.0\")))" "ghostty")))
   (is (re-matches #"\d+(\.\d+)+" (:current (first (u/hand-items)))) "ghostty.scm as checked in"))
 
+(deftest a-vendor-pin-reads-its-channel-version-commit-and-hash
+  (let [{:keys [channel current commit hash]} (:rex (into {} (map (juxt (comp keyword :name) identity)) (u/vendor-items)))]
+    (is (= "stable" channel) "rex.scm follows the channel install.sh installs")
+    (is (re-matches #"\d+\.\d+\.\d+.*" current))
+    (is (re-matches #"[0-9a-f]{40}" commit))
+    (is (re-matches #"[0-9a-z]{52}" hash))))
+
+(deftest a-vendor-bump-checks-the-published-sha256-before-it-pins
+  (let [dir (fs/create-temp-dir)
+        file (str (fs/path dir "rex.scm"))
+        text (str "(define rex-version \"1.0.0\")\n(define rex-commit \"" a "\")\n#:hash \"" (apply str (repeat 52 "0")) "\"\n")
+        item (merge (u/vendor-pin text "rex") {:name "rex" :file file})
+        bytes "the artifact"
+        bump! (fn [sha256]
+                (with-redefs [u/in-repo identity
+                              u/vendor-release (fn [_] {:latest "1.0.1" :latest-commit b :url "u" :sha256 sha256})
+                              u/download! (fn [_ path] (spit path bytes))
+                              u/guix-hash (fn [_] (apply str (repeat 52 "1")))]
+                  (u/vendor-bump! item)))]
+    (spit file text)
+    (is (thrown-with-msg? Exception #"does not match" (bump! (apply str (repeat 64 "0")))))
+    (is (= text (slurp file)) "a mismatched download pins nothing")
+    (let [tmp (str (fs/path dir "x"))] (spit tmp bytes) (bump! (u/sha256-hex tmp)))
+    (is (= (str "(define rex-version \"1.0.1\")\n(define rex-commit \"" b "\")\n#:hash \"" (apply str (repeat 52 "1")) "\"\n")
+           (slurp file)))
+    (fs/delete-tree dir)))
+
 (deftest a-release-that-does-not-build-is-left-as-it-was-and-the-rest-go-on
   (let [file (str (fs/create-temp-file {:suffix ".scm"}))
         built (atom [])]

@@ -76,6 +76,8 @@
             (is (= "block.method" method))
             (is (= {:block_id "block:b" :method "process"} (select-keys payload [:block_id :method])))
             (is (= [:revive 0 "block:b" "varv" true] tag) "with no record, its process decides"))
+          (is (= "process" (:method (nth (first (second (m/rex-response model tag {:ok {:records [{:program "skal" :command ["skal"] :untrusted_reason "no_rule"}]}}))) 3)))
+              "Rex 1.0's record of the shell the block was made with is no program, so its process decides (T357)")
           (is (= "process" (:method (nth (first (second (m/rex-response model tag {:error "needs API revision 24 (revision_too_low)"}))) 3)))
               "a connection that may not read the records asks the process"))
         (is (nil? (some-> (m/revive model 0 "block:b" "varv" {:foreground {:pid 9 :name "pi"} :child {:pid 5 :name "bash"}} true) second first))

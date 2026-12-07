@@ -463,9 +463,9 @@
   2500)
 
 (defn revive
-  "After a restart Rex brings each block back as the account's login shell
-  (bash, from /etc/passwd), whatever shell and command it was made with,
-  running the program it held when that program reported how to resume it
+  "After a restart Rex brings each block back as the shell it was made with
+  (since Rex 1.0; before, the account's login shell, bash), without the command
+  it was made with, running the program it held when that program reported how to resume it
   (OSC 7577, desktop/configs/rex/init.lua). A startup tab left a bare shell
   gets its :command again, and any other bare pane the configured shell, once
   a second look CONFIRMED, revive-recheck-ms later, finds it still bare. Typing
@@ -516,10 +516,13 @@
 (defn revive-records
   "BLOCK's resume RECORDS: a program that reported runs there, so the pane
   stays; with none, or none to read (nil: Rex wants API revision 24 for
-  them), its process decides as at the first look."
+  them), its process decides as at the first look. Rex 1.0 also records the
+  shell a block was made with, such as skal, so that it comes back as that
+  shell; a record of a shell alone is no program (T357)."
   [m srv block window records]
-  (let [sid (get-in m [:servers srv :view :session])]
-    (if (or (seq (:records records)) (nil? sid))
+  (let [sid (get-in m [:servers srv :view :session])
+        programs (remove #(names/shells (:program %)) (:records records))]
+    (if (or (seq programs) (nil? sid))
       [m []]
       [m [[:rex srv "block.method" {:session_id sid :block_id block :method "process"} [:revive srv block window true]]]])))
 

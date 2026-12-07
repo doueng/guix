@@ -6,6 +6,7 @@
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str]))
 
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
@@ -529,6 +530,76 @@ that fails and go on, then throw naming the failures."
     (println (str "  " name " is updated by hand: read " changelog ", then bump it to " latest
                   " in " file " as its header comment says"))))
 
+(def vendor-packages
+  "Binaries pinned from a vendor's release list rather than GitHub (T357).
+:releases is the list's URL, which ends in the channel the package file's
+(define NAME-channel ...) names; :artifact the file this machine installs."
+  {"rex" {:file "modules/engstrand/packages/rex.scm"
+          :releases "https://blob.superlogical.com/api/releases/rex/"
+          :artifact "rex-linux-arm64.tar.gz"
+          :changelog "https://www.superlogical.com/rex/changelog"}})
+
+(defn vendor-pin
+  "The channel, version, commit and hash that package TEXT pins for NAME."
+  [text name]
+  (let [field #(second (re-find (re-pattern (str "\\(define " name "-" % " \"([^\"]+)\"\\)")) text))]
+    {:channel (field "channel") :current (field "version") :commit (field "commit")
+     :hash (second (re-find #"#:hash \"([0-9a-z]+)\"" text))}))
+
+(defn vendor-items []
+  (for [[name {:keys [file] :as entry}] (sort-by key vendor-packages)]
+    (merge {:name name} entry (vendor-pin (slurp (in-repo file)) name))))
+
+(defn vendor-release
+  "The newest release on ITEM's channel: its version, commit and artifact."
+  [{:keys [releases channel artifact]}]
+  (let [{:keys [version commit artifacts]} (http-json (str releases channel))
+        found (first (filter #(= artifact (:filename %)) artifacts))]
+    (when-not (and version found)
+      (throw (ex-info (str releases channel " lists no " artifact) {})))
+    {:latest version :latest-commit commit :url (:downloadUrl found) :sha256 (:sha256 found)}))
+
+(defn vendor-refresh [items]
+  (pmap #(merge % (select-keys (vendor-release %) [:latest])) items))
+
+(defn sha256-hex [file]
+  (let [digest (java.security.MessageDigest/getInstance "SHA-256")]
+    (apply str (map #(format "%02x" %) (.digest digest (fs/read-all-bytes file))))))
+
+(defn download! [url path] (io/copy (:body (http/get url {:as :stream})) (io/file path)))
+
+(defn guix-hash [path] (last (str/split-lines (sh guix "hash" path))))
+
+(defn vendor-bump!
+  "Download ITEM's newest artifact into an empty directory, check it against the
+sha256 its release list publishes, and pin its version, commit and Guix hash."
+  [{:keys [name file current commit hash] :as item}]
+  (let [{:keys [latest latest-commit url sha256]} (vendor-release item)
+        dir (fs/create-temp-dir {:prefix (str "updates-" name "-")})
+        path (str (fs/path dir "artifact"))
+        file (in-repo file)
+        text (slurp file)]
+    (try
+      (download! url path)
+      (when-not (= sha256 (sha256-hex path))
+        (throw (ex-info (str url " does not match the sha256 its release list publishes") {})))
+      (let [new-hash (guix-hash path)
+            swap (fn [t [from to]] (str/replace t (str "\"" from "\"") (str "\"" to "\"")))]
+        (spit file (reduce swap text [[current latest] [commit latest-commit] [hash new-hash]])))
+      (finally (fs/delete-tree dir)))))
+
+(defn vendor-apply! [items]
+  (doseq [{:keys [name file] :as item} items
+          :let [text (slurp (in-repo file))]]
+    (vendor-bump! item)
+    (let [{:keys [exit err]} (apply p/shell {:dir repo :continue true :out :string :err :string}
+                                    guix "build" "-L" "modules"
+                                    (concat (builder-flags)
+                                            ["-e" (str "(@ (engstrand packages " name ") " name ")")]))]
+      (when-not (zero? exit)
+        (spit (in-repo file) text)
+        (throw (ex-info (str name " does not build: " (build-failure err)) {}))))))
+
 (defn latest-add! [items]
   (doseq [{:keys [name current latest repo module variable]} items
           :let [form (str "(latest \"" name "\" \"" current "\" \"" placeholder-hash "\" \"" repo "\" "
@@ -560,9 +631,11 @@ that fails and go on, then throw naming the failures."
                :then #{"make prebuild" "make home" "make switch"}}
    "latest" {:items latest-items :refresh latest-refresh :apply! latest-apply!
               :then #{"make prebuild" "make home" "make switch"}}
-   "hand" {:items hand-items :refresh hand-refresh :apply! hand-apply!}})
+   "hand" {:items hand-items :refresh hand-refresh :apply! hand-apply!}
+   "vendor" {:items vendor-items :refresh vendor-refresh :apply! vendor-apply!
+             :then #{"make prebuild" "make home"}}})
 
-(def source-order ["channel" "guix" "github" "latest" "hand" "release" "upstream" "skills"
+(def source-order ["channel" "guix" "github" "latest" "hand" "vendor" "release" "upstream" "skills"
                    "flatpak" "pi"])
 
 (defn selected? [selectors {:keys [source name]}]

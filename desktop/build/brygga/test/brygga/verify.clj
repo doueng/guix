@@ -929,8 +929,9 @@
                        (spit (str (fs/path (:root s) ".bash_profile"))
                              "echo 'see https://example.com/shell and /tmp/stub-shell'\n" :append true)
                        nil)}
-   ;; startup.ts again on the startup session after a reboot: Rex brings its
-   ;; tabs back as bare bash, and no tab may show a typed exec line (T210).
+    ;; startup.ts again on the startup session after a reboot: Rex brings its
+    ;; tabs back as bare shells, the one each was made with since Rex 1.0 (skal)
+    ;; and bash before, and no tab may show a typed exec line (T210, T357).
    "restored" {:file "startup.ts"
                :restore true
                :setup (fn [s config]
@@ -948,8 +949,8 @@
                           (let [s2 (ts/start! {:root (:root s) :restore true :path-prepend (:path-prepend s)})
                                 sid (:session_id (wait-for 10000 #(session s2 "main")))
                                 fgs #(for [w (:windows (view s2 sid))] (foreground s2 sid (get-in w [:layers 0 :layout :block_id])))]
-                            (check! "restored spec: Rex brings the startup tabs back as bare bash"
-                                    (wait-for 10000 #(every? #{"bash"} (fgs))) (pr-str (fgs)))
+                            (check! "restored spec: Rex brings the startup tabs back as bare shells"
+                                    (wait-for 10000 #(every? #{"bash" "skal"} (fgs))) (pr-str (fgs)))
                             ;; No --session: the client finds main as its startup
                             ;; session, which is what revives its tabs.
                             {:session nil :server s2})))}
