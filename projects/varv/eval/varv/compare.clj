@@ -11,6 +11,8 @@
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
 (def desktop (str (fs/parent (fs/parent root))))
+;; SCI codemode lives in its own checkout (T355).
+(def pi-sci (or (sysenv/getenv "PI_SCI_DIR") (str (fs/home) "/projects/pi-sci")))
 (def default-model "deepseek/deepseek-v4.1-flash")
 (def model (or (sysenv/getenv "VARV_EVAL_MODEL") default-model))
 
@@ -59,12 +61,12 @@
   (into (sorted-map)
         (for [path (concat (fs/glob (fs/path root "src") "**.clj")
                            (fs/glob (fs/path root "eval") "**.clj")
-                           (fs/glob (fs/path desktop "build/pi-sci/src") "**.ts")
+                           (fs/glob (fs/path pi-sci "src") "**.ts")
                            [(fs/path root "bb.edn")
                             (fs/path desktop "configs/varv/init.clj")
                             (fs/path desktop "pi/agent/AGENTS.md")
                             (fs/path desktop "pi/agent/extensions/sci-codemode/index.ts")
-                            (fs/path desktop "build/pi-sci/dist/sci.js")]
+                            (fs/path pi-sci "dist/sci.js")]
                            (when-let [baseline (sysenv/getenv "VARV_EVAL_BASELINE_INIT")] [baseline]))
               :when (fs/regular-file? path)]
           [(str path)
@@ -279,7 +281,7 @@
             :price price :price-source "Pi's OpenRouter catalog, dollars per million tokens; list-cost uses it for every profile"
             :thinking (into {} (for [p selected] [p (thinking (profiles p))]))
             :profiles selected :attempts attempts :task-ids (mapv :id tasks)
-            :fixture-source "eval/varv/tasks.clj, four tasks adapted from desktop/build/pi-sci/eval/tasks.mjs"
+            :fixture-source "eval/varv/tasks.clj, four tasks adapted from pi-sci's eval/tasks.mjs"
             :sources sources
             :varv-init "production init with skills and poteto disabled"
             :baseline-init (sysenv/getenv "VARV_EVAL_BASELINE_INIT")
