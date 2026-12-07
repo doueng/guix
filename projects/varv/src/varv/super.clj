@@ -177,13 +177,15 @@
 
 (defn projects
   "The repositories Workers can start in, by name: policy :projects, with ~
-  expanded, then every other repository a Worker has used, named after its
-  folder, with that Worker's check. A listed project wins over a used one."
+  expanded, then every other repository a Worker has used and that still
+  exists, named after its folder, with that Worker's check. A listed project
+  wins over a used one. A used repository that was moved or removed drops out,
+  so its old name cannot bring back an empty repository at its old path."
   [c]
   (let [listed (into {} (for [[n p] (:projects (policy c))] [(name n) (update p :repo expand-home)]))
         listed-repos (set (map (comp str fs/normalize :repo) (vals listed)))
         used (->> (vals (:workers @(:state c)))
-                  (filter :repo)
+                  (filter #(some-> (:repo %) fs/exists?))
                   (sort-by (comp model/id-order :id))
                   (remove #(listed-repos (str (fs/normalize (:repo %)))))
                   (map (fn [w] [(str (fs/file-name (:repo w))) {:repo (:repo w) :check (:check w) :used true}]))
@@ -196,7 +198,9 @@
   its :repo and :check; an unknown name is refused with the known ones. Without
   one, the thread's last Worker brings its :repo, :check and :bench. Its
   :workflow is the default either way. A :repo that is a known project's
-  brings that project's :check. What ARGS name always wins."
+  brings that project's :check. What ARGS name always wins. A last Worker's
+  repo that no longer exists is refused rather than made anew, so a moved
+  project is named again instead of returning empty at its old path."
   [c {:keys [thread project] :as args}]
   (let [all (projects c)
         last-w (->> (vals (:workers @(:state c))) (filter #(= thread (:thread %))) (sort-by (comp model/id-order :id)) last)
@@ -206,6 +210,9 @@
                                 {:error :no-such-project :projects (vec (sort (keys all)))}))))
         from (cond p (select-keys p [:repo :check])
                    (and last-w (or (nil? (:repo args)) (= (:repo args) (:repo last-w)))) (select-keys last-w [:repo :check :bench]))
+        _ (when (and (not p) (not (:repo args)) (:repo from) (not (fs/exists? (:repo from))))
+            (throw (ex-info (str "thread " thread "'s last repo " (:repo from) " is gone; name a :project or :repo")
+                            {:error :no-such-repo :repo (:repo from)})))
         args (merge (select-keys last-w [:workflow]) from (dissoc args :project))
         known (when-let [r (:repo args)] (some #(when (= (str (fs/normalize r)) (str (fs/normalize (:repo %)))) %) (vals all)))]
     (cond-> args

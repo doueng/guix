@@ -361,7 +361,7 @@
   (let [tern ((requiring-resolve 'varv.tern-e2e/tern-bin))]
     (when-not tern
       (binding [*out* *err*]
-        (println "varv popup e2e: no Tern to test. Set VARV_TERN, put tern on PATH, or build it in ~/projects/editor."))
+        (println "varv popup e2e: no Tern to test. Set VARV_TERN, put tern on PATH, or build it in ~/projects/tern."))
       (System/exit 2))
     (let [root (str (fs/create-temp-dir {:prefix "varv-popup-e2e"}))]
       (apply p/exec {:env (merge (hermetic/env) (hermetic/dirs root) {inside-var root "VARV_TERN" tern}
