@@ -179,7 +179,7 @@
    :tool-description "Evaluate Clojure in the persistent babashka REPL. Returns printed output and the last value."
    :effort "medium"
    :deadline-ms 120000
-   :max-output-chars 8000
+   :max-output-chars 16000
    :rollover-at-tokens 350000
    ;; Read when the REPL (re)starts, so a change applies from the next restart.
    :repl-heap "256m"

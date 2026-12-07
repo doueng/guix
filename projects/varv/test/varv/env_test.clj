@@ -38,11 +38,14 @@
       (is (= ["File not found: sample.tx. Did you mean `sample.txt`?" "Cannot read binary file: image.png"]
              (:value (repl/call conn "(vec (for [f [\"sample.tx\" \"image.png\"]]
                                            (try (spit \"image.png\" \"x\") (read-lines f) (catch Exception e (ex-message e)))))" 10000))))
-      (is (= ["OLD not found in 'sample.txt'.\nEnsure the exact text matches including whitespace and line endings. Tried exact match, line-trimmed match, whitespace-normalized match, and indentation-flexible match."
-              "OLD matched 2 times in sample.txt:\n  Line 1: first\n  Line 2: second\n\nPass :all true to replace every occurrence, or include more surrounding context in OLD."]
-             (:value (repl/call conn "(do (spit \"sample.txt\" \"first\\nsecond\\n\")
-                                          (vec (for [old [\"third\" \"s\"]]
-                                                 (try (edit! \"sample.txt\" old \"x\") (catch Exception e (ex-message e))))))" 10000))))
+      (let [[not-found multi-match]
+            (:value (repl/call conn "(do (spit \"sample.txt\" \"first\\nsecond\\n\")
+                                         (vec (for [old [\"secnod\" \"s\"]]
+                                                (try (edit! \"sample.txt\" old \"x\") (catch Exception e (ex-message e))))))" 10000))]
+        (is (str/starts-with? not-found "OLD not found in 'sample.txt'.\nEnsure the exact text matches including whitespace and line endings. Tried exact match, line-trimmed match, whitespace-normalized match, and indentation-flexible match."))
+        (is (str/includes? not-found "Closest line (line 2): second") not-found)
+        (is (= "OLD matched 2 times in sample.txt:\n  Line 1: first\n  Line 2: second\n\nPass :all true to replace every occurrence, or include more surrounding context in OLD."
+               multi-match)))
       (is (= {:value ["Applied edit (matched via line-trimmed fallback — exact text not found; whitespace/indent tolerated) (+1 lines)\n--- a/sample.txt\n+++ b/sample.txt\n@@ -1,2 +1,3 @@\n first\n-second\n+changed\n+more\n"
                       "\ufefffirst\r\nchanged\r\nmore\r\n"]}
              (repl/call conn "(do (spit \"sample.txt\" \"\\ufefffirst\\r\\nsecond\\r\\n\")
@@ -108,20 +111,16 @@
                       "Not found: sample.tx. Did you mean `sample.txt`?"]}
              (repl/call conn "[(with-out-str (ls)) (with-out-str (ls \"**/*.txt\")) (try (ls \"sample.tx\") (catch Exception e (ex-message e)))]" 10000))
           "ls lists one level, a glob recursively, and suggests a near name")
-      (let [{[cat-msg grep-msg cd-msg confirmed argv piped off] :value :as r}
-            (repl/call conn (pr-str '(do (spit "sample.txt" "first\nchild (x)\n")
-                                         [(try (sh "cat sample.txt") (catch Exception e (ex-message e)))
-                                          (try ($ "grep -rn 'child\\|first' . | head -5; wc -l sample.txt") (catch Exception e (ex-message e)))
-                                          (try (sh "cd nested && sed -n '1,1p' child.txt") (catch Exception e (ex-message e)))
-                                          (:out (sh "cat sample.txt  # confirm"))
-                                          (:out (sh "cat" "sample.txt"))
-                                          (:out (sh "cat sample.txt | grep -c child"))
-                                          (do (reset! sh-guard false) (let [o (:out (sh "cat sample.txt"))] (reset! sh-guard true) o))])) 10000)]
-        (is (= "sh: use (read-lines \"sample.txt\") instead; the helpers cap output, number lines and need no quoting. Append # confirm to the command to run it in the shell anyway." cat-msg) (pr-str r))
-        (is (str/starts-with? (str grep-msg) "sh: use (grep \"child|first\" \".\") (ls \"sample.txt\") instead") "$ is guarded too, a batch gets one call per command, and BRE alternation becomes rg's")
-        (is (str/starts-with? (str cd-msg) "sh: use (read-lines \"nested/child.txt\" 1 1) instead") "a leading cd carries into the paths")
-        (is (= ["first\nchild (x)\n" "first\nchild (x)\n" "1\n" "first\nchild (x)\n"] [confirmed argv piped off])
-            "# confirm, the argv form, pipelines the helpers cannot replace, and a disabled guard all run"))
+      (is (= {:value ["abc" "ab\n[output truncated]" "" "bc" "" "first\nchild (x)\n"]}
+             (repl/call conn "[(clip \"abc\" 10) (clip \"abcd\" 2) (clip nil 5) (slice \"abcd\" 1 2) (slice \"ab\" 10 5)
+                               (:out (sh \"cat sample.txt\"))]" 10000))
+          "clip and slice never throw on short strings, and sh runs without a guard")
+      (is (= {:value ["1 match in 1 file\nsample.txt:2:child (x)\nstderr: not found (skipped): nope.txt\n"
+                      true true]}
+             (repl/call conn "[(with-out-str (grep \"child\" \"sample.txt\" \"nope.txt\"))
+                               (boolean (resolve 'pprint))
+                               (let [j (job \"sleep 30\")] (Thread/sleep 200) (boolean (:killed? (job-kill! j))))]" 10000))
+          "grep skips missing paths while searching existing ones, pprint is referred, and job-kill! stops a job")
       (finally (repl/kill! conn)))))
 
 (deftest instructions-load-from-the-repository-root-down-to-the-working-directory
