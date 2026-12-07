@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Measured kernel build time on guix-builder, why it rebuilds, and ccache vs config trimming, load limit, out-of-tree modules and a bigger builder">
+<meta name="varv-doc" content="T366">
+<title>Faster kernel builds on guix-builder</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Faster kernel builds on guix-builder</h1>
+
+<p class=sub>T366 · W509 · measured on guix-builder (Hetzner CAX21: 4 Neoverse-N1 vCPUs, 7.5 GB RAM, one virtual disk) on 7–8 December 2026. Tags: <span class='tag measured'>measured</span> <span class='tag inferred'>inferred</span> <span class='tag guess'>guess</span>.</p>
+
+<h2>Answer</h2>
+<div class='card good'>
+<p><b>Goal:</b> make your own Asahi kernel build much faster on guix-builder.</p>
+<p><b>Short answer:</b> ccache is not the best first move. It doesn't make a clean build faster, and it only helps rebuilds where most objects are unchanged. Three cheap changes that keep the build pure come first, plus one structural change:</p>
+<ol>
+<li><b>Stop rebuilding for nothing.</b> Strip comment and blank lines from <code>kernel.config</code> before embedding it. The build that ran from 21:11 to 22:44 on 7 December came from a comment-only edit. That was 91 minutes of build phase for a byte-identical config.</li>
+<li><b>Use all 4 cores.</b> Guix's <code>gnu-build-system</code> runs <code>make -j 4 --max-load=4</code>. On this VM that keeps only about 2 compilers running, and the CPU sat about 50% idle during the kernel build. Without the load limit, the same compile took 235 s instead of 296 s (ABAB, 2 runs each), and a full clean build took 66.8 min instead of the usual 76–92 min.</li>
+<li><b>Build less.</b> The config is the generic arm64 <code>defconfig</code>, with 55 SoC families and 1766 modules. The laptop loads 115 of them. Keeping only loaded modules (<code>localmodconfig</code>) cut a clean build to <b>31.5 min</b>. A curated trim that also drops other vendors' SoCs and built-in drivers would cut more.</li>
+<li><b>Move modules you tweak out of the kernel derivation.</b> vkms built as an out-of-tree module takes about 8 s. The repo's ANE module, packaged the same way, has a 3.5 s build phase. As <code>CONFIG_DRM_VKMS=m</code> in kernel.config, every vkms tweak cost a full kernel build.</li>
+</ol>
+<p>Together, items 2 and 3 bring a full rebuild from about <b>91 min to 31.5 min</b> <span class='tag measured'>measured</span> (E6), and a curated trim of built-in drivers should go lower, with no impurity. A CAX31 (8 vCPU, 20.99 EUR/month net against 10.49 now) roughly halves what is left. For a fast edit-compile loop while you iterate on config, use an incremental <code>make</code> tree on the builder outside Guix. There, a one-line module change took 11 min, and Guix makes the final build. ccache in the daemon sandbox is possible (<code>guix-daemon --chroot-directory</code>, the way Nix does it with <code>extra-sandbox-paths</code>), but it is a shared writable input to every build. It slowed a cold build by about 2× CPU, and at best it brought a rebuild down to 14–33 min.</p>
+</div>
+
+<h2>Today's build, measured</h2>
+<div class=table><table>
+<tr><th>What</th><th>Number</th><th>Source</th></tr>
+<tr><td>Build phase, 5 full kernel builds, 6–7 Dec</td><td>4561, 5283, 5442, 5468, 5547 s. Median <b>5442 s (91 min)</b>, spread 76–92 min. Unpack, configure and install add about 2 min. <span class='tag measured'>measured</span></td><td class=cite>zcat /var/log/guix/drvs/*/…-linux-asahi-7.3.7-1.drv.gz | grep '^phase'</td></tr>
+<tr><td>Cores used during the compile</td><td><code>make -j 4 --max-load=4</code>. vmstat over 65 s showed us+sy ≈ 50%, idle ≈ 50%, iowait 0, steal 0. 60 one-second samples showed 2 cc1 at a time (3 at most). The <code>/proc/loadavg</code> runnable count sat at 4–5. <span class='tag measured'>measured</span></td><td class=cite>ps, vmstat -w 5, /proc/pressure/* on guix-builder, 22:00 7 Dec</td></tr>
+<tr><td>Why only 2</td><td>GNU make 4.x reads the instantaneous runnable count for <code>-l</code>. cc1, as, sh and make each count, so with a limit of 4 a new job seldom starts once 2–3 compilers run. <code>--max-load</code> comes from guix/build/gnu-build-system.scm line 391 and is set to the core count. <span class='tag inferred'>inferred</span>: the mechanism is from make's behaviour, and the effect is measured in the A/B below.</td><td class=cite>/home/engstrand/.config/guix/current/share/guile/site/3.0/guix/build/gnu-build-system.scm line 391</td></tr>
+<tr><td>IO and memory</td><td>No IO wait, IO pressure 0, memory pressure 0, 6 GB available. Disk and RAM are not the limiter, so tmpfs would not help. <span class='tag measured'>measured</span></td><td class=cite>/proc/pressure/{io,memory}, vmstat</td></tr>
+<tr><td>Config size</td><td>3454 <code>=y</code>, 1766 <code>=m</code>, 55 <code>ARCH_*</code> SoC families. 12 413 objects and 1926 <code>.ko</code>. The build tree is 11 GB with debug info. DEBUG_INFO, BTF and BTF_MODULES are on (Guix defaults), LTO is off (<code>CONFIG_LTO_NONE=y</code>) and C is built with gcc 14. <span class='tag measured'>measured</span></td><td class=cite>/root/kbench/config-8ywy on guix-builder; find in the bench tree</td></tr>
+<tr><td>Modules the laptop uses</td><td>115 loaded of 1926 installed (6%). <span class='tag measured'>measured</span></td><td class=cite>lsmod; find /run/booted-system/kernel/lib/modules</td></tr>
+<tr><td>Compiler</td><td>The recipe sets <code>CC=clang</code> in the environment, but Kbuild's own <code>CC = gcc</code> wins, so C is compiled by gcc 14.3 and clang only serves bindgen. <span class='tag measured'>measured</span> (cc1 from gcc-14.3.0 in ps, <code>CONFIG_CC_IS_GCC=y</code>)</td><td class=cite>/home/engstrand/guix/modules/engstrand/asahi/kernel.scm line 69</td></tr>
+<tr><td>Each kernel rebuild also rebuilds</td><td>linux-asahi-module-builder: build phase 186–192 s (3 runs), about 5 min in total. <span class='tag measured'>measured</span></td><td class=cite>/var/log/guix/drvs/*/…module-builder-7.3.7-1.drv.gz</td></tr>
+</table></div>
+
+<h2>How often it rebuilds, and why</h2>
+<p>All five kernel derivations differ only in the builder script, which embeds <code>kernel.config</code>. The channels are pinned in /home/engstrand/guix/channels.scm, so a toolchain change only comes with a deliberate bump. Diffing the CONFIG lines of consecutive builder scripts <span class='tag measured'>measured</span>:</p>
+<div class=table><table>
+<tr><th>Build (start, UTC)</th><th>What changed from the previous one</th><th>Build phase</th></tr>
+<tr><td>mk7q… 6 Dec 12:05</td><td>7.3.7-1 bump plus T332 tuning (the oldest kept)</td><td>5283 s</td></tr>
+<tr><td>415h… 6 Dec 20:33</td><td>NO_HZ_FULL→NO_HZ_IDLE, FQ, FQ_CODEL=y, BBR</td><td>5547 s</td></tr>
+<tr><td>j142… 6 Dec 22:15</td><td>+DEFAULT_BBR, DEFAULT_FQ, NET_SCH_DEFAULT</td><td>4561 s</td></tr>
+<tr><td>9hxv… 7 Dec 16:39</td><td>+DRM_VKMS=m (one module)</td><td>5468 s</td></tr>
+<tr><td>8ywy… 7 Dec 21:11</td><td><b>comment text only</b> ("set in /etc/modprobe.d/vkms.conf" → "set as kernel arguments")</td><td>5442 s</td></tr>
+</table></div>
+<p>So five builds in about 33 hours, roughly 7.5 builder-hours, all from config edits. One of them changed nothing. Two (VKMS, the BBR defaults) touched only a module or a default, and an out-of-tree module or an incremental tree would turn those into seconds or minutes. Note that any config change rebuilds the whole kernel in Guix: <code>.config</code> is part of the derivation, and the build starts from a fresh tree.</p>
+<p>For 9hxv and mk7q, the time from the log's creation to its last write (4.1 h and 3.4 h) is well beyond the phases' sum (about 1.5 h). I did not trace this. <span class='tag guess'>guess</span>: an earlier attempt of the same derivation created the log file.</p>
+
+<h2>Prototypes on guix-builder</h2>
+<p>All runs used the exact toolchain store paths from the kernel derivation, the same source (<code>…-linux-source-asahi-7.3.7-1-checkout</code>), and the <code>.config</code> that Guix generated, outside the daemon in /var/tmp/kb/tree. Each run is a single run unless noted. A watcher paused the bench whenever the laptop offloaded, and those pauses are subtracted (203 s in E1, 171 s in E6). The first 6 min of E1 overlapped a module-builder build. The decision I set beforehand: an option is worth it if it saves more than about 10% of 90 min. The one repeated A/B had a run-to-run spread of 4–34 s.</p>
+<div class=table><table>
+<tr><th>#</th><th>Run</th><th>Wall</th><th>Cores busy</th><th>Notes</th></tr>
+<tr><td>—</td><td>Guix today: clean, <code>-j4 --max-load=4</code></td><td><b>91 min</b> (median of 5)</td><td>≈2</td><td>build phase only</td></tr>
+<tr><td>E9</td><td>clean, <code>-j4</code>, no load limit, no ccache</td><td><b>66.8 min</b></td><td>3.8</td><td>1 run, no pauses, nothing else building. 1.36× against the Guix median</td></tr>
+<tr><td>E4</td><td>drivers/net/ethernet (461 files), with/without <code>--max-load=4</code>, ABAB</td><td>313, 279 s vs <b>237, 233 s</b></td><td>3.1–3.3 vs 3.9</td><td>1.26× on a subset that is all compile</td></tr>
+<tr><td>E6</td><td>clean, <code>localmodconfig</code> from the laptop's lsmod, <code>-j4</code>, no ccache</td><td><b>31.5 min</b> (1888 s)</td><td>3.3</td><td>3241 =y, 125 =m, 125 .ko</td></tr>
+<tr><td>E1</td><td>clean, <code>-j4</code>, <code>CC='ccache gcc'</code>, cold cache</td><td>94.7 min</td><td>3.7</td><td>11 739 misses. Each miss also runs the preprocessor, so a cold cache costs about as much as the 2 extra cores give</td></tr>
+<tr><td>E3</td><td>fresh tree at the same path, warm cache, config already cached</td><td><b>14.0 min</b></td><td>2.8</td><td>99.99% direct hits. What remains is linking, modpost and 1926 × BTF (pahole)</td></tr>
+<tr><td>E2b-1</td><td>every file recompiled with a warm cache after a one-module config change (hits through preprocessed mode)</td><td>32.6 min</td><td>3.5</td><td>the closest proxy for "Guix + ccache after a one-line module change" <span class='tag inferred'>inferred</span></td></tr>
+<tr><td>E2a</td><td>incremental tree, one-line module change (VKMS off)</td><td><b>11.1 min</b></td><td>2.4</td><td>10 Rust and few C recompiles, then 1569 module relinks plus 1565 BTF. IKCONFIG embeds .config, so vmlinux relinks and every module's BTF is regenerated</td></tr>
+<tr><td>E2b-2</td><td>incremental tree, NO_HZ_IDLE→NO_HZ_FULL (built-in, core headers)</td><td>88.2 min</td><td>3.8</td><td>nearly everything recompiles, and neither ccache nor incremental make helps</td></tr>
+<tr><td>E5</td><td>vkms alone, <code>make M=drivers/gpu/drm/vkms</code></td><td><b>8 s</b></td><td>—</td><td>12 C files, link and BTF. The repo's ANE out-of-tree module has a 3.5 s build phase in Guix (3 runs)</td></tr>
+<tr><td>E8</td><td>subset with DEBUG_INFO off</td><td>275 s vs 235 s</td><td>3.3</td><td>includes a prepare rerun, single run, so no compile gain shown. The likely saving is BTF and linking, which was not measured</td></tr>
+<tr><td>E7</td><td>clang instead of gcc, subset</td><td>305, 302 s vs gcc 237, 233 s</td><td></td><td>clang 19 as <code>CC=clang</code> with GNU binutils, 2 runs each. About 29% slower</td></tr>
+</table></div>
+<p><b>Why not 2× from 4 cores?</b> Two limits remain after the load limit goes. First, the tail stage (modpost, then link and pahole BTF for each of 1926 modules, plus vmlinux BTF) ran at only 2.4–2.8 cores in E2a and E3 and takes 11–14 min regardless of compile caching. Second, the VM's 4 vCPUs are simply slow: per core, Neoverse-N1 at 2 GHz is well behind the M1 <span class='tag guess'>guess</span>. Fewer modules shrinks both stages, which is why trimming beats caching here.</p>
+
+<h2>Options compared</h2>
+<div class=table><table>
+<tr><th>Option</th><th>Gain</th><th>Purity</th><th>Effort and risk</th></tr>
+<tr><td><b>Strip comments from kernel.config before embedding</b></td><td>Avoids whole rebuilds (1 of 5 recent ones) <span class='tag measured'>measured</span></td><td>pure</td><td>About 5 lines in kernel.scm. Keep <code># CONFIG_X is not set</code> lines, which carry meaning. Changing the scheme causes one more rebuild.</td></tr>
+<tr><td><b>Lift <code>--max-load</code></b> (add <code>"-l"</code> with no number to <code>#:make-flags</code>, or replace the build phase)</td><td>1.36× (91 → 66.8 min) full, 1.26× compile subset <span class='tag measured'>measured</span></td><td>pure (same inputs and output)</td><td>One line. With <code>--max-jobs=1</code> on the builder nothing else competes, so a load cap is not needed.</td></tr>
+<tr><td><b>Trim the config</b></td><td>91 → 31.5 min with localmodconfig <span class='tag measured'>measured</span> (and without the max-load cap). A curated trim also drops non-Apple <code>ARCH_*</code> and their built-in drivers for more.</td><td>pure</td><td>The risk is a missing driver: USB devices, filesystems and netfilter modules you load later. Better to start from Asahi's own config (Fedora Asahi Remix's) or localmodconfig plus a list of extras, and review it as in T332. Then <code>make verify</code> plus a boot.</td></tr>
+<tr><td><b>vkms (and other test-only modules) as out-of-tree packages</b></td><td>A vkms tweak goes from 91 min to seconds <span class='tag measured'>measured</span> (8 s; ANE 3.5 s)</td><td>pure (<code>linux-module-build-system</code>, <code>kernel-loadable-modules</code>, like linux-asahi-ane)</td><td>The base kernel must keep vkms's dependencies (DRM_KMS_HELPER, DRM_GEM_SHMEM_HELPER and so on) built in or as modules. Module-builder is rebuilt only when the kernel changes.</td></tr>
+<tr><td>Bigger builder (CAX31, 8 vCPU / 16 GB)</td><td>About 1.7–2× on what remains <span class='tag inferred'>inferred</span> (compile and the tail stage both parallelise)</td><td>pure</td><td>+10.50 EUR/month net (prices from docs/remote-builder-plan.html). Rescale with the server off.</td></tr>
+<tr><td>Incremental <code>make O=</code> tree on the builder, for the dev loop</td><td>A one-line module change 11 min, a built-in core change still 88 min <span class='tag measured'>measured</span></td><td>outside Guix. A result you boot from it is not reproducible from the repo.</td><td>Fine for trying configs. Keep the Guix build as the one you boot. Packaging the tree's output as a Guix package (copy-build-system) works but loses provenance, so I would not boot it routinely.</td></tr>
+<tr><td>ccache in the daemon (<code>--chroot-directory=/var/cache/ccache</code> plus <code>CCACHE_DIR</code> set in a phase)</td><td>A cold build costs more CPU (E1). Warm: 14 min (no effective change) to about 33 min (one-module change) <span class='tag measured'>measured</span>/<span class='tag inferred'>inferred</span>. A core header change gets nothing.</td><td>impure: a writable, shared, persistent input outside the store, invisible to the derivation hash</td><td>See the next section. Disk use: 1.6–2.9 GB of cache, on a disk that is 80–91% full.</td></tr>
+<tr><td>sccache</td><td>Like ccache for C. For Rust, it caches cargo-style rustc calls, and Kbuild's direct rustc calls are probably not cacheable <span class='tag guess'>guess</span>. Rust is a small share here (10 RUSTC in E2a).</td><td>same as ccache</td><td>Not packaged in Guix as far as I know <span class='tag guess'>guess</span>. No advantage over ccache here.</td></tr>
+<tr><td>distcc / icecc</td><td>The only other aarch64 machine is the laptop, which offload exists to spare</td><td>needs network inside the build. Guix's chroot has none, so it would need a non-chroot build hook.</td><td>Not worth it.</td></tr>
+<tr><td>clang instead of gcc</td><td>None: clang was about 1.29× <i>slower</i> on the subset <span class='tag measured'>measured</span>, 2 runs each</td><td>pure</td><td>Needs <code>LLVM=1</code> with lld in the inputs, or <code>CC=clang</code> with binutils. LTO is already off, and ThinLTO would only make builds slower.</td></tr>
+<tr><td>tmpfs build dir</td><td>none expected: iowait 0, IO pressure 0 <span class='tag measured'>measured</span></td><td>pure</td><td>The 11 GB tree does not fit in 7.5 GB RAM anyway.</td></tr>
+<tr><td>Debug info / BTF off</td><td>Saves pahole for each of 1926 modules plus vmlinux BTF in the tail stage, not measured. No compile gain shown (E8).</td><td>pure</td><td>Loses BTF for bpftrace and CO-RE tools. Worth considering only if you never use BPF tools on the laptop. T361 added perf and drm-info, which don't need BTF.</td></tr>
+</table></div>
+
+<h2>ccache and Guix's model</h2>
+<p>A Guix build runs in a chroot as a throwaway <code>guixbuilderNN</code> user. It has no network, and its only inputs are store items named in the derivation. ccache needs exactly what that model forbids: state that persists between builds and that no derivation names. Making it work takes three things:</p>
+<ol>
+<li>Expose a cache directory to every build: <code>guix-daemon --chroot-directory=/var/cache/ccache</code> (in builder.scm's <code>extra-options</code>), group <code>guixbuild</code>, mode 2770, and <code>CCACHE_UMASK=007</code>.</li>
+<li>Have the kernel package wrap gcc with ccache and set <code>CCACHE_DIR</code> in a phase. Those inputs then become part of the derivation, so this costs one rebuild.</li>
+<li>Keep the build path fixed. Guix always builds under <code>/tmp/guix-build-linux-asahi-…drv-0</code>, which is what lets a cache with debug info get hits at all (E3 got 99.99%).</li>
+</ol>
+<p>This is the same thing Nix does. The NixOS module <code>programs.ccache</code> creates <code>/var/cache/ccache</code> owned by group <code>nixbld</code>, swaps a package's stdenv for <code>ccacheStdenv</code> (a cc wrapper that exports <code>CCACHE_DIR</code> and <code>CCACHE_UMASK=007</code>), and you add the directory to <code>nix.settings.extra-sandbox-paths</code> yourself <span class='tag measured'>measured</span> (nixos/modules/programs/ccache.nix and pkgs/by-name/cc/ccache/package.nix on nixpkgs master). Nix treats this as an opt-in impurity for local development, not something Hydra uses <span class='tag inferred'>inferred</span>.</p>
+<div class='card warn'><p><b>What you give up</b></p><ul>
+<li><b>Cache poisoning.</b> Every build on the builder can write to the cache, including any package's <code>check</code> phase or any offloaded derivation. A wrong object stored under a hash that later hits ends up in your kernel, and the derivation hash cannot tell. ccache's own bugs (missing a hashed input) have the same effect.</li>
+<li><b>Hidden input.</b> The output should be bit-identical with or without the cache. <code>guix build --check</code> without the cache can verify that, but nothing forces it. <code>guix challenge</code> against another builder would catch a difference only if one existed.</li>
+<li><b>Daemon-wide setting.</b> <code>--chroot-directory</code> applies to every build on guix-builder, not just the kernel.</li>
+<li><b>Small win.</b> A cold build does not get faster, and with this config the common case (a one-module edit) still costs about 33 min for every file's preprocessing, plus the 11–14 min tail stage.</li>
+</ul></div>
+<p>The Guix project's position, as I recall it from guix-devel discussions, is that a cache inside the sandbox defeats the point, and the usual suggestions are offloading, substitutes and bigger machines <span class='tag guess'>guess</span>. I did not re-find the threads for this doc.</p>
+
+<h2>Recommendation, in order</h2>
+<ol>
+<li>kernel.scm: strip comments and blank lines from the embedded config, and add <code>"-l"</code> to make-flags so the load limit is lifted (or override the build phase without <code>--max-load</code>). Pure, and small to review. Expect about 66.8 min for a clean build.</li>
+<li>Split vkms into an out-of-tree module package next to linux-asahi-ane, so segel's DRM test tweaks never touch the kernel derivation.</li>
+<li>Trim the config: drop non-Apple SoCs and unneeded subsystems, review against the laptop's lsmod plus what you plug in, and boot-test. Expect roughly 25–30 min clean <span class='tag inferred'>inferred</span> from E6 plus the built-in trim.</li>
+<li>If that is still too slow: rescale to CAX31 (about +10.50 EUR/month) before reaching for ccache.</li>
+<li>For config experiments: an incremental tree on the builder (the bench scripts in /root/kbench show the exact environment), then one Guix build of the winner.</li>
+</ol>
+
+<h2>Evidence</h2>
+<ul>
+<li>Bench scripts and raw output on guix-builder: /root/kbench/run.sh, /root/kbench/run2.sh, /root/kbench/watch.sh, /root/kbench/res/results, /root/kbench/res/*.out, /root/kbench/res/e1_ccache.txt and e3_ccache.txt, /root/kbench/pauses.log, and the generated config /root/kbench/config-8ywy.</li>
+<li>Guix build logs: /var/log/guix/drvs/{mk,41,j1,9h,8y}/…-linux-asahi-7.3.7-1.drv.gz on guix-builder.</li>
+<li>Recipe: /home/engstrand/guix/modules/engstrand/asahi/kernel.scm. Config fragment: /home/engstrand/guix/modules/engstrand/asahi/kernel.config. Daemon options: /home/engstrand/guix/modules/engstrand/system/builder.scm line 172.</li>
+<li>Copies of the results are in /home/engstrand/.local/state/bbh/workflows/20261207-215809-362-investigation/evidence.</li>
+</ul>
+
+</main></body></html>
