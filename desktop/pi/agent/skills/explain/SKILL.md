@@ -1,6 +1,6 @@
 ---
 name: explain
-description: Explain a tool, system or idea from the ground up, in plain English, as a Tufte-style HTML page. Use when the person asks to explain something, asks how X works or what X really is, wants it from the ground up or bottom up, or says they never quite got it.
+description: Explain a tool, system or idea from the ground up in plain English as a Tufte-style HTML page. Use when asked how X works, what X really is, or for a bottom-up guide.
 ---
 
 # Explain from the ground up

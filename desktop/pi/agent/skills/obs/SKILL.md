@@ -1,6 +1,6 @@
 ---
 name: obs
-description: "Answer what happened on this laptop from its metrics, logs and spans with the obs CLI: which processes used memory or CPU today and when they peaked, available memory, swap, battery, power and temperature over time, every log (Home Shepherd services, segel, Rex, Chrome, varv jobs, system logs) read in place, varv super's event log, and how long Router turns, sandbox calls, Workers, make switch and refresh, and brygga keys took. Use when the person asks what used memory, why something was slow, what a service logged, whether the machine was hot or swapping, or how long a step took, and before guessing at a cause you can measure."
+description: "Query laptop metrics, logs and spans with obs: memory, CPU, swap, battery, temp, service/segel/Rex/Chrome/varv logs and durations. Use before guessing at a measurable cause."
 ---
 
 # Observability with obs

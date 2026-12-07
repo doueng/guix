@@ -125,6 +125,16 @@
   (is (= [[:p [:a {:href "https://a.example/b" :target "_blank" :rel "noopener noreferrer"} "b"]]]
          (md/render "[b](https://a.example/b)"))))
 
+(deftest markdown-strips-trailing-sentence-punctuation-from-bare-urls
+  (is (= [[:p "See "
+           [:a {:href "https://a.example/b" :target "_blank" :rel "noopener noreferrer"} "https://a.example/b"]
+           "."]]
+         (md/render "See https://a.example/b.")))
+  (is (= [[:p "Try "
+           [:a {:href "https://a.example/b?x=1" :target "_blank" :rel "noopener noreferrer"} "https://a.example/b?x=1"]
+           "," " then check!"]]
+         (md/render "Try https://a.example/b?x=1, then check!"))))
+
 (defn- docs-site
   "A site whose only doc root is <base>/docs, with a tagged page outside it."
   []

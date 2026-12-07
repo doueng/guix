@@ -1,6 +1,6 @@
 ---
 name: agentic-pbt
-description: Improve the generators of a property-based test suite in rounds, Ephyra style, with the harness in desktop/build/pbt (test.check under babashka). Each round rewrites only the generator file, is judged by branch coverage and state-transition counts under a fixed seed set and trial budget, and is recorded in a ledger. Use when asked to explore more of a property suite, raise its coverage, hunt bugs with generators, add a suite to the harness, or replay Quint traces against the real code. Not for writing or changing properties.
+description: Optimize test.check generators in rounds with desktop/build/pbt (coverage, bug hunting, adding suites, replaying Quint traces). Not for writing or changing properties.
 ---
 
 # Agentic generator optimisation

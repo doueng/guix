@@ -1,6 +1,6 @@
 ---
 name: rexmux
-description: "Read and drive the person's Rex terminal sessions with rexctl: list sessions, tabs and panes, read a pane's screen or scrollback, type text or keys, split or open panes, run commands and read their output, watch for output or an agent's status, snapshot every pane, and run the brygga window's M-x commands. Use when the person mentions Rex, rexmux, brygga or a Rex pane, tab or session, or asks you to look at or act in their terminal, which runs Rex, and to test a terminal program end to end (Tern, cljsh, skal, a TUI or shell) in a throwaway Rex server instead of wtype or fixed sleeps."
+description: "Drive Rex sessions/panes/brygga via rexctl, or e2e-test TUIs/shells (Tern, cljsh, skal) in a throwaway Rex server (rex-sandbox) instead of wtype or sleeps."
 ---
 
 # Rex panes with rexctl

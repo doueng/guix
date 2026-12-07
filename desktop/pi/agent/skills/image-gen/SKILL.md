@@ -1,6 +1,6 @@
 ---
 name: image-gen
-description: "Generate, edit, inpaint and vary images with varv.image on the person's ChatGPT subscription, saved with their prompt and parameters and shown in the phone's Docs, view and Emacs. Use when the person asks for an image, illustration, icon, mockup or photo edit, or when a doc or explainer would be clearer with a generated picture. Not for screenshots (shot) or diagrams you can draw as inline SVG."
+description: "Generate, edit, inpaint and vary images via varv.image (ChatGPT subscription). Use for illustrations, icons, mockups or photo edits; not screenshots (shot) or inline SVGs."
 ---
 
 # Images with varv.image
