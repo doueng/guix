@@ -125,8 +125,12 @@
       (let [buffer (open! {:repo (:repo w) :workspace workspace :thread (:thread w) :title (:title t) :model (:model w)
                            :conversation (fs/file-name conversation) :token token :wf-run wf-run})]
         (when (= :starting (get-in @state [:workers (:id w) :state]))
-          (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!
-                               :args {:started-at (System/currentTimeMillis) :worker (:id w) :conversation (fs/file-name conversation) :wf-run wf-run :workspace workspace :buffer buffer}}))))))
+          (let [wf-brief (try (str/trim (workflow/format-status (workflow/status wf-run) :full? true))
+                              (catch Exception _ nil))]
+            (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!
+                                 :args (cond-> {:started-at (System/currentTimeMillis) :worker (:id w) :conversation (fs/file-name conversation)
+                                                :wf-run wf-run :workspace workspace :buffer buffer}
+                                         (seq wf-brief) (assoc :wf-brief wf-brief))})))))))
 
 (defn- launch!
   "The side effects that make Worker W a process, then the commit that records

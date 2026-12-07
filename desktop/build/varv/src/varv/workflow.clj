@@ -389,7 +389,7 @@
                    "Evidence directory: " (evidence-dir id) "\n\n"
                    (when-let [ps (seq (get-in wf [:phases phase :principles]))]
                      (str "Judge against these principles too:\n\n" (principles-text ps) "\n\n"))
-                   "Read the evidence and the repo as needed. Fail only for a problem you can show: a command you ran and its output, or a quoted line of the evidence or the repo that breaks the criteria. "
+                   "Read the evidence and the repo as needed. Fail only for a blocking problem you can show: a command you ran and its output, or a quoted line of the evidence or the repo that breaks the criteria. Mention non-blocking nits or suggestions without failing the review. "
                    "Finish with one line, VERDICT: pass or VERDICT: fail, then a short reason that names that proof.")
         s (session/new-session {:dir dir :init nil :cwd (:cwd st)
                                 :model (review-model model)
@@ -540,10 +540,16 @@
         (println (str "principles: " (str/join ", " (map #(str % " (" (principle-file %) ")") ps)))))))
   (println (str "evidence: " (:evidence st))))
 
+(defn format-status
+  "String representation of run ST, as `wf status` prints it. FULL? includes the
+  full text of the current phase's principles."
+  [st & {:keys [full?]}]
+  (with-out-str (print-status st :full? full?)))
+
 (def ^:private usage
   "usage:
   wf start <workflow> [--task T] [--repro CMD] [--check CMD] [--bench CMD] [--cwd DIR]
-  wf status [RUN] [--json]
+  wf status [RUN] [--json] [--full]
   wf attest [RUN] --claim TEXT
   wf set [RUN] [--repro CMD] [--check CMD] [--bench CMD]   replace run commands; the next attest uses them
   wf abandon [RUN] [--reason T]         retire a run so it is no longer the default
@@ -562,7 +568,8 @@ RUN defaults to $WF_RUN, else the newest run started for this directory or one c
 
 (defn -main [& argv]
   (let [json? (boolean (some #{"--json"} argv))
-        argv (remove #{"--json"} argv)
+        full? (boolean (some #{"--full"} argv))
+        argv (remove #{"--json" "--full"} argv)
         [cmd & more] argv
         {:keys [pos flags]} (parse-args more)
         run-id (fn [] (or (first pos) (default-id) (throw (ex-info "no runs for this directory; pass RUN or set WF_RUN" {}))))]
@@ -574,7 +581,7 @@ RUN defaults to $WF_RUN, else the newest run started for this directory or one c
                                 :full? true))
         "status" (if json?
                     (println (json/generate-string (status-json (status (run-id)))))
-                    (print-status (status (run-id))))
+                    (print-status (status (run-id)) :full? full?))
         "attest" (let [id (run-id)
                          before (:phase (status id))]
                      (print-attest (attest! id (or (:claim flags)

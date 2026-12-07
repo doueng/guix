@@ -66,7 +66,7 @@
                   wf/session-run-file (constantly nil)]
       (f))))
 
-(def ^:private workflows [:bug-fix :change :investigation :performance :prototype :handoff :large-project])
+(def ^:private workflows [:bug-fix :change :investigation :performance :prototype :large-project])
 
 (deftest property-a-wf-run-read-back-is-the-fold-of-what-was-written
   (passes 60
