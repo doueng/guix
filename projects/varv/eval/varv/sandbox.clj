@@ -29,6 +29,14 @@ done
 for p in .ssh .gnupg .password-store .config/gh; do
   if [ -d \"$home/$p\" ]; then mount -t tmpfs none \"$home/$p\"; fi
 done
+# Hide real conversation and workflow history so replays cannot peek at later sessions.
+for p in .local/share/varv/conversations .local/share/bbh/conversations .local/state/varv/workflows .local/state/bbh/workflows; do
+  if [ -d \"$home/$p\" ]; then
+    d=\"$s/clean/$(echo \"$p\" | tr / _)\"
+    mkdir -p \"$d\"
+    mount --bind \"$d\" \"$home/$p\"
+  fi
+done
 for p in .git-credentials .netrc; do
   if [ -f \"$home/$p\" ]; then mount --bind /dev/null \"$home/$p\"; fi
 done
@@ -143,7 +151,12 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
     (try
       (session/start-repl! s)
       (let [end (session/prompt! s prompt)
-            f (fs/file out "conversation" "claude-session")]
+            f (fs/file out "conversation" "claude-session")
+            wf-j (when run
+                   (some #(let [jf (fs/file (System/getProperty "user.home") ".local/state" % "workflows" run "journal.edn")]
+                            (when (fs/exists? jf) jf))
+                         ["varv" "bbh"]))]
+        (when wf-j (fs/copy wf-j (fs/file out "wf-journal.edn") {:replace-existing true}))
         (spit (str out "/result.edn") (pr-str {:end end :run run :claude-session (when (fs/exists? f) (str/trim (slurp f)))})))
       (finally (session/close! s) (.close server)))))
 

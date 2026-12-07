@@ -65,7 +65,7 @@
 
 (def helper-class
   "Which file operation each helper does."
-  '{read-lines :read slurp :read grep :search ls :list fs/glob :list fs/list-dir :list edit! :edit spit :edit})
+  '{read-lines :read slurp :read grep :search ls :list fs/glob :list fs/list-dir :list edit! :edit write! :edit spit :edit})
 
 (defn- helper-calls [code]
   (keep #(when (seq? %) (helper-class (first %))) (mapcat #(tree-seq coll? seq %) (forms code))))
@@ -130,4 +130,4 @@
 (defn tools!
   "Print the tool-use report for the traces under ROOTS, default the real conversations and eval runs."
   [& roots]
-  (println (report (map summarize (traces/find-traces (or (seq roots) traces/default-roots))))))
+  (println (report (map summarize (traces/find-traces (or (seq roots) (traces/default-roots)))))))

@@ -5,6 +5,7 @@
             [babashka.process :as p]
             [varv.grade :as grade]
             [varv.sandbox :as sandbox]
+            [varv.sysenv :as sysenv]
             [varv.transcript :as transcript]
             [clojure.edn :as edn]
             [clojure.string :as str]))
@@ -58,7 +59,7 @@
   "The wf run id the brief names, and that run's first journal form: {:run :wf {:workflow :task :check :repro :bench}}."
   [prompt state-dir]
   (when-let [run (second (re-find #"wf run is (\S+?) \(" prompt))]
-    (let [f (fs/file state-dir "varv" "workflows" run "journal.edn")]
+    (let [f (fs/file (sysenv/app-dir state-dir) "workflows" run "journal.edn")]
       {:run run
        :wf (when (fs/exists? f)
              (let [j (edn/read-string (first (str/split-lines (slurp f))))]

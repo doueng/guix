@@ -12,7 +12,8 @@
   (str (fs/path (fs/parent (fs/parent (fs/absolutize *file*))) "judge.md")))
 
 (defn- data-dir []
-  (or (sysenv/getenv "VARV_EVAL_DATA") (str (fs/expand-home "~/.local/share/varv/eval"))))
+  (or (sysenv/getenv "VARV_EVAL_DATA")
+      (str (fs/path (sysenv/app-dir (or (sysenv/getenv "XDG_DATA_HOME") (fs/expand-home "~/.local/share"))) "eval"))))
 
 (defn- labels-file [] (str (fs/path (data-dir) "labels.jsonl")))
 
@@ -42,7 +43,7 @@
   record good or bad with a critique."
   [& roots]
   (let [done (human-labeled (load-labels))
-        todo (->> (traces/find-traces (or (seq roots) traces/default-roots))
+        todo (->> (traces/find-traces (or (seq roots) (traces/default-roots)))
                   (remove #(done (:dir %)))
                   (sort-by #(str (fs/file-name (:dir %))) #(compare %2 %1)))]
     (println (count todo) "unlabeled traces")

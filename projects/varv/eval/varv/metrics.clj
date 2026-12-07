@@ -2,10 +2,11 @@
   "LangSmith-style dashboards from runs.jsonl: latency, tokens, cache share,
   cost and failure rates per day and model."
   (:require [babashka.fs :as fs]
+            [varv.conversation :as conversation]
             [varv.runs :as runs]
             [clojure.string :as str]))
 
-(def default-root (str (fs/expand-home "~/.local/share/varv/conversations")))
+(defn default-root [] (conversation/base))
 
 (defn- percentile [sorted q]
   (when (seq sorted)
@@ -63,7 +64,7 @@
                     (format "$%.4f" (double cost))])))
 
 (defn -main [& roots]
-  (let [rows (report (load-all (or (seq roots) [default-root])))]
+  (let [rows (report (load-all (or (seq roots) [(default-root)])))]
     (if (empty? rows)
       (println "No runs.jsonl found.")
       (run! (comp println render) rows))))
