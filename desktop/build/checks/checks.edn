@@ -255,9 +255,14 @@
    :paths ["desktop/bin/taildrop" "desktop/lib/session.clj" "desktop/build/taildrop/**"
            "modules/engstrand/features/tailscale.scm"]
    :checks ["make lint" "bb desktop/build/taildrop/test.bb"]}
+  ;; varv runs from ~/projects/varv (T359), which has its own ./check.sh; this
+  ;; copy goes once nothing runs it. What stays here is the wiring.
+  {:name "varv wiring"
+   :paths ["desktop/stow-home" "desktop/configs/varv/**" "modules/engstrand/features/varv.scm"
+           "desktop/build/checks/varv-wiring.bb"]
+   :checks ["bb desktop/build/checks/varv-wiring.bb"]}
   {:name "varv"
-   :paths ["desktop/build/varv/**" "desktop/configs/varv/**" "desktop/bin/{varv,wf}"
-           "modules/engstrand/features/varv.scm"]
+   :paths ["desktop/build/varv/**" "desktop/bin/{varv,wf}"]
    :checks ["cd desktop/build/varv && bb test" "bb desktop/build/varv/test/migrate_test.bb"]
    :slow ["cd desktop/build/varv && bb test:props" "cd desktop/build/varv && bb perf" "cd desktop/build/varv && bb test:jj-e2e"]}
   {:name "varv state machines"

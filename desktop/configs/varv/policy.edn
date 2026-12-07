@@ -1,7 +1,9 @@
 {:workers 10
  :worker-models ["claude/claude-fable-5-2"]
  :projects {"guix" {:repo "~/guix" :check "make lint"
-                    :about "this Guix system and Home config: desktop, Tern, Rex (brygga), roder, varv and its super-agent"}
+                    :about "this Guix system and Home config: desktop, Tern, Rex (brygga), roder, and varv's wiring (its services, policy, popup and links)"}
+            "varv" {:repo "~/projects/varv" :check "./check.sh"
+                     :about "varv, the agent harness: sessions, the super-agent's controller, Router and Workers, wf workflows, the Inbox website and phone app"}
             "cv" {:repo "~/projects/cv" :check "make"
                   :about "CV and cover letters, Org rendered to PDF with pandoc and Typst"}
             "iphone-agents" {:repo "~/projects/iphone_agents"
@@ -27,4 +29,5 @@
  :docs ["~/guix/docs" "~/guix/desktop/build/varv/docs"
         ["~/projects/pi-sci" "*.html"] ["~/guix/desktop/configs/keybindings" "*.html"]
         ["/tmp" "*.html"] ["~/.local/state/varv/workflows" "*/evidence/**.html"]
+        "~/projects/varv/doc" "~/projects/varv/docs"
         ["~/Pictures/varv-images" "**/gallery.html"]]}

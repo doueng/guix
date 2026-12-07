@@ -8,15 +8,24 @@
 (def home (or (System/getenv "HOME") (throw (ex-info "HOME is not set" {}))))
 (def stow (or (System/getenv "STOW") (str home "/.guix-home/profile/bin/stow")))
 
-;; Every package to link: [stow dir, target, package]. Removing an app's
+;; varv runs from its own checkout (T359): its bin/varv and bin/wf go to
+;; ~/.local/bin and its config/init.clj to ~/.config/varv. guix's old copies of
+;; those are left out of the links here until they are deleted.
+(def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str home "/projects/varv")))
+
+;; Every package to link: [stow dir, target, package & ignores], each ignore a
+;; regex stow leaves out (ending a path). Removing an app's
 ;; configs/ directory means removing it here too; `stow-home --check`, run by
 ;; make lint, fails on a package whose directory is gone (T303).
 (def packages
   (concat
    (for [app ["varv" "skal" "ghostty" "brygga" "git" "jj" "jjui"
               "keybindings" "rex" "sway" "segel" "vimium"]]
-     [(str repo "/configs") (str home "/.config/" app) app])
-   [[repo (str home "/.local/bin") "bin"]
+     (cond-> [(str repo "/configs") (str home "/.config/" app) app]
+       (= "varv" app) (conj "(^|/)init\\.clj$")))
+   [[repo (str home "/.local/bin") "bin" "(^|/)(varv|wf)$"]
+    [varv-checkout (str home "/.local/bin") "bin"]
+    [varv-checkout (str home "/.config/varv") "config"]
     [(str repo "/pi") (str home "/.pi/agent") "agent"]
     ;; Antigravity-only global config (~/.gemini/config/AGENTS.md).
     [(str repo "/configs") (str home "/.gemini/config") "antigravity"]]
@@ -38,13 +47,14 @@
   (println "stow-home:" (count packages) "packages present")
   (System/exit 0))
 
-(defn stow-package! [dir target package]
+(defn stow-package! [dir target package ignores]
   (fs/create-dirs target)
-  (process/shell {:inherit true} stow (str "--dir=" dir)
-                 (str "--target=" target) "--no-folding" "--ignore=node_modules" "--restow" package))
+  (apply process/shell {:inherit true} stow (str "--dir=" dir)
+         (str "--target=" target) "--no-folding" "--ignore=node_modules"
+         (concat (for [i ignores] (str "--ignore=" i)) ["--restow" package])))
 
-(doseq [[dir target package] packages]
-  (stow-package! dir target package))
+(doseq [[dir target package & ignores] packages]
+  (stow-package! dir target package ignores))
 
 (defn dangling-repo-link? [path]
   (and (fs/sym-link? path)
