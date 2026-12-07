@@ -10,7 +10,8 @@
   (:require [clojure.string :as str]))
 
 (def ^:private reads
-  {'super-threads {:command :threads :doc "Every thread, by id."}
+  {'super-threads {:command :threads :map #{:all :limit} :defaults {:all false}
+                   :doc "Active (non-archived) threads, or pass {:all true} and/or {:limit n}."}
    'super-projects {:command :projects :doc "The repositories Workers start in, by name: {:repo :check :about}."}
    'super-thread {:command :thread :args [:id] :doc "Thread ID with its asks, replies and Workers."}
    'super-thread! {:command :thread! :args [:title] :doc "A new thread titled TITLE; returns its handle."}
@@ -80,12 +81,12 @@
 (defn verb
   "The function for SYM's entry SPEC, which sends its command through CALL!
   (command args) and returns what that returns."
-  [call! sym {:keys [command args options map fixed] :as spec}]
+  [call! sym {:keys [command args options map fixed defaults] :as spec}]
   (fn [& xs]
     (if map
       (let [[m & more] xs]
         (when (or more (not (or (nil? m) (map? m)))) (refuse sym (str "takes one map: " (usage sym spec))))
-        (call! command (merge (if (set? map) (checked sym m map) m) fixed)))
+        (call! command (merge defaults (if (set? map) (checked sym m map) m) fixed)))
       (let [[pos more] (split-at (count args) xs)
             opts (cond (empty? more) {}
                        (and (= 1 (count more)) (or (nil? (first more)) (map? (first more)))) (first more)

@@ -1307,10 +1307,18 @@
   (thread-view-in state (index state) t))
 
 (defn threads-view
-  "Every thread of STATE as reads show it, in id order."
-  [state]
-  (let [ix (index state)]
-    (mapv #(thread-view-in state ix %) (sort-by (comp id-order :id) (vals (:threads state))))))
+  "Threads of STATE as reads show them, in id order. OPTS: :all (default true;
+  false omits archived threads) and :limit (keep only the newest N threads)."
+  ([state] (threads-view state nil))
+  ([state {:keys [all limit] :or {all true}}]
+   (let [ix (index state)
+         ts (->> (vals (:threads state))
+                 (sort-by (comp id-order :id))
+                 (filter #(or all (nil? (:resolved-at %)))))]
+     (mapv #(thread-view-in state ix %)
+           (if (and (pos-int? limit) (> (count ts) limit))
+             (take-last limit ts)
+             ts)))))
 
 (defn- section-in [state ix {:keys [id resolved-at] :as t}]
   (let [execution (execution-in state ix id)

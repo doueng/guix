@@ -42,7 +42,11 @@
     (let [f (fs/path (conversation/file (:dir @s) :outputs) (str (str/replace (str id) #"[^A-Za-z0-9_.-]" "_") ".txt"))]
       (fs/create-dirs (fs/parent f))
       (spit (str f) text)
-      (str "[varv] Full output (" (count text) " chars) saved to " f ". Read parts with read-lines.\n"
+      (str "[varv] Full output (" (count text) " chars) saved to " f ". "
+           (if (:sandbox? @s)
+             "Your sandbox cannot read files; filter or select keys in Clojure instead."
+             "Read parts with read-lines.")
+           "\n"
            (cap text max-chars)))))
 
 (defn new-session
