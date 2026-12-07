@@ -1,0 +1,32 @@
+#!/usr/bin/env bb
+;; Print a snapshot of every dma-buf (debugfs dma_buf/bufinfo: size, exporter,
+;; attached devices, each buffer's holders) and each DRM device's atomic
+;; state (dri/*/state: which framebuffer each plane shows), both root-only.
+;; The root helper copies them on request (desktop/build/root-helper,
+;; T361); this files the request and waits up to 10 s for the copy.
+;;
+;;   dmabuf-snapshot            print it
+;;   dmabuf-snapshot --path     print only the snapshot's path
+(require '[babashka.fs :as fs])
+
+(def request "/run/root-helper/requests/dmabuf-snapshot")
+(def snapshot "/run/root-helper/out/dmabuf-snapshot.txt")
+
+(defn mtime [f] (when (fs/exists? f) (fs/file-time->millis (fs/last-modified-time f))))
+
+(let [before (mtime snapshot)]
+  (when-not (fs/exists? (fs/parent request))
+    (binding [*out* *err*] (println "dmabuf-snapshot: no" (str (fs/parent request)) "- is the root-helper service running?"))
+    (System/exit 1))
+  (spit request "")
+  (loop [n 0]
+    (let [now (mtime snapshot)]
+      (cond
+        (and now (not= now before))
+        (if (= "--path" (first *command-line-args*)) (println snapshot) (print (slurp snapshot)))
+
+        (< n 100) (do (Thread/sleep 100) (recur (inc n)))
+
+        :else
+        (do (binding [*out* *err*] (println "dmabuf-snapshot: no snapshot after 10 s; see /var/log/root-helper.log"))
+            (System/exit 1))))))

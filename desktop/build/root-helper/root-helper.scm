@@ -10,6 +10,10 @@
 ;;     runaway test hits its own OOM instead of the desktop's.
 ;;   - Copy the lines of root-only system logs that say something about
 ;;     offload, DNS or earlyoom into one log the user can read.
+;;   - Snapshot dma-buf and KMS state from debugfs (T361): an empty file
+;;     REQUESTS/dmabuf-snapshot makes it copy dma_buf/bufinfo and every
+;;     dri/*/state, read-only, to /run/root-helper/out/dmabuf-snapshot.txt,
+;;     the user's and mode 0600.  debugfs itself stays root-only.
 ;;
 ;; guile root-helper.scm [--once] [--root DIR] [--user NAME or --uid N] [--interval S]
 ;;                       [--heavy-max BYTES] [--heavy-swap-max BYTES]
@@ -39,6 +43,8 @@
 (define cgroup (path "/sys/fs/cgroup"))
 (define heavy (string-append cgroup "/heavy"))
 (define out-log (path "/var/log/root-helper/system.log"))
+(define out-dir (path "/run/root-helper/out"))
+(define debugfs (path "/sys/kernel/debug"))
 (define offsets-file (path "/var/lib/root-helper/offsets"))
 
 (define (say . xs)
@@ -137,6 +143,30 @@ or the Router: varv super serve, or the Router's varv acp and Claude Code."
                   (catch #t (lambda () (rmdir leaf)) (const #f)))))
             (or (scandir heavy (cut string-prefix? "job-" <>)) '())))
 
+(define (dmabuf-snapshot!)
+  "Copy debugfs's dma-buf list and each DRM device's atomic state into
+OUT-DIR/dmabuf-snapshot.txt for the user.  OUT-DIR is root's, so the user
+cannot plant a link there; the file is written beside it and renamed."
+  (mkdir-p out-dir)
+  (when (zero? (getuid)) (chown out-dir 0 -1))
+  (chmod out-dir #o755)
+  (let* ((dri (string-append debugfs "/dri"))
+         (states (map (lambda (d) (string-append dri "/" d "/state"))
+                      (or (scandir dri (lambda (n) (not (member n '("." ".."))))) '())))
+         (sections (filter-map (lambda (f)
+                                 (let ((s (read-file f)))
+                                   (and s (string-append "==== " f "\n" s))))
+                               (cons (string-append debugfs "/dma_buf/bufinfo") states)))
+         (tmp (string-append out-dir "/.dmabuf-snapshot.tmp"))
+         (dest (string-append out-dir "/dmabuf-snapshot.txt")))
+    (catch #t (lambda () (delete-file tmp)) (const #f))
+    (let ((port (open tmp (logior O_WRONLY O_CREAT O_EXCL) #o600)))
+      (display (string-join sections "\n") port)
+      (close-port port))
+    (chown tmp user-uid -1)
+    (rename-file tmp dest)
+    (say "dmabuf snapshot" (length sections) "sections")))
+
 (define (serve-requests!)
   (mkdir-p requests)
   (unless (eqv? user-uid (owner requests))
@@ -151,6 +181,9 @@ or the Router: varv super serve, or the Router's varv acp and Claude Code."
        (when (and pid (eqv? user-uid (owner f)) (eqv? user-uid (owner (proc "" pid))))
          (catch #t (lambda () (enable-memory!) (heavy! pid))
            (lambda (key . args) (say "heavy" pid "failed:" key args))))
+       (when (and (string=? name "dmabuf-snapshot") (eqv? user-uid (owner f)))
+         (catch #t dmabuf-snapshot!
+           (lambda (key . args) (say "dmabuf snapshot failed:" key args))))
        (catch #t (lambda () (delete-file f)) (const #f))))
    (or (scandir requests (lambda (n) (not (member n '("." ".."))))) '())))
 

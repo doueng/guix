@@ -42,6 +42,10 @@
   (put root "/run/root-helper/requests/heavy-108" "")
   (put root "/run/root-helper/requests/heavy-999" "")
   (put root "/run/root-helper/requests/junk" "")
+  (put root "/run/root-helper/requests/dmabuf-snapshot" "")
+  (put root "/sys/kernel/debug/dma_buf/bufinfo" "Dma-buf Objects:\nsize flags mode count exp_name\n08294400 00000002 00080005 00000003 asahi\n")
+  (put root "/sys/kernel/debug/dri/0/state" "plane[31]: plane-0\n\tcrtc=crtc-0\n")
+  (put root "/sys/kernel/debug/dri/128/name" "asahi\n")
   (put root "/sys/fs/cgroup/heavy/job-56/cgroup.events" "populated 1\nfrozen 0\n")
   (put root "/var/log/messages" (str "Dec  4 13:54:00 localhost guix-daemon[1]: offload: cannot connect to guix-builder\n"
                                       "Dec  4 13:54:01 localhost kernel: usb 1-1: new device\n"
@@ -67,6 +71,15 @@
     (check "a request for a missing pid makes no cgroup" (not (fs/exists? (str root "/sys/fs/cgroup/heavy/job-999"))))
     (check "every request file is consumed" (empty? (fs/list-dir (str root "/run/root-helper/requests"))))
     (check "a populated job cgroup stays" (fs/exists? (str root "/sys/fs/cgroup/heavy/job-56")))
+    (let [snap (str root "/run/root-helper/out/dmabuf-snapshot.txt")
+          text (when (fs/exists? snap) (slurp snap))]
+      (check "a dmabuf-snapshot request copies bufinfo and each KMS state"
+             (and text (str/includes? text "08294400 00000002 00080005 00000003 asahi")
+                  (str/includes? text "dri/0/state\nplane[31]: plane-0")
+                  (not (str/includes? text "dri/128")))
+             (pr-str text))
+      (check "the snapshot is the user's alone"
+             (= (str uid " 600") (str/trim (:out (p/sh "stat" "-c" "%u %a" snap))))))
     (let [log (slurp (str root "/var/log/root-helper/system.log"))]
       (check "offload and DNS lines are copied" (and (str/includes? log "messages: Dec  4 13:54:00 localhost guix-daemon[1]: offload")
                                                     (str/includes? log "could not set global DNS")) log)

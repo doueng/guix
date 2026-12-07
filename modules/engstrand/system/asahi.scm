@@ -134,6 +134,26 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
            (stop #~(make-kill-destructor))
            (respawn? #t)))))
 
+;; vkms, the virtual KMS card segel's DRM tests drive (T361).  Loaded by hand
+;; with sudo modprobe vkms, it takes the Apple DCP's kind of planes from the
+;; kernel arguments: a primary plane, overlay planes (eight; the DCP has one)
+;; and no cursor plane, so segel's software cursor goes on an overlay.  (kmod reads module options
+;; from /proc/cmdline for every modprobe; Guix's plain modprobe skips
+;; /etc/modprobe.d.)  The udev rule moves the card off seat0 (before elogind's
+;; 73-seat-late.rules), since the live segel, through wlroots, opens every seat0
+;; card hot-plugged and would show an invisible output on it, and SDDM would
+;; start a greeter on a new master-of-seat seat.  The card stays root:video 0660,
+;; so a test segel opens it with LIBSEAT_BACKEND=noop.
+(define %vkms-kernel-arguments
+  '("vkms.enable_overlay=1" "vkms.enable_cursor=0" "vkms.enable_writeback=0"))
+
+(define %vkms-seat-service
+  (udev-rules-service 'vkms-seat
+                      (udev-rule "72-vkms-seat.rules"
+                                 (string-append
+                                  "SUBSYSTEM==\"drm\", KERNEL==\"card[0-9]*\", KERNELS==\"vkms\", "
+                                  "ENV{ID_SEAT}=\"seat-vkms\", TAG-=\"seat\", TAG-=\"master-of-seat\", TAG-=\"uaccess\"\n"))))
+
 (define %grub-keyboard-layout
   (keyboard-layout "us" #:options '("caps:ctrl_modifier" "terminate:ctrl_alt_bksp")))
 
@@ -143,7 +163,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
   (operating-system
     (kernel linux-asahi)
     (kernel-loadable-modules (list linux-asahi-ane))
-    (kernel-arguments (cons "net.ifnames=0" %default-kernel-arguments))
+    (kernel-arguments (cons* "net.ifnames=0" (append %vkms-kernel-arguments %default-kernel-arguments)))
     (host-name "asahi-guix")
     (timezone "Europe/London")
     (locale "en_US.utf8")
@@ -188,6 +208,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
             %offload-key-activation
             %earlyoom-kills-log-activation
             %root-helper-service
+            %vkms-seat-service
             (udev-rules-service 'ane-accel
                                 (udev-rule "70-ane-accel.rules"
                                            "SUBSYSTEM==\"accel\", GROUP=\"video\", MODE=\"0660\"\n"))
