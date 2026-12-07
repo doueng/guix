@@ -38,3 +38,6 @@ result-*
 
 # macOS
 .DS_Store
+
+# Antigravity jj workspaces (created inside repos to stay within the sandbox)
+.jj-workspaces/

@@ -17,7 +17,9 @@
               "keybindings" "rex" "sway" "segel" "vimium"]]
      [(str repo "/configs") (str home "/.config/" app) app])
    [[repo (str home "/.local/bin") "bin"]
-    [(str repo "/pi") (str home "/.pi/agent") "agent"]]
+    [(str repo "/pi") (str home "/.pi/agent") "agent"]
+    ;; Antigravity-only global config (~/.gemini/config/AGENTS.md).
+    [(str repo "/configs") (str home "/.gemini/config") "antigravity"]]
    ;; Claude Code reads ~/.claude/skills; Pi and varv already see every skill above.
    (for [skill ["explain" "rexmux"]]
      [(str repo "/pi/agent/skills") (str home "/.claude/skills/" skill) skill])))
@@ -69,5 +71,6 @@
 (prune! (str home "/.config") true)
 (prune! (str home "/.local/bin") true)
 (prune! (str home "/.pi/agent") true)
+(prune! (str home "/.gemini/config") true)
 (prune! (str home "/.claude/skills") true)
 (prune! home false)
