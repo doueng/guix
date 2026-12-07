@@ -106,9 +106,9 @@
                                          :pairs (concat positional (apply concat opts))
                                          :map (concat positional [opts])
                                          :nil (concat positional (when (seq opts) [opts]))))
-                       expected [(:command spec) (merge options (zipmap (:args spec) positional) (:fixed spec))]]
+                       expected [(:command spec) (merge (:defaults spec) options (zipmap (:args spec) positional) (:fixed spec))]]
                    (if (:map spec)
-                     (= [(:command spec) (merge options (:fixed spec))] (call table sym [options]))
+                     (= [(:command spec) (merge (:defaults spec) options (:fixed spec))] (call table sym [options]))
                      (and (= expected (call table sym (pass options)))
                           (= :invalid (call table sym (pass (assoc options :no-such-option "x"))))
                           (or (empty? positional) (= :invalid (call table sym (butlast positional))))))))))

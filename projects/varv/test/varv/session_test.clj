@@ -434,6 +434,18 @@
       (is (every? #(str/includes? notice %) ["(super-events {:after seq})" "(super-threads)" "(super-thread id)"]))
       (is (str/includes? notice "Your last user message, copied from the old transcript: [Mail o9] start T3 on the flake")))))
 
+(deftest sandbox-spill-gives-a-filter-hint-not-read-lines
+  (let [s (session/new-session {:dir (str (fs/create-temp-dir {:prefix "varv-spill"}))
+                                :model "script/unused" :make-engine (constantly nil) :sandbox? true})
+        normal (session/new-session {:dir (str (fs/create-temp-dir {:prefix "varv-spill-n"}))
+                                     :model "script/unused" :make-engine (constantly nil)})
+        big (apply str (repeat 200 "abcdefghij"))
+        sb-out (session/spill! s "c1" big 100)
+        n-out (session/spill! normal "c1" big 100)]
+    (is (str/includes? sb-out "Your sandbox cannot read files"))
+    (is (not (str/includes? sb-out "read-lines")))
+    (is (str/includes? n-out "Read parts with read-lines."))))
+
 (deftest a-chain-search-reaches-every-transcript-of-the-rollovers
   (let [root (str (fs/create-temp-dir {:prefix "varv-chain"}))
         first-dir (str (fs/path root "first"))

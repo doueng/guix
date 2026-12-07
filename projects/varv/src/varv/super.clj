@@ -314,7 +314,7 @@
   (let [st @state]
     (case command
       :health (into {} (map (fn [[id w]] [id (cond-> (:health w) (#{:done :cancelled} (:state w)) (assoc :classification :done) (= :failed (:state w)) (assoc :classification :needs-human))]) (:workers st)))
-      :threads (model/threads-view st)
+      :threads (model/threads-view st args)
       :thread (let [{:keys [id]} args
                     t (some->> (get-in st [:threads id]) (model/thread-view st))
                     of (fn [kind order] (vec (sort-by order (keep #(when (= id (:thread %)) (model/linked st kind (:id %))) (vals (kind st))))))]

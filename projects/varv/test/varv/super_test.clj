@@ -2273,6 +2273,23 @@
     (is (nil? (get-in st' [:threads "T1" :resolved-at])))
     (is (= :starting (get-in st' [:workers "W2" :state])))))
 
+(deftest super-threads-omits-archived-by-default-and-supports-all-and-limit
+  (let [st (reduce (fn [st [p cmd]] (first (apply-cmd st p cmd)))
+                   model/empty-state
+                   [[:owner {:command :thread! :args {:title "archived-1"}}]
+                    [:owner {:command :archive! :args {:thread "T1"}}]
+                    [:owner {:command :thread! :args {:title "active-2"}}]
+                    [:owner {:command :thread! :args {:title "active-3"}}]])
+        sent (atom [])
+        v (varv.super.verbs/bind (fn [cmd args] (swap! sent conj [cmd args]) (model/threads-view st args))
+                                 varv.super.verbs/router)
+        super-threads (get v 'super-threads)]
+    (is (= ["T1" "T2" "T3"] (mapv :id (model/threads-view st))))
+    (is (= ["T2" "T3"] (mapv :id (super-threads))))
+    (is (= ["T1" "T2" "T3"] (mapv :id (super-threads {:all true}))))
+    (is (= ["T2" "T3"] (mapv :id (super-threads {:all true :limit 2}))))
+    (is (= ["T3"] (mapv :id (super-threads {:limit 1}))))))
+
 (deftest steering-a-worker-whose-session-ended-resumes-it-first
   (let [st (first (apply-cmd (router-world) :controller {:command :health! :args {:worker "W1" :health {:classification :session-ended :process {} :jobs []}}}))
         [st' err events result] (apply-cmd st :router {:command :steer! :token-hash "h2" :args {:thread "T1" :text "go on" :for "o1"}})]
