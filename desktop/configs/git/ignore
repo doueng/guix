@@ -1,0 +1,40 @@
+# Global ignores for every git and jj repo: build output, caches and editor junk.
+# Linked to ~/.config/git/ignore, which desktop/configs/git/config names as
+# core.excludesFile and jj reads too. A repo's own .gitignore can re-include
+# a path with !pattern.
+
+# Zig
+.zig-cache/
+zig-cache/
+zig-out/
+
+# Rust (Cargo), Maven and other target/ builds
+target/
+
+# JavaScript
+node_modules/
+
+# Python
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.venv/
+
+# Clojure tooling
+.shadow-cljs/
+.cpcache/
+**/.lsp/.cache/
+**/.clj-kondo/.cache/
+
+# Generic build output. build/ only at a repo's root: ~/guix tracks source
+# under desktop/build/ and modules/engstrand/build/, and a global build/ would
+# keep git and jj from tracking new files there.
+dist/
+/build/
+
+# Nix and Guix build result symlinks
+result
+result-*
+
+# macOS
+.DS_Store
