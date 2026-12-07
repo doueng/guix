@@ -2,12 +2,13 @@
   "Harness health from real conversations and workflow runs: how often evaluations time out, restart the REPL or
   throw, which runs still need attention, and how long reviews take."
   (:require [babashka.fs :as fs]
+            [varv.conversation :as conversation]
             [varv.runs :as runs]
             [varv.traces :as traces]
             [varv.workflow :as wf]
             [clojure.string :as str]))
 
-(def default-root (str (fs/expand-home "~/.local/share/varv/conversations")))
+(defn default-root [] (conversation/base))
 
 (defn- turn-roots [dir]
   (seq (filter #(and (= "turn" (:kind %)) (nil? (:parent %))) (runs/load-runs dir))))
@@ -92,5 +93,5 @@
 (defn -main [& args]
   (let [opts (parse-args args)]
     (print-report (report (assoc opts
-                                 :roots (if (seq (:roots opts)) (:roots opts) [default-root])
+                                 :roots (if (seq (:roots opts)) (:roots opts) [(default-root)])
                                  :state-root (wf/state-root))))))

@@ -9,33 +9,32 @@
             [varv.workflow :as wf]
             [varv.tool-use :as tool-use]
             [varv.traces :as traces]
-            [varv.workflow-eval :as workflow-eval]
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is use-fixtures]]))
 
 (use-fixtures :once hermetic/fixture)
 
-(deftest a-workflow-eval-run-stays-out-of-the-real-state-root
+(deftest a-temp-xdg-state-home-isolates-child-wf-runs
   (let [real-root (wf/state-root)
         wf-bin (str (fs/absolutize "../../bin/wf"))
-        repo (str (fs/create-temp-dir {:prefix "wf-eval-iso"}))]
-    (workflow-eval/with-temp-state
-      (fn [env]
-        (let [s (session/new-session {:dir (str (fs/create-temp-dir {:prefix "wf-eval-conv"}))
-                                      :init nil :cwd repo :env env
-                                      :model (models/default-model) :make-engine models/engine})]
-          (try
-            (session/start-repl! s)
-            (let [code (str "(:out (babashka.process/shell {:out :string} " (pr-str wf-bin) " \"start\" \"investigation\" \"--task\" \"t\" \"--cwd\" "
-                            (pr-str repo) "))")
-                  result (session/run-code! s "a" code)
-                  id (second (re-find #"run (\S+?-investigation)" result))]
-              (is (some? id) result)
-              (is (fs/exists? (fs/path (wf/state-root) id)) "the child wrote to the root the parent reads")
-              (is (not= real-root (wf/state-root)))
-              (is (not (fs/exists? (fs/path real-root id))) "the run never reached the real root"))
-            (finally (session/close! s))))))))
+        repo (str (fs/create-temp-dir {:prefix "wf-eval-iso"}))
+        home (str (fs/create-temp-dir {:prefix "wf-eval-state"}))]
+    (with-redefs [wf/state-root (constantly (str (fs/path home "varv" "workflows")))]
+      (let [s (session/new-session {:dir (str (fs/create-temp-dir {:prefix "wf-eval-conv"}))
+                                    :init nil :cwd repo :env {"XDG_STATE_HOME" home}
+                                    :model (models/default-model) :make-engine models/engine})]
+        (try
+          (session/start-repl! s)
+          (let [code (str "(:out (babashka.process/shell {:out :string} " (pr-str wf-bin) " \"start\" \"investigation\" \"--task\" \"t\" \"--cwd\" "
+                          (pr-str repo) "))")
+                result (session/run-code! s "a" code)
+                id (second (re-find #"run (\S+?-investigation)" result))]
+            (is (some? id) result)
+            (is (fs/exists? (fs/path (wf/state-root) id)) "the child wrote to the root the parent reads")
+            (is (not= real-root (wf/state-root)))
+            (is (not (fs/exists? (fs/path real-root id))) "the run never reached the real root"))
+          (finally (session/close! s)))))))
 
 (deftest fingerprints-cover-root-level-and-nested-sci-sources
   (let [desktop (str (fs/create-temp-dir {:prefix "varv-fingerprint-test"}))
@@ -100,6 +99,33 @@
       (is (= ["clojure.lang.ExceptionInfo" "sci.UnresolvedSymbol"] (mapv :error (:steps trace))))
       (is (= {:unresolved-symbol ["step 2"]} (traces/check trace))))))
 
+(deftest new-lint-assertions-and-interrupted-turns
+  (let [dir (str (fs/create-temp-dir {:prefix "varv-eval-new-assertions"}))]
+    (spit (str (fs/path dir "messages.jsonl"))
+          (str/join (for [m [{:role "user" :content "go"}
+                             {:role "assistant" :content ""
+                              :tool_calls [(call "s1" "($ \"jj st # confirm\")")
+                                           (call "s2" "(shot \"http://x\")")
+                                           (call "s3" "(subs \"hi\" 0 10)")
+                                           (call "s4" "(super-threads)")]}
+                             {:role "tool" :tool_call_id "s1" :content "=> nil"}
+                             {:role "tool" :tool_call_id "s2" :content "err:\nclojure.lang.ExceptionInfo: screenshot of http://x failed, exit 75: held"}
+                             {:role "tool" :tool_call_id "s3" :content "err:\njava.lang.StringIndexOutOfBoundsException: Range [0, 10)"}
+                             {:role "tool" :tool_call_id "s4" :content "[varv] Full output (99999 chars) saved to x. Your sandbox cannot read files; filter or select keys in Clojure instead."}
+                             {:role "assistant" :content "Done."}
+                             {:role "user" :content "interrupt me"}
+                             {:role "assistant" :content "" :tool_calls [(call "s5" "(sh \"sleep 60\")")]}
+                             {:role "tool" :tool_call_id "s5" :content "Skipped because the user interrupted."}]]
+                      (str (json/generate-string m) "\n"))))
+    (let [[trace] (traces/find-traces [dir])
+          hits (traces/check trace)]
+      (is (= {:confirm-cargo-cult ["step 1"]
+              :shot-lock-timeout ["step 2"]
+              :subs-oob ["step 3"]
+              :sandbox-spill ["step 4"]}
+             hits)
+          "catches new failure classes and does not flag an interrupted turn as no-final-answer"))))
+
 (defn- calls-conversation!
   "A one-turn conversation that makes CALLS, each answered with nil."
   [calls]
@@ -114,17 +140,17 @@
 (deftest tool-use-counts-file-work-in-sh-against-helpers
   (let [dir (calls-conversation! [(call "a" "($ \"cd src && grep -n foo *.clj | head\") (sh \"jj\" \"log\")")
                                   (call "b" "(read-lines \"x.clj\") (println \"(sh \\\"cat y\\\")\")")
-                                  (call "c" "(sh (str \"sed -i s/a/b/ \" f)) (job \"ls -la\") (edit! \"x\" \"a\" \"b\") (grep \"foo\")")
+                                  (call "c" "(sh (str \"sed -i s/a/b/ \" f)) (job \"ls -la\") (edit! \"x\" \"a\" \"b\") (write! \"y\" \"z\") (grep \"foo\")")
                                   (call "d" "(sh \"bash -c 'wc -l a'\") (ls \"src\") (sh \"timeout 5 rg x\")")])
         s (tool-use/summarize (traces/load-trace dir))]
     (is (= {:calls 4 :shell-commands 5 :bash-c 1
             :shell {:search 2 :edit 1}
-            :helpers {:read 1 :edit 1 :search 1 :list 1}
+            :helpers {:read 1 :edit 2 :search 1 :list 1}
             :primary {"grep" 1 "jj" 1 "sed" 1 "bash" 1 "rg" 1}}
            (dissoc s :dir :cohort))
         "a command inside a printed string is not run; job is not shell; cd, | head and timeout are skipped")
-    (is (= {:without-search [1 4] :with-search [3 7]} (tool-use/shares s)))
-    (is (str/includes? (tool-use/report [s]) "| all | 1 | 4 | 5 | 1 | 0/1 | 2/1 | 0/1 | 0/0 | 1/1 | 25% (1/4) | 43% (3/7) |"))))
+    (is (= {:without-search [1 5] :with-search [3 8]} (tool-use/shares s)))
+    (is (str/includes? (tool-use/report [s]) "| all | 1 | 4 | 5 | 1 | 0/1 | 2/1 | 0/1 | 0/0 | 1/2 | 20% (1/5) | 38% (3/8) |"))))
 
 (deftest rendering-elides-skills-and-flags-steps
   (let [text (traces/render (traces/load-trace (conversation!)))]

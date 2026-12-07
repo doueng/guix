@@ -3,6 +3,7 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [varv.labels :as labels]
+            [varv.sysenv :as sysenv]
             [varv.tool-use :as tool-use]
             [varv.traces :as traces]
             [cheshire.core :as json]
@@ -40,39 +41,61 @@
 (def judge-prompt (str (fs/path (fs/parent *file*) ".." "replay-judge.md")))
 
 (defn parse-verdict [text]
-  {:verdict (some-> (re-find #"(?m)^VERDICT: (better|same|worse)\s*$" (str text)) second keyword)
+  {:verdict (some-> (re-find #"(?m)^VERDICT:\s*(A|B|tie|better|same|worse)\s*$" (str text)) second keyword)
    :critique (str/trim (str/replace (str text) #"(?m)^VERDICT:.*$" ""))})
 
 (defn- show [label m]
   (str "## " label "\n\nMetrics: " (pr-str (dissoc m :final)) "\n\nFinal report:\n\n" (or (:final m) "(none)") "\n"))
 
-(defn judge
-  "Compare ORIGINAL and REPLAY metrics for BRIEF with Claude Code on the subscription, without tools. The
-  :labeler names the model and a hash of the judge prompt, as labels.clj does."
-  [brief original replay]
-  (let [model (or (System/getenv "VARV_JUDGE_MODEL") "opus")
-        system (slurp judge-prompt)
-        r (p/shell {:in (str "# Brief\n\n" brief "\n\n" (show "ORIGINAL" original) "\n" (show "REPLAY" replay))
-                    :out :string :err :string :continue true}
-                   "claude" "-p" "--output-format" "json" "--tools" "" "--setting-sources" ""
-                   "--system-prompt" system "--model" model)]
-    (assoc (parse-verdict (:result (try (json/parse-string (:out r) true) (catch Exception _ {}))))
-           :labeler (str "replay-judge:" model ":" (labels/sha8 system)))))
+(defn- unblind [raw order]
+  (case raw
+    :A (if (= :replay-first order) :better :worse)
+    :B (if (= :replay-first order) :worse :better)
+    :tie :same
+    raw))
 
-(defn- state-root [scratch] (str scratch "/up/.local/state/varv/workflows"))
+(defn judge
+  "Blinded pairwise comparison of ORIGINAL and REPLAY for BRIEF. Randomizes
+  Candidate A / Candidate B order (unless :order is passed) so the judge never
+  knows which run is original vs replay. VARV_REPLAY_JUDGE_MODEL (or
+  VARV_JUDGE_MODEL) selects the judge model, default opus."
+  ([brief original replay] (judge brief original replay {}))
+  ([brief original replay {:keys [order model]}]
+   (let [order (or order (if (zero? (rand-int 2)) :original-first :replay-first))
+         [cand-a cand-b] (if (= :original-first order) [original replay] [replay original])
+         model (or model (sysenv/getenv "VARV_REPLAY_JUDGE_MODEL") (sysenv/getenv "VARV_JUDGE_MODEL") "opus")
+         system (slurp judge-prompt)
+         r (p/shell {:in (str "# Brief\n\n" brief "\n\n" (show "Candidate A" cand-a) "\n" (show "Candidate B" cand-b))
+                     :out :string :err :string :continue true}
+                    "claude" "-p" "--output-format" "json" "--tools" "" "--setting-sources" ""
+                    "--system-prompt" system "--model" model)
+         parsed (parse-verdict (:result (try (json/parse-string (:out r) true) (catch Exception _ {}))))]
+     (assoc parsed
+            :verdict (unblind (:verdict parsed) order)
+            :order order
+            :labeler (str "replay-judge:" model ":" (labels/sha8 system))))))
+
+(defn- replay-journal [out scratch run]
+  (let [copied (fs/file out "wf-journal.edn")]
+    (if (fs/exists? copied)
+      copied
+      (some #(let [jf (fs/file scratch "up" ".local/state" % "workflows" run "journal.edn")]
+               (when (fs/exists? jf) jf))
+            ["varv" "bbh"]))))
 
 (defn grade
   "Grade a finished item's DATA against its recorded original. {:judge false} skips the judge."
-  [{:keys [out scratch result trace prompt old-run blocked super]} {judge? :judge :or {judge? true}}]
+  [{:keys [out scratch result trace prompt old-run blocked super]} {judge? :judge :or {judge? true} :as opts}]
   (let [replay (metrics (str out "/conversation"))
-        original (metrics trace)]
+        original (metrics trace)
+        orig-wf-dir (fs/path (sysenv/app-dir (str (System/getProperty "user.home") "/.local/state")) "workflows")]
     {:replay replay
      :original original
-     :wf (some->> (:run result) (fs/path (state-root scratch)) (#(fs/file % "journal.edn")) wf-outcome)
-     :original-wf (some->> old-run (fs/path (System/getProperty "user.home") ".local/state/varv/workflows") (#(fs/file % "journal.edn")) wf-outcome)
+     :wf (some->> (:run result) (replay-journal out scratch) wf-outcome)
+     :original-wf (some->> old-run (fs/path orig-wf-dir) (#(fs/file % "journal.edn")) wf-outcome)
      :blocked (count blocked)
      :super (frequencies (map :command super))
-     :judge (when (and judge? replay original) (judge prompt original replay))}))
+     :judge (when (and judge? replay original) (judge prompt original replay opts))}))
 
 (defn- share [[n d]] (if (and d (pos? d)) (format "%d%% (%d/%d)" (Math/round (* 100.0 (/ n d))) n d) "-"))
 

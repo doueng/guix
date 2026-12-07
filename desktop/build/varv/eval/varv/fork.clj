@@ -83,8 +83,9 @@ exec \"$@\"")
 
 (defn fork-once
   "Fork the recorded call ID of session file F under SYSTEM and DESC. Returns {:code :cost :error}, where :code is
-  the first tool call the fork made, which was recorded and not run."
-  [f id system desc {:keys [claude repo claude-dir] :or {claude-dir default-claude-dir}}]
+  the first tool call the fork made, which was recorded and not run. Optional :model and :effort override what
+  the recorded assistant message used."
+  [f id system desc {:keys [claude repo claude-dir model effort] :or {claude-dir default-claude-dir}}]
   (let [{:keys [kept resend assistant]} (cut f id)
         cwd (:cwd resend)
         sid (str (random-uuid))
@@ -110,8 +111,8 @@ exec \"$@\"")
                            ["-p" "--input-format" "stream-json" "--output-format" "stream-json" "--verbose"
                             "--system-prompt-snapshot" "off" "--tools" "" "--strict-mcp-config" "--mcp-config" (json/generate-string mcp)
                             "--allowedTools" "mcp__varv__clojure" "--setting-sources" "" "--system-prompt" system
-                            "--model" (or (:requestedModel assistant) "claude-opus-5-5")
-                            "--effort" (or (:effort assistant) "medium") "--max-turns" "1"]
+                            "--model" (or model (:requestedModel assistant) "claude-opus-5-5")
+                            "--effort" (or effort (:effort assistant) "medium") "--max-turns" "1"]
                            (when resume? ["--resume" sid "--fork-session"])))
           events (keep #(try (json/parse-string % true) (catch Exception _ nil)) (str/split-lines (:out r)))
           code (some #(when (= "assistant" (:type %))
@@ -169,8 +170,9 @@ exec \"$@\"")
 
 (defn run!
   "Fork each picked step once per arm and sample, appending results to OUT/forks.jsonl and skipping those already
-  there. ARMS maps a name to :recorded or an init file. MATCH, a regex, keeps only steps whose recorded code matches."
-  [out {:keys [roots n per-trace first samples arms claude repo claude-dir match]
+  there. ARMS maps a name to :recorded or an init file. MATCH, a regex, keeps only steps whose recorded code matches.
+  Optional :model and :effort override the recorded model and effort."
+  [out {:keys [roots n per-trace first samples arms claude repo claude-dir match model effort]
          :or {n 10 per-trace 2 samples 1 repo "/home/engstrand/guix" claude-dir default-claude-dir}}]
   (fs/create-dirs out)
   (let [file (str (fs/path out "forks.jsonl"))
@@ -196,7 +198,7 @@ exec \"$@\"")
       (let [{:keys [system tool-description]} (arm-prompt (if (= :recorded (arms arm)) :recorded arm) c
                                                           {:cwd cwd :repo repo :super? (str/includes? (str (:system (:shape c))) "# Super-agent")}
                                                           rendered)
-            r (fork-once f id system tool-description {:claude claude :repo repo :claude-dir claude-dir})
+            r (fork-once f id system tool-description {:claude claude :repo repo :claude-dir claude-dir :model model :effort effort})
             ch (choice (:code r))]
         (spit file (str (json/generate-string (merge (select-keys step [:trace :id]) {:recorded (select-keys step [:choice :class])
                                                                                        :arm (name arm) :sample i}
@@ -239,6 +241,8 @@ exec \"$@\"")
           (= "--first" a) (recur more (assoc opts :first (parse-long v)))
           (= "--samples" a) (recur more (assoc opts :samples (parse-long v)))
           (= "--repo" a) (recur more (assoc opts :repo v))
+          (= "--model" a) (recur more (assoc opts :model v))
+          (= "--effort" a) (recur more (assoc opts :effort v))
           (= "--match" a) (recur more (assoc opts :match v))
           (= "--arm" a) (let [[k init] (str/split v #"=" 2)]
                           (recur more (assoc-in opts [:arms (keyword k)] (if (= "recorded" init) :recorded init))))

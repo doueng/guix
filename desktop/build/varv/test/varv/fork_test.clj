@@ -24,6 +24,7 @@
                                     :renamed (when (fs/exists? resumed) (not (str/includes? (slurp resumed) \"orig\")))
                                     :worktree (str/trim (:out (p/shell {:out :string :err :string :continue true} \"git\" \"rev-parse\" \"--is-inside-work-tree\")))
                                     :resend (get-in in [:message :content 0 :tool_use_id])
+                                    :model (arg \"--model\") :effort (arg \"--effort\")
                                     :system (arg \"--system-prompt\") :fork (boolean (some #{\"--fork-session\"} args))})
              \"\\n\")
         :append true)
@@ -77,7 +78,7 @@
                            [(:resend m) m]))]
       (is (= #{["t1" "shell" "read" "helper" "search"] ["t2" "shell" "search" "helper" "search"]}
              (set (map (juxt :id (comp :choice :recorded) (comp :class :recorded) :choice :class) results))))
-      (is (= {:cwd cwd :kept 3 :renamed true :worktree "true" :resend "t1" :system "SYS" :fork true}
+      (is (= {:cwd cwd :kept 3 :renamed true :worktree "true" :resend "t1" :model "claude-opus-5-5" :effort "low" :system "SYS" :fork true}
              (get marks "t1"))
           "t2's fork resumes the lines before t1's result, which it resends, in a git worktree at the original path")
       (is (= {:kept nil :fork false} (select-keys (get marks nil) [:kept :fork])) "t1's fork is a new session sent the prompt")
@@ -88,5 +89,8 @@
       (is (str/includes? (fork/report results) "| recorded | 2 | 2 | 2 | 100% (2/2) | $0.02 |"))
       (is (str/includes? (fork/report results) "| conv | t2 | shell search | helper search |") "a row per step"))
     (let [file (fork/run! (str tmp "/only-grep") {:roots [conv] :arms {:recorded :recorded} :claude ["bb" fake] :repo repo
-                                                  :claude-dir claude-dir :per-trace 5 :match "grep -n"})]
-      (is (= ["t2"] (mapv #(:id (json/parse-string % true)) (str/split-lines (slurp file)))) ":match keeps only steps whose code matches"))))
+                                                  :claude-dir claude-dir :per-trace 5 :match "grep -n"
+                                                  :model "claude-fable-5-2" :effort "high"})
+          last-mark (json/parse-string (last (str/split-lines (slurp (str tmp "/fake/marker.jsonl")))) true)]
+      (is (= ["t2"] (mapv #(:id (json/parse-string % true)) (str/split-lines (slurp file)))) ":match keeps only steps whose code matches")
+      (is (= ["claude-fable-5-2" "high"] [(:model last-mark) (:effort last-mark)]) "model and effort overrides reach Claude Code"))))

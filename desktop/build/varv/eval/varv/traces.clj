@@ -2,13 +2,20 @@
   "varv conversations as evaluation traces: loading, Level 1 assertions and
   a domain-specific rendering for reading them."
   (:require [babashka.fs :as fs]
+            [varv.conversation :as conversation]
             [varv.transcript :as transcript]
             [cheshire.core :as json]
             [clojure.string :as str]))
 
-(def default-roots
-  [(str (fs/expand-home "~/.local/share/varv/conversations"))
-   (str (fs/expand-home "~/.cache/varv-eval"))])
+(defn- eval-cache-dir []
+  (let [cache (fs/expand-home "~/.cache")
+        new (fs/path cache "varv-eval")
+        old (fs/path cache "bbh-eval")]
+    (str (if (and (not (fs/exists? new)) (fs/exists? old)) old new))))
+
+(defn default-roots []
+  [(conversation/base)
+   (eval-cache-dir)])
 
 (defn- ancestor-with [dir file]
   (loop [d (fs/parent dir)]
@@ -113,14 +120,31 @@
              (for [run (partition-by (comp some? :error) steps)
                    :when (and (:error (first run)) (<= 3 (count run)))]
                (str "steps " (:n (first run)) "-" (:n (last run)))))}
+   {:id :confirm-cargo-cult
+    :doc "Appended # confirm to a non-file shell command."
+    :check (step-check #(re-find #"(?i)\((?:\$|sh)\s+\"(?:jj|wf|bb|ps|rex|pgrep|pkill|guix|curl|obs|which)\b[^\"]*#\s*confirm" (str (:code %))))}
+   {:id :shot-lock-timeout
+    :doc "shot failed waiting for the machine-wide heavy-job slot (exit 75)."
+    :check (step-check #(re-find #"screenshot of .* failed, exit 75:" (str (:result %))))}
+   {:id :subs-oob
+    :doc "StringIndexOutOfBoundsException, usually from unguarded subs instead of clip/slice."
+    :check (step-check #(some-> (:error %) str (str/ends-with? "StringIndexOutOfBoundsException")))}
+   {:id :sandbox-spill
+    :doc "A sandboxed session spilled output that it cannot read from disk."
+    :check (step-check #(str/includes? (str (:result %)) "Your sandbox cannot read files"))}
    {:id :no-final-answer
-    :doc "A turn ended without assistant text after its last tool call."
+    :doc "A turn ended without assistant text after its last tool call (excluding user interrupts)."
     :check (fn [{:keys [turns]}]
              (for [[i turn] (map-indexed vector turns)
-                   :let [last-msg (last turn)]
-                   :when (not (and (= "assistant" (:role last-msg))
-                                   (not (str/blank? (:content last-msg)))
-                                   (empty? (:tool_calls last-msg))))]
+                   :let [last-msg (last turn)
+                         interrupted? (or (and (= "assistant" (:role last-msg)) (seq (:tool_calls last-msg)))
+                                          (and (= "tool" (:role last-msg))
+                                               (re-find #"\A(?:Skipped because the user interrupted|The user interrupted the evaluation\.)"
+                                                        (str (:content last-msg)))))]
+                   :when (and (not interrupted?)
+                              (not (and (= "assistant" (:role last-msg))
+                                        (not (str/blank? (:content last-msg)))
+                                        (empty? (:tool_calls last-msg)))))]
                (str "turn " (inc i))))}])
 
 (defn check
@@ -191,7 +215,7 @@
             (str "\n" (name id) ": " doc "\n" (str/join (for [t examples] (str "  " (:dir t) "\n")))))))))
 
 (defn lint! [& roots]
-  (let [traces (find-traces (or (seq roots) default-roots))]
+  (let [traces (find-traces (or (seq roots) (default-roots)))]
     (println (str (count traces) " traces\n"))
     (print (report traces))
     (flush)))

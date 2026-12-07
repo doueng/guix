@@ -43,10 +43,22 @@
           data {:out out :trace dir :prompt "go"}
           calls (atom 0)]
       (fs/copy-tree dir (str out "/conversation"))
-      (with-redefs [babashka.process/shell (fn [& _] (swap! calls inc) {:out (json/generate-string {:result "Fine.\nVERDICT: same"})})]
-        (is (nil? (:judge (grade/grade data {:judge false}))))
-        (is (zero? @calls) "{:judge false} spends no judge call")
-        (let [j (:judge (grade/grade data {}))]
-          (is (= :same (:verdict j)))
-          (is (re-matches #"replay-judge:opus:[0-9a-f]{8}" (:labeler j)))
-          (is (= 1 @calls)))))))
+      (let [seen (atom [])]
+        (with-redefs [babashka.process/shell (fn [opts & _]
+                                               (swap! calls inc)
+                                               (swap! seen conj (:in opts))
+                                               {:out (json/generate-string {:result "Candidate B was cleaner.\nVERDICT: B"})})]
+          (is (nil? (:judge (grade/grade data {:judge false}))))
+          (is (zero? @calls) "{:judge false} spends no judge call")
+          (let [j1 (:judge (grade/grade data {:order :original-first}))
+                j2 (:judge (grade/grade data {:order :replay-first}))]
+            (is (= :better (:verdict j1)) "B wins when replay is B => :better")
+            (is (= :worse (:verdict j2)) "B wins when original is B => :worse")
+            (is (every? #(and (str/includes? % "## Candidate A")
+                              (str/includes? % "## Candidate B")
+                              (not (str/includes? % "ORIGINAL"))
+                              (not (str/includes? % "REPLAY")))
+                        @seen)
+                "judge sees only blinded Candidate A / Candidate B labels")
+            (is (re-matches #"replay-judge:opus:[0-9a-f]{8}" (:labeler j1)))
+            (is (= 2 @calls))))))))
