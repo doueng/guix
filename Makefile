@@ -63,7 +63,13 @@ HOME_BUILD = $(CHANNELS_CURRENT) && \
 	out=$$("$(GUIX)" home build $(JOBS_FLAG) $(COMMON) "$(HOME_CONFIG)") && echo "$$out" && \
 	  $(CHECK_SHEPHERD) "$$out"
 
-PI_SCI := desktop/build/pi-sci
+# SCI codemode for Pi lives in its own checkout (T355); the extension shim in
+# desktop/pi/agent/extensions/sci-codemode loads it from there.
+PI_SCI ?= $(or $(PI_SCI_DIR),$(HOME)/projects/pi-sci)
+ifeq ($(wildcard $(PI_SCI)/build.bb),)
+$(warning No pi-sci checkout at $(PI_SCI), so Pi has no SCI codemode; clone it there or set PI_SCI_DIR)
+PI_SCI_OUTPUTS :=
+else
 PI_SCI_OUTPUTS := $(PI_SCI)/dist/sci.js $(addprefix $(PI_SCI)/dist/pi-,grep.mjs find.mjs read.mjs)
 PI_SCI_SOURCES := $(addprefix $(PI_SCI)/,build.bb compiler.edn deps.edn externs.js \
                     package-lock.json scripts/prepare-search.mjs) \
@@ -71,6 +77,7 @@ PI_SCI_SOURCES := $(addprefix $(PI_SCI)/,build.bb compiler.edn deps.edn externs.
 
 $(PI_SCI_OUTPUTS) &: $(PI_SCI_SOURCES)
 	$(PI_SCI)/build.bb
+endif
 
 PIERRE_DIFF := desktop/build/pierre-diff-ansi
 
@@ -97,7 +104,7 @@ else ifeq ($(NAME),brygga)
 else ifeq ($(NAME),oilfm)
 	cd "$(OILFM)" && scripts/vendor-gpui && scripts/cargo build --release -p oilfm
 else ifeq ($(NAME),pi-sci)
-	$(MAKE) $(PI_SCI_OUTPUTS)
+	$(if $(PI_SCI_OUTPUTS),$(MAKE) $(PI_SCI_OUTPUTS),@echo 'No pi-sci checkout at $(PI_SCI)' >&2; exit 1)
 else ifeq ($(NAME),pierre-diff-ansi)
 	$(MAKE) $(PIERRE_DIFF)/node_modules
 else ifeq ($(NAME),varv-web-highlights)

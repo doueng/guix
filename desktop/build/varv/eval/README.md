@@ -125,7 +125,7 @@ Use a new output directory for each run. The runners refuse to overwrite complet
 
 ### Live tasks
 
-Four tasks are adapted from `desktop/build/pi-sci/eval/tasks.mjs`. `monthly-reports` sends four prompts on one session, so a harness that keeps helpers between turns can show it.
+Four tasks are adapted from pi-sci's `eval/tasks.mjs` (~/projects/pi-sci). `monthly-reports` sends four prompts on one session, so a harness that keeps helpers between turns can show it.
 
 | Task | Acceptance criterion |
 | --- | --- |

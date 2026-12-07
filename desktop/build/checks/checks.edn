@@ -271,8 +271,8 @@
    :paths ["desktop/bin/varv-popup" "desktop/build/varv/test/varv/popup_e2e.clj" "modules/engstrand/packages/tern.scm"]
    :checks ["cd desktop/build/varv && bb test:popup-e2e"]}
   {:name "pi-sci"
-   :paths ["desktop/build/pi-sci/**" "desktop/pi/agent/extensions/**"]
-   :checks ["make build NAME=pi-sci && desktop/build/pi-sci/verify.bb"]}
+   :paths ["desktop/pi/agent/extensions/**" "desktop/build/checks/pi-sci-shim.bb"]
+   :checks ["make build NAME=pi-sci && bb desktop/build/checks/pi-sci-shim.bb"]}
   {:name "skill-diet"
    :paths ["desktop/pi/agent/skills/skill-diet/**" "desktop/build/skill-diet/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/skill-diet && bb desktop/build/skill-diet/adapter-test.bb"]}

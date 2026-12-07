@@ -39,13 +39,14 @@
 (deftest fingerprints-cover-root-level-and-nested-sci-sources
   (let [desktop (str (fs/create-temp-dir {:prefix "varv-fingerprint-test"}))
         root (str (fs/path desktop "build/varv"))
-        direct (str (fs/path desktop "build/pi-sci/src/extension.ts"))
-        nested (str (fs/path desktop "build/pi-sci/src/nested/helper.ts"))
+        pi-sci (str (fs/path desktop "pi-sci"))
+        direct (str (fs/path pi-sci "src/extension.ts"))
+        nested (str (fs/path pi-sci "src/nested/helper.ts"))
         empty-sha "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"]
     (doseq [path [direct nested]]
       (fs/create-dirs (fs/parent path))
       (spit path ""))
-    (with-redefs [compare/desktop desktop compare/root root]
+    (with-redefs [compare/desktop desktop compare/root root compare/pi-sci pi-sci]
       (is (= {direct empty-sha nested empty-sha} (compare/fingerprint))))))
 
 (defn- call [id code]

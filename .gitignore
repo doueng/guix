@@ -15,7 +15,6 @@ node_modules/
 /result-*
 
 desktop/build/dusk/.guix-profile*
-desktop/build/pi-sci/dist/
 
 .nrepl-port
 _apalache-out/
