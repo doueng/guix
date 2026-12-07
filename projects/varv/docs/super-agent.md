@@ -58,7 +58,7 @@ Two identities are kept apart.
 
 | Concept | Example | Purpose |
 |---|---|---|
-| Origin | `:rex`, `:emacs`, `:tern`, `:phone`, `:voice`, `:popup` (Cmd+I's Tern popup, T298) (`:herdr` until T236) | Where an event arrived. Never used for routing. |
+| Origin | `:rex`, `:emacs`, `:tern`, `:phone`, `:voice`, `:popup` (Cmd+I's Tern popup, T298; Cmd+Shift+I adds a screenshot, T353) (`:herdr` until T236) | Where an event arrived. Never used for routing. |
 | Thread id | `T12` | The varv work stream an event belongs to. Used for routing. |
 
 **Thread.** A unit of work you care about, such as "fix the keybinding check" or "Alt+W closes windows everywhere". It has a short handle `T<n>` that every surface shows and that you can type or say anywhere. A thread lives as long as the work matters, which is longer than any one Worker.

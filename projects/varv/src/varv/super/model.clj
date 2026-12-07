@@ -941,10 +941,34 @@
   (let [conversation (or (get-in state [:router :router :conversation]) (refuse :no-router))]
     {:outbox (next-id state :outbox "o") :conversation conversation :text text}))
 
-(defmethod decide* :say! [state {{:keys [text origin]} :args :keys [id]}]
-  (when (str/blank? text) (refuse :invalid :field :text))
+(def max-images "How many pictures one message may carry." 4)
+
+(defn image-line
+  "The line that puts the picture at PATH, which came from ORIGIN, in a
+  message. Prompts are text: varv's Claude engine attaches the file named by
+  such a line to the prompt, and any agent can look at it by path."
+  [origin path]
+  (format "[Image from the %s: %s. See it with (look \"your question\" \"%s\").]" (name origin) path path))
+
+(defn- with-images
+  "TEXT with an image line for each of PATHS, from ORIGIN, after it."
+  [text origin paths]
+  (str/join "\n\n" (remove str/blank? [text (str/join "\n" (map #(image-line origin %) paths))])))
+
+(defn- image-paths!
+  "IMAGES, absolute paths of PNG or JPEG files, as a vector; else a refusal."
+  [images]
+  (when-not (and (or (nil? images) (sequential? images)) (<= (count images) max-images)
+                 (every? #(and (string? %) (re-matches #"/[^\s\]]+\.(?i:png|jpe?g)" %)) images))
+    (refuse :invalid :field :images :message (str "images must be at most " max-images " absolute .png or .jpg paths without spaces")))
+  (vec images))
+
+(defmethod decide* :say! [state {{:keys [text origin images]} :args :keys [id]}]
+  (when (and (str/blank? text) (empty? images)) (refuse :invalid :field :text))
   (when-not (#{:phone :emacs :tern :rex :voice :popup} origin) (refuse :invalid :field :origin))
-  (let [[thread message] (parse-handle text)
+  (let [images (image-paths! images)
+        text (str text)
+        [thread message] (parse-handle text)
         t (when thread (or (get-in state [:threads thread]) (refuse :no-such-thread :thread thread
                                                                   :message (str "no thread " thread ", so nothing was sent; write to the Router without it, or name a thread that exists"))))
         w (some-> (get-in state [:workers (:worker t)]) deliverable-worker!)]
@@ -952,15 +976,17 @@
       {:events [{:kind :worker-steered :thread thread
                  :data (cond-> {:id id :origin origin :text message :worker (:id w) :outbox (next-id state :outbox "o")
                                 :conversation (:conversation w)
-                                :mailbox-text (format "[%s from %s%s] %s" thread (name origin) (if (= :voice origin) ", dictated" "") message)}
+                                :mailbox-text (with-images (format "[%s from %s%s] %s" thread (name origin) (if (= :voice origin) ", dictated" "") message) origin images)}
                          (get-in state [:router :router :conversation])
                          (assoc :summary {:outbox (next-id (update-in state [:counters :outbox] (fnil inc 0)) :outbox "o")
                                           :conversation (get-in state [:router :router :conversation])
-                                          :text (format "[routed to %s %s from %s] %s" thread (:id w) (name origin) message)}))}]
+                                          :text (str (format "[routed to %s %s from %s] %s" thread (:id w) (name origin) message)
+                                                     ;; The Worker gets the pictures; the Router only hears of them.
+                                                     (case (count images) 0 "" 1 " (with a picture)" (str " (with " (count images) " pictures)")))}))}]
        :result {:thread thread :to (:id w)}}
       (let [said (str (when (= :voice origin) "(spoken) ") (if thread (str thread ": " message) text))]
         {:events [{:kind :router-queued :thread thread
-                   :data (assoc (router-row state (format "[%s] %s" (name origin) said)) :id id :origin origin :said text)}]
+                   :data (assoc (router-row state (with-images (format "[%s] %s" (name origin) said) origin images)) :id id :origin origin :said text)}]
          :result (cond-> {:to :router} thread (assoc :thread thread))}))))
 
 (defmethod decide* :register-router! [state {{:keys [conversation]} :args :keys [token-hash]}]

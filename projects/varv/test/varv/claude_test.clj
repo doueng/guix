@@ -2,6 +2,7 @@
   (:require [varv.hermetic :as hermetic]
             [babashka.fs :as fs]
             [babashka.process :as p]
+            [cheshire.core]
             [varv.claude]
             [varv.models :as models]
             [varv.repl :as repl]
@@ -101,6 +102,43 @@
             (is (= "on" (flag "--system-prompt-snapshot")))
             (is (= "high" (flag "--effort"))))
           (finally (session/close! s)))))))
+
+(def ^:private png-bytes
+  "A 1x1 PNG."
+  (.decode (java.util.Base64/getDecoder) "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+
+(deftest a-picture-named-in-a-prompt-reaches-claude-code-as-an-image-block
+  (let [dir (fs/create-temp-dir {:prefix "varv-claude-image"})
+        png (str (fs/path dir "shot.png"))
+        fake (str (fs/path dir "not-a-picture.png"))
+        input (str (fs/path dir "input.jsonl"))
+        process p/process]
+    (fs/write-bytes png png-bytes)
+    (spit fake "secret text, not a picture")
+    (with-redefs [p/process (fn [opts cmd & args]
+                              (if (= "claude" cmd)
+                                (apply process (update opts :extra-env assoc "FAKE_CLAUDE_INPUT" input) (str (fs/absolutize "test/fake-claude.clj")) args)
+                                (apply process opts cmd args)))]
+      (let [{:keys [s]} (harness)
+            prompt (str "[popup] what is this\n\n"
+                        "[Image from the popup: " png ". See it with (look \"your question\" \"" png "\").]\n"
+                        "[Image from the popup: " fake ". See it with (look \"your question\" \"" fake "\").]")]
+        (try
+          (is (= :end-turn (session/prompt! s prompt)))
+          (let [sent (->> (str/split-lines (slurp input)) (map #(cheshire.core/parse-string % true))
+                          (filter #(= "user" (:type %))) last :message :content)]
+            (is (vector? sent) "the prompt went as content blocks")
+            (is (= prompt (:text (first sent))) "its text is unchanged, so the path stays named")
+            (is (= [{:type "image" :source {:type "base64" :media_type "image/png"
+                                             :data (.encodeToString (java.util.Base64/getEncoder) png-bytes)}}]
+                   (rest sent))
+                "the picture is attached; a file that is not a picture is not"))
+          (is (= "plain" (varv.claude/content "plain")) "a prompt without pictures stays text")
+          (is (= [{:type "text" :text (str "[Image from the phone: " png ". See it")}
+                  {:type "image" :data (.encodeToString (java.util.Base64/getEncoder) png-bytes) :mimeType "image/png"}]
+                 (varv.claude/content (str "[Image from the phone: " png ". See it") true))
+              "a tool result that carries mail with a picture gets it as an MCP image")
+          (finally (session/close! s) (fs/delete-tree dir)))))))
 
 (deftest a-full-claude-context-mid-turn-restarts-claude-code-in-a-new-conversation
   (with-recorded-cli

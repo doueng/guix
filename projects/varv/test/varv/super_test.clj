@@ -1517,6 +1517,31 @@
         (testing "Herdr is gone, so its origin is refused"
           (is (= :invalid (:error (call dir {:command :say! :args {:text "T1 hi" :origin :herdr}})))))))))
 
+(deftest pictures-ride-with-a-message-to-the-router-or-the-worker-it-is-routed-to
+  (with-controller
+    (fn [_ dir conversations]
+      (call dir {:command :register-router! :args {:conversation "router"}})
+      (call dir {:command :thread! :args {:title "Popup shots"}})
+      (run-worker dir "T1")
+      (let [texts (fn [conv] (mapv #(:text (cheshire.core/parse-string (slurp (str %)) true))
+                                   (sort (fs/glob (fs/path conversations conv) "mailbox/*.json"))))
+            line "[Image from the popup: /s/a.png. See it with (look \"your question\" \"/s/a.png\").]"]
+        (is (= {:ok {:to :router}} (call dir {:command :say! :args {:text "what is this" :origin :popup :images ["/s/a.png"]}})))
+        (is (wait-for #(seq (texts "router"))))
+        (is (re-matches #"o\d+ \[popup\] what is this" (first (str/split (first (texts "router")) #"\n\n"))))
+        (is (= line (second (str/split (first (texts "router")) #"\n\n"))) "the Router's message names the picture on its own line")
+        (testing "a picture alone, with no words, is a message"
+          (is (= {:ok {:to :router}} (call dir {:command :say! :args {:text "" :origin :popup :images ["/s/b.png"]}}))))
+        (testing "routed to a Worker, the picture goes to it; the Router only hears of it"
+          (is (= {:ok {:to "W1" :thread "T1"}} (call dir {:command :say! :args {:text "T1 see this" :origin :popup :images ["/s/a.png"]}})))
+          (is (wait-for #(some (fn [t] (str/includes? t "see this")) (texts "super-W1"))))
+          (is (= (str "[T1 from popup] see this\n\n" line) (some #(when (str/includes? % "see this") %) (texts "super-W1")))))
+        (testing "what is not an absolute picture path is refused, and nothing is sent"
+          (doseq [bad [["rel.png"] ["/etc/passwd"] ["/a b.png"] "/s/a.png" (vec (repeat 5 "/s/a.png"))]]
+            (is (= :invalid (:error (call dir {:command :say! :args {:text "x" :origin :popup :images bad}}))) (pr-str bad))))
+        (testing "no words and no picture is still refused"
+          (is (= :invalid (:error (call dir {:command :say! :args {:text " " :origin :popup :images []}})))))))))
+
 (deftest approval-binds-to-the-reviewed-revision-and-its-evidence
   (let [dir (str (fs/create-temp-dir {:prefix "varv-super-ap"}))
         conversations (str (fs/create-temp-dir {:prefix "varv-super-apconv"}))

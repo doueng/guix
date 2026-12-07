@@ -30,6 +30,8 @@
 (try
   (doseq [line (line-seq (io/reader System/in))]
     (let [{:keys [type message]} (json/parse-string line true)]
+      ;; FAKE_CLAUDE_INPUT names a file that gets every line read, for tests of what Claude Code is sent.
+      (some-> (System/getenv "FAKE_CLAUDE_INPUT") (spit (str line "\n") :append true))
       (case type
         "user"
         (case (:content message)

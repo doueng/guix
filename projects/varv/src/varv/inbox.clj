@@ -33,6 +33,12 @@
     (cond-> {:text (str/trim (reduce #(str/replace %1 (first %2) "") text lines))}
       (seq lines) (assoc :images (mapv second lines)))))
 
+(defn image-paths
+  "The absolute paths that TEXT's image lines name, as `image-line` and
+  varv.super.model/image-line write them, in order and once each."
+  [text]
+  (vec (distinct (map second (re-seq #"(?m)^\[Image from the [\w-]+: (/[^\s\]]+\.(?i:png|jpe?g))\. " (str text))))))
+
 (defn- save-images!
   "Write the JPEG byte arrays IMAGES for message ID. Returns their paths."
   [root id images]
