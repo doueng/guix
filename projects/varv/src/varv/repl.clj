@@ -199,13 +199,13 @@
 
 (defn- validate [m]
   (if-not (map? m)
-    {:manifest defaults :problems [(str "varv.env/manifest must be a map, got " (pr-str m))]}
+    {:manifest defaults :explicit #{} :problems [(str "varv.env/manifest must be a map, got " (pr-str m))]}
     (reduce-kv (fn [acc k [ok? desc]]
                  (let [v (get m k ::absent)]
                    (cond (= v ::absent) acc
-                         (ok? v) (assoc-in acc [:manifest k] v)
+                         (ok? v) (-> acc (assoc-in [:manifest k] v) (update :explicit conj k))
                          :else (update acc :problems conj (str k " must be " desc ", got " (pr-str v))))))
-               {:manifest defaults :problems []}
+               {:manifest defaults :explicit #{} :problems []}
                checks)))
 
 (defn call
@@ -231,6 +231,6 @@
   "Read varv.env/manifest, a map or a function returning one, merged onto defaults."
   [conn]
   (let [{:keys [value error]} (call conn "(when-let [v (resolve 'varv.env/manifest)] (let [m @v] (if (fn? m) (m) m)))" 10000)]
-    (cond error {:manifest defaults :problems [(str "varv.env/manifest " error)]}
-          (nil? value) {:manifest defaults :problems []}
+    (cond error {:manifest defaults :explicit #{} :problems [(str "varv.env/manifest " error)]}
+          (nil? value) {:manifest defaults :explicit #{} :problems []}
           :else (validate value))))

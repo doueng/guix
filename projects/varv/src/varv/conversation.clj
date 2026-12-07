@@ -38,6 +38,7 @@
    :runs "runs.jsonl"
    :claude-session "claude-session"
    :claude-seen "claude-seen"
+   :claude-cost "claude-cost"
    :claude-log "claude.log"
    :root "inbox-session"
    :continued-in "continued-in"})
@@ -50,7 +51,7 @@
 (def bookkeeping
   "The files a session writes before anyone talks to it. A folder holding only
   these is not a conversation."
-  (into #{} (map names) [:repl-log :repl-port :wf-run :claude-log :claude-session :claude-seen :root]))
+  (into #{} (map names) [:repl-log :repl-port :wf-run :claude-log :claude-session :claude-seen :claude-cost :root]))
 
 (defn saved?
   "Whether DIR holds a conversation with a transcript."

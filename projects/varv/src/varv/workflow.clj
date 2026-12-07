@@ -353,8 +353,19 @@
 
 (def default-review-model
   "A reviewer must be at least as strong as the agent it judges. Haiku accepted a sloppy mechanism note that Sonnet
-  rejected, and the agents doing the work include Opus."
+  rejected, and the agents doing the work include Opus and Fable."
   "claude/opus")
+
+(defn review-model
+  "The model `wf review` runs on: explicit MODEL, else WF_REVIEW_MODEL, else
+  VARV_MODEL when the Worker itself runs on a Fable model (so a Fable Worker is
+  not reviewed by a weaker Opus), else default-review-model."
+  [model]
+  (or model
+      (sysenv/getenv "WF_REVIEW_MODEL")
+      (let [wm (sysenv/getenv "VARV_MODEL")]
+        (when (and wm (str/includes? wm "fable")) wm))
+      default-review-model))
 
 (def ^:private verdict-nudges
   "Follow-ups asking for the missing VERDICT line. A turn that ends in text is a report, not always the end of the work."
@@ -381,7 +392,7 @@
                    "Read the evidence and the repo as needed. Fail only for a problem you can show: a command you ran and its output, or a quoted line of the evidence or the repo that breaks the criteria. "
                    "Finish with one line, VERDICT: pass or VERDICT: fail, then a short reason that names that proof.")
         s (session/new-session {:dir dir :init nil :cwd (:cwd st)
-                                :model (or model (sysenv/getenv "WF_REVIEW_MODEL") default-review-model)
+                                :model (review-model model)
                                 :make-engine models/engine :emit (fn [_])})]
     (try
       (session/start-repl! s)

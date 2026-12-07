@@ -79,6 +79,27 @@
           (is (= "=> 42" (:text (last (filter #(= :tool-result (:type %)) @events)))) "the resumed one still calls the tool")
           (is (= [false true] (for [{:keys [args]} @started] (boolean (some #{"--resume"} args))))
               "the second start resumes the session")
+          (is (< (abs (- 0.002 (:spent @s))) 1e-9)
+              "idle-resuming does not double-count the previous turns' cumulative cost")
+          (let [turn-costs (mapv #(get-in % [:usage :cost]) (filter #(= "turn" (:kind %)) (runs/load-runs (:dir @s))))]
+            (is (= 2 (count turn-costs)))
+            (is (every? #(< (abs (- 0.001 %)) 1e-9) turn-costs)
+                "each turn records only its incremental cost"))
+          (finally (session/close! s)))))))
+
+(deftest fable-models-keep-prompt-snapshot-on-and-default-to-high-effort
+  (with-recorded-cli
+    (fn [started]
+      (let [s (session/new-session {:dir (str (fs/create-temp-dir {:prefix "varv-fable-test"}))
+                                    :model "claude/claude-fable-5-2" :make-engine models/engine
+                                    :emit (fn [_])})]
+        (session/start-repl! s)
+        (try
+          (is (= :end-turn (session/prompt! s "one")))
+          (let [args (:args (first @started))
+                flag (fn [k] (second (drop-while #(not= k %) args)))]
+            (is (= "on" (flag "--system-prompt-snapshot")))
+            (is (= "high" (flag "--effort"))))
           (finally (session/close! s)))))))
 
 (deftest a-full-claude-context-mid-turn-restarts-claude-code-in-a-new-conversation
