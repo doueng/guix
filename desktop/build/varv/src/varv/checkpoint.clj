@@ -16,7 +16,7 @@
 (def ^:private definition-heads
   (into value-heads '[defn defn- defmacro defmulti defmethod defrecord defprotocol deftype declare
                       ns require import alias]))
-(def ^:private max-literal-chars 32000)
+(def ^:private max-literal-chars 4000)
 
 (defn- read-forms
   "The top-level forms of CODE with their source slices, or nil when CODE does not read."
