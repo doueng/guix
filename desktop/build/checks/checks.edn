@@ -46,6 +46,10 @@
    :checks ["bb desktop/build/rexdrive/test.bb" "bb desktop/build/home/rex-skal-test.bb"
             "cd desktop/build/varv && bb test:tern-rex-e2e"]
    :slow ["cd desktop/build/brygga && bb verify:tabkeys"]}
+  {:name "skal jjws"
+   ;; skal's jjws leaves the default workspace out and removes the rest (T362).
+   :paths ["desktop/configs/skal/init.clj" "desktop/build/home/skal-jjws-test.bb"]
+   :checks ["bb desktop/build/home/skal-jjws-test.bb"]}
   {:name "rex skal"
    ;; A Rex tab that names no shell (the phone app, rex new, rex api) starts
    ;; the login bash, whose profile runs skal (T328).

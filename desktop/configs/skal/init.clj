@@ -164,10 +164,10 @@
 ;;   jjws rm [-a]  pick in fzf (Tab marks several, the preview is its log and
 ;;                 diff stat), then jj workspace forget each and delete its
 ;;                 folder; returns what it removed.
-;; :keep says why a row is never removed: the default workspace, the main
-;; checkout, or a running varv Worker owns it (from varv super's threads and
-;; its dry-run sweep!; when varv super does not answer, every varv workspace is
-;; kept). A folder goes without asking only under a varv workspaces dir or /tmp
+;; The default workspace and the main checkout are left out: they can never be
+;; removed. :keep says why a row is never removed: a running varv Worker owns
+;; it (from varv super's threads and its dry-run sweep!; when varv super does
+;; not answer, every varv workspace is kept). A folder goes without asking only under a varv workspaces dir or /tmp
 ;; and when its working copy is empty or described; otherwise fzf asks.
 ;; jjws reads without snapshotting, so :empty is as of each workspace's last
 ;; jj command; jjws rm snapshots a workspace before it decides.
@@ -234,6 +234,7 @@
         varv-dir (some #(under? p (canon %)) (varv-ws-dirs))
         thread (re-find #"^T\d+" base)
         worker (when live (get-in live [:workers thread]))]
+    ;; Default and main checkout are filtered from the listing; kept here as a safety net.
     (cond (= "default" name) ["default workspace" nil]
           (= p main) ["main checkout" nil]
           (and (nil? live) (or varv-dir (re-find #"^T\d+-\d+" base))) ["varv super did not answer" nil]
@@ -241,15 +242,17 @@
           (and varv-dir (fs/directory? p) (not ((:orphans live) p))) ["varv keeps it" nil])))
 
 (defn jj-workspaces
-  "The jj workspaces of repos (main checkouts) as rows."
+  "The jj workspaces of repos (main checkouts) as rows, without each repo's
+  default workspace or main checkout."
   [repos]
   (let [live (varv-live)]
     (vec (for [repo repos
                :let [r (jj! repo "--ignore-working-copy" "workspace" "list" "-T" ws-template)]
                :when (zero? (:exit r))
                line (str/split-lines (:out r))
-               :let [[name path change empty secs desc] (str/split line #"\t" 6)
-                     [why worker] (keep-why {:name name :path path} repo live)]]
+               :let [[name path change empty secs desc] (str/split line #"\t" 6)]
+               :when (not (or (= "default" name) (= (canon path) repo)))
+               :let [[why worker] (keep-why {:name name :path path} repo live)]]
            (array-map :name name :worker worker :keep why :exists (fs/directory? path)
                       :empty (= "true" empty) :change change :desc (or desc "")
                       :modified (java.time.Instant/ofEpochSecond (parse-long secs))
