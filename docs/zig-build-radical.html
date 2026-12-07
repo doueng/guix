@@ -64,7 +64,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 </table></div>
 
 <h2 id=clj>Prototype 1: Tern's Clojure, hot-reloaded into the running editor</h2>
-<p>Tern's main loop, keymaps, commands and modules are Clojure: 4,109 lines in src/clj against 14,226 lines of Zig in src, and 24,454 in snabb's runtime <span class='tag measured'>measured</span>. Today those files reach the editor through <code>@embedFile</code> in src/main.zig, so changing one line of tern/default.clj costs the same 25 s Debug build (108 s ReleaseSafe) as a Zig change <span class='tag inferred'>inferred</span> from /home/engstrand/projects/editor/src/main.zig line 19.</p>
+<p>Tern's main loop, keymaps, commands and modules are Clojure: 4,109 lines in src/clj against 14,226 lines of Zig in src, and 24,454 in snabb's runtime <span class='tag measured'>measured</span>. Today those files reach the editor through <code>@embedFile</code> in src/main.zig, so changing one line of tern/default.clj costs the same 25 s Debug build (108 s ReleaseSafe) as a Zig change <span class='tag inferred'>inferred</span> from /home/engstrand/projects/tern/src/main.zig line 19.</p>
 <p>They don't need to. snabb's <code>load-file</code> re-evaluates a namespace in the running process, and every call through a var picks up the new definition on the next key. <code>defonce</code> state, open buffers, windows and the cursor stay as they were. The prototype is a 40-line file you load from init.clj. Nothing in Tern changes:</p>
 <ul>
 <li>A daemon fiber stats the files under <code>$TERN_SRC/src/clj</code> every 10 ms. A daemon one, so <code>:q</code> still quits.</li>
@@ -93,7 +93,7 @@ After:
  6| NORMAL  a.txt                                     text  1:1 |
  7|windows balanced, hot edit 5                                 |
 :q quit cleanly with the reloader running.</code></pre>
-<p><code>bb desktop/build/zig-radical/demo.bb live</code> opens Tern in your terminal with your own init.clj plus the reloader, pointed at ~/projects/editor. Edit any file under src/clj in another window, then press a key in Tern.</p>
+<p><code>bb desktop/build/zig-radical/demo.bb live</code> opens Tern in your terminal with your own init.clj plus the reloader, pointed at ~/projects/tern. Edit any file under src/clj in another window, then press a key in Tern.</p>
 <p><b>Limits.</b> A reload re-runs the file's top-level forms. <code>def</code> of an atom (rather than <code>defonce</code>) resets that state, and code that registers a hook in a top-level form may register it twice. A namespace that Zig code calls by a captured function value, not through its var, keeps the old function until a restart. A real release still needs the build, because the files are embedded <span class='tag inferred'>inferred</span>.</p>
 
 <h2 id=x64>Prototype 2: Zig's self-hosted x86_64 backend, incremental, on the builder</h2>

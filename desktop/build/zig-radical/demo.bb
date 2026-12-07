@@ -5,13 +5,13 @@
 ;;                                               to tern/default.clj, each timed from the save
 ;;                                               to the new code running, screens before/after
 ;;   bb desktop/build/zig-radical/demo.bb live   Tern in this terminal with hot reload on: edit
-;;                                               any file under ~/projects/editor/src/clj and
+;;                                               any file under ~/projects/tern/src/clj and
 ;;                                               the next key runs the new code
 ;;   bb desktop/build/zig-radical/demo.bb zig    the Zig tier on guix-builder: edit-to-binary under
 ;;                                               zig build --watch -fincremental, x86_64
 ;;                                               self-hosted backend vs aarch64 LLVM (bench.bb)
 ;;
-;; Options: --tern PATH (default: tern on PATH), --src DIR (default ~/projects/editor).
+;; Options: --tern PATH (default: tern on PATH), --src DIR (default ~/projects/tern).
 ;; The clj tier needs no build: tern-hot.clj, beside this file, is loaded from
 ;; a throwaway init.clj and polls the sources every 10 ms. Nothing here
 ;; edits the checkout: clj copies src/clj to a temp dir and edits the copy.
@@ -21,7 +21,7 @@
 (def args (vec *command-line-args*))
 (defn opt [k d] (if-let [i (some #(when (= k (args %)) %) (range (count args)))] (args (inc i)) d))
 (def tern (str (fs/canonicalize (or (opt "--tern" nil) (str (fs/which "tern"))))))
-(def src (str (fs/absolutize (opt "--src" (str (fs/home) "/projects/editor")))))
+(def src (str (fs/absolutize (opt "--src" (str (fs/home) "/projects/tern")))))
 (def hot (str here "/tern-hot.clj"))
 
 ;; Tern's own test/screen.py is the terminal: a pty and a small emulator.

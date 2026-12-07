@@ -692,6 +692,11 @@
       (call dir {:command :start-worker! :args {:thread "T3" :workflow :change :brief "b" :repo other :check "make v"}})
       (is (= {:repo other :check "make v" :used true} (get (:ok (call dir {:command :projects})) (str (fs/file-name other))))
           "a repository a Worker used joins the list under its folder name")
+      (fs/delete-tree other)
+      (is (not (contains? (:ok (call dir {:command :projects})) (str (fs/file-name other))))
+          "a used repository that is gone drops out of the list")
+      (is (= :no-such-repo (:error (call dir {:command :start-worker! :args {:thread "T3" :workflow :change :brief "again"}}))))
+      (is (not (fs/exists? other)) "continuing a thread does not bring its gone repository back empty")
       (finally (super/stop! c)))))
 
 (deftest two-workers-get-their-own-jj-workspaces-and-the-main-checkout-is-untouched

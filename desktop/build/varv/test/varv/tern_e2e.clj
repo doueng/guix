@@ -817,12 +817,12 @@
 
 (defn tern-bin
   "The Tern to test: VARV_TERN, else the newest build in Tern's checkout
-  (TERN_DIR or ~/projects/editor): rel/tern, which its check.sh builds, or
+  (TERN_DIR or ~/projects/tern): rel/tern, which its check.sh builds, or
   build/tern, since it has the checkout's latest changes before make switch
   installs them, else tern on PATH, else nil."
   []
   (or (System/getenv "VARV_TERN")
-      (let [dir (or (System/getenv "TERN_DIR") (fs/path (System/getProperty "user.home") "projects" "editor"))]
+      (let [dir (or (System/getenv "TERN_DIR") (fs/path (System/getProperty "user.home") "projects" "tern"))]
         (some->> ["rel" "build"] (map #(fs/path dir % "tern")) (filter fs/executable?)
                  seq (apply max-key #(.toMillis (fs/last-modified-time %))) str))
       (some-> (fs/which "tern") str)))
@@ -830,7 +830,7 @@
 (defn- outside! [args]
   (when-not (tern-bin)
     (binding [*out* *err*]
-      (println "varv tern e2e: no Tern to test. Set VARV_TERN, put tern on PATH (make switch installs it), or build it in ~/projects/editor (zig build)."))
+      (println "varv tern e2e: no Tern to test. Set VARV_TERN, put tern on PATH (make switch installs it), or build it in ~/projects/tern (zig build)."))
     (System/exit 2))
   (let [root (str (fs/create-temp-dir {:prefix "varv-tern-e2e"}))]
     (apply p/exec {:env (merge (hermetic/env) (hermetic/dirs root) {inside-var root}

@@ -3,7 +3,7 @@
 ;;
 ;;   bb desktop/build/zig-radical/bench.bb [--out DIR]
 ;;
-;; Copies Tern (~/projects/editor), snabb (~/projects/snabb) and roder
+;; Copies Tern (~/projects/tern), snabb (~/projects/snabb) and roder
 ;; (desktop/build/roder) to /tmp/zr-bench/src. It patches the snabb copy so
 ;; Zig's self-hosted x86_64 backend can build it: the fibers' stack switch moves
 ;; to a C file, the collector's register spill uses an operand the backend's
@@ -24,7 +24,7 @@
 (def args (vec *command-line-args*))
 (def out-dir (or (some #(when (= "--out" (args %)) (get args (inc %))) (range (count args))) (str root "/out")))
 (def guix-root (str (-> *file* fs/absolutize fs/parent fs/parent fs/parent fs/parent)))
-(def projects {"editor" (str (fs/home) "/projects/editor")
+(def projects {"editor" (str (fs/home) "/projects/tern")
                "snabb" (str (fs/home) "/projects/snabb")
                "roder" (str guix-root "/desktop/build/roder")})
 

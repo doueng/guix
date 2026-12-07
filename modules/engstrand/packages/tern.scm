@@ -7,7 +7,7 @@
 ;; Tern (T252), the editor varv's frontend can be (T258). Built from its
 ;; checkout like snabb: its guix.scm defines the package (a static aarch64
 ;; Zig build that embeds snabb), so the recipe lives with the code.
-(define-public tern (checkout-package "tern" (checkout-dir "TERN_DIR" "editor")))
+(define-public tern (checkout-package "tern" (checkout-dir "TERN_DIR" "tern")))
 
 ;; vi as Tern (T304): bin/vi links to tern, so vi opens Tern from any shell
 ;; or program. Home's profile comes first on PATH, ahead of the system's nvi
@@ -30,5 +30,5 @@
     (supported-systems '("aarch64-linux"))
     (synopsis "vi that is Tern")
     (description "tern-vi installs Tern as vi.")
-    (home-page "file:///home/engstrand/projects/editor")
+    (home-page "file:///home/engstrand/projects/tern")
     (license #f)))

@@ -62,8 +62,8 @@
     (copy-tree! src dst #{})
     (retarget-links! dst [[src dst] [other (str d "/snap/snabb")]])
     (let [r [["checkout-dir calls in the modules name the checkouts to snapshot"
-              (= [["SNABB_DIR" "snabb"] ["TERN_DIR" "editor"]]
-                 (do (mk d "modules/a.scm" "(define %checkout (checkout-dir \"TERN_DIR\" \"editor\"))")
+              (= [["SNABB_DIR" "snabb"] ["TERN_DIR" "tern"]]
+                 (do (mk d "modules/a.scm" "(define %checkout (checkout-dir \"TERN_DIR\" \"tern\"))")
                      (mk d "modules/b/c.scm" "(define x (checkout-dir \"SNABB_DIR\"  \"snabb\"))")
                      (checkouts (str d "/modules"))))]
              ["the snapshot keeps sources, empty dirs and modes, and drops VCS state and build outputs"

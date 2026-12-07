@@ -64,9 +64,23 @@
         :when (not-any? (c/matcher glob) files)]
     (str "checks.edn rule " name ": " glob " matches no tracked file")))
 
+(defn checkout-recipes
+  "[dir sha-of-guix.scm-or-nil] of each (checkout-dir \"VAR\" \"name\") in modules/,
+  where Guix would look: VAR, else ~/projects/name. Loading a module reads
+  these recipes, so they belong in the scheme stamp: a moved checkout must fail
+  lint, not hide behind an older pass."
+  []
+  (->> (fs/glob (str c/root "/modules") "**.scm")
+       (mapcat #(re-seq #"\(checkout-dir\s+\"([A-Z_]+)\"\s+\"([^\"]+)\"\)" (slurp (str %))))
+       (map (fn [[_ var name]] (or (System/getenv var) (str (fs/home) "/projects/" name))))
+       distinct sort
+       (mapv (fn [dir] (let [f (fs/path dir "guix.scm")]
+                         [dir (when (fs/exists? f) (c/sha256 (fs/read-all-bytes f)))])))))
+
 (defn scheme-problems []
   (let [scm (sort (filter #(str/ends-with? % ".scm") files))
         key (apply c/sha256 (str (fs/real-path guix)) (slurp (str c/root "/desktop/build/checks/scheme.scm"))
+                   (pr-str (checkout-recipes))
                    (mapcat (fn [f] [f (c/sha256 (fs/read-all-bytes (str c/root "/" f)))])
                            (sort (distinct (concat scm (filter #(str/starts-with? % "modules/") files))))))
         name (str "scheme-" key)

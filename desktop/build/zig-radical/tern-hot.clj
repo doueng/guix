@@ -6,7 +6,7 @@
   Each reload appends {:file :ms :at} to $TERN_HOT_LOG when set."
   (:require [tern.api :as t]))
 
-(def root (str (or (System/getenv "TERN_SRC") (str (System/getenv "HOME") "/projects/editor")) "/src/clj"))
+(def root (str (or (System/getenv "TERN_SRC") (str (System/getenv "HOME") "/projects/tern")) "/src/clj"))
 
 (defn- sources []
   (filter #(.endsWith (str %) ".clj") (file-seq (java.io.File. root))))

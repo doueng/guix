@@ -28,6 +28,11 @@
   (let ((form (call-with-input-file file read)))
     (and (pair? form) (memq (car form) '(define-module use-modules)))))
 
+;; Every file compiles in this one process, and a module whose load throws
+;; stays registered half-built, so a later file that imports it fails too, as
+;; an unbound variable it does define.  The first throw is named in the summary.
+(define first-throw #f)
+
 (define (check file)
   (let* ((port (open-output-string))
          (ok? (catch #t
@@ -39,6 +44,7 @@
                                   #:opts '(#:warnings (unbound-variable arity-mismatch format))))
                   #t)
                 (lambda (key . args)
+                  (unless first-throw (set! first-throw file))
                   (format port "~a: ~a: ~s~%" file key args)
                   #f)))
          (lines (remove benign? (string-split (get-output-string port) #\newline))))
@@ -49,4 +55,6 @@
 (define failed (remove check files))
 (when (file-exists? out-dir) (delete-file-recursively out-dir))
 (format #t "scheme: compiled ~a file(s), ~a with problems~%" (length files) (length failed))
+(when (and first-throw (pair? (cdr failed)))
+  (format #t "scheme: fix ~a first; later errors may only follow from it~%" first-throw))
 (exit (if (null? failed) 0 1))

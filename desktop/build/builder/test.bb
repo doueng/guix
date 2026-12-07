@@ -81,7 +81,7 @@
   (let [modules (str (fs/path (fs/parent *file*) "../../../modules"))
         found (set (bp/checkouts modules))]
     (is (contains? found ["SNABB_DIR" "snabb"]))
-    (is (contains? found ["TERN_DIR" "editor"]))
+    (is (contains? found ["TERN_DIR" "tern"]))
     (is (contains? found ["SKAL_DIR" "skal"]))
     (is (contains? found ["SOCRATIC_DIR" "socratic"]))
     (is (contains? found ["SECOND_BRAIN_DIR" "second-brain"])))

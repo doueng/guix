@@ -79,7 +79,7 @@
             "TERN_LEADER=/dev/null" tern a-file b-file)
   (check (wait-for 20000 #(:pid (tern-entry))) "Tern starts and registers" (str (fs/glob run-dir "tern/*")))
   (when-not (:control (tern-entry))
-    (println "FAIL: this Tern has no control port (tern.control, T273): make switch, or TERN_BIN=~/projects/editor/rel/tern")
+    (println "FAIL: this Tern has no control port (tern.control, T273): make switch, or TERN_BIN=~/projects/tern/rel/tern")
     (throw (ex-info "no tern.control" {})))
   (check (wait-for 10000 #(= "*varv Router*" (current-buffer))) "Tern opens on varv's Router" (current-buffer))
   (ghostty! "dev.engstrand.WinhintOther" "sleep" "600")
