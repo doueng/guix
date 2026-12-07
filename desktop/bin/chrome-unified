@@ -22,6 +22,11 @@
 (def chrome-flags
   ["--ozone-platform=wayland"])
 
+;; Hardware video decode on Apple AVD (libva-v4l2-request -> NV12 dma-buf ->
+;; zero-copy AGX GLES import). Set CHROME_NO_HWDEC=1 to opt out.
+(def hwdec-flags
+  ["--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiIgnoreDriverChecks"])
+
 (defn show-help []
   (println "Chrome Unified Launcher")
   (println "Usage:")
@@ -42,13 +47,14 @@
         :else :skip))
 
 (defn command
-  "The flatpak argv for ARGS under PLAN, with EXTENSION and EXTRA flags."
-  [args {:keys [plan extension extra]}]
+  "The flatpak argv for ARGS under PLAN, with EXTENSION, HWDEC and EXTRA flags."
+  [args {:keys [plan extension extra hwdec?] :or {hwdec? true}}]
   (let [incognito? (= "--incognito" (first args))]
     (vec (concat ["flatpak" "run"]
                  (when (= :skip plan) ["--no-documents-portal"])
                  [flatpak-app]
                  chrome-flags
+                 (when hwdec? hwdec-flags)
                  (when extension [(str "--load-extension=" extension)])
                  extra
                  (when incognito? ["--incognito"])
@@ -93,6 +99,7 @@
     (show-help)
     (let [plan (plan!)
           argv (command args {:plan plan
+                              :hwdec? (not= "1" (System/getenv "CHROME_NO_HWDEC"))
                               :extension (when (fs/directory? extension-path) extension-path)
                               :extra (some-> (System/getenv "CHROME_UNIFIED_ARGS") str/trim not-empty (str/split #"\s+"))})
           ;; A launcher's output goes nowhere, so stderr goes to a file the

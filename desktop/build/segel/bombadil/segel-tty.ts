@@ -38,6 +38,8 @@ export const moveLandsOnWorkspace = always(() => !has("move-failed"));
 export const inputReachesFocused = always(() => !has("input-misrouted"));
 export const noProtocolErrors = always(() => !has("protocol-error"));
 export const noSegelErrors = always(() => !has("segel-error"));
+export const noWallpaperCpuLeak = always(() => !has("wp-cpu-leak"));
+export const noBufferFdLeak = always(() => !has("fd-leak"));
 // Only with segel-tty --strict (run.bb --strict): a key release segel kept the press of.
 export const noStrayKeyRelease = always(() => !has("stray-release"));
 

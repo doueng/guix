@@ -60,6 +60,9 @@
          verify:hints {:doc "Tiny fingers in the windows mode (test/brygga/hints_e2e.clj, T272, T341): in a nested segel on the hidden display, mx.hints.open (segel's Super+Y) has segel label the URL, path and hash over the brygga-panes window, and typing the URL's label copies it (under a minute). Args: [--keep]."
                        :requires ([brygga.hints-e2e])
                        :task (apply brygga.hints-e2e/-main *command-line-args*)}
+         verify:unified-mem {:doc "Multi-app unified-memory integration test (test/brygga/unified_mem_e2e.clj): nested segel (AGX) + Rex + brygga-panes (zero-copy dmabuf + suspend buffer drop) + isolated Chrome (AVD H.264 hardware decode + shared dmabufs + smart-gaps + partial damage). Args: [--keep]."
+                             :requires ([brygga.unified-mem-e2e])
+                             :task (apply brygga.unified-mem-e2e/-main *command-line-args*)}
          verify:panes-reload {:doc "make refresh's handover of a stale brygga-panes (test/brygga/panes_reload_e2e.clj, T218): from Home's build to this checkout's and on to another, with Rex focused and with Chrome focused, through stale.panes/reload!; every pane gets a new window in place, the focus stays, the old process goes, on the hidden display (about a minute). Args: [--keep]."
                                :requires ([brygga.panes-reload-e2e])
                                :task (apply brygga.panes-reload-e2e/-main *command-line-args*)}

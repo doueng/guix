@@ -355,6 +355,7 @@
               :output (:output w)
               :solved (mapv (fn [x] (select-keys x [:id :x :y :w :h :floating :fullscreen])) (:windows (segel.state/solve-active w)))
               :frames (:frames (segel.core/perf))
+              :wp-cpu-bytes (:wp-cpu-bytes (segel.core/perf))
               :raw (mapv :id (segel.core/windows-raw))
               :overlay (boolean (or (:launcher u) (:winhints u) (:leader-panel u)))
               :error (:error-msg u)})))
@@ -441,6 +442,19 @@
               (conj! bad ["input-misrouted" ch :focus focus :want want :got (vec got)]))
             (reset! typed nil)))))
     (when (:error s) (conj! bad ["segel-error" (:error s)]))
+    ;; Unified memory invariants: wallpaper CPU copy is freed after GPU upload
+    ;; and segel's dmabuf/memfd fd count never leaks unboundedly across churn.
+    (when (and (pos? (or (:frames s) 0)) (pos? (or (:wp-cpu-bytes s) 0)))
+      (conj! bad ["wp-cpu-leak" (:wp-cpu-bytes s)]))
+    (when-let [spid (when @segel (.pid ^Process (:proc @segel)))]
+      (let [fds (try (.listFiles (java.io.File. (str "/proc/" spid "/fd"))) (catch Exception _ nil))
+            buf-fds (count (filter (fn [f]
+                                     (let [t (try (str (java.nio.file.Files/readSymbolicLink (.toPath f))) (catch Exception _ ""))]
+                                       (or (str/includes? t "dmabuf") (str/includes? t "memfd"))))
+                                   (or fds [])))
+            limit (+ 48 (* 8 (max 1 (count (:wins s)))))]
+        (when (> buf-fds limit)
+          (conj! bad ["fd-leak" buf-fds :limit limit :wins (count (:wins s))]))))
     (persistent! bad)))
 
 (def screen-lock (Object.))

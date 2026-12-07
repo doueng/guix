@@ -26,6 +26,8 @@
 
 (def suites
   [{:name "chrome-launch" :cmd "bb desktop/build/keybindings/chrome-launch-e2e.bb"}
+   {:name "chrome-video" :cmd "bb desktop/build/keybindings/chrome-video-e2e.bb"}
+   {:name "unified-mem" :cmd "cd desktop/build/brygga && bb verify:unified-mem"}
    {:name "ext-reload" :cmd "node desktop/build/chrome/ext-reload/test.mjs"}
    {:name "vimium-cljs-e2e" :cmd "cd desktop/build/chrome/vimium-cljs && bb e2e"}
    {:name "vimium-cljs-backdrop" :cmd "cd desktop/build/chrome/vimium-cljs && bb backdrop"}

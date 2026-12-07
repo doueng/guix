@@ -306,7 +306,7 @@
         (measure! :startup-windows-ms (- (System/currentTimeMillis) t-start))
         (Thread/sleep 2000)
         (if (panes?)
-          (measure! :panes-pss-kb-3-windows (pss (first (pids-of "brygga-panes --open"))))
+          (measure! :panes-pss-kb-3-windows (pss (first (pids-of (str "brygga-panes --open " sock)))))
           (measure! :ghostty-pss-kb-3-windows (pss (first (pids-of (str "--class=" class " --gtk"))))))
         (check! "the windows are one Ghostty process" (= 1 (count (distinct (map :pid (windows))))) (pr-str (distinct (map :pid (windows)))))
         (check! "each window is named after its tab: 1 shell .. 3 jjui"
@@ -421,7 +421,7 @@
                 gh (first (pids-of (str "--class=" class)))
                 relays (pids-of "brygga-render --relay")]
             (if (panes?)
-              (let [pp (first (pids-of "brygga-panes --open"))]
+              (let [pp (first (pids-of (str "brygga-panes --open " sock)))]
                 (measure! :pss-kb {:hub (pss hub-pid) :panes (pss pp) :windows (count (windows))})
                 (check! "brygga-panes holds four windows in under 60 MB" (< (or (pss pp) 1e9) 61440) (str (pss pp) " kB")))
               (do (measure! :pss-kb {:hub (pss hub-pid) :ghostty (pss gh) :relays (mapv pss relays) :windows (count (windows))})

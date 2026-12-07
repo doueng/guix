@@ -341,7 +341,8 @@ draws the visible ones, with the client's chrome, into its own terminal.")
                     (protocols '("stable/xdg-shell/xdg-shell.xml"
                                  "staging/fractional-scale/fractional-scale-v1.xml"
                                  "stable/viewporter/viewporter.xml"
-                                 "staging/xdg-activation/xdg-activation-v1.xml")))
+                                 "staging/xdg-activation/xdg-activation-v1.xml"
+                                 "unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml")))
                 (for-each
                  (lambda (x)
                    (let ((n (basename x ".xml")))

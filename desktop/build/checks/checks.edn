@@ -155,6 +155,7 @@
           "cd desktop/build/brygga && bb verify:owner" "cd desktop/build/brygga && bb verify:placement"
           "cd desktop/build/brygga && bb verify:tabkeys" "cd desktop/build/brygga && bb verify:panes-reload"
           "cd desktop/build/brygga && bb verify:hints"
+          "cd desktop/build/brygga && bb verify:unified-mem"
           "cd desktop/build/brygga && bb verify:tailnet"
           "cd desktop/build/rexmux && bb verify:quint-mc"]}
   ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the
@@ -219,8 +220,11 @@
    :slow ["bb desktop/build/chrome-guard/guard.bb"]}
   {:name "chrome launch"
    :paths ["desktop/bin/{chrome-unified,palette,keyleader}" "desktop/configs/keybindings/{leader,bindings}.edn"
-           "desktop/build/keybindings/chrome-launch-e2e.bb"]
-   :slow ["bb desktop/build/keybindings/chrome-launch-e2e.bb"]}
+           "desktop/build/keybindings/chrome-launch-e2e.bb"
+           "desktop/build/keybindings/chrome-video-e2e.bb"]
+   :checks ["bb desktop/build/keybindings/chrome-video-e2e.bb --unit"]
+   :slow ["bb desktop/build/keybindings/chrome-launch-e2e.bb"
+          "bb desktop/build/keybindings/chrome-video-e2e.bb"]}
   {:name "test display"
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
    :checks ["make lint"]

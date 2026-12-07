@@ -3,7 +3,11 @@
 // mode's shared Ghostty process and its brygga-render --relay children: each
 // window speaks the relay protocol to the hub (brygga.windows) itself, keeps
 // the pane's one libghostty-vt terminal, decoded from Rex's snapshot and fed
-// the live bytes, and draws it with FreeType into a wl_shm buffer. So on our
+// the live bytes, and draws it with FreeType directly into a zero-copy
+// zwp_linux_dmabuf_v1 linear DRM dumb buffer (via kernel ioctls, zero Mesa/LLVM
+// overhead; falling back to wl_shm when no dumb-buffer DRM card or linear
+// dmabuf support is available), with a single shared row-band scratch buffer
+// and buffer release while suspended. So on our
 // side a pane has one parser and no outer terminal, and a key goes from
 // Wayland to the hub's socket without Ghostty or a pty in between.
 //
@@ -27,10 +31,15 @@
 #include <wayland-client.h>
 #include <wayland-cursor.h>
 #include <xkbcommon/xkbcommon.h>
+#include <drm/drm.h>
+#include <drm/drm_fourcc.h>
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
 #include "xdg-shell-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
+#include "linux-dmabuf-unstable-v1-client-protocol.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -360,6 +369,12 @@ static struct wl_display *dpy;
 static struct wl_registry *registry;
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
+static struct zwp_linux_dmabuf_v1 *dmabuf;
+static bool dmabuf_argb_linear, dmabuf_xrgb_linear;
+static int drm_fd = -1;
+static bool want_dmabuf = true;
+static uint32_t *scratch;
+static size_t scratch_cap;
 static struct xdg_wm_base *wm_base;
 static struct wl_seat *seat;
 static struct wl_keyboard *keyboard;
@@ -374,7 +389,19 @@ static const char *app_id = "dev.engstrand.RexPane";  // BRYGGA_PANES_CLASS, the
 static int wake_fd = -1;  // an eventfd: a reader thread has news
 static void wake(void) { uint64_t one = 1; ssize_t r = write(wake_fd, &one, 8); (void)r; }
 
-typedef struct { struct wl_buffer *wb; uint32_t *px; int w, h; size_t size; bool busy; uint8_t *stale; void *owner; } Buf;
+typedef struct {
+  struct wl_buffer *wb;
+  uint32_t gem_handle;
+  int dmabuf_fd;
+  uint32_t *px;
+  uint32_t stride;
+  int w, h;
+  size_t size;
+  bool busy, is_dmabuf, full_stale;
+  uint8_t *stale_rows;
+  int stale_nrows;
+  void *owner;
+} Buf;
 
 // One hub connection's frames: a type byte, a 4-byte big-endian length and
 // the payload (brygga-render.c --relay has the protocol).
@@ -406,10 +433,10 @@ typedef struct Win {
   int scale120;              // the preferred scale in 120ths
   int lw, lh;                // logical size
   int pw, ph;                // buffer size in pixels
-  bool configured, want_frame, full;
+  bool configured, want_frame, full, suspended, has_committed, suspend_attached;
   Font *font;
-  uint32_t *canvas;          // the pane as drawn, pw by ph
-  int nrows_dirty; uint8_t *row_dirty;  // canvas rows painted since each buffer's last use, per buffer in Buf.stale
+  uint32_t *draw_buf;        // active row-band scratch slice for paint_row
+  int draw_y0, draw_h;       // scanline range [draw_y0, draw_y0 + draw_h) mapped to draw_buf
   Buf buf[3];
   bool focused;
   int cur_x, cur_y; bool cur_drawn;  // where the cursor was drawn
@@ -679,13 +706,29 @@ static inline uint32_t blend(uint32_t dst, GhosttyColorRgb c, unsigned a) {
   unsigned da = dst >> 24, dr = (dst >> 16) & 255, dg = (dst >> 8) & 255, db = dst & 255;
   return ((a * 255 + da * ia) / 255) << 24 | ((c.r * a + dr * ia) / 255) << 16 | ((c.g * a + dg * ia) / 255) << 8 | ((c.b * a + db * ia) / 255);
 }
+static uint32_t *ensure_scratch(size_t pixels) {
+  if (pixels > scratch_cap) {
+    size_t cap = pixels + 4096;
+    uint32_t *p = realloc(scratch, cap * sizeof(uint32_t));
+    if (!p) return NULL;
+    scratch = p;
+    scratch_cap = cap;
+  }
+  return scratch;
+}
+static inline uint32_t *draw_row(Win *w, int py) {
+  if (!w->draw_buf || py < w->draw_y0 || py >= w->draw_y0 + w->draw_h) return NULL;
+  return w->draw_buf + (size_t)(py - w->draw_y0) * w->pw;
+}
 static void fill(Win *w, int x0, int y0, int x1, int y1, uint32_t px) {
-  if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > w->pw) x1 = w->pw; if (y1 > w->ph) y1 = w->ph;
-  for (int y = y0; y < y1; y++) { uint32_t *r = w->canvas + (size_t)y * w->pw; for (int x = x0; x < x1; x++) r[x] = px; }
+  if (x0 < 0) x0 = 0; if (y0 < w->draw_y0) y0 = w->draw_y0;
+  if (x1 > w->pw) x1 = w->pw; if (y1 > w->draw_y0 + w->draw_h) y1 = w->draw_y0 + w->draw_h;
+  for (int y = y0; y < y1; y++) { uint32_t *r = draw_row(w, y); if (!r) continue; for (int x = x0; x < x1; x++) r[x] = px; }
 }
 static void fill_blend(Win *w, int x0, int y0, int x1, int y1, GhosttyColorRgb c, unsigned a) {
-  if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > w->pw) x1 = w->pw; if (y1 > w->ph) y1 = w->ph;
-  for (int y = y0; y < y1; y++) { uint32_t *r = w->canvas + (size_t)y * w->pw; for (int x = x0; x < x1; x++) r[x] = blend(r[x], c, a); }
+  if (x0 < 0) x0 = 0; if (y0 < w->draw_y0) y0 = w->draw_y0;
+  if (x1 > w->pw) x1 = w->pw; if (y1 > w->draw_y0 + w->draw_h) y1 = w->draw_y0 + w->draw_h;
+  for (int y = y0; y < y1; y++) { uint32_t *r = draw_row(w, y); if (!r) continue; for (int x = x0; x < x1; x++) r[x] = blend(r[x], c, a); }
 }
 static int pad_x(Win *w) { return (int)lround(cfg.pad_x * 96.0 / 72.0 * w->scale120 / 120.0); }
 static int pad_y(Win *w) { return (int)lround(cfg.pad_y * 96.0 / 72.0 * w->scale120 / 120.0); }
@@ -729,7 +772,7 @@ static bool draw_box(Win *w, uint32_t cp, int x0, int y0, int cw, int ch, Ghostt
       // the straight run along the vertical edge, beyond the arc
       bool vert = (cp == 0x256D || cp == 0x256E ? fy > ay : fy < ay) && fx >= cx && fx < cx + t;
       if (vert) cov = 1;
-      if (cov > 0) { uint32_t *row = w->canvas + (size_t)py * w->pw; if (px >= 0 && px < w->pw && py < w->ph) row[px] = blend(row[px], fg, (unsigned)(cov * 255)); }
+      if (cov > 0) { uint32_t *row = draw_row(w, py); if (row && px >= 0 && px < w->pw && py < w->ph) row[px] = blend(row[px], fg, (unsigned)(cov * 255)); }
     }
     return true; }
   case 0x251C: u = d = r = 1; break;        case 0x2523: u = d = r = 2; break;
@@ -772,7 +815,7 @@ static void draw_glyph(Win *w, uint32_t cp, int style, int x0, int y0, int cells
   if (g->color) bx = x0 + (f->cw * cells - g->w) / 2;
   for (int y = 0; y < g->h; y++) {
     int py = by + y; if (py < ylo || py >= yhi || py < 0 || py >= w->ph) continue;
-    uint32_t *row = w->canvas + (size_t)py * w->pw;
+    uint32_t *row = draw_row(w, py); if (!row) continue;
     for (int x = 0; x < g->w; x++) {
       int px = bx + x; if (px < 0 || px >= w->pw) continue;
       if (g->color) {
@@ -904,7 +947,7 @@ static void draw_images(Win *w, int layer, int ylo, int yhi) {
     bool same = m->dw == m->sw && m->dh == m->sh;
     double fx = (double)m->sw / m->dw, fy = (double)m->sh / m->dh;
     for (int y = y0; y < y1; y++) {
-      uint32_t *row = w->canvas + (size_t)y * w->pw;
+      uint32_t *row = draw_row(w, y); if (!row) continue;
       double syf = m->sy + (y - dy0 + 0.5) * fy - 0.5;
       if (syf < m->sy) syf = m->sy;
       uint32_t sy0 = (uint32_t)syf, sy1 = sy0 + 1 < m->sy + m->sh ? sy0 + 1 : sy0;
@@ -947,13 +990,24 @@ static bool decode_png(void *u, const GhosttyAllocator *al, const uint8_t *data,
   return true;
 }
 
-// Paint row Y of the render state the iterator points at into the canvas.
-static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cur_x, bool cur_here, GhosttyCursorStyle cur_style, GhosttyColorRgb cur_color) {
+// Paint row Y of the render state the iterator points at into the shared L1
+// scratch band, then stream-write the completed scanlines once into DST.
+static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cur_x, bool cur_here, GhosttyCursorStyle cur_style, GhosttyColorRgb cur_color,
+                      uint8_t *dst_base, uint32_t dst_stride) {
   Font *f = w->font;
   int ox = pad_x(w), oy = pad_y(w), y0 = oy + y * f->ch, y1 = y0 + f->ch;
   if (y0 >= w->ph) return;
   if (y1 > w->ph) y1 = w->ph;
-  if (ghostty_render_state_row_get(w->it, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &w->cells) != GHOSTTY_SUCCESS) return;
+  int band_h = y1 - y0;
+  if (band_h <= 0) return;
+  if (!ensure_scratch((size_t)w->pw * (size_t)band_h)) return;
+  w->draw_buf = scratch;
+  w->draw_y0 = y0;
+  w->draw_h = band_h;
+  if (ghostty_render_state_row_get(w->it, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &w->cells) != GHOSTTY_SUCCESS) {
+    w->draw_buf = NULL;
+    return;
+  }
   int n = 0;
   uint8_t alpha = (uint8_t)lround(cfg.opacity * 255);
   while (ghostty_render_state_row_cells_next(w->cells)) {
@@ -1030,37 +1084,161 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
     } else if (cur_style == GHOSTTY_CURSOR_STYLE_BAR) fill(w, cx0, y0, cx0 + th, y1, argb(cur_color, 255));
     else fill(w, cx0, y0 + f->ul_pos, cx1, y0 + f->ul_pos + th, argb(cur_color, 255));
   }
-  for (int py = y0; py < y1; py++) w->row_dirty[py] = 1;
+  // Stream-write the finished band sequentially into the destination buffer
+  // (important on Apple AGX write-combined BOs: zero readback from GPU memory).
+  for (int dy = 0; dy < band_h; dy++) {
+    memcpy(dst_base + (size_t)(y0 + dy) * dst_stride, scratch + (size_t)dy * w->pw, (size_t)w->pw * 4);
+  }
+  w->draw_buf = NULL;
 }
 
 // ---- buffers and frames ----
 static void render(Win *w);
-// A frame that found every buffer busy waits for one.
-static void buf_release(void *data, struct wl_buffer *wb) {
-  (void)wb; Buf *b = data; b->busy = false;
-  Win *w = b->owner;
-  if (w && w->want_frame && !w->frame_cb) render(w);
+static bool is_opaque(void) { return cfg.opacity >= 0.999; }
+static bool dmabuf_ready(bool opaque) {
+  if (!want_dmabuf || !dmabuf || drm_fd < 0) return false;
+  return opaque ? dmabuf_xrgb_linear : dmabuf_argb_linear;
 }
-static const struct wl_buffer_listener buf_listener = { buf_release };
 static void buf_free(Buf *b) {
   if (b->wb) wl_buffer_destroy(b->wb);
   if (b->px) munmap(b->px, b->size);
-  free(b->stale);
+  if (b->dmabuf_fd >= 0) close(b->dmabuf_fd);
+  if (b->gem_handle && drm_fd >= 0) {
+    struct drm_mode_destroy_dumb d = { .handle = b->gem_handle };
+    ioctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d);
+  }
+  free(b->stale_rows);
   memset(b, 0, sizeof *b);
+  b->dmabuf_fd = -1;
 }
-static bool buf_make(Buf *b, int w, int h) {
-  size_t size = (size_t)w * h * 4;
+// A frame that found every buffer busy waits for one; a suspended window drops
+// buffers as soon as the compositor releases them so hidden panes pin 0 RAM.
+static void buf_release(void *data, struct wl_buffer *wb) {
+  (void)wb; Buf *b = data; b->busy = false;
+  Win *w = b->owner;
+  if (w && w->suspended) {
+    buf_free(b);
+    return;
+  }
+  if (w && w->want_frame && !w->frame_cb) render(w);
+}
+static const struct wl_buffer_listener buf_listener = { buf_release };
+
+static bool buf_make_dmabuf(Buf *b, int w, int h, bool opaque) {
+  uint32_t fmt = opaque ? DRM_FORMAT_XRGB8888 : DRM_FORMAT_ARGB8888;
+  uint32_t alloc_w = ((uint32_t)w + 15u) & ~15u;  // >= 64-byte pitch alignment for AGX GLES2 & DCP
+  struct drm_mode_create_dumb creq = { .width = alloc_w, .height = (uint32_t)h, .bpp = 32 };
+  if (ioctl(drm_fd, DRM_IOCTL_MODE_CREATE_DUMB, &creq) < 0) return false;
+  struct drm_mode_map_dumb mreq = { .handle = creq.handle };
+  if (ioctl(drm_fd, DRM_IOCTL_MODE_MAP_DUMB, &mreq) < 0) {
+    struct drm_mode_destroy_dumb d = { .handle = creq.handle };
+    ioctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d);
+    return false;
+  }
+  void *px = mmap(NULL, creq.size, PROT_READ | PROT_WRITE, MAP_SHARED, drm_fd, (off_t)mreq.offset);
+  if (px == MAP_FAILED) {
+    struct drm_mode_destroy_dumb d = { .handle = creq.handle };
+    ioctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d);
+    return false;
+  }
+  struct drm_prime_handle preq = { .handle = creq.handle, .flags = DRM_CLOEXEC | DRM_RDWR, .fd = -1 };
+  if (ioctl(drm_fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &preq) < 0 || preq.fd < 0) {
+    munmap(px, creq.size);
+    struct drm_mode_destroy_dumb d = { .handle = creq.handle };
+    ioctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d);
+    return false;
+  }
+  uint64_t mod = DRM_FORMAT_MOD_LINEAR;
+  struct zwp_linux_buffer_params_v1 *params = zwp_linux_dmabuf_v1_create_params(dmabuf);
+  zwp_linux_buffer_params_v1_add(params, preq.fd, 0, 0, creq.pitch, (uint32_t)(mod >> 32), (uint32_t)(mod & 0xffffffffu));
+  struct wl_buffer *wb = zwp_linux_buffer_params_v1_create_immed(params, w, h, fmt, 0);
+  zwp_linux_buffer_params_v1_destroy(params);
+  if (!wb) {
+    close(preq.fd);
+    munmap(px, creq.size);
+    struct drm_mode_destroy_dumb d = { .handle = creq.handle };
+    ioctl(drm_fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d);
+    return false;
+  }
+  wl_buffer_add_listener(wb, &buf_listener, b);
+  b->wb = wb; b->gem_handle = creq.handle; b->dmabuf_fd = preq.fd; b->px = px;
+  b->stride = creq.pitch; b->w = w; b->h = h; b->size = (size_t)creq.size;
+  b->busy = false; b->is_dmabuf = true; b->full_stale = true;
+  return true;
+}
+
+// A single shared 1x1 solid-background wl_shm buffer attached when a window is
+// suspended (with wp_viewport keeping its logical size), so the compositor
+// immediately releases the window's full-size pinned dma-buf GPU allocation.
+static struct wl_buffer *suspend_buf;
+static struct wl_buffer *ensure_suspend_buf(void) {
+  if (suspend_buf || !shm) return suspend_buf;
+  int fd = memfd_create("brygga-idle", MFD_CLOEXEC);
+  if (fd < 0 || ftruncate(fd, 4) < 0) { if (fd >= 0) close(fd); return NULL; }
+  uint32_t *px = mmap(NULL, 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if (px == MAP_FAILED) { close(fd); return NULL; }
+  bool opaque = is_opaque();
+  uint8_t alpha = opaque ? 255 : (uint8_t)lround(cfg.opacity * 255);
+  px[0] = argb((GhosttyColorRgb){ cfg.bg.r, cfg.bg.g, cfg.bg.b }, alpha);
+  munmap(px, 4);
+  struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, 4);
+  suspend_buf = wl_shm_pool_create_buffer(pool, 0, 1, 1, 4, opaque ? WL_SHM_FORMAT_XRGB8888 : WL_SHM_FORMAT_ARGB8888);
+  wl_shm_pool_destroy(pool);
+  close(fd);
+  return suspend_buf;
+}
+
+static bool buf_make(Buf *b, int w, int h, int nrows) {
+  b->dmabuf_fd = -1;
+  bool opaque = is_opaque();
+  if (dmabuf_ready(opaque) && buf_make_dmabuf(b, w, h, opaque)) {
+    b->stale_nrows = nrows > 0 ? nrows : 1;
+    b->stale_rows = malloc((size_t)b->stale_nrows);
+    memset(b->stale_rows, 1, (size_t)b->stale_nrows);
+    return true;
+  }
+  size_t size = (size_t)w * (size_t)h * 4;
   int fd = memfd_create("brygga-panes", MFD_CLOEXEC);
   if (fd < 0 || ftruncate(fd, (off_t)size) < 0) { if (fd >= 0) close(fd); return false; }
   void *px = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (px == MAP_FAILED) { close(fd); return false; }
   struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)size);
-  b->wb = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_ARGB8888);
+  b->wb = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, opaque ? WL_SHM_FORMAT_XRGB8888 : WL_SHM_FORMAT_ARGB8888);
   wl_shm_pool_destroy(pool); close(fd);
   wl_buffer_add_listener(b->wb, &buf_listener, b);
-  b->px = px; b->w = w; b->h = h; b->size = size; b->busy = false;
-  b->stale = malloc((size_t)h); memset(b->stale, 1, (size_t)h);
+  b->gem_handle = 0; b->dmabuf_fd = -1; b->px = px;
+  b->stride = (uint32_t)(w * 4); b->w = w; b->h = h; b->size = size;
+  b->busy = false; b->is_dmabuf = false; b->full_stale = true;
+  b->stale_nrows = nrows > 0 ? nrows : 1;
+  b->stale_rows = malloc((size_t)b->stale_nrows);
+  memset(b->stale_rows, 1, (size_t)b->stale_nrows);
   return true;
+}
+
+static uint8_t *buf_map_write(Buf *b, void **map_data, uint32_t *out_stride) {
+  if (b->is_dmabuf && b->dmabuf_fd >= 0) {
+    struct dma_buf_sync s = { .flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE };
+    ioctl(b->dmabuf_fd, DMA_BUF_IOCTL_SYNC, &s);
+  }
+  *map_data = NULL;
+  *out_stride = b->stride;
+  return (uint8_t *)b->px;
+}
+
+static void buf_unmap_write(Buf *b, void *map_data) {
+  (void)map_data;
+  if (b->is_dmabuf && b->dmabuf_fd >= 0) {
+    struct dma_buf_sync s = { .flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE };
+    ioctl(b->dmabuf_fd, DMA_BUF_IOCTL_SYNC, &s);
+  }
+}
+
+static void fill_solid_lines(uint8_t *dst_base, uint32_t dst_stride, int pw, int y0, int y1, uint32_t px) {
+  if (y0 < 0) y0 = 0;
+  if (y1 <= y0) return;
+  if (!ensure_scratch((size_t)pw)) return;
+  for (int x = 0; x < pw; x++) scratch[x] = px;
+  for (int y = y0; y < y1; y++) memcpy(dst_base + (size_t)y * dst_stride, scratch, (size_t)pw * 4);
 }
 
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t);
@@ -1074,16 +1252,30 @@ static void layout(Win *w) {
   w->font = font_for(font_px(w->scale120));
   int pw = (int)lround(w->lw * w->scale120 / 120.0), ph = (int)lround(w->lh * w->scale120 / 120.0);
   if (pw < 1) pw = 1; if (ph < 1) ph = 1;
-  if (pw != w->pw || ph != w->ph || !w->canvas) {
+  if (pw != w->pw || ph != w->ph) {
     for (int i = 0; i < 3; i++) buf_free(&w->buf[i]);
-    free(w->canvas); free(w->row_dirty);
     w->pw = pw; w->ph = ph;
-    w->canvas = calloc((size_t)pw * ph, 4);
-    w->row_dirty = calloc((size_t)ph, 1);
   }
   int cols = (pw - 2 * pad_x(w)) / w->font->cw, rows = (ph - 2 * pad_y(w)) / w->font->ch;
   if (cols < 1) cols = 1; if (rows < 1) rows = 1;
   w->full = true;
+  for (int i = 0; i < 3; i++) {
+    if (w->buf[i].wb) {
+      w->buf[i].full_stale = true;
+      if (w->buf[i].stale_nrows != rows) {
+        free(w->buf[i].stale_rows);
+        w->buf[i].stale_nrows = rows;
+        w->buf[i].stale_rows = malloc((size_t)rows);
+      }
+      if (w->buf[i].stale_rows) memset(w->buf[i].stale_rows, 1, (size_t)rows);
+    }
+  }
+  if (is_opaque()) {
+    struct wl_region *reg = wl_compositor_create_region(compositor);
+    wl_region_add(reg, 0, 0, w->lw, w->lh);
+    wl_surface_set_opaque_region(w->surf, reg);
+    wl_region_destroy(reg);
+  }
   if (w->vp) wp_viewport_set_destination(w->vp, w->lw, w->lh);
   pthread_mutex_lock(&w->mu);
   bool changed = cols != w->cols || rows != w->rows, first = !w->cols;
@@ -1102,6 +1294,7 @@ static void layout(Win *w) {
 
 static void render(Win *w) {
   if (!w->configured) return;
+  if (w->suspended) { w->want_frame = true; w->full = true; return; }
   if (w->frame_cb) { w->want_frame = true; return; }
   w->want_frame = false;
   double news_at = 0, t_start = now_us();
@@ -1124,11 +1317,15 @@ static void render(Win *w) {
   uint8_t alpha = (uint8_t)lround(cfg.opacity * 255);
   GhosttyRenderStateColors col = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
   bool any = false;
+  bool full = w->full;
+  int cx = -1, cy = -1;
+  GhosttyCursorStyle cur_style = GHOSTTY_CURSOR_STYLE_BLOCK;
+  GhosttyColorRgb cur_color = { cfg.fg.r, cfg.fg.g, cfg.fg.b };
+
   if (!term) {
-    if (w->full) {
-      GhosttyColorRgb bg = { cfg.bg.r, cfg.bg.g, cfg.bg.b };
-      fill(w, 0, 0, w->pw, w->ph, argb(bg, alpha));
-      memset(w->row_dirty, 1, (size_t)w->ph); any = true;
+    if (full) {
+      for (int i = 0; i < 3; i++) if (w->buf[i].wb) w->buf[i].full_stale = true;
+      any = true;
     }
   } else {
     ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_COLORS, &col);
@@ -1136,18 +1333,24 @@ static void render(Win *w) {
     ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty);
     GhosttyRenderStateCursor cur = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
     ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cur);
-    bool full = w->full || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL;
-    if (full) { fill(w, 0, 0, w->pw, w->ph, argb(col.background, alpha)); memset(w->row_dirty, 1, (size_t)w->ph); any = true; }
+    full = full || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL;
+    if (full) {
+      for (int i = 0; i < 3; i++) if (w->buf[i].wb) w->buf[i].full_stale = true;
+      any = true;
+    }
     bool show = cur.visible && cur.viewport_has_value;
-    int cx = show ? cur.viewport_x - (cur.wide_tail ? 1 : 0) : -1, cy = show ? cur.viewport_y : -1;
-    GhosttyColorRgb cc = col.cursor_has_value ? col.cursor : cfg.has_cursor ? (GhosttyColorRgb){ cfg.cursor.r, cfg.cursor.g, cfg.cursor.b } : col.foreground;
+    cx = show ? cur.viewport_x - (cur.wide_tail ? 1 : 0) : -1;
+    cy = show ? cur.viewport_y : -1;
+    cur_style = cur.visual_style;
+    cur_color = col.cursor_has_value ? col.cursor : cfg.has_cursor ? (GhosttyColorRgb){ cfg.cursor.r, cfg.cursor.g, cfg.cursor.b } : col.foreground;
     if (dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE || full || cx != w->cur_x || cy != w->cur_y) {
       ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &w->it);
       int y = 0;
       while (ghostty_render_state_row_iterator_next(w->it)) {
         bool rd = false; ghostty_render_state_row_get(w->it, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &rd);
         if (full || rd || y == cy || y == w->cur_y) {
-          paint_row(w, y, &col, cx, y == cy, cur.visual_style, cc);
+          for (int i = 0; i < 3; i++)
+            if (w->buf[i].wb && w->buf[i].stale_rows && y < w->buf[i].stale_nrows) w->buf[i].stale_rows[y] = 1;
           bool no = false; ghostty_render_state_row_set(w->it, GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY, &no);
           any = true;
         }
@@ -1158,20 +1361,83 @@ static void render(Win *w) {
     }
     w->cur_x = cx; w->cur_y = cy;
   }
-  if (held) pthread_mutex_unlock(&w->mu);
-  nimg = 0;
   w->full = false;
-  (void)f;
-  if (!any) return;
-  // A free buffer gets the canvas rows changed since it was last shown.
+
+  // Pick a free buffer, or allocate one on demand.
   Buf *b = NULL;
   for (int i = 0; i < 3; i++) if (!w->buf[i].busy && w->buf[i].wb) { b = &w->buf[i]; break; }
-  if (!b) for (int i = 0; i < 3; i++) if (!w->buf[i].wb) { if (buf_make(&w->buf[i], w->pw, w->ph)) { b = &w->buf[i]; b->owner = w; } break; }
-  if (!b) { w->want_frame = true; return; }
+  if (!b && any) {
+    for (int i = 0; i < 3; i++) if (!w->buf[i].wb) {
+      if (buf_make(&w->buf[i], w->pw, w->ph, w->rows)) { b = &w->buf[i]; b->owner = w; }
+      break;
+    }
+  }
+  if (!b) {
+    if (held) pthread_mutex_unlock(&w->mu);
+    nimg = 0;
+    if (any) w->want_frame = true;
+    return;
+  }
+  bool need_paint = any || b->full_stale;
+  if (!need_paint && b->stale_rows) {
+    for (int y = 0; y < b->stale_nrows; y++) if (b->stale_rows[y]) { need_paint = true; break; }
+  }
+  if (!need_paint) {
+    if (held) pthread_mutex_unlock(&w->mu);
+    nimg = 0;
+    return;
+  }
+
+  void *map_data = NULL;
+  uint32_t dst_stride = 0;
+  uint8_t *dst = buf_map_write(b, &map_data, &dst_stride);
+  if (!dst) {
+    if (held) pthread_mutex_unlock(&w->mu);
+    nimg = 0;
+    return;
+  }
+
   int lo = w->ph, hi = -1;
-  for (int y = 0; y < w->ph; y++) if (w->row_dirty[y]) { for (int i = 0; i < 3; i++) if (w->buf[i].stale) w->buf[i].stale[y] = 1; if (y < lo) lo = y; hi = y; w->row_dirty[y] = 0; }
-  for (int y = 0; y < w->ph; y++) if (b->stale[y]) { memcpy(b->px + (size_t)y * w->pw, w->canvas + (size_t)y * w->pw, (size_t)w->pw * 4); b->stale[y] = 0; }
+  int oy = pad_y(w);
+  if (!term) {
+    GhosttyColorRgb bg = { cfg.bg.r, cfg.bg.g, cfg.bg.b };
+    fill_solid_lines(dst, dst_stride, w->pw, 0, w->ph, argb(bg, alpha));
+    lo = 0; hi = w->ph - 1;
+  } else {
+    uint32_t defbg = argb(col.background, alpha);
+    if (b->full_stale) {
+      fill_solid_lines(dst, dst_stride, w->pw, 0, oy < w->ph ? oy : w->ph, defbg);
+      lo = 0; hi = w->ph - 1;
+    }
+    ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &w->it);
+    int y = 0;
+    while (ghostty_render_state_row_iterator_next(w->it)) {
+      bool stale = b->full_stale || (b->stale_rows && y < b->stale_nrows && b->stale_rows[y]);
+      if (stale) {
+        paint_row(w, y, &col, cx, y == cy, cur_style, cur_color, dst, dst_stride);
+        if (b->stale_rows && y < b->stale_nrows) b->stale_rows[y] = 0;
+        int ry0 = oy + y * f->ch;
+        int ry1 = ry0 + f->ch - 1;
+        if (ry0 < lo) lo = ry0;
+        if (ry1 > hi) hi = ry1;
+      }
+      y++;
+    }
+    if (b->full_stale) {
+      int bot = oy + y * f->ch;
+      if (bot < w->ph) fill_solid_lines(dst, dst_stride, w->pw, bot, w->ph, defbg);
+    }
+  }
+  b->full_stale = false;
+  buf_unmap_write(b, map_data);
+  if (held) pthread_mutex_unlock(&w->mu);
+  nimg = 0;
+
+  if (lo < 0) lo = 0;
+  if (hi >= w->ph) hi = w->ph - 1;
   wl_surface_attach(w->surf, b->wb, 0, 0);
+  w->has_committed = true;
+  w->suspend_attached = false;
   if (hi >= lo) wl_surface_damage_buffer(w->surf, 0, lo, w->pw, hi - lo + 1);
   b->busy = true;
   w->frame_cb = wl_surface_frame(w->surf);
@@ -1202,11 +1468,45 @@ static void xs_configure(void *data, struct xdg_surface *xs, uint32_t serial) {
   xdg_surface_ack_configure(xs, serial);
   w->configured = true;
   layout(w);
+  if (w->suspended) {
+    // Replace the compositor's pinned full-size dma-buf with a 1x1 shared
+    // background pixel (wp_viewport preserves lw x lh), causing wl_buffer.release
+    // to fire immediately and free 100% of GPU buffer RAM while hidden.
+    if (w->vp && w->has_committed && !w->suspend_attached) {
+      struct wl_buffer *sb = ensure_suspend_buf();
+      if (sb) {
+        wl_surface_attach(w->surf, sb, 0, 0);
+        wl_surface_commit(w->surf);
+        wl_display_flush(dpy);
+        w->suspend_attached = true;
+      }
+    }
+    return;
+  }
   render(w);
 }
 static const struct xdg_surface_listener xs_listener = { xs_configure };
 static void top_configure(void *data, struct xdg_toplevel *t, int32_t width, int32_t height, struct wl_array *states) {
-  (void)t; (void)states; Win *w = data;
+  (void)t; Win *w = data;
+  bool susp = false;
+  if (states) {
+    uint32_t *st;
+    wl_array_for_each(st, states) {
+      if (*st == XDG_TOPLEVEL_STATE_SUSPENDED) susp = true;
+    }
+  }
+  if (susp != w->suspended) {
+    w->suspended = susp;
+    if (susp) {
+      w->full = true;
+      if (w->frame_cb) { wl_callback_destroy(w->frame_cb); w->frame_cb = NULL; }
+      for (int i = 0; i < 3; i++) if (w->buf[i].wb && !w->buf[i].busy) buf_free(&w->buf[i]);
+      say("slot %s: suspended (releasing buffers)\n", w->slot);
+    } else {
+      w->full = true;
+      say("slot %s: resumed\n", w->slot);
+    }
+  }
   if (width > 0 && height > 0) { w->lw = width; w->lh = height; }
   else if (!w->lw) {
     Font *f = font_for(font_px(w->scale120));
@@ -1249,6 +1549,7 @@ static Win *open_win(const char *sock, const char *slot) {
   snprintf(w->slot, sizeof w->slot, "%s", slot);
   pthread_mutex_init(&w->mu, NULL); pthread_mutex_init(&w->send_mu, NULL); pthread_cond_init(&w->cv, NULL);
   w->fd = -1; w->scale120 = 120; w->cur_x = w->cur_y = -1;
+  for (int i = 0; i < 3; i++) w->buf[i].dmabuf_fd = -1;
   ghostty_render_state_new(NULL, &w->rs);
   ghostty_render_state_row_iterator_new(NULL, &w->it);
   ghostty_render_state_row_cells_new(NULL, &w->cells);
@@ -1289,7 +1590,7 @@ static void destroy_win(Win *w) {
   ghostty_render_state_row_cells_free(w->cells); ghostty_render_state_image_iterator_free(w->iit); ghostty_render_state_row_iterator_free(w->it); ghostty_render_state_free(w->rs);
   if (w->gesture) ghostty_selection_gesture_free(w->gesture, w->term);
   if (w->term) ghostty_terminal_free(w->term);
-  free(w->canvas); free(w->row_dirty); free(w->title);
+  free(w->title);
   say("closed slot %s\n", w->slot);
   free(w);
   wl_display_flush(dpy);
@@ -1804,11 +2105,58 @@ static void seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (voi
 static const struct wl_seat_listener seat_listener = { seat_caps, seat_name };
 static void ping(void *d, struct xdg_wm_base *b, uint32_t serial) { (void)d; xdg_wm_base_pong(b, serial); }
 static const struct xdg_wm_base_listener wm_listener = { ping };
+static void dmabuf_format(void *d, struct zwp_linux_dmabuf_v1 *z, uint32_t fmt) {
+  (void)d; (void)z;
+  if (fmt == DRM_FORMAT_ARGB8888) dmabuf_argb_linear = true;
+  if (fmt == DRM_FORMAT_XRGB8888) dmabuf_xrgb_linear = true;
+}
+static void dmabuf_modifier(void *d, struct zwp_linux_dmabuf_v1 *z, uint32_t fmt, uint32_t hi, uint32_t lo) {
+  (void)d; (void)z;
+  uint64_t mod = ((uint64_t)hi << 32) | lo;
+  if (mod != DRM_FORMAT_MOD_LINEAR && mod != DRM_FORMAT_MOD_INVALID) return;
+  if (fmt == DRM_FORMAT_ARGB8888) dmabuf_argb_linear = true;
+  if (fmt == DRM_FORMAT_XRGB8888) dmabuf_xrgb_linear = true;
+}
+static const struct zwp_linux_dmabuf_v1_listener dmabuf_listener = { dmabuf_format, dmabuf_modifier };
+static int try_drm_dumb(const char *path) {
+  int fd = open(path, O_RDWR | O_CLOEXEC);
+  if (fd < 0) return -1;
+  struct drm_mode_create_dumb creq = { .width = 16, .height = 16, .bpp = 32 };
+  if (ioctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &creq) < 0) { close(fd); return -1; }
+  struct drm_mode_map_dumb mreq = { .handle = creq.handle };
+  struct drm_prime_handle preq = { .handle = creq.handle, .flags = DRM_CLOEXEC | DRM_RDWR, .fd = -1 };
+  bool ok = ioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &mreq) == 0 &&
+            ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &preq) == 0 && preq.fd >= 0;
+  if (preq.fd >= 0) close(preq.fd);
+  struct drm_mode_destroy_dumb d = { .handle = creq.handle };
+  ioctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d);
+  if (!ok) { close(fd); return -1; }
+  return fd;
+}
+static void init_drm_dumb(void) {
+  const char *mode = getenv("BRYGGA_PANES_BUFFER");
+  if (mode && !strcmp(mode, "shm")) { want_dmabuf = false; return; }
+  if (!dmabuf) return;
+  const char *node = getenv("BRYGGA_PANES_DRM_NODE");
+  if (node && *node) {
+    drm_fd = try_drm_dumb(node);
+    return;
+  }
+  for (int i = 0; i < 8; i++) {
+    char p[32]; snprintf(p, sizeof p, "/dev/dri/card%d", i);
+    drm_fd = try_drm_dumb(p);
+    if (drm_fd >= 0) return;
+  }
+}
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
   (void)d;
   if (!strcmp(iface, wl_compositor_interface.name)) compositor = wl_registry_bind(r, name, &wl_compositor_interface, ver < 4 ? ver : 4);
   else if (!strcmp(iface, wl_shm_interface.name)) shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
-  else if (!strcmp(iface, xdg_wm_base_interface.name)) { wm_base = wl_registry_bind(r, name, &xdg_wm_base_interface, 1); xdg_wm_base_add_listener(wm_base, &wm_listener, NULL); }
+  else if (!strcmp(iface, zwp_linux_dmabuf_v1_interface.name) && ver >= 3) {
+    dmabuf = wl_registry_bind(r, name, &zwp_linux_dmabuf_v1_interface, 3);
+    zwp_linux_dmabuf_v1_add_listener(dmabuf, &dmabuf_listener, NULL);
+  }
+  else if (!strcmp(iface, xdg_wm_base_interface.name)) { wm_base = wl_registry_bind(r, name, &xdg_wm_base_interface, ver < 6 ? ver : 6); xdg_wm_base_add_listener(wm_base, &wm_listener, NULL); }
   else if (!strcmp(iface, wl_seat_interface.name) && !seat) { seat = wl_registry_bind(r, name, &wl_seat_interface, ver < 5 ? ver : 5); wl_seat_add_listener(seat, &seat_listener, NULL); }
   else if (!strcmp(iface, wp_fractional_scale_manager_v1_interface.name)) frac_mgr = wl_registry_bind(r, name, &wp_fractional_scale_manager_v1_interface, 1);
   else if (!strcmp(iface, wp_viewporter_interface.name)) viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
@@ -1917,6 +2265,17 @@ static void control_accept(int *lfd) {
   else if (!strncmp(line, "list", 4)) {
     for (Win *w = wins; w; w = w->next) { char o[700]; int n = snprintf(o, sizeof o, "%s %s %dx%d\n", w->slot, w->sock, w->cols, w->rows); write_all(c, o, (size_t)n); }
   }
+  else if (!strncmp(line, "stats", 5)) {
+    char h[128]; int hn = snprintf(h, sizeof h, "backend %s\n", dmabuf_ready(is_opaque()) ? "dmabuf" : "shm"); write_all(c, h, (size_t)hn);
+    for (Win *w = wins; w; w = w->next) {
+      int nb = 0, nbusy = 0, ndma = 0;
+      for (int i = 0; i < 3; i++) if (w->buf[i].wb) { nb++; if (w->buf[i].busy) nbusy++; if (w->buf[i].is_dmabuf) ndma++; }
+      char o[256];
+      int n = snprintf(o, sizeof o, "win %s bufs=%d busy=%d dmabuf=%d suspended=%d %dx%d\n",
+                       w->slot, nb, nbusy, ndma, w->suspended ? 1 : 0, w->pw, w->ph);
+      write_all(c, o, (size_t)n);
+    }
+  }
   close(c);
 }
 
@@ -1988,7 +2347,10 @@ static int serve(const char *first_sock, const char *first_slot) {
   if (!compositor || !shm || !wm_base) { fprintf(stderr, "brygga-panes: the compositor lacks xdg-shell or shm\n"); return 1; }
   if (ddm && seat) { data_device = wl_data_device_manager_get_data_device(ddm, seat); wl_data_device_add_listener(data_device, &dd_listener, NULL); }
   wl_display_roundtrip(dpy);
-  say("serving: fractional-scale %s, viewporter %s\n", frac_mgr ? "yes" : "no", viewporter ? "yes" : "no");
+  init_drm_dumb();
+  say("serving: fractional-scale %s, viewporter %s, buffer %s\n",
+      frac_mgr ? "yes" : "no", viewporter ? "yes" : "no",
+      dmabuf_ready(is_opaque()) ? "dmabuf" : "shm");
   if (first_sock) open_win(first_sock, first_slot);
   for (;;) {
     while (wl_display_prepare_read(dpy) != 0) wl_display_dispatch_pending(dpy);
