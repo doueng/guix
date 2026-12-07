@@ -329,9 +329,14 @@
     (swap! s assoc :recorded-prompt [dir (prompt-key p)])))
 
 (defn system-prompt!
-  "Refresh the manifest and return the system prompt, noting invalid entries."
+  "Refresh the manifest and return the system prompt, noting invalid entries.
+  Fable models default to high effort unless the manifest sets :effort explicitly."
   [s]
-  (let [{:keys [manifest problems]} (repl/manifest (:repl @s))
+  (let [{:keys [manifest explicit problems]} (repl/manifest (:repl @s))
+        manifest (if (and (not (contains? explicit :effort))
+                          (some-> (:model @s) str (str/includes? "fable")))
+                   (assoc manifest :effort "high")
+                   manifest)
         _ (swap! s assoc :manifest manifest)
         system (cond-> (:system manifest)
                  (seq problems) (str "\n\n[varv] varv.env/manifest is invalid, so these defaults apply:\n"

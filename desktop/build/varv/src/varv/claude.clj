@@ -69,6 +69,21 @@
   (let [f (seen-file s)]
     (when (fs/exists? f) (parse-long (str/trim (slurp f))))))
 
+(defn- cost-file
+  "The last cumulative total_cost_usd reported for this Claude Code session, so
+  restarting claude after an idle stop does not add the whole session's cost
+  again on the resumed turn."
+  [s]
+  (conversation/file (:dir @s) :claude-cost))
+
+(defn- recorded-cost [s]
+  (let [f (cost-file s)]
+    (when (fs/exists? f)
+      (try (Double/parseDouble (str/trim (slurp f))) (catch Exception _ 0.0)))))
+
+(defn- fable? [model]
+  (boolean (and model (str/includes? (str model) "fable"))))
+
 (defn- history
   "The transcript so far as text, for a Claude Code session that never saw it."
   [messages]
@@ -94,7 +109,9 @@
                     "--tools" "" "--strict-mcp-config" "--mcp-config" (json/generate-string mcp)
                     "--allowedTools" tool-name "--setting-sources" ""
                     ;; Otherwise a resume keeps the recorded system prompt and drops a changed one.
-                    "--system-prompt-snapshot" "off" "--system-prompt" system "--model" (:model engine)
+                    ;; Fable 5.2 enforces prefix checks on every account, so keep its snapshot on.
+                    "--system-prompt-snapshot" (if (fable? (:model engine)) "on" "off")
+                    "--system-prompt" system "--model" (:model engine)
                     (concat (when effort ["--effort" effort])
                             (when resume ["--resume" resume])))
         queue (LinkedBlockingQueue.)]
@@ -109,7 +126,7 @@
           (catch Exception _ nil)
           (finally (.put queue {:type ::exit :unparsed @unparsed})))))
     (swap! s assoc :claude {:proc proc :queue queue :in (io/writer (:in proc)) :system system :effort effort
-                            :fresh (nil? resume) :cost 0.0})))
+                            :fresh (nil? resume) :cost (if resume (or (recorded-cost s) 0.0) 0.0)})))
 
 (defmethod session/stop-engine! :claude [s]
   (when-let [proc (get-in @s [:claude :proc])]
@@ -251,10 +268,14 @@
             "rate_limit_event" (do (swap! s assoc :limits (get-in ev [:rate_limit_info :unifiedWindows]))
                                    (recur texts request-start calls))
             "result" (let [total (or (:total_cost_usd ev) 0)
-                           ;; Claude Code's total covers its whole process, not this turn.
-                           cost (- total (get-in @s [:claude :cost] 0))]
-                       (swap! s assoc-in [:claude :cost] total)
-                       (session/add-usage! s {:cost (max 0 cost)
+                           ;; Claude Code's total_cost_usd is cumulative across resumes of the same
+                           ;; session, except an interrupted turn can report 0.
+                           prev (get-in @s [:claude :cost] 0.0)
+                           cost (if (pos? total) (max 0.0 (- total prev)) 0.0)
+                           next-cost (max prev total)]
+                       (swap! s assoc-in [:claude :cost] next-cost)
+                       (when (pos? next-cost) (spit (cost-file s) (str next-cost)))
+                       (session/add-usage! s {:cost cost
                                               :size (some :contextWindow (vals (:modelUsage ev)))})
                        (when (and (:is_error ev) (not (:interrupted @s)))
                          (let [why (or (not-empty (str/join "\n" (:errors ev))) (:result ev) (:subtype ev))]

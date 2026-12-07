@@ -5,8 +5,9 @@
 (def config (json/parse-string (second (drop-while #(not= "--mcp-config" %) *command-line-args*)) true))
 (def mcp (get-in config [:mcpServers :varv]))
 (def client (java.net.http.HttpClient/newHttpClient))
+(def resumed? (boolean (some #{"--resume"} *command-line-args*)))
 (def pending (atom nil))
-(def turns (atom 0))
+(def turns (atom (if resumed? 1 0)))
 (def streaming (atom false))
 
 (defn emit [event]
