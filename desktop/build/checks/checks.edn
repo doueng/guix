@@ -40,6 +40,12 @@
    :checks ["bb desktop/build/home/newt-colors-test.bb"]
    ;; Live: the installed Home's value, through skal -c nmtui; needs make home.
    :slow ["bb desktop/build/home/newt-colors-test.bb --live"]}
+  {:name "rexdrive"
+   ;; Terminal tests as data, run inside Rex's Lua engine on a throwaway server (T346).
+   :paths ["desktop/build/rexdrive/**"]
+   :checks ["bb desktop/build/rexdrive/test.bb" "bb desktop/build/home/rex-skal-test.bb"
+            "cd desktop/build/varv && bb test:tern-rex-e2e"]
+   :slow ["cd desktop/build/brygga && bb verify:tabkeys"]}
   {:name "rex skal"
    ;; A Rex tab that names no shell (the phone app, rex new, rex api) starts
    ;; the login bash, whose profile runs skal (T328).
@@ -248,9 +254,9 @@
    :checks ["cd desktop/build/quint && bb test"]
    :slow ["bb desktop/build/quint/lsp/test.bb"]}
   {:name "varv tern frontend"
-   :paths ["desktop/build/varv/src/varv/super/{frontend,host,pane,notify,client}.clj" "desktop/build/varv/test/varv/tern_e2e.clj" "desktop/build/varv/test/varv/host_live.clj"
+   :paths ["desktop/build/varv/src/varv/super/{frontend,host,pane,notify,client}.clj" "desktop/build/varv/test/varv/tern_e2e.clj" "desktop/build/varv/test/varv/tern_rex_e2e.clj" "desktop/build/varv/test/varv/host_live.clj"
            "desktop/build/varv/test/bombadil/inbox-tern.ts" "modules/engstrand/packages/tern.scm" "modules/engstrand/features/varv.scm"]
-   :checks ["cd desktop/build/varv && bb test:tern-e2e"]
+   :checks ["cd desktop/build/varv && bb test:tern-e2e" "cd desktop/build/varv && bb test:tern-rex-e2e"]
    :slow ["cd desktop/build/varv && bb test:tern-e2e --display && test-display -- bb test:bombadil --view inbox --frontend tern --time 120"
            "cd desktop/build/varv && bb test:host-live"]}
   {:name "varv popup"

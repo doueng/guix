@@ -1,4 +1,4 @@
-{:paths ["src" "../../lib" "../rexmux/sidecar" "test" "../rexmux/test" "../rexmux/verify" "../quint/src"]
+{:paths ["src" "../../lib" "../rexmux/sidecar" "test" "../rexmux/test" "../rexdrive/src" "../rexmux/verify" "../quint/src"]
  :tasks {attach {:doc "The client in this terminal: shows the Rex session (the window runs this). Args: [--session S] [--render PATH]."
                  :requires ([brygga.main])
                  :task (apply brygga.main/-main *command-line-args*)}

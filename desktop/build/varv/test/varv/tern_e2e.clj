@@ -816,14 +816,15 @@
     (System/exit (if (empty? failed) 0 1))))
 
 (defn tern-bin
-  "The Tern to test: VARV_TERN, else the build in Tern's checkout (TERN_DIR
-  or ~/projects/editor) when there is one, since it has the checkout's
-  latest changes before make switch installs them, else tern on PATH, else
-  nil."
+  "The Tern to test: VARV_TERN, else the newest build in Tern's checkout
+  (TERN_DIR or ~/projects/editor): rel/tern, which its check.sh builds, or
+  build/tern, since it has the checkout's latest changes before make switch
+  installs them, else tern on PATH, else nil."
   []
   (or (System/getenv "VARV_TERN")
-      (let [built (fs/path (or (System/getenv "TERN_DIR") (fs/path (System/getProperty "user.home") "projects" "editor")) "build" "tern")]
-        (when (fs/executable? built) (str built)))
+      (let [dir (or (System/getenv "TERN_DIR") (fs/path (System/getProperty "user.home") "projects" "editor"))]
+        (some->> ["rel" "build"] (map #(fs/path dir % "tern")) (filter fs/executable?)
+                 seq (apply max-key #(.toMillis (fs/last-modified-time %))) str))
       (some-> (fs/which "tern") str)))
 
 (defn- outside! [args]

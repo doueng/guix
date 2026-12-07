@@ -9,7 +9,8 @@
   drawing a window per pane, where the tab's window must take the focus too.
   There, Super+Return (desktop/bin/mux-tab 1) from another app must go back
   to the tab left with no other tab focused or active on the way, a trace of
-  sway's focus events and Rex's active tab, and select tab 1 from Rex (T301).
+  sway's focus events and Rex's active_window_changed events, which hold
+  every change however brief, and select tab 1 from Rex (T301).
 
     bb verify:tabkeys [--keep]"
   (:require [babashka.fs :as fs]
@@ -17,6 +18,7 @@
             [cheshire.core :as json]
             [clojure.string :as str]
             [brygga.verify :as v]
+            [rexdrive :as rd]
             [rexmux.testserver :as ts]))
 
 (def ^:private here (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
@@ -161,15 +163,14 @@
     [seen #(.close ch)]))
 
 (defn- active-trace!
-  "Sample Rex's active tab every 10 ms into an atom, keeping each change;
-  returns [atom stop!]."
+  "Record each tab Rex makes active, from its active_window_changed
+  events, in order, however briefly: polling session.view misses a short
+  flash of another tab. Returns [derefable stop!]; the trace starts with
+  the tab active now."
   [s sid]
-  (let [seen (atom []) go (atom true)]
-    (future (while @go
-              (let [a (try (active s sid) (catch Exception _ nil))]
-                (when (and a (not= a (peek @seen))) (swap! seen conj a)))
-              (Thread/sleep 10)))
-    [seen #(reset! go false)]))
+  (let [{:keys [events stop!]} (rd/events! s sid)
+        now (active s sid)]
+    [(delay (vec (dedupe (cons now (rd/active-windows @events))))) stop!]))
 
 (defn- mux-tab!
   "Run desktop/bin/mux-tab N on the test display, as Super+Return (N 1)
