@@ -256,7 +256,11 @@
                       "bash" "-c" (heavy/wrap "echo ran" :who "W1" :lock lock :requests (str req)))]
     (is (= "ran\n" (:out r)))
     (is (= 1 (count (fs/glob req "heavy-*"))) "the request names the wrapper's pid")
-    (is (str/includes? (:err r) "without its memory cap") "no helper moved it, so it says so and runs")))
+    ;; bb test runs in the slot, so in a /heavy/ cgroup already: the
+    ;; wrapper's child starts capped and has nothing to report.
+    (if (str/includes? (slurp "/proc/self/cgroup") "0::/heavy/")
+      (is (not (str/includes? (:err r) "without its memory cap")) "already capped, so it says nothing")
+      (is (str/includes? (:err r) "without its memory cap") "no helper moved it, so it says so and runs"))))
 
 (deftest a-command-already-in-the-slot-does-not-wait-for-its-parent
   (with-redefs [heavy/held? (constantly false)]
