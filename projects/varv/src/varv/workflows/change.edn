@@ -19,9 +19,9 @@
    :gates [{:kind :artifact :path "verify.html"}]
    :next :review}
   :review
-  {:brief "Review the diff for unrelated changes, comments that narrate phases, and drift from the shape. Run `wf review` for an independent verdict."
+  {:brief "Review the diff for bugs, regressions, missing requirements, verification integrity, and unrelated changes. Run `wf review` for an independent verdict."
    :principles ["minimize-reader-load" "laziness-protocol"]
-   :gates [{:kind :verdict :criteria "The diff matches the shape, touches nothing unrelated, and has no phase-narrating comments."}]
+   :gates [{:kind :verdict :criteria "The diff solves the task without bugs, regressions, or unhandled edge cases; verification evidence actually exercised the changed behavior; and nothing unrelated is touched. Justified improvements over shape.md are fine if explained; do not fail solely on minor comment wording unless comments actively mislead."}]
    :next :finish
    :on-fail :implement}
   :finish

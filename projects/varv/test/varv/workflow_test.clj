@@ -169,6 +169,7 @@
     (is (str/includes? started full) "start prints the first phase's text")
     (is (not (str/includes? (cli "status" id) full)) "status names the principles only")
     (is (str/includes? (cli "status" id) (wf/principle-file "fix-root-causes")) "names come with paths")
+    (is (str/includes? (cli "status" id "--full") full) "status --full prints the phase's principles in full")
     (let [entered (cli "attest" id "--claim" "reproduces")]
       (is (= [:diagnose 1] (at id)))
       (is (str/includes? entered full) "entering a phase prints its text"))
@@ -211,8 +212,8 @@
         init-block (second (re-find #"(?s)\(def routes(.*?)\(defn jev-classify-task" init))
         init-routes (set (map second (re-seq #":(\w+) \"" init-block)))
         covered (set (mapcat #(:routes (wf/load-workflow %))
-                              [:bug-fix :change :investigation :performance :prototype :handoff :large-project]))
-        manual #{"pr_workflow" "skill_work" "other"}
+                              [:bug-fix :change :investigation :performance :prototype :large-project]))
+        manual #{"pr_workflow" "session_handoff" "skill_work" "other"}
         expected (set/union covered manual)]
     (is (= expected init-routes))
     (is (empty? (set/intersection covered manual)))))
@@ -241,7 +242,13 @@
     (is (= ["command `bb test`"] (:gates (second (:phases (wf/status-json {:id "r" :workflow :change :status :active :phase :implement :visits {} :check "bb test"}))))))))
 
 (def ^:private shipped
-  [:bug-fix :change :investigation :performance :prototype :handoff :large-project])
+  [:bug-fix :change :investigation :performance :prototype :large-project])
+
+(deftest review-model-matches-fable-workers
+  (is (= wf/default-review-model (wf/review-model nil)))
+  (is (= "claude/sonnet" (wf/review-model "claude/sonnet")))
+  (with-redefs [varv.sysenv/getenv (fn [k] (when (= "VARV_MODEL" k) "claude/claude-fable-5-2"))]
+    (is (= "claude/claude-fable-5-2" (wf/review-model nil)))))
 
 (deftest shipped-workflows-are-valid
   (doseq [w shipped]

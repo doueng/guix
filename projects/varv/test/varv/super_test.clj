@@ -2290,6 +2290,18 @@
     (is (= ["T2" "T3"] (mapv :id (super-threads {:all true :limit 2}))))
     (is (= ["T3"] (mapv :id (super-threads {:limit 1}))))))
 
+(deftest worker-opening-brief-includes-phase-1-workflow-brief
+  (let [st (reduce (fn [st [p cmd]] (first (apply-cmd st p cmd)))
+                   model/empty-state
+                   [[:owner {:command :thread! :args {:title "t"}}]
+                    [:owner {:command :start-worker! :token-hash "h1" :args {:thread "T1" :workflow :change :brief "do x" :repo "/r"}}]
+                    [:controller {:command :worker-running! :args {:worker "W1" :conversation "super-W1" :wf-run "r1"
+                                                                   :workspace "/ws" :buffer "b" :started-at 1
+                                                                   :wf-brief "phase shape\nbrief: Name the data shape\n<principle name=\"model-the-domain\">"}}]])
+        brief (some :text (vals (:outbox st)))]
+    (is (str/includes? brief "phase shape"))
+    (is (str/includes? brief "<principle name=\"model-the-domain\">"))))
+
 (deftest steering-a-worker-whose-session-ended-resumes-it-first
   (let [st (first (apply-cmd (router-world) :controller {:command :health! :args {:worker "W1" :health {:classification :session-ended :process {} :jobs []}}}))
         [st' err events result] (apply-cmd st :router {:command :steer! :token-hash "h2" :args {:thread "T1" :text "go on" :for "o1"}})]
