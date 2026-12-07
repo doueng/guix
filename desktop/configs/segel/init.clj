@@ -1,6 +1,6 @@
 ;; ~/.config/segel/init.clj — hot-reloaded on save inside segel's error boundary.
-;; Default M1 bindings, leader trees, Chrome routes, and window rules are loaded
-;; from segel.default and segel.state before this file runs.
+;; segel.default's keymap is loaded before this file runs; my own keys, leader
+;; trees, app routes and window rules are below.
 (ns user.config
   (:require [babashka.fs :as fs]
             [segel.core :as core]
@@ -30,6 +30,129 @@
 (let [wallpaper (str (System/getenv "HOME") "/.config/segel/wallpaper.jpg")]
   (when (fs/exists? wallpaper)
     (core/load-wallpaper! wallpaper)))
+
+;; ---------------------------------------------------------------------------
+;; My keymap on top of segel's defaults. A chord bound here replaces the
+;; default for it, and an app route here wins over the catch-all Alt+Space.
+
+(defn- rex-do [action] #(defaults/spawn! "rex" "-C" "brygga" "do" action))
+
+(defonce ^:private take-counter (atom 0))
+
+(def ^:private rex-leader
+  {:title "Rex"
+   :keys [["SPC" {:label "Command Palette (M-x)" :fn (rex-do "mx.leader.palette")}]
+          [","   {:label "Switch buffer/tab" :fn (rex-do "mx.leader.comma")}]
+          ["."   {:label "Switch workspace" :fn (rex-do "mx.leader.period")}]
+          ["d"   {:label "Close pane" :fn (rex-do "mx.leader.d")}]
+          ["a"   {:label "Agents" :fn (rex-do "mx.leader.a")}]
+          ["e"   {:label "Edit scrollback" :fn (rex-do "mx.leader.e")}]
+          ["u"   {:label "Next blocked agent" :fn (rex-do "mx.leader.u")}]
+          ["U"   {:label "Next agent wanting attention" :fn (rex-do "mx.leader.shift_u")}]
+          ["i"   {:label "varv inbox" :fn (rex-do "mx.leader.i")}]
+          ["?"   {:label "Describe command" :fn (rex-do "mx.leader.question")}]
+          ["w"   {:title "Window"
+                  :keys [["h" {:label "Focus left" :fn #(vm/focus-dir! :left)}]
+                         ["j" {:label "Focus down" :fn #(vm/focus-dir! :down)}]
+                         ["k" {:label "Focus up" :fn #(vm/focus-dir! :up)}]
+                         ["l" {:label "Focus right" :fn #(vm/focus-dir! :right)}]
+                         ["s" {:label "Split below" :fn (rex-do "mx.leader.w_s")}]
+                         ["v" {:label "Split right" :fn (rex-do "mx.leader.w_v")}]
+                         ["d" {:label "Close pane" :fn (rex-do "mx.leader.w_d")}]
+                         ["m" {:label "Zoom" :fn (rex-do "mx.leader.w_m")}]
+                         ["w" {:label "Next pane" :fn (rex-do "mx.leader.w_w")}]]}]
+          ["b"   {:title "Buffer"
+                  :keys [["b" {:label "Choose tab" :fn (rex-do "mx.leader.b_b")}]
+                         ["n" {:label "Next tab" :fn (rex-do "mx.leader.b_n")}]
+                         ["p" {:label "Prev tab" :fn (rex-do "mx.leader.b_p")}]
+                         ["d" {:label "Close tab" :fn (rex-do "mx.leader.b_d")}]]}]
+          ["s"   {:title "Search"
+                  :keys [["b" {:label "Search buffer" :fn (rex-do "mx.leader.s_b")}]
+                         ["l" {:label "Copy by hint" :fn (rex-do "mx.leader.s_l")}]]}]
+          ["o"   {:title "Open"
+                  :keys [["g" {:label "jjui layer" :fn (rex-do "mx.leader.o_g")}]
+                         ["c" {:label "Chrome pane" :fn (rex-do "mx.leader.o_c")}]]}]
+          ["p"   {:title "Project"
+                  :keys [["p" {:label "Switch project" :fn (rex-do "mx.leader.p_p")}]]}]
+          ["TAB" {:title "Workspace"
+                  :keys [["." {:label "Switch workspace" :fn (rex-do "mx.leader.tab_period")}]
+                         ["`" {:label "Last workspace" :fn (rex-do "mx.leader.tab_grave")}]
+                         ["r" {:label "Rename workspace" :fn (rex-do "mx.leader.tab_r")}]]}]
+          ["t"   {:title "Tab"
+                  :keys [["n" {:label "New tab" :fn (rex-do "mx.leader.t_n")}]
+                         ["l" {:label "Next tab" :fn (rex-do "mx.leader.t_l")}]
+                         ["h" {:label "Prev tab" :fn (rex-do "mx.leader.t_h")}]
+                         ["d" {:label "Close tab" :fn (rex-do "mx.leader.t_d")}]
+                         ["r" {:label "Rename tab" :fn (rex-do "mx.leader.t_r")}]
+                         ["H" {:label "Move tab left" :fn (rex-do "mx.leader.t_shift_h")}]
+                         ["L" {:label "Move tab right" :fn (rex-do "mx.leader.t_shift_l")}]
+                         ["1" {:label "Tab 1" :fn (rex-do "mx.leader.t_1")}]
+                         ["2" {:label "Tab 2" :fn (rex-do "mx.leader.t_2")}]
+                         ["3" {:label "Tab 3" :fn (rex-do "mx.leader.t_3")}]
+                         ["4" {:label "Tab 4" :fn (rex-do "mx.leader.t_4")}]
+                         ["5" {:label "Tab 5" :fn (rex-do "mx.leader.t_5")}]
+                         ["6" {:label "Tab 6" :fn (rex-do "mx.leader.t_6")}]
+                         ["7" {:label "Tab 7" :fn (rex-do "mx.leader.t_7")}]
+                         ["8" {:label "Tab 8" :fn (rex-do "mx.leader.t_8")}]
+                         ["9" {:label "Last tab" :fn (rex-do "mx.leader.t_9")}]]}]]})
+
+(def ^:private chrome-leader
+  {:title "Chrome"
+   :keys [["SPC" {:label "Command Palette" :fn vm/open-palette!}]
+          ["t"   {:title "Tab"
+                  :keys [["n" {:label "New tab" :fn #(core/send-key! 3 21)}]
+                         ["l" {:label "Next tab" :fn #(core/send-key! 2 109)}]
+                         ["h" {:label "Prev tab" :fn #(core/send-key! 2 104)}]
+                         ["d" {:label "Close tab" :fn #(core/send-key! 2 17)}]]}]]})
+
+(defn- sh! [cmd] (defaults/spawn! "sh" "-c" cmd))
+
+(swap! vm/keyreg
+       (fn [r]
+         (-> r
+             (keys/register-bind "SUPER+RETURN" {:label "Rex tab 1" :on-press #(sh! "~/.local/bin/mux-tab 1")})
+             (keys/register-bind "SUPER+U" {:label "Workspace 2 (Chrome)" :on-press #(vm/switch-workspace! 2)})
+             (keys/register-bind "SUPER+SHIFT+U" {:label "Workspace 3" :on-press #(vm/switch-workspace! 3)})
+             (keys/register-bind "SUPER+E" {:label "Rex tab 2" :on-press #(sh! "~/.local/bin/mux-tab 2")})
+             (keys/register-bind "SUPER+G" {:label "Rex tab 3" :on-press #(sh! "~/.local/bin/mux-tab 3")})
+             (keys/register-bind "SUPER+B" {:label "Mux terminal" :on-press #(sh! "BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal")})
+             (keys/register-bind "SUPER+I" {:label "varv popup" :on-press #(sh! "~/.local/bin/varv-popup")})
+             (keys/register-bind "SUPER+Y" {:label "Copy visible text by hint" :on-press (rex-do "mx.hints.open")})
+             (keys/register-bind "SUPER+COMMA" {:label "Edit segel config" :on-press #(sh! "ghostty -e tern ~/.config/segel/init.clj")})
+             (keys/register-bind "SUPER+SLASH" {:label "Key guide" :on-press #(sh! "~/.local/bin/keyguide")})
+             ;; Hold to talk: the release fires once, on key or modifier up.
+             (keys/register-bind "SUPER+SHIFT+M"
+                                 {:label "Agent dictation (hold)"
+                                  :on-press (fn []
+                                              (let [tid (str (quot (System/currentTimeMillis) 1000) "-" (swap! take-counter inc))]
+                                                (sh! (str "~/.local/bin/varv say start " tid))
+                                                tid))
+                                  :on-release (fn [tid]
+                                                (when tid
+                                                  (sh! (str "~/.local/bin/varv say stop " tid))))})
+             (keys/register-bind "SUPER+M"
+                                 {:label "Hex dictation (hold)"
+                                  :on-press #(do (defaults/spawn! "hex" "dictation" "start") :hex)
+                                  :on-release (fn [_] (defaults/spawn! "hex" "dictation" "stop"))})
+             (keys/register-bind "XF86AudioMicMute" {:label "System info" :on-press #(sh! "~/.local/bin/system-info")})
+             (keys/register-bind "F20" {:label "System info (F20)" :on-press #(sh! "~/.local/bin/system-info")})
+             (keys/register-bind "XF86LaunchA" {:label "Connect AirPods" :on-press #(sh! "~/.local/bin/connect-airpods")})
+             (keys/register-leader-tree :local-rex rex-leader)
+             (keys/register-leader-tree :local-chrome chrome-leader)
+             ;; Chrome: Vimium remaps and Alt+Space routing.
+             (keys/register-app-route {:class "google-chrome" :chord "ALT+E" :remap "CTRL+SHIFT+E"})
+             (keys/register-app-route {:class "google-chrome" :chord "CTRL+T" :remap "CTRL+SHIFT+Y"})
+             (keys/register-app-route {:class "google-chrome" :chord "CTRL+L" :remap "CTRL+SHIFT+H"})
+             (keys/register-app-route {:class "dev.engstrand.Rex" :chord "ALT+SPACE" :pass true})
+             (keys/register-app-route {:class "com.mitchellh.ghostty" :chord "ALT+SPACE" :pass true})
+             (keys/register-app-route {:class "dev.engstrand.RexPane" :chord "ALT+SPACE" :leader :local-rex})
+             (keys/register-app-route {:class "google-chrome" :chord "ALT+SPACE" :leader :local-chrome}))))
+
+;; Window rules.
+(vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
+(vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
+               :float true :w 760 :h 300 :center true
+               :border-w 1 :border-color "#4c4f69"})
 
 ;; App launcher entries (desktop/bin/custom-launcher opens them).
 (def ^:private home (or (System/getenv "HOME") (System/getProperty "user.home")))

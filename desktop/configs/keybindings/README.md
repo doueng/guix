@@ -7,7 +7,7 @@
 | Physical keyboard | Caps held for Ctrl, Caps tapped for Esc, Shift tapped for parentheses, Cmd rewrites | `remap.edn`, run by roder (`desktop/build/roder`) |
 | Per-application Cmd chords | The app `remap.edn`'s `:apps` names for the focused window class | `remap.edn`; segel tells roder the focused class |
 | Synthetic keys and clicks for tests, Workers and the launcher | `roder key`, `type`, `chord`, `move`, `click` over `/run/roder.sock` | roder |
-| Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | segel's bindings (`segel.default`), `varv say` |
+| Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | segel's bindings (desktop/configs/segel/init.clj), `varv say` |
 | Write to varv's Router from anywhere | Cmd+I opens a Tern popup; C-n or Return in Normal sends, Escape keeps the draft | segel's bindings, `desktop/bin/varv-popup`, Tern's popup view |
 | Desktop discovery | Cmd+/ | `desktop/bin/keyguide` and `bindings.edn` |
 | Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the brygga sidecar, segel's leader trees |
@@ -60,8 +60,8 @@ IntelliJ has no leader. The palette lists its `leader.edn` actions under their k
 
 The Rex window and the desktop never treat a bare Space as the leader, so typing a space always types a space.
 Alt+Space reaches the Rex window, which reads the leader itself and shows which-key.
-Alt+E in Chrome shows or hides the tab list in the side panel: segel sends Ctrl+Shift+E, vimium-cljs's tab-panel command (an app route in `segel.default`), which the extension's manifest suggests, so a fresh load gets it. Every other window receives Alt+E unchanged.
-Cmd+T in Chrome opens the vimium-cljs Vomnibar in new-tab mode, so the pick opens in a new tab and Escape opens none: roder turns Cmd+T into Ctrl+T, and segel sends Ctrl+Shift+Y, the extension's vomnibar-new-tab command, when Chrome is focused (an app route in `segel.default`). Chrome lets no extension take Ctrl+T, hence the detour. Caps+T in Chrome does the same, and every other window gets Ctrl+T unchanged.
+Alt+E in Chrome shows or hides the tab list in the side panel: segel sends Ctrl+Shift+E, vimium-cljs's tab-panel command (an app route in desktop/configs/segel/init.clj), which the extension's manifest suggests, so a fresh load gets it. Every other window receives Alt+E unchanged.
+Cmd+T in Chrome opens the vimium-cljs Vomnibar in new-tab mode, so the pick opens in a new tab and Escape opens none: roder turns Cmd+T into Ctrl+T, and segel sends Ctrl+Shift+Y, the extension's vomnibar-new-tab command, when Chrome is focused (an app route in desktop/configs/segel/init.clj). Chrome lets no extension take Ctrl+T, hence the detour. Caps+T in Chrome does the same, and every other window gets Ctrl+T unchanged.
 The desktop leader is one of segel's leader trees. It captures the following keys before any application sees them. A panel at the bottom of the screen lists the next keys. Escape or any unbound key cancels.
 segel draws the panel.
 Release Cmd after Cmd+Space. A key also works with Cmd still held unless roder rewrites that Cmd chord first, as it does Cmd+W, Cmd+S and Cmd+h/j/k/l.

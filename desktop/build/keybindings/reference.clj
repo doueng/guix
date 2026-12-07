@@ -111,7 +111,7 @@ document.getElementById('filter').addEventListener('input', e => {
                  [(:label g) (:label e)
                   [:code (or (:chord e) (when-let [[mods k] (:bind e)] (str mods " " k)) (when (:workspace-digits g) "ALT digits"))]
                   (or (:tip e) (some-> (or (:command e) (:dispatch e) (nth (:bind e) 2 nil)) show))]))
-        [:p "segel binds these chords itself: segel.default in ~/projects/segel, then desktop/configs/segel/init.clj. Its Super+Slash opens this guide (keyguide)."]
+        [:p "segel binds these chords itself: its generic defaults (segel.default), then mine in desktop/configs/segel/init.clj. Its Super+Slash opens this guide (keyguide)."]
 
         [:h2 "roder apps"]
         [:p "segel sends roder the focused window's class, which remap.edn's :apps maps to an app; its :layers hold each app's remaps. " [:code "roder sim"] " shows what a chord becomes."]
