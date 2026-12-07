@@ -1,12 +1,21 @@
 local/
 __pycache__/
 
-desktop/build/dusk/target/
+# Build output anywhere in the tree: Zig, Cargo and C builds, npm, shadow-cljs,
+# tools.deps and Guix result symlinks.
+.zig-cache/
+zig-cache/
+zig-out/
+target/
+node_modules/
+.shadow-cljs/
+.cpcache/
+.pytest_cache/
+/result
+/result-*
+
 desktop/build/dusk/.guix-profile*
 desktop/build/pi-sci/dist/
-desktop/build/pi-sci/node_modules/
-desktop/build/pi-sci/.cpcache/
-desktop/build/pierre-diff-ansi/node_modules/
 
 .nrepl-port
 _apalache-out/
