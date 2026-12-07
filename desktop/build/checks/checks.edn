@@ -301,25 +301,19 @@
    :slow ["cd desktop/build/pbt && bb mbt brygga-connect-mbt --traces 200" "cd desktop/build/pbt && bb mbt varv-workers-mbt --traces 200"
           "cd desktop/build/pbt && bb mbt varv-pause-mbt --traces 200"
           "cd desktop/build/pbt && bb mbt brygga-resize-mbt --traces 200"]}
-  {:name "segel-netem"
-   ;; segel under netem with Hegel properties (T314); findings in docs/segel-netem.html.
-   :paths ["desktop/build/segel-netem/**" "docs/segel-netem.html"]
-   :checks ["make lint"
-            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/segel-netem/segel_netem/*.py desktop/build/segel-netem/test_segel_netem.py"]
-   ;; Needs segel, unshare and, the first time, PyPI for hegeltest.
-   :slow ["bb desktop/build/segel-netem/run.bb self-test"]}
   {:name "rex-netem"
-   ;; Rex under netem with Hegel properties (T319), on segel-netem's shaper and
-   ;; venv; findings in docs/rex-netem.html.
-   :paths ["desktop/build/rex-netem/**" "desktop/build/segel-netem/segel_netem/{shaper,actions,relay}.py" "docs/rex-netem.html"]
+   ;; Rex under netem with Hegel properties (T319), on desktop/build/netem's
+   ;; shaper and venv (segel's own netem harness is in the segel repo, test/netem;
+   ;; findings in docs/segel-netem.html); Rex findings in docs/rex-netem.html.
+   :paths ["desktop/build/rex-netem/**" "desktop/build/netem/**" "docs/rex-netem.html"]
    :checks ["make lint"
-            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/rex-netem/rex_netem/*.py desktop/build/rex-netem/test_rex_netem.py"]
+            "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/rex-netem/rex_netem/*.py desktop/build/rex-netem/test_rex_netem.py desktop/build/netem/netem/*.py"]
    ;; Needs rex, unshare and, the first time, PyPI for hegeltest.
    :slow ["bb desktop/build/rex-netem/run.bb self-test"]}
   {:name "varv-netem"
    ;; varv super under netem with Hegel properties (T325), on rex-netem's shaper
-   ;; and segel-netem's venv; findings in docs/varv-netem.html.
-   :paths ["desktop/build/varv-netem/**" "desktop/build/rex-netem/rex_netem/links.py" "docs/varv-netem.html"]
+   ;; and desktop/build/netem's venv; findings in docs/varv-netem.html.
+   :paths ["desktop/build/varv-netem/**" "desktop/build/rex-netem/rex_netem/links.py" "desktop/build/netem/**" "docs/varv-netem.html"]
    :checks ["make lint"
             "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/varv-netem/varv_netem/*.py desktop/build/varv-netem/test_varv_netem.py"]
    ;; Needs unshare and, the first time, PyPI for hegeltest.

@@ -36,7 +36,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <p>Each claim is labelled <span class="m">measured</span>, <span class="i">inferred</span> (from reading code) or <span class="g">guess</span>. Source paths are in /home/engstrand/projects/segel at the commit that was current today (vuquxsxs).</p>
 
-<p><b>Status (T314, W451):</b> all seven findings are fixed in segel commit rmnkpnon, and every repro below is now a regression test (<code>test_repro</code>). See /home/engstrand/guix/docs/segel-netem-fixes.html for the fixes and what to run.</p>
+<p><b>Status (T314, W451):</b> all seven findings are fixed in segel commit rmnkpnon, and every repro below is now a regression test (<code>test_repro</code>). See /home/engstrand/guix/docs/segel-netem-fixes.html for the fixes and what to run. Since T358 the harness and its repros live in the segel repo, in /home/engstrand/projects/segel/test/netem</p>
 
 <h2>Pick what to fix</h2>
 <table>
@@ -129,7 +129,8 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <p><span class="m">measured</span> None of this client-side abuse crashed segel. That fits W443's finding that the exit happens only on the real hardware. <span class="g">guess</span> Chrome's GPU path uses dmabuf and explicit sync (<code>zwp_linux_dmabuf_v1</code>, <code>wp_linux_drm_syncobj_manager_v1</code>, both offered by segel), which this harness does not exercise. It sends SHM buffers only. W443 had already finished, so there was no one to hand this to. The session.log W443 set up is the next step there.</p>
 
 <h2>Run it</h2>
-<pre>cd desktop/build/segel-netem
+<p>The harness now lives in the segel repo, in /home/engstrand/projects/segel/test/netem (T358), and <code>./check.sh</code> runs its self-test as a gate. <code>SEGEL_NETEM_CASES=40 ./check.sh</code> runs the long version.</p>
+<pre>cd ~/projects/segel/test/netem
 bb run.bb self-test                 # every property (2 cases) and every repro, about 1 min
 bb run.bb --cases 40 -k wayland     # one property, about 6 min
 bb run.bb repro repros/ipc-idle-lockout.json --times 3</pre>

@@ -60,4 +60,4 @@ layout; Zig and Clojure agree on the window list; no client gets a protocol
 error; and segel shows no error banner.
 
 The network side (slow or lossy Wayland and IPC sockets) is T314's Hegel and
-netem harness in desktop/build/segel-netem.
+netem harness, which lives in the segel repo under test/netem.

@@ -44,7 +44,8 @@ class Profile:
     def tc_args(self):
         a = ['netem']
         if self.delay_ms or self.jitter_ms:
-            a += ['delay', f'{self.delay_ms}ms']
+            # tc refuses jitter with no base delay, so jitter alone is the delay.
+            a += ['delay', f'{self.delay_ms or self.jitter_ms}ms']
             if self.jitter_ms:
                 a += [f'{self.jitter_ms}ms', 'distribution', 'normal']
         if self.loss_pct:

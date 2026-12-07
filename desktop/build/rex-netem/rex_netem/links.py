@@ -1,6 +1,6 @@
-"""segel-netem's shaper with backpressure.
+"""netem's shaper with backpressure.
 
-segel_netem.shaper.Shaper reads its source as fast as it can and queues what
+netem.shaper.Shaper reads its source as fast as it can and queues what
 the profile holds back, so behind it a slow link or a client that stops
 reading never pushes back on the server: the shaper takes the backlog. A Rex
 data stream is mostly server to client, so here each direction stops reading
@@ -11,7 +11,7 @@ import select
 import subprocess
 import time
 
-from segel_netem.shaper import CLEAN, KernelNetem, Shaper
+from netem.shaper import CLEAN, KernelNetem, Shaper
 
 CAP = 256 * 1024
 
@@ -60,15 +60,15 @@ class BoundedShaper(Shaper):
 
 
 class KernelLink(KernelNetem):
-    """segel-netem's kernel netem link, healed by replacing the qdisc: tc
+    """netem's kernel netem link, healed by replacing the qdisc: tc
     qdisc change keeps the packets netem already holds on their old schedule,
     so a 64 kbit backlog would take minutes to drain after healing. Deleting
     the qdisc drops them, and TCP resends them at once over the clean link."""
 
     def set_profile(self, p):
-        # tc refuses jitter, and reorder, with no base delay (segel-netem's
-        # tc_args emits delay 0ms Jms), so jitter alone becomes the delay.
-        if p is not None and (p.reorder_pct or p.jitter_ms) and not p.delay_ms:
+        # tc refuses reorder with no base delay, so jitter alone becomes
+        # the delay.
+        if p is not None and p.reorder_pct and not p.delay_ms:
             p = dataclasses.replace(p, delay_ms=max(1, p.jitter_ms))
         super().set_profile(p)
 

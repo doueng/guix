@@ -50,7 +50,7 @@ The io_uring prototype does slightly better again: 0.02 syscalls per request, an
 <p><span class='tag measured'>measured</span> These rows are single runs, and CPU in the animated row moves by ±5 points from run to run. Input latency goes through libwayland. It is the same in every mode, because the IPC mode does not touch that path.</p>
 
 <h3>T314's harness</h3>
-<p>The harness is /home/engstrand/guix/desktop/build/segel-netem, with SEGEL_BIN set to each binary. <span class='tag measured'>measured</span></p>
+<p>The harness was /home/engstrand/guix/desktop/build/segel-netem (now /home/engstrand/projects/segel/test/netem), with SEGEL_BIN set to each binary. <span class='tag measured'>measured</span></p>
 <ul>
 <li><b>Installed segel.</b> 2 of 8 repros fail, both because segel is <b>killed by SIGPIPE</b>: ipc-slow-subscriber and window-cap.</li>
 <li><b>Prototype.</b> The repros pass in epoll and coalesce. Full <code>self-test</code>, every property plus every repro: uring 17 of 17, epoll 17 of 17. poll got 16 of 17, and its one failure was the harness's own <code>tc qdisc change … delay 0ms 10ms distribution normal</code> exiting 1, not segel. An earlier uring self-test failed that same tc step, plus ghost-windows once. ghost-windows passed 2 of 2 when rerun.</li>
@@ -121,7 +121,7 @@ The io_uring prototype does slightly better again: 0.02 syscalls per request, an
 <pre><code>gcc -O2 -pthread -o ipcbench ipcbench.c      # in the evidence bench directory
 SEGEL_IPC_IO=uring SEGEL_LISTEN_SOCKET=/tmp/x/segel.sock … segel --headless
 ipcbench oneshot SOCK 200 '(+ 1 2)'          # also pingpong, burst SOCK 16 500 EXPR, slow SOCK 60 3 EXPR
-cd ~/guix/desktop/build/segel-netem &amp;&amp; SEGEL_BIN=… SEGEL_IPC_IO=uring bb run.bb self-test</code></pre>
+cd ~/projects/segel/test/netem &amp;&amp; SEGEL_BIN=… SEGEL_IPC_IO=uring bb run.bb self-test</code></pre>
 <p class='cite'>Raw results: /home/engstrand/.local/state/bbh/workflows/20261207-110559-382-investigation/evidence/bench/results-1.edn, rounds.edn and the self-*.log files. The input-latency client is vkbd_bench.c in the same directory. Each burst was profiled under strace 7.0 (-c -f). perf could not attach, because perf_event_paranoid is 2 and the store binary is stripped.</p>
 
 </main></body></html>

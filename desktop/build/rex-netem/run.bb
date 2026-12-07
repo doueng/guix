@@ -5,14 +5,14 @@
 ;;   bb run.bb self-test        quick: 3 cases of test_smoke, which Rex passes today
 ;; Everything runs in a fresh user and network namespace (unshare -rn), with a
 ;; throwaway Rex server in a scratch directory; the person's Rex is never touched.
-;; The shaper, kernel netem backend, venv and repro format are segel-netem's.
+;; The shaper, kernel netem backend, venv and repro format are ../netem's.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
 
 (def here (str (fs/parent (fs/absolutize *file*))))
-(def segel-netem (str (fs/path here ".." "segel-netem")))
-(def venv (str (fs/expand-home "~/.cache/segel-netem/venv")))
+(def netem (str (fs/path here ".." "netem")))
+(def venv (str (fs/expand-home "~/.cache/netem/venv")))
 (def py (str venv "/bin/python"))
 
 (defn ensure-venv! []
@@ -35,7 +35,7 @@
 
 (defn in-netns! [env & cmd]
   (let [r @(p/process (into ["unshare" "-rn" "env"
-                              (str "PYTHONPATH=" here ":" segel-netem) (str "PYTHON=" py)]
+                              (str "PYTHONPATH=" here ":" netem) (str "PYTHON=" py)]
                             (concat (map (fn [[k v]] (str k "=" v)) env) cmd))
                       {:dir here :inherit true})]
     (System/exit (:exit r))))

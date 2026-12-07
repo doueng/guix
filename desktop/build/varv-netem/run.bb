@@ -6,14 +6,14 @@
 ;; Everything runs in a fresh user and network namespace (unshare -rn) with a
 ;; throwaway controller in a scratch dir and HOME, so the person's varv super,
 ;; its loopback port, Emacs and sessions are out of reach. The shaper, venv and
-;; case format are segel-netem's and rex-netem's.
+;; case format are ../netem's and ../rex-netem's.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p])
 
 (def here (str (fs/parent (fs/absolutize *file*))))
-(def segel-netem (str (fs/path here ".." "segel-netem")))
+(def netem (str (fs/path here ".." "netem")))
 (def rex-netem (str (fs/path here ".." "rex-netem")))
-(def venv (str (fs/expand-home "~/.cache/segel-netem/venv")))
+(def venv (str (fs/expand-home "~/.cache/netem/venv")))
 (def py (str venv "/bin/python"))
 
 (defn ensure-venv! []
@@ -27,7 +27,7 @@
 
 (defn in-netns! [env & cmd]
   (let [r @(p/process (into ["unshare" "-rn" "sh" "-c" "ip link set lo up && exec \"$@\"" "sh" "env"
-                              (str "PYTHONPATH=" here ":" segel-netem ":" rex-netem)]
+                              (str "PYTHONPATH=" here ":" netem ":" rex-netem)]
                             (concat (map (fn [[k v]] (str k "=" v)) env) cmd))
                       {:dir here :inherit true})]
     (System/exit (:exit r))))

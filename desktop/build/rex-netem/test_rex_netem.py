@@ -25,7 +25,7 @@ import hegel
 from hegel import generators as gs
 
 from rex_netem.actions import World, dump_case
-from segel_netem.shaper import CLEAN as CLEAN_PROFILE, Profile
+from netem.shaper import CLEAN as CLEAN_PROFILE, Profile
 
 OUT = os.environ.get('REX_NETEM_OUT', '/tmp/rex-netem-out')
 BACKEND = os.environ.get('REX_NETEM_BACKEND', 'shaper')

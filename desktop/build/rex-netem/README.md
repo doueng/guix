@@ -2,7 +2,7 @@
 
 Property tests for the Rex server (the pinned release binary,
 modules/engstrand/packages/rex.scm) under network impairment, built on
-segel-netem's pieces: its shaper and kernel netem backend, its venv and its
+desktop/build/netem: its shaper and kernel netem backend, its venv and its
 repro format. Hegel (hegel.dev, Python client `hegeltest`) draws a netem
 profile and a list of client actions; the harness plays them against a
 throwaway Rex server and checks that it
@@ -45,11 +45,11 @@ does after every connect, and a phone on the `wan` link (Rex over Tailscale)
 that asks in line at its size, as the Rex app does. A probe on the server's
 own socket types into pane 0 after every action and times the echo.
 
-- `wan` and `lan` are `BoundedShaper`s (`rex_netem/links.py`): segel-netem's
+- `wan` and `lan` are `BoundedShaper`s (`rex_netem/links.py`): netem's
   userspace shaper with backpressure, so a slow link or a client that stops
-  reading pushes back on Rex as a full TCP window would. segel-netem's plain
+  reading pushes back on Rex as a full TCP window would. netem's plain
   shaper reads everything and would hide Rex's buffering.
-- `--backend kernel` puts `wan` on `tc netem` over a veth pair (segel-netem's
+- `--backend kernel` puts `wan` on `tc netem` over a veth pair (netem's
   `KernelNetem`). The Asahi kernel lacks netem; guix-builder has it (aarch64,
   where the same Rex binary runs).
 
