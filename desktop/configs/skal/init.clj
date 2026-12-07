@@ -157,6 +157,180 @@
 
 (defalias "bluetooth_airpods" "connect-airpods")
 
+;; ---------------------------------------------------------------------------
+;; jj workspaces (T362). Workers and cleanups leave them behind.
+;;   jjws [-a]     this repo's workspaces as data; -a every repo under
+;;                 ~/projects plus ~/guix.
+;;   jjws rm [-a]  pick in fzf (Tab marks several, the preview is its log and
+;;                 diff stat), then jj workspace forget each and delete its
+;;                 folder; returns what it removed.
+;; :keep says why a row is never removed: the default workspace, the main
+;; checkout, or a running varv Worker owns it (from varv super's threads and
+;; its dry-run sweep!; when varv super does not answer, every varv workspace is
+;; kept). A folder goes without asking only under a varv workspaces dir or /tmp
+;; and when its working copy is empty or described; otherwise fzf asks.
+;; jjws reads without snapshotting, so :empty is as of each workspace's last
+;; jj command; jjws rm snapshots a workspace before it decides.
+
+(require '[clojure.edn :as edn])
+
+(defn- data-dirs
+  "Where varv may keep its super dir: XDG_DATA_HOME, then ~/.local/share by HOME
+  and by the account's home, as a sandbox can move both."
+  []
+  (distinct (remove nil? [(getenv "XDG_DATA_HOME")
+                          (some-> (getenv "HOME") (str "/.local/share"))
+                          (str (System/getProperty "user.home") "/.local/share")])))
+
+(defn- varv-ws-dirs []
+  (vec (for [d (data-dirs) app ["bbh" "varv"]] (str d "/" app "/super/workspaces"))))
+
+(defn- jj! "Runs jj in dir; {:exit :out :err}." [dir & args]
+  (apply proc/sh {:dir (str dir) :env (getenv)} "jj" "--no-pager" "--color=never" args))
+
+(defn- under? [p dir] (and p (str/starts-with? (str p) (str dir "/"))))
+
+(defn- canon [p] (str (if (fs/exists? p) (fs/real-path p) (fs/absolutize p))))
+
+(defn varv-live
+  "{:orphans #{dir} :workers {thread worker}} from varv super, nil when it does not answer."
+  []
+  (let [call (fn [data cmd]
+               (try (let [env (assoc (dissoc (getenv) "VARV_SUPER_TOKEN" "VARV_ROLE") "XDG_DATA_HOME" data)
+                          r (proc/sh {:env env} "varv" "super" cmd "{}")]
+                      (when (zero? (:exit r)) (:ok (edn/read-string {:default (fn [_ v] v)} (:out r)))))
+                    (catch Exception _ nil)))]
+    (when (fs/which "varv")
+      (some (fn [data]
+              (when-let [orphans (when (some #(fs/exists? (str data "/" % "/super/port")) ["bbh" "varv"])
+                                   (call data "sweep!"))]
+                (when-let [threads (call data "threads")]
+                  {:orphans (set (map (comp canon :workspace) orphans))
+                   :workers (into {} (keep #(when (:worker %) [(:id %) (:worker %)])) threads)})))
+            (data-dirs)))))
+
+(defn- main-checkout
+  "The main checkout of the repo that the jj workspace at dir belongs to, nil outside jj."
+  [dir]
+  (let [r (jj! dir "--ignore-working-copy" "root")]
+    (when (zero? (:exit r))
+      (let [root (str/trim (:out r)) ptr (fs/path root ".jj" "repo")]
+        (canon (if (fs/regular-file? ptr)
+                 (fs/parent (fs/parent (fs/normalize (fs/path root ".jj" (str/trim (slurp (str ptr)))))))
+                 root))))))
+
+(defn- all-repos []
+  (->> (concat (some->> (str (fs/home) "/projects") fs/list-dir (sort-by str)) [(str (fs/home) "/guix")])
+       (filter #(fs/directory? (fs/path % ".jj" "repo")))
+       (map canon) distinct))
+
+(def ^:private ws-template
+  (str "name ++ \"\\t\" ++ root ++ \"\\t\" ++ target.change_id().short(8) ++ \"\\t\" ++ target.empty()"
+       " ++ \"\\t\" ++ target.committer().timestamp().format(\"%s\") ++ \"\\t\" ++ target.description().first_line() ++ \"\\n\""))
+
+(defn- keep-why [{:keys [name path]} main live]
+  (let [p (canon path)
+        base (str (fs/file-name p))
+        varv-dir (some #(under? p (canon %)) (varv-ws-dirs))
+        thread (re-find #"^T\d+" base)
+        worker (when live (get-in live [:workers thread]))]
+    (cond (= "default" name) ["default workspace" nil]
+          (= p main) ["main checkout" nil]
+          (and (nil? live) (or varv-dir (re-find #"^T\d+-\d+" base))) ["varv super did not answer" nil]
+          worker [(str "live Worker " worker) worker]
+          (and varv-dir (fs/directory? p) (not ((:orphans live) p))) ["varv keeps it" nil])))
+
+(defn jj-workspaces
+  "The jj workspaces of repos (main checkouts) as rows."
+  [repos]
+  (let [live (varv-live)]
+    (vec (for [repo repos
+               :let [r (jj! repo "--ignore-working-copy" "workspace" "list" "-T" ws-template)]
+               :when (zero? (:exit r))
+               line (str/split-lines (:out r))
+               :let [[name path change empty secs desc] (str/split line #"\t" 6)
+                     [why worker] (keep-why {:name name :path path} repo live)]]
+           (array-map :name name :worker worker :keep why :exists (fs/directory? path)
+                      :empty (= "true" empty) :change change :desc (or desc "")
+                      :modified (java.time.Instant/ofEpochSecond (parse-long secs))
+                      :path path :repo repo)))))
+
+(defn- jjws-repos [all?]
+  (if all?
+    (all-repos)
+    (or (some-> (main-checkout (cwd)) vector)
+        (throw (ex-info "jjws: not in a jj repo (-a for all of ~/projects and ~/guix)" {:exit 1})))))
+
+(defn- fzf!
+  "Lines picked in fzf from lines with opts, [] when cancelled."
+  [lines & opts]
+  (let [r (apply proc/sh {:in (str/join "\n" lines) :err :inherit :dir (cwd)
+                          :env (assoc (getenv) "SHELL" (str (or (fs/which "bash") "/bin/sh")))}
+                 "fzf" opts)]
+    (if (zero? (:exit r)) (remove str/blank? (str/split-lines (:out r))) [])))
+
+(defn- ask! [header choices]
+  (first (fzf! choices "--height=~10" "--layout=reverse" "--border=sharp" "--no-sort"
+               (str "--header=" header) "--prompt=? ")))
+
+(defn- wc-state
+  "Snapshots the workspace at path and returns {:empty :described}, nil when jj cannot."
+  [path]
+  (let [r (jj! path "log" "--no-graph" "-r" "@" "-T" "empty ++ \"\\t\" ++ description")]
+    (when (zero? (:exit r))
+      (let [[e d] (str/split (:out r) #"\t" 2)]
+        {:empty (= "true" e) :described (not (str/blank? d))}))))
+
+(defn- remove-unkept! [row name path repo exists]
+  (let [p (canon path)
+        st (when exists (wc-state p))
+        safe-dir (or (some #(under? p (canon %)) (varv-ws-dirs)) (under? p (canon "/tmp")) (under? p "/tmp"))
+        clean (and st (or (:empty st) (:described st)))
+        why (cond (nil? st) "jj could not snapshot it"
+                  (not clean) "unsaved, undescribed changes"
+                  :else "outside varv's workspaces and /tmp")
+        choice (cond (not exists) :forget
+                     (and safe-dir clean) :delete
+                     :else (case (ask! (str name " (" path "): " why)
+                                       ["skip" "forget, keep the folder" "forget and delete the folder"])
+                             "forget and delete the folder" :delete
+                             "forget, keep the folder" :forget
+                             :skip))]
+    (cond (= :skip choice) (row :no (str "skipped: " why))
+          :else (let [f (jj! repo "--ignore-working-copy" "workspace" "forget" name)]
+                  (cond (not (zero? (:exit f))) (row :no (str/trim (:err f)))
+                        (= :delete choice) (do (fs/delete-tree p) (row :forgot+deleted (when-not (and safe-dir clean) why)))
+                        :else (row :forgot (if exists "folder kept" "folder was gone")))))))
+
+(defn- remove-ws! [{:keys [name path repo keep exists]}]
+  (let [row #(array-map :name name :removed %1 :why %2 :path path)]
+    (if keep (row :no keep) (remove-unkept! row name path repo exists))))
+
+(defn- jjws-pick [rows]
+  (let [cols (for [{:keys [name worker keep exists empty change desc modified path repo]} rows]
+               [(if keep "🔒" "  ") (str (fs/file-name repo)) name (or worker keep "")
+                (cond (not exists) "missing" empty "empty" :else "changed") change
+                (str (.toLocalDate (java.time.LocalDateTime/ofInstant modified (java.time.ZoneId/systemDefault))))
+                (subs desc 0 (min 50 (count desc))) path])
+        widths (apply map (fn [& cs] (apply max (map count cs))) cols)
+        pad (fn [s w] (str s (apply str (repeat (- w (count s)) \space))))
+        line (fn [i {:keys [name repo]} cs]
+               (str/join "\t" [i repo name (str/join " " (map pad cs widths))]))
+        picked (fzf! (map line (range) rows cols) "--multi" "--delimiter=\t" "--with-nth=4" "--layout=reverse"
+                     "--height=80%" "--border=sharp"
+                     "--header=Tab marks, Enter removes; 🔒 rows are kept"
+                     (str "--preview=jj --no-pager --ignore-working-copy --color=always -R {2} log -r 'ancestors('{3}'@, 6)';"
+                          " jj --no-pager --ignore-working-copy --color=always -R {2} show --stat -r {3}@")
+                     "--preview-window=right,50%,sharp,<120(down,50%,sharp)")]
+    (mapv #(rows (parse-long (first (str/split % #"\t" 2)))) picked)))
+
+(defcmd "jjws" (fn [& args]
+                 (let [all? (some #{"-a" "--all"} args)
+                       rows (jj-workspaces (jjws-repos all?))]
+                   (if (some #{"rm"} args)
+                     (mapv remove-ws! (jjws-pick rows))
+                     rows))))
+
 ;; The prompt is fish's (cell markers, folder in bold magenta) with λ in place
 ;; of its 🐟 (T291). To replace it: (set-prompt! (fn [] (str (cwd) " λ ")))
 ;; resolve: a skal older than set-prompt-symbol! keeps its 🐟, without an error.
