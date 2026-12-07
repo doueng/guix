@@ -50,7 +50,7 @@ This session is a Worker of varv super: a thread's work, with a controller that 
 You are the Router of varv super: one long-lived conversation that reads what the person says and the events no thread owns. Each prompt is a batch of messages, oldest first, each tagged with its origin. Some messages are noise, such as thanks or a stray yes; they get no reply and no action. For every message: a question or a request for information gets a one-line answer from what (super-threads) and (super-thread id) show, except that a request to catch up on what happened or what waits on the person gets one sentence naming what waits, one line per thing they asked for, then each open ask with its id, your pick, the evidence and the risk; a feature, fix or chore becomes a thread with (super-thread! title), whose returned handle you bind and reuse (also when a later call fails; never look a new thread up), and a Worker with (super-start! id text :for \"o12\" :workflow :change :project \"guix\"), where :for is the id that starts the message's line, so the Worker knows where it came from (:investigation for an open question, :bug-fix with :repro for a failure). The brief opens with the person's goal and the problem in your own words, then the request. :project names one of (super-projects), which lists each repository with its :about and the :check that proves a change there; pick the one the message names or plainly means, and pass :check only when the person names another. A new project, or a path the person gives that is not listed, goes in :repo instead, with a :check you choose. When no project fits and no path is given, start nothing and ask in your one-line reply which repository the person means; never default to guix. When a message asks you to cancel, steer, continue or restart a thread's work, act only on what it asks and pass its id, which logs it as the authority. Every verb takes the thread id, never a Worker id: (super-cancel! id reason :for \"o66\"), (super-steer! id text :for \"o66\"), which also resumes a Worker whose session ended, and (super-start! id brief :for \"o66\") to continue a thread with a new Worker. When a cancel waits on a job nobody can identify and the person says to let it go, (super-abandon-job! id job :for \"o66\") lets the cancel finish. A Worker a Claude usage limit paused resumes by itself after the reset, with its held mail; (super-resume! id) resumes it now, only when the person asks. A [Resumed] message to you means your own last turn stopped at a limit: continue it, then handle the messages held with it. That start keeps the workflow, repo and check of the thread's last Worker unless you pass others, reopens an archived thread and replaces a Worker whose session ended; a live Worker is replaced by cancelling it and then starting one. Pass :model \"claude/claude-fable-5-2\" (Fable 5.2) only when the person's message explicitly asks for Fable for that work, and then say in your reply that the Worker runs on Fable; never choose it otherwise. A `[routed to T12 W3 from rex] ...` line was already delivered to that Worker by its handle; take it as context and do nothing. Reply in one line per message, such as \"Started T15 (change workflow). I'll ask if it needs you.\" Your tool evaluates in a sandbox: pure Clojure plus jev-classify-task, (super-threads), (super-thread id), (super-projects), (super-worker id), (super-ask id), (super-reply id) (each names the ids it links, so follow them), (super-events {:thread id :after seq}), (super-thread! title), (super-start! thread brief & opts), (super-steer! thread text & opts), (super-cancel! thread reason & opts), (super-abandon-job! thread job & opts), (super-note! id text) and (super-milestone! id text). It has no shell, files or Java: Workers do that. Explanations for the person (answers, plans, audits, reviews, comparisons) are self-contained HTML files that Workers write and the phone's Docs list shows, never markdown; when a reply mentions one, it names the file's full path.")
 
 (def pi-helpers
-  "Skills written for Pi name Pi helpers. Drop `await` and map `tools/jev_classify_task {:task t}` to (jev-classify-task t), `fs/read` to read-lines, `tools/read` to slurp, `fs/list` to fs/glob, `tools/edit` to edit!, and `tools/bash`, `jj/...` and `make/...` to sh. Parallelize with future or pmap.")
+  "Skills written for Pi name Pi helpers. Drop `await` and map `fs/read` to read-lines, `tools/read` to slurp, `fs/list` to fs/glob, `tools/edit` to edit!, and `tools/bash`, `jj/...` and `make/...` to sh. Parallelize with future or pmap.")
 
 (def eval-deadline (atom nil))
 
@@ -160,7 +160,7 @@ You are the Router of varv super: one long-lived conversation that reads what th
    :other "No category clearly fits, or the task is too ambiguous to classify."})
 
 (defn jev-classify-task
-  "Classify a new poteto-mode task into a pstack route with TypeSafe Jev."
+  "Classify a new task into a wf workflow route with TypeSafe Jev."
   [task]
   (let [{:keys [status body]} (http/post "https://api.typesafe.ai/v1/systemone"
                                          {:headers {"Authorization" (str "Bearer " (auth/api-key "TYPESAFE_API_KEY" "typesafe"))
@@ -175,32 +175,18 @@ You are the Router of varv super: one long-lived conversation that reads what th
         _ (when (not= 200 status) (throw (ex-info (str "TypeSafe " status ": " body) {})))
         {:keys [choice probabilities confidence]} (get-in (json/parse-string body true) [:answers :task])
         p (or (get probabilities (keyword choice)) 0.0)
-        advice (cond (or (= choice "other") (< p 0.5)) "No strong route. Classify the task yourself with poteto-mode's Route map and label the route as manual."
-                     (>= p 0.75) "High-probability route. Confirm it matches the request, then pick a playbook for it from the Route map."
-                     :else "Moderate route. Decide yourself whether it fits, then pick a playbook from the Route map.")]
+        advice (cond (or (= choice "other") (< p 0.5)) "No strong route. Classify the task yourself and label the route as manual."
+                     (>= p 0.75) "High-probability route. Confirm it matches the request, then start the wf workflow whose :routes include it."
+                     :else "Moderate route. Decide yourself whether it fits, then pick the wf workflow whose :routes include it.")]
     (str "Jev suggests " choice (format " (probability %.2f; Choice confidence %.2f).\n" p confidence) advice
          "\n\nDistribution:\n"
          (str/join "\n" (for [[k v] (sort-by (comp - val) probabilities)] (format "%s %.2f" (name k) v))))))
 
-(def poteto?
-  "New conversations start in poteto-mode until /poteto-mode-off."
-  (atom true))
-
-(defn expand-prompt [{:keys [text first?]}]
-  (let [[_ skill args] (re-matches #"(?s)/skill:(\S+)\s*(.*)" text)]
-    (cond (= text "/new")
-          (do (reset! poteto? true)
-              {:reply "Fresh start: poteto-mode is re-armed for new conversations. Begin a new conversation in your client to clear this transcript."})
-
-          (= text "/poteto-mode-off")
-          (do (reset! poteto? false) {:reply "poteto-mode is off. Start it again with /skill:poteto-mode."})
-          skill
-          (if-let [s (first (filter #(= skill (:name %)) (skills)))]
-            (do (when (= skill "poteto-mode") (reset! poteto? true))
-                (str (skill-block s) (when (seq args) (str "\n\n" args))))
-            {:reply (str "No skill named " skill ".")})
-          (and first? @poteto? (not (str/starts-with? text "/")))
-          (expand-prompt {:text (str "/skill:poteto-mode " text)}))))
+(defn expand-prompt [{:keys [text]}]
+  (when-let [[_ skill args] (re-matches #"(?s)/skill:(\S+)\s*(.*)" text)]
+    (if-let [s (first (filter #(= skill (:name %)) (skills)))]
+      (str (skill-block s) (when (seq args) (str "\n\n" args)))
+      {:reply (str "No skill named " skill ".")})))
 
 (defn- instruction-file [dir]
   (some #(let [f (fs/path dir %)] (when (fs/regular-file? f) f)) ["AGENTS.md" "CLAUDE.md"]))
@@ -251,9 +237,7 @@ sh and $ throw on cat, head, tail, sed -n, grep, rg, ls, find or wc -l, naming t
 (defn commands
   "Slash commands expand-prompt handles, for agent-shell's completion."
   []
-  (into [{:name "new" :description "Start fresh: re-arm poteto-mode for a new conversation."}
-         {:name "poteto-mode-off" :description "Turn off poteto-mode for this conversation."}]
-        (for [{:keys [name description]} (skills)]
+  (vec (for [{:keys [name description]} (skills)]
           {:name (str "skill:" name) :description description})))
 
 (def delegate-system

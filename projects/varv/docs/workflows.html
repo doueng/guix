@@ -117,7 +117,7 @@
   <tr><td><code>large-project</code></td><td>decompose, review</td><td>large_project</td><td>nothing</td></tr>
 </table>
 <p>Each phase carries a short brief. <code>wf status</code> prints the brief for the current phase. The briefs live in the workflow EDN files in <code>desktop/build/varv/src/varv/workflows/</code>. There is no separate playbook text.</p>
-<p>A phase can also list <code>:principles</code>, such as <code>["fix-root-causes" "attack-the-premise"]</code> on <code>bug-fix</code>'s diagnose phase. Each name is a pstack principle skill, <code>desktop/pi/agent/skills/pstack/principle-&lt;name&gt;/SKILL.md</code>. Those skills are hidden from the skill list, so this is how a run reaches them. <code>wf status</code> prints each one in full after the brief, without its YAML header and with its links made absolute. <code>wf review</code> gives the reviewer the same text. A name with no skill file fails validation when the workflow loads. A run journals the names with its definition, but the text is read fresh each time.</p>
+<p>A phase can also list <code>:principles</code>, such as <code>["fix-root-causes" "attack-the-premise"]</code> on <code>bug-fix</code>'s diagnose phase. Each name is a pstack principle, <code>desktop/build/varv/principles/principle-&lt;name&gt;/SKILL.md</code>. They are not in any skill list, so this is how a run reaches them. <code>wf status</code> prints each one in full after the brief, without its YAML header and with its links made absolute. <code>wf review</code> gives the reviewer the same text. A name with no skill file fails validation when the workflow loads. A run journals the names with its definition, but the text is read fresh each time.</p>
 
 <h2 id='commands'>Commands</h2>
 <table>
@@ -194,7 +194,6 @@ run is done</pre>
 <ul>
   <li><code>desktop/build/varv/src/varv/workflows/*.edn</code>, under <code>:routes</code>. This is the mapping to workflows.</li>
   <li><code>desktop/configs/varv/init.clj</code>, the <code>routes</code> map that varv passes to Jev.</li>
-  <li><code>desktop/pi/agent/extensions/jev-pstack.ts</code>, the same list for Pi.</li>
 </ul>
 <p>The test <code>routes-match-the-jev-classifiers</code> fails when the two classifier lists differ from the workflow routes plus the manual list. The manual routes are <code>pr_workflow</code>, <code>skill_work</code>, and <code>other</code>. <code>pr_workflow</code> stays manual on purpose, since there are no pull requests. A manual route has no workflow, so the agent does the work directly and says so.</p>
 
@@ -243,6 +242,7 @@ run is done</pre>
 <p class='note'>The eval runs wrote to the real state directory, so their runs appear in <code>wf status</code> history. The state root now honors <code>XDG_STATE_HOME</code>, but the eval does not set it yet.</p>
 
 <h2 id='pstack'>Compared with upstream pstack</h2>
+<p><strong>Update 2026-12-07.</strong> The vendored pstack bundle and Pi's poteto-mode extension were removed. Only the principles and <code>benchmark-checklist</code> remain, in <code>desktop/build/varv/principles/</code>. The comparison below is as of 2026-10-26.</p>
 <p>The workflows adapt pstack's poteto-mode playbooks from <a href='https://github.com/cursor/plugins/tree/main/pstack'>cursor/plugins</a>. Upstream was at 0.15.32, commit <code>e73df47</code>, on 2026-10-26. The vendored bundle in <code>desktop/pi/agent/skills/pstack/</code> records 0.15.13, commit <code>2cbf585</code>, in <code>UPSTREAM.md</code>. 64 upstream commits touch <code>pstack/</code> since that baseline.</p>
 <table>
   <tr><th></th><th>pstack</th><th>varv <code>wf</code></th></tr>

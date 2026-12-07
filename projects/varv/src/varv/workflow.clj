@@ -37,9 +37,9 @@
 (def gate-kinds #{:command :artifact :verdict})
 
 (def principles-dir
-  "The pstack principle skills, found from this source file so the wf binary and the tests read the same copy."
+  "The pstack principles in desktop/build/varv/principles, found from this source file so the wf binary and the tests read the same copy."
   (str (fs/normalize (fs/path (fs/parent (str (fs/file (io/resource "varv/workflow.clj"))))
-                              ".." ".." ".." ".." "pi" "agent" "skills" "pstack"))))
+                              ".." ".." "principles"))))
 
 (defn principle-file [principle]
   (str (fs/path principles-dir (str "principle-" principle) "SKILL.md")))

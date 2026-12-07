@@ -4,7 +4,7 @@
  :start :shape
  :phases
  {:shape
-  {:brief "Name the data shape and the boundary it crosses before editing. For a change across a function boundary, settle the design first with the architect skill. Write shape.md in the evidence directory."
+  {:brief "Name the data shape and the boundary it crosses before editing. For a change across a function boundary, settle the design first. Write shape.md in the evidence directory."
    :principles ["model-the-domain" "foundational-thinking" "subtract-before-you-add"]
    :gates [{:kind :artifact :path "shape.md"}]
    :next :implement}

@@ -41,7 +41,7 @@ Non-goals for the first version
 |---|---|
 | Long-lived conversation | varv never compacts. It rolls over at 350k tokens with a pointer to the old `messages.jsonl`. |
 | Isolated execution sessions | varv conversations in Herdr panes, driven by `herdr agent start/prompt/wait/read/list`, with working, idle, blocked and done states. |
-| Cheap routing | `jev-classify-task` picks a route, and the route table picks a pstack workflow. |
+| Cheap routing | `jev-classify-task` picks a route, and the route table picks a `wf` workflow. |
 | Structured task state | `wf` runs. Gates run in the runner, a fresh reviewer records verdicts, and `wf status` reads active, done or blocked. |
 | Delivery into a session | `varv.inbox`, a `mailbox/` directory per conversation with at-least-once delivery (ack, retry, busy). |
 | Phone surface | `varv web`, Scittle and Replicant, on `127.0.0.1:8766`, published with `tailscale serve` and limited to the node owner. |
@@ -222,7 +222,7 @@ Once the latest Worker's turn is over (it finished, or waits on a stopped ask), 
 
 **Router environment.** A pinned varv conversation whose manifest exposes only the commands above plus read functions (`threads`, `thread`, `events`). Reads inline the ids of related objects so the Router can follow them hop by hop. Its mailbox is drained in batches ordered by `seq`. The Router has delegation authority, not execution authority: `start-worker!` names the task and, with `:for`, the message it serves, whose recorded origin the Worker keeps. So a Router with no shell can start a shell-capable Worker for your request.
 
-**Workers.** Ordinary varv conversations running a pstack workflow, with these additions.
+**Workers.** Ordinary varv conversations running a `wf` workflow, with these additions.
 
 - `start-worker!` creates a jj workspace per Worker (`jj workspace add`), so two Workers on the same repository never share a working copy, a `@` revision or generated files. The main checkout stays yours. The Worker's `wf` evidence directory is its own already.
 - A system switch is always an `action` ask to you, never something a Worker runs.
@@ -381,9 +381,9 @@ Dictation is a way of talking to the agent, not only a way of typing into a wind
 1. **iPhone.** Walking home you remember T16. You open the varv page on the iPhone, tap the composer and use the keyboard's microphone: "T16, also keep the old plan as a fallback branch."
 2. **System.** The handle sends it straight to T16's Worker. The event is marked as dictated, so the Worker treats an odd word as a likely recognition error rather than an instruction.
 
-## 9. pstack and poteto-mode
+## 9. Workflows
 
-- The Router does poteto-mode steps 1 and 2 for you. It classifies, picks the workflow from the route table and starts the Worker with `wf start`. The Router itself is not a workflow run, the same as the manual route.
+- The Router classifies the task, picks the workflow from the route table and starts the Worker with `wf start`. The Router itself is not a workflow run, the same as the manual route.
 - One Worker is one `wf` run, which matches today's limit of one run per conversation.
 - `wf` states drive the inbox. `blocked` is Stopped on you, a phase failure stays inside the Worker, `done` makes a review ask. A model's prose never decides that a task is done.
 - Gates and the independent reviewer are what will make work the agent starts on its own safe to run unasked, when section 11 adds it.

@@ -206,33 +206,16 @@
 (deftest session-dir-uses-the-pi-workspace-slug
   (is (str/ends-with? (wf/session-dir "/home/engstrand/guix") "/sessions/--home-engstrand-guix--")))
 
-(deftest routes-match-the-jev-classifiers
-  (let [ts (slurp "../../pi/agent/extensions/jev-pstack.ts")
-        ts-block (second (re-find #"(?s)ROUTES = \{(.*?)\n\};?" ts))
-        ts-routes (set (map second (re-seq #"(?m)^\s+(\w+):" ts-block)))
-        init (slurp "../../configs/varv/init.clj")
+(deftest routes-match-the-jev-classifier
+  (let [init (slurp "../../configs/varv/init.clj")
         init-block (second (re-find #"(?s)\(def routes(.*?)\(defn jev-classify-task" init))
         init-routes (set (map second (re-seq #":(\w+) \"" init-block)))
         covered (set (mapcat #(:routes (wf/load-workflow %))
                               [:bug-fix :change :investigation :performance :prototype :handoff :large-project]))
         manual #{"pr_workflow" "skill_work" "other"}
         expected (set/union covered manual)]
-    (is (= expected ts-routes))
     (is (= expected init-routes))
-    (is (empty? (set/intersection covered manual)))
-    (let [skill (slurp "../../pi/agent/skills/pstack/poteto-mode/SKILL.md")
-          rows (for [[_ routes workflow] (re-seq #"(?m)^\| ([\w, ]+?) \| ([\w-]+) \|" skill)
-                     r (str/split routes #", ")
-                     :when (not= "Route" r)]
-                 [r workflow])
-          skill-routes (set (map first rows))
-          skill-covered (set (for [[r w] rows :when (not= "manual" w)] r))]
-      (is (= expected skill-routes))
-      (is (= covered skill-covered))
-      (is (every? (fn [[r w]]
-                    (or (= "manual" w)
-                        (some #{r} (:routes (wf/load-workflow w)))))
-                  rows)))))
+    (is (empty? (set/intersection covered manual)))))
 
 (deftest the-default-run-belongs-to-this-directory
   (let [mine (buggy-repo)
