@@ -91,7 +91,7 @@
                           (throw (ex-info (str profile " requires " (:init-env spec)) {}))))
         _ (when init-source
             (spit init (str (slurp init-source)
-                            "\n(ns varv.env) (defn skills [] []) (reset! poteto? false)"
+                            "\n(ns varv.env) (defn skills [] [])"
                             (when-let [e (:effort spec)]
                               (str " (let [m manifest] (defn manifest [] (assoc (m) :effort " (pr-str e) ")))"))
                             " (ns user)\n")))

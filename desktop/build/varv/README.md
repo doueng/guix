@@ -50,11 +50,11 @@ Switching models mid-conversation keeps the transcript. A Claude Code session th
 `desktop/configs/varv/init.clj` is stowed to `~/.config/varv/init.clj` and loaded into every new REPL. It defines:
 
 - `varv.env/manifest`, read before every model request: the system prompt, the skill index and project instructions: `~/.config/varv/AGENTS.md`, then `AGENTS.md` (or `CLAUDE.md`) in each directory from the repository root down to the working directory, nearest last. `varv.repl/defaults` lists its other keys. `:effort` defaults to `medium` and `:max-tokens` to the model's limit, capped at 128,000. Changing `:system`, `:tool-description` or `:effort` mid-conversation costs one cache miss.
-- `varv.env/expand-prompt`, which rewrites user input. It expands `/skill:NAME`, starts new conversations in poteto-mode, and answers `/poteto-mode-off` without the model.
+- `varv.env/expand-prompt`, which rewrites user input. It expands `/skill:NAME`.
 - `varv.env/commands`, which agent-shell offers for completion.
-- `jev-classify-task`, the TypeSafe Jev router poteto-mode calls, plus the `sh`, `read-lines`, `grep`, `ls`, `edit!` and `write!` helpers. `sh` and `$` refuse a command that only reads, searches or lists files and name the helper call instead; `# confirm` at the end runs it anyway, and `(reset! sh-guard false)` turns the guard off. Refusals are logged to the conversation's `sh-guard.jsonl`.
+- `jev-classify-task`, the TypeSafe Jev router the super Router calls to pick a `wf` workflow, plus the `sh`, `read-lines`, `grep`, `ls`, `edit!` and `write!` helpers. `sh` and `$` refuse a command that only reads, searches or lists files and name the helper call instead; `# confirm` at the end runs it anyway, and `(reset! sh-guard false)` turns the guard off. Refusals are logged to the conversation's `sh-guard.jsonl`.
 
-Skills come from Pi's directories, so the pstack pack and project skills load as they do in Pi.
+Skills come from Pi's directories, so personal and project skills load as they do in Pi. The pstack principles that `wf` phase briefs inline live in `principles/`.
 
 ## Images
 

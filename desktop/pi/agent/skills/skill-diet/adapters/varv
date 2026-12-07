@@ -2,7 +2,7 @@
 ;; skill-diet eval adapter for varv. Copy it to <eval-dir>/adapter.
 ;;   adapter <skill-dir> <prompt> <out-dir> <work-dir>
 ;; Runs one `varv acp` session in <work-dir> that sees only <skill-dir> (or no
-;; skill when it is ""), no AGENTS.md and no poteto-mode, and writes
+;; skill when it is "") and no AGENTS.md, and writes
 ;; <out-dir>/result.json as references/adapter.md describes. EVAL_MODEL picks
 ;; the varv model (PROVIDER/MODEL); VARV_BIN and VARV_INIT override the varv
 ;; launcher and the init file it starts from.
@@ -24,13 +24,11 @@
 (def init (str (fs/path out-dir "init.clj")))
 
 ;; The override loads after the user's init, so only the skill under test is
-;; listed, no instruction file reaches the prompt, and the prompt is not
-;; rewritten into poteto-mode.
+;; listed and no instruction file reaches the prompt.
 (spit init (str (slurp base-init)
                 "\n(ns varv.env)\n"
                 "(def skill-roots " (pr-str (if skill? [(str (fs/parent (fs/absolutize skill-dir)))] [])) ")\n"
-                "(defn- instruction-files [] [])\n"
-                "(reset! poteto? false)\n(ns user)\n"))
+                "(defn- instruction-files [] [])\n(ns user)\n"))
 
 (def proc
   (p/process {:dir work-dir :err :append :err-file (fs/file out-dir "stderr.log")

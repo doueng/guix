@@ -31,7 +31,7 @@ Before proposing a check or operation, search for an existing one. An existing c
 
 ## Choose the fix
 
-Pick the strongest mechanism that works, per `~/.pi/agent/skills/pstack/principle-encode-lessons-in-structure/SKILL.md`. From strongest to weakest:
+Pick the strongest mechanism that works, per `~/guix/desktop/build/varv/principles/principle-encode-lessons-in-structure/SKILL.md`. From strongest to weakest:
 
 1. Configuration or types that make the mistake impossible.
 2. A check wired into `make build`, a test, or the tool itself.
@@ -46,7 +46,7 @@ Fixes land in these places:
 - SCI codemode operations, errors and hints are in `~/guix/desktop/build/pi-sci/` (see its README). Verify with `make test ONLY=pi-sci`.
 - Global agent guidance is `~/guix/desktop/pi/agent/AGENTS.md`. Pi extensions are in `~/guix/desktop/pi/agent/extensions/`.
 - Repository guidance is the repo's `AGENTS.md` and `.agents/skills/`.
-- Guix, Pi and the vendored `pstack` skills are upstream. Propose those changes. Do not edit vendored files.
+- Guix, Pi and the vendored pstack principles in `~/guix/desktop/build/varv/principles/` are upstream. Propose those changes. Do not edit vendored files.
 
 ## Report
 

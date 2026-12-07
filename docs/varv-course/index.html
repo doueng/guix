@@ -222,7 +222,7 @@ jq -c '{role, content: ((.content // &quot;&quot;) | tostring | .[0:80])}' &quot
 <p>The terminal and ACP both call <code>session/prompt!</code>. It does four things in order:</p>
 <ol>
   <li><strong>Commands.</strong> If the input starts with <code>/</code> and names a built-in command (<code>/help</code>, <code>/model</code>, <code>/usage</code>, <code>/restart</code>, <code>/port</code>), varv runs it without the model.</li>
-  <li><strong>Env expansion.</strong> Otherwise <code>expand</code> asks <code>varv.env/expand-prompt</code> in the REPL. The env may return a rewritten prompt, or a <code>{:reply ...}</code> that answers without the model. This is how <code>/skill:NAME</code> and <code>/poteto-mode-off</code> work.</li>
+  <li><strong>Env expansion.</strong> Otherwise <code>expand</code> asks <code>varv.env/expand-prompt</code> in the REPL. The env may return a rewritten prompt, or a <code>{:reply ...}</code> that answers without the model. This is how <code>/skill:NAME</code> works.</li>
   <li><strong>Record.</strong> The user's message is appended to the transcript. Any pending notes, such as &ldquo;the REPL restarted&rdquo;, are prefixed as a <code>[varv]</code> line.</li>
   <li><strong>Turn.</strong> <code>turn!</code> dispatches on the engine's <code>:kind</code>. It is a multimethod with two methods: <code>:loop</code> (in <code>session.clj</code>) and <code>:claude</code> (in <code>claude.clj</code>).</li>
 </ol>
@@ -363,7 +363,7 @@ bb -cp src -e &quot;(require '[varv.repl :as r])
 <p>The design log records the decision that the env, not the controller, owns skills and poteto-mode. The model can change how its own input is expanded, the same way it changes everything else in the REPL. Expansion runs in the control session with a 10-second timeout, and an error in <code>expand-prompt</code> is reported as a <code>[varv]</code> line before the original prompt goes to the model. <span class='pill'>decisions.tsv, 2026-10-17 env</span></p>
 
 <h3>Expansion, in practice</h3>
-<p>When the user types <code>/skill:NAME look at the diff</code>, the env's <code>expand-prompt</code> finds the skill file and returns the prompt with the skill's body inlined. Typing a plain sentence in a new conversation prefixes it with <code>/skill:poteto-mode</code> while poteto-mode is on. A <code>{:reply ...}</code> answers without the model, which is how <code>/poteto-mode-off</code> works.</p>
+<p>When the user types <code>/skill:NAME look at the diff</code>, the env's <code>expand-prompt</code> finds the skill file and returns the prompt with the skill's body inlined. A <code>{:reply ...}</code> answers without the model, as when no skill has that name.</p>
 
 <div class='try'>
 <p><strong>Try it.</strong> Read the env's expansion function and the test that pins it down:</p>
@@ -742,7 +742,7 @@ bb eval:lint</code></pre>
   <dt>Manifest</dt><dd><code>varv.env/manifest</code>: the system prompt, tool description and limits, read before every request.</dd>
   <dt>MCP</dt><dd>Model Context Protocol. How Claude Code calls varv's tool, through <code>mcp.clj</code>.</dd>
   <dt>nREPL</dt><dd>The network REPL protocol, spoken in bencode, that varv uses to talk to the REPL process.</dd>
-  <dt>Poteto-mode</dt><dd>A workflow that starts each new conversation with a skill that routes tasks through Jev. Turned off with <code>/poteto-mode-off</code>.</dd>
+  
   <dt>Skill</dt><dd>A <code>SKILL.md</code> file that the env can inline into a prompt with <code>/skill:NAME</code>.</dd>
   <dt>Trace</dt><dd>One conversation directory, read by the eval tools.</dd>
   <dt>Transcript</dt><dd><code>messages.jsonl</code>: the durable, append-only record of a conversation.</dd>

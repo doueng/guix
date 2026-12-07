@@ -6,7 +6,7 @@ Stow links this folder into `~/.pi/agent/skills/`, where varv's `init.clj` and P
 
 ## The varv adapter
 
-`adapters/varv` runs one eval session through `varv acp`. It starts from the user's `init.clj` and appends an override that limits `skill-roots` to the skill under test, drops every AGENTS.md, and turns poteto-mode off. Conversations go under the run's out-dir. `EVAL_MODEL` sets `VARV_MODEL`. Each `clojure` tool call is recorded as one call whose `command` is the code, because reads and shell commands appear inside it. varv's input tokens include cache reads and writes, so the adapter subtracts them.
+`adapters/varv` runs one eval session through `varv acp`. It starts from the user's `init.clj` and appends an override that limits `skill-roots` to the skill under test and drops every AGENTS.md. Conversations go under the run's out-dir. `EVAL_MODEL` sets `VARV_MODEL`. Each `clojure` tool call is recorded as one call whose `command` is the code, because reads and shell commands appear inside it. varv's input tokens include cache reads and writes, so the adapter subtracts them.
 
 ## Updating
 
