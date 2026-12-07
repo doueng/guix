@@ -9,8 +9,17 @@
 ;; (T336): segel would otherwise pick the last window mapped, which is the
 ;; last Rex tab.
 ;;
-;;   varv-popup            open it, or focus the open one
-;;   varv-popup --print    print the command it would run
+;; Cmd+Shift+I (T353) opens it with a screenshot: varv-popup --shot pick
+;; lets you drag a region or click a window (slurp, over segel's layer
+;; shell), --shot window takes the focused window and --shot screen the whole
+;; screen (grim, over segel's wlr-screencopy). The PNG goes in varv's state
+;; directory, private to you, and Tern's popup shows it above the box: what
+;; you send goes with it, and closing without sending deletes it. Escape in
+;; the picker takes nothing. Shots older than 30 days are deleted.
+;;
+;;   varv-popup                         open it, or focus the open one
+;;   varv-popup --shot pick|window|screen  the same with a screenshot
+;;   varv-popup --print                 print the command it would run
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -59,13 +68,80 @@
 (defn focus-popup! [addr]
   (quietly #(segel/focus! addr)))
 
+(defn shot-dir
+  "Where screenshots for the Router go: varv's state directory."
+  []
+  (str (fs/path (or (not-empty (System/getenv "XDG_STATE_HOME")) (fs/path (fs/home) ".local" "state"))
+                "varv" "screenshots")))
+
+(defn- tool
+  "Program NAME: on PATH, else the system's, which the compositor's PATH may lack."
+  [name]
+  (or (some-> (fs/which name) str)
+      (let [t (str "/run/current-system/profile/bin/" name)] (when (fs/executable? t) t))
+      name))
+
+(defn geometry
+  "A window's \"x,y wxh\" in layout pixels, as grim and slurp write them."
+  [{[x y] :at [w h] :size}]
+  (format "%d,%d %dx%d" (long x) (long y) (long w) (long h)))
+
+(defn pick!
+  "The region to take, from slurp: a drag, or a click on a window shown now.
+  nil when it is cancelled with Escape."
+  []
+  (let [boxes (->> (quietly segel/clients) (remove :hidden) (filter #(every? pos? (:size %))) (map geometry))
+        {:keys [exit out]} @(p/process {:in (str/join "\n" boxes) :out :string :err :inherit} (tool "slurp"))]
+    (when (zero? exit) (not-empty (str/trim out)))))
+
+(defn- prune!
+  "Delete screenshots in DIR older than 30 days."
+  [dir]
+  (let [old (- (System/currentTimeMillis) (* 30 24 3600 1000))]
+    (doseq [f (fs/glob dir "*.png") :when (< (.toMillis (fs/last-modified-time f)) old)]
+      (fs/delete-if-exists f))))
+
+(defn shoot!
+  "Take a screenshot for MODE, :pick, :window or :screen, into shot-dir,
+  readable only by you. Returns its path, or nil when there is nothing to take."
+  [mode]
+  (let [region (case mode
+                 :pick (or (pick!) ::none)
+                 :window (or (some-> (quietly segel/active-window) not-empty geometry) ::none)
+                 :screen nil)
+        dir (fs/create-dirs (shot-dir))
+        path (str (fs/path dir (str (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss-SSS")
+                                             (java.time.LocalDateTime/now)) ".png")))]
+    (fs/set-posix-file-permissions dir "rwx------")
+    (prune! dir)
+    (when-not (= ::none region)
+      (let [{:keys [exit]} @(apply p/process {:out :inherit :err :inherit}
+                                   (concat [(tool "grim")] (when region ["-g" region]) [path]))]
+        (when (and (zero? exit) (fs/exists? path))
+          (fs/set-posix-file-permissions path "rw-------")
+          path)))))
+
+(defn shot-mode
+  "The --shot mode ARGS ask for, or nil."
+  [args]
+  (when-let [m (second (drop-while #(not= "--shot" %) args))]
+    (or (#{:pick :window :screen} (keyword m))
+        (do (binding [*out* *err*] (println "varv-popup: --shot takes pick, window or screen, not" m))
+            (System/exit 2)))))
+
+(def mode (shot-mode *command-line-args*))
+
 (cond
   (some #{"--print"} *command-line-args*) (println (str/join " " (command)))
   :else
   (if-let [a (open-popup)]
-    (focus-popup! a)
+    ;; One popup at a time: a shot taken now would have nowhere to go.
+    (do (focus-popup! a)
+        (when mode (quietly #(segel/notify! "varv" "Send or close the open popup first, then take the screenshot."))))
     (let [before (focused-window)
-          {:keys [exit]} @(apply p/process {:extra-env {"TERN_VARV" "popup"} :in :inherit :out :inherit :err :inherit}
-                                           (command))]
+          shot (when mode (or (shoot! mode) (System/exit 1)))
+          {:keys [exit]} @(apply p/process {:extra-env (cond-> {"TERN_VARV" "popup"} shot (assoc "TERN_VARV_POPUP_IMAGE" shot))
+                                            :in :inherit :out :inherit :err :inherit}
+                                 (command))]
       (refocus! before)
       (System/exit exit))))

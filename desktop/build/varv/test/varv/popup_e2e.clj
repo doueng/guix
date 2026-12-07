@@ -12,8 +12,13 @@
   it and removes the draft. Then, under segel nested in the same display
   (T336), three Ghostty windows in a Rex tab group with the first focused:
   C-n from the popup leaves focus and the active tab on that first window, not
-  on the last one mapped. Prints how long the window took to show and the box
-  to take keys.
+  on the last one mapped. Then Cmd+Shift+I's path (T353) under the same
+  nested segel: varv-popup --shot pick, a drag through segel's injected
+  pointer, the popup with the shot, C-n, and the Router's message naming a
+  private PNG of the region that varv's Claude engine attaches; --shot screen
+  and ESC send nothing and delete the shot. VARV_POPUP_E2E_EVIDENCE names a
+  directory for a screenshot of the popup and the picture sent. Prints how long the window took to
+  show and the box to take keys.
 
   segel: VARV_SEGEL, else segel on PATH, else the system's; without one that step
   is skipped."
@@ -60,6 +65,7 @@
              (fn []
                (spit (System/getenv "TERN_PROBE")
                      (pr-str {:current (:name (tern.core/current-buffer))
+                              :buffers (mapv :name (tern.core/buffers))
                               :mode (tern.core/mode)
                               :text (tern.core/text 0 (tern.core/buf-len))}))))))
 
@@ -86,11 +92,11 @@
     (when-not (:ok r) (println (:error r)))
     (swap! results conj (assoc r :step what))))
 
-(defn- segel-focus!
-  "segel --nested inside the test display, three Ghostty windows A B C made a
-  Rex tab group with A active and focused, then the popup: what is focused and
-  the tab group after C-n must equal what they were before it opened."
-  [{:keys [segel root envs said read-probe]}]
+(defn- with-nested-segel
+  "Call F with segel --nested running inside the test display:
+  {:ctl :in-display :client-env :type! :windows :popup-id :procs}, then stop
+  what it started."
+  [{:keys [segel root envs]} f]
   (let [sock (str (fs/path root "segel.sock"))
         ctl (fn [expr]
               (let [r (p/shell {:out :string :err :string :continue true :extra-env {"SEGEL_SOCKET" sock}} segel "ctl" expr)]
@@ -112,8 +118,19 @@
             ;; trailing Shift tap, since a run's last key can be lost too.
             type! (fn [& args] (apply td "exec" "--" "env" wl "wtype" "-k" "Shift_L" (concat args ["-k" "Shift_L"])))
             windows #(ctl "(mapv #(select-keys % [:id :class :title]) (segel.main/windows))")
-            id-of (fn [title] (some #(when (= title (:title %)) (:id %)) (windows)))
-            popup-id #(some (fn [w] (when (= class (:class w)) (:id w))) (windows))
+            popup-id #(some (fn [w] (when (= class (:class w)) (:id w))) (windows))]
+        (f {:ctl ctl :in-display in-display :client-env client-env :type! type! :windows windows :popup-id popup-id :procs procs}))
+      (finally
+        (doseq [pr (reverse @procs)] (p/destroy-tree pr))))))
+
+(defn- segel-focus!
+  "segel --nested inside the test display, three Ghostty windows A B C made a
+  Rex tab group with A active and focused, then the popup: what is focused and
+  the tab group after C-n must equal what they were before it opened."
+  [{:keys [segel root said read-probe] :as opts}]
+  (with-nested-segel opts
+    (fn [{:keys [ctl in-display client-env type! windows popup-id procs]}]
+      (let [id-of (fn [title] (some #(when (= title (:title %)) (:id %)) (windows)))
             seen #(ctl "(let [st @segel.main/wm] {:focused (:focused st) :tree (get-in st [:ws-trees (:active-ws st)])})")
             ids (vec (for [t ["popup-e2e-A" "popup-e2e-B" "popup-e2e-C"]]
                        (do (swap! procs conj (in-display client-env ["ghostty" "--gtk-single-instance=false" (str "--title=" t)
@@ -142,9 +159,108 @@
             (let [after (seen)]
               (println (format "  segel %s: before %s, after %s" segel (pr-str before) (pr-str after)))
               (when-not (= before after)
-                (throw (ex-info (str "focus or tab moved: before " (pr-str before) ", after " (pr-str after)) {})))))))
-      (finally
-        (doseq [pr (reverse @procs)] (p/destroy-tree pr))))))
+                (throw (ex-info (str "focus or tab moved: before " (pr-str before) ", after " (pr-str after)) {}))))))))))
+
+(defn- png-size
+  "[width height] of the PNG at PATH, from its header, or nil when it is not one."
+  [path]
+  (let [b (fs/read-all-bytes path)
+        u32 (fn [at] (reduce (fn [n i] (+ (* n 256) (bit-and 0xff (aget b (+ at i))))) 0 (range 4)))]
+    (when (and (< 24 (alength b)) (= [0x89 0x50 0x4e 0x47] (map #(bit-and 0xff %) (take 4 b))))
+      [(u32 16) (u32 20)])))
+
+(defn- drag!
+  "A left-button drag in nested segel from X,Y by DX,DY (layout px), on the
+  cursor's signals as libinput feeds them: sway's seat pointer never reaches a
+  nested segel."
+  [ctl x y dx dy]
+  (ctl (format "(segel.core/inject-pointer! %.1f %.1f)" (double x) (double y)))
+  (Thread/sleep 100)
+  (ctl "(segel.core/inject-button! 272 true)")
+  (doseq [i (range 1 11)]
+    (ctl (format "(segel.core/inject-pointer! %.1f %.1f)" (+ x (* i (/ dx 10.0))) (+ y (* i (/ dy 10.0)))))
+    (Thread/sleep 40))
+  (ctl "(segel.core/inject-button! 272 false)"))
+
+(defn- segel-shot!
+  "Cmd+Shift+I's path under segel --nested: varv-popup --shot pick puts slurp
+  over the screen, a drag picks a region, grim takes it over segel's
+  screencopy, the popup shows it above the box, and C-n sends the words with
+  the picture: the Router's message names a private PNG of the region's size
+  that varv's Claude engine attaches as an image. Then --shot screen and ESC:
+  nothing is sent and the shot is deleted."
+  [{:keys [root said read-probe state] :as opts}]
+  (with-nested-segel opts
+    (fn [{:keys [ctl in-display client-env type! windows popup-id procs]}]
+      (let [shots (fs/path root ".local" "state" "varv" "screenshots")
+            popup! (fn [mode]
+                     (fs/delete-if-exists (fs/path root "probe.edn"))
+                     (let [pop (in-display client-env ["sh" "-c" (str "exec bb '" (fs/path repo "desktop" "bin" "varv-popup") "' --shot " mode
+                                                                        " 2>>'" (fs/path root "popup-shot.log") "'")])]
+                       (swap! procs conj pop)
+                       pop))
+            box-ready (fn []
+                        (until "Tern's popup box in Insert state, under the shot (a Tern from before T353 shows no shot; set VARV_TERN)"
+                               #(let [r (read-probe)]
+                                  (and (= "*varv popup*" (:current r)) (= :insert (:mode r))
+                                       (some #{"*varv popup shot*"} (:buffers r))))
+                               :ms 20000))
+            evidence (System/getenv "VARV_POPUP_E2E_EVIDENCE")]
+        ;; Something to take a picture of.
+        (swap! procs conj (in-display client-env ["ghostty" "--gtk-single-instance=false" "--title=popup-e2e-shot"
+                                                  "--class=dev.engstrand.PopupE2eTerm" "-e" "sh" "-c" "for i in 1 2 3 4 5 6; do printf '\\033[41m%30s\\033[44m%30s\\033[0m\\n' ' ' ' '; done; echo picture me; sleep 600"]))
+        (until "a window to take" #(some (fn [w] (= "popup-e2e-shot" (:title w))) (windows)) :ms 20000)
+        (Thread/sleep 1000)
+        (let [pop (popup! "pick")
+              [_ _ scale] (ctl "(segel.core/output-size)")
+              ;; A drag of W x H layout px is a picture of about (W+1) x (H+1) times the scale.
+              [w h] [200 110]
+              [ew eh] (map #(Math/round (* (double scale) (inc %))) [w h])]
+          ;; slurp's layer surface is up once it is running; give it a frame.
+          (until "slurp running" #(zero? (:exit (p/shell {:out :string :err :string :continue true} "pgrep" "-x" "slurp"))) :ms 10000)
+          (Thread/sleep 700)
+          (drag! ctl 4 4 w h)
+          (until "the popup in segel (no popup: a segel without layer-shell surfaces, from before T353, leaves slurp waiting; build segel and set VARV_SEGEL)" popup-id :ms 20000)
+          (box-ready)
+          (Thread/sleep 2000)
+          (when evidence
+            (td "exec" "--" "grim" (str (fs/path evidence "popup-with-shot.png"))))
+          (type! "-d" "10" "what is in this picture")
+          (until "the box to hold the text" #(= "what is in this picture" (:text (read-probe))) :ms 5000)
+          (type! "-M" "ctrl" "n" "-m" "ctrl")
+          (until "[popup] with a picture in the Router's outbox" #(said "what is in this picture") :ms 10000)
+          (until "the popup to close in segel" #(not (popup-id)) :ms 10000)
+          (deref pop 5000 nil)
+          (let [text (some #(when (str/starts-with? (str (:text %)) "[popup] what is in this picture") (:text %)) (vals (:outbox @state)))
+                [path & more] ((requiring-resolve 'varv.inbox/image-paths) text)
+                [pw ph :as size] (when path (png-size path))
+                blocks ((requiring-resolve 'varv.claude/content) text)]
+            (println "  the Router got:" (pr-str text))
+            (println "  the picture:" path size (when path (fs/posix->str (fs/posix-file-permissions path))))
+            (when (and evidence path) (fs/copy path (fs/path evidence "the-sent-picture.png") {:replace-existing true}))
+            (when-not (and path (empty? more)) (throw (ex-info "the Router's message names no one picture" {:text text})))
+            (when-not (str/starts-with? path (str shots "/")) (throw (ex-info "the picture is not in varv's state directory" {:path path})))
+            (when-not size (throw (ex-info "the picture is not a PNG" {:path path})))
+            (when-not (and (<= (Math/abs (- pw ew)) 3) (<= (Math/abs (- ph eh)) 3))
+              (throw (ex-info (str "the picture is " pw "x" ph ", not the " ew "x" eh " of the region dragged") {})))
+            (when-not (= "rw-------" (fs/posix->str (fs/posix-file-permissions path)))
+              (throw (ex-info "the picture is readable by others" {:path path})))
+            (when-not (= "image/png" (get-in (second blocks) [:source :media_type]))
+              (throw (ex-info "varv's Claude engine does not attach the picture" {:blocks (map :type blocks)})))))
+        (let [before (set (map str (fs/glob shots "*.png")))
+              sent (count (:outbox @state))
+              pop (popup! "screen")]
+          (until "the popup in segel" popup-id :ms 20000)
+          (box-ready)
+          (let [shot (first (remove before (map str (fs/glob shots "*.png"))))]
+            (when-not shot (throw (ex-info "--shot screen took no picture" {})))
+            (type! "-k" "Escape")
+            (until "Normal state" #(= :normal (:mode (read-probe))))
+            (type! "-k" "Escape")
+            (until "the popup to close in segel" #(not (popup-id)) :ms 10000)
+            (deref pop 5000 nil)
+            (when (fs/exists? shot) (throw (ex-info "ESC kept the screenshot" {:shot shot})))
+            (when (not= sent (count (:outbox @state))) (throw (ex-info "ESC sent something" {})))))))))
 
 (defn- run! [root]
   (let [results (atom [])
@@ -165,7 +281,8 @@
         envs (concat (mapcat #(vector "-u" %) (sort unset))
                      (for [[k v] (sort env) :when v] (str k "=" v)))
         read-probe #(when (fs/exists? probe) (try (edn/read-string (slurp probe)) (catch Exception _ nil)))
-        said (fn [text] (some #(= (str "[popup] " text) (:text %)) (vals (:outbox @state))))
+        ;; The words, before any picture's line.
+        said (fn [text] (some #(= (str "[popup] " text) (first (str/split (str (:text %)) #"\n\n"))) (vals (:outbox @state))))
         ;; Each wtype run loses its first key in Ghostty, so it leads with a
         ;; Shift tap, which types nothing.
         type! (fn [& args] (apply td "exec" "--" "wtype" "-k" "Shift_L" args))
@@ -223,8 +340,10 @@
                (closed! w)
                (when (fs/exists? draft) (throw (ex-info "the sent draft stayed on disk" {})))))
       (if-let [segel (segel-bin)]
-        (step results "under segel, C-n leaves focus and the active Rex tab on the window focused before the popup"
-              #(segel-focus! {:segel segel :root root :envs envs :said said :read-probe read-probe}))
+        (do (step results "under segel, C-n leaves focus and the active Rex tab on the window focused before the popup"
+                  #(segel-focus! {:segel segel :root root :envs envs :said said :read-probe read-probe}))
+            (step results "under segel, Cmd+Shift+I: a dragged region goes with the words to the Router as a private PNG its Claude engine attaches; ESC deletes the shot and sends nothing"
+                  #(segel-shot! {:segel segel :root root :envs envs :said said :read-probe read-probe :state state})))
         (println "skip under segel: no segel binary (VARV_SEGEL, PATH or /run/current-system)"))
       (finally (td "stop") (stop)))
     @results))
@@ -246,7 +365,7 @@
       (System/exit 2))
     (let [root (str (fs/create-temp-dir {:prefix "varv-popup-e2e"}))]
       (apply p/exec {:env (merge (hermetic/env) (hermetic/dirs root) {inside-var root "VARV_TERN" tern}
-                                (select-keys (System/getenv) ["VARV_SEGEL"])
+                                (select-keys (System/getenv) ["VARV_SEGEL" "VARV_POPUP_E2E_EVIDENCE"])
                                 (let [sqlite (fs/path (System/getProperty "user.home") ".guix-home/profile/lib/libsqlite3.so.0")]
                                   (when (fs/exists? sqlite) {"VARV_SQLITE_LIB" (str sqlite)})))
                      :dir varv-dir}

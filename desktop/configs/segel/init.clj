@@ -213,6 +213,13 @@
                                           (:direct-scanout p)
                                           (:blur-run p) (:blur-skipped p)))))})
 
+;; Cmd+Shift+I (T353): the Router popup with a screenshot. Drag a region or
+;; click a window; Escape takes nothing. Cmd+/ a W and a S take the focused
+;; window or the whole screen instead.
+(swap! vm/keyreg keys/register-bind "SUPER+SHIFT+I"
+       {:label "Screenshot to varv's Router"
+        :on-press #(defaults/spawn! "sh" "-c" "~/.local/bin/varv-popup --shot pick")})
+
 ;; Session autostart (runs once per bare-metal segel session, never on hot reload
 ;; or inside --nested / --headless test runs).
 (defonce ^:private session-started

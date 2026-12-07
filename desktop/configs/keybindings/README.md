@@ -9,6 +9,7 @@
 | Synthetic keys and clicks for tests, Workers and the launcher | `roder key`, `type`, `chord`, `move`, `click` over `/run/roder.sock` | roder |
 | Agent voice, no paste | Hold Cmd+Shift+M; release M, Cmd or Shift | segel's bindings (desktop/configs/segel/init.clj), `varv say` |
 | Write to varv's Router from anywhere | Cmd+I opens a Tern popup; C-n or Return in Normal sends, Escape keeps the draft | segel's bindings, `desktop/bin/varv-popup`, Tern's popup view |
+| Show varv's Router what you see | Cmd+Shift+I: drag a region or click a window, then write in the Cmd+I popup, which shows the shot; Escape deletes it. Cmd+/ a W takes the focused window, a S the screen | `desktop/configs/segel/init.clj`, `desktop/bin/varv-popup --shot`, Tern's popup view |
 | Desktop discovery | Cmd+/ | `desktop/bin/keyguide` and `bindings.edn` |
 | Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the brygga sidecar, segel's leader trees |
 | Window focus | Ctrl+Alt+h/j/k/l | segel's bindings |

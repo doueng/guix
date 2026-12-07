@@ -6,6 +6,7 @@
             [babashka.fs :as fs]
             [babashka.process :as p]
             [varv.conversation :as conversation]
+            [varv.inbox :as inbox]
             [varv.session :as session]
             [cheshire.core :as json]
             [clojure.java.io :as io]
@@ -14,6 +15,37 @@
   (:import [java.util.concurrent LinkedBlockingQueue]))
 
 (def ^:private tool-name "mcp__varv__clojure")
+
+(def ^:private max-image-bytes
+  "The largest picture sent to the model: the API takes 5 MB of base64."
+  (* 3750 1024))
+
+(defn- image-block
+  "An image content block for the PNG or JPEG at PATH, or nil when it is gone,
+  too large or not a picture."
+  [path mcp?]
+  (let [f (fs/file path)]
+    (when (and (fs/regular-file? f) (<= (fs/size f) max-image-bytes))
+      (let [bytes (fs/read-all-bytes f)
+            head (map #(bit-and % 0xff) (take 4 bytes))
+            media (cond (= head [0x89 0x50 0x4e 0x47]) "image/png"
+                        (= (take 3 head) [0xff 0xd8 0xff]) "image/jpeg")
+            data (when media (.encodeToString (java.util.Base64/getEncoder) bytes))]
+        (when media
+          (if mcp?
+            {:type "image" :data data :mimeType media}
+            {:type "image" :source {:type "base64" :media_type media :data data}}))))))
+
+(defn content
+  "TEXT as message content: the text alone, or with the pictures its image
+  lines name attached after it, so the model sees them. MCP? gives a tool
+  result's blocks, else a user message's."
+  ([text] (content text false))
+  ([text mcp?]
+   (let [images (keep #(image-block % mcp?) (inbox/image-paths text))]
+     (cond (seq images) (into [{:type "text" :text text}] images)
+           mcp? [{:type "text" :text text}]
+           :else text))))
 
 (defn- mcp-reply
   "The JSON-RPC response to MCP request MSG for session S."
@@ -27,7 +59,7 @@
       "tools/call" (let [{:keys [arguments _meta]} params
                          text (try (session/run-code! s (get _meta :claudecode/toolUseId (str (random-uuid))) (:code arguments))
                                    (catch Exception e (str "varv: " (ex-message e))))]
-                     (result {:content [{:type "text" :text text}] :isError false}))
+                     (result {:content (content text true) :isError false}))
       "ping" (result {})
       {:jsonrpc "2.0" :id id :error {:code -32601 :message (str "Method not found: " method)}})))
 
@@ -228,7 +260,7 @@
     (swap! s assoc-in [:claude :fresh] false)
     (swap! s assoc :cancel #(send-line! in {:type "control_request" :request_id (str (random-uuid))
                                             :request {:subtype "interrupt"}}))
-    (send-line! in {:type "user" :message {:role "user" :content text}})
+    (send-line! in {:type "user" :message {:role "user" :content (content text)}})
     (try
       (loop [texts 0 request-start (System/currentTimeMillis) calls 0]
         (let [{:keys [type event message] :as ev} (.take ^LinkedBlockingQueue queue)]
