@@ -2,7 +2,8 @@
 ;; Never copy your super.db here: its controller would reconcile your live Workers and reopen their sessions in your workspaces.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
-(def checkout (str (fs/canonicalize (fs/path (fs/parent *file*) ".." ".." ".." ".."))))
+;; varv's root, beside test/: desktop/build/varv in guix, or ~/projects/varv.
+(def checkout (str (fs/canonicalize (fs/path (fs/parent *file*) ".."))))
 (def root (str (fs/absolutize (or (System/getenv "VARV_STACK") "/tmp/varv-stack"))))
 (def env
   {"XDG_DATA_HOME" (str root "/data") "XDG_STATE_HOME" (str root "/state")
@@ -14,7 +15,7 @@
     (spit (str f) (str "#!/usr/bin/env bb\n"
                        "(require '[babashka.process :as p])\n"
                        "(apply p/exec {:extra-env " (pr-str (dissoc env "PATH")) "} \"bb\" \"--config\" "
-                       (pr-str (str checkout "/desktop/build/varv/bb.edn")) " \"-m\" " (pr-str ns) " *command-line-args*)\n"))
+                       (pr-str (str checkout "/bb.edn")) " \"-m\" " (pr-str ns) " *command-line-args*)\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")))
 
 (def ^:private worker-env

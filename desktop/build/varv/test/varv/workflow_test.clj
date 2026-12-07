@@ -208,7 +208,7 @@
   (is (str/ends-with? (wf/session-dir "/home/engstrand/guix") "/sessions/--home-engstrand-guix--")))
 
 (deftest routes-match-the-jev-classifier
-  (let [init (slurp "../../configs/varv/init.clj")
+  (let [init (slurp hermetic/init-file)
         init-block (second (re-find #"(?s)\(def routes(.*?)\(defn jev-classify-task" init))
         init-routes (set (map second (re-seq #":(\w+) \"" init-block)))
         covered (set (mapcat #(:routes (wf/load-workflow %))

@@ -20,7 +20,8 @@
 
 (def ^:private inside-var "VARV_HOST_LIVE_ROOT")
 (def ^:private varv-dir (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
-(def ^:private varv-bin (str (fs/path (fs/parent (fs/parent varv-dir)) "bin" "varv")))
+;; bin/varv in varv's own repo, else guix's desktop/bin/varv (T359).
+(def ^:private varv-bin (str (some #(when (fs/exists? %) %) [(fs/path varv-dir "bin" "varv") (fs/path varv-dir ".." ".." "bin" "varv")])))
 
 (defn- until [what ms pred]
   (let [end (+ (System/currentTimeMillis) ms)]

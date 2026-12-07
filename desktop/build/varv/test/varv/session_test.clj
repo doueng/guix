@@ -231,7 +231,7 @@
            (tool-results h)))))
 
 (deftest job-wait-moves-the-deadline-instead-of-timing-out
-  (let [init (str (fs/absolutize "../../configs/varv/init.clj"))
+  (let [init hermetic/init-file
         h (harness (str "(load-file " (pr-str init) ") (ns varv.env) (def manifest {:deadline-ms 1000})")
                    [{:code "(def j (job \"sleep 2; echo finished\")) (select-keys (job-wait j) [:done? :tail])"}
                     {:code "(select-keys (job-wait (job \"sleep 4\") 500) [:done?])"}
@@ -247,7 +247,7 @@
     (is (< (- (System/currentTimeMillis) start) 10000))))
 
 (deftest an-unresolved-symbol-gets-similar-names-from-the-env
-  (let [init (str (fs/absolutize "../../configs/varv/init.clj"))
+  (let [init hermetic/init-file
         h (harness (str "(load-file " (pr-str init) ")")
                    [{:code "(read-lines-str \"x\")"} {:code "(str/joinn [1])"} {:code "(qqqqqq)"} "ok"])]
     (session/prompt! (:s h) "go")
