@@ -68,10 +68,11 @@
        (list (search-patch "linux-libre-fix-arm64-bin-sh.patch")
              (local-file "patches/linux-asahi-bindgen-layout.patch"))))))
 
-;; Like customize-linux, but the build checks only that kernel.config's own
-;; options survive make guix_defconfig, not every line of arm64 defconfig, so
-;; one "# CONFIG_ARCH_FOO is not set" drops a whole area without listing each
-;; driver under it.
+;; Use kernel.config directly as a standalone arm64 defconfig (rather than
+;; merging onto generic arm64 defconfig), so Kconfig starts from minimal
+;; defaults and never pulls in other vendors' SoC or board built-ins.  The
+;; build verifies that every option line in kernel.config survives make
+;; guix_defconfig.
 (define linux-asahi
   (let ((base linux-libre-arm64-generic))
     (package
@@ -84,7 +85,7 @@
          ((#:imported-modules modules %default-gnu-imported-modules)
           `((guix build kconfig) ,@modules))
          ((#:modules modules)
-          `((guix build kconfig) (ice-9 textual-ports) ,@modules))
+          `((guix build kconfig) ,@modules))
          ;; A bare -l lifts the --max-load=<cores> that gnu-build-system adds,
          ;; which kept about 2 of guix-builder's 4 cores busy
          ;; (docs/kernel-build-speed.html).
@@ -96,11 +97,8 @@
                 (lambda _
                   (setenv "EXTRAVERSION" "-asahi")
                   (let ((defconfig "arch/arm64/configs/guix_defconfig"))
-                    (rename-file "arch/arm64/configs/defconfig" defconfig)
-                    (modify-defconfig defconfig
-                                      (list (call-with-input-file #$%kernel-options
-                                              (lambda (port)
-                                                (get-string-all port)))))
+                    (copy-file #$%kernel-options defconfig)
+                    (chmod defconfig #o644)
                     (invoke "make" "guix_defconfig")
                     (verify-config ".config" #$%kernel-options))))
               (add-before 'configure 'configure-rust
@@ -129,7 +127,7 @@
       (home-page "https://asahilinux.org")
       (synopsis "Linux for Apple Silicon Macs")
       (description "The Asahi Linux kernel for Apple Silicon Macs, configured
-by the defconfig fragment kernel.config."))))
+by the standalone defconfig kernel.config."))))
 
 ;; vkms, the virtual KMS card segel's DRM tests drive (T361), built outside the
 ;; kernel from the same source, so a vkms change takes seconds instead of a
@@ -172,4 +170,4 @@ planes, for testing compositors without real display hardware.")
     "spi-apple" "spi-hid-apple" "spi-hid-apple-of"
     "apple_nvmem_spmi" "rtc-macsmc" "spmi-apple-controller"
     "apple-dockchannel" "apple-rtkit-helper" "dockchannel-hid"
-    "dm-crypt" "hid-apple" "vfat" "nls_iso8859-1" "virtio-gpu"))
+    "dm-crypt" "hid-apple" "vfat" "nls_iso8859-1"))
