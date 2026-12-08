@@ -257,7 +257,16 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
             (service x11-socket-directory-service-type))
       (modify-services (cons* %udev-mtd-by-name-service
                               (service asahi-firmware-service-type)
-                              (service iwd-service-type)
+                              ;; Prefer 5 GHz over 2.4 GHz when both bands are
+                              ;; visible (e.g., dual-band SSIDs and roaming).
+                              (service iwd-service-type
+                                       (iwd-configuration
+                                        (config
+                                         (iwd-settings
+                                          (extra-config
+                                           '("[Rank]"
+                                             "BandModifier5GHz=2.0"
+                                             "BandModifier2_4GHz=0.5"))))))
                               (service network-manager-service-type
                                        (network-manager-configuration
                                         (shepherd-requirement '(iwd))
