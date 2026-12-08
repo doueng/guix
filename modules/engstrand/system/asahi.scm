@@ -134,7 +134,8 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
            (stop #~(make-kill-destructor))
            (respawn? #t)))))
 
-;; vkms, the virtual KMS card segel's DRM tests drive (T361).  Loaded by hand
+;; vkms, the virtual KMS card segel's DRM tests drive (T361), built out of tree
+;; as linux-asahi-vkms (modules/engstrand/asahi/kernel.scm).  Loaded by hand
 ;; with sudo modprobe vkms, it takes the Apple DCP's kind of planes from the
 ;; kernel arguments: a primary plane, overlay planes (eight; the DCP has one)
 ;; and no cursor plane, so segel's software cursor goes on an overlay.  (kmod reads module options
@@ -162,7 +163,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
     (error "Supply root/ESP UUIDs and pinned channels"))
   (operating-system
     (kernel linux-asahi)
-    (kernel-loadable-modules (list linux-asahi-ane))
+    (kernel-loadable-modules (list linux-asahi-ane linux-asahi-vkms))
     (kernel-arguments (cons* "net.ifnames=0" (append %vkms-kernel-arguments %default-kernel-arguments)))
     (host-name "asahi-guix")
     (timezone "Europe/London")

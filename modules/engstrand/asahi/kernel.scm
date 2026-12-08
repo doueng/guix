@@ -11,12 +11,17 @@
   #:use-module (gnu packages python)
   #:use-module (gnu packages rust)
   #:use-module (gnu packages rust-apps)
+  #:use-module (guix build-system gnu)
+  #:use-module (guix build-system linux-module)
   #:use-module (guix gexp)
   #:use-module (guix git-download)
+  #:use-module ((guix licenses) #:prefix license:)
   #:use-module (guix packages)
   #:use-module (guix utils)
   #:use-module (ice-9 textual-ports)
+  #:use-module (srfi srfi-1)
   #:export (linux-asahi
+            linux-asahi-vkms
             %asahi-initrd-modules))
 
 ;; Bump by changing these three and building on guix-builder; tags are listed
@@ -25,10 +30,26 @@
 (define %revision "1")
 (define %hash "14i1jq6s3fw67b13x0m59w8ics11q7ik0capq18zs3as7xljh476")
 
-(define %kernel-config
-  (call-with-input-file
-      (search-path %load-path "engstrand/asahi/kernel.config")
-    get-string-all))
+;; Only kernel.config's option lines reach the derivation, so editing a comment
+;; or a blank line never rebuilds the kernel.  "# CONFIG_X is not set" is an
+;; option, not a comment.
+(define (option-line? line)
+  (or (string-prefix? "CONFIG_" line)
+      (and (string-prefix? "# CONFIG_" line)
+           (string-suffix? " is not set" line))))
+
+(define %kernel-options
+  (plain-file "linux-asahi.config"
+              (string-join
+               (filter option-line?
+                       (map string-trim-both
+                            (string-split
+                             (call-with-input-file
+                                 (search-path %load-path
+                                              "engstrand/asahi/kernel.config")
+                               get-string-all)
+                             #\newline)))
+               "\n" 'suffix)))
 
 (define %source
   (let ((tag (string-append "asahi-" %version "-" %revision)))
@@ -47,21 +68,41 @@
        (list (search-patch "linux-libre-fix-arm64-bin-sh.patch")
              (local-file "patches/linux-asahi-bindgen-layout.patch"))))))
 
+;; Like customize-linux, but the build checks only that kernel.config's own
+;; options survive make guix_defconfig, not every line of arm64 defconfig, so
+;; one "# CONFIG_ARCH_FOO is not set" drops a whole area without listing each
+;; driver under it.
 (define linux-asahi
-  (let ((base (customize-linux
-               #:name "linux-asahi"
-               #:linux (package/inherit linux-libre-arm64-generic
-                         (version (string-append %version "-" %revision)))
-               #:source %source
-               #:defconfig "defconfig"
-               #:configs %kernel-config
-               #:extra-version "asahi")))
+  (let ((base linux-libre-arm64-generic))
     (package
       (inherit base)
+      (name "linux-asahi")
+      (version (string-append %version "-" %revision))
+      (source %source)
       (arguments
        (substitute-keyword-arguments (package-arguments base)
+         ((#:imported-modules modules %default-gnu-imported-modules)
+          `((guix build kconfig) ,@modules))
+         ((#:modules modules)
+          `((guix build kconfig) (ice-9 textual-ports) ,@modules))
+         ;; A bare -l lifts the --max-load=<cores> that gnu-build-system adds,
+         ;; which kept about 2 of guix-builder's 4 cores busy
+         ;; (docs/kernel-build-speed.html).
+         ((#:make-flags flags #~'())
+          #~(append #$flags '("-l")))
          ((#:phases phases '%standard-phases)
           #~(modify-phases #$phases
+              (replace 'configure
+                (lambda _
+                  (setenv "EXTRAVERSION" "-asahi")
+                  (let ((defconfig "arch/arm64/configs/guix_defconfig"))
+                    (rename-file "arch/arm64/configs/defconfig" defconfig)
+                    (modify-defconfig defconfig
+                                      (list (call-with-input-file #$%kernel-options
+                                              (lambda (port)
+                                                (get-string-all port)))))
+                    (invoke "make" "guix_defconfig")
+                    (verify-config ".config" #$%kernel-options))))
               (add-before 'configure 'configure-rust
                 (lambda* (#:key inputs #:allow-other-keys)
                   (let ((clang (search-input-file inputs "bin/clang")))
@@ -89,6 +130,37 @@
       (synopsis "Linux for Apple Silicon Macs")
       (description "The Asahi Linux kernel for Apple Silicon Macs, configured
 by the defconfig fragment kernel.config."))))
+
+;; vkms, the virtual KMS card segel's DRM tests drive (T361), built outside the
+;; kernel from the same source, so a vkms change takes seconds instead of a
+;; kernel build.  The kernel keeps what vkms selects: DRM_KMS_HELPER,
+;; DRM_GEM_SHMEM_HELPER and DRM_CLIENT_SELECTION through DRM_SIMPLEDRM=y, and
+;; CONFIGFS_FS.
+(define %vkms-source
+  (computed-file "linux-asahi-vkms-source"
+                 (with-imported-modules '((guix build utils))
+                   #~(begin
+                       (use-modules (guix build utils))
+                       (copy-recursively
+                        #$(file-append %source "/drivers/gpu/drm/vkms")
+                        #$output)))))
+
+(define linux-asahi-vkms
+  (package
+    (name "linux-asahi-vkms")
+    (version (package-version linux-asahi))
+    (source %vkms-source)
+    (build-system linux-module-build-system)
+    (arguments
+     (list #:linux linux-asahi
+           #:tests? #f
+           #:make-flags #~'("CONFIG_DRM_VKMS=m")))
+    (supported-systems '("aarch64-linux"))
+    (home-page "https://docs.kernel.org/gpu/vkms.html")
+    (synopsis "Virtual KMS driver for linux-asahi")
+    (description "The @code{vkms} module: a virtual display card with atomic
+planes, for testing compositors without real display hardware.")
+    (license license:gpl2)))
 
 (define %asahi-initrd-modules
   ;; macsmc must load before nvme-apple, which needs its power domains.
