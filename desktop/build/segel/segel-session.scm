@@ -1,10 +1,10 @@
-;; segel's SDDM session wrapper (T311): leaves evidence when segel ends.
+;; segel's login session wrapper (T311): leaves evidence when segel ends.
 ;;
 ;; usage: guile --no-auto-compile segel-session.scm SEGEL [ARG...]
 ;;
 ;; A segel login once ended a second after Chrome started, with no trace: the
-;; session's core limit is 0, SDDM overwrites its session log at the next
-;; login, and segel's own log was missing. This runs SEGEL as a child and appends
+;; session's core limit is 0, the display manager overwrote its session log at
+;; the next login, and segel's own log was missing. This runs SEGEL as a child and appends
 ;; to $XDG_STATE_HOME/segel/session.log its start, its stderr, and how it ended
 ;; (exit status, or signal and whether it dumped core). Core dumps are enabled
 ;; (soft limit raised to the hard one); a core SEGEL leaves in the working

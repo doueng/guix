@@ -16,11 +16,17 @@
    :paths ["desktop/gc-generations.scm" "desktop/system.scm" "modules/engstrand/system/**" "Makefile"]
    :checks ["make gc DRY=1"]}
   {:name "segel session"
-   ;; segel's SDDM session records how segel ended, its stderr and its core (T311).
+   ;; segel's login session records how segel ended, its stderr and its core (T311).
    :paths ["desktop/build/segel/*" "modules/engstrand/packages/segel.scm"]
    :checks ["bb desktop/build/segel/session-test.bb"]
    ;; Hidden display: the built package's session runs segel --nested, Chrome opens from the launcher.
    :slow ["bb desktop/build/segel/session-test.bb --e2e"]}
+  {:name "greeter"
+   ;; greetd's greeter: segel's Brygga card, tuigreet whenever segel cannot show it (T370).
+   :paths ["desktop/build/greeter/**" "modules/engstrand/system/greeter.scm"]
+   :checks ["bb desktop/build/greeter/launcher-test.bb"]
+   ;; The real greetd, PAM and segel --greeter in a qemu VM on guix-builder (~15 min).
+   :slow ["bb desktop/build/greeter/vm-test.bb"]}
   {:name "segel osd"
    ;; This init.clj on segel's own OSD test: volume and brightness keys show the real
    ;; level, on a private PipeWire dummy sink (T340). Uses the installed segel.
@@ -115,7 +121,7 @@
    :paths ["desktop/build/snabb/**" "modules/engstrand/packages/snabb.scm"]
    :checks ["make lint"]
    :slow ["make build NAME=home"]}
-  ;; The fallback session SDDM lists beside segel (T341).
+  ;; The fallback session the greeter offers beside segel (T341).
   {:name "sway fallback"
    :paths ["desktop/configs/sway/**"]
    :checks ["WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WAYLAND_DISPLAY= sway -C -c desktop/configs/sway/config"]}

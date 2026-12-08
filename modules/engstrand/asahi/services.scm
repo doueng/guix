@@ -6,11 +6,8 @@
   #:use-module (gnu packages cpio)
   #:use-module (gnu packages fonts)
   #:use-module (gnu packages linux)
-  #:use-module (gnu packages xorg)
   #:use-module (gnu services)
   #:use-module (gnu services base)
-  #:use-module (gnu services sddm)
-  #:use-module (gnu services xorg)
   #:use-module (guix gexp)
   #:use-module (guix modules)
   #:use-module (ice-9 match)
@@ -18,8 +15,7 @@
             asahi-firmware-service-type
             console-font-terminus
             %udev-backlight-service
-            %udev-mtd-by-name-service
-            %asahi-sddm-service))
+            %udev-mtd-by-name-service))
 
 (define (import-build-module? module)
   "True for MODULE when build-side code may import it: Guix and engstrand
@@ -89,42 +85,3 @@ KERNEL==\"mtd[0-9]*ro\", GOTO=\"persistent_storage_mtd_end\"
 ATTR{name}!=\"\", SYMLINK+=\"mtd/by-name/$attr{name}\"
 
 LABEL=\"persistent_storage_mtd_end\"")))
-
-(define %asahi-desktop-xorg-touchpads "
-  Section \"InputClass\"
-    Driver \"libinput\"
-    Identifier \"Touchpads\"
-    MatchDevicePath \"/dev/input/event*\"
-    MatchIsTouchpad \"on\"
-    Option \"DisableWhileTyping\" \"on\"
-    Option \"MiddleEmulation\" \"on\"
-    Option \"ScrollMethod\" \"twofinger\"
-    Option \"TappingDrag\" \"on\"
-    Option \"Tapping\" \"on\"
-  EndSection\n")
-
-(define %asahi-desktop-xorg-keyboards "
-  Section \"InputClass\"
-    Driver \"libinput\"
-    Identifier \"Keyboards\"
-    MatchDevicePath \"/dev/input/event*\"
-    MatchIsKeyboard \"on\"
-  EndSection\n")
-
-(define %asahi-desktop-xorg-modesetting "
-  Section \"OutputClass\"
-    Driver \"modesetting\"
-    Identifier \"appledrm\"
-    MatchDriver \"apple\"
-    Option \"PrimaryGPU\" \"true\"
-  EndSection\n")
-
-(define %asahi-sddm-service
-  (service sddm-service-type
-           (sddm-configuration
-            (xorg-configuration
-             (xorg-configuration
-              (server xorg-server)
-              (extra-config (list %asahi-desktop-xorg-keyboards
-                                  %asahi-desktop-xorg-touchpads
-                                  %asahi-desktop-xorg-modesetting)))))))

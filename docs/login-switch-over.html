@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="greetd + segel&#39;s greeter replace SDDM: what changed, the evidence, how to switch from a text console, and how to roll back.">
+<meta name="varv-doc" content="T370">
+<title>Brygga login: switch-over plan</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Brygga login: switch-over plan</h1>
+
+<div class='card good'><b>Where it stands.</b> The Brygga login is built and tested. SDDM and Xorg go. <code>greetd</code> runs <code>segel --greeter</code> on vt7, which draws the paper card and logs in through greetd's PAM. If segel can't show the card within 15 s, or crashes, <b>tuigreet</b> takes its place on the same screen, and Ctrl+Alt+F1 to F6 keep their text logins. Nothing has touched your live login. You switch when you're ready, with the steps in section 3.</div>
+
+<h2>1. What changes</h2>
+<ul>
+<li><b>Out:</b> SDDM, its Xorg server and the three Xorg sections in <code>modules/engstrand/asahi/services.scm</code>.</li>
+<li><b>In:</b> <code>modules/engstrand/system/greeter.scm</code>. This is greetd without Guix's <code>greetd-service-type</code>, which adds <code>pam_mount</code>. That mounts a fresh tmpfs on <code>/run/user/UID</code> at each login and would undo T315's linger. It contains a <code>greeter</code> system account, a plain <code>greetd</code> PAM service with <code>pam_elogind</code>, the TOML config and the Shepherd service on vt7.</li>
+<li><b>Launcher:</b> <code>desktop/build/greeter/segel-greeter.scm</code> runs segel's greeter and waits for its <i>ready</i> line. A hang (15 s), an early exit, a crash or a missing binary runs tuigreet instead. The log is <code>/var/lib/segel-greeter/greeter.log</code>. It now records seconds since boot when segel starts and when the card is ready.</li>
+<li><b>segel</b> (its own commit, <code>[T370] segel: a greeter mode for greetd…</code>): <code>--greeter CONFIG</code> mode with no control socket, D-Bus, user config or database. One pure reducer owns the greetd protocol. Overlay keys carry xkb text, the layout and Caps Lock. The status pill is hidden when there's no Wi-Fi and no battery to show. This segel also becomes your session's compositor after the switch. UI text is now measured with the real font instead of 0.6 em per byte, so centred overlay text may sit slightly differently. All 22 of segel's check.sh gates pass.</li>
+<li><b>Assets:</b> the wallpaper is pre-scaled to the panel's 2560×1600 (<code>desktop/build/greeter/brygga.jpg</code>, 769 kB) and decoded once before the first frame. Alegreya is fetched as two TTFs.</li>
+</ul>
+
+<h2>2. Evidence</h2>
+<div class='table'><table>
+<tr><th>Check</th><th>Result</th></tr>
+<tr><td>segel gate 21: greeter reducer vs a greetd+PAM model (random typing, Enter, Escape, Caps, late replies, greetd restarts)</td><td><span class='tag measured'>measured</span> 4 properties × 200 cases pass. It found and fixed 2 bugs: a dropped space, and a lost connection undoing login.</td></tr>
+<tr><td>segel gate 22: headless <code>segel --greeter</code> + fake greetd + wtype + grim (wrong then right password, Caps Lock, 256-char cap, UTF-8, 44-key burst, a session start failure, the fallback session, greetd restart)</td><td><span class='tag measured'>measured</span> all pass. Ready in 99 to 144 ms. Keypress to frame: median 16.5 ms, p95 17.1 ms (the next 60 Hz frame). Render p50 0.5 ms.</td></tr>
+<tr><td>Launcher test: login, crash, signal, hang, early exit, missing binary</td><td><span class='tag measured'>measured</span> all pass. Every failure runs tuigreet, and a hung segel is killed.</td></tr>
+<tr><td><b>VM</b>: this greeter service with the real greetd 0.10.3, PAM, elogind and segel on virtio-gpu, under qemu on guix-builder, with the image built on the laptop</td><td><span class='tag measured'>measured</span> 7/7 pass: card shown, wrong password rejected, card back after <code>herd restart greetd</code>, right password starts the user's segel session, logout returns to the card, and a crashed greeter falls back to tuigreet.</td></tr>
+<tr><td><code>guix system build</code> of desktop/system.scm with the change</td><td><span class='tag measured'>measured</span> builds locally: /gnu/store/fg42pa0nrha5hlnkw6qbl8q254ac2mfl-system. It contains no SDDM and no pam_mount.</td></tr>
+<tr><td><code>make lint</code>, <code>make test</code></td><td><span class='tag measured'>measured</span> pass.</td></tr>
+</table></div>
+<p>Two VM findings, neither one a problem on the laptop:</p>
+<ul>
+<li>The first VM run showed tuigreet, because segel drew with Mesa's software rasterizer under emulation and missed the 15 s watchdog. That is the no-lockout path working for real. The VM now sets <code>(ready-timeout 600)</code>. The default stays 15 s, against about 0.1 s on the panel.</li>
+<li>In the VM the clock pill sometimes shows half-drawn 64-pixel tiles. segel commits after <code>glFlush</code> and relies on the kernel's implicit buffer sync, which the M1's GPU driver provides and llvmpipe on virtio-gpu doesn't. The steps fall on llvmpipe's tile size, and they stay with legacy KMS too. <span class='tag inferred'>inferred</span>: it is VM-only, since your daily segel session uses the same path without it.</li>
+</ul>
+<p class='cite'>Evidence: /home/engstrand/.local/state/varv/workflows/20261208-153759-512-change/evidence/ holds vm-run1 (fallback), vm-run3 (7/7, screenshots, serial log), A*.png and B*.png (tile artifact, atomic and legacy KMS). Rerun: bb desktop/build/greeter/vm-test.bb (a checks.edn slow check, about 15 min).</p>
+
+<h2>3. Switching over</h2>
+<div class='card warn'><b>Not from inside segel.</b> <code>guix system reconfigure</code> stops the services the new system drops and starts the new ones (guix/scripts/system/reconfigure.scm, <code>upgrade-shepherd-services</code>). Stopping SDDM ends the session it started, so a switch run in a segel terminal would kill itself halfway. Run it from a text console instead.</div>
+<p><b>Linger (T315)</b> is still off (<code>loginctl show-user engstrand -p Linger</code> says no). It is <b>not</b> needed first. Like SDDM, this greetd service has no pam_mount, so <code>/run/user/1000</code> behaves as it does today, and T311's retire-stale-shepherds guard stays. Turn linger on as its own change whenever you like (docs/shepherd-multi-login.html).</p>
+<ol>
+<li>Check that segel's greeter commit is in your checkout, since <code>make system</code> builds segel from ~/projects/segel. <code>cd ~/projects/segel &amp;&amp; jj log -r main --no-graph -T description | head -1</code> should start with <code>[T370] segel: a greeter mode for greetd</code>, or a later commit should sit on top of it. Without it, segel has no <code>--greeter</code> mode and you would get tuigreet, not the card.</li>
+<li>Note the current generation, your way back: <code>readlink /var/guix/profiles/system</code> → <code>system-137-link</code> today.</li>
+<li>Save your work and log out of segel (skal <code>logout</code>). At SDDM, press <b>Ctrl+Alt+F2</b> and log in as engstrand.</li>
+<li><code>cd ~/guix &amp;&amp; make system</code>. sudo asks once. During activation SDDM stops and greetd starts, and the screen jumps to vt7 with the Brygga card (or tuigreet). <b>Don't log in yet.</b> Press Ctrl+Alt+F2 and wait for <code>make system</code> to finish, since it writes the GRUB menu last.</li>
+<li>Press Ctrl+Alt+F7 and log in on the card. Then try a wrong password, Caps Lock and the session menu.</li>
+<li>Reboot once to test a cold boot. GRUB's default is the new generation (138). On the card, check the clock, battery and Wi-Fi. After login, <code>sudo grep 'since boot' /var/lib/segel-greeter/greeter.log</code> shows power-on to card. After a logout, the next <i>starting</i>/<i>ready</i> pair shows logout to card.</li>
+<li>Optional, from segel: <code>make home</code>. Only a comment in the skal config changed.</li>
+</ol>
+
+<h2>4. Rollback</h2>
+<ul>
+<li><b>The card misbehaves:</b> tuigreet appears on its own when segel can't show the card. Its F3 picks segel or Sway. Ctrl+Alt+F1 to F6 are always text logins.</li>
+<li><b>Back to SDDM for one boot:</b> in GRUB, choose <i>GNU system, old configurations…</i> and pick generation <b>137</b>. Don't pick #90 to #109: their files are gone (T367). <code>guix system roll-back</code> and <code>switch-generation</code> fail on this machine (T367), so use GRUB.</li>
+<li><b>Back to SDDM for good:</b> from a text console, <code>cd ~/guix &amp;&amp; jj revert -r kyvllvymoqlr --onto @ &amp;&amp; make system</code>, then reboot. Running it from a console matters for the same reason as above, in reverse.</li>
+</ul>
+
+<h2>5. Limits</h2>
+<ul>
+<li>No lock screen, suspend or lid support, time-of-day scene, screen reader, external monitors or fade-in, as agreed.</li>
+<li>The greeter is segel's 114 MB binary, most of it a pre-booted image shared with your session. The greeter adds 0.9 MB. tuigreet is the small fallback.</li>
+<li>Power-on to card is not measured on the M1 yet. Step 5 reads it from the log. The VM's numbers come from emulation and don't carry over.</li>
+</ul>
+
+</main></body></html>

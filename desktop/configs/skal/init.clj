@@ -157,7 +157,7 @@
 
 (defalias "bluetooth_airpods" "connect-airpods")
 
-;; logout: quit segel over its IPC socket, which ends the session and returns to SDDM.
+;; logout: quit segel over its IPC socket, which ends the session and returns to the greeter.
 ;; chrome-guard: ok, ending the person's own session is the point, and only they run it.
 (defcmd "logout" (fn [& _] (proc/shell {:env (getenv)} "segel" "ctl" "(segel.core/quit!)") nil))
 

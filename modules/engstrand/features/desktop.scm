@@ -39,7 +39,7 @@
         (map specification->package
              '("bluez"
                ;; The fallback session, for when segel will not run (T341):
-               ;; SDDM lists it beside segel; desktop/configs/sway/config.
+               ;; the greeter offers it beside segel; desktop/configs/sway/config.
                "sway"
                "polkit-gnome"
                "grim"

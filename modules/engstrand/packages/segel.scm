@@ -11,7 +11,7 @@
 ;; the checkout's deps/snabb link, else SNABB_DIR, else ../snabb.
 (define segel-build (checkout-package "segel" (checkout-dir "SEGEL_DIR" "segel")))
 
-;; The installed segel: the build, except that its SDDM session runs through
+;; The installed segel: the build, except that its login session runs through
 ;; bin/segel-session (desktop/build/segel/segel-session.scm), which records how
 ;; segel ended, its stderr and any core in ~/.local/state/segel (T311: a login
 ;; ended when Chrome started and left no trace).

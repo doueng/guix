@@ -6,6 +6,7 @@
   #:use-module (engstrand packages flatpak)
   #:use-module (engstrand system bootloader)
   #:use-module (engstrand system builder-keys)
+  #:use-module (engstrand system greeter)
   #:use-module (gnu)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages gnome)
@@ -142,8 +143,8 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
 ;; from /proc/cmdline for every modprobe; Guix's plain modprobe skips
 ;; /etc/modprobe.d.)  The udev rule moves the card off seat0 (before elogind's
 ;; 73-seat-late.rules), since the live segel, through wlroots, opens every seat0
-;; card hot-plugged and would show an invisible output on it, and SDDM would
-;; start a greeter on a new master-of-seat seat.  The card stays root:video 0660,
+;; card hot-plugged and would show an invisible output on it, and a display
+;; manager would start a greeter on a new master-of-seat seat.  The card stays root:video 0660,
 ;; so a test segel opens it with LIBSEAT_BACKEND=noop.
 (define %vkms-kernel-arguments
   '("vkms.enable_overlay=1" "vkms.enable_cursor=0" "vkms.enable_writeback=0"))
@@ -213,7 +214,8 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
             (udev-rules-service 'ane-accel
                                 (udev-rule "70-ane-accel.rules"
                                            "SUBSYSTEM==\"accel\", GROUP=\"video\", MODE=\"0660\"\n"))
-            %asahi-sddm-service
+            ;; greetd with segel's Brygga greeter, tuigreet if segel fails (T370).
+            %segel-greeter-service
             (service kernel-module-loader-service-type '("asahi" "appledrm"))
             (service zram-device-service-type
                      (zram-device-configuration
@@ -237,7 +239,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
                       (prefer-regexp
                        "^(java|chromium|headless_shell)$")
                       (avoid-regexp
-                       "^(segel|vela|sway|Xwayland|X|\\.sddm.*|roder|keyway|rex|shepherd|pipewire.*|wireplumber|elogind|dbus-daemon|guix-daemon)$")
+                       "^(segel|vela|sway|Xwayland|greetd|roder|keyway|rex|shepherd|pipewire.*|wireplumber|elogind|dbus-daemon|guix-daemon)$")
                       (memory-report-interval 60)
                       (send-notification-command %earlyoom-kill-hook)))
             (service btrfs-scrub-service-type
