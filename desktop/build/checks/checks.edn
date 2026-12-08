@@ -11,6 +11,10 @@
    :paths ["modules/**" "desktop/system.scm" "desktop/system-facts.scm" "channels.scm"]
    :checks ["make lint"]
    :slow ["make build"]}
+  {:name "make gc"
+   ;; A dry run resolves the bootloader from desktop/system.scm and builds the boot menu (T367).
+   :paths ["desktop/gc-generations.scm" "desktop/system.scm" "modules/engstrand/system/**" "Makefile"]
+   :checks ["make gc DRY=1"]}
   {:name "segel session"
    ;; segel's SDDM session records how segel ended, its stderr and its core (T311).
    :paths ["desktop/build/segel/*" "modules/engstrand/packages/segel.scm"]

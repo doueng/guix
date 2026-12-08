@@ -241,7 +241,7 @@ Slow checks (make verify):
 
 <section id=s11>
 <h2>11. Housekeeping: gc, prebuild, builder</h2>
-<p><code>make gc</code> deletes system, Home and Guix generations older than two weeks, then frees the store. It asks for sudo for the system part. Run it when the disk fills. You cannot roll back past what it deletes.</p>
+<p><code>make gc</code> deletes system, Home and Guix generations older than two weeks, rewrites the boot menu to list only the generations that remain, then frees the store. It asks for sudo for the system part. Run it when the disk fills. You cannot roll back past what it deletes. <code>make gc DRY=1</code> shows what it would delete and builds the new menu, without sudo. It uses <code>desktop/gc-generations.scm</code>, not <code>guix system delete-generations</code>, because that command can't find this system's bootloader by name (T367). For the same reason, <code>guix system roll-back</code> and <code>switch-generation</code> fail here.</p>
 <p><code>make prebuild</code> sends the current commit to the Hetzner builder and builds the system, Home and pull there, so a later switch finds them ready.</p>
 <p><code>make builder</code> checks the builder (<code>ACTION=check</code>, the default). <code>ACTION=deploy</code> updates it and <code>ACTION=create</code> makes a new one, which costs money.</p>
 <p class=so><b>So:</b> these look after disk space and the remote builder, not after a change.</p>

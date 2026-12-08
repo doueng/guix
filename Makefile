@@ -34,7 +34,7 @@ help:
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists, NOCACHE=1 ignores stamps'
 	@echo 'verify        test, plus the slow and live checks of the same rules'
 	@echo 'pull          update the user Guix profile from $(CHANNELS)'
-	@echo 'gc            delete generations older than $(GC_AGE), then collect garbage'
+	@echo 'gc            delete generations older than $(GC_AGE), rewrite the boot menu, then collect garbage; DRY=1 shows what it would delete and builds the menu, without sudo'
 	@echo 'prebuild      push @ to the builder and build system, Home and pull there'
 	@echo 'builder       the Hetzner builder: ACTION=check (default: reachable, last prebuild, nothing to build here), deploy, or create (spends money)'
 
@@ -136,11 +136,16 @@ refresh:
 queue:
 	@$(BB) $(HOME)/.local/bin/varv queue $(if $(WATCH),--watch)
 
+# Not guix system delete-generations: it can't find our bootloader to rewrite
+# the boot menu (T367); see desktop/gc-generations.scm.
+GC_GENERATIONS = "$(GUIX)" repl -L "$(MODULES)" -- desktop/gc-generations.scm $(if $(DRY),--dry-run)
+PER_USER := /var/guix/profiles/per-user/$(USER)
+
 gc:
-	sudo "$(GUIX)" system delete-generations $(GC_AGE)
-	"$(GUIX)" home delete-generations $(GC_AGE)
-	"$(GUIX)" pull --delete-generations=$(GC_AGE)
-	"$(GUIX)" gc
+	$(if $(DRY),,sudo) $(GC_GENERATIONS) system $(GC_AGE)
+	$(GC_GENERATIONS) profile $(PER_USER)/guix-home $(GC_AGE)
+	$(GC_GENERATIONS) profile $(PER_USER)/current-guix $(GC_AGE)
+	$(if $(DRY),,"$(GUIX)" gc)
 
 prebuild:
 	desktop/bin/builder-prebuild build
