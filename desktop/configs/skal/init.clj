@@ -157,6 +157,10 @@
 
 (defalias "bluetooth_airpods" "connect-airpods")
 
+;; logout: quit segel over its IPC socket, which ends the session and returns to SDDM.
+;; chrome-guard: ok, ending the person's own session is the point, and only they run it.
+(defcmd "logout" (fn [& _] (proc/shell {:env (getenv)} "segel" "ctl" "(segel.core/quit!)") nil))
+
 ;; ---------------------------------------------------------------------------
 ;; jj workspaces (T362). Workers and cleanups leave them behind.
 ;;   jjws [-a]     this repo's workspaces as data; -a every repo under
