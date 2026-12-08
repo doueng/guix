@@ -1,6 +1,7 @@
 #!/usr/bin/env bb
-;; mux-tab N: Super+Return, E and G, tabs 1 to 3. From another app, go back to
-;; Rex as it was left: focus the brygga window, or in windows mode (T225),
+;; mux-tab N: Super+Return and E, tabs 1 and 2 (Super+G is repos tab, the jj
+;; tab). From another app, go back to Rex as it was left: focus the brygga
+;; window, or in windows mode (T225),
 ;; where each pane is a window, the window of Rex's focused pane, without
 ;; changing its tab (T301). Open Rex when there is none. From Rex, show tab N.
 ;; Runs under segel, and under sway: the hidden test display and the fallback

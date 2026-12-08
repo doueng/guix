@@ -339,10 +339,12 @@
                      rows))))
 
 ;; repos (T365): the guix checkout and the Zig projects, each with how clean
-;; its trunk is. repos opens segel's picker (as Cmd+Shift+G does) and shows
-;; the pick's jjui in its own Rex tab; repos ls returns the status rows.
+;; its trunk is, in the one jj tab (Cmd+G). repos opens segel's picker and
+;; shows the pick there, repos NAME shows NAME, and repos ls returns the
+;; status rows.
 (defcmd "repos" (fn [& [sub]]
-                  (let [r (apply proc/sh {:env (getenv)} "repos" (when (= "ls" sub) ["ls" "--edn"]))]
+                  (let [r (apply proc/sh {:env (getenv)} "repos" (cond (= "ls" sub) ["ls" "--edn"]
+                                                                       sub ["show" sub]))]
                     (when-not (zero? (:exit r)) (throw (ex-info (str "repos: " (str/trim (:err r))) {:exit 1})))
                     (when (= "ls" sub) (edn/read-string (:out r))))))
 

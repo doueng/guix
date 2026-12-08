@@ -140,15 +140,65 @@
 (defn- api [session method params]
   (rexctl/rexj "api" "call" "-s" session method (json/generate-string params)))
 
-(defn open!
-  "Show jjui for REPO in SESSION's tab labelled with its name: the tab
-  there is, else a new one. Returns {:tab :created}."
-  [session {:keys [name dir]}]
-  (if-let [w (some #(when (= name (:label %)) %) (:windows (rexctl/inspect-session session)))]
-    (do (api session "session.focus_window" {:session_id session :window_id (:window_id w)})
-        {:tab (:window_id w) :created false})
-    (let [r (api session "session.new_window"
-                 {:session_id session :window_label name
-                  :layout {:block {:flavor "com.superlogical.terminal.shell" :label name
-                                   :options {:command ["jjui"] :cwd dir}}}})]
-      {:tab (:window_id r) :created true})))
+(defn step
+  "The dir after CURRENT among REPOS, DELTA places on and round the end; from a
+  dir not among them, the first (forward) or the last."
+  [repos current delta]
+  (let [dirs (mapv :dir repos)
+        i (.indexOf dirs current)]
+    (when (seq dirs)
+      (nth dirs (mod (if (neg? i) (if (pos? delta) 0 -1) (+ i delta)) (count dirs))))))
+
+(defn jj-tab?
+  "Whether a Rex window is the jj tab: labelled jj, with the shown repo after
+  it, or jjui, the startup tab it takes over."
+  [window]
+  (boolean (re-find #"^jj(ui)?( |$)" (str (:label window)))))
+
+(defn title [row] (str "jj " (line row)))
+
+(defn tab-repo
+  "The repo the jj tab's title names, among REPOS."
+  [window repos]
+  (when-let [[_ name] (re-find #"^jj \S+ (\S+)" (str (:label window)))]
+    (some #(when (= name (:name %)) %) repos)))
+
+(defn- block-ids [window] (for [l (:layers window) b (:blocks l)] (:block_id b)))
+
+(defn jj-tab
+  "SESSION's jj tab, as session inspect gives a window, and its position from 1."
+  [session]
+  (first (keep-indexed (fn [i w] (when (jj-tab? w) (assoc w :position (inc i))))
+                       (:windows (rexctl/inspect-session session)))))
+
+(defn new-tab!
+  "A jj tab in SESSION running jjui in DIR, made active."
+  [session dir]
+  (api session "session.new_window"
+       {:session_id session :window_label "jj"
+        :layout {:block {:flavor "com.superlogical.terminal.shell" :label "jjui"
+                         :options {:command ["jjui"] :cwd dir}}}})
+  (jj-tab session))
+
+(defn focus-tab! [session window]
+  (api session "session.focus_window" {:session_id session :window_id (:window_id window)}))
+
+(defn close-tab! [session window]
+  (api session "session.close_window" {:session_id session :window_id (:window_id window)}))
+
+(defn set-title! [session window row]
+  (api session "session.set_window_label" {:session_id session :window_id (:window_id window) :label (title row)}))
+
+(defn block-window
+  "The window that holds BLOCK, with its :session (a pane knows only its
+  block)."
+  [block]
+  (some (fn [{:keys [session_id]}]
+          (some #(when (some #{block} (block-ids %)) (assoc % :session session_id))
+                (:windows (rexctl/inspect-session session_id))))
+        (rexctl/sessions)))
+
+(defn tab-block [window] (first (block-ids window)))
+
+(defn jjui? [block]
+  (= "jjui" (:fg (rexctl/pane-facts {:pane block}))))

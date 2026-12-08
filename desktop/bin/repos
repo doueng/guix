@@ -1,33 +1,93 @@
 #!/usr/bin/env bb
-;; repos (T365): pick one of the guix checkout and the Zig projects in
-;; ~/projects by how clean its trunk is, and see jjui in its Rex tab (one per
-;; repo, reused). Cmd+Shift+G (segel) and skal's repos run it.
-;;   repos              the picker (segel's palette), then open the pick
-;;   repos ls [--edn]   the status rows
-;;   repos open NAME    open by repo name or directory
+;; repos (T365): the guix checkout and the Zig projects in ~/projects, each
+;; with how clean its trunk is, shown one at a time in one Rex tab, the jj
+;; tab: one jjui that switches repo in place (w, ] and [ in jjui, from
+;; desktop/configs/jjui/config.lua). Cmd+G (segel) runs repos tab.
+;;   repos              segel's palette picker, then show the pick (skal's repos)
+;;   repos tab          focus the jj tab, made with jjui in ~/guix when missing
+;;   repos show NAME    show a repo, by name or directory, in the jj tab
+;;   repos ls [--edn|--tsv]   the status rows (--tsv: DIR, a tab, the line)
+;;   repos to next|prev|pending|DIR   for jjui: print the dir to show next
+;;                      and retitle the jj tab
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[clojure.string :as str]
+(require '[babashka.process :as p]
+         '[clojure.string :as str]
          '[mux]
          '[picker]
          '[repos]
+         '[rexctl]
          '[segel-ipc :as segel]
          '[session])
 
 (defn- fail! [msg] (binding [*out* *err*] (println "repos:" msg)) (System/exit 1))
 
-(defn- raise-rex!
+(defn- pending-file [] (str (fs/parent (repos/cache-file)) "/repos-pending"))
+
+(defn- mux-tab [] (str (fs/parent (fs/real-path *file*)) "/mux-tab"))
+
+(defn- raise!
   "Run by segel, as from the chord, which sets SEGEL_SOCKET: focus the Rex
-  window. Never guesses segel's socket, so a test cannot reach it."
-  []
-  (when (and (not (mux/rex-session)) (System/getenv "SEGEL_SOCKET"))
-    (try (some-> (some #(when (= mux/window-class (:class %)) %) (segel/clients)) :address segel/focus!)
+  window, or in windows mode the pane window of tab POSITION; with neither,
+  mux-tab opens Rex. Never guesses segel's socket, so a test cannot reach it."
+  [position]
+  (when (and (not (mux/rex-block)) (System/getenv "SEGEL_SOCKET"))
+    (try (let [ws (segel/clients)
+               tab (re-pattern (str "^(?:\\S+ )?" position " "))]
+           (if-let [w (or (some #(when (= mux/window-class (:class %)) %) ws)
+                          (some #(when (and (= mux/pane-class (:class %)) (re-find tab (str (:title %)))) %) ws))]
+             (segel/focus! (:address w))
+             (p/shell (mux-tab) (str position))))
          (catch Exception _ nil))))
 
-(defn- open! [repo]
-  (repos/open! (repos/viewed-session) repo)
-  (raise-rex!))
+(defn- retitle!
+  "Title the jj tab W of SESSION with REPO's status."
+  [session w repo]
+  (repos/set-title! session w (repos/status repo)))
+
+(defn- tab!
+  "Focus SESSION's jj tab, made in DIR when missing, and raise it."
+  [session dir]
+  (let [w (or (repos/jj-tab session) (repos/new-tab! session dir))]
+    (repos/focus-tab! session w)
+    (raise! (:position w))
+    w))
+
+(defn- show!
+  "Show REPO in the jj tab: jjui there takes it from the pending file at
+  f12; a tab without jjui is made again."
+  [session {:keys [dir] :as repo}]
+  (let [w (repos/jj-tab session)
+        w (cond
+            (nil? w) (repos/new-tab! session dir)
+            (repos/jjui? (repos/tab-block w)) (do (spit (pending-file) dir)
+                                                  (rexctl/send-keys (repos/tab-block w) ["f12"] {:force true})
+                                                  w)
+            :else (do (repos/close-tab! session w) (repos/new-tab! session dir)))]
+    (retitle! session w repo)
+    (repos/focus-tab! session w)
+    (raise! (:position w))))
+
+(defn- by-name [all arg]
+  (or (some #(when (or (= arg (:name %)) (and arg (= (str (fs/absolutize arg)) (:dir %)))) %) all)
+      (when (and arg (fs/exists? (fs/path arg ".jj"))) (repos/repo (str (fs/absolutize arg))))))
+
+(defn- to
+  "The dir SPEC names from the shown repo, JJ_WORKSPACE_ROOT: next, prev,
+  pending (taken once) or a dir. The jj tab's title follows in the
+  background, its output detached so that jj's pipe closes now."
+  [all spec]
+  (let [current (or (System/getenv "JJ_WORKSPACE_ROOT") (str (fs/cwd)))
+        dir (case spec
+              "next" (repos/step all current 1)
+              "prev" (repos/step all current -1)
+              "pending" (let [f (pending-file)]
+                          (when (fs/exists? f) (let [d (str/trim (slurp f))] (fs/delete f) d)))
+              spec)]
+    (when (and dir (mux/rex-block))
+      (p/process {:out :discard :err :discard} *file* "title" dir))
+    (when dir (println dir))))
 
 (let [[cmd arg] *command-line-args*
       all (repos/discover)]
@@ -39,12 +99,22 @@
                     (picker/pick! "Repo" (picker/by-history :repos (for [r rows] {:label (repos/line r) :value (:dir r)}))))]
           (when-let [r (some #(when (= dir (:dir %)) %) all)]
             (picker/remember! :repos dir)
-            (open! r)))
-    "ls" (let [rows (repos/statuses all)]
-           (if (= "--edn" arg) (prn rows) (doseq [r rows] (println (repos/line r)))))
-    "open" (if-let [r (some #(when (or (= arg (:name %)) (and arg (= (str (fs/absolutize arg)) (:dir %)))) %) all)]
-             (open! r)
-             (if (and arg (fs/exists? (fs/path arg ".jj")))
-               (open! (repos/repo (fs/absolutize arg)))
-               (fail! (str "no repo " arg))))
-    (fail! "usage: repos | repos ls [--edn] | repos open NAME|DIR")))
+            (show! (repos/viewed-session) r)))
+    "tab" (let [session (try (repos/viewed-session) (catch Exception _ nil))]
+            (if-not session
+              (p/exec (mux-tab) "3")
+              ;; A tab not titled by repos yet (jj, or the startup tab's jjui)
+              ;; shows where it was made: ~/guix.
+              (let [w (tab! session (:dir (first all)))]
+                (some->> (or (repos/tab-repo w all) (first all)) (retitle! session w)))))
+    "show" (if-let [r (by-name all arg)] (show! (repos/viewed-session) r) (fail! (str "no repo " arg)))
+    "ls" (case arg
+           ;; jjui's picker, which reuses fresh rows as the palette does.
+           "--tsv" (doseq [r (repos/cached-statuses all)] (println (str (:dir r) "\t" (repos/line r))))
+           "--edn" (prn (repos/statuses all))
+           (doseq [r (repos/statuses all)] (println (repos/line r))))
+    "to" (to all arg)
+    "title" (let [w (repos/block-window (mux/rex-block))]
+              (when (repos/jj-tab? w)
+                (retitle! (:session w) w (or (by-name all arg) (repos/repo arg)))))
+    (fail! "usage: repos | repos tab | repos show NAME|DIR | repos ls [--edn|--tsv] | repos to next|prev|pending|DIR")))

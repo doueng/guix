@@ -28,8 +28,9 @@
  ;; login shell, bash, whatever $SHELL says; a tab of the phone app, rex new or
  ;; rex api gets skal from desktop/build/home/rex-skal.bash_profile (T328).
  :shell "skal"
- ;; The session shown, made when the server lacks it. Super+Return, E and G
- ;; pick its tabs 1, 2 and 3 (mux-tab N).
+ ;; The session shown, made when the server lacks it. Super+Return and E
+ ;; pick its tabs 1 and 2 (mux-tab N); Super+G its jjui tab, which repos
+ ;; (T365) takes over as the jj tab.
  :startup {:label "main"
            :cwd "~/guix"
            :windows [{:label "shell"}

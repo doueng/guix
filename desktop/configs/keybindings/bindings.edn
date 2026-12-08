@@ -16,8 +16,7 @@
   {:id "a" :label "Applications"
    :entries [{:id "t" :label "Terminal" :chord "Cmd+Return" :command ["~/.local/bin/mux-tab" "1"]}
              {:id "e" :label "varv inbox (terminal tab 2)" :chord "Cmd+E" :command ["~/.local/bin/mux-tab" "2"]}
-             {:id "g" :label "jjui (terminal tab 3)" :chord "Cmd+G" :command ["~/.local/bin/mux-tab" "3"]}
-             {:id "r" :label "Repos: pick by trunk status, jjui in its own Rex tab" :chord "Cmd+Shift+G" :command ["~/.local/bin/repos"]}
+             {:id "g" :label "jj tab: jjui on one repo at a time (w picks, ] and [ cycle)" :chord "Cmd+G" :command ["~/.local/bin/repos" "tab"]}
              {:id "b" :label "Browser workspace" :chord "Cmd+U" :dispatch ["focus" {:workspace 2}]}
              {:id "c" :label "Open Chrome" :command ["~/.local/bin/chrome-unified"]}
              {:id "G" :label "Open Ghostty" :command ["ghostty"]}
