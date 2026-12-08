@@ -3,14 +3,14 @@
 ;; (https://codeberg.org/asahi-guix/channel, b9132769), GPL-3.0-or-later.
 (define-module (engstrand asahi kernel)
   #:use-module (gnu packages)
+  #:use-module (gnu packages algebra)
   #:use-module (gnu packages compression)
-  #:use-module (gnu packages cpio)
   #:use-module (gnu packages linux)
   #:use-module (gnu packages llvm)
-  #:use-module (gnu packages ncurses)
-  #:use-module (gnu packages python)
+  #:use-module (gnu packages perl)
   #:use-module (gnu packages rust)
   #:use-module (gnu packages rust-apps)
+  #:use-module (guix build-system)
   #:use-module (guix build-system gnu)
   #:use-module (guix build-system linux-module)
   #:use-module (guix gexp)
@@ -20,7 +20,8 @@
   #:use-module (guix utils)
   #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-1)
-  #:export (linux-asahi
+  #:export (asahi-module-build-system
+            linux-asahi
             linux-asahi-vkms
             %asahi-initrd-modules))
 
@@ -29,6 +30,22 @@
 (define %version "7.3.7")
 (define %revision "1")
 (define %hash "14i1jq6s3fw67b13x0m59w8ics11q7ik0capq18zs3as7xljh476")
+
+;; Only this laptop's DTB (MacBook Air M1 2020, J313).
+(define %j313-dtb "apple/t8103-j313.dtb")
+
+;; Guix's dwarves patches pahole to -j1 when SOURCE_DATE_EPOCH is set, which
+;; serializes vmlinux BTF generation.  Drop that patch and enable
+;; reproducible_build in scripts/Makefile.btf instead, which keeps BTF
+;; deterministic while using all cores.
+(define dwarves/parallel
+  (package
+    (inherit dwarves)
+    (name "dwarves-parallel")
+    (source
+     (origin
+       (inherit (package-source dwarves))
+       (patches '())))))
 
 ;; Only kernel.config's option lines reach the derivation, so editing a comment
 ;; or a blank line never rebuilds the kernel.  "# CONFIG_X is not set" is an
@@ -66,13 +83,18 @@
       ;; docs/bindgen-schedstats.html.
       (patches
        (list (search-patch "linux-libre-fix-arm64-bin-sh.patch")
-             (local-file "patches/linux-asahi-bindgen-layout.patch"))))))
+             (local-file
+              (canonicalize-path
+               (search-path %load-path
+                            "engstrand/asahi/patches/linux-asahi-bindgen-layout.patch"))))))))
 
 ;; Use kernel.config directly as a standalone arm64 defconfig (rather than
 ;; merging onto generic arm64 defconfig), so Kconfig starts from minimal
 ;; defaults and never pulls in other vendors' SoC or board built-ins.  The
 ;; build verifies that every option line in kernel.config survives make
-;; guix_defconfig.
+;; guix_defconfig, and emits a minimal "module-builder" output so out-of-tree
+;; modules (vkms, ane) do not trigger Guix's separate ~5 min / 452 MB
+;; linux-asahi-module-builder build.
 (define linux-asahi
   (let ((base linux-libre-arm64-generic))
     (package
@@ -80,6 +102,7 @@
       (name "linux-asahi")
       (version (string-append %version "-" %revision))
       (source %source)
+      (outputs '("out" "module-builder"))
       (arguments
        (substitute-keyword-arguments (package-arguments base)
          ((#:imported-modules modules %default-gnu-imported-modules)
@@ -88,46 +111,199 @@
           `((guix build kconfig) ,@modules))
          ;; A bare -l lifts the --max-load=<cores> that gnu-build-system adds,
          ;; which kept about 2 of guix-builder's 4 cores busy
-         ;; (docs/kernel-build-speed.html).
+         ;; (docs/kernel-build-speed.html).  LD=ld.lld links vmlinux and
+         ;; modules in parallel instead of single-threaded GNU BFD ld.
          ((#:make-flags flags #~'())
-          #~(append #$flags '("-l")))
+          #~(append #$flags '("-l" "LD=ld.lld")))
          ((#:phases phases '%standard-phases)
           #~(modify-phases #$phases
-              (replace 'configure
+              (delete 'patch-usr-bin-file)
+              (add-after 'unpack 'enable-reproducible-parallel-btf
                 (lambda _
-                  (setenv "EXTRAVERSION" "-asahi")
-                  (let ((defconfig "arch/arm64/configs/guix_defconfig"))
-                    (copy-file #$%kernel-options defconfig)
-                    (chmod defconfig #o644)
-                    (invoke "make" "guix_defconfig")
-                    (verify-config ".config" #$%kernel-options))))
+                  (substitute* "scripts/Makefile.btf"
+                    (("consistent_func")
+                     "consistent_func,reproducible_build"))))
+              ;; Only directories with build-time scripts need shebang
+              ;; patching; scanning all 85k files (drivers/, Documentation/,
+              ;; other arch/*) wastes ~10-20 s per build.
+              (replace 'patch-source-shebangs
+                (lambda _
+                  (for-each
+                   (lambda (dir)
+                     (for-each patch-shebang
+                               (find-files dir
+                                           (lambda (_file stat)
+                                             (eq? 'regular (stat:type stat)))
+                                           #:stat lstat)))
+                   '("scripts" "tools" "arch/arm64" "usr" "kernel" "certs"))))
+              (replace 'patch-generated-file-shebangs
+                (lambda _
+                  (patch-makefile-SHELL "Makefile")
+                  (for-each
+                   (lambda (dir)
+                     (for-each
+                      patch-shebang
+                      (find-files dir
+                                  (lambda (_file stat)
+                                    (and (eq? 'regular (stat:type stat))
+                                         (not (zero? (logand (stat:mode stat) #o100)))))
+                                  #:stat lstat)))
+                   '("scripts" "tools" "arch/arm64" "usr" "kernel" "certs"))))
               (add-before 'configure 'configure-rust
                 (lambda* (#:key inputs #:allow-other-keys)
+                  ;; Override Guix's ZSTD_CLEVEL=19 (set by set-environment)
+                  ;; for much faster module compression at negligible size cost.
+                  (setenv "ZSTD_CLEVEL" "6")
                   (let ((clang (search-input-file inputs "bin/clang")))
                     (setenv "BINDGEN" (search-input-file inputs "bin/bindgen"))
-                    (setenv "CC" clang)
                     (setenv "LIBCLANG_PATH"
                             (string-append (dirname (dirname clang)) "/lib"))
                     (setenv "RUSTC" (search-input-file inputs "bin/rustc"))
                     (setenv "RUST_LIB_SRC"
                             (search-input-directory
-                             inputs "lib/rustlib/src/rust/library")))))))))
+                             inputs "lib/rustlib/src/rust/library")))))
+              (replace 'configure
+                (lambda* (#:key (make-flags '()) #:allow-other-keys)
+                  (setenv "EXTRAVERSION" "-asahi")
+                  (let ((defconfig "arch/arm64/configs/guix_defconfig"))
+                    (copy-file #$%kernel-options defconfig)
+                    (chmod defconfig #o644)
+                    (apply invoke "make" "guix_defconfig" make-flags)
+                    (verify-config ".config" #$%kernel-options))))
+              ;; Build only uncompressed Image, modules, and J313's DTB;
+              ;; default "all" also builds unused Image.gz and 120 Apple DTBs.
+              (replace 'build
+                (lambda* (#:key (make-flags '()) (parallel-build? #t)
+                          #:allow-other-keys)
+                  (apply invoke "make"
+                         `(,@(if parallel-build?
+                                 (list "-j" (number->string (parallel-job-count)))
+                                 '())
+                           ,@make-flags
+                           "Image" "modules" #$%j313-dtb))))
+              (replace 'install
+                (lambda* (#:key outputs (make-flags '()) (parallel-build? #t)
+                          #:allow-other-keys)
+                  (let* ((out (assoc-ref outputs "out"))
+                         (builder (assoc-ref outputs "module-builder"))
+                         (moddir (string-append out "/lib/modules"))
+                         (dtb-src (string-append "arch/arm64/boot/dts/" #$%j313-dtb))
+                         (dtb-dir (string-append out "/lib/dtbs/" (dirname #$%j313-dtb)))
+                         (builder-dir (string-append builder "/lib/modules/build"))
+                         (make-flags
+                          (append make-flags
+                                  (list "-j"
+                                        (if parallel-build?
+                                            (number->string (parallel-job-count))
+                                            "1")))))
+                    ;; Kernel image, config, symbol map, and module symbol table.
+                    (for-each (lambda (file) (install-file file out))
+                              '(".config" "arch/arm64/boot/Image"
+                                "System.map" "Module.symvers"))
+                    ;; Single DTB (make dtbs_install requires dtbs-list from
+                    ;; the full 120-DTB build).
+                    (install-file dtb-src dtb-dir)
+                    ;; Modules.
+                    (mkdir-p moddir)
+                    (apply invoke "make"
+                           "DEPMOD=true"
+                           (string-append "MODULE_DIR=" moddir)
+                           (string-append "INSTALL_PATH=" out)
+                           (string-append "INSTALL_MOD_PATH=" out)
+                           "INSTALL_MOD_STRIP=1"
+                           "modules_install" make-flags)
+                    (let* ((versions (filter (lambda (name)
+                                               (not (string-prefix? "." name)))
+                                             (scandir moddir)))
+                           (version (match versions
+                                      ((x) x))))
+                      (false-if-file-not-found
+                       (delete-file (string-append moddir "/" version "/build")))
+                      (false-if-file-not-found
+                       (delete-file (string-append moddir "/" version "/source"))))
+                    ;; Minimal tree for out-of-tree modules (vkms, ane).
+                    (mkdir-p builder-dir)
+                    (for-each (lambda (file)
+                                (when (file-exists? file)
+                                  (install-file file builder-dir)))
+                              '("Makefile" "Kbuild" ".config"
+                                "Module.symvers" "System.map"))
+                    (for-each (lambda (dir)
+                                (copy-recursively dir
+                                                  (string-append builder-dir "/" dir)))
+                              '("include" "scripts" "arch/arm64/include"))
+                    (install-file "arch/arm64/Makefile"
+                                  (string-append builder-dir "/arch/arm64"))
+                    (for-each (lambda (file)
+                                (install-file file
+                                              (string-append builder-dir "/"
+                                                             (dirname file))))
+                              (find-files "arch/arm64" "^module\\.lds$"))
+                    ;; Remove dangling symlinks (e.g. scripts/kernel-doc and
+                    ;; scripts/dtc/include-prefixes/*) that fail validate-runpath.
+                    (for-each
+                     delete-file
+                     (find-files builder-dir
+                                 (lambda (file st)
+                                   (and (eq? 'symlink (stat:type st))
+                                        (not (false-if-exception (stat file))))))))))))))
       (native-inputs
        (modify-inputs (package-native-inputs base)
+         (delete "gmp" "mpfr" "mpc")
+         (replace "dwarves" dwarves/parallel)
          (prepend clang-19
-                  dwarves
-                  cpio
-                  ncurses
-                  python
+                  lld-19
                   rust
                   `(,rust "rust-src")
                   `(,rust "tools")
-                  rust-bindgen-cli
-                  zstd)))
+                  rust-bindgen-cli)))
       (home-page "https://asahilinux.org")
       (synopsis "Linux for Apple Silicon Macs")
       (description "The Asahi Linux kernel for Apple Silicon Macs, configured
 by the standalone defconfig kernel.config."))))
+
+;; Like linux-module-build-system, but reuses LINUX's "module-builder" output
+;; instead of compiling a second linux-asahi-module-builder derivation, and
+;; passes LD=ld.lld to match linux-asahi's linker configuration.
+(define* (lower-asahi-module name
+                             #:key source inputs native-inputs outputs
+                             system target
+                             (linux linux-asahi)
+                             (make-flags #~'())
+                             #:allow-other-keys
+                             #:rest arguments)
+  (define private-keywords
+    `(#:target #:gcc #:kmod #:linux #:inputs #:native-inputs #:make-flags
+      ,@(if target '() '(#:target))))
+
+  (bag
+    (name name)
+    (system system)
+    (target target)
+    (build-inputs `(,@(if source
+                          `(("source" ,source))
+                          '())
+                    ,@native-inputs
+                    ("lld" ,lld-19)
+                    ("perl" ,perl)
+                    ("bc" ,bc)
+                    ("zstd" ,zstd)
+                    ,@(standard-packages)))
+    (host-inputs `(,@inputs
+                   ("linux" ,linux)
+                   ("linux-module-builder" ,linux "module-builder")))
+    (target-inputs '())
+    (outputs outputs)
+    (build linux-module-build)
+    (arguments
+     `(#:make-flags ,#~(cons "LD=ld.lld" #$make-flags)
+       ,@(strip-keyword-arguments private-keywords arguments)))))
+
+(define asahi-module-build-system
+  (build-system
+    (name 'asahi-module)
+    (description "Out-of-tree Linux module build using linux-asahi's module-builder output")
+    (lower lower-asahi-module)))
 
 ;; vkms, the virtual KMS card segel's DRM tests drive (T361), built outside the
 ;; kernel from the same source, so a vkms change takes seconds instead of a
@@ -148,7 +324,7 @@ by the standalone defconfig kernel.config."))))
     (name "linux-asahi-vkms")
     (version (package-version linux-asahi))
     (source %vkms-source)
-    (build-system linux-module-build-system)
+    (build-system asahi-module-build-system)
     (arguments
      (list #:linux linux-asahi
            #:tests? #f

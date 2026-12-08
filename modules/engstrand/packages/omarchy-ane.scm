@@ -1,4 +1,5 @@
 (define-module (engstrand packages omarchy-ane)
+  #:use-module (engstrand asahi kernel)
   #:use-module (gnu packages bootloaders)
   #:use-module (guix build-system copy)
   #:use-module (guix build-system linux-module)
@@ -27,7 +28,9 @@
     (name "omarchy-ane-module")
     (version omarchy-ane-version)
     (source omarchy-ane-source)
-    (build-system linux-module-build-system)
+    (build-system (if (member "module-builder" (package-outputs linux))
+                      asahi-module-build-system
+                      linux-module-build-system))
     (arguments
      (list #:linux linux
            #:tests? #f

@@ -14,9 +14,11 @@
 
 (def kernel
   (or (first *command-line-args*)
-      (last (str/split-lines
-             (out "guix" "build" "-L" "modules" "-e"
-                  "(@ (engstrand asahi kernel) linux-asahi)")))))
+      (->> (str/split-lines
+            (out "guix" "build" "-L" "modules" "-e"
+                 "(@ (engstrand asahi kernel) linux-asahi)"))
+           (remove #(str/ends-with? % "-module-builder"))
+           last)))
 
 (defn options [text]
   (set (filter #(re-find #"^(CONFIG_|# CONFIG_\w+ is not set)" %)

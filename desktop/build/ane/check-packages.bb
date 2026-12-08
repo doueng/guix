@@ -7,9 +7,11 @@
   (str/trim (:out (apply shell {:out :string :err :inherit} args))))
 
 (defn build [module sym]
-  (last (str/split-lines
-         (out "guix" "build" "-L" "modules" "-e"
-              (str "(@ " module " " sym ")")))))
+  (->> (str/split-lines
+        (out "guix" "build" "-L" "modules" "-e"
+             (str "(@ " module " " sym ")")))
+       (remove #(str/ends-with? % "-module-builder"))
+       last))
 
 (def failures (atom []))
 (defn check! [ok? msg]
@@ -36,12 +38,12 @@
 
 (let [rels (map #(str (fs/relativize (str kernel "/lib/dtbs") %))
                 (fs/glob (str kernel "/lib/dtbs") "**.dtb"))
+      t8103 (filter #(re-find #"^apple/t8103-.*\.dtb$" %) rels)
       changed (remove #(= (slurp (fs/file kernel "lib/dtbs" %) :encoding "ISO-8859-1")
                           (slurp (fs/file dtbs "lib/dtbs" %) :encoding "ISO-8859-1"))
                       rels)]
-  (check! (and (seq rels) (every? #(re-find #"^apple/t8103-.*\.dtb$" %) changed)
-               (= 5 (count changed)))
-          (str "only the five T8103 board trees differ: " (vec changed)))
+  (check! (and (seq t8103) (= (set changed) (set t8103)))
+          (str "only the T8103 board trees differ: " (vec changed)))
   (check! (= (count rels) (count (fs/glob (str dtbs "/lib/dtbs") "**.dtb")))
           "the DTB package carries every kernel tree"))
 
