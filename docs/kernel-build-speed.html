@@ -36,6 +36,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>Answer</h2>
 <div class='card good'>
 <p><b>Goal:</b> make your own Asahi kernel build much faster on guix-builder.</p>
+<p><b>Done (8 Dec):</b> all four changes are in. A clean build takes 34 min instead of 91, a comment edit rebuilds nothing, and a vkms change takes 5 s. See <a href='#implemented'>Implemented and measured</a> and the <a href='#boot-test'>boot test</a>.</p>
 <p><b>Short answer:</b> ccache is not the best first move. It doesn't make a clean build faster, and it only helps rebuilds where most objects are unchanged. Three cheap changes that keep the build pure come first, plus one structural change:</p>
 <ol>
 <li><b>Stop rebuilding for nothing.</b> Strip comment and blank lines from <code>kernel.config</code> before embedding it. The build that ran from 21:11 to 22:44 on 7 December came from a comment-only edit. That was 91 minutes of build phase for a byte-identical config.</li>
@@ -133,12 +134,52 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li>For config experiments: an incremental tree on the builder (the bench scripts in /root/kbench show the exact environment), then one Guix build of the winner.</li>
 </ol>
 
+<h2 id=implemented>Implemented and measured, 8 December</h2>
+<p>T366 · W512 and W522 built all four changes on guix-builder. Every time below is the Guix build log's <code>phase `build' succeeded after</code> line for the real <code>linux-asahi</code> derivation. Unpack, configure and install add 1–1.5 min to each.</p>
+<div class=table><table>
+<tr><th>Build</th><th>Before</th><th>After</th></tr>
+<tr><td>Clean kernel build</td><td>5442 s, <b>91 min</b> (median of 5, 6–7 Dec)</td><td>2065 s, <b>34.4 min</b> (drv 2jpdhxkk, ended 14:04) <span class='tag measured'>measured</span></td></tr>
+<tr><td>One-line option change (<code>CONFIG_NET_SCH_CAKE=m</code> → not set)</td><td>A full rebuild, <b>91 min</b></td><td>Still a full rebuild of the smaller kernel: 2111 s, <b>35.2 min</b> (drv 0hd7v8h0, ended 17:11) <span class='tag measured'>measured</span></td></tr>
+<tr><td>Comment or blank-line edit in kernel.config</td><td>A full rebuild, <b>91 min</b></td><td><b>No rebuild.</b> The derivation is identical, and an option change does change it <span class='tag measured'>measured</span></td></tr>
+<tr><td>vkms change</td><td>A full rebuild, <b>91 min</b></td><td><b>5.2 s</b> (linux-asahi-vkms) <span class='tag measured'>measured</span></td></tr>
+<tr><td>Steps 1–3 only, untrimmed config (stage A)</td><td>—</td><td>4135 s, 68.9 min (drv c47f2sv6) <span class='tag measured'>measured</span></td></tr>
+</table></div>
+<ul>
+<li><b>Strip.</b> <code>modules/engstrand/asahi/kernel.scm</code> embeds only the option lines of kernel.config (<code>CONFIG_…</code> and <code>…is not set</code>). The configure phase checks that those options survive <code>make guix_defconfig</code>, not every line of arm64 defconfig. This lets one <code>is not set</code> line drop a whole area, and it removed the old block of Kconfig dependency fixes.</li>
+<li><b>Load limit.</b> <code>"-l"</code> is appended to the make flags and cancels gnu-build-system's <code>--max-load=4</code>. With the untrimmed config this alone took the clean build from 91 to 69 min.</li>
+<li><b>vkms.</b> New package <code>linux-asahi-vkms</code> (linux-module-build-system, built from the kernel source's <code>drivers/gpu/drm/vkms</code>). It sits next to linux-asahi-ane in <code>kernel-loadable-modules</code>. The system's module database lists <code>updates/vkms.ko.zst</code> and <code>updates/ane.ko.zst</code>. vermagic matches the kernel, and the <code>enable_overlay</code>, <code>enable_cursor</code> and <code>enable_writeback</code> parameters used by the vkms.* kernel arguments (T361) are present.</li>
+<li><b>Trim.</b> This is the list you approved, with no additions: 51 other SoC families, TV, radio and IR, SoC and server NICs, other Wi-Fi vendors, DSA, CAN, WWAN, MTD, FPGA, CoreSight, ChromeOS and other vendors' GPUs. It goes from 1765 to 710 <code>=m</code> options and builds 713 <code>.ko</code> files instead of 1926. All 115 modules loaded on the laptop today are in the trimmed kernel, in vkms or in ane.</li>
+<li><b>System.</b> <code>guix system build --max-jobs=0</code> on guix-builder built the kernel, its graft, vkms, ane, the module database, the initrd and boot. Only segel failed, with the Zig errors T372 is fixing, so the system generation cannot be built until T372 lands.</li>
+</ul>
+
+<h2 id=boot-test>Boot test, with rollback</h2>
+<div class='card warn'>
+<p>This needs you at the laptop. Your current generation, <b>#137</b> (7.3.7, untrimmed, built 6 Dec), stays in the GRUB menu as the way back. T367's <code>make gc</code> has already removed the stale #90–#109 entries, so every entry in the menu boots. <code>guix system roll-back</code> is still broken (T367), so roll back from the GRUB menu, not from the command line.</p>
+</div>
+<ol>
+<li><b>Wait for T372</b> (segel's build fix). Until it lands, <code>make switch</code> fails at segel without changing anything.</li>
+<li><code>cd /home/engstrand/guix &amp;&amp; make switch</code>. The kernel, vkms and module database are already in the laptop's store, so only segel and the profile get built. Afterwards, <code>ls -l /var/guix/profiles/system</code> should point to <code>system-138-link</code>.</li>
+<li>Check the menu before rebooting: <code>grep -n 'menuentry' /boot/grub/grub.cfg | head -3</code> should show <b>#138</b> first and <b>#137</b> as the first entry under "GNU system, old configurations...". Don't reboot if #137 is missing.</li>
+<li>Reboot. GRUB waits 5 s and then boots #138.</li>
+<li>After login, check:
+<ul>
+<li><code>uname -r</code> prints <code>7.3.7-asahi</code>, and <code>zcat /proc/config.gz | grep -c '=m'</code> prints about 710 (1765 before).</li>
+<li><code>bb desktop/build/asahi/check-kernel.bb</code> passes now that the booted kernel matches.</li>
+<li>Wi-Fi, keyboard and trackpad, keyboard backlight, screen brightness, the webcam, speakers and headphones (<code>bb desktop/bin/audio-check</code>), suspend and resume with the lid, and charging.</li>
+<li>Each USB-C device you use: storage, the dock or display, USB Ethernet and USB audio.</li>
+<li>ANE: <code>bb desktop/build/ane/check-system.bb</code>.</li>
+<li>vkms (T361): <code>sudo modprobe vkms &amp;&amp; ls /sys/class/drm | grep card</code> shows a new card. <code>cat /sys/module/vkms/parameters/enable_overlay</code> prints <code>Y</code>. Then <code>sudo modprobe -r vkms</code>.</li>
+</ul></li>
+<li><b>If it doesn't boot, or something above is missing:</b> hold the power button to turn off and power on again. In GRUB, press an arrow key within 5 s, choose "GNU system, old configurations..." and then <b>"GNU with Linux-Asahi 7.3.7-1 (#137, 2026-12-06 23:53)"</b>. That is today's system, unchanged. Tell the thread what was missing, so the missing driver goes back into kernel.config as one line. Until a fixed #139 is switched to, #138 stays the default, so pick #137 again on each boot.</li>
+</ol>
+
 <h2>Evidence</h2>
 <ul>
 <li>Bench scripts and raw output on guix-builder: /root/kbench/run.sh, /root/kbench/run2.sh, /root/kbench/watch.sh, /root/kbench/res/results, /root/kbench/res/*.out, /root/kbench/res/e1_ccache.txt and e3_ccache.txt, /root/kbench/pauses.log, and the generated config /root/kbench/config-8ywy.</li>
 <li>Guix build logs: /var/log/guix/drvs/{mk,41,j1,9h,8y}/…-linux-asahi-7.3.7-1.drv.gz on guix-builder.</li>
 <li>Recipe: /home/engstrand/guix/modules/engstrand/asahi/kernel.scm. Config fragment: /home/engstrand/guix/modules/engstrand/asahi/kernel.config. Daemon options: /home/engstrand/guix/modules/engstrand/system/builder.scm line 172.</li>
 <li>Copies of the results are in /home/engstrand/.local/state/bbh/workflows/20261207-215809-362-investigation/evidence.</li>
+<li>Implementation timings and checks: /home/engstrand/.local/state/varv/workflows/20261208-163232-789-change/evidence/timings.txt; logs /var/log/guix/drvs/{c4,2j,0h,8x}/…-linux-asahi*-7.3.7-1.drv.gz on guix-builder.</li>
 </ul>
 
 </main></body></html>
