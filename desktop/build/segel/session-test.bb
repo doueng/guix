@@ -81,6 +81,22 @@
         (check "crashes restart segel, and the third in a minute ends the session as it did"
                (and (= 139 (:exit r)) (= ["crasher first" "crasher crash" "crasher crash"] (starts))) (pr-str (:exit r) (starts)))
         (check "session.log says segel crashed and starts again" (str/includes? (session-log dir) "segel crashed: starting ") (session-log dir)))
+      ;; A new build that fails before it is healthy: the old one comes back.
+      (doseq [[what body] [["crashes" "kill -SEGV $$"] ["exits 1" "exit 1"]]]
+        (fs/delete-if-exists (str dir "/starts.txt"))
+        (let [old (stand-in "old" "if [ -z \"$SEGEL_RESTARTED\" ]; then sleep 1.3; exit 75; fi; exit 0")
+              new (stand-in "new" body)
+              r @(wrap-env {"SEGEL_RESTART_BIN" new "SEGEL_SESSION_HEALTH_S" "1"} old)]
+          (check (str "a new segel that " what " at start: the old one runs again, the login stays")
+                 (and (= 0 (:exit r)) (= ["old first" "new upgrade" "old crash"] (starts))) (pr-str (:exit r) (starts)))
+          (check "session.log says it rolled back" (str/includes? (session-log dir) "rolling back to ") (session-log dir))))
+      ;; The reviewer's case: the old segel restarts at once, the new one segfaults.
+      (fs/delete-if-exists (str dir "/starts.txt"))
+      (let [old (stand-in "old" "if [ -z \"$SEGEL_RESTARTED\" ]; then exit 75; fi; exit 0")
+            new (stand-in "new" "kill -SEGV $$")
+            r @(wrap-env {"SEGEL_RESTART_BIN" new} old)]
+        (check "a segel that served segel restart counts as good: a crashing new one falls back to it"
+               (and (= 0 (:exit r)) (= ["old first" "new upgrade" "old crash"] (starts))) (pr-str (:exit r) (starts))))
       ;; Ending the session never restarts segel.
       (let [w (wrap-env {} sleep-bin "30")
             child (wait-for #(first (children (.pid (:proc w)))) 5000)

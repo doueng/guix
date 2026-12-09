@@ -16,7 +16,10 @@
 ;; - SEGEL exits 75 (`segel restart`): segel starts again, from the newest
 ;;   segel, so a new build takes over without a re-login;
 ;; - SEGEL dies of a signal the wrapper did not pass on (a crash): segel
-;;   starts again, until the third crash within a minute ends the session.
+;;   starts again, until the third crash within a minute ends the session;
+;; - a new segel that crashes or fails within $SEGEL_SESSION_HEALTH_S (10)
+;;   seconds of starting: the last segel that ran that long starts instead,
+;;   so a broken build never logs you out.
 ;; The newest segel is $SEGEL_RESTART_BIN, else the system profile's, else
 ;; SEGEL; the restarted one gets SEGEL_RESTARTED=upgrade or crash, which it
 ;; shows. SEGEL_SESSION_RESTARTS=0 turns restarts off.
@@ -137,31 +140,48 @@
           (begin (usleep 100000) (wait))
           (cdr r)))))
 
-(let run ((bin segel) (crashes '()))
+(define health-seconds
+  (or (and=> (getenv "SEGEL_SESSION_HEALTH_S") string->number) 10))
+
+;; A binary by its store file, so the profile's link after a switch is not
+;; taken for the build that ran before it.
+(define (real bin) (or (false-if-exception (canonicalize-path bin)) bin))
+
+;; good: the last segel that ran health-seconds, the one to fall back to.
+(let run ((bin (real segel)) (good #f) (crashes '()))
   (let* ((started (current-time))
          (p (spawn! bin))
          (_ (set! pid p))
          (status (wait-child p))
          (now (current-time))
-         (recent (filter (lambda (t) (> t (- now crash-window))) crashes)))
-    (cond ((status:exit-val status)
-           => (lambda (code)
-                (note "segel " (number->string p) " exited with status " (number->string code))
-                (if (and restarts? (not stopping) (= code restart-status))
-                    (let ((next (newest-segel)))
-                      (note "segel asked to restart: starting " next)
-                      (setenv "SEGEL_RESTARTED" "upgrade")
-                      (run next recent))
-                    (primitive-exit code))))
-          (else
-           (let ((sig (status:term-sig status))
-                 (core? (not (zero? (logand status #x80)))))
-             (note "segel " (number->string p) " killed by " (signal-name sig)
-                   (if core? ", core dumped" ", no core"))
-             (keep-core! cwd started p)
-             (if (and restarts? (not stopping) (< (length recent) (- crashes-max 1)))
-                 (let ((next (newest-segel)))
-                   (note "segel crashed: starting " next " (crash " (number->string (+ 1 (length recent))) " within a minute; the " (number->string crashes-max) "rd ends the session)")
-                   (setenv "SEGEL_RESTARTED" "crash")
-                   (run next (cons now recent)))
-                 (primitive-exit (+ 128 sig))))))))
+         (healthy? (>= (- now started) health-seconds))
+         (code (status:exit-val status))
+         ;; Healthy, or it just served `segel restart`: it works.
+         (good (if (or healthy? (eqv? code restart-status)) bin good))
+         (recent (filter (lambda (t) (> t (- now crash-window))) crashes))
+         (sig (status:term-sig status)))
+    (if code
+        (note "segel " (number->string p) " exited with status " (number->string code))
+        (let ((core? (not (zero? (logand status #x80)))))
+          (note "segel " (number->string p) " killed by " (signal-name sig)
+                (if core? ", core dumped" ", no core"))
+          (keep-core! cwd started p)))
+    (cond ((or (not restarts?) stopping (and code (zero? code)))
+           (primitive-exit (or code (+ 128 sig))))
+          ((and code (= code restart-status))
+           (let ((next (real (newest-segel))))
+             (note "segel asked to restart: starting " next)
+             (setenv "SEGEL_RESTARTED" "upgrade")
+             (run next good recent)))
+          ;; A new build that fails before it was healthy: back to the last good one.
+          ((and good (not healthy?) (not (equal? bin good)))
+           (note "segel " bin " failed within " (number->string health-seconds)
+                 " s: rolling back to " good)
+           (setenv "SEGEL_RESTARTED" "crash")
+           (run good good (cons now recent)))
+          ((and (not code) (< (length recent) (- crashes-max 1)))
+           (let ((next (real (newest-segel))))
+             (note "segel crashed: starting " next " (crash " (number->string (+ 1 (length recent))) " within a minute; the " (number->string crashes-max) "rd ends the session)")
+             (setenv "SEGEL_RESTARTED" "crash")
+             (run next good (cons now recent))))
+          (else (primitive-exit (or code (+ 128 sig)))))))
