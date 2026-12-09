@@ -30,12 +30,9 @@
    #:home-services
    (list (service home-bash-service-type
                   (home-bash-configuration
-                   ;; Rex resumes a pane's program (OSC 7577, T234) through
-                   ;; the login shell, bash, which then finds the launchers
-                   ;; there, such as varv, jjui and rex-ssh.
                    ;; A Rex tab that names no shell, as the phone app's do,
                    ;; runs this login bash, which starts skal (T328).
+                   ;; ~/.local/bin is on PATH from the session env
+                   ;; (features/dotfiles.scm), which ~/.profile sets first.
                    (bash-profile
-                    (list (plain-file "local-bin.sh"
-                                      "export PATH=\"$HOME/.local/bin:$PATH\"\n")
-                          (package-asset "desktop/build/home/rex-skal.bash_profile"))))))))
+                    (list (package-asset "desktop/build/home/rex-skal.bash_profile"))))))))

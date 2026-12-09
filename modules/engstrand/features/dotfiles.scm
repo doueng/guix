@@ -7,7 +7,12 @@
 
 (define %home-environment-service
   (simple-service 'familiar-environment home-environment-variables-service-type
-    `(;; Tern (features/editor.scm), for git, jj, sudoedit and the rest.
+    `(;; desktop/bin's scripts, which desktop/stow-home links into
+      ;; ~/.local/bin, for the whole session: greetd sources ~/.profile, so
+      ;; segel, Home Shepherd, Rex and the skal in each tab inherit it, not
+      ;; only login bash (T376). desktop/build/home/session-path-test.bb checks it.
+      ("PATH" . "$HOME/.local/bin:$PATH")
+      ;; Tern (features/editor.scm), for git, jj, sudoedit and the rest.
       ("EDITOR" . "tern") ("VISUAL" . "tern")
       ("CC" . "gcc")
       ("COLORTERM" . "truecolor")

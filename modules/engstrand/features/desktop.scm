@@ -53,7 +53,7 @@
                "font-inter"
                "adwaita-icon-theme"))))
 
-;; Full path: the session's PATH lacks ~/.local/bin and reconfigure evaluates this as root.
+;; Full path: reconfigure evaluates this as root, so $HOME would not be the user's.
 ;; Hand-written because xdg-desktop-entry would spell MimeType as Mimetype.
 (define %oilfm-desktop-file
   (plain-file "oilfm.desktop"

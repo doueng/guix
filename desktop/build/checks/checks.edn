@@ -60,6 +60,14 @@
    ;; skal's jjws leaves the default workspace out and removes the rest (T362).
    :paths ["desktop/configs/skal/init.clj" "desktop/build/home/skal-jjws-test.bb"]
    :checks ["bb desktop/build/home/skal-jjws-test.bb"]}
+  {:name "session path"
+   ;; desktop/bin's scripts, through ~/.local/bin on Home's session PATH, run
+   ;; from a new skal in a Rex tab, and skal caches no missing command (T376).
+   ;; The installed Home, or GUIX_HOME_DIR's; needs make home.
+   :paths ["modules/engstrand/features/dotfiles.scm" "modules/engstrand/features/shell.scm"
+           "desktop/build/home/session-path-test.bb"]
+   :checks ["make lint"]
+   :slow ["bb desktop/build/home/session-path-test.bb"]}
   {:name "rex skal"
    ;; A Rex tab that names no shell (the phone app, rex new, rex api) starts
    ;; the login bash, whose profile runs skal (T328).

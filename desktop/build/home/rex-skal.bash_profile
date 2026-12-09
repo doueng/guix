@@ -1,5 +1,5 @@
 # skal in every Rex tab (T328). modules/engstrand/features/shell.scm adds this
-# to ~/.bash_profile, after PATH is set; desktop/build/home/rex-skal-test.bb and
+# to ~/.bash_profile, after ~/.profile sets PATH; desktop/build/home/rex-skal-test.bb and
 # desktop/build/brygga's bb verify:shell test it.
 #
 # A Rex tab that names no shell starts the account's login shell, bash: Rex
