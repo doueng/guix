@@ -168,8 +168,13 @@
 ;;   jjws rm [-a]  pick in fzf (Tab marks several, the preview is its log and
 ;;                 diff stat), then jj workspace forget each and delete its
 ;;                 folder; returns what it removed.
-;; The default workspace and the main checkout are left out: they can never be
-;; removed. :keep says why a row is never removed: a running varv Worker owns
+;;   jjws plan NAME       what jjws rm NAME would do, as one tab-separated line:
+;;                        keep, delete, forget or ask, then why (T380, for jjui's X).
+;;   jjws rm NAME [delete|forget|safe]  removes NAME, the answer settling an
+;;                        ask (safe skips it; fzf asks without one); prints
+;;                        removed, then why.
+;; The default workspace, the main checkout and the workspace you are in are
+;; never removed. :keep says why a row is never removed: a running varv Worker owns
 ;; it (from varv super's threads and its dry-run sweep!; when varv super does
 ;; not answer, every varv workspace is kept). A folder goes without asking only under a varv workspaces dir or /tmp
 ;; and when its working copy is empty or described; otherwise fzf asks.
@@ -232,7 +237,7 @@
   (str "name ++ \"\\t\" ++ root ++ \"\\t\" ++ target.change_id().short(8) ++ \"\\t\" ++ target.empty()"
        " ++ \"\\t\" ++ target.committer().timestamp().format(\"%s\") ++ \"\\t\" ++ target.description().first_line() ++ \"\\n\""))
 
-(defn- keep-why [{:keys [name path]} main live]
+(defn- keep-why [{:keys [name path]} main here live]
   (let [p (canon path)
         base (str (fs/file-name p))
         varv-dir (some #(under? p (canon %)) (varv-ws-dirs))
@@ -241,6 +246,7 @@
     ;; Default and main checkout are filtered from the listing; kept here as a safety net.
     (cond (= "default" name) ["default workspace" nil]
           (= p main) ["main checkout" nil]
+          (= p here) ["the workspace you are in" nil]
           (and (nil? live) (or varv-dir (re-find #"^T\d+-\d+" base))) ["varv super did not answer" nil]
           worker [(str "live Worker " worker) worker]
           (and varv-dir (fs/directory? p) (not ((:orphans live) p))) ["varv keeps it" nil])))
@@ -249,14 +255,15 @@
   "The jj workspaces of repos (main checkouts) as rows, without each repo's
   default workspace or main checkout."
   [repos]
-  (let [live (varv-live)]
+  (let [live (varv-live)
+        here (some-> (jj! (cwd) "--ignore-working-copy" "root") :out str/trim not-empty canon)]
     (vec (for [repo repos
                :let [r (jj! repo "--ignore-working-copy" "workspace" "list" "-T" ws-template)]
                :when (zero? (:exit r))
                line (str/split-lines (:out r))
                :let [[name path change empty secs desc] (str/split line #"\t" 6)]
                :when (not (or (= "default" name) (= (canon path) repo)))
-               :let [[why worker] (keep-why {:name name :path path} repo live)]]
+               :let [[why worker] (keep-why {:name name :path path} repo here live)]]
            (array-map :name name :worker worker :keep why :exists (fs/directory? path)
                       :empty (= "true" empty) :change change :desc (or desc "")
                       :modified (java.time.Instant/ofEpochSecond (parse-long secs))
@@ -288,30 +295,63 @@
       (let [[e d] (str/split (:out r) #"\t" 2)]
         {:empty (= "true" e) :described (not (str/blank? d))}))))
 
-(defn- remove-unkept! [row name path repo exists]
-  (let [p (canon path)
-        st (when exists (wc-state p))
-        safe-dir (or (some #(under? p (canon %)) (varv-ws-dirs)) (under? p (canon "/tmp")) (under? p "/tmp"))
-        clean (and st (or (:empty st) (:described st)))
-        why (cond (nil? st) "jj could not snapshot it"
-                  (not clean) "unsaved, undescribed changes"
-                  :else "outside varv's workspaces and /tmp")
-        choice (cond (not exists) :forget
-                     (and safe-dir clean) :delete
-                     :else (case (ask! (str name " (" path "): " why)
-                                       ["skip" "forget, keep the folder" "forget and delete the folder"])
-                             "forget and delete the folder" :delete
-                             "forget, keep the folder" :forget
-                             :skip))]
-    (cond (= :skip choice) (row :no (str "skipped: " why))
+(defn- decide
+  "What removing the workspace row may do, snapshotting its working copy first:
+  {:keep why}, {:act :forget|:delete :why why} or {:ask why}."
+  [{:keys [path keep exists]}]
+  (if keep
+    {:keep keep}
+    (let [p (canon path)
+          st (when exists (wc-state p))
+          safe-dir (or (some #(under? p (canon %)) (varv-ws-dirs)) (under? p (canon "/tmp")) (under? p "/tmp"))
+          clean (and st (or (:empty st) (:described st)))]
+      (cond (not exists) {:act :forget :why "folder was gone"}
+            (and safe-dir clean) {:act :delete}
+            :else {:ask (cond (nil? st) "jj could not snapshot it"
+                              (not clean) "unsaved, undescribed changes"
+                              :else "outside varv's workspaces and /tmp")}))))
+
+(def ^:private answers
+  "The answers to an {:ask} decision, in the order they are offered."
+  [["skip" nil] ["forget, keep the folder" :forget] ["forget and delete the folder" :delete]])
+
+(defn- settle
+  "decision with an {:ask} resolved by answer (:forget, :delete or nil to skip)."
+  [decision answer]
+  (if-let [why (:ask decision)]
+    (case answer
+      :delete {:act :delete :why why}
+      :forget {:act :forget :why "folder kept"}
+      {:skip why})
+    decision))
+
+(defn- apply-decision! [{:keys [name path repo]} {:keys [keep skip act why]}]
+  (let [row #(array-map :name name :removed %1 :why %2 :path path)]
+    (cond keep (row :no keep)
+          skip (row :no (str "skipped: " skip))
           :else (let [f (jj! repo "--ignore-working-copy" "workspace" "forget" name)]
                   (cond (not (zero? (:exit f))) (row :no (str/trim (:err f)))
-                        (= :delete choice) (do (fs/delete-tree p) (row :forgot+deleted (when-not (and safe-dir clean) why)))
-                        :else (row :forgot (if exists "folder kept" "folder was gone")))))))
+                        (= :delete act) (do (fs/delete-tree (canon path)) (row :forgot+deleted why))
+                        :else (row :forgot why))))))
 
-(defn- remove-ws! [{:keys [name path repo keep exists]}]
-  (let [row #(array-map :name name :removed %1 :why %2 :path path)]
-    (if keep (row :no keep) (remove-unkept! row name path repo exists))))
+(defn- remove-ws!
+  "Removes the workspace row. An {:ask} decision takes answer (:forget or
+  :delete), else asks in fzf."
+  ([ws] (remove-ws! ws nil))
+  ([{:keys [name path] :as ws} answer]
+   (let [d (decide ws)
+         ask #(get (into {} answers) (ask! (str name " (" path "): " %) (map first answers)))]
+     (apply-decision! ws (settle d (when-let [why (:ask d)] (or answer (ask why))))))))
+
+(defn- jjws-named
+  "This repo's workspace row called name, or a {:keep} row when it is the
+  default workspace, the main checkout or not a workspace."
+  [name]
+  (let [repo (first (jjws-repos false))]
+    (or (some #(when (= name (:name %)) %) (jj-workspaces [repo]))
+        {:name name :repo repo :path "" :keep (str "not a removable workspace of " repo)})))
+
+(defn- tsv [& cols] (str/join "\t" (map #(if (keyword? %) (clojure.core/name %) (str %)) cols)))
 
 (defn- jjws-pick [rows]
   (let [cols (for [{:keys [name worker keep exists empty change desc modified path repo]} rows]
@@ -333,10 +373,15 @@
 
 (defcmd "jjws" (fn [& args]
                  (let [all? (some #{"-a" "--all"} args)
-                       rows (jj-workspaces (jjws-repos all?))]
-                   (if (some #{"rm"} args)
-                     (mapv remove-ws! (jjws-pick rows))
-                     rows))))
+                       [sub ws answer] (remove #{"-a" "--all"} args)]
+                   (cond (and (= "plan" sub) ws)
+                         (let [{:keys [keep act why ask]} (decide (jjws-named ws))]
+                           (cond keep (tsv :keep keep) act (tsv act why) :else (tsv :ask ask)))
+                         (and (= "rm" sub) ws)
+                         (let [{:keys [removed why]} (remove-ws! (jjws-named ws) ({"forget" :forget "delete" :delete "safe" :skip} answer))]
+                           (tsv removed why))
+                         (= "rm" sub) (mapv remove-ws! (jjws-pick (jj-workspaces (jjws-repos all?))))
+                         :else (jj-workspaces (jjws-repos all?))))))
 
 ;; repos (T365): the guix checkout and the Zig projects, each with how clean
 ;; its trunk is, in the one jj tab (Cmd+G). repos opens segel's picker and

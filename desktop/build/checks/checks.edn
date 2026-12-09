@@ -60,6 +60,12 @@
    ;; skal's jjws leaves the default workspace out and removes the rest (T362).
    :paths ["desktop/configs/skal/init.clj" "desktop/build/home/skal-jjws-test.bb"]
    :checks ["bb desktop/build/home/skal-jjws-test.bb"]}
+  ;; jjui's workspace marks and X (T380): ⌂ name from jj's templates.log, and X
+  ;; removing the selected change's workspace through jjws, in a throwaway Rex pane.
+  {:name "jjui workspaces"
+   :paths ["desktop/configs/jjui/**" "desktop/configs/jj/config.toml" "desktop/configs/skal/init.clj"
+           "desktop/build/home/jjui-workspaces-test.bb"]
+   :checks ["bb desktop/build/home/jjui-workspaces-test.bb"]}
   {:name "session path"
    ;; desktop/bin's scripts, through ~/.local/bin on Home's session PATH, run
    ;; from a new skal in a Rex tab, and skal caches no missing command (T376).

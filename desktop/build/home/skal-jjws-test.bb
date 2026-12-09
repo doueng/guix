@@ -24,7 +24,7 @@
 
 (defn check [what ok] (println (if ok "ok  " "FAIL") what) (when-not ok (swap! failures inc)))
 
-(defn skal [cmd & [env]] (run repo (merge {"XDG_CONFIG_HOME" cfg} env) "skal" "-c" cmd))
+(defn skal [cmd & [env dir]] (run (or dir repo) (merge {"XDG_CONFIG_HOME" cfg} env) "skal" "-c" cmd))
 
 (defn ws-names [] (set (map #(first (str/split % #":")) (str/split-lines (run repo {} "jj" "workspace" "list")))))
 
@@ -34,6 +34,22 @@
   (run tmp {} "jj" "git" "init" "repo")
   (run repo {} "jj" "workspace" "add" "../ws1")
   (run repo {} "jj" "workspace" "add" "../ws2")
+  ;; jjws plan NAME and jjws rm NAME ANSWER, which jjui's X drives (T380).
+  (run repo {} "jj" "workspace" "add" "../ws3")
+  (run repo {} "jj" "workspace" "add" "../ws4")
+  (spit (str tmp "/ws3/work.txt") "unsaved")
+  (check "plan keeps the default workspace" (str/starts-with? (skal "jjws plan default") "keep	"))
+  (check "plan keeps the workspace you are in"
+         (= "keep	the workspace you are in" (str/trim (skal "jjws plan ws1" {} (str tmp "/ws1")))))
+  (check "plan asks before unsaved, undescribed work" (= "ask	unsaved, undescribed changes" (str/trim (skal "jjws plan ws3"))))
+  (check "rm ws3 safe skips unsaved, undescribed work"
+         (= "no	skipped: unsaved, undescribed changes" (str/trim (skal "jjws rm ws3 safe"))))
+  (check "rm ws3 forget keeps its folder"
+         (and (= "forgot	folder kept" (str/trim (skal "jjws rm ws3 forget"))) (fs/exists? (str tmp "/ws3/work.txt"))))
+  (check "plan deletes a clean workspace under /tmp" (= "delete" (str/trim (skal "jjws plan ws4"))))
+  (check "rm ws4 delete deletes its folder"
+         (and (= "forgot+deleted" (str/trim (skal "jjws rm ws4 delete"))) (not (fs/exists? (str tmp "/ws4")))))
+  (check "rm default removes nothing" (str/starts-with? (skal "jjws rm default delete") "no	"))
   (let [listed (skal "jjws")]
     (check "jjws lists ws1 and ws2" (and (re-find #"\bws1\b" listed) (re-find #"\bws2\b" listed)))
     (check "jjws leaves the default workspace out" (not (re-find #"\bdefault\b" listed))))

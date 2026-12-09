@@ -13,7 +13,8 @@ diff-editor = ":builtin"
 merge-editor = ":builtin"
 
 [templates]
-log = 'separate(" ", change_id.shortest(8), committer.timestamp().local().format("%Y-%m-%d"), if(local_bookmarks, "[" ++ local_bookmarks.map(|b| b.name()).join(",") ++ "]", ""), description.first_line())'
+# ⌂ name marks the working copy of each other workspace (T380; jjui shows it too).
+log = 'separate(" ", change_id.shortest(8), working_copies.filter(|w| w.name() != "default").map(|w| label("working_copies", "⌂ " ++ w.name())).join(" "), committer.timestamp().local().format("%Y-%m-%d"), if(local_bookmarks, "[" ++ local_bookmarks.map(|b| b.name()).join(",") ++ "]", ""), description.first_line())'
 
 [colors]
 "muted" = { fg = "black" }
