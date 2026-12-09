@@ -12,6 +12,15 @@
 ;; $XDG_STATE_HOME/segel/core-TIME-PID, keeping the newest three. SIGTERM, SIGHUP
 ;; and SIGINT go on to SEGEL, and the wrapper exits as SEGEL did.
 ;;
+;; Except that the login outlives segel (T391, segel's docs/upgrade.html):
+;; - SEGEL exits 75 (`segel restart`): segel starts again, from the newest
+;;   segel, so a new build takes over without a re-login;
+;; - SEGEL dies of a signal the wrapper did not pass on (a crash): segel
+;;   starts again, until the third crash within a minute ends the session.
+;; The newest segel is $SEGEL_RESTART_BIN, else the system profile's, else
+;; SEGEL; the restarted one gets SEGEL_RESTARTED=upgrade or crash, which it
+;; shows. SEGEL_SESSION_RESTARTS=0 turns restarts off.
+;;
 ;; modules/engstrand/packages/segel.scm points segel.desktop at it;
 ;; desktop/build/segel/session-test.bb tests it.
 
@@ -74,47 +83,85 @@
         (prune-cores!)
         (note "core saved: " dest " (binary " segel ")")))))
 
+(define restart-status 75)
+(define crash-window 60)
+(define crashes-max 3)
+(define restarts?
+  (not (equal? (getenv "SEGEL_SESSION_RESTARTS") "0")))
+
+;; The segel to start again: a build newer than the one this login began with.
+(define (newest-segel)
+  (let ((system "/run/current-system/profile/bin/segel"))
+    (cond ((getenv "SEGEL_RESTART_BIN") => identity)
+          ((file-exists? system) system)
+          (else segel))))
+
 (call-with-values (lambda () (getrlimit 'core))
   (lambda (soft hard) (false-if-exception (setrlimit 'core hard hard))))
 
 (define cwd (getcwd))
-(define started (current-time))
-(note "start " (string-join args " ") " (pid " (number->string (getpid)) ", cwd " cwd ")")
+(define child-args (cdr args))
+(define pid #f)
+;; Set when the wrapper passes a signal on: the session is ending.
+(define stopping #f)
 
-(define pid (primitive-fork))
-(when (zero? pid)
-  (catch #t
-    (lambda ()
-      (let ((port (open-file log-file "a")))
-        (dup2 (fileno port) 1)
-        (dup2 (fileno port) 2))
-      (apply execl segel args))
-    (lambda err
-      (false-if-exception (note "could not run " segel ": " (object->string err)))
-      (primitive-_exit 127))))
-
-(for-each (lambda (sig) (sigaction sig (lambda (s) (false-if-exception (kill pid s)))))
+(for-each (lambda (sig)
+            (sigaction sig (lambda (s)
+                             (set! stopping #t)
+                             (when pid (false-if-exception (kill pid s))))))
           (list SIGTERM SIGHUP SIGINT))
+
+(define (spawn! bin)
+  (note "start " bin " " (string-join child-args " ") " (pid " (number->string (getpid)) ", cwd " cwd ")")
+  (let ((p (primitive-fork)))
+    (when (zero? p)
+      (catch #t
+        (lambda ()
+          (let ((port (open-file log-file "a")))
+            (dup2 (fileno port) 1)
+            (dup2 (fileno port) 2))
+          (apply execl bin bin child-args))
+        (lambda err
+          (false-if-exception (note "could not run " bin ": " (object->string err)))
+          (primitive-_exit 127))))
+    p))
 
 ;; Poll: Guile runs a signal handler only between expressions, never while
 ;; a blocking waitpid holds the thread.
-(define status
+(define (wait-child p)
   (let wait ()
     (let ((r (catch 'system-error
-               (lambda () (waitpid pid WNOHANG))
+               (lambda () (waitpid p WNOHANG))
                (lambda e (if (= EINTR (system-error-errno e)) '(0 . 0) (apply throw e))))))
       (if (zero? (car r))
           (begin (usleep 100000) (wait))
           (cdr r)))))
 
-(cond ((status:exit-val status)
-       => (lambda (code)
-            (note "segel " (number->string pid) " exited with status " (number->string code))
-            (primitive-exit code)))
-      (else
-       (let ((sig (status:term-sig status))
-             (core? (not (zero? (logand status #x80)))))
-         (note "segel " (number->string pid) " killed by " (signal-name sig)
-               (if core? ", core dumped" ", no core"))
-         (keep-core! cwd started pid)
-         (primitive-exit (+ 128 sig)))))
+(let run ((bin segel) (crashes '()))
+  (let* ((started (current-time))
+         (p (spawn! bin))
+         (_ (set! pid p))
+         (status (wait-child p))
+         (now (current-time))
+         (recent (filter (lambda (t) (> t (- now crash-window))) crashes)))
+    (cond ((status:exit-val status)
+           => (lambda (code)
+                (note "segel " (number->string p) " exited with status " (number->string code))
+                (if (and restarts? (not stopping) (= code restart-status))
+                    (let ((next (newest-segel)))
+                      (note "segel asked to restart: starting " next)
+                      (setenv "SEGEL_RESTARTED" "upgrade")
+                      (run next recent))
+                    (primitive-exit code))))
+          (else
+           (let ((sig (status:term-sig status))
+                 (core? (not (zero? (logand status #x80)))))
+             (note "segel " (number->string p) " killed by " (signal-name sig)
+                   (if core? ", core dumped" ", no core"))
+             (keep-core! cwd started p)
+             (if (and restarts? (not stopping) (< (length recent) (- crashes-max 1)))
+                 (let ((next (newest-segel)))
+                   (note "segel crashed: starting " next " (crash " (number->string (+ 1 (length recent))) " within a minute; the " (number->string crashes-max) "rd ends the session)")
+                   (setenv "SEGEL_RESTARTED" "crash")
+                   (run next (cons now recent)))
+                 (primitive-exit (+ 128 sig))))))))

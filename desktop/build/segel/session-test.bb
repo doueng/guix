@@ -38,10 +38,19 @@
 
 (defn unit []
   (let [dir (str (fs/create-temp-dir {:prefix "segel-session-test-"}))
-        wrap (fn [& args]
-               (p/process (concat ["guile" "--no-auto-compile" script] args)
-                          {:dir dir :extra-env {"XDG_STATE_HOME" (str dir "/state")}
-                           :out :string :err :string}))
+        wrap-env (fn [env & args]
+                   (p/process (concat ["guile" "--no-auto-compile" script] args)
+                              {:dir dir :extra-env (merge {"XDG_STATE_HOME" (str dir "/state")} env)
+                               :out :string :err :string}))
+        ;; The abort cases below are about a session that ends; restarts have their own.
+        wrap (fn [& args] (apply wrap-env {"SEGEL_SESSION_RESTARTS" "0"} args))
+        ;; A stand-in segel that notes each start in starts.txt, then runs BODY.
+        stand-in (fn [name body]
+                   (let [f (str dir "/" name)]
+                     (spit f (str "#!" (fs/which "sh") "\necho \"" name " ${SEGEL_RESTARTED:-first}\" >> " dir "/starts.txt\n" body "\n"))
+                     (fs/set-posix-file-permissions f "rwxr-xr-x")
+                     f))
+        starts (fn [] (let [f (str dir "/starts.txt")] (if (fs/exists? f) (str/split-lines (slurp f)) [])))
         sh-bin (str (fs/which "sh"))
         sleep-bin (str (fs/which "sleep"))]
     (try
@@ -58,7 +67,22 @@
           (check "session.log names SIGABRT and the core" (str/includes? log "killed by SIGABRT, core dumped") log)
           (check "the core moves to the state directory" (and (= 1 (count (cores dir))) (not (fs/exists? (str dir "/core"))))
                  (pr-str (cores dir)))))
-      (let [w (wrap sleep-bin "30")
+      ;; segel restart: status 75 starts the newest segel, which says why.
+      (let [old (stand-in "old" "exit 75")
+            new (stand-in "new" "exit 0")
+            r @(wrap-env {"SEGEL_RESTART_BIN" new} old)]
+        (check "exit 75 starts the newest segel, as an upgrade; its exit 0 ends the session"
+               (and (= 0 (:exit r)) (= ["old first" "new upgrade"] (starts))) (pr-str (starts) (:err r)))
+        (check "session.log says segel asked to restart" (str/includes? (session-log dir) "segel asked to restart: starting ") (session-log dir)))
+      (fs/delete (str dir "/starts.txt"))
+      ;; A crash starts segel again, until the third within a minute.
+      (let [crasher (stand-in "crasher" "kill -SEGV $$")
+            r @(wrap-env {"SEGEL_RESTART_BIN" crasher} crasher)]
+        (check "crashes restart segel, and the third in a minute ends the session as it did"
+               (and (= 139 (:exit r)) (= ["crasher first" "crasher crash" "crasher crash"] (starts))) (pr-str (:exit r) (starts)))
+        (check "session.log says segel crashed and starts again" (str/includes? (session-log dir) "segel crashed: starting ") (session-log dir)))
+      ;; Ending the session never restarts segel.
+      (let [w (wrap-env {} sleep-bin "30")
             child (wait-for #(first (children (.pid (:proc w)))) 5000)
             t0 (System/currentTimeMillis)]
         (p/sh "kill" "-TERM" (str (.pid (:proc w))))
@@ -95,6 +119,8 @@
                            "SEGEL_SOCKET" (str dir "/segel.sock")
                            "DBUS_SESSION_BUS_ADDRESS" (str "unix:path=" dir "/bus")
                            "SEGEL_NO_AUTOSTART" "1" "SEGEL_LOG" "1"
+                           ;; The abort below ends the session: no restart of the system's segel.
+                           "SEGEL_SESSION_RESTARTS" "0"
                            "XDG_STATE_HOME" (str dir "/state")
                            "CHROME_UNIFIED_ARGS" (str "--user-data-dir=" profile " --no-first-run --no-default-browser-check")
                            ;; chrome-unified would restart the user's document portal when no
