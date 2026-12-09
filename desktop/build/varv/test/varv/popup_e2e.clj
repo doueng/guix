@@ -6,10 +6,11 @@
     bb test:popup-e2e [--keep]
 
   Steps: the popup opens with the box focused, in Insert state; what you
-  type and send with C-n reaches the Router as [popup] text, a notification
-  says so, and the window closes; ESC in Normal state closes it and keeps the
-  draft; the next popup opens with that draft, and RET in Normal state sends
-  it and removes the draft. Then, under segel nested in the same display
+  type and send with C-n reaches the Router as [popup] text and the window
+  closes, with no desktop notification (T382: only a failed send raises
+  one); ESC in Normal state closes it and keeps the draft; the next popup
+  opens with that draft, and RET in Normal state sends it and removes the
+  draft. Then, under segel nested in the same display
   (T336), three Ghostty windows in a Rex tab group with the first focused:
   C-n from the popup leaves focus and the active tab on that first window, not
   on the last one mapped. Then Cmd+Shift+I's path (T353) under the same
@@ -320,7 +321,10 @@
                (type! "-M" "ctrl" "n" "-m" "ctrl")
                (until "[popup] hello from the popup larch in the Router's outbox" (fn [] (said "hello from the popup larch")))
                (closed! w)
-               (until "a sent notification" (fn [] (and (fs/exists? notify-log) (str/includes? (slurp notify-log) "Sent to varv"))) :ms 5000)
+               ;; A notify-send started at the send has had time to log itself.
+               (Thread/sleep 1000)
+               (when (fs/exists? notify-log)
+                 (throw (ex-info "a successful send raised a desktop notification" {:log (slurp notify-log)})))
                (when (fs/exists? draft) (throw (ex-info "a sent message left a draft" {})))))
       (step results "ESC in Normal state closes the popup without sending and keeps the draft"
             #(let [w (open!)]
