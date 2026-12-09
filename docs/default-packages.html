@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Every package in the system and Home profiles and flatpak, with sizes, origins, use and removal tiers.">
+<meta name="varv-doc" content="T379">
+<title>What the Guix system installs, and what can go</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+tr.safe td:last-child, tr.safe td:first-child{} tr.safe{background:#eef8ee} tr.probably{background:#fff6e0} td.n{text-align:right} table{font-size:0.85em}
+</style></head>
+<body><main>
+<h1>What the Guix system installs, and what can go</h1>
+
+<p><b>Goal.</b> Install fewer packages by default and see what is there now. Nothing has changed yet: pick the tiers at the end.</p>
+<h2>The short answer</h2>
+<ul>
+<li>System and Home together keep <b>15.4 GB</b> of store items alive: 6.5 GB for the system, 8.9 GB more for Home. Flatpak adds <b>8.7 GB</b> under /var/lib/flatpak. Btrfs zstd shrinks all of these on disk.</li>
+<li>The default packages are cheap. The 41 packages in <code>%base-packages</code> that nothing else needs cost about 11 MB together. <b>The big costs are four leaks or forgotten installs:</b> pandoc keeps GHC (4.7 GB), IntelliJ and its SDK sit in flatpak (5.6 GB, last opened 11 October), the kernel's Image names the Rust toolchain (947 MB), and the Flatpak locale runtime holds every language (814 MB).</li>
+<li><b>No boot-time or memory gains to expect.</b> Every system service runs and is in use. All non-user processes together take 330 MB of RSS, mostly shepherd, guix and tailscaled. bluetoothd, upowerd and ntpd take 3 to 8 MB each. A profile's size doesn't change boot time.</li>
+</ul>
+<h2>Tiers</h2>
+<table>
+<tr><th>tier</th><th>what</th><th>saves</th><th>risk</th></tr>
+<tr class=safe><td>1 safe</td><td>Drop 6 of Guix's defaults (nano, mg, nvi, info-reader, wireless-tools, dhcpcd) by filtering <code>%base-packages</code> in modules/engstrand/system/asahi.scm. Drop 7 Home dev tools: go, gopls, python-lsp-server, cmake, fennel, fnlfmt and lua.</td><td>478 MB</td><td>None found. History, obs and greps show no use; Tern falls back to ty for Python.</td></tr>
+<tr class=probably><td>2a</td><td>Replace Guix's pandoc with upstream's static arm64 binary (a release-binary package like typst's).</td><td>≈4.6 GB</td><td>view and the CV keep working; Lua filters (cv.lua) still run. The version follows upstream instead of Guix.</td></tr>
+<tr class=probably><td>2b</td><td>Kernel: build with <code>--remap-path-prefix</code> so Image stops naming rust-1.93.0 (its panic strings hold source paths), which also keeps llvm-21.</td><td>947 MB</td><td>Rebuilds the kernel on guix-builder and needs a reboot. Only strings change.</td></tr>
+<tr class=probably><td>2c</td><td>Remove the IntelliJ flatpak and the runtimes that only it uses: Sdk 26.08, openjdk21, Sdk.Locale, GL.default 26.08 and codecs 26.08. You run <code>flatpak uninstall com.jetbrains.IntelliJ-IDEA-Community</code>, then <code>flatpak uninstall --unused</code>.</td><td>≈5.6 GB</td><td>Unused since 2026-10-11, and absent from obs for 14 days. The keybindings config still mentions IntelliJ, and you can reinstall it.</td></tr>
+<tr class=probably><td>2d</td><td>Flatpak locales: <code>flatpak config --set languages en</code>, then <code>flatpak update</code>.</td><td>≈0.8 GB</td><td>Chrome's UI and the runtimes keep English only.</td></tr>
+<tr class=probably><td>2e</td><td>Fonts font-google-noto-sans-cjk and font-inter.</td><td>85 MB</td><td>CJK text on web pages shows as boxes.</td></tr>
+<tr class=probably><td>2f</td><td>The system profile's git and lzip. Home already has the same git.</td><td>0 MB</td><td>Only root's PATH loses git.</td></tr>
+<tr class=keep><td>3 keep</td><td>Everything else: boot, Btrfs, networking (NetworkManager, iwd, tailscale, openssh), sound (asahi-pipewire, alsa, speakersafetyd, lsp-plugins), segel, sway (the greeter's fallback and test-display's compositor), Rex, Tern, varv's tools, Guix, Chrome and man.</td><td></td><td></td></tr>
+</table>
+<p>Taking 1 and 2a to 2f frees about <b>12.5 GB</b>, roughly 0.5 GB from tier 1 alone. The savings are store sizes before compression. Guix's share comes back after <code>guix gc</code> once old generations go.</p>
+<h2>How this was measured</h2>
+<p>Closures come from the store database's reference graph, copied from /var/guix/db. <b>closure MB</b> is everything a package pulls in. <b>only its MB</b> is what nothing else in the system or Home needs, so it is what removal frees. The tier savings remove the whole set at once, across both profiles. <b>history/obs</b> counts matches of its commands in ~/.bash_history and skal's history, and in obs's recorded command lines (14 days, processes of 20 MB or more). Greps covered ~/guix and ~/projects, plus agent transcripts under ~/.claude, bbh and ~/.pi for commands like <code>go test</code> or <code>pylsp</code>.</p>
+<h2>Already removed</h2>
+<ul><li><b>T294</b> (Slim the system and Home): Neovim (Home and system), Emacs and Doom, bbh's Emacs frontend, bb-switch, kanata, ydotoold, fish, River and the IdeaVim config.</li>
+<li><b>T341</b>: Hyprland, Dusk, xdg-desktop-portal-hyprland, the hyprctl shim, hyprkan and the Lua generators. sway replaced hyprland as the fallback session.</li>
+<li><b>T370</b>: SDDM and its Xorg server were replaced by greetd with segel's greeter.</li></ul>
+<h2>Where the system's packages come from</h2>
+<p>The config uses Guix's <code>%base-packages</code> unchanged. modules/engstrand/system/asahi.scm lines 204 to 206 add flatpak, ncurses, git, brightnessctl, alsa-utils and network-manager. Features add segel, sway, fonts and the rest through profile-service-type. Services are hand-picked, with no <code>%desktop-services</code>: %base-services, NetworkManager on iwd, elogind, dbus, polkit, udisks, upower, ntp, bluetooth, rtkit, the asahi alsa service, speakersafetyd, earlyoom, zram, btrfs-scrub, greetd, tailscaled, ssh-daemon, roder and rex-save. There is no CUPS, Avahi, GDM, SDDM, ModemManager or %desktop-services.</p>
+<p>Services also keep these alive outside the profile (1.36 GB): <b>rust-1.93.0 and llvm-21 (946 MB, through the kernel Image; see 2b)</b>, glibc and locales (163 MB), the initrd and Guile (100 MB), the kernel itself (37 MB), ntp, tuigreet and greetd.</p>
+<h2>System profile (77 packages)</h2>
+<table><tr><th>package</th><th>version</th><th>from</th><th>closure MB</th><th>only its MB</th><th>history/obs</th><th>tier</th><th>why</th></tr><tr class='keep'><td>alsa-plugins</td><td>1.2.12</td><td>asahi alsa-service</td><td class=n>2,033</td><td class=n>235</td><td class=n>0/0</td><td>keep</td><td>235 MB of ffmpeg and openjdk-11, but Home needs the same ffmpeg, so dropping it frees 2 MB.</td></tr>
+<tr class='keep'><td>flatpak</td><td>1.18.4</td><td>packages field</td><td class=n>2,106</td><td class=n>225</td><td class=n>0/0</td><td>keep</td><td>Chrome.</td></tr>
+<tr class='probably'><td>git</td><td>2.55.0</td><td>packages field</td><td class=n>561</td><td class=n>90</td><td class=n>0/0</td><td>probably</td><td>Home has the same git; only root's PATH loses it.</td></tr>
+<tr class='probably'><td>font-google-noto-sans-cjk</td><td>2.004</td><td>desktop feature</td><td class=n>64</td><td class=n>64</td><td class=n>0/0</td><td>probably</td><td>Only for Chinese, Japanese and Korean text in Chrome.</td></tr>
+<tr class='keep'><td>util-linux-with-udev</td><td>2.42.2</td><td>%base-packages</td><td class=n>237</td><td class=n>39</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>man-db</td><td>2.12.0</td><td>%base-packages</td><td class=n>239</td><td class=n>26</td><td class=n>0/0</td><td>keep</td><td>man is run by agents often.</td></tr>
+<tr class='probably'><td>font-inter</td><td>4.1</td><td>desktop feature</td><td class=n>21</td><td class=n>21</td><td class=n>0/0</td><td>probably</td><td>No config names Inter.</td></tr>
+<tr class='keep'><td>sway</td><td>1.12</td><td>desktop feature</td><td class=n>1,251</td><td class=n>15</td><td class=n>0/23</td><td>keep</td><td>The greeter's fallback session and test-display's compositor.</td></tr>
+<tr class='keep'><td>adwaita-icon-theme</td><td>49.0</td><td>desktop feature</td><td class=n>13</td><td class=n>13</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>font-google-noto-emoji</td><td>2.051</td><td>desktop feature</td><td class=n>10</td><td class=n>10</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>font-jetbrains-mono</td><td>2.304</td><td>desktop feature</td><td class=n>9</td><td class=n>9</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>gawk</td><td>5.3.0</td><td>%base-packages</td><td class=n>167</td><td class=n>7</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>iproute2</td><td>7.0.0</td><td>%base-packages</td><td class=n>176</td><td class=n>5</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>info-reader</td><td>7.3</td><td>%base-packages</td><td class=n>151</td><td class=n>3</td><td class=n>0/0</td><td>safe</td><td>Info pages were an Emacs-era habit; man stays.</td></tr>
+<tr class='keep'><td>wget</td><td>1.25.0</td><td>%base-packages</td><td class=n>166</td><td class=n>3</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>nano</td><td>9.2</td><td>%base-packages</td><td class=n>163</td><td class=n>3</td><td class=n>0/0</td><td>safe</td><td>Guix default editor; EDITOR and VISUAL are tern.</td></tr>
+<tr class='keep'><td>findutils</td><td>4.10.0</td><td>%base-packages</td><td class=n>174</td><td class=n>2</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>nvi</td><td>1.81.6</td><td>%base-packages</td><td class=n>155</td><td class=n>2</td><td class=n>0/0</td><td>safe</td><td>Guix default vi; tern-vi is vi.</td></tr>
+<tr class='keep'><td>psmisc</td><td>23.7</td><td>%base-packages</td><td class=n>147</td><td class=n>1</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>wireless-tools</td><td>30.pre9</td><td>%base-packages</td><td class=n>139</td><td class=n>1</td><td class=n>0/0</td><td>safe</td><td>iwconfig/iwlist, superseded by iwd and NetworkManager.</td></tr>
+<tr class='safe'><td>mg</td><td>20260719</td><td>%base-packages</td><td class=n>181</td><td class=n>1</td><td class=n>0/0</td><td>safe</td><td>Guix default editor; never run.</td></tr>
+<tr class='keep'><td>usbutils</td><td>018</td><td>%base-packages</td><td class=n>184</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>polkit-gnome</td><td>0.105</td><td>desktop feature</td><td class=n>1,715</td><td class=n>0</td><td class=n>0/1</td><td>keep</td><td>segel's polkit agent.</td></tr>
+<tr class='keep'><td>guile-readline</td><td>3.0.9</td><td>%base-packages</td><td class=n>212</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>patch</td><td>2.8</td><td>%base-packages</td><td class=n>139</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>libnotify</td><td>0.8.8</td><td>desktop feature</td><td class=n>620</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>iw</td><td>5.19</td><td>%base-packages</td><td class=n>153</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='probably'><td>lzip</td><td>1.25</td><td>%base-packages</td><td class=n>137</td><td class=n>0</td><td class=n>0/0</td><td>probably</td><td>Guix unpacks .lz itself (guile-lzlib).</td></tr>
+<tr class='keep'><td>guile-colorized</td><td>0.1</td><td>%base-packages</td><td class=n>0</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>which</td><td>2.21</td><td>%base-packages</td><td class=n>137</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>slurp</td><td>1.5.0</td><td>desktop feature</td><td class=n>368</td><td class=n>0</td><td class=n>0/1</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>grim</td><td>1.5.0</td><td>desktop feature</td><td class=n>264</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>brightnessctl</td><td>0.5.1</td><td>packages field</td><td class=n>291</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>font-dejavu</td><td>2.37</td><td>desktop feature</td><td class=n>10</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>bluez</td><td>5.79</td><td>desktop feature (+ bluetooth-service)</td><td class=n>417</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>segel</td><td>0.1.0</td><td>desktop feature</td><td class=n>2,100</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>roder</td><td>0.1.0</td><td>input feature</td><td class=n>139</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>tailscale</td><td>1.106.3</td><td>tailscale feature</td><td class=n>50</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>openssh</td><td>10.5p1</td><td>remote-access feature (ssh-daemon)</td><td class=n>241</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>asahi-pipewire</td><td>1.6.8</td><td>asahi alsa-service</td><td class=n>1,553</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>asahi-alsa-ucm-conf</td><td>10</td><td>asahi alsa-service</td><td class=n>1</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>speakersafetyd</td><td>1.1.2</td><td>speakersafetyd-service</td><td class=n>143</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>elogind</td><td>257.14</td><td>elogind-service</td><td class=n>291</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>udisks</td><td>2.10.1</td><td>udisks-service</td><td class=n>771</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>upower</td><td>1.90.10</td><td>upower-service</td><td class=n>332</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>util-linux</td><td>2.42.2</td><td>file-systems / services</td><td class=n>206</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>iwd</td><td>3.12</td><td>iwd-service</td><td class=n>184</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>guix</td><td>1.5.0-7.5ceffb
+[output truncated]</td><td>guix-service (%base-services)</td><td class=n>1,055</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>shepherd</td><td>1.0.9</td><td>%base-services</td><td class=n>213</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>dosfstools</td><td>4.2</td><td>file-systems (vfat ESP)</td><td class=n>138</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>btrfs-progs</td><td>7.0</td><td>file-systems (btrfs root)</td><td class=n>242</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>zstd</td><td>1.5.6</td><td>%base-packages</td><td class=n>141</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>xz</td><td>5.4.5</td><td>%base-packages</td><td class=n>141</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>bzip2</td><td>1.0.8</td><td>%base-packages</td><td class=n>139</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>gzip</td><td>1.14</td><td>%base-packages</td><td class=n>139</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>tar</td><td>1.35</td><td>%base-packages</td><td class=n>141</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>diffutils</td><td>3.12</td><td>%base-packages</td><td class=n>172</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>sed</td><td>4.9</td><td>%base-packages</td><td class=n>138</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>grep</td><td>3.11</td><td>%base-packages</td><td class=n>155</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>coreutils</td><td>9.1</td><td>%base-packages</td><td class=n>175</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>bash</td><td>5.2.37</td><td>%base-packages</td><td class=n>160</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>guile</td><td>3.0.11</td><td>%base-packages</td><td class=n>204</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>e2fsprogs</td><td>1.47.2</td><td>%base-packages</td><td class=n>219</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>shadow</td><td>4.19.0</td><td>%base-packages</td><td class=n>160</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>procps</td><td>4.0.3</td><td>%base-packages</td><td class=n>150</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>nss-certs</td><td>3.112.5</td><td>%base-packages</td><td class=n>0</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>dhcpcd</td><td>10.5.2</td><td>%base-packages</td><td class=n>174</td><td class=n>0</td><td class=n>0/0</td><td>safe</td><td>NetworkManager and iwd do DHCP; dhcpcd never runs.</td></tr>
+<tr class='keep'><td>inetutils</td><td>2.8</td><td>%base-packages</td><td class=n>213</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>eudev</td><td>3.2.14</td><td>%base-packages</td><td class=n>183</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>kmod</td><td>29</td><td>%base-packages</td><td class=n>144</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>pciutils</td><td>3.13.0</td><td>%base-packages</td><td class=n>145</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>sudo</td><td>1.9.17p1</td><td>%base-packages</td><td class=n>199</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>kbd</td><td>2.5.1</td><td>%base-packages</td><td class=n>165</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>less</td><td>608</td><td>%base-packages</td><td class=n>145</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>network-manager</td><td>1.54.3</td><td>packages field (and network-manager-service)</td><td class=n>560</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>alsa-utils</td><td>1.2.16</td><td>packages field</td><td class=n>203</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>ncurses</td><td>6.2.20210619</td><td>packages field</td><td class=n>145</td><td class=n>0</td><td class=n>3/0</td><td>keep</td><td></td></tr></table>
+<h2>Home profile (80 packages)</h2>
+<p>Home's own items take 8.9 GB beyond the system. pandoc alone is 4.7 GB of that.</p>
+<table><tr><th>package</th><th>version</th><th>from</th><th>closure MB</th><th>only its MB</th><th>history/obs</th><th>tier</th><th>why</th></tr><tr class='probably'><td>pandoc</td><td>3.7.0.2</td><td>development</td><td class=n>4,927</td><td class=n>4,777</td><td class=n>0/0</td><td>probably</td><td>view and the CV need it, but Guix's build keeps GHC (2.5 GB) at run time; an upstream static binary does the same work.</td></tr>
+<tr class='keep'><td>clojure-tools</td><td>1.12.6.1673</td><td>development</td><td class=n>2,295</td><td class=n>543</td><td class=n>0/2</td><td>keep</td><td>Clojure builds; the JDK is most of it.</td></tr>
+<tr class='keep'><td>quint</td><td>0.34.0</td><td>development</td><td class=n>2,385</td><td class=n>529</td><td class=n>0/30</td><td>keep</td><td>Quint model checks (apalache).</td></tr>
+<tr class='keep'><td>gcc-toolchain</td><td>16.2.0</td><td>development</td><td class=n>692</td><td class=n>359</td><td class=n>0/0</td><td>keep</td><td>C builds and cgo-free tests use cc; 1,100 transcript mentions.</td></tr>
+<tr class='keep'><td>antigravity-cli</td><td>1.5.23</td><td>development</td><td class=n>454</td><td class=n>268</td><td class=n>0/1</td><td>keep</td><td>Agent CLI, in obs.</td></tr>
+<tr class='safe'><td>go</td><td>1.27.3</td><td>development</td><td class=n>358</td><td class=n>217</td><td class=n>0/0</td><td>safe</td><td>No .go file or go.mod in ~/guix or ~/projects.</td></tr>
+<tr class='safe'><td>python-lsp-server</td><td>1.15.0</td><td>development</td><td class=n>1,258</td><td class=n>170</td><td class=n>0/0</td><td>safe</td><td>Tern asks ty first; pylsp pulls numpy and matplotlib (170 MB).</td></tr>
+<tr class='keep'><td>pi-coding-agent</td><td>1.5.2</td><td>development</td><td class=n>361</td><td class=n>130</td><td class=n>4/7</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>wtype</td><td>0.5</td><td>desktop</td><td class=n>281</td><td class=n>107</td><td class=n>0/0</td><td>keep</td><td>test-display types with it; its python is a build leak.</td></tr>
+<tr class='keep'><td>bun</td><td>1.4.4</td><td>development</td><td class=n>293</td><td class=n>107</td><td class=n>0/1</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>hex</td><td>3.2.0</td><td>desktop</td><td class=n>1,995</td><td class=n>63</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>shellcheck</td><td>0.11.0</td><td>development</td><td class=n>55</td><td class=n>55</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>typst</td><td>0.15.1</td><td>development</td><td class=n>48</td><td class=n>48</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>rex</td><td>1.0.1</td><td>terminal-mux</td><td class=n>278</td><td class=n>48</td><td class=n>22/20</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>cmake</td><td>4.1.3</td><td>development</td><td class=n>621</td><td class=n>47</td><td class=n>0/0</td><td>safe</td><td>No CMakeLists.txt anywhere.</td></tr>
+<tr class='keep'><td>ghostty</td><td>1.4.0</td><td>desktop</td><td class=n>2,904</td><td class=n>43</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>github-cli</td><td>2.103.3</td><td>development</td><td class=n>38</td><td class=n>38</td><td class=n>5/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>uv</td><td>0.13.7</td><td>development</td><td class=n>35</td><td class=n>35</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>quint-language-server</td><td>0.21.0</td><td>development</td><td class=n>487</td><td class=n>31</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>jujutsu</td><td>0.47.1</td><td>terminal-mux</td><td class=n>30</td><td class=n>30</td><td class=n>50/1</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>ty</td><td>0.0.100</td><td>development</td><td class=n>29</td><td class=n>29</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>gopls</td><td>0.23.0</td><td>development</td><td class=n>212</td><td class=n>27</td><td class=n>0/0</td><td>safe</td><td>Go's LSP; no Go code.</td></tr>
+<tr class='keep'><td>tree-sitter</td><td>0.27.2</td><td>development</td><td class=n>254</td><td class=n>24</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>imv</td><td>5.0.1</td><td>desktop</td><td class=n>1,863</td><td class=n>20</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>hetznercloud-cli</td><td>1.70.2</td><td>development</td><td class=n>202</td><td class=n>18</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>ntn</td><td>0.23.35</td><td>jobhunt</td><td class=n>15</td><td class=n>15</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>bombadil</td><td>0.8.0</td><td>development</td><td class=n>15</td><td class=n>15</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>perf</td><td>7.2.11</td><td>development</td><td class=n>294</td><td class=n>13</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>jjui</td><td>0.10.12</td><td>shell</td><td class=n>12</td><td class=n>12</td><td class=n>4/1</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>direnv</td><td>2.38.2</td><td>shell</td><td class=n>193</td><td class=n>8</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>libva-utils</td><td>2.18.1</td><td>video</td><td class=n>657</td><td class=n>7</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>xdg-desktop-portal-gtk</td><td>1.15.3</td><td>desktop</td><td class=n>2,848</td><td class=n>6</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>fzf</td><td>0.75.0</td><td>shell</td><td class=n>5</td><td class=n>5</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>xdg-desktop-portal</td><td>1.22.1</td><td>desktop</td><td class=n>2,248</td><td class=n>5</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>bat</td><td>0.26.1</td><td>shell</td><td class=n>176</td><td class=n>5</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>ripgrep</td><td>15.2.0</td><td>shell</td><td class=n>159</td><td class=n>5</td><td class=n>7/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>fd</td><td>10.5.2</td><td>shell</td><td class=n>3</td><td class=n>3</td><td class=n>17/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>shfmt</td><td>3.14.1</td><td>development</td><td class=n>3</td><td class=n>3</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>bluetui</td><td>0.8.2</td><td>desktop</td><td class=n>2</td><td class=n>2</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>cliphist</td><td>0.7.0</td><td>desktop</td><td class=n>4</td><td class=n>2</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>lua</td><td>5.5.0</td><td>development</td><td class=n>139</td><td class=n>1</td><td class=n>0/0</td><td>safe</td><td>Rex, jjui and pandoc embed their own Lua; the lua binary runs nothing.</td></tr>
+<tr class='keep'><td>make</td><td>4.4.1</td><td>development</td><td class=n>204</td><td class=n>1</td><td class=n>83/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>btop</td><td>1.4.8</td><td>shell</td><td class=n>405</td><td class=n>1</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>parinfer-rust-emacs</td><td>0.4.7</td><td>editor</td><td class=n>138</td><td class=n>1</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>hyperfine</td><td>2.0.0</td><td>development</td><td class=n>1</td><td class=n>1</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>zoxide</td><td>0.10.0</td><td>shell</td><td class=n>1</td><td class=n>1</td><td class=n>64/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>unzip</td><td>6.0</td><td>development</td><td class=n>139</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>zip</td><td>3.0</td><td>development</td><td class=n>140</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>jq</td><td>1.8.2</td><td>shell</td><td class=n>140</td><td class=n>0</td><td class=n>2/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>stow</td><td>2.4.1</td><td>dotfiles</td><td class=n>242</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>fnlfmt</td><td>0.3.0</td><td>development</td><td class=n>152</td><td class=n>0</td><td class=n>0/0</td><td>safe</td><td>Fennel formatter; no Fennel left.</td></tr>
+<tr class='keep'><td>skal</td><td>0.1.0</td><td>shell</td><td class=n>242</td><td class=n>0</td><td class=n>40/5</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>xdg-desktop-portal-wlr</td><td>0.8.4</td><td>desktop</td><td class=n>1,549</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>tree</td><td>2.3.2</td><td>development</td><td class=n>137</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>brygga-panes</td><td>0.1.0</td><td>terminal-mux</td><td class=n>303</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>drm-info</td><td>2.6.0</td><td>development</td><td class=n>148</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>wlr-randr</td><td>0.4.1</td><td>desktop</td><td class=n>259</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>brygga-render</td><td>0.1.0</td><td>terminal-mux</td><td class=n>143</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>xxd</td><td>9.2.1316</td><td>development</td><td class=n>137</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>shepherd</td><td>1.0.9</td><td>Home Shepherd</td><td class=n>213</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>wireplumber</td><td>0.5.17</td><td>desktop (home-sound)</td><td class=n>1,555</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>asahi-pipewire</td><td>1.6.8</td><td>desktop (home-sound)</td><td class=n>1,553</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>lsp-plugins</td><td>1.2.25</td><td>desktop (home-sound)</td><td class=n>786</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>wl-clipboard</td><td>2.3.0</td><td>desktop</td><td class=n>512</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>xdg-utils</td><td>1.2.1</td><td>desktop</td><td class=n>396</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>libva-v4l2-request-avd</td><td>1.3.r11</td><td>video</td><td class=n>649</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>bash</td><td>5.2.37</td><td>shell (Rex's bash fallback)</td><td class=n>160</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>git</td><td>2.55.0</td><td>shell</td><td class=n>561</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td>Home has the same git; only root's PATH loses it.</td></tr>
+<tr class='keep'><td>tern-vi</td><td>0.1.0</td><td>editor</td><td class=n>130</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>tern</td><td>0.1.0</td><td>editor</td><td class=n>130</td><td class=n>0</td><td class=n>12/20</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>sqlite</td><td>3.53.4</td><td>development</td><td class=n>151</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>fennel</td><td>1.6.1</td><td>development</td><td class=n>150</td><td class=n>0</td><td class=n>0/0</td><td>safe</td><td>No .fnl file; was for Hyprland's generators (T341).</td></tr>
+<tr class='keep'><td>pkg-config</td><td>0.29.2</td><td>development</td><td class=n>138</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>node</td><td>24.18.0</td><td>development</td><td class=n>455</td><td class=n>0</td><td class=n>0/3</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>python-black</td><td>26.5.1</td><td>development</td><td class=n>427</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>python</td><td>3.12.12</td><td>development</td><td class=n>262</td><td class=n>0</td><td class=n>0/4</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>file</td><td>5.46</td><td>development</td><td class=n>153</td><td class=n>0</td><td class=n>0/1</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>curl</td><td>8.21.0</td><td>development</td><td class=n>186</td><td class=n>0</td><td class=n>1/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>snabb-bb</td><td>0.5.0</td><td>development (bb)</td><td class=n>103</td><td class=n>0</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='keep'><td>sway</td><td>1.12</td><td>agent-control (test-display) and desktop</td><td class=n>1,251</td><td class=n>0</td><td class=n>0/23</td><td>keep</td><td>The greeter's fallback session and test-display's compositor.</td></tr></table>
+<h2>Flatpak (system installation)</h2>
+<table><tr><th>ref</th><th>size</th><th>used by</th><th>tier</th></tr>
+<tr class=keep><td>com.google.Chrome stable</td><td>25 MB</td><td>the browser</td><td>keep</td></tr>
+<tr class=keep><td>Platform 25.08, GL.default 25.08 and 25.08-extra, codecs-extra 25.08</td><td>1.2 GB</td><td>Chrome</td><td>keep</td></tr>
+<tr class=probably><td>Platform.Locale 25.08</td><td>814 MB</td><td>Chrome; every language</td><td>2d</td></tr>
+<tr class=probably><td>com.jetbrains.IntelliJ-IDEA-Community</td><td>2.6 GB</td><td>untouched since 2026-10-11</td><td>2c</td></tr>
+<tr class=probably><td>Sdk 26.08, Sdk.Locale, Sdk.Extension.openjdk21, GL.default 26.08 and 26.08-extra, codecs-extra 26.08</td><td>3.0 GB</td><td>IntelliJ only</td><td>2c</td></tr>
+</table>
+
+</main></body></html>
