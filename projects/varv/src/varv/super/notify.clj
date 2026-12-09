@@ -32,7 +32,7 @@
                         latest? (= (:id w) (or (:worker t) (peek (:history t))))
                         late (model/overdue w)
                         by-health (when (model/active-states (:state w))
-                                    (#{:needs-human :session-ended} (get-in w [:health :classification])))
+                                    (model/trouble w))
                         kind (cond by-health by-health
                                    late :needs-human
                                    (and (= :failed (:state w)) latest? (not (:resolved-at t))) :needs-human)]

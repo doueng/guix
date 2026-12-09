@@ -39,27 +39,49 @@
     (boolean (and id (not= b id)))
     (boolean (and at-ms (< (fs/file-time->millis (fs/last-modified-time (str base ".cmd"))) at-ms)))))
 
+(def launch-ms
+  "How long a job may take to write its identity after its .cmd: until then a
+  job without one is :starting, not a job nobody can identify (T395)."
+  60000)
+
+(defn- exit-of [base] (some-> (read-text (str base ".exit")) parse-long))
+
+(defn- job
+  "The job whose files start with BASE, or nil once they are gone. Its
+  process writes .pid, .start and .boot just after .cmd, and `sh` deletes them
+  all once it ended, .cmd first, so a job read meanwhile has a partial
+  identity: one that is still young is :starting, and one whose .cmd or .exit
+  appeared or went while it was read is read by those."
+  [base boot now]
+  (let [pid (some-> (read-text (str base ".pid")) parse-long)
+        start (not-empty (read-text (str base ".start")))
+        exit (exit-of base)
+        identity {:pid pid :start start}
+        cmd-ms (try (fs/file-time->millis (fs/last-modified-time (str base ".cmd"))) (catch java.io.IOException _ nil))
+        [state exit] (cond (some? exit) [:done exit]
+                           (nil? cmd-ms) nil
+                           (try (before-boot? base boot) (catch java.io.IOException _ false)) [:rebooted]
+                           (matches? identity) [:running]
+                           (some? (exit-of base)) [:done (exit-of base)]
+                           (not (fs/exists? (str base ".cmd"))) nil
+                           (and (nil? start) (< (- now cmd-ms) launch-ms)) [:starting]
+                           (nil? start) [:unknown]
+                           :else [:lost])]
+    (when state
+      (merge identity {:id (fs/file-name base) :base base :exit exit :state state}))))
+
 (defn jobs
   "The detached jobs under ROOT with their state: :done with an exit, :running
   when its process is the one that started it, :rebooted when it started before
   the machine's last boot (BOOT, default now's), so it died with that boot,
-  :unknown without a start time, else :lost."
+  :starting while a job younger than `launch-ms` has not written its start
+  time, :unknown when an older one has none, else :lost. A job whose files go
+  while they are read is left out."
   ([root] (jobs root (boot)))
   ([root boot]
-   (mapv (fn [f]
-           (let [base (str/replace (str f) #"\.cmd$" "")
-                 pid (some-> (read-text (str base ".pid")) parse-long)
-                 start (read-text (str base ".start"))
-                 exit (some-> (read-text (str base ".exit")) parse-long)
-                 identity {:pid pid :start start}]
-             (merge identity {:id (str/replace (fs/file-name f) #"\.cmd$" "")
-                              :base base :exit exit
-                              :state (cond (some? exit) :done
-                                           (before-boot? base boot) :rebooted
-                                           (matches? identity) :running
-                                           (nil? start) :unknown
-                                           :else :lost)})))
-         (fs/glob (conversation/file root :jobs) "*.cmd"))))
+   (let [now (System/currentTimeMillis)]
+     (into [] (keep #(job (str/replace (str %) #"\.cmd$" "") boot now))
+           (fs/glob (conversation/file root :jobs) "*.cmd")))))
 
 (defn- stat-field
   "Field N after the command of /proc/PID/stat: 0 state, 2 pgrp, 3 session."

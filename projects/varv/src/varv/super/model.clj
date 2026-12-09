@@ -541,6 +541,12 @@
   (let [abandoned (set (:abandoned-jobs w))]
     (filterv #(and (#{:unknown :lost} (:state %)) (not (abandoned (:id %)))) jobs)))
 
+(defn- launching?
+  "Whether a job in JOBS is :starting: it cannot be stopped yet, and once it
+  wrote its identity it can, so the cancel waits for it (T395)."
+  [jobs]
+  (some #(= :starting (:state %)) jobs))
+
 (defn cancel-plan
   "The effects that move :cancelling Worker W on, from OBS, what the controller
   just read: :agent, its live session or nil, and :jobs. Each is [kind x]:
@@ -552,7 +558,7 @@
   A job that can no longer be identified blocks the cancel; the plan names it
   with :cancel-blocked!, so the person sees why, until they or the Router
   abandon it with :abandon-job!. Returns [] when the cancel waits on the
-  session to take it."
+  session to take it or on a job that is still :starting."
   [state w {:keys [agent jobs]}]
   (let [blocking (blocking-jobs w jobs)
         stops (mapv #(vector :job/stop %) (filter #(= :running (:state %)) jobs))]
@@ -564,7 +570,7 @@
           (conj [:command {:command :cancel-blocked! :args {:worker (:id w) :jobs ids}}])
           true (into stops)))
 
-      (or (not agent) (not (cancel-owed? state w)))
+      (and (or (not agent) (not (cancel-owed? state w))) (not (launching? jobs)))
       (conj stops
             [:command {:id (str "cancelled-" (:id w)) :command :cancel-delivered! :args {:worker (:id w)}}]
             [:promote])
@@ -601,13 +607,16 @@
     {:events [{:kind :job-abandoned :thread (:thread w) :data (merge {:worker worker :job job} (authority state principal for))}]
      :result worker}))
 
+(def ^:private troubles #{:needs-human :session-ended})
+
 (defn health
   "Worker W's health at NOW from OBS, what the controller just read from the
   world: :agent ({:pid :start} of its live session, or nil), :jobs, :wf
   ({:status :phase} of its wf run, or nil), :repl? (whether its REPL answers)
   and :waits, the milliseconds each sent row's file has waited in its mailbox,
   by row id; a row the session took has none. A row sent to a live Worker that
-  waits LIMIT-MS or longer is stuck."
+  waits LIMIT-MS or longer is stuck. A :needs-human or :session-ended the
+  last pass did not see is :tentative; `trouble` counts it from the next."
   [state w {:keys [agent jobs wf repl? waits]} now limit-ms]
   (let [unidentified (first (filter #(#{:unknown :lost} (:state %)) jobs))
         stale (when repl?
@@ -628,15 +637,27 @@
               [:session-ended (format "Its session ended. Resume it with u in the Inbox or varv inbox resume %s." (:thread w))]
               :else [:starting])
         same? (= [classification problem] [(get-in w [:health :classification]) (get-in w [:health :problem])])]
-    {:at now :process (select-keys agent [:pid :start]) :repl (boolean repl?)
-     :busy (boolean (:busy agent)) :prompted-at (:prompted-at agent)
-     :workflow wf :classification classification :problem problem
-     :since (if same? (or (get-in w [:health :since]) now) now)
-     :oldest-unacked (some->> (vals (:outbox state))
-                              (filter #(and (= (:thread w) (:thread %)) (#{:pending :sent} (:state %))))
-                              (sort-by (comp id-order :id)) first :id)
-     :oldest-stopped-ask (some->> (vals (:asks state)) (filter #(and (= (:thread w) (:thread %)) (= :open (:state %)) (:stopped %))) (sort-by :seq) first :seq)
-     :jobs (mapv #(select-keys % [:id :state :pid :start]) jobs)}))
+    (cond->
+     {:at now :process (select-keys agent [:pid :start]) :repl (boolean repl?)
+      :busy (boolean (:busy agent)) :prompted-at (:prompted-at agent)
+      :workflow wf :classification classification :problem problem
+      :since (if same? (or (get-in w [:health :since]) now) now)
+      :oldest-unacked (some->> (vals (:outbox state))
+                               (filter #(and (= (:thread w) (:thread %)) (#{:pending :sent} (:state %))))
+                               (sort-by (comp id-order :id)) first :id)
+      :oldest-stopped-ask (some->> (vals (:asks state)) (filter #(and (= (:thread w) (:thread %)) (= :open (:state %)) (:stopped %))) (sort-by :seq) first :seq)
+      :jobs (mapv #(select-keys % [:id :state :pid :start]) jobs)}
+      ;; One reading can catch a job between its files or a REPL mid-restart
+      ;; (T395): a problem counts once the next pass sees it again.
+     (and (troubles classification) (not= classification (get-in w [:health :classification])))
+     (assoc :tentative true))))
+
+(defn trouble
+  "The problem class of Worker W's health, :needs-human or :session-ended,
+  once two health passes in a row saw it, else nil."
+  [w]
+  (when-not (get-in w [:health :tentative])
+    (troubles (get-in w [:health :classification]))))
 
 (defn health-changed?
   "Whether HEALTH, a new observation of Worker W, says anything W's stored
@@ -1356,7 +1377,7 @@
           (some :holds-up open) :holding-up
           (seq open) :waiting
           resolved-at :archived
-          (and (or (= :failed execution) (#{:needs-human :session-ended} (get-in state [:workers (:worker (get-in state [:threads id])) :health :classification]))) (empty? open)) :needs-attention
+          (and (or (= :failed execution) (trouble (get-in state [:workers (:worker (get-in state [:threads id]))]))) (empty? open)) :needs-attention
           (some (some-fn stuck-effect overdue cancel-blocked) (get-in ix [:workers id])) :needs-attention
           (some #(= :sent (:state %)) replies) :sent
           (unread? t) :new
@@ -1371,15 +1392,26 @@
 
 (defn status
   "The one status every view shows for a thread in SECTION whose work is
-  EXECUTION: :on-you while it waits on the person, :stuck when it failed or
-  needs attention, :working, then :archived, :done or :quiet."
-  [section execution]
-  (cond (or (#{:stopped :holding-up :waiting} section) (= :waiting execution)) :on-you
-        (or (= :needs-attention section) (= :failed execution)) :stuck
-        (#{:working :queued} execution) :working
-        (= :archived section) :archived
-        (= :done execution) :done
-        :else :quiet))
+  EXECUTION: :on-you while it waits on the person, :stuck when it failed,
+  :working while it works, :stuck when it needs attention otherwise, then
+  :archived, :done or :quiet. A working thread shows :stuck only for TROUBLE
+  of its current Worker, not for what an earlier one left (T395); TROUBLE
+  defaults to whether the thread needs attention."
+  ([section execution] (status section execution (= :needs-attention section)))
+  ([section execution trouble]
+   (cond (or (#{:stopped :holding-up :waiting} section) (= :waiting execution)) :on-you
+         (= :failed execution) :stuck
+         (#{:working :queued} execution) (if trouble :stuck :working)
+         (= :needs-attention section) :stuck
+         (= :archived section) :archived
+         (= :done execution) :done
+         :else :quiet)))
+
+(defn- current-trouble
+  "Whether Worker W, a thread's current one, has a problem the person must
+  look at: confirmed health trouble, an overdue state or a blocked cancel."
+  [w]
+  (boolean (and w (or (trouble w) (overdue w) (cancel-blocked w) (stuck-effect w)))))
 
 (defn- open-asks-in
   "THREAD-ID's open asks, oldest first; the last shows on its row."
@@ -1398,11 +1430,11 @@
                    :let [s (section-in state ix t)
                          open (open-asks-in ix (:id t))
                          ask (last open)]]
-               (assoc t :section s :status (status s (:execution t)) :unread (unread? t) :ask ask :asks (vec open)
+               (assoc t :section s :status (status s (:execution t) (current-trouble (get-in state [:workers (:worker t)]))) :unread (unread? t) :ask ask :asks (vec open)
                       :line (or (:text ask)
                                 (some-> (get-in state [:workers (:worker t) :paused]) pause-line)
                                 (some-> (get-in state [:workers (:worker t)]) cancel-blocked)
-                                (get-in state [:workers (:worker t) :health :problem])
+                                (some-> (get-in state [:workers (:worker t)]) (#(when (trouble %) (get-in % [:health :problem]))))
                                 (when (= :failed (:execution t)) (get-in state [:workers (peek (:history t)) :reason]))
                                 (some (fn [w] (if-let [{:keys [kind error]} (stuck-effect w)]
                                                 (format "%s finished, but its %s failed %d times: %s" (:id w) (name kind) effect-tries error)

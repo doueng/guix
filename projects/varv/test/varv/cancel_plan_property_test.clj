@@ -3,7 +3,7 @@
   its session and the person's answers are drawn at random, and reconcile!'s
   passes are simulated: each pass plans, then performs the plan the way
   super/perform-plan! does, with stops that may fail. The rules: a cancel never
-  completes while a job nobody can identify holds it, every plan's commands are
+  completes while a job nobody can identify holds it or one still starts, every plan's commands are
   accepted, a pass that does nothing names why, and once the session took the
   cancel, every stop works and the person abandoned the blocking jobs, the
   Worker ends cancelled. cancelEnds in verify/quint/super.qnt is the same rule."
@@ -32,7 +32,7 @@
         o (some #(when (= :cancel (:delivery %)) (:id %)) (vals (:outbox s)))]
     (assoc-in s [:outbox o :state] row)))
 
-(def ^:private job-states [:running :exited :unknown :lost])
+(def ^:private job-states [:running :exited :unknown :lost :starting])
 
 (def ^:private gen-case
   (gen/hash-map
@@ -56,9 +56,13 @@
         plan (model/cancel-plan state w {:agent agent :jobs jobs})
         held (blocking w jobs)
         delivered? (some #(= :cancel-delivered! (:command (second %))) plan)
+        launching (some #(= :starting (:state %)) jobs)
         problems (cond-> []
                    (and delivered? (seq held)) (conj [:delivered-while-blocked held plan])
+                   (and delivered? launching) (conj [:delivered-while-a-job-starts plan])
+                   (some #(and (= :job/stop (first %)) (not= :running (:state (second %)))) plan) (conj [:stopped-a-job-not-running plan])
                    (and (empty? plan) (not (or (and agent (model/cancel-owed? state w))
+                                               launching
                                                (and (seq held) (= (set (:cancel-blocked w)) held)))))
                    (conj [:idle-without-a-reason plan])
                    (and (seq held) (not (some #(= :job/stop (first %)) plan))
@@ -109,7 +113,8 @@
                               state targets)]
             (if (seq problems)
               problems
-              (recur more state jobs (and agent (not (:take? p)))))))))))
+              ;; a starting job writes its identity by the next pass
+              (recur more state (mapv #(cond-> % (= :starting (:state %)) (assoc :state :running)) jobs) (and agent (not (:take? p)))))))))))
 
 (deftest property-a-cancel-ends-or-names-what-holds-it
   (props/check "cancel-plan" 300

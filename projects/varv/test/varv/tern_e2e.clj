@@ -518,7 +518,7 @@
     (println "screenshot:" shot)))
 
 (defn- run! [root args]
-  (let [{:keys [thread worker conversations owner state stop c opens new-thread!] :as ctl} (controller! root)
+  (let [{:keys [thread worker conversations owner state stop c opens tokens new-thread!] :as ctl} (controller! root)
         results (atom [])]
     (try
       (seed! root ctl)
@@ -734,6 +734,33 @@
                        (until "rex-jjui on the workspace" (fn [] (and (fs/exists? f) (str/includes? (slurp f) (str ws)))))
                        (type! tern "gJ")
                        (until "rex-jjui --close" (fn [] (str/includes? (slurp f) "--close"))))))
+            (step results "a thread's mark follows its Worker: one odd health reading keeps ◐, a failed Worker shows ✖, done ✓, and a restart turns either back to ◐ (T395)"
+                  #(let [{t :thread w :worker} (new-thread! "Tern e2e restart on elm")
+                         mark (fn [g] (has (re-pattern (str g " " t "\\s"))))
+                         as-worker (fn [w cmd args]
+                                     (let [call (requiring-resolve 'varv.super.client/call!)
+                                           r (call (:dir ctl) {:token (get @tokens (str "super-" w)) :command cmd :args args})]
+                                       (when (:error r) (throw (ex-info (pr-str r) r)))))
+                         restart! (fn [] (:id (owner :start-worker! {:thread t :workflow :investigation :brief "again" :repo root})))]
+                     (wait-for tern "the elm working" (mark "◐"))
+                     ;; As a health pass that read a job between its files: seen once, not yet trouble.
+                     ((deref (resolve 'varv.super/run!)) c :controller
+                      {:id (str "health-" w) :command :health!
+                       :args {:worker w :at (System/currentTimeMillis)
+                              :health {:classification :needs-human :tentative true :process {:pid 1 :start "1"}
+                                       :problem "Job j1 can no longer be identified as the process that started it; check it before anything kills or reruns it."}}})
+                     (Thread/sleep 1500)
+                     (wait-for tern "the elm still working" (mark "◐"))
+                     (until "the elm's token" (fn [] (get @tokens (str "super-" w))))
+                     (as-worker w :finish-worker! {:worker w :state-after :failed :reason "e2e"})
+                     (wait-for tern "the elm failed" (mark "✖"))
+                     (let [w2 (restart!)]
+                       (wait-for tern "the elm restarted after ✖" (mark "◐"))
+                       (until "the second elm's token" (fn [] (get @tokens (str "super-" w2))))
+                       (as-worker w2 :finish-worker! {:worker w2 :state-after :done}))
+                     (wait-for tern "the elm done" (mark "✓"))
+                     (restart!)
+                     (wait-for tern "the elm restarted after ✓" (mark "◐"))))
             (step results "the list is on top, 10 rows; j, k, gg and a search drive the thread under it, and the list scrolls to keep it in view"
                   ;; T258 (o4829): enough threads that the list must scroll.
                   #(let [_ (dotimes [i 10] (new-thread! (str "Tern e2e split row " i)))

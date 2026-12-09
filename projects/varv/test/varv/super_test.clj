@@ -1414,7 +1414,8 @@
       (run-worker dir "T1")
       (let [before (count (store/events (:db c)))]
         (dotimes [_ 10] (super/reconcile! c))
-        (is (= [:health-observed] (map :kind (drop before (store/events (:db c))))) "one observation, then nothing new")
+        (is (= [:health-observed :health-observed] (map :kind (drop before (store/events (:db c)))))
+            "a problem is written when first seen and when the next pass confirms it, then nothing new")
         (is (= :session-ended (get-in @(:state c) [:workers "W1" :health :classification])))))))
 
 (deftest a-delivery-left-in-a-live-workers-mailbox-past-the-policy-age-needs-you
@@ -1432,6 +1433,8 @@
           (is (wait-for #(= :sent (get-in @(:state c) [:outbox "o2" :state]))))
           (super/reconcile! c)
           (is (= [:running nil] [(:classification (health)) (:problem (health))]) "a fresh delivery is not an anomaly")
+          (super/reconcile! (assoc c :policy {:stale-delivery-minutes 0}))
+          (is (nil? (row)) "one pass that saw it is not yet a problem")
           (super/reconcile! (assoc c :policy {:stale-delivery-minutes 0}))
           (let [problem (str "Delivery o2" " has waited 0 min in its mailbox while the Worker runs; it is not taking messages.")]
             (is (= [:needs-human problem] [(:classification (health)) (:problem (health))]))
@@ -2124,7 +2127,8 @@
         (try
           (client/register-view! dir (.getLocalPort server))
           (let [{:keys [token]} (thread-with-ask dir)]
-            (super/reconcile! c)
+            ;; the first pass finds its session gone, the second confirms it
+            (dotimes [_ 2] (super/reconcile! c))
             (is (wait-for settled))
             (let [before @pokes]
               (super/reconcile! c)
