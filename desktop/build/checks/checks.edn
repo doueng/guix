@@ -259,6 +259,11 @@
    :paths ["desktop/bin/repos" "desktop/lib/repos.clj" "desktop/lib/rexctl.clj" "desktop/build/repos/**"
            "desktop/configs/jjui/**"]
    :checks ["make lint" "bb desktop/build/repos/test.bb"]}
+  ;; rex-jjui (T378): run from skal in a throwaway Rex pane, it finds its
+  ;; session through REX_BLOCK and opens and closes the jjui layer.
+  {:name "rex-jjui"
+   :paths ["desktop/bin/rex-jjui" "desktop/lib/mux.clj" "desktop/lib/rexctl.clj" "desktop/build/rex-jjui/**"]
+   :checks ["make lint" "bb desktop/build/rex-jjui/test.bb"]}
   {:name "taildrop"
    :paths ["desktop/bin/taildrop" "desktop/lib/session.clj" "desktop/build/taildrop/**"
            "modules/engstrand/features/tailscale.scm"]

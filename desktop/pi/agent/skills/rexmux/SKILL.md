@@ -24,7 +24,7 @@ rexctl whoami
 ```
 
 `in_rex` true means you run in a Rex pane: `pane` (`$REX_BLOCK`) is yours and
-`session` (`$REX_SESSION`) your session, and verbs default to them. False means
+`session` the session holding it, and verbs default to them. False means
 you run elsewhere, such as a varv Worker or an Emacs shell: name every pane, and
 `tab` needs `-s SESSION` when several sessions exist.
 

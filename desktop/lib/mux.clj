@@ -30,7 +30,17 @@
   ([env]
    (when (= "rex" (get env "TERM_PROGRAM"))
      (not-empty (get env "REX_BLOCK")))))
-(defn rex-session [] (not-empty (System/getenv "REX_SESSION")))
+(def rex-session
+  "The Rex session the caller runs in: REX_SESSION when set, else the session
+  holding its pane (rex-block). Rex since 0.1.0-preview.25 sets only REX_BLOCK
+  in a pane (T378). Nil outside Rex."
+  (memoize
+   (fn []
+     (or (not-empty (System/getenv "REX_SESSION"))
+         (when-let [block (rex-block)]
+           (let [{:keys [exit out]} @(p/process ["rex" "--autostart=false" "block" "inspect" block "--json"]
+                                                {:out :string :err :string})]
+             (when (zero? exit) (not-empty (:session_id (json/parse-string out true))))))))))
 
 (defn rex-call!
   "Call Rex API METHOD on the caller's session with PARAMS (a map); returns

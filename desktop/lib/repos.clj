@@ -124,10 +124,10 @@
 ;; Rex
 
 (defn viewed-session
-  "REX_SESSION inside Rex, else the session a Rex app (brygga) shows, else
+  "The caller's session inside Rex, else the session a Rex app (brygga) shows, else
   the first session."
   []
-  (or (not-empty (System/getenv "REX_SESSION"))
+  (or (rexctl/self-session)
       (let [ids (map :session_id (rexctl/sessions))]
         (or (some (fn [id]
                     (when (some #(and (= "app" (get-in % [:info :kind])) (= "connected" (:connection_state %)))

@@ -154,6 +154,14 @@
 
 (defn self-pane [] (System/getenv "REX_BLOCK"))
 
+(defn self-session
+  "The caller's Rex session: REX_SESSION when set, else the session holding
+  its pane. Rex since 0.1.0-preview.25 sets only REX_BLOCK (T378)."
+  []
+  (or (not-empty (System/getenv "REX_SESSION"))
+      (when-let [pane (self-pane)]
+        (try (:session_id (rexj "block" "inspect" pane "--json")) (catch Exception _ nil)))))
+
 (defn ls
   "Every terminal pane of SESSION, or of every session, with its facts."
   [{:keys [session]}]
@@ -187,7 +195,7 @@
 
 (defn whoami []
   (let [w (rexj "whoami" "--json")]
-    {:in_rex (some? (self-pane)) :session (System/getenv "REX_SESSION") :pane (self-pane)
+    {:in_rex (some? (self-pane)) :session (self-session) :pane (self-pane)
      :server (or *server* (System/getenv "REX_SERVER")) :whoami w}))
 
 (defn read-pane
@@ -296,9 +304,9 @@
   "A new tab (Rex window) in SESSION (the caller's, else the only one) running
   CMD or a shell, without focus unless :focus."
   [{:keys [session name cmd] :as o}]
-  (let [session (or session (System/getenv "REX_SESSION")
+  (let [session (or session (self-session)
                     (let [ss (sessions)] (when (= 1 (count ss)) (:session_id (first ss))))
-                    (fail! "name a session with -s: several exist and REX_SESSION is unset" {}))
+                    (fail! "name a session with -s: several exist and rexctl is not running inside Rex" {}))
         ;; rex window new has no --label: the pane is renamed once made.
         r (apply rexj (concat ["window" "new" "-s" session] (when name [name]) ["--json"]
                               (creation-flags (dissoc o :label)) (when (seq cmd) (cons "--" cmd))))

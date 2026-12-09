@@ -7,7 +7,7 @@
 (require '[rexctl :as r] '[cheshire.core :as json] '[clojure.pprint :as pprint] '[clojure.string :as str])
 
 (def usage "rexctl [-S SERVER] [--edn] VERB ...   (JSON out; errors as JSON on stderr, exit 1)
-  whoami                                   where this agent runs (REX_SESSION, REX_BLOCK) and the server
+  whoami                                   where this agent runs (REX_BLOCK, its session) and the server
   ls [-s SESSION] [--all-servers]          every terminal pane with its tab, cwd, foreground, status
   read [PANE] [--lines N] [--visible] [--format text|html|vt]   a pane's text (prints text)
   send PANE TEXT [--force]                 type TEXT (no Enter)

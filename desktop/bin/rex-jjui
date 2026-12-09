@@ -28,7 +28,7 @@
 
 (let [[a] *command-line-args*]
   (cond
-    (nil? (mux/rex-session)) (do (binding [*out* *err*] (println "rex-jjui: not in a Rex pane (no REX_SESSION)")) (System/exit 1))
+    (nil? (mux/rex-session)) (do (binding [*out* *err*] (println "rex-jjui: not in a Rex pane (no REX_BLOCK)")) (System/exit 1))
     (= "--close" a) (close!)
     (and a (fs/directory? a)) (open! (str (fs/absolutize a)))
     :else (do (binding [*out* *err*] (println "usage: rex-jjui DIR | --close")) (System/exit 2))))
