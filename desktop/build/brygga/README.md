@@ -122,6 +122,13 @@ reaches the client, and keeps copy, paste and font size.
 - Images (T235): `bb gfx-check` (make test) builds brygga-render and feeds it a
   snapshot and Kitty graphics commands: the position-free ones come out with
   `q=2`, the rest do not, and placeholder cells keep their colour and marks.
+- Tab titles (T365): the chrome is measured in terminal cells (`brygga.cells`,
+  the same table as brygga-render's `cp_width`): a wide character takes two,
+  a combining mark none, and a tab's name is cut to `max-tab` cells with an
+  ellipsis. Each overlay line tells brygga-render its width in cells, and it
+  draws no further. `bb verify:tabbar` (make test) runs the client in a pane of a
+  throwaway Rex server with long CJK and symbol titles, and reads the tab bar
+  back with `rex capture`.
 - Cursor (T223): `bb verify:quint` (make test) and `bb verify:quint-mc` (make verify) check
   `verify/quint/cursor.qnt`, a model of the cursor across programs, panes, tabs, snapshot
   replays and overlays, whose `before` module keeps the traces that broke the old renderer.

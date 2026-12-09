@@ -16,6 +16,7 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [brygga.cells :as cells]
             [brygga.keys :as keys]
             [brygga.latency :as latency]
             [brygga.model :as model]
@@ -221,10 +222,13 @@
 (defn- clean [s] (str/replace (str s) #"[\t\n\r\u0000-\u001f]" " "))
 
 (defn spans-text
-  "Spans as brygga-render's overlay lines: ROW COL FG BG FLAGS, a tab, the text."
+  "Spans as brygga-render's overlay lines: ROW COL FG BG FLAGS CELLS, a tab,
+  the text. brygga-render draws the text in no more than CELLS cells, the
+  width brygga.cells gives it."
   [spans]
-  (str/join "\n" (for [{:keys [row col fg bg flags text]} spans]
-                     (str row " " col " " (or fg "-") " " (or bg "-") " " flags "\t" (clean text)))))
+  (str/join "\n" (for [{:keys [row col fg bg flags text]} spans
+                         :let [t (clean text)]]
+                     (str row " " col " " (or fg "-") " " (or bg "-") " " flags " " (cells/cells t) "\t" t))))
 
 ;; ---- the app ----
 

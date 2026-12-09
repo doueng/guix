@@ -7,7 +7,8 @@
    :pwd path :pwd-owner {..} :home dir}, each part from block.method process,
   title and pwd, then kept current by the process_changed, title_changed and
   pwd_changed events; and :app, the app an agent in it reported (OSC 7501)."
-  (:require [clojure.string :as str]))
+  (:require [brygga.cells :as cells]
+            [clojure.string :as str]))
 
 ;; skal (T274) runs as snabb with argv0 skal, which program names it by.
 (def shells #{"fish" "bash" "zsh" "sh" "dash" "nu" "ksh" "tcsh" "elvish" "xonsh" "skal" "cljsh"})
@@ -103,7 +104,7 @@
     (or (second (re-find #"@([A-Za-z0-9._-]+)" title))
         (when (re-matches #"[A-Za-z0-9._-]+" title) title))))
 
-(defn- fit [s n] (if (> (count s) n) (str (subs s 0 (dec n)) "…") s))
+(defn- fit [s n] (cells/fit s n))
 
 (def max-name 16)
 

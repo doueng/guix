@@ -752,10 +752,13 @@ static void frame(void) {
     Cell *c = &back[s->row * W + s->col];
     // Flag 128 marks a selection: the cell keeps its text, reversed.
     if (s->c.flags & 128) { c->flags ^= 8; continue; }
-    // An overlay over half of a wide character blanks the other half.
-    if (c->wide == 2 && s->col > 0) blank(&back[s->row * W + s->col - 1]);
+    // An overlay over half of a wide character blanks the other half; a
+    // wide one of its own goes head then spacer, the spacer leaving its
+    // head be, and its head is cut at the right edge.
+    if (c->wide == 2 && s->col > 0 && s->c.wide != 2) blank(&back[s->row * W + s->col - 1]);
     if (c->wide == 1 && s->col + 1 < W) blank(&back[s->row * W + s->col + 1]);
     *c = s->c;
+    if (c->wide == 1 && s->col + 1 >= W) blank(c);
   }
   // Images first, so the placeholder cells below find them.
   pthread_mutex_lock(&gfx_mu);
@@ -821,8 +824,56 @@ static uint32_t utf8_next(const char **s) {
   *s += n; return c;
 }
 
-// Overlay lines: ROW COL FG BG FLAGS<TAB>TEXT, one cell per codepoint, so
-// bb measures text in codepoints. Wide characters in chrome are not used.
+// Cells a code point takes in the chrome: the code points not 1 wide, as
+// [first, last, width], sorted. src/brygga/cells.clj holds the same table,
+// which bb measures with (cells_test checks they agree).
+static const struct { uint32_t lo, hi; uint8_t w; } widths[] = {
+  {0x0300, 0x036F, 0}, {0x0483, 0x0489, 0}, {0x0591, 0x05BD, 0}, {0x0610, 0x061A, 0},
+  {0x064B, 0x065F, 0}, {0x1100, 0x115F, 2}, {0x1AB0, 0x1AFF, 0}, {0x1DC0, 0x1DFF, 0},
+  {0x200B, 0x200F, 0}, {0x202A, 0x202E, 0}, {0x2060, 0x2064, 0}, {0x20D0, 0x20FF, 0},
+  {0x231A, 0x231B, 2}, {0x2329, 0x232A, 2}, {0x23E9, 0x23EC, 2}, {0x23F0, 0x23F0, 2},
+  {0x23F3, 0x23F3, 2}, {0x25FD, 0x25FE, 2}, {0x2614, 0x2615, 2}, {0x2648, 0x2653, 2},
+  {0x267F, 0x267F, 2}, {0x2693, 0x2693, 2}, {0x26A1, 0x26A1, 2}, {0x26AA, 0x26AB, 2},
+  {0x26BD, 0x26BE, 2}, {0x26C4, 0x26C5, 2}, {0x26CE, 0x26CE, 2}, {0x26D4, 0x26D4, 2},
+  {0x26EA, 0x26EA, 2}, {0x26F2, 0x26F3, 2}, {0x26F5, 0x26F5, 2}, {0x26FA, 0x26FA, 2},
+  {0x26FD, 0x26FD, 2}, {0x2705, 0x2705, 2}, {0x270A, 0x270B, 2}, {0x2728, 0x2728, 2},
+  {0x274C, 0x274C, 2}, {0x274E, 0x274E, 2}, {0x2753, 0x2755, 2}, {0x2757, 0x2757, 2},
+  {0x2795, 0x2797, 2}, {0x27B0, 0x27B0, 2}, {0x27BF, 0x27BF, 2}, {0x2B1B, 0x2B1C, 2},
+  {0x2B50, 0x2B50, 2}, {0x2B55, 0x2B55, 2}, {0x2E80, 0x303E, 2}, {0x3041, 0x33FF, 2},
+  {0x3400, 0x4DBF, 2}, {0x4E00, 0x9FFF, 2}, {0xA000, 0xA4CF, 2}, {0xA960, 0xA97F, 2},
+  {0xAC00, 0xD7A3, 2}, {0xF900, 0xFAFF, 2}, {0xFE00, 0xFE0F, 0}, {0xFE10, 0xFE19, 2},
+  {0xFE20, 0xFE2F, 0}, {0xFE30, 0xFE6F, 2}, {0xFF00, 0xFF60, 2}, {0xFFE0, 0xFFE6, 2},
+  {0x1F004, 0x1F004, 2}, {0x1F0CF, 0x1F0CF, 2}, {0x1F18E, 0x1F18E, 2}, {0x1F191, 0x1F19A, 2},
+  {0x1F200, 0x1F251, 2}, {0x1F300, 0x1F64F, 2}, {0x1F680, 0x1F6FF, 2}, {0x1F7E0, 0x1F7EB, 2},
+  {0x1F90C, 0x1F9FF, 2}, {0x1FA70, 0x1FAFF, 2}, {0x20000, 0x3FFFD, 2}, {0xE0100, 0xE01EF, 0},
+};
+
+static int cp_width(uint32_t c) {
+  int lo = 0, hi = (int)(sizeof widths / sizeof widths[0]) - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2;
+    if (c < widths[mid].lo) hi = mid - 1;
+    else if (c > widths[mid].hi) lo = mid + 1;
+    else return widths[mid].w;
+  }
+  return 1;
+}
+
+static Span *new_span(int row, int col, int flags, const char *fg, const char *bg) {
+  if (nspans == capspans) { capspans = capspans * 2 + 256; spans = realloc(spans, capspans * sizeof(Span)); }
+  Span *s = &spans[nspans++];
+  s->row = row; s->col = col; blank(&s->c);
+  s->c.flags = (uint8_t)flags;
+  if (hexrgb(fg, &s->c.fr, &s->c.fg, &s->c.fb)) s->c.fgk = 2;
+  if (hexrgb(bg, &s->c.br, &s->c.bg, &s->c.bb)) s->c.bgk = 2;
+  return s;
+}
+
+// Overlay lines: ROW COL FG BG FLAGS [CELLS]<TAB>TEXT. The text is laid out
+// in cells as the terminal shows it: a wide character takes its cell and a
+// spacer, a combining mark joins the character before it. It never draws
+// past CELLS cells from COL (bb's width of it, brygga.cells), so a label
+// cannot run into its neighbour even where the two tables disagree.
 static void set_spans(char *payload, size_t len) {
   nspans = 0;
   char *line = payload, *end = payload + len;
@@ -831,18 +882,24 @@ static void set_spans(char *payload, size_t len) {
     char *tab = strchr(line, '\t');
     if (tab) {
       *tab = 0;
-      int row, col, flags; char fg[16], bg[16];
-      if (sscanf(line, "%d %d %15s %15s %d", &row, &col, fg, bg, &flags) == 5) {
+      int row, col, flags, cells = -1; char fg[16], bg[16];
+      int got = sscanf(line, "%d %d %15s %15s %d %d", &row, &col, fg, bg, &flags, &cells);
+      if (got >= 5) {
+        long stop = got == 6 && cells >= 0 ? (long)col + cells : (long)INT32_MAX;
+        long last = -1;  // the span holding the last character, for marks
         const char *t = tab + 1;
         while (*t) {
-          if (nspans == capspans) { capspans = capspans * 2 + 256; spans = realloc(spans, capspans * sizeof(Span)); }
-          Span *s = &spans[nspans++];
-          s->row = row; s->col = col++; blank(&s->c);
-          s->c.flags = (uint8_t)flags;
-          if (hexrgb(fg, &s->c.fr, &s->c.fg, &s->c.fb)) s->c.fgk = 2;
-          if (hexrgb(bg, &s->c.br, &s->c.bg, &s->c.bb)) s->c.bgk = 2;
           uint32_t c = utf8_next(&t);
-          if (c != ' ') { s->c.cp[0] = c; s->c.n = 1; }
+          int cw = cp_width(c);
+          if (cw == 0) {
+            if (last >= 0 && spans[last].c.n > 0 && spans[last].c.n < NCP) spans[last].c.cp[spans[last].c.n++] = c;
+            continue;
+          }
+          if (col + cw > stop) break;
+          Span *s = new_span(row, col, flags, fg, bg);
+          if (c != ' ') { s->c.cp[0] = c; s->c.n = 1; last = (long)nspans - 1; } else last = -1;
+          if (cw == 2) { s->c.wide = 1; new_span(row, col + 1, flags, fg, bg)->c.wide = 2; }
+          col += cw;
         }
       }
     }

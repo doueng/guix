@@ -16,6 +16,9 @@
          verify:tailnet {:doc "Live: the Rex phone app's endpoint, https://rex.<tailnet>.ts.net/api/control, answers over the tailnet when config.edn has :tailscale (T282; seconds)."
                          :requires ([brygga.tailnet-check])
                          :task (brygga.tailnet-check/-main)}
+         verify:tabbar {:doc "No tab title draws past its tab (test/brygga/tabbar_e2e.clj, T365): long titles with wide and combining characters in a throwaway Rex server, the client in one of its panes, its tab bar read back with rex capture (builds brygga-render; seconds)."
+                        :requires ([brygga.tabbar-e2e])
+                        :task (brygga.tabbar-e2e/-main)}
          gfx-check {:doc "brygga-render passes Kitty graphics commands with no screen position through to Ghostty, and draws placeholder cells (builds the real binary; seconds)."
                     :requires ([brygga.gfx-check])
                     :task (brygga.gfx-check/-main)}

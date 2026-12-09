@@ -4,7 +4,8 @@
             [clojure.test :refer [deftest is]]
             [brygga.main :as main]
             [brygga.model :as m]
-            [brygga.screen :as s]))
+            [brygga.screen :as s]
+            [brygga.cells :as c]))
 
 ;; Not a layout test, but this namespace already loads brygga.main.
 (deftest a-new-server-keeps-the-session-env
@@ -73,4 +74,20 @@
     (is (= [:hide] cursor))))
 
 (deftest overlay-text-never-carries-a-tab-or-newline
-  (is (= "1 2 - - 0\ta b" (main/spans-text [{:row 1 :col 2 :flags 0 :text "a\tb"}]))))
+  (is (= "1 2 - - 0 3\ta b" (main/spans-text [{:row 1 :col 2 :flags 0 :text "a\tb"}]))))
+
+(deftest overlay-lines-give-brygga-render-the-cells-bb-measured
+  (is (= "0 4 - - 1 6\t漢字e\u0301…" (main/spans-text [{:row 0 :col 4 :flags 1 :text "漢字e\u0301…"}]))))
+
+(deftest a-long-title-stays-in-its-tab-measured-in-cells
+  (let [long (apply str "漢字のタイトル e\u0301 ● " (repeat 8 "漢字のタイトル "))
+        v (assoc view :windows [{:id "w1" :label "shell" :tiles []} {:id "w2" :label long :tiles []}
+                                {:id "w3" :label "pi" :tiles []}])
+        model (-> (m/new-model [{:label "local"}]) (assoc-in [:servers 0 :view] v) (assoc :sidecar-up true))
+        tabs (->> (:spans (s/render model 100 30 {})) (filter #(zero? (:row %))) (drop 2))]
+    (is (= 3 (count tabs)))
+    (is (every? true? (map (fn [a b] (= (:col b) (+ (:col a) (c/cells (:text a))))) tabs (rest tabs)))
+        "each tab starts where the one before ends, in cells")
+    (is (<= (c/cells (:text (second tabs))) (+ 3 s/max-tab)) "the long one is cut to max-tab")
+    (is (str/includes? (:text (second tabs)) "…"))
+    (is (= "  3 pi " (:text (last tabs))) "its neighbour is whole")))

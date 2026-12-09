@@ -6,6 +6,7 @@
   minibuffer, help and tiny-fingers hints overlay the panes. brygga-render
   draws pane cells into the content rects and these spans over them."
   (:require [clojure.string :as str]
+            [brygga.cells :as cells]
             [brygga.model :as model]))
 
 (def colors
@@ -57,12 +58,12 @@
             (if-not (and (<= r0 row) (< row r1))
               pieces
               (mapcat (fn [{:keys [col text] :as p}]
-                        (let [end (+ col (count text))]
+                        (let [end (+ col (cells/cells text))]
                           (if (or (>= col c1) (<= end c0))
                             [p]
                             (cond-> []
-                              (< col c0) (conj (assoc p :text (subs text 0 (- c0 col))))
-                              (> end c1) (conj (assoc p :col c1 :text (subs text (- c1 col))))))))
+                              (< col c0) (conj (assoc p :text (cells/take-cells text (- c0 col))))
+                              (> end c1) (conj (assoc p :col c1 :text (cells/drop-cells text (- c1 col))))))))
                       pieces)))
           [span] boxes))
 
@@ -81,8 +82,16 @@
   (into {} (for [t (tiles m w h) :let [[_ _ cw ch] (content-rect t)]] [(:block t) [(max 2 cw) (max 1 ch)]])))
 
 (defn- span [row col fg bg flags text] {:row row :col col :fg fg :bg bg :flags flags :text text})
-(defn- fit [s n] (let [s (str s)] (if (> (count s) n) (subs s 0 (max 0 n)) s)))
-(defn- pad [s n] (let [s (fit s n)] (str s (apply str (repeat (- n (count s)) \space)))))
+;; Chrome text is measured in cells (brygga.cells), so wide and combining
+;; characters take the place brygga-render gives them; what does not fit ends
+;; in an ellipsis.
+(defn- fit [s n] (cells/fit s (max 0 n)))
+(defn- pad [s n] (cells/pad s (max 0 n)))
+
+(def max-tab
+  "Cells a tab's name may take in the tab bar; a longer one ends in an
+  ellipsis, so one long title cannot push the others off."
+  32)
 
 (defn render
   "{:layout [{:block :x :y :w :h}] :spans [..] :cursor [:focus b]|[:at x y]|[:hide]
@@ -100,15 +109,15 @@
     (add! (span 0 0 bar-fg bar 0 (pad "" w)))
     (if v
       (loop [ws (map-indexed vector (:windows v))
-             col (let [lbl (str " " (model/session-label m) " │")]
-                   (add! (span 0 0 bar-fg bar 1 lbl)) (count lbl))]
+             col (let [lbl (fit (str " " (model/session-label m) " │") w)]
+                   (add! (span 0 0 bar-fg bar 1 lbl)) (cells/cells lbl))]
         (when-let [[i win] (first ws)]
           (let [active (or (= (:id win) (:active v)) (and (nil? (:active v)) (zero? i)))
                 lbl (model/tab-label m win)
-                nm (if (str/blank? lbl) (str (inc i)) (str (inc i) " " lbl))
+                nm (fit (if (str/blank? lbl) (str (inc i)) (str (inc i) " " lbl)) max-tab)
                 txt (if active (str " [" nm "]") (str "  " nm " "))]
             (when (< col w) (add! (span 0 col (if active tab-fg bar-fg) (if active tab bar) (if active 1 0) (fit txt (- w col)))))
-            (recur (rest ws) (+ col (count txt))))))
+            (recur (rest ws) (+ col (cells/cells txt))))))
       (add! (span 0 0 bar-fg bar 0 " no session")))
     ;; Pane titles and dividers. A floating pane is framed, and the tiled
     ;; panes' chrome under it is cut away, so nothing crosses it.
@@ -123,9 +132,9 @@
               ttl (str (if f? "▶" "─") " " nm st hist " ")
               own (cond-> []
                     (pos? x) (into (for [yy (range y last)] (span yy (dec x) title nil 0 "│")))
-                    true (conj (span y x (if f? focus title) nil (if f? 1 0) (str (fit ttl tw) (apply str (repeat (max 0 (- tw (count ttl))) "─")))))
+                    true (conj (span y x (if f? focus title) nil (if f? 1 0) (let [t (fit ttl tw)] (str t (str/join (repeat (- tw (cells/cells t)) "─"))))))
                     (and agent (= "blocked" (:state agent)))
-                    (conj (span y (+ x 2 (count nm)) blocked nil 1 (fit (str " " (model/icon "blocked")) (max 0 (- tw 8)))))
+                    (conj (span y (+ x 2 (cells/cells nm)) blocked nil 1 (fit (str " " (model/icon "blocked")) (max 0 (- tw 8)))))
                     floating (into (for [yy (range (inc y) (dec last))] (span yy (+ x tw -1) title nil 0 "│")))
                     floating (conj (span (dec last) (if (pos? x) (dec x) x) title nil 0
                                          (str (when (pos? x) "└") (apply str (repeat (dec tw) "─")) "┘"))
@@ -177,12 +186,12 @@
                       yy (- h 3 (- room 1 i))]
                   (add! (span yy 0 menu-fg (if selected sel menu) (if selected 1 0) (pad (str (if selected "> " "  ") label) w)))))
               (add! (span (- h 1) 0 nil nil 0 (pad p w)))
-              [:at (min (dec w) (count p)) (dec h)])
+              [:at (min (dec w) (cells/cells p)) (dec h)])
             (seq (:prefix m))
             (let [conts (model/continuations m)
                   room (min ph (count conts))
                   ;; Which-key in columns, as Herdr's and Emacs's show it.
-                  cw (min w (+ 4 (apply max 10 (map (fn [[k t]] (+ (count k) (count t) 4)) conts))))
+                  cw (min w (+ 4 (apply max 10 (map (fn [[k t]] (+ (cells/cells k) (cells/cells t) 4)) conts))))
                   ncol (max 1 (quot w cw))
                   nrow (min room (int (Math/ceil (/ (count conts) (double ncol)))))]
               (doseq [[i [k t]] (map-indexed vector (take (* nrow ncol) conts))]

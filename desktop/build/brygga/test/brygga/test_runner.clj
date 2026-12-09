@@ -1,5 +1,6 @@
 (ns brygga.test-runner
   (:require [clojure.test :as t]
+            [brygga.cells-test]
             [brygga.connect-mbt-test]
             [brygga.connection-test]
             [brygga.external-test]
@@ -21,5 +22,5 @@
             [brygga.windows-test]))
 
 (defn -main [& _]
-  (let [{:keys [fail error]} (t/run-tests 'brygga.keys-test 'brygga.model-test 'brygga.hints-test 'brygga.screen-test 'brygga.connection-test 'brygga.connect-mbt-test 'brygga.names-test 'brygga.rex-test 'brygga.stream-test 'brygga.resize-mbt-test 'brygga.pane-test 'brygga.replies-test 'brygga.revive-test 'brygga.keep-test 'brygga.windows-test 'brygga.external-test 'brygga.latency-test 'brygga.obs-latency-test 'brygga.start-local-test)]
+  (let [{:keys [fail error]} (t/run-tests 'brygga.cells-test 'brygga.keys-test 'brygga.model-test 'brygga.hints-test 'brygga.screen-test 'brygga.connection-test 'brygga.connect-mbt-test 'brygga.names-test 'brygga.rex-test 'brygga.stream-test 'brygga.resize-mbt-test 'brygga.pane-test 'brygga.replies-test 'brygga.revive-test 'brygga.keep-test 'brygga.windows-test 'brygga.external-test 'brygga.latency-test 'brygga.obs-latency-test 'brygga.start-local-test)]
     (System/exit (if (zero? (+ fail error)) 0 1))))
