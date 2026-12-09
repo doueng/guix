@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Measured paths, throughput and limiters, with ranked fixes">
+<meta name="varv-doc" content="T384">
+<title>Tailscale speed: laptop ↔ guix-builder</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Tailscale speed: laptop ↔ guix-builder</h1>
+
+<h2>Verdict</h2>
+<p>Every path is already direct, with no DERP relay. The limit is TCP on the builder side, not Tailscale. A single guix publish download is capped at about 60 Mbit/s by a fixed 208 KiB send buffer in guix publish (measured). The builder also sends with cubic over a 41 ms path. Switching the builder to BBR, measured as a reversible runtime prototype, roughly doubles parallel downloads (69–91 to 138–142 Mbit/s) and speeds up ssh transfers by about 38% (83–89 to 116–121). Parallel downloads then reach the home line's ceiling of about 135–142 Mbit/s. This change lands BBR and a fixed WireGuard port for the builder. You still need to deploy them.</p>
+
+<h2>Where the packets go</h2>
+<table>
+<tr><th>Peer</th><th>Path</th><th>RTT</th><th>Source</th></tr>
+<tr><td>guix-builder (Hetzner CAX21, hel1)</td><td>direct, 2.29.168.61:59368</td><td>41 ms (ping 40.3–42.0, n=5)</td><td>measured: <code>tailscale status</code>, <code>tailscale ping</code></td></tr>
+<tr><td>iphone183</td><td>direct on the LAN, 192.168.1.135:41641 (DERP lhr only for the first probe)</td><td>6 ms</td><td>measured</td></tr>
+<tr><td>rex</td><td>direct over IPv6</td><td>2 ms</td><td>measured</td></tr>
+</table>
+<p>The laptop's netcheck shows UDP working and both IPv4 and IPv6. MappingVariesByDestIP is false, so the home router is an easy NAT. There's no UPnP or NAT-PMP mapping, and the nearest DERP is London at 8.7 ms (measured). A router port forward would change nothing at home. The builder's netcheck shows IPv4 only ("IPv6: no, but OS has support"), with Helsinki as its nearest DERP (measured).</p>
+<p>Both ends run tailscaled in kernel TUN mode with <code>vnet_hdr on</code> and GSO/GRO sizes of 65536, at MTU 1280 (measured: <code>ip -d link</code>). Neither uses userspace networking. Tailscale always uses wireguard-go, never kernel WireGuard. The laptop runs 1.106.3. The builder's running tailscaled is still <strong>1.104.5</strong>, even though its CLI is 1.106.3, because the daemon hasn't restarted since the T296 bump (measured: <code>ps</code> on the builder, 28 days uptime).</p>
+
+<h2>Throughput, before and after</h2>
+<p>Test object: the cached zstd nar of llvm-for-mesa (45.4 MB) from <code>http://guix-builder…:8080</code>, fetched with curl to /dev/null. The ssh tests pipe 100 MiB of /dev/urandom through <code>ssh -p 2222 root@guix-builder</code>. Cubic and BBR runs were interleaved to rule out drift over time. Every number below is measured.</p>
+<table>
+<tr><th>Transfer</th><th>Builder cubic (today)</th><th>Builder BBR (prototype)</th></tr>
+<tr><td>guix publish, 1 nar</td><td>61, 66, 64, 66, 61, 51, 66, 62, 62, 64, 65 Mbit/s</td><td>54, 55, 56, 51, 55, 55, 54, 55, 56</td></tr>
+<tr><td>guix publish, 4 nars in parallel</td><td>78, 91, 76, 69, 85</td><td><strong>141, 138, 142, 142</strong></td></tr>
+<tr><td>ssh download (offload results, guix copy from builder)</td><td>84, 89, 83, 87, 86</td><td><strong>121, 117, 116</strong></td></tr>
+<tr><td>ssh upload (offload inputs; the laptop sends and already uses BBR)</td><td colspan=2>146, 148, 143</td></tr>
+<tr><td>guix publish, 1 nar through <code>ssh -L</code> (proxy prototype)</td><td>70, 82, 87, 84</td><td><strong>84, 90, 87, 94</strong></td></tr>
+<tr><td>Baseline without Tailscale: Hetzner hel1 speed test, 100 MB, 1 stream</td><td colspan=2>92, 103</td></tr>
+<tr><td>Baseline: Hetzner nbg1 and fsn1, 1 stream</td><td colspan=2>143 (100 MB), 135 (1 GB), 133</td></tr>
+</table>
+<p>Afterwards I set the builder back to cubic (verified: <code>sysctl -n net.ipv4.tcp_congestion_control</code> prints <code>cubic</code>). BBR doesn't help a single publish download (54–56 against 51–66 with cubic), because that flow is limited by guix publish's send buffer, explained below.</p>
+
+<h2>What bounds each number</h2>
+<ul>
+<li><strong>Single publish download, about 60 Mbit/s: the send buffer guix publish sets.</strong> publish.scm line 276 onward sets <code>SO_SNDBUF</code> to <code>(* 208 1024)</code> on every client socket (measured: /gnu/store/3k2znsc42gd389gv9i6hk6fv8pc8izf8-guix-1.5.0-7.5ceffb6/share/guile/site/3.0/guix/scripts/publish.scm). An explicit SO_SNDBUF turns off kernel autotuning. During a live download, <code>ss -tinm</code> on the builder showed <code>tb425984</code> (the kernel doubles 208 KiB) with the buffer full (<code>w442540</code>) (measured). 416 KiB of buffer, part of it overhead, over a 41 ms RTT gives at most about 80 Mbit/s raw and about 60 in practice. publish isn't slow at the source: it serves the same nar over localhost at 2.2–2.5 GB/s (measured, 3 runs). Routing it through an ssh forward, so publish only talks over localhost, lifts one nar to 84–94 Mbit/s (measured).</li>
+<li><strong>ssh and parallel transfers: cubic on the builder.</strong> With cubic, the builder's flow showed about 80 retransmits per transfer (measured: <code>ss -tin</code>). Under BBR, which doesn't treat each loss as congestion, the same transfers ran 38% faster for ssh and about 70% faster for 4 streams (measured). The 4-stream BBR result of 138–142 Mbit/s matches the best public single stream to Germany, 133–143. So the ceiling there is the home line or the Wi-Fi (585 Mbit/s PHY, −61 dBm, measured). Better Tailscale settings won't raise it.</li>
+<li><strong>Not the limit: CPU.</strong> tailscaled used 18–23% of one core on the laptop at 64 Mbit/s, and 33–41% at 91–142 Mbit/s with 4 streams (measured from /proc/653/stat). On the 4-vCPU builder it used 21% of one core (124 ticks in 6 s, measured). A parallel zig build was using one of those cores at the time.</li>
+<li><strong>Not the limit: the receive window.</strong> The laptop's rcv_wnd was about 2.5 MB, enough for about 500 Mbit/s at 41 ms (measured).</li>
+<li><strong>Not the limit: relays.</strong> Every peer is direct (measured).</li>
+</ul>
+<p>Noise: single publish runs spread about ±8 Mbit/s and 4-stream cubic runs 69–91. The BBR gains (+30 Mbit/s for ssh, +55 for 4 streams) are larger than that spread. The single-stream BBR versus cubic difference is not.</p>
+
+<h2>A latent problem: the builder's firewall port</h2>
+<p>The builder's tailscaled listens on UDP <strong>59368</strong> (IPv4) and 41385 (IPv6), ports it picked at random (measured: <code>ss -ulpn</code>). Both the Hetzner Cloud Firewall and nftables admit only <strong>41641/udp</strong> (measured: <code>hcloud firewall describe</code>; nftables.conf line 11). So the opening you made for direct connections opens nothing. Direct paths work today only because the builder sends first and conntrack lets the replies in. On a network with hard NAT, such as hotel Wi-Fi, IBMGuest or CGNAT, neither side would be reachable and traffic would fall back to DERP (inferred from how Tailscale's NAT traversal works; not tested on such a network). Fix: run <code>tailscaled --port=41641</code> on the builder (landed).</p>
+
+<h2>Ranked steps</h2>
+<table>
+<tr><th>#</th><th>Step</th><th>Gain</th><th>Who</th><th>Status</th></tr>
+<tr><td>1</td><td>BBR on the builder (<code>net.ipv4.tcp_congestion_control=bbr</code>)</td><td>ssh and offload downloads +38%; parallel substitutes about 1.7× (measured)</td><td><strong>You</strong>: deploy</td><td>Landed in modules/engstrand/system/builder.scm</td></tr>
+<tr><td>2</td><td>Builder tailscaled on <code>--port=41641</code>, and a restart onto 1.106.3</td><td>Direct paths that keep working behind hard NAT; fixes the version skew. No speed change at home.</td><td><strong>You</strong>: deploy, then restart tailscaled</td><td>Landed (modules/engstrand/features/tailscale.scm gains <code>tailscale-service #:port</code>; the laptop is unchanged)</td></tr>
+<tr><td>3</td><td>Remove the 208 KiB cap on a single nar: put nginx in front of guix publish on the builder (publish on 127.0.0.1, nginx on tailscale0:8080), or patch publish upstream to drop SO_SNDBUF</td><td>One nar 55–66 to about 85–94 Mbit/s (measured with an ssh -L prototype). nginx would likely do better, since there's no ssh window or cipher (guess).</td><td>You decide; a later change</td><td>Not done. It rearranges how the builder serves substitutes.</td></tr>
+<tr><td>4</td><td>Check whether the laptop's daemon fetches substitutes one at a time. It runs <code>--max-jobs=0</code>, and the Nix-derived daemon may limit substitutions to max(1, max-jobs).</td><td>If it does, parallel fetches would move from 60 Mbit/s territory to 140.</td><td>Me or a later worker</td><td>Guess, not measured. Check with <code>ps</code> while running <code>guix build</code> on several missing items.</td></tr>
+<tr><td>5</td><td>An IPv6 address on the builder (Hetzner gives a /64)</td><td>A path that skips the home NAT entirely; small gain</td><td>Builder config</td><td>Optional</td></tr>
+</table>
+
+<h3>What to run (needs you)</h3>
+<pre>
+# 1. deploy (goes over the tailnet; it doesn't restart running services)
+make builder ACTION=deploy
+
+# 2. apply BBR now (or wait for a reboot); harmless to live connections
+ssh -p 2222 -i ~/.ssh/guix-builder root@guix-builder.tailbf68ad.ts.net 'herd restart sysctl; sysctl -n net.ipv4.tcp_congestion_control'
+
+# 3. restart tailscaled onto port 41641 and 1.106.3. Detached, so the ssh drop can't cancel it.
+ssh -p 2222 -i ~/.ssh/guix-builder root@guix-builder.tailbf68ad.ts.net 'nohup herd restart tailscaled >/dev/null 2>&1 &'
+sleep 15; tailscale ping guix-builder; tailscale status | grep guix-builder   # expect direct 2.29.168.61:41641
+make builder                                                                   # reachability check
+</pre>
+<p><strong>Lockout safety</strong> (inferred). Restarting tailscaled keeps its node key and state, so it rejoins within seconds. The pinned port is already open in both firewalls. If the port fails, tailscaled still reaches peers through outbound UDP or DERP. Nothing in these steps touches sshd, nftables or the Cloud Firewall. If the builder still doesn't come back, the break-glass path in docs/remote-builder-plan.html (Hetzner console) applies.</p>
+
+<h2>Checked and not worth doing</h2>
+<ul>
+<li><strong>Router UDP port forward</strong>: the home NAT is already easy and the builder path is direct (measured). Not needed.</li>
+<li><strong>Peer relays or a nearer DERP</strong>: no traffic uses DERP (measured).</li>
+<li><strong>Kernel TUN mode</strong>: already in use on both ends (measured).</li>
+<li><strong>rx-udp-gro-forwarding</strong>: Tailscale advises it for subnet routers and exit nodes, which forward packets. The builder only terminates traffic (inferred from Tailscale's docs; not measured). CPU isn't the limit in any case.</li>
+<li><strong>MTU tuning</strong>: 1280 gives an MSS of 1228 instead of 1388, about 12% more packets. CPU sits at 20–40%, so a larger MTU wouldn't raise throughput (inferred). The builder's public IP drops ICMP, which makes path MTU probing unreliable anyway.</li>
+<li><strong>Bulk transfers over the LAN or the public IP</strong>: the builder is in Helsinki, not on the LAN. Its public ports are closed on purpose. The tailnet path is the same route plus about 20% tailscaled CPU (measured).</li>
+<li><strong>Compression for substitutes</strong>: publish already serves <code>zstd:9</code> (measured: the builder's publish command line). Offload and guix copy send uncompressed nars over ssh. At 116–146 Mbit/s that matters only for large, compressible outputs (guess).</li>
+<li><strong>T309 DNS fallback</strong>: it only sends the tailscale.com and tailscale.io names to 1.1.1.1 and 9.9.9.9 for the control plane (asahi.scm lines 53–59). It plays no part in data-plane speed.</li>
+<li>The laptop shows a health warning: MASQUERADE is missing from the Asahi kernel (measured: <code>tailscale status</code>). It matters only when the laptop acts as an exit node or subnet router. It's a kernel-config item for T332, with no effect on speed (inferred).</li>
+</ul>
+
+</main></body></html>

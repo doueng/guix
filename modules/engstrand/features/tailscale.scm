@@ -10,9 +10,12 @@
   #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
   #:use-module (ice-9 match)
-  #:export (feature-familiar-tailscale %tailscale-service tailscale-one-shot))
+  #:export (feature-familiar-tailscale %tailscale-service tailscale-service tailscale-one-shot))
 
-(define %tailscale-service
+(define* (tailscale-service #:key port)
+  "Return the tailscaled service.  PORT pins the WireGuard UDP port; without it
+tailscaled picks a random one, which a host firewall that admits only that port
+then never opens (T384)."
   (simple-service 'familiar-tailscale shepherd-root-service-type
     (list (shepherd-service
            (provision '(tailscaled))
@@ -26,7 +29,8 @@
                              "--state=/var/lib/tailscale.state"
                              ;; Without it serve fails every TLS handshake: tailscaled derives the cert dir only from a
                              ;; state file inside a directory named tailscale.
-                             "--statedir=/var/lib/tailscale")
+                             "--statedir=/var/lib/tailscale"
+                             #$@(if port (list (string-append "--port=" (number->string port))) '()))
                        ;; The Asahi kernel has nf_tables without its inet
                        ;; families, so use legacy iptables for the firewall.
                        ;; Without resolvconf on PATH, tailscaled overwrites
@@ -45,6 +49,8 @@
                                       (default-environment-variables)))
                        #:log-file "/var/log/tailscaled.log")))
            (stop #~(make-kill-destructor))))))
+
+(define %tailscale-service (tailscale-service))
 
 (define (tailscale-one-shot name documentation . arguments)
   "Return a one-shot Shepherd service NAME that runs `tailscale ARGUMENTS...'

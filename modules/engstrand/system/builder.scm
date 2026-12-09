@@ -19,6 +19,7 @@
   #:use-module (gnu services networking)
   #:use-module (gnu services shepherd)
   #:use-module (gnu services ssh)
+  #:use-module (gnu services sysctl)
   #:use-module (guix gexp)
   #:use-module ((guix utils) #:select (string-replace-substring))
   #:use-module (ice-9 textual-ports)
@@ -108,7 +109,9 @@ to your address."
                     %base-user-accounts))
       (packages (cons* git curl babashka sqlite tailscale (operating-system-packages base)))
       (services
-       (cons* %tailscale-service
+       ;; The Cloud Firewall and nftables admit only 41641/udp, so pin it: a random
+       ;; port leaves both closed and a peer behind hard NAT falls back to DERP (T384).
+       (cons* (tailscale-service #:port 41641)
               %tailscale-ssh-service
               (service openssh-service-type
                        (openssh-configuration
@@ -152,6 +155,12 @@ to your address."
                        (zram-device-configuration
                         (size "8G")
                         (compression-algorithm 'zstd)))
+              ;; The builder is the sender for substitutes and offload results, 41 ms
+              ;; from the laptop: BBR took ssh downloads from 83-89 to 116-121 Mbit/s and
+              ;; four parallel nars from 69-91 to 138-142 (T384, docs/tailscale-speed.html).
+              ;; Setting it autoloads tcp_bbr.
+              (simple-service 'tcp-bbr sysctl-service-type
+                              '(("net.ipv4.tcp_congestion_control" . "bbr")))
               (simple-service 'prebuild-activation activation-service-type
                               %prebuild-activation)
               (simple-service 'prebuild-jobs mcron-service-type %prebuild-jobs)
