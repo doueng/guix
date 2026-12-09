@@ -267,6 +267,14 @@
   {:name "dns-fallback"
    :paths ["desktop/bin/dns-fallback" "desktop/build/dns-fallback/**"]
    :checks ["make lint" "bb desktop/build/dns-fallback/test.bb"]}
+  ;; jj-tidy (T387): plan, apply, land and undo on throwaway jj repos, jjws's
+  ;; workspace verdicts through skal, and a property that tidying never loses a
+  ;; non-empty change.
+  {:name "jj-tidy"
+   :paths ["desktop/bin/jj-tidy" "desktop/lib/jj_tidy.clj" "desktop/lib/repos.clj" "desktop/configs/skal/init.clj"
+           "desktop/build/jj-tidy/**" "desktop/pi/agent/skills/jj-tidy/**" "modules/engstrand/features/jj-tidy.scm"]
+   :checks ["make lint" "bb desktop/build/jj-tidy/test.bb"
+            "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/jj-tidy"]}
   ;; repos (T365): status of throwaway jj repos, and the jj tab's jjui switching
   ;; between them with its w, ] and [ keys, in a throwaway Rex server.
   {:name "repos"

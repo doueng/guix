@@ -2,7 +2,7 @@
   "The repos picker (T365): the guix checkout and the Zig projects beside it,
   each with how clean its trunk is, and jjui in a Rex tab named after the
   repo. A status row is {:name :dir :off :conflicts :added :removed
-  :workspaces :unpushed :clean}: changes off trunk (empty, undescribed working
+  :workspaces :unpushed :clean}: changes off trunk (local main or master, else trunk(); empty, undescribed working
   copies aside), conflicted ones, @'s diff in lines, workspaces beyond
   default, and trunk changes origin lacks (nil without an origin remote)."
   (:require [babashka.fs :as fs]
@@ -29,6 +29,17 @@
               (map repo)
               (sort-by :name)))))
 
+(defn discover-jj
+  "GUIX and every jj repo under PROJECTS, Zig or not (jj-tidy, T387)."
+  ([] (let [home (or (not-empty (System/getenv "HOME")) (str (fs/home)))]
+        (discover-jj (str home "/guix") (str home "/projects"))))
+  ([guix projects]
+   (into (if (fs/exists? (fs/path guix ".jj")) [(repo guix)] [])
+         (->> (when (fs/directory? projects) (fs/list-dir projects))
+              (filter #(fs/directory? (fs/path % ".jj" "repo")))
+              (map repo)
+              (sort-by :name)))))
+
 (defn origin?
   "Whether DIR's git store has a remote named origin, read from its git
   config rather than through jj, to save a process."
@@ -49,10 +60,10 @@
   off, conflict and, with ORIGIN, unpushed."
   [origin]
   ["log" "--no-graph" "--color=never"
-   "-r" (str "(mutable() ~ ::trunk()) | @" (when origin (str " | " unpushed-revset)))
+   "-r" (str "(mutable() ~ ::(" trunks ")) | @" (when origin (str " | " unpushed-revset)))
    "-T" (str "separate(\" \","
              " if(current_working_copy, \"wc:\" ++ self.diff().stat().total_added() ++ \":\" ++ self.diff().stat().total_removed()),"
-             " if(!self.contained_in(\"::trunk()\") && !(empty && description == \"\" && self.contained_in(\"working_copies()\")), \"off\"),"
+             " if(!self.contained_in(" (pr-str (str "::(" trunks ")")) ") && !(empty && description == \"\" && self.contained_in(\"working_copies()\")), \"off\"),"
              " if(conflict, \"conflict\")"
              (when origin (str ", if(self.contained_in(" (pr-str unpushed-revset) "), \"unpushed\")"))
              ") ++ \"\\n\"")])

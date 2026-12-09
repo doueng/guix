@@ -74,7 +74,9 @@
       _ (jj d "commit" "-m" "more")
       _ (jj d "bookmark" "set" "main" "-r" "@-")
       s (status d)]
-  (check "main ahead of origin counts as unpushed" (and (not (:clean s)) (= 1 (:unpushed s))) s))
+  (check "main ahead of origin counts as unpushed" (and (not (:clean s)) (= 1 (:unpushed s))) s)
+  ;; trunk() is main@origin here; local main is the trunk the person sees (T387).
+  (check "a change on local main but not on origin is not off trunk" (= 0 (:off s)) s))
 
 (let [d (repo! base "conflict")
       _ (jj d "new" "main" "-m" "a")

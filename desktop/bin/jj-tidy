@@ -1,0 +1,88 @@
+#!/usr/bin/env bb
+;; jj-tidy (T387): tidy jj repos. A dry run by default: it prints each repo's
+;; plan (what it would do) and what needs a look (for you or an agent, see
+;; the jj-tidy skill). Every change it makes is logged with the jj operation
+;; that undoes it, in ~/.local/state/jj-tidy/log.edn.
+;;   jj-tidy [DIR|--all] [--edn]        the plan for this repo, DIR's, or every
+;;                                      repo (~/guix and ~/projects/*)
+;;   jj-tidy --apply [--yes] [DIR|--all]  apply the plan after asking (--yes: without)
+;;   jj-tidy land REV [DIR]             rebase REV's changes onto trunk, run the
+;;                                      repo's check, move trunk to REV
+;;   jj-tidy log [N]                    the last N undo entries (default 20)
+;;   jj-tidy --notify                   dry run of every repo; a desktop
+;;                                      notification only when something is new
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(require '[babashka.process :as p]
+         '[clojure.edn :as edn]
+         '[clojure.string :as str]
+         '[jj-tidy :as tidy]
+         '[repos])
+
+(defn- fail! [msg] (binding [*out* *err*] (println "jj-tidy:" msg)) (System/exit 1))
+
+(defn- repo-dirs [all? dir]
+  (if all?
+    (map :dir (repos/discover-jj))
+    [(or (tidy/main-checkout (or dir ".")) (fail! (str "not in a jj repo: " (or dir ".") " (--all for every repo)")))]))
+
+(defn- plans [dirs]
+  (for [d dirs]
+    (try (let [f (tidy/gather d)] [f (tidy/plan f)])
+         (catch Exception e [{:repo d :status {:name (str (fs/file-name d)) :error (ex-message e)}} {:actions [] :flags []}]))))
+
+(defn- confirm? [repo n]
+  (print (str "apply " n " action" (when (> n 1) "s") " in " repo "? [y/N] "))
+  (flush)
+  (contains? #{"y" "yes"} (some-> (read-line) str/trim str/lower-case)))
+
+(defn- show-entry [{:keys [act error removed undo note] :as e}]
+  (println (str "    " (if error "skipped " "done ") (name act) " " (or (some-> (:change e) (subs 0 (min 8 (count (:change e))))) (:name e) (:bookmark e))
+                (when removed (str " " removed)) (when error (str ": " error))
+                (when undo (str "  undo: " undo)) (when note (str "  (" note ")")))))
+
+(defn- notify! [dirs]
+  (let [ps (plans dirs)
+        items (set (for [[f {:keys [actions flags]}] ps x (concat actions flags)]
+                     [(:repo f) (dissoc x :count :why :desc :check)]))
+        seen-file (str (tidy/state-dir) "/notified.edn")
+        seen (try (edn/read-string (slurp seen-file)) (catch Exception _ #{}))
+        new (remove seen items)]
+    (fs/create-dirs (tidy/state-dir))
+    (spit seen-file (pr-str items))
+    (when (seq new)
+      (let [repos (distinct (map (comp str fs/file-name first) new))]
+        (p/shell {:continue true} "notify-replace" "jj-tidy" "-a" "jj-tidy" "jj-tidy"
+                 (str (count new) " new item" (when (> (count new) 1) "s") " in " (str/join ", " repos)
+                      ": run jj-tidy --all"))))))
+
+(let [args *command-line-args*
+      flag (set (filter #(str/starts-with? % "--") args))
+      [cmd & more :as pos] (remove #(str/starts-with? % "--") args)
+      all? (flag "--all")]
+  (cond
+    (= "land" cmd)
+    (let [[rev dir] more
+          _ (when-not rev (fail! "usage: jj-tidy land REV [DIR]"))
+          repo (first (repo-dirs false dir))
+          r (tidy/land! repo rev)]
+      (show-entry (assoc r :act :land :change rev))
+      (System/exit (if (:error r) 1 0)))
+
+    (= "log" cmd)
+    (let [f (str (tidy/state-dir) "/log.edn")]
+      (when (fs/exists? f)
+        (doseq [l (take-last (or (some-> (first more) parse-long) 20) (str/split-lines (slurp f)))] (println l))))
+
+    (flag "--notify") (notify! (repo-dirs true nil))
+
+    (flag "--edn") (prn (vec (for [[f pl] (plans (repo-dirs all? cmd))] (merge (select-keys f [:repo :status]) pl))))
+
+    :else
+    (doseq [[f pl] (plans (repo-dirs all? cmd))]
+      (println (tidy/render f pl))
+      (when (and (flag "--apply") (seq (:actions pl)))
+        (if (or (flag "--yes") (confirm? (:repo f) (count (:actions pl))))
+          (run! show-entry (tidy/apply! (:repo f) pl))
+          (println "    left as it is"))))))
