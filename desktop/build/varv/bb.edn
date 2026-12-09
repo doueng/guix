@@ -73,6 +73,8 @@
                         :task (apply (requiring-resolve 'varv.tern-e2e/-main) *command-line-args*)}
          test:tern-rex-e2e {:doc "Tern's varv module in a real Rex pane on a throwaway Rex server (T346): test:tern-e2e's controller and seed, run as a rexdrive scenario (desktop/build/rexdrive) with Rex's terminal emulator, key events and state waits: the Inbox lists the ask, the Router shows a path and URL whole and frames (T284), and writing to the Router queues [tern]. Tern as test:tern-e2e finds it. Args: [--keep]."
                             :task (apply (requiring-resolve 'varv.tern-rex-e2e/-main) *command-line-args*)}
+         test:picker-frames {:doc "Cmd+Shift+I's region picker frame by frame (T375): varv-popup's slurp over headless segel; fails on a frame that washes the screen white or shows a box before input."
+                             :task (apply (requiring-resolve 'varv.picker-frames-e2e/-main) *command-line-args*)}
          test:popup-e2e {:doc "Cmd+I's popup (T298) on the hidden test display: desktop/bin/varv-popup opens Ghostty on Tern's popup view against a controller in a temp root; C-n sends to the Router as [popup] and closes, ESC in Normal keeps the draft, RET in Normal sends it. Tern: VARV_TERN, else as test:tern-e2e. Args: [--keep]."
                          :task (apply (requiring-resolve 'varv.popup-e2e/-main) *command-line-args*)}
          test:props {:doc "Run only the property tests, PROPS_SCALE (default 20) times their default trials; VARV_PROP_SEED replays a failure's seed."

@@ -20,6 +20,7 @@
 ;;   varv-popup                         open it, or focus the open one
 ;;   varv-popup --shot pick|window|screen  the same with a screenshot
 ;;   varv-popup --print                 print the command it would run
+;;   varv-popup --print-picker          print slurp's command line, as EDN
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -86,12 +87,24 @@
   [{[x y] :at [w h] :size}]
   (format "%d,%d %dx%d" (long x) (long y) (long w) (long h)))
 
+(def picker-colours
+  "slurp's colours (T375): its defaults wash the screen 25% white, and its
+  window boxes (-B) default to that white whatever -b says. Dim instead; a
+  drag shows its region undimmed with a mauve border."
+  {"-b" "#00000066" "-B" "#00000066" "-s" "#00000000" "-c" "#cba6f7ff" "-w" "2"})
+
+(defn picker
+  "slurp's command line for --shot pick. desktop/build/varv/test/varv/picker_frames_e2e.clj
+  runs it (varv-popup --print-picker) over headless segel and checks its first frames."
+  []
+  (into [(tool "slurp")] cat (sort picker-colours)))
+
 (defn pick!
   "The region to take, from slurp: a drag, or a click on a window shown now.
   nil when it is cancelled with Escape."
   []
   (let [boxes (->> (quietly segel/clients) (remove :hidden) (filter #(every? pos? (:size %))) (map geometry))
-        {:keys [exit out]} @(p/process {:in (str/join "\n" boxes) :out :string :err :inherit} (tool "slurp"))]
+        {:keys [exit out]} @(apply p/process {:in (str/join "\n" boxes) :out :string :err :inherit} (picker))]
     (when (zero? exit) (not-empty (str/trim out)))))
 
 (defn- prune!
@@ -133,6 +146,7 @@
 
 (cond
   (some #{"--print"} *command-line-args*) (println (str/join " " (command)))
+  (some #{"--print-picker"} *command-line-args*) (prn (picker))
   :else
   (if-let [a (open-popup)]
     ;; One popup at a time: a shot taken now would have nowhere to go.

@@ -7,6 +7,7 @@
   #:use-module (engstrand packages ghostty)
   #:use-module (engstrand packages hex)
   #:use-module (engstrand packages segel)
+  #:use-module (engstrand packages slurp)
   #:use-module (gnu home services)
   #:use-module (gnu home services desktop)
   #:use-module (gnu home services shepherd)
@@ -35,15 +36,16 @@
                  "wtype"))))
 
 (define %desktop-system-packages
-  (cons segel
-        (map specification->package
+  ;; slurp, Cmd+Shift+I's region picker, with no box until a drag (T375).
+  (cons* segel
+         slurp/quiet-hover
+         (map specification->package
              '("bluez"
                ;; The fallback session, for when segel will not run (T341):
                ;; the greeter offers it beside segel; desktop/configs/sway/config.
                "sway"
                "polkit-gnome"
                "grim"
-               "slurp"
                "libnotify"
                ;; Fonts go in the system profile: flatpak Chrome sees only these.
                "font-dejavu"

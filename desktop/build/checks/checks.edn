@@ -310,6 +310,9 @@
   {:name "varv popup"
    :paths ["desktop/bin/varv-popup" "desktop/build/varv/test/varv/popup_e2e.clj" "modules/engstrand/packages/tern.scm"]
    :checks ["cd desktop/build/varv && bb test:popup-e2e"]}
+  {:name "region picker frames"
+   :paths ["desktop/bin/varv-popup" "desktop/build/varv/test/varv/picker_frames_*.clj" "modules/engstrand/packages/slurp.scm"]
+   :checks ["cd desktop/build/varv && PATH=$(guix build -L ../../../modules -e '(@ (engstrand packages slurp) slurp/quiet-hover)' | tail -1)/bin:$PATH bb test:picker-frames"]}
   {:name "pi-sci"
    :paths ["desktop/pi/agent/extensions/**" "desktop/build/checks/pi-sci-shim.bb"]
    :checks ["make build NAME=pi-sci && bb desktop/build/checks/pi-sci-shim.bb"]}
