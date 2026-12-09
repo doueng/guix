@@ -12,6 +12,8 @@ a conflict resolves, and what an undescribed change is.
 
 1. `jj-tidy [DIR|--all] --edn` reads the plan. Run `jj-tidy --apply --yes DIR`
    only when the person asked for a tidy-up, and show them the plan first.
+   A repo with no git remote is skipped (`:skipped :no-remote`). Pass
+   `--force` only when the person names that repo.
 2. Work through the flags, one repo at a time:
    - **off-trunk**: read the stack (`jj log -r 'trunk()..CHANGE'`,
      `jj diff -r CHANGE`). If it is finished (described, matches its thread,

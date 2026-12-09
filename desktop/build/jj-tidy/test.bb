@@ -3,7 +3,8 @@
 ;; empty changes go, trunk moves only after its check passes, a varv
 ;; workspace's changes stay, jjws's workspace verdicts hold, every flag shows,
 ;; land rebases and lands or reverts, undo brings an abandoned change back,
-;; and a property: tidying random histories never loses or alters a non-empty
+;; a repo without a git remote is skipped unless forced, and a property:
+;; tidying random histories never loses or alters a non-empty
 ;; change.
 ;;
 ;;   bb desktop/build/jj-tidy/test.bb [TRIALS]
@@ -48,9 +49,12 @@
 (defn acts [plan k] (set (map k (:actions plan))))
 (defn flags [plan] (set (map :flag (:flags plan))))
 
+(defn remote! [d] (jj d "git" "remote" "add" "origin" (str tmp "/remote.git")) d)
+
 (defn repo! [name check-exit]
   (let [d (str tmp "/" name)]
     (jj tmp "git" "init" name)
+    (remote! d)
     (spit (str d "/check.sh") (str "#!/bin/sh\nexit " check-exit "\n"))
     (fs/set-posix-file-permissions (str d "/check.sh") "rwxr-xr-x")
     (commit! d "a" "a" "A")
@@ -123,6 +127,7 @@
   (scenario
     (let [d (str tmp "/nomain")]
       (jj tmp "git" "init" "nomain")
+      (remote! d)
       (commit! d "a" "a" "A")
       (let [b (commit! d "b" "b" "B")
             plan (tidy-edn d)]
@@ -213,7 +218,27 @@
                (and (not (zero? (:exit r))) (= b (trunk-change d "main"))
                     (= (change-of d (str "change_id(" b ")--")) (change-of d (str "change_id(" c ")-")))) r))))
 
-  ;; --notify (the daily timer): a desktop notification for new items only.
+  ;; No git remote: skipped and said so, named or in --all, unless --force.
+  (scenario
+    (let [d (str tmp "/home/projects/local")]
+      (fs/create-dirs (fs/parent d))
+      (jj (fs/parent d) "git" "init" "local")
+      (jj d "new" "-m" "empty")
+      (let [e (change-of d "@")
+            _ (jj d "new")
+            out (tidy d "--apply" "--yes")
+            edn (edn/read-string (tidy d "--edn"))
+            all (tidy tmp "--all")]
+        (check "a named repo without a remote is skipped, with why"
+               (and (str/includes? out "skipped (no remote") (str/includes? out "--force") (visible? d e)) out)
+        (check "--edn marks it skipped" (= [{:repo d :skipped :no-remote}] edn) edn)
+        (check "--all lists it as skipped" (str/includes? all "skipped (no remote): local") all)
+        (tidy d "--apply" "--yes" "--force")
+        (check "--force tidies it anyway" (not (visible? d e))))
+      (fs/delete-tree d)))
+
+  ;; --notify (the daily timer): a desktop notification for new items only,
+  ;; and none for a repo without a remote.
   (scenario
     (let [proj (str tmp "/home/projects")
           bin (str tmp "/bin")
@@ -222,12 +247,15 @@
       (fs/create-dirs bin)
       (spit (str bin "/notify-replace") (str "#!/usr/bin/env bb\n(spit " (pr-str sent) " (str *command-line-args* \"\\n\") :append true)\n"))
       (fs/set-posix-file-permissions (str bin "/notify-replace") "rwxr-xr-x")
-      (jj proj "git" "init" "one")
-      (jj (str proj "/one") "new" "-m" "empty")
-      (jj (str proj "/one") "new")
+      (doseq [r ["one" "bare"]]
+        (jj proj "git" "init" r)
+        (jj (str proj "/" r) "new" "-m" "empty")
+        (jj (str proj "/" r) "new"))
+      (remote! (str proj "/one"))
       (let [path {"PATH" (str bin ":" (System/getenv "PATH"))}]
         (sh! tmp path tidy-bin "--notify")
         (check "--notify notifies about a new item" (and (fs/exists? sent) (str/includes? (slurp sent) "one")))
+        (check "but not about a repo without a remote" (not (str/includes? (slurp sent) "bare")) (slurp sent))
         (fs/delete sent)
         (sh! tmp path tidy-bin "--notify")
         (check "and stays quiet when nothing is new" (not (fs/exists? sent))))))

@@ -5,6 +5,8 @@
 ;; that undoes it, in ~/.local/state/jj-tidy/log.edn.
 ;;   jj-tidy [DIR|--all] [--edn]        the plan for this repo, DIR's, or every
 ;;                                      repo (~/guix and ~/projects/*)
+;;   --force                            also a repo with no git remote, which
+;;                                      jj-tidy otherwise skips and says so
 ;;   jj-tidy --apply [--yes] [DIR|--all]  apply the plan after asking (--yes: without)
 ;;   jj-tidy land REV [DIR]             rebase REV's changes onto trunk, run the
 ;;                                      repo's check, move trunk to REV
@@ -22,10 +24,25 @@
 
 (defn- fail! [msg] (binding [*out* *err*] (println "jj-tidy:" msg)) (System/exit 1))
 
-(defn- repo-dirs [all? dir]
-  (if all?
-    (map :dir (repos/discover-jj))
-    [(or (tidy/main-checkout (or dir ".")) (fail! (str "not in a jj repo: " (or dir ".") " (--all for every repo)")))]))
+(defn- remote? [dir]
+  ;; A repo jj cannot read passes, so its plan shows the error.
+  (try (boolean (seq (tidy/remotes dir))) (catch Exception _ true)))
+
+(defn- targets
+  "The repos to tidy as {:repos [dir] :skipped [dir]}: every repo with --all,
+  else this one or DIR's, and of those only the ones with a git remote unless
+  FORCE."
+  [all? dir force]
+  (let [dirs (if all?
+               (map :dir (repos/discover-jj))
+               [(or (tidy/main-checkout (or dir ".")) (fail! (str "not in a jj repo: " (or dir ".") " (--all for every repo)")))])
+        {ok true skip false} (group-by #(boolean (or force (remote? %))) dirs)]
+    {:repos (vec ok) :skipped (vec skip)}))
+
+(defn- skipped-line [dirs]
+  (when (seq dirs)
+    (str "○ skipped (no remote): " (str/join ", " (map fs/file-name dirs))
+         "  (jj git remote list is empty; --force tidies " (if (next dirs) "them" "it") " anyway)")))
 
 (defn- plans [dirs]
   (for [d dirs]
@@ -60,12 +77,14 @@
 (let [args *command-line-args*
       flag (set (filter #(str/starts-with? % "--") args))
       [cmd & more :as pos] (remove #(str/starts-with? % "--") args)
-      all? (flag "--all")]
+      all? (flag "--all")
+      force (flag "--force")]
   (cond
     (= "land" cmd)
     (let [[rev dir] more
           _ (when-not rev (fail! "usage: jj-tidy land REV [DIR]"))
-          repo (first (repo-dirs false dir))
+          {[repo] :repos [skip] :skipped} (targets false dir force)
+          _ (when skip (fail! (skipped-line [skip])))
           r (tidy/land! repo rev)]
       (show-entry (assoc r :act :land :change rev))
       (System/exit (if (:error r) 1 0)))
@@ -75,14 +94,18 @@
       (when (fs/exists? f)
         (doseq [l (take-last (or (some-> (first more) parse-long) 20) (str/split-lines (slurp f)))] (println l))))
 
-    (flag "--notify") (notify! (repo-dirs true nil))
+    (flag "--notify") (notify! (:repos (targets true nil false)))
 
-    (flag "--edn") (prn (vec (for [[f pl] (plans (repo-dirs all? cmd))] (merge (select-keys f [:repo :status]) pl))))
+    (flag "--edn") (let [{:keys [repos skipped]} (targets all? cmd force)]
+                      (prn (into (vec (for [[f pl] (plans repos)] (merge (select-keys f [:repo :status]) pl)))
+                                 (for [d skipped] {:repo d :skipped :no-remote}))))
 
     :else
-    (doseq [[f pl] (plans (repo-dirs all? cmd))]
-      (println (tidy/render f pl))
-      (when (and (flag "--apply") (seq (:actions pl)))
-        (if (or (flag "--yes") (confirm? (:repo f) (count (:actions pl))))
-          (run! show-entry (tidy/apply! (:repo f) pl))
-          (println "    left as it is"))))))
+    (let [{:keys [repos skipped]} (targets all? cmd force)]
+      (doseq [[f pl] (plans repos)]
+        (println (tidy/render f pl))
+        (when (and (flag "--apply") (seq (:actions pl)))
+          (if (or (flag "--yes") (confirm? (:repo f) (count (:actions pl))))
+            (run! show-entry (tidy/apply! (:repo f) pl))
+            (println "    left as it is"))))
+      (some-> (skipped-line skipped) println))))

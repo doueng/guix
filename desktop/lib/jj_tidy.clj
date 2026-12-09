@@ -54,6 +54,13 @@
                              (fs/parent (fs/parent (fs/normalize (fs/path root ".jj" (str/trim (slurp (str ptr)))))))
                              root)))))))
 
+(defn remotes
+  "The git remotes of DIR's repo, by name (jj git remote list). jj-tidy
+  leaves a repo without one alone unless forced: nothing else holds its
+  history."
+  [dir]
+  (vec (for [l (str/split-lines (jjr dir "git" "remote" "list")) :when (seq l)] (first (str/split l #" ")))))
+
 (defn- git-dir [dir]
   (let [store (fs/path dir ".jj" "repo" "store")
         target (fs/path store "git_target")]
@@ -186,7 +193,7 @@
         merged (set (mapcat (comp split-list first)
                             (rows (jjr dir "log" "--no-graph" "-r" (str "::(" trev ") & bookmarks()")
                                        "-T" (tpl "local_bookmarks.map(|b| b.name()).join(',')")))))
-        origin (boolean (re-find #"(?m)^origin " (jjr dir "git" "remote" "list")))
+        origin (some #{"origin"} (remotes dir))
         unpushed (when (and origin tname (some #(and (= tname (:name %)) (= "origin" (:remote %))) bms))
                    (count (ids dir (str "::(" trev ") ~ ::remote_bookmarks(exact:" (lit tname) ", exact:'origin')"))))
         tc (when (= 1 (count tcs)) (first tcs))
