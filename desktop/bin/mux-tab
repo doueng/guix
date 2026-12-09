@@ -59,11 +59,19 @@
     (when-not (zero? exit)
       (throw (ex-info (str "rex do mx.tab.select_" tab ": " err) {})))))
 
+(defn- tab-number
+  "The tab number the hub titles a pane window with, after an agent's state icon."
+  [w]
+  (when-let [[_ a b] (re-find #"^(?:(\d+) |\S+ (\d+) )" (str (:title w)))]
+    (parse-long (or a b))))
+
 (defn tab-window
-  "In windows mode, the window of tab N's first pane among PANES: the hub
-  titles it with the tab's number, after an agent's state icon."
+  "In windows mode, the window of tab N's first pane among PANES, else the
+  last tab's, as Rex shows the last tab for 9 or a number past it (T385)."
   [panes n]
-  (some #(when (re-find (re-pattern (str "^(?:\\S+ )?" n " ")) (str (:title %))) %) panes))
+  (let [n (if (< n 9) n Long/MAX_VALUE)
+        n (if (some #(= n (tab-number %)) panes) n (reduce max 0 (keep tab-number panes)))]
+    (some #(when (= n (tab-number %)) %) panes)))
 
 (defn last-pane
   "In windows mode, the window to go back to among PANES: the one showing

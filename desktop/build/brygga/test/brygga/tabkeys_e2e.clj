@@ -228,6 +228,32 @@
         (p/destroy-tree other) (deref other 3000 nil)
         (in-display "pkill" "-f" (str "class=" other-app))))))
 
+(defn- past-the-end!
+  "With the three startup tabs, tab 5 (rex do mx.tab.select_5, as Cmd+5
+  and Alt+Space t 5 run it, then mux-tab 5) shows tab 3, the last, and
+  focuses its window, with no notification: the hub writes what it would
+  notify to BRYGGA_ECHO_FILE (T385)."
+  [s sid root]
+  (let [ids (tab-ids s sid)
+        echo (str root "/echo.txt")
+        on-3? #(and (= (peek ids) (active s sid)) (str/starts-with? (str (:title (focused))) "3 "))
+        echoed #(if (fs/exists? echo) (slurp echo) "")]
+    (check! "past the end: the session has three tabs" (= 3 (count ids)) (pr-str ids))
+    (ts/rex! s "-C" "brygga" "do" "mx.tab.select_1")
+    (wait-for 4000 #(= (first ids) (active s sid)))
+    (let [before (echoed)
+          {:keys [exit err]} (ts/rex! s "-C" "brygga" "do" "mx.tab.select_5")]
+      (check! "past the end: tab 5 of three shows tab 3, with no notification"
+              (and (zero? exit) (wait-for 4000 on-3?) (do (Thread/sleep 800) (= before (echoed))))
+              (pr-str {:err err :active (active s sid) :focused (:title (focused)) :echoed (subs (echoed) (count before))})))
+    (ts/rex! s "-C" "brygga" "do" "mx.tab.select_1")
+    (wait-for 4000 #(str/starts-with? (str (:title (focused))) "1 "))
+    (let [before (echoed)
+          r (mux-tab! s root 5)]
+      (check! "past the end: mux-tab 5 in Rex shows tab 3 and focuses its window, with no notification"
+              (and (zero? (:exit r)) (wait-for 4000 on-3?) (do (Thread/sleep 800) (= before (echoed))))
+              (pr-str {:err (:err r) :active (active s sid) :focused (:title (focused)) :echoed (subs (echoed) (count before))})))))
+
 (defn- one-window! [s root config]
   (let [script (with-redefs [v/display display] (v/attach-script! s root config))
         win (p/process {:out (str root "/ghostty.log") :err (str root "/ghostty.log")}
@@ -266,7 +292,7 @@
         wd (if (str/starts-with? wd "/") wd (str (System/getenv "XDG_RUNTIME_DIR") "/" wd))
         env (merge (with-redefs [v/display display] (v/client-env s root config))
                    {"WAYLAND_DISPLAY" wd "BRYGGA_WINDOWS_SOCKET" (str root "/hub.sock") "BRYGGA_WM" "sway"
-                    "BRYGGA_LOG" (str root "/hub.log") "BRYGGA_PANES_MODE" "own" "BRYGGA_PANES_LOG" (str root "/panes.log")
+                    "BRYGGA_LOG" (str root "/hub.log") "BRYGGA_ECHO_FILE" (str root "/echo.txt") "BRYGGA_PANES_MODE" "own" "BRYGGA_PANES_LOG" (str root "/panes.log")
                     "BRYGGA_PANES" (str (fs/path (fs/parent (v/render-bin)) "brygga-panes"))})
         hub (start-hub! root env)
         panes #(filter (fn [w] (= pane-class (:app w))) (sway-windows))]
@@ -275,6 +301,7 @@
         (check! "windows: the hub makes the startup session" sid)
         (check! "windows: a window per startup tab" (wait-for 30000 #(= 3 (count (panes)))) (pr-str (map :title (panes))))
         (Thread/sleep 1500)
+        (past-the-end! s sid root)
         (let [{:keys [exit err]} (ts/rex! s "-C" "brygga" "do" "mx.tab.new")]
           (check! "windows: rex do mx.tab.new opens a fourth tab and its window"
                   (and (zero? exit) (wait-for 15000 #(= 4 (count (panes))))) (str exit " " err " " (pr-str (map :title (panes))))))

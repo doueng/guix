@@ -139,7 +139,8 @@
 
 (def pane-commands
   "Panes and tabs. Their keys are leader.edn's, under Alt+Space, and
-  Ctrl+1..8 picks a tab and Ctrl+9 the last, as in browsers (T225)."
+  Ctrl+1..8 picks a tab and Ctrl+9 the last, as in browsers (T225). A
+  number past the last tab shows the last one, with no message (T385)."
   (vec (concat
         [(follow-cmd :pane/split-right "Panes: split right" "session.new_split" {:direction "horizontal" :side "after"})
          (follow-cmd :pane/split-down "Panes: split down" "session.new_split" {:direction "vertical" :side "after"})
@@ -169,9 +170,9 @@
            :category "tab" :source :local
            :keys [[(str "ctrl+" n)]] :needs #{:session-id}
            :run (fn [ctx _]
-                  (if-let [w (if last? (last (:window-ids ctx)) (get (vec (:window-ids ctx)) (dec n)))]
-                    [[:invoke :rex/session.focus_window {:window_id w}]]
-                    [[:ui/message (str "No tab " n)]]))}))))
+                  (let [ids (vec (:window-ids ctx))]
+                    (when-let [w (if last? (peek ids) (get ids (dec n) (peek ids)))]
+                      [[:invoke :rex/session.focus_window {:window_id w}]])))}))))
 
 (def term-nav-commands
   "Bare Ctrl+h/j/k/l as in Herdr (config :term-nav true): keyleader term-nav

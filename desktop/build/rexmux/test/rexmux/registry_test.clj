@@ -164,6 +164,14 @@
           "t 9 is the last tab, as Ctrl+9 (Cmd+9) is in browsers")
       (is (= [[:rex/call "session.focus_window" {:session_id "session:1" :window_id "window:3"}]] (:effects (reg/invoke r four :tab/select-9 {})))
           "so is Ctrl+9 itself")
+      (let [three (assoc ctx :window-ids ["window:0" "window:1" "window:2"])]
+        (doseq [n [4 5 8]]
+          (is (= [[:rex/call "session.focus_window" {:session_id "session:1" :window_id "window:2"}]]
+                 (:effects (reg/invoke r three (keyword "tab" (str "select-" n)) {})))
+              (str "with three tabs, Ctrl+" n " shows the last tab and says nothing (T385)")))
+        (is (= [[:rex/call "session.focus_window" {:session_id "session:1" :window_id "window:1"}]]
+               (run ["alt+space" "t" "2"] three))
+            "a tab that exists is still the one shown"))
       (is (= ["label"] (map (comp name :name) (:prompt (reg/invoke r ctx (:id (by-keys ["alt+space" "t" "r"])) {})))))
       (is (= [[:rex/call "session.set_window_label" {:session_id "session:1" :window_id "window:1" :label "logs"}]]
              (:effects (reg/invoke r ctx (:id (by-keys ["alt+space" "t" "r"])) {:label "logs"})))
