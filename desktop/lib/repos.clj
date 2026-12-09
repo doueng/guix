@@ -155,12 +155,17 @@
   [window]
   (boolean (re-find #"^jj(ui)?( |$)" (str (:label window)))))
 
-(defn title [row] (str "jj " (line row)))
+(defn title
+  "The jj tab's title for ROW: the repo and whether it is clean (✓), dirty (●)
+  or unreadable (!). What is dirty stays in the picker's line, as a tab has
+  room for a few words only."
+  [row]
+  (str "jj " (:name row) " " (cond (:error row) "!" (:clean row) "✓" :else "●")))
 
 (defn tab-repo
   "The repo the jj tab's title names, among REPOS."
   [window repos]
-  (when-let [[_ name] (re-find #"^jj \S+ (\S+)" (str (:label window)))]
+  (when-let [[_ name] (re-find #"^jj (\S+)" (str (:label window)))]
     (some #(when (= name (:name %)) %) repos)))
 
 (defn- block-ids [window] (for [l (:layers window) b (:blocks l)] (:block_id b)))

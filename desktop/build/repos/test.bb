@@ -114,9 +114,14 @@
   (check "step from a dir not among them starts at the first or the last"
          (= ["/r/guix" "/p/zeta"] [(repos/step rs "/elsewhere" 1) (repos/step rs "/elsewhere" -1)]))
   (check "the jj tab is labelled jj, jj and a repo, or jjui (the startup tab)"
-         (= [true true true false false] (map #(repos/jj-tab? {:label %}) ["jj" "jj ✓ guix  clean" "jjui" "jjx" "shell"])))
+         (= [true true true false false] (map #(repos/jj-tab? {:label %}) ["jj" "jj guix ✓" "jjui" "jjx" "shell"])))
   (check "the jj tab's title names its repo"
-         (= "alpha" (:name (repos/tab-repo {:label (repos/title (assoc (second rs) :clean false :off 1 :conflicts 0 :added 0 :removed 0 :workspaces 0))} rs)))))
+         (= "alpha" (:name (repos/tab-repo {:label (repos/title (assoc (second rs) :clean false :off 1 :conflicts 0 :added 0 :removed 0 :workspaces 0))} rs))))
+  (check "the title is the repo and a clean, dirty or error mark, the counts left to the picker"
+         (= ["jj guix ✓" "jj alpha ●" "jj zeta !"]
+            [(repos/title (assoc (first rs) :clean true))
+             (repos/title (assoc (second rs) :clean false :off 24 :added 87440 :removed 0 :workspaces 7))
+             (repos/title (assoc (nth rs 2) :error "boom" :clean false))])))
 
 ;; Rex: the jj tab in a throwaway Rex server, running the real jjui with
 ;; desktop/configs/jjui (its w, ] and [ keys) over the repos discovery found
@@ -174,7 +179,7 @@
                     ;; Until the jj tab's title names repo N: the background retitle.
                     (let [end (+ (System/currentTimeMillis) 5000)]
                       (loop []
-                        (cond (some-> (first (jj-tabs)) :tab_label (str/starts-with? (str "jj ● " n " "))) true
+                        (cond (some-> (first (jj-tabs)) :tab_label (str/starts-with? (str "jj " n " "))) true
                               (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur))
                               :else false))))
           press (fn [& ks] (apply p/sh {:env renv} rexctl "keys" (:pane (first (jj-tabs))) (concat ks ["--force"])))]
