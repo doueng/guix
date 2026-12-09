@@ -32,7 +32,8 @@ tr.safe td:last-child, tr.safe td:first-child{} tr.safe{background:#eef8ee} tr.p
 <body><main>
 <h1>What the Guix system installs, and what can go</h1>
 
-<p><b>Goal.</b> Install fewer packages by default and see what is there now. Nothing has changed yet: pick the tiers at the end.</p>
+<p><b>Goal.</b> Install fewer packages by default and see what is there now. The tiers below are applied.</p>
+<p><b>Applied (all tiers).</b> The rebuilt system and Home total 8,905 MiB, down from 14,730 MiB: 5.8 GiB less, measured with guix size on both. Rust, LLVM and GHC are gone from the closures, the kernel builds with --remap-path-prefix, and a build phase fails if Image names Rust again. pandoc is upstream's static 3.14 build, and view's tests pass on it. You run the flatpak steps (2c and 2d) yourself. Space comes back after <code>make gc</code> once old generations expire.</p>
 <h2>The short answer</h2>
 <ul>
 <li>System and Home together keep <b>15.4 GB</b> of store items alive: 6.5 GB for the system, 8.9 GB more for Home. Flatpak adds <b>8.7 GB</b> under /var/lib/flatpak. Btrfs zstd shrinks all of these on disk.</li>
