@@ -199,8 +199,22 @@
         [n why] (chrome-guard/hazards (slurp (str c/root "/" f)))]
     (str f ":" n ": " why " (or say why it is safe: chrome-guard: ok, ...)")))
 
+(defn build-output-problems
+  "Tracked files that the ignore rules (.gitignore, and the global
+  ~/.config/git/ignore when HOME has it) call build output: jj snapshots them
+  when it runs without the global ignore file (T393)."
+  []
+  (let [{:keys [exit out err]} (c/sh {:in (str/join "\n" (c/tracked-files))}
+                                     "git" "check-ignore" "--no-index" "--stdin" "-v")]
+    (case exit
+      1 nil
+      0 (for [[_ src path] (re-seq #"(?m)^([^\t]+)\t(.+)$" out)]
+          (str path ": tracked, yet ignored by " src "; jj file untrack it (and delete it if it is build output)"))
+      [(str "git check-ignore failed: " (str/trim (str out err)))])))
+
 (def steps
   [["scheme" scheme-problems]
+   ["build-output" build-output-problems]
    ["hazards" hazard-problems]
    ["chrome" chrome-problems]
    ["ext-reload" ext-reload-problems]

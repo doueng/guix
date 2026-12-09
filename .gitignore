@@ -2,7 +2,11 @@ local/
 __pycache__/
 
 # Build output anywhere in the tree: Zig, Cargo and C builds, npm, shadow-cljs,
-# tools.deps and Guix result symlinks.
+# tools.deps, dist/ bundles and Guix result symlinks. This mirrors the global
+# ~/.config/git/ignore on purpose: a test or agent that runs jj here with a
+# temporary HOME or XDG_CONFIG_HOME never sees that file, and jj then snapshots
+# whatever build output lies around (T393: a stale desktop/build/pi-sci/dist).
+# make lint's build-output step fails when a tracked file matches these.
 .zig-cache/
 zig-cache/
 zig-out/
@@ -11,6 +15,9 @@ node_modules/
 .shadow-cljs/
 .cpcache/
 .pytest_cache/
+.mypy_cache/
+.venv/
+dist/
 /result
 /result-*
 
