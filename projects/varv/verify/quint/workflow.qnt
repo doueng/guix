@@ -6,11 +6,16 @@
 // command and can take minutes), and only then appends the :attest line and
 // the events that decide computed from what it read, under the run's lock and
 // only if the run is still where it read it.
+//
+// change.edn has :cascade: after a pass, attest! goes straight on to the next
+// phase that has gates, as one more gates/endAttest pair by the same caller.
+// A fail in a phase it cascaded into appends no events, which is NoEvent
+// here, the same as Pending, so the actions below cover the cascade.
 module workflow {
   const Attesters: Set[str]  // concurrent `wf attest` calls
   const Cap: int             // default-max-visits
 
-  type Phase = Shape | Implement | Verify | Review | Finish
+  type Phase = Implement | Verify | Review | Finish
   type Status = Active | Done | Blocked | Abandoned
   type Outcome = Pass | Fail | Pending
   type Pc = Idle | Gates
@@ -26,11 +31,10 @@ module workflow {
   var pc: str -> Pc
   var decided: str -> Decided
 
-  pure val phases = Set(Shape, Implement, Verify, Review, Finish)
-  pure val start = Shape
+  pure val phases = Set(Implement, Verify, Review, Finish)
+  pure val start = Implement
   pure def last(p: Phase): bool = p == Finish
   pure def nextOf(p: Phase): Phase = match p {
-    | Shape => Implement
     | Implement => Verify
     | Verify => Review
     | Review => Finish
@@ -138,7 +142,6 @@ module serial {
     init
       .then(gates("a1", Pass)).then(endAttest("a1"))
       .then(gates("a1", Pass)).then(endAttest("a1"))
-      .then(gates("a1", Pass)).then(endAttest("a1"))
       .expect(phase == Review)
       .then(gates("a1", Fail)).then(endAttest("a1"))
       .expect(phase == Implement and visits.get(Implement) == 2)
@@ -154,5 +157,5 @@ module change {
       .then(gates("a1", Pass)).then(gates("a2", Pass))
       .then(endAttest("a1"))
       .then(endAttest("a2"))
-      .expect(phase == Implement and visits.get(Implement) == 1 and pc.get("a2") == Idle)
+      .expect(phase == Verify and visits.get(Verify) == 1 and pc.get("a2") == Idle)
 }

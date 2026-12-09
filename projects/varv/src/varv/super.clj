@@ -20,6 +20,7 @@
             [varv.version :as version]
             [varv.workflow :as workflow]
             [bencode.core :as bencode]
+            [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str])
@@ -125,7 +126,7 @@
       (let [buffer (open! {:repo (:repo w) :workspace workspace :thread (:thread w) :title (:title t) :model (:model w)
                            :conversation (fs/file-name conversation) :token token :wf-run wf-run})]
         (when (= :starting (get-in @state [:workers (:id w) :state]))
-          (let [wf-brief (try (str/trim (workflow/format-status (workflow/status wf-run) :full? true))
+          (let [wf-brief (try (str/trim (workflow/format-status (workflow/status wf-run)))
                               (catch Exception _ nil))]
             (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!
                                  :args (cond-> {:started-at (System/currentTimeMillis) :worker (:id w) :conversation (fs/file-name conversation)
@@ -319,6 +320,35 @@
   (vec (for [{:keys [section] :as s} sections]
          (update s :threads #(mapv (partial with-final c st (and (= :full final) (not= :archived section))) %)))))
 
+(defn vents-file
+  "The log of harness problems Workers and the Router report with super-vent!,
+  one JSON object a line, outside the event log so an older controller still
+  folds the log."
+  [c]
+  (str (fs/path (:dir c) "vents.jsonl")))
+
+(defn- vent!
+  "Append PRINCIPAL's report TEXT to the vents log and return the entry."
+  [c principal text]
+  (let [text (str/trim (str text))
+        [kind id] (if (vector? principal) principal [principal])
+        _ (when (str/blank? text) (throw (ex-info "super-vent! needs text" {:error :invalid :field :text})))
+        entry (cond-> {:at (str (java.time.Instant/now)) :from (or id (name kind)) :text text}
+                (= :worker kind) (assoc :thread (get-in @(:state c) [:workers id :thread])))]
+    (locking vent!
+      (fs/create-dirs (:dir c))
+      (spit (vents-file c) (str (json/generate-string entry) "\n") :append true))
+    entry))
+
+(defn- vents
+  "The last LIMIT (default 20) entries of the vents log, oldest first."
+  [c {:keys [limit]}]
+  (let [f (vents-file c)]
+    (if-not (fs/exists? f)
+      []
+      (->> (str/split-lines (slurp f)) (remove str/blank?) (take-last (or limit 20))
+           (keep #(try (json/parse-string % true) (catch Exception _ nil))) vec))))
+
 (defn- read-command
   "Reads never write and need no command id."
   [{:keys [db state] :as c} {:keys [command args]}]
@@ -335,6 +365,7 @@
       :reply (model/linked st :replies (:id args))
       :worker (model/linked st :workers (:id args))
       :projects (projects c)
+      :vents (vents c args)
       :machine @(:machine c)
       :sections (let [sections (model/sections st)
                       {held :sections fresh :fresh} (when (:shown args) (model/hold (:shown args) sections))]
@@ -516,6 +547,7 @@
                         (assoc-in cmd [:args :current-sha] sha))]
               {:ok (:result (run! c principal cmd))})
             :finish-worker! {:ok (finish* c principal cmd)}
+            :vent! {:ok (vent! c principal (:text args))}
             {:ok (:result (run! c principal cmd))}))))
     (catch clojure.lang.ExceptionInfo e
       {:error (or (:error (ex-data e)) :failed) :message (ex-message e) :data (dissoc (ex-data e) :error)})

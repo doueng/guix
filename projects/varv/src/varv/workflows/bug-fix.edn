@@ -8,10 +8,11 @@
    :gates [{:kind :command :cmd :repro :expect :nonzero}]
    :next :diagnose}
   :diagnose
-  {:brief "Form hypotheses and rule them out with runtime evidence. Write mechanism.md in the evidence directory naming the surviving mechanism and its evidence. Then run `wf review` for an independent verdict."
+  {:brief "Form hypotheses and rule them out with runtime evidence. Write mechanism.md in the evidence directory naming the surviving mechanism and its evidence. Then run `wf review` for an independent verdict. Until 2026-12-23 the review only observes: its verdict is recorded and does not block, so weigh a fail on its merits."
    :principles ["fix-root-causes" "attack-the-premise"]
    :gates [{:kind :artifact :path "mechanism.md"}
-           {:kind :verdict :criteria "The evidence causally supports the mechanism, not just correlates with the bug."}]
+           {:kind :verdict :criteria "The evidence causally supports the mechanism, not just correlates with the bug."
+            :observe-until "2026-12-23"}]
    :next :implement}
   :implement
   {:brief "Make the smallest change the mechanism justifies. Revert changes that a refuted hypothesis motivated. Then run `wf attest`."

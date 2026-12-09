@@ -204,6 +204,72 @@
   (doseq [cmd ["make lint" "jj log" "bb lint" "guix describe" "bb testing" "make status" "make refresh" "wf status" "python script.py" "pip install pytest-xdist"]]
     (is (not (heavy/heavy? cmd)) cmd)))
 
+(deftest screenshots-take-the-light-slot-and-message-text-takes-none
+  (doseq [cmd ["timeout 90 flatpak run com.google.Chrome --headless=new --screenshot=/tmp/a.png http://x"
+               "chromium --headless --print-to-pdf=/tmp/a.pdf http://x"]]
+    (is (= :light (heavy/slot-kind cmd)) cmd))
+  (doseq [cmd ["flatpak run com.google.Chrome --remote-debugging-port=9222"
+               "make test && chromium --headless --screenshot=/tmp/a.png x"]]
+    (is (= :heavy (heavy/slot-kind cmd)) cmd))
+  (doseq [cmd ["wf attest --claim 'guix make test green; bb test passes'"
+               "wf set --check \"bb desktop/build/updates/test.bb && (cd x && bb test)\""
+               "jj describe -m '[T359] varv tests: make test in the heavy slot'"
+               "jj commit -m \"guix build -f x.scm works\""]]
+    (is (nil? (heavy/slot-kind cmd)) cmd))
+  (is (= :heavy (heavy/slot-kind "wf attest --claim 'x' && make test")) "a heavy command after the message still counts"))
+
+(deftest a-screenshot-waits-only-for-other-screenshots
+  (let [tmp (fs/create-temp-dir)
+        lock (str (fs/path tmp "heavy.lock"))
+        req (fs/create-dirs (fs/path tmp "req"))
+        run #(p/process {:out :string :err :string :extra-env {"OBS_DIR" (str (fs/path tmp "obs"))}}
+                        "bash" "-c" (heavy/wrap %1 :who %2 :lock lock :timeout-s %3 :kind %4 :requests (str req)))
+        build (run "sleep 2" "W1" 10 :heavy)]
+    (is (wait-for #(fs/exists? (heavy/holder-file lock)) 3000))
+    (let [shot1 (run "sleep 1; echo $VARV_LIGHT_SLOT" "W2" 0 :light)]
+      (is (wait-for #(fs/exists? (heavy/holder-file (heavy/light-lock-file lock))) 3000))
+      (let [shot2 @(run "echo never" "W3" 0 :light)]
+        (is (= {:exit 0 :out "1\n"} (select-keys @shot1 [:exit :out])) "it ran while the build held the heavy slot")
+        (is (= 75 (:exit shot2)) "a second screenshot waits for the first")
+        (is (str/includes? (:err shot2) "waiting for the screenshot slot held by W2"))))
+    @build
+    (is (= 1 (count (fs/glob req "heavy-*"))) "only the build asks for the memory cap")))
+
+(deftest the-expected-wait-comes-from-past-holds
+  (is (nil? (heavy/estimate {:durations [] :elapsed-ms 1000 :ahead 0})))
+  (is (= {:ms 0 :mean 2000 :holds 2 :overrun false} (heavy/estimate {:durations [1000 3000] :elapsed-ms nil :ahead 0})) "free and nobody ahead")
+  (is (= 40000 (:ms (heavy/estimate {:durations [10000 50000 70000] :elapsed-ms 30000 :ahead 0})))
+      "the holder ran 30 s, and past holds that ran longer had 20 s or 40 s left: the median of those")
+  (is (= (+ 40000 (* 2 43333)) (:ms (heavy/estimate {:durations [10000 50000 70000] :elapsed-ms 30000 :ahead 2})))
+      "each waiter ahead adds a mean hold")
+  (is (:overrun (heavy/estimate {:durations [1000] :elapsed-ms 5000 :ahead 0})))
+  (is (re-find #"expected wait about 1m30s \(mean hold 45s over the last 2 holds\)"
+               (heavy/estimate-text {:ms 90000 :mean 45000 :holds 2})))
+  (is (re-find #"unknown" (heavy/estimate-text nil))))
+
+(deftest a-waiter-is-told-the-queue-and-the-expected-wait
+  (let [tmp (fs/create-temp-dir)
+        obs (str (fs/path tmp "obs"))
+        lock (str (fs/path tmp "heavy.lock"))
+        hold (fn [ms] (str "{\"name\":\"heavy.hold\",\"ms\":" ms ",\"attributes\":{\"slot\":\"heavy\"}}"))
+        _ (fs/create-dirs obs)
+        _ (spit (str (fs/path obs "spans.jsonl"))
+                (str (hold 600000) "\n" (hold 600000) "\n"
+                     "{\"name\":\"heavy.hold\",\"ms\":5,\"attributes\":{\"slot\":\"light\"}}\n"))
+        holder (p/process {:out :string :err :string} "bash" "-c" (heavy/wrap "sleep 2" :who "W1" :lock lock :timeout-s 10 :requests (str (fs/path tmp "none"))))]
+    (with-redefs [heavy/obs-dir (constantly obs)]
+      (is (= [600000 600000] (heavy/hold-history)) "screenshot holds do not count")
+      (is (wait-for #(fs/exists? (heavy/holder-file lock)) 3000))
+      (Thread/sleep 200)
+      (let [note (heavy/wait-note lock :heavy)
+            r @(p/process {:out :string :err :string} "bash" "-c"
+                          (heavy/command "bb test --nothing" :who "W2" :lock lock :timeout-s 0 :requests (str (fs/path tmp "none"))))]
+        (is (re-find #"held for \d+s, 0 waiting ahead; expected wait about 9m5\ds" note) note)
+        (is (= 75 (:exit r)))
+        (is (str/includes? (:err r) "expected wait about") "command prints the note while it waits")))
+    @holder
+    (is (nil? (heavy/wait-note lock :heavy)) "a free slot has no note")))
+
 (deftest one-heavy-command-runs-at-a-time-and-a-waiter-says-who-holds-the-slot
   (let [lock (str (fs/path (fs/create-temp-dir) "heavy.lock"))
         run #(p/process {:out :string :err :string} "bash" "-c" (heavy/wrap %1 :who %2 :lock lock :timeout-s %3))
@@ -263,7 +329,7 @@
       (is (str/includes? (:err r) "without its memory cap") "no helper moved it, so it says so and runs"))))
 
 (deftest a-command-already-in-the-slot-does-not-wait-for-its-parent
-  (with-redefs [heavy/held? (constantly false)]
+  (with-redefs [heavy/held? (constantly false) heavy/wait-note (constantly nil)]
     (is (str/includes? (heavy/command "bb test") "flock"))
     (is (= "make lint" (heavy/command "make lint"))))
   (with-redefs [heavy/held? (constantly true)]

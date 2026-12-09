@@ -732,3 +732,24 @@
         (is (= :end-turn (session/prompt! (:s h2) session/mail-wake)))
         (is (= 1 (count @(:requests h2))) "new mail is still read")
         (finally (stop! h2))))))
+
+(deftest a-tool-result-carries-the-resources-line-every-quarter-hour
+  (let [h (harness "" [{:code "1"} "ok" {:code "2"} "ok" {:code "3"} "ok"])
+        s (:s h)]
+    (session/prompt! s "first")
+    (swap! s assoc :resources-at (- (System/currentTimeMillis) session/resources-every-ms 1000)
+           :born-ms (- (System/currentTimeMillis) (* 75 60000)) :last-input 120000 :context-size nil
+           :limits {:five_hour {:utilization 0.43 :resetsAt (quot (+ (System/currentTimeMillis) (* 125 60000)) 1000)}})
+    (session/prompt! s "second")
+    (session/prompt! s "third")
+    (stop! h)
+    (let [[a b c] (tool-results h)]
+      (is (= "=> 1" a) "a fresh session waits a quarter hour before the first line")
+      (is (re-find #"(?s)=> 2\n\n\[varv\] Resources: 1h15m since this session started; context 120k of \d+k tokens before a continuation session; 5h window 43% used, resets in 2h0\dm\. No deadline" b) b)
+      (is (= "=> 3" c) "then not again until the next quarter hour"))))
+
+(deftest the-resources-line-leaves-out-what-is-unknown
+  (is (= "[varv] Resources: 5m since this session started. No deadline: take the time the work needs; a usage limit pauses you and resumes you after its reset."
+         (session/resources-line {:born-ms 0 :manifest {:rollover-at-tokens 350000}} 300000)))
+  (is (re-find #"context 100k of 160k tokens" (session/resources-line {:born-ms 0 :last-input 100000 :context-size 200000 :manifest {:rollover-at-tokens 350000}} 0))
+      "a small model window lowers the threshold, as rollover-due? does"))

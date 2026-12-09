@@ -132,9 +132,9 @@
       (is (str/starts-with? (:reviewer review) "varv-review/"))
       (is (= :pass (:outcome attested)))
       (is (str/starts-with? (:reviewer verdict-gate) "varv-review/"))
-      (is (some #(str/includes? (slurp (str %)) "<principle name=\\\"attack-the-premise\\\">")
-                (fs/glob (fs/parent (:evidence (wf/status id))) "reviews/*/messages.jsonl"))
-          "the reviewer is briefed with the phase's principles"))))
+      (is (not-any? #(str/includes? (slurp (str %)) "<principle")
+                    (fs/glob (fs/parent (:evidence (wf/status id))) "reviews/*/messages.jsonl"))
+          "the reviewer judges the criteria, not the phase's principles"))))
 
 (defn- cli [& args] (with-out-str (with-redefs [wf/default-id (constantly nil)] (apply wf/-main args))))
 
@@ -147,9 +147,10 @@
     (is (= 1 exit))
     (is (str/starts-with? err "wf start needs a workflow, such as change or bug-fix\nusage:"))))
 
-(deftest a-phase-brief-carries-its-principles-in-full
+(deftest status-full-prints-a-phase's-principles-in-full
   (let [id (wf/start! :bug-fix {:cwd (buggy-repo) :repro repro})
-        out (cli "attest" id "--claim" "bug reproduces")
+        _ (wf/attest! id "bug reproduces")
+        out (cli "status" id "--full")
         body (->> (str/split-lines (slurp (wf/principle-file "attack-the-premise")))
                   (drop-while #(not (str/starts-with? % "# ")))
                   (remove #(or (str/blank? %) (str/includes? % "]("))))]
@@ -161,20 +162,20 @@
     (is (not (str/includes? out "disable-model-invocation")) "the YAML header is stripped")
     (is (not (str/includes? out "](../")) "links resolve from any directory")))
 
-(deftest principles-print-in-full-on-entering-a-phase
+(deftest principles-are-linked-not-pasted
   (let [repo (buggy-repo)
         full "<principle name="
         started (cli "start" "bug-fix" "--task" "t" "--cwd" repo "--repro" repro)
-        id (second (str/split (first (str/split-lines started)) #" "))]
-    (is (str/includes? started full) "start prints the first phase's text")
-    (is (not (str/includes? (cli "status" id) full)) "status names the principles only")
-    (is (str/includes? (cli "status" id) (wf/principle-file "fix-root-causes")) "names come with paths")
-    (is (str/includes? (cli "status" id "--full") full) "status --full prints the phase's principles in full")
-    (let [entered (cli "attest" id "--claim" "reproduces")]
-      (is (= [:diagnose 1] (at id)))
-      (is (str/includes? entered full) "entering a phase prints its text"))
-    (is (not (str/includes? (cli "attest" id "--claim" "retry") full))
-        "a failed gate re-enters the phase without reprinting it")))
+        id (second (str/split (first (str/split-lines started)) #" "))
+        entered (cli "attest" id "--claim" "reproduces")]
+    (is (= [:diagnose 1] (at id)))
+    (doseq [out [started entered (cli "status" id)]]
+      (is (not (str/includes? out full)) "start, entering a phase and status name the principles only"))
+    (is (str/includes? started (wf/principle-file "fix-root-causes")) "names come with paths")
+    (is (str/includes? entered (wf/principle-file "attack-the-premise")))
+    (is (str/includes? (cli "status" id "--full") full) "status --full prints the text on request")
+    (is (str/includes? (wf/format-status (wf/status id)) (wf/principle-file "attack-the-premise"))
+        "the brief the controller gives a new Worker links them too")))
 
 (deftest a-done-run-prints-no-brief
   (let [dir (buggy-repo)
@@ -232,14 +233,14 @@
     (is (nil? (wf/latest-id (str (fs/create-temp-dir {:prefix "wf-elsewhere"})))))))
 
 (deftest status-json-lists-phases-in-run-order
-  (let [j (wf/status-json {:id "r" :workflow :change :status :active :phase :implement
-                           :visits {:shape 1 :implement 1}})]
-    (is (= ["shape" "implement" "verify" "review" "finish"] (map :name (:phases j))))
-    (is (= "implement" (:phase j)))
+  (let [j (wf/status-json {:id "r" :workflow :change :status :active :phase :verify :check "bb test"
+                           :visits {:implement 1 :verify 1}})]
+    (is (= ["implement" "verify" "review" "finish"] (map :name (:phases j))))
+    (is (= "verify" (:phase j)))
     (is (= 1 (:visit j)))
-    (is (= [1 1 0 0 0] (map :visits (:phases j))))
-    (is (= ["artifact shape.md"] (:gates (first (:phases j)))))
-    (is (= ["command `bb test`"] (:gates (second (:phases (wf/status-json {:id "r" :workflow :change :status :active :phase :implement :visits {} :check "bb test"}))))))))
+    (is (= [1 1 0 0] (map :visits (:phases j))))
+    (is (= ["command `bb test`"] (:gates (first (:phases j)))))
+    (is (= ["artifact verify.html"] (:gates (second (:phases j)))))))
 
 (def ^:private shipped
   [:bug-fix :change :investigation :performance :prototype :large-project])
@@ -366,8 +367,6 @@
 (deftest an-attest-records-nothing-when-the-run-was-abandoned-while-its-gates-ran
   (let [repo (buggy-repo)
         id (wf/start! :change {:cwd repo :task "t" :check held-check})]
-    (evidence! id "shape.md" "s")
-    (wf/attest! id "shape")
     (let [held (held-attest repo id)]
       (wf/abandon! id "stop")
       (spit (str repo "/go") "")
@@ -377,10 +376,91 @@
 (deftest an-attest-records-nothing-when-another-attest-moved-the-run
   (let [repo (buggy-repo)
         id (wf/start! :change {:cwd repo :task "t" :check held-check})]
-    (evidence! id "shape.md" "s")
-    (wf/attest! id "shape")
     (let [held (held-attest repo id)]
-      (is (= :pass (:outcome (wf/attest! id "fast"))))
+      (is (= [:implement :verify] (mapv :phase (:steps (wf/attest! id "fast")))) "the pass cascades into verify")
       (spit (str repo "/go") "")
       (is (re-find #"moved while the gates ran" @held))
       (is (= [:verify 1] (at id))))))
+
+(deftest one-attest-passes-every-gate-that-is-ready
+  (let [repo (buggy-repo)
+        id (wf/start! :change {:cwd repo :task "t" :check "true"})]
+    (is (= [:implement 1] (at id)) "change starts at the work; shape.md is no gate")
+    (evidence! id "verify.html" "<p>seen</p>")
+    (let [r (wf/attest! id "done, verified")]
+      (is (= [[:implement :pass] [:verify :pass] [:review :pending]] (mapv (juxt :phase :outcome) (:steps r))))
+      (is (= :pending (:outcome r)))
+      (is (= [:review 1] (at id))))
+    (wf/verdict! id "person" :pass "fine")
+    (is (= [[:review :pass]] (mapv (juxt :phase :outcome) (:steps (wf/attest! id "reviewed"))))
+        "it stops before finish, whose attest is the claim itself")
+    (is (= [:finish 1] (at id)))
+    (wf/attest! id "committed")
+    (is (= :done (:status (wf/status id))))))
+
+(deftest an-early-attest-costs-no-visit-of-the-phase-it-cascades-into
+  (let [repo (buggy-repo)
+        id (wf/start! :change {:cwd repo :task "t" :check "true"})
+        r (wf/attest! id "implemented")]
+    (is (= [[:implement :pass] [:verify :fail]] (mapv (juxt :phase :outcome) (:steps r))))
+    (is (= [:verify 1] (at id)) "verify.html was missing, but the cascaded fail did not re-enter verify")
+    (is (= :fail (:outcome (wf/attest! id "still nothing"))))
+    (is (= [:verify 2] (at id)) "an attest made in verify fails as before")
+    (let [out (cli "attest" id "--claim" "again")]
+      (is (str/includes? out "attest: fail") "a single step prints as before"))))
+
+(deftest a-run-started-with-the-ordered-definition-keeps-its-order
+  (let [repo (buggy-repo)
+        ordered {:workflow :change :requires [:check] :start :shape
+                 :phases {:shape {:brief "Name the shape." :gates [{:kind :artifact :path "shape.md"}] :next :implement}
+                          :implement {:brief "Implement." :gates [{:kind :command :cmd :check :expect :zero}] :next :verify}
+                          :verify {:brief "Verify." :gates [{:kind :artifact :path "verify.html"}] :next nil}}}
+        id (with-redefs [wf/load-workflow (constantly ordered)] (wf/start! :change {:cwd repo :task "t" :check "true"}))]
+    (evidence! id "shape.md" "s")
+    (evidence! id "verify.html" "v")
+    (is (= [:shape] (mapv :phase (:steps (wf/attest! id "shape")))) "no :cascade, so one phase per attest")
+    (is (= [:implement 1] (at id)))
+    (is (= [:implement] (mapv :phase (:steps (wf/attest! id "implemented")))) "verify.html is ready, but the run still stops at verify")
+    (is (= [:verify 1] (at id)))
+    (wf/attest! id "verified")
+    (is (= :done (:status (wf/status id))))))
+
+(deftest the-diagnosis-review-observes-until-its-date
+  (let [repo (buggy-repo)
+        id (wf/start! :bug-fix {:cwd repo :task "t" :repro repro})]
+    (wf/attest! id "reproduces")
+    (evidence! id "mechanism.md" "m")
+    (wf/verdict! id "reviewer" :fail "correlation only")
+    (with-redefs [wf/today (constantly "2026-12-10")]
+      (let [r (wf/attest! id "mechanism")
+            g (second (:results r))]
+        (is (= :pass (:outcome r)) "a fail verdict does not block while the review observes")
+        (is (= {:observed :fail :observe-until "2026-12-23" :pass? true} (select-keys g [:observed :observe-until :pass?])))
+        (is (str/includes? (wf/describe-gate g) "recorded only"))))
+    (is (= [:implement 1] (at id)))
+    (fix! repo)
+    (wf/attest! id "fixed")
+    (wf/attest! id "repro passes")
+    (is (= [:finish 1] (at id)))
+    (let [[row] (wf/observed-rows)]
+      (is (= {:run id :workflow :bug-fix :phase :diagnose :verdicts [:fail] :status :active
+              :implement-visits 1 :verify-visits 1 :verify-first :pass}
+             row))
+      (is (= {:fail {:runs 1 :done 0 :verify-first-pass 1 :verify-reached 1 :mean-implement-visits 1.0}}
+             (wf/observe-summary [row])))
+      (is (re-find #"fail +1 runs, +0 done, verify passed first try in 1 of 1" (cli "observe" "--workflow" "bug-fix"))))))
+
+(deftest after-its-date-the-diagnosis-review-blocks-again
+  (let [repo (buggy-repo)
+        id (wf/start! :bug-fix {:cwd repo :task "t" :repro repro})]
+    (wf/attest! id "reproduces")
+    (evidence! id "mechanism.md" "m")
+    (wf/verdict! id "reviewer" :fail "correlation only")
+    (with-redefs [wf/today (constantly "2026-12-23")]
+      (is (= :fail (:outcome (wf/attest! id "mechanism")))))
+    (is (= [:diagnose 2] (at id)))
+    (is (empty? (wf/observed-rows)))))
+
+(deftest an-observe-date-must-be-a-date
+  (is (= [":diagnose gate 1 has :observe-until \"soon\", not a yyyy-mm-dd date"]
+         (wf/workflow-problems (assoc-in (wf/load-workflow :bug-fix) [:phases :diagnose :gates 1 :observe-until] "soon")))))

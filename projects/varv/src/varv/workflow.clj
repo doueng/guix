@@ -91,7 +91,9 @@
                             (and (= :command kind) (not (or (run-commands cmd) (string? cmd))))
                             (str at " has :cmd " (pr-str cmd) ", not a string or one of " (pr-str run-commands))
                             (and (= :artifact kind) (not (string? path))) (str at " has no string :path")
-                            (and (= :verdict kind) (not (string? (:criteria g)))) (str at " has no string :criteria"))))
+                            (and (= :verdict kind) (not (string? (:criteria g)))) (str at " has no string :criteria")
+                            (and (some? (:observe-until g)) (not (and (string? (:observe-until g)) (re-matches #"\d{4}-\d\d-\d\d" (:observe-until g)))))
+                            (str at " has :observe-until " (pr-str (:observe-until g)) ", not a yyyy-mm-dd date"))))
                       (:gates spec)))
             :when problem]
         problem)))))
@@ -152,12 +154,16 @@
         :else :pass))
 
 (defn decide
-  "Events that follow one attest. Pure: the phase spec and the gate results decide."
-  [wf st results]
+  "Events that follow one attest. Pure: the phase spec and the gate results decide.
+  CASCADED? marks an attest that a pass in the phase before ran on its own
+  (see attest!): its fail records nothing more, so an early attest never costs
+  the phase a visit."
+  [wf st results & {:keys [cascaded?]}]
   (let [phase (:phase st)
         spec (get-in wf [:phases phase])]
     (cond
       (= :pending (outcome results)) []
+      (and cascaded? (= :fail (outcome results))) []
       (= :pass (outcome results)) (if-let [nxt (:next spec)]
                                    (enter wf st nxt)
                                    [{:type :done}])
@@ -196,10 +202,26 @@
     {:index i :kind :artifact :path (str f)
      :pass? (boolean (and (fs/exists? f) (pos? (fs/size f))))}))
 
-(defn- run-verdict [st phase visit i gate]
+(defn today
+  "Today's date in UTC as yyyy-mm-dd, which :observe-until compares with."
+  []
+  (str (java.time.LocalDate/now java.time.ZoneOffset/UTC)))
+
+(defn observing?
+  "Whether verdict GATE only records its verdict today: it has an
+  :observe-until date still ahead."
+  [gate]
+  (boolean (when-let [until (:observe-until gate)] (neg? (compare (today) until)))))
+
+(defn- run-verdict
+  "The verdict gate's result. In observe mode a fail passes too, marked
+  :observed, so the verdict is recorded without blocking the run."
+  [st phase visit i gate]
   (if-let [v (verdict-for st phase visit)]
-    {:index i :kind :verdict :criteria (:criteria gate) :reviewer (:reviewer v)
-     :pass? (= :pass (:verdict v))}
+    (let [observed? (observing? gate)]
+      (cond-> {:index i :kind :verdict :criteria (:criteria gate) :reviewer (:reviewer v)
+               :pass? (or observed? (= :pass (:verdict v)))}
+        observed? (assoc :observed (:verdict v) :observe-until (:observe-until gate))))
     {:index i :kind :verdict :criteria (:criteria gate) :pending? true}))
 
 (defn- run-gates [wf id st]
@@ -305,11 +327,31 @@
               :principles (get-in (run-workflow st) [:phases (:phase st) :principles])
               :evidence (evidence-dir id))))
 
+(declare attest-once!)
+
 (defn attest!
   "Runs the gates of run ID's phase, then records them and what follows. The
   gates can take minutes, so the record is made only if the run is still
-  active at the phase and visit they ran for; otherwise nothing is recorded."
+  active at the phase and visit they ran for; otherwise nothing is recorded.
+
+  In a workflow with :cascade, a pass goes straight on to the next phase that
+  has gates and attests it with the same claim, so one attest passes every
+  gate that is ready. It stops at a pending or failing gate, or at a phase
+  without gates, whose attest is the claim itself. Returns the last step's
+  {:outcome :results}, with every step under :steps."
   [id claim]
+  (loop [steps [] cascaded? false]
+    (let [r (attest-once! id claim cascaded?)
+          steps (conj steps (-> r (assoc :phase (:attested r)) (dissoc :attested)))
+          st (current id)
+          wf (run-workflow st)]
+      (if (and (:cascade wf) (= :pass (:outcome r)) (= :active (:status st))
+               (seq (get-in wf [:phases (:phase st) :gates]))
+               (< (count steps) (count (:phases wf))))
+        (recur steps true)
+        (-> r (dissoc :attested) (assoc :steps steps))))))
+
+(defn- attest-once! [id claim cascaded?]
   (let [st (current id)
         at (fn [s] [(:status s) (:phase s) (get-in s [:visits (:phase s)])])]
     (when-not (= :active (:status st))
@@ -323,12 +365,13 @@
                         (throw (ex-info (str "the run moved while the gates ran, to phase " (name phase) " visit " visit
                                              " status " (name status) "; nothing was recorded")
                                         {:id id}))))
-                    (let [attested (append! id {:type :attest :phase (:phase st)
-                                                :visit (get-in st [:visits (:phase st)])
-                                                :claim claim :outcome result :gates results})]
-                      (doseq [e (decide wf (fold-event st attested) results)]
+                    (let [attested (append! id (cond-> {:type :attest :phase (:phase st)
+                                                        :visit (get-in st [:visits (:phase st)])
+                                                        :claim claim :outcome result :gates results}
+                                                 cascaded? (assoc :cascaded true)))]
+                      (doseq [e (decide wf (fold-event st attested) results :cascaded? cascaded?)]
                         (append! id e)))))
-      {:outcome result :results results})))
+      {:outcome result :results results :attested (:phase st)})))
 
 (defn verdict!
   "Records a verdict from a named human. Agents use review!, which runs a reviewer they do not control."
@@ -380,15 +423,14 @@
         visit (get-in st [:visits phase])
         wf (run-workflow st)
         gate (first (filter #(= :verdict (:kind %)) (get-in wf [:phases phase :gates])))
-        _ (when-not gate (throw (ex-info (str "phase " (name phase) " has no review gate") {})))
+        _ (when-not gate (throw (ex-info (str "phase " (name phase) " has no review gate"
+                                          (when (:cascade wf) "; run wf attest first, which passes every gate that is ready up to the review")) {})))
         dir (str (run-dir id) "/reviews/" (name phase) "-" visit "-" (System/currentTimeMillis))
         brief (str "You are an independent reviewer. Judge one claim. Do not change any files.\n\n"
                    "Criteria: " (:criteria gate) "\n"
                    "Task: " (:task st) "\n"
                    "Repo: " (:cwd st) "\n"
                    "Evidence directory: " (evidence-dir id) "\n\n"
-                   (when-let [ps (seq (get-in wf [:phases phase :principles]))]
-                     (str "Judge against these principles too:\n\n" (principles-text ps) "\n\n"))
                    "Read the evidence and the repo as needed. Fail only for a blocking problem you can show: a command you ran and its output, or a quoted line of the evidence or the repo that breaks the criteria. Mention non-blocking nits or suggestions without failing the review. "
                    "Finish with one line, VERDICT: pass or VERDICT: fail, then a short reason that names that proof.")
         s (session/new-session {:dir dir :init nil :cwd (:cwd st)
@@ -409,6 +451,53 @@
                      :source :review :verdict v :note text})
         {:verdict v :reviewer (str "varv-review/" (fs/file-name dir)) :reply text})
       (finally (session/close! s)))))
+
+(defn observed-row
+  "What run ID's journal EVENTS say about its observed verdicts and the fix
+  that followed, or nil when no attest recorded one: the observed verdicts in
+  order, the run's status, the implement and verify visits, and the outcome
+  of its first verify attest (:pass means the fix worked the first time)."
+  [id events]
+  (let [observed (for [e events :when (= :attest (:type e)) g (:gates e) :when (:observed g)] [(:phase e) (:observed g)])]
+    (when (seq observed)
+      (let [st (replay events)
+            first-verify (first (filter #(and (= :attest (:type %)) (= :verify (:phase %))) events))]
+        {:run id :workflow (:workflow st) :phase (first (first observed)) :verdicts (mapv second observed)
+         :status (:status st) :implement-visits (get-in st [:visits :implement] 0)
+         :verify-visits (get-in st [:visits :verify] 0) :verify-first (:outcome first-verify)}))))
+
+(defn observed-rows
+  "observed-row of every run under the state root, oldest first."
+  []
+  (if-not (fs/exists? (state-root))
+    []
+    (->> (fs/list-dir (state-root)) (map (comp str fs/file-name)) sort
+         (keep #(try (when (fs/exists? (journal-file %)) (observed-row % (read-journal %)))
+                     (catch Exception _ nil)))
+         vec)))
+
+(defn observe-summary
+  "ROWS (observed-row) grouped by each run's last observed verdict: how many
+  runs, how many finished done, how many verify attests passed the first
+  time, and the mean implement visits. A fail verdict earns its block when
+  its runs fix worse than the pass verdict's."
+  [rows]
+  (into (sorted-map)
+        (for [[v rs] (group-by (comp last :verdicts) rows)]
+          [v {:runs (count rs)
+              :done (count (filter #(= :done (:status %)) rs))
+              :verify-first-pass (count (filter #(= :pass (:verify-first %)) rs))
+              :verify-reached (count (filter :verify-first rs))
+              :mean-implement-visits (double (/ (reduce + (map :implement-visits rs)) (count rs)))}])))
+
+(defn- print-observe [rows]
+  (println (str "observed verdicts: " (count rows) " runs"))
+  (doseq [[v {:keys [runs done verify-first-pass verify-reached mean-implement-visits]}] (observe-summary rows)]
+    (println (format "  %-5s %3d runs, %3d done, verify passed first try in %d of %d, %.1f implement visits on average"
+                     (name v) runs done verify-first-pass verify-reached mean-implement-visits)))
+  (doseq [{:keys [run verdicts status implement-visits verify-first]} rows]
+    (println (str "  " run "  " (str/join "," (map name verdicts)) "  " (name status)
+                  "  implement x" implement-visits "  first verify " (if verify-first (name verify-first) "-")))))
 
 (defn- run-cwd [id]
   (try (some-> (journal-file id) slurp str/split-lines first edn/read-string :cwd)
@@ -476,14 +565,16 @@
                    (:timed-out? g) (str "`" (:cmd g) "` timed out, output in " (:evidence g))
                    :else (str "`" (:cmd g) "` exited " (:exit g) ", output in " (:evidence g)))
     :artifact (str "artifact " (:path g))
-    :verdict (if (:pending? g)
-               (str "verdict pending: " (:criteria g))
-               (str "verdict " (if (:pass? g) "pass" "fail") " by " (:reviewer g)))))
+    :verdict (cond (:pending? g) (str "verdict pending: " (:criteria g))
+                   (:observed g) (str "verdict " (name (:observed g)) " by " (:reviewer g)
+                                      ", recorded only: this review observes until " (:observe-until g) " and does not block")
+                   :else (str "verdict " (if (:pass? g) "pass" "fail") " by " (:reviewer g)))))
 
-(defn- print-attest [{:keys [outcome results]}]
-  (println (str "attest: " (name outcome)))
-  (doseq [g results]
-    (println (str "  [" (cond (:pending? g) "wait" (:pass? g) "ok" :else "FAIL") "] " (describe-gate g)))))
+(defn- print-attest [{:keys [steps]}]
+  (doseq [{:keys [phase outcome results]} steps]
+    (println (str "attest" (when (next steps) (str " " (name phase))) ": " (name outcome)))
+    (doseq [g results]
+      (println (str "  [" (cond (:pending? g) "wait" (:pass? g) "ok" :else "FAIL") "] " (describe-gate g))))))
 
 (defn- phase-order
   "Phases in the order a run takes them: from :start along :next, then any phase that walk never reaches."
@@ -523,8 +614,8 @@
                    (phase-order wf))}))
 
 (defn- print-status
-  "Prints run ST. FULL? adds the text of the phase's principles, which an agent needs on entering a phase. A retry
-  and a status check get their names and paths, because repeating the text costs context on every call."
+  "Prints run ST. The phase's principles are named with their paths, one read
+  away; FULL? (wf status --full) prints their text instead."
   [st & {:keys [full?]}]
   (println (str "run " (:id st)))
   (println (str "workflow " (name (:workflow st)) "  phase " (name (:phase st))
@@ -537,7 +628,8 @@
       (if full?
         (do (println (str "principles: " (str/join ", " ps) ". Apply each where it bears on this phase."))
             (println (principles-text ps)))
-        (println (str "principles: " (str/join ", " (map #(str % " (" (principle-file %) ")") ps)))))))
+        (println (str "principles, to read where they bear on this phase: "
+                      (str/join ", " (map #(str % " (" (principle-file %) ")") ps)))))))
   (println (str "evidence: " (:evidence st))))
 
 (defn format-status
@@ -555,6 +647,7 @@
   wf abandon [RUN] [--reason T]         retire a run so it is no longer the default
   wf review [RUN]                       fresh reviewer judges the current verdict gate
   wf verdict [RUN] --human NAME --verdict pass|fail [--note TEXT]
+  wf observe [--workflow W] [--json]    verdicts of reviews in observe mode, against how each fix went
   wf session-dir [WORKSPACE] [DIR]
 RUN defaults to $WF_RUN, else the newest run started for this directory or one containing it.")
 
@@ -577,17 +670,14 @@ RUN defaults to $WF_RUN, else the newest run started for this directory or one c
       (case (if (some #{"--help" "-h"} argv) "--help" cmd)
         "--help" (println usage)
         "start" (let [wf-name (or (first pos) (throw (ex-info (str "wf start needs a workflow, such as change or bug-fix\n" usage) {})))]
-                  (print-status (status (start! (keyword wf-name) (select-keys flags [:cwd :task :repro :check :bench])))
-                                :full? true))
+                  (print-status (status (start! (keyword wf-name) (select-keys flags [:cwd :task :repro :check :bench])))))
         "status" (if json?
                     (println (json/generate-string (status-json (status (run-id)))))
                     (print-status (status (run-id)) :full? full?))
-        "attest" (let [id (run-id)
-                         before (:phase (status id))]
+        "attest" (let [id (run-id)]
                      (print-attest (attest! id (or (:claim flags)
                                                    (throw (ex-info "attest needs --claim" {})))))
-                     (let [st (status id)]
-                       (print-status st :full? (not= before (:phase st)))))
+                     (print-status (status id)))
         "set" (let [id (run-id)]
                 (set-commands! id (select-keys flags [:repro :check :bench]))
                 (print-status (status id)))
@@ -595,6 +685,11 @@ RUN defaults to $WF_RUN, else the newest run started for this directory or one c
                     (abandon! id (:reason flags))
                     (print-status (status id)))
         "session-dir" (println (session-dir (first pos) (second pos)))
+        "observe" (let [rows (cond->> (observed-rows)
+                                (:workflow flags) (filter #(= (keyword (:workflow flags)) (:workflow %))))]
+                    (if json?
+                      (println (json/generate-string {:summary (observe-summary rows) :runs rows}))
+                      (print-observe rows)))
         "review" (let [id (run-id)
                        {:keys [verdict reviewer reply]} (review! id)]
                    (println (str "review: " (name verdict) " by " reviewer))

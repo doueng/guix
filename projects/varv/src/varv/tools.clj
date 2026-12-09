@@ -704,7 +704,7 @@
          _ (fs/delete-if-exists out)
          profile (str (fs/create-temp-dir {:prefix "varv-chrome-"}))
          limit (min 60000 (budget-ms))
-         already-held? (some? (System/getenv "VARV_HEAVY_SLOT"))
+         already-held? (some? (or (System/getenv "VARV_HEAVY_SLOT") (System/getenv "VARV_LIGHT_SLOT")))
          wait-budget-ms (if already-held? limit (+ (* shot-lock-wait-s 1000) limit))
          now (System/currentTimeMillis)
          before @eval-deadline

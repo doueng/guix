@@ -23,8 +23,8 @@
                    "1:  -> FLOCK  ADVISORY  WRITE 1271 00:1b:24546535 0 EOF\n"
                    "2: POSIX  ADVISORY  WRITE 23314 00:1b:24546535 0 EOF\n"
                    "3: FLOCK  ADVISORY  WRITE 999 00:1b:124546535 0 EOF\n")]
-    (is (= {:holder 2063 :waiters [1675 1271]} (queue/lock-queue locks "24546535")))
-    (is (= {:holder nil :waiters []} (queue/lock-queue locks "1")))))
+    (is (= {:holder 2063 :waiters [1675 1271]} (heavy/lock-queue locks "24546535")))
+    (is (= {:holder nil :waiters []} (heavy/lock-queue locks "1")))))
 
 (deftest only-established-connections-to-the-builder-count-as-offloads
   (let [tcp (str "  sl  local_address rem_address   st\n"

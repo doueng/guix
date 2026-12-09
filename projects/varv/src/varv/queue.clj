@@ -22,19 +22,6 @@
   ;; slurp reads procfs files as empty, since they report size 0.
   (try (String. (fs/read-all-bytes path)) (catch Exception _ nil)))
 
-(defn lock-queue
-  "The flock(2) holder and blocked waiters of the file with inode INODE in
-  LOCKS, the text of /proc/locks: {:holder pid :waiters [pid ...]}, waiters in
-  the kernel's queue order."
-  [locks inode]
-  (reduce (fn [q line]
-            (let [[_ waiter? kind pid id] (re-find #"^\d+:\s+(->\s+)?(\w+)\s+\w+\s+\w+\s+(\d+)\s+(\S+)" line)]
-              (cond (not (and (= "FLOCK" kind) id (str/ends-with? id (str ":" inode)))) q
-                    waiter? (update q :waiters conj (parse-long pid))
-                    :else (assoc q :holder (parse-long pid)))))
-          {:holder nil :waiters []}
-          (str/split-lines (or locks ""))))
-
 (defn holder-label
   "The holder file's line, `WHO: COMMAND since HH:MM:SS, pid N`, as {:who :cmd :pid}."
   [line]
@@ -226,8 +213,9 @@
   (let [now (System/currentTimeMillis)
         guix (future (run-guix-processes))
         lock (heavy/lock-file)
-        inode (when (fs/exists? lock) (some-> (p/shell {:out :string :err :discard :continue true} "stat" "-c" "%i" lock) :out str/trim not-empty))
-        {:keys [holder waiters]} (if inode (lock-queue (proc-text "/proc/locks") inode) {:waiters []})
+        {:keys [holder waiters]} (heavy/queue-now lock)
+        light-lock (heavy/light-lock-file lock)
+        light (heavy/queue-now light-lock)
         {:keys [threads health] :as ctl} (controller)
         thread-of (into {} (keep (fn [t] (when (:worker t) [(:worker t) (:id t)]))) threads)
         offloads (offload-sessions)
@@ -254,6 +242,10 @@
                            (assoc s :worker worker :thread (thread-of worker) :where (guix-where cmd offloads))))
                        (guix-sessions @guix))]
     {:now now :holder holder :waiters waiters :jobs jobs :guix sessions :offloads offloads
+     :expected (heavy/estimate {:durations (heavy/hold-history) :ahead (count waiters)
+                                :elapsed-ms (some->> (:since-ms holder) (- now))})
+     :light {:holder (when (:holder light) (some-> (proc-text (heavy/holder-file light-lock)) str/trim))
+             :waiting (count (:waiters light))}
      :controller-error (:error ctl)
      :builder (cond-> (builder builder?) builder? (assoc :name (builder-name)))
      :machine (assoc (sessions/machine)
@@ -288,7 +280,7 @@
 
 (defn render
   "The snapshot S as the text varv queue prints."
-  [{:keys [now holder waiters jobs guix offloads builder machine controller-error]}]
+  [{:keys [now holder waiters jobs guix offloads builder machine controller-error expected light]}]
   (let [{:keys [mem-available-mb mem-total-mb swap-used-mb earlyoom-recent]} machine]
     (str/join
      "\n"
@@ -299,11 +291,14 @@
                 [[(who holder) (or (:job holder) "-") (clock (:since-ms holder)) (dur (some->> (:since-ms holder) (- now)))
                   (:where holder) (str (:pid holder)) (mb (:rss-kb holder)) (if (:cpu holder) (format "%.0f%%" (:cpu holder)) "?")]])
          (str "  $ " (cut (:cmd holder) 100))])
-      ["" (str "WAITING  " (count waiters))]
+      ["" (str "WAITING  " (count waiters))
+       (str "  a new heavy command: " (if holder (heavy/estimate-text expected) "starts at once"))]
       (when (seq waiters)
         [(table ["#" "WHO" "JOB" "WAITED" "COMMAND"]
                 (map-indexed (fn [i w] [(str (inc i)) (who w) (or (:job w) "-") (dur (some->> (:since-ms w) (- now))) (cut (:cmd w) 60)])
                              waiters))])
+      ["" (str "SCREENSHOT SLOT  " (if (:holder light) (str "held by " (:holder light)) "free")
+                ", " (or (:waiting light) 0) " waiting")]
       ["" (str "OTHER RUNNING JOBS  " (count jobs))]
       (when (seq jobs)
         [(table ["WHO" "JOB" "FOR" "MEM" "COMMAND"]

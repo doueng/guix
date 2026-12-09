@@ -2485,3 +2485,19 @@
     (let [ended (first (apply-cmd (first (apply-cmd st :controller (second (running "W1")))) :controller {:command :health! :args {:worker "W1" :health {:classification :session-ended :process {} :jobs []}}}))]
       (is (= fable (get-in (first (start ended {:replaces "W1"})) [:workers "W2" :model])) ":replaces carries it over")
       (is (nil? (get-in (first (start ended {})) [:workers "W2" :model])) "a new Worker without :replaces gets the default"))))
+
+(deftest a-worker-vents-a-harness-problem-into-a-log-the-router-reads
+  (with-controller
+    (fn [c dir _]
+      (call dir {:command :thread! :args {:title "slow screenshots"}})
+      (let [token (run-worker dir "T1")
+            before (count (:ok (call dir {:command :events :args {:after 0}})))]
+        (is (= :invalid (:error (call dir {:token token :command :vent! :args {:text "  "}}))))
+        (is (= {:from "W1" :thread "T1" :text "the heavy slot held my screenshot for 20 minutes"}
+               (dissoc (:ok (call dir {:token token :command :vent! :args {:text "the heavy slot held my screenshot for 20 minutes"}})) :at)))
+        (call dir {:command :vent! :args {:text "from the owner"}})
+        (is (= ["the heavy slot held my screenshot for 20 minutes" "from the owner"]
+               (mapv :text (:ok (call dir {:command :vents :args {}})))))
+        (is (= ["from the owner"] (mapv :text (:ok (call dir {:token token :command :vents :args {:limit 1}})))) "a Worker reads it too")
+        (is (= before (count (:ok (call dir {:command :events :args {:after 0}})))) "it writes no event, so an older controller still folds the log")
+        (is (fs/exists? (super/vents-file c)))))))

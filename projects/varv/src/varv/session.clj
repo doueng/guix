@@ -63,6 +63,7 @@
          :interrupted false :evaluating false :cancel nil
          :manifest repl/defaults :repl nil :spent 0.0 :limits nil
          :context-size nil :last-input nil :turn-usage nil
+         :born-ms (System/currentTimeMillis) :resources-at (System/currentTimeMillis)
          :code-lock (Object.) :taken {}}))
 
 (defn mail-root
@@ -367,6 +368,34 @@
     (let [{:keys [value]} (repl/call (:repl @s) (str "(when-let [f (resolve 'varv.env/similar-names)] (vec (f " (pr-str sym) ")))") 5000)]
       (when (seq value) (str "\n[varv] Similar names: " (str/join ", " value))))))
 
+(def resources-every-ms
+  "How often a tool result carries the resources line."
+  (* 15 60 1000))
+
+(def ^:private window-labels
+  {:five_hour "5h" :seven_day "7d" :seven_day_opus "7d Opus" :seven_day_sonnet "7d Sonnet"})
+
+(defn- dur [ms]
+  (let [m (quot (max 0 ms) 60000)]
+    (if (< m 60) (str m "m") (format "%dh%02dm" (quot m 60) (rem m 60)))))
+
+(defn resources-line
+  "The [varv] line on what session ST has used at NOW (epoch ms): time since
+  it started, context against the continuation threshold (rollover-due?'s),
+  and the usage windows Claude Code last reported, with a sentence on pace."
+  [{:keys [born-ms last-input context-size manifest limits]} now]
+  (let [limit (cond-> (:rollover-at-tokens manifest) context-size (min (long (* 0.8 context-size))))
+        windows (for [[k {:keys [utilization resetsAt]}] (sort-by key limits)
+                      :when (number? utilization)
+                      :let [reset (when (number? resetsAt) (cond-> (long resetsAt) (< resetsAt 100000000000) (* 1000)))]]
+                  (str (get window-labels (keyword k) (name k)) " window " (Math/round (* 100.0 utilization)) "% used"
+                       (when reset (str ", resets in " (dur (- reset now))))))]
+    (str "[varv] Resources: " (dur (- now born-ms)) " since this session started"
+         (when (and last-input limit)
+           (str "; context " (quot last-input 1000) "k of " (quot limit 1000) "k tokens before a continuation session"))
+         (when (seq windows) (str "; " (str/join ", " windows)))
+         ". No deadline: take the time the work needs; a usage limit pauses you and resumes you after its reset.")))
+
 (defn run-code!
   "Evaluate CODE for tool call ID, healing a truncated form or extra trailing
   closers first. Emits the call and its result and returns the text the model
@@ -413,7 +442,12 @@
                     [(str (spill! s id (render r Long/MAX_VALUE) (:max-output-chars manifest)) (when-not sandbox? (name-hint s r)))
                      (if (:error? r) :failed :completed)]))
           text (cond->> text note (str note "\n"))]
-      (let [text (if-let [mail (take-mail! s)] (str mail "\n\n" text) text)]
+      (let [text (if-let [mail (take-mail! s)] (str mail "\n\n" text) text)
+            now (System/currentTimeMillis)
+            resources? (and (not sandbox?) (>= (- now (:resources-at @s now)) resources-every-ms))
+            text (if resources?
+                   (do (swap! s assoc :resources-at now) (str text "\n\n" (resources-line @s now)))
+                   text)]
         (emit! s {:type :tool-result :id id :code code :text text :status status})
         text))))
 
