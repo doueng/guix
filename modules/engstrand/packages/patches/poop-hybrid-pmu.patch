@@ -1,0 +1,99 @@
+diff --git a/src/main.zig b/src/main.zig
+index 6db6d6f..3464858 100644
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -173,6 +173,10 @@ pub fn main(init: process.Init) !void {
+     };
+ 
+     var perf_fds: [perf_measurements.len]fd_t = @splat(-1);
++    // On a machine with a PMU per kind of core (the M1's Icestorm and
++    // Firestorm), a generic event counts only on the first PMU's cores:
++    // name the PMU of the core poop runs on (pin it: taskset -c 7 poop ...).
++    const pmu_type = pmuTypeOfThisCpu();
+     var samples_buf: [MAX_SAMPLES]Sample = undefined;
+ 
+     for (commands.items, 1..) |*command, command_n| {
+@@ -197,7 +201,7 @@ pub fn main(init: process.Init) !void {
+             for (perf_measurements, &perf_fds) |measurement, *perf_fd| {
+                 var attr: std.os.linux.perf_event_attr = .{
+                     .type = PERF.TYPE.HARDWARE,
+-                    .config = @intFromEnum(measurement.config),
++                    .config = (pmu_type << 32) | @intFromEnum(measurement.config),
+                     .flags = .{
+                         .disabled = true,
+                         .exclude_kernel = true,
+@@ -206,8 +210,12 @@ pub fn main(init: process.Init) !void {
+                         .enable_on_exec = true,
+                     },
+                 };
+-                perf_fd.* = std.posix.perf_event_open(&attr, 0, -1, perf_fds[0], PERF.FLAG.FD_CLOEXEC) catch |err| {
+-                    std.debug.panic("unable to open perf event: {t}\n", .{err});
++                // std.posix's wrapper treats ENOENT as unreachable; a counter
++                // this PMU lacks (the M1 has no cache events) reads 0.
++                const rc = std.os.linux.perf_event_open(&attr, 0, -1, perf_fds[0], PERF.FLAG.FD_CLOEXEC);
++                perf_fd.* = switch (std.os.linux.errno(rc)) {
++                    .SUCCESS => @intCast(rc),
++                    else => |err| if (perf_fds[0] != -1) -1 else std.debug.panic("unable to open perf event: {t}\n", .{err}),
+                 };
+             }
+ 
+@@ -297,7 +305,7 @@ pub fn main(init: process.Init) !void {
+                 .branch_misses = readPerfFd(perf_fds[4]),
+             };
+             for (&perf_fds) |*perf_fd| {
+-                _ = std.os.linux.close(perf_fd.*);
++                if (perf_fd.* != -1) _ = std.os.linux.close(perf_fd.*);
+                 perf_fd.* = -1;
+             }
+ 
+@@ -403,6 +411,7 @@ fn parseCmd(arena: std.mem.Allocator, list: *std.ArrayList([]const u8), cmd: []c
+ 
+ fn readPerfFd(fd: fd_t) usize {
+     var result: usize = 0;
++    if (fd == -1) return 0;
+     const n = std.posix.read(fd, std.mem.asBytes(&result)) catch |err| {
+         std.debug.panic("unable to read perf fd: {t}\n", .{err});
+     };
+@@ -726,3 +735,42 @@ const t_table95_10s_10to120 = [_]f64{
+     1.982,
+     1.98,
+ };
++
++/// The type of the PMU whose cores include the one this thread runs on, for
++/// the extended hardware event type; 0 (any PMU) when there is no such list.
++fn pmuTypeOfThisCpu() u64 {
++    const linux = std.os.linux;
++    var cpu: u32 = 0;
++    if (linux.errno(linux.syscall3(.getcpu, @intFromPtr(&cpu), 0, 0)) != .SUCCESS) return 0;
++    const names = [_][]const u8{ "apple_firestorm_pmu", "apple_icestorm_pmu", "apple_avalanche_pmu", "apple_blizzard_pmu", "armv8_pmuv3_0", "armv8_pmuv3_1", "cpu_core", "cpu_atom" };
++    var path: [128]u8 = undefined;
++    var buf: [64]u8 = undefined;
++    for (names) |name| {
++        const cpus = readSmall(std.fmt.bufPrintZ(&path, "/sys/bus/event_source/devices/{s}/cpus", .{name}) catch continue, &buf) orelse continue;
++        if (!cpuListHas(cpus, cpu)) continue;
++        const t = readSmall(std.fmt.bufPrintZ(&path, "/sys/bus/event_source/devices/{s}/type", .{name}) catch continue, &buf) orelse continue;
++        return std.fmt.parseInt(u64, std.mem.trim(u8, t, " \n"), 10) catch 0;
++    }
++    return 0;
++}
++
++fn readSmall(path: [:0]const u8, buf: []u8) ?[]const u8 {
++    const linux = std.os.linux;
++    const rc = linux.open(path, .{ .CLOEXEC = true }, 0);
++    if (linux.errno(rc) != .SUCCESS) return null;
++    defer _ = linux.close(@intCast(rc));
++    const n = linux.read(@intCast(rc), buf.ptr, buf.len);
++    if (linux.errno(n) != .SUCCESS) return null;
++    return buf[0..n];
++}
++
++fn cpuListHas(list: []const u8, cpu: u32) bool {
++    var it = std.mem.tokenizeAny(u8, std.mem.trim(u8, list, " \n"), ",");
++    while (it.next()) |r| {
++        const dash = std.mem.indexOfScalar(u8, r, '-');
++        const lo = std.fmt.parseInt(u32, if (dash) |i| r[0..i] else r, 10) catch continue;
++        const hi = if (dash) |i| std.fmt.parseInt(u32, r[i + 1 ..], 10) catch continue else lo;
++        if (cpu >= lo and cpu <= hi) return true;
++    }
++    return false;
++}

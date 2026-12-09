@@ -131,6 +131,12 @@
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean"]
    :checks ["make lint" "bb desktop/build/stale/test.bb" "bb desktop/build/stale/rex-restart-test.bb" "bb desktop/build/stale/rex-autostart-test.bb"]
    :slow ["cd desktop/build/brygga && bb verify:panes-reload"]}
+  ;; The Zig projects' performance tools (T394, docs/zig-perf-tooling.html).
+  {:name "zig perf tools"
+   :paths ["modules/engstrand/packages/zig-perf.scm" "modules/engstrand/packages/patches/poop-hybrid-pmu.patch"
+           "manifests/zig-perf.scm" "docs/zig-perf-tooling.html"]
+   :checks ["make lint"]
+   :slow ["guix build -L modules -m manifests/zig-perf.scm"]}
   {:name "snabb"
    :paths ["desktop/build/snabb/**" "modules/engstrand/packages/snabb.scm"]
    :checks ["make lint"]

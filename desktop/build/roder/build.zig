@@ -1,5 +1,7 @@
 //! zig build             -> zig-out/bin/roder (ReleaseSafe, static musl, M1)
 //! zig build test        -> unit tests
+//! The engine's microbenchmarks are their own package, bench/, so this one
+//! (and the Guix package) has no dependencies: cd bench && zig build bench.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {

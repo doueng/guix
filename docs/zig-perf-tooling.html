@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Which tool answers which performance question on the M1, the bench, perf, check-allocations and profile steps in every Zig project, the regression gate, and what the first numbers say">
+<meta name="varv-doc" content="T394">
+<title>Performance tooling for the Zig projects</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+pre{white-space:pre-wrap} table{table-layout:auto;width:100%} td:first-child{min-width:34%;width:34%} td code{overflow-wrap:anywhere;box-decoration-break:clone;-webkit-box-decoration-break:clone} td{line-height:1.6}
+</style></head>
+<body><main>
+<h1>Performance tooling for the Zig projects</h1>
+
+<p class=lede><b>In short.</b> Every Zig project (snabb, Tern, segel, skal, roder) now has the same four build steps on one shared harness in virke: <code>zig build bench</code>, <code>perf</code>, <code>check-allocations</code> and <code>profile</code>, plus <code>-Dprofile</code> and <code>-Dtracy</code> build options. Each project's <code>check.sh</code> (roder: <code>bb check</code>) runs the allocation check and a ~1–2 s perf gate against a committed baseline. The other tools are in <code>manifests/zig-perf.scm</code>. Everything below was run on this M1 under Asahi; where the research you sent was wrong for this machine, the guide says so.</p>
+
+<h2>Start here</h2>
+<pre>guix shell -L ~/guix/modules -m ~/guix/manifests/zig-perf.scm
+cd ~/projects/snabb                       # or tern, segel, skal; roder: ~/guix/desktop/build/roder/bench
+zig build bench                           # the table vs bench/baseline.json
+zig build bench -- --long                 # steadier, vs bench/baseline-long.json
+zig build perf                            # the gate: exit 1 on a regression
+zig build check-allocations               # exit 1 past a case's max_allocs
+zig build profile -- --filter eval/fib    # zig-out/profile/report.txt, perf.script
+zig build bench -- --save-baseline        # after a deliberate change</pre>
+<p>The manifest brings poop, samply, tracy-tools, perf, valgrind, kcachegrind, massif-visualizer, uftrace, llvm and hyperfine.</p>
+
+<h2>Which tool for which question</h2>
+<table>
+<tr><th>Question</th><th>Tool</th><th>Command</th></tr>
+<tr><td>Did my change make a hot operation slower or make it allocate?</td><td>virke bench</td><td><code>zig build perf</code> (check.sh runs it)</td></tr>
+<tr><td>How fast is X, in instructions, cycles, IPC and allocations per op?</td><td>virke bench</td><td><code>zig build bench -- --filter X</code></td></tr>
+<tr><td>Is binary A faster than binary B, end to end?</td><td>poop (patched)</td><td><code>taskset -c 7 poop -d 2000 ./a.sh ./b.sh</code>: poop splits arguments on spaces, so wrap a command line in a script</td></tr>
+<tr><td>Same, wall-clock with JSON export, or against other programs?</td><td>hyperfine</td><td><code>hyperfine -N -w 3 --export-json out.json 'a' 'b'</code> (skal's <code>bench/bench.clj</code> does this)</td></tr>
+<tr><td>Where does the time go?</td><td>perf record</td><td><code>zig build profile</code>, or <code>taskset -c 7 perf record -e apple_firestorm_pmu/cycles/u -F 4000 --call-graph fp --user-callchains -- ./prog</code></td></tr>
+<tr><td>Same, in a flame-graph UI</td><td>Firefox Profiler</td><td>open <code>zig-out/profile/perf.script</code> at profiler.firefox.com; samply (packaged) needs <code>perf_event_paranoid</code> 1, see below</td></tr>
+<tr><td>How long does each phase of a frame or an eval take, over time?</td><td>Tracy</td><td>build with <code>-Dtracy=true</code>, run under <code>tracy-capture -o run.tracy</code>, then <code>tracy-csvexport run.tracy</code></td></tr>
+<tr><td>Who allocates, and how much is live?</td><td>virke alloc, valgrind massif</td><td><code>alloc.Tracking</code> in a test or bench; <code>valgrind --tool=massif --pages-as-heap=yes</code> for snabb (its heap is mmap, which plain massif misses)</td></tr>
+<tr><td>Exact instruction counts per function, or a cache model</td><td>cachegrind, callgrind</td><td><code>valgrind --tool=cachegrind --cache-sim=yes ./prog</code>; the cache is simulated, not the M1's</td></tr>
+<tr><td>Counters for one run</td><td>perf stat</td><td><code>taskset -c 7 perf stat -e apple_firestorm_pmu/cycles/,apple_firestorm_pmu/instructions/,apple_firestorm_pmu/branch-misses/ -- ./prog</code></td></tr>
+<tr><td>What did the compiler make of this loop?</td><td>llvm-objdump, llvm-mca, -femit-asm</td><td><code>llvm-objdump -d --no-show-raw-insn zig-out/bin/x</code>; <code>llvm-mca -mtriple=aarch64 -mcpu=apple-m1 &lt; loop.s</code>; <code>zig build-obj -femit-asm=x.s</code></td></tr>
+<tr><td>Why is this loop as slow as it is on Firestorm?</td><td>Dougall Johnson's Apple CPU notes</td><td>dougallj.github.io/applecpu/ lists the latency, throughput and ports of each instruction; compare with llvm-mca's model</td></tr>
+<tr><td>Which calls happen, in order?</td><td>uftrace</td><td>needs a <code>-pg</code>/patchable build; useful mostly for the C in segel and snabb's vendored libraries</td></tr>
+<tr><td>How big is the binary?</td><td>size metric</td><td>snabb and Tern's bench reports <code>size/&lt;name&gt;</code> and the gate fails it past 2%</td></tr>
+</table>
+
+<h2>The build steps</h2>
+<p>Each project calls <code>@import("virke").benchSteps(...)</code> in build.zig around a <code>bench/main.zig</code>. The bench builds in the mode the project ships (ReleaseSafe), with symbols and frame pointers so <code>profile</code> resolves names. <code>-Dprofile</code> does the same for the shipped binary (strip off, frame pointers on) for perf and samply on the real program. <code>-Dtracy</code> turns virke's <code>trace.zone</code> calls into Tracy zones. Without it they are empty inline functions, so they cost nothing in a normal build.</p>
+<table>
+<tr><th>Project</th><th>Cases (fast baseline, median on a P-core)</th><th>Allocation check</th><th>Tracy zones</th></tr>
+<tr><td>snabb</td><td>read/code-16k 127 µs (125 MB/s) · read/edn-strings 31 µs · eval/call-inc 14 ns (298 insn) · eval/fib-15 10.3 µs · macroexpand/defn 0.6 µs · compile/fn-form 3.9 µs · coll/get-kw-map-64 41 ns · str/index-of-miss-17k 14 µs · <b>gc/minor-20k-live 5.2 ms · gc/major-20k-live 6.5 ms</b> · heap after boot 82 MB · size 24.8 MB</td><td>eval, get and str cases at 0</td><td>read, macroexpand, compile, GC (not each eval: a zone per call would cost more than many calls)</td></tr>
+<tr><td>Tern</td><td>piece/count-1mb 112 µs · tree/from-original-1mb 108 µs · line-start 136 ns · line-of 240 ns · read-1mb 36 µs · insert-char 1.3 µs · size 27.8 MB</td><td>all at 0 (insert ≈0.001: a page now and then)</td><td>frame, layout, flush; a frame mark per frame</td></tr>
+<tr><td>segel</td><td>scene/relayout-24 0.8 µs · frame-damage 50 ns · window-at 27 ns · frame-p99 0.84 µs · router/keystroke 64 ns</td><td>all at 0</td><td>renderOutput per output, a frame mark (154 zones in a 2.5 s headless capture)</td></tr>
+<tr><td>skal</td><td>parse/pipeline 41 µs · highlight/spans-clj 38 µs · spans-cmd 55 µs · <b>width/display-unicode 28 µs, 26 allocs</b> · native/proc-info-self 9.4 µs</td><td>ceilings at today's counts plus a little</td><td>snabb's (it embeds snabb)</td></tr>
+<tr><td>roder</td><td>config/compile-remap 10 µs (300 MB/s) · engine/type-4-keys 48 ns · caps-tap 19 ns · cmd-chord 93 ns</td><td>all at 0</td><td>–</td></tr>
+</table>
+<p>brygga is C, not Zig, so it has none of these steps; perf, poop and valgrind work on it as they do on any binary. snabb's whole-program numbers (startup, peak memory) stay in its <code>bb bench</code> workloads, and skal's in <code>bench/bench.clj</code> with its budgets, both on hyperfine.</p>
+<p>roder's bench is a package of its own (<code>desktop/build/roder/bench/</code>), so roder's build and its Guix package keep no dependencies. Zig fetches a lazy dependency while it configures any step, so a lazy virke would have broken the offline Guix build. skal's natives moved to <code>native/natives.zig</code> so the bench can register them. skal's skal.programs namespace was missing from the native binary's embedded sources; it is there now.</p>
+
+<h2>The gate, and why it does not flap</h2>
+<p>Time on this M1 is bimodal: the P-cores run between about 2 and 3 GHz, so the same loop takes one of two times. The gate therefore leans on counts that do not move with the clock:</p>
+<ul>
+<li><b>Allocations per op</b>: a rise of more than 1% (+0.01) is a regression.</li>
+<li><b>Instructions per op</b> (user space, on the Firestorm PMU): a rise of more than max(2%, 3 MADs) is a regression.</li>
+<li><b>Speed</b>: cycles per op, or time without counters, by a Mann–Whitney test (p &lt; 0.01) with a minimum effect of 10% for a fast run, 5% for a long run and 25% for time. A long run fails on it; a fast run only warns, because it is short. It is compared only against a baseline from the same host and PMU.</li>
+<li><b>Metrics</b> (binary size, heap after boot): above their tolerance (2–3%).</li>
+</ul>
+<p>Checked against an injected change: 13 extra instructions in snabb's <code>eval.call</code> failed the gate as eval/call-inc +4.4% instructions/op, and str/count, which goes through a call, +2.5%. Every other case passed. Repeated runs without a change pass.</p>
+
+<h2>Results for Workers</h2>
+<p>Every run writes <code>~/.local/state/virke/bench/&lt;project&gt;/latest.json</code> and <code>runs/&lt;unix&gt;-&lt;mode&gt;.json</code>. Baselines are committed as <code>bench/baseline.json</code> and <code>bench/baseline-long.json</code>, in the same format, <code>virke-bench/1</code>: project, mode, host, pinned CPU, PMU, Zig version and optimize mode, then for each case the samples (ns/op and cycles/op), median and MAD, instructions, cycles, branches and branch misses, allocations and bytes per op, bytes processed, and max_allocs. A Worker optimising a project runs <code>zig build bench -- --filter X</code>, reads latest.json, and compares instructions/op before and after. Time is too noisy here to judge a change of a few percent.</p>
+
+<h2>This machine (M1, Asahi)</h2>
+<ul>
+<li><b>Pin to a P-core.</b> CPUs 4–7 are Firestorm. The harness pins to CPU 7 (or <code>VIRKE_PERF_CPU</code>). By hand, use <code>taskset -c 7</code>.</li>
+<li><b>Name the PMU.</b> Generic <code>cycles</code> counts on only one cluster's PMU, so name it: <code>apple_firestorm_pmu/cycles/</code>, <code>/instructions/</code>, <code>/branches/</code>, <code>/branch-misses/</code>. There are no cache-miss events. poop shows them as 0.</li>
+<li><b>perf_event_paranoid is 2</b>, so only user-space events count. <code>perf record -g</code> fails with “Failure to open any events”, and <code>--call-graph fp --user-callchains</code> works. samply refuses to start below paranoid 1.</li>
+<li><b>Stripped binaries profile as addresses.</b> The installed snabb shows <code>0x43dbec</code> in perf report. Build with <code>-Dprofile</code> or use <code>zig build profile</code>.</li>
+</ul>
+
+<h2>What Guix packages, and what was added</h2>
+<table>
+<tr><th>Tool</th><th>Status</th></tr>
+<tr><td>perf 7.2, hyperfine, valgrind 3.27, kcachegrind, massif-visualizer, uftrace 0.20, llvm (mca, objdump)</td><td>Packaged by Guix and working here; in the manifest</td></tr>
+<tr><td>poop</td><td>Guix's 0.5.0 panics on the M1: it opens generic events and dies on the missing cache events. <code>(engstrand packages zig-perf)</code> builds upstream's latest, which needs Zig 0.16, not the 0.15.1 the research said, with a patch (<code>poop-hybrid-pmu.patch</code>) that names the PMU of the core it runs on and reads a missing counter as 0</td></tr>
+<tr><td>samply</td><td>Not in Guix; packaged from upstream's aarch64 release. It works once paranoid is 1</td></tr>
+<tr><td>Tracy</td><td>Guix has 0.10, which cannot read ztracy's 0.15 protocol. <code>tracy-tools</code> 0.15 adds capture, csvexport and update; for a GUI, use the viewer at 0.15</td></tr>
+<tr><td>ztracy, zprof</td><td>Packaged as Zig source packages (<code>zig-ztracy</code>, <code>zig-zprof</code>) for zig-build-system. virke's trace module uses ztracy. zprof is there if a per-allocator log is wanted; virke's <code>alloc.Tracking</code> covers counts, peak, histogram, budget and freeze</td></tr>
+<tr><td>bpftrace</td><td>Packaged by Guix but does not build here: its cereal input fails its tests under GCC 14. It also needs root. Left out</td></tr>
+<tr><td>heaptrack, bloaty</td><td>Not in Guix, not packaged. massif with <code>--pages-as-heap</code> and the size metric cover what they would answer</td></tr>
+<tr><td>zBench, zig-benchmarks</td><td>Not used. virke's harness adds what they lack: P-core pinning, hardware counters, allocations per op (including snabb's GC heap through a probe), a JSON baseline and the gate</td></tr>
+</table>
+
+<h2>What the numbers already say</h2>
+<ul>
+<li><b>snabb's collector pauses 5–6.5 ms</b> with 20,000 small maps live: a third of a 60 Hz frame, in every embedder (segel, Tern, skal). It is the largest single cost measured.</li>
+<li><b>skal measures text slowly</b>: <code>display-width</code> of a 60-character prompt takes 28 µs, 407,000 instructions and 26 allocations. It runs on every repaint.</li>
+<li><b>skal's highlight is 38–55 µs per keystroke</b>, far inside a frame. It is a baseline for later work, not a problem.</li>
+<li><b>Tern's piece count is 1.8 instructions per byte</b>, a scalar loop, which is T392's SIMD case (docs/zig-simd.html). The benchmark is in place to confirm a SIMD version.</li>
+<li><b>T392's SIMD string work shows up at once</b>: rebased onto it, snabb's gate reported read/edn-strings 59% faster and str/index-of 88% faster against the earlier baseline, and passed. The baselines were then re-saved.</li>
+<li><b>segel's and roder's hot paths are fast and allocate nothing</b>: under 1 µs per frame of bookkeeping, and under 100 ns per key chord.</li>
+</ul>
+
+<h2>Versions</h2>
+<p>All five projects pin virke 0.3.0 (github.com/doueng/virke, commit c6329026) in build.zig.zon, and snabb, Tern and segel also pin it in guix.scm. Tracy's client (ztracy) is a lazy dependency of virke, so it is fetched only for a <code>-Dtracy=true</code> build; the Guix builds stay offline.</p>
+
+</main></body></html>

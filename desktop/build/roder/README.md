@@ -17,6 +17,8 @@ port and ydotoold. The design and the old stack's costs are in
   watchdog and escape chord. `src/synth.zig`: socket requests to events.
 - `src/sim.zig`: `roder sim`, kanata-sim's text format, for the tests.
 - `src/bench.zig`: `roder bench`, added latency of the live remapper (root).
+- `bench/`: microbenchmarks of the engine per key event and of remap.edn's compile,
+  a package of its own on virke's harness, so roder's build has no dependency.
 
 ## Commands
 
@@ -43,7 +45,8 @@ ydotoold stay installed, not started; `%remapper` in
 
 ## Checks
 
-    bb check          build, unit tests, remap.edn, diff against kanata-sim, properties
+    bb check          build, unit tests, microbenchmarks, remap.edn, diff against kanata-sim, properties
+    cd bench && zig build bench|perf|check-allocations|profile   the engine on a P-core vs bench/baseline.json
     bb verify:quint   the tap-hold and layer model, verify/quint/roder.qnt
     bb live.bb status|standby|measure|swap|crash|escape|rollback|soak   on the live system, through the sudo rules
     test-display -- bb e2e.bb   the client and engine path into Chrome on the test display

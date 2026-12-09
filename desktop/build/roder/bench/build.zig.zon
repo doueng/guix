@@ -1,0 +1,13 @@
+.{
+    .name = .roder_bench,
+    .version = "0.1.0",
+    .fingerprint = 0x5274144cdae0be28,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .virke = .{
+            .url = "git+https://github.com/doueng/virke#c6329026d0fa8f0aec6c1a96422534fced71a9c0",
+            .hash = "virke-0.3.0-b-SBEmx2AQDVbJs9NVKAjOzN4WB36gDLwAG7QzvxULRX",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "main.zig" },
+}

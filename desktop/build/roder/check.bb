@@ -1,6 +1,7 @@
 #!/usr/bin/env bb
-;; roder's checks without root: build, unit tests, the config compiles, its
-;; chords come out as written, and the property suite.
+;; roder's checks without root: build, unit tests, the microbenchmarks'
+;; allocation check and perf gate, the config compiles, its chords come out
+;; as written, and the property suite.
 (require '[babashka.fs :as fs] '[babashka.process :as p])
 
 (def here (str (fs/parent (fs/absolutize *file*))))
@@ -16,6 +17,10 @@
 
 (apply step "build" (concat zig ["zig" "build" "--release=safe"]))
 (apply step "unit tests" (concat zig ["zig" "build" "test"]))
+;; bench/main.zig (its own package) on a P-core: the engine allocates nothing and no case
+;; regresses against bench/baseline.json (~1 s). A deliberate change:
+;; zig build bench -- --save-baseline.
+(apply step "microbenchmarks" (concat zig ["sh" "-c" "cd bench && zig build check-allocations && zig build perf"]))
 (step "remap.edn compiles" roder "check" "-c" (str root "/desktop/configs/keybindings/remap.edn"))
 (step "chords" "bb" (str here "/chords.bb") roder)
 (step "property tests" "bb" "-cp" "test" "-e"

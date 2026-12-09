@@ -10,7 +10,7 @@
 ;; roder (T259), the M1's key remapper and synthetic input, built from
 ;; desktop/build/roder as a static aarch64 musl binary.
 (define (source-file? file stat)
-  (not (member (basename file) '(".zig-cache" "zig-out"))))
+  (not (member (basename file) '(".zig-cache" "zig-out" "zig-pkg"))))
 
 (define-public roder
   (package
