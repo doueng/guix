@@ -87,7 +87,9 @@
                (user "offload")
                (host-key #$%builder-host-key)
                (private-key "/etc/guix/offload/id_ed25519")
-               (parallel-builds 1)
+               ;; guix-builder's --max-jobs (system/builder.scm), so a
+               ;; Worker's build no longer queues the person's switch.
+               (parallel-builds 2)
                (overload-threshold 0.8)))
       '()))
 

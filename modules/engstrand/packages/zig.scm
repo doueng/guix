@@ -1,18 +1,28 @@
 ;; Zig 0.17.1, upstream's static aarch64 release: Guix packages Zig only up
-;; to 0.16. roder and Ghostty build with it; snabb, Tern and segel load the
-;; same release from snabb's zig.scm, since their repositories stand alone.
+;; to 0.16. zig-0.17 is snabb's zig.scm, the one Zig that snabb, Tern, segel
+;; and roder build with (T388): two copies made two store items, so two
+;; build-runner caches and two of everything Zig-built. zig-cache is that
+;; Zig's build runner, compiled once (snabb's zig-cache.scm). Ghostty builds
+;; with zig-0.17-env, the same release patched to find glibc.
 (define-module (engstrand packages zig)
+  #:use-module (engstrand packages assets)
   #:use-module (guix build-system copy)
   #:use-module (guix search-paths)
   #:use-module (guix download)
   #:use-module (guix gexp)
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:)
-  #:export (zig-0.17))
+  #:export (zig-0.17 zig-cache zig-0.17-env))
+
+(define %snabb-dir (checkout-dir "SNABB_DIR" "snabb"))
+
+(define zig-0.17 (primitive-load (string-append %snabb-dir "/zig.scm")))
+(define zig-cache (primitive-load (string-append %snabb-dir "/zig-cache.scm")))
 
 ;; Static zig finds glibc via /usr/bin/env's ELF header, absent in the build
 ;; container, else targets musl; /tmp/zig-env (same length) is patched in.
-(define zig-0.17
+;; Ghostty's builds link /tmp/zig-env to the store's env.
+(define zig-0.17-env
   (package
     (name "zig")
     (version "0.17.1")

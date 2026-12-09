@@ -216,7 +216,7 @@
                             ((name hash url sha)
                              #~(#$hash #$(zig-dep-origin (list name hash url sha)))))
                           %ghostty-zig-deps)))))))))
-    (native-inputs (list zig-0.17 coreutils))
+    (native-inputs (list zig-0.17-env coreutils))
     (synopsis "Zig packages Ghostty builds with")
     (description "The build.zig.zon dependencies of Ghostty, as zig fetch
 unpacks them.")
@@ -265,7 +265,7 @@ unpacks them.")
                                               (if parallel-build? (parallel-job-count) 1))))))
            (delete 'install)))))
     (native-inputs
-     (list zig-0.17 coreutils
+     (list zig-0.17-env coreutils
            (origin
              (method url-fetch)
              (uri (string-append "https://release.files.ghostty.org/libghostty-vt/"
@@ -416,7 +416,7 @@ pane.")
                        (string-append "-j" (number->string
                                               (if parallel-build? (parallel-job-count) 1))))))
            (delete 'install)))))
-    (native-inputs (list zig-0.17 coreutils gettext-minimal ncurses pkg-config
+    (native-inputs (list zig-0.17-env coreutils gettext-minimal ncurses pkg-config
                          (list glib "bin")))
     (inputs (list bzip2 fontconfig freetype gtk gtk4-layer-shell harfbuzz
                   libadwaita libpng mesa oniguruma wayland zlib))

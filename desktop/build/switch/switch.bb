@@ -35,6 +35,9 @@
 ;; -n, so it fails rather than prompting halfway. A no-op or Home-only run
 ;; never asks.
 ;;
+;; The system and Home then build at the same time (T388), so their packages
+;; share guix-builder's two slots, and activate in turn once both are built.
+;;
 ;; Each step records an obs span under make-switch: obs trace --name switch
 ;; --since 1d shows where a switch spent its time.
 ;;
@@ -342,7 +345,10 @@
        (catch Exception e
          (binding [*out* *err*] (println "switch: warning: fc-cache:" (ex-message e))))))
 
-(defn system-side! [snap snap-modules eval-env jobs-flag]
+(defn system-plan!
+  "Facts and the system's derivation (seconds), and sudo's password now if
+  it will be activated, before the builds start printing."
+  [snap snap-modules eval-env]
   (let [snap-config (str snap "/" config)]
     (step "facts"
           #(sh! {:dir snap :extra-env (assoc (dissoc eval-env "GC_FREE_SPACE_DIVISOR")
@@ -355,43 +361,56 @@
                                                              (concat [guix "system" "build" "-d" "--save-provenance"]
                                                                      ["-L" snap-modules snap-config])))))
           planned (drv-output drv)
-          activate (or force? (activate? planned (real "/run/current-system") (real "/var/guix/profiles/system")))
-          _ (when activate (sudo-up-front!))
-          built (step "build" #(let [s (apply out! {:dir snap :extra-env eval-env}
-                                              (concat [guix "build"] jobs-flag [drv]))]
-                                 (println s)
-                                 {:system s}))
-          system (:system built)]
-      (when (not= system planned)
-        (die "the build made" system "but the derivation's output is" planned))
-      (if-not activate
-        (do (println "switch: the running system is this build; nothing to activate (FORCE=1 reconfigures anyway)")
-            (record-verified! "system-verified" system)
-            (span/record! "switch.reconfigure" (System/currentTimeMillis) 0
-                          {:trace trace :parent root-id :attrs {:skipped true}}))
-        (do (step "reconfigure"
-              (fn []
-                (sudo! {} "rm" "-f" "/boot/efi/m1n1/boot.bin.old" "/boot/efi/m1n1/boot.bin.new")
-                (apply sudo! {:dir snap}
-                       "env" (concat (for [[k v] eval-env] (str k "=" v))
-                                     [guix "system" "reconfigure"] reconfigure-flags jobs-flag
-                                     ["-L" snap-modules snap-config]))
-                (let [now (real "/run/current-system")]
-                  (when (not= now system)
-                    (binding [*out* *err*]
-                      (println "switch: warning: the activated system" now "is not the checked build" system))))
-                {:system system}))
-            (step "fonts" refresh-fonts!))))))
+          activate (or force? (activate? planned (real "/run/current-system") (real "/var/guix/profiles/system")))]
+      (when activate (sudo-up-front!))
+      {:drv drv :planned planned :activate activate})))
 
-(defn home-side! [snap snap-modules eval-env jobs-flag]
+(defn system-build!
+  "Build the planned system; its store path."
+  [snap eval-env jobs-flag {:keys [drv planned]}]
+  (let [system (:system (step "build" #(let [s (apply out! {:dir snap :extra-env eval-env}
+                                                        (concat [guix "build"] jobs-flag [drv]))]
+                                           (println s)
+                                           {:system s})))]
+    (when (not= system planned)
+      (die "the build made" system "but the derivation's output is" planned))
+    system))
+
+(defn system-activate! [snap snap-modules eval-env jobs-flag {:keys [activate]} system]
+  (let [snap-config (str snap "/" config)]
+    (if-not activate
+      (do (println "switch: the running system is this build; nothing to activate (FORCE=1 reconfigures anyway)")
+          (record-verified! "system-verified" system)
+          (span/record! "switch.reconfigure" (System/currentTimeMillis) 0
+                        {:trace trace :parent root-id :attrs {:skipped true}}))
+      (do (step "reconfigure"
+            (fn []
+              (sudo! {} "rm" "-f" "/boot/efi/m1n1/boot.bin.old" "/boot/efi/m1n1/boot.bin.new")
+              (apply sudo! {:dir snap}
+                     "env" (concat (for [[k v] eval-env] (str k "=" v))
+                                   [guix "system" "reconfigure"] reconfigure-flags jobs-flag
+                                   ["-L" snap-modules snap-config]))
+              (let [now (real "/run/current-system")]
+                (when (not= now system)
+                  (binding [*out* *err*]
+                    (println "switch: warning: the activated system" now "is not the checked build" system))))
+              {:system system}))
+          (step "fonts" refresh-fonts!)))))
+
+(defn home-build!
+  "Build Home and check its Shepherd services; its store path."
+  [snap snap-modules eval-env jobs-flag]
   (let [snap-home (str snap "/" home-config)
-        built (step "home-build" #(let [h (apply out! {:dir snap :extra-env eval-env}
-                                                 (concat [guix "home" "build"] jobs-flag ["-L" snap-modules snap-home]))]
-                                    (println h)
-                                    {:home h}))
-        built-home (:home built)
-        home-profile (str "/var/guix/profiles/per-user/" user-name "/guix-home")]
+        built-home (:home (step "home-build" #(let [h (apply out! {:dir snap :extra-env eval-env}
+                                                             (concat [guix "home" "build"] jobs-flag ["-L" snap-modules snap-home]))]
+                                                (println h)
+                                                {:home h})))]
     (step "home-check" #(sh! {} bb (str repo "/desktop/build/home/check-shepherd.bb") built-home))
+    built-home))
+
+(defn home-activate! [snap snap-modules eval-env jobs-flag built-home]
+  (let [snap-home (str snap "/" home-config)
+        home-profile (str "/var/guix/profiles/per-user/" user-name "/guix-home")]
     (if (and (not force?)
              (not (activate? built-home (real (str home "/.guix-home")) (real home-profile))))
       (do (println "switch: the active Home is this build; nothing to activate (FORCE=1 reconfigures anyway)")
@@ -405,6 +424,13 @@
               {:home built-home}))
           (step "fonts" refresh-fonts!)))
     (step "stow" #(sh! {} bb (str repo "/desktop/stow-home")))))
+
+(defn both
+  "Run F and G at once; their results, or the first one's exception."
+  [f g]
+  (let [later (future (g))
+        now (try (f) (catch Throwable e (try @later (catch Throwable _)) (throw e)))]
+    [now (try @later (catch java.util.concurrent.ExecutionException e (throw (.getCause e))))]))
 
 (declare switch)
 
@@ -428,10 +454,16 @@
         {snap :repo snap-env :env} (step "snapshot" #(snapshot! snapshot-dir))
         eval-env (assoc snap-env "GC_FREE_SPACE_DIVISOR" (env "GC_FREE_SPACE_DIVISOR" "1"))
         snap-modules (str snap "/" modules)]
-    (when (#{:both :system} mode)
-      (system-side! snap snap-modules eval-env jobs-flag))
-    (when (#{:both :home} mode)
-      (home-side! snap snap-modules eval-env jobs-flag))
+    ;; The system and Home build side by side (T388): Home's Zig packages
+    ;; and the system's own builds share guix-builder's two slots. Each
+    ;; activates once both are built, the system first, as before.
+    (let [system? (#{:both :system} mode)
+          home? (#{:both :home} mode)
+          plan (when system? (system-plan! snap snap-modules eval-env))
+          [system built-home] (both #(when system? (system-build! snap eval-env jobs-flag plan))
+                                    #(when home? (home-build! snap snap-modules eval-env jobs-flag)))]
+      (when system? (system-activate! snap snap-modules eval-env jobs-flag plan system))
+      (when home? (home-activate! snap snap-modules eval-env jobs-flag built-home)))
     (step "refresh" refresh!)
     ;; Nothing the person works in may go down (T292).
     (step "survive" #(when-not (survivors/report! running (survivors/await-problems running))

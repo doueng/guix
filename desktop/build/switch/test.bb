@@ -136,10 +136,12 @@
 (def long-steps #{"build" "reconfigure" "home-build" "home-check" "home-reconfigure" "stow" "refresh" "survive"})
 
 (defn run-switch
-  "Events of a recorded switch in MODE: [:step name] and [:cmd argv]."
-  [mode force? planned]
+  "Events of a recorded switch in MODE: [:step name] and [:cmd argv].
+  ON-BUILD, if given, runs inside each build with :system or :home."
+  [mode force? planned & [on-build]]
   (let [log (atom []) running "/gnu/store/r-system" home-built "/gnu/store/h-home"
-        cmd! (fn [argv] (swap! log conj [:cmd (vec argv)]))]
+        cmd! (fn [argv] (swap! log conj [:cmd (vec argv)]))
+        on-build (or on-build (fn [_]))]
     (with-redefs [user/mode mode
                   user/force? force?
                   span/step! (fn [_ name] (swap! log conj [:step name]))
@@ -148,8 +150,8 @@
                   out! (fn [_ & argv]
                          (cmd! argv)
                          (cond (some #{"-d"} argv) "/gnu/store/x-system.drv"
-                               (= ["build" "/gnu/store/x-system.drv"] (take-last 2 argv)) planned
-                               :else home-built))
+                               (= ["build" "/gnu/store/x-system.drv"] (take-last 2 argv)) (do (on-build :system) planned)
+                               :else (do (on-build :home) home-built)))
                   drv-output (fn [_] planned)
                   real (fn [p] (if (str/includes? p "guix-home") home-built running))
                   keep-sudo! (fn [] (cmd! ["keep-alive"]) (fn []))
@@ -197,6 +199,21 @@
      ["switch.bb has one sudo that may prompt, sudo -v"
       (= ["\"sudo\" \"-v\""] (remove #(str/includes? % "-n") (re-seq #"\"sudo\"\s+[^\s)]+" source)))]]))
 
-(def all-results (concat results committed-results survive-results sudo-results))
+;; T388: the system and Home build at once, so the builder's two slots
+;; overlap them; both activate only after both are built, the system first.
+(def parallel-results
+  (let [started {:system (promise) :home (promise)}
+        overlapped (atom #{})
+        log (run-switch :both false "/gnu/store/n-system"
+                        (fn [side]
+                          (deliver (started side) true)
+                          (when (deref (started ({:system :home :home :system} side)) 5000 false)
+                            (swap! overlapped conj side))))
+        at #(.indexOf log [:step %])]
+    [["the system and Home builds run at the same time" (= #{:system :home} @overlapped)]
+     ["the system reconfigures, then Home activates, both after both builds"
+      (< (max (at "build") (at "home-build") (at "home-check")) (at "reconfigure") (at "stow"))]]))
+
+(def all-results (concat results committed-results survive-results sudo-results parallel-results))
 (doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
 (System/exit (if (every? second all-results) 0 1))

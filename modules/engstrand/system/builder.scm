@@ -178,7 +178,12 @@ to your address."
                              (append (filter-map builder-key-file
                                                  '("laptop-signing.pub"))
                                      (guix-configuration-authorized-keys config)))
-                            (extra-options '("--max-jobs=1" "--cores=4"
+                            ;; Two builds at once (T388): a Zig compile is one LLVM
+                            ;; thread, and three ReleaseSafe ones ran 2.5x faster side
+                            ;; by side, peaking at 5.9 of 7.7 GB. Two leave room for
+                            ;; a kernel beside a Zig build; the laptop's offload
+                            ;; sends two (parallel-builds in system/asahi.scm).
+                            (extra-options '("--max-jobs=2" "--cores=4"
                                              "--gc-keep-outputs"
                                              "--timeout=21600"
                                              "--max-silent-time=3600")))))))))))
