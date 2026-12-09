@@ -15,7 +15,6 @@
   #:use-module (gnu packages ncurses)
   #:use-module (gnu packages package-management)
   #:use-module (gnu packages ssh)
-  #:use-module (gnu packages version-control)
   #:use-module (gnu services base)
   #:use-module (gnu services dbus)
   #:use-module (gnu services desktop)
@@ -26,6 +25,7 @@
   #:use-module (gnu services shepherd)
   #:use-module (gnu services sysctl)
   #:use-module (guix gexp)
+  #:use-module (guix packages)
   #:use-module (srfi srfi-1)
   #:export (make-base-os))
 
@@ -156,6 +156,12 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
                                   "SUBSYSTEM==\"drm\", KERNEL==\"card[0-9]*\", KERNELS==\"vkms\", "
                                   "ENV{ID_SEAT}=\"seat-vkms\", TAG-=\"seat\", TAG-=\"master-of-seat\", TAG-=\"uaccess\"\n"))))
 
+;; Guix's defaults that nothing here runs (T379): EDITOR is Tern, man stays
+;; and Info goes, NetworkManager and iwd do Wi-Fi and DHCP, and Guix unpacks
+;; .lz itself.  See docs/default-packages.html.
+(define %unused-base-packages
+  '("nano" "mg" "nvi" "info-reader" "wireless-tools" "dhcpcd" "lzip"))
+
 (define %grub-keyboard-layout
   (keyboard-layout "us" #:options '("caps:ctrl_modifier" "terminate:ctrl_alt_bksp")))
 
@@ -202,8 +208,11 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
               (options "umask=0077"))
             %base-file-systems))
     (packages
-     (cons* flatpak/stable-exports ncurses git
-            brightnessctl alsa-utils network-manager %base-packages))
+     (cons* flatpak/stable-exports ncurses
+            brightnessctl alsa-utils network-manager
+            (remove (lambda (p)
+                      (member (package-name p) %unused-base-packages))
+                    %base-packages)))
     (services
      (append
       (list %udev-backlight-service

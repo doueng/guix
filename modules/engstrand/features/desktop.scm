@@ -49,8 +49,6 @@
                "font-dejavu"
                "font-jetbrains-mono"
                "font-google-noto-emoji"
-               "font-google-noto-sans-cjk"
-               "font-inter"
                "adwaita-icon-theme"))))
 
 ;; Full path: reconfigure evaluates this as root, so $HOME would not be the user's.

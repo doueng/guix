@@ -159,9 +159,15 @@
                     (setenv "LIBCLANG_PATH"
                             (string-append (dirname (dirname clang)) "/lib"))
                     (setenv "RUSTC" (search-input-file inputs "bin/rustc"))
-                    (setenv "RUST_LIB_SRC"
-                            (search-input-directory
-                             inputs "lib/rustlib/src/rust/library")))))
+                    (let ((lib-src (search-input-directory
+                                    inputs "lib/rustlib/src/rust/library")))
+                      (setenv "RUST_LIB_SRC" lib-src)
+                      ;; core's panic locations name their source files, so
+                      ;; Image kept rust and llvm (947 MB) alive (T379).
+                      (setenv "KRUSTFLAGS"
+                              (string-append "--remap-path-prefix="
+                                             (string-drop-right lib-src (string-length "/lib/rustlib/src/rust/library"))
+                                             "=/rust"))))))
               (replace 'configure
                 (lambda* (#:key (make-flags '()) #:allow-other-keys)
                   (setenv "EXTRAVERSION" "-asahi")
@@ -181,6 +187,12 @@
                                  '())
                            ,@make-flags
                            "Image" "modules" #$%j313-dtb))))
+              (add-after 'build 'check-no-rust-reference
+                (lambda _
+                  ;; T379: KRUSTFLAGS above must keep it out.
+                  (when (zero? (system* "grep" "-qaE" "/gnu/store/[0-9a-z]{32}-rust-[0-9]"
+                                        "arch/arm64/boot/Image"))
+                    (error "Image still names the Rust toolchain"))))
               (replace 'install
                 (lambda* (#:key outputs (make-flags '()) (parallel-build? #t)
                           #:allow-other-keys)

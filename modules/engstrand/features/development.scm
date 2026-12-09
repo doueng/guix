@@ -5,6 +5,7 @@
   #:use-module (engstrand packages bun)
   #:use-module (engstrand packages snabb)
   #:use-module (engstrand packages github-cli)
+  #:use-module (engstrand packages pandoc)
   #:use-module (engstrand packages pi-coding-agent)
   #:use-module (engstrand packages quint)
   #:use-module (engstrand packages hyperfine)
@@ -19,28 +20,20 @@
 
 (define %development-home-packages
   (cons* %bb antigravity-cli bombadil bun github-cli pi-coding-agent quint quint-language-server
-         hyperfine shellcheck shfmt tree-sitter ty typst uv
+         hyperfine pandoc shellcheck shfmt tree-sitter ty typst uv
          (map specification->package
               '("clojure-tools"
                 "curl"
                 ;; drm-info and perf inspect and profile segel's DRM planes (T361).
                 "drm-info"
                 "file"
-                "fnlfmt"
-                "gopls"
                 "python"
-                "python-lsp-server"
                 "python-black"
                 "node"
                 "make"
                 "gcc-toolchain"
                 "pkg-config"
-                "cmake"
-                "fennel"
-                "go"
                 "hetznercloud-cli"
-                "lua"
-                "pandoc"
                 "perf"
                 "sqlite"
                 "xxd"
