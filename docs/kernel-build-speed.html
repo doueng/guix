@@ -36,7 +36,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>Answer</h2>
 <div class='card good'>
 <p><b>Goal:</b> make your own Asahi kernel build much faster on guix-builder.</p>
-<p><b>Done (8 Dec):</b> all four changes are in. A clean build takes 34 min instead of 91, a comment edit rebuilds nothing, and a vkms change takes 5 s. See <a href='#implemented'>Implemented and measured</a> and the <a href='#boot-test'>boot test</a>.</p>
+<p><b>Done (8–9 Dec):</b> all four initial changes plus a follow-up trim and build-pipeline pass are in. A clean build phase now takes <b>18.1 min</b> instead of 91 (<b>19.5 min</b> total including module-builder instead of ~98), the kernel store item shrinks to <b>37 MB</b> (25 MB <code>Image</code>, 72 MB <code>module-builder</code>), a comment edit rebuilds nothing, and a vkms change takes 4.9 s. See <a href='#implemented'>Implemented and measured</a>, <a href='#followup'>Follow-up trim and build pipeline</a> and the <a href='#boot-test'>boot test</a>.</p>
 <p><b>Short answer:</b> ccache is not the best first move. It doesn't make a clean build faster, and it only helps rebuilds where most objects are unchanged. Three cheap changes that keep the build pure come first, plus one structural change:</p>
 <ol>
 <li><b>Stop rebuilding for nothing.</b> Strip comment and blank lines from <code>kernel.config</code> before embedding it. The build that ran from 21:11 to 22:44 on 7 December came from a comment-only edit. That was 91 minutes of build phase for a byte-identical config.</li>
@@ -152,6 +152,29 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>System.</b> <code>guix system build --max-jobs=0</code> on guix-builder built the kernel, its graft, vkms, ane, the module database, the initrd and boot. Only segel failed, with the Zig errors T372 is fixing, so the system generation cannot be built until T372 lands.</li>
 </ul>
 
+<h2 id=followup>Follow-up trim and build pipeline, 8–9 December</h2>
+<p>A review of the first trim found two gaps — dropping <code>CONFIG_MTD</code> removed built-in <code>spi-nor</code> behind <code>/dev/mtd/by-name/nvram</code>, and merging onto generic arm64 <code>defconfig</code> still left ~110 foreign board built-ins plus ACPI, NFS, Xen, KVM, VirtIO, ATA, MMC, USB gadget, mac80211 and per-module BTF — along with five pure build-pipeline wins on guix-builder. All builds remain offloaded to guix-builder.</p>
+<div class=table><table>
+<tr><th>Metric</th><th>Original (6–7 Dec)</th><th>First trim (8 Dec)</th><th>Follow-up (9 Dec)</th></tr>
+<tr><td><code>linux-asahi</code> build phase</td><td>5442 s (<b>90.7 min</b>)</td><td>2065–2111 s (<b>34.4–35.2 min</b>)</td><td>1083.0 s (<b>18.1 min</b>, drv <code>bg2mxgib</code>) <span class='tag measured'>measured</span></td></tr>
+<tr><td><code>linux-asahi</code> install phase</td><td>~30 s</td><td>15.3–15.4 s</td><td><b>5.1 s</b> (includes <code>module-builder</code>) <span class='tag measured'>measured</span></td></tr>
+<tr><td><code>patch-source-shebangs</code> / generated</td><td>~20 s / 2.9 s</td><td>9.8–19.2 s / 2.8–2.9 s</td><td><b>6.4 s</b> / <b>0.5 s</b> <span class='tag measured'>measured</span></td></tr>
+<tr><td><code>linux-asahi-module-builder</code></td><td>~321 s (5.4 min), 452 MB</td><td>321.1 s (5.4 min), 452 MB</td><td><b>0 s</b> (eliminated; <b>72 MB</b> output of <code>linux-asahi</code>) <span class='tag measured'>measured</span></td></tr>
+<tr><td>Total kernel + module-builder</td><td>~98 min</td><td>41.1 min (2465 s)</td><td><b>19.5 min</b> (1168 s) <span class='tag measured'>measured</span></td></tr>
+<tr><td>Out-of-tree modules (<code>vkms</code> / <code>ane</code>)</td><td>91 min / 3.7 s</td><td>5.5 s / 3.7 s</td><td><b>4.9 s</b> / <b>3.2 s</b> (drvs <code>kg7l1h6c</code>, <code>pqqavzg6</code>) <span class='tag measured'>measured</span></td></tr>
+<tr><td><code>linux-asahi</code> store size (<code>out</code>)</td><td>~85 MB</td><td>63 MB (<code>Image</code> 40.7 MB)</td><td><b>37 MB</b> (<code>Image</code> <b>25 MB</b>, <code>System.map</code> 4.3 MB) <span class='tag measured'>measured</span></td></tr>
+<tr><td>Modules (<code>lib/modules</code>)</td><td>1926 <code>.ko</code></td><td>713 <code>.ko</code> (11.1 MB)</td><td><b>230 <code>.ko</code></b> (<b>6.2 MB</b>) <span class='tag measured'>measured</span></td></tr>
+<tr><td>Device trees (<code>lib/dtbs</code>)</td><td>120 DTBs (5.7 MB)</td><td>120 DTBs (5.7 MB)</td><td><b>1 DTB</b> (<code>apple/t8103-j313.dtb</code>, <b>72 KB</b>) <span class='tag measured'>measured</span></td></tr>
+<tr><td>Config options (<code>=y</code> / <code>=m</code>)</td><td>3454 / 1766</td><td>2007 / 709</td><td><b>1406 / 227</b> <span class='tag measured'>measured</span></td></tr>
+</table></div>
+<ul>
+<li><b>Standalone J313 defconfig and MTD NVRAM fix.</b> <code>kernel.config</code> is now copied directly as <code>arch/arm64/configs/guix_defconfig</code> rather than merged onto generic arm64 <code>defconfig</code>. <code>CONFIG_MTD=y</code>, <code>CONFIG_MTD_SPI_NOR=y</code> and <code>CONFIG_MTD_BLOCK=m</code> restore <code>spi-nor</code> (confirmed in <code>modules.builtin</code>) for <code>%udev-mtd-by-name-service</code>. Dead built-ins and unused modules (ACPI, NFS/SUNRPC, Xen/KVM, VirtIO/VFIO/9P/QEMU DRM, ATA, MMC, USB gadget and legacy HCDs, mac80211, foreign PMIC/regulator/PCIe/DRM/ASoC drivers, COMPAT, SVE/SME/MTE, NUMA, AppArmor/audit, TPM/IPMI, SCTP/NFC/IPVS, MD RAID, hibernation/kexec/zswap, non-J313 Apple drivers and <code>DEBUG_INFO_BTF_MODULES</code>) are dropped, while keeping all 113 non-virtio loaded modules, all 30 initrd modules (<code>virtio-gpu</code> removed from <code>%asahi-initrd-modules</code>), vkms/ANE dependencies, T332 tuning/tracing/vmlinux BTF/<code>sched_ext</code>, M1 hardening (<code>BPF_JIT_ALWAYS_ON</code>, <code>EFI_VARS_PSTORE_DEFAULT_DISABLE</code>) and hot-plug peripherals.</li>
+<li><b>Eliminate <code>linux-asahi-module-builder</code>.</b> <code>linux-asahi</code> now defines <code>("out" "module-builder")</code> and populates <code>lib/modules/build</code> (72 MB, with dangling symlinks stripped) during <code>install</code>. A new <code>asahi-module-build-system</code> reuses that output for <code>linux-asahi-vkms</code> and <code>omarchy-ane-module</code> (and stays compatible with Guix's <code>package-for-kernel</code>), eliminating the 321 s / 452 MB rebuild. <code>guix gc --references</code> confirms <code>out</code> keeps no reference to <code>module-builder</code>.</li>
+<li><b>Parallel reproducible BTF and <code>ld.lld</code>.</b> <code>dwarves/parallel</code> drops Guix's <code>dwarves-threading-reproducibility.patch</code> (which forced <code>pahole -j1</code> under <code>SOURCE_DATE_EPOCH</code>) and <code>scripts/Makefile.btf</code> adds <code>reproducible_build</code> to <code>--btf_features</code>, so vmlinux BTF runs across all 4 cores deterministically. <code>LD=ld.lld</code> (<code>lld-19</code>, matching <code>clang-19</code>) links <code>vmlinux</code> and modules in parallel in both <code>linux-asahi</code> and <code>asahi-module-build-system</code>.</li>
+<li><b>Single DTB, uncompressed <code>Image</code>, faster zstd, scoped shebangs.</b> The <code>build</code> phase targets <code>Image modules apple/t8103-j313.dtb</code> instead of default <code>all</code> (skipping unused <code>Image.gz</code> and 119 non-J313 DTBs). <code>ZSTD_CLEVEL=6</code> replaces 19; <code>patch-source-shebangs</code> and <code>patch-generated-file-shebangs</code> scan only script directories (<code>scripts</code>, <code>tools</code>, <code>arch/arm64</code>, <code>usr</code>, <code>kernel</code>, <code>certs</code>); unused/duplicate <code>native-inputs</code> (<code>gmp</code>, <code>mpfr</code>, <code>mpc</code>, <code>ncurses</code>, <code>cpio</code>, duplicate <code>dwarves</code>/<code>zstd</code>/<code>python</code>) and the dead <code>CC=clang</code> env var are removed.</li>
+<li><b>Verified end-to-end on guix-builder.</b> Built <code>linux-asahi</code> (and its graft), <code>linux-asahi-vkms</code>, <code>omarchy-ane-module</code>, <code>asahi-dtbs-ane</code> (76 KB), the real system <code>raw-initrd</code> (16 MB), the kernel profile with <code>depmod</code> (<code>modules.dep</code> lists <code>updates/vkms.ko.zst</code> and <code>updates/ane.ko.zst</code>) and <code>efi-bootloader-profile</code>. <code>bb desktop/build/ane/check-packages.bb</code> passed 6/6, and a comment-only edit in <code>kernel.config</code> produced the identical <code>linux-asahi</code> derivation (<code>9ccvslyh</code>).</li>
+</ul>
+
 <h2 id=boot-test>Boot test, with rollback</h2>
 <div class='card warn'>
 <p>This needs you at the laptop. Your current generation, <b>#137</b> (7.3.7, untrimmed, built 6 Dec), stays in the GRUB menu as the way back. T367's <code>make gc</code> has already removed the stale #90–#109 entries, so every entry in the menu boots. <code>guix system roll-back</code> is still broken (T367), so roll back from the GRUB menu, not from the command line.</p>
@@ -163,7 +186,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li>Reboot. GRUB waits 5 s and then boots #138.</li>
 <li>After login, check:
 <ul>
-<li><code>uname -r</code> prints <code>7.3.7-asahi</code>, and <code>zcat /proc/config.gz | grep -c '=m'</code> prints about 710 (1765 before).</li>
+<li><code>uname -r</code> prints <code>7.3.7-asahi</code>, <code>zcat /proc/config.gz | grep -c '=m'</code> prints about 227 (1765 before), and <code>ls -l /dev/mtd/by-name/nvram</code> points to <code>/dev/mtd0</code>.</li>
 <li><code>bb desktop/build/asahi/check-kernel.bb</code> passes now that the booted kernel matches.</li>
 <li>Wi-Fi, keyboard and trackpad, keyboard backlight, screen brightness, the webcam, speakers and headphones (<code>bb desktop/bin/audio-check</code>), suspend and resume with the lid, and charging.</li>
 <li>Each USB-C device you use: storage, the dock or display, USB Ethernet and USB audio.</li>
@@ -180,6 +203,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li>Recipe: /home/engstrand/guix/modules/engstrand/asahi/kernel.scm. Config fragment: /home/engstrand/guix/modules/engstrand/asahi/kernel.config. Daemon options: /home/engstrand/guix/modules/engstrand/system/builder.scm line 172.</li>
 <li>Copies of the results are in /home/engstrand/.local/state/bbh/workflows/20261207-215809-362-investigation/evidence.</li>
 <li>Implementation timings and checks: /home/engstrand/.local/state/varv/workflows/20261208-163232-789-change/evidence/timings.txt; logs /var/log/guix/drvs/{c4,2j,0h,8x}/…-linux-asahi*-7.3.7-1.drv.gz on guix-builder.</li>
+<li>Follow-up build logs on guix-builder: /var/log/guix/drvs/bg/2mxgib…-linux-asahi-7.3.7-1.drv.gz, kg/7l1h6c…-linux-asahi-vkms-7.3.7-1.drv.gz, pq/qavzg6…-omarchy-ane-module-0.5.6.drv.gz and 4w/6xcihk…-linux-asahi-dtbs-ane-7.3.7-1-ane0.5.6.drv.gz.</li>
 </ul>
 
 </main></body></html>
