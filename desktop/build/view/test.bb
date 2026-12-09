@@ -64,7 +64,8 @@
   (fs/with-temp-dir [d {}]
     (let [dir (fixture d)]
       (run {} "--no-open" (str (fs/path dir "README.md")))
-      (is (= 404 (:status (GET (view (fs/path dir "pic.png"))))))
+      (spit (str (fs/path dir "x.txt")) "x")
+      (is (= 404 (:status (GET (view (fs/path dir "x.txt"))))))
       (is (= 404 (:status (GET (view "/etc/passwd")))))
       (is (= 403 (:status (GET (view (fs/path dir "README.md")) {"Host" (str "evil.example:" port)})))))))
 
@@ -199,10 +200,54 @@
       (is (= 2 (:exit (run {} "-t" (str pdf)))) "no text view of a PDF")
       (is (= 2 (:exit (run {} "--phone" (str pdf))))))))
 
-(deftest rejects-files-it-cannot-render
+(defn fake-chrome
+  "A launcher in DIR that writes the URLs it gets to DIR/chrome-args."
+  [dir]
+  (let [chrome (fs/path dir "chrome")]
+    (spit (str chrome) (str "#!/bin/sh\nprintf '%s\\n' \"$@\" > " (fs/path dir "chrome-args") "\n"))
+    (fs/set-posix-file-permissions chrome "rwxr-xr-x")
+    (str chrome)))
+
+(deftest opens-images-and-svg-from-a-dot-directory-in-chrome
+  ;; T377: a jj workspace's docs live under ~/guix/.jj-workspaces, which
+  ;; Chrome's flatpak cannot read; the server reads them instead.
+  (fs/with-temp-dir [d {}]
+    (let [dir (fs/canonicalize d)
+          ws (fs/create-dirs (fs/path dir ".jj-workspaces" "w" "docs"))
+          svg (fs/path ws "Chart.SVG")
+          png (fs/path ws "shot.png")
+          html (fs/path ws "options.html")]
+      (spit (str svg) "<svg xmlns='http://www.w3.org/2000/svg'><circle r='4'/></svg>")
+      (fs/write-bytes png (.getBytes "\u0089PNG"))
+      (spit (str html) "<h1>Options</h1>")
+      (doseq [[f type] [[svg "image/svg+xml"] [png "image/png"]]]
+        (let [{:keys [out exit err]} (run {} "--no-open" (str f))
+              res (GET (str/trim out))]
+          (is (zero? exit) err)
+          (is (= 200 (:status res)) (str f))
+          (is (= type (get-in res [:headers :content-type])))))
+      (is (str/includes? (:body (GET (view html))) "Options"))
+      (let [chrome (fake-chrome dir)
+            {:keys [exit err]} (run {"VIEW_CHROME" chrome} (str html) (str svg))]
+        (is (zero? exit) err)
+        (is (= [(view html) (view svg)] (str/split-lines (slurp (str (fs/path dir "chrome-args")))))
+            "one Chrome call, one tab per file"))
+      (is (= 2 (:exit (run {} "-t" (str svg)))) "no text view of an image"))))
+
+(deftest says-why-it-cannot-show-a-file
   (fs/with-temp-dir [d {}]
     (spit (str (fs/path d "x.txt")) "x")
-    (is (= 2 (:exit (run {} "--no-open" (str (fs/path d "x.txt"))))))))
+    (let [{:keys [exit err]} (run {} "--no-open" (str (fs/path d "x.txt")))]
+      (is (= 2 exit))
+      (is (str/includes? err (str "view: not a file view shows (Markdown, Org, HTML, PDF, image or SVG): " (fs/path d "x.txt")))))
+    (let [{:keys [exit err]} (run {} (str (fs/path d "gone.html")))]
+      (is (= 2 exit))
+      (is (str/includes? err (str "view: no such file: " (fs/path d "gone.html")))))
+    (spit (str (fs/path d "a.html")) "<p>a")
+    (let [{:keys [exit err]} (run {"VIEW_CHROME" (str (fs/path d "no-chrome"))} (str (fs/path d "a.html")))]
+      (is (= 1 exit))
+      (is (str/includes? err "view: no Chrome launcher at"))
+      (is (str/includes? err (view (fs/canonicalize (fs/path d "a.html")))) "prints the URL to open by hand"))))
 
 (let [{:keys [fail error]} (try (run-tests)
                                 (finally (some-> (p/shell {:out :string :continue true} "pgrep" "-f" (str script " serve " port))

@@ -2,7 +2,8 @@
 (ns view
   "Render Markdown or Org with pandoc, or take an HTML file as it is, and show it in
   Chrome with live reload, in a terminal pane, or in the phone's varv Docs list.
-  A PDF opens in Chrome's own viewer, served as it is."
+  A PDF, an image or an SVG opens in Chrome as it is, served the same way, so
+  Chrome's flatpak never needs to read the path itself."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -74,10 +75,19 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
 
 (defn doc? [path] (boolean (and path (input-format path) (fs/regular-file? path))))
 
-(defn pdf?
-  "A PDF, which the server hands Chrome as it is, for its own viewer."
+(def raw-types
+  "What the server hands Chrome as it is, by extension: a PDF for Chrome's own viewer,
+  images and SVG."
+  {"pdf" "application/pdf" "png" "image/png" "jpg" "image/jpeg" "jpeg" "image/jpeg"
+   "gif" "image/gif" "webp" "image/webp" "svg" "image/svg+xml" "avif" "image/avif"
+   "bmp" "image/bmp" "ico" "image/x-icon"})
+
+(defn raw-type [path] (raw-types (str/lower-case (str (fs/extension (str path))))))
+
+(defn raw?
+  "A file the server hands Chrome as it is."
   [path]
-  (boolean (and path (re-find #"(?i)\.pdf$" (str path)) (fs/regular-file? path))))
+  (boolean (and path (raw-type path) (fs/regular-file? path))))
 
 (defn ->path [arg]
   (fs/canonicalize (if (str/starts-with? arg "file:") (fs/path (URI. arg)) arg)))
@@ -100,12 +110,10 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
   (not (or (str/blank? url) (str/starts-with? url "#") (str/starts-with? url "/")
            (re-find #"^[a-zA-Z][a-zA-Z0-9+.-]*:" url))))
 
-(def mime {"png" "image/png" "jpg" "image/jpeg" "jpeg" "image/jpeg" "gif" "image/gif"
-           "webp" "image/webp" "svg" "image/svg+xml" "avif" "image/avif"})
-
 (defn data-uri [path]
-  (when-let [m (and (fs/regular-file? path) (mime (str/lower-case (fs/extension path))))]
-    (str "data:" m ";base64," (.encodeToString (Base64/getEncoder) (fs/read-all-bytes path)))))
+  (when-let [m (and (fs/regular-file? path) (raw-type path))]
+    (when-not (= "application/pdf" m)
+      (str "data:" m ";base64," (.encodeToString (Base64/getEncoder) (fs/read-all-bytes path))))))
 
 (defn file-uri [path] (str (.toUri (fs/path path))))
 
@@ -168,7 +176,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
       (when (str/starts-with? s "/") (fs/canonicalize s)))))
 
 (defn handler
-  "Serve only Markdown, Org, HTML and PDF files, and only to a page this server's own
+  "Serve only Markdown, Org, HTML, PDF, image and SVG files, and only to a page this server's own
   origin named, so a web page cannot read files through a rebound DNS name."
   [{:keys [uri query-string headers]}]
   (let [path (query-path query-string)
@@ -177,9 +185,9 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
       (not (#{(str "127.0.0.1:" port) (str "localhost:" port)} (get headers "host"))) (text 403 "forbidden host")
       (= uri "/health") (text 200 (str "view " @version))
       (not (#{"/view" "/stamp"} uri)) (text 404 "not found")
-      (not (or (doc? path) (pdf? path))) (text 404 "not a Markdown, Org, HTML or PDF file")
+      (not (or (doc? path) (raw? path))) (text 404 "not a Markdown, Org, HTML, PDF, image or SVG file")
       (= uri "/stamp") (assoc-in (text 200 (stamp path)) [:headers "cache-control"] "no-store")
-      (pdf? path) {:status 200 :headers {"content-type" "application/pdf"} :body (fs/file path)}
+      (raw? path) {:status 200 :headers {"content-type" (raw-type path)} :body (fs/file path)}
       :else (try {:status 200 :headers {"content-type" "text/html; charset=utf-8"}
                   :body (page path {:link-doc view-url :live? true})}
                  (catch Exception e (text 500 (ex-message e)))))))
@@ -351,26 +359,56 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
       (try (p/shell {:continue true} "less" "-R" "-Psview ?e(END) .R reloads, q quits" (str out))
            (finally (future-cancel watcher) (fs/delete-if-exists out))))))
 
+(defn problem
+  "Why view cannot show the file at ARG in MODE, or nil when it can."
+  [arg mode]
+  (let [path (try (->path arg) (catch Exception _ nil))]
+    (cond
+      (or (nil? path) (not (fs/exists? path))) (str "no such file: " arg)
+      (not (fs/regular-file? path)) (str "not a regular file: " arg)
+      (not (fs/readable? path)) (str "cannot read: " arg)
+      (and (#{"-t" "--term" "--phone"} mode) (raw? path)) (str "only Chrome shows " arg ", not " mode)
+      (not (or (doc? path) (raw? path))) (str "not a file view shows (Markdown, Org, HTML, PDF, image or SVG): " arg))))
+
+(defn usage! []
+  (binding [*out* *err*]
+    (println "usage: view [-t|--term|--phone|--no-open] FILE.md|FILE.org|FILE.html|file://URI ...")
+    (println "       view [--no-open] FILE.pdf|FILE.svg|FILE.png ...   in Chrome as it is")
+    (println "       view serve [PORT]"))
+  (System/exit 2))
+
+(defn open!
+  "Hand URLS to Chrome's launcher, which opens each as a tab in the running Chrome,
+  saying so when it cannot."
+  [urls]
+  (let [chrome (or (System/getenv "VIEW_CHROME") (str home "/.local/bin/chrome-unified"))]
+    (when-not (fs/executable? chrome)
+      (binding [*out* *err*]
+        (println "view: no Chrome launcher at" chrome "- open these yourself:")
+        (run! println urls))
+      (System/exit 1))
+    (apply p/exec chrome urls)))
+
 (defn -main [args]
   (let [flags (set (filter #(str/starts-with? % "-") args))
-        files (map ->path (remove flags args))
+        args (remove flags args)
         mode (some #{"--term" "-t" "--phone" "--no-open"} flags)]
-    (cond
-      (= "serve" (first args)) (serve!)
-      (or (empty? files) (seq (remove #{"--term" "-t" "--phone" "--no-open"} flags)) (not-every? #(or (doc? %) (pdf? %)) files)
-          (and (#{"-t" "--term" "--phone"} mode) (some pdf? files)))
-      (do (binding [*out* *err*]
-            (println "usage: view [-t|--term|--phone|--no-open] FILE.md|FILE.org|FILE.html|file://URI ...")
-            (println "       view [--no-open] FILE.pdf ...   in Chrome's own PDF viewer")
-            (println "       view serve [PORT]"))
-          (System/exit 2))
-      (#{"-t" "--term"} mode) (run! term! files)
-      (= "--phone" mode) (run! (comp println phone!) files)
-      :else (let [urls (map #(str origin (view-url %)) files)]
-              (ensure-server!)
-              (if (= "--no-open" mode)
-                (run! println urls)
-                (apply p/exec (or (System/getenv "VIEW_CHROME") (str home "/.local/bin/chrome-unified")) urls))))))
+    (when-not (= "serve" (first args))
+      (when (or (empty? args) (seq (remove #{"--term" "-t" "--phone" "--no-open"} flags)))
+        (usage!))
+      (when-let [problems (seq (keep #(problem % mode) args))]
+        (binding [*out* *err*] (run! #(println "view:" %) problems))
+        (System/exit 2)))
+    (let [files (map ->path args)]
+      (cond
+        (= "serve" (first args)) (serve!)
+        (#{"-t" "--term"} mode) (run! term! files)
+        (= "--phone" mode) (run! (comp println phone!) files)
+        :else (let [urls (map #(str origin (view-url %)) files)]
+                (ensure-server!)
+                (if (= "--no-open" mode)
+                  (run! println urls)
+                  (open! urls)))))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (-main *command-line-args*))
