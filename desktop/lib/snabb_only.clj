@@ -72,7 +72,7 @@
   ;; A shell command inside a string of code: after && or || or a pipe,
   ;; $( or a backquote, or a word that runs the next (\"cd x && bb test\",
   ;; \"test-display -- bb e2e.bb\").
-  (re-pattern (str "(?:&&|\\|\\||[|`]|\\$\\(|\\b(?:exec|env|xargs|then|do|nohup)\\s|\\s--\\s)\\s*+(?:\\w+=\\S*+\\s++)*+" word "(?=\\s++[^|\\s]|\"|$)")))
+  (re-pattern (str "(?:&&|\\|\\||[|`]|\\$\\(|\\b(?:exec|env|xargs|then|do|nohup|(?i:usage|with|run|try):)\\s|\\s--\\s)\\s*+(?:\\w+=\\S*+\\s++)*+" word "(?=\\s++[^|\\s]|\"|$)")))
 
 (defn- string-spans
   "The [start end) spans of LINE inside double-quoted strings (a string
@@ -101,7 +101,7 @@
 
 (def ^:private doc-cmd
   ;; A command in docs: a code line or span that starts with it, $ or not.
-  (re-pattern (str "(?:^\\s*(?:\\$\\s+)?|`(?:\\$\\s+)?|<code>(?:\\$\\s+)?|<pre><code>(?:\\$\\s+)?)" word end)))
+  (re-pattern (str "(?:^\\s*(?:\\$\\s+)?|`(?:\\$\\s+)?|<code>(?:\\$\\s+)?|<pre><code>(?:\\$\\s+)?)(?:\\w+=\\S*+\\s++)*+" word end)))
 
 (defn- kind
   "What PATH holds, :doc, :shell or :code, by its name, or for a script
@@ -169,7 +169,9 @@
            :let [m (case k
                      :shell (or (re-find shell-cmd line) (re-find string-cmd line))
                      :code (or (re-find string-cmd line) (in-string-find code-shell line))
-                     :doc (when (or (nth fences i) (str/includes? line "`") (str/includes? line "<code>"))
+                     :doc (when (or (nth fences i) (str/includes? line "`") (str/includes? line "<code>")
+                                ;; Markdown's indented code block.
+                                 (and (= "md" (fs/extension path)) (re-find #"^(?: {4}|\t)" line)))
                             (re-find doc-cmd line)))]
            :when m]
        (hit (inc i) (call-rule (some identity (rest m))) line)))))

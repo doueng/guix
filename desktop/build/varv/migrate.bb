@@ -129,7 +129,7 @@
       (println "journal:" (journal-file)))
     (println "starting varv")
     (doseq [s ["varv-super" "varv-host"]] (herd! "start" s))
-    (println "done; check with: bb desktop/build/varv/migrate.bb verify")))
+    (println "done; check with: snabb desktop/build/varv/migrate.bb verify")))
 
 (defn verify []
   (let [j (when (fs/exists? (journal-file)) (edn/read-string (slurp (journal-file))))
@@ -172,5 +172,5 @@
   "migrate" (migrate)
   "verify" (verify)
   "rollback" (rollback)
-  (do (println "usage: bb desktop/build/varv/migrate.bb plan|migrate|verify|rollback")
+  (do (println "usage: snabb desktop/build/varv/migrate.bb plan|migrate|verify|rollback")
       (System/exit 2)))

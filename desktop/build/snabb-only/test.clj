@@ -19,9 +19,9 @@
    "wrapper" "#!/bin/sh\nexec bb -m x \"$@\"\n"
    "check.sh" "#!/usr/bin/env bash\nbb -cp src -m x\nout=$(python3 -I t.py)\n# bb in a comment\necho bb.edn babashka.fs\nenv X=1 bb test\nif bb diff x; then :; fi\nif ! bb y; then :; fi\n"
    "Makefile" "lint:\n\tbb lint.clj\n"
-   "src/x.clj" "(p/sh \"bb\" \"-e\" \"1\")\n(def data [\"aa\" \"bb\"])\n(fs/which \"python3\")\n(shell \"bb run x\")\n(is (= \"| a | bb |\" row))\n(require '[babashka.fs :as fs])\n"
+   "src/x.clj" "(p/sh \"bb\" \"-e\" \"1\")\n(def data [\"aa\" \"bb\"])\n(fs/which \"python3\")\n(shell \"bb run x\")\n(is (= \"| a | bb |\" row))\n(println \"usage: bb import-x FILE\")\n(println \"Fix with: bb x.bb --fix\")\n(require '[babashka.fs :as fs])\n"
    "svc.scm" "(execl #$(file-append babashka \"/bin/bb\") \"bb\")\n"
-   "README.md" "Run `bb test`. bb is fast.\n\n```\n$ bb run x\n```\n"
+   "README.md" "Run `bb test`. bb is fast.\n\n```\n$ bb run x\n```\n\n    X=1 bb serve\n"
    "docs/x.html" "<pre><code>bb verify\n</code></pre><p>babashka is a runtime.</p>\n"})
 
 (defn repo []
@@ -40,7 +40,7 @@
   (check "exits 1 on findings" (= 1 (:exit r)) r)
   (check "finds the .py file, the shebangs and each call"
          (= hits #{"a.py" "run:1" "tool:1" "check.sh:2" "check.sh:3" "check.sh:6" "check.sh:7" "check.sh:8" "wrapper:2" "Makefile:2"
-                   "src/x.clj:1" "src/x.clj:3" "src/x.clj:4" "svc.scm:1" "README.md:1" "README.md:4" "docs/x.html:1"})
+                   "src/x.clj:1" "src/x.clj:3" "src/x.clj:4" "src/x.clj:6" "src/x.clj:7" "svc.scm:1" "README.md:1" "README.md:4" "README.md:7" "docs/x.html:1"})
          hits)
   (spit (str (fs/path d ".snabb-only")) "a.py  # a fixture\nsrc/** python-call  # which python3, a fixture\nnone/** # matches nothing\ntool\n")
   (p/sh {:dir d} "git" "add" "-A")

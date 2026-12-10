@@ -13,12 +13,12 @@ and only processes the harness started are killed, by pid.
 
 ## Run
 
-    bb desktop/build/segel/bombadil/run.bb                    # 120 s, random seed
-    bb desktop/build/segel/bombadil/run.bb --time 900 --seed 7
-    bb desktop/build/segel/bombadil/run.bb --real ghostty,chrome   # also real clients
-    bb desktop/build/segel/bombadil/run.bb --strict           # also known stray key releases
-    bb desktop/build/segel/bombadil/run.bb --reproduce TRACE --seed N
-    bb desktop/build/segel/bombadil/run.bb --shrink TRACE --seed N --time 900
+    snabb desktop/build/segel/bombadil/run.bb                    # 120 s, random seed
+    snabb desktop/build/segel/bombadil/run.bb --time 900 --seed 7
+    snabb desktop/build/segel/bombadil/run.bb --real ghostty,chrome   # also real clients
+    snabb desktop/build/segel/bombadil/run.bb --strict           # also known stray key releases
+    snabb desktop/build/segel/bombadil/run.bb --reproduce TRACE --seed N
+    snabb desktop/build/segel/bombadil/run.bb --shrink TRACE --seed N --time 900
 
 segel is `SEGEL_BIN`, else the Guix build of `(engstrand packages segel)`. A
 failure prints the property, the screen, the last keys, the trace and the

@@ -45,10 +45,10 @@ ydotoold stay installed, not started; `%remapper` in
 
 ## Checks
 
-    bb check          build, unit tests, microbenchmarks, remap.edn, diff against kanata-sim, properties
+    snabb check         build, unit tests, microbenchmarks, remap.edn, diff against kanata-sim, properties
     cd bench && zig build bench|perf|check-allocations|profile   the engine on a P-core vs bench/baseline.json
-    bb verify:quint   the tap-hold and layer model, verify/quint/roder.qnt
-    bb live.bb status|standby|measure|swap|crash|escape|rollback|soak   on the live system, through the sudo rules
-    test-display -- bb e2e.bb   the client and engine path into Chrome on the test display
+    snabb verify:quint  the tap-hold and layer model, verify/quint/roder.qnt
+    snabb live.bb status|standby|measure|swap|crash|escape|rollback|soak   on the live system, through the sudo rules
+    test-display -- snabb e2e.bb   the client and engine path into Chrome on the test display
 
 `make test` runs the first two when these files change (checks.edn rule roder).

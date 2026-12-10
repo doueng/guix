@@ -137,4 +137,4 @@
   "crash" (crash!)
   "escape" (escape!)
   "soak" (soak! (or (some-> (second *command-line-args*) parse-long) 60))
-  (do (println "usage: bb live.bb status|measure|crash|escape|soak [MIN]") (System/exit 2)))
+  (do (println "usage: snabb live.bb status|measure|crash|escape|soak [MIN]") (System/exit 2)))

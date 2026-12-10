@@ -105,7 +105,7 @@ This evaluator compares four configurations on the same generated projects and m
 
 Pi runs with `--thinking off`, which reaches OpenRouter as reasoning effort `none`, so the OpenRouter varv profiles set the manifest's `:effort` to `none` too. Claude Code has no off level, so `varv-claude` keeps the production effort. `manifest.json` records each profile's setting under `thinking`.
 
-For a prompt treatment, the optional third argument selects profiles. `VARV_EVAL_BASELINE_INIT=/path/to/old-init.clj bb eval:compare /tmp/varv-treatment 3 varv-baseline,varv,pi-sci` compares an old init snapshot with the current prompt and SCI. [The signatures experiment](SIGNATURES.md) records one such run.
+For a prompt treatment, the optional third argument selects profiles. `VARV_EVAL_BASELINE_INIT=/path/to/old-init.clj snabb eval:compare /tmp/varv-treatment 3 varv-baseline,varv,pi-sci` compares an old init snapshot with the current prompt and SCI. [The signatures experiment](SIGNATURES.md) records one such run.
 
 All profiles exclude personal extensions and project instructions. Pi uses an isolated agent directory with links to the existing credentials and model configuration. varv gets a private copy of its init file. These processes are not security sandboxes. They retain the user's operating-system permissions.
 

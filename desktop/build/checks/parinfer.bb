@@ -65,7 +65,7 @@
     (println (str (let [a (fs/absolutize f)] (if (fs/starts-with? a root) (fs/relativize root a) a)) ": " why
                   (when (and fix? (not (some #{f} (map first left)))) " (fixed)"))))
   (when (and (seq left) (not fix?))
-    (println (str "Fix with: bb " *file* " --fix"
+    (println (str "Fix with: snabb " *file* " --fix"
                   (when (some #{"--root"} args) (str " --root " root))
                   (when (seq named) " FILE..."))))
   (System/exit (if (seq left) 1 0)))
