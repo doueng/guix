@@ -8,11 +8,13 @@
             [segel.keys :as keys]
             [segel.main :as vm]))
 
-;; Visual tuning for Apple M1 Air (2560x1600 @ 1.6x).
+;; Visual tuning for Apple M1 Air (2560x1600 @ 1.6x). :blur puts segel's own
+;; cards (launcher, OSD, notifications) on glass; :glass false turns all glass
+;; off at once, whatever the rules below say (save and it applies).
 (core/set-visuals! {:blur true
-                    :blur-passes 2
-                    :blur-offset 2.0
-                    :radius 11.0})
+                    :radius 11.0
+                    :glass true
+                    :glass-layers true})
 
 ;; Touchpad: tap to click with libinput's :lrm map, so a two-finger tap is a
 ;; right click (one finger left, three middle; :lmr swaps right and middle).
@@ -148,11 +150,16 @@
              (keys/register-app-route {:class "dev.engstrand.RexPane" :chord "ALT+SPACE" :leader :local-rex})
              (keys/register-app-route {:class "google-chrome" :chord "ALT+SPACE" :leader :local-chrome}))))
 
-;; Window rules.
+;; Window rules; a later rule wins. Liquid Glass under every window, Chrome
+;; left opaque (it paints its own background), and the varv popup with a
+;; deeper lens and a lighter tint, as it floats over other windows.
+(vm/set-rule! {:name "glass-all" :glass true})
+(vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
                :float true :w 760 :h 300 :center true
-               :border-w 1 :border-color "#4c4f69"})
+               :border-w 1 :border-color "#4c4f69"
+               :glass {:bezel 28 :tint-alpha 0.2}})
 
 ;; App launcher entries (desktop/bin/custom-launcher opens them).
 (def ^:private home (or (System/getenv "HOME") (System/getProperty "user.home")))
