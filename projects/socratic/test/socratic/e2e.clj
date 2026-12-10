@@ -75,7 +75,7 @@
 (defn- serve! [data port]
   (fs/create-dirs data)
   (reset! sessions/data-override data)
-  (reset! claude/program ["bb" (str (fs/absolutize "test/fake_claude.clj"))])
+  (reset! claude/program ["snabb" (str (fs/absolutize "test/fake_claude.clj"))])
   (server/start! {:port port :static-dir "release/public" :db-path (str (fs/path data "socratic.db"))}))
 
 (defn walk
