@@ -54,7 +54,7 @@
   ;; In command position: the line's start, after a separator or $( or a
   ;; backquote, or after a word that runs the next (exec, env, then, ...),
   ;; and after VAR=value assignments.
-  (re-pattern (str "(?:^|[;|&(`{]|\\$\\(|\\b(?:exec|then|do|else|time|env|xargs|nice|command|sudo|nohup|timeout\\s+\\S+|-a\\s+\\S+|--))\\s*+(?:\\w+=\\S*+\\s++)*+"
+  (re-pattern (str "(?:^|[;|&(`{]|\\$\\(|\\b(?:exec|if|while|until|then|do|else|time|env|xargs|nice|command|sudo|nohup|timeout\\s+\\S+|-a\\s+\\S+|--)|!)\\s*+(?:\\w+=\\S*+\\s++)*+"
                    word end)))
 
 (def ^:private string-cmd
@@ -72,7 +72,7 @@
   ;; A shell command inside a string of code: after && or || or a pipe,
   ;; $( or a backquote, or a word that runs the next (\"cd x && bb test\",
   ;; \"test-display -- bb e2e.bb\").
-  (re-pattern (str "(?:&&|\\|\\||[|`]|\\$\\(|\\b(?:exec|env|xargs|then|do|nohup)\\s|\\s--\\s)\\s*+(?:\\w+=\\S*+\\s++)*+" word "(?=\\s|\"|$)")))
+  (re-pattern (str "(?:&&|\\|\\||[|`]|\\$\\(|\\b(?:exec|env|xargs|then|do|nohup)\\s|\\s--\\s)\\s*+(?:\\w+=\\S*+\\s++)*+" word "(?=\\s++[^|\\s]|\"|$)")))
 
 (defn- string-spans
   "The [start end) spans of LINE inside double-quoted strings (a string
@@ -103,10 +103,14 @@
   ;; A command in docs: a code line or span that starts with it, $ or not.
   (re-pattern (str "(?:^\\s*(?:\\$\\s+)?|`(?:\\$\\s+)?|<code>(?:\\$\\s+)?|<pre><code>(?:\\$\\s+)?)" word end)))
 
-(defn- kind [path]
+(defn- kind
+  "What PATH holds, :doc, :shell or :code, by its name, or for a script
+  without an extension by its shebang (S is its text)."
+  [path s]
   (let [n (str (fs/file-name path)) ext (fs/extension path)]
     (cond (#{"md" "html" "txt" "org"} ext) :doc
           (or (#{"sh" "bash" "mk" "yml" "yaml"} ext) (#{"Makefile" "makefile" "GNUmakefile" "Dockerfile" "Justfile" "justfile"} n)) :shell
+          (and (str/blank? ext) (re-find #"^#!\S*(?:/|\s)(?:ba|da|z)?sh\b" (or s ""))) :shell
           :else :code)))
 
 (defn- comment? [k line]
@@ -149,7 +153,7 @@
   "The findings in one file: [{:path :line :rule :text}]."
   [path s]
   (let [lines (str/split-lines s)
-        k (kind path)
+        k (kind path s)
         first-line (first lines)
         shebang (when (and first-line (str/starts-with? first-line "#!")) first-line)
         fences (when (= k :doc) (in-fence lines))
@@ -217,7 +221,7 @@
                   s (slurp f)
                   nl (if (str/ends-with? s "\n") "\n" "")
                   lines (vec (str/split-lines s))
-                  lines (reduce (fn [ls {:keys [line rule]}] (update ls (dec line) #(fix-line (kind path) % rule))) lines fs)]]
+                  lines (reduce (fn [ls {:keys [line rule]}] (update ls (dec line) #(fix-line (kind path s) % rule))) lines fs)]]
       (spit f (str (str/join "\n" lines) nl)))
     (vec fixable)))
 
