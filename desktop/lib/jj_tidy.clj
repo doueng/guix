@@ -12,7 +12,8 @@
             [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [repos]))
+            [repos]
+            [snabb-only]))
 
 ;; jj
 
@@ -207,6 +208,8 @@
      :tracked-output (when (and tc tname) (tracked-output dir tc))
      :large (when (and tc tname) (large-files dir tc))
      :leftover-dirs (leftover-dirs dir (map :path ws))
+     ;; T404: scripts that are not snabb's (snabb-only), by path.
+     :not-snabb (try (vec (distinct (map :path (snabb-only/findings dir)))) (catch Exception _ []))
      :status (repos/status (repos/repo dir))}))
 
 ;; Plan
@@ -306,7 +309,8 @@
            (when (pos? (or unpushed 0)) [{:flag :unpushed :count unpushed :name tname}])
            (for [path (:tracked-output facts)] {:flag :tracked-output :path path})
            (for [{:keys [path bytes]} (:large facts)] {:flag :large-file :path path :bytes bytes})
-           (for [d (:leftover-dirs facts)] {:flag :leftover-dir :path d})))}))
+           (for [d (:leftover-dirs facts)] {:flag :leftover-dir :path d})
+           (for [p (:not-snabb facts)] {:flag :not-snabb :path p})))}))
 
 ;; Words
 
@@ -323,6 +327,7 @@
 
 (def flag-words
   {:conflict "conflicted change: resolve it"
+   :not-snabb "not snabb (Python or bb; snabb-only): port it, or allow it in .snabb-only"
    :divergent "divergent change id: keep one"
    :undescribed "non-empty change with no description: describe it"
    :off-trunk "off trunk: land it (jj-tidy land) or leave it"
