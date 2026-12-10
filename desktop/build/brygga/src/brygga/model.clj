@@ -36,6 +36,8 @@
      :active (:active_window_id v)
      ;; Each block's owner, whose size Rex gives it (T248); nil for none.
      :owners (into {} (for [w (:windows v) l (:layers w) b (:blocks l) :when (:block_id b)] [(:block_id b) (:owner b)]))
+     ;; Each block's label, which marks a passing float (passing-float?).
+     :labels (into {} (for [w (:windows v) l (:layers w) b (:blocks l) :when (:block_id b)] [(:block_id b) (:label b)]))
      :windows (vec (for [w (:windows v)]
                      {:id (str (:window_id w)) :label (str (:label w))
                       :block-labels (set (keep :label (mapcat :blocks (:layers w))))
@@ -68,6 +70,17 @@
                     :else [cache claim])))
           [cache []]
           sizes))
+
+(def float-prefix
+  "The label prefix of a passing float (layer/float): copy mode, the jj or
+  varv float. Each closes with its program, and a restart that cannot bring
+  the program back closes it (revive, T414)."
+  "float:")
+
+(defn passing-float?
+  "Whether BLOCK of view V is a passing float."
+  [v block]
+  (str/starts-with? (str (get-in v [:labels block])) float-prefix))
 
 (defn active-window [view]
   (or (some #(when (= (:id %) (:active view)) %) (:windows view)) (first (:windows view))))
@@ -341,7 +354,7 @@
   session except those :parked, whose window is closed (brygga.windows)."
   [m v]
   (if (:all-panes m)
-    (remove (set (:parked m)) (view-blocks v))
+    (remove (into (set (:parked m)) (:checking m)) (view-blocks v))
     (distinct (map :block (visible v)))))
 
 (defn refresh-streams
@@ -400,13 +413,14 @@
                           argv (if-let [wd (System/getenv "WAYLAND_DISPLAY")]
                                  (into ["env" (str "WAYLAND_DISPLAY=" wd)] (:argv arg))
                                  (:argv arg))
+                          label (str float-prefix (or (:label arg) (last (str/split (str (first (:argv arg))) #"/"))))
                           opts (cond-> {:command argv}
                                  (:cwd arg) (assoc :cwd (:cwd arg))
                                  ;; A float is a passing tool: it closes with its program.
                                  true (assoc :exit {:on_completion true}))]
                       [m [(rex m "session.new_layer"
                                {:session_id sid :bounds [(/ (- 1 w) 2) (/ (- 1 h) 2) w h] :focus true
-                                :layout {:block {:flavor "com.superlogical.terminal.shell" :options opts}}}
+                                :layout {:block {:flavor "com.superlogical.terminal.shell" :label label :options opts}}}
                                [:effect])]])
                     [m []])
     "ui/message" [(assoc m :echo (if (string? arg) arg (pr-str arg))) []]
@@ -447,13 +461,28 @@
 
 ;; ---- Rex ----
 
+(defn passing-floats
+  "The passing floats of view V, which revive-checks looks at."
+  [v]
+  (vec (for [w (:windows v) t (:tiles w) :when (and (:floating t) (passing-float? v (:block t)))] (:block t))))
+
 (defn revive-checks [m srv]
   (if-let [v (get-in m [:servers srv :view])]
-    (vec (for [w (:windows v)
-               [i t] (map-indexed vector (remove :floating (:tiles w)))]
-           [:rex srv "block.method" {:session_id (:session v) :block_id (:block t) :method "process"}
-            [:revive srv (:block t) (if (and (startup-window m (:label w)) (zero? i)) (:label w) "")]]))
+    (vec (concat
+          (for [w (:windows v)
+                [i t] (map-indexed vector (remove :floating (:tiles w)))]
+            [:rex srv "block.method" {:session_id (:session v) :block_id (:block t) :method "process"}
+             [:revive srv (:block t) (if (and (startup-window m (:label w)) (zero? i)) (:label w) "")]])
+          (for [b (passing-floats v)]
+            [:rex srv "block.method" {:session_id (:session v) :block_id b :method "process"} [:revive srv b ""]])))
     []))
+
+(defn- settled
+  "BLOCK checked and kept: it shows again."
+  [m block]
+  (if (contains? (:checking m) block)
+    (refresh-streams (update m :checking disj block))
+    [m []]))
 
 (def revive-recheck-ms
   "How long a bare shell must stay bare before a revive replaces it. Rex
@@ -462,7 +491,7 @@
   end the program Rex is bringing back."
   2500)
 
-(defn revive
+(defn- revive-pane
   "After a restart Rex brings each block back as the shell it was made with
   (since Rex 1.0; before, the account's login shell, bash), without the command
   it was made with, running the program it held when that program reported how to resume it
@@ -473,35 +502,58 @@
   running the program in the configured shell takes the old one's place: a
   split beside it, labelled as it was, in its directory, and then the old
   block closes."
+  [m srv block window process confirmed]
+  (let [spec (startup-window m window)
+        ;; By argv0 too: skal runs as snabb (T274).
+        fg (or (names/program (:foreground process)) "")
+        bare (or (nil? (get-in process [:child :pid])) (= (get-in process [:child :pid]) (get-in process [:foreground :pid])))
+        shell (or (:shell m) "bash")
+        argv (when spec (:command spec))
+        replace? (and (#{"bash" "sh" "zsh" "fish" "dash" "skal" "cljsh"} fg) bare
+                      (or argv (not= fg (last (str/split shell #"/")))))
+        v (get-in m [:servers srv :view])
+        sid (:session v)
+        w (some #(when (some (fn [t] (= block (:block t))) (:tiles %)) %) (:windows v))
+        focus? (and w (= block (:focused w)) (= (:id w) (:active v)))
+        cwd (or (get-in process [:child :cwd]) (get-in process [:foreground :cwd]))
+        opts (cond-> {:shell shell}
+               argv (assoc :command (vec argv))
+               cwd (assoc :cwd cwd))]
+    (cond
+      (not (and replace? sid)) [m []]
+      (not confirmed) [m [[:after revive-recheck-ms [:revive-again srv block window]]]]
+      :else
+      [(assoc m :echo (if (str/blank? window) "restored a pane's shell" (str "restored tab " window)))
+       [[:rex srv "session.new_split"
+         (with-options {:session_id sid :anchor_id block :direction "horizontal" :side "after" :focus false
+                        :layout {:block (cond-> {:flavor "com.superlogical.terminal.shell" :options opts}
+                                          (seq window) (assoc :label window))}}
+                       (block-options m))
+         [:replaced srv block focus?]]]])))
+
+(defn- revive-float
+  "A passing float is a tool that closes with its program, so one Rex brought
+  back as a bare shell, the command it was made with dropped, closes once a
+  second look CONFIRMED finds it still bare (T414). Else it shows again."
+  [m srv block process confirmed]
+  (let [fg (or (names/program (:foreground process)) "")
+        bare (or (nil? (get-in process [:child :pid])) (= (get-in process [:child :pid]) (get-in process [:foreground :pid])))
+        sid (get-in m [:servers srv :view :session])]
+    (cond
+      (not (and (names/shells fg) bare sid)) (settled m block)
+      (not confirmed) [m [[:after revive-recheck-ms [:revive-again srv block ""]]]]
+      ;; It stays in :checking, so no window opens before Rex's view drops it.
+      :else [m [[:rex srv "block.close" {:session_id sid :block_id block} [:effect]]]])))
+
+(defn revive
+  "Bring back a restored BLOCK (revive-pane), or close a passing float that
+  lost its program (revive-float); a float shows no window while it is
+  checked (:checking)."
   ([m srv block window process] (revive m srv block window process true))
   ([m srv block window process confirmed]
-   (let [spec (startup-window m window)
-         ;; By argv0 too: skal runs as snabb (T274).
-         fg (or (names/program (:foreground process)) "")
-         bare (or (nil? (get-in process [:child :pid])) (= (get-in process [:child :pid]) (get-in process [:foreground :pid])))
-         shell (or (:shell m) "bash")
-         argv (when spec (:command spec))
-         replace? (and (#{"bash" "sh" "zsh" "fish" "dash" "skal" "cljsh"} fg) bare
-                       (or argv (not= fg (last (str/split shell #"/")))))
-         v (get-in m [:servers srv :view])
-         sid (:session v)
-         w (some #(when (some (fn [t] (= block (:block t))) (:tiles %)) %) (:windows v))
-         focus? (and w (= block (:focused w)) (= (:id w) (:active v)))
-         cwd (or (get-in process [:child :cwd]) (get-in process [:foreground :cwd]))
-         opts (cond-> {:shell shell}
-                argv (assoc :command (vec argv))
-                cwd (assoc :cwd cwd))]
-     (cond
-       (not (and replace? sid)) [m []]
-       (not confirmed) [m [[:after revive-recheck-ms [:revive-again srv block window]]]]
-       :else
-       [(assoc m :echo (if (str/blank? window) "restored a pane's shell" (str "restored tab " window)))
-        [[:rex srv "session.new_split"
-          (with-options {:session_id sid :anchor_id block :direction "horizontal" :side "after" :focus false
-                         :layout {:block (cond-> {:flavor "com.superlogical.terminal.shell" :options opts}
-                                           (seq window) (assoc :label window))}}
-                        (block-options m))
-          [:replaced srv block focus?]]]]))))
+   (if (passing-float? (get-in m [:servers srv :view]) block)
+     (revive-float m srv block process confirmed)
+     (revive-pane m srv block window process confirmed))))
 
 (defn revive-again
   "Look again at BLOCK, which looked bare revive-recheck-ms ago: first at the
@@ -523,7 +575,7 @@
   (let [sid (get-in m [:servers srv :view :session])
         programs (remove #(names/shells (:program %)) (:records records))]
     (if (or (seq programs) (nil? sid))
-      [m []]
+      (settled m block)
       [m [[:rex srv "block.method" {:session_id sid :block_id block :method "process"} [:revive srv block window true]]]])))
 
 (defn replaced
@@ -616,7 +668,9 @@
   (let [old (get-in m [:servers srv :view])]
     (if (and old (= (:session old) (:session v)) (> (:revision old) (:revision v)))
       [m []]
-      (let [m (assoc-in m [:servers srv :view] v)
+      (let [m (cond-> (assoc-in m [:servers srv :view] v)
+                ;; Passing floats show no window until a revive keeps them.
+                (:revive-pending m) (update :checking (fnil into #{}) (passing-floats v)))
             [m o0] (ask-procs m srv v)
             [m o1] (if (= srv (:current m)) (refresh-streams m) [m []])
             o2 (if (:revive-pending m) (into (revive-checks m srv) (refill-startup m srv v)) [])

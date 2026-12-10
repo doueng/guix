@@ -191,6 +191,7 @@
           "cd desktop/build/brygga && snabb verify:quint-mc"
           "cd desktop/build/brygga && snabb verify:panes" "cd desktop/build/brygga && snabb compare:panes"
           "cd desktop/build/brygga && snabb verify:owner" "cd desktop/build/brygga && snabb verify:placement"
+          "cd desktop/build/brygga && snabb verify:stray"
           "cd desktop/build/brygga && snabb verify:tabkeys" "cd desktop/build/brygga && snabb verify:panes-reload"
           "cd desktop/build/brygga && snabb verify:hints"
           "cd desktop/build/brygga && snabb verify:unified-mem"

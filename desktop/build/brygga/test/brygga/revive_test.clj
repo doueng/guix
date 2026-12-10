@@ -7,7 +7,7 @@
   a pane whose resumed program reported again, and it still turns a pane
   Rex left bare into fish or the startup tab's program. The second look comes
   at tick 3, after the program started, as revive-recheck-ms assumes."
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.test :refer [deftest is testing]]
             [clojure.test.check :as tc]
             [clojure.test.check.properties :as prop]
             [brygga.gens.revive :as gens]
@@ -87,3 +87,34 @@
 (deftest the-client-keeps-resumed-programs-and-revives-bare-shells
   (let [r (tc/quick-check 300 (prop/for-all [pane gens/gen-case] (empty? (check pane))) :seed 7577)]
     (is (:pass? r) (pr-str (:shrunk r)))))
+
+(deftest a-passing-float-that-lost-its-program-closes-and-never-shows
+  ;; T414: copy mode's float came back from a Rex restart as a bare skal, and
+  ;; the windows mode gave it a window.
+  (let [skal {:pid 5 :name "snabb" :argv0 "skal" :cwd "/home/u"}
+        float "block:f"
+        raw {:session_id "session:a" :label "main" :revision 1 :active_window_id "w"
+             :windows [{:window_id "w" :label "shell" :focused_block_id block
+                        :layers [{:kind "tiled" :layout {:block_id block} :blocks [{:block_id block :label "shell"}]}
+                                 {:kind "floating" :layout {:block_id float :rect [0.02 0.04 0.96 0.92]}
+                                  :blocks [{:block_id float :label (str m/float-prefix "rexmux-scrollback")}]}]}]}
+        m0 (-> (m/new-model [{:label "t" :address nil}] {:shell "/x/bin/skal"})
+               (assoc :all-panes true :parked #{} :revive-pending true))
+        [m1 outs] (m/set-view m0 0 (m/view-of raw))
+        closes? (fn [outs] (some #(and (= "block.close" (nth % 2 nil)) (= float (get-in % [3 :block_id]))) outs))]
+    (is (some #(= [:revive 0 float ""] (nth % 4 nil)) outs) "the revive looks at the float")
+    (is (= [block] (m/streamed m1 (m/view m1))) "the float shows no window while it is checked")
+    (let [[m2 outs2] (m/revive m1 0 float "" {:child skal :foreground skal} false)]
+      (is (= :after (ffirst outs2)) "a second look first")
+      (let [[m3 outs3] (m/revive m2 0 float "" {:child skal :foreground skal} true)]
+        (is (closes? outs3) "a float left a bare shell closes")
+        (is (= [block] (m/streamed m3 (m/view m3))))))
+    (testing "a float whose program runs stays and shows"
+      (let [tern {:pid 9 :name "tern" :cwd "/home/u"}
+            [m2 outs2] (m/revive m1 0 float "" {:child skal :foreground tern} false)]
+        (is (not (closes? outs2)))
+        (is (= #{block float} (set (m/streamed m2 (m/view m2)))))))
+    (testing "a pane a person floated is no passing float"
+      (let [raw (assoc-in raw [:windows 0 :layers 1 :blocks 0 :label] "shell")
+            [_ outs] (m/set-view m0 0 (m/view-of raw))]
+        (is (not-any? #(= [:revive 0 float ""] (nth % 4 nil)) outs))))))
