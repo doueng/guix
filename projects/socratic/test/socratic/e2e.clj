@@ -178,7 +178,7 @@
 
 (defn- in-display []
   (when-not (System/getenv "TEST_DISPLAY")
-    (let [{:keys [exit]} (p/shell {:continue true} "test-display" "--name" "socratic-e2e" "--size" "390x844" "--" "bb" "-m" "socratic.e2e")]
+    (let [{:keys [exit]} (p/shell {:continue true} "test-display" "--name" "socratic-e2e" "--size" "390x844" "--" "snabb" "-m" "socratic.e2e")]
       (System/exit exit))))
 
 (defn -main [& _]

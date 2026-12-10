@@ -16,8 +16,8 @@
                    (shadow "release app")
                    (fs/delete-if-exists "release/public/assets/manifest.edn"))}
   serve {:doc "Serve on 127.0.0.1:8796 (SOCRATIC_PORT) from release/public, data in ./data"
-         :task (shell "bb -m socratic.server")}
+         :task (shell "snabb -m socratic.server")}
   e2e {:doc "The app in WebKit on a hidden test display, with a fake Claude (needs bb build)"
-       :task (shell "bb -m socratic.e2e")}
+       :task (shell "snabb -m socratic.e2e")}
   test {:doc "Clojure unit and property tests"
-        :task (apply shell "bb -m socratic.test-runner" *command-line-args*)}}}
+        :task (apply shell "snabb -m socratic.test-runner" *command-line-args*)}}}

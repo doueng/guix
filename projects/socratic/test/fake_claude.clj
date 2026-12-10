@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; A stand-in for `claude -p --input-format stream-json --output-format
 ;; stream-json`, for tests: it checks the flags the app must pass, then
 ;; answers each user message with scripted text streamed as deltas.
