@@ -405,7 +405,7 @@
                                                              (concat [guix "home" "build"] jobs-flag ["-L" snap-modules snap-home]))]
                                                 (println h)
                                                 {:home h})))]
-    (step "home-check" #(sh! {} bb (str repo "/desktop/build/home/check-shepherd.bb") built-home))
+    (step "home-check" #(sh! {} snabb (str repo "/desktop/build/home/check-shepherd.bb") built-home))
     built-home))
 
 (defn home-activate! [snap snap-modules eval-env jobs-flag built-home]
@@ -423,7 +423,7 @@
                      (concat [guix "home" "reconfigure"] jobs-flag ["-L" snap-modules snap-home]))
               {:home built-home}))
           (step "fonts" refresh-fonts!)))
-    (step "stow" #(sh! {} bb (str repo "/desktop/stow-home")))))
+    (step "stow" #(sh! {} snabb (str repo "/desktop/stow-home")))))
 
 (defn both
   "Run F and G at once; their results, or the first one's exception."
@@ -435,7 +435,7 @@
 (declare switch)
 
 (defn refresh! []
-  (let [{:keys [exit]} @(p/process {:inherit true} bb (str repo "/desktop/bin/stale") "refresh")]
+  (let [{:keys [exit]} @(p/process {:inherit true} snabb (str repo "/desktop/bin/stale") "refresh")]
     (when-not (zero? exit)
       (binding [*out* *err*] (println "switch: stale refresh exited" exit)))))
 

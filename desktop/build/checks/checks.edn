@@ -276,6 +276,11 @@
   ;; jj-tidy (T387): plan, apply, land and undo on throwaway jj repos, jjws's
   ;; workspace verdicts through skal, and a property that tidying never loses a
   ;; non-empty change.
+  ;; resolve (T413): make lint analyses every snabb script for symbols nothing
+  ;; defines; its test, on a script with T404's leftover bb.
+  {:name "resolve"
+   :paths ["desktop/build/checks/resolve.bb" "desktop/build/checks/resolve-test.bb"]
+   :checks ["make lint" "snabb desktop/build/checks/resolve-test.bb"]}
   ;; snabb-only (T404): the lint make lint runs, on throwaway git repos.
   {:name "snabb-only"
    :paths ["desktop/bin/snabb-only" "desktop/lib/snabb_only.clj" "desktop/build/snabb-only/**" ".snabb-only"]

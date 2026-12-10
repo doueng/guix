@@ -229,6 +229,9 @@
                (when-not (zero? exit) [(str/trim (str out err))]))]
    ["babashka" #(parse-each (fn [s] (edamame.core/parse-string-all s {:all true :auto-resolve name :readers (fn [_] identity)}))
                             (filter (fn [f] (or (str/ends-with? f ".bb") (re-find #"^#!.*\b(bb|snabb)\b" (first-line f)))) files))]
+   ;; T413: every snabb script analysed, so an unresolved symbol fails here, not at run time.
+   ["resolve" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/checks/resolve.bb")]
+                  (when-not (zero? exit) (remove str/blank? (str/split-lines (str out err)))))]
    ["no-shell" #(for [f shell-scripts] (str f ": shell script; write it for snabb (#!/usr/bin/env snabb)"))]
    ;; T404: no Python and no bb, but what .snabb-only allows (desktop/bin/snabb-only).
    ["snabb-only" #(let [{:keys [exit out err]} (p/sh {:continue true :dir c/root} "desktop/bin/snabb-only")]

@@ -17,7 +17,7 @@
 (def jev-key (str home "/.env/jev"))
 
 (defn die [& msg] (binding [*out* *err*] (apply println msg)) (System/exit 1))
-(defn stamp [] (.format (java.text.SimpleDateFormat. "yyyyMMdd-HHmmss") (java.util.Date.)))
+(defn stamp [] (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss") (java.time.LocalDateTime/now)))
 
 (defn remote
   "Run the shell SCRIPT on the builder as root, with IN on its stdin."
