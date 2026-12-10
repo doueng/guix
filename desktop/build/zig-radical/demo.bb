@@ -1,13 +1,13 @@
 #!/usr/bin/env snabb
 ;; T289 demo: edit Tern's source and see the running editor change.
 ;;
-;;   bb desktop/build/zig-radical/demo.bb clj    record it headless: Tern in a pty, five edits
+;;   snabb desktop/build/zig-radical/demo.bb clj    record it headless: Tern in a pty, five edits
 ;;                                               to tern/default.clj, each timed from the save
 ;;                                               to the new code running, screens before/after
-;;   bb desktop/build/zig-radical/demo.bb live   Tern in this terminal with hot reload on: edit
+;;   snabb desktop/build/zig-radical/demo.bb live   Tern in this terminal with hot reload on: edit
 ;;                                               any file under ~/projects/tern/src/clj and
 ;;                                               the next key runs the new code
-;;   bb desktop/build/zig-radical/demo.bb zig    the Zig tier on guix-builder: edit-to-binary under
+;;   snabb desktop/build/zig-radical/demo.bb zig    the Zig tier on guix-builder: edit-to-binary under
 ;;                                               zig build --watch -fincremental, x86_64
 ;;                                               self-hosted backend vs aarch64 LLVM (bench.bb)
 ;;
@@ -15,7 +15,7 @@
 ;; The clj tier needs no build: tern-hot.clj, beside this file, is loaded from
 ;; a throwaway init.clj and polls the sources every 10 ms. Nothing here
 ;; edits the checkout: clj copies src/clj to a temp dir and edits the copy.
-(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str] '[snabb.pty :as pty])
 
 (def here (str (fs/parent (fs/absolutize *file*))))
 (def args (vec *command-line-args*))
@@ -24,59 +24,67 @@
 (def src (str (fs/absolutize (opt "--src" (str (fs/home) "/projects/tern")))))
 (def hot (str here "/tern-hot.clj"))
 
-;; Tern's own test/screen.py is the terminal: a pty and a small emulator.
-(def driver "
-import os, sys, time, shutil, tempfile, json, re
-tern, checkout, hot, out = sys.argv[1:5]
-sys.path.insert(0, os.path.join(checkout, 'test'))
-from screen import Screen
-d = tempfile.mkdtemp(prefix='tern-hot.')
-src = os.path.join(d, 'editor')
-shutil.copytree(os.path.join(checkout, 'src', 'clj'), os.path.join(src, 'src', 'clj'))
-cfg = os.path.join(d, 'cfg', 'tern'); os.makedirs(cfg)
-log = os.path.join(d, 'hot.log')
-with open(os.path.join(cfg, 'init.clj'), 'w') as f:
-    f.write('(ns user.config (:require [tern.api :as t]))\\n(load-file \"%s\")\\n' % hot)
-with open(os.path.join(d, 'a.txt'), 'w') as f: f.write('hello from the hot-reload demo\\n')
-env = {'HOME': d, 'TERN_LEADER': '/dev/null', 'XDG_RUNTIME_DIR': d, 'XDG_CONFIG_HOME': os.path.join(d, 'cfg'),
-       'XDG_STATE_HOME': os.path.join(d, 'state'), 'TERN_SRC': src, 'TERN_HOT_LOG': log}
-s = Screen([tern, 'a.txt'], 100, 8, env, cwd=d)
-msg = lambda: s.text(s.rows - 1).rstrip()
-res = {'tern': tern, 'runs': []}
-try:
-    s.pump(most=5)
-    s.send(' w=')
-    res['before'] = s.dump()
-    f = os.path.join(src, 'src', 'clj', 'tern', 'default.clj')
-    for i in range(1, 6):
-        txt = re.sub(r'\\(t/message \"windows [^\"]*\"\\)', '(t/message \"windows balanced, hot edit %d\")' % i, open(f).read())
-        t0 = time.time()
-        with open(f, 'w') as fh: fh.write(txt)
-        while time.time() - t0 < 5:
-            if os.path.exists(log) and len(open(log).read().splitlines()) >= i: break
-            s.pump(quiet=0.005, most=0.01)
-        rec = open(log).read().splitlines()[-1]
-        s.pump(quiet=0.05, most=0.3)
-        s.send(' w=')
-        at = int(re.search(r':at (\\d+)', rec).group(1))
-        ms = float(re.search(r':ms ([0-9.]+)', rec).group(1))
-        res['runs'].append({'edit': i, 'save_to_running_ms': round(at - t0 * 1000, 1), 'load_ms': round(ms, 1), 'screen_says': msg()})
-    res['after'] = s.dump()
-    s.send(':q\\r')
-    t0 = time.time()
-    while time.time() - t0 < 3:
-        if os.waitpid(s.pid, os.WNOHANG)[0]: res['quit_ok'] = True; break
-        s.pump(quiet=0.05, most=0.1)
-finally:
-    s.close()
-    shutil.rmtree(d, ignore_errors=True)
-json.dump(res, open(out, 'w'), indent=1)
-")
+;; Tern's own test/screen.clj is the terminal: a pty and a small emulator.
+(defn- now-ms [] (/ (System/nanoTime) 1e6))
+
+(defn- hot-log-lines [log] (if (fs/exists? log) (str/split-lines (slurp log)) []))
+
+(defn drive
+  "Tern on a copy of SRC's src/clj with tern-hot.clj loaded, five edits to
+  tern/default.clj, each timed from the save to the new code running: the
+  record clj-demo prints."
+  []
+  (load-file (str src "/test/screen.clj"))
+  (let [screen (fn [sym] @(resolve (symbol "screen" (name sym))))
+        [mk pump send! text dump close! rows] (map screen '[screen pump send! text dump close! rows])
+        d (str (fs/create-temp-dir {:prefix "tern-hot."}))
+        editor (str d "/editor")
+        cfg (str d "/cfg/tern")
+        log (str d "/hot.log")
+        _ (fs/create-dirs (str editor "/src"))
+        _ (fs/copy-tree (str src "/src/clj") (str editor "/src/clj"))
+        _ (fs/create-dirs cfg)
+        _ (spit (str cfg "/init.clj") (format "(ns user.config (:require [tern.api :as t]))\n(load-file \"%s\")\n" hot))
+        _ (spit (str d "/a.txt") "hello from the hot-reload demo\n")
+        env {"HOME" d "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" (str d "/cfg")
+             "XDG_STATE_HOME" (str d "/state") "TERN_SRC" editor "TERN_HOT_LOG" log}
+        s (mk [tern "a.txt"] 100 8 env d)
+        msg #(str/trimr (text s (dec (rows s))))
+        default-clj (str editor "/src/clj/tern/default.clj")]
+    (try
+      (pump s 0.15 5)
+      (send! s " w=")
+      (let [before (dump s)
+            runs (vec (for [i (range 1 6)]
+                        (let [txt (str/replace (slurp default-clj) #"\(t/message \"windows [^\"]*\"\)"
+                                               (str "(t/message \"windows balanced, hot edit " i "\")"))
+                              t0 (now-ms)
+                              wall0 (System/currentTimeMillis)]
+                          (spit default-clj txt)
+                          (loop [] (when (and (< (- (now-ms) t0) 5000) (< (count (hot-log-lines log)) i))
+                                     (pump s 0.005 0.01) (recur)))
+                          (let [rec (last (hot-log-lines log))]
+                            (pump s 0.05 0.3)
+                            (send! s " w=")
+                            {:edit i
+                             :save_to_running_ms (/ (Math/round (* 10.0 (- (parse-long (second (re-find #":at (\d+)" rec))) wall0))) 10.0)
+                             :load_ms (/ (Math/round (* 10.0 (parse-double (second (re-find #":ms ([0-9.]+)" rec))))) 10.0)
+                             :screen_says (msg)}))))
+            after (dump s)
+            _ (send! s ":q\r")
+            quit? (let [t0 (now-ms)]
+                    (loop [] (cond (pty/wait (:p @s) {:timeout-ms 0}) true
+                                   (< (- (now-ms) t0) 3000) (do (pump s 0.05 0.1) (recur))
+                                   :else false)))]
+        {:tern tern :runs runs :before before :after after :quit_ok quit?})
+      (finally
+        (close! s)
+        (fs/delete-tree d)))))
 
 (defn clj-demo []
   (let [out (str (fs/create-temp-file {:prefix "tern-hot-" :suffix ".json"}))
-        r (p/shell {:continue true} "python3" "-I" "-c" driver tern src hot out)
-        res (when (zero? (:exit r)) (cheshire.core/parse-string (slurp out) true))]
+        res (try (drive) (catch Exception e (binding [*out* *err*] (println (ex-message e))) nil))
+        _ (when res (spit out (cheshire.core/generate-string res {:pretty true})))]
     (when-not res (println "the pty driver failed") (System/exit 1))
     (println "Tern:" (:tern res))
     (println "\nBefore (SPC w = in the running Tern):")
@@ -106,4 +114,4 @@ json.dump(res, open(out, 'w'), indent=1)
   "clj" (clj-demo)
   "live" (live)
   "zig" (p/exec "snabb" (str here "/bench.bb"))
-  (do (println "usage: bb desktop/build/zig-radical/demo.bb clj|live|zig [--tern PATH] [--src DIR]") (System/exit 2)))
+  (do (println "usage: snabb desktop/build/zig-radical/demo.bb clj|live|zig [--tern PATH] [--src DIR]") (System/exit 2)))

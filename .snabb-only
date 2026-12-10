@@ -4,7 +4,6 @@ desktop/build/rex-netem/**  # T319 Hegel netem harness, being ported to snabb's 
 desktop/build/varv-netem/**  # T325 Hegel netem harness, being ported to snabb's test.check (T404)
 desktop/build/checks/checks.edn python-call  # the netem harnesses' syntax check, until their port (T404)
 docs/varv-netem.html python-call  # describes the netem harness, until its port (T404)
-desktop/build/zig-radical/demo.bb python-call  # the demo's pty driver, to port to snabb.pty (T404)
 desktop/build/snabb-only/test.clj  # the lint's own fixtures
 desktop/build/root-helper/test.bb python-call  # a process table fixture, not a call
 desktop/build/varv/test/varv/sessions_test.clj python-call  # shell commands as data for session parsing
