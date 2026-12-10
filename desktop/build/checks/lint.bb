@@ -111,7 +111,7 @@
      (for [ext exts
            :let [dir (str "desktop/build/chrome/" ext "/")
                  problem (tested (str dir " bb test") "chrome" ext (filter #(str/starts-with? % dir) files)
-                                 {:dir (str c/root "/" dir)} ["bb" "test"])]
+                                 {:dir (str c/root "/" dir)} ["snabb" "test"])]
            :when problem]
        problem))))
 
@@ -125,7 +125,7 @@
 
 (defn rexmux-problems []
   (keep identity [(tested "desktop/build/rexmux: bb test" "rexmux" "rexmux" (filter rexmux-file? files)
-                          {:dir (str c/root "/desktop/build/rexmux")} ["bb" "test"])]))
+                          {:dir (str c/root "/desktop/build/rexmux")} ["snabb" "test"])]))
 
 (defn brygga-file? [f]
   (or (#{"desktop/bin/brygga" "desktop/bin/mux-terminal" "desktop/bin/mux-tab" "desktop/lib/mux.clj"} f)
@@ -134,7 +134,7 @@
 
 (defn brygga-problems []
   (keep identity [(tested "desktop/build/brygga: bb test" "brygga" "brygga" (filter brygga-file? files)
-                          {:dir (str c/root "/desktop/build/brygga")} ["bb" "test"])]))
+                          {:dir (str c/root "/desktop/build/brygga")} ["snabb" "test"])]))
 
 (defn stale-problems
   "make status's rules and collector on made-up profiles and processes (T218)."
@@ -153,7 +153,7 @@
         named (set (mapcat #(concat (:generators %) (:properties %)) (vals suites)))]
     (keep identity [(tested "desktop/build/pbt: bb guard" "pbt" "guard"
                             (filter #(or (str/starts-with? % "desktop/build/pbt/") (named %)) files)
-                            {:dir (str c/root "/desktop/build/pbt")} ["bb" "guard"])])))
+                            {:dir (str c/root "/desktop/build/pbt")} ["snabb" "guard"])])))
 
 (defn keybindings-file? [f]
   (or (#{"desktop/bin/keyleader" "desktop/bin/palette" "desktop/bin/keyguide" "desktop/lib/picker.clj" "desktop/lib/segel_ipc.clj"} f)
@@ -172,7 +172,7 @@
                      {:dir c/root :env (c/hermetic-env {"KEYLOG_FILE" "/dev/null"
                                                           ;; This checkout's registries, not the ones ~/.config links to.
                                                           "KEYGUIDE_CONFIG" "desktop/configs/keybindings/bindings.edn"
-                                                          "KEYLEADER_CONFIG" "desktop/configs/keybindings/leader.edn"})} ["bb" (str "desktop/build/keybindings/" t ".clj")]))
+                                                          "KEYLEADER_CONFIG" "desktop/configs/keybindings/leader.edn"})} ["snabb" (str "desktop/build/keybindings/" t ".clj")]))
            [(tested "snabb desktop/build/keybindings/generate.bb --check" "keybindings" "generate" own
                     {:dir c/root} ["snabb" "desktop/build/keybindings/generate.bb" "--check"])]))))
 
@@ -225,7 +225,7 @@
    ["stale" stale-problems]
    ["pbt" pbt-problems]
    ["keybindings" keybindings-problems]
-   ["stow" #(let [{:keys [exit out err]} (c/sh "bb" "desktop/stow-home" "--check")]
+   ["stow" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/stow-home" "--check")]
                (when-not (zero? exit) [(str/trim (str out err))]))]
    ["babashka" #(parse-each (fn [s] (edamame.core/parse-string-all s {:all true :auto-resolve name :readers (fn [_] identity)}))
                             (filter (fn [f] (or (str/ends-with? f ".bb") (re-find #"^#!.*\b(bb|snabb)\b" (first-line f)))) files))]

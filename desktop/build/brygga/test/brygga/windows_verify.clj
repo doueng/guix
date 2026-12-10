@@ -61,7 +61,7 @@
   display's seat has no pointer, so sway's cursor commands reach no client."
   []
   (let [vp (str (fs/path (fs/parent (v/render-bin)) "vpointer"))]
-    (when-not (fs/exists? vp) @(p/process {:dir here :inherit true} "bb" "build"))
+    (when-not (fs/exists? vp) @(p/process {:dir here :inherit true} "snabb" "build"))
     vp))
 
 (defn- keys! [& ks]

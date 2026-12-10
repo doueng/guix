@@ -254,7 +254,7 @@
                           r (run ["kill" "-USR2" (str pid)])]
                       (when (zero? (:exit r)) (collect/ghostty-reloaded! ctx pid start-ms text pending))
                       r)
-    :stow (run ["bb" (str repo "/desktop/stow-home")])
+    :stow (run ["snabb" (str repo "/desktop/stow-home")])
     :nrepl-reload (let [[port-file nss] args] (nrepl-eval port-file (reload-form nss)))
     :router-restart (request-router-restart! (first args))
     :kill (apply kill-leftover! args)

@@ -40,7 +40,7 @@
     (into (sorted-map)
           (for [d (fs/list-dir chrome-root)
                 :when (and (fs/exists? (fs/path d "bb.edn")) (fs/exists? (fs/path d "ext/manifest.json")))]
-            [(str (fs/file-name d)) {:dir (str d) :ext "ext" :build ["bb" "build"]}]))))
+            [(str (fs/file-name d)) {:dir (str d) :ext "ext" :build ["snabb" "build"]}]))))
 
 (defn ext-dir [{:keys [dir ext]}] (str (fs/path dir (or ext "ext"))))
 

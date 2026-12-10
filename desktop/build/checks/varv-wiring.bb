@@ -28,7 +28,7 @@
 (def varv (checkout-of (str bin "/varv")))
 
 (check "stow-home lists only package directories that exist"
-       (zero? (:exit (p/shell {:continue true :out :string :err :string} "bb" (str repo "/desktop/stow-home") "--check"))))
+       (zero? (:exit (p/shell {:continue true :out :string :err :string} "snabb" (str repo "/desktop/stow-home") "--check"))))
 (check "~/.local/bin/varv resolves into a varv checkout" varv (real (str bin "/varv")))
 (check "~/.local/bin/wf runs from the same checkout" (and varv (= varv (checkout-of (str bin "/wf")))) (real (str bin "/wf")))
 (check "varv runs from its own repo, not this one" (and varv (not (str/starts-with? varv (str repo "/")))) varv)

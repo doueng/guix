@@ -62,7 +62,7 @@
   (:name (first (filter :current (:windows (tern-call {:op :list}))))))
 
 (defn winhint [& args]
-  (apply p/sh {:extra-env inner-env :dir here} "bb" (str here "/desktop/bin/winhint") args))
+  (apply p/sh {:extra-env inner-env :dir here} "snabb" (str here "/desktop/bin/winhint") args))
 
 (defn pick-and-check! [text class want what]
   (p/sh "swaymsg" "[app_id=\"dev.engstrand.WinhintOther\"] focus")

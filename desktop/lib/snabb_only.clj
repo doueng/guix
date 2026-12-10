@@ -64,7 +64,7 @@
   ;; up (fs/which \"bb\"). Data such as [\"aa\" \"bb\"] is none of these.
   (let [w (str "(" bb-word "|" py-word ")")]
     (re-pattern (str "[\"'](?:\\S*/)?" w "\\s+-?[\\w./$-][^\"']*[\"']"
-                     "|[\"'](?:\\S*/)?" w "[\"']\\s+[\"'](?:-[-\\w]+|[^\"']+\\.(?:clj|cljc|bb|py|edn))[\"']"
+                     "|(?:[\\[(]|\\}\\s|\\b(?:sh|shell|process|exec|execl|invoke)\\s+)[\"'](?:\\S*/)?" w "[\"']\\s+[\"'(]"
                      "|[\"'][^\"'\\s]*/(?:bin|sbin)/" w "[\"']"
                      "|which\\s+[\"']" w "[\"']"))))
 

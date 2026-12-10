@@ -8,4 +8,4 @@
       args *command-line-args*
       cap (cond (= "acp" (first args)) ["-Xmx64m"]
                 (= ["super" "serve"] (take 2 args)) ["-Xmx128m"])]
-  (apply p/exec "bb" (concat cap ["--config" config "-m" "varv.main"] args)))
+  (apply p/exec "snabb" (concat cap ["--config" config "-m" "varv.main"] args)))

@@ -118,7 +118,7 @@
   (or (System/getenv "BRYGGA_RENDER")
       (let [bin (str (fs/path here "target" "brygga-render"))]
         (when (or (not (fs/exists? bin)) (seq (fs/modified-since bin (fs/path here "csrc"))))
-          (let [{:keys [exit]} @(p/process {:dir here :inherit true} "bb" "build")]
+          (let [{:keys [exit]} @(p/process {:dir here :inherit true} "snabb" "build")]
             (when-not (zero? exit) (throw (ex-info "building brygga-render failed" {})))))
         bin)))
 

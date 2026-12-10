@@ -30,7 +30,7 @@
         (str (str/trim (last (str/split-lines (:out r)))) "/bin/segel"))))
 
 (defn bin-dir []
-  (let [r (p/sh {:err :inherit} "bb" (str here "/build.bb"))]
+  (let [r (p/sh {:err :inherit} "snabb" (str here "/build.bb"))]
     (when-not (zero? (:exit r)) (println "probe and vkbd did not build") (System/exit 1))
     (str/trim (:out r))))
 
@@ -67,7 +67,7 @@
         trace (str root "/trace.bin")
         segel (segel-bin)
         bins (bin-dir)
-        sut (concat ["bb" (str here "/segel-tty.bb") "--segel" segel "--bin" bins "--root" (str root "/tty") "--seed" seed
+        sut (concat ["snabb" (str here "/segel-tty.bb") "--segel" segel "--bin" bins "--root" (str root "/tty") "--seed" seed
                      "--real" (opt "--real" "")]
              (when (flag? "--strict") ["--strict"]))
         common ["--specification" (str here "/segel-tty.ts") "--columns" "140" "--rows" "40" "--quiescence-timeout-ms" "250"]
