@@ -51,6 +51,12 @@
 
 (def ^:private placeholder (str "(empty() & (description(exact:\"\") | " wip-description "))"))
 
+(defn- trunk-bookmark
+  "[name revset] of the trunk bookmark of the repo DIR is in, local main, else
+  master, or nil when it has neither."
+  [dir]
+  (some #(let [r (str "bookmarks(exact:\"" % "\")")] (when (seq (revs dir r)) [% r])) ["main" "master"]))
+
 (defn- prefix!
   "Prefix the description of each commit of REVSET in WORKSPACE that does not
   start with (thread-prefix THREAD). Only a Worker's own unlanded commits are
@@ -67,8 +73,11 @@
   "Rebase the revision of the Worker in WORKSPACE, the commits its workspace has
   that the line lacks, onto the tip of the line, so finished work forms one
   line. The line is the user's committed history, `::default@-` (their
-  working-copy change stays in progress; advance! moves it after), and LANDED, the
-  change ids finished Workers landed. ONTO names the tip when
+  working-copy change stays in progress; advance! moves it after), the trunk
+  bookmark (main, else master) and LANDED, the change ids finished Workers
+  landed. A landing moves the trunk bookmark forward to what it landed, so
+  finished work is on main even after the user's checkout moves to main;
+  it never moves it backwards or sideways. ONTO names the tip when
   the line has more than one head. Runs jj in WORKSPACE, so the user's working
   copy is not even snapshotted. Throws, leaving the Worker to act, when its
   working copy has uncommitted changes, when the tip is unclear and when
@@ -81,7 +90,8 @@
   (let [refuse (fn [error message] (throw (ex-info message {:error error})))]
     (when (seq (revs workspace (str "@ & ~empty() & (description(exact:\"\") | " wip-description ")")))
       (refuse :in-progress "your working copy has uncommitted changes: commit them with a real description (jj commit -m), or discard them, before super-done!"))
-    (let [trunk (str "(::default@-" (apply str (for [id landed] (str " | ::present(" id ")"))) ")")
+    (let [[bookmark bookmark-rev] (trunk-bookmark workspace)
+          trunk (str "(::default@-" (when bookmark-rev (str " | ::" bookmark-rev)) (apply str (for [id landed] (str " | ::present(" id ")"))) ")")
           line (str trunk " ~ " placeholder)
           heads (if onto (revs workspace (str "exactly(" onto ", 1)")) (revs workspace (str "heads(" line ")")))
           _ (when (not= 1 (count heads))
@@ -103,7 +113,10 @@
               {:onto tip :conflicts (vec c)
                :todo (str "Landing on " tip " left conflicts in " (str/join "; " c)
                           ". Resolve them now in your workspace (edit the files, or jj resolve), squash the fix into the conflicted commit, then call (super-done!) again.")}
-              {:onto tip :landed (jj-out workspace "log" "--no-graph" "-r" (str "heads(" mine ")") "-T" "change_id")}))))))
+              (let [head (jj-out workspace "log" "--no-graph" "-r" (str "heads(" mine ")") "-T" "change_id")]
+                (when (and bookmark (seq (revs workspace (str bookmark-rev " & ::" head))))
+                  (jj-out workspace "bookmark" "set" bookmark "-r" head))
+                {:onto tip :landed head})))))))
 
 (defn advance!
   "Move the user's working-copy change, default@ of REPO, onto TIP, the head a

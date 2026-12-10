@@ -2007,6 +2007,24 @@
             (is (= ["[T3] three" "[T1] one" "[T2] two" "start"] (line-of repo (landed c "W3"))))
             (is (= #{"default"} (workspaces repo)))))))))
 
+(deftest a-landing-moves-main-forward-and-lands-on-main-after-the-checkout-moves-there
+  ;; T395: a landing on the working copy's line left main behind; the person
+  ;; then moved their checkout to main, and the landed change was off main.
+  (with-workers
+    (fn [c dir repo _]
+      (jj-in repo "bookmark" "set" "main" "-r" "@-")
+      (doseq [t ["one" "two"]] (call dir {:command :thread! :args {:title t}}))
+      (let [main #(jj-in repo "log" "--no-graph" "--ignore-working-copy" "-r" "main" "-T" "description.first_line()")
+            w1 (:ok (start-worker dir "T1" :repo repo))]
+        (commit-file (:workspace w1) "one" "1\n" "one")
+        (is (= {:ok "W1"} (call dir {:command :finish-worker! :args {:worker "W1" :state-after :done}})))
+        (is (= "[T1] one" (main)) "the landing moved main to what it landed")
+        (jj-in repo "new" "main")
+        (let [w2 (:ok (start-worker dir "T2" :repo repo))]
+          (commit-file (:workspace w2) "two" "2\n" "two")
+          (is (= {:ok "W2"} (call dir {:command :finish-worker! :args {:worker "W2" :state-after :done}})))
+          (is (= ["[T2] two" "[T1] one" "start"] (line-of repo "main")) "the next landing is on main, after the first"))))))
+
 (defn- wip-changes [repo]
   (jj-in repo "log" "--no-graph" "--ignore-working-copy" "-r" "description(regex:\"^(.T[0-9]+. )?wip\")" "-T" "description.first_line() ++ \"\\n\""))
 
