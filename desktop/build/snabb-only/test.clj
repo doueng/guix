@@ -21,8 +21,15 @@
    "Makefile" "lint:\n\tbb lint.clj\n"
    "src/x.clj" "(p/sh \"bb\" \"-e\" \"1\")\n(def data [\"aa\" \"bb\"])\n(fs/which \"python3\")\n(shell \"bb run x\")\n(is (= \"| a | bb |\" row))\n(println \"usage: bb import-x FILE\")\n(println \"Fix with: bb x.bb --fix\")\n#(p/sh \"bb\" \"-e\" %)\n(require '[babashka.fs :as fs])\n"
    "svc.scm" "(execl #$(file-append babashka \"/bin/bb\") \"bb\")\n"
-   "README.md" "Run `bb test`. bb is fast.\n\n```\n$ bb run x\n```\n\n    X=1 bb serve\n"
-   "docs/x.html" "<pre><code>bb verify\n</code></pre><p>babashka is a runtime.</p>\n"})
+   ;; Docs are prose: a command they show runs nowhere (T404 false positives).
+   "README.md" "Run `bb test`. bb is fast.\n\n```\n$ bb run x\npython3 -m venv ft\n```\n\n    X=1 bb serve\n"
+   "docs/x.html" "<pre><code>bb verify\n</code></pre><p>babashka is a runtime.</p>\n<li><code>python3 -m venv ft &amp;&amp; . ft/bin/activate</code></li>\n"
+   "notes.txt" "$ python3 tool.py\n"
+   ;; The shebang's interpreter decides, not the extension.
+   "ok.bb" "#!/usr/bin/env snabb\n#(p/sh \"snabb\" %)\n"
+   "py.bb" "#!/usr/bin/env python3\nprint(1)\n"
+   "sh.bb" "#!/bin/sh\n# bb here is a comment\nexec bb run x\n"
+   "page.html" "#!/bin/sh\nbb serve\n"})
 
 (defn repo []
   (let [d (str (fs/create-temp-dir {:prefix "snabb-only."}))]
@@ -40,7 +47,8 @@
   (check "exits 1 on findings" (= 1 (:exit r)) r)
   (check "finds the .py file, the shebangs and each call"
          (= hits #{"a.py" "run:1" "tool:1" "check.sh:2" "check.sh:3" "check.sh:6" "check.sh:7" "check.sh:8" "wrapper:2" "Makefile:2"
-                   "src/x.clj:1" "src/x.clj:3" "src/x.clj:4" "src/x.clj:6" "src/x.clj:7" "src/x.clj:8" "svc.scm:1" "README.md:1" "README.md:4" "README.md:7" "docs/x.html:1"})
+                   "src/x.clj:1" "src/x.clj:3" "src/x.clj:4" "src/x.clj:6" "src/x.clj:7" "src/x.clj:8" "svc.scm:1"
+                   "py.bb:1" "sh.bb:3" "page.html:2"})
          hits)
   (spit (str (fs/path d ".snabb-only")) "a.py  # a fixture\nsrc/** python-call  # which python3, a fixture\nnone/** # matches nothing\ntool\n")
   (p/sh {:dir d} "git" "add" "-A")
@@ -59,12 +67,14 @@
                 (str/includes? (slurp (str d "/check.sh")) "python3 -I t.py")
                 (str/includes? (slurp (str d "/src/x.clj")) "(def data [\"aa\" \"bb\"])")
                 (str/includes? (slurp (str d "/svc.scm")) "(file-append babashka \"/bin/snabb\") \"snabb\")")
-                (str/includes? (slurp (str d "/README.md")) "Run `snabb test`")
-                (str/includes? (slurp (str d "/docs/x.html")) "<pre><code>snabb verify"))
+                (str/includes? (slurp (str d "/sh.bb")) "exec snabb run x")
+                (str/includes? (slurp (str d "/sh.bb")) "# bb here is a comment")
+                (= (files "README.md") (slurp (str d "/README.md")))
+                (= (files "docs/x.html") (slurp (str d "/docs/x.html"))))
            (:out r)))
   (let [hits (found d)]
     (check "after --fix only python and the allowlist's own remain"
-           (= hits #{"check.sh:3" ".snabb-only:3" ".snabb-only:4"}) hits))
+           (= hits #{"check.sh:3" "py.bb:1" ".snabb-only:3" ".snabb-only:4"}) hits))
   (fs/delete-tree d))
 
 (let [d (str (fs/create-temp-dir))]

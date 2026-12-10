@@ -99,44 +99,34 @@
            (into [(.group m)] (map #(.group m (int %)) (range 1 (inc (.groupCount m)))))
            (recur)))))))
 
-(def ^:private doc-cmd
-  ;; A command in docs: a code line or span that starts with it, $ or not.
-  (re-pattern (str "(?:^\\s*(?:\\$\\s+)?|`(?:\\$\\s+)?|<code>(?:\\$\\s+)?|<pre><code>(?:\\$\\s+)?)(?:\\w+=\\S*+\\s++)*+" word end)))
-
-(defn- kind
-  "What PATH holds, :doc, :shell or :code, by its name, or for a script
-  without an extension by its shebang (S is its text)."
-  [path s]
-  (let [n (str (fs/file-name path)) ext (fs/extension path)]
-    (cond (#{"md" "html" "txt" "org"} ext) :doc
-          (or (#{"sh" "bash" "mk" "yml" "yaml"} ext) (#{"Makefile" "makefile" "GNUmakefile" "Dockerfile" "Justfile" "justfile"} n)) :shell
-          (and (str/blank? ext) (re-find #"^#!\S*(?:/|\s)(?:ba|da|z)?sh\b" (or s ""))) :shell
-          :else :code)))
+(def ^:private doc-exts #{"md" "markdown" "html" "htm" "txt" "org" "rst" "adoc"})
 
 (def ^:private lisp-exts
   "Where # starts a form (#(...), #{...}, #_), not a comment."
   #{"clj" "cljs" "cljc" "bb" "edn" "scm"})
 
-(defn- comment? [k path line]
+(defn kind
+  "What PATH holds, :doc, :shell, :lisp or :code (S is its text). A
+  shebang names the interpreter that runs it, so it decides over the
+  extension; without one the name does."
+  [path s]
+  (let [n (str (fs/file-name path)) ext (fs/extension path)
+        shebang (re-find #"^#!.*" (or s ""))]
+    (cond (and shebang (re-find #"^#!\S*(?:/|\s)(?:ba|da|z)?sh\b" shebang)) :shell
+          (and shebang (re-find (re-pattern (str "[\\s/](?:snabb|guile|" bb-word ")" end)) shebang)) :lisp
+          shebang :code
+          (doc-exts ext) :doc
+          (or (#{"sh" "bash" "mk" "yml" "yaml"} ext) (#{"Makefile" "makefile" "GNUmakefile" "Dockerfile" "Justfile" "justfile"} n)) :shell
+          (lisp-exts ext) :lisp
+          :else :code)))
+
+(defn- comment? [k line]
   (let [t (str/triml line)]
     (case k
       :shell (str/starts-with? t "#")
-      :code (or (str/starts-with? t ";") (str/starts-with? t "//") (str/starts-with? t "*")
-                (and (str/starts-with? t "#") (not (lisp-exts (fs/extension path)))))
+      :lisp (or (str/starts-with? t ";") (str/starts-with? t "//") (str/starts-with? t "*"))
+      :code (or (str/starts-with? t ";") (str/starts-with? t "//") (str/starts-with? t "*") (str/starts-with? t "#"))
       false)))
-
-(defn- in-fence
-  "For each line of a doc, whether it is inside a ``` fence or <pre>."
-  [lines]
-  (second (reduce (fn [[in out] l]
-                    (let [t (str/trim l)
-                          open? (or (str/starts-with? t "```") (str/includes? t "<pre"))
-                          close? (or (str/starts-with? t "```") (str/includes? t "</pre>"))]
-                      (cond (and in close?) [false (conj out true)]
-                            (and (not in) (str/starts-with? t "```")) [true (conj out false)]
-                            (and (not in) open? (not (str/includes? t "</pre>"))) [true (conj out true)]
-                            :else [in (conj out in)])))
-                  [false []] lines)))
 
 (defn- fix-line
   "LINE with each bb, babashka or fbb it runs named snabb instead, only
@@ -145,7 +135,7 @@
   (case rule
     :bb-shebang (str/replace line (re-pattern (str "(?<=[\\s/])" bb-word end)) "snabb")
     :bb-call (let [rx (re-pattern (str "(?<=^|[\\s;|&(`{\"'/=>]|\\$\\()" bb-word end))]
-               (if (= k :code)
+               (if (#{:code :lisp} k)
                  (let [spans (string-spans line)]
                    (reduce (fn [l [a b]] (str (subs l 0 a) (str/replace (subs l a b) rx "snabb") (subs l b)))
                            line (reverse spans)))
@@ -155,29 +145,25 @@
 (defn- call-rule [w] (if (str/starts-with? w "python") :python-call :bb-call))
 
 (defn file-findings
-  "The findings in one file: [{:path :line :rule :text}]."
+  "The findings in one file: [{:path :line :rule :text}]. A doc has none:
+  it may show a .py file's name or a bb command, but it runs neither."
   [path s]
   (let [lines (str/split-lines s)
         k (kind path s)
         first-line (first lines)
         shebang (when (and first-line (str/starts-with? first-line "#!")) first-line)
-        fences (when (= k :doc) (in-fence lines))
         hit (fn [n rule line] {:path path :line n :rule rule :text (str/trim line)})]
     (concat
      (when (str/ends-with? path ".py") [{:path path :line 0 :rule :python-file :text ""}])
      (when shebang
        (cond (re-find (re-pattern (str "\\b" py-word end)) shebang) [(hit 1 :python-shebang shebang)]
              (re-find (re-pattern (str "[\\s/]" bb-word end)) shebang) [(hit 1 :bb-shebang shebang)]))
-     (for [[i line] (map-indexed vector lines)
+     (for [[i line] (when (not= k :doc) (map-indexed vector lines))
            :when (not (and shebang (zero? i)))
-           :when (not (comment? k path line))
+           :when (not (comment? k line))
            :let [m (case k
                      :shell (or (re-find shell-cmd line) (re-find string-cmd line))
-                     :code (or (re-find string-cmd line) (in-string-find code-shell line))
-                     :doc (when (or (nth fences i) (str/includes? line "`") (str/includes? line "<code>")
-                                ;; Markdown's indented code block.
-                                 (and (= "md" (fs/extension path)) (re-find #"^(?: {4}|\t)" line)))
-                            (re-find doc-cmd line)))]
+                     (:code :lisp) (or (re-find string-cmd line) (in-string-find code-shell line)))]
            :when m]
        (hit (inc i) (call-rule (some identity (rest m))) line)))))
 

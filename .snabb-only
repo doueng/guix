@@ -3,12 +3,9 @@ desktop/build/netem/**  # T319/T325 Hegel netem harnesses, kept until its port t
 desktop/build/rex-netem/**  # T319 Hegel netem harness, kept until its port to snabb's test.check (T404 follow-up thread)
 desktop/build/varv-netem/**  # T325 Hegel netem harness, kept until its port to snabb's test.check (T404 follow-up thread)
 desktop/build/checks/checks.edn python-call  # the netem harnesses' syntax check, until their port (T404)
-docs/varv-netem.html python-call  # describes the netem harness, until its port (T404)
 desktop/build/snabb-only/test.clj  # the lint's own fixtures
 desktop/build/root-helper/test.bb python-call  # a process table fixture, not a call
 desktop/build/varv/test/varv/sessions_test.clj python-call  # shell commands as data for session parsing
-docs/obs-findings.html python-call  # a report of what ran then (pytest of the netem harness)
-docs/obs-fixes.html python-call  # a report of what ran then (pytest of the netem harness)
 modules/engstrand/asahi/boot.scm python-call  # the Asahi m1n1/U-Boot build's own python, not a script of ours
 modules/engstrand/system/reader.scm python-call  # the reader app's uv venv, an app not a script
 desktop/build/keybindings/leader-test.clj bb-call  # pane program names as data (a pane running bb), not calls

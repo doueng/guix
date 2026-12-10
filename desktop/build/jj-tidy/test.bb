@@ -144,9 +144,11 @@
     (let [d (repo! "python" 0)]
       (commit! d "tool.py" "print(1)\n" "P, a Python file")
       (commit! d "run" "#!/usr/bin/env bb\n(println 1)\n" "R, a bb script")
+      (commit! d "ideas.html" "<li><code>python3 -m venv ft &amp;&amp; bb run x</code></li>\n" "H, a doc showing commands")
       (let [plan (tidy-edn d)
             not-snabb (set (keep #(when (= :not-snabb (:flag %)) (:path %)) (:flags plan)))]
-        (check "a .py file and a bb shebang are flagged not snabb" (= #{"tool.py" "run"} not-snabb) (:flags plan)))
+        (check "a .py file and a bb shebang are flagged not snabb, a doc that shows commands is not"
+               (= #{"tool.py" "run"} not-snabb) (:flags plan)))
       (commit! d ".snabb-only" "tool.py  # a fixture\nrun  # a fixture\n" "S, allow them")
       (check "allowed in .snabb-only, they are not" (not (contains? (flags (tidy-edn d)) :not-snabb)))))
 
