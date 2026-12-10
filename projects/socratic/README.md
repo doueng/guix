@@ -17,9 +17,9 @@ The design: docs/design.html
 
 ## Use
 
-    bb build          # release/: the phone app, the FSRS bundle, the optimiser (committed;
+    snabb build       # release/: the phone app, the FSRS bundle, the optimiser (committed;
                       # Guix Home packages it, so rebuild and commit after changing app/ or js/)
-    bb serve          # http://127.0.0.1:8796, data in ./data
+    snabb serve       # http://127.0.0.1:8796, data in ./data
     ./check.sh        # every check, including the WebKit e2e
 
 Environment: SOCRATIC_PORT, SOCRATIC_DATA, SOCRATIC_STATIC, SOCRATIC_SUBJECTS,
@@ -45,7 +45,7 @@ at https://asahi-guix.tailbf68ad.ts.net:8445/
 - subjects/: one EDN file per subject. tools/import_folger.clj builds one
   from a Folger TEIsimple file and a .meta.edn beside it:
 
-      bb tools/import_folger.clj julius-caesar_TEIsimple_FolgerShakespeare.xml \
+      snabb tools/import_folger.clj julius-caesar_TEIsimple_FolgerShakespeare.xml \
         subjects/julius-caesar.edn subjects/julius-caesar.meta.edn
 
 - test/: bb tests (unit, property tests with generators in test/socratic/gens,
