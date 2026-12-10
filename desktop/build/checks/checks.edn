@@ -137,6 +137,10 @@
            "manifests/zig-perf.scm" "docs/zig-perf-tooling.html"]
    :checks ["make lint"]
    :slow ["guix build -L modules -m manifests/zig-perf.scm"]}
+  ;; The hotspot heatmap of a perf recording (T412, docs/zig-hotspots.html).
+  {:name "heatmap"
+   :paths ["desktop/build/heatmap/**" "docs/zig-hotspots.html"]
+   :checks ["make lint" "snabb desktop/build/heatmap/heatmap_test.bb"]}
   {:name "snabb"
    :paths ["desktop/build/snabb/**" "modules/engstrand/packages/snabb.scm"]
    :checks ["make lint"]
