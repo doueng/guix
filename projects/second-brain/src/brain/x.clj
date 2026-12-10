@@ -71,7 +71,7 @@
   (let [[kind path] *command-line-args*]
     (when-not (and (#{"likes" "export"} kind) path (fs/exists? path))
       (binding [*out* *err*]
-        (println "usage: bb import-x likes <like.js or archive.zip>")
-        (println "       bb import-x export <x-bookmarks.json from tools/x-export.js>"))
+        (println "usage: snabb import-x likes <like.js or archive.zip>")
+        (println "       snabb import-x export <x-bookmarks.json from tools/x-export.js>"))
       (System/exit 1))
     (prn (if (= kind "likes") (import-likes! path) (import-export! path)))))

@@ -40,7 +40,7 @@ which start as your bookmark folders. Add saves a link by hand; a `POST` to
 Publish it to your tailnet with `tailscale serve`, never `funnel`, and set
 `BRAIN_OWNER` to your tailnet login so that only you get in:
 
-    BRAIN_OWNER=you@example.com bb serve --port 8790
+    BRAIN_OWNER=you@example.com snabb serve --port 8790
     tailscale serve --bg --https=8443 http://127.0.0.1:8790
 
 With `BRAIN_OWNER` set, a request must carry the login header that

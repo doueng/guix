@@ -4,7 +4,7 @@
 // 2. Open the developer console (F12, Console), paste this whole file, press Enter.
 // 3. Leave the tab in front while it scrolls. It stops when no new posts
 //    appear and downloads x-bookmarks.json (or x-likes.json).
-// 4. bb import-x export ~/Downloads/x-bookmarks.json
+// 4. snabb import-x export ~/Downloads/x-bookmarks.json
 //
 // It only reads what the page shows you and sends nothing anywhere.
 (async () => {

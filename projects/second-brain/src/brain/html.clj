@@ -55,6 +55,6 @@
 (defn main [& _]
   (let [[path source] *command-line-args*]
     (when-not (and path (fs/exists? path))
-      (binding [*out* *err*] (println "usage: bb import-html Bookmarks.html [source, default safari]"))
+      (binding [*out* *err*] (println "usage: snabb import-html Bookmarks.html [source, default safari]"))
       (System/exit 1))
     (prn (import! (or source "safari") path))))
