@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Can NVlabs/nanolize help the Zig/Clojure/Scheme repos? No — it sees ~1% of the code.">
+<meta name="varv-doc" content="T410">
+<title>nanolize trial</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>nanolize trial</h1>
+
+<p><strong>Goal:</strong> try NVIDIA Labs' nanolize on Tern, snabb, segel, skal, virke, roder's code and ~/guix, and decide whether it belongs in the toolbox.</p>
+<p><strong>Answer: no, not for these repos.</strong> nanolize doesn't review or lint code. It rewrites a whole repository from scratch into a smaller one that keeps the tests passing. It has no support for Zig, Clojure or Scheme: on every repo it saw about 1% of the code, mostly shell scripts. Since it didn't fit, I didn't start a live, model-driven rewrite. That means there are no changes to adopt and no credentials were used.</p>
+
+<h2>1. What nanolize is</h2>
+<ul>
+<li><b>What it does</b> (measured, README lines 20 to 22, skills/simplify-code/SKILL.md): it is an MCP server and agent plugin for Claude Code, Codex, Gemini and Pi. It maps a repo's capabilities, you pick the ones to keep, and it freezes their checks as a baseline. A fresh agent then writes a new implementation in an empty workspace, and the result is repaired until the frozen checks pass. The headline is about half the tokens. The output lands on separate branches under <code>nanolize-runs/&lt;repo&gt;/</code>.</li>
+<li><b>What it needs</b> (measured, README line 30, pyproject.toml): Python 3.11 or newer, git, and a coding agent you're already logged into. It uses that agent's subscription, so it needs no API keys of its own and no GPU. It also downloads a pinned <code>@colbymchenry/codegraph</code> 1.6.4 binary from npm for its structure index. The Claude and Gemini runners need <code>bwrap</code>, which isn't on PATH here (measured with <code>which bwrap</code>). The Pi runner also defaults to bwrap (src/nanolize/runners/_pi_session.py line 21).</li>
+<li><b>Licence</b>: Apache-2.0, © NVIDIA (measured, LICENSE).</li>
+<li><b>Languages</b> (measured, src/nanolize/languages.json and ecosystems.json): it designs tests and does knockout checks for Python, Node/TS, C/C++, Rust and Go only. docs/other-languages.md lines 34 to 43 says that for any other language it designs no tests and knocks nothing out, and it treats the project's own commands as checks that only pass or fail. Codegraph's language list has 34 entries and none of them is Zig, Clojure or Scheme (measured from the npm README's Language Support section, latest version; for the pinned 1.6.4 this is inferred).</li>
+<li><b>Lisp comments</b> (measured, kept_names.py lines 61 to 66): Zig is listed for <code>//</code> comments, but <code>.clj</code> and <code>.scm</code> fall back to <code>#</code>. That means <code>;</code> comments in Lisp files aren't recognized.</li>
+</ul>
+
+<h2>2. What I ran</h2>
+<p>I cloned nanolize 3a1e7f5 into /tmp/nanolize-src-*/repo and installed it into /tmp/nanolize-venv with uv. Its only dependencies are mcp and tiktoken, and no install scripts ran outside the venv. Each repo was copied with <code>git clone</code> into /tmp/nanolize-work, and the real checkouts were left alone. Only the static commands ran (<code>inspect</code>, <code>discover</code>, <code>count-tokens</code>); the docs say these call no model. They ran inside <code>guix shell -C</code> with no network and only the work directory shared. The laptop handled them fine, so guix-builder wasn't needed. Its SSH asked for an interactive Tailscale login anyway.</p>
+
+<h2>3. Results per repo (measured)</h2>
+<table><tr><th>Repo</th><th>Source files nanolize sees</th><th>Lines it sees</th><th>Real code (lines, my count)</th></tr><tr><td>tern</td><td>1</td><td>192</td><td>zig 15,760 · clj 8,344 · scm 135</td></tr><tr><td>snabb</td><td>3</td><td>218</td><td>zig 31,900 · clj 29,141 · scm 382</td></tr><tr><td>segel</td><td>2</td><td>452</td><td>zig 11,076 · clj 6,808 · bb 2,120 · scm 235</td></tr><tr><td>skal</td><td>2</td><td>325</td><td>zig 888 · clj 10,541</td></tr><tr><td>virke</td><td>1</td><td>20</td><td>zig 3,237 · scm 89</td></tr><tr><td>guix</td><td>10</td><td>2043</td><td>clj 49,671 · bb 9,173 · scm 7,751 · zig 4,229 (roder and others)</td></tr></table>
+<ul>
+<li>Every file nanolize counted as source was shell, C or a header. Its 'Limit' lines say no semantic analysis for <code>.c</code>, <code>.sh</code> and <code>.ts</code>, and Zig, Clojure and Scheme aren't even listed there.</li>
+<li><code>count-tokens</code> on Tern labels src/vim/engine.zig, src/natives.zig and every .clj file as <em>configuration</em>. Its only source file is check.sh, which comes to 17,846 source tokens out of 463,932.</li>
+<li>In guix it skipped desktop/build/ and modules/engstrand/build/ as "kept unchanged". That excludes most of roder and the checks.</li>
+<li><b>Findings:</b> 2 candidates in total, both <code>complex_function</code> in skal's bench/pty.py at lines 38 and 86 (8 and 17 branches). They're accurate but minor, since it's a benchmark helper script. That's not enough to suggest a change, so nothing was checked with ./check.sh and there's nothing to adopt.</li>
+</ul>
+
+<h2>4. Why I stopped before a live run (inferred)</h2>
+<p>A live run would spend your Claude or Pi subscription on a fresh agent rewriting each repo. For these languages it would design no tests and do no knockouts. The only safety net would be each repo's ./check.sh, judged by exit status alone. It would also need bwrap installed and its own MCP plugin. Your repos are already small and hand-shaped, and a run would turn Tern's Clojure config and Zig core into a from-scratch rewrite that you'd have to review line by line. That costs more than the token saving is worth. If you still want to see one, the cheapest trial is virke (3.2k lines of Zig) with <code>scope=all</code> under the Pi runner, after bwrap is installed. That's a guess at cost: many agent sessions, and their number isn't measured.</p>
+
+<h2>5. Toolbox verdict and how it compares with varv's review</h2>
+<ul>
+<li><b>varv's <code>wf review</code></b> (src/varv/workflow.clj, workflows/change.edn lines 17 and 18) gives an independent model's verdict on <em>one diff</em>: bugs, regressions, missing requirements, integrity of the verification. It works in any language because it reads the diff as text.</li>
+<li><b>nanolize</b> is a <em>whole-repo distillation</em> pipeline with test-based evidence that behavior is preserved, and it's strongest on Python. It doesn't review diffs, so it doesn't overlap with wf review, and it's too heavy and language-bound to be a jj-tidy or review step.</li>
+<li><b>Recommendation:</b> don't keep it. One idea is worth borrowing: "freeze the original checks, then accept a simplification only if the same checks pass". varv's performance and change workflows already do something close to that. No action needed.</li>
+</ul>
+<p>Temporary files: /tmp/nanolize-src-*, /tmp/nanolize-venv and /tmp/nanolize-work. They're safe to delete.</p>
+</main></body></html>
