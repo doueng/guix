@@ -135,6 +135,26 @@
     (is (= "client.reply" method))
     (is (= "7" (:call_id payload)))))
 
+(deftest a-segel-key-runs-a-command-by-its-action-name-with-no-one-to-answer
+  ;; segel's keys reach the hub as a D frame, with no Rex call to answer (T421).
+  (let [m (assoc (m/new-model [{:label "t"}]) :sidecar-up true
+                 :catalogue [{:id "tab/select-2" :action "mx.tab.select_2"}])
+        [m2 outs] (m/perform-action m "mx.tab.select_2" {} nil)]
+    (is (= [:sidecar] (mapv first outs)))
+    (is (= "tab/select-2" (:command (second (first outs)))))
+    (is (nil? (get-in m2 [:pending (:id (second (first outs)))])) "nothing waits to be answered"))
+  (testing "a tab select shows that tab at once, before Rex's view says so"
+    (let [v {:session "s" :active "w1" :windows [{:id "w1" :focused "b1"} {:id "w2" :focused "b3"}]}
+          m (assoc-in (assoc (m/new-model [{:label "t"}]) :sidecar-up true
+                             :catalogue [{:id "tab/select-2" :action "mx.tab.select_2"}
+                                         {:id "tab/select-9" :action "mx.tab.select_9"}])
+                      [:servers 0 :view] v)]
+      (is (= "b3" (m/focused-block (first (m/perform-action m "mx.tab.select_2" {} nil)))) "tab 2's remembered pane")
+      (is (= "b3" (m/focused-block (first (m/perform-action m "mx.tab.select_9" {} nil)))) "9, the last tab")
+      (is (= "b1" (m/focused-block (first (m/perform-action m "mx.leader.w_w" {} nil)))) "not a tab select")))
+  (testing "an unknown action does nothing and answers no one"
+    (is (= [] (second (m/perform-action (m/new-model [{:label "t"}]) "mx.nothing" {} nil))))))
+
 (deftest a-reload-asked-through-rex-answers-before-it-reloads
   (let [model (assoc (m/new-model [{:label "t"}]) :pending {1 [0 "7"]} :invoked {1 "client/reload"})
         [_ outs] (m/sidecar model {:op :reply :id 1 :effects [[:client/reload {}]]})

@@ -78,6 +78,9 @@
          verify:tabkeys {:doc "Cmd+1 to Cmd+9 pick Rex's tabs, Cmd+9 the last (test/brygga/tabkeys_e2e.clj, T225): through roder's remaps into the one-window client and the windows mode's brygga-panes, with four tabs, and Super+Return's mux-tab from another app landing on the tab left with no intermediate tab (T301), on the hidden display (about a minute). Args: [--keep]."
                          :requires ([brygga.tabkeys-e2e])
                          :task (apply brygga.tabkeys-e2e/-main *command-line-args*)}
+         bench:tabswitch {:doc "Tab switch latency in the windows mode (test/brygga/tabswitch_bench.clj, T421): Ctrl+N (Cmd+N) and segel's Super+G, Super+Return and Super+E typed into a nested segel on the hidden display, timed to the tab's window focused, cold (first visit) and warm (about a minute). Args: [--rounds N] [--keep]."
+                          :requires ([brygga.tabswitch-bench])
+                          :task (apply brygga.tabswitch-bench/-main *command-line-args*)}
          verify:reconnect {:doc "The windows hub reconnects on its own and says why, with no display, against a throwaway Rex server: after rex server stop, and after a logout leaves the old server holding the sessions with no socket (test/brygga/reconnect_e2e.clj, T225; about 30 s). Args: [--keep]."
                            :requires ([brygga.reconnect-e2e])
                            :task (apply brygga.reconnect-e2e/-main *command-line-args*)}

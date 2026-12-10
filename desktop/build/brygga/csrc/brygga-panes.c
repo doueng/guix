@@ -443,6 +443,10 @@ typedef struct Win {
   double key_at;             // when the last key went out, for the latency log
   double news_at;            // when the first bytes since the last frame came
   bool vsync;                // this frame waited for the compositor's frame callback
+  double resumed_at;         // when the compositor showed it again (a tab switch), until its first frame
+  double alloc_ms;           // buffer allocation since then, for the switch log
+  uint64_t kept;             // hidden with its last frame kept, in hiding order (T421); 0 when not
+  bool prewarm;              // drawing once while hidden, never shown yet
 } Win;
 static Win *wins;
 static Win *kbd_focus, *ptr_focus;
@@ -1294,7 +1298,7 @@ static void layout(Win *w) {
 
 static void render(Win *w) {
   if (!w->configured) return;
-  if (w->suspended) { w->want_frame = true; w->full = true; return; }
+  if (w->suspended && !w->prewarm) { w->want_frame = true; w->full = true; return; }
   if (w->frame_cb) { w->want_frame = true; return; }
   w->want_frame = false;
   double news_at = 0, t_start = now_us();
@@ -1368,7 +1372,9 @@ static void render(Win *w) {
   for (int i = 0; i < 3; i++) if (!w->buf[i].busy && w->buf[i].wb) { b = &w->buf[i]; break; }
   if (!b && any) {
     for (int i = 0; i < 3; i++) if (!w->buf[i].wb) {
+      double t_alloc = now_us();
       if (buf_make(&w->buf[i], w->pw, w->ph, w->rows)) { b = &w->buf[i]; b->owner = w; }
+      if (w->resumed_at > 0) w->alloc_ms += (now_us() - t_alloc) / 1000.0;
       break;
     }
   }
@@ -1440,10 +1446,19 @@ static void render(Win *w) {
   w->suspend_attached = false;
   if (hi >= lo) wl_surface_damage_buffer(w->surf, 0, lo, w->pw, hi - lo + 1);
   b->busy = true;
-  w->frame_cb = wl_surface_frame(w->surf);
-  wl_callback_add_listener(w->frame_cb, &frame_listener, w);
+  // A hidden surface gets no frame callback: the next frame waits for none.
+  if (!w->suspended) {
+    w->frame_cb = wl_surface_frame(w->surf);
+    wl_callback_add_listener(w->frame_cb, &frame_listener, w);
+  }
   wl_surface_commit(w->surf);
   wl_display_flush(dpy);
+  // A shown tab's first frame (T421): how long it showed only its background.
+  if (w->resumed_at > 0) {
+    say("slot %s: switch frame %.3f ms after resume (alloc %.3f, draw %.3f)\n", w->slot,
+        (now_us() - w->resumed_at) / 1000.0, w->alloc_ms, (now_us() - t_start) / 1000.0);
+    w->resumed_at = 0; w->alloc_ms = 0;
+  }
   // Our part of the way out: bytes read to drawing started (the wake), and
   // drawing to commit; a frame that waited for the compositor's callback
   // shows that wait in the first number, marked vsync 1.
@@ -1463,24 +1478,62 @@ static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
 
 // ---- windows ----
 static void destroy_win(Win *w);
+// Replace the compositor's pinned full-size dma-buf with a 1x1 shared
+// background pixel (wp_viewport preserves lw x lh), causing wl_buffer.release
+// to fire immediately and free 100% of the hidden window's GPU buffer RAM.
+static void drop_frame(Win *w) {
+  w->kept = 0;
+  if (w->vp && w->has_committed && !w->suspend_attached) {
+    struct wl_buffer *sb = ensure_suspend_buf();
+    if (sb) {
+      wl_surface_attach(w->surf, sb, 0, 0);
+      wl_surface_commit(w->surf);
+      wl_display_flush(dpy);
+      w->suspend_attached = true;
+    }
+  }
+}
+// While a pane window shows, the most recently hidden ones keep their last
+// frame (T421), so a tab switched back to shows at once instead of its
+// background until it draws again: BRYGGA_PANES_KEEP_HIDDEN of them (default
+// 2, about one screen buffer each); older ones drop to the 1x1 pixel.
+static int keep_hidden(void) {
+  static int n = -1;
+  if (n < 0) { const char *e = getenv("BRYGGA_PANES_KEEP_HIDDEN"); n = e && *e ? atoi(e) : 2; if (n < 0) n = 0; }
+  return n;
+}
+static uint64_t kept_seq;
+static bool kept_over;  // a window was hidden: trim to keep_hidden() once the events are in
+static void keep_frame(Win *w) { w->kept = ++kept_seq; kept_over = true; }
+// Run after a batch of events: a switch hides the old tab before it shows the
+// new one, so trimming at once would drop the very frame about to show.
+// With no pane window showing (Rex's workspace is hidden) none keeps one:
+// hidden panes pin no GPU RAM then (verify:unified-mem).
+static void trim_kept(void) {
+  kept_over = false;
+  bool shown = false;
+  for (Win *o = wins; o; o = o->next) if (o->configured && !o->suspended) shown = true;
+  int limit = shown ? keep_hidden() : 0;
+  for (;;) {
+    int n = 0; Win *oldest = NULL;
+    for (Win *o = wins; o; o = o->next)
+      if (o->kept) { n++; if (!oldest || o->kept < oldest->kept) oldest = o; }
+    if (n <= limit) break;
+    drop_frame(oldest);
+  }
+}
 static void xs_configure(void *data, struct xdg_surface *xs, uint32_t serial) {
   Win *w = data;
   xdg_surface_ack_configure(xs, serial);
   w->configured = true;
   layout(w);
   if (w->suspended) {
-    // Replace the compositor's pinned full-size dma-buf with a 1x1 shared
-    // background pixel (wp_viewport preserves lw x lh), causing wl_buffer.release
-    // to fire immediately and free 100% of GPU buffer RAM while hidden.
-    if (w->vp && w->has_committed && !w->suspend_attached) {
-      struct wl_buffer *sb = ensure_suspend_buf();
-      if (sb) {
-        wl_surface_attach(w->surf, sb, 0, 0);
-        wl_surface_commit(w->surf);
-        wl_display_flush(dpy);
-        w->suspend_attached = true;
-      }
-    }
+    // A window hidden before it ever drew draws once now, so its first
+    // showing has its content rather than nothing (the cold switch).
+    if (!w->has_committed && keep_hidden() > 0) { w->prewarm = true; render(w); w->prewarm = false; }
+    if (w->kept || w->suspend_attached) return;
+    if (w->has_committed && keep_hidden() > 0) keep_frame(w);
+    else drop_frame(w);
     return;
   }
   render(w);
@@ -1504,7 +1557,11 @@ static void top_configure(void *data, struct xdg_toplevel *t, int32_t width, int
       say("slot %s: suspended (releasing buffers)\n", w->slot);
     } else {
       w->full = true;
-      say("slot %s: resumed\n", w->slot);
+      // Until it draws again the compositor shows its kept frame, else the
+      // background: what the bench counts as a blank switch.
+      say("slot %s: resumed %s\n", w->slot, w->kept ? "showing its kept frame" : (w->has_committed && !w->suspend_attached) ? "showing its last frame" : "blank");
+      w->kept = 0;
+      w->resumed_at = now_us(); w->alloc_ms = 0;
     }
   }
   if (width > 0 && height > 0) { w->lw = width; w->lh = height; }
@@ -2361,6 +2418,7 @@ static int serve(const char *first_sock, const char *first_slot) {
     else wl_display_cancel_read(dpy);
     if (pf[0].revents & (POLLERR | POLLHUP)) break;
     if (wl_display_dispatch_pending(dpy) < 0) break;
+    if (kept_over) trim_kept();
     if (pf[1].revents & POLLIN) on_wake();
     if (lfd >= 0 && (pf[2].revents & POLLIN)) control_accept(&lfd);
     if (retired && !wins) break;

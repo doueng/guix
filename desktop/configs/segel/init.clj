@@ -3,6 +3,8 @@
 ;; trees, app routes and window rules are below.
 (ns user.config
   (:require [babashka.fs :as fs]
+            [clojure.edn]
+            [clojure.string :as str]
             [segel.core :as core]
             [segel.default :as defaults]
             [segel.keys :as keys]
@@ -37,7 +39,142 @@
 ;; My keymap on top of segel's defaults. A chord bound here replaces the
 ;; default for it, and an app route here wins over the catch-all Alt+Space.
 
-(defn- rex-do [action] #(defaults/spawn! "rex" "-C" "brygga" "do" action))
+;; Rex tabs from segel's own process (T421): a tab key spawns nothing. In the
+;; windows mode each Rex pane is a RexPane window titled "N label" (an
+;; agent's icon may come first); focusing one shows its tab and the hub has
+;; Rex follow. A Rex command goes to the hub's socket as a D frame, the
+;; action rex -C brygga do names, which the hub answers at once; rex runs only
+;; when no hub answers (the one-window mode, or a hub from before T421).
+(def ^:private pane-class "dev.engstrand.RexPane")
+
+(defn- hub-socket []
+  (or (not-empty (System/getenv "BRYGGA_WINDOWS_SOCKET"))
+      (str (System/getenv "XDG_RUNTIME_DIR") "/brygga-windows-"
+           (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock")))
+
+(defn- d-frame
+  "The hub's D frame for ACTION: D, a 4-byte big-endian length, the name.
+  Built by hand: snabb's DataOutputStream has no writeByte or writeInt."
+  ^bytes [action]
+  (let [b (.getBytes ^String action "UTF-8")
+        n (alength b)]
+    (byte-array (map unchecked-byte (concat [68 (bit-shift-right n 24) (bit-and 255 (bit-shift-right n 16)) (bit-and 255 (bit-shift-right n 8)) (bit-and 255 n)]
+                                            (seq b))))))
+
+(defn- hub-do!
+  "Have the windows hub run ACTION: :ok once it answered, :none with no hub
+  or one from before T421, which closes without an answer, and :late when
+  no answer came in 20 ms (taken as done: rex do would run it twice). The
+  hub answers as it reads the frame, before running it. On segel's thread,
+  so it never blocks longer than that; a future started from a key waits
+  for segel's next evaluation."
+  [action]
+  (try
+    (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of ^String (hub-socket)))]
+      (let [out (java.nio.channels.Channels/newOutputStream ch)]
+        (.write out (d-frame action))
+        (.flush out)
+        (.configureBlocking ch false)
+        (let [buf (java.nio.ByteBuffer/allocate 1)]
+          (loop [i 0]
+            (let [n (.read ch buf)]
+              (cond (pos? n) :ok
+                    (neg? n) :none
+                    (> i 20) :late
+                    :else (do (Thread/sleep 1) (recur (inc i)))))))))
+    (catch Exception _ :none)))
+
+(defn- rex-run!
+  "Run Rex command ACTION: the hub, else rex do."
+  [action]
+  (when (= :none (hub-do! action))
+    (defaults/spawn! "rex" "-C" "brygga" "do" action)))
+
+(defn- rex-do [action] #(rex-run! action))
+
+(defn- rex-panes [] (filter #(= pane-class (:class %)) (vm/windows)))
+
+(defn- focus-window!
+  "Focus window ID; true when it took the focus (segel keeps a hidden pane
+  unfocused)."
+  [id]
+  (vm/focus! id)
+  (= id (vm/focused)))
+
+(defn- window-id
+  "segel's id of a window the hub names as 0x-hex, else nil."
+  [addr]
+  (when-let [[_ hex] (re-find #"^0x([0-9a-fA-F]+)$" (str addr))]
+    (Long/parseLong hex 16)))
+
+(defn- hub-windows
+  "What the hub publishes beside its socket (brygga.windows/windows-file):
+  :focus, the window of Rex's focused pane, and :tabs in order, each
+  {:label :focus :wins}, :focus the window of the pane Rex remembers for the
+  tab. nil without a hub; no :tabs from one before T421."
+  []
+  (try (clojure.edn/read-string (slurp (str/replace (hub-socket) #"\.sock$" ".edn")))
+       (catch Exception _ nil)))
+
+(defn- tab-at
+  "Tab N (from 1) of TABS, the last for 9 or a number past it, as Rex does
+  (T385)."
+  [tabs n]
+  (when (seq tabs)
+    (nth tabs (dec (if (< n 9) (min n (count tabs)) (count tabs))))))
+
+(defn- show-tab!
+  "From Rex, show tab N: focus the window of the pane Rex remembers for it,
+  else have the hub select it (a pane segel keeps hidden, or a hub that
+  publishes no tabs). Ctrl+N in a pane window (Cmd+N through roder), which
+  brygga-panes would hand the hub, comes here first."
+  ([n] (show-tab! (:tabs (hub-windows)) n))
+  ([tabs n]
+   (let [id (window-id (:focus (tab-at tabs n)))]
+     (when-not (and id (focus-window! id))
+       (rex-run! (str "mx.tab.select_" n))))))
+
+(defn- step-tab!
+  "Next (DELTA 1) or previous (-1) tab from Rex, by its place among TABS
+  (any number of them), stopping at the ends as Rex does; ACTION, the
+  leader's (Rex's own next or previous), when no pane window has the focus,
+  or past tab 8 when the tab's window cannot take it."
+  [delta action]
+  (let [tabs (:tabs (hub-windows))
+        here (vm/focused)
+        i (first (keep-indexed (fn [i t] (when (some #(= here (window-id %)) (:wins t)) i)) tabs))
+        j (when i (max 0 (min (dec (count tabs)) (+ i delta))))
+        id (when j (window-id (:focus (nth tabs j))))]
+    (cond
+      (and id (focus-window! id)) nil
+      ;; A pane segel keeps hidden: the hub selects tab J+1 at once.
+      (and j (< j 8)) (rex-run! (str "mx.tab.select_" (inc j)))
+      :else (rex-run! action))))
+
+(defn- rex-tab!
+  "Super+Return and E: from Rex, show tab N; from another app, go back to Rex
+  as it was left. Without pane windows, desktop/bin/mux-tab does it."
+  [n]
+  (let [here (get-in @vm/wm [:windows (vm/focused)])]
+    (cond
+      (empty? (rex-panes)) (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))
+      (= pane-class (:class here)) (show-tab! n)
+      :else (when-not (some-> (:focus (hub-windows)) window-id focus-window!)
+              (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))))))
+
+(defn- jj-tab!
+  "Super+G: focus the jj tab's window, then have repos retitle it with the
+  repo's status in the background; repos tab makes the tab when it is
+  missing, and in the one-window mode."
+  []
+  (let [tabs (:tabs (hub-windows))
+        i (first (keep-indexed (fn [i t] (when (re-find #"^jj(ui)?( |$)" (str (:label t))) i)) tabs))
+        id (when i (window-id (:focus (nth tabs i))))]
+    (cond
+      ;; Its window, or (a pane segel keeps hidden) the hub selects tab I+1.
+      (or (and id (focus-window! id)) (and i (< i 8) (do (rex-run! (str "mx.tab.select_" (inc i))) true)))
+      (defaults/spawn! "nice" "-n" "10" "sh" "-c" "~/.local/bin/repos retitle")
+      :else (defaults/spawn! "sh" "-c" "~/.local/bin/repos tab"))))
 
 (defonce ^:private take-counter (atom 0))
 
@@ -65,8 +202,8 @@
                          ["w" {:label "Next pane" :fn (rex-do "mx.leader.w_w")}]]}]
           ["b"   {:title "Buffer"
                   :keys [["b" {:label "Choose tab" :fn (rex-do "mx.leader.b_b")}]
-                         ["n" {:label "Next tab" :fn (rex-do "mx.leader.b_n")}]
-                         ["p" {:label "Prev tab" :fn (rex-do "mx.leader.b_p")}]
+                         ["n" {:label "Next tab" :fn #(step-tab! 1 "mx.leader.b_n")}]
+                         ["p" {:label "Prev tab" :fn #(step-tab! -1 "mx.leader.b_p")}]
                          ["d" {:label "Close tab" :fn (rex-do "mx.leader.b_d")}]]}]
           ["s"   {:title "Search"
                   :keys [["b" {:label "Search buffer" :fn (rex-do "mx.leader.s_b")}]
@@ -82,21 +219,21 @@
                          ["r" {:label "Rename workspace" :fn (rex-do "mx.leader.tab_r")}]]}]
           ["t"   {:title "Tab"
                   :keys [["n" {:label "New tab" :fn (rex-do "mx.leader.t_n")}]
-                         ["l" {:label "Next tab" :fn (rex-do "mx.leader.t_l")}]
-                         ["h" {:label "Prev tab" :fn (rex-do "mx.leader.t_h")}]
+                         ["l" {:label "Next tab" :fn #(step-tab! 1 "mx.leader.t_l")}]
+                         ["h" {:label "Prev tab" :fn #(step-tab! -1 "mx.leader.t_h")}]
                          ["d" {:label "Close tab" :fn (rex-do "mx.leader.t_d")}]
                          ["r" {:label "Rename tab" :fn (rex-do "mx.leader.t_r")}]
                          ["H" {:label "Move tab left" :fn (rex-do "mx.leader.t_shift_h")}]
                          ["L" {:label "Move tab right" :fn (rex-do "mx.leader.t_shift_l")}]
-                         ["1" {:label "Tab 1" :fn (rex-do "mx.leader.t_1")}]
-                         ["2" {:label "Tab 2" :fn (rex-do "mx.leader.t_2")}]
-                         ["3" {:label "Tab 3" :fn (rex-do "mx.leader.t_3")}]
-                         ["4" {:label "Tab 4" :fn (rex-do "mx.leader.t_4")}]
-                         ["5" {:label "Tab 5" :fn (rex-do "mx.leader.t_5")}]
-                         ["6" {:label "Tab 6" :fn (rex-do "mx.leader.t_6")}]
-                         ["7" {:label "Tab 7" :fn (rex-do "mx.leader.t_7")}]
-                         ["8" {:label "Tab 8" :fn (rex-do "mx.leader.t_8")}]
-                         ["9" {:label "Last tab" :fn (rex-do "mx.leader.t_9")}]]}]]})
+                         ["1" {:label "Tab 1" :fn #(show-tab! 1)}]
+                         ["2" {:label "Tab 2" :fn #(show-tab! 2)}]
+                         ["3" {:label "Tab 3" :fn #(show-tab! 3)}]
+                         ["4" {:label "Tab 4" :fn #(show-tab! 4)}]
+                         ["5" {:label "Tab 5" :fn #(show-tab! 5)}]
+                         ["6" {:label "Tab 6" :fn #(show-tab! 6)}]
+                         ["7" {:label "Tab 7" :fn #(show-tab! 7)}]
+                         ["8" {:label "Tab 8" :fn #(show-tab! 8)}]
+                         ["9" {:label "Last tab" :fn #(show-tab! 9)}]]}]]})
 
 (def ^:private chrome-leader
   {:title "Chrome"
@@ -112,11 +249,11 @@
 (swap! vm/keyreg
        (fn [r]
          (-> r
-             (keys/register-bind "SUPER+RETURN" {:label "Rex tab 1" :on-press #(sh! "~/.local/bin/mux-tab 1")})
+             (keys/register-bind "SUPER+RETURN" {:label "Rex tab 1" :on-press #(rex-tab! 1)})
              (keys/register-bind "SUPER+U" {:label "Workspace 2 (Chrome)" :on-press #(vm/switch-workspace! 2)})
              (keys/register-bind "SUPER+SHIFT+U" {:label "Workspace 3" :on-press #(vm/switch-workspace! 3)})
-             (keys/register-bind "SUPER+E" {:label "Rex tab 2" :on-press #(sh! "~/.local/bin/mux-tab 2")})
-             (keys/register-bind "SUPER+G" {:label "jj tab (repos)" :on-press #(sh! "~/.local/bin/repos tab")})
+             (keys/register-bind "SUPER+E" {:label "Rex tab 2" :on-press #(rex-tab! 2)})
+             (keys/register-bind "SUPER+G" {:label "jj tab (repos)" :on-press jj-tab!})
              (keys/register-bind "SUPER+B" {:label "Mux terminal" :on-press #(sh! "BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal")})
              (keys/register-bind "SUPER+I" {:label "varv popup" :on-press #(sh! "~/.local/bin/varv-popup")})
              (keys/register-bind "SUPER+Y" {:label "Copy visible text by hint" :on-press (rex-do "mx.hints.open")})
@@ -148,6 +285,10 @@
              (keys/register-app-route {:class "dev.engstrand.Rex" :chord "ALT+SPACE" :pass true})
              (keys/register-app-route {:class "com.mitchellh.ghostty" :chord "ALT+SPACE" :pass true})
              (keys/register-app-route {:class "dev.engstrand.RexPane" :chord "ALT+SPACE" :leader :local-rex})
+             ;; Cmd+1..9 (Ctrl+N from roder) in a pane window: tab N, 9 the last.
+             (as-> r (reduce (fn [r n] (keys/register-app-route r {:class pane-class :chord (str "CTRL+" n) :label (str "Rex tab " n)
+                                                                   :fn #(show-tab! n)}))
+                             r (range 1 10)))
              (keys/register-app-route {:class "google-chrome" :chord "ALT+SPACE" :leader :local-chrome}))))
 
 ;; Window rules; a later rule wins. Liquid Glass under every window, Chrome

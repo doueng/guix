@@ -26,8 +26,9 @@
   "Start segel --nested in test-display DISPLAY with CONFIG-DIR (a directory
   holding init.clj, or nil for segel's defaults). Returns {:proc :socket
   :wayland :root}, :wayland the nested display's socket name in the test
-  display's XDG_RUNTIME_DIR."
-  [root display & [config-dir]]
+  display's XDG_RUNTIME_DIR. ENV, a map, is exported to segel and so to what
+  its keys start, such as REX_SERVER and HOME, keeping them off the person's."
+  [root display & [config-dir env]]
   (let [dir (str root "/segel")
         cfg (str dir "/config")
         socket (str dir "/segel.sock")
@@ -38,6 +39,7 @@
       (doseq [f (fs/list-dir config-dir)]
         (fs/copy f (str cfg "/segel/" (fs/file-name f)) {:replace-existing true})))
     (spit script (str "#!/bin/sh\n"
+                      (apply str (for [[k v] env] (str "export " k "='" v "'\n")))
                       "export XDG_CONFIG_HOME='" cfg "' XDG_STATE_HOME='" dir "/state'"
                       " SEGEL_LISTEN_SOCKET='" socket "' RODER_SOCKET='" dir "/roder.sock'\n"
                       "exec dbus-run-session -- '" (bin) "' --nested\n"))

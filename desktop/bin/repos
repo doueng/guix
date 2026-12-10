@@ -2,9 +2,12 @@
 ;; repos (T365): the guix checkout and the Zig projects in ~/projects, each
 ;; with how clean its trunk is, shown one at a time in one Rex tab, the jj
 ;; tab: one jjui that switches repo in place (w, ] and [ in jjui, from
-;; desktop/configs/jjui/config.lua). Cmd+G (segel) runs repos tab.
+;; desktop/configs/jjui/config.lua). Cmd+G (segel) focuses the jj tab's
+;; window and runs repos retitle, or repos tab when it has none.
 ;;   repos              segel's palette picker, then show the pick (skal's repos)
 ;;   repos tab          focus the jj tab, made with jjui in ~/guix when missing
+;;   repos retitle      title the jj tab with its repo's status, focusing nothing
+;;                      (segel's Cmd+G focuses the tab itself, T421)
 ;;   repos show NAME    show a repo, by name or directory, in the jj tab
 ;;   repos ls [--edn|--tsv]   the status rows (--tsv: DIR, a tab, the line)
 ;;   repos to next|prev|pending|DIR   for jjui: print the dir to show next
@@ -107,6 +110,9 @@
               ;; shows where it was made: ~/guix.
               (let [w (tab! session (:dir (first all)))]
                 (some->> (or (repos/tab-repo w all) (first all)) (retitle! session w)))))
+    "retitle" (when-let [session (try (repos/viewed-session) (catch Exception _ nil))]
+                (when-let [w (repos/jj-tab session)]
+                  (some->> (or (repos/tab-repo w all) (first all)) (retitle! session w))))
     "show" (if-let [r (by-name all arg)] (show! (repos/viewed-session) r) (fail! (str "no repo " arg)))
     "ls" (case arg
            ;; jjui's picker, which reuses fresh rows as the palette does.
@@ -117,4 +123,4 @@
     "title" (let [w (repos/block-window (mux/rex-block))]
               (when (repos/jj-tab? w)
                 (retitle! (:session w) w (or (by-name all arg) (repos/repo arg)))))
-    (fail! "usage: repos | repos tab | repos show NAME|DIR | repos ls [--edn|--tsv] | repos to next|prev|pending|DIR")))
+    (fail! "usage: repos | repos tab | repos retitle | repos show NAME|DIR | repos ls [--edn|--tsv] | repos to next|prev|pending|DIR")))

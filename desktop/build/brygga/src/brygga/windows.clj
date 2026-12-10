@@ -61,12 +61,23 @@
 
 (defn windows-file
   "Where the hub says which window shows which pane, beside its socket:
-  {:session id :wins {block window} :focus window}, :focus the window of Rex's
-  focused pane, which mux-tab focuses from another app (T301). Cmd+F's chooser (desktop/bin/winhint)
+  {:session id :wins {block window} :focus window :tabs [...]}, :focus the
+  window of Rex's focused pane, which mux-tab focuses from another app
+  (T301), :tabs as tab-windows gives them. Cmd+F's chooser (desktop/bin/winhint)
   reads it to name the pane windows it hints and to leave them out of its
   list (T273)."
   []
   (str/replace (socket-path) #"\.sock$" ".edn"))
+
+(defn tab-windows
+  "Rex's tabs in order, as segel's tab keys read them from windows-file
+  (T421): {:label :focus :wins}, :focus the window of the pane Rex remembers
+  for the tab (its first pane's when none), :wins every window it shows."
+  [m v wins]
+  (vec (for [w (:windows v)]
+         {:label (str (model/tab-label m w))
+          :focus (or (get wins (:focused w)) (get wins (:block (first (:tiles w)))))
+          :wins (vec (keep #(get wins (:block %)) (:tiles w)))})))
 
 (defn publish-windows!
   "Write NOW to windows-file."
@@ -495,7 +506,11 @@
               ;; One window's relay: its hello, then keys and sizes until it
               ;; closes. An R frame in place of the hello is make refresh
               ;; asking for the handover to a new brygga-panes (panes-reload!);
-              ;; the answer is an R frame on the same connection.
+              ;; the answer is an R frame on the same connection. A D frame
+              ;; is a key of segel's asking for a command by its action name
+              ;; (mx.leader.t_1), as rex -C brygga do would without the
+              ;; process and the trip through Rex (T421): a D frame answers
+              ;; at once, so segel knows a hub took it.
               (let [in (DataInputStream. (java.io.BufferedInputStream. (Channels/newInputStream ch) 65536))
                     c {:ch ch :lock (Object.)
                        :out (DataOutputStream. (java.io.BufferedOutputStream. (Channels/newOutputStream ch) 65536))}
@@ -503,6 +518,9 @@
                     [slot cols rows] (when (= \h t) (map parse-long (str/split (String. ^bytes hello "UTF-8") #" ")))]
                 (cond
                   (= \R t) (put! [:panes-reload c])
+                  (= \D t) (do (put! [:do (String. ^bytes hello "UTF-8")])
+                               (send! c \D (byte-array 0))
+                               (.close ch))
                   (not slot) (.close ch)
                   :else
                   (let [pend (atom (byte-array 0))]
@@ -617,7 +635,10 @@
                           (swap! app assoc :placed pl)
                           (let [now {:session (model/session-id m) :wins wins
                                      ;; Rex's focused pane's window: mux-tab goes back to it (T301).
-                                     :focus (get wins (model/focused-block m))}]
+                                     :focus (get wins (model/focused-block m))
+                                     ;; Each tab in order: the window of the pane Rex
+                                     ;; remembers for it, which segel's tab keys focus (T421).
+                                     :tabs (tab-windows m v wins)}]
                             (when (not= now (:published @app))
                               (publish-windows! now)
                               (swap! app assoc :published now)))
@@ -824,6 +845,8 @@
                              (when (empty? (get-in @app [:handover :pending]))
                                (put! [:handover-close id]))))))
                 :wm-focus (wm-focus! (first xs))
+                :do (do (log "do" (first xs))
+                        (step! model/perform-action (first xs) {} nil))
                 ;; A keymap chord from a pane window (Ctrl+N): the model runs
                 ;; its binding, or hands an unbound one to Rex as a key.
                 :chord (let [[slot ch] xs k (chord-key ch)]

@@ -195,6 +195,7 @@
           "cd desktop/build/brygga && snabb verify:tabkeys" "cd desktop/build/brygga && snabb verify:panes-reload"
           "cd desktop/build/brygga && snabb verify:hints"
           "cd desktop/build/brygga && snabb verify:unified-mem"
+          "cd desktop/build/brygga && snabb bench:tabswitch --rounds 2"
           "cd desktop/build/brygga && snabb verify:tailnet"
           "cd desktop/build/rexmux && snabb verify:quint-mc"]}
   ;; Program resume (OSC 7577, T234): the shared encoder, Pi's extension, the

@@ -298,6 +298,27 @@
       [(-> m (assoc :next-id n) (assoc-in [:pending n] origin) (assoc-in [:invoked n] id))
        [[:sidecar {:op :commands/invoke :id n :command id :args (or args {}) :ctx (context m)}]]])))
 
+(defn select-tab-now
+  "For ACTION mx.tab.select_N, the view shows tab N at once (the last for 9
+  or past the end, as Rex does), on the pane Rex remembers for it, before
+  Rex says so: the hub places its windows without waiting for the round trip
+  (T421). Rex's next view confirms it. Any other action leaves M as it is."
+  [m action]
+  (let [n (some-> (re-find #"^mx\.tab\.select_([1-9])$" (str action)) second parse-long)
+        ws (:windows (view m))]
+    (if (and n (seq ws))
+      (assoc-in m [:servers (:current m) :view :active] (:id (nth ws (dec (if (< n 9) (min n (count ws)) (count ws))))))
+      m)))
+
+(defn perform-action
+  "Run the command named ACTION (mx.tab.select_3), as rex -C brygga do asks
+  for it, or as segel's keys do through the windows hub's socket (T421).
+  ORIGIN, [srv request], is answered; nil for a caller that waits for none."
+  [m action args origin]
+  (if-let [id (some #(when (= action (:action %)) (:id %)) (:catalogue m))]
+    (invoke (select-tab-now m action) id (or args {}) origin)
+    [m (if origin [(perform-reply (first origin) (second origin) {:error (str "no action " action)})] [])]))
+
 (defn send-keymap [m]
   (if (nil? (:keymap-layer m))
     []
@@ -889,10 +910,7 @@
                           (proc-event m srv (get-in payload [:event :payload]))
                           :else [m []]))
       ("session_created" "session_destroyed") [m [[:rex srv "session.list" {} [:sessions srv]]]]
-      "client_perform_requested" (let [action (:action payload) request (str (:call_id payload))]
-                                   (if-let [id (some #(when (= action (:action %)) (:id %)) (:catalogue m))]
-                                     (invoke m id (or (:args payload) {}) [srv request])
-                                     [m [(perform-reply srv request {:error (str "no action " action)})]]))
+      "client_perform_requested" (perform-action m (:action payload) (:args payload) [srv (str (:call_id payload))])
       [m []])))
 
 ;; ---- keys ----
