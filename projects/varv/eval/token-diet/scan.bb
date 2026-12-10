@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Scan Claude Code transcripts (~/.claude/projects/**/*.jsonl) and write one
 ;; EDN record per session: API calls (deduped by requestId) and every piece of
 ;; content added to the context, tagged by kind, with the call index at which

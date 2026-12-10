@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; The T416 token-diet eval, prepared but NOT run (the person chose doc only).
 ;; Replays real single-brief Workers in eval:replay's sandbox under two arms:
 ;;   baseline  the current init file
@@ -26,5 +26,5 @@
            "\n\n;; T416 diet arm: roll over at 150k tokens instead of 350k.\n"
            "(ns varv.env)\n"
            "(let [m manifest] (defn manifest [] (assoc (m) :rollover-at-tokens 150000)))\n"))
-(apply shell {:dir here} "bb" "eval:replay" out
+(apply shell {:dir here} "snabb" "eval:replay" out
        "--arm" (str "baseline=" base-init) "--arm" (str "diet=" diet-init) convs)

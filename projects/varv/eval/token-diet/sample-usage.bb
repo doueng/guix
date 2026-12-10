@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Sample the subscription's 5-hour and 7-day utilization every INTERVAL
 ;; seconds into OUT (JSON lines), to calibrate how tokens map onto the window.
 ;; Usage: bb sample-usage.bb OUT [INTERVAL-S] [HOURS]

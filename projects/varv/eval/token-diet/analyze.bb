@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Turn scan.bb's EDN into the T416 tables: usage by role, by component, by
 ;; workflow, cache misses, limit-hit windows and the rollover simulation.
 ;; Usage: bb analyze.bb SESSIONS.edn [CACHE-READ-WEIGHT]   (default 0.05, Opus 5.5)
