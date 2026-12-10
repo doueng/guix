@@ -87,6 +87,19 @@
     (is (= #{"0xa2"} (:hidden pl)) "another tab's split waits hidden")
     (is (= "0xb2" (:focus pl)))))
 
+(deftest a-tern-pair-stacks-under-its-owner-and-closes-with-it
+  ;; T415: tern-pair:ROWS:OWNER marks the pane a Tern draws its bottom into.
+  (let [v (assoc view :labels {"b2" "tern-pair:11:b" "a2" "tern-pair:4:a"})
+        pl (place/placement v wins "b")]
+    (is (= {:window "0xb2" :rows 11} (:below pl)) "the active tab's pair, at its rows")
+    (is (= #{"0xb2"} (:tiled pl)) "still tiled, so it shows with its tab")
+    (is (= #{"0xa2"} (:hidden pl)) "another tab's pair hides with its tab")
+    (is (nil? (:below (place/placement (assoc v :labels {"b2" "tern-pair:11:zz"}) wins "b"))) "only under its owner")
+    (is (nil? (:below (place/placement view wins "b"))) "no label, no pair")
+    (is (= (place/below-px 11) (long (Math/ceil (+ place/pane-pad-px (* 11 place/cell-px))))))
+    (is (= #{"b" "b2"} (m/pair-blocks v "b") (m/pair-blocks v "b2")) "either closes both")
+    (is (= #{"c"} (m/pair-blocks v "c")))))
+
 (deftest switching-tabs-swaps-the-splits-and-focuses
   (let [p1 (place/placement view wins "b")
         p2 (place/placement (assoc view :active "w1") wins "a")

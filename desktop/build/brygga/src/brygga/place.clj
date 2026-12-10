@@ -26,7 +26,8 @@
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.edn :as edn]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [brygga.model :refer [pair-label]]))
 
 (def hidden "special:brygga")
 
@@ -51,12 +52,19 @@
   (let [tabs (:windows view)
         active (or (some #(when (= (:id %) (:active view)) %) tabs) (first tabs))
         firsts (keep #(some-> % :tiles first :block) tabs)
-        rest-of (fn [t] (keep #(wins (:block %)) (rest (:tiles t))))]
-    {:group (vec (keep wins firsts))
-     :active (some-> active :tiles first :block wins)
-     :tiled (set (rest-of active))
-     :hidden (set (mapcat rest-of (remove #(= % active) tabs)))
-     :focus (or (wins focus) (some-> active :tiles first :block wins))}))
+        rest-of (fn [t] (keep #(wins (:block %)) (rest (:tiles t))))
+        ;; A Tern pair's bottom pane in the active tab (T415): stacked under
+        ;; the tab group, its owner, at the rows it asks for.
+        below (first (for [{:keys [block]} (rest (:tiles active))
+                           :let [{:keys [rows owner]} (pair-label (get-in view [:labels block]))]
+                           :when (and rows (wins block) (= owner (some-> active :tiles first :block)))]
+                       {:window (wins block) :rows rows}))]
+    (cond-> {:group (vec (keep wins firsts))
+             :active (some-> active :tiles first :block wins)
+             :tiled (set (rest-of active))
+             :hidden (set (mapcat rest-of (remove #(= % active) tabs)))
+             :focus (or (wins focus) (some-> active :tiles first :block wins))}
+      below (assoc :below below))))
 
 (defn- addr [w] (str "address:" w))
 
@@ -307,6 +315,16 @@
         :fake (swap! (:log wm) conj [:open-rule home])
         nil))))
 
+(def cell-px
+  "A terminal row in segel's logical px, and a pane window's padding, top
+  and bottom together: a pair's bottom pane of ROWS rows is rows x cell +
+  pad high. Ghostty's 9.375 pt JetBrains Mono at scale 1.6; BRYGGA_CELL_PX
+  and BRYGGA_PANE_PAD_PX change them."
+  (or (some-> (System/getenv "BRYGGA_CELL_PX") parse-double) 16.0))
+(def pane-pad-px (or (some-> (System/getenv "BRYGGA_PANE_PAD_PX") parse-double) 6.0))
+
+(defn below-px [rows] (long (Math/ceil (+ pane-pad-px (* cell-px rows)))))
+
 (defn- arrange-segel
   "Declaratively reconcile Rex tabs and tiled panes in segel via one IPC call."
   [wm full prev wins ours remembered raise?]
@@ -326,6 +344,8 @@
               :tiled (vec (keep segel-id (:tiled full)))
               :hidden (vec (keep segel-id (:hidden full)))
               :focus (some-> (:focus full) segel-id)
+              :below (when-let [{:keys [window rows]} (:below full)]
+                       (when-let [id (segel-id window)] {:window id :px (below-px rows)}))
               :ours? (boolean ours?)
               :raise? (boolean raise?)}
         ok? (try

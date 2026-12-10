@@ -82,6 +82,30 @@
   [v block]
   (str/starts-with? (str (get-in v [:labels block])) float-prefix))
 
+(def pair-prefix
+  "The label prefix of a Tern pair's bottom pane (T415): tern-pair:ROWS:OWNER,
+  the rows it wants and the block of the Tern that draws it. segel stacks
+  it under its owner, and a window closed parks both."
+  "tern-pair:")
+
+(defn pair-label
+  "{:rows :owner} of a tern-pair label, or nil."
+  [label]
+  (when-let [[_ rows owner] (re-find #"^tern-pair:(\d+):(.+)$" (str label))]
+    {:rows (parse-long rows) :owner owner}))
+
+(defn pair-blocks
+  "BLOCK with its Tern pair partners in view V: the pane a pair's owner
+  draws into, or the owner of a pair's pane; just BLOCK when it has none."
+  [v block]
+  (into #{block}
+        (for [[b l] (:labels v)
+              :let [{:keys [owner]} (pair-label l)]
+              :when owner
+              x [b owner]
+              :when (or (= block b) (= block owner))]
+          x)))
+
 (defn active-window [view]
   (or (some #(when (= (:id %) (:active view)) %) (:windows view)) (first (:windows view))))
 

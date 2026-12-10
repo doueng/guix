@@ -759,7 +759,8 @@
                                   (update :wins dissoc slot) (update :slots slots/gone slot)))
                   (when block (close-stream! block))
                   (if (and block (not crashed?) (some #{block} (model/streamed (:m @app) (model/view (:m @app)))))
-                    (step! #(model/refresh-streams (update % :parked conj block)))
+                    ;; A Tern pair's two windows close together (T415).
+                    (step! #(model/refresh-streams (update % :parked into (model/pair-blocks (model/view %) block))))
                     (step! model/refresh-streams)))))
             (wm-focus! [w]
               ;; The compositor focused window W: Rex focuses its pane.

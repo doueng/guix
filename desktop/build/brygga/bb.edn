@@ -36,6 +36,9 @@
          bombadil:cursor {:doc "Only bb verify's cursor spec (test/bombadil/cursor.ts, T223): Bombadil switches modes, tabs, overlays and sizes and checks the drawn cursor. Args: [--time N] [--keep]."
                           :requires ([brygga.verify])
                           :task (apply brygga.verify/cursor-main *command-line-args*)}
+         verify:pair {:doc "varv's views as two glass panes (test/brygga/pair_e2e.clj, T415): a nested segel with glass, a throwaway Rex, the hub and Tern on a fake Inbox; the pair stacks with segel's gap, details over the list, focus and selection follow, closing one closes both; screenshots to PAIR_SHOTS. Args: [--keep]."
+                      :requires ([brygga.pair-e2e])
+                      :task (apply brygga.pair-e2e/-main *command-line-args*)}
          verify:windows {:doc "Only the windows mode's live checks (test/brygga/windows_verify.clj): the hub, a window per pane in one Ghostty, on the hidden display (bb verify runs them too). Args: [--keep]."
                          :requires ([brygga.windows-verify])
                          :task (apply brygga.windows-verify/-main *command-line-args*)}

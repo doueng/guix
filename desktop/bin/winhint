@@ -224,11 +224,16 @@
         {:keys [shown all behind]} (wm-windows)
         wins (hub-windows)
         block-of (into {} (map (fn [[b w]] [w b])) wins)
-        shown (map #(if-let [b (block-of (:window %))] (assoc % :block b) %) shown)
+        panes @rex
+        ;; A Tern pair's bottom pane (label tern-pair:ROWS:OWNER, T415) is
+        ;; part of its owner's window: one entry, the owner's.
+        pair-pane? (set (keep #(when (str/starts-with? (str (:label %)) "tern-pair:") (:pane %)) panes))
+        shown (remove #(pair-pane? (:block %))
+                      (map #(if-let [b (block-of (:window %))] (assoc % :block b) %) shown))
+        panes (remove #(pair-pane? (:pane %)) panes)
         hinted (set (keep :block shown))
         rex-window (or (some #(when (rex-classes (:class %)) (:window %)) shown)
                        (some #(when (and (rex-classes (:class %)) (not (str/starts-with? (str (:workspace %)) "special"))) (:window %)) all))
-        panes @rex
         session-of (into {} (map (juxt :pane :session)) panes)
         title-of (into {} (map (juxt :window :title)) all)
         ;; The group bar names a tab by its first pane's window: "2 guix", maybe after an agent's icon.
