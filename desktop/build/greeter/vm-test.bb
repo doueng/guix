@@ -98,7 +98,7 @@
             0 (range y0 y1))))
 
 (defn near [[r g b]] (fn [r' g' b'] (and (<= (abs (- r r')) 16) (<= (abs (- g g')) 16) (<= (abs (- b b')) 16))))
-;; Grey, or as near it as the ivory card is (#f3f0e8).
+;; Grey, or as near it as the card's paper is (#eeede9).
 (defn grey? [r g b] (<= (- (max r g b) (min r g b)) 16))
 
 (def keymap {\space "spc" \- "minus" \. "dot" \/ "slash"})
@@ -117,7 +117,7 @@
   (log "procs:" (sh-vm "ps -eo user,pid,etimes,args | grep -E 'greetd|segel|tuigreet' | grep -v grep"))
   (log "boot to ready: uptime" (sh-vm "cat /proc/uptime") "stat greeter.log" (sh-vm "stat -c %Y /var/lib/segel-greeter/greeter.log; date +%s"))
   ;; The card's look (design B): the screen is the black-and-white still, the
-  ;; card in the lower left corner with its paper-light password field.
+  ;; card in the lower left corner; its password well is near #fbfaf6.
   (let [[w h :as ppm] (pixels (shot "01-card"))]
     (check "the card stands in the lower left corner"
            (and ppm (> (count-px ppm [0 (quot h 2) (quot w 2) h] (near [251 250 246])) 4000)
