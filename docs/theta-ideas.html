@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Theta (Weight Space Labs) explained, ideas ranked, two CPU prototypes, GPU runbook">
+<meta name="varv-doc" content="T406">
+<title>Theta and your Google GPU: what it is and what to do with it</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Theta and your Google GPU: what it is and what to do with it</h1>
+<style>.m,.i,.g{font-size:.75em;padding:0 .3em;border-radius:3px;white-space:nowrap}.m{background:#d8f0d8}.i{background:#fff0c0}.g{background:#f6d8d8}table{border-collapse:collapse;font-size:.9em}td,th{border:1px solid #ccc;padding:.3em .5em;vertical-align:top}pre{background:#f4f4f4;padding:.6em;overflow-x:auto;font-size:.8em}</style>
+<p><b>Short answer.</b> Theta is <em>not</em> a language model. It can't chat, write code or summarise. It is a 3B-parameter <b>autoencoder for neural-network weights</b>: you give it a network and it returns a compact embedding of that network, and it can decode an embedding back into (somewhat degraded) weights. Most of the ideas in the brief (a cheap chore model for varv, completion in Tern, transcript search, voice, art, tutoring) need a plain open model on your GPU, not Theta. Where Theta does fit is research-flavoured: fingerprinting models, and a lesson for the courses. Below: what Theta is, the ideas ranked honestly, two prototypes run without your GPU, and a runbook for the best GPU idea. Each claim is labelled <span class=m>measured</span>, <span class=i>inferred</span> or <span class=g>guess</span>.</p>
+
+<h2>1. What Theta is</h2>
+<ul>
+<li><b>What it is.</b> A transformer cVAE (conditional variational autoencoder: it squeezes its input into a small 'latent' code and learns to rebuild the input from that code). It slices every weight matrix into 256-number tokens and compresses each token into a 128-number latent. That is 2× compression. It was trained on 50,000 curated Hugging Face models, each of up to about 3B parameters, using 8×H100 per run. Released 8 December 2026 in three sizes: 200M, 1B and 3B. <span class=m>read</span> https://weightspacelabs.ai/theta/ (my text copy: evidence/dl/theta.txt)</li>
+<li><b>What it can do today.</b> (a) <i>Embed</i>: one 128-d vector per model, and models of the same domain sit close together. (b) <i>Reconstruct and refine</i>: an ImageNet ResNet-50 comes back at 60.4% top-1, and 67.4% after 10 latent steps, against 76.3% for the original. A ViT-S on ImageNet collapses to 0.8% and only reaches 30.6% after refinement. A small GPT-2 goes from a loss of 4.75 to 5.75. (c) <i>Latent optimisation</i>: it trains a 14.7k-weight CNN in 2.8× fewer steps than Adam, but the gain over the three tasks averages 1.46×, and <b>each latent step costs 4–40× an Adam step</b>. So in wall-clock time it is slower today. <span class=m>read</span> blog §5 and the GitHub README tables</li>
+<li><b>What it needs.</b> PyTorch with CUDA (<code>pip install wsl-theta</code>, Python 3.10+). The checkpoints are 865 MB for the 200M (fp32) and 14.8 GB in total for the 3B repo. The 3B fits on a 24 GB L4 or an A100. On a 16 GB T4 it needs bf16. It won't run usefully on the M1 laptop, and a TPU is a poor fit. <span class=m>HF API file sizes</span> / <span class=i>GPU fit</span></li>
+<li><b>Licence.</b> MIT for the code, the checkpoints and the 50k-embedding dataset. <span class=m>HF cardData license: mit</span></li>
+<li><b>Maturity.</b> Two days old: a blog post rather than a peer-reviewed paper, a GitHub repo with 551 stars and 12 open issues, and three Colab notebooks. Its own authors call it a 'GPT-1 moment': pretrained only, with no post-training for generating a model on demand. It is research software, not a product. <span class=m>GitHub API 2026-12-10</span></li>
+</ul>
+
+<h2>2. Prototype A (no GPU): do Theta's embeddings mean anything?</h2>
+<p>I downloaded the published embeddings of the 50k models: 25 MB of data only, with none of their code run. Then I did exact cosine nearest-neighbour search on the laptop CPU, in under 5 s per table. Script: /home/engstrand/.local/state/varv/workflows/20261210-100159-547-investigation/evidence/scripts/nn.py; output: …/evidence/nn-output.txt. <span class=m>measured</span></p>
+<table><tr><th>Nearest neighbour has the same…</th><th>Theta-200M</th><th>Theta-3B</th><th>chance (shuffled labels)</th></tr>
+<tr><td>domain (text / vision / audio…)</td><td>93.6%</td><td>94.2%</td><td>40%</td></tr>
+<tr><td>task group</td><td>86.4%</td><td>86.3%</td><td>42%</td></tr>
+<tr><td>model family (<code>model_type</code>, about 1,800 values)</td><td>74.5%</td><td>74.6%</td><td>2.5%</td></tr></table>
+<p>This reproduces the blog's '94%' claim. It also shows that the 200M is as good as the 3B for embedding, which is where the cheap win would be. The family-level neighbours make sense: llama sits nearest mistral and qwen2. One limit: <b>the published table has no Hugging Face model ids</b>, only labels. So you can't look up 'models like Qwen-X' without encoding the candidates yourself on a GPU. <span class=m>dataset columns</span></p>
+
+<h2>3. Ideas, ranked by value against effort and cost</h2>
+<table><tr><th>#</th><th>Idea</th><th>Needs Theta?</th><th>Value</th><th>Effort / cost</th><th>Verdict</th></tr>
+<tr><td>1</td><td><b>Semantic search over varv transcripts and docs</b> (765 transcript files, 1.9 GB <span class=m>measured</span>). Store a small embedding model's vectors in sqlite and expose it as a varv helper, next to <code>history</code>.</td><td>No</td><td>High: better recall than regex <code>history</code>, for Router context and for asks</td><td>Low. The one-off backfill runs on the GPU in under an hour; new queries run on the laptop CPU. <span class=g>guess</span></td><td><b>Best value overall</b>, and it barely needs the GPU</td></tr>
+<tr><td>2</td><td><b>Chore model</b>: a LoRA fine-tune of a small open coder model for commit messages, then thread summaries, Inbox digests and ask drafts</td><td>No</td><td>Medium. It saves only a little Claude usage, because chores are a small share of Worker tokens <span class=i>inferred</span>. The real win is speed, and that it works offline</td><td>Medium. The dataset is built (Prototype B); training takes about 20–40 min on an L4 <span class=g>guess</span></td><td><b>Best use of the GPU</b>, so this is what the runbook covers</td></tr>
+<tr><td>3</td><td>Voice input for the popup with whisper.cpp (packaged in Guix as whisper-cpp 1.9.1)</td><td>No</td><td>Medium</td><td>Low; runs on the laptop CPU, no GPU needed</td><td>Do it any time</td></tr>
+<tr><td>4</td><td>Game art for Little Boatyard: a style LoRA on an open image model for consistent assets</td><td>No</td><td>Medium: style consistency is what ChatGPT image generation (T235) lacks</td><td>Medium; GPU hours</td><td>Good once there are 20–50 approved reference images</td></tr>
+<tr><td>5</td><td>Local judge for the T320 ablations (a local model grades outputs)</td><td>No</td><td>Low to medium. A local model can grade but cannot stand in for Claude as the <i>subject</i>, so prompt and skill ablations still cost Claude usage</td><td>Medium</td><td>Only for cheap rubric checks</td></tr>
+<tr><td>6</td><td>Tern code completion, or a snabb-Clojure or segel-Zig specialist (a fill-in-the-middle LoRA on about 1.5B parameters)</td><td>No</td><td>Low to medium: Claude already writes most of the code</td><td>Medium-high (serving, editor plumbing)</td><td>Later</td></tr>
+<tr><td>7</td><td><b>Fingerprint your own fine-tunes with Theta</b>: embed each checkpoint of idea 2 (base model of 3B or less) and track drift between versions, as a lineage map</td><td><b>Yes</b></td><td>Low: a curiosity. Whether a mean embedding notices a small LoRA delta at all is unknown <span class=g>guess</span></td><td>Low, an extra 10 minutes in the runbook</td><td>Fun add-on to idea 2</td></tr>
+<tr><td>8</td><td><b>'Weight space' lesson</b> for the Build-your-own courses or the Socratic tutor: encode a tiny CNN, perturb its latent, watch its filters and accuracy degrade (as in blog §5.5)</td><td><b>Yes</b></td><td>Low to medium as teaching material</td><td>Low (the Colab notebooks exist)</td><td>Nice if a course wants an ML chapter</td></tr>
+<tr><td>9</td><td>Theta for compression, or to train small models (triage classifiers, boat-AI policies) by latent optimisation</td><td>Yes</td><td>None today: 2× compression with accuracy loss is worse than 4-bit quantisation, and latent steps are 4–40× dearer</td><td>—</td><td><b>Doesn't fit</b></td></tr>
+</table>
+
+<h2>4. Prototype B (no GPU): the commit-message dataset</h2>
+<p>The script /home/engstrand/.local/state/varv/workflows/20261210-100159-547-investigation/evidence/scripts/commit-pairs.bb reads the jj history of ~/guix and writes pairs of diff and commit message to …/evidence/commit-pairs.jsonl. <span class=m>measured</span>: 1,224 non-empty commits, of which 824 have a diff under 24 kB. The median diff is 5.6 k characters and the median message 186 characters, about 1.6 M tokens in all (characters ÷ 4). ~/guix is a public repo, so this data is safe to put on a cloud VM. Transcripts are private, so keep them off Colab unless you're happy for Google to store them.</p>
+
+<h2>5. Runbook: idea 2 plus the Theta add-on (idea 7) on your Google GPU</h2>
+<p>This needs from you: which GPU (I asked), and a running VM or Colab session you open yourself. No credentials go in a repo or in varv. All the models are public, so no HF token is needed.</p>
+<ol>
+<li><b>Machine.</b> On Google Cloud: <code>gcloud compute instances create theta-lab --zone=europe-west4-a --machine-type=g2-standard-8 --accelerator=type=nvidia-l4,count=1 --provisioning-model=SPOT --maintenance-policy=TERMINATE --boot-disk-size=200GB --image-project=deeplearning-platform-release --image-family=&lt;a current pytorch-*-cu12* family: gcloud compute images list --project deeplearning-platform-release | grep pytorch&gt;</code>. An L4 costs roughly $0.3–0.9/h (<span class=g>guess</span>; check the console), so the whole run is under $5. On Colab, choose an L4 or A100 runtime. A T4 works for the 1.5B model.</li>
+<li><b>Data.</b> <code>gcloud compute scp /home/engstrand/.local/state/varv/workflows/20261210-100159-547-investigation/evidence/commit-pairs.jsonl theta-lab:</code> (or upload it in Colab).</li>
+<li><b>Environment.</b> <code>python3 -m venv ft &amp;&amp; . ft/bin/activate &amp;&amp; pip install torch transformers peft trl datasets accelerate bitsandbytes</code></li>
+<li><b>Train.</b> The script below fine-tunes <code>Qwen/Qwen2.5-Coder-1.5B-Instruct</code>. At this size the quantised model runs on the 16 GB laptop, and it is within Theta's 3B range. Hold out the last 80 pairs.
+<pre>
+from datasets import load_dataset
+from peft import LoraConfig
+from trl import SFTConfig, SFTTrainer
+ds = load_dataset('json', data_files='commit-pairs.jsonl')['train']
+ds = ds.map(lambda r: {'messages': [{'role': 'user', 'content': r['prompt'][:12000]},
+                                    {'role': 'assistant', 'content': r['completion']}]})
+split = ds.train_test_split(test_size=80, shuffle=False)
+t = SFTTrainer(model='Qwen/Qwen2.5-Coder-1.5B-Instruct', train_dataset=split['train'], eval_dataset=split['test'],
+    peft_config=LoraConfig(r=16, lora_alpha=32, target_modules='all-linear', task_type='CAUSAL_LM'),
+    args=SFTConfig(output_dir='commit-lora', num_train_epochs=2, per_device_train_batch_size=1,
+        gradient_accumulation_steps=8, learning_rate=2e-4, bf16=True, max_length=4096,
+        assistant_only_loss=True, logging_steps=10, eval_strategy='epoch'))
+t.train(); t.save_model('commit-lora'); split['test'].to_json('heldout.jsonl')
+</pre></li>
+<li><b>Evaluate before keeping it.</b> Generate messages for the 80 held-out diffs from both the base model and the LoRA, then bring them back to the laptop. A varv eval (T320 style) compares each against the real message: blind pairwise choices made by you or by Claude on a sample of 20. Keep it only if the LoRA beats the base model clearly and is good enough that you would commit its output unedited at least half of the time.</li>
+<li><b>Ship to the laptop.</b> Merge the adapter (<code>peft</code> <code>merge_and_unload</code>), convert it with llama.cpp's <code>convert_hf_to_gguf.py</code>, quantise it to Q4_K_M (about 1 GB), and copy it back with <code>gcloud compute scp</code>. On the laptop, run it with Guix's <code>llama-cpp</code> 0.7.0 (<code>llama-server -m commit.gguf</code>). It becomes a varv helper that drafts <code>jj describe</code> messages.</li>
+<li><b>Theta add-on.</b> Do this in a <i>separate</i> venv on the disposable VM, because its package code is untrusted (I did not run it on the laptop): <code>pip install wsl-theta</code>. Encode the base model and the merged model with <code>WeightSpacePipeline.from_pretrained('weightspacelabs/theta-200M')</code> and then with theta-3B, take the mean latent of each, and compare their cosine distance with the base model's distance to a different family, such as Llama-3.2-1B. If the LoRA is visible, a lineage fingerprint of the fine-tunes is possible. Then run the quickstart notebook's ViT round trip to check the install. Expect minutes per model on an L4 <span class=g>guess</span>.</li>
+<li><b>Tear down.</b> <code>gcloud compute instances delete theta-lab</code>.</li>
+</ol>
+
+<h2>6. Recommendation</h2>
+<p>Spend the GPU on ideas 1 and 2, which use plain open models, and treat Theta as a weekend curiosity (idea 7 or 8) rather than infrastructure. Revisit it when Weight Space Labs ships a post-trained version that can generate a model for a given dataset or distil a model on the fly. Their own conclusion lists both as future work.</p>
+
+</main></body></html>
