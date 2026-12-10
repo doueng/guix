@@ -145,7 +145,7 @@
         (let [before (seen)]
           (when-not (= a (:focused before)) (throw (ex-info (str "A is not focused before the popup: " (pr-str before)) {})))
           (fs/delete-if-exists (fs/path root "probe.edn"))
-          (let [pop (in-display client-env ["bb" (str (fs/path repo "desktop" "bin" "varv-popup"))])]
+          (let [pop (in-display client-env ["snabb" (str (fs/path repo "desktop" "bin" "varv-popup"))])]
             (swap! procs conj pop)
             (until "the popup in segel, focused" #(let [pid (popup-id)] (and pid (= pid (:focused (seen))))) :ms 20000)
             (until "Tern's popup box in Insert state"
@@ -197,7 +197,7 @@
       (let [shots (fs/path root ".local" "state" "varv" "screenshots")
             popup! (fn [mode]
                      (fs/delete-if-exists (fs/path root "probe.edn"))
-                     (let [pop (in-display client-env ["sh" "-c" (str "exec bb '" (fs/path repo "desktop" "bin" "varv-popup") "' --shot " mode
+                     (let [pop (in-display client-env ["sh" "-c" (str "exec snabb '" (fs/path repo "desktop" "bin" "varv-popup") "' --shot " mode
                                                                         " 2>>'" (fs/path root "popup-shot.log") "'")])]
                        (swap! procs conj pop)
                        pop))
@@ -293,7 +293,7 @@
                 (let [t0 (System/currentTimeMillis)
                       proc (apply p/process {:out :discard :err :discard}
                                   "test-display" "--name" display "exec" "--" "env"
-                                  (concat envs ["bb" (str (fs/path repo "desktop" "bin" "varv-popup"))]))]
+                                  (concat envs ["snabb" (str (fs/path repo "desktop" "bin" "varv-popup"))]))]
                   (until "the popup's window" popup-window :ms 20000)
                   (let [shown (- (System/currentTimeMillis) t0)]
                     (until "Tern's popup box in Insert state"
@@ -374,7 +374,7 @@
                                 (let [sqlite (fs/path (System/getProperty "user.home") ".guix-home/profile/lib/libsqlite3.so.0")]
                                   (when (fs/exists? sqlite) {"VARV_SQLITE_LIB" (str sqlite)})))
                      :dir varv-dir}
-             "bb" "--config" (str (fs/path varv-dir "bb.edn")) (str "-Duser.home=" root)
+             "snabb" "--config" (str (fs/path varv-dir "bb.edn")) (str "-Duser.home=" root)
              "-m" "varv.popup-e2e" args))))
 
 (defn -main [& args]

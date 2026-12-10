@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; varv's checks. ./check.sh is what a Worker's land runs (policy :check);
 ;; ./check.sh --slow adds property runs and the
 ;; browser and terminal e2e suites, each of which needs a display or Chrome.
@@ -10,18 +10,20 @@
 
 (def steps
   (concat
-   [["parinfer" ["bb" (str guix "/desktop/build/checks/parinfer.bb") "--root" "."]]
-    ["unit tests" ["bb" "test"]]
-    ["migrate" ["bb" "test/migrate_test.bb"]]
-    ["quint" ["bb" "verify:quint"]]]
+   ;; T404: no Python and no bb (snabb-only, from ~/guix's desktop/bin; skipped without it).
+   (when (fs/which "snabb-only") [["snabb only" ["snabb-only"]]])
+   [["parinfer" ["snabb" (str guix "/desktop/build/checks/parinfer.bb") "--root" "."]]
+    ["unit tests" ["snabb" "test"]]
+    ["migrate" ["snabb" "test/migrate_test.bb"]]
+    ["quint" ["snabb" "verify:quint"]]]
    (when slow?
-     [["properties" ["bb" "test:props"]]
-      ["tern e2e" ["bb" "test:tern-e2e"]]
-      ["tern in rex" ["bb" "test:tern-rex-e2e"]]
-      ["popup e2e" ["bb" "test:popup-e2e"]]
-      ["jj tab e2e" ["bb" "test:jj-e2e"]]
-      ["router view e2e" ["bb" "test:router-e2e"]]
-      ["perf" ["bb" "perf"]]])))
+     [["properties" ["snabb" "test:props"]]
+      ["tern e2e" ["snabb" "test:tern-e2e"]]
+      ["tern in rex" ["snabb" "test:tern-rex-e2e"]]
+      ["popup e2e" ["snabb" "test:popup-e2e"]]
+      ["jj tab e2e" ["snabb" "test:jj-e2e"]]
+      ["router view e2e" ["snabb" "test:router-e2e"]]
+      ["perf" ["snabb" "perf"]]])))
 
 (def failed
   (doall

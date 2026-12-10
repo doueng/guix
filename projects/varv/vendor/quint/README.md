@@ -1,7 +1,7 @@
 # quint
 
 Quint from Babashka. The specs in this repo are Quint (`desktop/build/varv/verify/quint`,
-`desktop/build/rexmux/verify/quint`), and this library runs them for `bb verify:quint`,
+`desktop/build/rexmux/verify/quint`), and this library runs them for `snabb verify:quint`,
 for tests, and for Workers in a varv REPL, where `quint` aliases `quint.core`.
 
 ## quint.core
@@ -52,13 +52,13 @@ distinct-state count differs from `:states` fails, so a change to a model's stat
 
 ## Language server
 
-`lsp/` pins quint-language-server's npm dependencies; `bb lsp/update.bb` regenerates
+`lsp/` pins quint-language-server's npm dependencies; `snabb lsp/update.bb` regenerates
 `modules/engstrand/packages/quint-language-server.scm` from `lsp/package-lock.json`.
-`bb lsp/test.bb` checks diagnostics, hover and go-to-definition over stdio. Doom's
+`snabb lsp/test.bb` checks diagnostics, hover and go-to-definition over stdio. Doom's
 `desktop/configs/doom/quint.el` gives `.qnt` files `quint-mode` and starts the server with
 lsp-mode.
 
 ## Tests
 
-`bb test` here runs `test/quint/core_test.clj` against `test/quint/fixtures/counter.qnt`, about
+`snabb test` here runs `test/quint/core_test.clj` against `test/quint/fixtures/counter.qnt`, about
 40 s.

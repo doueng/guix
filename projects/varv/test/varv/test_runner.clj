@@ -144,7 +144,7 @@
                             {"VARV_SQLITE_LIB" sqlite}))
         run-worker (fn []
                      (let [proc (p/process {:in :pipe :out :pipe :err :inherit :extra-env worker-env}
-                                           "bb" (str "-Djava.io.tmpdir=" tmp) (str "-Duser.home=" root) "-e" "(require 'varv.test-runner) (varv.test-runner/worker)")
+                                           "snabb" (str "-Djava.io.tmpdir=" tmp) (str "-Duser.home=" root) "-e" "(require 'varv.test-runner) (varv.test-runner/worker)")
                            in (io/writer (:in proc))
                            send! #(if-let [v (.poll queue)]
                                     (do (.write in (str v "\n")) (.flush in) v)

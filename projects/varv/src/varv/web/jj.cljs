@@ -229,7 +229,7 @@
 ;; A change
 
 (def langs
-  {"clj" "clojure" "cljs" "clojure" "cljc" "clojure" "edn" "clojure" "bb" "clojure" "scm" "scheme"
+  {"clj" "clojure" "cljs" "clojure" "cljc" "clojure" "edn" "clojure" "snabb" "clojure" "scm" "scheme"
    "el" "emacs-lisp" "js" "javascript" "mjs" "javascript" "ts" "typescript" "tsx" "tsx" "py" "python"
    "md" "markdown" "sh" "bash" "fish" "fish" "json" "json" "css" "css" "html" "html" "zig" "zig"
    "c" "c" "h" "c" "rs" "rust" "go" "go" "toml" "toml" "yml" "yaml" "yaml" "yaml" "qnt" "typescript"

@@ -78,7 +78,7 @@
   ;; every turn, and the host dropped the error.
   (let [home (varv.sysenv/getenv "HOME")
         local-bin (str (fs/path home ".local" "bin"))
-        narrow (str/join ":" (distinct (map #(str (fs/parent %)) [(fs/which "bb") (fs/which "bash")])))
+        narrow (str/join ":" (distinct (map #(str (fs/parent %)) [(fs/which "snabb") (fs/which "bash")])))
         dir (str (fs/create-temp-dir {:prefix "varv-host-path"}))
         init (str (fs/path dir "init.clj"))
         conv "super-W2"

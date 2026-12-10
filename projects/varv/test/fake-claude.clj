@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (require '[cheshire.core :as json]
          '[clojure.java.io :as io])
 

@@ -96,7 +96,7 @@
   would come up."
   [root]
   (let [{:keys [exit err]} (p/shell {:out :string :err :string :continue true}
-                                    "bb" "--config" (str (fs/path root "bb.edn")) "-e" "(require 'varv.main)")]
+                                    "snabb" "--config" (str (fs/path root "bb.edn")) "-e" "(require 'varv.main)")]
     (or (zero? exit)
         (do (binding [*out* *err*]
               (println "varv: the new code does not load, so this process keeps running:"

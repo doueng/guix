@@ -55,7 +55,7 @@
           ;; A new process, as a new Tern or CLI is: [version ms].
           fresh #(edn/read-string
                   (:out (p/shell {:out :string :dir (str version/root) :extra-env {"XDG_CACHE_HOME" cache}}
-                                 "bb" "-cp" "src" "-e"
+                                 "snabb" "-cp" "src" "-e"
                                  (format "(require 'varv.version) (let [t (System/nanoTime) v (varv.version/fingerprint %s)] (prn [v (/ (- (System/nanoTime) t) 1e6)]))"
                                          (pr-str (str root))))))]
       (is (= v1 (version/fingerprint root)))

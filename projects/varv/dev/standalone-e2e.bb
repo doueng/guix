@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; A whole varv from this checkout on a throwaway instance (T359): its own
 ;; XDG data, state, config and cache under ROOT, its own policy with one scratch
 ;; jj project, and this repo's config/init.clj. It starts the host and the

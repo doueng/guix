@@ -52,7 +52,7 @@ From `desktop/build/varv`, supply an old init snapshot and a new output director
 
 ```sh
 VARV_EVAL_BASELINE_INIT=/home/engstrand/.cache/varv-eval/signatures/baseline-init.clj \
-  bb eval:compare /tmp/varv-signatures-new 3 varv-baseline,varv,pi-sci
+  snabb eval:compare /tmp/varv-signatures-new 3 varv-baseline,varv,pi-sci
 ```
 
 The optional third argument selects comma-separated profiles. `varv-baseline` requires `VARV_EVAL_BASELINE_INIT`. The runner copies the snapshot into each baseline trial and applies the same eval-only skill suppression to both varv arms.

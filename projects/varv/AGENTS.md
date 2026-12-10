@@ -6,9 +6,9 @@ app. Its history comes from ~/guix/desktop/build/varv (T359), exported by
 `dev/split.bb`.
 
 - Until the cutover, ~/guix is the source of truth: varv runs from there, and
-  `bb dev/split.bb sync` brings varv commits that landed in guix here, moving
+  `snabb dev/split.bb sync` brings varv commits that landed in guix here, moving
   this repo's own commits (vendor/quint, check.sh, dev/, build/) on top. Those
-  only add files, so a sync does not conflict. `bb dev/cutover.bb check | run |
+  only add files, so a sync does not conflict. `snabb dev/cutover.bb check | run |
   rollback` switches the running varv to this checkout and back.
 - After the cutover, varv runs from this checkout: guix's stow-home links
   `bin/varv`, `bin/wf` and `config/init.clj` into ~/.local/bin and
@@ -26,9 +26,9 @@ app. Its history comes from ~/guix/desktop/build/varv (T359), exported by
   Tern, which looks for varv's source at <bin>/../../build/varv/src.
 - State lives in ~/.local/share/bbh and ~/.local/state/bbh (varv/ once
   migrate.bb runs; `varv.sysenv/app-dir`). Never point a test at it.
-- Checks: `./check.sh` (parinfer, `bb test`, the migration test, Quint);
+- Checks: `./check.sh` (parinfer, `snabb test`, the migration test, Quint);
   `./check.sh --slow` adds the property runs and the display and browser e2e
-  suites. `bb dev/standalone-e2e.bb` runs a whole varv from this checkout on a
+  suites. `snabb dev/standalone-e2e.bb` runs a whole varv from this checkout on a
   throwaway instance, Router to a landed Worker (spends Claude quota).
 - vendor/quint is a copy of ~/guix/desktop/build/quint/src with one change
   (where to find the Guix modules); refresh it from there.

@@ -5,7 +5,7 @@ description: Model-check varv super Worker/ask/reply and wf phase state machines
 
 # Verify the varv state machines
 
-`cd desktop/build/varv && bb verify:quint` (or `make test ONLY=varv-state-machines`) typechecks the models in `verify/quint/`, runs their `run` tests and a seeded `quint run`, then checks every model in `verify/quint/checks.edn` with TLC over every state, about two minutes. `bb verify:quint asks` checks one model, `--quick` skips TLC and `--mc` runs only TLC. A model is an instance module, such as `asks` in `super.qnt`, that fixes the constants. When a rule breaks, the runner prints its shortest trace as EDN, drops the rule and reruns the rest, so each broken rule gets its own trace. `:states` in checks.edn is the model's distinct-state count, so a change to the state space fails until you update it. Exit 1 means a check failed. From a REPL, `(quint/model-check file main rules)` returns the same results as data; see desktop/build/quint/README.md.
+`cd desktop/build/varv && snabb verify:quint` (or `make test ONLY=varv-state-machines`) typechecks the models in `verify/quint/`, runs their `run` tests and a seeded `quint run`, then checks every model in `verify/quint/checks.edn` with TLC over every state, about two minutes. `snabb verify:quint asks` checks one model, `--quick` skips TLC and `--mc` runs only TLC. A model is an instance module, such as `asks` in `super.qnt`, that fixes the constants. When a rule breaks, the runner prints its shortest trace as EDN, drops the rule and reruns the rest, so each broken rule gets its own trace. `:states` in checks.edn is the model's distinct-state count, so a change to the state space fails until you update it. Exit 1 means a check failed. From a REPL, `(quint/model-check file main rules)` returns the same results as data; see desktop/build/quint/README.md.
 
 ## What is verified
 
@@ -50,4 +50,4 @@ Sync change: `qnsnumvylurr` (a jj change id, which survives rebases). Run `jj di
 
 ## Reading a failure
 
-Replay the trace against the real code before you call it a bug: for `super`, drive `varv.super.model/decide` and `fold` from `bb -cp src` one command per step; for `workflow`, run `wf` with `XDG_STATE_HOME` set to a scratch directory and a slow `--check`. If the replay does not break, the model is wrong: fix the action until it matches the code. If it does break, report it with the trace in the code's words, and do not weaken the rule or change product code unless the person asks.
+Replay the trace against the real code before you call it a bug: for `super`, drive `varv.super.model/decide` and `fold` from `snabb -cp src` one command per step; for `workflow`, run `wf` with `XDG_STATE_HOME` set to a scratch directory and a slow `--check`. If the replay does not break, the model is wrong: fix the action until it matches the code. If it does break, report it with the trace in the code's words, and do not weaken the rule or change product code unless the person asks.

@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; varv's history out of ~/guix (T359), and its later varv commits.
 ;;
 ;;   bb dev/split.bb init [REV]   new repo here: export, then bookmarks
@@ -82,7 +82,7 @@
                            (when (seq c)
                              (println "CONFLICTS after the rebase in" c "- resolve them before using this checkout")
                              (System/exit 1)))))))
-      (do (println "usage: bb dev/split.bb init|sync [REV]") (System/exit 2)))
+      (do (println "usage: snabb dev/split.bb init|sync [REV]") (System/exit 2)))
     (fs/delete-tree tmp)))
 
 (-main *command-line-args*)

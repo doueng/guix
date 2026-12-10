@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Switch the running varv from ~/guix/desktop/build/varv to this checkout
 ;; (T359), and back. Run it from a plain terminal, not from a varv session:
 ;; it stops varv-super and varv-host, which end the Router and every Worker
@@ -149,7 +149,7 @@
 (defn cutover! []
   (check :varv)
   (say "syncing varv commits that landed in guix since the export")
-  (let [r (run {:dir repo} "bb" "dev/split.bb" "sync")]
+  (let [r (run {:dir repo} "snabb" "dev/split.bb" "sync")]
     (println (str/trim (str (:out r) (:err r))))
     (when-not (zero? (:exit r)) (die "the sync failed; nothing switched, varv still runs from guix")))
   (smoke!)
@@ -159,7 +159,7 @@
     (if (start-and-verify! :varv)
       (let [id (land-guix!)]
         (spit record (pr-str {:at (str (java.time.Instant/now)) :links old :guix-commit id}))
-        (let [w (run {:dir guix} "bb" "desktop/build/checks/varv-wiring.bb")]
+        (let [w (run {:dir guix} "snabb" "desktop/build/checks/varv-wiring.bb")]
           (println (str/trim (:out w))))
         (say "done. varv runs from" repo "; to undo: bb" (str repo "/dev/cutover.bb") "rollback"))
       (do (say "the new varv did not come up; rolling back")
@@ -184,4 +184,4 @@
   "check" (do (check :varv) (smoke!) (say "ready: run would switch the links above to" repo))
   "run" (cutover!)
   "rollback" (rollback!)
-  (do (println "usage: bb dev/cutover.bb check | run | rollback") (System/exit 2)))
+  (do (println "usage: snabb dev/cutover.bb check | run | rollback") (System/exit 2)))
