@@ -2,6 +2,7 @@
   (:require [varv.hermetic :as hermetic :refer [wait-for]]
             [babashka.fs :as fs]
             [babashka.process]
+            [varv.conversation]
             [varv.docs :as docs]
             [varv.explainer :as explainer]
             [varv.inbox :as inbox]
@@ -89,13 +90,67 @@
     (is (= 403 (:status (post-message s "a" "rm -rf" (assoc from-page "content-type" "text/plain")))))
     (is (empty? (inbox/pending d)))))
 
-(deftest an-id-that-is-not-a-live-session-is-refused
+(deftest only-a-live-session-is-sent-to-but-any-saved-transcript-is-read
   (let [s (site)]
     (live! s "a" "/p")
-    (fs/create-dirs ((:dir s) "saved"))
+    (varv.transcript/append! ((:dir s) "saved") {:role "user" :content "before"})
+    (fs/create-dirs ((:dir s) "empty"))
     (is (= 404 (:status (post-message s "saved" "hi" from-page))))
     (is (= 404 (:status (post-message s ".." "hi" from-page))))
-    (is (= 404 (first (get-json s "/api/agents/saved/messages"))))))
+    (is (= [200 ["before"]] (update (get-json s "/api/agents/saved/messages") 1 #(mapv :text (:messages %))))
+        "an ended Worker's transcript, linked from a thread, can be read")
+    (is (= 404 (first (get-json s "/api/agents/empty/messages"))) "a folder without a transcript is not one")
+    (is (= 404 (first (get-json s "/api/agents/..%2Fx/messages"))))
+    (is (empty? (inbox/pending ((:dir s) "saved"))))))
+
+(defn- router!
+  "A Router conversation under site S that rolled over once (T267): N1 messages
+  in its first session, N2 in the one it continued in. Returns the newer dir."
+  [{:keys [dir]} n1 n2]
+  (let [first-dir (dir "router")
+        msg (fn [i] (if (even? i)
+                      {:role "user" :content (str "[Mail 00000000" i "-o" i "] o" i " [phone] question " i)}
+                      {:role "assistant" :content (str "answer " i)}))]
+    (doseq [i (range n1)] (varv.transcript/append! first-dir (msg i)))
+    (let [next-dir (varv.conversation/continue! first-dir "20261210-000000-000")]
+      (doseq [i (range n1 (+ n1 n2))] (varv.transcript/append! next-dir (msg i)))
+      next-dir)))
+
+(deftest the-router-reads-newest-first-a-page-at-a-time-across-its-rollovers
+  (let [s (site)
+        _ (router! s 100 50)
+        texts (fn [q] (let [[status body] (get-json s "/api/agents/router/messages" q)]
+                        (is (= 200 status))
+                        [(:total body) (mapv :i (:messages body))]))]
+    (testing "the Router can be read while it is not running, as when it restarts"
+      (is (= [150 (vec (range 70 150))] (texts nil)) "the last page spans both sessions"))
+    (is (= [150 (vec (range 0 70))] (texts "before=70")) "scrolling back reaches the first session")
+    (let [[_ {:keys [messages]}] (get-json s "/api/agents/router/messages" "after=146")]
+      (is (= [{:i 146 :role "user" :origin "phone" :text "question 146"}
+              {:i 147 :role "assistant" :text "answer 147" :calls []}]
+             (take 2 messages))
+          "the person's words come apart from the mail header and its origin"))))
+
+(deftest a-mail-header-gives-its-origin
+  (is (= {:origin "phone" :text "Try this https://x.example"}
+         (web/mail-parts "[Mail 0000007008-o7008] o7008 [phone] Try this https://x.example")))
+  (is (= {:origin "popup" :text "line one\nline two"}
+         (web/mail-parts "[Mail 0000006321-o6321] o6321 [popup] line one\nline two")))
+  (is (= {:origin "emacs" :text "old"} (web/mail-parts "o12 (Jev: request 0.93) [emacs] old")))
+  (is (= {:text "[varv] a note"} (web/mail-parts "[varv] a note"))))
+
+(deftest a-transcript-that-grows-is-read-only-from-where-it-was
+  (let [s (site)
+        d ((:dir s) "grows")
+        f (varv.conversation/file d :messages)]
+    (varv.transcript/append! d {:role "user" :content "one"})
+    (is (= 1 (:total (second (get-json s "/api/agents/grows/messages")))))
+    (spit f "{\"role\":\"assistant\",\"content\":\"two\"}\n{\"role\":\"assis" :append true)
+    (is (= ["two"] (mapv :text (:messages (second (get-json s "/api/agents/grows/messages" "after=1")))))
+        "a line still being written waits")
+    (spit f "tant\",\"content\":\"three\"}\n" :append true)
+    (is (= [2 3] ((juxt (comp :i first :messages) :total) (second (get-json s "/api/agents/grows/messages" "after=2")))))
+    (is (= ["one" "two" "three"] (mapv :text (:messages (second (get-json s "/api/agents/grows/messages"))))))))
 
 (deftest an-image-name-cannot-leave-the-conversation
   (let [{:keys [app] :as s} (site)]
@@ -125,6 +180,21 @@
   (is (= [[:p [:a {:href "https://a.example/b" :target "_blank" :rel "noopener noreferrer"} "b"]]]
          (md/render "[b](https://a.example/b)"))))
 
+(deftest markdown-links-thread-and-worker-ids-and-keeps-paths-whole
+  (is (= ["See " [:a.ref {:href "#T403"} "T403"] " and " [:a.ref {:href "#s/super-W560"} "W560"] "."]
+         (md/inline "See T403 and W560.")))
+  (is (= ["in " [:span.path "~/guix/Makefile"] ", not and/or or 1/2"]
+         (md/inline "in ~/guix/Makefile, not and/or or 1/2")))
+  (is (= [[:a.ref.path {:href "#doc/%2Fhome%2Fme%2Fdocs%2Fa.html"} "/home/me/docs/a.html"] "."]
+         (md/inline "/home/me/docs/a.html."))
+      "an explainer opens in the docs view")
+  (is (= [[:code.path "/a/b"] " " [:code "x"]] (md/inline "`/a/b` `x`")))
+  (is (= ["a/b/c then " [:span.path "/b/c"]] (md/inline "a/b/c then /b/c"))
+      "a token is cut where it was found, not where its text first appears")
+  (is (= ["W3C T12x"] (md/inline "W3C T12x")))
+  (is (not (re-find #"\(\?<[=!]" (slurp (str (fs/path (fs/parent app-cljs) "markdown.cljc")))))
+      "no lookbehind, which Safari before 16.4 cannot parse, so the whole page would not load"))
+
 (deftest markdown-strips-trailing-sentence-punctuation-from-bare-urls
   (is (= [[:p "See "
            [:a {:href "https://a.example/b" :target "_blank" :rel "noopener noreferrer"} "https://a.example/b"]
@@ -132,7 +202,7 @@
          (md/render "See https://a.example/b.")))
   (is (= [[:p "Try "
            [:a {:href "https://a.example/b?x=1" :target "_blank" :rel "noopener noreferrer"} "https://a.example/b?x=1"]
-           "," " then check!"]]
+           ", then check!"]]
          (md/render "Try https://a.example/b?x=1, then check!"))))
 
 (defn- docs-site
@@ -409,7 +479,12 @@
         (is (some #(re-find #"(?i)content-type: text/event-stream" %) h))
         (is (= "retry: 3000" (first (body-lines))))
         (varv.super.client/call! (:dir c) {:command :thread! :args {:title "heard"}})
-        (is (= "event: changed" (first (remove str/blank? (body-lines)))) "a new thread reaches the page without a reload"))
+        (is (= "event: changed" (first (remove str/blank? (body-lines)))) "a new thread reaches the page without a reload")
+        (Thread/sleep 1000)
+        (varv.transcript/append! (str (fs/path (:conversations c) web/router-id)) {:role "assistant" :content "said"})
+        (is (= ["event: transcript" "data: router"]
+               (take 2 (drop-while #(not= "event: transcript" %) (remove str/blank? (body-lines)))))
+            "what the Router writes reaches the page without a poll"))
       (finally (stop) (varv.super/stop! c)))))
 
 (deftest bad-inbox-requests-are-refused-and-a-stopped-controller-is-503

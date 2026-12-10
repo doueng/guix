@@ -10,7 +10,6 @@
             [varv.inbox :as inbox]
             [varv.jj :as jj]
             [varv.super.client :as super]
-            [varv.transcript :as transcript]
             [varv.version :as version]
             [varv.web-assets :as assets]
             [cheshire.core :as json]
@@ -31,12 +30,23 @@
   (let [after-skills (last (str/split content #"</skill>" -1))]
     (str/trim (str/replace-first (str/trim after-skills) #"^\[varv\] .*\n+" ""))))
 
+(defn mail-parts
+  "A user message's TEXT as {:text} with the person's words, and :origin, the
+  place they wrote from, when the controller delivered it as mail: `[Mail
+  0000007010-o7010] o7010 [phone] words`, or before that `o12 (Jev: request
+  0.93) [emacs] words`."
+  [text]
+  (if-let [[_ origin words] (re-matches #"(?s)(?:\[Mail [^\]\n]*\]\s*)?o\d+\s+(?:\([^)\n]*\)\s+)?\[([\w-]+)\][ \t]*\n?(.*)" text)]
+    {:origin origin :text (str/trim words)}
+    {:text text}))
+
 (defn- view
   "Saved message M at index I, as the page shows it."
   [i {:keys [role content tool_calls tool_call_id]}]
   (let [text (str content)]
     (case role
-      "user" (assoc (inbox/parts (prompt-text text)) :i i :role role)
+      "user" (let [parts (inbox/parts (prompt-text text))]
+               (merge parts (mail-parts (:text parts)) {:i i :role role}))
       "tool" {:i i :role role :text text :call tool_call_id}
       {:i i :role role :text text
        :calls (mapv (fn [{:keys [id function]}]
@@ -59,19 +69,42 @@
                      (dissoc c (key (apply min-key (comp :used val) c)))
                      c)))))
 
-(defn- messages-of [dir]
+(defn- read-from
+  "The whole lines of file F from byte FROM on, parsed, and the byte after the
+  last of them. A line still being written waits for the next read."
+  [f from]
+  (with-open [raf (java.io.RandomAccessFile. (str f) "r")]
+    (let [n (- (.length raf) from)
+          buf (byte-array (max 0 n))]
+      (.seek raf from)
+      (.readFully raf buf)
+      (let [end (loop [i (dec (alength buf))]
+                  (cond (neg? i) 0 (= 10 (aget buf i)) (inc i) :else (recur (dec i))))
+            text (String. buf 0 (int end) "UTF-8")]
+        [(into [] (comp (remove str/blank?) (map #(json/parse-string % true))) (str/split-lines text))
+         (+ from end)]))))
+
+(defn- messages-of
+  "DIR's messages. A transcript only grows, so after the first read only what
+  was added since is read and parsed (T411: the Router's is megabytes, and the
+  page asks after each of its turns)."
+  [dir]
   (let [f (conversation/file dir :messages)
         size (if (fs/exists? f) (fs/size f) 0)
-        entry (get @cache dir)]
-    (if (= size (:size entry))
+        {:keys [read messages] :as entry} (get @cache dir)
+        read (or read 0)]
+    (if (and entry (= size read))
       (do (cache! dir (assoc entry :used (System/nanoTime)))
-          (:messages entry))
+          messages)
       (try
-        (let [messages (transcript/load-messages dir)]
-          (cache! dir {:size size :messages messages :used (System/nanoTime)})
+        (let [[added end] (if (and entry (< read size))
+                            (read-from f read)
+                            (if (pos? size) (read-from f 0) [[] 0]))
+              messages (if (and entry (< read size)) (into messages added) added)]
+          (cache! dir {:read end :messages messages :used (System/nanoTime)})
           messages)
         (catch Exception _
-          (:messages entry))))))
+          messages)))))
 
 (defn- conversation [root]
   (into [] (mapcat messages-of) (conversation/chain root)))
@@ -189,10 +222,21 @@
        :headers {"Content-Type" "image/jpeg" "Cache-Control" "private, max-age=604800"}}
       (json-response 404 {:error "No such image"}))))
 
+(defn- saved
+  "The directory of the saved conversation ID under CONVERSATIONS, or nil. Any
+  saved transcript can be read, as a thread's ended Worker or the Router while
+  it restarts; only a live session can be sent to."
+  [conversations id]
+  (when (and id (re-matches #"[A-Za-z0-9][\w-]*" id))
+    (let [d (conversation/dir conversations id)]
+      (when (conversation/saved? d) d))))
+
 (defn- api [conversations {:keys [uri request-method] :as request}]
   (let [[_ id file] (re-matches #"/api/agents/([^/]+)/(?:messages|images/([^/]+))" uri)
         live (agents conversations)
-        root (when (some #(= id (:id %)) live) (conversation/dir conversations id))]
+        root (if (some #(= id (:id %)) live)
+               (conversation/dir conversations id)
+               (when (= :get request-method) (saved conversations id)))]
     (cond (and (= uri "/api/agents") (= :get request-method)) (json-response 200 live)
           (nil? root) (json-response 404 {:error "No such session"})
           file (if (= :get request-method) (image root file) (json-response 405 {:error "Method not allowed"}))
@@ -266,6 +310,40 @@
   [dir message]
   (doseq [ch (get @streams dir)]
     (server/send! ch message false)))
+
+(def router-id
+  "The Router's conversation, as varv.super registers and opens it."
+  "router")
+
+(defn- mark
+  "What changes when conversation ID under CONVERSATIONS says something new or
+  starts or ends a turn: its newest transcript's size and its agent.json."
+  [conversations id]
+  (let [root (conversation/dir conversations id)
+        f (conversation/file (conversation/continuation root) :messages)
+        a (fs/file (conversation/file root :agent))]
+    [(if (fs/exists? f) (fs/size f) 0) (.lastModified a) (.length a)]))
+
+(def ^:private watch-ms 700)
+
+(defn watch-router!
+  "Tell the pages streaming the controller under SUPER-DIR, with an SSE
+  `transcript` event, each time the Router under CONVERSATIONS writes or its
+  turn starts or ends, so its view updates without polling. Only looks while
+  a page listens. Returns a function that stops it."
+  [conversations super-dir]
+  (let [running (atom true)]
+    (doto (Thread. #(loop [last nil]
+                      (when @running
+                        (Thread/sleep watch-ms)
+                        (recur (if (seq (get @streams super-dir))
+                                 (let [now (try (mark conversations router-id) (catch Exception _ last))]
+                                   (when (and last (not= now last))
+                                     (broadcast! super-dir (str "event: transcript\ndata: " router-id "\n\n")))
+                                   now)
+                                 nil)))))
+      (.setDaemon true) (.start))
+    #(reset! running false)))
 
 (defn- stream
   "/api/super/stream: a server-sent event `changed` after each commit of the
@@ -502,12 +580,13 @@
       (future (try (assets/lookup "/") (docs/listing (docs/roots))
                    (catch Throwable e (binding [*out* *err*] (println "varv web: warming:" (str e))))))
       ;; A comment now and then keeps Tailscale's proxy from closing an idle stream.
-      (let [running (atom true)]
+      (let [running (atom true)
+            unwatch (watch-router! conversations super-dir)]
         (doto (Thread. #(while @running
                           (Thread/sleep ping-ms)
                           (broadcast! super-dir ": ping\n\n")))
           (.setDaemon true) (.start))
-        {:stop (fn [& args] (reset! running false) (apply stop args)) :in-flight in-flight}))))
+        {:stop (fn [& args] (reset! running false) (unwatch) (apply stop args)) :in-flight in-flight}))))
 
 (defn -main
   "Serve the site for the conversations under DATA-DIR on its own, for working

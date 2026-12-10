@@ -173,6 +173,23 @@ th {
 }
 .tool pre { max-height: 60vh; margin: 6px 0; overflow: auto; }
 
+.origin {
+  display: inline-block;
+  margin: 0 8px 4px 0;
+  padding: 1px 6px;
+  color: var(--paper);
+  background: var(--claret);
+  font: var(--label);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  vertical-align: 3px;
+}
+.path, code.path { overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
+span.path { font-family: var(--mono); font-size: 0.85em; }
+a.ref { color: var(--teal); border-bottom-color: var(--teal); }
+.router .masthead h1 { flex: 1; }
+.router .say { position: static; flex: none; }
+
 .status {
   flex: none;
   padding: 6px 12px 0;

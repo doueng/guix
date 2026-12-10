@@ -5,6 +5,10 @@
             [replicant.dom :as r]))
 
 (def poll-ms 2000)
+
+(def router-id
+  "The Router's conversation, as varv.web/router-id."
+  "router")
 (def image-px 2048)
 (def image-quality 0.85)
 
@@ -80,6 +84,8 @@
   (when-let [el (thread)]
     (set! (.-scrollTop el) (.-scrollHeight el))))
 
+(declare fill-up!)
+
 (defn- sync-conversation!
   "Fetch what is new in session ID."
   [id]
@@ -87,7 +93,8 @@
     (-> (request (str (conversation-path id) (when total (str "?after=" total))) {})
         (.then (fn [page]
                  (store-page! id page)
-                 (when-not total (to-bottom!)))))))
+                 (when-not total (to-bottom!) (fill-up! id))))
+        (.catch (fn [e] (swap! state assoc :error (.-message e)))))))
 
 (defn- live? [{:keys [agents]} id]
   (some #(= id (:id %)) agents))
@@ -118,14 +125,36 @@
   (center-tab!)
   (sync-conversation! id))
 
-(defn- load-earlier! [id]
-  (let [first-index (:i (first (get-in @state [:conversations id :messages])))
-        el (thread)
-        height (.-scrollHeight el)]
-    (-> (request (str (conversation-path id) "?before=" first-index) {})
-        (.then (fn [page]
-                 (store-page! id page)
-                 (set! (.-scrollTop el) (+ (.-scrollTop el) (- (.-scrollHeight el) height))))))))
+(defn- load-earlier!
+  "Fetch the page before the first message held of session ID, keeping what
+  is on screen in place. One at a time."
+  [id]
+  (let [first-index (:i (first (get-in @state [:conversations id :messages])))]
+    (when (and (pos? (or first-index 0)) (not (contains? (:loading-earlier @state) id)))
+      (swap! state update :loading-earlier (fnil conj #{}) id)
+      (-> (request (str (conversation-path id) "?before=" first-index) {})
+          (.then (fn [page]
+                   (let [el (thread)
+                         height (some-> el .-scrollHeight)]
+                     (store-page! id page)
+                     (when el (set! (.-scrollTop el) (+ (.-scrollTop el) (- (.-scrollHeight el) height)))))))
+          (.catch (fn [e] (swap! state assoc :error (.-message e))))
+          (.finally (fn []
+                      (swap! state update :loading-earlier disj id)
+                      (fill-up! id)))))))
+
+(def earlier-px
+  "How near the top scrolling fetches the page before, so history keeps coming
+  as the thumb moves up."
+  800)
+
+(defn- fill-up!
+  "Fetch earlier pages of session ID while what is held does not reach
+  `earlier-px` above the view."
+  [id]
+  (when-let [el (thread)]
+    (when (< (.-scrollTop el) earlier-px)
+      (load-earlier! id))))
 
 (defn- jpeg-of
   "The loaded IMAGE as a JPEG data URL, its longest side at most image-px."
@@ -212,9 +241,14 @@
                         :alt "Attached image" :loading "lazy"}]))
           images)))
 
-(defn- message-view [id called results {:keys [i role text call images] :as message}]
+(def ^:private inline-memo (memoize md/inline))
+
+(defn- message-view [id called results {:keys [i role text call images origin] :as message}]
   (case role
-    "user" [:div.message.user {:replicant/key i} text (images-view id images)]
+    "user" [:div.message.user {:replicant/key i}
+            (when origin [:span.origin origin])
+            (into [:span.words] (inline-memo text))
+            (images-view id images)]
     "tool" (when-not (called call)
              [:div.message {:replicant/key i}
               [:details.tool [:summary "Tool result"] [:pre text]]])
@@ -225,12 +259,12 @@
    [:div.message.user.queued text (images-view session images)]
    [:p.note "Waiting for the agent"]])
 
-(defn- thread-view [id {:keys [messages pending]}]
+(defn- thread-view [id {:keys [messages pending]} loading]
   (let [results (into {} (for [m messages :when (= "tool" (:role m))] [(:call m) (:text m)]))
         called (set (for [m messages call (:calls m)] (:id call)))]
-    [:main#thread.thread
+    [:main#thread.thread {:on {:scroll #(fill-up! id)}}
      (when (pos? (:i (first messages) 0))
-       [:button.earlier {:on {:click #(load-earlier! id)}} "Load earlier"])
+       [:button.earlier {:disabled loading :on {:click #(load-earlier! id)}} (if loading "Loading earlier…" "Load earlier")])
      (map #(message-view id called results %) messages)
      (map #(pending-view id %) pending)]))
 
@@ -283,6 +317,7 @@
   [hash]
   (let [h (str/replace (str hash) #"^#" "")]
     (cond (re-matches #"T\d+" h) [:thread h]
+          (= h "router") [:router]
           (str/starts-with? h "s/") [:session (subs h 2)]
           (re-matches #"jj(/.*)?" h) [:jj (subs h 2)]
           (= h "docs") [:docs]
@@ -306,6 +341,14 @@
         (.dispatchEvent js/window (js/HashChangeEvent. "hashchange")))))
 
 (declare sync-inbox! sync-agents!)
+
+(defn- shown-conversation
+  "The conversation the view shows, or nil."
+  [{:keys [view]}]
+  (case (first view) :router router-id :session (second view) nil))
+
+(defn- sync-shown-conversation! []
+  (when-let [id (shown-conversation @state)] (sync-conversation! id)))
 
 (defn- post-super! [thread verb body]
   (swap! state update :busy-super conj thread)
@@ -361,8 +404,11 @@
   (when-not @stream
     (let [es (js/EventSource. "/api/super/stream")]
       (reset! stream es)
-      (set! (.-onopen es) (fn [] (swap! state assoc :live true) (sync-super!)))
+      (set! (.-onopen es) (fn [] (swap! state assoc :live true) (sync-super!) (sync-shown-conversation!)))
       (set! (.-onerror es) (fn [] (swap! state assoc :live false)))
+      (.addEventListener es "transcript"
+                         (fn [e] (when (= (.-data e) (shown-conversation @state))
+                                   (sync-conversation! (.-data e)))))
       (.addEventListener es "changed"
                          (fn [] (js/clearTimeout @soon)
                            (reset! soon (js/setTimeout #(do (sync-super!) (sync-agents!)) 250)))))))
@@ -437,6 +483,7 @@
         [:a.link {:href (str "#s/" (:id (first agents)))
                   :on {:click (fn [e] (.preventDefault e) (go! (str "#s/" (or (:current s) (:id (first agents))))))}}
          "Sessions"])
+      [:a.link {:href "#router" :on {:click (fn [e] (.preventDefault e) (go! "#router"))}} "Router"]
       [:a.link {:href "#docs" :on {:click (fn [e] (.preventDefault e) (go! "#docs"))}} "Docs"]
       [:a.link {:href "#jj" :on {:click (fn [e] (.preventDefault e) (go! "#jj"))}} "jj"]
       [:span.live {:class (when-not live "off")} (if live "live" "offline")]]
@@ -639,12 +686,28 @@
     [:div.shell
      [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Sessions"]]
      (into [:nav.tabs] (map #(tab-view current %)) agents)
-     (cond current (thread-view current conversation)
+     (cond current (thread-view current conversation (contains? (:loading-earlier s) current))
            (nil? agents) [:main#thread.thread (when error [:p.empty error])]
            :else [:main#thread.thread [:p.empty "No live sessions."]])
      (when current (status-view live (:busy conversation) error))
      (when live (attachments-view current (get attachments current)))
      (when live (composer-view current sending))]))
+
+(defn- router-view
+  "The Router's conversation, read-only, newest at the bottom. Sending goes
+  through the Inbox's Router box, as the controller delivers it."
+  [{:keys [conversations error live inbox] :as s}]
+  (let [conversation (get conversations router-id)]
+    [:div.shell.router
+     [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Router"]
+      [:span.live {:class (when-not live "off")} (if live "live" "offline")]]
+     (if conversation
+       (thread-view router-id conversation (contains? (:loading-earlier s) router-id))
+       [:main#thread.thread [:p.empty (if error "Could not load the Router's conversation" "Loading")]])
+     (cond error [:div.status.error error]
+           (get-in inbox [:router :line]) [:div.status (get-in inbox [:router :line])]
+           (:busy conversation) [:div.status "Working"])
+     (say-view s)]))
 
 (defn- sync-docs! []
   (-> (request "/api/docs" {})
@@ -723,6 +786,7 @@
 (defn- app-view [{:keys [view] :as s}]
   (case (first view)
     :session (session-view s)
+    :router (router-view s)
     :jj (lazy-view s :jj "jj")
     :docs (docs-view s)
     :doc (doc-view s (second view))
@@ -809,10 +873,11 @@
   (when-not (or @syncing (.-hidden js/document))
     (let [{:keys [view live inbox-at]} @state]
       (when (or (= :session (first view)) (not live))
-        (when (or (= :session (first view)) (> (- (js/Date.now) (or inbox-at 0)) fallback-ms))
+        (when (or (#{:session :router} (first view)) (> (- (js/Date.now) (or inbox-at 0)) fallback-ms))
           (reset! syncing true)
           (when-not live (sync-super!))
-          (-> (sync-agents!) (.finally #(reset! syncing false))))))))
+          (-> (js/Promise.all #js [(sync-agents!) (when (= :router (first view)) (sync-conversation! router-id))])
+              (.finally #(reset! syncing false))))))))
 
 (defn- on-route! []
   (let [view (route (.. js/location -hash))]
@@ -822,7 +887,9 @@
       :thread (sync-thread! (second view))
       :session (do (swap! state assoc :current (second view))
                    (to-bottom!)
-                   (sync-agents!))
+                   (sync-agents!)
+                   (sync-conversation! (second view)))
+      :router (do (to-bottom!) (sync-conversation! router-id))
       :docs (sync-docs!)
       :doc (when-not (:docs @state) (sync-docs!))
       :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))
@@ -843,8 +910,14 @@
     (add-watch state :paint paint)
     (on-route!)
     (.addEventListener js/window "hashchange" on-route!)
+    ;; A thread or Worker id, or an explainer's path, in a transcript opens
+    ;; inside the app, as a new history entry.
+    (.addEventListener js/document "click"
+                       (fn [e] (when-let [a (some-> (.-target e) (.closest "a.ref"))]
+                                 (.preventDefault e)
+                                 (go! (.getAttribute a "href")))))
     (.addEventListener js/document "visibilitychange"
-                       #(when-not (.-hidden js/document) (sync-super!) (sync-agents!)))
+                       #(when-not (.-hidden js/document) (sync-super!) (sync-agents!) (sync-shown-conversation!)))
     (doseq [[event handler] {"touchstart" touch-start "touchmove" touch-move
                              "touchend" touch-end "touchcancel" touch-cancel}]
       (.addEventListener js/document event handler #js {:passive true}))

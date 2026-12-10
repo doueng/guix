@@ -4,33 +4,66 @@
   anything."
   (:require [clojure.string :as str]))
 
+(def ^:private path-re
+  "An absolute or home path, /a/b or ~/a, at the start or after a space or an
+  opening bracket or quote, which the token keeps, so not the end of a word or
+  URL (and/or). Not a lookbehind: Safari before 16.4 cannot parse one."
+  "(?:^|[\\s(\\[{\"'])~?/[\\w.@+~-]+(?:/[\\w.@+~-]*)*")
+
 (def ^:private inline-token
-  #"`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?://[^)\s]+\)|https?://[^\s)>]+")
+  (re-pattern (str "`[^`]+`|\\*\\*[^*]+\\*\\*|\\[[^\\]]+\\]\\(https?://[^)\\s]+\\)|https?://[^\\s)>]+|\\b[TW]\\d+\\b|" path-re)))
 
 (defn- link [href text]
   [:a {:href href :target "_blank" :rel "noopener noreferrer"} text])
+
+(defn- ref-link
+  "Thread id T403 to its thread, Worker id W560 to its transcript."
+  [id]
+  [:a.ref {:href (if (str/starts-with? id "T") (str "#" id) (str "#s/super-" id))} id])
+
+(defn- path-node
+  "PATH whole: an explainer opens in the docs view, any other path selects whole
+  on a tap."
+  [path]
+  (if (and (str/starts-with? path "/") (str/ends-with? path ".html"))
+    [:a.ref.path {:href (str "#doc/" #?(:cljs (js/encodeURIComponent path) :clj (java.net.URLEncoder/encode path "UTF-8")))} path]
+    [:span.path path]))
+
+(defn- trailing
+  "T without trailing sentence punctuation, and that punctuation."
+  [t]
+  (let [[_ body trail] (re-matches #"^([\s\S]*?)([.,;:!?]*)$" t)]
+    [body trail]))
 
 (defn- token-nodes
   "Vector of hiccup nodes for inline token T. Bare URLs strip trailing sentence
   punctuation so periods and commas after a link never break the href."
   [t]
-  (cond (str/starts-with? t "`") [[:code (subs t 1 (dec (count t)))]]
+  (cond (re-matches (re-pattern (str "^" path-re "$")) t)
+        (let [[_ lead path] (re-matches #"^([^~/]?)([\s\S]*)$" t)
+              [path trail] (trailing path)]
+          (cond-> (if (seq lead) [lead] []) true (conj (path-node path)) (seq trail) (conj trail)))
+        (str/starts-with? t "`") (let [code (subs t 1 (dec (count t)))]
+                                   [(if (re-matches (re-pattern path-re) code) [:code.path code] [:code code])])
         (str/starts-with? t "**") [[:strong (subs t 2 (- (count t) 2))]]
         (str/starts-with? t "[") (let [[_ text href] (re-matches #"\[(.+)\]\((.+)\)" t)] [(link href text)])
-        :else (let [[_ url trail] (re-matches #"(.*?)([.,;:!?]+)" t)]
-                (if (seq url)
-                  [(link url url) trail]
-                  [(link t t)]))))
+        (re-matches #"[TW]\d+" t) [(ref-link t)]
+        :else (let [[url trail] (trailing t)]
+                (cond-> [(link url url)] (seq trail) (conj trail)))))
 
 (defn inline
   "S with its code spans, bold and links as hiccup, as a vector of children."
   [s]
-  (loop [s s out []]
-    (if-let [t (re-find inline-token s)]
-      (let [at (str/index-of s t)]
+  (let [add (fn [out node]
+              (if (and (string? node) (string? (peek out)))
+                (conj (pop out) (str (peek out) node))
+                (conj out node)))]
+    (loop [s s out []]
+      (if-let [[at t] #?(:clj (let [m (re-matcher inline-token s)] (when (.find m) [(.start m) (.group m)]))
+                         :cljs (when-let [m (.exec inline-token s)] [(.-index m) (aget m 0)]))]
         (recur (subs s (+ at (count t)))
-               (into (cond-> out (pos? at) (conj (subs s 0 at))) (token-nodes t))))
-      (cond-> out (seq s) (conj s)))))
+               (reduce add (cond-> out (pos? at) (add (subs s 0 at))) (token-nodes t)))
+        (cond-> out (seq s) (add s))))))
 
 (defn- rule? [line]
   (and (str/includes? line "-") (re-matches #"\s*\|?[\s:|-]+\|?\s*" line)))

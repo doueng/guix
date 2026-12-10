@@ -20,6 +20,7 @@
       ["tern in rex" ["bb" "test:tern-rex-e2e"]]
       ["popup e2e" ["bb" "test:popup-e2e"]]
       ["jj tab e2e" ["bb" "test:jj-e2e"]]
+      ["router view e2e" ["bb" "test:router-e2e"]]
       ["perf" ["bb" "perf"]]])))
 
 (def failed
