@@ -1,6 +1,6 @@
 (define-module (engstrand packages second-brain)
   #:use-module (engstrand packages assets)
-  #:use-module (engstrand packages babashka)
+  #:use-module (engstrand packages snabb)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages compression)
@@ -44,7 +44,7 @@
             (lambda* (#:key tests? #:allow-other-keys)
               (when tests?
                 (setenv "HOME" (getcwd))
-                (invoke #$(file-append babashka "/bin/bb") "test"))))
+                (invoke #$(file-append snabb "/bin/snabb") "test"))))
           (add-after 'install 'wrap
             (lambda _
               (let ((bin (string-append #$output "/bin/second-brain")))
@@ -53,12 +53,12 @@
                   (lambda (port)
                     (format port "#!~a/bin/bash
 export PATH=~a/bin:~a/bin:~a/bin${PATH:+:$PATH}
-exec ~a/bin/bb --config ~a/share/second-brain/bb.edn \"$@\"~%"
+exec ~a/bin/snabb --config ~a/share/second-brain/bb.edn \"$@\"~%"
                             #$bash-minimal #$sqlite #$unzip #$coreutils
-                            #$babashka #$output)))
+                            #$snabb #$output)))
                 (chmod bin #o555)))))))
     (native-inputs (list sqlite))
-    (inputs (list babashka bash-minimal coreutils sqlite unzip))
+    (inputs (list snabb bash-minimal coreutils sqlite unzip))
     (supported-systems '("aarch64-linux"))
     (synopsis "Personal bookmark store with search for the phone")
     (description "Imports Chrome, Safari and X saves into one SQLite store, fetches

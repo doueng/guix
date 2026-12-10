@@ -1,7 +1,7 @@
 (define-module (engstrand system second-brain)
   #:use-module (engstrand features tailscale)
   #:use-module (engstrand packages assets)
-  #:use-module (engstrand packages babashka)
+  #:use-module (engstrand packages snabb)
   #:use-module (engstrand packages second-brain)
   #:use-module (engstrand packages tailscale)
   #:use-module (engstrand system builder-keys)
@@ -34,7 +34,7 @@
                               #$(file-append util-linux "/bin")
                               #$(file-append coreutils "/bin"))
                         ":"))
-        (execl #$(file-append babashka "/bin/bb") "bb"
+        (execl #$(file-append snabb "/bin/snabb") "snabb"
                #$(package-asset "desktop/build/second-brain/builder.bb")
                #$subcommand))))
 

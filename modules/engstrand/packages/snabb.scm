@@ -39,5 +39,5 @@ scripting runtime.")
 
 ;; The bb that Home's profile and skal run. Babashka is off the profiles;
 ;; (engstrand packages babashka) stays only as the oracle of
-;; snabb's own checks and for the builder machine.
+;; snabb's own checks (T404: the builder and second-brain run snabb).
 (define-public %bb snabb-bb)

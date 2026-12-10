@@ -4,7 +4,7 @@
   #:use-module (engstrand system reader)
   #:use-module (engstrand system second-brain)
   #:use-module (engstrand packages assets)
-  #:use-module (engstrand packages babashka)
+  #:use-module (engstrand packages snabb)
   #:use-module (engstrand packages tailscale)
   #:use-module (gnu)
   #:use-module (gnu machine hetzner)
@@ -43,7 +43,7 @@
 
 (define %prebuild-command
   (program-file "prebuild"
-                #~(apply execl #$(file-append babashka "/bin/bb") "bb"
+                #~(apply execl #$(file-append snabb "/bin/snabb") "snabb"
                          "-cp" #$%prebuild-lib
                          #$(package-asset "desktop/bin/builder-prebuild")
                          (cdr (command-line)))))
@@ -107,7 +107,7 @@ to your address."
                      (home-directory %prebuild-home)
                      (shell (file-append git "/bin/git-shell")))
                     %base-user-accounts))
-      (packages (cons* git curl babashka sqlite tailscale (operating-system-packages base)))
+      (packages (cons* git curl snabb sqlite tailscale (operating-system-packages base)))
       (services
        ;; The Cloud Firewall and nftables admit only 41641/udp, so pin it: a random
        ;; port leaves both closed and a peer behind hard NAT falls back to DERP (T384).
