@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Tests desktop/build/segel/segel-session.scm, segel's SDDM session wrapper (T311).
 ;;
 ;;   bb desktop/build/segel/session-test.bb          stand-ins for segel: exit status,

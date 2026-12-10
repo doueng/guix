@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; dns-fallback (T309): Cloudflare DNS by default, this network's resolver only
 ;; when Cloudflare cannot be reached, with a notification at each switch.
 ;;

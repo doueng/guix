@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str]
          '[clojure.test :refer [deftest is run-tests]] '[org.httpkit.client :as http])
 
@@ -158,7 +158,7 @@
     (let [stale-port (+ 40000 (rand-int 20000))
           stale-origin (str "http://127.0.0.1:" stale-port)
           ;; The server view 1 left behind: healthy, but no HTML.
-          stale (p/process {:out :string :err :string} "bb" "-e"
+          stale (p/process {:out :string :err :string} "snabb" "-e"
                            (str "(require '[org.httpkit.server :as s])"
                                 "(s/run-server (fn [{:keys [uri]}] (if (= uri \"/health\") {:status 200 :body \"view\"}"
                                 " {:status 404 :body \"not a Markdown or Org file\"})) {:ip \"127.0.0.1\" :port " stale-port "})"

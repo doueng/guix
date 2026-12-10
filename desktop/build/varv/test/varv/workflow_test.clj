@@ -143,7 +143,7 @@
 (deftest help-prints-usage-and-start-without-a-workflow-says-what-it-needs
   (is (str/starts-with? (cli "start" "--help") "usage:"))
   (is (str/starts-with? (cli "status" "-h") "usage:"))
-  (let [{:keys [exit err]} (p/shell {:dir varv-dir :out :string :err :string :continue true} "bb" "-m" "varv.workflow" "start")]
+  (let [{:keys [exit err]} (p/shell {:dir varv-dir :out :string :err :string :continue true} "snabb" "-m" "varv.workflow" "start")]
     (is (= 1 exit))
     (is (str/starts-with? err "wf start needs a workflow, such as change or bug-fix\nusage:"))))
 
@@ -239,7 +239,7 @@
     (is (= 1 (:visit j)))
     (is (= [1 1 0 0 0] (map :visits (:phases j))))
     (is (= ["artifact shape.md"] (:gates (first (:phases j)))))
-    (is (= ["command `bb test`"] (:gates (second (:phases (wf/status-json {:id "r" :workflow :change :status :active :phase :implement :visits {} :check "bb test"}))))))))
+    (is (= ["command `snabb test`"] (:gates (second (:phases (wf/status-json {:id "r" :workflow :change :status :active :phase :implement :visits {} :check "snabb test"}))))))))
 
 (def ^:private shipped
   [:bug-fix :change :investigation :performance :prototype :large-project])

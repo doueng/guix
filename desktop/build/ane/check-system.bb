@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (require '[babashka.fs :as fs]
          '[babashka.process :refer [shell]]
          '[clojure.string :as str])

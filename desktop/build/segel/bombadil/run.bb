@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Bombadil against a headless segel (T317): random windows, clients, keys,
 ;; clicks, workspaces and layouts, judged by segel-tty.ts. See README.md.
 ;;

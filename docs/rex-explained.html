@@ -703,7 +703,7 @@ main     2       e02cea  varv    b76f94</code></pre>
 <li>SDDM runs <b>segel-session</b>, a small wrapper that starts segel and keeps a core file if it crashed, and writes how segel started and ended to /home/engstrand/.local/state/segel/session.log (T311).</li>
 <li>segel loads its defaults, segel.default, then your segel config, /home/engstrand/.config/segel/init.clj — and reloads that file whenever you save it; a broken file keeps the last good keymap and shows an error banner. The file is a link to /home/engstrand/guix/desktop/configs/segel/init.clj</li>
 <li>Once per login, init.clj starts the session's helpers: it passes WAYLAND_DISPLAY and SEGEL_SOCKET to D-Bus, starts the polkit agent, hex, and <code>~/.local/bin/mux-terminal</code>.</li>
-<li>mux-terminal runs <b>brygga</b>, which starts the hub: <code>bb -Xmx32m --config …/brygga/bb.edn windows</code>. The hub sees SEGEL_SOCKET and picks segel (step 10).</li>
+<li>mux-terminal runs <b>brygga</b>, which starts the hub: <code>snabb -Xmx32m --config …/brygga/bb.edn windows</code>. The hub sees SEGEL_SOCKET and picks segel (step 10).</li>
 <li>The hub finds the Rex server on /run/user/1000/rex/server.sock — or starts one with <code>rex server start --tailscale</code>. A new server restores every session from disk, and each pane's program comes back if /home/engstrand/.config/rex/init.lua trusts it: pi, varv inbox, jjui, skal.</li>
 <li>The hub opens the <code>main</code> session, opens a window per pane (step 15, from message 8 on) and sends segel one reconcile.</li>
 </ol>

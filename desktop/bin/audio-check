@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Check that this session has sound: the Home audio services run, their
 ;; sockets in XDG_RUNTIME_DIR accept connections, and PipeWire has a default
 ;; sink (T312). A quick re-login once left pipewire running with its

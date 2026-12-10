@@ -236,7 +236,7 @@
     (fs/set-posix-file-permissions locked "---------")
     (let [{:keys [out err]} (babashka.process/shell
                              {:out :string :err :string :continue true}
-                             "bb" "-Xmx64m" "--config" "bb.edn" "-e"
+                             "snabb" "-Xmx64m" "--config" "bb.edn" "-e"
                              (str "(require 'varv.docs 'cheshire.core) (print (cheshire.core/generate-string (varv.docs/listing ["
                                   (pr-str (str (fs/path base "docs"))) "])))"))
           by-path (into {} (map (juxt :path :title)) (json/parse-string out true))]

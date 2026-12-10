@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; varv's wiring in Home (T359): varv runs from its own checkout,
 ;; ~/projects/varv, which stow-home links in. Checks the links resolve into one
 ;; checkout, the commands start, Tern finds varv's source, and the policy names

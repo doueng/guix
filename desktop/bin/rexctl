@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; rexctl: read and drive Rex panes from an agent, with stable verbs that print
 ;; JSON (T229). The rexmux skill (desktop/pi/agent/skills/rexmux/SKILL.md) teaches it;
 ;; the code is desktop/lib/rexctl.clj.

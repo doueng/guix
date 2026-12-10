@@ -127,7 +127,7 @@
       ;; The token reaches it through the environment, never its arguments.
       @(p/process {:env env}
                   "sh" "-c" "\"$@\" </dev/null >/dev/null 2>&1 &" "sh"
-                  "bb" "-cp" lib-dir "-e"
+                  "snabb" "-cp" lib-dir "-e"
                   (pr-str (list 'do '(require 'resume)
                                 (list 'resume/report-after-exec! pid (exe pid) tty (select-keys report [:argv :cwd]))))))
     (apply p/exec (cond-> {:env (dissoc env token-var)} arg0 (assoc :arg0 arg0)) argv)))

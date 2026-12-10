@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; repos (T365): status rows of throwaway jj repos, clean and dirty in each
 ;; way the picker reports, repo discovery, and the one jj tab whose jjui
 ;; switches repo in place, in a throwaway Rex server (rex-sandbox).
@@ -30,7 +30,7 @@
 (defn status [dir]
   ;; repos/status runs jj in the test's process, so JJ_CONFIG must reach it:
   ;; run it through bb with env.
-  (edn/read-string (:out (p/sh {:env env} "bb" "-cp" (str root "/desktop/lib") "-e"
+  (edn/read-string (:out (p/sh {:env env} "snabb" "-cp" (str root "/desktop/lib") "-e"
                                (str "(require 'repos) (prn (repos/status (repos/repo " (pr-str (str dir)) ")))")))))
 
 (defn repo!

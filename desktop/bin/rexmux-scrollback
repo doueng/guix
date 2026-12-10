@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; A Rex pane's scrollback in $EDITOR, for rexmux's copy mode and search
 ;; (Alt+Space e and Alt+Space s s), as Herdr's edit_scrollback opened it.
 ;; rexmux runs it in a floating layer over the pane:

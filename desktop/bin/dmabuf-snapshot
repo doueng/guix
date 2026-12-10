@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Print a snapshot of every dma-buf (debugfs dma_buf/bufinfo: size, exporter,
 ;; attached devices, each buffer's holders) and each DRM device's atomic
 ;; state (dri/*/state: which framebuffer each plane shows), both root-only.

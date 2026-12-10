@@ -131,9 +131,9 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>Run it</h2>
 <p>The harness now lives in the segel repo, in /home/engstrand/projects/segel/test/netem (T358), and <code>./check.sh</code> runs its self-test as a gate. <code>SEGEL_NETEM_CASES=40 ./check.sh</code> runs the long version.</p>
 <pre>cd ~/projects/segel/test/netem
-bb run.bb self-test                 # every property (2 cases) and every repro, about 1 min
-bb run.bb --cases 40 -k wayland     # one property, about 6 min
-bb run.bb repro repros/ipc-idle-lockout.json --times 3</pre>
+snabb run.bb self-test                 # every property (2 cases) and every repro, about 1 min
+snabb run.bb --cases 40 -k wayland     # one property, about 6 min
+snabb run.bb repro repros/ipc-idle-lockout.json --times 3</pre>
 <p>Properties: <code>smoke</code>, <code>wayland_clients_under_netem</code>, <code>ipc_under_netem</code>, <code>everything_under_netem</code>, <code>ipc_replies_arrive_whole</code>, <code>ipc_serves_with_idle_peers</code>, <code>ipc_burst_is_served</code>, <code>mass_disconnect_converges</code>, <code>no_growth_over_laps</code>. A failing case is written to /tmp/segel-netem-out as JSON for <code>repro</code>. <code>--backend kernel</code> needs a kernel with netem (guix-builder), and segel would have to be built there first. I only ran the backend itself there, against an echo server.</p>
 <p>Limits: the shaper models TCP's effect on the application, not packets. It doesn't model SYN loss (1 s per retry, which the kernel run shows), and real waypipe compresses and batches differently. Hegel's shrinking stalled on the timing-dependent cases (it stops after 300 s), so for those I narrowed the threshold with a direct sweep and say so above.</p>
 

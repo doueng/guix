@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; jobhunt's offline tests (T313): CV parsing, fit scores, the location and
 ;; title filters, each source's parser, dedupe, the brief and Notion's
 ;; property encoding. No network and no Notion token.

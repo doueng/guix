@@ -441,7 +441,7 @@
              (seq missing)
              (assoc :state :stale
                     :why (str (count missing) " repo file(s) have no link, such as " (first missing))
-                    :fix {:cmd "bb desktop/stow-home" :run [:stow]}))))))
+                    :fix {:cmd "snabb desktop/stow-home" :run [:stow]}))))))
 
 (defn runtime-row
   "The runtime dir, a tmpfs of a tenth of RAM that sockets and Flatpak's private

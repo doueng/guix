@@ -65,9 +65,9 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2>Run it</h2>
 <pre>bb desktop/build/segel/bombadil/run.bb --time 900
-bb desktop/build/segel/bombadil/run.bb --real ghostty,chrome
-bb desktop/build/segel/bombadil/run.bb --reproduce TRACE --seed N
-bb desktop/build/segel/bombadil/run.bb --shrink TRACE --seed N --time 900
+snabb desktop/build/segel/bombadil/run.bb --real ghostty,chrome
+snabb desktop/build/segel/bombadil/run.bb --reproduce TRACE --seed N
+snabb desktop/build/segel/bombadil/run.bb --shrink TRACE --seed N --time 900
 make verify ONLY='segel bombadil'</pre>
 <p>A failure prints the property, the screen, the last keys and the commands that replay or shrink it. Replays are deterministic enough: three out of three calibration replays reproduced the fullscreen bug. Shrinking works but runs at about two actions a second, so a 130-action trace needs well over 10 minutes. Runs stay on the laptop and are kept light: one headless segel at about 100 MB, plus Chrome only when you ask for it. They do not go to guix-builder, because they need the graphics stack and the flatpak.</p>
 <p>The netem and Hegel side (T314) lives in the segel repo, in test/netem. It shares the same isolation rules (scratch runtime dir, private sockets) but no code.</p>

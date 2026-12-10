@@ -70,7 +70,7 @@
                            "BRYGGA_LOG" (str root "/hub" n ".log") "BRYGGA_ECHO_FILE" (str root "/echo")
                            "BRYGGA_ORPHAN_AGE_MS" "0" "BRYGGA_PICK_CMD" "true"})
               :dir here :out (str root "/hub" n ".out") :err (str root "/hub" n ".out")}
-             (str (fs/which "bb")) "-Xmx64m" "windows"))
+             (str (fs/which "snabb")) "-Xmx64m" "windows"))
 
 (defn- echoes [root] (try (slurp (str root "/echo")) (catch Exception _ "")))
 

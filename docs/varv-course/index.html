@@ -247,7 +247,7 @@ round n
 <div class='try'>
 <p><strong>Try it.</strong> Run the session tests. They drive <code>prompt!</code> through scripted replies:</p>
 <pre><code>cd desktop/build/varv
-bb -cp src:test -e &quot;(require 'varv.session-test) (clojure.test/run-tests 'varv.session-test)&quot;</code></pre>
+snabb -cp src:test -e &quot;(require 'varv.session-test) (clojure.test/run-tests 'varv.session-test)&quot;</code></pre>
 <p>Then open <code>test/varv/session_test.clj</code> and read <code>definitions-survive-across-turns</code>. It is the shortest complete example of a turn.</p>
 </div>
 
@@ -295,7 +295,7 @@ bb -cp src:test -e &quot;(require 'varv.session-test) (clojure.test/run-tests 'v
 </div>
 
 <h3>Starting it</h3>
-<p><code>repl/start!</code> launches <code>bb -e</code> with a short bootstrap program. The bootstrap starts babashka's nREPL server on a free port, writes the port into the file named by <code>VARV_PORT_FILE</code>, and then waits forever. varv polls that file, opens a socket, and starts a reader thread. The process's output goes to <code>repl.log</code>.</p>
+<p><code>repl/start!</code> launches <code>snabb -e</code> with a short bootstrap program. The bootstrap starts snabb's nREPL server on a free port, writes the port into the file named by <code>VARV_PORT_FILE</code>, and then waits forever. varv polls that file, opens a socket, and starts a reader thread. The process's output goes to <code>repl.log</code>.</p>
 <p>Then varv clones two sessions from the server:</p>
 <ul>
   <li>The <strong>user session</strong> runs the model's code. Its <code>*ns*</code> and its definitions belong to the model.</li>
@@ -312,7 +312,7 @@ bb -cp src:test -e &quot;(require 'varv.session-test) (clojure.test/run-tests 'v
 <div class='try'>
 <p><strong>Try it.</strong> Start a REPL by hand and talk to it through varv's own functions, without a model. This writes only a scratch directory under <code>/tmp</code>:</p>
 <pre><code>cd desktop/build/varv
-bb -cp src -e &quot;(require '[varv.repl :as r])
+snabb -cp src -e &quot;(require '[varv.repl :as r])
 (def c (r/start! {:dir &quot;/tmp/varv-course-repl&quot; :cwd &quot;.&quot;}))
 (prn (r/eval! c &quot;(def x 41) (inc x)&quot; 5000))
 (prn (r/eval! c &quot;x&quot; 5000))
@@ -397,7 +397,7 @@ grep -n 'expand-prompt' ~/.config/varv/init.clj test/varv/session_test.clj</code
 <div class='try'>
 <p><strong>Try it.</strong> The retry and stream tests use stubbed HTTP responses, so they run offline:</p>
 <pre><code>cd desktop/build/varv
-bb -cp src:test -e &quot;(require 'varv.llm-test) (clojure.test/run-tests 'varv.llm-test)&quot;</code></pre>
+snabb -cp src:test -e &quot;(require 'varv.llm-test) (clojure.test/run-tests 'varv.llm-test)&quot;</code></pre>
 <p>Read <code>rate-limits-and-server-errors-are-retried</code>, and note what the test does not cover: the decision log says no live 429 was observed.</p>
 </div>
 
@@ -459,7 +459,7 @@ Claude Code  --MCP tools/call-->  mcp.clj (bb -m varv.mcp)
 <div class='try'>
 <p><strong>Try it.</strong> The Claude adapter is tested against a fake CLI, <code>test/fake-claude.clj</code>, so the tests need no subscription. Run them:</p>
 <pre><code>cd desktop/build/varv
-bb -cp src:test -e &quot;(require 'varv.claude-test) (clojure.test/run-tests 'varv.claude-test)&quot;</code></pre>
+snabb -cp src:test -e &quot;(require 'varv.claude-test) (clojure.test/run-tests 'varv.claude-test)&quot;</code></pre>
 </div>
 
 <details><summary>Check yourself</summary>
@@ -485,7 +485,7 @@ bb -cp src:test -e &quot;(require 'varv.claude-test) (clojure.test/run-tests 'va
 <div class='try'>
 <p><strong>Try it.</strong> Follow a link without a model:</p>
 <pre><code>cd desktop/build/varv
-bb -cp src -e &quot;(require '[varv.transcript :as t] '[babashka.fs :as fs])
+snabb -cp src -e &quot;(require '[varv.transcript :as t] '[babashka.fs :as fs])
 (def root (str (fs/create-temp-dir)))
 (def old (str (fs/path root &quot;old&quot;)))
 (fs/create-dirs old)
@@ -562,7 +562,7 @@ printf '%s\n' '{&quot;id&quot;:1,&quot;method&quot;:&quot;initialize&quot;,&quot
 <div class='try'>
 <p><strong>Try it.</strong> Check which provider keys varv can see, without printing them:</p>
 <pre><code>cd desktop/build/varv
-bb -cp src -e &quot;(require '[varv.auth :as a]) (prn (boolean (a/api-key &quot;OPENROUTER_API_KEY&quot; &quot;openrouter&quot;)))&quot;</code></pre>
+snabb -cp src -e &quot;(require '[varv.auth :as a]) (prn (boolean (a/api-key &quot;OPENROUTER_API_KEY&quot; &quot;openrouter&quot;)))&quot;</code></pre>
 <p>The output is <code>true</code> or <code>false</code>. The key itself is never printed.</p>
 </div>
 
@@ -579,10 +579,10 @@ bb -cp src -e &quot;(require '[varv.auth :as a]) (prn (boolean (a/api-key &quot;
 <h3>Layers</h3>
 <table>
 <tr><th>Layer</th><th>Command</th><th>What it proves</th></tr>
-<tr><td>Unit and integration, offline</td><td><code>bb test</code></td><td>Sessions, streaming, the ACP process, the Claude adapter, MCP, env examples and eval code.</td></tr>
-<tr><td>Emacs, batch</td><td><code>bb test:emacs</code></td><td>The composer, history, cancellation and the nREPL endpoint, through Doom's agent-shell config in <code>emacs --batch</code>.</td></tr>
-<tr><td>Doom, in a terminal</td><td><code>bb test:doom</code></td><td>Cold Doom startup and the Ctrl-N send path, in a real PTY. The launcher variant also tests <code>emacs-varv</code>.</td></tr>
-<tr><td>Live model</td><td><code>bb try MODEL PROMPT...</code></td><td>Real prompts through agent-shell, printing the buffer. This spends quota.</td></tr>
+<tr><td>Unit and integration, offline</td><td><code>snabb test</code></td><td>Sessions, streaming, the ACP process, the Claude adapter, MCP, env examples and eval code.</td></tr>
+<tr><td>Emacs, batch</td><td><code>snabb test:emacs</code></td><td>The composer, history, cancellation and the nREPL endpoint, through Doom's agent-shell config in <code>emacs --batch</code>.</td></tr>
+<tr><td>Doom, in a terminal</td><td><code>snabb test:doom</code></td><td>Cold Doom startup and the Ctrl-N send path, in a real PTY. The launcher variant also tests <code>emacs-varv</code>.</td></tr>
+<tr><td>Live model</td><td><code>snabb try MODEL PROMPT...</code></td><td>Real prompts through agent-shell, printing the buffer. This spends quota.</td></tr>
 </table>
 
 <h3>Test files and what they cover</h3>
@@ -608,11 +608,11 @@ bb -cp src -e &quot;(require '[varv.auth :as a]) (prn (boolean (a/api-key &quot;
 <div class='try'>
 <p><strong>Try it.</strong> Run the whole offline suite, the same command the repository uses:</p>
 <pre><code>cd desktop/build/varv
-bb test</code></pre>
+snabb test</code></pre>
 </div>
 
 <details><summary>Check yourself</summary>
-<p>Why does <code>bb test</code> not exercise a real Claude subscription? <em>Answer:</em> the test suite must run offline and without quota, so the Claude adapter is tested against a fake CLI. Live behavior is checked separately with <code>bb try</code>, and the decision log lists the live system-prompt restart as still unverified.</p>
+<p>Why does <code>snabb test</code> not exercise a real Claude subscription? <em>Answer:</em> the test suite must run offline and without quota, so the Claude adapter is tested against a fake CLI. Live behavior is checked separately with <code>snabb try</code>, and the decision log lists the live system-prompt restart as still unverified.</p>
 </details>
 
 <h2 id='evals' class='lesson'>13. Evaluation from traces</h2>
@@ -635,7 +635,7 @@ bb test</code></pre>
 <tr><td><code>error-streak</code></td><td>Three or more failed evaluations ran in a row.</td></tr>
 <tr><td><code>no-final-answer</code></td><td>A turn ended without assistant text after its last tool call.</td></tr>
 </table>
-<p>A cohort is one comparison run and profile, or one day of real conversations. <code>bb eval:lint</code> counts, for each cohort, how many traces hit each assertion. That is how a change can be shown to make a failure rarer. The signature prompt change is the worked example: the root-blind glob hit 10 of 12 first-iteration traces, and none of the final ones. <span class='pill'>decisions.tsv, 2026-10-18 eval-traces</span></p>
+<p>A cohort is one comparison run and profile, or one day of real conversations. <code>snabb eval:lint</code> counts, for each cohort, how many traces hit each assertion. That is how a change can be shown to make a failure rarer. The signature prompt change is the worked example: the root-blind glob hit 10 of 12 first-iteration traces, and none of the final ones. <span class='pill'>decisions.tsv, 2026-10-18 eval-traces</span></p>
 
 <h3>Labels and a judge</h3>
 <p>Labels are binary, good or bad, and each carries a critique. They are appended to one file, so the history is never rewritten. An LLM judge reads a trace without the grader's verdict, using <code>eval/judge.md</code> as its system prompt. Its labeler name includes a hash of <code>judge.md</code>, so an edited prompt starts a new labeler and old verdicts remain comparable.</p>
@@ -648,8 +648,8 @@ bb test</code></pre>
 <div class='try'>
 <p><strong>Try it.</strong> Run the lint over the archived traces. It makes no model calls:</p>
 <pre><code>cd desktop/build/varv
-bb eval:lint</code></pre>
-<p>Pick one cohort in the output, then render one of its traces with <code>bb eval:show DIR</code>.</p>
+snabb eval:lint</code></pre>
+<p>Pick one cohort in the output, then render one of its traces with <code>snabb eval:show DIR</code>.</p>
 </div>
 
 <details><summary>Check yourself</summary>
@@ -724,7 +724,7 @@ bb eval:lint</code></pre>
   <li><strong>Reject unknown manifest keys.</strong> Extend <code>repl/validate</code> so an unknown key produces a problem line. Write a test in <code>env_test.clj</code> that fails before your change and passes after it. Consider whether the fallback text should name the valid keys.</li>
   <li><strong>Add a built-in command.</strong> Add <code>/tokens</code> to <code>session/commands</code>, which reports the input tokens of the last request from <code>:last-input</code>. Test it the way <code>session_test.clj</code> tests the other commands.</li>
   <li><strong>Walk the chain.</strong> Using <code>transcript/continuation</code>, build three linked conversations in a temp directory and confirm that resuming the first lands on the third. Then explain what happens if a <code>continued-in</code> file names a directory with no messages.</li>
-  <li><strong>Add an assertion.</strong> Follow the README's instructions to add an assertion to <code>traces.clj</code> for a failure you have seen in a trace. Add a test in <code>eval_test.clj</code> that builds a conversation with the failure, then run <code>bb eval:lint</code> over it.</li>
+  <li><strong>Add an assertion.</strong> Follow the README's instructions to add an assertion to <code>traces.clj</code> for a failure you have seen in a trace. Add a test in <code>eval_test.clj</code> that builds a conversation with the failure, then run <code>snabb eval:lint</code> over it.</li>
   <li><strong>Settle a question.</strong> Verify or refute the observation about joined text blocks. Write the test that shows the difference between display and storage, and propose the change that makes them agree.</li>
 </ol>
 
@@ -756,5 +756,3 @@ bb eval:lint</code></pre>
 </main>
 </body>
 </html>
-
-

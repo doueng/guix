@@ -102,7 +102,7 @@ Pss:    71016 kB</code></pre>
 <h2>3. A bb process is a shared program plus a private heap</h2>
 <p>All varv processes run the same bb program. Linux loads its pages once and shares them, so the 58 to 64 MB of program each one touches is paid once. What a bb process adds is mostly its <b>heap</b>: the memory for the objects it makes.<span class=sn></span><span class=sidenote>From /proc/PID/smaps: in super serve the bb file maps 58 MB, of which 4.5 MB is private; the anonymous heap is 35 MB, all private.</span></p>
 <table><tr><th>idle process, one each</th><th class=r>private MB</th></tr>
-<tr><td>bare <code>bb -e '(Thread/sleep …)'</code></td><td class=r>19</td></tr>
+<tr><td>bare <code>snabb -e '(Thread/sleep …)'</code></td><td class=r>19</td></tr>
 <tr><td>bb with varv.mcp loaded</td><td class=r>48</td></tr>
 <tr><td>bb with varv.main loaded (what acp loads)</td><td class=r>70</td></tr></table>
 <p>Loading varv's code alone costs 30 to 50 MB of heap, though the code itself is small.</p>
@@ -112,7 +112,7 @@ Pss:    71016 kB</code></pre>
 <section id=s4>
 <h2>4. The heap keeps what it once used</h2>
 <p>bb may grow its heap to 13 GB on this machine.<span class=sn></span><span class=sidenote><code>(.maxMemory (Runtime/getRuntime))</code> returned 13,141,278,720 in my REPL.</span> With that much room it collects rarely, and it hands little back. Reading code leaves garbage behind, which is why loading varv costs 50 MB. One big evaluation leaves more:</p>
-<pre><code>bb spike-repl.bb none   # a REPL like a Worker's, then one eval holding 60 MB</code></pre>
+<pre><code>snabb spike-repl.bb none   # a REPL like a Worker's, then one eval holding 60 MB</code></pre>
 <pre class=out><code>after init.clj        83 MB private
 after 20 normal evals 112 MB
 after the 60 MB eval  357 MB, and it stays there</code></pre>

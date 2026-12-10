@@ -31,7 +31,7 @@
             (symlink #$(file-append snabb "/bin/snabb") (string-append bin "/snabb"))
             (symlink #$(file-append snabb "/bin/snabb") (string-append bin "/fbb"))))))
     (supported-systems '("aarch64-linux"))
-    (synopsis "bb that is snabb")
+    (synopsis "The bb command, as snabb")
     (description "snabb-bb installs snabb as bb, the profile's only Clojure
 scripting runtime.")
     (home-page "file:///home/engstrand/guix/desktop/build/snabb")

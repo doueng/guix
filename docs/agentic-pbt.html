@@ -129,7 +129,7 @@ Location: riddley/compiler.clj:2:3</code></pre>
 <p>The connection code is short. A few hundred random inputs run nearly all of its arms. Its bugs live in <i>orders</i>: a close that arrives before the connect it belongs to, an answer that comes after a newer attempt.</p>
 <p>So each property also has an <b>observer</b>, written by a person. It turns one input into a list of steps, each a coarse <b>state</b> and the action that led to it. From those the harness counts distinct states, <b>transitions</b> (state, action, next state), runs of three actions in a row, and whole histories. The observer also names <b>labels</b>, paths that matter, such as a stale connected answer being closed:</p>
 <pre><code>cd /home/engstrand/guix/desktop/build/pbt
-bb measure brygga-connect-mbt</code></pre>
+snabb measure brygga-connect-mbt</code></pre>
 <pre class=out><code>brygga-connect-mbt  450 trials in 183 ms (seeds [1 2 3])
 coverage  28 of 34 sites (82.4%)  brygga.model 28/34
 behaviour states 57  actions 12  transitions 209
@@ -165,7 +165,7 @@ never reached (6):
 <section id=s7>
 <h2>7. Who may change what: the guard</h2>
 <p>An agent told to make numbers rise could instead make the rule weaker. So the two live in different files. Generators sit in <code>test/&lt;ns&gt;/gens/*.clj</code>; properties and observers stay in the test file. <code>suites.edn</code> lists, for each suite, the one generator file an agent may edit.</p>
-<p>Two checks hold the line. <code>bb try</code> refuses a change that touched any other file, or whose property files differ from the last kept round. <code>make lint</code> runs <code>bb guard</code>, which refuses a generator file that asserts anything and a property file that builds generators. Here an agent edits a property:</p>
+<p>Two checks hold the line. <code>snabb try</code> refuses a change that touched any other file, or whose property files differ from the last kept round. <code>make lint</code> runs <code>snabb guard</code>, which refuses a generator file that asserts anything and a property file that builds generators. Here an agent edits a property:</p>
 <pre class=out><code>:verdict :rejected
 :reason "guard: [[:outside-allowlist
   \"…/brygga/test/brygga/connection_test.clj\"]
@@ -176,7 +176,7 @@ never reached (6):
 
 <section id=s8>
 <h2>8. The judge: same seeds, same inputs, a written rule</h2>
-<p>Each suite has a fixed <b>budget</b>: three seeds and 150 inputs each. The harness draws input <i>i</i> of seed <i>s</i> from a random source made from those two numbers, so a run is a pure function of the generator. <code>bb try</code> loads the last kept generator, measures it, loads the new one, and measures it on the same code and seeds.</p>
+<p>Each suite has a fixed <b>budget</b>: three seeds and 150 inputs each. The harness draws input <i>i</i> of seed <i>s</i> from a random source made from those two numbers, so a run is a pure function of the generator. <code>snabb try</code> loads the last kept generator, measures it, loads the new one, and measures it on the same code and seeds.</p>
 <p>A change is kept when coverage or transitions rise, or a new failure appears. It must not lower coverage, transitions or three-action runs. It must not lose a label the old generator reached. And the faster of two timed runs must stay within 1.25 times the old time plus 20 ms. Every verdict, kept or not, goes in the <b>ledger</b>, <code>ledger/&lt;suite&gt;.edn</code>, with the kept generator's source beside it.</p>
 <p class=so><b>So:</b> a generator change is kept only if a rule anyone can read says it explores more for the same cost.</p>
 </section>
@@ -221,7 +221,7 @@ never reached (6):
 <line x1=345 y1=18 x2=345 y2=146 stroke='#33302e'/><line x1=345 y1=146 x2=312 y2=146 stroke='#33302e' marker-end='url(#ah2)'/>
 <text x=254 y=150 font-size=14 fill='#990f3d'>equal?</text>
 </svg></figure>
-<pre><code>bb mbt brygga-connect-mbt --traces 200 --seed 11</code></pre>
+<pre><code>snabb mbt brygga-connect-mbt --traces 200 --seed 11</code></pre>
 <pre class=out><code>brygga-connect-mbt: 200 Quint traces,
 3865 steps replayed on the real code</code></pre>
 <p>No step differed. To check that it could, a test breaks <code>connect-failed</code> on purpose; replay then differs in 18 of 30 traces. The same action names also drive generated sequences, with the spec's invariants checked after each step.</p>
@@ -278,6 +278,6 @@ never reached (6):
 <text x=4 y=204 font-size=14>real code: brygga.model, varv.super.model</text>
 <text x=4 y=232 font-size=12 fill='#66605c'>the ledger, regressions/ and bb guard keep it honest</text>
 </svg></figure>
-<p>In this repo: <code>cd /home/engstrand/guix/desktop/build/pbt</code>, then <code>bb list</code>, <code>bb measure</code>, <code>bb try</code>, <code>bb ledger</code> and <code>bb mbt</code>. Agents follow the agentic-pbt skill.</p>
+<p>In this repo: <code>cd /home/engstrand/guix/desktop/build/pbt</code>, then <code>snabb list</code>, <code>snabb measure</code>, <code>snabb try</code>, <code>snabb ledger</code> and <code>snabb mbt</code>. Agents follow the agentic-pbt skill.</p>
 </section>
 </article></body></html>

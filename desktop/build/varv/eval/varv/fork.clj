@@ -133,7 +133,7 @@ exec \"$@\"")
         env (cond-> (dissoc (into {} (System/getenv)) "VARV_SUPER_TOKEN" "VARV_ROLE")
               super? (assoc "VARV_SUPER_TOKEN" "fork-replay"))]
     (p/shell {:dir repo :env env :out :string :err :string}
-             "bb" "--config" (System/getProperty "babashka.config") "-e"
+             "snabb" "--config" (System/getProperty "babashka.config") "-e"
              (str "(load-file " (pr-str (str (fs/absolutize init))) ") (spit " (pr-str out)
                   " (pr-str (select-keys (varv.env/manifest) [:system :tool-description])))"))
     (merge {:tool-description (:tool-description repl/defaults)} (edn/read-string (slurp out)))))

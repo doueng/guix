@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; rex-sandbox end to end (T356): run starts a throwaway Rex server, the command
 ;; drives its pane with rexctl, and the server and its directory are gone after;
 ;; stop refuses anything it did not start, such as the person's socket.
@@ -17,7 +17,7 @@
        "      w (p/sh \"" rexctl "\" \"wait\" pane \"--prompt\" \"--timeout\" \"5000\")"
        "      x (json/parse-string (:out (p/sh \"" rexctl "\" \"exec\" \"--tab\" \"--\" \"sh\" \"-c\" \"exit 3\")) true)]"
        "  (System/exit (if (and (re-find #\"sandbox-42\" (:output r)) (zero? (:exit w)) (= 3 (:exit x))) 0 1)))"))
-(def r (p/sh sandbox "run" "--" "bb" "-e" inner))
+(def r (p/sh sandbox "run" "--" "snabb" "-e" inner))
 (check "run drives the sandbox pane with rexctl and exits 0" (zero? (:exit r)))
 (check "run leaves no sandbox behind" (= before (set (map str (fs/glob (fs/temp-dir) "rex-sandbox-*")))))
 (let [live (str "unix://" (System/getenv "XDG_RUNTIME_DIR") "/rex/rex.sock")

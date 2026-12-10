@@ -49,11 +49,11 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <p>Remove kanata and ydotool only when all of these hold over seven days:</p>
 <ul>
 <li><code>obs trace --name roder.soak --since 7d</code> has no <code>error</code> status: no key held while idle 3 s, no layer left on, no dropped events, keyboard grabbed.</li>
-<li><code>bb desktop/build/roder/live.bb status</code> shows no watchdog line or restart in roder's log that a test did not cause.</li>
+<li><code>snabb desktop/build/roder/live.bb status</code> shows no watchdog line or restart in roder's log that a test did not cause.</li>
 <li>roder's own real-use latency (<code>roder state</code>: lat_p99_us) stays under 200 µs.</li>
 <li>You never needed <code>live.bb rollback</code> or the escape chord for a real problem.</li>
 </ul>
-<p>Run the soak during real use with <code>bb desktop/build/roder/live.bb soak 240</code>. Each run checks four hours.</p>
+<p>Run the soak during real use with <code>snabb desktop/build/roder/live.bb soak 240</code>. Each run checks four hours.</p>
 
 <h2>The removal, one commit</h2>
 <ol>
@@ -67,7 +67,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2>Rollback</h2>
 <ul>
-<li>Before the removal: <code>bb desktop/build/roder/live.bb rollback</code>, which needs no password. To keep kanata across reboots, set <code>%remapper</code> to <code>'kanata</code> and make switch.</li>
+<li>Before the removal: <code>snabb desktop/build/roder/live.bb rollback</code>, which needs no password. To keep kanata across reboots, set <code>%remapper</code> to <code>'kanata</code> and make switch.</li>
 <li>After the removal: <code>sudo guix system roll-back</code> brings the previous generation with kanata and ydotoold, then <code>sudo herd stop roder; sudo herd start kanata; sudo herd start ydotoold</code>. For good, <code>jj revert</code> the removal commit and make switch.</li>
 <li>At any time, keyboard trouble: Left Ctrl+Space+Escape lets go of the keyboard; a crash or hang lets go by itself.</li>
 </ul>

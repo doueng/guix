@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; The keyboard's chords through `roder sim` with remap.edn: each case's key
 ;; events, 10 ms apart, must come out as written (T259). The cases began as
 ;; kanata.kbd's chord tests.

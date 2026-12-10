@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; make status's staleness rules (desktop/lib/stale.clj) on made-up facts, and its
 ;; collector (desktop/lib/stale/collect.clj) on a made-up /proc, profiles and herd.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.string :as str])
@@ -30,7 +30,7 @@
         (update :procs conj {:pid pid :start-ms start :argv [(str exe "/bin/x")] :exe (str exe "/bin/x") :files (or files {})}))))
 
 (def varv-edn "/r/desktop/build/varv/bb.edn")
-(defn varv-proc [pid ppid & args] {:pid pid :ppid ppid :start-ms 1000 :exe (str new-bb "/bin/bb") :files {} :argv (into ["bb" "--config" varv-edn] args)})
+(defn varv-proc [pid ppid & args] {:pid pid :ppid ppid :start-ms 1000 :exe (str new-bb "/bin/snabb") :files {} :argv (into ["snabb" "--config" varv-edn] args)})
 
 (defn varv-facts
   "A super-agent: the controller under Shepherd, the Router and Worker W9 in the
@@ -39,7 +39,7 @@
   process started at 1000."
   [changed]
   (-> base
-      (update :services conj {:scope :home :name "varv-super" :pid 200 :command "bb varv super serve"})
+      (update :services conj {:scope :home :name "varv-super" :pid 200 :command "snabb varv super serve"})
       (assoc :procs [{:pid 150 :ppid 1 :argv ["/gnu/bin/guile" "--no-auto-compile" "/gnu/bin/shepherd" "--config" "c.scm"] :start-ms 10}
                      {:pid 250 :ppid 150 :argv ["session-host"] :start-ms 10}
                      (varv-proc 200 150 "-m" "varv.main" "super" "serve")
@@ -348,8 +348,8 @@
       (and (stale? r) (not (auto? r)) (str/includes? (get-in r [:fix :cmd]) "pop-out") (not (stale? fresh))))]
    ["varv-host, Tern's session host, is never restarted by refresh: neither for a new bb nor for changed varv code"
     (let [f (-> (varv-facts {"acp.clj" 2000})
-                (update :services conj {:scope :home :name "varv-host" :pid 600 :command (str old-bb "/bin/bb")})
-                (update :procs conj (assoc (varv-proc 600 150 "-m" "varv.main" "super" "host") :exe (str old-bb "/bin/bb")))
+                (update :services conj {:scope :home :name "varv-host" :pid 600 :command (str old-bb "/bin/snabb")})
+                (update :procs conj (assoc (varv-proc 600 150 "-m" "varv.main" "super" "host") :exe (str old-bb "/bin/snabb")))
                 (assoc-in [:varv :loads :host] #{"acp.clj" "bb.edn"}))
           r (row f "varv:host")]
       (and (stale? r) (not (auto? r)) (nil? (row f "home:varv-host"))))]])
@@ -369,9 +369,9 @@
 (put! (str fake "/home/me/.config/sway/old") "")
 (put! (str repo "/desktop/bin/view") "")
 (fs/set-last-modified-time (str repo "/desktop/bin/view") (java.nio.file.attribute.FileTime/fromMillis 1000500))
-(proc! 41 ["bb" "/repo/desktop/bin/ext-reload" "serve"] 100 (str new-bb "/bin/bb"))
-(proc! 42 ["bb" "/repo/desktop/bin/view" "serve"] 100 (str new-bb "/bin/bb"))
-(proc! 43 [(str old-bb "/bin/bb") "--version"] 100 (str old-bb "/bin/bb"))
+(proc! 41 ["snabb" "/repo/desktop/bin/ext-reload" "serve"] 100 (str new-bb "/bin/snabb"))
+(proc! 42 ["snabb" "/repo/desktop/bin/view" "serve"] 100 (str new-bb "/bin/snabb"))
+(proc! 43 [(str old-bb "/bin/snabb") "--version"] 100 (str old-bb "/bin/snabb"))
 (proc! 44 [] 1 "/nonexistent")
 (put! (str fake "/home/me/.config/ghostty/config") "font-size = 9\n")
 (put! (str fake "/home/me/.config/rex.ghostty") "shell-integration = none\n")
@@ -393,7 +393,7 @@
 (put! (str repo "/desktop/build/varv/src/varv/mcp.clj") "(ns varv.mcp)")
 (put! (str repo "/desktop/build/varv/src/varv/heavy.clj") "(ns varv.heavy)\n(defn command [c] c)")
 (put! (str repo "/desktop/configs/varv/init.clj") "(ns varv.env (:require [varv.mcp]))\n(require '[clojure.string :as str]\n         [varv.lazy :as lazy])\n(def run (requiring-resolve 'varv.heavy/command))")
-(proc! 49 ["bb" "--config" (str repo "/desktop/build/varv/bb.edn") "-e" "(require '[babashka.nrepl.server :as srv])"] 100 (str new-bb "/bin/bb"))
+(proc! 49 ["snabb" "--config" (str repo "/desktop/build/varv/bb.edn") "-e" "(require '[babashka.nrepl.server :as srv])"] 100 (str new-bb "/bin/snabb"))
 (put! (str fake "/proc/49/environ") "HOME=/home/me\u0000VARV_PORT_FILE=/home/me/.local/share/varv/conversations/router/repl.port\u0000")
 (put! (str fake "/proc/49/status") "Name:\tbb\nPPid:\t46\n")
 (put! (str fake "/super/restart-router") "{:by \"make refresh\"}")
@@ -478,7 +478,7 @@
             v (collect/varv ctx [])]
         (fs/delete link)
         (and (= checkout found)
-             (= :controller (stale/varv-role ["bb" "-Xmx128m" "--config" (str checkout "/bb.edn") "-m" "varv.main" "super" "serve"]))
+             (= :controller (stale/varv-role ["snabb" "-Xmx128m" "--config" (str checkout "/bb.edn") "-m" "varv.main" "super" "serve"]))
              (contains? (:src v) (str checkout "/src/varv/main.clj"))
              (= #{(str checkout "/src/varv/main.clj") (str checkout "/bb.edn")} (:controller (:loads v))))))]])
 

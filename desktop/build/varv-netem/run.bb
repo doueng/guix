@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; varv super under netem, driven by Hegel properties. See README.md.
 ;;   bb run.bb [--cases N] [-k EXPR] [--out DIR]
 ;;   bb run.bb repro CASE.json [--times N] [--keep]

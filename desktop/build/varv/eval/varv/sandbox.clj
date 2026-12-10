@@ -58,7 +58,7 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
 (defn- replay-dir [home] (str home "/.local/share/varv-replay"))
 
 (defn- shim [cmd pred]
-  (str "#!/usr/bin/env bb
+  (str "#!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[cheshire.core :as json] '[clojure.string :as str])
 (let [args (vec *command-line-args*)
       dir (str (System/getProperty \"user.home\") \"/.local/share/varv-replay\")]
@@ -177,7 +177,7 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                 (assoc "PATH" (str (str/replace bin up home) ":" (System/getenv "PATH"))))
         proc (apply p/process {:out :string :err :string :env env}
                  (argv {:scratch scratch :home home}
-                       ["bb" "--config" (System/getProperty "babashka.config") "-e"
+                       ["snabb" "--config" (System/getProperty "babashka.config") "-e"
                         (str "(require 'varv.sandbox) (varv.sandbox/drive! " (pr-str (assoc spec :out out)) ")")]))
         r (deref proc (or timeout-ms (* 30 60 1000)) nil)
         _ (when-not r (p/destroy-tree proc) @proc)

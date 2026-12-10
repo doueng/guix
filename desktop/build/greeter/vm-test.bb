@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; The greeter in a VM (T370): the real greetd, PAM, elogind and segel --greeter
 ;; on virtio-gpu, under qemu TCG on guix-builder, never the live login.
 ;; Builds the image from vm.scm here (no offload) unless one is given.

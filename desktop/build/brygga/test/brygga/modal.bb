@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; A modal program for brygga's Bombadil cursor spec (T223,
 ;; test/bombadil/cursor.ts): i is insert mode (no cursor), Escape normal mode
 ;; (an underscore), a enters the alternate screen with a bar cursor, as an

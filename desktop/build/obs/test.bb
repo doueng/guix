@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; obs (desktop/bin/obs, desktop/lib/obs): labels, a sample of a made-up /proc
 ;; and /sys, the store's answers, spans, logs and traces, then the CLI on a
 ;; scratch store against this machine.
@@ -19,7 +19,7 @@
   (put! (str "m/proc/" pid "/stat") (str pid " (" comm ") S 1 0 0 0 0 0 0 0 0 0 " ticks " 0 0 0 0 0 0 0 500 0"))
   (put! (str "m/proc/" pid "/statm") (str "100 " rss-pages " 0 0 0 0 0"))
   (when pss-kb (put! (str "m/proc/" pid "/smaps_rollup") (str "Rss: " (* 16 rss-pages) " kB\nPss: " pss-kb " kB\nSwap: 0 kB\n"))))
-(proc! 10 ["bb" "--config" "/r/desktop/build/varv/bb.edn" "-m" "varv.main" "acp" "--id" "super-W7"] "bb" 100 4000 50000)
+(proc! 10 ["snabb" "--config" "/r/desktop/build/varv/bb.edn" "-m" "varv.main" "acp" "--id" "super-W7"] "snabb" 100 4000 50000)
 (proc! 11 ["/app/extra/chrome --type=zygote --x"] "chrome" 300 3000 nil)
 (proc! 12 ["tiny"] "tiny (x) y" 0 10 100)
 (put! "m/proc/self/status" "VmRSS:\t1600 kB\n")
@@ -75,7 +75,7 @@
 (def kdb (store/open! (str tmp "/kills.db")))
 (store/write! kdb {:host {:at 1796421000000 :mem-avail-kb 1024000 :swap-used-kb 6144000}
                    :procs [{:at 1796421000000 :pid 77 :start 1 :label "varv super serve" :rss-kb 600000 :pss-kb 512000 :swap-kb 0
-                            :cmd "bb -Xmx128m -m varv.main super serve"}]})
+                            :cmd "snabb -Xmx128m -m varv.main super serve"}]})
 (put! "kills.log" "2026-12-04T21:51:00+0000 pid=77 uid=1000 name=bb\n2026-12-04T21:51:01+0000 pid=78 uid=1000 name=java\ngarbage\n")
 (def ks (inc/kills (str tmp "/kills.log") 0 kdb))
 (store/close! kdb)
@@ -109,17 +109,17 @@
 
 (def results
   [["varv's processes are named by role and session, Chrome's by type, ld.so-wrapped programs by argv0"
-    (= ["varv acp W330" "varv sandbox" "varv mcp" "varv super serve" "chrome renderer" "chrome gpu" "claude-code" "emacs varv-super" "[kworker/0]" "bb stale"]
-       [(proc/label ["bb" "--config" "/g/desktop/bin/../build/varv/bb.edn" "-m" "varv.main" "acp" "--id" "super-W330"] "bb")
-        (proc/label ["bb" "--config" "/g/desktop/build/varv/bb.edn" "-e" "(require '[babashka.nrepl.server :as srv])"] "bb")
-        (proc/label ["bb" "--config" "/g/desktop/build/varv/bb.edn" "-m" "varv.mcp"] "bb")
-        (proc/label ["bb" "--config" "/g/build/varv/bb.edn" "-m" "varv.main" "super" "serve"] "bb")
+    (= ["varv acp W330" "varv sandbox" "varv mcp" "varv super serve" "chrome renderer" "chrome gpu" "claude-code" "emacs varv-super" "[kworker/0]" "snabb stale"]
+       [(proc/label ["snabb" "--config" "/g/desktop/bin/../build/varv/bb.edn" "-m" "varv.main" "acp" "--id" "super-W330"] "snabb")
+        (proc/label ["snabb" "--config" "/g/desktop/build/varv/bb.edn" "-e" "(require '[babashka.nrepl.server :as srv])"] "snabb")
+        (proc/label ["snabb" "--config" "/g/desktop/build/varv/bb.edn" "-m" "varv.mcp"] "snabb")
+        (proc/label ["snabb" "--config" "/g/build/varv/bb.edn" "-m" "varv.main" "super" "serve"] "snabb")
         (proc/label ["/app/extra/chrome --type=zygote --no-zygote-sandbox"] "chrome")
         (proc/label ["/app/extra/chrome" "--type=gpu-process"] "chrome")
         (proc/label ["/p/lib/ld-linux-aarch64.so.1" "--argv0" "/n/@anthropic-ai/claude-agent-sdk-linux-arm64/claude" "/n/claude" "-p"] "ld-linux")
         (proc/label ["/p/bin/.emacs-31.1-real" "--fg-daemon=varv-super"] "emacs")
         (proc/label [] "kworker/0")
-        (proc/label ["bb" "/home/me/.local/bin/stale" "--all"] "bb")])]
+        (proc/label ["snabb" "/home/me/.local/bin/stale" "--all"] "snabb")])]
    ["a comm with spaces and parentheses does not shift the stat fields"
     (= {:comm "tiny (x) y" :ppid 1 :ticks 0 :start 500} (proc/stat (slurp (str tmp "/m/proc/12/stat"))))]
    ["the first sample has no CPU figures; the next reports CPU over the interval"
@@ -187,7 +187,7 @@
     (let [cdb (store/open! (str tmp "/cmd.db"))]
       (store/write! cdb s1)
       (store/write! cdb s2)
-      (and (= ["bb --config /r/desktop/build/varv/bb.edn -m varv.main acp --id super-W7"]
+      (and (= ["snabb --config /r/desktop/build/varv/bb.edn -m varv.main acp --id super-W7"]
               (map :argv (store/cmds cdb 0 {:label "varv acp W7"})))
            (= 2 (count (store/q cdb "select * from cmd"))) "one row per process, not per sample"
            (= [10] (map :pid (store/cmds cdb 0 {:pid 10})))))]
@@ -240,7 +240,7 @@
          (= {:label "varv super serve" :pss-mb 500 :host-avail-mb 1000 :host-swap-mb 6000}
             (select-keys (first ks) [:label :pss-mb :host-avail-mb :host-swap-mb]))
          (nil? (:label (second ks)))
-         (= "bb -Xmx128m -m varv.main super serve" (:cmd (first ks))) "and the command line, to tell which bb"
+         (= "snabb -Xmx128m -m varv.main super serve" (:cmd (first ks))) "and the command line, to tell which snabb"
          (= [["varv super serve" 1] ["name=java" 1]] (:by-label (first (inc/kills-summary ks)))))]
    ["an earlyoom alert counts the kills since the last check and names the biggest"
     (let [[a] (alert/kill-alerts ks 0)]

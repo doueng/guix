@@ -50,7 +50,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2 id=how>How it runs</h2>
 <ul>
-<li><b>Same harness as the Inbox</b> (W191): Bombadil 0.7.10 in a 140x40 PTY, Emacs <code>-Q -nw</code> with evil and this checkout's agent-shell.el and varv-super.el, a temp HOME, the heavy-job slot, and a memory cap. <code>bb test:bombadil --view worker</code> picks this view.</li>
+<li><b>Same harness as the Inbox</b> (W191): Bombadil 0.7.10 in a 140x40 PTY, Emacs <code>-Q -nw</code> with evil and this checkout's agent-shell.el and varv-super.el, a temp HOME, the heavy-job slot, and a memory cap. <code>snabb test:bombadil --view worker</code> picks this view.</li>
 <li><b>Real sessions:</b> a real controller opens a Router and Workers through emacsclient on the run's own Emacs server. They are real <code>varv acp</code> processes answering from a script model. A script step can now stream its text in chunks (varv.models), so output lands mid-scroll as with a real model.</li>
 <li><b>Churn:</b> mail to Workers and the Router, asks, notes, finishes, and SIGKILLs of Workers (the T162 restart path). A seeded share of turn ends throws, the T163 fault: a 10-minute run injects about 150–270 of them.</li>
 <li><b>Large transcripts:</b> the first Worker gets a 5 MB replay of real conversations, anonymized per run: every word is replaced by a pseudo-word of the same length, keeping the shapes of code blocks, tables and long lines. A second Worker gets 2.5 MB.</li>

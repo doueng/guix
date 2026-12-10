@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; rexctl's rules on made-up Rex replies, then (with --live) the CLI end to end
 ;; against a throwaway Rex server on a private socket, as an agent would use it.
 ;; The live part never touches your Rex: REX_SERVER names the temp socket, and

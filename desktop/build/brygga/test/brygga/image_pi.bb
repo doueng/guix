@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; A stand-in for pi in brygga's switch timing check (verify.clj): a
 ;; 24 MB Kitty graphics image, as pi shows screenshots inline, then a line
 ;; marking its directory, then it waits. Rex keeps the image, so the pane's

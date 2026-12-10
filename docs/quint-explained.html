@@ -407,13 +407,13 @@ type Ctrl = {
 <p>A model checker needs limits to finish. The module <code>connect</code> at the end of the file sets them: the connection is lost at most 3 times, attempt numbers go up to 2 and are reused, and one late answer may come. Bugs nearly always show with small numbers.</p>
 <pre><code>cd /home/engstrand/guix/desktop/build/rexmux
 # typecheck, quint test, quint run
-bb verify:quint</code></pre>
+snabb verify:quint</code></pre>
 <pre class=out><code>ok   typecheck rexmux.qnt
 ok   test rexmux.qnt connect (3 passed)
 ok   run rexmux.qnt connect ok
 … and link, streams, agents: 6.3 s in all</code></pre>
 <pre><code># TLC over every state
-bb verify:quint-mc connect</code></pre>
+snabb verify:quint-mc connect</code></pre>
 <pre class=out><code>ok   rexmux.qnt connect typeOK  (3034 states)
 ok   rexmux.qnt connect neverStranded  (3034 states)
 ok   rexmux.qnt connect upIsLive  (3034 states)
@@ -563,7 +563,7 @@ error: Invariant violated</code></pre>
 <p>It also runs TLC one rule at a time, and returns a liveness story with the state it loops back to.<span class=sn></span><span class=sidenote>Every call is listed in <span style='overflow-wrap:anywhere'>/home/engstrand/guix/desktop/build/quint/README.md</span></span></p>
 <p>The second is the <b>language server</b>: a program your editor asks about the file you are typing. Doom opens <code>.qnt</code> files in <code>quint-mode</code>, and the server marks errors as you type, shows a name's type when you hover, and jumps to where a name is defined. Its own test drives it as an editor would:</p>
 <pre><code>cd /home/engstrand/guix/desktop/build/quint
-bb lsp/test.bb</code></pre>
+snabb lsp/test.bb</code></pre>
 <pre class=out><code>ok   initialize
 ok   a diagnostic names the missing name
 ok   the fixed file has no diagnostics
@@ -610,7 +610,7 @@ cd /home/engstrand/guix
 make test ONLY=rexmux
 # Rexmux, every state
 cd desktop/build/rexmux
-bb verify:quint-mc connect</code></pre>
+snabb verify:quint-mc connect</code></pre>
 <p>Further reading: the Quint docs at https://quint.sh/docs/why ; the migration report <a href='quint.html'>Quint replaces TLA+ in this repo</a>, /home/engstrand/guix/docs/quint.html ; and the companion pieces <a href='guix-explained.html'>Guix, from the ground up</a> and <a href='brygga-explained.html'>brygga, from the ground up</a>.</p>
 </section>
 </article></body></html>

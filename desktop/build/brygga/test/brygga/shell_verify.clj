@@ -97,7 +97,7 @@
                     "BRYGGA_PANES" (str (fs/path (fs/parent (v/render-bin)) "brygga-panes"))})
         hub-sh (str root "/hub.sh")
         _ (spit hub-sh (str "#!/bin/sh\n" (str/join "\n" (for [[k x] env] (str "export " k "='" x "'")))
-                            "\ncd '" here "' && exec '" (fs/which "bb") "' -Xmx32m windows 2>>'" root "/hub.err'\n"))
+                            "\ncd '" here "' && exec '" (fs/which "snabb") "' -Xmx32m windows 2>>'" root "/hub.err'\n"))
         _ (fs/set-posix-file-permissions hub-sh "rwxr-xr-x")
         hub (p/process {:out (str root "/hub.out") :err (str root "/hub.out")}
                        "test-display" "--name" display "exec" "--" "dbus-run-session" "--" hub-sh)

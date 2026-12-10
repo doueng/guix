@@ -10,7 +10,7 @@ Read `references/decisions.md` before reusing a disputed shortcut.
 
 ## Inventory first
 
-Run `bb <skill-dir>/scripts/inventory.bb <repo-root>`. Rows whose layer starts with `leader` come from `leader.edn`, one per context, with the leader entry key and the file that applies the binding.
+Run `snabb <skill-dir>/scripts/inventory.bb <repo-root>`. Rows whose layer starts with `leader` come from `leader.edn`, one per context, with the leader entry key and the file that applies the binding.
 The parser is a partial inventory, not proof that a chord is free.
 Inspect the owning file and upstream defaults as well.
 Use `keyguide --list` for the curated discovery menu.
@@ -21,7 +21,7 @@ Use `keyguide --list` for the curated discovery menu.
 2. Check at least three candidate chords in the relevant family.
 3. Trace candidates through `desktop/configs/keybindings/remap.edn` (roder), including the app its `:apps` picks for the focused window, before checking segel and the application. `roder sim` replays a chord: `echo 'd:lmet t:10 d:c t:10 u:c t:10 u:lmet' | roder sim -c desktop/configs/keybindings/remap.edn`.
 4. Inspect segel's bindings (`segel ctl '(mapv (juxt :chord :label) (:bindings @segel.main/keyreg))'`) and exercise the chord through `roder key` (Linux key codes) before declaring it reachable.
-5. Bind desktop window and workspace actions in `desktop/configs/segel/init.clj`, list them for Cmd+/ in `bindings.edn`, and regenerate with `bb desktop/build/keybindings/generate.bb`.
+5. Bind desktop window and workspace actions in `desktop/configs/segel/init.clj`, list them for Cmd+/ in `bindings.edn`, and regenerate with `snabb desktop/build/keybindings/generate.bb`.
 6. Keep browser, shell, and multiplexer actions in their native configuration.
 7. Run `make test ONLY=keybindings` and the affected application's checks.
 8. Reload and verify the real application. Record blocked checks rather than calling them passes.

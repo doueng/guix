@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; desktop/bin's scripts run from a new skal in a Rex tab (T376).
 ;;
 ;;   bb desktop/build/home/session-path-test.bb

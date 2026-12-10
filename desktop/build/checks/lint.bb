@@ -1,7 +1,8 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (load-file (str (babashka.fs/parent *file*) "/common.clj"))
 (require '[checks.common :as c] '[babashka.fs :as fs] '[cheshire.core :as json]
-         '[clojure.edn :as edn] '[clojure.string :as str] 'edamame.core)
+         '[clojure.edn :as edn] '[clojure.string :as str] 'edamame.core
+         '[babashka.process :as p])
 
 (load-file (str c/root "/desktop/build/chrome-guard/chrome_guard.clj"))
 
@@ -115,8 +116,8 @@
        problem))))
 
 (defn view-problems []
-  (keep identity [(tested "bb desktop/build/view/test.bb" "view" "view" (filter #(or (= % "desktop/bin/view") (str/starts-with? % "desktop/build/view/")) files)
-                          {:dir c/root} ["bb" "desktop/build/view/test.bb"])]))
+  (keep identity [(tested "snabb desktop/build/view/test.bb" "view" "view" (filter #(or (= % "desktop/bin/view") (str/starts-with? % "desktop/build/view/")) files)
+                          {:dir c/root} ["snabb" "desktop/build/view/test.bb"])]))
 
 (defn rexmux-file? [f]
   (or (= "desktop/configs/brygga/config.edn" f)
@@ -138,11 +139,11 @@
 (defn stale-problems
   "make status's rules and collector on made-up profiles and processes (T218)."
   []
-  (keep identity [(tested "bb desktop/build/stale/test.bb" "stale" "stale"
+  (keep identity [(tested "snabb desktop/build/stale/test.bb" "stale" "stale"
                           (filter #(or (= % "desktop/bin/stale") (= % "desktop/lib/stale.clj")
                                        (str/starts-with? % "desktop/lib/stale/") (str/starts-with? % "desktop/build/stale/"))
                                   files)
-                          {:dir c/root} ["bb" "desktop/build/stale/test.bb"])]))
+                          {:dir c/root} ["snabb" "desktop/build/stale/test.bb"])]))
 
 (defn pbt-problems
   "The property suites (T231): generators apart from properties, and no
@@ -172,8 +173,8 @@
                                                           ;; This checkout's registries, not the ones ~/.config links to.
                                                           "KEYGUIDE_CONFIG" "desktop/configs/keybindings/bindings.edn"
                                                           "KEYLEADER_CONFIG" "desktop/configs/keybindings/leader.edn"})} ["bb" (str "desktop/build/keybindings/" t ".clj")]))
-           [(tested "bb desktop/build/keybindings/generate.bb --check" "keybindings" "generate" own
-                    {:dir c/root} ["bb" "desktop/build/keybindings/generate.bb" "--check"])]))))
+           [(tested "snabb desktop/build/keybindings/generate.bb --check" "keybindings" "generate" own
+                    {:dir c/root} ["snabb" "desktop/build/keybindings/generate.bb" "--check"])]))))
 
 (defn ext-reload-problems
   "Each extension ext-reload serves must reload itself when its manifest.json changed: ext-reload's disable and
@@ -227,15 +228,18 @@
    ["stow" #(let [{:keys [exit out err]} (c/sh "bb" "desktop/stow-home" "--check")]
                (when-not (zero? exit) [(str/trim (str out err))]))]
    ["babashka" #(parse-each (fn [s] (edamame.core/parse-string-all s {:all true :auto-resolve name :readers (fn [_] identity)}))
-                            (filter (fn [f] (or (str/ends-with? f ".bb") (re-find #"^#!.*\bbb\b" (first-line f)))) files))]
-   ["no-shell" #(for [f shell-scripts] (str f ": shell script; write it in babashka (#!/usr/bin/env bb)"))]
+                            (filter (fn [f] (or (str/ends-with? f ".bb") (re-find #"^#!.*\b(bb|snabb)\b" (first-line f)))) files))]
+   ["no-shell" #(for [f shell-scripts] (str f ": shell script; write it for snabb (#!/usr/bin/env snabb)"))]
+   ;; T404: no Python and no bb, but what .snabb-only allows (desktop/bin/snabb-only).
+   ["snabb-only" #(let [{:keys [exit out err]} (p/sh {:continue true :dir c/root} "desktop/bin/snabb-only")]
+                     (when-not (zero? exit) (remove str/blank? (str/split-lines (str out err)))))]
    ["json" #(parse-each (fn [s] ; parse-string ignores text after the first value
                          (let [vs (doall (json/parsed-seq (java.io.StringReader. s)))]
                            (when (not= 1 (count vs)) (throw (Exception. (str (count vs) " top-level values"))))))
                        (filter (fn [f] (str/ends-with? f ".json")) files))]
    ["edn" #(parse-each (fn [s] (edn/read-string {:default tagged-literal} (str "[" s "]")))
                        (filter (fn [f] (str/ends-with? f ".edn")) files))]
-   ["parinfer" #(let [{:keys [exit out err]} (c/sh "bb" "desktop/build/checks/parinfer.bb")]
+   ["parinfer" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/checks/parinfer.bb")]
                    (when-not (zero? exit) [(str/trim (str out err))]))]
    ["makefile" makefile-problems]
    ["checks.edn" rule-problems]])

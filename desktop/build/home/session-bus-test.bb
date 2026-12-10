@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; desktop/build/home/session-bus.scm against real dbus-daemons on a temp
 ;; socket, as at a quick re-login (T311): the previous login's bus still runs
 ;; when the new login's starts, and the old Shepherd stops it afterwards.

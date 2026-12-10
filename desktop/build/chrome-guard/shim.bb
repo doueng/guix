@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Stands in for segel, pkill, killall, kill and flatpak while guard.bb runs
 ;; a suite (T263): each is a link to this script on the suite's PATH. A call
 ;; that would close the person's Chrome or a window in their segel is

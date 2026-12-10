@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 
 ;; Starts the flatpak Google Chrome, or hands the arguments to the one already
 ;; running, which then opens the window (--incognito opens an incognito one).

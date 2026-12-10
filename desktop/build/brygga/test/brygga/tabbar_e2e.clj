@@ -1,5 +1,5 @@
 (ns brygga.tabbar-e2e
-  "bb verify:tabbar (T365): no tab's title draws past its tab. A throwaway
+  "snabb verify:tabbar (T365): no tab's title draws past its tab. A throwaway
   Rex server (rexmux.testserver, its own HOME and socket, never yours) holds
   a session whose tabs are shell, a title far longer than a tab with ● and ·,
   one of wide CJK and combining characters, and next. The client, `bb attach`
@@ -49,7 +49,7 @@
                                "BRYGGA_LOG" (str root "/client.log")})]
     (spit (str root "/brygga.edn") (pr-str {:startup {:label "main" :cwd root :windows [{:label "shell"}]}}))
     (spit f (str "#!/bin/sh\n" (str/join "\n" (for [[k v] env] (str "export " k "='" v "'")))
-                 "\ncd '" here "' && exec '" (fs/which "bb") "' attach --session " sid " 2>>'" root "/client.err'\n"))
+                 "\ncd '" here "' && exec '" (fs/which "snabb") "' attach --session " sid " 2>>'" root "/client.err'\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")
     f))
 

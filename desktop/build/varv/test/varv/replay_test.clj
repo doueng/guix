@@ -73,6 +73,6 @@
           run "20261106-153218-802-change"]
       (fs/create-dirs (fs/path state "varv" "workflows" run))
       (spit (str state "/varv/workflows/" run "/journal.edn")
-            (str (pr-str {:workflow :change :task "Remove the panel" :check "bb test" :repro nil :bench nil}) "\n{:phase :shape}\n"))
-      (is (= {:run run :wf {:workflow "change" :task "Remove the panel" :check "bb test" :repro nil :bench nil}}
+            (str (pr-str {:workflow :change :task "Remove the panel" :check "snabb test" :repro nil :bench nil}) "\n{:phase :shape}\n"))
+      (is (= {:run run :wf {:workflow "change" :task "Remove the panel" :check "snabb test" :repro nil :bench nil}}
              (replay/recorded-run (str "Your wf run is " run " (change workflow; WF_RUN is set)") state))))))

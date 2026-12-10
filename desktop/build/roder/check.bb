@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; roder's checks without root: build, unit tests, the microbenchmarks'
 ;; allocation check and perf gate, the config compiles, its chords come out
 ;; as written, and the property suite.
@@ -23,5 +23,5 @@
 (apply step "microbenchmarks" (concat zig ["sh" "-c" "cd bench && zig build check-allocations && zig build perf"]))
 (step "remap.edn compiles" roder "check" "-c" (str root "/desktop/configs/keybindings/remap.edn"))
 (step "chords" "bb" (str here "/chords.bb") roder)
-(step "property tests" "bb" "-cp" "test" "-e"
+(step "property tests" "snabb" "-cp" "test" "-e"
       "(require 'roder.property-test) (let [{:keys [fail error]} (clojure.test/run-tests 'roder.property-test)] (System/exit (+ fail error)))")

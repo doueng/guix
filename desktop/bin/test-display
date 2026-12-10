@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Run live tests in a headless sway that has its own Wayland socket, seat, focus and
 ;; output, so their windows, keys and screenshots never touch the user's segel.
 ;; See /home/engstrand/guix/docs/test-display.html for why.
@@ -78,7 +78,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 (def roder-shim
   "roder's sim and check only compute; every other command types or clicks on the
   user's seat, so the shim refuses it."
-  "#!/usr/bin/env bb
+  "#!/usr/bin/env snabb
 (if (#{\"sim\" \"check\" \"help\"} (first *command-line-args*))
   (System/exit (:exit @(babashka.process/process (into [\"/run/current-system/profile/bin/roder\"] *command-line-args*) {:inherit true})))
   (do (binding [*out* *err*]
@@ -123,7 +123,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 "))
 
 (defn dbus-run-session-shim [real config]
-  (str "#!/usr/bin/env bb
+  (str "#!/usr/bin/env snabb
 ;; test-display's dbus-run-session: the session bus has every service but the
 ;; portals, so a test never starts a second document portal (T208).
 (require '[babashka.process :as p])

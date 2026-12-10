@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (require '[babashka.process :as p] '[clojure.string :as str])
 (let [[left right] *command-line-args*
       diff (:out (p/sh {:dir left} "git" "diff" "--no-index" "--no-color" "--relative" "--" "." (str "../" right)))

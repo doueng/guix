@@ -2,7 +2,7 @@
 
 ## Apply desktop changes
 
-1. Run `bb desktop/stow-home` from the repository root.
+1. Run `snabb desktop/stow-home` from the repository root.
 2. Save `~/.config/segel/init.clj` (Super+Comma opens it) if segel's bindings changed; segel reloads it on save.
 3. Reload Ghostty's configuration with Ctrl+Alt+Shift+R.
 4. Reload the brygga client with `make refresh`.
@@ -12,16 +12,16 @@ A change to `remap.edn` needs `roder reload`.
 ## Add or change a leader sequence
 
 1. Edit `desktop/configs/keybindings/leader.edn`. Give the entry an action for each context that should have it.
-2. Run `bb desktop/build/keybindings/generate.bb` from the repository root.
+2. Run `snabb desktop/build/keybindings/generate.bb` from the repository root.
 3. Run `make test ONLY=keybindings`.
-4. Run `bb desktop/stow-home` if the change added a file, then `make refresh`.
+4. Run `snabb desktop/stow-home` if the change added a file, then `make refresh`.
 
 The brygga leader, the desktop hints, and the palette, including its IntelliJ rows, read `leader.edn` at run time.
 
 ## Add a direct desktop shortcut
 
 1. Bind it in `desktop/configs/segel/init.clj` (`keys/register-bind` on `segel.main/keyreg`); segel reloads the file on save.
-2. List it for Cmd+/ in `desktop/configs/keybindings/bindings.edn`, then run `bb desktop/build/keybindings/generate.bb` from the repository root.
+2. List it for Cmd+/ in `desktop/configs/keybindings/bindings.edn`, then run `snabb desktop/build/keybindings/generate.bb` from the repository root.
 3. Run `make test ONLY=keybindings`.
 
 Use `keyguide --list` for a terminal reference.

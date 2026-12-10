@@ -168,14 +168,14 @@
          (some->> (System/getenv "BRYGGA_TRACE") (hash-map "BRYGGA_TRACE"))))
 
 (defn attach-script!
-  "A script that runs `bb attach` in CLIENT-ENV; Ghostty runs it, so the
+  "A script that runs `snabb attach` in CLIENT-ENV; Ghostty runs it, so the
   window itself keeps the display's environment."
   [s root config]
   (let [f (str root "/attach.sh")]
     (spit f (str "#!/bin/sh\n"
                  ;; The heap cap the launcher desktop/bin/brygga gives the client.
                  (str/join "\n" (for [[k v] (client-env s root config)] (str "export " k "='" v "'")))
-                 "\ncd '" here "' && exec '" (fs/which "bb") "' -Xmx32m attach \"$@\" 2>>'" root "/client.err'\n"))
+                 "\ncd '" here "' && exec '" (fs/which "snabb") "' -Xmx32m attach \"$@\" 2>>'" root "/client.err'\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")
     f))
 
@@ -201,7 +201,7 @@
   reports work; returns {:proc :in}."
   [s root config sid]
   (let [proc (p/process {:env (client-env s root config) :dir here :out :string :err (str root "/tty.log")}
-                        "script" "-qfec" (str "stty cols 120 rows 30; exec " (fs/which "bb") " attach --session " sid " 2>>" root "/tty.log") "/dev/null")]
+                        "script" "-qfec" (str "stty cols 120 rows 30; exec " (fs/which "snabb") " attach --session " sid " 2>>" root "/tty.log") "/dev/null")]
     {:proc proc :in (:in proc)}))
 
 (defn- blocks-of
@@ -229,7 +229,7 @@
     (p/shell "gcc" "-O2" "-o" (str dir "/real/pi") c)
     (fs/delete c)
     (spit (str dir "/pi")
-          (str "#!" (fs/which "bb") "\n(babashka.classpath/add-classpath " (pr-str (str checkout "/desktop/lib")) ")\n(require 'resume)\n"
+          (str "#!" (fs/which "snabb") "\n(babashka.classpath/add-classpath " (pr-str (str checkout "/desktop/lib")) ")\n(require 'resume)\n"
                "(resume/exec! {:argv (into [" (pr-str (str dir "/real/pi")) "] *command-line-args*) :arg0 \"pi\"\n"
                "               :report {:argv [\"pi\" \"--session\" " (pr-str sess) "] :cwd (str (babashka.fs/cwd))}})\n"))
     (spit (str home "/.bash_profile") (str "export PATH=" dir ":" (System/getenv "PATH") "\n"))
@@ -245,7 +245,7 @@
                     ["varv" (str "(if (= \"inbox\" (first *command-line-args*)) (do (println \"STUB varv inbox\") (Thread/sleep 100000000))"
                                 " (spit \"" root "/varv-args\" (pr-str *command-line-args*)))")]]]
     (let [f (str (fs/path dir n))]
-      (spit f (str "#!" (fs/which "bb") "\n" body "\n"))
+      (spit f (str "#!" (fs/which "snabb") "\n" body "\n"))
       (fs/set-posix-file-permissions f "rwxr-xr-x"))))
 
 (defn- new-block!
@@ -433,7 +433,7 @@
                                    (re-find #"(?m)^Pss:\s+(\d+)") second parse-long))
             pid (fn [pat] (some-> (re-find #"\d+" (str (:out (p/sh "pgrep" "-f" "--" pat)))) parse-long))]
         (println "MEASURE :pop-out-pss-kb" (pr-str {:ghostty (pss (pid (str "--class=" app " --gtk-single-instance=true")))
-                                                     :relay (pss (pid "bb -Xmx32m --config .* pane "))})))
+                                                     :relay (pss (pid "snabb -Xmx32m --config .* pane "))})))
       ;; The main window shows another tab and back: it lays the pane out again.
       (api s "session.focus_window" {:session_id sid :window_id (get-in v [:windows 1 :window_id])})
       (Thread/sleep 500)
@@ -775,14 +775,14 @@
   [root]
   (let [dir (str root "/switch-timing")
         bin (ts/stubs! (str dir "/stubs"))
-        _ (spit (str bin "/pi") (str "#!" (fs/which "bb") "\n" (slurp (str (fs/path here "test" "brygga" "image_pi.bb")))))
+        _ (spit (str bin "/pi") (str "#!" (fs/which "snabb") "\n" (slurp (str (fs/path here "test" "brygga" "image_pi.bb")))))
         s (ts/start! {:root (str dir "/srv") :path-prepend bin})
         config (str dir "/brygga.edn")
         _ (config! s config [{:label "shell"} {:label "pi" :command ["pi"]}])
         project (str (:root s) "/projects/demo")
         _ (fs/create-dirs project)
         proc (p/process {:env (client-env s dir config) :dir here :err (str dir "/tty.log")}
-                        "script" "-qfec" (str "stty cols 120 rows 30; exec " (fs/which "bb") " attach 2>>" dir "/tty.log") "/dev/null")
+                        "script" "-qfec" (str "stty cols 120 rows 30; exec " (fs/which "snabb") " attach 2>>" dir "/tty.log") "/dev/null")
         {:keys [now size wait]} (pty-output proc)
         ;; The stub prints its directory's first letter twenty times: brygga-render
         ;; rewrites only changed cells, so the two panes' marks differ in each.
@@ -824,7 +824,7 @@
         (try (ts/stop! s) (catch Exception _))))))
 
 (defn switch-timing-main
-  "bb switch-timing: only the switch timing checks; exits 1 when one fails."
+  "snabb switch-timing: only the switch timing checks; exits 1 when one fails."
   [& _]
   (let [root (str (fs/create-temp-dir {:prefix "brygga-switch-"}))]
     (try (switch-timing! root) (catch Throwable e (check! "switch timing" false (ex-message e))))
@@ -891,7 +891,7 @@
 (defn- cursor-fixture!
   "cursor.ts's session: modal.bb in tabs 1 and 2."
   [s]
-  (let [modal [(str (fs/which "bb")) (str (fs/path here "test" "brygga" "modal.bb"))]]
+  (let [modal [(str (fs/which "snabb")) (str (fs/path here "test" "brygga" "modal.bb"))]]
     (apply ts/rex! s "new" "cur" "--keep-open" "--shell" "none" "--" modal)
     (doseq [[label cmd] [["modal2" modal]]]
       (ts/rex! s "api" "call" "-s" "cur" "session.new_window"
@@ -989,7 +989,7 @@
                  "--time-limit" (str time "s") "--exit-on-violation"
                  "--columns" "110" "--rows" "30" "--quiescence-timeout-ms" "150"
                  "--output-path" trace "--output-path-overwrite"
-                 "--" "sh" "-c" (str "cd '" here "' && exec bb attach" (when session (str " --session " session)) " 2>>" dir "/client.err")]
+                 "--" "sh" "-c" (str "cd '" here "' && exec snabb attach" (when session (str " --session " session)) " 2>>" dir "/client.err")]
             {:keys [exit out err]} @(apply p/process {:env env :out :string :err :string :in nil} cmd)]
         (println (str/join "\n" (take-last 30 (remove #(str/includes? % "\u001b[") (str/split-lines (str out "\n" err))))))
         (check! (str "bombadil " spec " (" file ", " time " s)") (zero? exit) (str "trace " trace))
@@ -997,7 +997,7 @@
       (finally (try (ts/stop! (or @restarted s)) (catch Exception _))))))
 
 (defn cursor-main
-  "bb bombadil:cursor [--time N] [--keep]: only the cursor spec."
+  "snabb bombadil:cursor [--time N] [--keep]: only the cursor spec."
   [& args]
   (let [time (or (some-> (second (drop-while #(not= "--time" %) args)) parse-long) 60)
         root (str (fs/create-temp-dir {:prefix "brygga-cursor-"}))
@@ -1014,7 +1014,7 @@
     (e2e! root)
     (try (switch-timing! root) (catch Throwable e (check! "switch timing" false (ex-message e))))
     ;; The windows mode (T225), on a display of its own.
-    (let [{:keys [exit out]} (p/sh {:dir here} (str (fs/which "bb")) "verify:windows")]
+    (let [{:keys [exit out]} (p/sh {:dir here} (str (fs/which "snabb")) "verify:windows")]
       (print out)
       (check! "the windows mode's checks (bb verify:windows)" (zero? exit) (last (str/split-lines (str out)))))
     (when-not (some #{"--no-bombadil"} args)

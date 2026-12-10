@@ -35,7 +35,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <nav><a href='#outcome'>Outcome</a><a href='#how'>How it runs</a><a href='#specs'>Properties</a><a href='#runs'>Runs</a><a href='#found'>Findings</a><a href='#use'>Use it</a><a href='#limits'>Limits</a></nav>
 
 <h2 id=outcome>Outcome</h2>
-<div class='card good'><b>Goal:</b> black-box property tests of the varv Emacs Inbox in a real terminal, per the review. <b>Result:</b> the prototype works on this Asahi machine and paid off. In its first hour it found two real bugs in the split Inbox, both now fixed with ERT regression tests. After the fixes, two 10-minute runs passed with about 4,200 screens each. It is a separate target, <code>make verify ONLY=varv-bombadil</code> (or <code>bb test:bombadil</code>), with a time budget. It is not part of <code>bb test</code> or <code>make verify</code>. <span class='tag measured'>measured</span></div>
+<div class='card good'><b>Goal:</b> black-box property tests of the varv Emacs Inbox in a real terminal, per the review. <b>Result:</b> the prototype works on this Asahi machine and paid off. In its first hour it found two real bugs in the split Inbox, both now fixed with ERT regression tests. After the fixes, two 10-minute runs passed with about 4,200 screens each. It is a separate target, <code>make verify ONLY=varv-bombadil</code> (or <code>snabb test:bombadil</code>), with a time budget. It is not part of <code>snabb test</code> or <code>make verify</code>. <span class='tag measured'>measured</span></div>
 <div class='card warn'><b>Reported, not fixed:</b> four smaller issues: an <code>i</code>/send race, cryptic refusal messages, “Sent” for an empty send, and a stray “Process … finished” echo. See <a href='#found'>Findings</a>.</div>
 
 <h2 id=how>How it runs</h2>
@@ -98,7 +98,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <pre><code>make verify ONLY=varv-bombadil                         # 120 s, random seed
 make verify ONLY=varv-bombadil BOMBADIL_TIME=600 SEED=767157
 cd desktop/build/varv &amp;&amp; bb test:bombadil --time 60 --keep
-bb test:bombadil --seed N --reproduce /tmp/varv-bombadil…/trace --keep</code></pre>
+snabb test:bombadil --seed N --reproduce /tmp/varv-bombadil…/trace --keep</code></pre>
 <p>Every run prints the keys it sent. A failure also prints the property, the screen it judged, the seed, the trace directory, and the exact reproduce command. <code>--reproduce</code> replays the trace's keys against a fixture churned from the same seed. Replay is best effort: the fixture's timing is not replayed, but the bug above reproduced on its first try. Files: <span class=cite>/home/engstrand/guix/desktop/build/varv/test/varv/bombadil.clj</span> <span class=cite>/home/engstrand/guix/desktop/build/varv/test/bombadil/inbox.el</span> <span class=cite>/home/engstrand/guix/modules/engstrand/packages/bombadil.scm</span></p>
 
 <h2 id=limits>Limits</h2>

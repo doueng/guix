@@ -143,7 +143,7 @@
                       "BRYGGA_PANES_LOG" (str root "/panes.log") "BRYGGA_LOG" (str root "/hub.log")
                       "PLACEMENT_ERR" (str root "/hub.err")}
                      (:env wm))
-          hub ((:spawn wm) [(str (fs/which "bb")) "--config" (str here "/bb.edn") "-Xmx32m" "windows"] env)
+          hub ((:spawn wm) [(str (fs/which "snabb")) "--config" (str here "/bb.edn") "-Xmx32m" "windows"] env)
           chrome-proc (atom nil)]
       (try
         (check! "the hub opens a window per startup tab" (wait-for 30000 #(<= 3 (count (rex-windows wm)))) (pr-str ((:windows wm))))

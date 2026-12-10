@@ -50,7 +50,7 @@ writeFileSync(join(proj, 'build.json'), JSON.stringify({
   'ext/manifest.json': manifest('1.1', { incognito: 'split', commands: { go: { description: 'go', suggested_key: { default: 'Ctrl+Shift+Y' } } } }),
 }));
 const config = join(tmp, 'extensions.edn');
-writeFileSync(config, `{"target" {:dir "${proj}" :ext "ext" :build ["bb" "-e" "(doseq [[f s] (cheshire.core/parse-string (slurp \\"build.json\\"))] (spit f s))"]}
+writeFileSync(config, `{"target" {:dir "${proj}" :ext "ext" :build ["snabb" "-e" "(doseq [[f s] (cheshire.core/parse-string (slurp \\"build.json\\"))] (spit f s))"]}
  "missing" {:dir "${proj}" :ext "ext2"}}`);
 mkdirSync(join(proj, 'ext2'));
 writeFileSync(join(proj, 'ext2/manifest.json'), JSON.stringify({ manifest_version: 3, name: 'never loaded', version: '1' }));

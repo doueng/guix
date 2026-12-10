@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; desktop/build/root-helper/root-helper.scm against a fixture tree: one pass
 ;; (--once) under --root, as the user, so every file is the user's own.
 ;;
@@ -29,14 +29,14 @@
 (defn adj [root pid] (str/trim (slurp (str root "/proc/" pid "/oom_score_adj"))))
 
 (let [root (str (fs/create-temp-dir {:prefix "root-helper-test-"}))]
-  (proc! root 100 ["bb" "-Xmx128m" "--config" "/x/bb.edn" "-m" "varv.main" "super" "serve"] ["HOME=/h"])
+  (proc! root 100 ["snabb" "-Xmx128m" "--config" "/x/bb.edn" "-m" "varv.main" "super" "serve"] ["HOME=/h"])
   (proc! root 101 ["bb" "/home/u/guix/desktop/bin/varv" "super" "serve"] [])
-  (proc! root 102 ["bb" "-m" "varv.main" "acp" "--id" "router"] ["VARV_ROLE=router"])
+  (proc! root 102 ["snabb" "-m" "varv.main" "acp" "--id" "router"] ["VARV_ROLE=router"])
   (proc! root 103 ["/lib/ld-linux-aarch64.so.1" "--argv0" "/n/claude-agent-sdk/claude" "-p"] ["VARV_ROLE=router"])
-  (proc! root 104 ["bb" "-m" "varv.main" "acp" "--id" "super-W1"] ["VARV_ROLE=worker"])
+  (proc! root 104 ["snabb" "-m" "varv.main" "acp" "--id" "super-W1"] ["VARV_ROLE=worker"])
   (proc! root 105 ["/lib/ld-linux-aarch64.so.1" "--argv0" "/n/claude" "-p"] [])
-  (proc! root 106 ["bb" "-e" "(nrepl)"] ["VARV_ROLE=router"])
-  (proc! root 107 ["bb" "-m" "varv.main" "super" "serve"] [] -900)
+  (proc! root 106 ["snabb" "-e" "(nrepl)"] ["VARV_ROLE=router"])
+  (proc! root 107 ["snabb" "-m" "varv.main" "super" "serve"] [] -900)
   (proc! root 108 ["python" "-m" "pytest"] [])
   (put root "/sys/fs/cgroup/cgroup.subtree_control" "")
   (put root "/run/root-helper/requests/heavy-108" "")

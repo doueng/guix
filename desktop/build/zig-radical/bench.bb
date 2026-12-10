@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; T289: the Zig tier of desktop/build/zig-radical/demo.bb, measured on guix-builder.
 ;;
 ;;   bb desktop/build/zig-radical/bench.bb [--out DIR]

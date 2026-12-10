@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; skal's jjws (desktop/configs/skal/init.clj, T362) on a throwaway jj repo
 ;; with a default workspace and two more: the listing and jjws rm's fzf leave
 ;; the default workspace out, and jjws rm (fzf --filter picks every row it is

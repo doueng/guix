@@ -45,13 +45,13 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   connections and the sidecar; each window runs `brygga-render --relay`, a
   0.7 MB pipe. Alt+Space is segel's Rex leader tree, whose keys run
   `rex -C brygga do`; M-x and prompts open in segel's palette, tiny fingers (Cmd+Y) label the tokens over the
-  pane's cells (`bb verify:hints` checks it on the hidden display),
+  pane's cells (`snabb verify:hints` checks it on the hidden display),
   echoes are notifications, and a blocked agent's window turns urgent.
   The hub writes which window shows which pane to
   `brygga-windows-DISPLAY.edn` beside its socket, which Cmd+F's
   chooser (desktop/bin/winhint) reads (T273). `brygga mode windows` makes Super+Return start it, `brygga mode
   window` goes back to the one-window client (or `BRYGGA_MODE`, or
-  config.edn's `:mode`). `bb verify:windows` tests it on the hidden display.
+  config.edn's `:mode`). `snabb verify:windows` tests it on the hidden display.
   Rex's windows come back where they were (W377): the hub keeps the session's
   workspace in `~/.local/state/brygga/placement.edn` (updated when you
   move a Rex window), and windows it opens after a restart, a reboot or a
@@ -110,8 +110,8 @@ reaches the client, and keeps copy, paste and font size.
   rename, a desktop notification for a blocked agent, a simulated reboot (Pi in an extra tab resumes), and
   switch timing: in a pty client, a pi tab holding a 24 MB image (as pi's
   inline screenshots make it) must paint within 300 ms of a project switch
-  (`bb switch-timing` runs only this, in about a minute). Then Bombadil types into
-  `bb attach` with rexmux's specs (`../rexmux/test/bombadil/rexmux.ts` and
+  (`snabb switch-timing` runs only this, in about a minute). Then Bombadil types into
+  `snabb attach` with rexmux's specs (`../rexmux/test/bombadil/rexmux.ts` and
   `startup.ts`) and its own `test/bombadil/names.ts` (tabs rename on cd, on a
   program and by hand, and no Rex ID shows), 60 s each (`--time N`,
   `--no-bombadil`, `--spec=names` for one, `--keep`), with
@@ -119,54 +119,54 @@ reaches the client, and keeps copy, paste and font size.
   judges the screen after a quiet gap, not at a pane-output frame. The
   client runs with the compositor's PATH, which lacks ~/.local/bin, as the real
   window does.
-- Images (T235): `bb gfx-check` (make test) builds brygga-render and feeds it a
+- Images (T235): `snabb gfx-check` (make test) builds brygga-render and feeds it a
   snapshot and Kitty graphics commands: the position-free ones come out with
   `q=2`, the rest do not, and placeholder cells keep their colour and marks.
 - Tab titles (T365): the chrome is measured in terminal cells (`brygga.cells`,
   the same table as brygga-render's `cp_width`): a wide character takes two,
   a combining mark none, and a tab's name is cut to `max-tab` cells with an
   ellipsis. Each overlay line tells brygga-render its width in cells, and it
-  draws no further. `bb verify:tabbar` (make test) runs the client in a pane of a
+  draws no further. `snabb verify:tabbar` (make test) runs the client in a pane of a
   throwaway Rex server with long CJK and symbol titles, and reads the tab bar
   back with `rex capture`.
-- Cursor (T223): `bb verify:quint` (make test) and `bb verify:quint-mc` (make verify) check
+- Cursor (T223): `snabb verify:quint` (make test) and `snabb verify:quint-mc` (make verify) check
   `verify/quint/cursor.qnt`, a model of the cursor across programs, panes, tabs, snapshot
   replays and overlays, whose `before` module keeps the traces that broke the old renderer.
-  `bb verify` also runs Bombadil's `test/bombadil/cursor.ts` over modal panes
+  `snabb verify` also runs Bombadil's `test/bombadil/cursor.ts` over modal panes
   (`test/brygga/modal.bb`), judging every synchronized frame;
-  `bb bombadil:cursor` runs only that. `BRYGGA_TRACE=FILE` keeps a copy of brygga-render's output.
+  `snabb bombadil:cursor` runs only that. `BRYGGA_TRACE=FILE` keeps a copy of brygga-render's output.
 - Sizes: `verify/quint/resize.qnt` models a pane's size against its bytes: Rex puts
   a resize in the pane's stream, bb sends it to brygga-render from the stream's thread, and
   brygga-render applies it at its place among the bytes, so every byte lands at the size it
   was written for. Its `before` and `bbOnly` modules keep the traces that broke it.
   `desktop/build/pbt`'s `brygga-stream-order` suite checks the splitter's order across any
-  chunks, and `bb mbt brygga-resize-mbt` replays resize.qnt's traces on it.
+  chunks, and `snabb mbt brygga-resize-mbt` replays resize.qnt's traces on it.
 - Pop out: `verify/quint/popout.qnt` models who sizes a popped-out pane; the
   `brygga-replies` suite in `desktop/build/pbt` checks the reply filter against a model;
-  `bb verify` pops the shell pane out on the test display, types in it, and checks
+  `snabb verify` pops the shell pane out on the test display, types in it, and checks
   Ghostty's answer to a DA1 query never reaches the pane.
 - Other clients: `verify/quint/owner.qnt` models the laptop and the phone on one
   pane, with reconnects, and its `before` module keeps the stuck-at-phone-size trace;
-  `bb verify:owner` runs both clients against a throwaway server on the hidden display.
-- Placement: `bb verify:placement` (make verify, a few minutes): Rex on workspace 2
+  `snabb verify:owner` runs both clients against a throwaway server on the hidden display.
+- Placement: `snabb verify:placement` (make verify, a few minutes): Rex on workspace 2
   and a stand-in for Chrome focused on 1, then a restart (hub and pane windows) and a
   reboot (the Rex server too, restored as Program Resume restores it). Rex must be
   back on 2, the focus on Chrome and workspace 1 shown, on the hidden display's sway.
-- Reconnect: `bb verify:reconnect` (make test) runs the windows hub with no display
+- Reconnect: `snabb verify:reconnect` (make test) runs the windows hub with no display
   against a throwaway server. It stops the server under the hub, and it simulates a
   logout that leaves the old server holding the saved sessions with no socket. Each
   time the hub must reconnect by itself and say why (`brygga.main/start-local!`).
 - Phone: the Rex phone app connects to https://rex.tailbf68ad.ts.net, the local
   server's embedded tailnet node. `rex server tailscale on` lasts only until the
   server restarts, so with `:tailscale true` in config.edn the client runs it at
-  each connect to the local server (`brygga.main/tailnet-on!`, T282). `bb verify:tailnet`
+  each connect to the local server (`brygga.main/tailnet-on!`, T282). `snabb verify:tailnet`
   (make verify) fails when that endpoint does not answer.
 - Shell: the client's blocks run config.edn's `:shell`, skal. A tab that names no
   shell, which is every tab the phone app, `rex new` and `rex api` make, runs the
   login shell, bash, since Rex ignores `$SHELL`; Home's
   desktop/build/home/rex-skal.bash_profile starts skal there, and leaves bash with
-  a message when skal fails (T328). `bb verify:shell` checks every way a tab opens
-  on the hidden display; `bb desktop/build/home/rex-skal-test.bb` checks the
+  a message when skal fails (T328). `snabb verify:shell` checks every way a tab opens
+  on the hidden display; `snabb desktop/build/home/rex-skal-test.bb` checks the
   fallbacks.
 - `make verify ONLY=rexmux` model-checks the stream, link and agent rules this client
   shares with rexmux. The sidecar runs in-process here, so the model's Crash

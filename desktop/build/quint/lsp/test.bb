@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; quint-language-server over stdio, as an editor uses it: diagnostics for a
 ;; name that is not defined, then, once the file typechecks, hover and
 ;; go-to-definition. Uses the server on PATH, else this repo's package.

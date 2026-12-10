@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Every keybinding test: the generated reference, the launcher, leader and
 ;; coach (roder's chords are in desktop/build/roder/check.bb). Tests must not
 ;; write the real keybinding log. Each runs as from a plain shell, without the
@@ -16,7 +16,6 @@
   (let [{:keys [exit]} (apply p/shell {:continue true :env env} argv)]
     (when-not (zero? exit) (System/exit exit))))
 
-(step! "bb" "desktop/build/keybindings/generate.bb" "--check")
+(step! "snabb" "desktop/build/keybindings/generate.bb" "--check")
 (doseq [t ["test" "leader-test" "review-test" "palette-test" "winhint-test" "usage-test"]]
   (step! "bb" (str "desktop/build/keybindings/" t ".clj")))
-

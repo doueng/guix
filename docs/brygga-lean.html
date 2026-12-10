@@ -186,7 +186,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <h2>9. bb keeps memory it no longer uses (spike 1)</h2>
 <p>Babashka is a compiled Java program. Its <b>heap</b>, the memory for its objects, is allowed to grow to 13&nbsp;GB on this machine, so it rarely bothers to clean up and keeps what it once used. A bare bb holds 25&nbsp;MB. With the client's code loaded it holds 78&nbsp;MB, and 99&nbsp;MB after a 24&nbsp;MB picture has passed through it. <small>measured</small></p>
 <p>One flag caps the heap. It works on the client unchanged:</p>
-<pre><code>bb -Xmx32m attach</code></pre>
+<pre><code>snabb -Xmx32m attach</code></pre>
 <table><tr><th>bb client PSS</th><th class=r>default</th><th class=r>capped</th></tr>
 <tr><td>after start</td><td class=r>74&nbsp;MB</td><td class=r>31&nbsp;MB</td></tr>
 <tr><td>after a 24&nbsp;MB image pane loaded</td><td class=r>99&nbsp;MB</td><td class=r>39&nbsp;MB</td></tr>
@@ -266,7 +266,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 
 <section id=milestones>
 <h2>Milestones</h2>
-<p><b>Stage 0 landed (W307, 2026-11-25).</b> Changes 1 to 4 are in: the client runs with <code>bb -Xmx32m</code>; brygga-render loads history compressed, keeps no image pixels, compresses a pane's history after a quiet second, and re-reads only the rows libghostty marks changed; agent status comes over a second control connection (<code>session.attach_all</code>) in place of the <code>rex events</code> process. Each number below compares stock (the code before W307) and stage 0 in the same run, with the scripts in perf/ of W307's evidence folder. <small>measured</small></p>
+<p><b>Stage 0 landed (W307, 2026-11-25).</b> Changes 1 to 4 are in: the client runs with <code>snabb -Xmx32m</code>; brygga-render loads history compressed, keeps no image pixels, compresses a pane's history after a quiet second, and re-reads only the rows libghostty marks changed; agent status comes over a second control connection (<code>session.attach_all</code>) in place of the <code>rex events</code> process. Each number below compares stock (the code before W307) and stage 0 in the same run, with the scripts in perf/ of W307's evidence folder. <small>measured</small></p>
 <div class=table><table>
 <tr><th>Budget item</th><th>stock</th><th>stage 0</th></tr>
 <tr><td>bb client PSS, after start / at the end</td><td>75 / 97&nbsp;MB</td><td>31 / 30&nbsp;MB</td></tr>
@@ -294,7 +294,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <tr><td>Ghostty PSS for the window (the 15&nbsp;MB cat in its own history)</td><td>one window for all panes</td><td>83&nbsp;MB, one process per pop-out</td></tr>
 <tr><td>CPU idle / token stream (relay)</td><td>0 / 1.7% (brygga-render)</td><td>0 / 1.4%; 3 wakeups a second idle, from the 2&nbsp;s size check</td></tr>
 </table></div>
-<p>The checks: <code>bb verify</code> pops the shell pane out on the hidden display. It checks that the window opens and takes its own size, that typing there reaches the pane, and that the main window leaves the size alone and sizes the pane again once the window closes. It also checks Ghostty's answer to a DA1 question: the pane reads one answer, from Rex, and the prompt after it shows no junk. In property tests, the <code>brygga-replies</code> suite of the T231 harness checks the reply filter against a model on bytes cut anywhere. It fails within a few cases if cursor reports are never dropped or if questions never expire. <small>measured</small></p>
+<p>The checks: <code>snabb verify</code> pops the shell pane out on the hidden display. It checks that the window opens and takes its own size, that typing there reaches the pane, and that the main window leaves the size alone and sizes the pane again once the window closes. It also checks Ghostty's answer to a DA1 question: the pane reads one answer, from Rex, and the prompt after it shows no junk. In property tests, the <code>brygga-replies</code> suite of the T231 harness checks the reply filter against a model on bytes cut anywhere. It fails within a few cases if cursor reports are never dropped or if questions never expire. <small>measured</small></p>
 <p><b>Gate.</b> The plan's gate is a week of use with pi and Neovim in popped-out panes: no junk on a prompt and no misplaced first paint. Only daily use can show that. Stage 2, a window per pane as a second mode, waits on it. One number for stage 2: each pop-out is its own Ghostty process, about 112&nbsp;MB in all with its relay and its history. The many-panes gate should measure one Ghostty process holding many windows. <small>measured</small></p>
 <p><b>Stage 2 built, then the default (W319 and W364, 2026-11-26 to 11-30).</b> The windows mode gives each pane its own window, and Hyprland lays them out. Its pane windows are drawn by brygga-panes, a small C program on libghostty-vt (T232). Since W364 it draws Kitty images and selects with the mouse, its last gaps against Ghostty, and Super+Return starts this mode. brygga-render is no longer on the default path: a pane's bytes go from Rex through the hub to brygga-panes and onto the screen. <code>brygga mode window</code> brings back the one-window client. The details are in section 4c of /home/engstrand/guix/docs/brygga-one-parser.html <small>measured</small></p>
 <div class=table-wrap><table>

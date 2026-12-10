@@ -44,7 +44,7 @@
     (when (and btime (> (count fields) 19))
       (+ (* 1000 btime) (* 10 (parse-long (nth fields 19)))))))
 
-(def interpreters #{"bb" "guile" "python3" "node" "bash"})
+(def interpreters #{"snabb" "bb" "guile" "python3" "node" "bash"})
 
 (defn- repo-files
   "{realpath ms} of the program ARGV runs when it lives in the repo: argv0, or the

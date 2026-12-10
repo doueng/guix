@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (ns generate-leaders
   (:require [clojure.edn :as edn]))
 (load-file "desktop/bin/keyleader")

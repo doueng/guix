@@ -12,7 +12,7 @@
   "A bb process that holds DIR's lock and sleeps."
   [dir]
   (let [f (str (fs/path dir "lock"))
-        proc (p/process ["bb" "-e" (str "(def ch (java.nio.channels.FileChannel/open (babashka.fs/path " (pr-str f) ") (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))) (.tryLock ch) (println :locked) (Thread/sleep 60000)")]
+        proc (p/process ["snabb" "-e" (str "(def ch (java.nio.channels.FileChannel/open (babashka.fs/path " (pr-str f) ") (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))) (.tryLock ch) (println :locked) (Thread/sleep 60000)")]
                         {:out :pipe})]
     (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (:out proc))))
     proc))

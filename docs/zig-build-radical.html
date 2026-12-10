@@ -77,7 +77,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <div class='card good'><div class=big>0 s</div><small>of Zig build. The installed Tern runs it unchanged <span class='tag measured'>measured</span></small></div>
 </div>
 <h3>Recorded before and after</h3>
-<p><code>bb desktop/build/zig-radical/demo.bb clj</code> runs the installed Tern in a pty, using Tern's own test/screen.py as the terminal. It presses <code>SPC w =</code>, edits a temp copy of tern/default.clj five times, saves each edit and presses the key again. From /home/engstrand/.local/state/varv/workflows/20261203-124808-605-investigation/evidence/records/clj-demo-m1.json:</p>
+<p><code>snabb desktop/build/zig-radical/demo.bb clj</code> runs the installed Tern in a pty, using Tern's own test/screen.py as the terminal. It presses <code>SPC w =</code>, edits a temp copy of tern/default.clj five times, saves each edit and presses the key again. From /home/engstrand/.local/state/varv/workflows/20261203-124808-605-investigation/evidence/records/clj-demo-m1.json:</p>
 <pre><code>Before (SPC w = in the running Tern):
  6| NORMAL  a.txt                                     text  1:1 |
  7|windows split evenly                                         |
@@ -93,7 +93,7 @@ After:
  6| NORMAL  a.txt                                     text  1:1 |
  7|windows balanced, hot edit 5                                 |
 :q quit cleanly with the reloader running.</code></pre>
-<p><code>bb desktop/build/zig-radical/demo.bb live</code> opens Tern in your terminal with your own init.clj plus the reloader, pointed at ~/projects/tern. Edit any file under src/clj in another window, then press a key in Tern.</p>
+<p><code>snabb desktop/build/zig-radical/demo.bb live</code> opens Tern in your terminal with your own init.clj plus the reloader, pointed at ~/projects/tern. Edit any file under src/clj in another window, then press a key in Tern.</p>
 <p><b>Limits.</b> A reload re-runs the file's top-level forms. <code>def</code> of an atom (rather than <code>defonce</code>) resets that state, and code that registers a hook in a top-level form may register it twice. A namespace that Zig code calls by a captured function value, not through its var, keeps the old function until a restart. A real release still needs the build, because the files are embedded <span class='tag inferred'>inferred</span>.</p>
 
 <h2 id=x64>Prototype 2: Zig's self-hosted x86_64 backend, incremental, on the builder</h2>
@@ -140,7 +140,7 @@ After:
 <tr><td>roder (3k lines)</td><td>segfault in 0.5 s</td><td>–</td><td>–</td><td>–</td></tr>
 <tr><td>behavior tests it skips (x86_64 skips)</td><td colspan=2>329 (36)</td><td>340 (12)</td><td>342 (12)</td></tr>
 </table></div>
-<p>Upstream's own binaries crash too, so Guix's packaging isn't the cause. The skip count hasn't fallen since 0.15. Nobody is finishing this backend right now <span class='tag inferred'>inferred</span> from the counts in the tagged sources. Reinventing the world here means completing Zig's aarch64 backend, roughly 340 failing behavior tests' worth of codegen. That's months, not a side project <span class='tag guess'>guess</span>. The cheap move is to re-run the probe on each Zig release (<code>bb desktop/build/zig-radical/bench.bb</code> carries the method). The day roder builds, prototype 2's loop works natively, without qemu, and <code>hot_update</code> takes the restart out too.</p>
+<p>Upstream's own binaries crash too, so Guix's packaging isn't the cause. The skip count hasn't fallen since 0.15. Nobody is finishing this backend right now <span class='tag inferred'>inferred</span> from the counts in the tagged sources. Reinventing the world here means completing Zig's aarch64 backend, roughly 340 failing behavior tests' worth of codegen. That's months, not a side project <span class='tag guess'>guess</span>. The cheap move is to re-run the probe on each Zig release (<code>snabb desktop/build/zig-radical/bench.bb</code> carries the method). The day roder builds, prototype 2's loop works natively, without qemu, and <code>hot_update</code> takes the restart out too.</p>
 
 <h2 id=cache>Caches, remote execution and distribution</h2>
 <p>W417 measured a no-op build at 0.07 s, so Zig's cache is already near zero when nothing changed. Everything this brief is about is the <i>miss</i> after an edit. A content-addressed cache can't help a miss. Bazel or Buck2 remote execution would ship that same single action (one <code>zig build-exe</code> of the whole program) to the builder, whose cores run it 2.6× slower than the M1's (W417: 25.5 s against 9.7 s for a Tern Debug edit). Zig can't split one module across machines either. Codegen of a module is one LLVM run on one thread, so there is nothing to distribute <span class='tag measured'>measured</span> by W417.</p>
@@ -154,7 +154,7 @@ After:
 <li><b>This month:</b> when a Tern feature is mostly policy (what a key does, how a list is filtered or ranked), write it in Clojure over a small Zig native, not in Zig. That puts most edits on the 30 ms path. Keep in Zig what must be fast: buffer, piece table, drawing, regex.</li>
 <li><b>Keep W417's three cheap wins</b> for the Zig that remains: <code>zig build check --watch -fincremental</code> for errors in 0.04 s, Debug while iterating, a fixed test seed.</li>
 <li><b>Optional, for Zig logic and tests:</b> an x86_64 dev target (prototype 2) gives sub-second edit → test runs for pure logic such as roder's engine or Tern's piece table, run under qemu. Tern and snabb also need the C deps split out, so the incremental relink works, and the qemu hang fixed. Do this only for roder-sized code for now.</li>
-<li><b>Watch, don't build:</b> re-run <code>bb desktop/build/zig-radical/bench.bb</code> on each Zig release. When the aarch64 backend compiles roder and Tern, switch the dev build to it and drive Zig's <code>hot_update</code> for in-place swaps into the running process. That's the real tens-of-milliseconds end state for Zig code. Finishing that backend ourselves is months of compiler work, so I don't recommend it <span class='tag guess'>guess</span>.</li>
+<li><b>Watch, don't build:</b> re-run <code>snabb desktop/build/zig-radical/bench.bb</code> on each Zig release. When the aarch64 backend compiles roder and Tern, switch the dev build to it and drive Zig's <code>hot_update</code> for in-place swaps into the running process. That's the real tens-of-milliseconds end state for Zig code. Finishing that backend ourselves is months of compiler work, so I don't recommend it <span class='tag guess'>guess</span>.</li>
 </ol>
 <h2 id=before>Before and after</h2>
 <div class=table><table>

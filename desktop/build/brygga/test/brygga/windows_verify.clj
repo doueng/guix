@@ -152,7 +152,7 @@
 (defn- start-hub! [root env]
   (let [f (str root "/hub.sh")]
     (spit f (str "#!/bin/sh\n" (str/join "\n" (for [[k x] env] (str "export " k "='" x "'")))
-                 "\ncd '" here "' && '" (fs/which "bb") "' -Xmx32m windows 2>>'" root "/hub.err'\n"
+                 "\ncd '" here "' && '" (fs/which "snabb") "' -Xmx32m windows 2>>'" root "/hub.err'\n"
                  ;; The session bus lives on after a reload, which starts a new hub.
                  "sleep 100000\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")
@@ -170,7 +170,7 @@
         env2 (merge env {"BRYGGA_WINDOWS_SOCKET" sock2 "BRYGGA_OPEN" "none" "BRYGGA_WM" "none"
                          "BRYGGA_LOG" (str root "/hub2.log")})
         hub2 (p/process {:env env2 :dir here :out (str root "/hub2.out") :err (str root "/hub2.out")}
-                        (str (fs/which "bb")) "-Xmx32m" "windows" "--session" session_id)]
+                        (str (fs/which "snabb")) "-Xmx32m" "windows" "--session" session_id)]
     (try
       (let [slot (wait-for 20000 #(second (re-find #"slot :open (\d+)" (:out (p/sh "cat" (str root "/hub2.log"))))))
             _ (check! "a second hub reserves a slot for the echo session" slot)
@@ -206,7 +206,7 @@
         env3 (merge env {"BRYGGA_WINDOWS_SOCKET" sock3 "BRYGGA_OPEN" "none" "BRYGGA_WM" "none"
                          "BRYGGA_LOG" log "BRYGGA_LABEL" label "REXMUX_REX" stub})
         hub3 (p/process {:env env3 :dir here :out (str root "/hub3.out") :err (str root "/hub3.out")}
-                        (str (fs/which "bb")) "-Xmx32m" "windows")
+                        (str (fs/which "snabb")) "-Xmx32m" "windows")
         actions #(count (:actions (json/parse-string (:out (ts/rex! s "-C" label "actions" "--json")) true)))]
     (try
       (check! "login race: the hub's rex api list fails while Rex is not up"
@@ -417,7 +417,7 @@
           (do! "mx.pane.split_right")
           (check! "a split opens a fourth window" (wait-for 8000 #(= 4 (count (windows)))) (pr-str (map :title (windows))))
           (Thread/sleep 1500)
-          (let [hub-pid (first (pids-of "bb -Xmx32m windows"))
+          (let [hub-pid (first (pids-of "snabb -Xmx32m windows"))
                 gh (first (pids-of (str "--class=" class)))
                 relays (pids-of "brygga-render --relay")]
             (if (panes?)
@@ -464,7 +464,7 @@
                               (apply in-display "env" (concat (for [[k x] (merge env {"XDG_STATE_HOME" (str root "/state")
                                                                                       "XDG_DATA_HOME" (str root "/data")})]
                                                                  (str k "=" x))
-                                                              [(str (fs/which "bb")) (str (fs/normalize (fs/path here ".." ".." "bin" "winhint")))]
+                                                              [(str (fs/which "snabb")) (str (fs/normalize (fs/path here ".." ".." "bin" "winhint")))]
                                                               args)))
                     listed (:out (winhint "--list"))
                     tab1 (:block (first (tabs s sid2)))]

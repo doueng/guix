@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; desktop/bin/rex-restart against a throwaway Rex server (its own HOME,
 ;; state and runtime dir, never yours): sessions and panes come back, the new
 ;; server holds SSL_CERT_FILE, and a program with no resume rule that does not

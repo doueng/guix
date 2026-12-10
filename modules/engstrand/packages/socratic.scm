@@ -89,7 +89,7 @@
               (when tests?
                 (setenv "HOME" (getcwd))
                 (setenv "SOCRATIC_SQLITE_LIB" #$(file-append sqlite "/lib/libsqlite3.so.0"))
-                (invoke #$(file-append %bb "/bin/bb") "-cp" "src:resources:test"
+                (invoke #$(file-append %bb "/bin/snabb") "-cp" "src:resources:test"
                         "-m" "socratic.test-runner" "socratic.refs-test" "socratic.tutor-test"
                         "socratic.sync-property-test" "socratic.deck-property-test"))))
           (add-after 'install 'optimiser-modules

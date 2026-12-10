@@ -1,5 +1,5 @@
 (ns varv.props
-  "The trial budget and failure report every property test shares. `bb test`
+  "The trial budget and failure report every property test shares. `snabb test`
   runs each property with its default trials, a few seconds in all; `bb
   test:props` sets VARV_PROPS=full and runs them PROPS_SCALE times as many
   (default 20). VARV_PROP_SEED replays one seed. A failure names the seed,

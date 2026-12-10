@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; jjui, reported to Rex (OSC 7577) so that a server restart or a reboot
 ;; brings it back in this directory; desktop/configs/rex/init.lua trusts it.
 ;; Outside Rex it only execs jjui. First on PATH, so the startup tab's jjui,

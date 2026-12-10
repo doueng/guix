@@ -81,7 +81,7 @@
                     "BRYGGA_WM" "segel" "BRYGGA_LOG" (str root "/hub.log") "BRYGGA_PANES_MODE" "own"
                     "BRYGGA_PANES_LOG" (str root "/panes.log")
                     "BRYGGA_PANES" (str (fs/path (fs/parent (v/render-bin)) "brygga-panes"))})
-        hub (start! root "hub" [(str (fs/which "bb")) "-Xmx32m" "windows"] env)
+        hub (start! root "hub" [(str (fs/which "snabb")) "-Xmx32m" "windows"] env)
         panes #(filter (fn [w] (= pane-class (:class w))) (nv/ctl segel '(vec (segel.main/windows))))
         clip (str root "/clipboard")]
     (try

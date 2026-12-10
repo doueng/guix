@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (ns view
   "Render Markdown or Org with pandoc, or take an HTML file as it is, and show it in
   Chrome with live reload, in a terminal pane, or in the phone's varv Docs list.

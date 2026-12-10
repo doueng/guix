@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; brygga, the Rex client in Ghostty (T207, desktop/build/brygga).
 ;;   brygga              the window: Ghostty, class dev.engstrand.Rex,
 ;;                            running brygga attach. mux-terminal runs it.
@@ -51,7 +51,7 @@
     (apply p/exec {:extra-env {"BRYGGA_RENDER" r}}
            ;; The heap cap keeps the client near 35 MB: uncapped, bb grows to its
            ;; peak and keeps it (docs/brygga-lean.html step 9).
-           (or (some-> (fs/which "bb") str) "bb") "-Xmx32m" "--config" (str build "/bb.edn") task args)))
+           (or (some-> (fs/which "snabb") str) "snabb") "-Xmx32m" "--config" (str build "/bb.edn") task args)))
 
 (defn pane-conf
   "desktop/configs/brygga/pane, beside this script first."

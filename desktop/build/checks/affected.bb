@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; make test and make verify: the checks.edn rules covering files changed in a
 ;; revision, or the rules named with --only, or all with --all; --run runs their
 ;; checks after lint, --slow adds the slow and live ones. Passing checks are

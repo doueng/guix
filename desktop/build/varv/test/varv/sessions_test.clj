@@ -26,9 +26,9 @@
                    :else (do (Thread/sleep 20) (recur))))))
 
 (deftest a-session-is-found-by-its-acp-argv
-  (is (= "super-W7" (sessions/conversation-of ["bb" "--config" "x/bb.edn" "-m" "varv.main" "acp" "--id" "super-W7"])))
-  (is (= "router" (sessions/conversation-of ["bb" "-Xmx64m" "--config" "x/bb.edn" "-m" "varv.main" "acp" "--id" "router"])))
-  (is (nil? (sessions/conversation-of ["bb" "-m" "varv.main" "super" "serve" "--id" "x"]))))
+  (is (= "super-W7" (sessions/conversation-of ["snabb" "--config" "x/bb.edn" "-m" "varv.main" "acp" "--id" "super-W7"])))
+  (is (= "router" (sessions/conversation-of ["snabb" "-Xmx64m" "--config" "x/bb.edn" "-m" "varv.main" "acp" "--id" "router"])))
+  (is (nil? (sessions/conversation-of ["snabb" "-m" "varv.main" "super" "serve" "--id" "x"]))))
 
 (def ^:private state
   {:workers {"W1" {:id "W1" :state :working :conversation "super-W1"}
@@ -196,12 +196,12 @@
       (finally (fs/delete-if-exists f)))))
 
 (deftest heavy-commands-are-recognized
-  (doseq [cmd ["bb test" "cd desktop/build/varv && bb test:tern" "make verify" "make test ONLY=roder" "make home" "guix build -f x.scm"
-               "guix system reconfigure c.scm" "bb verify:quint" "bb eval:replay run1" "flatpak run com.google.Chrome --headless" "quint verify super.qnt"
+  (doseq [cmd ["snabb test" "cd desktop/build/varv && snabb test:tern" "make verify" "make test ONLY=roder" "make home" "guix build -f x.scm"
+               "guix system reconfigure c.scm" "snabb verify:quint" "snabb eval:replay run1" "flatpak run com.google.Chrome --headless" "quint verify super.qnt"
                "pytest tests/test_rex_netem.py -k slow_clients" "cd segel-netem && .venv/bin/pytest -x" "python -m pytest" "python3.11 -u -m pytest -q"
                "uv run pytest"]]
     (is (heavy/heavy? cmd) cmd))
-  (doseq [cmd ["make lint" "jj log" "bb lint" "guix describe" "bb testing" "make status" "make refresh" "wf status" "python script.py" "pip install pytest-xdist"]]
+  (doseq [cmd ["make lint" "jj log" "snabb lint" "guix describe" "snabb testing" "make status" "make refresh" "wf status" "python script.py" "pip install pytest-xdist"]]
     (is (not (heavy/heavy? cmd)) cmd)))
 
 (deftest one-heavy-command-runs-at-a-time-and-a-waiter-says-who-holds-the-slot
@@ -264,7 +264,7 @@
 
 (deftest a-command-already-in-the-slot-does-not-wait-for-its-parent
   (with-redefs [heavy/held? (constantly false)]
-    (is (str/includes? (heavy/command "bb test") "flock"))
+    (is (str/includes? (heavy/command "snabb test") "flock"))
     (is (= "make lint" (heavy/command "make lint"))))
   (with-redefs [heavy/held? (constantly true)]
-    (is (= "bb test" (heavy/command "bb test")))))
+    (is (= "snabb test" (heavy/command "snabb test")))))

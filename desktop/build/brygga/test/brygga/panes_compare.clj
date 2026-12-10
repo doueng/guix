@@ -96,7 +96,7 @@
   [root env session tag]
   (let [f (str root "/hub-" tag ".sh")]
     (spit f (str "#!/bin/sh\n" (str/join "\n" (for [[k x] env] (str "export " k "='" x "'")))
-                 "\ncd '" here "' && exec '" (fs/which "bb") "' -Xmx32m windows " (when session (str "--session '" session "'")) " 2>>'" root "/hub-" tag ".err'\n"))
+                 "\ncd '" here "' && exec '" (fs/which "snabb") "' -Xmx32m windows " (when session (str "--session '" session "'")) " 2>>'" root "/hub-" tag ".err'\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")
     (p/process {:out (str root "/hub-" tag ".out") :err (str root "/hub-" tag ".out")}
                "test-display" "--name" display "exec" "--" "dbus-run-session" "--" f)))

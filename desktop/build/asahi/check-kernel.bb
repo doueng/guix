@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Compare linux-asahi (modules/engstrand/asahi/kernel.scm) with the booted
 ;; kernel: its .config against /proc/config.gz and its module list against
 ;; /run/booted-system/kernel.  Exits 1 when they differ, which is expected

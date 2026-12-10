@@ -203,7 +203,7 @@
                             "BRYGGA_PANES_MODE" "own"
                             "BRYGGA_PANES_LOG" (str root "/panes.log")
                             "BRYGGA_PANES" panes-bin})
-                _ (reset! hub (start-in-display! display root "hub" [(str (fs/which "bb")) "-Xmx32m" "windows"] env))
+                _ (reset! hub (start-in-display! display root "hub" [(str (fs/which "snabb")) "-Xmx32m" "windows"] env))
                 panes-wins #(filter (fn [w] (= pane-class (:class w))) (nv/ctl sg '(vec (segel.main/windows))))]
 
             ;; Wait for both Rex tabs to open as brygga-panes windows in nested segel.

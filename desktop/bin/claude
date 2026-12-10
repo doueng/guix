@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Its autoupdater would replace pi-claude-bridge's bundled binary; Home provides ripgrep.
 (require '[babashka.fs :as fs] '[babashka.process :as p])
 (apply p/exec {:extra-env {"DISABLE_AUTOUPDATER" "1" "USE_BUILTIN_RIPGREP" "0"}}

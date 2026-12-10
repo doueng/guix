@@ -192,7 +192,7 @@
   "Replace this process with a new client on SESSION: the same bb, bb.edn
   and options, so newly edited code loads."
   [session config render]
-  (let [bb (or (some-> (fs/which "bb") str) "bb")
+  (let [bb (or (some-> (fs/which "snabb") str) "snabb")
         edn (System/getProperty "babashka.config")]
     (apply p/exec bb (concat (when edn ["--config" edn]) ["attach"]
                              (when session ["--session" session])

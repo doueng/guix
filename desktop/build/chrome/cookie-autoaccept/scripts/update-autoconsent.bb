@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[babashka.process :refer [shell]] '[cheshire.core :as json] '[clojure.string :as str])
 
 (def version (or (first *command-line-args*) (do (println "usage: scripts/update-autoconsent.bb VERSION") (System/exit 2))))
@@ -36,4 +36,4 @@
                              "sha256:"]
                             (for [f ["autoconsent.esm.js" "content.bundle.js" "LICENSE" "rules.json"]] (str (hex (digest "SHA-256" (fs/path d f))) "  " f))
                             [""])))
-    (println "vendored autoconsent" version "; now run: bb test && bb e2e")))
+    (println "vendored autoconsent" version "; now run: snabb test && snabb e2e")))

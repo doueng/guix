@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Writes src/keys.zig, roder's key names, from the sources kanata and the kernel
 ;; use, so remap.edn takes kanata's names and `roder sim` prints kanata-sim's:
 ;;   names  kanata 1.11's default mappings and str_to_oscode (parser/src/keys/mod.rs)

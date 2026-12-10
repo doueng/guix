@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; mux-tab N: Super+Return and E, tabs 1 and 2 (Super+G is repos tab, the jj
 ;; tab). From another app, go back to Rex as it was left: focus the brygga
 ;; window, or in windows mode (T225),

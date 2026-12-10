@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; rex-restart: restart the local Rex server without losing a pane (T219).
 ;; make refresh runs it when the server lacks the Guix session env, such as
 ;; SSL_CERT_FILE, or runs an old Rex.

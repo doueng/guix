@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[babashka.process :as p])
 ;; A heap cap by role: bb otherwise grows to its largest heap and keeps it (docs/varv-memory.html).
 ;; bb.edn is beside bin/ in varv's own repo, ~/projects/varv (T359), and in

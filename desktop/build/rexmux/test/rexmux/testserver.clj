@@ -88,12 +88,12 @@
   (fs/create-dirs dir)
   (let [f (str (fs/path dir "tern"))
         root (str (fs/parent dir))]
-    (spit f (str "#!" (fs/which "bb") "\n(spit \"" root "/editor-args\" (pr-str *command-line-args*))\n"
+    (spit f (str "#!" (fs/which "snabb") "\n(spit \"" root "/editor-args\" (pr-str *command-line-args*))\n"
                  "(spit \"" root "/editor-file\" (slurp (last *command-line-args*)))\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x"))
   (doseq [n ["varv" "emacs-varv" "pi" "jjui"]]
     (let [f (str (fs/path dir n))]
-      (spit f (str "#!" (fs/which "bb") "\n(println \"STUB " n "\" (clojure.string/join \" \" *command-line-args*))\n(println \"see https://example.com/" n " and /tmp/stub-" n "\")\n(flush)\n(Thread/sleep 100000000)\n"))
+      (spit f (str "#!" (fs/which "snabb") "\n(println \"STUB " n "\" (clojure.string/join \" \" *command-line-args*))\n(println \"see https://example.com/" n " and /tmp/stub-" n "\")\n(flush)\n(Thread/sleep 100000000)\n"))
       (fs/set-posix-file-permissions f "rwxr-xr-x")))
   dir)
 

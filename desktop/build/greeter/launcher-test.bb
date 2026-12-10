@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Tests desktop/build/greeter/segel-greeter.scm, what greetd runs as its
 ;; greeter (T370): with stand-ins for segel and tuigreet, a login ends it
 ;; with exit 0, and every way segel can fail to show the card (no ready line

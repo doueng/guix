@@ -61,7 +61,7 @@ wait is a Rex event or a 10 ms in-process poll, never a fixed sleep.
 
 ## Users
 
-- `bb test.bb` here: each step passes and fails when it should.
+- `snabb test.bb` here: each step passes and fails when it should.
 - desktop/build/home/rex-skal-test.bb, desktop/build/varv/test/varv/tern_rex_e2e.clj,
   desktop/build/brygga/test/brygga/tabkeys_e2e.clj (events!), and in other
   repos skal's test/rex_session.clj, Tern's test/rex_screen.clj, snabb's

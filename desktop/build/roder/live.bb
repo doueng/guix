@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; roder on the live system (T259), through the sudo rules in
 ;; modules/engstrand/features/agent-control.scm. Each step prints what it saw and
 ;; appends an EDN line to $RODER_LIVE_LOG (default /tmp/roder-live.edn).

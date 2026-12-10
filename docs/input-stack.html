@@ -154,7 +154,7 @@ engine: 63184 key events, 41 ns each on average</code></pre>
 <p>A grab belongs to an open file. If roder crashes, the kernel closes the file and the real keyboard types again. If roder hangs, a watchdog thread ends the grab after 500 ms. If something is wrong and you notice it first, press <b>Left Ctrl+Space+Escape</b>: roder lets go of the keyboard. Press it again to take it back.</p>
 <p>Tested live on 30 November: roder was made to hang mid-typing (<code>roder stall</code>); the watchdog let go of the keyboard, Shepherd started it again and it took the keyboard back with no key held. The chord freed the keyboard and <code>roder grab</code> took it back.</p>
 <p>kanata and ydotoold stay installed, not started. Started while kanata holds the keyboard, roder stands by and takes it only on <code>roder grab</code>. To fall back at once, no password needed:</p>
-<pre><code>bb desktop/build/roder/live.bb rollback
+<pre><code>snabb desktop/build/roder/live.bb rollback
 # or: sudo herd stop roder &amp;&amp; sudo herd start kanata &amp;&amp; sudo herd start ydotoold</code></pre>
 <p>To make the fallback survive a reboot, set <code>%remapper</code> to <code>'kanata</code> in modules/engstrand/features/input.scm and make switch.</p>
 <p class=so><b>So:</b> crash, hang or panic chord, you are never locked out.</p>
@@ -163,7 +163,7 @@ engine: 63184 key events, 41 ns each on average</code></pre>
 <section id=s8>
 <h2>8. What stays, and what is left to measure</h2>
 <p>Leader sequences stay in Hyprland submaps and keyleader: a root daemon should not run your commands or draw panels. wtype stays for test-display, whose headless sway reads no real devices. The trackpad passes through untouched; roder only uses a touch to settle a pending Caps tap-hold, as palm handling stays with libinput.</p>
-<p>Measured on the M1 with <code>sudo roder bench</code>, from a write into a virtual keyboard to roder's output: <b>45 µs median, about 100 µs at p99</b>, under the 200 µs target. The M1's Fn (Globe), brightness, backlight, mute, volume and play keys come out unchanged, and Sleep becomes mic mute as remap.edn says. roder used under a second of CPU an hour while idle. <code>roder state</code> keeps its own latency over real typing, which the soak (<code>bb live.bb soak</code>) records as <code>roder.soak</code> spans: <code>obs trace --name roder.soak</code>.</p>
+<p>Measured on the M1 with <code>sudo roder bench</code>, from a write into a virtual keyboard to roder's output: <b>45 µs median, about 100 µs at p99</b>, under the 200 µs target. The M1's Fn (Globe), brightness, backlight, mute, volume and play keys come out unchanged, and Sleep becomes mic mute as remap.edn says. roder used under a second of CPU an hour while idle. <code>roder state</code> keeps its own latency over real typing, which the soak (<code>snabb live.bb soak</code>) records as <code>roder.soak</code> spans: <code>obs trace --name roder.soak</code>.</p>
 <p class=so><b>So:</b> roder replaces kanata, hyprkan's TCP link and ydotoold; the leader and wtype stay on purpose.</p>
 </section>
 

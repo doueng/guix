@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; make switch's snapshot and skip rule (desktop/build/switch/switch.bb) on a
 ;; made-up repo and checkouts, survive's guard (desktop/lib/survivors.clj)
 ;; on a made-up /proc, and when sudo may ask; nothing here runs guix or sudo.
@@ -18,7 +18,7 @@
 
 (def survive-results
   (let [d (str (fs/create-temp-dir {:prefix "survive-test"}))
-        varv ["bb" "--config" "/r/desktop/build/varv/bb.edn" "-m" "varv.main"]]
+        varv ["snabb" "--config" "/r/desktop/build/varv/bb.edn" "-m" "varv.main"]]
     (proc! d 10 (conj varv "super" "serve") 100)
     (proc! d 11 (conj varv "super" "host") 100)
     (proc! d 13 (conj varv "acp" "--id" "router") 100)

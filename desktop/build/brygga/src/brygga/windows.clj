@@ -907,7 +907,7 @@
                   ;; again, and the new hub shows the same panes in them. A new
                   ;; process, not an exec, which would keep every descriptor:
                   ;; a relay that connected in the last instant hung on one.
-                  (let [bb (or (some-> (fs/which "bb") str) "bb")]
+                  (let [bb (or (some-> (fs/which "snabb") str) "snabb")]
                     (p/process (into [bb "-Xmx32m"] (concat (when-let [e (System/getProperty "babashka.config")] ["--config" e])
                                                             ["windows" "--reloaded"]
                                                             (when config ["--config" config]) (when render ["--render" render])

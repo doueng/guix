@@ -12,7 +12,7 @@
          '[clojure.string :as str])
 
 (when-not (System/getenv "TEST_DISPLAY")
-  (println "run inside test-display: test-display -- bb desktop/build/roder/e2e.bb")
+  (println "run inside test-display: test-display -- snabb desktop/build/roder/e2e.bb")
   (System/exit 2))
 
 (def here (str (fs/parent (fs/absolutize *file*))))

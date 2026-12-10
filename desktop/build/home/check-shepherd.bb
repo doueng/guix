@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Load a built Home's user Shepherd config the way shepherd does at login,
 ;; without starting anything, and fail if it or any service file throws.
 ;;

@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; End-to-end test of Chrome AVD hardware video decode and zero-copy GL path
 ;; (libva-v4l2-request -> apple_avd -> NV12 dma-buf -> AGX GLES) in an isolated
 ;; Flatpak Chrome on a hidden test-display. Never touches the user's own Chrome:

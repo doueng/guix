@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; T388 build deep dive: time the Zig dev loop of each project on guix-builder
 ;; (never on the laptop). docs/build-deep-dive.html reports the results.
 ;;

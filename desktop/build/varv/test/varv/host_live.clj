@@ -127,7 +127,7 @@
                           "TERN_VARV_SRC" (str (fs/path varv-dir "src"))}
                          (when-let [l (System/getenv "VARV_SQLITE_LIB")] {"VARV_SQLITE_LIB" l}))
              :dir varv-dir}
-            "bb" "--config" (str (fs/path varv-dir "bb.edn")) "-m" "varv.host-live")))
+            "snabb" "--config" (str (fs/path varv-dir "bb.edn")) "-m" "varv.host-live")))
 
 (defn -main [& _]
   (if (System/getenv inside-var) (inside!) (outside!)))

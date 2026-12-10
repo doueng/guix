@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Regenerate modules/engstrand/packages/quint-language-server.scm from
 ;; package-lock.json here: one origin per npm tarball, hashed with the sha512
 ;; npm records, laid out at its lock path under node_modules.

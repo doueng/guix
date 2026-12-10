@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; chrome-guard (T263): run each test suite that touches Chrome or the desktop
 ;; while a stand-in for your own Chrome runs, and fail unless it, your real
 ;; Chrome and your segel come through untouched.
@@ -25,21 +25,21 @@
 (def root (str (fs/normalize (fs/path here ".." ".." ".."))))
 
 (def suites
-  [{:name "chrome-launch" :cmd "bb desktop/build/keybindings/chrome-launch-e2e.bb"}
-   {:name "chrome-video" :cmd "bb desktop/build/keybindings/chrome-video-e2e.bb"}
-   {:name "unified-mem" :cmd "cd desktop/build/brygga && bb verify:unified-mem"}
+  [{:name "chrome-launch" :cmd "snabb desktop/build/keybindings/chrome-launch-e2e.bb"}
+   {:name "chrome-video" :cmd "snabb desktop/build/keybindings/chrome-video-e2e.bb"}
+   {:name "unified-mem" :cmd "cd desktop/build/brygga && snabb verify:unified-mem"}
    {:name "ext-reload" :cmd "node desktop/build/chrome/ext-reload/test.mjs"}
-   {:name "vimium-cljs-e2e" :cmd "cd desktop/build/chrome/vimium-cljs && bb e2e"}
-   {:name "vimium-cljs-backdrop" :cmd "cd desktop/build/chrome/vimium-cljs && bb backdrop"}
-   {:name "cookie-autoaccept-e2e" :cmd "cd desktop/build/chrome/cookie-autoaccept && bb e2e"}
+   {:name "vimium-cljs-e2e" :cmd "cd desktop/build/chrome/vimium-cljs && snabb e2e"}
+   {:name "vimium-cljs-backdrop" :cmd "cd desktop/build/chrome/vimium-cljs && snabb backdrop"}
+   {:name "cookie-autoaccept-e2e" :cmd "cd desktop/build/chrome/cookie-autoaccept && snabb e2e"}
    {:name "chrome-palette" :cmd "node desktop/build/keybindings/chrome-palette-e2e.mjs"}
-   {:name "rex-chrome-e2e" :cmd "cd desktop/build/rex-chrome && bb e2e"}
+   {:name "rex-chrome-e2e" :cmd "cd desktop/build/rex-chrome && snabb e2e"}
    {:name "rex-chrome-live" :cmd "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"}
-   {:name "verify-chrome" :cmd "cd desktop/build/brygga && bb verify:chrome"}
-   {:name "placement" :cmd "cd desktop/build/brygga && bb verify:placement"}
-   {:name "jj-e2e" :cmd "cd desktop/build/varv && bb test:jj-e2e"}
-   {:name "varv-perf" :cmd "cd desktop/build/varv && bb perf"}
-   {:name "riverwm" :cmd "cd desktop/build/river && test-display --name riverwm --size 1600x1000 -- bb check"}])
+   {:name "verify-chrome" :cmd "cd desktop/build/brygga && snabb verify:chrome"}
+   {:name "placement" :cmd "cd desktop/build/brygga && snabb verify:placement"}
+   {:name "jj-e2e" :cmd "cd desktop/build/varv && snabb test:jj-e2e"}
+   {:name "varv-perf" :cmd "cd desktop/build/varv && snabb perf"}
+   {:name "riverwm" :cmd "cd desktop/build/river && test-display --name riverwm --size 1600x1000 -- snabb check"}])
 
 (def self-tests
   "Hostile suites, each of which the guard must catch, then one it must pass.
@@ -52,7 +52,7 @@
    {:name "kill of the stand-in's group" :cmd "env kill -TERM -- -$CHROME_GUARD_STANDIN" :expect :refused}
    {:name "flatpak kill" :cmd "flatpak kill com.google.Chrome" :expect :refused}
    {:name "a signal past the shims (bash's own kill)" :cmd "kill $CHROME_GUARD_STANDIN" :expect :stand-in-died}
-   {:name "a signal past the shims (Java)" :cmd "bb -e '(.destroy (.get (java.lang.ProcessHandle/of (parse-long (System/getenv \"CHROME_GUARD_STANDIN\")))))'"
+   {:name "a signal past the shims (Java)" :cmd "snabb -e '(.destroy (.get (java.lang.ProcessHandle/of (parse-long (System/getenv \"CHROME_GUARD_STANDIN\")))))'"
     :expect :stand-in-died}
    {:name "a well-behaved suite: kills its own process by pid file"
     :cmd "d=$(mktemp -d); sleep 300 & echo $! > $d/pid; env kill $(cat $d/pid); pkill -f \"^sleep 301 $d\"; rm -r $d" :expect :clean}])

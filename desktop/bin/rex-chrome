@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; rex-chrome [URL...]        a Chrome window as this Rex pane (T240): run it
 ;;                            in a pane, as M-x Chrome: new pane does.
 ;; rex-chrome --resume FILE   the same pane after a Rex restart or a reboot,
@@ -34,7 +34,7 @@
     :else
     (let [{:keys [state resume urls]} (rc/parse-args args)
           state (or state (rc/new-state-file))
-          bb (or (some-> (fs/which "bb") str) "bb")]
+          snabb (or (some-> (fs/which "snabb") str) "snabb")]
       (resume/exec! {:env (merge (into {} (System/getenv)) env)
                      :argv (concat [bb "-cp" lib "-m" "rex-chrome"] (if resume ["--resume" state] ["--state" state]) urls)
                      :arg0 rc/program

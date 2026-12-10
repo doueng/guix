@@ -101,7 +101,7 @@
             (spit (str (fs/path dir "script.edn")) (pr-str script))
             (json! (fs/path dir "script.json") script))
         args (if (varv? profile)
-               ["bb" "--config" (str (fs/path root "bb.edn")) "-m" "varv.main" "acp"]
+               ["snabb" "--config" (str (fs/path root "bb.edn")) "-m" "varv.main" "acp"]
                (pi-args spec model-id script))
         proc (apply p/process {:dir ws :err :append :err-file (fs/file dir "stderr.log")
                                :extra-env {"PI_CODING_AGENT_DIR" (if (:claude spec) (str (fs/path (fs/home) ".pi" "agent")) agent) "PI_TELEMETRY" "0"

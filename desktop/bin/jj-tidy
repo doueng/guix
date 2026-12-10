@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; jj-tidy (T387): tidy jj repos. A dry run by default: it prints each repo's
 ;; plan (what it would do) and what needs a look (for you or an agent, see
 ;; the jj-tidy skill). Every change it makes is logged with the jj operation

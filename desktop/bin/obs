@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; obs: what the machine and our programs did, for agents (T243). EDN on stdout,
 ;; --json for JSON. The obs skill (desktop/pi/agent/skills/obs/SKILL.md) teaches it.
 ;;

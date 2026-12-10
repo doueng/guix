@@ -23,15 +23,15 @@ Example:
 ## Command
 
 ```bash
-bb checkout.bb <repo> --path-only
+snabb checkout.bb <repo> --path-only
 ```
 
 Examples:
 
 ```bash
-bb checkout.bb mitsuhiko/minijinja --path-only
-bb checkout.bb github.com/mitsuhiko/minijinja --path-only
-bb checkout.bb https://github.com/mitsuhiko/minijinja --path-only
+snabb checkout.bb mitsuhiko/minijinja --path-only
+snabb checkout.bb github.com/mitsuhiko/minijinja --path-only
+snabb checkout.bb https://github.com/mitsuhiko/minijinja --path-only
 ```
 
 The script will:
@@ -47,7 +47,7 @@ The script will:
 - Force immediate refresh with:
 
 ```bash
-bb checkout.bb <repo> --force-update --path-only
+snabb checkout.bb <repo> --force-update --path-only
 ```
 
 ## Recommended workflow

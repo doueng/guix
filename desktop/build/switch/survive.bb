@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; survive: run a command and fail if it took down the work in progress (T292):
 ;; the varv super-agent, the Router and Workers, the session's Rex server, each
 ;; Tern (the varv Inbox) or roder (desktop/lib/survivors.clj says which).

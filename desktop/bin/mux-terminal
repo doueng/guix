@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; The terminal multiplexer's window: Ghostty with the brygga client
 ;; (T207, T236). segel, mux-tab and the launcher open it through this one
 ;; name. brygga is this script's sibling, run by path: the compositor's PATH

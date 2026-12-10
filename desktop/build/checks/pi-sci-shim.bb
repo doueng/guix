@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; The SCI codemode shim in desktop/pi/agent/extensions/sci-codemode loads the
 ;; pi-sci checkout (T355): run one program through the installed pi with only
 ;; that shim and pi-sci's fixture provider, in a throwaway agent directory.

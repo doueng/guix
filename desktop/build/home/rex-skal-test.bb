@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; desktop/build/home/rex-skal.bash_profile against throwaway Rex servers
 ;; with their own HOME and socket (T328): a tab that names no shell, as the Rex
 ;; phone app's, rex new's and rex api's do, runs skal and closes when skal

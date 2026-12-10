@@ -76,9 +76,9 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2>Evidence</h2>
 <ul>
-<li><code>desktop/build/rex-chrome</code>: <code>bb test</code> (the plan), and <code>bb e2e</code> with 14 checks on a throwaway Rex server and a fake helper (resume trust, power cut, Chrome restart, closing either side).</li>
+<li><code>desktop/build/rex-chrome</code>: <code>snabb test</code> (the plan), and <code>snabb e2e</code> with 14 checks on a throwaway Rex server and a fake helper (resume trust, power cut, Chrome restart, closing either side).</li>
 <li><code>live.mjs</code>: a real flatpak Chrome in the hidden test display. It opens the window, finds its sway id, saves new tabs, adopts after a kill, and handles hangup and close.</li>
-<li><code>bb verify:chrome</code> (brygga): the windows-mode hub with real Chrome, 14 checks. The Chrome pane gets no Ghostty window, its claim names the window, it is titled by the page, focus goes both ways across tabs, and closing the window closes the pane. Screenshots are in the run's directory.</li>
+<li><code>snabb verify:chrome</code> (brygga): the windows-mode hub with real Chrome, 14 checks. The Chrome pane gets no Ghostty window, its claim names the window, it is titled by the page, focus goes both ways across tabs, and closing the window closes the pane. Screenshots are in the run's directory.</li>
 <li><code>brygga.external-test</code>: Hyprland placement puts a claimed window in the group or the tiles or hides it, like any pane. The hidden display is sway, which only focuses, so Hyprland grouping is checked here and not live.</li>
 </ul>
 

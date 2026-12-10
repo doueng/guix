@@ -59,7 +59,7 @@
 (defn- start-hub! [root env]
   (let [f (str root "/hub.sh")]
     (spit f (str "#!/bin/sh\n" (str/join "\n" (for [[k x] env] (str "export " k "='" x "'")))
-                 "\ncd '" here "' && '" (fs/which "bb") "' -Xmx32m windows 2>>'" root "/hub.err'\nsleep 100000\n"))
+                 "\ncd '" here "' && '" (fs/which "snabb") "' -Xmx32m windows 2>>'" root "/hub.err'\nsleep 100000\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")
     (p/process {:out (str root "/hub.out") :err (str root "/hub.out")}
                "test-display" "--name" display "exec" "--" "dbus-run-session" "--" f)))

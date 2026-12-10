@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; nmtui must open in the desktop's theme, not newt's blue and red (T295).
 ;; The theme is NEWT_COLORS in Home's session env
 ;; (modules/engstrand/features/dotfiles.scm), so skal, Rex and launchers all

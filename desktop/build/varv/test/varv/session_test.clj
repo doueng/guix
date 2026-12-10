@@ -450,7 +450,7 @@
   (let [root (str (fs/create-temp-dir {:prefix "varv-chain"}))
         first-dir (str (fs/path root "first"))
         _ (transcript/append! first-dir {:role "user" :content "[T1 brief for W1] Fix the Flaky test"})
-        _ (transcript/append! first-dir {:role "assistant" :content "" :tool_calls [{:id "c" :function {:name "clojure" :arguments "{\"code\":\"($ \\\"bb test flaky\\\")\"}"}}]})
+        _ (transcript/append! first-dir {:role "assistant" :content "" :tool_calls [{:id "c" :function {:name "clojure" :arguments "{\"code\":\"($ \\\"snabb test flaky\\\")\"}"}}]})
         second-dir (conversation/continue! first-dir "second")
         _ (transcript/append! second-dir {:role "user" :content "[varv] This is a continuation session."})
         third-dir (conversation/continue! second-dir "third")

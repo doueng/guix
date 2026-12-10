@@ -1,6 +1,6 @@
 {:paths ["test" "../quint/src"]
  :tasks {check {:doc "Build, unit tests, remap.edn, its chords through roder sim and the property tests (about a minute; make test)."
-                :task (shell "bb check.bb")}
+                :task (shell "snabb check.bb")}
          verify:quint {:doc "verify/quint: typecheck, tests and a seeded simulation (seconds; make test)."
                        :requires ([babashka.fs :as fs] [quint.checks])
                        :task (apply quint.checks/-main (str (fs/path (fs/parent (System/getProperty "babashka.config")) "verify" "quint"))

@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Bump modules/engstrand/packages/antigravity-cli.scm to the latest
 ;; Antigravity CLI for linux arm64.
 ;;

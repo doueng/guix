@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[clojure.string :as str] '[clojure.test :refer [deftest is run-tests]])
 (load-file (str (fs/path (fs/parent *file*) "../../bin/updates")))
 (alias 'u 'updates)

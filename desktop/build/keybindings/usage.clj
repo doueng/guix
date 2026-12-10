@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (ns keybindings-usage
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]

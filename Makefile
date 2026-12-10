@@ -8,7 +8,7 @@ RECONFIGURE_FLAGS ?= --no-kexec
 GC_AGE ?= 2w
 
 GUIX := $(HOME)/.config/guix/current/bin/guix
-BB := $(HOME)/.guix-home/profile/bin/bb
+BB := $(HOME)/.guix-home/profile/bin/snabb
 JOBS ?=
 JOBS_FLAG = $(if $(JOBS),--max-jobs=$(JOBS))
 COMMON := -L "$(MODULES)"

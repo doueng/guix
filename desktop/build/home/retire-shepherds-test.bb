@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; desktop/build/home/retire-shepherds.scm against real Shepherds, as at a
 ;; quick re-login (T312): the previous login's Shepherd still runs a service
 ;; that unlinks its socket file when it stops, as pipewire does, when the new

@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; bbh is varv's old name. This shim stays for one cycle
 ;; so scripts, services started before the migration and muscle memory keep
 ;; working: it says so and runs varv.

@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; make build NAME=brygga: compile brygga-render and brygga-panes into target/
 ;; against the repo's libghostty-vt package, for working on the C half. The
 ;; installed client uses the brygga-render Guix package instead

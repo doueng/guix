@@ -1,11 +1,11 @@
 # snabb is bb
 
-snabb (/home/engstrand/projects/snabb, T249) replaced Babashka. `bb` on
+snabb (/home/engstrand/projects/snabb, T249) replaced Babashka. `snabb` on
 the laptop is snabb, and Babashka is on no profile (T256).
 
 - `%bb` in modules/engstrand/packages/snabb.scm is `snabb-bb`: `bin/bb`
   and `bin/snabb` are links to snabb's `snabb`. The link is named bb, so ps,
-  earlyoom, obs and stale still see `bb`. Home's profile, the system's and
+  earlyoom, obs and stale still see `snabb`. Home's profile, the system's and
   skal (both its tests and its wrapper) use it.
 - snabb is compiled for `neoverse_n1` (its guix.scm), which the M1 and the
   Neoverse offload builder both run, so packages whose builds run bb, such

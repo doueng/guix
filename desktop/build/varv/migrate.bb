@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; bbh -> varv state migration. Run it yourself, after the varv code
 ;; has landed and `make home` installed it, with no Worker mid-task:
 ;;

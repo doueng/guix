@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; rex-sandbox: a throwaway Rex server for agents and tests (T356), so terminal
 ;; e2e work never touches the person's Rex and needs no hand-rolled server or
 ;; fixed sleeps. Each sandbox lives under /tmp/rex-sandbox-*, with its own HOME,

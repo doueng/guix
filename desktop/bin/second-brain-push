@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (ns second-brain-push
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]

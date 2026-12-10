@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (ns builder-prebuild
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]

@@ -135,7 +135,7 @@
 (defn agreement! []
   (let [result (agreement (load-labels))]
     (when (empty? result)
-      (println "No trace has both a human and a judge label. Run bb eval:review, then bb eval:judge."))
+      (println "No trace has both a human and a judge label. Run snabb eval:review, then snabb eval:judge."))
     (doseq [[labeler {:keys [n tp fp tn precision recall true-negative-rate disagreements] fneg :fn}] result]
       (println (format "%s: %d traces, bad caught %d, missed %d, false alarms %d, good agreed %d" labeler n tp fneg fp tn))
       (println (format "  precision %s, recall %s, true negative rate %s"

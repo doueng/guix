@@ -61,7 +61,7 @@
         code (str "(require 'varv.repl) (let [c (varv.repl/start! {:dir " (pr-str dir) " :cwd " (pr-str dir) "})]"
                   " (println (.pid (:proc (:proc c)))) (flush) (System/exit 0))")
         {:keys [out err]} (p/shell {:out :string :err :string :continue true}
-                                   "bb" "--config" (System/getProperty "babashka.config") "-e" code)
+                                   "snabb" "--config" (System/getProperty "babashka.config") "-e" code)
         pid (some-> out str/trim parse-long)]
     (try
       (is pid err)
@@ -83,7 +83,7 @@
 
 (deftest the-test-runner-finds-a-repl-a-test-left-running
   (let [marker (str (random-uuid))
-        proc (p/process {:extra-env {"BB_TEST_RUN" marker}} "bash" "-c" "exec -a 'bb -e (require (quote [babashka.nrepl.server]))' sleep 30")]
+        proc (p/process {:extra-env {"BB_TEST_RUN" marker}} "bash" "-c" "exec -a 'snabb -e (require (quote [babashka.nrepl.server]))' sleep 30")]
     (try
       (is (= [(.pid (:proc proc))] (map :pid ((requiring-resolve 'varv.test-runner/leaked-controllers) marker))))
       (finally (repl/kill-tree! proc)))))

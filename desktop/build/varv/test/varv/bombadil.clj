@@ -29,7 +29,7 @@
       "--seed" (recur more (assoc o :seed (parse-long v)))
       "--reproduce" (recur more (assoc o :reproduce (str (fs/absolutize v))))
       "--keep" (recur (cons v more) (assoc o :keep true))
-      (throw (ex-info (str "bb test:bombadil: unknown argument " a) {})))))
+      (throw (ex-info (str "snabb test:bombadil: unknown argument " a) {})))))
 
 (defn- mem-available-mb []
   (some->> (str/join "\n" (fs/read-all-lines "/proc/meminfo")) (re-find #"MemAvailable:\s+(\d+) kB") second parse-long (#(quot % 1024))))
@@ -160,7 +160,7 @@
         need 1024
         available (mem-available-mb)
         _ (when (and available (< available need))
-            (binding [*out* *err*] (println "bb test:bombadil: only" available "MB available of" need "needed; wait for other checks"))
+            (binding [*out* *err*] (println "snabb test:bombadil: only" available "MB available of" need "needed; wait for other checks"))
             (System/exit 75))
         root (str (fs/create-temp-dir {:prefix "varv-bombadil"}))
         home (System/getProperty "user.home")
@@ -176,9 +176,9 @@
                     "PATH" (str (fs/path home ".guix-home/profile/bin") ":" (System/getenv "PATH"))}
                    (when (fs/exists? sqlite) {"VARV_SQLITE_LIB" sqlite})
                    (when (System/getenv "VARV_HEAVY_SLOT") {"VARV_HEAVY_SLOT" (System/getenv "VARV_HEAVY_SLOT")}))]
-    (println "bb test:bombadil: root" root "seed" (:seed o))
+    (println "snabb test:bombadil: root" root "seed" (:seed o))
     (apply p/exec {:env env :dir (str here "/..")}
-           "bb" "--config" (str (fs/path here ".." "bb.edn")) (str "-Duser.home=" root)
+           "snabb" "--config" (str (fs/path here ".." "bb.edn")) (str "-Duser.home=" root)
            (str "-Djava.io.tmpdir=" root) "-m" "varv.bombadil"
            "--seed" (str (:seed o)) "--time" (str (:time o))
            (concat (when (:reproduce o) ["--reproduce" (:reproduce o)])

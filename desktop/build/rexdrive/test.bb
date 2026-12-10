@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; rexdrive's own checks, on a throwaway Rex server: each step passes when
 ;; its state holds and fails when it does not, keys reach the program
 ;; as Rex encodes them, goldens are waits, scenarios run in parallel, and

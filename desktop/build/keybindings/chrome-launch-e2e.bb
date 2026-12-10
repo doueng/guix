@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; The launcher's Chrome rows, Open Chrome (guide a c) and Cmd+Space o n (Open
 ;; Chrome incognito), end to end on the hidden test display, the way the
 ;; launcher runs them on the real desktop: `palette run` with the

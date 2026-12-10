@@ -171,7 +171,7 @@
   []
   (let [display? (System/getenv "TEST_DISPLAY")]
     (when-not display?
-      (let [again ["bb" "--config" (System/getProperty "babashka.config") "test:jj-e2e"]
+      (let [again ["snabb" "--config" (System/getProperty "babashka.config") "test:jj-e2e"]
             {:keys [exit]} (apply p/shell {:continue true}
                                   (into ["test-display" "--name" "varv-jj" "--size" "1280x900" "--"] again))]
         (System/exit exit)))))

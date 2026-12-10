@@ -44,7 +44,7 @@
         why)))
 
 (deftest inventory-includes-the-leader-grammar
-  (let [rows (->> (:out (p/shell {:out :string} "bb" "desktop/pi/agent/skills/keybindings/scripts/inventory.bb" "."))
+  (let [rows (->> (:out (p/shell {:out :string} "snabb" "desktop/pi/agent/skills/keybindings/scripts/inventory.bb" "."))
                   str/split-lines
                   (map #(str/split % #"\t")))
         leader-rows (filter #(str/starts-with? (first %) "leader ") rows)]

@@ -133,7 +133,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <pre><code>ps -o pid,lstart,args \
   -p $(cat ~/.local/share/bbh/super/lock.pid)</code></pre>
 <pre class=out><code>1108  Mon Dec 7 10:53:55 2026
-      bb … -m varv.main super serve</code></pre>
+      snabb … -m varv.main super serve</code></pre>
 <p>Since 2 November it has seen 345 threads and 483 Workers. Of the 480 that finished, 441 were done, 15 failed and 24 were cancelled.</p>
 <p class=so><b>So:</b> a thread is a task, a Worker is a conversation working on it, and the controller keeps the books.</p>
 </section>
@@ -302,7 +302,7 @@ ask-opened          319
 <section id=s10>
 <h2>10. Jobs and the heavy-job slot</h2>
 <p><span class=newthought>A build can take ten minutes.</span> A Worker that waited inside one tool call could not hear you. So long commands run as a <b>job</b>: a detached process that outlives the turn. When it ends, the controller records <code>job-exited</code> and mails the Worker, which wakes with the result. The log holds 11,660 job exits.</p>
-<p>Several big jobs at once froze the laptop (T108): test suites, Guix builds and browsers each take hundreds of MB to a few GB. So heavy commands share one <b>heavy-job slot</b>, a lock file taken with <code>flock</code>. The next heavy command waits its turn, printing who holds it, and gives up after 30 minutes with exit code 75. The lock dies with its holder, so a crash frees it.<span class=sn></span><span class=sidenote>See <code>/<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>varv/<wbr>src/<wbr>varv/<wbr>heavy.clj</code> line 1. A command already inside the slot gets <code>VARV_HEAVY_SLOT</code>, so <code>bb test</code> under <code>make test</code> does not wait for its own parent.</span></p>
+<p>Several big jobs at once froze the laptop (T108): test suites, Guix builds and browsers each take hundreds of MB to a few GB. So heavy commands share one <b>heavy-job slot</b>, a lock file taken with <code>flock</code>. The next heavy command waits its turn, printing who holds it, and gives up after 30 minutes with exit code 75. The lock dies with its holder, so a crash frees it.<span class=sn></span><span class=sidenote>See <code>/<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>varv/<wbr>src/<wbr>varv/<wbr>heavy.clj</code> line 1. A command already inside the slot gets <code>VARV_HEAVY_SLOT</code>, so <code>snabb test</code> under <code>make test</code> does not wait for its own parent.</span></p>
 <p>To see who holds it, run <code>make queue</code> (or <code>varv queue</code>; <code>WATCH=1</code> refreshes). It reads the kernel's lock table and each process's environment, so it reports, it does not guess:</p>
 <pre><code>make queue</code></pre>
 <pre class=out><code>HEAVY SLOT  free

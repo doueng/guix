@@ -109,7 +109,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li>Laptop: <code>make switch</code> (tailscaled on 1.106.3, the new sshd line); I didn't run it (T292). Then <code>sudo herd restart ssh-daemon</code> if <code>make status</code> still lists it. sshd is inetd-style, so open sessions survive the restart.</li>
 <li>Builder: <code>make builder ACTION=deploy</code>, the same two changes on the builder, then restart its <code>ssh-daemon</code> the same way. Tailscale SSH on :22 stays as a second way in. <code>make prebuild</code> first if you want the builds done there.</li>
 <li>iPhone: update the Tailscale app to 1.106.3 or later.</li>
-<li>Then <code>bb desktop/build/pq/check.bb</code>: the Tailscale and both ML-DSA host key rows turn ok.</li>
+<li>Then <code>snabb desktop/build/pq/check.bb</code>: the Tailscale and both ML-DSA host key rows turn ok.</li>
 </ol>
 
 <h2 id=check>How it was checked, and how to re-check</h2>
@@ -119,6 +119,6 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li>TLS clients: Cloudflare's https://www.cloudflare.com/cdn-cgi/trace reports the <code>kex</code> each client got. curl, Guix's Python, workerd (a throwaway worker) and Chrome (headless, own profile) each fetched it.</li>
 <li>Tailscale: version against the changelog entry for 1.106.3 (https://tailscale.com/changelog), and the tarball hash against https://pkgs.tailscale.com/stable/tailscale_1.106.3_arm64.tgz.sha256</li>
 </ul>
-<pre><code>bb desktop/build/pq/check.bb        # or: make verify ONLY=post-quantum</code></pre>
+<pre><code>snabb desktop/build/pq/check.bb        # or: make verify ONLY=post-quantum</code></pre>
 
 </main></body></html>

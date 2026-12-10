@@ -838,7 +838,7 @@
                               (let [sqlite (fs/path (System/getProperty "user.home") ".guix-home/profile/lib/libsqlite3.so.0")]
                                 (when (fs/exists? sqlite) {"VARV_SQLITE_LIB" (str sqlite)})))
                    :dir varv-dir}
-           "bb" "--config" (str (fs/path varv-dir "bb.edn")) (str "-Duser.home=" root)
+           "snabb" "--config" (str (fs/path varv-dir "bb.edn")) (str "-Duser.home=" root)
            "-m" "varv.tern-e2e" args)))
 
 (defn -main [& args]

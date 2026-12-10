@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; jobhunt: the Job Hunt HQ in Notion, through ntn (T313). docs/jobhunt.html
 ;; explains it; desktop/lib/jobhunt holds the code. Run with no arguments for
 ;; its commands. Home Shepherd runs `jobhunt morning` at 07:30 and

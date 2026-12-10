@@ -123,7 +123,9 @@
 
 (defn- flag-value [argv prefix] (some #(when (str/starts-with? % prefix) (subs % (count prefix))) argv))
 
-(defn- bb-label [args]
+(defn- bb-label
+  "The label of a Clojure script on PROG, snabb or bb."
+  [prog args]
   (let [config (arg-after args "--config")
         main (arg-after args "-m")
         after-main (when main (rest (drop-while #(not= main %) args)))
@@ -136,9 +138,9 @@
       (= main "varv.mcp") "varv mcp"
       (and config (str/includes? config "/varv/") (some #(str/includes? % "nrepl.server") args)) "varv sandbox"
       (and config (str/includes? config "brygga")) (str "brygga " (or (first (remove #(str/starts-with? % "-") (rest (drop-while #(not= config %) args)))) ""))
-      main (str "bb " main)
-      (and script (not (str/starts-with? script "("))) (str "bb " (base script))
-      :else "bb")))
+      main (str prog " " main)
+      (and script (not (str/starts-with? script "("))) (str prog " " (base script))
+      :else prog)))
 
 (defn label
   "A short, stable name for the process ARGV runs, grouping what is the same
@@ -156,7 +158,7 @@
         args (rest argv)]
     (cond
       (empty? argv) (str "[" comm "]")
-      (= prog "bb") (bb-label args)
+      (#{"snabb" "bb"} prog) (bb-label prog args)
       (re-find #"^(chrome|chromium)" prog)
       ;; Flatpak Chrome's renderers keep the zygote's argv they forked from.
       (str "chrome " (case (flag-value args "--type=") nil "browser" "zygote" "renderer"

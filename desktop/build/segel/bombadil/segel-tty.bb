@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; segel-tty: the program Bombadil drives to test segel (T317).
 ;;
 ;; It starts its own headless segel, in a scratch directory with its own

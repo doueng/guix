@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; T289 demo: edit Tern's source and see the running editor change.
 ;;
 ;;   bb desktop/build/zig-radical/demo.bb clj    record it headless: Tern in a pty, five edits

@@ -1232,7 +1232,7 @@
         opts {:dir dir :conversations conversations :scan-ms 10}
         proc (babashka.process/process
                {:out :string :err :string}
-               "bb" "-cp" "src" "-e"
+               "snabb" "-cp" "src" "-e"
                (str "(require '[varv.super :as s] '[babashka.fs :as fs]) (s/start! (assoc " (pr-str opts)
                     " :launch {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path " (pr-str (str root)) " (:thread w)))))"
                     " :open! (fn [{:keys [token]}] (spit " (pr-str (str root "/token")) " token) \"buf\")})) @(promise)"))
@@ -1938,7 +1938,7 @@
                   _ (fs/create-sym-link (fs/path (fs/create-dirs (fs/path data "varv")) "super") dir)
                   r (babashka.process/shell {:out :string :err :string :continue true
                                              :env (assoc (hermetic/env) "XDG_DATA_HOME" (str data) "XDG_STATE_HOME" (str data))}
-                                            "bb" "-e" "(require 'varv.super.pane) (varv.super.pane/-main \"buffer\" \"T2\")")]
+                                            "snabb" "-e" "(require 'varv.super.pane) (varv.super.pane/-main \"buffer\" \"T2\")")]
               (is (= 1 (:exit r)))
               (is (clojure.string/includes? (:err r) "T2 has no Worker") (:err r)))))))))
 

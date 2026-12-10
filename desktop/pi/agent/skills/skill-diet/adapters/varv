@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; skill-diet eval adapter for varv. Copy it to <eval-dir>/adapter.
 ;;   adapter <skill-dir> <prompt> <out-dir> <work-dir>
 ;; Runs one `varv acp` session in <work-dir> that sees only <skill-dir> (or no

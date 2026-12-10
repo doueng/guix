@@ -19,7 +19,7 @@
         proc (p/process {:out :string :err :string :dir (str (fs/path version/root))
                          :extra-env {"XDG_DATA_HOME" data-home "VARV_SUPER_FOLLOW_MS" "100" "VARV_SUPER_TOKEN" ""
                                      "VARV_EMACS_SERVER" "varv-test-none"}}
-                        "bb" "-cp" "src" "-m" "varv.main" "super" "serve")
+                        "snabb" "-cp" "src" "-m" "varv.main" "super" "serve")
         record (fs/path data-home "varv" "versions" "controller.edn")]
     (try
       (is (wait-for #(fs/exists? record) 20000))

@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; rex-jjui from skal in a Rex pane (T378): in a throwaway Rex server, skal
 ;; inherits the pane's REX_* variables and rex-jjui, run from it, finds its
 ;; pane, opens the jjui layer and closes it again. Rex sets REX_BLOCK in a

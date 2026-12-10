@@ -79,9 +79,9 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
  <li>clients, fds and memory are released when everyone leaves, and level off over six laps.</li></ul></li>
 </ul>
 <pre><code>cd /home/engstrand/guix/desktop/build/rex-netem
-bb run.bb self-test                      # 3 smoke cases, about 15 s
-bb run.bb --cases 20 -k reconnect        # one property
-bb run.bb repro repros/resume-in-flight.json --times 3</code></pre>
+snabb run.bb self-test                      # 3 smoke cases, about 15 s
+snabb run.bb --cases 20 -k reconnect        # one property
+snabb run.bb repro repros/resume-in-flight.json --times 3</code></pre>
 
 <h2>1. A slow reader makes Rex buffer without limit</h2>
 <div class='card bad'>

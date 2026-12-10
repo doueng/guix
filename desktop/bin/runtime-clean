@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; runtime-clean: free the user's runtime dir (a tmpfs) of what Flatpak apps left
 ;; in their private /tmp: Chrome profiles from tests and finished browsers that
 ;; nothing holds and that sat unchanged for 30 minutes (desktop/lib/runtime_dir.clj).

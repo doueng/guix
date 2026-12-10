@@ -222,10 +222,10 @@ run is done</pre>
   <li>A run keeping the definition it started with after the file changes.</li>
   <li>A property test. Random gate outcomes only ever enter real phases, and a run finishes only from a passing terminal phase.</li>
 </ul>
-<p>The full varv suite also passes (<code>bb test</code>, 83 tests and 243 assertions on 2026-10-26). The end-to-end run above went through the real <code>wf</code> launcher on a real project.</p>
+<p>The full varv suite also passes (<code>snabb test</code>, 83 tests and 243 assertions on 2026-10-26). The end-to-end run above went through the real <code>wf</code> launcher on a real project.</p>
 
 <h2 id='runs'>Model-driven runs</h2>
-<p>A model was given a real bug in a toy project and the prompt <em>calc/add returns the difference, but it should return the sum. Fix it.</em> Run it with <code>bb -m varv.workflow-eval [MODEL] [OUTPUT-DIR]</code> from <code>desktop/build/varv</code>. The <code>eval:workflow</code> task was removed from <code>bb.edn</code>, but the namespace is still on the classpath. It spends model credits. It runs a real varv conversation, with the poteto-mode skill injected on the first prompt, and it records what the run did.</p>
+<p>A model was given a real bug in a toy project and the prompt <em>calc/add returns the difference, but it should return the sum. Fix it.</em> Run it with <code>snabb -m varv.workflow-eval [MODEL] [OUTPUT-DIR]</code> from <code>desktop/build/varv</code>. The <code>eval:workflow</code> task was removed from <code>bb.edn</code>, but the namespace is still on the classpath. It spends model credits. It runs a real varv conversation, with the poteto-mode skill injected on the first prompt, and it records what the run did.</p>
 <table>
   <tr><th>Run</th><th>Rule in the skill</th><th>Reviewer</th><th>wf calls</th><th>Path</th><th>Result</th></tr>
   <tr><td>1</td><td>Advisory: "pick the workflow"</td><td>none</td><td>0</td><td>Skipped the workflow, edited the file directly.</td><td class='note'>Bypassed the workflow entirely.</td></tr>

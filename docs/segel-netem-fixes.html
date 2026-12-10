@@ -60,7 +60,7 @@ cd ~/guix &amp;&amp; make switch</pre>
 <h2>Tests</h2>
 <ul>
 <li><b>Zig unit tests</b> (segel <code>zig build test</code>, 12 pass): the ring grows and keeps FIFO order, and at its maximum it refuses and counts instead of overwriting. The output queue takes a message whole or not at all. Tickets carry the generation. A 600 KB reply over a socketpair arrives whole, and the connection then closes.</li>
-<li><b>Harness</b>: <code>test_repro</code> replays every file in repros/ as a regression test, including a new ipc-slow-subscriber.json for finding 5. <code>bb run.bb self-test</code> now runs every property with 2 cases plus every repro. The new <code>subscriber_overflow</code> action is also among the IPC properties' generated actions.</li>
+<li><b>Harness</b>: <code>test_repro</code> replays every file in repros/ as a regression test, including a new ipc-slow-subscriber.json for finding 5. <code>snabb run.bb self-test</code> now runs every property with 2 cases plus every repro. The new <code>subscriber_overflow</code> action is also among the IPC properties' generated actions.</li>
 <li><b>Also run against the fixed build:</b> every property at 8 cases each, in about 55 minutes on a loaded machine. Smoke, wayland, ipc, replies-whole, idle-peers, burst and mass-disconnect passed. Laps failed on RSS, as described below, and the run stopped there.</li>
 <li><b>segel's own checks</b> with the guix-built binary: 47 Clojure assertions and the Quint model pass, and the session regressions and the rest of the headless e2e pass. The e2e's 3 ms p99 render gate failed for the installed segel and the fixed one alike while other Workers loaded the machine (load average 14). It is a timing gate, not something this change touches.</li>
 </ul>

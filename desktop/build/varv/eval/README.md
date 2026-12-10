@@ -7,12 +7,12 @@ varv has two kinds of evaluation. The trace tools read every varv conversation, 
 A trace is one conversation directory with a `messages.jsonl`. Real conversations live in `~/.local/share/varv/conversations`. Comparison runs write theirs under each trial's `data/varv/conversations`, and the trace tools join them with the trial's `result.json` and the run's `manifest.json`. With no arguments, the tools read the real conversations and `~/.cache/varv-eval`. Pass directories to read others, such as a run in `/tmp`.
 
 ```sh
-bb eval:lint [ROOT...]        # assertion hits and graded passes per cohort
-bb eval:show DIR              # one trace as Markdown
-bb eval:review [ROOT...]      # label unlabeled traces, newest first
-bb eval:judge [ROOT...]       # LLM judge; with no roots, every trace you labeled
-bb eval:agreement             # judge precision and recall against your labels
-bb eval:tools [ROOT...]       # file work through sh against REPL helpers, per cohort
+snabb eval:lint [ROOT...]        # assertion hits and graded passes per cohort
+snabb eval:show DIR              # one trace as Markdown
+snabb eval:review [ROOT...]      # label unlabeled traces, newest first
+snabb eval:judge [ROOT...]       # LLM judge; with no roots, every trace you labeled
+snabb eval:agreement             # judge precision and recall against your labels
+snabb eval:tools [ROOT...]       # file work through sh against REPL helpers, per cohort
 ```
 
 `eval:lint` groups traces into cohorts. A cohort is one comparison run and profile, or one day of real conversations. Each cell counts the traces in a cohort with at least one hit, so two cohorts show whether a change made a failure rarer. The report lists example traces for each assertion. A failure does not stop the command. The pass rate you accept is your decision.
@@ -47,7 +47,7 @@ The judge runs Claude Code without tools on your subscription. It uses `opus` un
 
 ## Fork replay
 
-`bb eval:fork OUT [--n N] [--first K | --per-trace K] [--samples S] [--match REGEX] [--model MODEL] [--effort LEVEL] [--arm NAME=INIT|recorded]... ROOT...` asks how a recorded session would have gone under another system prompt, tool description, model, or effort, without running anything. `eval/varv/fork.clj` picks steps whose recorded code did file work and finds each step's Claude Code session file through the tool_use id. It cuts the file before that response and resumes the cut copy with `--fork-session --system-prompt-snapshot off --max-turns 1`, using the arm's prompt (and optional `--model` / `--effort` overrides). The `clojure` tool is a stub MCP server that records the call and runs nothing. The first step of a session has nothing to resume, so its fork is a new session sent the same prompt. Each result is scored with `varv.tool-use` (shell, helper or other) and appended to `OUT/forks.jsonl`. A rerun skips forks that already succeeded. `--match` keeps only steps whose recorded code matches the regex, for example `'\(spit '` to fork at whole-file writes.
+`snabb eval:fork OUT [--n N] [--first K | --per-trace K] [--samples S] [--match REGEX] [--model MODEL] [--effort LEVEL] [--arm NAME=INIT|recorded]... ROOT...` asks how a recorded session would have gone under another system prompt, tool description, model, or effort, without running anything. `eval/varv/fork.clj` picks steps whose recorded code did file work and finds each step's Claude Code session file through the tool_use id. It cuts the file before that response and resumes the cut copy with `--fork-session --system-prompt-snapshot off --max-turns 1`, using the arm's prompt (and optional `--model` / `--effort` overrides). The `clojure` tool is a stub MCP server that records the call and runs nothing. The first step of a session has nothing to resume, so its fork is a new session sent the same prompt. Each result is scored with `varv.tool-use` (shell, helper or other) and appended to `OUT/forks.jsonl`. A rerun skips forks that already succeeded. `--match` keeps only steps whose recorded code matches the regex, for example `'\(spit '` to fork at whole-file writes.
 
 Arms:
 - `recorded` uses the system prompt and tool description the session actually had. Its agreement with the recorded choice measures fork fidelity.
@@ -72,7 +72,7 @@ The network stays open for the model API. These are namespaces, not a security b
 
 ### Replay batches
 
-`bb eval:replay OUT --arm NAME=INIT... [--retry] CONVERSATION...` replays each recorded Worker conversation under each arm. `eval/varv/replay.clj` keeps one journal, `OUT/journal.edn`, with one line per state change. An item goes selected, prepared, running, then finished, failed or timed-out, and later graded. `transitions` refuses any other move. An item that was left running when its process died becomes failed with `:lost`, and `--retry` sends failed and timed-out items back to prepared.
+`snabb eval:replay OUT --arm NAME=INIT... [--retry] CONVERSATION...` replays each recorded Worker conversation under each arm. `eval/varv/replay.clj` keeps one journal, `OUT/journal.edn`, with one line per state change. An item goes selected, prepared, running, then finished, failed or timed-out, and later graded. `transitions` refuses any other move. An item that was left running when its process died becomes failed with `:lost`, and `--retry` sends failed and timed-out items back to prepared.
 
 Preparing an item reads the brief (the first user message), the working directory from agent.json, and the recorded wf run's workflow, task and check. For a removed super workspace it also finds the base revision: the parent of the workspace's first working-copy commit at the jj operation that created it. Inside the sandbox, `jj workspace add` recreates the workspace at that base, and `wf start` makes a fresh run whose id replaces the old one in the brief. Both write only to the overlay. A sandbox that outlasts the deadline (30 min) is killed. Keep OUT outside home (for example under /var/tmp), because the scratch directory cannot sit inside the overlay it backs, and keep init files where the sandbox can see them: home or /var/tmp, not /tmp.
 
@@ -89,7 +89,7 @@ The sandbox hides past conversation logs and workflow journals so a replay canno
 
 Every conversation also writes `runs.jsonl`, a local run tree in the style of LangSmith. A trace is one user turn. The `turn` run's id is the trace id, and that turn's `llm` and `tool` runs name it as `parent`. A turn that rolls over mid turn writes its `turn` run in the new conversation, so its earlier child runs stay behind in the old one. Each run has `:start`, `:ms`, `:status` (`ok`, `error` or `interrupted`), `:model` and `:effort`. `llm` runs add `:usage`, `:tool-calls` and `:truncated`. `tool` runs add `:tool-call-id`, `:chars` and `:restart`, and a failed evaluation has status `error`. A `turn` run adds `:usage`, its summed tokens and cost, and `:messages`, the `[from to)` range it wrote in `messages.jsonl`. Runs reference content instead of copying it, so join on the message range or `:tool-call-id` to get prompts and outputs.
 
-`bb runs:metrics [ROOT...]` prints one line per day and model with turn, llm and tool latency (p50/p95), tool failures, REPL restarts, tokens, cache share and cost. To use runs in an eval, read them with `varv.runs/load-runs` and join on the conversation directory, which is also what labels key on.
+`snabb runs:metrics [ROOT...]` prints one line per day and model with turn, llm and tool latency (p50/p95), tool failures, REPL restarts, tokens, cache share and cost. To use runs in an eval, read them with `varv.runs/load-runs` and join on the conversation directory, which is also what labels key on.
 
 Claude Code reports cost per turn only, so a Claude `llm` run has tokens and no `:cost`, while its `turn` run has the cost. A Claude request interrupted mid-stream can report its partial tokens, giving an `llm` run with status `interrupted`, while the turn's cost can be 0. A `tool` run's `:ms` leaves out the REPL restart that follows a timeout or interrupt.
 
@@ -114,9 +114,9 @@ All profiles exclude personal extensions and project instructions. Pi uses an is
 Run these commands from `desktop/build/varv`.
 
 ```sh
-bb eval:graders
-bb eval:contracts /tmp/varv-contracts-new 3
-bb eval:compare /tmp/varv-live-new 3
+snabb eval:graders
+snabb eval:contracts /tmp/varv-contracts-new 3
+snabb eval:compare /tmp/varv-live-new 3
 ```
 
 The contract checks use a local scripted provider. They do not make model API calls. The live comparison spends OpenRouter credits using `deepseek/deepseek-v4.1-flash`, or the model named by `VARV_EVAL_MODEL`. Three repetitions of the five tasks over the default three profiles produce 45 live trials. `VARV_EVAL_TASKS=monthly-reports` runs only the named tasks. Each prompt has a deadline, and each trial gets a fresh workspace. The order of profiles rotates across tasks and repetitions.

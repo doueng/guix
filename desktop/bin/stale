@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; stale: what runs old code or config after a change in ~/guix, and the command
 ;; that refreshes it (T218). make status and make refresh call it; make switch
 ;; and make home end with a refresh.

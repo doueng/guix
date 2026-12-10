@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; ghostty-rex is brygga's old name. This shim stays for one
 ;; cycle so scripts and muscle memory keep working: it says so and runs brygga.
 (require '[babashka.fs :as fs] '[babashka.process :as p])

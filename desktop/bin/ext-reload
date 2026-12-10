@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; ext-reload: build an unpacked Chrome extension of yours, activate or reload it in the running
 ;; Flatpak Chrome and reload the tabs its content scripts match. No DevTools port, and no clicks after
 ;; the one-time load.

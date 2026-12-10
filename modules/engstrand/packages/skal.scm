@@ -43,7 +43,7 @@
               ;; The pure tests; the process tests need a terminal and /proc.
               (when tests?
                 (setenv "HOME" (getcwd))
-                (invoke #$(file-append %bb "/bin/bb") "-cp" "src:test"
+                (invoke #$(file-append %bb "/bin/snabb") "-cp" "src:test"
                         "-m" "skal.test-runner" "skal.parse-test" "skal.parse-property-test"
                         "skal.prompt-test" "skal.resume-test" "skal.history-test"
                         "skal.parinfer-test" "skal.stream-test" "skal.std-test"

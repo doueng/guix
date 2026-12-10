@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Chrome's sandbox fontconfig must not offer the system profile's fonts/web/
 ;; files (docs/fonts.html). Copies a font into a throwaway fonts/web/ and a
 ;; fonts/truetype/ directory, then asks fc-list with and without

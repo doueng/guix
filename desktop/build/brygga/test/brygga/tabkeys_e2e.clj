@@ -182,7 +182,7 @@
     (apply in-display "env" "-u" "SEGEL_SOCKET"
            (str "PATH=" bin ":" (System/getenv "PATH")) (str "REX_SERVER=" (:address s))
            "BRYGGA_WM=sway" (str "BRYGGA_WINDOWS_SOCKET=" root "/hub.sock")
-           [(str (fs/which "bb")) (str checkout "/desktop/bin/mux-tab") (str n)])))
+           [(str (fs/which "snabb")) (str checkout "/desktop/bin/mux-tab") (str n)])))
 
 (defn- super-return!
   "Super+Return from another app (T301): with tab 2 shown and another app
@@ -282,7 +282,7 @@
 (defn- start-hub! [root env]
   (let [f (str root "/hub.sh")]
     (spit f (str "#!/bin/sh\n" (str/join "\n" (for [[k x] env] (str "export " k "='" x "'")))
-                 "\ncd '" here "' && exec '" (fs/which "bb") "' -Xmx32m windows 2>>'" root "/hub.err'\n"))
+                 "\ncd '" here "' && exec '" (fs/which "snabb") "' -Xmx32m windows 2>>'" root "/hub.err'\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")
     (p/process {:out (str root "/hub.out") :err (str root "/hub.out")}
                "test-display" "--name" display "exec" "--" "dbus-run-session" "--" f)))

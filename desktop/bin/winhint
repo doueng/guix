@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (ns winhint
   "Cmd+F: pick a window by hint. The windows on screen get a label over
   them; what lives inside Ghostty and is not on screen gets a label in a

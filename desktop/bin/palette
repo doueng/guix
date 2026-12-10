@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (ns palette
   "The launcher (T208). Cmd+Space opens one list: the focused program's
   commands first, then the global ones, each with its keys. Typing an old

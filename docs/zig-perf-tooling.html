@@ -32,7 +32,7 @@ pre{white-space:pre-wrap} table{table-layout:auto;width:100%} td:first-child{min
 <body><main>
 <h1>Performance tooling for the Zig projects</h1>
 
-<p class=lede><b>In short.</b> Every Zig project (snabb, Tern, segel, skal, roder) now has the same four build steps on one shared harness in virke: <code>zig build bench</code>, <code>perf</code>, <code>check-allocations</code> and <code>profile</code>, plus <code>-Dprofile</code> and <code>-Dtracy</code> build options. Each project's <code>check.sh</code> (roder: <code>bb check</code>) runs the allocation check and a ~1–2 s perf gate against a committed baseline. The other tools are in <code>manifests/zig-perf.scm</code>. Everything below was run on this M1 under Asahi; where the research you sent was wrong for this machine, the guide says so.</p>
+<p class=lede><b>In short.</b> Every Zig project (snabb, Tern, segel, skal, roder) now has the same four build steps on one shared harness in virke: <code>zig build bench</code>, <code>perf</code>, <code>check-allocations</code> and <code>profile</code>, plus <code>-Dprofile</code> and <code>-Dtracy</code> build options. Each project's <code>check.sh</code> (roder: <code>snabb check</code>) runs the allocation check and a ~1–2 s perf gate against a committed baseline. The other tools are in <code>manifests/zig-perf.scm</code>. Everything below was run on this M1 under Asahi; where the research you sent was wrong for this machine, the guide says so.</p>
 
 <h2>Start here</h2>
 <pre>guix shell -L ~/guix/modules -m ~/guix/manifests/zig-perf.scm
@@ -74,7 +74,7 @@ zig build bench -- --save-baseline        # after a deliberate change</pre>
 <tr><td>skal</td><td>parse/pipeline 41 µs · highlight/spans-clj 38 µs · spans-cmd 55 µs · <b>width/display-unicode 28 µs, 26 allocs</b> · native/proc-info-self 9.4 µs</td><td>ceilings at today's counts plus a little</td><td>snabb's (it embeds snabb)</td></tr>
 <tr><td>roder</td><td>config/compile-remap 10 µs (300 MB/s) · engine/type-4-keys 48 ns · caps-tap 19 ns · cmd-chord 93 ns</td><td>all at 0</td><td>–</td></tr>
 </table>
-<p>brygga is C, not Zig, so it has none of these steps; perf, poop and valgrind work on it as they do on any binary. snabb's whole-program numbers (startup, peak memory) stay in its <code>bb bench</code> workloads, and skal's in <code>bench/bench.clj</code> with its budgets, both on hyperfine.</p>
+<p>brygga is C, not Zig, so it has none of these steps; perf, poop and valgrind work on it as they do on any binary. snabb's whole-program numbers (startup, peak memory) stay in its <code>snabb bench</code> workloads, and skal's in <code>bench/bench.clj</code> with its budgets, both on hyperfine.</p>
 <p>roder's bench is a package of its own (<code>desktop/build/roder/bench/</code>), so roder's build and its Guix package keep no dependencies. Zig fetches a lazy dependency while it configures any step, so a lazy virke would have broken the offline Guix build. skal's natives moved to <code>native/natives.zig</code> so the bench can register them. skal's skal.programs namespace was missing from the native binary's embedded sources; it is there now.</p>
 
 <h2>The gate, and why it does not flap</h2>

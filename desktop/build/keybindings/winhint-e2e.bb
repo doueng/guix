@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Cmd+F reaches inside Ghostty (T273), on the hidden test display: a Ghostty
 ;; window runs Tern as varv's frontend (TERN_VARV=router) on two files, beside
 ;; another Ghostty that has the focus. winhint --pick, which takes what the
@@ -14,7 +14,7 @@
 (def here (str (fs/canonicalize (fs/path (fs/parent (fs/absolutize *file*)) ".." ".." ".."))))
 (def tern (or (System/getenv "TERN_BIN") (some-> (fs/which "tern") str)))
 (when-not (System/getenv "SWAYSOCK")
-  (println "FAIL: run inside test-display: test-display --name winhint -- bb" *file*) (System/exit 2))
+  (println "FAIL: run inside test-display: test-display --name winhint -- snabb" *file*) (System/exit 2))
 (when-not tern (println "FAIL: no tern on PATH; set TERN_BIN") (System/exit 2))
 
 (def work (str (fs/create-temp-dir {:prefix "winhint-e2e"})))

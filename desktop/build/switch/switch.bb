@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; make switch (T288): evaluate the system once from a snapshot, check it, and
 ;; activate it only when it differs from the running one.
 ;;
@@ -55,7 +55,7 @@
 
 (def home (System/getProperty "user.home"))
 (def guix (env "GUIX" (str home "/.config/guix/current/bin/guix")))
-(def bb (env "BB" (str home "/.guix-home/profile/bin/bb")))
+(def snabb (env "BB" (str home "/.guix-home/profile/bin/snabb")))
 (def config (env "CONFIG" "desktop/system.scm"))
 (def home-config (env "HOME_CONFIG" "desktop/home.scm"))
 (def modules (env "MODULES" "modules"))

@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Never copy your super.db here: its controller would reconcile your live Workers and reopen their sessions in your workspaces.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 

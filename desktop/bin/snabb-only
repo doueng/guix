@@ -1,0 +1,40 @@
+#!/usr/bin/env snabb
+;; snabb-only (T404): fails when a repo has a script that is not snabb's:
+;; a tracked .py file, a python or bb shebang, or a bb, babashka or python
+;; invocation. The repo's .snabb-only allows a few, each with a reason (see
+;; desktop/lib/snabb_only.clj). Each repo's check.sh and guix's make lint
+;; run it; jj-tidy reports it.
+;;   snabb-only [DIR]        DIR's repo (default: here); exit 1 on a finding
+;;   snabb-only --all        every repo (~/guix and ~/projects/*)
+;;   snabb-only --edn [DIR]  the findings as EDN
+;;   snabb-only --fix [DIR]  rewrite bb shebangs and invocations to snabb (not python)
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs])
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(require '[clojure.string :as str]
+         '[repos]
+         '[snabb-only :as so])
+
+(let [args *command-line-args*
+      edn? (some #{"--edn"} args)
+      all? (some #{"--all"} args)
+      dir (first (remove #(str/starts-with? % "--") args))
+      dirs (if all? (map :dir (repos/discover-jj)) [(or dir ".")])
+      fix? (some #{"--fix"} args)
+      results (doall (for [d dirs]
+                       (let [f (so/findings d)]
+                         (if fix?
+                           (let [fixed (so/fix! d f)]
+                             (println (str d ": rewrote " (count fixed) " bb uses to snabb"))
+                             [d (so/findings d)])
+                           [d f]))))]
+  (if edn?
+    (prn (into {} (map (fn [[d f]] [(str d) f])) results))
+    (doseq [[d fs] results :when (seq fs)]
+      (when all? (println (str "== " d)))
+      (run! println (so/render fs))))
+  (let [n (reduce + (map (comp count second) results))]
+    (when (and (pos? n) (not edn?))
+      (binding [*out* *err*]
+        (println (str "snabb-only: " n " finding" (when (not= 1 n) "s") "; port it to snabb, or allow it in .snabb-only with a reason"))))
+    (System/exit (if (pos? n) 1 0))))

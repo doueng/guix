@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (ns second-brain-builder
   (:require [babashka.fs :as fs]
             [babashka.process :as p]

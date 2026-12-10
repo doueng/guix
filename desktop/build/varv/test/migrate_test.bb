@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; desktop/build/varv/migrate.bb against a throwaway HOME and a stand-in herd:
 ;; a refusal before make home, plan, migrate, verify, a second migrate that
 ;; changes nothing, rollback, and a conflict that changes nothing.

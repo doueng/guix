@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def plain ["--no-lisp-vline-symbols" "--no-lisp-block-comments" "--no-guile-block-comments"

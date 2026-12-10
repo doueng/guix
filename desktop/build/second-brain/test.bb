@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (require '[clojure.test :refer [deftest is run-tests]])
 (load-file (str (babashka.fs/parent *file*) "/builder.bb"))
 (alias 'b 'second-brain-builder)

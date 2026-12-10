@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; A rex command in the Guix session env must never start a Rex server
 ;; without SSL_CERT_FILE (T219). Rex autostart passes only an allowlist of the
 ;; env, so the Home environment (modules/engstrand/features/dotfiles.scm) sets

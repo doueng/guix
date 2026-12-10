@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; The app launcher: segel's Apps list (user.config/open-apps! in
 ;; desktop/configs/segel/init.clj, which names the apps).
 

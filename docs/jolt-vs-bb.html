@@ -82,8 +82,8 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <section id=s1>
 <h2>1. A script needs something to run it</h2>
 <p><span class=newthought>A Clojure file is only text.</span> Something has to read it and make the machine do what it says. Your setup uses <b>bb</b> (Babashka) for that. It is one program, already compiled for your CPU, with Clojure and a set of libraries built in.</p>
-<pre><code>bb --version; ls -la $(which bb)</code></pre>
-<pre class=out><code>babashka v1.13.229</code></pre>
+<pre><code>snabb --version; ls -la $(which snabb)</code></pre>
+<pre class=out><code>snabb v1.13.229</code></pre>
 <p>bb does not compile your file. It reads each form and walks it with an <b>interpreter</b> called SCI. The built-in libraries (clojure.core, babashka.process, babashka.fs, cheshire, http-kit, nREPL) are already machine code. Only your own code is interpreted.<span class=sn></span><span class=sidenote>This split explains every speed result below: code that mostly calls built-in functions runs at native speed in bb; code that loops in your own functions does not.</span></p>
 <p class=so><b>So:</b> bb is a ready-made native program that interprets your code and runs its built-in libraries natively.</p>
 </section>
@@ -111,7 +111,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <h2>3. Why many bb processes are cheap</h2>
 <p>Look at the small daemons in the table: 269 MB RSS but 13 MB private. They all run the same bb file. Linux loads that file's pages once and lets every bb process share them. So the roughly 45 MB of bb's own code that each process touches is paid once, not 21 times. <span class=dim>measured</span><span class=sn></span><span class=sidenote>RSS 64 MB minus private 19 MB. The bb file itself is 93 MB; a process touches only part of it.</span></p>
 <p>I started three identical idle bb scripts and read their memory:</p>
-<pre class=out><code>bb idle script ×3:   RSS 64 MB, private 19 MB each</code></pre>
+<pre class=out><code>snabb idle script ×3:   RSS 64 MB, private 19 MB each</code></pre>
 <p>Any replacement has to beat 19 MB per process, not 64. <span class=dim>measured</span></p>
 <p class=so><b>So:</b> a new bb process costs about 19 MB, because the bb program itself is shared.</p>
 </section>
@@ -152,7 +152,7 @@ Jolt: :realize 0 :realize 1 :realize 2 → 1</code></pre>
 <section id=s6>
 <h2>6. Spike one: hyprkan, unchanged</h2>
 <p>hyprkan is 84 lines: it tells kanata which layer to use. I ran the file as it is.<span class=sn></span><span class=sidenote>/home/engstrand/guix/desktop/bin/hyprkan</span></p>
-<pre class=out><code>bb   hyprkan layer   → terminal          0.02 s
+<pre class=out><code>snabb   hyprkan layer   → terminal          0.02 s
 Jolt hyprkan layer   → SocketTimeoutException after 5.2 s
 Jolt hyprkan         → No dependency provides java.net.UnixDomainSocketAddress</code></pre>
 <p>The first failure is step 5's <code>some</code>. hyprkan reads kanata's replies with <code>(some until (reductions conj [] (line-seq …)))</code>. Jolt asks for one more line than it needs. kanata sends no more, so the read waits until the timeout. The second failure is the Hyprland event socket, which is a Unix socket. <span class=dim>measured</span></p>

@@ -21,7 +21,7 @@
         proc (apply p/process {:env (merge (sysenv/getenv) {"XDG_DATA_HOME" (str dir) "VARV_INIT" init
                                                             "VARV_MODEL" (str "script/" script)})
                                :err :string}
-                        "bb" "-m" "varv.main" "acp" args)
+                        "snabb" "-m" "varv.main" "acp" args)
         queue (LinkedBlockingQueue.)]
     (future
       (try

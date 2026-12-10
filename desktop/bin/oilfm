@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[babashka.process :as p])
 (let [bin (str (fs/home) "/projects/oilfm/target/release/oilfm")]
   (when-not (fs/executable? bin)

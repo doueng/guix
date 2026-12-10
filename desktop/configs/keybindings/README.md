@@ -121,7 +121,7 @@ Cmd+F labels everything you can focus, tiny-fingers style. Each window on the cu
 
 Type a label to go there: winhint focuses the window, then the Rex pane (`rexctl mx mx.agent.focus block=… session=…`, which switches the brygga window to that session), then the Tern window, buffer or view over Tern's control port. Escape or a key that matches no label cancels; with more targets than the list shows, a label's first key narrows it.
 `winhint` collects the targets from segel (sway on the hidden display), `rexctl ls`, the brygga hub's block-to-window file (`brygga.windows/windows-file`), each Tern's control port named in `$XDG_RUNTIME_DIR/tern/PID.edn` (`tern.control` in Tern), and varv's controller. segel draws the labels and the list and returns the typed one. `winhint --list` prints the targets without showing anything; `winhint --pick TEXT` goes to the first listed one whose app and title contain TEXT.
-`bb desktop/build/keybindings/winhint-e2e.bb`, run in `test-display`, checks that picking a Tern buffer and varv's Router lands there; `bb verify:windows` in desktop/build/brygga checks a Rex pane of a hidden session. Plain Ghostty windows get one label each. Only the focused monitor is labelled.
+`snabb desktop/build/keybindings/winhint-e2e.bb`, run in `test-display`, checks that picking a Tern buffer and varv's Router lands there; `snabb verify:windows` in desktop/build/brygga checks a Rex pane of a hidden session. Plain Ghostty windows get one label each. Only the focused monitor is labelled.
 
 ## Command palette
 
@@ -205,7 +205,7 @@ Cmd+n still sends a varv composer message. This existing local override is not a
 
 ## Reference
 
-`reference.html` is a single page that lists every binding by layer and roder's apps from `remap.edn`, compares the shared leader with Doom Emacs's `SPC` conventions, and records the open inconsistencies. The comparison shows each binding's `:doom-match` from `leader.edn`, recorded by hand. `bb desktop/build/keybindings/generate.bb` regenerates it from `leader.edn`, `bindings.edn`, `remap.edn`, `ghostty/config`, `brygga/ghostty` and `reference-notes.edn`.
+`reference.html` is a single page that lists every binding by layer and roder's apps from `remap.edn`, compares the shared leader with Doom Emacs's `SPC` conventions, and records the open inconsistencies. The comparison shows each binding's `:doom-match` from `leader.edn`, recorded by hand. `snabb desktop/build/keybindings/generate.bb` regenerates it from `leader.edn`, `bindings.edn`, `remap.edn`, `ghostty/config`, `brygga/ghostty` and `reference-notes.edn`.
 
 ## Maintenance
 

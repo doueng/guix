@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; jj-tidy (desktop/bin/jj-tidy, T387) on throwaway jj repos, through its CLI:
 ;; empty changes go, trunk moves only after its check passes, a varv
 ;; workspace's changes stay, jjws's workspace verdicts hold, every flag shows,

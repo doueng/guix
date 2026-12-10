@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Live check (T296): every SSH and TLS endpoint we run, and the ones we depend
 ;; on that offer it, negotiates a hybrid post-quantum key exchange; Tailscale is
 ;; new enough for ML-KEM in WireGuard. It only performs handshakes: no logins,

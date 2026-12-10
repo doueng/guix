@@ -197,7 +197,7 @@
       (let [shots (fs/path root ".local" "state" "varv" "screenshots")
             popup! (fn [mode]
                      (fs/delete-if-exists (fs/path root "probe.edn"))
-                     (let [pop (in-display client-env ["sh" "-c" (str "exec bb '" (fs/path repo "desktop" "bin" "varv-popup") "' --shot " mode
+                     (let [pop (in-display client-env ["sh" "-c" (str "exec snabb '" (fs/path repo "desktop" "bin" "varv-popup") "' --shot " mode
                                                                         " 2>>'" (fs/path root "popup-shot.log") "'")])]
                        (swap! procs conj pop)
                        pop))
@@ -374,7 +374,7 @@
                                 (let [sqlite (fs/path (System/getProperty "user.home") ".guix-home/profile/lib/libsqlite3.so.0")]
                                   (when (fs/exists? sqlite) {"VARV_SQLITE_LIB" (str sqlite)})))
                      :dir varv-dir}
-             "bb" "--config" (str (fs/path varv-dir "bb.edn")) (str "-Duser.home=" root)
+             "snabb" "--config" (str (fs/path varv-dir "bb.edn")) (str "-Duser.home=" root)
              "-m" "varv.popup-e2e" args))))
 
 (defn -main [& args]

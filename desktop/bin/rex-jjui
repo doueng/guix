@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; jjui in a floating Rex layer over the caller's window: rex-jjui DIR opens
 ;; it in DIR (one at a time: a second call replaces the first), rex-jjui
 ;; --close closes it. Rex removes the layer when jjui quits. varv-super.el's

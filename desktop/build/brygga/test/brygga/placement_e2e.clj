@@ -72,7 +72,7 @@
   "The hub as Super+Return starts it: bb windows from this
   checkout, its brygga-panes drawing the windows."
   [wm root env]
-  ((:spawn wm) [(str (fs/which "bb")) "--config" (str here "/bb.edn") "-Xmx32m" "windows"]
+  ((:spawn wm) [(str (fs/which "snabb")) "--config" (str here "/bb.edn") "-Xmx32m" "windows"]
                (assoc env "BRYGGA_LOG" (str root "/hub-" (:name wm) ".log") "PLACEMENT_ERR" (str root "/hub-" (:name wm) ".err"))))
 
 (defn- stop-hub!

@@ -1,4 +1,4 @@
-#!/usr/bin/env bb
+#!/usr/bin/env snabb
 ;; Cmd+I, anywhere (T298): a small window to write to varv's Router, in Tern.
 ;; Ghostty runs Tern on its popup view (TERN_VARV=popup, tern.mod.varv): C-n,
 ;; or RET in Normal state, sends what you wrote through varv's say! as
