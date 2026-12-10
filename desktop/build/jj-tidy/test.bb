@@ -139,6 +139,17 @@
           (tidy d "--apply" "--yes")
           (check "a repo without trunk gets main at its last described change" (= c (trunk-change d "main")))))))
 
+  ;; snabb-only (T404): Python and bb are flagged per file, until ported or allowed.
+  (scenario
+    (let [d (repo! "python" 0)]
+      (commit! d "tool.py" "print(1)\n" "P, a Python file")
+      (commit! d "run" "#!/usr/bin/env bb\n(println 1)\n" "R, a bb script")
+      (let [plan (tidy-edn d)
+            not-snabb (set (keep #(when (= :not-snabb (:flag %)) (:path %)) (:flags plan)))]
+        (check "a .py file and a bb shebang are flagged not snabb" (= #{"tool.py" "run"} not-snabb) (:flags plan)))
+      (commit! d ".snabb-only" "tool.py  # a fixture\nrun  # a fixture\n" "S, allow them")
+      (check "allowed in .snabb-only, they are not" (not (contains? (flags (tidy-edn d)) :not-snabb)))))
+
   ;; Workspaces: a varv one keeps its changes, a clean one goes, a dirty one is asked about.
   (scenario
     (let [d (repo! "ws" 0)

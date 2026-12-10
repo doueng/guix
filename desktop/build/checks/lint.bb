@@ -124,7 +124,7 @@
       (and (str/starts-with? f "desktop/build/rexmux/") (re-find #"\.(clj|edn|json|ndjson)$" f))))
 
 (defn rexmux-problems []
-  (keep identity [(tested "desktop/build/rexmux: bb test" "rexmux" "rexmux" (filter rexmux-file? files)
+  (keep identity [(tested "desktop/build/rexmux: snabb test" "rexmux" "rexmux" (filter rexmux-file? files)
                           {:dir (str c/root "/desktop/build/rexmux")} ["snabb" "test"])]))
 
 (defn brygga-file? [f]
@@ -133,7 +133,7 @@
       (and (str/starts-with? f "desktop/build/brygga/") (re-find #"\.(clj|edn)$" f))))
 
 (defn brygga-problems []
-  (keep identity [(tested "desktop/build/brygga: bb test" "brygga" "brygga" (filter brygga-file? files)
+  (keep identity [(tested "desktop/build/brygga: snabb test" "brygga" "brygga" (filter brygga-file? files)
                           {:dir (str c/root "/desktop/build/brygga")} ["snabb" "test"])]))
 
 (defn stale-problems
@@ -151,7 +151,7 @@
   []
   (let [suites (edn/read-string (slurp (str c/root "/desktop/build/pbt/suites.edn")))
         named (set (mapcat #(concat (:generators %) (:properties %)) (vals suites)))]
-    (keep identity [(tested "desktop/build/pbt: bb guard" "pbt" "guard"
+    (keep identity [(tested "desktop/build/pbt: snabb guard" "pbt" "guard"
                             (filter #(or (str/starts-with? % "desktop/build/pbt/") (named %)) files)
                             {:dir (str c/root "/desktop/build/pbt")} ["snabb" "guard"])])))
 

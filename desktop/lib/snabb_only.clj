@@ -113,11 +113,16 @@
           (and (str/blank? ext) (re-find #"^#!\S*(?:/|\s)(?:ba|da|z)?sh\b" (or s ""))) :shell
           :else :code)))
 
-(defn- comment? [k line]
+(def ^:private lisp-exts
+  "Where # starts a form (#(...), #{...}, #_), not a comment."
+  #{"clj" "cljs" "cljc" "bb" "edn" "scm"})
+
+(defn- comment? [k path line]
   (let [t (str/triml line)]
     (case k
       :shell (str/starts-with? t "#")
-      :code (or (str/starts-with? t ";") (str/starts-with? t "//") (str/starts-with? t "#") (str/starts-with? t "*"))
+      :code (or (str/starts-with? t ";") (str/starts-with? t "//") (str/starts-with? t "*")
+                (and (str/starts-with? t "#") (not (lisp-exts (fs/extension path)))))
       false)))
 
 (defn- in-fence
@@ -165,7 +170,7 @@
              (re-find (re-pattern (str "[\\s/]" bb-word end)) shebang) [(hit 1 :bb-shebang shebang)]))
      (for [[i line] (map-indexed vector lines)
            :when (not (and shebang (zero? i)))
-           :when (not (comment? k line))
+           :when (not (comment? k path line))
            :let [m (case k
                      :shell (or (re-find shell-cmd line) (re-find string-cmd line))
                      :code (or (re-find string-cmd line) (in-string-find code-shell line))

@@ -13,3 +13,4 @@ modules/engstrand/asahi/boot.scm python-call  # the Asahi m1n1/U-Boot build's ow
 modules/engstrand/system/reader.scm python-call  # the reader app's uv venv, an app not a script
 desktop/build/keybindings/leader-test.clj bb-call  # pane program names as data (a pane running bb), not calls
 desktop/build/root-helper/test.bb bb-call  # a process table fixture, not a call
+modules/engstrand/packages/babashka.scm bb-call  # Babashka itself, kept only as snabb's oracle
