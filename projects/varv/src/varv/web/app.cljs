@@ -64,12 +64,52 @@
                                        (when-not (str/blank? text)
                                          (str ": " (subs text 0 (min 200 (count text)))))))))))
 
+(def request-ms
+  "How long a request may take. A link that went away without telling either
+  end (the phone slept, changed network) would otherwise hold it for minutes."
+  10000)
+
+(defn- unreachable
+  "A promise rejected with the error for a request that never got an answer,
+  marked so the page shows it is reconnecting instead of an error. Not
+  thrown: Scittle rethrows a thrown error as a new one, without the mark."
+  [message]
+  (js/Promise.reject (doto (js/Error. message) (aset "unreachable" true))))
+
+(defn unreachable? [e]
+  (boolean (some-> e (aget "unreachable"))))
+
+(def ^:private gone
+  "What Tailscale's proxy answers while varv is not there, as on a restart."
+  #{502 504})
+
+(defn- fetch!
+  "fetch PATH with OPTIONS, a GET given up after request-ms. A POST may carry
+  photos over a slow link, so it takes as long as it takes."
+  [path options]
+  (let [ctl (js/AbortController.)
+        t (when (contains? #{nil "GET"} (:method options)) (js/setTimeout #(.abort ctl) request-ms))]
+    (-> (js/fetch path (doto (clj->js options) (aset "signal" (.-signal ctl))))
+        (.then (fn [r] (if (gone (.-status r)) (unreachable (str "Request failed: " (.-status r))) r))
+               (fn [e] (unreachable (if (= "AbortError" (.-name e)) "The request timed out" (.-message e)))))
+        (.finally #(some-> t js/clearTimeout)))))
+
 (defn request
   "The JSON body of PATH, or a rejection a person can read, even when the
   server answers with an error page or an empty body."
   [path options]
-  (-> (js/fetch path (clj->js options))
+  (-> (fetch! path options)
       (.then (fn [response] (.then (.text response) #(answer path response %))))))
+
+(declare reconnect!)
+
+(defn- failed!
+  "Show E under K in state, unless it is the network: then the page keeps
+  what it has, says it is reconnecting, and reconnects."
+  [k e]
+  (if (unreachable? e)
+    (do (swap! state assoc :live false) (reconnect!))
+    (swap! state assoc k (.-message e))))
 
 (defn- conversation-path [id]
   (str "/api/agents/" id "/messages"))
@@ -94,7 +134,7 @@
         (.then (fn [page]
                  (store-page! id page)
                  (when-not total (to-bottom!) (fill-up! id))))
-        (.catch (fn [e] (swap! state assoc :error (.-message e)))))))
+        (.catch #(failed! :error %)))))
 
 (defn- live? [{:keys [agents]} id]
   (some #(= id (:id %)) agents))
@@ -370,24 +410,44 @@
                (swap! state assoc :inbox-error nil)
                (when (and (> (:milestone-seq t 0) (:read-seq t 0)) (not (get-in @state [:kept-unread id])))
                  (post-super! id "read" {}))))
-      (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))))
+      (.catch #(failed! :inbox-error %))))
 
 (defn- open-thread [{:keys [view]}]
   (when (= :thread (first view)) (second view)))
 
-(defn- prefetched
-  "The inbox index.html asked for while Scittle loaded, taken once, or nil."
+(def ^:private inbox-key
+  "Where the phone keeps the last inbox, so the app opens on it offline."
+  "varv-inbox")
+
+(defn- held-inbox
+  "The inbox the phone kept, or nil."
   []
-  (when-let [p (.-varvInbox js/window)]
-    (set! (.-varvInbox js/window) nil)
-    (.then p (fn [r] (answer "/api/super/threads" r (.-text r))))))
+  (some-> (try (.getItem js/localStorage inbox-key) (catch :default _ nil))
+          parse-json
+          (#(when (object? %) (js->clj % :keywordize-keys true)))))
+
+(defn- fetch-inbox
+  "The inbox as {ok status statusText text}: the one index.html asked for
+  while Scittle loaded, taken once, else a new request."
+  []
+  (or (when-let [p (.-varvInbox js/window)]
+        (set! (.-varvInbox js/window) nil)
+        (.then p (fn [r] (if (gone (.-status r)) (unreachable (str "Request failed: " (.-status r))) r))
+               (fn [e] (unreachable (.-message e)))))
+      (-> (fetch! "/api/super/threads" {})
+          (.then (fn [r] (.then (.text r) (fn [t] #js {:ok (.-ok r) :status (.-status r) :statusText (.-statusText r) :text t})))))))
+
+(defn- show-badge! [inbox]
+  (set! (.-title js/document) (if (pos? (:badge inbox 0)) (str "(" (:badge inbox) ") varv") "varv")))
 
 (defn- sync-inbox! []
-  (-> (or (prefetched) (request "/api/super/threads" {}))
-      (.then (fn [inbox]
-               (swap! state assoc :inbox inbox :inbox-at (js/Date.now) :inbox-error nil)
-               (set! (.-title js/document) (if (pos? (:badge inbox 0)) (str "(" (:badge inbox) ") varv") "varv"))))
-      (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))))
+  (-> (fetch-inbox)
+      (.then (fn [r]
+               (let [inbox (answer "/api/super/threads" r (.-text r))]
+                 (try (.setItem js/localStorage inbox-key (.-text r)) (catch :default _ nil))
+                 (swap! state assoc :inbox inbox :inbox-at (js/Date.now) :inbox-error nil)
+                 (show-badge! inbox))))
+      (.catch #(failed! :inbox-error %))))
 
 (defn- sync-super!
   "Refetch the list and the open thread."
@@ -395,23 +455,93 @@
   (sync-inbox!)
   (when-let [id (open-thread @state)] (sync-thread! id)))
 
-(defonce stream (atom nil))
 (defonce soon (atom nil))
 
-(defn- listen!
-  "Follow the controller's changes. A burst of them refetches once."
+(def retry-ms
+  "The waits between tries while the controller cannot be reached: short,
+  and capped low, so the page is back soon after the network is. The network
+  coming back, or the page being shown again, tries at once."
+  [250 500 1000 2000])
+
+(def quiet-ms
+  "With no word on the stream for this long, it is dead: the server pings it
+  every 15 s."
+  40000)
+
+;; {:es the EventSource :tries since it last opened :timer the next try :heard when it last spoke}
+(defonce link (atom {:tries 0}))
+
+(defn- heard! [] (swap! link assoc :heard (js/Date.now)))
+
+(defn- connect!
+  "Follow the controller's changes on a new stream. On opening it refetches
+  what changed meanwhile; a burst of changes refetches once. On an error it
+  closes the stream itself, since the browser gives up for good on an answer
+  such as tailscale serve's 502 while varv restarts, and tries again after
+  retry-ms."
   []
-  (when-not @stream
-    (let [es (js/EventSource. "/api/super/stream")]
-      (reset! stream es)
-      (set! (.-onopen es) (fn [] (swap! state assoc :live true) (sync-super!) (sync-shown-conversation!)))
-      (set! (.-onerror es) (fn [] (swap! state assoc :live false)))
+  (let [{:keys [es timer]} @link]
+    (js/clearTimeout timer)
+    (some-> es .close)
+    (let [es (js/EventSource. "/api/super/stream")
+          mine? #(identical? es (:es @link))]
+      (swap! link assoc :es es :timer nil :heard (js/Date.now))
+      (set! (.-onopen es) (fn []
+                            (when (mine?)
+                              (heard!)
+                              (swap! link assoc :tries 0)
+                              (swap! state assoc :live true)
+                              (sync-super!) (sync-agents!) (sync-shown-conversation!))))
+      (set! (.-onerror es) (fn []
+                             (when (mine?)
+                               (.close es)
+                               (swap! link assoc :es nil)
+                               (swap! state assoc :live false)
+                               (reconnect!))))
+      (.addEventListener es "ping" #(when (mine?) (heard!)))
       (.addEventListener es "transcript"
-                         (fn [e] (when (= (.-data e) (shown-conversation @state))
-                                   (sync-conversation! (.-data e)))))
+                         (fn [e] (when (mine?)
+                                   (heard!)
+                                   (when (= (.-data e) (shown-conversation @state))
+                                     (sync-conversation! (.-data e))))))
       (.addEventListener es "changed"
-                         (fn [] (js/clearTimeout @soon)
-                           (reset! soon (js/setTimeout #(do (sync-super!) (sync-agents!)) 250)))))))
+                         (fn [] (when (mine?)
+                                  (heard!)
+                                  (js/clearTimeout @soon)
+                                  (reset! soon (js/setTimeout #(do (sync-super!) (sync-agents!)) 250))))))))
+
+(defn- reconnect!
+  "Try the stream again after the next wait of retry-ms, unless a try is
+  already due. While the phone has no network there is nothing to try: the
+  online event tries."
+  []
+  (let [{:keys [timer tries es]} @link]
+    (when-not (or timer (false? (.-onLine js/navigator)))
+      (some-> es .close)
+      (swap! link assoc :es nil :tries (inc tries)
+             :timer (js/setTimeout connect! (nth retry-ms (min tries (dec (count retry-ms))))))
+      (swap! state assoc :live false))))
+
+(defn- kick!
+  "The network is back or the page is shown again: the stream may have died
+  meanwhile without a word, so open a new one now, not after a wait."
+  []
+  (swap! link assoc :tries 0)
+  (connect!))
+
+(defn- watch-link!
+  "Reconnect when the stream has been quiet too long to be alive."
+  []
+  (let [{:keys [es heard]} @link]
+    (when (and es (> (- (js/Date.now) heard) quiet-ms))
+      (kick!))))
+
+(defn- live-view
+  "Whether the page hears the controller: live, or, keeping what it shows,
+  reconnecting, or offline while the phone has no network."
+  [live]
+  [:span.live {:class (when-not live "off")}
+   (cond live "live" (false? (.-onLine js/navigator)) "offline" :else "reconnecting")])
 
 (def glyphs {"on-you" "●" "working" "◐" "stuck" "✖" "done" "✓" "archived" "▪" "quiet" "·"})
 
@@ -486,7 +616,7 @@
       [:a.link {:href "#router" :on {:click (fn [e] (.preventDefault e) (go! "#router"))}} "Router"]
       [:a.link {:href "#docs" :on {:click (fn [e] (.preventDefault e) (go! "#docs"))}} "Docs"]
       [:a.link {:href "#jj" :on {:click (fn [e] (.preventDefault e) (go! "#jj"))}} "jj"]
-      [:span.live {:class (when-not live "off")} (if live "live" "offline")]]
+      (live-view live)]
      [:div.chips (chip f "all" "All") (chip f "you" (str "Needs you " n-you)) (chip f "archived" (str "Archived " n-archived))]
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])
      (cond inbox-error [:p.empty inbox-error]
@@ -506,9 +636,9 @@
   "Send BODY as THREAD's reply now. A stale reply is shown as a conflict."
   [thread body]
   (swap! state update :busy-super conj thread)
-  (-> (js/fetch (str "/api/super/threads/" thread "/reply")
-                (clj->js {:method "POST" :headers {"Content-Type" "application/json"}
-                          :body (js/JSON.stringify (clj->js body))}))
+  (-> (fetch! (str "/api/super/threads/" thread "/reply")
+              {:method "POST" :headers {"Content-Type" "application/json"}
+               :body (js/JSON.stringify (clj->js body))})
       (.then (fn [response]
                (-> (.text response)
                    (.then (fn [text]
@@ -640,7 +770,7 @@
       [:div.top
        [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"]
        [:span.id id]
-       [:span.live {:class (when-not live "off")} (if live "live" "offline")]]
+       (live-view live)]
       [:h1 (or (:title t) (:title row))]
       [:div.meta
        [:span.g {:class (:status row)} (glyphs (:status row) "·")] " " (status-text (merge {:execution (:execution t)} row))
@@ -700,7 +830,7 @@
   (let [conversation (get conversations router-id)]
     [:div.shell.router
      [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Router"]
-      [:span.live {:class (when-not live "off")} (if live "live" "offline")]]
+      (live-view live)]
      (if conversation
        (thread-view router-id conversation (contains? (:loading-earlier s) router-id))
        [:main#thread.thread [:p.empty (if error "Could not load the Router's conversation" "Loading")]])
@@ -862,7 +992,7 @@
                (let [{:keys [current view] :as s} @state]
                  (when (and (= :session (first view)) (live? s current))
                    (sync-conversation! current)))))
-      (.catch (fn [e] (swap! state assoc :error (.-message e))))))
+      (.catch #(failed! :error %))))
 
 (defonce syncing (atom false))
 
@@ -870,6 +1000,7 @@
   "Poll what the stream does not push: a session while one is shown, and
   everything while the stream is down."
   []
+  (when-not (.-hidden js/document) (watch-link!))
   (when-not (or @syncing (.-hidden js/document))
     (let [{:keys [view live inbox-at]} @state]
       (when (or (= :session (first view)) (not live))
@@ -908,6 +1039,11 @@
   (do
     (swap! state assoc :filter (or (.getItem js/localStorage "inbox-filter") "all"))
     (add-watch state :paint paint)
+    ;; What the phone kept shows at once, marked reconnecting until the
+    ;; controller answers.
+    (when-let [inbox (held-inbox)]
+      (swap! state assoc :inbox inbox)
+      (show-badge! inbox))
     (on-route!)
     (.addEventListener js/window "hashchange" on-route!)
     ;; A thread or Worker id, or an explainer's path, in a transcript opens
@@ -916,13 +1052,17 @@
                        (fn [e] (when-let [a (some-> (.-target e) (.closest "a.ref"))]
                                  (.preventDefault e)
                                  (go! (.getAttribute a "href")))))
-    (.addEventListener js/document "visibilitychange"
-                       #(when-not (.-hidden js/document) (sync-super!) (sync-agents!) (sync-shown-conversation!)))
+    ;; Back from sleep, another app or a lost network: reconnect now, and the
+    ;; new stream's opening refetches what changed.
+    (.addEventListener js/document "visibilitychange" #(when-not (.-hidden js/document) (kick!)))
+    (.addEventListener js/window "pageshow" #(when (.-persisted %) (kick!)))
+    (.addEventListener js/window "online" #(kick!))
+    (.addEventListener js/window "offline" #(swap! state assoc :live false))
     (doseq [[event handler] {"touchstart" touch-start "touchmove" touch-move
                              "touchend" touch-end "touchcancel" touch-cancel}]
       (.addEventListener js/document event handler #js {:passive true}))
     (js/setInterval tick! poll-ms)
-    (listen!)
+    (connect!)
     (sync-super!)
     (sync-agents!)
     true))

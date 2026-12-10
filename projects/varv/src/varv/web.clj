@@ -280,14 +280,30 @@
 
 (defn- super-call
   "REQUEST to the controller under DIR as a JSON response: 200 or 202 with the
-  result, 409 with the current asks when a Send is stale, 503 when the
-  controller is down."
-  [dir request ok-status]
-  (when-super-up
-   #(let [{:keys [ok error message data]} (super/call! dir request)]
-      (cond (nil? error) (json-response ok-status ok)
-            (= :stale error) (json-response 409 {:error "stale" :current (:current data) :asks (:asks data)})
-            :else (json-response 400 {:error (str (name error) (when message (str ": " message)))})))))
+  result, as SHAPE makes it for the page, 409 with the current asks when a
+  Send is stale, 503 when the controller is down."
+  ([dir request ok-status] (super-call dir request ok-status identity))
+  ([dir request ok-status shape]
+   (when-super-up
+    #(let [{:keys [ok error message data]} (super/call! dir request)]
+       (cond (nil? error) (json-response ok-status (shape ok))
+             (= :stale error) (json-response 409 {:error "stale" :current (:current data) :asks (:asks data)})
+             :else (json-response 400 {:error (str (name error) (when message (str ": " message)))}))))))
+
+(def ^:private row-keys
+  "What the page shows of a thread in the list (app.cljs row-view and the
+  thread's header). The thread's own request brings the rest."
+  [:id :title :line :status :execution :unread :updated-at :came-back :model :final-preview :now])
+
+(defn- light-list
+  "The controller's SECTIONS answer with each row cut to what the page shows:
+  the list is fetched on every change and every reconnect, and the phone
+  keeps it."
+  [answer]
+  (let [row (fn [t] (cond-> (select-keys t row-keys)
+                      ;; The row shows its line only while it waits on you or is stuck.
+                      (not (#{:on-you :stuck "on-you" "stuck"} (:status t))) (dissoc :line)))]
+    (update answer :sections (fn [ss] (mapv (fn [s] (update s :threads #(mapv row %))) ss)))))
 
 (defn- picks?
   "Whether PICKS from JSON is a map of ask id to option id."
@@ -303,7 +319,10 @@
 (defonce ^:private streams
   (atom {}))
 
-(def ^:private ping-ms 25000)
+(def ^:private ping-ms
+  "How often the stream pings: often enough that the page, which hears the
+  pings, takes a stream quiet for 40 s as dead (app.cljs quiet-ms)."
+  15000)
 
 (defn- broadcast!
   "Send MESSAGE to every page streaming the controller under DIR."
@@ -345,6 +364,19 @@
       (.setDaemon true) (.start))
     #(reset! running false)))
 
+(defn ping!
+  "Ping the pages streaming the controller under SUPER-DIR every ping-ms, which
+  keeps Tailscale's proxy from closing an idle stream and tells the page the
+  stream is alive. Returns a function that
+  stops it."
+  [super-dir]
+  (let [running (atom true)]
+    (doto (Thread. #(while @running
+                      (Thread/sleep ping-ms)
+                      (broadcast! super-dir "event: ping\ndata: 1\n\n")))
+      (.setDaemon true) (.start))
+    #(reset! running false)))
+
 (defn- stream
   "/api/super/stream: a server-sent event `changed` after each commit of the
   controller under DIR that changes what views show, so the page refetches."
@@ -368,7 +400,7 @@
     (cond (= uri "/api/super/stream")
           (if (= :get request-method) (stream dir request) (json-response 405 {:error "Method not allowed"}))
           (and (= uri "/api/super/threads") (= :get request-method))
-          (super-call dir {:command :sections :args (cond-> {} (shown request) (assoc :shown (shown request)))} 200)
+          (super-call dir {:command :sections :args (cond-> {} (shown request) (assoc :shown (shown request)))} 200 light-list)
           (= uri "/api/super/say")
           (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
                 (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
@@ -579,14 +611,9 @@
       ;; reading every doc's head, so both are done now, off the request path.
       (future (try (assets/lookup "/") (docs/listing (docs/roots))
                    (catch Throwable e (binding [*out* *err*] (println "varv web: warming:" (str e))))))
-      ;; A comment now and then keeps Tailscale's proxy from closing an idle stream.
-      (let [running (atom true)
+      (let [unping (ping! super-dir)
             unwatch (watch-router! conversations super-dir)]
-        (doto (Thread. #(while @running
-                          (Thread/sleep ping-ms)
-                          (broadcast! super-dir ": ping\n\n")))
-          (.setDaemon true) (.start))
-        {:stop (fn [& args] (reset! running false) (unwatch) (apply stop args)) :in-flight in-flight}))))
+        {:stop (fn [& args] (unping) (unwatch) (apply stop args)) :in-flight in-flight}))))
 
 (defn -main
   "Serve the site for the conversations under DATA-DIR on its own, for working

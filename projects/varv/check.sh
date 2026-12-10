@@ -23,6 +23,7 @@
       ["popup e2e" ["snabb" "test:popup-e2e"]]
       ["jj tab e2e" ["snabb" "test:jj-e2e"]]
       ["router view e2e" ["snabb" "test:router-e2e"]]
+      ["reconnect e2e" ["snabb" "test:reconnect-e2e"]]
       ["perf" ["snabb" "perf"]]])))
 
 (def failed

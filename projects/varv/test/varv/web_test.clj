@@ -457,6 +457,20 @@
         (is (= 2 (count (mapcat :threads (:sections (second (get-json s "/api/super/threads"))))))
             "without shown the page gets everything")))))
 
+(deftest the-list-carries-what-its-rows-show-and-the-thread-the-rest
+  ;; T417: the list is fetched on every change and reconnect and kept on the phone.
+  (with-super
+    (fn [s c _]
+      (varv.super.client/call! (:dir c) {:command :thread! :args {:title "quiet one"}})
+      (let [rows (into {} (map (juxt :id identity)) (mapcat :threads (:sections (second (get-json s "/api/super/threads")))))
+            [_ t] (get-json s "/api/super/threads/T1")]
+        (is (= "on-you" (get-in rows ["T1" :status])))
+        (is (= "Which key should open the inbox pane?" (get-in rows ["T1" :line])) "a row waiting on you says why")
+        (is (not (contains? (rows "T2") :line)) "a row that shows no line carries none")
+        (is (every? #(empty? (select-keys % [:summary :history :asks :ask :resources :draft])) (vals rows)))
+        (is (= "Herdr key for the thread picker" (get-in rows ["T1" :title])))
+        (is (seq (:asks t)) "the thread's own request still has everything")))))
+
 (deftest the-page-hears-each-change-of-the-controller-on-its-stream
   (let [c (start-super)
         port (+ 20000 (rand-int 20000))
