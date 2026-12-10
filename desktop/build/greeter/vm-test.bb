@@ -67,12 +67,39 @@
                 (> (System/currentTimeMillis) end) (str "TIMEOUT " cmd)
                 :else (do (Thread/sleep 300) (recur))))))))
 
-(defn shot [name]
+(defn shot
+  "Screendump NAME.png into OUT; returns the raw P6 PPM's path, for pixels."
+  [name]
   (monitor (str "screendump " rdir "/" name ".ppm"))
   (Thread/sleep 2000)
   (ssh (str "cd " rdir " && guix shell netpbm -- pnmtopng " name ".ppm > " name ".png 2>/dev/null"))
   (p/shell {:continue true} "scp" "-q" (str host ":" rdir "/" name ".png") (str out "/" name ".png"))
-  (str out "/" name ".png"))
+  (p/shell {:continue true} "scp" "-q" (str host ":" rdir "/" name ".ppm") (str out "/" name ".ppm"))
+  (str out "/" name ".ppm"))
+
+(defn pixels
+  "[w h rgb-bytes] of the P6 PPM at PATH (qemu's screendump), or nil."
+  [path]
+  (when (fs/exists? path)
+    (let [bs (fs/read-all-bytes path)
+          hdr (loop [i 0 nl 0] (if (= nl 3) i (recur (inc i) (if (= 10 (aget bs i)) (inc nl) nl))))
+          [w h] (map parse-long (rest (re-find #"P6\s+(\d+)\s+(\d+)" (String. bs 0 (int hdr)))))]
+      [w h (java.util.Arrays/copyOfRange bs (int hdr) (alength bs))])))
+
+(defn count-px
+  "Pixels of PPM in the box [x0 y0 x1 y1) for which (pred r g b)."
+  [[w _ rgb] [x0 y0 x1 y1] pred]
+  (let [px (fn [i] (bit-and 0xff (aget ^bytes rgb i)))]
+    (reduce (fn [n y]
+              (reduce (fn [n x]
+                        (let [i (* 3 (+ x (* y w)))]
+                          (if (pred (px i) (px (inc i)) (px (+ i 2))) (inc n) n)))
+                      n (range x0 x1)))
+            0 (range y0 y1))))
+
+(defn near [[r g b]] (fn [r' g' b'] (and (<= (abs (- r r')) 16) (<= (abs (- g g')) 16) (<= (abs (- b b')) 16))))
+;; Grey, or as near it as the ivory card is (#f3f0e8).
+(defn grey? [r g b] (<= (- (max r g b) (min r g b)) 16))
 
 (def keymap {\space "spc" \- "minus" \. "dot" \/ "slash"})
 (defn type! [s] (doseq [c s] (monitor (str "sendkey " (cond (keymap c) (keymap c) (Character/isUpperCase c) (str "shift-" (str/lower-case c)) :else c)))))
@@ -89,7 +116,15 @@
   (log "greetd.log:" (sh-vm "tail -20 /var/log/greetd.log"))
   (log "procs:" (sh-vm "ps -eo user,pid,etimes,args | grep -E 'greetd|segel|tuigreet' | grep -v grep"))
   (log "boot to ready: uptime" (sh-vm "cat /proc/uptime") "stat greeter.log" (sh-vm "stat -c %Y /var/lib/segel-greeter/greeter.log; date +%s"))
-  (shot "01-card")
+  ;; The card's look (design B): the screen is the black-and-white still, the
+  ;; card in the lower left corner with its paper-light password field.
+  (let [[w h :as ppm] (pixels (shot "01-card"))]
+    (check "the card stands in the lower left corner"
+           (and ppm (> (count-px ppm [0 (quot h 2) (quot w 2) h] (near [251 250 246])) 4000)
+                ;; Not the Brygga card in the upper middle (40,000 there at 2560x1600).
+                (< (count-px ppm [(quot w 3) (quot h 4) (* 2 (quot w 3)) (quot h 2)] (near [251 250 246])) 5000)))
+    (check "the screen is black and white"
+           (and ppm (> (count-px ppm [0 0 w h] grey?) (* 0.99 w h)))))
   ;; 3. wrong password
   (type! "wrong") (key! "ret") (Thread/sleep 15000)
   (shot "02-wrong")

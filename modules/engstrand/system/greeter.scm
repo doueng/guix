@@ -1,6 +1,7 @@
-;; The login screen (T370): greetd on vt7 running segel's greeter mode, the
-;; Brygga card (docs/login-redesign.html, design A), in place of SDDM and its
-;; Xorg server.
+;; The login screen (T370): greetd on vt7 running segel's greeter mode, an
+;; ivory calling card over a still from Kind Hearts and Coronets (design B;
+;; design A, the Brygga card, is in docs/login-redesign.html), in place of
+;; SDDM and its Xorg server.
 ;;
 ;; This is greetd without Guix's greetd-service-type, which also puts
 ;; pam_mount on greetd's and login's PAM stacks to mount a fresh tmpfs on
@@ -23,6 +24,7 @@
   #:use-module (gnu packages freedesktop)
   #:use-module (gnu packages gnome)
   #:use-module (gnu packages guile)
+  #:use-module (gnu packages imagemagick)
   #:use-module (gnu services)
   #:use-module (gnu services base)
   #:use-module (gnu services shepherd)
@@ -36,17 +38,46 @@
             segel-greeter-configuration
             %segel-greeter-service))
 
-;; Alegreya 2.008 (SIL OFL 1.1), the card's face as on the personal site.
-(define (alegreya weight hash)
+;; EB Garamond (SIL OFL 1.1), the card's face: a Garamond, as an Edwardian
+;; calling card was engraved; SemiBold is its bold.
+(define (eb-garamond weight hash)
   (origin
     (method url-fetch)
-    (uri (string-append "https://raw.githubusercontent.com/huertatipografica/Alegreya/v2.008/fonts/ttf/Alegreya-"
+    (uri (string-append "https://raw.githubusercontent.com/octaviopardo/EBGaramond12/"
+                        "106a4a6d377987459ae5e68673a4570f13b957fb/fonts/ttf/EBGaramond-"
                         weight ".ttf"))
-    (file-name (string-append "Alegreya-" weight ".ttf"))
+    (file-name (string-append "EBGaramond-" weight ".ttf"))
     (sha256 (base32 hash))))
 
-(define %alegreya-regular (alegreya "Regular" "0dk0i82l80n4dm6sx8qwvd4ngw7xgm9q3v6x30d0rnnirwgvqr8h"))
-(define %alegreya-bold (alegreya "Bold" "110ndnc4f0gqdm3lyffbw6wffi7mm93agz9g8iwshxvndh17qpxs"))
+(define %garamond-regular (eb-garamond "Regular" "1f15c4809q1xqljqrx8ba3nkb3ialcv18j4k2rvb8c61sc3dqa10"))
+(define %garamond-bold (eb-garamond "SemiBold" "0b6zxwy65khp77jxkpgj0k57jysszm59d8x1namp4fcq0ahjgy7b"))
+
+;; The wallpaper: a still from Kind Hearts and Coronets (Ealing, 1949), a man
+;; before the D'Ascoynes' castle, saved from FilmBooster.at's gallery for the
+;; film (filmbooster.at, 161438560_e796d7.jpg).  It is likely copyrighted, so
+;; it lives in the ignored local/greeter/, never in the (public) repo; without
+;; it, as in a fresh clone, the greeter draws on segel's plain background.  At
+;; 663x504 it is a quarter of the panel's 2560x1600, so it is made at build
+;; time, once: grey, enlarged with an EWA Robidoux filter (the least ringing
+;; of those tried), sharpened, a fixed fine grain so the softness reads as
+;; film, cropped to 16:10 from the bottom (the lost band is canopy; the lawn
+;; the card stands on is kept) and written as a baseline one-channel JPEG,
+;; which segel decodes once at the panel's size, about as fast as the old
+;; three-channel one.
+(define %still (string-append %repo-dir "/local/greeter/kind-hearts-and-coronets.jpg"))
+
+(define %wallpaper
+  (and (file-exists? %still)
+       (computed-file
+        "greeter-wallpaper.jpg"
+        #~(unless (zero? (system* #$(file-append imagemagick "/bin/convert")
+                                  #$(local-file %still "kind-hearts-and-coronets.jpg")
+                                  "-colorspace" "Gray" "-filter" "Robidoux" "-distort" "Resize" "2560x"
+                                  "-unsharp" "0x2+0.7+0.02" "-seed" "1949" "-attenuate" "0.25" "+noise" "Gaussian"
+                                  "-gravity" "south" "-extent" "2560x1600"
+                                  "-strip" "-interlace" "none" "-quality" "90"
+                                  (string-append "jpeg:" #$output)))
+            (error "convert failed")))))
 
 (define %state-dir "/var/lib/segel-greeter")
 (define %sessions-dir "/run/current-system/profile/share/wayland-sessions")
@@ -59,9 +90,9 @@
   ;; Seconds segel may take to draw its first frame before tuigreet runs
   ;; instead; it takes about 0.1 s on the panel.
   (ready-timeout segel-greeter-ready-timeout (default 15))
-  ;; Pre-scaled to the panel's 2560x1600, so segel only decodes it once.
-  (wallpaper segel-greeter-wallpaper
-             (default (package-asset "desktop/build/greeter/brygga.jpg"))))
+  ;; A JPEG at the panel's 2560x1600, so segel only decodes it once; #f for
+  ;; none.
+  (wallpaper segel-greeter-wallpaper (default %wallpaper)))
 
 (define (greeter-edn config)
   ;; EDN written by Guile: a map of keywords to strings and string vectors.
@@ -72,20 +103,23 @@
    " :sessions-dir \"" %sessions-dir "\"\n"
    " :session-order [\"segel\" \"sway\"]\n"
    " :state-dir \"" %state-dir "\"\n"
-   " :wallpaper \"" (segel-greeter-wallpaper config) "\"\n"
+   ;; :wallpaper nil leaves segel's plain background.
+   (if (segel-greeter-wallpaper config) " :wallpaper \"" " :wallpaper nil")
+   (or (segel-greeter-wallpaper config) "")
+   (if (segel-greeter-wallpaper config) "\"\n" "\n")
    " :battery \"/sys/class/power_supply/macsmc-battery\"\n"
    " :wifi-command \"" network-manager "/bin/nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi\"\n"
    " :poweroff [\"" elogind "/bin/loginctl\" \"poweroff\"]\n"
    " :reboot [\"" elogind "/bin/loginctl\" \"reboot\"]}\n"))
 
 (define (greeter-launcher config)
-  ;; desktop/build/greeter/segel-greeter.scm with the Brygga fonts and cursor;
+  ;; desktop/build/greeter/segel-greeter.scm with the card's fonts and cursor;
   ;; it falls back to tuigreet when segel cannot show the card.
   (program-file
    "segel-greeter"
    #~(begin
-       (setenv "SEGEL_FONT" #$%alegreya-regular)
-       (setenv "SEGEL_FONT_BOLD" #$%alegreya-bold)
+       (setenv "SEGEL_FONT" #$%garamond-regular)
+       (setenv "SEGEL_FONT_BOLD" #$%garamond-bold)
        (setenv "XCURSOR_PATH" "/run/current-system/profile/share/icons")
        (setenv "XCURSOR_THEME" "Adwaita")
        ;; Mesa's shader cache; the greeter's home is /var/empty.
