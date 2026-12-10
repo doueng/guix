@@ -12,20 +12,20 @@ machine through the repo.
 
 ## Use
 
-It needs `bb` (babashka), `sqlite3` and, for an X archive zip, `unzip`.
+It needs `snabb` (snabb), `sqlite3` and, for an X archive zip, `unzip`.
 
 | Command | What it does |
 |---------|--------------|
-| `bb import-chrome [file]` | Chrome bookmarks, by default from the flatpak profile, which it only reads. iPhone Chrome bookmarks arrive through your Google account as `chrome-mobile`. |
-| `bb import-html FILE [source]` | A `Bookmarks.html` from Safari (iPhone: Settings, Apps, Safari, Export) or any browser. |
-| `bb import-x likes FILE` | `data/like.js` from your X archive, or the archive zip. |
-| `bb import-x export FILE` | The JSON that `tools/x-export.js` downloads from your bookmarks or likes page. Steps are at the top of that file. |
-| `bb enrich [--limit N]` | Fetches each page once and keeps its text. Marks dead links. |
-| `bb summarize [--limit 20]` | Two sentences and up to five tags per item from a model. Sends the title and the start of the page text to OpenRouter, using `OPENROUTER_API_KEY` or `~/.env/open_router`. |
-| `bb export` | Writes `data/brain/BRAIN.md`, `maps/` and `log/`. Leaves `inbox/` and `atoms/` alone. |
-| `bb nightly` | Chrome import, enrich and export in one go. |
-| `bb serve [--port 8790]` | The page, on 127.0.0.1 only. |
-| `bb test` | The tests. |
+| `snabb import-chrome [file]` | Chrome bookmarks, by default from the flatpak profile, which it only reads. iPhone Chrome bookmarks arrive through your Google account as `chrome-mobile`. |
+| `snabb import-html FILE [source]` | A `Bookmarks.html` from Safari (iPhone: Settings, Apps, Safari, Export) or any browser. |
+| `snabb import-x likes FILE` | `data/like.js` from your X archive, or the archive zip. |
+| `snabb import-x export FILE` | The JSON that `tools/x-export.js` downloads from your bookmarks or likes page. Steps are at the top of that file. |
+| `snabb enrich [--limit N]` | Fetches each page once and keeps its text. Marks dead links. |
+| `snabb summarize [--limit 20]` | Two sentences and up to five tags per item from a model. Sends the title and the start of the page text to OpenRouter, using `OPENROUTER_API_KEY` or `~/.env/open_router`. |
+| `snabb export` | Writes `data/brain/BRAIN.md`, `maps/` and `log/`. Leaves `inbox/` and `atoms/` alone. |
+| `snabb nightly` | Chrome import, enrich and export in one go. |
+| `snabb serve [--port 8790]` | The page, on 127.0.0.1 only. |
+| `snabb test` | The tests. |
 
 Every import can be run again: it adds what is new and changes nothing else.
 The raw file of each import is kept under `data/raw/`.
