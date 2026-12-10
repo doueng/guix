@@ -1,0 +1,202 @@
+From db33e2d6a4adef154e3c183969a02a32b8ca3175 Mon Sep 17 00:00:00 2001
+From: W572 <w572@localhost>
+Date: Thu, 10 Dec 2026 15:42:59 +0000
+Subject: [PATCH] Zig ecosystem: .zig source, build.zig verifier files,
+ *_test.zig tests, zig_cases.py JUnit case reporter
+
+---
+ src/nanolize/ecosystems.json | 18 ++++++++
+ src/nanolize/repository.py   |  8 +++-
+ src/nanolize/zig_cases.py    | 88 ++++++++++++++++++++++++++++++++++++
+ tests/test_ecosystems.py     |  4 +-
+ 4 files changed, 115 insertions(+), 3 deletions(-)
+ create mode 100644 src/nanolize/zig_cases.py
+
+diff --git a/src/nanolize/ecosystems.json b/src/nanolize/ecosystems.json
+index 088d525..30df753 100644
+--- a/src/nanolize/ecosystems.json
++++ b/src/nanolize/ecosystems.json
+@@ -89,6 +89,24 @@
+       "designs": false,
+       "designed_test": null,
+       "failure_reader": "go"
++    },
++    "zig": {
++      "source_suffixes": [".zig"],
++      "declaration_suffixes": [],
++      "test_names": ["*_test.zig"],
++      "manifests": ["build.zig", "build.zig.zon"],
++      "lock_files": [],
++      "version_files": [".tool-versions"],
++      "dependency_directories": ["zig-pkg"],
++      "verifier_files": ["build.zig", "build.zig.zon"],
++      "lent_files": ["build.zig", "build.zig.zon"],
++      "verifier_sections": {},
++      "interpreters": ["zig"],
++      "launchers": [],
++      "knockouts": false,
++      "designs": false,
++      "designed_test": null,
++      "failure_reader": "zig"
+     }
+   }
+ }
+diff --git a/src/nanolize/repository.py b/src/nanolize/repository.py
+index 17133b7..acb27b6 100644
+--- a/src/nanolize/repository.py
++++ b/src/nanolize/repository.py
+@@ -28,6 +28,9 @@ SKIP_DIRS = {
+     ".lma",  # Keep legacy private state out of inspected source after the rename.
+     "graphify-out",
+     ".codegraph",  # an index the project's own codegraph keeps in the checkout
++    ".zig-cache",  # Zig's build cache and install prefix
++    "zig-out",
++    "zig-pkg",  # the packages zig fetch puts beside build.zig.zon
+     ".ua",
+     ".understand-anything",
+     ".venv",
+@@ -77,6 +80,7 @@ SOURCE_SUFFIXES = {
+     ".rb",
+     ".sh",
+     ".metal",
++    ".zig",
+ }
+ DEPENDENCY_FILES = {
+     "pyproject.toml",
+@@ -102,6 +106,8 @@ DEPENDENCY_FILES = {
+     "conftest.py",
+     "Makefile",
+     "justfile",
++    "build.zig",
++    "build.zig.zon",
+ }
+ # Two limits on how many files a snapshot holds. MAX_FILES is on the files it reads whole to look at:
+ # source, test and dependency files. A file of any other kind (a document, an image, a data file) is only
+@@ -785,7 +791,7 @@ def classify(path: str) -> str:
+         or ".test." in p.name
+         or ".spec." in p.name
+         or p.name.endswith(("_test.py", "_test.go", "_spec.rb", "Test.java", "Tests.java", "Test.kt",
+-                            "_test.cc", "_test.cpp", "_unittest.cc"))
++                            "_test.cc", "_test.cpp", "_unittest.cc", "_test.zig"))
+         or p.name == "conftest.py"
+         or DESIGNED_DIRECTORY in path and designed_benchmark(path)
+     ):
+diff --git a/src/nanolize/zig_cases.py b/src/nanolize/zig_cases.py
+new file mode 100644
+index 0000000..54ce92a
+--- /dev/null
++++ b/src/nanolize/zig_cases.py
+@@ -0,0 +1,88 @@
++# SPDX-License-Identifier: Apache-2.0
++"""Per-case report of a Zig project's tests: the case reporter of the Zig ecosystem.
++
++nanolize compares a check case by case only when it writes a JUnit report ({junit_path}) or prints its
++cases; `zig build test` does neither (the build runner talks to each test binary over --listen and prints
++a summary with timings). This runs the build step once with --verbose, takes every `zig test` command the
++build runner started, and runs each again without --listen (the compile is cached), where Zig's default
++test runner prints one line a case: `N/M <module>.test.<name>...OK|SKIP|FAIL (<error>)`. Each line is a
++JUnit case; its classname is the root file and the variant of the command (two commands of one root file,
++with and without libc, are two classes). Exit 0 when the step succeeded and no case failed, else 1.
++
++    python -I zig_cases.py --report PATH [--zig zig] -- <zig build arguments: test -Doptimize=...>
++"""
++from __future__ import annotations
++
++import argparse
++import re
++import shlex
++import subprocess
++import sys
++from xml.sax.saxutils import quoteattr
++
++VERBOSE = re.compile(r"^info\(verbose\): (.*\bzig test .*)$")
++CASE = re.compile(r"^\d+/\d+ (?P<name>.+?)\.\.\.(?P<verdict>OK|SKIP|FAIL)(?: \((?P<why>[^)]*)\))?\s*$")
++
++
++def _commands(zig, build_args):
++    run = subprocess.run([zig, "build", *build_args, "--verbose", "--summary", "none"],
++                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
++    seen, commands = set(), []
++    for line in run.stdout.splitlines():
++        m = VERBOSE.match(line.strip())
++        if m:
++            argv = [w for w in shlex.split(m.group(1)) if w != "--listen=-"]
++            if tuple(argv) not in seen:
++                seen.add(tuple(argv))
++                commands.append(argv)
++    return run.returncode, run.stdout, commands
++
++
++def _variant(argv):
++    root = next((w.split("=", 1)[1] for w in argv if w.startswith("-Mroot=")), "?")
++    mode = next((argv[i] for i, w in enumerate(argv) if w.startswith("-O")), "")
++    libc = "+libc" if "-lc" in argv else ""
++    return root + "[" + mode.lstrip("-") + libc + "]"
++
++
++def main(arguments=None):
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--report", required=True)
++    parser.add_argument("--zig", default="zig")
++    parser.add_argument("build", nargs=argparse.REMAINDER)
++    given = parser.parse_args(arguments)
++    build_args = [w for w in given.build if w != "--"]
++    status, log, commands = _commands(given.zig, build_args)
++    cases, failed = [], status != 0
++    for argv in commands:
++        run = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
++        found = 0
++        for line in run.stdout.splitlines():
++            m = CASE.match(line)
++            if m:
++                found += 1
++                cases.append((_variant(argv), m.group("name"), m.group("verdict"), m.group("why") or ""))
++        if run.returncode != 0 or not found:
++            failed = True
++            cases.append((_variant(argv), "<binary>", "FAIL", "exit " + str(run.returncode) + ": " + run.stdout[-400:]))
++    failed = failed or any(v == "FAIL" for _, _, v, _ in cases)
++    with open(given.report, "w", encoding="utf-8") as out:
++        out.write('<?xml version="1.0" encoding="utf-8"?>\n<testsuites><testsuite name="zig build '
++                  + " ".join(build_args).replace('"', "") + '" tests="' + str(len(cases)) + '">\n')
++        for cls, name, verdict, why in cases:
++            out.write("<testcase classname=" + quoteattr(cls) + " name=" + quoteattr(name) + ">")
++            if verdict == "SKIP":
++                out.write("<skipped/>")
++            elif verdict == "FAIL":
++                out.write("<failure message=" + quoteattr(why[:400]) + "/>")
++            out.write("</testcase>\n")
++        out.write("</testsuite></testsuites>\n")
++    for cls, name, verdict, _ in cases:
++        print(verdict, cls, name)
++    if status != 0:
++        print(log[-2000:], file=sys.stderr)
++    return 1 if failed else 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/test_ecosystems.py b/tests/test_ecosystems.py
+index 7efa72d..584f2dc 100644
+--- a/tests/test_ecosystems.py
++++ b/tests/test_ecosystems.py
+@@ -17,7 +17,7 @@ from nanolize import ecosystems, execution, repository, runtime_guard, verificat
+ 
+ class TableTests(unittest.TestCase):
+     def test_the_table_names_python_and_node_and_every_entry_has_every_field(self):
+-        self.assertEqual(ecosystems.names(), ("python", "node", "go"))
++        self.assertEqual(ecosystems.names(), ("python", "node", "go", "zig"))
+         for name in ecosystems.names():
+             entry = ecosystems.get(name)
+             self.assertEqual(entry.name, name)
+@@ -239,7 +239,7 @@ class QuestionTests(unittest.TestCase):
+             self.assertEqual(ecosystems.declared_at(root), ("node",))
+ 
+     def test_what_an_install_leaves_and_what_pins_it(self):
+-        self.assertEqual(ecosystems.dependency_directories(), ("node_modules",))
++        self.assertEqual(ecosystems.dependency_directories(), ("node_modules", "zig-pkg"))
+         self.assertEqual(ecosystems.dependency_directories(["python"]), ())
+         self.assertEqual(ecosystems.dependency_directories(["node", "other", "mixed"]), ("node_modules",))
+         self.assertEqual(ecosystems.lock_files(["node"]), ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
+-- 
+2.55.0
+
