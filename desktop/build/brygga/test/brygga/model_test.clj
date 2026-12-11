@@ -349,7 +349,11 @@
            (m/close-calls v {:block "b3"})) "a pane beside a float closes alone")
     (is (= [["session.close_window" {:session_id "s" :window_id "w1"}]]
            (m/close-calls {:session "s" :active "w1" :windows [{:id "w1" :blocks ["b1"]}]} {:window "w1"}))
-        "the only tab closes, leaving none")))
+        "the only tab closes, leaving none")
+    (is (= [["session.focus_window" {:session_id "s" :window_id "w1"}]
+            ["session.close_window" {:session_id "s" :window_id "w3"}]]
+           (m/close-calls (assoc v :active "w3") {:window "w3"} [(first (:windows v)) (last (:windows v))]))
+        "with w2 parked, focus goes past it to the tab the bar shows (W615)")))
 
 (deftest a-closed-pane-is-never-streamed-again-nor-its-late-errors-echoed
   ;; o7535: Rex ends the closed pane's stream before the view without it

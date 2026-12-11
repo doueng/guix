@@ -33,7 +33,7 @@
                           :requires ([babashka.fs :as fs] [quint.checks])
                           :task (apply quint.checks/-main (str (fs/path (fs/parent (System/getProperty "babashka.config")) "verify" "quint"))
                                        "--mc" *command-line-args*)}
-         verify:tabs {:doc "Rex's tabs against verify/quint/tabs.qnt (test/brygga/tabs_mbt.clj, T431): quint run --mbt traces replayed through the sidecar's commands, brygga's close rule and tab bar and a throwaway Rex server, every state compared (20 traces in about 15 s; make test). Args: [--traces N] [--steps N] [--seed S]."
+         verify:tabs {:doc "Rex's tabs against verify/quint/tabs.qnt (test/brygga/tabs_mbt.clj, T431): quint run --mbt traces replayed through the sidecar's commands, brygga's close rule and tab bar and a throwaway Rex server, every state compared, the saved regressions in test/brygga/traces first (20 traces in about 15 s; make test). Args: [--traces N] [--steps N] [--seed S] [--trace FILE]."
                       :requires ([brygga.tabs-mbt])
                       :task (apply brygga.tabs-mbt/-main *command-line-args*)}
          verify:tabs-symbolic {:doc "quint verify (Apalache) of tabs.qnt's fixed module: every invariant, bounded symbolically to 3 steps (slow, up to tens of minutes; TLC's full check in verify:quint-mc is the stronger one; make verify). Args: [--steps N]."
@@ -42,6 +42,9 @@
          bombadil:cursor {:doc "Only bb verify's cursor spec (test/bombadil/cursor.ts, T223): Bombadil switches modes, tabs, overlays and sizes and checks the drawn cursor. Args: [--time N] [--keep]."
                           :requires ([brygga.verify])
                           :task (apply brygga.verify/cursor-main *command-line-args*)}
+         bombadil:tabs {:doc "Only bb verify's tabs-model spec (test/bombadil/tabs.ts, W615): Bombadil drives every tab key in the client on a throwaway Rex and checks tabs.qnt's rules on the rendered bar: numbers 1..n, one focused tab, close's neighbour, select N, moves, rename, and close, open, move to the freed slot. Args: [--time N] [--runs N] [--keep]."
+                        :requires ([brygga.verify])
+                        :task (apply brygga.verify/spec-main "tabs-model" *command-line-args*)}
          verify:pair {:doc "varv's views as two glass panes (test/brygga/pair_e2e.clj, T415): a nested segel with glass, a throwaway Rex, the hub and Tern on a fake Inbox; the pair stacks with segel's gap, details over the list, focus and selection follow, closing one closes both; screenshots to PAIR_SHOTS. Args: [--keep]."
                       :requires ([brygga.pair-e2e])
                       :task (apply brygga.pair-e2e/-main *command-line-args*)}

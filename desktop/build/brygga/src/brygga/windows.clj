@@ -17,7 +17,10 @@
   from the relay's reader thread straight to Rex, less Ghostty's second
   answers to the program's questions (brygga.replies). A window the person
   closes parks its pane: the program goes on in Rex, and M-x Windows: show
-  every pane (Super+B) opens it again. brygga.place places the windows.
+  every pane (Super+B) opens it again, as focus moving to its tab does. A
+  parked tab has no number or key meanwhile: the titles, Ctrl+N and the tab
+  moves count the tabs shown (brygga.model/shown-windows, W615).
+  brygga.place places the windows.
 
   The panes draw no chrome, so what the one-window client draws goes
   elsewhere: Alt+Space is segel's leader tree for Rex (local-rex), whose keys run
@@ -233,13 +236,15 @@
   directory; an agent's state icon first."
   [m block]
   (let [v (model/view m)
-        tabs (:windows v)
+        ;; Numbered among the tabs the bar shows: a parked tab leaves no gap (W615).
+        tabs (model/shown-windows m v)
         i (first (keep-indexed (fn [i w] (when (some #(= block (:block %)) (:tiles w)) i)) tabs))
         w (when i (nth tabs i))
+        parked (set (:parked m))
         agent (some #(when (= block (:block %)) %) (:agents m))]
     (when w
       (str (when agent (str (model/icon (:state agent)) " "))
-           (if (= block (:block (first (:tiles w))))
+           (if (= block (:block (first (remove #(parked (:block %)) (:tiles w)))))
              (str (inc i) " " (or (model/tab-label m w) ""))
              (or (model/pane-title m block) "pane"))))))
 

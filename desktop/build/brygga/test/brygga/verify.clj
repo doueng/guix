@@ -27,6 +27,8 @@
     Rex resumes pi, in a tab opened beside the startup ones, on the session
     it reported (OSC 7577, T234) and the client leaves that pane alone, while each other startup tab gets its
     program back from the client;
+  - tabs (Bombadil, test/bombadil/tabs.ts, W615): every tab key against
+    tabs.qnt's rules on the rendered bar (also snabb bombadil:tabs).
   - tab names (Bombadil, test/bombadil/names.ts): cd, a program and Alt+Space
     t r rename a tab, a cleared name hands it back, and no Rex ID shows (T210);
   - switch timing (switch-timing!, also bb switch-timing): a pi tab whose
@@ -954,6 +956,16 @@
                             ;; No --session: the client finds main as its startup
                             ;; session, which is what revives its tabs.
                             {:session nil :server s2})))}
+   ;; tabs.ts (W615): tabs a, b and c, driven through every tab key and
+   ;; checked against tabs.qnt's fixed module on the rendered bar.
+   "tabs-model" {:file "tabs.ts"
+                 :dir (str (fs/path here "test" "bombadil"))
+                 :setup (fn [s config]
+                          (let [shipped (config! s config)]
+                            (api s "session.create" (model/startup-request {:label "tabs" :cwd (:root s)
+                                                                            :windows [{:label "a"} {:label "b"} {:label "c"}]}
+                                                                           (str (fs/which (:shell shipped)))))
+                            "tabs"))}
    ;; names.ts (T210): two tabs Rex made without labels, each a shell in the
    ;; test HOME, where cd, a program and Alt+Space t r rename them.
    "names" {:file "names.ts"
@@ -996,15 +1008,25 @@
         (zero? exit))
       (finally (try (ts/stop! (or @restarted s)) (catch Exception _))))))
 
+(defn spec-main
+  "snabb bombadil:SPEC [--time N] [--runs N] [--keep]: only SPEC, RUNS times
+  (each on a new server), every run passing."
+  [spec & args]
+  (let [arg (fn [flag] (some-> (second (drop-while #(not= flag %) args)) parse-long))
+        time (or (arg "--time") 60)
+        runs (or (arg "--runs") 1)
+        oks (vec (for [i (range runs)]
+                   (let [root (str (fs/create-temp-dir {:prefix (str "brygga-" spec "-")}))
+                         ok (try (bombadil! root spec time) (catch Throwable e (check! (str "bombadil " spec) false (ex-message e))))]
+                     (println (str "run " (inc i) "/" runs " in " root (if ok ": ok" ": FAILED")))
+                     (when (and ok (not (some #{"--keep"} args))) (fs/delete-tree root))
+                     ok)))]
+    (System/exit (if (every? true? oks) 0 1))))
+
 (defn cursor-main
   "snabb bombadil:cursor [--time N] [--keep]: only the cursor spec."
   [& args]
-  (let [time (or (some-> (second (drop-while #(not= "--time" %) args)) parse-long) 60)
-        root (str (fs/create-temp-dir {:prefix "brygga-cursor-"}))
-        ok (try (bombadil! root "cursor" time) (catch Throwable e (check! "bombadil cursor" false (ex-message e))))]
-    (println "run in" root)
-    (when (and ok (not (some #{"--keep"} args))) (fs/delete-tree root))
-    (System/exit (if ok 0 1))))
+  (apply spec-main "cursor" args))
 
 (defn -main [& args]
   (let [keep? (some #{"--keep"} args)
@@ -1018,7 +1040,7 @@
       (print out)
       (check! "the windows mode's checks (bb verify:windows)" (zero? exit) (last (str/split-lines (str out)))))
     (when-not (some #{"--no-bombadil"} args)
-      (doseq [spec (or (seq (keep #(second (re-matches #"--spec=(.+)" %)) args)) ["cursor" "tabs" "startup" "restored" "names"])]
+      (doseq [spec (or (seq (keep #(second (re-matches #"--spec=(.+)" %)) args)) ["cursor" "tabs" "startup" "restored" "names" "tabs-model"])]
         (try (bombadil! root spec time)
              (catch Throwable e (check! (str "bombadil " spec) false (ex-message e))))))
     (let [failed (remove :ok @results)]

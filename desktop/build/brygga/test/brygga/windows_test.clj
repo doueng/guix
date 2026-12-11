@@ -281,6 +281,31 @@
     (is (str/starts-with? (w/window-title mm "b") "! 2 ") "a blocked agent shows first")
     (is (= "pane" (w/window-title mm "c")) "a split before Rex tells its program")))
 
+(deftest a-parked-tab-leaves-no-gap-in-the-numbers
+  ;; o7509 (W615): tab 2's windows closed, so the bar shows 1 and 3; they read 1 2.
+  (let [vj {:session_id "s" :active_window_id "w3" :label "main" :revision 1
+            :windows (vec (for [[w bs] [["w1" ["a"]] ["w2" ["b" "b2"]] ["w3" ["c"]]]]
+                            {:window_id w :layers [{:kind "tiled" :layout (if (next bs)
+                                                                              {:split {:before {:block_id (first bs)} :after {:block_id (second bs)}}}
+                                                                              {:block_id (first bs)})}]}))}
+        mm (-> (m/new-model [{:label "t" :address nil}] {:all-panes true :parked #{"b" "b2"}})
+               (assoc-in [:servers 0 :view] (m/view-of vj)))]
+    (is (str/starts-with? (w/window-title mm "a") "1 "))
+    (is (str/starts-with? (w/window-title mm "c") "2 ") "tab 3 is 2 on the bar")
+    (is (= ["w1" "w3"] (:window-ids (m/context mm))) "Ctrl+N and moves count the bar's tabs")
+    (is (= "w3" (:active (m/view (m/select-tab-now mm "mx.tab.select_2")))))
+    (testing "a tab with one pane parked keeps its number on its other pane"
+      (let [m1 (assoc mm :parked #{"b"})]
+        (is (str/starts-with? (w/window-title m1 "b2") "2 "))
+        (is (str/starts-with? (w/window-title m1 "c") "3 "))))
+    (testing "focus moving to the parked tab from elsewhere shows it; focus staying leaves it"
+      (let [to-2 (m/view-of (assoc vj :active_window_id "w2" :revision 2))]
+        (is (= #{} (:parked (first (m/set-view mm 0 to-2))))))
+      (is (= #{"b" "b2"} (:parked (first (m/set-view mm 0 (m/view-of (assoc vj :revision 2))))))))
+    (testing "a closed tab's panes leave the parked set"
+      (let [gone (m/view-of (-> vj (assoc :revision 2) (update :windows #(vec (remove (comp #{"w2"} :window_id) %)))))]
+        (is (= #{} (:parked (first (m/set-view mm 0 gone)))))))))
+
 ;; ---- what the panes cannot show ----
 
 (deftest tiny-fingers-become-a-pick-list-and-a-pick-copies

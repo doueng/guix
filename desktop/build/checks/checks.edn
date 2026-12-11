@@ -188,7 +188,7 @@
            "desktop/build/rexmux/src/**" "desktop/lib/obs/span.clj"]
    :checks ["make lint" "cd desktop/build/brygga && snabb test" "cd desktop/build/brygga && snabb gfx-check" "cd desktop/build/brygga && snabb verify:tabbar" "cd desktop/build/rexmux && snabb test"
             "cd desktop/build/brygga && snabb verify:quint" "cd desktop/build/brygga && snabb verify:reconnect"
-            "cd desktop/build/brygga && snabb verify:tabs"]
+             "cd desktop/build/brygga && snabb verify:tabs" "cd desktop/build/brygga && snabb bombadil:tabs --time 45"]
    :slow ["cd desktop/build/brygga && snabb verify" "cd desktop/build/brygga && snabb verify:chrome"
           "cd desktop/build/brygga && snabb verify:quint-mc"
           "cd desktop/build/brygga && snabb verify:tabs --traces 200 --steps 40" "cd desktop/build/brygga && snabb verify:tabs-symbolic"

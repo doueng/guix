@@ -158,6 +158,10 @@
     (testing "next, previous, close, go to N and rename"
       (is (= [[:rex/call "session.focus_next_window" {:session_id "session:1"}]] (run ["alt+space" "t" "l"] ctx)))
       (is (= [[:rex/call "session.focus_previous_window" {:session_id "session:1"}]] (run ["alt+space" "t" "h"] ctx)))
+      (is (= [[:rex/call "session.focus_window" {:session_id "session:1" :window_id "window:3"}]]
+             (run ["alt+space" "t" "l"] (assoc four :window-id "window:2")))
+          "next steps in the bar's list, which brygga gives without parked tabs (W615)")
+      (is (= [] (run ["alt+space" "t" "l"] (assoc four :window-id "window:3"))) "and stops at the end")
       (is (= "session.close_window" (second (first (run ["alt+space" "t" "d"] ctx)))))
       (is (= [[:rex/call "session.focus_window" {:session_id "session:1" :window_id "window:2"}]] (run ["alt+space" "t" "3"] four)))
       (is (= [[:rex/call "session.focus_window" {:session_id "session:1" :window_id "window:3"}]] (run ["alt+space" "t" "9"] four))

@@ -212,10 +212,21 @@
                        :when x]
                    x))))
 
+(defn shown-windows
+  "The tabs of view V the bar shows, in order: in the windows mode each
+  but those whose every pane is :parked, its windows closed (T225); a parked
+  tab keeps its place in Rex but has no number or key until it shows again
+  (tabs.qnt, FollowBar, W615)."
+  [m v]
+  (let [parked (set (:parked m))]
+    (if (empty? parked)
+      (vec (:windows v))
+      (filterv (fn [w] (some #(not (parked (:block %))) (:tiles w))) (:windows v)))))
+
 (defn context [m]
-  (let [v (view m) w (some-> v active-window)]
+  (let [v (view m) w (some-> v active-window) ws (some->> v (shown-windows m))]
     (cond-> {:server (:label (server m))}
-      v (assoc :session-id (:session v) :window-ids (mapv :id (:windows v)) :window-labels (mapv #(str (tab-label m %)) (:windows v)))
+      v (assoc :session-id (:session v) :window-ids (mapv :id ws) :window-labels (mapv #(str (tab-label m %)) ws))
       w (assoc :window-id (:id w) :window-live (live-work m w))
       (and w (:focused w)) (assoc :block-id (:focused w))
       (seq (:client-id (server m))) (assoc :client-id (:client-id (server m))))))
@@ -334,7 +345,7 @@
   (T421). Rex's next view confirms it. Any other action leaves M as it is."
   [m action]
   (let [n (some-> (re-find #"^mx\.tab\.select_([1-9])$" (str action)) second parse-long)
-        ws (:windows (view m))]
+        ws (some->> (view m) (shown-windows m))]
     (if (and n (seq ws))
       (assoc-in m [:servers (:current m) :view :active] (:id (nth ws (dec (if (< n 9) (min n (count ws)) (count ws))))))
       m)))
@@ -466,15 +477,18 @@
   it back to the tab focused before, though its notes promise the
   neighbour, so the neighbour gets focus first and the tab closes after,
   with no other tab shown between. A block closes its tab when it is the
-  window's only one, floats counted."
-  [v {:keys [window block]}]
+  window's only one, floats counted. SHOWN, the tabs the bar shows
+  (shown-windows), are those the heir comes from; with none of them
+  beside it, Rex picks."
+  [v {:keys [window block]} & [shown]]
   (let [ws (:windows v)
         w (if window
             (some #(when (= window (:id %)) %) ws)
             (some #(when (= [block] (:blocks %)) %) ws))
-        i (when w (first (keep-indexed #(when (= (:id w) (:id %2)) %1) ws)))
-        heir (when (and w (= (:id w) (:active v)))
-               (:id (or (get ws (inc i)) (get ws (dec i)))))
+        bar (vec (or shown ws))
+        i (when w (first (keep-indexed #(when (= (:id w) (:id %2)) %1) bar)))
+        heir (when (and w i (= (:id w) (:active v)))
+               (:id (or (get bar (inc i)) (get bar (dec i)))))
         sid (:session v)]
     (cond
       (nil? w) (if block [["block.close" {:session_id sid :block_id block}]]
@@ -504,12 +518,12 @@
   (case (if (keyword? kind) (subs (str kind) 1) (str kind))
     "rex/call" (let [method (str arg) payload (or arg2 {})]
                  (if (close-call? m method payload)
-                   (let [target (if (:block_id payload) {:block (:block_id payload)} {:window (:window_id payload)})
+                  (let [target (if (:block_id payload) {:block (:block_id payload)} {:window (:window_id payload)})
                          gone (closing-blocks (view m) target)]
                      [(update m :closed (fnil into #{}) gone)
-                      (vec (for [[mt p] (close-calls (view m) target)]
+                      (vec (for [[mt p] (close-calls (view m) target (shown-windows m (view m)))]
                              (rex m mt p (if (#{"block.close" "session.close_window"} mt) [:close (:current m) gone] [:effect]))))])
-                   [m [(rex m method payload [:effect])]]))
+                  [m [(rex m method payload [:effect])]]))
     "rex/key" (if-let [sid (session-id m)]
                 [m (mapv #(rex m "client.key" {:session_id sid :key (keys/to-rex (keys/parse %))} [:ignore]) arg)]
                 [m []])
@@ -790,11 +804,33 @@
               [:refilled srv before]]))
       [])))
 
+(defn unpark
+  "M with :parked kept to view V's panes, and a parked tab (every pane
+  parked in OLD, the view before) shown again whole when focus moves there,
+  as when another client focuses it or a close hands focus to it, or when a
+  pane opens in it (tabs.qnt focusShown and split, W615). Focus that stays
+  put leaves it, so the tab whose windows just closed stays parked until
+  segel focuses another window."
+  [m old v]
+  (if (empty? (:parked m))
+    m
+    (let [parked (into #{} (filter (set (view-blocks v))) (:parked m))
+          blocks-of (fn [w] (map :block (:tiles w)))
+          was (into {} (map (juxt :id blocks-of)) (:windows old))
+          show? (fn [w]
+                  (let [before (get was (:id w))]
+                    (and (seq before) (every? parked before)
+                         (or (and (= (:id w) (:active v)) (not= (:active old) (:active v)))
+                             (not-every? parked (blocks-of w))))))]
+      (assoc m :parked (reduce (fn [p w] (if (show? w) (reduce disj p (blocks-of w)) p))
+                               parked (:windows v))))))
+
 (defn set-view [m srv v]
   (let [old (get-in m [:servers srv :view])]
     (if (and old (= (:session old) (:session v)) (> (:revision old) (:revision v)))
       [m []]
       (let [m (cond-> (assoc-in m [:servers srv :view] v)
+                (and old (= (:session old) (:session v))) (unpark old v)
                 ;; Passing floats show no window until a revive keeps them.
                 (:revive-pending m) (update :checking (fnil into #{}) (passing-floats v))
                 ;; A closed block is forgotten once a view of its session lacks it.
@@ -1194,7 +1230,7 @@
         m (update m :closing (fnil disj #{}) block)]
     (if (and v (some #{block} (view-blocks v)))
       [(update m :replaced (fnil conj #{}) block)
-       (vec (for [[mt p] (close-calls v {:block block})] [:rex srv mt p [:effect]]))]
+       (vec (for [[mt p] (close-calls v {:block block} (shown-windows m v))] [:rex srv mt p [:effect]]))]
       [m []])))
 
 (defn selected-text

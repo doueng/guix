@@ -137,6 +137,19 @@
    :needs #{:session-id}
    :run (fn [_ _] [[:invoke (keyword "rex" method) args]])})
 
+(defn step-tab
+  "Effects that focus the tab DELTA places from the focused one in the
+  context's :window-ids, the tabs the bar shows (brygga leaves out the
+  windows mode's parked tabs, W615), stopping at the ends as Rex does. With
+  the focused tab not in the list, Rex's METHOD steps in its own order."
+  [{:keys [window-ids window-id]} delta method]
+  (let [ws (vec window-ids)
+        i (.indexOf ws window-id)]
+    (cond
+      (neg? i) [[:invoke (keyword "rex" method) {}]]
+      (< -1 (+ i delta) (count ws)) [[:invoke :rex/session.focus_window {:window_id (ws (+ i delta))}]]
+      :else [])))
+
 (def pane-commands
   "Panes and tabs. Their keys are leader.edn's, under Alt+Space, and
   Ctrl+1..8 picks a tab and Ctrl+9 the last, as in browsers (T225). A
@@ -150,8 +163,10 @@
           :needs #{:session-id :block-id}
           :run (fn [_ _] [[:invoke :rex/block.close {}]])}
          (follow-cmd :tab/new "Tabs: new" "session.new_window" {})
-         (rex-cmd :tab/next "Tabs: next" "session.focus_next_window" {})
-         (rex-cmd :tab/previous "Tabs: previous" "session.focus_previous_window" {})
+         {:id :tab/next :title "Tabs: next" :category "tab" :source :local :needs #{:session-id}
+          :run (fn [ctx _] (step-tab ctx 1 "session.focus_next_window"))}
+         {:id :tab/previous :title "Tabs: previous" :category "tab" :source :local :needs #{:session-id}
+          :run (fn [ctx _] (step-tab ctx -1 "session.focus_previous_window"))}
          {:id :tab/close :title "Tabs: close" :category "tab" :source :local :needs #{:session-id}
           :doc "Close the tab and end every program in it: Rex sends each pane SIGHUP, then SIGKILL a second later, and drops the tab from its saved session. A tab running an editor or a working or blocked agent asks first (T438)."
           :run (fn [ctx _]
