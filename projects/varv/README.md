@@ -123,6 +123,7 @@ The transcript is durable and only grows. The context is the transcript, so each
 ```sh
 snabb test                  # sessions, streaming, ACP process, Claude adapter, MCP and workflows, in parallel (VARV_TEST_JOBS, default 4), in the heavy-job slot
 snabb test:props            # only the property tests (*_property_test.clj), 20 times their trials; VARV_PROP_SEED=N replays a failure's seed
+snabb test:perf             # only the ^:perf tests, timing budgets that snabb test and ./check.sh leave out (a loaded machine fails them); ./check.sh --perf runs these and snabb perf, by hand on a quiet machine
 snabb test:emacs            # composer, history, cancellation and nREPL endpoint
 snabb test:doom             # installed Doom startup and Ctrl-N, in a separate terminal
 snabb test:doom launcher    # installed emacs-varv launcher, including automatic session startup

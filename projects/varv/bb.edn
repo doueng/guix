@@ -81,6 +81,10 @@
                             :task (apply (requiring-resolve 'varv.tern-rex-e2e/-main) *command-line-args*)}
          test:popup-e2e {:doc "Cmd+I's popup (T298) on the hidden test display: desktop/bin/varv-popup opens Ghostty on Tern's popup view against a controller in a temp root; C-n sends to the Router as [popup] and closes, ESC in Normal keeps the draft, RET in Normal sends it. Tern: VARV_TERN, else as test:tern-e2e. Args: [--keep]."
                          :task (apply (requiring-resolve 'varv.popup-e2e/-main) *command-line-args*)}
+         test:perf {:doc "Run only the ^:perf tests, the timing budgets snabb test and ./check.sh leave out because a loaded machine fails them (T436). ./check.sh --perf runs this and snabb perf."
+                    :requires ([varv.test-runner] [varv.heavy])
+                    :task (do (varv.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:perf"]))
+                              (varv.test-runner/-main "--perf"))}
          test:props {:doc "Run only the property tests, PROPS_SCALE (default 20) times their default trials; VARV_PROP_SEED replays a failure's seed."
                      :requires ([varv.test-runner] [varv.heavy])
                      :task (do (varv.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:props"]))

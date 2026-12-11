@@ -1,7 +1,8 @@
 (ns varv.web-perf-test
   "What keeps the phone's page quick to open (T253): what a first load costs,
   that the phone keeps what it has, and that listing live sessions stays fast
-  with hundreds of conversations. The browser-side numbers come from `bb perf`."
+  with hundreds of conversations. The ^:perf test is timed, so only snabb
+  test:perf runs it (T436). The browser-side numbers come from `snabb perf`."
   (:require [varv.hermetic :as hermetic]
             [babashka.fs :as fs]
             [varv.super.client]
@@ -94,20 +95,28 @@
       (is (= "gzip" (get-in r [:headers "Content-Encoding"])))
       (is (= 304 (:status (get! app "/api/agents" {"if-none-match" (get-in r [:headers "ETag"])})))))))
 
-(deftest listing-live-sessions-stays-fast-among-hundreds-of-conversations
+(defn- hundreds-of-conversations
+  "A site over 400 ended sessions, whose agent.json names a pid that is gone
+  or reused, and one live one, this process."
+  []
   (let [root (fs/create-temp-dir)
-        app (site root)
         me (.pid (java.lang.ProcessHandle/current))]
-    ;; Ended sessions leave agent.json behind, naming a pid that is gone or reused.
     (doseq [i (range 400)]
       (let [d (fs/create-dirs (fs/path root (format "old-%03d" i)))]
         (spit (str (fs/path d "agent.json")) (json/generate-string {:pid (+ 4000000 i) :start "1" :project "/p" :busy false}))))
     (let [d (fs/create-dirs (fs/path root "live"))]
       (spit (str (fs/path d "agent.json")) (json/generate-string {:pid me :project "/p" :busy true})))
+    (site root)))
+
+(deftest listing-live-sessions-among-hundreds-of-conversations-lists-the-live-one
+  (let [r (get! (hundreds-of-conversations) "/api/agents")]
+    (is (= ["live"] (map :id (json/parse-string (String. (body-bytes r) "UTF-8") true))))))
+
+(deftest ^:perf listing-live-sessions-stays-fast-among-hundreds-of-conversations
+  (let [app (hundreds-of-conversations)]
     (get! app "/api/agents")
     (let [t (System/nanoTime)
-          r (get! app "/api/agents")
+          _ (get! app "/api/agents")
           ms (/ (- (System/nanoTime) t) 1e6)]
-      (is (= ["live"] (map :id (json/parse-string (String. (body-bytes r) "UTF-8") true))))
       ;; 400 stale agent.json files, each checked against /proc.
       (is (< ms 500) (str "took " ms " ms")))))

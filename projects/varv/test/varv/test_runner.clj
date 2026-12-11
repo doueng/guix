@@ -45,10 +45,15 @@
 (defn- last-times []
   (try (edn/read-string (slurp (times-file))) (catch Exception _ {})))
 
-(defn- all-vars [& {:keys [props?]}]
+(defn- all-vars
+  "The test vars to run. ^:perf tests hold timing budgets, which a machine
+  loaded by other work fails (T436), so only PERF? runs them, and only them."
+  [& {:keys [props? perf?]}]
   (let [nss (cond->> (test-namespaces) props? (filterv #(str/ends-with? (name %) "property-test")))]
     (apply require nss)
-    (for [n nss, v (sort-by (comp :line meta) (vals (ns-interns n))) :when (:test (meta v))]
+    (for [n nss, v (sort-by (comp :line meta) (vals (ns-interns n)))
+          :when (:test (meta v))
+          :when (= (boolean perf?) (boolean (:perf (meta v))))]
       (symbol v))))
 
 (def ^:private marker-var
@@ -119,10 +124,12 @@
 (defn -main
   "Run every test var on VARV_TEST_JOBS workers (default 4, or fewer cores), print failures and the slowest tests,
   and exit nonzero on any failure or error. With --props, run only the property tests, each with
-  PROPS_SCALE (default 20) times its default trials."
+  PROPS_SCALE (default 20) times its default trials. With --perf, run only the ^:perf tests, the timing
+  budgets left out of the rest."
   [& args]
   (let [props? (some #{"--props"} args)
-        vars (all-vars :props? props?)
+        perf? (some #{"--perf"} args)
+        vars (all-vars :props? props? :perf? perf?)
         start (System/currentTimeMillis)
         marker (str (random-uuid))
         times (last-times)
@@ -173,7 +180,7 @@
              (seq written) (conj {:var 'real-dirs-written :ms 0 :counters {:test 1 :error 1}}))
         total (apply merge-with + (map :counters rs))
         bad (+ (:fail total 0) (:error total 0))]
-    (when-not props? (spit (times-file) (pr-str (into times (map (juxt :var :ms)) rs))))
+    (when-not (or props? perf?) (spit (times-file) (pr-str (into times (map (juxt :var :ms)) rs))))
     (println "\nSlowest tests (ms):")
     (doseq [{:keys [var ms]} (take 10 (sort-by (comp - :ms) rs))] (println (format "%7d  %s" ms var)))
     (println (format "\nRan %d tests containing %d assertions on %d workers in %.1f s."
