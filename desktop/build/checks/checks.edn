@@ -124,7 +124,7 @@
   {:name "switch"
    :paths ["desktop/build/switch/**" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj"]
    :checks ["make lint" "snabb desktop/build/switch/test.bb"]
-   ;; Live: a real make home (no sudo), failing when it took down varv, Rex, the Inbox or roder (T292).
+   ;; Live: a real make home (no sudo), failing when it took down varv, Rex, a Tern editor or roder (T292).
    :slow ["snabb desktop/build/switch/survive.bb -- make home"]}
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**"

@@ -25,12 +25,23 @@
     (proc! d 14 (conj varv "acp" "--id" "super-W1") 100)
     (proc! d 15 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///run/user/1000/rex/server.sock"] 100)
     (proc! d 16 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///tmp/t/rex.sock" "--state-dir" "/tmp/t"] 100)
-    (proc! d 17 ["varv"] 100 "/gnu/store/x-tern/bin/tern")
+    ;; Tern (T433): 17 is the person's editor; varv's Inbox (20), its pair
+    ;; pane (21) and a test's Tern on a throwaway config (22) hold no work.
+    (let [reg (fn [pid m] (spit (str d "/tern/" pid ".edn") (pr-str (assoc m :pid pid))))]
+      (fs/create-dirs (str d "/tern"))
+      (proc! d 17 ["/gnu/store/x-tern/bin/tern" "notes.org"] 100 "/gnu/store/x-tern/bin/tern")
+      (reg 17 {:init "/h/.config/tern/init.clj"})
+      (proc! d 20 ["varv"] 100 "/gnu/store/x-tern/bin/tern")
+      (reg 20 {:init "/h/.config/tern/init.clj" :varv "inbox"})
+      (proc! d 21 ["tern" "--attach" "/run/user/1000/tern/pair-20.sock"] 100 "/gnu/store/x-tern/bin/tern")
+      (proc! d 22 ["/gnu/store/x-tern/bin/tern" "/tmp/r/sample.org"] 100 "/gnu/store/x-tern/bin/tern")
+      (reg 22 {:init "/tmp/r/home/.config/tern/init.clj"}))
     (proc! d 18 ["/gnu/store/x-roder/bin/roder" "run" "-c" "r.edn"] 100)
     (proc! d 19 ["claude" "--system-prompt" "varv.main super serve; rex server run"] 100)
-    (let [before (survivors/snapshot d)
+    (let [opts {:tern-dir (str d "/tern") :tern-init "/h/.config/tern/init.clj"}
+          before (survivors/snapshot d opts)
           by-id (into {} (map (juxt :id :pid)) before)
-          r [["survive finds varv, the Router and Workers, the session's Rex, Tern and roder, and no test server or prompt"
+          r [["survive finds varv, the Router and Workers, the session's Rex, the Tern editor and roder, and no test server, prompt, varv view or test Tern"
               (= {"varv-super" 10 "varv-host" 11 "router" 13 "acp:super-W1" 14
                   "rex-server" 15 "tern" 17 "roder" 18}
                  by-id)]
@@ -42,7 +53,11 @@
              ["varv-super, the Router and roder may restart, but must run again"
               (let [after (map #(cond-> % (#{"varv-super" "router" "roder"} (:id %)) (assoc :pid 99 :start "999")) before)]
                 (and (empty? (survivors/problems before after))
-                     (= 1 (count (survivors/problems before (remove #(= "router" (:id %)) after))))))]]]
+                     (= 1 (count (survivors/problems before (remove #(= "router" (:id %)) after))))))]
+             ["closing varv's Inbox pair or a test's Tern during the run is no problem; closing the Tern editor is (T433)"
+              (let [gone! (fn [pids] (doseq [p pids] (fs/delete-tree (str d "/proc/" p))) (survivors/snapshot d opts))]
+                (and (empty? (survivors/problems before (gone! [20 21 22])))
+                     (= ["Tern (pid 17) was stopped or restarted"] (survivors/problems before (gone! [17])))))]]]
       (fs/delete-tree d)
       r)))
 

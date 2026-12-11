@@ -1,10 +1,14 @@
 ;; What must outlive make home and make switch (T292): the varv super-agent (its
 ;; controller, the host of the Router and Workers, the Router and each
-;; Worker session), the session's Rex server, each Tern (the varv Inbox) and
+;; Worker session), the session's Rex server, each Tern the person edits in and
 ;; roder. snapshot reads them from /proc; problems compares two snapshots.
+;; varv's views in Tern (the Inbox, its pair pane, the popup, a Worker's view)
+;; are not work in progress: their state lives in varv and they reattach, so
+;; one closing during a switch is no fault (T433).
 ;; desktop/build/switch/survive.bb is its command line.
 (ns survivors
   (:require [babashka.fs :as fs]
+            [babashka.process :as process]
             [clojure.string :as str]
             [stale]))
 
@@ -12,12 +16,13 @@
 
 (defn role
   "What a process of ARGV and EXE is to the person's work, or nil: {:id :label
-  :may-restart}. One that may restart has to run again afterwards; the rest
+  :may-restart}. A Tern's TERN is its registration and TERN-INIT the person's
+  init.clj. One that may restart has to run again afterwards; the rest
   must keep their process. varv-super restarts itself once idle, the controller
   restarts the Router once idle (stale refresh asks both), and roder's
   service may take a new build. Arguments are matched one by one, never argv
   as a whole, since agent prompts quote every program name."
-  [{:keys [argv exe]}]
+  [{:keys [argv exe tern tern-init]}]
   (let [base (some-> (first argv) (str/replace #".*/" ""))
         id-arg (fn [] (second (drop-while #(not= "--id" %) argv)))]
     (cond (pair? argv "super" "serve") {:id "varv-super" :label "varv controller (varv-super)" :may-restart true}
@@ -25,7 +30,13 @@
           (and (pair? argv "varv.main" "acp") (= "router" (id-arg))) {:id "router" :label "varv Router session" :may-restart true}
           (pair? argv "varv.main" "acp") {:id (str "acp:" (id-arg)) :label (str "varv session " (id-arg))}
           (= "Rex server" (stale/env-holder argv)) {:id "rex-server" :label "Rex server"}
-          (some-> exe (str/ends-with? "/bin/tern")) {:id "tern" :label "Tern (varv Inbox)"}
+          (some-> exe (str/ends-with? "/bin/tern"))
+          ;; TERN: its registration, PID.edn (T252). A varv view sets :varv,
+          ;; a pair's bottom pane runs --attach, and a test's Tern reads
+          ;; another init.clj than the person's TERN-INIT; none holds work.
+          (when-not (or (some #{"--attach"} argv) (:varv tern)
+                        (and (:init tern) tern-init (not= tern-init (:init tern))))
+            {:id "tern" :label "Tern"})
           (and (= "roder" base) (= "run" (second argv))) {:id "roder" :label "roder" :may-restart true})))
 
 (defn- read-proc [path]
@@ -36,18 +47,31 @@
   [stat]
   (some-> stat (str/replace #"^.*\) " "") (str/split #" ") (nth 19 nil)))
 
+(defn- tern-reg [dir pid]
+  (try (let [m (read-string (slurp (str dir "/" pid ".edn")))] (when (= pid (:pid m)) m))
+       (catch Exception _ nil)))
+
+(defn- runtime-dir []
+  (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (process/sh "id" "-u"))))))
+
+(defn- config-home []
+  (or (not-empty (System/getenv "XDG_CONFIG_HOME")) (str (System/getProperty "user.home") "/.config")))
+
 (defn snapshot
   "[{:pid :start :id :label :may-restart}] of the processes that matter, from
-  the /proc under ROOT (\"/\" by default)."
+  the /proc under ROOT (\"/\" by default). Tern's registrations are read from
+  TERN-DIR and the person's Tern config is TERN-INIT (defaults: the session's)."
   ([] (snapshot "/"))
-  ([root]
+  ([root] (snapshot root {:tern-dir (str (runtime-dir) "/tern") :tern-init (str (config-home) "/tern/init.clj")}))
+  ([root {:keys [tern-dir tern-init]}]
    (vec (for [d (fs/list-dir (fs/path root "proc"))
               :let [pid (parse-long (str (fs/file-name d)))]
               :when pid
               :let [argv (some-> (read-proc (str d "/cmdline")) (str/split #"\x00") (->> (remove str/blank?) vec))]
               :when (seq argv)
               :let [exe (try (str (fs/read-link (str d "/exe"))) (catch Exception _ nil))
-                    r (role {:argv argv :exe exe})]
+                    r (role {:argv argv :exe exe :tern-init tern-init
+                              :tern (when (some-> exe (str/ends-with? "/bin/tern")) (tern-reg tern-dir pid))})]
               :when r]
           (assoc r :pid pid :start (start-ticks (read-proc (str d "/stat"))))))))
 
