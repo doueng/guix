@@ -351,6 +351,38 @@
            (m/close-calls {:session "s" :active "w1" :windows [{:id "w1" :blocks ["b1"]}]} {:window "w1"}))
         "the only tab closes, leaving none")))
 
+(deftest a-closed-pane-is-never-streamed-again-nor-its-late-errors-echoed
+  ;; o7535: Rex ends the closed pane's stream before the view without it
+  ;; arrives; the stream asked again was refused as not_found and echoed.
+  (let [v {:session "s" :active "w1" :revision 1
+           :windows [{:id "w1" :blocks ["b1" "b2"] :tiles [{:block "b1"} {:block "b2"}] :focused "b2"}]}
+        m0 (-> (m/new-model [{:label "t" :address nil}] {:all-panes true :parked #{}})
+               (assoc-in [:servers 0 :view] v)
+               (assoc :streams {"b1" :open "b2" :open}))
+        [m outs] (m/apply-effect m0 [:rex/call "block.close" {:session_id "s" :block_id "b2"}])]
+    (is (= #{"b2"} (:closed m)))
+    (is (= [:close 0 #{"b2"}] (last (first outs))) "the close is tagged with what it ends")
+    (is (= ["b1"] (m/streamed m (m/view m))))
+    (let [[m2 outs2] (m/stream-closed m "b2")]
+      (is (not-any? #(= "data.connect" (nth % 2 nil)) outs2) "no stream is asked for the closed pane")
+      (is (= "" (:echo (first (m/rex-response m2 [:ticket 0 "b2"] {:error "block not found: b2 (not_found)"}))))
+          "a late error about it is no news")
+      (is (= "" (:echo (first (m/child-exited m2 "b2" -1)))) "nor its program's end by Rex's signal"))
+    (testing "a view without it forgets it"
+      (is (empty? (:closed (first (m/set-view m 0 (assoc v :revision 2 :windows [{:id "w1" :blocks ["b1"] :tiles [{:block "b1"}] :focused "b1"}])))))))
+    (testing "a close Rex refuses shows the pane again"
+      (let [[m3 outs3] (m/rex-response (first (m/stream-closed m "b2")) [:close 0 #{"b2"}] {:error "nope (bad_request)"})]
+        (is (empty? (:closed m3)))
+        (is (= "nope (bad_request)" (:echo m3)))
+        (is (some #(= "data.connect" (nth % 2 nil)) outs3))))))
+
+(deftest a-tab-with-live-work-names-it
+  (let [m (-> (m/new-model [{:label "t" :address nil}])
+              (assoc-in [:servers 0 :procs] {"b1" {:fg {:name "tern"}} "b2" {:fg {:name "node"}} "b3" {:fg {:name "bash"}}})
+              (assoc :agents [{:block "b2" :state "working" :app "pi"} {:block "b3" :state "done" :app "pi"}]))]
+    (is (= ["tern" "pi (working)"] (m/live-work m {:id "w" :blocks ["b1" "b2" "b3"]})))
+    (is (= [] (m/live-work m {:id "w" :blocks ["b3"]})) "a shell and a finished agent close at once")))
+
 (deftest the-sidecars-closes-go-through-the-neighbour-rule
   (let [model (-> (m/new-model [{:label "t" :address nil}])
                   (assoc-in [:servers 0 :view] {:session "s" :active "w1" :windows [{:id "w1" :blocks ["b1"]} {:id "w2" :blocks ["b2"]}]}))

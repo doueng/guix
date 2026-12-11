@@ -32,7 +32,7 @@ Hard constraints override the score.
 ## Hard constraints
 
 - Ctrl+Alt is desktop control. Add Shift for the corresponding move action.
-- Plain Alt belongs to applications. The exceptions are Alt+Space, the local prefix, Alt+W, which closes a window, Alt+E, which toggles Chrome's tab list and reaches every other window unchanged (a segel app route), and Alt and Alt+Shift digits, which focus and move to workspaces by request.
+- Plain Alt belongs to applications. The exceptions are Alt+Space, the local prefix, Alt+W, which closes a window (a Rex tab and its programs in a Rex pane window), Alt+E, which toggles Chrome's tab list and reaches every other window unchanged (a segel app route), and Alt and Alt+Shift digits, which focus and move to workspaces by request.
 - Cmd is partly rewritten by roder's `remap.edn`. Cmd+S becomes Ctrl+S and Cmd+L becomes Right. Do not assume physical Cmd means Super. In Ghostty and the Rex window the `terminal` layer sends nothing for Cmd+Z, Cmd+Shift+Z, Cmd+W and Cmd+T, because their Ctrl chords suspend or edit there. roder rereads `remap.edn` on `roder reload`.
 - The Rex window runs in the Ghostty class `dev.engstrand.Rex`, started by `desktop/bin/mux-terminal`. Target it by that class, never by `com.mitchellh.ghostty`, which every other Ghostty window shares.
 - Check upstream defaults on the real surface. `ghostty +list-keybinds` lists what Ghostty consumes before a program sees it.

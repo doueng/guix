@@ -61,6 +61,12 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   declarative call (`segel.main/reconcile-rex!`), so the windows never show
   half placed (T277). Super+Return or Super+B starting Rex focuses it
   (`BRYGGA_FOCUS=1`).
+  Alt+W in a pane window closes its whole Rex tab (segel's app route runs
+  Tabs: close, T438): Rex sends every pane's process group SIGHUP, then
+  SIGKILL about a second later, drops the tab from its saved session, and the
+  right neighbour takes the focus. A tab running an editor or a working or
+  blocked agent asks first, Keep by default. A window closed any other way
+  still parks its pane. `snabb verify:close` checks both on the hidden display.
 - **Other clients** (T248): Rex sizes a pane by the client that owns it, and
   a pane with no owner by the last resize. The window claims (own_block take)
   each pane it shows whenever it is not the owner, after a reconnect too

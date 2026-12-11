@@ -10,7 +10,7 @@
   [:quit]. A [:read-text] answer comes back to text-read with WHAT.
   Tags: [:view s] [:effect] [:created s] [:ticket s block] [:sessions s]
   [:revive s block window confirmed?] [:revive-records s block window] [:replaced s block focus?] [:project s label cwd]
-  [:refilled s before-window]
+  [:refilled s before-window] [:close s blocks]
   [:reload-after] [:ignore]."
   (:require [clojure.string :as str]
             [brygga.hints :as hints]
@@ -192,11 +192,31 @@
   (when-let [v (view m)]
     (names/session-name (:session v) (:label v) (:sessions (server m)))))
 
+(def editors
+  "Foreground programs whose pane may hold unsaved work."
+  #{"tern" "emacs" "vim" "nvim" "vi" "nano" "hx" "kak" "micro"})
+
+(defn window-blocks [w] (distinct (concat (:blocks w) (map :block (:tiles w)))))
+
+(defn live-work
+  "What closing tab W would end that the person may still want, one name a
+  pane: an agent working or waiting for them (OSC 7501), as \"pi (working)\",
+  or an editor in the foreground. Empty when the tab can close at once."
+  [m w]
+  (vec (distinct (for [b (window-blocks w)
+                       :let [agent (some #(when (= b (:block %)) %) (:agents m))
+                             fg (get-in (procs m) [b :fg :name])]
+                       x [(when (#{"working" "blocked"} (:state agent))
+                            (str (or (not-empty (:app agent)) "agent") " (" (:state agent) ")"))
+                          (when (contains? editors fg) fg)]
+                       :when x]
+                   x))))
+
 (defn context [m]
   (let [v (view m) w (some-> v active-window)]
     (cond-> {:server (:label (server m))}
       v (assoc :session-id (:session v) :window-ids (mapv :id (:windows v)) :window-labels (mapv #(str (tab-label m %)) (:windows v)))
-      w (assoc :window-id (:id w))
+      w (assoc :window-id (:id w) :window-live (live-work m w))
       (and w (:focused w)) (assoc :block-id (:focused w))
       (seq (:client-id (server m))) (assoc :client-id (:client-id (server m))))))
 
@@ -401,11 +421,15 @@
 (defn streamed
   "The blocks that need a stream: the visible ones, or with :all-panes (the
   windows mode, where every pane has a window of its own) every pane of the
-  session except those :parked, whose window is closed (brygga.windows)."
+  session except those :parked, whose window is closed (brygga.windows).
+  Never a block the client closed (:closed): Rex ends its stream before the
+  view without it arrives, and a stream asked again was refused as not_found,
+  an error notification at every close (T438)."
   [m v]
-  (if (:all-panes m)
-    (remove (into (set (:parked m)) (:checking m)) (view-blocks v))
-    (distinct (map :block (visible v)))))
+  (remove (set (:closed m))
+          (if (:all-panes m)
+            (remove (into (set (:parked m)) (:checking m)) (view-blocks v))
+            (distinct (map :block (visible v))))))
 
 (defn refresh-streams
   "Open a stream for each visible pane that has none and close the rest, so a
@@ -459,6 +483,13 @@
               heir (conj ["session.focus_window" {:session_id sid :window_id heir}])
               true (conj ["session.close_window" {:session_id sid :window_id (:id w)}])))))
 
+(defn closing-blocks
+  "The blocks closing WINDOW, or BLOCK, of view V ends."
+  [v {:keys [window block]}]
+  (if block
+    #{block}
+    (set (some #(when (= window (:id %)) (window-blocks %)) (:windows v)))))
+
 (defn- close-call?
   "Whether Rex call METHOD with PAYLOAD closes a tab or a pane of the shown
   session, which close-calls makes instead. A block.close from M-x (Panes:
@@ -473,8 +504,11 @@
   (case (if (keyword? kind) (subs (str kind) 1) (str kind))
     "rex/call" (let [method (str arg) payload (or arg2 {})]
                  (if (close-call? m method payload)
-                   [m (vec (for [[mt p] (close-calls (view m) (if (:block_id payload) {:block (:block_id payload)} {:window (:window_id payload)}))]
-                             (rex m mt p [:effect])))]
+                   (let [target (if (:block_id payload) {:block (:block_id payload)} {:window (:window_id payload)})
+                         gone (closing-blocks (view m) target)]
+                     [(update m :closed (fnil into #{}) gone)
+                      (vec (for [[mt p] (close-calls (view m) target)]
+                             (rex m mt p (if (#{"block.close" "session.close_window"} mt) [:close (:current m) gone] [:effect]))))])
                    [m [(rex m method payload [:effect])]]))
     "rex/key" (if-let [sid (session-id m)]
                 [m (mapv #(rex m "client.key" {:session_id sid :key (keys/to-rex (keys/parse %))} [:ignore]) arg)]
@@ -762,7 +796,10 @@
       [m []]
       (let [m (cond-> (assoc-in m [:servers srv :view] v)
                 ;; Passing floats show no window until a revive keeps them.
-                (:revive-pending m) (update :checking (fnil into #{}) (passing-floats v)))
+                (:revive-pending m) (update :checking (fnil into #{}) (passing-floats v))
+                ;; A closed block is forgotten once a view of its session lacks it.
+                (and (seq (:closed m)) (= srv (:current m)))
+                (update :closed #(into #{} (filter (set (view-blocks v))) %)))
             [m o0] (ask-procs m srv v)
             [m o1] (if (= srv (:current m)) (refresh-streams m) [m []])
             o2 (if (:revive-pending m) (into (revive-checks m srv) (refill-startup m srv v)) [])
@@ -896,9 +933,12 @@
     (= tk :proc) (if (contains? result :error) [m []] (apply proc-answer m srv (concat more [(:ok result)])))
     ;; A connection below API revision 24 may not read the records: the process decides.
     (= tk :revive-records) (revive-records m srv (first more) (second more) (when-not (contains? result :error) (:ok result)))
+    ;; Rex refused a close: its blocks are shown again.
+    (and (= tk :close) (contains? result :error))
+    (refresh-streams (-> m (update :closed #(reduce disj (set %) (first more))) (assoc :echo (:error result))))
     (contains? result :error)
-    ;; A late request for a block a revive replaced is no news.
-    (let [stale (some #(str/includes? (str (:error result)) %) (:replaced m))]
+    ;; A late request for a block a revive replaced, or the client closed, is no news.
+    (let [stale (some #(str/includes? (str (:error result)) %) (concat (:replaced m) (:closed m)))]
       [(cond-> m
          (not stale) (assoc :echo (:error result))
          (= tk :ticket) (update :streams dissoc (first more)))
@@ -1141,7 +1181,7 @@
   ([m srv block code]
    (let [m (assoc-in m [:panes block :exited] code)]
      (cond
-       (contains? (:closing m) block) [m []]
+       (or (contains? (:closing m) block) (contains? (:closed m) block)) [m []]
        (and (int? code) (>= code 0))
        [(update m :closing (fnil conj #{}) block) [[:after close-exited-ms [:close-exited srv block]]]]
        :else [(assoc m :echo "A pane's program was ended by a signal; Alt+Space w d closes the pane.") []]))))

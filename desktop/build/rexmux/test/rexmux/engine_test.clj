@@ -62,6 +62,23 @@
            (:effects (first replies))))
     (is (= :ui/pick (ffirst (:effects (second replies)))))))
 
+(deftest tabs-close-asks-only-for-live-work
+  ;; T438: Alt+W runs Tabs: close; a tab running an editor or a live agent asks.
+  (let [effects (fn [c] (:effects (first (filter #(= :reply (:op %))
+                                                (second (run (numbered [{:op :hello :ctx c}
+                                                                        {:op :commands/invoke :id 1 :command :tab/close :args {} :ctx c}])))))))]
+    (is (= [[:rex/call "session.close_window" {:session_id "session:1" :window_id "window:1"}]]
+           (effects (assoc ctx :window-id "window:1" :window-live []))) "a plain tab closes at once")
+    (let [[[kind pick]] (effects (assoc ctx :window-id "window:1" :window-live ["tern" "pi (working)"]))]
+      (is (= :ui/pick kind))
+      (is (= "Close this tab and end tern, pi (working)" (:title pick)))
+      (is (= :tab/close-now (:then pick)))
+      (is (= ["keep" "window:1"] (map :value (:items pick))) "Keep first, as the default"))
+    (is (= [] (:effects (first (filter #(= :reply (:op %))
+                                       (second (run (numbered [{:op :hello :ctx ctx}
+                                                               {:op :commands/invoke :id 2 :command :tab/close-now :args {:window "keep"}}])))))))
+        "Keep closes nothing")))
+
 (deftest a-blocked-agent-event-reaches-the-window-and-next-blocked
   (let [[_ out] (run (concat (numbered [{:op :hello :ctx {:session-id "s"}}])
                              (for [e events] {:op :rex/event :event e :server "local"})

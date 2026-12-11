@@ -26,7 +26,7 @@
 | Line editing | Native Ctrl and Alt keys | The shell (skal or bash) and the focused application |
 
 Caps+Alt provides Ctrl+Alt without reaching for the bottom-left Ctrl key.
-Plain Alt letters belong to applications, not segel. There are three exceptions. Alt+Space is the local prefix. Alt+W closes a window everywhere. Alt+1..0 focus workspaces 1 to 10 and Alt+Shift+1..0 move the window there, by request, since Cmd+1..9 already switch tabs. Applications lose Alt and Alt+Shift digits: Chrome's Alt+1..9 tab keys, Ghostty's goto_tab, and IntelliJ's Alt+1..9 tool windows (Goto Action remains).
+Plain Alt letters belong to applications, not segel. There are three exceptions. Alt+Space is the local prefix. Alt+W closes a window everywhere; in a Rex pane window it closes the whole Rex tab and ends its programs (Tabs: close, T438). Alt+1..0 focus workspaces 1 to 10 and Alt+Shift+1..0 move the window there, by request, since Cmd+1..9 already switch tabs. Applications lose Alt and Alt+Shift digits: Chrome's Alt+1..9 tab keys, Ghostty's goto_tab, and IntelliJ's Alt+1..9 tool windows (Goto Action remains).
 Cmd+hjkl remains the existing arrow layer. Cmd+L is not Chrome's address-bar shortcut. In Chrome, Ctrl+L opens the vimium-cljs Vomnibar, even from the address bar, and Alt+D focuses the address bar. Chrome will not give an extension a key its own shortcut uses, so in Chrome segel turns Ctrl+L into Ctrl+Shift+H, the `vomnibar` command's suggested key; other apps get Ctrl+L unchanged.
 Cmd chords can differ per application. See [Application layers](#application-layers).
 
@@ -74,7 +74,7 @@ Single keys after the leader carry the most frequent actions, as in Doom. Groups
 | , | Switch IntelliJ file, Rex tab, or desktop window | Desktop, Rex, IntelliJ |
 | ` | Last window | Desktop |
 | . | Find a file, launch an application on the desktop, or choose a Rex session | Desktop, Rex, IntelliJ |
-| d | Close the pane. Alt+w closes a desktop window | Rex |
+| d | Close the pane. Alt+w closes the Rex tab, or a desktop window elsewhere | Rex |
 | e | Edit scrollback in `$EDITOR`. Alt+E, not the leader, toggles Chrome's tab list | Rex |
 | w h, w j, w k, w l | Focus left, down, up, or right | Desktop, Rex |
 | w s, w v | Split below, split right | Rex |
@@ -142,7 +142,7 @@ Type a group name and press Enter. Select an action with Enter.
 Escape closes without running an action. `.. Back` returns to the groups.
 Entries marked `guide` display advice rather than inject keys into the focused application.
 Window and workspace entries execute their displayed action.
-Closing never asks. segel, Rex and Ghostty close windows, panes and tabs straight away.
+Closing asks only when a Rex tab runs an editor or a working or blocked agent (Alt+W, Alt+Space t d). Otherwise segel, Rex and Ghostty close windows, panes and tabs straight away.
 This is an on-demand menu, not an automatic popup after arbitrary application prefixes.
 
 The Rex window lists every command with Alt+Space Space. Vimium has native help at ? on supported web pages.

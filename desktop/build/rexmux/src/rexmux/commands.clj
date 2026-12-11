@@ -152,7 +152,23 @@
          (follow-cmd :tab/new "Tabs: new" "session.new_window" {})
          (rex-cmd :tab/next "Tabs: next" "session.focus_next_window" {})
          (rex-cmd :tab/previous "Tabs: previous" "session.focus_previous_window" {})
-         (rex-cmd :tab/close "Tabs: close" "session.close_window" {})
+         {:id :tab/close :title "Tabs: close" :category "tab" :source :local :needs #{:session-id}
+          :doc "Close the tab and end every program in it: Rex sends each pane SIGHUP, then SIGKILL a second later, and drops the tab from its saved session. A tab running an editor or a working or blocked agent asks first (T438)."
+          :run (fn [ctx _]
+                 (let [w (:window-id ctx) live (:window-live ctx)]
+                   (cond
+                     (nil? w) [[:ui/message "No tab to close."]]
+                     (seq live) [[:ui/pick {:title (str "Close this tab and end " (str/join ", " live))
+                                            :items [{:label "Keep it" :value "keep"} {:label "Close it and end them" :value w}]
+                                            :then :tab/close-now :arg :window}]]
+                     :else [[:invoke :rex/session.close_window {:window_id w}]])))}
+         {:id :tab/close-now :title "Tabs: close without asking" :category "tab" :source :local :needs #{:session-id}
+          :doc "Close tab WINDOW (the shown one when not given) and end its programs, without asking."
+          :args [{:name :window :type "string"}]
+          :schema {:type "object" :properties {:window {:type "string"}}}
+          :run (fn [ctx {:keys [window]}]
+                 (let [w (or (not-empty window) (:window-id ctx))]
+                   (if (and w (not= "keep" w)) [[:invoke :rex/session.close_window {:window_id w}]] [])))}
          {:id :tab/pick :title "Tabs: pick one" :category "tab" :source :local :needs #{:session-id}
           :run (fn [ctx _]
                  [[:ui/pick {:title "Tab" :then :tab/focus :arg :window
