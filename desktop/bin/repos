@@ -1,5 +1,5 @@
 #!/usr/bin/env snabb
-;; repos (T365): the guix checkout and the Zig projects in ~/projects, each
+;; repos (T365): the guix checkout, the Zig projects in ~/projects and varv, each
 ;; with how clean its trunk is, shown one at a time in one Rex tab, the jj
 ;; tab: one jjui that switches repo in place (w, ] and [ in jjui, from
 ;; desktop/configs/jjui/config.lua). Cmd+G (segel) focuses the jj tab's

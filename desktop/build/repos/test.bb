@@ -98,14 +98,18 @@
       s (status d)]
   (check "without an origin remote, unpushed is not counted" (nil? (:unpushed s)) s))
 
-;; Discovery: the guix checkout, then repos with build.zig and .jj by name.
+;; Discovery: the guix checkout, then jj repos with build.zig, or named as
+;; varv is, by name.
 (let [projects (str tmp "/projects")
       guix (repo! tmp "guix" :origin false)]
   (doseq [n ["zeta" "alpha"]] (spit (str (repo! projects n :origin false) "/build.zig") ""))
   (repo! projects "notzig" :origin false)
+  (repo! projects "varv" :origin false)
   (fs/create-dirs (str projects "/nojj")) (spit (str projects "/nojj/build.zig") "")
   (let [found (repos/discover guix projects)]
-    (check "discover lists guix, then the jj Zig projects by name" (= ["guix" "alpha" "zeta"] (map :name found)) found)))
+    (check "discover lists guix, then the jj Zig projects and varv by name" (= ["guix" "alpha" "varv" "zeta"] (map :name found)) found))
+  ;; The jjui runs below cycle over guix, alpha and zeta.
+  (fs/delete-tree (str projects "/varv")))
 
 ;; The jj tab's model: cycling over the repos, which windows are the jj tab,
 ;; and the repo its title names.

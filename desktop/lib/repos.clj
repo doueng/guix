@@ -1,5 +1,5 @@
 (ns repos
-  "The repos picker (T365): the guix checkout and the Zig projects beside it,
+  "The repos picker (T365): the guix checkout and the Zig projects and varv beside it,
   each with how clean its trunk is, and jjui in a Rex tab named after the
   repo. A status row is {:name :dir :off :conflicts :added :removed
   :workspaces :unpushed :clean}: changes off trunk (local main or master, else trunk(); empty, undescribed working
@@ -16,16 +16,22 @@
 
 (defn repo [dir] {:name (str (fs/file-name dir)) :dir (str dir)})
 
+(def named
+  "Projects shown though they have no build.zig: varv, the agent harness
+  (T380)."
+  #{"varv"})
+
 (defn discover
-  "GUIX and every jj repo under PROJECTS with a build.zig, by name; by
-  default ~/guix and ~/projects, from HOME so a test's HOME keeps it off
-  the person's repos."
+  "GUIX and every jj repo under PROJECTS with a build.zig or in named, by
+  name; by default ~/guix and ~/projects, from HOME so a test's HOME keeps
+  it off the person's repos."
   ([] (let [home (or (not-empty (System/getenv "HOME")) (str (fs/home)))]
         (discover (str home "/guix") (str home "/projects"))))
   ([guix projects]
    (into (if (fs/exists? (fs/path guix ".jj")) [(repo guix)] [])
          (->> (when (fs/directory? projects) (fs/list-dir projects))
-              (filter #(and (fs/exists? (fs/path % "build.zig")) (fs/exists? (fs/path % ".jj"))))
+              (filter #(and (or (fs/exists? (fs/path % "build.zig")) (named (str (fs/file-name %))))
+                            (fs/exists? (fs/path % ".jj"))))
               (map repo)
               (sort-by :name)))))
 
