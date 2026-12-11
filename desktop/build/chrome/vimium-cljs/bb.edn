@@ -8,6 +8,10 @@
          :depends [deps]
          :task (do (shadow "release bg content ui panel")
                    (shell "node scripts/check-load.mjs"))}
+  perf {:doc "The unit tests with their time budget (rank over 3000 entries under 400 ms) asserted, which test leaves out because a loaded machine misses it (T436). make perf in ~/guix runs it."
+        :depends [deps]
+        :task (do (shadow "compile test")
+                  (shell {:extra-env {"VIMIUM_PERF" "1"}} "node out/test.js"))}
   test {:doc "Unit tests, release builds (warnings are errors), no eval in a bundle, load check, guide check"
         :depends [deps]
         :task (do (shadow "compile test")

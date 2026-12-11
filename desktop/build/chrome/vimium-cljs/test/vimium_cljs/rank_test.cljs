@@ -95,6 +95,9 @@
     (is (nil? (r/engine-of "w" engines)))
     (is (nil? (r/engine-of "wiki cats" engines)))))
 
+;; Ranking runs on every keystroke over up to 3000 history entries. The time
+;; budget fails on a machine loaded by other work (T436), so it is asserted only
+;; with VIMIUM_PERF=1 (snabb perf here, make perf in ~/guix); otherwise printed.
 (deftest latency
   (let [words ["github" "clojure" "news" "docs" "guix" "manual" "reference" "api" "tabs" "wiki" "blog" "issue"]
         many (r/prepare (for [i (range 3000)]
@@ -105,7 +108,7 @@
     (doseq [q ["g" "gith" "githb" "clj docs" "zzzz"]]
       (let [t0 (js/Date.now) n (count (r/rank q many now {})) ms (- (js/Date.now) t0)]
         (println "rank" (pr-str q) "over 3000:" n "matches," ms "ms")
-        (is (< ms 400))))))
+        (when (= "1" (some-> js/process .-env .-VIMIUM_PERF)) (is (< ms 400)))))))
 
 (deftest display
   (is (= "github.com/philc/vimium" (r/display-url "https://www.github.com/philc/vimium/"))))

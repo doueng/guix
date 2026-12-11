@@ -20,7 +20,7 @@ CHECKS := $(BB) desktop/build/checks/affected.bb
 OBS := $(BB) desktop/bin/obs
 REV ?= @
 
-.PHONY: help lint test verify build switch system home status refresh queue pull gc prebuild builder
+.PHONY: help lint perf test verify build switch system home status refresh queue pull gc prebuild builder
 
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
@@ -31,6 +31,7 @@ help:
 	@echo 'home          build, check Shepherd, and activate Home only when changed (no sudo; survives reboot; FORCE=1 always), link configs, then refresh'
 	@echo 'build         build without activating: the system, or NAME=home|brygga|oilfm|pi-sci|pierre-diff-ansi|varv-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
+	@echo 'perf          the timing budgets make lint leaves out, since a machine loaded by other work misses them: vimium-cljs rank latency; run by hand on a quiet machine'
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists, NOCACHE=1 ignores stamps'
 	@echo 'verify        test, plus the slow and live checks of the same rules'
 	@echo 'pull          update the user Guix profile from $(CHANNELS)'
@@ -44,6 +45,9 @@ CHANNELS_CURRENT = pinned=$$(grep -o '(commit "[0-9a-f]*")' "$(CHANNELS)" | sort
 
 lint:
 	$(BB) desktop/build/checks/lint.bb
+
+perf:
+	cd desktop/build/chrome/vimium-cljs && $(BB) perf
 
 test:
 	@$(CHECKS) $(if $(LIST),,--run) $(if $(NOCACHE),--no-cache) $(if $(ONLY),--only "$(ONLY)") $(if $(ALL),--all) $(REV)
