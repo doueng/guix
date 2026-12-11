@@ -122,7 +122,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <text x="14" y="22">edge</text><text x="110" y="22">bezel (24 px)</text><text x="560" y="22">interior</text>
 <text x="210" y="54" fill="#c08a2e">orange curve: shift = min(refraction, 0.45·bezel) · e²  (e = 1 at the edge, 0 inside)</text>
 <text x="210" y="78">sample = blur(px − n·shift), mixed with the sharp backdrop by 0.6·e³</text>
-<text x="210" y="102" fill="#b65b3a">rim: a 1.6 px line plus an e⁴ glow, brighter where the normal faces the light</text>
+<text x="210" y="102" fill="#b65b3a">rim: a light catch at the top-left corner, fading along the edges</text>
 <text x="210" y="126">interior: one blurred tap, tint, drawn unblended</text>
 <text x="10" y="202" fill="#555">The shift must grow slower than the distance to the edge, or the band folds into a mirror image.</text>
 <text x="10" y="220" fill="#555">The prototype hit this and now caps the shift in the shader.</text>
@@ -131,7 +131,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>Blur:</b> dual Kawase (Bjorge, ARM 2015). Down passes take 5 taps and up passes take 8. The chain starts at 1/4 scale and goes down to 1/8, then back up. The first pass reads the wallpaper's cover rect directly, so the wallpaper is never drawn at full resolution just to be blurred.</li>
 <li><b>Lens:</b> the normal comes from the rounded-box SDF (corner arcs or straight sides). The backdrop is sampled at px − n·shift(e), with e² falloff across the bezel. The band also mixes in the sharp backdrop (0.6·e³), so edges read as a lens rather than a picture frame.</li>
 <li><b>Adaptive tint:</b> a luminance-driven vibrancy boost (×1.35), dimming of bright content and lifting of dark content, then the tint colour.</li>
-<li><b>Rim:</b> a 1.6 px line plus an e⁴ glow, weighted by max(n·(−light), 0) with the light from the top left. It's added after the window's own pixels so the terminal background doesn't dim it.</li>
+<li><b>Rim:</b> a light catch, not an outline (T403, W594). A 1 px line with a 3 px inward feather and a faint e⁴ glow, weighted by max(n·(−light), 0)², and by exp(−distance to the lit corner / 8·bezel) over a 0.2 floor, so it is strong at the top-left corner and fades along the top and left edges. A third as strong a counter-catch sits on the far corner. It is tinted 35% towards the backdrop's hue from the blur already bound (one tap, no extra pass). It's added after the window's own pixels so the terminal background doesn't dim it. At <code>:glass-highlight 1.0</code> the lit corner gains about 120 of 255 in luminance and the far end of the top edge about 18; the old rim added about 190–220 along every lit edge <span class="tag measured">measured</span>.</li>
 <li><b>Chromatic aberration:</b> supported in the harness. It cost +0.01 ms at 0.5 (1.690 vs 1.679 ms) <span class="tag measured">measured</span>. The prototype leaves it off.</li>
 <li><b>Precision:</b> positions must be highp. With mediump the interpolated coordinates past x = 2048 break (fp16), and the frame matched highp at only 26.5 dB PSNR. With highp positions and mediump colour maths it matched at 54.7 dB but saved only 4% <span class="tag measured">measured</span>.</li>
 </ul>
