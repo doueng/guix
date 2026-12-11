@@ -72,7 +72,7 @@
          verify:placement {:doc "Rex's windows come back where they were (test/brygga/placement_e2e.clj, T225): Rex on workspace 2 and Chrome focused on 1, then a restart and a reboot; Rex is back on 2 and the focus stays, on the hidden display (a few minutes). Args: [--keep]."
                            :requires ([brygga.placement-e2e])
                            :task (apply brygga.placement-e2e/-main *command-line-args*)}
-         verify:hints {:doc "Tiny fingers in the windows mode (test/brygga/hints_e2e.clj, T272, T341): in a nested segel on the hidden display, mx.hints.open (segel's Super+Y) has segel label the URL, path and hash over the brygga-panes window, and typing the URL's label copies it (under a minute). Args: [--keep]."
+         verify:hints {:doc "Tiny fingers in the windows mode (test/brygga/hints_e2e.clj, T272, T341): in a nested segel on the hidden display, mx.hints.open (segel's Super+Y) has segel label the URL, path and hash over the brygga-panes window, and typing the URL's label copies it; then make refresh's handover of four tabs: Rex keeps the new window's grid (a size from the old window is ignored), so labels land on the rows the window draws (about two minutes). BRYGGA_HINTS_SHOT=FILE.png screenshots the labels. Args: [--keep]."
                        :requires ([brygga.hints-e2e])
                        :task (apply brygga.hints-e2e/-main *command-line-args*)}
          verify:unified-mem {:doc "Multi-app unified-memory integration test (test/brygga/unified_mem_e2e.clj): nested segel (AGX) + Rex + brygga-panes (zero-copy dmabuf + suspend buffer drop) + isolated Chrome (AVD H.264 hardware decode + shared dmabufs + smart-gaps + partial damage). Args: [--keep]."

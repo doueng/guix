@@ -245,6 +245,16 @@
 
 ;; ---- what the panes cannot show: the minibuffer, tiny fingers, echoes ----
 
+(defn new-size?
+  "Whether relay C's grid SIZE for SLOT is news to size the pane by: C must
+  still be the slot's relay. In make refresh's handover the old window lives
+  on beside the new one and is squeezed as that one maps; a size it sends
+  then would resize Rex to it while the new window draws, and the two
+  terminals disagree from then on, which tiny fingers' labels show (T272)."
+  [app slot size c]
+  (and (identical? c (get-in app [:relays slot]))
+       (not= size (get-in app [:sizes slot]))))
+
 (defn screen-lines
   "The visible screen in terminal.format's text CONTENT, screen and
   scrollback: its last ROWS lines."
@@ -533,7 +543,7 @@
                                (reset! pend (java.util.Arrays/copyOfRange all cut (alength all)))
                                (keys! slot (java.util.Arrays/copyOfRange all 0 cut)))
                           \s (let [[cols rows] (map parse-long (str/split (String. ^bytes b "UTF-8") #" "))]
-                               (put! [:size slot [cols rows]]))
+                               (put! [:size slot [cols rows] c]))
                           \c (put! [:chord slot (String. ^bytes b "UTF-8")])
                           nil)
                         (recur)))
@@ -868,8 +878,10 @@
                               (swap! app assoc :settling false)
                               (log "moved" home)
                               (remember-home! home))
-                :size (let [[slot size] xs]
-                        (when (not= size (get-in @app [:sizes slot]))
+                :size (let [[slot size c] xs
+                            ours? (identical? c (get-in @app [:relays slot]))]
+                        (log "size" slot size (if ours? "" "from a replaced window, ignored"))
+                        (when (new-size? @app slot size c)
                           (swap! app assoc-in [:sizes slot] size)
                           (size! slot)))
                 :relay-closed (apply closed! xs)

@@ -2320,6 +2320,40 @@ static bool ask_open(const char *sock, const char *slot) {
   close(c);
   return ok;
 }
+static void put_utf8(char *o, size_t *k, uint32_t cp) {
+  if (cp < 0x80) o[(*k)++] = (char)cp;
+  else if (cp < 0x800) { o[(*k)++] = (char)(0xC0 | cp >> 6); o[(*k)++] = (char)(0x80 | (cp & 0x3F)); }
+  else if (cp < 0x10000) { o[(*k)++] = (char)(0xE0 | cp >> 12); o[(*k)++] = (char)(0x80 | (cp >> 6 & 0x3F)); o[(*k)++] = (char)(0x80 | (cp & 0x3F)); }
+  else { o[(*k)++] = (char)(0xF0 | cp >> 18); o[(*k)++] = (char)(0x80 | (cp >> 12 & 0x3F)); o[(*k)++] = (char)(0x80 | (cp >> 6 & 0x3F)); o[(*k)++] = (char)(0x80 | (cp & 0x3F)); }
+}
+static void screen_text(Win *w, int fd) {
+  GhosttyRenderState s = NULL; GhosttyRenderStateRowIterator it = NULL; GhosttyRenderStateRowCells cells = NULL;
+  if (ghostty_render_state_new(NULL, &s) != GHOSTTY_SUCCESS) return;
+  ghostty_render_state_row_iterator_new(NULL, &it);
+  ghostty_render_state_row_cells_new(NULL, &cells);
+  pthread_mutex_lock(&w->mu);
+  bool ok = w->term && ghostty_render_state_update(s, w->term) == GHOSTTY_SUCCESS;
+  pthread_mutex_unlock(&w->mu);
+  if (ok && ghostty_render_state_get(s, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &it) == GHOSTTY_SUCCESS)
+    while (ghostty_render_state_row_iterator_next(it)) {
+      char o[4096]; size_t k = 0;
+      if (ghostty_render_state_row_get(it, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells) == GHOSTTY_SUCCESS)
+        while (ghostty_render_state_row_cells_next(cells) && k < sizeof o - 8) {
+          GhosttyCell raw = 0; GhosttyCellWide wd = GHOSTTY_CELL_WIDE_NARROW;
+          if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw) == GHOSTTY_SUCCESS)
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wd);
+          if (wd == GHOSTTY_CELL_WIDE_SPACER_TAIL) continue;
+          uint32_t len = 0, cps[16] = {0}; GhosttyCodepointBuffer gb = { .ptr = cps, .cap = 16 };
+          ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN, &len);
+          if (len) ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, &gb);
+          put_utf8(o, &k, len && cps[0] ? cps[0] : ' ');
+        }
+      while (k && o[k - 1] == ' ') k--;
+      o[k++] = '\n';
+      write_all(fd, o, k);
+    }
+  ghostty_render_state_row_cells_free(cells); ghostty_render_state_row_iterator_free(it); ghostty_render_state_free(s);
+}
 static void control_accept(int *lfd) {
   int c = accept4(*lfd, NULL, NULL, SOCK_CLOEXEC);
   if (c < 0) return;
@@ -2344,6 +2378,11 @@ static void control_accept(int *lfd) {
   }
   else if (!strncmp(line, "list", 4)) {
     for (Win *w = wins; w; w = w->next) { char o[700]; int n = snprintf(o, sizeof o, "%s %s %dx%d\n", w->slot, w->sock, w->cols, w->rows); write_all(c, o, (size_t)n); }
+  }
+  else if (sscanf(line, "screen %63s", slot) == 1) {
+    // What SLOT's window shows, a line per row, read from its terminal by a
+    // render state of its own: tests compare it with Rex's screen (T272).
+    for (Win *w = wins; w; w = w->next) if (!strcmp(w->slot, slot)) { screen_text(w, c); break; }
   }
   else if (!strncmp(line, "stats", 5)) {
     char h[128]; int hn = snprintf(h, sizeof h, "backend %s\n", dmabuf_ready(is_opaque()) ? "dmabuf" : "shm"); write_all(c, h, (size_t)hn);

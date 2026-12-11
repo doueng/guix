@@ -324,6 +324,16 @@
     (is (= {:side "right"} (get-in m2 [:minibuffer :mode :partial])) "the second entry, then the next argument")
     (is (:free (m/overlay m2)))))
 
+(deftest only-the-slots-own-relay-sizes-its-pane
+  ;; make refresh's handover (T272): the new window's hello took the slot;
+  ;; the old window, squeezed beside it, still reports sizes.
+  (let [old (Object.) new (Object.)
+        app {:relays {"7" new} :sizes {"7" [97 31]}}]
+    (is (w/new-size? app "7" [120 40] new))
+    (is (not (w/new-size? app "7" [97 31] new)) "the same size is no news")
+    (is (not (w/new-size? app "7" [33 15] old)) "the old window's size is not the pane's")
+    (is (not (w/new-size? app "8" [33 15] new)) "nor is one for another slot")))
+
 (deftest screen-lines-are-the-last-rows
   (is (= ["c" "d"] (w/screen-lines "a\nb\nc\nd\n" 2)))
   (is (= ["a"] (w/screen-lines "a" 5))))
