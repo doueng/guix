@@ -42,6 +42,9 @@
          verify:pair-live {:doc "The live session (test/brygga/pair_live.clj, T415): the running segel takes :below, and every Tern pair on screen stacks under its owner's window, not beside it. Read-only; run after make system and a login."
                            :requires ([brygga.pair-live])
                            :task (apply brygga.pair-live/-main *command-line-args*)}
+         verify:scroll {:doc "Touchpad scrolling (test/brygga/scroll_e2e.clj, T434): in a nested segel on the hidden display, one two-finger swipe scrolls Ghostty by the checkout's mouse-scroll-multiplier and brygga-panes by as many lines (about a minute). Args: [--keep]."
+                        :requires ([brygga.scroll-e2e])
+                        :task (apply brygga.scroll-e2e/-main *command-line-args*)}
          verify:windows {:doc "Only the windows mode's live checks (test/brygga/windows_verify.clj): the hub, a window per pane in one Ghostty, on the hidden display (bb verify runs them too). Args: [--keep]."
                          :requires ([brygga.windows-verify])
                          :task (apply brygga.windows-verify/-main *command-line-args*)}

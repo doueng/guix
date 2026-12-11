@@ -193,7 +193,7 @@
           "cd desktop/build/brygga && snabb verify:owner" "cd desktop/build/brygga && snabb verify:placement"
           "cd desktop/build/brygga && snabb verify:stray"
           "cd desktop/build/brygga && snabb verify:tabkeys" "cd desktop/build/brygga && snabb verify:panes-reload"
-          "cd desktop/build/brygga && snabb verify:hints"
+          "cd desktop/build/brygga && snabb verify:hints" "cd desktop/build/brygga && snabb verify:scroll"
           "cd desktop/build/brygga && snabb verify:unified-mem"
           "cd desktop/build/brygga && snabb bench:tabswitch --rounds 2"
           "cd desktop/build/brygga && snabb verify:tailnet"
@@ -269,6 +269,13 @@
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
    :checks ["make lint"]
    :slow ["desktop/bin/test-display check"]}
+  ;; Touchpad scroll speed (T434): Ghostty's mouse-scroll-multiplier, which
+  ;; brygga-panes reads too.
+  {:name "touchpad scroll"
+   :paths ["desktop/configs/ghostty/config" "desktop/build/brygga/csrc/brygga-panes.c"
+           "desktop/build/brygga/test/brygga/{scroll_e2e.clj,scroll_reporter.bb}"]
+   :checks ["make lint"]
+   :slow ["cd desktop/build/brygga && snabb verify:scroll"]}
   {:name "clipboard e2e"
    :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config" "desktop/configs/brygga/ghostty"
            "desktop/build/clipboard/e2e.bb"]

@@ -264,7 +264,7 @@
         (is (= [] outs))
         (is (nil? (:selection m)))))
     (testing "the wheel scrolls the pane, unless its program wants mouse reports"
-      (is (= [[:scroll "block:a" -3]] (second (m/mouse model ["block:a" 1 1] {:button 64 :kind :press}))))
+      (is (= [[:scroll "block:a" -1]] (second (m/mouse model ["block:a" 1 1] {:button 64 :kind :press}))))
       (let [vim (assoc-in model [:panes "block:a" :mouse] true)
             [_ [[_ _ method payload]]] (m/mouse vim ["block:a" 1 1] {:button 65 :kind :press})]
         (is (= "block.event" method))

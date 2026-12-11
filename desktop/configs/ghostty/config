@@ -14,6 +14,14 @@ cursor-style = underline
 cursor-style-blink = false
 mouse-hide-while-typing = true
 
+# Scroll speed (T434): precision scales the touchpad, discrete is the wheel's
+# lines per notch; Ghostty's defaults are 1 and 3. segel halves every scroll
+# delta, as Hyprland's touchpad scroll_factor 0.5 did, so 1 felt slow. Rex
+# follows it: brygga scrolls a line per line Ghostty reports, and brygga-panes
+# reads this line (verify:scroll). Tune precision in steps of 0.5;
+# Shift+Ctrl+Alt+R reloads Ghostty, and make refresh reloads brygga-panes.
+mouse-scroll-multiplier = precision:4,discrete:3
+
 # skal (T274).
 command = skal
 shell-integration = none

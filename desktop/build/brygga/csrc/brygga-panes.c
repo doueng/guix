@@ -94,8 +94,9 @@ static struct {
   double pad_x, pad_y;  // points
   char theme[128];
   uint64_t image_limit;  // bytes of Kitty images per pane (image-storage-limit)
+  double scroll_precision, scroll_discrete;  // mouse-scroll-multiplier: touchpad, wheel
 } cfg = { "monospace", 12, false, 1.0, {0x28,0x2c,0x34}, {0xff,0xff,0xff}, {0}, {0}, {0}, {0}, false, false, false, false, {{0}},
-          GHOSTTY_CURSOR_STYLE_BLOCK, 2, 2, "", 320000000 };
+          GHOSTTY_CURSOR_STYLE_BLOCK, 2, 2, "", 320000000, 1, 3 };
 
 static bool parse_rgb(const char *s, Rgb *c) {
   while (*s == ' ') s++;
@@ -103,6 +104,18 @@ static bool parse_rgb(const char *s, Rgb *c) {
   unsigned v; if (strlen(s) < 6 || sscanf(s, "%6x", &v) != 1) return false;
   c->r = (uint8_t)(v >> 16); c->g = (uint8_t)(v >> 8); c->b = (uint8_t)v;
   return true;
+}
+// Ghostty's mouse-scroll-multiplier: N for both, or precision:N and
+// discrete:N, comma-separated; clamped as Ghostty does.
+static void parse_scroll(char *v) {
+  for (char *s = strtok(v, ","); s; s = strtok(NULL, ",")) {
+    while (*s == ' ') s++;
+    bool p = !strncmp(s, "precision:", 10), d = !strncmp(s, "discrete:", 9);
+    double n = atof(p ? s + 10 : d ? s + 9 : s);
+    n = n < 0.01 ? 0.01 : n > 10000 ? 10000 : n;
+    if (!d) cfg.scroll_precision = n;
+    if (!p) cfg.scroll_discrete = n;
+  }
 }
 static void xterm_palette(void) {
   static const uint8_t base[16][3] = {{0,0,0},{205,0,0},{0,205,0},{205,205,0},{0,0,238},{205,0,205},{0,205,205},{229,229,229},
@@ -129,6 +142,7 @@ static void config_line(char *line, bool theme) {
   else if (!strcmp(k, "theme") && !theme) snprintf(cfg.theme, sizeof cfg.theme, "%s", v);
   else if (!strcmp(k, "window-padding-x") && !theme) cfg.pad_x = atof(v);
   else if (!strcmp(k, "window-padding-y") && !theme) cfg.pad_y = atof(v);
+  else if (!strcmp(k, "mouse-scroll-multiplier") && !theme) parse_scroll(v);
   else if (!strcmp(k, "image-storage-limit") && !theme) cfg.image_limit = strtoull(v, NULL, 10);
   else if (!strcmp(k, "cursor-style") && !theme) {
     if (!strcmp(v, "underline")) cfg.cursor_style = GHOSTTY_CURSOR_STYLE_UNDERLINE;
@@ -1959,6 +1973,8 @@ encode:
 static void set_cursor(struct wl_pointer *p, uint32_t serial, Win *w);
 static GhosttyMouseEncoder menc; static GhosttyMouseEvent mev;
 static double ptr_x, ptr_y, wheel_acc; static uint32_t ptr_buttons;
+// This frame's axis source and wheel notches (wl_pointer v5 sends both before the axis).
+static uint32_t axis_src = WL_POINTER_AXIS_SOURCE_FINGER; static int32_t axis_notches;
 static void mouse_send(Win *w, GhosttyMouseAction a, GhosttyMouseButton b) {
   uint8_t out[64]; size_t n = 0; bool ok = false;
   pthread_mutex_lock(&w->mu);
@@ -2122,10 +2138,17 @@ static void pt_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl
   (void)d; (void)p; (void)t;
   Win *w = ptr_focus;
   if (!w || axis != WL_POINTER_AXIS_VERTICAL_SCROLL || !w->font) return;
-  wheel_acc += wl_fixed_to_double(value) * w->scale120 / 120.0 / w->font->ch;
+  // As Ghostty's GTK runtime: a wheel scrolls its notches (axis_discrete)
+  // times the discrete multiplier and ignores the in-between values of a
+  // high-resolution wheel; a touchpad its distance times 10, in cells, times
+  // the precision multiplier (verify:scroll checks the two agree).
+  if (axis_src == WL_POINTER_AXIS_SOURCE_WHEEL) { wheel_acc += axis_notches * cfg.scroll_discrete; axis_notches = 0; }
+  else wheel_acc += wl_fixed_to_double(value) * 10.0 * w->scale120 / 120.0 / w->font->ch * cfg.scroll_precision;
   int lines = (int)wheel_acc;
   if (!lines) return;
-  wheel_acc -= lines;
+  // Ghostty drops the rest of a line once it scrolls; so do we, so a swipe
+  // scrolls the same lines in a pane window as in Ghostty.
+  wheel_acc = 0;
   if (tracking(w)) {
     for (int i = 0; i < abs(lines); i++) {
       mouse_send(w, GHOSTTY_MOUSE_ACTION_PRESS, lines < 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE);
@@ -2143,10 +2166,10 @@ static void pt_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl
   }
   scroll_view(w, GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA, lines);
 }
-static void pt_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
-static void pt_axis_source(void *d, struct wl_pointer *p, uint32_t s) { (void)d; (void)p; (void)s; }
+static void pt_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; axis_notches = 0; }
+static void pt_axis_source(void *d, struct wl_pointer *p, uint32_t s) { (void)d; (void)p; axis_src = s; }
 static void pt_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) { (void)d; (void)p; (void)t; (void)a; }
-static void pt_axis_discrete(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; (void)a; (void)v; }
+static void pt_axis_discrete(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; if (a == WL_POINTER_AXIS_VERTICAL_SCROLL) axis_notches += v; }
 static const struct wl_pointer_listener pt_listener = { pt_enter, pt_leave, pt_motion, pt_button, pt_axis, pt_frame, pt_axis_source, pt_axis_stop, pt_axis_discrete };
 
 static void seat_caps(void *d, struct wl_seat *s, uint32_t caps) {

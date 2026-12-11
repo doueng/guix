@@ -1113,7 +1113,9 @@
   [m hit {:keys [button kind]}]
   (let [sid (session-id m)
         srv (:current m)
-        wheel (when (<= 64 button 65) (if (= 64 button) -3 3))
+        ;; One line per wheel report: Ghostty already sends one report per line,
+        ;; scaled by its mouse-scroll-multiplier, the one knob for scroll speed.
+        wheel (when (<= 64 button 65) (if (= 64 button) -1 1))
         drag (pos? (bit-and button 32))
         btn (case (bit-and button 3) 0 "left" 1 "middle" 2 "right" "none")
         [block px py] hit
@@ -1125,7 +1127,7 @@
                    (get-in m [:panes block :mouse])
                    [m [[:rex srv "block.event"
                         {:session_id sid :block_id block
-                         :event (cond wheel {:type "wheel" :payload {:x px :y py :delta_y (quot wheel 3) :delta_mode "line"}}
+                         :event (cond wheel {:type "wheel" :payload {:x px :y py :delta_y wheel :delta_mode "line"}}
                                       drag {:type "mouse" :payload {:action "motion" :button btn :buttons {btn true} :x px :y py}}
                                       :else {:type "mouse" :payload {:action (name kind) :button btn :x px :y py}})}
                         [:ignore]]]]
