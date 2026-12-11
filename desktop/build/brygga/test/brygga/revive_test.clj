@@ -118,3 +118,36 @@
       (let [raw (assoc-in raw [:windows 0 :layers 1 :blocks 0 :label] "shell")
             [_ outs] (m/set-view m0 0 (m/view-of raw))]
         (is (not-any? #(= [:revive 0 float ""] (nth % 4 nil)) outs))))))
+
+(deftest a-tern-pair-pane-that-lost-its-tern-closes-and-is-not-replaced
+  ;; T414, o7555: varv's pair pane (T415) came back from a Rex restart as a
+  ;; bare shell, and revive-pane replaced it with a fresh skal at / tiled
+  ;; beside the tab: an empty window the person never opened.
+  (let [skal {:pid 5 :name "snabb" :argv0 "skal" :cwd "/"}
+        bash {:pid 6 :name "bash" :cwd "/"}
+        pair "block:pair"
+        raw {:session_id "session:a" :label "main" :revision 1 :active_window_id "w"
+             :windows [{:window_id "w" :label "shell" :focused_block_id block
+                        :layers [{:kind "tiled"
+                                  :layout {:split {:before {:block_id block} :after {:block_id pair}}}
+                                  :blocks [{:block_id block :label "shell"}
+                                           {:block_id pair :label (str "tern-pair:11:" block)}]}]}]}
+        m0 (-> (m/new-model [{:label "t" :address nil}] {:shell "/x/bin/skal"})
+               (assoc :all-panes true :parked #{} :revive-pending true))
+        [m1 outs] (m/set-view m0 0 (m/view-of raw))
+        closes? (fn [outs] (some #(and (= "block.close" (nth % 2 nil)) (= pair (get-in % [3 :block_id]))) outs))
+        splits? (fn [outs] (some #(= "session.new_split" (nth % 2 nil)) outs))]
+    (is (some #(= [:revive 0 pair ""] (nth % 4 nil)) outs) "the revive looks at the pair's pane")
+    (is (= [block] (m/streamed m1 (m/view m1))) "the pair's pane shows no window while it is checked")
+    (doseq [sh [skal bash]]
+      (let [[m2 outs2] (m/revive m1 0 pair "" {:child sh :foreground sh} false)]
+        (is (= :after (ffirst outs2)) "a second look first")
+        (let [[m3 outs3] (m/revive m2 0 pair "" {:child sh :foreground sh} true)]
+          (is (closes? outs3) (str "a pair's pane left a bare " (:name sh) " closes"))
+          (is (not (splits? outs3)) "and no shell takes its place")
+          (is (= [block] (m/streamed m3 (m/view m3)))))))
+    (testing "a pair's pane whose Tern attached stays and shows"
+      (let [tern {:pid 9 :name "tern" :cwd "/"}
+            [m2 outs2] (m/revive m1 0 pair "" {:child skal :foreground tern} false)]
+        (is (not (closes? outs2)))
+        (is (= #{block pair} (set (m/streamed m2 (m/view m2)))))))))

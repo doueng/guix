@@ -606,6 +606,21 @@
   [v]
   (vec (for [w (:windows v) t (:tiles w) :when (and (:floating t) (passing-float? v (:block t)))] (:block t))))
 
+(defn pair-pane?
+  "Whether BLOCK of view V is a Tern pair's bottom pane (T415). Its program,
+  tern --attach, attaches to a socket of the Tern that split it, so no
+  restart can bring it back: a restored one is a leftover (T414, o7555)."
+  [v block]
+  (some? (pair-label (get-in v [:labels block]))))
+
+(defn passing-tools
+  "The blocks of view V that close with their program, a passing float or a
+  Tern pair's bottom pane: after a restart each shows no window until a
+  revive keeps it (:checking), and one left a bare shell closes."
+  [v]
+  (into (passing-floats v)
+        (for [w (:windows v) t (:tiles w) :when (and (not (:floating t)) (pair-pane? v (:block t)))] (:block t))))
+
 (defn revive-checks [m srv]
   (if-let [v (get-in m [:servers srv :view])]
     (vec (concat
@@ -672,9 +687,11 @@
          [:replaced srv block focus?]]]])))
 
 (defn- revive-float
-  "A passing float is a tool that closes with its program, so one Rex brought
-  back as a bare shell, the command it was made with dropped, closes once a
-  second look CONFIRMED finds it still bare (T414). Else it shows again."
+  "A passing float or a Tern pair's bottom pane (passing-tools) closes with
+  its program, so one Rex brought back as a bare shell, the command it was
+  made with dropped, closes once a second look CONFIRMED finds it still bare
+  (T414). Else it shows again. Replacing it as revive-pane does would map an
+  empty shell beside its owner (o7555)."
   [m srv block process confirmed]
   (let [fg (or (names/program (:foreground process)) "")
         bare (or (nil? (get-in process [:child :pid])) (= (get-in process [:child :pid]) (get-in process [:foreground :pid])))
@@ -686,12 +703,12 @@
       :else [m [[:rex srv "block.close" {:session_id sid :block_id block} [:effect]]]])))
 
 (defn revive
-  "Bring back a restored BLOCK (revive-pane), or close a passing float that
-  lost its program (revive-float); a float shows no window while it is
-  checked (:checking)."
+  "Bring back a restored BLOCK (revive-pane), or close a passing tool that
+  lost its program, a float or a Tern pair's pane (revive-float); either
+  shows no window while it is checked (:checking)."
   ([m srv block window process] (revive m srv block window process true))
   ([m srv block window process confirmed]
-   (if (passing-float? (get-in m [:servers srv :view]) block)
+   (if (let [v (get-in m [:servers srv :view])] (or (passing-float? v block) (pair-pane? v block)))
      (revive-float m srv block process confirmed)
      (revive-pane m srv block window process confirmed))))
 
@@ -831,8 +848,8 @@
       [m []]
       (let [m (cond-> (assoc-in m [:servers srv :view] v)
                 (and old (= (:session old) (:session v))) (unpark old v)
-                ;; Passing floats show no window until a revive keeps them.
-                (:revive-pending m) (update :checking (fnil into #{}) (passing-floats v))
+                ;; Passing tools show no window until a revive keeps them.
+                (:revive-pending m) (update :checking (fnil into #{}) (passing-tools v))
                 ;; A closed block is forgotten once a view of its session lacks it.
                 (and (seq (:closed m)) (= srv (:current m)))
                 (update :closed #(into #{} (filter (set (view-blocks v))) %)))

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Why W577&#39;s fix didn&#39;t hold, the root cause in brygga&#39;s restart revive, the fix and the headless check">
+<meta name="varv-doc" content="T414">
+<title>T414 again: the empty &#39;λ /&#39; pane after a restart</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>T414 again: the empty &#39;λ /&#39; pane after a restart</h1>
+<h2>What happened</h2>
+<p>At 16:39 you ran <code>varv</code> from the shell in tab 2. Tern (T415) split a <em>pair pane</em> below it: a Rex block labelled <code>tern-pair:11:&lt;owner&gt;</code> whose only program is <code>tern --attach</code>, a socket of that Tern process. After the 22:23 restart Rex restored the block but dropped its command, so it came back as a bare shell.</p>
+<p>brygga's restart step (<code>revive</code>) replaces bare restored panes with a fresh shell. W577's fix closed only copy-mode style floats (<code>float:</code> label). T415 landed five hours later and added the pair pane, which is a tile, so revive treated it like a tab you opened. At 22:23:37 it split in a new skal at the old pane's directory, <code>/</code>, without the pair label, and closed the old one. That new pane was your 'λ /' window. Because the label was gone, Tern's own leftover cleanup couldn't find it either.</p>
+<p>Ruled out: autostart and Shepherd services (brygga's own Rex client created the block), the T430 cljsh→skal migration, T438's close behaviour and segel's live reload.</p>
+<h2>The fix</h2>
+<p>/home/engstrand/guix/desktop/build/brygga/src/brygga/model.clj: a pair pane is now a <em>passing tool</em> like a float. After a restart it shows no window while it is checked. If it is still a bare shell 2.5 s later it closes, and nothing takes its place. If its Tern did re-attach, it stays. When varv starts again it splits a fresh pair as before.</p>
+<h2>The check</h2>
+<p><code>snabb verify:stray</code> (in desktop/build/brygga, part of <code>make verify</code>) now also splits a pair pane the way Tern does. It then restarts Rex and the hub on the headless display and asserts that the windows are exactly the startup tabs. A unit test in revive_test.clj covers the same case.</p>
+<h3>Before the fix</h3><pre>PASS stray: the hub makes the startup session 
+PASS stray: each startup tab opens a window 
+PASS stray: copy mode floats the scrollback helper 
+PASS stray: the float has a window of its own 
+PASS stray: a Tern pair's bottom pane is split 
+PASS stray: the pair's pane has a window of its own 
+FAIL stray: after the restart the startup tabs have windows again - ["1 ~" "2 varv" "3 jjui" "skal ~"]
+FAIL stray: no extra window maps while the hub settles - ["1 ~" "2 varv" "3 jjui" "skal ~"]
+FAIL stray: after the restart the windows are exactly the startup tabs - {:want ["1 ~" "2 varv" "3 jjui"], :have ["1 ~" "2 varv" "3 jjui" "skal ~"]}
+PASS stray: the helper's restored float is gone from Rex 
+FAIL stray: the pair's restored pane is gone from Rex, not replaced - {:pairs [], :windows ["1 ~" "2 varv" "3 jjui" "skal ~"]}
+stray: 11 checks, 4 failed; logs in /tmp/brygga-stray-302696133</pre>
+<h3>After the fix</h3><pre>PASS stray: the hub makes the startup session 
+PASS stray: each startup tab opens a window 
+PASS stray: copy mode floats the scrollback helper 
+PASS stray: the float has a window of its own 
+PASS stray: a Tern pair's bottom pane is split 
+PASS stray: the pair's pane has a window of its own 
+PASS stray: after the restart the startup tabs have windows again 
+PASS stray: no extra window maps while the hub settles 
+PASS stray: after the restart the windows are exactly the startup tabs 
+PASS stray: the helper's restored float is gone from Rex 
+PASS stray: the pair's restored pane is gone from Rex, not replaced 
+stray: 11 checks, 0 failed; logs in /tmp/brygga-stray-374777333</pre>
+<h2>Now</h2>
+<p>The stray block was already gone at 22:24:10, and the pane now under tab 2 is the real pair of the varv you started at 22:24:16, so there is nothing to close. If another one shows up before this lands, close just that pane with <code>rexctl close &lt;block&gt; --force</code> (find it in <code>rexctl ls</code> by cwd <code>/</code> and an empty label). It is an empty shell, so nothing is lost. Don't close the varv tab.</p>
+<p>To run: nothing urgent. The windows hub runs from ~/guix, so the fix takes effect at your next login or restart. <code>make status</code> shows whether brygga-windows runs stale, and <code>make refresh</code> restarts it safely.</p>
+</main></body></html>

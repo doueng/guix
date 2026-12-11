@@ -10,10 +10,14 @@
   but drops the command it was made with, so the helper's float came back as
   a bare shell and the hub mapped it as one more window beside the startup
   tabs: three copy modes left three empty skal windows tiled on tab 1.
+  Likewise a Tern pair's bottom pane (T415, tern-pair:ROWS:OWNER, split by
+  varv run from a shell): Rex brought it back bare, and the revive replaced
+  it with a fresh skal at / tiled beside the tab (o7555).
 
   Checks: before, the startup tabs and the float each have a window; after
   the restart the windows are exactly the startup tabs, no extra window maps
-  while the hub settles, and the restored float is gone from Rex.
+  while the hub settles, and the restored float and pair pane are gone from
+  Rex.
 
     bb verify:stray [--keep]"
   (:require [babashka.fs :as fs]
@@ -53,6 +57,26 @@
   [s sid]
   (vec (for [w (:windows (view s sid)) l (:layers w) :when (= "floating" (:kind l)) b (:blocks l)]
          (:block_id b))))
+
+(defn- pair-blocks
+  "The blocks of session SID labelled as a Tern pair's bottom pane (T415)."
+  [s sid]
+  (vec (for [w (:windows (view s sid)) l (:layers w) b (:blocks l)
+             :when (str/starts-with? (str (:label b)) "tern-pair:")]
+         (:block_id b))))
+
+(defn- first-tile
+  "The first block of session SID's first window's tiled layer."
+  [s sid]
+  (first (for [w (:windows (view s sid)) l (:layers w) :when (not= "floating" (:kind l)) b (:blocks l)]
+           (:block_id b))))
+
+(defn- pair!
+  "Split a Tern pair's bottom pane under OWNER as tern.pair/start! does:
+  no shell, labelled tern-pair:ROWS:OWNER, running the attach."
+  [s sid owner]
+  (ts/rex! s "--autostart=false" "split" "-s" sid "-b" owner "--split=below" "--ratio" "25" "--focus=false"
+           "--shell=none" "--label" (str "tern-pair:11:" owner) "--json" "--" "tern" "--attach" "/nonexistent/pair.sock"))
 
 (defn- windows
   "The titles of the pane windows on the display, sorted."
@@ -119,6 +143,11 @@
         (let [float (wait-for 15000 #(first (floating-blocks @s sid)))]
           (check! "copy mode floats the scrollback helper" float)
           (check! "the float has a window of its own" (wait-for 15000 #(= (inc (count want)) (count (windows)))) (pr-str (windows)))
+          ;; A Tern pair (T415): Tern splits a pane below its own, which a
+          ;; restart brings back as a bare shell once Tern is gone (o7555).
+          (pair! @s sid (first-tile @s sid))
+          (check! "a Tern pair's bottom pane is split" (wait-for 10000 #(seq (pair-blocks @s sid))) (pr-str (view @s sid)))
+          (check! "the pair's pane has a window of its own" (wait-for 15000 #(= (+ 2 (count want)) (count (windows)))) (pr-str (windows)))
           (Thread/sleep 2000)
           ;; The restart: the display and hub go, Rex saves and stops, all start again.
           (p/destroy-tree @hub)
@@ -132,7 +161,9 @@
           (let [seen (loop [t 0 most []] (if (< t 10000) (let [w (windows)] (Thread/sleep 250) (recur (+ t 250) (if (> (count w) (count most)) w most))) most))]
             (check! "no extra window maps while the hub settles" (<= (count seen) (count want)) (pr-str seen)))
           (check! "after the restart the windows are exactly the startup tabs" (wait-for 5000 #(= want (windows))) (pr-str {:want want :have (windows)}))
-          (check! "the helper's restored float is gone from Rex" (empty? (floating-blocks @s sid)) (pr-str (floating-blocks @s sid)))))
+          (check! "the helper's restored float is gone from Rex" (empty? (floating-blocks @s sid)) (pr-str (floating-blocks @s sid)))
+          (check! "the pair's restored pane is gone from Rex, not replaced"
+                  (and (empty? (pair-blocks @s sid)) (= want (windows))) (pr-str {:pairs (pair-blocks @s sid) :windows (windows)}))))
       (catch Throwable e (check! "no exception" false (or (ex-message e) (str e))))
       (finally
         (p/destroy-tree @hub)
