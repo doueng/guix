@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="A Quint spec of Rex&#39;s tab model, checked with quint run, Apalache and TLC, and replayed against a real Rex: properties, bugs found and fixes (T431).">
+<meta name="varv-doc" content="T431">
+<title>Rex&#39;s tabs, specified and checked</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Rex&#39;s tabs, specified and checked</h1>
+
+<p><strong>In short.</strong> Rex's tabs now have a formal spec, <code>desktop/build/brygga/verify/quint/tabs.qnt</code>. The spec's own checks (quint run, quint verify with Apalache, and TLC over all 157,073 states) all pass. Its random traces are replayed against a real, throwaway Rex server, going through the sidecar's commands and brygga's tab bar, and every state is compared. The replay found two bugs, both now fixed in brygga: <em>Panes: close</em> was refused by Rex, and a closed tab handed focus to the wrong tab. With the fixes, 200 traces (8,000 steps) agree with the spec.</p>
+
+<h2>What the spec models</h2>
+<p>The state is what you see: the tabs in tab-bar order, the focused tab, each tab's name (Rex's default or the one you gave it) and its number of panes, plus a history of which tab had focus most recently. The actions are the commands you run:</p>
+<table>
+<tr><th>Action</th><th>Key</th><th>Rule</th></tr>
+<tr><td>newTab</td><td>Alt+Space t n</td><td>The new tab goes last and gets focus. The other tabs keep their order.</td></tr>
+<tr><td>closeTab</td><td>Alt+Space t d, a program ending, the phone</td><td>Closing the focused tab moves focus to its right neighbour, or the left one if it was last. Closing another tab leaves focus where it is. The last tab can close too, which leaves no tabs.</td></tr>
+<tr><td>split / closePane</td><td>Alt+Space w v, Alt+Space d</td><td>When a tab's last pane closes, the tab closes by the same rule.</td></tr>
+<tr><td>nextTab / previousTab</td><td>Alt+Space t l, t h</td><td>Stops at the ends, as you chose. The <code>wrapping</code> module models the other option.</td></tr>
+<tr><td>selectTab(n)</td><td>Ctrl+1..9, Cmd+N, Alt+Space t N</td><td>Tab n. 9, or a number past the end, picks the last tab (T385).</td></tr>
+<tr><td>move(&plusmn;1)</td><td>Alt+Space t H, t L</td><td>Swaps the tab with its neighbour and keeps focus (T293). At the ends nothing moves.</td></tr>
+<tr><td>rename(l)</td><td>Alt+Space t r</td><td>Renames the focused tab only. An empty name brings back Rex's default.</td></tr>
+</table>
+
+<h2>Properties</h2>
+<table>
+<tr><th>Kind</th><th>Name</th><th>Says</th></tr>
+<tr><td>invariant</td><td>focusValid</td><td>Exactly one tab has focus while any are open, and it is an open tab. With no tabs, none has focus.</td></tr>
+<tr><td>invariant</td><td>distinct</td><td>No tab appears twice in the bar.</td></tr>
+<tr><td>invariant</td><td>numbersDense</td><td>The numbers are 1..n in bar order, with no gaps.</td></tr>
+<tr><td>invariant</td><td>numbersReach</td><td>Every number 1&ndash;9 leads to an open tab.</td></tr>
+<tr><td>invariant</td><td>panesValid, recentValid, typeOK</td><td>Every open tab has at least one pane. A closed tab has no panes and no name. The focus history matches the open tabs, with the focused tab first.</td></tr>
+<tr><td>step</td><td>closeFocusesHeir</td><td>Closing the focused tab moves focus to its right neighbour, or the left one.</td></tr>
+<tr><td>step</td><td>otherCloseKeepsFocus</td><td>Closing a tab you are not on leaves focus where it is.</td></tr>
+<tr><td>step</td><td>closeKeepsOrder</td><td>A close keeps the other tabs in order (T271).</td></tr>
+<tr><td>step</td><td>newTabIsLastAndFocused</td><td>A new tab is last and has focus. The tabs before it are unchanged.</td></tr>
+<tr><td>step</td><td>moveKeepsFocus</td><td>A move changes only the order: focus, names and panes stay, and only the moved tab changes place.</td></tr>
+<tr><td>step</td><td>renameFocusedOnly</td><td>A rename changes only the focused tab's name.</td></tr>
+<tr><td>liveness</td><td>lastTabReachable</td><td>With weak fairness of selecting the last tab, focus keeps coming back to the last tab.</td></tr>
+</table>
+<p>All of these hold in the <code>fixed</code> module (4 tabs, 2 panes each) under TLC over 157,073 states. Apalache's <code>quint verify</code> finds no invariant violation within 6 steps. <code>quint run</code> finds none in 1,000 samples of 30 steps.</p>
+
+<h2>How the spec is linked to the real code</h2>
+<p><code>desktop/build/brygga/test/brygga/tabs_mbt.clj</code> generates traces with <code>quint run --mbt</code> and replays each one step by step:</p>
+<ol>
+<li>It runs the person's command through the sidecar's real registry, which fills in context the way M-x does.</li>
+<li>brygga's <code>apply-effect</code> turns the result into Rex calls.</li>
+<li>Those calls go to a throwaway Rex 1.0.1 over brygga's own control connection.</li>
+<li>It reads the state back as brygga shows it: the session view and row 0 of the tab bar, with its numbers, names and highlighted tab.</li>
+</ol>
+<p>It also checks that brygga's instant tab switch (<code>select-tab-now</code>, T421) predicts the same tab that Rex then focuses.</p>
+
+<h2>Bugs found</h2>
+<h3>1. Panes: close was refused (fixed)</h3>
+<p>Minimal trace: <code>init &rarr; closePane</code>. The spec expects the pane, and its tab, to close. Instead Rex answered <em>&ldquo;block_id and window_id are mutually exclusive (bad_request)&rdquo;</em>. M-x fills both ids from context, so Alt+Space d and Alt+Space w d never closed anything. Raw M-x <em>Block: close</em> failed the same way. Fix: brygga sends <code>block.close</code> with the block's id alone.</p>
+<h3>2. Closing the focused tab focused the wrong tab (fixed)</h3>
+<p>Minimal trace: <code>init &rarr; newTab &rarr; newTab &rarr; selectTab 1 &rarr; closeTab 1</code>. The spec expects tabs [2 3] with tab 2 focused. Rex focused tab 3. Rex 1.0.1 hands focus back to the tab that had it before, using a full history. Its API notes promise the neighbour instead. Closing a tab's last pane, <code>init &rarr; newTab &rarr; newTab &rarr; selectTab 1 &rarr; closePane</code>, behaved the same way. You chose the neighbour rule.</p>
+<p>Fix: <code>brygga.model/close-calls</code>. Whenever brygga closes the focused tab (Tabs: close, Panes: close on its only pane, or its program exiting), it first focuses the neighbour and then closes the old tab. I checked a pipelined send on one connection: Rex shows the neighbour and then the close, and no other tab appears between them. The spec's <code>rex</code> module keeps Rex's own rule, with a test trace showing where it differs.</p>
+
+<h2>Open questions, with what I recommend</h2>
+<ul>
+<li><strong>When another client closes your focused tab</strong> (the phone app, <code>rex api</code>), Rex's own rule still applies, so focus goes back to the tab you were on before. brygga can't step in. Recommendation: accept it, or report the mismatch with its docs to Rex.</li>
+<li><strong>Closing the last tab</strong> leaves a session with no tabs. The bar shows only the session's name, and Alt+Space t n opens a new tab. Ghostty and browsers close the window instead. Recommendation: keep the empty session. It is harmless, and a restart's startup tabs only refill on a revive.</li>
+<li><strong>Wrapping at the ends</strong>: you chose to keep stopping at the ends. The <code>wrapping</code> module holds the alternative if you change your mind.</li>
+</ul>
+
+<h2>Checks</h2>
+<ul>
+<li><code>make test</code> (brygga rule): <code>snabb test</code> (unit tests of <code>close-calls</code>), <code>snabb verify:quint</code> (tabs.qnt's tests plus a seeded run) and <code>snabb verify:tabs</code> (20 traces against a real Rex, about 15 s).</li>
+<li><code>make verify</code>: <code>verify:quint-mc</code> (TLC, all properties), <code>verify:tabs --traces 200 --steps 40</code> and <code>verify:tabs-symbolic</code> (Apalache).</li>
+</ul>
+
+<h2>Making the fix take effect</h2>
+<p>The change is in brygga's client code (<code>brygga.model</code>), which runs from this checkout. After the change lands, run <code>rex -C brygga do mx.client.reload</code> (M-x Client: reload). In windows mode, restart the hub. <code>make status</code> lists anything still stale, and <code>make refresh</code> handles it. No <code>make home</code> or <code>make system</code> is needed.</p>
+
+</main></body></html>

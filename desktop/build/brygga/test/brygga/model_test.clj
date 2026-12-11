@@ -328,3 +328,37 @@
 (deftest the-view-keeps-each-blocks-owner
   (is (= {"b1" "c1" "b2" nil}
          (:owners (m/view-of {:session_id "s" :windows [{:window_id "w" :layers [{:kind "tiled" :blocks [{:block_id "b1" :owner "c1"} {:block_id "b2"}]}]}]})))))
+
+(deftest a-closing-tab-hands-its-focus-to-its-neighbour
+  ;; tabs.qnt's fixed module (T431): right neighbour, else left; Rex alone
+  ;; would focus the tab focused before.
+  (let [v {:session "s" :active "w2"
+           :windows [{:id "w1" :blocks ["b1"]} {:id "w2" :blocks ["b2"]} {:id "w3" :blocks ["b3" "f3"]}]}]
+    (is (= [["session.focus_window" {:session_id "s" :window_id "w3"}]
+            ["session.close_window" {:session_id "s" :window_id "w2"}]]
+           (m/close-calls v {:window "w2"})) "the focused middle tab: focus right first, then close")
+    (is (= [["session.focus_window" {:session_id "s" :window_id "w2"}]
+            ["session.close_window" {:session_id "s" :window_id "w3"}]]
+           (m/close-calls (assoc v :active "w3") {:window "w3"})) "the last tab: focus left")
+    (is (= [["session.close_window" {:session_id "s" :window_id "w1"}]]
+           (m/close-calls v {:window "w1"})) "a tab without focus closes alone")
+    (is (= [["session.focus_window" {:session_id "s" :window_id "w3"}]
+            ["session.close_window" {:session_id "s" :window_id "w2"}]]
+           (m/close-calls v {:block "b2"})) "a tab's only pane closes the tab by the same rule")
+    (is (= [["block.close" {:session_id "s" :block_id "b3"}]]
+           (m/close-calls v {:block "b3"})) "a pane beside a float closes alone")
+    (is (= [["session.close_window" {:session_id "s" :window_id "w1"}]]
+           (m/close-calls {:session "s" :active "w1" :windows [{:id "w1" :blocks ["b1"]}]} {:window "w1"}))
+        "the only tab closes, leaving none")))
+
+(deftest the-sidecars-closes-go-through-the-neighbour-rule
+  (let [model (-> (m/new-model [{:label "t" :address nil}])
+                  (assoc-in [:servers 0 :view] {:session "s" :active "w1" :windows [{:id "w1" :blocks ["b1"]} {:id "w2" :blocks ["b2"]}]}))
+        calls (fn [effect] (mapv (juxt #(nth % 2) #(nth % 3)) (second (m/apply-effect model effect))))]
+    (is (= [["session.focus_window" {:session_id "s" :window_id "w2"}] ["session.close_window" {:session_id "s" :window_id "w1"}]]
+           (calls [:rex/call "session.close_window" {:session_id "s" :window_id "w1"}])) "Tabs: close")
+    (is (= [["session.focus_window" {:session_id "s" :window_id "w2"}] ["session.close_window" {:session_id "s" :window_id "w1"}]]
+           (calls [:rex/call "block.close" {:session_id "s" :block_id "b1" :window_id "w1"}]))
+        "Panes: close on a tab's only pane, with the window's id M-x filled in")
+    (is (= [["session.close_window" {:session_id "other" :window_id "w1"}]]
+           (calls [:rex/call "session.close_window" {:session_id "other" :window_id "w1"}])) "another session's call goes as it is")))

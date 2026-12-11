@@ -99,6 +99,13 @@ reaches the client, and keeps copy, paste and font size.
 ## Tests
 
 - `make test ONLY=brygga`: unit tests of keys, model, hints and screen (lint runs them).
+- `snabb verify:tabs` (T431): Rex's tabs as `verify/quint/tabs.qnt` specifies them: order and
+  numbers, focus after a close (the right neighbour, else the left; brygga focuses it before
+  the close, since Rex alone goes back to the tab focused before), Tabs: select N past the
+  end, moves, renames and panes. It replays `quint run --mbt` traces through the sidecar's
+  commands, brygga's close rule and tab bar and a throwaway Rex server, comparing every
+  state (`make test`; `--traces 200` and `snabb verify:tabs-symbolic`, Apalache, in
+  `make verify`). TLC checks the spec's invariants and temporal rules in `verify:quint-mc`.
 - `make verify ONLY=brygga` (`test/brygga/verify.clj`, about 5 minutes): a real
   Ghostty on the hidden test display against a throwaway Rex server, through
   the parity list in docs/rex-parity.html: startup tabs and their programs,

@@ -36,4 +36,14 @@
  ;; after a reconnect, so the phone's size never sticks.
  {:file "owner.qnt" :main "fixed" :states 391
   :invariants ["typeOK" "ownerSizes" "laptopKeepsItsSize" "sizeComesBack"]}
- {:file "owner.qnt" :main "before"}]
+ {:file "owner.qnt" :main "before"}
+ ;; Rex's tabs (T431): order, numbers, focus, names, panes, moves.
+ ;; test/brygga/tabs_mbt.clj replays fixed's traces against a real Rex.
+ {:file "tabs.qnt" :main "fixed" :states 157073
+  :invariants ["typeOK" "focusValid" "distinct" "numbersDense" "panesValid" "recentValid" "numbersReach"]
+  :properties ["closeFocusesHeir" "otherCloseKeepsFocus" "closeKeepsOrder" "newTabIsLastAndFocused"
+               "moveKeepsFocus" "renameFocusedOnly" "lastTabReachable"]}
+ ;; Rex 1.0.1 alone, which gives a closed tab's focus back to the tab before.
+ {:file "tabs.qnt" :main "rex"}
+ ;; Next, previous and move wrapping round the ends: not chosen.
+ {:file "tabs.qnt" :main "wrapping"}]

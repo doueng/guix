@@ -41,6 +41,8 @@
      :windows (vec (for [w (:windows v)]
                      {:id (str (:window_id w)) :label (str (:label w))
                       :block-labels (set (keep :label (mapcat :blocks (:layers w))))
+                      ;; Every block in the window, floats and minimized ones too.
+                      :blocks (vec (keep :block_id (mapcat :blocks (:layers w))))
                       :focused (:focused_block_id w) :zoomed (:zoomed_block_id w)
                       :layout (some #(when (= "tiled" (:kind %)) (:layout %)) (:layers w))
                       :tiles (vec (mapcat #(when-not (= "minimized" (:state %))
@@ -433,9 +435,47 @@
 (defn startup-window [m label]
   (some #(when (= label (:label %)) %) (get-in m [:startup :windows])))
 
+(defn close-calls
+  "The Rex calls, [[method payload] ...], that close window WINDOW, or block
+  BLOCK, of view V. A tab that closes with focus hands it to its right
+  neighbour, else its left (tabs.qnt's fixed module, T431): Rex 1.0.1 gives
+  it back to the tab focused before, though its notes promise the
+  neighbour, so the neighbour gets focus first and the tab closes after,
+  with no other tab shown between. A block closes its tab when it is the
+  window's only one, floats counted."
+  [v {:keys [window block]}]
+  (let [ws (:windows v)
+        w (if window
+            (some #(when (= window (:id %)) %) ws)
+            (some #(when (= [block] (:blocks %)) %) ws))
+        i (when w (first (keep-indexed #(when (= (:id w) (:id %2)) %1) ws)))
+        heir (when (and w (= (:id w) (:active v)))
+               (:id (or (get ws (inc i)) (get ws (dec i)))))
+        sid (:session v)]
+    (cond
+      (nil? w) (if block [["block.close" {:session_id sid :block_id block}]]
+                   [["session.close_window" {:session_id sid :window_id window}]])
+      :else (cond-> []
+              heir (conj ["session.focus_window" {:session_id sid :window_id heir}])
+              true (conj ["session.close_window" {:session_id sid :window_id (:id w)}])))))
+
+(defn- close-call?
+  "Whether Rex call METHOD with PAYLOAD closes a tab or a pane of the shown
+  session, which close-calls makes instead. A block.close from M-x (Panes:
+  close) has the window's id too, filled from context, which Rex refuses
+  beside the block's (T431); close-calls sends the block's alone."
+  [m method payload]
+  (and (view m) (= (:session_id payload) (session-id m))
+       (or (and (= "block.close" method) (:block_id payload))
+           (and (= "session.close_window" method) (:window_id payload)))))
+
 (defn apply-effect [m [kind arg arg2]]
   (case (if (keyword? kind) (subs (str kind) 1) (str kind))
-    "rex/call" [m [(rex m (str arg) (or arg2 {}) [:effect])]]
+    "rex/call" (let [method (str arg) payload (or arg2 {})]
+                 (if (close-call? m method payload)
+                   [m (vec (for [[mt p] (close-calls (view m) (if (:block_id payload) {:block (:block_id payload)} {:window (:window_id payload)}))]
+                             (rex m mt p [:effect])))]
+                   [m [(rex m method payload [:effect])]]))
     "rex/key" (if-let [sid (session-id m)]
                 [m (mapv #(rex m "client.key" {:session_id sid :key (keys/to-rex (keys/parse %))} [:ignore]) arg)]
                 [m []])
@@ -1114,7 +1154,7 @@
         m (update m :closing (fnil disj #{}) block)]
     (if (and v (some #{block} (view-blocks v)))
       [(update m :replaced (fnil conj #{}) block)
-       [[:rex srv "block.close" {:session_id (:session v) :block_id block} [:effect]]]]
+       (vec (for [[mt p] (close-calls v {:block block})] [:rex srv mt p [:effect]]))]
       [m []])))
 
 (defn selected-text
