@@ -1,4 +1,4 @@
-(ns rexmux.sidecar-test
+(ns rexmux.engine-test
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -7,7 +7,7 @@
             [clojure.test.check.properties :as prop]
             [rexmux.props :refer [trials]]
             [rexmux.proto :as proto]
-            [rexmux.sidecar :as sc]))
+            [rexmux.engine :as sc]))
 
 (def help (json/parse-string (slurp "test/fixtures/rex-api-rev18.json") true))
 (def events (map #(json/parse-string % true) (remove str/blank? (str/split-lines (slurp "test/fixtures/events-blocked.ndjson")))))
@@ -17,7 +17,7 @@
 (def ctx {:session-id "session:1" :block-id "block:9"})
 
 (defn run
-  "Feed MSGS (already numbered) to a fresh sidecar; [state outgoing]."
+  "Feed MSGS (already numbered) to a fresh engine; [state outgoing]."
   [msgs]
   (reduce (fn [[s out] m] (let [[s o] (if (= :rex/event (:op m)) (sc/deliver s io m) (sc/handle s io m))] [s (into out o)]))
           [(sc/initial-state sc/default-config) []] msgs))
@@ -73,7 +73,7 @@
     (is (= "local" (:server (second (first (:effects reply))))))))
 
 (deftest hello-reads-the-agents-rex-already-has
-  ;; A sidecar that restarts must agree with Rex before it reports (TLA SidecarAgrees).
+  ;; An engine that starts must agree with Rex before it reports (TLA SidecarAgrees).
   (let [io (assoc io :resync (constantly [{:session "s" :block "b7" :server "local" :record {:state "blocked" :app "pi"}}]))
         [_ out] (reduce (fn [[s o] m] (let [[s o2] (sc/handle s io m)] [s (into o o2)]))
                         [(sc/initial-state sc/default-config) []] (numbered [{:op :hello :ctx ctx}]))
@@ -105,7 +105,7 @@
                (prop/for-all [ops (gen/vector (gen/elements [:ping :context :invoke :say :event]) 0 25)]
                  (let [msgs (number-window (window-msgs ops))
                        [_ out] (run msgs)
-                       ;; spawns and notifications stay in the sidecar's process
+                       ;; spawns and notifications stay in the engine
                        out (remove #(sc/local-ops (:op %)) out)
                        invokes (keep #(when (= :commands/invoke (:op %)) (:id %)) msgs)]
                    (and (= (map :seq out) (range 1 (inc (count out))))
@@ -167,7 +167,7 @@
 
 (defn- invoke-spawns
   "The spawn messages, and the window's reply, of invoking COMMAND with ARGS
-  in CTX on a sidecar whose config turns term-nav on."
+  in CTX on an engine whose config turns term-nav on."
   [command args ctx]
   (let [s (first (sc/handle (sc/initial-state (assoc sc/default-config :term-nav true)) io {:op :hello :seq 1 :ctx ctx}))
         [_ out] (sc/handle s io {:op :commands/invoke :seq 2 :id 5 :command command :args args :ctx ctx})]

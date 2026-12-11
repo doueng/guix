@@ -1,10 +1,10 @@
 (ns brygga.model
-  "The brygga client's state and rules, with no I/O: keys, sidecar
+  "The brygga client's state and rules, with no I/O: keys, engine
   messages and Rex results go in, outs come back for brygga.main to perform. A
   port of rexmux's model.rs, so the Bombadil specs and the Quint model written
   for rexmux's window check the same rules here.
 
-  Outs: [:sidecar msg] [:rex server method payload tag] [:open-stream server
+  Outs: [:engine msg] [:rex server method payload tag] [:open-stream server
   block ticket] [:close-stream block] [:clipboard text] [:open url]
   [:paste server session block text] [:read-text what block] [:scroll block lines]
   [:quit]. A [:read-text] answer comes back to text-read with WHAT.
@@ -143,7 +143,7 @@
   (merge {:servers (mapv #(assoc % :client-id "" :view nil :sessions []) servers)
           :current 0 :catalogue [] :bindings [] :keymap-layer nil :keymap-actions nil
           :prefix [] :minibuffer nil :echo "" :doc nil :agents [] :attention []
-          :streams {} :panes {} :sidecar-up false :hints nil :selection nil
+          :streams {} :panes {} :engine-up false :hints nil :selection nil
           :previous-session nil :revive-pending false :focus-first-pending false
           :next-id 0 :pending {} :invoked {} :last-ctx nil}
          opts))
@@ -278,25 +278,25 @@
    :doc (str (:doc v)) :choices (mapv str (:enum v))
    :kind (let [t (:type v)] (if (sequential? t) (or (first (remove #{"null"} t)) "string") (or t "string")))})
 
-;; ---- sidecar link ----
+;; ---- engine link ----
 
 (defn- ctx-changed [m]
   (let [ctx (context m)]
-    (if (or (= ctx (:last-ctx m)) (not (:sidecar-up m)))
+    (if (or (= ctx (:last-ctx m)) (not (:engine-up m)))
       [m []]
-      [(assoc m :last-ctx ctx) [[:sidecar {:op :context :ctx ctx}]]])))
+      [(assoc m :last-ctx ctx) [[:engine {:op :context :ctx ctx}]]])))
 
 (defn hello [m]
-  [(assoc m :sidecar-up true :last-ctx (context m))
-   [[:sidecar {:op :hello :client-id (:client-id (server m)) :ctx (context m)}]]])
+  [(assoc m :engine-up true :last-ctx (context m))
+   [[:engine {:op :hello :client-id (:client-id (server m)) :ctx (context m)}]]])
 
 (defn invoke [m id args origin]
-  (if-not (:sidecar-up m)
-    [(assoc m :echo "sidecar is not running")
-     (if origin [(perform-reply (first origin) (second origin) {:error "sidecar is not running"})] [])]
+  (if-not (:engine-up m)
+    [(assoc m :echo "commands are still loading")
+     (if origin [(perform-reply (first origin) (second origin) {:error "commands are still loading"})] [])]
     (let [n (inc (:next-id m))]
       [(-> m (assoc :next-id n) (assoc-in [:pending n] origin) (assoc-in [:invoked n] id))
-       [[:sidecar {:op :commands/invoke :id n :command id :args (or args {}) :ctx (context m)}]]])))
+       [[:engine {:op :commands/invoke :id n :command id :args (or args {}) :ctx (context m)}]]])))
 
 (defn select-tab-now
   "For ACTION mx.tab.select_N, the view shows tab N at once (the last for 9
@@ -361,8 +361,8 @@
               [m (conj (vec (remove #{[:reload]} outs)) (assoc answer 4 [:reload-after]))]
               [m (cond-> outs answer (conj answer))])))))))
 
-(defn sidecar
-  "One message from the sidecar."
+(defn engine
+  "One message from the engine."
   [m msg]
   (case (:op msg)
     :ready (hello m)
@@ -377,10 +377,6 @@
     :effects (apply-effects m (:effects msg))
     :log [(assoc m :echo (str (:text msg))) []]
     [m []]))
-
-(defn sidecar-down [m]
-  [(assoc m :sidecar-up false :pending {} :echo "sidecar restarted; commands that were running failed")
-   (vec (for [[_ o] (:pending m) :when o] (perform-reply (first o) (second o) {:error "sidecar restarted"})))])
 
 ;; ---- effects ----
 

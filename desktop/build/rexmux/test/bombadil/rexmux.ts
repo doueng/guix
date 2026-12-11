@@ -18,7 +18,7 @@ type View = {
   markedBlocked: boolean;
   focus: string | null;
   blocked: number;
-  sidecarDown: boolean;
+  commandsLoading: boolean;
   last: string;
   mx: boolean;
   minibuffer: boolean;
@@ -68,7 +68,7 @@ const view = extract((s): View => {
     markedBlocked: marked.length > 0 && / ! /.test(marked[0][2]),
     focus: fm && fm[1] !== "-" ? fm[1] : null,
     blocked: bm ? parseInt(bm[1], 10) : 0,
-    sidecarDown: /sidecar down/.test(status),
+    commandsLoading: /commands loading/.test(status),
     last,
     mx: mb && /^M-x( |$)/.test(last),
     minibuffer: mb,
@@ -118,7 +118,7 @@ export const ctrlBIsNoPrefix = always(
 export const blockedAgentStaysCounted = always(
   now(() => v().blocked > 0).implies(next(() => v().blocked > 0 || v().minibuffer || v().focus === null)));
 
-export const sidecarStaysUp = always(() => !v().sidecarDown);
+export const commandsStayLoaded = always(() => !v().commandsLoading);
 
 const key = (k: string) => ({ TypeText: { Regexp: k.replace(/[.\[\]()?*+|^$\\]/g, (c) => "\\" + c) } });
 const SAFE_MX = ["panes: next", "tabs: next", "panes: zoom", "agents: focus the next blocked", "panes: focus left"];

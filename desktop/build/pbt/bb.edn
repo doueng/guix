@@ -1,5 +1,5 @@
 {:paths ["src" "test" "../brygga/src" "../brygga/test"
-         "../rexmux/sidecar" "../quint/src" "../roder/test"]
+         "../rexmux/src" "../quint/src" "../roder/test"]
  :tasks {list {:doc "The property suites in suites.edn."
                :requires ([pbt.harness :as h])
                :task (h/-main "list")}

@@ -64,7 +64,7 @@
    (emit! "varv terminal" "/quit" "quit" "main.clj" ln))))
 (def leader-contexts
   {:desktop ["Cmd+Space" "keyleader through segel"]
-   :rex ["Alt+Space" "the brygga sidecar reads leader.edn at start"]
+   :rex ["Alt+Space" "brygga's command engine reads leader.edn at start"]
    :idea ["Space" "IntelliJ actions the palette offers"]})
 
 (defn leader-action [context b]

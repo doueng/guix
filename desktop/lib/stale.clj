@@ -44,7 +44,7 @@
    {:id "rex-server" :label "Rex server" :argv0 #"^rex$" :arg #"^server$" :no-arg other-rex-server-arg :profile-bin "rex"
     :fix {:cmd "rex-restart" :manual rex-restart-manual}}
    {:id "brygga" :label "brygga client" :arg #"build/brygga/bb\.edn$"
-    :sources ["desktop/build/brygga/src/**" "desktop/build/brygga/bb.edn" "desktop/build/rexmux/sidecar/**"
+    :sources ["desktop/build/brygga/src/**" "desktop/build/brygga/bb.edn" "desktop/build/rexmux/src/**"
               "desktop/lib/mux.clj" "desktop/configs/brygga/config.edn"]
     :fix {:cmd "rex -C brygga do mx.client.reload" :run [:rex-client-reload]}}
    ;; After the hub, so a refresh that reloads both has the new hub hand over.

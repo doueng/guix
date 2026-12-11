@@ -1,5 +1,5 @@
-{:paths ["sidecar" "test" "verify" "../quint/src"]
- :tasks {test {:doc "Unit and property tests of the sidecar: protocol, schema, registry, agents (fast; make lint runs it)."
+{:paths ["src" "test" "verify" "../quint/src"]
+ :tasks {test {:doc "Unit and property tests of brygga's command engine: protocol, schema, registry, agents (fast; make lint runs it)."
                :requires ([rexmux.test-runner])
                :task (rexmux.test-runner/-main)}
          test:live {:doc "The engine, in-process as brygga runs it, against a throwaway Rex server on a private socket (make verify)."

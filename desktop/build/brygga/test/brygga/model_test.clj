@@ -137,15 +137,15 @@
 
 (deftest a-segel-key-runs-a-command-by-its-action-name-with-no-one-to-answer
   ;; segel's keys reach the hub as a D frame, with no Rex call to answer (T421).
-  (let [m (assoc (m/new-model [{:label "t"}]) :sidecar-up true
+  (let [m (assoc (m/new-model [{:label "t"}]) :engine-up true
                  :catalogue [{:id "tab/select-2" :action "mx.tab.select_2"}])
         [m2 outs] (m/perform-action m "mx.tab.select_2" {} nil)]
-    (is (= [:sidecar] (mapv first outs)))
+    (is (= [:engine] (mapv first outs)))
     (is (= "tab/select-2" (:command (second (first outs)))))
     (is (nil? (get-in m2 [:pending (:id (second (first outs)))])) "nothing waits to be answered"))
   (testing "a tab select shows that tab at once, before Rex's view says so"
     (let [v {:session "s" :active "w1" :windows [{:id "w1" :focused "b1"} {:id "w2" :focused "b3"}]}
-          m (assoc-in (assoc (m/new-model [{:label "t"}]) :sidecar-up true
+          m (assoc-in (assoc (m/new-model [{:label "t"}]) :engine-up true
                              :catalogue [{:id "tab/select-2" :action "mx.tab.select_2"}
                                          {:id "tab/select-9" :action "mx.tab.select_9"}])
                       [:servers 0 :view] v)]
@@ -157,13 +157,13 @@
 
 (deftest a-reload-asked-through-rex-answers-before-it-reloads
   (let [model (assoc (m/new-model [{:label "t"}]) :pending {1 [0 "7"]} :invoked {1 "client/reload"})
-        [_ outs] (m/sidecar model {:op :reply :id 1 :effects [[:client/reload {}]]})
+        [_ outs] (m/engine model {:op :reply :id 1 :effects [[:client/reload {}]]})
         [_ _ method payload tag] (last outs)]
     (is (not-any? #{[:reload]} outs) "an exec now would drop the answer")
     (is (= ["client.reply" "7" [:reload-after]] [method (:call_id payload) tag]))
     (is (= [[:reload]] (second (m/rex-response model tag {:ok {}}))) "Rex has the answer: reload")
     (is (= [[:reload]] (second (m/rex-response model tag {:error "gone"}))) "or refused it: reload all the same"))
-  (let [[_ outs] (m/sidecar (m/new-model [{:label "t"}]) {:op :effects :effects [[:client/reload {}]]})]
+  (let [[_ outs] (m/engine (m/new-model [{:label "t"}]) {:op :effects :effects [[:client/reload {}]]})]
     (is (= [[:reload]] outs) "M-x Client: reload has no caller to answer")))
 
 (deftest resizing-moves-the-nearest-border-of-the-right-kind
@@ -192,7 +192,7 @@
       (is (nil? (:hints h3)) "Escape leaves tiny fingers"))))
 
 (defn- with-bindings [model]
-  (assoc model :sidecar-up true
+  (assoc model :engine-up true
          :catalogue [{:id "tab/new" :title "Tabs: new" :action "mx.tab.new" :enabled true}
                      {:id "pane/split-right" :title "Panes: split right" :action "mx.pane.split_right" :enabled true}]
          :bindings [[["alt+space" "t" "n"] "mx.tab.new"] [["alt+space" "w" "v"] "mx.pane.split_right"]]))
@@ -204,7 +204,7 @@
     (is (= ["alt+space"] (:prefix w)))
     (is (= [["t n" "Tabs: new"] ["w v" "Panes: split right"]] (m/continuations w)) "which-key lists what may follow")
     (let [[done [[kind msg]]] (reduce (fn [[mm _] k] (m/key mm (keys/parse k))) [w nil] ["w" "v"])]
-      (is (= :sidecar kind))
+      (is (= :engine kind))
       (is (= [:commands/invoke "pane/split-right"] ((juxt :op :command) msg)))
       (is (empty? (:prefix done))))
     (let [[u outs] (m/key w (keys/parse "q"))]

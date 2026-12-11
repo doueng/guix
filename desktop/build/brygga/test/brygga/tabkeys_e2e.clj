@@ -4,7 +4,7 @@
   desktop/build/roder/e2e.bb does), which make it Ctrl+N, and what roder
   would emit is typed with wtype into the focused Rex window on the hidden
   test display (T200), against a throwaway Rex server with four tabs. The
-  sidecar's tab/select-N takes Ctrl+N. Checked in the one-window mode, a
+  engine's tab/select-N takes Ctrl+N. Checked in the one-window mode, a
   Ghostty running bb attach, and in the windows mode, the hub with brygga-panes
   drawing a window per pane, where the tab's window must take the focus too.
   There, Super+Return (desktop/bin/mux-tab 1) from another app must go back

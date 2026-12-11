@@ -7,7 +7,7 @@
             [clojure.test :as t :refer [deftest is]]
             [rexmux.proto :as proto]
             [rexmux.rex :as rex]
-            [rexmux.sidecar :as engine]
+            [rexmux.engine :as engine]
             [rexmux.testserver :as ts]))
 
 (def ^:dynamic *srv* nil)

@@ -4,7 +4,7 @@
             [clojure.string :as str]))
 (load-file "desktop/bin/palette")
 (require '[picker])
-(cp/add-classpath "desktop/build/rexmux/sidecar")
+(cp/add-classpath "desktop/build/rexmux/src")
 (require '[rexmux.registry :as reg])
 
 ;; This checkout's tables, not the ones linked into ~/.config.
@@ -53,7 +53,7 @@
               rex)
         "old Cmd+Space sequences show their keys and are typed as shortcuts")))
 
-(deftest rex-rows-name-the-actions-the-sidecar-declares
+(deftest rex-rows-name-the-actions-the-engine-declares
   (let [declared (into {} (for [c (reg/leader-commands grammar ["alt+space"]) :when (not= :leader/palette (:id c))]
                             [(first (:keys c)) (reg/action-name (:id c))]))]
     (is (seq declared))

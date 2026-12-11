@@ -11,7 +11,7 @@
 | Write to varv's Router from anywhere | Cmd+I opens a Tern popup; C-n or Return in Normal sends, Escape keeps the draft | segel's bindings, `desktop/bin/varv-popup`, Tern's popup view |
 | Show varv's Router what you see | Cmd+Shift+I: drag a region or click a window, then write in the Cmd+I popup, which shows the shot; Escape deletes it. Cmd+/ a W takes the focused window, a S the screen | `desktop/configs/segel/init.clj`, `desktop/bin/varv-popup --shot`, Tern's popup view |
 | Desktop discovery | Cmd+/ | `desktop/bin/keyguide` and `bindings.edn` |
-| Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, the brygga sidecar, segel's leader trees |
+| Leader sequences | Space, Cmd+Space or Alt+Space | `leader.edn`, `desktop/bin/keyleader`, brygga's command engine, segel's leader trees |
 | Window focus | Ctrl+Alt+h/j/k/l | segel's bindings |
 | Window hints | Cmd+F | segel's window hints; `desktop/bin/winhint` adds Rex, Tern and varv targets |
 | Move windows | Ctrl+Alt+Shift+h/j/k/l | segel's bindings |
@@ -130,7 +130,7 @@ One segel palette at the bottom of the screen chooses commands in every applicat
 | Where | Key | What it lists | How the choice runs |
 | --- | --- | --- | --- |
 | Any window | Cmd+Space | The focused program's commands, then the Rex window's and the desktop's | Where it came from |
-| Rex window | Alt+Space Space | M-x: leader actions and every other command | the brygga sidecar |
+| Rex window | Alt+Space Space | M-x: leader actions and every other command | brygga's command engine |
 
 `desktop/bin/palette` builds the list for the focused window and asks segel to show it. It decides from the focused window. In the Rex window it reads the focused pane's foreground program from Rex. A jjui pane gets jjui's commands from `palette.edn`, inserted with `rex send`. Chrome gets Vimium and Chrome shortcuts and IntelliJ gets `:action` calls, typed once segel releases the keyboard. Those two lists live in `palette.edn`; IntelliJ also gets `leader.edn`'s `:idea` actions. Plain Ghostty windows share one process, so they get the desktop palette.
 `picker` in `desktop/lib` is the client. It sends `{:op :request :name :palette :args {:prompt :entries}}` on segel's socket, and segel replies with the chosen entry's `:value`. Choices are remembered under `~/.local/state/palette/`.
@@ -209,7 +209,7 @@ Cmd+n still sends a varv composer message. This existing local override is not a
 
 ## Maintenance
 
-`leader.edn` owns the leader sequences; `keyleader` and the brygga sidecar read it.
+`leader.edn` owns the leader sequences; `keyleader` and brygga's command engine read it.
 Window actions are data such as `["focus" {:direction "left"}]`, and `desktop/lib/segel_ipc.clj` runs them in segel.
 `bindings.edn` owns the Cmd+/ guide entries.
 Application-specific keymaps remain native configuration. Guide entries do not claim to be an exhaustive inventory.

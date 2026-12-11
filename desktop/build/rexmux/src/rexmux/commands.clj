@@ -1,11 +1,11 @@
 (ns rexmux.commands
   "Local commands: agents, sessions, servers, layers and help. Each :run gets
-  the context the window sent plus what the sidecar knows, under :world:
+  the context the window sent plus what the engine knows, under :world:
   {:agents agents-state :servers [..] :server label :registry reg :rex fns}.
   :rex holds the read-only calls a command may make itself, so tests can
   replace them. A program to start is the effect [:spawn {:server :argv :env}],
   and a jj workspace to make [:workspace/create {:cwd :name :command
-  :session}], which sidecar/perform! does; the workspace's result comes back
+  :session}], which engine/perform! does; the workspace's result comes back
   to workspace-window."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
@@ -308,7 +308,7 @@ Router sees it as [routed to T12 W3 from rex]."
                [[:ui/doc {:title command :text text}]]
                [[:ui/message (str "No command " command)]])))}
    {:id :mx/reload :title "Help: reload commands and keys" :category "help" :source :local
-    :run (fn [_ _] [[:sidecar/reload {}]])}])
+    :run (fn [_ _] [[:engine/reload {}]])}])
 
 (def resize-commands
   "Alt+Space w H J K L move the focused pane's border, five cells at a time."

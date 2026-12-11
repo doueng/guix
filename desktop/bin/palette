@@ -11,7 +11,7 @@
             [clojure.string :as str]))
 
 (load-file (str (fs/parent (fs/real-path *file*)) "/keyleader"))
-(cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "rexmux" "sidecar")))
+(cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "rexmux" "src")))
 (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
 (require '[picker]
          '[segel-ipc :as segel]
@@ -64,7 +64,7 @@
      :program (when fg (program-of [fg]))}))
 
 (defn rex-action
-  "The action brygga's sidecar declares for the leader.edn binding at KEYS
+  "The action brygga's command engine declares for the leader.edn binding at KEYS
   (rexmux.registry/leader-commands)."
   [keys]
   (rexmux/action-name (rexmux/leader-id keys)))

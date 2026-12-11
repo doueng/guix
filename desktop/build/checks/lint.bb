@@ -129,7 +129,7 @@
 
 (defn brygga-file? [f]
   (or (#{"desktop/bin/brygga" "desktop/bin/mux-terminal" "desktop/bin/mux-tab" "desktop/lib/mux.clj"} f)
-      (and (str/starts-with? f "desktop/build/rexmux/sidecar/") (str/ends-with? f ".clj"))
+      (and (str/starts-with? f "desktop/build/rexmux/src/") (str/ends-with? f ".clj"))
       (and (str/starts-with? f "desktop/build/brygga/") (re-find #"\.(clj|edn)$" f))))
 
 (defn brygga-problems []
@@ -157,7 +157,7 @@
 
 (defn keybindings-file? [f]
   (or (#{"desktop/bin/keyleader" "desktop/bin/palette" "desktop/bin/keyguide" "desktop/lib/picker.clj" "desktop/lib/segel_ipc.clj"} f)
-      (re-find #"^desktop/(configs/keybindings|build/keybindings|build/rexmux/sidecar)/" f)))
+      (re-find #"^desktop/(configs/keybindings|build/keybindings|build/rexmux/src)/" f)))
 
 (defn keybindings-problems
   "The Cmd+Space launcher and Alt+Space tests (T208): the leader grammar, the

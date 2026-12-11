@@ -1,6 +1,6 @@
 (ns rexmux.proto
   "The messages between brygga (the client) and its command engine
-  (rexmux.sidecar), passed in-process. Every message has :op and :seq.
+  (rexmux.engine), passed in-process. Every message has :op and :seq.
   Each direction numbers its messages 1, 2, 3, ... The receiver delivers a
   message only when its :seq is the next one expected, drops a repeat, and
   reports a gap, so nothing is lost or delivered twice without notice. A

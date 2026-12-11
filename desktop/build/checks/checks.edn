@@ -185,7 +185,7 @@
    :paths ["desktop/build/brygga/**" "desktop/bin/brygga" "desktop/configs/brygga/**"
            "modules/engstrand/packages/ghostty.scm" "modules/engstrand/features/terminal-mux.scm"
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj"
-           "desktop/build/rexmux/sidecar/**" "desktop/lib/obs/span.clj"]
+           "desktop/build/rexmux/src/**" "desktop/lib/obs/span.clj"]
    :checks ["make lint" "cd desktop/build/brygga && snabb test" "cd desktop/build/brygga && snabb gfx-check" "cd desktop/build/brygga && snabb verify:tabbar" "cd desktop/build/rexmux && snabb test"
             "cd desktop/build/brygga && snabb verify:quint" "cd desktop/build/brygga && snabb verify:reconnect"]
    :slow ["cd desktop/build/brygga && snabb verify" "cd desktop/build/brygga && snabb verify:chrome"

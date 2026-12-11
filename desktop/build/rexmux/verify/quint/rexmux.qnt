@@ -1,6 +1,7 @@
 // -*- mode: quint; -*-
 // The concurrent core of rexmux (T207): the window, its bb sidecar, and the
-// Rex server.
+// Rex server. The sidecar was a process of its own then; it is now
+// rexmux.engine, which brygga runs in-process (see below).
 //
 // Link. The window and the sidecar talk over two FIFO pipes. Each side
 // numbers its messages from 1; a receiver delivers the next number only. The
@@ -29,9 +30,9 @@
 // try again, must attach once the server answers, and must leave no socket
 // open but its live one.
 //
-// brygga (desktop/build/brygga) runs the same sidecar in-process:
+// brygga (desktop/build/brygga) runs the same code, rexmux.engine, in-process:
 // its two pipes are a single-thread executor and the client's event queue,
-// both FIFO, and a sidecar exception answers the request with an error, so it
+// both FIFO, and an engine exception answers the request with an error, so it
 // is this model without crash and restart, and the rules below hold for it
 // too.
 //

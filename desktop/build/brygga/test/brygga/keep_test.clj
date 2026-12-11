@@ -136,7 +136,7 @@
                   (with-view ["block:1"]))
         kept? (fn [outs] (let [bs (mapcat #(shell-blocks (nth % 3)) (filter #(= :rex (first %)) outs))]
                            (and (seq bs) (every? #(= {:on_completion false} (get-in % [:options :exit])) bs))))]
-    (testing "the startup session, a project session, an M-x split and a new tab from the sidecar"
+    (testing "the startup session, a project session, an M-x split and a new tab from the engine"
       (is (kept? (second (m/rex-response (assoc-in model [:servers 0 :view] nil) [:sessions 0] {:ok {:sessions []}}))))
       (is (kept? (second (m/rex-response model [:project 0 "demo" "/tmp"] {:ok {:sessions []}}))))
       (is (kept? (second (m/apply-effect model [:rex/call "session.new_split"

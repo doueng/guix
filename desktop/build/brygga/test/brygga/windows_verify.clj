@@ -189,7 +189,7 @@
 
 (defn- login-race-phase!
   "T259: at login the hub started while the Rex server was still coming up;
-  its sidecar's rex api list failed, and from then on every rex -C brygga
+  its engine's rex api list failed, and from then on every rex -C brygga
   do (Cmd+Return, Cmd+E, Alt+Space) answered no action. A hub whose rex api
   list fails until a flag file exists must still perform mx.tab.select_N, and
   pick up Rex's own commands once Rex answers."

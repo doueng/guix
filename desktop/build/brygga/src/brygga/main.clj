@@ -5,10 +5,10 @@
   bar, the panes of the active tab with their titles, the status line and
   the overlays. brygga-render (csrc/brygga-render.c, libghostty-vt) composes the
   panes; this process owns the Rex connection, keys, the model (brygga.model)
-  and the sidecar (rexmux.sidecar, run in-process).
+  and the engine (rexmux.engine, run in-process).
 
   One thread runs every state change, from a queue: keys, Rex responses and
-  events, sidecar messages, renderer lines. Pane bytes go straight from each
+  events, engine messages, renderer lines. Pane bytes go straight from each
   stream's reader to the renderer and never wait on it."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -25,7 +25,7 @@
             [brygga.ws :as ws]
             [rex-snapshot]
             [rexmux.proto :as proto]
-            [rexmux.sidecar :as sidecar])
+            [rexmux.engine :as engine])
   (:import [java.util.concurrent LinkedBlockingQueue]))
 
 ;; ---- configuration ----
@@ -44,7 +44,7 @@
     (if (or (str/includes? sh "/") (= sh "none")) sh (or (some-> (fs/which sh) str) sh))))
 
 (defn load-config [path]
-  (let [c (sidecar/read-config path)]
+  (let [c (engine/read-config path)]
     (cond-> c
       (get-in c [:startup :cwd]) (update-in [:startup :cwd] expand-home)
       true (assoc :shell (shell-path (or (not-empty (System/getenv "BRYGGA_SHELL")) (:shell c)))))))
@@ -254,10 +254,10 @@
         app (atom {:m (model/new-model servers {:startup (:startup cfg) :shell (:shell cfg) :prefer-session session
                                                  :env (into {} (keep (fn [k] (when-let [v (System/getenv k)] [k v]))) ["REX_SERVER" "HOME"])})
                    :conns {} :tags {} :streams {} :sizes {} :wh [80 24] :text-reqs {} :next-req 0
-                   :last-draw nil :title nil :sidecar (sidecar/initial-state cfg) :tx proto/sender})
+                   :last-draw nil :title nil :engine (engine/initial-state cfg) :tx proto/sender})
         log (fn [& xs] (when-let [f (System/getenv "BRYGGA_LOG")] (spit f (str (str/join " " xs) "\n") :append true)))
-        ;; Its stderr is this terminal, so the sidecar logs to BRYGGA_LOG.
-        sc-io (assoc (sidecar/make-io cfg "brygga") :log #(log "sidecar" %))
+        ;; Its stderr is this terminal, so the engine logs to BRYGGA_LOG.
+        engine-io (assoc (engine/make-io cfg "brygga") :log #(log "engine" %))
         sc-exec (java.util.concurrent.Executors/newSingleThreadExecutor)]
     (latency/start!)
     ;; Renderer lines: size, pane readiness and modes, text replies.
@@ -286,20 +286,20 @@
                 (doseq [e evs] (put! e))
                 ;; An unfinished escape sequence waits for the rest briefly.
                 (recur more)))))))
-    (letfn [(sidecar-send! [msg]
+    (letfn [(engine-send! [msg]
               (let [[tx m] (proto/stamp (:tx @app) msg)]
                 (swap! app assoc :tx tx)
                 (.submit sc-exec ^Runnable
                          (fn []
                            (try
-                             (let [[s msgs] (sidecar/settle! sc-io (:sidecar @app) #(sidecar/handle % sc-io m))]
-                               (swap! app assoc :sidecar s)
-                               (doseq [o msgs] (put! [:sidecar o])))
+                             (let [[s msgs] (engine/settle! engine-io (:engine @app) #(engine/handle % engine-io m))]
+                               (swap! app assoc :engine s)
+                               (doseq [o msgs] (put! [:engine o])))
                              (catch Throwable e
-                               (log "sidecar" (ex-message e))
-                               (put! [:sidecar {:op :log :text (str "sidecar: " (ex-message e))}])
+                               (log "engine" (ex-message e))
+                               (put! [:engine {:op :log :text (str "engine: " (ex-message e))}])
                                ;; A request still ends with one answer (rexmux.qnt's link rule).
-                               (when (:id m) (put! [:sidecar {:op :reply :id (:id m) :error (str "sidecar: " (ex-message e))}]))))))))
+                               (when (:id m) (put! [:engine {:op :reply :id (:id m) :error (str "engine: " (ex-message e))}]))))))))
             (rex-send! [srv method payload tag]
               (if-let [c (get-in @app [:conns srv])]
                 (try (let [id ((:send! c) method payload)]
@@ -315,7 +315,7 @@
               (doseq [[kind & xs :as o] outs]
                 (when-not (= "client.keymap" (nth o 2 nil)) (log "out" (pr-str o)))
                 (case kind
-                  :sidecar (sidecar-send! (first xs))
+                  :engine (engine-send! (first xs))
                   :rex (apply rex-send! xs)
                   :open-stream (let [[srv block ticket] xs
                                      sock (rex/socket-path (get-in @app [:m :servers srv :address]))]
@@ -391,7 +391,7 @@
                   :after (let [[ms ev] xs] (future (Thread/sleep ms) (put! ev)))
                   nil)))
             (follow-events! [srv]
-              ;; Agents' status from OSC 7501, as the rexmux sidecar follows
+              ;; Agents' status from OSC 7501, as the rexmux engine follows
               ;; it: every event of the server, on a control connection of its
               ;; own, so the model's connection keeps only its session's events
               ;; and no other client's perform requests; a connection costs far
@@ -402,10 +402,10 @@
                   (let [deliver! (fn [ev]
                                    (.submit sc-exec ^Runnable
                                             (fn [] (try (let [ev {:op :rex/event :event ev :server (get-in @app [:m :servers srv :label])}
-                                                              [s msgs] (sidecar/settle! sc-io (:sidecar @app) #(sidecar/deliver % sc-io ev))]
-                                                          (swap! app assoc :sidecar s)
-                                                          (doseq [o msgs] (put! [:sidecar o])))
-                                                        (catch Throwable e (log "sidecar event" (ex-message e)))))))
+                                                              [s msgs] (engine/settle! engine-io (:engine @app) #(engine/deliver % engine-io ev))]
+                                                          (swap! app assoc :engine s)
+                                                          (doseq [o msgs] (put! [:engine o])))
+                                                        (catch Throwable e (log "engine event" (ex-message e)))))))
                         c (rex/connect! (rex/socket-path (get-in @app [:m :servers srv :address])) (str client-label "-events")
                                         (fn [[k payload]] (when (= :event k) (deliver! payload))))]
                     ((:send! c) "session.attach_all" {:event_scope "all"})
@@ -482,7 +482,7 @@
                          :event (when live? (step! model/rex-event srv (first more)))
                          :closed (do (log "lost" srv gen (first more))
                                      (step! model/closed srv gen (first more)))))
-                :sidecar (step! model/sidecar (first xs))
+                :engine (step! model/engine (first xs))
                 ;; Its window closed: this window sizes the pane again.
                 :popped-closed (swap! app #(-> % (update :popped disj (first xs)) (update :sizes dissoc (first xs))))
                 :stream-msg (let [[block msg] xs]
@@ -535,8 +535,8 @@
                 nil))]
       (doseq [i (range (count servers))]
         (put! [:connect i]))
-      ;; The sidecar says ready; the model answers hello.
-      (put! [:sidecar {:op :ready}])
+      ;; The engine says ready; the model answers hello.
+      (put! [:engine {:op :ready}])
       (loop []
         (let [ev (.take q)]
           (if (= :quit (first ev))

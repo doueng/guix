@@ -161,7 +161,7 @@
           s (str " " (when (> (count (:servers m)) 1) (str (:label (model/server m)) " │ "))
                  (or (some->> focused (model/pane-title m)) "-")
                  " │ agents " (count rows) " │ blocked " nb " │ attention " (count (:attention m))
-                 (when-not (:sidecar-up m) " │ sidecar down")
+                 (when-not (:engine-up m) " │ commands loading")
                  (let [s (model/server m)]
                    (cond (= :up (:conn s)) nil
                          (or (:lost s) (= :down (:conn s))) (str " │ " (:label s) " not connected, reconnecting")

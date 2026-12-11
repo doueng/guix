@@ -29,7 +29,7 @@
                                                    "process" {:foreground {:name "fish" :argv0 "-fish" :pid 10 :cwd "/home/u"} :home "/home/u"}
                                                    "title" {:title "~" :owner {:pid 10 :name "fish"}}
                                                    "pwd" {})})))
-            (-> mm (assoc :sidecar-up true) (assoc-in [:servers 0 :conn] :up))
+            (-> mm (assoc :engine-up true) (assoc-in [:servers 0 :conn] :up))
             (filter #(= :proc (first (nth % 4 nil))) outs))))
 
 (defn- event [mm block name payload]

@@ -1,4 +1,4 @@
-(ns rexmux.sidecar
+(ns rexmux.engine
   "brygga's command engine, a library both brygga modes run in-process on
   their own thread: the command registry, the keymap layer, the agents'
   status and every command's logic. brygga (the window) owns panes, keys and
@@ -106,15 +106,15 @@
 
 (defn- run-command
   "{:reply :reload? :spawns} for an invoke: the reply carries the effects for
-  the window; a :sidecar/reload and the local ops (programs to start, a
-  workspace to make) are the sidecar's. A workspace's invoke is answered
+  the window; a :engine/reload and the local ops (programs to start, a
+  workspace to make) are the engine's. A workspace's invoke is answered
   when its result comes back (:workspace/created), so :reply is nil then."
   [state io {:keys [id command args ctx]}]
   (let [ctx (or ctx (:ctx state))
         cid (if (keyword? command) command (keyword (str/replace (str command) #"^:" "")))
         res (reg/invoke (:registry state) (assoc ctx :world (world state io)) cid args)
-        own? #(#{:sidecar/reload :spawn :workspace/create} (first %))
-        reload? (some #(= :sidecar/reload (first %)) (:effects res))
+        own? #(#{:engine/reload :spawn :workspace/create} (first %))
+        reload? (some #(= :engine/reload (first %)) (:effects res))
         ops (vec (for [[kind spec] (:effects res) :when (#{:spawn :workspace/create} kind)] (assoc spec :op kind :for id)))
         res (cond-> res (some own? (:effects res)) (update :effects (fn [es] (vec (remove own? es)))))]
     {:reply (when-not (some #(= :workspace/create (:op %)) ops) (merge {:op :reply :id id} res))
@@ -221,7 +221,7 @@
       :duplicate [state []]
       :invalid (emit state [{:op :log :level :warn :text (str "message without :seq: " (:op msg))}])
       (let [[s gap] (if (map? verdict)
-                      (emit state [{:op :log :level :warn :text (str "sidecar missed messages " (:gap verdict))}])
+                      (emit state [{:op :log :level :warn :text (str "engine missed messages " (:gap verdict))}])
                       [state []])
             [s msgs] (deliver s io msg)]
         [s (into gap msgs)]))))
@@ -229,7 +229,7 @@
 ;; ---- I/O ----
 
 (defn spawn-env
-  "The environment a command the sidecar spawns gets on top of its own: ENV,
+  "The environment a command the engine spawns gets on top of its own: ENV,
   REX_SERVER when ADDRESS is set, and desktop/bin last on PATH. The window
   inherits the compositor's PATH, which lacks ~/.local/bin, so a bare keyleader or
   varv was not found and Ctrl+L showed an error instead of clearing (T207).
@@ -249,7 +249,7 @@
 
 (defn spawn-spec
   "The argv and env a {:server :argv :env} spawn runs with, given the servers
-  of CONFIG and the sidecar's own PATH: spawn-env's environment, REX_SERVER
+  of CONFIG and the engine's own PATH: spawn-env's environment, REX_SERVER
   of the named server (else the first), and the program found on the
   child's PATH."
   [config {:keys [server argv env]} path]
@@ -307,7 +307,7 @@
   notifications as APP, and programs started as spawn-spec says."
   [config app]
   {:load-help rex/help
-   :log (fn [text] (binding [*out* *err*] (println (str app " sidecar: " text))))
+   :log (fn [text] (binding [*out* *err*] (println (str app " engine: " text))))
    :notify (fn [summary body]
              (babashka.process/process ["notify-send" (str "--app-name=" app) summary body]
                                        {:out :discard :err :discard}))

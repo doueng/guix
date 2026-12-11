@@ -14,7 +14,7 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   shows for tabs, panes and sessions in place of Rex IDs (`names.clj`, from
   Rex's process, title and pwd of each block and their `*_changed` events),
   tiny fingers (`hints.clj`) and the wiring (`main.clj`).
-- **Sidecar**: `desktop/build/rexmux/sidecar/rexmux/`, run in-process. It holds the command
+- **Command engine**: `rexmux.engine` in `desktop/build/rexmux/src/rexmux/`, run in-process. It holds the command
   registry, M-x generated from Rex's API, the leader.edn keymap, agent status
   from OSC 7501, notifications, and varv routing (`varv say --from rex`).
 - **brygga-render** (C, `csrc/brygga-render.c`): one libghostty-vt terminal per Rex
@@ -42,7 +42,7 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
 - **Windows mode** (T225, `src/brygga/windows.clj`): every pane is a Ghostty
   window of class `dev.engstrand.RexPane`, all in one Ghostty process, and
   segel lays them out; the tabs are one segel tab bar. One bb hub holds the Rex
-  connections and the sidecar; each window runs `brygga-render --relay`, a
+  connections and the command engine; each window runs `brygga-render --relay`, a
   0.7 MB pipe. Alt+Space is segel's Rex leader tree, whose keys run
   `rex -C brygga do`; M-x and prompts open in segel's palette, tiny fingers (Cmd+Y) label the tokens over the
   pane's cells (`snabb verify:hints` checks it on the hidden display),
@@ -168,5 +168,5 @@ reaches the client, and keeps copy, paste and font size.
   on the hidden display; `snabb desktop/build/home/rex-skal-test.bb` checks the
   fallbacks.
 - `make verify ONLY=rexmux` model-checks the stream, link and agent rules this client
-  shares with rexmux. The sidecar runs in-process here, so the model's Crash
-  and Restart never happen, and a sidecar exception still answers its request.
+  shares with rexmux. The engine runs in-process here, so the model's sidecar
+  Crash and Restart never happen, and an engine exception still answers its request.

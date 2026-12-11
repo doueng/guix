@@ -1,6 +1,6 @@
 ;; The brygga Rex client (desktop/build/brygga). make refresh links
 ;; this file to ~/.config/brygga/config.edn; the client reads it at start,
-;; the sidecar on M-x Help: reload.
+;; its command engine again on M-x Help: reload.
 {;; Rex servers, the first shown at start. A nil address is the local server,
  ;; which the client starts when it is not running.
  :servers [{:label "local" :address nil}]

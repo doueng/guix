@@ -39,7 +39,7 @@
     (str/trimr (String. cells))))
 
 (deftest the-tab-bar-titles-and-status-line-are-where-the-specs-look
-  (let [model (-> (m/new-model [{:label "local"}]) (assoc-in [:servers 0 :view] view) (assoc :sidecar-up true))
+  (let [model (-> (m/new-model [{:label "local"}]) (assoc-in [:servers 0 :view] view) (assoc :engine-up true))
         {:keys [spans layout cursor]} (s/render model 100 30 {})]
     (is (str/includes? (row-text spans 0 100) "[1 shell]"))
     (is (str/includes? (row-text spans 0 100) "2 pi"))
@@ -52,7 +52,7 @@
   (let [fl {:block "block:ffffff" :rect [0.25 0.2 0.5 0.6] :floating true}
         model (-> (m/new-model [{:label "local"}])
                   (assoc-in [:servers 0 :view] (update-in view [:windows 0 :tiles] conj fl))
-                  (assoc :sidecar-up true))
+                  (assoc :engine-up true))
         {:keys [spans layout]} (s/render model 100 30 {})
         at (fn [row col] (get (row-text spans row 100) col \space))]
     ;; The float covers columns 25-74 and rows 6-21: title row 6, rule row 21.
@@ -83,7 +83,7 @@
   (let [long (apply str "漢字のタイトル e\u0301 ● " (repeat 8 "漢字のタイトル "))
         v (assoc view :windows [{:id "w1" :label "shell" :tiles []} {:id "w2" :label long :tiles []}
                                 {:id "w3" :label "pi" :tiles []}])
-        model (-> (m/new-model [{:label "local"}]) (assoc-in [:servers 0 :view] v) (assoc :sidecar-up true))
+        model (-> (m/new-model [{:label "local"}]) (assoc-in [:servers 0 :view] v) (assoc :engine-up true))
         tabs (->> (:spans (s/render model 100 30 {})) (filter #(zero? (:row %))) (drop 2))]
     (is (= 3 (count tabs)))
     (is (every? true? (map (fn [a b] (= (:col b) (+ (:col a) (c/cells (:text a))))) tabs (rest tabs)))

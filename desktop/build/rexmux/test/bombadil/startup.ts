@@ -22,7 +22,7 @@ type View = {
   wasHints: number;
   key: string | null;
   allSeen: boolean;
-  sidecarDown: boolean;
+  commandsLoading: boolean;
 };
 
 // Tab 1 runs no program: rexmux shows its label, brygga its directory.
@@ -64,7 +64,7 @@ const view = extract((s): View => {
     wasHints: lastHints,
     key: typed(s.lastAction),
     allSeen,
-    sidecarDown: /sidecar down/.test(lines[n - 2] ?? ""),
+    commandsLoading: /commands loading/.test(lines[n - 2] ?? ""),
   };
   lastHints = hints;
   return v;
@@ -104,7 +104,7 @@ export const shiftLabelPastes = always(
 // Escape always leaves tiny fingers.
 export const escapeLeavesTinyFingers = always(() => !(v().wasHints > 0 && v().key === ESC) || v().hints === 0);
 
-export const sidecarStaysUp = always(() => !v().sidecarDown);
+export const commandsStayLoaded = always(() => !v().commandsLoading);
 
 // No tab shows a shell command the client typed to start fish or a program
 // in it (T210): restored tabs get them as Rex block commands instead.

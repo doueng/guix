@@ -5,7 +5,7 @@
   compositor and no chrome drawn by us.
 
   This bb process is the hub. It holds the Rex connections, the model
-  (brygga.model with :all-panes) and the sidecar, as the one-window client
+  (brygga.model with :all-panes) and the engine, as the one-window client
   does, and serves a Unix socket the windows' relays connect to. Each window
   runs brygga-render --relay SOCKET SLOT in one shared Ghostty process (class
   dev.engstrand.RexPane, started once with --initial-window=false).
@@ -43,7 +43,7 @@
             [brygga.slots :as slots]
             [brygga.ws :as ws]
             [rexmux.proto :as proto]
-            [rexmux.sidecar :as sidecar])
+            [rexmux.engine :as engine])
   (:import [java.io DataInputStream DataOutputStream]
            [java.net StandardProtocolFamily UnixDomainSocketAddress]
            [java.nio.channels Channels ServerSocketChannel]
@@ -344,7 +344,7 @@
         env (into {} (keep (fn [k] (when-let [v (System/getenv k)] [k v]))) ["REX_SERVER" "HOME"])
         app (atom {:m (model/new-model servers {:startup (:startup cfg) :shell (:shell cfg) :prefer-session session
                                                  :all-panes true :parked #{} :env env})
-                   :conns {} :tags {} :streams {} :sidecar (sidecar/initial-state cfg) :tx proto/sender
+                   :conns {} :tags {} :streams {} :engine (engine/initial-state cfg) :tx proto/sender
 ;; Slot numbers new to this run, apart from the windows an earlier hub left.
                    :slots (assoc (slots/new-state) :next (* 1000 (mod (quot (System/currentTimeMillis) 1000) 1000000)))
                    :relays {} :sizes {} :ready {} :titles {} :wins {} :placed nil
@@ -354,7 +354,7 @@
                    :raise? (= "1" (System/getenv "BRYGGA_FOCUS"))})
         ;; The hot paths read routes: block to its relay and reply filter, slot to block.
         routes (atom {:block {} :slot {}})
-        sc-io (assoc (sidecar/make-io cfg "brygga") :log #(log "sidecar" %))
+        engine-io (assoc (engine/make-io cfg "brygga") :log #(log "engine" %))
         sc-exec (java.util.concurrent.Executors/newSingleThreadExecutor)
         ;; A request is sent and its tag stored under this lock, which the
         ;; reply's handler takes too, so a quick reply cannot find no tag.
@@ -362,18 +362,18 @@
         ghostty (atom nil)
         server (atom nil)
         settle-at (+ (quot (System/nanoTime) 1000000) (or grace-ms 0))]
-    (letfn [(sidecar-send! [msg]
+    (letfn [(engine-send! [msg]
               (let [[tx m] (proto/stamp (:tx @app) msg)]
                 (swap! app assoc :tx tx)
                 (.submit sc-exec ^Runnable
                          (fn []
                            (try
-                             (let [[s msgs] (sidecar/settle! sc-io (:sidecar @app) #(sidecar/handle % sc-io m))]
-                               (swap! app assoc :sidecar s)
-                               (doseq [o msgs] (put! [:sidecar o])))
+                             (let [[s msgs] (engine/settle! engine-io (:engine @app) #(engine/handle % engine-io m))]
+                               (swap! app assoc :engine s)
+                               (doseq [o msgs] (put! [:engine o])))
                              (catch Throwable e
-                               (log "sidecar" (ex-message e))
-                               (when (:id m) (put! [:sidecar {:op :reply :id (:id m) :error (str "sidecar: " (ex-message e))}]))))))))
+                               (log "engine" (ex-message e))
+                               (when (:id m) (put! [:engine {:op :reply :id (:id m) :error (str "engine: " (ex-message e))}]))))))))
             (rex-send! [srv method payload tag]
               (when-let [c (get-in @app [:conns srv])]
                 (try (locking sends
@@ -386,10 +386,10 @@
                   (let [deliver! (fn [ev]
                                    (.submit sc-exec ^Runnable
                                             (fn [] (try (let [ev {:op :rex/event :event ev :server (get-in @app [:m :servers srv :label])}
-                                                              [s msgs] (sidecar/settle! sc-io (:sidecar @app) #(sidecar/deliver % sc-io ev))]
-                                                          (swap! app assoc :sidecar s)
-                                                          (doseq [o msgs] (put! [:sidecar o])))
-                                                        (catch Throwable e (log "sidecar event" (ex-message e)))))))
+                                                              [s msgs] (engine/settle! engine-io (:engine @app) #(engine/deliver % engine-io ev))]
+                                                          (swap! app assoc :engine s)
+                                                          (doseq [o msgs] (put! [:engine o])))
+                                                        (catch Throwable e (log "engine event" (ex-message e)))))))
                         c (rex/connect! (rex/socket-path (get-in @app [:m :servers srv :address])) (str label "-events")
                                         (fn [[k payload]] (when (= :event k) (deliver! payload))))]
                     ((:send! c) "session.attach_all" {:event_scope "all"})
@@ -655,7 +655,7 @@
               (doseq [[kind & xs :as o] outs]
                 (when-not (= "client.keymap" (nth o 2 nil)) (log "out" (pr-str o)))
                 (case kind
-                  :sidecar (sidecar-send! (first xs))
+                  :engine (engine-send! (first xs))
                   :rex (apply rex-send! xs)
                   :open-stream (let [[srv block ticket] xs]
                                  ;; Only at the window's size: else the resize's answer asks again.
@@ -816,7 +816,7 @@
                          :event (when live? (step! model/rex-event srv (first more)))
                          :closed (do (log "lost" srv gen (first more))
                                      (step! model/closed srv gen (first more)))))
-                :sidecar (step! model/sidecar (first xs))
+                :engine (step! model/engine (first xs))
                 :hello (let [[slot size c] xs]
                          (log "hello" slot size)
                          (swap! app #(-> % (assoc-in [:relays slot] c) (assoc-in [:sizes slot] size)
@@ -915,7 +915,7 @@
       (serve!)
       (place/events! wm #(put! [:wm-focus %]) #(put! [:wm-moved %]))
       (doseq [i (range (count servers))] (put! [:connect i]))
-      (put! [:sidecar {:op :ready}])
+      (put! [:engine {:op :ready}])
       (when grace-ms (future (Thread/sleep (+ 50 grace-ms)) (put! [:settled])))
       (loop []
         (let [ev (.take q)]
