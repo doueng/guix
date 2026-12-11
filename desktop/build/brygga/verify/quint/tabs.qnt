@@ -42,8 +42,10 @@ module tabs {
   var label: int -> str
   // Each id's panes, 0 for an id with no open tab.
   var panes: int -> int
-  // The open tabs, most recently focused first.
-  var recent: List[int]
+  // How recently each open tab had focus: 0 the focused one, 1 the one
+  // before, ...; MaxTabs for an id with no open tab. A rank per id, not a
+  // list, so Apalache's symbolic check stays quick.
+  var rank: int -> int
 
   // Indices up to MaxTabs, so Apalache sees a constant range.
   pure def idx(l: List[int]): Set[int] = 0.to(MaxTabs - 1).filter(i => i < l.length())
@@ -61,12 +63,17 @@ module tabs {
   pure def neighbour(l: List[int], x: int): int =
     val i = indexOf(l, x)
     if (i + 1 < l.length()) l[i + 1] else if (i > 0) l[i - 1] else 0
-  // The tab that gets focus when focused tab X closes, with history R.
-  pure def heir(l: List[int], r: List[int], x: int): int =
-    if (RecentHeir) (if (r.length() > 1) r[1] else 0) else neighbour(l, x)
-  // History R after a focus on X.
-  pure def touch(r: List[int], x: int): List[int] =
-    if (x == 0) r else prepend(x, removeAt(r, indexOf(r, x)))
+  // The open tab of rank K in R, or 0.
+  pure def ranked(r: int -> int, k: int): int = Ids.fold(0, (a, i) => if (r.get(i) == k) i else a)
+  // The tab that gets focus when focused tab X closes, with ranks R.
+  pure def heir(l: List[int], r: int -> int, x: int): int =
+    if (RecentHeir) ranked(r, 1) else neighbour(l, x)
+  // Ranks R after a focus on open tab X: X first, those before it one later.
+  pure def touch(r: int -> int, x: int): int -> int =
+    if (x == 0) r else Ids.mapBy(i => if (i == x) 0 else if (r.get(i) < r.get(x)) r.get(i) + 1 else r.get(i))
+  // Ranks R after tab X closes: those after it one sooner.
+  pure def drop(r: int -> int, x: int): int -> int =
+    Ids.mapBy(i => if (i == x) MaxTabs else if (r.get(i) > r.get(x) and r.get(i) < MaxTabs) r.get(i) - 1 else r.get(i))
   // Tab N of L for Tabs: select N: the last for 9 or past the end.
   pure def tabAt(l: List[int], n: int): int =
     if (n < 9 and n <= l.length()) l[n - 1] else l[l.length() - 1]
@@ -76,7 +83,7 @@ module tabs {
   val numbers = idx(tabs).map(i => i + 1)
 
   action init = all {
-    tabs' = [1], active' = 1, recent' = [1],
+    tabs' = [1], active' = 1, rank' = Ids.mapBy(i => if (i == 1) 0 else MaxTabs),
     label' = Ids.mapBy(_ => ""),
     panes' = Ids.mapBy(i => if (i == 1) 1 else 0),
   }
@@ -87,7 +94,7 @@ module tabs {
     tabs.length() < MaxTabs,
     val id = Ids.exclude(open).fold(MaxTabs + 1, (a, i) => if (i < a) i else a)
     all {
-      tabs' = tabs.append(id), active' = id, recent' = prepend(id, recent),
+      tabs' = tabs.append(id), active' = id, rank' = touch(rank, id),
       label' = label.set(id, ""), panes' = panes.set(id, 1),
     },
   }
@@ -97,11 +104,11 @@ module tabs {
   action closeTab(t: int): bool = all {
     open.contains(t),
     val rest = removeAt(tabs, indexOf(tabs, t))
-    val now = if (t == active) heir(tabs, recent, t) else active
+    val now = if (t == active) heir(tabs, rank, t) else active
     all {
       tabs' = rest,
       active' = now,
-      recent' = touch(removeAt(recent, indexOf(recent, t)), now),
+      rank' = touch(drop(rank, t), now),
       // A closed id forgets its name; Rex never reuses an id.
       panes' = panes.set(t, 0), label' = label.set(t, ""),
     },
@@ -111,19 +118,19 @@ module tabs {
   action split = all {
     active != 0, panes.get(active) < MaxPanes,
     panes' = panes.setBy(active, p => p + 1),
-    tabs' = tabs, active' = active, label' = label, recent' = recent,
+    tabs' = tabs, active' = active, label' = label, rank' = rank,
   }
 
   // Panes: close on the focused pane: the tab closes with its last pane.
   action closePane = all {
     active != 0,
     if (panes.get(active) > 1)
-      all { panes' = panes.setBy(active, p => p - 1), tabs' = tabs, active' = active, label' = label, recent' = recent }
+      all { panes' = panes.setBy(active, p => p - 1), tabs' = tabs, active' = active, label' = label, rank' = rank }
     else closeTab(active),
   }
 
   action focus(t: int): bool = all {
-    active' = t, recent' = touch(recent, t), tabs' = tabs, label' = label, panes' = panes,
+    active' = t, rank' = touch(rank, t), tabs' = tabs, label' = label, panes' = panes,
   }
 
   // Tabs: next and previous (Alt+Space t l, t h).
@@ -152,14 +159,14 @@ module tabs {
             else if (WrapMove and n > 1)
               (if (d < 0) removeAt(tabs, i).append(active) else prepend(active, removeAt(tabs, i)))
             else tabs,
-    active' = active, label' = label, panes' = panes, recent' = recent,
+    active' = active, label' = label, panes' = panes, rank' = rank,
   }
 
   // Tabs: rename (Alt+Space t r); an empty name gives Rex's default back.
   action rename(l: str): bool = all {
     active != 0,
     label' = label.set(active, l),
-    tabs' = tabs, active' = active, panes' = panes, recent' = recent,
+    tabs' = tabs, active' = active, panes' = panes, rank' = rank,
   }
 
   action step = any {
@@ -185,21 +192,22 @@ module tabs {
   val numbersDense = 1.to(MaxTabs + 1).forall(k => numbers.contains(k) iff k <= tabs.length())
   // An open tab has a pane, a closed id none and no name.
   val panesValid = Ids.forall(i => (panes.get(i) > 0) == open.contains(i) and (open.contains(i) or label.get(i) == ""))
-  // The history holds each open tab once, the focused one first.
-  val recentValid = recent.length() == tabs.length() and elems(recent) == open
-    and (tabs.length() > 0 implies recent[0] == active)
+  // The open tabs' ranks are 0..n-1, each once, the focused tab's 0.
+  val recentValid = Ids.forall(i => if (open.contains(i)) rank.get(i) < tabs.length() else rank.get(i) == MaxTabs)
+    and Ids.forall(i => Ids.forall(j => (i != j and open.contains(i) and open.contains(j)) implies rank.get(i) != rank.get(j)))
+    and (active != 0 implies rank.get(active) == 0)
   // Every number names a tab while any are open: 9 and a missing number
   // name the last.
   val numbersReach = tabs.length() > 0 implies Numbers.forall(n => open.contains(tabAt(tabs, n)))
 
   // ---- rules about one step ----
 
-  val vars = (tabs, active, label, panes, recent)
+  val vars = (tabs, active, label, panes, rank)
 
   // Closing the focused tab focuses its heir: the tab focused before it,
   // or with RecentHeir false its right neighbour, else its left.
   temporal closeFocusesHeir = always(orKeep(
-    (active != 0 and not(elems(next(tabs)).contains(active))) implies next(active) == heir(tabs, recent, active),
+    (active != 0 and not(elems(next(tabs)).contains(active))) implies next(active) == heir(tabs, rank, active),
     vars))
   // A tab closing elsewhere leaves the focus where it is.
   temporal otherCloseKeepsFocus = always(orKeep(

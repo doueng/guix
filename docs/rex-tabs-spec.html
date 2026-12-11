@@ -62,7 +62,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>step</td><td>renameFocusedOnly</td><td>A rename changes only the focused tab's name.</td></tr>
 <tr><td>liveness</td><td>lastTabReachable</td><td>With weak fairness of selecting the last tab, focus keeps coming back to the last tab.</td></tr>
 </table>
-<p>All of these hold in the <code>fixed</code> module (4 tabs, 2 panes each) under TLC over 157,073 states. Apalache's <code>quint verify</code> finds no invariant violation within 6 steps. <code>quint run</code> finds none in 1,000 samples of 30 steps.</p>
+<p>All of these hold in the <code>fixed</code> module (4 tabs, 2 panes each) under TLC over 157,073 states. Apalache's <code>quint verify</code> found no invariant violation within 6 steps on the spec before it gained the focus ranks. With the ranks it is much slower, and a 4-step run did not finish in 15 minutes. <code>verify:tabs-symbolic</code> now defaults to 3 steps, and TLC's full check is the one to rely on. <code>quint run</code> finds none in 1,000 samples of 30 steps.</p>
 
 <h2>How the spec is linked to the real code</h2>
 <p><code>desktop/build/brygga/test/brygga/tabs_mbt.clj</code> generates traces with <code>quint run --mbt</code> and replays each one step by step:</p>

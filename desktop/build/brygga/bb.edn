@@ -36,7 +36,7 @@
          verify:tabs {:doc "Rex's tabs against verify/quint/tabs.qnt (test/brygga/tabs_mbt.clj, T431): quint run --mbt traces replayed through the sidecar's commands, brygga's close rule and tab bar and a throwaway Rex server, every state compared (20 traces in about 15 s; make test). Args: [--traces N] [--steps N] [--seed S]."
                       :requires ([brygga.tabs-mbt])
                       :task (apply brygga.tabs-mbt/-main *command-line-args*)}
-         verify:tabs-symbolic {:doc "quint verify (Apalache) of tabs.qnt's fixed module: every invariant, bounded symbolically (a few minutes; make verify). Args: [--steps N]."
+         verify:tabs-symbolic {:doc "quint verify (Apalache) of tabs.qnt's fixed module: every invariant, bounded symbolically to 3 steps (slow, up to tens of minutes; TLC's full check in verify:quint-mc is the stronger one; make verify). Args: [--steps N]."
                                :requires ([brygga.tabs-mbt])
                                :task (apply brygga.tabs-mbt/symbolic-main *command-line-args*)}
          bombadil:cursor {:doc "Only bb verify's cursor spec (test/bombadil/cursor.ts, T223): Bombadil switches modes, tabs, overlays and sizes and checks the drawn cursor. Args: [--time N] [--keep]."

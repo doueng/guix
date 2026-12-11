@@ -20,7 +20,7 @@
             [brygga.screen :as screen]
             [pbt.mbt :as mbt]
             [quint.core :as quint]
-            [rexmux.sidecar :as sidecar]
+            [rexmux.engine :as engine]
             [rexmux.registry :as reg]
             [rexmux.testserver :as ts]))
 
@@ -52,7 +52,7 @@
 (defn registry
   "The sidecar's registry over S's help document, as the sidecar builds it."
   [s]
-  (:registry (sidecar/build-registry (json/parse-string (:out (ts/rex! s "api" "list" "--json")) true) {})))
+  (:registry (engine/build-registry (json/parse-string (:out (ts/rex! s "api" "list" "--json")) true) {})))
 
 ;; ---- what the person sees ----
 
@@ -205,7 +205,7 @@
   ["typeOK" "focusValid" "distinct" "numbersDense" "panesValid" "recentValid" "numbersReach"])
 
 (defn symbolic-main [& args]
-  (let [steps (or (some-> (second (drop-while #(not= "--steps" %) args)) parse-long) 5)
+  (let [steps (or (some-> (second (drop-while #(not= "--steps" %) args)) parse-long) 3)
         {:keys [ok? out]} (quint/verify spec {:main "fixed" :invariant (str/join " and " invariants) :max-steps steps})]
     (println (str "quint verify tabs.qnt fixed, " steps " steps: " (if ok? "no violation" "VIOLATION")))
     (when-not ok? (println out) (System/exit 1))))
