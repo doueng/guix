@@ -129,6 +129,41 @@
              (repos/title (assoc (second rs) :clean false :off 24 :added 87440 :removed 0 :workspaces 7))
              (repos/title (assoc (nth rs 2) :error "boom" :clean false))])))
 
+;; The table jjui's w lists (T380): columns line up whatever the names and
+;; counts, a zero leaves its cell blank, and a column only some rows need
+;; (conflicted, @) shows only then.
+(let [z {:off 0 :conflicts 0 :added 0 :removed 0 :workspaces 0 :unpushed 0}
+      rows [(merge z {:name "guix" :off 3 :workspaces 2 :unpushed 14})
+            (merge z {:name "segel" :off 1 :workspaces 1 :unpushed 3})
+            (merge z {:name "skal" :off 1 :workspaces 1})
+            (merge z {:name "virke" :clean true})]
+      t (repos/table rows)]
+  (check "the table aligns names and right-aligns counts under their headers"
+         (= {:header "         off-trunk  extra ws  unpushed"
+             :lines ["● guix           3         2        14"
+                     "● segel          1         1         3"
+                     "● skal           1         1"
+                     "✓ virke                                 clean"]}
+            t)
+         t)
+  (let [t (repos/table (conj rows (merge z {:name "w" :off 12 :conflicts 1 :added 5 :removed 1})
+                             {:name "broken" :error "boom\nmore" :clean false}))
+        col-end (fn [l word] (+ (str/index-of l word) (count word)))]
+    (check "a conflicted or edited row adds its columns; an error shows last, marked !"
+           (and (str/includes? (:header t) "conflicted") (str/includes? (:header t) "  @")
+                (some #(str/starts-with? % "! broken") (:lines t))
+                (some #(str/ends-with? % "error: boom") (:lines t)))
+           t)
+    (check "each count ends where its header ends"
+           (let [w (some #(when (str/starts-with? % "● w ") %) (:lines t))
+                 g (first (:lines t))]
+             (and (= (col-end (:header t) "off-trunk") (col-end w "12") (col-end g "3"))
+                  (= (col-end (:header t) "conflicted") (+ (str/index-of w " 1  +5") 2))
+                  (= (col-end (:header t) "@") (col-end w "+5 -1"))
+                  (= (col-end (:header t) "unpushed") (col-end g "14"))))
+           t)
+    (check "no line ends in spaces" (not-any? #(re-find #"\s$" %) (cons (:header t) (:lines t))) t)))
+
 ;; Rex: the jj tab in a throwaway Rex server, running the real jjui with
 ;; desktop/configs/jjui (its w, ] and [ keys) over the repos discovery found
 ;; under the test's HOME, each @ described here-NAME to tell them apart.
@@ -213,9 +248,15 @@
       (check "[ goes back, round the start to the last repo" (shows? "zeta") (some-> (first (jj-tabs)) :pane screen))
       (press "w")
       (Thread/sleep 300)
-      (let [s (some-> (first (jj-tabs)) :pane screen)]
+      (let [s (some-> (first (jj-tabs)) :pane screen)
+            [header & rows] (str/split-lines (:out (repos "ls" "--tsv")))
+            col (fn [text] (some #(str/index-of % text) (str/split-lines (str s))))
+            cols (cons (some-> (col (str "Repo" (subs header 1))) (+ 4))
+                       (for [r rows] (col (second (str/split r #"\t")))))]
         (check "w lists each repo with its status"
-               (every? #(re-find (re-pattern (str "[●✓] " % "  ")) (str s)) names) s))
+               (every? #(re-find (re-pattern (str "[●✓] " % " ")) (str s)) names) s)
+        (check "w's list is the table, its header in the title over the same columns"
+               (and (= 3 (count rows)) (every? some? cols) (apply = cols)) [cols s]))
       (press "j" "enter")
       (check "picking a repo in the list shows it" (shows? "alpha") (some-> (first (jj-tabs)) :pane screen))
       ;; Leave the jj tab, then come back to it.

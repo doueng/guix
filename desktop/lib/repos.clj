@@ -138,6 +138,42 @@
 
 (defn line [s] (str (if (:clean s) "✓ " "● ") (:name s) "  " (summary s)))
 
+(def ^:private columns
+  "The count columns of a table, in order: header and cell of a row, the cell
+  empty when there is nothing to count. :always columns stay when every row
+  is empty there; the others show only when some row needs them."
+  [{:head "off-trunk" :cell #(when (pos? (:off % 0)) (str (:off %))) :always true}
+   {:head "conflicted" :cell #(when (pos? (:conflicts % 0)) (str (:conflicts %)))}
+   {:head "@" :cell #(when (pos? (+ (:added % 0) (:removed % 0))) (str "+" (:added %) " -" (:removed %)))}
+   {:head "extra ws" :cell #(when (pos? (:workspaces % 0)) (str (:workspaces %))) :always true}
+   {:head "unpushed" :cell #(when (pos? (or (:unpushed %) 0)) (str (:unpushed %))) :always true}])
+
+(defn- pad-left [s w] (str (apply str (repeat (- w (count s)) \space)) s))
+(defn- pad-right [s w] (str s (apply str (repeat (- w (count s)) \space))))
+
+(defn table
+  "ROWS as aligned lines: {:header line :lines [line ...]}, a line per row in
+  order. Each line holds the mark (✓ clean, ● dirty, ! unreadable), the name
+  padded to the longest, a right-aligned cell per count column (blank when
+  zero), and clean or the error last. The header names the columns over the
+  same widths. Widths come from the content, and no line ends in spaces."
+  [rows]
+  (let [cols (filter #(or (:always %) (some (:cell %) rows)) columns)
+        name-w (apply max 4 (map (comp count :name) rows))
+        widths (for [c cols] (apply max (count (:head c)) (map (comp count str (:cell c)) rows)))
+        render (fn [mark name cells status]
+                 (str/trimr (str/join "  " (concat [(str mark " " (pad-right name name-w))]
+                                                   (map pad-left cells widths)
+                                                   [status]))))]
+    {:header (render " " "" (map :head cols) "")
+     :lines (vec (for [r rows]
+                   (render (cond (:error r) "!" (:clean r) "✓" :else "●")
+                           (:name r)
+                           (for [c cols] (str ((:cell c) r)))
+                           (cond (:error r) (str "error: " (first (str/split-lines (:error r))))
+                                 (:clean r) "clean"
+                                 :else ""))))}))
+
 ;; Rex
 
 (defn viewed-session

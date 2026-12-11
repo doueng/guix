@@ -24,18 +24,25 @@ local function go(spec)
   show((out:gsub("%s+$", "")))
 end
 
+-- repos ls --tsv prints an aligned table (T380): the header (an empty DIR)
+-- joins the title, whose "Repo" is as wide as choose's "N. " and padding, so
+-- its columns sit over the rows'. Rows past the ninth get no number from
+-- choose, so they take spaces in its place.
 local function pick()
   local out, err = jj("util", "exec", "--", "repos", "ls", "--tsv")
   if not out then return fail(err) end
-  local labels, dirs = {}, {}
+  local labels, dirs, title = {}, {}, "Repo"
   for _, l in ipairs(split_lines(out)) do
     local dir, label = l:match("^(.-)\t(.*)$")
-    if dir then
+    if dir == "" then
+      title = "Repo" .. label
+    elseif dir then
+      if #labels >= 9 then label = "   " .. label end
       table.insert(labels, label)
       dirs[label] = dir
     end
   end
-  local choice = choose({ options = labels, title = "Repo", ordered = true })
+  local choice = choose({ options = labels, title = title, ordered = true })
   if choice and dirs[choice] then go(dirs[choice]) end
 end
 

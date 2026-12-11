@@ -9,7 +9,8 @@
 ;;   repos retitle      title the jj tab with its repo's status, focusing nothing
 ;;                      (segel's Cmd+G focuses the tab itself, T421)
 ;;   repos show NAME    show a repo, by name or directory, in the jj tab
-;;   repos ls [--edn|--tsv]   the status rows (--tsv: DIR, a tab, the line)
+;;   repos ls [--edn|--tsv]   the status rows as an aligned table under a header
+;;                            (--tsv: DIR, a tab, the line; the header's DIR is empty)
 ;;   repos to next|prev|pending|DIR   for jjui: print the dir to show next
 ;;                      and retitle the jj tab
 (require '[babashka.classpath :as classpath]
@@ -116,9 +117,13 @@
     "show" (if-let [r (by-name all arg)] (show! (repos/viewed-session) r) (fail! (str "no repo " arg)))
     "ls" (case arg
            ;; jjui's picker, which reuses fresh rows as the palette does.
-           "--tsv" (doseq [r (repos/cached-statuses all)] (println (str (:dir r) "\t" (repos/line r))))
+           "--tsv" (let [rows (repos/cached-statuses all)
+                         {:keys [header lines]} (repos/table rows)]
+                     (println (str "\t" header))
+                     (doseq [[r l] (map vector rows lines)] (println (str (:dir r) "\t" l))))
            "--edn" (prn (repos/statuses all))
-           (doseq [r (repos/statuses all)] (println (repos/line r))))
+           (let [{:keys [header lines]} (repos/table (repos/statuses all))]
+             (run! println (cons header lines))))
     "to" (to all arg)
     "title" (let [w (repos/block-window (mux/rex-block))]
               (when (repos/jj-tab? w)
