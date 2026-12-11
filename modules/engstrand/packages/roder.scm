@@ -1,7 +1,6 @@
 (define-module (engstrand packages roder)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages zig)
-  #:use-module (gnu packages bash)
   #:use-module (guix build-system zig)
   #:use-module (guix gexp)
   #:use-module (guix packages)
@@ -43,20 +42,7 @@
           (add-after 'configure 'warm-zig-cache
             (lambda _
               (copy-recursively #$zig-cache "/tmp/zig-cache" #:log (%make-void-port "w"))
-              (for-each make-file-writable (find-files "/tmp/zig-cache" #:directories? #t))))
-          ;; keyway, roder's old name, for one cycle: it says so and
-          ;; runs roder, so scripts and muscle memory keep working.
-          ;; patch-shebangs follows the install in both zig-build-systems:
-          ;; 'install until Guix merged it into 'build+install (3 Nov 2026).
-          (add-before 'patch-shebangs 'keyway-shim
-            (lambda _
-              (let ((shim (string-append #$output "/bin/keyway")))
-                (call-with-output-file shim
-                  (lambda (port)
-                    (format port "#!~a/bin/sh~%echo 'keyway is now roder; run roder' >&2~%exec ~a/bin/roder \"$@\"~%"
-                            #$(this-package-input "bash-minimal") #$output)))
-                (chmod shim #o555)))))))
-    (inputs (list bash-minimal))
+              (for-each make-file-writable (find-files "/tmp/zig-cache" #:directories? #t)))))))
     (supported-systems '("aarch64-linux"))
     (home-page "https://github.com/doueng/guix")
     (synopsis "Key remapper and synthetic input daemon for the Apple M1 keyboard")

@@ -3,7 +3,7 @@
                     ["^fzf$" "jk"]
                     ["^(bash|zsh)$" "l"]
                     ;; skal (T247) runs as bb; Rex's argv[0] names it.
-                    ["^(skal|cljsh)$" "l"]]}
+                    ["^skal$" "l"]]}
  ;; Where Alt+Space, the local prefix, goes for each window class (T208).
  ;; :pass hands the key to the window, whose own keymap binds it; a chord
  ;; vector is sent instead; :submap opens segel's leader tree for the

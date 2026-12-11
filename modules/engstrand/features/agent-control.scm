@@ -18,11 +18,10 @@
 
 ;; NetworkManager and iwd stay out: restarting them restarts ssh-daemon.
 (define %restartable-services
-  '("bluetooth" "roder" "keyway" "ntpd" "tailscaled" "upower-daemon"))
+  '("bluetooth" "roder" "ntpd" "tailscaled" "upower-daemon"))
 
 ;; Stopping and starting roder (features/input.scm), as its live checks do.
-;; keyway: roder's old name; the first restart after the switch names it.
-(define %swappable-services '("roder" "keyway"))
+(define %swappable-services '("roder"))
 
 (define %agent-sudoers
   (simple-service 'familiar-agent-sudoers sudoers-service-type

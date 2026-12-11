@@ -21,7 +21,7 @@
          '[cheshire.core :as json]
          '[clojure.string :as str])
 (classpath/add-classpath (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." "lib"))))
-(require '[session])
+(require '[rex-snapshot] '[session])
 
 (def rex (or (System/getenv "REX_RESTART_REX") "rex"))
 
@@ -136,6 +136,8 @@
     (when-not (zero? exit) (fail "rex server stop: " (str/trim err)))
     (or (wait-for 15000 #(not (fs/exists? (str "/proc/" old))))
         (fail "server " old " still runs 15 s after rex server stop"))
+    (doseq [{:keys [db changed error]} (rex-snapshot/migrate-shells!)]
+      (println (str "snapshot " db ": " (or error (str changed " saved shells renamed")))))
     ;; The brygga client starts it too as soon as it sees it gone, from
     ;; the same env; rex server start does nothing when one already answers.
     (let [{:keys [exit err]} (apply run {:env env} "server" "start" (mapcat #(vector "--env" %) (sort (keys env))))]

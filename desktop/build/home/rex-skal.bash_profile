@@ -12,7 +12,7 @@
 # stays bash, and so does the bash Rex runs a program or a named shell through
 # (bash -ilc, with BASH_EXECUTION_STRING set), and the login bash it falls
 # back to after that shell exits.
-if [[ -n $REX_BLOCK && -z $REX_SKAL && -z $REX_CLJSH ]]; then
+if [[ -n $REX_BLOCK && -z $REX_SKAL ]]; then
   export REX_SKAL=1
   if [[ $- == *i* && -z $BASH_EXECUTION_STRING ]]; then
     if command -v skal >/dev/null; then

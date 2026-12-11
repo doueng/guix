@@ -4,12 +4,8 @@ const linux = std.os.linux;
 const sys = @import("sys.zig");
 
 pub fn socketPath() []const u8 {
-    return sys.getenv("RODER_SOCKET") orelse sys.getenv("KEYWAY_SOCKET") orelse "/run/roder.sock";
+    return sys.getenv("RODER_SOCKET") orelse "/run/roder.sock";
 }
-
-/// keyway is roder's old name. Until the service restarts as roder, only
-/// keyway's socket exists, so a refused default path tries the old one.
-const old_socket = "/run/keyway.sock";
 
 /// Send VERB and ARGS joined by spaces; print the reply. Exit status 0 on ok.
 pub fn run(verb: []const u8, args: []const []const u8) u8 {
@@ -38,11 +34,7 @@ pub fn run(verb: []const u8, args: []const []const u8) u8 {
 }
 
 pub fn request(line: []const u8, reply: []u8) sys.Error![]const u8 {
-    const path = socketPath();
-    const s = connect(path) catch |err| blk: {
-        if (!std.mem.eql(u8, path, "/run/roder.sock")) return err;
-        break :blk try connect(old_socket);
-    };
+    const s = try connect(socketPath());
     defer sys.close(s);
     try sys.writeAll(s, line);
     var n: usize = 0;

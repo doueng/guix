@@ -88,9 +88,10 @@
       (and (stale? (row f "home"))
            (= "make home" (get-in (row f "home") [:fix :cmd]))
            (not (stale? (row (assoc-in f [:home :verified-ms] 7000) "home")))))]
-   ["the Home make switch activated through the system is fresh; another one asks for make home"
+   ["~/.guix-home on an older Home generation than the newest asks for make home"
     (let [f (assoc-in base [:home :active] (item "home-2"))]
-      (and (not (stale? (row (assoc-in f [:home :in-system] true) "home")))
+      (and (not (stale? (row base "home")))
+           (stale? (row f "home"))
            (= "make home" (get-in (row f "home") [:fix :cmd]))))]
    ["a system service on a store path gone from the generation restarts when sudo allows it"
     (let [r (row (with-service base :system "tailscaled" :exe old-bb) "system:tailscaled")]

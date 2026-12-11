@@ -44,7 +44,7 @@
 
 ;; Rules
 
-(def ^:private bb-word "(?:bb|babashka|fbb|fastbb)")
+(def ^:private bb-word "(?:bb|babashka)")
 (def ^:private py-word "python[23]?(?:\\.\\d+)?")
 (def ^:private word (str "(?:/[\\w./-]*/)?(" bb-word "|" py-word ")"))
 ;; Ends the program's name: not .edn, not babashka.fs, not bb-foo.
@@ -129,7 +129,7 @@
       false)))
 
 (defn- fix-line
-  "LINE with each bb, babashka or fbb it runs named snabb instead, only
+  "LINE with each bb or babashka it runs named snabb instead, only
   within strings in code; python is left for a person to port."
   [k line rule]
   (case rule

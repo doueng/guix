@@ -318,7 +318,7 @@ lzo-rle lzo lz4 [zstd]
 <pre><code>pgrep -a earlyoom</code></pre>
 <pre class=out><code>earlyoom -m 10 -s 40
   --prefer ^(java|chromium|headless_shell)$
-  --avoid ^(segel|vela|sway|...|rex|pipewire.*|...)$</code></pre>
+  --avoid ^(segel|sway|...|rex|pipewire.*|...)$</code></pre>
 <p>It kills when both hold: under 10% of RAM available, about 1.5&nbsp;GB, and under 40% of swap free, more than 4.9&nbsp;GB used. It picks the largest process, leaning toward Java and headless Chrome and away from segel, Rex and the audio stack.</p>
 <p>That is what stops your Zig builds. Each compiler process holds hundreds of MB, and a build runs several at once on eight cores:</p>
 <pre><code>grep zig /var/log/earlyoom-kills.log</code></pre>

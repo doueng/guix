@@ -9,8 +9,8 @@
 ;; build), so the recipe lives with the code it builds.
 (define-public snabb (checkout-package "snabb" (checkout-dir "SNABB_DIR" "snabb")))
 
-;; bb as snabb (T256, stage 5): bin/bb, bin/snabb and bin/fbb are links to
-;; snabb's binary. fbb is fastbb's old name, kept for one cycle. The
+;; bb as snabb (T256, stage 5): bin/bb and bin/snabb are links to
+;; snabb's binary. The bb
 ;; link is named bb, so its processes are called bb as Babashka's
 ;; were (earlyoom's prefer-regexp, obs and stale read that name).
 (define-public snabb-bb
@@ -28,8 +28,7 @@
           (let ((bin (string-append #$output "/bin")))
             (mkdir-p bin)
             (symlink #$(file-append snabb "/bin/snabb") (string-append bin "/bb"))
-            (symlink #$(file-append snabb "/bin/snabb") (string-append bin "/snabb"))
-            (symlink #$(file-append snabb "/bin/snabb") (string-append bin "/fbb"))))))
+            (symlink #$(file-append snabb "/bin/snabb") (string-append bin "/snabb"))))))
     (supported-systems '("aarch64-linux"))
     (synopsis "The bb command, as snabb")
     (description "snabb-bb installs snabb as bb, the profile's only Clojure

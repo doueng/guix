@@ -58,7 +58,7 @@
       (or (:effective_app r) (:app r)) (assoc :app (or (:effective_app r) (:app r)))
       (not (rank (:state r))) (assoc :state "idle"))))
 
-(def shells #{"bash" "fish" "zsh" "sh" "dash" "ksh" "mksh" "tcsh" "csh" "nu" "elvish" "xonsh" "ash" "skal" "cljsh"})
+(def shells #{"bash" "fish" "zsh" "sh" "dash" "ksh" "mksh" "tcsh" "csh" "nu" "elvish" "xonsh" "ash" "skal"})
 
 (defn shell?
   "Whether process P (a block process's :foreground or :child) is a shell, by

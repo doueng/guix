@@ -128,8 +128,9 @@
    :slow ["snabb desktop/build/switch/survive.bb -- make home"]}
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**"
-           "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean"]
-   :checks ["make lint" "snabb desktop/build/stale/test.bb" "snabb desktop/build/stale/rex-restart-test.bb" "snabb desktop/build/stale/rex-autostart-test.bb"]
+           "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean" "desktop/lib/rex_snapshot.clj"]
+   :checks ["make lint" "snabb desktop/build/stale/test.bb" "snabb desktop/build/stale/rex-restart-test.bb" "snabb desktop/build/stale/rex-autostart-test.bb"
+            "snabb desktop/build/stale/rex-snapshot-test.bb"]
    :slow ["cd desktop/build/brygga && snabb verify:panes-reload"]}
   ;; The Zig projects' performance tools (T394, docs/zig-perf-tooling.html).
   {:name "zig perf tools"

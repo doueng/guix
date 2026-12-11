@@ -19,53 +19,10 @@
 
 (defn klm-seconds [n] (+ m-seconds (* k-seconds n)))
 
-;; Herdr's leader, in keylog rows from before Herdr was removed (T236). Its
-;; bindings are the Rex window's now, under the same keys, so they count for :rex.
-(def herdr-leader "Ctrl+b Space")
-(def leaders [[herdr-leader (constantly :rex)]
-              ["Cmd+Space" (constantly :desktop)]
+(def leaders [["Cmd+Space" (constantly :desktop)]
               ["Alt+Space" (constantly :desktop)]
               ;; Doom and Neovim, which older usage rows record.
               ["Space" {"emacs" :doom "neovim" :nvim}]])
-
-(defn- seconds-between [a b]
-  (try (.getSeconds (java.time.Duration/between (java.time.LocalDateTime/parse a) (java.time.LocalDateTime/parse b)))
-       (catch Exception _ nil)))
-
-(defn- within? [via time limit]
-  (some-> (seconds-between (:time via) time) (<= limit)))
-
-(defn priced
-  "ROWS, each with :priced-keys, the keys physically pressed. Herdr logs its
-  leader as Ctrl+b Space even when a Hyprland chord forwarded it from another
-  window, so a Herdr leader binding that follows such a forward is priced with
-  the forwarding chord instead. A Herdr leader row within 5 s of the forward
-  confirms it. Rows from before Herdr logged its leader take a forward within
-  30 s."
-  [rows]
-  (let [herdr-row? #(and (#{"action" "cancel"} (:kind %))
-                         (or (= herdr-leader (:keys %)) (str/starts-with? (:keys %) (str herdr-leader " "))))]
-    (first
-     (reduce
-      (fn [[out via] row]
-        (cond
-          (and (= "forward" (:kind row)) (= "Forwarded to herdr" (:effect row)))
-          [(conj out (assoc row :priced-keys (:keys row))) (select-keys row [:keys :time])]
-
-          (and (= "leader" (:kind row)) (= herdr-leader (:keys row)))
-          [(conj out (assoc row :priced-keys (:keys row)))
-           (when (and via (within? via (:time row) 5)) (assoc via :confirmed true))]
-
-          (herdr-row? row)
-          (let [via (when (and via (or (:confirmed via) (within? via (:time row) 30))) via)]
-            [(conj out (assoc row :priced-keys (if via
-                                                 (str (:keys via) (subs (:keys row) (count herdr-leader)))
-                                                 (:keys row))))
-             nil])
-
-          :else [(conj out (assoc row :priced-keys (:keys row))) via]))
-      [[] nil]
-      rows))))
 
 (defn leader-binding
   "[context keys] when ROW ran a leader binding by its keys, such as
@@ -79,54 +36,44 @@
         leaders))
 
 (defn read-rows
-  "Parsed keylog rows in PATH from SINCE until UNTIL, dates as YYYY-MM-DD,
-  and the count of lines that are neither schema."
+  "The current keylog rows in PATH (keylog/read-log) from SINCE until UNTIL,
+  dates as YYYY-MM-DD, with the counts of older rows skipped and of
+  unreadable lines."
   [path since until]
-  (let [lines (if (fs/exists? path) (fs/read-all-lines path) [])
-        rows (map keylog/parse-line lines)
+  (let [{:keys [rows old unreadable]} (keylog/read-log path)
         in? #(and (or (nil? since) (>= (compare (:time %) since) 0))
                   (or (nil? until) (neg? (compare (subs (:time %) 0 10) until))))]
-    {:rows (filter in? (remove nil? rows)) :unreadable (count (filter nil? rows))}))
+    {:rows (filter in? rows) :old old :unreadable unreadable}))
 
 (defn- mean [xs] (when (seq xs) (/ (reduce + xs) (double (count xs)))))
 
 (defn- cost [actions]
-  (let [ps (map (comp presses #(:priced-keys % (:keys %))) actions)]
+  (let [ps (map (comp presses :keys) actions)]
     {:actions (count actions) :presses-per-action (mean ps) :klm-seconds (some-> (mean ps) klm-seconds)}))
 
 (defn binding-uses
-  "How often each leader.edn binding ran, by keys, per context. A binding
-  chosen by name in Herdr's palette, in old rows, counts for Rex."
-  [rows grammar]
-  (let [herdr-labels (into {} (for [b (keyleader/in-context grammar :rex)] [(:label b) (:keys b)]))]
-    (frequencies
-     (keep (fn [row]
-             (when (= "action" (:kind row))
-               (or (leader-binding row)
-                   (when (and (= "herdr" (:program row)) (= "Ctrl+b Space Space" (:keys row)))
-                     (some->> (herdr-labels (:effect row)) (vector :rex))))))
-           rows))))
+  "How often each leader.edn binding ran, by keys, per context."
+  [rows]
+  (frequencies (keep #(when (= "action" (:kind %)) (leader-binding %)) rows)))
 
 (defn report
   "The usage report for ROWS against GRAMMAR, as data. TOP limits lists."
   [rows grammar {:keys [top] :or {top 15}}]
-  (let [actions (filter #(= "action" (:kind %)) (priced rows))
-        uses (binding-uses rows grammar)
+  (let [actions (filter #(= "action" (:kind %)) rows)
+        uses (binding-uses rows)
         bindings (:bindings grammar)
         total #(reduce + 0 (for [[[_ ks] n] uses :when (= ks (:keys %))] n))
         logged-contexts (set (map first (keys uses)))
         singles (sort-by second (for [b bindings :when (= 1 (count (:keys b)))] [b (total b)]))
-        [least least-uses] (first singles)
-        v2 (filter #(= keylog/version (:version %)) rows)]
+        [least least-uses] (first singles)]
     {:rows (count rows)
      :from (some-> (first rows) :time) :to (some-> (last rows) :time)
-     :schemas (frequencies (map :version rows))
      :kinds (frequencies (map :kind rows))
      :cost (cost actions)
      :by-program (sort-by (comp - :actions)
                           (for [[p as] (group-by :program actions)] (assoc (cost as) :program p)))
      :costliest (take top (sort-by (comp - :total)
-                                   (for [[[p k e] as] (group-by (juxt :program :priced-keys :effect) actions)
+                                   (for [[[p k e] as] (group-by (juxt :program :keys :effect) actions)
                                          :let [n (count as)]]
                                      {:program p :keys k :effect e :count n :presses (presses k)
                                       :total (* n (presses k))})))
@@ -142,16 +89,14 @@
                      [ctx (vec (for [b (keyleader/in-context grammar ctx)
                                      :when (zero? (get uses [ctx (:keys b)] 0))]
                                  (:keys b)))]))
-     :leaders (for [[program prefix] [["desktop" "Cmd+Space"] ["desktop" "Alt+Space"]
-                                         ;; Rows from before segel (T341) and Rex.
-                                         ["hyprland" "Cmd+Space"] ["hyprland" "Alt+Space"] ["herdr" herdr-leader]]
+     :leaders (for [[program prefix] [["desktop" "Cmd+Space"] ["desktop" "Alt+Space"]]
                     :let [mine #(and (= program (:program %)) (= prefix (:keys %)))
                           under #(str/starts-with? (:keys %) prefix)
-                          opens (count (filter #(and (= "leader" (:kind %)) (mine %)) v2))
-                          cancels (count (filter #(and (= "cancel" (:kind %)) (under %)) v2))]
+                          opens (count (filter #(and (= "leader" (:kind %)) (mine %)) rows))
+                          cancels (count (filter #(and (= "cancel" (:kind %)) (under %)) rows))]
                     :when (pos? opens)]
                 {:program program :keys prefix :opens opens
-                 :actions (count (filter #(and (= "action" (:kind %)) (under %) (str/starts-with? (:keys %) (str prefix " "))) v2))
+                 :actions (count (filter #(and (= "action" (:kind %)) (under %) (str/starts-with? (:keys %) (str prefix " "))) rows))
                  :cancels cancels
                  :cancel-rate (when (pos? opens) (/ cancels (double opens)))})
      :forwards (sort-by (comp - val) (frequencies (for [r rows :when (= "forward" (:kind r))]
@@ -160,13 +105,14 @@
 (defn- fmt [x] (if (number? x) (format "%.2f" (double x)) "-"))
 (defn- ks [keys] (str/join " " keys))
 
-(defn render [{:keys [cost] :as r} unreadable]
+(defn render [{:keys [cost] :as r} {:keys [old unreadable]}]
   (str/join
    "\n"
    (concat
     [(str "Keybinding usage, " (:rows r) " rows from " (:from r) " to " (:to r))
-     (str "Schemas " (pr-str (:schemas r)) "  kinds " (pr-str (:kinds r))
-          (when (pos? unreadable) (str "  unreadable lines " unreadable)))
+     (str "Kinds " (pr-str (:kinds r))
+          (when (pos? (or old 0)) (str "  older rows skipped " old))
+          (when (pos? (or unreadable 0)) (str "  unreadable lines " unreadable)))
      ""
      (str "Weighted cost: " (fmt (:presses-per-action cost)) " presses per action, KLM estimate "
           (fmt (:klm-seconds cost)) " s, over " (:actions cost) " actions. Lower is better.")
@@ -188,7 +134,7 @@
       ["  none"])
     ["" "Leader bindings never used, per context with logged use"]
     (for [[ctx unused] (:unused r)] (str "  " (name ctx) ": " (if (seq unused) (str/join ", " (map ks unused)) "none")))
-    ["" "Leader outcomes (schema 2 rows)"]
+    ["" "Leader outcomes"]
     (for [l (:leaders r)]
       (format "  %-9s %-13s opened %d, acted %d, cancelled %d, cancel rate %s"
               (:program l) (:keys l) (:opens l) (:actions l) (:cancels l) (fmt (:cancel-rate l))))
@@ -200,8 +146,8 @@
   (let [opts (into {} (map vec (partition 2 args)))
         path (get opts "--log" (keylog/path))
         grammar (keyleader/validate! (edn/read-string (slurp (get opts "--leader" (str repo "/desktop/configs/keybindings/leader.edn")))))
-        {:keys [rows unreadable]} (read-rows path (opts "--since") (opts "--until"))]
-    (print (render (report rows grammar {:top (parse-long (get opts "--top" "15"))}) unreadable))
+        {:keys [rows] :as read} (read-rows path (opts "--since") (opts "--until"))]
+    (print (render (report rows grammar {:top (parse-long (get opts "--top" "15"))}) read))
     (flush)))
 
 (when (= *file* (System/getProperty "babashka.file"))

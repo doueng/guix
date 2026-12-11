@@ -1,7 +1,8 @@
 (ns keylog
   "The personal keybinding log: one tab-separated row per binding, never typed text.
-  Schema 2 rows are TIME PROGRAM KEYS EFFECT KIND 2. Rows with four fields are
-  schema 1, written before 2026-10-26, and parse-line normalises them."
+  Rows are TIME PROGRAM KEYS EFFECT KIND 2. The file still holds older rows
+  that read-log skips: schema 1 rows (four fields, before 2026-10-26) and rows
+  of programs the desktop no longer runs (retired)."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]))
 
@@ -47,26 +48,36 @@
       (fs/create-dirs (fs/parent p))
       (spit p (line (now) kind program keys effect) :append true))))
 
-(defn- v1-row
-  "Schema 1 had no kind and logged display names. Cmd+/ ran Keyguide,
-  Cmd+Space only passed Ctrl+b Space on to Herdr's leader, and Herdr logged keys
-  it forwarded under the receiving program."
-  [[time program keys effect]]
-  (let [program (if (str/starts-with? keys "Cmd+/") "keyguide" (program-id program))]
-    (cond
-      (= ["hyprland" "Cmd+Space"] [program keys])
-      {:time time :program program :keys keys :effect "Forwarded to herdr" :kind "forward" :version 1}
-      (str/starts-with? effect "Forwarded to ")
-      {:time time :program "herdr" :keys keys :effect (str "Forwarded to " program) :kind "forward" :version 1}
-      :else {:time time :program program :keys keys :effect effect :kind "action" :version 1})))
+(def retired
+  "Programs the desktop no longer runs, whose rows (October and November 2026)
+  the log keeps but nothing reads: Hyprland, replaced by segel (T341), and
+  Herdr, replaced by Rex (T236)."
+  #{"hyprland" "herdr"})
 
 (defn parse-line
-  "The row in LINE as a map, or nil when it is neither schema."
+  "The row in LINE as a map, or nil when it is not a schema 2 row."
   [line]
   (let [fields (str/split line #"\t" -1)]
-    (case (count fields)
-      4 (v1-row fields)
-      6 (let [[time program keys effect kind v] fields]
-          (when (and (= (str version) v) (kinds kind))
-            {:time time :program program :keys keys :effect effect :kind kind :version version}))
-      nil)))
+    (when (= 6 (count fields))
+      (let [[time program keys effect kind v] fields]
+        (when (and (= (str version) v) (kinds kind))
+          {:time time :program program :keys keys :effect effect :kind kind :version version})))))
+
+(defn old-line?
+  "Whether LINE is one of the older rows read-log skips: schema 1 (four
+  fields) or a row of a retired program."
+  [line]
+  (let [fields (str/split line #"\t" -1)]
+    (or (= 4 (count fields))
+        (boolean (some-> (parse-line line) :program retired)))))
+
+(defn read-log
+  "The rows of the log at PATH (default path): {:rows the current rows in
+  order, :old how many older rows it skipped, :unreadable how many lines are
+  neither}."
+  ([] (read-log (path)))
+  ([p]
+   (let [lines (if (fs/exists? p) (fs/read-all-lines p) [])
+         old (count (filter old-line? lines))
+         rows (vec (remove (comp retired :program) (keep parse-line lines)))]
+     {:rows rows :old old :unreadable (- (count lines) old (count rows))})))

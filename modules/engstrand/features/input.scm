@@ -18,28 +18,18 @@
 (define %roder-service
   (simple-service 'familiar-roder shepherd-root-service-type
     (list (shepherd-service
-            ;; keyway is roder's old name: it lets the running keyway
-            ;; service be replaced by `herd restart keyway` after the switch,
-            ;; and keeps that command working for one cycle.
-            (provision '(roder keyway))
+            (provision '(roder))
             (requirement '(udev kernel-module-loader))
             (documentation "roder: the keyboard's remaps, layers and synthetic input.")
-            (start #~(let* ((user (getpwnam "engstrand"))
-                            (start
-                             (make-forkexec-constructor
-                              (list #$(file-append roder "/bin/roder") "run"
-                                    "-c" (string-append (passwd:dir user) "/.config/keybindings/remap.edn")
-                                    "--fallback" "/etc/roder/remap.edn"
-                                    "--socket" "/run/roder.sock"
-                                    "--owner" (string-append (number->string (passwd:uid user)) ":"
-                                                             (number->string (passwd:gid user))))
-                              #:log-file "/var/log/roder.log")))
-                       ;; /run/keyway.sock leads to roder's socket for one
-                       ;; cycle, for clients built before the rename.
-                       (lambda args
-                         (false-if-exception (delete-file "/run/keyway.sock"))
-                         (false-if-exception (symlink "/run/roder.sock" "/run/keyway.sock"))
-                         (apply start args))))
+            (start #~(let ((user (getpwnam "engstrand")))
+                       (make-forkexec-constructor
+                         (list #$(file-append roder "/bin/roder") "run"
+                               "-c" (string-append (passwd:dir user) "/.config/keybindings/remap.edn")
+                               "--fallback" "/etc/roder/remap.edn"
+                               "--socket" "/run/roder.sock"
+                               "--owner" (string-append (number->string (passwd:uid user)) ":"
+                                                        (number->string (passwd:gid user))))
+                         #:log-file "/var/log/roder.log")))
             (stop #~(make-kill-destructor))))))
 
 (define (feature-familiar-input)

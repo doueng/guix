@@ -60,10 +60,7 @@
                     (format port "#!~a/bin/bash
 exec -a skal ~a/bin/bb -cp ~a/share/skal/src -m skal.main \"$@\"~%"
                             #$bash-minimal #$%bb #$output)))
-                (chmod bin #o555)
-                ;; cljsh, skal's old name, for one cycle: scripts,
-                ;; Rex's resume and muscle memory still say cljsh.
-                (symlink "skal" (string-append #$output "/bin/cljsh"))))))))
+                (chmod bin #o555)))))))
     (inputs (list %bb bash-minimal))
     (supported-systems '("aarch64-linux"))
     (synopsis "Clojure shell that passes data between commands")

@@ -1,6 +1,5 @@
 (define-module (engstrand packages segel)
   #:use-module (engstrand packages assets)
-  #:use-module (gnu packages bash)
   #:use-module (gnu packages guile)
   #:use-module (guix build-system trivial)
   #:use-module (guix gexp)
@@ -59,13 +58,6 @@
                                 ,(string-append build "/bin/segel")
                                 (cdr (command-line))))))
             (chmod wrapper #o555)
-            ;; vela, segel's old name, for one cycle: it says so and
-            ;; runs segel, so scripts and muscle memory keep working.
-            (call-with-output-file (string-append bin "/vela")
-              (lambda (port)
-                (format port "#!~a/bin/sh~%echo 'vela is now segel; run segel' >&2~%exec ~a/bin/segel \"$@\"~%"
-                        #$bash-minimal build)))
-            (chmod (string-append bin "/vela") #o555)
             (call-with-output-file (string-append sessions "/segel.desktop")
               (lambda (port)
                 (display (string-join

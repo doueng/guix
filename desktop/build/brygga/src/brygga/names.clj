@@ -11,7 +11,7 @@
             [clojure.string :as str]))
 
 ;; skal (T274) runs as snabb with argv0 skal, which program names it by.
-(def shells #{"fish" "bash" "zsh" "sh" "dash" "nu" "ksh" "tcsh" "elvish" "xonsh" "skal" "cljsh"})
+(def shells #{"fish" "bash" "zsh" "sh" "dash" "nu" "ksh" "tcsh" "elvish" "xonsh" "skal"})
 
 (defn- basename [p] (last (str/split (str p) #"/")))
 

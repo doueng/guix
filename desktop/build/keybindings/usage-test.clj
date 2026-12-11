@@ -15,36 +15,48 @@
   (is (= "emacs" (keylog/program-id "Emacs")))
   (is (= "neovim" (keylog/program-id "nvim")))
   (is (= "neovim" (keylog/program-id "Neovim")))
-  (is (= "hyprland" (keylog/program-id "Hyprland"))))
+  (is (= "winhint" (keylog/program-id "Winhint"))))
 
 (deftest rows-round-trip-with-their-schema
-  (let [line (keylog/line "2026-10-26T10:00:00" "forward" "Herdr" "Ctrl+l" "Forwarded\tto fish")]
-    (is (= "2026-10-26T10:00:00\therdr\tCtrl+l\tForwarded to fish\tforward\t2\n" line))
-    (is (= {:time "2026-10-26T10:00:00" :program "herdr" :keys "Ctrl+l" :effect "Forwarded to fish"
+  (let [line (keylog/line "2026-10-26T10:00:00" "forward" "Rex" "Ctrl+l" "Forwarded\tto skal")]
+    (is (= "2026-10-26T10:00:00\trex\tCtrl+l\tForwarded to skal\tforward\t2\n" line))
+    (is (= {:time "2026-10-26T10:00:00" :program "rex" :keys "Ctrl+l" :effect "Forwarded to skal"
             :kind "forward" :version 2}
            (keylog/parse-line (str/trim-newline line)))))
   (is (thrown? clojure.lang.ExceptionInfo (keylog/line "t" "pressed" "x" "k" "e")))
   (is (nil? (keylog/parse-line "t\tx\tk\te\taction\t3")) "an unknown schema is not guessed at"))
 
-(deftest schema-1-rows-are-normalised
-  (let [v1 #(keylog/parse-line (str/join "\t" (cons "2026-10-21T11:35:03" %&)))]
-    (is (= ["hyprland" "forward" "Forwarded to herdr"]
-           ((juxt :program :kind :effect) (v1 "Hyprland" "Cmd+Space" "Herdr leader menu")))
-        "Cmd+Space only passed Ctrl+b Space on to Herdr")
-    (is (= ["herdr" "forward" "Forwarded to emacs"]
-           ((juxt :program :kind :effect) (v1 ".emacs-31.1-rea" "Ctrl+j" "Forwarded to .emacs-31.1-rea"))))
-    (is (= ["keyguide" "action"] ((juxt :program :kind) (v1 "Hyprland" "Cmd+/" "Workspace 2"))))
-    (is (= ["neovim" "action" 1] ((juxt :program :kind :version) (v1 "nvim" "Space w h" "Focus left"))))))
+(deftest older-rows-are-skipped-and-counted
+  (let [file (str (fs/create-temp-file {:prefix "keylog"}))]
+    (try
+      (spit file (str "2026-10-21T11:35:03\tHyprland\tCmd+Space\tHerdr leader menu\n"
+                      "2026-10-28T09:00:00\thyprland\tAlt+Space\tForwarded to herdr\tforward\t2\n"
+                      "2026-10-28T09:00:01\therdr\tCtrl+b Space e\tEdit scrollback\taction\t2\n"
+                      "2026-12-05T10:15:26\tdesktop\tCmd+T\tNew tab\taction\t2\n"
+                      "garbage\n"))
+      (is (= {:rows [{:time "2026-12-05T10:15:26" :program "desktop" :keys "Cmd+T" :effect "New tab" :kind "action" :version 2}]
+              :old 3 :unreadable 1}
+             (keylog/read-log file))
+          "schema 1 rows and rows of Hyprland and Herdr are skipped, not misread")
+      (let [r (usage/read-rows file nil nil)
+            text (usage/render (usage/report (:rows r) grammar {}) r)]
+        (is (str/includes? text "1 rows from 2026-12-05T10:15:26"))
+        (is (str/includes? text "older rows skipped 3"))
+        (is (str/includes? text "unreadable lines 1")))
+      (let [{:keys [out]} (p/shell {:out :string :extra-env {"KEYLOG_FILE" file}} "desktop/bin/keylog")]
+        (is (= 2 (count (str/split-lines out))) "keylog lists the current row under its header")
+        (is (not (str/includes? out "herdr"))))
+      (finally (fs/delete file)))))
 
 (deftest the-shell-writer-writes-schema-2
   (let [file (str (fs/create-temp-file {:prefix "keylog"}))
         add #(apply p/shell {:continue true :out :string :err :string :extra-env {"KEYLOG_FILE" file}}
                     "desktop/bin/keylog" "add" %&)]
     (try
-      (is (zero? (:exit (add "cancel" "hyprland" "Alt+Space w" "Cancelled by an unbound key"))))
-      (is (= 2 (:exit (add "pressed" "hyprland" "x" "y"))) "unknown kinds are refused")
-      (is (= 2 (:exit (add "action" "Hyprland" "x" "y"))) "display names are refused")
-      (is (= [{:program "hyprland" :keys "Alt+Space w" :effect "Cancelled by an unbound key" :kind "cancel" :version 2}]
+      (is (zero? (:exit (add "cancel" "desktop" "Alt+Space w" "Cancelled by an unbound key"))))
+      (is (= 2 (:exit (add "pressed" "desktop" "x" "y"))) "unknown kinds are refused")
+      (is (= 2 (:exit (add "action" "Desktop" "x" "y"))) "display names are refused")
+      (is (= [{:program "desktop" :keys "Alt+Space w" :effect "Cancelled by an unbound key" :kind "cancel" :version 2}]
              (map #(dissoc (keylog/parse-line %) :time) (fs/read-all-lines file))))
       (finally (fs/delete file)))))
 
@@ -57,56 +69,33 @@
   {:time time :program program :keys keys :effect effect :kind kind :version 2})
 
 (def rows
-  [(row "2026-10-26T09:00:00" "hyprland" "Alt+Space" "Desktop leader menu" "leader")
-   (row "2026-10-26T09:00:01" "hyprland" "Alt+Space w h" "Focus left" "action")
-   (row "2026-10-26T09:00:02" "hyprland" "Alt+Space" "Desktop leader menu" "leader")
-   (row "2026-10-26T09:00:03" "hyprland" "Alt+Space w" "Cancelled by an unbound key" "cancel")
-   (row "2026-10-26T09:00:04" "herdr" "Ctrl+b Space" "Herdr leader menu" "leader")
-   (row "2026-10-26T09:00:05" "hyprland" "Ctrl+b Space w l" "Focus right window" "action")
-   (row "2026-10-26T09:00:06" "herdr" "Ctrl+b Space" "Herdr leader menu" "leader")
-   (row "2026-10-26T09:00:06" "herdr" "Ctrl+b Space Space" "Edit scrollback" "action")
-   (row "2026-10-26T09:00:07" "emacs" "Space w k" "Focus up" "action")
-   (row "2026-10-26T09:00:08" "emacs" "Space w k" "Focus up" "action")
-   (row "2026-10-26T09:00:09" "herdr" "Ctrl+l" "Forwarded to fish" "forward")])
+  [(row "2026-12-06T09:00:00" "desktop" "Alt+Space" "Desktop leader menu" "leader")
+   (row "2026-12-06T09:00:01" "desktop" "Alt+Space w h" "Focus left" "action")
+   (row "2026-12-06T09:00:02" "desktop" "Alt+Space" "Desktop leader menu" "leader")
+   (row "2026-12-06T09:00:03" "desktop" "Alt+Space w" "Cancelled by an unbound key" "cancel")
+   (row "2026-12-06T09:00:04" "desktop" "Cmd+Space" "Desktop leader menu" "leader")
+   (row "2026-12-06T09:00:05" "desktop" "Cmd+Space w l" "Focus right window" "action")
+   (row "2026-12-06T09:00:07" "emacs" "Space w k" "Focus up" "action")
+   (row "2026-12-06T09:00:08" "emacs" "Space w k" "Focus up" "action")
+   (row "2026-12-06T09:00:09" "rex" "Ctrl+l" "Forwarded to skal" "forward")])
 
 (deftest bindings-are-matched-to-leader-edn-by-the-leader-they-came-through
-  (is (= [:rex ["w" "l"]] (usage/leader-binding (nth rows 5)))
-      "an old Herdr leader row counts for Rex, which has its bindings now, even when Hyprland finally moved focus")
-  (is (= [:doom ["w" "k"]] (usage/leader-binding (nth rows 8))))
-  (is (nil? (usage/leader-binding (row "t" "fish" "Space x" "x" "action"))))
-  (is (= {[:desktop ["w" "h"]] 1 [:rex ["w" "l"]] 1 [:rex ["e"]] 1 [:doom ["w" "k"]] 2}
-         (usage/binding-uses rows grammar))
-      "a Herdr palette choice counts for its binding"))
-
-(deftest herdr-leader-rows-are-priced-by-the-chord-that-opened-them
-  (let [forwarded [(row "2026-10-28T09:00:00" "hyprland" "Alt+Space" "Forwarded to herdr" "forward")
-                   (row "2026-10-28T09:00:00" "herdr" "Ctrl+b Space" "Herdr leader menu" "leader")
-                   (row "2026-10-28T09:01:00" "herdr" "Ctrl+b Space TAB ." "Switch workspace" "action")
-                   (row "2026-10-28T09:02:00" "herdr" "Ctrl+b Space" "Herdr leader menu" "leader")
-                   (row "2026-10-28T09:02:01" "herdr" "Ctrl+b Space e" "Edit scrollback" "action")]
-        priced (usage/priced forwarded)]
-    (is (= "Alt+Space TAB ." (:priced-keys (nth priced 2)))
-        "a forward confirmed by the leader row prices the whole leader session")
-    (is (= "Ctrl+b Space e" (:priced-keys (nth priced 4)))
-        "a leader opened inside Herdr keeps Ctrl+b Space")
-    (is (= {:actions 2 :presses-per-action 4.0}
-           (select-keys (:cost (usage/report forwarded grammar {})) [:actions :presses-per-action]))))
-  (let [v1 [(row "2026-10-22T09:00:00" "hyprland" "Cmd+Space" "Forwarded to herdr" "forward")
-            (row "2026-10-22T09:00:03" "herdr" "Ctrl+b Space s l" "Copy visible text by hint" "action")
-            (row "2026-10-22T09:05:00" "herdr" "Ctrl+b Space e" "Edit scrollback" "action")]]
-    (is (= ["Cmd+Space" "Cmd+Space s l" "Ctrl+b Space e"] (map :priced-keys (usage/priced v1)))
-        "without a leader row, only a forward within 30 s counts, and only once")))
+  (is (= [:desktop ["w" "l"]] (usage/leader-binding (nth rows 5))))
+  (is (= [:doom ["w" "k"]] (usage/leader-binding (nth rows 6))))
+  (is (nil? (usage/leader-binding (row "t" "skal" "Space x" "x" "action"))))
+  (is (= {[:desktop ["w" "h"]] 1 [:desktop ["w" "l"]] 1 [:doom ["w" "k"]] 2}
+         (usage/binding-uses rows))))
 
 (deftest the-report-weights-cost-by-use
   (let [r (usage/report rows grammar {})]
-    (is (= {:actions 5 :presses-per-action 3.8} (select-keys (:cost r) [:actions :presses-per-action])))
+    (is (= {:actions 4 :presses-per-action 3.5} (select-keys (:cost r) [:actions :presses-per-action])))
     (is (= {:keys ["w" "k"] :label "Focus up" :uses 2 :nav "up"} (first (:promote r)))
         "Space w k ran more often than an unused one-key binding")
-    (is (= [{:program "hyprland" :keys "Alt+Space" :opens 2 :actions 1 :cancels 1 :cancel-rate 0.5}
-            {:program "herdr" :keys "Ctrl+b Space" :opens 2 :actions 2 :cancels 0 :cancel-rate 0.0}]
+    (is (= [{:program "desktop" :keys "Cmd+Space" :opens 1 :actions 1 :cancels 0 :cancel-rate 0.0}
+            {:program "desktop" :keys "Alt+Space" :opens 2 :actions 1 :cancels 1 :cancel-rate 0.5}]
            (:leaders r)))
-    (is (= [[["herdr" "fish"] 1]] (:forwards r)))
-    (is (str/includes? (usage/render r 0) "Weighted cost: 3.80 presses per action"))))
+    (is (= [[["rex" "skal"] 1]] (:forwards r)))
+    (is (str/includes? (usage/render r {}) "Weighted cost: 3.50 presses per action"))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

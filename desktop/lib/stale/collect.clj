@@ -364,9 +364,6 @@
      :home-config (newest (:repo ctx) home-config-globs)
      :home (let [verified (path ctx (:home ctx) ".local/state/guix-switch/home-verified")]
              {:active home-active
-              ;; Legacy integrated Home (before decoupling); kept so a system built
-              ;; before decoupling still reports accurately until the next make home.
-              :in-system (contains? @system-closure home-active)
               :latest (real home-link)
               :generation-ms (when home-gen (mtime (str (fs/path (fs/parent home-link) home-gen))))
               :verified-ms (when (and home-active (= home-active (str/trim (slurp-or verified ""))))

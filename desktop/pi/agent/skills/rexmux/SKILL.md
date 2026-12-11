@@ -1,6 +1,6 @@
 ---
 name: rexmux
-description: "Drive Rex sessions/panes/brygga via rexctl, or e2e-test TUIs/shells (Tern, cljsh, skal) in a throwaway Rex server (rex-sandbox) instead of wtype or sleeps."
+description: "Drive Rex sessions/panes/brygga via rexctl, or e2e-test TUIs/shells (Tern, skal) in a throwaway Rex server (rex-sandbox) instead of wtype or sleeps."
 ---
 
 # Rex panes with rexctl

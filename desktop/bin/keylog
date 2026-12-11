@@ -7,7 +7,11 @@
 (def usage "usage: keylog [COUNT] | keylog top [COUNT] | keylog path | keylog report [--since DATE] [--top N] | keylog add KIND PROGRAM KEYS EFFECT")
 
 (defn fail [msg] (binding [*out* *err*] (println msg)) (System/exit 2))
-(defn rows [] (when (fs/exists? file) (str/split-lines (slurp file))))
+;; The current rows as lines; keylog/read-log skips the older ones.
+(defn rows []
+  (when (fs/exists? file)
+    (seq (for [r (:rows (keylog/read-log file))]
+           (str/join "\t" ((juxt :time :program :keys :effect :kind :version) r))))))
 (defn count-arg [s default] (if s (parse-long s) default))
 
 (let [[cmd & args] *command-line-args*]

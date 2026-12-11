@@ -28,8 +28,6 @@ rex.set("resume.trust.rex_ssh", {
 -- skal (T247), which reports itself at its first prompt and after each line
 -- (src/skal/resume.clj in ~/projects/skal): skal again in its folder.
 rex.set("resume.trust.skal", { command = { "skal" } })
--- cljsh, skal's old name: panes saved before the rename say cljsh.
-rex.set("resume.trust.cljsh", { command = { "cljsh" } })
 
 -- A Chrome pane, from desktop/bin/rex-chrome (T240): its window again, with
 -- the tabs it had, from the state file it keeps.

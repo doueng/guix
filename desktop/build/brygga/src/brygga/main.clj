@@ -23,6 +23,7 @@
             [brygga.rex :as rex]
             [brygga.screen :as screen]
             [brygga.ws :as ws]
+            [rex-snapshot]
             [rexmux.proto :as proto]
             [rexmux.sidecar :as sidecar])
   (:import [java.util.concurrent LinkedBlockingQueue]))
@@ -118,9 +119,12 @@
   answer still holds the saved sessions (orphan?), as one from an earlier
   login does for as long as it lives, SIGTERM it, which saves every session
   and exits, then start again. Returns news for the echo line, else nil.
-  OPTS :tailscale starts it with --tailscale."
+  OPTS :tailscale starts it with --tailscale. A snapshot no server holds
+  first gets its renamed shells migrated (rex-snapshot), so the server that
+  restores it finds them."
   [log & [{:keys [tailscale]}]]
-  (let [start #(apply p/sh {:continue true :in ""} (or (System/getenv "BRYGGA_REX") "rex") (start-args (System/getenv) tailscale))
+  (let [start #(do (doseq [r (rex-snapshot/migrate-shells!)] (log "rex snapshot shells" r))
+                   (apply p/sh {:continue true :in ""} (or (System/getenv "BRYGGA_REX") "rex") (start-args (System/getenv) tailscale)))
         {:keys [exit out err]} (start)
         _ (log "rex server start" exit (str/trim (str out err)))
         holder (when-not (zero? exit) (lock-holder err))]
