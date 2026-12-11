@@ -106,6 +106,13 @@
               :when (or (= block b) (= block owner))]
           x)))
 
+(defn hint-panes
+  "The panes tiny fingers label when BLOCK of view V has focus: BLOCK with
+  its Tern pair partners, the owner (details, on top) before the panes it
+  draws under it (the list), so labels run top to bottom (T272)."
+  [v block]
+  (vec (sort-by (fn [b] [(boolean (pair-label (get-in v [:labels b]))) (str b)]) (pair-blocks v block))))
+
 (defn active-window [view]
   (or (some #(when (= (:id %) (:active view)) %) (:windows view)) (first (:windows view))))
 
@@ -474,7 +481,11 @@
                                      :input "" :selected 0})
                []]
     "clipboard/copy" [m [[:clipboard (str arg)]]]
-    "hints/open" (if-let [b (focused-block m)] [m [[:read-text [:hints b] b]]] [(assoc m :echo "No focused pane.") []])
+    "hints/open" (if-let [b (focused-block m)]
+                   (let [bs (hint-panes (view m) b)]
+                     [(assoc m :hints-reading {:block b :panes bs :read {}})
+                      (mapv (fn [x] [:read-text [:hints x] x]) bs)])
+                   [(assoc m :echo "No focused pane.") []])
     "clipboard/paste" (if (and (session-id m) (focused-block m))
                         [m [[:paste (:current m) (session-id m) (focused-block m) nil]]]
                         [m []])
@@ -921,13 +932,28 @@
          distinct sort vec)))
 
 (defn open-hints
-  "Tiny fingers on BLOCK, whose screen shows LINES and soft-wraps at WIDTH."
+  "Tiny fingers with BLOCK focused, over SCREENS, [[block lines width] ...]:
+  each pane's screen as LINES soft-wrapping at WIDTH, labelled as one set in
+  that order. Each target names its :block; Shift pastes into BLOCK."
+  ([m block lines width] (open-hints m block [[block lines width]]))
+  ([m block screens]
+   (let [ts (hints/pane-targets screens)]
+     (if (empty? ts)
+       (assoc m :echo "Nothing to copy on this pane.")
+       (assoc m :echo (str (count ts) " hints: type one to copy, Shift to paste, Esc to quit")
+              :hints {:block block :session (session-id m) :targets ts :input ""})))))
+
+(defn- hint-screen
+  "A pane's screen for tiny fingers, read: once every pane asked for is,
+  they open over them all. A screen from an older ask is dropped."
   [m block lines width]
-  (let [ts (hints/targets lines width)]
-    (if (empty? ts)
-      (assoc m :echo "Nothing to copy on this pane.")
-      (assoc m :echo (str (count ts) " hints: type one to copy, Shift to paste, Esc to quit")
-             :hints {:block block :session (session-id m) :targets ts :input ""}))))
+  (let [{:keys [panes read] :as r} (:hints-reading m)]
+    (if-not (some #{block} panes)
+      m
+      (let [read (assoc read block [block lines width])]
+        (if (every? read panes)
+          (open-hints (dissoc m :hints-reading) (:block r) (mapv read panes))
+          (assoc-in m [:hints-reading :read] read))))))
 
 (defn- hint-key [m k]
   (let [h (:hints m)]
@@ -1146,7 +1172,7 @@
   soft-wrapping at COLS. Tiny fingers open on it, or the selection is copied."
   [m [what & args] lines cols]
   (case what
-    :hints [(open-hints m (first args) lines cols) []]
+    :hints [(hint-screen m (first args) lines cols) []]
     :select (let [[_ a z] args text (selected-text lines a z)]
               [(assoc m :echo (str "Copied " (count text) " characters")) [[:clipboard text]]])
     [m []]))

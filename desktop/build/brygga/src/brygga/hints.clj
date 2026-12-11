@@ -60,34 +60,55 @@
     (loop [i (dec digits) n n s (vec (repeat digits \space))]
       (if (neg? i) (apply str s) (recur (dec i) (quot n a) (assoc s i (.charAt alphabet (mod n a))))))))
 
+(defn- found
+  "The tokens on a screen of LINES soft-wrapping at WIDTH, in screen order,
+  a match inside an earlier longer one dropped: [{:row :col :text}]."
+  [lines width]
+  (let [hs (sort-by (juxt :index (comp - :len)) (hits lines width))]
+    (mapv #(select-keys % [:row :col :text])
+          (reduce (fn [kept h] (if (some #(and (<= (:index %) (:index h)) (< (:index h) (+ (:index %) (:len %)))) kept) kept (conj kept h)))
+                  [] hs))))
+
+(defn- labelled
+  "TARGETS, each with its :hint, as many letters as the count needs."
+  [targets]
+  (let [n (count targets)
+        digits (loop [d 1 cap (count alphabet)] (if (< cap n) (recur (inc d) (* cap (count alphabet))) d))]
+    (vec (map-indexed (fn [i t] (assoc t :hint (hint i digits))) targets))))
+
 (defn targets
   "Every target on a screen of LINES soft-wrapping at WIDTH, in screen order,
   a match inside an earlier longer one dropped, each with its :hint."
   [lines width]
-  (let [hs (sort-by (juxt :index (comp - :len)) (hits lines width))
-        kept (reduce (fn [kept h] (if (some #(and (<= (:index %) (:index h)) (< (:index h) (+ (:index %) (:len %)))) kept) kept (conj kept h)))
-                     [] hs)
-        n (count kept)
-        digits (loop [d 1 cap (count alphabet)] (if (< cap n) (recur (inc d) (* cap (count alphabet))) d))]
-    (vec (map-indexed (fn [i h] (-> h (select-keys [:row :col :text]) (assoc :hint (hint i digits)))) kept))))
+  (labelled (found lines width)))
+
+(defn pane-targets
+  "The targets of several panes labelled as one set, so no two share a hint:
+  SCREENS is [[block lines width] ...] in the order to label them, and each
+  target names its pane's :block."
+  [screens]
+  (labelled (vec (for [[block lines width] screens t (found lines width)] (assoc t :block block)))))
 
 (defn rects
   "Where each of TARGETS shows in its pane's window, for labels drawn over
   them (segel's :window-hints, windows mode): [{:label :x :y :w :h :cw}] in
   the window's monitor's logical pixels, :cw a cell's width, so a label can
   cover as many cells as it has letters. WIN is the window's {:x :y :w :h :scale},
-  logical and relative to its monitor; COLS and ROWS its grid; PAD the
-  padding in points as [x y] (Ghostty's window-padding-x and -y, 2 by
-  default). brygga-panes pads by it at 96 dpi and gives the cells the rest, whole
-  physical pixels each, so the cell size is the rest floored by the grid. A
-  target that wraps gets the rest of its first row."
+  logical and relative to its monitor; GRID is [COLS ROWS CW CH], CW and CH
+  the cell in physical pixels as brygga-panes reports it; PAD the padding in
+  points as [x y] (Ghostty's window-padding-x and -y, 2 by default).
+  brygga-panes pads by it at 96 dpi and fits as many whole font cells as the
+  rest holds from the top left, leaving any remainder at the bottom and right,
+  so a short pane's rows are not the window's height over its rows (T272).
+  Without CW and CH the cell is the rest floored by the grid. A target that
+  wraps gets the rest of its first row."
   ([targets win grid] (rects targets win grid [2 2]))
-  ([targets {:keys [x y w h scale]} [cols rows] [pad-x pad-y]]
+  ([targets {:keys [x y w h scale]} [cols rows cell-w cell-h] [pad-x pad-y]]
    (let [scale (double (or scale 1))
          padx (Math/round (* pad-x (/ 96.0 72.0) scale))
          pady (Math/round (* pad-y (/ 96.0 72.0) scale))
-         cw (quot (- (Math/round (* w scale)) (* 2 padx)) (max 1 cols))
-         ch (quot (- (Math/round (* h scale)) (* 2 pady)) (max 1 rows))
+         cw (or cell-w (quot (- (Math/round (* w scale)) (* 2 padx)) (max 1 cols)))
+         ch (or cell-h (quot (- (Math/round (* h scale)) (* 2 pady)) (max 1 rows)))
          px #(/ (double %) scale)]
      (vec (for [{:keys [row col text hint]} targets
                 :when (< row rows)

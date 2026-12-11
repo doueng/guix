@@ -673,7 +673,9 @@ static void *reader(void *arg) {
       lost = 0; c.start = c.end = 0;
       pthread_mutex_lock(&w->send_mu); w->fd = c.fd; pthread_mutex_unlock(&w->send_mu);
       pthread_mutex_lock(&w->mu); int cols = w->cols, rows = w->rows; pthread_mutex_unlock(&w->mu);
-      char h[160]; int hn = snprintf(h, sizeof h, "%s %d %d", w->slot, cols, rows);
+      // The cell's size in pixels last: the grid need not fill the window, and
+      // the hub places tiny fingers' labels by it (T272).
+      char h[192]; int hn = snprintf(h, sizeof h, "%s %d %d %d %d", w->slot, cols, rows, w->font ? w->font->cw : 0, w->font ? w->font->ch : 0);
       send_frame(w, 'h', h, (size_t)hn);
       say("slot %s: hello %dx%d\n", w->slot, cols, rows);
     }
@@ -1304,7 +1306,7 @@ static void layout(Win *w) {
   }
   pthread_mutex_unlock(&w->mu);
   if (changed && !first) {
-    char s[32]; int n = snprintf(s, sizeof s, "%d %d", cols, rows);
+    char s[64]; int n = snprintf(s, sizeof s, "%d %d %d %d", cols, rows, w->font->cw, w->font->ch);
     send_frame(w, 's', s, (size_t)n);
   }
   say("slot %s: %dx%d logical, %dx%d px, scale %d/120, grid %dx%d\n", w->slot, w->lw, w->lh, pw, ph, w->scale120, cols, rows);

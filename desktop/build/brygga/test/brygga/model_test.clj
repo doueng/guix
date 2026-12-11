@@ -191,6 +191,27 @@
       (is (empty? outs))
       (is (nil? (:hints h3)) "Escape leaves tiny fingers"))))
 
+(deftest tiny-fingers-in-a-tern-pair-label-both-panes
+  ;; T272: focus in varv's Inbox list (a Tern pair's bottom pane); Cmd+Y
+  ;; reads the details above too and labels both as one set.
+  (let [model (-> (with-view (m/new-model [{:label "t"}]) "session:a")
+                  (update-in [:servers 0 :view] assoc :active "w"
+                             :labels {"block:top" "varv" "block:list" "tern-pair:11:block:top" "block:other" "shell"}
+                             :windows [{:id "w" :focused "block:list"
+                                        :tiles [{:block "block:top"} {:block "block:list"}]}]))
+        [r outs] (m/apply-effect model ["hints/open" nil])]
+    (is (= [[:read-text [:hints "block:top"] "block:top"] [:read-text [:hints "block:list"] "block:list"]] outs)
+        "the details on top first, then the list; not the unrelated pane")
+    (let [[r _] (m/text-read r [:hints "block:list"] ["* NEW T1 thread"] 80)
+          _ (is (nil? (:hints r)) "waits for the other pane")
+          [r _] (m/text-read r [:hints "block:top"] ["see https://example.com/d in /tmp/d.txt"] 80)
+          ts (get-in r [:hints :targets])]
+      (is (= [["block:top" "https://example.com/d"] ["block:top" "/tmp/d.txt"]] (map (juxt :block :text) ts)))
+      (is (= "block:list" (get-in r [:hints :block])) "Shift pastes where the person types")
+      (let [[_ outs] (m/key r (keys/parse "a"))]
+        (is (= [[:clipboard "https://example.com/d"] [:open "https://example.com/d"]] outs)
+            "a URL in the details opens from the list's Cmd+Y")))))
+
 (defn- with-bindings [model]
   (assoc model :engine-up true
          :catalogue [{:id "tab/new" :title "Tabs: new" :action "mx.tab.new" :enabled true}

@@ -150,9 +150,10 @@
             (add! (span (+ y 1 r) (+ x c) nil nil 128 "x"))))))
     ;; Tiny fingers, black on yellow over each target's start.
     (when-let [hs (:hints m)]
-      (when-let [{:keys [x y] tw :w th :h} (some #(when (= (:block hs) (:block %)) %) ts)]
-        (doseq [t (:targets hs) :when (and (str/starts-with? (:hint t) (:input hs)) (< (inc (:row t)) th) (< (:col t) tw))]
-          (add! (span (+ y 1 (:row t)) (+ x (:col t)) hint-fg hint 1 (fit (:hint t) (- tw (:col t))))))))
+      (doseq [t (:targets hs)
+              :let [{:keys [x y] tw :w th :h} (some #(when (= (or (:block t) (:block hs)) (:block %)) %) ts)]
+              :when (and x (str/starts-with? (:hint t) (:input hs)) (< (inc (:row t)) th) (< (:col t) tw))]
+        (add! (span (+ y 1 (:row t)) (+ x (:col t)) hint-fg hint 1 (fit (:hint t) (- tw (:col t)))))))
     ;; Status line: server, session, attention.
     (let [rows (:agents m)
           nb (count (filter #(= "blocked" (:state %)) rows))

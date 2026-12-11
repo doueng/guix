@@ -38,6 +38,21 @@
   (is (= 4 (:x (first (h/rects [{:row 0 :col 0 :text "/a" :hint "a"}] {:x 0 :y 0 :w 800 :h 600} [97 33] [3 3]))))
       "3 pt of padding at scale 1 is 4 pixels"))
 
+(deftest two-panes-share-one-set-of-labels
+  (let [t (h/pane-targets [["block:top" ["open /tmp/details.txt" "see https://x.org/a"] 80]
+                           ["block:list" ["* NEW T1 /tmp/list.txt"] 80]])]
+    (is (= [["block:top" "/tmp/details.txt" "a"] ["block:top" "https://x.org/a" "s"] ["block:list" "/tmp/list.txt" "d"]]
+           (map (juxt :block :text :hint) t)))
+    (is (= [0 5] ((juxt :row :col) (first t))) "rows and columns stay each pane's own")))
+
+(deftest a-short-pane-uses-the-cells-brygga-panes-reports
+  ;; The Inbox list under varv's details (T272): 291 pixels tall at 1.6 hold
+  ;; ten 26-pixel rows with 23 left over at the bottom, not ten of 28.
+  (let [win {:x 9 :y 434 :w 982 :h 182 :scale 1.6}
+        t [{:row 8 :col 0 :text "RO" :hint "e"}]]
+    (is (= 567 (:y (first (h/rects t win [130 10 12 26])))) "4 + 8 x 26 pixels, 132.5 points, down")
+    (is (= 577 (:y (first (h/rects t win [130 10])))) "without the cell, 28-pixel rows drift")))
+
 (deftest web-urls-open-and-others-do-not
   (is (h/web-url? "https://x.org/a"))
   (is (not (h/web-url? "git@github.com:a/b"))))

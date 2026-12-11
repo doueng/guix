@@ -59,10 +59,10 @@
   "Tern's init.clj: the Inbox on three fake threads, each with details only it has."
   "(ns user.config (:require [tern.api :as t] [tern.mod.varv :as varv]))
 (def ids [\"T1\" \"T2\" \"T3\"])
-(defn- thread [id] {:id id :title (str \"thread \" id \" title\") :status :on-you :milestone-seq 1 :read-seq 1})
+(defn- thread [id] {:id id :title (str \"thread \" id \" title /tmp/t272/list-\" id) :status :on-you :milestone-seq 1 :read-seq 1})
 (alter-var-root #'varv/fetch (constantly (fn [] {:sections {:sections [{:section :new :threads (mapv thread ids)}]}
                                                  :header \"varv inbox (fake)\"
-                                                 :lines (vec (mapcat (fn [id] [(str \"* NEW \" id \" thread \" id \" title\") (str \"  Details of \" id \": only \" id \" says this.\")]) ids))})))
+                                                 :lines (vec (mapcat (fn [id] [(str \"* NEW \" id \" thread \" id \" title\") (str \"  Details of \" id \": only \" id \" says this. https://example.com/details-\" id)]) ids))})))
 (alter-var-root #'varv/fetch-progress (constantly (fn [_] [])))
 (alter-var-root #'varv/listen! (constantly (fn [] nil)))
 (alter-var-root #'varv/tell-selection! (constantly (fn [] nil)))
@@ -147,6 +147,26 @@
             (check! "C-j from the details: Rex focuses the list's pane" (wait-for 5000 #(= pair-b (focus-b))))
             (check! "and segel focuses the bottom window" (wait-for 5000 #(= (:id bottom) (focused))) (pr-str [(focused) bottom]))
             (shot! shots "3-focus-list")
+            ;; Cmd+Y in the list labels the details above it too (T272),
+            ;; each label over its own window, and picks act on either.
+            (ts/rex! s "-C" "brygga" "do" "mx.hints.open")
+            (let [a (wait-for 8000 #(some->> (str/split-lines (slurp (str root "/hub.log")))
+                                            (filter (fn [l] (str/starts-with? l "hints "))) first
+                                            (drop (count "hints ")) (apply str) read-string))
+                  url "https://example.com/details-T2"
+                  label (some (fn [[l t]] (when (= url t) l)) (:texts a))
+                  list-label (some (fn [[l t]] (when (str/starts-with? t "/tmp/t272/list-T") l)) (:texts a))
+                  y-of (fn [l] (some #(when (= l (:label %)) (:y %)) (:rects a)))
+                  inside (fn [w l] (when-let [y (y-of l)] (<= (:y w) y (+ (:y w) (:h w)))))]
+              (check! "Cmd+Y in the list labels the details' URL and the list's paths" (and label list-label) (pr-str a))
+              (check! "the details' label sits over the top window, the list's over the bottom"
+                      (and (inside top label) (inside bottom list-label)) (pr-str {:rects (:rects a) :top top :bottom bottom}))
+              (check! "segel draws both panes' labels" (wait-for 8000 #(<= 2 (count (nv/hints segel)))) (pr-str (nv/hints segel)))
+              (shot! shots "4-hints-both-panes")
+              (nv/type! segel label)
+              (check! "typing the details' label from the list opens its URL"
+                      (wait-for 5000 #(= url (slurp (str root "/opened")))))
+              (check! "and copies it" (wait-for 5000 #(= url (slurp (str root "/clipboard"))))))
             ;; Cmd+F's chooser: the pair is one entry, its top window.
             (let [listed (:out (p/sh (concat ["test-display" "--name" display "exec" "--" "env"]
                                              (for [[k x] (merge env {"XDG_STATE_HOME" (str root "/state")})] (str k "=" x))

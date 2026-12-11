@@ -525,7 +525,8 @@
                     c {:ch ch :lock (Object.)
                        :out (DataOutputStream. (java.io.BufferedOutputStream. (Channels/newOutputStream ch) 65536))}
                     [t hello] (read-frame in)
-                    [slot cols rows] (when (= \h t) (map parse-long (str/split (String. ^bytes hello "UTF-8") #" ")))]
+                    ;; SLOT COLS ROWS, then brygga-panes' cell in pixels, CW CH.
+                    [slot cols rows cw ch] (when (= \h t) (map parse-long (str/split (String. ^bytes hello "UTF-8") #" ")))]
                 (cond
                   (= \R t) (put! [:panes-reload c])
                   (= \D t) (do (put! [:do (String. ^bytes hello "UTF-8")])
@@ -534,7 +535,7 @@
                   (not slot) (.close ch)
                   :else
                   (let [pend (atom (byte-array 0))]
-                    (put! [:hello slot [cols rows] c])
+                    (put! [:hello slot [cols rows] c (when (and cw ch (pos? cw) (pos? ch)) [cw ch])])
                     (loop []
                       (when-let [[t b] (read-frame in)]
                         (case t
@@ -542,8 +543,8 @@
                                    cut (pane/utf8-cut all (alength all))]
                                (reset! pend (java.util.Arrays/copyOfRange all cut (alength all)))
                                (keys! slot (java.util.Arrays/copyOfRange all 0 cut)))
-                          \s (let [[cols rows] (map parse-long (str/split (String. ^bytes b "UTF-8") #" "))]
-                               (put! [:size slot [cols rows] c]))
+                          \s (let [[cols rows cw ch] (map parse-long (str/split (String. ^bytes b "UTF-8") #" "))]
+                               (put! [:size slot [cols rows] c (when (and cw ch (pos? cw) (pos? ch)) [cw ch])]))
                           \c (put! [:chord slot (String. ^bytes b "UTF-8")])
                           nil)
                         (recur)))
@@ -755,13 +756,23 @@
                   (when o
                     ;; Tiny fingers label the tokens in the pane's window when
                     ;; the window manager says where it is; else the launcher lists them.
+                    ;; A Tern pair's panes are labelled together (T272), each
+                    ;; target over its own pane's window.
                     (let [[kind block targets] (:token o)
-                          slot (when (= :hints kind) (slots/slot-of (:slots @app) block))
-                          w (when slot (get-in @app [:wins slot]))
-                          grid (when slot (get-in @app [:sizes slot]))]
-                      (future (let [rect (when (and wm w grid) (place/window-rect wm w))
-                                    rs (when rect (hints/rects targets rect grid (padding)))
+                          panes (when (= :hints kind) (distinct (cons block (map #(:block % block) targets))))
+                          where (into {} (for [b panes
+                                               :let [slot (slots/slot-of (:slots @app) b)
+                                                     w (when slot (get-in @app [:wins slot]))
+                                                     grid (when slot (get-in @app [:sizes slot]))
+                                                     cell (when slot (get-in @app [:cells slot]))]
+                                               :when (and w grid)]
+                                           [b [w (into grid cell)]]))]
+                      (future (let [placed (when wm (into {} (keep (fn [[b [w grid]]] (when-let [r (place/window-rect wm w)] [b [r grid]]))) where))
+                                    [rect grid] (get placed block)
+                                    rs (when rect
+                                         (vec (mapcat (fn [[b [r g]]] (hints/rects (filter #(= b (:block % block)) targets) r g (padding))) placed)))
                                     _ (when rect (log "hints" (pr-str {:block block :window rect :grid grid :rects rs
+                                                                          :windows (update-vals placed first)
                                                                           :texts (into {} (map (juxt :hint :text)) targets)})))
                                     a (try (if (seq rs) (ask-hints! targets rs) (ask-overlay! o))
                                            (catch Exception ex (log "overlay" (ex-message ex)) nil))]
@@ -786,7 +797,7 @@
                   (log "window closed" slot block (if crashed? "with Ghostty" ""))
                   (swap! routes (fn [r] (cond-> (update r :slot dissoc slot)
                                           (and block (= c (get-in r [:block block :conn]))) (update :block dissoc block))))
-                  (swap! app #(-> % (update :relays dissoc slot) (update :ready dissoc slot) (update :titles dissoc slot) (update :found dissoc slot)
+                  (swap! app #(-> % (update :relays dissoc slot) (update :ready dissoc slot) (update :titles dissoc slot) (update :found dissoc slot) (update :cells dissoc slot)
                                   (update :wins dissoc slot) (update :slots slots/gone slot)))
                   (when block (close-stream! block))
                   (if (and block (not crashed?) (some #{block} (model/streamed (:m @app) (model/view (:m @app)))))
@@ -821,15 +832,17 @@
                                                          [cols rows] (get-in @app [:sizes (slots/slot-of (:slots @app) block)] [80 24])]
                                                       (if-let [content (:content (:ok result result))]
                                                         (step! model/text-read what (screen-lines content rows) cols)
-                                                       (log "text" block (pr-str result))))
+                                                        (do (log "text" block (pr-str result))
+                                                            ;; Tiny fingers wait for every pane they asked for.
+                                                            (when (= :hints (first what)) (step! model/text-read what [] cols)))))
                                          (step! model/rex-response tag result))))
                          :event (when live? (step! model/rex-event srv (first more)))
                          :closed (do (log "lost" srv gen (first more))
                                      (step! model/closed srv gen (first more)))))
                 :engine (step! model/engine (first xs))
-                :hello (let [[slot size c] xs]
-                         (log "hello" slot size)
-                         (swap! app #(-> % (assoc-in [:relays slot] c) (assoc-in [:sizes slot] size)
+                :hello (let [[slot size c cell] xs]
+                         (log "hello" slot size cell)
+                         (swap! app #(-> % (assoc-in [:relays slot] c) (assoc-in [:sizes slot] size) (assoc-in [:cells slot] cell)
                                          (update :titles dissoc slot)
                                          (update :slots slots/adopt slot)))
                          ;; The window manager finds the window by the title its
@@ -878,8 +891,9 @@
                               (swap! app assoc :settling false)
                               (log "moved" home)
                               (remember-home! home))
-                :size (let [[slot size c] xs
+                :size (let [[slot size c cell] xs
                             ours? (identical? c (get-in @app [:relays slot]))]
+                        (when (and ours? cell) (swap! app assoc-in [:cells slot] cell))
                         (log "size" slot size (if ours? "" "from a replaced window, ignored"))
                         (when (new-size? @app slot size c)
                           (swap! app assoc-in [:sizes slot] size)
