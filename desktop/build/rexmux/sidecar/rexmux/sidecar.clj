@@ -1,13 +1,13 @@
 (ns rexmux.sidecar
-  "The bb process behind the rexmux window. It reads one EDN message per line
-  on stdin and writes them on stdout (rexmux.proto). It owns the command
-  registry, the keymap layer, the agents' status and every command's logic;
-  the window owns panes, keys and drawing, and never waits on bb for a key.
+  "brygga's command engine, a library both brygga modes run in-process on
+  their own thread: the command registry, the keymap layer, the agents'
+  status and every command's logic. brygga (the window) owns panes, keys and
+  drawing and never waits on it for a key. The two exchange numbered
+  messages (rexmux.proto) as plain function calls.
 
   handle is pure apart from the read-only :io calls it is given, so tests
   drive it with fake Rex calls. What it starts or shows on the desktop comes
-  back as local-ops, which perform! does; main wires it to stdin, stdout and
-  the rex CLI."
+  back as local-ops, which perform! does; make-io gives it the rex CLI."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
@@ -71,7 +71,7 @@
 (defn- out [state msg] (let [[tx m] (proto/stamp (:tx state) msg)] [(assoc state :tx tx) m]))
 
 (def local-ops
-  "Ops the sidecar's own process performs with perform!, never sent to the
+  "Ops the engine performs itself with perform!, never sent to the
   window, so they take no number: start a program, notify the desktop, make
   a jj workspace."
   #{:spawn :notify :workspace/create})
@@ -208,7 +208,6 @@
           :eval [state [{:op :reply :id (:id msg)
                          :value (try (pr-str (load-string (:code msg))) (catch Exception e (str "error: " (ex-message e))))}]]
           :ping [state [{:op :pong :id (:id msg)}]]
-          :bye [(assoc state :stop true) []]
           [state [{:op :log :level :warn :text (str "unknown op " (:op msg))}]])]
     (emit state (into early msgs))))
 
@@ -227,14 +226,7 @@
             [s msgs] (deliver s io msg)]
         [s (into gap msgs)]))))
 
-;; ---- process ----
-
-(def ^:private lock (Object.))
-
-(defn- write! [msgs]
-  (locking lock
-    (doseq [m msgs] (println (proto/encode m)))
-    (flush)))
+;; ---- I/O ----
 
 (defn spawn-env
   "The environment a command the sidecar spawns gets on top of its own: ENV,
@@ -311,10 +303,8 @@
         [s acc]))))
 
 (defn make-io
-  "The :io map handle gets in a live process: Rex through the rex CLI,
-  desktop notifications as APP, and programs started as spawn-spec says.
-  The rexmux sidecar process and the brygga client, which runs the
-  sidecar in-process, both use it."
+  "The :io map handle gets in brygga: Rex through the rex CLI, desktop
+  notifications as APP, and programs started as spawn-spec says."
   [config app]
   {:load-help rex/help
    :log (fn [text] (binding [*out* *err*] (println (str app " sidecar: " text))))
@@ -337,21 +327,3 @@
                    (babashka.process/shell {:dir cwd :out :string :err :string} "jj" "workspace" "add" "--name" name dir)
                    dir))})
 
-(defn -main [& _]
-  (let [config (read-config (config-path))
-        state (atom (initial-state config))
-        io (make-io config "rexmux")
-        step! (fn [f]
-                (locking lock
-                  (let [[s msgs] (settle! io @state f)]
-                    (reset! state s)
-                    (write! msgs))))]
-    (step! #(emit % [{:op :ready}]))
-    (doseq [srv (:servers config)]
-      (rex/events! srv (fn [ev] (step! #(deliver % io {:op :rex/event :event ev :server (:label srv)})))))
-    (loop []
-      (when-let [line (read-line)]
-        (when-not (str/blank? line) (step! #(handle % io (proto/decode line))))
-        (when-not (:stop @state) (recur))))
-    (shutdown-agents)
-    (System/exit 0)))

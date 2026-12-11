@@ -1,11 +1,10 @@
 (ns rexmux.rex
-  "Rex from bb, through the rex CLI: one-shot API calls, and a background
-  events stream per server. Servers are {:label .. :address ..}; an address is
+  "Rex from bb, through the rex CLI: one-shot API calls. Rex's events reach
+  the engine from brygga's own control connection. Servers are {:label .. :address ..}; an address is
   what rex -S takes, such as unix:///run/user/1000/rex/server.sock. A nil
   address means rex's own default (REX_SERVER, else the local socket)."
   (:require [babashka.process :as p]
             [cheshire.core :as json]
-            [clojure.java.io :as io]
             [clojure.string :as str]))
 
 (def bin (or (System/getenv "REXMUX_REX") "rex"))
@@ -30,9 +29,8 @@
 
 (defn program-statuses
   "Every OSC 7501 record Rex holds on SERVER, as agent reports
-  [{:session :block :id :record}]. A sidecar that starts, or restarts after a
-  crash, folds these first, so it agrees with Rex before the window hears
-  from it (verify/quint/rexmux.qnt, sidecarAgrees)."
+  [{:session :block :id :record}]. The engine folds these first on a hello,
+  so it agrees with Rex before the window hears from it (verify/quint/rexmux.qnt, sidecarAgrees)."
   [server]
   (vec (for [{:keys [session_id]} (sessions server)
              {:keys [block_id creator_name]} (:blocks (call server "session.list_blocks" {:session_id session_id}))
@@ -47,14 +45,3 @@
   [server session block]
   (let [{:keys [out]} (apply p/sh (concat (base server) ["capture" "-s" session "-b" block]))]
     out))
-
-(defn events!
-  "Follow every event of SERVER in a background process, calling (f msg) for
-  each parsed line. Returns the process; destroy it to stop."
-  [server f]
-  (let [proc (p/process (concat (base server) ["events" "--all" "--json"]) {:err :discard})]
-    (future
-      (with-open [r (io/reader (:out proc))]
-        (doseq [line (line-seq r) :when (not (str/blank? line))]
-          (try (f (json/parse-string line true)) (catch Exception _)))))
-    proc))

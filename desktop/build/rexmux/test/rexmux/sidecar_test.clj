@@ -30,7 +30,7 @@
     (is (< 90 (count (:commands cat))))
     (is (= "mx" (get-in cat [:keymap :name])))
     (is (= [] (:conflicts cat)))
-    (is (every? #(proto/op-ok? :to-rust (:op %)) out))))
+    (is (every? #(proto/op-ok? :to-client (:op %)) out))))
 
 (deftest hello-before-rex-is-up-still-declares-the-local-commands
   ;; T259: at login the windows hub said hello before the Rex server was up; rex
@@ -163,7 +163,7 @@
         (is (seq (filter #(= :notify (:op %)) out)))
         (is (= (count (filter #(= :notify (:op %)) out)) (count @sent)))
         (is (not-any? #(sc/local-ops (:op %)) window))
-        (is (every? #(proto/op-ok? :to-rust (:op %)) window))))))
+        (is (every? #(proto/op-ok? :to-client (:op %)) window))))))
 
 (defn- invoke-spawns
   "The spawn messages, and the window's reply, of invoking COMMAND with ARGS

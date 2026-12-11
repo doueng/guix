@@ -2,7 +2,7 @@
  :tasks {test {:doc "Unit and property tests of the sidecar: protocol, schema, registry, agents (fast; make lint runs it)."
                :requires ([rexmux.test-runner])
                :task (rexmux.test-runner/-main)}
-         test:live {:doc "Sidecar tests against a throwaway Rex server on a private socket (make verify)."
+         test:live {:doc "The engine, in-process as brygga runs it, against a throwaway Rex server on a private socket (make verify)."
                     :requires ([rexmux.live-test])
                     :task (rexmux.live-test/-main)}
          verify:quint {:doc "The Quint models in verify/quint: typecheck, run tests and a seeded simulation (seconds; make test). Args: [MAIN...]."

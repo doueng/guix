@@ -1,32 +1,13 @@
 (ns rexmux.proto
-  "The sidecar protocol between the rexmux window (Rust) and this bb process:
-  one EDN map per line on stdin and stdout. Every message has :op and :seq.
+  "The messages between brygga (the client) and its command engine
+  (rexmux.sidecar), passed in-process. Every message has :op and :seq.
   Each direction numbers its messages 1, 2, 3, ... The receiver delivers a
   message only when its :seq is the next one expected, drops a repeat, and
   reports a gap, so nothing is lost or delivered twice without notice. A
-  request has an :id, and gets exactly one :reply with that :id."
-  (:require [clojure.edn :as edn]
-            [clojure.string :as str]))
+  request has an :id, and gets exactly one :reply with that :id.")
 
-(def rust->bb #{:hello :context :commands/invoke :effect/result :panel/event :eval :bye :ping})
-(def bb->rust #{:ready :commands/changed :reply :effects :render :agents :log :pong})
-
-(defn encode
-  "One line of EDN for MSG. pr-str escapes newlines inside strings, so the
-  result never contains a raw newline."
-  [msg]
-  (binding [*print-length* nil *print-level* nil *print-namespace-maps* false]
-    (pr-str msg)))
-
-(defn decode
-  "The message on LINE, or {:op :invalid :line LINE :error why}."
-  [line]
-  (try
-    (let [m (edn/read-string {:readers {} :default tagged-literal} line)]
-      (if (and (map? m) (keyword? (:op m)))
-        m
-        {:op :invalid :line line :error "not a map with an :op"}))
-    (catch Exception e {:op :invalid :line line :error (ex-message e)})))
+(def to-engine #{:hello :context :commands/invoke :effect/result :panel/event :eval :ping})
+(def to-client #{:ready :commands/changed :reply :effects :render :agents :log :pong})
 
 ;; Sender: {:next n}. Receiver: {:expect n}.
 
@@ -61,11 +42,7 @@
   (if (contains? pending id) [(dissoc pending id) :ok] [pending :unexpected]))
 
 (defn op-ok?
-  "True when OP may travel in DIRECTION (:to-bb or :to-rust)."
+  "True when OP may travel in DIRECTION (:to-engine or :to-client)."
   [direction op]
-  (contains? (if (= direction :to-bb) rust->bb bb->rust) op))
+  (contains? (if (= direction :to-engine) to-engine to-client) op))
 
-(defn lines
-  "Messages on the text of several lines, skipping blank ones."
-  [text]
-  (map decode (remove str/blank? (str/split-lines text))))

@@ -1,30 +1,10 @@
 (ns rexmux.proto-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [rexmux.props :refer [trials]]
             [rexmux.proto :as proto]))
-
-(def gen-text (gen/fmap #(apply str %) (gen/vector (gen/elements [\a \" \newline \\ \space \é \{ \]]) 0 12)))
-
-(def gen-msg
-  (gen/let [op (gen/elements (vec proto/rust->bb))
-            id gen/nat
-            text gen-text
-            args (gen/map gen/keyword (gen/one-of [gen/small-integer gen-text gen/boolean]) {:max-elements 4})]
-    {:op op :id id :text text :args args}))
-
-(deftest encode-is-one-line-and-round-trips
-  (is (:pass? (tc/quick-check (trials 300)
-                              (prop/for-all [m gen-msg]
-                                (let [line (proto/encode m)]
-                                  (and (not (re-find #"\n" line)) (= m (proto/decode line)))))))))
-
-(deftest decode-refuses-what-is-not-a-message
-  (is (= :invalid (:op (proto/decode "[1 2]"))))
-  (is (= :invalid (:op (proto/decode "{:op"))))
-  (is (= :invalid (:op (proto/decode "{:no-op 1}")))))
 
 (defn- run-link
   "Send N stamped messages through a channel that may drop, repeat or swap
