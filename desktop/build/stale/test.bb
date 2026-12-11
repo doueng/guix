@@ -29,7 +29,7 @@
         (update :services conj {:scope scope :name name :pid pid :command (str exe "/bin/x")})
         (update :procs conj {:pid pid :start-ms start :argv [(str exe "/bin/x")] :exe (str exe "/bin/x") :files (or files {})}))))
 
-(def varv-edn "/r/desktop/build/varv/bb.edn")
+(def varv-edn "/r/projects/varv/bb.edn")
 (defn varv-proc [pid ppid & args] {:pid pid :ppid ppid :start-ms 1000 :exe (str new-bb "/bin/snabb") :files {} :argv (into ["snabb" "--config" varv-edn] args)})
 
 (defn varv-facts
@@ -111,20 +111,17 @@
            (stale? full) (not (auto? full))
            (not (stale? (row (rt {}) "runtime-dir")))
            (nil? (row base "runtime-dir"))))]
-   ["runtime-clean takes only what nothing holds and what sat idle, and keeps Chrome's socket dirs and live Hyprland dirs"
+   ["runtime-clean takes only what nothing holds and what sat idle, and keeps Chrome's socket dirs"
     (let [d (str (fs/create-temp-dir {:prefix "rt-test"}))
           tmp (str d "/.flatpak/com.google.Chrome/tmp")
-          hypr (str d "/hypr")
           old (- (System/currentTimeMillis) (* 2 runtime-dir/idle-ms))
           mk (fn [base n idle?]
                (let [p (str base "/" n)] (fs/create-dirs p) (spit (str p "/x") "abc")
                     (when idle? (fs/set-last-modified-time p (java.nio.file.attribute.FileTime/fromMillis old)))))]
       (mk tmp "roder-e2e1" true) (mk tmp "held-1" true) (mk tmp "fresh-1" false) (mk tmp "com.google.Chrome.AbC123" true)
-      (mk hypr "dead-sig" true) (mk hypr "live-sig" true) (spit (str hypr "/live-sig/hyprland.lock") "123")
-      (fs/set-last-modified-time (str hypr "/live-sig") (java.nio.file.attribute.FileTime/fromMillis old))
       (let [l (runtime-dir/leftovers d "chrome --user-data-dir=/tmp/held-1/profile" (System/currentTimeMillis))]
         (fs/delete-tree d)
-        (= #{["roder-e2e1" 3] ["dead-sig" 3]}
+        (= #{["roder-e2e1" 3]}
            (set (map (juxt #(str (fs/file-name (:path %))) :bytes) l)))))]
    ["a home service whose script changed after it started restarts"
     (let [f (with-service base :home "ext-reload" :files {"desktop/bin/ext-reload" 20000})
@@ -386,14 +383,20 @@
 (put! (str fake "/proc/50/environ") "SSL_CERT_FILE=/c.crt\u0000REX_AUTOSTART=false\u0000")
 (doseq [f ["desktop/lib/stale.clj" "desktop/configs/keybindings/leader.edn" "desktop/bin/keyleader"]]
   (put! (str repo "/" f) ""))
-(put! (str repo "/desktop/build/varv/bb.edn") "{:paths [\"src\"]}")
-(put! (str repo "/desktop/build/varv/src/varv/main.clj") "(ns varv.main (:require [varv.acp :as acp]))\n(defn web [] ((requiring-resolve 'varv.lazy/f)))")
-(put! (str repo "/desktop/build/varv/src/varv/acp.clj") "(ns varv.acp \"Not varv.heavy.\")\n(def sessions (atom {}))")
-(put! (str repo "/desktop/build/varv/src/varv/lazy.clj") "(ns varv.lazy)\n(defn f [] 1)")
-(put! (str repo "/desktop/build/varv/src/varv/mcp.clj") "(ns varv.mcp)")
-(put! (str repo "/desktop/build/varv/src/varv/heavy.clj") "(ns varv.heavy)\n(defn command [c] c)")
-(put! (str repo "/desktop/configs/varv/init.clj") "(ns varv.env (:require [varv.mcp]))\n(require '[clojure.string :as str]\n         [varv.lazy :as lazy])\n(def run (requiring-resolve 'varv.heavy/command))")
-(proc! 49 ["snabb" "--config" (str repo "/desktop/build/varv/bb.edn") "-e" "(require '[babashka.nrepl.server :as srv])"] 100 (str new-bb "/bin/snabb"))
+;; varv in its own checkout (T359): ~/.local/bin/varv links to CHECKOUT/bin/varv.
+(def checkout (str fake "/projects/varv"))
+(def varv-init (str fake "/home/me/.config/varv/init.clj"))
+(put! (str checkout "/bb.edn") "{:paths [\"src\"]}")
+(put! (str checkout "/bin/varv") "")
+(fs/create-dirs (str fake "/home/me/.local/bin"))
+(fs/create-sym-link (str fake "/home/me/.local/bin/varv") (str checkout "/bin/varv"))
+(put! (str checkout "/src/varv/main.clj") "(ns varv.main (:require [varv.acp :as acp]))\n(defn web [] ((requiring-resolve 'varv.lazy/f)))")
+(put! (str checkout "/src/varv/acp.clj") "(ns varv.acp \"Not varv.heavy.\")\n(def sessions (atom {}))")
+(put! (str checkout "/src/varv/lazy.clj") "(ns varv.lazy)\n(defn f [] 1)")
+(put! (str checkout "/src/varv/mcp.clj") "(ns varv.mcp)")
+(put! (str checkout "/src/varv/heavy.clj") "(ns varv.heavy)\n(defn command [c] c)")
+(put! varv-init "(ns varv.env (:require [varv.mcp]))\n(require '[clojure.string :as str]\n         [varv.lazy :as lazy])\n(def run (requiring-resolve 'varv.heavy/command))")
+(proc! 49 ["snabb" "--config" (str checkout "/bb.edn") "-e" "(require '[babashka.nrepl.server :as srv])"] 100 (str new-bb "/bin/snabb"))
 (put! (str fake "/proc/49/environ") "HOME=/home/me\u0000VARV_PORT_FILE=/home/me/.local/share/varv/conversations/router/repl.port\u0000")
 (put! (str fake "/proc/49/status") "Name:\tbb\nPPid:\t46\n")
 (put! (str fake "/super/restart-router") "{:by \"make refresh\"}")
@@ -451,13 +454,14 @@
          (not (stale? (crow "rex-autostart"))))]
    ["varv code is mapped to what loads it: requires, requiring-resolve and init.clj's requires"
     (let [{:keys [loads]} (:varv facts)
-          f #(str "desktop/build/varv/src/varv/" % ".clj")]
-      (and (= #{(f "main") (f "acp") (f "lazy") "desktop/build/varv/bb.edn"} (:acp loads) (:controller loads))
-           (= #{(f "mcp") "desktop/build/varv/bb.edn"} (:mcp loads))
-           (= #{(f "mcp") (f "lazy") (f "heavy") "desktop/build/varv/bb.edn" "desktop/configs/varv/init.clj"} (:repl loads))))]
+          f #(str checkout "/src/varv/" % ".clj")
+          edn (str checkout "/bb.edn")]
+      (and (= #{(f "main") (f "acp") (f "lazy") edn} (:acp loads) (:controller loads))
+           (= #{(f "mcp") edn} (:mcp loads))
+           (= #{(f "mcp") (f "lazy") (f "heavy") edn varv-init} (:repl loads))))]
    ["a namespace that keeps an atom is not reloadable; one of plain functions is"
     (let [{:keys [reloadable]} (:varv facts)]
-      (and (reloadable "desktop/build/varv/src/varv/heavy.clj") (not (reloadable "desktop/build/varv/src/varv/acp.clj"))))]
+      (and (reloadable (str checkout "/src/varv/heavy.clj")) (not (reloadable (str checkout "/src/varv/acp.clj")))))]
    ["a REPL's port file comes from its environment, a process's parent from its status"
     (and (= {49 "/home/me/.local/share/varv/conversations/router/repl.port"} (:ports (:varv facts)))
          (= 46 (:ppid (some #(when (= 49 (:pid %)) %) (:procs facts)))))]
@@ -465,22 +469,17 @@
     (= {:by "make refresh"} (:router-request (:varv facts)))]
    ["a stamp written by refresh is read back"
     (do (collect/stamp! ctx "ext:vim") (contains? (collect/stamps ctx) "ext:vim"))]
-   ;; varv in its own repo (T359): ~/.local/bin/varv links to CHECKOUT/bin/varv.
    ["varv from its own checkout: the role reads its bb.edn, its code is named by absolute path"
-    (let [checkout (str fake "/projects/varv")
-          link (str fake "/home/me/.local/bin/varv")]
-      (put! (str checkout "/bb.edn") "{:paths [\"src\"]}")
-      (put! (str checkout "/bin/varv") "")
-      (put! (str checkout "/src/varv/main.clj") "(ns varv.main)")
-      (fs/create-dirs (fs/parent link))
-      (fs/create-sym-link link (str checkout "/bin/varv"))
-      (let [found (collect/varv-root ctx)
+    (and (= checkout (collect/varv-root ctx))
+         (= :controller (stale/varv-role ["snabb" "-Xmx128m" "--config" (str checkout "/bb.edn") "-m" "varv.main" "super" "serve"]))
+         (contains? (:src (:varv facts)) (str checkout "/src/varv/main.clj")))]
+   ["with no ~/.local/bin/varv there is no varv code to map"
+    (let [link (str fake "/home/me/.local/bin/varv")]
+      (fs/delete link)
+      (let [root (collect/varv-root ctx)
             v (collect/varv ctx [])]
-        (fs/delete link)
-        (and (= checkout found)
-             (= :controller (stale/varv-role ["snabb" "-Xmx128m" "--config" (str checkout "/bb.edn") "-m" "varv.main" "super" "serve"]))
-             (contains? (:src v) (str checkout "/src/varv/main.clj"))
-             (= #{(str checkout "/src/varv/main.clj") (str checkout "/bb.edn")} (:controller (:loads v))))))]])
+        (fs/create-sym-link link (str checkout "/bin/varv"))
+        (and (nil? root) (not-any? #(str/starts-with? % checkout) (keys (:src v))) (empty? (:controller (:loads v))))))]])
 
 ;; stale.panes against a stand-in hub: a socket that reads one frame and
 ;; answers with ANSWER, an R frame, or closes when ANSWER is nil.

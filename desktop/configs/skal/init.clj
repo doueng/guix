@@ -2,7 +2,7 @@
 ;; Functions from skal.api are referred: defalias, defcmd, set-prompt!, sh,
 ;; lines, run, getenv, setenv!, ls, ps, df, which, open, from, to, parse, http-get.
 
-;; Your fish aliases (desktop/configs/fish/conf.d/aliases.fish), as in skal's
+;; Your old fish aliases (fish's conf.d/aliases.fish, since removed), as in skal's
 ;; config/init.clj (T276): each runs skal's data commands so it returns data,
 ;; as ls does: ls -l adds :user :group, which and find are skal's too. ^ls,
 ;; ^which, ^tree and ^date are the programs.
@@ -53,7 +53,7 @@
                                  (str (field "capacity") "% " (clojure.string/lower-case (field "status")))))))
 
 ;; ---------------------------------------------------------------------------
-;; The rest of your fish config (T285): desktop/configs/fish/functions and
+;; The rest of your old fish config (T285): its functions and
 ;; conf.d/aliases.fish. .. and ..., prevd/nextd (Ctrl+O, Tab), !! and !$,
 ;; Ctrl+L, z and the prompt are skal's own; Ctrl+F is in keymap.edn.
 

@@ -37,9 +37,8 @@
    {:name "rex-chrome-live" :cmd "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"}
    {:name "verify-chrome" :cmd "cd desktop/build/brygga && snabb verify:chrome"}
    {:name "placement" :cmd "cd desktop/build/brygga && snabb verify:placement"}
-   {:name "jj-e2e" :cmd "cd desktop/build/varv && snabb test:jj-e2e"}
-   {:name "varv-perf" :cmd "cd desktop/build/varv && snabb perf"}
-   {:name "riverwm" :cmd "cd desktop/build/river && test-display --name riverwm --size 1600x1000 -- snabb check"}])
+   {:name "jj-e2e" :cmd "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:jj-e2e"}
+   {:name "varv-perf" :cmd "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb perf"}])
 
 (def self-tests
   "Hostile suites, each of which the guard must catch, then one it must pass.

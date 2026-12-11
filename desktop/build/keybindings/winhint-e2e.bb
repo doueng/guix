@@ -75,7 +75,7 @@
 (try
   (ghostty! "dev.engstrand.WinhintTern" "env"
             (str "XDG_RUNTIME_DIR=" run-dir) (str "XDG_DATA_HOME=" (str work "/data")) (str "XDG_STATE_HOME=" (str work "/state"))
-            (str "XDG_CONFIG_HOME=" (str work "/config")) "TERN_VARV=router" (str "TERN_VARV_SRC=" here "/desktop/build/varv/src")
+            (str "XDG_CONFIG_HOME=" (str work "/config")) "TERN_VARV=router" (str "TERN_VARV_SRC=" (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")) "/src")
             "TERN_LEADER=/dev/null" tern a-file b-file)
   (check (wait-for 20000 #(:pid (tern-entry))) "Tern starts and registers" (str (fs/glob run-dir "tern/*")))
   (when-not (:control (tern-entry))

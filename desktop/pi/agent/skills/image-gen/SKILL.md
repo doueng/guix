@@ -73,6 +73,6 @@ The Router has no execution authority: it starts a Worker for image work.
 
 ## Tests
 
-`desktop/build/varv/test/varv/image_test.clj` runs against a fake provider
+`~/projects/varv/test/varv/image_test.clj` runs against a fake provider
 (`:provider` takes a function from request to `{:bytes :revised-prompt :size}`).
 Never call the live provider from tests.

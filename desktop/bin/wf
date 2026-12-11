@@ -1,7 +1,0 @@
-#!/usr/bin/env snabb
-(require '[babashka.fs :as fs] '[babashka.process :as p])
-;; bb.edn is beside bin/ in varv's own repo, ~/projects/varv (T359), and in
-;; ../build/varv inside guix.
-(let [here (fs/parent (fs/real-path *file*))
-      config (str (fs/normalize (some #(when (fs/exists? %) %) [(fs/path here ".." "bb.edn") (fs/path here ".." "build" "varv" "bb.edn")])))]
-  (apply p/exec "snabb" "--config" config "-m" "varv.workflow" *command-line-args*))

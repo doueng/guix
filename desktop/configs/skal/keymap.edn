@@ -1,5 +1,5 @@
 ;; skal keys (T247): merged over skal's defaults (src/skal/keymap.edn in
 ;; ~/projects/skal, which are fish's). help keys in skal lists them all.
-;; Ctrl+F accepts the autosuggestion and runs it, as your fish does
-;; (desktop/configs/fish/functions/fish_user_key_bindings.fish).
+;; Ctrl+F accepts the autosuggestion and runs it, as your fish did
+;; (its fish_user_key_bindings.fish).
 {:insert {"ctrl+f" "skal-accept-suggestion-and-run"}}

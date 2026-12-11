@@ -21,13 +21,9 @@
                   ;; A crash loop retries every 5 s and is never disabled, since
                   ;; the whole agent system stops with it; a start waits for or
                   ;; takes over the old holder's lock (varv.super.lock).
-                  ;; bbh-super, its old name: the running bbh-super is
-                  ;; replaced when the migration stops it (desktop/build/varv/migrate.bb).
-                  #:aliases '(bbh-super)
                   #:respawn-delay 5
                   #:respawn-limit #~'(20 . 60))
                  (home-forkexec-service
                   'varv-host
                   '("~/.local/bin/varv" "super" "host")
-                  "The host of the super-agent's Router and Worker sessions."
-                  #:aliases '(bbh-host)))))))
+                  "The host of the super-agent's Router and Worker sessions."))))))

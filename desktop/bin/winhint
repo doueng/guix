@@ -152,7 +152,8 @@
   when the controller does not answer."
   []
   (try
-    (cp/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "build" "varv" "src")))
+    ;; varv's source beside the bin/ ~/.local/bin/varv links into (T359).
+    (cp/add-classpath (str (fs/path (fs/parent (fs/real-path (fs/path (fs/home) ".local/bin/varv"))) ".." "src")))
     (let [call! (requiring-resolve 'varv.super.client/call!)
           r (deref (future (call! {:command :threads})) 2000 nil)]
       (vec (for [t (:ok r) :when (and (#{:working :waiting :queued} (keyword (:execution t))) (not (:resolved-at t)))]

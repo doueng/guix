@@ -136,7 +136,7 @@
     (is (= (str hypr ":" rexmux.commands/bin-dir) (get env "PATH")))
     (is (= "unix:///tmp/r.sock" (get env "REX_SERVER")))
     (is (not (contains? (sc/spawn-env {} nil hypr) "REX_SERVER")))
-    (doseq [helper ["keyleader" "varv"]]
+    (doseq [helper ["keyleader" "palette"]]
       (is (= [(str (babashka.fs/path rexmux.commands/bin-dir helper)) "x"] (sc/resolve-argv [helper "x"] env))
           (str helper " resolves to desktop/bin")))
     (is (= ["/bin/sh" "-c"] (sc/resolve-argv ["/bin/sh" "-c"] env)) "a path stays as it is")
@@ -193,9 +193,9 @@
         (is (= (into [(str stubs "/" (first argv))] (rest argv)) (:argv spec)) "found on the child's PATH, a test's stubs first")
         (is (= (merge env {"PATH" (str hypr ":" rexmux.commands/bin-dir) "REX_SERVER" "unix:///tmp/far.sock"}) (:env spec)))))
     (testing "without stubs, the helpers resolve to desktop/bin, which the compositor's PATH lacks"
-      (let [[[spawn]] (invoke-spawns :varv/say {:text "hi"} (dissoc ctx :server))
+      (let [[[spawn]] (invoke-spawns :pane/term-nav-left {} (dissoc ctx :server))
             spec (sc/spawn-spec config spawn "/run/current-system/profile/bin")]
-        (is (= (str (babashka.fs/path rexmux.commands/bin-dir "varv")) (first (:argv spec))))
+        (is (= (str (babashka.fs/path rexmux.commands/bin-dir "keyleader")) (first (:argv spec))))
         (is (not (contains? (:env spec) "REX_SERVER")) "the first server, local, has no address")))
     (testing "perform! starts each spawn and passes the rest on"
       (let [started (atom [])

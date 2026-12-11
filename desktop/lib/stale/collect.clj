@@ -268,12 +268,10 @@
 
 (defn varv-root
   "varv's checkout: the directory holding bb.edn above the real bin/ of
-  ~/.local/bin/varv (~/projects/varv since T359), else the repo's
-  desktop/build/varv, where varv lived before."
+  ~/.local/bin/varv (~/projects/varv since T359), or nil."
   [ctx]
-  (or (some-> (real (path ctx (:home ctx) ".local/bin/varv")) fs/parent fs/parent
-              (#(when (fs/exists? (fs/path % "bb.edn")) (str %))))
-      (str (:repo ctx) "/desktop/build/varv")))
+  (some-> (real (path ctx (:home ctx) ".local/bin/varv")) fs/parent fs/parent
+          (#(when (fs/exists? (fs/path % "bb.edn")) (str %)))))
 
 (defn varv
   "What varv code each kind of varv process loads, read from the source:
@@ -286,7 +284,7 @@
   (let [root (varv-root ctx)
         rel #(let [p (str %)] (if (str/starts-with? p (str (:repo ctx) "/")) (str (fs/relativize (:repo ctx) p)) p))
         abs #(if (fs/absolute? %) % (str (fs/path (:repo ctx) %)))
-        srcs (filter fs/regular-file? (fs/glob root "src/**.clj"))
+        srcs (when root (filter fs/regular-file? (fs/glob root "src/**.clj")))
         texts (into {} (map (fn [f] [(rel f) (slurp (str f))])) srcs)
         by-ns (into {} (keep (fn [f] (some->> (file-ns f) (vector f)))) (keys texts))
         file-of (into {} (map (fn [[f n]] [n f])) by-ns)
@@ -297,12 +295,12 @@
                     (if-let [f (peek todo)]
                       (recur (conj seen f) (into (pop todo) (remove seen (keep file-of (deps f)))))
                       seen)))
-        bb-edn (rel (fs/path root "bb.edn"))
-        init (or (real (path ctx (:home ctx) ".config/varv/init.clj")) (str (:repo ctx) "/desktop/configs/varv/init.clj"))
+        bb-edn (some-> root (fs/path "bb.edn") rel)
+        init (real (path ctx (:home ctx) ".config/varv/init.clj"))
         configs (distinct (map rel (concat (filter fs/regular-file? (fs/glob (fs/path (:repo ctx) "desktop/configs/varv") "**"))
-                                           (when (fs/regular-file? init) [init]))))
-        with-edn #(conj % bb-edn)]
-    {:src (into {} (map (fn [f] [f (mtime (abs f))])) (concat (keys texts) [bb-edn] configs))
+                                           (when (and init (fs/regular-file? init)) [init]))))
+        with-edn #(cond-> % bb-edn (conj bb-edn))]
+    {:src (into {} (map (fn [f] [f (mtime (abs f))])) (concat (keys texts) (when bb-edn [bb-edn]) configs))
      :ns by-ns
      :deps (into {} (map (fn [[f ns]] [f (set (keep file-of ns))])) deps)
      :reloadable (set (remove #(re-find varv-unsafe (texts %)) (keys texts)))

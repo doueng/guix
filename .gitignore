@@ -22,8 +22,6 @@ dist/
 /result
 /result-*
 
-desktop/build/dusk/.guix-profile*
-
 .nrepl-port
 _apalache-out/
 

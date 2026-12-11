@@ -33,7 +33,8 @@ from varv_netem import edn
 from varv_netem.links import CLEAN, TcpLink
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VARV = os.path.join(os.path.dirname(HERE), 'varv')
+# varv's own checkout (T359).
+VARV = os.environ.get('VARV_CHECKOUT') or os.path.expanduser('~/projects/varv')
 CONTROLLER = os.path.join(HERE, 'controller.bb')
 CALL_TIMEOUT = float(os.environ.get('VARV_NETEM_CALL_TIMEOUT', '6'))
 SETTLE_S = float(os.environ.get('VARV_NETEM_SETTLE_S', '12'))

@@ -1,8 +1,0 @@
-#!/usr/bin/env snabb
-;; bbh-popup is varv-popup's old name. This shim stays for one cycle
-;; so scripts, services started before the migration and muscle memory keep
-;; working: it says so and runs varv-popup.
-(require '[babashka.fs :as fs] '[babashka.process :as p])
-
-(binding [*out* *err*] (println "bbh-popup is now varv-popup; run varv-popup"))
-(apply p/exec (str (fs/path (fs/parent (fs/real-path *file*)) "varv-popup")) *command-line-args*)

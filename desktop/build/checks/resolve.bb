@@ -56,10 +56,6 @@
 (defn tracked []
   (str/split-lines (:out (p/sh {:dir root} "jj" "file" "list"))))
 
-(def skip
-  "Scripts this check cannot analyse, with why."
-  {"desktop/build/zig-radical/demo.bb" "needs snabb.pty, newer than Home's snabb 0.5.0 until make home builds it"})
-
 (defn allowed-elsewhere
   "Globs .snabb-only keeps on other runtimes (a line with no RULE)."
   []
@@ -75,8 +71,7 @@
          (filter #(or (str/ends-with? % ".bb") (re-find #"^#!.*\bsnabb\b" (first-line %))))
          (remove #(some (fn [g] (.matches (.getPathMatcher (java.nio.file.FileSystems/getDefault) (str "glob:" g))
                                           (fs/path %)))
-                        globs))
-         (remove skip))))
+                        globs)))))
 
 (defn classpath [f]
   (let [dir (fs/parent (fs/absolutize (fs/path root f)))

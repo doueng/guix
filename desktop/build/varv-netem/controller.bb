@@ -1,6 +1,6 @@
 ;; A throwaway varv super controller for varv-netem, run inside the harness's
 ;; private user and network namespace:
-;;   bb --config ../varv/bb.edn controller.bb ROOT WEB-PORT
+;;   bb --config ~/projects/varv/bb.edn controller.bb ROOT WEB-PORT
 ;; The real controller (varv.super/start!) and website (varv.web/serve!) on
 ;; ROOT's own state dir, with a launch that opens no session, runs no wf, jj or
 ;; Emacs, and records each Worker's token in ROOT/opened.ednl, so the harness's

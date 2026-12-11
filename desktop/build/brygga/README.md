@@ -60,8 +60,7 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   never pulls you off Chrome. The hub sends each placement to segel as one
   declarative call (`segel.main/reconcile-rex!`), so the windows never show
   half placed (T277). Super+Return or Super+B starting Rex focuses it
-  (`BRYGGA_FOCUS=1`). The river session keeps it in riverwm
-  (`:remember` in desktop/configs/river/wm.edn).
+  (`BRYGGA_FOCUS=1`).
 - **Other clients** (T248): Rex sizes a pane by the client that owns it, and
   a pane with no owner by the last resize. The window claims (own_block take)
   each pane it shows whenever it is not the owner, after a reconnect too

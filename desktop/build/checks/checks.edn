@@ -2,7 +2,7 @@
  [{:name "lint"
    :paths ["Makefile" "AGENTS.md" "channels.scm" "desktop/build/checks/**"
            "**/*.scm" "*.json" "**/*.json" "**/*.edn" "**/*.bb" "desktop/bin/*"
-           "**/*.clj" "**/*.cljs" "**/*.cljc"]
+           "**/*.clj" "**/*.cljs"]
    :checks ["make lint"]}
   {:name "checks runner"
    :paths ["desktop/build/checks/{affected,common,lint}.*" "desktop/build/checks/affected-test.bb" "Makefile"]
@@ -54,7 +54,7 @@
    ;; Terminal tests as data, run inside Rex's Lua engine on a throwaway server (T346).
    :paths ["desktop/build/rexdrive/**"]
    :checks ["snabb desktop/build/rexdrive/test.bb" "snabb desktop/build/home/rex-skal-test.bb"
-            "cd desktop/build/varv && snabb test:tern-rex-e2e"]
+            "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-rex-e2e"]
    :slow ["cd desktop/build/brygga && snabb verify:tabkeys"]}
   {:name "skal jjws"
    ;; skal's jjws leaves the default workspace out and removes the rest (T362).
@@ -311,37 +311,27 @@
    :paths ["desktop/bin/taildrop" "desktop/lib/session.clj" "desktop/build/taildrop/**"
            "modules/engstrand/features/tailscale.scm"]
    :checks ["make lint" "snabb desktop/build/taildrop/test.bb"]}
-  ;; varv runs from ~/projects/varv (T359), which has its own ./check.sh; this
-  ;; copy goes once nothing runs it. What stays here is the wiring.
+  ;; varv runs from ~/projects/varv (T359), which has its own ./check.sh. What
+  ;; stays here is the wiring, and the e2e tests of the pieces guix provides.
   {:name "varv wiring"
    :paths ["desktop/stow-home" "desktop/configs/varv/**" "modules/engstrand/features/varv.scm"
            "desktop/build/checks/varv-wiring.bb"]
    :checks ["snabb desktop/build/checks/varv-wiring.bb"]}
-  {:name "varv"
-   :paths ["desktop/build/varv/**" "desktop/bin/{varv,wf}"]
-   :checks ["cd desktop/build/varv && snabb test" "snabb desktop/build/varv/test/migrate_test.bb"]
-   :slow ["cd desktop/build/varv && snabb test:props" "cd desktop/build/varv && snabb perf" "cd desktop/build/varv && snabb test:jj-e2e"]}
-  {:name "varv state machines"
-   :paths ["desktop/build/varv/src/varv/super/model.clj" "desktop/build/varv/src/varv/workflow.clj"
-            "desktop/build/varv/src/varv/workflows/change.edn" "desktop/build/varv/verify/**"
-            ".agents/skills/verify-varv-state-machines/**" "desktop/build/quint/src/**"]
-   :checks ["cd desktop/build/varv && snabb verify:quint"]}
   {:name "quint"
    :paths ["desktop/build/quint/**" "modules/engstrand/packages/{quint,quint-language-server}.scm"]
    :checks ["cd desktop/build/quint && snabb test"]
    :slow ["snabb desktop/build/quint/lsp/test.bb"]}
   {:name "varv tern frontend"
-   :paths ["desktop/build/varv/src/varv/super/{frontend,host,pane,notify,client}.clj" "desktop/build/varv/test/varv/tern_e2e.clj" "desktop/build/varv/test/varv/tern_rex_e2e.clj" "desktop/build/varv/test/varv/host_live.clj"
-           "desktop/build/varv/test/bombadil/inbox-tern.ts" "modules/engstrand/packages/tern.scm" "modules/engstrand/features/varv.scm"]
-   :checks ["cd desktop/build/varv && snabb test:tern-e2e" "cd desktop/build/varv && snabb test:tern-rex-e2e"]
-   :slow ["cd desktop/build/varv && snabb test:tern-e2e --display && test-display -- snabb test:bombadil --view inbox --frontend tern --time 120"
-           "cd desktop/build/varv && snabb test:host-live"]}
+   :paths ["modules/engstrand/packages/tern.scm" "modules/engstrand/features/varv.scm"]
+   :checks ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-e2e" "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-rex-e2e"]
+   :slow ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-e2e --display && test-display -- snabb test:bombadil --view inbox --frontend tern --time 120"
+          "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:host-live"]}
   {:name "varv popup"
-   :paths ["desktop/bin/varv-popup" "desktop/build/varv/test/varv/popup_e2e.clj" "modules/engstrand/packages/tern.scm"]
-   :checks ["cd desktop/build/varv && snabb test:popup-e2e"]}
+   :paths ["desktop/bin/varv-popup" "modules/engstrand/packages/tern.scm"]
+   :checks ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:popup-e2e"]}
   {:name "region picker frames"
-   :paths ["desktop/bin/varv-popup" "desktop/build/varv/test/varv/picker_frames_*.clj" "modules/engstrand/packages/slurp.scm"]
-   :checks ["cd desktop/build/varv && PATH=$(guix build -L ../../../modules -e '(@ (engstrand packages slurp) slurp/quiet-hover)' | tail -1)/bin:$PATH bb test:picker-frames"]}
+   :paths ["desktop/bin/varv-popup" "desktop/build/varv-popup/**" "modules/engstrand/packages/slurp.scm"]
+   :checks ["PATH=$(guix build -L modules -e '(@ (engstrand packages slurp) slurp/quiet-hover)' | tail -1)/bin:$PATH snabb desktop/build/varv-popup/picker-frames-e2e.bb"]}
   {:name "pi-sci"
    :paths ["desktop/pi/agent/extensions/**" "desktop/build/checks/pi-sci-shim.bb"]
    :checks ["make build NAME=pi-sci && snabb desktop/build/checks/pi-sci-shim.bb"]}
@@ -355,7 +345,7 @@
   ;; roder (T259): the M1's key remapper and synthetic input, a Zig daemon.
   ;; check builds it, runs its unit tests, its chord cases and the property tests.
   {:name "roder"
-   :paths ["desktop/build/roder/**" "desktop/configs/keybindings/remap.edn" "desktop/build/varv/src/varv/super/voice.clj"
+   :paths ["desktop/build/roder/**" "desktop/configs/keybindings/remap.edn"
            "modules/engstrand/packages/roder.scm" "modules/engstrand/features/input.scm"]
    :checks ["cd desktop/build/roder && FAST=1 snabb check" "cd desktop/build/roder && snabb verify:quint"
             "cd desktop/build/pbt && snabb replay roder-engine"]
@@ -363,9 +353,6 @@
           "test-display -- snabb desktop/build/roder/e2e.bb" "cd desktop/build/brygga && snabb verify:tabkeys"]}
   {:name "pbt"
    :paths ["desktop/build/pbt/**" "desktop/pi/agent/skills/agentic-pbt/**"
-           "desktop/build/varv/test/varv/gens/**" "desktop/build/varv/test/varv/workers_mbt_test.clj" "desktop/build/varv/test/varv/pause_mbt_test.clj"
-           "desktop/build/varv/test/varv/outbox_plan_property_test.clj" "desktop/build/varv/src/varv/super/model.clj"
-           "desktop/build/varv/verify/quint/super.qnt"
            "desktop/build/brygga/test/brygga/gens/**" "desktop/build/brygga/test/brygga/connect_mbt_test.clj"
            "desktop/build/brygga/test/brygga/connection_test.clj" "desktop/build/brygga/src/brygga/model.clj"
            "desktop/build/brygga/test/brygga/stream_test.clj" "desktop/build/brygga/test/brygga/resize_mbt_test.clj"
@@ -374,8 +361,7 @@
             "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/roder/test/**"]
    :checks ["make lint" "cd desktop/build/pbt && snabb test"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]
-   :slow ["cd desktop/build/pbt && snabb mbt brygga-connect-mbt --traces 200" "cd desktop/build/pbt && snabb mbt varv-workers-mbt --traces 200"
-          "cd desktop/build/pbt && snabb mbt varv-pause-mbt --traces 200"
+   :slow ["cd desktop/build/pbt && snabb mbt brygga-connect-mbt --traces 200"
           "cd desktop/build/pbt && snabb mbt brygga-resize-mbt --traces 200"]}
   {:name "rex-netem"
    ;; Rex under netem with Hegel properties (T319), on desktop/build/netem's
@@ -398,6 +384,5 @@
    :paths ["desktop/pi/agent/skills/explain/**"]
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/explain"]}
   {:name "pierre-diff-ansi"
-   :paths ["desktop/build/pierre-diff-ansi/**" "desktop/bin/{pierre-diff-ansi,jj-diff-pierre}"
-           "desktop/build/varv/src/varv/web/highlights.js"]
+   :paths ["desktop/build/pierre-diff-ansi/**" "desktop/bin/{pierre-diff-ansi,jj-diff-pierre}"]
    :checks ["make build NAME=pierre-diff-ansi && snabb desktop/build/pierre-diff-ansi/test.bb"]}]}

@@ -86,6 +86,8 @@ $(PIERRE_DIFF)/node_modules: $(PIERRE_DIFF)/package.json $(PIERRE_DIFF)/bun.lock
 	touch $@
 
 OILFM ?= $(HOME)/projects/oilfm
+# varv's own checkout (T359); make build NAME=varv-web-highlights writes into it.
+VARV ?= $(or $(VARV_CHECKOUT),$(HOME)/projects/varv)
 
 build:
 ifeq ($(NAME),)
@@ -109,7 +111,7 @@ else ifeq ($(NAME),pierre-diff-ansi)
 	$(MAKE) $(PIERRE_DIFF)/node_modules
 else ifeq ($(NAME),varv-web-highlights)
 	$(MAKE) $(PIERRE_DIFF)/node_modules
-	cd $(PIERRE_DIFF) && bun build browser.ts --target=browser --format=iife --minify --outfile=../varv/src/varv/web/highlights.js
+	cd $(PIERRE_DIFF) && bun build browser.ts --target=browser --format=iife --minify --outfile=$(VARV)/src/varv/web/highlights.js
 else
 	@echo 'No component $(NAME); make help lists them' >&2; exit 2
 endif

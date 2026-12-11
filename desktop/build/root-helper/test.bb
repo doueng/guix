@@ -30,7 +30,7 @@
 
 (let [root (str (fs/create-temp-dir {:prefix "root-helper-test-"}))]
   (proc! root 100 ["snabb" "-Xmx128m" "--config" "/x/bb.edn" "-m" "varv.main" "super" "serve"] ["HOME=/h"])
-  (proc! root 101 ["bb" "/home/u/guix/desktop/bin/varv" "super" "serve"] [])
+  (proc! root 101 ["bb" "/home/u/projects/varv/bin/varv" "super" "serve"] [])
   (proc! root 102 ["snabb" "-m" "varv.main" "acp" "--id" "router"] ["VARV_ROLE=router"])
   (proc! root 103 ["/lib/ld-linux-aarch64.so.1" "--argv0" "/n/claude-agent-sdk/claude" "-p"] ["VARV_ROLE=router"])
   (proc! root 104 ["snabb" "-m" "varv.main" "acp" "--id" "super-W1"] ["VARV_ROLE=worker"])
@@ -56,7 +56,7 @@
   (let [{:keys [exit err out]} (run! root)]
     (check "one pass exits 0" (zero? exit) (str out err))
     (check "the controller gets -500 (varv.main form)" (= "-500" (adj root 100)))
-    (check "the controller gets -500 (desktop/bin/varv form, before its exec)" (= "-500" (adj root 101)))
+    (check "the controller gets -500 (bin/varv form, before its exec)" (= "-500" (adj root 101)))
     (check "the Router's varv acp gets -500" (= "-500" (adj root 102)))
     (check "the Router's Claude Code gets -500" (= "-500" (adj root 103)))
     (check "a Worker's varv acp is left alone" (= "0" (adj root 104)))

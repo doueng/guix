@@ -26,7 +26,7 @@
  :notify-delay-seconds 5
  :notify-long-minutes 10
  :notify-expire-ms 5000
- :docs ["~/guix/docs" "~/guix/desktop/build/varv/docs"
+ :docs ["~/guix/docs"
         ["~/projects/pi-sci" "*.html"] ["~/guix/desktop/configs/keybindings" "*.html"]
         ["/tmp" "*.html"] ["~/.local/state/varv/workflows" "*/evidence/**.html"]
         "~/projects/varv/doc" "~/projects/varv/docs"

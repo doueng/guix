@@ -94,7 +94,7 @@
   {"-b" "#00000066" "-B" "#00000066" "-s" "#00000000" "-c" "#cba6f7ff" "-w" "2"})
 
 (defn picker
-  "slurp's command line for --shot pick. desktop/build/varv/test/varv/picker_frames_e2e.clj
+  "slurp's command line for --shot pick. desktop/build/varv-popup/picker-frames-e2e.bb
   runs it (varv-popup --print-picker) over headless segel and checks its first frames."
   []
   (into [(tool "slurp")] cat (sort picker-colours)))

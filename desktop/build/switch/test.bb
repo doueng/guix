@@ -18,7 +18,7 @@
 
 (def survive-results
   (let [d (str (fs/create-temp-dir {:prefix "survive-test"}))
-        varv ["snabb" "--config" "/r/desktop/build/varv/bb.edn" "-m" "varv.main"]]
+        varv ["snabb" "--config" "/r/projects/varv/bb.edn" "-m" "varv.main"]]
     (proc! d 10 (conj varv "super" "serve") 100)
     (proc! d 11 (conj varv "super" "host") 100)
     (proc! d 13 (conj varv "acp" "--id" "router") 100)

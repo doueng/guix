@@ -5,7 +5,9 @@
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p]
          '[cheshire.core :as json] '[clojure.edn :as edn] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
-(classpath/add-classpath (str root "/desktop/lib:" root "/desktop/build/varv/src"))
+;; obs.store reads through varv.sqlite, from varv's checkout (T359).
+(def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")))
+(classpath/add-classpath (str root "/desktop/lib:" varv-checkout "/src"))
 (require '[obs.proc :as proc] '[obs.collect :as collect] '[obs.store :as store] '[obs.span :as span]
          '[obs.logs :as logs] '[obs.trace :as trace] '[obs.cli :as cli] '[obs.incidents :as inc]
          '[obs.alert :as alert])
@@ -19,7 +21,7 @@
   (put! (str "m/proc/" pid "/stat") (str pid " (" comm ") S 1 0 0 0 0 0 0 0 0 0 " ticks " 0 0 0 0 0 0 0 500 0"))
   (put! (str "m/proc/" pid "/statm") (str "100 " rss-pages " 0 0 0 0 0"))
   (when pss-kb (put! (str "m/proc/" pid "/smaps_rollup") (str "Rss: " (* 16 rss-pages) " kB\nPss: " pss-kb " kB\nSwap: 0 kB\n"))))
-(proc! 10 ["snabb" "--config" "/r/desktop/build/varv/bb.edn" "-m" "varv.main" "acp" "--id" "super-W7"] "snabb" 100 4000 50000)
+(proc! 10 ["snabb" "--config" "/r/projects/varv/bb.edn" "-m" "varv.main" "acp" "--id" "super-W7"] "snabb" 100 4000 50000)
 (proc! 11 ["/app/extra/chrome --type=zygote --x"] "chrome" 300 3000 nil)
 (proc! 12 ["tiny"] "tiny (x) y" 0 10 100)
 (put! "m/proc/self/status" "VmRSS:\t1600 kB\n")
@@ -110,10 +112,10 @@
 (def results
   [["varv's processes are named by role and session, Chrome's by type, ld.so-wrapped programs by argv0"
     (= ["varv acp W330" "varv sandbox" "varv mcp" "varv super serve" "chrome renderer" "chrome gpu" "claude-code" "emacs varv-super" "[kworker/0]" "snabb stale"]
-       [(proc/label ["snabb" "--config" "/g/desktop/bin/../build/varv/bb.edn" "-m" "varv.main" "acp" "--id" "super-W330"] "snabb")
-        (proc/label ["snabb" "--config" "/g/desktop/build/varv/bb.edn" "-e" "(require '[babashka.nrepl.server :as srv])"] "snabb")
-        (proc/label ["snabb" "--config" "/g/desktop/build/varv/bb.edn" "-m" "varv.mcp"] "snabb")
-        (proc/label ["snabb" "--config" "/g/build/varv/bb.edn" "-m" "varv.main" "super" "serve"] "snabb")
+       [(proc/label ["snabb" "--config" "/g/projects/varv/bin/../bb.edn" "-m" "varv.main" "acp" "--id" "super-W330"] "snabb")
+        (proc/label ["snabb" "--config" "/g/projects/varv/bb.edn" "-e" "(require '[babashka.nrepl.server :as srv])"] "snabb")
+        (proc/label ["snabb" "--config" "/g/projects/varv/bb.edn" "-m" "varv.mcp"] "snabb")
+        (proc/label ["snabb" "--config" "/g/varv/bb.edn" "-m" "varv.main" "super" "serve"] "snabb")
         (proc/label ["/app/extra/chrome --type=zygote --no-zygote-sandbox"] "chrome")
         (proc/label ["/app/extra/chrome" "--type=gpu-process"] "chrome")
         (proc/label ["/p/lib/ld-linux-aarch64.so.1" "--argv0" "/n/@anthropic-ai/claude-agent-sdk-linux-arm64/claude" "/n/claude" "-p"] "ld-linux")
@@ -187,7 +189,7 @@
     (let [cdb (store/open! (str tmp "/cmd.db"))]
       (store/write! cdb s1)
       (store/write! cdb s2)
-      (and (= ["snabb --config /r/desktop/build/varv/bb.edn -m varv.main acp --id super-W7"]
+      (and (= ["snabb --config /r/projects/varv/bb.edn -m varv.main acp --id super-W7"]
               (map :argv (store/cmds cdb 0 {:label "varv acp W7"})))
            (= 2 (count (store/q cdb "select * from cmd"))) "one row per process, not per sample"
            (= [10] (map :pid (store/cmds cdb 0 {:pid 10})))))]

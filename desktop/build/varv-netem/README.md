@@ -38,7 +38,8 @@ person's controller, its loopback port and every other loopback service are
 out of reach. Each case gets a scratch root under /tmp with its own HOME,
 XDG dirs and XDG_RUNTIME_DIR, and the environment is scrubbed of VARV_*, WF_*,
 DBUS and terminal variables. `controller.bb` starts the real
-`varv.super/start!` and `varv.web/serve!` from ../varv on that root with a launch
+`varv.super/start!` and `varv.web/serve!` from varv's checkout
+(`$VARV_CHECKOUT`, else ~/projects/varv) on that root with a launch
 that opens no session and runs no jj, wf or Emacs (the tests' stub launch), a
 sessions io that ends and kills nothing, no notifications and no Router
 management. No model is called: a FakeSession plays each Worker's and the

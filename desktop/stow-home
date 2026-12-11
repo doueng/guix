@@ -9,8 +9,7 @@
 (def stow (or (System/getenv "STOW") (str home "/.guix-home/profile/bin/stow")))
 
 ;; varv runs from its own checkout (T359): its bin/varv and bin/wf go to
-;; ~/.local/bin and its config/init.clj to ~/.config/varv. guix's old copies of
-;; those are left out of the links here until they are deleted.
+;; ~/.local/bin and its config/init.clj to ~/.config/varv.
 (def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str home "/projects/varv")))
 
 ;; Every package to link: [stow dir, target, package & ignores], each ignore a
@@ -21,9 +20,8 @@
   (concat
    (for [app ["varv" "skal" "ghostty" "brygga" "git" "jj" "jjui"
               "keybindings" "rex" "sway" "segel" "vimium"]]
-     (cond-> [(str repo "/configs") (str home "/.config/" app) app]
-       (= "varv" app) (conj "(^|/)init\\.clj$")))
-   [[repo (str home "/.local/bin") "bin" "(^|/)(varv|wf)$"]
+     [(str repo "/configs") (str home "/.config/" app) app])
+   [[repo (str home "/.local/bin") "bin"]
     [varv-checkout (str home "/.local/bin") "bin"]
     [varv-checkout (str home "/.config/varv") "config"]
     [(str repo "/pi") (str home "/.pi/agent") "agent"]

@@ -1,7 +1,0 @@
-#!/usr/bin/env snabb
-;; ghostty-rex is brygga's old name. This shim stays for one
-;; cycle so scripts and muscle memory keep working: it says so and runs brygga.
-(require '[babashka.fs :as fs] '[babashka.process :as p])
-
-(binding [*out* *err*] (println "ghostty-rex is now brygga; run brygga"))
-(apply p/exec (str (fs/path (fs/parent (fs/real-path *file*)) "brygga")) *command-line-args*)

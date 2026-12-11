@@ -51,31 +51,20 @@
               (re-matches #"\.X11-unix|\.ICE-unix" name))))
 
 (defn leftovers
-  "Entries in each Flatpak app's private /tmp and dead Hyprland instance dirs
-  (left from before segel) under DIR that nothing in HELD names, unchanged for idle-ms before NOW-MS,
-  as [{:path :bytes}]."
+  "Entries in each Flatpak app's private /tmp under DIR that nothing in HELD
+  names, unchanged for idle-ms before NOW-MS, as [{:path :bytes}]."
   [dir held now-ms]
-  (let [cutoff (- now-ms idle-ms)
-        flatpak-leftovers
-        (for [;; Listing beats fs/glob, which walks the whole runtime dir (6 s, T288).
-              app (try (fs/list-dir (fs/path dir ".flatpak")) (catch Exception _ []))
-              :let [tmp (fs/path app "tmp")]
-              :when (fs/directory? tmp)
-              e (try (fs/list-dir tmp) (catch Exception _ []))
-              :let [name (str (fs/file-name e))]
-              :when (and (not (singleton? name))
-                         (< (mtime e) cutoff)
-                         (not (str/includes? held name)))]
-          {:path (str e) :bytes (bytes-of e)})
-        hypr-leftovers
-        (for [e (try (fs/list-dir (fs/path dir "hypr")) (catch Exception _ []))
-              :when (fs/directory? e {:nofollow-links true})
-              :let [name (str (fs/file-name e))]
-              :when (and (not (fs/exists? (fs/path e "hyprland.lock")))
-                         (< (mtime e) cutoff)
-                         (not (str/includes? held name)))]
-          {:path (str e) :bytes (bytes-of e)})]
-    (vec (concat flatpak-leftovers hypr-leftovers))))
+  (let [cutoff (- now-ms idle-ms)]
+    (vec (for [;; Listing beats fs/glob, which walks the whole runtime dir (6 s, T288).
+               app (try (fs/list-dir (fs/path dir ".flatpak")) (catch Exception _ []))
+               :let [tmp (fs/path app "tmp")]
+               :when (fs/directory? tmp)
+               e (try (fs/list-dir tmp) (catch Exception _ []))
+               :let [name (str (fs/file-name e))]
+               :when (and (not (singleton? name))
+                          (< (mtime e) cutoff)
+                          (not (str/includes? held name)))]
+           {:path (str e) :bytes (bytes-of e)}))))
 
 (defn facts
   "What make status judges: {:dir :size :used :leftover-bytes :leftover-count}."

@@ -21,7 +21,7 @@
 ;; The checkout Home links to, which the running processes and the last switch
 ;; came from, even when this script runs from a Worker's workspace.
 (def repo (or (System/getenv "STALE_REPO")
-              (some-> (try (fs/real-path (fs/path (System/getenv "HOME") ".local/bin/varv")) (catch Exception _ nil))
+              (some-> (try (fs/real-path (fs/path (System/getenv "HOME") ".local/bin/stale")) (catch Exception _ nil))
                       fs/parent fs/parent fs/parent str)
               here))
 (require '[stale] '[stale.collect :as collect] '[stale.panes :as panes] '[session] '[obs.span :as span])

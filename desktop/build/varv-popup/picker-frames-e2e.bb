@@ -1,27 +1,25 @@
-(ns varv.picker-frames-e2e
-  "Cmd+Shift+I's region picker, frame by frame (T375). Pressing the key used to
-  wash the screen white and outline the window under the pointer before any
-  click or drag. This runs the picker varv-popup runs (--print-picker) over
-  headless segel at the laptop's 2560x1600 and scale 1.6, with a window's box on
-  stdin and the pointer inside it, and judges every frame from the keypress on:
+#!/usr/bin/env snabb
+;; Cmd+Shift+I's region picker, frame by frame (T375). Pressing the key used to
+;; wash the screen white and outline the window under the pointer before any
+;; click or drag. This runs the picker varv-popup runs (--print-picker) over
+;; headless segel at the laptop's 2560x1600 and scale 1.6, with a window's box on
+;; stdin and the pointer inside it, and judges every frame from the keypress on:
+;;
+;; - no frame brightens the screen: the picker dims it, never washes it white;
+;; - until input, the overlay is one flat colour: no box;
+;; - a drag draws a box, and slurp prints the region dragged;
+;; - a click without a drag takes the window under the pointer.
+;;
+;;   snabb desktop/build/varv-popup/picker-frames-e2e.bb [--keep]
+;;
+;; segel: VARV_SEGEL, else segel on PATH, else the system's. Frames are kept,
+;; as PPM, when a step fails or with --keep.
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
 
-  - no frame brightens the screen: the picker dims it, never washes it white;
-  - until input, the overlay is one flat colour: no box;
-  - a drag draws a box, and slurp prints the region dragged;
-  - a click without a drag takes the window under the pointer.
-
-    bb test:picker-frames [--keep]
-
-  segel: VARV_SEGEL, else segel on PATH, else the system's. Frames are kept,
-  as PPM, when a step fails or with --keep."
-  (:require [babashka.fs :as fs]
-            [babashka.process :as p]
-            [clojure.edn :as edn]
-            [clojure.string :as str]
-            [varv.hermetic :as hermetic]))
+(def repo (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 
 (def ^:private scenario
-  (str (fs/path (fs/parent (fs/absolutize *file*)) "picker_frames_scenario.clj")))
+  (str (fs/path repo "desktop" "build" "varv-popup" "picker_frames_scenario.clj")))
 
 (defn- segel-bin []
   (or (System/getenv "VARV_SEGEL")
@@ -30,7 +28,7 @@
 
 (defn- picker-argv []
   (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true}
-                                        "bb" (str (fs/path hermetic/guix-dir "desktop" "bin" "varv-popup")) "--print-picker")]
+                                        "snabb" (str (fs/path repo "desktop" "bin" "varv-popup")) "--print-picker")]
     (when-not (zero? exit) (throw (ex-info (str "varv-popup --print-picker: " err) {})))
     (edn/read-string out)))
 
@@ -66,14 +64,13 @@
       (some (fn [[b f]] (> (lum f) (+ 6 (lum b)))) (map vector before s)) (conj :brightened)
       (and up? (not-every? #(same? (first s) %) s)) (conj :box))))
 
-(defn- run! [keep?]
+(defn- run-picker! [keep?]
   (let [dir (str (fs/create-temp-dir {:prefix "picker-frames-"}))
         home (str (fs/create-dirs (fs/path dir "home")))
         out (str dir "/frames")
         argv (picker-argv)
         r (p/shell {:out :string :err :string :continue true
-                    :extra-env {"HOME" home "WAYLAND_DISPLAY" "" "SEGEL_SOCKET" ""
-                                "HYPRLAND_INSTANCE_SIGNATURE" "" "RODER_SOCKET" (str dir "/roder.sock")
+                    :extra-env {"HOME" home "WAYLAND_DISPLAY" "" "SEGEL_SOCKET" "" "RODER_SOCKET" (str dir "/roder.sock")
                                 "PICKER_OUT" out "PICKER_ARGV" (pr-str argv)
                                 "PICKER_BOXES" "200,150 500x400"}}
                    "timeout" "90" (segel-bin) "--headless-eval" (str "(load-file " (pr-str scenario) ")"))
@@ -104,7 +101,6 @@
       (fs/delete-tree dir))
     (empty? @fails)))
 
-(defn -main [& args]
-  (if-not (segel-bin)
-    (println "SKIPPED: no segel (set VARV_SEGEL)")
-    (System/exit (if (run! (some #{"--keep"} args)) 0 1))))
+(if-not (segel-bin)
+  (println "SKIPPED: no segel (set VARV_SEGEL)")
+  (System/exit (if (run-picker! (some #{"--keep"} *command-line-args*)) 0 1)))

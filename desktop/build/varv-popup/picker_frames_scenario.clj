@@ -1,5 +1,5 @@
-(ns varv.picker-frames-scenario
-  "Runs inside `segel --headless-eval` for varv.picker-frames-e2e: Cmd+Shift+I's
+(ns picker-frames-scenario
+  "Runs inside `segel --headless-eval` for desktop/build/varv-popup/picker-frames-e2e.bb: Cmd+Shift+I's
   region picker (T375) over headless segel. The pointer rests inside a window's
   box, as it does when the person presses the key; the picker starts with
   PICKER_ARGV (varv-popup --print-picker) and that box on stdin, and every

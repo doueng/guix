@@ -1,11 +1,7 @@
-{"configs/ideavim/.config/ideavim/idea-doom-emacs"
- {:repo "sei40kr/idea-doom-emacs" :commit "48e780b9d17c57e9686d4b73f477df69e907f094"}
- "pi/agent/extensions/pi-vent"
+{"pi/agent/extensions/pi-vent"
  {:repo "IgorWarzocha/pi-vent" :path "extensions" :commit "866555a83c975bfe2b1c37390517e963aaad935f" :manual true}
  "pi/agent/skills/librarian"
  {:repo "mitsuhiko/agent-stuff" :path "skills/librarian" :commit "0ad04e3302f30198bf31d4c8b4ba7b5d1d5f6714"}
- "build/varv/principles"
- {:repo "cursor/plugins" :path "pstack" :commit "c742dd61706fbacc1b95f1a20b7b988cf096ce6c" :manual true}
  "pi/agent/skills/retro"
  {:repo "mattpocock/skills" :path "skills/engineering/retro" :commit "a7d038f6bf7f01b516408e95e2fb56e0b338fa6f"}
  "pi/agent/skills/skill-diet"

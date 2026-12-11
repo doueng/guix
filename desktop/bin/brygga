@@ -21,22 +21,12 @@
 
 (def here (fs/parent (fs/real-path *file*)))
 
-;; ghostty-rex is brygga's old name: its state folder (placement, mode)
-;; moves to the new name once, leaving a ghostty-rex link for one cycle.
-(let [state (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (fs/home) "/.local/state"))
-      new (fs/path state "brygga") old (fs/path state "ghostty-rex")]
-  (when (and (not (fs/exists? new)) (fs/directory? old) (not (fs/sym-link? old)))
-    (try (fs/move old new)
-         (fs/create-sym-link old "brygga")
-         (catch Exception _))))
 (def build (str (fs/normalize (fs/path here ".." "build" "brygga"))))
 
 (defn render []
   (or (not-empty (System/getenv "BRYGGA_RENDER"))
       (some-> (fs/which "brygga-render") str)
-      (let [t (str build "/target/brygga-render")] (when (fs/executable? t) t))
-      ;; rexg-render: brygga-render's old name, until make home installs brygga-render.
-      (some-> (fs/which "rexg-render") str)))
+      (let [t (str build "/target/brygga-render")] (when (fs/executable? t) t))))
 
 (defn fail! [msg]
   (binding [*out* *err*] (println msg))

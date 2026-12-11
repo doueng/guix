@@ -2,7 +2,7 @@
 
 The M1's key remapper and synthetic input in one Zig daemon (T259). It grabs the
 internal keyboard, applies `desktop/configs/keybindings/remap.edn` (the port of
-`desktop/kanata.kbd` and its per-app layers) and writes a uinput keyboard and
+kanata's config and its per-app layers) and writes a uinput keyboard and
 pointer. It also serves `/run/roder.sock`, which replaces kanata's TCP layer
 port and ydotoold. The design and the old stack's costs are in
 `docs/input-stack.html`.
