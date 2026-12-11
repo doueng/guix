@@ -30,9 +30,11 @@
 
 (def class "dev.engstrand.VarvPopup")
 
-;; Catppuccin Mocha's surface, on-surface and primary, at 85% opacity.
-(def style {"background" "#1e1e2e" "foreground" "#cdd6f4" "cursor-color" "#cba6f7"
-            "selection-background" "#313244" "background-opacity" "0.85"
+;; Over Ghostty's own config (desktop/configs/ghostty/config): its theme and
+;; its background-opacity, which Rex reads too, so the popup is the same glass
+;; as varv's Inbox (T426: Tern writes the box on the terminal's background).
+;; Catppuccin Mocha's primary for the cursor, and room around the text.
+(def style {"cursor-color" "#cba6f7" "selection-background" "#313244"
             "window-padding-x" "10" "window-padding-y" "8"})
 
 (defn tern []
