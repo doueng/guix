@@ -17,6 +17,10 @@
 ;; committed revision is the working-copy commit when it has a description,
 ;; else its parent; ignored files are kept as they are. This repo itself
 ;; keeps its working copy, since make home is how its edits are tried.
+;; A checkout that only lags its trunk (an empty, undescribed working-copy
+;; change on a commit main has moved past, as after a Worker lands there from
+;; a workspace of its own) builds main: on 10 Dec the system got a segel
+;; without the work landed on main two hours before (T415).
 ;;
 ;; The build saves provenance as reconfigure does; without it the two systems
 ;; differ in their provenance item, so reconfigure built a system of its own
@@ -177,6 +181,26 @@
 
 (def ^:private shipped-rev "coalesce(@ ~ description(exact:\"\"), @-)")
 
+;; The checkout's trunk, main else master.
+(def ^:private trunk-rev "coalesce(bookmarks(exact:\"main\"), bookmarks(exact:\"master\"))")
+
+(defn- one-rev [src revset]
+  (first (remove str/blank? (str/split-lines (jj-out src "log" "--no-graph" "-r" revset "-T" "commit_id ++ \"\\n\"")))))
+
+(defn- lagging-trunk
+  "The trunk commit to build instead of SHIPPED, the committed revision of the
+  checkout SRC, when SRC only lags it: its working-copy change is empty and
+  undescribed, on SHIPPED, and the trunk has moved past SHIPPED. Else nil.
+  A Worker that lands in a checkout from a workspace of its own moves the
+  trunk but not the user's working copy, and switch built segel from the old
+  parent while main had the work (T415: Tern's pair tiled beside its owner)."
+  [src shipped]
+  (let [trunk (one-rev src trunk-rev)]
+    (when (and trunk (not= trunk shipped)
+               (one-rev src (str "@ & empty() & description(exact:\"\") & children(" shipped ")"))
+               (one-rev src (str shipped " & ::" trunk)))
+      trunk)))
+
 (defn- tracked
   "{path {:type file|symlink|... :exec? bool}} of revision REV in SRC."
   [src rev]
@@ -199,13 +223,18 @@
   the working copy changed gets its committed content back, one it added is
   removed, and one it stopped tracking comes back unless something (an
   ignored file) is there now. Untouched and ignored files stay as copied.
-  Returns {:rev short-id :left-out n}, or nil when SRC is not a jj checkout."
+  When the checkout only lags its trunk (lagging-trunk), the trunk is the
+  committed tree instead, and :behind is the revision it replaced.
+  Returns {:rev short-id :left-out n :behind short-id-or-nil}, or nil when SRC
+  is not a jj checkout."
   [src dst]
   (when (fs/exists? (fs/path src ".jj"))
     (let [revs (str/split-lines (str/trim (jj-out src "log" "--no-graph" "-r" shipped-rev "-T" "commit_id ++ \"\\n\"")))
           _ (when (not= 1 (count revs))
               (die src ": the working copy is an undescribed merge; describe it (jj describe) or resolve it, so one revision is the committed one"))
-          rev (first revs)
+          shipped (first revs)
+          trunk (lagging-trunk src shipped)
+          rev (or trunk shipped)
           changed (->> (str/split-lines (jj-out src "diff" "--from" rev "--to" "@" "--name-only"))
                        (remove str/blank?)
                        (remove #(some skipped-names (str/split % #"/"))))
@@ -238,7 +267,7 @@
                 (vswap! left-out inc)
                 (if (fs/directory? target {:nofollow-links true}) (fs/delete-tree target) (fs/delete target))
                 (prune-empty-parents! dst target))))))
-      {:rev (subs rev 0 12) :left-out @left-out})))
+      {:rev (subs rev 0 12) :left-out (if trunk 0 @left-out) :behind (when trunk (subs shipped 0 12))})))
 
 (defn snapshot!
   "Copy the repo and the checkouts into DIR; return {:repo path :env {VAR path}}.
@@ -254,7 +283,11 @@
         _ (copy-tree! repo repo-copy #{"local"})
         _ (doseq [{:keys [src dst]} found]
             (copy-tree! src dst #{})
-            (when-let [{:keys [rev left-out]} (keep-committed! src dst)]
+            (when-let [{:keys [rev left-out behind]} (keep-committed! src dst)]
+              (when behind
+                (binding [*out* *err*]
+                  (println (str "switch: " (fs/file-name src) ": its working copy is behind its trunk, so built the trunk (" rev
+                                ") rather than " behind "; jj new " rev " there to check it out"))))
               (when (pos? left-out)
                 (binding [*out* *err*]
                   (println (str "switch: " (fs/file-name src) ": built as committed (" rev "), leaving out " left-out

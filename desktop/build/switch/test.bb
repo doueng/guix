@@ -130,6 +130,37 @@
       (fs/delete-tree d)
       r)))
 
+;; T415: a Worker landed on main from a workspace of its own, so the user's
+;; checkout still sat on the old main with an empty change; switch built that.
+(def lagging-results
+  (let [d (str (fs/create-temp-dir {:prefix "switch-lagging"}))
+        src (str d "/segel") ws (str d "/worker") snap #(str d "/snap" %)
+        ship! (fn [n] (copy-tree! src (snap n) #{}) [(keep-committed! src (snap n)) (slurp (str (snap n) "/layout.clj"))])]
+    (fs/create-dirs src)
+    (jj! src "git" "init" "--colocate")
+    (mk src "layout.clj" "hsplit")
+    (jj! src "commit" "-m" "old")
+    (jj! src "bookmark" "set" "main" "-r" "@-")
+    (jj! src "workspace" "add" "--name" "worker" "-r" "main" ws)
+    (mk ws "layout.clj" "vsplit below")
+    (jj! ws "commit" "-m" "below")
+    (jj! ws "bookmark" "set" "main" "-r" "@-")
+    (let [[lag lag-file] (ship! 1)
+          ;; The user's own committed work on the old commit stays as it is.
+          _ (mk src "layout.clj" "mine")
+          _ (jj! src "describe" "-m" "mine")
+          [own own-file] (ship! 2)
+          _ (jj! src "new" "main")
+          [cur cur-file] (ship! 3)
+          r [["a checkout that only lags main builds main, and says what it replaced"
+              (and (= "vsplit below" lag-file) (:behind lag) (= 0 (:left-out lag)))]
+             ["a checkout with described work on an old main builds that work"
+              (and (= "mine" own-file) (nil? (:behind own)))]
+             ["a checkout on main builds main, with nothing replaced"
+              (and (= "vsplit below" cur-file) (nil? (:behind cur)) (= 0 (:left-out cur)))]]]
+      (fs/delete-tree d)
+      r)))
+
 ;; sudo (T331): the run below is switch itself with every command recorded
 ;; instead of run. The only sudo that may prompt is sudo -v, and it must come
 ;; before the first long step; a no-op or Home-only run must not run sudo.
@@ -214,6 +245,6 @@
      ["the system reconfigures, then Home activates, both after both builds"
       (< (max (at "build") (at "home-build") (at "home-check")) (at "reconfigure") (at "stow"))]]))
 
-(def all-results (concat results committed-results survive-results sudo-results parallel-results))
+(def all-results (concat results committed-results lagging-results survive-results sudo-results parallel-results))
 (doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
 (System/exit (if (every? second all-results) 0 1))

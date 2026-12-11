@@ -12,7 +12,8 @@
             [brygga.keys]
             [brygga.model :as m]
             [brygga.slots :as slots]
-            [brygga.windows :as w]))
+            [brygga.windows :as w]
+            [brygga.pair-live :as pair-live]))
 
 ;; ---- slots ----
 
@@ -347,3 +348,15 @@
   (is (= {:key "x" :ctrl true :alt true} (w/chord-key "ctrl+alt+x")))
   (is (nil? (w/chord-key "hyper+1")))
   (is (nil? (w/chord-key ""))))
+
+(deftest pair-live-stacking
+  (testing "verify:pair-live finds a Tern pair's windows and tells stacked from side by side (T415 W592)"
+    (let [wf {:wins {"b:own" "0x4" "b:pair" "0xb" "b:other" "0x3"}}
+          labels {"b:own" "shell" "b:pair" "tern-pair:11:b:own" "b:other" "shell"}
+          owner {:address "0x4" :at [9 9] :size [1580 800]}
+          below {:address "0xb" :at [9 814] :size [1580 176]}
+          beside {:address "0xb" :at [881 9] :size [710 982]}]
+      (is (= [{:owner owner :pair below}] (pair-live/pairs wf labels [owner below {:address "0x3" :at [0 0] :size [0 0]}])))
+      (is (pair-live/stacked? owner below))
+      (is (not (pair-live/stacked? (assoc owner :size [867 962]) beside)) "the side-by-side layout the old segel made")
+      (is (empty? (pair-live/pairs wf labels [(assoc owner :size [0 0]) below])) "a pair in a hidden tab is not checked"))))

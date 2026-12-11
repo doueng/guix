@@ -39,6 +39,9 @@
          verify:pair {:doc "varv's views as two glass panes (test/brygga/pair_e2e.clj, T415): a nested segel with glass, a throwaway Rex, the hub and Tern on a fake Inbox; the pair stacks with segel's gap, details over the list, focus and selection follow, closing one closes both; screenshots to PAIR_SHOTS. Args: [--keep]."
                       :requires ([brygga.pair-e2e])
                       :task (apply brygga.pair-e2e/-main *command-line-args*)}
+         verify:pair-live {:doc "The live session (test/brygga/pair_live.clj, T415): the running segel takes :below, and every Tern pair on screen stacks under its owner's window, not beside it. Read-only; run after make system and a login."
+                           :requires ([brygga.pair-live])
+                           :task (apply brygga.pair-live/-main *command-line-args*)}
          verify:windows {:doc "Only the windows mode's live checks (test/brygga/windows_verify.clj): the hub, a window per pane in one Ghostty, on the hidden display (bb verify runs them too). Args: [--keep]."
                          :requires ([brygga.windows-verify])
                          :task (apply brygga.windows-verify/-main *command-line-args*)}
