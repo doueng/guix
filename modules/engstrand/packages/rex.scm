@@ -1,4 +1,4 @@
-;; Rex, the terminal session server the rexmux client talks to (T194, T207).
+;; Rex, the terminal session server the brygga client talks to (T194, T207).
 ;; Upstream publishes no license yet, so this is for private use on this
 ;; machine. It is a Go binary linked against glibc. The pin follows Rex's
 ;; stable channel, the one https://www.superlogical.com/rex/docs/linux/installation

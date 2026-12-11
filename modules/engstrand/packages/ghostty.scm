@@ -226,8 +226,8 @@ unpacks them.")
 (define libghostty-vt-version "1.0.1")
 
 ;; libghostty-vt alone, for the brygga client's compositor (T207): the
-;; terminal emulator library rexmux links, at the release whose headers match
-;; rexmux's pin. Its deps tarball is the --system directory zig reads, so the
+;; terminal emulator library brygga-render and brygga-panes link, at the
+;; release whose headers they build against. Its deps tarball is the --system directory zig reads, so the
 ;; build fetches nothing (PACKAGING-LIBGHOSTTY.md in the source).
 (define-public libghostty-vt
   (package
