@@ -40,7 +40,10 @@
          (zipmap (map str "asdfghjkl") (range 30 39))
          (zipmap (map str "zxcvbnm") (range 44 51))
          {"ctrl" 29 "shift" 42 "alt" 56 "esc" 1 "enter" 28 "/" 53 "-" 12 "=" 13
-          "tab" 15 "space" 57 "pageup" 104 "pagedown" 109}))
+          "tab" 15 "space" 57 "pageup" 104 "pagedown" 109
+          "up" 103 "left" 105 "right" 106 "down" 108 "delete" 111}
+         (zipmap (map #(str "f" %) (range 1 11)) (range 59 69))
+         {"f11" 87 "f12" 88}))
 
 (defn chord-events
   "roder key events for CHORD, such as \"ctrl+shift+t\": press in order, release in reverse."

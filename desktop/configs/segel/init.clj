@@ -235,9 +235,11 @@
                          ["8" {:label "Tab 8" :fn #(show-tab! 8)}]
                          ["9" {:label "Last tab" :fn #(show-tab! 9)}]]}]]})
 
+(declare open-chrome-palette!)
+
 (def ^:private chrome-leader
   {:title "Chrome"
-   :keys [["SPC" {:label "Command Palette" :fn vm/open-palette!}]
+   :keys [["SPC" {:label "Chrome's actions" :fn #(open-chrome-palette!)}]
           ["t"   {:title "Tab"
                   :keys [["n" {:label "New tab" :fn #(core/send-key! 3 21)}]
                          ["l" {:label "Next tab" :fn #(core/send-key! 2 109)}]
@@ -342,13 +344,132 @@
       :source "app"
       :on-select #(defaults/spawn! (executable "oilfm") home)}]))
 
+;; ---------------------------------------------------------------------------
+;; Chrome's actions (T441): palette.edn's :chrome table, every action in
+;; Chrome's menus, in Alt+Space Space while Chrome has focus and in Cmd+Space.
+;; A row runs by :url or :api through the ext-reload helper's chrome.* calls,
+;; by :chord as Chrome's own shortcut, or by :type as Vimium keys in the page.
+
+(def ^:private chrome-class "google-chrome")
+
+(defn- config-home []
+  (or (not-empty (System/getenv "XDG_CONFIG_HOME")) (str home "/.config")))
+
+(defn chrome-rows
+  "palette.edn's :chrome rows, read at each opening, so an edit shows at once."
+  []
+  (try (:chrome (clojure.edn/read-string (slurp (str (config-home) "/keybindings/palette.edn"))))
+       (catch Exception _ [])))
+
+(defn- chrome-window
+  "The Chrome window to act on: the focused one, else the one that had the
+  focus last."
+  []
+  (let [{:keys [windows focus-history]} @vm/wm
+        chrome? #(= chrome-class (:class (get windows %)))]
+    (or (when (chrome? (vm/focused)) (vm/focused))
+        (last (filter chrome? (mapcat val focus-history)))
+        (some #(when (chrome? (:id %)) (:id %)) (vals windows)))))
+
+(def ^:private key-names
+  "palette.edn's key names that segel's keycode table spells otherwise."
+  {"=" "EQUAL" "-" "MINUS" "ESC" "ESCAPE" "DEL" "DELETE"})
+
+(defn chord-key
+  "\"ctrl+shift+i\" as segel's {:mods :keycode}."
+  [chord]
+  (keys/parse-chord (str/join "+" (map #(let [k (str/upper-case %)] (get key-names k k))
+                                       (str/split chord #"\+(?=.)")))))
+
+(def ^:private char-keys
+  "Each character segel can type: {:mods :keycode}, shift for the upper ones."
+  (merge (into {} (for [[code ch] keys/keycode->char] [ch {:mods 0 :keycode code}]))
+         (into {} (for [[code ch] keys/keycode->char :when (re-matches #"[a-z]" ch)]
+                    [(str/upper-case ch) {:mods 1 :keycode code}]))
+         (into {} (for [[code ch] keys/keycode->char :let [up (get keys/shifted-char ch)] :when up]
+                    [up {:mods 1 :keycode code}]))))
+
+(defn key-steps
+  "A row's keys as [{:mods :keycode} or {:wait ms}]: a :chord (a chord, or a
+  vector of chords, {:text} and {:wait}) or the :type text."
+  [{:keys [chord type]}]
+  (vec (mapcat (fn [step]
+                 (cond (string? step) [(chord-key step)]
+                       (:text step) (map #(or (char-keys (str %)) (throw (ex-info (str "no key for " %) {}))) (:text step))
+                       (:wait step) [step]))
+               (cond type [{:text type}] (string? chord) [chord] :else chord))))
+
+(defn send-steps!
+  "Send STEPS to the focused window; at a {:wait}, segel ctl sends the rest
+  that much later, as segel has no timer of its own."
+  [steps]
+  (let [[now later] (split-with #(not (:wait %)) steps)]
+    (doseq [{:keys [mods keycode]} now] (core/send-key! mods keycode))
+    (when-let [{:keys [wait]} (first later)]
+      (defaults/spawn! "sh" "-c" (format "sleep %.3f; exec \"$0\" ctl \"$1\"" (/ wait 1000.0))
+                       (or (some-> (fs/which "segel") str) "segel")
+                       (pr-str (list 'user.config/send-steps! (vec (rest later))))))))
+
+(defn- ext-reload! [& args]
+  (apply defaults/spawn! (or (some-> (fs/which "ext-reload") str) (executable "ext-reload"))
+         (concat args ["--notify"])))
+
+(defn run-chrome-row!
+  "Run palette.edn's row E: a page or chrome.* call through the ext-reload
+  helper, else its keys to Chrome, focused first."
+  [e]
+  (cond (:url e) (ext-reload! "open" (:url e))
+        (:api e) (ext-reload! "do" (:api e))
+        :else (if-let [id (chrome-window)]
+                (do (when (not= id (vm/focused)) (vm/focus! id))
+                    (send-steps! (key-steps e)))
+                (vm/notify! "Chrome" "Chrome is not open."))))
+
+(defn chrome-entries
+  "Palette entries for Chrome's rows; ALL? lists the Vimium keys too, which
+  only mean something while Chrome has focus. GLOBAL? names each row
+  \"Chrome: ...\", as it sits among the rest of Cmd+Space."
+  [all? global?]
+  (for [e (chrome-rows)
+        :when (or all? (not (:type e)))]
+    {:label (str (when global? "Chrome: ") (:label e))
+     :keys (or (:keys e) (some-> (:url e) (str/replace #"^chrome://" "")))
+     :source "chrome"
+     :on-select #(run-chrome-row! e)}))
+
+(defn- chrome-focused? []
+  (= chrome-class (:class (get-in @vm/wm [:windows (vm/focused)]))))
+
+(defn open-chrome-palette!
+  "Alt+Space Space in Chrome: Chrome's actions alone."
+  []
+  (vm/open-palette! (vec (chrome-entries true false)) "Chrome"))
+
+;; ---------------------------------------------------------------------------
+;; Cmd+Space: windows, apps, Chrome's actions and segel's chords. Rex panes
+;; (RexPane windows, and Rex's own) and Chrome's windows, one per tab or so,
+;; are left out: Rex's tab keys and vimium-cljs's tab selector go to those
+;; (o7573, o7575).
+
+(def ^:private unlisted-classes #{pane-class "dev.engstrand.Rex" chrome-class})
+
+(defn palette-windows
+  "segel's window rows, without the classes Cmd+Space leaves out."
+  []
+  (for [w (sort-by (comp not :urgent) (remove #(unlisted-classes (:class %)) (vm/windows)))]
+    {:label (str (when (:urgent w) "● ") (:class w) " — " (:title w))
+     :keys (str "ws " (:ws w) (when (:urgent w) " · wants attention"))
+     :source "win"
+     :on-select #(vm/focus! (:id w))}))
+
 (defonce ^:private base-palette-entries (deref (var vm/default-palette-entries)))
 
 (defn palette-entries []
-  (let [base (base-palette-entries)
-        wins (filter #(= "win" (:source %)) base)
-        other (remove #(= "win" (:source %)) base)]
-    (concat wins (app-entries) other)))
+  (let [others (remove #(= "win" (:source %)) (base-palette-entries))
+        chrome (chrome-entries (chrome-focused?) true)]
+    (if (chrome-focused?)
+      (concat chrome (palette-windows) (app-entries) others)
+      (concat (palette-windows) (app-entries) chrome others))))
 
 (alter-var-root (var vm/default-palette-entries) (constantly palette-entries))
 

@@ -129,10 +129,13 @@ One segel palette at the bottom of the screen chooses commands in every applicat
 
 | Where | Key | What it lists | How the choice runs |
 | --- | --- | --- | --- |
-| Any window | Cmd+Space | The focused program's commands, then the Rex window's and the desktop's | Where it came from |
+| Any window | Cmd+Space | segel's palette: windows (not Rex panes or Chrome windows, which Rex's tab keys and vimium-cljs's tab selector reach), apps, Chrome's actions (first while Chrome has focus) and segel's chords | segel (`desktop/configs/segel/init.clj`) |
+| Chrome | Alt+Space Space | Chrome's actions alone: every item of Chrome's menus, DevTools panels, Vimium keys | segel, from `palette.edn`'s `:chrome` |
 | Rex window | Alt+Space Space | M-x: leader actions and every other command | brygga's command engine |
 
-`desktop/bin/palette` builds the list for the focused window and asks segel to show it. It decides from the focused window. In the Rex window it reads the focused pane's foreground program from Rex. A jjui pane gets jjui's commands from `palette.edn`, inserted with `rex send`. Chrome gets Vimium and Chrome shortcuts and IntelliJ gets `:action` calls, typed once segel releases the keyboard. Those two lists live in `palette.edn`; IntelliJ also gets `leader.edn`'s `:idea` actions. Plain Ghostty windows share one process, so they get the desktop palette.
+Chrome's actions (T441) are `palette.edn`'s `:chrome` rows, each run the most reliable way Chrome offers: a `chrome://` page (`:url`) or a `chrome.*` call (`:api`, `ext-reload do ACTION`) through the ext-reload helper, needing no focus; else Chrome's own shortcut (`:chord`), which segel sends after focusing Chrome, with steps and waits for a DevTools panel or a menu item that has no shortcut (Translate, Cast, Lens). A result or failure shows as a notification. `desktop/build/keybindings/chrome-segel-e2e.mjs` runs them in a nested segel with a real Chrome.
+
+`desktop/bin/palette`, the older launcher no key calls now, builds the list for the focused window and asks segel to show it. It decides from the focused window. In the Rex window it reads the focused pane's foreground program from Rex. A jjui pane gets jjui's commands from `palette.edn`, inserted with `rex send`. Chrome gets Vimium and Chrome shortcuts and IntelliJ gets `:action` calls, typed once segel releases the keyboard. Those two lists live in `palette.edn`; IntelliJ also gets `leader.edn`'s `:idea` actions. Plain Ghostty windows share one process, so they get the desktop palette.
 `picker` in `desktop/lib` is the client. It sends `{:op :request :name :palette :args {:prompt :entries}}` on segel's socket, and segel replies with the chosen entry's `:value`. Choices are remembered under `~/.local/state/palette/`.
 
 ## Discovery

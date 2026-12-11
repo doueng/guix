@@ -33,6 +33,7 @@
    {:name "vimium-cljs-backdrop" :cmd "cd desktop/build/chrome/vimium-cljs && snabb backdrop"}
    {:name "cookie-autoaccept-e2e" :cmd "cd desktop/build/chrome/cookie-autoaccept && snabb e2e"}
    {:name "chrome-palette" :cmd "node desktop/build/keybindings/chrome-palette-e2e.mjs"}
+   {:name "chrome-segel-palette" :cmd "node desktop/build/keybindings/chrome-segel-e2e.mjs"}
    {:name "rex-chrome-e2e" :cmd "cd desktop/build/rex-chrome && snabb e2e"}
    {:name "rex-chrome-live" :cmd "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"}
    {:name "verify-chrome" :cmd "cd desktop/build/brygga && snabb verify:chrome"}

@@ -99,11 +99,11 @@
 
 (defn chrome-entries
   "palette.edn's Chrome rows; with GLOBAL only those that need no focused
-  Chrome: pages it opens (:url) and actions on its active tab (:tab)."
+  Chrome: pages it opens (:url) and its chrome.* actions (:api)."
   ([] (chrome-entries false))
   ([global]
    (for [[i e] (map-indexed vector (config :chrome))
-         :when (or (not global) (:url e) (:tab e))]
+         :when (or (not global) (:url e) (:api e))]
      (assoc (select-keys e [:label :keys]) :source "Chrome" :value (str "chrome:" i)))))
 
 (defn idea-entries [grammar]
@@ -154,11 +154,15 @@
   (str (fs/path (fs/parent (fs/real-path *file*)) "ext-reload")))
 
 (defn run-chrome!
-  "Run palette.edn's Chrome row E: open its page or act on the active tab
+  "Run palette.edn's Chrome row E: open its page or run its chrome.* action
   through the ext-reload helper, else send its keys to the focused Chrome."
   [e]
   (cond (:url e) (keyleader/run! [ext-reload "open" (:url e)])
-        (:tab e) (keyleader/run! [ext-reload "tab" (:tab e)])
+        (:api e) (keyleader/run! [ext-reload "do" (:api e)])
+        (vector? (:chord e)) (doseq [step (:chord e)]
+                               (cond (string? step) (type-keys! {:chord step})
+                                     (:text step) (type-keys! {:type (:text step)})
+                                     (:wait step) (Thread/sleep (long (:wait step)))))
         :else (type-keys! e)))
 
 (defn send-text! [ctx text]

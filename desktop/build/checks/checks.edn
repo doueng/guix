@@ -253,6 +253,14 @@
    :paths ["desktop/configs/keybindings/palette.edn" "desktop/bin/{palette,ext-reload}"
            "desktop/build/chrome/ext-reload/**" "desktop/build/keybindings/chrome-palette-e2e.mjs"]
    :slow ["node desktop/build/keybindings/chrome-palette-e2e.mjs"]}
+  ;; Chrome's actions in segel's palettes (T441): the :chrome table against ext-reload, the helper
+  ;; and segel's keys, then a nested segel of this init.clj with a real Chrome, each kind of row
+  ;; picked from Alt+Space Space and Cmd+Space; Cmd+Space lists no Rex pane or Chrome window.
+  {:name "chrome palette actions"
+   :paths ["desktop/configs/keybindings/palette.edn" "desktop/configs/segel/init.clj" "desktop/bin/ext-reload"
+           "desktop/build/chrome/ext-reload/reloader/**" "desktop/build/keybindings/chrome-{table-test.clj,segel-e2e.mjs}"]
+   :checks ["snabb desktop/build/keybindings/check.bb"]
+   :slow ["node desktop/build/keybindings/chrome-segel-e2e.mjs"]}
   ;; chrome-guard (T263): every suite that touches Chrome or the desktop, run
   ;; beside a stand-in for the person's own Chrome, must leave it alone.
   {:name "chrome guard"

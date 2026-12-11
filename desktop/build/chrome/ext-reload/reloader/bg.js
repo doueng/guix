@@ -35,15 +35,72 @@ const brief = (x) => ({ id: x.id, name: x.name, version: x.version, enabled: x.e
 
 // An extension is named by its id when its manifest has a key (the id is then the same wherever it was
 // loaded from), else by its name. Copies with the same name and another id are stale, as from an old folder.
-// An action on the active tab of the window last focused, which is Chrome's own even while another app has focus.
-async function tabAction(action) {
+// Chrome's zoom levels, as its menu and Ctrl+= step through them.
+const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+const zoomStep = (z, dir) => (dir > 0 ? ZOOMS.find((x) => x > z + 0.001) : [...ZOOMS].reverse().find((x) => x < z - 0.001)) ?? z;
+
+// The folder Ctrl+D files into: the bookmarks bar, the first folder of the tree.
+const bookmarksBar = async () => (await chrome.bookmarks.getTree())[0].children[0];
+const otherBookmarks = async () => (await chrome.bookmarks.getTree())[0].children[1];
+const stamp = () => new Date().toISOString().slice(0, 16).replace('T', ' ');
+
+// Actions on Chrome through its own APIs (ext-reload do ACTION). The tab is the active one of the window
+// last focused, which is Chrome's own even while another app, such as the palette, has focus. A reply's
+// message says what happened, for the notification.
+async function chromeAction(action) {
+  if (action === 'new-window') { await chrome.windows.create({ focused: true }); return { ok: true }; }
+  if (action === 'new-incognito-window') { await chrome.windows.create({ incognito: true, focused: true }); return { ok: true }; }
+  if (action === 'reopen-tab') {
+    const s = await chrome.sessions.restore();
+    return s ? { ok: true } : { ok: false, error: 'nothing-closed' };
+  }
   const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!t) return { ok: false, error: 'no-tab' };
-  if (action === 'pin') await chrome.tabs.update(t.id, { pinned: !t.pinned });
-  else if (action === 'mute') await chrome.tabs.update(t.id, { muted: !t.mutedInfo?.muted });
-  else if (action === 'duplicate') await chrome.tabs.duplicate(t.id);
-  else if (action === 'detach') await chrome.windows.create({ tabId: t.id, focused: true });
-  else throw new Error(`unknown tab action ${action}`);
+  switch (action) {
+    case 'new-tab': await chrome.tabs.create({ windowId: t.windowId, active: true }); break;
+    case 'pin': await chrome.tabs.update(t.id, { pinned: !t.pinned }); break;
+    case 'mute': await chrome.tabs.update(t.id, { muted: !t.mutedInfo?.muted }); break;
+    case 'duplicate': await chrome.tabs.duplicate(t.id); break;
+    case 'detach': await chrome.windows.create({ tabId: t.id, focused: true }); break;
+    case 'reload': await chrome.tabs.reload(t.id); break;
+    case 'hard-reload': await chrome.tabs.reload(t.id, { bypassCache: true }); break;
+    case 'close-tab': await chrome.tabs.remove(t.id); break;
+    case 'close-other-tabs': {
+      const others = (await chrome.tabs.query({ windowId: t.windowId })).filter((x) => x.id !== t.id && !x.pinned);
+      await chrome.tabs.remove(others.map((x) => x.id));
+      return { ok: true, message: `Closed ${others.length} other tab${others.length === 1 ? '' : 's'}` };
+    }
+    case 'zoom-in': case 'zoom-out': {
+      const z = zoomStep(await chrome.tabs.getZoom(t.id), action === 'zoom-in' ? 1 : -1);
+      await chrome.tabs.setZoom(t.id, z);
+      return { ok: true, message: `Zoom ${Math.round(z * 100)}%` };
+    }
+    case 'zoom-reset': await chrome.tabs.setZoom(t.id, 0); return { ok: true, message: 'Zoom reset' };
+    case 'fullscreen': {
+      const w = await chrome.windows.get(t.windowId);
+      await chrome.windows.update(w.id, { state: w.state === 'fullscreen' ? 'normal' : 'fullscreen' });
+      break;
+    }
+    case 'bookmark': {
+      const [had] = await chrome.bookmarks.search({ url: t.url });
+      if (had) return { ok: true, message: `Already bookmarked: ${had.title}` };
+      const bar = await bookmarksBar();
+      await chrome.bookmarks.create({ parentId: bar.id, title: t.title, url: t.url });
+      return { ok: true, message: `Bookmarked in ${bar.title}: ${t.title}` };
+    }
+    case 'bookmark-all-tabs': {
+      const tabs = (await chrome.tabs.query({ windowId: t.windowId })).filter((x) => x.url);
+      const other = await otherBookmarks();
+      const folder = await chrome.bookmarks.create({ parentId: other.id, title: `Tabs ${stamp()}` });
+      for (const x of tabs) await chrome.bookmarks.create({ parentId: folder.id, title: x.title, url: x.url });
+      return { ok: true, message: `Bookmarked ${tabs.length} tabs in ${other.title} › ${folder.title}` };
+    }
+    case 'reading-list': {
+      await chrome.readingList.addEntry({ title: t.title, url: t.url, hasBeenRead: false });
+      return { ok: true, message: `Added to the reading list: ${t.title}` };
+    }
+    default: throw new Error(`unknown action ${action}`);
+  }
   return { ok: true };
 }
 
@@ -77,7 +134,7 @@ async function handle({ op, extId, url, urls, windowId, name, action, matches = 
     await chrome.windows.update(t.windowId, { focused: true });
     return { ok: true };
   }
-  if (op === 'tab') return tabAction(action);
+  if (op === 'do') return chromeAction(action);
   if (op !== 'reload') throw new Error(`unknown op ${op}`);
   const all = await dev();
   const same = all.filter((x) => (extId ? x.id === extId : x.name === name));

@@ -166,6 +166,19 @@ try {
   assert.equal(r.status, 0, r.stderr);
   for (let i = 0; i < 30 && JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id); i++) await sleep(100);
   assert.ok(!JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id), 'window close closes it');
+  // Chrome actions through the helper's chrome.* calls (T441): a message for the notification, and an
+  // unknown action refused before it reaches Chrome.
+  await cdp('Target.createTarget', { url: page('zoom') });
+  await sleep(500);
+  r = cli('do', 'zoom-in');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Zoom 110%$/m, 'do zoom-in steps to Chrome\'s next zoom level and says so');
+  r = cli('do', 'zoom-reset');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Zoom reset$/m);
+  r = cli('do', 'frob');
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /unknown action "frob"; one of bookmark, /);
   console.log('ext-reload test: ok');
 } finally {
   // Close this test's Chrome through its own debugging pipe: SIGTERM reaches only flatpak, and the

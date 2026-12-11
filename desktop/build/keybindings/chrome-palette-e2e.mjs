@@ -87,8 +87,8 @@ try {
     return (await cdp('Runtime.evaluate', { expression: 'chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([t]) => ({ url: t.url, pinned: t.pinned, muted: t.mutedInfo.muted }))', awaitPromise: true, returnByValue: true }, sessionId)).result.value;
   };
 
-  let r = palette('Chrome: passwords');
-  check('Chrome: passwords runs', r.status === 0, r.stderr.trim());
+  let r = palette('Passwords (password manager)');
+  check('Passwords runs', r.status === 0, r.stderr.trim());
   check('it opens Chrome\'s password manager', await opened('chrome://password-manager'), (await pages()).join(' '));
   let title;
   for (let i = 0; i < 50 && !/password/i.test(title ?? ''); i++) {
@@ -98,8 +98,8 @@ try {
   check('the page draws as Password Manager', /password/i.test(title ?? ''), title);
   await sleep(500);
   td('exec', '--', 'grim', join(tmp, 'passwords.png'));
-  r = palette('Chrome: extensions');
-  check('Chrome: extensions runs', r.status === 0, r.stderr.trim());
+  r = palette('Extensions');
+  check('Extensions runs', r.status === 0, r.stderr.trim());
   check('it opens chrome://extensions', await opened('chrome://extensions'), (await pages()).join(' '));
   check('the page it opened is the active tab', (await activeTab())?.url?.startsWith('chrome://extensions'), JSON.stringify(await activeTab()));
   const before = await activeTab();

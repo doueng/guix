@@ -8,8 +8,8 @@
 ;;   ext-reload list                                          the extensions and what Chrome has loaded
 ;;   ext-reload serve                                         the hub (the ext-reload Home service)
 ;;   ext-reload setup                                         put the helper extension in place
-;;   ext-reload open URL                                      open URL, chrome:// pages too, in a new tab
-;;   ext-reload tab pin|mute|duplicate|detach                 act on Chrome's active tab
+;;   ext-reload open URL [--notify]                           open URL, chrome:// pages too, in a new tab
+;;   ext-reload do ACTION [--notify]                          a Chrome action: zoom-in, bookmark, reopen-tab (chrome-actions)
 ;;   ext-reload windows                                       Chrome's windows and their tabs, as JSON
 ;;   ext-reload window open [URL...] | close ID               open or close a window (rex-chrome, T240)
 ;;
@@ -31,7 +31,20 @@
                       (str home "/.var/app/com.google.Chrome/data/ext-reload/reloader")))
 (def reloader-id "hhphiidacaejhbolcnboolfapncammkf")
 
-(defn die [& msg] (binding [*out* *err*] (apply println msg)) (System/exit 1))
+(def ^:dynamic *notify*
+  "With --notify, a failure or an action's message also goes to a desktop notification, for a caller with no
+  terminal (segel's palette)."
+  false)
+
+(defn notify! [summary body]
+  (when *notify*
+    (try (process/shell {:continue true :out :string :err :string} "notify-send" "-a" "Chrome" summary body)
+         (catch Exception _ nil))))
+
+(defn die [& msg]
+  (binding [*out* *err*] (apply println msg))
+  (when *notify* (notify! "Chrome action failed" (str/join " " msg)))
+  (System/exit 1))
 (defn expand [path] (str/replace-first path #"^~(?=/|$)" home))
 
 (defn registry []
@@ -148,6 +161,8 @@
                               (when (seq stale) (str " (it has " (count stale) " copy from elsewhere)"))
                               ". Load it once with: ext-reload load " nm))
     "did-not-load" (die "Chrome would not load the rebuilt extension; chrome://extensions shows its error.")
+    "nothing-closed" (die "Chrome has no closed tab to reopen.")
+    "no-tab" (die "Chrome has no window with a tab.")
     (die "ext-reload:" error)))
 
 (defn build! [nm {:keys [dir build]}]
@@ -158,6 +173,12 @@
 
 (defn entry-of [nm]
   (or (get (registry) nm) (die "Unknown extension" nm "- known:" (str/join ", " (keys (registry))))))
+
+(def chrome-actions
+  "What ext-reload do runs through the helper's chrome.* calls (reloader/bg.js chromeAction)."
+  #{"new-tab" "new-window" "new-incognito-window" "reopen-tab" "pin" "mute" "duplicate" "detach"
+    "reload" "hard-reload" "close-tab" "close-other-tabs" "zoom-in" "zoom-out" "zoom-reset"
+    "fullscreen" "bookmark" "bookmark-all-tabs" "reading-list"})
 
 (def chrome-prefs (or (System/getenv "EXT_RELOAD_CHROME_PREFS")
                       (str home "/.var/app/com.google.Chrome/config/google-chrome/Default/Preferences")))
@@ -235,6 +256,7 @@
     (case a
       nil opts
       "--no-build" (recur more (assoc opts :no-build true))
+      "--notify" (recur more (assoc opts :notify true))
       "--tabs" (if (#{"all" "active" "none"} (first more))
                  (recur (rest more) (assoc opts :tabs (first more)))
                  (die "--tabs takes all, active or none"))
@@ -242,13 +264,20 @@
 
 (defn -main [& args]
   (let [{:keys [names] :as opts} (parse-opts args)]
+   (binding [*notify* (:notify opts)]
     (case (first names)
       (nil "-h" "--help") (println (str/join "\n" (->> (str/split-lines (slurp *file*)) (drop 1) (take 14) (map #(subs % (min 3 (count %)))))))
       "serve" (serve)
       "setup" (do (install-helper!) (println setup-hint))
       "list" (list-all)
       "open" (let [r (hub! {:op "open" :url (second names)})] (when-not (:ok r) (explain r nil)))
-      "tab" (let [r (hub! {:op "tab" :action (second names)})] (when-not (:ok r) (explain r nil)))
+      "do" (let [action (second names)
+                 _ (when-not (chrome-actions action)
+                     (die (str "ext-reload do: unknown action " (pr-str action) "; one of " (str/join ", " (sort chrome-actions)))))
+                 r (hub! {:op "do" :action action})]
+             (if (:ok r)
+               (when-let [m (:message r)] (println m) (notify! "Chrome" m))
+               (explain r nil)))
       "windows" (let [r (hub! {:op "windows"})] (if (:ok r) (println (json/generate-string (:windows r))) (explain r nil)))
       "window" (let [[_ what & more] names
                      r (case what
@@ -257,7 +286,7 @@
                          (die "ext-reload window open [URL...] | close ID"))]
                  (if (:ok r) (some-> (:window r) json/generate-string println) (explain r nil)))
       "load" (doseq [nm (rest names)] (load! nm opts))
-      (doseq [nm names] (reload nm opts)))))
+      (doseq [nm names] (reload nm opts))))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (apply -main *command-line-args*))

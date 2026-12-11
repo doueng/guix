@@ -1,61 +1,117 @@
-{;; Chrome's commands in the Cmd+Space launcher, first while Chrome has focus.
- ;; Each row runs one way: :type types Vimium keys into the page, :chord sends a
- ;; Chrome or vimium-cljs shortcut, :url opens a page in a new tab and :tab acts
- ;; on the active tab, both through the ext-reload helper (desktop/bin/ext-reload).
- ;; :url and :tab rows need no focus, so the launcher lists them everywhere.
+{;; Chrome's actions, for segel's palettes (desktop/configs/segel/init.clj): Alt+Space Space in
+ ;; Chrome lists them all, and Cmd+Space lists them everywhere, first while Chrome has focus.
+ ;; Each row runs one way, the most reliable Chrome offers for it:
+ ;;   :url    a page, chrome:// ones too, opened in a new tab by the ext-reload helper
+ ;;   :api    a chrome.* call in the ext-reload helper (ext-reload do ACTION; bg.js chromeAction)
+ ;;   :chord  Chrome's own keyboard shortcut, sent to Chrome by segel; a vector is steps:
+ ;;           chords, {:text "..."} typed and {:wait ms}
+ ;;   :type   Vimium keys typed into the page (listed only while Chrome has focus)
+ ;; :url, :api and :chord rows run from any window; a :chord row focuses Chrome first.
+ ;; :keys is the direct key, which the palette shows. desktop/bin/palette reads the table too.
  :chrome
- [{:label "Vomnibar: open a URL, bookmark or history here" :keys "Ctrl+L" :chord "ctrl+shift+h"}
+ [;; Pages
+  {:label "History" :keys "Ctrl+H" :url "chrome://history"}
+  {:label "Recent tabs from other devices" :url "chrome://history/syncedTabs"}
+  {:label "Downloads" :keys "Ctrl+J" :url "chrome://downloads"}
+  {:label "Bookmark manager" :keys "Ctrl+Shift+O" :url "chrome://bookmarks"}
+  {:label "Settings" :url "chrome://settings"}
+  {:label "Extensions" :url "chrome://extensions"}
+  {:label "Extension keyboard shortcuts" :url "chrome://extensions/shortcuts"}
+  {:label "Passwords (password manager)" :url "chrome://password-manager/passwords"}
+  {:label "Password checkup" :url "chrome://password-manager/checkup"}
+  {:label "Clear browsing data (delete history, cookies, cache)" :keys "Ctrl+Shift+Delete" :url "chrome://settings/clearBrowserData"}
+  {:label "Settings: autofill and payment methods" :url "chrome://settings/autofill"}
+  {:label "Settings: addresses" :url "chrome://settings/addresses"}
+  {:label "Settings: privacy and security" :url "chrome://settings/privacy"}
+  {:label "Settings: cookies and site data" :url "chrome://settings/cookies"}
+  {:label "Settings: site permissions (camera, location, notifications)" :url "chrome://settings/content"}
+  {:label "Settings: search engines" :url "chrome://settings/searchEngines"}
+  {:label "Settings: appearance and theme" :url "chrome://settings/appearance"}
+  {:label "Settings: on startup" :url "chrome://settings/onStartup"}
+  {:label "Settings: languages and translate" :url "chrome://settings/languages"}
+  {:label "Settings: download location" :url "chrome://settings/downloads"}
+  {:label "Settings: performance and memory saver" :url "chrome://settings/performance"}
+  {:label "Settings: accessibility" :url "chrome://settings/accessibility"}
+  {:label "Settings: system and proxy" :url "chrome://settings/system"}
+  {:label "Settings: reset" :url "chrome://settings/reset"}
+  {:label "Settings: you and Google (sync, profile)" :url "chrome://settings/people"}
+  {:label "About Chrome (version and update)" :url "chrome://settings/help"}
+  {:label "What's new in Chrome" :url "chrome://whats-new"}
+  {:label "Experiments (chrome://flags)" :url "chrome://flags"}
+  {:label "Inspect devices and service workers (chrome://inspect)" :url "chrome://inspect"}
+  {:label "Managed by policy (chrome://policy)" :url "chrome://policy"}
+  {:label "All chrome:// pages" :url "chrome://chrome-urls"}
+  {:label "Chrome help center" :keys "F1" :url "https://support.google.com/chrome"}
+  ;; Tabs and windows, through Chrome's API
+  {:label "New tab" :api "new-tab"}
+  {:label "New window" :keys "Ctrl+N" :api "new-window"}
+  {:label "New incognito window" :keys "Ctrl+Shift+N" :api "new-incognito-window"}
+  {:label "Reopen closed tab" :keys "Ctrl+Shift+T" :api "reopen-tab"}
+  {:label "Reload page" :keys "Ctrl+R" :api "reload"}
+  {:label "Hard reload (bypass cache)" :keys "Ctrl+Shift+R" :api "hard-reload"}
+  {:label "Close tab" :keys "Ctrl+W" :api "close-tab"}
+  {:label "Close other tabs" :api "close-other-tabs"}
+  {:label "Duplicate tab" :keys "yt" :api "duplicate"}
+  {:label "Pin or unpin tab" :api "pin"}
+  {:label "Mute or unmute tab" :api "mute"}
+  {:label "Move tab to a new window" :api "detach"}
+  {:label "Zoom in" :keys "Ctrl+=" :api "zoom-in"}
+  {:label "Zoom out" :keys "Ctrl+-" :api "zoom-out"}
+  {:label "Zoom reset (100%)" :keys "Ctrl+0" :api "zoom-reset"}
+  {:label "Full screen" :keys "F11" :api "fullscreen"}
+  {:label "Bookmark this tab" :keys "Ctrl+D" :api "bookmark"}
+  {:label "Bookmark all tabs (into a new folder)" :keys "Ctrl+Shift+D" :api "bookmark-all-tabs"}
+  {:label "Add to reading list" :api "reading-list"}
+  ;; Chrome's keyboard shortcuts
+  {:label "DevTools: open or close (developer tools, inspector)" :keys "Ctrl+Shift+I" :chord "ctrl+shift+i"}
+  {:label "DevTools: inspect element (Elements)" :keys "Ctrl+Shift+C" :chord "ctrl+shift+c"}
+  {:label "DevTools: console" :keys "Ctrl+Shift+J" :chord "ctrl+shift+j"}
+  ;; A DevTools panel: Ctrl+Shift+C twice opens DevTools, or keeps it open (Ctrl+Shift+I and J
+  ;; would close it), and leaves the keyboard there; its command menu then shows the panel.
+  {:label "DevTools: network" :chord ["ctrl+shift+c" {:wait 1500} "ctrl+shift+c" {:wait 500} "ctrl+shift+p" {:wait 800} {:text "show network"} {:wait 800} "enter"]}
+  {:label "DevTools: sources (debugger)" :chord ["ctrl+shift+c" {:wait 1500} "ctrl+shift+c" {:wait 500} "ctrl+shift+p" {:wait 800} {:text "show sources"} {:wait 800} "enter"]}
+  {:label "DevTools: application (storage, cookies, service workers)" :chord ["ctrl+shift+c" {:wait 1500} "ctrl+shift+c" {:wait 500} "ctrl+shift+p" {:wait 800} {:text "show application"} {:wait 800} "enter"]}
+  {:label "DevTools: performance" :chord ["ctrl+shift+c" {:wait 1500} "ctrl+shift+c" {:wait 500} "ctrl+shift+p" {:wait 800} {:text "show performance"} {:wait 800} "enter"]}
+  {:label "View page source" :keys "Ctrl+U" :chord "ctrl+u"}
+  {:label "Find in page" :keys "Ctrl+F" :chord "ctrl+f"}
+  {:label "Find next" :keys "Ctrl+G" :chord "ctrl+g"}
+  {:label "Find previous" :keys "Ctrl+Shift+G" :chord "ctrl+shift+g"}
+  {:label "Print" :keys "Ctrl+P" :chord "ctrl+p"}
+  {:label "Save page as" :keys "Ctrl+S" :chord "ctrl+s"}
+  {:label "Task manager" :keys "Shift+Esc" :chord "shift+esc"}
+  {:label "Show or hide the bookmarks bar" :keys "Ctrl+Shift+B" :chord "ctrl+shift+b"}
+  {:label "Search tabs (Chrome's tab search)" :keys "Ctrl+Shift+A" :chord "ctrl+shift+a"}
+  {:label "Address bar" :keys "Alt+D" :chord "alt+d"}
+  {:label "Caret browsing" :keys "F7" :chord "f7"}
+  {:label "Report an issue" :keys "Alt+Shift+I" :chord "alt+shift+i"}
+  ;; Items with neither shortcut, URL nor API, through Chrome's menu (⋮, Alt+F) by its keys: an
+  ;; underlined letter, or counted up from Exit, the last item (Chrome 159).
+  {:label "Chrome menu (⋮)" :keys "Alt+F" :chord "alt+f"}
+  {:label "Translate page" :chord ["alt+f" {:wait 600} "r"]}
+  {:label "Cast this tab (Chromecast, cast to a device)" :chord ["alt+f" {:wait 600} "up" "up" "up" "up" "up" "right" {:wait 400} "c"]}
+  {:label "Create a QR code for this page" :chord ["alt+f" {:wait 600} "up" "up" "up" "up" "up" "right" {:wait 400} "q"]}
+  {:label "Search this tab with Google Lens" :chord ["alt+f" {:wait 600} "up" "up" "up" "up" "up" "up" "up" "up" "enter"]}
+  ;; vimium-cljs's commands, by the keys its manifest suggests
+  {:label "Vertical tabs: the tab list in the side panel" :keys "Alt+E" :chord "ctrl+shift+e"}
+  {:label "Vomnibar: open a URL, bookmark or history here" :keys "Ctrl+L" :chord "ctrl+shift+h"}
   {:label "Vomnibar: open in a new tab" :keys "Cmd+T" :chord "ctrl+shift+y"}
-  {:label "Tab selector: search open tabs" :keys "T, Cmd+Space b b" :chord "ctrl+shift+k"}
-  {:label "Side panel: the tab list" :keys "Alt+E" :chord "ctrl+shift+e"}
+  {:label "Tab selector: search open tabs" :keys "T" :chord "ctrl+shift+k"}
+  ;; Vimium keys in the page
   {:label "Link hints: follow a link" :keys "f" :type "f"}
+  {:label "Link hints: open a link in a new tab" :keys "F" :type "F"}
   {:label "Open URL, bookmark or history" :keys "o" :type "o"}
-  {:label "Open URL in a new tab" :keys "O" :type "O"}
   {:label "Open a bookmark" :keys "b" :type "b"}
-  {:label "Open a link in a new tab" :keys "F" :type "F"}
   {:label "Focus the first input" :keys "gi" :type "gi"}
-  {:label "Find in page" :keys "/" :type "/"}
+  {:label "Vimium find in page" :keys "/" :type "/"}
   {:label "Copy page URL" :keys "yy" :type "yy"}
-  {:label "Duplicate tab" :keys "yt" :tab "duplicate"}
-  {:label "Pin or unpin tab" :tab "pin"}
-  {:label "Mute or unmute tab" :tab "mute"}
-  {:label "Move tab to a new window" :tab "detach"}
   {:label "Edit the URL" :keys "ge" :type "ge"}
   {:label "Go up one URL level" :keys "gu" :type "gu"}
   {:label "Back" :keys "H" :type "H"}
   {:label "Forward" :keys "L" :type "L"}
-  {:label "Previous tab" :keys "J" :type "J"}
-  {:label "Next tab" :keys "K" :type "K"}
-  {:label "Close tab" :keys "x" :type "x"}
-  {:label "Reopen closed tab" :keys "Ctrl+Shift+T" :chord "ctrl+shift+t"}
-  {:label "Reload page" :keys "r" :type "r"}
   {:label "Scroll to top" :keys "gg" :type "gg"}
   {:label "Scroll to bottom" :keys "G" :type "G"}
   {:label "Visual mode" :keys "v" :type "v"}
-  {:label "View page source" :keys "gs" :type "gs"}
-  {:label "Vimium help" :keys "?" :type "?"}
-  {:label "New tab" :keys "Ctrl+T" :chord "ctrl+t"}
-  {:label "New window" :keys "Ctrl+N" :chord "ctrl+n"}
-  {:label "Address bar" :keys "Alt+D" :chord "alt+d"}
-  {:label "Find in page (Chrome)" :keys "Ctrl+F" :chord "ctrl+f"}
-  {:label "Print" :keys "Ctrl+P" :chord "ctrl+p"}
-  {:label "Zoom in" :keys "Ctrl+=" :chord "ctrl+="}
-  {:label "Zoom out" :keys "Ctrl+-" :chord "ctrl+-"}
-  {:label "Reset zoom" :keys "Ctrl+0" :chord "ctrl+0"}
-  {:label "Developer tools" :keys "Ctrl+Shift+I" :chord "ctrl+shift+i"}
-  {:label "Task manager" :keys "Shift+Esc" :chord "shift+esc"}
-  {:label "Chrome: passwords" :url "chrome://password-manager/passwords"}
-  {:label "Chrome: extensions" :url "chrome://extensions"}
-  {:label "Chrome: extension shortcuts" :url "chrome://extensions/shortcuts"}
-  {:label "Chrome: history" :keys "Ctrl+H" :url "chrome://history"}
-  {:label "Chrome: downloads" :keys "Ctrl+J" :url "chrome://downloads"}
-  {:label "Chrome: bookmark manager" :keys "Ctrl+Shift+O" :url "chrome://bookmarks"}
-  {:label "Chrome: settings" :url "chrome://settings"}
-  {:label "Chrome: privacy and security" :url "chrome://settings/privacy"}
-  {:label "Chrome: cookies and site data" :url "chrome://settings/cookies"}
-  {:label "Chrome: search engines" :url "chrome://settings/searchEngines"}
-  {:label "Chrome: site settings" :url "chrome://settings/content"}
-  {:label "Chrome: clear browsing data" :keys "Ctrl+Shift+Delete" :url "chrome://settings/clearBrowserData"}]
+  {:label "Vimium help" :keys "?" :type "?"}]
  :idea
  [{:label "Find action" :keys "Ctrl+Shift+A" :action "GotoAction"}
   {:label "Go to file" :keys "Ctrl+Shift+N" :action "GotoFile"}

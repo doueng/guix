@@ -41,7 +41,7 @@
   (let [chrome (entries {:kind :chrome})
         rex (entries {:kind :rex :actions rex-actions})]
     (is (some #(= {:label "New tab" :keys "Alt+Space t n" :value "chord:ctrl+shift+y"} (select-keys % [:label :keys :value])) chrome))
-    (is (some #(= {:label "Find in page" :keys "/"} (select-keys % [:label :keys])) chrome) "Vimium keys too")
+    (is (some #(= {:label "Vimium find in page" :keys "/"} (select-keys % [:label :keys])) chrome) "Vimium keys too")
     (is (= [{:label "New tab" :keys "Alt+Space t n" :value "rex:mx.leader.t_n"}
             {:label "Move tab left" :keys "Alt+Space t H" :value "rex:mx.leader.t_shift_h"}]
            (map #(select-keys % [:label :keys :value]) (filter :keys (filter #(= "Rex" (:source %)) rex))))
@@ -75,8 +75,8 @@
   (is (= [["rex" "-C" "brygga" "do" "mx.leader.t_n"]] (run-with "rex:mx.leader.t_n" {:kind :rex :client "brygga"})))
   (is (= [{:chord "ctrl+shift+y"}] (run-with "chord:ctrl+shift+y" {:kind :chrome})))
   (is (= [{:chord "esc"} {:type ":action ReformatCode"} {:chord "enter"}] (run-with "idea:ReformatCode" {})))
-  (is (= [{:label "New tab" :keys "Ctrl+T" :chord "ctrl+t"}]
-         (run-with (str "chrome:" (first (keep-indexed #(when (= "New tab" (:label %2)) %1) (palette/config :chrome)))) {}))))
+  (is (= [{:label "Print" :keys "Ctrl+P" :chord "ctrl+p"}]
+         (run-with (str "chrome:" (first (keep-indexed #(when (= "Print" (:label %2)) %1) (palette/config :chrome)))) {}))))
 
 (deftest a-chrome-pane-opens-from-any-window
   (testing "outside Rex a global row runs brygga's M-x Chrome: new pane (T240)"
@@ -92,20 +92,23 @@
   (let [row (fn [label] (some #(when (= label (:label %)) %) (entries {:kind :chrome})))
         ext (fn [& args] (into [palette/ext-reload] args))]
     (testing "a chrome:// page opens through the ext-reload helper"
-      (is (= [(ext "open" "chrome://password-manager/passwords")] (run-with (:value (row "Chrome: passwords")) {:kind :chrome})))
-      (is (= [(ext "open" "chrome://extensions")] (run-with (:value (row "Chrome: extensions")) {:kind :desktop}))))
-    (testing "a tab action goes to the helper too"
-      (is (= [(ext "tab" "pin")] (run-with (:value (row "Pin or unpin tab")) {:kind :chrome})))
-      (is (= [(ext "tab" "detach")] (run-with (:value (row "Move tab to a new window")) {:kind :chrome}))))
+      (is (= [(ext "open" "chrome://password-manager/passwords")] (run-with (:value (row "Passwords (password manager)")) {:kind :chrome})))
+      (is (= [(ext "open" "chrome://extensions")] (run-with (:value (row "Extensions")) {:kind :desktop}))))
+    (testing "a chrome.* action goes to the helper too"
+      (is (= [(ext "do" "pin")] (run-with (:value (row "Pin or unpin tab")) {:kind :chrome})))
+      (is (= [(ext "do" "detach")] (run-with (:value (row "Move tab to a new window")) {:kind :chrome}))))
     (testing "Chrome and vimium-cljs shortcuts are sent to Chrome"
       (is (= [{:chord "shift+esc"}] (map #(select-keys % [:chord]) (run-with (:value (row "Task manager")) {:kind :chrome}))))
-      (is (= [{:chord "ctrl+shift+e"}] (map #(select-keys % [:chord]) (run-with (:value (row "Side panel: the tab list")) {:kind :chrome})))))
+      (is (= [{:chord "ctrl+shift+e"}] (map #(select-keys % [:chord]) (run-with (:value (row "Vertical tabs: the tab list in the side panel")) {:kind :chrome})))))
     (testing "every chord is one roder can press"
-      (doseq [e (palette/config :chrome) :when (:chord e)]
-        (is (seq (keyleader/chord-events (:chord e))) (:chord e)))))
+      (doseq [e (palette/config :chrome) :when (:chord e)
+              c (if (string? (:chord e)) [(:chord e)] (filter string? (:chord e)))]
+        (is (seq (keyleader/chord-events c)) c)))
+    (testing "a row of steps sends its chords and text in order"
+      (is (= [{:chord "alt+f"} {:chord "r"}] (run-with (:value (row "Translate page")) {:kind :chrome})))))
   (testing "pages and tab actions are listed outside Chrome; keys that need Chrome focused are not"
     (let [labels (set (map :label (filter #(= "Chrome" (:source %)) (entries {:kind :desktop}))))]
-      (is (labels "Chrome: passwords"))
+      (is (labels "Passwords (password manager)"))
       (is (labels "Mute or unmute tab"))
       (is (not (labels "Task manager")))
       (is (not (labels "Link hints: follow a link")))))
