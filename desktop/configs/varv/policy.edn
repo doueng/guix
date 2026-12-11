@@ -18,6 +18,12 @@
                             :about "LangGraph research agent, the `lab` CLI with SQLite datarooms"}
             "c-editor" {:repo "~/src/c-editor" :check "make test"
                         :about "small raw-mode terminal text editor in C"}
+            ;; A fresh Worker workspace has no vendor/zed (gitignored): vendor-gpui puts it there.
+            "oilfm" {:repo "~/projects/oilfm"
+                     :check "[ -d vendor/zed ] || scripts/vendor-gpui; scripts/cargo test --workspace --features oilfm/ui-tests"
+                     :about "oilfm, a GPUI file manager in Rust edited as oil.nvim: core property tests, the vim editor, headless window tests"}
+            "vimium-cljs" {:repo "~/projects/vimium-cljs" :check "./check.sh"
+                           :about "Vimium-style Chrome MV3 extension in ClojureScript: unit tests, release builds, load check, headless-Chrome e2e (rank speed: npm run perf, by hand)"}
             "cljs-platformer" {:repo "~/src/cljs-platformer" :check "./check.sh"
                                :about "Mario-style canvas platformer in ClojureScript and shadow-cljs"}}
  :stale-delivery-minutes 30
