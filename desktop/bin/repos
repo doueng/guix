@@ -3,16 +3,16 @@
 ;; with how clean its trunk is, shown one at a time in one Rex tab, the jj
 ;; tab: one jjui that switches repo in place (w, ] and [ in jjui, from
 ;; desktop/configs/jjui/config.lua). Cmd+G (segel) focuses the jj tab's
-;; window and runs repos retitle, or repos tab when it has none.
+;; window and runs repos retitle, or repos tab when it has none. The jj tab
+;; is titled jjui (T439): jjui names the repo it shows.
 ;;   repos              segel's palette picker, then show the pick (skal's repos)
 ;;   repos tab          focus the jj tab, made with jjui in ~/guix when missing
-;;   repos retitle      title the jj tab with its repo's status, focusing nothing
+;;   repos retitle      title the jj tab jjui, focusing nothing
 ;;                      (segel's Cmd+G focuses the tab itself, T421)
 ;;   repos show NAME    show a repo, by name or directory, in the jj tab
 ;;   repos ls [--edn|--tsv]   the status rows as an aligned table under a header
 ;;                            (--tsv: DIR, a tab, the line; the header's DIR is empty)
 ;;   repos to next|prev|pending|DIR   for jjui: print the dir to show next
-;;                      and retitle the jj tab
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
@@ -45,11 +45,6 @@
              (p/shell (mux-tab) (str position))))
          (catch Exception _ nil))))
 
-(defn- retitle!
-  "Title the jj tab W of SESSION with REPO's status."
-  [session w repo]
-  (repos/set-title! session w (repos/status repo)))
-
 (defn- tab!
   "Focus SESSION's jj tab, made in DIR when missing, and raise it."
   [session dir]
@@ -61,7 +56,7 @@
 (defn- show!
   "Show REPO in the jj tab: jjui there takes it from the pending file at
   f12; a tab without jjui is made again."
-  [session {:keys [dir] :as repo}]
+  [session {:keys [dir]}]
   (let [w (repos/jj-tab session)
         w (cond
             (nil? w) (repos/new-tab! session dir)
@@ -69,7 +64,7 @@
                                                   (rexctl/send-keys (repos/tab-block w) ["f12"] {:force true})
                                                   w)
             :else (do (repos/close-tab! session w) (repos/new-tab! session dir)))]
-    (retitle! session w repo)
+    (repos/set-title! session w)
     (repos/focus-tab! session w)
     (raise! (:position w))))
 
@@ -79,8 +74,7 @@
 
 (defn- to
   "The dir SPEC names from the shown repo, JJ_WORKSPACE_ROOT: next, prev,
-  pending (taken once) or a dir. The jj tab's title follows in the
-  background, its output detached so that jj's pipe closes now."
+  pending (taken once) or a dir."
   [all spec]
   (let [current (or (System/getenv "JJ_WORKSPACE_ROOT") (str (fs/cwd)))
         dir (case spec
@@ -89,8 +83,6 @@
               "pending" (let [f (pending-file)]
                           (when (fs/exists? f) (let [d (str/trim (slurp f))] (fs/delete f) d)))
               spec)]
-    (when (and dir (mux/rex-block))
-      (p/process {:out :discard :err :discard} *file* "title" dir))
     (when dir (println dir))))
 
 (let [[cmd arg] *command-line-args*
@@ -107,13 +99,10 @@
     "tab" (let [session (try (repos/viewed-session) (catch Exception _ nil))]
             (if-not session
               (p/exec (mux-tab) "3")
-              ;; A tab not titled by repos yet (jj, or the startup tab's jjui)
-              ;; shows where it was made: ~/guix.
-              (let [w (tab! session (:dir (first all)))]
-                (some->> (or (repos/tab-repo w all) (first all)) (retitle! session w)))))
+              (repos/set-title! session (tab! session (:dir (first all))))))
     "retitle" (when-let [session (try (repos/viewed-session) (catch Exception _ nil))]
                 (when-let [w (repos/jj-tab session)]
-                  (some->> (or (repos/tab-repo w all) (first all)) (retitle! session w))))
+                  (repos/set-title! session w)))
     "show" (if-let [r (by-name all arg)] (show! (repos/viewed-session) r) (fail! (str "no repo " arg)))
     "ls" (case arg
            ;; jjui's picker, which reuses fresh rows as the palette does.
@@ -125,7 +114,4 @@
            (let [{:keys [header lines]} (repos/table (repos/statuses all))]
              (run! println (cons header lines))))
     "to" (to all arg)
-    "title" (let [w (repos/block-window (mux/rex-block))]
-              (when (repos/jj-tab? w)
-                (retitle! (:session w) w (or (by-name all arg) (repos/repo arg)))))
     (fail! "usage: repos | repos tab | repos retitle | repos show NAME|DIR | repos ls [--edn|--tsv] | repos to next|prev|pending|DIR")))

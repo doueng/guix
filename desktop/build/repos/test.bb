@@ -112,7 +112,7 @@
   (fs/delete-tree (str projects "/varv")))
 
 ;; The jj tab's model: cycling over the repos, which windows are the jj tab,
-;; and the repo its title names.
+;; and its title.
 (let [rs [(repos/repo "/r/guix") (repos/repo "/p/alpha") (repos/repo "/p/zeta")]]
   (check "step goes on and round both ends"
          (= ["/p/alpha" "/r/guix" "/p/zeta" "/r/guix"]
@@ -121,13 +121,8 @@
          (= ["/r/guix" "/p/zeta"] [(repos/step rs "/elsewhere" 1) (repos/step rs "/elsewhere" -1)]))
   (check "the jj tab is labelled jj, jj and a repo, or jjui (the startup tab)"
          (= [true true true false false] (map #(repos/jj-tab? {:label %}) ["jj" "jj guix ✓" "jjui" "jjx" "shell"])))
-  (check "the jj tab's title names its repo"
-         (= "alpha" (:name (repos/tab-repo {:label (repos/title (assoc (second rs) :clean false :off 1 :conflicts 0 :added 0 :removed 0 :workspaces 0))} rs))))
-  (check "the title is the repo and a clean, dirty or error mark, the counts left to the picker"
-         (= ["jj guix ✓" "jj alpha ●" "jj zeta !"]
-            [(repos/title (assoc (first rs) :clean true))
-             (repos/title (assoc (second rs) :clean false :off 24 :added 87440 :removed 0 :workspaces 7))
-             (repos/title (assoc (nth rs 2) :error "boom" :clean false))])))
+  (check "the jj tab is titled plainly jjui, no repo or mark (T439), and is found by it"
+         (and (= "jjui" repos/title) (repos/jj-tab? {:label repos/title}))))
 
 ;; The table jjui's w lists (T380): columns line up whatever the names and
 ;; counts, a zero leaves its cell blank, and a column only some rows need
@@ -216,13 +211,7 @@
                          (cond ok true
                                (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur))
                                :else false)))))
-          titled? (fn [n]
-                    ;; Until the jj tab's title names repo N: the background retitle.
-                    (let [end (+ (System/currentTimeMillis) 5000)]
-                      (loop []
-                        (cond (some-> (first (jj-tabs)) :tab_label (str/starts-with? (str "jj " n " "))) true
-                              (< (System/currentTimeMillis) end) (do (Thread/sleep 50) (recur))
-                              :else false))))
+          titled? (fn [] (= ["jjui"] (map :tab_label (jj-tabs))))
           press (fn [& ks] (apply p/sh {:env renv} rexctl "keys" (:pane (first (jj-tabs))) (concat ks ["--force"])))]
       ;; Panes start in a login shell under the sandbox's HOME: give it the
       ;; test's HOME, runtime dir and jj config, jjui's config from the
@@ -239,10 +228,10 @@
         (check "repos tab exits 0" (zero? (:exit r1)) (:err r1))
         (check "repos tab makes one jj tab, active, its jjui on guix"
                (and (= 1 (count mine)) (:tab_active (first mine)) (shows? "guix")) [mine (some-> mine first :pane screen)])
-        (check "its title names guix" (titled? "guix") (jj-tabs)))
+        (check "it is titled plainly jjui" (titled?) (jj-tabs)))
       (press "]")
       (check "] shows the next repo in the same jjui" (shows? "alpha") (some-> (first (jj-tabs)) :pane screen))
-      (check "and titles the tab with it" (titled? "alpha") (jj-tabs))
+      (check "and the title stays jjui, naming no repo" (titled?) (jj-tabs))
       (press "[")
       (press "[")
       (check "[ goes back, round the start to the last repo" (shows? "zeta") (some-> (first (jj-tabs)) :pane screen))

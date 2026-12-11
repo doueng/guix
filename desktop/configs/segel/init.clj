@@ -163,8 +163,8 @@
               (defaults/spawn! "sh" "-c" (str "~/.local/bin/mux-tab " n))))))
 
 (defn- jj-tab!
-  "Super+G: focus the jj tab's window, then have repos retitle it with the
-  repo's status in the background; repos tab makes the tab when it is
+  "Super+G: focus the jj tab's window, then have repos retitle it jjui in
+  the background (an old tab may read jj guix ●); repos tab makes the tab when it is
   missing, and in the one-window mode."
   []
   (let [tabs (:tabs (hub-windows))

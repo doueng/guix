@@ -203,23 +203,15 @@
       (nth dirs (mod (if (neg? i) (if (pos? delta) 0 -1) (+ i delta)) (count dirs))))))
 
 (defn jj-tab?
-  "Whether a Rex window is the jj tab: labelled jj, with the shown repo after
-  it, or jjui, the startup tab it takes over."
+  "Whether a Rex window is the jj tab: labelled jjui, or jj with a repo after
+  it as tabs were titled before T439."
   [window]
   (boolean (re-find #"^jj(ui)?( |$)" (str (:label window)))))
 
-(defn title
-  "The jj tab's title for ROW: the repo and whether it is clean (✓), dirty (●)
-  or unreadable (!). What is dirty stays in the picker's line, as a tab has
-  room for a few words only."
-  [row]
-  (str "jj " (:name row) " " (cond (:error row) "!" (:clean row) "✓" :else "●")))
-
-(defn tab-repo
-  "The repo the jj tab's title names, among REPOS."
-  [window repos]
-  (when-let [[_ name] (re-find #"^jj (\S+)" (str (:label window)))]
-    (some #(when (= name (:name %)) %) repos)))
+(def title
+  "The jj tab's title: just the program (T439), as jjui names the repo it
+  shows and the picker how clean each is."
+  "jjui")
 
 (defn- block-ids [window] (for [l (:layers window) b (:blocks l)] (:block_id b)))
 
@@ -233,7 +225,7 @@
   "A jj tab in SESSION running jjui in DIR, made active."
   [session dir]
   (api session "session.new_window"
-       {:session_id session :window_label "jj"
+       {:session_id session :window_label title
         :layout {:block {:flavor "com.superlogical.terminal.shell" :label "jjui"
                          :options {:command ["jjui"] :cwd dir}}}})
   (jj-tab session))
@@ -244,17 +236,12 @@
 (defn close-tab! [session window]
   (api session "session.close_window" {:session_id session :window_id (:window_id window)}))
 
-(defn set-title! [session window row]
-  (api session "session.set_window_label" {:session_id session :window_id (:window_id window) :label (title row)}))
-
-(defn block-window
-  "The window that holds BLOCK, with its :session (a pane knows only its
-  block)."
-  [block]
-  (some (fn [{:keys [session_id]}]
-          (some #(when (some #{block} (block-ids %)) (assoc % :session session_id))
-                (:windows (rexctl/inspect-session session_id))))
-        (rexctl/sessions)))
+(defn set-title!
+  "Label WINDOW of SESSION jjui, as a tab titled before T439 may still read
+  jj guix ●."
+  [session window]
+  (when (not= title (:label window))
+    (api session "session.set_window_label" {:session_id session :window_id (:window_id window) :label title})))
 
 (defn tab-block [window] (first (block-ids window)))
 
