@@ -512,3 +512,33 @@
             (str verb " " (pr-str id))))
       (varv.super/stop! c)
       (is (= 503 (first (get-json s "/api/super/threads/T1"))) "opening a thread with the controller down"))))
+
+(deftest the-page-can-ask-for-a-reboot-and-see-which-boot-it-is-in
+  ;; T444: a reboot is a request file for ~/guix's root helper; the page
+  ;; tells the laptop is back by a new boot id.
+  (let [{:keys [app] :as s} (site)
+        m (str (fs/create-temp-dir {:prefix "varv-machine"}))
+        f #(str (fs/path m %))
+        post (fn [headers] (app {:uri "/api/machine/reboot" :request-method :post
+                                 :headers (merge owner-headers headers)
+                                 :body (java.io.ByteArrayInputStream. (.getBytes "{}"))}))]
+    (spit (f "boot_id") "0b1e5f0a-1111\n")
+    (spit (f "stat") "cpu  1 2 3\nbtime 1765530000\nprocesses 9\n")
+    (spit (f "system.log") (str "2026-12-12T10:00:00 root-helper: reboot requested: auto-login armed, rebooting\n"
+                                 "2026-12-12T10:01:00 messages: dns\n"))
+    (binding [varv.machine/*paths* {:boot-id (f "boot_id") :stat (f "stat") :requests (f "requests") :log (f "system.log")}]
+      (is (= [200 {:boot-id "0b1e5f0a-1111" :booted-at 1765530000 :can-reboot false
+                   :reboot-log "2026-12-12T10:00:00 root-helper: reboot requested: auto-login armed, rebooting"}]
+             (get-json s "/api/machine")))
+      (is (= 503 (:status (post from-page))) "no root helper, no reboot")
+      (fs/create-dirs (f "requests"))
+      (is (= 403 (:status (post {}))) "not from the page")
+      (is (= 405 (:status (app {:uri "/api/machine/reboot" :request-method :get :headers owner-headers}))))
+      (is (not (fs/exists? (f "requests/reboot"))))
+      (is (= 403 (:status (app {:uri "/api/machine/reboot" :request-method :post
+                                :headers (merge (dissoc owner-headers "tailscale-user-login") from-page)})))
+          "only the owner")
+      (let [{:keys [status body]} (post from-page)]
+        (is (= 202 status))
+        (is (= "0b1e5f0a-1111" (:boot-id (json/parse-string body true))) "the boot to wait out")
+        (is (fs/exists? (f "requests/reboot")) "the request the root helper acts on")))))

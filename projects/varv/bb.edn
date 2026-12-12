@@ -54,6 +54,9 @@
          test:router-e2e {:doc "The Router view (T411) in headless Chrome with iPhone emulation against a throwaway Router of two sessions: paging from the bottom, scrolling back, live updates over the stream, tool folds and id links. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
                           :requires ([varv.router-e2e])
                           :task (varv.router-e2e/-main)}
+         test:laptop-e2e {:doc "The Laptop view (T444) in headless Chrome with iPhone emulation: Reboot laptop asks first, writes the root helper's request, says when the laptop is down and when varv answers from a new boot, across a reload. Not in bb test. VARV_E2E_SHOTS names the screenshot directory."
+                          :requires ([varv.laptop-e2e])
+                          :task (varv.laptop-e2e/-main)}
          test:reconnect-e2e {:doc "How fast the phone's page comes back after the network goes (T417): headless Chrome with iPhone emulation against a throwaway controller through a proxy that refuses, black-holes or answers 502; times each return to live data and an offline open against a budget. Not in bb test. VARV_E2E_SHOTS names the screenshot directory, VARV_E2E_REPORT a file for the numbers."
                              :requires ([varv.reconnect-e2e])
                              :task (varv.reconnect-e2e/-main)}

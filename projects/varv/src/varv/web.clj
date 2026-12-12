@@ -9,6 +9,7 @@
             [varv.docs :as docs]
             [varv.inbox :as inbox]
             [varv.jj :as jj]
+            [varv.machine :as machine]
             [varv.super.client :as super]
             [varv.version :as version]
             [varv.web-assets :as assets]
@@ -543,6 +544,17 @@
             :else (json-response 200 (assoc (jj/act! repo body) :ok true)))
       (catch clojure.lang.ExceptionInfo e (jj-error e)))))
 
+(defn- machine-api
+  "/api/machine: which boot the laptop is in, and /api/machine/reboot, a
+  reboot asked for from the page (T444)."
+  [{:keys [uri request-method] :as request}]
+  (cond (and (= uri "/api/machine") (= :get request-method)) (json-response 200 (machine/state))
+        (not= uri "/api/machine/reboot") (json-response 404 {:error "Not found"})
+        (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+        (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+        :else (try (json-response 202 (assoc (machine/request-reboot!) :ok true))
+                   (catch clojure.lang.ExceptionInfo e (json-response 503 {:error (ex-message e)})))))
+
 (defn handler
   "The app for the conversations under CONVERSATIONS, open to tailnet user OWNER,
   a function so that a slow Tailscale start does not stick. SUPER-DIR is the
@@ -566,6 +578,7 @@
                                         (json-response 405 {:error "Method not allowed"}))
                 (= uri "/docs/view") (doc-page (doc-roots) request)
                 (str/starts-with? uri "/api/jj/") (jj-api repos request)
+                (str/starts-with? uri "/api/machine") (machine-api request)
                 (str/starts-with? uri "/api/") (api conversations request)
                 :else (or (asset request) (json-response 404 {:error "Not found"}))))
          (catch Throwable e

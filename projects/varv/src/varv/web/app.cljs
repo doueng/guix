@@ -361,6 +361,7 @@
           (str/starts-with? h "s/") [:session (subs h 2)]
           (re-matches #"jj(/.*)?" h) [:jj (subs h 2)]
           (= h "docs") [:docs]
+          (= h "laptop") [:laptop]
           (str/starts-with? h "doc/") [:doc (js/decodeURIComponent (subs h 4))]
           :else [:inbox])))
 
@@ -616,6 +617,7 @@
       [:a.link {:href "#router" :on {:click (fn [e] (.preventDefault e) (go! "#router"))}} "Router"]
       [:a.link {:href "#docs" :on {:click (fn [e] (.preventDefault e) (go! "#docs"))}} "Docs"]
       [:a.link {:href "#jj" :on {:click (fn [e] (.preventDefault e) (go! "#jj"))}} "jj"]
+      [:a.link {:href "#laptop" :on {:click (fn [e] (.preventDefault e) (go! "#laptop"))}} "Laptop"]
       (live-view live)]
      [:div.chips (chip f "all" "All") (chip f "you" (str "Needs you " n-you)) (chip f "archived" (str "Archived " n-archived))]
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])
@@ -913,6 +915,82 @@
      [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 title]]
      [:p.empty (or (:lazy-error s) "Loading")]]))
 
+;; The laptop (T444): which boot it is in, and a reboot with a confirm step.
+;; A reboot in progress is kept in localStorage, since the page may reload
+;; while varv is down; varv answering in a new boot means the laptop is back,
+;; logged in and locked, as varv starts with the session.
+
+(def reboot-key "varv-reboot")
+(def reboot-stuck-ms
+  "How long the old boot may keep answering before the page says the reboot
+  did not happen (the root helper looks every 2 s; shutting down takes some)."
+  90000)
+
+(defn- held-reboot []
+  (some-> (.getItem js/localStorage reboot-key) parse-json (js->clj :keywordize-keys true)))
+
+(defn- hold-reboot! [r]
+  (if r
+    (.setItem js/localStorage reboot-key (js/JSON.stringify (clj->js r)))
+    (.removeItem js/localStorage reboot-key))
+  (swap! state assoc :reboot r))
+
+(defn- sync-machine! []
+  (-> (request "/api/machine" {})
+      (.then (fn [m]
+               (swap! state assoc :machine m :machine-error nil)
+               (when-let [{:keys [from phase] :as r} (:reboot @state)]
+                 (cond (not= from (:boot-id m)) (hold-reboot! (assoc r :phase "back" :back-at (js/Date.now)))
+                       (and (not= phase "back") (> (- (js/Date.now) (:at r)) reboot-stuck-ms))
+                       (hold-reboot! (assoc r :phase "stuck"))))))
+      (.catch (fn [e]
+                (if (unreachable? e)
+                  (when (#{"asked" "down"} (:phase (:reboot @state)))
+                    (hold-reboot! (assoc (:reboot @state) :phase "down")))
+                  (swap! state assoc :machine-error (.-message e)))))))
+
+(defn- reboot! []
+  (swap! state assoc :confirm-reboot false :machine-error nil)
+  (-> (request "/api/machine/reboot" {:method "POST" :headers {"Content-Type" "application/json"} :body "{}"})
+      (.then (fn [m] (hold-reboot! {:from (:boot-id m) :at (js/Date.now) :phase "asked"})))
+      (.catch (fn [e] (swap! state assoc :machine-error (.-message e))))))
+
+(defn- since [ms]
+  (let [s (js/Math.round (/ (- (js/Date.now) ms) 1000))]
+    (if (< s 120) (str s "\u00a0s") (str (js/Math.round (/ s 60)) "\u00a0min"))))
+
+(defn- laptop-view [{:keys [machine machine-error reboot confirm-reboot live]}]
+  (let [{:keys [booted-at can-reboot reboot-log]} machine
+        {:keys [phase at back-at]} reboot]
+    [:div.shell.laptop
+     [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Laptop"]
+      (live-view live)]
+     [:main.thread
+      (case phase
+        "asked" [:p.reboot-phase "Reboot asked for " (since at) " ago; waiting for the laptop to go down."]
+        "down" [:p.reboot-phase "Rebooting: asked " (since at) " ago. The page says when varv answers again."]
+        "back" [:p.reboot-phase.back "Back: varv answers from a new boot, so you are logged in (the screen locked). " (since back-at) " ago, " (since at) " after asking."]
+        "stuck" [:p.reboot-phase.error "The laptop did not reboot. " (or reboot-log "")]
+        nil)
+      (when booted-at
+        [:p "Up since " (.toLocaleString (js/Date. (* 1000 booted-at))) "."])
+      (when (and reboot-log (not= phase "stuck")) [:p.muted reboot-log])
+      (when machine-error [:p.reboot-phase.error machine-error])
+      (cond (#{"asked" "down"} phase) nil
+            confirm-reboot
+            [:div.confirm
+             [:p "Reboot the laptop? Running agents stop. It comes back logged in with the screen locked, in about a minute."]
+             [:button.danger {:type "button" :on {:click reboot!}} "Reboot now"]
+             [:button.plain {:type "button" :on {:click #(swap! state assoc :confirm-reboot false)}} "Cancel"]]
+            :else
+            [:div.confirm
+             [:button.danger {:type "button" :disabled (not can-reboot)
+                              :on {:click #(swap! state assoc :confirm-reboot true)}}
+              "Reboot laptop…"]
+             (when phase [:button.plain {:type "button" :on {:click #(hold-reboot! nil)}} "Clear"])
+             (when (and machine (not can-reboot)) [:p.muted "No root helper on this machine."])])
+      [:p.muted "Without the page: " [:code.path "ssh asahi-guix touch /run/root-helper/requests/reboot"]]]]))
+
 (defn- app-view [{:keys [view] :as s}]
   (case (first view)
     :session (session-view s)
@@ -920,6 +998,7 @@
     :jj (lazy-view s :jj "jj")
     :docs (docs-view s)
     :doc (doc-view s (second view))
+    :laptop (laptop-view s)
     (let [id (open-thread s)]
       [:div.app {:class (when id "show-detail")}
        (list-view s)
@@ -1002,7 +1081,9 @@
   []
   (when-not (.-hidden js/document) (watch-link!))
   (when-not (or @syncing (.-hidden js/document))
-    (let [{:keys [view live inbox-at]} @state]
+    (let [{:keys [view live inbox-at reboot]} @state]
+      (when (or (= :laptop (first view)) (#{"asked" "down"} (:phase reboot)))
+        (sync-machine!))
       (when (or (= :session (first view)) (not live))
         (when (or (#{:session :router} (first view)) (> (- (js/Date.now) (or inbox-at 0)) fallback-ms))
           (reset! syncing true)
@@ -1022,6 +1103,7 @@
                    (sync-conversation! (second view)))
       :router (do (to-bottom!) (sync-conversation! router-id))
       :docs (sync-docs!)
+      :laptop (sync-machine!)
       :doc (when-not (:docs @state) (sync-docs!))
       :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))
       nil)))
@@ -1037,7 +1119,7 @@
 
 (defonce started
   (do
-    (swap! state assoc :filter (or (.getItem js/localStorage "inbox-filter") "all"))
+    (swap! state assoc :filter (or (.getItem js/localStorage "inbox-filter") "all") :reboot (held-reboot))
     (add-watch state :paint paint)
     ;; What the phone kept shows at once, marked reconnecting until the
     ;; controller answers.

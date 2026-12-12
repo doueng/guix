@@ -464,3 +464,17 @@ button:disabled { opacity: 0.5; }
 .jj-text { width: 100%; padding: 8px 10px; color: var(--ink); background: #fff; border: 1px solid var(--rule); border-radius: 0; font: 15px/1.4 var(--mono); -webkit-appearance: none; }
 .jj-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .jj-cancel { min-height: 46px; padding: 0 18px; color: var(--teal); background: transparent; border: 1px solid var(--teal); font: 600 15px/1 var(--sans); }
+
+/* The laptop view (T444): a reboot with a confirm step. */
+.laptop .thread { font: 16px/1.5 var(--sans); }
+.laptop .muted { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.reboot-phase { padding: 8px 12px; border-left: 3px solid var(--teal); }
+.reboot-phase.back { font-weight: 600; line-height: 1.5; }
+.reboot-phase.error { color: var(--claret); border-left-color: var(--claret); }
+.confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
+.confirm p { flex-basis: 100%; margin: 0 0 4px; }
+.confirm button { min-height: 46px; padding: 0 18px; font: 600 15px/1 var(--sans); }
+.confirm .danger { color: #fff; background: var(--claret); border: 0; }
+.confirm .danger:disabled { opacity: 0.5; }
+.confirm .plain { color: var(--teal); background: transparent; border: 1px solid var(--teal); }
+.laptop code.path { display: block; margin-top: 4px; white-space: nowrap; overflow-x: auto; }
