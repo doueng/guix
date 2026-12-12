@@ -73,8 +73,10 @@
                #$(file-append %prebuild-command " nightly")
                #:user "prebuild")
         ;; 40G: a linux-asahi build with full debug info and BTF needs about
-        ;; 20G of build tree, and 15G free ran out mid-build (T332).
-        #~(job "0 5 * * *" "guix gc --free-space=40G")))
+        ;; 20G of build tree, and 15G free ran out mid-build (T332).  Hourly:
+        ;; a kernel round leaves ~9G of garbage, so a pull day outran a daily
+        ;; gc (T450); with 40G free it only scans the roots.
+        #~(job "0 * * * *" "guix gc --free-space=40G")))
 
 (define %tailscale-ssh-service
   (simple-service 'tailscale-ssh shepherd-root-service-type
