@@ -196,7 +196,6 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
         return 1;
     }
     Pool.pin(limits.p_core_first);
-    const t_tr = proc.now();
     const text = engine.transcribe(pcm[0..samples]);
     const t_done = proc.now();
     var status: Status = if (text.len == 0) .silence else .ok;
@@ -222,7 +221,6 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
         (t_typed - t_stop) / std.time.ns_per_ms,
         text.len,
     });
-    _ = t_tr;
     return if (status == .error_) 1 else 0;
 }
 
