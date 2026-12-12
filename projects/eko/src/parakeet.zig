@@ -245,7 +245,7 @@ pub const Work = struct {
     kt: []f32, // [H][DH][T]
     pt: []f32, // [H][DH][2T-1]
     x16: []f16, // [T][D]
-    scores: []f32, // [threads][T]
+    scores: []f32, // [threads][attn_block][T + 4]
     // pre-encode tile
     s1: []f32,
     s2a: []f32,
@@ -287,7 +287,7 @@ pub const Work = struct {
             .{ "kt", f32, T * D },
             .{ "pt", f32, P * D },
             .{ "x16", f16, T * 2 * D },
-            .{ "scores", f32, limits.threads * 2 * T },
+            .{ "scores", f32, limits.threads * attn_block * (T + 4) },
             .{ "s1", f32, s1_rows * 64 * C },
             .{ "s2a", f32, s2_rows * 32 * C },
             .{ "s2b", f32, s2_rows * 32 * C },
@@ -532,54 +532,74 @@ const Transpose = struct {
     }
 };
 
-/// Relative-position attention, a head and a query per task:
+/// Queries per attention task: their key, position and value rows are
+/// read once from L2 for the whole block, then reused from L1.
+pub const attn_block = 8;
+
+/// Relative-position attention, a head and attn_block queries per task:
 /// softmax((q+u).k_j + (q+v).p[T-1-i+j]) / sqrt(DH)) . v, the shifted
 /// position row read directly instead of NeMo's pad-and-reshape skew.
 const Attn = struct {
     w: *Work,
     t: usize,
 
+    fn tasks(T: usize) usize {
+        return H * ((T + attn_block - 1) / attn_block);
+    }
+
     fn task(c: *const Attn, idx: usize) void {
         const V4 = @Vector(4, f32);
         const w = c.w;
         const T = c.t;
         const P = 2 * T - 1;
-        const h = idx / T;
-        const i = idx % T;
-        const s = w.scores[Pool.slot * (2 * limits.max_enc_frames) ..][0 .. T + 3];
-        const qu = w.qu[i * D + h * DH ..][0..DH];
-        const qv = w.qv[i * D + h * DH ..][0..DH];
-        @memset(s, 0);
+        const blocks = (T + attn_block - 1) / attn_block;
+        const h = idx / blocks;
+        const first = (idx % blocks) * attn_block;
+        const nq = @min(attn_block, T - first);
+        const stride = T + 4;
         const n4 = (T + 3) / 4 * 4;
+        const base = w.scores[Pool.slot * attn_block * (limits.max_enc_frames + 4) ..];
+        @memset(base[0 .. nq * stride], 0);
         for (0..DH) |d| {
-            const kt = w.kt[(h * DH + d) * T ..];
-            const pt = w.pt[(h * DH + d) * P + (T - 1 - i) ..];
-            const a: V4 = @splat(qu[d]);
-            const b: V4 = @splat(qv[d]);
-            var j: usize = 0;
-            while (j + 4 <= T) : (j += 4) {
-                s[j..][0..4].* = @as(V4, s[j..][0..4].*) + a * @as(V4, kt[j..][0..4].*) + b * @as(V4, pt[j..][0..4].*);
+            const kt = w.kt[(h * DH + d) * T ..][0..T];
+            const prow = w.pt[(h * DH + d) * P ..][0..P];
+            for (0..nq) |q| {
+                const i = first + q;
+                const s = base[q * stride ..][0..T];
+                const pt = prow[T - 1 - i ..][0..T];
+                const a: V4 = @splat(w.qu[i * D + h * DH + d]);
+                const b: V4 = @splat(w.qv[i * D + h * DH + d]);
+                var j: usize = 0;
+                while (j + 4 <= T) : (j += 4) {
+                    s[j..][0..4].* = @as(V4, s[j..][0..4].*) + a * @as(V4, kt[j..][0..4].*) + b * @as(V4, pt[j..][0..4].*);
+                }
+                while (j < T) : (j += 1) s[j] += a[0] * kt[j] + b[0] * pt[j];
             }
-            while (j < T) : (j += 1) s[j] += qu[d] * kt[j] + qv[d] * pt[j];
         }
         const scale = 1.0 / @sqrt(@as(f32, DH));
-        var mx: f32 = -std.math.inf(f32);
-        for (s[0..T]) |*e| {
-            e.* *= scale;
-            mx = @max(mx, e.*);
+        var inv: [attn_block]f32 = undefined;
+        for (0..nq) |q| {
+            const s = base[q * stride ..][0..n4];
+            var mx: f32 = -std.math.inf(f32);
+            for (s[0..T]) |*e| {
+                e.* *= scale;
+                mx = @max(mx, e.*);
+            }
+            for (s[T..n4]) |*e| e.* = -std.math.inf(f32);
+            var sum: V4 = @splat(0);
+            var j: usize = 0;
+            while (j < n4) : (j += 4) {
+                const e = k.exp4(@as(V4, s[j..][0..4].*) - @as(V4, @splat(mx)));
+                s[j..][0..4].* = e;
+                sum += e;
+            }
+            inv[q] = 1.0 / @reduce(.Add, sum);
+            @memset(w.att[(first + q) * D + h * DH ..][0..DH], 0);
         }
-        for (s[T..n4]) |*e| e.* = -std.math.inf(f32);
-        var sum: V4 = @splat(0);
-        var j: usize = 0;
-        while (j < n4) : (j += 4) {
-            const e = k.exp4(@as(V4, s[j..][0..4].*) - @as(V4, @splat(mx)));
-            s[j..][0..4].* = e;
-            sum += e;
+        for (0..T) |jj| {
+            const v = w.v[jj * D + h * DH ..][0..DH];
+            for (0..nq) |q| k.axpy(w.att[(first + q) * D + h * DH ..][0..DH], base[q * stride + jj] * inv[q], v);
         }
-        const inv = 1.0 / @reduce(.Add, sum);
-        const out = w.att[i * D + h * DH ..][0..DH];
-        @memset(out, 0);
-        for (0..T) |jj| k.axpy(out, s[jj] * inv, w.v[jj * D + h * DH ..][0..DH]);
     }
 };
 
@@ -625,8 +645,9 @@ fn block(pool: *Pool, w: *Work, b: *const Block, T: usize) void {
     lap(.pos);
     const tr: Transpose = .{ .w = w, .t = T };
     pool.each(Transpose, Transpose.task, &tr, H);
+    lap(.pos);
     const at: Attn = .{ .w = w, .t = T };
-    pool.each(Attn, Attn.task, &at, H * T);
+    pool.each(Attn, Attn.task, &at, Attn.tasks(T));
     lap(.attn);
     k.quantizeRows(pool, w.att, T, D, w.xq);
     k.matmulQ8(pool, b.wo, b.bo, w.xq, T, w.q, D);
