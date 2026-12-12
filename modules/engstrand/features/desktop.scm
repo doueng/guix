@@ -3,6 +3,7 @@
   #:use-module (engstrand features packages)
   #:use-module (engstrand features shepherd)
   #:use-module (engstrand packages bluetui)
+  #:use-module (engstrand packages eko)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages ghostty)
   #:use-module (engstrand packages hex)
@@ -21,6 +22,9 @@
 
 (define %desktop-home-packages
   (append (list bluetui
+                ;; eko replaces Hex for dictation (T446); Hex stays installed
+                ;; until eko reaches parity.
+                eko
                 hex
                 ghostty)
           (map specification->package
