@@ -2,20 +2,23 @@
 (ns vimium-cljs.content.ui
   (:require [clojure.string :as str]))
 
+;; The desktop's design tokens (T447, ~/guix desktop/configs/design/tokens.edn):
+;; the HUD is a card of the desktop's, and link hints are accent chips like
+;; segel's token hints (Cmd+Y), in JetBrains Mono.
 (def base-css "
 :host { all: initial; }
 .hud { position: fixed; right: 12px; bottom: 8px; z-index: 2147483647; max-width: 60vw;
-  font: 13px/1.4 system-ui, sans-serif; color: #222; background: #fff; border: 1px solid #bbb;
-  border-radius: 4px; padding: 3px 8px; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+  font: 12.5px/1.4 'JetBrains Mono', ui-monospace, monospace; color: #cdd6f4; background: rgba(30,30,46,.95);
+  border: 1px solid #45475a; border-radius: 7px; padding: 4px 12px; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
 .hud.find { left: 12px; right: auto; display: flex; gap: 6px; align-items: center; }
-.hud input { all: unset; min-width: 16em; font: 13px monospace; color: #000; }
-.hud .count { color: #777; }
+.hud input { all: unset; min-width: 16em; font: 12.5px 'JetBrains Mono', ui-monospace, monospace; color: #cdd6f4; caret-color: #cba6f7; }
+.hud .count { color: #a6adc8; }
 .markers { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
-.vimiumHintMarker { position: fixed; padding: 0 3px; border-radius: 3px; white-space: nowrap; overflow: hidden;
-  background: linear-gradient(#fff785, #ffc542); border: 1px solid #e3be23;
-  box-shadow: 0 1px 3px rgba(0,0,0,.3); font: bold 12px/1.25 Helvetica, Arial, sans-serif; color: #302505; }
-.vimiumHintMarker span { color: #302505; text-transform: uppercase; }
-.vimiumHintMarker .matchingCharacter { color: #d4ac3a; }
+.vimiumHintMarker { position: fixed; padding: 0 4px; border-radius: 4px; white-space: nowrap; overflow: hidden;
+  background: #cba6f7; border: 0;
+  box-shadow: 0 1px 3px rgba(0,0,0,.35); font: bold 12px/1.4 'JetBrains Mono', ui-monospace, monospace; color: #11111b; }
+.vimiumHintMarker span { color: #11111b; text-transform: uppercase; }
+.vimiumHintMarker .matchingCharacter { color: rgba(17,17,27,.45); }
 .vimiumHintMarker.hidden { display: none; }
 /* The same explicit color-scheme as ui.html's root: when they differ Chrome paints the frame an opaque canvas, and
    normal here would follow the page's color-scheme meta (github.com has light dark). */

@@ -10,13 +10,35 @@
             [segel.keys :as keys]
             [segel.main :as vm]))
 
+;; The desktop's design tokens (T447): colours, sizes, radii, glass and
+;; motion by role, from desktop/configs/design/tokens.edn (linked to
+;; ~/.config/design by desktop/stow-home). segel's cards draw from them; after
+;; editing tokens.edn, save this file to apply it. Without the file segel
+;; keeps its built-in tokens, which are the same values.
+(def tokens
+  (let [f (str (System/getenv "HOME") "/.config/design/tokens.edn")]
+    (when (fs/exists? f) (clojure.edn/read-string (slurp f)))))
+
+(defn- token [& path] (get-in tokens path))
+
+;; Resolved, so a segel without design tokens (before T447) skips it.
+(some-> (resolve 'segel.ui/set-tokens!) deref (apply [tokens]))
+
 ;; Visual tuning for Apple M1 Air (2560x1600 @ 1.6x). :blur puts segel's own
 ;; cards (launcher, OSD, notifications) on glass; :glass false turns all glass
-;; off at once, whatever the rules below say (save and it applies).
-(core/set-visuals! {:blur true
-                    :radius 11.0
-                    :glass true
-                    :glass-layers true})
+;; off at once, whatever the rules below say (save and it applies). The pane
+;; glass is the :glass :pane token; :resize-ms glides window and pane resizes
+;; (the :motion token; :reduce true in it turns the glide off).
+(core/set-visuals! (let [pane (token :glass :pane)
+                         {:keys [resize-ms reduce]} (token :motion)]
+                     (cond-> {:blur true
+                              :radius (double (or (token :radius :lg) 11))
+                              :glass true
+                              :glass-layers true}
+                       pane (assoc :glass-bezel (:bezel pane) :glass-refraction (:refraction pane)
+                                   :glass-sharp (:sharp pane) :glass-tint-alpha (:tint-alpha pane)
+                                   :glass-blur (:levels pane))
+                       resize-ms (assoc :resize-ms (if reduce 0 resize-ms)))))
 
 ;; Touchpad: tap to click with libinput's :lrm map, so a two-finger tap is a
 ;; right click (one finger left, three middle; :lmr swaps right and middle).
@@ -306,8 +328,8 @@
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
                :float true :w 760 :h 300 :center true
-               :border-w 1 :border-color "#4c4f69"
-               :glass {:bezel 28 :tint-alpha 0.2}})
+               :border-w (or (token :border :card) 1) :border-color (or (token :color :outline) "#45475a")
+               :glass (or (token :glass :lens :popup) {:bezel 28 :tint-alpha 0.2})})
 
 ;; App launcher entries (desktop/bin/custom-launcher opens them).
 (def ^:private home (or (System/getenv "HOME") (System/getProperty "user.home")))

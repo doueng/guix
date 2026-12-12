@@ -92,11 +92,12 @@ static struct {
   Rgb palette[256];
   GhosttyCursorStyle cursor_style;
   double pad_x, pad_y;  // points
+  char style[4][64];  // font-style, -bold, -italic, -bold-italic: a face's style name, or empty for its weight
   char theme[128];
   uint64_t image_limit;  // bytes of Kitty images per pane (image-storage-limit)
   double scroll_precision, scroll_discrete;  // mouse-scroll-multiplier: touchpad, wheel
 } cfg = { "monospace", 12, false, 1.0, {0x28,0x2c,0x34}, {0xff,0xff,0xff}, {0}, {0}, {0}, {0}, false, false, false, false, {{0}},
-          GHOSTTY_CURSOR_STYLE_BLOCK, 2, 2, "", 320000000, 1, 3 };
+          GHOSTTY_CURSOR_STYLE_BLOCK, 2, 2, {"", "", "", ""}, "", 320000000, 1, 3 };
 
 static bool parse_rgb(const char *s, Rgb *c) {
   while (*s == ' ') s++;
@@ -126,6 +127,7 @@ static void xterm_palette(void) {
   for (int i = 0; i < 24; i++) { uint8_t v = (uint8_t)(8 + i * 10); cfg.palette[232 + i] = (Rgb){ v, v, v }; }
 }
 static void read_config(const char *path, bool theme);
+static char config_dir[512];  // the directory of the file being read, for a relative config-file
 static void config_line(char *line, bool theme) {
   char *h = strchr(line, '#'); if (h && (h == line || h[-1] == ' ') && !strstr(line, "= #") && !strstr(line, "=#")) *h = 0;
   char *eq = strchr(line, '='); if (!eq) return;
@@ -138,6 +140,10 @@ static void config_line(char *line, bool theme) {
   if (!strcmp(k, "font-family") && !theme) snprintf(cfg.family, sizeof cfg.family, "%s", v);
   else if (!strcmp(k, "font-size") && !theme) cfg.points = atof(v);
   else if (!strcmp(k, "font-thicken") && !theme) cfg.thicken = !strcmp(v, "true");
+  else if (!strcmp(k, "font-style") && !theme) snprintf(cfg.style[0], sizeof cfg.style[0], "%s", v);
+  else if (!strcmp(k, "font-style-bold") && !theme) snprintf(cfg.style[1], sizeof cfg.style[1], "%s", v);
+  else if (!strcmp(k, "font-style-italic") && !theme) snprintf(cfg.style[2], sizeof cfg.style[2], "%s", v);
+  else if (!strcmp(k, "font-style-bold-italic") && !theme) snprintf(cfg.style[3], sizeof cfg.style[3], "%s", v);
   else if (!strcmp(k, "background-opacity") && !theme) cfg.opacity = atof(v);
   else if (!strcmp(k, "theme") && !theme) snprintf(cfg.theme, sizeof cfg.theme, "%s", v);
   else if (!strcmp(k, "window-padding-x") && !theme) cfg.pad_x = atof(v);
@@ -160,13 +166,23 @@ static void config_line(char *line, bool theme) {
     int i = atoi(v); char *c = strchr(v, '=');
     if (c && i >= 0 && i < 256) parse_rgb(c + 1, &cfg.palette[i]);
   }
-  else if (!strcmp(k, "config-file") && !theme) { char *p = v; if (*p == '?') p++; read_config(p, false); }
+  else if (!strcmp(k, "config-file") && !theme) {
+    // As in Ghostty: a relative path is from the including file's directory.
+    char *p = v; if (*p == '?') p++;
+    char full[1024];
+    if (*p != '/' && config_dir[0]) { snprintf(full, sizeof full, "%s/%s", config_dir, p); p = full; }
+    read_config(p, false);
+  }
 }
 static void read_config(const char *path, bool theme) {
   FILE *f = fopen(path, "r"); if (!f) return;
+  char saved[512]; snprintf(saved, sizeof saved, "%s", config_dir);
+  snprintf(config_dir, sizeof config_dir, "%s", path);
+  char *slash = strrchr(config_dir, '/'); if (slash) *slash = 0; else config_dir[0] = 0;
   char line[1024];
   while (fgets(line, sizeof line, f)) config_line(line, theme);
   fclose(f);
+  snprintf(config_dir, sizeof config_dir, "%s", saved);
 }
 // Ghostty's themes: a name as written, or with dashes for spaces in any case
 // (catppuccin-mocha is Catppuccin Mocha), in its share/ghostty/themes.
@@ -242,8 +258,13 @@ static void find_faces(void) {
   for (int i = 0; i < 4; i++) {
     FcPattern *pat = FcPatternCreate();
     FcPatternAddString(pat, FC_FAMILY, (const FcChar8 *)family);
-    FcPatternAddInteger(pat, FC_WEIGHT, weights[i]);
-    FcPatternAddInteger(pat, FC_SLANT, slants[i]);
+    // A named style (Ghostty's font-style, as "Bold" for the regular text)
+    // picks that face; otherwise the weight and slant do.
+    if (cfg.style[i][0]) FcPatternAddString(pat, FC_STYLE, (const FcChar8 *)cfg.style[i]);
+    else {
+      FcPatternAddInteger(pat, FC_WEIGHT, weights[i]);
+      FcPatternAddInteger(pat, FC_SLANT, slants[i]);
+    }
     FcPatternAddInteger(pat, FC_SPACING, FC_MONO);
     FcConfigSubstitute(NULL, pat, FcMatchPattern); FcDefaultSubstitute(pat);
     FcResult r; FcPattern *m = FcFontMatch(NULL, pat, &r);

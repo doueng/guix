@@ -1,14 +1,13 @@
-# JetBrains Mono, not the Nerd Font, which is not installed; Ghostty has the
-# Nerd symbols built in. font-thicken is macOS only.
-font-family = JetBrains Mono
+# The design tokens (T447): JetBrains Mono at 9.375 pt in SemiBold, bold text
+# in ExtraBold, background-opacity 0.55 for segel's Liquid Glass (T403; with
+# segel's glass off, raise it to 0.9), the accent cursor, the selection and
+# the padding, from desktop/configs/design/tokens.edn by
+# desktop/build/design/gen.bb. Not the Nerd Font, which is not installed;
+# Ghostty has the Nerd symbols built in. font-thicken is macOS only.
+config-file = ?tokens.conf
 font-feature = -calt, -liga, -dlig
-font-size = 9.375
 
 theme = catppuccin-mocha
-
-# 0.55 lets segel's Liquid Glass show through (T403); with segel's glass off,
-# raise it back to 0.9, or the sharp wallpaper sits behind the text.
-background-opacity = 0.55
 
 cursor-style = underline
 cursor-style-blink = false

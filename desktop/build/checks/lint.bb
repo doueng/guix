@@ -225,6 +225,9 @@
    ["stale" stale-problems]
    ["pbt" pbt-problems]
    ["keybindings" keybindings-problems]
+   ;; T447: the files gen.bb writes from the design tokens are not stale.
+   ["design" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/design/gen.bb" "--check")]
+                 (when-not (zero? exit) [(str/trim (str out err))]))]
    ["stow" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/stow-home" "--check")]
                (when-not (zero? exit) [(str/trim (str out err))]))]
    ["babashka" #(parse-each (fn [s] (edamame.core/parse-string-all s {:all true :auto-resolve name :readers (fn [_] identity)}))

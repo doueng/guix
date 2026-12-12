@@ -30,12 +30,10 @@
 
 (def class "dev.engstrand.VarvPopup")
 
-;; Over Ghostty's own config (desktop/configs/ghostty/config): its theme and
-;; its background-opacity, which Rex reads too, so the popup is the same glass
-;; as varv's Inbox (T426: Tern writes the box on the terminal's background).
-;; Catppuccin Mocha's primary for the cursor, and room around the text.
-(def style {"cursor-color" "#cba6f7" "selection-background" "#313244"
-            "window-padding-x" "10" "window-padding-y" "8"})
+;; Ghostty's own config (desktop/configs/ghostty/config) styles it: the theme
+;; and the design tokens' glass, accent cursor, selection and padding
+;; (tokens.conf, T447), which Rex reads too, so the popup is the same glass as
+;; varv's Inbox (T426: Tern writes the box on the terminal's background).
 
 (defn tern []
   ;; VARV_POPUP_TERN for tests. The compositor's PATH may lack Home's
@@ -46,10 +44,9 @@
       "tern"))
 
 (defn command []
-  (concat ["ghostty" "--gtk-single-instance=false" (str "--class=" class) "--title=varv: write to the Router"
-           "--window-decoration=false" "--confirm-close-surface=false" "--wait-after-command=false"]
-          (for [[k v] (sort style)] (str "--" k "=" v))
-          ["-e" (tern)]))
+  ["ghostty" "--gtk-single-instance=false" (str "--class=" class) "--title=varv: write to the Router"
+   "--window-decoration=false" "--confirm-close-surface=false" "--wait-after-command=false"
+   "-e" (tern)])
 
 (defn- quietly [f] (try (f) (catch Exception _ nil)))
 

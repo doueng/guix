@@ -27,6 +27,10 @@
    :checks ["snabb desktop/build/greeter/launcher-test.bb"]
    ;; The real greetd, PAM and segel --greeter in a qemu VM on guix-builder (~15 min).
    :slow ["snabb desktop/build/greeter/vm-test.bb"]}
+  {:name "design tokens"
+   ;; desktop/configs/design/tokens.edn and the files gen.bb writes from it (T447).
+   :paths ["desktop/configs/design/**" "desktop/build/design/**" "desktop/configs/ghostty/tokens.conf" "desktop/configs/jjui/config.toml"]
+   :checks ["snabb desktop/build/design/gen.bb --check"]}
   {:name "segel osd"
    ;; This init.clj on segel's own OSD test: volume and brightness keys show the real
    ;; level, on a private PipeWire dummy sink (T340). Uses the installed segel.
