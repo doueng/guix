@@ -110,19 +110,25 @@
 (defn hex! [& args]
   (apply p/shell {:out :string :err :string :continue true} "hex" args))
 
+(defn eko!
+  "Dictation runs on eko (T446), Hex's CLI shape with nothing resident:
+  dictation start, stop --print (exit 4 when nothing was said)."
+  [& args]
+  (apply p/shell {:out :string :err :string :continue true} "eko" args))
+
 (defn stop! [& {:keys [target]}]
-  (let [{:keys [exit out err]} (hex! "dictation" "stop" "--print")]
+  (let [{:keys [exit out err]} (eko! "dictation" "stop" "--print")]
     (case exit
       0 (submit! out :target target)
       4 {:silence true}
-      (throw (ex-info (str "Hex failed: " err) {:exit exit})))))
+      (throw (ex-info (str "eko failed: " err) {:exit exit})))))
 
 (defn- say-dir []
   (str (fs/path (or (sysenv/getenv "XDG_RUNTIME_DIR") (str (fs/temp-dir))) "varv-say")))
 
 (defn request-stop!
   "End dictation TAKE: leave a stop request for the process recording it,
-  which stops Hex only after its own start returned. segel runs the press
+  which stops eko only after its own start returned. segel runs the press
   and the release as two processes, and on a quick tap the release can run
   first."
   [take & {:keys [dir] :or {dir (say-dir)}}]
@@ -131,7 +137,7 @@
   {:stopping take})
 
 (defn take!
-  "Record dictation TAKE: start Hex, wait for its stop request, then stop and
+  "Record dictation TAKE: start eko, wait for its stop request, then stop and
   submit what was said. Requests older than a day are left from takes whose
   start failed, and are removed."
   [take & {:keys [dir poll-ms wait-ms target] :or {dir (say-dir) poll-ms 20 wait-ms 600000}}]
@@ -140,7 +146,7 @@
           :when (< (.toMillis (fs/last-modified-time old)) (- (System/currentTimeMillis) 86400000))]
     (fs/delete-if-exists old))
   (let [stop-file (fs/path dir (str (fs/file-name take) ".stop"))
-        {:keys [exit err]} (hex! "dictation" "start")]
+        {:keys [exit err]} (eko! "dictation" "start")]
     (when-not (zero? exit)
       (fs/delete-if-exists stop-file)
       (throw (ex-info err {:exit exit})))
@@ -180,7 +186,7 @@
              "--from" (typed! (keyword from) (str/join " " typed))
              "start" (if-let [take (second args)]
                        (take! take :target target)
-                       (let [{:keys [exit err]} (hex! "dictation" "start")]
+                       (let [{:keys [exit err]} (eko! "dictation" "start")]
                          (when-not (zero? exit) (throw (ex-info err {:exit exit}))) {:recording true}))
              "stop" (if-let [take (second args)] (request-stop! take) (stop! :target target))
              "vocabulary" (vocabulary!)

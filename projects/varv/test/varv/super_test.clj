@@ -1338,7 +1338,7 @@
       (binding [pane/*state-file* (str (fs/path dir "inbox.edn"))]
         (let [original client/call!]
           (with-redefs [client/call! (fn ([r] (original dir r)) ([d r] (original d r)))
-                        voice/hex! (fn [& _] {:exit 0 :out "Hey, look at my commit history"})]
+                        voice/eko! (fn [& _] {:exit 0 :out "Hey, look at my commit history"})]
             (thread-with-ask dir)
             (call dir {:command :register-router! :args {:conversation "router"}})
             (pane/select! "T1")
@@ -1844,10 +1844,10 @@
               (is (thrown-with-msg? Exception #"changed" (pane/pick! "T1" 1 :ask "a1")) "a closed one refuses it")
               (is (nil? (draft))))))))))
 
-(deftest a-quick-tap-stops-hex-only-after-it-started
+(deftest a-quick-tap-stops-eko-only-after-it-started
   (let [calls (atom [])
         dir (str (fs/create-temp-dir {:prefix "varv-say"}))]
-    (with-redefs [voice/hex! (fn [& args] (Thread/sleep 50) (swap! calls conj (vec args))
+    (with-redefs [voice/eko! (fn [& args] (Thread/sleep 50) (swap! calls conj (vec args))
                               (if (= "start" (second args)) {:exit 0 :out ""} {:exit 4 :out ""}))]
       (voice/request-stop! "take-1" :dir dir)
       (is (= {:silence true} (deref (future (voice/take! "take-1" :dir dir :poll-ms 5)) 3000 :hung)))
