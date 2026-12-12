@@ -1,0 +1,87 @@
+//! The transcription engine: the mapped model, the activation arena and
+//! the compute pool, all set up once. The model is mapped on first use
+//! and unmapped when idle; the arena's pages go back to the kernel after
+//! every transcription (MADV_DONTNEED), so between dictations eko holds
+//! neither weights nor activations, only its address-space layout.
+const std = @import("std");
+const linux = std.os.linux;
+const assert = std.debug.assert;
+const limits = @import("limits.zig");
+const gguf = @import("gguf.zig");
+const mel = @import("mel.zig");
+const parakeet = @import("parakeet.zig");
+const Pool = @import("pool.zig");
+
+pub const Timing = struct {
+    mel_ns: u64 = 0,
+    encode_ns: u64 = 0,
+    decode_ns: u64 = 0,
+    enc_frames: usize = 0,
+};
+
+file: gguf.File = undefined,
+model: parakeet.Model = undefined,
+loaded: bool = false,
+work: parakeet.Work = undefined,
+arena: []align(limits.page) u8 = &.{},
+frontend: mel.Frontend = undefined,
+pool: Pool = undefined,
+text: [limits.max_text_bytes]u8 = undefined,
+timing: Timing = .{},
+
+const Engine = @This();
+
+pub fn now() u64 {
+    var ts: linux.timespec = undefined;
+    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+}
+
+/// Reserves the arena (address space only: MAP_NORESERVE, untouched
+/// pages cost nothing) and starts the pool. The only allocation eko makes.
+pub fn init(e: *Engine) !void {
+    const size = parakeet.Work.bytes();
+    const rc = linux.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true, .NORESERVE = true }, -1, 0);
+    if (linux.errno(rc) != .SUCCESS) return error.OutOfMemory;
+    e.arena = @as([*]align(limits.page) u8, @ptrFromInt(rc))[0..size];
+    _ = e.work.carve(e.arena);
+    e.frontend.init();
+    try e.pool.start();
+}
+
+pub fn load(e: *Engine, path: [*:0]const u8) !void {
+    if (e.loaded) return;
+    try gguf.open(&e.file, path);
+    errdefer gguf.unmap(&e.file);
+    try parakeet.load(&e.model, &e.file);
+    e.loaded = true;
+}
+
+/// Drops the model mapping; its pages stay in the page cache (clean,
+/// shared, reclaimable) so the next load is a page-table walk, not I/O.
+pub fn unload(e: *Engine) void {
+    if (!e.loaded) return;
+    gguf.unmap(&e.file);
+    e.loaded = false;
+}
+
+/// Returns the arena's pages to the kernel.
+pub fn release(e: *Engine) void {
+    _ = linux.madvise(e.arena.ptr, e.arena.len, linux.MADV.DONTNEED);
+}
+
+/// Transcribes 16 kHz mono samples. The text lives until the next call.
+pub fn transcribe(e: *Engine, pcm: []const f32) []const u8 {
+    assert(e.loaded);
+    if (pcm.len < limits.n_fft) return "";
+    const n = @min(pcm.len, limits.max_samples);
+    const t0 = now();
+    const frames = e.frontend.compute(pcm[0..n], e.work.mel);
+    const t1 = now();
+    const T = parakeet.encode(&e.model, &e.work, &e.pool, frames);
+    const t2 = now();
+    const n_tok = parakeet.decode(&e.model, &e.work, &e.pool, T);
+    const t3 = now();
+    e.timing = .{ .mel_ns = t1 - t0, .encode_ns = t2 - t1, .decode_ns = t3 - t2, .enc_frames = T };
+    return parakeet.detokenize(&e.model, e.work.tokens[0..n_tok], &e.text);
+}
