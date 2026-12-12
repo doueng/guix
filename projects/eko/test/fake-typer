@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stands in for wtype in the tests: called as fake-typer -- TEXT, appends
+# TEXT and a newline to $EKO_TYPED.
+[ "$1" = -- ] || { echo "fake-typer: expected --, got $1" >&2; exit 2; }
+printf '%s\n' "$2" >> "$EKO_TYPED"

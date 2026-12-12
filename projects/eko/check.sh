@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# eko's checks, functional only (timings are not gated here: a machine
+# loaded by other work fails them, T436):
+#   1. zig build test: unit tests (GGUF, mel, kernels, pool, processes),
+#      and virke-guard (no reach into another project)
+#   2. the transcripts: eko transcribe of test/samples matches test/golden
+#   3. test/dictation.sh: start, stop, --print, toggle, silence, quick
+#      taps and a dying microphone, with a fake recorder and typer
+# Steps 2 and 3 need Hex's Parakeet model ($EKO_MODEL, else Hex's download
+# in ~/.local/share/hex/models); without it they are SKIPPED, loudly.
+#
+# ./check.sh --perf, by hand on a quiet machine: transcription times
+# against bench/budgets (best of 5 per sample).
+set -euo pipefail
+cd "$(dirname "$0")"
+if command -v guix >/dev/null; then zig() { guix shell -e '(load "zig.scm")' -- zig "$@"; }; fi
+
+model=${EKO_MODEL:-$HOME/.local/share/hex/models/parakeet-unified-en-0.6b-Q8_0.gguf}
+
+echo '== zig build --release=fast'
+zig build --release=fast --prefix build
+
+if [ "${1:-}" = --perf ]; then
+  [ -f "$model" ] || { echo "no model at $model"; exit 1; }
+  status=0
+  while read -r name budget_ms; do
+    [ -z "$name" ] || [ "${name#\#}" != "$name" ] && continue
+    best=$(for _ in 1 2 3 4 5; do build/bin/eko transcribe "test/samples/$name.wav" 2>&1 >/dev/null | sed -n 's/.*total \([0-9]*\)ms/\1/p'; done | sort -n | head -1)
+    if [ "$best" -le "$budget_ms" ]; then echo "ok: $name ${best}ms (budget ${budget_ms}ms)"
+    else echo "OVER: $name ${best}ms (budget ${budget_ms}ms)"; status=1; fi
+  done < bench/budgets
+  exit $status
+fi
+if [ -n "${1:-}" ]; then echo 'usage: ./check.sh [--perf]'; exit 2; fi
+
+echo '== zig build test'
+zig build test
+
+if [ ! -f "$model" ]; then
+  echo "SKIPPED transcripts and dictation: no model at $model"
+  echo 'check.sh: unit tests hold; the model-backed steps did not run'
+  exit 0
+fi
+
+echo '== transcripts match test/golden'
+for wav in test/samples/*.wav; do
+  name=$(basename "$wav" .wav)
+  got=$(EKO_MODEL=$model build/bin/eko transcribe "$wav" 2>/dev/null)
+  want=$(cat "test/golden/$name.txt")
+  if [ "$got" != "$want" ]; then printf 'FAIL %s\n  got:  %s\n  want: %s\n' "$name" "$got" "$want"; exit 1; fi
+  echo "ok: $name"
+done
+
+echo '== dictation end to end (test/dictation.sh)'
+EKO_MODEL=$model test/dictation.sh build/bin/eko
+
+echo 'check.sh: all gates hold'

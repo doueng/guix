@@ -57,6 +57,19 @@ pub fn load(e: *Engine, path: [*:0]const u8) !void {
     e.loaded = true;
 }
 
+/// Faults every page of the model into this process's page tables, so
+/// the encoder takes no page faults. A dictation calls it while the person
+/// speaks. Pages in the page cache only cost the mapping; pages evicted
+/// under memory pressure are read back here (WILLNEED starts readahead for
+/// the whole file first).
+pub fn prefault(e: *Engine) void {
+    assert(e.loaded);
+    const map = e.file.map;
+    const madv_populate_read = 22; // Linux 5.14
+    _ = linux.madvise(@constCast(map.ptr), map.len, linux.MADV.WILLNEED);
+    _ = linux.madvise(@constCast(map.ptr), map.len, madv_populate_read);
+}
+
 /// Drops the model mapping; its pages stay in the page cache (clean,
 /// shared, reclaimable) so the next load is a page-table walk, not I/O.
 pub fn unload(e: *Engine) void {

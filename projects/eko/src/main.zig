@@ -5,6 +5,8 @@ const wav = @import("wav.zig");
 const limits = @import("limits.zig");
 const Engine = @import("engine.zig");
 const Pool = @import("pool.zig");
+const control = @import("control.zig");
+const session = @import("session.zig");
 
 var engine: Engine = .{};
 var model_file: gguf.File = undefined;
@@ -77,6 +79,23 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
         return;
     }
+    if (std.mem.eql(u8, cmd, "dictation")) {
+        const action = args.next() orelse return usage();
+        var print = false;
+        while (args.next()) |a| {
+            if (std.mem.eql(u8, a, "--print")) print = true else return usage();
+        }
+        if (std.mem.eql(u8, action, "start")) return control.start(modelPath());
+        const result = if (std.mem.eql(u8, action, "stop"))
+            control.stop(if (print) .print else .stop)
+        else if (std.mem.eql(u8, action, "toggle"))
+            (try control.toggle(modelPath())) orelse return
+        else
+            return usage();
+        if (print and result.exit == 0) out("{s}\n", .{result.text});
+        if (result.exit != 0) sys.exit(result.exit);
+        return;
+    }
     return usage();
 }
 
@@ -95,7 +114,13 @@ fn readFile(path: [:0]const u8) ![]const u8 {
 }
 
 fn usage() void {
-    out("usage: eko inspect MODEL.gguf | eko transcribe FILE.wav...\n", .{});
+    out(
+        \\usage: eko dictation start|stop|toggle [--print]
+        \\       eko transcribe FILE.wav...
+        \\       eko inspect MODEL.gguf
+        \\
+    , .{});
+    sys.exit(2);
 }
 
 test {
@@ -105,4 +130,6 @@ test {
     _ = @import("mel.zig");
     _ = @import("parakeet.zig");
     _ = @import("wav.zig");
+    _ = @import("proc.zig");
+    _ = control;
 }
