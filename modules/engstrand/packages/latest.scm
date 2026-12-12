@@ -4,6 +4,7 @@
   #:use-module (guix packages)
   #:use-module (guix utils)
   #:use-module (ice-9 match)
+  #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-26)
   #:export (%latest-packages
             latest-package))
@@ -68,14 +69,18 @@
                          "src/github.com/direnv/direnv/internal/cmd/self_path_test.go"
                          "TestBashHookEscapesSelfPath")))))))))))
 
+;; A pin applies only while it is newer than Guix's own package: once a pull
+;; catches up, NAME@VERSION would rewrite to itself and recurse until memory
+;; runs out (T448), and once Guix is ahead the pin would downgrade.
 (define %bumped
-  (map (match-lambda
-         (('latest name version hash _ module variable)
-          (let* ((base (module-ref (resolve-interface module) variable))
-                 (new (bump base version hash)))
-            (cons* name (package-version base)
-                   ((or (assoc-ref %tweaks name) identity) new)))))
-       %latest))
+  (filter-map (match-lambda
+                (('latest name version hash _ module variable)
+                 (let ((base (module-ref (resolve-interface module) variable)))
+                   (and (version>? version (package-version base))
+                        (cons* name (package-version base)
+                               ((or (assoc-ref %tweaks name) identity)
+                                (bump base version hash)))))))
+              %latest))
 
 (define with-latest-inputs
   (package-input-rewriting/spec
