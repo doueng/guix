@@ -99,5 +99,40 @@
              (str/includes? (slurp (str root "/var/log/root-helper/system.log")) "after rotation"))))
   (fs/delete-tree root))
 
+;; Reboot (T444): a request arms the auto-login token and runs the reboot
+;; command, here a script that counts its runs, at most once per interval.
+(let [root (str (fs/create-temp-dir {:prefix "root-helper-reboot-"}))
+      ran (str root "/rebooted")
+      ok-cmd (str root "/reboot-ok")
+      fail-cmd (str root "/reboot-fail")
+      token (str root "/var/lib/remote-reboot/autologin")
+      request! #(put root "/run/root-helper/requests/reboot" "")
+      reboot! (fn [cmd & args] (apply run! root "--reboot-command" cmd args))
+      runs #(if (fs/exists? ran) (count (str/split-lines (slurp ran))) 0)]
+  (spit ok-cmd (str "#!/bin/sh\necho ran >> " ran "\n"))
+  (spit fail-cmd "#!/bin/sh\nexit 3\n")
+  (doseq [f [ok-cmd fail-cmd]] (fs/set-posix-file-permissions f "rwx------"))
+  (put root "/proc/sys/kernel/random/boot_id" "0b1e5f0a-1111-2222-3333-444455556666\n")
+  (reboot! ok-cmd)
+  (check "no request, no reboot" (zero? (runs)))
+  (request!)
+  (reboot! ok-cmd)
+  (check "a reboot request runs the reboot command" (= 1 (runs)))
+  (check "it arms the token: when and in which boot"
+         (re-matches #"\d+ 0b1e5f0a-1111-2222-3333-444455556666\n" (slurp token)) (slurp token))
+  (check "the token is the helper's alone"
+         (= (str uid " 600") (str/trim (:out (p/sh "stat" "-c" "%u %a" token)))))
+  (check "the request is consumed" (not (fs/exists? (str root "/run/root-helper/requests/reboot"))))
+  (request!)
+  (reboot! ok-cmd)
+  (check "a second request within the interval is refused" (= 1 (runs)))
+  (check "the refusal is in the user's log"
+         (str/includes? (slurp (str root "/var/log/root-helper/system.log")) "reboot refused"))
+  (fs/delete-tree (str root "/var/lib/remote-reboot"))
+  (request!)
+  (reboot! fail-cmd)
+  (check "a reboot that fails disarms the token" (not (fs/exists? token)))
+  (fs/delete-tree root))
+
 (println (if (zero? @failures) "root-helper: all passed" (str "root-helper: " @failures " failed")))
 (System/exit (if (zero? @failures) 0 1))

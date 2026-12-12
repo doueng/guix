@@ -14,9 +14,17 @@
 ;;     REQUESTS/dmabuf-snapshot makes it copy dma_buf/bufinfo and every
 ;;     dri/*/state, read-only, to /run/root-helper/out/dmabuf-snapshot.txt,
 ;;     the user's and mode 0600.  debugfs itself stays root-only.
+;;   - Reboot (T444): an empty file REQUESTS/reboot, from the phone app or
+;;     `ssh asahi-guix touch /run/root-helper/requests/reboot`, arms a one-shot
+;;     auto-login and reboots.  The token, AUTOLOGIN-TOKEN, is root's, mode
+;;     0600, and holds "SECONDS BOOT-ID"; greetd's start uses it up
+;;     (desktop/build/greeter/greetd-start.scm).  At most one reboot per
+;;     --reboot-interval seconds, so a loop of requests cannot keep the
+;;     machine rebooting.
 ;;
 ;; guile root-helper.scm [--once] [--root DIR] [--user NAME or --uid N] [--interval S]
 ;;                       [--heavy-max BYTES] [--heavy-swap-max BYTES]
+;;                       [--reboot-command PROGRAM] [--reboot-interval S]
 ;; --root prefixes every path, for desktop/build/root-helper/test.bb.
 
 (use-modules (ice-9 ftw)
@@ -46,6 +54,11 @@
 (define out-dir (path "/run/root-helper/out"))
 (define debugfs (path "/sys/kernel/debug"))
 (define offsets-file (path "/var/lib/root-helper/offsets"))
+(define reboot-dir (path "/var/lib/remote-reboot"))
+(define autologin-token (string-append reboot-dir "/autologin"))
+(define last-reboot (string-append reboot-dir "/last"))
+(define reboot-command (arg "--reboot-command" "/run/current-system/profile/sbin/reboot"))
+(define reboot-interval (string->number (arg "--reboot-interval" "600")))
 
 (define (say . xs)
   (display (string-join (map (lambda (x) (if (string? x) x (object->string x))) xs) " "))
@@ -167,6 +180,54 @@ cannot plant a link there; the file is written beside it and renamed."
     (rename-file tmp dest)
     (say "dmabuf snapshot" (length sections) "sections")))
 
+;;; Reboot
+
+(define (log-line! s)
+  "Say S and add it to OUT-LOG, which the user can read."
+  (say s)
+  (catch #t
+    (lambda ()
+      (mkdir-p (dirname out-log))
+      (let ((port (open-file out-log "a")))
+        (display (strftime "%Y-%m-%dT%H:%M:%S root-helper: " (localtime (current-time))) port)
+        (display s port)
+        (newline port)
+        (close-port port))
+      (chmod out-log #o644))
+    (const #f)))
+
+(define (write-private! f s)
+  "Write S to F, the helper's own and mode 0600, through a new file renamed
+over it, so nobody else's file or link is ever written through."
+  (let ((tmp (string-append f ".tmp")))
+    (catch #t (lambda () (delete-file tmp)) (const #f))
+    (let ((port (open tmp (logior O_WRONLY O_CREAT O_EXCL) #o600)))
+      (display s port)
+      (close-port port))
+    (rename-file tmp f)))
+
+(define (reboot!)
+  (let* ((now (current-time))
+         (last (string->number (string-trim-both (or (read-file last-reboot) "")))))
+    (if (and last (<= 0 (- now last)) (< (- now last) reboot-interval))
+        (log-line! (string-append "reboot refused: the last was " (number->string (- now last))
+                                  " s ago, under " (number->string reboot-interval) " s"))
+        (begin
+          (mkdir-p reboot-dir)
+          (chmod reboot-dir #o700)
+          (write-private! last-reboot (number->string now))
+          (write-private! autologin-token
+                          (string-append (number->string now) " "
+                                         (string-trim-both (or (read-file (path "/proc/sys/kernel/random/boot_id")) ""))
+                                         "\n"))
+          (log-line! "reboot requested: auto-login armed, rebooting")
+          (sync)
+          (let ((status (status:exit-val (system* reboot-command))))
+            ;; Rebooting stops this service, so returning means it failed.
+            (unless (eqv? 0 status)
+              (catch #t (lambda () (delete-file autologin-token)) (const #f))
+              (log-line! (string-append "reboot failed (" (object->string status) "); auto-login disarmed"))))))))
+
 (define (serve-requests!)
   (mkdir-p requests)
   (unless (eqv? user-uid (owner requests))
@@ -181,6 +242,10 @@ cannot plant a link there; the file is written beside it and renamed."
        (when (and pid (eqv? user-uid (owner f)) (eqv? user-uid (owner (proc "" pid))))
          (catch #t (lambda () (enable-memory!) (heavy! pid))
            (lambda (key . args) (say "heavy" pid "failed:" key args))))
+       (when (and (string=? name "reboot") (eqv? user-uid (owner f)))
+         (catch #t (lambda () (delete-file f)) (const #f))
+         (catch #t reboot!
+           (lambda (key . args) (say "reboot failed:" key args))))
        (when (and (string=? name "dmabuf-snapshot") (eqv? user-uid (owner f)))
          (catch #t dmabuf-snapshot!
            (lambda (key . args) (say "dmabuf snapshot failed:" key args))))

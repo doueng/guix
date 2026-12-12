@@ -24,7 +24,8 @@
   {:name "greeter"
    ;; greetd's greeter: segel's Brygga card, tuigreet whenever segel cannot show it (T370).
    :paths ["desktop/build/greeter/**" "modules/engstrand/system/greeter.scm"]
-   :checks ["snabb desktop/build/greeter/launcher-test.bb"]
+   ;; greetd-start: the one-shot auto-login token after a remote reboot (T444).
+   :checks ["snabb desktop/build/greeter/launcher-test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]
    ;; The real greetd, PAM and segel --greeter in a qemu VM on guix-builder (~15 min).
    :slow ["snabb desktop/build/greeter/vm-test.bb"]}
   {:name "design tokens"
@@ -124,7 +125,7 @@
    :checks ["make lint" "snabb desktop/build/obs/test.bb"]}
   {:name "root helper"
    :paths ["desktop/build/root-helper/**" "modules/engstrand/system/asahi.scm"]
-   :checks ["make lint" "snabb desktop/build/root-helper/test.bb"]}
+   :checks ["make lint" "snabb desktop/build/root-helper/test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]}
   {:name "switch"
    :paths ["desktop/build/switch/**" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj"]
    :checks ["make lint" "snabb desktop/build/switch/test.bb"]

@@ -19,12 +19,15 @@
 (define-module (engstrand system greeter)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages segel)
+  #:use-module (engstrand packages tailscale)
   #:use-module (gnu packages admin)
+  #:use-module (gnu packages base)
   #:use-module (gnu packages fonts)
   #:use-module (gnu packages freedesktop)
   #:use-module (gnu packages gnome)
   #:use-module (gnu packages guile)
   #:use-module (gnu packages imagemagick)
+  #:use-module (gnu packages window-management)
   #:use-module (gnu services)
   #:use-module (gnu services base)
   #:use-module (gnu services shepherd)
@@ -92,7 +95,18 @@
   (ready-timeout segel-greeter-ready-timeout (default 15))
   ;; A JPEG at the panel's 2560x1600, so segel only decodes it once; #f for
   ;; none.
-  (wallpaper segel-greeter-wallpaper (default %wallpaper)))
+  (wallpaper segel-greeter-wallpaper (default %wallpaper))
+  ;; After a reboot asked for from the phone (T444), log in once without a
+  ;; password, into a session that locks itself first with swaylock; see
+  ;; desktop/build/greeter/greetd-start.scm.  Off, the token is still used up
+  ;; and the greeter shows.  Off until segel handles ext-session-lock-v1: it
+  ;; offers the protocol but ignores a lock, so swaylock would lock nothing.
+  (autologin? segel-greeter-autologin? (default #f)))
+
+;; The one-shot token the root helper writes before a remote reboot, and how
+;; old it may be when greetd starts.
+(define %autologin-token "/var/lib/remote-reboot/autologin")
+(define %autologin-max-age 900)
 
 (define (greeter-edn config)
   ;; EDN written by Guile: a map of keywords to strings and string vectors.
@@ -136,6 +150,7 @@
    #:guile guile-3.0))
 
 (define (greetd-config config)
+  ;; The greeter alone; greetd-start adds the one-shot [initial_session].
   (mixed-text-file
    "greetd.toml"
    "[terminal]\n"
@@ -147,6 +162,22 @@
    "[default_session]\n"
    "user = \"greeter\"\n"
    "command = \"" (greeter-launcher config) "\"\n"))
+
+(define (autologin-command config)
+  ;; segel's session, told to lock the screen before anything else starts
+  ;; (desktop/configs/segel/init.clj).
+  #~(string-append #$(file-append coreutils "/bin/env") " SEGEL_LOCK_ON_START=1 "
+                   #$(file-append segel "/bin/segel-session")))
+
+(define tailscale-ready
+  ;; Exits 0 once tailscaled is up and logged in, so the session's services
+  ;; (varv on :8443) answer the phone as soon as they start.
+  (program-file
+   "tailscale-ready"
+   #~(exit (zero? (system (string-append #$(file-append coreutils "/bin/timeout") " 5 "
+                                         #$(file-append tailscale "/bin/tailscale")
+                                         " status --peers=false >/dev/null 2>&1"))))
+   #:guile guile-3.0))
 
 (define (greeter-accounts config)
   (list (user-group (name "greeter") (system? #t))
@@ -161,8 +192,10 @@
 
 (define (greeter-pam config)
   ;; pam_elogind joins it from elogind-service-type, so the greeter and each
-  ;; session are elogind sessions on seat0.
-  (list (unix-pam-service "greetd" #:login-uid? #t)))
+  ;; session are elogind sessions on seat0.  swaylock checks the password the
+  ;; auto-login's lock is opened with.
+  (cons (unix-pam-service "greetd" #:login-uid? #t)
+        (if (segel-greeter-autologin? config) (list (unix-pam-service "swaylock")) '())))
 
 (define (greeter-activation config)
   #~(begin
@@ -182,7 +215,17 @@
                           'greetd))
          (requirement '(pam user-processes host-name udev virtual-terminal elogind))
          (start #~(make-forkexec-constructor
-                   (list #$(file-append greetd "/sbin/greetd") "-c" #$(greetd-config config))
+                   (list #$(file-append guile-3.0 "/bin/guile") "--no-auto-compile"
+                         #$(package-asset "desktop/build/greeter/greetd-start.scm")
+                         "--base" #$(greetd-config config)
+                         "--out" "/run/greetd.toml"
+                         "--token" #$%autologin-token
+                         "--max-age" #$(number->string %autologin-max-age)
+                         "--autologin" #$(if (segel-greeter-autologin? config) "on" "off")
+                         "--user" #$(segel-greeter-user config)
+                         "--command" #$(autologin-command config)
+                         "--ready-command" #$tailscale-ready
+                         "--" #$(file-append greetd "/sbin/greetd"))
                    #:log-file "/var/log/greetd.log"))
          (stop #~(make-kill-destructor))
          (respawn? #t))))
@@ -196,6 +239,8 @@
           (service-extension pam-root-service-type greeter-pam)
           (service-extension activation-service-type greeter-activation)
           (service-extension shepherd-root-service-type greeter-shepherd)
+          (service-extension profile-service-type
+                             (lambda (config) (if (segel-greeter-autologin? config) (list swaylock) '())))
           ;; tuigreet, the fallback, reads at the panel's size in Terminus 32,
           ;; as tty1-tty6 do.
           (service-extension console-font-service-type

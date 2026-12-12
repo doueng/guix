@@ -518,9 +518,14 @@
 
 ;; Session autostart (runs once per bare-metal segel session, never on hot reload
 ;; or inside --nested / --headless test runs).
+;; SEGEL_LOCK_ON_START: the one-shot auto-login after a reboot asked for from
+;; the phone (T444, modules/engstrand/system/greeter.scm) locks the screen
+;; before anything else starts.
 (defonce ^:private session-started
   (when (and (= "session" (System/getenv "SEGEL_MODE"))
              (nil? (System/getenv "SEGEL_NO_AUTOSTART")))
+    (when (System/getenv "SEGEL_LOCK_ON_START")
+      (defaults/spawn! "swaylock" "--color" "000000"))
     (defaults/spawn! "dbus-update-activation-environment"
                      "WAYLAND_DISPLAY" "SEGEL_SOCKET" "XDG_CURRENT_DESKTOP" "XDG_SESSION_TYPE")
     (defaults/spawn! "/run/current-system/profile/libexec/polkit-gnome-authentication-agent-1")
