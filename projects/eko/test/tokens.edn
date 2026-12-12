@@ -1,0 +1,8 @@
+;; The colours of the desktop's design tokens (T447) the HUD reads, as in
+;; ~/guix desktop/configs/design/tokens.edn; test/hud_e2e.clj looks for them.
+{:color {:bg "#1e1e2e"
+         :outline "#45475a"
+         :text-faint "#6c7086"
+         :accent "#cba6f7"
+         :current "#89b4fa"}
+ :glass {:card {:alpha 0.85}}}

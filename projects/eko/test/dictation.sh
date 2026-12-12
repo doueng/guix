@@ -10,6 +10,8 @@ trap 'pkill -f "$eko dictation" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 export EKO_SOCKET=$tmp/eko.sock EKO_RECORDER=$here/fake-recorder EKO_TYPER=$here/fake-typer
 export EKO_TYPED=$tmp/typed.txt XDG_STATE_HOME=$tmp/state EKO_FAKE_AUDIO=$here/samples/jfk.wav
+# No HUD on the screen of whoever runs the tests: test/hud.sh covers it.
+export WAYLAND_DISPLAY=
 jfk=$(cat "$here/golden/jfk.txt")
 fail() { echo "FAIL: $*"; [ -f "$tmp/state/eko/eko.log" ] && cat "$tmp/state/eko/eko.log"; exit 1; }
 pass() { echo "ok: $*"; }

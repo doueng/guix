@@ -6,6 +6,8 @@
 #   2. the transcripts: eko transcribe of test/samples matches test/golden
 #   3. test/dictation.sh: start, stop, --print, toggle, silence, quick
 #      taps and a dying microphone, with a fake recorder and typer
+#   4. test/hud.sh: the recording pill over a headless segel (SKIPPED
+#      without segel on PATH)
 # Steps 2 and 3 need Hex's Parakeet model ($EKO_MODEL, else Hex's download
 # in ~/.local/share/hex/models); without it they are SKIPPED, loudly.
 #
@@ -53,5 +55,8 @@ done
 
 echo '== dictation end to end (test/dictation.sh)'
 EKO_MODEL=$model test/dictation.sh build/bin/eko
+
+echo '== the HUD over a headless segel (test/hud.sh)'
+EKO_MODEL=$model test/hud.sh build/bin/eko
 
 echo 'check.sh: all gates hold'

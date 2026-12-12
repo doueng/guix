@@ -18,6 +18,7 @@ const limits = @import("limits.zig");
 const proc = @import("proc.zig");
 const Engine = @import("engine.zig");
 const Pool = @import("pool.zig");
+const Hud = @import("hud.zig");
 
 fn cstr(comptime s: []const u8) [*:0]const u8 {
     return (s ++ "\x00")[0..s.len :0];
@@ -48,6 +49,7 @@ pub const Status = enum(u8) {
 pub const tail_ms = 80;
 
 var engine: Engine = .{};
+var hud: Hud = .{};
 var capture: [limits.max_samples]i16 = undefined;
 var pcm: [limits.max_samples]f32 = undefined;
 var argv_text: [limits.max_text_bytes + 1]u8 = undefined;
@@ -116,6 +118,8 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
         return 1;
     };
 
+    if (std.c.getenv("EKO_NO_HUD") == null) hud.show() catch |e| log("eko: no HUD: {t}", .{e});
+
     const bytes: []u8 = std.mem.sliceAsBytes(&capture);
     var got: usize = 0; // bytes captured
     var t_first: u64 = 0;
@@ -129,13 +133,17 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
         var fds = [_]linux.pollfd{
             .{ .fd = recorder.out, .events = linux.POLL.IN },
             .{ .fd = listener, .events = linux.POLL.IN },
+            .{ .fd = hud.fd(), .events = linux.POLL.IN },
         };
         _ = linux.poll(&fds, fds.len, -1);
+        if (fds[2].revents != 0) hud.dispatch();
         if (fds[0].revents != 0) {
             const n = proc.read(recorder.out, bytes[got..]) catch 0;
             if (n == 0) recorder_open = false;
             if (got == 0 and n > 0) t_first = proc.now();
             got += n;
+            hud.level(capture[(got / 2) -| 320 .. got / 2]);
+            hud.tick();
         }
         if (fds[1].revents != 0) {
             const c: proc.fd_t = @intCast(linux.accept4(listener, null, null, linux.SOCK.CLOEXEC));
@@ -155,6 +163,8 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
         }
     }
     if (t_stop == 0) t_stop = proc.now();
+    hud.dispatch();
+    hud.draw(.transcribing);
     // A new `start` from here on begins a new session.
     _ = linux.unlink(socket_path);
     proc.close(listener);
@@ -197,6 +207,7 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
         };
     }
     const t_typed = proc.now();
+    hud.hide();
     reply(client, status, if (command == .print) text else "");
     const tm = engine.timing;
     log("eko: {d:.2}s audio, first sample {d}ms after start, lag {d}ms, load+prefault {d}ms, mel {d}ms, encode {d}ms, decode {d}ms, stop to text {d}ms, to typed {d}ms, {d} bytes", .{
