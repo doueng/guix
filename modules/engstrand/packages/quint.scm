@@ -18,7 +18,8 @@
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:))
 
-;; quint 0.34.0 looks for exactly these versions under $QUINT_HOME.
+;; quint 0.34.0 looks for exactly these versions under $QUINT_HOME.  updates
+;; lists quint under hand: bump all three together from the release notes.
 (define quint-evaluator-version "v0.8.0")
 (define quint-apalache-version "0.62.4")
 

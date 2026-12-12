@@ -55,6 +55,20 @@
   (is (= "1.4.0" (u/hand-version "(define-public zig\n (package (version \"0.17.0\")))\n(define-public ghostty\n  (package\n    (name \"ghostty\")\n    (version \"1.4.0\")))" "ghostty")))
   (is (re-matches #"\d+(\.\d+)+" (:current (first (u/hand-items)))) "ghostty.scm as checked in"))
 
+(deftest a-file-with-several-release-downloads-is-not-bumped-blind
+  ;; T450: quint.scm pins quint, its evaluator and Apalache.  github-item bumped the
+  ;; evaluator to quint's release tag and wrote Apalache's hash over the evaluator's.
+  (let [file (str (fs/create-temp-file {:suffix ".scm"}))]
+    (spit file (str "(define tool-evaluator-version \"v0.8.0\")\n"
+                    "(uri \"https://github.com/o/tool/releases/download/evaluator%2F\" v)\n"
+                    "(define-public dep (package (uri \"https://github.com/o/dep/releases/download/v\")))\n"
+                    "(define-public tool (package (version \"0.34.0\") (uri \"https://github.com/o/tool/releases/download/v\")))\n"))
+    (is (nil? (u/github-item file)))
+    (fs/delete file))
+  (is (not-any? (comp #{"quint" "zig-perf"} :name) (u/github-items)) "quint.scm and zig-perf.scm as checked in")
+  (is (= "0.34.0" (:current (first (filter #(= "quint" (:name %)) (u/hand-items)))))
+      "quint still reports new releases, for a bump by hand"))
+
 (deftest a-vendor-pin-reads-its-channel-version-commit-and-hash
   (let [{:keys [channel current commit hash]} (:rex (into {} (map (juxt (comp keyword :name) identity)) (u/vendor-items)))]
     (is (= "stable" channel) "rex.scm follows the channel install.sh installs")

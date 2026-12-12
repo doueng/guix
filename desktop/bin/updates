@@ -155,7 +155,12 @@
 
 (def github-repos {"tailscale" {:repo "tailscale/tailscale" :prefix "v"}})
 
-(defn github-item [file]
+(defn github-item
+  "FILE's single package and its GitHub source, or nil when FILE pins several
+packages or release downloads: the first version, hash and URL would then belong
+to different origins (T450: quint.scm got quint's tag and Apalache's hash on its
+evaluator), so those are bumped by hand."
+  [file]
   (let [text (slurp file)
         name (fs/strip-ext (fs/file-name file))
         [_ repo prefix] (re-find #"github\.com/([^/]+/[^/]+)/releases/download/([^\"]*)\"" text)
@@ -168,6 +173,8 @@
               :hash (second (or (re-find #"\(base32 \"([0-9a-z]+)\"\)" text)
                                 (re-find #"#:hash \"([0-9a-z]+)\"" text)))}]
     (cond
+      (or (< 1 (count (re-seq #"\(define-public " text)))
+          (< 1 (count (re-seq #"releases/download/" text)))) nil
       codeload (assoc base :repo codeload :current commit :form commit-form)
       repo (assoc base :repo repo :prefix prefix :current version :form version-form)
       (github-repos name) (merge base (github-repos name) {:current version :form version-form}))))
@@ -509,7 +516,9 @@ that fails and go on, then throw naming the failures."
 (defn latest-apply! [items] (each-latest! latest-bump! items))
 
 (def hand-packages
-  {"ghostty" {:repo "ghostty-org/ghostty" :file "modules/engstrand/packages/ghostty.scm"}})
+  {"ghostty" {:repo "ghostty-org/ghostty" :file "modules/engstrand/packages/ghostty.scm"}
+   ;; quint pins its evaluator and Apalache too, at the versions its release expects.
+   "quint" {:repo "quint-co/quint" :file "modules/engstrand/packages/quint.scm"}})
 
 (defn hand-version
   "The version of the package TEXT's (define-public NAME ...) form declares."

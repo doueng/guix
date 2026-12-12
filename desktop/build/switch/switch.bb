@@ -48,6 +48,7 @@
 ;; Env, from the Makefile: GUIX, CONFIG, MODULES, JOBS, RECONFIGURE_FLAGS, FORCE.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
+         '[babashka.http-client :as http]
          '[babashka.process :as p]
          '[clojure.string :as str])
 
@@ -458,6 +459,44 @@
           (step "fonts" refresh-fonts!)))
     (step "stow" #(sh! {} snabb (str repo "/desktop/stow-home")))))
 
+;;; Sources
+
+(defn source-status
+  "URL's HTTP status after redirects: HEAD, else a one-byte GET for servers
+  that refuse HEAD; :error when it can't be reached at all."
+  [url]
+  (let [req (fn [method headers]
+              (:status (http/request {:uri url :method method :headers headers :throw false
+                                      :timeout 20000 :client (http/client {:follow-redirects :normal})})))]
+    (try (let [s (req :head {})]
+           (if (#{403 405 501} s) (req :get {"Range" "bytes=0-0"}) s))
+         (catch Exception _ :error))))
+
+(defn missing-sources
+  "[name url status] of LINES (\"NAME\\tURL\" from sources.scm) whose URL is gone.
+  Only 404 and 410 count: a timeout or a flaky mirror shouldn't block a switch,
+  and Guix's mirrors may still have what an origin's own server lost."
+  [lines status-of]
+  (->> lines
+       (keep #(let [[name url] (str/split % #"\t" 2)] (when url [name url])))
+       (pmap (fn [[name url]] [name url (status-of url)]))
+       (filter (fn [[_ _ s]] (#{404 410} s)))
+       vec))
+
+(defn sources!
+  "Fail before any build when a url-fetch origin of our modules is gone (T450):
+  updates once bumped quint's evaluator to a tag that doesn't exist, and the
+  Home build failed only after the system's hour-long build."
+  [snap snap-modules eval-env]
+  (let [lines (str/split-lines (out! {:dir snap :extra-env eval-env} guix "repl" "-L" snap-modules "--"
+                                     (str repo "/desktop/build/switch/sources.scm") snap-modules))
+        missing (missing-sources lines source-status)]
+    (when (seq missing)
+      (doseq [[name url status] missing]
+        (binding [*out* *err*] (println (str "switch: " name ": " url " answers " status))))
+      (die "source URLs are gone (above); fix their versions before switching"))
+    {:checked (count lines)}))
+
 (defn both
   "Run F and G at once; their results, or the first one's exception."
   [f g]
@@ -486,7 +525,8 @@
         _ (step "channels" channels-current!)
         {snap :repo snap-env :env} (step "snapshot" #(snapshot! snapshot-dir))
         eval-env (assoc snap-env "GC_FREE_SPACE_DIVISOR" (env "GC_FREE_SPACE_DIVISOR" "1"))
-        snap-modules (str snap "/" modules)]
+        snap-modules (str snap "/" modules)
+        _ (step "sources" #(sources! snap snap-modules eval-env))]
     ;; The system and Home build side by side (T388): Home's Zig packages
     ;; and the system's own builds share guix-builder's two slots. Each
     ;; activates once both are built, the system first, as before.

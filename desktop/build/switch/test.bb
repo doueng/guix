@@ -204,6 +204,7 @@
                   channels-current! (fn [])
                   snapshot! (fn [_] {:repo "/snap/repo" :env {}})
                   record-verified! (fn [& _])
+                  sources! (fn [& _] {:checked 0})
                   refresh! (fn [])
                   survivors/snapshot (fn [& _] [])
                   survivors/await-problems (fn [& _] [])
@@ -260,6 +261,18 @@
      ["the system reconfigures, then Home activates, both after both builds"
       (< (max (at "build") (at "home-build") (at "home-check")) (at "reconfigure") (at "stow"))]]))
 
-(def all-results (concat results committed-results lagging-results survive-results sudo-results parallel-results))
+;; T450: a url-fetch origin that is gone fails the switch before any build.
+(def sources-results
+  (let [status {"https://a/ok" 200 "https://a/gone" 404 "https://a/slow" :error "https://a/old" 410}
+        log (run-switch :both false "/gnu/store/n-system")
+        at #(.indexOf log [:step %])]
+    [["only 404 and 410 count as gone, with the origin's name"
+      (= [["b" "https://a/gone" 404] ["d" "https://a/old" 410]]
+         (missing-sources ["a\thttps://a/ok" "b\thttps://a/gone" "c\thttps://a/slow" "d\thttps://a/old" ""] status))]
+     ["the sources step runs before either build"
+      (< -1 (at "sources") (min (at "build") (at "home-build")))]]))
+
+(def all-results (concat results committed-results lagging-results survive-results sudo-results parallel-results
+                         sources-results))
 (doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
 (System/exit (if (every? second all-results) 0 1))
