@@ -358,6 +358,15 @@
                                                  (some->> (:error-line (ex-data e)) (str ": ")))}))
           (die "prebuild failed:" (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e)) "; log" log))))))
 
+(defn restart-services
+  "Restart SERVICES on the builder as root. guix deploy leaves running Shepherd
+  services on their old code, and an mcron left on its old jobs kept a 20G gc
+  where builder.scm asks for 40G, so the disk filled mid kernel build (T450)."
+  [services]
+  (when (empty? services) (die "usage: builder-prebuild restart SERVICE..."))
+  (doseq [s services]
+    (apply p/shell (builder/ssh builder/deploy-key "root" "herd" "restart" s))))
+
 (defn nightly []
   (when (fs/exists? status-file)
     (spit status-file (pr-str (assoc (read-status) :checked (str (java.time.Instant/now))))))
@@ -376,5 +385,6 @@
       "alert" (alert-command args)
       "run" (run-prebuild (first args))
       "nightly" (nightly)
+      "restart" (restart-services args)
       "status" (prn (read-status))
-      (die "usage: builder-prebuild build [REVSET]|check|alert [--notify] (laptop) or run REV|nightly|status (builder)"))))
+      (die "usage: builder-prebuild build [REVSET]|check|alert [--notify]|restart SERVICE... (laptop) or run REV|nightly|status (builder)"))))

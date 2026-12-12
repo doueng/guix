@@ -164,6 +164,7 @@ ifeq ($(ACTION),check)
 	desktop/bin/builder-prebuild check
 else ifeq ($(ACTION),deploy)
 	"$(GUIX)" deploy $(COMMON) desktop/builder.scm
+	desktop/bin/builder-prebuild restart mcron
 else ifeq ($(ACTION),create)
 	test -r "$(BUILDER_TOKEN)" || { echo '$(BUILDER_TOKEN) is missing; see the plan, phase 2' >&2; exit 1; }
 	GUIX_HETZNER_API_TOKEN="$$(cat "$(BUILDER_TOKEN)")" BUILDER_BOOTSTRAP=1 \
