@@ -142,7 +142,7 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
             if (n == 0) recorder_open = false;
             if (got == 0 and n > 0) t_first = proc.now();
             got += n;
-            hud.level(capture[(got / 2) -| 320 .. got / 2]);
+            hud.level(capture[(got - n) / 2 .. got / 2]);
             hud.tick();
         }
         if (fds[1].revents != 0) {

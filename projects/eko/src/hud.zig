@@ -64,6 +64,9 @@ frame: u32 = 0,
 shown: bool = false,
 last_draw: u64 = 0,
 levels: [n_bars]f32 = @splat(0),
+/// The bar being filled: sum of squares and samples so far.
+acc_sq: f32 = 0,
+acc_n: usize = 0,
 
 const Hud = @This();
 
@@ -190,17 +193,24 @@ fn handle(h: *Hud, e: wl.Event) !void {
     }
 }
 
-/// Adds the latest audio: one bar's level from its RMS, scrolling left.
+/// Samples per bar: 60 ms, so the nine bars show the last half second.
+const bar_samples = 960;
+
+/// Adds the latest audio; each 60 ms becomes a bar (its RMS level), and
+/// the bars scroll left.
 pub fn level(h: *Hud, samples: []const i16) void {
-    if (samples.len == 0) return;
-    var sum: f32 = 0;
     for (samples) |s| {
         const x: f32 = @floatFromInt(s);
-        sum += x * x;
+        h.acc_sq += x * x;
     }
-    const rms = @sqrt(sum / @as(f32, @floatFromInt(samples.len))) / 32768.0;
+    h.acc_n += samples.len;
+    if (h.acc_n < bar_samples) return;
+    const rms = @sqrt(h.acc_sq / @as(f32, @floatFromInt(h.acc_n))) / 32768.0;
+    h.acc_sq = 0;
+    h.acc_n = 0;
     const db = 20.0 * std.math.log10(@max(rms, 1e-6));
-    const v = std.math.clamp((db + 55.0) / 45.0, 0, 1);
+    // -60 dBFS (a quiet room) to 0: the M1's mic puts speech near -30.
+    const v = std.math.clamp((db + 60.0) / 60.0, 0, 1);
     std.mem.copyForwards(f32, h.levels[0 .. n_bars - 1], h.levels[1..]);
     h.levels[n_bars - 1] = v;
 }
