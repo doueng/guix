@@ -293,10 +293,11 @@
                                   :on-release (fn [tid]
                                                 (when tid
                                                   (sh! (str "~/.local/bin/varv say stop " tid))))})
+             ;; eko (T446): nothing runs until the press; the release types.
              (keys/register-bind "SUPER+M"
-                                 {:label "Hex dictation (hold)"
-                                  :on-press #(do (defaults/spawn! "hex" "dictation" "start") :hex)
-                                  :on-release (fn [_] (defaults/spawn! "hex" "dictation" "stop"))})
+                                 {:label "Dictation (hold)"
+                                  :on-press #(do (defaults/spawn! "eko" "dictation" "start") :eko)
+                                  :on-release (fn [_] (defaults/spawn! "eko" "dictation" "stop"))})
              (keys/register-bind "XF86AudioMicMute" {:label "System info" :on-press #(sh! "~/.local/bin/system-info")})
              (keys/register-bind "F20" {:label "System info (F20)" :on-press #(sh! "~/.local/bin/system-info")})
              (keys/register-bind "XF86LaunchA" {:label "Connect AirPods" :on-press #(sh! "~/.local/bin/connect-airpods")})
@@ -530,5 +531,4 @@
                      "WAYLAND_DISPLAY" "SEGEL_SOCKET" "XDG_CURRENT_DESKTOP" "XDG_SESSION_TYPE")
     (defaults/spawn! "/run/current-system/profile/libexec/polkit-gnome-authentication-agent-1")
     (defaults/spawn! "sh" "-c" "~/.local/bin/mux-terminal")
-    (defaults/spawn! "hex" "start")
     true))
