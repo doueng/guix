@@ -116,8 +116,11 @@
         s (reduce (fn [s [re rep]] (str/replace s re rep)) s secret-res)]
     (if (> (count s) argv-max) (str (subs s 0 (dec argv-max)) "…") s)))
 
-(defn- base [s] (-> (str s) (str/replace #".*/" "") (str/replace #"^\." "") (str/replace #"-real$" "")
+(defn- base [s] (-> (str s) (str/replace #".*/" "") (str/replace #"^[0-9a-z]{32}-" "")
+                    (str/replace #"^\." "") (str/replace #"-real$" "")
                     (str/replace #"-[0-9][0-9.]*$" "")))
+
+(defn- guix-bin? [s] (boolean (re-find #"(^|/)bin/guix$" (str s))))
 
 (defn- arg-after [argv flag] (second (drop-while #(not= flag %) argv)))
 
@@ -165,9 +168,15 @@
                            (str/replace (flag-value args "--type=") #"-process$" "")))
       (= prog "emacs") (str "emacs " (or (flag-value args "--fg-daemon=") (flag-value args "--bg-daemon=")
                                            (when (some #(str/starts-with? % "--daemon") args) "daemon") "frame"))
+      ;; guix's commands run as guile on bin/guix; the daemon's offload hook
+      ;; passes a lone \ before it.  The subcommand tells a 12 GB `guix home`
+      ;; evaluation from an idle `guix offload`.
+      (and (= prog "guile") (some guix-bin? args))
+      (let [sub (->> args (drop-while (complement guix-bin?)) rest (remove #(str/starts-with? % "-")) first)]
+        (str/trim (str "guix " sub)))
       (#{"node" "python3" "python" "guile"} prog)
-      (let [script (first (remove #(str/starts-with? % "-") args))]
-        (cond (and (= prog "guile") (some #(str/includes? % "shepherd") argv)) "shepherd"
+      (let [script (first (remove #(or (str/starts-with? % "-") (= "\\" %)) args))]
+        (cond (and (= prog "guile") (= "shepherd" (base script))) "shepherd"
               (and script (str/includes? script "claude")) "claude-code"
               script (str prog " " (base script))
               :else prog))

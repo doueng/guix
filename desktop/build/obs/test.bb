@@ -122,6 +122,14 @@
         (proc/label ["/p/bin/.emacs-31.1-real" "--fg-daemon=varv-super"] "emacs")
         (proc/label [] "kworker/0")
         (proc/label ["snabb" "/home/me/.local/bin/stale" "--all"] "snabb")])]
+   ["guix's commands are named by subcommand, the Shepherd by its script, store scripts without their hash"
+    (= ["guix home" "guix offload" "guix" "shepherd" "guile root-helper.scm" "guile guix"]
+       [(proc/label ["/gnu/store/x-guile-wrapper/bin/guile" "--no-auto-compile" "/home/me/.config/guix/current/bin/guix" "home" "build" "-L" "/r/modules" "/r/shepherd.scm"] "guix")
+        (proc/label ["/gnu/store/x-guix-1.5.0/libexec/guix/guile" "\\" "/gnu/store/x-guix-1.5.0/bin/guix" "offload" "aarch64-linux"] "guile")
+        (proc/label ["guile" "/c/bin/guix"] "guile")
+        (proc/label ["/gnu/store/x-guile-3.0.9/bin/guile" "--no-auto-compile" "/gnu/store/ida34syikaz7ad415067pwylkf18l7d2-shepherd-1.0.9/bin/shepherd" "--config" "/gnu/store/4nwxw92h1j5wiayzf4z2bdv6mqgv69ym-shepherd.conf"] "shepherd")
+        (proc/label ["/gnu/store/x-guile-3.0.9/bin/guile" "--no-auto-compile" "/gnu/store/07gi9r900gq4f83jgpsaa55mqb7bswd7-root-helper.scm" "--user" "me"] "guile")
+        (proc/label ["guile" "-L" "/home/me/guix" "x.scm"] "guile")])]
    ["a comm with spaces and parentheses does not shift the stat fields"
     (= {:comm "tiny (x) y" :ppid 1 :ticks 0 :start 500} (proc/stat (slurp (str tmp "/m/proc/12/stat"))))]
    ["the first sample has no CPU figures; the next reports CPU over the interval"
