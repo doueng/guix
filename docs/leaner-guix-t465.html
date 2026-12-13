@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Five stages: one evaluation per make switch, an event-driven Zig root-helper, a resident Zig obs sampler, checks declared once, elogind linger; what each saves and what to run.">
+<meta name="varv-doc" content="T465">
+<title>T465: a leaner, faster guix</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>T465: a leaner, faster guix</h1>
+
+<p>You asked for a leaner, faster /home/engstrand/guix, without polling loops or duplicated logic, in independent stages. Four of the five stages are done, plus the linger half of the fifth, each as its own commit. The other half, porting the netem harnesses off Python, moves to its own thread, as you chose.</p>
+
+<h2>What changed, stage by stage</h2>
+<table>
+<tr><th>Stage</th><th>Before</th><th>After</th><th>Measured</th></tr>
+<tr><td>1. make switch</td><td><code>guix system build</code>, then <code>sudo guix system reconfigure</code>: the Scheme is evaluated twice (about 21 s each, /home/engstrand/guix/docs/faster-switch.html). Home is evaluated twice the same way.</td><td>/home/engstrand/guix/desktop/build/switch/plan.scm evaluates once. It prints the system derivation (the same one <code>guix system build --save-provenance</code> gives) and an activate program built from Guix's own pieces: the switch-system program (new generation plus activation script), the bootloader install with every generation in the menu, and the Shepherd upgrade. switch.bb builds both, then runs the program with <code>sudo -n</code>. Home activates the built Home directly.</td><td>One system evaluation fewer per switch, about 17 to 21 s, and one Home evaluation fewer. The system derivation and grub.cfg match reconfigure's. Your next <code>make switch</code> records the end-to-end time in obs (<code>obs trace --name make-switch</code>).</td></tr>
+<tr><td>2. root-helper</td><td>Guile, waking every 2 s to scan /proc, the request directory, cgroups and 4 logs</td><td>A static Zig daemon (/home/engstrand/guix/desktop/build/root-helper/src/main.zig) that waits on events: inotify for the request directory, cgroup.events and logs; the proc connector for execs; a Unix socket authenticated with SO_PEERCRED. It keeps only 6 capabilities and sets no_new_privs. Every request type stays: heavy, reboot (T444), dmabuf-snapshot, charge-limit-80/100 (T462).</td><td>RSS 12.6 MB → 1.5 MB. CPU: 647 s in 13 h (1.4% of a core) → 0 wakeups in 20 s idle.</td></tr>
+<tr><td>3. obs sampler</td><td>A bash loop starting a fresh bb each minute</td><td>obs-sampler (/home/engstrand/guix/desktop/build/obs-sampler), resident Zig with SQLite compiled in. Same schema. Samples each minute, and every 5 s while memory stalls or the CPU is pegged. Runs <code>obs alert</code> every 5 minutes.</td><td>Peak memory per sample 85 MB → 2.5 MB resident. User CPU per sample 39 ms → 1.6 ms. Kernel time is unchanged at about 40 ms, because reading smaps_rollup dominates it.</td></tr>
+<tr><td>4. checks</td><td>lint.bb repeated file matchers that checks.edn also declared</td><td>Each rule lists its lint tests under <code>:lint</code> in checks.edn, and make lint runs them with the same stamps make test uses.</td><td>One declaration per rule; a passing test isn't rerun by make test.</td></tr>
+<tr><td>5a. logins</td><td>retire-stale-shepherds, a custom session-bus dbus and audio-check guarded each re-login against the previous login's Shepherd</td><td>elogind linger for engstrand, so every login reuses the first Home Shepherd. The three workarounds are deleted, and Home uses the stock dbus service. <code>home-shepherd-restart</code> restarts the Home Shepherd when you need it.</td><td>Two Home services fewer (23 left). Re-login races are ruled out by construction.</td></tr>
+<tr><td>5b. netem off Python</td><td colspan=3>Moved to its own thread, as you chose. Nobody else has it: T430 split it off.</td></tr>
+</table>
+
+<h2>What to run</h2>
+<ol>
+<li><b>make switch</b>. It installs the new system (root-helper, linger) and Home (obs-sampler, the stock dbus). This first switch still runs through the new activate program, so watch its output. If it fails, <code>sudo guix system reconfigure -L modules desktop/system.scm</code> is the fallback, and <code>sudo guix system roll-back</code> undoes it.</li>
+<li><b>Reboot</b> once. Linger creates /run/user/1000 at boot, and only a fresh boot starts the single lingering Home Shepherd cleanly. After that, logging out no longer stops Home services, so sound, varv-super and Rex keep running.</li>
+<li>To restart Home services from now on, run <code>home-shepherd-restart</code> instead of logging out and in. <code>make status</code> suggests it.</li>
+</ol>
+
+<h2>Evidence</h2>
+<p>Every fast check covering the five commits passes. The log is /home/engstrand/.local/state/varv/workflows/20261213-122227-778-change/evidence/checks-rebased.log. It covers the switch and activate tests, root-helper's unit and fixture tests, obs-sampler's unit tests, obs/test.bb on samples the binary took, home-shepherd-restart on a throwaway Shepherd, the greeter, stale and keybindings. The system and Home build: /gnu/store/2j7kw6bcj1qjq8grv6jrqmbglkkqhy3d-system and /gnu/store/0z4sni7hv4hafy2jzh5qnxgpyh4jr3yl-home.</p>
+
+</main></body></html>
