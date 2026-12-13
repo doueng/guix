@@ -53,7 +53,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         const t0 = Engine.now();
         try engine.load(modelPath());
         engine.accelBegin(modelPath());
-        _ = engine.accelReady(-1);
+        _ = engine.accelReady(30_000);
         const t_load = Engine.now() - t0;
         while (args.next()) |path| {
             const bytes = try readFile(path);

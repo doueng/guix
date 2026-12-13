@@ -123,6 +123,9 @@ pub fn begin(path: [*:0]const u8, file_bytes: u64, mats: []const Mat) bool {
     if (sp.len >= a.path.len) return fail();
     @memcpy(a.path[0..sp.len], sp);
     if (linux.errno(linux.connect(sock, &a, @sizeOf(linux.sockaddr.un))) != .SUCCESS) return fail();
+    // A daemon that hangs fails a run after 10 s, and the CPU takes over.
+    const tv: linux.timeval = .{ .sec = 10, .usec = 0 };
+    _ = linux.setsockopt(sock, linux.SOL.SOCKET, linux.SO.RCVTIMEO, @ptrCast(&tv), @sizeOf(linux.timeval));
 
     assert(mats.len <= max_mats);
     load_req = std.mem.zeroes(Load);
