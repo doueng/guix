@@ -88,10 +88,10 @@
     (is (false? (:notify? (bp/ci-transition rev {:state :ok} ["b" :ok]))) "a success after a success only logs")))
 
 (deftest pins-of-reads-the-lock-at-a-revision
-  (let [pins (into {} (bp/pins-of ["jj"] "@"))]
+  (let [pins (into {} (bp/pins-of ["jj" "--ignore-working-copy"] "@-"))]
     (is (= #{"eko" "second-brain" "segel" "skal" "snabb" "socratic" "tern"} (set (keys pins))))
     (is (every? #(re-matches #"[0-9a-f]{40}" %) (vals pins))))
-  (is (empty? (bp/pins-of ["jj"] "root()")) "a revision before the lock pins nothing"))
+  (is (empty? (bp/pins-of ["jj" "--ignore-working-copy"] "root()")) "a revision before the lock pins nothing"))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

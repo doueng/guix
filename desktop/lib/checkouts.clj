@@ -13,7 +13,7 @@
 ;; nar sha256 of its tree (git archive COMMIT), so a commit of this repo names
 ;; every source it builds (T463). modules/engstrand/packages/assets.scm reads
 ;; it. Don't edit by hand: desktop/bin/checkouts bump moves a pin, and the
-;; checkouts-bump timer lands one when a sibling's line moves. SEGEL_DIR=~/projects/segel
+;; builder-ci timer lands one when a sibling's line moves. SEGEL_DIR=~/projects/segel
 ;; (TERN_DIR, SNABB_DIR, ...) builds a live checkout instead.
 ")
 
