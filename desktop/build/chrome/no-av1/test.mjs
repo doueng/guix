@@ -6,7 +6,7 @@
 //                        on youtube.com, twitch.tv, vimeo.com and netflix.com.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
@@ -96,6 +96,8 @@ async function e2e() {
   if (spawnSync('flatpak', ['info', 'com.google.Chrome'], { stdio: 'ignore' }).status !== 0)
     throw new Error('the com.google.Chrome flatpak is not installed');
   const profile = mkdtempSync(join(tmpdir(), 'no-av1-'));
+  // The flatpak's wrapper does this for the real profile: Chrome then uses the bundled Widevine CDM.
+  writeFileSync(join(profile, 'WidevineCdm'), '');
   const { browser, cdp, listeners } = launch(profile);
   try {
     await cdp('Extensions.loadUnpacked', { path: DIR });
@@ -131,6 +133,15 @@ async function e2e() {
       assert.deepEqual(r, { mseAv1: false, mseVp9: true, mseH264: true, canPlayAv1: '', capsAv1: false, webcodecsAv1: false, iframeAv1: false }, `${url} ${JSON.stringify(r)}`);
       console.log(`PASS e2e: ${new URL(url).host} refuses AV1 (MSE, canPlayType, decodingInfo, WebCodecs, about:blank iframe), keeps VP9 and H.264`);
     }
+    // Widevine through the shim: a DRM player's mixed AV1 + H.264 request still gets the CDM, minus AV1.
+    const drm = await cdp('Runtime.evaluate', { returnByValue: true, awaitPromise: true, expression: `(async () => {
+        const a = await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{ initDataTypes: ['cenc'],
+          videoCapabilities: [${JSON.stringify(AV1)}, ${JSON.stringify(H264)}].map((contentType) => ({ contentType, robustness: 'SW_SECURE_DECODE' })) }]);
+        await a.createMediaKeys();
+        return a.getConfiguration().videoCapabilities.map((v) => v.contentType);
+      })().catch((e) => 'error: ' + e.message)` }, sessionId);
+    assert.deepEqual(drm.result.value, [H264], `Widevine ${JSON.stringify(drm.result.value)}`);
+    console.log('PASS e2e: Widevine loads through the shim (MediaKeys created), offered H.264 and not AV1');
     // Control: data: URLs are outside <all_urls>, so there Chrome's own answer shows through.
     await cdp('Fetch.disable', {}, sessionId);
     await cdp('Page.navigate', { url: 'data:text/html,<title>control</title>' }, sessionId);

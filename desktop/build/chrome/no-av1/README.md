@@ -25,4 +25,10 @@ codecs="av01.0.08M.08"')` in DevTools returns false.
 
 Tests: `node test.mjs` (unit, stand-in media APIs) and `node test.mjs --e2e` (a headless flatpak
 Chrome, its own profile, loads the extension over the DevTools pipe and asks on pages served from Fetch:
-youtube.com, twitch.tv, vimeo.com and netflix.com).
+youtube.com, twitch.tv, vimeo.com and netflix.com, plus a Widevine request through the shim, which
+still gets MediaKeys and is offered H.264 but not AV1).
+
+Widevine: the flatpak's launcher turns ~/.var/app/com.google.Chrome/config/google-chrome/WidevineCdm
+into an empty file on purpose. That stops the component updater from downloading a CDM the Zypak sandbox
+cannot load, and Chrome uses the linux_arm64 CDM bundled in /app/extra/WidevineCdm (64K-aligned, so
+it loads on the 16K-page Asahi kernel). Shaka's Widevine test stream plays with no dropped frames (T478).
