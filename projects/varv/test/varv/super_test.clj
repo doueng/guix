@@ -1522,6 +1522,11 @@
           (is (wait-for #(= 4 (count (prompts)))))
           (is (some #{"[routed to T1 W1 from rex] and under Rex"} (prompts)))
           (is (some #(re-find #"^o\d+ \[rex\] anything else$" %) (prompts))))
+        (testing "obs triage's automatic reports reach the Router tagged [obs], even one that names a thread"
+          (call dir {:command :say! :args {:text "T1 wireplumber at 35% CPU for 30 min" :origin :obs}})
+          (is (wait-for #(= 5 (count (prompts)))))
+          (is (some #(re-find #"^o\d+ \[obs\] T1 wireplumber at 35% CPU for 30 min$" %) (prompts)))
+          (is (not-any? #(str/includes? (slurp (str %)) "wireplumber") (fs/glob (fs/path conversations "super-W1") "mailbox/*.json"))))
         (testing "Herdr is gone, so its origin is refused"
           (is (= :invalid (:error (call dir {:command :say! :args {:text "T1 hi" :origin :herdr}})))))))))
 

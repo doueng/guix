@@ -984,12 +984,22 @@
     (refuse :invalid :field :images :message (str "images must be at most " max-images " absolute .png or .jpg paths without spaces")))
   (vec images))
 
+(def say-origins
+  "Where a say! may come from: the person's surfaces, and :obs, ~/guix's obs
+  triage filing an anomaly it found on its own (T464)."
+  #{:phone :emacs :tern :rex :voice :popup :obs})
+
+(def automatic-origins
+  "Origins no person typed. Their messages always go to the Router, even when
+  they start with a thread handle: nothing automatic steers a Worker."
+  #{:obs})
+
 (defmethod decide* :say! [state {{:keys [text origin images]} :args :keys [id]}]
   (when (and (str/blank? text) (empty? images)) (refuse :invalid :field :text))
-  (when-not (#{:phone :emacs :tern :rex :voice :popup} origin) (refuse :invalid :field :origin))
+  (when-not (say-origins origin) (refuse :invalid :field :origin))
   (let [images (image-paths! images)
         text (str text)
-        [thread message] (parse-handle text)
+        [thread message] (if (automatic-origins origin) [nil text] (parse-handle text))
         t (when thread (or (get-in state [:threads thread]) (refuse :no-such-thread :thread thread
                                                                   :message (str "no thread " thread ", so nothing was sent; write to the Router without it, or name a thread that exists"))))
         w (some-> (get-in state [:workers (:worker t)]) deliverable-worker!)]
