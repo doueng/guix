@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="T459: Parakeet&#39;s encoder linears moved from NEON to the ANE through a new Zig daemon">
+<meta name="varv-doc" content="T459">
+<title>eko on the M1 Neural Engine: feasibility, ane-d, results</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>eko on the M1 Neural Engine: feasibility, ane-d, results</h1>
+
+<h2>Outcome</h2>
+<p>The M1's Neural Engine now runs eko's Parakeet encoder linears (about 80% of the encoder's arithmetic). On an 11 s clip, a live dictation session went from <b>1250–1551 ms</b> stop-to-text on the CPU to <b>397–600 ms</b>, with identical text. eko used about <b>4× less CPU time</b>. The CPU path stays as an automatic fallback. Every stage worked, so none had to stop.</p>
+<h2>Stage 1: feasibility</h2>
+<ul>
+<li><b>Driver.</b> omarchy-ane's <code>ane</code> module, DRM accel ABI 1. It has three ioctls. BO_INIT gives a pinned, zeroed buffer that the engine maps at a 32-bit IOVA and the CPU can mmap through the device fd. BO_FREE releases it. SUBMIT is synchronous: it takes the task size, the descriptor count and size, one BO handle per tile channel (32) and a bootstrap BO, and it returns when the outputs are CPU-visible.</li>
+<li><b>Program format.</b> H13 ANEC: a 4 KiB header (sizes and tile counts in 16 KiB units), then the task stream, then the weights. Tile 0 holds the program, 3 is scratch, 4 the output and 5 the input. Inputs and outputs are dense row-major fp16.</li>
+<li><b>Compiler off macOS.</b> <code>mil-hwx-compiler</code> (MIT, joshuaswarren) compiles MIL to H13 on Linux. I built it on Guix from source (libobjc2 and GNUstep in a <code>--pure</code> shell). For H13 it covers elementwise ops, conv with kernel 1 or 3, softmax, layer_norm without affine parameters, and matmuls on decoded shape grids. Single-program matmuls exist only for M=64 (K,N up to 4096×2048), M=256 (K,N in {1024,2048}) and M=512 (1024²). Other shapes split into thousands of programs. Precision is fp16 in and out with fp32-class accumulation. The compiler does not support int8 on H13, so ane-d dequantises Q8_0 to fp16. No whole-encoder H13 compile exists: the depthwise kernel-9 conv and affine LayerNorm are refused. That rules out compiling the whole encoder for now, so I moved only the linears.</li>
+<li><b>Trivial op.</b> The 64-lane fp16 add fixture ran 20 times on /dev/accel/accel0 at 26 µs per call, and the output matched the inputs' exact sums. The <code>ane_stats</code> job counter went from 0 to 20.</li>
+<li><b>Key finding.</b> I decoded the weight layout of the matmul programs (<code>packMatvecInterleave</code>). With it, one zero-weight template per shape becomes a program for any weight matrix, with no compiler at run time. My packer's output matches the compiler's byte for byte. Measured: 256×1024×1024 in 0.11 ms, 256×2048×2048 in 0.28 ms, or 2.3–3.8 TMAC/s. The relative error against f64 is 3.4e-4. fp16 output rounding alone accounts for 2.1e-4.</li>
+</ul>
+<h2>Stage 2: ane-d (/home/engstrand/projects/ane-d)</h2>
+<p>ane-d is a Zig daemon with static tables (512 matrices, 16 buffers, 8 clients) and no heap. It holds four embedded templates. On <code>load</code>, a client names a file and where each matrix lives in it (fp16 or Q8_0 rows, with an optional column offset). ane-d maps the file and packs the matrices into BOs on 4 threads. Its reply passes the device fd over SCM_RIGHTS, plus the mmap offsets of the client's I/O buffers: that is the zero-copy path through unified memory. <code>run</code> executes up to 64 steps per message, each one matmul (matrix, in, out). The model is dropped after <code>--idle-s</code> (300 s) without use. <code>./check.sh</code> runs the unit tests (ioctl numbers against the uapi header, templates, packing against the compiler's bytes, Q8_0), <code>ane-d probe</code> on the engine, and the daemon over a socket with status and idle unload. All of it passes. <code>guix build -f guix.scm</code> builds a static musl binary, and its probe passes.</p>
+<h2>Stage 3: eko's encoder on the ANE</h2>
+<p>Each of the 24 blocks uses 15 programs: FF up as two column halves, FF down as two K-halves that eko sums, q, k, v, o, pos, pointwise1 and pointwise2. That makes 360 matrices, or 1169 MiB resident. LayerNorm, SiLU, attention scores and softmax, the depthwise conv, the pre-encode convolutions and the RNN-T decoder stay on NEON. eko converts rows to fp16 directly into ane-d's buffers, 256 rows per run.</p>
+<p>If ane-d is absent, a run fails or the output is not finite, the whole encode reruns on the CPU, and <code>EKO_ANE=0</code> forces the CPU. A dictation asks ane-d to load while the person speaks. If ane-d is still cold at the stop, that dictation uses the CPU, so the ANE path never makes a dictation slower.</p>
+<p><b>Accuracy:</b> both golden samples (jfk, fleurs-en) give byte-identical transcripts on the ANE and on the CPU. <code>./check.sh</code> now gates both paths, plus the dictation end-to-end and HUD tests, and all pass.</p>
+<h2>Stage 4: measurements (13-inch M1, other agents loading the machine)</h2>
+<table><tr><th></th><th>CPU (NEON)</th><th>ANE via ane-d</th></tr>
+<tr><td>Live session, 11 s clip, stop to text</td><td>1250, 1551 ms</td><td>397, 600 ms</td></tr>
+<tr><td>CLI mel+encode+decode per 11 s clip (3 interleaved rounds × 4 clips)</td><td>700–1090 ms</td><td>280–330 ms (one noisy round 590–910)</td></tr>
+<tr><td>eko CPU time per 4 clips (user+sys)</td><td>12.5–14.0 s</td><td>3.1–3.7 s (+0.15 s in ane-d)</td></tr>
+<tr><td>Whole-system energy per 4 clips (SMC Total System Power, integrated)</td><td>39–67 J</td><td>22–25 J (one noisy round 53 J)</td></tr>
+<tr><td>Temperature (SMC: NAND, battery hotspot; no SoC sensor exposed)</td><td colspan=2>no difference above noise (about 49 °C NAND)</td></tr></table>
+<p><b>Caveats.</b> Background load (load average 10–33, 11–17 W) makes wall time and energy noisy, so the ratios are more trustworthy than the absolute values. CPU time is the most robust number. The SMC exposes no SoC or ANE power rail, only total system power. The remaining ANE-path time is mostly CPU work: pre-encode, attention, norms and fp16 conversions. Moving those over is next.</p>
+<h2>What to run</h2>
+<pre>cd /home/engstrand/projects/ane-d &amp;&amp; ./check.sh
+ane-d serve &amp;            # or the Home service, if you approve it
+eko transcribe /home/engstrand/projects/eko/test/samples/jfk.wav   # stderr says (…, ane)
+EKO_ANE=0 eko transcribe …                                          # the CPU for comparison
+ANE_D=$(command -v ane-d) /home/engstrand/projects/eko/check.sh</pre>
+<h2>Costs and open points</h2>
+<ul><li>ane-d pins 1169 MiB while the model is resident and nothing once it has been idle for 300 s. A cold load takes 1.5 s.</li>
+<li>Integrating with Guix (Home service) is waiting on your answer. The package builds.</li>
+<li>The templates come from a third-party compiler's decoded Apple formats. Their provenance and re-minting are in src/templates/README.md and tools/mint-templates.sh.</li></ul>
+</main></body></html>
