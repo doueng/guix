@@ -17,7 +17,8 @@ clients on a local socket. First client: eko's Parakeet encoder.
 - **Loaded when needed, gone when idle.** A client names a file (a GGUF, say)
   and where each matrix lives in it (fp16 or Q8_0 rows); ane-d maps it, packs
   every matrix into buffer objects on 4 threads and keeps them until
-  `--idle-s` (300 s) pass unused. Idle, it pins nothing.
+  `--idle-s` (60 s) pass unused. Idle, it pins nothing; reloading takes
+  about 0.3 s while the file is in the page cache.
 - **Zero copy.** The load reply passes the device fd (SCM_RIGHTS) and the
   mmap offsets of the client's I/O buffers; the client writes inputs and reads
   outputs in the memory the engine uses. A run is one message with up to 64

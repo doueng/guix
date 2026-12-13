@@ -65,7 +65,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
     };
     var device: [*:0]const u8 = "/dev/accel/accel0";
     var socket: [:0]const u8 = socketPath();
-    var idle_s: u64 = 300;
+    // A reload costs about 0.3 s and 1 CPU-s (the GGUF in the page cache),
+    // and eko uses the CPU only when the key is released before it is done.
+    var idle_s: u64 = 60;
     var socket_given = false;
     var keep = false;
     while (args.next()) |a| {
