@@ -136,7 +136,14 @@
 (defn serve []
   (when (install-helper!)
     (log "installed helper at" reloader-dir))
-  (server/run-server api-handler {:ip "127.0.0.1" :port port})
+  ;; Another hub (a second Home Shepherd, a test) may hold the port: wait for it
+  ;; rather than exit, so Shepherd does not respawn us into a disabled loop.
+  (loop [warned? false]
+    (when-not (try (server/run-server api-handler {:ip "127.0.0.1" :port port})
+                   (catch java.net.BindException _ nil))
+      (when-not warned? (log (str "127.0.0.1:" port " is in use; retrying every 10 s")))
+      (Thread/sleep 10000)
+      (recur true)))
   (log (str "hub on 127.0.0.1:" port))
   ;; A message at least every 30 s keeps the helper's service worker alive.
   (future (loop [] (Thread/sleep 20000) (doseq [ch @clients] (send-json! ch {:op "ping"})) (recur)))
