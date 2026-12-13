@@ -49,7 +49,7 @@ obs logs --source wireplumber --since 1h --grep 'error|fail' -n 50
 obs events --since 2h --kind 'worker|ask' --thread T243   # varv super's event log
 obs kills --since 1w                             # earlyoom's kills by day and label (--list: each, with memory then)
 obs crashes --since 1w                           # Home services that crashed or were disabled, per day
-obs alert --list                                 # the notifications obs sent: kills, crash loops, builder
+obs alert --list                                 # the notifications obs sent: kills, crash loops, low disk (under 15 GB or 15% free), builder
 ```
 
 Sources: `shepherd` and one per Home service log (~/.local/state/shepherd/*.log,

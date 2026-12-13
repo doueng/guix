@@ -1,7 +1,8 @@
 ;; Alerts: a desktop notification when something needs the person, at most
 ;; once per key per interval, each also kept in alerts.jsonl so obs can list
 ;; what it said (T322). obs alert (the obs-collector loop, every 5 minutes)
-;; checks earlyoom's kills and the Home Shepherd's crash loops; builder-prebuild
+;; checks earlyoom's kills, the Home Shepherd's crash loops and the root
+;; filesystem's headroom (T458); builder-prebuild
 ;; alert sends the builder's through notify! too. obs.incidents loads only
 ;; for the checks, so builder-prebuild needs no SQLite.
 (ns obs.alert
@@ -93,14 +94,40 @@
                    (when (seq dis) svc)
                    ". obs crashes")}))))
 
+(def gb 1000000000)
+
+(defn disk-usage
+  "PATH's filesystem as {:path :free :total} in bytes, free as a user sees it."
+  [path]
+  (let [f (java.io.File. ^String path)]
+    {:path path :free (.getUsableSpace f) :total (.getTotalSpace f)}))
+
+(defn disk-alerts
+  "An alert when the filesystem in USAGE ({:path :free :total}) runs low: below
+  15 GB or 15% free a normal one every 6 hours, below 5 GB or 5% a critical one
+  every hour (T458). The scheduled guix gc keeps 25 GB free, so this firing
+  means it could not: old generations or caches hold the space."
+  [{:keys [path free total]}]
+  (when (and free total (pos? total))
+    (let [pct (/ (* 100.0 free) total)
+          critical? (or (< free (* 5 gb)) (< pct 5))]
+      (when (or critical? (< free (* 15 gb)) (< pct 15))
+        [{:key [:disk path (if critical? :critical :low)]
+          :interval-ms (* (if critical? 60 360) minute)
+          :urgency (if critical? :critical :normal)
+          :title (format "%s is %s: %.1f GB free" path (if critical? "almost full" "low on space") (/ free 1.0 gb))
+          :text (format "%.0f%% of %.0f GB free. disk-prune -n lists the caches it would free; make gc DRY=1 the old generations."
+                        pct (/ total 1.0 gb))}]))))
+
 (defn local-ms [ts]
   (.toEpochMilli (.toInstant (.atZone (java.time.LocalDateTime/parse ts (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss"))
                                       (java.time.ZoneId/systemDefault)))))
 
 (defn check!
-  "Check kills and crashes since the last run (at most an hour back) and
-  notify. OPTS: :kills-log, :shepherd-log, :db, :now, :send!. Returns the alerts sent."
-  [{:keys [kills-log shepherd-log db now send!]}]
+  "Check kills and crashes since the last run (at most an hour back) and the
+  root filesystem's headroom, and notify. OPTS: :kills-log, :shepherd-log, :db,
+  :disk ({:path :free :total}), :now, :send!. Returns the alerts sent."
+  [{:keys [kills-log shepherd-log db disk now send!]}]
   (let [now (or now (System/currentTimeMillis))
         state (read-state)
         since (max (or (:checked state) 0) (- now (* 60 minute)))
@@ -109,9 +136,10 @@
                 ((requiring-resolve 'obs.logs/tail-lines) shepherd-log (* 2 1024 1024)))
         parse-exit (requiring-resolve 'obs.incidents/parse-exit)
         exits (keep #(when-let [e (parse-exit %)] (assoc e :ms (local-ms (:at-local e)))) lines)
-        alerts (concat (kill-alerts kills since) (crash-alerts exits since now))
-        sent (vec (for [{:keys [key title text interval-ms] :as a} alerts
-                        :when (notify! key title text interval-ms {:now now :send! send!})]
-                    (dissoc a :interval-ms)))]
+        alerts (concat (kill-alerts kills since) (crash-alerts exits since now)
+                       (disk-alerts (or disk (disk-usage "/"))))
+        sent (vec (for [{:keys [key title text interval-ms urgency] :as a} alerts
+                        :when (notify! key title text interval-ms {:now now :send! send! :urgency (or urgency :critical)})]
+                    (dissoc a :interval-ms :urgency)))]
     (write-state! (assoc (read-state) :checked now))
     sent))

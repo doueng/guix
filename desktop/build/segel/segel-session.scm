@@ -8,8 +8,10 @@
 ;; to $XDG_STATE_HOME/segel/session.log its start, its stderr, and how it ended
 ;; (exit status, or signal and whether it dumped core). Core dumps are enabled
 ;; (soft limit raised to the hard one); a core SEGEL leaves in the working
-;; directory (kernel.core_pattern is core) moves to
-;; $XDG_STATE_HOME/segel/core-TIME-PID, keeping the newest three. SIGTERM, SIGHUP
+;; directory (kernel.core_pattern core) moves to
+;; $XDG_STATE_HOME/segel/core-TIME-PID, keeping the newest three. Where the
+;; system pipes cores to its handler instead (T458, system/asahi.scm), the core
+;; stays in /var/lib/cores, which keeps five, and the log names it. SIGTERM, SIGHUP
 ;; and SIGINT go on to SEGEL, and the wrapper exits as SEGEL did.
 ;;
 ;; Except that the login outlives segel (T391, segel's docs/upgrade.html):
@@ -72,11 +74,22 @@
          (old (drop (sort cores string>?) (min 3 (length cores)))))
     (for-each (lambda (f) (false-if-exception (delete-file (string-append state "/" f)))) old)))
 
+;; The system's core handler names a core core.COMM.PID.TIME (T458).
+(define core-dir "/var/lib/cores")
+
+(define (system-core pid started)
+  (let* ((tag (string-append "." (number->string pid) "."))
+         (f (find (lambda (f) (and (string-prefix? "core." f) (string-contains f tag)))
+                  (or (scandir core-dir) '()))))
+    (and f (>= (stat:mtime (stat (string-append core-dir "/" f))) started)
+         (string-append core-dir "/" f))))
+
 (define (keep-core! cwd started pid)
   (let ((core (find (lambda (f) (and (file-exists? f) (>= (stat:mtime (stat f)) started)))
                     (list (string-append cwd "/core")
                           (string-append cwd "/core." (number->string pid))))))
-    (when core
+    (cond
+     (core
       (let ((dest (string-append state "/core-"
                                  (strftime "%Y%m%d-%H%M%S" (localtime started))
                                  "-" (number->string pid))))
@@ -84,7 +97,9 @@
           (lambda () (rename-file core dest))
           (lambda _ (copy-file core dest) (delete-file core)))
         (prune-cores!)
-        (note "core saved: " dest " (binary " segel ")")))))
+        (note "core saved: " dest " (binary " segel ")")))
+     ((system-core pid started)
+      => (lambda (f) (note "core saved: " f " (binary " segel ")"))))))
 
 (define restart-status 75)
 (define crash-window 60)

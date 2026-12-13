@@ -1,0 +1,48 @@
+#!/usr/bin/env snabb
+;; disk-prune: free the caches that only grow, and drop old Home and Guix
+;; generations (T458). The disk-prune Home timer runs it daily; the hourly
+;; system guix gc (system/asahi.scm) then frees the store items they held,
+;; whenever / has under 25 GB free. Rules: desktop/lib/disk_prune.clj.
+;;
+;;   disk-prune         free them, printing each and the total
+;;   disk-prune -n      only list what it would free (generations too)
+;;   disk-prune --no-generations   caches only
+;;
+;; System generations stay with make gc, which rewrites the boot menu.
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p]
+         '[clojure.string :as str])
+(def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(classpath/add-classpath (str repo "/desktop/lib"))
+(require '[disk-prune :as dp])
+
+(def args (set *command-line-args*))
+(def dry? (some args ["-n" "--dry-run"]))
+(def home (or (System/getenv "HOME") (str (fs/home))))
+(defn gbs [b] (format "%.2f GB" (/ b 1.0 dp/gb)))
+
+(def steps (dp/plan dp/rules (dp/facts home dp/rules (System/currentTimeMillis))))
+(def done (if dry? steps (mapv #(dp/apply! dp/rules %) steps)))
+(doseq [{:keys [path action bytes why error]} done]
+  (println (str (if dry? "would " "") (name action) " " path " (" (gbs bytes) "): " why
+                (when error (str " FAILED: " error)))))
+;; du counts bytes before btrfs's zstd compression, so the disk gains less
+;; (about a fifth, for Zig caches); df shows what it did.
+(println (str (if dry? "would free " "freed ")
+              (gbs (reduce + 0 (map :bytes (remove :error done)))) " (before compression) in "
+              (count (remove :error done)) " cache(s)"))
+
+;; Generations: older than a week, but always the newest ten (rollback).
+(def guix (str home "/.config/guix/current/bin/guix"))
+(def per-user (str "/var/guix/profiles/per-user/" (System/getProperty "user.name")))
+(when-not (args "--no-generations")
+  (doseq [profile ["guix-home" "current-guix"]
+          :when (fs/exists? (str per-user "/" profile))]
+    (let [r (apply p/shell {:continue true :dir repo :out :string :err :string}
+                   (concat [guix "repl" "-L" "modules" "--" "desktop/gc-generations.scm" "--keep" "10"]
+                           (when dry? ["--dry-run"])
+                           ["profile" (str per-user "/" profile) "1w"]))]
+      (print (:out r))
+      (when-not (zero? (:exit r))
+        (binding [*out* *err*] (println "generations of" profile "failed:" (str/trim (:err r))))))))
+
+(when (some :error done) (System/exit 1))

@@ -28,6 +28,13 @@
 
 (defn session-log [dir] (let [f (str dir "/state/segel/session.log")] (if (fs/exists? f) (slurp f) "")))
 (defn cores [dir] (map str (fs/glob (str dir "/state/segel") "core-*")))
+;; Whether the kernel pipes cores to the system's handler (T458), which keeps
+;; them in /var/lib/cores; else they land in the working directory.
+(def piped? (str/starts-with? (str/trim (slurp "/proc/sys/kernel/core_pattern")) "|"))
+(defn core-kept? [dir log]
+  (if piped?
+    (boolean (re-find #"core saved: /var/lib/cores/core\." log))
+    (and (= 1 (count (cores dir))) (not (fs/exists? (str dir "/core"))))))
 
 (defn children [pid]
   (remove str/blank? (str/split-lines (:out (p/sh "pgrep" "-P" (str pid))))))
@@ -65,8 +72,8 @@
         (let [r @w log (session-log dir)]
           (check "an aborted segel: the wrapper exits 134" (= 134 (:exit r)) (:err r))
           (check "session.log names SIGABRT and the core" (str/includes? log "killed by SIGABRT, core dumped") log)
-          (check "the core moves to the state directory" (and (= 1 (count (cores dir))) (not (fs/exists? (str dir "/core"))))
-                 (pr-str (cores dir)))))
+          (check (if piped? "session.log names the handler's core" "the core moves to the state directory")
+                 (core-kept? dir log) (pr-str (cores dir)))))
       ;; segel restart: status 75 starts the newest segel, which says why.
       (let [old (stand-in "old" "exit 75")
             new (stand-in "new" "exit 0")
@@ -170,7 +177,7 @@
             (let [r (deref w 30000 nil) log (session-log dir)]
               (check "an aborted segel: the wrapper exits 134" (= 134 (:exit r)) (pr-str (:exit r)))
               (check "session.log names SIGABRT" (str/includes? log "killed by SIGABRT, core dumped") log)
-              (check "segel's core is kept" (= 1 (count (cores dir))) (pr-str (cores dir)))))
+              (check "segel's core is kept" (core-kept? dir log) (pr-str (cores dir)))))
           (finally
             (when (p/alive? w) (p/destroy-tree w))
             (p/destroy bus))))

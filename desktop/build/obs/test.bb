@@ -270,6 +270,17 @@
            (str/includes? (:text (first alerts)) "5 abnormal exits in 10 minutes (SIGABRT)")
            (str/includes? (:text (second alerts)) "herd start view")
            (empty? (alert/crash-alerts loop5 0 (+ t0 3600000))) "an hour later the loop is old"))]
+   ["disk headroom: quiet above 15 GB and 15%, a normal warning below either, critical below 5 GB or 5%"
+    (let [gb 1000000000
+          d (fn [free total] (alert/disk-alerts {:path "/" :free (* free gb) :total (* total gb)}))
+          [low] (d 14 108) [pct] (d 15.5 108) [crit] (d 4 108)]
+      (and (empty? (d 18 108)) (empty? (alert/disk-alerts {:path "/" :free nil :total 1}))
+           (= [:disk "/" :low] (:key low)) (= :normal (:urgency low))
+           (= "/ is low on space: 14.0 GB free" (:title low))
+           (str/includes? (:text low) "13% of 108 GB free")
+           (= [:disk "/" :low] (:key pct)) "16 GB of 108 is under 15%"
+           (= [:disk "/" :critical] (:key crit)) (= :critical (:urgency crit))
+           (= [:disk "/" :critical] (:key (first (d 20 1000)))) "20 GB of 1 TB is 2%"))]
    ["an alert goes out at most once per interval per key, and is logged"
     (binding [span/*dir* (str tmp "/alerts")]
       (let [sent (atom [])

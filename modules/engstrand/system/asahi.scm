@@ -9,6 +9,7 @@
   #:use-module (engstrand system builder-keys)
   #:use-module (engstrand system greeter)
   #:use-module (gnu)
+  #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages gnome)
   #:use-module (gnu packages guile)
@@ -20,6 +21,7 @@
   #:use-module (gnu services dbus)
   #:use-module (gnu services desktop)
   #:use-module (gnu services linux)
+  #:use-module (gnu services mcron)
   #:use-module (gnu services networking)
   #:use-module (gnu services sound)
   #:use-module (gnu services ssh)
@@ -117,6 +119,64 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
     #~(let ((log #$%earlyoom-kills-log))
         (close-port (open-file log "a"))
         (chmod log #o644))))
+
+;; Disk headroom (T458).  Hourly, like guix-builder's job (system/builder.scm)
+;; but at 25G: guix gc does nothing while 25G is free, and otherwise deletes
+;; dead store items until it is.  It frees what old generations no longer hold:
+;; disk-prune (features/disk.scm) drops Home and Guix generations older than
+;; a week but the newest ten, and make gc the system's, since that rewrites the
+;; boot menu.  obs alert warns below 15G or 15% free.
+(define %store-gc-jobs
+  (list #~(job "23 * * * *" "guix gc --free-space=25G")))
+
+;; Core dumps go through this handler, never to the crashing program's working
+;; directory (T458: a 6.9G vela core sat in ~/guix).  The kernel pipes every
+;; dump here whatever the core limit, so it honors the soft limit itself (%c;
+;; 0 by default, raised only in segel's session by segel-session.scm), keeps
+;; the newest five in /var/lib/cores, writes nothing while / has under 20G
+;; free, and stops at 8G, sparse, owned by the crashing user.
+(define %core-dir "/var/lib/cores")
+
+(define %core-handler
+  (computed-file "core-handler"
+    #~(begin
+        (call-with-output-file #$output
+          (lambda (port)
+            (format port "#!~a
+# core-handler PID UID SOFT-LIMIT TIME COMM, from kernel.core_pattern
+PATH=~a/bin
+[ \"$3\" = 0 ] && exit 0
+dir=~a
+mkdir -p \"$dir\" && chmod 755 \"$dir\"
+n=0
+for old in $(ls -1t \"$dir\"/core.* 2>/dev/null); do
+  n=$((n + 1)); [ \"$n\" -ge 5 ] && rm -f -- \"$old\"
+done
+avail=$(df --output=avail -B1 \"$dir\" | tail -n 1)
+if [ \"$avail\" -lt 20000000000 ]; then
+  log=\"$dir\"/dropped.log
+  echo \"$(date -Is) dropped core of pid $1 ($5): $avail bytes free\" >> \"$log\"
+  tail -n 100 \"$log\" > \"$log.new\" && mv \"$log.new\" \"$log\"
+  exit 0
+fi
+f=\"$dir/core.${5//[^[:alnum:]._-]/_}.$1.$4\"
+umask 077
+dd of=\"$f\" bs=1M count=8192 iflag=fullblock conv=sparse status=none
+chown \"$2\" \"$f\"
+"
+                    #$(file-append bash-minimal "/bin/bash")
+                    #$coreutils
+                    #$%core-dir)))
+        (chmod #$output #o555))))
+
+(define %core-pattern-activation
+  (simple-service 'familiar-core-pattern activation-service-type
+    #~(begin
+        (mkdir-p #$%core-dir)
+        (chmod #$%core-dir #o755)
+        (call-with-output-file "/proc/sys/kernel/core_pattern"
+          (lambda (port)
+            (display (string-append "|" #$%core-handler " %P %u %c %t %e") port))))))
 
 ;; Root work for the desktop, from the store (T322): oom_score_adj -500 for
 ;; the varv super controller and Router, the heavy-job slot's memory cap
@@ -221,6 +281,8 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
       (list %udev-backlight-service
             %offload-key-activation
             %earlyoom-kills-log-activation
+            %core-pattern-activation
+            (simple-service 'familiar-store-gc mcron-service-type %store-gc-jobs)
             %root-helper-service
             %firewall-service
             %vkms-seat-service

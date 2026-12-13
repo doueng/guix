@@ -15,6 +15,13 @@
    ;; A dry run resolves the bootloader from desktop/system.scm and builds the boot menu (T367).
    :paths ["desktop/gc-generations.scm" "desktop/system.scm" "modules/engstrand/system/**" "Makefile"]
    :checks ["make gc DRY=1"]}
+  {:name "disk-prune"
+   ;; The daily cache and generation pruning (T458); make gc DRY=1 covers the generations script.
+   :paths ["desktop/bin/disk-prune" "desktop/lib/disk_prune.clj" "desktop/build/disk-prune/**"
+           "modules/engstrand/features/disk.scm" "modules/engstrand/system/asahi.scm"]
+   :checks ["make lint" "snabb desktop/build/disk-prune/test.bb"]
+   ;; Builds the system's core handler and runs it as the kernel would.
+   :slow ["snabb desktop/build/disk-prune/core-handler-test.bb"]}
   {:name "segel session"
    ;; segel's login session records how segel ended, its stderr and its core (T311).
    :paths ["desktop/build/segel/*" "modules/engstrand/packages/segel.scm"]

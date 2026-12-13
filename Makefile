@@ -6,6 +6,7 @@ MODULES ?= modules
 RECONFIGURE_FLAGS ?= --no-kexec
 
 GC_AGE ?= 2w
+GC_KEEP ?= 10
 
 GUIX := $(HOME)/.config/guix/current/bin/guix
 BB := $(HOME)/.guix-home/profile/bin/snabb
@@ -35,7 +36,7 @@ help:
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists, NOCACHE=1 ignores stamps'
 	@echo 'verify        test, plus the slow and live checks of the same rules'
 	@echo 'pull          update the user Guix profile from $(CHANNELS)'
-	@echo 'gc            delete generations older than $(GC_AGE), rewrite the boot menu, then collect garbage; DRY=1 shows what it would delete and builds the menu, without sudo'
+	@echo 'gc            delete generations older than $(GC_AGE) but the $(GC_KEEP) newest, rewrite the boot menu, then collect garbage; DRY=1 shows what it would delete and builds the menu, without sudo'
 	@echo 'prebuild      push @ to the builder and build system, Home and pull there'
 	@echo 'builder       the Hetzner builder: ACTION=check (default: reachable, last prebuild, nothing to build here), deploy, or create (spends money)'
 
@@ -144,7 +145,7 @@ queue:
 
 # Not guix system delete-generations: it can't find our bootloader to rewrite
 # the boot menu (T367); see desktop/gc-generations.scm.
-GC_GENERATIONS = "$(GUIX)" repl -L "$(MODULES)" -- desktop/gc-generations.scm $(if $(DRY),--dry-run)
+GC_GENERATIONS = "$(GUIX)" repl -L "$(MODULES)" -- desktop/gc-generations.scm --keep $(GC_KEEP) $(if $(DRY),--dry-run)
 PER_USER := /var/guix/profiles/per-user/$(USER)
 
 gc:

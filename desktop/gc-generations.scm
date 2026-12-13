@@ -1,7 +1,10 @@
 ;; make gc (T367): delete profile generations older than a duration.
 ;;
-;;   guix repl -L modules -- desktop/gc-generations.scm [--dry-run] system PATTERN
-;;   guix repl -L modules -- desktop/gc-generations.scm [--dry-run] profile PROFILE PATTERN
+;;   guix repl -L modules -- desktop/gc-generations.scm [--keep N] [--dry-run] system PATTERN
+;;   guix repl -L modules -- desktop/gc-generations.scm [--keep N] [--dry-run] profile PROFILE PATTERN
+;;
+;; --keep N spares the N newest generations however old they are, so a rollback
+;; survives a quiet month (T458: make gc's GC_KEEP, and disk-prune's ten).
 ;;
 ;; `system` replaces `guix system delete-generations`. That command deletes the
 ;; generations and then rewrites the boot menu with a bootloader it looks up by
@@ -36,10 +39,18 @@
   ;; As guix system defines it, without exporting it.
   (string-append %state-directory "/profiles/system"))
 
+(define %keep
+  ;; --keep N: how many of the newest generations to spare whatever their age.
+  0)
+
 (define (old-generations profile pattern)
-  "The generations of PROFILE that PATTERN matches, without the current one."
-  (delv (generation-number profile)
-        (or (matching-generations pattern profile #:duration-relation >) '())))
+  "The generations of PROFILE that PATTERN matches, without the current one or
+the %keep newest."
+  (let* ((numbers (sort (generation-numbers profile) >))
+         (spared (cons (generation-number profile)
+                       (list-head numbers (min %keep (length numbers))))))
+    (remove (lambda (n) (memv n spared))
+            (or (matching-generations pattern profile #:duration-relation >) '()))))
 
 (define (report dry? what numbers)
   (format #t "~a~a: ~a~%" (if dry? "would delete " "deleting ") what
@@ -118,11 +129,17 @@ the generations KEPT as old entries."
       (with-store store
         (delete-generations store profile doomed)))))
 
-(with-error-handling
-  (match (cdr (command-line))
+(define (run args)
+  (match args
+    (("--keep" n . rest)
+     (set! %keep (string->number n))
+     (run rest))
     (("--dry-run" . rest)
      (match rest
        (("system" pattern) (delete-system-generations #t pattern))
        (("profile" profile pattern) (delete-profile-generations #t profile pattern))))
     (("system" pattern) (delete-system-generations #f pattern))
     (("profile" profile pattern) (delete-profile-generations #f profile pattern))))
+
+(with-error-handling
+  (run (cdr (command-line))))
