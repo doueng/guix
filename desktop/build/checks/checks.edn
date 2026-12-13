@@ -326,12 +326,12 @@
    :slow ["snabb desktop/build/keybindings/chrome-launch-e2e.bb"
           "snabb desktop/build/keybindings/chrome-video-e2e.bb"]}
   ;; Hardware video decode on the AVD (T460): the VA-API driver package, its
-  ;; flatpak wiring and the extension that keeps YouTube off AV1.
+  ;; flatpak wiring and the extension that keeps every site off AV1.
   {:name "avd video decode"
    :paths ["modules/engstrand/asahi/video.scm" "modules/engstrand/features/video.scm"
-           "desktop/build/chrome/youtube-no-av1/**"]
-   :checks ["node desktop/build/chrome/youtube-no-av1/test.mjs"]
-   :slow ["node desktop/build/chrome/youtube-no-av1/test.mjs --e2e"
+           "desktop/build/chrome/no-av1/**"]
+   :checks ["node desktop/build/chrome/no-av1/test.mjs"]
+   :slow ["node desktop/build/chrome/no-av1/test.mjs --e2e"
           "snabb desktop/build/keybindings/chrome-video-e2e.bb"]}
   ;; AV1 on the M1 (T479): the driver package now builds m1-av1 (its own
   ;; ./check.sh runs the conformance suite); its build runs the driver's

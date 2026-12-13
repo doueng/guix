@@ -8,8 +8,8 @@
 ;; 2. Chrome's chrome.management (asked in the helper's service worker) lists
 ;;    each one enabled, under the id its manifest key gives.
 ;; 3. A second chrome-unified hands off, and the pipe still answers.
-;; 4. ext-reload youtube-no-av1 --no-build reloads it through this test's hub,
-;;    and ext-reload load youtube-no-av1 loads it again over the pipe, no click.
+;; 4. ext-reload no-av1 --no-build reloads it through this test's hub,
+;;    and ext-reload load no-av1 loads it again over the pipe, no click.
 ;;
 ;; The extensions are copied under ~/.var/app/com.google.Chrome, which the sandbox
 ;; sees, and the helper talks to this test's hub on its own port, never to yours.
@@ -160,11 +160,11 @@
     (check "the pipe still answers after the hand-off" (some? (call "Browser.getVersion" {} :timeout-ms 5000))))
   (check "the helper reaches this test's hub"
          (wait-for #(str/includes? (str (:body (try (http/get (str "http://127.0.0.1:" port "/status") {:headers {"x-ext-reload" "1"}}) (catch Exception _ nil)))) "\"helpers\":1") 30000))
-  (let [r (run (str bin "/ext-reload") "youtube-no-av1" "--no-build")]
-    (check "ext-reload youtube-no-av1 reloads it" (and (zero? (:exit r)) (str/includes? (:out r) "reloaded YouTube without AV1")) (str (:out r) (:err r))))
-  (let [r (run (str bin "/ext-reload") "load" "youtube-no-av1" "--no-build")]
-    (check "ext-reload load youtube-no-av1 loads it over the pipe, no click"
-           (and (zero? (:exit r)) (str/includes? (:out r) "Chrome loaded YouTube without AV1")) (str (:out r) (:err r))))
+  (let [r (run (str bin "/ext-reload") "no-av1" "--no-build")]
+    (check "ext-reload no-av1 reloads it" (and (zero? (:exit r)) (str/includes? (:out r) "reloaded No AV1")) (str (:out r) (:err r))))
+  (let [r (run (str bin "/ext-reload") "load" "no-av1" "--no-build")]
+    (check "ext-reload load no-av1 loads it over the pipe, no click"
+           (and (zero? (:exit r)) (str/includes? (:out r) "Chrome loaded No AV1")) (str (:out r) (:err r))))
   (finally
     (p/destroy-tree hub)
     (let [pids (chrome-pids)]

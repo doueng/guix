@@ -44,7 +44,7 @@ Selected FFmpegVideoDecoder for video decoding</pre>
 <h2>What changed</h2>
 <ul>
 <li><b>modules/engstrand/asahi/video.scm</b>, libva-v4l2-request-avd: exports <code>__vaDriverInit_1_0</code> too, and reports H.264 on the AVD up to 2560 pixels a side (see Stability below).</li>
-<li><b>desktop/build/chrome/youtube-no-av1/</b>: a 30-line extension that tells youtube.com and youtube-nocookie.com that Chrome cannot play AV1 (in <code>MediaSource.isTypeSupported</code>, <code>canPlayType</code> and <code>mediaCapabilities.decodingInfo</code>). The M1 has no AV1 decoder, and without this YouTube served AV1 even at 1080p in a 4K window, which Chrome decodes on the CPU with dav1d. Other sites still see AV1. Chrome has no switch to turn dav1d off, and branded Chrome ignores <code>--load-extension</code>, so it is loaded once by hand.</li>
+<li><b>desktop/build/chrome/no-av1/</b> (youtube-no-av1 until T478): an extension that tells every site that Chrome cannot play AV1 (in <code>MediaSource.isTypeSupported</code>, <code>canPlayType</code>, <code>mediaCapabilities.decodingInfo</code>, WebCodecs' <code>isConfigSupported</code> and the codec lists DRM players pass to <code>requestMediaKeySystemAccess</code>). The M1 has no AV1 decoder, and without this YouTube served AV1 even at 1080p in a 4K window, which Chrome decodes on the CPU with dav1d. Twitch, Vimeo and Netflix pick codecs the same way. Chrome has no switch to turn dav1d off. <code>exclude_matches</code> in its manifest is the per-site allowlist, empty today.</li>
 <li><b>desktop/build/keybindings/chrome-video-e2e.bb</b> also checks the decoder Chrome's media pipeline picked (DevTools Media domain, what chrome://media-internals shows as kVideoDecoderName). The old checks passed while Chrome decoded in software.</li>
 <li>checks.edn rule <i>avd video decode</i>; the extension's e2e joins chrome-guard's suites; the comments that said decode was opt-in now say it is on.</li>
 </ul>
@@ -56,7 +56,7 @@ Selected FFmpegVideoDecoder for video decoding</pre>
 <tr><td>media-internals, local clips</td><td>kVideoDecoderName = <b>VaapiVideoDecoder</b>, kIsPlatformVideoDecoder = true, for H.264 1080p and 1440p, VP9 1080p and 4K, HEVC 1080p. The driver logs <code>decoding h264 via /dev/video0 [avd]</code></td></tr>
 <tr><td>H.264 4K, after the cap</td><td>FFmpegVideoDecoder (software), plays</td></tr>
 <tr><td>YouTube, Big Buck Bunny 4K60 in a 3840x2160 window</td><td>without the extension: av1, <b>Dav1dVideoDecoder</b>; with it: vp9 1080p, <b>VaapiVideoDecoder</b></td></tr>
-<tr><td>extension tests</td><td><code>node test.mjs</code> (unit) and <code>--e2e</code> (headless flatpak Chrome, youtube.com served from Fetch): AV1 refused, VP9 and H.264 kept, other sites unchanged</td></tr>
+<tr><td>extension tests</td><td><code>node test.mjs</code> (unit) and <code>--e2e</code> (headless flatpak Chrome, youtube.com, twitch.tv, vimeo.com and netflix.com served from Fetch): AV1 refused, VP9 and H.264 kept, and a data: page without the shim still reports AV1</td></tr>
 <tr><td>make lint</td><td>passes</td></tr></table>
 
 <h2>CPU and power</h2>
@@ -83,7 +83,7 @@ Selected FFmpegVideoDecoder for video decoding</pre>
 <ol>
 <li><code>make home</code> (no sudo). It builds the driver and points Chrome's flatpak override at it. No <code>make switch</code> and no reboot: the kernel, DTBs and firmware are unchanged. <b>Today make home stops first</b> with “channels.scm differs from the pulled Guix”, and <code>make pull</code> refuses because it would be a downgrade. Your pulled Guix (e68ce1b) is newer than master's channels.scm pin (704ad8c), and that is not from this change. Bump the pin in channels.scm to e68ce1b, or run make pull with --allow-downgrades, then run make home.</li>
 <li>Quit Chrome completely and start it again.</li>
-<li>Nothing to load by hand: chrome-unified loads youtube-no-av1 into each Chrome it starts, with every extension in desktop/build/chrome/extensions.edn (T471). The restart in step 2 is all it needs; <code>ext-reload list</code> shows it loaded.</li>
+<li>Nothing to load by hand: chrome-unified loads no-av1 into each Chrome it starts, with every extension in desktop/build/chrome/extensions.edn (T471). The restart in step 2 is all it needs; <code>ext-reload list</code> shows it loaded.</li>
 <li>Check: chrome://gpu reads Video Decode: Hardware accelerated. On a YouTube video, Stats for nerds shows <code>vp09</code>, and chrome://media-internals names VaapiVideoDecoder. To opt out, use <code>CHROME_NO_HWDEC=1 chrome-unified</code>, or turn the extension off.</li>
 </ol>
 <p>Overlap: T458 (disk headroom) and T453 (obs labels and audit) touch nothing here. obs already records system and heatpipe power each minute, which is what a quiet before-and-after needs.</p>

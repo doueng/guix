@@ -3,4 +3,4 @@
 ;; chrome-unified loads every one into Chrome at launch, and ext-reload NAME rebuilds and reloads it.
 {"cookie-autoaccept" {:dir "cookie-autoaccept" :build ["snabb" "build"]}
  "vimium-cljs"       {:dir "vimium-cljs" :build ["snabb" "build"]}
- "youtube-no-av1"    {:dir "youtube-no-av1" :ext "."}}
+ "no-av1"            {:dir "no-av1" :ext "."}}
