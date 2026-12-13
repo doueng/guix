@@ -106,26 +106,7 @@
     (is (= #{"b" "b2"} (m/pair-blocks v "b") (m/pair-blocks v "b2")) "either closes both")
     (is (= #{"c"} (m/pair-blocks v "c")))))
 
-(deftest switching-tabs-swaps-the-splits-and-focuses
-  (let [p1 (place/placement view wins "b")
-        p2 (place/placement (assoc view :active "w1") wins "a")
-        ss (place/steps p1 p2 3)]
-    (is (some #{["window.move" {:workspace place/hidden :follow false :window "address:0xb2"}]} ss))
-    (is (some #{["window.move" {:workspace "3" :follow false :window "address:0xa2"}]} ss))
-    (is (= ["focus" {:window "address:0xa"}] (last ss)))
-    (is (= 1 (count (filter #(= "focus" (first %)) ss))) "the shown tab is the focused pane: one focus")))
-
-(deftest the-first-placement-builds-the-group
-  (let [ss (place/steps nil (place/placement view wins "b") 1)
-        joins (filter #(= :join (first %)) ss)]
-    (is (= [[:join "0xa" nil] [:join "0xb" "0xa"] [:join "0xc" "0xa"]] joins)
-        "the first tab's window founds the group; join! puts the rest in it")))
-
-(deftest nothing-changes-nothing-is-sent
-  (let [pl (place/placement view wins "b")]
-    (is (empty? (place/steps pl pl 1)))))
-
-(deftest a-fake-window-manager-records-the-steps
+(deftest a-fake-window-manager-records-the-actions
   (let [wm {:kind :fake :log (atom []) :home 2}
         placed (place/arrange wm view wins "b" nil)]
     (is (= placed (place/placement view wins "b")))
@@ -136,17 +117,17 @@
 
 ;; ---- where the windows come back (W377) ----
 
-(defn- moves [log] (filter #(and (= "window.move" (first %)) (not= place/hidden (get-in % [1 :workspace]))) log))
-(defn- focuses [log] (filter #(= "focus" (first %)) log))
+(defn- moves [log] (filter #(= :move (first %)) log))
+(defn- focuses [log] (filter #(= :focus (first %)) log))
 
 (deftest a-restart-puts-new-windows-on-the-remembered-workspace
   ;; The hub starts again: every window is new and mapped on workspace 1,
   ;; where the person is; Rex was on 2.
   (let [wm {:kind :fake :log (atom []) :workspaces (atom (zipmap (vals wins) (repeat "1"))) :focused "0xchrome"}
         placed (place/arrange wm view wins "b" nil {:remembered "2"})]
-    (is (= #{"0xa" "0xb" "0xc" "0xb2"} (set (map #(subs (get-in % [1 :window]) 8) (moves @(:log wm)))))
+    (is (= #{"0xa" "0xb" "0xc" "0xb2"} (set (map second (moves @(:log wm)))))
         "each shown window goes to workspace 2")
-    (is (every? #(= {:workspace "2" :follow false} (dissoc (second %) :window)) (moves @(:log wm))) "without following")
+    (is (every? #(= "2" (nth % 2)) (moves @(:log wm))) "all moved to workspace 2")
     (is (empty? (focuses @(:log wm))) "Chrome keeps the focus")
     (is (= "1" (:home (meta placed))) "home reads the windows' workspace as they were when asked")))
 
@@ -155,7 +136,7 @@
   (let [p1 (place/placement view (dissoc wins "b2") "b")
         wm {:kind :fake :log (atom []) :workspaces (atom (assoc (zipmap (vals wins) (repeat "3")) "0xb2" "1"))}]
     (place/arrange wm view wins "b2" p1 {:remembered "2"})
-    (is (= [["window.move" {:workspace "3" :follow false :window "address:0xb2"}]] (moves @(:log wm)))
+    (is (= [[:move "0xb2" "3"]] (moves @(:log wm)))
         "the session's own workspace wins over the remembered one")
     (is (seq (focuses @(:log wm))) "Rex had the focus (no :focused), so the split takes it")))
 
@@ -169,56 +150,14 @@
     (is (seq (focuses @(:log here))))
     (reset! (:log away) [])
     (place/arrange away view wins "b" p1 {:raise? true})
-    (is (= [["focus" {:window "address:0xb"}]] (focuses @(:log away))) "BRYGGA_FOCUS: one focus, even from elsewhere")))
-
-(deftest windows-already-grouped-stay-put-after-a-hub-reload
-  ;; M-x Client: reload: the new hub knows no placement, but the tabs are
-  ;; still one group. Hiding one would move the whole group (T277).
-  (let [log (atom [])
-        group ["0xa" "0xb" "0xc"]]
-    (with-redefs [place/workspaces (constantly (zipmap (vals wins) (repeat "2")))
-                  place/grouping (constantly (zipmap group (repeat group)))
-                  place/run-steps! (fn [_ ss] (swap! log into ss) #{})]
-      (with-redefs [place/focused-window (constantly "0xchrome")]
-        (let [pl (place/arrange {:kind :fake :log (atom [])} view wins "b" nil)]
-          (is (= group (:group pl)))
-          (is (empty? (filter #(or (= :join (first %))
-                                   (and (= place/hidden (get-in % [1 :workspace]))
-                                        (some #{(get-in % [1 :window])} (map (fn [w] (str "address:" w)) group))))
-                               @log))
-              "no join, and no group member goes to hide")))
-      (reset! log [])
-      (with-redefs [place/focused-window (constantly "0xa")]
-        (place/arrange {:kind :fake :log (atom [])} view wins "b" nil)
-        (is (empty? (filter #(= :join (first %)) @log)) "with Rex focused neither")))))
-
-(deftest a-split-in-the-group-leaves-it
-  ;; A window that opens beside the focused tab can land in its tab bar; the
-  ;; active tab's split tiles beside it instead.
-  (let [log (atom [])
-        group ["0xa" "0xb" "0xb2" "0xc"]
-        prev (place/placement view (dissoc wins "b2") "b")]
-    (with-redefs [place/workspaces (constantly (zipmap (vals wins) (repeat "2")))
-                  place/grouping (constantly (zipmap group (repeat group)))
-                  place/focused-window (constantly "0xb")
-                  place/run-steps! (fn [_ ss] (swap! log into ss) #{})]
-      (place/arrange {:kind :fake :log (atom [])} view wins "b2" prev)
-      (is (= ["window.move" {:out_of_group true :window "address:0xb2"}] (first @log)))
-      (is (empty? (filter #(= :join (first %)) @log))))))
+    (is (= [[:focus "0xb"]] (focuses @(:log away))) "BRYGGA_FOCUS: one focus, even from elsewhere")))
 
 (deftest no-focus-on-rexs-workspace-counts-as-rexs
   ;; A project switch can close the focused window, leaving none focused.
   (is (place/focused-ours? {:kind :fake :focused nil :shown "2" :workspaces (atom {"0xa" "2"})} ["0xa"]))
   (is (not (place/focused-ours? {:kind :fake :focused nil :shown "3" :workspaces (atom {"0xa" "2"})} ["0xa"]))
-      "on another workspace with nothing focused, a join would pull the person over")
+      "on another workspace with nothing focused, a focus would pull the person over")
   (is (not (place/focused-ours? {:kind :fake :focused "0xchrome" :shown "2" :workspaces (atom {"0xa" "2"})} ["0xa"]))))
-
-(deftest a-refused-join-is-tried-again
-  (with-redefs [place/workspaces (constantly {})
-                place/run-steps! (fn [_ _] #{"0xc"})]
-    (let [pl (place/arrange {:kind :fake :log (atom [])} view wins "b" nil)]
-      (is (= ["0xa" "0xb"] (:group pl)) "0xc stays out of the plan's group")
-      (is (:retry (meta pl)) "and the hub is asked to place again"))))
 
 (deftest the-workspace-is-remembered-per-hub
   (let [dir (str (fs/create-temp-dir))]
@@ -299,7 +238,7 @@
             calls (keep #(when (= :rex (first %)) [(nth % 2) (nth % 3)]) outs)]
         (is (= [["session.focus_window" {:session_id "s" :window_id "w1"}]
                 ["session.close_window" {:session_id "s" :window_id "w2"}]] calls))
-        (is (= #{"b" "b2"} (:closed m2)))
+        (is (= {"b" :closed "b2" :closed} (:blocks m2)))
         (is (not-any? #(= "data.connect" (nth % 2 nil)) outs))
         (is (= #{"a"} (set (keys (:streams m2)))) "the tab's other window goes too")))
     (testing "an editor in the tab: Tabs: close asks, and the window opens again meanwhile"
@@ -309,7 +248,7 @@
         (is (= "tab/close" (:command inv)))
         (is (= "w2" (get-in inv [:ctx :window-id])))
         (is (= ["nvim"] (get-in inv [:ctx :window-live])))
-        (is (empty? (:closed m2)))
+        (is (empty? (:blocks m2)))
         (is (some #(and (= "data.connect" (nth % 2 nil)) (= "b" (get-in % [3 :block_id]))) outs))))))
 
 ;; ---- what the panes cannot show ----

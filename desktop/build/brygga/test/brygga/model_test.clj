@@ -113,11 +113,13 @@
         (is (= "session.list" (nth (first outs) 2)))
         (is (= ["session.attach" "session:p"] ((juxt #(nth % 2) #(:session_id (nth % 3))) (first outs2))))))))
 
-(deftest a-pane-exit-records-its-status
+(deftest a-pane-exit-schedules-closing
   (let [model (-> (with-startup)
                   (assoc-in [:servers 0 :view] {:session "session:p" :label "" :revision 0 :active "w1"
-                                                :windows [{:id "w1" :focused "block:a" :layout {:block {:id "block:a"}}}]}))]
-    (is (= 3 (get-in (first (m/child-exited model "block:a" 3)) [:panes "block:a" :exited])))))
+                                                :windows [{:id "w1" :focused "block:a" :layout {:block {:id "block:a"}}}]}))
+        [m1 outs] (m/child-exited model "block:a" 3)]
+    (is (= :closing (get-in m1 [:blocks "block:a"])))
+    (is (= [[:after m/close-exited-ms [:close-exited 0 "block:a"]]] outs))))
 
 (deftest a-perform-request-is-answered-under-its-call-id
   (let [[_ outs] (m/rex-event (m/new-model [{:label "t"}]) 0 {:type "client_perform_requested" :payload {:call_id "7" :action "mx.nothing"}})
@@ -267,7 +269,7 @@
                (assoc-in [:servers 0 :view] v)
                (assoc :streams {"b1" :open "b2" :open}))
         [m outs] (m/apply-effect m0 [:rex/call "block.close" {:session_id "s" :block_id "b2"}])]
-    (is (= #{"b2"} (:closed m)))
+    (is (= :closed (get-in m [:blocks "b2"])))
     (is (= [:close 0 #{"b2"}] (last (first outs))) "the close is tagged with what it ends")
     (is (= ["b1"] (m/streamed m (m/view m))))
     (let [[m2 outs2] (m/stream-closed m "b2")]
@@ -276,10 +278,10 @@
           "a late error about it is no news")
       (is (= "" (:echo (first (m/child-exited m2 "b2" -1)))) "nor its program's end by Rex's signal"))
     (testing "a view without it forgets it"
-      (is (empty? (:closed (first (m/set-view m 0 (assoc v :revision 2 :windows [{:id "w1" :blocks ["b1"] :tiles [{:block "b1"}] :focused "b1"}])))))))
+      (is (empty? (:blocks (first (m/set-view m 0 (assoc v :revision 2 :windows [{:id "w1" :blocks ["b1"] :tiles [{:block "b1"}] :focused "b1"}])))))))
     (testing "a close Rex refuses shows the pane again"
       (let [[m3 outs3] (m/rex-response (first (m/stream-closed m "b2")) [:close 0 #{"b2"}] {:error "nope (bad_request)"})]
-        (is (empty? (:closed m3)))
+        (is (empty? (:blocks m3)))
         (is (= "nope (bad_request)" (:echo m3)))
         (is (some #(= "data.connect" (nth % 2 nil)) outs3))))))
 

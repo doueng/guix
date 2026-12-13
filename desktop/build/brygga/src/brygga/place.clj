@@ -1,5 +1,5 @@
 (ns brygga.place
-  "Where the windows mode's pane windows go (brygga.windows): the compositor
+  "Where the windows hub's pane windows go (brygga.windows): the compositor
   does the layout, this only tells it the Rex session's shape.
 
   - Tabs are one tab bar: the first pane of each Rex tab is in it, on the
@@ -17,19 +17,16 @@
     from the window the person is in. The hub moves focus only while one of
     its windows has it, or once when asked to (BRYGGA_FOCUS=1).
 
-  placement is the plan, pure; arrange diffs it against the last one and
-  dispatches only the change. A window manager is a map: {:kind :segel}, which
-  places the session itself from one declarative call (arrange-segel), {:kind
-  :sway} (the hidden test display and the fallback session: focus and
-  workspaces) or {:kind :fake} (tests: dispatches are recorded in :log)."
+  placement is the plan, pure; arrange sends it to the window manager:
+  {:kind :segel} reconciles the session in one declarative call (arrange-segel),
+  {:kind :sway} (the hidden test display and fallback session) handles
+  workspace moves and focus, and {:kind :fake} (tests) records actions in :log."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [brygga.model :refer [pair-label]]))
-
-(def hidden "special:brygga")
 
 (defn detect
   "The window manager this process runs under, or nil. BRYGGA_WM=none
@@ -38,7 +35,7 @@
   (let [want (System/getenv "BRYGGA_WM")]
     (cond (= "none" want) nil
           (or (= "segel" want) (and (nil? want) (not-empty (System/getenv "SEGEL_SOCKET")))) {:kind :segel}
-          (or (= "sway" want) (and (nil? want) (System/getenv "SWAYSOCK"))) {:kind :sway}
+          (or (= "sway" want) (and (nil? want) (not-empty (System/getenv "SWAYSOCK")))) {:kind :sway}
           :else nil)))
 
 ;; ---- the plan ----
@@ -81,33 +78,6 @@
              :tab-layouts tab-layouts}
       below (assoc :below below))))
 
-(defn- addr [w] (str "address:" w))
-
-(defn steps
-  "The dispatches from placement PREV to NEXT, as [path args] pairs: windows
-  to hide or show, the group to fix, the active tab and the focus. HOME is the
-  session's workspace."
-  [prev next home]
-  (let [shown (fn [pl] (into (set (:group pl)) (:tiled pl)))
-        to-hide (remove (:hidden prev #{}) (:hidden next))
-        to-show (filter (:hidden prev #{}) (shown next))
-        grouped (set (:group prev))
-        joins (remove grouped (:group next))
-        ;; The group's member that founds it, when it has none yet.
-        anchor (or (first (filter grouped (:group next))) (first joins))
-        leaves (filter grouped (concat (:tiled next) (:hidden next)))]
-    (concat
-     ;; Out of the group first: moving a grouped window moves its group.
-     (for [w leaves] ["window.move" {:out_of_group true :window (addr w)}])
-     (for [w to-hide] ["window.move" {:workspace hidden :follow false :window (addr w)}])
-     (when home (for [w to-show] ["window.move" {:workspace (str home) :follow false :window (addr w)}]))
-     ;; The group's first member makes it; each one after joins it (join!).
-     (for [w joins] [:join w (when (not= w anchor) anchor)])
-     (when (and (:active next) (not= (:active next) (:active prev)) (not= (:active next) (:focus next)))
-       [["focus" {:window (addr (:active next))}]])
-     (when (and (:focus next) (or (not= (:focus next) (:focus prev)) (not= (:active next) (:active prev))))
-       [["focus" {:window (addr (:focus next))}]]))))
-
 ;; ---- segel, via its Unix domain control socket ($SEGEL_SOCKET) ----
 
 (defn- segel-socket []
@@ -135,8 +105,7 @@
 (defn- segel-clients []
   (into {} (for [c (json/parse-string (segel-ctl "[:hyprctl \"clients\"]") true)]
              [(:address c) {:class (:class c) :title (:title c) :workspace (get-in c [:workspace :id])
-                            :ws-name (get-in c [:workspace :name])
-                            :grouped (vec (:grouped c))}])))
+                            :ws-name (get-in c [:workspace :name])}])))
 
 ;; ---- sway, for the hidden test display ----
 
@@ -185,8 +154,8 @@
 
 (defn home-workspace
   "The workspace of the session's windows: the one most of WINS are on,
-  leaving out special ones (the hidden tabs'), as a name such as \"2\"; on
-  a tie, that of the earliest. WSM is workspaces' map, read when not given."
+  leaving out special ones, as a name such as \"2\"; on a tie, that of the
+  earliest. WSM is workspaces' map, read when not given."
   ([wm wins] (home-workspace wm wins nil))
   ([wm wins wsm]
    (let [wsm (or wsm (workspaces wm))
@@ -194,16 +163,6 @@
          counts (frequencies names)]
      (or (when (seq names) (reduce (fn [best n] (if (> (counts n) (counts best)) n best)) names))
          (when (= :fake (:kind wm)) (some-> (:home wm) str))))))
-
-(defn grouping
-  "Each window's tab bar, in the compositor's order: {window [member ..]}, only the
-  grouped ones; {} when unknown or under another window manager."
-  [wm]
-  (try (case (:kind wm)
-         :segel (into {} (for [[a c] (segel-clients) :when (seq (:grouped c))] [a (:grouped c)]))
-         :fake (or (some-> (:grouping wm) deref) {})
-         {})
-       (catch Exception _ {})))
 
 (defn focused-window
   "The window that has the focus: an address, a sway con id, or :fake's :focused."
@@ -257,38 +216,13 @@
   (try (case (:kind wm)
          :segel (let [c (some #(when (= w (:address %)) %) (json/parse-string (segel-ctl "[:hyprctl \"clients\"]") true))
                       m (first (json/parse-string (segel-ctl "[:hyprctl \"monitors\"]") true))]
-                 (when (and c m)
-                   (let [[x y] (:at c) [cw ch] (:size c)]
-                     {:x (- x (:x m 0)) :y (- y (:y m 0)) :w cw :h ch :scale (:scale m 1)})))
+                  (when (and c m)
+                    (let [[x y] (:at c) [cw ch] (:size c)]
+                      {:x (- x (:x m 0)) :y (- y (:y m 0)) :w cw :h ch :scale (:scale m 1)})))
          :sway (sway-window-rect w)
          :fake (get (:rects wm) w)
          nil)
        (catch Exception _ nil)))
-
-(defn- run-each!
-  "Run the steps SS one by one, under sway or a fake window manager."
-  [wm ss]
-  (reduce
-   (fn [failed s]
-    (let [ok (case (:kind wm)
-               ;; sway has no groups or special workspaces: only focus and
-               ;; moves between real workspaces.
-               :sway (let [[k {:keys [window workspace]}] s
-                           id (some-> window (subs (count "address:")))]
-                       (cond (= "focus" k) (sway-msg! (str "[con_id=" id "] focus"))
-                             (and (= "window.move" k) workspace (not (special? workspace)))
-                             (sway-msg! (str "[con_id=" id "] move container to workspace " workspace))
-                             :else true))
-               :fake (do (swap! (:log wm) conj s) true)
-               true)]
-      (when-let [log (:log-fn wm)] (log "wm" (pr-str s) (if ok "ok" "refused")))
-      (cond-> failed (and (not ok) (= :join (first s))) (conj (second s)))))
-   #{} ss))
-
-(defn run-steps!
-  "Run the steps SS; returns the windows whose join was refused."
-  [wm ss]
-  (run-each! wm ss))
 
 ;; ---- where the session lives, across restarts ----
 
@@ -322,9 +256,9 @@
           sway-re (str "^" class "$")]
       (case (:kind wm)
         :segel (when-let [ws (parse-long (str home))]
-                (try (segel-ctl (pr-str (list 'segel.main/set-rule!
-                                             {:name "brygga-home" :class re :workspace ws :no-focus true})))
-                     (catch Exception _ nil)))
+                 (try (segel-ctl (pr-str (list 'segel.main/set-rule!
+                                              {:name "brygga-home" :class re :workspace ws :no-focus true})))
+                      (catch Exception _ nil)))
         :sway (do (sway-msg! (str "assign [app_id=\"" sway-re "\"] workspace " home))
                   (sway-msg! (str "no_focus [app_id=\"" sway-re "\"]")))
         :fake (swap! (:log wm) conj [:open-rule home])
@@ -387,6 +321,34 @@
       (with-meta full {:home (str ws) :retry false})
       (with-meta (or prev {}) {:home (str ws) :retry true}))))
 
+(defn- arrange-simple
+  "Move newly shown windows to the session's workspace and update focus under
+  sway (test-display / fallback) or :fake (tests)."
+  [wm full prev wins ours remembered raise?]
+  (let [ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
+        known (into (set (:group prev)) (concat (:tiled prev) (:hidden prev)))
+        shown (vec (concat (:group full) (:tiled full)))
+        wsm (workspaces wm)
+        home (or (home-workspace wm (filter known shown) wsm) remembered (home-workspace wm shown wsm))
+        moves (when home
+                (for [w (remove known shown) :when (not= (str home) (get wsm w))]
+                  [:move w (str home)]))
+        focus-changed? (or raise? (not= (:focus full) (:focus prev)) (not= (:active full) (:active prev)))
+        acts (cond-> (vec moves)
+               (and ours? (:focus full) focus-changed?) (conj [:focus (:focus full)]))]
+    (when-let [log (:log-fn wm)]
+      (when (seq acts) (log "place" (if ours? "with Rex focused" "while away"))))
+    (doseq [[k a b :as act] acts]
+      (try
+        (case (:kind wm)
+          :sway (case k
+                  :move (sway-msg! (str "[con_id=" a "] move container to workspace " b))
+                  :focus (sway-msg! (str "[con_id=" a "] focus")))
+          :fake (swap! (:log wm) conj act)
+          nil)
+        (catch Exception _ nil)))
+    (with-meta full {:home (or (home-workspace wm shown) home) :retry false})))
+
 (defn arrange
   "Place the windows for VIEW, WINS (block to window) and FOCUS, given the
   last placement PREV; returns the new placement, whose metadata's :home is
@@ -403,49 +365,9 @@
   ([wm view wins focus prev {:keys [remembered raise? ours]}]
    (let [full (placement view wins focus)]
      (cond
-       (and (= full prev) (not raise?))
-       prev
-
-       (= :segel (:kind wm))
-       (arrange-segel wm full prev wins ours remembered raise?)
-
-       :else
-       (let [ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
-             ;; Windows in one group with a tab of the plan's are in the
-             ;; group, whatever the last plan says: a hub after M-x Client:
-             ;; reload starts with none. Tabs stay, others leave.
-             actual (grouping wm)
-             together? (fn [w] (some (set (:group full)) (remove #{w} (get actual w))))
-             prev (if-let [more (seq (remove (set (:group prev))
-                                             (filter together? (concat (:group full) (:tiled full) (:hidden full)))))]
-                    (update prev :group #(vec (concat % more)))
-                    prev)
-             grouped (set (:group prev))
-             next full
-             known (into grouped (concat (:tiled prev) (:hidden prev)))
-             shown (vec (concat (:group next) (:tiled next)))
-             wsm (workspaces wm)
-             home (or (home-workspace wm (filter known shown) wsm) remembered (home-workspace wm shown wsm))
-             ss (concat (when home
-                          (for [w (remove known shown) :when (not= home (get wsm w))]
-                            ["window.move" {:workspace (str home) :follow false :window (addr w)}]))
-                        (steps prev next home)
-                        (when (and raise? (:focus next)) [["focus" {:window (addr (:focus next))}]]))
-             ss (cond->> ss (not ours?) (remove #(= "focus" (first %))))
-             joined? (some #(= :join (first %)) ss)
-             ;; A join moves the focus: give it back to Rex's pane.
-             to-focus ["focus" {:window (addr (:focus next))}]
-             ss (cond-> (vec ss)
-                  (and ours? (:focus next) joined? (not= to-focus (peek ss)))
-                  (conj to-focus))
-             _ (when-let [log (:log-fn wm)]
-                 (when (seq ss) (log "place" (if ours? "with Rex focused" "while away"))))
-             failed (try (run-steps! (cond-> wm (not raise?) (assoc :mine (set (concat (vals wins) ours)))) ss)
-                         (catch Exception _ #{}))
-             ;; A refused join stays out of the group, so the next arrange
-             ;; tries it again; :retry asks for one.
-             next (cond-> next (seq failed) (update :group #(filterv (complement failed) %)))]
-         (with-meta next {:home (or (home-workspace wm shown) home) :retry (boolean (seq failed))}))))))
+       (and (= full prev) (not raise?)) prev
+       (= :segel (:kind wm)) (arrange-segel wm full prev wins ours remembered raise?)
+       :else (arrange-simple wm full prev wins ours remembered raise?)))))
 
 (defn events!
   "Call (on-focus window) from a thread whenever the compositor focuses a

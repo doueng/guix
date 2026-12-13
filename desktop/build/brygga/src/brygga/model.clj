@@ -122,7 +122,7 @@
   (merge {:servers (mapv #(assoc % :client-id "" :view nil :sessions []) servers)
           :current 0 :catalogue [] :bindings [] :keymap-layer nil :keymap-actions nil
           :minibuffer nil :echo "" :agents [] :attention []
-          :streams {} :panes {} :engine-up false :hints nil
+          :streams {} :blocks {} :engine-up false :hints nil
           :previous-session nil :revive-pending false :focus-first-pending false
           :next-id 0 :pending {} :invoked {} :last-ctx nil}
          opts))
@@ -391,7 +391,7 @@
   Rex ends a closed pane's stream before the view without it arrives, and a
   stream asked again was refused as not_found (T438)."
   [m v]
-  (remove (set (:closed m)) (remove (set (:checking m)) (view-blocks v))))
+  (remove #(#{:checking :closed} (get-in m [:blocks %])) (view-blocks v)))
 
 (defn refresh-streams
   "Open a stream for each visible pane that has none and close the rest, so a
@@ -469,7 +469,7 @@
                  (if (close-call? m method payload)
                   (let [target (if (:block_id payload) {:block (:block_id payload)} {:window (:window_id payload)})
                          gone (closing-blocks (view m) target)]
-                     [(update m :closed (fnil into #{}) gone)
+                     [(reduce #(assoc-in %1 [:blocks %2] :closed) m gone)
                       (vec (for [[mt p] (close-calls (view m) target)]
                              (rex m mt p (if (#{"block.close" "session.close_window"} mt) [:close (:current m) gone] [:effect]))))])
                   [m [(rex m method payload [:effect])]]))
@@ -578,8 +578,8 @@
 (defn- settled
   "BLOCK checked and kept: it shows again."
   [m block]
-  (if (contains? (:checking m) block)
-    (refresh-streams (update m :checking disj block))
+  (if (= :checking (get-in m [:blocks block]))
+    (refresh-streams (update m :blocks dissoc block))
     [m []]))
 
 (def revive-recheck-ms
@@ -685,7 +685,7 @@
   (let [sid (get-in m [:servers srv :view :session])
         new (first (:block_ids result))]
     (if sid
-      [(update m :replaced (fnil conj #{}) old)
+      [(assoc-in m [:blocks old] :closed)
        (cond-> [[:rex srv "block.close" {:session_id sid :block_id old} [:effect]]]
            (and focus? new) (conj [:rex srv "session.focus_block" {:session_id sid :block_id new} [:effect]]))]
       [m []])))
@@ -768,12 +768,13 @@
   (let [old (get-in m [:servers srv :view])]
     (if (and old (= (:session old) (:session v)) (> (:revision old) (:revision v)))
       [m []]
-      (let [m (cond-> (assoc-in m [:servers srv :view] v)
+      (let [present (set (view-blocks v))
+            m (cond-> (assoc-in m [:servers srv :view] v)
                 ;; Passing tools show no window until a revive keeps them.
-                (:revive-pending m) (update :checking (fnil into #{}) (passing-tools v))
+                (:revive-pending m) (update :blocks #(reduce (fn [bs b] (assoc bs b :checking)) (or % {}) (passing-tools v)))
                 ;; A closed block is forgotten once a view of its session lacks it.
-                (and (seq (:closed m)) (= srv (:current m)))
-                (update :closed #(into #{} (filter (set (view-blocks v))) %)))
+                (and (seq (:blocks m)) (= srv (:current m)))
+                (update :blocks #(into {} (remove (fn [[b st]] (and (= :closed st) (not (present b))))) %)))
             [m o0] (ask-procs m srv v)
             [m o1] (if (= srv (:current m)) (refresh-streams m) [m []])
             o2 (if (:revive-pending m) (into (revive-checks m srv) (refill-startup m srv v)) [])
@@ -909,10 +910,10 @@
     (= tk :revive-records) (revive-records m srv (first more) (second more) (when-not (contains? result :error) (:ok result)))
     ;; Rex refused a close: its blocks are shown again.
     (and (= tk :close) (contains? result :error))
-    (refresh-streams (-> m (update :closed #(reduce disj (set %) (first more))) (assoc :echo (:error result))))
+    (refresh-streams (-> m (update :blocks #(apply dissoc % (first more))) (assoc :echo (:error result))))
     (contains? result :error)
     ;; A late request for a block a revive replaced, or the client closed, is no news.
-    (let [stale (some #(str/includes? (str (:error result)) %) (concat (:replaced m) (:closed m)))]
+    (let [stale (some (fn [[b st]] (and (= :closed st) (str/includes? (str (:error result)) b))) (:blocks m))]
       [(cond-> m
          (not stale) (assoc :echo (:error result))
          (= tk :ticket) (update :streams dissoc (first more)))
@@ -1124,23 +1125,21 @@
   an exit status. A program a signal ended (CODE -1) leaves its pane."
   ([m block code] (child-exited m (:current m) block code))
   ([m srv block code]
-   (let [m (assoc-in m [:panes block :exited] code)]
-     (cond
-       (or (contains? (:closing m) block) (contains? (:closed m) block)) [m []]
-       (and (int? code) (>= code 0))
-       [(update m :closing (fnil conj #{}) block) [[:after close-exited-ms [:close-exited srv block]]]]
-       :else [(assoc m :echo "A pane's program was ended by a signal; Alt+Space w d closes the pane.") []]))))
+   (cond
+     (#{:closing :closed} (get-in m [:blocks block])) [m []]
+     (and (int? code) (>= code 0))
+     [(assoc-in m [:blocks block] :closing) [[:after close-exited-ms [:close-exited srv block]]]]
+     :else [(assoc m :echo "A pane's program was ended by a signal; Alt+Space w d closes the pane.") []])))
 
 (defn close-exited
   "Close BLOCK, whose program exited close-exited-ms ago, if SRV's view
   still holds it."
   [m srv block]
-  (let [v (get-in m [:servers srv :view])
-        m (update m :closing (fnil disj #{}) block)]
+  (let [v (get-in m [:servers srv :view])]
     (if (and v (some #{block} (view-blocks v)))
-      [(update m :replaced (fnil conj #{}) block)
+      [(assoc-in m [:blocks block] :closed)
        (vec (for [[mt p] (close-calls v {:block block})] [:rex srv mt p [:effect]]))]
-      [m []])))
+      [(update m :blocks dissoc block) []])))
 
 (defn window-closed
   "The person closed BLOCK's window in the windows mode, by segel's close
