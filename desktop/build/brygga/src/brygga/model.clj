@@ -1,13 +1,11 @@
 (ns brygga.model
-  "The brygga client's state and rules, with no I/O: keys, engine
-  messages and Rex results go in, outs come back for brygga.main to perform. A
-  port of rexmux's model.rs, so the Bombadil specs and the Quint model written
-  for rexmux's window check the same rules here.
+  "The brygga hub's state and rules, with no I/O: keys, engine messages and
+  Rex results go in, outs come back for brygga.windows to perform.
 
   Outs: [:engine msg] [:rex server method payload tag] [:open-stream server
   block ticket] [:close-stream block] [:clipboard text] [:open url]
-  [:paste server session block text] [:read-text what block] [:scroll block lines]
-  [:quit]. A [:read-text] answer comes back to text-read with WHAT.
+  [:paste server session block text] [:read-text what block] [:quit] [:reload].
+  A [:read-text] answer comes back to text-read with WHAT.
   Tags: [:view s] [:effect] [:created s] [:ticket s block] [:sessions s]
   [:revive s block window confirmed?] [:revive-records s block window] [:replaced s block focus?] [:project s label cwd]
   [:refilled s before-window] [:close s blocks]
@@ -16,8 +14,6 @@
             [brygga.hints :as hints]
             [brygga.keys :as keys]
             [brygga.names :as names]))
-
-(def mx-key "alt+x")
 
 ;; ---- views ----
 
@@ -34,8 +30,6 @@
   (let [v (or (:view v) v)]
     {:session (str (:session_id v)) :label (str (:label v)) :revision (or (:revision v) 0)
      :active (:active_window_id v)
-     ;; Each block's owner, whose size Rex gives it (T248); nil for none.
-     :owners (into {} (for [w (:windows v) l (:layers w) b (:blocks l) :when (:block_id b)] [(:block_id b) (:owner b)]))
      ;; Each block's label, which marks a passing float (passing-float?).
      :labels (into {} (for [w (:windows v) l (:layers w) b (:blocks l) :when (:block_id b)] [(:block_id b) (:label b)]))
      :windows (vec (for [w (:windows v)]
@@ -48,30 +42,6 @@
                       :tiles (vec (mapcat #(when-not (= "minimized" (:state %))
                                              (leaves (:layout %) (not= "tiled" (:kind %))))
                                           (:layers w)))}))}))
-
-(defn size-claims
-  "Which shown blocks to claim (session.own_block take) and resize, and the
-  cache after. Rex sizes a block by its owner, or by the last resize when it
-  has none (T248), so the client claims a block when its size for it
-  changes, when it connected anew as ME (a new connection owns nothing), and
-  when the view shows the block with no owner after it was ours, as when
-  the phone gave it up. A client that took the block from us keeps it until
-  it leaves, when Rex hands it back: the latest to take it wins, and M-x
-  Client: fit panes takes it back (an empty CACHE). CACHE is {block {:size
-  [c r] :me id :seen owner}}, SIZES the shown blocks' {block [c r]}, OWNERS
-  the view's {block owner}. Returns [cache blocks]."
-  [cache me owners sizes]
-  (reduce (fn [[cache claim] [block size]]
-            (let [{:keys [seen] :as e} (get cache block)
-                  owner (get owners block ::unknown)
-                  mine? (and (seq me) (= owner me))
-                  stale? (or (nil? e) (not= size (:size e)) (not= me (:me e))
-                             (and (seq me) (nil? owner) (some? seen)))]
-              (cond stale? [(assoc cache block {:size size :me me :seen owner}) (conj claim block)]
-                    mine? [(assoc-in cache [block :seen] me) claim]
-                    :else [cache claim])))
-          [cache []]
-          sizes))
 
 (def float-prefix
   "The label prefix of a passing float (layer/float): copy mode, the jj or
@@ -151,8 +121,8 @@
   [servers & [opts]]
   (merge {:servers (mapv #(assoc % :client-id "" :view nil :sessions []) servers)
           :current 0 :catalogue [] :bindings [] :keymap-layer nil :keymap-actions nil
-          :prefix [] :minibuffer nil :echo "" :doc nil :agents [] :attention []
-          :streams {} :panes {} :engine-up false :hints nil :selection nil
+          :minibuffer nil :echo "" :agents [] :attention []
+          :streams {} :panes {} :engine-up false :hints nil
           :previous-session nil :revive-pending false :focus-first-pending false
           :next-id 0 :pending {} :invoked {} :last-ctx nil}
          opts))
@@ -373,15 +343,10 @@
 
           (:prompt msg)
           (let [command (get-in m [:invoked id]) m (update m :invoked dissoc id)]
-            ;; Windows mode (:all-panes): every command arrives as rex do, from
-            ;; Alt+Space or the launcher, so its prompt opens here and the
-            ;; caller is answered.
-            (if (and origin (not (:all-panes m)))
-              [m [(perform-reply (first origin) (second origin) {:error "the command needs arguments"})]]
-              [(assoc m :minibuffer {:mode {:kind :prompt :command command :specs (mapv spec-of (:prompt msg)) :index 0
-                                            :partial (or (:partial msg) {})}
-                                     :input "" :selected 0})
-               (if origin [(perform-reply (first origin) (second origin) {:ok {}})] [])]))
+            [(assoc m :minibuffer {:mode {:kind :prompt :command command :specs (mapv spec-of (:prompt msg)) :index 0
+                                          :partial (or (:partial msg) {})}
+                                   :input "" :selected 0})
+             (if origin [(perform-reply (first origin) (second origin) {:ok {}})] [])])
 
           :else
           (let [[m outs] (apply-effects (update m :invoked dissoc id) (:effects msg))
@@ -421,17 +386,12 @@
 (declare view-blocks)
 
 (defn streamed
-  "The blocks that need a stream: the visible ones, or with :all-panes (the
-  windows mode, where every pane has a window of its own) every pane of the
-  session but those a revive is still checking (:checking).
-  Never a block the client closed (:closed): Rex ends its stream before the
-  view without it arrives, and a stream asked again was refused as not_found,
-  an error notification at every close (T438)."
+  "The blocks that need a stream: every pane of the session except those a
+  revive is still checking (:checking) and those the client closed (:closed).
+  Rex ends a closed pane's stream before the view without it arrives, and a
+  stream asked again was refused as not_found (T438)."
   [m v]
-  (remove (set (:closed m))
-          (if (:all-panes m)
-            (remove (set (:checking m)) (view-blocks v))
-            (distinct (map :block (visible v))))))
+  (remove (set (:closed m)) (remove (set (:checking m)) (view-blocks v))))
 
 (defn refresh-streams
   "Open a stream for each visible pane that has none and close the rest, so a
@@ -550,7 +510,6 @@
                     [m []])
     "ui/message" [(assoc m :echo (if (string? arg) arg (pr-str arg))) []]
     "ui/mx" [(assoc m :minibuffer {:mode {:kind :mx} :input "" :selected 0}) []]
-    "ui/doc" [(assoc m :doc [(str (:title arg)) (str (:text arg))]) []]
     "ui/pick" [(assoc m :minibuffer {:mode {:kind :pick :title (or (:title arg) "Pick")
                                             :items (mapv (fn [i] [(str (:label i)) (:value i)]) (:items arg))
                                             :then (let [t (:then arg)] (if (keyword? t) (subs (str t) 1) (str t)))
@@ -578,10 +537,6 @@
                       [(assoc m :echo "No border to move that way.") []]))
     "keymap/layer" [m (send-keymap m)]
     "client/reload" [(assoc m :echo "reloading the client") [[:reload]]]
-    "client/fit" [(assoc m :echo "fitting the panes to this window") [[:fit]]]
-    "pane/pop-out" (if (and (session-id m) (focused-block m))
-                     [(assoc m :echo "popping the pane out") [[:pop-out (:current m) (session-id m) (focused-block m)]]]
-                     [(assoc m :echo "No focused pane.") []])
     [(assoc m :echo (str "unknown effect " kind)) []]))
 
 (defn apply-effects [m effects]
@@ -1019,16 +974,7 @@
       "client_perform_requested" (perform-action m (:action payload) (:args payload) [srv (str (:call_id payload))])
       [m []])))
 
-;; ---- keys ----
-
-(defn continuations
-  "The commands bound under the pending prefix, for which-key."
-  [m]
-  (let [n (count (:prefix m))]
-    (->> (:bindings m)
-         (filter (fn [[ks _]] (and (> (count ks) n) (= (subvec ks 0 n) (:prefix m)))))
-         (map (fn [[ks a]] [(str/join " " (subvec ks n)) (or (some #(when (= a (:action %)) (:title %)) (:catalogue m)) a)]))
-         distinct sort vec)))
+;; ---- hints, overlays & keys ----
 
 (defn open-hints
   "Tiny fingers with BLOCK focused, over SCREENS, [[block lines width] ...]:
@@ -1125,30 +1071,11 @@
                    []]
                   :else (invoke m (:command mode) (assoc (:partial mode) (keyword (:name spec)) value) nil))))))
 
-(defn- mini-key [m k]
-  (let [ch (keys/chord k)
-        n (count (candidates m))]
-    (case ch
-      ("escape" "ctrl+g") (let [pending (into {} (filter (fn [[_ o]] o)) (:pending m))]
-                            [(assoc m :minibuffer nil :echo "Quit" :pending pending
-                                    :invoked (select-keys (:invoked m) (keys pending)))
-                             []])
-      "backspace" [(update m :minibuffer #(-> % (update :input (fn [s] (subs s 0 (max 0 (dec (count s)))))) (assoc :selected 0))) []]
-      "ctrl+u" [(update m :minibuffer assoc :input "" :selected 0) []]
-      ("down" "ctrl+n" "tab") [(update-in m [:minibuffer :selected] #(if (zero? n) 0 (mod (inc %) n))) []]
-      ("up" "ctrl+p" "shift+tab") [(update-in m [:minibuffer :selected] #(if (zero? n) 0 (mod (+ % n -1) n))) []]
-      "enter" (mini-accept m)
-      (if-let [t (and (not (:ctrl k)) (not (:alt k)) (not (:super k)) (:text k))]
-        (if (#{"\r" "\t"} t) [m []] [(update m :minibuffer #(-> % (update :input str t) (assoc :selected 0))) []])
-        [m []]))))
-
-(declare dispatch-key)
-
 (defn overlay
-  "What the windows mode (brygga.windows) shows outside the panes for M, which
-  draws no chrome: the minibuffer or tiny fingers as a pick list for segel's
-  launcher, or nil. :token names the question, so an answer to an older one
-  is dropped; :free asks for typed text rather than a choice."
+  "What the windows hub (brygga.windows) shows outside the panes for M: the
+  minibuffer or tiny fingers as a pick list for segel's launcher, or nil.
+  :token names the question, so an answer to an older one is dropped; :free
+  asks for typed text rather than a choice."
   [m]
   (cond
     (:hints m) (let [h (:hints m)]
@@ -1170,19 +1097,18 @@
   (let [o (overlay m)]
     (cond
       (or (nil? o) (not= token (:token o))) [m []]
-      (nil? answer) (dispatch-key m {:key "escape"})
+      (nil? answer) (if (:hints m)
+                      [(assoc m :hints nil :echo "") []]
+                      (let [pending (into {} (filter (fn [[_ o]] o)) (:pending m))]
+                        [(assoc m :minibuffer nil :echo "Quit" :pending pending
+                                :invoked (select-keys (:invoked m) (keys pending)))
+                         []]))
       (:hints m) (if-let [t (get-in m [:hints :targets (parse-long answer)])]
                    (reduce (fn [[m outs] c] (let [[m o] (hint-key m {:key (str c)})] [m (into outs o)]))
                            [(assoc-in m [:hints :input] "") []] (:hint t))
                    [(assoc m :hints nil) []])
       (:free o) (mini-accept (update m :minibuffer assoc :input answer :selected 0))
       :else (mini-accept (update m :minibuffer assoc :input "" :selected (or (parse-long answer) 0))))))
-
-(defn renderer-mode
-  "brygga-render's mode line for pane BLOCK: BITS 1, its program wants mouse
-  reports, and 2, it is scrolled into its history."
-  [m block bits]
-  [(assoc-in m [:panes block] {:mouse (odd? bits) :scrolled (pos? (bit-and bits 2))}) []])
 
 (def close-exited-ms
   "How long after a pane's program exits normally the client closes the
@@ -1233,98 +1159,27 @@
         [m more] (refresh-streams m)]
     [m (into outs more)]))
 
-(defn selected-text
-  "The text of LINES between two cells [col row], in reading order, each
-  line's trailing blanks trimmed."
-  [lines a z]
-  (let [[[c0 r0] [c1 r1]] (sort-by (fn [[c r]] [r c]) [a z])]
-    (str/join "\n" (for [r (range r0 (inc r1)) :let [l (get lines r "")]]
-                       (str/trimr (subs l (min (count l) (if (= r r0) c0 0)) (min (count l) (if (= r r1) (inc c1) (count l)))))))))
-
-(defn mouse
-  "A mouse report {:button :kind} that HIT [block col row] in a pane's
-  content (col and row nil on its title or border; HIT nil off every pane).
-  A press focuses its pane. A program that asked for mouse reports, such as
-  Vim or jjui, gets them; else the wheel scrolls the pane's history, a left
-  drag selects, a release copies the selection ([:read-text [:select ..]]),
-  and a middle press pastes."
-  [m hit {:keys [button kind]}]
-  (let [sid (session-id m)
-        srv (:current m)
-        ;; One line per wheel report: Ghostty already sends one report per line,
-        ;; scaled by its mouse-scroll-multiplier, the one knob for scroll speed.
-        wheel (when (<= 64 button 65) (if (= 64 button) -1 1))
-        drag (pos? (bit-and button 32))
-        btn (case (bit-and button 3) 0 "left" 1 "middle" 2 "right" "none")
-        [block px py] hit
-        focus (when (and (= kind :press) block (not wheel) (not drag) (not= block (focused-block m)))
-                [:rex srv "session.focus_block" {:session_id sid :block_id block} [:effect]])
-        [m2 outs] (cond
-                   (or (nil? hit) (nil? py))
-                   [(cond-> m (= kind :release) (assoc :selection nil)) []]
-                   (get-in m [:panes block :mouse])
-                   [m [[:rex srv "block.event"
-                        {:session_id sid :block_id block
-                         :event (cond wheel {:type "wheel" :payload {:x px :y py :delta_y wheel :delta_mode "line"}}
-                                      drag {:type "mouse" :payload {:action "motion" :button btn :buttons {btn true} :x px :y py}}
-                                      :else {:type "mouse" :payload {:action (name kind) :button btn :x px :y py}})}
-                        [:ignore]]]]
-                   wheel [m [[:scroll block wheel]]]
-                   (and (= kind :press) (not drag) (= btn "left")) [(assoc m :selection [block [px py] [px py]]) []]
-                   (and drag (= block (first (:selection m)))) [(assoc-in m [:selection 2] [px py]) []]
-                   (and (= kind :press) (= btn "middle")) [m [[:paste srv sid block nil]]]
-                   (= kind :release)
-                   (let [[b a z] (:selection m)]
-                     (if (or (nil? b) (= a z))
-                       [(assoc m :selection nil) []]
-                       [m [[:read-text [:select b a z] b]]]))
-                   :else [m []])]
-    (if sid
-      [m2 (cond->> outs focus (into [focus]))]
-      [m []])))
-
 (defn text-read
-  "brygga-render's answer to [:read-text WHAT block]: BLOCK's screen as LINES,
-  soft-wrapping at COLS. Tiny fingers open on it, or the selection is copied."
+  "Rex's answer to [:read-text WHAT block]: BLOCK's screen as LINES,
+  soft-wrapping at COLS. Tiny fingers open on it."
   [m [what & args] lines cols]
   (case what
     :hints [(hint-screen m (first args) lines cols) []]
-    :select (let [[_ a z] args text (selected-text lines a z)]
-              [(assoc m :echo (str "Copied " (count text) " characters")) [[:clipboard text]]])
     [m []]))
 
-(defn- dispatch-key [m k]
+(defn key
+  "One key chord K (e.g. Ctrl+1..9 forwarded by brygga-panes, or a hint key)."
+  [m k]
   (let [ch (keys/chord k)]
     (cond
       (:hints m) (hint-key m k)
-      (and (:doc m) (or (#{"escape" "q" "ctrl+g"} ch))) [(assoc m :doc nil) []]
-      (:minibuffer m) (mini-key m k)
-      (and (empty? (:prefix m)) (= ch mx-key)) [(assoc m :minibuffer {:mode {:kind :mx} :input "" :selected 0}) []]
-      (and (seq (:prefix m)) (#{"escape" "ctrl+g"} ch)) [(assoc m :prefix [] :echo "Quit") []]
       :else
-      (let [sq (conj (:prefix m) ch)
-            bound (some (fn [[ks a]] (when (= ks sq) a)) (:bindings m))]
-        (cond
-          bound (let [m (assoc m :prefix [] :echo "")]
-                  (if-let [id (some #(when (= bound (:action %)) (:id %)) (:catalogue m))]
-                    (invoke m id {} nil)
-                    [(assoc m :echo (str bound " is not a command")) []]))
-          (some (fn [[ks _]] (and (> (count ks) (count sq)) (= (subvec ks 0 (count sq)) sq))) (:bindings m))
-          [(assoc m :prefix sq :echo (str (str/join " " sq) "-")) []]
-          (seq (:prefix m)) [(assoc m :prefix [] :echo (str (str/join " " sq) " is undefined")) []]
-          :else (if-let [sid (session-id m)]
-                  [m [(rex m "client.key" (cond-> {:session_id sid :key (keys/to-rex k)}
-                                             (focused-block m) (assoc :block_id (focused-block m)))
-                          [:ignore])]]
-                  [m []]))))))
-
-(defn key
-  "One key press K. Typing into a pane scrolled into its history follows the
-  output again ([:scroll-bottom block] for brygga-render), and any key drops
-  the selection."
-  [m k]
-  (let [fb (focused-block m)
-        bottom (when (and (nil? (:minibuffer m)) (nil? (:hints m)) fb (get-in m [:panes fb :scrolled]))
-                 [[:scroll-bottom fb]])
-        [m outs] (dispatch-key (assoc m :selection nil) k)]
-    [m (into (vec bottom) outs)]))
+      (if-let [bound (some (fn [[ks a]] (when (= ks [ch]) a)) (:bindings m))]
+        (if-let [id (some #(when (= bound (:action %)) (:id %)) (:catalogue m))]
+          (invoke (assoc m :echo "") id {} nil)
+          [(assoc m :echo (str bound " is not a command")) []])
+        (if-let [sid (session-id m)]
+          [m [(rex m "client.key" (cond-> {:session_id sid :key (keys/to-rex k)}
+                                    (focused-block m) (assoc :block_id (focused-block m)))
+                   [:ignore])]]
+          [m []])))))

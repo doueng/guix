@@ -21,7 +21,6 @@
             [brygga.model :as m]
             [brygga.rex :as rex]
             [brygga.ws :as ws]
-            [brygga.screen :as screen]
             [brygga.windows :as windows]
             [clojure.edn :as edn]
             [pbt.mbt :as mbt]
@@ -62,22 +61,6 @@
 
 ;; ---- what the person sees ----
 
-(defn- row-text [spans row w]
-  (let [cells (char-array (repeat w \space))]
-    (doseq [{r :row c :col t :text f :flags} spans :when (and (= r row) (not= 128 f))
-            [i ch] (map-indexed vector t) :when (< (+ c i) w)]
-      (aset cells (+ c i) ch))
-    (String. cells)))
-
-(defn tab-bar
-  "Row 0 of the one-window client for model M: [{:number :name :active}] in
-  order, from the text after the session's name."
-  [m]
-  (let [row (row-text (:spans (screen/render m 300 30 {})) 0 300)
-        tabs (second (str/split row #"│" 2))]
-    (vec (for [[_ act n nm] (re-seq #"(\[)?(\d+)(?: ([^\]\s]+))?\]?" (str tabs))]
-           {:number (parse-long n) :name (str nm) :active (some? act)}))))
-
 (defn segel-bar
   "The windows mode's tab bar for model M: segel's tab group shows a window
   for each pane the hub streams (brygga.model/streamed), titled by
@@ -94,23 +77,19 @@
 
 (defn abstract
   "tabs.qnt's variables for world W: IDS maps the model's ids to Rex's
-  windows; a window Rex shows that no id names is :unknown. :screen is the
-  one-window client's bar."
+  windows; a window Rex shows that no id names is :unknown."
   [{:keys [m ids]}]
   (let [v (m/view m)
         back (into {} (map (fn [[k w]] [w k])) ids)
         id-of #(get back % :unknown)
         bar (segel-bar m)
-        tabs (mapv (comp id-of :id) (:windows v))
-        s (tab-bar m)]
+        tabs (mapv (comp id-of :id) (:windows v))]
     {:tabs tabs
      :active (if (:active v) (id-of (:active v)) 0)
      :bar (mapv (comp id-of :window) bar)
      :numbers (mapv :number bar)
      :label (into {} (map (fn [{:keys [window name]}] [(id-of window) name])) bar)
-     :panes (into {} (map (fn [id w] [id (count (:tiles w))]) tabs (:windows v)))
-     :screen {:numbers (mapv :number s)
-              :active (some #(when (:active %) (get tabs (dec (:number %)) :unknown)) s)}}))
+     :panes (into {} (map (fn [id w] [id (count (:tiles w))]) tabs (:windows v)))}))
 
 (defn expected
   "The same from a tabs.qnt state: the bar is every tab, numbered 1..n."
@@ -120,8 +99,7 @@
      :bar tabs
      :numbers numbers
      :label (into {} (for [t tabs] [t (get label t)]))
-     :panes (into {} (for [t tabs] [t (get panes t)]))
-     :screen {:numbers numbers :active (when (seq tabs) active)}}))
+     :panes (into {} (for [t tabs] [t (get panes t)]))}))
 
 ;; ---- the driver ----
 

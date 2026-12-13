@@ -113,21 +113,11 @@
         (is (= "session.list" (nth (first outs) 2)))
         (is (= ["session.attach" "session:p"] ((juxt #(nth % 2) #(:session_id (nth % 3))) (first outs2))))))))
 
-(deftest typing-into-a-scrolled-pane-follows-the-output-and-drops-the-selection
+(deftest a-pane-exit-records-its-status
   (let [model (-> (with-startup)
                   (assoc-in [:servers 0 :view] {:session "session:p" :label "" :revision 0 :active "w1"
-                                                :windows [{:id "w1" :focused "block:a" :layout {:block {:id "block:a"}}}]})
-                  (assoc :selection ["block:a" [0 0] [3 0]]))
-        scrolled (first (m/renderer-mode model "block:a" 2))
-        [m1 outs] (m/key scrolled (keys/parse "x"))]
-    (is (= {:mouse false :scrolled true} (get-in scrolled [:panes "block:a"])))
-    (is (= [:scroll-bottom "block:a"] (first outs)) "brygga-render scrolls it back first")
-    (is (= "client.key" (nth (second outs) 2)))
-    (is (nil? (:selection m1)))
-    (is (not-any? #(= :scroll-bottom (first %)) (second (m/key model (keys/parse "x")))) "a pane at the bottom stays")
-    (is (not-any? #(= :scroll-bottom (first %)) (second (m/key (assoc scrolled :minibuffer {:mode {:kind :mx} :input "" :selected 0}) (keys/parse "x"))))
-        "keys for the minibuffer leave the pane alone")
-    (is (= 3 (get-in (first (m/child-exited scrolled "block:a" 3)) [:panes "block:a" :exited])))))
+                                                :windows [{:id "w1" :focused "block:a" :layout {:block {:id "block:a"}}}]}))]
+    (is (= 3 (get-in (first (m/child-exited model "block:a" 3)) [:panes "block:a" :exited])))))
 
 (deftest a-perform-request-is-answered-under-its-call-id
   (let [[_ outs] (m/rex-event (m/new-model [{:label "t"}]) 0 {:type "client_perform_requested" :payload {:call_id "7" :action "mx.nothing"}})
@@ -214,23 +204,15 @@
 
 (defn- with-bindings [model]
   (assoc model :engine-up true
-         :catalogue [{:id "tab/new" :title "Tabs: new" :action "mx.tab.new" :enabled true}
+         :catalogue [{:id "tab/select-2" :title "Tabs: select 2" :action "mx.tab.select_2" :enabled true}
                      {:id "pane/split-right" :title "Panes: split right" :action "mx.pane.split_right" :enabled true}]
-         :bindings [[["alt+space" "t" "n"] "mx.tab.new"] [["alt+space" "w" "v"] "mx.pane.split_right"]]))
+         :bindings [[["ctrl+2"] "mx.tab.select_2"]]))
 
-(deftest a-prefix-key-waits-then-runs-its-command
+(deftest a-bound-chord-runs-its-command
   (let [model (with-bindings (with-view (m/new-model [{:label "t"}]) "session:a"))
-        [w outs] (m/key model (keys/parse "alt+space"))]
-    (is (empty? outs))
-    (is (= ["alt+space"] (:prefix w)))
-    (is (= [["t n" "Tabs: new"] ["w v" "Panes: split right"]] (m/continuations w)) "which-key lists what may follow")
-    (let [[done [[kind msg]]] (reduce (fn [[mm _] k] (m/key mm (keys/parse k))) [w nil] ["w" "v"])]
-      (is (= :engine kind))
-      (is (= [:commands/invoke "pane/split-right"] ((juxt :op :command) msg)))
-      (is (empty? (:prefix done))))
-    (let [[u outs] (m/key w (keys/parse "q"))]
-      (is (empty? outs))
-      (is (= "alt+space q is undefined" (:echo u))))))
+        [_ [[kind msg]]] (m/key model (keys/parse "ctrl+2"))]
+    (is (= :engine kind))
+    (is (= [:commands/invoke "tab/select-2"] ((juxt :op :command) msg)))))
 
 (deftest an-unbound-key-goes-to-the-focused-pane-through-rex
   (let [model (-> (m/new-model [{:label "t"}])
@@ -241,17 +223,9 @@
     (is (= "block:a" (:block_id payload)))
     (is (= {:key "key_x" :text "x" :mods ""} (select-keys (:key payload) [:key :text :mods])))
     (testing "Ctrl+b binds nothing, so the shell or Emacs gets it"
-      (let [[w [[_ _ method payload]]] (m/key (with-bindings model) (keys/parse "ctrl+b"))]
-        (is (empty? (:prefix w)))
+      (let [[_ [[_ _ method payload]]] (m/key (with-bindings model) (keys/parse "ctrl+b"))]
         (is (= "client.key" method))
         (is (= {:key "key_b" :mods "ctrl"} (select-keys (:key payload) [:key :mods])))))))
-
-(deftest m-x-runs-the-fuzzy-best-command
-  (let [model (with-bindings (with-view (m/new-model [{:label "t"}]) "session:a"))
-        [mx] (m/key model (keys/parse "alt+x"))
-        mx (reduce (fn [mm k] (first (m/key mm (keys/parse k)))) mx ["s" "p" "l"])
-        [_ [[_ msg]]] (m/key mx (keys/parse "enter"))]
-    (is (= "pane/split-right" (:command msg)))))
 
 (deftest a-pane-never-has-two-streams
   (let [view {:session "s" :active "w" :revision 1 :windows [{:id "w" :focused "b1" :tiles [{:block "b1" :rect [0 0 1 1]}]}]}
@@ -261,73 +235,6 @@
     (is (empty? (filter #(= "data.connect" (nth % 2 nil)) outs2)) "the same view asks for no second stream")
     (let [[_ outs3] (m/set-view model2 0 (assoc view :revision 3 :windows [{:id "w" :tiles [{:block "b2" :rect [0 0 1 1]}]}]))]
       (is (some #(= [:close-stream "b1"] %) outs3) "a pane no longer shown closes its stream"))))
-
-(deftest the-mouse-selects-copies-scrolls-and-passes-reports-on
-  (let [model (-> (with-startup)
-                  (assoc-in [:servers 0 :view] {:session "session:p" :label "" :revision 0 :active "w1"
-                                                :windows [{:id "w1" :focused "block:a" :layout {:block {:id "block:a"}}}]}))
-        press {:button 0 :kind :press} drag {:button 32 :kind :press} release {:button 0 :kind :release}]
-    (testing "a press on another pane focuses it and starts a selection"
-      (let [[m outs] (m/mouse model ["block:b" 2 1] press)]
-        (is (= [[:rex 0 "session.focus_block" {:session_id "session:p" :block_id "block:b"} [:effect]]] outs))
-        (is (= ["block:b" [2 1] [2 1]] (:selection m)))))
-    (testing "a drag extends it, and a release asks for the text to copy"
-      (let [[m] (m/mouse model ["block:a" 2 1] press)
-            [m] (m/mouse m ["block:a" 5 2] drag)
-            [m outs] (m/mouse m ["block:a" 5 2] release)]
-        (is (= [[:read-text [:select "block:a" [2 1] [5 2]] "block:a"]] outs))
-        (let [[m2 outs] (m/text-read m [:select "block:a" [2 1] [5 2]] ["zero" "one line  " "two lines"] 80)]
-          (is (= [[:clipboard "e line\ntwo li"]] outs))
-          (is (= "Copied 13 characters" (:echo m2))))))
-    (testing "a click without a drag selects nothing"
-      (let [[m] (m/mouse model ["block:a" 2 1] press)
-            [m outs] (m/mouse m ["block:a" 2 1] release)]
-        (is (= [] outs))
-        (is (nil? (:selection m)))))
-    (testing "the wheel scrolls the pane, unless its program wants mouse reports"
-      (is (= [[:scroll "block:a" -1]] (second (m/mouse model ["block:a" 1 1] {:button 64 :kind :press}))))
-      (let [vim (assoc-in model [:panes "block:a" :mouse] true)
-            [_ [[_ _ method payload]]] (m/mouse vim ["block:a" 1 1] {:button 65 :kind :press})]
-        (is (= "block.event" method))
-        (is (= {:type "wheel" :payload {:x 1 :y 1 :delta_y 1 :delta_mode "line"}} (:event payload)))))
-    (testing "a middle press pastes; a release off the panes drops the selection"
-      (is (= [[:paste 0 "session:p" "block:a" nil]] (second (m/mouse model ["block:a" 1 1] {:button 1 :kind :press}))))
-      (is (nil? (:selection (first (m/mouse (assoc model :selection ["block:a" [0 0] [1 1]]) nil release))))))
-    (testing "no session, no effect"
-      (is (= [(with-startup) []] (m/mouse (with-startup) ["block:a" 1 1] press))))))
-
-(deftest pop-out-opens-the-focused-pane-in-its-own-window
-  ;; M-x Pane: pop out: main runs brygga popout for it.
-  (let [model (-> (with-startup)
-                  (assoc-in [:servers 0 :view] {:session "session:p" :label "" :revision 0 :active "w1"
-                                                :windows [{:id "w1" :focused "block:a" :layout {:block {:id "block:a"}}}]}))]
-    (is (= [[:pop-out 0 "session:p" "block:a"]] (second (m/apply-effect model [:pane/pop-out {}]))))
-    (is (= [] (second (m/apply-effect (with-startup) [:pane/pop-out {}]))) "no session: nothing to pop out")))
-
-(deftest the-client-claims-a-shown-pane-it-does-not-own
-  ;; T248: Rex sizes a pane by its owner, or by the last resize when it has none.
-  (let [claims (fn [cache me owners] (m/size-claims cache me owners {"b" [132 35]}))
-        [c0 first-claim] (claims {} "me" {"b" nil})
-        [c1 again] (claims c0 "me" {"b" "me"})]
-    (is (= ["b"] first-claim) "a pane shown for the first time")
-    (is (= [] again) "ours at our size: nothing to send")
-    (is (= ["b"] (second (m/size-claims c1 "me" {"b" "me"} {"b" [100 30]}))) "a new size")
-    (testing "a reconnect owns nothing, though the size is unchanged"
-      (is (= ["b"] (second (claims c1 "me2" {"b" nil})))))
-    (testing "the phone gave the pane up and it has no owner: claim it"
-      (is (= ["b"] (second (claims c1 "me" {"b" nil})))))
-    (testing "a phone that took the pane keeps it until it leaves, and no claim repeats"
-      (let [[c2 none] (claims c1 "me" {"b" "phone"})]
-        (is (= [] none))
-        (is (= [] (second (claims c2 "me" {"b" "phone"}))))))
-    (testing "no owner seen yet: a claim on no news does not repeat"
-      (is (= [] (second (claims c0 "me" {"b" nil})))))
-    (testing "M-x Client: fit panes empties the cache, which claims again"
-      (is (= ["b"] (second (claims {} "me" {"b" "phone"})))))))
-
-(deftest the-view-keeps-each-blocks-owner
-  (is (= {"b1" "c1" "b2" nil}
-         (:owners (m/view-of {:session_id "s" :windows [{:window_id "w" :layers [{:kind "tiled" :blocks [{:block_id "b1" :owner "c1"} {:block_id "b2"}]}]}]})))))
 
 (deftest a-closing-tab-hands-its-focus-to-its-neighbour
   ;; tabs.qnt's fixed module (T431): right neighbour, else left; Rex alone

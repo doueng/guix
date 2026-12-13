@@ -5,15 +5,10 @@
   brygga-panes on the hidden display; grim samples the window while the
   program holds, and the window's main colour says which frame it shows.
 
-  brygga-render, which draws the :mode :window client's panes as a VT
-  stream, gets the same holds through its stdin protocol, and must write
-  nothing for a held pane until the hold ends or times out.
-
-  Run as snabb verify:sync; brygga-render's check needs no display, then it
-  starts its own test-display and runs again inside it with --inner."
+  Run as snabb verify:sync; starts its own test-display and runs again inside
+  it with --inner."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
-            [brygga.gfx-check :as gfx]
             [clojure.string :as str])
   (:import [java.net StandardProtocolFamily UnixDomainSocketAddress]
            [java.nio ByteBuffer]
@@ -125,64 +120,11 @@
       (println (if ok "all ok" "FAILED"))
       (System/exit (if ok 0 1)))))
 
-;; ---- brygga-render (:mode :window): its frames are the VT on its stdout ----
-(def ^:private latin1 java.nio.charset.StandardCharsets/ISO_8859_1)
-
-(defn- text-of
-  "What OUT draws: its bytes without the escape sequences, which move the
-  cursor or style what follows. Erasing draws spaces, so a clear shows."
-  [out]
-  (str/replace out #"\u001b\[[0-9;?<>=]*[ -/]*[@-~]" ""))
-
-(defn render-check
-  "Hold, clear and draw later in one pane of brygga-render; what it wrote
-  meanwhile. true when every check passed."
-  []
-  (let [dir (str (fs/create-temp-dir {:prefix "brygga-sync-render"}))]
-    (try
-      (let [{:keys [render snap]} (#'gfx/build! dir)
-            snapshot (:out (p/shell {:out :bytes} snap "40" "10"))
-            proc (p/process [render] {:in :stream :out :stream :err :string})
-            buf (java.io.ByteArrayOutputStream.)
-            _ (future (with-open [^java.io.InputStream o (:out proc)]
-                        (let [b (byte-array 65536)]
-                          (loop [] (let [n (.read o b)] (when (pos? n) (locking buf (.write buf b 0 n)) (recur)))))))
-            written #(locking buf (String. (.toByteArray buf) ^java.nio.charset.Charset latin1))
-            in ^java.io.OutputStream (:in proc)
-            send! (fn [^bytes b] (.write in b) (.flush in))
-            d! (fn [s] (send! (#'gfx/data-frame "b1" (.getBytes ^String s "UTF-8"))))
-            ;; What brygga-render writes in MS after F runs.
-            during (fn [ms f] (let [n (count (written))] (f) (Thread/sleep ms) (subs (written) n)))
-            ok (atom [])
-            check! (fn [what pass detail] (swap! ok conj pass) (println (if pass "ok  " "FAIL") "brygga-render:" what (if pass "" (str " " (pr-str detail)))))]
-        (send! (#'gfx/text-frame \o "b1"))
-        (send! (#'gfx/text-frame \l "b1 0 0 40 10"))
-        (send! (#'gfx/text-frame \k ""))
-        (send! (#'gfx/data-frame "b1" snapshot))
-        (let [a (during 400 #(d! "\u001b[HAAAA"))]
-          (check! "the first frame shows" (str/includes? a "AAAA") a))
-        (let [held (during 400 #(d! (str hold "\u001b[2J\u001b[H")))]
-          (check! "a held clear draws nothing" (= "" (text-of held)) held))
-        (let [b (during 400 #(d! (str "BBBB" release)))]
-          (check! "the released frame shows" (str/includes? b "BBBB") b))
-        (let [c (during 400 #(d! (str hold "\u001b[2J\u001b[HCCCC" release hold "\u001b[2J\u001b[H")))]
-          (check! "back-to-back holds show the first held frame, not the second's clear" (str/includes? c "CCCC") c))
-        (let [early (during 500 #(d! "DDDD"))]
-          (check! "a hold keeps the screen while it lasts" (not (str/includes? early "DDDD")) early))
-        (let [late (during 900 (fn []))]
-          (check! "a hold that never ends shows after its timeout" (str/includes? late "DDDD") late))
-        (send! (#'gfx/text-frame \q ""))
-        (.close in)
-        (deref proc 5000 nil)
-        (every? true? @ok))
-      (finally (fs/delete-tree dir)))))
-
 (defn -main [& args]
   (if (some #{"--inner"} args)
     (inner)
-    (let [render-ok (render-check)]
-      (panes-bin)
-      (let [{:keys [exit]} @(p/process {:dir here :inherit true}
-                                       "test-display" "--size" "800x600" "--"
-                                       (str (fs/which "snabb")) "verify:sync" "--inner")]
-        (System/exit (if (and render-ok (zero? exit)) 0 1))))))
+    (do (panes-bin)
+        (let [{:keys [exit]} @(p/process {:dir here :inherit true}
+                                         "test-display" "--size" "800x600" "--"
+                                         (str (fs/which "snabb")) "verify:sync" "--inner")]
+          (System/exit exit)))))

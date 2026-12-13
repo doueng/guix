@@ -1,31 +1,16 @@
 {:paths ["src" "../../lib" "../rexmux/src" "test" "../rexmux/test" "../rexdrive/src" "../rexmux/verify" "../quint/src" "../pbt/src"]
- :tasks {attach {:doc "The client in this terminal: shows the Rex session (the window runs this). Args: [--session S] [--render PATH]."
-                 :requires ([brygga.main])
-                 :task (apply brygga.main/-main *command-line-args*)}
-         pane {:doc "One Rex pane in this terminal, a popped-out pane's window runs this. Args: --session S --block B [--address A] [--render PATH]."
-               :requires ([brygga.pane])
-               :task (apply brygga.pane/-main *command-line-args*)}
-         windows {:doc "The windows mode's hub: every Rex pane a Ghostty window of its own, segel the layout (brygga windows runs this). Args: [--session S] [--render PATH]."
+ :tasks {windows {:doc "The windows hub: every Rex pane a brygga-panes window of its own, segel the layout (brygga runs this). Args: [--session S] [--config PATH] [--class C]."
                   :requires ([brygga.windows])
                   :task (apply brygga.windows/-main *command-line-args*)}
-         build {:doc "Compile brygga-render into target/ (make build NAME=brygga)."
+         build {:doc "Compile brygga-panes and vpointer into target/ (make build NAME=brygga)."
                 :task (load-file "build.bb")}
-         test {:doc "Unit and property tests of the client: keys, model, hints, screen (fast; make lint runs them)."
+         test {:doc "Unit and property tests of the client: keys, model, hints, names, windows (fast; make lint runs them)."
                :requires ([brygga.test-runner])
                :task (brygga.test-runner/-main)}
          verify:tailnet {:doc "Live: the Rex phone app's endpoint, https://rex.<tailnet>.ts.net/api/control, answers over the tailnet when config.edn has :tailscale (T282; seconds)."
                          :requires ([brygga.tailnet-check])
                          :task (brygga.tailnet-check/-main)}
-         verify:tabbar {:doc "No tab title draws past its tab (test/brygga/tabbar_e2e.clj, T365): long titles with wide and combining characters in a throwaway Rex server, the client in one of its panes, its tab bar read back with rex capture (builds brygga-render; seconds)."
-                        :requires ([brygga.tabbar-e2e])
-                        :task (brygga.tabbar-e2e/-main)}
-         gfx-check {:doc "brygga-render passes Kitty graphics commands with no screen position through to Ghostty, and draws placeholder cells (builds the real binary; seconds)."
-                    :requires ([brygga.gfx-check])
-                    :task (brygga.gfx-check/-main)}
-         switch-timing {:doc "Only brygga-verify's switch timing checks: a pi tab with a 24 MB snapshot paints within 300 ms (T210)."
-                        :requires ([brygga.verify])
-                        :task (brygga.verify/switch-timing-main)}
-         verify:quint {:doc "The Quint models in verify/quint (cursor.qnt, resume.qnt): typecheck, run tests and a seeded simulation (seconds; make test). Args: [MAIN...]."
+         verify:quint {:doc "The Quint models in verify/quint (resume.qnt, restore.qnt, windows.qnt, tabs.qnt): typecheck, run tests and a seeded simulation (seconds; make test). Args: [MAIN...]."
                        :requires ([babashka.fs :as fs] [quint.checks])
                        :task (apply quint.checks/-main (str (fs/path (fs/parent (System/getProperty "babashka.config")) "verify" "quint"))
                                     "--quick" *command-line-args*)}
@@ -39,12 +24,6 @@
          verify:tabs-symbolic {:doc "quint verify (Apalache) of tabs.qnt's fixed module: every invariant, bounded symbolically to 3 steps (slow, up to tens of minutes; TLC's full check in verify:quint-mc is the stronger one; make verify). Args: [--steps N]."
                                :requires ([brygga.tabs-mbt])
                                :task (apply brygga.tabs-mbt/symbolic-main *command-line-args*)}
-         bombadil:cursor {:doc "Only bb verify's cursor spec (test/bombadil/cursor.ts, T223): Bombadil switches modes, tabs, overlays and sizes and checks the drawn cursor. Args: [--time N] [--keep]."
-                          :requires ([brygga.verify])
-                          :task (apply brygga.verify/cursor-main *command-line-args*)}
-         bombadil:tabs {:doc "Only bb verify's tabs-model spec (test/bombadil/tabs.ts, W615): Bombadil drives every tab key in the client on a throwaway Rex and checks tabs.qnt's rules on the rendered bar: numbers 1..n, one focused tab, close's neighbour, select N, moves, rename, and close, open, move to the freed slot. Args: [--time N] [--runs N] [--keep]."
-                        :requires ([brygga.verify])
-                        :task (apply brygga.verify/spec-main "tabs-model" *command-line-args*)}
          verify:pair {:doc "varv's views as two glass panes (test/brygga/pair_e2e.clj, T415): a nested segel with glass, a throwaway Rex, the hub and Tern on a fake Inbox; the pair stacks with segel's gap, details over the list, focus and selection follow, closing one closes both; screenshots to PAIR_SHOTS. Args: [--keep]."
                       :requires ([brygga.pair-e2e])
                       :task (apply brygga.pair-e2e/-main *command-line-args*)}
@@ -60,24 +39,18 @@
          verify:close {:doc "Closing in the windows mode (test/brygga/close_verify.clj, T438): Alt+W's Tabs: close ends every program in the tab (one ignoring SIGHUP too), focuses the right neighbour, renumbers and survives a Rex restart; a tab with an editor asks first; a window closed by the compositor closes its tab the same way, asking first and opening again on Keep (T482); Alt+Space w d closes a pane with no error notification, on the hidden display (about a minute). Args: [--keep]."
                        :requires ([brygga.close-verify])
                        :task (apply brygga.close-verify/-main *command-line-args*)}
-         verify:windows {:doc "Only the windows mode's live checks (test/brygga/windows_verify.clj): the hub, a window per pane in one Ghostty, on the hidden display (bb verify runs them too). Args: [--keep]."
+         verify:windows {:doc "The windows hub live checks (test/brygga/windows_verify.clj): the hub and brygga-panes on the hidden display. Args: [--keep]."
                          :requires ([brygga.windows-verify])
                          :task (apply brygga.windows-verify/-main *command-line-args*)}
          verify:shell {:doc "Every new tab and pane runs skal (test/brygga/shell_verify.clj, T328): the startup tab, Alt+Space t n, a split, a tab rex api opens with no shell as the phone app does, and a rex new session, under the login profile Home ships, on the hidden display (under a minute). Args: [--keep]."
                        :requires ([brygga.shell-verify])
                        :task (apply brygga.shell-verify/-main *command-line-args*)}
-         verify:panes {:doc "The windows mode's live checks with brygga-panes drawing every pane window itself (T232 step 4, BRYGGA_PANES_MODE=own), on the hidden display. Args: [--keep]."
+         verify:panes {:doc "The windows hub live checks with brygga-panes on the hidden display. Args: [--keep]."
                        :requires ([brygga.windows-verify])
-                       :task (do (System/setProperty "brygga.panes" "own") (apply brygga.windows-verify/-main *command-line-args*))}
-         compare:panes {:doc "bash, Tern, jj and pi drawn by Ghostty and by brygga-panes on the hidden display at scale 1.6, captured and compared pixel by pixel (T232 step 4's gate)."
-                        :requires ([brygga.panes-compare])
-                        :task (brygga.panes-compare/-main)}
-         verify:chrome {:doc "Only the Chrome pane's live checks (test/brygga/chrome_verify.clj, T240): M-x Chrome: new pane in the windows mode, a Chrome window and no Ghostty window, focus, closing, on the hidden display. Args: [--keep]."
+                       :task (apply brygga.windows-verify/-main *command-line-args*)}
+         verify:chrome {:doc "Only the Chrome pane's live checks (test/brygga/chrome_verify.clj, T240): M-x Chrome: new pane in the windows mode, a Chrome window and no brygga-panes window, focus, closing, on the hidden display. Args: [--keep]."
                         :requires ([brygga.chrome-verify])
                         :task (apply brygga.chrome-verify/-main *command-line-args*)}
-         verify:owner {:doc "Only the two-client size checks (test/brygga/owner_verify.clj, T248): a phone stand-in attaches at 49x45 and leaves, cleanly and by dropping, before and after a server restart, and the laptop's pane keeps its size; M-x Client: fit panes takes a pane back, on the hidden display. Args: [--keep]."
-                        :requires ([brygga.owner-verify])
-                        :task (apply brygga.owner-verify/-main *command-line-args*)}
          verify:restore {:doc "Only the restore checks (test/brygga/restore_verify.clj, T234): after a shutdown that kills the programs first, a power cut, a crash and a shutdown through rex-save with an agent's pane, every session, tab and pane comes back in place with its program, on the hidden display (a few minutes). Args: [--keep]."
                          :requires ([brygga.restore-verify])
                          :task (apply brygga.restore-verify/-main *command-line-args*)}
@@ -96,7 +69,7 @@
          verify:panes-reload {:doc "make refresh's handover of a stale brygga-panes (test/brygga/panes_reload_e2e.clj, T218): from Home's build to this checkout's and on to another, with Rex focused and with Chrome focused, through stale.panes/reload!; every pane gets a new window in place, the focus stays, the old process goes, on the hidden display (about a minute). Args: [--keep]."
                                :requires ([brygga.panes-reload-e2e])
                                :task (apply brygga.panes-reload-e2e/-main *command-line-args*)}
-         verify:tabkeys {:doc "Cmd+1 to Cmd+9 pick Rex's tabs, Cmd+9 the last (test/brygga/tabkeys_e2e.clj, T225): through roder's remaps into the one-window client and the windows mode's brygga-panes, with four tabs, and Super+Return's mux-tab from another app landing on the tab left with no intermediate tab (T301), on the hidden display (about a minute). Args: [--keep]."
+         verify:tabkeys {:doc "Cmd+1 to Cmd+9 pick Rex's tabs, Cmd+9 the last (test/brygga/tabkeys_e2e.clj, T225): through roder's remaps into brygga-panes, with four tabs, and Super+Return's mux-tab from another app landing on the tab left with no intermediate tab (T301), on the hidden display (about a minute). Args: [--keep]."
                          :requires ([brygga.tabkeys-e2e])
                          :task (apply brygga.tabkeys-e2e/-main *command-line-args*)}
          bench:tabswitch {:doc "Tab switch latency in the windows mode (test/brygga/tabswitch_bench.clj, T421): Ctrl+N (Cmd+N) and segel's Super+G, Super+Return and Super+E typed into a nested segel on the hidden display, timed to the tab's window focused, cold (first visit) and warm (about a minute). Args: [--rounds N] [--keep]."
@@ -104,7 +77,4 @@
                           :task (apply brygga.tabswitch-bench/-main *command-line-args*)}
          verify:reconnect {:doc "The windows hub reconnects on its own and says why, with no display, against a throwaway Rex server: after rex server stop, and after a logout leaves the old server holding the sessions with no socket (test/brygga/reconnect_e2e.clj, T225; about 30 s). Args: [--keep]."
                            :requires ([brygga.reconnect-e2e])
-                           :task (apply brygga.reconnect-e2e/-main *command-line-args*)}
-         verify {:doc "Live tests: the client in Ghostty on the hidden test display against a throwaway Rex server, then Bombadil (make verify ONLY=brygga). Args: [--keep]."
-                 :requires ([brygga.verify])
-                 :task (apply brygga.verify/-main *command-line-args*)}}}
+                           :task (apply brygga.reconnect-e2e/-main *command-line-args*)}}}

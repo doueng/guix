@@ -1,12 +1,11 @@
 (ns brygga.names-test
-  "Tabs name themselves from what runs in them, and the screen shows no
-  Rex IDs (T210): Rex events go into the model, and the drawn rows are
-  read back as the Bombadil specs read them."
+  "Tabs name themselves from what runs in them, and no Rex IDs reach window
+  titles or session labels (T210)."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [brygga.model :as m]
             [brygga.names :as names]
-            [brygga.screen :as s]))
+            [brygga.windows :as w]))
 
 (def sid "session:01a20e5c-c401-75a8-871f-fd591d3058e1")
 (def b1 "block:01a20e5c-c401-7768-959a-e5c052d06461")
@@ -40,44 +39,33 @@
 (defn- runs [mm block prog cwd & [pid]]
   (event mm block "process_changed" {:foreground {:name prog :argv0 prog :pid (or pid 20) :cwd cwd}}))
 
-(defn- rows [mm]
-  (let [{:keys [spans]} (s/render mm 100 20 {})
-        grid (vec (repeatedly 20 #(char-array (repeat 100 \space))))]
-    (doseq [{r :row c :col t :text f :flags} spans :when (not= 128 f) [i ch] (map-indexed vector t) :when (< (+ c i) 100)]
-      (aset ^chars (grid r) (+ c i) ch))
-    (mapv #(str/trimr (String. ^chars %)) grid)))
-
-(defn- tab-bar [mm] (first (rows mm)))
-(defn- status [mm] ((rows mm) 18))
-
 (deftest a-tab-is-named-by-the-program-and-directory-of-its-pane
   (let [mm (shown (rex-view "main" [(window "window:1" "Window 6b79c2d1" b1) (window "window:2" "Window 0000aaaa" b2)]))]
-    (is (str/includes? (tab-bar mm) "[1 ~]") "fish at home is ~")
+    (is (= "1 ~" (w/window-title mm b1)) "fish at home is ~")
     (testing "cd, reported by OSC 7, renames it"
       (let [mm (event mm b1 "pwd_changed" {:pwd "file://box/home/u/guix" :owner {:pid 10 :name "fish"}})]
-        (is (str/includes? (tab-bar mm) "[1 guix]"))
+        (is (= "1 guix" (w/window-title mm b1)))
         (testing "and so does a program starting and ending"
           (let [mm (runs mm b1 "jjui" "/home/u/guix")]
-            (is (str/includes? (tab-bar mm) "[1 jjui]"))
-            (is (str/includes? ((rows mm) 1) "▶ jjui ~/guix") "the title row has its program and directory")
-            (is (str/includes? (status mm) "jjui ~/guix") "the status line names the focused pane")
-            (is (str/includes? (tab-bar (runs mm b1 "fish" "/home/u/guix" 10)) "[1 guix]"))))))
-    (is (str/includes? (tab-bar (runs mm b2 ".emacs-31.1-real" "/home/u")) "2 emacs") "Guix's wrapper name is cut to emacs")))
+            (is (= "1 jjui" (w/window-title mm b1)))
+            (is (= "jjui ~/guix" (m/pane-title mm b1)) "the pane title has its program and directory")
+            (is (= "1 guix" (w/window-title (runs mm b1 "fish" "/home/u/guix" 10) b1)))))))
+    (is (= "2 emacs" (w/window-title (runs mm b2 ".emacs-31.1-real" "/home/u") b2)) "Guix's wrapper name is cut to emacs")))
 
 (deftest a-name-the-user-gave-stays-until-cleared
   (let [mm (shown (rex-view "main" [(window "window:1" "notes" b1)]))
         mm (runs mm b1 "nvim" "/home/u")]
-    (is (str/includes? (tab-bar mm) "[1 notes]"))
+    (is (= "1 notes" (w/window-title mm b1)))
     (let [cleared (first (m/rex-response mm [:view 0] {:ok (assoc (rex-view "main" [(window "window:1" "" b1)]) :revision 2)}))]
-      (is (str/includes? (tab-bar cleared) "[1 nvim]") "a blank label names it again"))))
+      (is (= "1 nvim" (w/window-title cleared b1)) "a blank label names it again"))))
 
 (deftest a-startup-tab-keeps-its-label-while-its-program-runs
   (let [startup [{:label "shell"} {:label "pi" :command ["pi"]}]
         mm (shown (rex-view "main" [(window "window:1" "shell" b1) (window "window:2" "pi" b2)]) :startup {:windows startup})
         mm (runs (runs mm b2 "bb" "/home/u/guix") b1 "fish" "/home/u/guix" 10)]
-    (is (str/includes? (tab-bar mm) "[1 guix]") "the shell tab names itself")
-    (is (str/includes? (tab-bar mm) "2 pi") "pi's tab, whatever its interpreter")
-    (is (str/includes? (tab-bar (runs mm b2 "fish" "/home/u/src" 10)) "2 src") "back at the shell, its directory")))
+    (is (= "1 guix" (w/window-title mm b1)) "the shell tab names itself")
+    (is (= "2 pi" (w/window-title mm b2)) "pi's tab, whatever its interpreter")
+    (is (= "2 src" (w/window-title (runs mm b2 "fish" "/home/u/src" 10) b2)) "back at the shell, its directory")))
 
 (deftest a-chrome-pane-is-named-by-its-page
   (let [info {:fg {:name "bb" :argv0 "rex-chrome" :cwd "/home/u"} :title "Hacker News"}]
@@ -94,23 +82,17 @@
   (let [mm (-> (shown (rex-view "main" [(window "window:1" "" b1)]))
                (runs b1 "ssh" "/home/u")
                (event b1 "title_changed" {:title "me@build-box: ~/src" :owner {:pid 20 :name "ssh"}}))]
-    (is (str/includes? (tab-bar mm) "[1 build-box]"))))
+    (is (= "1 build-box" (w/window-title mm b1)))))
 
 (deftest no-rex-id-reaches-the-screen
   (let [mm (shown (rex-view "" [(window "window:1" "Window 6b79c2d1" b1) (window "window:2" "Window 0000aaaa" b2)]))
         mm (assoc-in mm [:servers 0 :sessions] [["session:other" "work"] [sid ""]])
-        text (str/join "\n" (rows mm))]
+        text (str/join "\n" [(m/session-label mm) (w/window-title mm b1) (w/window-title mm b2)])]
     (is (not (re-find #"[0-9a-f]{6}" text)) text)
-    (is (str/includes? (tab-bar mm) "session 2 │") "an unlabelled session by its place")
-    (is (= "session 2" (:title (s/render mm 100 20 {}))))
+    (is (= "session 2" (m/session-label mm)) "an unlabelled session by its place")
     (testing "even before Rex told what runs in a pane"
       (let [bare (first (m/set-view (m/new-model [{:label "local"}]) 0 (m/view-of (rex-view "x" [(window "window:1" "Window 6b79c2d1" b3)]))))]
-        (is (not (re-find #"[0-9a-f]{6}" (str/join "\n" (rows bare)))))))))
-
-(deftest the-server-is-named-only-when-there-is-a-choice
-  (let [v (rex-view "main" [(window "window:1" "" b1)])]
-    (is (not (str/includes? (status (shown v)) "local")))
-    (is (str/starts-with? (str/trim (status (shown v :servers [{:label "local"} {:label "box"}]))) "local │"))))
+        (is (not (re-find #"[0-9a-f]{6}" (str (w/window-title bare b3)))))))))
 
 (deftest program-names-read-as-a-person-calls-them
   (is (= "fish" (names/program {:name "fish" :argv0 "-fish"})))

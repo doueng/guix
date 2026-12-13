@@ -36,10 +36,3 @@
                               (and (<= (c/cells f) n) (= (c/cells (c/pad s n)) n)
                                    (or (= f s) (str/ends-with? f "…") (= "" f))))))]
     (is (:pass? r) (pr-str (:shrunk r)))))
-
-(deftest brygga-render-measures-with-the-same-table
-  (let [src (slurp (str here "/csrc/brygga-render.c"))
-        table (subs src (str/index-of src "widths[] = {") (str/index-of src "};" (str/index-of src "widths[] = {")))
-        rows (for [[_ lo hi w] (re-seq #"\{0x([0-9A-F]+), 0x([0-9A-F]+), (\d)\}" table)]
-               [(Long/parseLong lo 16) (Long/parseLong hi 16) (parse-long w)])]
-    (is (= c/ranges rows) "cp_width's table in csrc/brygga-render.c is brygga.cells/ranges")))

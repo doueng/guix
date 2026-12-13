@@ -114,14 +114,14 @@
 (defn- slurp? [f] (when (fs/exists? f) (slurp f)))
 
 (defn render-bin
-  "BRYGGA_RENDER, else the target/ build of make build NAME=brygga, made first when missing or
-  older than csrc/."
+  "BRYGGA_PANES, else the target/ build of make build NAME=brygga, made first
+  when missing or older than csrc/."
   []
-  (or (System/getenv "BRYGGA_RENDER")
-      (let [bin (str (fs/path here "target" "brygga-render"))]
+  (or (System/getenv "BRYGGA_PANES")
+      (let [bin (str (fs/path here "target" "brygga-panes"))]
         (when (or (not (fs/exists? bin)) (seq (fs/modified-since bin (fs/path here "csrc"))))
           (let [{:keys [exit]} @(p/process {:dir here :inherit true} "snabb" "build")]
-            (when-not (zero? exit) (throw (ex-info "building brygga-render failed" {})))))
+            (when-not (zero? exit) (throw (ex-info "building brygga-panes failed" {})))))
         bin)))
 
 (defn config!

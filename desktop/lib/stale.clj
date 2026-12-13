@@ -53,14 +53,6 @@
     :sources ["desktop/configs/ghostty/**" "desktop/configs/brygga/pane"]
     :fix {:cmd "the brygga hub hands every pane window to a new brygga-panes, then the old one exits"
           :run [:brygga-panes-reload] :with-proc true}}
-   ;; The one-window client's renderer, which M-x Client: reload starts anew.
-   {:id "brygga-render" :label "brygga-render (one-window client)" :argv0 #"^brygga-render$" :no-arg #"^--relay$"
-    :profile-bin "brygga-render"
-    :fix {:cmd "rex -C brygga do mx.client.reload" :run [:rex-client-reload]}}
-   ;; A pane window's relay when Ghostty draws the windows (config.edn :panes :ghostty).
-   {:id "brygga-relay" :label "brygga-render relays (Ghostty pane windows)" :argv0 #"^brygga-render$" :arg #"^--relay$"
-    :profile-bin "brygga-render"
-    :fix {:cmd "close those pane windows, then Super+B shows every pane again" :manual "reopen the pane windows"}}
    ;; Tern, the editor and varv's frontend (in a Rex pane under the name varv):
    ;; tern-rows judges each one, its build and its config.
    {:id "tern" :label "Tern" :exe #"/bin/tern$" :profile-bin "tern" :own-rows true}])

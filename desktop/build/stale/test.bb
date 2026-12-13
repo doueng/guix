@@ -333,14 +333,6 @@
     (let [p {:pid 70 :start-ms 1000 :exe "/x/brygga-panes" :argv ["brygga-panes" "--serve"] :files {}}]
       (and (stale? (row (-> base (update :procs conj p) (assoc-in [:sources "brygga-panes"] ["desktop/configs/brygga/pane" 2000])) "brygga-panes"))
            (not (stale? (row (-> base (update :procs conj p) (assoc-in [:sources "brygga-panes"] ["desktop/configs/brygga/pane" 500])) "brygga-panes")))))]
-   ["the one-window renderer on an old build reloads with the client; a Ghostty pane relay needs you"
-    (let [old (str (str/replace (item "brygga-render-0.1.0") "aaaa" "cccc") "/bin/brygga-render")
-          f (-> base (assoc :profile-bins {"brygga-render" (str (item "brygga-render-0.1.0") "/bin/brygga-render")})
-                (update :procs into [{:pid 71 :start-ms 1000 :exe old :argv ["brygga-render"] :files {}}
-                                     {:pid 72 :start-ms 1000 :exe old :argv ["brygga-render" "--relay" "/s" "3"] :files {}}]))
-          one (row f "brygga-render") relay (row f "brygga-relay")]
-      (and (stale? one) (= [:rex-client-reload] (get-in one [:fix :run])) (= "71" (:pid one))
-           (stale? relay) (not (auto? relay)) (= "72" (:pid relay))))]
    ["Tern, run under the name varv, on an old build is stale; from before restarts in place (no PID.edn), it is left to you"
     (let [f (-> base (assoc :profile-bins {"tern" (str (item "tern-0.2") "/bin/tern")})
                 (update :procs conj {:pid 73 :start-ms 1000 :exe (str (item "tern-0.1") "/bin/tern") :argv ["varv"] :files {}}))

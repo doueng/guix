@@ -266,12 +266,11 @@
 ;; ---- the model with :all-panes ----
 
 (deftest the-windows-mode-streams-every-pane
-  (let [mm (-> (m/new-model [{:label "t" :address nil}] {:all-panes true})
+  (let [mm (-> (m/new-model [{:label "t" :address nil}])
                (assoc-in [:servers 0 :view] (m/view-of {:session_id "s" :active_window_id "w2"
                                                          :windows [{:window_id "w1" :layers [{:kind "tiled" :layout {:split {:before {:block_id "a"} :after {:block_id "a2"}}}}]}
                                                                    {:window_id "w2" :layers [{:kind "tiled" :layout {:block_id "b"}}]}]})))]
     (is (= ["a" "a2" "b"] (vec (m/streamed mm (m/view mm)))))
-    (is (= ["b"] (vec (m/streamed (assoc mm :all-panes false) (m/view mm)))) "the one window streams what it shows")
     (let [[m2 outs] (m/refresh-streams mm)]
       (is (= #{"a" "a2" "b"} (set (keys (:streams m2)))))
       (is (= 3 (count (filter #(= "data.connect" (nth % 2)) outs)))))))
@@ -370,16 +369,14 @@
   (is (= ["c" "d"] (w/screen-lines "a\nb\nc\nd\n" 2)))
   (is (= ["a"] (w/screen-lines "a" 5))))
 
-;; ---- who draws the pane windows ----
+;; ---- utf8-cut ----
 
-(deftest brygga-panes-draws-the-windows-unless-ghostty-is-picked
-  (when-not (System/getenv "BRYGGA_PANES_MODE")
-    (is (= "own" (w/panes-choice nil)) "brygga-panes by default")
-    (is (= "ghostty" (w/panes-choice :ghostty)) "config.edn's :panes picks Ghostty")
-    (is (nil? (w/panes-program "/nowhere/brygga-render" "ghostty" true)) "Ghostty: no program")
-    (when-not (or (System/getenv "BRYGGA_PANES") (babashka.fs/which "brygga-panes"))
-      (is (nil? (w/panes-program "/nowhere/brygga-render" "own" false)) "by default, Ghostty when brygga-panes is missing")
-      (is (= "brygga-panes" (w/panes-program "/nowhere/brygga-render" "own" true)) "asked for by name, tried anyway"))))
+(deftest utf8-cut-keeps-whole-characters
+  (let [bs (.getBytes "aé€" "UTF-8")]
+    (is (= 1 (w/utf8-cut bs 2)) "2-byte character cut in half waits")
+    (is (= 3 (w/utf8-cut bs 3)))
+    (is (= 3 (w/utf8-cut bs 5)) "3-byte character cut short waits")
+    (is (= 6 (w/utf8-cut bs 6)))))
 
 ;; ---- keymap chords from a pane window (T225) ----
 

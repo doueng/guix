@@ -231,15 +231,15 @@
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj"
            "desktop/build/rexmux/src/**" "desktop/lib/obs/span.clj"]
    :lint ["cd desktop/build/brygga && snabb test" "cd desktop/build/rexmux && snabb test"]
-   :checks ["make lint" "cd desktop/build/brygga && snabb gfx-check" "cd desktop/build/brygga && snabb verify:tabbar"
+   :checks ["make lint"
             "cd desktop/build/brygga && snabb verify:quint" "cd desktop/build/brygga && snabb verify:reconnect"
-             "cd desktop/build/brygga && snabb verify:tabs" "cd desktop/build/brygga && snabb bombadil:tabs --time 45"
+            "cd desktop/build/brygga && snabb verify:tabs"
             "cd desktop/build/brygga && snabb verify:sync"]
-   :slow ["cd desktop/build/brygga && snabb verify" "cd desktop/build/brygga && snabb verify:chrome"
+   :slow ["cd desktop/build/brygga && snabb verify:chrome"
           "cd desktop/build/brygga && snabb verify:quint-mc"
           "cd desktop/build/brygga && snabb verify:tabs --traces 200 --steps 40" "cd desktop/build/brygga && snabb verify:tabs-symbolic"
-          "cd desktop/build/brygga && snabb verify:panes" "cd desktop/build/brygga && snabb compare:panes"
-          "cd desktop/build/brygga && snabb verify:owner" "cd desktop/build/brygga && snabb verify:placement"
+          "cd desktop/build/brygga && snabb verify:panes"
+          "cd desktop/build/brygga && snabb verify:placement"
           "cd desktop/build/brygga && snabb verify:stray" "cd desktop/build/brygga && snabb verify:close"
           "cd desktop/build/brygga && snabb verify:tabkeys" "cd desktop/build/brygga && snabb verify:panes-reload"
           "cd desktop/build/brygga && snabb verify:hints" "cd desktop/build/brygga && snabb verify:scroll"
@@ -446,17 +446,15 @@
    :paths ["desktop/build/pbt/**" "desktop/pi/agent/skills/agentic-pbt/**"
            "desktop/build/brygga/test/brygga/gens/**" "desktop/build/brygga/test/brygga/connect_mbt_test.clj"
            "desktop/build/brygga/test/brygga/connection_test.clj" "desktop/build/brygga/src/brygga/model.clj"
-           "desktop/build/brygga/test/brygga/stream_test.clj" "desktop/build/brygga/test/brygga/resize_mbt_test.clj"
-           "desktop/build/brygga/src/brygga/rex.clj" "desktop/build/brygga/verify/quint/resize.qnt"
-           "desktop/build/brygga/test/brygga/replies_test.clj" "desktop/build/brygga/src/brygga/replies.clj"
-             "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/roder/test/**"
+           "desktop/build/brygga/test/brygga/stream_test.clj"
+           "desktop/build/brygga/src/brygga/rex.clj"
+           "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/roder/test/**"
            "desktop/build/brygga/test/brygga/revive_test.clj" "desktop/build/brygga/test/brygga/keep_test.clj"]
    ;; Generators apart from properties, and no agent round in a ledger that changed a property (T231).
    :lint ["cd desktop/build/pbt && snabb guard"]
    :checks ["make lint" "cd desktop/build/pbt && snabb test"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]
-   :slow ["cd desktop/build/pbt && snabb mbt brygga-connect-mbt --traces 200"
-          "cd desktop/build/pbt && snabb mbt brygga-resize-mbt --traces 200"]}
+   :slow ["cd desktop/build/pbt && snabb mbt brygga-connect-mbt --traces 200"]}
   {:name "rex-netem"
    ;; Rex under netem with Hegel properties (T319), on desktop/build/netem's
    ;; shaper and venv (segel's own netem harness is in the segel repo, test/netem;

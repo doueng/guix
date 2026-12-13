@@ -1,31 +1,25 @@
 (ns brygga.windows
-  "brygga windows mode (T225, docs/brygga-one-parser.html):
-  every Rex pane is a Ghostty window of its own, and the compositor tiles them.
-  Two parsers per pane, Rex's and that window's Ghostty; no brygga-render
-  compositor and no chrome drawn by us.
+  "brygga windows hub (T225, docs/brygga-one-parser.html):
+  every Rex pane is a Wayland window of its own drawn by brygga-panes
+  (libghostty-vt), and segel tiles and tabs them.
 
   This bb process is the hub. It holds the Rex connections, the model
-  (brygga.model with :all-panes) and the engine, as the one-window client
-  does, and serves a Unix socket the windows' relays connect to. Each window
-  runs brygga-render --relay SOCKET SLOT in one shared Ghostty process (class
-  dev.engstrand.RexPane, started once with --initial-window=false).
+  (brygga.model) and the engine (rexmux.engine), and serves a Unix socket
+  brygga-panes connects to.
 
   brygga.slots says which window shows which pane. For a pane the hub takes
   the block, sizes it to its window, waits for Rex's answer, then connects
-  the stream, so the snapshot the relay paints is at the window's size. The
-  stream's bytes go from its reader thread straight to the relay; keys go
-  from the relay's reader thread straight to Rex, less Ghostty's second
-  answers to the program's questions (brygga.replies). A window the person
+  the stream, so the snapshot brygga-panes paints is at the window's size.
+  The stream's bytes go from its reader thread straight to brygga-panes;
+  keys go from the relay's reader thread straight to Rex. A window the person
   closes (brygga-panes says so with an x frame) closes its Rex tab, as Alt+W
   does, asking first for an editor or a live agent (brygga.model/window-closed,
   T482); a window lost any other way opens again: no program goes on unseen.
-  Ghostty's relays cannot tell the two apart, so there only Alt+W closes.
   brygga.place places the windows.
 
-  The panes draw no chrome, so what the one-window client draws goes
-  elsewhere: Alt+Space is segel's leader tree for Rex (local-rex), whose keys run
-  rex -C brygga do; the minibuffer (M-x, picks, prompts) opens in
-  segel's palette (brygga.model/overlay), and
+  The panes draw no chrome: Alt+Space is segel's leader tree for Rex
+  (local-rex), whose keys run commands over the hub's socket; the minibuffer
+  (M-x, picks, prompts) opens in segel's palette (brygga.model/overlay), and
   tiny fingers label the tokens over the pane's window, or list them in the
   launcher when the window manager cannot say where it is; the echo line is
   a notification; tabs and agent states are the windows' titles in segel's
@@ -40,8 +34,6 @@
             [brygga.place :as place]
             [brygga.main :as main]
             [brygga.model :as model]
-            [brygga.pane :as pane]
-            [brygga.replies :as replies]
             [brygga.rex :as rex]
             [brygga.slots :as slots]
             [brygga.ws :as ws]
@@ -144,55 +136,36 @@
     (System/arraycopy b 0 r (alength a) (alength b))
     r))
 
-;; ---- Ghostty ----
+(defn utf8-cut
+  "How many of BYTES' first N make whole UTF-8 characters: a character cut
+  at the end waits for the next read."
+  [^bytes bytes n]
+  (let [lead (fn [b] (let [b (bit-and 0xff b)] (cond (< b 0x80) 1 (< b 0xc0) 0 (< b 0xe0) 2 (< b 0xf0) 3 :else 4)))]
+    (loop [i (dec n) back 1]
+      (cond (or (neg? i) (> back 4)) n
+            :else (let [l (lead (aget bytes i))]
+                    (cond (zero? l) (recur (dec i) (inc back))
+                          (< back l) i
+                          :else n))))))
+
+;; ---- brygga-panes: the pane windows (T232 step 4) ----
 
 (defn pane-config
-  "desktop/configs/brygga/pane, loaded after the person's Ghostty
-  config: no question from Ghostty on close, since a closed window opens
-  again while its pane lives."
+  "desktop/configs/brygga/pane, loaded after the person's Ghostty config."
   []
   (let [linked (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "brygga" "pane"))
         here (str (fs/normalize (fs/path (fs/parent (System/getProperty "babashka.config")) ".." ".." "configs" "brygga" "pane")))]
     ;; The copy beside this code first: it matches the code (a workspace's tests).
     (some #(when (fs/exists? %) %) [here linked])))
 
-(defn ghostty-argv
-  "The one Ghostty process every pane window lives in."
-  [class conf]
-  (cond-> ["ghostty" (str "--class=" class) "--gtk-single-instance=true"
-           "--initial-window=false" "--quit-after-last-window-closed=false"]
-    conf (conj (str "--config-file=" conf))))
-
-(defn ghostty-running?
-  "Whether a Ghostty process of CLASS is up: one this hub started, or one
-  an earlier hub left with its windows (M-x Client: reload)."
-  [class]
-  (zero? (:exit (p/sh "pgrep" "-f" "--" (str "--class=" class " --gtk-single-instance=true")))))
-
-(defn new-window-argv [class render sock slot]
-  ["ghostty" "+new-window" (str "--class=" class) "-e" render "--relay" sock (str slot)])
-
-;; ---- brygga-panes: the windows drawn by our own program (T232 step 4) ----
-
-(defn panes-choice
-  "Who draws the pane windows: \"own\" (brygga-panes, the default) or
-  \"ghostty\" (the shared Ghostty and its relays), from BRYGGA_PANES_MODE,
-  else config.edn's :panes."
-  [cfg-panes]
-  (or (not-empty (System/getenv "BRYGGA_PANES_MODE")) (some-> cfg-panes name) "own"))
-
 (defn panes-program
-  "brygga-panes when the windows mode draws its windows itself, in place of
-  the shared Ghostty and its relays: from BRYGGA_PANES, else beside RENDER,
-  else on PATH. nil when CHOICE is ghostty, or when no brygga-panes is
-  installed and it was not asked for by name."
-  [render choice explicit?]
-  (when (= "own" choice)
-    (or (not-empty (System/getenv "BRYGGA_PANES"))
-        (let [t (some-> render fs/parent (fs/path "brygga-panes") str)]
-          (when (and t (fs/executable? t)) t))
-        (some-> (fs/which "brygga-panes") str)
-        (when explicit? "brygga-panes"))))
+  "brygga-panes binary: BRYGGA_PANES, else on PATH, else the checkout's target/ build."
+  []
+  (or (not-empty (System/getenv "BRYGGA_PANES"))
+      (some-> (fs/which "brygga-panes") str)
+      (let [t (some-> (System/getProperty "babashka.config") fs/parent (fs/path "target" "brygga-panes") str)]
+        (when (and t (fs/executable? t)) t))
+      "brygga-panes"))
 
 (defn panes-open-argv [panes sock slot]
   [panes "--open" sock (str slot)])
@@ -330,9 +303,9 @@
 ;; ---- the hub ----
 
 (defn run
-  "Run the hub. OPTS: :render (brygga-render), :config, :label, :session,
+  "Run the hub. OPTS: :config, :label, :session,
   :class (the windows' class), :wm (brygga.place's window manager, nil for none)."
-  [{:keys [render config label session class wm grace-ms]}]
+  [{:keys [config label session class wm grace-ms]}]
   (let [class (or class window-class)
         log (fn [& xs] (when-let [f (System/getenv "BRYGGA_LOG")] (spit f (str (str/join " " xs) "\n") :append true)))
         wm (some-> wm (assoc :log-fn log))
@@ -340,15 +313,13 @@
         cfg (assoc (main/load-config (or config (main/config-path)))
                    :extra-commands [main/reload-command])
         servers (mapv #(select-keys % [:label :address]) (or (seq (:servers cfg)) [{:label "local" :address nil}]))
-        ;; brygga-panes draws the pane windows unless the person picked Ghostty.
-        panes (panes-program render (panes-choice (:panes cfg))
-                             (boolean (or (not-empty (System/getenv "BRYGGA_PANES_MODE")) (:panes cfg))))
+        panes (panes-program)
         q (LinkedBlockingQueue.)
         put! (fn [ev] (.put q ev))
         now #(quot (System/nanoTime) 1000000)
         env (into {} (keep (fn [k] (when-let [v (System/getenv k)] [k v]))) ["REX_SERVER" "HOME"])
         app (atom {:m (model/new-model servers {:startup (:startup cfg) :shell (:shell cfg) :prefer-session session
-                                                 :all-panes true :env env})
+                                                 :env env})
                    :conns {} :tags {} :streams {} :engine (engine/initial-state cfg)
 ;; Slot numbers new to this run, apart from the windows an earlier hub left.
                    :slots (assoc (slots/new-state) :next (* 1000 (mod (quot (System/currentTimeMillis) 1000) 1000000)))
@@ -357,14 +328,13 @@
                    ;; and BRYGGA_FOCUS=1 (mux-tab's start): focus them once.
                    :home (when wm (:workspace (place/remembered label)))
                    :raise? (= "1" (System/getenv "BRYGGA_FOCUS"))})
-        ;; The hot paths read routes: block to its relay and reply filter, slot to block.
+        ;; The hot paths read routes: block to its relay, slot to block.
         routes (atom {:block {} :slot {}})
         engine-io (assoc (engine/make-io cfg "brygga") :log #(log "engine" %))
         sc-exec (java.util.concurrent.Executors/newSingleThreadExecutor)
         ;; A request is sent and its tag stored under this lock, which the
         ;; reply's handler takes too, so a quick reply cannot find no tag.
         sends (Object.)
-        ghostty (atom nil)
         server (atom nil)
         settle-at (+ (quot (System/nanoTime) 1000000) (or grace-ms 0))]
     (letfn [(engine-send! [msg]
@@ -399,15 +369,6 @@
                     (let [[old] (swap-vals! app assoc-in [:events srv] c)]
                       (some-> (get-in old [:events srv]) :ws ws/close!)))
                   (catch Exception e (log "events" (ex-message e))))))
-            (ensure-ghostty! []
-              (locking ghostty
-                (when-not (or (some-> @ghostty p/alive?) (ghostty-running? class))
-                  (let [argv (ghostty-argv class (pane-config))]
-                    (log "ghostty" (pr-str argv))
-                    (reset! ghostty (p/process argv {:out :discard
-                                                     :err (if-let [f (System/getenv "BRYGGA_LOG")] (fs/file (str f ".ghostty")) :discard)}))
-                    ;; Its D-Bus name must be up before +new-window asks for it.
-                    (Thread/sleep 500)))))
             (remember-home! [home]
               ;; Keep the session's workspace for the next start (a restart,
               ;; a reboot), once it is known and when it changed.
@@ -420,11 +381,10 @@
               ;; BRYGGA_OPEN=none (tests): the slot waits for a relay
               ;; started by hand, such as one in a pty.
               (when-not (= "none" (System/getenv "BRYGGA_OPEN"))
-               (future
-                (try
-                  ;; The window maps on the session's workspace, without the focus.
-                  (when wm (place/open-rule! wm class (:home @app)))
-                  (if panes
+                (future
+                  (try
+                    ;; The window maps on the session's workspace, without the focus.
+                    (when wm (place/open-rule! wm class (:home @app)))
                     ;; One brygga-panes process holds every window; --open starts
                     ;; it when none runs. It reads the person's Ghostty config,
                     ;; then the pane config, for the look.
@@ -432,14 +392,7 @@
                                 (pane-config) (assoc "BRYGGA_PANES_CONFIG" (pane-config)))
                           {:keys [exit err]} (apply p/sh {:extra-env env} (panes-open-argv panes sock slot))]
                       (when-not (zero? exit) (log "brygga-panes open" slot exit err)))
-                    (do
-                      (ensure-ghostty!)
-                      (loop [i 0]
-                        (let [{:keys [exit err]} (p/sh (new-window-argv class render sock slot))]
-                          (when-not (zero? exit)
-                            (log "new-window" slot exit err)
-                            (when (< i 20) (Thread/sleep 250) (recur (inc i))))))))
-                  (catch Exception e (log "new-window" slot (ex-message e)))))))
+                    (catch Exception e (log "new-window" slot (ex-message e)))))))
             (bind! [slot block]
               ;; The relay of SLOT shows BLOCK from its next p frame on.
               (let [c (get-in @app [:relays slot])
@@ -447,8 +400,8 @@
                 (when (and old (not= old block)) (close-stream! old))
                 (swap! routes (fn [r]
                                 (cond-> (assoc-in r [:slot slot] block)
-                                  (and old (= c (get-in r [:block old :conn]))) (update :block dissoc old)
-                                  c (assoc-in [:block block] {:conn c :filt (atom (replies/new-state))}))))
+                                  (and old (= c (get-in r [:block old]))) (update :block dissoc old)
+                                  c (assoc-in [:block block] c))))
                 (swap! app #(-> % (update :ready dissoc slot) (update :titles dissoc slot)))
                 (when c (size! slot))))
             (size! [slot]
@@ -461,8 +414,7 @@
                   (rex-send! (:current m) "com.superlogical.terminal.resize"
                              {:session_id sid :block_id block :args {:columns cols :rows rows}} [:win/sized slot block]))))
             (open-stream! [srv block ticket]
-              (let [c (get-in @routes [:block block :conn])
-                    filt (get-in @routes [:block block :filt])
+              (let [c (get-in @routes [:block block])
                     s (rex/socket-path (get-in @app [:m :servers srv :address]))]
                 (close-stream! block)
                 (when c
@@ -471,8 +423,7 @@
                     (let [out! (fn [part]
                                  (if (map? part)
                                    (put! [:stream-msg block part])
-                                   (when (= c (get-in @routes [:block block :conn]))
-                                     (swap! filt replies/out part (now))
+                                   (when (= c (get-in @routes [:block block]))
                                      (send! c \d part))))
                           ;; Each stream's close names it: the end of the one this
                           ;; replaced arrives after it, and must not end it too.
@@ -492,19 +443,16 @@
                     c (get conns (:current m))
                     sid (model/session-id m)]
                 (when-not (and r c sid) (log "keys dropped" slot block (boolean r) (boolean c) (boolean sid)))
-                (when (and r c sid)
-                  (let [[st out] (replies/in @(:filt r) bs (now))]
-                    (reset! (:filt r) st)
-                    (when (pos? (alength ^bytes out))
-                      ;; Rex runs block methods on one connection side by side,
-                      ;; so a write waits for the last one's reply: without
-                      ;; that, quick keys reached the shell as ecoh (T261).
-                      (let [done (promise)]
-                        (rex-send! (:current m) "com.superlogical.terminal.write"
-                                   {:session_id sid :block_id block :args {:data (String. ^bytes out "UTF-8")}}
-                                   [:win/wrote done])
-                        (when (= ::late (deref done 2000 ::late))
-                          (log "keys: no reply to a write in 2 s" block))))))))
+                (when (and r c sid (pos? (alength bs)))
+                  ;; Rex runs block methods on one connection side by side,
+                  ;; so a write waits for the last one's reply: without
+                  ;; that, quick keys reached the shell as ecoh (T261).
+                  (let [done (promise)]
+                    (rex-send! (:current m) "com.superlogical.terminal.write"
+                               {:session_id sid :block_id block :args {:data (String. bs "UTF-8")}}
+                               [:win/wrote done])
+                    (when (= ::late (deref done 2000 ::late))
+                      (log "keys: no reply to a write in 2 s" block))))))
             (relay! [ch]
               ;; One window's relay: its hello, then keys and sizes until it
               ;; closes. An R frame in place of the hello is make refresh
@@ -533,7 +481,7 @@
                       (when-let [[t b] (read-frame in)]
                         (case t
                           \k (let [all (join-bytes @pend b)
-                                   cut (pane/utf8-cut all (alength all))]
+                                   cut (utf8-cut all (alength all))]
                                (reset! pend (java.util.Arrays/copyOfRange all cut (alength all)))
                                (keys! slot (java.util.Arrays/copyOfRange all 0 cut)))
                           \s (let [[cols rows cw ch] (map parse-long (str/split (String. ^bytes b "UTF-8") #" "))]
@@ -556,7 +504,6 @@
               ;; ignored), and once all are found and placed, close the old
               ;; windows (:handover-close). Nothing is lost.
               (cond
-                (not panes) (answer! c "failed: Ghostty draws the pane windows (config.edn :panes)")
                 (:handover @app) (answer! c "failed: a handover is already running")
                 ;; Just after a reload, the windows' relays are still coming back.
                 (< (now) settle-at) (future (Thread/sleep (+ 100 (- settle-at (now)))) (put! [:panes-reload c]))
@@ -733,7 +680,7 @@
                       fb (model/focused-block m)]
                   (doseq [b att
                           :when (and (not (contains? (:attended @app #{}) b)) (not= b fb))
-                          :let [c (get-in @routes [:block b :conn])]
+                          :let [c (get-in @routes [:block b])]
                           :when c]
                     (log "attention" b)
                     (send! c \d (.getBytes "\u0007" "UTF-8")))
@@ -792,7 +739,7 @@
                       dismissed? (get-in @app [:dismissed slot])]
                   (log "window closed" slot block (if dismissed? "by the person" ""))
                   (swap! routes (fn [r] (cond-> (update r :slot dissoc slot)
-                                          (and block (= c (get-in r [:block block :conn]))) (update :block dissoc block))))
+                                          (and block (= c (get-in r [:block block]))) (update :block dissoc block))))
                   (swap! app #(-> % (update :relays dissoc slot) (update :ready dissoc slot) (update :titles dissoc slot) (update :found dissoc slot) (update :cells dissoc slot)
                                   (update :wins dissoc slot) (update :dismissed dissoc slot) (update :slots slots/gone slot)))
                   (when block (close-stream! block))
@@ -956,8 +903,8 @@
                   (let [bb (or (some-> (fs/which "snabb") str) "snabb")]
                     (p/process (into [bb "-Xmx32m"] (concat (when-let [e (System/getProperty "babashka.config")] ["--config" e])
                                                             ["windows" "--reloaded"]
-                                                            (when config ["--config" config]) (when render ["--render" render])
-                                                             (when session ["--session" session])))
+                                                            (when config ["--config" config])
+                                                            (when session ["--session" session])))
                                {:inherit true})))
                 (shutdown-agents)
                 (System/exit 0))
@@ -974,12 +921,10 @@
                (cond (empty? as) o
                      (= a "--session") (recur more (assoc o :session b))
                      (= a "--config") (recur more (assoc o :config b))
-                     (= a "--render") (recur more (assoc o :render b))
                      (= a "--class") (recur more (assoc o :class b))
                      ;; Exec'd by M-x Client: reload: the windows' relays connect again.
                      (= a "--reloaded") (recur (rest as) (assoc o :grace-ms 1500))
                      :else (recur (rest as) o)))]
-    (run (merge {:render (or (System/getenv "BRYGGA_RENDER") "brygga-render")
-                 :label (or (System/getenv "BRYGGA_LABEL") "brygga")
+    (run (merge {:label (or (System/getenv "BRYGGA_LABEL") "brygga")
                  :wm (place/detect)}
                 opts))))

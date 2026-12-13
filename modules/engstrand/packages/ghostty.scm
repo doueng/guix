@@ -226,7 +226,7 @@ unpacks them.")
 (define libghostty-vt-version "1.0.1")
 
 ;; libghostty-vt alone, for the brygga client's compositor (T207): the
-;; terminal emulator library brygga-render and brygga-panes link, at the
+;; terminal emulator library brygga-panes links, at the
 ;; release whose headers they build against. Its deps tarball is the --system directory zig reads, so the
 ;; build fetches nothing (PACKAGING-LIBGHOSTTY.md in the source).
 (define-public libghostty-vt
@@ -279,42 +279,8 @@ library: VT parsing, screen state, render state and Ghostty snapshots.")
     (home-page "https://ghostty.org")
     (license license:expat)))
 
-;; The drawing half of the brygga Rex client (T207): one libghostty-vt
-;; terminal per Rex block, composed into the Ghostty window it runs in. The
-;; bb client in desktop/build/brygga runs it.
-(define-public brygga-render
-  (package
-    (name "brygga-render")
-    (version "0.1.0")
-    (source (package-asset "desktop/build/brygga/csrc/brygga-render.c"))
-    (build-system gnu-build-system)
-    (supported-systems '("aarch64-linux"))
-    (arguments
-     (list
-      #:tests? #f
-      #:phases
-      #~(modify-phases %standard-phases
-          (replace 'unpack
-            (lambda* (#:key source #:allow-other-keys)
-              (copy-file source "brygga-render.c")))
-          (delete 'configure)
-          (replace 'build
-            (lambda _
-              (invoke "gcc" "-O2" "-Wall" "-o" "brygga-render" "brygga-render.c"
-                      "-lghostty-vt" "-lpthread")))
-          (replace 'install
-            (lambda _
-              (install-file "brygga-render" (string-append #$output "/bin")))))))
-    (inputs (list libghostty-vt))
-    (synopsis "Pane compositor of the brygga Rex client")
-    (description "brygga-render keeps a libghostty-vt terminal per Rex block and
-draws the visible ones, with the client's chrome, into its own terminal.")
-    (home-page "https://ghostty.org")
-    (license license:expat)))
-
-;; The windows mode's own pane windows (T232 step 4): one Wayland client
-;; draws every Rex pane as a window of its own from libghostty-vt, in place
-;; of the shared Ghostty and its relays. BRYGGA_PANES_MODE=own picks it.
+;; The windows hub's pane windows (T232 step 4): one Wayland client
+;; draws every Rex pane as a window of its own from libghostty-vt.
 (define-public brygga-panes
   (package
     (name "brygga-panes")

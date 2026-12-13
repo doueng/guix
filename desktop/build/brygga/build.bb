@@ -1,7 +1,7 @@
 #!/usr/bin/env snabb
-;; make build NAME=brygga: compile brygga-render and brygga-panes into target/
+;; make build NAME=brygga: compile brygga-panes and vpointer into target/
 ;; against the repo's libghostty-vt package, for working on the C half. The
-;; installed client uses the brygga-render Guix package instead
+;; installed client uses the brygga-panes Guix package instead
 ;; (modules/engstrand/packages/ghostty.scm).
 (require '[babashka.fs :as fs] '[babashka.process :as p])
 (let [here (str (fs/parent (fs/absolutize *file*)))
@@ -19,7 +19,6 @@
                   (apply str (for [x protocols :let [n (fs/strip-ext (fs/file-name x))]]
                                (str "wayland-scanner client-header $d/" x " " n "-client-protocol.h; "
                                     "wayland-scanner private-code $d/" x " " n "-protocol.c; ")))
-                  "gcc -O2 -Wall -Wextra -o brygga-render " here "/csrc/brygga-render.c -lghostty-vt -lpthread; "
                   ;; vpointer, a virtual mouse for the live tests (test/brygga/vpointer.c).
                   "w=$(pkg-config --variable=pkgdatadir wlr-protocols)/unstable/wlr-virtual-pointer-unstable-v1.xml; "
                   "wayland-scanner client-header $w wlr-virtual-pointer-unstable-v1-client-protocol.h; "
@@ -30,4 +29,4 @@
                   "$(pkg-config --cflags --libs wayland-client wayland-cursor xkbcommon freetype2 fontconfig libpng) -lghostty-vt -lpthread -lm")]
   (fs/create-dirs target)
   (apply p/shell {:dir repo} (conj shell "bash" "-c" script))
-  (println (str "built " target "/brygga-render and " target "/brygga-panes")))
+  (println (str "built " target "/brygga-panes")))
