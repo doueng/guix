@@ -23,6 +23,7 @@
   #:export (asahi-module-build-system
             linux-asahi
             linux-asahi-vkms
+            linux-asahi-avd
             %asahi-initrd-modules))
 
 ;; Bump by changing these three and building on guix-builder; tags are listed
@@ -346,6 +347,72 @@ by the standalone defconfig kernel.config."))))
     (synopsis "Virtual KMS driver for linux-asahi")
     (description "The @code{vkms} module: a virtual display card with atomic
 planes, for testing compositors without real display hardware.")
+    (license license:gpl2)))
+
+;; apple_avd, the M1's video decoder driver, with the omarchy-m1-video fixes
+;; (T478): the job-completion race that could oops and lock /dev/video0,
+;; cacheable MMAP buffers for CPU readback, a kvcalloc'd job table, HEVC
+;; control, bit-depth and entry-point fixes, and H.264 reference checks and
+;; request completion on errors.  Built out of tree like vkms, it installs to
+;; lib/modules/<version>/updates/, which depmod ranks above the kernel's own
+;; apple-avd, so a fix is a module build, not a kernel build.  The patches
+;; are omarchy's 0001-0015 that apply to asahi-7.3.7 unchanged, and 0016,
+;; which ports the H.264 ones that do not (asahi-7.3 fixed the 4096-slice
+;; cutoff itself).
+(define %avd-source
+  (computed-file "linux-asahi-avd-source"
+                 (with-imported-modules '((guix build utils))
+                   #~(begin
+                       (use-modules (guix build utils))
+                       (copy-recursively
+                        #$(file-append %source
+                                       "/drivers/media/platform/apple/avd")
+                        #$output)))))
+
+(define %avd-patches
+  (map (lambda (name)
+         (local-file
+          (canonicalize-path
+           (search-path %load-path
+                        (string-append "engstrand/asahi/patches/apple-avd/"
+                                       name)))))
+       '("0001-media-apple-avd-allow-cacheable-non-coherent-MMAP-bu.patch"
+         "0003-media-apple-avd-allocate-the-job-segment-table-with-.patch"
+         "0005-media-apple-avd-track-job-state-so-completion-cannot-race-the-run.patch"
+         "0006-media-apple-avd-hevc-read-controls-after-applying-th.patch"
+         "0007-media-apple-avd-size-the-compressed-chroma-plane-for.patch"
+         "0009-media-apple-avd-hevc-reject-unequal-bit-depths-and-n.patch"
+         "0010-media-apple-avd-hevc-copy-the-slice-and-entry-point-.patch"
+         "0011-media-apple-avd-hevc-bound-entry-points-and-complete.patch"
+         "0012-media-apple-avd-free-job-tables-that-were-never-subm.patch"
+         "0015-media-apple-avd-accept-HEVC-4-2-2-again-reject-forma.patch"
+         "0016-media-apple-avd-h264-port-the-omarchy-fixes-to-7.3.patch")))
+
+(define linux-asahi-avd
+  (package
+    (name "linux-asahi-avd")
+    (version (package-version linux-asahi))
+    (source %avd-source)
+    (build-system asahi-module-build-system)
+    (arguments
+     (list #:linux linux-asahi
+           #:tests? #f
+           #:make-flags #~'("CONFIG_VIDEO_APPLE_AVD=m")
+           #:phases
+           #~(modify-phases %standard-phases
+               (add-after 'unpack 'apply-patches
+                 ;; The patches carry kernel-tree paths; the source is the
+                 ;; avd directory alone.
+                 (lambda _
+                   (for-each (lambda (patch)
+                               (invoke "patch" "-p6" "--fuzz=0"
+                                       "--no-backup-if-mismatch" "-i" patch))
+                             '#$%avd-patches))))))
+    (supported-systems '("aarch64-linux"))
+    (home-page "https://github.com/iconidentify/omarchy-m1-video")
+    (synopsis "Apple video decoder driver for linux-asahi, with fixes")
+    (description "The @code{apple_avd} V4L2 stateless decoder module for the
+Apple Video Decoder, with the omarchy-m1-video robustness fixes.")
     (license license:gpl2)))
 
 (define %asahi-initrd-modules

@@ -1,0 +1,203 @@
+From: T478 (engstrand guix) <noreply@localhost>
+Subject: [PATCH 16] media: apple: avd: h264: port the omarchy-m1-video H.264
+ fixes to asahi-7.3.7
+
+asahi-7.3 reworked avd_h264_run(): the slice array grows, slice_num resets
+when a frame is done, and the job table is sized alloc_slice_num + 1, so the
+4096-slice cutoff (omarchy 0004) and the job table overflow (omarchy 0013)
+are gone upstream.  Their other halves and three more fixes no longer apply
+as written; this carries them:
+
+- 0002: reject P and B slices whose reference lists point at DPB entries
+  that are not VALID, which otherwise fault the DART and reset the VP.
+- 0004: complete the media request on the error paths before
+  avd_run_postamble(), or every later request on the context fails with
+  EBUSY.
+- 0008, 0014: fill the chroma of 4:0:0 pictures with mid-grey (8 and 10 bit)
+  instead of leaving it green.
+- 0013: stop the emulation-prevention scan at the end of the slice data.
+
+And two of our own: the H.264 job-table realloc and error path use
+kvcalloc()/kvfree() to match avd_init_job() after omarchy 0003, and NULL the
+table they free; avd_h264_start() returned 0 with ctx->priv NULL when the
+slice array allocation failed, which the next run dereferenced.
+
+Ported from https://github.com/iconidentify/omarchy-m1-video patches at
+bc0090a063387213033177f617617d841660fa12.
+---
+diff --git a/drivers/media/platform/apple/avd/avd-h264.c b/drivers/media/platform/apple/avd/avd-h264.c
+index d6ab736..de97053 100644
+--- a/drivers/media/platform/apple/avd/avd-h264.c
++++ b/drivers/media/platform/apple/avd/avd-h264.c
+@@ -50,6 +50,7 @@ struct avd_h264_run {
+ 
+ /* state */
+ struct avd_h264_ctx {
++	bool monochrome;
+ 	struct avd_h264_reflists {
+ 		struct v4l2_h264_reference p[V4L2_H264_REF_LIST_LEN];
+ 		struct v4l2_h264_reference b0[V4L2_H264_REF_LIST_LEN];
+@@ -404,7 +405,7 @@ static void stream_slice(struct avd_ctx *ctx, struct avd_h264_run *run)
+ 	u32 off = 2;
+ 	u32 bytes_read = 2;
+ 
+-	while (bytes_read < min_off) {
++	while (bytes_read < min_off && off < payload_len) {
+ 		if (data[off - 2] != 0x00 || data[off - 1] != 0x00 ||
+ 		    data[off] != 0x03)
+ 			bytes_read++;
+@@ -615,8 +616,10 @@ static int avd_h264_start(struct avd_ctx *ctx)
+ 	h264_ctx->slices =
+ 		kzalloc(sizeof(*h264_ctx->slices) * h264_ctx->alloc_slice_num,
+ 			GFP_KERNEL);
+-	if (!h264_ctx->slices)
++	if (!h264_ctx->slices) {
++		ret = -ENOMEM;
+ 		goto err_free_ctx;
++	}
+ 
+ 	ret = avd_h264_alloc_bufs(ctx);
+ 	if (ret)
+@@ -625,6 +628,7 @@ static int avd_h264_start(struct avd_ctx *ctx)
+ 	return 0;
+ 
+ err_free_ctx:
++	kfree(h264_ctx->slices);
+ 	kfree(h264_ctx);
+ 	ctx->priv = NULL;
+ 	return ret;
+@@ -705,9 +709,10 @@ static int avd_h264_realloc_slices(struct avd_ctx *ctx)
+ 	       sizeof(*h264_ctx->slices) * h264_ctx->slice_num);
+ 	kfree(tmp);
+ 
++	/* avd_init_job() allocates the table with kvcalloc(). */
+ 	tmp = ctx->job.segments;
+-	ctx->job.segments = kzalloc(
+-		sizeof(*ctx->job.segments) * (alloc_slice_num + 1), GFP_KERNEL);
++	ctx->job.segments = kvcalloc(alloc_slice_num + 1,
++				     sizeof(*ctx->job.segments), GFP_KERNEL);
+ 	if (!ctx->job.segments) {
+ 		ctx->job.segments = tmp;
+ 		return -ENOMEM;
+@@ -715,11 +720,59 @@ static int avd_h264_realloc_slices(struct avd_ctx *ctx)
+ 
+ 	memcpy(ctx->job.segments, tmp,
+ 	       sizeof(*ctx->job.segments) * (ctx->job.num + 1));
+-	kfree(tmp);
++	kvfree(tmp);
+ 
+ 	return 0;
+ }
+ 
++/*
++ * Check that every reference in the slice's ref lists points at a DPB entry
++ * that is VALID. stream_refs() only pushes a reference header (and its RVRA
++ * addresses) for VALID entries and the slice command indexes those by DPB
++ * index, so a reference to any other entry makes the VP dereference an
++ * uninitialised reference slot: that ends in a DART translation fault, a
++ * frame that never completes and a watchdog reset of the VP, which also
++ * disturbs the other contexts. It happens whenever a client starts decoding
++ * on a non-IDR frame (joining a live RTSP stream mid-GOP): ffmpeg's
++ * v4l2request hwaccel leaves the index of a missing reference at 0 and the
++ * DPB is empty. Refuse such slices before anything is pushed; the client gets
++ * the capture buffer back with V4L2_BUF_FLAG_ERROR, as for corrupt input.
++ */
++static bool avd_h264_refs_valid(const struct avd_h264_run *run)
++{
++	const struct v4l2_ctrl_h264_slice_params *sl = run->slice_params;
++	const struct v4l2_h264_dpb_entry *dpb = run->decode_params->dpb;
++	const struct v4l2_h264_reference *lists[2] = {
++		sl->ref_pic_list0, sl->ref_pic_list1
++	};
++	u32 num[2] = {
++		sl->num_ref_idx_l0_active_minus1 + 1,
++		sl->num_ref_idx_l1_active_minus1 + 1
++	};
++	int nlists;
++
++	if (sl->slice_type == V4L2_H264_SLICE_TYPE_P)
++		nlists = 1;
++	else if (sl->slice_type == V4L2_H264_SLICE_TYPE_B)
++		nlists = 2;
++	else
++		return true;
++
++	for (int l = 0; l < nlists; l++) {
++		if (num[l] > V4L2_H264_REF_LIST_LEN)
++			return false;
++		for (u32 i = 0; i < num[l]; i++) {
++			u8 idx = lists[l][i].index;
++
++			if (idx >= V4L2_H264_NUM_DPB_ENTRIES ||
++			    !(dpb[idx].flags & V4L2_H264_DPB_ENTRY_FLAG_VALID))
++				return false;
++		}
++	}
++
++	return true;
++}
++
+ static int avd_h264_run(struct avd_ctx *ctx)
+ {
+ 	struct avd_h264_ctx *h264_ctx = ctx->priv;
+@@ -745,6 +798,7 @@ static int avd_h264_run(struct avd_ctx *ctx)
+ 		goto err_free_jobs;
+ 	memcpy(h264_ctx->active_slice->cpu, data, payload_len);
+ 	h264_ctx->slice_num++;
++	h264_ctx->monochrome = run.sps->chroma_format_idc == 0;
+ 
+ 	/* Build the P/B{0,1} ref lists. */
+ 	v4l2_h264_init_reflist_builder(&reflist_builder, run.decode_params,
+@@ -759,6 +813,12 @@ static int avd_h264_run(struct avd_ctx *ctx)
+ 
+ 	avd_run_postamble(ctx, &run.base);
+ 
++	if (!avd_h264_refs_valid(&run)) {
++		dev_dbg_ratelimited(ctx->dev->dev,
++				    "slice references an invalid DPB entry, dropping frame\n");
++		return -EINVAL;
++	}
++
+ 	if (is_new_frame(run.slice_params)) {
+ 		ret = avd_init_job(ctx, AVD_CODEC_H264,
+ 				   h264_ctx->alloc_slice_num + 1);
+@@ -781,7 +841,14 @@ static int avd_h264_run(struct avd_ctx *ctx)
+ 	return avd_submit_job(ctx);
+ 
+ err_free_jobs:
+-	kfree(ctx->job.segments);
++	/*
++	 * Complete the request, or every later request on this context fails
++	 * with EBUSY, and drop the frame's half-built job table: its later
++	 * slices then fail on the missing table until the next frame starts.
++	 */
++	avd_run_postamble(ctx, &run.base);
++	kvfree(ctx->job.segments);
++	ctx->job.segments = NULL;
+ 	return ret;
+ }
+ 
+@@ -797,6 +864,23 @@ static void avd_h264_done(struct avd_ctx *ctx, struct vb2_v4l2_buffer *src_buf,
+ 		for (i = 0; i < h264_ctx->slice_num; i++)
+ 			avd_buf_free(avd, &h264_ctx->slices[i]);
+ 		h264_ctx->slice_num = 0;
++
++		/* 4:0:0 has no chroma to decode; the picture is grey */
++		if (h264_ctx->monochrome && dst_buf && result == VB2_BUF_STATE_DONE) {
++			const struct v4l2_pix_format_mplane *pix = &ctx->decoded_fmt.fmt.pix_mp;
++			u8 *y = vb2_plane_vaddr(&dst_buf->vb2_buf, 0);
++			size_t luma = (size_t)pix->plane_fmt[0].bytesperline * pix->height;
++
++			if (y && ctx->image_fmt == AVD_IMG_FMT_420_10BIT) {
++				/* P010: 16-bit little-endian samples, 512 << 6 */
++				for (size_t i = 0; i + 1 < luma / 2; i += 2) {
++					y[luma + i] = 0x00;
++					y[luma + i + 1] = 0x80;
++				}
++			} else if (y) {
++				memset(y + luma, 0x80, luma / 2);
++			}
++		}
+ 	}
+ }
+ 

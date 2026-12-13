@@ -246,7 +246,11 @@ chown \"$2\" \"$f\"
     (error "Supply root/ESP UUIDs and pinned channels"))
   (operating-system
     (kernel linux-asahi)
-    (kernel-loadable-modules (list linux-asahi-ane linux-asahi-vkms))
+    ;; linux-asahi-avd replaces the kernel's own apple_avd (it installs to
+    ;; updates/, which depmod ranks first), with the omarchy-m1-video fixes
+    ;; (T478).  Back to stock: drop it and make switch, or for one boot
+    ;; sudo rmmod apple_avd && sudo insmod the kernel's apple-avd.ko.zst.
+    (kernel-loadable-modules (list linux-asahi-ane linux-asahi-vkms linux-asahi-avd))
     (kernel-arguments (cons* "net.ifnames=0" (append %vkms-kernel-arguments %default-kernel-arguments)))
     (host-name "asahi-guix")
     (timezone "Europe/London")
