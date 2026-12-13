@@ -12,9 +12,9 @@
   (throw (ex-info (or message (name error)) (assoc (dissoc more :message) :error error))))
 
 (def ^:private grants
-  {:router #{:thread! :start-worker! :steer! :cancel! :abandon-job! :note! :milestone! :pause-ended!}
+  {:router #{:thread! :start-worker! :steer! :cancel! :note! :milestone! :pause-ended!}
    :worker #{:ask! :note! :milestone! :answered! :finish-worker!}
-   :controller #{:promote-worker! :issue-token! :register-router! :outbox-sent! :outbox-acked! :outbox-dropped! :worker-running! :worker-prepared! :job-exited! :health! :machine-observed! :finish-worker! :cancel-delivered! :cancel-blocked! :effect-done! :effect-failed! :timer-fired! :limit-hit! :pause-ended! :compact!}})
+   :controller #{:promote-worker! :issue-token! :register-router! :outbox-sent! :outbox-acked! :outbox-dropped! :worker-running! :worker-prepared! :job-exited! :health! :machine-observed! :finish-worker! :cancel-delivered! :effect-done! :timer-fired! :limit-hit! :pause-ended! :compact!}})
 
 (def default-policy
   "What policy.edn says when it is absent: the Worker cap, how long a live
@@ -197,8 +197,6 @@
   the reaper ends it from the process table, once its turn is over."
   [:stop-jobs :close-wf :advance :retire])
 
-(def effect-tries "How often the controller tries an effect before it needs the person." 3)
-
 (defn- finished
   "The event that ends Worker W with DATA, its :state, :reason and the rest.
   :owes names the effects its end leaves, from what it holds."
@@ -213,23 +211,14 @@
 
 (defn obligations
   "The effects finished Worker W still owes, in order: those its end left that
-  are neither done nor failed `effect-tries` times. Its workspace goes at once
-  when it is done; a failed or cancelled one's stays to be inspected until its
-  thread is archived."
+  are not yet done. Its workspace goes at once when it is done; a failed or
+  cancelled one's stays to be inspected until its thread is archived."
   [state w]
   (vec (for [kind (:owes w)
              :let [e (get-in w [:effects kind])]
-             :when (and (not (:done e)) (< (:tries e 0) effect-tries))
+             :when (not (:done e))
              :when (or (not= :retire kind) (= :done (:state w)) (get-in state [:threads (:thread w) :resolved-at]))]
          kind)))
-
-(defn stuck-effect
-  "{:kind :error} of the first effect Worker W owes that failed `effect-tries`
-  times, so the person has to look, or nil."
-  [w]
-  (some (fn [kind] (let [e (get-in w [:effects kind])]
-                     (when (and (not (:done e)) (>= (:tries e 0) effect-tries)) {:kind kind :error (:error e)})))
-        (:owes w)))
 
 (def deadlines
   "How long a Worker may stay in a state, in ms, before the person is told."
@@ -388,11 +377,6 @@
     {:events (if (get-in w [:effects kind :done]) [] [{:kind :effect-done :thread (:thread w) :data {:worker worker :kind kind}}])
      :result kind}))
 
-(defmethod decide* :effect-failed! [state {{:keys [worker kind error]} :args}]
-  (let [w (owed-effect! state worker kind)]
-    {:events (if (get-in w [:effects kind :done]) [] [{:kind :effect-failed :thread (:thread w) :data {:worker worker :kind kind :error (str error)}}])
-     :result kind}))
-
 (defn- clearing
   "The events that clear THREAD for a new Worker NEW: an archived thread is
   reopened, and a Worker whose session ended fails, replaced. A Worker still
@@ -547,14 +531,6 @@
     {:events [(finished w {:state :cancelled :reason (:cancel-reason w)})]
      :result worker}))
 
-(defn- blocking-jobs
-  "The jobs in JOBS that hold Worker W's cancel: those that can no longer be
-  identified as the process that started them (:unknown or :lost), unless the
-  person or the Router abandoned them."
-  [w jobs]
-  (let [abandoned (set (:abandoned-jobs w))]
-    (filterv #(and (#{:unknown :lost} (:state %)) (not (abandoned (:id %)))) jobs)))
-
 (defn- launching?
   "Whether a job in JOBS is :starting: it cannot be stopped yet, and once it
   wrote its identity it can, so the cancel waits for it (T395)."
@@ -567,59 +543,17 @@
   [:command cmd] commits CMD as the controller, [:job/stop job] stops a running
   job and records its exit, or is false when it cannot, and [:promote] lets a
   queued Worker take the slot. A command without :id gets a fresh one; its
-  decide is a no-op when it would change nothing. The controller performs them in order and stops
-  at a stop that fails, so the cancel completes only once every job stopped.
-  A job that can no longer be identified blocks the cancel; the plan names it
-  with :cancel-blocked!, so the person sees why, until they or the Router
-  abandon it with :abandon-job!. Returns [] when the cancel waits on the
-  session to take it or on a job that is still :starting."
+  decide is a no-op when it would change nothing. The controller performs them
+  in order and stops at a stop that fails, so the cancel completes only once
+  every running job stopped. Returns [] when the cancel waits on the session to
+  take it or on a job that is still :starting."
   [state w {:keys [agent jobs]}]
-  (let [blocking (blocking-jobs w jobs)
-        stops (mapv #(vector :job/stop %) (filter #(= :running (:state %)) jobs))]
-    (cond
-      (seq blocking)
-      (let [ids (mapv :id blocking)]
-        (cond-> []
-          (not= ids (:cancel-blocked w))
-          (conj [:command {:command :cancel-blocked! :args {:worker (:id w) :jobs ids}}])
-          true (into stops)))
-
-      (and (or (not agent) (not (cancel-owed? state w))) (not (launching? jobs)))
+  (let [stops (mapv #(vector :job/stop %) (filter #(= :running (:state %)) jobs))]
+    (if (and (or (not agent) (not (cancel-owed? state w))) (not (launching? jobs)))
       (conj stops
             [:command {:id (str "cancelled-" (:id w)) :command :cancel-delivered! :args {:worker (:id w)}}]
             [:promote])
-
-      (seq (:cancel-blocked w))
-      (into [[:command {:command :cancel-blocked! :args {:worker (:id w) :jobs []}}]] stops)
-
-      :else stops)))
-
-(defn cancel-blocked
-  "What to tell the person while Worker W's cancel waits on jobs nobody can
-  identify, or nil."
-  [w]
-  (when (and (= :cancelling (:state w)) (seq (:cancel-blocked w)))
-    (format "%s's cancel waits on job %s, which can no longer be identified; check it, then abandon it with varv inbox abandon %s %s or ask the Router."
-            (:id w) (str/join ", " (:cancel-blocked w)) (:thread w) (first (:cancel-blocked w)))))
-
-(defmethod decide* :cancel-blocked! [state {{:keys [worker jobs]} :args}]
-  (let [w (get-in state [:workers worker])]
-    (when-not (= :cancelling (:state w)) (refuse :not-cancelling :worker worker))
-    (when-not (and (vector? jobs) (every? string? jobs)) (refuse :invalid :field :jobs))
-    {:events (if (= jobs (:cancel-blocked w)) [] [{:kind :cancel-blocked :thread (:thread w) :data {:worker worker :jobs jobs}}])
-     :result worker}))
-
-(defmethod decide* :abandon-job! [state {{:keys [job for] :as args} :args :keys [principal]}]
-  (let [thread (target-thread state args)
-        worker (or (thread-worker state thread) (refuse :no-worker :thread thread :message (str thread " has no Worker")))
-        w (get-in state [:workers worker])]
-    (when-not (= :cancelling (:state w))
-      (refuse :not-cancelling :worker worker :message (str worker " is not cancelling; only a cancel waits on a job nobody can identify")))
-    (when-not (some #{job} (:cancel-blocked w))
-      (refuse :invalid :field :job :message (str worker "'s cancel does not wait on job " (pr-str job)
-                                                 (when (seq (:cancel-blocked w)) (str "; it waits on " (str/join ", " (:cancel-blocked w)))))))
-    {:events [{:kind :job-abandoned :thread (:thread w) :data (merge {:worker worker :job job} (authority state principal for))}]
-     :result worker}))
+      stops)))
 
 (def ^:private troubles #{:needs-human :session-ended})
 
@@ -782,7 +716,7 @@
   Reasoning, evidence and risk go in :details or the :evidence file."
   160)
 
-(defmethod decide* :ask! [state {{:keys [thread worker kind text options recommended stopped holds-up supersedes revision evidence-sha details evidence]} :args}]
+(defmethod decide* :ask! [state {{:keys [thread worker kind text options recommended stopped supersedes revision evidence-sha details evidence]} :args}]
   (let [t (thread-of state thread)
         worker (or worker (:worker t))
         open (open-asks state thread)]
@@ -804,7 +738,6 @@
                          recommended (assoc :recommended recommended)
                          (not (str/blank? details)) (assoc :details (str/trim details))
                          (not (str/blank? evidence)) (assoc :evidence (str/trim evidence))
-                         holds-up (assoc :holds-up holds-up)
                          (= :review kind) (assoc :revision revision :evidence-sha evidence-sha))}]
        :result id})))
 
@@ -1165,7 +1098,7 @@
   "Event kinds no command emits any more. An old log still holds them, so they
   fold to nothing."
   #{:message-routed :router-triaged :lease-moved :lease-granted :restart-attempted :restart-failed :worker-restarted
-    :thread-linked :worker-attached})
+    :thread-linked :worker-attached :effect-failed :cancel-blocked :job-abandoned})
 
 (defmethod fold* :default [state {:keys [kind]}]
   (if (retired-events kind)
@@ -1248,9 +1181,6 @@
 (defmethod fold* :effect-done [state {{:keys [worker kind]} :data}]
   (assoc-in state [:workers worker :effects kind] {:done true}))
 
-(defmethod fold* :effect-failed [state {{:keys [worker kind error]} :data}]
-  (update-in state [:workers worker :effects kind] #(-> % (update :tries (fnil inc 0)) (assoc :error error))))
-
 (defmethod fold* :worker-finished [state {{:keys [id reason landed owes] outcome :state} :data :keys [thread seq]}]
   (let [t (get-in state [:threads thread])
         w (get-in state [:workers id])]
@@ -1271,14 +1201,6 @@
     outbox (-> (bump :outbox)
                (assoc-in [:outbox outbox] {:id outbox :thread thread :reply nil :conversation conversation :text text
                                            :state :pending :message nil :delivery :cancel}))))
-
-(defmethod fold* :cancel-blocked [state {{:keys [worker jobs]} :data}]
-  (assoc-in state [:workers worker :cancel-blocked] jobs))
-
-(defmethod fold* :job-abandoned [state {{:keys [worker job]} :data}]
-  (-> state
-      (update-in [:workers worker :abandoned-jobs] (fnil conj []) job)
-      (update-in [:workers worker :cancel-blocked] #(filterv (complement #{job}) %))))
 
 (defmethod fold* :timer-fired [state {{:keys [kind subject since]} :data}]
   (if (= :notify kind)
@@ -1338,10 +1260,10 @@
                         :replies (vec (sort (keep #(when (= id (:worker %)) (:id %)) (vals (:replies state))))))
       r)))
 
-(def section-order [:stopped :holding-up :waiting :needs-attention :sent :new :working :quiet :archived])
+(def section-order [:stopped :waiting :needs-attention :sent :new :working :quiet :archived])
 
 (def section-titles
-  {:stopped "Stopped on you" :holding-up "Holding up work" :waiting "Waiting on you"
+  {:stopped "Stopped on you" :waiting "Waiting on you"
    :needs-attention "Needs attention" :sent "Sent" :new "New" :working "Working"
    :quiet "Quiet" :archived "Archived"})
 
@@ -1398,11 +1320,10 @@
         open (filter #(= :open (:state %)) (get-in ix [:asks id]))
         replies (get-in ix [:replies id])]
     (cond (some :stopped open) :stopped
-          (some :holds-up open) :holding-up
           (seq open) :waiting
           resolved-at :archived
           (and (or (= :failed execution) (trouble (get-in state [:workers (:worker (get-in state [:threads id]))]))) (empty? open)) :needs-attention
-          (some (some-fn stuck-effect overdue cancel-blocked) (get-in ix [:workers id])) :needs-attention
+          (some overdue (get-in ix [:workers id])) :needs-attention
           (some #(= :sent (:state %)) replies) :sent
           (unread? t) :new
           (#{:working :queued} execution) :working
@@ -1423,7 +1344,7 @@
   defaults to whether the thread needs attention."
   ([section execution] (status section execution (= :needs-attention section)))
   ([section execution trouble]
-   (cond (or (#{:stopped :holding-up :waiting} section) (= :waiting execution)) :on-you
+   (cond (or (#{:stopped :waiting} section) (= :waiting execution)) :on-you
          (= :failed execution) :stuck
          (#{:working :queued} execution) (if trouble :stuck :working)
          (= :needs-attention section) :stuck
@@ -1433,9 +1354,9 @@
 
 (defn- current-trouble
   "Whether Worker W, a thread's current one, has a problem the person must
-  look at: confirmed health trouble, an overdue state or a blocked cancel."
+  look at: confirmed health trouble or an overdue state."
   [w]
-  (boolean (and w (or (trouble w) (overdue w) (cancel-blocked w) (stuck-effect w)))))
+  (boolean (and w (or (trouble w) (overdue w)))))
 
 (defn- open-asks-in
   "THREAD-ID's open asks, oldest first; the last shows on its row."
@@ -1457,13 +1378,9 @@
                (assoc t :section s :status (status s (:execution t) (current-trouble (get-in state [:workers (:worker t)]))) :unread (unread? t) :ask ask :asks (vec open)
                       :line (or (:text ask)
                                 (some-> (get-in state [:workers (:worker t) :paused]) pause-line)
-                                (some-> (get-in state [:workers (:worker t)]) cancel-blocked)
                                 (some-> (get-in state [:workers (:worker t)]) (#(when (trouble %) (get-in % [:health :problem]))))
                                 (when (= :failed (:execution t)) (get-in state [:workers (peek (:history t)) :reason]))
-                                (some (fn [w] (if-let [{:keys [kind error]} (stuck-effect w)]
-                                                (format "%s finished, but its %s failed %d times: %s" (:id w) (name kind) effect-tries error)
-                                                (overdue w)))
-                                      (workers-of (:id t)))
+                                (some overdue (workers-of (:id t)))
                                 (:summary t))
                       :came-back (boolean (and (:resolved-at t) (> (:milestone-seq t) (:resolved-at t))))
                       :model (get-in state [:workers (or (:worker t) (peek (:history t))) :model])))
@@ -1493,7 +1410,7 @@
 (defn badge
   "How many threads need you: the first three sections."
   [sections]
-  (reduce + (map #(count (:threads %)) (filter #(#{:stopped :holding-up :waiting} (:section %)) sections))))
+  (reduce + (map #(count (:threads %)) (filter #(#{:stopped :waiting} (:section %)) sections))))
 
 (defmethod fold* :thread-resolved [state {:keys [thread seq]}]
   (update-in state [:threads thread] assoc :resolved-at seq))

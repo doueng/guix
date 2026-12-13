@@ -85,29 +85,22 @@
       ;; one pass reads a job nobody can identify, as one read mid-launch did
       :flake (observe state [{:id "j" :state :unknown}])
       :mid-launch (observe state [{:id "j" :state :starting}])
-      :heal (observe state [{:id "j" :state :running}])
-      :effect-fails (reduce (fn [s [wid kind]] (reduce (fn [s _] (commit s :controller {:command :effect-failed! :args {:worker wid :kind kind :error "x"}}))
-                                                       s (range model/effect-tries)))
-                            state
-                            (for [w (vals (:workers state)) kind (:owes w)] [(:id w) kind])))))
+      :heal (observe state [{:id "j" :state :running}]))))
 
 (defn- expected
   "The marker STATE's T1 should show, from its execution and the test's own
   reading of what needs the person."
   [state]
-  (let [w (current state)
-        sick (>= (:streak (meta state) 0) 2)
-        leftover (some (fn [w] (some #(>= (get-in w [:effects % :tries] 0) model/effect-tries) (:owes w))) (vals (:workers state)))]
+  (let [sick (>= (:streak (meta state) 0) 2)]
     (case (model/execution state "T1")
       :working (if sick :stuck :working)
       :failed :stuck
-      :done (if leftover :stuck :done)
-      (:cancelled :none) (if leftover :stuck :quiet))))
+      :done :done
+      (:cancelled :none) :quiet)))
 
 (def ^:private gen-actions
   (gen/vector (gen/frequency [[4 (gen/return :start)] [2 (gen/return :done)] [2 (gen/return :fail)] [2 (gen/return :cancel)]
-                              [4 (gen/return :flake)] [2 (gen/return :mid-launch)] [3 (gen/return :heal)]
-                              [1 (gen/return :effect-fails)]])
+                              [4 (gen/return :flake)] [2 (gen/return :mid-launch)] [3 (gen/return :heal)]])
               1 25))
 
 (defn- run-actions

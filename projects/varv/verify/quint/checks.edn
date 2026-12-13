@@ -5,14 +5,14 @@
   :invariants ["visitsWithinCap"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
  {:file "workflow.qnt" :main "change" :states 30207
   :invariants ["visitsWithinCap"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
- {:file "effects.qnt" :main "finish" :states 3120
-  :invariants ["changedOnce" "recordedWasPerformed" "triesWithinCap" "inOrder"]
-  :properties ["recordsGrow" "stuckIsLeftAlone"]}
+ {:file "effects.qnt" :main "finish" :states 16
+  :invariants ["changedOnce" "recordedWasPerformed" "inOrder"]
+  :properties ["recordsGrow"]}
  {:file "super.qnt" :main "asks" :states 1882734
   :invariants ["oneWorkerPerThread" "openAskHasWorker" "stoppedAskWaits" "answeredAfterTaken"
                "noReplyWaitsOnFinished" "cancelledAfterTold"]}
- {:file "super.qnt" :main "cancel" :states 4830
-  :invariants ["capRespected" "oneWorkerPerThread" "cancelledAfterTold" "cancelledNotHeld"]
+ {:file "super.qnt" :main "cancel" :states 988
+  :invariants ["capRespected" "oneWorkerPerThread" "cancelledAfterTold"]
   :properties ["cancelEnds"]}
  {:file "super.qnt" :main "chat" :states 87778
   :invariants ["openAskHasWorker" "stoppedAskWaits" "answeredAfterTaken" "noReplyWaitsOnFinished"

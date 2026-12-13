@@ -448,11 +448,10 @@
 
 (defn- settle!
   "Run what finished Workers still owe (model/obligations), in order, and
-  record each under a fixed id, effect-<worker>-<kind> when done or
-  effect-<worker>-<kind>-fail-<n> with its error, so a repeat records nothing twice. A Worker's first
-  failure ends its pass; the next health pass tries again, and after
-  model/effect-tries the thread needs the person. Under land-lock, since an
-  effect moves the person's working copy."
+  record each under a fixed id, effect-<worker>-<kind> when done, so a repeat
+  records nothing twice. A Worker's first failure logs to stderr and ends its
+  pass; the next health pass tries again. Under land-lock, since an effect
+  moves the person's working copy."
   [{:keys [state] :as c}]
   (locking land-lock
     (doseq [id (keep #(when (:owes %) (:id %)) (vals (:workers @state)))]
@@ -465,8 +464,6 @@
                        true
                        (catch Exception e
                          (binding [*out* *err*] (println "varv super:" (name kind) "of" id "failed:" (ex-message e)))
-                         (run! c :controller {:id (str "effect-" id "-" (name kind) "-fail-" (inc (get-in w [:effects kind :tries] 0)))
-                                              :command :effect-failed! :args {:worker id :kind kind :error (or (ex-message e) (str e))}})
                          false))
               (recur))))))))
 

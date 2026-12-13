@@ -11,7 +11,6 @@ module super {
   const MaxReplies: int
   const Chat: bool         // model turns and health passes
   const Timers: bool       // model the :starting and :cancelling deadlines
-  const Jobs: bool         // model a job nobody can identify, which holds a cancel
 
   // :state of a Worker; Absent before it exists.
   type WState = Absent | Queued | Starting | Working | Cancelling | Done | Failed | Cancelled
@@ -19,9 +18,6 @@ module super {
   type ReplySt = NoReplySt | RSent | RClosed | RAnswered
   // The Worker's cancellation as an outbox row.
   type CSig = NoSig | Owed | Taken
-  // The Worker's jobs as reconcile! reads them: none left, one lost (:unknown
-  // or :lost), or abandoned.
-  type Job = NoJob | Lost | AbandonedJob
 
   // typed: the person typed a prompt into the Worker's session after the ask
   // opened (:prompted-at after :opened-at), which answers it.
@@ -43,8 +39,6 @@ module super {
     fresh: int -> bool,      // a health pass ran on the Worker since the person last typed to it
     csig: int -> CSig,
     overdue: int -> WState,  // :overdue: the state a timer found it in too long, or Absent
-    job: int -> Job,
-    noted: int -> bool,      // :cancel-blocked is set: the person sees what holds its cancel
   }
 
   var s: Super
@@ -75,8 +69,6 @@ module super {
     fresh: workers.mapBy(_ => false),
     csig: workers.mapBy(_ => NoSig),
     overdue: workers.mapBy(_ => Absent),
-    job: workers.mapBy(_ => NoJob),
-    noted: workers.mapBy(_ => false),
   }
 
   // next-id: ids are handed out in order, so Worker w exists only after w-1.
@@ -199,7 +191,7 @@ module super {
   // nobody can identify holds the cancel (blocking-jobs) and cancel-owed? is
   // false or no session lives.
   action cancelDelivered(w: int): bool = all {
-    s.wstate.get(w) == Cancelling, s.csig.get(w) != Owed or s.ended.get(w), s.job.get(w) != Lost,
+    s.wstate.get(w) == Cancelling, s.csig.get(w) != Owed or s.ended.get(w),
     s' = workerFinished(s, w, Cancelled),
   }
 
@@ -329,32 +321,6 @@ module super {
     s' = { ...s, overdue: s.overdue.set(w, s.wstate.get(w)) },
   }
 
-  // conversation-jobs reads a job of a launched Worker that can no longer be
-  // identified as the process that started it (process state :unknown or
-  // :lost).
-  action jobLost(w: int): bool = all {
-    s.held.get(w), s.wstate.get(w).in(active), s.job.get(w) == NoJob,
-    s' = { ...s, job: s.job.set(w, Lost) },
-  }
-
-  // decide* :cancel-blocked!, which model/cancel-plan asks for when such a
-  // job holds the cancel; fold* :cancel-blocked. Only the shown jobs change.
-  action cancelBlocked(w: int): bool = all {
-    s.wstate.get(w) == Cancelling, s.job.get(w) == Lost, not(s.noted.get(w)),
-    s' = { ...s, noted: s.noted.set(w, true) },
-  }
-
-  // decide* :abandon-job! by the person or the Router, fold* :job-abandoned:
-  // only a job the cancel was shown to wait on.
-  action abandonJob(w: int): bool = all {
-    s.wstate.get(w) == Cancelling, s.job.get(w) == Lost, s.noted.get(w),
-    s' = { ...s, job: s.job.set(w, AbandonedJob), noted: s.noted.set(w, false) },
-  }
-
-  // cancel-blocked: the thread shows what holds the cancel and how to abandon it.
-  pure def needsPerson(c: Super, w: int): bool =
-    c.wstate.get(w) == Cancelling and c.job.get(w) == Lost and c.noted.get(w)
-
   // overdue: the thread shows under Needs attention while this holds.
   pure def overdue(c: Super, w: int): bool = c.overdue.get(w) != Absent and c.overdue.get(w) == c.wstate.get(w)
 
@@ -376,9 +342,8 @@ module super {
     all { Chat, nondet w = workers.oneOf() any { health(w), turnEnds(w), nondet typed = Bool.oneOf() turnStarts(w, typed) } },
     { nondet w = workers.oneOf() nondet r = replyIds.oneOf() take(w, r) },
     { nondet w = workers.oneOf() takeCancel(w) },
-    // Deadlines and jobs
+    // Deadlines
     all { Timers, nondet w = workers.oneOf() timerFired(w) },
-    all { Jobs, nondet w = workers.oneOf() any { jobLost(w), cancelBlocked(w), abandonJob(w) } },
   }
 
   // Rules
@@ -409,10 +374,6 @@ module super {
   // ended.
   val cancelledAfterTold = workers.forall(w =>
     (s.wstate.get(w) == Cancelled and s.csig.get(w) == Owed) implies s.ended.get(w))
-  // Only a job the person was shown is abandoned, and a cancel completes
-  // only once no lost job holds it.
-  val cancelledNotHeld = workers.forall(w =>
-    (s.wstate.get(w) == Cancelled and s.launched.get(w)) implies s.job.get(w) != Lost)
   // Only a launched Worker is found starting too long.
   val overdueStartingLaunched = workers.forall(w => s.overdue.get(w) == Starting implies s.launched.get(w))
 
@@ -430,21 +391,20 @@ module super {
   }, s))
 
   // reconcile! runs a pass every few seconds and acts on its plan, and a live
-  // session takes the cancel in its mailbox; the person may never abandon.
+  // session takes the cancel in its mailbox.
   temporal fairness = workers.forall(w => and {
-    weakFair(cancelDelivered(w), s), weakFair(cancelBlocked(w), s), weakFair(takeCancel(w), s),
+    weakFair(cancelDelivered(w), s), weakFair(takeCancel(w), s),
   })
-  // A cancel ends, or the person is shown the job that holds it (W262 stuck
-  // cancelling on an :unknown job, with nothing to say why).
+  // Every cancel ends.
   temporal cancelEnds = fairness implies workers.forall(w =>
-    always(s.wstate.get(w) == Cancelling implies eventually(s.wstate.get(w).in(finished) or needsPerson(s, w))))
+    always(s.wstate.get(w) == Cancelling implies eventually(s.wstate.get(w).in(finished))))
 }
 
 // Super.asks: the ask and reply lifecycle on one thread, across two Worker
 // generations.
 module asks {
   import super(NW = 2, Threads = Set("T1"), Cap = 1, MaxAsks = 2, MaxReplies = 2,
-               Chat = false, Timers = false, Jobs = false).*
+               Chat = false, Timers = false).*
 
   // A reply is answered only once its Worker took it from the mailbox.
   run replyTakenThenAnsweredTest =
@@ -458,22 +418,11 @@ module asks {
       .expect(s.asks.get(1).st == Answered and not(waiting(s, 1)))
 }
 
-// Super.cancel: cancels and jobs nobody can identify, on two Workers of one
-// thread with a cap of one, no asks, under fairness for reconcile! and the
-// session taking the cancel.
+// Super.cancel: cancels on two Workers of one thread with a cap of one, no
+// asks, under fairness for reconcile! and the session taking the cancel.
 module cancel {
   import super(NW = 2, Threads = Set("T1"), Cap = 1, MaxAsks = 0, MaxReplies = 0,
-               Chat = false, Timers = false, Jobs = true).*
-
-  // W262: a cancel held by a lost job shows the person that job.
-  run lostJobShownTest =
-    init
-      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
-      .then(jobLost(1)).then(cancel(1)).then(takeCancel(1))
-      .then(cancelBlocked(1))
-      .expect(needsPerson(s, 1))
-      .then(abandonJob(1)).then(cancelDelivered(1))
-      .expect(s.wstate.get(1) == Cancelled)
+               Chat = false, Timers = false).*
 
   // T231: cancelled before its launch's record, a Worker has no session to
   // tell, so the cancel ends at once; the launch's record still lands.
@@ -489,7 +438,7 @@ module cancel {
 // and health passes on one Worker with two asks and a reply.
 module chat {
   import super(NW = 1, Threads = Set("T1"), Cap = 1, MaxAsks = 2, MaxReplies = 1,
-               Chat = true, Timers = false, Jobs = false).*
+               Chat = true, Timers = false).*
 
   // Typing over a stopped ask, then a health pass, closes it.
   run typedOverAskClosesTest =
@@ -504,7 +453,7 @@ module chat {
 // overdue, on two threads with a cap of one. No asks.
 module timers {
   import super(NW = 2, Threads = Set("T1", "T2"), Cap = 1, MaxAsks = 0, MaxReplies = 0,
-               Chat = false, Timers = true, Jobs = false).*
+               Chat = false, Timers = true).*
 
   run overdueStartTest =
     init
@@ -517,7 +466,7 @@ module timers {
 // Super.workers: the cap, one Worker per thread, archive. No asks.
 module workers {
   import super(NW = 3, Threads = Set("T1", "T2", "T3"), Cap = 2, MaxAsks = 0, MaxReplies = 0,
-               Chat = false, Timers = false, Jobs = false).*
+               Chat = false, Timers = false).*
 
   // A third Worker queues behind the cap, and archiving a thread frees its
   // slot.

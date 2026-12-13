@@ -43,7 +43,7 @@
   "Each command kind, as often as it should come up."
   (vec (mapcat (fn [[k n]] (repeat n k))
                {:thread! 3 :start-worker! 4 :router-start! 1 :promote-worker! 2 :worker-running! 4 :finish-worker! 2
-                :cancel! 1 :cancel-delivered! 1 :cancel-blocked! 1 :abandon-job! 1 :health! 3 :resume! 2 :steer! 1 :ask! 5 :foreign-ask! 1 :reply! 5
+                :cancel! 1 :cancel-delivered! 1 :health! 3 :resume! 2 :steer! 1 :ask! 5 :foreign-ask! 1 :reply! 5
                 :approve! 2 :draft! 1 :read! 1 :dismiss! 1 :archive! 1 :say! 2 :register-router! 1 :note! 1 :answered! 2
                 :outbox! 3 :job-exited! 1 :effect! 3 :compact! 2 :repeat 2})))
 
@@ -78,9 +78,7 @@
                      w (pick-id owing a worker)
                      kind (or (pick (if (odd? c) (model/obligations state (get-in state [:workers w])) (get-in state [:workers w :owes])) b)
                               (pick model/effect-order b))]
-                 [:controller (if (zero? (mod b 3))
-                                {:id id :command :effect-failed! :args {:worker w :kind kind :error "boom"}}
-                                {:id id :command :effect-done! :args {:worker w :kind kind}})])
+                 [:controller {:id id :command :effect-done! :args {:worker w :kind kind}}])
       :finish-worker! (let [args (cond-> {:state-after (pick [:done :failed :cancelled] b) :reason "r"} (zero? (mod a 3)) (assoc :landed "tip"))]
                         (if (and live (even? c))
                           [[:worker live] {:id id :command :finish-worker! :args args}]
@@ -90,13 +88,6 @@
                                              :args {:thread (thread-of state (if (and (seq archived) (odd? b)) (pick archived a) worker)) :reason (pick ["stop" "" "stop"] b)}}])
       :cancel-delivered! [:controller {:id id :command :cancel-delivered!
                                        :args {:worker (pick-id (keep #(when (= :cancelling (:state %)) (:id %)) (vals (:workers state))) b worker)}}]
-      :cancel-blocked! [:controller {:id id :command :cancel-blocked!
-                                     :args {:worker (pick-id (keep #(when (= :cancelling (:state %)) (:id %)) (vals (:workers state))) b worker)
-                                            :jobs (pick [["j1"] ["j1" "j2"] [] nil] c)}}]
-      :abandon-job! (let [blocked (keep #(when (seq (:cancel-blocked %)) %) (vals (:workers state)))
-                          w (pick blocked b)]
-                      [(pick [:owner :router] c) {:id id :command :abandon-job!
-                                                  :args {:thread (if w (:thread w) thread) :job (pick (concat (:cancel-blocked w) ["j9"]) a)}}])
       :health! (let [w (get-in state [:workers worker])
                      alive? (and (odd? b) (not (and w (model/session-ended? w))))]
                  [:controller {:id id :command :health!
@@ -118,8 +109,7 @@
                                  :args (cond-> {:kind kind :text "q?" :stopped (odd? c)
                                                 :options [{:id "y" :label "Yes"} {:id "n" :label "No"}]
                                                 :supersedes (if (zero? (mod c 3)) (mapv :id (take 1 (open-asks state t))) [])}
-                                         (= :review kind) (assoc :revision (pick ["r1" "r2" nil] c) :evidence-sha (pick ["e1" "e2"] b))
-                                         (zero? (mod c 4)) (assoc :holds-up true))}]))
+                                         (= :review kind) (assoc :revision (pick ["r1" "r2" nil] c) :evidence-sha (pick ["e1" "e2"] b)))}]))
       :foreign-ask! (when live
                       [[:worker live] {:id id :command :ask! :args {:thread thread :kind :question :text "q?" :options []}}])
       :reply! (let [open (filter #(= :open (:state %)) (vals (:asks state)))
@@ -189,7 +179,7 @@
      (for [w workers :when (not= (:owes w) (seq (filter (set (:owes w)) model/effect-order)))] [:owes-out-of-order (:id w) (:owes w)])
      (for [w workers kind (model/obligations state w)
            :let [e (get-in w [:effects kind])]
-           :when (or (not (some #{kind} (:owes w))) (:done e) (>= (:tries e 0) model/effect-tries))]
+           :when (or (not (some #{kind} (:owes w))) (:done e))]
        [:owes-what-it-should-not (:id w) kind])
      (for [w workers kind (keys (:effects w)) :when (not (some #{kind} (:owes w)))] [:effect-nobody-owed (:id w) kind])
      (for [w workers

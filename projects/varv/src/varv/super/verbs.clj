@@ -42,8 +42,6 @@
           'super-steer! {:command :steer! :args [:thread :text] :options #{:for}
                          :doc "Mail TEXT to THREAD's Worker, resuming it first when its session ended. THREAD may be the Worker's id."}
           'super-cancel! {:command :cancel! :args [:thread :reason] :options #{:for} :doc "Cancel THREAD's Worker, saying REASON. THREAD may be the Worker's id."}
-          'super-abandon-job! {:command :abandon-job! :args [:thread :job] :options #{:for}
-                               :doc "Let THREAD's cancelling Worker finish without job JOB, which its cancel waits on because nobody can identify its process. Do it only when the person says so."}
           'super-resume! {:command :pause-ended! :args [:subject] :fixed {:how :now}
                           :doc "Resume now THREAD's Worker that a usage limit paused, which otherwise resumes after the reset. THREAD may be the Worker's id."}
           'super-note! {:command :note! :args [:thread :text] :doc "Set THREAD's summary line."}
@@ -53,7 +51,7 @@
   "A Worker's verbs. It acts on its own thread and itself, which its token names."
   (merge reads
          {'super-ask! {:command :ask! :map true
-                       :doc "File ASK ({:kind :text :options :recommended :details :evidence :stopped :holds-up :supersedes :revision}) and return its id. :text is one line; :details and the :evidence file hold the rest."}
+                       :doc "File ASK ({:kind :text :options :recommended :details :evidence :stopped :supersedes :revision}) and return its id. :text is one line; :details and the :evidence file hold the rest."}
           'super-answered! {:command :answered! :args [:reply] :doc "Record that reply ID has been acted on."}
           'super-note! {:command :note! :args [:text] :doc "Set the thread's summary line."}
           'super-milestone! {:command :milestone! :args [:text] :doc "Mark progress worth the person's notice."}

@@ -435,7 +435,6 @@
     (is (= :working (section base 2)))
     (is (= :new (section base 0)) "the thread's creation is a milestone the client has not seen")
     (is (= :stopped (section (conj base (ask 3 :stopped true)) 3)))
-    (is (= :holding-up (section (conj base (ask 3 :holds-up "T2")) 3)))
     (is (= :waiting (section (conj base (ask 3)) 3)))
     (is (= :sent (section (conj base (ask 3) reply) 4)))
     (is (= :working (section (conj base (ask 3) reply {:seq 5 :kind :outbox-sent :thread "T1" :data {:id "o1" :message "m"}}
@@ -1019,7 +1018,7 @@
 
 (defn- effect-events [c]
   (locking (:db c)
-    (mapv (juxt :kind (comp :kind :data)) (filter #(#{:effect-done :effect-failed} (:kind %)) (store/events (:db c))))))
+    (mapv (juxt :kind (comp :kind :data)) (filter #(= :effect-done (:kind %)) (store/events (:db c))))))
 
 (deftest a-finish-the-controller-died-after-is-settled-once-at-restart
   (let [root (fs/create-temp-dir {:prefix "super-effects"})
@@ -1070,25 +1069,23 @@
             (finally (super/stop! c3)))))
       (finally (swap! opened dissoc dir) (swap! controllers dissoc dir)))))
 
-(deftest an-effect-that-keeps-failing-needs-the-person-after-three-tries
-  (let [dir (str (fs/create-temp-dir {:prefix "varv-super-stuck"}))
+(deftest a-failing-effect-is-retried-until-it-succeeds
+  (let [dir (str (fs/create-temp-dir {:prefix "varv-super-retry"}))
         tries (atom 0)
-        c (super/start! {:dir dir :conversations (str (fs/create-temp-dir {:prefix "varv-super-stuck-conv"})) :scan-ms 10 :health-ms 20
-                         :launch (assoc (stub-launch dir (str (fs/create-temp-dir {:prefix "varv-super-stuck-ws"})))
-                                        :retire! (fn [_] (swap! tries inc) (throw (ex-info "jj is locked" {}))))})]
+        c (super/start! {:dir dir :conversations (str (fs/create-temp-dir {:prefix "varv-super-retry-conv"})) :scan-ms 10 :health-ms 20
+                         :launch (assoc (stub-launch dir (str (fs/create-temp-dir {:prefix "varv-super-retry-ws"})))
+                                        :retire! (fn [_]
+                                                   (if (< (swap! tries inc) 3)
+                                                     (throw (ex-info "jj is locked" {}))
+                                                     nil)))})]
     (swap! controllers assoc dir c)
     (try
       (call dir {:command :thread! :args {:title "t"}})
       (run-worker dir "T1")
       (is (= {:ok "W1"} (call dir {:command :finish-worker! :args {:worker "W1" :state-after :done}})) "the finish stands")
-      (is (wait-for #(model/stuck-effect (get-in @(:state c) [:workers "W1"]))))
-      (Thread/sleep 100)
-      (is (= 3 @tries) "it is not tried a fourth time")
-      (is (= {:kind :retire :error "jj is locked"} (model/stuck-effect (get-in @(:state c) [:workers "W1"]))))
-      (let [row (first (mapcat :threads (model/sections @(:state c))))]
-        (is (= :needs-attention (:section row)))
-        (is (= "W1 finished, but its retire failed 3 times: jj is locked" (:line row))))
-      (is (= [[:effect-done :stop-jobs] [:effect-done :close-wf] [:effect-failed :retire] [:effect-failed :retire] [:effect-failed :retire]]
+      (is (wait-for #(empty? (model/obligations @(:state c) (get-in @(:state c) [:workers "W1"])))))
+      (is (= 3 @tries))
+      (is (= [[:effect-done :stop-jobs] [:effect-done :close-wf] [:effect-done :retire]]
              (effect-events c)))
       (finally (super/stop! c) (swap! opened dissoc dir) (swap! controllers dissoc dir)))))
 
