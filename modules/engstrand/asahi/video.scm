@@ -18,7 +18,8 @@
   #:use-module (guix gexp)
   #:use-module (guix git-download)
   #:use-module (guix packages)
-  #:use-module (guix utils))
+  #:use-module (guix utils)
+  #:use-module (engstrand packages assets))
 
 ;; Asahi's own release, not Aurora's fork: Aurora's avd-fw speaks the queue
 ;; ABI of Aurora's kernel driver, and lacks the config block the asahi-7.2.15
@@ -69,96 +70,19 @@ that the Linux @code{apple_avd} driver loads into the Apple Video Decoder of
 Apple Silicon Macs, as @file{lib/firmware/apple/avd-fw-*.bin}.")
     (license license:expat)))
 
-;; The fork Aurora Silicon packages (the nixos-aurora pin, 1.3.r11): megi's
-;; libva-v4l2-request with sofus13's AVD support and Chromium and robustness
-;; fixes.  libva picks its driver from the render node's DRM driver, asahi,
-;; so the asahi_drv_video.so link makes it the default without
+;; The VA-API driver: m1-av1 (~/projects/m1-av1, pinned in checkouts.lock),
+;; the fork Aurora Silicon packages (megi's libva-v4l2-request with sofus13's
+;; AVD support and Chromium and robustness fixes, 1.3.r11) plus AV1, which
+;; the M1 has no decoder for, on the CPU with a static dav1d into the same
+;; NV12 dma-bufs the AVD exports (T479).  Its guix.scm holds the recipe and
+;; the AVD H.264 cap.  libva picks its driver from the render node's DRM
+;; driver, asahi, so the asahi_drv_video.so link makes it the default without
 ;; LIBVA_DRIVER_NAME.  Players use it when asked: mpv with --hwdec=vaapi,
-;; Chrome with the VA-API features chrome-unified passes (H.264, HEVC, VP9;
-;; the M1 has no AV1, which stays on Chrome's dav1d).
+;; Chrome with the VA-API features chrome-unified passes (H.264, HEVC, VP9 on
+;; the AVD; AV1 through dav1d, M1AV1_DAV1D=0 to leave it to Chrome's own).
+;; M1_AV1_DIR=~/projects/m1-av1 builds the live checkout.
 (define-public libva-v4l2-request-avd
-  (package
-    (name "libva-v4l2-request-avd")
-    (version "1.3.r11")
-    (source (origin
-              (method git-fetch)
-              (uri (git-reference
-                    (url "https://github.com/aurora-silicon/libva-v4l2_request")
-                    (commit "4f60c51f7841dd74bb61c94a4ad31e630bbdab01")))
-              (file-name (git-file-name name version))
-              (sha256
-               (base32 "1417nl1fqypidv06636xa5j1gwckcw6p2nd0cr6zgzng2fg9gkgq"))))
-    (build-system meson-build-system)
-    (arguments
-     (list
-      #:configure-flags
-      #~(list (string-append "-Ddriverdir=" #$output "/lib/dri")
-              ;; Fail the build if the kernel headers lack a codec the M1
-              ;; decodes, rather than quietly leaving it out.
-              "-Dcodec_h264=enabled" "-Dcodec_hevc=enabled"
-              "-Dcodec_vp9=enabled")
-      #:phases
-      #~(modify-phases %standard-phases
-          (add-after 'unpack 'skip-harness-self-tests
-            ;; Two self-tests of the test harness, not of the driver, fail
-            ;; in the build container: the ThreadSanitizer probe needs a
-            ;; libtsan GCC lacks here, and the fuzz runner's 1 s CPU limit
-            ;; races its own wall clock.  The TSan pass itself still runs.
-            (lambda _
-              (substitute* "tests/meson.build"
-                (("^test\\('(concurrent-tsan-probe|fuzz-campaign-runner)'.*") ""))))
-          (add-after 'unpack 'export-oldest-init-name
-            ;; libva 2.N tries __vaDriverInit_1_N down to __vaDriverInit_1_0,
-            ;; and the driver exports only the name of the libva it was built
-            ;; against (1_24).  The flatpak Chrome's runtime ships an older
-            ;; libva (2.22), which then finds no init function and Chrome
-            ;; falls back to software decode.  Export 1_0 as Mesa does: the
-            ;; driver fills only vtable slots older than libva 2.0, and libva
-            ;; checks no version after init.
-            (lambda _
-              (let ((port (open-file "src/driver.c" "a")))
-                (display "
-#if VA_MINOR_VERSION > 0
-VAStatus __attribute__((visibility(\"default\")))
-__vaDriverInit_1_0(VADriverContextP va_ctx);
-
-VAStatus __vaDriverInit_1_0(VADriverContextP va_ctx)
-{
-	return V4L2R_DRIVER_INIT(va_ctx);
-}
-#endif
-" port)
-                (close-port port))))
-          (add-after 'unpack 'cap-avd-h264-at-1440p
-            ;; 4K H.264 on the AVD failed in 3 of 21 runs in Chrome ("decoder
-            ;; reported an error for surface", then the video stops); 1080p
-            ;; and 1440p H.264 and 4K VP9 never did (T460).  Report H.264 on
-            ;; the AVD up to 2560 pixels a side, so Chrome decodes larger H.264
-            ;; in software.  YouTube serves H.264 only up to 1080p.
-            (lambda _
-              (substitute* "src/context.c"
-                (("uint32_t ceiling = avd_vp9 \\? V4L2R_AVD_VP9_MAX_DIMENSION : 65536;")
-                 (string-append
-                  "bool avd_h264 = is_avd && pixelformat == v4l2_fourcc('S', '2', '6', '4');\n"
-                  "\tuint32_t ceiling = avd_vp9 ? V4L2R_AVD_VP9_MAX_DIMENSION : avd_h264 ? 2560 : 65536;")))))
-          (add-before 'check 'set-cc
-            ;; The ThreadSanitizer pass compiles with $CC, else cc.
-            (lambda _ (setenv "CC" #$(cc-for-target))))
-          (add-after 'install 'link-asahi-driver-name
-            (lambda _
-              (with-directory-excursion (string-append #$output "/lib/dri")
-                (symlink "v4l2_request_drv_video.so"
-                         "asahi_drv_video.so")))))))
-    (native-inputs (list pkg-config python))
-    ;; The stateless codec UAPI of the running kernel (7.2).
-    (inputs (list libdrm libva linux-libre-headers-7.2))
-    (home-page "https://github.com/aurora-silicon/libva-v4l2_request")
-    (synopsis "VA-API driver for the Apple Silicon video decoder")
-    (description "This package provides a VA-API driver for V4L2 stateless
-video decoders using the media request API, with the fixes needed for the
-Apple Video Decoder (AVD) of Apple Silicon Macs.  It decodes H.264, HEVC and
-VP9 on an M1.")
-    (license license:gpl3+)))
+  (checkout-package "m1-av1" (checkout-dir "M1_AV1_DIR" "m1-av1")))
 
 (define-public camera-denoise
   (let ((commit "6ae2f1d8a64df50a205d101e28d0c3c5dc0de4b7")

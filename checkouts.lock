@@ -6,6 +6,7 @@
 ;; (TERN_DIR, SNABB_DIR, ...) builds a live checkout instead.
 (checkout (name "ane-d") (commit "43f5b4baf73feb95fb44c93599208149dbef83a0") (sha256 "0y8g7f5xf4sx7qwxg8chvxqbabav907iwdxl794mzp6kk7zkfvgj"))
 (checkout (name "eko") (commit "8fd66f105c1b1611200347f4d30975a58b2d3c3a") (sha256 "0y38pfvyjaq538vjv748rzkvmp44s4s6b4cxirnv3pggcp1a2a35"))
+(checkout (name "m1-av1") (commit "bafc185ccd6977a02ca14f45ada5d27d68b922ab") (sha256 "1vdpgxp2kzpk55qxdmlgp6186rxwc2g7cab1zhx499vih65yl6kf"))
 (checkout (name "second-brain") (commit "4fce63c2fbcf53fc67287eb6c7339f5728e800e4") (sha256 "08hbcx710iig83qh1z7allrs5pwjny59l1wddyhxgkv7hiw27yra"))
 (checkout (name "segel") (commit "91fa756715ed8ec6b8c2b020fb98c5dbcd663ccf") (sha256 "1233c8h8199q9z9z4bw26pl2z23v8n8ri8dmf3ncqb3h7y35054z"))
 (checkout (name "skal") (commit "0207f384afe8fe5838ffad48198de81e409925ab") (sha256 "1sg32b00chwq1dx2a2ain30590hkh9f9j089f8ldxx2fxrivk5sg"))
