@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="checkouts.lock pins each sibling repo; guix-builder builds every push; switch downloads; a fresh MacBook rebuilds in one command.">
+<meta name="varv-doc" content="T463">
+<title>Reproducible ~/guix: pinned checkouts and guix-builder CI</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Reproducible ~/guix: pinned checkouts and guix-builder CI</h1>
+
+<h2>What changed</h2>
+<p>Every source this repo builds is now named by a commit of this repo. <code>checkouts.lock</code> pins the seven sibling repos that Guix builds (eko, second-brain, segel, skal, snabb, socratic, tern). Each pin is a commit plus the sha256 of its tree. guix-builder builds every commit you push and publishes the results, so <code>make switch</code> mostly downloads.</p>
+
+<h2>Lock file or private channel</h2>
+<table>
+<tr><th></th><th>checkouts.lock (chosen)</th><th>Private Guix channel per repo</th></tr>
+<tr><td>Change to each sibling</td><td>None: its <code>guix.scm</code> stays as it is</td><td>Each repo needs <code>.guix-channel</code> and a module, and its <code>guix.scm</code> becomes a package module</td></tr>
+<tr><td>Cost of a bump</td><td>One line and about 0.3 s to hash and add the tree</td><td><code>guix pull</code> or time-machine has to build the channel derivation: minutes per bump</td></tr>
+<tr><td>Evaluation</td><td>Seconds: a pinned tree's store path follows from its name and hash</td><td>Every <code>guix</code> call carries the channel's compiled modules</td></tr>
+<tr><td>Dev loop</td><td><code>SEGEL_DIR=~/projects/segel make home</code></td><td><code>-L</code> or <code>guix time-machine --url=</code></td></tr>
+<tr><td>Fresh machine</td><td>Pinned trees come from guix-builder as substitutes</td><td>Needs git access to every channel</td></tr>
+</table>
+<p>The lock gives the same Home as today: the pinned trees produced the same tern, segel, snabb, eko, second-brain and socratic derivations as the live checkouts. Only skal differs, because its pin is its trunk and the live tree had moved past it.</p>
+
+<h2>How a pin resolves</h2>
+<pre>(checkout (name "tern") (commit "b9866f1e…") (sha256 "0a30ywpr…"))</pre>
+<ol>
+<li>The store path is <code>fixed-output-path "tern-checkout" sha256</code>, computed with no I/O. If that path is valid, we're done.</li>
+<li>If not, the loader runs <code>git archive COMMIT</code> from <code>~/projects/NAME</code>, or from <code>CHECKOUTS_GIT</code> on the builder, adds the tree to the store and checks that it lands on that exact path. A mismatch fails the evaluation and names the pin.</li>
+<li>With no git dir at all, as on a fresh install, the loader asks the daemon for the path, which substitutes it from guix-builder.</li>
+</ol>
+<p>A user's evaluation also roots the tree under <code>~/.local/state/guix-checkouts/NAME</code>, so a gc between switches doesn't drop it (T458: a handful of small source trees).</p>
+<p>The commit to pin is the one head of the sibling's line: <code>heads(::@- | ::main | ::master)</code>. The working-copy change is never pinned, because it holds whatever a task is in the middle of (the 3 Dec JIT panic). A checkout that lags a Worker's landing on main pins main (T415). If the line has two heads, nothing is pinned and the tool says so.</p>
+
+<h2>Bumps</h2>
+<ul>
+<li><code>checkouts</code> lists each pin and whether its line has moved.</li>
+<li><code>checkouts bump [NAME[@REV]…]</code> edits the lock in this checkout and loads every new pin through the real loader, so a bad hash fails right away.</li>
+<li><code>checkouts bump --land</code> commits <code>[checkouts] pin tern b9866f1e-&gt;…</code> on the tip of the guix line, in a jj workspace of its own, the same way a Worker lands. It moves main and carries your working-copy change along only when that change is empty, as varv's <code>advance!</code> does.</li>
+<li>The automatic part is the Home timer <code>builder-ci</code>, every 10 minutes. jj has no hooks, and a varv land hook would only catch Workers, so the timer polls the siblings' lines with <code>--ignore-working-copy</code>. That costs about a second.</li>
+</ul>
+
+<h2>CI on guix-builder, after Nix-CI</h2>
+<table>
+<tr><th>Nix-CI idea</th><th>Here</th></tr>
+<tr><td>Find what to build from the repo</td><td>The repo already says it: <code>desktop/system.scm</code> (the kernel included), <code>desktop/home.scm</code> (segel, snabb, tern, eko, …) and every <code>desktop/build/*/manifest.scm</code>, all built by <code>prebuild run</code></td></tr>
+<tr><td>Build on every push</td><td><code>guix.git</code>'s post-receive hook starts <code>prebuild ci</code> detached. One build runs at a time, and pushes that arrive during a build coalesce into a single next build. The nightly stays as a backstop.</td></tr>
+<tr><td>Per-commit status</td><td><code>/var/lib/prebuild/status/&lt;rev&gt;.edn</code>, read with <code>prebuild status REV</code></td></tr>
+<tr><td>Cache</td><td><code>guix publish</code> on :8080, only on tailscale0 (nftables, T457), zstd, signed with the builder's key, which the laptop authorises. The run warms its narinfo cache.</td></tr>
+<tr><td>Notifications</td><td>The laptop timer records obs span <code>builder.ci</code> on every finished build. It sends a desktop notification on a failure and on the first success after one. Successes after successes only log. The hourly <code>builder-alert</code> still reports stuck or unreachable builds.</td></tr>
+<tr><td>A push from a sibling</td><td>A sibling commit triggers a pin bump commit in guix, and that push is what gets built. Every build therefore matches one guix commit.</td></tr>
+</table>
+
+<h2>make switch</h2>
+<p><code>switch.bb</code> went from 562 to 437 lines. Gone: <code>keep-committed!</code>, <code>lagging-trunk</code>, <code>retarget-links!</code> and the copying of checkouts. It still copies this repo, so the build it checks is the one it activates. A new <code>pins</code> step warns when a pin lags its line. A <code>*_DIR</code> override is passed through sudo, and the switch says so. When CI has already built the commit, the build step is a substitute download.</p>
+
+<h2>A fresh MacBook</h2>
+<ol>
+<li>Install Asahi and a base Guix System from macOS (docs/aurora-silicon.html).</li>
+<li>Join the tailnet: <code>guix shell tailscale -- sudo tailscaled &amp;</code>, then <code>tailscale up --ssh</code>.</li>
+<li><code>guix shell git -- git clone https://github.com/doueng/guix ~/guix</code></li>
+<li><code>guix repl -- ~/guix/desktop/bootstrap.scm</code></li>
+</ol>
+<p>bootstrap checks that the partitions match <code>config.scm</code>'s UUIDs (on a new disk, set them there and commit). It then checks that guix-builder answers, authorises its key, and runs system then Home reconfigure at <code>channels.scm</code>'s Guix with guix-builder first. <code>--dry-run</code> evaluates both for real and changes nothing. On this laptop it passed in 55 s.</p>
+
+<h2>What to run</h2>
+<ul>
+<li><code>checkouts</code> shows the pins; <code>checkouts bump --land</code> moves them now.</li>
+<li><code>SEGEL_DIR=~/projects/segel make home</code> builds a live checkout.</li>
+<li><code>make switch</code> as before.</li>
+<li><code>herd status builder-ci</code> and <code>tail ~/.local/state/builder-ci.log</code> on the laptop; <code>obs trace --name builder.ci</code>.</li>
+<li>On the builder: <code>ssh … prebuild status REV</code>, and <code>/var/lib/prebuild/logs/ci.log</code>.</li>
+</ul>
+
+<h2>Not done in this stage</h2>
+<ul>
+<li>varv, pi-sci and oilfm aren't Guix packages: they run from their checkouts. Pinning them means packaging them first, which belongs in a later stage.</li>
+<li>The T462 HUD can read <code>~/.cache/builder-prebuild/told.edn</code> or the <code>builder.ci</code> spans. This stage doesn't wire that up.</li>
+<li>A real reinstall hasn't been run. bootstrap's checks and its dry-run evaluation are tested; the Asahi install steps aren't.</li>
+<li>T450's failure triage is unchanged: a CI failure names the failing command and log.</li>
+</ul>
+
+</main></body></html>
