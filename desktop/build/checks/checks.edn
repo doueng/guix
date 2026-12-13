@@ -28,6 +28,10 @@
    :checks ["snabb desktop/build/greeter/launcher-test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]
    ;; The real greetd, PAM and segel --greeter in a qemu VM on guix-builder (~15 min).
    :slow ["snabb desktop/build/greeter/vm-test.bb"]}
+  {:name "firewall"
+   ;; The laptop's inbound rules in a network namespace: wlan0 dropped, tailscale0 open (T457).
+   :paths ["modules/engstrand/system/firewall*" "desktop/build/firewall/**"]
+   :checks ["snabb desktop/build/firewall/firewall.bb test"]}
   {:name "design tokens"
    ;; desktop/configs/design/tokens.edn and the files gen.bb writes from it (T447).
    :paths ["desktop/configs/design/**" "desktop/build/design/**" "desktop/configs/ghostty/tokens.conf" "desktop/configs/jjui/config.toml"]

@@ -4,6 +4,8 @@
   #:use-module (gnu services ssh)
   #:export (feature-familiar-remote-access))
 
+;; sshd listens on every address, but the laptop's firewall (system/firewall.scm)
+;; admits port 22 only on tailscale0, so it answers only over the tailnet.
 (define (feature-familiar-remote-access)
   (feature-package-set
    'familiar-remote-access

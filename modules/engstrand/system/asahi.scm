@@ -5,6 +5,7 @@
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages flatpak)
   #:use-module (engstrand system bootloader)
+  #:use-module (engstrand system firewall)
   #:use-module (engstrand system builder-keys)
   #:use-module (engstrand system greeter)
   #:use-module (gnu)
@@ -221,6 +222,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
             %offload-key-activation
             %earlyoom-kills-log-activation
             %root-helper-service
+            %firewall-service
             %vkms-seat-service
             (udev-rules-service 'ane-accel
                                 (udev-rule "70-ane-accel.rules"

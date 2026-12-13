@@ -10,7 +10,11 @@
   #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
   #:use-module (ice-9 match)
-  #:export (feature-familiar-tailscale %tailscale-service tailscale-service tailscale-one-shot))
+  #:export (feature-familiar-tailscale %tailscale-port %tailscale-service tailscale-service tailscale-one-shot))
+
+;; WireGuard's UDP port on both machines.  The builder's nftables.conf and the
+;; laptop's firewall-ipv{4,6}.rules (system/) admit it by number.
+(define %tailscale-port 41641)
 
 (define* (tailscale-service #:key port)
   "Return the tailscaled service.  PORT pins the WireGuard UDP port; without it
@@ -50,7 +54,7 @@ then never opens (T384)."
                        #:log-file "/var/log/tailscaled.log")))
            (stop #~(make-kill-destructor))))))
 
-(define %tailscale-service (tailscale-service))
+(define %tailscale-service (tailscale-service #:port %tailscale-port))
 
 (define (tailscale-one-shot name documentation . arguments)
   "Return a one-shot Shepherd service NAME that runs `tailscale ARGUMENTS...'
