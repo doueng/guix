@@ -1,0 +1,44 @@
+#!/usr/bin/env snabb
+;; Restart the Home Shepherd, and with it every Home service (T465). Under
+;; elogind linger the Home Shepherd lives from the first login to shutdown, so
+;; a re-login no longer restarts it (docs/shepherd-multi-login.html, scenario 4):
+;; stop it, wait until it no longer answers, remove its socket and the
+;; first-login flag, then run ~/.guix-home/on-first-login as a login would.
+;;
+;;   home-shepherd-restart [--wait S]
+;;
+;; Stopping the Home Shepherd stops what runs under it, perhaps this command's
+;; own terminal or agent, so the work runs detached in a new session and logs to
+;; ~/.local/state/home-shepherd-restart.log.
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+
+(def runtime (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u"))))))
+(def home (or (System/getenv "HOME") (System/getProperty "user.home")))
+(def log-file (str home "/.local/state/home-shepherd-restart.log"))
+
+(defn answers? [] (zero? (:exit (p/sh {:continue true} "herd" "status" "root"))))
+
+(defn log [& xs] (println (str (java.time.Instant/now)) (str/join " " xs)))
+
+(defn restart! [wait-s]
+  (log "stopping the Home Shepherd")
+  (p/sh {:continue true} "herd" "stop" "root")
+  (let [deadline (+ (System/currentTimeMillis) (* 1000 wait-s))]
+    (while (and (answers?) (< (System/currentTimeMillis) deadline)) (Thread/sleep 200)))
+  (when (answers?) (log "still answering after" wait-s "s; giving up") (System/exit 1))
+  (fs/delete-if-exists (str runtime "/shepherd/socket"))
+  (fs/delete-if-exists (str runtime "/on-first-login-executed"))
+  (log "starting it from" (str home "/.guix-home/on-first-login"))
+  (let [{:keys [exit]} (p/sh {:continue true :out :inherit :err :inherit} (str home "/.guix-home/on-first-login"))]
+    (log (if (and (zero? exit) (answers?)) "the Home Shepherd answers" (str "on-first-login exited " exit)))
+    (System/exit (if (answers?) 0 1))))
+
+(let [[a b c] *command-line-args*
+      detached? (= a "--detached")
+      wait-s (or (some-> (if detached? c b) parse-long) 60)]
+  (if detached?
+    (restart! wait-s)
+    (do (fs/create-dirs (fs/parent log-file))
+        (p/process ["setsid" "-f" "snabb" *file* "--detached" "--wait" (str wait-s)]
+                   {:out :append :out-file (fs/file log-file) :err :append :err-file (fs/file log-file)})
+        (println "restarting the Home Shepherd in the background; log:" log-file))))

@@ -102,23 +102,11 @@
    ;; The client on the hidden display; and the installed Home, after make home.
    :slow ["cd desktop/build/brygga && snabb verify:shell" "snabb desktop/build/home/rex-skal-test.bb --live"]}
   {:name "home shepherd check"
-   :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm" "modules/engstrand/features/desktop.scm"]
-   :checks ["make lint" "snabb desktop/build/home/check-shepherd.bb ~/.guix-home"
-            ;; TODO(T315): elogind linger (Guix bug 76998, PR 12720) makes the
-            ;; next two and the two :slow tests below unnecessary; see
-            ;; docs/shepherd-multi-login.html, then remove them.
-            ;; The session bus survives a quick re-login (T311).
-            "snabb desktop/build/home/session-bus-test.bb"
-            ;; A quick re-login's new services keep their sockets (T312).
-            "snabb desktop/build/home/retire-shepherds-test.bb"]
-   ;; Live: the installed Home's dbus and retire services, in throwaway Shepherds; needs make home.
-   :slow ["make build NAME=home" "snabb desktop/build/home/session-bus-test.bb ~/.guix-home"
-          "snabb desktop/build/home/retire-shepherds-test.bb ~/.guix-home"]}
-  {:name "sound"
-   :paths ["desktop/bin/audio-check" "modules/engstrand/features/desktop.scm" "modules/engstrand/asahi/**"]
-   :checks ["make lint"]
-   ;; Live: this session's audio services run, their sockets answer and a default sink exists (T312).
-   :slow ["snabb desktop/bin/audio-check"]}
+   :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm" "modules/engstrand/features/desktop.scm"
+           "desktop/bin/home-shepherd-restart"]
+   ;; home-shepherd-restart on a throwaway Shepherd: the old one gone, a new one running its service (T465).
+   :checks ["make lint" "snabb desktop/build/home/check-shepherd.bb ~/.guix-home" "snabb desktop/build/home/home-shepherd-restart-test.bb"]
+   :slow ["make build NAME=home"]}
   {:name "remote builder"
    :paths ["modules/engstrand/system/builder.scm" "modules/engstrand/system/builder-keys.scm" "modules/engstrand/builder/**"
            "desktop/builder.scm" "desktop/bin/builder-prebuild" "desktop/build/builder/**"

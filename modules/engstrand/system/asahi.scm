@@ -197,6 +197,20 @@ chown \"$2\" \"$f\"
            (stop #~(make-kill-destructor))
            (respawn? #t)))))
 
+;; elogind linger for engstrand (T315, T465): /run/user/1000 lives from boot to
+;; shutdown, so the first login's Home Shepherd stays the only one and later
+;; logins reuse it, instead of a quick re-login racing the previous login's
+;; Shepherd for sockets and locks (docs/shepherd-multi-login.html).  Guix's
+;; elogind-configuration has no linger field yet (PR 12720); elogind reads this
+;; file, and creates the runtime directory for it at boot.  Restart the Home
+;; Shepherd with home-shepherd-restart, since a re-login no longer does.
+(define %elogind-linger-activation
+  (simple-service 'familiar-elogind-linger activation-service-type
+    #~(let ((dir "/var/lib/elogind/linger"))
+        (for-each (lambda (d) (unless (file-exists? d) (mkdir d #o755)))
+                  (list "/var/lib/elogind" dir))
+        (close-port (open-file (string-append dir "/engstrand") "a")))))
+
 ;; vkms, the virtual KMS card segel's DRM tests drive (T361), built out of tree
 ;; as linux-asahi-vkms (modules/engstrand/asahi/kernel.scm).  Loaded by hand
 ;; with sudo modprobe vkms, it takes the Apple DCP's kind of planes from the
@@ -284,6 +298,7 @@ chown \"$2\" \"$f\"
             (simple-service 'familiar-store-gc mcron-service-type %store-gc-jobs)
             %root-helper-service
             %firewall-service
+            %elogind-linger-activation
             %vkms-seat-service
             (udev-rules-service 'ane-accel
                                 (udev-rule "70-ane-accel.rules"

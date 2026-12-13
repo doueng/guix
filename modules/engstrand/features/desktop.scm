@@ -13,7 +13,6 @@
   #:use-module (gnu home services shepherd)
   #:use-module (gnu home services xdg)
   #:use-module (gnu packages)
-  #:use-module (gnu packages glib)
   #:use-module (guix gexp)
   #:use-module (gnu services)
   #:use-module (gnu services desktop)
@@ -121,72 +120,6 @@ MimeType=text/markdown;text/x-markdown;
            "Record the Wayland clipboard history with cliphist."
            #:respawn-delay 5))))
 
-;; TODO(T315): works around a previous login's dbus-daemon deleting the new
-;; bus socket (T311). elogind linger (Guix bug 76998, PR 12720) makes it
-;; unnecessary; see docs/shepherd-multi-login.html, then remove this type,
-;; session-bus.scm and session-bus-test.bb, and use home-dbus-service-type.
-;; Guix's home-dbus-service-type, except that start first kills a previous
-;; login's dbus-daemon on the same socket. At a quick re-login the old Home
-;; Shepherd stopped its bus after the new one had started, and the old daemon
-;; deleted the shared socket file on exit: the new bus ran unreachable, and
-;; flatpak Chrome would not start from the launcher (T311). The procedure is
-;; desktop/build/home/session-bus.scm, tested by session-bus-test.bb there.
-(define (home-session-dbus-shepherd-services _)
-  (list (shepherd-service
-         (documentation "Run the session D-Bus daemon, after killing a previous login's on its socket.")
-         (provision '(dbus))
-         (modules '((shepherd support)))
-         (start #~(let ((clear-stale-buses!
-                         (primitive-load #$(package-asset "desktop/build/home/session-bus.scm")))
-                        (socket (string-append (or (getenv "XDG_RUNTIME_DIR")
-                                                   (format #f "/run/user/~a" (getuid)))
-                                               "/bus")))
-                    (lambda args
-                      (clear-stale-buses! socket)
-                      (apply (make-forkexec-constructor
-                              (list #$(file-append dbus "/bin/dbus-daemon")
-                                    "--nofork" "--session"
-                                    (string-append "--address=unix:path=" socket))
-                              #:environment-variables
-                              (cons "DBUS_VERBOSE=1" (default-environment-variables))
-                              #:log-file (string-append %user-log-dir "/dbus.log"))
-                             args))))
-         (stop #~(make-kill-destructor)))))
-
-(define home-session-dbus-service-type
-  (service-type
-   (name 'home-session-dbus)
-   (extensions
-    (list (service-extension home-shepherd-service-type
-                             home-session-dbus-shepherd-services)
-          (service-extension home-environment-variables-service-type
-                             (const '(("DBUS_SESSION_BUS_ADDRESS"
-                                       . "unix:path=${XDG_RUNTIME_DIR:-/run/user/$UID}/bus"))))))
-   (default-value #f)
-   (description "Run the session D-Bus daemon, safe across a quick re-login.")))
-
-;; TODO(T315): a canary for a quick re-login's lost audio sockets (T312). Under
-;; elogind linger (Guix bug 76998, PR 12720) it runs once per boot; see
-;; docs/shepherd-multi-login.html, then remove after a quiet week.
-;; After each login, check that the session has sound and notify when it has
-;; not: the audio services run, their sockets answer and a default sink exists
-;; (T312). The check runs in the background, so the one-shot never holds up
-;; the login; its output goes to ~/.local/state/audio-check.log.
-(define %audio-check-service
-  (simple-service 'familiar-audio-check home-shepherd-service-type
-    (list (shepherd-service
-           (provision '(audio-check))
-           (requirement '(pipewire wireplumber pipewire-pulseaudio))
-           (documentation "Check after login that the session has sound.")
-           (one-shot? #t)
-           (start #~(lambda _
-                      (let ((home (getenv "HOME")))
-                        (fork+exec-command
-                         (list (string-append home "/.local/bin/audio-check")
-                               "--wait" "60" "--notify")
-                         #:log-file (string-append home "/.local/state/audio-check.log")))
-                      #t))))))
-
 ;; Chrome's sandbox fontconfig rejects the system profile's web fonts
 ;; (docs/fonts.html). A copy, not a link: the sandbox cannot see the store.
 (define %chrome-fontconfig-service
@@ -210,7 +143,7 @@ MimeType=text/markdown;text/x-markdown;
    #:system-packages %desktop-system-packages
    #:system-services (list (service bluetooth-service-type
                                     (bluetooth-configuration (auto-enable? #t))))
-   #:home-services (list (service home-session-dbus-service-type)
+   #:home-services (list (service home-dbus-service-type)
                          (service home-pipewire-service-type
                                   (home-pipewire-configuration
                                    (pipewire-debug "W")
@@ -219,5 +152,4 @@ MimeType=text/markdown;text/x-markdown;
                          %home-desktop-entries
                          %home-user-dirs-service
                          %clipboard-history-service
-                         %audio-check-service
                          %chrome-fontconfig-service)))

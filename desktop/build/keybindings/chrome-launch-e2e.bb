@@ -11,9 +11,9 @@
 ;;    o n hands off to it, the new process exits, and the running Chrome opens
 ;;    an incognito window.
 ;;
-;; Both need the session bus, which flatpak's sandbox joins: after a quick
-;; re-login the previous login's dbus-daemon deleted its socket, and both rows
-;; failed (T311, desktop/build/home/session-bus-test.bb).
+;; Both need the session bus, which flatpak's sandbox joins: before elogind
+;; linger (T465), a quick re-login's previous dbus-daemon deleted its socket,
+;; and both rows failed (T311).
 ;;
 ;; Chrome gets a throwaway profile through CHROME_UNIFIED_ARGS, so the hand-off
 ;; goes to the test's Chrome and never to yours.

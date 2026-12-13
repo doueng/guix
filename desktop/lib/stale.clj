@@ -199,10 +199,8 @@
 
 (defn- service-fix [restartable {:keys [scope name]}]
   (cond (and (= name "root") (= scope :system)) {:cmd "sudo reboot" :manual "reboot"}
-        ;; TODO(T315): under elogind linger (Guix bug 76998, PR 12720) a re-login
-        ;; no longer restarts the Home Shepherd; see docs/shepherd-multi-login.html,
-        ;; then point this at home-shepherd-restart.
-        (= name "root") {:cmd "log out and back in" :manual "re-login: the home Shepherd runs every home service"}
+        ;; Under elogind linger a re-login reuses the Home Shepherd (T465).
+        (= name "root") {:cmd "home-shepherd-restart" :manual "restarts every Home service"}
         (and (= scope :home) (manual-home-services name))
         {:cmd (str "herd restart " name) :manual (manual-home-services name)}
         (= scope :home) {:cmd (str "herd restart " name) :run [:herd :home name]}
@@ -434,9 +432,7 @@
 
 (def ca-fix
   {"Rex server" "rex-restart, which saves every pane, starts the server again with the session env and checks each pane and program came back"
-   ;; TODO(T315): home-shepherd-restart once elogind linger is on; see
-   ;; docs/shepherd-multi-login.html.
-   "Home Shepherd" "log out and in"
+   "Home Shepherd" "home-shepherd-restart, which restarts every Home service"
    ;; segel-session hands each segel it starts the login's env: a restart
    ;; keeps what the login lacked.
    "segel" "log out and in"})
