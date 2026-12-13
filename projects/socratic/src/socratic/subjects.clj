@@ -21,8 +21,12 @@
   (or (get @cache id)
       (when (some #{id} (ids))
         (let [s (edn/read-string (slurp (str (fs/path (dir) (str id ".edn")))))
-              s (assoc s :idx (refs/index (:lines s)))]
+              s (assoc s :idx (refs/index (:lines s)) :version (str (hash (:lines s))))]
           (swap! cache assoc id s)
           s))))
 
-(defn summary [s] (dissoc s :lines :idx))
+(defn summary
+  "The subject without its text; :version changes whenever the text does,
+  so the phone knows when its cached copy is stale."
+  [s]
+  (dissoc s :lines :idx))

@@ -149,7 +149,7 @@
 
             (and (= "api" (get parts 0)) (= "subjects" (get parts 1)) (= "text" (get parts 3)))
             (if-let [s (subjects/subject (get parts 2))]
-              (cached-json req {:id (:id s) :lines (:lines s)})
+              (cached-json req {:id (:id s) :version (:version s) :lines (:lines s)})
               (json-response 404 {:error "no such subject"}))
 
             (= ["api" "state"] parts) (json-response (fsrs-state))

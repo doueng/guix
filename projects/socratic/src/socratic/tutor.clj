@@ -5,7 +5,8 @@
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [socratic.refs :as refs]))
+            [socratic.refs :as refs]
+            [socratic.vocab :as vocab]))
 
 (defn skill-text
   "The skill's body without its front matter."
@@ -14,17 +15,22 @@
                      (io/file "resources/socratic-tutor/SKILL.md")))]
     (str/trim (str/replace s #"(?s)\A---.*?---" ""))))
 
-(def card-kinds
-  {"quote" "recognise or complete a quoted line, and place it (act, scene, speaker)"
-   "speaker" "who says this, to whom, and why it matters there"
-   "theme" "how a passage bears on a theme of the work"
-   "rhetoric" "what a speech does to its listeners and by which devices"
-   "causality" "what an event leads to, or what caused it"})
+(def ^:private guide-rules
+  "
+  It is a guide to the learner's own laptop, written from its source repos
+  and measurements taken on it: where it and your general knowledge differ,
+  trust the guide, and say plainly when a question goes beyond it. Lines
+  starting Q: are the questions the guide suggests, in order, from first
+  principles: a ladder to climb with the learner, not a script to read out.
+  A line marked [figure] is a diagram; cite it like any other line. File
+  paths in the text are real on the learner's laptop; when opening one would
+  help, say which.")
 
 (defn protocol
   "The app's rules, which sit after the skill in the system prompt."
   [subject]
-  (str "# How this app works
+  (let [v (vocab/of subject)]
+   (str "# How this app works
 
 You are the tutor inside Socratic, a phone app. The learner opened this session
 to be taught, so the skill's intent guard is already satisfied: start the
@@ -32,8 +38,8 @@ session as the skill says. Everything the skill says applies. These rules add
 to it:
 
 - The text of " (:title subject) " is below, every line with its reference
-  act.scene.line, in the " (get-in subject [:source :edition]) " edition. Ground the
-  lesson in it. Cite a passage by writing its reference in double brackets on
+  " (:ref-form v) ", in the " (get-in subject [:source :edition]) " edition. Ground the
+  lesson in it." (when (= :guide (vocab/kind subject)) guide-rules) " Cite a passage by writing its reference in double brackets on
   its own line, such as [[3.2.82-96]] or [[1.2.135]]. The app shows the exact
   lines in place of the citation, so never copy the text out yourself, and
   cite at most 20 lines at a time. Short phrases inside your sentences may be
@@ -61,16 +67,16 @@ to it:
   explain an idea directly after failed attempts. Make it about that exact
   idea, at the level they reached. Never propose a card that gives away the answer to
   the question you are asking now. Card kinds:
-" (str/join "\n" (for [[k v] card-kinds] (str "  - " k ": " v))) "
+" (str/join "\n" (for [[k d] (:card-kinds v)] (str "  - " k ": " d))) "
   The front is a question that makes the learner recall, not recognise; the
-  back is short (one to three sentences). Every card needs refs that exist in
-  the text below, except theme and causality cards, where refs are optional.
-  Cards with wrong refs are dropped.
-"))
+  back is short (one to three sentences). Refs must exist in the text below;
+  " (str/join ", " (sort (:needs-ref v))) " cards need at least one, the others may
+  have none. Cards with wrong refs are dropped.
+")))
 
 (defn- scene-heading [subject act scene]
   (let [u (first (filter #(and (= act (:act %)) (= scene (:scene %))) (:units subject)))]
-    (str "## Act " act ", Scene " scene (when (seq (:title u)) (str ": " (:title u))))))
+    (str "## " (vocab/unit-heading subject act scene) (when (seq (:title u)) (str ": " (:title u))))))
 
 (defn text-block
   "The whole text, one line per reference, speakers named once per speech."
@@ -80,10 +86,13 @@ to it:
       (when l
         (when (or (nil? prev) (not= [(:act prev) (:scene prev)] [(:act l) (:scene l)]))
           (.append sb (str "\n" (scene-heading subject (:act l) (:scene l)) "\n")))
-        (if (= :stage (:kind l))
-          (.append sb (str "[" (:text l) "]\n"))
-          (do (when (or (nil? prev) (= :stage (:kind prev)) (not= (:speaker prev) (:speaker l))
-                        (not= [(:act prev) (:scene prev)] [(:act l) (:scene l)]))
+        (case (:kind l)
+          :stage (.append sb (str "[" (:text l) "]\n"))
+          :question (.append sb (str (:ref l) " Q: " (:text l) "\n"))
+          :figure (.append sb (str (:ref l) " [figure]\n" (:text l) "\n[end of figure]\n"))
+          (do (when (and (:speaker l)
+                         (or (nil? prev) (= :stage (:kind prev)) (not= (:speaker prev) (:speaker l))
+                             (not= [(:act prev) (:scene prev)] [(:act l) (:scene l)])))
                 (.append sb (str (:speaker l) "\n")))
               (.append sb (str (:ref l) " " (:text l) "\n"))))
         (recur more l)))
@@ -93,7 +102,7 @@ to it:
   (case kind
     "scene" (let [[a s] (str/split (str value) #"\.")]
               (str/replace (scene-heading subject (parse-long a) (parse-long s)) #"^## " ""))
-    "act" (str "Act " value)
+    "act" (str (:part (vocab/of subject)) " " value)
     "character" (str "The character " (or (:name (first (filter #(= value (:id %)) (:characters subject)))) value))
     "theme" (str "The theme: " (or (:name (first (filter #(= value (:id %)) (:themes subject)))) value))
     "whole" (str "The whole of " (:title subject))
@@ -142,11 +151,13 @@ to it:
 (defn- kebab [s] (-> (str s) str/lower-case (str/replace #"[^a-z0-9]+" "-") (str/replace #"^-|-$" "")))
 
 (defn parse-app
-  "The validated content of an app block, given the subject index:
+  "The validated content of an app block for SUBJECT (its :idx and kind):
   {:phase :skills :focus :cards :dropped}. Bad parts are left out, never
   guessed; an unreadable block gives {:error ...}."
-  [idx s]
-  (let [m (try (json/parse-string (str/trim (or s "")) true) (catch Exception _ ::bad))]
+  [subject s]
+  (let [idx (:idx subject)
+        {:keys [card-kinds needs-ref]} (vocab/of subject)
+        m (try (json/parse-string (str/trim (or s "")) true) (catch Exception _ ::bad))]
     (if (not (map? m))
       {:error (if (nil? s) "no app block" "app block is not a JSON object")}
       (let [skills (when (sequential? (:skills m))
@@ -156,7 +167,7 @@ to it:
             cards (for [c (when (sequential? (:cards m)) (:cards m))
                         :let [rs (if (sequential? (:refs c)) (filter string? (:refs c)) [])
                               good (keep #(when (refs/valid? idx %) (refs/normalise %)) rs)
-                              needs-ref? (#{"quote" "speaker" "rhetoric"} (:kind c))]]
+                              needs-ref? (needs-ref (:kind c))]]
                     (if (and (card-kinds (:kind c)) (string? (:front c)) (string? (:back c))
                              (seq (str/trim (:front c))) (= (count good) (count rs))
                              (or (seq good) (not needs-ref?)))

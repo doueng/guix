@@ -2,7 +2,7 @@
   (:require [clojure.test :as t]))
 
 (def namespaces
-  '[socratic.refs-test socratic.tutor-test socratic.sync-property-test socratic.deck-property-test
+  '[socratic.refs-test socratic.tutor-test socratic.guide-test socratic.sync-property-test socratic.deck-property-test
     socratic.server-test])
 
 (defn -main [& only]

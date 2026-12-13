@@ -101,13 +101,19 @@
   (js/clearTimeout @sync-timer)
   (reset! sync-timer (js/setTimeout sync! 800)))
 
-(defn- save-card! [card]
-  (let [c (assoc card :updated-at (now))]
-    (swap! state (fn [st] (-> st (assoc-in [:cards (:id c)] c) (assoc-in [:outbox :cards (:id c)] c))))
-    (recompute! [(:id c)])
+(defn- save-cards!
+  "Save CARDS here and queue them for the server, in one step."
+  [cards]
+  (let [t (now)
+        cs (mapv #(assoc % :updated-at t) cards)]
+    (swap! state (fn [st] (reduce (fn [st c] (-> st (assoc-in [:cards (:id c)] c) (assoc-in [:outbox :cards (:id c)] c)))
+                                  st cs)))
+    (recompute! (mapv :id cs))
     (persist!)
     (sync-soon!)
-    c))
+    cs))
+
+(defn- save-card! [card] (first (save-cards! [card])))
 
 ;; Review
 
@@ -201,17 +207,24 @@
 
 ;; Subjects and texts
 
-(defn- load-text! [subject]
-  (when-not (get-in @state [:texts subject])
-    (-> (store/get-key (str "text:" subject))
-        (.then (fn [t]
-                 (if t
-                   (swap! state assoc-in [:texts subject] (refs/index (:lines t)))
-                   (-> (api (str "/api/subjects/" subject "/text"))
-                       (.then (fn [t]
-                                (let [t (update t :lines (fn [ls] (mapv #(update % :kind keyword) ls)))]
-                                  (store/put-key! (str "text:" subject) t)
-                                  (swap! state assoc-in [:texts subject] (refs/index (:lines t)))))))))))))
+(defn- load-text!
+  "The subject's text, from the device's copy unless the server's subject
+  list says the text has changed since (or there is no copy)."
+  [subject]
+  (let [want (:version (first (filter #(= subject (:id %)) (:subjects @state))))
+        fresh? (fn [t] (or (nil? want) (= want (:version t))))]
+    (when-not (and (get-in @state [:texts subject]) (fresh? (get-in @state [:text-meta subject])))
+      (-> (store/get-key (str "text:" subject))
+          (.then (fn [t]
+                   (if (and t (fresh? t))
+                     (swap! state #(-> % (assoc-in [:texts subject] (refs/index (:lines t)))
+                                       (assoc-in [:text-meta subject] {:version (:version t)})))
+                     (-> (api (str "/api/subjects/" subject "/text"))
+                         (.then (fn [t]
+                                  (let [t (update t :lines (fn [ls] (mapv #(update % :kind keyword) ls)))]
+                                    (store/put-key! (str "text:" subject) t)
+                                    (swap! state #(-> % (assoc-in [:texts subject] (refs/index (:lines t)))
+                                                      (assoc-in [:text-meta subject] {:version (:version t)}))))))))))))))
 
 ;; Routing
 
@@ -280,6 +293,18 @@
                                 (and (= (:from sel) (:to sel)) (not= ref (:from sel))) (assoc sel :to ref)
                                 :else {:from ref :to ref})))
     :clear-selection (swap! state dissoc :selection)
+    :subject (let [id (first args)]
+               (swap! state #(-> % (assoc :subject id) (dissoc :selection :read-scene :focus-kind :focus-value :session :sessions)))
+               (persist!)
+               (load-text! id)
+               (load-sessions!))
+    :add-starter (let [st @state
+                       s (first (filter #(= (:subject st) (:id %)) (:subjects st)))
+                       t (now)]
+                   (save-cards! (for [c (views/starter-missing st s)]
+                                  (assoc (select-keys c [:id :kind :front :back :refs])
+                                         :subject (:id s) :origin {:starter (:id s)} :created-at t
+                                         :suspended false :deleted false))))
     :sync (sync!)
     (js/console.warn "unknown action" (pr-str action))))
 
@@ -306,7 +331,9 @@
                                                :logs-by-card (deck/add-logs {} (:logs d))))))
                (reschedule!)
                (load-text! (:subject @state))
-               (-> (api "/api/subjects") (.then #(swap! state assoc :subjects %)) (.catch (fn [_] nil)))
+               (-> (api "/api/subjects")
+                   (.then (fn [ss] (swap! state assoc :subjects ss) (load-text! (:subject @state))))
+                   (.catch (fn [_] nil)))
                (sync!)
                (on-route!)))))
 

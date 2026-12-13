@@ -4,9 +4,24 @@
   (:require [clojure.string :as str]
             [socratic.app.fsrs :as fsrs]
             [socratic.deck :as deck]
-            [socratic.refs :as refs]))
+            [socratic.refs :as refs]
+            [socratic.vocab :as vocab]))
 
 ;; Text and passages
+
+(defn line-view
+  "One line of a text: a stage direction, or a numbered line (prose, verse,
+  a question, a figure), with its speaker when it starts a speech. ATTRS go
+  on the numbered line."
+  [l prev attrs]
+  (if (= :stage (:kind l))
+    [:div.stage {:replicant/key (:ref l)} (:text l)]
+    [:div {:replicant/key (:ref l)}
+     (when (and (:speaker l) (or (nil? prev) (= :stage (:kind prev)) (not= (:speaker prev) (:speaker l))))
+       [:div.speaker (:speaker l)])
+     [:div.line (merge-with #(str %1 " " %2) {:class (name (or (:kind l) :verse))} attrs)
+      [:span.ln (str (:n l))]
+      (if (= :figure (:kind l)) [:pre.lt (:text l)] [:span.lt (:text l)])]]))
 
 (defn passage-view
   "The lines of RANGE from the subject's own text, with references."
@@ -14,14 +29,8 @@
   (if-let [ls (and idx (refs/passage idx range))]
     [:figure.passage {:replicant/key range}
      [:figcaption (refs/normalise range)]
-     (for [[i l] (map-indexed vector ls)
-           :let [prev (when (pos? i) (nth ls (dec i)))]]
-       (if (= :stage (:kind l))
-         [:div.stage {:replicant/key (:ref l)} (:text l)]
-         [:div {:replicant/key (:ref l)}
-          (when (or (nil? prev) (not= (:speaker prev) (:speaker l)))
-            [:div.speaker (:speaker l)])
-          [:div.line [:span.ln (str (:n l))] [:span.lt (:text l)]]]))]
+     (for [[i l] (map-indexed vector ls)]
+       (line-view l (when (pos? i) (nth ls (dec i))) nil))]
     [:figure.passage.missing [:figcaption range] [:div.dim "(not in the text)"]]))
 
 (defn- emph [s]
@@ -73,16 +82,34 @@
 
 ;; Pages
 
+(defn starter-missing
+  "The subject's starter cards that are not in the deck yet (deleted ones
+  count as in it, so a removed card stays removed)."
+  [st s]
+  (remove #(contains? (:cards st) (:id %)) (:cards s)))
+
 (defn home [st now due]
   (let [s (subject-of st)
-        c (deck/counts st)]
+        v (vocab/of s)
+        c (deck/counts (assoc st :cards (into {} (filter #(= (:id s) (:subject (val %)))) (:cards st))))
+        others (remove #(= (:id %) (:id s)) (:subjects st))
+        starter (when s (starter-missing st s))]
     [:main
      [:h1 (or (:title s) "Socratic")]
      (when s [:p.byline (str (:author s) " · " (get-in s [:source :edition]))])
+     (when (seq others)
+       [:div.seg.subjects
+        (for [x (sort-by :title (:subjects st))]
+          [:button {:replicant/key (:id x) :class (when (= (:id x) (:id s)) "on")
+                    :on {:click [:subject (:id x)]}} (:title x)])])
      [:div.big-actions
       [:a.big {:href "#/review"} [:strong (str due)] [:span (if (= 1 due) "card to review" "cards to review")]]
       [:a.big {:href "#/tutor"} [:strong "Tutor"] [:span "a Socratic session"]]]
      [:p.dim (str (:new c) " new · " (:learning c) " learning · " (:review c) " in review")]
+     (when (seq starter)
+       [:div.starter
+        [:p (str (count starter) " starter cards come with " (:title s) ".")]
+        [:button.primary {:on {:click [:add-starter]}} "Add them to my deck"]])
      (when-let [ss (seq (take 4 (:sessions st)))]
        [:section
         [:h2 "Recent sessions"]
@@ -91,18 +118,26 @@
            [:span (:title x)] [:span.dim (:phase x)]])])
      [:section
       [:h2 "Also"]
-      [:a.row {:href "#/read"} [:span "Read the play"] [:span.dim "select lines to make a card"]]
+      [:a.row {:href "#/read"} [:span (:read v)] [:span.dim "select lines to make a card"]]
       [:a.row {:href "#/about"} [:span "About and credits"] [:span.dim ""]]]
      (when-not (:online st) [:p.note "Offline: reviews are saved here and sent when you are back."])]))
 
-(def focus-kinds [["scene" "Scene"] ["act" "Act"] ["character" "Character"] ["theme" "Theme"] ["whole" "Whole play"]])
+(defn focus-kinds
+  "[kind label] for the ways to focus a session in subject S."
+  [s]
+  (let [v (vocab/of s)]
+    (cond-> [["scene" (:unit v)] ["act" (:part v)]]
+      (:people v) (conj ["character" (:people v)])
+      true (conj ["theme" "Theme"] ["whole" (:whole v)]))))
 
 (defn focus-options
   "[value label] pairs for a focus KIND in subject S."
   [s kind]
   (case kind
     "scene" (for [u (:units s)] [(str (:act u) "." (:scene u)) (str (:act u) "." (:scene u) "  " (:title u))])
-    "act" (for [a (distinct (map :act (:units s)))] [(str a) (str "Act " a)])
+    "act" (for [a (distinct (map :act (:units s)))
+                 :let [t (:title (first (filter #(= a (:n %)) (:parts s))))]]
+             [(str a) (str (:part (vocab/of s)) " " a (when t (str ": " t)))])
     "character" (for [c (:characters s) :when (not (re-find #"\.|nonspeaking" (str (:id c) (:name c))))]
                   [(:id c) (str (:name c) (when (:desc c) (str ", " (:desc c))))])
     "theme" (for [t (:themes s)] [(:id t) (:name t)])
@@ -116,7 +151,7 @@
     [:main
      [:h1 "Tutor"]
      [:p "The tutor asks rather than tells. It starts with a few questions to place you, then works subskill by subskill."]
-     [:div.seg (for [[k label] focus-kinds]
+     [:div.seg (for [[k label] (focus-kinds s)]
                  [:button {:class (when (= k kind) "on") :on {:click [:set [:focus-kind] k]}} label])]
      [:select.pick {:on {:change [:input [:focus-value kind]]}}
       (for [[v label] options] [:option {:value v :selected (= v value)} label])]
@@ -225,7 +260,7 @@
        [:h1 (if (:new c) "New card" "Edit card")]
        [:label "Kind"]
        [:select {:on {:change [:input [:editing :kind]]}}
-        (for [k ["manual" "quote" "speaker" "theme" "rhetoric" "causality"]]
+        (for [k (cons "manual" (keys (:card-kinds (vocab/of (first (filter #(= (:subject c) (:id %)) (:subjects st)))))))]
           [:option {:value k :selected (= k (:kind c))} k])]
        [:label "Front (the question)"]
        [:textarea {:value (:front c) :rows 3 :on {:input [:input [:editing :front]]}}]
@@ -318,7 +353,7 @@
      (when range
        [:div.selbar
         [:span (refs/normalise range)]
-        [:button {:on {:click [:new-card {:refs [(refs/normalise range)] :kind "quote"}]}} "Make card"]
+        [:button {:on {:click [:new-card {:refs [(refs/normalise range)] :kind (:passage-card (vocab/of s))}]}} "Make card"]
         [:button {:on {:click [:start-session {:focus {:kind "passage" :value (refs/normalise range)}}]}} "Ask tutor"]
         [:button {:on {:click [:clear-selection]}} "Clear"]])
      [:div.text
@@ -329,12 +364,7 @@
                 :let [prev (when (pos? k) (nth ls (dec k)))
                       p (get (:pos idx) (:ref l))
                       on? (and i (<= i p j))]]
-            (if (= :stage (:kind l))
-              [:div.stage {:replicant/key (:ref l)} (:text l)]
-              [:div {:replicant/key (:ref l)}
-               (when (or (nil? prev) (= :stage (:kind prev)) (not= (:speaker prev) (:speaker l))) [:div.speaker (:speaker l)])
-               [:div.line {:class (when on? "sel") :on {:click [:select-line (:ref l)]}}
-                [:span.ln (str (:n l))] [:span.lt (:text l)]]]))))]]))
+            (line-view l prev {:class (when on? "sel") :on {:click [:select-line (:ref l)]}}))))]]))
 
 (defn about [st]
   (let [s (subject-of st)]
@@ -347,11 +377,14 @@
       ". MIT licence, copyright 2026 Jane Street Group, LLC."]
      [:h2 "The text"]
      (when s
-       [:p (str (:title s) " by " (:author s) ", the " (get-in s [:source :edition]) " edition, edited by "
-                (get-in s [:source :editors]) ". " (get-in s [:source :publisher]) ", ")
-        [:a {:href (get-in s [:source :url])} "folger.edu"]
-        ". Licensed " [:a {:href (get-in s [:source :licence-url])} (get-in s [:source :licence])]
-        ". " (get-in s [:source :note])])
+       (if (= :guide (vocab/kind s))
+         [:p (str (:title s) ": " (:author s) ", " (get-in s [:source :edition]) ", by "
+                  (get-in s [:source :editors]) ". " (get-in s [:source :note]))]
+         [:p (str (:title s) " by " (:author s) ", the " (get-in s [:source :edition]) " edition, edited by "
+                  (get-in s [:source :editors]) ". " (get-in s [:source :publisher]) ", ")
+          [:a {:href (get-in s [:source :url])} "folger.edu"]
+          ". Licensed " [:a {:href (get-in s [:source :licence-url])} (get-in s [:source :licence])]
+          ". " (get-in s [:source :note])]))
      [:h2 "Scheduling"]
      [:p "FSRS by the Open Spaced Repetition project: "
       [:a {:href "https://github.com/open-spaced-repetition/ts-fsrs"} "ts-fsrs"] " schedules on this device, and "

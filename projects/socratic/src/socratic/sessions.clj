@@ -75,7 +75,7 @@
       (if (:error r)
         r
         (let [[visible app-text] (tutor/split-reply (:text r))
-              app (tutor/parse-app (:idx subject) app-text)
+              app (tutor/parse-app subject app-text)
               mid (uuid)
               cards (add-cards! session mid (:cards app))]
           (db/add-message! {:id mid :session id :role "assistant" :text visible

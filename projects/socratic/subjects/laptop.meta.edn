@@ -1,0 +1,14 @@
+{:id "laptop"
+ :title "Your laptop"
+ :author "A guide written from your repos"
+ :source {:edition "13 December 2026"
+          :editors "Worker W645 (thread T454), from the repos in /home/engstrand/guix and /home/engstrand/projects and the varv thread history"
+          :publisher "this laptop"
+          :note "Facts come from the repos' code and docs, from commands run on the laptop on 13 December 2026, and from the findings of threads T420, T443, T446 and T447; each line names its source file or thread where it has one. Apple's figures are from its newsroom: M1, 10 November 2020; M1 Max, 18 October 2021."}
+ :themes [{:id "handles" :name "Pass handles, not bytes"}
+          {:id "one-owner" :name "One owner for each piece of state"}
+          {:id "data" :name "Configuration and protocols as Clojure data"}
+          {:id "measure" :name "Measure before you change"}
+          {:id "idle" :name "Nothing idle should cost"}
+          {:id "recipe" :name "The machine as one reproducible recipe"}
+          {:id "fit-the-chip" :name "Built for this one chip"}]}

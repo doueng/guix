@@ -21,6 +21,11 @@
 
 (defn reply-for [text n]
   (cond
+    (str/starts-with? text "Teach me Your laptop")
+    (str "Let's start from what you saw on the screen.\n\n[[5.4.2-3]]\n\n"
+         "Question 1: when a GPU is asked to draw, does the drawing happen before the call returns?"
+         "<app>{\"phase\": \"diagnostic\", \"skills\": ["
+         "{\"id\": \"gpu-async\", \"name\": \"GPU work is asynchronous\", \"level\": 0}], \"cards\": []}</app>")
     (str/starts-with? text "Teach me")
     (str "We'll work on the Forum scene. I'll start with a few questions, one at a time.\n\n"
          "Here is where Antony begins:\n\n[[3.2.82-83]]\n\n"

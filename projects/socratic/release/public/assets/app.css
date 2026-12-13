@@ -43,6 +43,11 @@ nav.tabs a.on{color:var(--claret);font-weight:600}
 .line{display:flex;gap:10px}
 .ln{flex:0 0 2.2em;text-align:right;color:var(--soft);font:12px/1.9 var(--sans)}
 .stage{font-style:italic;color:var(--soft);margin:4px 0 4px 3.2em;font-size:15px}
+.line .lt{min-width:0;overflow-wrap:anywhere}
+.line.question .lt{font-style:italic;color:var(--teal)}
+.line.figure{margin:6px 0}
+pre.lt{flex:1;min-width:0;margin:0;padding:8px;background:var(--faint);font:12px/1.45 ui-monospace,Menlo,monospace;white-space:pre;overflow-x:auto}
+.starter{border:1px solid var(--rule);padding:4px 12px 12px;margin:12px 0}
 .chat .msg{margin:12px 0}
 .msg.user{margin-left:15%;background:#fffaf5;border:1px solid var(--faint);border-radius:10px;padding:2px 12px}
 .msg.streaming{opacity:.85}

@@ -2,7 +2,8 @@
   "Merging the phone's changes into the store. Review logs are facts: a set
   keyed by id, so a retried or duplicated upload changes nothing. Cards are
   edited in place: the later :updated-at wins, and a tie keeps the stored one.
-  The phone applies the same rules to what the server sends back.")
+  The phone applies the same rules to what the server sends back."
+  (:require [socratic.vocab :as vocab]))
 
 (def card-keys [:id :subject :kind :front :back :refs :origin :created-at :updated-at :suspended :deleted])
 (def log-keys [:id :card :rating :at :duration-ms :device])
@@ -10,10 +11,8 @@
 (defn valid-log? [{:keys [id card rating at]}]
   (and (string? id) (string? card) (contains? #{1 2 3 4} rating) (int? at) (pos? at)))
 
-(def kinds #{"quote" "speaker" "theme" "rhetoric" "causality" "manual"})
-
 (defn valid-card? [{:keys [id subject kind front back created-at updated-at]}]
-  (and (string? id) (string? subject) (contains? kinds kind)
+  (and (string? id) (string? subject) (contains? vocab/card-kinds kind)
        (string? front) (string? back) (int? created-at) (int? updated-at)))
 
 (defn card-wins?

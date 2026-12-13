@@ -13,7 +13,8 @@
             [socratic.db :as db]
             [socratic.sessions :as sessions]
             [socratic.server :as server]
-            [socratic.sqlite :as sq]))
+            [socratic.sqlite :as sq]
+            [socratic.subjects :as subjects]))
 
 (defn- webkit-root []
   (or (System/getenv "WEBKIT_ROOT")
@@ -170,6 +171,49 @@
       (check! "progress shows the cards, a forecast and the scheduler"
               (wait! d "document.querySelectorAll('svg.chart').length === 2 && document.body.textContent.includes('FSRS-7')"))
       (shot! "6-progress")
+
+      ;; A second subject: the guide to this laptop, with its starter deck, figures and a session.
+      ((:go d) url)
+      (wait! d (q ".subjects button"))
+      ((:eval d) (click-js ".subjects button" "Your laptop"))
+      (check! "Home switches to the laptop guide" (wait! d (str "(" (text-of "h1") "||'') === 'Your laptop'")))
+      (let [n (count (:cards (subjects/subject "laptop")))]
+        (check! "it offers its starter deck" (wait! d (str "(" (text-of ".starter p") "||'').startsWith('" n " starter cards')")))
+        (shot! "7-laptop-home")
+        ((:eval d) (click-js ".starter button" "Add them"))
+        ;; The day's 20 new cards are shared by every subject, and the play's walk started 2 today.
+        (check! "the starter cards are due, up to the day's new-card limit"
+                (wait! d (str "!" (q ".starter") " && (" (text-of ".big strong") "||'') === '18'")))
+        (check! "and they reach the server"
+                (some (fn [_] (Thread/sleep 300) (= n (count (filter #(= "laptop" (:subject %)) (:cards (db/changes-since 0))))))
+                      (range 40))))
+      ((:go d) (str url "#/review"))
+      (check! "a starter card is a guide card" (wait! d (str "['concept','mechanism','design','fact'].includes(" (text-of ".meta .kind") ")")))
+      ((:eval d) (click-js "button" "Show answer"))
+      (check! "its answer shows the guide's lines" (wait! d "document.querySelectorAll('.back ~ .passage figcaption, .passage figcaption').length > 0 && !document.querySelector('.passage.missing')"))
+      (shot! "8-laptop-review")
+      ((:go d) (str url "#/read"))
+      (wait! d (q "select.pick"))
+      ((:eval d) (set-value-js "select.pick" "1.3"))
+      (check! "the reader draws a figure as a diagram" (wait! d "(document.querySelector('.text pre.lt')||{}).textContent?.includes('one 16 GB pool')"))
+      (check! "and marks the questions" (wait! d "document.querySelectorAll('.text .line.question').length >= 2"))
+      (check! "nothing in the guide's reader is wider than the phone"
+              (let [v ((:eval d) (str "(() => { const w = document.documentElement.clientWidth;"
+                                      " if (document.documentElement.scrollWidth <= w) return true;"
+                                      " return [...document.querySelectorAll('main *')].filter(e => e.getBoundingClientRect().right > w + 1)"
+                                      ".slice(0, 5).map(e => e.tagName + '.' + e.className + ' ' + Math.round(e.getBoundingClientRect().right)).join('; '); })()"))]
+                (or (true? v) (do (println "  wider than the phone:" v) false))))
+      (shot! "9-laptop-read")
+      ((:go d) (str url "#/tutor"))
+      (check! "a guide is focused by section and chapter, with no characters"
+              (wait! d "[...document.querySelectorAll('.seg button')].map(b => b.textContent).join() === 'Section,Chapter,Theme,Whole guide'"))
+      ((:eval d) (set-value-js "select.pick" "5.4"))
+      ((:eval d) (click-js "button.primary" "Start session"))
+      (check! "the session is on the section picked" (wait! d (str "(" (text-of "h1") "||'').startsWith('Chapter 5, Section 4: The pink bug')") 20000))
+      (check! "the tutor's citation shows the guide's lines"
+              (wait! d (str "(() => { const f = " (q ".chat .passage") "; return f && f.querySelector('figcaption').textContent === '5.4.2-3'"
+                            " && f.textContent.includes('#FF00FF'); })()") 20000))
+      (shot! "10-laptop-session")
       @results
       (catch Exception e
         (shot! "stopped")

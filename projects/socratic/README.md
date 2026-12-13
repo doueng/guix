@@ -3,7 +3,8 @@
 A phone app that teaches by asking. A tutor session runs Jane Street's
 socratic-tutor method over a text, cites the text by line, and turns what you
 grasp or miss into flashcards; the cards come back on an FSRS schedule. The
-first subject is Shakespeare's Julius Caesar.
+subjects are Shakespeare's Julius Caesar and Your laptop, a guide to this
+M1 MacBook Air and the software on it; Home switches between them.
 
 The design: docs/design.html
 
@@ -42,11 +43,21 @@ at https://asahi-guix.tailbf68ad.ts.net:8445/
   numbers, shared with the phone), db, optimiser, server.
 - app/socratic/app: the phone app.
 - js/fsrs.mjs: the only door to FSRS; js/optimise.mjs: the parameter fit.
-- subjects/: one EDN file per subject. tools/import_folger.clj builds one
-  from a Folger TEIsimple file and a .meta.edn beside it:
+- subjects/: one EDN file per subject, of a kind (socratic.vocab): a play,
+  in acts and scenes, or a guide, in chapters and sections. A reference is
+  always part.unit.line. tools/import_folger.clj builds a play from a Folger
+  TEIsimple file and a .meta.edn beside it:
 
       snabb tools/import_folger.clj julius-caesar_TEIsimple_FolgerShakespeare.xml \
         subjects/julius-caesar.edn subjects/julius-caesar.meta.edn
+
+  A guide is written by hand as text (the format is in src/socratic/guide.clj:
+  prose lines, ? questions, @figure diagrams, + starter cards that cite
+  {#anchors}) and compiled; the tests fail when the EDN is stale or a file it
+  names is gone:
+
+      snabb -cp src tools/import_guide.clj subjects/laptop.guide \
+        subjects/laptop.meta.edn subjects/laptop.edn
 
 - test/: bb tests (unit, property tests with generators in test/socratic/gens,
   the server with test/fake_claude.clj), node tests against the FSRS

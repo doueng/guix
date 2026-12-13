@@ -21,21 +21,21 @@
     (is (not (str/includes? p "Focus:")) "the focus is in the first message, so sessions share the cached prompt")))
 
 (deftest the-app-block
-  (let [idx (:idx @jc)
+  (let [jc @jc
         block "{\"phase\": \"teaching\", \"skills\": [{\"id\": \"irony\", \"name\": \"Irony\", \"level\": 2}, {\"name\": \"Bad level\", \"level\": 9}],
                  \"cards\": [{\"kind\": \"rhetoric\", \"refs\": [\"3.2.82-3.2.96\"], \"front\": \" Q \", \"back\": \"A\"},
                              {\"kind\": \"quote\", \"refs\": [\"9.9.9\"], \"front\": \"Q\", \"back\": \"A\"},
                              {\"kind\": \"quote\", \"refs\": [], \"front\": \"Q\", \"back\": \"A\"},
                              {\"kind\": \"theme\", \"front\": \"Q\", \"back\": \"A\"},
                              {\"kind\": \"gossip\", \"refs\": [], \"front\": \"Q\", \"back\": \"A\"}]}"
-        app (tutor/parse-app idx block)]
+        app (tutor/parse-app jc block)]
     (is (= "teaching" (:phase app)))
     (is (= [{:id "irony" :name "Irony" :level 2}] (:skills app)) "a level outside 0-5 is dropped, not clamped")
     (is (= [{:kind "rhetoric" :front "Q" :back "A" :refs ["3.2.82-96"]} {:kind "theme" :front "Q" :back "A" :refs []}]
            (:cards app)))
     (is (= 3 (:dropped app)) "a wrong ref, a quote with no ref and an unknown kind")
-    (is (:error (tutor/parse-app idx "not json")))
-    (is (:error (tutor/parse-app idx nil)))))
+    (is (:error (tutor/parse-app jc "not json")))
+    (is (:error (tutor/parse-app jc nil)))))
 
 (deftest replies-split-at-the-block
   (is (= ["Why?" "{}"] (tutor/split-reply "Why?\n<app>{}</app>")))
