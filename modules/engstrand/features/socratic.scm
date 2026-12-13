@@ -5,6 +5,7 @@
   #:use-module (engstrand packages socratic)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu services)
+  #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
   #:export (feature-familiar-socratic))
 
@@ -25,11 +26,16 @@
            #:extra-path '("~/.local/bin")
            #:extra-env `(("SOCRATIC_DATA" . "~/.local/share/socratic")
                          ("SOCRATIC_PORT" . ,(number->string %port)))
-           #:strip-prefixes '("SOCRATIC_"))
-          (tailscale-one-shot
+           #:strip-prefixes '("SOCRATIC_")))))
+
+;; A root one-shot: tailscaled denies `tailscale serve' to a non-operator
+;; user, so as a Home service it failed at every login (T466). The proxy
+;; needs no backend up, so it requires only tailscaled.
+(define %socratic-serve-service
+  (simple-service 'familiar-socratic-serve shepherd-root-service-type
+    (list (tailscale-one-shot
            'socratic-serve
            "Publish Socratic on the tailnet over HTTPS (tailscale serve, never funnel)."
-           #:requirement '(socratic)
            "serve" "--bg"
            (string-append "--https=" (number->string %https-port))
            (string-append "http://127.0.0.1:" (number->string %port))))))
@@ -37,4 +43,5 @@
 (define (feature-familiar-socratic)
   (feature-package-set
    'familiar-socratic
-   #:home-services (list %socratic-service)))
+   #:home-services (list %socratic-service)
+   #:system-services (list %socratic-serve-service)))
