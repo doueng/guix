@@ -37,7 +37,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <h2>Outcome</h2>
 <ul>
 <li><b>Speakers:</b> the J313 graph now ends with Aurora's true-peak limiter. In an offline render, peaks that reached +6 dBFS now stop at −1.00 dBFS. Quiet audio comes out <b>bit-identical</b>, only 7.6 ms later.</li>
-<li><b>Video decode:</b> the open AVD firmware, the VA-API driver Aurora ships and the wiring all build on guix-builder. The driver loads both on the host and inside the flatpak Chrome's runtime. It decodes only after the firmware loads, which needs a module reload or a reboot. It stays <b>opt-in</b>: nothing uses it until you start mpv or Chrome with the flags below.</li>
+<li><b>Video decode</b> (since T460 it is on by default in Chrome; see /home/engstrand/guix/docs/avd-chrome-decode.html)<b>:</b> the open AVD firmware, the VA-API driver Aurora ships and the wiring all build on guix-builder. The driver loads both on the host and inside the flatpak Chrome's runtime. It decodes only after the firmware loads, which needs a module reload or a reboot. It stays <b>opt-in</b>: nothing uses it until you start mpv or Chrome with the flags below.</li>
 <li><b>Camera:</b> camera-denoise runs as a Home service. A 4-second live test published a denoised “FaceTime HD Camera” node beside the raw one, without opening the camera.</li>
 <li><code>guix system build</code> (Home included) and <code>make lint</code> pass, and check-kernel.bb shows the kernel unchanged.</li>
 </ul>

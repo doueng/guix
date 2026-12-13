@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube without AV1",
+  "version": "0.1.0",
+  "description": "Tells YouTube this Chrome cannot play AV1, so it serves VP9 or H.264, which the M1's video decoder plays in hardware (T460).",
+  "minimum_chrome_version": "111",
+  "content_scripts": [
+    {
+      "matches": ["https://*.youtube.com/*", "https://*.youtube-nocookie.com/*"],
+      "js": ["no-av1.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    }
+  ]
+}

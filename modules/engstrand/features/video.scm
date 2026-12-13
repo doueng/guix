@@ -11,8 +11,9 @@
 
 ;; Hardware video decode on the AVD and the camera denoiser (T213).  The
 ;; decoder firmware makes apple_avd probe at boot; nothing decodes on it
-;; until a player asks for VA-API: mpv --hwdec=vaapi, or Chrome with the
-;; features in docs/aurora-silicon-adopted.html.
+;; until a player asks for VA-API: mpv --hwdec=vaapi, or Chrome, whose
+;; launcher desktop/bin/chrome-unified turns its VA-API features on by
+;; default (CHROME_NO_HWDEC=1 opts out; docs/avd-chrome-decode.html, T460).
 
 (define %avd-firmware-service
   (simple-service 'familiar-avd-firmware firmware-service-type

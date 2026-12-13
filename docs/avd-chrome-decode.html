@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Why Chrome still decoded video in software, the fix, YouTube&#39;s AV1, measured CPU and power, and what to run (T460).">
+<meta name="varv-doc" content="T460">
+<title>Chrome video on the M1&#39;s hardware decoder</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Chrome video on the M1&#39;s hardware decoder</h1>
+
+<h2>Outcome</h2>
+<p>Chrome now decodes H.264 (up to 1440p), HEVC and VP9 (up to 4K) on the M1's Apple Video Decoder (AVD), and YouTube serves VP9 instead of AV1 so it uses the AVD too. While a video plays, Chrome's CPU use drops from 0.5–1.1 cores to about 0.2. Nothing changes in the kernel or DTBs, and no reboot is needed: run <code>make home</code>, restart Chrome, and load one extension once.</p>
+
+<h2>Why it was still decoding in software</h2>
+<p>The kernel side already worked: <code>apple_avd</code> is loaded on linux-asahi 7.3.7, the firmware loads, <code>/dev/video0</code> is the <code>avd</code> stateless decoder, and on the host <code>vainfo --display drm</code> lists H.264, HEVC and VP9. <code>chrome-unified</code> already passed the VA-API features. But inside the flatpak Chrome, libva refused the driver:</p>
+<pre>libva error: …/asahi_drv_video.so has no function __vaDriverInit_1_0
+vaapi_wrapper.cc: vaInitialize failed: unknown libva error
+Selected FFmpegVideoDecoder for video decoding</pre>
+<p>A Guix pull moved libva to 2.24, so the driver exported only <code>__vaDriverInit_1_24</code>. libva 2.<i>N</i> looks for <code>__vaDriverInit_1_N</code> down to <code>_1_0</code>, and Chrome's runtime (freedesktop 25.08) has libva 2.22, so it found none. The driver now also exports <code>__vaDriverInit_1_0</code>, as Mesa does. That is safe: it fills only vtable slots that predate libva 2.0, and libva checks no version after init. Chrome 159 then picks <code>VaapiVideoDecoder</code> by itself; the existing flags stay as they are.</p>
+
+<h2>What changed</h2>
+<ul>
+<li><b>modules/engstrand/asahi/video.scm</b>, libva-v4l2-request-avd: exports <code>__vaDriverInit_1_0</code> too, and reports H.264 on the AVD up to 2560 pixels a side (see Stability below).</li>
+<li><b>desktop/build/chrome/youtube-no-av1/</b>: a 30-line extension that tells youtube.com and youtube-nocookie.com that Chrome cannot play AV1 (in <code>MediaSource.isTypeSupported</code>, <code>canPlayType</code> and <code>mediaCapabilities.decodingInfo</code>). The M1 has no AV1 decoder, and without this YouTube served AV1 even at 1080p in a 4K window, which Chrome decodes on the CPU with dav1d. Other sites still see AV1. Chrome has no switch to turn dav1d off, and branded Chrome ignores <code>--load-extension</code>, so it is loaded once by hand.</li>
+<li><b>desktop/build/keybindings/chrome-video-e2e.bb</b> also checks the decoder Chrome's media pipeline picked (DevTools Media domain, what chrome://media-internals shows as kVideoDecoderName). The old checks passed while Chrome decoded in software.</li>
+<li>checks.edn rule <i>avd video decode</i>; the extension's e2e joins chrome-guard's suites; the comments that said decode was opt-in now say it is on.</li>
+</ul>
+
+<h2>Verified</h2>
+<p>Each run used a throwaway flatpak Chrome on a test-display, never your Chrome, with the new driver granted the way the Home override grants it.</p>
+<table><tr><th>Check</th><th>Result</th></tr>
+<tr><td>chrome://gpu</td><td>Video Decode: <b>Hardware accelerated</b>. Decode h264 baseline/main/high 16x16 to 2560x2560; vp9 profile0/2 64x64 to 4096x4096; hevc main 16x16 to 16384x16384</td></tr>
+<tr><td>media-internals, local clips</td><td>kVideoDecoderName = <b>VaapiVideoDecoder</b>, kIsPlatformVideoDecoder = true, for H.264 1080p and 1440p, VP9 1080p and 4K, HEVC 1080p. The driver logs <code>decoding h264 via /dev/video0 [avd]</code></td></tr>
+<tr><td>H.264 4K, after the cap</td><td>FFmpegVideoDecoder (software), plays</td></tr>
+<tr><td>YouTube, Big Buck Bunny 4K60 in a 3840x2160 window</td><td>without the extension: av1, <b>Dav1dVideoDecoder</b>; with it: vp9 1080p, <b>VaapiVideoDecoder</b></td></tr>
+<tr><td>extension tests</td><td><code>node test.mjs</code> (unit) and <code>--e2e</code> (headless flatpak Chrome, youtube.com served from Fetch): AV1 refused, VP9 and H.264 kept, other sites unchanged</td></tr>
+<tr><td>make lint</td><td>passes</td></tr></table>
+
+<h2>CPU and power</h2>
+<p>Each figure is the median of up to seven 30–60 s runs of a looping 20 s clip, all of the throwaway Chrome's processes together. Software means <code>--disable-accelerated-video-decode</code>.</p>
+<table><tr><th>Clip</th><th>Software</th><th>AVD</th></tr>
+<tr><td>H.264 1080p30, 8 Mb/s</td><td>0.57 cores (FFmpeg)</td><td><b>0.20</b></td></tr>
+<tr><td>VP9 1080p30</td><td>0.66 (libvpx)</td><td><b>0.22</b></td></tr>
+<tr><td>VP9 2160p30, 16 Mb/s</td><td>1.12, and libvpx fell behind: about 740 frames where the AVD showed 1050</td><td><b>0.19</b></td></tr>
+<tr><td>H.264 2160p30</td><td>1.45</td><td>0.20 before the cap; software now</td></tr>
+<tr><td>HEVC 1080p</td><td>none: Chrome has no software HEVC decoder, so the video did not play</td><td><b>0.22</b></td></tr>
+<tr><td>AV1 1080p</td><td>0.49 (dav1d)</td><td>no AV1 on the M1</td></tr>
+<tr><td>YouTube 1080p60, page included</td><td>0.41 (AV1, dav1d)</td><td><b>0.31</b> (VP9)</td></tr></table>
+<p><b>Power: this measurement could not resolve it.</b> I read the SMC's total system power and heatpipe (SoC) power twice a second, plus battery discharge until AC came on. Other agents and builds kept the laptop at 6–17 W and swung it by several watts within a minute. The steadiest back-to-back pairs show 0.3–0.5 W less with the AVD at 1080p. The 4K pairs range from −3 to +5 W, which is noise. Taking a core of decode off the efficiency and performance cores should save more than that at 4K, but I did not measure it. To see it yourself, play the same video in a quiet session on battery with the extension off, then on, and compare <code>obs host --since 30m --bucket 1m</code>.</p>
+
+<h2>Stability, and what stays off</h2>
+<ul>
+<li><b>H.264 above 2560 pixels: kept in software.</b> In 3 of 21 runs of 4K H.264, the AVD reported an error on one frame (<code>decoder reported an error for surface</code>, then <code>slice uses a missing … reference</code>), and Chrome stopped the video with a decode error. There was no kernel hang, and the next video played. 1080p H.264 (over 20 runs), 1440p H.264 (5) and 4K VP9 (over 20) never failed. The stock 7.3.7 apple_avd driver still lacks omarchy-m1-video's fixes, which is the likely cause. YouTube serves H.264 only up to 1080p, so the cap costs it nothing.</li>
+<li><b>AV1: none on the M1.</b> It stays on dav1d wherever a site insists on it.</li>
+<li><b>HEVC</b>: works and is now the only way Chrome plays HEVC here. Few sites serve it.</li>
+<li><b>Video encode</b> (WebRTC, recording): still software, out of scope.</li>
+</ul>
+
+<h2>What to run</h2>
+<ol>
+<li><code>make home</code> (no sudo). It builds the driver and points Chrome's flatpak override at it. No <code>make switch</code> and no reboot: the kernel, DTBs and firmware are unchanged. <b>Today make home stops first</b> with “channels.scm differs from the pulled Guix”, and <code>make pull</code> refuses because it would be a downgrade. Your pulled Guix (e68ce1b) is newer than master's channels.scm pin (704ad8c), and that is not from this change. Bump the pin in channels.scm to e68ce1b, or run make pull with --allow-downgrades, then run make home.</li>
+<li>Quit Chrome completely and start it again.</li>
+<li>Load the extension once: chrome://extensions, Developer mode on, Load unpacked, then pick /home/engstrand/guix/desktop/build/chrome/youtube-no-av1.</li>
+<li>Check: chrome://gpu reads Video Decode: Hardware accelerated. On a YouTube video, Stats for nerds shows <code>vp09</code>, and chrome://media-internals names VaapiVideoDecoder. To opt out, use <code>CHROME_NO_HWDEC=1 chrome-unified</code>, or turn the extension off.</li>
+</ol>
+<p>Overlap: T458 (disk headroom) and T453 (obs labels and audit) touch nothing here. obs already records system and heatpipe power each minute, which is what a quiet before-and-after needs.</p>
+<p>Data: /home/engstrand/.local/state/varv/workflows/20261213-122003-323-change/evidence/data (summary.edn, per-run logs; probe script /tmp/w652/probe.bb).</p>
+
+</main></body></html>

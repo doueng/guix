@@ -108,6 +108,34 @@
       (when (zero? (:exit r)) (json/parse-string (:out r) true)))
     (catch Exception _ nil)))
 
+(defn cdp-media-decoder
+  "The video decoder Chrome's media pipeline picked for the page at WS-URL,
+  read from the DevTools Media domain (what chrome://media-internals shows as
+  kVideoDecoderName), or nil."
+  [ws-url]
+  (let [props (atom {})
+        buf (StringBuilder.)
+        listener (reify java.net.http.WebSocket$Listener
+                   (onOpen [_ ws] (.request ws 1))
+                   (onText [_ ws data last?]
+                     (.append buf data)
+                     (when last?
+                       (let [m (json/parse-string (str buf) true)]
+                         (.setLength buf 0)
+                         (when (= "Media.playerPropertiesChanged" (:method m))
+                           (doseq [{:keys [name value]} (get-in m [:params :properties])]
+                             (swap! props assoc name value)))))
+                     (.request ws 1)
+                     nil)
+                   (onClose [_ _ _ _] nil)
+                   (onError [_ _ _] nil))
+        ws (.join (.buildAsync (.newWebSocketBuilder (java.net.http.HttpClient/newHttpClient))
+                               (java.net.URI. ws-url) listener))]
+    (.join (.sendText ws (json/generate-string {:id 1 :method "Media.enable" :params {}}) true))
+    (let [decoder (wait-for #(get @props "kVideoDecoderName") 5000)]
+      (.abort ws)
+      decoder)))
+
 (defn free-port []
   (with-open [s (java.net.ServerSocket. 0)]
     (.getLocalPort s)))
@@ -184,6 +212,9 @@
           gpu-info (when gpu-pid (pid-dmabuf-info gpu-pid))
           gpu-cmd (when gpu-pid (str/replace (slurp (str "/proc/" gpu-pid "/cmdline")) "\u0000" " "))]
       (check "video decoded multiple frames without stall" (and frames (>= frames 10)) (str "frames=" frames " title=" (:title play2)))
+      (let [decoder (some-> (:webSocketDebuggerUrl play2) cdp-media-decoder)]
+        (check "Chrome picked VaapiVideoDecoder (AVD), not a software decoder"
+               (= "VaapiVideoDecoder" decoder) (str "kVideoDecoderName=" decoder)))
       (check "Chrome GPU process stayed alive with AVD zero-copy flags"
              (and (some? gpu-pid) (str/includes? (str gpu-cmd) "AcceleratedVideoDecodeLinuxZeroCopyGL"))
              (str "gpu-pid=" gpu-pid))

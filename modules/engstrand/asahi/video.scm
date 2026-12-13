@@ -1,8 +1,9 @@
 ;; Video on Apple Silicon, userspace only: the open firmware for the Apple
 ;; Video Decoder (AVD), the VA-API driver that drives it through the kernel's
 ;; apple_avd V4L2 stateless decoder, and Aurora Silicon's camera denoiser.
-;; The decoder parts are opt-in at use: nothing decodes on the AVD until a
-;; player asks VA-API for it (see the comment on libva-v4l2-request-avd).
+;; Nothing decodes on the AVD until a player asks VA-API for it: Chrome does
+;; by default through desktop/bin/chrome-unified (see the comment on
+;; libva-v4l2-request-avd).
 (define-module (engstrand asahi video)
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (gnu packages linux)
@@ -72,8 +73,9 @@ Apple Silicon Macs, as @file{lib/firmware/apple/avd-fw-*.bin}.")
 ;; libva-v4l2-request with sofus13's AVD support and Chromium and robustness
 ;; fixes.  libva picks its driver from the render node's DRM driver, asahi,
 ;; so the asahi_drv_video.so link makes it the default without
-;; LIBVA_DRIVER_NAME.  Players still use it only when asked: mpv with
-;; --hwdec=vaapi, Chrome with its VA-API features.
+;; LIBVA_DRIVER_NAME.  Players use it when asked: mpv with --hwdec=vaapi,
+;; Chrome with the VA-API features chrome-unified passes (H.264, HEVC, VP9;
+;; the M1 has no AV1, which stays on Chrome's dav1d).
 (define-public libva-v4l2-request-avd
   (package
     (name "libva-v4l2-request-avd")
@@ -105,6 +107,40 @@ Apple Silicon Macs, as @file{lib/firmware/apple/avd-fw-*.bin}.")
             (lambda _
               (substitute* "tests/meson.build"
                 (("^test\\('(concurrent-tsan-probe|fuzz-campaign-runner)'.*") ""))))
+          (add-after 'unpack 'export-oldest-init-name
+            ;; libva 2.N tries __vaDriverInit_1_N down to __vaDriverInit_1_0,
+            ;; and the driver exports only the name of the libva it was built
+            ;; against (1_24).  The flatpak Chrome's runtime ships an older
+            ;; libva (2.22), which then finds no init function and Chrome
+            ;; falls back to software decode.  Export 1_0 as Mesa does: the
+            ;; driver fills only vtable slots older than libva 2.0, and libva
+            ;; checks no version after init.
+            (lambda _
+              (let ((port (open-file "src/driver.c" "a")))
+                (display "
+#if VA_MINOR_VERSION > 0
+VAStatus __attribute__((visibility(\"default\")))
+__vaDriverInit_1_0(VADriverContextP va_ctx);
+
+VAStatus __vaDriverInit_1_0(VADriverContextP va_ctx)
+{
+	return V4L2R_DRIVER_INIT(va_ctx);
+}
+#endif
+" port)
+                (close-port port))))
+          (add-after 'unpack 'cap-avd-h264-at-1440p
+            ;; 4K H.264 on the AVD failed in 3 of 21 runs in Chrome ("decoder
+            ;; reported an error for surface", then the video stops); 1080p
+            ;; and 1440p H.264 and 4K VP9 never did (T460).  Report H.264 on
+            ;; the AVD up to 2560 pixels a side, so Chrome decodes larger H.264
+            ;; in software.  YouTube serves H.264 only up to 1080p.
+            (lambda _
+              (substitute* "src/context.c"
+                (("uint32_t ceiling = avd_vp9 \\? V4L2R_AVD_VP9_MAX_DIMENSION : 65536;")
+                 (string-append
+                  "bool avd_h264 = is_avd && pixelformat == v4l2_fourcc('S', '2', '6', '4');\n"
+                  "\tuint32_t ceiling = avd_vp9 ? V4L2R_AVD_VP9_MAX_DIMENSION : avd_h264 ? 2560 : 65536;")))))
           (add-before 'check 'set-cc
             ;; The ThreadSanitizer pass compiles with $CC, else cc.
             (lambda _ (setenv "CC" #$(cc-for-target))))

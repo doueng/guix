@@ -307,6 +307,14 @@
    :checks ["snabb desktop/build/keybindings/chrome-video-e2e.bb --unit"]
    :slow ["snabb desktop/build/keybindings/chrome-launch-e2e.bb"
           "snabb desktop/build/keybindings/chrome-video-e2e.bb"]}
+  ;; Hardware video decode on the AVD (T460): the VA-API driver package, its
+  ;; flatpak wiring and the extension that keeps YouTube off AV1.
+  {:name "avd video decode"
+   :paths ["modules/engstrand/asahi/video.scm" "modules/engstrand/features/video.scm"
+           "desktop/build/chrome/youtube-no-av1/**"]
+   :checks ["node desktop/build/chrome/youtube-no-av1/test.mjs"]
+   :slow ["node desktop/build/chrome/youtube-no-av1/test.mjs --e2e"
+          "snabb desktop/build/keybindings/chrome-video-e2e.bb"]}
   {:name "test display"
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
    :checks ["make lint"]
