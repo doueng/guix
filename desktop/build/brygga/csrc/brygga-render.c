@@ -93,6 +93,13 @@ typedef struct {
   // stale: the program may have changed mode meanwhile (T223).
   int fresh;
   Gfx gfx;
+  // Synchronized output (mode 2026, T468), under mu: libghostty-vt's render
+  // state ignores it, so while the program holds the screen (on_hold) the
+  // pane shows rs_snap, its screen when the hold began, then its cells,
+  // until the hold ends or sync_until (SYNC_HOLD_MS) passes.
+  GhosttyRenderState rs_snap, rs_last;  // rs_last: the state that last took the dirty marks
+  int sync_held, snap_fresh;
+  long sync_until;
 } Pane;
 
 static Pane panes[MAXP];
@@ -419,6 +426,46 @@ static bool rd(void *u, uint8_t *buf, size_t cap, size_t *out) {
   return true;
 }
 
+// Every render state updated from a terminal takes its dirty marks, so one
+// another state updated after it starts over (brygga-panes.c's rs_update).
+static void rs_update(Pane *p, GhosttyRenderState *s, GhosttyTerminal t) {
+  if (p->rs_last != *s) {
+    GhosttyRenderState n = NULL;
+    if (ghostty_render_state_new(NULL, &n) == GHOSTTY_SUCCESS) { ghostty_render_state_free(*s); *s = n; }
+  }
+  ghostty_render_state_update(*s, t);
+  p->rs_last = *s;
+}
+// A hold past this draws anyway, so a program that crashed mid-frame never
+// freezes its pane.
+#define SYNC_HOLD_MS 1000
+// The program set (held) or reset mode 2026, inside vt_write, under mu: the
+// screen at a hold's start is its last whole frame, kept to show meanwhile.
+static void on_hold(GhosttyTerminal t, void *u, bool held) {
+  Pane *p = u;
+  if (held) { p->sync_held = 1; p->sync_until = now_ms() + SYNC_HOLD_MS; rs_update(p, &p->rs_snap, t); p->snap_fresh = 1; }
+  else p->sync_held = 0;
+}
+// End a hold early, under mu, as if the program had reset the mode.
+static void sync_release(Pane *p) {
+  GhosttyTerminalModeConfig mc = { GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, false };
+  ghostty_terminal_set(p->term, GHOSTTY_TERMINAL_OPT_MODE, &mc);
+  p->sync_held = 0; p->snap_fresh = 0;
+}
+// How long until the soonest hold ends, for the main loop's poll; -1 for none.
+static long hold_wait(void) {
+  long ms = -1, now = now_ms();
+  for (int i = 0; i < MAXP; i++) {
+    Pane *p = &panes[i];
+    if (!p->used || pthread_mutex_trylock(&p->mu) != 0) continue;
+    // One past its deadline ends here, shown or not, and the screen redraws.
+    if (p->sync_held && now >= p->sync_until) { sync_release(p); dirty = 1; }
+    if (p->sync_held) { long m = p->sync_until - now; if (ms < 0 || m < ms) ms = m; }
+    pthread_mutex_unlock(&p->mu);
+  }
+  return ms;
+}
+
 // The stream: a Ghostty snapshot, then live VT. The snapshot is decoded in
 // pieces: READY gives the visible screen, which shows at once, then each
 // next call adds a history page or an image's pixels. A whole decode first
@@ -452,6 +499,10 @@ static void *pane_thread(void *arg) {
   if (p->term) ghostty_terminal_free(p->term);
   p->term = term;
   ghostty_render_state_new(NULL, &p->rs);
+  if (!p->rs_snap) ghostty_render_state_new(NULL, &p->rs_snap);
+  p->rs_last = NULL; p->sync_held = p->snap_fresh = 0;
+  ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_USERDATA, p);
+  ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, (const void *)on_hold);
   p->pc_stale = 1;
   ghostty_render_state_row_iterator_new(NULL, &p->rows);
   ghostty_render_state_row_cells_new(NULL, &p->cells);
@@ -555,6 +606,8 @@ static void pane_free(Pane *p) {
   if (p->cells) ghostty_render_state_row_cells_free(p->cells);
   if (p->rows) ghostty_render_state_row_iterator_free(p->rows);
   if (p->rs) ghostty_render_state_free(p->rs);
+  if (p->rs_snap) ghostty_render_state_free(p->rs_snap);
+  p->rs = p->rs_snap = p->rs_last = NULL;
   if (p->term) ghostty_terminal_free(p->term);
   free(p->q); free(p->gc); free(p->gfx.b);
   pthread_mutex_destroy(&p->mu); pthread_mutex_destroy(&p->qmu); pthread_cond_destroy(&p->qcv);
@@ -615,23 +668,23 @@ static void color_of(GhosttyStyleColor sc, uint8_t *k, uint8_t *r, uint8_t *g, u
   }
 }
 
+// What the pane showed last, from its cells.
+static void draw_kept(Pane *p) {
+  for (int y = 0; p->gc && y < p->h && y < p->pch; y++)
+    for (int x = 0; x < p->w && x < p->pcw; x++) {
+      int sx = p->x + x, sy = p->y + y;
+      if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
+      Cell c = p->gc[y * p->pcw + x];
+      if (c.wide == 1 && (x + 1 >= p->w || sx + 1 >= W)) blank(&c);  // its tail is cut off
+      back[sy * W + sx] = c;
+    }
+  // The cursor was where the program had it in a pane of that size.
+  if (p->pcw != p->w || p->pch != p->h) p->cur_ok = 0;
+}
 static void draw_pane(Pane *p) {
   // The pane's thread holds mu while it decodes a piece of the snapshot:
   // keep what the pane showed, and try again next frame.
-  if (pthread_mutex_trylock(&p->mu) != 0) {
-    for (int y = 0; p->gc && y < p->h && y < p->pch; y++)
-      for (int x = 0; x < p->w && x < p->pcw; x++) {
-        int sx = p->x + x, sy = p->y + y;
-        if (sx < 0 || sy < 0 || sx >= W || sy >= H) continue;
-        Cell c = p->gc[y * p->pcw + x];
-        if (c.wide == 1 && (x + 1 >= p->w || sx + 1 >= W)) blank(&c);  // its tail is cut off
-        back[sy * W + sx] = c;
-      }
-    // The cursor was where the program had it in a pane of that size.
-    if (p->pcw != p->w || p->pch != p->h) p->cur_ok = 0;
-    dirty = 1;
-    return;
-  }
+  if (pthread_mutex_trylock(&p->mu) != 0) { draw_kept(p); dirty = 1; return; }
   if (!p->ready || !p->term) {
     int failed = p->failed;
     p->cur_ok = 0;
@@ -649,7 +702,17 @@ static void draw_pane(Pane *p) {
     }
     return;
   }
-  ghostty_render_state_update(p->rs, p->term);
+  // A held screen: the one from the hold's start once, then the cells as
+  // they are; past SYNC_HOLD_MS the hold ends and the pane draws again.
+  if (p->sync_held && now_ms() >= p->sync_until) sync_release(p);
+  if (p->sync_held && !p->snap_fresh) { pthread_mutex_unlock(&p->mu); draw_kept(p); return; }
+  if (p->sync_held) {
+    GhosttyRenderState s = p->rs; p->rs = p->rs_snap; p->rs_snap = s;
+    p->snap_fresh = 0; p->pc_stale = 1;
+  } else {
+    p->snap_fresh = 0;
+    rs_update(p, &p->rs, p->term);
+  }
   ghostty_render_state_get(p->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &p->rows);
   // Keep the pane's cells and re-read only the rows libghostty marks dirty;
   // a new size or a new terminal reads them all.
@@ -925,7 +988,7 @@ static void set_layout(char *payload, size_t len) {
 static void text_reply(const char *req, Pane *p) {
   if (!p || pthread_mutex_trylock(&p->mu) != 0) { say("t %s 0 0\n.\n", req); return; }
   if (!p->ready) { pthread_mutex_unlock(&p->mu); say("t %s 0 0\n.\n", req); return; }
-  ghostty_render_state_update(p->rs, p->term);
+  rs_update(p, &p->rs, p->term);
   // This update took rows' dirty marks that the next frame needs.
   p->pc_stale = 1;
   ghostty_render_state_get(p->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &p->rows);
@@ -1003,7 +1066,8 @@ static void handle(int type, char *pl, size_t len) {
           GhosttyTerminalScrollViewport sv; memset(&sv, 0, sizeof sv);
           if (!strcmp(how, "bottom")) sv.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
           else { sv.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA; sv.value.delta = atol(how); }
-          if (pthread_mutex_trylock(&p->mu) == 0) { if (p->term) ghostty_terminal_scroll_viewport(p->term, sv); pthread_mutex_unlock(&p->mu); }
+          // The person scrolls: a hold ends, so the screen follows at once.
+          if (pthread_mutex_trylock(&p->mu) == 0) { if (p->term) { ghostty_terminal_scroll_viewport(p->term, sv); if (p->sync_held) sync_release(p); } pthread_mutex_unlock(&p->mu); }
           dirty = 1;
         }
       }
@@ -1378,8 +1442,11 @@ int main(int argc, char **argv) {
   long last = 0, held_since = 0;
   for (;;) {
     // At most one frame every 8 ms: a burst of output costs one redraw.
+    // A held pane draws again when its hold times out.
+    long hw = hold_wait();
     long wait = dirty ? 8 - (now_ms() - last) : -1;
     if (dirty && wait < 0) wait = 0;
+    if (hw >= 0 && (wait < 0 || hw < wait)) wait = hw;
     struct pollfd fds[3] = { { 0, POLLIN, 0 }, { wake[0], POLLIN, 0 }, { winch[0], POLLIN, 0 } };
     int r = poll(fds, 3, (int)wait);
     if (r < 0 && errno != EINTR) break;

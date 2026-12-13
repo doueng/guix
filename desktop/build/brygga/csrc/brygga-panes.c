@@ -482,6 +482,16 @@ typedef struct Win {
   double alloc_ms;           // buffer allocation since then, for the switch log
   uint64_t kept;             // hidden with its last frame kept, in hiding order (T421); 0 when not
   bool prewarm;              // drawing once while hidden, never shown yet
+  GhosttyCursorStyle cur_style_drawn; GhosttyColorRgb cur_color_drawn;  // the cursor as last drawn
+  // Synchronized output (mode 2026, T468), under mu. libghostty-vt's render
+  // state ignores the mode: while a program holds the screen (on_render_hold)
+  // the window shows rs_snap, the screen as it was when the hold began, and
+  // draws again when the hold ends, the person scrolls or selects, or
+  // sync_until (SYNC_HOLD_MS) passes for a program that never lets go.
+  GhosttyRenderState rs_snap;
+  bool sync_held, snap_fresh;  // snap_fresh: rs_snap has a screen not shown yet
+  double sync_until;         // now_us() deadline of the hold
+  GhosttyRenderState rs_last;  // the render state that last took the terminal's dirty marks
 } Win;
 static Win *wins;
 static Win *kbd_focus, *ptr_focus;
@@ -522,6 +532,15 @@ static bool conn_frame(Conn *c, char *type, uint8_t **p, size_t *n) {
   c->start += 5 + len;
   return true;
 }
+// A whole frame is buffered.
+static bool conn_ready(Conn *c) {
+  if (c->end - c->start < 5) return false;
+  uint8_t *h = c->b + c->start;
+  size_t len = ((size_t)h[1] << 24) | ((size_t)h[2] << 16) | ((size_t)h[3] << 8) | h[4];
+  return c->end - c->start >= 5 + len;
+}
+static bool fd_readable(int fd) { struct pollfd pf = { fd, POLLIN, 0 }; return poll(&pf, 1, 0) > 0; }
+#define DRAIN_MAX ((size_t)4 << 20)
 static bool conn_read(Conn *c) {
   if (c->start == c->end) c->start = c->end = 0;
   if (c->cap - c->end < 65536) {
@@ -553,9 +572,50 @@ static void hub_w(Win *w, const uint8_t *p, size_t n) {
 // asks for attention, as Ghostty's bell-features = attention does. Called
 // inside vt_write, under the window's mutex.
 static void on_bell(GhosttyTerminal t, void *u) { (void)t; ((Win *)u)->bell = true; }
+
+// Every render state updated from a terminal takes its dirty marks: libghostty
+// has one consumer in mind (render.zig), so a state another one updated after
+// it would keep rows it never saw change. Such a state starts over, which
+// rebuilds every row. Under mu.
+static void rs_update(Win *w, GhosttyRenderState *s, GhosttyTerminal t) {
+  if (w->rs_last != *s) {
+    GhosttyRenderState n = NULL;
+    if (ghostty_render_state_new(NULL, &n) == GHOSTTY_SUCCESS) { ghostty_render_state_free(*s); *s = n; }
+  }
+  ghostty_render_state_update(*s, t);
+  w->rs_last = *s;
+}
+// A hold that lasts past this shows the screen anyway, as Ghostty's
+// synchronized output does after its timeout: a program that crashed or
+// lost a byte mid-frame never freezes its pane.
+#define SYNC_HOLD_MS 1000
+// The program set (held) or reset mode 2026, inside vt_write or a resize,
+// under mu. The screen at the start of a hold is the last whole frame: keep
+// it, so a hold that follows a finished frame in the same read still shows
+// that frame, and never the half-drawn one after it.
+static void on_render_hold(GhosttyTerminal t, void *u, bool held) {
+  Win *w = u;
+  if (held) {
+    w->sync_held = true; w->sync_until = now_us() + SYNC_HOLD_MS * 1000.0;
+    rs_update(w, &w->rs_snap, t);
+    w->snap_fresh = true;
+  } else {
+    w->sync_held = false;
+  }
+  w->news = true;
+}
+// End a hold early, under mu: the mode goes off as if the program had reset
+// it, so its next 2026h starts a new hold.
+static void sync_release(Win *w) {
+  if (!w->sync_held) return;
+  GhosttyTerminalModeConfig mc = { GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, false };
+  if (w->term) ghostty_terminal_set(w->term, GHOSTTY_TERMINAL_OPT_MODE, &mc);
+  w->sync_held = false; w->snap_fresh = false; w->news = true;
+}
 static void apply_defaults(Win *w, GhosttyTerminal t) {
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_USERDATA, w);
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_BELL, (const void *)on_bell);
+  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, (const void *)on_render_hold);
   GhosttyColorRgb fg = { cfg.fg.r, cfg.fg.g, cfg.fg.b }, bg = { cfg.bg.r, cfg.bg.g, cfg.bg.b };
   GhosttyColorRgb pal[256];
   for (int i = 0; i < 256; i++) pal[i] = (GhosttyColorRgb){ cfg.palette[i].r, cfg.palette[i].g, cfg.palette[i].b };
@@ -604,6 +664,12 @@ static void set_term(Win *w, GhosttyTerminal t) {
   w->selecting = false;
   if (w->term) ghostty_terminal_free(w->term);
   w->term = t; w->news = true;
+  // A new terminal: no render state has its marks, and a hold is its own.
+  w->rs_last = NULL; w->snap_fresh = false;
+  GhosttyTerminalModeConfig mc = { GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, false };
+  bool sync = t && ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MODE, &mc) == GHOSTTY_SUCCESS && mc.value;
+  if (sync && !w->sync_held) w->sync_until = now_us() + SYNC_HOLD_MS * 1000.0;
+  w->sync_held = sync;
   pthread_mutex_unlock(&w->mu);
   wake();
 }
@@ -628,8 +694,11 @@ static int paint(Win *w, Conn *c, Rd *r) {
     pthread_mutex_lock(&w->mu);
     if (w->cols > 0 && w->font) ghostty_terminal_resize(term, (uint16_t)w->cols, (uint16_t)w->rows, (uint32_t)w->font->cw, (uint32_t)w->font->ch);
     pthread_mutex_unlock(&w->mu);
+    // Under mu: a hold in these bytes calls on_render_hold, which keeps its screen in the window.
+    pthread_mutex_lock(&w->mu);
     ghostty_terminal_vt_write(term, (const uint8_t *)"\x1b[0 q", 5);
     ghostty_terminal_vt_write(term, r->fed, r->len);
+    pthread_mutex_unlock(&w->mu);
     r->given = r->len;
     set_term(w, term);
     return 0;
@@ -704,10 +773,25 @@ static void *reader(void *arg) {
     bool gone = false, quit = false;
     while (!gone && !quit && conn_frame(&c, &t, &p, &n)) {
       if (t == 'd') {
+        // A burst, one wake: every d frame already read or waiting on the
+        // socket (up to DRAIN_MAX bytes) goes in before the window draws, so
+        // a large frame of Tern's never shows half written.
+        size_t batch = 0; bool news = false;
         pthread_mutex_lock(&w->mu);
-        if (w->term) { if (!w->news) w->news_at = now_us(); ghostty_terminal_vt_write(w->term, p, n); w->news = true; }
+        for (;;) {
+          if (w->term) { if (!w->news) w->news_at = now_us(); ghostty_terminal_vt_write(w->term, p, n); w->news = news = true; }
+          batch += n;
+          while (!conn_ready(&c) && (c.start == c.end || c.b[c.start] == 'd') && batch < DRAIN_MAX && fd_readable(c.fd)) {
+            pthread_mutex_unlock(&w->mu);
+            bool ok = conn_read(&c);
+            pthread_mutex_lock(&w->mu);
+            if (!ok) { gone = true; break; }
+          }
+          if (gone || !conn_ready(&c) || c.b[c.start] != 'd') break;
+          conn_frame(&c, &t, &p, &n);
+        }
         pthread_mutex_unlock(&w->mu);
-        wake();
+        if (news) wake();
       } else if (t == 'w') { pthread_mutex_lock(&w->mu); hub_w(w, p, n); pthread_mutex_unlock(&w->mu); wake(); }
       else if (t == 'q') quit = true;
       else if (t == 'p') {
@@ -1346,7 +1430,19 @@ static void render(Win *w) {
   w->news = false;
   nimg = 0;
   if (term) {
-    ghostty_render_state_update(w->rs, term);
+    // A hold ends early for a selection, which must follow the pointer, or
+    // after SYNC_HOLD_MS. While it lasts the window shows the screen from
+    // the hold's start once, then nothing new.
+    if (w->sync_held && (w->selecting || now_us() >= w->sync_until)) sync_release(w);
+    if (w->sync_held) {
+      if (w->snap_fresh) {
+        GhosttyRenderState s = w->rs; w->rs = w->rs_snap; w->rs_snap = s;
+        w->snap_fresh = false; w->full = true;
+      }
+    } else {
+      w->snap_fresh = false;
+      rs_update(w, &w->rs, term);
+    }
     // A new image, a moved one or new pixels repaint the whole window.
     uint64_t key = collect_images(w, term);
     if (key != w->img_key) { w->img_key = key; w->full = true; }
@@ -1384,7 +1480,9 @@ static void render(Win *w) {
     cy = show ? cur.viewport_y : -1;
     cur_style = cur.visual_style;
     cur_color = col.cursor_has_value ? col.cursor : cfg.has_cursor ? (GhosttyColorRgb){ cfg.cursor.r, cfg.cursor.g, cfg.cursor.b } : col.foreground;
-    if (dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE || full || cx != w->cur_x || cy != w->cur_y) {
+    // A cursor that only changed shape or colour (a mode switch) redraws its row too.
+    bool cur_new = cur_style != w->cur_style_drawn || memcmp(&cur_color, &w->cur_color_drawn, sizeof cur_color);
+    if (dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE || full || cx != w->cur_x || cy != w->cur_y || cur_new) {
       ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &w->it);
       int y = 0;
       while (ghostty_render_state_row_iterator_next(w->it)) {
@@ -1400,7 +1498,7 @@ static void render(Win *w) {
       GhosttyRenderStateDirty clean = GHOSTTY_RENDER_STATE_DIRTY_FALSE;
       ghostty_render_state_set(w->rs, GHOSTTY_RENDER_STATE_OPT_DIRTY, &clean);
     }
-    w->cur_x = cx; w->cur_y = cy;
+    w->cur_x = cx; w->cur_y = cy; w->cur_style_drawn = cur_style; w->cur_color_drawn = cur_color;
   }
   w->full = false;
 
@@ -1644,7 +1742,7 @@ static Win *open_win(const char *sock, const char *slot) {
   pthread_mutex_init(&w->mu, NULL); pthread_mutex_init(&w->send_mu, NULL); pthread_cond_init(&w->cv, NULL);
   w->fd = -1; w->scale120 = 120; w->cur_x = w->cur_y = -1;
   for (int i = 0; i < 3; i++) w->buf[i].dmabuf_fd = -1;
-  ghostty_render_state_new(NULL, &w->rs);
+  ghostty_render_state_new(NULL, &w->rs); ghostty_render_state_new(NULL, &w->rs_snap);
   ghostty_render_state_row_iterator_new(NULL, &w->it);
   ghostty_render_state_row_cells_new(NULL, &w->cells);
   ghostty_render_state_image_iterator_new(NULL, &w->iit);
@@ -1682,6 +1780,7 @@ static void destroy_win(Win *w) {
   if (w->frac) wp_fractional_scale_v1_destroy(w->frac);
   xdg_toplevel_destroy(w->top); xdg_surface_destroy(w->xsurf); wl_surface_destroy(w->surf);
   ghostty_render_state_row_cells_free(w->cells); ghostty_render_state_image_iterator_free(w->iit); ghostty_render_state_row_iterator_free(w->it); ghostty_render_state_free(w->rs);
+  if (w->rs_snap) ghostty_render_state_free(w->rs_snap);
   if (w->gesture) ghostty_selection_gesture_free(w->gesture, w->term);
   if (w->term) ghostty_terminal_free(w->term);
   free(w->title);
@@ -1781,6 +1880,7 @@ static void scroll_view(Win *w, GhosttyTerminalScrollViewportTag tag, intptr_t d
     GhosttyTerminalScrollViewport b = { .tag = tag };
     if (tag == GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT) b.value.delta_prompt = delta; else b.value.delta = delta;
     ghostty_terminal_scroll_viewport(w->term, b);
+    sync_release(w);  // the person scrolls: the screen follows at once
     w->news = true;
   }
   pthread_mutex_unlock(&w->mu);
@@ -1874,7 +1974,7 @@ static void key_event(Win *w, uint32_t key, GhosttyKeyAction action) {
     bool scrolled = false;
     if (w->term) {
       bool active = true; ghostty_terminal_get(w->term, GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE, &active);
-      if (!active) { GhosttyTerminalScrollViewport b = { .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM }; ghostty_terminal_scroll_viewport(w->term, b); w->news = scrolled = true; }
+      if (!active) { GhosttyTerminalScrollViewport b = { .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM }; ghostty_terminal_scroll_viewport(w->term, b); sync_release(w); w->news = scrolled = true; }
     }
     pthread_mutex_unlock(&w->mu);
     if (scrolled) render(w);
@@ -2356,6 +2456,7 @@ static void screen_text(Win *w, int fd) {
   ghostty_render_state_row_cells_new(NULL, &cells);
   pthread_mutex_lock(&w->mu);
   bool ok = w->term && ghostty_render_state_update(s, w->term) == GHOSTTY_SUCCESS;
+  w->rs_last = NULL;  // s took the dirty marks: the window's state starts over
   pthread_mutex_unlock(&w->mu);
   if (ok && ghostty_render_state_get(s, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &it) == GHOSTTY_SUCCESS)
     while (ghostty_render_state_row_iterator_next(it)) {
@@ -2457,6 +2558,33 @@ static void on_wake(void) {
   wl_display_flush(dpy);
 }
 
+// A hold past its deadline ends, and its window draws what the program
+// left: serve()'s poll wakes for the soonest one (sync_wait), so a program
+// that crashed mid-frame never leaves its pane frozen.
+static int sync_wait(void) {
+  int ms = -1; double now = now_us();
+  for (Win *w = wins; w; w = w->next) {
+    pthread_mutex_lock(&w->mu);
+    if (w->sync_held) {
+      double left = (w->sync_until - now) / 1000.0;
+      int m = left <= 0 ? 0 : (int)ceil(left);
+      if (ms < 0 || m < ms) ms = m;
+    }
+    pthread_mutex_unlock(&w->mu);
+  }
+  return ms;
+}
+static void sync_expire(void) {
+  double now = now_us();
+  for (Win *w = wins; w; w = w->next) {
+    pthread_mutex_lock(&w->mu);
+    bool due = w->sync_held && now >= w->sync_until;
+    if (due) { sync_release(w); say("slot %s: hold timed out\n", w->slot); }
+    pthread_mutex_unlock(&w->mu);
+    if (due) render(w);
+  }
+}
+
 static int serve(const char *first_sock, const char *first_slot) {
   signal(SIGPIPE, SIG_IGN);
   const char *lp = getenv("BRYGGA_PANES_LOG");
@@ -2498,13 +2626,14 @@ static int serve(const char *first_sock, const char *first_slot) {
     while (wl_display_prepare_read(dpy) != 0) wl_display_dispatch_pending(dpy);
     if (wl_display_flush(dpy) < 0 && errno != EAGAIN) { wl_display_cancel_read(dpy); break; }
     struct pollfd pf[4] = { { wl_display_get_fd(dpy), POLLIN, 0 }, { wake_fd, POLLIN, 0 }, { lfd, POLLIN, 0 }, { repeat_fd, POLLIN, 0 } };
-    if (poll(pf, 4, -1) < 0) { wl_display_cancel_read(dpy); if (errno == EINTR) continue; break; }
+    if (poll(pf, 4, sync_wait()) < 0) { wl_display_cancel_read(dpy); if (errno == EINTR) continue; break; }
     if (pf[0].revents & POLLIN) { if (wl_display_read_events(dpy) < 0) break; }
     else wl_display_cancel_read(dpy);
     if (pf[0].revents & (POLLERR | POLLHUP)) break;
     if (wl_display_dispatch_pending(dpy) < 0) break;
     if (kept_over) trim_kept();
     if (pf[1].revents & POLLIN) on_wake();
+    sync_expire();
     if (lfd >= 0 && (pf[2].revents & POLLIN)) control_accept(&lfd);
     if (retired && !wins) break;
     if (pf[3].revents & POLLIN) {

@@ -134,6 +134,15 @@ reaches the client, and keeps copy, paste and font size.
 - Images (T235): `snabb gfx-check` (make test) builds brygga-render and feeds it a
   snapshot and Kitty graphics commands: the position-free ones come out with
   `q=2`, the rest do not, and placeholder cells keep their colour and marks.
+- Synchronized output (T468): libghostty-vt's render state ignores mode 2026, so
+  brygga-panes and brygga-render install its render-hold callback. While a
+  program holds the screen, a pane shows the screen as it was when the hold
+  began (kept in a second render state, so a hold right after a finished frame
+  still shows that frame). It draws again when the hold ends, when the person
+  scrolls or selects, or after 1 s for a program that never lets go.
+  brygga-panes also reads every buffered `d` frame before it draws.
+  `snabb verify:sync` (make test) feeds holds to brygga-render's stdin, then
+  runs a fake hub for brygga-panes on the hidden display and samples it with grim.
 - Tab titles (T365): the chrome is measured in terminal cells (`brygga.cells`,
   the same table as brygga-render's `cp_width`): a wide character takes two,
   a combining mark none, and a tab's name is cut to `max-tab` cells with an
