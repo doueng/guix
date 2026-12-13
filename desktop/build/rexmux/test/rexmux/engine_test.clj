@@ -97,11 +97,6 @@
         agents (first (filter #(= :agents (:op %)) out))]
     (is (= ["b7"] (:attention agents)))))
 
-(deftest repeats-are-dropped-and-gaps-reported
-  (let [[_ out] (run [{:op :hello :seq 1 :ctx ctx} {:op :ping :seq 2 :id 1} {:op :ping :seq 2 :id 1} {:op :ping :seq 5 :id 2}])]
-    (is (= [1 2] (map :id (filter #(= :pong (:op %)) out))))
-    (is (some #(re-find #"missed messages \[3 4\]" (str (:text %))) out))))
-
 (defn- window-msgs [ops]
   (cons {:op :hello :ctx ctx}
         (map-indexed (fn [i op]
@@ -113,20 +108,16 @@
                          :event {:op :rex/event :event (nth events (mod i (count events))) :server "local"}))
                      ops)))
 
-(defn- number-window [msgs]
-  (second (reduce (fn [[n acc] m] (if (= :rex/event (:op m)) [n (conj acc m)] [(inc n) (conj acc (assoc m :seq n))])) [1 []] msgs)))
-
-(deftest outgoing-numbering-has-no-holes-or-repeats
+(deftest every-invoke-gets-one-reply
   (is (:pass? (tc/quick-check
                (trials 100)
                (prop/for-all [ops (gen/vector (gen/elements [:ping :context :invoke :say :event]) 0 25)]
-                 (let [msgs (number-window (window-msgs ops))
+                 (let [msgs (window-msgs ops)
                        [_ out] (run msgs)
                        ;; spawns and notifications stay in the engine
                        out (remove #(sc/local-ops (:op %)) out)
                        invokes (keep #(when (= :commands/invoke (:op %)) (:id %)) msgs)]
-                   (and (= (map :seq out) (range 1 (inc (count out))))
-                        (= invokes (keep #(when (= :reply (:op %)) (:id %)) out)))))))))
+                   (= invokes (keep #(when (= :reply (:op %)) (:id %)) out))))))))
 
 (deftest the-shipped-config-loads-with-the-real-leader-and-no-key-conflicts
   (let [config (sc/read-config "../../configs/brygga/config.edn")
@@ -237,7 +228,6 @@
     (is (str/includes? (:error reply) "Cannot run program") "with the error, not Sent:")
     (is (not-any? #(= [:ui/message "Sent: T12 go on"] %) (:effects reply)))
     (is (some #(= :pong (:op %)) window) "a later message still arrives")
-    (is (= (range 1 (inc (count window))) (map :seq window)) "numbered from 1 without a gap")
     (is (not-any? #(sc/local-ops (:op %)) window))
     (is (some #(str/includes? % "varv") @logged) "the failure is logged")))
 

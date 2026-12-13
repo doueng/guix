@@ -24,7 +24,6 @@
             [brygga.screen :as screen]
             [brygga.ws :as ws]
             [rex-snapshot]
-            [rexmux.proto :as proto]
             [rexmux.engine :as engine])
   (:import [java.util.concurrent LinkedBlockingQueue]))
 
@@ -254,7 +253,7 @@
         app (atom {:m (model/new-model servers {:startup (:startup cfg) :shell (:shell cfg) :prefer-session session
                                                  :env (into {} (keep (fn [k] (when-let [v (System/getenv k)] [k v]))) ["REX_SERVER" "HOME"])})
                    :conns {} :tags {} :streams {} :sizes {} :wh [80 24] :text-reqs {} :next-req 0
-                   :last-draw nil :title nil :engine (engine/initial-state cfg) :tx proto/sender})
+                   :last-draw nil :title nil :engine (engine/initial-state cfg)})
         log (fn [& xs] (when-let [f (System/getenv "BRYGGA_LOG")] (spit f (str (str/join " " xs) "\n") :append true)))
         ;; Its stderr is this terminal, so the engine logs to BRYGGA_LOG.
         engine-io (assoc (engine/make-io cfg "brygga") :log #(log "engine" %))
@@ -287,19 +286,16 @@
                 ;; An unfinished escape sequence waits for the rest briefly.
                 (recur more)))))))
     (letfn [(engine-send! [msg]
-              (let [[tx m] (proto/stamp (:tx @app) msg)]
-                (swap! app assoc :tx tx)
-                (.submit sc-exec ^Runnable
-                         (fn []
-                           (try
-                             (let [[s msgs] (engine/settle! engine-io (:engine @app) #(engine/handle % engine-io m))]
-                               (swap! app assoc :engine s)
-                               (doseq [o msgs] (put! [:engine o])))
-                             (catch Throwable e
-                               (log "engine" (ex-message e))
-                               (put! [:engine {:op :log :text (str "engine: " (ex-message e))}])
-                               ;; A request still ends with one answer (rexmux.qnt's link rule).
-                               (when (:id m) (put! [:engine {:op :reply :id (:id m) :error (str "engine: " (ex-message e))}]))))))))
+              (.submit sc-exec ^Runnable
+                       (fn []
+                         (try
+                           (let [[s msgs] (engine/settle! engine-io (:engine @app) #(engine/handle % engine-io msg))]
+                             (swap! app assoc :engine s)
+                             (doseq [o msgs] (put! [:engine o])))
+                           (catch Throwable e
+                             (log "engine" (ex-message e))
+                             (put! [:engine {:op :log :text (str "engine: " (ex-message e))}])
+                             (when (:id msg) (put! [:engine {:op :reply :id (:id msg) :error (str "engine: " (ex-message e))}])))))))
             (rex-send! [srv method payload tag]
               (if-let [c (get-in @app [:conns srv])]
                 (try (let [id ((:send! c) method payload)]

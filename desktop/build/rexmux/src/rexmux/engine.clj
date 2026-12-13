@@ -13,7 +13,6 @@
             [clojure.string :as str]
             [rexmux.agents :as agents]
             [rexmux.commands :as commands]
-            [rexmux.proto :as proto]
             [rexmux.registry :as reg]
             [rexmux.rex :as rex]))
 
@@ -65,21 +64,13 @@
 ;; ---- state and handling ----
 
 (defn initial-state [config]
-  {:tx proto/sender :rx proto/receiver :ctx {} :config config
+  {:ctx {} :config config
    :servers (:servers config) :agents agents/empty-state :registry {} :enabled nil})
-
-(defn- out [state msg] (let [[tx m] (proto/stamp (:tx state) msg)] [(assoc state :tx tx) m]))
 
 (def local-ops
   "Ops the engine performs itself with perform!, never sent to the
-  window, so they take no number: start a program, notify the desktop, make
-  a jj workspace."
+  window: start a program, notify the desktop, make a jj workspace."
   #{:spawn :notify :workspace/create})
-
-(defn- emit
-  "[state' msgs] after stamping each of MSGS for the window in order."
-  [state msgs]
-  (reduce (fn [[s acc] m] (if (local-ops (:op m)) [s (conj acc m)] (let [[s m] (out s m)] [s (conj acc m)]))) [state []] msgs))
 
 (defn- enabled-ids [registry ctx]
   (set (keep #(when (reg/enabled? % ctx) (:id %)) (vals registry))))
@@ -203,28 +194,16 @@
                                     :else (agents/report a (assoc r :server (:server msg))))
                            s (assoc state :agents a2)]
                        [s (cond-> (attention-notes (:ctx state) a a2) (not= a a2) (conj (agents-msg s)))])
-          :effect/result [state []]
-          :panel/event [state []]
           :eval [state [{:op :reply :id (:id msg)
                          :value (try (pr-str (load-string (:code msg))) (catch Exception e (str "error: " (ex-message e))))}]]
           :ping [state [{:op :pong :id (:id msg)}]]
           [state [{:op :log :level :warn :text (str "unknown op " (:op msg))}]])]
-    (emit state (into early msgs))))
+    [state (into early msgs)]))
 
 (defn handle
-  "[state' outgoing-msgs] for one MSG from the window: checks its :seq first,
-  drops a repeat, and reports a gap before delivering."
+  "[state' outgoing-msgs] for one MSG from the window."
   [state io msg]
-  (let [[rx verdict] (proto/accept (:rx state) msg)
-        state (assoc state :rx rx)]
-    (case verdict
-      :duplicate [state []]
-      :invalid (emit state [{:op :log :level :warn :text (str "message without :seq: " (:op msg))}])
-      (let [[s gap] (if (map? verdict)
-                      (emit state [{:op :log :level :warn :text (str "engine missed messages " (:gap verdict))}])
-                      [state []])
-            [s msgs] (deliver s io msg)]
-        [s (into gap msgs)]))))
+  (deliver state io msg))
 
 ;; ---- I/O ----
 
@@ -287,7 +266,7 @@
                 [{} []] msgs)]
     [(vec (for [m msgs :when (not (local-ops (:op m)))]
             (if-let [why (and (= :reply (:op m)) (get failed (:id m)))]
-              (-> m (select-keys [:op :id :seq]) (assoc :error why))
+              (-> m (select-keys [:op :id]) (assoc :error why))
               m)))
      results]))
 

@@ -5,7 +5,6 @@
   applied to Rex, as the window would."
   (:require [cheshire.core :as json]
             [clojure.test :as t :refer [deftest is]]
-            [rexmux.proto :as proto]
             [rexmux.rex :as rex]
             [rexmux.engine :as engine]
             [rexmux.testserver :as ts]))
@@ -21,7 +20,6 @@
         config (assoc config :servers [{:label "test" :address (:address *srv*)}])
         io (assoc (engine/make-io config "rexmux-test") :notify (fn [_ _]))
         state (atom (engine/initial-state config))
-        tx (atom proto/sender)
         sent (atom [])
         step! (fn [f]
                 (let [[s msgs] (engine/settle! io @state f)]
@@ -29,9 +27,7 @@
                   (swap! sent into msgs)
                   msgs))]
     {:sent sent
-     :send! (fn [m] (let [[t m] (proto/stamp @tx m)]
-                      (reset! tx t)
-                      (step! #(engine/handle % io m))))}))
+     :send! (fn [m] (step! #(engine/handle % io m)))}))
 
 (defn apply-effect!
   "Do what the window does for a :rex/call effect, through the rex CLI."
@@ -65,7 +61,6 @@
     (is (= [] (:conflicts cat)))
     (is (= "blocked" (:state (first (:rows agents)))))
     (is (= block (:block (first (:rows agents)))))
-    (is (= (:seq cat) 1) "the engine numbers its messages from 1")
     (let [r (reply (send! {:op :commands/invoke :id 1 :command :agent/next-blocked :args {}}))]
       (is (= [:focus/block {:block block :session session :server "test"}] (first (:effects r)))))
     (let [r (reply (send! {:op :commands/invoke :id 2 :command :rex/session.new_split
@@ -76,8 +71,7 @@
       (is (integer? (:revision result)))
       (is (= 2 (count (set (re-seq #"block:[0-9a-f-]+" (json/generate-string (:windows view))))))))
     (let [r (reply (send! {:op :commands/invoke :id 3 :command :rex/session.focus_direction :args {:direction "sideways"}}))]
-      (is (= [[:direction]] (map :path (:invalid r)))))
-    (is (apply < (map :seq @sent)) "every message the window got is numbered in order")))
+      (is (= [[:direction]] (map :path (:invalid r)))))))
 
 (defn -main [& _]
   (let [srv (ts/start!)]

@@ -1,27 +1,24 @@
 // -*- mode: quint; -*-
-// The concurrent core of rexmux (T207): the window, its bb sidecar, and the
-// Rex server. The sidecar was a process of its own then; it is now
-// rexmux.engine, which brygga runs in-process (see below).
+// The concurrent core of rexmux (T207): brygga, its in-process command engine
+// (rexmux.engine), and the Rex server.
 //
-// Link. The window and the sidecar talk over two FIFO pipes. Each side
-// numbers its messages from 1; a receiver delivers the next number only. The
-// sidecar can crash and be restarted by the window's watchdog, which empties
-// both pipes, starts both numberings again, and fails the requests still
-// waiting, so each request ends with exactly one answer.
+// Link. The client and the in-process engine talk over two FIFO queues (a
+// single-thread executor and the client's event queue). Each request ends with
+// exactly one answer.
 //
-// Panes and streams. Rex owns panes (blocks). The window opens one data
+// Panes and streams. Rex owns panes (blocks). The client opens one data
 // stream per visible pane; a stream connects, goes live, and can drop. A
 // pane must never have two streams at once, and a closed pane none.
 //
 // Agents. A program in a pane reports OSC 7501 states. Rex sends each change
-// as an event to the sidecar, which folds it and sends the window its
+// as an event to the engine, which folds it and sends the client its
 // attention list. The person presses next-blocked. A blocked agent must be in
-// the window's list once the events have arrived, and pressing next-blocked
+// the client's list once the events have arrived, and pressing next-blocked
 // must eventually reach every agent that stays blocked.
 //
 // Control connection (Control). brygga's connection to Rex is
 // brygga.model's state machine: connect, connect-failed, closed and connected
-// in desktop/build/brygga/src/brygga/model.clj; brygga.main only performs
+// in desktop/build/brygga/src/brygga/model.clj; the hub only performs
 // [:connect srv gen], [:conn/adopt|close|drop srv gen], [:start-local-server]
 // and [:after ms ev]. Each try is an attempt with an id, and every answer
 // (connected, failed, closed) names it and may arrive in any order, late, or
@@ -30,19 +27,12 @@
 // try again, must attach once the server answers, and must leave no socket
 // open but its live one.
 //
-// brygga (desktop/build/brygga) runs the same code, rexmux.engine, in-process:
-// its two pipes are a single-thread executor and the client's event queue,
-// both FIFO, and an engine exception answers the request with an error, so it
-// is this model without crash and restart, and the rules below hold for it
-// too.
-//
 // Panes are 1..NPanes and streams 1..NStreams, 0 standing for none, so that
 // the first pane is the least: Quint has no CHOOSE.
 module rexmux {
   const NPanes: int
   const NStreams: int
   const MaxReq: int
-  const MaxRestarts: int
   const MaxReports: int
   const MaxDrops: int
   const Control: bool    // model the control connection
@@ -56,15 +46,13 @@ module rexmux {
   type MsgKind = Invoke | Reply | Attention
   // A request id, or the attention set.
   type Body = Req(int) | Att(Set[int])
-  type Msg = { kind: MsgKind, n: int, body: Body }
+  type Msg = { kind: MsgKind, body: Body }
 
   type LinkView = {
-    toBB: List[Msg], toWin: List[Msg],  // the pipes
-    winSent: int, bbSent: int,          // last number each side sent
-    winGot: int, bbGot: int,            // last number each side delivered
-    pending: Set[int],                  // the window's open requests
+    toBB: List[Msg], toWin: List[Msg],  // the in-process FIFO queues
+    pending: Set[int],                  // the client's open requests
     answered: int -> int,               // answers per request
-    nextReq: int, bbUp: bool, restarts: int,
+    nextReq: int,
   }
   type PaneView = {
     pane: int -> PaneSt,
@@ -123,8 +111,7 @@ module rexmux {
     paneIds.filter(p => st.get(p).in(Set(Blocked, Error)) or (st.get(p) == Done and not(sn.contains(p))))
 
   action init = all {
-    link' = { toBB: [], toWin: [], winSent: 0, bbSent: 0, winGot: 0, bbGot: 0,
-              pending: Set(), answered: reqIds.mapBy(_ => 0), nextReq: 1, bbUp: true, restarts: 0 },
+    link' = { toBB: [], toWin: [], pending: Set(), answered: reqIds.mapBy(_ => 0), nextReq: 1 },
     panes' = { pane: paneIds.mapBy(_ => PaneOpen), owner: streamIds.mapBy(_ => none),
                sst: streamIds.mapBy(_ => StreamIdle), drops: 0 },
     agents' = { status: paneIds.mapBy(_ => Idle), reports: 0, events: [], bbStatus: paneIds.mapBy(_ => Idle),
@@ -146,61 +133,33 @@ module rexmux {
 
   // Link
 
-  // The window asks the sidecar to run a command.
+  // The client asks the engine to run a command.
   action invoke = all {
-    link.bbUp, link.nextReq <= MaxReq,
+    link.nextReq <= MaxReq,
     core({ ...link,
-           toBB: link.toBB.append({ kind: Invoke, n: link.winSent + 1, body: Req(link.nextReq) }),
-           winSent: link.winSent + 1,
+           toBB: link.toBB.append({ kind: Invoke, body: Req(link.nextReq) }),
            pending: link.pending.union(Set(link.nextReq)),
            nextReq: link.nextReq + 1 }, panes, agents),
   }
 
-  // The sidecar takes the next message and replies.
+  // The engine takes the next message and replies.
   action bbReceive = all {
-    link.bbUp, link.toBB != [],
+    link.toBB != [],
     val m = link.toBB.head()
-    all {
-      m.n == link.bbGot + 1,
-      core({ ...link, bbGot: m.n, toBB: link.toBB.tail(),
-             toWin: link.toWin.append({ kind: Reply, n: link.bbSent + 1, body: m.body }),
-             bbSent: link.bbSent + 1 }, panes, agents),
-    },
+    core({ ...link, toBB: link.toBB.tail(),
+           toWin: link.toWin.append({ kind: Reply, body: m.body }) }, panes, agents),
   }
 
-  // The window takes the next message from the sidecar.
+  // The client takes the next message from the engine.
   action winReceive = all {
     link.toWin != [],
     val m = link.toWin.head()
-    val l = { ...link, winGot: m.n, toWin: link.toWin.tail() }
-    all {
-      m.n == link.winGot + 1,
-      match m.body {
-        | Req(r) => core({ ...l, answered: l.answered.setBy(r, k => k + 1), pending: l.pending.exclude(Set(r)) },
-                         panes, agents)
-        | Att(att) => core(l, panes, { ...agents, winAtt: att })
-      },
+    val l = { ...link, toWin: link.toWin.tail() }
+    match m.body {
+      | Req(r) => core({ ...l, answered: l.answered.setBy(r, k => k + 1), pending: l.pending.exclude(Set(r)) },
+                       panes, agents)
+      | Att(att) => core(l, panes, { ...agents, winAtt: att })
     },
-  }
-
-  // The sidecar dies; nothing in the pipes survives.
-  action crash = all {
-    link.bbUp, link.restarts < MaxRestarts,
-    core({ ...link, bbUp: false, toBB: [], toWin: [] }, panes, agents),
-  }
-
-  // The watchdog restarts it: both numberings start again, the window fails
-  // every waiting request (one answer each), and the new sidecar reads every
-  // pane's current status from Rex before it reports attention again.
-  action restart = all {
-    not(link.bbUp),
-    core({ ...link, bbUp: true, restarts: link.restarts + 1,
-           winSent: 0, bbSent: 1, winGot: 0, bbGot: 0,
-           answered: reqIds.mapBy(r => if (link.pending.contains(r)) link.answered.get(r) + 1 else link.answered.get(r)),
-           pending: Set(),
-           toWin: [{ kind: Attention, n: 1, body: Att(attention(agents.status, agents.seen)) }] },
-         panes,
-         { ...agents, events: [], bbStatus: agents.status }),
   }
 
   // Panes and streams
@@ -254,14 +213,13 @@ module rexmux {
            seen: if (st == Done) agents.seen.exclude(Set(p)) else agents.seen }),
   }
 
-  // The sidecar folds the next event and sends the window its attention set.
+  // The engine folds the next event and sends the client its attention set.
   action foldEvent = all {
-    link.bbUp, agents.events != [],
+    agents.events != [],
     val e = agents.events.head()
     val bs = agents.bbStatus.set(e._1, e._2)
     core({ ...link,
-           toWin: link.toWin.append({ kind: Attention, n: link.bbSent + 1, body: Att(attention(bs, agents.seen)) }),
-           bbSent: link.bbSent + 1 },
+           toWin: link.toWin.append({ kind: Attention, body: Att(attention(bs, agents.seen)) }) },
          panes,
          { ...agents, bbStatus: bs, events: agents.events.tail() }),
   }
@@ -374,7 +332,7 @@ module rexmux {
   action serverStarts = all { not(ctrl.srvUp), control({ ...ctrl, srvUp: true }) }
 
   action step = any {
-    invoke, bbReceive, winReceive, crash, restart,
+    invoke, bbReceive, winReceive,
     { nondet p = paneIds.oneOf() nondet st = streamIds.oneOf() attach(p, st) },
     { nondet st = streamIds.oneOf() any { welcome(st), drop(st) } },
     { nondet p = paneIds.oneOf() closePane(p) },
@@ -393,7 +351,7 @@ module rexmux {
   // its own variables.
   temporal fairness = and {
     weakFair(bbReceive, (link, panes, agents)), weakFair(winReceive, (link, panes, agents)),
-    weakFair(restart, (link, panes, agents)), weakFair(foldEvent, (link, panes, agents)),
+    weakFair(foldEvent, (link, panes, agents)),
     paneIds.forall(p => weakFair(streamIds.exists(st => attach(p, st)), (link, panes, agents))),
     streamIds.forall(st => weakFair(welcome(st), (link, panes, agents))),
     strongFair(nextBlocked, (link, panes, agents)),
@@ -418,22 +376,15 @@ module rexmux {
   val noDuplicateReply = reqIds.forall(r => link.answered.get(r) <= 1)
   val answeredNotPending = link.pending.forall(r => link.answered.get(r) == 0)
 
-  // What is in a pipe is numbered in order, starting after what was
-  // delivered.
-  val inOrder = and {
-    link.toBB.indices().forall(i => link.toBB[i].n == link.bbGot + i + 1),
-    link.toWin.indices().forall(i => link.toWin[i].n == link.winGot + i + 1),
-  }
-
   // A pane is bound to at most one stream, and a closed pane to none.
   val oneStreamPerPane = paneIds.forall(p =>
     streamIds.filter(st => panes.owner.get(st) == p and active(panes, st)).size() <= 1)
   val closedPaneNoStream = streamIds.forall(st => active(panes, st) implies panes.pane.get(panes.owner.get(st)) == PaneOpen)
   val idleStreamUnbound = streamIds.forall(st => (panes.sst.get(st) == StreamIdle) iff (panes.owner.get(st) == none))
 
-  // Once Rex's events and the sidecar's messages have all arrived, every
-  // blocked agent is in the window's attention set.
-  val settled = link.bbUp and agents.events == [] and link.toWin == []
+  // Once Rex's events and the engine's messages have all arrived, every
+  // blocked agent is in the client's attention set.
+  val settled = agents.events == [] and link.toWin == []
   val blockedReachable = settled implies paneIds.filter(p => agents.status.get(p) == Blocked).subseteq(agents.winAtt)
   val sidecarAgrees = settled implies agents.bbStatus == agents.status
 
@@ -474,21 +425,20 @@ module rexmux {
       implies always(eventually(agents.focus == p)))
 }
 
-// The sidecar link alone: three requests, two sidecar crashes.
+// The in-process engine link alone: three requests.
 module link {
-  import rexmux(NPanes = 1, NStreams = 1, MaxReq = 3, MaxRestarts = 2, MaxReports = 0, MaxDrops = 0,
+  import rexmux(NPanes = 1, NStreams = 1, MaxReq = 3, MaxReports = 0, MaxDrops = 0,
                 Control = false, MaxLosses = 0, MaxGen = 1, MaxLates = 0).*
 
-  // A crash fails the waiting request once, and its late reply never comes.
-  run crashAnswersOnceTest =
+  run invokeRepliesOnceTest =
     init
-      .then(invoke).then(bbReceive).then(crash).then(restart)
+      .then(invoke).then(bbReceive).then(winReceive)
       .expect(link.answered.get(1) == 1 and link.pending == Set())
 }
 
 // Panes and streams: three panes share three stream slots that drop.
 module streams {
-  import rexmux(NPanes = 3, NStreams = 3, MaxReq = 0, MaxRestarts = 0, MaxReports = 0, MaxDrops = 3,
+  import rexmux(NPanes = 3, NStreams = 3, MaxReq = 0, MaxReports = 0, MaxDrops = 3,
                 Control = false, MaxLosses = 0, MaxGen = 1, MaxLates = 0).*
 
   // Closing a pane frees its stream and moves the focus off it.
@@ -499,13 +449,13 @@ module streams {
       .expect(panes.owner.get(1) == none and panes.sst.get(1) == StreamIdle and agents.focus == 2)
 }
 
-// Agents: two panes report states while the sidecar crashes once. Streams
-// are left out (NStreams = 0); streams checks them.
+// Agents: two panes report states. Streams are left out (NStreams = 0);
+// streams checks them.
 module agents {
-  import rexmux(NPanes = 2, NStreams = 0, MaxReq = 0, MaxRestarts = 1, MaxReports = 3, MaxDrops = 0,
+  import rexmux(NPanes = 2, NStreams = 0, MaxReq = 0, MaxReports = 3, MaxDrops = 0,
                 Control = false, MaxLosses = 0, MaxGen = 1, MaxLates = 0).*
 
-  // A blocked agent reaches the window, and next-blocked focuses it.
+  // A blocked agent reaches the client, and next-blocked focuses it.
   run blockedIsFocusedTest =
     init
       .then(report(2, Blocked)).then(foldEvent).then(winReceive)
@@ -519,7 +469,7 @@ module agents {
 // not, with attempt ids reused and one late answer from an old attempt. No
 // requests, pane streams or agents.
 module connect {
-  import rexmux(NPanes = 1, NStreams = 0, MaxReq = 0, MaxRestarts = 0, MaxReports = 0, MaxDrops = 0,
+  import rexmux(NPanes = 1, NStreams = 0, MaxReq = 0, MaxReports = 0, MaxDrops = 0,
                 Control = true, MaxLosses = 3, MaxGen = 2, MaxLates = 1).*
 
   action setServer(up: bool, loc: bool): bool = control({ ...ctrl, srvUp: up, local: loc })

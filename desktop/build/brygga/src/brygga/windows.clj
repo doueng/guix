@@ -45,7 +45,6 @@
             [brygga.rex :as rex]
             [brygga.slots :as slots]
             [brygga.ws :as ws]
-            [rexmux.proto :as proto]
             [rexmux.engine :as engine])
   (:import [java.io DataInputStream DataOutputStream]
            [java.net StandardProtocolFamily UnixDomainSocketAddress]
@@ -350,7 +349,7 @@
         env (into {} (keep (fn [k] (when-let [v (System/getenv k)] [k v]))) ["REX_SERVER" "HOME"])
         app (atom {:m (model/new-model servers {:startup (:startup cfg) :shell (:shell cfg) :prefer-session session
                                                  :all-panes true :env env})
-                   :conns {} :tags {} :streams {} :engine (engine/initial-state cfg) :tx proto/sender
+                   :conns {} :tags {} :streams {} :engine (engine/initial-state cfg)
 ;; Slot numbers new to this run, apart from the windows an earlier hub left.
                    :slots (assoc (slots/new-state) :next (* 1000 (mod (quot (System/currentTimeMillis) 1000) 1000000)))
                    :relays {} :sizes {} :ready {} :titles {} :wins {} :placed nil
@@ -369,17 +368,15 @@
         server (atom nil)
         settle-at (+ (quot (System/nanoTime) 1000000) (or grace-ms 0))]
     (letfn [(engine-send! [msg]
-              (let [[tx m] (proto/stamp (:tx @app) msg)]
-                (swap! app assoc :tx tx)
-                (.submit sc-exec ^Runnable
-                         (fn []
-                           (try
-                             (let [[s msgs] (engine/settle! engine-io (:engine @app) #(engine/handle % engine-io m))]
-                               (swap! app assoc :engine s)
-                               (doseq [o msgs] (put! [:engine o])))
-                             (catch Throwable e
-                               (log "engine" (ex-message e))
-                               (when (:id m) (put! [:engine {:op :reply :id (:id m) :error (str "engine: " (ex-message e))}]))))))))
+              (.submit sc-exec ^Runnable
+                       (fn []
+                         (try
+                           (let [[s msgs] (engine/settle! engine-io (:engine @app) #(engine/handle % engine-io msg))]
+                             (swap! app assoc :engine s)
+                             (doseq [o msgs] (put! [:engine o])))
+                           (catch Throwable e
+                             (log "engine" (ex-message e))
+                             (when (:id msg) (put! [:engine {:op :reply :id (:id msg) :error (str "engine: " (ex-message e))}])))))))
             (rex-send! [srv method payload tag]
               (when-let [c (get-in @app [:conns srv])]
                 (try (locking sends
