@@ -81,7 +81,7 @@
   (home-page "file:///home/engstrand/projects/eko")
   (synopsis "Push-to-talk dictation for the Apple M1 under Asahi Linux")
   (description "eko records while a key is held, transcribes with NVIDIA's
-Parakeet (Hex's Q8_0 GGUF, mapped from disk) on the M1's NEON cores, and types
+Parakeet (a Q8_0 GGUF, mapped from disk) on the M1's NEON cores, and types
 the text into the focused window.  Nothing stays resident between
 dictations.")
   (license #f))

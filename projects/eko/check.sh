@@ -8,8 +8,8 @@
 #      taps and a dying microphone, with a fake recorder and typer
 #   4. test/hud.sh: the recording pill over a headless segel (SKIPPED
 #      without segel on PATH)
-# Steps 2 and 3 need Hex's Parakeet model ($EKO_MODEL, else Hex's download
-# in ~/.local/share/hex/models); without it they are SKIPPED, loudly.
+# Steps 2 and 3 need the Parakeet model ($EKO_MODEL, else
+# ~/.local/share/eko); without it they are SKIPPED, loudly.
 #
 # ./check.sh --perf, by hand on a quiet machine: transcription times
 # against bench/budgets (best of 5 per sample).
@@ -17,7 +17,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 if command -v guix >/dev/null; then zig() { guix shell -e '(load "zig.scm")' -- zig "$@"; }; fi
 
-model=${EKO_MODEL:-$HOME/.local/share/hex/models/parakeet-unified-en-0.6b-Q8_0.gguf}
+model=${EKO_MODEL:-$HOME/.local/share/eko/parakeet-unified-en-0.6b-Q8_0.gguf}
 
 echo '== zig build --release=fast'
 zig build --release=fast --prefix build

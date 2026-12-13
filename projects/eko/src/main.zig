@@ -26,12 +26,11 @@ fn err(comptime fmt: []const u8, args: anytype) void {
 
 var path_buf: [4096]u8 = undefined;
 
-/// $EKO_MODEL, else the model Hex downloaded (the same file, so the page
-/// cache holds one copy for both while they run side by side).
+/// $EKO_MODEL, else ~/.local/share/eko/parakeet-unified-en-0.6b-Q8_0.gguf.
 fn modelPath() [*:0]const u8 {
     if (sys.getenv("EKO_MODEL")) |p| if (p.len > 0) return p.ptr;
     const home = sys.getenv("HOME") orelse "/";
-    const s = std.fmt.bufPrint(&path_buf, "{s}/.local/share/hex/models/parakeet-unified-en-0.6b-Q8_0.gguf\x00", .{home}) catch unreachable;
+    const s = std.fmt.bufPrint(&path_buf, "{s}/.local/share/eko/parakeet-unified-en-0.6b-Q8_0.gguf\x00", .{home}) catch unreachable;
     return @ptrCast(s.ptr);
 }
 
