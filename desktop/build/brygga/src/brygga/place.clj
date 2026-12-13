@@ -43,27 +43,42 @@
 
 ;; ---- the plan ----
 
+(defn- below-of
+  "A Tern pair's bottom pane in tab T (T415): stacked under its owner (T's
+  first pane), at the rows it asks for; nil when none."
+  [view wins t]
+  (let [owner (some-> t :tiles first :block)]
+    (first (for [{:keys [block]} (rest (:tiles t))
+                 :let [{:keys [rows owner-b]} (let [p (pair-label (get-in view [:labels block]))]
+                                                {:rows (:rows p) :owner-b (:owner p)})]
+                 :when (and rows (wins block) (= owner-b owner))]
+             {:window (wins block) :rows rows}))))
+
 (defn placement
   "Where each window goes for VIEW (brygga.model/view-of) with WINS, block to
   window, and FOCUS, the focused block: {:group [win ..] in tab order, :tiled
   #{win} beside it, :hidden #{win}, :active win (the group's shown member),
-  :focus win}. A pane without a window is left out."
+  :focus win, :tab-layouts {primary-win {:tiled [win ..] :below ...}}}. A pane
+  without a window is left out."
   [view wins focus]
   (let [tabs (:windows view)
         active (or (some #(when (= (:id %) (:active view)) %) tabs) (first tabs))
         firsts (keep #(some-> % :tiles first :block) tabs)
         rest-of (fn [t] (keep #(wins (:block %)) (rest (:tiles t))))
-        ;; A Tern pair's bottom pane in the active tab (T415): stacked under
-        ;; the tab group, its owner, at the rows it asks for.
-        below (first (for [{:keys [block]} (rest (:tiles active))
-                           :let [{:keys [rows owner]} (pair-label (get-in view [:labels block]))]
-                           :when (and rows (wins block) (= owner (some-> active :tiles first :block)))]
-                       {:window (wins block) :rows rows}))]
+        below (below-of view wins active)
+        tab-layouts (into {}
+                          (for [t tabs
+                                :let [pw (some-> t :tiles first :block wins)]
+                                :when pw
+                                :let [tb (below-of view wins t)]]
+                            [pw (cond-> {:tiled (vec (rest-of t))}
+                                  tb (assoc :below tb))]))]
     (cond-> {:group (vec (keep wins firsts))
              :active (some-> active :tiles first :block wins)
              :tiled (set (rest-of active))
              :hidden (set (mapcat rest-of (remove #(= % active) tabs)))
-             :focus (or (wins focus) (some-> active :tiles first :block wins))}
+             :focus (or (wins focus) (some-> active :tiles first :block wins))
+             :tab-layouts tab-layouts}
       below (assoc :below below))))
 
 (defn- addr [w] (str "address:" w))
@@ -346,6 +361,15 @@
               :focus (some-> (:focus full) segel-id)
               :below (when-let [{:keys [window rows]} (:below full)]
                        (when-let [id (segel-id window)] {:window id :px (below-px rows)}))
+              :tab-layouts (into {}
+                                 (for [[pw {:keys [tiled below]}] (:tab-layouts full)
+                                       :let [pid (segel-id pw)]
+                                       :when pid
+                                       :let [tids (vec (keep segel-id tiled))
+                                             b (when-let [{:keys [window rows]} below]
+                                                 (when-let [bid (segel-id window)]
+                                                   {:window bid :px (below-px rows)}))]]
+                                   [pid (cond-> {:tiled tids} b (assoc :below b))]))
               :ours? (boolean ours?)
               :raise? (boolean raise?)}
         ok? (try

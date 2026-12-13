@@ -95,6 +95,11 @@
     (is (= {:window "0xb2" :rows 11} (:below pl)) "the active tab's pair, at its rows")
     (is (= #{"0xb2"} (:tiled pl)) "still tiled, so it shows with its tab")
     (is (= #{"0xa2"} (:hidden pl)) "another tab's pair hides with its tab")
+    (is (= {"0xa" {:tiled ["0xa2"] :below {:window "0xa2" :rows 4}}
+            "0xb" {:tiled ["0xb2"] :below {:window "0xb2" :rows 11}}
+            "0xc" {:tiled []}}
+           (:tab-layouts pl))
+        "every tab carries its own splits and Tern pair for atomic segel switching")
     (is (nil? (:below (place/placement (assoc v :labels {"b2" "tern-pair:11:zz"}) wins "b"))) "only under its owner")
     (is (nil? (:below (place/placement view wins "b"))) "no label, no pair")
     (is (= (place/below-px 11) (long (Math/ceil (+ place/pane-pad-px (* 11 place/cell-px))))))

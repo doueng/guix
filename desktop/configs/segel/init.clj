@@ -195,7 +195,8 @@
     (cond
       ;; Its window, or (a pane segel keeps hidden) the hub selects tab I+1.
       (or (and id (focus-window! id)) (and i (< i 8) (do (rex-run! (str "mx.tab.select_" (inc i))) true)))
-      (defaults/spawn! "nice" "-n" "10" "sh" "-c" "~/.local/bin/repos retitle")
+      (when-not (= "jjui" (str (:label (nth tabs i))))
+        (defaults/spawn! "nice" "-n" "10" "sh" "-c" "~/.local/bin/repos retitle"))
       :else (defaults/spawn! "sh" "-c" "~/.local/bin/repos tab"))))
 
 (defonce ^:private take-counter (atom 0))

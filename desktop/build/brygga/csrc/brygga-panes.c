@@ -468,12 +468,17 @@ typedef struct Win {
   int scale120;              // the preferred scale in 120ths
   int lw, lh;                // logical size
   int pw, ph;                // buffer size in pixels
+  int geom_lw, geom_lh, geom_scale120;  // last geometry applied by layout()
+  bool geom_valid;
   bool configured, want_frame, full, suspended, has_committed, suspend_attached;
+  bool pending_ack, pending_configure, pending_layout, pending_render;
+  bool suspended_exited;
+  uint32_t pending_serial;
   Font *font;
   uint32_t *draw_buf;        // active row-band scratch slice for paint_row
   int draw_y0, draw_h;       // scanline range [draw_y0, draw_y0 + draw_h) mapped to draw_buf
   Buf buf[3];
-  bool focused;
+  bool focused, cur_focused_drawn;
   int cur_x, cur_y; bool cur_drawn;  // where the cursor was drawn
   double key_at;             // when the last key went out, for the latency log
   double news_at;            // when the first bytes since the last frame came
@@ -822,14 +827,19 @@ static void *reader(void *arg) {
 }
 
 // ---- drawing ----
+// Exact unsigned x / 255 for x in [0, 65025] (255*255), with no division.
+static inline unsigned div255(unsigned x) { return (x + 1u + (x >> 8)) >> 8; }
 static inline uint32_t argb(GhosttyColorRgb c, uint8_t a) {
-  return ((uint32_t)a << 24) | ((uint32_t)(c.r * a / 255) << 16) | ((uint32_t)(c.g * a / 255) << 8) | (uint32_t)(c.b * a / 255);
+  if (a == 255) return 0xff000000u | ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b;
+  return ((uint32_t)a << 24) | (div255((unsigned)c.r * a) << 16) | (div255((unsigned)c.g * a) << 8) | div255((unsigned)c.b * a);
 }
 static inline uint32_t blend(uint32_t dst, GhosttyColorRgb c, unsigned a) {
   if (!a) return dst;
-  unsigned ia = 255 - a;
-  unsigned da = dst >> 24, dr = (dst >> 16) & 255, dg = (dst >> 8) & 255, db = dst & 255;
-  return ((a * 255 + da * ia) / 255) << 24 | ((c.r * a + dr * ia) / 255) << 16 | ((c.g * a + dg * ia) / 255) << 8 | ((c.b * a + db * ia) / 255);
+  if (a == 255) return 0xff000000u | ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b;
+  unsigned ia = 255u - a;
+  unsigned da = dst >> 24, dr = (dst >> 16) & 255u, dg = (dst >> 8) & 255u, db = dst & 255u;
+  return (div255(a * 255u + da * ia) << 24) | (div255(c.r * a + dr * ia) << 16) |
+         (div255(c.g * a + dg * ia) << 8) | div255(c.b * a + db * ia);
 }
 static uint32_t *ensure_scratch(size_t pixels) {
   if (pixels > scratch_cap) {
@@ -846,14 +856,31 @@ static inline uint32_t *draw_row(Win *w, int py) {
   return w->draw_buf + (size_t)(py - w->draw_y0) * w->pw;
 }
 static void fill(Win *w, int x0, int y0, int x1, int y1, uint32_t px) {
-  if (x0 < 0) x0 = 0; if (y0 < w->draw_y0) y0 = w->draw_y0;
-  if (x1 > w->pw) x1 = w->pw; if (y1 > w->draw_y0 + w->draw_h) y1 = w->draw_y0 + w->draw_h;
-  for (int y = y0; y < y1; y++) { uint32_t *r = draw_row(w, y); if (!r) continue; for (int x = x0; x < x1; x++) r[x] = px; }
+  if (!w->draw_buf) return;
+  if (x0 < 0) x0 = 0;
+  if (y0 < w->draw_y0) y0 = w->draw_y0;
+  if (x1 > w->pw) x1 = w->pw;
+  if (y1 > w->draw_y0 + w->draw_h) y1 = w->draw_y0 + w->draw_h;
+  int len = x1 - x0;
+  if (len <= 0 || y1 <= y0) return;
+  uint32_t *r = w->draw_buf + (size_t)(y0 - w->draw_y0) * w->pw + x0;
+  for (int y = y0; y < y1; y++, r += w->pw) {
+    for (int x = 0; x < len; x++) r[x] = px;
+  }
 }
 static void fill_blend(Win *w, int x0, int y0, int x1, int y1, GhosttyColorRgb c, unsigned a) {
-  if (x0 < 0) x0 = 0; if (y0 < w->draw_y0) y0 = w->draw_y0;
-  if (x1 > w->pw) x1 = w->pw; if (y1 > w->draw_y0 + w->draw_h) y1 = w->draw_y0 + w->draw_h;
-  for (int y = y0; y < y1; y++) { uint32_t *r = draw_row(w, y); if (!r) continue; for (int x = x0; x < x1; x++) r[x] = blend(r[x], c, a); }
+  if (!w->draw_buf || !a) return;
+  if (a == 255) { fill(w, x0, y0, x1, y1, argb(c, 255)); return; }
+  if (x0 < 0) x0 = 0;
+  if (y0 < w->draw_y0) y0 = w->draw_y0;
+  if (x1 > w->pw) x1 = w->pw;
+  if (y1 > w->draw_y0 + w->draw_h) y1 = w->draw_y0 + w->draw_h;
+  int len = x1 - x0;
+  if (len <= 0 || y1 <= y0) return;
+  uint32_t *r = w->draw_buf + (size_t)(y0 - w->draw_y0) * w->pw + x0;
+  for (int y = y0; y < y1; y++, r += w->pw) {
+    for (int x = 0; x < len; x++) r[x] = blend(r[x], c, a);
+  }
 }
 static int pad_x(Win *w) { return (int)lround(cfg.pad_x * 96.0 / 72.0 * w->scale120 / 120.0); }
 static int pad_y(Win *w) { return (int)lround(cfg.pad_y * 96.0 / 72.0 * w->scale120 / 120.0); }
@@ -935,23 +962,38 @@ static void draw_glyph(Win *w, uint32_t cp, int style, int x0, int y0, int cells
   Font *f = w->font;
   if (draw_box(w, cp, x0, y0, f->cw * cells, f->ch, fg, ylo, yhi)) return;
   Glyph *g = glyph(f, cp, style);
-  if (!g->px) return;
-  int bx = x0 + g->l, by = y0 + f->asc - g->t;
-  if (g->color) bx = x0 + (f->cw * cells - g->w) / 2;
-  for (int y = 0; y < g->h; y++) {
-    int py = by + y; if (py < ylo || py >= yhi || py < 0 || py >= w->ph) continue;
-    uint32_t *row = draw_row(w, py); if (!row) continue;
-    for (int x = 0; x < g->w; x++) {
-      int px = bx + x; if (px < 0 || px >= w->pw) continue;
-      if (g->color) {
-        uint8_t *s = g->px + ((size_t)y * g->w + x) * 4;  // premultiplied BGRA
+  if (!g->px || !w->draw_buf) return;
+  int bx = g->color ? x0 + (f->cw * cells - g->w) / 2 : x0 + g->l;
+  int by = y0 + f->asc - g->t;
+  int cy0 = ylo; if (cy0 < w->draw_y0) cy0 = w->draw_y0; if (cy0 < 0) cy0 = 0;
+  int cy1 = yhi; if (cy1 > w->draw_y0 + w->draw_h) cy1 = w->draw_y0 + w->draw_h; if (cy1 > w->ph) cy1 = w->ph;
+  int gy0 = by < cy0 ? cy0 - by : 0;
+  int gy1 = by + g->h > cy1 ? cy1 - by : g->h;
+  int gx0 = bx < 0 ? -bx : 0;
+  int gx1 = bx + g->w > w->pw ? w->pw - bx : g->w;
+  if (gy0 >= gy1 || gx0 >= gx1) return;
+  uint32_t *drow = w->draw_buf + (size_t)(by + gy0 - w->draw_y0) * w->pw + bx;
+  if (g->color) {
+    for (int y = gy0; y < gy1; y++, drow += w->pw) {
+      const uint8_t *srow = g->px + (size_t)y * g->w * 4;
+      for (int x = gx0; x < gx1; x++) {
+        const uint8_t *s = srow + (size_t)x * 4;  // premultiplied BGRA
         unsigned a = s[3]; if (!a) continue;
-        uint32_t d = row[px]; unsigned ia = 255 - a;
-        row[px] = ((a * 255 + (d >> 24) * ia) / 255) << 24 | ((s[2] * 255 + ((d >> 16) & 255) * ia) / 255) << 16 |
-                  ((s[1] * 255 + ((d >> 8) & 255) * ia) / 255) << 8 | ((s[0] * 255 + (d & 255) * ia) / 255);
-      } else {
-        unsigned a = g->px[(size_t)y * g->w + x];
-        if (a) row[px] = blend(row[px], fg, a);
+        uint32_t d = drow[x]; unsigned ia = 255u - a;
+        drow[x] = (div255(a * 255u + (d >> 24) * ia) << 24) |
+                  (div255((unsigned)s[2] * 255u + ((d >> 16) & 255u) * ia) << 16) |
+                  (div255((unsigned)s[1] * 255u + ((d >> 8) & 255u) * ia) << 8) |
+                  div255((unsigned)s[0] * 255u + (d & 255u) * ia);
+      }
+    }
+  } else {
+    uint32_t solid_fg = argb(fg, 255);
+    for (int y = gy0; y < gy1; y++, drow += w->pw) {
+      const uint8_t *srow = g->px + (size_t)y * g->w;
+      for (int x = gx0; x < gx1; x++) {
+        unsigned a = srow[x];
+        if (!a) continue;
+        drow[x] = a == 255u ? solid_fg : blend(drow[x], fg, a);
       }
     }
   }
@@ -974,11 +1016,30 @@ static void draw_underline(Win *w, int kind, int x0, int x1, int y0, GhosttyColo
 
 typedef struct { uint32_t cp; GhosttyColorRgb fg, bg; bool bg_default; int style; GhosttyStyle st; int wide; } CellInfo;
 // Faint text is the color halfway to the background in linear light, as
-// Ghostty draws it at half opacity with linear blending.
-static double lin(uint8_t c) { double x = c / 255.0; return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4); }
-static uint8_t srgb(double x) { double y = x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1 / 2.4) - 0.055; return (uint8_t)lround(y * 255); }
+// Ghostty draws it at half opacity with linear blending (table-driven: 0 pow calls per frame).
+static float lin_lut[256];
+static uint8_t srgb_lut[4096];
+static bool faint_lut_ready;
+static void init_faint_lut(void) {
+  for (int i = 0; i < 256; i++) {
+    double x = i / 255.0;
+    lin_lut[i] = (float)(x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4));
+  }
+  for (int i = 0; i < 4096; i++) {
+    double x = i / 4095.0;
+    double y = x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+    srgb_lut[i] = (uint8_t)lround(y * 255.0);
+  }
+  faint_lut_ready = true;
+}
+static inline uint8_t faint_ch(uint8_t f, uint8_t b) {
+  int idx = (int)lroundf((lin_lut[f] + lin_lut[b]) * 2047.5f);
+  if (idx < 0) idx = 0; else if (idx > 4095) idx = 4095;
+  return srgb_lut[idx];
+}
 static GhosttyColorRgb faint(GhosttyColorRgb f, GhosttyColorRgb b) {
-  return (GhosttyColorRgb){ srgb((lin(f.r) + lin(b.r)) / 2), srgb((lin(f.g) + lin(b.g)) / 2), srgb((lin(f.b) + lin(b.b)) / 2) };
+  if (!faint_lut_ready) init_faint_lut();
+  return (GhosttyColorRgb){ faint_ch(f.r, b.r), faint_ch(f.g, b.g), faint_ch(f.b, b.b) };
 }
 static CellInfo *ci; static int ci_cap;
 
@@ -1218,7 +1279,7 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
 }
 
 // ---- buffers and frames ----
-static void render(Win *w);
+static bool render(Win *w);
 static bool is_opaque(void) { return cfg.opacity >= 0.999; }
 static bool dmabuf_ready(bool opaque) {
   if (!want_dmabuf || !dmabuf || drm_fd < 0) return false;
@@ -1236,12 +1297,13 @@ static void buf_free(Buf *b) {
   memset(b, 0, sizeof *b);
   b->dmabuf_fd = -1;
 }
-// A frame that found every buffer busy waits for one; a suspended window drops
-// buffers as soon as the compositor releases them so hidden panes pin 0 RAM.
+// A frame that found every buffer busy waits for one; a suspended window or
+// a buffer whose dimensions no longer match the window drops as soon as the
+// compositor releases it so hidden panes pin 0 RAM and resize never frees a busy buffer.
 static void buf_release(void *data, struct wl_buffer *wb) {
   (void)wb; Buf *b = data; b->busy = false;
   Win *w = b->owner;
-  if (w && w->suspended) {
+  if (w && (w->suspended || b->w != w->pw || b->h != w->ph)) {
     buf_free(b);
     return;
   }
@@ -1371,21 +1433,32 @@ static const struct wl_callback_listener frame_listener = { frame_done };
 
 static int font_px(int scale120) { return (int)lround(cfg.points * 96.0 / 72.0 * scale120 / 120.0); }
 
-// Size the canvas and grid for the window's logical size and scale. The
-// grid change goes to the terminal at once and to the hub as an s frame.
-static void layout(Win *w) {
-  w->font = font_for(font_px(w->scale120));
+// Size the canvas and grid for the window's logical size and scale. Returns
+// true only when geometry or font actually changed: a pure state configure
+// (ACTIVATED / SUSPENDED) keeps existing buffers and dirty state intact so
+// switching to an unchanged tab commits zero-copy with zero redraws.
+static bool layout(Win *w) {
+  Font *nf = font_for(font_px(w->scale120));
   int pw = (int)lround(w->lw * w->scale120 / 120.0), ph = (int)lround(w->lh * w->scale120 / 120.0);
-  if (pw < 1) pw = 1; if (ph < 1) ph = 1;
+  if (pw < 1) pw = 1;
+  if (ph < 1) ph = 1;
+  bool geom_changed = !w->geom_valid || pw != w->pw || ph != w->ph ||
+                      w->lw != w->geom_lw || w->lh != w->geom_lh ||
+                      w->scale120 != w->geom_scale120 || nf != w->font;
+  w->font = nf;
+  if (!geom_changed) return false;
   if (pw != w->pw || ph != w->ph) {
-    for (int i = 0; i < 3; i++) buf_free(&w->buf[i]);
+    // Only free non-busy buffers; busy mismatched buffers free in buf_release.
+    for (int i = 0; i < 3; i++) if (w->buf[i].wb && !w->buf[i].busy) buf_free(&w->buf[i]);
     w->pw = pw; w->ph = ph;
   }
+  w->geom_lw = w->lw; w->geom_lh = w->lh; w->geom_scale120 = w->scale120; w->geom_valid = true;
   int cols = (pw - 2 * pad_x(w)) / w->font->cw, rows = (ph - 2 * pad_y(w)) / w->font->ch;
-  if (cols < 1) cols = 1; if (rows < 1) rows = 1;
+  if (cols < 1) cols = 1;
+  if (rows < 1) rows = 1;
   w->full = true;
   for (int i = 0; i < 3; i++) {
-    if (w->buf[i].wb) {
+    if (w->buf[i].wb && w->buf[i].w == pw && w->buf[i].h == ph) {
       w->buf[i].full_stale = true;
       if (w->buf[i].stale_nrows != rows) {
         free(w->buf[i].stale_rows);
@@ -1415,12 +1488,13 @@ static void layout(Win *w) {
     send_frame(w, 's', s, (size_t)n);
   }
   say("slot %s: %dx%d logical, %dx%d px, scale %d/120, grid %dx%d\n", w->slot, w->lw, w->lh, pw, ph, w->scale120, cols, rows);
+  return true;
 }
 
-static void render(Win *w) {
-  if (!w->configured) return;
-  if (w->suspended && !w->prewarm) { w->want_frame = true; w->full = true; return; }
-  if (w->frame_cb) { w->want_frame = true; return; }
+static bool render(Win *w) {
+  if (!w->configured) return false;
+  if (w->suspended && !w->prewarm) { w->want_frame = true; return false; }
+  if (w->frame_cb) { w->want_frame = true; return false; }
   w->want_frame = false;
   double news_at = 0, t_start = now_us();
   pthread_mutex_lock(&w->mu);
@@ -1454,7 +1528,7 @@ static void render(Win *w) {
   uint8_t alpha = (uint8_t)lround(cfg.opacity * 255);
   GhosttyRenderStateColors col = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);
   bool any = false;
-  bool full = w->full;
+  bool full = w->full || w->suspend_attached || !w->has_committed;
   int cx = -1, cy = -1;
   GhosttyCursorStyle cur_style = GHOSTTY_CURSOR_STYLE_BLOCK;
   GhosttyColorRgb cur_color = { cfg.fg.r, cfg.fg.g, cfg.fg.b };
@@ -1480,8 +1554,10 @@ static void render(Win *w) {
     cy = show ? cur.viewport_y : -1;
     cur_style = cur.visual_style;
     cur_color = col.cursor_has_value ? col.cursor : cfg.has_cursor ? (GhosttyColorRgb){ cfg.cursor.r, cfg.cursor.g, cfg.cursor.b } : col.foreground;
-    // A cursor that only changed shape or colour (a mode switch) redraws its row too.
-    bool cur_new = cur_style != w->cur_style_drawn || memcmp(&cur_color, &w->cur_color_drawn, sizeof cur_color);
+    // A block cursor changes between solid and hollow on focus; bar/underline stay identical.
+    bool focus_vis_changed = show && cur_style == GHOSTTY_CURSOR_STYLE_BLOCK && w->focused != w->cur_focused_drawn;
+    // A cursor that only changed shape, colour or block-focus redraws its row only.
+    bool cur_new = cur_style != w->cur_style_drawn || memcmp(&cur_color, &w->cur_color_drawn, sizeof cur_color) || focus_vis_changed;
     if (dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE || full || cx != w->cur_x || cy != w->cur_y || cur_new) {
       ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &w->it);
       int y = 0;
@@ -1498,13 +1574,14 @@ static void render(Win *w) {
       GhosttyRenderStateDirty clean = GHOSTTY_RENDER_STATE_DIRTY_FALSE;
       ghostty_render_state_set(w->rs, GHOSTTY_RENDER_STATE_OPT_DIRTY, &clean);
     }
-    w->cur_x = cx; w->cur_y = cy; w->cur_style_drawn = cur_style; w->cur_color_drawn = cur_color;
+    w->cur_x = cx; w->cur_y = cy; w->cur_style_drawn = cur_style; w->cur_color_drawn = cur_color; w->cur_focused_drawn = w->focused;
   }
   w->full = false;
 
-  // Pick a free buffer, or allocate one on demand.
+  // Pick a free matching-size buffer, or allocate one on demand only when something changed.
   Buf *b = NULL;
-  for (int i = 0; i < 3; i++) if (!w->buf[i].busy && w->buf[i].wb) { b = &w->buf[i]; break; }
+  for (int i = 0; i < 3; i++)
+    if (!w->buf[i].busy && w->buf[i].wb && w->buf[i].w == w->pw && w->buf[i].h == w->ph) { b = &w->buf[i]; break; }
   if (!b && any) {
     for (int i = 0; i < 3; i++) if (!w->buf[i].wb) {
       double t_alloc = now_us();
@@ -1517,7 +1594,7 @@ static void render(Win *w) {
     if (held) pthread_mutex_unlock(&w->mu);
     nimg = 0;
     if (any) w->want_frame = true;
-    return;
+    return false;
   }
   bool need_paint = any || b->full_stale;
   if (!need_paint && b->stale_rows) {
@@ -1526,7 +1603,7 @@ static void render(Win *w) {
   if (!need_paint) {
     if (held) pthread_mutex_unlock(&w->mu);
     nimg = 0;
-    return;
+    return false;
   }
 
   void *map_data = NULL;
@@ -1535,7 +1612,7 @@ static void render(Win *w) {
   if (!dst) {
     if (held) pthread_mutex_unlock(&w->mu);
     nimg = 0;
-    return;
+    return false;
   }
 
   int lo = w->ph, hi = -1;
@@ -1604,6 +1681,7 @@ static void render(Win *w) {
     obs_lat_add(ms);
     w->key_at = 0;
   }
+  return true;
 }
 static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
   (void)t; Win *w = data;
@@ -1631,10 +1709,11 @@ static void drop_frame(Win *w) {
 // While a pane window shows, the most recently hidden ones keep their last
 // frame (T421), so a tab switched back to shows at once instead of its
 // background until it draws again: BRYGGA_PANES_KEEP_HIDDEN of them (default
-// 2, about one screen buffer each); older ones drop to the 1x1 pixel.
+// 16, enough for every tab + split/pair in a session); older ones drop to the
+// 1x1 pixel, and when no pane shows (e.g. switched to Chrome) ALL drop to 0 RAM.
 static int keep_hidden(void) {
   static int n = -1;
-  if (n < 0) { const char *e = getenv("BRYGGA_PANES_KEEP_HIDDEN"); n = e && *e ? atoi(e) : 2; if (n < 0) n = 0; }
+  if (n < 0) { const char *e = getenv("BRYGGA_PANES_KEEP_HIDDEN"); n = e && *e ? atoi(e) : 16; if (n < 0) n = 0; }
   return n;
 }
 static uint64_t kept_seq;
@@ -1657,21 +1736,79 @@ static void trim_kept(void) {
     drop_frame(oldest);
   }
 }
-static void xs_configure(void *data, struct xdg_surface *xs, uint32_t serial) {
-  Win *w = data;
-  xdg_surface_ack_configure(xs, serial);
-  w->configured = true;
-  layout(w);
-  if (w->suspended) {
-    // A window hidden before it ever drew draws once now, so its first
-    // showing has its content rather than nothing (the cold switch).
-    if (!w->has_committed && keep_hidden() > 0) { w->prewarm = true; render(w); w->prewarm = false; }
-    if (w->kept || w->suspend_attached) return;
-    if (w->has_committed && keep_hidden() > 0) keep_frame(w);
-    else drop_frame(w);
-    return;
+static void flush_wayland_batch(void) {
+  bool need_flush = false;
+  bool any_shown = false;
+  for (Win *o = wins; o; o = o->next) if (o->configured && !o->suspended) { any_shown = true; break; }
+  for (Win *w = wins; w; w = w->next) {
+    if (!w->pending_configure && !w->pending_layout && !w->pending_render) continue;
+    if (w->pending_configure || w->pending_layout) {
+      bool geom_changed = layout(w);
+      bool had_ack = w->pending_ack;
+      if (had_ack) {
+        xdg_surface_ack_configure(w->xsurf, w->pending_serial);
+        w->pending_ack = false;
+      }
+      w->pending_configure = false;
+      w->pending_layout = false;
+      bool exited_susp = w->suspended_exited;
+      w->suspended_exited = false;
+      w->pending_render = false;
+      if (w->suspended) {
+        bool want_keep = any_shown && keep_hidden() > 0 && !w->suspend_attached;
+        if (want_keep && (!w->has_committed || geom_changed)) {
+          if (!w->kept) keep_frame(w);
+          w->prewarm = true;
+          bool committed = render(w);
+          w->prewarm = false;
+          if (!committed && had_ack) { wl_surface_commit(w->surf); need_flush = true; }
+        } else if (!w->kept && !w->suspend_attached) {
+          if (w->has_committed && any_shown && keep_hidden() > 0) {
+            keep_frame(w);
+            if (had_ack) { wl_surface_commit(w->surf); need_flush = true; }
+          } else {
+            drop_frame(w);
+            // drop_frame already committed if it attached suspend_buf; else ack now.
+            if (had_ack && !w->suspend_attached) { wl_surface_commit(w->surf); need_flush = true; }
+          }
+        } else if (had_ack) {
+          // Already kept or suspend_attached: commit the configure ack (and updated viewport).
+          wl_surface_commit(w->surf);
+          need_flush = true;
+        }
+      } else {
+        // Never let a stale frame_cb deadlock a resize or resume configure barrier.
+        if (had_ack && (geom_changed || exited_susp) && w->frame_cb) {
+          wl_callback_destroy(w->frame_cb);
+          w->frame_cb = NULL;
+        }
+        bool committed = render(w);
+        if (!committed && had_ack) {
+          // Clean kept resume or no-op configure: reuse the compositor's existing buffer
+          // and commit the configure ack immediately (0 allocs, 0 pixels drawn).
+          wl_surface_commit(w->surf);
+          need_flush = true;
+          if (w->resumed_at > 0) {
+            say("slot %s: switch frame %.3f ms after resume (alloc 0.000, draw 0.000)\n", w->slot,
+                (now_us() - w->resumed_at) / 1000.0);
+            w->resumed_at = 0; w->alloc_ms = 0;
+          }
+        }
+      }
+    } else if (w->pending_render) {
+      w->pending_render = false;
+      if (!w->suspended) render(w);
+    }
   }
-  render(w);
+  if (kept_over || !any_shown) trim_kept();
+  if (need_flush) wl_display_flush(dpy);
+}
+static void xs_configure(void *data, struct xdg_surface *xs, uint32_t serial) {
+  (void)xs; Win *w = data;
+  w->configured = true;
+  w->pending_ack = true;
+  w->pending_serial = serial;
+  w->pending_configure = true;
 }
 static const struct xdg_surface_listener xs_listener = { xs_configure };
 static void top_configure(void *data, struct xdg_toplevel *t, int32_t width, int32_t height, struct wl_array *states) {
@@ -1686,12 +1823,13 @@ static void top_configure(void *data, struct xdg_toplevel *t, int32_t width, int
   if (susp != w->suspended) {
     w->suspended = susp;
     if (susp) {
-      w->full = true;
+      w->suspended_exited = false;
       if (w->frame_cb) { wl_callback_destroy(w->frame_cb); w->frame_cb = NULL; }
       for (int i = 0; i < 3; i++) if (w->buf[i].wb && !w->buf[i].busy) buf_free(&w->buf[i]);
       say("slot %s: suspended (releasing buffers)\n", w->slot);
     } else {
-      w->full = true;
+      w->suspended_exited = true;
+      if (w->suspend_attached || !w->has_committed) w->full = true;
       // Until it draws again the compositor shows its kept frame, else the
       // background: what the bench counts as a blank switch.
       say("slot %s: resumed %s\n", w->slot, w->kept ? "showing its kept frame" : (w->has_committed && !w->suspend_attached) ? "showing its last frame" : "blank");
@@ -1719,7 +1857,7 @@ static void frac_preferred(void *data, struct wp_fractional_scale_v1 *f, uint32_
   (void)f; Win *w = data;
   if ((int)scale == w->scale120) return;
   w->scale120 = (int)scale;
-  if (w->configured) { layout(w); render(w); }
+  if (w->configured) { w->pending_layout = true; w->pending_render = true; }
 }
 static const struct wp_fractional_scale_v1_listener frac_listener = { frac_preferred };
 static void surf_enter(void *d, struct wl_surface *s, struct wl_output *o) { (void)d; (void)s; (void)o; }
@@ -1729,7 +1867,7 @@ static void surf_scale(void *data, struct wl_surface *s, int32_t factor) {
   if (w->frac || factor * 120 == w->scale120) return;  // fractional scale wins
   w->scale120 = factor * 120;
   wl_surface_set_buffer_scale(w->surf, 1);
-  if (w->configured) { layout(w); render(w); }
+  if (w->configured) { w->pending_layout = true; w->pending_render = true; }
 }
 static void surf_transform(void *d, struct wl_surface *s, uint32_t t) { (void)d; (void)s; (void)t; }
 static const struct wl_surface_listener surf_listener = { surf_enter, surf_leave, surf_scale, surf_transform };
@@ -2006,13 +2144,22 @@ static void kb_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_
   (void)d; (void)k; (void)serial; (void)keys;
   Win *w = win_of(s); kbd_focus = w;
   say("keyboard enter %s\n", w ? w->slot : "?");
-  if (w) { w->focused = true; w->full = true; render(w); }
+  if (w) {
+    bool was = w->focused;
+    w->focused = true;
+    // Only a block cursor changes appearance on focus; render() updates its row alone.
+    if (!was && w->cur_style_drawn == GHOSTTY_CURSOR_STYLE_BLOCK) w->pending_render = true;
+  }
 }
 static void kb_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
   (void)d; (void)k; (void)serial;
   Win *w = win_of(s);
   say("keyboard leave %s\n", w ? w->slot : "?");
-  if (w) { w->focused = false; w->full = true; render(w); }
+  if (w) {
+    bool was = w->focused;
+    w->focused = false;
+    if (was && w->cur_style_drawn == GHOSTTY_CURSOR_STYLE_BLOCK) w->pending_render = true;
+  }
   if (kbd_focus == w) kbd_focus = NULL;
   arm_repeat(0, NULL);
 }
@@ -2623,7 +2770,10 @@ static int serve(const char *first_sock, const char *first_slot) {
       dmabuf_ready(is_opaque()) ? "dmabuf" : "shm");
   if (first_sock) open_win(first_sock, first_slot);
   for (;;) {
-    while (wl_display_prepare_read(dpy) != 0) wl_display_dispatch_pending(dpy);
+    while (wl_display_prepare_read(dpy) != 0) {
+      wl_display_dispatch_pending(dpy);
+      flush_wayland_batch();
+    }
     if (wl_display_flush(dpy) < 0 && errno != EAGAIN) { wl_display_cancel_read(dpy); break; }
     struct pollfd pf[4] = { { wl_display_get_fd(dpy), POLLIN, 0 }, { wake_fd, POLLIN, 0 }, { lfd, POLLIN, 0 }, { repeat_fd, POLLIN, 0 } };
     if (poll(pf, 4, sync_wait()) < 0) { wl_display_cancel_read(dpy); if (errno == EINTR) continue; break; }
@@ -2631,7 +2781,7 @@ static int serve(const char *first_sock, const char *first_slot) {
     else wl_display_cancel_read(dpy);
     if (pf[0].revents & (POLLERR | POLLHUP)) break;
     if (wl_display_dispatch_pending(dpy) < 0) break;
-    if (kept_over) trim_kept();
+    flush_wayland_batch();
     if (pf[1].revents & POLLIN) on_wake();
     sync_expire();
     if (lfd >= 0 && (pf[2].revents & POLLIN)) control_accept(&lfd);
