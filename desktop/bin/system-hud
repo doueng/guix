@@ -1,0 +1,152 @@
+#!/usr/bin/env snabb
+;; system-hud: the feed behind segel's System HUD (T462, Cmd+D) and its
+;; charge-cap toggle. segel starts the feed when the HUD opens; it pushes the
+;; readings until segel says the HUD closed, so nothing runs while it is hidden.
+;;
+;;   system-hud feed --gen N    push to segel's HUD opening N until it closes
+;;   system-hud show            print the data once (EDN), for a look or a test
+;;   system-hud cap 80|100|toggle   ask root-helper for the battery's charge limit
+;;
+;; Sources: obs.db's latest host row (read-only), the battery's sysfs, the
+;; free space of /, varv super sections (every 10 s) and stale --edn, what
+;; make status prints (on open, then every minute). desktop/lib/system_hud.clj
+;; shapes them; shape.md of T462 describes the boundary.
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.edn :as edn]
+         '[clojure.string :as str])
+(def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(def varv-src
+  (some-> (fs/path (fs/home) ".local/bin/varv") (#(when (fs/exists? %) (fs/real-path %)))
+          fs/parent fs/parent (fs/path "src") str))
+(classpath/add-classpath (str here "/desktop/lib" (some->> varv-src (str ":"))))
+(require '[system-hud :as hud] '[segel-ipc])
+
+(def home (System/getProperty "user.home"))
+(def obs-db (or (System/getenv "SYSTEM_HUD_OBS_DB")
+                (str (or (System/getenv "XDG_STATE_HOME") (str home "/.local/state")) "/obs/obs.db")))
+(def battery (or (System/getenv "SYSTEM_HUD_BATTERY") "/sys/class/power_supply/macsmc-battery"))
+(def requests (or (System/getenv "SYSTEM_HUD_REQUESTS") "/run/root-helper/requests"))
+(def bin-dir (or (System/getenv "SYSTEM_HUD_BIN_DIR") (str home "/.local/bin")))
+
+;; ------------------------------------------------------------ readings
+
+(defn- read-num [f]
+  (try (parse-long (str/trim (slurp f))) (catch Exception _ nil)))
+
+(defn- read-str [f]
+  (try (str/trim (slurp f)) (catch Exception _ nil)))
+
+(defn cap-asked
+  "The charge limit a request still waits for: a charge-limit-N file root-helper
+  has not taken yet."
+  []
+  (some->> (try (fs/list-dir requests) (catch Exception _ nil))
+           (keep #(second (re-matches #"charge-limit-(\d+)" (str (fs/file-name %)))))
+           first parse-long))
+
+(defn bat []
+  (when (fs/exists? battery)
+    (let [f #(str battery "/" %)]
+      {:power-uw (read-num (f "power_now"))
+       :capacity (read-num (f "capacity"))
+       :status (read-str (f "status"))
+       :end-threshold (read-num (f "charge_control_end_threshold"))
+       :time-to-empty-s (read-num (f "time_to_empty_now"))
+       :time-to-full-s (read-num (f "time_to_full_now"))
+       :cap-asked (cap-asked)})))
+
+(defn disks []
+  (vec (for [m ["/"]
+             :let [f (java.io.File. ^String m)
+                   total (try (.getTotalSpace f) (catch Exception _ 0))]
+             :when (pos? total)]
+         {:mount m :free-bytes (.getUsableSpace f) :total-bytes total})))
+
+;; obs.db: one read-only connection for the feed's life, the latest host row
+;; by its primary key, so a read is one index step however long the store.
+(def db (delay (when (and varv-src (fs/exists? obs-db))
+                 (try ((requiring-resolve 'varv.sqlite/open) obs-db {:read-only true})
+                      (catch Exception _ nil)))))
+
+(defn host []
+  (when-let [c @db]
+    (try (some-> ((requiring-resolve 'varv.sqlite/query) c "select * from host order by at desc limit 1")
+                 first
+                 (update-keys #(keyword (str/replace (name %) "_" "-"))))
+         (catch Exception _ nil))))
+
+(defn- run-edn [argv]
+  (try
+    (let [{:keys [exit out err]} (apply p/sh {:continue true :in ""} argv)]
+      (if (zero? exit)
+        (edn/read-string {:default (fn [_ v] v)} out)
+        {:error (str/trim (str (first (str/split-lines (str err out)))))}))
+    (catch Exception e {:error (ex-message e)})))
+
+(defn varv-sections []
+  (let [r (run-edn [(str bin-dir "/varv") "super" "sections"])]
+    (if (:error r) r (or (get-in r [:ok :sections]) {:error "no sections"}))))
+
+(defn stale-rows []
+  (let [r (run-edn [(str bin-dir "/stale") "--edn"])]
+    (if (:error r) r (:rows r))))
+
+(defn live [] {:now (System/currentTimeMillis) :host (host) :bat (bat) :disks (disks)})
+
+;; ------------------------------------------------------------ the feed
+
+(defn push!
+  "Push DATA to HUD opening GEN; true while it is open."
+  [gen data]
+  (= "true" (try (segel-ipc/ctl (list 'segel.main/hud-update! gen data))
+                  (catch Exception _ "false"))))
+
+(defn feed! [gen]
+  ;; The live sources first, at once; varv and make status in the background,
+  ;; each pushed as its section when it comes.
+  (let [slow (atom {:varv nil :stale nil})
+        due (atom {:varv 0 :stale 0})
+        open? (atom true)
+        refresh! (fn [k f every-ms]
+                   (let [now (System/currentTimeMillis)]
+                     (when (>= now (get @due k))
+                       (swap! due assoc k (+ now every-ms 3600000)) ; not again until it lands
+                       (future
+                         (let [v (f)]
+                           (swap! slow assoc k v)
+                           (swap! due assoc k (+ (System/currentTimeMillis) every-ms))
+                           (when @open? (reset! open? (push! gen (hud/hud-data (assoc (live) k v))))))))))]
+    (loop []
+      (refresh! :varv varv-sections 10000)
+      (refresh! :stale stale-rows 60000)
+      (when (and @open? (reset! open? (push! gen (hud/hud-data (merge (live) @slow)))))
+        (Thread/sleep 2000)
+        (recur))))
+  (shutdown-agents)
+  (System/exit 0))
+
+;; ------------------------------------------------------------ the cap
+
+(defn cap! [arg]
+  (let [now (read-num (str battery "/charge_control_end_threshold"))
+        want (case arg "toggle" (hud/next-cap now) "80" 80 "100" 100 nil)]
+    (cond
+      (nil? want) (do (println "usage: system-hud cap 80|100|toggle") (System/exit 2))
+      (not (fs/directory? requests))
+      (do (binding [*out* *err*] (println "system-hud: no" requests "- is the root-helper service running?"))
+          (System/exit 1))
+      :else
+      (do (doseq [f (fs/glob requests "charge-limit-*")] (fs/delete-if-exists f))
+          (spit (str requests "/charge-limit-" want) "")
+          (println "asked root-helper for a charge limit of" want "%")))))
+
+(let [[cmd & args] *command-line-args*]
+  (case cmd
+    "feed" (let [gen (some-> (second (drop-while #(not= "--gen" %) args)) parse-long)]
+             (if gen (feed! gen) (do (println "usage: system-hud feed --gen N") (System/exit 2))))
+    "show" (do (prn (hud/hud-data (assoc (live) :varv (varv-sections) :stale (stale-rows))))
+               (shutdown-agents))
+    "cap" (cap! (first args))
+    (do (println "usage: system-hud feed --gen N | show | cap 80|100|toggle") (System/exit 2))))

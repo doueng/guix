@@ -134,5 +134,36 @@
   (check "a reboot that fails disarms the token" (not (fs/exists? token)))
   (fs/delete-tree root))
 
+
+;; Charge limit (T462): a request writes the battery's end threshold and keeps
+;; it, a later pass puts it back after the kernel reset it (a boot), and a
+;; limit other than 80 or 100 is refused.
+(let [root (str (fs/create-temp-dir {:prefix "root-helper-charge-"}))
+      knob (str root "/sys/class/power_supply/macsmc-battery/charge_control_end_threshold")
+      kept (str root "/var/lib/root-helper/charge-limit")
+      request! #(put root (str "/run/root-helper/requests/charge-limit-" %) "")
+      knob-val #(str/trim (slurp knob))]
+  (put root "/sys/class/power_supply/macsmc-ac/online" "1\n")
+  (put root "/sys/class/power_supply/macsmc-battery/charge_control_end_threshold" "100\n")
+  (run! root)
+  (check "no request leaves the knob alone" (= "100" (knob-val)))
+  (request! 80)
+  (run! root)
+  (check "a charge-limit-80 request caps the battery at 80" (= "80" (knob-val)) (knob-val))
+  (check "the limit is kept" (= "80" (str/trim (slurp kept))))
+  (check "the request is consumed" (not (fs/exists? (str root "/run/root-helper/requests/charge-limit-80"))))
+  (spit knob "100\n")
+  (run! root)
+  (check "after the kernel resets it, a pass caps it again" (= "80" (knob-val)) (knob-val))
+  (request! 42)
+  (run! root)
+  (check "a limit other than 80 or 100 is refused" (and (= "80" (knob-val)) (= "80" (str/trim (slurp kept)))))
+  (request! 100)
+  (run! root)
+  (check "charge-limit-100 lifts the cap" (= "100" (knob-val)) (knob-val))
+  (check "the change is in the user's log"
+         (str/includes? (slurp (str root "/var/log/root-helper/system.log")) "charge limit 100 %"))
+  (fs/delete-tree root))
+
 (println (if (zero? @failures) "root-helper: all passed" (str "root-helper: " @failures " failed")))
 (System/exit (if (zero? @failures) 0 1))

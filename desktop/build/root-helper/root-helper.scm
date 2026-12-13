@@ -21,6 +21,11 @@
 ;;     (desktop/build/greeter/greetd-start.scm).  At most one reboot per
 ;;     --reboot-interval seconds, so a loop of requests cannot keep the
 ;;     machine rebooting.
+;;   - Cap the battery's charge (T462): an empty file REQUESTS/charge-limit-N,
+;;     N 80 or 100, from `system-hud cap` (segel's System HUD), writes N to
+;;     the battery's charge_control_end_threshold and keeps it in
+;;     /var/lib/root-helper/charge-limit, which each pass applies again when
+;;     the knob drifts from it (the kernel starts at 100 after a boot).
 ;;
 ;; guile root-helper.scm [--once] [--root DIR] [--user NAME or --uid N] [--interval S]
 ;;                       [--heavy-max BYTES] [--heavy-swap-max BYTES]
@@ -180,6 +185,48 @@ cannot plant a link there; the file is written beside it and renamed."
     (rename-file tmp dest)
     (say "dmabuf snapshot" (length sections) "sections")))
 
+;;; Charge limit
+
+(define charge-limits '(80 100))
+(define charge-limit-file (path "/var/lib/root-helper/charge-limit"))
+(define power-supply (path "/sys/class/power_supply"))
+
+(define (charge-knob)
+  "The first battery's charge_control_end_threshold, or #f without one."
+  (any (lambda (d)
+         (let ((f (string-append power-supply "/" d "/charge_control_end_threshold")))
+           (and (file-exists? f) f)))
+       (or (scandir power-supply (lambda (n) (not (member n '("." ".."))))) '())))
+
+(define (read-number f)
+  (let ((s (read-file f))) (and s (string->number (string-trim-both s)))))
+
+;; The limit the knob last refused, so a refusal is tried and logged once,
+;; not every pass; a new request tries again.
+(define charge-refused #f)
+
+(define (apply-charge-limit!)
+  "Write the kept limit to the knob when it differs (after a boot, or a
+request just taken)."
+  (let ((want (read-number charge-limit-file))
+        (knob (charge-knob)))
+    (when (and want knob (memv want charge-limits) (not (eqv? want charge-refused))
+               (not (eqv? want (read-number knob))))
+      (if (and (write-file knob (number->string want)) (eqv? want (read-number knob)))
+          (log-line! (string-append "charge limit " (number->string want) " %"))
+          (begin
+            (set! charge-refused want)
+            (log-line! (string-append "charge limit " (number->string want) " %: the knob refused it")))))))
+
+(define (charge-limit! n)
+  (if (memv n charge-limits)
+      (begin
+        (mkdir-p (dirname charge-limit-file))
+        (write-file charge-limit-file (number->string n))
+        (set! charge-refused #f)
+        (apply-charge-limit!))
+      (say "charge limit refused:" n)))
+
 ;;; Reboot
 
 (define (log-line! s)
@@ -246,6 +293,10 @@ over it, so nobody else's file or link is ever written through."
          (catch #t (lambda () (delete-file f)) (const #f))
          (catch #t reboot!
            (lambda (key . args) (say "reboot failed:" key args))))
+       (let ((m (string-match "^charge-limit-([0-9]+)$" name)))
+         (when (and m (eqv? user-uid (owner f)))
+           (catch #t (lambda () (charge-limit! (string->number (match:substring m 1))))
+             (lambda (key . args) (say "charge limit failed:" key args)))))
        (when (and (string=? name "dmabuf-snapshot") (eqv? user-uid (owner f)))
          (catch #t dmabuf-snapshot!
            (lambda (key . args) (say "dmabuf snapshot failed:" key args))))
@@ -313,7 +364,7 @@ over it, so nobody else's file or link is ever written through."
 (define (step!)
   (for-each (lambda (thunk)
               (catch #t thunk (lambda (key . args) (say "step failed:" key args))))
-            (list protect! serve-requests! sweep-leaves! copy-logs!)))
+            (list protect! serve-requests! apply-charge-limit! sweep-leaves! copy-logs!)))
 
 (if (member "--once" (command-line))
     (step!)

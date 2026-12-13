@@ -510,6 +510,19 @@
                                           (:direct-scanout p)
                                           (:blur-run p) (:blur-skipped p)))))})
 
+;; Cmd+D (T462): the System HUD, a glass panel of live watts, battery and its
+;; charge cap, RAM, zram and memory pressure, CPU, disk headroom, varv's
+;; Workers and threads on you, and what make status finds stale. segel runs
+;; desktop/bin/system-hud only while it shows; Cmd+D again or Esc closes it,
+;; C toggles the 80 % charge cap (through root-helper). Resolved, so a segel
+;; before the HUD skips it.
+(when (resolve 'segel.main/toggle-hud!)
+  (let [bin (str (System/getenv "HOME") "/.local/bin/system-hud")
+        hud {:title "System" :chord "SUPER+D" :feed [bin "feed"]
+             :on-key (fn [k] (when (= k "c") (defaults/spawn! bin "cap" "toggle")))}]
+    (swap! vm/keyreg keys/register-bind "SUPER+D"
+           {:label "System HUD" :on-press #((resolve 'segel.main/toggle-hud!) hud)})))
+
 ;; Cmd+Shift+I (T353): the Router popup with a screenshot. Drag a region or
 ;; click a window; Escape takes nothing. Cmd+/ a W and a S take the focused
 ;; window or the whole screen instead.
