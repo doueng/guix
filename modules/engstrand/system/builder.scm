@@ -55,10 +55,17 @@
 ;; land during a build.
 (define %prebuild-post-receive
   (program-file "prebuild-post-receive"
-                #~(execl #$(file-append bash-minimal "/bin/bash") "bash" "-c"
+                #~(begin
+                    ;; receive-pack sets GIT_DIR=. and friends for hooks;
+                    ;; the build's own git commands must not see them.
+                    (for-each (lambda (var)
+                                (let ((name (car (string-split var #\=))))
+                                  (when (string-prefix? "GIT_" name) (unsetenv name))))
+                              (environ))
+                    (execl #$(file-append bash-minimal "/bin/bash") "bash" "-c"
                          (string-append #$(file-append util-linux "/bin/setsid") " -f "
                                         #$%prebuild-command " ci >> " #$%prebuild-home
-                                        "/logs/ci.log 2>&1 < /dev/null"))))
+                                        "/logs/ci.log 2>&1 < /dev/null")))))
 
 (define %prebuild-activation
   (with-imported-modules '((guix build utils))

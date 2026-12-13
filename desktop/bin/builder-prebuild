@@ -51,8 +51,6 @@
                (p/shell {:extra-env {"GIT_SSH_COMMAND" ssh-cmd}}
                         "git" (str "--git-dir=" git-dir) "push" "--force" "--quiet"
                         (str "prebuild@" host ":guix.git") refspec))]
-    (println "prebuild" rev "on" host)
-    (push git-dir (str rev ":refs/heads/prebuild"))
     (doseq [[name path commit] (local-channels (slurp (str @repo "/channels.scm")))]
       (println "channel" name commit "from" path)
       (push (apply out {:dir path} (concat jj ["git" "root"])) (str commit ":refs/heads/channel-" name)))
@@ -60,6 +58,10 @@
             :let [src (str home "/projects/" name)]]
       (println "checkout" name (subs commit 0 12) "from" src)
       (push (str src "/.git") (str commit ":refs/heads/checkout-" name)))
+    ;; Last: guix.git's hook builds the prebuild ref at once, and its
+    ;; evaluation reads the channels and pins pushed above.
+    (println "prebuild" rev "on" host)
+    (push git-dir (str rev ":refs/heads/prebuild"))
     rev))
 
 (defn push-and-build
