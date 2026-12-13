@@ -21,11 +21,12 @@ CHECKS := $(BB) desktop/build/checks/affected.bb
 OBS := $(BB) desktop/bin/obs
 REV ?= @
 
-.PHONY: help lint perf test verify build switch system home status refresh queue pull gc prebuild builder
+.PHONY: help lint perf test verify build switch system home status refresh doctor queue pull gc prebuild builder
 
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
 	@echo 'refresh       run every refresh that is safe unattended, then list what needs you (reboot, re-login) and what is pending'
+	@echo 'doctor        one view of what needs care: stale components, Shepherd services, disk, core dumps, Worker workspaces, checks.edn drift, obs alerts, each with a fix; FIX=1 runs the safe ones'
 	@echo 'queue         who holds the heavy-job slot and who waits for it, other running jobs, guix builds, guix-builder and memory; WATCH=1 refreshes live'
 	@echo 'switch        build, check, and activate both system and Home only when changed (sudo only if system changed, asked once before the build; FORCE=1 always), link configs, then refresh'
 	@echo 'system        build and activate system only when changed (sudo, asked once before the build; writes ESP; FORCE=1 always), then refresh'
@@ -139,6 +140,9 @@ status:
 
 refresh:
 	@$(OBS) run make-refresh -- $(STALE) refresh
+
+doctor:
+	@$(OBS) run make-doctor -- $(BB) desktop/bin/doctor $(if $(FIX),--fix)
 
 queue:
 	@$(BB) $(HOME)/.local/bin/varv queue $(if $(WATCH),--watch)

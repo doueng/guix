@@ -59,6 +59,49 @@
   [cmd]
   (second (re-find #"^make ([A-Za-z0-9_-]+)" cmd)))
 
+(defn makefile-problems
+  "Where the Makefile's .PHONY, make help, AGENTS.md and checks.edn disagree
+  about targets (lint's makefile step; make doctor shows them too)."
+  []
+  (let [mk (slurp (str root "/Makefile"))
+        phony (-> (re-find #"(?s)\.PHONY:(.*?)(?<!\\)\n" mk) second
+                  (str/replace "\\" " ") str/trim (str/split #"\s+") set)
+        help (set (map second (re-seq #"@echo '([a-z0-9-]+) " mk)))
+        targets (make-targets)
+        agents (slurp (str root "/AGENTS.md"))
+        cmds (concat (map second (re-seq #"`(make [a-z0-9-]+)" agents))
+                     (mapcat #(concat (:checks %) (:slow %)) (rules)))]
+    (concat
+     (for [t (sort (disj phony "help")) :when (not (help t))]
+       (str "Makefile: .PHONY target " t " has no line in make help"))
+     (for [t (sort (remove phony (filter help targets)))]
+       (str "Makefile: " t " is in make help but not .PHONY"))
+     (for [t (sort (remove targets (into phony help)))]
+       (str "Makefile: " t " is in .PHONY or make help but has no rule"))
+     (for [cmd (distinct cmds)
+           :let [t (make-target-of cmd)]
+           :when (and t (not (targets t)))]
+       (str "`" cmd "` names a missing Makefile target")))))
+
+(defn rule-problems
+  "checks.edn globs that match none of FILES (tracked paths)."
+  [files]
+  (for [{:keys [name paths]} (rules)
+        glob paths
+        :when (not-any? (matcher glob) files)]
+    (str "checks.edn rule " name ": " glob " matches no tracked file")))
+
+(defn uncovered-code
+  "Code among FILES (scripts, libraries, tests and Scheme) that no checks.edn
+  rule covers, so make test never runs a check for a change to it."
+  [files]
+  (let [rs (rules)]
+    (->> files
+         (filter #(and (re-find #"^(modules|desktop/(bin|lib|build))/|^desktop/[^/]+\.scm$" %)
+                       (not (re-find #"\.(md|html|txt|png|svg|jpg)$" %))))
+         (remove #(seq (matching-rules rs %)))
+         sort)))
+
 (defn sha256
   "Hex SHA-256 of PARTS (strings or byte arrays)."
   [& parts]

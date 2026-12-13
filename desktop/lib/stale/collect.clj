@@ -204,6 +204,11 @@
   "[repo dir, Home dir] pairs desktop/stow-home links file by file."
   [["desktop/bin" ".local/bin"] ["desktop/pi/agent" ".pi/agent"]])
 
+(def config-targets
+  "Apps in desktop/configs that desktop/stow-home links somewhere other than
+  ~/.config/APP."
+  {"antigravity" ".gemini/config"})
+
 (defn links
   "Repo files desktop/stow-home would link that have no link in Home yet."
   [ctx]
@@ -212,7 +217,7 @@
         apps (for [d (when (fs/directory? configs) (fs/list-dir configs))
                    :let [app (str (fs/file-name d))]
                    :when (fs/directory? d)]
-               [(str "desktop/configs/" app) (str ".config/" app)])]
+               [(str "desktop/configs/" app) (get config-targets app (str ".config/" app))])]
     {:missing (vec (sort (for [[src dst] (concat stowed apps)
                                :let [dir (fs/path repo src)]
                                :when (fs/directory? dir)

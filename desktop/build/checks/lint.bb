@@ -38,32 +38,6 @@
         :when problem]
     (str f ": " problem)))
 
-(defn makefile-problems []
-  (let [mk (slurp (str c/root "/Makefile"))
-        phony (-> (re-find #"(?s)\.PHONY:(.*?)(?<!\\)\n" mk) second
-                  (str/replace "\\" " ") str/trim (str/split #"\s+") set)
-        help (set (map second (re-seq #"@echo '([a-z0-9-]+) " mk)))
-        targets (c/make-targets)
-        agents (slurp (str c/root "/AGENTS.md"))
-        cmds (concat (map second (re-seq #"`(make [a-z0-9-]+)" agents))
-                     (mapcat #(concat (:checks %) (:slow %)) (c/rules)))]
-    (concat
-     (for [t (sort (disj phony "help")) :when (not (help t))]
-       (str "Makefile: .PHONY target " t " has no line in make help"))
-     (for [t (sort (remove phony (filter help targets)))]
-       (str "Makefile: " t " is in make help but not .PHONY"))
-     (for [t (sort (remove targets (into phony help)))]
-       (str "Makefile: " t " is in .PHONY or make help but has no rule"))
-     (for [cmd (distinct cmds)
-           :let [t (c/make-target-of cmd)]
-           :when (and t (not (targets t)))]
-       (str "`" cmd "` names a missing Makefile target")))))
-
-(defn rule-problems []
-  (for [{:keys [name paths]} (c/rules)
-        glob paths
-        :when (not-any? (c/matcher glob) files)]
-    (str "checks.edn rule " name ": " glob " matches no tracked file")))
 
 (defn checkout-recipes
   "What loading the modules reads beyond this repo: checkouts.lock, whose pins
@@ -249,8 +223,8 @@
                        (filter (fn [f] (str/ends-with? f ".edn")) files))]
    ["parinfer" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/checks/parinfer.bb")]
                    (when-not (zero? exit) [(str/trim (str out err))]))]
-   ["makefile" makefile-problems]
-   ["checks.edn" rule-problems]])
+   ["makefile" c/makefile-problems]
+   ["checks.edn" #(c/rule-problems files)]])
 
 ;; Every step runs at once, but chrome's tests rebuild each extension's
 ;; tracked ext/, so it starts after the steps that read tracked files: they

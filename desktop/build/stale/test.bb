@@ -365,6 +365,8 @@
 (put! (str repo "/desktop/configs/sway/config") "")
 (put! (str repo "/desktop/configs/sway/README.md") "")
 (put! (str fake "/home/me/.config/sway/old") "")
+(put! (str repo "/desktop/configs/antigravity/AGENTS.md") "")
+(put! (str fake "/home/me/.gemini/config/AGENTS.md") "")
 (put! (str repo "/desktop/bin/view") "")
 (fs/set-last-modified-time (str repo "/desktop/bin/view") (java.nio.file.attribute.FileTime/fromMillis 1000500))
 (proc! 41 ["snabb" "/repo/desktop/bin/ext-reload" "serve"] 100 (str new-bb "/bin/snabb"))
@@ -437,6 +439,7 @@
     (contains? (collect/restartable root) "roder")]
    ["a repo config with no link in Home is linked by refresh; stow's README is not missed"
     (and (= ["desktop/configs/sway/config"] (filter #(str/includes? % "sway") (:missing (:links facts))))
+         (not-any? #(str/includes? % "antigravity") (:missing (:links facts)))
          (= [:stow] (get-in (crow "links") [:fix :run])))]
    ["a Ghostty window reads the default config and its --config-file; ghostty +actions are no window"
     (let [[g & more] (:ghostty facts)]

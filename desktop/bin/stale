@@ -37,7 +37,10 @@
    :user (or (System/getenv "USER") (System/getProperty "user.name"))
    :stamps (str (session/runtime-dir) "/stale")
    :tern-run (str (session/runtime-dir) "/tern")
-   :super-dir (str (or (System/getenv "XDG_DATA_HOME") (str (System/getenv "HOME") "/.local/share")) "/varv/super")
+   ;; varv's data dir, or bbh's while only that exists (varv.sysenv/app-dir).
+   :super-dir (let [data (or (System/getenv "XDG_DATA_HOME") (str (System/getenv "HOME") "/.local/share"))]
+                (str (if (and (not (fs/exists? (str data "/varv"))) (fs/exists? (str data "/bbh"))) (str data "/bbh") (str data "/varv"))
+                     "/super"))
    :herd (fn [scope & args]
            (let [{:keys [exit out]} (run (if (= scope :system) (into ["sudo" "-n" herd-bin] args) (into ["herd"] args)))]
              (when (zero? exit) out)))

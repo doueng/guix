@@ -1,0 +1,112 @@
+#!/usr/bin/env snabb
+;; doctor (T464): what needs care on this laptop, in one view, with a fix each.
+;; make doctor calls it; see desktop/lib/doctor.clj for what it reconciles.
+;;
+;;   doctor          the view: disk, core dumps, stale components, Shepherd
+;;                   services, workspaces, checks.edn drift, obs alerts
+;;   doctor --fix    run the fixes marked [auto] (stale refresh, jj-tidy
+;;                   --apply --yes --all), then show the view again
+;;   doctor --edn    the report as EDN, for the HUD and obs triage
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs])
+(def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(classpath/add-classpath (str here "/desktop/lib"))
+(load-file (str here "/desktop/build/checks/common.clj"))
+(require '[babashka.process :as p]
+         '[cheshire.core :as json]
+         '[clojure.edn :as edn]
+         '[clojure.pprint :as pprint]
+         '[clojure.string :as str]
+         '[checks.common :as checks]
+         '[doctor]
+         '[jj-tidy :as tidy]
+         '[obs.span :as span])
+
+(def snabb (or (some-> (fs/which "snabb") str) "snabb"))
+
+(defn- edn-of
+  "The EDN a sibling script prints for ARGS, or nil (with a warning) when it fails."
+  [script & args]
+  (let [{:keys [exit out err]} (apply p/sh {:continue true :in ""} snabb (str here "/desktop/bin/" script) args)]
+    (if (zero? exit)
+      (edn/read-string out)
+      (binding [*out* *err*] (println (str "doctor: " script " failed: " (str/trim (str err)))) nil))))
+
+(defn- core-file?
+  "Whether F is an ELF core file (e_type 4)."
+  [f]
+  (try (with-open [in (java.io.FileInputStream. (str f))]
+         (let [b (byte-array 18)]
+           (and (= 18 (.read in b))
+                (= [0x7f 0x45 0x4c 0x46] (map #(bit-and % 0xff) (take 4 b)))
+                (= 4 (bit-or (bit-and (aget b 16) 0xff) (bit-shift-left (bit-and (aget b 17) 0xff) 8))))))
+       (catch Exception _ false)))
+
+(defn- core-from [f]
+  (let [{:keys [out]} (p/sh {:continue true} "file" "-b" (str f))]
+    (second (re-find #"from '([^']*)'" (or out "")))))
+
+(def core-dir
+  "Where T458's core handler keeps the newest dumps; before it, core_pattern
+  `core` left them in the crashing process's directory."
+  "/var/lib/cores")
+
+(defn cores
+  "Core dumps: T458's core-dir, and where core_pattern `core` leaves them, the
+  crashing process's directory: home, ~/guix, each project, Worker workspaces
+  and /tmp."
+  []
+  (let [h (str (fs/home))
+        data (or (System/getenv "XDG_DATA_HOME") (str h "/.local/share"))
+        dirs (concat [h (str h "/guix") here "/tmp"]
+                     (fs/glob (str h "/projects") "*")
+                     (mapcat #(when (fs/directory? %) (fs/list-dir %))
+                             [(str data "/bbh/super/workspaces") (str data "/varv/super/workspaces")]))]
+    (->> dirs (filter fs/directory?) (map #(str (fs/canonicalize %))) distinct
+         (mapcat #(try (fs/glob % "core{,.[0-9]*}") (catch Exception _ nil)))
+         (concat (try (fs/glob core-dir "core*") (catch Exception _ nil)))
+         (filter #(and (fs/regular-file? %) (or (str/starts-with? (str %) core-dir) (core-file? %))))
+         (map #(str (fs/canonicalize %))) distinct
+         (mapv (fn [f] {:path f :bytes (fs/size f) :from (core-from f)})))))
+
+(defn alerts []
+  (let [f (str (span/state-dir) "/alerts.jsonl")]
+    (when (fs/exists? f)
+      (keep #(try (json/parse-string % true) (catch Exception _ nil)) (str/split-lines (slurp f))))))
+
+(defn facts []
+  (let [stale (future (:rows (edn-of "stale" "--edn")))
+        plans (future (edn-of "jj-tidy" "--all" "--edn"))
+        files (checks/tracked-files)
+        root (java.io.File. "/")]
+    {:disk {:path "/" :free (.getUsableSpace root) :total (.getTotalSpace root)}
+     :disk-alerts (try (requiring-resolve 'obs.alert/disk-alerts) (catch Exception _ nil))
+     :cores (cores)
+     :check-problems (concat (checks/makefile-problems) (checks/rule-problems files))
+     :uncovered (checks/uncovered-code files)
+     :alerts (alerts)
+     :alerts-since (str (.minus (java.time.Instant/now) (java.time.Duration/ofDays 1)))
+     :describe-action tidy/describe-action :describe-flag tidy/describe-flag
+     :stale-rows @stale :tidy @plans}))
+
+(def fix-argv
+  {:stale-refresh [snabb (str here "/desktop/bin/stale") "refresh"]
+   :jj-tidy [snabb (str here "/desktop/bin/jj-tidy") "--apply" "--yes" "--all"]})
+
+(defn view [] (doctor/report (facts)))
+
+(case (first *command-line-args*)
+  nil (println (doctor/render (view)))
+  "--edn" (pprint/pprint (view))
+  "--fix" (let [fixes (doctor/auto-fixes (view))]
+            (if (empty? fixes)
+              (println "doctor: nothing to fix unattended.")
+              (doseq [k fixes]
+                (println (str "doctor --fix: " (str/join " " (rest (fix-argv k)))))
+                (let [t0 (System/currentTimeMillis)
+                      {:keys [exit]} @(p/process (fix-argv k) {:inherit true})]
+                  (span/record! "doctor.fix" t0 (- (System/currentTimeMillis) t0)
+                                {:status (if (zero? exit) "ok" "error") :attrs {:fix (name k)}}))))
+            (println)
+            (println (doctor/render (view))))
+  (do (binding [*out* *err*] (println "usage: doctor [--fix|--edn]")) (System/exit 2)))
