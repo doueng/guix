@@ -76,33 +76,7 @@
       (is (= ["a"] (map :signature f1)))
       (is (empty? f2))
       (is (= "filed within the quiet period" (:why (first d2))))
-      (is (= ["a"] (map :signature f3)) "after 7 days it may file again")))
-  (testing "at most max-per-day messages a day; the rest wait for a digest"
-    (let [as (map #(anomaly (str "s" %) :high) (range 5))
-          {:keys [file digest state]} (t/gate as cfg {} noon)]
-      (is (= ["s0" "s1" "s2"] (map :signature file)))
-      (is (empty? digest))
-      (is (= ["s3" "s4"] (map :signature (:queue state))))
-      (let [{f :file d :digest s2 :state} (t/gate as cfg state (+ noon hour))]
-        (is (empty? f))
-        (is (empty? d) "the day's three are spent")
-        (is (= ["s3" "s4"] (map :signature (:queue s2))) "queued once, not again")
-        (let [{d :digest s3 :state} (t/gate [] cfg s2 (+ noon t/day-ms))]
-          (is (= ["s3" "s4"] (map :signature d)) "a day later they go out in one digest")
-          (is (empty? (:queue s3)))
-          (is (= 1 (count (filter #(> % noon) (:sent s3)))) "the digest is one message"))))))
-
-(deftest digest-mode-files-one-message-a-day-after-the-hour
-  (let [dcfg (assoc cfg :mode :digest)
-        early (- noon (* 5 hour))                       ; 07:00, before the digest hour
-        {f :file d :digest s :state} (t/gate [(anomaly "a" :high) (anomaly "b" :medium)] dcfg {} early)]
-    (is (and (empty? f) (empty? d)))
-    (is (= ["a" "b"] (map :signature (:queue s))))
-    (let [{d :digest s2 :state} (t/gate [] dcfg s noon)]
-      (is (= ["a" "b"] (map :signature d)))
-      (let [{d :digest s3 :state} (t/gate [(anomaly "c" :high)] dcfg s2 (+ noon hour))]
-        (is (empty? d) "one digest a day")
-        (is (= ["c"] (map :signature (:queue s3))))))))
+      (is (= ["a"] (map :signature f3)) "after 7 days it may file again"))))
 
 (deftest a-run-writes-evidence-and-files-into-varv-tagged-automatic
   (binding [span/*dir* (str (fs/create-temp-dir {:prefix "triage-test"}))]
@@ -134,7 +108,7 @@
           (is (= "varv say: invalid origin" (:error r2)))
           (is (= {:backoff "varv say: invalid origin"} r3))
           (is (= ["cpu:pipewire"] (:filed r4)))))
-      (testing "a partial failure: what was sent counts, what was not waits in the queue with its evidence"
+      (testing "a partial failure: what was sent counts, what was not is seen again after backoff"
         (let [f3 {:cpu-top [{:name "upowerd" :core-pct 40.0} {:name "polkitd" :core-pct 30.0}]}
               n (atom 0)
               r (t/run! f3 (assoc opts :now (+ noon (* 3 hour)) :file! (fn [_] (when (= 2 (swap! n inc)) "down"))))
@@ -142,16 +116,8 @@
           (is (= ["cpu:upowerd"] (:filed r)))
           (is (contains? (:filed st) "cpu:upowerd"))
           (is (not (contains? (:filed st) "cpu:polkitd")))
-          (is (= ["cpu:polkitd"] (:queued (t/run! f3 (assoc opts :now (+ noon (* 5 hour)) :file! (constantly nil)))))
-              "after the back-off the unsent one is seen again (queued: the day's 3 are spent); the sent one is quiet")))
-      (testing "a digest that fails to send stays queued with its evidence"
-        (let [st (t/read-state)
-              q [(assoc (anomaly "q1" :high) :evidence "/e/q1")]
-              _ (spit (t/state-file) (pr-str (assoc st :queue q :sent [] :digest-day nil :error-at nil)))
-              r (t/run! {} (assoc opts :now (+ noon t/day-ms) :file! (constantly "down")))]
-          (is (= "down" (:error r)))
-          (is (= ["q1"] (map :signature (:queue (t/read-state)))))
-          (is (= "/e/q1" (:evidence (first (:queue (t/read-state))))))))
+          (is (= ["cpu:polkitd"] (:filed (t/run! f3 (assoc opts :now (+ noon (* 5 hour)) :file! (constantly nil)))))
+              "after the back-off the unsent one files; the sent one is quiet")))
       (testing "a dry run says what it would file"
         (is (= ["cpu:wireplumber"] (:would-file (t/run! facts (assoc opts :now (+ noon (* 30 t/day-ms)) :dry-run true))))))
       (testing "mode :off does nothing"

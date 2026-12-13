@@ -4,10 +4,9 @@
 ;; person's messages take), tagged automatic. The Router starts an
 ;; investigation; its Worker asks the person to approve any fix.
 ;;
-;; Guards against noise and token spend, in gate: a severity threshold, one
-;; report per signature per quiet period, at most :max-per-day messages a day
-;; (the rest wait for the next digest), and a digest mode that files one message
-;; a day. ~/.config/obs/triage.edn overrides defaults; {:mode :off} stops it.
+;; Guards against noise and token spend, in gate: a severity threshold and one
+;; report per signature per quiet period. ~/.config/obs/triage.edn overrides
+;; defaults; {:mode :off} stops it.
 ;;
 ;; detect and gate are pure; run! does the I/O. obs alert (the obs-collector
 ;; loop, every five minutes) calls run! after its own checks.
@@ -20,11 +19,9 @@
             [obs.span :as span]))
 
 (def defaults
-  {:mode :immediate          ; :immediate, :digest (one message a day) or :off
+  {:mode :immediate          ; :immediate or :off
    :min-severity :medium     ; :low, :medium or :high
-   :max-per-day 3            ; messages to varv in any 24 hours
    :quiet-days 7             ; a signature files again only after this many days
-   :digest-hour 9            ; local hour from which the day's digest goes out
    :auto-fix false})         ; true lets the Router start a :change, not only an investigation
 
 (def severity-rank {:low 0 :medium 1 :high 2})
@@ -93,40 +90,19 @@
 
 ;;; The gate: pure.
 
-(defn- local-date [ms]
-  (str (.toLocalDate (.atZone (java.time.Instant/ofEpochMilli ms) (java.time.ZoneId/systemDefault)))))
-
-(defn- local-hour [ms]
-  (.getHour (.atZone (java.time.Instant/ofEpochMilli ms) (java.time.ZoneId/systemDefault))))
-
 (defn gate
-  "What to do with ANOMALIES at NOW under CFG and STATE ({:filed {sig ms}
-  :sent [ms] :queue [anomaly] :digest-day day}): {:file [anomaly] (each its
-  own message), :digest [anomaly] (one message), :dropped [{:signature :why}],
-  :state} where state is the new state, assuming every message is sent."
-  [anomalies {:keys [mode min-severity max-per-day quiet-days digest-hour]} state now]
-  (let [{:keys [filed sent queue digest-day]} state
-        sent (filterv #(> % (- now day-ms)) sent)
+  "What to do with ANOMALIES at NOW under CFG and STATE ({:filed {sig ms}}):
+  {:file [anomaly], :dropped [{:signature :why}], :state} where state is the
+  new state, assuming every message is sent."
+  [anomalies {:keys [min-severity quiet-days]} state now]
+  (let [{:keys [filed]} state
         quiet? #(when-let [at (get filed (:signature %))] (< (- now at) (* quiet-days day-ms)))
-        queued (set (map :signature queue))
         {keep true low false} (group-by #(>= (severity-rank (:severity %)) (severity-rank min-severity)) anomalies)
         {quiet true fresh false} (group-by (comp boolean quiet?) keep)
-        fresh (remove (comp queued :signature) fresh)
         dropped (concat (for [a low] {:signature (:signature a) :why (str (name (:severity a)) " is below " (name min-severity))})
-                        (for [a quiet] {:signature (:signature a) :why "filed within the quiet period"}))
-        room (max 0 (- max-per-day (count sent)))
-        [now-file later] (if (= mode :immediate) (split-at room fresh) [[] fresh])
-        queue (into (vec queue) later)
-        digest? (and (seq queue) (pos? (- room (count now-file)))
-                     (not= digest-day (local-date now)) (>= (local-hour now) digest-hour))
-        digest (if digest? queue [])
-        out (concat now-file digest)]
-    {:file (vec now-file) :digest (vec digest) :dropped (vec dropped)
-     :state (cond-> (assoc state
-                           :filed (reduce #(assoc %1 (:signature %2) now) (or filed {}) out)
-                           :sent (into sent (repeat (+ (count now-file) (if digest? 1 0)) now))
-                           :queue (if digest? [] queue))
-              digest? (assoc :digest-day (local-date now)))}))
+                        (for [a quiet] {:signature (:signature a) :why "filed within the quiet period"}))]
+    {:file (vec fresh) :dropped (vec dropped)
+     :state (assoc state :filed (reduce #(assoc %1 (:signature %2) now) (or filed {}) fresh))}))
 
 ;;; Words
 
@@ -136,14 +112,6 @@
   (str "auto-triage (" (name severity) ", " signature "): " title
        ". Evidence: " evidence ". Suggested fix: " fix
        ". auto-fix: " (if auto-fix "on" "off") " (investigate and ask the person to approve the fix)."))
-
-(defn digest-message
-  "One report for ITEMS [[anomaly evidence]]."
-  [items {:keys [auto-fix]}]
-  (str "auto-triage digest, " (count items) " anomal" (if (= 1 (count items)) "y" "ies")
-       " (auto-fix: " (if auto-fix "on" "off") "; investigate the worst and ask the person to approve fixes): "
-       (str/join " | " (for [[{:keys [signature severity title fix]} ev] items]
-                          (str (name severity) " " signature ": " title ". Evidence: " ev ". Suggested fix: " fix)))))
 
 ;;; I/O
 
@@ -211,8 +179,8 @@
   "Detect over FACTS, gate, write evidence and file into varv. OPTS: :now,
   :window (the obs window for evidence), :log-lines, :dry-run, and for tests
   :file! and :config (over the config file's).
-  Returns {:filed [signature] :digest [signature] :dropped :queued :recovered
-  :error}, :recovered being FACTS' services that ran again since they failed."
+  Returns {:filed [signature] :dropped :recovered :error}, :recovered being
+  FACTS' services that ran again since they failed."
   [facts {:keys [now window log-lines dry-run] send! :file! :or {send! file!} :as opts}]
   (let [cfg (merge (config) (:config opts))]
     (let [state (read-state)]
@@ -222,39 +190,24 @@
         (and (not dry-run) (:error-at state) (< (- now (:error-at state)) 3600000)) {:backoff (:error state)}
         :else
         (let [anomalies (detect facts)
-              {:keys [file digest dropped] new-state :state} (gate anomalies cfg state now)
-              ;; Evidence is written when an anomaly is first seen, also for
-              ;; one that waits for the digest, so it shows that moment.
+              {:keys [file dropped] new-state :state} (gate anomalies cfg state now)
               ev #(or (:evidence %) (if dry-run "(dry run)" (evidence! % window log-lines now)))
               singles (mapv #(assoc % :evidence (ev %)) file)
-              digests (mapv #(assoc % :evidence (ev %)) digest)
-              new-state (update new-state :queue #(mapv (fn [a] (assoc a :evidence (ev a))) %))
-              ;; [anomalies-it-covers text]: each single, then the digest.
-              msgs (concat (for [a singles] [[a] (message a (:evidence a) cfg)])
-                           (when (seq digests) [[digests (digest-message (map (juxt identity :evidence) digests) cfg)]]))
-              results (when-not dry-run (mapv (fn [[as text]] [as (send! text)]) msgs))
+              results (when-not dry-run (mapv (fn [a] [a (send! (message a (:evidence a) cfg))]) singles))
               errors (keep second results)
-              ;; An unsent single is detected again next run; an unsent digest
-              ;; goes back to the queue, since its anomalies may be over by then.
-              unsent (when (and (seq digests) (second (last results))) digests)
-              sent-ok (mapcat first (remove second results))
+              sent-ok (map first (remove second results))
               ok? (set (map :signature sent-ok))
               shown #(mapv :signature (if dry-run % (filter (comp ok? :signature) %)))]
           (when-not dry-run (prune-evidence! now))
           (cond
             dry-run nil
-            ;; What was sent counts as filed; what was not waits in the queue,
-            ;; with its evidence, for a later run.
+            ;; What was sent counts as filed; what was not is seen again after backoff.
             (seq errors) (write-state! (assoc state :error (first errors) :error-at now
-                                              :filed (reduce #(assoc %1 (:signature %2) now) (or (:filed state) {}) sent-ok)
-                                              :sent (into (vec (:sent state)) (repeat (count (remove second results)) now))
-                                              :queue (vec (distinct (concat (:queue new-state) unsent)))))
+                                              :filed (reduce #(assoc %1 (:signature %2) now) (or (:filed state) {}) sent-ok)))
             :else (write-state! (dissoc new-state :error :error-at)))
           (span/record! "obs.triage" now 0 {:status (if (seq errors) "error" "ok")
-                                             :attrs {:filed (count singles) :digest (count digests) :queued (count (:queue new-state))}})
+                                             :attrs {:filed (count singles)}})
           {:anomalies (mapv #(select-keys % [:signature :severity :title :fix]) anomalies)
            (if dry-run :would-file :filed) (shown singles)
-           (if dry-run :would-digest :digest) (shown digests)
-           :queued (mapv :signature (:queue new-state))
            :recovered (vec (sort (:recovered facts)))
            :dropped dropped :error (first errors)})))))
