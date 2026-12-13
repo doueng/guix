@@ -33,6 +33,34 @@
     (is (= "socratic-serve failed on 3 of the last 7 days (could not be started)" (:title (second as))))
     (is (= [:high :medium] (map :severity as)))))
 
+(deftest a-service-that-ran-again-since-its-failures-is-history
+  (let [log ["2026-12-13 09:00:00 Service socratic-serve could not be started."
+             "2026-12-13 16:38:29 Service view (PID 1) exited with 1."
+             "2026-12-13 16:38:41 Service view has been disabled."
+             "2026-12-13 16:38:30 Service loop (PID 2) exited with 1."
+             "2026-12-13 16:40:00 Configuration successfully loaded from '/tmp/hsr-1/shepherd.conf'."
+             "2026-12-13 18:38:23 Configuration successfully loaded from '/gnu/store/aaa-shepherd.conf'."
+             "2026-12-13 18:38:23 Service view has been started."
+             "2026-12-13 18:38:23 Service loop has been started."
+             "2026-12-13 18:38:25 Service loop (PID 3) exited with 1."
+             "2026-12-13 18:38:26 Service late (PID 4) exited with 1."
+             "2026-12-13 18:39:00 Service late has been started."
+             "2026-12-13 18:40:00 Service calm (PID 5) terminated with signal 15."]
+        rec (inc/recovered log "2026-12-13 18:30:00")]
+    (testing "recovered by the time the services had run"
+      (is (= #{"view" "socratic-serve" "late"} (inc/recovered log "2026-12-13 18:45:00"))
+          "view started again; socratic-serve is gone from a Home that restarted; loop fails after each start; a stop is no failure"))
+    (testing "a test's Shepherd config, outside the store, is not the Home restarting"
+      (is (= #{} rec)))
+    (testing "a start younger than the cut-off does not count yet"
+      (is (= #{"view" "socratic-serve"} (inc/recovered log "2026-12-13 18:38:30"))))
+    (let [crashes [{:service "view" :day today :crashes 7 :disabled 1 :how {"exit 1" 7}}
+                   {:service "loop" :day today :crashes 6 :disabled 0 :how {"exit 1" 6}}]
+          fails (for [d ["09" "11" "13"]] {:service "socratic-serve" :day (str "2026-12-" d) :failures 1})]
+      (is (= ["crash:loop"] (map :signature (t/detect {:crashes crashes :start-failures fails :today today
+                                                       :recovered #{"view" "socratic-serve"}})))
+          "only the loop still needs care"))))
+
 (defn anomaly [sig sev] {:signature sig :severity sev :title sig :fix "fix it"})
 (def cfg t/defaults)
 

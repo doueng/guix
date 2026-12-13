@@ -12,6 +12,11 @@
 
 (defn- gbs [bytes] (format "%.1f GB" (/ bytes 1.0 gb)))
 
+(defn- size
+  "BYTES in GB, or in MB below 1 GB so a 44 MB dump does not read 0.0 GB."
+  [bytes]
+  (if (< bytes gb) (format "%.0f MB" (/ bytes 1.0e6)) (gbs bytes)))
+
 (defn- item [level text & [fix]] (cond-> {:level level :text text} fix (assoc :fix fix)))
 
 (defn disk-items
@@ -39,7 +44,7 @@
   (if (empty? cores)
     [(item :ok "no core dumps")]
     (for [{:keys [path bytes from]} (sort-by (comp - :bytes) cores)]
-      (item :warn (str path " " (gbs bytes) (when from (str ", from " from)))
+      (item :warn (str path " " (size bytes) (when from (str ", from " from)))
             {:cmd (str (when (str/starts-with? path "/var/") "sudo ") "rm " path) :why "a core dump; keep it only to debug that crash"}))))
 
 (defn service-row?
@@ -93,11 +98,20 @@
                                             {:cmd "add a rule in desktop/build/checks/checks.edn"})))]
     (if (seq xs) (vec xs) [(item :ok "Makefile, AGENTS.md and checks.edn agree; every script has a rule")])))
 
+(defn- crashed-service
+  "The service of an obs crash alert's key, \"[:crash \\\"view\\\"]\" in alerts.jsonl."
+  [k]
+  (second (re-find #"^\[:crash \"([^\"]+)\"\]$" (str k))))
+
 (defn alert-items
   "The alerts obs sent (alerts.jsonl rows {:at :key :title :text}) at or after
-  SINCE (an ISO instant): the newest per key, with how often it fired."
-  [alerts since]
-  (let [recent (filter #(>= (compare (str (:at %)) since) 0) alerts)
+  SINCE (an ISO instant): the newest per key, with how often it fired. A crash
+  alert about a service in RECOVERED (obs triage's: it ran again since) is
+  history, so it is left out (T475)."
+  [alerts since & [recovered]]
+  (let [recent (filter #(and (>= (compare (str (:at %)) since) 0)
+                             (not (contains? (set recovered) (crashed-service (:key %)))))
+                       alerts)
         xs (for [[_ as] (group-by :key recent)
                  :let [{:keys [at title text]} (last (sort-by :at as))]]
              [at (item :warn (str title (when (> (count as) 1) (str " (" (count as) " times)")) ", last " (subs (str at) 0 (min 16 (count (str at)))) ": " text))])]
@@ -117,7 +131,7 @@
 (defn report
   "Sections [{:section :items}] from FACTS."
   [{:keys [disk disk-alerts cores stale-rows tidy describe-action describe-flag
-           check-problems uncovered alerts alerts-since anomalies]}]
+           check-problems uncovered alerts alerts-since anomalies recovered]}]
   (let [[components services] (stale-items stale-rows)]
     [{:section "disk" :items (vec (disk-items disk disk-alerts))}
      {:section "core dumps" :items (vec (core-items cores))}
@@ -126,7 +140,7 @@
      {:section "workspaces" :items (tidy-items tidy describe-action describe-flag)}
      {:section "checks" :items (check-items check-problems uncovered)}
      {:section "anomalies" :items (anomaly-items anomalies)}
-     {:section "obs alerts" :items (alert-items alerts alerts-since)}]))
+     {:section "obs alerts" :items (alert-items alerts alerts-since recovered)}]))
 
 (defn auto-fixes
   "The distinct auto fixes in REPORT (:stale-refresh, :jj-tidy), in the order doctor --fix runs them."

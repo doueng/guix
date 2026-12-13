@@ -36,6 +36,7 @@
                        "core dumps")]
     (is (= ["rm /b/core.12" "rm /a/core"] (map (comp :cmd :fix) items)) "biggest first")
     (is (str/includes? (:text (first items)) "from vela --help"))
+    (is (= "/a/core 44 MB" (:text (first (d/core-items [{:path "/a/core" :bytes 44040192}])))) "not 0.0 GB")
     (is (not-any? (comp :auto :fix) items))))
 
 (deftest stale-splits-services-from-components
@@ -79,6 +80,13 @@
     (is (str/starts-with? (first texts) "earlyoom killed 3, last 2026-12-13T01:00"))
     (is (str/includes? (second texts) "(2 times)"))
     (is (str/ends-with? (second texts) "failed b"))))
+
+(deftest a-crash-alert-about-a-service-that-ran-again-is-history
+  (let [as [{:at "2026-12-13T16:41:00Z" :key "[:crash \"view\"]" :title "view was disabled" :text "7 exits"}
+            {:at "2026-12-13T16:41:00Z" :key "[:crash \"loop\"]" :title "loop is crash-looping" :text "6 exits"}]
+        texts (map :text (section (d/report (assoc base :alerts as :recovered #{"view"})) "obs alerts"))]
+    (is (= 1 (count texts)))
+    (is (str/starts-with? (first texts) "loop is crash-looping"))))
 
 (deftest render-lists-only-what-needs-care
   (let [r (d/report (assoc base :cores [{:path "/a/core" :bytes gb}]

@@ -89,7 +89,7 @@
      :alerts (alerts)
      :alerts-since (str (.minus (java.time.Instant/now) (java.time.Duration/ofDays 1)))
      :describe-action tidy/describe-action :describe-flag tidy/describe-flag
-     :stale-rows @stale :tidy @plans :anomalies (:anomalies @triage)}))
+     :stale-rows @stale :tidy @plans :anomalies (:anomalies @triage) :recovered (set (:recovered @triage))}))
 
 (def fix-argv
   {:stale-refresh [snabb (str here "/desktop/bin/stale") "refresh"]

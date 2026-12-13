@@ -177,8 +177,8 @@
 
 (defn triage-facts
   "What obs.triage/detect reads, from the store DB and the Shepherd log LINES:
-  the last 30 minutes' CPU, the week's crashes and start failures, and the
-  disk check (obs.alert/disk-alerts, T458) when there is one."
+  the last 30 minutes' CPU, the week's crashes and start failures, the services
+  that ran again 10 minutes or more ago since their last failure, and the disk check (obs.alert/disk-alerts, T458) when there is one."
   [db now lines]
   (require 'obs.incidents)
   (let [local #(.format (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli %) (java.time.ZoneId/systemDefault))
@@ -189,6 +189,7 @@
     {:cpu-top ((store-fn "cpu-top") db (- now 1800000) {:n 40})
      :crashes ((resolve 'obs.incidents/crashes) lines week)
      :start-failures ((resolve 'obs.incidents/start-failures) lines week)
+     :recovered ((resolve 'obs.incidents/recovered) lines (local (- now 600000)))
      :today (subs (local now) 0 10)
      :disk-alerts (when (and disk-alerts disk-usage) (disk-alerts (disk-usage "/")))}))
 

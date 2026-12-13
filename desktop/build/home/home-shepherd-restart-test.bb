@@ -30,7 +30,13 @@
       (p/shell \"shepherd\" \"--silent\" \"--config\" " (pr-str conf) "))))
 "))
 (fs/set-posix-file-permissions first-login "rwx------")
-(def env {"XDG_RUNTIME_DIR" run-dir "HOME" home})
+;; Every XDG directory too: Shepherd logs to $XDG_STATE_HOME/shepherd, and the
+;; person's real log is what obs reads for crashes (T475: a run here wrote its
+;; Shepherds' lines, and a sandboxed Home's 28 exits, into it).
+(def state-dir (str home "/.local/state"))
+(def env {"XDG_RUNTIME_DIR" run-dir "HOME" home "XDG_STATE_HOME" state-dir
+          "XDG_CONFIG_HOME" (str home "/.config") "XDG_DATA_HOME" (str home "/.local/share")
+          "XDG_CACHE_HOME" (str home "/.cache")})
 
 ;; Output to a file: a Shepherd that daemonizes keeps the pipes it was given.
 (defn sh [& args]
@@ -57,7 +63,8 @@
       (check "the restart exits 0" (zero? (:exit r)))
       (check "the old Shepherd is gone and one new one answers" (and (= 1 (count after)) (empty? (filter before after))))
       (check "the new Shepherd runs the service again" (wait-for napper-running? 10000))
-      (check "the first-login flag is set again" (fs/exists? (str run-dir "/on-first-login-executed")))))
+      (check "the first-login flag is set again" (fs/exists? (str run-dir "/on-first-login-executed")))
+      (check "its Shepherds log inside the sandbox" (fs/exists? (str state-dir "/shepherd/shepherd.log")))))
   (finally
     (herd "stop" "root")
     (Thread/sleep 300)

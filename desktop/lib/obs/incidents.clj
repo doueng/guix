@@ -84,6 +84,35 @@
        (sort-by (juxt :day :service))
        vec))
 
+(defn recovered
+  "Services in Shepherd log LINES that recovered by local date-time BEFORE
+  (yyyy-MM-dd HH:mm:ss): after their last failure (an abnormal exit, a disable
+  or a start that failed), the service started again, or the Home Shepherd did
+  (a login or home-shepherd-restart; a config outside the store is a test's),
+  at or before BEFORE. A crash loop or a one-shot failing at every login fails
+  again after each start, so it never counts; one Home no longer has, such as a
+  service moved to the system Shepherd, does once the Home restarted (T475)."
+  [lines before]
+  (let [stop? #{"SIGTERM" "exit 0" "exit 143"}
+        by? #(<= (compare % before) 0)
+        {:keys [failed started home]}
+        (reduce (fn [acc line]
+                  (let [ts (re-find #"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d" line)
+                        e (parse-exit line)
+                        fail (re-find #"^\S+ \S+ Service (\S+) (?:could not be started|failed to start)\." line)
+                        start (re-find #"^\S+ \S+ Service (\S+) has been started\." line)]
+                    (cond
+                      (nil? ts) acc
+                      (and e (not (stop? (:how e)))) (assoc-in acc [:failed (:service e)] ts)
+                      fail (assoc-in acc [:failed (second fail)] ts)
+                      (and start (by? ts)) (assoc-in acc [:started (second start)] ts)
+                      (and (by? ts) (str/includes? line "Configuration successfully loaded from '/gnu/store/")) (assoc acc :home ts)
+                      :else acc)))
+                {} lines)]
+    (set (for [[svc at] failed
+               :when (some #(and % (pos? (compare % at))) [(get started svc) home])]
+           svc))))
+
 (defn crashes
   "Service exits and disables in Shepherd LOG at or after local date-time
   SINCE (yyyy-MM-dd HH:mm:ss), per service and day. SIGTERM, the normal stop,

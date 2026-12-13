@@ -55,9 +55,13 @@
   "From obs.incidents/crashes and start-failures rows of the last week, with
   TODAY (yyyy-MM-dd): a service Shepherd disabled today or that crashed 5 or
   more times today is high; one that crashed or failed to start on 3 or more
-  days of the week (failing at every login) is medium."
-  [crashes start-failures today]
-  (let [by-svc (group-by :service (concat crashes start-failures))]
+  days of the week (failing at every login) is medium. A service in RECOVERED
+  (obs.incidents/recovered) has run again since, so its failures are history
+  (T475)."
+  [crashes start-failures today & [recovered]]
+  (let [live? #(not (contains? (set recovered) (:service %)))
+        crashes (filter live? crashes)
+        by-svc (group-by :service (concat crashes (filter live? start-failures)))]
     (concat
      (for [{:keys [service day crashes disabled how]} crashes
            :when (and (= day today) (or (pos? disabled) (>= crashes 5)))]
@@ -82,8 +86,8 @@
 
 (defn detect
   "Every anomaly in FACTS, worst first."
-  [{:keys [cpu-top crashes start-failures today disk-alerts]}]
-  (->> (concat (cpu-anomalies cpu-top) (crash-anomalies crashes start-failures today) (disk-anomalies disk-alerts))
+  [{:keys [cpu-top crashes start-failures today recovered disk-alerts]}]
+  (->> (concat (cpu-anomalies cpu-top) (crash-anomalies crashes start-failures today recovered) (disk-anomalies disk-alerts))
        (sort-by (comp - severity-rank :severity))
        vec))
 
@@ -207,7 +211,8 @@
   "Detect over FACTS, gate, write evidence and file into varv. OPTS: :now,
   :window (the obs window for evidence), :log-lines, :dry-run, and for tests
   :file! and :config (over the config file's).
-  Returns {:filed [signature] :digest [signature] :dropped :queued :error}."
+  Returns {:filed [signature] :digest [signature] :dropped :queued :recovered
+  :error}, :recovered being FACTS' services that ran again since they failed."
   [facts {:keys [now window log-lines dry-run] send! :file! :or {send! file!} :as opts}]
   (let [cfg (merge (config) (:config opts))]
     (let [state (read-state)]
@@ -251,4 +256,5 @@
            (if dry-run :would-file :filed) (shown singles)
            (if dry-run :would-digest :digest) (shown digests)
            :queued (mapv :signature (:queue new-state))
+           :recovered (vec (sort (:recovered facts)))
            :dropped dropped :error (first errors)})))))
