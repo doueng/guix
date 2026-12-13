@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="How doctor, obs triage and a nightly builder run connect existing pieces into one loop (T464).">
+<meta name="varv-doc" content="T464">
+<title>The self-healing loop: make doctor, obs auto-triage, the green-train</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>The self-healing loop: make doctor, obs auto-triage, the green-train</h1>
+
+<p class="lede">One loop that notices what is wrong on the laptop, says what fixes it, files the bigger problems into varv with their evidence, and each night tries the next system on guix-builder so the morning brings one green change to review. It connects pieces that already exist instead of adding parallel ones.</p>
+
+<h2>The loop</h2>
+<pre>
+ obs collector (1/min) ──► obs alert (5 min) ──► desktop notification      (existing, T322)
+                                  │
+                                  └─► obs triage ──gate──► evidence file ──► varv say --from obs ──► Router ──► investigation Worker ──► ask: approve fix?
+                                                                                                                               (stage 2)
+ make doctor ◄── stale --edn · jj-tidy --all --edn · obs triage · alerts.jsonl · checks.common · disk · core dumps         (stage 1)
+      └─ FIX=1 ──► stale refresh, jj-tidy --apply
+
+ guix-builder nightly ──► green-train branch: pull + bumps ──► make build, make verify (greeter VM, Bombadil)
+      └─ all green ──► guix publish has it (warm cache) ──► one jj change + summary ──► varv say --from obs                (stage 3, design)
+</pre>
+
+<h2>Stage 1: make doctor (landed)</h2>
+<p><code>make doctor</code> prints one view, a line per section when it is fine, else each item with a suggested fix. <code>make doctor FIX=1</code> runs only the fixes marked <code>[auto]</code>, then shows the view again. <code>desktop/bin/doctor --edn</code> gives the same report as data.</p>
+<table>
+<tr><th>Section</th><th>Source (reused, not re-derived)</th><th>Auto fix</th></tr>
+<tr><td>disk</td><td>free space on /; thresholds from T458's <code>obs.alert/disk-alerts</code> once it lands (same 15 GB/15% and 5 GB/5% until then)</td><td>no (<code>make gc DRY=1</code>)</td></tr>
+<tr><td>core dumps</td><td>ELF core files where <code>core_pattern=core</code> drops them: home, ~/guix, each project, Worker workspaces, /tmp</td><td>never: one may be a bug report's evidence</td></tr>
+<tr><td>stale</td><td><code>stale --edn</code> (what <code>make status</code> shows)</td><td>the rows stale itself calls safe: <code>stale refresh</code></td></tr>
+<tr><td>services</td><td>the same rows for Shepherd services that are down, disabled or crash-looping</td><td>as stale says</td></tr>
+<tr><td>workspaces</td><td><code>jj-tidy --all --edn</code>: workspaces of finished, landed Worker threads (skal's jjws verdicts), leftover folders, conflicts</td><td><code>jj-tidy --apply --yes --all</code>, every step logged with its undo</td></tr>
+<tr><td>checks</td><td>Makefile, AGENTS.md and checks.edn agreement (moved from lint.bb into <code>checks/common.clj</code>, shared), plus code no rule covers</td><td>no</td></tr>
+<tr><td>anomalies</td><td><code>obs triage</code>'s detection (stage 2)</td><td>no; triage files them</td></tr>
+<tr><td>obs alerts</td><td><code>alerts.jsonl</code>, the last day, newest per key</td><td>no</td></tr>
+</table>
+<p>Building it surfaced and fixed two stale bugs: <code>make refresh</code>'s Router restart looked in <code>~/.local/share/varv/super</code> while varv still lives in <code>bbh</code>, and the links check flagged <code>antigravity/AGENTS.md</code>, which stow-home links into <code>~/.gemini/config</code>. On the first run doctor also found a 7.4 GB core dump of <code>vela --help</code> in ~/guix, which is gone now. Today it shows socratic-serve failing to start on 7 of the last 7 days, which neither stale nor obs alerts saw: a one-shot that fails stays stopped without an exit.</p>
+<p>For T462's HUD: read <code>doctor --edn</code> (or its counts) rather than gathering the same facts again. A full run takes about 20 s, mostly <code>jj-tidy --all</code>, so a HUD should cache it.</p>
+
+<h2>Stage 2: auto-triage from obs (landed in guix; varv part ready)</h2>
+<p><code>obs alert</code>, which the obs-collector loop already runs every five minutes, now also runs <code>obs.triage</code>. Detection reads only what obs has:</p>
+<table>
+<tr><th>Signature</th><th>Severity</th><th>When</th><th>Audit example</th></tr>
+<tr><td><code>cpu:LABEL</code></td><td>high</td><td>a daemon that should idle (wireplumber, pipewire, dbus-daemon, NetworkManager, portals …) at 25%+ of a core over 30 min</td><td>wireplumber stuck at 35%</td></tr>
+<tr><td><code>disabled:SVC</code>, <code>crash:SVC</code></td><td>high</td><td>Shepherd disabled it today, or it crashed 5+ times today</td><td>dbus SIGKILLed 12 times</td></tr>
+<tr><td><code>recurring:SVC</code></td><td>medium</td><td>it crashed or could not be started on 3+ days of the last 7</td><td>socratic-serve failing at every login</td></tr>
+<tr><td><code>disk:/</code></td><td>high</td><td>T458's critical disk alert, once it exists</td><td></td></tr>
+</table>
+<p><b>Guards against noise and token spend</b>, all in one pure <code>gate</code>: below <code>:min-severity</code> (medium) is dropped; a signature files once per <code>:quiet-days</code> (7); at most <code>:max-per-day</code> (3) messages in any 24 h, the rest wait in a queue that goes out as one digest; <code>:mode :digest</code> files one message a day after <code>:digest-hour</code> (9); <code>:mode :off</code> stops it. If varv refuses or is down, nothing counts as filed and it retries in an hour. Each report costs one Router turn plus one investigation Worker, so the cap bounds the spend at three investigations a day (T416 can lower <code>:max-per-day</code>).</p>
+<p><b>Evidence</b> is written when the anomaly is first seen, in <code>~/.local/state/obs/triage/</code>: the anomaly, the obs window of the last hour (host summary, CPU and memory tops), the process tree lines naming it, and the Shepherd log lines naming it. Files older than 30 days are deleted.</p>
+<p><b>Intake</b>: <code>varv say --from obs TEXT</code>, the same <code>:say!</code> command the popup and phone use, with a new origin <code>:obs</code>. In varv, automatic origins never parse a leading thread handle, so a report can never steer a Worker; it always reaches the Router as <code>[obs] auto-triage …</code>. A new Router rule says: steer an open thread on the same signature, else start one <code>:investigation</code> on guix; never a <code>:change</code> unless the report says <code>auto-fix: on</code> (set <code>:auto-fix true</code> to opt in). The Worker asks you to approve any fix.</p>
+<p>T453 owns obs's analysis: triage only adds <code>obs.incidents/start-failures</code> beside its <code>crashes</code>, and reads the store through its functions.</p>
+
+<h2>Stage 3: nightly green-train on guix-builder (design)</h2>
+<p>Not built yet, by the person's decision (T464, 2026-12-13): stages 1 and 2 land first, and the train is built once T463's builder CI (builder-prebuild ci, the post-receive hook, the builder-ci timer; committed but not landed) lands, as one more job of that design rather than a parallel one. What exists: the builder's mcron runs <code>builder-prebuild nightly</code>, which builds the pushed <code>prebuild</code> revision with <code>guix time-machine</code>, and <code>guix publish</code> serves its outputs as substitutes.</p>
+<ol>
+<li><b>Branch.</b> Each night, on the builder, start from the last pushed <code>prebuild</code> revision on a <code>green-train</code> branch, run <code>guix pull</code> against <code>channels.scm</code>'s channels to write new channel commits, and run <code>desktop/bin/updates</code> to try package bumps (it already leaves multi-origin packages to hand bumps, T450). With T463's pinned sibling checkouts, the first-party tools bump the same way.</li>
+<li><b>Test.</b> <code>make build</code> (system and Home), then <code>make verify ALL=1</code>, which already includes the 15-minute greeter QEMU VM test (<code>desktop/build/greeter/vm-test.bb</code>, already a builder job) and Bombadil fuzzing. Laptop-only checks (test-display, roder) are skipped there and listed as such in the summary.</li>
+<li><b>Green.</b> Only when every step passes: the outputs are already in the builder's store, so <code>guix publish</code> serves them and a morning <code>make switch</code> downloads instead of building. Nothing is pushed to master.</li>
+<li><b>Hand-off.</b> The builder writes <code>green-train.edn</code> (rev, channel diff, bumped packages, each check with its time and result). The laptop's builder-alert timer (<code>builder-prebuild alert --notify</code>, which already reads the builder's prebuild status) fetches it once a morning, creates one jj change on top of master with that summary as its description, and files <code>varv say --from obs "green-train ready: …"</code>. You review and land it; a red night files nothing but appears in <code>make doctor</code>'s obs alerts like today's prebuild failure.</li>
+</ol>
+<p>The one new cost is builder time: about an hour each night on the existing server, no new machine.</p>
+
+<h2>What to run</h2>
+<ul>
+<li><code>make doctor</code>: the view. <code>make doctor FIX=1</code>: the safe fixes.</li>
+<li><code>obs triage</code>: what triage sees now and would file (a dry run); <code>obs triage --state</code>: what it filed and its config.</li>
+<li>Quieter: <code>echo '{:mode :digest}' &gt; ~/.config/obs/triage.edn</code>; off: <code>{:mode :off}</code>; let Workers change the system: <code>{:auto-fix true}</code>.</li>
+<li>Reports reach varv once the varv change lands and the controller runs it (it restarts itself once idle). Until then, varv refuses origin <code>:obs</code> and triage retries hourly without filing.</li>
+</ul>
+
+</main></body></html>
