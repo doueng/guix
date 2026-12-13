@@ -98,8 +98,6 @@
             0 (range y0 y1))))
 
 (defn near [[r g b]] (fn [r' g' b'] (and (<= (abs (- r r')) 16) (<= (abs (- g g')) 16) (<= (abs (- b b')) 16))))
-;; Grey, or as near it as the card's paper is (#eeede9).
-(defn grey? [r g b] (<= (- (max r g b) (min r g b)) 16))
 
 (def keymap {\space "spc" \- "minus" \. "dot" \/ "slash"})
 (defn type! [s] (doseq [c s] (monitor (str "sendkey " (cond (keymap c) (keymap c) (Character/isUpperCase c) (str "shift-" (str/lower-case c)) :else c)))))
@@ -116,15 +114,17 @@
   (log "greetd.log:" (sh-vm "tail -20 /var/log/greetd.log"))
   (log "procs:" (sh-vm "ps -eo user,pid,etimes,args | grep -E 'greetd|segel|tuigreet' | grep -v grep"))
   (log "boot to ready: uptime" (sh-vm "cat /proc/uptime") "stat greeter.log" (sh-vm "stat -c %Y /var/lib/segel-greeter/greeter.log; date +%s"))
-  ;; The card's look (design B): the screen is the black-and-white still, the
-  ;; card in the lower left corner; its password well is near #fbfaf6.
-  (let [[w h :as ppm] (pixels (shot "01-card"))]
-    (check "the card stands in the lower left corner"
-           (and ppm (> (count-px ppm [0 (quot h 2) (quot w 2) h] (near [251 250 246])) 4000)
-                ;; Not the Brygga card in the upper middle (40,000 there at 2560x1600).
-                (< (count-px ppm [(quot w 3) (quot h 4) (* 2 (quot w 3)) (quot h 2)] (near [251 250 246])) 5000)))
-    (check "the screen is black and white"
-           (and ppm (> (count-px ppm [0 0 w h] grey?) (* 0.99 w h)))))
+  ;; The look (Liquid Glass, the design tokens): the glass panel in the
+  ;; centre, its avatar and focused field in the :accent #cba6f7, none in the
+  ;; lower left where design B's card was; the desktop's wallpaper behind,
+  ;; not segel's plain #11111b.
+  (let [[w h :as ppm] (pixels (shot "01-card"))
+        accent (near [203 166 247])]
+    (check "the glass panel stands in the centre"
+           (and ppm (> (count-px ppm [(quot w 3) (quot h 4) (* 2 (quot w 3)) (* 3 (quot h 4))] accent) 2000)
+                (< (count-px ppm [0 (* 3 (quot h 4)) (quot w 4) h] accent) 200)))
+    (check "the wallpaper shows"
+           (and ppm (< (count-px ppm [0 0 w h] (near [17 17 27])) (* 0.5 w h)))))
   ;; 3. wrong password
   (type! "wrong") (key! "ret") (Thread/sleep 15000)
   (shot "02-wrong")

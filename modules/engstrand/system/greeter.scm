@@ -1,7 +1,7 @@
-;; The login screen (T370): greetd on vt7 running segel's greeter mode, an
-;; ivory calling card over a still from Kind Hearts and Coronets (design B;
-;; design A, the Brygga card, is in docs/login-redesign.html), in place of
-;; SDDM and its Xorg server.
+;; The login screen (T370): greetd on vt7 running segel's greeter mode, in
+;; place of SDDM and its Xorg server.  It looks like the desktop: the
+;; desktop's wallpaper, a Liquid Glass panel and pills drawn from the design
+;; tokens (desktop/configs/design/tokens.edn, T447) in JetBrains Mono.
 ;;
 ;; This is greetd without Guix's greetd-service-type, which also puts
 ;; pam_mount on greetd's and login's PAM stacks to mount a fresh tmpfs on
@@ -33,7 +33,6 @@
   #:use-module (gnu services shepherd)
   #:use-module (gnu system pam)
   #:use-module (gnu system shadow)
-  #:use-module (guix download)
   #:use-module (guix gexp)
   #:use-module (guix packages)
   #:use-module (guix records)
@@ -41,46 +40,29 @@
             segel-greeter-configuration
             %segel-greeter-service))
 
-;; EB Garamond (SIL OFL 1.1), the card's face: a Garamond, as an Edwardian
-;; calling card was engraved; SemiBold is its bold.
-(define (eb-garamond weight hash)
-  (origin
-    (method url-fetch)
-    (uri (string-append "https://raw.githubusercontent.com/octaviopardo/EBGaramond12/"
-                        "106a4a6d377987459ae5e68673a4570f13b957fb/fonts/ttf/EBGaramond-"
-                        weight ".ttf"))
-    (file-name (string-append "EBGaramond-" weight ".ttf"))
-    (sha256 (base32 hash))))
+;; The desktop's face, as segel's cards use it.
+(define (jetbrains-mono weight)
+  (file-append font-jetbrains-mono "/share/fonts/truetype/JetBrainsMono-" weight ".ttf"))
 
-(define %garamond-regular (eb-garamond "Regular" "1f15c4809q1xqljqrx8ba3nkb3ialcv18j4k2rvb8c61sc3dqa10"))
-(define %garamond-bold (eb-garamond "SemiBold" "0b6zxwy65khp77jxkpgj0k57jysszm59d8x1namp4fcq0ahjgy7b"))
-
-;; The wallpaper: a still from Kind Hearts and Coronets (Ealing, 1949), a man
-;; before the D'Ascoynes' castle, saved from FilmBooster.at's gallery for the
-;; film (filmbooster.at, 161438560_e796d7.jpg).  It is likely copyrighted, so
-;; it lives in the ignored local/greeter/, never in the (public) repo; without
-;; it, as in a fresh clone, the greeter draws on segel's plain background.  At
-;; 663x504 it is a quarter of the panel's 2560x1600, so it is made at build
-;; time, once: grey, enlarged with an EWA Robidoux filter (the least ringing
-;; of those tried), sharpened, a fixed fine grain so the softness reads as
-;; film, cropped to 16:10 from the bottom (the lost band is canopy; the lawn
-;; the card stands on is kept) and written as a baseline one-channel JPEG,
-;; which segel decodes once at the panel's size, about as fast as the old
-;; three-channel one.
-(define %still (string-append %repo-dir "/local/greeter/kind-hearts-and-coronets.jpg"))
-
+;; The wallpaper: the desktop's own (desktop/configs/segel/wallpaper.jpg,
+;; tracked, so every checkout builds it), copied into the store, since the
+;; greeter user cannot read a home directory.  It is scaled once at build
+;; time to cover the panel's 2560x1600, centred, as segel draws it on the
+;; desktop, and written as a baseline JPEG, so segel decodes it once at the
+;; panel's size.  The greeter's glass blurs it live, as the panes do.
 (define %wallpaper
-  (and (file-exists? %still)
-       (computed-file
-        "greeter-wallpaper.jpg"
-        #~(unless (zero? (system* #$(file-append imagemagick "/bin/convert")
-                                  #$(local-file %still "kind-hearts-and-coronets.jpg")
-                                  "-colorspace" "Gray" "-filter" "Robidoux" "-distort" "Resize" "2560x"
-                                  "-unsharp" "0x2+0.7+0.02" "-seed" "1949" "-attenuate" "0.25" "+noise" "Gaussian"
-                                  "-gravity" "south" "-extent" "2560x1600"
-                                  "-strip" "-interlace" "none" "-quality" "90"
-                                  (string-append "jpeg:" #$output)))
-            (error "convert failed")))))
+  (computed-file
+   "greeter-wallpaper.jpg"
+   #~(unless (zero? (system* #$(file-append imagemagick "/bin/convert")
+                             #$(package-asset "desktop/configs/segel/wallpaper.jpg")
+                             "-filter" "Lanczos" "-resize" "2560x1600^"
+                             "-gravity" "center" "-extent" "2560x1600"
+                             "-strip" "-interlace" "none" "-quality" "90"
+                             (string-append "jpeg:" #$output)))
+       (error "convert failed"))))
+
+;; The desktop's design tokens, which segel's greeter draws with.
+(define %tokens (package-asset "desktop/configs/design/tokens.edn"))
 
 (define %state-dir "/var/lib/segel-greeter")
 (define %sessions-dir "/run/current-system/profile/share/wayland-sessions")
@@ -121,19 +103,20 @@
    (if (segel-greeter-wallpaper config) " :wallpaper \"" " :wallpaper nil")
    (or (segel-greeter-wallpaper config) "")
    (if (segel-greeter-wallpaper config) "\"\n" "\n")
+   " :tokens \"" %tokens "\"\n"
    " :battery \"/sys/class/power_supply/macsmc-battery\"\n"
    " :wifi-command \"" network-manager "/bin/nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi\"\n"
    " :poweroff [\"" elogind "/bin/loginctl\" \"poweroff\"]\n"
    " :reboot [\"" elogind "/bin/loginctl\" \"reboot\"]}\n"))
 
 (define (greeter-launcher config)
-  ;; desktop/build/greeter/segel-greeter.scm with the card's fonts and cursor;
+  ;; desktop/build/greeter/segel-greeter.scm with the desktop's font and cursor;
   ;; it falls back to tuigreet when segel cannot show the card.
   (program-file
    "segel-greeter"
    #~(begin
-       (setenv "SEGEL_FONT" #$%garamond-regular)
-       (setenv "SEGEL_FONT_BOLD" #$%garamond-bold)
+       (setenv "SEGEL_FONT" #$(jetbrains-mono "Regular"))
+       (setenv "SEGEL_FONT_BOLD" #$(jetbrains-mono "Bold"))
        (setenv "XCURSOR_PATH" "/run/current-system/profile/share/icons")
        (setenv "XCURSOR_THEME" "Adwaita")
        ;; Mesa's shader cache; the greeter's home is /var/empty.

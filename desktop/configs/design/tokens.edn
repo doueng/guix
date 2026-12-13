@@ -9,10 +9,11 @@
 ;;                files that desktop/build/design/gen.bb writes from this one
 ;;                (committed; make lint fails when they are stale)
 ;;   Tern         tern.mod.varv's faces (the varv panes), from gen.bb's EDN copy
+;;   the login screen  segel --greeter, a store copy of this file
+;;                (modules/engstrand/system/greeter.scm; make system applies it)
 ;;
 ;; Change a value here, run `snabb desktop/build/design/gen.bb`, then see
-;; docs/design-tokens.html for what to refresh. The login card (T370) keeps
-;; its own palette, :login, on purpose.
+;; docs/design-tokens.html for what to refresh.
 {:color {:bg "#1e1e2e"         ; pane and card base, under a glass alpha
          :bg-deep "#11111b"    ; behind the wallpaper; text on an accent fill
          :raised "#313244"     ; query fields, selection background
@@ -57,6 +58,4 @@
  :border {:card 1 :focus 2}
  ;; Window and pane resizes glide over :resize-ms, easing out; overlays
  ;; still appear at once. :reduce true turns every animation off.
- :motion {:resize-ms 150 :ease :out :reduce false}
- ;; The login card (T370): a deliberate exception, paper and ink.
- :login {:ink "#1b1b1a" :paper "#eeede9" :rule "#8c8b87" :claret "#7b1d2a"}}
+ :motion {:resize-ms 150 :ease :out :reduce false}}

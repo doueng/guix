@@ -22,7 +22,7 @@
    ;; Hidden display: the built package's session runs segel --nested, Chrome opens from the launcher.
    :slow ["snabb desktop/build/segel/session-test.bb --e2e"]}
   {:name "greeter"
-   ;; greetd's greeter: segel's Brygga card, tuigreet whenever segel cannot show it (T370).
+   ;; greetd's greeter: segel's Liquid Glass panel, tuigreet whenever segel cannot show it (T370).
    :paths ["desktop/build/greeter/**" "modules/engstrand/system/greeter.scm"]
    ;; greetd-start: the one-shot auto-login token after a remote reboot (T444).
    :checks ["snabb desktop/build/greeter/launcher-test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]
