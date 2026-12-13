@@ -2,25 +2,15 @@
 ;; make switch (T288): evaluate the system once from a snapshot, check it, and
 ;; activate it only when it differs from the running one.
 ;;
-;; The snapshot is a copy of this repo and of the sibling checkouts the
-;; modules build from (checkout-dir in modules/engstrand/packages), so the
-;; system guix system build checks is the one sudo guix system reconfigure
-;; activates, even when a Worker lands a change or a checkout is edited
-;; mid-switch. Without it, the two evaluations could differ: on 2 Dec the
-;; reconfigure built a second snabb (47 s) and activated a system nobody
-;; had checked.
-;;
-;; A sibling checkout goes into the snapshot as committed, not as its working
-;; copy: a checkout's working copy holds whatever some task is in the middle
-;; of, and on 3 Dec an unrelated make home built bb from snabb's unfinished
-;; JIT, which panicked in every varv process (varv-super crash-looped). The
-;; committed revision is the working-copy commit when it has a description,
-;; else its parent; ignored files are kept as they are. This repo itself
-;; keeps its working copy, since make home is how its edits are tried.
-;; A checkout that only lags its trunk (an empty, undescribed working-copy
-;; change on a commit main has moved past, as after a Worker lands there from
-;; a workspace of its own) builds main: on 10 Dec the system got a segel
-;; without the work landed on main two hours before (T415).
+;; The snapshot is a copy of this repo, so the system guix system build
+;; checks is the one sudo guix system reconfigure activates, even when a
+;; Worker lands a change mid-switch. Without it, the two evaluations could
+;; differ: on 2 Dec the reconfigure built a second snabb (47 s) and activated
+;; a system nobody had checked. The sibling checkouts the modules build from
+;; need no snapshot: checkouts.lock pins each to a commit and tree hash,
+;; and the evaluation reads them from the store (T463). The pins step says
+;; which lag their line (desktop/bin/checkouts bump moves them), and a
+;; checkout-dir VAR such as SEGEL_DIR builds a live checkout instead.
 ;;
 ;; The build saves provenance as reconfigure does; without it the two systems
 ;; differ in their provenance item, so reconfigure built a system of its own
@@ -119,18 +109,16 @@
   "Never read by the evaluation: VCS state, build outputs and caches."
   #{".jj" ".git" ".zig-cache" "zig-out" "node_modules" "target" ".cpcache" "__pycache__"})
 
-(defn checkouts
-  "[[VAR name] ...] of each (checkout-dir \"VAR\" \"name\") in MODULES-DIR."
-  [modules-dir]
-  (->> (fs/glob modules-dir "**.scm")
-       (mapcat #(re-seq #"\(checkout-dir\s+\"([A-Z_]+)\"\s+\"([^\"]+)\"\)" (slurp (str %))))
-       (map (fn [[_ var name]] [var name]))
-       distinct sort vec))
-
-(defn checkout-source
-  "Where checkout-dir finds NAME: VAR, else ~/projects/NAME of the repo's owner."
-  [var name]
-  (or (System/getenv var) (str home "/projects/" name)))
+(defn dev-overrides
+  "{VAR dir} of each checkout-dir VAR of MODULES-DIR set in ENV: a live checkout
+  built instead of its pin (SEGEL_DIR=~/projects/segel make home)."
+  [modules-dir env]
+  (into (sorted-map)
+        (for [f (fs/glob modules-dir "**.scm")
+              [_ var] (re-seq #"\(checkout-dir\s+\"([A-Z_]+)\"" (slurp (str f)))
+              :let [v (get env var)]
+              :when (not (str/blank? v))]
+          [var v])))
 
 (defn tree
   "Relative dirs and files under ROOT, skipping skipped-names and, at the top,
@@ -159,143 +147,29 @@
       (apply sh! {:dir src :inherit false :err :inherit}
              "cp" "-a" "--reflink=auto" "--parents" "-t" (str dst) batch))))
 
-(defn retarget-links!
-  "Point absolute symlinks under DST that lead into one of ROOTS (source path to
-  snapshot path) at the snapshot instead, so a link such as editor/deps/snabb
-  does not read the live checkout."
-  [dst roots]
-  (doseq [f (fs/glob dst "**" {:hidden true :follow-links false})
-          :when (fs/sym-link? f)
-          :let [target (str (fs/read-link f))]
-          :when (str/starts-with? target "/")
-          [from to] roots
-          :when (or (= target from) (str/starts-with? target (str from "/")))]
-    (fs/delete f)
-    (fs/create-sym-link f (str to (subs target (count from))))))
-
-(defn- jj-out
-  "Run jj ARGS in the checkout SRC; return its stdout or throw."
-  [src & args]
-  (let [{:keys [exit out err]} @(apply p/process {:dir src :out :string :err :string} "jj" "--no-pager" args)]
-    (when-not (zero? exit) (die "jj" (str/join " " args) "in" src "failed:" (str/trim err)))
-    out))
-
-(def ^:private shipped-rev "coalesce(@ ~ description(exact:\"\"), @-)")
-
-;; The checkout's trunk, main else master.
-(def ^:private trunk-rev "coalesce(bookmarks(exact:\"main\"), bookmarks(exact:\"master\"))")
-
-(defn- one-rev [src revset]
-  (first (remove str/blank? (str/split-lines (jj-out src "log" "--no-graph" "-r" revset "-T" "commit_id ++ \"\\n\"")))))
-
-(defn- lagging-trunk
-  "The trunk commit to build instead of SHIPPED, the committed revision of the
-  checkout SRC, when SRC only lags it: its working-copy change is empty and
-  undescribed, on SHIPPED, and the trunk has moved past SHIPPED. Else nil.
-  A Worker that lands in a checkout from a workspace of its own moves the
-  trunk but not the user's working copy, and switch built segel from the old
-  parent while main had the work (T415: Tern's pair tiled beside its owner)."
-  [src shipped]
-  (let [trunk (one-rev src trunk-rev)]
-    (when (and trunk (not= trunk shipped)
-               (one-rev src (str "@ & empty() & description(exact:\"\") & children(" shipped ")"))
-               (one-rev src (str shipped " & ::" trunk)))
-      trunk)))
-
-(defn- tracked
-  "{path {:type file|symlink|... :exec? bool}} of revision REV in SRC."
-  [src rev]
-  (into {} (for [l (str/split-lines (jj-out src "file" "list" "-r" rev "-T"
-                                             "path ++ \"\\t\" ++ file_type ++ \"\\t\" ++ executable ++ \"\\n\""))
-                 :when (not (str/blank? l))
-                 :let [[path type exec] (str/split l #"\t")]]
-             [path {:type type :exec? (= "true" exec)}])))
-
-(defn- fileset [path] (str "root-file:\"" (str/replace path #"[\\\"]" #(str "\\" %)) "\""))
-
-(defn- prune-empty-parents! [root f]
-  (loop [d (fs/parent f)]
-    (when (and d (not= (str d) (str root)) (fs/directory? d) (empty? (fs/list-dir d)))
-      (fs/delete d) (recur (fs/parent d)))))
-
-(defn keep-committed!
-  "Make DST, a copy-tree! of the jj checkout SRC, hold SRC's committed tree:
-  the working-copy commit when it has a description, else its parent. A path
-  the working copy changed gets its committed content back, one it added is
-  removed, and one it stopped tracking comes back unless something (an
-  ignored file) is there now. Untouched and ignored files stay as copied.
-  When the checkout only lags its trunk (lagging-trunk), the trunk is the
-  committed tree instead, and :behind is the revision it replaced.
-  Returns {:rev short-id :left-out n :behind short-id-or-nil}, or nil when SRC
-  is not a jj checkout."
-  [src dst]
-  (when (fs/exists? (fs/path src ".jj"))
-    (let [revs (str/split-lines (str/trim (jj-out src "log" "--no-graph" "-r" shipped-rev "-T" "commit_id ++ \"\\n\"")))
-          _ (when (not= 1 (count revs))
-              (die src ": the working copy is an undescribed merge; describe it (jj describe) or resolve it, so one revision is the committed one"))
-          shipped (first revs)
-          trunk (lagging-trunk src shipped)
-          rev (or trunk shipped)
-          changed (->> (str/split-lines (jj-out src "diff" "--from" rev "--to" "@" "--name-only"))
-                       (remove str/blank?)
-                       (remove #(some skipped-names (str/split % #"/"))))
-          left-out (volatile! 0)]
-      (when (seq changed)
-        (let [at-rev (tracked src rev) at-wc (tracked src "@")]
-          (doseq [path changed
-                  :let [target (fs/path dst path) was (at-rev path)]]
-            (cond
-              (and was (or (at-wc path) (not (fs/exists? target {:nofollow-links true}))))
-              (do (vswap! left-out inc)
-                  (when (fs/exists? target {:nofollow-links true})
-                    (if (fs/directory? target {:nofollow-links true}) (fs/delete-tree target) (fs/delete target)))
-                  (fs/create-dirs (fs/parent target))
-                  (case (:type was)
-                    "file" (do (let [{:keys [exit err]} @(p/process {:dir src :out :write :out-file (fs/file target) :err :string}
-                                                                    "jj" "--no-pager" "file" "show" "-r" rev (fileset path))]
-                                 (when-not (zero? exit) (die "jj file show" path "in" src "failed:" (str/trim err))))
-                               (fs/set-posix-file-permissions target (if (:exec? was) "rwxr-xr-x" "rw-r--r--")))
-                    "symlink" (if (fs/exists? (fs/path src ".git"))
-                                  (let [{:keys [exit out]} @(p/process {:dir src :out :string :err :string}
-                                                                       "git" "cat-file" "blob" (str rev ":" path))]
-                                    (when-not (zero? exit) (die "git cat-file" path "in" src "failed"))
-                                    (fs/create-sym-link target out))
-                                  (die src ": cannot restore the committed symlink" path "without git; commit or revert it"))
-                    (die src ": cannot restore committed" (:type was) path "; commit or revert it")))
-              was nil ; no longer tracked and an ignored file is there: keep it
-              (at-wc path)
-              (when (fs/exists? target {:nofollow-links true})
-                (vswap! left-out inc)
-                (if (fs/directory? target {:nofollow-links true}) (fs/delete-tree target) (fs/delete target))
-                (prune-empty-parents! dst target))))))
-      {:rev (subs rev 0 12) :left-out (if trunk 0 @left-out) :behind (when trunk (subs shipped 0 12))})))
-
 (defn snapshot!
-  "Copy the repo and the checkouts into DIR; return {:repo path :env {VAR path}}.
-  Each checkout is copied as committed (keep-committed!)."
+  "Copy the repo into DIR; return {:repo path :env {VAR dir}}, the dev
+  overrides passed on to sudo. The sibling checkouts need no copy: the
+  evaluation reads them from the store at their pins (checkouts.lock)."
   [dir]
   (when (fs/exists? dir) (fs/delete-tree dir))
   (let [repo-copy (str dir "/repo")
-        found (for [[var name] (checkouts (str repo "/" modules))
-                    :let [src (checkout-source var name)]
-                    :when (fs/directory? src)]
-                {:var var :src (str (fs/real-path src)) :dst (str dir "/checkouts/" name)})
-        ;; local/ is private and the evaluation never reads it.
-        _ (copy-tree! repo repo-copy #{"local"})
-        _ (doseq [{:keys [src dst]} found]
-            (copy-tree! src dst #{})
-            (when-let [{:keys [rev left-out behind]} (keep-committed! src dst)]
-              (when behind
-                (binding [*out* *err*]
-                  (println (str "switch: " (fs/file-name src) ": its working copy is behind its trunk, so built the trunk (" rev
-                                ") rather than " behind "; jj new " rev " there to check it out"))))
-              (when (pos? left-out)
-                (binding [*out* *err*]
-                  (println (str "switch: " (fs/file-name src) ": built as committed (" rev "), leaving out " left-out
-                                " uncommitted path" (when (> left-out 1) "s") "; jj describe its working copy to build that"))))))
-        roots (cons [(str (fs/real-path repo)) repo-copy] (map (juxt :src :dst) found))]
-    (doseq [[_ to] roots] (retarget-links! to roots))
-    {:repo repo-copy :env (into {} (map (juxt :var :dst) found))}))
+        overrides (dev-overrides (str repo "/" modules) (System/getenv))]
+    ;; local/ is private and the evaluation never reads it.
+    (copy-tree! repo repo-copy #{"local"})
+    (doseq [[var dir] overrides]
+      (binding [*out* *err*]
+        (println (str "switch: " var "=" dir ": building that live checkout, not its pin"))))
+    {:repo repo-copy :env overrides}))
+
+(defn pins!
+  "Say which pins lag their sibling's line; checkouts bump moves them. Never
+  fails the switch: the pins are what it builds."
+  []
+  (let [{:keys [out]} @(p/process {:out :string :err :string} snabb (str repo "/desktop/bin/checkouts"))
+        lagging (filter #(str/includes? % "line at") (str/split-lines (str out)))]
+    (doseq [l lagging] (binding [*out* *err*] (println "switch: pin" (str/replace l #"\s+" " "))))
+    {:lagging (count lagging)}))
 
 ;;; Steps
 
@@ -523,6 +397,7 @@
   (let [running (survivors/snapshot)
         jobs-flag (when jobs [(str "--max-jobs=" jobs)])
         _ (step "channels" channels-current!)
+        _ (step "pins" pins!)
         {snap :repo snap-env :env} (step "snapshot" #(snapshot! snapshot-dir))
         eval-env (assoc snap-env "GC_FREE_SPACE_DIVISOR" (env "GC_FREE_SPACE_DIVISOR" "1"))
         snap-modules (str snap "/" modules)

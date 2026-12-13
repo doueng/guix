@@ -1,6 +1,6 @@
 #!/usr/bin/env snabb
 ;; make switch's snapshot and skip rule (desktop/build/switch/switch.bb) on a
-;; made-up repo and checkouts, survive's guard (desktop/lib/survivors.clj)
+;; made-up repo, survive's guard (desktop/lib/survivors.clj)
 ;; on a made-up /proc, and when sudo may ask; nothing here runs guix or sudo.
 (require '[babashka.fs :as fs] '[clojure.string :as str])
 (load-file (str (fs/parent (fs/real-path *file*)) "/switch.bb"))
@@ -63,116 +63,37 @@
 
 (def results
   (let [d (str (fs/create-temp-dir {:prefix "switch-test"}))
-        src (str d "/editor") other (str d "/snabb") dst (str d "/snap/editor")]
+        src (str d "/repo") dst (str d "/snap/repo")]
     (mk src "src/main.zig" "x")
     (mk src ".jj/repo/store" "vcs")
     (mk src "zig-out/bin/tern" "built")
     (mk src "local/secret" "top-level only")
     (fs/create-dirs (fs/path src "empty/inner"))
     (let [exe (mk src "run.sh" "#!/bin/sh")] (fs/set-posix-file-permissions exe "rwxr-xr-x"))
-    (mk other "build.zig" "y")
-    (fs/create-dirs (fs/path src "deps"))
-    (fs/create-sym-link (fs/path src "deps/snabb") other)
     (fs/create-sym-link (fs/path src "rel-link") "src/main.zig")
     (copy-tree! src dst #{})
-    (retarget-links! dst [[src dst] [other (str d "/snap/snabb")]])
-    (let [r [["checkout-dir calls in the modules name the checkouts to snapshot"
-              (= [["SNABB_DIR" "snabb"] ["TERN_DIR" "tern"]]
+    (let [r [["a checkout-dir VAR set in the environment is a dev override; unset or blank ones are not"
+              (= {"SEGEL_DIR" "/live/segel"}
                  (do (mk d "modules/a.scm" "(define %checkout (checkout-dir \"TERN_DIR\" \"tern\"))")
-                     (mk d "modules/b/c.scm" "(define x (checkout-dir \"SNABB_DIR\"  \"snabb\"))")
-                     (checkouts (str d "/modules"))))]
-             ["the snapshot keeps sources, empty dirs and modes, and drops VCS state and build outputs"
+                     (mk d "modules/b/c.scm" "(define x (checkout-dir \"SEGEL_DIR\"  \"segel\"))")
+                     (dev-overrides (str d "/modules") {"SEGEL_DIR" "/live/segel" "TERN_DIR" "" "HOME" "/h"})))]
+             ["the snapshot keeps sources, empty dirs, modes and relative links, and drops VCS state and build outputs"
               (and (= "x" (slurp (str dst "/src/main.zig")))
                    (fs/directory? (str dst "/empty/inner"))
                    (fs/executable? (str dst "/run.sh"))
                    (fs/exists? (str dst "/local/secret"))
+                   (= "src/main.zig" (str (fs/read-link (str dst "/rel-link"))))
                    (not (fs/exists? (str dst "/.jj")))
                    (not (fs/exists? (str dst "/zig-out"))))]
              ["TOP-SKIP drops a top-level entry only"
               (let [d2 (str d "/snap2")] (copy-tree! src d2 #{"local" "main.zig"})
                 (and (not (fs/exists? (str d2 "/local"))) (fs/exists? (str d2 "/src/main.zig"))))]
-             ["an absolute link into another snapshotted checkout points at its snapshot; a relative one stays"
-              (and (= (str d "/snap/snabb") (str (fs/read-link (str dst "/deps/snabb"))))
-                   (= "src/main.zig" (str (fs/read-link (str dst "/rel-link")))))]
              ["a build that is the running system and the newest generation needs no activation"
               (and (not (activate? "/gnu/store/a-system" "/gnu/store/a-system" "/gnu/store/a-system"))
                    (activate? "/gnu/store/b-system" "/gnu/store/a-system" "/gnu/store/a-system")
                    ;; rolled back: running a but the newest generation is b
                    (activate? "/gnu/store/a-system" "/gnu/store/a-system" "/gnu/store/b-system")
                    (activate? "/gnu/store/a-system" nil nil))]]]
-      (fs/delete-tree d)
-      r)))
-
-(defn jj! [dir & args]
-  (let [{:keys [exit err]} @(apply p/process {:dir dir :out :string :err :string} "jj" args)]
-    (when-not (zero? exit) (throw (ex-info (str "jj " (str/join " " args) ": " err) {})))))
-
-(def committed-results
-  (let [d (str (fs/create-temp-dir {:prefix "switch-committed"}))
-        src (str d "/snabb") dst (str d "/snap") dst2 (str d "/snap2")]
-    (fs/create-dirs src)
-    (jj! src "git" "init" "--colocate")
-    (mk src "keep.txt" "k") (mk src "mod.txt" "old") (mk src "gone.txt" "g") (mk src "cache" "tracked")
-    (fs/set-posix-file-permissions (mk src "run.sh" "#!/bin/sh") "rwxr-xr-x")
-    (fs/create-sym-link (fs/path src "link") "keep.txt")
-    (jj! src "commit" "-m" "base")
-    ;; Unfinished work in the working copy, undescribed:
-    (mk src "mod.txt" "new") (mk src "sub/dir/new.zig" "wip") (fs/delete (fs/path src "gone.txt"))
-    (fs/set-posix-file-permissions (str src "/run.sh") "rw-r--r--")
-    (fs/delete (fs/path src "link")) (fs/create-sym-link (fs/path src "link") "mod.txt")
-    ;; A once-tracked path now ignored, with an ignored directory in its place (editor's deps):
-    (fs/delete (fs/path src "cache")) (mk src ".gitignore" "cache/\n") (mk src "cache/x" "ignored")
-    (copy-tree! src dst #{})
-    (let [undescribed (keep-committed! src dst)
-          _ (jj! src "describe" "-m" "ship me")
-          _ (copy-tree! src dst2 #{})
-          described (keep-committed! src dst2)
-          r [["an undescribed working copy is left out: changed, added, deleted, re-moded and re-linked paths are as committed"
-              (and (= 6 (:left-out undescribed))
-                   (= "old" (slurp (str dst "/mod.txt"))) (= "k" (slurp (str dst "/keep.txt")))
-                   (= "g" (slurp (str dst "/gone.txt")))
-                   (not (fs/exists? (str dst "/sub")))
-                   (fs/executable? (str dst "/run.sh"))
-                   (= "keep.txt" (str (fs/read-link (str dst "/link"))))
-                   (not (fs/exists? (str dst "/.gitignore"))))]
-             ["an ignored file standing where a tracked one was stays"
-              (= "ignored" (slurp (str dst "/cache/x")))]
-             ["a described working copy is the committed one and ships as it is"
-              (and (= 0 (:left-out described)) (= "new" (slurp (str dst2 "/mod.txt")))
-                   (fs/exists? (str dst2 "/sub/dir/new.zig")) (not (fs/exists? (str dst2 "/gone.txt"))))]
-             ["a directory that is not a jj checkout is copied as it is"
-              (nil? (keep-committed! (str d "/snap") (str d "/snap")))]]]
-      (fs/delete-tree d)
-      r)))
-
-;; T415: a Worker landed on main from a workspace of its own, so the user's
-;; checkout still sat on the old main with an empty change; switch built that.
-(def lagging-results
-  (let [d (str (fs/create-temp-dir {:prefix "switch-lagging"}))
-        src (str d "/segel") ws (str d "/worker") snap #(str d "/snap" %)
-        ship! (fn [n] (copy-tree! src (snap n) #{}) [(keep-committed! src (snap n)) (slurp (str (snap n) "/layout.clj"))])]
-    (fs/create-dirs src)
-    (jj! src "git" "init" "--colocate")
-    (mk src "layout.clj" "hsplit")
-    (jj! src "commit" "-m" "old")
-    (jj! src "bookmark" "set" "main" "-r" "@-")
-    (jj! src "workspace" "add" "--name" "worker" "-r" "main" ws)
-    (mk ws "layout.clj" "vsplit below")
-    (jj! ws "commit" "-m" "below")
-    (jj! ws "bookmark" "set" "main" "-r" "@-")
-    (let [[lag lag-file] (ship! 1)
-          ;; The user's own committed work on the old commit stays as it is.
-          _ (mk src "layout.clj" "mine")
-          _ (jj! src "describe" "-m" "mine")
-          [own own-file] (ship! 2)
-          _ (jj! src "new" "main")
-          [cur cur-file] (ship! 3)
-          r [["a checkout that only lags main builds main, and says what it replaced"
-              (and (= "vsplit below" lag-file) (:behind lag) (= 0 (:left-out lag)))]
-             ["a checkout with described work on an old main builds that work"
-              (and (= "mine" own-file) (nil? (:behind own)))]
-             ["a checkout on main builds main, with nothing replaced"
-              (and (= "vsplit below" cur-file) (nil? (:behind cur)) (= 0 (:left-out cur)))]]]
       (fs/delete-tree d)
       r)))
 
@@ -202,6 +123,7 @@
                   real (fn [p] (if (str/includes? p "guix-home") home-built running))
                   keep-sudo! (fn [] (cmd! ["keep-alive"]) (fn []))
                   channels-current! (fn [])
+                  pins! (fn [] {:lagging 0})
                   snapshot! (fn [_] {:repo "/snap/repo" :env {}})
                   record-verified! (fn [& _])
                   sources! (fn [& _] {:checked 0})
@@ -272,7 +194,7 @@
      ["the sources step runs before either build"
       (< -1 (at "sources") (min (at "build") (at "home-build")))]]))
 
-(def all-results (concat results committed-results lagging-results survive-results sudo-results parallel-results
+(def all-results (concat results survive-results sudo-results parallel-results
                          sources-results))
 (doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
 (System/exit (if (every? second all-results) 0 1))

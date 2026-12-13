@@ -77,26 +77,21 @@
            (set (map (comp str fs/file-name) (fs/list-dir (fs/path dir "roots"))))))
     (fs/delete-tree dir)))
 
-(deftest checkouts-and-symlink-retargeting
-  (let [modules (str (fs/path (fs/parent *file*) "../../../modules"))
-        found (set (bp/checkouts modules))]
-    (is (contains? found ["SNABB_DIR" "snabb"]))
-    (is (contains? found ["TERN_DIR" "tern"]))
-    (is (contains? found ["SKAL_DIR" "skal"]))
-    (is (contains? found ["SOCRATIC_DIR" "socratic"]))
-    (is (contains? found ["SECOND_BRAIN_DIR" "second-brain"])))
-  (let [dir (str (fs/create-temp-dir {:prefix "bp-retarget-"}))]
-    (try
-      (fs/create-dirs (str dir "/snabb"))
-      (fs/create-dirs (str dir "/editor/deps"))
-      (fs/create-sym-link (fs/path dir "editor/deps/snabb") "/home/engstrand/projects/snabb")
-      (fs/create-sym-link (fs/path dir "editor/deps/rel") "../snabb")
-      (fs/create-sym-link (fs/path dir "editor/deps/other") "/home/engstrand/projects/missing")
-      (bp/retarget-checkout-links! dir)
-      (is (= (str dir "/snabb") (str (fs/read-link (fs/path dir "editor/deps/snabb")))))
-      (is (= "../snabb" (str (fs/read-link (fs/path dir "editor/deps/rel")))))
-      (is (= "/home/engstrand/projects/missing" (str (fs/read-link (fs/path dir "editor/deps/other")))))
-      (finally (fs/delete-tree dir)))))
+(deftest ci-tells-failures-and-recoveries-once
+  (let [failed {:state :failed :error "guix home build" :log "/l"}]
+    (is (nil? (bp/ci-transition rev {:state :running} nil)) "a running build tells nothing")
+    (is (nil? (bp/ci-transition rev nil nil)) "no status yet tells nothing")
+    (is (= {:told [rev :failed] :notify? true :line "builder ci: a66eefb3964b failed: guix home build; log /l"}
+           (bp/ci-transition rev failed nil)))
+    (is (nil? (bp/ci-transition rev failed [rev :failed])) "told once")
+    (is (true? (:notify? (bp/ci-transition rev {:state :ok} ["b" :failed]))) "a recovery notifies")
+    (is (false? (:notify? (bp/ci-transition rev {:state :ok} ["b" :ok]))) "a success after a success only logs")))
+
+(deftest pins-of-reads-the-lock-at-a-revision
+  (let [pins (into {} (bp/pins-of ["jj"] "@"))]
+    (is (= #{"eko" "second-brain" "segel" "skal" "snabb" "socratic" "tern"} (set (keys pins))))
+    (is (every? #(re-matches #"[0-9a-f]{40}" %) (vals pins))))
+  (is (empty? (bp/pins-of ["jj"] "root()")) "a revision before the lock pins nothing"))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

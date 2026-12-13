@@ -8,7 +8,9 @@
   #:use-module (engstrand packages tailscale)
   #:use-module (gnu)
   #:use-module (gnu machine hetzner)
+  #:use-module (gnu packages bash)
   #:use-module (gnu packages curl)
+  #:use-module (gnu packages linux)
   #:use-module (gnu packages sqlite)
   #:use-module (gnu packages ssh)
   #:use-module (gnu packages version-control)
@@ -48,6 +50,16 @@
                          #$(package-asset "desktop/bin/builder-prebuild")
                          (cdr (command-line)))))
 
+;; Build every push (T463): guix.git's post-receive hook starts prebuild ci
+;; detached, so the laptop's push returns at once; ci coalesces pushes that
+;; land during a build.
+(define %prebuild-post-receive
+  (program-file "prebuild-post-receive"
+                #~(execl #$(file-append bash-minimal "/bin/bash") "bash" "-c"
+                         (string-append #$(file-append util-linux "/bin/setsid") " -f "
+                                        #$%prebuild-command " ci >> " #$%prebuild-home
+                                        "/logs/ci.log 2>&1 < /dev/null"))))
+
 (define %prebuild-activation
   (with-imported-modules '((guix build utils))
     #~(begin
@@ -62,6 +74,9 @@
           (let ((link (string-append home "/git-shell-commands/prebuild")))
             (false-if-exception (delete-file link))
             (symlink #$%prebuild-command link))
+          (let ((hook (string-append home "/guix.git/hooks/post-receive")))
+            (false-if-exception (delete-file hook))
+            (symlink #$%prebuild-post-receive hook))
           ;; Not the command symlink: chown would follow it into the store.
           (for-each (lambda (file)
                       (unless (eq? 'symlink (stat:type (lstat file)))

@@ -1,0 +1,81 @@
+#!/usr/bin/env snabb
+;; checkouts: the sibling repos this repo builds from, pinned in
+;; checkouts.lock (T463).
+;;
+;;   checkouts                     each pin, its line's tip, and whether it lags
+;;   checkouts bump [NAME[@REV]...]  pin each NAME (default: every pin) to its
+;;                                 line's tip, or REV, in this checkout's lock
+;;   checkouts bump --land [...]   the same, committed on the tip of the line of
+;;                                 the repo Home links to, as a Worker lands
+;;
+;; A pin's tree goes into the store at once, through the loader in
+;; modules/engstrand/packages/assets.scm, so a bad hash fails here, not mid-switch.
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(classpath/add-classpath (str here "/desktop/lib"))
+(require '[checkouts])
+
+(def home (System/getProperty "user.home"))
+(def guix (or (System/getenv "GUIX") (str home "/.config/guix/current/bin/guix")))
+(def projects (or (System/getenv "CHECKOUTS_PROJECTS") (str home "/projects")))
+;; The checkout Home links to, even when this runs from a Worker's workspace.
+(def main-repo (or (System/getenv "CHECKOUTS_REPO")
+                   (some-> (try (fs/real-path (fs/path home ".local/bin/checkouts")) (catch Exception _ nil))
+                           fs/parent fs/parent fs/parent str)
+                   here))
+
+(defn die [& msg] (binding [*out* *err*] (println (str/join " " msg))) (System/exit 1))
+
+(defn sibling [name] (str projects "/" name))
+
+(defn targets
+  "[[name commit]] for ARGS (NAME or NAME@REV), or every pin of PINS."
+  [pins args]
+  (for [a (or (seq args) (map :name pins))
+        :let [[name rev] (str/split a #"@" 2)]]
+    [name (if rev (checkouts/resolve-rev (sibling name) rev) (checkouts/line-tip (sibling name)))]))
+
+(defn add-to-store!
+  "Put each pin NAMES of the lock in REPO into the store through assets.scm,
+which checks its hash; their store paths."
+  [repo names]
+  (let [script (str (fs/create-temp-file {:prefix "checkouts-" :suffix ".scm"}))]
+    (try
+      (spit script (str "(use-modules (engstrand packages assets) (ice-9 match))\n"
+                        "(for-each (lambda (pin) (match pin ((name commit hash) (when (member name '"
+                        (pr-str (seq names)) ") (format #t \"~a~%\" (pinned-checkout name commit hash))))))"
+                        " (read-checkouts-lock))\n"))
+      (let [{:keys [exit out err]} @(p/process {:dir repo :out :string :err :string}
+                                               guix "repl" "-L" (str repo "/modules") "--" script)]
+        (when-not (zero? exit) (die "checkouts: loading the pins failed:" (str/trim err)))
+        (str/split-lines (str/trim out)))
+      (finally (fs/delete-if-exists script)))))
+
+(defn bump-lock!
+  "Bump the lock in REPO to TARGETS; the description of the move, or nil."
+  [repo args]
+  (let [pins (checkouts/read-lock repo)
+        {:keys [pins moved]} (checkouts/bump pins (targets pins args)
+                                             (fn [name commit] (checkouts/tree-hash guix (sibling name) commit)))]
+    (when (seq moved)
+      (spit (str repo "/" checkouts/lock-name) (checkouts/render pins))
+      (run! println (add-to-store! repo (map first moved)))
+      (checkouts/describe-moves moved))))
+
+(defn status []
+  (doseq [{:keys [name commit]} (checkouts/read-lock here)
+          :let [tip (try (checkouts/line-tip (sibling name)) (catch Exception e (ex-message e)))]]
+    (println (format "%-14s %s  %s" name (subs commit 0 12)
+                     (cond (= tip commit) "current"
+                           (re-matches #"[0-9a-f]{40}" tip) (str "line at " (subs tip 0 12) ": checkouts bump " name)
+                           :else tip)))))
+
+(let [[cmd & args] *command-line-args*]
+  (case cmd
+    nil (status)
+    "bump" (if (= "--land" (first args))
+             (if-let [c (checkouts/land! main-repo #(bump-lock! % (rest args)))]
+               (println "checkouts: landed" c "in" main-repo)
+               (println "checkouts: every pin is current"))
+             (println (or (bump-lock! here args) "checkouts: every pin is current")))
+    (die "usage: checkouts [bump [--land] [NAME[@REV]...]]")))

@@ -29,44 +29,20 @@
                 text)]
     [name path commit]))
 
-(defn checkouts
-  "[[VAR name] ...] of each (checkout-dir \"VAR\" \"name\") in MODULES-DIR."
-  [modules-dir]
-  (->> (fs/glob modules-dir "**.scm")
-       (mapcat #(re-seq #"\(checkout-dir\s+\"([A-Z_]+)\"\s+\"([^\"]+)\"\)" (slurp (str %))))
-       (map (fn [[_ var name]] [var name]))
-       distinct sort vec))
-
-(defn checkout-head
-  "Return [git-dir commit-id] for a jj or git checkout at DIR, or nil."
-  [dir]
-  (cond
-    (fs/directory? (fs/path dir ".jj"))
-    [(out {:dir dir} "jj" "git" "root")
-     (out {:dir dir} "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")]
-    (fs/exists? (fs/path dir ".git"))
-    (let [gd (out {:dir dir} "git" "rev-parse" "--git-dir")]
-      [(str (fs/normalize (if (fs/absolute? gd) gd (fs/path dir gd))))
-       (out {:dir dir} "git" "rev-parse" "HEAD")])))
-
-(defn retarget-checkout-links!
-  "Rewrite absolute /home/*/projects/NAME symlinks under CHECKOUTS-DIR that point
-  at another materialized checkout in CHECKOUTS-DIR (e.g. editor/deps/snabb)."
-  [checkouts-dir]
-  (let [known (set (map (comp str fs/file-name)
-                        (filter fs/directory? (fs/list-dir checkouts-dir))))]
-    (doseq [f (fs/glob checkouts-dir "**" {:hidden true :follow-links false})
-            :when (fs/sym-link? f)
-            :let [target (str (fs/read-link f))
-                  [_ proj tail] (re-matches #"/home/[^/]+/projects/([^/]+)(/.*)?" target)]
-            :when (and proj (known proj))]
-      (fs/delete f)
-      (fs/create-sym-link f (str checkouts-dir "/" proj (or tail ""))))))
+(defn pins-of
+  "[[name commit]] that checkouts.lock pins at REV of the repo, or none
+  before the lock existed."
+  [jj rev]
+  (let [{:keys [exit out]} (apply p/shell {:dir @repo :out :string :err :string :continue true}
+                                  (concat jj ["file" "show" "-r" rev "root-file:checkouts.lock"]))]
+    (when (zero? exit)
+      (map (juxt :name :commit) ((requiring-resolve 'checkouts/parse) out)))))
 
 (defn push!
-  "Push REVSET (default @) and the local channels and checkouts it needs to the
-  builder as its prebuild ref, which the nightly builds; returns the commit.
-  QUIET? (from a timer) leaves working copies unsnapshotted."
+  "Push REVSET (default @) to the builder as its prebuild ref, with the local
+  channels and the sibling commits its checkouts.lock pins, as
+  checkout-NAME refs the builder's evaluation reads them from; returns the
+  commit. QUIET? (from a timer) leaves working copies unsnapshotted."
   [& [revset quiet?]]
   (let [jj (if quiet? ["jj" "--ignore-working-copy"] ["jj"])
         rev (apply out {:dir @repo} (concat jj ["log" "--no-graph" "-r" (or revset "@") "-T" "commit_id"]))
@@ -80,13 +56,10 @@
     (doseq [[name path commit] (local-channels (slurp (str @repo "/channels.scm")))]
       (println "channel" name commit "from" path)
       (push (apply out {:dir path} (concat jj ["git" "root"])) (str commit ":refs/heads/channel-" name)))
-    (doseq [[var name] (checkouts (str @repo "/modules"))
-            :let [src (or (System/getenv var) (str home "/projects/" name))]
-            :when (fs/directory? src)
-            :let [[c-git c-rev] (checkout-head src)]
-            :when (and c-git c-rev)]
-      (println "checkout" name (subs c-rev 0 (min 12 (count c-rev))) "from" src)
-      (push c-git (str c-rev ":refs/heads/checkout-" name)))
+    (doseq [[name commit] (pins-of jj rev)
+            :let [src (str home "/projects/" name)]]
+      (println "checkout" name (subs commit 0 12) "from" src)
+      (push (str src "/.git") (str commit ":refs/heads/checkout-" name)))
     rev))
 
 (defn push-and-build
@@ -233,6 +206,60 @@
                (System/exit (if unreachable 2 1)))
       :else (println (ok-line status now)))))
 
+;;; Every push (T463): the laptop's builder-ci timer
+
+(def ci-state (str home "/.cache/builder-prebuild"))
+
+(defn ci-transition
+  "What to tell the person about the build of REV, whose status is STATUS,
+  given LAST, the [rev state] told before: {:told [rev state] :line :notify?},
+  or nil when nothing changed. A failure notifies; so does the first success
+  after one; a success after a success only logs."
+  [rev status last]
+  (let [state (:state status)
+        told [rev state]]
+    (when (and (#{:ok :failed} state) (not= told last))
+      (let [short (subs rev 0 12)]
+        {:told told
+         :line (if (= :ok state)
+                 (str "builder ci: " short " built; make switch downloads it")
+                 (str "builder ci: " short " failed: " (:error status) "; log " (:log status)))
+         :notify? (or (= :failed state) (= :failed (second last)))}))))
+
+(defn ci-push
+  "Land a bump of any sibling whose line moved (checkouts bump --land), push
+  the line's tip when it is new, which guix.git's hook builds at once, and tell
+  the person when the last push's build failed or recovered."
+  []
+  (fs/create-dirs ci-state)
+  (let [bump (p/shell {:dir @repo :continue true :out :string :err :string}
+                      (str @repo "/desktop/bin/checkouts") "bump" "--land")
+        _ (println (str/trim (str (:out bump) (when-not (zero? (:exit bump)) (:err bump)))))
+        tip (try (out {:dir @repo} "jj" "--ignore-working-copy" "log" "--no-graph" "-r"
+                      "latest(heads(::@- | ::present(bookmarks(exact:\"main\"))))" "-T" "commit_id")
+                 (catch Exception _ nil))
+        pushed-file (str ci-state "/pushed")
+        told-file (str ci-state "/told.edn")
+        pushed (when (fs/exists? pushed-file) (str/trim (slurp pushed-file)))]
+    (when (and tip (not= tip pushed))
+      (push! tip true)
+      (spit pushed-file tip))
+    (when-let [rev (or (when (and tip (not= tip pushed)) tip) pushed)]
+      (let [answer (apply p/shell {:continue true :out :string :err :string}
+                          (ssh-prebuild "prebuild" "status" rev))
+            status (when (zero? (:exit answer)) (parse-status (:out answer)))
+            last (when (fs/exists? told-file) (edn/read-string (slurp told-file)))]
+        (println "builder ci:" (subs rev 0 12) (name (or (:state status) :queued)))
+        (when-let [{:keys [told line notify?]} (ci-transition rev status last)]
+          (spit told-file (pr-str told))
+          (println line)
+          (require 'obs.span)
+          ((resolve 'obs.span/record!) "builder.ci" (System/currentTimeMillis) 0
+           {:status (if (= :ok (second told)) "ok" "error") :attrs {:rev rev :line line}})
+          (when notify?
+            (require 'obs.alert)
+            ((resolve 'obs.alert/notify!) [:builder-ci rev (second told)] "Builder CI" line renotify-ms)))))))
+
 (def state "/var/lib/prebuild")
 (def bin "/run/current-system/profile/bin")
 (def status-file (str state "/status.edn"))
@@ -259,34 +286,6 @@
          (throw (ex-info (str (str/join " " args) " failed with exit " exit)
                          {:cmd args :exit exit :error-line (error-line (slurp log))})))))))
 
-(defn materialize-checkouts!
-  "Extract each pushed refs/remotes/origin/checkout-NAME into STATE/checkouts/NAME,
-  retarget inter-checkout symlinks, and return {VAR path}."
-  [work state-dir]
-  (let [root-dir (str state-dir "/checkouts")
-        found (for [[var name] (checkouts (str work "/modules"))
-                    :let [ref (str "refs/remotes/origin/checkout-" name)
-                          exists? (zero? (:exit (p/shell {:dir work :out :string :err :string :continue true}
-                                                         "git" "rev-parse" "--verify" "-q" ref)))]
-                    :when exists?]
-                [var name ref])]
-    (when (seq found)
-      (fs/create-dirs root-dir)
-      (doseq [[_ name ref] found
-              :let [dst (str root-dir "/" name)
-                    tmp (str dst ".tmp")]]
-        (when (fs/exists? tmp) (fs/delete-tree tmp))
-        (fs/create-dirs tmp)
-        (let [arch (p/process {:dir work} "git" "archive" ref)
-              untar (p/process {:in (:out arch)} "tar" "-x" "-C" tmp)]
-          (when-not (and (zero? (:exit @arch)) (zero? (:exit @untar)))
-            (fs/delete-tree tmp)
-            (die "failed to extract checkout" name "from" ref)))
-        (when (fs/exists? dst) (fs/delete-tree dst))
-        (fs/move tmp dst))
-      (retarget-checkout-links! root-dir))
-    (into {} (for [[var name _] found] [var (str root-dir "/" name)]))))
-
 (defn read-status [] (if (fs/exists? status-file) (edn/read-string (slurp status-file)) {}))
 
 ;; By the links' own times: the store items they point at all date from 1970.
@@ -307,13 +306,28 @@
 
 (defn manifest-root [m] (str "manifest-" (fs/file-name (fs/parent m))))
 
-(defn run-prebuild [rev]
+(defn rev-status-file [rev] (str state "/status/" rev ".edn"))
+
+(defn rev-status
+  "The status of REV's own run: per commit, so a newer push does not hide it."
+  [rev]
+  (let [f (rev-status-file rev)] (when (fs/exists? f) (parse-status (slurp f)))))
+
+(defn write-status! [s]
+  (spit status-file (pr-str s))
+  (fs/create-dirs (str state "/status"))
+  (spit (rev-status-file (:rev s)) (pr-str s)))
+
+(defn run-prebuild
+  "Build REV: system, Home and the manifests, and warm guix publish's cache
+  with their closure. Throws {:die true} when it fails or another runs."
+  [rev]
   (when-not (re-matches #"[0-9a-f]{40}" (str rev)) (die "usage: prebuild run COMMIT"))
   (let [lock (java.nio.channels.FileChannel/open
               (fs/path state "lock")
               (into-array java.nio.file.OpenOption
                           [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))]
-    (when-not (.tryLock lock) (die "another prebuild is running"))
+    (when-not (.tryLock lock) (throw (ex-info "another prebuild is running" {:die true :busy true})))
     (let [log (str state "/logs/" rev ".log")
           work (str state "/work")
           channels (str state "/channels.scm")
@@ -321,7 +335,7 @@
           root #(str state "/roots/" % "-" rev)
           started (str (java.time.Instant/now))
           checked (:checked (read-status))]
-      (spit status-file (pr-str {:rev rev :state :running :started started :checked checked :log log}))
+      (write-status! {:rev rev :state :running :started started :checked checked :log log})
       (when-not (fs/exists? work)
         (p/shell "git" "clone" "--quiet" (str state "/guix.git") work))
       (try
@@ -330,7 +344,9 @@
         ;; A rerun of the same commit (after a failure or a dropped ssh)
         ;; finds its old roots, and guix refuses -r onto an existing link.
         (doseq [old (fs/glob (str state "/roots") (str "*-" rev))] (fs/delete old))
-        (let [c-env (materialize-checkouts! work state)]
+        ;; The pinned sibling commits are checkout-NAME refs of guix.git,
+        ;; where assets.scm's loader finds them.
+        (let [c-env {"CHECKOUTS_GIT" (str state "/guix.git")}]
           (spit channels (str/replace (slurp (str work "/channels.scm"))
                                       #"\(url \"file://[^\"]+\"\)"
                                       (str "(url \"file://" state "/guix.git\")")))
@@ -348,15 +364,16 @@
                      "curl" "-fsS" "-o" "/dev/null"
                      (str "http://localhost:8080/" (subs (fs/file-name item) 0 32) ".narinfo"))))
         (prune-roots)
-        (spit status-file (pr-str {:rev rev :state :ok :ok? true :started started :checked checked
-                                    :finished (str (java.time.Instant/now)) :log log}))
+        (write-status! {:rev rev :state :ok :ok? true :started started :checked checked
+                        :finished (str (java.time.Instant/now)) :log log})
         (println "prebuild ok" rev)
         (catch Exception e
-          (spit status-file (pr-str {:rev rev :state :failed :ok? false :started started :checked checked
-                                     :finished (str (java.time.Instant/now)) :log log
-                                     :error (str (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e))
-                                                 (some->> (:error-line (ex-data e)) (str ": ")))}))
-          (die "prebuild failed:" (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e)) "; log" log))))))
+          (write-status! {:rev rev :state :failed :ok? false :started started :checked checked
+                          :finished (str (java.time.Instant/now)) :log log
+                          :error (str (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e))
+                                      (some->> (:error-line (ex-data e)) (str ": ")))})
+          (throw (ex-info (str "prebuild failed: " (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e)) "; log " log)
+                          {:die true})))))))
 
 (defn restart-services
   "Restart SERVICES on the builder as root. guix deploy leaves running Shepherd
@@ -366,6 +383,35 @@
   (when (empty? services) (die "usage: builder-prebuild restart SERVICE..."))
   (doseq [s services]
     (apply p/shell (builder/ssh builder/deploy-key "root" "herd" "restart" s))))
+
+(defn pushed-rev []
+  (str/trim (:out (p/shell {:out :string :err :string :continue true}
+                           "git" (str "--git-dir=" state "/guix.git") "rev-parse" "--verify" "-q" "prebuild"))))
+
+(defn ci
+  "Build every push (T463): guix.git's post-receive hook starts this, detached.
+  One runs at a time and builds the newest pushed commit until the newest one
+  has been tried, so pushes during a build coalesce into one more build. A
+  nightly holding the build lock is waited out."
+  []
+  (let [ch (java.nio.channels.FileChannel/open
+            (fs/path state "ci.lock")
+            (into-array java.nio.file.OpenOption
+                        [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))]
+    (loop []
+      (when-let [l (.tryLock ch)]
+        (loop []
+          (let [rev (pushed-rev)]
+            (when (and (re-matches #"[0-9a-f]{40}" rev) (not (rev-status rev)))
+              (try (run-prebuild rev)
+                   (catch clojure.lang.ExceptionInfo e
+                     (println (ex-message e))
+                     (when (:busy (ex-data e)) (Thread/sleep 60000))))
+              (recur))))
+        (.release l)
+        ;; A push between the last check and the release found the lock held.
+        (let [rev (pushed-rev)]
+          (when (and (re-matches #"[0-9a-f]{40}" rev) (not (rev-status rev))) (recur)))))))
 
 (defn nightly []
   (when (fs/exists? status-file)
@@ -383,8 +429,11 @@
       "build" (push-and-build (first args))
       "check" (check)
       "alert" (alert-command args)
-      "run" (run-prebuild (first args))
-      "nightly" (nightly)
+      "ci-push" (ci-push)
+      "run" (try (run-prebuild (first args))
+                 (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
+      "ci" (ci)
+      "nightly" (try (nightly) (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
       "restart" (restart-services args)
-      "status" (prn (read-status))
-      (die "usage: builder-prebuild build [REVSET]|check|alert [--notify]|restart SERVICE... (laptop) or run REV|nightly|status (builder)"))))
+      "status" (prn (if (first args) (rev-status (first args)) (read-status)))
+      (die "usage: builder-prebuild build [REVSET]|check|alert [--notify]|ci-push|restart SERVICE... (laptop) or run REV|ci|nightly|status [REV] (builder)"))))

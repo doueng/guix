@@ -1,0 +1,13 @@
+;; The sibling repos the modules build from, each pinned to a commit and the
+;; nar sha256 of its tree (git archive COMMIT), so a commit of this repo names
+;; every source it builds (T463). modules/engstrand/packages/assets.scm reads
+;; it. Don't edit by hand: desktop/bin/checkouts bump moves a pin, and the
+;; checkouts-bump timer lands one when a sibling's line moves. SEGEL_DIR=~/projects/segel
+;; (TERN_DIR, SNABB_DIR, ...) builds a live checkout instead.
+(checkout (name "eko") (commit "43707eba7989c49d78ca3a9954be3583dbe4db1e") (sha256 "10f9f2p56d09mxj87x3wv0sslg6k7hl378hyzybzfd2nyxf06x2m"))
+(checkout (name "second-brain") (commit "4fce63c2fbcf53fc67287eb6c7339f5728e800e4") (sha256 "08hbcx710iig83qh1z7allrs5pwjny59l1wddyhxgkv7hiw27yra"))
+(checkout (name "segel") (commit "0b64c3827425d517d5c4191dd906817d1f92c5c0") (sha256 "1g0c0mmv38ryhnafw3mjdymi25xd9s6rb87ikmc6d798ffm44m00"))
+(checkout (name "skal") (commit "b9b5327cb9963673f86f6a9a8b5b84791d93f7b3") (sha256 "1wvx5l5y4ps4mry81a6m6g0f9l7yvzh6jwi34jaqmn90jvv8h2j9"))
+(checkout (name "snabb") (commit "485daf755cbf072b81229a1977972104b7e23210") (sha256 "1ijbq64xdgmr48l5cdcc3qpfi2pnmlwvv7h4y4gn63j3bvafd2bw"))
+(checkout (name "socratic") (commit "c352fa95121e91a848b51b4ff5ff2c2c36f4f2f8") (sha256 "1r4mknxzx98cvfbbbdbq7fxqkah4ngg6265vvjq342f2nixw0lky"))
+(checkout (name "tern") (commit "b9866f1ec7a493184aa29cb9f716e5d3c486e51c") (sha256 "0a30ywprmd2pnbdjzg5plp6gnf5kxdqgl2dd85vbdl41hnkc7kf7"))

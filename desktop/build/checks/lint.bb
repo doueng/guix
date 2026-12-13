@@ -66,17 +66,19 @@
     (str "checks.edn rule " name ": " glob " matches no tracked file")))
 
 (defn checkout-recipes
-  "[dir sha-of-guix.scm-or-nil] of each (checkout-dir \"VAR\" \"name\") in modules/,
-  where Guix would look: VAR, else ~/projects/name. Loading a module reads
-  these recipes, so they belong in the scheme stamp: a moved checkout must fail
-  lint, not hide behind an older pass."
+  "What loading the modules reads beyond this repo: checkouts.lock, whose pins
+  name the recipes (T463), and each dev override (checkout-dir VAR set) with
+  the sha of its guix.scm. They belong in the scheme stamp: a moved pin or an
+  edited live recipe must fail lint, not hide behind an older pass."
   []
-  (->> (fs/glob (str c/root "/modules") "**.scm")
-       (mapcat #(re-seq #"\(checkout-dir\s+\"([A-Z_]+)\"\s+\"([^\"]+)\"\)" (slurp (str %))))
-       (map (fn [[_ var name]] (or (System/getenv var) (str (fs/home) "/projects/" name))))
-       distinct sort
-       (mapv (fn [dir] (let [f (fs/path dir "guix.scm")]
-                         [dir (when (fs/exists? f) (c/sha256 (fs/read-all-bytes f)))])))))
+  (let [lock (fs/path c/root "checkouts.lock")]
+    (into [(when (fs/exists? lock) (c/sha256 (fs/read-all-bytes lock)))]
+          (->> (fs/glob (str c/root "/modules") "**.scm")
+               (mapcat #(re-seq #"\(checkout-dir\s+\"([A-Z_]+)\"" (slurp (str %))))
+               (keep (fn [[_ var]] (System/getenv var)))
+               distinct sort
+               (mapv (fn [dir] (let [f (fs/path dir "guix.scm")]
+                                 [dir (when (fs/exists? f) (c/sha256 (fs/read-all-bytes f)))])))))))
 
 (defn scheme-problems []
   (let [scm (sort (filter #(str/ends-with? % ".scm") files))
