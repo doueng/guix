@@ -8,7 +8,7 @@
 ;; obs.store reads through varv.sqlite, from varv's checkout (T359).
 (def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")))
 (classpath/add-classpath (str root "/desktop/lib:" varv-checkout "/src"))
-(require '[obs.proc :as proc] '[obs.collect :as collect] '[obs.store :as store] '[obs.span :as span]
+(require '[obs.store :as store] '[obs.span :as span]
          '[obs.logs :as logs] '[obs.trace :as trace] '[obs.cli :as cli] '[obs.incidents :as inc]
          '[obs.alert :as alert])
 
@@ -40,21 +40,30 @@
 (put! "m/proc/pressure/memory" "some avg10=0.00 avg60=0.00 avg300=0.00 total=1000000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=500000\n")
 (put! "m/sys/block/zram0/mm_stat" "4194304000 1811606708 2097152000 0 2664153088 4982 239233 66507 129281\n")
 
-(def prev (atom {}))
-(def s1 (collect/sample (str tmp "/m") prev 1000))
+;; The sampler (desktop/build/obs-sampler) takes each sample into a store, as
+;; its service does each minute; a sample reads back as {:host {...} :procs [...]}.
+(load-file (str root "/desktop/build/obs-sampler/built.clj"))
+(def sampler (obs-sampler.built/binary))
+(def db-file (str tmp "/obs.db"))
+(defn sample! [db-file state at]
+  (let [{:keys [exit err]} (p/sh sampler "--once" "--root" (str tmp "/m") "--db" db-file "--state" state "--at" (str at))]
+    (when-not (zero? exit) (throw (ex-info (str "obs-sampler: " err) {}))))
+  (let [db (store/open-read db-file)]
+    (try {:host (first (store/q db "select * from host where at = ?" at))
+          :procs (store/q db "select * from proc where at = ?" at)}
+         (finally (store/close! db)))))
+(def s1 (sample! db-file (str tmp "/state") 1000))
 ;; A minute later: varv used 2 s of CPU, chrome none, the machine 30% busy.
 (put! "m/proc/10/stat" "10 (bb) S 1 0 0 0 0 0 0 0 0 0 300 0 0 0 0 0 0 0 500 0")
 (put! "m/proc/stat" "cpu  130 0 100 870 0 0 0 0\n")
 (put! "m/proc/vmstat" "pswpin 110\npswpout 260\npgmajfault 80\nallocstall_dma 1\nallocstall_normal 5\npgscan_direct 900\nworkingset_refault_anon 30\nworkingset_refault_file 5\noom_kill 1\n")
 (put! "m/proc/pressure/memory" "some avg10=0.00 avg60=0.00 avg300=0.00 total=4000000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1500000\n")
-(def s2 (collect/sample (str tmp "/m") prev 61000))
+(def s2 (sample! db-file (str tmp "/state") 61000))
 (defn by-label [s l] (some #(when (= l (:label %)) %) (:procs s)))
 
-(def db-file (str tmp "/obs.db"))
 (def db (store/open! db-file))
-(store/write! db s1)
-(store/write! db s2)
-(store/write! db {:host {:at 2000000000000} :procs [{:at 2000000000000 :pid 13 :start 1 :label "chrome renderer" :rss-kb 900000 :pss-kb nil}]})
+(store/q db "insert into host (at) values (2000000000000)")
+(store/q db "insert into proc (at, pid, start, label, grp, rss_kb) values (2000000000000, 13, 1, 'chrome renderer', 'chrome', 900000)")
 
 (binding [span/*dir* (str tmp "/spans")]
   (span/record! "make-switch" 1000 5000 {:status "error" :attrs {:exit 2}})
@@ -101,7 +110,7 @@
                                        {:at "2026-11-26T11:00:00Z" :kind "worker-prepared" :thread "T2" :data "{:worker \"W2\"}"}])))
 
 (defn obs [& args]
-  (let [r (apply p/sh {:continue true :extra-env {"OBS_DIR" (str tmp "/live") "OBS_RUNTIME_DIR" (str tmp "/live")}}
+  (let [r (apply p/sh {:continue true :extra-env {"OBS_DIR" (str tmp "/live") "OBS_RUNTIME_DIR" (str tmp "/live") "OBS_SAMPLER" sampler}}
                  "bb" (str root "/desktop/bin/obs") args)]
     (assoc r :edn (try (edn/read-string (:out r)) (catch Exception _ nil)))))
 (fs/create-dirs (str tmp "/live"))
@@ -110,28 +119,8 @@
 (obs "collect")
 
 (def results
-  [["varv's processes are named by role and session, Chrome's by type, ld.so-wrapped programs by argv0"
-    (= ["varv acp W330" "varv sandbox" "varv mcp" "varv super serve" "chrome renderer" "chrome gpu" "claude-code" "emacs varv-super" "[kworker/0]" "snabb stale"]
-       [(proc/label ["snabb" "--config" "/g/projects/varv/bin/../bb.edn" "-m" "varv.main" "acp" "--id" "super-W330"] "snabb")
-        (proc/label ["snabb" "--config" "/g/projects/varv/bb.edn" "-e" "(require '[babashka.nrepl.server :as srv])"] "snabb")
-        (proc/label ["snabb" "--config" "/g/projects/varv/bb.edn" "-m" "varv.mcp"] "snabb")
-        (proc/label ["snabb" "--config" "/g/varv/bb.edn" "-m" "varv.main" "super" "serve"] "snabb")
-        (proc/label ["/app/extra/chrome --type=zygote --no-zygote-sandbox"] "chrome")
-        (proc/label ["/app/extra/chrome" "--type=gpu-process"] "chrome")
-        (proc/label ["/p/lib/ld-linux-aarch64.so.1" "--argv0" "/n/@anthropic-ai/claude-agent-sdk-linux-arm64/claude" "/n/claude" "-p"] "ld-linux")
-        (proc/label ["/p/bin/.emacs-31.1-real" "--fg-daemon=varv-super"] "emacs")
-        (proc/label [] "kworker/0")
-        (proc/label ["snabb" "/home/me/.local/bin/stale" "--all"] "snabb")])]
-   ["guix's commands are named by subcommand, the Shepherd by its script, store scripts without their hash"
-    (= ["guix home" "guix offload" "guix" "shepherd" "guile root-helper.scm" "guile guix"]
-       [(proc/label ["/gnu/store/x-guile-wrapper/bin/guile" "--no-auto-compile" "/home/me/.config/guix/current/bin/guix" "home" "build" "-L" "/r/modules" "/r/shepherd.scm"] "guix")
-        (proc/label ["/gnu/store/x-guix-1.5.0/libexec/guix/guile" "\\" "/gnu/store/x-guix-1.5.0/bin/guix" "offload" "aarch64-linux"] "guile")
-        (proc/label ["guile" "/c/bin/guix"] "guile")
-        (proc/label ["/gnu/store/x-guile-3.0.9/bin/guile" "--no-auto-compile" "/gnu/store/ida34syikaz7ad415067pwylkf18l7d2-shepherd-1.0.9/bin/shepherd" "--config" "/gnu/store/4nwxw92h1j5wiayzf4z2bdv6mqgv69ym-shepherd.conf"] "shepherd")
-        (proc/label ["/gnu/store/x-guile-3.0.9/bin/guile" "--no-auto-compile" "/gnu/store/07gi9r900gq4f83jgpsaa55mqb7bswd7-root-helper.scm" "--user" "me"] "guile")
-        (proc/label ["guile" "-L" "/home/me/guix" "x.scm"] "guile")])]
-   ["a comm with spaces and parentheses does not shift the stat fields"
-    (= {:comm "tiny (x) y" :ppid 1 :ticks 0 :start 500} (proc/stat (slurp (str tmp "/m/proc/12/stat"))))]
+  ;; Labels and scrubbing are the sampler's unit tests (src/label.zig).
+  [["the stat fields count from the comm's last ')'" (= 500 (:start (by-label s2 "varv acp W7")))]
    ["the first sample has no CPU figures; the next reports CPU over the interval"
     (and (nil? (get-in s1 [:host :cpu-pct])) (= 30.0 (get-in s2 [:host :cpu-pct]))
          (= 2000 (:cpu-ms (by-label s2 "varv acp W7"))) (= 0 (:cpu-ms (by-label s2 "chrome renderer"))))]
@@ -186,32 +175,18 @@
               (select-keys h2 [:swap-in-kb :swap-out-kb :majflt :allocstall :scan-direct :refault :oom-kill]))
            (= 4096000 (:zram-orig-kb h2)) (= 2048000 (:zram-used-kb h2))
            (= 3000 (:psi-some-ms h2)) (= 1000 (:psi-full-ms h2))))]
-   ["a counter that went down (a reboot) gives no delta"
-    (= {} (proc/deltas {:majflt 10} {:majflt 3}))]
-   ["no PSI in the kernel, no PSI figures"
-    (nil? (proc/psi nil))]
    ["pressure-series sums the deltas per bucket"
     (let [[r] (store/pressure-series db 0 3600000)]
       (and (= 30 (:majflt r)) (= 3 (:allocstall r)) (= 2000 (:zram-ram-mb r)) (= 3.0 (:psi-some-s r))))]
    ["command lines are kept once per process, scrubbed and cut to 120 characters"
-    (let [cdb (store/open! (str tmp "/cmd.db"))]
-      (store/write! cdb s1)
-      (store/write! cdb s2)
+    (let [cdb-file (str tmp "/cmd.db")
+          _ (sample! cdb-file (str tmp "/cmd-state") 1000)
+          _ (sample! cdb-file (str tmp "/cmd-state") 61000)
+          cdb (store/open-read cdb-file)]
       (and (= ["snabb --config /r/projects/varv/bb.edn -m varv.main acp --id super-W7"]
               (map :argv (store/cmds cdb 0 {:label "varv acp W7"})))
            (= 2 (count (store/q cdb "select * from cmd"))) "one row per process, not per sample"
            (= [10] (map :pid (store/cmds cdb 0 {:pid 10})))))]
-   ["scrubbing hides tokens, passwords, URL credentials and long opaque strings, keeps paths and store hashes"
-    (= ["curl -H Authorization: Bearer *** https://***@x.org/a"
-        "tool --token=*** --password *** API_KEY=*** -v"
-        "git push *** /gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/lib/x"
-        "/home/engstrand/projects/segel-netem/tests/test_rex_netem.py -k slow_clients"]
-       [(proc/scrub-argv ["curl" "-H" "Authorization: Bearer abc.def" "https://me:hunter2@x.org/a"])
-        (proc/scrub-argv ["tool" "--token=s3cret" "--password" "hunter2" "API_KEY=xyz" "-v"])
-        (proc/scrub-argv ["git" "push" "ghp_abcdefghijklmnopqrstuvwxyz0123456789" "/gnu/store/0mcy4zq0dhdfawn7ffmf4pw31px47hmk-glibc-2.41/lib/x"])
-        (proc/scrub-argv ["/home/engstrand/projects/segel-netem/tests/test_rex_netem.py" "-k" "slow_clients"])])]
-   ["a long command line is cut to 120 characters"
-    (= 120 (count (proc/scrub-argv (repeat 100 "word"))))]
    ["log lines since a time, continuation lines inheriting the time before, and grep"
     (and (= ["2026-11-26 12:00:00 failed: boom" "2026-11-26 12:01:00 ok"]
             (map :line (logs/read-source src {:since-ms (local-ms "2026-11-26T11:00:00")})))

@@ -135,8 +135,11 @@
    :slow ["snabb desktop/build/pq/check.bb"]}
   {:name "obs"
    :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/build/obs/**" "modules/engstrand/features/obs.scm" "desktop/build/switch/switch.bb"
+           "desktop/build/obs-sampler/**" "modules/engstrand/packages/obs-sampler.scm"
            "desktop/pi/agent/skills/obs/**"]
-   :checks ["make lint" "snabb desktop/build/obs/test.bb" "snabb desktop/build/obs/triage-test.bb"]}
+   ;; The sampler's unit tests (labels, scrubbing, counters), then obs on samples it took.
+   :checks ["make lint" "snabb desktop/build/obs-sampler/built.clj test" "snabb desktop/build/obs/test.bb" "snabb desktop/build/obs/triage-test.bb"]
+   :slow ["guix build -L modules -e '(@ (engstrand packages obs-sampler) obs-sampler)'"]}
   {:name "system hud"
    ;; segel's System HUD feed (T462): the sections from fixture readings, and a feed
    ;; that pushes for its generation and exits when segel says the HUD closed.

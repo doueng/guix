@@ -108,20 +108,25 @@ Pss:   48653 kB</code></pre>
 <section id=s4>
 <h2>4. A name for each program</h2>
 <p>Process numbers change with every start, so a day of samples needs a name that stays. The collector turns each command line into a short <b>label</b>: <code>varv acp W330</code> for a Worker’s session, <code>varv sandbox</code> for its REPL, <code>chrome renderer</code>, <code>emacs varv-super</code>, <code>claude-code</code>. The first word of a label is its <b>group</b>: varv, chrome, emacs. A label adds up all its processes in each sample, so thirty Chrome renderers read as one line.</p>
-<p>Only the label is kept, never the command line, which can hold tokens.<span class=sn></span><span class=sidenote>Claude Code’s command line carries the varv bridge token. /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>lib/<wbr>obs/<wbr>proc.clj makes the label.</span></p>
+<p>Only the label is kept, never the command line, which can hold tokens.<span class=sn></span><span class=sidenote>Claude Code’s command line carries the varv bridge token. /<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>build/<wbr>obs-sampler/<wbr>src/<wbr>label.zig makes the label.</span></p>
 <p class=so><b>So:</b> labels let you compare a program with itself across a day, and groups add up whole apps.</p>
 </section>
 
 <section id=s5>
 <h2>5. Who takes the samples, and what it costs</h2>
-<p>The <b>collector</b> is <code>obs collect</code>: one sample, written to a SQLite file at ~/.local/state/obs/obs.db, then exit. A Shepherd <b>timer</b> runs it once a minute, the way your Home already runs second-brain-push every hour.</p>
+<p>The <b>collector</b> is <code>obs-sampler</code> (/home/engstrand/guix/desktop/build/obs-sampler, T465): a small static Zig program that stays resident, sleeps until the next minute, and writes each sample to a SQLite file at ~/.local/state/obs/obs.db. While memory stalls or the CPU is pegged it samples the machine every 5 seconds. Every five minutes it starts <code>obs alert</code>. <code>obs collect</code> takes one sample now through the same program.</p>
+<p>Until December a bash loop started bb for each sample, chosen over a resident bb by the comparison below. A Zig program changes that choice: it holds 2.5 MB, not 25 to 66 MB, and each sample costs about 2 ms of user CPU instead of 40. Measured on this machine, five samples each:</p>
+<table><tr><th>collector</th><th class=r>user CPU per sample</th><th class=r>peak memory</th><th class=r>memory between samples</th></tr>
+<tr><td>bash loop, one bb per sample</td><td class=r>39 ms</td><td class=r>85 MB</td><td class=r>about 3 MB (bash)</td></tr>
+<tr><td>resident obs-sampler</td><td class=r>1.6 ms</td><td class=r>2.5 MB</td><td class=r>2.5 MB</td></tr></table>
+<p>Kernel time is about the same for both, 40 ms a sample, because reading every process's smaps_rollup dominates it. The earlier comparison, kept for the record:</p>
 <p>A loop that never exits would avoid starting bb each minute. I measured both, three runs each, on this machine:</p>
 <table><tr><th>collector</th><th class=r>CPU per sample</th><th class=r>memory between samples</th></tr>
 <tr><td>timer, one bb per minute</td><td class=r>about 95 ms</td><td class=r>0 MB</td></tr>
 <tr><td>resident bb, no heap cap</td><td class=r>63 ms</td><td class=r>66 MB private</td></tr>
 <tr><td>resident bb, <code>-Xmx32m</code></td><td class=r>70 ms</td><td class=r>24.5 MB private</td></tr></table>
 <p>95 ms a minute is 0.16% of one core out of eight. Memory is the tight resource on this laptop: 2.0 GB of swap was in use while I measured, and earlyoom killed processes this week. So the timer wins: nothing stays resident, and each run loads fresh code, so it can never run stale.<span class=sn></span><span class=sidenote>In ten real samples, reading /proc and writing the row took 66 ms on average; the whole run peaked at 78 MB RSS for that tenth of a second. obs status reports both from the store.</span></p>
-<p class=so><b>So:</b> a minute timer costs about a tenth of a second of CPU per minute and no memory at all.</p>
+<p class=so><b>So:</b> a resident Zig sampler costs 2.5 MB and a few milliseconds of user CPU per minute; the kernel's own work reading /proc is the rest.</p>
 </section>
 
 <section id=s6>

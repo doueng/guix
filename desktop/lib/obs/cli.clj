@@ -5,7 +5,6 @@
             [clojure.edn :as edn]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
-            [obs.collect :as collect]
             [obs.logs :as logs]
             [obs.span :as span]
             [obs.trace :as trace]))
@@ -68,17 +67,17 @@
 (defn- n-of [opts default] (or (some-> (:n opts) str parse-long) (some-> (:top opts) str parse-long)
                                (some-> (:last opts) str parse-long) default))
 
+(defn sampler
+  "The resident sampler's program (desktop/build/obs-sampler): OBS_SAMPLER, else
+  obs-sampler on PATH."
+  []
+  (or (System/getenv "OBS_SAMPLER") "obs-sampler"))
+
 (defn cmd-now [opts]
-  (let [prev (atom {})]
-    (collect/sample "/" prev (System/currentTimeMillis))
-    (Thread/sleep 1000)
-    (let [{:keys [host procs]} (collect/sample "/" prev (System/currentTimeMillis))]
-      {:host (dissoc host :collector-ms :collector-rss-kb)
-       :procs (vec (take (n-of opts 15) (map #(-> % (dissoc :at :start)
-                                                    (assoc :pss-mb (some-> (:pss-kb %) (quot 1024)) :rss-mb (quot (:rss-kb %) 1024))
-                                                    (dissoc :pss-kb :rss-kb :swap-kb))
-                                             procs)))
-       :note "cpu-ms is over the last second"})))
+  (let [{:keys [exit out err]} (p/sh (sampler) "--now")]
+    (if (zero? exit)
+      (update (json/parse-string out true) :procs #(vec (take (n-of opts 15) %)))
+      {:error (str "obs-sampler --now: " (str/trim err))})))
 
 (defn cmd-mem [opts now]
   (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))]
@@ -274,26 +273,17 @@
          :spans {:path (span/spans-file) :bytes (size (span/spans-file))}}))))
 
 (defn prev-file
-  "The last sample's CPU counters, kept in the runtime directory: tmpfs, gone at
-  reboot with the PIDs they name. Its mtime is the time of the last sample."
+  "The counters `obs collect` carries between samples, kept in the runtime
+  directory: tmpfs, gone at reboot with the PIDs they name."
   []
-  (str (or (System/getenv "OBS_RUNTIME_DIR") (:runtime-dir (env))) "/obs-prev.edn"))
+  (str (or (System/getenv "OBS_RUNTIME_DIR") (:runtime-dir (env))) "/obs-sampler.state"))
 
 (defn cmd-collect
-  "Take one sample into the store; the obs-collector loop runs this each minute."
+  "Take one sample into the store now, as the resident obs-collector does each
+  minute."
   []
-  (require 'obs.store)
-  (let [open! (resolve 'obs.store/open!) write! (resolve 'obs.store/write!) prune! (resolve 'obs.store/prune!)
-        close! (resolve 'obs.store/close!)
-        f (prev-file)
-        prev (atom (or (try (edn/read-string (slurp f)) (catch Exception _ nil)) {}))
-        now (System/currentTimeMillis)
-        db (open! (db-path))]
-    (try
-      (write! db (collect/sample "/" prev now))
-      (prune! db now)
-      (finally (close! db)))
-    (spit f (pr-str @prev))))
+  (fs/create-dirs (fs/parent (db-path)))
+  (:exit @(p/process [(sampler) "--once" "--db" (db-path) "--state" (prev-file)] {:inherit true})))
 
 (defn- attrs [opts] (into {} (for [a (:attr opts) :let [[k v] (str/split a #"=" 2)]] [k v])))
 
@@ -323,7 +313,7 @@
         "triage" (out! opts (cmd-triage opts now))
         "cmdline" (out! opts (cmd-cmdline opts now))
         "crashes" (out! opts (cmd-crashes opts now))
-        "collect" (cmd-collect)
+        "collect" (System/exit (cmd-collect))
         "begin" (span/begin! (first pos))
         "end" (span/end! (first pos) (or (:status opts) "ok") (attrs opts))
         "run" (System/exit (cmd-run pos opts))
