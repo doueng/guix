@@ -722,7 +722,7 @@ main     2       e02cea  varv    b76f94</code></pre>
 <tr><th>Key</th><th>Does</th></tr>
 <tr><td>Super+Return, Super+E, Super+G</td><td>from another app, back to Rex as you left it; in Rex, tab 1, 2, 3 (<code>mux-tab N</code>)</td></tr>
 <tr><td>Cmd+1 … Cmd+9</td><td>tab 1 to 8, Cmd+9 the last tab</td></tr>
-<tr><td>Super+B</td><td>start Rex, or reopen every pane window you closed</td></tr>
+<tr><td>Super+B</td><td>start Rex (the windows hub)</td></tr>
 <tr><td>Alt+Space t n, t d, t r, t H, t L</td><td>new, close, rename, move tab left or right</td></tr>
 <tr><td>Alt+Space w v, w s, w d, w m</td><td>split right, split below, close pane, zoom</td></tr>
 <tr><td>Alt+Space Space, a, i, e</td><td>M-x, agents, varv Inbox, scrollback in an editor</td></tr>
@@ -740,7 +740,7 @@ main     2       e02cea  varv    b76f94</code></pre>
 <p><span class=newthought>Find the program first.</span> Each symptom sits on one row of step 6. Start with the commands that only look.</p>
 <table>
 <tr><th>You see</th><th>Look</th><th>Fix</th></tr>
-<tr><td>A Rex window is gone</td><td><code>segel ctl '[:hyprctl "clients"]'</code></td><td>Super+B; the pane was only parked</td></tr>
+<tr><td>A Rex window is gone</td><td><code>segel ctl '[:hyprctl "clients"]'</code></td><td>a pane window you close closes its tab (T482), so the tab is gone too; a window lost any other way opens again by itself</td></tr>
 <tr><td>Tabs in the wrong place</td><td><code>segel ctl '(:ws-trees @segel.main/wm)'</code></td><td><code>rex -C brygga do mx.client.reload</code>: the new hub places them again</td></tr>
 <tr><td>No Rex windows, hub gone</td><td><code>pgrep -af 'brygga/bb.edn'</code></td><td>Super+B starts it; sessions are safe in the server</td></tr>
 <tr><td>segel feels slow</td><td><code>segel ctl '(segel.main/perf)'</code>, Super+Shift+P</td><td>/home/engstrand/.local/state/segel/segel.log</td></tr>

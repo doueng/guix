@@ -349,18 +349,14 @@
            (m/close-calls v {:block "b3"})) "a pane beside a float closes alone")
     (is (= [["session.close_window" {:session_id "s" :window_id "w1"}]]
            (m/close-calls {:session "s" :active "w1" :windows [{:id "w1" :blocks ["b1"]}]} {:window "w1"}))
-        "the only tab closes, leaving none")
-    (is (= [["session.focus_window" {:session_id "s" :window_id "w1"}]
-            ["session.close_window" {:session_id "s" :window_id "w3"}]]
-           (m/close-calls (assoc v :active "w3") {:window "w3"} [(first (:windows v)) (last (:windows v))]))
-        "with w2 parked, focus goes past it to the tab the bar shows (W615)")))
+        "the only tab closes, leaving none")))
 
 (deftest a-closed-pane-is-never-streamed-again-nor-its-late-errors-echoed
   ;; o7535: Rex ends the closed pane's stream before the view without it
   ;; arrives; the stream asked again was refused as not_found and echoed.
   (let [v {:session "s" :active "w1" :revision 1
            :windows [{:id "w1" :blocks ["b1" "b2"] :tiles [{:block "b1"} {:block "b2"}] :focused "b2"}]}
-        m0 (-> (m/new-model [{:label "t" :address nil}] {:all-panes true :parked #{}})
+        m0 (-> (m/new-model [{:label "t" :address nil}] {:all-panes true})
                (assoc-in [:servers 0 :view] v)
                (assoc :streams {"b1" :open "b2" :open}))
         [m outs] (m/apply-effect m0 [:rex/call "block.close" {:session_id "s" :block_id "b2"}])]

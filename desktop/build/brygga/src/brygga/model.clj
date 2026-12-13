@@ -87,7 +87,7 @@
 (def pair-prefix
   "The label prefix of a Tern pair's bottom pane (T415): tern-pair:ROWS:OWNER,
   the rows it wants and the block of the Tern that draws it. segel stacks
-  it under its owner, and a window closed parks both."
+  it under its owner."
   "tern-pair:")
 
 (defn pair-label
@@ -212,19 +212,8 @@
                        :when x]
                    x))))
 
-(defn shown-windows
-  "The tabs of view V the bar shows, in order: in the windows mode each
-  but those whose every pane is :parked, its windows closed (T225); a parked
-  tab keeps its place in Rex but has no number or key until it shows again
-  (tabs.qnt, FollowBar, W615)."
-  [m v]
-  (let [parked (set (:parked m))]
-    (if (empty? parked)
-      (vec (:windows v))
-      (filterv (fn [w] (some #(not (parked (:block %))) (:tiles w))) (:windows v)))))
-
 (defn context [m]
-  (let [v (view m) w (some-> v active-window) ws (some->> v (shown-windows m))]
+  (let [v (view m) w (some-> v active-window) ws (some-> v :windows vec)]
     (cond-> {:server (:label (server m))}
       v (assoc :session-id (:session v) :window-ids (mapv :id ws) :window-labels (mapv #(str (tab-label m %)) ws))
       w (assoc :window-id (:id w) :window-live (live-work m w))
@@ -330,13 +319,15 @@
   [(assoc m :engine-up true :last-ctx (context m))
    [[:engine {:op :hello :client-id (:client-id (server m)) :ctx (context m)}]]])
 
-(defn invoke [m id args origin]
+(defn invoke
+  "Run command ID with ARGS in the engine, in the context of M (or CTX)."
+  [m id args origin & [ctx]]
   (if-not (:engine-up m)
     [(assoc m :echo "commands are still loading")
      (if origin [(perform-reply (first origin) (second origin) {:error "commands are still loading"})] [])]
     (let [n (inc (:next-id m))]
       [(-> m (assoc :next-id n) (assoc-in [:pending n] origin) (assoc-in [:invoked n] id))
-       [[:engine {:op :commands/invoke :id n :command id :args (or args {}) :ctx (context m)}]]])))
+       [[:engine {:op :commands/invoke :id n :command id :args (or args {}) :ctx (or ctx (context m))}]]])))
 
 (defn select-tab-now
   "For ACTION mx.tab.select_N, the view shows tab N at once (the last for 9
@@ -345,7 +336,7 @@
   (T421). Rex's next view confirms it. Any other action leaves M as it is."
   [m action]
   (let [n (some-> (re-find #"^mx\.tab\.select_([1-9])$" (str action)) second parse-long)
-        ws (some->> (view m) (shown-windows m))]
+        ws (some-> (view m) :windows vec)]
     (if (and n (seq ws))
       (assoc-in m [:servers (:current m) :view :active] (:id (nth ws (dec (if (< n 9) (min n (count ws)) (count ws))))))
       m)))
@@ -432,14 +423,14 @@
 (defn streamed
   "The blocks that need a stream: the visible ones, or with :all-panes (the
   windows mode, where every pane has a window of its own) every pane of the
-  session except those :parked, whose window is closed (brygga.windows).
+  session but those a revive is still checking (:checking).
   Never a block the client closed (:closed): Rex ends its stream before the
   view without it arrives, and a stream asked again was refused as not_found,
   an error notification at every close (T438)."
   [m v]
   (remove (set (:closed m))
           (if (:all-panes m)
-            (remove (into (set (:parked m)) (:checking m)) (view-blocks v))
+            (remove (set (:checking m)) (view-blocks v))
             (distinct (map :block (visible v))))))
 
 (defn refresh-streams
@@ -477,15 +468,13 @@
   it back to the tab focused before, though its notes promise the
   neighbour, so the neighbour gets focus first and the tab closes after,
   with no other tab shown between. A block closes its tab when it is the
-  window's only one, floats counted. SHOWN, the tabs the bar shows
-  (shown-windows), are those the heir comes from; with none of them
-  beside it, Rex picks."
-  [v {:keys [window block]} & [shown]]
+  window's only one, floats counted. With no tab beside it, Rex picks."
+  [v {:keys [window block]}]
   (let [ws (:windows v)
         w (if window
             (some #(when (= window (:id %)) %) ws)
             (some #(when (= [block] (:blocks %)) %) ws))
-        bar (vec (or shown ws))
+        bar (vec ws)
         i (when w (first (keep-indexed #(when (= (:id w) (:id %2)) %1) bar)))
         heir (when (and w i (= (:id w) (:active v)))
                (:id (or (get bar (inc i)) (get bar (dec i)))))
@@ -521,7 +510,7 @@
                   (let [target (if (:block_id payload) {:block (:block_id payload)} {:window (:window_id payload)})
                          gone (closing-blocks (view m) target)]
                      [(update m :closed (fnil into #{}) gone)
-                      (vec (for [[mt p] (close-calls (view m) target (shown-windows m (view m)))]
+                      (vec (for [[mt p] (close-calls (view m) target)]
                              (rex m mt p (if (#{"block.close" "session.close_window"} mt) [:close (:current m) gone] [:effect]))))])
                   [m [(rex m method payload [:effect])]]))
     "rex/key" (if-let [sid (session-id m)]
@@ -590,7 +579,6 @@
     "keymap/layer" [m (send-keymap m)]
     "client/reload" [(assoc m :echo "reloading the client") [[:reload]]]
     "client/fit" [(assoc m :echo "fitting the panes to this window") [[:fit]]]
-    "windows/show" [m [[:windows/show]]]
     "pane/pop-out" (if (and (session-id m) (focused-block m))
                      [(assoc m :echo "popping the pane out") [[:pop-out (:current m) (session-id m) (focused-block m)]]]
                      [(assoc m :echo "No focused pane.") []])
@@ -821,33 +809,11 @@
               [:refilled srv before]]))
       [])))
 
-(defn unpark
-  "M with :parked kept to view V's panes, and a parked tab (every pane
-  parked in OLD, the view before) shown again whole when focus moves there,
-  as when another client focuses it or a close hands focus to it, or when a
-  pane opens in it (tabs.qnt focusShown and split, W615). Focus that stays
-  put leaves it, so the tab whose windows just closed stays parked until
-  segel focuses another window."
-  [m old v]
-  (if (empty? (:parked m))
-    m
-    (let [parked (into #{} (filter (set (view-blocks v))) (:parked m))
-          blocks-of (fn [w] (map :block (:tiles w)))
-          was (into {} (map (juxt :id blocks-of)) (:windows old))
-          show? (fn [w]
-                  (let [before (get was (:id w))]
-                    (and (seq before) (every? parked before)
-                         (or (and (= (:id w) (:active v)) (not= (:active old) (:active v)))
-                             (not-every? parked (blocks-of w))))))]
-      (assoc m :parked (reduce (fn [p w] (if (show? w) (reduce disj p (blocks-of w)) p))
-                               parked (:windows v))))))
-
 (defn set-view [m srv v]
   (let [old (get-in m [:servers srv :view])]
     (if (and old (= (:session old) (:session v)) (> (:revision old) (:revision v)))
       [m []]
       (let [m (cond-> (assoc-in m [:servers srv :view] v)
-                (and old (= (:session old) (:session v))) (unpark old v)
                 ;; Passing tools show no window until a revive keeps them.
                 (:revive-pending m) (update :checking (fnil into #{}) (passing-tools v))
                 ;; A closed block is forgotten once a view of its session lacks it.
@@ -1247,8 +1213,25 @@
         m (update m :closing (fnil disj #{}) block)]
     (if (and v (some #{block} (view-blocks v)))
       [(update m :replaced (fnil conj #{}) block)
-       (vec (for [[mt p] (close-calls v {:block block} (shown-windows m v))] [:rex srv mt p [:effect]]))]
+       (vec (for [[mt p] (close-calls v {:block block})] [:rex srv mt p [:effect]]))]
       [m []])))
+
+(defn window-closed
+  "The person closed BLOCK's window in the windows mode, by segel's close
+  rather than Alt+W's route: its tab closes as Tabs: close does (T482), so no
+  program goes on with no window. A tab running an editor or a live agent
+  asks first, its window open again meanwhile; kept, it stays."
+  [m block]
+  (let [v (view m)
+        w (some #(when (some #{block} (window-blocks %)) %) (:windows v))
+        live (when w (live-work m w))
+        [m outs] (cond
+                   (nil? w) [m []]
+                   (seq live) (invoke m "tab/close" {} nil
+                                      (assoc (context m) :window-id (:id w) :window-live live))
+                   :else (apply-effect m [:rex/call "session.close_window" {:session_id (:session v) :window_id (:id w)}]))
+        [m more] (refresh-streams m)]
+    [m (into outs more)]))
 
 (defn selected-text
   "The text of LINES between two cells [col row], in reading order, each

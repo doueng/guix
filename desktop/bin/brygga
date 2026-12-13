@@ -120,11 +120,10 @@
         (println "Close the running client (M-x Client: quit) and press Super+Return."))))
 
 (defn windows!
-  "The windows mode: start the hub, or, when one runs, open again any pane
-  whose window was closed."
+  "The windows mode: start the hub, unless one runs already."
   [args]
   (if (hub-up?)
-    (p/exec "rex" "-C" "brygga" "do" "mx.windows.show")
+    (println "brygga: the windows hub runs already")
     (bb-task "windows" args)))
 
 (let [[cmd & more] *command-line-args*]

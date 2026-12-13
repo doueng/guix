@@ -8,8 +8,7 @@
   each pane sized to its window and named after its tab; typing in a window
   reaches its pane, and Ghostty's answer to the pane's question does not;
   Super+G's rex -C brygga do mx.tab.select_3 focuses tab 3's window; a
-  closed window parks its pane, whose program goes on, and M-x Windows:
-  show every pane opens it again; a split opens a window; a project switch
+  split opens a window (closing is close_verify's); a project switch
   repoints the windows; M-x Client: reload keeps them; a Kitty graphics
   image reaches the window; tiny fingers and a prompt for text go to the
   launcher (BRYGGA_PICK_CMD stands in for segel) and echoes to notifications;
@@ -406,12 +405,6 @@
                   (wait-for 4000 #(:urgent (window-titled "! 1 "))) (pr-str (map (juxt :title :urgent) (windows))))
           ;; Rex forgets the status when its program ends.
           (wait-for 10000 #(window-titled "1 "))
-          ;; Closing a window parks its pane.
-          (in-display "swaymsg" "[title=\"^3 jjui\"] kill")
-          (check! "a closed window stays closed" (do (Thread/sleep 1500) (not (window-titled "3 jjui"))))
-          (check! "its pane and program go on in Rex" (= "jjui" (:label (nth (tabs s sid) 2))) (pr-str (map :label (tabs s sid))))
-          (do! "mx.windows.show")
-          (check! "M-x Windows: show every pane opens it again" (wait-for 8000 #(window-titled "3 jjui")))
           ;; A split opens a window.
           (api s "session.focus_window" {:session_id sid :window_id (:id (first ts))})
           (Thread/sleep 400)

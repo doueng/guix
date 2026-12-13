@@ -31,32 +31,28 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <body><main>
 <h1>Rex&#39;s tabs, specified and checked</h1>
 
-<p><strong>In short.</strong> Rex's tabs now have a formal spec, <code>desktop/build/brygga/verify/quint/tabs.qnt</code>. The spec's own checks (quint run, quint verify with Apalache, and TLC over all 1,374,369 states) all pass. Its random traces are replayed against a real, throwaway Rex server, going through the sidecar's commands and brygga's tab bar, and every state is compared. The replay found two bugs, both now fixed in brygga: <em>Panes: close</em> was refused by Rex, and a closed tab handed focus to the wrong tab. A third came from a live report (o7509, W615): in the windows mode a tab whose windows you close is parked, not closed, and the bar then read <code>1 3 4 5</code>. The spec now models parked tabs and the fix numbers only the tabs the bar shows. With the fixes, 200 traces (7,000 steps) agree with the spec.</p>
+<p><strong>In short.</strong> Rex's tabs now have a formal spec, <code>desktop/build/brygga/verify/quint/tabs.qnt</code>. The spec's own checks (quint run, quint verify with Apalache, and TLC over all its states) all pass. Its random traces are replayed against a real, throwaway Rex server, going through the sidecar's commands and brygga's tab bar, and every state is compared. The replay found two bugs, both now fixed in brygga: <em>Panes: close</em> was refused by Rex, and a closed tab handed focus to the wrong tab. A third came from a live report (o7509, W615): in the windows mode a tab whose windows you close is parked, not closed, and the bar then read <code>1 3 4 5</code>. The fix numbered only the tabs the bar showed. With the fixes, 200 traces (7,000 steps) agree with the spec.</p>
+<p><strong>Update, T482.</strong> Parked tabs are gone. A pane window closed in segel now closes its Rex tab the way Alt+W does: it asks first when the tab runs an editor or a live agent, and on Keep the window opens again. No tab is open without a window, so the bar is every tab in Rex's order. The spec lost <code>parked</code>, <code>FollowBar</code>, <code>closeWindows</code>, <code>showAll</code>, the <code>before</code> module and the invariants that only spoke about parked tabs (<code>numbersDense</code>, <code>focusShown</code>, <code>moveStepsOnBar</code>); closing a tab's windows is <code>closeTab</code>. The sections below describe the spec as it was at W615 where they mention parked tabs.</p>
 
 <h2>What the spec models</h2>
 <p>The state is what you see: the tabs in tab-bar order, the focused tab, each tab's name (Rex's default or the one you gave it) and its number of panes, plus a history of which tab had focus most recently. The actions are the commands you run:</p>
 <table>
 <tr><th>Action</th><th>Key</th><th>Rule</th></tr>
 <tr><td>newTab</td><td>Alt+Space t n</td><td>The new tab goes last and gets focus. The other tabs keep their order.</td></tr>
-<tr><td>closeTab</td><td>Alt+Space t d, a program ending, the phone</td><td>Closing the focused tab moves focus to its right neighbour, or the left one if it was last. Closing another tab leaves focus where it is. The last tab can close too, which leaves no tabs.</td></tr>
+<tr><td>closeTab</td><td>Alt+Space t d, Alt+W, closing a pane window (T482), a program ending, the phone</td><td>Closing the focused tab moves focus to its right neighbour, or the left one if it was last. Closing another tab leaves focus where it is. The last tab can close too, which leaves no tabs.</td></tr>
 <tr><td>split / closePane</td><td>Alt+Space w v, Alt+Space d</td><td>When a tab's last pane closes, the tab closes by the same rule.</td></tr>
 <tr><td>nextTab / previousTab</td><td>Alt+Space t l, t h</td><td>Stops at the ends, as you chose. The <code>wrapping</code> module models the other option.</td></tr>
 <tr><td>selectTab(n)</td><td>Ctrl+1..9, Cmd+N, Alt+Space t N</td><td>Tab n. 9, or a number past the end, picks the last tab (T385).</td></tr>
 <tr><td>move(&plusmn;1)</td><td>Alt+Space t H, t L</td><td>Swaps the tab with its neighbour and keeps focus (T293). At the ends nothing moves.</td></tr>
 <tr><td>rename(l)</td><td>Alt+Space t r</td><td>Renames the focused tab only. An empty name brings back Rex's default.</td></tr>
-<tr><td>closeWindows(t, h)</td><td>closing a pane window in segel (windows mode)</td><td>Parks tab t: its programs go on in Rex, which keeps the tab in its place, but the bar no longer shows it. If t had focus, segel focuses another shown window h.</td></tr>
-<tr><td>showAll</td><td>Super+B (M-x Windows: show every pane)</td><td>Every parked tab shows again.</td></tr>
-<tr><td>focusElsewhere(t)</td><td>the phone, varv's inbox, rexctl</td><td>Focuses tab t. A parked tab that focus moves to shows again, as does a parked tab a pane opens in.</td></tr>
+<tr><td>focusElsewhere(t)</td><td>the phone, varv's inbox, rexctl</td><td>Focuses tab t.</td></tr>
 </table>
-<p>With <code>FollowBar</code> (the <code>fixed</code> module, since W615) the bar's numbers and every key (select N, next, previous, move, pick, and a close's heir) count only the tabs the bar shows. The <code>before</code> module keeps Rex's index for all of them, and its tests replay the live bug.</p>
 
 <h2>Properties</h2>
 <table>
 <tr><th>Kind</th><th>Name</th><th>Says</th></tr>
 <tr><td>invariant</td><td>focusValid</td><td>Exactly one tab has focus while any are open, and it is an open tab. With no tabs, none has focus.</td></tr>
 <tr><td>invariant</td><td>distinct</td><td>No tab appears twice in the bar.</td></tr>
-<tr><td>invariant</td><td>numbersDense</td><td>The numbers on the bar are 1..n in its order, with no gaps, parked tabs left out (W615).</td></tr>
-<tr><td>invariant</td><td>focusShown</td><td>While the bar shows any tab, the focused tab is one of them, so Ctrl+N never focuses a hidden tab.</td></tr>
 <tr><td>invariant</td><td>numbersReach</td><td>Every number 1&ndash;9 leads to an open tab.</td></tr>
 <tr><td>invariant</td><td>panesValid, recentValid, typeOK</td><td>Every open tab has at least one pane. A closed tab has no panes and no name. The focus history matches the open tabs, with the focused tab first.</td></tr>
 <tr><td>step</td><td>closeFocusesHeir</td><td>Closing the focused tab moves focus to its right neighbour, or the left one.</td></tr>
@@ -64,11 +60,10 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>step</td><td>closeKeepsOrder</td><td>A close keeps the other tabs in order (T271).</td></tr>
 <tr><td>step</td><td>newTabIsLastAndFocused</td><td>A new tab is last and has focus. The tabs before it are unchanged.</td></tr>
 <tr><td>step</td><td>moveKeepsFocus</td><td>A move changes only the order: focus, names and panes stay, and only the moved tab changes place.</td></tr>
-<tr><td>step</td><td>moveStepsOnBar</td><td>A move takes the focused tab one place along the bar, never past a tab you cannot see.</td></tr>
 <tr><td>step</td><td>renameFocusedOnly</td><td>A rename changes only the focused tab's name.</td></tr>
 <tr><td>liveness</td><td>lastTabReachable</td><td>With weak fairness of selecting the last tab, focus keeps coming back to the last tab.</td></tr>
 </table>
-<p>All of these hold in the <code>fixed</code> module (4 tabs, 2 panes each) under TLC over 1,374,369 states (157,073 before parked tabs). Apalache's <code>quint verify</code> found no invariant violation within 6 steps on the spec before it gained the focus ranks. With the ranks it is much slower, and a 4-step run did not finish in 15 minutes. <code>verify:tabs-symbolic</code> now defaults to 3 steps, and TLC's full check is the one to rely on. <code>quint run</code> finds none in 1,000 samples of 30 steps.</p>
+<p>All of these hold in the <code>fixed</code> module (4 tabs, 2 panes each) under TLC over 157,073 states (1,374,369 while it modelled parked tabs, W615 to T482). Apalache's <code>quint verify</code> found no invariant violation within 6 steps on the spec before it gained the focus ranks. With the ranks it is much slower, and a 4-step run did not finish in 15 minutes. <code>verify:tabs-symbolic</code> now defaults to 3 steps, and TLC's full check is the one to rely on. <code>quint run</code> finds none in 1,000 samples of 30 steps.</p>
 
 <h2>How the spec is linked to the real code</h2>
 <p><code>desktop/build/brygga/test/brygga/tabs_mbt.clj</code> generates traces with <code>quint run --mbt</code> and replays each one step by step:</p>
@@ -76,7 +71,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li>It runs the person's command through the sidecar's real registry, which fills in context the way M-x does.</li>
 <li>brygga's <code>apply-effect</code> turns the result into Rex calls.</li>
 <li>Those calls go to a throwaway Rex 1.0.1 over brygga's own control connection.</li>
-<li>It reads the state back as brygga shows it: the session view, the windows mode's bar (a window per pane that isn't parked, titled by <code>window-title</code>), and, while no tab is parked, row 0 of the one-window client's bar. Views go through <code>set-view</code> as in the hub, and closing a tab's windows parks its panes as the hub's <code>closed!</code> does.</li>
+<li>It reads the state back as brygga shows it: the session view, the windows mode's bar (a window per pane, titled by <code>window-title</code>) and row 0 of the one-window client's bar. Views go through <code>set-view</code> as in the hub.</li>
 </ol>
 <p>It also checks that brygga's instant tab switch (<code>select-tab-now</code>, T421) predicts the same tab that Rex then focuses.</p>
 
@@ -100,8 +95,8 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2>Checks</h2>
 <ul>
-<li><code>make test</code> (brygga rule): <code>snabb test</code> (unit tests of <code>close-calls</code>), <code>snabb verify:quint</code> (tabs.qnt's tests plus a seeded run) and <code>snabb verify:tabs</code> (20 traces against a real Rex, about 15 s). It replays the saved regression traces in <code>test/brygga/traces/</code> first, among them o7509's; <code>--trace FILE</code> replays one alone.</li>
-<li><code>make test</code> also runs <code>snabb bombadil:tabs --time 45</code> (W615). Bombadil drives the one-window client on a throwaway Rex through every tab key (new, close, next, previous, select N with 9 the last, move left and right, rename) and checks tabs.qnt's rules on the drawn bar: <code>numbersDense</code>, exactly one focused tab, and every step matching the spec's model, focus after a close included. It also runs the close tab 2, open, move-left-to-the-freed-slot scenario. It types a tab key only once the bar agrees with the model, so it doesn't race Rex. It has no time budget, only a 20 s liveness bound. Five 60 s runs passed, two of them with every core busy, and a mutation (close focusing the left tab) failed it. Parked tabs exist only in the windows mode, which is not a terminal, so the MBT replay covers them.</li>
+<li><code>make test</code> (brygga rule): <code>snabb test</code> (unit tests of <code>close-calls</code>), <code>snabb verify:quint</code> (tabs.qnt's tests plus a seeded run) and <code>snabb verify:tabs</code> (20 traces against a real Rex, about 15 s). It replays any saved regression traces in <code>test/brygga/traces/</code> first (o7509's went with parked tabs, T482); <code>--trace FILE</code> replays one alone.</li>
+<li><code>make test</code> also runs <code>snabb bombadil:tabs --time 45</code> (W615). Bombadil drives the one-window client on a throwaway Rex through every tab key (new, close, next, previous, select N with 9 the last, move left and right, rename) and checks tabs.qnt's rules on the drawn bar: <code>numbersDense</code>, exactly one focused tab, and every step matching the spec's model, focus after a close included. It also runs the close tab 2, open, move-left-to-the-freed-slot scenario. It types a tab key only once the bar agrees with the model, so it doesn't race Rex. It has no time budget, only a 20 s liveness bound. Five 60 s runs passed, two of them with every core busy, and a mutation (close focusing the left tab) failed it.</li>
 <li><code>make verify</code>: <code>verify:quint-mc</code> (TLC, all properties), <code>verify:tabs --traces 200 --steps 40</code> and <code>verify:tabs-symbolic</code> (Apalache).</li>
 </ul>
 

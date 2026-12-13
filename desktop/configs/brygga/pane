@@ -1,7 +1,7 @@
 # The windows mode's pane windows (desktop/build/brygga, brygga.windows):
 # one Ghostty process of class dev.engstrand.RexPane, loaded after your own
-# Ghostty config. Closing a window parks its pane in Rex, nothing is lost, so
-# Ghostty need not ask; Super+B opens it again.
+# Ghostty config. A closed window opens again while its pane lives (Alt+W
+# closes the tab), so Ghostty need not ask.
 confirm-close-surface = false
 # A bell asks the compositor for attention (the window turns urgent), without the
 # bell icon Ghostty would add to the title: the tab bar and mux-tab read it.

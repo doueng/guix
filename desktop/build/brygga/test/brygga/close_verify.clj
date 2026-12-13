@@ -5,8 +5,11 @@
   Alt+W in a pane window runs Tabs: close (segel's app route, mx.tab.close):
   the tab goes from Rex and from its saved session, every program in it ends,
   one that ignores SIGHUP too, the tab to its right takes the focus and the
-  tabs number 1..N again, and nothing is parked. A tab running an editor or a
-  working agent asks first; Keep leaves it. Alt+Space w d (Panes: close,
+  tabs number 1..N again. A tab running an editor or a working agent asks
+  first; Keep leaves it. A window closed by the compositor rather than Alt+W
+  closes its tab the same way, asking first for the editor and opening the
+  window again on Keep (T482), so no program runs on without a window;
+  windows lost when brygga-panes dies close no tab and open again. Alt+Space w d (Panes: close,
   mx.leader.w_d) closes one pane with no error notification (o7535)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -115,10 +118,7 @@
             (check! "the tab bar reads 1 and 2" (wait-for 5000 #(= #{"1" "2"} (set (map (fn [w] (re-find #"^\d+" (str (:title w)))) (windows)))))
                     (pr-str (map :title (windows))))
             (Thread/sleep 2000)
-            (check! "and no error notification follows" (empty? (errors echo from)) (pr-str (subs (slurp? echo) (min from (count (slurp? echo))))))
-            (check! "nothing is parked: Windows: show brings no tab back"
-                    (do (do! "mx.windows.show") (Thread/sleep 2000) (and (= 2 (count (windows))) (= [t2 t3] (tab-ids s sid))))
-                    (pr-str (map :title (windows))))))
+            (check! "and no error notification follows" (empty? (errors echo from)) (pr-str (subs (slurp? echo) (min from (count (slurp? echo))))))))
         ;; A new tab running an editor asks first.
         (do! "mx.tab.new")
         (let [t4 (wait-for 8000 #(let [ids (tab-ids s sid)] (when (= 3 (count ids)) (last ids))))
@@ -135,14 +135,34 @@
                   (wait-for 5000 #(str/includes? (slurp? (str root "/picks.edn")) "end nvim")) (slurp? (str root "/picks.edn")))
           (Thread/sleep 1500)
           (check! "Keep leaves the tab and its editor" (and (= [t2 t3 t4] (tab-ids s sid)) (= "nvim" (fg))) (pr-str (tab-ids s sid)))
+          ;; T482: the window closed by the compositor, not Alt+W, asks the same.
+          (let [asked (count (re-seq #"end nvim" (slurp? (str root "/picks.edn"))))]
+            (in-display "swaymsg" "[title=\"^3 \"] kill")
+            (check! "a closed window whose tab runs an editor asks first"
+                    (wait-for 5000 #(< asked (count (re-seq #"end nvim" (slurp? (str root "/picks.edn"))))))
+                    (slurp? (str root "/picks.edn")))
+            (check! "Keep opens its window again, the editor still running"
+                    (wait-for 8000 #(and (= 3 (count (windows))) (= [t2 t3 t4] (tab-ids s sid)) (= "nvim" (fg))))
+                    (pr-str (map :title (windows)) (tab-ids s sid))))
           (spit answer "Close")
           (do! "mx.tab.close")
           (check! "Close it closes the tab" (wait-for 8000 #(= [t2 t3] (tab-ids s sid))) (pr-str (tab-ids s sid))))
+        ;; T482: windows lost without the person closing them (brygga-panes killed)
+        ;; close no tab: they open again.
+        (Thread/sleep 1500)
+        (p/sh "pkill" "-KILL" "-f" (str "brygga-panes --open " root "/hub.sock"))
+        (check! "brygga-panes killed: no tab closes" (do (Thread/sleep 2000) (= [t2 t3] (tab-ids s sid))) (pr-str (tab-ids s sid)))
+        (check! "and both windows open again" (wait-for 15000 #(= 2 (count (windows)))) (pr-str (map :title (windows))))
+        ;; T482: a window closed by the compositor closes its tab; nothing runs on unseen.
+        (Thread/sleep 1500)
+        (in-display "swaymsg" "[title=\"^2 \"] kill")
+        (check! "a closed window closes its tab in Rex" (wait-for 8000 #(= [t2] (tab-ids s sid))) (pr-str (tab-ids s sid)))
+        (check! "and its window stays closed" (do (Thread/sleep 1500) (= 1 (count (windows)))) (pr-str (map :title (windows))))
         ;; The closed tabs stay closed after Rex restarts.
         (p/destroy-tree hub)
         (ts/rex! s "server" "stop")
         (let [s2 (ts/start! {:root (:root s) :path-prepend bin :restore true})]
-          (try (check! "a Rex restart brings no closed tab back" (= [t2 t3] (tab-ids s2 sid)) (pr-str (tab-ids s2 sid)))
+          (try (check! "a Rex restart brings no closed tab back" (= [t2] (tab-ids s2 sid)) (pr-str (tab-ids s2 sid)))
                (finally (ts/rex! s2 "server" "stop") (p/destroy-tree (:proc s2))))))
       (finally
         (p/destroy-tree hub)

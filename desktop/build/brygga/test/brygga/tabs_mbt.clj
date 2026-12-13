@@ -6,13 +6,11 @@
   fills it) and a throwaway Rex server's API, and then reads the state back
   the way the person sees it: brygga's view of the session (brygga.model)
   and its tab bar, both the windows mode's (segel's tab group: a window per
-  pane not parked, titled by brygga.windows/window-title) and, while nothing
-  is parked, the one-window client's (brygga.screen, row 0). ABSTRACT maps
-  that to tabs.qnt's variables, and every step's two states must agree. A
-  tab closed by something other than its own key (a program ending, the
-  phone) is session.close_window from outside; closing a tab's windows parks
-  its panes as the hub's closed! does, and segel's focus of the next window
-  is the hub's session.focus_block.
+  pane, titled by brygga.windows/window-title) and the one-window client's
+  (brygga.screen, row 0). ABSTRACT maps that to tabs.qnt's variables, and
+  every step's two states must agree. A tab closed by something other than
+  its own key (a program ending, the phone) is session.close_window from
+  outside.
 
   snabb verify:tabs [--traces N] [--steps N] [--seed S] runs it, after the
   saved traces in test/brygga/traces/ (the regressions); --trace FILE
@@ -82,8 +80,8 @@
 
 (defn segel-bar
   "The windows mode's tab bar for model M: segel's tab group shows a window
-  for each pane the hub streams (brygga.model/streamed: every pane not
-  parked), titled by window-title; a tab's entry is the title that starts
+  for each pane the hub streams (brygga.model/streamed), titled by
+  window-title; a tab's entry is the title that starts
   with its number. [{:window :number :name}] in Rex's order."
   [m]
   (let [v (m/view m)
@@ -97,38 +95,33 @@
 (defn abstract
   "tabs.qnt's variables for world W: IDS maps the model's ids to Rex's
   windows; a window Rex shows that no id names is :unknown. :screen is the
-  one-window client's bar, checked while no tab is parked."
+  one-window client's bar."
   [{:keys [m ids]}]
   (let [v (m/view m)
         back (into {} (map (fn [[k w]] [w k])) ids)
         id-of #(get back % :unknown)
         bar (segel-bar m)
         tabs (mapv (comp id-of :id) (:windows v))
-        parked (set (:parked m))
-        parked-tabs (set (for [w (:windows v) :when (every? (comp parked :block) (:tiles w))] (id-of (:id w))))]
-    (cond-> {:tabs tabs
-             :active (if (:active v) (id-of (:active v)) 0)
-             :bar (mapv (comp id-of :window) bar)
-             :numbers (mapv :number bar)
-             :label (into {} (map (fn [{:keys [window name]}] [(id-of window) name])) bar)
-             :panes (into {} (map (fn [id w] [id (count (:tiles w))]) tabs (:windows v)))
-             :parked parked-tabs}
-      (empty? parked-tabs) (assoc :screen (let [s (tab-bar m)]
-                                           {:numbers (mapv :number s)
-                                            :active (some #(when (:active %) (get tabs (dec (:number %)) :unknown)) s)})))))
+        s (tab-bar m)]
+    {:tabs tabs
+     :active (if (:active v) (id-of (:active v)) 0)
+     :bar (mapv (comp id-of :window) bar)
+     :numbers (mapv :number bar)
+     :label (into {} (map (fn [{:keys [window name]}] [(id-of window) name])) bar)
+     :panes (into {} (map (fn [id w] [id (count (:tiles w))]) tabs (:windows v)))
+     :screen {:numbers (mapv :number s)
+              :active (some #(when (:active %) (get tabs (dec (:number %)) :unknown)) s)}}))
 
 (defn expected
-  "The same from a tabs.qnt state: the bar is the tabs not parked, numbered
-  1..n."
-  [{:keys [tabs active label panes parked]}]
-  (let [bar (vec (remove (set parked) tabs))]
-    (cond-> {:tabs tabs :active active
-             :bar bar
-             :numbers (vec (range 1 (inc (count bar))))
-             :label (into {} (for [t bar] [t (get label t)]))
-             :panes (into {} (for [t tabs] [t (get panes t)]))
-             :parked (set parked)}
-      (empty? parked) (assoc :screen {:numbers (vec (range 1 (inc (count tabs)))) :active (when (seq tabs) active)}))))
+  "The same from a tabs.qnt state: the bar is every tab, numbered 1..n."
+  [{:keys [tabs active label panes]}]
+  (let [numbers (vec (range 1 (inc (count tabs))))]
+    {:tabs tabs :active active
+     :bar tabs
+     :numbers numbers
+     :label (into {} (for [t tabs] [t (get label t)]))
+     :panes (into {} (for [t tabs] [t (get panes t)]))
+     :screen {:numbers numbers :active (when (seq tabs) active)}}))
 
 ;; ---- the driver ----
 
@@ -166,7 +159,7 @@
   [w name picks new-id]
   (let [w (dissoc w :refused :predicted)
         v (m/view (:m w))
-        {:keys [active bar]} (abstract w)]
+        {:keys [active]} (abstract w)]
     (case name
       "newTab" (let [w2 (run-command w :tab/new {})]
                  (assoc-in w2 [:ids new-id] (new-window v (m/view (:m w2)))))
@@ -186,17 +179,7 @@
       "move" (run-command w (if (neg? (:d picks)) :tab/move-left :tab/move-right) {})
       "rename" (run-command w :tab/rename {:label (:l picks)})
       "focusElsewhere" (do (call (:s w) "session.focus_window" {:session_id (:sid w) :window_id (get-in w [:ids (:t picks)])})
-                           (refresh w))
-      ;; The person closes tab t's windows: the hub parks their panes (closed!);
-      ;; when t had focus, segel focuses window h, which the hub tells Rex.
-      "closeWindows" (let [win (some #(when (= (get-in w [:ids (:t picks)]) (:id %)) %) (:windows v))
-                           w (update-in w [:m :parked] (fnil into #{}) (map :block (:tiles win)))
-                           h (some #(when (= (get-in w [:ids (:h picks)]) (:id %)) %) (:windows v))]
-                       (if (and (= (:t picks) active) h (not= (:t picks) (:h picks)) (some #{(:h picks)} bar))
-                         (do (call (:s w) "session.focus_block" {:session_id (:sid w) :block_id (or (:focused h) (:block (first (:tiles h))))})
-                             (refresh w))
-                         w))
-      "showAll" (update w :m #(first (m/refresh-streams (assoc % :parked #{})))))))
+                           (refresh w)))))
 
 (defn world
   "A new session on S with one tab, as tabs.qnt's init."
@@ -206,7 +189,7 @@
         ;; session.view answers a connection attached to the session.
         _ (call s "session.attach" {:session_id sid})
         ;; The windows mode's model, as the hub makes it.
-        w (refresh {:s s :sid sid :registry registry :m (m/new-model [{:label "local"}] {:all-panes true :parked #{} :env {}}) :ids {}})]
+        w (refresh {:s s :sid sid :registry registry :m (m/new-model [{:label "local"}] {:all-panes true :env {}}) :ids {}})]
     (assoc w :ids {1 (:id (first (:windows (m/view (:m w)))))})))
 
 (defn replay-trace
@@ -263,7 +246,7 @@
 
 (def invariants
   "tabs.qnt's invariants, which verify:tabs-symbolic checks with Apalache."
-  ["typeOK" "focusValid" "distinct" "numbersDense" "focusShown" "panesValid" "recentValid" "numbersReach"])
+  ["typeOK" "focusValid" "distinct" "panesValid" "recentValid" "numbersReach"])
 
 (defn symbolic-main [& args]
   (let [steps (or (some-> (second (drop-while #(not= "--steps" %) args)) parse-long) 3)

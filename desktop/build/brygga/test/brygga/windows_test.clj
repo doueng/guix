@@ -265,16 +265,16 @@
 
 ;; ---- the model with :all-panes ----
 
-(deftest the-windows-mode-streams-every-pane-but-the-parked
-  (let [mm (-> (m/new-model [{:label "t" :address nil}] {:all-panes true :parked #{"a2"}})
+(deftest the-windows-mode-streams-every-pane
+  (let [mm (-> (m/new-model [{:label "t" :address nil}] {:all-panes true})
                (assoc-in [:servers 0 :view] (m/view-of {:session_id "s" :active_window_id "w2"
                                                          :windows [{:window_id "w1" :layers [{:kind "tiled" :layout {:split {:before {:block_id "a"} :after {:block_id "a2"}}}}]}
                                                                    {:window_id "w2" :layers [{:kind "tiled" :layout {:block_id "b"}}]}]})))]
-    (is (= ["a" "b"] (vec (m/streamed mm (m/view mm)))))
+    (is (= ["a" "a2" "b"] (vec (m/streamed mm (m/view mm)))))
     (is (= ["b"] (vec (m/streamed (assoc mm :all-panes false) (m/view mm)))) "the one window streams what it shows")
     (let [[m2 outs] (m/refresh-streams mm)]
-      (is (= #{"a" "b"} (set (keys (:streams m2)))))
-      (is (= 2 (count (filter #(= "data.connect" (nth % 2)) outs)))))))
+      (is (= #{"a" "a2" "b"} (set (keys (:streams m2)))))
+      (is (= 3 (count (filter #(= "data.connect" (nth % 2)) outs)))))))
 
 (deftest a-window-is-named-after-its-tab
   (let [mm (-> (m/new-model [{:label "t" :address nil}] {:all-panes true})
@@ -286,30 +286,32 @@
     (is (str/starts-with? (w/window-title mm "b") "! 2 ") "a blocked agent shows first")
     (is (= "pane" (w/window-title mm "c")) "a split before Rex tells its program")))
 
-(deftest a-parked-tab-leaves-no-gap-in-the-numbers
-  ;; o7509 (W615): tab 2's windows closed, so the bar shows 1 and 3; they read 1 2.
-  (let [vj {:session_id "s" :active_window_id "w3" :label "main" :revision 1
-            :windows (vec (for [[w bs] [["w1" ["a"]] ["w2" ["b" "b2"]] ["w3" ["c"]]]]
-                            {:window_id w :layers [{:kind "tiled" :layout (if (next bs)
-                                                                              {:split {:before {:block_id (first bs)} :after {:block_id (second bs)}}}
-                                                                              {:block_id (first bs)})}]}))}
-        mm (-> (m/new-model [{:label "t" :address nil}] {:all-panes true :parked #{"b" "b2"}})
-               (assoc-in [:servers 0 :view] (m/view-of vj)))]
-    (is (str/starts-with? (w/window-title mm "a") "1 "))
-    (is (str/starts-with? (w/window-title mm "c") "2 ") "tab 3 is 2 on the bar")
-    (is (= ["w1" "w3"] (:window-ids (m/context mm))) "Ctrl+N and moves count the bar's tabs")
-    (is (= "w3" (:active (m/view (m/select-tab-now mm "mx.tab.select_2")))))
-    (testing "a tab with one pane parked keeps its number on its other pane"
-      (let [m1 (assoc mm :parked #{"b"})]
-        (is (str/starts-with? (w/window-title m1 "b2") "2 "))
-        (is (str/starts-with? (w/window-title m1 "c") "3 "))))
-    (testing "focus moving to the parked tab from elsewhere shows it; focus staying leaves it"
-      (let [to-2 (m/view-of (assoc vj :active_window_id "w2" :revision 2))]
-        (is (= #{} (:parked (first (m/set-view mm 0 to-2))))))
-      (is (= #{"b" "b2"} (:parked (first (m/set-view mm 0 (m/view-of (assoc vj :revision 2))))))))
-    (testing "a closed tab's panes leave the parked set"
-      (let [gone (m/view-of (-> vj (assoc :revision 2) (update :windows #(vec (remove (comp #{"w2"} :window_id) %)))))]
-        (is (= #{} (:parked (first (m/set-view mm 0 gone)))))))))
+(deftest a-closed-window-closes-its-tab
+  ;; T482: no pane runs on without a window. A closed window's tab closes as
+  ;; Tabs: close does; one holding an editor asks first and opens again.
+  (let [vj {:session_id "s" :active_window_id "w2" :label "main" :revision 1
+            :windows [{:window_id "w1" :layers [{:kind "tiled" :layout {:block_id "a"}}]}
+                      {:window_id "w2" :layers [{:kind "tiled" :layout {:split {:before {:block_id "b"} :after {:block_id "b2"}}}}]}]}
+        mm (-> (m/new-model [{:label "t" :address nil}] {:all-panes true})
+               (assoc-in [:servers 0 :view] (m/view-of vj))
+               (assoc :engine-up true :streams {"a" :open "b2" :open}))]
+    (testing "nothing to lose: the tab closes, focus to its neighbour, and no window opens again"
+      (let [[m2 outs] (m/window-closed mm "b")
+            calls (keep #(when (= :rex (first %)) [(nth % 2) (nth % 3)]) outs)]
+        (is (= [["session.focus_window" {:session_id "s" :window_id "w1"}]
+                ["session.close_window" {:session_id "s" :window_id "w2"}]] calls))
+        (is (= #{"b" "b2"} (:closed m2)))
+        (is (not-any? #(= "data.connect" (nth % 2 nil)) outs))
+        (is (= #{"a"} (set (keys (:streams m2)))) "the tab's other window goes too")))
+    (testing "an editor in the tab: Tabs: close asks, and the window opens again meanwhile"
+      (let [ed (assoc-in mm [:servers 0 :procs "b2" :fg :name] "nvim")
+            [m2 outs] (m/window-closed ed "b")
+            inv (some #(when (= :engine (first %)) (second %)) outs)]
+        (is (= "tab/close" (:command inv)))
+        (is (= "w2" (get-in inv [:ctx :window-id])))
+        (is (= ["nvim"] (get-in inv [:ctx :window-live])))
+        (is (empty? (:closed m2)))
+        (is (some #(and (= "data.connect" (nth % 2 nil)) (= "b" (get-in % [3 :block_id]))) outs))))))
 
 ;; ---- what the panes cannot show ----
 

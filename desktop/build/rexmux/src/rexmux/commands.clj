@@ -139,8 +139,8 @@
 
 (defn step-tab
   "Effects that focus the tab DELTA places from the focused one in the
-  context's :window-ids, the tabs the bar shows (brygga leaves out the
-  windows mode's parked tabs, W615), stopping at the ends as Rex does. With
+  context's :window-ids, the tabs the bar shows, stopping at the ends as
+  Rex does. With
   the focused tab not in the list, Rex's METHOD steps in its own order."
   [{:keys [window-ids window-id]} delta method]
   (let [ws (vec window-ids)

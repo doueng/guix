@@ -1846,7 +1846,10 @@ static void top_configure(void *data, struct xdg_toplevel *t, int32_t width, int
 }
 static void top_close(void *data, struct xdg_toplevel *t) {
   (void)t; Win *w = data;
-  // Closing a window parks its pane: the hub sees the connection end.
+  // The person closed the window: the x frame tells the hub to close its Rex
+  // tab (T482); then it sees the connection end. A window lost any other way
+  // sends none, and the hub opens it again.
+  send_frame(w, 'x', NULL, 0);
   pthread_mutex_lock(&w->mu); w->closing = true; pthread_cond_broadcast(&w->cv); pthread_mutex_unlock(&w->mu);
   wake();
 }

@@ -313,8 +313,8 @@
              (keys/register-app-route {:class "dev.engstrand.RexPane" :chord "ALT+SPACE" :leader :local-rex})
              ;; Alt+W in a pane window closes its Rex tab and ends every program
              ;; in it (Tabs: close, which asks first for an editor or a live
-             ;; agent), where segel's own Alt+W only closed the window and parked
-             ;; the pane, still running (T438).
+             ;; agent, T438) before any window closes. A pane window closed
+             ;; another way closes its tab too, through the hub (T482).
              (keys/register-app-route {:class pane-class :chord "ALT+W" :label "Close Rex tab" :fn (rex-do "mx.tab.close")})
              ;; Cmd+1..9 (Ctrl+N from roder) in a pane window: tab N, 9 the last.
              (as-> r (reduce (fn [r n] (keys/register-app-route r {:class pane-class :chord (str "CTRL+" n) :label (str "Rex tab " n)

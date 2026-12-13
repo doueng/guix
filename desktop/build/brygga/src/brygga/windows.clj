@@ -16,10 +16,10 @@
   stream's bytes go from its reader thread straight to the relay; keys go
   from the relay's reader thread straight to Rex, less Ghostty's second
   answers to the program's questions (brygga.replies). A window the person
-  closes parks its pane: the program goes on in Rex, and M-x Windows: show
-  every pane (Super+B) opens it again, as focus moving to its tab does. A
-  parked tab has no number or key meanwhile: the titles, Ctrl+N and the tab
-  moves count the tabs shown (brygga.model/shown-windows, W615).
+  closes (brygga-panes says so with an x frame) closes its Rex tab, as Alt+W
+  does, asking first for an editor or a live agent (brygga.model/window-closed,
+  T482); a window lost any other way opens again: no program goes on unseen.
+  Ghostty's relays cannot tell the two apart, so there only Alt+W closes.
   brygga.place places the windows.
 
   The panes draw no chrome, so what the one-window client draws goes
@@ -149,7 +149,8 @@
 
 (defn pane-config
   "desktop/configs/brygga/pane, loaded after the person's Ghostty
-  config: no question on close, since a closed window parks its pane."
+  config: no question from Ghostty on close, since a closed window opens
+  again while its pane lives."
   []
   (let [linked (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config")) "brygga" "pane"))
         here (str (fs/normalize (fs/path (fs/parent (System/getProperty "babashka.config")) ".." ".." "configs" "brygga" "pane")))]
@@ -194,11 +195,6 @@
         (some-> (fs/which "brygga-panes") str)
         (when explicit? "brygga-panes"))))
 
-(defn panes-running?
-  "Whether a brygga-panes process is up."
-  []
-  (zero? (:exit (p/sh "pgrep" "-f" "--" "brygga-panes --(open|serve)"))))
-
 (defn panes-open-argv [panes sock slot]
   [panes "--open" sock (str slot)])
 
@@ -236,15 +232,13 @@
   directory; an agent's state icon first."
   [m block]
   (let [v (model/view m)
-        ;; Numbered among the tabs the bar shows: a parked tab leaves no gap (W615).
-        tabs (model/shown-windows m v)
+        tabs (vec (:windows v))
         i (first (keep-indexed (fn [i w] (when (some #(= block (:block %)) (:tiles w)) i)) tabs))
         w (when i (nth tabs i))
-        parked (set (:parked m))
         agent (some #(when (= block (:block %)) %) (:agents m))]
     (when w
       (str (when agent (str (model/icon (:state agent)) " "))
-           (if (= block (:block (first (remove #(parked (:block %)) (:tiles w)))))
+           (if (= block (:block (first (:tiles w))))
              (str (inc i) " " (or (model/tab-label m w) ""))
              (or (model/pane-title m block) "pane"))))))
 
@@ -345,10 +339,7 @@
         wm (some-> wm (assoc :log-fn log))
         sock (socket-path)
         cfg (assoc (main/load-config (or config (main/config-path)))
-                   :extra-commands [main/reload-command
-                                    {:id :windows/show :title "Windows: show every pane" :category "pane" :source :local
-                                     :doc "Open a window again for each pane whose window was closed."
-                                     :run (fn [_ _] [[:windows/show {}]])}])
+                   :extra-commands [main/reload-command])
         servers (mapv #(select-keys % [:label :address]) (or (seq (:servers cfg)) [{:label "local" :address nil}]))
         ;; brygga-panes draws the pane windows unless the person picked Ghostty.
         panes (panes-program render (panes-choice (:panes cfg))
@@ -358,7 +349,7 @@
         now #(quot (System/nanoTime) 1000000)
         env (into {} (keep (fn [k] (when-let [v (System/getenv k)] [k v]))) ["REX_SERVER" "HOME"])
         app (atom {:m (model/new-model servers {:startup (:startup cfg) :shell (:shell cfg) :prefer-session session
-                                                 :all-panes true :parked #{} :env env})
+                                                 :all-panes true :env env})
                    :conns {} :tags {} :streams {} :engine (engine/initial-state cfg) :tx proto/sender
 ;; Slot numbers new to this run, apart from the windows an earlier hub left.
                    :slots (assoc (slots/new-state) :next (* 1000 (mod (quot (System/currentTimeMillis) 1000) 1000000)))
@@ -551,6 +542,8 @@
                           \s (let [[cols rows cw ch] (map parse-long (str/split (String. ^bytes b "UTF-8") #" "))]
                                (put! [:size slot [cols rows] c (when (and cw ch (pos? cw) (pos? ch)) [cw ch])]))
                           \c (put! [:chord slot (String. ^bytes b "UTF-8")])
+                          ;; The compositor asked to close the window: the person closed it (T482).
+                          \x (put! [:dismissed slot c])
                           nil)
                         (recur)))
                     (put! [:relay-closed slot c])))))
@@ -564,7 +557,7 @@
               ;; retire the old one, open each slot's window again (the new
               ;; relay's hello takes the slot, so the old one's close is
               ;; ignored), and once all are found and placed, close the old
-              ;; windows (:handover-close). Nothing is parked or lost.
+              ;; windows (:handover-close). Nothing is lost.
               (cond
                 (not panes) (answer! c "failed: Ghostty draws the pane windows (config.edn :panes)")
                 (:handover @app) (answer! c "failed: a handover is already running")
@@ -717,7 +710,6 @@
                   :start-local-server (when-let [news (main/start-local! log {:tailscale (:tailscale cfg)})]
                                         (swap! app update :m update :echo #(if (seq %) (str % "; " news) news)))
                   :after (let [[ms ev] xs] (future (Thread/sleep ms) (put! ev)))
-                  :windows/show (put! [:windows-show])
                   ;; Tiny fingers and copies read the pane's text from Rex.
                   :read-text (let [[what block] xs m (:m @app) sid (model/session-id m)]
                                (when sid
@@ -797,17 +789,18 @@
             (closed! [slot c]
               (when (= c (get-in @app [:relays slot]))
                 (let [block (get-in @routes [:slot slot])
-                      ;; All windows close when Ghostty (or brygga-panes) does: that parks nothing.
-                      crashed? (if panes (not (panes-running?)) (not (ghostty-running? class)))]
-                  (log "window closed" slot block (if crashed? "with Ghostty" ""))
+                      ;; Only a window the person closed (its x frame) closes its tab; one
+                      ;; lost any other way (brygga-panes or Ghostty ending, a logout)
+                      ;; opens again while its pane lives.
+                      dismissed? (get-in @app [:dismissed slot])]
+                  (log "window closed" slot block (if dismissed? "by the person" ""))
                   (swap! routes (fn [r] (cond-> (update r :slot dissoc slot)
                                           (and block (= c (get-in r [:block block :conn]))) (update :block dissoc block))))
                   (swap! app #(-> % (update :relays dissoc slot) (update :ready dissoc slot) (update :titles dissoc slot) (update :found dissoc slot) (update :cells dissoc slot)
-                                  (update :wins dissoc slot) (update :slots slots/gone slot)))
+                                  (update :wins dissoc slot) (update :dismissed dissoc slot) (update :slots slots/gone slot)))
                   (when block (close-stream! block))
-                  (if (and block (not crashed?) (some #{block} (model/streamed (:m @app) (model/view (:m @app)))))
-                    ;; A Tern pair's two windows close together (T415).
-                    (step! #(model/refresh-streams (update % :parked into (model/pair-blocks (model/view %) block))))
+                  (if (and block dismissed? (some #{block} (model/streamed (:m @app) (model/view (:m @app)))))
+                    (step! #(model/window-closed % block))
                     (step! model/refresh-streams)))))
             (wm-focus! [w]
               ;; The compositor focused window W: Rex focuses its pane.
@@ -904,6 +897,8 @@
                           (swap! app assoc-in [:sizes slot] size)
                           (size! slot)))
                 :relay-closed (apply closed! xs)
+                :dismissed (let [[slot c] xs]
+                             (when (= c (get-in @app [:relays slot])) (swap! app assoc-in [:dismissed slot] true)))
                 :panes-reload (panes-reload! (first xs))
                 :handover-close (let [{:keys [id old pending how reply]} (:handover @app)]
                                   (when (and id (= id (first xs)))
@@ -914,7 +909,6 @@
                                                      (str "done " (count old) " " (name how))
                                                      (str "failed: " (count pending) " of " (count old)
                                                           " windows did not come back from the new brygga-panes; their old windows stay")))))
-                :windows-show (step! #(model/refresh-streams (assoc % :parked #{})))
                 :overlay (let [[token answer] xs] (step! model/overlay-answer token answer))
                 :stream-msg (let [[block msg] xs]
                               (when (= "child_exited" (:type msg))

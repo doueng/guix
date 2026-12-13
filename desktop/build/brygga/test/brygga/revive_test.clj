@@ -99,7 +99,7 @@
                                  {:kind "floating" :layout {:block_id float :rect [0.02 0.04 0.96 0.92]}
                                   :blocks [{:block_id float :label (str m/float-prefix "rexmux-scrollback")}]}]}]}
         m0 (-> (m/new-model [{:label "t" :address nil}] {:shell "/x/bin/skal"})
-               (assoc :all-panes true :parked #{} :revive-pending true))
+               (assoc :all-panes true :revive-pending true))
         [m1 outs] (m/set-view m0 0 (m/view-of raw))
         closes? (fn [outs] (some #(and (= "block.close" (nth % 2 nil)) (= float (get-in % [3 :block_id]))) outs))]
     (is (some #(= [:revive 0 float ""] (nth % 4 nil)) outs) "the revive looks at the float")
@@ -133,7 +133,7 @@
                                   :blocks [{:block_id block :label "shell"}
                                            {:block_id pair :label (str "tern-pair:11:" block)}]}]}]}
         m0 (-> (m/new-model [{:label "t" :address nil}] {:shell "/x/bin/skal"})
-               (assoc :all-panes true :parked #{} :revive-pending true))
+               (assoc :all-panes true :revive-pending true))
         [m1 outs] (m/set-view m0 0 (m/view-of raw))
         closes? (fn [outs] (some #(and (= "block.close" (nth % 2 nil)) (= pair (get-in % [3 :block_id]))) outs))
         splits? (fn [outs] (some #(= "session.new_split" (nth % 2 nil)) outs))]
