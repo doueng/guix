@@ -1,7 +1,7 @@
 ;; greetd's start (T444): write greetd's config, with a one-shot auto-login
 ;; when a remote reboot armed one, then exec greetd on it.
 ;;
-;; The root helper (desktop/build/root-helper/root-helper.scm) arms the
+;; The root helper (desktop/build/root-helper/src/main.zig) arms the
 ;; auto-login before a reboot that the phone or SSH asked for: it writes
 ;; TOKEN, root's and mode 0600, holding "SECONDS BOOT-ID": when it was
 ;; written and the boot it was written in.  This uses it up: it is deleted

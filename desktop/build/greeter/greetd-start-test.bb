@@ -10,7 +10,8 @@
 
 (def here (fs/parent (fs/absolutize *file*)))
 (def script (str (fs/path here "greetd-start.scm")))
-(def root-helper (str (fs/path here ".." "root-helper" "root-helper.scm")))
+(load-file (str (fs/path here ".." "root-helper" "built.clj")))
+(def root-helper (root-helper.built/binary))
 (def guile (or (some-> (fs/which "guile") str) "/run/current-system/profile/bin/guile"))
 (def uid (str/trim (:out (p/sh "id" "-u"))))
 (def failures (atom 0))
@@ -58,7 +59,7 @@
 (let [rh (str dir "/rh")]
   (put (str rh "/proc/sys/kernel/random/boot_id") (str boot-before "\n"))
   (put (str rh "/run/root-helper/requests/reboot") "")
-  (p/sh guile "--no-auto-compile" root-helper "--once" "--root" rh "--uid" uid "--reboot-command" "true")
+  (p/sh root-helper "--once" "--root" rh "--uid" uid "--reboot-command" (str (fs/which "true")))
   (def armed (slurp (str rh "/var/lib/remote-reboot/autologin"))))
 
 (greeter-only "no token" (start!))

@@ -143,8 +143,11 @@
    :paths ["desktop/bin/system-hud" "desktop/lib/system_hud.clj" "desktop/build/system-hud/**"]
    :checks ["make lint" "snabb desktop/build/system-hud/test.bb"]}
   {:name "root helper"
-   :paths ["desktop/build/root-helper/**" "modules/engstrand/system/asahi.scm"]
-   :checks ["make lint" "snabb desktop/build/root-helper/test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]}
+   :paths ["desktop/build/root-helper/**" "modules/engstrand/system/asahi.scm" "modules/engstrand/packages/root-helper.scm"]
+   ;; src/main.zig's unit tests (the request grammar, protection, log rules), then the binary on a fixture tree.
+   :checks ["make lint" "cd desktop/build/root-helper && guix shell -L ../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
+            "snabb desktop/build/root-helper/test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]
+   :slow ["guix build -L modules -e '(@ (engstrand packages root-helper) root-helper)'"]}
   {:name "checkouts"
    ;; The pinned sibling repos (T463): line tips, the lock, landing a bump, the loader's hash.
    :paths ["checkouts.lock" "desktop/bin/checkouts" "desktop/lib/checkouts.clj" "desktop/build/checkouts/**"

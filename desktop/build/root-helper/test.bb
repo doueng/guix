@@ -1,13 +1,16 @@
 #!/usr/bin/env snabb
-;; desktop/build/root-helper/root-helper.scm against a fixture tree: one pass
-;; (--once) under --root, as the user, so every file is the user's own.
+;; The root helper (src/main.zig) against a fixture tree under --root, as the
+;; user, so every file is the user's own: one start-up pass (--once), then the
+;; daemon itself, served by inotify and its socket. ROOT_HELPER names a built
+;; binary; otherwise this builds one with the Guix Zig.
 ;;
-;;   bb desktop/build/root-helper/test.bb
+;;   snabb desktop/build/root-helper/test.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
 
-(def script (str (fs/canonicalize (fs/path (fs/parent *file*) "root-helper.scm"))))
+(load-file (str (fs/parent (fs/canonicalize *file*)) "/built.clj"))
+(def bin (root-helper.built/binary))
 (def uid (str/trim (:out (p/sh "id" "-u"))))
 (def failures (atom 0))
 
@@ -24,9 +27,13 @@
   (put root (str "/proc/" pid "/oom_score_adj") (str (or adj 0) "\n")))
 
 (defn run! [root & args]
-  (apply p/sh "guile" "--no-auto-compile" script "--once" "--root" root "--uid" uid "--heavy-max" "1000" args))
+  (apply p/sh bin "--once" "--root" root "--uid" uid "--heavy-max" "1000" args))
 
 (defn adj [root pid] (str/trim (slurp (str root "/proc/" pid "/oom_score_adj"))))
+
+;; A heavy job is a real process of the user's: the helper pins it with a pidfd.
+(def job (p/process "sleep" "60"))
+(def job-pid (str (.pid (:proc job))))
 
 (let [root (str (fs/create-temp-dir {:prefix "root-helper-test-"}))]
   (proc! root 100 ["snabb" "-Xmx128m" "--config" "/x/bb.edn" "-m" "varv.main" "super" "serve"] ["HOME=/h"])
@@ -37,9 +44,9 @@
   (proc! root 105 ["/lib/ld-linux-aarch64.so.1" "--argv0" "/n/claude" "-p"] [])
   (proc! root 106 ["snabb" "-e" "(nrepl)"] ["VARV_ROLE=router"])
   (proc! root 107 ["snabb" "-m" "varv.main" "super" "serve"] [] -900)
-  (proc! root 108 ["python" "-m" "pytest"] [])
+  (proc! root job-pid ["python" "-m" "pytest"] [])
   (put root "/sys/fs/cgroup/cgroup.subtree_control" "")
-  (put root "/run/root-helper/requests/heavy-108" "")
+  (put root (str "/run/root-helper/requests/heavy-" job-pid) "")
   (put root "/run/root-helper/requests/heavy-999" "")
   (put root "/run/root-helper/requests/junk" "")
   (put root "/run/root-helper/requests/dmabuf-snapshot" "")
@@ -66,8 +73,8 @@
     (check "memory is enabled for the root's children" (str/includes? (slurp (str root "/sys/fs/cgroup/cgroup.subtree_control")) "memory"))
     (check "the heavy cgroup gets its cap" (= "1000" (str/trim (slurp (str root "/sys/fs/cgroup/heavy/memory.max")))))
     (check "a heavy request moves the pid into its own job cgroup"
-           (= "108" (str/trim (slurp (str root "/sys/fs/cgroup/heavy/job-108/cgroup.procs")))))
-    (check "a job's OOM kills the whole job" (= "1" (slurp (str root "/sys/fs/cgroup/heavy/job-108/memory.oom.group"))))
+           (= job-pid (str/trim (slurp (str root "/sys/fs/cgroup/heavy/job-" job-pid "/cgroup.procs")))))
+    (check "a job's OOM kills the whole job" (= "1" (slurp (str root "/sys/fs/cgroup/heavy/job-" job-pid "/memory.oom.group"))))
     (check "a request for a missing pid makes no cgroup" (not (fs/exists? (str root "/sys/fs/cgroup/heavy/job-999"))))
     (check "every request file is consumed" (empty? (fs/list-dir (str root "/run/root-helper/requests"))))
     (check "a populated job cgroup stays" (fs/exists? (str root "/sys/fs/cgroup/heavy/job-56")))
@@ -134,7 +141,6 @@
   (check "a reboot that fails disarms the token" (not (fs/exists? token)))
   (fs/delete-tree root))
 
-
 ;; Charge limit (T462): a request writes the battery's end threshold and keeps
 ;; it, a later pass puts it back after the kernel reset it (a boot), and a
 ;; limit other than 80 or 100 is refused.
@@ -165,5 +171,46 @@
          (str/includes? (slurp (str root "/var/log/root-helper/system.log")) "charge limit 100 %"))
   (fs/delete-tree root))
 
+;; The daemon (T465): nothing polls, so each of these is the event's doing.
+(defn ask
+  "Send LINE on the helper's socket under ROOT; its answer."
+  [root line]
+  (let [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (str root "/run/root-helper/socket")))]
+    (try (.write ch (java.nio.ByteBuffer/wrap (.getBytes (str line "\n"))))
+         (let [buf (java.nio.ByteBuffer/allocate 128) n (.read ch buf)]
+           (String. (.array buf) 0 (max n 0)))
+         (finally (.close ch)))))
+
+(defn eventually [f] (loop [n 0] (cond (f) true (< n 40) (do (Thread/sleep 50) (recur (inc n))) :else false)))
+
+(let [root (str (fs/create-temp-dir {:prefix "root-helper-daemon-"}))
+      knob (str root "/sys/class/power_supply/macsmc-battery/charge_control_end_threshold")
+      log (str root "/var/log/root-helper/system.log")]
+  (put root "/sys/class/power_supply/macsmc-battery/charge_control_end_threshold" "100\n")
+  (put root "/sys/fs/cgroup/cgroup.subtree_control" "")
+  (put root "/sys/kernel/debug/dma_buf/bufinfo" "Dma-buf Objects:\n")
+  (put root "/var/log/messages" "Dec  4 13:54:00 localhost guix-daemon[1]: offload: first\n")
+  (proc! root (.pid (java.lang.ProcessHandle/current)) ["snabb" "test.bb"] [])
+  (let [daemon (p/process {:err :string :out :string} bin "--root" root "--uid" uid "--heavy-max" "1000")]
+    (try
+      (check "the daemon listens on its socket" (eventually #(fs/exists? (str root "/run/root-helper/socket"))))
+      (check "the socket answers a request with ok" (= "ok\n" (ask root "charge-limit-80")))
+      (check "and carries it out" (= "80" (str/trim (slurp knob))))
+      (check "an unknown request is refused" (str/starts-with? (ask root "rm -rf /") "refused"))
+      (check "so is one the grammar knows but the value not" (str/starts-with? (ask root "charge-limit-50") "refused"))
+      (check "heavy alone moves the asking process"
+             (and (= "ok\n" (ask root "heavy"))
+                  (fs/exists? (str root "/sys/fs/cgroup/heavy/job-" (.pid (java.lang.ProcessHandle/current))))))
+      (put root "/run/root-helper/requests/dmabuf-snapshot" "")
+      (check "a request file is served when written (inotify)"
+             (eventually #(fs/exists? (str root "/run/root-helper/out/dmabuf-snapshot.txt"))))
+      (spit (str root "/var/log/messages") "Dec  4 14:00:00 localhost NetworkManager[2]: dns: live\n" :append true)
+      (check "a log line is copied when written (inotify)"
+             (eventually #(and (fs/exists? log) (str/includes? (slurp log) "dns: live"))))
+      (finally
+        (p/destroy-tree daemon)
+        (fs/delete-tree root)))))
+
+(p/destroy-tree job)
 (println (if (zero? @failures) "root-helper: all passed" (str "root-helper: " @failures " failed")))
 (System/exit (if (zero? @failures) 0 1))

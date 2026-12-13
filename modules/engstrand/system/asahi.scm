@@ -2,8 +2,8 @@
   #:use-module (engstrand asahi kernel)
   #:use-module (engstrand asahi services)
   #:use-module ((engstrand asahi sound) #:prefix asahi:)
-  #:use-module (engstrand packages assets)
   #:use-module (engstrand packages flatpak)
+  #:use-module (engstrand packages root-helper)
   #:use-module (engstrand system bootloader)
   #:use-module (engstrand system firewall)
   #:use-module (engstrand system builder-keys)
@@ -12,7 +12,6 @@
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages gnome)
-  #:use-module (gnu packages guile)
   #:use-module (gnu packages linux)
   #:use-module (gnu packages ncurses)
   #:use-module (gnu packages package-management)
@@ -182,8 +181,9 @@ chown \"$2\" \"$f\"
 ;; the varv super controller and Router, the heavy-job slot's memory cap
 ;; (requests under /run/root-helper/requests from varv.heavy), and a copy of the
 ;; offload, DNS and earlyoom lines of root-only logs in
-;; /var/log/root-helper/system.log, which obs logs reads.  See
-;; desktop/build/root-helper/root-helper.scm.
+;; /var/log/root-helper/system.log, which obs logs reads; also the remote
+;; reboot (T444) and the battery's charge cap (T462).  It waits on events, not
+;; a timer (T465).  See desktop/build/root-helper/src/main.zig.
 (define %root-helper-service
   (simple-service 'familiar-root-helper shepherd-root-service-type
     (list (shepherd-service
@@ -191,8 +191,7 @@ chown \"$2\" \"$f\"
            (requirement '(user-processes))
            (documentation "Protect varv's controller and Router from earlyoom, cap heavy jobs' memory, and copy offload, DNS and earlyoom log lines for the user.")
            (start #~(make-forkexec-constructor
-                     (list #$(file-append guile-3.0 "/bin/guile") "--no-auto-compile"
-                           #$(package-asset "desktop/build/root-helper/root-helper.scm")
+                     (list #$(file-append root-helper "/bin/root-helper")
                            "--user" "engstrand")
                      #:log-file "/var/log/root-helper.log"))
            (stop #~(make-kill-destructor))
