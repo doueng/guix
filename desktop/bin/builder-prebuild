@@ -238,7 +238,7 @@
                       (str @repo "/desktop/bin/checkouts") "bump" "--land")
         _ (println (str/trim (str (:out bump) (when-not (zero? (:exit bump)) (:err bump)))))
         tip (try (out {:dir @repo} "jj" "--ignore-working-copy" "log" "--no-graph" "-r"
-                      "latest(heads(::@- | ::present(bookmarks(exact:\"main\"))))" "-T" "commit_id")
+                      "latest(heads(::@- | ::present(bookmarks(exact:\"main\")) | ::present(bookmarks(exact:\"master\"))))" "-T" "commit_id")
                  (catch Exception _ nil))
         pushed-file (str ci-state "/pushed")
         told-file (str ci-state "/told.edn")

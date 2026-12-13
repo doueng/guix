@@ -95,10 +95,14 @@ HASH-OF (fn [name commit] sha256). Returns {:pins :moved [[name from to]]}."
           {:pins pins :moved []}
           targets))
 
+(def trunk
+  "The trunk bookmark of a repo, main or master, whichever it has."
+  "present(bookmarks(exact:\"main\")) | present(bookmarks(exact:\"master\"))")
+
 (defn land!
   "Commit the lock that EDIT! (fn [dir] ...) writes on the tip of the line of
 the jj repo REPO, as a Worker lands: in a workspace of its own, so the person's
-working copy is never edited, then move main forward to it and move the
+working copy is never edited, then move its trunk (main or master) forward to it and move the
 person's working-copy change onto it when it is empty, as varv's advance!
 does. EDIT! returns the description, or nil for nothing to commit. Returns
 the new commit id or nil."
@@ -106,7 +110,7 @@ the new commit id or nil."
   (let [ws (str (fs/create-temp-dir {:prefix "checkouts-bump-"}))
         wname (str (fs/file-name ws))
         q #(jj repo "log" "--no-graph" "-r" % "-T" "commit_id ++ \"\\n\"")
-        heads (remove str/blank? (str/split-lines (q "heads(::default@- | ::present(bookmarks(exact:\"main\")))")))]
+        heads (remove str/blank? (str/split-lines (q (str "heads(::default@- | ::(" trunk "))"))))]
     (when (not= 1 (count heads))
       (throw (ex-info (str repo ": its line has " (count heads) " heads; land by hand") {:heads heads})))
     (fs/delete ws)
@@ -115,8 +119,10 @@ the new commit id or nil."
       (when-let [message (edit! ws)]
         (run ws "jj" "--no-pager" "commit" "-m" message)
         (let [c (q (str wname "@-"))]
-          (when-not (str/blank? (q (str "present(bookmarks(exact:\"main\")) & ::" c)))
-            (jj repo "bookmark" "set" "main" "-r" c))
+          ;; Whichever trunk the repo has: guix's is master (T474), the siblings' main.
+          (doseq [b ["main" "master"]]
+            (when-not (str/blank? (q (str "present(bookmarks(exact:\"" b "\")) & ::" c)))
+              (jj repo "bookmark" "set" b "-r" c)))
           ;; In the default workspace, so jj snapshots the person's edits first.
           (run repo "jj" "--no-pager" "rebase" "-r"
                (str "default@ ~ ::" c " ~ " c ":: & children(::" c ") & empty()") "-d" c)

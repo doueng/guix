@@ -67,22 +67,38 @@
       (and (= [["tern" (apply str (repeat 40 "a")) "c"]] (:moved moved)) (= ["tern"] @hashed)
            (= "[checkouts] pin tern aaaaaaaa->c" (str/replace (checkouts/describe-moves [["tern" (apply str (repeat 40 "a")) "cccccccc"]]) "cccccccc" "c")))]]))
 
-(def land-results
-  (let [g (new-repo d "guix")
+(defn land-results
+  "Landing a bump on a repo whose trunk is the bookmark TRUNK: guix's is master
+(T474: a bump that only knew main never moved it and was left beside it)."
+  [trunk]
+  (let [g (new-repo d (str "guix-" trunk))
         _ (mk g "checkouts.lock" "old")
         _ (jj! g "commit" "-m" "base")
-        _ (jj! g "bookmark" "set" "main" "-r" "@-")
+        _ (jj! g "bookmark" "set" trunk "-r" "@-")
         c1 (checkouts/land! g (fn [ws] (spit (str ws "/checkouts.lock") "one") "[checkouts] pin one"))
-        moved? (and (= c1 (rev g "@-")) (= c1 (rev g "main")))
+        moved? (and (= c1 (rev g "@-")) (= c1 (rev g trunk)))
         on-disk (slurp (str g "/checkouts.lock"))
-        ;; The person is mid-edit: their change stays put, main still moves.
+        ;; The person is mid-edit: their change stays put, the trunk still moves.
         _ (mk g "notes.txt" "editing")
         c2 (checkouts/land! g (fn [ws] (spit (str ws "/checkouts.lock") "two") "[checkouts] pin two"))
+        after-c2 [(rev g trunk) (rev g "@-")]
+        ;; The trunk moves past the person's @- (another Worker landed): the next
+        ;; bump goes on the trunk, not beside it on the stale @-.
+        _ (let [ws (str d "/other-" trunk)]
+            (jj! g "workspace" "add" "--name" "other" "-r" trunk ws)
+            (mk ws "other.txt" "x")
+            (jj! ws "commit" "-m" "[T1] other")
+            (jj! ws "bookmark" "set" trunk "-r" "@-")
+            (jj! g "workspace" "forget" "other"))
+        tip (rev g trunk)
+        c3 (checkouts/land! g (fn [ws] (spit (str ws "/checkouts.lock") "three") "[checkouts] pin three"))
         nothing (checkouts/land! g (fn [_] nil))]
-    [["a bump lands on the line, moves main, and brings an empty working copy along"
+    [[(str "a bump lands on the line, moves " trunk ", and brings an empty working copy along")
       (and c1 moved? (= "one" on-disk))]
-     ["a working copy with edits is left where it is; main still moves"
-      (and (= c2 (rev g "main")) (= c1 (rev g "@-")) (= "editing" (slurp (str g "/notes.txt"))))]
+     [(str "a working copy with edits is left where it is; " trunk " still moves")
+      (and (= [c2 c1] after-c2) (= "editing" (slurp (str g "/notes.txt"))))]
+     [(str "a bump after " trunk " moved past @- lands on " trunk ", not beside it")
+      (and c3 (= c3 (rev g trunk)) (= tip (rev g (str c3 "-"))))]
      ["nothing to bump commits nothing, and no bump workspace is left behind"
       (and (nil? nothing) (= ["default"] (str/split-lines (jj! g "workspace" "list" "-T" "name ++ \"\\n\""))))]]))
 
@@ -112,7 +128,7 @@
      ["a tree that does not match the pinned hash fails the evaluation"
       (and (not (zero? (:exit bad))) (str/includes? (:err bad) "not the pinned"))]]))
 
-(def all-results (concat line-results lock-results land-results loader-results))
+(def all-results (concat line-results lock-results (land-results "main") (land-results "master") loader-results))
 (fs/delete-tree d)
 (doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
 (System/exit (if (every? second all-results) 0 1))
