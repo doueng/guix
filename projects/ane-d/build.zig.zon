@@ -1,0 +1,13 @@
+.{
+    .name = .ane_d,
+    .version = "0.1.0",
+    .fingerprint = 0x8069c4c12cd93a04,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .virke = .{
+            .url = "git+https://github.com/doueng/virke#c6329026d0fa8f0aec6c1a96422534fced71a9c0",
+            .hash = "virke-0.3.0-b-SBEmx2AQDVbJs9NVKAjOzN4WB36gDLwAG7QzvxULRX",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}
