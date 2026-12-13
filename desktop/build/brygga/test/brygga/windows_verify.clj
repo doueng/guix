@@ -375,7 +375,8 @@
               ;; The prompt line may wrap in a narrow window.
               (let [text (str/replace (str (capture s sid shell)) #"\r?\n" "")]
                 (check! "a double click selects a word, Cmd+C copies it and Shift+Insert pastes it"
-                        (str/includes? text "~> copy-me-t225") (pr-str (subs text (max 0 (- (count text) 60))))))
+                        ;; The pasted word follows the echo's output at the prompt, whatever skal's prompt prints.
+                        (re-find #"copy-me-t225 rest.*copy-me-t225\s*$" text) (pr-str (subs text (max 0 (- (count text) 60))))))
               (in-display "wtype" "-k" "Shift_L" "-s" "150" "-M" "ctrl" "u" "-m" "ctrl")
               (Thread/sleep 300)))
           ;; Tiny fingers: the hub reads the pane's text from Rex and asks the launcher.
