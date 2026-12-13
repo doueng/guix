@@ -382,6 +382,10 @@
   {:name "rex-jjui"
    :paths ["desktop/bin/rex-jjui" "desktop/lib/mux.clj" "desktop/lib/rexctl.clj" "desktop/build/rex-jjui/**"]
    :checks ["make lint" "snabb desktop/build/rex-jjui/test.bb"]}
+  {:name "tailnet-index"
+   ;; The index of tailnet sites (T481): the page carries every site, the probe writes a code for each.
+   :paths ["modules/engstrand/features/tailnet-index*" "desktop/build/tailnet-index/**"]
+   :checks ["make lint" "snabb desktop/build/tailnet-index/test.bb"]}
   {:name "taildrop"
    :paths ["desktop/bin/taildrop" "desktop/lib/session.clj" "desktop/build/taildrop/**"
            "modules/engstrand/features/tailscale.scm"]
