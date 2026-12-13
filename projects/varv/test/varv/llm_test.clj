@@ -11,12 +11,12 @@
 
 (defn- streamed-reply
   "The reply OpenRouter's sample function builds from streamed CHUNKS."
-  [chunks]
+  [chunks & {:keys [callbacks] :or {callbacks {:on-text identity :on-open identity}}}]
   (let [sse (str (apply str (map #(str "data: " (json/generate-string %) "\n\n") chunks)) "data: [DONE]\n")]
     (with-redefs [http/post (fn [& _] {:status 200 :headers {} :body (java.io.ByteArrayInputStream. (.getBytes ^String sse "UTF-8"))})
                   auth/api-key (fn [& _] "test-key")
                   llm/model-info (constantly nil)]
-      ((llm/openrouter "test") {} {:on-text identity :on-open identity}))))
+      ((llm/openrouter "test") {} callbacks))))
 
 (deftest streamed-text-and-split-tool-arguments-are-joined
   (is (= {:message {:role "assistant"
@@ -30,6 +30,10 @@
                                                             :function {:name "clojure" :arguments "{\"co"}}]}}]}
                           {:choices [{:delta {:tool_calls [{:index 0 :function {:arguments "de\":\"1\"}"}}]}}]}
                           {:usage {:prompt_tokens 3}}]))))
+
+(deftest callbacks-are-optional
+  (is (= "Hi" (get-in (streamed-reply [{:choices [{:delta {:content "Hi"}}]}] :callbacks {})
+                      [:message :content]))))
 
 (deftest a-reply-stopped-at-the-output-limit-is-truncated
   (is (:truncated (streamed-reply [{:choices [{:delta {:content "Hel"}}]}

@@ -158,7 +158,8 @@
   ON-THOUGHT with reasoning text as it streams. The usage record carries the
   model's context window as :size."
   [model]
-  (fn [req {:keys [on-text on-thought on-open on-retry]}]
+  (fn [req {:keys [on-text on-thought on-open on-retry]
+            :or {on-text (fn [_]) on-open (fn [_])}}]
     (let [cancelled (atom false)
           _ (on-open #(reset! cancelled true))
           info (model-info model)
