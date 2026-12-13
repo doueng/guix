@@ -1,5 +1,8 @@
 {:rules
- [{:name "lint"
+ [;; A rule's :lint commands run in every make lint, all at once and in a plain
+  ;; shell's environment, when a file its :paths cover changed since they passed;
+  ;; :checks run in make test, :slow in make verify.
+  {:name "lint"
    :paths ["Makefile" "AGENTS.md" "channels.scm" "desktop/build/checks/**"
            "**/*.scm" "*.json" "**/*.json" "**/*.edn" "**/*.bb" "desktop/bin/*"
            "**/*.clj" "**/*.cljs"]
@@ -163,7 +166,8 @@
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**"
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean" "desktop/lib/rex_snapshot.clj"]
-   :checks ["make lint" "snabb desktop/build/stale/test.bb" "snabb desktop/build/stale/rex-restart-test.bb" "snabb desktop/build/stale/rex-autostart-test.bb"
+   :lint ["snabb desktop/build/stale/test.bb"]
+   :checks ["make lint" "snabb desktop/build/stale/rex-restart-test.bb" "snabb desktop/build/stale/rex-autostart-test.bb"
             "snabb desktop/build/stale/rex-snapshot-test.bb"]
    :slow ["cd desktop/build/brygga && snabb verify:panes-reload"]}
   ;; The Zig projects' performance tools (T394, docs/zig-perf-tooling.html).
@@ -205,6 +209,12 @@
   {:name "ext-reload"
    :paths ["desktop/bin/ext-reload" "desktop/build/chrome/ext-reload/**" "modules/engstrand/features/chrome-extensions.scm"]
    :checks ["make lint" "node desktop/build/chrome/ext-reload/test.mjs"]}
+  {:name "vimium-cljs"
+   :paths ["desktop/build/chrome/vimium-cljs/**"]
+   :lint ["cd desktop/build/chrome/vimium-cljs && snabb test"]}
+  {:name "cookie-autoaccept"
+   :paths ["desktop/build/chrome/cookie-autoaccept/**"]
+   :lint ["cd desktop/build/chrome/cookie-autoaccept && snabb test"]}
   {:name "chrome extensions"
    :paths ["desktop/build/chrome/vimium-cljs/**" "desktop/build/chrome/cookie-autoaccept/**"]
    :checks ["make lint"]
@@ -213,14 +223,16 @@
   {:name "rexmux"
    :paths ["desktop/build/rexmux/**" "modules/engstrand/packages/rex.scm" "modules/engstrand/packages/quint.scm" "desktop/build/quint/src/**"
            "desktop/configs/brygga/config.edn"]
-   :checks ["make lint" "cd desktop/build/rexmux && snabb test" "cd desktop/build/rexmux && snabb verify:quint"]
+   :lint ["cd desktop/build/rexmux && snabb test"]
+   :checks ["make lint" "cd desktop/build/rexmux && snabb verify:quint"]
    :slow ["cd desktop/build/rexmux && snabb verify:quint-mc" "cd desktop/build/rexmux && snabb test:live"]}
   {:name "brygga"
    :paths ["desktop/build/brygga/**" "desktop/bin/brygga" "desktop/configs/brygga/**"
            "modules/engstrand/packages/ghostty.scm" "modules/engstrand/features/terminal-mux.scm"
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj"
            "desktop/build/rexmux/src/**" "desktop/lib/obs/span.clj"]
-   :checks ["make lint" "cd desktop/build/brygga && snabb test" "cd desktop/build/brygga && snabb gfx-check" "cd desktop/build/brygga && snabb verify:tabbar" "cd desktop/build/rexmux && snabb test"
+   :lint ["cd desktop/build/brygga && snabb test" "cd desktop/build/rexmux && snabb test"]
+   :checks ["make lint" "cd desktop/build/brygga && snabb gfx-check" "cd desktop/build/brygga && snabb verify:tabbar"
             "cd desktop/build/brygga && snabb verify:quint" "cd desktop/build/brygga && snabb verify:reconnect"
              "cd desktop/build/brygga && snabb verify:tabs" "cd desktop/build/brygga && snabb bombadil:tabs --time 45"
             "cd desktop/build/brygga && snabb verify:sync"]
@@ -255,7 +267,8 @@
           "cd desktop/build/brygga && snabb verify:chrome"]}
   {:name "view"
    :paths ["desktop/bin/view" "desktop/build/view/**" "modules/engstrand/features/view.scm"]
-   :checks ["make lint" "snabb desktop/build/view/test.bb"]}
+   :lint ["snabb desktop/build/view/test.bb"]
+   :checks ["make lint"]}
   {:name "second brain"
    :paths ["modules/engstrand/system/second-brain.scm" "modules/engstrand/packages/second-brain.scm"
            "modules/engstrand/features/second-brain.scm" "desktop/bin/second-brain-push"
@@ -275,6 +288,11 @@
    :paths ["desktop/build/keybindings/**" "desktop/lib/**"
            "desktop/configs/{keybindings,vimium,ghostty,brygga}/**" "desktop/pi/agent/skills/keybindings/**"
            "desktop/bin/{keyleader,keyguide,keylog,palette,winhint}" "desktop/build/checks/common.clj"]
+   ;; The leader grammar, the launcher's rows and runners (T208), on this checkout's registries.
+   :lint ["KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/leader-test.clj"
+          "KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/palette-test.clj"
+          "KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/review-test.clj"
+          "snabb desktop/build/keybindings/generate.bb --check"]
    :checks ["snabb desktop/build/keybindings/check.bb"]}
   ;; Cmd+F inside Ghostty (T273): picking a Tern buffer and varv's Router on
   ;; the hidden display. Needs a Tern with tern.control (TERN_BIN picks one).
@@ -416,7 +434,10 @@
            "desktop/build/brygga/test/brygga/stream_test.clj" "desktop/build/brygga/test/brygga/resize_mbt_test.clj"
            "desktop/build/brygga/src/brygga/rex.clj" "desktop/build/brygga/verify/quint/resize.qnt"
            "desktop/build/brygga/test/brygga/replies_test.clj" "desktop/build/brygga/src/brygga/replies.clj"
-            "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/roder/test/**"]
+             "desktop/build/rexmux/verify/quint/rexmux.qnt" "desktop/build/roder/test/**"
+           "desktop/build/brygga/test/brygga/revive_test.clj" "desktop/build/brygga/test/brygga/keep_test.clj"]
+   ;; Generators apart from properties, and no agent round in a ledger that changed a property (T231).
+   :lint ["cd desktop/build/pbt && snabb guard"]
    :checks ["make lint" "cd desktop/build/pbt && snabb test"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]
    :slow ["cd desktop/build/pbt && snabb mbt brygga-connect-mbt --traces 200"

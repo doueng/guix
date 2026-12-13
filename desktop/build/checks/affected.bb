@@ -15,21 +15,10 @@
   (let [wanted (map slug (str/split names #","))]
     (filter (fn [r] (some #(str/starts-with? (slug (:name r)) %) wanted)) rules)))
 
-(defn command-files
-  "All tracked files covered by any rule in RULES that lists CMD."
-  [rules files cmd]
-  (let [globs (distinct (mapcat :paths
-                                (filter #(some #{cmd} (concat (:checks %) (:slow %))) rules)))
-        matchers (map c/matcher globs)]
-    (filter (fn [f] (some #(% f) matchers)) files)))
-
-(defn command-stamp
-  "Content-addressed stamp name for check CMD across its covering tracked files."
-  [rules files cmd]
-  (let [own (command-files rules files cmd)]
-    (str "test-" (c/files-key cmd (conj (vec own) "desktop/build/checks/checks.edn")))))
+(def command-stamp c/command-stamp)
 
 (defn run-checks!
+  "The commands in CMDS that failed; each runs unless its stamp says it passed on these files."
   [rules cmds {:keys [no-cache?]}]
   (let [files (when-not no-cache?
                 (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files)))]

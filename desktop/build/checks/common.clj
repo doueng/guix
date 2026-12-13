@@ -59,6 +59,12 @@
   [cmd]
   (second (re-find #"^make ([A-Za-z0-9_-]+)" cmd)))
 
+(defn rule-commands
+  "Every command RULE lists: the ones make lint runs (:lint), make test (:checks)
+  and make verify (:slow)."
+  [rule]
+  (concat (:lint rule) (:checks rule) (:slow rule)))
+
 (defn makefile-problems
   "Where the Makefile's .PHONY, make help, AGENTS.md and checks.edn disagree
   about targets (lint's makefile step; make doctor shows them too)."
@@ -70,7 +76,7 @@
         targets (make-targets)
         agents (slurp (str root "/AGENTS.md"))
         cmds (concat (map second (re-seq #"`(make [a-z0-9-]+)" agents))
-                     (mapcat #(concat (:checks %) (:slow %)) (rules)))]
+                     (mapcat rule-commands (rules)))]
     (concat
      (for [t (sort (disj phony "help")) :when (not (help t))]
        (str "Makefile: .PHONY target " t " has no line in make help"))
@@ -121,6 +127,20 @@
   (apply sha256 seed
          (mapcat (fn [f] [f (sha256 (fs/read-all-bytes (str root "/" f)))])
                  (sort (distinct own)))))
+
+(defn command-files
+  "All tracked FILES covered by any rule in RULES that lists CMD."
+  [rules files cmd]
+  (let [matchers (map matcher (distinct (mapcat :paths (filter #(some #{cmd} (rule-commands %)) rules))))]
+    (filter (fn [f] (some #(% f) matchers)) files)))
+
+(defn command-stamp
+  "Content-addressed stamp name for check CMD: the command, the rules that list
+  it and its covering tracked files. make lint and make test share it, so a
+  command passes once for a given tree."
+  [rules files cmd]
+  (str "test-" (files-key (apply str cmd (map pr-str (filter #(some #{cmd} (rule-commands %)) rules)))
+                          (command-files rules files cmd))))
 
 (defn write-stamp!
   "Record stamp NAME under cache-dir and prune older entries matching PREFIX past KEEP."

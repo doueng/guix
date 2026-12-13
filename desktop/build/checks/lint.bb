@@ -68,89 +68,30 @@
           (do (c/write-stamp! name "scheme-" 20) nil)
           [(str/trim (str err out))])))))
 
-(defn tested
-  "A problem naming WHAT when test command ARGV, run with options OPTS, fails, or
-  nil. It reruns only when a file in OWN changed since it last passed; the stamp is
-  PREFIX-sha256(SEED, OWN)."
-  [what prefix seed own opts argv]
-  (let [name (str prefix "-" (c/files-key seed own))
-        stamp (c/stamp-path name)]
-    (when-not (fs/exists? stamp)
-      (let [{:keys [exit out err]} (apply c/sh opts argv)]
-        (if (zero? exit)
-          (do (c/write-stamp! name (str prefix "-") 20) nil)
-          (str what " failed:\n" (str/join "\n" (take-last 30 (c/lines (str out err))))))))))
-
-(defn chrome-problems []
-  (let [exts (sort (distinct (keep #(second (re-find #"^desktop/build/chrome/([^/]+)/bb\.edn$" %)) files)))]
-    (doall
-     (for [ext exts
-           :let [dir (str "desktop/build/chrome/" ext "/")
-                 problem (tested (str dir " bb test") "chrome" ext (filter #(str/starts-with? % dir) files)
-                                 {:dir (str c/root "/" dir)} ["snabb" "test"])]
-           :when problem]
-       problem))))
-
-(defn view-problems []
-  (keep identity [(tested "snabb desktop/build/view/test.bb" "view" "view" (filter #(or (= % "desktop/bin/view") (str/starts-with? % "desktop/build/view/")) files)
-                          {:dir c/root} ["snabb" "desktop/build/view/test.bb"])]))
-
-(defn rexmux-file? [f]
-  (or (= "desktop/configs/brygga/config.edn" f)
-      (and (str/starts-with? f "desktop/build/rexmux/") (re-find #"\.(clj|edn|json|ndjson)$" f))))
-
-(defn rexmux-problems []
-  (keep identity [(tested "desktop/build/rexmux: snabb test" "rexmux" "rexmux" (filter rexmux-file? files)
-                          {:dir (str c/root "/desktop/build/rexmux")} ["snabb" "test"])]))
-
-(defn brygga-file? [f]
-  (or (#{"desktop/bin/brygga" "desktop/bin/mux-terminal" "desktop/bin/mux-tab" "desktop/lib/mux.clj"} f)
-      (and (str/starts-with? f "desktop/build/rexmux/src/") (str/ends-with? f ".clj"))
-      (and (str/starts-with? f "desktop/build/brygga/") (re-find #"\.(clj|edn)$" f))))
-
-(defn brygga-problems []
-  (keep identity [(tested "desktop/build/brygga: snabb test" "brygga" "brygga" (filter brygga-file? files)
-                          {:dir (str c/root "/desktop/build/brygga")} ["snabb" "test"])]))
-
-(defn stale-problems
-  "make status's rules and collector on made-up profiles and processes (T218)."
+(defn rule-test-problems
+  "The tests checks.edn rules list under :lint, each in a plain shell's
+  environment, all at once. A test reruns only when its command, its rules or a
+  tracked file they cover changed since it last passed; make test shares the stamp."
   []
-  (keep identity [(tested "snabb desktop/build/stale/test.bb" "stale" "stale"
-                          (filter #(or (= % "desktop/bin/stale") (= % "desktop/lib/stale.clj")
-                                       (str/starts-with? % "desktop/lib/stale/") (str/starts-with? % "desktop/build/stale/"))
-                                  files)
-                          {:dir c/root} ["snabb" "desktop/build/stale/test.bb"])]))
+  (let [rules (c/rules)
+        run (fn [cmd]
+              (let [stamp (c/command-stamp rules files cmd)]
+                (when-not (fs/exists? (c/stamp-path stamp))
+                  (let [{:keys [exit out err]} (c/sh {:env (c/hermetic-env)} "sh" "-c" cmd)]
+                    (if (zero? exit)
+                      (do (c/write-stamp! stamp "test-" 200) nil)
+                      (str cmd " failed:\n" (str/join "\n" (take-last 30 (c/lines (str out err))))))))))]
+    (->> (distinct (mapcat :lint rules)) (mapv #(future (run %))) (keep deref) doall)))
 
-(defn pbt-problems
-  "The property suites (T231): generators apart from properties, and no
-  agent round in a ledger that changed a property (desktop/build/pbt, bb guard)."
+(defn pbt-coverage-problems
+  "Each file a property suite names (desktop/build/pbt/suites.edn) is covered by
+  the pbt rule, whose :lint runs the guard on them (T231)."
   []
   (let [suites (edn/read-string (slurp (str c/root "/desktop/build/pbt/suites.edn")))
-        named (set (mapcat #(concat (:generators %) (:properties %)) (vals suites)))]
-    (keep identity [(tested "desktop/build/pbt: snabb guard" "pbt" "guard"
-                            (filter #(or (str/starts-with? % "desktop/build/pbt/") (named %)) files)
-                            {:dir (str c/root "/desktop/build/pbt")} ["snabb" "guard"])])))
-
-(defn keybindings-file? [f]
-  (or (#{"desktop/bin/keyleader" "desktop/bin/palette" "desktop/bin/keyguide" "desktop/lib/picker.clj" "desktop/lib/segel_ipc.clj"} f)
-      (re-find #"^desktop/(configs/keybindings|build/keybindings|build/rexmux/src)/" f)))
-
-(defn keybindings-problems
-  "The Cmd+Space launcher and Alt+Space tests (T208): the leader grammar, the
-  launcher's rows and runners. desktop/build/keybindings/check.bb runs these and more."
-  []
-  (let [own (filter keybindings-file? files)]
-    (keep identity
-          (concat
-           (for [t ["leader-test" "palette-test" "review-test"]]
-             (tested (str "desktop/build/keybindings/" t ".clj") "keybindings" t own
-                     ;; Run as from a plain shell, even inside Rex; the tests set each context themselves.
-                     {:dir c/root :env (c/hermetic-env {"KEYLOG_FILE" "/dev/null"
-                                                          ;; This checkout's registries, not the ones ~/.config links to.
-                                                          "KEYGUIDE_CONFIG" "desktop/configs/keybindings/bindings.edn"
-                                                          "KEYLEADER_CONFIG" "desktop/configs/keybindings/leader.edn"})} ["snabb" (str "desktop/build/keybindings/" t ".clj")]))
-           [(tested "snabb desktop/build/keybindings/generate.bb --check" "keybindings" "generate" own
-                    {:dir c/root} ["snabb" "desktop/build/keybindings/generate.bb" "--check"])]))))
+        pbt (some #(when (= "pbt" (:name %)) %) (c/rules))]
+    (for [f (sort (distinct (mapcat #(concat (:generators %) (:properties %)) (vals suites))))
+          :when (not-any? #((c/matcher %) f) (:paths pbt))]
+      (str "desktop/build/pbt/suites.edn names " f ", which checks.edn rule pbt does not cover"))))
 
 (defn ext-reload-problems
   "Each extension ext-reload serves must reload itself when its manifest.json changed: ext-reload's disable and
@@ -193,14 +134,9 @@
   [["scheme" scheme-problems]
    ["build-output" build-output-problems]
    ["hazards" hazard-problems]
-   ["chrome" chrome-problems]
    ["ext-reload" ext-reload-problems]
-   ["view" view-problems]
-   ["rexmux" rexmux-problems]
-   ["brygga" brygga-problems]
-   ["stale" stale-problems]
-   ["pbt" pbt-problems]
-   ["keybindings" keybindings-problems]
+   ["tests" rule-test-problems]
+   ["pbt" pbt-coverage-problems]
    ;; T447: the files gen.bb writes from the design tokens are not stale.
    ["design" #(let [{:keys [exit out err]} (c/sh "snabb" "desktop/build/design/gen.bb" "--check")]
                  (when-not (zero? exit) [(str/trim (str out err))]))]
@@ -226,14 +162,14 @@
    ["makefile" c/makefile-problems]
    ["checks.edn" #(c/rule-problems files)]])
 
-;; Every step runs at once, but chrome's tests rebuild each extension's
-;; tracked ext/, so it starts after the steps that read tracked files: they
+;; Every step runs at once, but the tests (chrome's rebuild each extension's
+;; tracked ext/) start after the steps that read tracked files: they
 ;; would otherwise read a file deleted mid-rebuild (FileNotFoundException).
 (def ^:private reads-tree #{"babashka" "no-shell" "json" "edn" "hazards"})
 
 (let [readers (into {} (for [[n f] steps :when (reads-tree n)] [n (future (doall (f)))]))
       start (fn [[n f]] [n (or (readers n)
-                               (future (when (= n "chrome") (run! deref (vals readers)))
+                               (future (when (= n "tests") (run! deref (vals readers)))
                                        (doall (f))))])
       results (->> steps (mapv start) (mapv (fn [[n f]] [n @f])))
       failed (filter (comp seq second) results)]
