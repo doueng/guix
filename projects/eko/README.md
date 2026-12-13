@@ -15,6 +15,12 @@ app. Hold a key, speak, let go: the text is typed into the focused window.
 - **NEON on the P-cores.** The mel front end, the FastConformer encoder (SDOT
   Q8_0, FMLAL f16) and RNN-T greedy decoding are all Zig, with no
   allocation after init (TIGER_STYLE).
+- **The Neural Engine when ane-d runs.** With ane-d
+  (/home/engstrand/projects/ane-d) serving, the encoder's linears (about 80
+  percent of its work) run on the M1's ANE: eko names where each matrix lives
+  in the GGUF, ane-d keeps them resident until idle, and eko writes and reads
+  the engine's buffers directly (src/ane.zig). Without it, or on any failure,
+  the encoder runs on NEON as before. `EKO_ANE=0` forces the CPU.
 - **HUD only while it is used.** A small pill at the bottom centre, drawn by
   the CPU into shared memory on a layer-shell surface: live microphone bars
   while it listens, dots while it transcribes. The colours come from

@@ -11,12 +11,15 @@ const gguf = @import("gguf.zig");
 const mel = @import("mel.zig");
 const parakeet = @import("parakeet.zig");
 const Pool = @import("pool.zig");
+const ane = @import("ane.zig");
 
 pub const Timing = struct {
     mel_ns: u64 = 0,
     encode_ns: u64 = 0,
     decode_ns: u64 = 0,
     enc_frames: usize = 0,
+    /// The encoder's linears ran on the Neural Engine (ane-d).
+    ane: bool = false,
 };
 
 file: gguf.File = undefined,
@@ -28,6 +31,7 @@ frontend: mel.Frontend = undefined,
 pool: Pool = undefined,
 text: [limits.max_text_bytes]u8 = undefined,
 timing: Timing = .{},
+ane_mats: [parakeet.ane_mats]ane.Mat = undefined,
 
 const Engine = @This();
 
@@ -55,6 +59,22 @@ pub fn load(e: *Engine, path: [*:0]const u8) !void {
     errdefer gguf.unmap(&e.file);
     try parakeet.load(&e.model, &e.file);
     e.loaded = true;
+}
+
+/// Asks ane-d to make the encoder resident on the Neural Engine, without
+/// waiting (`accelReady` collects the answer). Nothing happens when ane-d
+/// is not running.
+pub fn accelBegin(e: *Engine, path: [*:0]const u8) void {
+    assert(e.loaded);
+    parakeet.aneMats(&e.model, &e.ane_mats);
+    _ = ane.begin(path, e.file.map.len, &e.ane_mats);
+}
+
+/// True when the encoder will run on the Neural Engine; waits up to
+/// `timeout_ms` (-1: until ane-d answers) for a load begun before.
+pub fn accelReady(e: *Engine, timeout_ms: i32) bool {
+    _ = e;
+    return ane.ready(timeout_ms);
 }
 
 /// Faults every page of the model into this process's page tables, so
@@ -95,6 +115,6 @@ pub fn transcribe(e: *Engine, pcm: []const f32) []const u8 {
     const t2 = now();
     const n_tok = parakeet.decode(&e.model, &e.work, &e.pool, T);
     const t3 = now();
-    e.timing = .{ .mel_ns = t1 - t0, .encode_ns = t2 - t1, .decode_ns = t3 - t2, .enc_frames = T };
+    e.timing = .{ .mel_ns = t1 - t0, .encode_ns = t2 - t1, .decode_ns = t3 - t2, .enc_frames = T, .ane = ane.active() };
     return parakeet.detokenize(&e.model, e.work.tokens[0..n_tok], &e.text);
 }

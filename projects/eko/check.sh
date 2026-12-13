@@ -8,6 +8,8 @@
 #      taps and a dying microphone, with a fake recorder and typer
 #   4. test/hud.sh: the recording pill over a headless segel (SKIPPED
 #      without segel on PATH)
+#   2b. the same with the encoder on the Neural Engine through ane-d
+#      (SKIPPED without ane-d or the ANE)
 # Steps 2 and 3 need the Parakeet model ($EKO_MODEL, else
 # ~/.local/share/eko); without it they are SKIPPED, loudly.
 #
@@ -44,14 +46,41 @@ if [ ! -f "$model" ]; then
   exit 0
 fi
 
-echo '== transcripts match test/golden'
+echo '== transcripts match test/golden (CPU)'
 for wav in test/samples/*.wav; do
   name=$(basename "$wav" .wav)
-  got=$(EKO_MODEL=$model build/bin/eko transcribe "$wav" 2>/dev/null)
+  got=$(EKO_ANE=0 EKO_MODEL=$model build/bin/eko transcribe "$wav" 2>/dev/null)
   want=$(cat "test/golden/$name.txt")
   if [ "$got" != "$want" ]; then printf 'FAIL %s\n  got:  %s\n  want: %s\n' "$name" "$got" "$want"; exit 1; fi
   echo "ok: $name"
 done
+
+# The same through ane-d (the encoder's linears on the Neural Engine), when
+# an ane-d binary is on PATH or at $ANE_D and the M1's ANE is there.
+ane_d=${ANE_D:-$(command -v ane-d || true)}
+if [ -n "$ane_d" ] && [ -e /dev/accel/accel0 ]; then
+  echo '== transcripts match test/golden (Neural Engine, ane-d)'
+  adir=$(mktemp -d)
+  export ANE_D_SOCKET=$adir/ane-d.sock
+  "$ane_d" serve --socket "$ANE_D_SOCKET" --idle-s 60 2>"$adir/log" &
+  ane_pid=$!
+  trap 'kill $ane_pid 2>/dev/null; rm -rf "$adir"' EXIT
+  for _ in $(seq 50); do [ -S "$ANE_D_SOCKET" ] && break; sleep 0.1; done
+  for wav in test/samples/*.wav; do
+    name=$(basename "$wav" .wav)
+    got=$(EKO_MODEL=$model build/bin/eko transcribe "$wav" 2>"$adir/err")
+    want=$(cat "test/golden/$name.txt")
+    grep -q ', ane)' "$adir/err" || { echo "FAIL $name: the encoder did not run on the ANE"; cat "$adir/err" "$adir/log"; exit 1; }
+    if [ "$got" != "$want" ]; then printf 'FAIL %s (ANE)\n  got:  %s\n  want: %s\n' "$name" "$got" "$want"; exit 1; fi
+    echo "ok: $name"
+  done
+  kill $ane_pid; wait $ane_pid 2>/dev/null || true
+  trap - EXIT
+  rm -rf "$adir"
+  unset ANE_D_SOCKET
+else
+  echo 'SKIPPED Neural Engine transcripts: no ane-d (PATH or $ANE_D) or no /dev/accel/accel0'
+fi
 
 echo '== dictation end to end (test/dictation.sh)'
 EKO_MODEL=$model test/dictation.sh build/bin/eko

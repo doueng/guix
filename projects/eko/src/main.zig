@@ -52,6 +52,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         try engine.init();
         const t0 = Engine.now();
         try engine.load(modelPath());
+        engine.accelBegin(modelPath());
+        _ = engine.accelReady(-1);
         const t_load = Engine.now() - t0;
         while (args.next()) |path| {
             const bytes = try readFile(path);
@@ -69,10 +71,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 parakeet.profile = @splat(0);
             }
             const tm = engine.timing;
-            err("{s}: {d:.2}s audio, load {d}ms, mel {d}ms, encode {d}ms ({d} frames), decode {d}ms, total {d}ms\n", .{
+            err("{s}: {d:.2}s audio, load {d}ms, mel {d}ms, encode {d}ms ({d} frames, {s}), decode {d}ms, total {d}ms\n", .{
                 path,                                    @as(f64, @floatFromInt(pcm.len)) / 16000.0,
                 t_load / 1_000_000,                      tm.mel_ns / 1_000_000,
                 tm.encode_ns / 1_000_000,                tm.enc_frames,
+                if (tm.ane) "ane" else "cpu",
                 tm.decode_ns / 1_000_000,                total / 1_000_000,
             });
         }

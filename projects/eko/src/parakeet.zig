@@ -12,6 +12,7 @@ const limits = @import("limits.zig");
 const gguf = @import("gguf.zig");
 const k = @import("kernels.zig");
 const Pool = @import("pool.zig");
+const ane = @import("ane.zig");
 
 const D = limits.d_model;
 const H = limits.n_heads;
@@ -690,9 +691,23 @@ fn fillPos(w: *Work, T: usize) void {
 }
 
 /// Runs the encoder over w.mel (n_mel frames); the output is w.x [T][D].
+/// The linears run on the Neural Engine when ane-d is up; a failed run or
+/// an fp16 overflow there sends this and every later encode to the CPU.
 pub fn encode(m: *const Model, w: *Work, pool: *Pool, n_mel: usize) usize {
     const T = encFrames(n_mel);
     assert(T <= limits.max_enc_frames);
+    if (ane.active()) {
+        preEncode(m, w, pool, n_mel, T);
+        if (encodeAne(m, w, pool, T)) return T;
+        ane.disable();
+        std.log.warn("ane-d failed; encoding on the CPU", .{});
+    }
+    preEncode(m, w, pool, n_mel, T);
+    for (&m.blocks) |*b| block(pool, w, b, T);
+    return T;
+}
+
+fn preEncode(m: *const Model, w: *Work, pool: *Pool, n_mel: usize, T: usize) void {
     var e: usize = 0;
     mark = @import("engine.zig").now();
     while (e < T) : (e += limits.sub_tile) preEncodeTile(m, w, pool, n_mel, e, @min(T, e + limits.sub_tile));
@@ -700,8 +715,180 @@ pub fn encode(m: *const Model, w: *Work, pool: *Pool, n_mel: usize) usize {
     const xs = @sqrt(@as(f32, D));
     for (w.x[0 .. T * D]) |*v| v.* *= xs;
     fillPos(w, T);
-    for (&m.blocks) |*b| block(pool, w, b, T);
-    return T;
+}
+
+// ---------------------------------------------------------------------------
+// The encoder's linears on the Neural Engine (ane.zig), 256 rows a run.
+
+/// The programs of one block, in ane-d's matrix table at block * per_block.
+const AneMat = enum(u16) { ff1_up0, ff1_up1, ff1_dn0, ff1_dn1, q, k, v, o, pos, pw1, pw2, ff2_up0, ff2_up1, ff2_dn0, ff2_dn1 };
+pub const ane_per_block = @typeInfo(AneMat).@"enum".field_names.len;
+pub const ane_mats = L * ane_per_block;
+
+fn aneId(block_index: usize, mat: AneMat) u16 {
+    return @intCast(block_index * ane_per_block + @intFromEnum(mat));
+}
+
+/// Where each encoder matrix lives in the mapped GGUF, for ane-d: the
+/// d_ff-wide ones split in two (column halves of W for the up
+/// projections, row halves for the down ones, which eko sums).
+pub fn aneMats(m: *const Model, out: *[ane_mats]ane.Mat) void {
+    const base = @intFromPtr(m.file.map.ptr);
+    const Src = struct {
+        fn q8(b0: usize, wt: k.Q8Weight, row0: usize, col0: u32, shape: ane.Shape) ane.Mat {
+            const rb = wt.cols / 32 * @sizeOf(k.BlockQ8);
+            return .{ .offset = @intFromPtr(wt.blocks.ptr) - b0 + row0 * rb, .row_bytes = rb, .kind = .q8_0, .shape = shape, .col0 = col0 };
+        }
+        fn f16w(b0: usize, wt: k.F16Weight, shape: ane.Shape) ane.Mat {
+            return .{ .offset = @intFromPtr(wt.data.ptr) - b0, .row_bytes = wt.cols * 2, .kind = .f16, .shape = shape, .col0 = 0 };
+        }
+    };
+    for (&m.blocks, 0..) |*b, i| {
+        const o = out[i * ane_per_block ..][0..ane_per_block];
+        o[@intFromEnum(AneMat.ff1_up0)] = Src.q8(base, b.ff1_w1, 0, 0, .k1024_n2048);
+        o[@intFromEnum(AneMat.ff1_up1)] = Src.q8(base, b.ff1_w1, FF / 2, 0, .k1024_n2048);
+        o[@intFromEnum(AneMat.ff1_dn0)] = Src.q8(base, b.ff1_w2, 0, 0, .k2048_n1024);
+        o[@intFromEnum(AneMat.ff1_dn1)] = Src.q8(base, b.ff1_w2, 0, FF / 2, .k2048_n1024);
+        o[@intFromEnum(AneMat.q)] = Src.q8(base, b.wq, 0, 0, .k1024_n1024);
+        o[@intFromEnum(AneMat.k)] = Src.q8(base, b.wk, 0, 0, .k1024_n1024);
+        o[@intFromEnum(AneMat.v)] = Src.q8(base, b.wv, 0, 0, .k1024_n1024);
+        o[@intFromEnum(AneMat.o)] = Src.q8(base, b.wo, 0, 0, .k1024_n1024);
+        o[@intFromEnum(AneMat.pos)] = Src.q8(base, b.wpos, 0, 0, .k1024_n1024);
+        o[@intFromEnum(AneMat.pw1)] = Src.f16w(base, b.pw1, .k1024_n2048);
+        o[@intFromEnum(AneMat.pw2)] = Src.f16w(base, b.pw2, .k1024_n1024);
+        o[@intFromEnum(AneMat.ff2_up0)] = Src.q8(base, b.ff2_w1, 0, 0, .k1024_n2048);
+        o[@intFromEnum(AneMat.ff2_up1)] = Src.q8(base, b.ff2_w1, FF / 2, 0, .k1024_n2048);
+        o[@intFromEnum(AneMat.ff2_dn0)] = Src.q8(base, b.ff2_w2, 0, 0, .k2048_n1024);
+        o[@intFromEnum(AneMat.ff2_dn1)] = Src.q8(base, b.ff2_w2, 0, FF / 2, .k2048_n1024);
+    }
+}
+
+/// One output of a run: program `mat` into buffer `out` (n wide), then
+/// rows of y at column `col` get it (+ bias), replacing or adding.
+const Target = struct {
+    mat: u16,
+    out: ane.Buf,
+    n: usize,
+    y: []f32,
+    ldy: usize,
+    col: usize = 0,
+    bias: ?[]const f32 = null,
+    add: bool = false,
+};
+
+const AneRows = struct {
+    x: []const f32,
+    ldx: usize,
+    x_col: usize,
+    k: usize,
+    r0: usize,
+    targets: []const Target,
+
+    fn toIn(c: *const AneRows, r: usize) void {
+        const src = c.x[(c.r0 + r) * c.ldx + c.x_col ..][0..c.k];
+        k.toF16(src, ane.in(ane.inBuf(c.k), c.k)[r * c.k ..][0..c.k]);
+    }
+
+    fn fromOut(c: *const AneRows, r: usize) void {
+        const V4 = @Vector(4, f32);
+        for (c.targets) |t| {
+            const o = ane.out(t.out, t.n)[r * t.n ..][0..t.n];
+            const y = t.y[(c.r0 + r) * t.ldy + t.col ..][0..t.n];
+            var j: usize = 0;
+            while (j < t.n) : (j += 4) {
+                var v: V4 = .{ o[j], o[j + 1], o[j + 2], o[j + 3] };
+                if (t.bias) |b| v += @as(V4, b[j..][0..4].*);
+                if (t.add) v += @as(V4, y[j..][0..4].*);
+                y[j..][0..4].* = v;
+            }
+        }
+    }
+};
+
+/// y = x[:, x_col .. x_col + kk] W^T for each target, all reading the same
+/// input, 256 rows per engine run. False when ane-d fails.
+fn aneLinear(pool: *Pool, x: []const f32, ldx: usize, x_col: usize, kk: usize, rows: usize, targets: []const Target) bool {
+    var steps: [4]ane.Step = undefined;
+    for (targets, 0..) |t, i| steps[i] = .{ .mat = t.mat, .in = @intFromEnum(ane.inBuf(kk)), .out = @intFromEnum(t.out) };
+    var r0: usize = 0;
+    while (r0 < rows) : (r0 += ane.rows) {
+        const n = @min(ane.rows, rows - r0);
+        const c: AneRows = .{ .x = x, .ldx = ldx, .x_col = x_col, .k = kk, .r0 = r0, .targets = targets };
+        pool.each(AneRows, AneRows.toIn, &c, n);
+        if (!ane.run(steps[0..targets.len])) return false;
+        pool.each(AneRows, AneRows.fromOut, &c, n);
+    }
+    return true;
+}
+
+fn ffAne(pool: *Pool, w: *Work, T: usize, bi: usize, first: AneMat, b1: []const f32, b2: []const f32) bool {
+    const up0 = aneId(bi, first);
+    if (!aneLinear(pool, w.xn, D, 0, D, T, &.{
+        .{ .mat = up0, .out = .u0, .n = FF / 2, .y = w.h, .ldy = FF, .bias = b1[0 .. FF / 2] },
+        .{ .mat = up0 + 1, .out = .u1, .n = FF / 2, .y = w.h, .ldy = FF, .col = FF / 2, .bias = b1[FF / 2 ..] },
+    })) return false;
+    eachRow(pool, .{ .w = w, .b = undefined, .t = T, .which = .silu }, T);
+    if (!aneLinear(pool, w.h, FF, 0, FF / 2, T, &.{.{ .mat = up0 + 2, .out = .o0, .n = D, .y = w.att, .ldy = D, .bias = b2 }})) return false;
+    if (!aneLinear(pool, w.h, FF, FF / 2, FF / 2, T, &.{.{ .mat = up0 + 3, .out = .o0, .n = D, .y = w.att, .ldy = D, .add = true }})) return false;
+    for (0..T * D) |i| w.x[i] += 0.5 * w.att[i];
+    return true;
+}
+
+fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
+    mark = @import("engine.zig").now();
+    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_ff1 }, T);
+    lap(.norm);
+    if (!ffAne(pool, w, T, bi, .ff1_up0, b.ff1_b1, b.ff1_b2)) return false;
+    lap(.ff);
+
+    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_attn }, T);
+    lap(.norm);
+    if (!aneLinear(pool, w.xn, D, 0, D, T, &.{
+        .{ .mat = aneId(bi, .q), .out = .o0, .n = D, .y = w.q, .ldy = D, .bias = b.bq },
+        .{ .mat = aneId(bi, .k), .out = .o1, .n = D, .y = w.kk, .ldy = D, .bias = b.bk },
+        .{ .mat = aneId(bi, .v), .out = .o2, .n = D, .y = w.v, .ldy = D, .bias = b.bv },
+    })) return false;
+    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .bias_uv }, T);
+    lap(.qkv);
+    const P = 2 * T - 1;
+    if (!aneLinear(pool, w.pos, D, 0, D, P, &.{.{ .mat = aneId(bi, .pos), .out = .o0, .n = D, .y = w.p, .ldy = D }})) return false;
+    lap(.pos);
+    const tr: Transpose = .{ .w = w, .t = T };
+    pool.each(Transpose, Transpose.task, &tr, H);
+    lap(.pos);
+    const at: Attn = .{ .w = w, .t = T };
+    pool.each(Attn, Attn.task, &at, Attn.tasks(T));
+    lap(.attn);
+    if (!aneLinear(pool, w.att, D, 0, D, T, &.{.{ .mat = aneId(bi, .o), .out = .o0, .n = D, .y = w.q, .ldy = D, .bias = b.bo }})) return false;
+    for (0..T * D) |i| w.x[i] += w.q[i];
+    lap(.out);
+
+    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_conv }, T);
+    lap(.norm);
+    if (!aneLinear(pool, w.xn, D, 0, D, T, &.{.{ .mat = aneId(bi, .pw1), .out = .u0, .n = 2 * D, .y = w.h, .ldy = 2 * D, .bias = b.pw1_b }})) return false;
+    lap(.conv_pw);
+    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .glu_dw }, T);
+    const dwc: DwTime = .{ .w = w, .b = b, .t = T };
+    pool.each(DwTime, DwTime.task, &dwc, T);
+    lap(.conv_dw);
+    if (!aneLinear(pool, w.xn, D, 0, D, T, &.{.{ .mat = aneId(bi, .pw2), .out = .o0, .n = D, .y = w.q, .ldy = D, .bias = b.pw2_b }})) return false;
+    for (0..T * D) |i| w.x[i] += w.q[i];
+    lap(.conv_pw);
+
+    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_ff2 }, T);
+    lap(.norm);
+    if (!ffAne(pool, w, T, bi, .ff2_up0, b.ff2_b1, b.ff2_b2)) return false;
+    lap(.ff);
+
+    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_out }, T);
+    lap(.norm);
+    return true;
+}
+
+fn encodeAne(m: *const Model, w: *Work, pool: *Pool, T: usize) bool {
+    for (&m.blocks, 0..) |*b, i| if (!blockAne(pool, w, b, i, T)) return false;
+    for (w.x[0 .. T * D]) |v| if (!std.math.isFinite(v)) return false;
+    return true;
 }
 
 // ---------------------------------------------------------------------------

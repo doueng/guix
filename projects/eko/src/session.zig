@@ -69,6 +69,8 @@ const Loader = struct {
             l.err = e;
             return;
         };
+        // ane-d packs the encoder from the same file while it prefaults.
+        engine.accelBegin(l.model);
         engine.prefault();
         l.ns = proc.now() - t0;
     }
@@ -196,6 +198,8 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
         return 1;
     }
     Pool.pin(limits.p_core_first);
+    // A cold ane-d still loading: the CPU this time, the engine next time.
+    _ = engine.accelReady(0);
     const text = engine.transcribe(pcm[0..samples]);
     const t_done = proc.now();
     var status: Status = if (text.len == 0) .silence else .ok;
@@ -209,13 +213,14 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     hud.hide();
     reply(client, status, if (command == .print) text else "");
     const tm = engine.timing;
-    log("eko: {d:.2}s audio, first sample {d}ms after start, lag {d}ms, load+prefault {d}ms, mel {d}ms, encode {d}ms, decode {d}ms, stop to text {d}ms, to typed {d}ms, {d} bytes", .{
+    log("eko: {d:.2}s audio, first sample {d}ms after start, lag {d}ms, load+prefault {d}ms, mel {d}ms, encode {d}ms ({s}), decode {d}ms, stop to text {d}ms, to typed {d}ms, {d} bytes", .{
         @as(f64, @floatFromInt(samples)) / 16000.0,
         if (t_first == 0) 0 else (t_first - t_start) / std.time.ns_per_ms,
         lag_ms,
         loader.ns / std.time.ns_per_ms,
         tm.mel_ns / std.time.ns_per_ms,
         tm.encode_ns / std.time.ns_per_ms,
+        if (tm.ane) "ane" else "cpu",
         tm.decode_ns / std.time.ns_per_ms,
         (t_done - t_stop) / std.time.ns_per_ms,
         (t_typed - t_stop) / std.time.ns_per_ms,
