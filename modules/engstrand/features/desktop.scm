@@ -2,6 +2,7 @@
   #:use-module (engstrand asahi home-sound)
   #:use-module (engstrand features packages)
   #:use-module (engstrand features shepherd)
+  #:use-module (engstrand packages ane-d)
   #:use-module (engstrand packages bluetui)
   #:use-module (engstrand packages eko)
   #:use-module (engstrand packages assets)
@@ -22,6 +23,8 @@
   (append (list bluetui
                 ;; eko: push-to-talk dictation behind SUPER+M (T446).
                 eko
+                ;; ane-d on PATH too: ane-d status, and eko's check.sh.
+                ane-d
                 ghostty)
           (map specification->package
                '("imv"
@@ -112,6 +115,19 @@ MimeType=text/markdown;text/x-markdown;
       (templates "$HOME")
       (videos "$HOME"))))
 
+;; ane-d (T459): eko's encoder on the M1 Neural Engine. eko asks it to load
+;; at the key press and uses the CPU when it is down or not yet loaded, so
+;; this service only makes dictation faster. It needs /dev/accel/accel0 (the
+;; ane module; the video group, config.scm); without it ane-d exits and the
+;; respawn limit stops it. The model pins 1169 MiB until 60 s unused.
+(define %ane-d-service
+  (simple-service 'familiar-ane-d home-shepherd-service-type
+    (list (home-forkexec-service
+           'ane-d
+           (list (file-append ane-d "/bin/ane-d") "serve")
+           "Serve the M1 Neural Engine to eko (ane-d)."
+           #:respawn-delay 5))))
+
 (define %clipboard-history-service
   (simple-service 'familiar-clipboard-history home-shepherd-service-type
     (list (home-forkexec-service
@@ -152,4 +168,5 @@ MimeType=text/markdown;text/x-markdown;
                          %home-desktop-entries
                          %home-user-dirs-service
                          %clipboard-history-service
+                         %ane-d-service
                          %chrome-fontconfig-service)))
