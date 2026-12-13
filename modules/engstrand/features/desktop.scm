@@ -6,7 +6,6 @@
   #:use-module (engstrand packages eko)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages ghostty)
-  #:use-module (engstrand packages hex)
   #:use-module (engstrand packages segel)
   #:use-module (engstrand packages slurp)
   #:use-module (gnu home services)
@@ -22,10 +21,8 @@
 
 (define %desktop-home-packages
   (append (list bluetui
-                ;; eko replaces Hex for dictation (T446); Hex stays installed
-                ;; until eko reaches parity.
+                ;; eko: push-to-talk dictation behind SUPER+M (T446).
                 eko
-                hex
                 ghostty)
           (map specification->package
                '("imv"

@@ -241,9 +241,6 @@
    :paths ["modules/engstrand/packages/omarchy-ane.scm" "modules/engstrand/system/bootloader.scm"
            "modules/engstrand/system/asahi.scm" "desktop/build/ane/**"]
    :slow ["snabb desktop/build/ane/check-packages.bb" "snabb desktop/build/ane/check-system.bb"]}
-  {:name "hex dictation"
-   :paths ["modules/engstrand/packages/hex.scm" "desktop/build/hex/**"]
-   :slow ["snabb desktop/build/hex/check-transcribe.bb"]}
   {:name "keybindings"
    :paths ["desktop/build/keybindings/**" "desktop/lib/**"
            "desktop/configs/{keybindings,vimium,ghostty,brygga}/**" "desktop/pi/agent/skills/keybindings/**"
