@@ -271,7 +271,20 @@
         {:service "socratic" :day "2026-12-04" :stops 0 :crashes 1 :disabled 0 :how {"exit 1" 1}}]
        (inc/crashes shep "2026-12-01 00:00:00"))]
    ["a bad age is a usage error"
-    (= 2 (:exit (obs "mem" "--since" "yesterday")))]])
+    (= 2 (:exit (obs "mem" "--since" "yesterday")))]
+   ["resolve! closes only sent keys, once, and makes the key due again"
+    (binding [span/*dir* (str tmp "/resolve")]
+      (let [send! (fn [& _])]
+        (alert/notify! :prebuild "B" "failed" 100000 {:now 1000 :send! send!})
+        (alert/notify! [:builder-ci "r" :failed] "C" "failed" 100000 {:now 1000 :send! send!})
+        (and (= [] (alert/resolve! :builder-unreachable {:now 2000})) "never sent: nothing"
+             (= [:prebuild] (alert/resolve! :prebuild {:now 2000}))
+             (= [] (alert/resolve! :prebuild {:now 3000})) "already resolved"
+             (= [[:builder-ci "r" :failed]] (alert/resolve! #(and (vector? %) (= :builder-ci (first %))) {:now 3000}))
+             (alert/notify! :prebuild "B" "again" 100000 {:now 4000 :send! send!}) "due again at once"
+             (= [":prebuild" "[:builder-ci \"r\" :failed]"]
+                (keep #(when (str/includes? % "resolved") (:key (json/parse-string % true)))
+                      (str/split-lines (slurp (alert/log-file))))))))]])
 
 (store/close! db)
 (doseq [[name ok] results] (println (if ok "ok  " "FAIL") name))

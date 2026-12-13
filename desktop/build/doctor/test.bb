@@ -88,6 +88,15 @@
     (is (= 1 (count texts)))
     (is (str/starts-with? (first texts) "loop is crash-looping"))))
 
+(deftest a-resolved-alert-is-history
+  (let [as [{:at "2026-12-13T02:23:06Z" :key ":prebuild" :title "Builder prebuild" :text "b890 failed"}
+            {:at "2026-12-13T05:23:00Z" :key ":prebuild" :resolved true}
+            {:at "2026-12-13T06:00:00Z" :key ":earlyoom" :title "earlyoom killed 1 process" :text "x"}
+            {:at "2026-12-13T05:00:00Z" :key ":earlyoom" :resolved true}]
+        texts (map :text (section (d/report (assoc base :alerts as)) "obs alerts"))]
+    (is (= 1 (count texts)) "the prebuild alert a later build resolved is gone")
+    (is (str/starts-with? (first texts) "earlyoom killed 1 process") "a resolve before an alert does not hide it")))
+
 (deftest render-lists-only-what-needs-care
   (let [r (d/report (assoc base :cores [{:path "/a/core" :bytes gb}]
                            :stale-rows [{:id "links" :label "config links" :state :stale :why "1 file" :fix {:cmd "snabb desktop/stow-home" :run [:stow]}}]))

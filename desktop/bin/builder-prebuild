@@ -177,6 +177,15 @@
        :advance? (boolean (and tip status (not= tip rev) (not= state :running)
                                (or failed? (>= (or (hours-since now finished) 0) advance-after-hours))))})))
 
+(defn resolved-keys
+  "The obs alert keys the hourly check closes (T480): the builder's being
+  unreachable once it answers, and a failed prebuild once STATUS shows a good
+  build, so doctor stops listing an alert a later build fixed."
+  [status unreachable?]
+  (cond-> []
+    (not unreachable?) (conj :builder-unreachable)
+    (and (not unreachable?) (:ok? status) (= :ok (:state status))) (conj :prebuild)))
+
 (defn line-tip
   "The newest commit of the person's line: @- of the main checkout, read
   without snapshotting its working copy."
@@ -199,6 +208,9 @@
       (try (push! "@-" true)
            (println "builder prebuild: pushed" (subs tip 0 12) "for the next nightly, instead of" (some-> (:rev status) (subs 0 12)))
            (catch Exception e (println "builder prebuild: could not push" (subs tip 0 12) ":" (ex-message e)))))
+    (when notify-flag
+      (require 'obs.alert)
+      (doseq [k (resolved-keys status unreachable)] ((resolve 'obs.alert/resolve!) k)))
     (cond
       line (do (println line)
                (when (and notify-flag notify?)
@@ -258,8 +270,11 @@
           (require 'obs.span)
           ((resolve 'obs.span/record!) "builder.ci" (System/currentTimeMillis) 0
            {:status (if (= :ok (second told)) "ok" "error") :attrs {:rev rev :line line}})
+          (require 'obs.alert)
+          ;; A good build closes the failures told before it (T480).
+          (when (= :ok (second told))
+            ((resolve 'obs.alert/resolve!) #(and (vector? %) (= :builder-ci (first %)) (= :failed (last %)))))
           (when notify?
-            (require 'obs.alert)
             ((resolve 'obs.alert/notify!) [:builder-ci rev (second told)] "Builder CI" line renotify-ms)))))))
 
 (def state "/var/lib/prebuild")

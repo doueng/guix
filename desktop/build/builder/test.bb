@@ -87,6 +87,12 @@
     (is (true? (:notify? (bp/ci-transition rev {:state :ok} ["b" :failed]))) "a recovery notifies")
     (is (false? (:notify? (bp/ci-transition rev {:state :ok} ["b" :ok]))) "a success after a success only logs")))
 
+(deftest the-hourly-check-resolves-what-recovered
+  (is (= [:builder-unreachable :prebuild] (bp/resolved-keys {:rev rev :state :ok :ok? true} false)))
+  (is (= [:builder-unreachable] (bp/resolved-keys {:rev rev :state :running} false)) "a running build has not recovered yet")
+  (is (= [:builder-unreachable] (bp/resolved-keys {:rev rev :state :failed :ok? false} false)))
+  (is (= [] (bp/resolved-keys nil true)) "an unreachable builder resolves nothing"))
+
 (deftest pins-of-reads-the-lock-at-a-revision
   (let [pins (into {} (bp/pins-of ["jj" "--ignore-working-copy"] "@-"))]
     (is (= #{"ane-d" "eko" "second-brain" "segel" "skal" "snabb" "socratic" "tern"} (set (keys pins))))

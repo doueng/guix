@@ -107,10 +107,16 @@
   "The alerts obs sent (alerts.jsonl rows {:at :key :title :text}) at or after
   SINCE (an ISO instant): the newest per key, with how often it fired. A crash
   alert about a service in RECOVERED (obs triage's: it ran again since) is
-  history, so it is left out (T475)."
+  history, so it is left out (T475), as is one a later {:resolved true} row of
+  its key closed, such as a builder prebuild that built since (T480)."
   [alerts since & [recovered]]
-  (let [recent (filter #(and (>= (compare (str (:at %)) since) 0)
-                             (not (contains? (set recovered) (crashed-service (:key %)))))
+  (let [resolved (filter :resolved alerts)
+        closed? (fn [{:keys [key at]}]
+                  (some #(and (= key (:key %)) (>= (compare (str (:at %)) (str at)) 0)) resolved))
+        recent (filter #(and (not (:resolved %))
+                             (>= (compare (str (:at %)) since) 0)
+                             (not (contains? (set recovered) (crashed-service (:key %))))
+                             (not (closed? %)))
                        alerts)
         xs (for [[_ as] (group-by :key recent)
                  :let [{:keys [at title text]} (last (sort-by :at as))]]

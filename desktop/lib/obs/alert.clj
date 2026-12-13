@@ -59,6 +59,26 @@
            (catch Exception _ nil))
       true)))
 
+(defn resolve!
+  "Mark alerts as over: each key in the sent state that PRED (a key, or a
+  predicate on keys) matches gets a {:resolved true} row in alerts.jsonl, so
+  doctor stops listing it, and leaves the state, so it is due again at once if
+  it recurs (T480). Keys never sent or already resolved write nothing. Returns
+  the keys resolved. OPTS: :now."
+  [pred & [{:keys [now]}]]
+  (let [now (or now (System/currentTimeMillis))
+        pred (if (fn? pred) pred #(= pred %))
+        state (read-state)
+        ks (filter pred (keys (:sent state)))]
+    (when (seq ks)
+      (write-state! (update state :sent #(apply dissoc % ks)))
+      (try (spit (log-file) (apply str (for [k ks]
+                                         (str (json/generate-string {:at (str (java.time.Instant/ofEpochMilli now)) :key (pr-str k) :resolved true})
+                                              "\n")))
+                 :append true)
+           (catch Exception _ nil)))
+    (vec ks)))
+
 ;;; Checks: pure, over parsed inputs, each giving alerts {:key :title :text :interval-ms}.
 
 (def minute 60000)
