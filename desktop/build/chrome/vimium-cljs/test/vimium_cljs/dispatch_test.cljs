@@ -32,7 +32,7 @@
 
 (def gen-focus (gen/elements [:page :field :catcher :app-field]))
 
-(def modes [:normal :insert :hints :visual :marks-create :marks-goto :find :focus-input :pass-next])
+(def modes [:normal :hints :visual :marks-create :marks-goto :find :focus-input])
 
 (defn run
   "Feeds [focus event] pairs through decide from ST; returns [[state effect] ...]."
@@ -45,9 +45,8 @@
   "A state reached by a random run from any mode, typing suspended or not."
   (gen/let [mode (gen/elements modes)
             suspended gen/boolean
-            left (gen/choose 1 3)
             prefix (gen/vector (gen/tuple gen-focus gen-event) 0 6)]
-    (let [st (assoc d/initial :mode mode :suspended suspended :left left)]
+    (let [st (assoc d/initial :mode mode :suspended suspended)]
       (or (first (last (run st prefix))) st))))
 
 (defspec typing-in-an-editor-is-never-taken 300
@@ -63,15 +62,13 @@
                  focus gen-focus
                  ev (gen/elements [{:key "Escape"} {:key "[" :ctrl true}])]
     (let [{:keys [state effect]} (d/decide ctx st focus (key-of ev))]
-      (if (= :pass-next (:mode st))
-        (= :pass-next (first effect))
-        (and (= :normal (:mode state)) (k/reset-state? (:keys state))
-             (case focus
-               :field (or (= [:blur] effect) (not= :normal (:mode st)))
-               ;; the app ends the edit and focuses its catcher, where typing goes on
-               :app-field (or (= [:pass] effect) (not= :normal (:mode st)))
-               :catcher (:suspended state)
-               true))))))
+      (and (= :normal (:mode state)) (k/reset-state? (:keys state))
+           (case focus
+             :field (or (= [:blur] effect) (not= :normal (:mode st)))
+             ;; the app ends the edit and focuses its catcher, where typing goes on
+             :app-field (or (= [:pass] effect) (not= :normal (:mode st)))
+             :catcher (:suspended state)
+             true)))))
 
 (defspec escape-over-an-editor-stops-typing-without-blurring 300
   (prop/for-all [prefix (gen/vector (gen/such-that #(not (:esc? (key-of %))) gen-event) 0 10)]
@@ -121,7 +118,7 @@
              :bg (boolean (:bg info))
              :top (not (:bg info))
              ;; only commands about the keyboard itself stay in the frame that has it
-              :here (boolean (or (#{"passNextKey" "enterInsertMode" "enterVisualMode" "enterVisualLineMode"} name)
+              :here (boolean (or (#{"enterVisualMode" "enterVisualLineMode"} name)
                                  (re-find #"^LinkHints\." name))))))))
 
 (deftest docs-scrolls-the-top-frame
@@ -147,8 +144,6 @@
     (is (= [:pass] (:effect (d/decide (assoc ctx :pass-keys "j") (assoc d/initial :suspended true) :catcher (key-of {:key "j"}))))))
   (testing "an excluded page's editor is left alone"
     (is (= [:pass] (:effect (d/decide (assoc ctx :enabled false) d/initial :catcher (key-of {:key "Escape"}))))))
-  (testing "passNextKey hands Escape to the page"
-    (is (= [:pass-next 0] (:effect (d/decide ctx (assoc d/initial :mode :pass-next :left 1) :page (key-of {:key "Escape"}))))))
   (testing "what counts as text"
     (is (d/edits-text? {:key "a"}))
     (is (d/edits-text? {:key "Enter"}))
@@ -175,15 +170,13 @@
   (prop/for-all [st gen-state focus gen-focus esc (gen/elements [{:key "Escape"} {:key "[" :ctrl true}])]
     (let [[[s effect]] (run st [[focus esc]])
           m (badge s focus)]
-      ;; passNextKey hands the page the next key, Escape too
-      (or (= :pass-next (:mode st))
-          (and (= :normal (:mode s))
-               (if (#{:page :catcher} focus) (= "normal" m) (#{"normal" "insert"} m))
-               (some? effect))))))
+      (and (= :normal (:mode s))
+           (if (#{:page :catcher} focus) (= "normal" m) (#{"normal" "insert"} m))
+           (some? effect)))))
 
 (deftest badge-names-each-mode
-  (is (= ["hints" "visual" "visual-line" "find" "pass" "mark" "insert" "off" "hints"]
+  (is (= ["hints" "visual" "visual-line" "find" "mark" "insert" "off" "hints"]
          [(d/indicator {:mode :hints}) (d/indicator {:mode :visual}) (d/indicator {:mode :visual :line true})
-          (d/indicator {:mode :find}) (d/indicator {:mode :pass-next}) (d/indicator {:mode :marks-goto})
-          (d/indicator {:mode :insert :focus :page}) (d/indicator {:mode :normal :enabled false})
+          (d/indicator {:mode :find}) (d/indicator {:mode :marks-goto})
+          (d/indicator {:mode :focus-input :focus :page}) (d/indicator {:mode :normal :enabled false})
           (d/indicator {:mode :normal :hints? true})])))

@@ -34,14 +34,14 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
 .mode.normal { opacity: .8; }
 .mode.normal::before { width: 8px; height: 2px; border-radius: 0; vertical-align: 0; }
 .mode.insert { --c: #188038; } .mode.hints { --c: #b06000; } .mode.visual, .mode.visual-line { --c: #8430ce; }
-.mode.vomnibar { --c: #1a66d6; } .mode.pass, .mode.mark { --c: #c5221f; }
+.mode.vomnibar { --c: #1a66d6; } .mode.mark { --c: #c5221f; }
 .mode.off, .mode.find { display: none; }
 .mode.near { opacity: 0; }
 .mode.right { left: auto; right: 8px; }
 @media (prefers-color-scheme: dark) {
   .mode { background: #303134; border-color: rgba(255,255,255,.13); color: var(--c, #9aa0a6); }
   .mode.insert { --c: #81c995; } .mode.hints { --c: #fdd663; } .mode.visual, .mode.visual-line { --c: #c58af9; }
-  .mode.vomnibar { --c: #8ab4f8; } .mode.pass, .mode.mark { --c: #f28b82; }
+  .mode.vomnibar { --c: #8ab4f8; } .mode.mark { --c: #f28b82; }
 }
 ")
 
@@ -193,7 +193,7 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
 
 (def ^:private mode-labels
   {"normal" "NORMAL" "insert" "INSERT" "hints" "HINTS" "visual" "VISUAL" "visual-line" "VISUAL LINE"
-   "vomnibar" "VOMNIBAR" "find" "FIND" "pass" "PASS KEY" "mark" "MARK" "off" ""})
+   "vomnibar" "VOMNIBAR" "find" "FIND" "mark" "MARK" "off" ""})
 
 (def ^:private clickable
   "What the badge should not sit on."

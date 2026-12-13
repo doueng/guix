@@ -25,7 +25,7 @@
 
 (def ^:private resume-commands
   "Commands that, over a suspended editor, mean: type again."
-  #{"enterInsertMode" "focusInput"})
+  #{"focusInput"})
 
 (def ^:private own-handlers
   "Modes whose keys their own handler reads (hint keys, visual movements, a mark letter)."
@@ -56,21 +56,14 @@
     :command [_ entry count]   run a command
     :escape  Escape with nothing to reset: close what is open (hints, a frame, find)
     :exit    [_ mode]  Escape left MODE for normal mode; undo what MODE left behind
-    :handler [_ mode]  MODE's own handler reads the key
-    :pass-next [_ left]  passNextKey hands the page this key; LEFT more to go (0: back to normal)."
+    :handler [_ mode]  MODE's own handler reads the key."
   [{:keys [trie pass-keys enabled] :or {pass-keys "" enabled true}} {:keys [mode suspended] :as st} focus {:keys [ks esc? text?]}]
   (let [suspended (and suspended (= focus :catcher))]
     (cond
-      (= mode :pass-next)
-      (if (nil? ks)
-        {:state st :effect [:pass]}
-        (let [left (dec (:left st 1))]
-          {:state (if (pos? left) (assoc st :left left) (dissoc (normal st) :left)) :effect [:pass-next left]}))
-
       (and esc? (not= mode :normal)) {:state (cond-> (normal st) (= focus :catcher) (assoc :suspended true))
                                       :effect [:exit mode]}
       (own-handlers mode) {:state st :effect [:handler mode]}
-      (#{:insert :find} mode) {:state st :effect [:pass]}
+      (= :find mode) {:state st :effect [:pass]}
       (nil? ks) {:state st :effect [:pass]}
 
       (and (= focus :field) esc?) {:state (normal st) :effect [:blur]}
@@ -99,7 +92,7 @@
 
 (defn indicator
   "The mode the badge shows for a frame: \"normal\", \"insert\" (keys type text), \"hints\",
-  \"visual\", \"visual-line\", \"find\", \"pass\", \"mark\" or \"off\" (an excluded page). MODE,
+  \"visual\", \"visual-line\", \"find\", \"mark\" or \"off\" (an excluded page). MODE,
   SUSPENDED and FOCUS are as for decide; LINE is visual line mode; HINTS? a hints request still
   being answered; ENABLED the page's exclusion rule. Over a catcher, normal mode is the
   suspended one; unsuspended, the catcher takes text, so that is insert."
@@ -110,9 +103,8 @@
                 :hints "hints"
                 :visual (if line "visual-line" "visual")
                 :find "find"
-                :pass-next "pass"
                 (:marks-create :marks-goto) "mark"
-                (:insert :focus-input) "insert"
+                :focus-input "insert"
                 (case focus
                   (:field :app-field) "insert"
                   :catcher (if suspended "normal" "insert")
@@ -123,7 +115,7 @@
 (def ^:private key-frame-commands
   "Commands that act on the frame holding the keyboard, even when nobody can see it. Visual mode
   reads its keys there, so in the top frame Escape would never reach it (in Docs it finds no text)."
-  #{"passNextKey" "enterInsertMode" "enterVisualMode" "enterVisualLineMode" "LinkHints.activateMode" "LinkHints.activateModeToOpenInNewTab"
+  #{"enterVisualMode" "enterVisualLineMode" "LinkHints.activateMode" "LinkHints.activateModeToOpenInNewTab"
     "LinkHints.activateModeToOpenInNewForegroundTab" "LinkHints.activateModeWithQueue"
     "LinkHints.activateModeToCopyLinkUrl"})
 

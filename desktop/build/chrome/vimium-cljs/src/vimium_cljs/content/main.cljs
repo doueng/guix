@@ -346,8 +346,6 @@
    "goToRoot" (fn [_] (set! (.-href js/location) (str (.-origin js/location) "/")))
    "goNext" (fn [_] (when-not (follow-rel! config/next-patterns "next") (hud! "No next link")))
    "goPrevious" (fn [_] (when-not (follow-rel! config/previous-patterns "prev") (hud! "No previous link")))
-   "enterInsertMode" (fn [_] (set-mode! :insert) (ui/hud! "Insert mode"))
-   "passNextKey" (fn [n] (set-mode! :pass-next :left n) (ui/hud! "Pass next key"))
    "focusInput" (fn [n] (focus-input! n))
    "enterVisualMode" (fn [_] (enter-visual! false))
    "enterVisualLineMode" (fn [_] (enter-visual! true))
@@ -523,7 +521,7 @@
       (let [m (:name @mode)
             {:keys [enabled pass-keys]} (rule)
             {:keys [state effect]} (dispatch/decide {:trie (:trie conf) :pass-keys pass-keys :enabled enabled}
-                                                    {:mode m :keys @key-state :suspended @typing-suspended :left (:left @mode)}
+                                                    {:mode m :keys @key-state :suspended @typing-suspended}
                                                     (focus-kind e)
                                                     {:ks ks :esc? esc? :text? (dispatch/edits-text? ev)})]
         (reset! key-state (:keys state))
@@ -537,7 +535,6 @@
                      :marks-goto (when ks (marks-key! e ks false))
                      :focus-input (focus-input-key! e))
           :exit (exit-key! (second effect))
-          :pass-next (if (pos? (second effect)) (swap! mode assoc :left (second effect)) (exit-mode!))
           :blur (do (some-> ^js (dom/deep-active-element) .blur) (.focus js/window))
           :suspend (hud! "Normal mode: i or a click to type")
           :resume (hud! "Typing")
