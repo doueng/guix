@@ -35,13 +35,9 @@ port and ydotoold. The design and the old stack's costs are in
 
 ## Safety
 
-Started while another process (kanata) holds the keyboard, roder stands by:
-it serves the socket but does not take the keyboard until `roder grab`. A
-crash closes the grabbed fd, so the raw keyboard types again. A watchdog
+A crash closes the grabbed fd, so the raw keyboard types again. A watchdog
 thread ends the grab when one batch takes over 500 ms. Left Ctrl+Space+Escape
-ends the grab from the keyboard; press it again to take it back. kanata and
-ydotoold stay installed, not started; `%remapper` in
-`modules/engstrand/features/input.scm` picks which runs.
+ends the grab from the keyboard; press it again to take it back.
 
 ## Checks
 

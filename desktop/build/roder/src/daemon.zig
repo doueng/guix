@@ -105,8 +105,6 @@ const State = struct {
     spare_ready: bool = false,
     /// Monotonic ms of the last physical key from the keyboard, 0 before any.
     last_key_ms: u64 = 0,
-    /// The last grab failed because another process holds the device.
-    grab_busy: bool = false,
     socket_path: []const u8,
     /// Staging buffer for uinput output emitted during the current tick.
     batch: [512]sys.InputEvent = undefined,
@@ -251,12 +249,6 @@ pub fn run(o: Options) !void {
 
     log("roder: {s}, {d} layers, {d} apps; socket {s} (io_uring)", .{ o.config_path, cfg.layer_count, cfg.app_count, socket_path });
     tryGrab(&st);
-    if (!st.sources[0].grabbed and st.grab_busy) {
-        // Another remapper (kanata, the fallback) holds the keyboard: stand by
-        // rather than take it at the next key. `roder grab` takes it over.
-        st.want_grab = false;
-        log("roder: standby: another process holds the keyboard; `roder grab` takes it", .{});
-    }
     stage = "loop";
 
     var cqes: [32]linux.io_uring_cqe = undefined;
@@ -462,7 +454,6 @@ fn watchdog() void {
 
 fn tryGrab(st: *State) void {
     if (!st.want_grab) return;
-    st.grab_busy = false;
     for (&st.sources) |*s| {
         if (s.fd < 0 or s.grabbed) continue;
         // Grabbing while a key is down would keep its release from the compositor,
@@ -471,7 +462,6 @@ fn tryGrab(st: *State) void {
         sys.keysDown(s.fd, &bits) catch continue;
         if (sys.anyDown(&bits)) continue;
         sys.ioctl(s.fd, sys.EVIOCGRAB, 1) catch {
-            st.grab_busy = sys.last_errno == .BUSY;
             log("roder: grab {s}: {s}", .{ s.path, @tagName(sys.last_errno) });
             continue;
         };
@@ -809,10 +799,6 @@ fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
         st.want_grab = true;
         tryGrab(st);
         if (st.sources[0].grabbed) return "ok";
-        if (st.grab_busy) {
-            st.want_grab = false;
-            return "error: another process holds the keyboard; stop it first (herd stop kanata)";
-        }
         return "ok: grabbing once every key is up";
     }
     if (std.mem.eql(u8, verb, "ungrab")) {
@@ -905,7 +891,7 @@ fn attach(st: *State, path: []const u8) []const u8 {
             st.fixed_files = false;
         };
     }
-    // Its own grab, even in standby: the bench keyboard is roder's alone.
+    // Its own grab: the bench keyboard is roder's alone.
     sys.ioctl(f, sys.EVIOCGRAB, 1) catch return "error: grab";
     st.sources[slot].grabbed = true;
     return "ok";
