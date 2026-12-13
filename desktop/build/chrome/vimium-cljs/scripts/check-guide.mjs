@@ -10,7 +10,7 @@ const problems = [];
 
 if (!guide.includes(`version ${manifest.version}`)) problems.push(`guide does not name version ${manifest.version}`);
 if (!guide.includes(manifest.name.replace('(', '(').replace(')', ')'))) problems.push(`guide does not name ${manifest.name}`);
-for (const step of ['chrome://extensions', 'Load unpacked', 'Developer mode', 'flatpak override', 'ext-reload load']) {
+for (const step of ['snabb build', 'extensions.edn', 'chrome-unified', 'flatpak override', 'ext-reload load']) {
   if (!guide.includes(step)) problems.push(`guide lacks the step "${step}"`);
 }
 for (const [, p] of guide.matchAll(/\/home\/engstrand\/guix\/desktop\/build\/chrome\/vimium-cljs\/([\w./-]*)/g)) {

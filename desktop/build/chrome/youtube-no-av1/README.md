@@ -7,9 +7,10 @@ for AV1 in `MediaSource.isTypeSupported`, `canPlayType` and `navigator.mediaCapa
 YouTube then serves VP9, which Chrome decodes on the AVD (T460, docs/avd-chrome-decode.html). Other
 sites still see AV1.
 
-Load it once: chrome://extensions, Developer mode on, Load unpacked, then pick
-/home/engstrand/guix/desktop/build/chrome/youtube-no-av1 (Guix grants Chrome read access to
-desktop/build/chrome). To check it: on a YouTube video, right-click the player, Stats for nerds, and
+Nothing to load by hand. Its line in desktop/build/chrome/extensions.edn has chrome-unified load it into
+every Chrome it starts (ext-reload autoload, over Chrome's DevTools pipe; T471), and `ext-reload
+youtube-no-av1` reloads it after a change. A Chrome started before this needs one quit and a start
+from the launcher. Its manifest key fixes its id, ipmdoffpolhmidhbineklhcpgpoajfmj. To check it: on a YouTube video, right-click the player, Stats for nerds, and
 Codecs reads `vp09`, not `av01`.
 
 Tests: `node test.mjs` (unit, stand-in media APIs) and `node test.mjs --e2e` (a headless flatpak

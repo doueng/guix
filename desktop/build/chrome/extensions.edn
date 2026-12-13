@@ -1,0 +1,6 @@
+;; The unpacked Chrome extensions in this repo: one line each, keyed by name. :dir is relative to
+;; this file, :ext the folder with manifest.json (default "ext"), :build the command that fills it.
+;; chrome-unified loads every one into Chrome at launch, and ext-reload NAME rebuilds and reloads it.
+{"cookie-autoaccept" {:dir "cookie-autoaccept" :build ["snabb" "build"]}
+ "vimium-cljs"       {:dir "vimium-cljs" :build ["snabb" "build"]}
+ "youtube-no-av1"    {:dir "youtube-no-av1" :ext "."}}

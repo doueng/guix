@@ -1,10 +1,12 @@
 #!/usr/bin/env snabb
 ;; ext-reload: build an unpacked Chrome extension of yours, activate or reload it in the running
-;; Flatpak Chrome and reload the tabs its content scripts match. No DevTools port, and no clicks after
-;; the one-time load.
+;; Flatpak Chrome and reload the tabs its content scripts match. The extensions are the lines of
+;; desktop/build/chrome/extensions.edn. No DevTools port and no clicks: chrome-unified starts Chrome with
+;; its DevTools pipe on FIFOs (desktop/lib/chrome_devtools.clj) and runs autoload, which loads them all.
 ;;
 ;;   ext-reload NAME [--no-build] [--tabs all|active|none]   build, reload, reload tabs
-;;   ext-reload load NAME...                                  load once from this repo, retire old copies
+;;   ext-reload load NAME...                                  load now from this repo, retire old copies
+;;   ext-reload autoload                                      load the helper and every extension (chrome-unified runs it)
 ;;   ext-reload list                                          the extensions and what Chrome has loaded
 ;;   ext-reload serve                                         the hub (the ext-reload Home service)
 ;;   ext-reload setup                                         put the helper extension in place
@@ -20,12 +22,16 @@
             [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [org.httpkit.server :as server]))
+            [org.httpkit.server :as server]
+            [babashka.classpath :as classpath]))
+
+(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
+(require '[chrome-devtools :as devtools])
 
 (def port (parse-long (or (System/getenv "EXT_RELOAD_PORT") "7357")))
 (def home (System/getenv "HOME"))
-(def config-file (System/getenv "EXT_RELOAD_CONFIG"))
 (def chrome-root (str (fs/normalize (fs/path (fs/parent (fs/canonicalize *file*)) "../build/chrome"))))
+(def config-file (or (System/getenv "EXT_RELOAD_CONFIG") (str (fs/path chrome-root "extensions.edn"))))
 (def reloader-src (or (System/getenv "EXT_RELOAD_HELPER_SRC") (str (fs/path chrome-root "ext-reload/reloader"))))
 (def reloader-dir (or (System/getenv "EXT_RELOAD_HELPER_DIR")
                       (str home "/.var/app/com.google.Chrome/data/ext-reload/reloader")))
@@ -47,15 +53,14 @@
   (System/exit 1))
 (defn expand [path] (str/replace-first path #"^~(?=/|$)" home))
 
-(defn registry []
-  (if config-file
-    (update-vals (edn/read-string (slurp config-file)) #(update % :dir expand))
-    (into (sorted-map)
-          (for [d (fs/list-dir chrome-root)
-                :when (and (fs/exists? (fs/path d "bb.edn")) (fs/exists? (fs/path d "ext/manifest.json")))]
-            [(str (fs/file-name d)) {:dir (str d) :ext "ext" :build ["snabb" "build"]}]))))
+(defn registry
+  "The extensions in config-file (desktop/build/chrome/extensions.edn), by name; :dir resolved against its folder."
+  []
+  (into (sorted-map)
+        (update-vals (edn/read-string (slurp config-file))
+                     #(update % :dir (fn [d] (str (fs/normalize (fs/path (fs/parent (fs/absolutize config-file)) (expand d)))))))))
 
-(defn ext-dir [{:keys [dir ext]}] (str (fs/path dir (or ext "ext"))))
+(defn ext-dir [{:keys [dir ext]}] (str (fs/normalize (fs/path dir (or ext "ext")))))
 
 (defn manifest [entry]
   (json/parse-string (slurp (str (fs/path (ext-dir entry) "manifest.json"))) true))
@@ -159,14 +164,15 @@
       (die "The hub is not running. Start it with: herd start ext-reload"))))
 
 (def setup-hint
-  (str "Load the helper once: chrome://extensions, Developer mode on, Load unpacked, then pick\n  " reloader-dir))
+  (str "Chrome loads the helper when chrome-unified starts it: quit Chrome and start it again from the launcher.\n"
+       "Without chrome-unified: chrome://extensions, Developer mode on, Load unpacked, then pick\n  " reloader-dir))
 
 (defn explain [{:keys [error name stale]} nm]
   (case error
     "helper-not-connected" (die (str "Chrome's ext-reload helper is not connected (is Chrome running?).\n" setup-hint))
     "not-installed" (die (str "Chrome has not loaded " (pr-str name) " from this repo"
                               (when (seq stale) (str " (it has " (count stale) " copy from elsewhere)"))
-                              ". Load it once with: ext-reload load " nm))
+                              ". Load it with: ext-reload load " nm " (chrome-unified loads it into each Chrome it starts)"))
     "did-not-load" (die "Chrome would not load the rebuilt extension; chrome://extensions shows its error.")
     "nothing-closed" (die "Chrome has no closed tab to reopen.")
     "no-tab" (die "Chrome has no window with a tab.")
@@ -221,12 +227,42 @@
           (< n 300) (do (Thread/sleep 1000) (recur (inc n)))
           :else (die (str "ext-reload: gave up after 5 minutes waiting for " what "; run the command again.")))))
 
+(defn pipe-live?
+  "Whether a Chrome holds the DevTools FIFOs chrome-unified gave it, and answers on them."
+  []
+  (and (devtools/held? (devtools/dir)) (some? (devtools/call! (devtools/dir) "Browser.getVersion" {} :timeout-ms 5000))))
+
+(defn pipe-load!
+  "Loads the unpacked extension in DIR into the Chrome on the pipe; its id, or a die."
+  [label dir]
+  (let [r (devtools/load-unpacked! (devtools/dir) dir)]
+    (cond (:id r) (do (println "ext-reload: Chrome loaded" label (str "(" (:id r) ")")) (:id r))
+          (:error r) (die "ext-reload: Chrome would not load" label "from" (str dir ":") (:error r))
+          :else (die "ext-reload: Chrome did not answer on" (devtools/dir)))))
+
+(defn autoload
+  "What chrome-unified runs beside a new Chrome: waits for it on the pipe, then loads the helper and every
+  extension in the registry, as built (ext-reload NAME builds). Loaded this way they last until Chrome quits,
+  so each launch does it again."
+  []
+  (install-helper!)
+  ;; chrome-unified starts this beside Chrome, which may not hold the FIFOs yet.
+  (when-not (and (loop [n 0] (or (devtools/held? (devtools/dir)) (when (< n 30) (Thread/sleep 1000) (recur (inc n)))))
+                 (devtools/call! (devtools/dir) "Browser.getVersion" {} :timeout-ms 60000))
+    (die "ext-reload autoload: no Chrome answers on" (devtools/dir) "- this Chrome was not started by chrome-unified"))
+  (pipe-load! "the ext-reload helper" reloader-dir)
+  (doseq [[nm entry] (registry)]
+    (if (fs/exists? (fs/path (ext-dir entry) "manifest.json"))
+      (let [r (devtools/load-unpacked! (devtools/dir) (ext-dir entry))]
+        (println (str "ext-reload: " nm " " (if (:id r) (str "loaded (" (:id r) ")") (str "failed: " (or (:error r) "no answer"))))))
+      (println (str "ext-reload: " nm " skipped: " (ext-dir entry) " has no manifest.json; build it with ext-reload " nm)))))
+
 (defn load!
-  "Has Chrome load NAME from this repo once. Copies of the same name loaded from elsewhere (an old folder) go
-  first, since their keyboard shortcuts would keep the new copy from getting its suggested keys. Opens
-  chrome://extensions, puts the folder on the clipboard and waits for each step, then reloads NAME's tabs.
-  A Chrome started before Guix granted it desktop/build/chrome gets the folder through the document portal,
-  which the file chooser does by itself; the manifest key gives the extension the same id either way."
+  "Has Chrome load NAME from this repo, then reloads NAME's tabs. A Chrome that chrome-unified started takes it
+  over the DevTools pipe, with no click. Any other Chrome needs one: copies of the same name loaded from
+  elsewhere (an old folder) go first, since their keyboard shortcuts would keep the new copy from getting its
+  suggested keys; then this opens chrome://extensions, puts the folder on the clipboard and waits for Load
+  unpacked. The manifest key gives the extension the same id either way."
   [nm opts]
   (let [entry (entry-of nm)
         _ (when-not (:no-build opts) (build! nm entry))
@@ -234,8 +270,11 @@
         id (or (manifest-id m) (die nm "has no key in its manifest, so ext-reload cannot tell its copies apart."))
         mine? #(= id (:id %))
         stale #(filter (fn [x] (and (= (:name m) (:name x)) (not (mine? x)))) (loaded))]
-    (if (some mine? (loaded))
+    (cond
+      (pipe-live?) (pipe-load! (:name m) (ext-dir entry))
+      (some mine? (loaded))
       (println "ext-reload:" (:name m) "is already loaded from this repo")
+      :else
       (do (hub! {:op "open" :url "chrome://extensions"})
           (when (seq (stale))
             (println "ext-reload: in Chrome, click Remove on the old copies first (their shortcuts would block the new one's):")
@@ -273,7 +312,7 @@
   (let [{:keys [names] :as opts} (parse-opts args)]
    (binding [*notify* (:notify opts)]
     (case (first names)
-      (nil "-h" "--help") (println (str/join "\n" (->> (str/split-lines (slurp *file*)) (drop 1) (take 14) (map #(subs % (min 3 (count %)))))))
+      (nil "-h" "--help") (println (str/join "\n" (->> (str/split-lines (slurp *file*)) (drop 1) (take 16) (map #(subs % (min 3 (count %)))))))
       "serve" (serve)
       "setup" (do (install-helper!) (println setup-hint))
       "list" (list-all)
@@ -293,6 +332,7 @@
                          (die "ext-reload window open [URL...] | close ID"))]
                  (if (:ok r) (some-> (:window r) json/generate-string println) (explain r nil)))
       "load" (doseq [nm (rest names)] (load! nm opts))
+      "autoload" (autoload)
       (doseq [nm names] (reload nm opts))))))
 
 (when (= *file* (System/getProperty "babashka.file"))

@@ -83,7 +83,7 @@ Selected FFmpegVideoDecoder for video decoding</pre>
 <ol>
 <li><code>make home</code> (no sudo). It builds the driver and points Chrome's flatpak override at it. No <code>make switch</code> and no reboot: the kernel, DTBs and firmware are unchanged. <b>Today make home stops first</b> with “channels.scm differs from the pulled Guix”, and <code>make pull</code> refuses because it would be a downgrade. Your pulled Guix (e68ce1b) is newer than master's channels.scm pin (704ad8c), and that is not from this change. Bump the pin in channels.scm to e68ce1b, or run make pull with --allow-downgrades, then run make home.</li>
 <li>Quit Chrome completely and start it again.</li>
-<li>Load the extension once: chrome://extensions, Developer mode on, Load unpacked, then pick /home/engstrand/guix/desktop/build/chrome/youtube-no-av1.</li>
+<li>Nothing to load by hand: chrome-unified loads youtube-no-av1 into each Chrome it starts, with every extension in desktop/build/chrome/extensions.edn (T471). The restart in step 2 is all it needs; <code>ext-reload list</code> shows it loaded.</li>
 <li>Check: chrome://gpu reads Video Decode: Hardware accelerated. On a YouTube video, Stats for nerds shows <code>vp09</code>, and chrome://media-internals names VaapiVideoDecoder. To opt out, use <code>CHROME_NO_HWDEC=1 chrome-unified</code>, or turn the extension off.</li>
 </ol>
 <p>Overlap: T458 (disk headroom) and T453 (obs labels and audit) touch nothing here. obs already records system and heatpipe power each minute, which is what a quiet before-and-after needs.</p>

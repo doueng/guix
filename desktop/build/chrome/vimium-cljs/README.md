@@ -4,8 +4,9 @@ Vimium's keyboard navigation rewritten in ClojureScript as a Chrome Manifest V3 
 How to load it in the flatpak Chrome, what it covers and how it is tested: docs/guide.html
 
 It lives in the guix repo at desktop/build/chrome/vimium-cljs (history imported from ~/projects/vimium-cljs).
-`ext/` is what Chrome loads, but its `ext/js/` is build output and not in the repo: `ext-reload load vimium-cljs`
-loads it once and `ext-reload vimium-cljs` rebuilds and reloads it after a change.
+`ext/` is what Chrome loads, but its `ext/js/` is build output and not in the repo: build it once (`snabb build`),
+and chrome-unified loads it into every Chrome it starts (desktop/build/chrome/extensions.edn, T471);
+`ext-reload vimium-cljs` rebuilds and reloads it after a change.
 
 ```sh
 snabb build              # npm ci + shadow-cljs release into ext/js + load ext/ in headless Chrome (Java from guix)

@@ -147,7 +147,7 @@ try {
 
   r = cli('missing');
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /has not loaded "never loaded" from this repo\. Load it once with: ext-reload load missing/);
+  assert.match(r.stderr, /has not loaded "never loaded" from this repo\. Load it with: ext-reload load missing \(chrome-unified loads it into each Chrome it starts\)/);
 
   r = cli('list');
   assert.equal(r.status, 0, r.stderr);
