@@ -71,6 +71,19 @@
                 (str/starts-with? how "terminated") (let [n (re-find #"\d+$" how)] (signal-names n (str "signal " n)))
                 :else (str/replace how #"exited with " "exit "))}))
 
+(defn start-failures
+  "Services in Shepherd log LINES that could not be started, per service and day
+  at or after local date-time SINCE: {:service :day :failures}. A one-shot that
+  fails stays stopped without an exit, so crashes never sees it (T464)."
+  [lines since]
+  (->> lines
+       (keep #(when-let [[_ ts svc] (re-find #"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) Service (\S+) could not be started\." %)]
+                (when (>= (compare ts since) 0) [svc (subs ts 0 10)])))
+       frequencies
+       (map (fn [[[svc d] n]] {:service svc :day d :failures n}))
+       (sort-by (juxt :day :service))
+       vec))
+
 (defn crashes
   "Service exits and disables in Shepherd LOG at or after local date-time
   SINCE (yyyy-MM-dd HH:mm:ss), per service and day. SIGTERM, the normal stop,

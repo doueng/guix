@@ -173,6 +173,40 @@
     (with-store
       #((store-fn "cmds") % since {:label (:label opts) :pid (some-> (:pid opts) str parse-long) :n (n-of opts 20)}))))
 
+(defn- shepherd-log []
+  (or (System/getenv "OBS_SHEPHERD_LOG") (str (home) "/.local/state/shepherd/shepherd.log")))
+
+(defn triage-facts
+  "What obs.triage/detect reads, from the store DB and the Shepherd log LINES:
+  the last 30 minutes' CPU, the week's crashes and start failures, and the
+  disk check (obs.alert/disk-alerts, T458) when there is one."
+  [db now lines]
+  (require 'obs.incidents)
+  (let [local #(.format (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli %) (java.time.ZoneId/systemDefault))
+                        (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss"))
+        week (local (- now (* 7 86400000)))
+        disk-alerts (try (requiring-resolve 'obs.alert/disk-alerts) (catch Exception _ nil))
+        disk-usage (try (requiring-resolve 'obs.alert/disk-usage) (catch Exception _ nil))]
+    {:cpu-top ((store-fn "cpu-top") db (- now 1800000) {:n 40})
+     :crashes ((resolve 'obs.incidents/crashes) lines week)
+     :start-failures ((resolve 'obs.incidents/start-failures) lines week)
+     :today (subs (local now) 0 10)
+     :disk-alerts (when (and disk-alerts disk-usage) (disk-alerts (disk-usage "/")))}))
+
+(defn triage!
+  "Run obs.triage over this machine's facts; OPTS go to obs.triage/run!."
+  [db now opts]
+  (require 'obs.triage)
+  (let [lines (when (fs/exists? (shepherd-log)) ((requiring-resolve 'obs.logs/tail-lines) (shepherd-log) (* 4 1024 1024)))
+        hour (- now 3600000)]
+    ((resolve 'obs.triage/run!)
+     (triage-facts db now lines)
+     (merge {:now now :log-lines lines
+             :window {:host ((store-fn "host-summary") db hour)
+                      :cpu ((store-fn "cpu-top") db hour {:n 10})
+                      :mem ((store-fn "mem-top") db hour {:n 10})}}
+            opts))))
+
 (defn cmd-alert
   "Check earlyoom's kills and service crash loops and notify; the obs-collector
   loop runs this every five minutes. With --list, the alerts sent lately instead."
@@ -185,11 +219,25 @@
         []))
     (let [db ((store-fn "open-read") (db-path))]
       (try
-        ((resolve 'obs.alert/check!)
-         {:kills-log (or (System/getenv "OBS_KILLS_LOG") @(resolve 'obs.incidents/kills-log))
-          :shepherd-log (or (System/getenv "OBS_SHEPHERD_LOG") (str (home) "/.local/state/shepherd/shepherd.log"))
-          :db db :now now})
+        (let [sent ((resolve 'obs.alert/check!)
+                    {:kills-log (or (System/getenv "OBS_KILLS_LOG") @(resolve 'obs.incidents/kills-log))
+                     :shepherd-log (shepherd-log)
+                     :db db :now now})]
+          ;; Auto-triage (T464) after the alerts; its failure never costs them.
+          (try (triage! db now {})
+               (catch Exception e (binding [*out* *err*] (println "obs: triage failed:" (ex-message e)))))
+          sent)
         (finally (some-> db ((store-fn "close!"))))))))
+
+(defn cmd-triage
+  "obs triage: the anomalies auto-triage sees now and what its gate would do,
+  without filing (--dry-run, the default); --file files for real, as obs alert
+  does every five minutes; --state shows its state and config."
+  [opts now]
+  (require 'obs.triage)
+  (if (:state opts)
+    {:config ((resolve 'obs.triage/config)) :state ((resolve 'obs.triage/read-state))}
+    (with-store #(triage! % now {:dry-run (not (:file opts))}))))
 
 (defn cmd-kills [opts now]
   (require 'obs.incidents)
@@ -272,13 +320,14 @@
         "kills" (out! opts (cmd-kills opts now))
         "pressure" (out! opts (cmd-pressure opts now))
         "alert" (out! opts (cmd-alert opts now))
+        "triage" (out! opts (cmd-triage opts now))
         "cmdline" (out! opts (cmd-cmdline opts now))
         "crashes" (out! opts (cmd-crashes opts now))
         "collect" (cmd-collect)
         "begin" (span/begin! (first pos))
         "end" (span/end! (first pos) (or (:status opts) "ok") (attrs opts))
         "run" (System/exit (cmd-run pos opts))
-        (do (println "usage: obs now|mem|cpu|host|pressure|cmdline|logs|events|trace|kills|crashes|alert|status|collect|begin|end|run; see the header of desktop/bin/obs")
+        (do (println "usage: obs now|mem|cpu|host|pressure|cmdline|logs|events|trace|kills|crashes|alert|triage|status|collect|begin|end|run; see the header of desktop/bin/obs")
             (System/exit (if (#{nil "help" "--help" "-h"} cmd) 0 2))))
       (catch clojure.lang.ExceptionInfo e
         (binding [*out* *err*] (println (str "obs: " (ex-message e))))

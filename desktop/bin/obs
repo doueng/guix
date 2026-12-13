@@ -15,6 +15,8 @@
 ;;   obs pressure [--since 1d] [--bucket 1h]   memory pressure: swap traffic, faults, reclaim stalls, PSI, kills
 ;;   obs cmdline [--label L | --pid P] [--since 1w] [-n 20]   command lines the collector saw (scrubbed, 120 chars)
 ;;   obs alert [--list [-n 20]]    notify about kills, crash loops and low disk (obs-collector, every 5 min); --list what it sent
+;;   obs triage [--file|--state]   auto-triage (T464): the anomalies it sees and what it would file into varv;
+;;                                 --file files them (obs alert does, every 5 min); --state its state and config
 ;;   obs status                    the collector: last sample, its cost, the store
 ;;   obs collect                   one sample into the store (the obs-collector loop, each minute)
 ;;   obs begin NAME | obs end NAME [--status ok|error] [--attr k=v]...

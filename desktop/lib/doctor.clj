@@ -105,10 +105,19 @@
       (mapv second (sort-by first xs))
       [(item :ok "obs sent no alert in the last day")])))
 
+(defn anomaly-items
+  "What obs triage sees now (obs triage's :anomalies), each with its fix; the
+  triage files them into varv on its own, so doctor only shows them."
+  [anomalies]
+  (if (seq anomalies)
+    (vec (for [{:keys [severity title fix signature]} anomalies]
+           (item (if (= :high severity) :bad :warn) (str title " [" signature "]") {:cmd fix})))
+    [(item :ok "obs triage sees no anomaly")]))
+
 (defn report
   "Sections [{:section :items}] from FACTS."
   [{:keys [disk disk-alerts cores stale-rows tidy describe-action describe-flag
-           check-problems uncovered alerts alerts-since]}]
+           check-problems uncovered alerts alerts-since anomalies]}]
   (let [[components services] (stale-items stale-rows)]
     [{:section "disk" :items (vec (disk-items disk disk-alerts))}
      {:section "core dumps" :items (vec (core-items cores))}
@@ -116,6 +125,7 @@
      {:section "services" :items services}
      {:section "workspaces" :items (tidy-items tidy describe-action describe-flag)}
      {:section "checks" :items (check-items check-problems uncovered)}
+     {:section "anomalies" :items (anomaly-items anomalies)}
      {:section "obs alerts" :items (alert-items alerts alerts-since)}]))
 
 (defn auto-fixes

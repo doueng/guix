@@ -17,7 +17,7 @@
 
 (deftest all-well
   (let [r (d/report base)]
-    (is (= ["disk" "core dumps" "stale" "services" "workspaces" "checks" "obs alerts"] (map :section r)))
+    (is (= ["disk" "core dumps" "stale" "services" "workspaces" "checks" "anomalies" "obs alerts"] (map :section r)))
     (is (every? #(= :ok (:level %)) (mapcat :items r)))
     (is (= [] (d/auto-fixes r)))
     (is (str/ends-with? (d/render r) "All well."))))
@@ -57,6 +57,13 @@
     (is (= ["guix: forget workspace T400-1" "guix: flag leftover-dir" "varv: jj-tidy could not read it: no repo"]
            (map :text items)) "unpushed trunks stay jj-tidy's own report")
     (is (= [:jj-tidy] (keep (comp :auto :fix) items)))))
+
+(deftest anomalies-from-obs-triage
+  (let [items (section (d/report (assoc base :anomalies [{:signature "recurring:socratic-serve" :severity :medium
+                                                          :title "socratic-serve failed on 5 of the last 7 days" :fix "read why"}]))
+                       "anomalies")]
+    (is (= [[:warn "socratic-serve failed on 5 of the last 7 days [recurring:socratic-serve]" "read why"]]
+           (map (juxt :level :text (comp :cmd :fix)) items)))))
 
 (deftest checks-drift
   (let [items (section (d/report (assoc base :check-problems ["Makefile: x has no rule"] :uncovered ["desktop/bin/new"])) "checks")]

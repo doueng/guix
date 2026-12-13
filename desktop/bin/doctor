@@ -3,7 +3,8 @@
 ;; make doctor calls it; see desktop/lib/doctor.clj for what it reconciles.
 ;;
 ;;   doctor          the view: disk, core dumps, stale components, Shepherd
-;;                   services, workspaces, checks.edn drift, obs alerts
+;;                   services, workspaces, checks.edn drift, obs triage's
+;;                   anomalies and obs alerts
 ;;   doctor --fix    run the fixes marked [auto] (stale refresh, jj-tidy
 ;;                   --apply --yes --all), then show the view again
 ;;   doctor --edn    the report as EDN, for the HUD and obs triage
@@ -77,6 +78,7 @@
 (defn facts []
   (let [stale (future (:rows (edn-of "stale" "--edn")))
         plans (future (edn-of "jj-tidy" "--all" "--edn"))
+        triage (future (edn-of "obs" "triage"))
         files (checks/tracked-files)
         root (java.io.File. "/")]
     {:disk {:path "/" :free (.getUsableSpace root) :total (.getTotalSpace root)}
@@ -87,7 +89,7 @@
      :alerts (alerts)
      :alerts-since (str (.minus (java.time.Instant/now) (java.time.Duration/ofDays 1)))
      :describe-action tidy/describe-action :describe-flag tidy/describe-flag
-     :stale-rows @stale :tidy @plans}))
+     :stale-rows @stale :tidy @plans :anomalies (:anomalies @triage)}))
 
 (def fix-argv
   {:stale-refresh [snabb (str here "/desktop/bin/stale") "refresh"]
