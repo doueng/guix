@@ -280,14 +280,42 @@
                                              (assoc-in [:boot :current :kernel] "k2"))))]
       (and (= 2 (:stale s)) (= ["home:view"] (map :id (:auto s))) (= ["boot"] (map :id (:manual s)))))]
    ;; segel builds from its own checkout (T363): a change there after segel
-   ;; started needs make system and a re-login, though the profile still runs it.
-   ["segel is stale when its checkout changed after it started, and the fix names make system"
+   ;; started and after the system generation (5000) needs make system first,
+   ;; though the profile still runs it; one the generation has needs segel's
+   ;; own fix (restart here: this segel names no build).
+   ["segel is stale when its checkout changed after it started, and the fix names make system until the system has the change"
     (let [p {:pid 50 :start-ms 1000 :exe "/gnu/store/x-segel/bin/segel" :argv ["/gnu/store/x-segel/bin/segel"] :files {}}
           at (fn [t] (row (-> base (update :procs conj p) (assoc-in [:sources "segel"] ["/h/projects/segel/src/main.zig" t])) "segel"))
-          r (at 2000)]
+          r (at 6000)]
       (and (stale? r) (not (auto? r)) (str/includes? (:why r) "/h/projects/segel/src/main.zig")
            (str/includes? (get-in r [:fix :cmd]) "make system")
+           (= "segel restart" (get-in (at 2000) [:fix :cmd]))
            (not (stale? (at 500)))))]
+   ;; T391: the build ids of the session's segel and the system's pick the
+   ;; fix: segel reload (auto) for Clojure, segel restart for the rest, never
+   ;; a re-login.
+   ["a segel the system replaced is reloaded when only its Clojure differs, restarted otherwise, and fresh once it runs the system's build"
+    (let [old (str (str/replace (item "segel-0.1.0") "aaaa" "dddd") "/bin/segel")
+          p {:pid 50 :start-ms 1000 :exe old :argv [old] :files {}}
+          at (fn [builds & [src-t]]
+               (row (cond-> (-> base (update :procs conj p) (assoc :segel builds))
+                      src-t (assoc-in [:sources "segel"] ["/h/projects/segel/src/main.zig" src-t]))
+                    "segel"))
+          reload (at {:running {:core "c1" :clj "j1"} :profile {:core "c1" :clj "j2"}})
+          restart (at {:running {:core "c1" :clj "j1"} :profile {:core "c2" :clj "j1"}})
+          unknown (at {:running nil :profile {:core "c2" :clj "j1"}})
+          same {:running {:core "c1" :clj "j2"} :profile {:core "c1" :clj "j2"}}
+          no-login #(not (re-find #"log (out|in)" (str (get-in % [:fix :cmd]) (get-in % [:fix :manual]))))]
+      (and (stale? reload) (auto? reload) (= [:segel-reload] (get-in reload [:fix :run]))
+           (str/includes? (get-in reload [:fix :cmd]) "segel reload")
+           (stale? restart) (not (auto? restart)) (= "segel restart" (get-in restart [:fix :cmd]))
+           (stale? unknown) (= "segel restart" (get-in unknown [:fix :cmd]))
+           (every? no-login [reload restart unknown])
+           (not (stale? (at same)))
+           ;; A checkout change the system generation (5000) already has
+           ;; needs nothing more; a later one needs make system first.
+           (not (stale? (at same 3000)))
+           (str/includes? (get-in (at same 6000) [:fix :cmd]) "make system")))]
    ;; brygga-panes (T218, W384): one process draws every Rex pane window.
    ["brygga-panes on an older build than Home's is stale, and refresh hands its windows over through the hub, naming the process"
     (let [old (str (str/replace (item "brygga-panes-0.1.0") "aaaa" "cccc") "/bin/brygga-panes")

@@ -32,12 +32,13 @@
   started after; :inputs are
   absolute paths, compared by the time their link changed."
   ;; segel builds from its own checkout (modules/engstrand/packages/segel.scm),
-  ;; so a change there needs make system as well as a re-login (T363: a session
-  ;; from before the xdg_popup fix showed no menus while make status said fresh).
-  [{:id "segel" :label "segel" :argv0 #"^segel$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval))$"
+  ;; so a change there needs make system first (T363: a session from before the
+  ;; xdg_popup fix showed no menus while make status said fresh). segel-fix
+  ;; picks how the session catches up with the system's segel, never a re-login.
+  [{:id "segel" :label "segel" :argv0 #"^segel$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval|build-info)|reload|restart)$"
     :source-root "~/projects/segel" :source-env "SEGEL_DIR"
     :sources ["src/**" "build.zig" "build.zig.zon" "guix.scm" "protocols/**"]
-    :fix {:cmd "log out and back in (after make system when segel's checkout changed)" :manual "re-login"}}
+    :by-build true}
    {:id "roder-config" :label "roder remaps" :of-service "roder"
     :inputs ["/etc/roder"]
     :fix {:cmd "roder reload" :run [:sh "roder" "reload"]}}
@@ -285,6 +286,40 @@
     (distinct (concat (when svc (keep #(when (= (:pid %) (:pid svc)) %) (:procs facts)))
                       (filter #(matches? spec %) (:procs facts))))))
 
+(def segel-restart-manual
+  "Why make refresh leaves segel restart to you: it closes every window."
+  "segel restart closes every window, though you stay logged in; segel then reopens Chrome and the Rex panes where they were")
+
+(defn segel-fix
+  "How the running segel catches up with the system profile's, from both
+  build ids ({:core :clj}, segel --build-info; :running nil for a segel that
+  has none): nil when it runs that build, segel reload when only its Clojure
+  differs, else segel restart (Zig, snabb or a library changed)."
+  [{:keys [running profile]}]
+  (cond (and running profile (= running profile)) nil
+        (and running profile (= (:core running) (:core profile)))
+        ;; Its own stamp: a reload brings in the system's build, not the
+        ;; checkout's, so changes there still count from segel's start.
+        {:cmd "segel reload (Clojure only: windows stay)" :run [:segel-reload] :stamp "segel-reload"}
+        :else {:cmd "segel restart" :manual segel-restart-manual}))
+
+(defn- by-build-row
+  "segel's row once its process PROC is judged stale for WHY. A change in its
+  checkout newer than the system generation wants make system first; else a
+  build the system profile has replaced wants segel-fix's, and none when the
+  session already runs it (segel reload applied its Clojure)."
+  [facts r proc why]
+  (let [fix (segel-fix (:segel facts))
+        [path t] (newer facts (:id r) (loaded-ms facts (:id r) (:start-ms proc)))
+        built-ms (some->> [(get-in facts [:system :generation-ms]) (get-in facts [:system :verified-ms])] (remove nil?) seq (apply max))]
+    (cond
+      ;; A change the system's segel already has needs no make system.
+      (and path (not (and built-ms (< t built-ms))))
+      (assoc r :state :stale :why (str path " changed after it started")
+             :fix {:cmd "make system, then make refresh" :manual "make system (sudo)"})
+      fix (assoc r :state :stale :why why :fix fix)
+      :else (assoc r :running (str (:running r) ", running the system's build")))))
+
 (defn component-row [facts spec procs-of]
   (let [{:keys [id label of of-service fix note]} spec]
     (cond
@@ -306,11 +341,15 @@
           (row {:id id :label label :group :session :state :down :why "not running in this segel session"
                 :fix {:cmd (str/join " " (:start spec)) :run [:respawn nil (:start spec)]}})
           (seq procs)
-          (row (cond-> {:id id :label label :group :session :pid (str/join "," (map :pid procs)) :note note
-                        :running (short-name (apply first-item (mapcat #(cons (:exe %) (:argv %)) procs)))}
-                 (seq stale) (assoc :state :stale :why (second (first stale))
-                                    :fix (fix-for spec (ffirst stale))
-                                    :current (some->> (mapcat #(old-items facts %) procs) first (current-of (:closure facts)))))))))))
+          (let [r {:id id :label label :group :session :pid (str/join "," (map :pid procs)) :note note
+                   :running (short-name (apply first-item (mapcat #(cons (:exe %) (:argv %)) procs)))}
+                current (some->> (mapcat #(old-items facts %) procs) first (current-of (:closure facts)))]
+            (row (cond
+                   (empty? stale) r
+                   (:by-build spec) (cond-> (by-build-row facts r (ffirst stale) (second (first stale)))
+                                      current (assoc :current current))
+                   :else (assoc r :state :stale :why (second (first stale))
+                                :fix (fix-for spec (ffirst stale)) :current current)))))))))
 
 (defn script-rows
   "Other processes running a script from the repo that changed after they started."
@@ -398,6 +437,8 @@
    ;; TODO(T315): home-shepherd-restart once elogind linger is on; see
    ;; docs/shepherd-multi-login.html.
    "Home Shepherd" "log out and in"
+   ;; segel-session hands each segel it starts the login's env: a restart
+   ;; keeps what the login lacked.
    "segel" "log out and in"})
 
 (defn ca-env-row

@@ -402,5 +402,7 @@
      :obs (obs ctx)
      :extensions (extensions ctx)
      :runtime (when-let [f (:runtime ctx)] (f))
+     ;; {:running :profile} build ids of the session's segel and the system's.
+     :segel (when-let [f (:segel-builds ctx)] (f))
      :varv (varv ctx @procs)
      :tern (tern ctx)}))

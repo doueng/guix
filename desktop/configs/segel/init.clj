@@ -367,6 +367,18 @@
       :source "app"
       :on-select #(defaults/spawn! (executable "oilfm") home)}]))
 
+;; After segel restart (or a crash) segel puts every window back where it
+;; was as its program returns (T391). The Rex panes return through the
+;; autostart below, since the Rex server outlives segel; Chrome, which exits
+;; with its Wayland connection, starts again here with its tabs, once the
+;; old one has gone (a running Chrome would take the arguments and exit with
+;; it). resolve: a segel from before T391 lacks it and still reloads this file.
+(when-let [relaunch! (resolve 'segel.main/relaunch-on-restart!)]
+  (relaunch! {"google-chrome"
+              ["sh" "-c" (str "for i in $(seq 40); do flatpak ps --columns=application | grep -qx com.google.Chrome || break; sleep 0.5; done; "
+                              "exec \"$0\" --restore-last-session")
+               (executable "chrome-unified")]}))
+
 ;; ---------------------------------------------------------------------------
 ;; Chrome's actions (T441): palette.edn's :chrome table, every action in
 ;; Chrome's menus, in Alt+Space Space while Chrome has focus and in Cmd+Space.

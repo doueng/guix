@@ -32,6 +32,8 @@
 
 (def herd-bin "/run/current-system/profile/bin/herd")
 
+(declare segel-builds)
+
 (def ctx
   {:root "/" :repo repo :home (System/getenv "HOME")
    :user (or (System/getenv "USER") (System/getProperty "user.name"))
@@ -45,9 +47,27 @@
            (let [{:keys [exit out]} (run (if (= scope :system) (into ["sudo" "-n" herd-bin] args) (into ["herd"] args)))]
              (when (zero? exit) out)))
    :runtime (fn [] ((requiring-resolve 'runtime-dir/facts)))
+   :segel-builds (fn [] (segel-builds))
    :requisites (fn [item] (str/split-lines (:out (run ["guix" "gc" "-R" item]))))})
 
 (def env (or (session/wayland-env) {}))
+
+(def segel-bin "/run/current-system/profile/bin/segel")
+
+(defn- edn-map [s]
+  (let [v (try (clojure.edn/read-string (str s)) (catch Exception _ nil))]
+    (when (and (map? v) (:core v)) v)))
+
+(defn segel-builds
+  "The build ids (segel --build-info) of the session's segel, over its control
+  socket, and of the system profile's. An older segel has none: it would take
+  --build-info for a session to start, so the binary must name the flag."
+  []
+  (when (fs/exists? segel-bin)
+    {:profile (when (zero? (:exit (run ["grep" "-qaF" "-e" "--build-info" segel-bin])))
+                (edn-map (:err (run [segel-bin "--build-info"]))))
+     :running (when (get env "SEGEL_SOCKET")
+                (edn-map (:out (run ["timeout" "3" segel-bin "ctl" "(segel.main/build-info)"] {:extra-env env}))))}))
 
 (defn shown [s n] (let [s (str s)] (if (> (count s) n) (str (subs s 0 (dec n)) "…") s)))
 
@@ -262,7 +282,11 @@
     :router-restart (request-router-restart! (first args))
     :kill (apply kill-leftover! args)
     :tern-restart (tern-restart! (first args))
-    :tern-reload (tern-reload! (first args))))
+    :tern-reload (tern-reload! (first args))
+    ;; The system's segel sends its Clojure into the session's, which keeps
+    ;; its windows; a namespace that fails leaves a partial id, so the row
+    ;; stays stale and says so.
+    :segel-reload (run [segel-bin "reload"] {:extra-env env})))
 
 (def only
   "Row id prefixes stale refresh ID... limits itself to, or nil for every row."
