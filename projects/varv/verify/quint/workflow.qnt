@@ -15,7 +15,7 @@ module workflow {
   const Attesters: Set[str]  // concurrent `wf attest` calls
   const Cap: int             // default-max-visits
 
-  type Phase = Implement | Verify | Review | Finish
+  type Phase = Implement | Verify | Review
   type Status = Active | Done | Blocked | Abandoned
   type Outcome = Pass | Fail | Pending
   type Pc = Idle | Gates
@@ -31,14 +31,13 @@ module workflow {
   var pc: str -> Pc
   var decided: str -> Decided
 
-  pure val phases = Set(Implement, Verify, Review, Finish)
+  pure val phases = Set(Implement, Verify, Review)
   pure val start = Implement
-  pure def last(p: Phase): bool = p == Finish
+  pure def last(p: Phase): bool = p == Review
   pure def nextOf(p: Phase): Phase = match p {
     | Implement => Verify
     | Verify => Review
-    | Review => Finish
-    | Finish => Finish
+    | Review => Review
   }
   pure def onFail(p: Phase): Phase = if (p == Review) Implement else p
 

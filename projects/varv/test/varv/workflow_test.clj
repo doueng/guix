@@ -58,8 +58,6 @@
     (wf/attest! id "fix applied")
     (is (= [:verify 2] (at id)))
     (is (= :pass (:outcome (wf/attest! id "repro passes"))))
-    (is (= [:finish 1] (at id)))
-    (wf/attest! id "reported")
     (is (= :done (:status (wf/status id))))))
 
 (deftest premature-fixed-claim-is-rejected
@@ -198,10 +196,6 @@
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no VERDICT line"
                           (wf/review! id :model (str "script/" script))))))
 
-(deftest performance-needs-a-bench-command
-  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"needs --bench"
-                        (wf/start! :performance {:cwd "."}))))
-
 (deftest session-dir-honors-an-explicit-directory
   (is (= "/tmp/explicit-sessions" (wf/session-dir "/tmp/workspace" "/tmp/explicit-sessions"))))
 
@@ -213,7 +207,7 @@
         init-block (second (re-find #"(?s)\(def routes(.*?)\(defn jev-classify-task" init))
         init-routes (set (map second (re-seq #":(\w+) \"" init-block)))
         covered (set (mapcat #(:routes (wf/load-workflow %))
-                              [:bug-fix :change :investigation :performance :prototype :large-project]))
+                              [:bug-fix :change :investigation]))
         manual #{"pr_workflow" "session_handoff" "skill_work" "other"}
         expected (set/union covered manual)]
     (is (= expected init-routes))
@@ -235,15 +229,15 @@
 (deftest status-json-lists-phases-in-run-order
   (let [j (wf/status-json {:id "r" :workflow :change :status :active :phase :verify :check "snabb test"
                            :visits {:implement 1 :verify 1}})]
-    (is (= ["implement" "verify" "review" "finish"] (map :name (:phases j))))
+    (is (= ["implement" "verify" "review"] (map :name (:phases j))))
     (is (= "verify" (:phase j)))
     (is (= 1 (:visit j)))
-    (is (= [1 1 0 0] (map :visits (:phases j))))
+    (is (= [1 1 0] (map :visits (:phases j))))
     (is (= ["command `snabb test`"] (:gates (first (:phases j)))))
     (is (= ["artifact verify.html"] (:gates (second (:phases j)))))))
 
 (def ^:private shipped
-  [:bug-fix :change :investigation :performance :prototype :large-project])
+  [:bug-fix :change :investigation])
 
 (deftest review-model-matches-fable-workers
   (is (= wf/default-review-model (wf/review-model nil)))
@@ -392,10 +386,7 @@
       (is (= :pending (:outcome r)))
       (is (= [:review 1] (at id))))
     (wf/verdict! id "person" :pass "fine")
-    (is (= [[:review :pass]] (mapv (juxt :phase :outcome) (:steps (wf/attest! id "reviewed"))))
-        "it stops before finish, whose attest is the claim itself")
-    (is (= [:finish 1] (at id)))
-    (wf/attest! id "committed")
+    (is (= [[:review :pass]] (mapv (juxt :phase :outcome) (:steps (wf/attest! id "reviewed")))))
     (is (= :done (:status (wf/status id))))))
 
 (deftest an-early-attest-costs-no-visit-of-the-phase-it-cascades-into
@@ -441,14 +432,14 @@
     (fix! repo)
     (wf/attest! id "fixed")
     (wf/attest! id "repro passes")
-    (is (= [:finish 1] (at id)))
+    (is (= :done (:status (wf/status id))))
     (let [[row] (wf/observed-rows)]
-      (is (= {:run id :workflow :bug-fix :phase :diagnose :verdicts [:fail] :status :active
+      (is (= {:run id :workflow :bug-fix :phase :diagnose :verdicts [:fail] :status :done
               :implement-visits 1 :verify-visits 1 :verify-first :pass}
              row))
-      (is (= {:fail {:runs 1 :done 0 :verify-first-pass 1 :verify-reached 1 :mean-implement-visits 1.0}}
+      (is (= {:fail {:runs 1 :done 1 :verify-first-pass 1 :verify-reached 1 :mean-implement-visits 1.0}}
              (wf/observe-summary [row])))
-      (is (re-find #"fail +1 runs, +0 done, verify passed first try in 1 of 1" (cli "observe" "--workflow" "bug-fix"))))))
+      (is (re-find #"fail +1 runs, +1 done, verify passed first try in 1 of 1" (cli "observe" "--workflow" "bug-fix"))))))
 
 (deftest after-its-date-the-diagnosis-review-blocks-again
   (let [repo (buggy-repo)

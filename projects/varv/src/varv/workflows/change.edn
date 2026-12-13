@@ -5,7 +5,7 @@
  :cascade true
  :phases
  {:implement
-  {:brief "Do the work in whatever order suits it. The gates: the check passes, verify.html shows the change working, the independent review (`wf review`) passes, then a final attest after the commit. One `wf attest` checks them in that order and passes every one that is ready. When the change crosses a boundary (it touches more than one repository, changes an interface other code or people call such as a CLI's flags or output, a super-* verb, a file format or a wire protocol, adds or changes a service, or migrates stored state), first write shape.md in the evidence directory: the data shape and the boundary it crosses. A refactor keeps behavior, so existing checks must stay green."
+  {:brief "Do the work in whatever order suits it. The gates: the check passes, verify.html shows the change working, then the independent review (`wf review`) passes. One `wf attest` checks them in that order and passes every one that is ready. When the change crosses a boundary (it touches more than one repository, changes an interface other code or people call such as a CLI's flags or output, a super-* verb, a file format or a wire protocol, adds or changes a service, or migrates stored state), first write shape.md in the evidence directory: the data shape and the boundary it crosses. A refactor keeps behavior, so existing checks must stay green."
    :principles ["model-the-domain" "foundational-thinking" "subtract-before-you-add" "laziness-protocol" "sequence-verifiable-units" "test-behavior-not-implementation"]
    :gates [{:kind :command :cmd :check :expect :zero}]
    :next :verify}
@@ -15,12 +15,8 @@
    :gates [{:kind :artifact :path "verify.html"}]
    :next :review}
   :review
-  {:brief "Review the diff for bugs, regressions, missing requirements, verification integrity, and unrelated changes. Run `wf review` for an independent verdict, then `wf attest`."
+  {:brief "Review the diff for bugs, regressions, missing requirements, verification integrity, and unrelated changes. Run `wf review` for an independent verdict, commit with a message that states the why, then run `wf attest`."
    :principles ["minimize-reader-load" "laziness-protocol"]
    :gates [{:kind :verdict :criteria "The diff solves the task without bugs, regressions, or unhandled edge cases; verification evidence actually exercised the changed behavior; and nothing unrelated is touched. A change that crosses a boundary (more than one repository, an interface other code or people call, a service, or a migration of stored state) has shape.md in the evidence directory naming its data shape and that boundary; other changes need none. Justified improvements over shape.md are fine if explained; do not fail solely on minor comment wording unless comments actively mislead."}]
-   :next :finish
-   :on-fail :implement}
-  :finish
-  {:brief "Commit with a message that states the why. Report what changed and how you verified it. Then run `wf attest`."
-   :gates []
-   :next nil}}}
+   :next nil
+   :on-fail :implement}}}

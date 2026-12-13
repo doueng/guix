@@ -20,13 +20,9 @@
    :gates []
    :next :verify}
   :verify
-  {:brief "Run the same repro on the same surface. It must pass now. An inconclusive or wrong-surface run does not count."
+  {:brief "Run the same repro on the same surface. It must pass now. An inconclusive or wrong-surface run does not count. Report what was broken, the root cause, the fix, and the failing and passing repro output verbatim, then run `wf attest`."
    :principles ["prove-it-works"]
    :gates [{:kind :command :cmd :repro :expect :zero}
            {:kind :command :cmd :check :expect :zero :optional true}]
-   :next :finish
-   :on-fail :implement}
-  :finish
-  {:brief "Report what was broken, the root cause, the fix, and the failing and passing repro output, verbatim. Then run `wf attest`."
-   :gates []
-   :next nil}}}
+   :next nil
+   :on-fail :implement}}}
