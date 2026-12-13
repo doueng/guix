@@ -107,12 +107,9 @@
                       :say (call! {:command :say! :args {:origin :voice :text (first xs)}})))
                   result effects))))))
 
-(defn hex! [& args]
-  (apply p/shell {:out :string :err :string :continue true} "hex" args))
-
 (defn eko!
-  "Dictation runs on eko (T446), Hex's CLI shape with nothing resident:
-  dictation start, stop --print (exit 4 when nothing was said)."
+  "Dictation runs on eko (T446), with nothing resident: dictation start,
+  stop --print (exit 4 when nothing was said)."
   [& args]
   (apply p/shell {:out :string :err :string :continue true} "eko" args))
 
@@ -157,15 +154,6 @@
     (fs/delete-if-exists stop-file)
     (stop! :target target)))
 
-(defn vocabulary! []
-  (doseq [{:keys [id resources]} (call! {:command :threads})
-          term (cons id resources)]
-    (let [args (cond-> ["vocabulary" "add" term]
-                 (= term id) (into ["--sounds-like" (str "tee " (subs id 1) ",tea " (subs id 1))]))
-          {:keys [exit err]} (apply hex! args)]
-      (when-not (zero? exit) (throw (ex-info (str "Hex vocabulary: " err) {:exit exit})))))
-  {:synced true})
-
 (defn typed!
   "Typed TEXT from FROM, a say! origin such as :rex: a message to the thread
   it names, else the Router, with none of the spoken-word handling."
@@ -174,7 +162,7 @@
     (call! {:command :say! :args {:origin from :text (str/trim text)}})))
 
 (defn -main
-  "varv say [--selected] start|stop [TAKE] | vocabulary | TEXT, or varv say
+  "varv say [--selected] start|stop [TAKE] | TEXT, or varv say
   --from ORIGIN TEXT for typed text, such as rexmux's. Words go to the thread
   they name or the Router; --selected acts on the Inbox selection instead."
   [& args]
@@ -189,7 +177,6 @@
                        (let [{:keys [exit err]} (eko! "dictation" "start")]
                          (when-not (zero? exit) (throw (ex-info err {:exit exit}))) {:recording true}))
              "stop" (if-let [take (second args)] (request-stop! take) (stop! :target target))
-             "vocabulary" (vocabulary!)
              (submit! (if (seq args) (str/join " " args) (slurp *in*)) :target target))))
     (catch Exception e
       (binding [*out* *err*] (println "varv say:" (ex-message e)))

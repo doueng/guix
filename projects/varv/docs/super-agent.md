@@ -48,7 +48,7 @@ Non-goals for the first version
 | Background work | `job`, `job-status` and `jobs`, file-backed and surviving REPL restarts. |
 | Recoverable state | Conversations, runs, jobs and workflow journals are files. `checkpoint.clj` (in progress) replays definitions after a REPL kill. |
 | Spill with a pointer | Large tool output goes to `outputs/` with a `read-lines` pointer. |
-| Voice | Hex, local dictation on the Apple GPU. Holding Cmd+M pastes the transcript at the cursor, and `hex dictation stop --print` prints it instead. Hex also keeps a vocabulary list. |
+| Voice | eko, local push-to-talk dictation on the M1's CPU. Holding Cmd+M types the transcript at the cursor, and `eko dictation stop --print` prints it instead. |
 
 The design mostly connects these. The new parts are the thread store, the asks protocol, a small controller, the Router's restricted environment, a voice channel, and three views.
 
@@ -318,13 +318,12 @@ The `varv web` page gains an Inbox view next to the session tabs. It stays loopb
 
 Dictation is a way of talking to the agent, not only a way of typing into a window. It works the same from every surface and arrives as an ordinary event with `:channel :voice` and the transcript, so the Router and Workers know the text was spoken and may contain recognition errors.
 
-- **At the desk, hold to talk to the agent.** Holding Cmd+Shift+M runs `hex dictation start`. Releasing it runs `hex dictation stop --print` and hands the transcript to `varv say`, which appends a voice event. Nothing is pasted, so it works whatever window has focus. segel binds it (SUPER+SHIFT+M, Agent dictation (hold)), checked with roder's application layers; releasing Shift first suppresses plain Cmd+M dictation until the chord ends.
-- **Where it goes.** A spoken handle ("T twelve, use plan B") goes to that thread. Anything else goes to the Router, whatever the Inbox cursor is on. Only `varv say --selected` acts on the thread the Inbox selected in the last minute; no binding uses it. Thread handles and project names are added to Hex's vocabulary so they are recognized, and the controller also accepts spoken forms such as "tee twelve".
+- **At the desk, hold to talk to the agent.** Holding Cmd+Shift+M runs `eko dictation start`. Releasing it runs `eko dictation stop --print` and hands the transcript to `varv say`, which appends a voice event. Nothing is pasted, so it works whatever window has focus. segel binds it (SUPER+SHIFT+M, Agent dictation (hold)), checked with roder's application layers; releasing Shift first suppresses plain Cmd+M dictation until the chord ends.
+- **Where it goes.** A spoken handle ("T twelve, use plan B") goes to that thread. Anything else goes to the Router, whatever the Inbox cursor is on. Only `varv say --selected` acts on the thread the Inbox selected in the last minute; no binding uses it. The controller accepts spoken forms of handles such as "tee twelve".
 - **Answering asks by voice.** "Option two", "the recommended one" or "yes, for a week" after a handle ("tee twelve, option two") become picks on that thread's ask, shown in the Inbox. A dictated reply is a draft until you say "send" or press s. Voice never approves an `action` ask on its own, such as `make switch`.
 - **Plain Cmd+M stays as it is.** It pastes at the cursor, so you can still dictate a note in the Inbox's `r` prompt, the Router buffer or a Worker's buffer.
 - **Spoken replies.** None. The Router answers in text.
 - **On the iPhone.** The composer accepts iOS dictation from the keyboard's microphone key with no extra work.
-- **Screen and voice together.** `hex annotate` records the screen with drawing and narration. Attaching such a recording to a thread ("this pane looks wrong") gives a Worker both the picture and what you said about it.
 
 ## 8. User journeys
 
@@ -372,7 +371,7 @@ Dictation is a way of talking to the agent, not only a way of typing into a wind
 ### J7. Talking to the agent at the desk
 
 1. **Voice.** You are reading a PR in Chrome. Without switching windows you hold Cmd+Shift+M and say "start a task, make Alt Space a open the inbox pane, and check kanata for Cmd Shift M".
-2. **System.** On release Hex prints the transcript and `varv say` sends a command to the controller, which stores a voice event. Nothing was pasted into Chrome.
+2. **System.** On release eko prints the transcript and `varv say` sends a command to the controller, which stores a voice event. Nothing was pasted into Chrome.
 3. **Herdr.** No handle was spoken, so the Router gets it, starts T18 with the `change` workflow, and its one-line reply shows in the Router buffer.
 4. **Voice.** Later T18 stops with a question. You select it in the Inbox, hold Cmd+Shift+M and say "the recommended one, send". The pick and the Send show in the Inbox, and the Worker wakes.
 

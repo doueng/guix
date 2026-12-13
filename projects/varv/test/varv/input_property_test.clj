@@ -22,7 +22,7 @@
         :else [(tens (quot n 10)) (units (mod n 10))]))
 
 (defn- spoken-forms
-  "The ways a person or Hex says thread number N, as words: 170, 1 7 0,
+  "The ways a person or dictation says thread number N, as words: 170, 1 7 0,
   one hundred seventy, one hundred and seventy, one seventy."
   [n]
   (let [h (quot n 100) r (mod n 100)]
