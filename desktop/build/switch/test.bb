@@ -116,11 +116,13 @@
                   sh! (fn [_ & argv] (cmd! argv))
                   out! (fn [_ & argv]
                          (cmd! argv)
-                         (cond (some #{"-d"} argv) "/gnu/store/x-system.drv"
-                               (= ["build" "/gnu/store/x-system.drv"] (take-last 2 argv)) (do (on-build :system) planned)
+                         (cond (some #(str/ends-with? (str %) "/plan.scm") argv)
+                               "compiling...\nsystem /gnu/store/x-system.drv\nactivate /gnu/store/x-activate.drv"
+                               (some #{"/gnu/store/x-system.drv"} argv) (do (on-build :system) (str planned "\n/gnu/store/x-activate"))
                                :else (do (on-build :home) home-built)))
-                  drv-output (fn [_] planned)
-                  real (fn [p] (if (str/includes? p "guix-home") home-built running))
+                  drv-output (fn [drv] (if (str/includes? drv "activate") "/gnu/store/x-activate" planned))
+                  ;; Home changed too whenever the system did.
+                  real (fn [p] (if (str/includes? p "guix-home") (if (= planned running) home-built "/gnu/store/o-home") running))
                   keep-sudo! (fn [] (cmd! ["keep-alive"]) (fn []))
                   channels-current! (fn [])
                   pins! (fn [] {:lagging 0})
@@ -165,6 +167,17 @@
       (let [fc [:cmd ["/run/current-system/profile/bin/fc-cache" "-f"]]]
         (and (< (.indexOf changed [:step "reconfigure"]) (.indexOf changed fc))
              (not-any? #{fc} no-op)))]
+     ["the system evaluates once: the activate program plan.scm made, built beside it, runs as root; no guix reconfigure"
+      (and (some #{[:cmd ["sudo" "-n" "/gnu/store/x-activate"]]} changed)
+           (some #(= [:cmd ["guix" "build" "/gnu/store/x-system.drv" "/gnu/store/x-activate.drv"]]
+                     [(first %) (into ["guix"] (rest (second %)))]) changed)
+           (not-any? (fn [[k argv]] (and (= :cmd k) (some #{"reconfigure"} argv))) (concat changed home-only)))]
+     ["a no-op builds only the system, not its activate program"
+      (not-any? (fn [[k argv]] (and (= :cmd k) (some #{"/gnu/store/x-activate.drv"} argv))) no-op)]
+     ["Home activates the built Home as the user, with activate-home.scm"
+      (some (fn [[k argv]] (and (= :cmd k) (some #(str/ends-with? (str %) "/activate-home.scm") argv)
+                                (= "/gnu/store/h-home" (last argv)) (not= "sudo" (first argv))))
+            home-only)]
      ["switch.bb has one sudo that may prompt, sudo -v"
       (= ["\"sudo\" \"-v\""] (remove #(str/includes? % "-n") (re-seq #"\"sudo\"\s+[^\s)]+" source)))]]))
 

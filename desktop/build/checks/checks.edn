@@ -153,8 +153,8 @@
    ;; Live: Home evaluates from the pins alone.
    :slow ["guix home build -d -L modules desktop/home.scm"]}
   {:name "switch"
-   :paths ["desktop/build/switch/**" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj"]
-   :checks ["make lint" "snabb desktop/build/switch/test.bb"]
+   :paths ["desktop/build/switch/**" "modules/engstrand/system/activate.scm" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj"]
+   :checks ["make lint" "snabb desktop/build/switch/test.bb" "snabb desktop/build/switch/activate-test.bb"]
    ;; Live: a real make home (no sudo), failing when it took down varv, Rex, a Tern editor or roder (T292).
    :slow ["snabb desktop/build/switch/survive.bb -- make home"]}
   ;; make doctor (T464): stale, jj-tidy, disk, core dumps, checks drift and obs

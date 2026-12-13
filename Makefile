@@ -3,8 +3,6 @@ HOME_CONFIG ?= desktop/home.scm
 CHANNELS ?= channels.scm
 MODULES ?= modules
 
-RECONFIGURE_FLAGS ?= --no-kexec
-
 GC_AGE ?= 2w
 GC_KEEP ?= 10
 
@@ -124,7 +122,7 @@ endif
 
 # Builds from a snapshot, checks, and activates only what changed; see switch.bb.
 SWITCH_ENV = GUIX="$(GUIX)" BB="$(BB)" CONFIG="$(CONFIG)" HOME_CONFIG="$(HOME_CONFIG)" \
-	MODULES="$(MODULES)" JOBS="$(JOBS)" RECONFIGURE_FLAGS="$(RECONFIGURE_FLAGS)" FORCE="$(FORCE)"
+	MODULES="$(MODULES)" JOBS="$(JOBS)" FORCE="$(FORCE)"
 
 switch: $(PI_SCI_OUTPUTS) $(PIERRE_DIFF)/node_modules
 	$(SWITCH_ENV) MODE=both $(BB) desktop/build/switch/switch.bb

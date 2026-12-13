@@ -21,6 +21,13 @@
 ;; newest generation, there is nothing to activate: no second evaluation, no
 ;; sudo, no bootloader write. FORCE=1 reconfigures anyway.
 ;;
+;; The system is evaluated once (T465): plan.scm prints its derivation and
+;; that of a program doing what guix system reconfigure does after its own
+;; build (new generation and activation, boot menu and bootloader, Shepherd
+;; upgrade), and sudo runs that program; reconfigure evaluated the config a
+;; second time (about 21 s). Home's activation, likewise, is activate-home.scm
+;; on the built Home rather than guix home reconfigure.
+;;
 ;; sudo asks for its password at most once, before the first long step
 ;; (T331): the system is evaluated to its derivation first (seconds), and
 ;; only when that derivation's output needs activating does sudo -v ask,
@@ -35,7 +42,7 @@
 ;; Each step records an obs span under make-switch: obs trace --name switch
 ;; --since 1d shows where a switch spent its time.
 ;;
-;; Env, from the Makefile: GUIX, CONFIG, MODULES, JOBS, RECONFIGURE_FLAGS, FORCE.
+;; Env, from the Makefile: GUIX, CONFIG, MODULES, JOBS, FORCE.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.http-client :as http]
@@ -57,7 +64,6 @@
 (def jobs (env "JOBS" nil))
 (def force? (some? (env "FORCE" nil)))
 (def mode (keyword (env "MODE" "both")))
-(def reconfigure-flags (str/split (env "RECONFIGURE_FLAGS" "--no-kexec") #"\s+"))
 (def user-name (System/getProperty "user.name"))
 ;; desktop/lib/stale/collect.clj reads system-verified here.
 (def state-dir (str home "/.local/state/guix-switch"))
@@ -263,47 +269,54 @@
                                              "HOME" "/var/empty"
                                              "XDG_CACHE_HOME" (env "XDG_CACHE_HOME" (str home "/.cache")))}
                 guix "repl" "-L" snap-modules "--" "desktop/system-facts.scm"))
-    ;; Evaluate only (seconds), so whether root is needed is known before the
-    ;; build, which can take an hour, and sudo can ask first.
-    (let [drv (:drv (step "evaluate" #(hash-map :drv (apply out! {:dir snap :extra-env eval-env}
-                                                             (concat [guix "system" "build" "-d" "--save-provenance"]
-                                                                     ["-L" snap-modules snap-config])))))
-          planned (drv-output drv)
-          activate (or force? (activate? planned (real "/run/current-system") (real "/var/guix/profiles/system")))]
-      (when activate (sudo-up-front!))
-      {:drv drv :planned planned :activate activate})))
+    ;; Evaluate only, once (plan.scm: the system and the program that activates
+    ;; it), so whether root is needed is known before the build, which can
+    ;; take an hour, and sudo can ask first.
+    (let [{:strs [system activate]}
+          (step "evaluate" #(->> (out! {:dir snap :extra-env eval-env} guix "repl" "-L" snap-modules "--"
+                                       (str repo "/desktop/build/switch/plan.scm") snap-config)
+                                 str/split-lines
+                                 (keep (fn [l] (re-matches #"(system|activate) (/gnu/store/\S+\.drv)" l)))
+                                 (into {} (map (fn [[_ k v]] [k v])))))
+          _ (when-not (and system activate) (die "plan.scm printed no system and activate derivations"))
+          planned (drv-output system)
+          activate? (or force? (activate? planned (real "/run/current-system") (real "/var/guix/profiles/system")))]
+      (when activate? (sudo-up-front!))
+      {:drv system :activate-drv activate :planned planned :activate activate?})))
 
 (defn system-build!
-  "Build the planned system; its store path."
-  [snap eval-env jobs-flag {:keys [drv planned]}]
-  (let [system (:system (step "build" #(let [s (apply out! {:dir snap :extra-env eval-env}
-                                                        (concat [guix "build"] jobs-flag [drv]))]
-                                           (println s)
-                                           {:system s})))]
-    (when (not= system planned)
-      (die "the build made" system "but the derivation's output is" planned))
-    system))
+  "Build the planned system, and its activate program when it will be
+  activated; {:system path :activate path}."
+  [snap eval-env jobs-flag {:keys [drv activate-drv planned activate]}]
+  (let [built (set (str/split-lines
+                     (:out (step "build" #(let [s (apply out! {:dir snap :extra-env eval-env}
+                                                          (concat [guix "build"] jobs-flag [drv] (when activate [activate-drv])))]
+                                              (println s)
+                                              {:out s})))))]
+    (when-not (built planned)
+      (die "the build made" (str/join " " built) "but the derivation's output is" planned))
+    {:system planned :activate (when activate (drv-output activate-drv))}))
 
-(defn system-activate! [snap snap-modules eval-env jobs-flag {:keys [activate]} system]
-  (let [snap-config (str snap "/" config)]
-    (if-not activate
-      (do (println "switch: the running system is this build; nothing to activate (FORCE=1 reconfigures anyway)")
-          (record-verified! "system-verified" system)
-          (span/record! "switch.reconfigure" (System/currentTimeMillis) 0
-                        {:trace trace :parent root-id :attrs {:skipped true}}))
-      (do (step "reconfigure"
-            (fn []
-              (sudo! {} "rm" "-f" "/boot/efi/m1n1/boot.bin.old" "/boot/efi/m1n1/boot.bin.new")
-              (apply sudo! {:dir snap}
-                     "env" (concat (for [[k v] eval-env] (str k "=" v))
-                                   [guix "system" "reconfigure"] reconfigure-flags jobs-flag
-                                   ["-L" snap-modules snap-config]))
-              (let [now (real "/run/current-system")]
-                (when (not= now system)
-                  (binding [*out* *err*]
-                    (println "switch: warning: the activated system" now "is not the checked build" system))))
-              {:system system}))
-          (step "fonts" refresh-fonts!)))))
+(defn system-activate!
+  "Activate the built system as guix system reconfigure would, without its
+  second evaluation: the activate program plan.scm made switches the
+  generation, installs the bootloader and upgrades the Shepherd services."
+  [{:keys [activate]} {:keys [system] program :activate}]
+  (if-not activate
+    (do (println "switch: the running system is this build; nothing to activate (FORCE=1 activates anyway)")
+        (record-verified! "system-verified" system)
+        (span/record! "switch.reconfigure" (System/currentTimeMillis) 0
+                      {:trace trace :parent root-id :attrs {:skipped true}}))
+    (do (step "reconfigure"
+          (fn []
+            (sudo! {} "rm" "-f" "/boot/efi/m1n1/boot.bin.old" "/boot/efi/m1n1/boot.bin.new")
+            (sudo! {} program)
+            (let [now (real "/run/current-system")]
+              (when (not= now system)
+                (binding [*out* *err*]
+                  (println "switch: warning: the activated system" now "is not the checked build" system))))
+            {:system system}))
+        (step "fonts" refresh-fonts!))))
 
 (defn home-build!
   "Build Home and check its Shepherd services; its store path."
@@ -316,19 +329,20 @@
     (step "home-check" #(sh! {} snabb (str repo "/desktop/build/home/check-shepherd.bb") built-home))
     built-home))
 
-(defn home-activate! [snap snap-modules eval-env jobs-flag built-home]
-  (let [snap-home (str snap "/" home-config)
-        home-profile (str "/var/guix/profiles/per-user/" user-name "/guix-home")]
+(defn home-activate!
+  "Activate the built Home as guix home reconfigure would, without its second
+  evaluation (activate-home.scm)."
+  [built-home]
+  (let [home-profile (str "/var/guix/profiles/per-user/" user-name "/guix-home")]
     (if (and (not force?)
              (not (activate? built-home (real (str home "/.guix-home")) (real home-profile))))
-      (do (println "switch: the active Home is this build; nothing to activate (FORCE=1 reconfigures anyway)")
+      (do (println "switch: the active Home is this build; nothing to activate (FORCE=1 activates anyway)")
           (record-verified! "home-verified" built-home)
           (span/record! "switch.home-reconfigure" (System/currentTimeMillis) 0
                         {:trace trace :parent root-id :attrs {:skipped true}}))
       (do (step "home-reconfigure"
             (fn []
-              (apply sh! {:dir snap :extra-env eval-env}
-                     (concat [guix "home" "reconfigure"] jobs-flag ["-L" snap-modules snap-home]))
+              (sh! {} guix "repl" "--" (str repo "/desktop/build/switch/activate-home.scm") home-profile built-home)
               {:home built-home}))
           (step "fonts" refresh-fonts!)))
     (step "stow" #(sh! {} snabb (str repo "/desktop/stow-home")))))
@@ -410,8 +424,8 @@
           plan (when system? (system-plan! snap snap-modules eval-env))
           [system built-home] (both #(when system? (system-build! snap eval-env jobs-flag plan))
                                     #(when home? (home-build! snap snap-modules eval-env jobs-flag)))]
-      (when system? (system-activate! snap snap-modules eval-env jobs-flag plan system))
-      (when home? (home-activate! snap snap-modules eval-env jobs-flag built-home)))
+      (when system? (system-activate! plan system))
+      (when home? (home-activate! built-home)))
     (step "refresh" refresh!)
     ;; Nothing the person works in may go down (T292).
     (step "survive" #(when-not (survivors/report! running (survivors/await-problems running))
