@@ -140,6 +140,15 @@
         delay-ms (* 1000 (:notify-delay-seconds (merge default-policy policy)))]
     (if (and (seq pending) (>= (- now (apply min (map (comp :at val) pending))) delay-ms)) pending {})))
 
+(defn next-at
+  "When `due` on STATE under POLICY next returns items: the epoch ms the oldest
+  unnotified item has waited :notify-delay-seconds, which may be past (a finish
+  still waiting for its Worker's last message), or nil when nothing waits."
+  [state policy]
+  (let [pending (unnotified state policy)]
+    (when (seq pending)
+      (+ (apply min (map (comp :at val) pending)) (* 1000 (:notify-delay-seconds (merge default-policy policy)))))))
+
 (defn timer
   "The command that records item KEY, due since AT, as notified."
   [[kind id :as key] at]

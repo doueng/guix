@@ -18,6 +18,7 @@
             [varv.super.store :as store]
             [varv.super.workspace :as workspace]
             [varv.version :as version]
+            [varv.wake :as wake]
             [varv.workflow :as workflow]
             [bencode.core :as bencode]
             [cheshire.core :as json]
@@ -65,7 +66,10 @@
                            r (store/commit! db before principal command)]
                        (reset! state (:state r))
                        [before r]))]
-    (when-not (or (:repeat? r) (= (shown before) (shown (:state r)))) (notify-views! dir))
+    (when-not (:repeat? r)
+      ;; A new commit may owe a send, a cancel or a timer: the dispatcher looks now.
+      (some-> (:wake c) wake/poke!)
+      (when-not (= (shown before) (shown (:state r))) (notify-views! dir)))
     r))
 
 (defn- policy
@@ -505,50 +509,53 @@
   "The response for one request map on controller C."
   [c {:keys [token id command args]}]
   (try
-    (let [principal (or (principal-of @(:state c) token) (throw (ex-info "unauthorized" {:error :unauthorized})))
-          command (keyword command)
-          read (read-command c {:command command :args args})]
-      (if (not= ::unknown read)
-        {:ok read}
-        (let [cmd {:id (or id (new-id)) :command command :args (or args {}) :policy (policy c)}]
-          (case command
-            :register-router!
-            (let [t (new-token)
-                  r (run! c principal (assoc cmd :token-hash (sha256 t)))]
-              {:ok (cond-> (:result r) (not (:repeat? r)) (assoc :token t))})
-            :start-worker! {:ok (start-worker* c principal cmd)}
-            :resume! {:ok (resume* c principal cmd)}
-            :steer! {:ok (steer* c principal cmd)}
-            :cancel!
-            (let [r (run! c principal cmd)]
-              (reconcile! c)
-              (settle! c)
-              {:ok (:result r)})
-            :archive!
-            (let [r (run! c principal cmd)]
-              (doseq [w (vals (:workers @(:state c))) :when (and (= (:thread args) (:thread w)) (not (:owes w)))]
-                (try (retire-worker! c (:id w))
-                     (catch Exception e (binding [*out* *err*] (println "varv super: retiring" (:id w) "failed:" (ex-message e))))))
-              (settle! c)
-              (promote-all! c)
-              {:ok (:result r)})
-            :sweep!
-            (if (= :owner principal)
-              {:ok (sweep! c (:confirm args))}
-              {:error :forbidden :message "only the owner sweeps workspaces"})
-            (:ask! :approve!)
-            (let [st @(:state c)
-                  worker (if (= :ask! command)
-                           (or (when (vector? principal) (second principal)) (get-in st [:threads (:thread args) :worker]))
-                           (get-in st [:asks (:ask args) :worker]))
-                  sha (evidence-sha (or (:wf-root c) (workflow/state-root)) (get-in st [:workers worker :wf-run]))
-                  cmd (if (= :ask! command)
-                        (cond-> cmd (= :review (keyword (:kind args))) (assoc-in [:args :evidence-sha] sha))
-                        (assoc-in cmd [:args :current-sha] sha))]
-              {:ok (:result (run! c principal cmd))})
-            :finish-worker! {:ok (finish* c principal cmd)}
-            :vent! {:ok (vent! c principal (:text args))}
-            {:ok (:result (run! c principal cmd))}))))
+    (if (= :poke (keyword command))
+      ;; Unauthenticated: it only asks for a dispatcher pass, which reads what changed.
+      (do (some-> (:wake c) wake/poke!) {:ok true})
+      (let [principal (or (principal-of @(:state c) token) (throw (ex-info "unauthorized" {:error :unauthorized})))
+            command (keyword command)
+            read (read-command c {:command command :args args})]
+        (if (not= ::unknown read)
+          {:ok read}
+          (let [cmd {:id (or id (new-id)) :command command :args (or args {}) :policy (policy c)}]
+            (case command
+              :register-router!
+              (let [t (new-token)
+                    r (run! c principal (assoc cmd :token-hash (sha256 t)))]
+                {:ok (cond-> (:result r) (not (:repeat? r)) (assoc :token t))})
+              :start-worker! {:ok (start-worker* c principal cmd)}
+              :resume! {:ok (resume* c principal cmd)}
+              :steer! {:ok (steer* c principal cmd)}
+              :cancel!
+              (let [r (run! c principal cmd)]
+                (reconcile! c)
+                (settle! c)
+                {:ok (:result r)})
+              :archive!
+              (let [r (run! c principal cmd)]
+                (doseq [w (vals (:workers @(:state c))) :when (and (= (:thread args) (:thread w)) (not (:owes w)))]
+                  (try (retire-worker! c (:id w))
+                       (catch Exception e (binding [*out* *err*] (println "varv super: retiring" (:id w) "failed:" (ex-message e))))))
+                (settle! c)
+                (promote-all! c)
+                {:ok (:result r)})
+              :sweep!
+              (if (= :owner principal)
+                {:ok (sweep! c (:confirm args))}
+                {:error :forbidden :message "only the owner sweeps workspaces"})
+              (:ask! :approve!)
+              (let [st @(:state c)
+                    worker (if (= :ask! command)
+                             (or (when (vector? principal) (second principal)) (get-in st [:threads (:thread args) :worker]))
+                             (get-in st [:asks (:ask args) :worker]))
+                    sha (evidence-sha (or (:wf-root c) (workflow/state-root)) (get-in st [:workers worker :wf-run]))
+                    cmd (if (= :ask! command)
+                          (cond-> cmd (= :review (keyword (:kind args))) (assoc-in [:args :evidence-sha] sha))
+                          (assoc-in cmd [:args :current-sha] sha))]
+                {:ok (:result (run! c principal cmd))})
+              :finish-worker! {:ok (finish* c principal cmd)}
+              :vent! {:ok (vent! c principal (:text args))}
+              {:ok (:result (run! c principal cmd))})))))
     (catch clojure.lang.ExceptionInfo e
       {:error (or (:error (ex-data e)) :failed) :message (ex-message e) :data (dissoc (ex-data e) :error)})
     (catch Exception e
@@ -745,6 +752,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                         m (inbox/send! (conversation-root c x) text nil (cond-> {:message-id message-id} delivery (assoc :kind delivery)))]
                     ;; outbox-plan records the send under message-id; the file must be it.
                     (assert (= message-id (:id m)) (str "mailbox wrote " (:id m) ", not " message-id))
+                    (when-let [wake-host! (get-in c [:launch :wake-host!])] (wake-host!))
                     true)
     :mailbox/delete (do (inbox/ack! {:root (conversation-root c x)} y) true)
     (throw (ex-info (str "varv super: unknown effect " (pr-str kind)) {:error :unknown-effect :effect kind}))))
@@ -931,13 +939,84 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                           (do (Thread/sleep 30000) (recur))))))
       (.setDaemon true) (.start))))
 
+(def machine-idle-ms
+  "How often the machine is observed while no Worker holds a session: its
+  record only feeds varv super list, so an idle controller writes it rarely."
+  1800000)
+
+(defn- router-busy?
+  "Whether the Router's session is in a turn, per its agent.json."
+  [{:keys [state] :as c}]
+  (boolean (some->> (get-in @state [:router :router :conversation]) (conversation-root c) inbox/agent :busy)))
+
+(defn- cadence
+  "How soon controller C looks at what no event tells it of, in ms, or nil
+  when nothing needs looking at until a poke or the next deadline: often
+  while a Worker is cancelling; every SCAN-MS while a Worker holds a session
+  (its jobs' exit markers and usage limits), a sent message waits for its
+  reader, the Router is in a turn (its usage limit) or a Router restart waits
+  for it to be idle."
+  [{:keys [state dir scan-ms] :as c}]
+  (let [st @state
+        ws (vals (:workers st))]
+    (cond (some #(= :cancelling (:state %)) ws) (min scan-ms 1000)
+          (or (some sessions/holds-session? ws)
+              (some #(= :sent (:state %)) (vals (:outbox st)))
+              (and (:manage-router c) (fs/exists? (fs/path dir router-restart-file)))
+              (router-busy? c))
+          scan-ms)))
+
+(defn- pass!
+  "One dispatcher pass of C. EVERY is its cadence: the health pass runs every
+  health-ms, and while a Worker is cancelling; the machine is observed every
+  health-ms while anything is live, else every machine-idle-ms."
+  [{:keys [health-ms machine-ms] :as c} every]
+  (when (or (some (fn [w] (= :cancelling (:state w))) (vals (:workers @(:state c))))
+            (>= (- (System/currentTimeMillis) @(:last-health c)) health-ms))
+    (reset! (:last-health c) (System/currentTimeMillis))
+    (reconcile! c) (settle! c) (promote-all! c))
+  (when (>= (- (System/currentTimeMillis) @(:last-machine c)) (if every health-ms machine-ms))
+    (reset! (:last-machine c) (System/currentTimeMillis))
+    (try (observe-machine! c)
+         (catch Exception e (binding [*out* *err*] (println "varv super: observing sessions failed:" (ex-message e))))))
+  (observe-jobs! c) (observe-limits! c) (dispatch! c) (watch-ended! c)
+  (fire-timers! c)
+  (try (compact! c)
+       (catch Exception e (binding [*out* *err*] (println "varv super: compacting failed:" (ex-message e)))))
+  (try (restart-router-when-idle! c)
+       (catch Exception e (binding [*out* *err*] (println "varv super: restarting the Router failed:" (ex-message e))))))
+
+(defn next-wait-ms
+  "How long the dispatcher of C may sleep after a pass that found cadence
+  EVERY: until the nearest of its deadlines (the health pass, the machine
+  record, the daily compaction, the model's timers and the notifications
+  due) or EVERY, and at least a moment, so a deadline already past cannot
+  spin it. Commits and pokes wake it sooner."
+  [{:keys [state notifier now health-ms machine-ms scan-ms last-health last-machine last-compact] :as c} every]
+  (let [real (System/currentTimeMillis)
+        clock (now)
+        st @state
+        due (model/next-due st)
+        note (when notifier (notify/next-at st (policy c)))
+        waits (cond-> [(- (+ @last-health health-ms) real)
+                       (- (+ @last-machine (if every health-ms machine-ms)) real)
+                       (- (+ @last-compact compact-ms) real)]
+                every (conj every)
+                due (conj (- due clock))
+                ;; One past due waits on a Worker's last message: look again each scan.
+                note (conj (if (> note clock) (- note clock) scan-ms)))]
+    (max (min scan-ms 100) (apply min waits))))
+
 (defn start!
   "Open the store under DIR, listen on a loopback port written to <dir>/port,
-  and run the dispatcher every SCAN-MS. Returns the controller; `stop!` ends it.
+  and run the dispatcher: a pass after each commit or poke, at each deadline,
+  and every SCAN-MS while something it cannot hear of is live (`cadence`).
+  Returns the controller; `stop!` ends it.
   The controller is the store's only writer, so a second start on the same
   directory is refused while the holder of <dir>/lock answers; one that stays
   silent is stopped (`varv.super.lock/acquire!`, LOCK-OPTS)."
-  [{:keys [dir conversations scan-ms launch policy health-ms restart-grace-ms router-idle-ms wf-root manage-router web sessions reap-grace-ms notify now lock-opts] :or {scan-ms 500 health-ms 120000 now #(System/currentTimeMillis)}}]
+  [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms router-idle-ms wf-root manage-router web sessions reap-grace-ms notify now lock-opts]
+    :or {scan-ms 5000 health-ms 120000 machine-ms machine-idle-ms now #(System/currentTimeMillis)}}]
   (fs/create-dirs dir)
   (let [channel (lock/acquire! dir lock-opts)
         db (store/open (str (fs/path dir "super.db")))
@@ -946,10 +1025,12 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :launch (merge workspace/impl
                           {:wf-start! wf-start! :wf-close! wf-close! :open! open! :release! release!
                            :open-router! client/open-router!
-                           :host-up? (if (:open! launch) (constantly true) #(host/up?))}
+                           :host-up? (if (:open! launch) (constantly true) #(host/up?))
+                           :wake-host! (if (:open! launch) (constantly nil) #(host/poke!))}
                           launch)
            :policy policy
            :sessions (merge (if (:open! launch) stub-session-io session-io) sessions) :machine (atom nil) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms
+           :scan-ms scan-ms :health-ms health-ms :machine-ms machine-ms :wake (wake/waker)
            :boot-at (System/currentTimeMillis) :now now :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom (store/replay db)) :server server :lock channel :stopped (atom false) :dispatcher (atom nil)
            :in-flight (atom 0) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
@@ -970,28 +1051,17 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
       (.setDaemon true) (.start))
     (reset! (:dispatcher c)
      (doto (Thread. #(while (not @(:stopped c))
-                      (try
-                        (when (or (some (fn [w] (= :cancelling (:state w))) (vals (:workers @(:state c))))
-                                  (> (- (System/currentTimeMillis) @(:last-health c)) health-ms))
-                          (reconcile! c) (settle! c) (promote-all! c) (reset! (:last-health c) (System/currentTimeMillis)))
-                        (when (> (- (System/currentTimeMillis) @(:last-machine c)) health-ms)
-                          (reset! (:last-machine c) (System/currentTimeMillis))
-                          (try (observe-machine! c)
-                               (catch Exception e (binding [*out* *err*] (println "varv super: observing sessions failed:" (ex-message e))))))
-                        (observe-jobs! c) (observe-limits! c) (dispatch! c) (watch-ended! c)
-                        (fire-timers! c)
-                        (try (compact! c)
-                             (catch Exception e (binding [*out* *err*] (println "varv super: compacting failed:" (ex-message e)))))
-                        (try (restart-router-when-idle! c)
-                             (catch Exception e (binding [*out* *err*] (println "varv super: restarting the Router failed:" (ex-message e)))))
-                        (catch Exception e (binding [*out* *err*] (println "varv super dispatch:" (ex-message e)))))
-                      (Thread/sleep (long scan-ms))))
+                      (let [every (try (cadence c) (catch Exception _ scan-ms))]
+                        (try (pass! c every)
+                             (catch Exception e (binding [*out* *err*] (println "varv super dispatch:" (ex-message e)))))
+                        (wake/wait! (:wake c) (try (next-wait-ms c every) (catch Exception _ scan-ms))))))
       (.setDaemon true) (.start)))
     (when web (serve-web! c web))
     c))
 
-(defn stop! [{:keys [stopped server db dir lock dispatcher in-flight web notifier]}]
+(defn stop! [{:keys [stopped server db dir lock dispatcher in-flight web notifier wake]}]
   (reset! stopped true)
+  (wake/poke! wake)
   (some-> notifier notify/stop!)
   (some-> web deref :stop (apply [:timeout 5000]))
   (.close ^ServerSocket server)

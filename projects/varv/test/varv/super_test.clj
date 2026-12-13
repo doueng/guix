@@ -13,6 +13,7 @@
             [varv.super.notify :as notify]
             [varv.super.store :as store]
             [varv.super.workspace :as workspace]
+            [varv.tools]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]))
 
@@ -789,6 +790,46 @@
           (is (= :unauthorized (:error (call dir {:token token :command :threads}))))))
       (finally (super/stop! c)))))
 
+(deftest an-idle-controller-sleeps-until-a-commit-or-poke
+  (let [dir (str (fs/create-temp-dir {:prefix "varv-super-idle"}))
+        looks (atom 0)
+        ;; Each pass reads the clock for its timers, so its reads count the passes.
+        c (super/start! {:dir dir :conversations (str (fs/create-temp-dir {:prefix "varv-super-idle-conv"})) :scan-ms 10
+                         :now #(do (swap! looks inc) (System/currentTimeMillis))
+                         :launch (stub-launch dir (str (fs/create-temp-dir {:prefix "varv-super-idle-ws"})))})]
+    (try
+      (is (wait-for #(pos? @(:last-health c))) "the first pass is done")
+      (Thread/sleep 200)
+      (let [before @looks]
+        (Thread/sleep 500)
+        (is (= before @looks) "with nothing live it does not look every scan-ms")
+        (call dir {:command :thread! :args {:title "wake"}})
+        (is (wait-for #(> @looks before)) "a commit wakes it"))
+      (let [before @looks]
+        (is (= {:ok true} (call dir {:command :poke})) "a poke needs no token")
+        (is (wait-for #(> @looks before)) "and wakes it"))
+      (finally (super/stop! c)))))
+
+(deftest a-sleeping-controller-hears-of-a-job-exit-from-the-job
+  ;; scan-ms and health-ms longer than the test: only the job's poke can make it look.
+  (let [root (fs/create-temp-dir {:prefix "varv-super-poke"})
+        dir (str (fs/path root "controller"))
+        conversations (str (fs/path root "conversations"))
+        c (super/start! {:dir dir :conversations conversations :scan-ms 600000 :health-ms 600000
+                         :launch (stub-launch dir (str (fs/path root "workspaces")))})
+        jobs (str (fs/create-dirs (fs/path conversations "super-W1" "jobs")))]
+    (swap! controllers assoc dir c)
+    (try
+      (call dir {:command :thread! :args {:title "poke"}})
+      (run-worker dir "T1")
+      (is (= :working (get-in @(:state c) [:workers "W1" :state])) "a commit delivers the brief at once")
+      (with-redefs [client/super-dir (constantly dir)
+                    varv.tools/jobs-dir (constantly jobs)]
+        (varv.tools/job "exit 3"))
+      (is (wait-for #(some (fn [o] (re-find #"Job \S+ exited with status 3" (:text o))) (vals (:outbox @(:state c)))))
+          "the job's exit reaches its Worker without waiting for a scan")
+      (finally (super/stop! c) (swap! controllers dissoc dir)))))
+
 (deftest job-exits-wake-the-worker-once-after-controller-restart
   (let [root (fs/create-temp-dir {:prefix "super-job-recovery"})
         dir (str (fs/path root "controller"))
@@ -1177,6 +1218,8 @@
       (is (= 1 (count @opened)))
       (varv.inbox/announce! {:root root} true)
       (spit (str request) "{:by \"make refresh\"}")
+      ;; Its writer pokes the controller, which otherwise finds it at the next health pass.
+      (call dir {:command :poke})
       (Thread/sleep 300)
       (is (= 1 (count @opened)) "a Router in a turn is not restarted")
       (is (fs/exists? request) "and the request waits")
@@ -1193,6 +1236,8 @@
       (varv.inbox/stop! @session)
       (reset! session nil)
       (spit (str request) "{}")
+      ;; Nothing is live, so the controller sleeps: a writer pokes it, as a job's exit does.
+      (is (= {:ok true} (call dir {:command :poke})) "a poke needs no token")
       (is (wait-for #(not (fs/exists? request))) "with no Router running the request is dropped")
       (is (= 2 (count @opened)) "without opening one; ensure-router! starts it on the current code")
       (finally (some-> @session varv.inbox/stop!) (super/stop! c)))))
@@ -2102,7 +2147,7 @@
 (deftest advance-moves-nothing-it-cannot-judge
   (let [repo (jj-repo)
         ws (str (fs/create-temp-dir {:prefix "varv-super-adv"}) "/w")]
-    (jj-in repo "workspace" "add" "--name" "w" ws)
+    (jj-in repo "workspace" "add" "--name" "w" "-r" "@-" ws)
     (commit-file ws "x" "x\n" "x")
     (let [tip (jj-in ws "log" "--no-graph" "-r" "@-" "-T" "commit_id")
           before (jj-in repo "log" "--no-graph" "-r" "default@" "-T" "commit_id")]
@@ -2182,7 +2227,7 @@
 (deftest retire-is-idempotent-and-survives-a-forgotten-workspace-or-a-missing-repo
   (let [repo (jj-repo)
         ws (str (fs/path (fs/create-temp-dir) "T9-1"))]
-    (jj-in repo "workspace" "add" "--name" "T9-1" ws)
+    (jj-in repo "workspace" "add" "--name" "T9-1" "-r" "@-" ws)
     (is (nil? (workspace/retire! {:repo repo :workspace ws})))
     (is (= #{"default"} (workspaces repo)))
     (fs/create-dirs ws)
@@ -2200,7 +2245,7 @@
       (let [[w1 w2] (map #(:ok (start-worker dir % :repo repo)) ["T1" "T2"])
             stray (str (fs/path dir "workspaces" "T7-1"))]
         (assert (every? :workspace [w1 w2]) "both Workers started")
-        (jj-in repo "workspace" "add" "--name" "T7-1" stray)
+        (jj-in repo "workspace" "add" "--name" "T7-1" "-r" "@-" stray)
         (call dir {:command :finish-worker! :args {:worker "W2" :state-after :failed :reason "x"}})
         (is (= [{:workspace stray :worker nil :state nil :repo repo}]
                (:ok (call dir {:command :sweep! :args {}})))

@@ -113,7 +113,9 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                       in (io/reader (.getInputStream sock))
                       w (io/writer (.getOutputStream sock))]
             (let [{:keys [command args]} (edn/read-string (.readLine in))]
-              (spit (str out "/super.jsonl") (str (json/generate-string {:command command :args args}) "\n") :append true)
+              ;; A job's exit pokes the controller; that is no request of the session's.
+              (when-not (= :poke command)
+                (spit (str out "/super.jsonl") (str (json/generate-string {:command command :args args}) "\n") :append true))
               (.write w (pr-str (case command
                                   :ask! {:ok (str "a" (swap! asks inc))}
                                   (:thread :threads :projects) {:ok {}}

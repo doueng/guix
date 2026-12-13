@@ -200,8 +200,19 @@
       (some (fn [[[a _] [b _]]] (< (- b a) (:stagger-ms model/pause-timing))) (partition 2 1 (:resumes w1)))
       (conj [:resumes-not-staggered (:resumes w1)]))))
 
+(defn- next-due-problems
+  "Whether model/next-due, which the dispatcher sleeps until, disagrees with
+  model/due on W's state: due has commands at a time just when next-due is
+  at or before it, now and at next-due itself."
+  [w]
+  (let [st (:state w)
+        nd (model/next-due st)]
+    (for [t (cond-> [(:now w)] nd (conj nd (dec nd)))
+          :when (not= (boolean (seq (model/due st t))) (boolean (and nd (<= nd t))))]
+      [:next-due-disagrees t nd (model/due st t)])))
+
 (defn- world-problems [w]
-  (cond-> []
+  (cond-> (vec (next-due-problems w))
     (some (fn [[_ t]] (not (apply < -1 t))) (:transcript w)) (conj [:out-of-order (:transcript w)])))
 
 (defn run-actions

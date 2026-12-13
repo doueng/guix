@@ -443,6 +443,11 @@
     (apply command cmd opts)
     cmd))
 
+(defn- super-port-file
+  "Where the super controller this session belongs to says its port."
+  []
+  (str (fs/path ((requiring-resolve 'varv.super.client/super-dir)) "port")))
+
 (defn job
   "Start CMD with bash, detached from the REPL, in DIR (default the current directory). Returns the job id.
   SPLIT-ERR? keeps stderr in its own file. A heavy CMD, such as bb test, a guix build or a browser, waits for the
@@ -462,7 +467,9 @@
                                           "; cat /proc/sys/kernel/random/boot_id >" (pr-str (file ".boot"))
                                           "; bash " (pr-str (file (if (= run cmd) ".cmd" ".run"))) " >" (pr-str (file ".log")) " "
                                           (if split-err? (str "2>" (pr-str (file ".err"))) "2>&1")
-                                          " </dev/null; echo $? >" (pr-str (file ".exit")))}}
+                                          " </dev/null; echo $? >" (pr-str (file ".exit"))
+                                          ;; Tell the controller, which acts on the exit marker, that one is there.
+                                          "; { p=$(<" (pr-str (super-port-file)) ") && exec 3<>/dev/tcp/127.0.0.1/$p && echo '{:command :poke}' >&3 && read -r -t 5 _ <&3; } 2>/dev/null")}}
              "setsid" "-f" "bash" "-c" "eval \"$VARV_JOB\"")
     id))
 

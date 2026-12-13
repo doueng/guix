@@ -286,6 +286,20 @@
                                          first))]
           [{:id (str "resume-" subject "-" (:at p)) :command :pause-ended! :args {:subject subject :how :timer :at (:at p)}}]))))
 
+(defn next-due
+  "The earliest epoch ms after which `due` on STATE may return a command, or
+  nil when no timer is set: what the dispatcher sleeps until when nothing else
+  wakes it."
+  [state]
+  (let [deadline (for [w (vals (:workers state))
+                       :let [limit (deadlines (:state w))]
+                       :when (and limit (:state-at w) (not (overdue w)))]
+                   (+ (:state-at w) limit))
+        pause (for [[subject p] (pauses state)
+                    :when (or (= "router" subject) (= :working (get-in state [:workers subject :state])))]
+                (max (:resume-at p) (+ (or (:last-resume state) 0) (:stagger-ms pause-timing))))]
+    (when-let [ts (seq (concat deadline pause))] (apply min ts))))
+
 (defmethod decide* :timer-fired! [state {{:keys [kind subject since] :as args} :args}]
   (let [w (get-in state [:workers subject])
         moot? (if (= :notify kind) (= since (get-in state [:notified subject])) (not= kind (:state w)))]

@@ -11,7 +11,9 @@
             [varv.jj :as jj]
             [varv.machine :as machine]
             [varv.super.client :as super]
+            [varv.super.host :as host]
             [varv.version :as version]
+            [varv.wake :as wake]
             [varv.web-assets :as assets]
             [cheshire.core :as json]
             [clojure.java.io :as io]
@@ -205,7 +207,7 @@
                (= [-1 -40 -1] [(aget image 0) (aget image 1) (aget image 2)]))
       image)))
 
-(defn- send-message [root request]
+(defn- send-message [super-dir root request]
   (let [{:keys [text images]} (json/parse-string (slurp (:body request)) true)
         text (str/trim (str text))
         photos (mapv jpeg images)]
@@ -214,7 +216,10 @@
           (> (count text) max-text) (json-response 413 {:error "Message too long"})
           (> (count photos) max-images) (json-response 413 {:error "Too many images"})
           (some nil? photos) (json-response 400 {:error "Not a JPEG image"})
-          :else (json-response 202 (mail-view (inbox/send! root text photos))))))
+          :else (let [m (inbox/send! root text photos)]
+                  ;; A session the host runs takes it at once, not at the host's next look.
+                  (future (host/poke! super-dir))
+                  (json-response 202 (mail-view m))))))
 
 (defn- image [root file]
   (let [f (fs/file root "images" file)]
@@ -232,7 +237,7 @@
     (let [d (conversation/dir conversations id)]
       (when (conversation/saved? d) d))))
 
-(defn- api [conversations {:keys [uri request-method] :as request}]
+(defn- api [conversations super-dir {:keys [uri request-method] :as request}]
   (let [[_ id file] (re-matches #"/api/agents/([^/]+)/(?:messages|images/([^/]+))" uri)
         live (agents conversations)
         root (if (some #(= id (:id %)) live)
@@ -242,7 +247,7 @@
           (nil? root) (json-response 404 {:error "No such session"})
           file (if (= :get request-method) (image root file) (json-response 405 {:error "Method not allowed"}))
           (= :get request-method) (json-response 200 (page root (query request)))
-          (= :post request-method) (send-message root request)
+          (= :post request-method) (send-message super-dir root request)
           :else (json-response 405 {:error "Method not allowed"}))))
 
 (def ^:private doc-csp
@@ -320,6 +325,15 @@
 (defonce ^:private streams
   (atom {}))
 
+(defonce ^:private stream-opened
+  ;; One waker per thread serving streams, each poked when a page opens a
+  ;; stream, so they sleep while none is open; shared, one could miss it.
+  {:watch (wake/waker) :ping (wake/waker)})
+
+(def ^:private no-stream-ms
+  "How long a stream's thread sleeps at a time while no page streams."
+  3600000)
+
 (def ^:private ping-ms
   "How often the stream pings: often enough that the page, which hears the
   pings, takes a stream quiet for 40 s as dead (app.cljs quiet-ms)."
@@ -350,12 +364,15 @@
   "Tell the pages streaming the controller under SUPER-DIR, with an SSE
   `transcript` event, each time the Router under CONVERSATIONS writes or its
   turn starts or ends, so its view updates without polling. Only looks while
-  a page listens. Returns a function that stops it."
+  a page listens, and sleeps until one opens a stream. Returns a function that
+  stops it."
   [conversations super-dir]
   (let [running (atom true)]
     (doto (Thread. #(loop [last nil]
                       (when @running
-                        (Thread/sleep watch-ms)
+                        (if (seq (get @streams super-dir))
+                          (Thread/sleep watch-ms)
+                          (wake/wait! (:watch stream-opened) no-stream-ms))
                         (recur (if (seq (get @streams super-dir))
                                  (let [now (try (mark conversations router-id) (catch Exception _ last))]
                                    (when (and last (not= now last))
@@ -368,13 +385,15 @@
 (defn ping!
   "Ping the pages streaming the controller under SUPER-DIR every ping-ms, which
   keeps Tailscale's proxy from closing an idle stream and tells the page the
-  stream is alive. Returns a function that
+  stream is alive. Sleeps while no page streams. Returns a function that
   stops it."
   [super-dir]
   (let [running (atom true)]
     (doto (Thread. #(while @running
-                      (Thread/sleep ping-ms)
-                      (broadcast! super-dir "event: ping\ndata: 1\n\n")))
+                      (if (seq (get @streams super-dir))
+                        (do (Thread/sleep ping-ms)
+                            (broadcast! super-dir "event: ping\ndata: 1\n\n"))
+                        (wake/wait! (:ping stream-opened) no-stream-ms))))
       (.setDaemon true) (.start))
     #(reset! running false)))
 
@@ -385,6 +404,7 @@
   (server/as-channel request
                      {:on-open (fn [ch]
                                  (swap! streams update dir (fnil conj #{}) ch)
+                                 (run! wake/poke! (vals stream-opened))
                                  (server/send! ch {:status 200
                                                    :headers {"Content-Type" "text/event-stream"
                                                              "Cache-Control" "no-store"}
@@ -579,7 +599,7 @@
                 (= uri "/docs/view") (doc-page (doc-roots) request)
                 (str/starts-with? uri "/api/jj/") (jj-api repos request)
                 (str/starts-with? uri "/api/machine") (machine-api request)
-                (str/starts-with? uri "/api/") (api conversations request)
+                (str/starts-with? uri "/api/") (api conversations super-dir request)
                 :else (or (asset request) (json-response 404 {:error "Not found"}))))
          (catch Throwable e
            (binding [*out* *err*] (println "varv web:" uri (str e)))

@@ -37,9 +37,12 @@
                                                  :env {"VARV_MODEL" (str "script/" script) "VARV_INIT" init}}))))
       (is (eventually 60000 #(:sid (first (host/call! sd :list {})))) "the session started")
       (inbox/send! (conversation/dir conv) "look at the larch")
+      (host/poke! sd)
       (let [messages (fs/path (conversation/dir conv) "messages.jsonl")]
-        (is (eventually 60000 #(and (fs/exists? messages) (str/includes? (slurp (str messages)) "Took the mail.")))
-            "[mail] woke it and it answered")
+        ;; Sooner than the host's own look every mail-ms: the poke woke it.
+        (is (< 20000 host/mail-ms))
+        (is (eventually 20000 #(and (fs/exists? messages) (str/includes? (slurp (str messages)) "Took the mail.")))
+            "[mail] woke it at the poke and it answered")
         (is (eventually 10000 #(empty? (inbox/pending (conversation/dir conv)))) "it took the mail"))
       (testing "release marks it finished, so mail no longer wakes it"
         (is (= "T1 larch" (host/call! sd :release {:conversation conv :dir dir})))

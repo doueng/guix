@@ -38,7 +38,8 @@
       (jj-out repo "git" "init"))
     (when-not (fs/exists? path)
       (fs/create-dirs (fs/parent path))
-      (jj-out repo "workspace" "add" "--name" name path)
+      ;; On the parents of the person's working copy: jj 0.48 otherwise starts it on revsets.workspace-add.
+      (jj-out repo "workspace" "add" "--name" name "-r" "@-" path)
       (jj-out path "describe" "-m" (wip worker)))
     path))
 

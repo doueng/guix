@@ -2,7 +2,9 @@
   "The session host (T258): it runs each
   Router and Worker session as `varv acp --id CONVERSATION` in its own process
   group, speaks ACP to it over stdio, and wakes an idle session with the
-  prompt [mail] when its mailbox holds a message, checking every second. It
+  prompt [mail] when its mailbox holds a message: at once when the controller
+  or the website pokes it (:wake) after writing mail, when a session opens or
+  ends a turn, and every mail-ms besides, for mail no one announced. It
   lives apart from the controller, which restarts when varv's code changes, so
   sessions outlive those restarts.
 
@@ -17,6 +19,7 @@
             [varv.inbox :as inbox]
             [varv.super.client :as client]
             [varv.sysenv :as sysenv]
+            [varv.wake :as wake]
             [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -28,7 +31,13 @@
   keeps ended Workers' buffers."
   10)
 
-(def mail-ms 1000)
+(def mail-ms
+  "How often the host looks for mail no poke announced."
+  30000)
+
+(defonce ^:private mail-wake
+  ;; Poked when mail may wait for a session that can take it.
+  (wake/waker))
 
 (defn host-file
   "Where a running host leaves {:port :pid}."
@@ -133,7 +142,8 @@
     (future
       (when (request! s "initialize" {:protocolVersion 1} :ms 60000)
         (when-let [sid (:sessionId (request! s "session/new" {:cwd (str dir) :mcpServers []} :ms 120000))]
-          (swap! sessions (fn [m] (if (= proc (get-in m [conversation :proc])) (assoc-in m [conversation :sid] sid) m))))))
+          (swap! sessions (fn [m] (if (= proc (get-in m [conversation :proc])) (assoc-in m [conversation :sid] sid) m)))
+          (wake/poke! mail-wake))))
     title))
 
 (defn release!
@@ -185,13 +195,15 @@
              (when error
                (binding [*out* *err*]
                  (println "varv host:" conversation "turn failed:" (if (map? error) (:message error) error)))))
-           (finally (reset! busy false))))))
+           ;; Mail that came during the turn waits for this one to end.
+           (finally (reset! busy false) (wake/poke! mail-wake))))))
 
 ;;; The socket.
 
 (defn handle [{:keys [op args]}]
   (case op
     :alive {:ok true}
+    :wake (do (wake/poke! mail-wake) {:ok true})
     :open {:ok (open! args)}
     :release {:ok (release! args)}
     :end {:ok (end! args)}
@@ -222,7 +234,7 @@
     (spit (str f) (pr-str entry))
     (doto (Thread. #(while @running
                       (try (wake!) (catch Exception e (binding [*out* *err*] (println "varv host: wake:" (ex-message e)))))
-                      (Thread/sleep mail-ms)))
+                      (wake/wait! mail-wake mail-ms)))
       (.setDaemon true) (.start))
     (doto (Thread. #(while @running
                       (try (let [sock (.accept server)] (future (serve-client sock)))
@@ -230,6 +242,7 @@
       (.setDaemon true) (.start))
     (fn []
       (reset! running false)
+      (wake/poke! mail-wake)
       (.close server)
       ;; A newer host may have taken the file over; leave its entry.
       (when (= entry (try (edn/read-string (slurp (str f))) (catch Exception _ nil)))
@@ -260,6 +273,12 @@
        (.flush out)
        (let [{:keys [ok error message] :as r} (edn/read-string (.readLine in))]
          (if (contains? r :ok) ok (throw (ex-info (str "varv host: " (name error) (when message (str ": " message))) {:error error}))))))))
+
+(defn poke!
+  "Tell the host of SUPER-DIR that mail was written, so it wakes the session
+  now. Quiet when no host answers: it looks again every mail-ms anyway."
+  ([] (poke! (client/super-dir)))
+  ([super-dir] (try (call! super-dir :wake {}) (catch Exception _ nil)) nil))
 
 (defn up?
   "Whether a host answers."
