@@ -13,6 +13,7 @@
             [varv.runs :as runs]
             [varv.transcript :as transcript]
             [varv.usage :as usage]
+            [varv.wake :as wake]
             [cheshire.core :as json]
             [clojure.string :as str]))
 
@@ -248,15 +249,19 @@
   "For a front end that has no mailbox poller of its own, such as ACP: watch
   S's mailbox and act on each cancellation as it arrives. Returns a function
   that stops the watch."
-  [s & {:keys [scan-ms] :or {scan-ms 200}}]
-  (let [stopped (atom false)]
-    (doto (Thread. #(while (not @stopped)
-                      (try (doseq [m (inbox/pending (mail-root s))]
-                             (receive-control! s m))
-                           (catch Exception e (binding [*out* *err*] (println "varv controls:" (ex-message e)))))
-                      (Thread/sleep (long scan-ms))))
+  [s & {:keys [scan-ms] :or {scan-ms 10000}}]
+  ;; The sender's SIGUSR2 pokes the waker (inbox/mail-waker, T467); SCAN-MS
+  ;; is only the fallback for a lost signal.
+  (let [stopped (atom false)
+        w (inbox/mail-waker)]
+    (doto (Thread. #(do (while (not @stopped)
+                          (try (doseq [m (inbox/pending (mail-root s))]
+                                 (receive-control! s m))
+                               (catch Exception e (binding [*out* *err*] (println "varv controls:" (ex-message e)))))
+                          (wake/wait! w scan-ms))
+                        (inbox/drop-waker! w)))
       (.setDaemon true) (.start))
-    #(reset! stopped true)))
+    #(do (reset! stopped true) (wake/poke! w))))
 
 (defn mailbox-handler
   "The mailbox poller's DELIVER for a terminal session S. A cancellation acts at

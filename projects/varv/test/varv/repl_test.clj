@@ -65,7 +65,8 @@
         pid (some-> out str/trim parse-long)]
     (try
       (is pid err)
-      (is (gone-within? 5000 [pid]) "the orphaned REPL went on running")
+      ;; T467: its lifeline closes with the parent, so it goes at once, not on a poll.
+      (is (gone-within? 2000 [pid]) "the orphaned REPL went on running")
       (finally (when (and pid (alive? pid)) (p/shell {:continue true} "kill" "-9" (str pid)))
                (fs/delete-tree dir)))))
 

@@ -712,6 +712,20 @@
       (is (:cancelled @(:s h)))
       (finally (stop-watch) (stop! h)))))
 
+(deftest a-cancel-wakes-the-watch-without-polling
+  ;; T467: the sender's signal wakes the watch; its scan is only a fallback.
+  (let [h (harness "" ["done"])
+        _ (varv.inbox/announce! {:root (:dir h)} false)
+        stop-watch (session/watch-controls! (:s h) :scan-ms 60000)]
+    (try
+      (Thread/sleep 100)
+      (let [t0 (System/currentTimeMillis)]
+        (varv.inbox/send! (:dir h) "[Cancelled] stop" nil {:kind :cancel :message-id "0000000010-o10"})
+        (loop [n 0] (when (and (< n 300) (not (:cancelled @(:s h)))) (Thread/sleep 10) (recur (inc n))))
+        (is (:cancelled @(:s h)))
+        (is (< (- (System/currentTimeMillis) t0) 1000) "at once, not on the minute's scan"))
+      (finally (stop-watch) (stop! h)))))
+
 (deftest a-session-restarted-before-its-ack-reads-the-mail-once
   (let [h (harness "" ["done"])
         mail! #(varv.inbox/send! (:dir h) "[Reply] Keep the alias?: No" nil {:message-id "0000000007-o7"})]

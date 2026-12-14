@@ -12,12 +12,21 @@
 
 (def ^:private bootstrap
   "Serve nREPL until the varv process that started this REPL dies, then kill what the REPL started and exit, so a
-  crashed, killed or timed-out parent, such as a test run, leaves no orphan behind."
+  crashed, killed or timed-out parent, such as a test run, leaves no orphan behind. The parent holds a connection to
+  the lifeline the REPL opens to it, and the kernel closes that when the parent dies, even by SIGKILL: the read below
+  ends then, so nothing polls the parent (T467). Every 30 s it looks anyway, in case the lifeline failed."
   "(require '[babashka.nrepl.server :as srv])
 (def parent (.get (.parent (java.lang.ProcessHandle/current))))
+(def life (some-> (System/getenv \"VARV_LIFELINE_PORT\") parse-long
+                  (#(try (doto (java.net.Socket. \"127.0.0.1\" (int %)) (.setSoTimeout 30000)) (catch Exception _ nil)))))
 (spit (System/getenv \"VARV_PORT_FILE\")
       (.getLocalPort (:socket (srv/start-server! {:host \"127.0.0.1\" :port 0 :quiet true}))))
-(while (.isAlive parent) (Thread/sleep 500))
+(loop [life life]
+  (let [r (if life
+            (try (.read (.getInputStream life)) (catch java.net.SocketTimeoutException _ :timeout) (catch java.io.IOException _ :broken))
+            (do (Thread/sleep 30000) :timeout))]
+    (cond (= r -1) nil
+          (.isAlive parent) (recur (when-not (= r :broken) life)))))
 (run! #(.destroyForcibly %) (iterator-seq (.iterator (.descendants (java.lang.ProcessHandle/current)))))
 (System/exit 0)")
 
@@ -118,9 +127,11 @@
     (.start)))
 
 (defn repl-env
-  "The REPL's environment: BASE with ENV and the port file."
-  [base env port-file]
-  (merge base env {"VARV_PORT_FILE" port-file}))
+  "The REPL's environment: BASE with ENV, the port file and, given LIFE-PORT, the lifeline's port."
+  ([base env port-file] (repl-env base env port-file nil))
+  ([base env port-file life-port]
+   (cond-> (merge base env {"VARV_PORT_FILE" port-file})
+     life-port (assoc "VARV_LIFELINE_PORT" (str life-port)))))
 
 (defn start!
   "Start a REPL process in CWD that logs to DIR/repl.log, its heap capped at HEAP
@@ -131,15 +142,21 @@
         log (fs/file (conversation/file dir :repl-log))
         _ (fs/delete-if-exists port-file)
         config (System/getProperty "babashka.config")
+        ;; The REPL connects to it before it writes its port: the lifeline (see bootstrap).
+        lifeline (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))
         ;; Nothing writes the REPL's stdin, and an open pipe there would hang any child that reads it.
-        proc (apply p/process {:dir cwd :env (repl-env (sysenv/getenv) env port-file)
+        proc (apply p/process {:dir cwd :env (repl-env (sysenv/getenv) env port-file (.getLocalPort lifeline))
                                :in (fs/file "/dev/null")
                                :out :append :out-file log}
                     (concat ["bb"] (when heap [(str "-Xmx" heap)]) (when config ["--config" config]) ["-e" bootstrap]))
         _ (log-stderr! proc log)
-        port (wait-for-port port-file proc)
+        port (try (wait-for-port port-file proc) (catch Exception e (.close lifeline) (throw e)))
         sock (doto (java.net.Socket. "127.0.0.1" (int port)) (.setTcpNoDelay true) ack-quickly!)
-        conn {:proc proc :port port :sock sock
+        ;; Held, never written: the REPL exits when it closes, as this process dies.
+        life (try (.setSoTimeout lifeline 1000) (.accept lifeline)
+                  (catch Exception _ nil)
+                  (finally (.close lifeline)))
+        conn {:proc proc :port port :sock sock :life life
               :in (java.io.PushbackInputStream. (.getInputStream sock))
               :out (.getOutputStream sock)
               :queues (atom {}) :closed (atom false)}]
@@ -155,9 +172,10 @@
     (run! #(.destroyForcibly ^java.lang.ProcessHandle %) tree)
     proc))
 
-(defn kill! [{:keys [proc sock]}]
+(defn kill! [{:keys [proc sock life]}]
   (kill-tree! proc)
   (.close ^java.net.Socket sock)
+  (some-> ^java.net.Socket life .close)
   (deref proc 5000 nil))
 
 (defn- collect [{:keys [messages] :as r}]

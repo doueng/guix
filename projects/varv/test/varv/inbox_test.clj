@@ -26,6 +26,19 @@
         (inbox/ack! p id)
         (is (empty? (inbox/pending root)))))))
 
+(deftest mail-wakes-a-poller-that-scans-only-once-a-minute
+  ;; T467: nothing polls the mailbox; send! signals the live session.
+  (let [root (str (fs/create-temp-dir {:prefix "varv-inbox"}))
+        delivered (atom [])
+        p (inbox/start! {:root root :project "/p" :scan-ms 60000 :deliver #(swap! delivered conj %)})]
+    (try
+      (Thread/sleep 100)
+      (let [t0 (System/currentTimeMillis)]
+        (inbox/send! root "now")
+        (is (wait-for #(= ["now"] (map :text @delivered))))
+        (is (< (- (System/currentTimeMillis) t0) 1000) "delivered at once, not on the minute's scan"))
+      (finally (inbox/stop! p)))))
+
 (deftest messages-arrive-oldest-first
   (let [root (str (fs/create-temp-dir {:prefix "varv-inbox"}))]
     (inbox/send! root "one")
@@ -44,7 +57,7 @@
 (deftest a-poller-announces-its-session-until-it-stops
   (with-poller
     (fn [root p _]
-      (is (= {:project "/work/site" :busy false} (dissoc (inbox/agent root) :pid :start)))
+      (is (= {:project "/work/site" :busy false :wake "usr2"} (dissoc (inbox/agent root) :pid :start)))
       (inbox/announce! p true)
       (is (true? (:busy (inbox/agent root))))
       (inbox/stop! p)

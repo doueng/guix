@@ -9,12 +9,39 @@
   :message-id) can send again after a crash without leaving two, and a session
   skips a message its transcript already holds, so such mail is read once."
   (:require [babashka.fs :as fs]
+            [babashka.process :as p]
             [varv.conversation :as conversation]
+            [varv.wake :as wake]
             [varv.super.process :as process]
             [cheshire.core :as json]
             [clojure.string :as str]))
 
-(def ^:private scan-ms 500)
+;; Mail wakes the session instead of the session polling for it (T467):
+;; send! signals SIGUSR2 to a session that says in agent.json it listens
+;; (:wake "usr2"), and each of its scanners waits on its own waker, which the
+;; signal pokes. A session without the handler would die of the signal, so a
+;; sender signals only one that asks. The scan's slow fallback covers a lost
+;; signal and a sender from before this change.
+(def ^:private scan-ms 10000)
+
+(defonce ^:private wakers (atom #{}))
+
+(defonce ^:private listening
+  (delay (try (sun.misc.Signal/handle (sun.misc.Signal. "USR2")
+                                      (reify sun.misc.SignalHandler
+                                        (handle [_ _] (run! wake/poke! @wakers))))
+              true
+              (catch Throwable _ false))))
+
+(defn mail-waker
+  "A waker that new mail for this process's sessions pokes: wait! on it
+  instead of sleeping between mailbox scans. Pass it to drop-waker! when
+  done."
+  []
+  @listening
+  (let [w (wake/waker)] (swap! wakers conj w) w))
+
+(defn drop-waker! [w] (swap! wakers disj w))
 
 (defn- mailbox [root] (conversation/file root :mailbox))
 
@@ -49,6 +76,8 @@
                           (str path)))
                       images))))
 
+(declare nudge!)
+
 (defn send!
   "Leave TEXT and the JPEG byte arrays IMAGES for the session of conversation
   ROOT. Returns the message."
@@ -63,6 +92,7 @@
          tmp (fs/create-temp-file {:dir dir :prefix "."})]
      (spit (str tmp) (json/generate-string message))
      (fs/move tmp (fs/path dir (str id ".json")) {:atomic-move true :replace-existing true})
+     (nudge! root)
      message)))
 
 (defn pending
@@ -84,6 +114,7 @@
     (spit (str tmp) (json/generate-string (cond-> {:pid (.pid (java.lang.ProcessHandle/current))
                                                    :start (:start (process/identity-of (.pid (java.lang.ProcessHandle/current))))
                                                    :project (:project p) :busy busy}
+                                            @listening (assoc :wake "usr2")
                                             (:prompted-at p) (assoc :prompted-at (:prompted-at p))
                                             (:limit p) (assoc :limit (:limit p)))))
     (fs/move tmp (agent-file root) {:atomic-move true :replace-existing true})))
@@ -98,6 +129,15 @@
                   (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))
           a)))))
 
+(defn- nudge!
+  "Tell conversation ROOT's live session that mail came, when it listens:
+  SIGUSR2 to the pid agent.json names, its start time checked first."
+  [root]
+  (when-let [{:keys [pid wake]} (try (agent root) (catch Exception _ nil))]
+    (when (= "usr2" wake)
+      (try (p/shell {:out :string :err :string :continue true} "kill" "-USR2" (str pid))
+           (catch Exception _ nil)))))
+
 (defn- scan [{:keys [root seen deliver]}]
   (doseq [{:keys [id] :as message} (pending root)
           :when (not (contains? @seen id))]
@@ -108,14 +148,16 @@
   "Announce conversation ROOT's session and scan its mailbox on a daemon thread,
   calling DELIVER with {:id :text} for each new message. Returns the poller."
   [{:keys [root scan-ms] :or {scan-ms scan-ms} :as options}]
-  (let [p (assoc options :scan-ms scan-ms :seen (atom #{}) :stopped (atom false))]
+  (let [w (mail-waker)
+        p (assoc options :scan-ms scan-ms :seen (atom #{}) :stopped (atom false) :waker w)]
     (fs/create-dirs root)
     (announce! p false)
-    (doto (Thread. #(while (not @(:stopped p))
-                      (try (scan p)
-                           (catch Exception e
-                             (binding [*out* *err*] (println "varv inbox:" (ex-message e)))))
-                      (Thread/sleep (long scan-ms))))
+    (doto (Thread. #(do (while (not @(:stopped p))
+                          (try (scan p)
+                               (catch Exception e
+                                 (binding [*out* *err*] (println "varv inbox:" (ex-message e)))))
+                          (wake/wait! w scan-ms))
+                        (drop-waker! w)))
       (.setDaemon true) (.start))
     p))
 
@@ -124,8 +166,9 @@
   [root]
   (fs/delete-if-exists (agent-file root)))
 
-(defn stop! [{:keys [root stopped]}]
+(defn stop! [{:keys [root stopped waker]}]
   (reset! stopped true)
+  (some-> waker wake/poke!)
   (withdraw! root))
 
 (defn- message-file [root id] (fs/path (mailbox root) (str (fs/file-name id) ".json")))
