@@ -141,6 +141,40 @@
       (str "builder prebuild: ok, " short " built " (ago finished)
            (when (and checked (not= checked finished)) (str ", nightly checked " (ago checked)))))))
 
+(def builder-disk-path "guix-builder:/")
+
+(def builder-disk
+  "guix-builder's headroom (T491): its builds run in /tmp on the 75 GB root,
+  and a rust sysroot or a kernel needs about 25 GB of build tree, so warn
+  below 30 GB and go critical below 20 GB."
+  {:low-gb 30 :critical-gb 20
+   :hint "guix gc --free-space=40G cannot free it: CI roots and their build inputs hold the store. ssh root@ the builder and compare du -sh /var/cache/guix/publish with guix gc --list-live."})
+
+(def min-build-gb
+  "A prebuild refuses to start with less than this free in the daemon's /tmp."
+  25)
+
+(defn disk-full-error
+  "The error a prebuild stops with when FREE bytes is below min-build-gb, or nil."
+  [free]
+  (when (< free (* min-build-gb 1000000000))
+    (format "builder disk full: %.1f GB free in /tmp, a prebuild needs %d GB (guix gc --free-space=40G could not free more; see mcron.log)"
+            (/ free 1e9) min-build-gb)))
+
+(defn parse-df
+  "df -B1 --output=avail,size's output as {:free :total} in bytes, or nil."
+  [text]
+  (when-let [[_ avail size] (re-find #"(?m)^\s*(\d+)\s+(\d+)\s*$" (str text))]
+    {:free (parse-long avail) :total (parse-long size)}))
+
+(defn remote-disk
+  "The builder's root filesystem as {:path :free :total}, or nil unreachable."
+  []
+  (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
+                                  (builder/ssh builder/deploy-key "root" "df" "-B1" "--output=avail,size" "/"))]
+    (when (zero? exit)
+      (some-> (parse-df out) (assoc :path builder-disk-path)))))
+
 (defn remote-status []
   (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
                                   (ssh-prebuild "prebuild" "status"))]
@@ -203,7 +237,16 @@
                                 (do (fs/create-dirs (fs/parent since-file)) (spit since-file (str now)) (str now))))
         _ (when-not unreachable (fs/delete-if-exists since-file))
         tip (when-not unreachable (line-tip))
-        {:keys [line notify? advance?]} (plan status now {:unreachable-since unreachable-since :tip tip})]
+        {:keys [line notify? advance?]} (plan status now {:unreachable-since unreachable-since :tip tip})
+        disk (when-not unreachable (remote-disk))]
+    (when disk
+      (require 'obs.alert)
+      (let [alerts ((resolve 'obs.alert/disk-alerts) disk builder-disk)]
+        (doseq [{:keys [key title text interval-ms urgency]} alerts]
+          (println (str "builder disk: " title))
+          (when notify-flag ((resolve 'obs.alert/notify!) key title text interval-ms {:urgency urgency})))
+        (when (and notify-flag (empty? alerts))
+          ((resolve 'obs.alert/resolve!) #(and (vector? %) (= [:disk builder-disk-path] (take 2 %)))))))
     (when advance?
       (try (push! "@-" true)
            (println "builder prebuild: pushed" (subs tip 0 12) "for the next nightly, instead of" (some-> (:rev status) (subs 0 12)))
@@ -305,16 +348,22 @@
 
 (defn read-status [] (if (fs/exists? status-file) (edn/read-string (slurp status-file)) {}))
 
+(declare rev-status)
+
 ;; By the links' own times: the store items they point at all date from 1970.
 (defn prune-roots
-  ([] (prune-roots (str state "/roots")))
-  ([dir]
+  "Keep the roots of the newest keep-revisions revisions in DIR and of the
+  newest one OK? holds for, the build a switch downloads, and delete the rest."
+  ([] (prune-roots (str state "/roots") #(:ok? (rev-status %))))
+  ([dir] (prune-roots dir (constantly false)))
+  ([dir ok?]
    (let [revs (->> (fs/list-dir dir)
                    (sort-by #(fs/last-modified-time % {:nofollow-links true}))
                    reverse
-                   (map #(second (re-find #"-([0-9a-f]{40})$" (str (fs/file-name %)))))
-                   distinct)]
-     (doseq [old (drop keep-revisions revs)
+                   (keep #(second (re-find #"-([0-9a-f]{40})$" (str (fs/file-name %)))))
+                   distinct)
+         kept (set (concat (take keep-revisions revs) (take 1 (filter ok? revs))))]
+     (doseq [old (remove kept revs)
              root (fs/glob dir (str "*-" old))]
        (fs/delete root)))))
 
@@ -361,6 +410,13 @@
         ;; A rerun of the same commit (after a failure or a dropped ssh)
         ;; finds its old roots, and guix refuses -r onto an existing link.
         (doseq [old (fs/glob (str state "/roots") (str "*-" rev))] (fs/delete old))
+        ;; Before the build too, so a run of failures frees their roots, and
+        ;; before the disk check, which then sees what gc can reach (T491).
+        (prune-roots)
+        (sh! log (str bin "/guix") "gc" "--free-space=40G")
+        (when-let [err (disk-full-error (.getUsableSpace (java.io.File. "/tmp")))]
+          (spit log (str err "\n") :append true)
+          (throw (ex-info err {:cmd ["disk check"] :error-line err})))
         ;; The pinned sibling commits are checkout-NAME refs of guix.git,
         ;; where assets.scm's loader finds them.
         (let [c-env {"CHECKOUTS_GIT" (str state "/guix.git")}]
@@ -369,12 +425,17 @@
                                       (str "(url \"file://" state "/guix.git\")")))
           (apply sh! log c-env (concat tm ["describe"]))
           (apply sh! log c-env (concat tm ["system" "build" "-L" "modules" "desktop/system.scm" "-r" (root "system")]))
+          ;; system build leaves out the bootloader, so a switch compiled m1n1's
+          ;; rust sysroot itself (T491); its absence from older commits is no error.
+          (when (fs/exists? (str work "/desktop/bootloader.scm"))
+            (apply sh! log c-env (concat tm ["build" "-L" "modules" "-f" "desktop/bootloader.scm" "-r" (root "bootloader")])))
           ;; guix home build has no --root; guix build lowers the home environment the same way.
           (apply sh! log c-env (concat tm ["build" "-L" "modules" "-f" "desktop/home.scm" "-r" (root "home")]))
           (doseq [m (manifests work)]
             (apply sh! log c-env (concat tm ["shell" "-m" (str m) "-r" (root (manifest-root m)) "--" "true"]))))
         (let [items (apply out (str bin "/guix") "gc" "-R" (root "system") (root "home")
-                           (map (comp root manifest-root) (manifests work)))]
+                           (concat (filter fs/exists? [(root "bootloader")])
+                                   (map (comp root manifest-root) (manifests work))))]
           (spit (str state "/items") items)
           (doseq [item (str/split-lines items)]
             (p/shell {:continue true :out :string :err :string}

@@ -77,6 +77,30 @@
            (set (map (comp str fs/file-name) (fs/list-dir (fs/path dir "roots"))))))
     (fs/delete-tree dir)))
 
+(deftest prune-roots-keeps-the-newest-good-build
+  (let [dir (fs/create-temp-dir)
+        target (fs/create-file (fs/path dir "item"))
+        revs (for [i (range 5)] (apply str (repeat 40 (char (+ (int \a) i)))))]
+    (doseq [[i rev] (map-indexed vector revs)]
+      (let [link (fs/create-sym-link (fs/path dir (str "system-" rev)) target)]
+        (java.nio.file.Files/setAttribute link "basic:lastModifiedTime"
+                                          (java.nio.file.attribute.FileTime/fromMillis (* (inc i) 100000))
+                                          (into-array java.nio.file.LinkOption [java.nio.file.LinkOption/NOFOLLOW_LINKS]))))
+    (fs/delete target)
+    (bp/prune-roots (str dir) #{(nth revs 0) (nth revs 1)})
+    (is (= (set (map #(str "system-" %) [(nth revs 1) (nth revs 2) (nth revs 3) (nth revs 4)]))
+           (set (map (comp str fs/file-name) (fs/list-dir dir))))
+        "three failed runs keep the newest good one, not the older good one")
+    (fs/delete-tree dir)))
+
+(deftest a-prebuild-stops-early-on-a-full-disk
+  (is (nil? (bp/disk-full-error 40e9)))
+  (is (= "builder disk full: 7.6 GB free in /tmp, a prebuild needs 25 GB (guix gc --free-space=40G could not free more; see mcron.log)"
+         (bp/disk-full-error 7.6e9)))
+  (is (= {:free 8160000000 :total 79000000000}
+         (bp/parse-df "      Avail         1B-blocks\n 8160000000 79000000000\n")))
+  (is (nil? (bp/parse-df "df: /: No such file"))))
+
 (deftest ci-tells-failures-and-recoveries-once
   (let [failed {:state :failed :error "guix home build" :log "/l"}]
     (is (nil? (bp/ci-transition rev {:state :running} nil)) "a running build tells nothing")

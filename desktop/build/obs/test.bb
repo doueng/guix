@@ -256,6 +256,12 @@
            (= [:disk "/" :low] (:key pct)) "16 GB of 108 is under 15%"
            (= [:disk "/" :critical] (:key crit)) (= :critical (:urgency crit))
            (= [:disk "/" :critical] (:key (first (d 20 1000)))) "20 GB of 1 TB is 2%"))]
+   ["disk headroom with the builder's limits: by GB alone, warn below 30, critical below 20 (T491)"
+    (let [gb 1000000000
+          limits {:low-gb 30 :critical-gb 20 :hint "h"}
+          d (fn [free] (alert/disk-alerts {:path "guix-builder:/" :free (* free gb) :total (* 79 gb)} limits))]
+      (and (empty? (d 40)) (= [:disk "guix-builder:/" :low] (:key (first (d 25))))
+           (= :critical (:urgency (first (d 8)))) (str/ends-with? (:text (first (d 8))) "free. h")))]
    ["an alert goes out at most once per interval per key, and is logged"
     (binding [span/*dir* (str tmp "/alerts")]
       (let [sent (atom [])

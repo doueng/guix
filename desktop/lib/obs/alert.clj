@@ -122,22 +122,29 @@
   (let [f (java.io.File. ^String path)]
     {:path path :free (.getUsableSpace f) :total (.getTotalSpace f)}))
 
+(def laptop-disk
+  "The laptop's thresholds (T458). Its scheduled guix gc keeps 25 GB free, so
+  an alert means it could not: old generations or caches hold the space."
+  {:low-gb 15 :low-pct 15 :critical-gb 5 :critical-pct 5
+   :hint "disk-prune -n lists the caches it would free; make gc DRY=1 the old generations."})
+
 (defn disk-alerts
   "An alert when the filesystem in USAGE ({:path :free :total}) runs low: below
-  15 GB or 15% free a normal one every 6 hours, below 5 GB or 5% a critical one
-  every hour (T458). The scheduled guix gc keeps 25 GB free, so this firing
-  means it could not: old generations or caches hold the space."
-  [{:keys [path free total]}]
-  (when (and free total (pos? total))
-    (let [pct (/ (* 100.0 free) total)
-          critical? (or (< free (* 5 gb)) (< pct 5))]
-      (when (or critical? (< free (* 15 gb)) (< pct 15))
-        [{:key [:disk path (if critical? :critical :low)]
-          :interval-ms (* (if critical? 60 360) minute)
-          :urgency (if critical? :critical :normal)
-          :title (format "%s is %s: %.1f GB free" path (if critical? "almost full" "low on space") (/ free 1.0 gb))
-          :text (format "%.0f%% of %.0f GB free. disk-prune -n lists the caches it would free; make gc DRY=1 the old generations."
-                        pct (/ total 1.0 gb))}]))))
+  :low-gb or :low-pct free (LIMITS, laptop-disk by default) a normal one every
+  6 hours, below :critical-gb or :critical-pct a critical one every hour. A
+  missing percentage limit is not checked."
+  ([usage] (disk-alerts usage laptop-disk))
+  ([{:keys [path free total]} {:keys [low-gb low-pct critical-gb critical-pct hint]}]
+   (when (and free total (pos? total))
+     (let [pct (/ (* 100.0 free) total)
+           below? (fn [limit-gb limit-pct] (or (< free (* limit-gb gb)) (and limit-pct (< pct limit-pct))))
+           critical? (below? critical-gb critical-pct)]
+       (when (or critical? (below? low-gb low-pct))
+         [{:key [:disk path (if critical? :critical :low)]
+           :interval-ms (* (if critical? 60 360) minute)
+           :urgency (if critical? :critical :normal)
+           :title (format "%s is %s: %.1f GB free" path (if critical? "almost full" "low on space") (/ free 1.0 gb))
+           :text (format "%.0f%% of %.0f GB free. %s" pct (/ total 1.0 gb) hint)}])))))
 
 (defn local-ms [ts]
   (.toEpochMilli (.toInstant (.atZone (java.time.LocalDateTime/parse ts (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss"))
