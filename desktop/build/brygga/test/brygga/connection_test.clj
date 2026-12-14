@@ -56,9 +56,13 @@
   "WORLD after MOVE: the client handles its next event, a timer fires, the
   oldest attempt in flight is answered, the server dies (closing every
   connection it has) or comes back, the network drops the live connection,
-  or an answer already handled arrives again, late."
+  or an answer already handled arrives again, late ([:replay i]: the
+  i-th, modulo, of the answers seen). A replayed [:connected g] is an older
+  attempt's socket that opened after all, so it is open until the client
+  closes it; the live attempt's own [:connected] is never replayed, since
+  each attempt connects once."
   [{:keys [mod queue timers inflight] :as w} move]
-  (case move
+  (case (if (vector? move) (first move) move)
     :process (if-let [ev (first queue)]
                (let [[mod outs] (handle mod ev)]
                  (perform (-> w (assoc :mod mod :queue (vec (rest queue))) (update :seen conj ev)) outs))
@@ -82,7 +86,12 @@
                   w)
     :revive (assoc w :up? true)
     :hangup (if-let [g (:live w)] (close-conn w g) w)
-    :replay (if-let [ev (last (filter #(not= :connect (first %)) (:seen w)))] (update w :queue conj ev) w)))
+    :replay (let [late (filterv #(and (not= :connect (first %)) (not= [:connected (:live w)] [(first %) (nth % 2)])) (:seen w))
+                  i (if (vector? move) (second move) -1)]
+              (if-let [[kind _ g :as ev] (when (seq late) (nth late (clojure.core/mod i (count late))))]
+                (cond-> (update w :queue conj ev)
+                  (= :connected kind) (update :open conj g))
+                w))))
 
 (defn- stranded?
   "Not connected, and nothing queued, in flight or waiting will try again."
@@ -149,8 +158,18 @@
                    (when (some #(>= (count (:waits %)) 3) ws) [:backoff-3])))}))
 
 (deftest property-the-client-always-reattaches-and-leaks-no-connection
-  (let [r (tc/quick-check 400 (prop/for-all [c gens/gen-case] (empty? (check c))))]
-    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))))
+  ;; Soak: PROP_N=8000. Reach: an older attempt's socket opens while another
+  ;; is open, the state a duplicate leaks from.
+  (let [seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis))
+        n (or (some-> (System/getenv "PROP_N") parse-long) 400)
+        labels (atom #{})
+        r (tc/quick-check n (prop/for-all [c gens/gen-case]
+                              (swap! labels into (:labels (observe c)))
+                              (empty? (check c)))
+                          :seed seed)]
+    (is (:pass? r) (str (pr-str (select-keys r [:seed :shrunk])) "\nReplay: PROP_SEED=" (:seed r)))
+    (when (:pass? r)
+      (is (contains? @labels :two-sockets-open) "reach: never two sockets open at once"))))
 
 (deftest a-duplicate-is-closed-and-its-late-close-changes-nothing
   (let [mod (model :remote)

@@ -18,6 +18,14 @@
 
 (defn marker [nonce] (str "\u001b_rex1;" nonce ";"))
 
+(defn forged-nonce
+  "A nonce other than NONCE: one digit longer, one shorter, or another number."
+  [nonce how]
+  (case how
+    :longer (str nonce "7")
+    :shorter (subs nonce 0 (dec (count nonce)))
+    :other (str (mod (inc (parse-long nonce)) 100000))))
+
 (defn- item-text
   "ITEM as the stream carries it, a latin1 string."
   [nonce item]
@@ -27,7 +35,11 @@
       :vt (second item)
       :vt-partial (let [[_ t k] item] (str t (subs m 0 (min k (dec (count m))))))
       :resize (apc {:type "resize" :cols (nth item 1) :rows (nth item 2)})
-      :msg (apc {:type "title" :text (second item)}))))
+      :msg (apc {:type "title" :text (second item)})
+      :forged (let [[_ how text] item]
+                (str (marker (forged-nonce nonce how))
+                     (String. (.getBytes ^String (json/generate-string {:type "title" :text text}) "UTF-8") latin1)
+                     "\u001b\\")))))
 
 (defn- expected
   "What the stream means: VT runs merged, empty ones dropped, and each
@@ -35,7 +47,7 @@
   [nonce items]
   (->> items
        (map (fn [it] (case (first it)
-                       (:vt :vt-partial) [:vt (item-text nonce it)]
+                       (:vt :vt-partial :forged) [:vt (item-text nonce it)]
                        :resize [:r (str block " " (nth it 1) " " (nth it 2))]
                        :msg [:msg {:type "title" :text (second it)}])))
        (partition-by #(= :vt (first %)))
@@ -47,7 +59,7 @@
   "Rex's nonce is secret, so no program's VT holds its marker: the VT,
   messages left out, never contains it."
   [{:keys [nonce items]}]
-  (not (str/includes? (apply str (for [it items :when (#{:vt :vt-partial} (first it))] (item-text nonce it)))
+  (not (str/includes? (apply str (for [it items :when (#{:vt :vt-partial :forged} (first it))] (item-text nonce it)))
                       (marker nonce))))
 
 (defn chunks
@@ -123,5 +135,13 @@
                (some #(and (= :msg (first %)) (re-find #"[^\x00-\x7f]" (str (:text (second %))))) out) (conj :utf8-message))}))
 
 (deftest property-the-stream-keeps-its-order-across-any-chunks
-  (let [r (tc/quick-check 300 (prop/for-all [input gens/gen-input] (empty? (check input))))]
-    (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))))
+  ;; Soak: PROP_N=6000 bb -e "(require 'brygga.stream-test) (clojure.test/run-tests 'brygga.stream-test)"
+  (let [seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis))
+        n (or (some-> (System/getenv "PROP_N") parse-long) 300)
+        forged (atom 0)
+        r (tc/quick-check n (prop/for-all [input gens/gen-input]
+                              (when (and (valid? input) (some #(= :forged (first %)) (:items input))) (swap! forged inc))
+                              (empty? (check input)))
+                          :seed seed)]
+    (is (:pass? r) (str (pr-str (select-keys r [:seed :shrunk])) "\nReplay: PROP_SEED=" (:seed r)))
+    (when (:pass? r) (is (pos? @forged) "reach: no case carried a message under a forged nonce"))))

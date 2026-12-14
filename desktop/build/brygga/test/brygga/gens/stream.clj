@@ -23,9 +23,15 @@
   (gen/one-of [(gen/fmap (fn [[c r]] [:resize c r]) (gen/tuple (gen/choose 1 300) (gen/choose 1 100)))
                (gen/fmap #(vector :msg %) (gen/elements ["title" "bell" "exit" "é ✓"]))]))
 
+(def gen-forged
+  "[:forged how text]: a whole message of Rex's under a nonce that is not the
+  pane's (how: :longer, :shorter or :other than the real one), which must come
+  out as plain VT: the nonce is what makes a message Rex's."
+  (gen/tuple (gen/return :forged) (gen/elements [:longer :shorter :other]) (gen/elements ["title" "exit" "é"])))
+
 (def gen-input
   "{:nonce :items :cuts}: the nonce, the stream's items in order, and where
   the socket cuts it into chunks (offsets, taken modulo its length)."
   (gen/hash-map :nonce (gen/fmap str (gen/choose 0 99999))
-                :items (gen/vector (gen/frequency [[3 gen-vt] [2 gen-msg]]) 0 14)
+                :items (gen/vector (gen/frequency [[3 gen-vt] [2 gen-msg] [1 gen-forged]]) 0 14)
                 :cuts (gen/vector (gen/choose 0 400) 0 12)))

@@ -5,12 +5,17 @@
   file."
   (:require [clojure.test.check.generators :as gen]))
 
+(def gen-replay
+  "[:replay i]: the i-th answer the client already handled (modulo how many)
+  arrives again; -1 is the latest."
+  (gen/fmap #(vector :replay %) (gen/frequency [[1 (gen/return -1)] [3 (gen/choose 0 40)]])))
+
 (def gen-move
   "One move: the client handles an event, the server answers or dies, a
   timer fires, the network drops, a late answer."
   (gen/frequency [[6 (gen/return :process)] [3 (gen/return :answer)] [2 (gen/return :fire)]
                   [1 (gen/return :die)] [1 (gen/return :answer-die)] [1 (gen/return :revive)] [1 (gen/return :hangup)]
-                  [1 (gen/return :replay)]]))
+                  [1 gen-replay]]))
 
 (def gen-burst
   "A move once, or a burst of the same move: late answers that arrive
@@ -22,13 +27,13 @@
   "The server answers the attempt in flight and, with it, two or three
   answers the client already handled arrive again: when that answer is a
   failure the client starts the local server with the late ones queued."
-  (gen/fmap #(cons :answer (repeat % :replay)) (gen/choose 2 3)))
+  (gen/fmap #(cons :answer %) (gen/vector gen-replay 2 3)))
 
 (def gen-answer-die-late
   "The server answers and dies before the client handles that answer: the
   client adopts a connection whose close is already queued, and a late
   answer arrives behind that close."
-  (gen/return [:answer :die :process :replay]))
+  (gen/fmap #(vector :answer :die :process %) gen-replay))
 
 (def gen-moves
   "What happens next, a move, a burst, an answer with late ones or

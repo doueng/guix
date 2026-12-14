@@ -130,4 +130,28 @@
    :trials 450,
    :ms 450,
    :failures []},
-  :round 4}]
+  :round 4}
+ {:verdict :baseline,
+  :by :W689,
+  :at "2026-12-14T16:49:54.444788Z",
+  :note
+  "T487 (o9462): property strengthened at the person request, audit finding fixed (connection: indexed late answers, an older attempt socket opens; stream: forged-nonce messages)",
+  :generator-sha "f4636fc6b0398ba7",
+  :property-sha "ba2597469f7d90d1",
+  :metrics
+  {:labels
+   [:backoff-3
+    :lost-live-connection
+    :reattached
+    :started-local-server
+    :two-sockets-open],
+   :states 50,
+   :transitions 1692,
+   :coverage 29,
+   :histories 449,
+   :ngrams 4619,
+   :coverage-total 34,
+   :trials 450,
+   :ms 531,
+   :failures []},
+  :round 5}]
