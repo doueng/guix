@@ -226,13 +226,15 @@
 
 (defn overdue
   "What to tell the person when Worker W has stayed past the deadline of the
-  state it is in, or nil."
-  [w]
-  (when (and (:overdue w) (= (:overdue w) (:state w)))
-    (let [minutes (quot (deadlines (:state w)) 60000)]
-      (case (:state w)
-        :starting (format "%s has been starting for %d minutes and its session has not opened." (:id w) minutes)
-        :cancelling (format "%s was told to stop %d minutes ago and has not." (:id w) minutes)))))
+  state it is in at NOW (epoch ms), or nil."
+  ([w] (overdue w (System/currentTimeMillis)))
+  ([w now]
+   (when-let [limit (deadlines (:state w))]
+     (when (and (:state-at w) (>= (- now (:state-at w)) limit))
+       (let [minutes (quot limit 60000)]
+         (case (:state w)
+           :starting (format "%s has been starting for %d minutes and its session has not opened." (:id w) minutes)
+           :cancelling (format "%s was told to stop %d minutes ago and has not." (:id w) minutes)))))))
 
 (def pause-timing
   "When a paused session resumes, in ms: GRACE after the reset it names, else
@@ -257,42 +259,32 @@
 
 (defn due
   "The timer commands due in STATE at NOW, epoch ms, each under an id that is a
-  function of the timer, so it commits once: the deadlines of :starting and
-  :cancelling Workers, and the end of a pause of the Router or a working
-  Worker."
+  function of the timer, so it commits once: the end of a pause of the Router
+  or a working Worker."
   [state now]
-  (vec (concat
-        (for [w (sort-by (comp id-order :id) (vals (:workers state)))
-              :let [limit (deadlines (:state w))]
-              :when (and limit (:state-at w) (not (overdue w)) (>= (- now (:state-at w)) limit))]
-          {:id (str "timer-" (name (:state w)) "-" (:id w)) :command :timer-fired! :args {:kind (:state w) :subject (:id w)}})
-        ;; One pause ends per stagger, the earliest first, also when a restart finds several past due.
-        (when-let [[subject p] (and (>= (- now (or (:last-resume state) 0)) (:stagger-ms pause-timing))
-                                    (->> (pauses state)
-                                         (filter (fn [[subject p]] (and (>= now (:resume-at p))
-                                                                        (or (= "router" subject) (= :working (get-in state [:workers subject :state]))))))
-                                         (sort-by (comp :resume-at second))
-                                         first))]
-          [{:id (str "resume-" subject "-" (:at p)) :command :pause-ended! :args {:subject subject :how :timer :at (:at p)}}]))))
+  ;; One pause ends per stagger, the earliest first, also when a restart finds several past due.
+  (if-let [[subject p] (and (>= (- now (or (:last-resume state) 0)) (:stagger-ms pause-timing))
+                            (->> (pauses state)
+                                 (filter (fn [[subject p]] (and (>= now (:resume-at p))
+                                                                (or (= "router" subject) (= :working (get-in state [:workers subject :state]))))))
+                                 (sort-by (comp :resume-at second))
+                                 first))]
+    [{:id (str "resume-" subject "-" (:at p)) :command :pause-ended! :args {:subject subject :how :timer :at (:at p)}}]
+    []))
 
 (defn next-due
   "The earliest epoch ms after which `due` on STATE may return a command, or
   nil when no timer is set: what the dispatcher sleeps until when nothing else
   wakes it."
   [state]
-  (let [deadline (for [w (vals (:workers state))
-                       :let [limit (deadlines (:state w))]
-                       :when (and limit (:state-at w) (not (overdue w)))]
-                   (+ (:state-at w) limit))
-        pause (for [[subject p] (pauses state)
+  (let [pause (for [[subject p] (pauses state)
                     :when (or (= "router" subject) (= :working (get-in state [:workers subject :state])))]
                 (max (:resume-at p) (+ (or (:last-resume state) 0) (:stagger-ms pause-timing))))]
-    (when-let [ts (seq (concat deadline pause))] (apply min ts))))
+    (when (seq pause) (apply min pause))))
 
 (defmethod decide* :timer-fired! [state {{:keys [kind subject since] :as args} :args}]
-  (let [w (get-in state [:workers subject])
-        moot? (if (= :notify kind) (= since (get-in state [:notified subject])) (not= kind (:state w)))]
-    {:events (if moot? [] [{:kind :timer-fired :thread (:thread w) :data args}])
+  (let [moot? (or (not= :notify kind) (= since (get-in state [:notified subject])))]
+    {:events (if moot? [] [{:kind :timer-fired :data args}])
      :result subject}))
 
 (defn- resume-at [state subject at until]
@@ -1203,9 +1195,10 @@
                                            :state :pending :message nil :delivery :cancel}))))
 
 (defmethod fold* :timer-fired [state {{:keys [kind subject since]} :data}]
+  ;; Non-:notify timer events from older logs (persisted :overdue) fold to nothing.
   (if (= :notify kind)
     (assoc-in state [:notified subject] since)
-    (assoc-in state [:workers subject :overdue] kind)))
+    state))
 
 (defmethod fold* :health-observed [state {{:keys [worker health]} :data}]
   (cond-> state worker (assoc-in [:workers worker :health] health)))
@@ -1315,7 +1308,7 @@
              (take-last limit ts)
              ts)))))
 
-(defn- section-in [state ix {:keys [id resolved-at] :as t}]
+(defn- section-in [state ix {:keys [id resolved-at] :as t} now]
   (let [execution (execution-in state ix id)
         open (filter #(= :open (:state %)) (get-in ix [:asks id]))
         replies (get-in ix [:replies id])]
@@ -1323,7 +1316,7 @@
           (seq open) :waiting
           resolved-at :archived
           (and (or (= :failed execution) (trouble (get-in state [:workers (:worker (get-in state [:threads id]))]))) (empty? open)) :needs-attention
-          (some overdue (get-in ix [:workers id])) :needs-attention
+          (some #(overdue % now) (get-in ix [:workers id])) :needs-attention
           (some #(= :sent (:state %)) replies) :sent
           (unread? t) :new
           (#{:working :queued} execution) :working
@@ -1332,8 +1325,8 @@
 (defn section
   "THREAD's section in STATE, by the doc's rule, first match wins. Its
   :read-seq is the last milestone the owner has read."
-  [state t]
-  (section-in state (index state) t))
+  ([state t] (section state t (System/currentTimeMillis)))
+  ([state t now] (section-in state (index state) t now)))
 
 (defn status
   "The one status every view shows for a thread in SECTION whose work is
@@ -1355,8 +1348,8 @@
 (defn- current-trouble
   "Whether Worker W, a thread's current one, has a problem the person must
   look at: confirmed health trouble or an overdue state."
-  [w]
-  (boolean (and w (or (trouble w) (overdue w)))))
+  [w now]
+  (boolean (and w (or (trouble w) (overdue w now)))))
 
 (defn- open-asks-in
   "THREAD-ID's open asks, oldest first; the last shows on its row."
@@ -1367,26 +1360,27 @@
   "Threads of STATE grouped in the doc's order, newest (highest number) first
   within a section, each with its newest open ask,
   all its open :asks and whether an archived one came back."
-  [state]
-  (let [ix (index state)
-        ;; Each thread's Workers, newest first.
-        workers-of (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
-        rows (for [t (map #(thread-view-in state ix %) (sort-by (comp - id-order :id) (vals (:threads state))))
-                   :let [s (section-in state ix t)
-                         open (open-asks-in ix (:id t))
-                         ask (last open)]]
-               (assoc t :section s :status (status s (:execution t) (current-trouble (get-in state [:workers (:worker t)]))) :unread (unread? t) :ask ask :asks (vec open)
-                      :line (or (:text ask)
-                                (some-> (get-in state [:workers (:worker t) :paused]) pause-line)
-                                (some-> (get-in state [:workers (:worker t)]) (#(when (trouble %) (get-in % [:health :problem]))))
-                                (when (= :failed (:execution t)) (get-in state [:workers (peek (:history t)) :reason]))
-                                (some overdue (workers-of (:id t)))
-                                (:summary t))
-                      :came-back (boolean (and (:resolved-at t) (> (:milestone-seq t) (:resolved-at t))))
-                      :model (get-in state [:workers (or (:worker t) (peek (:history t))) :model])))
-        by (group-by :section rows)]
-    (vec (for [s section-order :when (seq (by s))]
-           {:section s :title (section-titles s) :threads (vec (by s))}))))
+  ([state] (sections state (System/currentTimeMillis)))
+  ([state now]
+   (let [ix (index state)
+         ;; Each thread's Workers, newest first.
+         workers-of (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
+         rows (for [t (map #(thread-view-in state ix %) (sort-by (comp - id-order :id) (vals (:threads state))))
+                    :let [s (section-in state ix t now)
+                          open (open-asks-in ix (:id t))
+                          ask (last open)]]
+                (assoc t :section s :status (status s (:execution t) (current-trouble (get-in state [:workers (:worker t)]) now)) :unread (unread? t) :ask ask :asks (vec open)
+                       :line (or (:text ask)
+                                 (some-> (get-in state [:workers (:worker t) :paused]) pause-line)
+                                 (some-> (get-in state [:workers (:worker t)]) (#(when (trouble %) (get-in % [:health :problem]))))
+                                 (when (= :failed (:execution t)) (get-in state [:workers (peek (:history t)) :reason]))
+                                 (some #(overdue % now) (workers-of (:id t)))
+                                 (:summary t))
+                       :came-back (boolean (and (:resolved-at t) (> (:milestone-seq t) (:resolved-at t))))
+                       :model (get-in state [:workers (or (:worker t) (peek (:history t))) :model])))
+         by (group-by :section rows)]
+     (vec (for [s section-order :when (seq (by s))]
+            {:section s :title (section-titles s) :threads (vec (by s))})))))
 
 (defn order
   "The display order of SECTIONS as [[thread-id section] ...]."

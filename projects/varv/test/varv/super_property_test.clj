@@ -415,7 +415,7 @@
 (defn- fire-timers
   "Commit every timer due long after the last event. Returns [problems state]:
   each fires once, a second pass finds none due, firing moves no Worker to
-  another state, and a Worker is overdue exactly when it had a deadline."
+  another state, and a Worker is overdue at FAR exactly when it has a deadline."
   [db state]
   (let [far (+ (System/currentTimeMillis) (* 24 3600000))
         due (model/due state far)
@@ -425,7 +425,7 @@
              (when (not= after again) [[:timer-fired-twice]])
              (when (not= (update-vals (:workers state) :state) (update-vals (:workers after) :state)) [[:timer-moved-a-worker]])
              (for [w (vals (:workers after))
-                   :when (not= (boolean (model/overdue w)) (boolean (model/deadlines (:state w))))]
+                   :when (not= (boolean (model/overdue w far)) (boolean (model/deadlines (:state w))))]
                [:overdue-disagrees-with-its-deadline (:id w) (:state w)]))
      after]))
 

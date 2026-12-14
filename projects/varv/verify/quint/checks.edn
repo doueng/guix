@@ -17,9 +17,6 @@
  {:file "super.qnt" :main "chat" :states 87778
   :invariants ["openAskHasWorker" "stoppedAskWaits" "answeredAfterTaken" "noReplyWaitsOnFinished"
                "typedAnswerCloses"]}
- {:file "super.qnt" :main "timers" :states 75696
-  :invariants ["capRespected" "oneWorkerPerThread" "overdueStartingLaunched"]
-  :properties ["timerKillsNothing"]}
  {:file "super.qnt" :main "pause" :states 160780
   :invariants ["inOrder"]
   :properties ["heldWhilePaused" "continueToLive" "pauseFailsNothing" "cancelEnds" "pauseEnds" "mailArrives" "turnContinues"]}

@@ -10,7 +10,6 @@ module super {
   const MaxAsks: int
   const MaxReplies: int
   const Chat: bool         // model turns and health passes
-  const Timers: bool       // model the :starting and :cancelling deadlines
 
   // :state of a Worker; Absent before it exists.
   type WState = Absent | Queued | Starting | Working | Cancelling | Done | Failed | Cancelled
@@ -38,7 +37,6 @@ module super {
     hbusy: int -> bool,      // :busy of the Worker's stored health, the last pass's view of busy
     fresh: int -> bool,      // a health pass ran on the Worker since the person last typed to it
     csig: int -> CSig,
-    overdue: int -> WState,  // :overdue: the state a timer found it in too long, or Absent
   }
 
   var s: Super
@@ -68,7 +66,6 @@ module super {
     hbusy: workers.mapBy(_ => false),
     fresh: workers.mapBy(_ => false),
     csig: workers.mapBy(_ => NoSig),
-    overdue: workers.mapBy(_ => Absent),
   }
 
   // next-id: ids are handed out in order, so Worker w exists only after w-1.
@@ -312,18 +309,6 @@ module super {
     s' = { ...s, ended: s.ended.set(w, false) },
   }
 
-  // decide* :timer-fired! from model/due, fold* :timer-fired: a Worker
-  // :starting or :cancelling past its deadline is marked. Nothing else
-  // moves, so a timer kills nothing; overdue reads the mark only while the
-  // Worker is in that state.
-  action timerFired(w: int): bool = all {
-    s.wstate.get(w).in(Set(Starting, Cancelling)), s.overdue.get(w) != s.wstate.get(w),
-    s' = { ...s, overdue: s.overdue.set(w, s.wstate.get(w)) },
-  }
-
-  // overdue: the thread shows under Needs attention while this holds.
-  pure def overdue(c: Super, w: int): bool = c.overdue.get(w) != Absent and c.overdue.get(w) == c.wstate.get(w)
-
   action step = any {
     // Commands
     { nondet w = workers.oneOf() nondet t = Threads.oneOf() startWorker(w, t) },
@@ -342,8 +327,6 @@ module super {
     all { Chat, nondet w = workers.oneOf() any { health(w), turnEnds(w), nondet typed = Bool.oneOf() turnStarts(w, typed) } },
     { nondet w = workers.oneOf() nondet r = replyIds.oneOf() take(w, r) },
     { nondet w = workers.oneOf() takeCancel(w) },
-    // Deadlines
-    all { Timers, nondet w = workers.oneOf() timerFired(w) },
   }
 
   // Rules
@@ -374,21 +357,12 @@ module super {
   // ended.
   val cancelledAfterTold = workers.forall(w =>
     (s.wstate.get(w) == Cancelled and s.csig.get(w) == Owed) implies s.ended.get(w))
-  // Only a launched Worker is found starting too long.
-  val overdueStartingLaunched = workers.forall(w => s.overdue.get(w) == Starting implies s.launched.get(w))
 
   // No Worker is launched for a thread the person archived; starting one
   // reopens it first.
   temporal noLaunchOnArchived = always(orKeep(workers.forall(w =>
     (s.wstate.get(w) != Starting and next(s.wstate).get(w) == Starting)
       implies not(next(s.resolved).get(next(s.wthread).get(w)))), s))
-  // A deadline kills nothing: the step that marks a Worker overdue moves no
-  // Worker, thread, ask or reply, and marks only a Worker in that state.
-  temporal timerKillsNothing = always(orKeep(next(s.overdue) != s.overdue implies and {
-    next(s.wstate) == s.wstate, next(s.tworker) == s.tworker, next(s.resolved) == s.resolved,
-    next(s.asks) == s.asks, next(s.replies) == s.replies, next(s.csig) == s.csig,
-    workers.forall(w => next(s.overdue).get(w) != s.overdue.get(w) implies (next(s.overdue).get(w) != Absent and next(s.overdue).get(w) == next(s.wstate).get(w))),
-  }, s))
 
   // reconcile! runs a pass every few seconds and acts on its plan, and a live
   // session takes the cancel in its mailbox.
@@ -404,7 +378,7 @@ module super {
 // generations.
 module asks {
   import super(NW = 2, Threads = Set("T1"), Cap = 1, MaxAsks = 2, MaxReplies = 2,
-               Chat = false, Timers = false).*
+               Chat = false).*
 
   // A reply is answered only once its Worker took it from the mailbox.
   run replyTakenThenAnsweredTest =
@@ -422,7 +396,7 @@ module asks {
 // asks, under fairness for reconcile! and the session taking the cancel.
 module cancel {
   import super(NW = 2, Threads = Set("T1"), Cap = 1, MaxAsks = 0, MaxReplies = 0,
-               Chat = false, Timers = false).*
+               Chat = false).*
 
   // T231: cancelled before its launch's record, a Worker has no session to
   // tell, so the cancel ends at once; the launch's record still lands.
@@ -438,7 +412,7 @@ module cancel {
 // and health passes on one Worker with two asks and a reply.
 module chat {
   import super(NW = 1, Threads = Set("T1"), Cap = 1, MaxAsks = 2, MaxReplies = 1,
-               Chat = true, Timers = false).*
+               Chat = true).*
 
   // Typing over a stopped ask, then a health pass, closes it.
   run typedOverAskClosesTest =
@@ -449,24 +423,10 @@ module chat {
       .expect(s.asks.get(1).st == Superseded and not(waiting(s, 1)))
 }
 
-// Super.timers: a Worker :starting or :cancelling too long is marked
-// overdue, on two threads with a cap of one. No asks.
-module timers {
-  import super(NW = 2, Threads = Set("T1", "T2"), Cap = 1, MaxAsks = 0, MaxReplies = 0,
-               Chat = false, Timers = true).*
-
-  run overdueStartTest =
-    init
-      .then(startWorker(1, "T1")).then(timerFired(1))
-      .expect(overdue(s, 1))
-      .then(workerPrepared(1)).then(workerRunning(1))
-      .expect(not(overdue(s, 1)))
-}
-
 // Super.workers: the cap, one Worker per thread, archive. No asks.
 module workers {
   import super(NW = 3, Threads = Set("T1", "T2", "T3"), Cap = 2, MaxAsks = 0, MaxReplies = 0,
-               Chat = false, Timers = false).*
+               Chat = false).*
 
   // A third Worker queues behind the cap, and archiving a thread frees its
   // slot.

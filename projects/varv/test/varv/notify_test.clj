@@ -55,9 +55,10 @@
       (is (contains? (notify/waiting failed) [:needs-human "W1"]))
       (is (not (contains? (notify/waiting (assoc-in failed [:threads "T1" :resolved-at] 9)) [:needs-human "W1"])))))
   (testing "a Worker past the deadline of its state needs you, and says why"
-    (let [late (update-in base [:workers "W1"] assoc :state :starting :state-at 7 :overdue :starting :health {:classification :starting})]
+    (let [late (update-in base [:workers "W1"] assoc :state :starting :state-at 7 :health {:classification :starting})]
       (is (= {:urgency :critical :at 7 :text "W1 has been starting for 10 minutes and its session has not opened."}
-             (select-keys ((notify/waiting late) [:needs-human "W1"]) [:urgency :at :text])))
+             (select-keys ((notify/waiting late (+ 7 (model/deadlines :starting))) [:needs-human "W1"]) [:urgency :at :text])))
+      (is (empty? (notify/waiting late (+ 7 (dec (model/deadlines :starting))))) "not before the deadline")
       (is (empty? (notify/waiting (assoc-in late [:workers "W1" :state] :working))) "leaving the state clears it"))))
 
 (deftest a-long-finish-counts-a-short-one-does-not
@@ -188,9 +189,9 @@
           (is (= ["T1"] @log) "and no more"))))))
 
 (deftest a-late-worker-is-news-at-its-deadline
-  (let [w {:id "W1" :thread "T1" :state :starting :state-at 1000 :overdue :starting :health {:classification :starting}}
+  (let [w {:id "W1" :thread "T1" :state :starting :state-at 1000 :health {:classification :starting}}
         s (assoc-in base [:workers "W1"] w)
-        item ((notify/waiting s) [:needs-human "W1"])]
+        item ((notify/waiting s (+ 1000 (model/deadlines :starting))) [:needs-human "W1"])]
     (is (= 1000 (:at item)))
     (is (= (+ 1000 (model/deadlines :starting)) (:news-at item)))
     (let [log (atom [])

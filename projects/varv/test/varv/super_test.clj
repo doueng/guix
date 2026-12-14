@@ -265,10 +265,10 @@
       (swap! clock + 61000)
       (let [c2 (super/start! opts)]
         (try
-          (is (wait-for #(= 2 (count (fired c2)))) "the restarted controller finds it due from the log")
+          (is (wait-for #(= 1 (count (fired c2)))) "the restarted controller notifies once past the deadline")
           (swap! clock + (* 60 60000))
           (Thread/sleep 50)
-          (is (= [[:starting "W1"] [:notify [:needs-human "W1"]]] (fired c2)) "once, then the person is told once")
+          (is (= [[:notify [:needs-human "W1"]]] (fired c2)) "the person is told once")
           (is (= {:section :needs-attention :line "W1 has been starting for 10 minutes and its session has not opened."} (row c2)))
           (is (= ["T1 needs you: slow start"] @log))
           (is (= :starting (get-in @(:state c2) [:workers "W1" :state])) "nothing is killed")
@@ -276,9 +276,6 @@
             (with-redefs [model/cancel-owed? (constantly true) varv.inbox/agent (constantly {:pid 1 :start 1})]
               (call dir {:command :cancel! :args {:thread "T1" :reason "stop"}})
               (swap! clock + (* 10 60000) 1000)
-              (is (wait-for #(some #{[:cancelling "W1"]} (fired c2))))
-              (Thread/sleep 50)
-              (is (= 1 (count (filter #{[:cancelling "W1"]} (fired c2)))))
               (is (= :cancelling (get-in @(:state c2) [:workers "W1" :state])))
               (is (= "W1 was told to stop 10 minutes ago and has not." (:line (row c2))))))
           (locking (:db c2) (is (= (store/replay (:db c2)) @(:state c2))))

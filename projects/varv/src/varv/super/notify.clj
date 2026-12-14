@@ -18,32 +18,33 @@
   {:do-not-disturb false :notify-delay-seconds 5 :notify-long-minutes 10 :notify-expire-ms 5000})
 
 (defn waiting
-  "Everything in STATE that waits on the person now, by key: [:ask id],
-  [:needs-human worker] (critical) and [:session-ended worker]. Each has :at,
-  the epoch ms it began to wait, when the log says, and :news-at when it
-  became news later than that."
-  [state]
-  (merge
-   (into {} (for [a (vals (:asks state)) :when (= :open (:state a))]
-              [[:ask (:id a)] {:thread (:thread a) :ask (:id a) :text (:text a) :urgency :normal
-                               :options (mapv :label (:options a)) :at (:opened-at a)}]))
-   (into {} (for [w (vals (:workers state))
-                  :let [t (get-in state [:threads (:thread w)])
-                        latest? (= (:id w) (or (:worker t) (peek (:history t))))
-                        late (model/overdue w)
-                        by-health (when (model/active-states (:state w))
-                                    (model/trouble w))
-                        kind (cond by-health by-health
-                                   late :needs-human
-                                   (and (= :failed (:state w)) latest? (not (:resolved-at t))) :needs-human)]
-                  :when kind]
-              [[kind (:id w)] (cond-> {:thread (:thread w) :worker (:id w)
-                                       :urgency (if (= :needs-human kind) :critical :normal)
-                                       :at (if by-health (get-in w [:health :since]) (:state-at w))
-                                       :text (or (when by-health (get-in w [:health :problem])) late (:reason w)
-                                                 (if (= :needs-human kind) "It needs your help." "Its session ended."))}
-                                (and late (not by-health) (:state-at w))
-                                (assoc :news-at (+ (:state-at w) (model/deadlines (:state w) 0))))]))))
+  "Everything in STATE that waits on the person at NOW (epoch ms), by key:
+  [:ask id], [:needs-human worker] (critical) and [:session-ended worker]. Each
+  has :at, the epoch ms it began to wait, when the log says, and :news-at when
+  it became news later than that."
+  ([state] (waiting state (System/currentTimeMillis)))
+  ([state now]
+   (merge
+    (into {} (for [a (vals (:asks state)) :when (= :open (:state a))]
+               [[:ask (:id a)] {:thread (:thread a) :ask (:id a) :text (:text a) :urgency :normal
+                                :options (mapv :label (:options a)) :at (:opened-at a)}]))
+    (into {} (for [w (vals (:workers state))
+                   :let [t (get-in state [:threads (:thread w)])
+                         latest? (= (:id w) (or (:worker t) (peek (:history t))))
+                         late (model/overdue w now)
+                         by-health (when (model/active-states (:state w))
+                                     (model/trouble w))
+                         kind (cond by-health by-health
+                                    late :needs-human
+                                    (and (= :failed (:state w)) latest? (not (:resolved-at t))) :needs-human)]
+                   :when kind]
+               [[kind (:id w)] (cond-> {:thread (:thread w) :worker (:id w)
+                                        :urgency (if (= :needs-human kind) :critical :normal)
+                                        :at (if by-health (get-in w [:health :since]) (:state-at w))
+                                        :text (or (when by-health (get-in w [:health :problem])) late (:reason w)
+                                                  (if (= :needs-human kind) "It needs your help." "Its session ended."))}
+                                 (and late (not by-health) (:state-at w))
+                                 (assoc :news-at (+ (:state-at w) (model/deadlines (:state w) 0))))])))))
 
 (defn- archived?
   "Whether thread T was archived and has had no milestone since."
@@ -62,14 +63,15 @@
                                    :text (or (get-in state [:threads (:thread w) :summary]) (str (:id w) " finished."))}])))
 
 (defn unnotified
-  "The items of STATE the person has not been told of, under POLICY: what
-  waits, and long finishes, that :notified does not hold at the time each
+  "The items of STATE the person has not been told of at NOW, under POLICY:
+  what waits, and long finishes, that :notified does not hold at the time each
   began. So a re-ask (a new ask id) or a Worker that needs help again counts
   again. An item whose time the log does not say is left out."
-  [state policy]
-  (let [long-ms (* 60000 (:notify-long-minutes (merge default-policy policy)))]
-    (into {} (filter (fn [[k {:keys [at]}]] (and at (not= at (get-in state [:notified k])))))
-          (merge (waiting state) (finished state long-ms)))))
+  ([state policy] (unnotified state policy (System/currentTimeMillis)))
+  ([state policy now]
+   (let [long-ms (* 60000 (:notify-long-minutes (merge default-policy policy)))]
+     (into {} (filter (fn [[k {:keys [at]}]] (and at (not= at (get-in state [:notified k])))))
+           (merge (waiting state now) (finished state long-ms))))))
 
 (defn current?
   "Whether item KEY still waits on the person in STATE: its key is still
@@ -103,51 +105,61 @@
   else one :burst for all. Each is {:key :summary :body :urgency :keys
   :thread :ask}, where :keys are the item keys it shows and :ask the first
   open ask to land on."
-  [pending state]
-  (let [now-waiting (waiting state)
-        live (into {} (filter (fn [[k item]] (current? state now-waiting k item))) pending)
-        order (fn [[k item]] [(:thread item) (str k)])
-        by-thread (group-by (comp :thread val) (sort-by order live))
-        for-thread (fn [thread kvs]
-                     (let [items (map val kvs)]
-                       {:thread thread :ask (some :ask items) :keys (set (map key kvs))
-                        :urgency (urgency items)
-                        :summary (headline state thread (map key kvs))
-                        :body (str/join "\n" (map item-line items))}))]
-    (case (count by-thread)
-      0 []
-      1 (let [[thread kvs] (first by-thread)] [(assoc (for-thread thread kvs) :key thread)])
-      (let [parts (map (fn [[thread kvs]] (for-thread thread kvs)) (sort-by (comp model/id-order key) by-thread))]
-        [{:key :burst :thread (:thread (first parts)) :ask (:ask (first parts))
-          :keys (set (mapcat :keys parts)) :urgency (urgency parts)
-          :summary (str "varv: " (count parts) " threads need you")
-          :body (str/join "\n" (map #(str (:thread %) " " (first (str/split-lines (:body %)))) parts))}]))))
+  ([pending state] (plan pending state (System/currentTimeMillis)))
+  ([pending state now]
+   (let [now-waiting (waiting state now)
+         live (into {} (filter (fn [[k item]] (current? state now-waiting k item))) pending)
+         order (fn [[k item]] [(:thread item) (str k)])
+         by-thread (group-by (comp :thread val) (sort-by order live))
+         for-thread (fn [thread kvs]
+                      (let [items (map val kvs)]
+                        {:thread thread :ask (some :ask items) :keys (set (map key kvs))
+                         :urgency (urgency items)
+                         :summary (headline state thread (map key kvs))
+                         :body (str/join "\n" (map item-line items))}))]
+     (case (count by-thread)
+       0 []
+       1 (let [[thread kvs] (first by-thread)] [(assoc (for-thread thread kvs) :key thread)])
+       (let [parts (map (fn [[thread kvs]] (for-thread thread kvs)) (sort-by (comp model/id-order key) by-thread))]
+         [{:key :burst :thread (:thread (first parts)) :ask (:ask (first parts))
+           :keys (set (mapcat :keys parts)) :urgency (urgency parts)
+           :summary (str "varv: " (count parts) " threads need you")
+           :body (str/join "\n" (map #(str (:thread %) " " (first (str/split-lines (:body %)))) parts))}])))))
 
 (defn stale
   "The keys of SHOWN ({key {:keys ...}}) none of whose items still wait in STATE."
-  [shown state]
-  (let [now-waiting (waiting state)]
-    (vec (for [[k {:keys [keys items]}] shown
-               :when (not-any? #(current? state now-waiting % (get items %)) keys)]
-           k))))
+  ([shown state] (stale shown state (System/currentTimeMillis)))
+  ([shown state now]
+   (let [now-waiting (waiting state now)]
+     (vec (for [[k {:keys [keys items]}] shown
+                :when (not-any? #(current? state now-waiting % (get items %)) keys)]
+            k)))))
 
 (defn due
   "The items of STATE to notify at NOW under POLICY: all the unnotified ones
   once the oldest has waited :notify-delay-seconds, so a burst is one
   notification."
   [state now policy]
-  (let [pending (unnotified state policy)
+  (let [pending (unnotified state policy now)
         delay-ms (* 1000 (:notify-delay-seconds (merge default-policy policy)))]
     (if (and (seq pending) (>= (- now (apply min (map (comp :at val) pending))) delay-ms)) pending {})))
 
 (defn next-at
   "When `due` on STATE under POLICY next returns items: the epoch ms the oldest
-  unnotified item has waited :notify-delay-seconds, which may be past (a finish
-  still waiting for its Worker's last message), or nil when nothing waits."
-  [state policy]
-  (let [pending (unnotified state policy)]
-    (when (seq pending)
-      (+ (apply min (map (comp :at val) pending)) (* 1000 (:notify-delay-seconds (merge default-policy policy)))))))
+  unnotified item has waited :notify-delay-seconds (which may be past for a
+  finish still waiting for its Worker's last message), or the earliest upcoming
+  Worker deadline, or nil when nothing waits."
+  ([state policy] (next-at state policy (System/currentTimeMillis)))
+  ([state policy now]
+   (let [pending (unnotified state policy now)
+         delay-ms (* 1000 (:notify-delay-seconds (merge default-policy policy)))
+         deadlines (for [w (vals (:workers state))
+                         :let [limit (model/deadlines (:state w))]
+                         :when (and limit (:state-at w) (not (model/overdue w now)))]
+                     (+ (:state-at w) limit))
+         ts (cond-> (vec deadlines)
+              (seq pending) (conj (+ (apply min (map (comp :at val) pending)) delay-ms)))]
+     (when (seq ts) (apply min ts)))))
 
 (defn timer
   "The command that records item KEY, due since AT, as notified."
@@ -228,7 +240,7 @@
   ([{:keys [effects file shown] :as n} state now]
    (when (and file (fs/exists? file))
      (let [before (try (edn/read-string (slurp (str file))) (catch Exception _ {}))
-           now-waiting (waiting state)]
+           now-waiting (waiting state now)]
        (doseq [[k entry] before
                :let [live (on-screen? entry now)
                      prev (when live (handle-of (:id entry)))
@@ -277,7 +289,7 @@
             threads (set (map :thread (vals news)))
             p (merge (into {} (comp (filter #(threads (key %))) (mapcat (comp :items val))) @shown) news)]
         (when-not dnd
-          (doseq [n (map #(assoc % :expire-ms expire-ms) (plan p state))]
+          (doseq [n (map #(assoc % :expire-ms expire-ms) (plan p state now))]
             (when (= :burst (:key n))
               (doseq [t (distinct (map :thread (vals p))) :when (@shown t)]
                 ((:close! effects) (@shown t))
@@ -288,7 +300,7 @@
           (save! notifier))))
     (when-not (identical? state @seen)
       (reset! seen state)
-      (when-let [gone (seq (stale @shown state))]
+      (when-let [gone (seq (stale @shown state now))]
         (doseq [k gone]
           (when (:handle (@shown k)) ((:close! effects) (@shown k)))
           (swap! shown dissoc k))
