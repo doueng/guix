@@ -19,8 +19,16 @@
     {:id (str "log-" n) :card (nth card-ids (mod n 3)) :rating (inc (mod n 4)) :at (* 1000 n)}))
 
 (def gen-bad
+  "Rows a phone must never get stored, at and around each field's limits:
+  ratings 0 and 5 just outside 1 to 4, a time of 0 and below, missing fields."
   (gen/elements [{:id "bad-1" :card "a" :rating 7 :at 1000}
-                 {:id "bad-2" :card "a" :rating 3 :at -5}]))
+                 {:id "bad-2" :card "a" :rating 3 :at -5}
+                 {:id "bad-3" :card "a" :rating 0 :at 1000}
+                 {:id "bad-4" :card "a" :rating 5 :at 1000}
+                 {:id "bad-5" :card "a" :rating 3 :at 0}
+                 {:id "bad-6" :card nil :rating 3 :at 1000}
+                 {:id "bad-7" :card "a" :rating nil :at 1000}
+                 {:id "bad-8" :card "a" :rating 3}]))
 
 (def gen-batch
   (gen/let [cards (gen/vector gen-card 0 4)

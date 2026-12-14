@@ -14,13 +14,18 @@
         due #(get-in d [:mem % :due])
         rank #(case (st %) (1 3) 0 2 1 0 2)
         live-due (set (for [[id c] (:cards d) :when (deck/active? c) :when (and (pos? (st id)) (<= (due id) (:now d)))] id))
-        room (max 0 (- (:new-per-day d) (deck/new-today (:logs-by-card d) (:now d) 0)))
-        live-new (count (filter #(and (deck/active? (card %)) (zero? (st %))) (keys (:cards d))))]
+        ;; Counted from the generated times, not with deck/new-today, the code under test.
+        today (count (filter #(>= % g/day-start) (:first-reviews d)))
+        room (max 0 (- (:new-per-day d) today))
+        live-new (filter #(and (deck/active? (card %)) (zero? (st %))) (keys (:cards d)))
+        dues-of (fn [r] (map due (filter #(and (pos? (st %)) (= r (rank %))) q)))]
     (cond-> []
       (not= (count q) (count (distinct q))) (conj :duplicate)
       (some #(not (deck/active? (card %))) q) (conj :suspended-or-deleted)
       (not= live-due (set (remove #(zero? (st %)) q))) (conj :not-exactly-the-due-cards)
-      (not= (count (filter #(zero? (st %)) q)) (min room live-new)) (conj :wrong-number-of-new-cards)
+      (not= (filter #(zero? (st %)) q) (take room (map :id (sort-by (juxt :created-at :id) (map card live-new)))))
+      (conj :not-the-oldest-new-cards-within-the-limit)
+      (some #(and (next %) (not (apply <= %))) [(dues-of 0) (dues-of 1)]) (conj :not-oldest-due-first)
       (not= (map rank q) (sort (map rank q))) (conj :out-of-order))))
 
 (defn observe [d]

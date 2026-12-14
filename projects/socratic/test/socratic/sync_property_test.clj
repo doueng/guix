@@ -4,6 +4,7 @@
   (:require [socratic.spec :refer [defspec]]
             [clojure.test.check.properties :as prop]
             [socratic.gens.sync :as g]
+            [clojure.string :as str]
             [socratic.sync :as sync]))
 
 (defn- apply-batch [store batch]
@@ -14,11 +15,20 @@
 
 (defn run [history] (reduce apply-batch {:cards {} :logs {}} history))
 
+(defn- expected-cards
+  "Each card as the rule keeps it, folding CARDS in arrival order: a later
+  edit wins only when it is strictly newer, so a tie keeps the stored one."
+  [cards]
+  (reduce (fn [m c] (if (or (nil? (m (:id c))) (> (:updated-at c) (:updated-at (m (:id c))))) (assoc m (:id c) c) m))
+          {} cards))
+
 (defn check
-  "Problems with the store after HISTORY; [] when the property holds."
+  "Problems with the store after HISTORY; [] when the property holds. Which
+  logs are valid comes from the generator (its bad rows have ids starting
+  bad-), not from sync/valid-log?, the code under test."
   [history]
   (let [store (run history)
-        valid-logs (filter sync/valid-log? (mapcat :logs history))
+        valid-logs (remove #(str/starts-with? (:id %) "bad-") (mapcat :logs history))
         cards (mapcat :cards history)
         latest (fn [id] (apply max (map :updated-at (filter #(= id (:id %)) cards))))]
     (cond-> []
@@ -26,6 +36,8 @@
       (conj :logs-not-the-set-of-valid-logs)
       (some (fn [[id c]] (not= (:updated-at c) (latest id))) (:cards store))
       (conj :card-not-its-latest-edit)
+      (not= (expected-cards cards) (:cards store))
+      (conj :tie-replaced-the-stored-card)
       (not= (set (map :id cards)) (set (keys (:cards store))))
       (conj :card-missing)
       (not= store (run (concat history history)))
