@@ -4,6 +4,7 @@
   #:use-module (guix packages)
   #:use-module (guix gexp)
   #:use-module (guix git-download)
+  #:use-module (guix download)
   #:use-module (guix build-system pyproject)
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (gnu packages check)
@@ -44,6 +45,21 @@
        (append python-jupyter-client-8 python-jupyter-mimetypes/lean)))
     (native-inputs (list python-hatchling))))
 
+;; colab-cli needs google-auth-oauthlib 1.3: from 1.3.0 on,
+;; Flow.from_client_config generates a PKCE verifier by default.  1.2.4, which
+;; Guix ships, sends no code_challenge, and Google rejects the CLI's sign-in URL
+;; with "Error 400: redirect_uri_mismatch" (T485).  Upstream tags stop at
+;; 1.2.4, so this uses the PyPI release.
+(define python-google-auth-oauthlib-1.3
+  (package
+    (inherit python-google-auth-oauthlib)
+    (version "1.3.1")
+    (source
+     (origin
+       (method url-fetch)
+       (uri (pypi-uri "google_auth_oauthlib" version))
+       (sha256 (base32 "1yjbrj3f841prvvr9vqyvpzmwiirj1048h968jz6vl6k7mxjrhhl"))))))
+
 (define %colab-cli-version "0.8.1")
 
 (define colab-cli
@@ -69,11 +85,10 @@
       #:phases
       #~(modify-phases %standard-phases
           (add-after 'unpack 'relax-requirements
-            ;; Guix ships slightly older google-auth-oauthlib, html2text and
-            ;; prompt-toolkit; the CLI only uses APIs they already have.
+            ;; Guix ships slightly older html2text and prompt-toolkit; the CLI
+            ;; only uses APIs they already have.
             (lambda _
               (substitute* "pyproject.toml"
-                (("google-auth-oauthlib>=1.3.0") "google-auth-oauthlib>=1.2")
                 (("html2text>=2024.2.26") "html2text")
                 (("prompt-toolkit>=3.0.52") "prompt-toolkit>=3.0.51"))))
           (add-before 'check 'set-home
@@ -95,7 +110,7 @@
      (list python-click
            python-filelock
            python-google-auth
-           python-google-auth-oauthlib
+           python-google-auth-oauthlib-1.3
            python-html2text
            python-jupyter-kernel-client/lean
            python-keyring
