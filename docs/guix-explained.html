@@ -361,7 +361,7 @@ readlink -f /run/booted-system /run/current-system</code></pre>
 <pre class=out><code>activate  boot  channels.scm  configuration.scm  etc  initrd
 kernel  locale  parameters  profile  provenance</code></pre>
 <p>The kernel, the startup disk image (<code>initrd</code>), all of <code>/etc</code> and the system profile sit in one folder with one name. <b>Guix Home</b> is the same idea for your home folder: <code>~/.guix-home</code> points at <code>nlqx5…-home</code>, which holds your profile, your config files and the script that starts things when you log in.</p>
-<p>Your two descriptions are four lines each, /home/engstrand/guix/desktop/system.scm and /home/engstrand/guix/desktop/home.scm. Both hand over <code>%familiar-config</code> from /home/engstrand/guix/modules/engstrand/config.scm: one list of features from rde, a library of ready-made Guix settings, that makes both the system and the Home.</p>
+<p>Your two descriptions are four lines each, /home/engstrand/guix/desktop/system.scm and /home/engstrand/guix/desktop/home.scm. They hand over <code>%familiar-os</code> and <code>%familiar-home</code> from /home/engstrand/guix/modules/engstrand/config.scm, both made from one list of features, each a bundle of packages and plain Guix services for the system, the Home or both (/home/engstrand/guix/modules/engstrand/features/packages.scm).</p>
 <p><code>make switch</code> is steps 4 to 11 for the whole machine. It builds the description into recipes, then builds, downloads or offloads them; then it adds the next generation link, moves the arrow, runs <code>activate</code> and adds a boot menu entry.</p>
 <p class=so><b>So:</b> your whole computer is one recipe and one store folder, and <code>make switch</code> builds it, then moves the arrow.</p>
 </section>
@@ -385,11 +385,10 @@ kernel  locale  parameters  profile  provenance</code></pre>
 <p>Last question: where do packages like jq and rust come from? From <b>channels</b>: Git repositories full of package files. Yours are pinned in /home/engstrand/guix/channels.scm</p>
 <pre><code>guix describe</code></pre>
 <pre class=out><code>Generation 9  Nov 21 2026 21:42:05  (current)
-  guix 704ad8c   https://codeberg.org/guix/guix
-  rde  9300ace   https://git.sr.ht/~abcdw/rde</code></pre>
+  guix 704ad8c   https://codeberg.org/guix/guix</code></pre>
 <p>Your own <code>modules/</code> come on top, added by <code>make</code>. Your kernel lives there.</p>
 <p><code>make pull</code> runs <code>guix pull</code> with that file. It fetches those exact commits, checks they are signed by the right people, and builds a new <code>guix</code> command from them. That command lives in a profile with generations too; you are on your ninth pull.</p>
-<p>Now see why pinning matters, from the bottom up. The commits fix the package files. The package files fix the recipes. The recipes fix every name. So two commits fix your whole system, to the last byte. That is why guix-builder can build your system ahead of time and get exactly the names your laptop will ask for.</p>
+<p>Now see why pinning matters, from the bottom up. The commits fix the package files. The package files fix the recipes. The recipes fix every name. So one commit fixes your whole system, to the last byte. That is why guix-builder can build your system ahead of time and get exactly the names your laptop will ask for.</p>
 <p class=so><b>So:</b> two commits plus your repo decide every recipe, every name, and so your whole machine.</p>
 </section>
 

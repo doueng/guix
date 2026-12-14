@@ -11,8 +11,8 @@
 (deftest compare-links-run-from-current-to-latest
   (is (= "https://github.com/o/r/compare/aaa...bbb" (u/compare-url "https://github.com/o/r.git" "aaa" "bbb")))
   (is (= "https://git.sr.ht/~o/r/log/bbb" (u/compare-url "https://git.sr.ht/~o/r" "aaa" "bbb")))
-  (is (= "https://github.com/o/r/compare/aaa...bbb (held: why)"
-         (u/changelog {:compare "https://github.com/o/r" :current "aaa" :latest "bbb" :held "why"})))
+  (is (= "https://github.com/o/r/compare/aaa...bbb"
+         (u/changelog {:compare "https://github.com/o/r" :current "aaa" :latest "bbb"})))
   (is (= "https://x/notes" (u/changelog {:changelog "https://x/notes" :current "1" :latest "2"}))))
 
 (deftest a-row-links-the-installed-commit-even-after-the-cache-was-written

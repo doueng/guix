@@ -97,16 +97,15 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 
 <section id=s2>
 <h2>2. Pinning Guix itself</h2>
-<p>A description is only reproducible if the tool reading it is fixed too. Guix's own package recipes change every day. So <code>channels.scm</code> names the exact commit of each source of recipes, a <b>channel</b>: Guix itself, and rde, a library of Home services.</p>
+<p>A description is only reproducible if the tool reading it is fixed too. Guix's own package recipes change every day. So <code>channels.scm</code> names the exact commit of each source of recipes, a <b>channel</b>. There is one: Guix itself. (The rde channel was listed too until T488 removed it; nothing had used it since the Scheme dropped it on 3 Dec.)</p>
 <pre><code>grep commit channels.scm      # on master</code></pre>
-<pre class=out><code>  (commit "704ad8ced8ac2a6f94ddaf6edbfa1ae7d154dd44")   ; guix
-  (commit "9300ace7add0bf6d83f5aab651eed474b6be8bbd")   ; rde</code></pre>
+<pre class=out><code>  (commit "704ad8ced8ac2a6f94ddaf6edbfa1ae7d154dd44")   ; guix</code></pre>
 <p>The Guix you have pulled must match. Right now it does not:</p>
 <pre><code>guix describe | grep commit</code></pre>
 <pre class=out><code>    commit: e68ce1b5d6058164c5d8129dd73456d969ce2475
     commit: 9300ace7add0bf6d83f5aab651eed474b6be8bbd</code></pre>
 <p>Your working copy of the repo already carries the update that moves the pin to e68ce1b, so the two agree there. A switch from master alone would stop at its first step with “channels.scm differs from the pulled Guix; run make pull”.<span class=sn></span><span class=sidenote>Makefile lines 44-46 (CHANNELS_CURRENT); switch.bb's channels step, line 182. <code>make pull</code> is <code>guix pull -C channels.scm</code>.</span></p>
-<p class=so><b>So:</b> channels.scm pins the exact Guix and rde commits, and nothing builds until the pulled Guix matches them.</p>
+<p class=so><b>So:</b> channels.scm pins the exact Guix commit, and nothing builds until the pulled Guix matches them.</p>
 </section>
 
 <section id=s3>

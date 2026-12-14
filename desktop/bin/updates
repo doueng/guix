@@ -32,9 +32,8 @@
       (str base "/log/" to)
       (str base "/compare/" from "..." to))))
 
-(defn changelog [{:keys [compare current latest held] :as item}]
-  (cond-> (if (and compare current latest) (compare-url compare current latest) (:changelog item))
-    held (str " (held: " held ")")))
+(defn changelog [{:keys [compare current latest] :as item}]
+  (if (and compare current latest) (compare-url compare current latest) (:changelog item)))
 
 (def channels-file (or (System/getenv "UPDATES_CHANNELS") (in-repo "channels.scm")))
 
@@ -44,14 +43,9 @@
                 (slurp channels-file))]
     {:name name :url url :branch branch :current commit}))
 
-(def channel-holds {})
-
 (defn channel-refresh [items]
-  (for [{:keys [name url branch] :as item} items
-        :let [{:keys [commit reason]} (channel-holds name)
-              latest (or commit (head-commit url (str "refs/heads/" branch)))]]
-    (cond-> (assoc item :latest latest :compare url)
-      reason (assoc :held reason))))
+  (for [{:keys [url branch] :as item} items]
+    (assoc item :latest (head-commit url (str "refs/heads/" branch)) :compare url)))
 
 (defn bumped-channels [items]
   (reduce (fn [text {:keys [current latest]}] (str/replace text current latest))
@@ -725,7 +719,7 @@ with them."
                       (update :refreshed merge (zipmap (distinct (map :source fresh)) (repeat now)))
                       (update :latest into
                               (for [{:keys [source name] :as item} fresh]
-                                [[source name] (select-keys item [:latest :changelog :compare :held :error :current])])))))
+                                [[source name] (select-keys item [:latest :changelog :compare :error :current])])))))
     (with-latest (read-cache) items)))
 
 (defn latest!

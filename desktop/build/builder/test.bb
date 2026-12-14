@@ -50,7 +50,7 @@
 
 (deftest error-line-names-what-failed
   (is (= "error: %familiar-os: unbound variable"
-         (bp/error-line "$ guix system build\nwarning: channel 'rde' is not trusted\nerror: %familiar-os: unbound variable\nhint: Did you forget\n")))
+         (bp/error-line "$ guix system build\nwarning: channel 'extra' is not trusted\nerror: %familiar-os: unbound variable\nhint: Did you forget\n")))
   (is (nil? (bp/error-line "$ git fetch\nall good\n"))))
 
 (deftest ok-line
@@ -95,7 +95,7 @@
 
 (deftest pins-of-reads-the-lock-at-a-revision
   (let [pins (into {} (bp/pins-of ["jj" "--ignore-working-copy"] "@-"))]
-    (is (= #{"ane-d" "eko" "second-brain" "segel" "skal" "snabb" "socratic" "tern"} (set (keys pins))))
+    (is (= #{"ane-d" "eko" "m1-av1" "second-brain" "segel" "skal" "snabb" "socratic" "tern"} (set (keys pins))))
     (is (every? #(re-matches #"[0-9a-f]{40}" %) (vals pins))))
   (is (empty? (bp/pins-of ["jj" "--ignore-working-copy"] "root()")) "a revision before the lock pins nothing"))
 

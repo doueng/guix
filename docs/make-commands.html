@@ -108,7 +108,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 </g></svg>
 </figure>
 <p>The <b>system</b> is what boots: the kernel, boot files and services that run as root. Changing it needs sudo.</p>
-<p>The <b>Home</b> is yours: your packages and the user services that Shepherd runs for you. It needs no sudo. Here the Home is also built into the system,<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'>rde's <code>integrate-he-in-os? #t</code> in /home/engstrand/guix/modules/engstrand/config.scm line 73. At boot the system activates its own copy of the Home.</span> so a new system brings a new Home with it.</p>
+<p>The <b>Home</b> is yours: your packages and the user services that Shepherd runs for you. It needs no sudo. The Home is built apart from the system,<span class=sn></span><span class=sidenote style='overflow-wrap:anywhere'><code>%familiar-os</code> and <code>%familiar-home</code> in /home/engstrand/guix/modules/engstrand/config.scm.</span> so <code>make home</code> changes it without touching the system.</p>
 <p>The <b>live links</b> are files such as ~/.config/hypr that point straight into ~/guix/desktop/configs. Scripts in desktop/bin reach ~/.local/bin the same way. A landed change to them is on disk at once. Only the programs that read them need telling.</p>
 <p class=so><b>So:</b> a change is system, Home, or a live link, and each needs a different command.</p>
 </section>
@@ -217,7 +217,7 @@ make refresh fixes 10, 1 need you
 
 <section id=s9>
 <h2>9. make pull: a new Guix</h2>
-<p>Guix itself, and the rde channel your config uses, are pinned to commits in channels.scm. <code>make pull</code> runs <code>guix pull</code> to those commits. Run it when channels.scm changed. You will know: home, switch and build stop at once with</p>
+<p>Guix itself is pinned to a commit in channels.scm. <code>make pull</code> runs <code>guix pull</code> to that commit. Run it when channels.scm changed. You will know: home, switch and build stop at once with</p>
 <pre class=out><code>channels.scm differs from the pulled Guix; run make pull</code></pre>
 <p>No sudo. It takes minutes, mostly downloads. Follow it with <code>make switch</code>.</p>
 <p class=so><b>So:</b> <code>make pull</code> updates the Guix that builds everything, and the others refuse to run until you do.</p>
