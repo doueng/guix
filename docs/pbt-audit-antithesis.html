@@ -1,7 +1,8 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Audit of property-based testing across ~/guix and all 10 Zig projects through the lens of antithesishq/antithesis-skills, plus best practices, libraries, and an enforcement architecture.">
-<title>Property-Based Testing Audit &amp; Playbook (Antithesis Lens)</title>
+<meta name="description" content="T487: weaknesses found and fixed with planted bugs, the property-tests skill and review checklist, and a measured Hegel prototype with a recommendation">
+<meta name="varv-doc" content="T487">
+<title>Property tests: audit, Antithesis skills for varv, and Hegel</title>
 <style>
 :root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
 *{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
@@ -21,657 +22,68 @@ pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre c
 .card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
 .tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
 .tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
-.tag.high{background:var(--badbg);color:var(--bad)}.tag.med{background:var(--extbg);color:var(--ext)}.tag.low{background:var(--lapbg);color:var(--lap)}
-.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13.5px;background:var(--card)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
 th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
 svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
-figure{margin:14px 0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
-figcaption{font-size:12.5px;color:var(--mut);margin-top:6px}
-.num{text-align:right;font-variant-numeric:tabular-nums}
-.kpi-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0}@media(max-width:650px){.kpi-grid{grid-template-columns:repeat(2,1fr)}}
-.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-.kpi .val{font-size:22px;font-weight:700;line-height:1.15;color:var(--fg)}.kpi .lbl{font-size:12px;color:var(--mut);margin-top:2px}
 @media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
 </style></head>
 <body><main>
-<h1>Property-Based Testing Audit &amp; Playbook (Antithesis Lens)</h1>
-<p class=sub>Review of <code>~/guix</code> and all 10 Zig projects through <code>antithesishq/antithesis-skills</code>, paired with current PBT libraries, practices, and an enforcement roadmap. Design &amp; audit doc only — no code modified. · 14 Dec 2026</p>
+<h1>Property tests: audit, Antithesis skills for varv, and Hegel</h1>
 
-<nav>
-  <details open>
-    <summary>Contents</summary>
-    <ol>
-      <li><a href="#summary">Executive Summary &amp; Immediate Findings</a></li>
-      <li><a href="#antithesis">What <code>antithesis-skills</code> Actually Teaches</a></li>
-      <li><a href="#lens-inputs">Lens 1 (<code>review-inputs</code>): Input Generation &amp; Swarm Audit</a></li>
-      <li><a href="#lens-assertions">Lens 2 (<code>feature-workload</code>): Assertions, Reach Claims &amp; Oracles</a></li>
-      <li><a href="#lens-mutation">Lens 3 (<code>mutation-testing</code>): Harness Holes, Stale Ledgers &amp; Unvalidated Oracles</a></li>
-      <li><a href="#lens-research">Lens 4 (<code>research</code>): Portfolio Gaps Across <code>guix</code> &amp; 10 Zig Projects</a></li>
-      <li><a href="#libraries">Best Practices &amp; Libraries to Adopt (Zig, Clojure/snabb, Python/Hegel)</a></li>
-      <li><a href="#enforce">How to Enforce &amp; Encourage Better PBT (The 4-Layer Harness)</a></li>
-      <li><a href="#roadmap">Prioritized Action Plan</a></li>
-    </ol>
-  </details>
-</nav>
+<p><b>Goal:</b> stronger property tests across your repos, and Workers that write better ones. <b>Outcome:</b> varv now has a <code>property-tests</code> skill, adapted from Antithesis's agent skills, that every Worker sees. <code>wf review</code> judges any changed property test against its checklist. The same review was applied to six suites, and I fixed the high-signal weaknesses it found in four repos: varv, socratic, roder (guix) and skal. Each fix is proved by a planted bug that the old property missed and the new one catches. For Hegel, I recommend <b>partial adoption</b>: Zig, yes, when a Zig suite needs it; Clojure on snabb, no.</p>
 
-<section id="summary">
-<h2>1. Executive Summary &amp; Immediate Findings</h2>
-<p>You already have a remarkably strong testing foundation compared to typical personal or even production systems — documented in <a href="agentic-pbt.html">agentic-pbt.html</a> and <a href="testing-explained.html">testing-explained.html</a>. You have human/agent separation in <code>desktop/build/pbt/</code>, 10+ TLC-checked Quint models with pinned state counts, real-system model-based trace replayers (<code>tabs_mbt.clj</code>, <code>idle_mbt.clj</code>, <code>activation_mbt.clj</code>), Bombadil explorers, and Hegel + <code>netem</code> fault-injection harnesses.</p>
-<p>However, auditing <code>~/guix</code> and all 10 Zig projects (~78.5k LOC of Zig 0.17.1 across <code>snabb</code>, <code>tern</code>, <code>segel</code>, <code>roder</code>, <code>skal</code>, <code>eko</code>, <code>ane-d</code>, <code>virke</code>, <code>root-helper</code>, and <code>obs-sampler</code>) against <code>antithesishq/antithesis-skills</code> exposes a sharp structural split: <strong>your formal specs and Clojure-side PBT are ahead of industry norms, while your Zig code, generator policies, oracle validation, and enforcement wiring have glaring holes</strong>.</p>
+<h2>The audit file</h2>
+<p>/home/engstrand/guix/docs/pbt-audit-antithesis.html did not exist. T486 had landed only /home/engstrand/guix/docs/testing-explained.html, an inventory with a gaps section. So this page is that audit. I ran it by giving six fresh, read-only reviewers the new skill and one suite each. Their full reports are in /home/engstrand/.local/state/varv/workflows/20261214-135959-958-change/evidence (the audit-*.txt files), and every mutant result is in mutations.edn there.</p>
 
-<div class="kpi-grid">
-  <div class="kpi"><div class="val">0 / 78.5k</div><div class="lbl"><code>std.testing.fuzz</code> uses across all 10 Zig projects</div></div>
-  <div class="kpi"><div class="val">5 / 6</div><div class="lbl"><code>desktop/build/pbt</code> suites with stale ledgers (<code>guard</code> exits 0)</div></div>
-  <div class="kpi"><div class="val">13 / 13</div><div class="lbl">Zig PRNG tests with hardcoded seeds, 0 shrinking</div></div>
-  <div class="kpi"><div class="val">0</div><div class="lbl">Saved regressions in <code>desktop/build/pbt/regressions/</code></div></div>
-</div>
-
-<div class="card bad">
-  <strong>Concrete bugs &amp; broken invariants discovered during this audit alone:</strong>
-  <ul>
-    <li><strong><code>ane-d</code> DoS panic on untrusted RPC:</strong> <code>ane-d/src/pack.zig:34</code> computes <code>(@as(u64, n) - 1) * s.row_bytes + row_used</code> without overflow checks when called from <code>model.zig:82</code> (<code>validMat</code>) on client <code>proto.Load</code>. A crafted <code>row_bytes</code> panics the daemon in <code>ReleaseSafe</code>.</li>
-    <li><strong><code>ane-d</code> undefined <code>munmap</code> on partial load error:</strong> <code>ane-d/src/model.zig:144-154</code> increments <code>m.n_mats</code> <em>before</em> <code>boInit</code> and <code>map</code>; if either fails, the <code>defer</code> cleanup loop calls <code>drm.unmap</code> on an uninitialized <code>m.maps[i]</code>.</li>
-    <li><strong><code>snabb/runtime/simd.zig:2</code> phantom property tests:</strong> The header comment claims <em>"property tests compare every kernel with its scalar twin"</em>, yet the file has <strong>0 <code>test</code> blocks</strong> and is not imported in <code>runtime/main.zig</code>'s test block.</li>
-    <li><strong><code>eko/check.sh:4</code> phantom GGUF tests + unchecked overflows:</strong> <code>check.sh</code> says <code>zig build test</code> tests GGUF, yet <code>src/gguf.zig</code> has <strong>0 <code>test</code> blocks</strong> (with unchecked <code>n *= d</code> at <code>gguf.zig:134</code>), and <code>src/wav.zig</code> has 0 tests with unchecked <code>pos + 8 + size</code> overflow at <code>wav.zig:17,36</code>.</li>
-    <li><strong><code>desktop/build/pbt/src/pbt/harness.clj:44,255</code> exception reward-hacking hole:</strong> <code>problems-of</code> turns any thrown exception from <code>check</code> into a failure signature, and <code>judge</code> automatically accepts any new signature — so a broken generator returning <code>nil</code> that crashes <code>check</code> with NPE is <strong>accepted</strong> as a bug find.</li>
-    <li><strong><code>desktop/build/pbt/src/pbt/guard.clj:43-57</code> blind to disk drift:</strong> <code>snabb guard</code> passes with exit 0 even though 5 of 6 suites in <code>suites.edn</code> have disk SHAs that diverge from their latest accepted ledger round (breaking <code>snabb try</code>).</li>
-    <li><strong><code>desktop/build/jj-tidy/test.bb:288</code> non-deterministic PBT:</strong> Calls <code>(rand-int 1000)</code> inside <code>prop/for-all</code>, breaking both seed replay and shrinking.</li>
-  </ul>
-</div>
-</section>
-
-<section id="antithesis">
-<h2>2. What <code>antithesis-skills</code> Actually Teaches</h2>
-<p>The <a href="https://github.com/antithesishq/antithesis-skills"><code>antithesishq/antithesis-skills</code></a> repository (now paired with <code>antithesis-plugin</code>) is not just instructions for using Antithesis's cloud hypervisor. Stripped of Docker Compose and <code>snouty</code> specifics, its four experimental skills plus its <code>getting-started-documentation/</code> encode a disciplined engineering methodology for <strong>autonomous property-based testing</strong> that translates almost 1:1 onto your local Guix + Zig + Clojure + Quint stack.</p>
-
-<div class="table">
+<h2>1. Weaknesses fixed, repo by repo</h2>
+<p>Each row is a planted, realistic bug run against the old and the new property. Each repo's own check passes with the change. Functional properties stay in the gate; soaks stay manual (T436).</p>
 <table>
-  <tr><th>Antithesis Skill</th><th>Core Principle</th><th>Key Artifact / Mechanism</th><th>Direct Gap in Your Stack Today</th></tr>
-  <tr>
-    <td><code>antithesis-research</code></td>
-    <td>Separate <strong>property discovery</strong> (11 independent attention focuses + unconstrained Wildcard) from <strong>portfolio evaluation</strong> (4 cold-eyed lenses: Fit, Coverage Balance, Implementability, Wildcard). Treat doc claims &amp; bug reports as leads to verify, never facts.</td>
-    <td>Versioned scratchbook: <code>sut-analysis.md</code>, <code>property-catalog.md</code>, per-property evidence files with <code>Investigation Log</code>, <code>property-relationships.md</code>.</td>
-    <td>Properties are added ad-hoc per ticket. No structured discovery across security boundaries, lifecycle transitions, resource bounds, or cross-cutting interactions (e.g., <code>root-helper</code>, <code>obs-sampler</code>, <code>ane-d</code>, <code>eko</code>).</td>
-  </tr>
-  <tr>
-    <td><code>antithesis-feature-workload</code></td>
-    <td>Build a <strong>self-driving, dual-mode workload</strong> per feature. Check <strong>reach claims (<code>Sometimes</code>) first</strong> as the compass — asserting the <em>precondition</em>, never the violation. Use <strong>value menus</strong> (boundary families <code>{N-1, N, N+1}</code>) and <strong>bounded assertions</strong> under faults.</td>
-    <td><code>Always</code> / <code>AlwaysOrUnreachable</code> / <code>Sometimes</code> / <code>Reachable</code> / <code>Unreachable</code> with inline unique names; quiet periods for liveness convergence; TDD-style stubs for in-flight features.</td>
-    <td><code>observe</code> labels in <code>desktop/build/pbt</code> are passive telemetry (0 hits never fail CI). No Zig project has reach-claim assertions; <code>roder-engine</code> asserts <code>:escape-key</code> instead of the 3-key chord precondition.</td>
-  </tr>
-  <tr>
-    <td><code>antithesis-review-inputs</code></td>
-    <td><strong>Randomize the policy per run, not just choices under a fixed policy</strong> (Swarm Testing, Groce et al. ISSTA 2012). Including an action (e.g. <code>delete</code> or <code>pop</code>) can <em>suppress</em> deep states. Read-only audit framed as "untapped state space."</td>
-    <td>20+ cataloged input-generation anti-patterns across Action Selection, Data Generation, Structural/Timing, Composition, and State Management.</td>
-    <td>Every single Zig PRNG loop and almost every <code>test.check</code> generator uses fixed action weights, no per-run action omission, fixed narrow payload sizes, and hardcoded seeds.</td>
-  </tr>
-  <tr>
-    <td><code>antithesis-mutation-testing</code></td>
-    <td><strong>Validate the oracle, not the SUT.</strong> A passing safety property is only negative evidence. Inject one small, realistic bug per safety property in an isolated fork with an announcement + divergence marker, then classify every survivor down a <strong>verdict ladder</strong>.</td>
-    <td>3-part mutant patch (startup announcement, divergence marker, realistic bug); kill-chain attribution in the same history; diagnoses: <em>bad mutant</em>, <em>bad oracle</em>, <em>bad workload</em>, <em>bad property</em>, <em>dominated</em>.</td>
-    <td>Only 2 ad-hoc mutants exist anywhere (<code>harness_test.clj</code> and <code>snabb/bench/mutant.clj</code>). Zero systematic mutation validation of properties, so weak/tautological oracles and unreachable paths stay green forever.</td>
-  </tr>
-  <tr>
-    <td><code>building-your-harness.md</code></td>
-    <td><strong>LLMs have no taste and are non-deterministic.</strong> Standing instructions (<code>AGENTS.md</code>) and skills are <em>context</em> an agent may skip; <strong>hooks and lint gates</strong> are deterministic enforcement; <strong>rubrics</strong> encode written taste; <strong>capture-what-you-learn</strong> turns every correction into a permanent guardrail.</td>
-    <td>4-part harness: <code>AGENTS.md</code> (facts) + Skills (procedures) + Hooks/Checks (hard bans) + Rubrics (taste).</td>
-    <td>Strong <code>lint.bb</code> &amp; <code>checks.edn</code> exist for stow/shell/chrome-guard, but PBT enforcement is thin: <code>guard</code> ignores stale ledgers, <code>replay</code> runs on only 1/6 suites, <code>netem</code> runs only 2–3 smoke cases in <code>make verify</code>, and Zig has no PBT lint rules.</td>
-  </tr>
+<tr><th>Repo</th><th>Weakness the review found</th><th>Fix</th><th>Planted bug: old / new</th></tr>
+<tr><td>varv super</td><td>prompted-at came from the wall clock, so cases did not replay and the before/after boundary was never aimed at; the oracle checked only that earlier asks closed; every case used one fixed command mix</td><td>prompted-at drawn from a menu around the ask times (t-1, t, t+1); both sides of the bound checked; a command mix drawn per case (swarm); cap 0 to 3; the preamble opens with a live ask; 5 reach claims</td><td><code>&lt;</code> to <code>&lt;=</code> in answered-in-chat: old passes 4 &times; 150 trials / new fails in 22, shrunk to 1 command</td></tr>
+<tr><td>varv outbox</td><td>observe computed the risky labels, but no test read them</td><td>the labels are now reach claims (crash after send, stale file, cancel, Router batch)</td><td>record before send, and a message id that varies per pass: caught in 4 and 2 trials</td></tr>
+<tr><td>varv landing</td><td>4 gate trials; 24 measured trials never reached the conflict loop or off-stack</td><td>per-case mix, a shared-file rate and a conflict fragment: conflicts 0 &rarr; 12, off-stack 0 &rarr; 6 per 24 trials; reach claims in the full run</td><td>(reach was the gap)</td></tr>
+<tr><td>varv mailbox</td><td>uniform op mix; nothing showed that the 'taken, crashed, taken again' path ran</td><td>weights drawn per case; reach claims for a crash that loses taken mail and the retake</td><td>-</td></tr>
+<tr><td>socratic sync</td><td>a tie between edits was never judged; valid logs were judged by valid-log?, the code under test</td><td>an expected-card fold that is independent of the code; validity decided by the generator; bad rows at each field limit</td><td><code>&gt;</code> to <code>&gt;=</code> (a tie replaces the stored card): old passes / new caught; accepting at = 0: old passes / new caught, shrunk to 1 row</td></tr>
+<tr><td>socratic deck</td><td>order within each group was not checked; room came from new-today (under test); every log sat at now-1000</td><td>oldest-due-first and oldest-new-first checks; earlier reviews placed around 04:00; cases shrink to the cards that matter</td><td>newest due first, and &gt; at the day start: both old pass / new caught (shrunk to 2 cards)</td></tr>
+<tr><td>roder (guix)</td><td>the end state was not checked against roder.qnt's noStuckKeys; no reach claims; key repeat filtered out; no seed replay</td><td>the engine must be idle at the end; 5 reach claims; mix, repeat rate and length drawn per case; PROP_SEED</td><td>restore never lowers supp: old property passes 200 trials / new caught, shrunk to Cmd+A (d:lmet d:a u:lmet u:a)</td></tr>
+<tr><td>skal parse</td><td>the round trip printed var and glob parts back as text</td><td>any var or glob part fails, since the generator writes none</td><td>a quoted '*' read as a glob: old passes / new caught, shrunk to <code>ca '*'</code></td></tr>
+<tr><td>skal preview</td><td>only unsafe lines were checked</td><td>the positive half</td><td>safe-pipeline? always false: old passes / new caught</td></tr>
 </table>
-</div>
+<p><b>Found, not yet fixed</b> (exact file and line are in the audit reports): segel greeter never checks power-off or reboot, input confinement ignores pleave, and presence reads its oracle from segel's own scene. Tern: every Zig PRNG has a fixed seed that nothing prints, and the view properties print no shrunk case. brygga: stream has no forged-nonce item, and connection replays only the last event. varv input: handles of 1000 and up are never drawn. One reviewer claim turned out wrong: skal's \$ escape mutant was already caught by the old test. These are the next units, each a few lines.</p>
 
-<figure>
-  <svg viewBox="0 0 860 225" role="img" aria-label="Closed-loop PBT lifecycle adapted from antithesis-skills compared against current repo status">
-    <defs>
-      <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-        <path d="M0,1 L9,5 L0,9 z" fill="#5d6678"/>
-      </marker>
-    </defs>
-    <text x="12" y="18" font-size="13" font-weight="700" fill="#1c2230">Antithesis Closed Loop Mapped to ~/guix + Zig Projects</text>
-    <!-- Boxes -->
-    <rect x="12" y="34" width="128" height="84" rx="8" fill="#f8e3e0" stroke="#b3382c" stroke-width="1.5"/>
-    <text x="76" y="54" font-size="12" font-weight="700" text-anchor="middle" fill="#b3382c">1. Research</text>
-    <text x="76" y="71" font-size="10.5" text-anchor="middle" fill="#1c2230">11-focus discovery</text>
-    <text x="76" y="85" font-size="10.5" text-anchor="middle" fill="#1c2230">4-lens evaluation</text>
-    <text x="76" y="106" font-size="10" font-weight="700" text-anchor="middle" fill="#b3382c">MISSING</text>
-
-    <line x1="140" y1="76" x2="156" y2="76" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
-
-    <rect x="158" y="34" width="128" height="84" rx="8" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.5"/>
-    <text x="222" y="54" font-size="12" font-weight="700" text-anchor="middle" fill="#2e7d4f">2. Spec &amp; Oracle</text>
-    <text x="222" y="71" font-size="10.5" text-anchor="middle" fill="#1c2230">Quint + TLC twins</text>
-    <text x="222" y="85" font-size="10.5" text-anchor="middle" fill="#1c2230">Human-owned check</text>
-    <text x="222" y="106" font-size="10" font-weight="700" text-anchor="middle" fill="#2e7d4f">STRONG (Clj/Qnt)</text>
-
-    <line x1="286" y1="76" x2="302" y2="76" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
-
-    <rect x="304" y="34" width="128" height="84" rx="8" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.5"/>
-    <text x="368" y="54" font-size="12" font-weight="700" text-anchor="middle" fill="#8a6a1f">3. Swarm Inputs</text>
-    <text x="368" y="71" font-size="10.5" text-anchor="middle" fill="#1c2230">Per-run policy skew</text>
-    <text x="368" y="85" font-size="10.5" text-anchor="middle" fill="#1c2230">Value menus + fuzz</text>
-    <text x="368" y="106" font-size="10" font-weight="700" text-anchor="middle" fill="#8a6a1f">PARTIAL (0 Zig fuzz)</text>
-
-    <line x1="432" y1="76" x2="448" y2="76" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
-
-    <rect x="450" y="34" width="128" height="84" rx="8" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.5"/>
-    <text x="514" y="54" font-size="12" font-weight="700" text-anchor="middle" fill="#8a6a1f">4. Reach Claims</text>
-    <text x="514" y="71" font-size="10.5" text-anchor="middle" fill="#1c2230">Sometimes gates</text>
-    <text x="514" y="85" font-size="10.5" text-anchor="middle" fill="#1c2230">SUT-side asserts</text>
-    <text x="514" y="106" font-size="10" font-weight="700" text-anchor="middle" fill="#8a6a1f">PASSIVE ONLY</text>
-
-    <line x1="578" y1="76" x2="594" y2="76" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
-
-    <rect x="596" y="34" width="122" height="84" rx="8" fill="#f8e3e0" stroke="#b3382c" stroke-width="1.5"/>
-    <text x="657" y="54" font-size="12" font-weight="700" text-anchor="middle" fill="#b3382c">5. Mutate Oracle</text>
-    <text x="657" y="71" font-size="10.5" text-anchor="middle" fill="#1c2230">1 bug / property</text>
-    <text x="657" y="85" font-size="10.5" text-anchor="middle" fill="#1c2230">Kill-chain verdict</text>
-    <text x="657" y="106" font-size="10" font-weight="700" text-anchor="middle" fill="#b3382c">MISSING</text>
-
-    <line x1="718" y1="76" x2="734" y2="76" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
-
-    <rect x="736" y="34" width="112" height="84" rx="8" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.5"/>
-    <text x="792" y="54" font-size="12" font-weight="700" text-anchor="middle" fill="#8a6a1f">6. CI / Hooks</text>
-    <text x="792" y="71" font-size="10.5" text-anchor="middle" fill="#1c2230">Lint, replay, soak</text>
-    <text x="792" y="85" font-size="10.5" text-anchor="middle" fill="#1c2230">Nightly builder</text>
-    <text x="792" y="106" font-size="10" font-weight="700" text-anchor="middle" fill="#8a6a1f">UNDER-WIRED</text>
-
-    <!-- Feedback loops -->
-    <path d="M 657,118 L 657,156 L 368,156 L 368,122" fill="none" stroke="#b3382c" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr)"/>
-    <text x="512" y="150" font-size="10.5" text-anchor="middle" fill="#b3382c">survivor → bad workload / bad oracle / bad property</text>
-
-    <path d="M 792,118 L 792,188 L 76,188 L 76,122" fill="none" stroke="#2f6f8f" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr)"/>
-    <text x="434" y="182" font-size="10.5" text-anchor="middle" fill="#2f6f8f">real bugs &amp; shrunk regressions → new properties, value menus, and rubric rules (capture-what-you-learn)</text>
-
-    <!-- Legend -->
-    <rect x="12" y="204" width="10" height="10" fill="#e4f3ea" stroke="#2e7d4f"/><text x="26" y="213" font-size="10.5" fill="#1c2230">Strong today</text>
-    <rect x="120" y="204" width="10" height="10" fill="#f7efdc" stroke="#8a6a1f"/><text x="134" y="213" font-size="10.5" fill="#1c2230">Partial / passive / under-wired</text>
-    <rect x="330" y="204" width="10" height="10" fill="#f8e3e0" stroke="#b3382c"/><text x="344" y="213" font-size="10.5" fill="#1c2230">Missing loop</text>
-  </svg>
-  <figcaption>Your repo excels at stage 2 (Quint models &amp; human/agent separation) and parts of stage 3 (Clojure <code>test.check</code>, Hegel <code>netem</code>), but lacks stages 1 and 5 and leaves stages 3, 4, and 6 partially disconnected.</figcaption>
-</figure>
-</section>
-
-<section id="lens-inputs">
-<h2>3. Lens 1 (<code>antithesis-review-inputs</code>): Input Generation &amp; Swarm Audit</h2>
-<p>Applying <code>antithesis-review-inputs/references/anti-patterns.md</code> across your generators. Remember Antithesis's framing: these are <em>ceilings on what your tests can explore</em>, not verdicts that existing tests are useless.</p>
-
-<h3>High-Signal Ceilings</h3>
-
-<div class="card bad">
-  <span class="tag high">HIGH SIGNAL</span> <strong>Fixed-policy action selection (zero swarm subsetting or per-run weight skew)</strong>
-  <p>Every Zig stateful PRNG test and nearly every <code>test.check</code> generator keeps all actions active at fixed probabilities on every run:</p>
-  <ul>
-    <li><code>tern/src/core/piece.zig:819-891</code> — 3,000 steps of fixed insert/delete ratios with 0–40 B payloads. Symmetric insert/delete always active together keeps the piece tree near a steady size and <strong>never crossed the 64 KiB add-block boundary</strong> — which <code>piece.zig:922</code> notes <em>"Bombadil hit this as a panic"</em>.</li>
-    <li><code>roder/test/roder/gens/sequences.clj:21-38</code> — Fixed weights where <code>rare</code> is 1/13 and <code>spc</code> is 1/15, making the 3-key escape chord (<code>lctl+spc+esc</code>) astronomically rare; always releases all held keys and appends <code>t:600</code> at the end; skips duplicate presses (<code>d:k</code> while held), evdev repeats (<code>value=2</code>), <code>SYN_DROPPED</code>, and mid-chord config reload; tests only the single production <code>remap.edn</code>.</li>
-    <li><code>segel/src/tests.zig:757-866</code> (<code>SimWorld</code>) — Fixed 300×80 runs with fixed weights across move/resize/scale/hotplug; never runs hotplug-only storms or zero-output-then-attach regimes.</li>
-    <li><code>desktop/build/rexmux/test/rexmux/engine_test.clj:111</code> — Only 5 operation types exercised out of a much wider command/event surface.</li>
-    <li><code>desktop/build/brygga/test/brygga/gens/{keep,revive}.clj</code> — Tiny explored spaces (<code>brygga-keep</code>: 2 states, 4 transitions, 1 3-gram; <code>brygga-revive</code>: 4 states, 5 transitions, 2 3-grams; T414 float &amp; Tern-pair cases live only as unit tests).</li>
-  </ul>
-  <p><strong>What reaching it looks like:</strong> At the start of each trial/run, draw a <em>swarm policy</em>: randomly omit 0..k actions (re-roll if empty) and draw skewed weights (e.g. Dirichlet or discrete <code>{0.02, 0.3, 0.95}</code>) so some runs are insert-heavy until buffers cross 64 KiB / 1 MiB, others are delete-to-empty, and others hammer escape chords or hotplug storms.</p>
-</div>
-
-<div class="card bad">
-  <span class="tag high">HIGH SIGNAL</span> <strong>Zero byte-level / invalid-input generation across all 10 Zig projects</strong>
-  <ul>
-    <li><strong>0 calls to <code>std.testing.fuzz</code></strong> across 78.5k LOC of Zig.</li>
-    <li><code>tern/src/ui/draw.zig:1214</code> — Incremental lexer test draws exclusively from 18 hand-picked ASCII tokens, never invalid UTF-8, control characters, or lines &gt;4,096 bytes (which line 1247 truncates).</li>
-    <li><code>tern/src/ui/term.zig:433</code> — Byte-stream test explicitly skips <code>\x1b[200~</code> (bracketed paste) because <code>readPaste()</code> polls real stdin directly, and never splits inputs across 1-byte / mid-UTF-8 / mid-CSI read chunks.</li>
-    <li><code>skal/bench/main.zig:67-90</code> (<code>agree</code>) — Draws only from 53 valid canned Unicode/ANSI pieces (never malformed UTF-8, truncated OSC/DCS escapes, or overflowing lengths; <code>buf[512]</code> at line 75 has no length guard if pieces grow), and isn't even run by <code>zig build test</code>!</li>
-    <li><code>rexmux/test/rexmux/registry_test.clj:55</code> — <code>simple-api</code> explicitly skips every schema with object-typed parameters, leaving nested object validation completely unexercised.</li>
-    <li><code>snabb/test/runtime/vm_jit_gc_props.clj:34-97</code> — Only 50 flat single-op <code>(op x y)</code> JIT programs; no nested control flow, closures, multi-arity recursion, exceptions, or register-spilling pressure.</li>
-  </ul>
-</div>
-
-<div class="card bad">
-  <span class="tag high">HIGH SIGNAL</span> <strong>Hardcoded seeds, no shrinking, no scale/shape variation in Zig</strong>
-  <ul>
-    <li>All 13 Zig PRNG tests hardcode literal seeds (<code>7</code>, <code>9</code>, <code>41</code>, <code>42</code>, <code>252</code>, <code>262</code>, <code>392</code>, <code>398</code>, <code>403</code>, <code>412</code>, <code>442</code>, <code>2026</code>, <code>0x5eed</code>, <code>0x5eed1234</code>, <code>0x7399</code>, <code>0x7400</code>, <code>0x7401</code>) with zero env-var override, zero failure-seed printing, and zero shrinking. They test the exact same finite sample on every commit forever.</li>
-    <li><code>eko/src/kernels.zig:394-441</code> — Uses PRNG to fill weights for <em>exactly one hardcoded shape</em> per kernel (<code>37×96×5</code> for Q8, <code>21×64×3</code> for f16). Never tests 0, 1, non-multiples of NEON vector widths (4/8/16), odd alignments, or fp16 subnormals/NaN/±Inf.</li>
-    <li><code>desktop/build/resume/test/resume_test.clj:95</code> — Hardcodes <code>:seed 7577</code> on every run instead of rotating nightly or honoring a seed override.</li>
-  </ul>
-</div>
-
-<h3>Worth Considering &amp; Observations</h3>
+<h2>2. Antithesis skills, adapted for varv</h2>
+<p>The skill is at /home/engstrand/projects/varv/skills/property-tests/SKILL.md. init.clj adds varv's skills/ folder to the skill roots, so every Worker sees it in every repo. The change workflow's implement brief names it. <code>wf review</code> tells every reviewer to apply its 7-point checklist to any changed property, model-based or fuzz test (src/varv/workflow.clj, property-test-checklist). <code>varv.props/check</code> gained <code>:reach</code> and <code>reached!</code>, the local form of Antithesis's sometimes-assertions.</p>
 <ul>
-  <li><span class="tag med">WORTH CONSIDERING</span> <strong>No configured-limit value menus:</strong> Generators rarely build <code>{0, 1, N-1, N, N+1, MAX}</code> families around actual constants in the SUT (e.g. Tern's 64 KiB add-block size and 4,096 B line buffer, <code>roder</code>'s tap-hold <code>term_ms</code>, <code>obs-sampler</code>'s 120-codepoint label cap, <code>ane-d</code>'s tile/row-byte alignment, <code>brygga</code>'s reconnect backoff ceiling).</li>
-  <li><span class="tag med">WORTH CONSIDERING</span> <strong>Always starting from empty state &amp; fixed run lengths:</strong> Stateful tests (<code>SimWorld</code>, <code>piece.zig</code>, <code>brygga-connection</code>) always start from an empty system and run a fixed number of operations. Varying initial state (empty, pre-populated, near-capacity) and run length (short for shallow bugs, 10×–100× for leaks/wraps/rebalances) exposes phase-transition bugs.</li>
-  <li><span class="tag med">WORTH CONSIDERING</span> <strong>Non-deterministic generator bug:</strong> <code>desktop/build/jj-tidy/test.bb:288</code> calls Clojure's impure <code>(rand-int 1000)</code> inside <code>prop/for-all</code>; any failure cannot be reliably shrunk or reproduced from its seed.</li>
-  <li><span class="tag low">WHAT'S WORKING WELL</span> <code>segel/test/{greeter,layout}_props.clj</code> already support <code>PROPS_N</code> and <code>PROPS_SEED</code> env overrides; <code>tern/src/core/piece.zig:783</code> explicitly seeds round 0 with all-<code>\n</code> to test SIMD lane-counter saturation; <code>rex-netem</code> includes 19 malformed WebSocket/protocol framing attacks plus a backpressured <code>BoundedShaper</code>; <code>tern/src/syntax/org.zig:986</code> runs a real-world corpus of your own Org files.</li>
+<li>From <b>antithesis-research</b>: start from a promise in the docs, the spec or the bug history; name it safety, reach or never; distrust a property that restates the implementation.</li>
+<li>From <b>feature-workload</b>: always and sometimes, with the precondition asserted, never the violation; bounds instead of exact values under nondeterminism; boundary menus built as families around the code's constants; randomness only through the generator, so a seed replays.</li>
+<li>From <b>review-inputs</b>: randomise the policy per case (swarm testing): action subsets and weights, length across orders of magnitude, invalid and absent inputs, start state, concurrency; filter only on physical limits.</li>
+<li>From <b>mutation-testing</b>: plant one realistic bug per property, and when it survives, sort the cause into generator, oracle or property. Done by hand, with the result written in verify.html.</li>
+<li>Stack notes for test.check on snabb (which combinators exist), Zig (seeding, fuzz, asserts), Quint (negated witnesses as reach claims, MBT replay) and Bombadil.</li>
 </ul>
-</section>
+<p><b>Effect:</b> the six reviews found concrete gaps in every suite. The socratic reviewer planted five bugs in memory, and three survived. The reach claims caught a real blind spot in varv's controller property: its typed-answer rule fired in fewer than half of the 150-trial runs until the generator was aimed at it.</p>
 
-<section id="lens-assertions">
-<h2>4. Lens 2 (<code>antithesis-feature-workload</code>): Assertions, Reach Claims &amp; Oracles</h2>
-<p><code>antithesis-feature-workload</code> establishes three strict rules for oracles: (1) <strong>Reach claims (<code>Sometimes</code>) are the compass</strong> and must fail loudly when unfired; (2) <strong>Reach claims assert the precondition, never the violation</strong>; (3) <strong>Surgical SUT-side assertions</strong> catch internal invariant breaks that black-box workloads miss (and double as search guidance).</p>
-
-<h3>1. Passive Labels vs. Enforced Reach Claims</h3>
-<p>Your <code>desktop/build/pbt</code> harness already asks every suite for an <code>observe</code> function returning <code>{:steps ... :labels #{...}}</code>. That is structurally halfway to Antithesis's <code>Sometimes</code> assertions — but missing the enforcement half:</p>
+<h2>3. Hegel</h2>
+<p><b>What it is (read):</b> Hegel (https://hegel.dev, github.com/hegeldev/hegel) is from the Hypothesis authors. It is a Rust engine, libhegel, with a C ABI, plus thin frontends for Rust, Python, TypeScript, C++, Java, C#/F#, OCaml and Go. The engine owns generation, Hypothesis-style choice-sequence shrinking, a failure database, a reproduce blob and stateful rules. It is not a wire protocol: the old Python server is deprecated. There is no Clojure and no Zig frontend, and the C API has no coverage guidance. Maturity: beta, libhegel 0.53.6, 104 releases, with breaking ABI renames. T176 (Nov) measured it from bb through a pipe bridge and advised against it. T404 then ported the Python Hegel netem harnesses to snabb test.check.</p>
+<p><b>Packaging (measured):</b> libhegel builds from source with Guix's rust 1.98.1 on this M1 in 23 s, giving a 5.5 MB .so and a 23 MB .a. The Go frontend's vendored .so files are 0-byte placeholders. A Guix package needs cargo-build-system with about 10 crates vendored.</p>
+<p><b>Prototype (measured):</b> roder's pairing and end-state property, in Zig, calling libhegel directly (/home/engstrand/.local/state/varv/workflows/20261214-135959-958-change/evidence/hegel_roder.zig, about 180 lines with hand-written externs), against the test.check property, on the seeded restore bug.</p>
+<table>
+<tr><th></th><th>test.check (snabb, roder sim per case)</th><th>Hegel (Zig, in-process)</th></tr>
+<tr><td>Found the seeded bug</td><td>6/6 seeds</td><td>5/5 seeds</td></tr>
+<tr><td>Shrunk case</td><td>d:lmet d:a u:lmet u:a on 5 seeds; an equally small lalt+bspc on 1</td><td>d:lmet d:a u:lmet u:a on all 5</td></tr>
+<tr><td>Failing run, with shrinking</td><td>0.03 to 0.17 s (19 to 99 shrink steps)</td><td>7 to 13 ms (810 to 976 cases)</td></tr>
+<tr><td>200 passing cases</td><td>0.46 s</td><td>7 ms</td></tr>
+</table>
+<p>Shrink quality ties. The speed gap comes from running in-process, not from the engine: test.check pays for a process per case.</p>
+<p><b>Recommendation: partial adoption.</b></p>
 <ul>
-  <li><strong>Unfired labels never fail:</strong> If a label is never hit on baseline (0 occurrences), <code>judge</code> only checks that no <em>previously-hit</em> label is lost. A critical scenario that was never reached stays silently invisible.</li>
-  <li><strong>Wrong-precondition label in <code>roder-engine</code>:</strong> <code>roder/test/roder/property_test.clj:91-98</code> records <code>:escape-key</code> whenever a single <code>d:esc</code> appears, rather than checking that the actual 3-key escape chord (<code>lctl</code> + <code>spc</code> + <code>esc</code> simultaneously held) fired. The escape-chord property passes vacuously on almost every run.</li>
-  <li><strong>Zero reach claims in Zig tests:</strong> None of the 13 Zig PRNG tests count or assert that rare branches (piece-tree rebalance, add-block rollover, multi-output fractional scale overlap, tap-hold timeout vs interrupt) actually executed during the random loop.</li>
+<li><b>Zig, yes, when a suite needs it:</b> no bridge, a direct C ABI, real shrinking and a failure database where Tern and segel have a fixed-seed PRNG and no shrinking today. Start with Tern's piece table, behind a pinned, Guix-packaged libhegel, and keep std.testing.fuzz for byte-level parsers.</li>
+<li><b>Clojure on snabb, no:</b> snabb is static and cannot dlopen, so it would have to link a 23 MB Rust archive. test.check already shrinks as well, and the gaps found above were oracles and generators, which an engine swap does not fix.</li>
+<li><b>JVM:</b> dev.hegel:hegel exists, but nothing here runs on the JVM.</li>
+<li>Revisit when libhegel reaches 1.0.</li>
 </ul>
 
-<h3>2. Weak, Missing, or Drifting Oracles</h3>
-<ul>
-  <li><strong><code>tern/test/nvim/diff.clj</code> tolerates 5% silent regressions:</strong> <code>NVIM_DIFF_MIN=0.95</code> with fixed seed 1 and no shrinking lets up to 5% of commands silently break or trade regressions without failing CI.</li>
-  <li><strong><code>segel/src/tests.zig:897-921</code> semi-tautological oracle:</strong> The idle-inhibition property's oracle (line 908) largely duplicates the 1-line production predicate (though its monotonicity and hide-all checks add real value).</li>
-  <li><strong>Phantom / unexecuted test promises:</strong> <code>snabb/runtime/simd.zig:2</code> promises scalar-twin property tests that do not exist; <code>eko/check.sh:4</code> promises GGUF unit tests while <code>src/gguf.zig</code> has 0 tests; <code>skal/bench/main.zig:67</code> hides the width differential test inside a benchmark binary rather than <code>zig build test</code>; <code>snabb/test/snabb/props/diff.clj</code> exists but isn't wired into <code>check.sh</code>.</li>
-  <li><strong>Exact vs. bounded checks under faults:</strong> <code>varv-netem</code> and <code>rex-netem</code> handle fault-tolerant invariants well (retrying, tracking sent vs acked), but none of the Zig daemons (<code>ane-d</code>, <code>root-helper</code>, <code>obs-sampler</code>, <code>eko</code>) have fault-injection workloads or bounded recovery properties at all.</li>
-</ul>
+<h2>Where it lands</h2>
+<p>varv lands with this thread. The socratic, guix (roder plus this page) and skal commits wait in their own workspaces (/home/engstrand/.local/share/bbh/super/workspaces/T487-1-socratic, T487-1-guix and T487-1-skal) for your approval to move each repo's line. T486 wrote the inventory this builds on; nothing here changes its page.</p>
 
-<h3>3. SUT-Side Assertion Density Across the 10 Zig Projects</h3>
-<p>Both Antithesis (<code>references/assertions.md</code>) and TigerBeetle's <em>TigerStyle</em> emphasize pairing randomized workloads with high internal assertion density (positive <em>and</em> negative space). Your Zig projects vary by <strong>two orders of magnitude</strong>:</p>
-
-<figure>
-  <svg viewBox="0 0 740 286" role="img" aria-label="Zig projects comparison: LOC, assert density per kLOC, and Zig PBT count">
-    <text x="8" y="16" font-size="13" font-weight="700" fill="#1c2230">Zig Projects: Internal Assert Density (asserts / kLOC) &amp; Native PBT Count</text>
-    <text x="8" y="32" font-size="11" fill="#5d6678">Bar length = std.debug.assert per 1,000 LOC · Right column = Zig PRNG/PBT tests (std.testing.fuzz = 0 for all)</text>
-    <!-- scale: max 23 asserts/kLOC -> 360px -->
-    <g font-size="12">
-      <text x="152" y="58" text-anchor="end" fill="#1c2230">ane-d (1.2k LOC)</text>
-      <rect x="160" y="46" width="354" height="15" fill="#2e7d4f"/><text x="520" y="58" fill="#1c2230">22.7 /kLOC (27) · <tspan fill="#b3382c">0 Zig PBT</tspan></text>
-
-      <text x="152" y="81" text-anchor="end" fill="#1c2230">eko (3.9k LOC)</text>
-      <rect x="160" y="69" width="174" height="15" fill="#2e7d4f"/><text x="340" y="81" fill="#1c2230">11.1 /kLOC (43) · <tspan fill="#b3382c">0 Zig PBT</tspan></text>
-
-      <text x="152" y="104" text-anchor="end" fill="#1c2230">roder (4.1k LOC)</text>
-      <rect x="160" y="92" width="98" height="15" fill="#2f6f8f"/><text x="264" y="104" fill="#1c2230">6.3 /kLOC (26) · <tspan fill="#8a6a1f">0 Zig (Clj sim)</tspan></text>
-
-      <text x="152" y="127" text-anchor="end" fill="#1c2230">snabb (32.2k LOC)</text>
-      <rect x="160" y="115" width="70" height="15" fill="#2f6f8f"/><text x="236" y="127" fill="#1c2230">4.4 /kLOC (143 + GC_VERIFY) · <tspan fill="#8a6a1f">0 Zig</tspan></text>
-
-      <text x="152" y="150" text-anchor="end" fill="#1c2230">root-helper (1.2k LOC)</text>
-      <rect x="160" y="138" width="54" height="15" fill="#8a6a1f"/><text x="220" y="150" fill="#1c2230">3.4 /kLOC (4) · <tspan fill="#b3382c">0 Zig PBT (root!)</tspan></text>
-
-      <text x="152" y="173" text-anchor="end" fill="#1c2230">tern (17.1k LOC)</text>
-      <rect x="160" y="161" width="40" height="15" fill="#2f6f8f"/><text x="206" y="173" fill="#1c2230">2.6 /kLOC (44) · <tspan fill="#2e7d4f">9 Zig PBT</tspan></text>
-
-      <text x="152" y="196" text-anchor="end" fill="#1c2230">obs-sampler (1.2k LOC)</text>
-      <rect x="160" y="184" width="13" height="15" fill="#b3382c"/><text x="179" y="196" fill="#1c2230">0.8 /kLOC (1) · <tspan fill="#b3382c">0 Zig PBT (scrubber!)</tspan></text>
-
-      <text x="152" y="219" text-anchor="end" fill="#1c2230">segel (13.2k LOC)</text>
-      <rect x="160" y="207" width="7" height="15" fill="#b3382c"/><text x="173" y="219" fill="#1c2230">0.5 /kLOC (6) · <tspan fill="#2e7d4f">4 Zig PBT</tspan> + Clj/Hegel</text>
-
-      <text x="152" y="242" text-anchor="end" fill="#1c2230">virke (3.2k LOC)</text>
-      <rect x="160" y="230" width="2" height="15" fill="#b3382c"/><text x="168" y="242" fill="#1c2230">0.0 /kLOC (0) · <tspan fill="#b3382c">0 Zig PBT</tspan></text>
-
-      <text x="152" y="265" text-anchor="end" fill="#1c2230">skal (1.3k LOC)</text>
-      <rect x="160" y="253" width="2" height="15" fill="#b3382c"/><text x="168" y="265" fill="#1c2230">0.0 /kLOC (0) · <tspan fill="#8a6a1f">1 in bench (Clj PBT)</tspan></text>
-    </g>
-  </svg>
-  <figcaption><code>segel</code> (compositor, 13.2k LOC) has only 6 internal asserts; <code>virke</code> (shared allocator/bench library) and <code>skal</code> (Zig natives) have 0; <code>ane-d</code> and <code>eko</code> have healthy assert density but 0 randomized workloads driving them.</figcaption>
-</figure>
-</section>
-
-<section id="lens-mutation">
-<h2>5. Lens 3 (<code>antithesis-mutation-testing</code>): Harness Holes, Stale Ledgers &amp; Unvalidated Oracles</h2>
-<p>Antithesis's sharpest insight is that <strong>a green property test proves nothing about whether the property can catch a bug</strong>. Your own <code>desktop/build/pbt</code> harness illustrates this: across all 6 suites in <code>suites.edn</code>, <code>regressions/</code> does not even exist (0 bugs ever caught), and 4 of 6 suites never advanced past round 0.</p>
-
-<h3>State of the <code>desktop/build/pbt</code> Harness Today</h3>
-<div class="table">
-<table>
-  <tr><th>Suite</th><th>Rounds (Agent)</th><th>Coverage</th><th>Transitions</th><th>Disk Property SHA Matches Ledger?</th><th>Disk Generator SHA Matches Ledger?</th><th>Wired to <code>snabb replay</code>?</th></tr>
-  <tr><td><code>brygga-connection</code></td><td class="num">5 (3)</td><td class="num">29/34</td><td class="num">300→303</td><td><span class="tag measured">YES</span></td><td><span class="tag measured">YES</span></td><td><span class="tag high">NO</span></td></tr>
-  <tr><td><code>brygga-connect-mbt</code></td><td class="num">5 (2 acc, 1 rej)</td><td class="num">28/34</td><td class="num">160→209</td><td><span class="tag high">STALE</span></td><td><span class="tag measured">YES</span></td><td><span class="tag high">NO</span></td></tr>
-  <tr><td><code>brygga-keep</code></td><td class="num">1 (0)</td><td class="num">17/23</td><td class="num">4</td><td><span class="tag high">STALE</span></td><td><span class="tag high">STALE</span></td><td><span class="tag high">NO</span></td></tr>
-  <tr><td><code>brygga-revive</code></td><td class="num">1 (0)</td><td class="num">29/35</td><td class="num">5</td><td><span class="tag high">STALE</span></td><td><span class="tag high">STALE</span></td><td><span class="tag high">NO</span></td></tr>
-  <tr><td><code>brygga-stream-order</code></td><td class="num">1 (0)</td><td class="num">17/17</td><td class="num">142</td><td><span class="tag high">STALE</span></td><td><span class="tag high">STALE</span></td><td><span class="tag high">NO</span></td></tr>
-  <tr><td><code>roder-engine</code></td><td class="num">1 (0)</td><td class="num">0/0 (Zig)</td><td class="num">1017</td><td><span class="tag high">STALE</span></td><td><span class="tag high">STALE</span></td><td><span class="tag measured">YES</span></td></tr>
-</table>
-</div>
-
-<h3>7 Concrete Defects in <code>desktop/build/pbt/</code></h3>
-<ol>
-  <li><strong><code>guard.clj</code> misses stale ledgers (5/6 suites broken):</strong> <code>ledger-problems</code> (<code>guard.clj:43-57</code>) only checks consecutive historical rounds against each other — never against the current files on disk. <code>snabb guard</code> exits 0 while <code>snabb try</code> immediately refuses 5 of 6 suites with <code>[:properties-changed ...]</code>.</li>
-  <li><strong>Generator crashes rewarded as bug finds:</strong> <code>harness.clj:44-46</code> converts any <code>Throwable</code> in <code>check</code> into <code>[[:exception class msg]]</code>, and <code>judge</code> (line 255) accepts any new failure signature. Without a human-owned generator validity predicate (or separating <code>:exception</code> from property violations), an agent can win a round by emitting malformed data that NPEs <code>check</code>.</li>
-  <li><strong>3×–4× redundant execution in <code>measure</code>:</strong> <code>harness.clj:135-138</code> runs <code>explore</code> twice for timing, then <code>observe-all</code> runs both <code>problems-of check</code> and <code>observe</code> again. For <code>roder-engine</code>, where both <code>check</code> and <code>observe</code> spawn <code>roder sim</code>, a single <code>snabb try</code> spawns <strong>3,600 subprocesses</strong>.</li>
-  <li><strong>Early exit skews timing comparison:</strong> <code>explore</code> stops at <code>max-failures 5</code> (line 85), making a failing candidate appear artificially fast to <code>judge</code>.</li>
-  <li><strong><code>states</code> and <code>histories</code> unguarded in <code>judge</code>:</strong> Computed and displayed in ledger tables, but <code>judge</code> (lines 247–248) ignores regressions in <code>states</code> and <code>histories</code>.</li>
-  <li><strong>Bypassable separation regex:</strong> <code>guard.clj:31</code> checks <code>#"\((deftest|defspec|prop/for-all|is) "</code>, missing aliased <code>t/is</code>, <code>p/for-all</code>, or <code>requiring-resolve</code> in property files.</li>
-  <li><strong><code>varv</code> suites orphaned:</strong> After T359 extracted <code>varv</code> to <code>~/projects/varv</code>, its 12+ <code>test.check</code> files and 3 <code>gens/*.clj</code> files have no <code>pbt</code> harness or <code>suites.edn</code> of their own.</li>
-</ol>
-
-<h3>Why Local Mutation Testing Is 100× Cheaper for You Than for Antithesis</h3>
-<p>In Antithesis's cloud workflow, validating 15 properties costs ~75 cloud runs × 45 minutes of wall clock plus container rebuilds. In your repo, <strong><code>snabb</code>, <code>bb</code>, and Zig unit/property suites run in 0.2–5 seconds</strong>. You can run Antithesis's exact <strong>kill-chain mutation methodology</strong> locally in an ephemeral <code>jj</code> workspace (never touching <code>default@</code>) for pennies:</p>
-<ul>
-  <li>For each safety property, inject <strong>one realistic developer mistake</strong> (a dropped guard, <code>&gt;</code> vs <code>&gt;=</code>, off-by-one, skipped write barrier, missed cleanup) plus a <strong>divergence marker</strong> (a counter/log inside the branch where the mutant actually diverges).</li>
-  <li>Run the property suite and apply Antithesis's <strong>verdict ladder</strong>:
-    <ul>
-      <li><em>Marker 0 hits, property passes</em> → <strong>Bad workload / generator gap</strong> (the generator never reaches the mutated branch).</li>
-      <li><em>Marker &gt;0 hits, property passes</em> → <strong>Bad oracle</strong> (the property didn't notice the corrupted state) or <strong>bad mutant</strong> (effect masked/clamped before observation).</li>
-      <li><em>Marker &gt;0 hits, property fails in the same trial</em> → <strong>Falsified (oracle validated)</strong>.</li>
-      <li><em>Marker 0 hits, property fails anyway</em> → <strong>Pre-existing bug</strong> (triage immediately!).</li>
-    </ul>
-  </li>
-</ul>
-</section>
-
-<section id="lens-research">
-<h2>6. Lens 4 (<code>antithesis-research</code>): Portfolio Gaps Across <code>guix</code> &amp; 10 Zig Projects</h2>
-<p>Combining Antithesis's 11 discovery focuses (Data Integrity, Concurrency, Failure Recovery, Protocol Contracts, Resource Boundaries, Security Boundaries, Distributed Coordination, Lifecycle Transitions, Idempotency/Replay, Version Compatibility, Wildcard) with our codebase audit surfaces the highest-leverage blind spots not yet closed.</p>
-
-<h3>A. The 10 Zig Projects — Priority Blind Spots</h3>
-<div class="table">
-<table>
-  <tr><th>Project (LOC)</th><th>Current PBT / MBT</th><th>Highest-Value Missing Properties &amp; Fuzz Targets</th></tr>
-  <tr>
-    <td><strong><code>root-helper</code></strong><br><span class="cite">1.2k LOC · root daemon</span></td>
-    <td>3 unit tests, 0 PBT/fuzz</td>
-    <td><strong>Security boundary (Priority 0):</strong> <code>std.testing.fuzz</code> on <code>parseRequest</code> &amp; socket line framing (path traversal <code>../</code>, NULs, integer overflow in <code>heavy-&lt;pid&gt;</code>, fragmented reads). Property on <code>protectWanted</code>: attacker-controlled <code>argv</code>/<code>cmdline</code> can never spoof <code>VARV_ROLE=router</code> or <code>varv.main super serve</code>. State-machine test of log rotation &amp; reboot rate-limiter.</td>
-  </tr>
-  <tr>
-    <td><strong><code>obs-sampler</code></strong><br><span class="cite">1.2k LOC · telemetry</span></td>
-    <td>4 unit tests, 0 PBT/fuzz</td>
-    <td><strong>Privacy boundary (Priority 0):</strong> PBT/fuzz on <code>label.zig:scrub()</code> — generated synthetic secrets (Bearer, URL creds, <code>ghp_</code>, <code>sk-</code>, <code>--token</code>, <code>*_KEY=</code>) inside arbitrary/malformed UTF-8 argvs <em>never</em> appear verbatim in output, output is valid UTF-8 ≤120 codepoints. Fuzz <code>printJson</code> (always parses as valid JSON) and <code>/proc</code> parsers; PBT on <code>delta()</code> wrap/reset and <code>db.zig:prune()</code> retention window.</td>
-  </tr>
-  <tr>
-    <td><strong><code>ane-d</code></strong><br><span class="cite">1.2k LOC · ANE daemon</span></td>
-    <td>5 unit tests, 0 PBT/fuzz</td>
-    <td><strong>Crash &amp; leak safety (Priority 0):</strong> Fix <code>pack.zig:34</code> overflow &amp; <code>model.zig:144</code> defer-unmap bugs, then add a <strong>mock <code>drm.Device</code> DST harness</strong> with fault injection on <code>boInit</code>/<code>map</code>/<code>submit</code> + <code>std.testing.fuzz</code> on <code>proto.Load</code>/<code>Run</code>. Bijection PBT on <code>packPlanes</code> across arbitrary <code>[p0, p1)</code> splits and Q8_0 edge floats.</td>
-  </tr>
-  <tr>
-    <td><strong><code>eko</code></strong><br><span class="cite">3.9k LOC · dictation</span></td>
-    <td>12 unit tests, 0 PBT/fuzz</td>
-    <td><strong>Binary parsers &amp; SIMD (Priority 1):</strong> <code>std.testing.fuzz</code> on <code>gguf.zig</code> (0 tests today!), <code>wav.zig</code> (0 tests, chunk overflow), <code>wayland.zig</code> (partial reads/compaction), and <code>tokens.zig</code>. Randomized-shape differential PBT on <code>kernels.zig</code> (NEON + <code>Pool</code> vs scalar f64 across ragged sizes &amp; thread counts). State-machine DST on <code>session.zig</code>/<code>control.zig</code> (stop-before-start, recorder crash, <code>max_seconds</code>).</td>
-  </tr>
-  <tr>
-    <td><strong><code>snabb</code></strong><br><span class="cite">32.2k LOC · runtime</span></td>
-    <td>10 Zig tests, 12 Quint, BB diff, 1 Clj prop file</td>
-    <td><strong>SIMD, parsers, HAMT &amp; JIT (Priority 1):</strong> Implement the promised <code>simd.zig</code> scalar-twin PBT/fuzz (0..4096 B, unaligned, bad UTF-8). <code>std.testing.fuzz</code> on <code>reader.zig</code>, <code>lib_json.zig</code>, <code>regex.zig</code>, <code>ns_image.zig</code>, <code>lib_flat.zig</code>. Stateful Zig model test for <code>coll.zig</code> (HAMT + RRB + transient edit tokens). Shrinkable tree-expression generator for JIT vs <code>FBB_NO_JIT=1</code> vs Babashka (using built-in <code>test.check</code>). Wire <code>test/snabb/props/diff.clj</code> into <code>check.sh</code>.</td>
-  </tr>
-  <tr>
-    <td><strong><code>segel</code></strong><br><span class="cite">13.2k LOC · compositor</span></td>
-    <td>4 Zig PBT, 5 Clj PBT, 3 Quint + 2 MBT, Hegel netem</td>
-    <td><strong>Input router, layout barrier &amp; asserts (Priority 1):</strong> State-machine PBT on <code>input/router.zig</code> (stuck keys/modifiers/inhibitors/lock — same bug class as <code>roder</code>) and <code>input/touchpad.zig</code> (gesture FSM). Randomized simulation of <code>render/scene.zig</code> (<code>stageLayout</code>/configure-serial/ack/unmap/timeout). <code>std.testing.fuzz</code> on <code>bridge/{ipc,greetd,dbus}.zig</code> and <code>render/{ui,font,emoji}.zig</code>. Raise internal assert density above 0.5/kLOC.</td>
-  </tr>
-  <tr>
-    <td><strong><code>tern</code></strong><br><span class="cite">17.1k LOC · editor</span></td>
-    <td>9 Zig PBT, 2 Quint, 4 Bombadil, nvim diff</td>
-    <td><strong>Parinfer, wrap, Ex &amp; Quint replay (Priority 1):</strong> Fuzz/PBT on <code>lisp/parinfer.zig</code> (crash-free, idempotent, balanced parens) and <code>vim/{ex,search}.zig</code>. Bidirectional oracle PBT on <code>core/wrap.zig</code> (CJK/tabs/bad UTF-8). Replay <code>specs/quint/{modal,undo}.qnt</code> ITF traces against real Zig buffer/engine. Fix <code>piece.zig</code> generator to span 0 B → 128 KiB payloads and <code>term.zig</code> to test chunk-splits &amp; bracketed paste.</td>
-  </tr>
-  <tr>
-    <td><strong><code>roder</code></strong><br><span class="cite">4.1k LOC · remapper</span></td>
-    <td>13 Zig tests, 1 Quint, Clj PBT in <code>pbt</code></td>
-    <td><strong>In-process PBT, Quint MBT &amp; parser fuzz (Priority 2):</strong> Replay <code>roder.qnt</code> ITF traces against <code>roder sim --trace</code> (or in-process Zig engine). Add in-process Zig engine PBT (100k seq/s) covering duplicate press, repeat, <code>SYN_DROPPED</code>, mid-chord reload, and generated configs. <code>std.testing.fuzz</code> on <code>edn.zig</code>, <code>config.zig</code>, <code>synth.zig</code>. Fix <code>:escape-key</code> reach claim.</td>
-  </tr>
-  <tr>
-    <td><strong><code>skal</code></strong><br><span class="cite">1.3k LOC · shell natives</span></td>
-    <td>1 Zig test, 4 Clj PBT, 4 Quint + 3 MBT</td>
-    <td><strong>Move width PBT &amp; fuzz <code>/proc</code> (Priority 2):</strong> Move <code>bench/main.zig:agree</code> into <code>zig build test</code> and replace 53 canned pieces with <code>std.testing.fuzz</code> + direct invariants (<code>cutBytes</code> UTF-8 &amp; column bounds). Extract and fuzz <code>natives.zig:procInfoF</code> (weird <code>comm</code> with parens/newlines, truncated <code>/proc</code>).</td>
-  </tr>
-  <tr>
-    <td><strong><code>virke</code></strong><br><span class="cite">3.2k LOC · shared lib</span></td>
-    <td>27 unit tests, 0 PBT/fuzz, 0 asserts</td>
-    <td><strong>Foundation library (Priority 2):</strong> Stateful model test for <code>alloc.zig:Tracking</code> (alloc/resize/remap/free/freeze/OOM vs pointer map oracle). Algebraic PBT for <code>bench.zig</code> (<code>median</code>/<code>mad</code>/<code>mannWhitneyP</code> permutation invariance, symmetry, shift monotonicity, ties/NaN). Fuzz <code>bench.zig:parseReport</code> and <code>tools/guard.zig</code> Zig/ZON lexer. <em>Ideal home for shared <code>virke.pbt</code> helper.</em></td>
-  </tr>
-</table>
-</div>
-
-<h3>B. Non-Zig Components in <code>~/guix</code> With High-Risk PBT Gaps</h3>
-<ul>
-  <li><strong><code>desktop/build/brygga/csrc/brygga-panes.c</code> (2,822 LOC C):</strong> Relay framing, synchronized-output (<code>2026h/l</code>) state machine, UTF-8 splitting — zero fuzzing (despite <code>m1-av1</code> already having a mature libFuzzer harness on the same machine!).</li>
-  <li><strong><code>desktop/lib/disk_prune.clj</code> (83 LOC, destructive deletion):</strong> Pure <code>plan</code> function — ideal for quick <code>test.check</code> proving it <em>never</em> deletes under <code>:except</code>, never deletes <code>:keep</code> children, and never violates cap/idle thresholds.</li>
-  <li><strong><code>desktop/lib/stale.clj</code> + <code>stale/collect.clj</code> (1,080 LOC):</strong> Dependency graph &amp; reload planner — properties for idempotency (re-running after applying safe plan leaves zero safe stale items), never planning destructive restarts for protected services, and topological ordering.</li>
-  <li><strong><code>desktop/build/brygga/src/brygga/{place,ws,keys,hints,names}.clj</code>:</strong> Window/tab-group/Tern-pair placement reconciler (<code>place.clj</code>, 426 LOC: partition invariant, no orphaned Tern pairs, no focus steal from Chrome, idempotent <code>arrange</code>) and raw WebSocket frame codec (<code>ws.clj</code>: round-trip + arbitrary chunking + malformed frame rejection).</li>
-  <li><strong><code>desktop/build/keybindings/</code>:</strong> Prefix-freedom, conflict detection, and deterministic generation across generated binding tries (<code>remap.edn</code>, <code>leader.edn</code>, <code>bindings.edn</code>, <code>palette.edn</code>).</li>
-  <li><strong>Unreplayed Quint models &amp; orphaned harnesses:</strong>
-    <ul>
-      <li><code>rexmux.qnt::{link,streams,agents}</code> and <code>brygga/{resume,restore,windows}.qnt</code> have TLC checks but no MBT trace replayers against real code.</li>
-      <li><code>brygga/test/bombadil/{tabs,names}.ts</code> and <code>rexmux/test/bombadil/{rexmux,startup}.ts</code> are orphaned (not in any <code>bb.edn</code> or <code>checks.edn</code> task; <code>brygga/verify.clj:904-1051</code> still references deleted <code>snabb attach</code> and missing <code>cursor.ts</code>).</li>
-      <li><code>rex-netem</code> (10 Hegel props, 4 saved <code>repros/*.json</code>) and <code>varv-netem</code> (9 Hegel props, 6 saved <code>repros/*.json</code>) run <strong>only 2–3 smoke cases</strong> in <code>make verify</code> — neither their real properties nor their 10 saved repros run in CI!</li>
-      <li>Leftover dead directory <code>desktop/build/vela-netem/</code> still holds untracked <code>__pycache__/*.pyc</code> files.</li>
-    </ul>
-  </li>
-</ul>
-</section>
-
-<section id="libraries">
-<h2>7. Best Practices &amp; Libraries to Adopt</h2>
-<p>Grounded in current (2025–2026) PBT research and tooling — specifically filtered for your <strong>Guix hermetic builds, Zig 0.17.1, Babashka/<code>snabb</code>, and Python <code>hegeltest</code></strong> constraints.</p>
-
-<h3>1. Zig 0.17.1: Native Fuzzing + In-House <code>virke.pbt</code> (Over Fragile Third-Party Deps)</h3>
-<div class="table">
-<table>
-  <tr><th>Tool / Library</th><th>What It Gives You</th><th>Recommendation for Your Stack</th></tr>
-  <tr>
-    <td><strong>Zig native <code>std.testing.fuzz</code></strong><br><span class="cite">Built-in (0.14–0.17) + <code>std.testing.Smith</code></span></td>
-    <td>Zero-dependency in-process coverage-guided fuzzing (<code>zig build test --fuzz</code>), edge-coverage feedback, seed <code>.corpus</code> support, and smoke execution during normal <code>zig build test</code>. Recent Zig adds <code>std.testing.Smith</code> to map raw coverage-guided bytes into structured types.</td>
-    <td><span class="tag measured">ADOPT FIRST</span> Verify aarch64 Linux support on your Zig 0.17.1 toolchain once; if <code>--fuzz</code> works natively on M1 Linux, adopt immediately for every parser/decoder. Even if aarch64 coverage instrumentation has a quirk, the exact same <code>testOne(input: []const u8)</code> target doubles as a corpus smoke test + libFuzzer/<code>test.check</code> byte bridge.</td>
-  </tr>
-  <tr>
-    <td><strong><code>virke.pbt</code> (new ~200 LOC module in <code>virke</code>)</strong><br><span class="cite">Modeled on TigerBeetle <code>stdx/prng.zig</code> + Antithesis swarm</span></td>
-    <td>Shared across all 10 Zig repos via existing <code>virke</code> pin: <code>PBT_SEED</code> / <code>PBT_TRIALS</code> env overrides, seed+step failure banner, <code>SwarmPolicy</code> (per-run action subsetting + weight skewing using <code>std.meta.DeclEnum</code>), boundary <code>ValueMenu(N)</code> (<code>{0,1,N-1,N,N+1,MAX}</code>), <code>sometimes(label, cond)</code> reach-claim table that fails on 0 hits, and generic slice/action-list delta-debugging shrinker.</td>
-    <td><span class="tag measured">ADOPT FIRST</span> Zero external dep churn across Zig upgrades, immediately upgrades all 13 existing Zig PRNG tests and unlocks stateful/DST testing in <code>ane-d</code>, <code>segel</code>, <code>tern</code>, <code>eko</code>, <code>roder</code>, <code>virke</code>.</td>
-  </tr>
-  <tr>
-    <td><strong><code>phiat/zigcheck</code></strong> &amp; <strong><code>CogitatorTech/minish</code></strong></td>
-    <td>QuickCheck-style pure-Zig PBT libraries (<code>zigcheck</code>: 40+ generators, shrinking, <code>forAllFuzzOne</code> bridge to <code>std.testing.fuzz</code>; <code>minish</code>: zero-dep, 20+ generators, <code>map</code>/<code>flatMap</code>/<code>frequency</code>/<code>dependent</code> + shrinking).</td>
-    <td><span class="tag guess">MINE FOR IDEAS, DON'T PIN</span> Third-party Zig PBT packages frequently lag cutting-edge Zig releases (0.17.1) and complicate offline Guix vendoring. Borrow <code>minish</code>'s shrinker &amp; <code>zigcheck</code>'s <code>forAllFuzzOne</code> bridge into <code>virke.pbt</code> instead.</td>
-  </tr>
-  <tr>
-    <td><strong>TigerBeetle DST / VOPR Pattern</strong><br><span class="cite"><code>TIGER_STYLE</code> + deterministic <code>IO</code>/<code>Clock</code></span></td>
-    <td>Single-threaded deterministic simulation behind an abstract <code>IO</code>/<code>Clock</code>/<code>Device</code> interface; deterministic fault injection; pair assertions (assert at both caller and callee, positive and negative space); exact seed replay.</td>
-    <td><span class="tag measured">ADOPT FOR DAEMONS</span> Ideal fit for <code>ane-d</code> (mock <code>drm.Device</code>), <code>eko</code> (<code>session.zig</code>), <code>root-helper</code> (mock fs/clock/inotify), <code>roder</code> (in-process <code>engine.zig</code>), and <code>segel</code> (<code>scene.zig</code>/<code>router.zig</code>).</td>
-  </tr>
-</table>
-</div>
-
-<h3>2. Cross-Language &amp; Clojure / <code>snabb</code> / Python</h3>
-<div class="table">
-<table>
-  <tr><th>Tool / Library</th><th>What It Gives You</th><th>Recommendation for Your Stack</th></tr>
-  <tr>
-    <td><strong>Hegel (<code>hegeldev/hegel</code>, <code>hegel.dev</code>)</strong><br><span class="cite">Built by Hypothesis authors at Antithesis</span></td>
-    <td>Language-agnostic Rust core (<code>libhegel</code>) with C ABI / protocol implementing Hypothesis-style <strong>choice-sequence internal shrinking</strong> (shrinks arbitrary <code>bind</code>/<code>filter</code>/state-machine programs without custom shrinkers) + swarm exploration + failing-case DB.</td>
-    <td><span class="tag measured">ALREADY IN USE (Python) — EXPAND</span> You already use <code>hegeltest</code> in <code>rex-netem</code>, <code>varv-netem</code>, and <code>segel/test/netem</code>. First, wire their real properties &amp; saved <code>repros/*.json</code> into nightly/<code>make verify</code>. Longer term, <code>libhegel</code>'s C ABI makes a thin Zig or Clojure frontend viable if you ever want Hypothesis-grade internal shrinking in Zig without building a Conjecture engine yourself.</td>
-  </tr>
-  <tr>
-    <td><strong><code>clojure.test.check</code> + Swarm Combinators</strong><br><span class="cite">Bundled in <code>bb</code> &amp; <code>snabb</code></span></td>
-    <td>Already zero-dep across your Clojure repos. Add a tiny shared <code>pbt.swarm</code> namespace: <code>(gen-policy actions)</code> drawing active subsets + skewed weights inside <code>gen/bind</code> (so rose-tree shrinking simplifies policies cleanly), plus <code>value-menu</code> and <code>reach!</code> macros.</td>
-    <td><span class="tag measured">ADOPT FIRST</span> Directly solves the fixed-policy ceiling in <code>brygga</code>, <code>roder</code>, <code>rexmux</code>, <code>skal</code>, <code>segel</code>, and <code>varv</code> with zero new dependencies.</td>
-  </tr>
-  <tr>
-    <td><strong><code>czan/stateful-check</code> &amp; <code>malli.generator</code></strong></td>
-    <td><code>stateful-check</code> models command preconditions/postconditions + multi-threaded linearizability checks on top of <code>test.check</code>. <code>malli.generator</code> turns data schemas directly into generators (valid + invalid).</td>
-    <td><span class="tag inferred">SELECTIVE / PATTERN</span> Check Babashka/<code>snabb</code> compatibility first (or lift <code>stateful-check</code>'s ~300-line sequential model runner). Use <code>malli.generator</code> (or schema-derived gen) to replace <code>rexmux/registry_test.clj</code>'s <code>simple-api</code> workaround that skips object schemas.</td>
-  </tr>
-  <tr>
-    <td><strong>Coverage-Guided PBT &amp; <code>PropCov</code> Ideas</strong><br><span class="cite">FuzzChick / Antithesis guidance</span></td>
-    <td>Feedback loop from branch coverage &amp; abstract state transitions back into generator mutation / corpus retention, plus distinguishing <em>unreachable</em> branches from generator gaps.</td>
-    <td><span class="tag inferred">UPGRADE <code>desktop/build/pbt</code></span> Add corpus retention of high-novelty seeds + <code>sometimes</code> reach-claim gating to <code>pbt.harness</code>; extend coverage to Zig via <code>llvm-cov</code>/<code>gcov</code> or trace-event counters (already started in <code>roder sim --trace</code>).</td>
-  </tr>
-</table>
-</div>
-
-<h3>3. Essential Property-Design Best Practices (John Hughes + Antithesis)</h3>
-<div class="split">
-  <div class="card">
-    <strong>John Hughes' <em>"How to Specify It!"</em> Property Taxonomy</strong>
-    <ul>
-      <li><strong>Invariants:</strong> Structural truths that always hold (tree balance, UTF-8 validity, no stuck keys, non-negative deltas, no leaked secrets).</li>
-      <li><strong>Round-trip / Inverse:</strong> <code>decode(encode(x)) == x</code> (EDN, OSC 7577, WebSocket frames, <code>snabb.flat</code>, Org lines).</li>
-      <li><strong>Idempotency:</strong> <code>f(f(x)) == f(x)</code> (<code>alignTable</code>, <code>parinfer</code>, <code>stale</code> reload plan, <code>brygga/place</code> <code>arrange</code>, <code>SimWorld.sync</code>).</li>
-      <li><strong>Metamorphic:</strong> Input perturbation predicts output shift (adding a harmless flag doesn't bypass <code>root-helper</code>; permuting array preserves <code>median</code>/<code>mannWhitneyP</code>).</li>
-      <li><strong>Oracle / Differential:</strong> Fast/complex implementation vs simple slow twin (SIMD vs scalar, JIT vs interpreter, HAMT vs map, piece tree vs <code>ArrayList</code>).</li>
-      <li><strong>State-machine / Model:</strong> Command sequence against abstract model (Quint ITF replay, <code>SimWorld</code>, <code>Tracking</code> allocator).</li>
-    </ul>
-  </div>
-  <div class="card">
-    <strong>Antithesis Rules That Prevent Hollow Properties</strong>
-    <ul>
-      <li><strong>Never re-implement the SUT in the oracle:</strong> If the check mirrors the function line-for-line, both share the same bug.</li>
-      <li><strong>Never <code>.filter()</code> heavily:</strong> Construct valid structures by construction, then add a swarmed <em>invalidity knob</em> (sometimes valid, sometimes corrupt, sometimes mixed).</li>
-      <li><strong>Pair every safety invariant with a reach claim:</strong> <code>Always(!(A &amp;&amp; B))</code> paired with <code>Sometimes(A)</code> and <code>Sometimes(B)</code> — never <code>Sometimes(A &amp;&amp; B)</code>.</li>
-      <li><strong>Validate continuously, not only at the end:</strong> Bugs cancel each other out before a final check, and distance makes shrinking/triage harder.</li>
-      <li><strong>Assert bounds under faults:</strong> Split into two assertions (<code>observed &gt;= acked</code> and <code>observed &lt;= attempted</code>) so failures identify which side broke.</li>
-      <li><strong>Prove the oracle with a mutant:</strong> Until a realistic bug kills the property, treat a green pass as unverified.</li>
-    </ul>
-  </div>
-</div>
-</section>
-
-<section id="enforce">
-<h2>8. How to Enforce &amp; Encourage Better PBT (The 4-Layer Harness)</h2>
-<p>Antithesis's <code>building-your-harness.md</code> draws the sharpest line in agentic engineering: <strong>instructions (<code>AGENTS.md</code>, skills) are suggestions an LLM can forget or rationalize past; hooks and mechanical checks are laws it cannot talk past.</strong> To make great PBT the default across both human edits and autonomous Workers (<code>varv</code> / Pi / Claude Code / AGY), enforce at four distinct layers.</p>
-
-<figure>
-  <svg viewBox="0 0 780 232" role="img" aria-label="Four-layer enforcement architecture for property-based testing">
-    <text x="10" y="18" font-size="13" font-weight="700" fill="#1c2230">The 4-Layer PBT Enforcement &amp; Encouragement Stack</text>
-
-    <rect x="20" y="32" width="740" height="42" rx="7" fill="#f8e3e0" stroke="#b3382c" stroke-width="1.5"/>
-    <text x="34" y="50" font-size="12" font-weight="700" fill="#b3382c">Layer 1 · Hard Mechanical Gates (make lint / make test / check.sh / pre-land)</text>
-    <text x="34" y="66" font-size="11" fill="#1c2230">Cannot be talked past: stale-ledger fail · no rand inside for-all · no literal Zig PRNG seeds · unfired reach claims fail · repros always replayed</text>
-
-    <rect x="20" y="82" width="740" height="42" rx="7" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5"/>
-    <text x="34" y="100" font-size="12" font-weight="700" fill="#7a4fa0">Layer 2 · Specialized Agent Skills (desktop/pi/agent/skills/)</text>
-    <text x="34" y="116" font-size="11" fill="#1c2230">Codified repeatable procedures: pbt-research · pbt-review-inputs · pbt-mutate · upgraded agentic-pbt (with swarm + reach claims)</text>
-
-    <rect x="20" y="132" width="740" height="42" rx="7" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5"/>
-    <text x="34" y="150" font-size="12" font-weight="700" fill="#2f6f8f">Layer 3 · Written Taste &amp; Rubrics (AGENTS.md + TESTING_RUBRIC.md)</text>
-    <text x="34" y="166" font-size="11" fill="#1c2230">Trigger rules (when a change demands PBT) · Hughes taxonomy · Antithesis reach-claim rule · TigerStyle assert density · reviewer checklist</text>
-
-    <rect x="20" y="182" width="740" height="42" rx="7" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.5"/>
-    <text x="34" y="200" font-size="12" font-weight="700" fill="#2e7d4f">Layer 4 · Continuous Loops &amp; Visibility (Nightly guix-builder + make doctor + Regression Promotion)</text>
-    <text x="34" y="216" font-size="11" fill="#1c2230">Scheduled 20× runs, real netem &amp; --fuzz campaigns · doctor PBT health card · every real bug becomes a property + mutant + rubric line</text>
-  </svg>
-</figure>
-
-<h3>Layer 1: Hard Mechanical Gates (Deterministic, Fast, Non-Negotiable)</h3>
-<ol>
-  <li><strong>Upgrade <code>desktop/build/pbt/src/pbt/guard.clj</code> (runs in <code>make lint</code>):</strong>
-    <ul>
-      <li><strong>Fail on ledger drift:</strong> Verify current disk <code>:property-sha</code> and <code>:generator-sha</code> match the latest accepted ledger round (ending the 5/6 silent-staleness problem).</li>
-      <li><strong>Ban impure randomness inside properties:</strong> Static AST scan (<code>edamame</code>) rejecting <code>rand</code>, <code>rand-int</code>, <code>rand-nth</code>, <code>shuffle</code>, or <code>java.util.Random</code> inside any <code>prop/for-all</code> or <code>defspec</code> (would have caught <code>jj-tidy/test.bb:288</code> automatically).</li>
-      <li><strong>Harden separation check:</strong> Inspect AST symbols rather than a fragile regex so aliased <code>t/is</code> / <code>p/for-all</code> and <code>requiring-resolve</code> cannot bypass separation.</li>
-      <li><strong>Require <code>snabb replay</code> wiring:</strong> Extend <code>lint.bb:pbt-coverage-problems</code> to assert every suite in <code>suites.edn</code> has a <code>snabb replay &lt;suite&gt;</code> entry in <code>checks.edn</code> (today only 1 of 6 does).</li>
-    </ul>
-  </li>
-  <li><strong>Fix <code>desktop/build/pbt/src/pbt/harness.clj</code>:</strong>
-    <ul>
-      <li><strong>Close the exception loophole:</strong> Separate <code>:generator-or-check-exception</code> from property violations (or require a human-owned <code>:valid?</code> predicate on inputs) so <code>judge</code> <em>rejects</em> crashes caused by invalid generated inputs instead of accepting them.</li>
-      <li><strong>Enforce reach claims (<code>:must-reach</code>):</strong> Add an optional <code>:must-reach #{:escape-chord :reconnect-during-inflight ...}</code> set per suite in <code>suites.edn</code>. If any required reach label has 0 hits in <code>measure</code>, fail loudly.</li>
-      <li><strong>Guard <code>states</code> and <code>histories</code></strong> in <code>judge</code>, run <code>observe</code> once alongside <code>check</code> (eliminating 2×–4× redundant subprocess spawns in <code>roder-engine</code>), and disable early exit during timing runs.</li>
-    </ul>
-  </li>
-  <li><strong>Add a Zig PBT Lint Check in <code>virke-guard</code> (or <code>check.sh</code>):</strong>
-    <ul>
-      <li>Reject <code>std.Random.DefaultPrng.init(&lt;literal&gt;)</code> inside <code>test</code> blocks in favor of <code>virke.pbt.init(...)</code> (which reads <code>PBT_SEED</code>/<code>PBT_TRIALS</code> and prints the seed on failure).</li>
-      <li>Verify every <code>test "fuzz ..."</code> block runs its smoke corpus during plain <code>zig build test</code>.</li>
-      <li>Check for phantom test comments / unimported test files (e.g., flag `.zig` files under `src/` or `runtime/` not referenced in the root test graph so `simd.zig` / `gguf.zig` can't silently sit at 0 tests).</li>
-    </ul>
-  </li>
-  <li><strong>Wire existing assets into <code>make test</code> &amp; <code>make verify</code>:</strong>
-    <ul>
-      <li>Replay all 10 saved JSON repros (<code>rex-netem/repros/*.json</code>, <code>varv-netem/repros/*.json</code>) in <code>make test</code> (fast, deterministic, seconds!).</li>
-      <li>Wire orphaned <code>brygga/test/bombadil/tabs.ts</code>, <code>rexmux/test/bombadil/*.ts</code>, and <code>snabb/test/snabb/props/diff.clj</code> into <code>make verify</code> / <code>check.sh</code>.</li>
-      <li>Delete dead <code>desktop/build/vela-netem/</code>.</li>
-    </ul>
-  </li>
-</ol>
-
-<h3>Layer 2: Adopt Four Local Agent Skills (Ported from <code>antithesis-skills</code>)</h3>
-<p>Keep <code>desktop/pi/agent/skills/agentic-pbt</code> (narrow, generator-only loop) and add four lightweight companion skills under <code>desktop/pi/agent/skills/</code> that work locally with <code>snabb</code>, <code>zig</code>, <code>quint</code>, and <code>jj</code> — no Docker or Antithesis cloud required:</p>
-<div class="table">
-<table>
-  <tr><th>Proposed Skill</th><th>Source Inspiration</th><th>What It Does Locally</th></tr>
-  <tr>
-    <td><code>pbt-research</code></td>
-    <td><code>antithesis-research</code></td>
-    <td>Runs structured multi-focus property discovery (Data Integrity, Concurrency, Failure Recovery, Protocol, Resources, Security, Lifecycle, Idempotency, Wildcard) + a <em>separate fresh-subagent</em> 4-lens portfolio evaluation, producing a compact catalog + evidence notes per component before anyone writes a generator.</td>
-  </tr>
-  <tr>
-    <td><code>pbt-review-inputs</code></td>
-    <td><code>antithesis-review-inputs</code></td>
-    <td>Read-only audit of any <code>gens/*.clj</code>, Zig PRNG test, or Hegel workload against the 20-pattern checklist (swarm action omission, per-run weight skew, value menus, scale orders of magnitude, initial state, fault tolerance, shrinking). Outputs tiered "untapped state space" findings.</td>
-  </tr>
-  <tr>
-    <td><code>pbt-mutate</code></td>
-    <td><code>antithesis-mutation-testing</code></td>
-    <td>Creates a throwaway <code>jj</code> workspace, injects 1 realistic bug + divergence marker per safety property, runs the suite, and classifies every survivor down the verdict ladder (<em>killed</em>, <em>bad workload</em>, <em>bad oracle</em>, <em>bad mutant</em>, <em>bad property</em>). Cleans up the workspace so no mutant ever lands in <code>default@</code>.</td>
-  </tr>
-  <tr>
-    <td><code>pbt-feature</code></td>
-    <td><code>antithesis-feature-workload</code></td>
-    <td>For new features or bug fixes: writes reach claims (<code>Sometimes</code>) first, builds a boundary value menu from constants in the touched code paths, runs locally until every reach claim fires, then tightens safety invariants.</td>
-  </tr>
-</table>
-</div>
-
-<h3>Layer 3: Written Taste &amp; Rubrics (Make "Good PBT" Explicit)</h3>
-<p>Add a short, concrete <strong>PBT Rubric</strong> referenced from root <code>AGENTS.md</code> and each Zig repo's <code>AGENTS.md</code> (and checked during <code>/ultrareview</code>):</p>
-<div class="card good">
-  <strong>Proposed PBT Rubric (Trigger Rules + Rejection Rules)</strong>
-  <ul>
-    <li><strong>Mandatory PBT trigger:</strong> Any new or modified (a) parser/decoder/serializer, (b) state machine or reconciler, (c) SIMD/parallel kernel, (d) security/privacy boundary, or (e) bugfix for a crash/corruption/race <em>must</em> include either a property/fuzz test or an explicit 1-line note explaining why example tests suffice.</li>
-    <li><strong>No hardcoded-only randomness:</strong> Every randomized test must accept a seed override, print the failing seed/step, and shrink (or emit a minimal replay artifact).</li>
-    <li><strong>No tautological oracles:</strong> Never copy production logic into the test; name which Hughes law you are checking (invariant, round-trip, idempotence, metamorphic, differential, or state-machine model).</li>
-    <li><strong>Every safety property needs a reach claim:</strong> Prove the generator actually enters the risky precondition (and fails if reach count == 0).</li>
-    <li><strong>Swarm stateful generators:</strong> Any stateful workload with ≥3 actions (especially cancelling pairs like insert/delete, connect/disconnect, push/pop) must randomize active action subsets and action weights per trial/run.</li>
-    <li><strong>Bugfix promotion rule ("capture what you learn"):</strong> Every real bug found by Bombadil, users, or triage (like T170, T314, T431, T437) must land with (1) a regression case, (2) a generator/value-menu update so random search can hit that class again, and (3) a one-line mutant verification that the new test catches the unfixed code.</li>
-  </ul>
-</div>
-
-<h3>Layer 4: Continuous Exploration &amp; Visibility (Make Gaps Impossible to Ignore)</h3>
-<ul>
-  <li><strong>Nightly deep campaigns on <code>guix-builder</code>:</strong> Fast land checks stay fast (milliseconds–seconds), while a nightly timer on <code>guix-builder</code> runs:
-    <ul>
-      <li><code>varv</code> 20× property runs (the depth that caught T170's 3 data-loss bugs);</li>
-      <li>Full <code>rex-netem</code>, <code>varv-netem</code>, and <code>segel/test/netem</code> Hegel campaigns (50+ cases/property instead of 2 smoke cases);</li>
-      <li>Time-boxed <code>zig build test --fuzz</code> (e.g., 5 minutes per parser target) with persistent corpus directories checked for new crash files;</li>
-      <li>Rotated random seeds (<code>PBT_SEED=$(date +%Y%m%d)</code>) across all <code>virke.pbt</code> and <code>test.check</code> suites, reporting any failure to <code>obs</code>/<code>varv</code> Inbox.</li>
-    </ul>
-  </li>
-  <li><strong>Add a PBT Health Section to <code>make doctor</code>:</strong> Surface stale <code>pbt</code> ledgers, suites stuck at round 0, unfired reach claims, Zig projects with 0 fuzz targets or &lt;2 asserts/kLOC, unreplayed Quint specs, and last nightly campaign status — each with its one-line fix.</li>
-  <li><strong>Promote <code>desktop/build/pbt</code> into a cross-repo CLI (or port to <code>virke</code> + <code>snabb</code>):</strong> Right now <code>desktop/build/pbt</code> only tracks 6 suites in <code>guix</code> while 9 other <code>test.check</code> files in <code>guix</code> plus <code>varv</code>, <code>skal</code>, <code>segel</code>, and <code>tern</code> sit outside it. Letting any repo declare a local <code>pbt/suites.edn</code> turns the harness from a one-off experiment into everyday infrastructure.</li>
-</ul>
-</section>
-
-<section id="roadmap">
-<h2>9. Prioritized Action Plan (No Implementation Done Yet)</h2>
-<p>Ordered by <strong>real bugs prevented per hour of effort</strong>, respecting your memory/time constraints on the M1:</p>
-<div class="table">
-<table>
-  <tr><th>Phase</th><th>Action</th><th>Why First</th><th>Effort</th></tr>
-  <tr>
-    <td><strong>P0 · Fix Live Bugs &amp; Broken Gates</strong></td>
-    <td>1. Fix <code>ane-d</code> (<code>pack.zig:34</code> overflow, <code>model.zig:144</code> defer-unmap).<br>2. Fix <code>jj-tidy/test.bb:288</code> <code>rand-int</code> inside <code>for-all</code>.<br>3. Fix <code>pbt/guard.clj</code> (disk SHA check) + <code>harness.clj</code> (exception loophole) and re-baseline the 5 stale suites.<br>4. Wire saved <code>rex-netem</code>/<code>varv-netem</code> <code>repros/*.json</code> into <code>make test</code> and all 6 <code>snabb replay</code> rules.</td>
-    <td>Closes real daemon crash/UB bugs, fixes silent CI blind spots, and stops <code>snabb try</code> from failing out of the box.</td>
-    <td>Small (hours)</td>
-  </tr>
-  <tr>
-    <td><strong>P1 · Build Shared Primitives</strong></td>
-    <td>1. Add <code>virke.pbt</code> (~200 LOC: seed/trial env overrides, <code>SwarmPolicy</code>, <code>ValueMenu</code>, <code>sometimes</code> reach claims, slice/action shrinker).<br>2. Verify Zig 0.17.1 <code>std.testing.fuzz</code> on aarch64 Linux.<br>3. Add <code>pbt.swarm</code> + <code>:must-reach</code> to <code>desktop/build/pbt</code>.</td>
-    <td>Unblocks every Zig and Clojure repo simultaneously; removes the hardcoded-seed and fixed-policy ceilings everywhere.</td>
-    <td>Medium (1–2 days)</td>
-  </tr>
-  <tr>
-    <td><strong>P2 · Close Highest-Risk Blind Spots</strong></td>
-    <td>1. Security/privacy fuzzing: <code>root-helper</code>, <code>obs-sampler/label.zig</code>, <code>ane-d</code> mock-DRM DST.<br>2. Phantom tests: <code>snabb/runtime/simd.zig</code> scalar-twin PBT, <code>eko/{gguf,wav,wayland}.zig</code> fuzzing + ragged-shape <code>kernels.zig</code> PBT.<br>3. <code>tern</code> Parinfer/wrap/Ex fuzzing + fix <code>piece.zig</code> scale &amp; <code>term.zig</code> paste/chunks.<br>4. <code>segel/src/input/router.zig</code> &amp; <code>scene.zig</code> stateful PBT; <code>brygga-panes.c</code> fuzzing; <code>disk_prune.clj</code> &amp; <code>stale.clj</code> PBT.</td>
-    <td>Targets the exact trust boundaries, binary parsers, and state machines most likely to panic, corrupt data, or leak secrets.</td>
-    <td>Medium–Large (incremental per repo)</td>
-  </tr>
-  <tr>
-    <td><strong>P3 · Codify Skills, Mutation &amp; Nightly Runs</strong></td>
-    <td>1. Add <code>pbt-research</code>, <code>pbt-review-inputs</code>, <code>pbt-mutate</code>, <code>pbt-feature</code> skills + PBT Rubric in <code>AGENTS.md</code>.<br>2. Run a first <code>pbt-mutate</code> sweep across the 6 <code>suites.edn</code> properties + <code>segel</code>/<code>tern</code>/<code>skal</code> core properties to validate every oracle.<br>3. Schedule nightly rotated-seed + <code>--fuzz</code> + full Hegel <code>netem</code> + 20× <code>varv</code> runs on <code>guix-builder</code>.<br>4. Add PBT health section to <code>make doctor</code> and close remaining Quint MBT gaps (<code>roder.qnt</code>, <code>tern/{modal,undo}.qnt</code>, <code>rexmux.qnt</code>).</td>
-    <td>Turns good PBT from one-off heroics into a self-reinforcing system for both you and autonomous Workers.</td>
-    <td>Medium (ongoing)</td>
-  </tr>
-</table>
-</div>
-
-<div class="card">
-  <strong>Primary references consulted:</strong>
-  <ul>
-    <li><a href="https://github.com/antithesishq/antithesis-skills"><code>antithesishq/antithesis-skills</code></a> — <code>antithesis-research</code>, <code>antithesis-feature-workload</code>, <code>antithesis-review-inputs</code>, <code>antithesis-mutation-testing</code>, and <code>getting-started-documentation/building-your-harness.md</code></li>
-    <li>Groce et al., <em>Swarm Testing</em> (ISSTA 2012) — per-run feature/action omission &amp; policy randomization</li>
-    <li>John Hughes, <em>How to Specify It! A Guide to Writing Properties of Pure Functions</em> (TFP 2019)</li>
-    <li>TigerBeetle <em>TigerStyle</em>, <code>stdx/prng.zig</code>, and VOPR Deterministic Simulation Testing</li>
-    <li><a href="https://hegel.dev/">Hegel (<code>hegeldev/hegel</code>)</a> — cross-language Hypothesis/Conjecture internal shrinking engine</li>
-    <li>Zig native <code>std.testing.fuzz</code> / <code>std.testing.Smith</code>; <code>phiat/zigcheck</code>; <code>CogitatorTech/minish</code>; Clojure <code>test.check</code>, <code>czan/stateful-check</code>, <code>malli.generator</code></li>
-    <li>Existing repo docs: <a href="agentic-pbt.html"><code>docs/agentic-pbt.html</code></a>, <a href="testing-explained.html"><code>docs/testing-explained.html</code></a>, <a href="quint.html"><code>docs/quint.html</code></a></li>
-  </ul>
-</div>
-</section>
 </main></body></html>

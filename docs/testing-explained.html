@@ -437,6 +437,8 @@ all ok</code></pre>
 <tr><td>guix modules (Scheme)</td><td><span class=dim>·</span></td><td><span class=dim>·</span></td><td><span class=dim>·</span></td><td><span class=dim>·</span></td><td><span class=dim>·</span></td><td><span class=dim>·</span></td><td><span class=dim>·</span></td></tr>
 </table>
 
+<p>T487 then audited the suites property by property, with planted bugs, and fixed the first round: <a href="pbt-audit-antithesis.html">pbt-audit-antithesis.html</a>.</p>
+
 <p>The gaps, worst first:</p>
 <ol>
 <li><b>No fuzzing of bytes.</b> Tern's T437 crash was a byte-level bug that Bombadil hit by luck. Every parser that takes outside bytes is untested this way: Tern's text and Org code, snabb's reader, segel's IPC (T314 found four IPC bugs another way), eko's GGUF loader, ane-d's socket protocol.</li>
