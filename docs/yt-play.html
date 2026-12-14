@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Browse in Chrome, watch in one mpv on the AVD and the display&#39;s overlay plane (T489).">
+<meta name="varv-doc" content="T489">
+<title>YouTube in mpv: yt-play</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>YouTube in mpv: yt-play</h1>
+
+<p>Browse YouTube in Chrome and watch in mpv. Chrome decodes video on the AVD too, but the GPU (AGX) composes every frame of it into the screen. mpv hands its decoded NV12 frames to segel as dma-bufs (<code>--vo=dmabuf-wayland</code>), and segel with T477 puts them on the display's overlay plane, so the display controller (DCP) scans them out and the GPU composes nothing for the video.</p>
+
+<h2>Using it</h2>
+<table>
+<tr><th>Keys (in Chrome or the player)</th><th>What happens</th></tr>
+<tr><td>Alt+Space v v</td><td>The YouTube tab's video at its current time, or on a feed page the video under the pointer, plays in mpv beside Chrome. The watch tab stays open and paused for the comments.</td></tr>
+<tr><td>Alt+Space v f</td><td>Fullscreen. With no player running, it plays from Chrome in fullscreen. mpv's own <kbd>f</kbd> works too.</td></tr>
+<tr><td>Alt+Space v q</td><td>Queue after the current video.</td></tr>
+<tr><td>Alt+Space v w</td><td>Split 50/50 or 35/65 (the player takes 65 %).</td></tr>
+<tr><td>Alt+Space v Space, v h, v l</td><td>Play or pause, back 10 s, forward 10 s.</td></tr>
+<tr><td>Alt+Space v d</td><td>Close the player. Chrome gets its full width back.</td></tr>
+<tr><td>Ctrl+Alt+h, Ctrl+Alt+l</td><td>Move focus between Chrome and the player (segel's window focus, unchanged).</td></tr>
+</table>
+<p>The same actions are in Alt+Space Space and Cmd+Space as <em>YouTube: …</em> rows. From a shell: <code>yt-play open URL [--start S] [--fullscreen] [--queue]</code>, <code>yt-play status</code> (title, time, codec, <code>hwdec</code>, <code>vo</code>, dropped frames, segel's <code>:video-plane</code> counter), <code>pause</code>, <code>seek ±N</code>, <code>speed N</code>, <code>next</code> and <code>stop</code>.</p>
+<p>There is one player. Each later video loads into the same window over the IPC socket <code>$XDG_RUNTIME_DIR/yt-mpv.sock</code>. It opens on Chrome's workspace, tiled beside Chrome by segel's dwindle layout. segel's <code>yt-player</code> rule turns glass off for the player, because a glass rim over the video counts as something composed above it, which keeps the video off the plane.</p>
+
+<h2>Formats</h2>
+<p>yt-dlp picks VP9 SDR up to 1440p with Opus audio, then H.264 up to 1080p, and never AV1, which the M1's AVD cannot decode. For a lower cap, write <code>{:max-height 1080}</code> to <code>~/.config/yt-play/config.edn</code>.</p>
+<p>YouTube answers 403 unless yt-dlp solves its JavaScript challenge, which needs node and the EJS solver. <code>yt-play update-ytdlp</code> installs the release yt-dlp, which bundles the solver, into <code>~/.local/share/yt-play/</code>, and yt-play prefers it. Without it, yt-play falls back to Guix's yt-dlp, which fetches the solver from GitHub on each run (<code>remote-components=ejs:github</code>). Both played Big Buck Bunny at VP9 1440p60 with no dropped frames.</p>
+
+<h2>Watch history</h2>
+<p>A video sent from a watch tab is written back to that tab whenever mpv unloads it (the next video, or quitting). The paused tab seeks to mpv's position and plays muted for 1.5 s, then pauses and restores its mute state. YouTube's own player sends the progress, as it would for you. Past 95 %, the tab plays its last 3 s for 2.5 s instead, so YouTube marks the video watched and pauses before its autoplay starts.</p>
+<p>The limits:</p>
+<ul>
+<li>Only for videos sent from a watch tab that is still open on the same video. A feed handoff (a hovered link) has no tab, so nothing is written back.</li>
+<li>It is best effort. It relies on YouTube's <code>#movie_player</code> API (<code>seekTo</code>, <code>playVideo</code>, <code>pauseVideo</code>, <code>mute</code>) and on YouTube recording progress from a short muted play. A YouTube change can break it without any error showing.</li>
+<li>Nothing is written back periodically, so a crash loses the progress since the last unload. mpv itself still saves its own position (<code>--save-position-on-quit</code>).</li>
+</ul>
+
+<h2>What runs where</h2>
+<ul>
+<li><code>desktop/bin/yt-play</code> (snabb): the controller. It reads Chrome over its DevTools pipe (<code>desktop/lib/chrome_devtools.clj</code>, T471), so Chrome must have been started by chrome-unified. It writes a small mpv Lua hook into <code>$XDG_RUNTIME_DIR/yt-play/</code> that calls back into yt-play on unload and on quit.</li>
+<li><code>desktop/configs/segel/init.clj</code>: the <code>yt-player</code> rule and the Alt+Space <code>v</code> group in Chrome's and the player's leader. Its <code>:bin</code> palette rows live in <code>desktop/configs/keybindings/palette.edn</code>.</li>
+<li><code>modules/engstrand/features/video.scm</code>: <code>mpv-unpropagated</code>, symlinks to mpv and yt-dlp. mpv's propagated lua 5.2 would otherwise clash with the profile's lua.</li>
+<li>Checks: <code>snabb desktop/build/yt-play/test.clj</code> (unit tests) and <code>snabb desktop/build/yt-play/e2e.bb</code> (a nested segel and a headless throwaway Chrome). For power on your display: <code>snabb desktop/build/yt-play/measure.bb</code>, on battery.</li>
+</ul>
+<h2>After it lands</h2>
+<ol>
+<li><code>make home</code>: installs <code>mpv-unpropagated</code> and links <code>yt-play</code> into <code>~/.local/bin</code>, where segel's keys look for it. It needs no sudo.</li>
+<li><code>yt-play update-ytdlp</code> (optional, recommended): the release yt-dlp, which carries its own challenge solver. Run it again whenever YouTube breaks playback.</li>
+<li><code>make status</code> or <code>make refresh</code>: segel rereads <code>init.clj</code> for the rule and the keys, with no re-login.</li>
+<li>Once T477 lands on segel's main: <code>make switch</code>, then log in to segel again so the new segel runs. Then <code>snabb desktop/build/yt-play/measure.bb</code> on battery for the watts and the plane counter.</li>
+</ol>
+<p>The overlay plane needs segel with T477. Until T477 lands, the player still decodes on the AVD and skips mpv's GPU rendering, but segel's GPU composes the video like any other surface.</p>
+
+</main></body></html>

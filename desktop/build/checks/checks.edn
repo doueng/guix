@@ -302,6 +302,16 @@
    :checks ["snabb desktop/build/keybindings/check.bb"]}
   ;; Cmd+F inside Ghostty (T273): picking a Tern buffer and varv's Router on
   ;; the hidden display. Needs a Tern with tern.control (TERN_BIN picks one).
+  ;; YouTube in mpv (T489): desktop/bin/yt-play's units, then end to end in a nested segel
+  ;; (split, glass off, hwdec vaapi, dmabuf-wayland, reuse, fullscreen and split round trips)
+  ;; and on a headless throwaway Chrome (from-chrome, the feed's hovered link, history sync).
+  ;; SEGEL_BIN=<T477's segel> for the :video-plane counter; planes need DRM, so nested SKIPs it.
+  {:name "yt-play"
+   :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,segel_ipc}.clj"
+           "modules/engstrand/features/video.scm" "docs/yt-play.html"]
+   :checks ["snabb desktop/build/yt-play/test.clj"]
+   :slow ["snabb desktop/build/yt-play/e2e.bb"
+          "guix build -L modules -e '(@ (engstrand features video) mpv-unpropagated)'"]}
   {:name "winhint inner targets"
    :paths ["desktop/bin/winhint" "desktop/build/keybindings/winhint-e2e.bb" "desktop/lib/picker.clj"]
    :slow ["test-display --name winhint -- snabb desktop/build/keybindings/winhint-e2e.bb"]}

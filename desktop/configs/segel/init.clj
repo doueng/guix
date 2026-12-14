@@ -260,9 +260,28 @@
 
 (declare open-chrome-palette!)
 
+;; YouTube in mpv (T489): desktop/bin/yt-play takes the video in Chrome's
+;; YouTube tab to one mpv window (dev.engstrand.YtPlayer) beside Chrome, on
+;; the AVD decoder and the display's overlay plane. Alt+Space v in Chrome or
+;; in the player; palette.edn lists the same actions.
+(defn- yt-play! [& args]
+  (apply defaults/spawn! (str (System/getenv "HOME") "/.local/bin/yt-play") args))
+
+(def ^:private video-group
+  ["v" {:title "Video in mpv"
+        :keys [["v" {:label "Play beside Chrome" :fn #(yt-play! "from-chrome")}]
+               ["f" {:label "Play fullscreen, or toggle fullscreen" :fn #(yt-play! "toggle-fullscreen")}]
+               ["q" {:label "Queue" :fn #(yt-play! "from-chrome" "--queue")}]
+               ["w" {:label "Split 50/50 or 35/65" :fn #(yt-play! "layout" "toggle")}]
+               ["SPC" {:label "Play or pause" :fn #(yt-play! "pause")}]
+               ["h" {:label "Back 10 s" :fn #(yt-play! "seek" "-10")}]
+               ["l" {:label "Forward 10 s" :fn #(yt-play! "seek" "10")}]
+               ["d" {:label "Close the player" :fn #(yt-play! "stop")}]]}])
+
 (def ^:private chrome-leader
   {:title "Chrome"
    :keys [["SPC" {:label "Chrome's actions" :fn #(open-chrome-palette!)}]
+          video-group
           ["t"   {:title "Tab"
                   :keys [["n" {:label "New tab" :fn #(core/send-key! 3 21)}]
                          ["l" {:label "Next tab" :fn #(core/send-key! 2 109)}]
@@ -304,6 +323,7 @@
              (keys/register-bind "XF86LaunchA" {:label "Connect AirPods" :on-press #(sh! "~/.local/bin/connect-airpods")})
              (keys/register-leader-tree :local-rex rex-leader)
              (keys/register-leader-tree :local-chrome chrome-leader)
+             (keys/register-leader-tree :local-yt {:title "YouTube player" :keys [video-group]})
              ;; Chrome: Vimium remaps and Alt+Space routing.
              (keys/register-app-route {:class "google-chrome" :chord "ALT+E" :remap "CTRL+SHIFT+E"})
              (keys/register-app-route {:class "google-chrome" :chord "CTRL+T" :remap "CTRL+SHIFT+Y"})
@@ -320,13 +340,17 @@
              (as-> r (reduce (fn [r n] (keys/register-app-route r {:class pane-class :chord (str "CTRL+" n) :label (str "Rex tab " n)
                                                                    :fn #(show-tab! n)}))
                              r (range 1 10)))
+             (keys/register-app-route {:class "dev.engstrand.YtPlayer" :chord "ALT+SPACE" :leader :local-yt})
              (keys/register-app-route {:class "google-chrome" :chord "ALT+SPACE" :leader :local-chrome}))))
 
 ;; Window rules; a later rule wins. Liquid Glass under every window, Chrome
-;; left opaque (it paints its own background), and the varv popup with a
-;; deeper lens and a lighter tint, as it floats over other windows.
+;; left opaque (it paints its own background), yt-play's mpv without glass
+;; (a glass rim over its video would force the GPU to compose the video
+;; instead of the overlay plane, T489), and the varv popup with a deeper
+;; lens and a lighter tint, as it floats over other windows.
 (vm/set-rule! {:name "glass-all" :glass true})
 (vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false})
+(vm/set-rule! {:name "yt-player" :class "^dev\\.engstrand\\.YtPlayer$" :glass false})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
                :float true :w 760 :h 300 :center true
@@ -452,10 +476,11 @@
 
 (defn run-chrome-row!
   "Run palette.edn's row E: a page or chrome.* call through the ext-reload
-  helper, else its keys to Chrome, focused first."
+  helper, a program from desktop/bin, else its keys to Chrome, focused first."
   [e]
   (cond (:url e) (ext-reload! "open" (:url e))
         (:api e) (ext-reload! "do" (:api e))
+        (:bin e) (apply defaults/spawn! (executable (first (:bin e))) (rest (:bin e)))
         :else (if-let [id (chrome-window)]
                 (do (when (not= id (vm/focused)) (vm/focus! id))
                     (send-steps! (key-steps e)))

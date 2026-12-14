@@ -99,11 +99,11 @@
 
 (defn chrome-entries
   "palette.edn's Chrome rows; with GLOBAL only those that need no focused
-  Chrome: pages it opens (:url) and its chrome.* actions (:api)."
+  Chrome: pages it opens (:url), its chrome.* actions (:api) and programs (:bin)."
   ([] (chrome-entries false))
   ([global]
    (for [[i e] (map-indexed vector (config :chrome))
-         :when (or (not global) (:url e) (:api e))]
+         :when (or (not global) (:url e) (:api e) (:bin e))]
      (assoc (select-keys e [:label :keys]) :source "Chrome" :value (str "chrome:" i)))))
 
 (defn idea-entries [grammar]
@@ -159,6 +159,7 @@
   [e]
   (cond (:url e) (keyleader/run! [ext-reload "open" (:url e)])
         (:api e) (keyleader/run! [ext-reload "do" (:api e)])
+        (:bin e) (keyleader/run! (into [(str (fs/path (fs/parent (fs/real-path *file*)) (first (:bin e))))] (rest (:bin e))))
         (vector? (:chord e)) (doseq [step (:chord e)]
                                (cond (string? step) (type-keys! {:chord step})
                                      (:text step) (type-keys! {:type (:text step)})

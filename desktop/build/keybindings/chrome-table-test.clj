@@ -46,7 +46,7 @@
 (deftest each-row-runs-one-way
   (doseq [r rows]
     (is (string? (:label r)))
-    (is (= 1 (count (select-keys r [:url :api :chord :type]))) (pr-str r)))
+    (is (= 1 (count (select-keys r [:url :api :chord :type :bin]))) (pr-str r)))
   (is (apply distinct? (map :label rows)) "labels are unique, so a fuzzy pick is unambiguous"))
 
 (deftest api-rows-name-actions-the-helper-runs
@@ -60,6 +60,11 @@
 (deftest url-rows-open-pages
   (doseq [u (keep :url rows)]
     (is (re-matches #"(chrome://|https://)\S+" u) u)))
+
+(deftest bin-rows-run-programs-in-desktop-bin
+  (doseq [[prog :as bin] (keep :bin rows)]
+    (is (and (vector? bin) (every? string? bin)) (pr-str bin))
+    (is (.canExecute (java.io.File. (str "desktop/bin/" prog))) (str prog " is not an executable in desktop/bin"))))
 
 (deftest key-rows-send-keys-segel-knows
   (doseq [r rows :when (or (:chord r) (:type r))
