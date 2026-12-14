@@ -191,6 +191,12 @@
    :checks ["make lint"]
    :slow ["snabb desktop/build/antigravity/update.bb --check"
           "guix build -L modules -e '(@ (engstrand packages antigravity-cli) antigravity-cli)'"]}
+  ;; Google's Colab CLI for the Google AI Pro compute units (T485).
+  {:name "colab cli"
+   :paths ["modules/engstrand/packages/colab-cli.scm" "docs/colab-cli.html"]
+   :checks ["make lint"]
+   :slow ["guix build -L modules -e '(@ (engstrand packages colab-cli) colab-cli)'"
+          "$(guix build -L modules -e '(@ (engstrand packages colab-cli) colab-cli)')/bin/colab version"]}
   {:name "updates"
    :paths ["desktop/bin/updates" "desktop/build/updates/**"]
    :checks ["make lint" "snabb desktop/build/updates/test.bb"]}

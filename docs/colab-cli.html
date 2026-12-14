@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="How the colab command is installed, how to sign in once, and how to run the T445 notebooks on a Colab GPU.">
+<meta name="varv-doc" content="T485">
+<title>Colab CLI on the laptop</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Colab CLI on the laptop</h1>
+
+<p><b>What it is.</b> Google's <code>colab</code> command (version 0.8.1, Apache-2.0) from https://github.com/googlecolab/google-colab-cli. It asks Colab for a CPU, GPU or TPU machine, runs your local Python files or notebooks on it, moves files to and from it, and shows how many compute units you have left. It is written in pure Python (3.12 or newer) with no compiled parts, so it runs on this aarch64 laptop. Only the remote machines have GPUs.</p>
+<p><b>How it is installed.</b> It is a Guix package in your channel, defined in /home/engstrand/guix/modules/engstrand/packages/colab-cli.scm and added to the Home profile by /home/engstrand/guix/modules/engstrand/features/development.scm. It uses no venv and no pip. Guix already packages every library it needs. Three version minimums are relaxed by one release (google-auth-oauthlib, html2text, prompt-toolkit). Two Jupyter helpers are rebuilt without their tests, because those tests would pull in PyTorch. The package's build runs the upstream test suite: 710 tests pass.</p>
+
+<h2>1. Install</h2>
+<pre>cd ~/guix &amp;&amp; make switch
+colab version     # Version: 0.8.1</pre>
+
+<h2>2. Sign in once (you do this)</h2>
+<p>Sign-in uses OAuth with your Google account. Nothing opens on the laptop. The CLI prints a URL, you approve it in Chrome, and you paste back the code Google shows you. Every command that needs your account starts this flow if you have no saved token, so the easiest first step is:</p>
+<pre>colab usage</pre>
+<ol>
+<li>Open the printed <code>https://accounts.google.com/o/oauth2/auth?…</code> URL in Chrome and sign in with the account that has Google AI Pro.</li>
+<li>Approve access to Colab. The page that follows, https://sdk.cloud.google.com/applicationdefaultauthcode.html, shows a code.</li>
+<li>Paste that code at <code>Enter the authorization code:</code>. <code>colab usage</code> then prints your compute-unit balance and rate.</li>
+</ol>
+<p><b>Where the token goes.</b> This desktop runs no Secret Service (no GNOME Keyring or KeePassXC), so the stock CLI could not save the token and would ask you to sign in on every command. The package therefore sets <code>PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring</code>. The token is stored in ~/.local/share/python_keyring/keyring_pass.cfg with mode 0600, unencrypted, the same way <code>gh</code> and <code>gcloud</code> store theirs. <code>colab logout</code> deletes it.</p>
+
+<h2>3. Run one of the T445 notebooks</h2>
+<p>T445 (W647) left two notebooks. Both use Google Drive, and the Swift one needs an A100:</p>
+<ul>
+<li>/home/engstrand/projects/varv/eval/colab/swift-vs-qwen4-a100.ipynb compares Swift-Qwen4 with base Qwen4 on llama.cpp.</li>
+<li>/home/engstrand/.local/state/varv/workflows/20261213-110545-487-investigation/evidence/eko-voice/eko-voice-finetune.ipynb fine-tunes eko's Parakeet model on an L4. It needs your recordings in My Drive/eko-voice.</li>
+</ul>
+<pre>colab new -s swift --gpu A100            # allocate the VM (starts using compute units)
+colab drivemount -s swift                # mount Drive; approve the consent URL it opens
+mkdir -p ~/colab &amp;&amp; cp ~/projects/varv/eval/colab/swift-vs-qwen4-a100.ipynb ~/colab/ &amp;&amp; cd ~/colab
+colab exec -s swift --timeout 0 -f swift-vs-qwen4-a100.ipynb
+colab ls -s swift /content/drive/MyDrive/swift-bench                 # results-&lt;date&gt;.json, also in your Drive
+colab stop -s swift                      # release the VM; units keep running until you do</pre>
+<p><b>Why <code>--timeout 0</code>.</b> By default <code>colab exec</code> fails a cell after 30 seconds with no output. The llama.cpp build cell pipes its output through <code>tail -2</code>, so it stays quiet for 10–15 minutes. With <code>--timeout 0</code> there is no idle limit.</p>
+<p><b>Why <code>drivemount</code> first.</b> A notebook's own <code>drive.mount()</code> call expects a browser consent pop-up. <code>colab drivemount</code> handles that consent step for the CLI. Once Drive is mounted, the notebook's <code>drive.mount('/content/drive')</code> should just report that it is already mounted. I could not test this without your sign-in.</p>
+<p>The executed notebook, with its outputs, is saved next to the input file as <code>swift-vs-qwen4-a100_output.ipynb</code>. That is why you copy the notebook to ~/colab first: the output file then stays out of the varv checkout. If a cell errors, the CLI stops at that cell and exits 1. Run <code>colab sessions</code> to see what is still running, and <code>colab usage</code> to see what it costs.</p>
+
+<h2>Limits</h2>
+<ul>
+<li><code>colab update --install</code> would try to upgrade the CLI with pip or uv. Ignore its update banner: upgrades come from bumping the version in colab-cli.scm.</li>
+<li>Help output shows the program name as <code>.colab-real</code>. This comes from the Guix wrapper script and is only cosmetic.</li>
+<li>There is no Secret Service, so the token is stored in a plain file (see above). If you later run a keyring daemon, delete the <code>PYTHON_KEYRING_BACKEND</code> wrap in colab-cli.scm.</li>
+</ul>
+</main></body></html>

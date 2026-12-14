@@ -3,6 +3,7 @@
   #:use-module (engstrand packages antigravity-cli)
   #:use-module (engstrand packages bombadil)
   #:use-module (engstrand packages bun)
+  #:use-module (engstrand packages colab-cli)
   #:use-module (engstrand packages snabb)
   #:use-module (engstrand packages github-cli)
   #:use-module (engstrand packages pandoc)
@@ -19,7 +20,7 @@
   #:export (feature-familiar-development))
 
 (define %development-home-packages
-  (cons* %bb antigravity-cli bombadil bun github-cli pi-coding-agent quint quint-language-server
+  (cons* %bb antigravity-cli bombadil bun colab-cli github-cli pi-coding-agent quint quint-language-server
          hyperfine pandoc shellcheck shfmt tree-sitter ty typst uv
          (map specification->package
               '("clojure-tools"
