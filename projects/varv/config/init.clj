@@ -2,6 +2,7 @@
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
             [cheshire.core :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [varv.auth :as auth]
             [varv.tools :refer [eval-deadline deadline-margin-ms budget-ms live-sh kill-running! similar-names delegate]]))
@@ -63,7 +64,11 @@ You are the Router of varv super: one long-lived conversation handling the perso
 (def pi-helpers
   "Skills written for Pi name Pi helpers. Drop `await` and map `fs/read` to read-lines, `tools/read` to slurp, `fs/list` to fs/glob, `tools/edit` to edit!, and `tools/bash`, `jj/...` and `make/...` to sh. Parallelize with future or pmap.")
 
-(def skill-roots ["~/.pi/agent/skills" "~/.agents/skills" ".agents/skills" ".pi/skills"])
+(def varv-skills
+  "varv's own skills, beside its src, so every Worker sees them whatever repository it works in."
+  (some-> (io/resource "varv/tools.clj") io/file fs/parent fs/parent fs/parent (fs/path "skills") str))
+
+(def skill-roots (cond-> ["~/.pi/agent/skills" "~/.agents/skills" ".agents/skills" ".pi/skills"] varv-skills (conj varv-skills)))
 
 (defn- frontmatter
   "Top-level keys of a SKILL.md YAML header, with folded > and | values joined."

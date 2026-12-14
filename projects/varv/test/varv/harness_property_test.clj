@@ -22,8 +22,8 @@
 
 (defn- temp-dir [] (str (fs/create-temp-dir {:prefix "harness-property"})))
 
-(defn- passes [trials property]
-  (props/check (str (first t/*testing-vars*)) trials property))
+(defn- passes [trials property & opts]
+  (apply props/check (str (first t/*testing-vars*)) trials property opts))
 
 (def ^:private journal-step
   (gen/one-of [(gen/tuple (gen/return :attest) (gen/elements [{:pass? true} {:pass? false} {:pending? true}]) gen/string)
@@ -145,11 +145,17 @@
   (count (filter #(re-find (re-pattern (str "\\[(Mail|Steering) " (mail-id i) "\\]")) (:content %))
                  (transcript/load-messages dir))))
 
-(def ^:private delivery-op
-  (gen/frequency [[4 (gen/tuple (gen/return :send) (gen/choose 1 5))]
-                  [3 (gen/return [:take])]
-                  [3 (gen/return [:record])]
-                  [1 (gen/return [:crash])]]))
+(def ^:private gen-delivery-ops
+  "One case's sends, takes, records and crashes, each case with its own
+  weights (0 to 6 each), so some cases crash often between a take and its
+  record, and others build up a backlog with no takes at all."
+  (gen/let [[ws wt wr wc] (gen/vector (gen/choose 0 6) 4)
+            n (gen/choose 0 40)]
+    (let [table (filter (comp pos? first) [[ws (gen/tuple (gen/return :send) (gen/choose 1 5))]
+                                           [wt (gen/return [:take])]
+                                           [wr (gen/return [:record])]
+                                           [wc (gen/return [:crash])]])]
+      (if (seq table) (gen/vector (gen/frequency table) 0 n) (gen/return [])))))
 
 (defn- deliver!
   "Apply delivery OP to [session texts], where texts are the mail the session
@@ -158,15 +164,19 @@
   (case op
     :send (do (inbox/send! dir (str "text " i) nil (cond-> {:message-id (mail-id i)} (odd? i) (assoc :kind "steer")))
               [s texts])
-    :take [s (if-let [text (session/take-mail! s)] (conj texts text) texts)]
+    :take [s (if-let [text (session/take-mail! s)]
+               (do (props/reached! :taken-again-after-a-crash (some #(str/includes? text %) (:lost @s)))
+                   (conj texts text))
+               texts)]
     :record (if-let [text (first texts)]
               (do (session/record! s {:role "user" :content text}) [s (subvec texts 1)])
               [s texts])
-    :crash [(mail-session dir) []]))
+    :crash (do (props/reached! :crash-lost-taken-mail (seq texts))
+               [(doto (mail-session dir) (swap! assoc :lost (keep #(second (re-find #"\[(?:Mail|Steering) ([^\]]+)\]" %)) texts))) []])))
 
 (deftest property-a-session-reads-each-mailbox-message-once-across-resends-and-crashes
   (passes 100
-          (prop/for-all [ops (gen/vector delivery-op 0 40)]
+          (prop/for-all [ops gen-delivery-ops]
             (let [dir (temp-dir)
                   sent (set (keep (fn [[op i]] (when (= :send op) i)) ops))
                   step (fn [state op]
@@ -177,7 +187,8 @@
               (and caught-up
                    (every? #(= 1 (times-held dir %)) sent)
                    (empty? (inbox/pending dir))
-                   (nil? (session/take-mail! (first caught-up))))))))
+                   (nil? (session/take-mail! (first caught-up))))))
+          :reach #{:crash-lost-taken-mail :taken-again-after-a-crash}))
 
 (def ^:private checkpoint-namespaces '[user harness.one harness.two])
 (def ^:private checkpoint-names '[harness-a harness-b harness-c])

@@ -39,13 +39,38 @@
 (defn- router-rows [state]
   (keep #(when (:origin %) (:id %)) (vals (:outbox state))))
 
-(def ^:private kinds
-  "Each command kind, as often as it should come up."
-  (vec (mapcat (fn [[k n]] (repeat n k))
-               {:thread! 3 :start-worker! 4 :router-start! 1 :promote-worker! 2 :worker-running! 4 :finish-worker! 2
-                :cancel! 1 :cancel-delivered! 1 :health! 3 :resume! 2 :steer! 1 :ask! 5 :foreign-ask! 1 :reply! 5
-                :approve! 2 :draft! 1 :read! 1 :dismiss! 1 :archive! 1 :say! 2 :register-router! 1 :note! 1 :answered! 2
-                :outbox! 3 :job-exited! 1 :effect! 3 :compact! 2 :repeat 2})))
+(def ^:private default-weights
+  "Each command kind, as often as it should come up in a balanced session."
+  {:thread! 3 :start-worker! 4 :router-start! 1 :promote-worker! 2 :worker-running! 4 :finish-worker! 2
+   :cancel! 1 :cancel-delivered! 1 :health! 5 :resume! 2 :steer! 1 :ask! 5 :foreign-ask! 1 :reply! 5
+   :approve! 2 :draft! 1 :read! 1 :dismiss! 1 :archive! 1 :say! 2 :register-router! 1 :note! 1 :answered! 2
+   :outbox! 3 :job-exited! 1 :effect! 3 :compact! 2 :repeat 2})
+
+(def ^:private gen-weights
+  "The command mix of one case. A third of the cases use the balanced
+  default-weights; the rest keep a random subset of the kinds, each with its
+  own weight, so some sessions only ask and never reply, or only start Workers
+  and never finish them, and drift to states a balanced mix keeps away from."
+  (gen/frequency
+   [[1 (gen/return default-weights)]
+    [2 (gen/let [active (gen/not-empty (gen/set (gen/elements (sort (keys default-weights)))))
+                 weights (gen/vector (gen/choose 1 10) (count active))]
+         (zipmap (sort active) weights))]]))
+
+(defn- gen-kind
+  "A command kind drawn with WEIGHTS."
+  [weights]
+  (gen/frequency (for [[k w] (sort weights)] [w (gen/return k)])))
+
+(defn- prompted-at
+  "When the person last typed to WORKER, chosen by N from a menu around one
+  of its open asks: just before it, at it, just after, long before all asks and
+  a day later. Drawn from STATE, not the clock, so a seed replays the same
+  answer and the strict before/after boundary is hit on purpose."
+  [state worker n]
+  (let [opened (keep #(when (and (= worker (:worker %)) (= :open (:state %))) (:opened-at %)) (vals (:asks state)))
+        t (if (seq opened) (pick (sort opened) (quot n 8)) 1000)]
+    (pick [(dec t) t t (inc t) 0 (+ t 86400000) t (dec t)] n)))
 
 (defn- pick-id
   "Mostly one of IDS, chosen by N; one time in ten, or when there are none,
@@ -66,7 +91,7 @@
         start (fn [principal args]
                 [principal {:id id :command :start-worker! :token-hash (str "h" i) :policy policy :requires (if (zero? (mod c 5)) [:check] [])
                             :args (merge {:thread thread :workflow :change :brief "b" :repo "/r"} args)}])]
-    (case (pick kinds k)
+    (case k
       :thread! [:owner {:id id :command :thread! :args {:title (if (zero? (mod b 10)) " " "a")}}]
       :start-worker! (start :owner (when (odd? b) {:check "make t"}))
       :router-start! (start :router {:for (pick [nil "o99" (pick (router-rows state) b)] c) :check "make t"})
@@ -88,14 +113,20 @@
                                              :args {:thread (thread-of state (if (and (seq archived) (odd? b)) (pick archived a) worker)) :reason (pick ["stop" "" "stop"] b)}}])
       :cancel-delivered! [:controller {:id id :command :cancel-delivered!
                                        :args {:worker (pick-id (keep #(when (= :cancelling (:state %)) (:id %)) (vals (:workers state))) b worker)}}]
-      :health! (let [w (get-in state [:workers worker])
-                     alive? (and (odd? b) (not (and w (model/session-ended? w))))]
+      :health! (let [typed? (zero? (mod c 2))
+                     asking (keep #(when (and (= :working (:state %)) (some (fn [q] (and (= (:id %) (:worker q)) (= :open (:state q)))) (vals (:asks state))))
+                                     (:id %))
+                                  (sort-by (comp model/id-order :id) (vals (:workers state))))
+                     aimed? (and typed? (seq asking) (pos? (mod b 4)))
+                     worker (if aimed? (pick asking a) worker)
+                     w (get-in state [:workers worker])
+                     alive? (and (or aimed? (odd? b)) (not (and w (model/session-ended? w))))]
                  [:controller {:id id :command :health!
                                :args {:worker worker :at i
                                       :health {:classification (if alive? :running :session-ended)
                                                :process (if alive? {:pid 7 :start "s"} {})
                                                :busy (boolean (and alive? (zero? (mod b 3))))
-                                               :prompted-at (when (and alive? (zero? (mod c 2))) (System/currentTimeMillis))
+                                               :prompted-at (when (and alive? typed?) (prompted-at state worker a))
                                                :jobs (if (zero? (mod c 3)) [{:id "j1" :state :rebooted}] [])}}}])
       :resume! (let [ended (keep #(when (model/session-ended? %) (:thread %)) (vals (:workers state)))]
                  [:owner {:id id :command :resume! :token-hash (str "h" i) :policy policy
@@ -296,10 +327,12 @@
 
        :health!
        (when-let [p (and (not refused) (get-in args [:health :prompted-at]))]
-         (let [w (get-in after [:workers (:worker args)])]
-           (when (and (= :working (get-in before [:workers (:worker args) :state]))
-                      (some #(and (= (:id w) (:worker %)) (= :open (:state %)) (< (:opened-at %) p)) (vals (:asks after))))
-             (bad :typed-answer-left-asks-open))))
+         (let [w (get-in after [:workers (:worker args)])
+               mine-open (fn [st] (filter #(and (= (:id w) (:worker %)) (= :open (:state %))) (vals (:asks st))))]
+           (when (= :working (get-in before [:workers (:worker args) :state]))
+             (cond (some #(< (:opened-at %) p) (mine-open after)) (bad :typed-answer-left-asks-open)
+                   (some #(and (not (< (:opened-at %) p)) (not= :open (get-in after [:asks (:id %) :state]))) (mine-open before))
+                   (bad :typed-answer-closed-a-later-ask)))))
 
        :start-worker!
        (cond (and t (= :router principal) (not (get-in before [:outbox (:for args) :origin])))
@@ -393,11 +426,11 @@
 
 (def ^:private preamble
   "Random numbers that open with three threads, a Router and two running
-  Workers, so short sequences reach asks and replies. Each is [kind a b c] with
-  kind an index into kinds."
-  (let [k #(.indexOf kinds %)]
-    [[(k :thread!) 0 1 0] [(k :thread!) 0 1 0] [(k :thread!) 0 1 0] [(k :register-router!) 0 0 0]
-     [(k :start-worker!) 1 1 1] [(k :worker-running!) 1 0 0] [(k :start-worker!) 2 1 1] [(k :worker-running!) 1 0 0]]))
+  Workers, one of which has an open ask it did not stop for, so short
+  sequences reach replies and answers typed into a chat. Each is [kind a b c]."
+  [[:thread! 0 1 0] [:thread! 0 1 0] [:thread! 0 1 0] [:register-router! 0 0 0]
+   [:start-worker! 1 1 1] [:worker-running! 1 0 0] [:start-worker! 2 1 1] [:worker-running! 1 0 0]
+   [:ask! 0 0 0]])
 
 (defn- history-problems
   "What breaks 'the state is a function of the event log' for the store at
@@ -452,6 +485,21 @@
            :when (not= :not-running r)]
        [:stale-worker-id-not-refused command (:id w) r]))))
 
+(defn- reach!
+  "Record the risky states this STEP reached, from the state BEFORE to AFTER
+  and the commit's OUT, for the property's reach claims."
+  [[_ cmd] before after out]
+  (let [open (fn [st w] (count (filter #(and (= w (:worker %)) (= :open (:state %))) (vals (:asks st)))))
+        w (get-in cmd [:args :worker])
+        p (get-in cmd [:args :health :prompted-at])
+        working? (= :working (get-in before [:workers w :state]))]
+    (props/reached! :repeat-replayed (:repeat? out))
+    (props/reached! :refused (:refused out))
+    (props/reached! :worker-queued (some #(= :queued (:state %)) (vals (:workers after))))
+    (when (and (= :health! (:command cmd)) p working? (not (:refused out)))
+      (props/reached! :typed-answer-closed-an-ask (< (open after w) (open before w)))
+      (props/reached! :typed-at-an-asks-own-ms (some #(and (= w (:worker %)) (= :open (:state %)) (= p (:opened-at %))) (vals (:asks before)))))))
+
 (defn- run-steps
   "Commit the commands random CHOICES make, one at a time, on a store with a
   Worker cap of CAP, taking a snapshot before step SNAP-AT. A choice can repeat
@@ -467,7 +515,7 @@
         (if (nil? ch)
           (let [[late state] (fire-timers db state)]
             (when-let [problems (seq (concat late (history-problems db path state) (call-shape-problems state)))] {:problems (vec problems)}))
-          (let [[step first-result] (if (= :repeat (pick kinds (first ch)))
+          (let [[step first-result] (if (= :repeat (first ch))
                                       (pick accepted (second ch))
                                       [(command state cap i ch)])]
             (if (nil? step)
@@ -478,6 +526,7 @@
                              (catch clojure.lang.ExceptionInfo e {:refused (refusal e) :state state}))
                     after (:state out)
                     launched (into launched (keep #(when (#{:starting :working} (:state %)) (:id %))) (vals (:workers after)))
+                    _ (reach! step state after out)
                     problems (concat (if (:repeat? out)
                                        (concat (when (not= first-result (:result out)) [[:repeat-gave-another-result]])
                                                (when (not= state after) [[:repeat-changed-state]])
@@ -493,12 +542,18 @@
                          launched)))))))
       (finally (store/close! db) (fs/delete-tree dir)))))
 
-(def ^:private choice (gen/vector (gen/choose 0 1000) 4))
+(def ^:private gen-choices
+  "One case's commands: its own command mix (gen-weights), and a length that
+  is short in some cases and long in others."
+  (gen/let [weights gen-weights
+            n (gen/frequency [[2 (gen/choose 1 12)] [3 (gen/choose 13 60)]])]
+    (gen/vector (gen/tuple (gen-kind weights) (gen/choose 0 1000) (gen/choose 0 1000) (gen/choose 0 1000)) 1 n)))
 
 (deftest property-random-command-sequences-keep-the-controllers-rules
   (props/check "random command sequences" 150
-               (prop/for-all [cap (gen/choose 1 2)
+               (prop/for-all [cap (gen/choose 0 3)
                               snap-at (gen/choose 0 70)
-                              choices (gen/vector choice 1 60)]
+                              choices gen-choices]
                  (nil? (run-steps cap snap-at choices)))
-               :explain run-steps))
+               :explain run-steps
+               :reach #{:repeat-replayed :refused :worker-queued :typed-answer-closed-an-ask :typed-at-an-asks-own-ms}))

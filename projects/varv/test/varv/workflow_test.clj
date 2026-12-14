@@ -132,7 +132,13 @@
       (is (str/starts-with? (:reviewer verdict-gate) "varv-review/"))
       (is (not-any? #(str/includes? (slurp (str %)) "<principle")
                     (fs/glob (fs/parent (:evidence (wf/status id))) "reviews/*/messages.jsonl"))
-          "the reviewer judges the criteria, not the phase's principles"))))
+          "the reviewer judges the criteria, not the phase's principles")
+      (let [checklist (str (fs/path wf/skills-dir "property-tests" "SKILL.md"))]
+        (is (fs/exists? checklist) "the brief names a checklist that exists")
+        (is (str/includes? (slurp checklist) "## Review checklist"))
+        (is (some #(str/includes? (slurp (str %)) checklist)
+                  (fs/glob (fs/parent (:evidence (wf/status id))) "reviews/*/messages.jsonl"))
+            "the reviewer is pointed at the property-test checklist")))))
 
 (defn- cli [& args] (with-out-str (with-redefs [wf/default-id (constantly nil)] (apply wf/-main args))))
 

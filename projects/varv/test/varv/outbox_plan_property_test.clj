@@ -148,12 +148,14 @@
 (defn observe
   "Case C as the harness sees it: each round's abstract world, the kinds of
   effect its pass planned, whether it crashed, and labels for the paths that
-  matter (a crash between a send and its record, a resend, a cancel row)."
+  matter (a crash between a send and its record, a resend, a cancel row),
+  with the rules it broke as :problems."
   [c]
-  (let [rounds (atom [])]
-    (run-case c (fn [before plan crash after] (swap! rounds conj [before plan crash after])))
+  (let [rounds (atom [])
+        problems (vec (run-case c (fn [before plan crash after] (swap! rounds conj [before plan crash after]))))]
     (let [kinds (fn [plan] (vec (sort (distinct (map (fn [[k x]] (if (= :command k) (:command x) k)) plan)))))]
-      {:steps (into (if-let [[w] (first @rounds)] [{:state (abstract w) :action :start}] [])
+      {:problems problems
+       :steps (into (if-let [[w] (first @rounds)] [{:state (abstract w) :action :start}] [])
                     (for [[_ plan crash after] @rounds]
                       {:state (abstract after) :action [(kinds plan) (some? crash)]}))
        :labels (set (concat
@@ -171,5 +173,9 @@
 
 (deftest property-the-outbox-plan-sends-each-row-once-and-never-to-the-finished
   (props/check "outbox-plan" 300
-               (prop/for-all [c gens/gen-case] (empty? (run-case c)))
-               :explain run-case))
+               (prop/for-all [c gens/gen-case]
+                 (let [{:keys [problems labels]} (observe c)]
+                   (run! props/reached! labels)
+                   (empty? problems)))
+               :explain run-case
+               :reach #{:crash-after-send :stale-file-deleted :cancel-sent :router-batch}))

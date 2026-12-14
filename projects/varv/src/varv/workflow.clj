@@ -41,6 +41,16 @@
   (str (fs/normalize (fs/path (fs/parent (str (fs/file (io/resource "varv/workflow.clj"))))
                               ".." ".." "principles"))))
 
+(def skills-dir
+  "varv's own skills, beside principles-dir. init.clj lists them for every Worker."
+  (str (fs/normalize (fs/path principles-dir ".." "skills"))))
+
+(def property-test-checklist
+  "What `wf review` adds to every review brief, so a reviewer judges a changed property test by the same checklist the Worker wrote it with."
+  (str "When the diff adds or changes a property-based, model-based, fuzz or random-input test, also apply the Review checklist at the end of "
+       (fs/path skills-dir "property-tests" "SKILL.md")
+       " to the tests it touches; a concrete checklist gap there, with the bug it lets through, is a blocking problem."))
+
 (defn principle-file [principle]
   (str (fs/path principles-dir (str "principle-" principle) "SKILL.md")))
 
@@ -431,6 +441,7 @@
                    "Task: " (:task st) "\n"
                    "Repo: " (:cwd st) "\n"
                    "Evidence directory: " (evidence-dir id) "\n\n"
+                   property-test-checklist "\n\n"
                    "Read the evidence and the repo as needed. Fail only for a blocking problem you can show: a command you ran and its output, or a quoted line of the evidence or the repo that breaks the criteria. Mention non-blocking nits or suggestions without failing the review. "
                    "Finish with one line, VERDICT: pass or VERDICT: fail, then a short reason that names that proof.")
         s (session/new-session {:dir dir :init nil :cwd (:cwd st)

@@ -93,19 +93,23 @@
         world (cond-> world
                 (and dirty? (not= :in-progress (:refused r))) (problem :dirty-copy-landed thread r)
                 (and (not dirty?) (= :in-progress (:refused r))) (problem :clean-copy-refused thread))
+        _ (props/reached! :dirty-copy-refused (= :in-progress (:refused r)))
         r (if (= :in-progress (:refused r)) (do (jj ws "commit" "-m" "last") (attempt {})) r)
         heads (lines repo (str "heads(::default@- | ::(" (str/join "|" (cons "root()" landed)) "))") "commit_id")
         world (cond-> world
                 (and (= :unclear-tip (:refused r)) (= 1 (count heads))) (problem :one-tip-called-unclear)
                 (and (not= :unclear-tip (:refused r)) (> (count heads) 1)) (problem :two-tips-not-refused r))
+        _ (props/reached! :unclear-tip (= :unclear-tip (:refused r)))
         r (if (= :unclear-tip (:refused r))
             (attempt {:onto (first (lines repo (str "latest(" (last landed) ")") "commit_id"))})
             r)
         r (loop [r r n 0]
             (cond (> n 8) r
-                  (:conflicts r) (do (resolve-conflicts! ws (str (:onto r) ".." thread "-1@ ~ ::default@-"))
+                  (:conflicts r) (do (props/reached! :conflicts-resolved)
+                                     (resolve-conflicts! ws (str (:onto r) ".." thread "-1@ ~ ::default@-"))
                                      (recur (attempt {:onto (:onto r)}) (inc n)))
                   (= :off-stack (:refused r)) (let [o @onto]
+                                                (props/reached! :off-stack)
                                                 (jj ws "new" (str "latest(heads(roots(" (:onto r o) "..@ ~ ::default@-)::) ~ (empty() & description(exact:\"\")))"))
                                                 (recur (attempt {:onto o}) (inc n)))
                   :else r))]
@@ -116,7 +120,9 @@
       :else
       (let [tip (first (lines repo (:landed r) "commit_id"))
             world (check-landing world (update w :files #(dissoc % "shared.txt")) tip before-line)
-            moved (workspace/advance! {:repo repo :tip tip :move move})]
+            moved (workspace/advance! {:repo repo :tip tip :move move})
+            _ (props/reached! :landed-after-an-earlier-landing (seq landed))
+            _ (props/reached! :landed-past-the-persons-commit (seq (:person world)))]
         (workspace/retire! {:repo repo :workspace ws})
         (cond-> (-> world
                     (assoc-in [:workers i :landed?] true)
@@ -173,10 +179,29 @@
         (seq (concat (:problems world) lost)))
       (finally (fs/delete-tree root)))))
 
-(def ^:private op
-  (gen/tuple (gen/frequency [[2 (gen/return :start)] [5 (gen/return :commit)] [1 (gen/return :edit)]
-                             [2 (gen/return :person-commit)] [2 (gen/return :person-edit)] [3 (gen/return :land)]])
-             (gen/choose 0 100) (gen/choose 0 100)))
+(def ^:private op-weights
+  {:start 2 :commit 5 :edit 1 :person-commit 2 :person-edit 2 :land 3})
+
+(def ^:private gen-ops
+  "One case's operations. Each case draws its own mix: the balanced
+  op-weights or a random weight per kind, and how often a commit touches the
+  shared file (b a multiple of 4), from never to most of the time, and half
+  the cases a fragment where two Workers commit to it and land, so landing's
+  conflict loop runs in the gate's few trials."
+  (gen/let [weights (gen/one-of [(gen/return op-weights)
+                                 (gen/fmap #(zipmap (keys op-weights) %) (gen/vector (gen/choose 0 6) (count op-weights)))])
+            share (gen/elements [0 1 4])
+            n (gen/choose 4 18)
+            a (gen/choose 0 100)
+            fragment (gen/frequency [[1 (gen/return [])] [1 (gen/return [[:commit 0 0] [:commit 1 4] [:land 0 1] [:land 1 1]])]])
+            at (gen/choose 0 18)]
+    (let [b (gen/frequency [[share (gen/fmap #(* 4 %) (gen/choose 0 25))] [3 (gen/choose 0 100)]])
+          kinds (for [[k w] (sort weights) :when (pos? w)] [w (gen/return k)])]
+      (gen/fmap (fn [ops]
+                  ;; Half the cases carry two Workers' commits to the shared file and both landings, somewhere in the run.
+                  (let [[pre post] (split-at (min at (count ops)) ops)]
+                    (vec (concat pre (map (fn [[k x y]] [k (+ a x) (* 4 (+ a y))]) fragment) post))))
+                (gen/vector (gen/tuple (if (seq kinds) (gen/frequency kinds) (gen/return :land)) (gen/choose 0 100) b) 4 n)))))
 
 (deftest landing-regressions-the-property-found
   (doseq [[why ops] {:stack-left-behind [[:commit 0 0] [:edit 0 0] [:start 0 0] [:commit 46 0] [:land 16 0] [:land 0 0]]
@@ -186,7 +211,10 @@
 
 (deftest property-landing-random-stacks-keeps-the-line-and-loses-nothing
   (props/check "landing" 4
-               (prop/for-all [ops (gen/vector op 4 18)]
+               (prop/for-all [ops gen-ops]
                  (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops))))
                :explain #(run-world (concat [[:start 0 0] [:start 0 0]] %))
-               :max-size 30 :full 30))
+               :max-size 30 :full 30
+               ;; Measured over 24 trials: conflicts resolved 12 times, off-stack 6, a landing onto an
+               ;; earlier one 14. The gate's 4 trials miss some by chance, so only the full run claims them.
+               :reach (when (> (props/scale) 1) #{:conflicts-resolved :off-stack :landed-after-an-earlier-landing :dirty-copy-refused})))
