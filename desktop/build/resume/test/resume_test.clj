@@ -49,6 +49,31 @@
     (is (some? (resume/report! {:pid 1 :argv ["pi"]} {:env {"OSC7577_TOKEN" "abcdefghijklmnopqrstuvwxyz"} :tty f})))
     (is (str/starts-with? (slurp f) "\u001b]7577;pid=1:time="))))
 
+(deftest a-report-reaches-a-real-terminal
+  ;; snabb's spit cannot write to a pty ("write failed: /dev/pts/N"), which
+  ;; for a while silently stopped jjui's, the Inbox's and ssh's reports.
+  (let [lib (str (babashka.fs/canonicalize "../../lib"))
+        p ((requiring-resolve 'snabb.pty/spawn)
+           ["snabb" "-cp" lib "-e" "(require 'resume) (resume/report! {:pid 1 :argv [\"pi\"]})"]
+           {:extra-env {"OSC7577_TOKEN" "abcdefghijklmnopqrstuvwxyz"}})
+        out (loop [acc "" n 0]
+              (let [b ((requiring-resolve 'snabb.pty/read) p {:timeout-ms 500})]
+                (if (and (seq b) (< n 40)) (recur (str acc (String. ^bytes b "ISO-8859-1")) (inc n)) acc)))]
+    ((requiring-resolve 'snabb.pty/close) p)
+    (is (str/includes? out "\u001b]7577;pid=1:time=") out)))
+
+(deftest a-launcher-skips-other-launchers
+  ;; Another checkout's copy of desktop/bin/jjui ahead on PATH (a Worker's
+  ;; workspace beside ~/.local/bin) would exec this one back, for ever.
+  (let [d (babashka.fs/create-temp-dir)
+        mk (fn [dir body] (babashka.fs/create-dirs dir)
+             (let [f (str dir "/jjui")] (spit f body) (babashka.fs/set-posix-file-permissions f "rwx------") f))
+        self (mk (str d "/a") "#!/usr/bin/env snabb\n(resume/program \"jjui\" *file*)\n")
+        _ (mk (str d "/b") "#!/usr/bin/env snabb\n(resume/program \"jjui\" *file*)\n")
+        real (mk (str d "/c") "\u007fELF not a launcher")]
+    (is (= real (resume/program "jjui" self (str d "/a:" d "/b:" d "/c"))))
+    (babashka.fs/delete-tree d)))
+
 ;; What Rex does with a report: check the mac, then decode each key.
 (defn- sha [^String s]
   (apply str (map #(format "%02x" (bit-and % 0xff)) (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8")))))

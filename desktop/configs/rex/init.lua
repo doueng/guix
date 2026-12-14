@@ -17,6 +17,12 @@ rex.set("resume.trust.pi_new", { command = { "pi" } })
 -- this for it). The Router and the Workers live in the host, so it reattaches.
 rex.set("resume.trust.varv_inbox", { command = { "varv", "inbox" } })
 
+-- Tern on files (tern.resume in ~/projects/tern, T483): the same files at the
+-- same places, from the state file that Tern keeps for itself.
+rex.set("resume.trust.tern", {
+  command = { "tern", "--resume", rex.match.under("~/.local/state/tern/resume") },
+})
+
 -- jjui, from desktop/bin/jjui.
 rex.set("resume.trust.jjui", { command = { "jjui" } })
 

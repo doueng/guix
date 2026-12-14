@@ -260,7 +260,7 @@
            "desktop/pi/agent/extensions/rex-resume.ts" "desktop/configs/rex/**"
            "modules/engstrand/packages/rex.scm"]
    :checks ["make lint" "cd desktop/build/resume && snabb test"]
-   :slow ["cd desktop/build/resume && snabb e2e"]}
+   :slow ["cd desktop/build/resume && snabb e2e" "cd desktop/build/resume && snabb tern-e2e"]}
   ;; Chrome as a Rex pane (T240): rex-chrome's plan, then a throwaway Rex
   ;; server with a fake Chrome helper, then a real Chrome in the test display.
   {:name "rex-chrome"

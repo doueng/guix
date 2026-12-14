@@ -84,19 +84,37 @@
    (let [t (token (or env (System/getenv)))
          s (when (and t tty) (sequence-for (update report :time #(or % (now))) t))]
      (when s
-       (spit tty s)
+       ;; A stream, not spit: snabb's spit cannot write to a terminal device
+       ;; ("write failed: /dev/pts/N"), which silently stopped every report.
+       (with-open [o (java.io.FileOutputStream. (str tty))]
+         (.write o (.getBytes ^String s "UTF-8")))
        s))))
 
+(defn- launcher?
+  "Whether F is a launcher of this kind (a script that looks its program up
+  here), such as another checkout's copy of SELF: two of them on PATH would
+  exec each other for ever."
+  [f]
+  (try (with-open [in (java.io.FileInputStream. (str f))]
+         (let [buf (byte-array 4096)
+               n (.read in buf)
+               head (if (pos? n) (String. buf 0 n "ISO-8859-1") "")]
+           (and (str/starts-with? head "#!") (str/includes? head "resume/program"))))
+       (catch Exception _ false)))
+
 (defn program
-  "The first NAME on PATH that is not the launcher at SELF, by real path, as
-  a launcher that shares its program's name finds the program."
-  [name self]
-  (let [me (str (fs/real-path self))]
-    (some (fn [dir]
-            (let [f (fs/path dir name)]
-              (when (and (fs/executable? f) (not (fs/directory? f)) (not= me (str (fs/real-path f))))
-                (str f))))
-          (str/split (or (System/getenv "PATH") "") #":"))))
+  "The first NAME on PATH that is not the launcher at SELF, by real path,
+  nor another such launcher, as a launcher that shares its program's name
+  finds the program."
+  ([name self] (program name self (System/getenv "PATH")))
+  ([name self path]
+   (let [me (str (fs/real-path self))]
+     (some (fn [dir]
+             (let [f (fs/path dir name)]
+               (when (and (fs/executable? f) (not (fs/directory? f)) (not= me (str (fs/real-path f)))
+                          (not (launcher? f)))
+                 (str f))))
+           (str/split (or path "") #":")))))
 
 (defn- exe [pid] (try (str (fs/read-link (str "/proc/" pid "/exe"))) (catch Exception _ nil)))
 

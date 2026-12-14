@@ -65,7 +65,9 @@
     (p/shell {:dir (str root "/jj") :out :string :err :string} "jj" "git" "init")
     (spit (str root "/.bash_profile")
           (str "export PATH=" stubs ":" checkout "/desktop/bin:" skal-bin ":" (System/getenv "PATH") "\n"
-               "export VARV_FRONTEND=tern\n"))
+               "export VARV_FRONTEND=tern\n"
+               ;; varv lives in its own repo (T359) and finds resume.clj here.
+               "export VARV_DESKTOP_LIB=" checkout "/desktop/lib\n"))
     {:proj proj :sess sess :conv conv :jj (str root "/jj")}))
 
 (defn- start! [root]
