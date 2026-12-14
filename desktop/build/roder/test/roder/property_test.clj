@@ -44,13 +44,34 @@
 
 (defn- token [e] (let [[k v] (str/split e #":" 2)] [k v]))
 
+(def ^:dynamic *reached*
+  "The reach labels a property run saw, or nil outside one."
+  nil)
+
+(defn- reach!
+  "Record the risky states step S reached, for the property's reach claims."
+  [s phys app]
+  (when *reached*
+    (swap! *reached* into
+           (cond-> []
+             (pos? (get-in s [:state :unmods])) (conj :modifier-suppressed)
+             (every? phys escape-chord) (conj :escape-chord-held)
+             (and (= "tp" (:event s)) (seq app)) (conj :touch-while-a-key-is-down)
+             (not= "-" (get-in s [:state :pending])) (conj :tap-hold-pending)
+             (not= "base" (get-in s [:state :layer])) (conj :layer-active)))))
+
 (defn check
   "What INPUT breaks, [] when every property holds."
   [input]
   (let [steps (run input)]
     (loop [[s & ss] steps app #{} phys #{} problems []]
       (if-not s
-        (cond-> problems (seq app) (conj [:left-down app]))
+        ;; Every key is up and 600 ms have passed: the engine itself must be idle too, as roder.qnt's
+        ;; noStuckKeys says, or a suppressed modifier would swallow the next press of that key.
+        (let [{:keys [pending layer unmods] :as st} (:state (last steps))]
+          (cond-> problems
+            (seq app) (conj [:left-down app])
+            (and st (or (pos? unmods) (not= "-" pending) (not= "base" layer))) (conj [:engine-not-idle-at-the-end st])))
         (let [[kind k] (token (:event s))
               phys' (case kind "d" (conj phys k) "u" (disj phys k) phys)
               [app' bad] (reduce (fn [[a bad] [dir key]]
@@ -69,6 +90,7 @@
                          (conj [:plain-letter-changed (:event s) (:outs s)])
                          (and (= "tp" (:event s)) (not= "-" (get-in s [:state :pending])))
                          (conj [:touch-left-pending (:state s)]))]
+          (reach! s phys' app)
           (recur ss app' phys' problems))))))
 
 (defn observe
@@ -97,9 +119,19 @@
                (some #(and (= "tp" (:event %)) (seq (:outs %))) steps) (conj :touch-made-hold)
                (some #(= (:event %) "d:esc") steps) (conj :escape-key))}))
 
+(def reach-claims
+  "The risky states 200 cases must visit for a pass to say anything about them."
+  #{:modifier-suppressed :escape-chord-held :touch-while-a-key-is-down :tap-hold-pending :layer-active})
+
 (deftest property-keys-are-never-doubled-or-left-down
-  (let [res (tc/quick-check 200 (prop/for-all [input gens/gen-input] (empty? (check input))))]
-    (is (:pass? res) (pr-str (select-keys res [:seed :shrunk])))))
+  (let [seed (some-> (System/getenv "PROP_SEED") parse-long)
+        seen (atom #{})
+        res (binding [*reached* seen]
+              (apply tc/quick-check 200 (prop/for-all [input gens/gen-input] (empty? (check input)))
+                     (when seed [:seed seed])))]
+    (is (:pass? res) (str (pr-str (select-keys res [:seed :shrunk])) "\nReplay: PROP_SEED=" (:seed res) " FAST=1 snabb check"))
+    (when (and (:pass? res) (not seed))
+      (is (empty? (remove @seen reach-claims)) (str "200 cases never reached " (vec (remove @seen reach-claims)))))))
 
 (deftest cmd-caps-c-copies-with-ctrl-held
   (is (= [["↓" "Insert"]] (filterv #(= "Insert" (second %)) (:outs (nth (run {:events ["d:lmet" "d:caps" "d:c" "u:c" "u:caps" "u:lmet" "t:300"]}) 2))))))
