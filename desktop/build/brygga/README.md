@@ -70,7 +70,10 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   tab's window opens again; a window lost without one (brygga-panes ending, a
   logout, Ghostty's relays) opens again too (T482): no program runs on
   without a window. `snabb verify:close`
-  checks both on the hidden display.
+  checks both on the hidden display. A float (Alt+Space e's scrollback, jjui,
+  varv) closes with its program and silently: the client asks no stream of a
+  pane whose program exited, so Rex's not_found for it never pops up (T490);
+  `snabb verify:scrollback` checks it.
 - **Other clients** (T248): Rex sizes a pane by the client that owns it, and
   a pane with no owner by the last resize. The window claims (own_block take)
   each pane it shows whenever it is not the owner, after a reconnect too

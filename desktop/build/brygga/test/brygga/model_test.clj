@@ -121,6 +121,35 @@
     (is (= :closing (get-in m1 [:blocks "block:a"])))
     (is (= [[:after m/close-exited-ms [:close-exited 0 "block:a"]]] outs))))
 
+(deftest the-scrollback-float-closes-silently
+  ;; T490: Alt+Space e's editor exits, Rex closes its float and ends its
+  ;; stream; the client asked for a stream again and showed Rex's not_found.
+  (let [rex-view {:session_id "session:p" :active_window_id "w1"
+                  :windows [{:window_id "w1" :focused_block_id "block:f"
+                             :layers [{:kind "tiled" :layout {:block_id "block:a"} :blocks [{:block_id "block:a" :label "shell"}]}
+                                      {:kind "floating" :layout {:block_id "block:f" :rect [0.02 0.04 0.96 0.92]}
+                                       :blocks [{:block_id "block:f" :label (str m/float-prefix "rexmux-scrollback")}]}]}]}
+        model (-> (with-startup) (assoc :current 0)
+                  (assoc-in [:servers 0 :view] (m/view-of rex-view))
+                  (assoc :streams {"block:a" :open "block:f" :open}))
+        asks (fn [outs] (set (keep #(when (= "data.connect" (nth % 2 nil)) (:block_id (nth % 3))) outs)))
+        not-found (fn [b] {:error (str "block not found: " b " (not_found)")})]
+    (doseq [code [0 1 -1]]
+      (testing (str "its editor exits with " code)
+        (let [[m1 o1] (m/child-exited model "block:f" code)
+              [m2 o2] (m/stream-closed m1 "block:f")]
+          (is (= [[:after m/close-exited-ms [:close-exited 0 "block:f"]]] o1) "the float goes, whatever the exit")
+          (is (str/blank? (:echo m1)) "no 'ended by a signal' for a float")
+          (is (empty? (asks o2)) "its stream is not asked for again")
+          (is (str/blank? (:echo (first (m/rex-response m2 [:ticket 0 "block:f"] (not-found "block:f")))))
+              "a late not_found for it is no news")
+          (let [gone (assoc-in m2 [:servers 0 :view] (m/view-of (update-in rex-view [:windows 0 :layers] pop)))]
+            (is (nil? (get-in (first (m/close-exited gone 0 "block:f")) [:blocks "block:f"])) "gone, it is forgotten")))))
+    (testing "a tiled pane a signal ended stays, and says so"
+      (is (not (str/blank? (:echo (first (m/child-exited model "block:a" -1)))))))
+    (testing "any other block's not_found still shows"
+      (is (= "block not found: block:x (not_found)" (:echo (first (m/rex-response model [:ticket 0 "block:x"] (not-found "block:x")))))))))
+
 (deftest a-perform-request-is-answered-under-its-call-id
   (let [[_ outs] (m/rex-event (m/new-model [{:label "t"}]) 0 {:type "client_perform_requested" :payload {:call_id "7" :action "mx.nothing"}})
         [_ _ method payload] (last outs)]

@@ -39,6 +39,9 @@
          verify:close {:doc "Closing in the windows mode (test/brygga/close_verify.clj, T438): Alt+W's Tabs: close ends every program in the tab (one ignoring SIGHUP too), focuses the right neighbour, renumbers and survives a Rex restart; a tab with an editor asks first; a window closed by the compositor closes its tab the same way, asking first and opening again on Keep (T482); Alt+Space w d closes a pane with no error notification, on the hidden display (about a minute). Args: [--keep]."
                        :requires ([brygga.close-verify])
                        :task (apply brygga.close-verify/-main *command-line-args*)}
+         verify:scrollback {:doc "Alt+Space e closes silently (test/brygga/scrollback_verify.clj, T490): the scrollback float closes with its editor, unchanged or edited, leaving the pane as it was and sending no 'block not found' notification. Args: [--keep]."
+                            :requires ([brygga.scrollback-verify])
+                            :task (apply brygga.scrollback-verify/-main *command-line-args*)}
          verify:windows {:doc "The windows hub live checks (test/brygga/windows_verify.clj): the hub and brygga-panes on the hidden display. Args: [--keep]."
                          :requires ([brygga.windows-verify])
                          :task (apply brygga.windows-verify/-main *command-line-args*)}

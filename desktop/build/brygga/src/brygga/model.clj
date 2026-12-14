@@ -385,13 +385,19 @@
 
 (declare view-blocks)
 
+(def streamless
+  "Block states that need no stream: a revive is still checking it
+  (:checking), its program exited and the pane is going (:closing, T490), or
+  the client closed it (:closed)."
+  #{:checking :closing :closed})
+
 (defn streamed
-  "The blocks that need a stream: every pane of the session except those a
-  revive is still checking (:checking) and those the client closed (:closed).
-  Rex ends a closed pane's stream before the view without it arrives, and a
-  stream asked again was refused as not_found (T438)."
+  "The blocks that need a stream: every pane of the session except the
+  streamless. Rex ends a closed pane's stream before the view without it
+  arrives, and a stream asked again was refused as not_found (T438): the
+  scrollback float, gone with its editor, showed that as a popup (T490)."
   [m v]
-  (remove #(#{:checking :closed} (get-in m [:blocks %])) (view-blocks v)))
+  (remove #(streamless (get-in m [:blocks %])) (view-blocks v)))
 
 (defn refresh-streams
   "Open a stream for each visible pane that has none and close the rest, so a
@@ -912,8 +918,9 @@
     (and (= tk :close) (contains? result :error))
     (refresh-streams (-> m (update :blocks #(apply dissoc % (first more))) (assoc :echo (:error result))))
     (contains? result :error)
-    ;; A late request for a block a revive replaced, or the client closed, is no news.
-    (let [stale (some (fn [[b st]] (and (= :closed st) (str/includes? (str (:error result)) b))) (:blocks m))]
+    ;; A late request for a block a revive replaced, the client closed, or
+    ;; whose program exited (Rex closes a float with it, T490) is no news.
+    (let [stale (some (fn [[b st]] (and (#{:closing :closed} st) (str/includes? (str (:error result)) b))) (:blocks m))]
       [(cond-> m
          (not stale) (assoc :echo (:error result))
          (= tk :ticket) (update :streams dissoc (first more)))
@@ -1122,12 +1129,14 @@
   "Pane BLOCK's program on SRV (the current server when not given) exited
   with CODE, as its stream or a block event says. Its block is kept open
   (keep-open), so the client closes it close-exited-ms later when CODE is
-  an exit status. A program a signal ended (CODE -1) leaves its pane."
+  an exit status. A program a signal ended (CODE -1) leaves its pane,
+  except in a passing float, which Rex closes with its program (T490)."
   ([m block code] (child-exited m (:current m) block code))
   ([m srv block code]
    (cond
      (#{:closing :closed} (get-in m [:blocks block])) [m []]
-     (and (int? code) (>= code 0))
+     (or (and (int? code) (>= code 0))
+         (some-> (get-in m [:servers srv :view]) (passing-float? block)))
      [(assoc-in m [:blocks block] :closing) [[:after close-exited-ms [:close-exited srv block]]]]
      :else [(assoc m :echo "A pane's program was ended by a signal; Alt+Space w d closes the pane.") []])))
 
