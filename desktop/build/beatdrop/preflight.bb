@@ -50,6 +50,20 @@
 
 (defn- module-path [m] (str/trim (out "modinfo" "-n" m)))
 
+(defn kernel-of
+  "The store path of a system's kernel profile, which holds the modules
+  (Gravity's macaudio among them), or nil when it is missing."
+  [system]
+  (let [k (str system "/kernel")]
+    (when (fs/exists? k) (str (fs/real-path k)))))
+
+(defn kernel-current?
+  "True when the booted kernel profile is the switched system's.  After a
+  switch that changes the kernel or its modules it differs until a reboot,
+  and the old modules keep running."
+  [booted current]
+  (and (some? booted) (= booted current)))
+
 (defn mixer
   "amixer contents for card 0 as {name [values]}."
   []
@@ -96,6 +110,9 @@
         temps (coil-temps)]
     [["Gravity's speaker-safety module is loaded"
       (fs/exists? "/sys/module/snd_soc_apple_speaker_safety")]
+     ["the running kernel and modules are the switched system's (else reboot)"
+      (kernel-current? (kernel-of "/run/booted-system") (kernel-of "/run/current-system"))
+      [(kernel-of "/run/booted-system") (kernel-of "/run/current-system")]]
      ["snd-soc-macaudio is Gravity's (from updates/), not the stock one"
       (and (fs/exists? "/sys/module/snd_soc_macaudio")
            (str/includes? (module-path "snd-soc-macaudio") "/updates/"))
@@ -118,6 +135,7 @@
      ["both drivers capped at 105/120 C, 9 V full scale, 50 C ambient"
       (limits-safe? ls)
       (vec ls)]
+     ["the kernel exposes the Speaker Channel Map control" (contains? mx "Speaker Channel Map")]
      ["kernel Speaker Channel Map matches AID4" (str/includes? log "verified kernel Speaker Channel Map")]
      ["amp gain at or below the J313 cap (10 = 8.9 Vpk)"
       (let [g (concat (mx "Left Amp Gain Volume") (mx "Right Amp Gain Volume"))]

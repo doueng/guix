@@ -50,6 +50,10 @@
                "beatdropd is running"]]
       (check (not (by-name n)) (str "unreadable log fails: " n)))))
 
+(check (not (pf/kernel-current? "/gnu/store/a-profile" "/gnu/store/b-profile")) "a switch not yet booted fails the kernel check")
+(check (not (pf/kernel-current? nil nil)) "a missing kernel profile fails the kernel check")
+(check (pf/kernel-current? "/gnu/store/a-profile" "/gnu/store/a-profile") "the booted switch passes the kernel check")
+
 (if (seq @failures)
   (do (println (count @failures) "failed") (System/exit 1))
   (println "all passed"))
