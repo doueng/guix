@@ -60,7 +60,12 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   never pulls you off Chrome. The hub sends each placement to segel as one
   declarative call (`segel.main/reconcile-rex!`), so the windows never show
   half placed (T277). Super+Return or Super+B starting Rex focuses it
-  (`BRYGGA_FOCUS=1`).
+  (`BRYGGA_FOCUS=1`). `make rex` (desktop/bin/brygga) from any terminal
+  starts the hub, or attaches to the running one: it focuses Rex's window,
+  and reloads a hub left with none (T496). A window the hub asked
+  brygga-panes for that never says hello (brygga-panes failed, or died with
+  a segel restart) opens again after `BRYGGA_OPEN_WAIT_MS` (5 s);
+  `snabb verify:attach` checks both on the hidden display.
   Alt+W in a pane window closes its whole Rex tab (segel's app route runs
   Tabs: close, T438): Rex sends every pane's process group SIGHUP, then
   SIGKILL about a second later, drops the tab from its saved session, and the

@@ -42,6 +42,9 @@
          verify:scrollback {:doc "Alt+Space e closes silently (test/brygga/scrollback_verify.clj, T490): the scrollback float closes with its editor, unchanged or edited, leaving the pane as it was and sending no 'block not found' notification. Args: [--keep]."
                             :requires ([brygga.scrollback-verify])
                             :task (apply brygga.scrollback-verify/-main *command-line-args*)}
+         verify:attach {:doc "make rex from a plain terminal (test/brygga/attach_e2e.clj, T496): it starts the hub when none runs and attaches to a running one, a hub reopens windows brygga-panes lost and could not open at once, and make rex reloads a hub left with none, on the hidden display. Args: [--keep]."
+                        :requires ([brygga.attach-e2e])
+                        :task (apply brygga.attach-e2e/-main *command-line-args*)}
          verify:windows {:doc "The windows hub live checks (test/brygga/windows_verify.clj): the hub and brygga-panes on the hidden display. Args: [--keep]."
                          :requires ([brygga.windows-verify])
                          :task (apply brygga.windows-verify/-main *command-line-args*)}

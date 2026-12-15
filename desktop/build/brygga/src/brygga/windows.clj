@@ -150,6 +150,11 @@
 
 ;; ---- brygga-panes: the pane windows (T232 step 4) ----
 
+(def open-wait-ms
+  "How long a window brygga-panes --open asked for has to say hello before
+  the hub opens it again (BRYGGA_OPEN_WAIT_MS for tests)."
+  (or (some-> (System/getenv "BRYGGA_OPEN_WAIT_MS") parse-long) 5000))
+
 (defn pane-config
   "desktop/configs/brygga/pane, loaded after the person's Ghostty config."
   []
@@ -414,8 +419,13 @@
                     (let [env (cond-> {"BRYGGA_PANES_CLASS" class}
                                 (pane-config) (assoc "BRYGGA_PANES_CONFIG" (pane-config)))
                           {:keys [exit err]} (apply p/sh {:extra-env env} (panes-open-argv panes sock slot))]
-                      (when-not (zero? exit) (log "brygga-panes open" slot exit err)))
-                    (catch Exception e (log "new-window" slot (ex-message e)))))))
+                      (if (zero? exit)
+                        (do (Thread/sleep open-wait-ms) (put! [:open-check slot]))
+                        (do (log "brygga-panes open" slot exit err)
+                            (Thread/sleep 2000) (put! [:open-check slot]))))
+                    (catch Exception e
+                      (log "new-window" slot (ex-message e))
+                      (Thread/sleep 2000) (put! [:open-check slot]))))))
             (bind! [slot block]
               ;; The relay of SLOT shows BLOCK from its next p frame on.
               (let [c (get-in @app [:relays slot])
@@ -868,6 +878,15 @@
                 :dismissed (let [[slot c] xs]
                              (when (= c (get-in @app [:relays slot])) (swap! app assoc-in [:dismissed slot] true)))
                 :panes-reload (panes-reload! (first xs))
+                ;; A window asked for whose relay never said hello: brygga-panes
+                ;; failed or died with the compositor (a segel restart). Its slot
+                ;; held the pane, so nothing opened it again and the hub ran on
+                ;; with no windows (T496); free the slot and reconcile! opens a
+                ;; new one.
+                :open-check (let [slot (first xs)]
+                              (when (and (get-in @app [:slots :slots slot]) (not (get-in @app [:relays slot])))
+                                (log "window never came" slot "opening it again")
+                                (swap! app update :slots slots/gone slot)))
                 :handover-close (let [{:keys [id old pending how reply]} (:handover @app)]
                                   (when (and id (= id (first xs)))
                                     (doseq [[slot c] old :when (not (contains? pending slot))]

@@ -34,7 +34,7 @@ help:
 	@echo 'perf          the timing budgets make lint leaves out, since a machine loaded by other work misses them: vimium-cljs rank latency; run by hand on a quiet machine'
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists, NOCACHE=1 ignores stamps'
 	@echo 'verify        test, plus the slow and live checks of the same rules'
-	@echo 'rex           start the Rex client (the brygga windows hub, a window per pane) in this terminal, as the session autostart does; says so and exits if it runs already'
+	@echo 'rex           start the Rex client (the brygga windows hub, a window per pane) in this terminal, as the session autostart does; if one runs, attach to it (focus Rex)'
 	@echo 'pull          update the user Guix profile from $(CHANNELS)'
 	@echo 'gc            delete generations older than $(GC_AGE) but the $(GC_KEEP) newest, rewrite the boot menu, then collect garbage; DRY=1 shows what it would delete and builds the menu, without sudo'
 	@echo 'prebuild      push @ to the builder and build system, Home and pull there'
@@ -48,7 +48,9 @@ lint:
 	$(BB) desktop/build/checks/lint.bb
 
 # The session autostart's command (segel's init.clj runs mux-terminal, which
-# execs this). The env -u keeps make's variables out of a Rex server the hub
+# execs this): starts the Rex windows hub in this terminal, or, when one runs,
+# attaches to it by focusing Rex's window (reloading a hub left with no
+# windows). The env -u keeps make's variables out of a Rex server the hub
 # starts, whose panes would otherwise inherit MAKELEVEL and MAKEFLAGS.
 rex:
 	env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS desktop/bin/brygga
