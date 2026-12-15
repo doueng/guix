@@ -56,6 +56,7 @@
          :lens {:popup {:bezel 28 :tint-alpha 0.2}
                 :pill {:bezel 6 :refraction 2 :sharp 0}}}
  :border {:card 1 :focus 2}
- ;; Window and pane resizes glide over :resize-ms, easing out; overlays
- ;; still appear at once. :reduce true turns every animation off.
- :motion {:resize-ms 150 :ease :out :reduce false}}
+ ;; Window and pane resizes glide over :resize-ms, easing out; tab pills
+ ;; spring to their new places over :tab-ms, a little past and back (T440);
+ ;; overlays still appear at once. :reduce true turns every animation off.
+ :motion {:resize-ms 150 :ease :out :tab-ms 200 :reduce false}}

@@ -74,7 +74,12 @@ status line and an echo line. Ghostty's own tabs and splits are not used.
   segel does the same (brygga-panes sends the hub an `x` frame), and a kept
   tab's window opens again; a window lost without one (brygga-panes ending, a
   logout, Ghostty's relays) opens again too (T482): no program runs on
-  without a window. `snabb verify:close`
+  without a window. Opening and closing a tab is one step in segel (T440):
+  a new pane window waits hidden (the `brygga-await` rule's
+  `:await-place`) until the reconcile that makes it a tab, a closing tab's
+  window stays hidden until it goes, and the reconcile carries the tab
+  labels numbered in its order, so the tabs, the active one and the
+  numbers change in the same frame (`snabb verify:tabflicker`). `snabb verify:close`
   checks both on the hidden display. A float (Alt+Space e's scrollback, jjui,
   varv) closes with its program and silently: the client asks no stream of a
   pane whose program exited, so Rex's not_found for it never pops up (T490);

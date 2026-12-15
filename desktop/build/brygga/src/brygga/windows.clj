@@ -203,6 +203,22 @@
           :retired
           (do (fs/delete-if-exists path) :unlinked))))))
 
+(defn tab-labels
+  "Each tab's window (WINS: block to window) to what its pill in segel's
+  tab bar reads: an agent's state icon, the tab's number among the tabs
+  that have a window, which is the bar's order, and its name. Numbered so,
+  a closed tab's neighbours renumber in the same reconcile that drops it,
+  before Rex's view and the windows' titles follow (T440)."
+  [m wins]
+  (let [v (model/view m)
+        tabs (filter #(wins (some-> % :tiles first :block)) (:windows v))]
+    (into {} (map-indexed (fn [i w]
+                            (let [b (:block (first (:tiles w)))
+                                  agent (some #(when (= b (:block %)) %) (:agents m))]
+                              [(wins b) (str (when agent (str (model/icon (:state agent)) " "))
+                                             (inc i) " " (or (model/tab-label m w) ""))]))
+                          tabs))))
+
 (defn window-title
   "The title of BLOCK's window, which the compositor's tab bar shows: for a
   tab's first pane the tab's number and name, else the pane's program and
@@ -599,7 +615,10 @@
                       (case k
                         :open (open-window! slot)
                         :assign (when (get-in @app [:found slot]) (bind! slot block))
-                        :close (do (some-> (get-in @app [:relays slot]) (send! \q (byte-array 0)))
+                        ;; Its window goes once the placement below has dropped
+                        ;; its tab and hidden it, so segel never shows the tabs
+                        ;; without it but numbered as before (T440).
+                        :close (do (swap! app update :closing (fnil conj []) {:relay (get-in @app [:relays slot]) :win (get-in @app [:wins slot])})
                                    (when-let [old (get-in @routes [:slot slot])] (close-stream! old))
                                    (swap! routes update :slot dissoc slot))))
                     (doseq [[slot {:keys [block]}] (:slots st)
@@ -618,7 +637,9 @@
                               ;; During a handover the old windows count as Rex's,
                               ;; so the focus moves to the new ones only if Rex had it.
                               pl (place/arrange wm v wins (model/focused-block m) placed
-                                               {:remembered home :raise? raise? :ours (get-in @app [:handover :old-wins])})]
+                                               {:remembered home :raise? raise? :ours (get-in @app [:handover :old-wins])
+                                                :labels (tab-labels m wins)
+                                                :hide (keep :win (:closing @app))})]
                           (swap! app assoc :placed pl)
                           (let [now {:session (model/session-id m) :wins wins
                                      ;; Rex's focused pane's window: mux-tab goes back to it (T301).
@@ -637,7 +658,11 @@
                             (when (< (:retries @app 0) 5)
                               (swap! app update :retries (fnil inc 0))
                               (future (Thread/sleep 400) (put! [:rearrange])))
-                            (when-not (identical? pl placed) (swap! app assoc :retries 0))))))))))
+                            (when-not (identical? pl placed) (swap! app assoc :retries 0))))))
+                    ;; They stay hidden until their relays say they closed.
+                    (doseq [{:keys [relay sent]} (:closing @app) :when (not sent)]
+                      (some-> relay (send! \q (byte-array 0))))
+                    (swap! app update :closing (fn [xs] (mapv #(assoc % :sent true) xs)))))))
             (perform! [outs]
               (doseq [[kind & xs :as o] outs]
                 (when-not (= "client.keymap" (nth o 2 nil)) (log "out" (pr-str o)))
@@ -774,6 +799,7 @@
                   (log "window closed" slot block (if dismissed? "by the person" ""))
                   (swap! routes (fn [r] (cond-> (update r :slot dissoc slot)
                                           (and block (= c (get-in r [:block block]))) (update :block dissoc block))))
+                  (swap! app update :closing (fn [xs] (vec (remove (fn [x] (= c (:relay x))) xs))))
                   (swap! app #(-> % (update :relays dissoc slot) (update :ready dissoc slot) (update :titles dissoc slot) (update :found dissoc slot) (update :cells dissoc slot)
                                   (update :wins dissoc slot) (update :dismissed dissoc slot) (update :slots slots/gone slot)))
                   (when block (close-stream! block))
@@ -787,6 +813,7 @@
                     block (or (when slot (get-in slots [:slots slot :block]))
                               (some (fn [[b x]] (when (= x w) b)) ext-wins))
                     sid (model/session-id m)]
+                (log "wm-focus" w block (if (and block sid (not= block (model/focused-block m))) "-> rex" ""))
                 (when (and block sid (not= block (model/focused-block m)))
                   ;; Do not mutate :placed before Rex confirms session.focus_block:
                   ;; reconcile! runs immediately after this event and would otherwise

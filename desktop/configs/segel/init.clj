@@ -28,9 +28,10 @@
 ;; cards (launcher, OSD, notifications) on glass; :glass false turns all glass
 ;; off at once, whatever the rules below say (save and it applies). The pane
 ;; glass is the :glass :pane token; :resize-ms glides window and pane resizes
-;; (the :motion token; :reduce true in it turns the glide off).
+;; and :tab-ms springs the tab pills (the :motion token; :reduce true in it
+;; turns both off).
 (core/set-visuals! (let [pane (token :glass :pane)
-                         {:keys [resize-ms reduce]} (token :motion)]
+                         {:keys [resize-ms tab-ms reduce]} (token :motion)]
                      (cond-> {:blur true
                               :radius (double (or (token :radius :lg) 11))
                               :glass true
@@ -38,7 +39,8 @@
                        pane (assoc :glass-bezel (:bezel pane) :glass-refraction (:refraction pane)
                                    :glass-sharp (:sharp pane) :glass-tint-alpha (:tint-alpha pane)
                                    :glass-blur (:levels pane))
-                       resize-ms (assoc :resize-ms (if reduce 0 resize-ms)))))
+                       resize-ms (assoc :resize-ms (if reduce 0 resize-ms))
+                       tab-ms (assoc :tab-ms (if reduce 0 tab-ms)))))
 
 ;; Touchpad: tap to click with libinput's :lrm map, so a two-finger tap is a
 ;; right click (one finger left, three middle; :lmr swaps right and middle).

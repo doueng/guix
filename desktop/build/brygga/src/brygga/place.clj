@@ -59,6 +59,9 @@
   without a window is left out."
   [view wins focus]
   (let [tabs (:windows view)
+        ;; Rex's active tab may have no window yet (a new tab) or no more
+        ;; (a closing one): :active is then nil, and segel keeps what shows,
+        ;; or its heir (T440).
         active (or (some #(when (= (:id %) (:active view)) %) tabs) (first tabs))
         firsts (keep #(some-> % :tiles first :block) tabs)
         rest-of (fn [t] (keep #(wins (:block %)) (rest (:tiles t))))
@@ -258,6 +261,11 @@
         :segel (when-let [ws (parse-long (str home))]
                  (try (segel-ctl (pr-str (list 'segel.main/set-rule!
                                               {:name "brygga-home" :class re :workspace ws :no-focus true})))
+                      ;; A window still titled by its relay is one the hub has
+                      ;; not placed: it waits hidden for reconcile-rex!, not
+                      ;; tiled beside the tabs for a frame (T440).
+                      (segel-ctl (pr-str (list 'segel.main/set-rule!
+                                              {:name "brygga-await" :class re :title "^brygga-slot " :await-place true})))
                       (catch Exception _ nil)))
         :sway (do (sway-msg! (str "assign [app_id=\"" sway-re "\"] workspace " home))
                   (sway-msg! (str "no_focus [app_id=\"" sway-re "\"]")))
@@ -291,7 +299,7 @@
               :tabs (vec (keep segel-id (:group full)))
               :active (some-> (:active full) segel-id)
               :tiled (vec (keep segel-id (:tiled full)))
-              :hidden (vec (keep segel-id (:hidden full)))
+              :hidden (vec (keep segel-id (concat (:hidden full) (:closing full))))
               :focus (some-> (:focus full) segel-id)
               :below (when-let [{:keys [window rows]} (:below full)]
                        (when-let [id (segel-id window)] {:window id :px (below-px rows)}))
@@ -304,6 +312,10 @@
                                                  (when-let [bid (segel-id window)]
                                                    {:window bid :px (below-px rows)}))]]
                                    [pid (cond-> {:tiled tids} b (assoc :below b))]))
+              ;; What each tab's pill reads, numbered in this order, so
+              ;; segel changes the tabs, the active one and the numbers in
+              ;; one commit (T440).
+              :labels (into {} (for [[w l] (:labels full) :let [id (segel-id w)] :when id] [id l]))
               :ours? (boolean ours?)
               :raise? (boolean raise?)}
         ok? (try
@@ -362,8 +374,11 @@
   without following, wherever the compositor mapped it. Focus moves only while one
   of the session's windows has it, so a restart never pulls the person away."
   ([wm view wins focus prev] (arrange wm view wins focus prev nil))
-  ([wm view wins focus prev {:keys [remembered raise? ours]}]
-   (let [full (placement view wins focus)]
+  ([wm view wins focus prev {:keys [remembered raise? ours labels hide]}]
+   (let [full (cond-> (placement view wins focus)
+                (seq labels) (assoc :labels labels)
+                ;; Windows about to close: hidden till they go (T440).
+                (seq hide) (assoc :closing (vec hide)))]
      (cond
        (and (= full prev) (not raise?)) prev
        (= :segel (:kind wm)) (arrange-segel wm full prev wins ours remembered raise?)

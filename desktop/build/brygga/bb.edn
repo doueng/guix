@@ -78,6 +78,9 @@
          verify:tabkeys {:doc "Cmd+1 to Cmd+9 pick Rex's tabs, Cmd+9 the last (test/brygga/tabkeys_e2e.clj, T225): through roder's remaps into brygga-panes, with four tabs, and Super+Return's mux-tab from another app landing on the tab left with no intermediate tab (T301), on the hidden display (about a minute). Args: [--keep]."
                          :requires ([brygga.tabkeys-e2e])
                          :task (apply brygga.tabkeys-e2e/-main *command-line-args*)}
+         verify:tabflicker {:doc "Opening and closing a Rex tab in the windows mode shows each change at once (test/brygga/tabflicker_e2e.clj, T440): a nested segel on the hidden display records every layout and tab bar it solves and draws; no in-between state. Args: [--keep] [--shots]."
+                            :requires ([brygga.tabflicker-e2e])
+                            :task (apply brygga.tabflicker-e2e/-main *command-line-args*)}
          bench:tabswitch {:doc "Tab switch latency in the windows mode (test/brygga/tabswitch_bench.clj, T421): Ctrl+N (Cmd+N) and segel's Super+G, Super+Return and Super+E typed into a nested segel on the hidden display, timed to the tab's window focused, cold (first visit) and warm (about a minute). Args: [--rounds N] [--keep]."
                           :requires ([brygga.tabswitch-bench])
                           :task (apply brygga.tabswitch-bench/-main *command-line-args*)}

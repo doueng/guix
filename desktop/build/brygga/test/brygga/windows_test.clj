@@ -106,6 +106,16 @@
     (is (= #{"b" "b2"} (m/pair-blocks v "b") (m/pair-blocks v "b2")) "either closes both")
     (is (= #{"c"} (m/pair-blocks v "c")))))
 
+(deftest a-placement-carries-the-tab-labels-and-the-closing-windows
+  ;; T440: segel draws the bar from the labels of the reconcile that sets
+  ;; its tabs, and keeps a closing tab's window hidden till it goes.
+  (let [wm {:kind :fake :log (atom []) :home 2}
+        pl (place/arrange wm view wins "b" nil {:labels {"0xa" "1 x"} :hide ["0xgone"]})]
+    (is (= {"0xa" "1 x"} (:labels pl)))
+    (is (= ["0xgone"] (:closing pl)))
+    (is (not (identical? pl (place/arrange wm view wins "b" pl {:labels {"0xa" "2 x"}})))
+        "a new label is a new placement")))
+
 (deftest a-fake-window-manager-records-the-actions
   (let [wm {:kind :fake :log (atom []) :home 2}
         placed (place/arrange wm view wins "b" nil)]
