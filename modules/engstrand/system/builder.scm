@@ -173,7 +173,8 @@ to your address."
                         (compression '(("zstd" 9)))
                         (cache "/var/cache/guix/publish")
                         (cache-bypass-threshold (* 100 1024 1024))
-                        (ttl (* 30 24 3600))
+                        ;; 7 days, not 30: the cache held 11G and crowded out the build tree (T491).
+                        (ttl (* 7 24 3600))
                         (negative-ttl 60)))
               (service zram-device-service-type
                        (zram-device-configuration
@@ -207,7 +208,9 @@ to your address."
                             ;; by side, peaking at 5.9 of 7.7 GB. Two leave room for
                             ;; a kernel beside a Zig build; the laptop's offload
                             ;; sends two (parallel-builds in system/asahi.scm).
+                            ;; No --gc-keep-outputs (T491): it kept every CI build's
+                            ;; inputs live, 43G of a 75G disk, so gc --free-space=40G
+                            ;; freed nothing and m1n1's rust sysroot ran out of /tmp.
                             (extra-options '("--max-jobs=2" "--cores=4"
-                                             "--gc-keep-outputs"
                                              "--timeout=21600"
                                              "--max-silent-time=3600")))))))))))
