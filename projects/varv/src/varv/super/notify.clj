@@ -1,6 +1,7 @@
 (ns varv.super.notify
-  "Desktop notifications for what waits on the person: an open ask, a Worker
-  that needs a human or whose session ended, a long Worker that finished. The
+  "Desktop notifications for what waits on the person: an open ask, or a
+  Worker that needs a human or whose session ended. A finish is not news
+  (T495): it shows in the Inbox, not as a notification. The
   planning is pure, over controller states, so the website can reuse it for
   push; the effects run notify-send, busctl and segel ctl."
   (:require [babashka.fs :as fs]
@@ -15,7 +16,7 @@
 
 (def default-policy
   "What policy.edn says about notifications when it says nothing."
-  {:do-not-disturb false :notify-delay-seconds 5 :notify-long-minutes 10 :notify-expire-ms 5000})
+  {:do-not-disturb false :notify-delay-seconds 5 :notify-expire-ms 5000})
 
 (defn waiting
   "Everything in STATE that waits on the person at NOW (epoch ms), by key:
@@ -46,47 +47,25 @@
                                  (and late (not by-health) (:state-at w))
                                  (assoc :news-at (+ (:state-at w) (model/deadlines (:state w) 0))))])))))
 
-(defn- archived?
-  "Whether thread T was archived and has had no milestone since."
-  [{:keys [resolved-at milestone-seq]}]
-  (boolean (and resolved-at (<= (or milestone-seq 0) resolved-at))))
-
-(defn- finished
-  "The Workers of STATE that ended :done after running at least LONG-MS and
-  whose thread is still unread, as [:finished worker] items."
-  [state long-ms]
-  (into {} (for [w (vals (:workers state))
-                 :let [t (get-in state [:threads (:thread w)])]
-                 :when (and (= :done (:state w)) (:started-at w) (:state-at w) (>= (- (:state-at w) (:started-at w)) long-ms)
-                            (some-> t model/unread?) (not (archived? t)))]
-             [[:finished (:id w)] {:thread (:thread w) :worker (:id w) :urgency :normal :at (:state-at w)
-                                   :text (or (get-in state [:threads (:thread w) :summary]) (str (:id w) " finished."))}])))
-
 (defn unnotified
   "The items of STATE the person has not been told of at NOW, under POLICY:
-  what waits, and long finishes, that :notified does not hold at the time each
+  what waits that :notified does not hold at the time each
   began. So a re-ask (a new ask id) or a Worker that needs help again counts
   again. An item whose time the log does not say is left out."
   ([state policy] (unnotified state policy (System/currentTimeMillis)))
   ([state policy now]
-   (let [long-ms (* 60000 (:notify-long-minutes (merge default-policy policy)))]
-     (into {} (filter (fn [[k {:keys [at]}]] (and at (not= at (get-in state [:notified k])))))
-           (merge (waiting state now) (finished state long-ms))))))
+   (into {} (filter (fn [[k {:keys [at]}]] (and at (not= at (get-in state [:notified k])))))
+         (waiting state now))))
 
 (defn current?
-  "Whether item KEY still waits on the person in STATE: its key is still
-  waiting, or for a finish, its thread is still unread."
-  [state now-waiting [kind :as k] item]
-  (if (= :finished kind)
-    (let [t (get-in state [:threads (:thread item)])]
-      (boolean (and (some-> t model/unread?) (not (archived? t)))))
-    (contains? now-waiting k)))
+  "Whether item KEY still waits on the person: NOW-WAITING still holds it."
+  [_state now-waiting k _item]
+  (contains? now-waiting k))
 
 (def ^:private max-options 3)
 
-(defn- item-line [{:keys [text options final]}]
+(defn- item-line [{:keys [text options]}]
   (str text
-       (when final (str "\n" final))
        (when (seq options)
          (str "  [" (str/join " | " (take max-options options))
               (when (> (count options) max-options) " | …") "]"))))
@@ -94,9 +73,9 @@
 (defn- urgency [items]
   (if (some #(= :critical (:urgency %)) items) :critical :normal))
 
-(defn- headline [state thread ks]
+(defn- headline [state thread]
   (let [title (get-in state [:threads thread :title])]
-    (str thread (if (every? #(= :finished (first %)) ks) " finished" " needs you")
+    (str thread " needs you"
          (when title (str ": " title)))))
 
 (defn plan
@@ -115,7 +94,7 @@
                       (let [items (map val kvs)]
                         {:thread thread :ask (some :ask items) :keys (set (map key kvs))
                          :urgency (urgency items)
-                         :summary (headline state thread (map key kvs))
+                         :summary (headline state thread)
                          :body (str/join "\n" (map item-line items))}))]
      (case (count by-thread)
        0 []
@@ -256,33 +235,13 @@
   [{:keys [shown]}]
   (doseq [entry (vals @shown)] (some-> entry :handle :proc p/destroy)))
 
-(def final-wait-ms
-  "How long a finish waits for its Worker's last message, which the Worker
-  writes as its turn ends, after the finish is recorded."
-  60000)
-
-(defn with-final
-  "DUE with each finish's preview of its Worker's last message, from FINAL-OF
-  (worker id to text or nil), as :final. A finish whose message has not
-  appeared waits, for up to final-wait-ms after it began at NOW."
-  [due final-of now]
-  (if-not final-of
-    due
-    (into {} (keep (fn [[[kind w :as k] item]]
-                     (if (not= :finished kind)
-                       [k item]
-                       (if-let [f (final-of w)]
-                         [k (assoc item :final f)]
-                         (when (>= (- now (:at item)) final-wait-ms) [k item])))))
-          due)))
-
 (defn tick!
   "Once a dispatcher pass: show the plan for what is due on STATE at NOW, or
   nothing under :do-not-disturb; when STATE changed, close shown notifications
   that no longer wait. The Inbox key's overrides win over POLICY. Returns the
   due items, for the caller to record as notified."
-  [{:keys [effects shown seen live-from final-of] :as notifier} state now policy]
-  (let [due (with-final (due state now policy) final-of now)
+  [{:keys [effects shown seen live-from] :as notifier} state now policy]
+  (let [due (due state now policy)
         news (into {} (remove #(and live-from (< (or (:news-at (val %)) (:at (val %))) live-from))) due)]
     (when (seq news)
       (let [{dnd :do-not-disturb expire-ms :notify-expire-ms} (merge default-policy policy (overrides))

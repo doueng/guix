@@ -969,9 +969,9 @@
   (thread-of state thread)
   {:events [{:kind :note :thread thread :data {:text text}}] :result thread})
 
-(defmethod decide* :milestone! [state {{:keys [thread text]} :args}]
+(defmethod decide* :milestone! [state {{:keys [thread text news]} :args}]
   (thread-of state thread)
-  {:events [{:kind :milestone :thread thread :data {:text text}}] :result thread})
+  {:events [{:kind :milestone :thread thread :data (cond-> {:text text} news (assoc :news true))}] :result thread})
 
 (defmethod decide* :answered! [state {{:keys [thread reply]} :args}]
   (let [r (or (get-in state [:replies reply]) (refuse :no-such-reply :reply reply))]
@@ -1448,8 +1448,12 @@
 (defmethod fold* :note [state {{:keys [text]} :data :keys [thread]}]
   (assoc-in state [:threads thread :summary] text))
 
-(defmethod fold* :milestone [state {{:keys [text]} :data :keys [thread seq]}]
-  (-> state (assoc-in [:threads thread :summary] text) (assoc-in [:threads thread :milestone-seq] seq)))
+(defmethod fold* :milestone [state {{:keys [text news]} :data :keys [thread seq]}]
+  ;; Progress is not news (T495): a milestone updates the summary line but
+  ;; leaves a thread the person read read. Only one the controller marks
+  ;; :news, such as a landing that left their working copy behind, raises it.
+  (cond-> (assoc-in state [:threads thread :summary] text)
+    news (assoc-in [:threads thread :milestone-seq] seq)))
 
 (defmethod fold* :outbox-sent [state {{:keys [id message]} :data}]
   (cond-> state

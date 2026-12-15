@@ -45,7 +45,7 @@
           'super-resume! {:command :pause-ended! :args [:subject] :fixed {:how :now}
                           :doc "Resume now THREAD's Worker that a usage limit paused, which otherwise resumes after the reset. THREAD may be the Worker's id."}
           'super-note! {:command :note! :args [:thread :text] :doc "Set THREAD's summary line."}
-          'super-milestone! {:command :milestone! :args [:thread :text] :doc "Mark progress on THREAD worth the person's notice."}}))
+          'super-milestone! {:command :milestone! :args [:thread :text] :doc "Mark progress on THREAD worth the person's notice: it shows in the summary line but does not make the thread unread."}}))
 
 (def worker
   "A Worker's verbs. It acts on its own thread and itself, which its token names."
@@ -54,7 +54,7 @@
                        :doc "File ASK ({:kind :text :options :recommended :details :evidence :stopped :supersedes :revision}) and return its id. :text is one line; :details and the :evidence file hold the rest."}
           'super-answered! {:command :answered! :args [:reply] :doc "Record that reply ID has been acted on."}
           'super-note! {:command :note! :args [:text] :doc "Set the thread's summary line."}
-          'super-milestone! {:command :milestone! :args [:text] :doc "Mark progress worth the person's notice."}
+          'super-milestone! {:command :milestone! :args [:text] :doc "Mark progress worth the person's notice: it shows in the summary line but does not make the thread unread."}
           'super-done! {:command :finish-worker! :options #{:onto} :fixed {:state-after :done}
                         :doc "End this Worker as done. The controller first rebases its revision onto the
   tip of the line; :onto commit-id names the tip when the line has two.

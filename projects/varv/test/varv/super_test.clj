@@ -527,7 +527,10 @@
               (pane/read! ["all"] true)
               (is (= [:quiet :quiet] (map section ["T1" "T2"])) "all marks every unread thread")
               (call dir {:command :milestone! :args {:thread "T2" :text "half way"}})
-              (is (= :new (section "T2")) "a later milestone is unread again")
+              (is (= :quiet (section "T2")) "a later milestone leaves it read (T495)")
+              (is (= "half way" (get-in @(:state c) [:threads "T2" :summary])) "but updates its summary")
+              (call dir {:command :milestone! :args {:thread "T2" :text "W1 landed, your working copy stayed" :news true}})
+              (is (= :new (section "T2")) "one marked :news, as a kept working copy's is, makes it unread")
               (is (= :no-such-thread (:error (call dir {:command :read! :args {:threads ["T9"] :read true}}))))
               (locking (:db c) (is (= (store/replay (:db c)) @(:state c)))))))))))
 

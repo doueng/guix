@@ -502,13 +502,13 @@
                 (throw (ex-info (str "the list did not scroll: " (pr-str l)) {}))))
             (when (zero? @wide)
               (throw (ex-info "no thread had a line wider than the window, so wrap went unchecked" {}))))
-          ;; r in the list marks the selected thread read (T302): a milestone makes it
+          ;; r in the list marks the selected thread read (T302): read! false makes it
           ;; unread, then r typed with wtype, again if Ghostty lost it, reads it.
           (let [r (read-probe)
                 id (get (:list-ids r) (:line (win r "*varv threads*")))
                 unread? #((requiring-resolve 'varv.super.model/unread?) (get-in @state [:threads id]))]
-            (owner :milestone! {:thread id :text "a milestone to read with r"})
-            (until "the milestone to make it unread" unread?)
+            (owner :read! {:threads [id] :read false})
+            (until "read! false to make it unread" unread?)
             (until "r in the list to mark it read"
                    #(or (not (unread?)) (do (td "exec" "--" "wtype" "-s" "300" "r") (Thread/sleep 600) (not (unread?))))
                    :ms 8000))
@@ -668,8 +668,7 @@
                           (throw (ex-info (str "the path is not whole on one row\n" s) {})))))))
             (step results "m, r, U and M mark threads read and unread"
                   #(let [{t :thread call :call} (new-thread! "Tern e2e read marks on elm")]
-                     (call :milestone! {:text "the elm grew"})
-                     (until "the milestone" (fn [] (unread? t)))
+                     (until "the new thread to be unread" (fn [] (unread? t)))
                      (goto! t nil)
                      (wait-for tern "the elm" (has #"read marks on elm"))
                      (until "the goto to take the cursor" (fn [] (= t (:thread (selected)))))

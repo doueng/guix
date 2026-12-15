@@ -61,19 +61,15 @@
       (is (empty? (notify/waiting late (+ 7 (dec (model/deadlines :starting))))) "not before the deadline")
       (is (empty? (notify/waiting (assoc-in late [:workers "W1" :state] :working))) "leaving the state clears it"))))
 
-(deftest a-long-finish-counts-a-short-one-does-not
-  (let [done (fn [s minutes] (-> s (update-in [:workers "W1"] assoc :state :done :state-at (* minutes 60000))
-                                 (assoc-in [:threads "T1" :milestone-seq] 4)
-                                 (assoc-in [:threads "T1" :summary] "W1 landed abc12345")))]
-    (is (= {[:finished "W1"] {:thread "T1" :worker "W1" :urgency :normal :text "W1 landed abc12345" :at (* 11 60000)}}
-           (notify/unnotified (done base 11) {})))
-    (is (empty? (notify/unnotified (done base 9) {})))
-    (is (seq (notify/unnotified (done base 2) {:notify-long-minutes 1})))
-    (testing "it stays only while its thread is unread"
-      (let [p (notify/unnotified (done base 11) {})]
-        (is (= "T1 finished: Alt+W closes windows" (:summary (first (notify/plan p (done base 11))))))
-        (is (empty? (notify/plan p (assoc-in (done base 11) [:threads "T1" :read-seq] 4))))
-        (is (empty? (notify/unnotified (assoc-in (done base 11) [:threads "T1" :read-seq] 4) {})))))))
+(deftest a-finish-is-not-news
+  ;; T495: a Worker that finished, however long it ran and though its thread
+  ;; is unread, raises no notification; the Inbox shows it.
+  (let [done (-> base (update-in [:workers "W1"] assoc :state :done :state-at (* 60 60000))
+                 (assoc-in [:threads "T1" :milestone-seq] 4)
+                 (assoc-in [:threads "T1" :summary] "W1 landed abc12345"))]
+    (is (model/unread? (get-in done [:threads "T1"])))
+    (is (empty? (notify/unnotified done {})))
+    (is (empty? (notify/due done (* 120 60000) {:notify-delay-seconds 0})))))
 
 (deftest plan-one-thread
   (let [s (-> base (ask "a1" "T1" "Bind it to Cmd+W?" "Yes" "No" "Cmd+Q" "Leave it")
@@ -199,14 +195,6 @@
       (notify/tick! n s (+ 1000 (model/deadlines :starting) 10000) {})
       (is (= ["T1"] @log) "a deadline passed after the start is news though the state began before it"))))
 
-(deftest an-archived-thread-s-finish-is-not-news
-  (let [done (-> base (update-in [:workers "W1"] assoc :state :done :state-at (* 11 60000))
-                 (assoc-in [:threads "T1" :milestone-seq] 4))]
-    (is (seq (notify/unnotified done {})))
-    (is (empty? (notify/unnotified (assoc-in done [:threads "T1" :resolved-at] 5) {})))
-    (is (seq (notify/unnotified (-> done (assoc-in [:threads "T1" :resolved-at] 5) (assoc-in [:threads "T1" :milestone-seq] 6)) {}))
-        "unless it came back")))
-
 (deftest segel-forms-are-edn
   (is (= "(segel.main/focus! 42)" (notify/focus-form "0x2a")))
   (is (= "(segel.default/spawn! \"sh\" \"-c\" \"ghostty -e tern '(f \\\"T1\\\")'\")"
@@ -221,27 +209,6 @@
     (is (= "0x3" (:address (notify/window-of [{:address "0x3" :class "dev.engstrand.RexPane" :focusHistoryID 0}] [300] parent)))
         "segel says no pid: a Rex pane window")
     (is (nil? (notify/window-of [{:pid 50 :class "google-chrome"}] [300] parent)))))
-
-(deftest a-finish-shows-the-worker-s-last-message-and-waits-a-little-for-it
-  (let [done (-> base (assoc-in [:workers "W1"] {:id "W1" :thread "T1" :state :done :started-at 0 :state-at 1000000})
-                 (assoc-in [:threads "T1"] {:id "T1" :title "Alt+W closes windows" :milestone-seq 4 :read-seq 3 :summary "W1 done"}))
-        due (notify/due done 2000000 {})
-        log (atom [])
-        notifier (fn [final-of] (assoc (notify/new-notifier {:show! (fn [n _] (swap! log conj (:body n)) {}) :close! (fn [_])}) :final-of final-of))]
-    (is (= [[:finished "W1"]] (keys due)))
-    (testing "with a message, the finish carries its preview under the summary"
-      (is (= "W1 done\nIt works, see /tmp/r.html" (:body (first (notify/plan (notify/with-final due {"W1" "It works, see /tmp/r.html"} 1000001) done)))))
-      (notify/tick! (notifier {"W1" "It works"}) done 1000001 {:notify-delay-seconds 0})
-      (is (= ["W1 done\nIt works"] @log)))
-    (testing "without one yet, the finish waits for it, then shows the summary alone"
-      (reset! log [])
-      (is (empty? (notify/tick! (notifier (constantly nil)) done 1000001 {:notify-delay-seconds 0})) "held back, so not recorded as notified")
-      (is (= [] @log))
-      (is (= [[:finished "W1"]] (keys (notify/tick! (notifier (constantly nil)) done (+ 1000000 notify/final-wait-ms) {:notify-delay-seconds 0}))))
-      (is (= ["W1 done"] @log)))
-    (testing "an ask is not held back for a message"
-      (let [s (ask base "a1" "T1" "Bind it?" "Yes")]
-        (is (= [[:ask "a1"]] (keys (notify/with-final (notify/due s 0 {:notify-delay-seconds 0}) (constantly nil) 0))))))))
 
 (deftest tick-shows-with-the-policy-expiry
   (let [shown (atom [])

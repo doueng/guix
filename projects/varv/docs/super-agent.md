@@ -174,14 +174,14 @@ Execution state, attention state and read state are independent facts. The secti
 | Waiting on you | attention waiting or review |
 | Needs attention | execution failed with no open ask. A technical blockage, not a decision. |
 | Sent | a reply is sent but not yet answered |
-| New | unseen milestone events |
+| New | unseen events that are news: the thread's creation, an ask, a Worker's finish |
 | Working | execution working or queued |
 | Quiet | nothing above and not resolved |
 | Archived | resolved, unless a row above matches. An ask opened after archiving needs you (archiving dismissed the asks open then); other new events show it as "came back" without unresolving. |
 
-The badge counts the first three. Progress notes update the thread's summary line without making it New; only milestones (a `wf` phase change, a push, an ask) do. When a Worker finishes, the controller replaces the summary with how it ended (`W3 done, landed abcd1234. Last note: …`, or `failed:` or `cancelled:` with the reason), and a new Worker starts with no summary, so a row never shows an old note as current. Each row also shows the thread's execution (queued, working, waiting, done, failed, cancelled), which the controller derives from its latest Worker. The list order holds while you look, and new rows wait behind an "N new" line.
+The badge counts the first three. Notes and milestones update the thread's summary line without making it New (T495: progress is not news); only the thread's creation, an ask and a Worker's finish do, and a milestone the controller itself marks `:news`, such as a landing that left your working copy where it was. When a Worker finishes, the controller replaces the summary with how it ended (`W3 done, landed abcd1234. Last note: …`, or `failed:` or `cancelled:` with the reason), and a new Worker starts with no summary, so a row never shows an old note as current. Each row also shows the thread's execution (queued, working, waiting, done, failed, cancelled), which the controller derives from its latest Worker. The list order holds while you look, and new rows wait behind an "N new" line.
 
-Once the latest Worker's turn is over (it finished, or waits on a stopped ask), the thread also carries the last message that Worker wrote, which is usually its report. The controller reads it from the Worker's transcript (`messages.jsonl`, newest rollover first) each time it builds a view, caching it by file size and time, so no event stores a copy and no model is called. Paths and URLs in it are set off by spaces so they select whole. The Emacs Inbox shows it whole under `** Last message from W3`, after any asks (folded by default in the one-buffer outline, open in the split view; archived threads get the preview). The phone shows a one-line preview on rows that are not on you or stuck, and the whole message, as Markdown, under the ask cards in the thread view. A long finish's notification adds the preview under the summary, waiting up to a minute for the Worker to write it.
+Once the latest Worker's turn is over (it finished, or waits on a stopped ask), the thread also carries the last message that Worker wrote, which is usually its report. The controller reads it from the Worker's transcript (`messages.jsonl`, newest rollover first) each time it builds a view, caching it by file size and time, so no event stores a copy and no model is called. Paths and URLs in it are set off by spaces so they select whole. The Emacs Inbox shows it whole under `** Last message from W3`, after any asks (folded by default in the one-buffer outline, open in the split view; archived threads get the preview). The phone shows a one-line preview on rows that are not on you or stuck, and the whole message, as Markdown, under the ask cards in the thread view.
 
 ## 6. Architecture
 
@@ -208,7 +208,7 @@ Once the latest Worker's turn is over (it finished, or waits on a stopped ask), 
                                                           ; the rest from the thread's last Worker
 (ask! {:kind :question :text ... :options [...] :details ... :evidence ... :stopped true})
 (note! "progress text")                                    ; summary only
-(milestone! "pushed 3 commits")                           ; makes the thread New
+(milestone! "pushed 3 commits")                           ; summary only, like note!
 (reply! "T12" {:asks-version 5120 :picks {...} :answers {...} :note ... :dismiss #{}})
 (steer! "T12" "also handle the phone layout")             ; resumes a Worker whose session ended first
 (cancel! "T12" "reason")

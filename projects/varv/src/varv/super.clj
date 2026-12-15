@@ -309,14 +309,6 @@
       full (assoc :final text))
     t))
 
-(defn- worker-final-preview
-  "The preview of Worker ID's last message, when it is still its thread's
-  latest Worker and its turn is over, for a notification of its finish."
-  [{:keys [state] :as c} id]
-  (let [st @state
-        {:keys [worker text]} (final-of c st (get-in st [:threads (get-in st [:workers id :thread])]))]
-    (when (= id worker) (final/preview text))))
-
 (defn- sections-with-final
   "SECTIONS with each row's last message: a preview, and the whole text
   outside Archived when FINAL is :full, as Tern's Inbox asks."
@@ -401,7 +393,7 @@
   (let [{:keys [repo thread]} (get-in @state [:workers worker])
         r ((:advance! launch) {:repo repo :tip tip :move (:move-working-copy (policy c))})]
     (when-let [text (workspace/kept-milestone {:worker worker :repo repo :tip tip} r)]
-      (run! c :owner {:id (str "kept-" worker) :command :milestone! :args {:thread thread :text text}}))
+      (run! c :owner {:id (str "kept-" worker) :command :milestone! :args {:thread thread :text text :news true}}))
     r))
 
 (defn- stop-jobs!
@@ -1000,7 +992,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                        (- (+ @last-compact compact-ms) real)]
                 every (conj every)
                 due (conj (- due clock))
-                ;; One past due waits on a Worker's last message: look again each scan.
+                ;; One already past due: look again each scan.
                 note (conj (if (> note clock) (- note clock) scan-ms)))]
     (max (min scan-ms 100) (apply min waits))))
 
@@ -1031,8 +1023,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :boot-at (System/currentTimeMillis) :now now :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom (store/replay db)) :server server :lock channel :stopped (atom false) :dispatcher (atom nil)
            :in-flight (atom 0) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
-           :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}
-        c (cond-> c (:notifier c) (assoc-in [:notifier :final-of] #(worker-final-preview c %)))]
+           :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
     (ensure-owner-token! c)
     (some-> (:notifier c) (notify/resume! @(:state c) (now)))
     (spit (str (fs/path dir "port")) (str (.getLocalPort server)))
