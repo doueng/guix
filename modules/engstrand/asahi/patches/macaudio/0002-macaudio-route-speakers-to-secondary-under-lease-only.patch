@@ -1,0 +1,18 @@
+--- a/macaudio.c
++++ b/macaudio.c
+@@ -2339,6 +2339,15 @@
+ 	if (ma->cfg->lease_only) {
+ 		int ret;
+ 
++		/*
++		 * The lock below freezes the speaker mux, and beatdropd plays
++		 * on the Secondary FE (PCM1 TX), leaving Primary to the jack.
++		 * Route the speakers there first: at the default, Primary, the
++		 * Secondary FE has no backend and every open of it fails.
++		 */
++		if (ma->has_speakers && !ma->is_aop)
++			CHECK(snd_soc_set_enum_kctl, "Speaker Playback Mux", "Secondary", 1);
++
+ 		WRITE_ONCE(ma->safety_mode, SAFETY_LEASE);
+ 		macaudio_lock_speaker_kctls(ma, true);
+ 		/* Mute hardware and drop shared SDZ line before snd_card_register(). */

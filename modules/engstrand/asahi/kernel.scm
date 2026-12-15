@@ -426,7 +426,10 @@ Apple Video Decoder, with the omarchy-m1-video robustness fixes.")
 ;; once loaded.  Only a system with beatdropd running may install it, since
 ;; without the heartbeat the speakers stay muted.  The patch drops the
 ;; t8132 AOP DAI and the TAS2764 external reset, which the J313 (TAS5770)
-;; never uses and asahi-7.3.7 does not export.
+;; never uses and asahi-7.3.7 does not export.  The second routes the
+;; speaker mux to the Secondary frontend before lease_only locks it, since
+;; beatdropd plays there and the default, Primary, leaves it with no backend
+;; (every open fails with EINVAL); Gravity left M1-M3 before fixing this.
 ;;
 ;; 34493f8 (bits/070-audio, 2026-12-05) is the newest commit that still
 ;; drives M1-M3 Macs: 393ef80 strips them for M4+ AOP audio.  It is the
@@ -489,12 +492,18 @@ obj-m += snd-soc-apple-mca.o snd-soc-apple-speaker-safety.o snd-soc-macaudio.o
            #~(modify-phases %standard-phases
                (add-after 'unpack 'apply-patches
                  (lambda _
-                   (invoke "patch" "-p1" "--fuzz=0" "--no-backup-if-mismatch"
-                           "-i" #$(local-file
-                                    (canonicalize-path
-                                     (search-path
-                                      %load-path
-                                      "engstrand/asahi/patches/macaudio/0001-macaudio-build-for-t8103-out-of-tree.patch")))))))))
+                   (for-each
+                    (lambda (patch)
+                      (invoke "patch" "-p1" "--fuzz=0" "--no-backup-if-mismatch"
+                              "-i" patch))
+                    (list #$@(map (lambda (name)
+                                    (local-file
+                                     (canonicalize-path
+                                      (search-path
+                                       %load-path
+                                       (string-append "engstrand/asahi/patches/macaudio/" name)))))
+                                  '("0001-macaudio-build-for-t8103-out-of-tree.patch"
+                                    "0002-macaudio-route-speakers-to-secondary-under-lease-only.patch")))))))))
     (supported-systems '("aarch64-linux"))
     (home-page "https://github.com/GravityLinux/linux")
     (synopsis "GravityLinux's Apple speaker-safety sound modules for linux-asahi")
