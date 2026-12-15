@@ -1,6 +1,8 @@
 ---
 name: property-tests
 description: "Write or review property, model-based, stateful and fuzz tests (test.check on snabb, Zig, Quint traces, Bombadil). Use when a change adds or edits such a test, or when a reviewer judges one: the promise and its oracle, generators that explore, reach claims, seeds, and proving the property can fail."
+created-because: "T487: green property suites in varv let bugs through (unaimed generators, no reach claims); adapted from Antithesis's agent skills."
+retire-when: "varv's property suites check reach claims and mutation results mechanically (a lint or wf gate), so a Worker no longer needs the checklist."
 ---
 
 # Property tests that find bugs

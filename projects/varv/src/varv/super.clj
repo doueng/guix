@@ -15,7 +15,9 @@
             [varv.super.notify :as notify]
             [varv.super.process :as process]
             [varv.super.sessions :as sessions]
+            [varv.super.skill-review :as skill-review]
             [varv.super.store :as store]
+            [varv.super.vents :as vents]
             [varv.super.workspace :as workspace]
             [varv.version :as version]
             [varv.wake :as wake]
@@ -317,33 +319,25 @@
          (update s :threads #(mapv (partial with-final c st (and (= :full final) (not= :archived section))) %)))))
 
 (defn vents-file
-  "The log of harness problems Workers and the Router report with super-vent!,
-  one JSON object a line, outside the event log so an older controller still
-  folds the log."
+  "The log of harness problems Workers and the Router report with super-vent!
+  (varv.super.vents)."
   [c]
-  (str (fs/path (:dir c) "vents.jsonl")))
+  (vents/log-file (:dir c)))
+
+(defn- principal-name [c principal]
+  (let [[kind id] (if (vector? principal) principal [principal])]
+    [(or id (name kind)) (when (= :worker kind) (get-in @(:state c) [:workers id :thread]))]))
 
 (defn- vent!
-  "Append PRINCIPAL's report TEXT to the vents log and return the entry."
+  "Append PRINCIPAL's report TEXT to the vents log and return the entry, with its id."
   [c principal text]
   (let [text (str/trim (str text))
-        [kind id] (if (vector? principal) principal [principal])
-        _ (when (str/blank? text) (throw (ex-info "super-vent! needs text" {:error :invalid :field :text})))
-        entry (cond-> {:at (str (java.time.Instant/now)) :from (or id (name kind)) :text text}
-                (= :worker kind) (assoc :thread (get-in @(:state c) [:workers id :thread])))]
-    (locking vent!
-      (fs/create-dirs (:dir c))
-      (spit (vents-file c) (str (json/generate-string entry) "\n") :append true))
-    entry))
-
-(defn- vents
-  "The last LIMIT (default 20) entries of the vents log, oldest first."
-  [c {:keys [limit]}]
-  (let [f (vents-file c)]
-    (if-not (fs/exists? f)
-      []
-      (->> (str/split-lines (slurp f)) (remove str/blank?) (take-last (or limit 20))
-           (keep #(try (json/parse-string % true) (catch Exception _ nil))) vec))))
+        [from thread] (principal-name c principal)]
+    (when (str/blank? text) (throw (ex-info "super-vent! needs text" {:error :invalid :field :text})))
+    (let [entry (vents/append! (:dir c) (cond-> {:at (str (java.time.Instant/now)) :from from :text text} thread (assoc :thread thread)))]
+      ;; A new vent may make a skill review due.
+      (some-> (:wake c) wake/poke!)
+      entry)))
 
 (defn- read-command
   "Reads never write and need no command id."
@@ -361,7 +355,7 @@
       :reply (model/linked st :replies (:id args))
       :worker (model/linked st :workers (:id args))
       :projects (projects c)
-      :vents (vents c args)
+      :vents (vents/listing (:dir c) args)
       :machine @(:machine c)
       :sections (let [sections (model/sections st ((:now c)))
                       {held :sections fresh :fresh} (when (:shown args) (model/hold (:shown args) sections))]
@@ -494,6 +488,15 @@
           (when-not (:repeat? r) (promote! c))
           (:result r)))))
 
+(defn- review-ask-guard
+  "Refuse ask ARGS from WORKER when it is the live skill review run's Worker
+  and the ask breaks the reviewer's rules (skill-review/ask-refusal)."
+  [{:keys [dir] :as c} st worker args]
+  (when (and worker (= worker (:worker (skill-review/live-run (skill-review/runs dir)))))
+    (let [opened (count (filter #(= worker (:worker %)) (vals (:asks st))))]
+      (when-let [why (skill-review/ask-refusal (skill-review/limits (policy c)) opened args)]
+        (throw (ex-info why {:error :invalid :field :ask}))))))
+
 (defn handle
   "The response for one request map on controller C."
   [c {:keys [token id command args]}]
@@ -538,12 +541,14 @@
                              (or (when (vector? principal) (second principal)) (get-in st [:threads (:thread args) :worker]))
                              (get-in st [:asks (:ask args) :worker]))
                     sha (evidence-sha (or (:wf-root c) (workflow/state-root)) (get-in st [:workers worker :wf-run]))
+                    _ (when (= :ask! command) (review-ask-guard c st worker args))
                     cmd (if (= :ask! command)
                           (cond-> cmd (= :review (keyword (:kind args))) (assoc-in [:args :evidence-sha] sha))
                           (assoc-in cmd [:args :current-sha] sha))]
                 {:ok (:result (run! c principal cmd))})
               :finish-worker! {:ok (finish* c principal cmd)}
               :vent! {:ok (vent! c principal (:text args))}
+              :close-vent! {:ok (vents/close! (:dir c) (first (principal-name c principal)) args)}
               {:ok (:result (run! c principal cmd))})))))
     (catch clojure.lang.ExceptionInfo e
       {:error (or (:error (ex-data e)) :failed) :message (ex-message e) :data (dissoc (ex-data e) :error)})
@@ -955,6 +960,75 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
               (router-busy? c))
           scan-ms)))
 
+(defn- review-limits
+  "The skill reviewer's limits on controller C, or nil when C does not run it
+  (only the served controller does) or policy turns it off."
+  [c]
+  (when (:skill-review c)
+    (let [l (skill-review/limits (policy c))]
+      (when (:enabled l) l))))
+
+(defn- run-spend
+  "What review run Worker W has spent so far, from its transcripts."
+  [c w]
+  (skill-review/spend (some->> (:conversation w) (repl-dirs c))))
+
+(defn- review-past
+  "The proposals earlier review runs raised on THREAD, with the person's answers."
+  [st thread]
+  (let [picks (into {} (mapcat :picks) (filter #(= thread (:thread %)) (vals (:replies st))))]
+    (vec (for [a (sort-by :seq (filter #(= thread (:thread %)) (vals (:asks st))))]
+           {:text (:text a) :answer (or (get picks (:id a)) (when (not= :open (:state a)) "dismissed unanswered"))}))))
+
+(defn- start-review!
+  "Start a review run's Worker on the Skill review thread under LIMITS."
+  [{:keys [dir state conversations] :as c} limits runs vs]
+  (let [st @state
+        thread (or (some #(when (get-in st [:threads (:thread %)]) (:thread %)) (rseq (vec runs)))
+                   (:result (run! c :owner {:id (str "skill-review-thread-" (new-id)) :command :thread! :args {:title skill-review/thread-title}})))
+        skills (skill-review/skills workflow/skills-dir)
+        uses (skill-review/usage conversations (map skill-review/usage-pattern skills) 30)
+        brief (skill-review/brief limits {:vents vs :past (review-past @state thread)
+                                          :skills (mapv #(assoc % :uses (get uses (skill-review/usage-pattern %))) skills)
+                                          :conversation-of #(let [d (conversation/dir conversations (str "super-" %))]
+                                                              (when (fs/exists? d) (str (fs/path d "messages.jsonl"))))})
+        r (start-worker* c :owner {:id (str "skill-review-" (new-id)) :command :start-worker!
+                                   :args (cond-> {:thread thread :brief brief :project (:project limits) :workflow :skill-review}
+                                           (:model limits) (assoc :model (:model limits)))})]
+    (skill-review/record! dir {:event "started" :worker (:id r) :thread thread})
+    (println "varv super: started skill review" (:id r) "on" thread)))
+
+(defn review-pass!
+  "Run the skill reviewer's part of a pass on C: end the live run's ledger
+  entry when its Worker finished, and cancel it when it is over its budget,
+  looking at most once a minute; else start a run when one is due and the
+  month's cap allows, or look again in an hour when the cap or a failed start
+  stops it."
+  [{:keys [dir state] :as c}]
+  (when-let [limits (review-limits c)]
+    (when (>= (System/currentTimeMillis) @(:review-at c))
+      (let [runs (skill-review/runs dir)]
+        (if-let [{:keys [worker thread]} (skill-review/live-run runs)]
+          (let [_ (reset! (:review-at c) (+ (System/currentTimeMillis) 60000))
+                w (get-in @state [:workers worker])
+                spent (run-spend c w)
+                ended! #(skill-review/record! dir (assoc spent :event "ended" :worker worker :why %))]
+            (cond (or (nil? w) (#{:done :failed :cancelled} (:state w))) (ended! (name (or (:state w) :gone)))
+                  :else (when-let [why (skill-review/over-budget limits spent)]
+                          (try (run! c :owner {:id (str "skill-review-cancel-" worker) :command :cancel! :args {:thread thread :reason (str "skill review " why)}})
+                               (reconcile! c) (settle! c)
+                               (catch Exception e (binding [*out* *err*] (println "varv super: cancelling skill review" worker "failed:" (ex-message e)))))
+                          (ended! (str "budget: " why)))))
+          (let [vs (vents/all dir)
+                d (skill-review/due limits runs vs (java.time.Instant/now))]
+            (cond (:start d)
+                  (try (start-review! c limits runs vs)
+                       (catch Exception e
+                         ;; Try again in an hour, not every minute.
+                         (reset! (:review-at c) (+ (System/currentTimeMillis) 3600000))
+                         (binding [*out* *err*] (println "varv super: starting a skill review failed:" (ex-message e) (pr-str (ex-data e))))))
+                  (:blocked d) (reset! (:review-at c) (+ (System/currentTimeMillis) 3600000)))))))))
+
 (defn- pass!
   "One dispatcher pass of C. EVERY is its cadence: the health pass runs every
   health-ms, and while a Worker is cancelling; the machine is observed every
@@ -973,7 +1047,9 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   (try (compact! c)
        (catch Exception e (binding [*out* *err*] (println "varv super: compacting failed:" (ex-message e)))))
   (try (restart-router-when-idle! c)
-       (catch Exception e (binding [*out* *err*] (println "varv super: restarting the Router failed:" (ex-message e))))))
+       (catch Exception e (binding [*out* *err*] (println "varv super: restarting the Router failed:" (ex-message e)))))
+  (try (review-pass! c)
+       (catch Exception e (binding [*out* *err*] (println "varv super: the skill review pass failed:" (ex-message e))))))
 
 (defn next-wait-ms
   "How long the dispatcher of C may sleep after a pass that found cadence
@@ -1004,7 +1080,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   The controller is the store's only writer, so a second start on the same
   directory is refused while the holder of <dir>/lock answers; one that stays
   silent is stopped (`varv.super.lock/acquire!`, LOCK-OPTS)."
-  [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms router-idle-ms wf-root manage-router web sessions reap-grace-ms notify now lock-opts]
+  [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms router-idle-ms wf-root manage-router web sessions reap-grace-ms notify now lock-opts skill-review]
     :or {scan-ms 5000 health-ms 120000 machine-ms machine-idle-ms now #(System/currentTimeMillis)}}]
   (fs/create-dirs dir)
   (let [channel (lock/acquire! dir lock-opts)
@@ -1022,7 +1098,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :scan-ms scan-ms :health-ms health-ms :machine-ms machine-ms :wake (wake/waker)
            :boot-at (System/currentTimeMillis) :now now :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom (store/replay db)) :server server :lock channel :stopped (atom false) :dispatcher (atom nil)
-           :in-flight (atom 0) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
+           :in-flight (atom 0) :skill-review skill-review :review-at (atom 0) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
            :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
     (ensure-owner-token! c)
     (some-> (:notifier c) (notify/resume! @(:state c) (now)))
@@ -1081,5 +1157,5 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 (defn -main
   "varv super serve: run the controller until killed or its code changes."
   []
-  (serve! {:dir (super-dir) :data-dir (str (data-dir)) :manage-router true :web {:publish? true} :notify notify/desktop
+  (serve! {:dir (super-dir) :data-dir (str (data-dir)) :manage-router true :skill-review true :web {:publish? true} :notify notify/desktop
            :interval-ms (some-> (sysenv/getenv "VARV_SUPER_FOLLOW_MS") parse-long)}))

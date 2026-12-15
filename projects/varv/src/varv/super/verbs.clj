@@ -13,10 +13,12 @@
   {'super-threads {:command :threads :map #{:all :limit} :defaults {:all false}
                    :doc "Active (non-archived) threads, or pass {:all true} and/or {:limit n}."}
    'super-projects {:command :projects :doc "The repositories Workers start in, by name: {:repo :check :about}."}
-   'super-vents {:command :vents :map #{:limit}
-                 :doc "The latest harness problems Workers and the Router reported with super-vent!, oldest first; {:limit n}, default 20."}
+   'super-vents {:command :vents :map #{:limit :status}
+                 :doc "The latest harness problems Workers and the Router reported with super-vent!, oldest first, each with its :id and :status; {:limit n}, default 20, and {:status \"open\"} for only the open ones."}
    'super-vent! {:command :vent! :args [:text]
                  :doc "Report a problem with the harness itself, not the task: a held slot, a tool that misbehaves, a rule that got in the way. It goes to a log the person reviews (super-vents) and does not stop you."}
+   'super-close-vent! {:command :close-vent! :args [:id :status] :options #{:by :of :link :note}
+                       :doc "Close vent ID (v12) with STATUS: \"addressed\" with :by what resolved it (\"skill property-tests\", a commit), \"wontfix\", \"duplicate\" with :of the other vent's id, or \"open\" to reopen it. :link (a path or URL) and :note are optional."}
    'super-thread {:command :thread :args [:id] :doc "Thread ID with its asks, replies and Workers."}
    'super-thread! {:command :thread! :args [:title] :doc "A new thread titled TITLE; returns its handle."}
    'super-start! {:command :start-worker! :args [:thread :brief] :options #{:for :workflow :project :repo :check :bench :repro :replaces :model}

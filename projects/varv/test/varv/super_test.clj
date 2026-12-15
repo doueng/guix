@@ -2562,7 +2562,7 @@
       (let [token (run-worker dir "T1")
             before (count (:ok (call dir {:command :events :args {:after 0}})))]
         (is (= :invalid (:error (call dir {:token token :command :vent! :args {:text "  "}}))))
-        (is (= {:from "W1" :thread "T1" :text "the heavy slot held my screenshot for 20 minutes"}
+        (is (= {:id "v1" :from "W1" :thread "T1" :text "the heavy slot held my screenshot for 20 minutes"}
                (dissoc (:ok (call dir {:token token :command :vent! :args {:text "the heavy slot held my screenshot for 20 minutes"}})) :at)))
         (call dir {:command :vent! :args {:text "from the owner"}})
         (is (= ["the heavy slot held my screenshot for 20 minutes" "from the owner"]
