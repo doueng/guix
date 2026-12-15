@@ -31,6 +31,7 @@
       ["jj tab e2e" ["snabb" "test:jj-e2e"]]
       ["router view e2e" ["snabb" "test:router-e2e"]]
       ["laptop view e2e" ["snabb" "test:laptop-e2e"]]
+      ["needs you e2e" ["snabb" "test:needs-you-e2e"]]
       ["reconnect e2e" ["snabb" "test:reconnect-e2e"]]]))))
 
 (def failed
