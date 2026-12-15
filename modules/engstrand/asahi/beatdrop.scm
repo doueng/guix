@@ -85,11 +85,12 @@
        (define (configs d) (or (scandir d config?) '()))
        (define (verified? d)
          (and (pair? (configs d))
-              (zero? (status:exit-val
-                      (apply system* (list #$(file-append beatdropd "/bin/beatdropd")
-                                           "--config-dir" d
-                                           "--dt-root" #$%beatdrop-dt-root
-                                           "--verify"))))))
+              ;; eqv?, since a signal leaves no exit value.
+              (eqv? 0 (status:exit-val
+                       (system* #$(file-append beatdropd "/bin/beatdropd")
+                                "--config-dir" d
+                                "--dt-root" #$%beatdrop-dt-root
+                                "--verify")))))
        (define (clear d)
          (for-each (lambda (f) (delete-file (string-append d "/" f))) (configs d)))
        (unless (verified? dir)
@@ -137,14 +138,14 @@
     (one-shot? #t)
     (documentation "Fetch and verify AID4's speaker tuning for beatdropd.")
     (start #~(lambda _
-               (zero? (status:exit-val
-                       (spawn-command (list #$%beatdropd-ensure-config)
-                                      #:user "beatdropd" #:group "beatdropd"
-                                      ;; The extractor fetches from Apple over HTTPS.
-                                      #:environment-variables
-                                      '("SSL_CERT_DIR=/etc/ssl/certs"
-                                        "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt")
-                                      #:log-file "/var/log/beatdropd-config.log"))))))
+               (eqv? 0 (status:exit-val
+                        (spawn-command (list #$%beatdropd-ensure-config)
+                                       #:user "beatdropd" #:group "beatdropd"
+                                       ;; The extractor fetches from Apple over HTTPS.
+                                       #:environment-variables
+                                       '("SSL_CERT_DIR=/etc/ssl/certs"
+                                         "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt")
+                                       #:log-file "/var/log/beatdropd-config.log"))))))
    (shepherd-service
     (provision '(beatdropd))
     (requirement '(beatdropd-config udev user-processes))
