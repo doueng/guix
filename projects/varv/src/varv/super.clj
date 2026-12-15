@@ -225,16 +225,23 @@
     (cond-> args
       (and (not (:check args)) (:check known)) (assoc :check (:check known)))))
 
+(defn- start-command
+  "Start-worker! CMD as the controller commits it, with a new token: its
+  args resolved, the workflow's requirements and the policy. Returns [cmd token]."
+  [c cmd]
+  (let [{:keys [args] :as cmd} (update cmd :args #(resolve-start c %))
+        t (new-token)
+        requires (try (:requires (workflow/load-workflow (:workflow args)))
+                      (catch Exception _ (throw (ex-info (str "unknown workflow " (pr-str (:workflow args))) {:error :unknown-workflow}))))]
+    [(assoc cmd :token-hash (sha256 t) :policy (policy c) :requires requires) t]))
+
 (defn- start-worker*
   "Commit start-worker! CMD for PRINCIPAL with the workflow's requirements and
   the policy, launch the Worker unless it queued or this is a repeat, and return
   its result with where it runs."
   [c principal cmd]
-  (let [{:keys [args] :as cmd} (update cmd :args #(resolve-start c %))
-        t (new-token)
-        requires (try (:requires (workflow/load-workflow (:workflow args)))
-                      (catch Exception _ (throw (ex-info (str "unknown workflow " (pr-str (:workflow args))) {:error :unknown-workflow}))))
-        r (run! c principal (assoc cmd :token-hash (sha256 t) :policy (policy c) :requires requires))
+  (let [[cmd t] (start-command c cmd)
+        r (run! c principal cmd)
         w (get-in @(:state c) [:workers (:id (:result r))])]
     (when (and (not (:repeat? r)) (= :starting (:state w)))
       (launch! c w t))
@@ -246,7 +253,9 @@
   with a brief built from them (model/accept-plan). Its repo and check come
   from the source thread's last Worker unless :project or :repo say otherwise.
   The start records the items accepted in the same commit, so a refused start
-  accepts nothing. Returns the start's result with its :thread."
+  accepts nothing; a new thread and its start are first decided on a copy of
+  the state, so a start the model would refuse makes no empty thread. Returns
+  the start's result with its :thread."
   [c principal {:keys [id args] :as cmd}]
   (let [st @(:state c)
         {:keys [ids source title brief]} (model/accept-plan st (:ids args) (:brief args))
@@ -254,15 +263,16 @@
         base (dissoc (resolve-start c (merge (select-keys args [:project :repo :check :model]) {:thread source})) :thread)
         ;; A change needs a check; with none known, the source's workflow.
         workflow (or (some-> (:workflow args) keyword) (if (:check base) :change (or (:workflow base) :change)))
-        requires (try (:requires (workflow/load-workflow workflow))
-                      (catch Exception _ (throw (ex-info (str "unknown workflow " (pr-str workflow)) {:error :unknown-workflow}))))]
-    ;; Refused before the thread exists, so a start that cannot run leaves no empty thread.
-    (doseq [flag requires :when (str/blank? (get base flag))]
-      (throw (ex-info (str (name workflow) " needs " flag "; name a :project or pass " flag) {:error :invalid :field flag})))
-    (let [thread (or (:thread args)
-                     (:result (run! c principal {:id (str id "-thread") :command :thread! :args {:title title :parent source}})))
-          start (merge base {:workflow workflow :thread thread :brief brief :accepts ids} (select-keys args [:for]))]
-      (assoc (start-worker* c principal (assoc cmd :command :start-worker! :args start)) :thread thread))))
+        start (fn [thread] (assoc cmd :command :start-worker!
+                                  :args (merge base {:workflow workflow :thread thread :brief brief :accepts ids} (select-keys args [:for]))))
+        thread-cmd {:id (str id "-thread") :command :thread! :args {:title title :parent source}}]
+    (when-not (:thread args)
+      ;; The seq only orders, so a provisional one past every event will do.
+      (let [{:keys [events result]} (model/decide st principal thread-cmd)
+            st' (reduce model/fold st (map-indexed (fn [i e] (assoc e :seq (+ Integer/MAX_VALUE i) :at (str (java.time.Instant/now)) :v (model/version-of (:kind e)))) events))]
+        (model/decide st' principal (first (start-command c (start result))))))
+    (let [thread (or (:thread args) (:result (run! c principal thread-cmd)))]
+      (assoc (start-worker* c principal (start thread)) :thread thread))))
 
 (defn- reopen!
   "Open resumed Worker WORKER's buffer on its conversation and wf run with
