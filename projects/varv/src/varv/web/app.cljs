@@ -401,6 +401,20 @@
                   (swap! state update :busy-super disj thread)
                   (sync-inbox!)))))
 
+(defn- post-followup!
+  "Triage follow-up ID: VERB is accept, defer or dismiss, BODY its fields.
+  The id in BODY makes a retry the same command."
+  [id verb body]
+  (swap! state update :busy-super conj id)
+  (-> (request (str "/api/super/followups/" id "/" verb)
+               {:method "POST" :headers {"Content-Type" "application/json"}
+                :body (js/JSON.stringify (clj->js (assoc body :id (str verb "-" (random-uuid)))))})
+      (.then (fn [_] (swap! state update :triage dissoc id)))
+      (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
+      (.finally (fn []
+                  (swap! state update :busy-super disj id)
+                  (sync-inbox!)))))
+
 (defn- sync-thread!
   "Fetch thread ID, which is open, and mark it read in the controller, which
   every view shares."
@@ -567,6 +581,60 @@
          [:span.ln (first (str/split-lines (str line))) (when came-back " · came back")]
          final-preview [:span.ln.last final-preview])])
 
+(defn- triage-form
+  "The form under follow-up ID that OPEN names: :defer takes a date or a
+  thread to wait for, :dismiss a reason."
+  [id open busy]
+  (let [k (fn [f] [:triage-input id f])
+        v (fn [f] (str/trim (get @drafts (k f) "")))
+        input (fn [f attrs] [:input.txt (merge {:replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @drafts (k f) "")))
+                                                :on {:input (fn [e] (swap! drafts assoc (k f) (.. e -target -value)))}}
+                                               attrs)])]
+    (case open
+      :defer [:form.own {:on {:submit (fn [e] (.preventDefault e)
+                                        (let [until (v :until) after (v :after)]
+                                          (when (or (seq until) (seq after))
+                                            (post-followup! id "defer" (if (seq until) {:until until} {:after (str/upper-case after)})))))}}
+              (input :until {:type "date" :aria-label "Until"})
+              (input :after {:placeholder "or after T12" :aria-label "After thread" :size 8})
+              [:button.send {:type "submit" :disabled busy} "Defer"]]
+      :dismiss [:form.own {:on {:submit (fn [e] (.preventDefault e)
+                                          (when (seq (v :reason)) (post-followup! id "dismiss" {:reason (v :reason)})))}}
+                (input :reason {:placeholder "Why not" :aria-label "Reason" :enterkeyhint "send"})
+                [:button.send {:type "submit" :disabled busy} "Dismiss"]]
+      nil)))
+
+(defn- followup-item [{:keys [busy-super triage]} {:keys [id thread text item]}]
+  (let [busy (contains? busy-super id)
+        open (get triage id)
+        toggle #(swap! state update :triage (fn [m] (if (= % (get m id)) (dissoc m id) (assoc m id %))))]
+    [:div.fu {:replicant/key id}
+     [:div.fh [:span.g.on-you "◆"] [:span.id thread] [:span.t text]]
+     [:div.fm (str id " · " (:severity item) (when (:due item) " · due again") (when (:imported item) " · imported") " · from " (:by item))]
+     [:details [:summary (:why item)] [:p.detail (:brief item)] (when-let [e (:evidence item)] [:p.evidence e])]
+     [:div.acts
+      [:button {:type "button" :disabled busy :on {:click #(post-followup! id "accept" {})}} "Accept"]
+      [:button {:type "button" :disabled busy :class (when (= :defer open) "on") :on {:click #(toggle :defer)}} "Defer"]
+      [:button {:type "button" :disabled busy :class (when (= :dismiss open) "on") :on {:click #(toggle :dismiss)}} "Dismiss"]]
+     (triage-form id open busy)]))
+
+(defn- ask-item [selected {:keys [id thread text item]}]
+  [:a.row {:replicant/key id :href (str "#" thread) :class (when (= thread selected) "sel")
+           :on {:click (fn [e] (.preventDefault e) (go! (str "#" thread)))}}
+   [:span.g.on-you "●"]
+   [:span.id thread]
+   [:span.t text]
+   [:span.age (if (:stopped item) "stopped" id)]])
+
+(defn- needs-you-view
+  "The Needs you group: each open ask, then each follow-up to triage."
+  [s items selected]
+  (when (seq items)
+    [:div {:replicant/key "needs-you"}
+     [:div.sec.you "Needs you"]
+     (for [it items]
+       (if (= "followup" (name (:kind it))) (followup-item s it) (ask-item selected it)))]))
+
 (defn- filter! [f]
   (.setItem js/localStorage "inbox-filter" f)
   (swap! state assoc :filter f))
@@ -600,12 +668,14 @@
   (let [f (:filter s "all")
         sections (:sections inbox)
         rows-of (fn [pred] (mapcat :threads (filter #(pred (:section %)) sections)))
-        n-you (count (rows-of needs-you))
+        items (:needs-you inbox)
+        n-you (count items)
         n-archived (count (rows-of #{"archived"}))
+        ;; What needs you shows as items in its own group, not as thread rows.
         shown (case f
-                "you" (filter #(needs-you (:section %)) sections)
+                "you" []
                 "archived" (filter #(= "archived" (:section %)) sections)
-                (remove #(= "archived" (:section %)) sections))
+                (remove #(or (= "archived" (:section %)) (needs-you (:section %))) sections))
         selected (open-thread s)]
     [:section.list
      [:header.lh
@@ -623,7 +693,8 @@
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])
      (cond inbox-error [:p.empty inbox-error]
            (nil? inbox) [:p.empty "Loading"]
-           (empty? shown) [:p.empty (if (= f "you") "Nothing needs you" "No threads")])
+           (and (empty? shown) (empty? items)) [:p.empty (if (= f "you") "Nothing needs you" "No threads")])
+     (when (not= f "archived") (needs-you-view s items selected))
      (for [{:keys [section title threads]} shown]
        [:div {:replicant/key section}
         [:div.sec {:class (when (needs-you section) "you")} title]
@@ -760,7 +831,7 @@
 (defn- status-text [{:keys [status execution]}]
   (case status "on-you" "waiting on you" "stuck" "needs attention" (or execution status)))
 
-(defn- detail-view [{:keys [threads conflicts busy-super inbox-error outgoing agents inbox live]} id]
+(defn- detail-view [{:keys [threads conflicts busy-super inbox-error outgoing agents inbox live] :as s} id]
   (let [t (get threads id)
         row (some #(when (= id (:id %)) %) (mapcat :threads (:sections inbox)))
         busy (contains? busy-super id)
@@ -788,6 +859,8 @@
                [:p.conflict (str "Already answered elsewhere" (when (empty? (:asks c)) "; nothing is open"))])
              (when inbox-error [:p.conflict inbox-error])
              (map #(ask-card id (get outgoing id) busy %) open)
+             (for [f (:followups t) :when (or (= "proposed" (:state f)) (:due f))]
+               (followup-item s {:id (:id f) :thread id :text (:title f) :item f}))
              (when (and (empty? open) (:summary t)) [:p.summary (:summary t)])
              (when-let [text (:final t)]
                [:div.final [:h2 (str "Last message from " (:final-from t))] (into [:div.md] (markdown text))])
