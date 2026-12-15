@@ -16,6 +16,7 @@
   #:use-module (gnu home services)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu packages admin)
+  #:use-module (gnu packages linux)
   #:use-module (gnu services)
   #:use-module (gnu services shepherd)
   #:use-module (gnu system shadow)
@@ -163,14 +164,35 @@
     ;; module keeps the amplifiers muted.
     (respawn? #t)
     (respawn-delay 5)
+    ;; Gravity's macaudio hands the speaker lease only to a CAP_SYS_RAWIO
+    ;; process, so capsh drops to beatdropd (and its groups, audio among
+    ;; them) keeping that one capability, as Gravity's unit does with
+    ;; AmbientCapabilities, CapabilityBoundingSet and NoNewPrivileges.  It
+    ;; drops every other capability the kernel knows, CAP_SYS_RAWIO being 17,
+    ;; from the bounding set first, while it still may.  (Guix's util-linux
+    ;; has no setpriv.)
     (start #~(make-forkexec-constructor
-              #$(beatdropd-command
-                 "--state-file" (string-append %beatdrop-state-dir "/thermal_state.json")
-                 "--max-coil-c" (number->string %beatdrop-max-coil-c)
-                 "--audio-socket" %beatdrop-audio-socket
-                 "--control-socket" %beatdrop-control-socket)
-              #:user "beatdropd" #:group "beatdropd"
-              #:supplementary-groups '("audio")
+              (let ((command #$(beatdropd-command
+                                "--state-file" (string-append %beatdrop-state-dir "/thermal_state.json")
+                                "--max-coil-c" (number->string %beatdrop-max-coil-c)
+                                "--audio-socket" %beatdrop-audio-socket
+                                "--control-socket" %beatdrop-control-socket)))
+               (append
+                (list #$(file-append libcap "/sbin/capsh")
+                      (string-append
+                       "--drop="
+                       (string-join
+                        (map number->string
+                             (delete 17 (iota (+ 1 (call-with-input-file
+                                                       "/proc/sys/kernel/cap_last_cap"
+                                                     read)))))
+                        ","))
+                      "--keep=1" "--user=beatdropd" "--iab=^cap_sys_rawio"
+                      "--no-new-privs"
+                      ;; capsh execs --shell with the arguments after --.
+                      (string-append "--shell=" (car command))
+                      "--")
+                (cdr command)))
               ;; beatdropd asks for SCHED_FIFO 70 and mlockall itself.
               #:resource-limits '((rtprio 95 95) (memlock #f #f))
               #:log-file "/var/log/beatdropd.log"))

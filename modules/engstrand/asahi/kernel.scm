@@ -427,7 +427,14 @@ Apple Video Decoder, with the omarchy-m1-video robustness fixes.")
 ;; without the heartbeat the speakers stay muted.  The patch drops the
 ;; t8132 AOP DAI and the TAS2764 external reset, which the J313 (TAS5770)
 ;; never uses and asahi-7.3.7 does not export.
-(define %gravity-linux-commit "810ccf5f039687122d810b4e40e27db6b295c252")
+;;
+;; 34493f8 (bits/070-audio, 2026-12-05) is the newest commit that still
+;; drives M1-M3 Macs: 393ef80 strips them for M4+ AOP audio.  It is the
+;; oldest beatdropd f872eb0 can run on, since beatdropd fails closed without
+;; its 'Speaker Channel Map' kcontrol (800041622eb5).  It also boots the J313
+;; in lease_only mode and takes the lease only from a CAP_SYS_RAWIO process,
+;; which beatdropd's service grants.
+(define %gravity-linux-commit "34493f8d99450ad1d364d7110b8d07b243b533ab")
 
 (define (gravity-sound-file name hash)
   (origin
@@ -447,7 +454,7 @@ Apple Video Decoder, with the omarchy-m1-video robustness fixes.")
          (for-each (lambda (pair)
                      (copy-file (cdr pair)
                                 (string-append #$output "/" (car pair))))
-                   `(("macaudio.c" . #$(gravity-sound-file "macaudio.c" "1z1hqm7252kz70bhk1l1y8yn5xlb7xcs3ix34yg3dzq43qzcbjcx"))
+                   `(("macaudio.c" . #$(gravity-sound-file "macaudio.c" "1fiq3jl5dangz1aqh517ybzl30wbmgs817wj260gzmm118ip5gxd"))
                      ("mca.c" . #$(gravity-sound-file "mca.c" "1vhf9gxqslqw89nni6xdpvn9d0f17gfhrbvm17447ykw1f8g9aq6"))
                      ("mca.h" . #$(gravity-sound-file "mca.h" "1zh8skhppv70xjdngfvhhyq1adivg3jr34sgpnpga6bg2w1w5g4a"))
                      ("speaker_safety.c" . #$(gravity-sound-file "speaker_safety.c" "1pa33f1g80fk7r0hsqg51n8iwcv0fwgwb3b7ln4zl8989s5957y9"))

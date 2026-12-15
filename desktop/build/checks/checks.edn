@@ -141,7 +141,8 @@
            "modules/engstrand/asahi/beatdrop.scm" "modules/engstrand/packages/patches/beatdropd-max-coil-c.patch"]
    ;; measure-test: the bring-up tools' analysis and safety-gate parsing, silently.
    :checks ["make lint" "cd desktop/build/beatdrop/pw && guix shell -L ../../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
-            "snabb desktop/build/beatdrop/test.bb --guix" "snabb desktop/build/beatdrop/measure-test.bb"]
+            "snabb desktop/build/beatdrop/test.bb --guix" "snabb desktop/build/beatdrop/measure-test.bb"
+            "snabb desktop/build/beatdrop/preflight-test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages beatdrop) beatdropd)' -e '(@ (engstrand packages beatdrop) gravity-beatdrop-extract)'"
           "guix build -L modules -e '(@ (engstrand asahi kernel) linux-asahi-macaudio)'"
           "snabb desktop/build/beatdrop/config-test.bb"]}

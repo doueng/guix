@@ -43,5 +43,6 @@ Tests, none of which make a sound:
     snabb signals.bb DIR                       # test signals for offline renders
     snabb config-test.bb                       # the tuning fetcher, on a scratch dir (network)
     snabb measure-test.bb                      # measure.bb's analysis, preflight's limit check
+    snabb preflight-test.bb                    # preflight's reading of beatdropd's log
 
 `beatdropd --render IN.f32 OUT.f32 --config AID4.json ...` renders offline.

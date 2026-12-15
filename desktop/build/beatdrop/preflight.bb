@@ -23,11 +23,30 @@
 (defn- sh [& args] (apply p/sh {:continue true} args))
 (defn- out [& args] (:out (apply sh args)))
 
-(defn herd-log
-  "The last n lines of a system service's log, via the agent's sudo rule."
-  [service n]
-  (let [{:keys [exit out err]} (sh "sudo" "-n" "herd" "status" service "-n" (str n))]
+(defn herd-status
+  "herd status for a system service, via the agent's sudo rule."
+  [service]
+  (let [{:keys [exit out]} (sh "sudo" "-n" "herd" "status" service)]
     (when (zero? exit) out)))
+
+(defn last-run
+  "The lines of beatdropd's log from its last start, which logs each
+  driver's thermal limits first; nil when the log shows no start."
+  [log]
+  (let [lines (vec (str/split-lines (str/replace log #"\x1b\[[0-9;]*m" "")))
+        start? #(str/includes? % "thermal limits driver=")
+        end (some #(when (start? (lines %)) %) (reverse (range (count lines))))]
+    (when end
+      (let [begin (loop [i end] (if (and (pos? i) (start? (lines (dec i)))) (recur (dec i)) i))]
+        (str/join "\n" (subvec lines begin))))))
+
+(defn beatdropd-log
+  "beatdropd's log since its last start, via the agent's sudo rule (the
+  file is root's), or nil when unreadable, so every check on it fails."
+  []
+  (let [{:keys [exit out]} (sh "sudo" "-n" "/run/current-system/profile/bin/tail"
+                               "-n" "100" "/var/log/beatdropd.log")]
+    (when (zero? exit) (last-run out))))
 
 (defn- module-path [m] (str/trim (out "modinfo" "-n" m)))
 
@@ -69,8 +88,9 @@
                ls)))
 
 (defn checks []
-  (let [log (or (herd-log "beatdropd" 400) "")
-        cfg-log (or (herd-log "beatdropd-config" 50) "")
+  (let [log* (beatdropd-log)
+        log (or log* "")
+        cfg-status (or (herd-status "beatdropd-config") "")
         mx (mixer)
         ls (limits log)
         temps (coil-temps)]
@@ -86,8 +106,13 @@
                            "0")))]
      ["speakersafetyd is not running (beatdropd owns the lease)"
       (not (str/includes? (out "ps" "-eo" "comm") "speakersafetyd"))]
-     ["beatdropd is running" (str/includes? (or (herd-log "beatdropd" 1) "") "It is running")]
-     ["beatdropd-config verified AID4.json" (str/includes? (or (herd-log "beatdropd-config" 1) "") "It is running") cfg-log]
+     ["beatdropd is running" (str/includes? (or (herd-status "beatdropd") "") "It is running")]
+     ;; A one-shot reads as stopped once done; beatdropd requires it, and
+     ;; the next check reads beatdropd's own verification of the file.
+     ["beatdropd-config left AID4.json in /var/lib/beatdropd"
+      (and (fs/exists? "/var/lib/beatdropd/AID4.json")
+           (not (re-find #"(?i)fail" cfg-status)))
+      cfg-status]
      ["beatdropd verified AID4 (MacBook Air M1, 2 drivers)"
       (boolean (re-find #"verified config.*acoustic_id=4 drivers=2" log))]
      ["both drivers capped at 105/120 C, 9 V full scale, 50 C ambient"
@@ -101,8 +126,8 @@
      ["no Speaker Protection Fault latched"
       (every? zero? (or (mx "Speaker Protection Fault") [1]))
       (mx "Speaker Protection Fault")]
-     ["no warnings or errors in beatdropd's log"
-      (empty? (filter #(re-find alarm %) (str/split-lines log)))
+     ["no warnings or errors in beatdropd's log since it started"
+      (and (some? log*) (empty? (filter #(re-find alarm %) (str/split-lines log))))
       (vec (take 5 (filter #(re-find alarm %) (str/split-lines log))))]
      ["coil model readable and below the 105 C onset"
       (and (seq temps) (every? #(< (second %) onset-c) temps))
