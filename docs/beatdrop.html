@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Gravity&#39;s beatdrop speaker stack enabled behind %speaker-stack, with limits audited against Apple and speakersafetyd, an asahi baseline measurement, and the steps to switch, reboot and roll back.">
+<meta name="varv-doc" content="T492">
+<title>beatdrop on the MacBook Air: enabled, safety-checked, ready to switch</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>beatdrop on the MacBook Air: enabled, safety-checked, ready to switch</h1>
+<p><b>Goal.</b> Replace the asahi-audio speaker filter and speakersafetyd with GravityLinux's beatdrop stack: Apple's own AID4 tuning for this MacBook Air M1 (J313), plus Gravity's thermal safety engine and kernel watchdog. Bring it up with sound, safely, keep a one-line rollback, and compare it with the asahi stack.</p>
+
+<div class='card warn'><b>Status.</b> The stack is enabled in config, and the system and Home both build. Nothing new runs until you do <code>make switch</code> and reboot. The live part comes after that reboot: the safety gate, the first tone, the measurement against beatdrop, your listening impression and the Shorts check. It has tools ready (below). The asahi baseline is already measured.</div>
+
+<h2>What to run</h2>
+<ol>
+<li>Once this change has landed on your line: <code>cd /home/engstrand/guix &amp;&amp; make switch</code>, then <b>reboot</b>. The reboot swaps in Gravity's <code>snd-soc-macaudio</code> and its speaker-safety module.</li>
+<li>After the reboot, before anything plays: <code>snabb desktop/build/beatdrop/preflight.bb</code>. It must print <i>all safety layers in place</i>. If it doesn't, play nothing.</li>
+<li>First sound: half a second of 440 Hz at -30 dBFS, sink volume 0.15. Playback stops at the first warning, and beatdropd is stopped too, which mutes the amplifiers:<br><code>snabb desktop/build/beatdrop/measure.bb /tmp/bd-first beatdropd.speakers effect_output.j313-mic --short --level-db -30 --volume 0.15 --watch beatdropd --emergency-stop</code></li>
+<li>Then the measurement at the asahi baseline's level:<br><code>snabb desktop/build/beatdrop/measure.bb /tmp/bd-045 beatdropd.speakers effect_output.j313-mic --level-db -18 --volume 0.45 --watch beatdropd --emergency-stop</code></li>
+</ol>
+<p><b>Emergency stop</b> at any time: <code>sudo herd stop beatdropd</code>. Without beatdropd's lease the kernel mutes the amplifiers within 50 ms.</p>
+<p><b>Rollback.</b> In <code>modules/engstrand/asahi/beatdrop.scm</code>, set <code>(define %speaker-stack 'asahi)</code>, then run <code>make switch</code> and reboot. Or pick the previous system generation in the boot menu.</p>
+
+<h2>Safety: the limits, checked against Apple and speakersafetyd</h2>
+<div class='table'><table>
+<tr><th>Parameter</th><th>Apple AID4 (Gravity extracts it)</th><th>speakersafetyd j313.conf</th><th>beatdropd as configured</th></tr>
+<tr><td>Coil / magnet thermal resistance</td><td>29 / 36 K/W</td><td>29 / 36</td><td>same</td></tr>
+<tr><td>Coil / magnet time constant</td><td>2.4 / 80 s</td><td>2.4 / 80 s</td><td>same</td></tr>
+<tr><td>Ambient assumed</td><td>50 &deg;C</td><td>50 &deg;C</td><td>50 &deg;C</td></tr>
+<tr><td>Limiting starts</td><td>120 &deg;C (soft)</td><td>105 &deg;C (t_limit - headroom)</td><td><b>105 &deg;C</b></td></tr>
+<tr><td>Never past</td><td>135 &deg;C (hard)</td><td>120 &deg;C (t_limit)</td><td><b>120 &deg;C</b></td></tr>
+<tr><td>Amp full scale</td><td>9.0 V</td><td>Amp Gain cap 10 = 16 dBV = 8.9 Vpk</td><td>beatdropd refuses to start above 9.45 V</td></tr>
+<tr><td>Coil resistance</td><td>4.9 &Omega; (R_min)</td><td>4.9 &Omega;</td><td>same</td></tr>
+<tr><td>Sensing</td><td>open loop (as macOS on J313)</td><td>closed loop (V/I sense)</td><td>open loop</td></tr>
+</table></div>
+<p>Apple's own limits are looser than Asahi's, so I patched beatdropd with <code>--max-coil-c</code> (<code>modules/engstrand/packages/patches/beatdropd-max-coil-c.patch</code>), and the service passes 120. The coils are now held to the stricter of the two at every point. Two new cargo tests check this on the J313's constants: a full-scale square wave peaks <i>at or below</i> 120 &deg;C with the cap, and passes 120 &deg;C without it. So the test can fail. All 48 cargo tests pass.</p>
+<p>Open loop means beatdropd estimates heating from the signal it sends, not from the amplifiers' current sense, as macOS does on this model. The estimate is conservative in three ways: it uses the lowest coil resistance, the hottest ambient (50 &deg;C) and the gain cap's full-scale voltage. speakersafetyd can't run alongside, because both need the same exclusive kernel lease. beatdropd is the equivalent and replaces it.</p>
+<h3>Layers, all of which preflight.bb checks before any sound</h3>
+<ul>
+<li>Kernel: Gravity's <code>snd-soc-apple-speaker-safety</code> boots with the speakers muted. It unmutes only while beatdropd renews its lease, and mutes within 50 ms of a missed renewal from a hard-IRQ timer. The macaudio driver still caps J313's amp gain at 10, and <code>please_blow_up_my_speakers</code> stays 0.</li>
+<li>beatdropd: verifies <code>AID4.json</code> by SHA-256 and the kernel's speaker channel map, logs the capped limits for both drivers, and checks the amp gain against 9 V before every unmute. It hard-mutes after 3 s of silence and stops on any latched fault.</li>
+<li>Bring-up tools: they refuse to play unless they can read beatdropd's log. They stop on a WARN, ERROR, fault, clip or xrun, or on a modelled coil past 100 &deg;C, and with <code>--emergency-stop</code> they also stop beatdropd. <code>/var/lib/beatdropd/thermal_state.json</code> is now readable, so the coil model can be watched.</li>
+</ul>
+<p><b>Caveat.</b> Gravity says it has tested beatdropd only on the MacBook Neo, the M4 Max MBP 16 and the M5 Air, not on M1. That is why the first sound is tiny and watched, and why the 120 &deg;C cap is there.</p>
+
+<h2>Baseline: the asahi stack, measured</h2>
+<p>4 s of pink noise at -18 dBFS through <code>audio_effect.j313-convolver</code> at your volume of 0.45, recorded with the built-in mic (<code>effect_output.j313-mic</code>). The response is the recorded minus the played level in 1/6-octave bands, so the room and the mic are part of the curve. Only the beatdrop-minus-asahi difference will mean anything. Two runs agree to 0.16 dB on average (1.3 dB at most), and the overall level to 0.05 dB.</p><svg viewBox='0 0 640 260' role='img' aria-label='frequency response'><line x1='114.4' y1='10' x2='114.4' y2='230' stroke='#ddd'/><text x='114.4' y='248' font-size='10' text-anchor='middle' fill='#666'>100</text><line x1='184.8' y1='10' x2='184.8' y2='230' stroke='#ddd'/><text x='184.8' y='248' font-size='10' text-anchor='middle' fill='#666'>200</text><line x1='277.9' y1='10' x2='277.9' y2='230' stroke='#ddd'/><text x='277.9' y='248' font-size='10' text-anchor='middle' fill='#666'>500</text><line x1='348.3' y1='10' x2='348.3' y2='230' stroke='#ddd'/><text x='348.3' y='248' font-size='10' text-anchor='middle' fill='#666'>1k</text><line x1='418.8' y1='10' x2='418.8' y2='230' stroke='#ddd'/><text x='418.8' y='248' font-size='10' text-anchor='middle' fill='#666'>2k</text><line x1='511.8' y1='10' x2='511.8' y2='230' stroke='#ddd'/><text x='511.8' y='248' font-size='10' text-anchor='middle' fill='#666'>5k</text><line x1='582.3' y1='10' x2='582.3' y2='230' stroke='#ddd'/><text x='582.3' y='248' font-size='10' text-anchor='middle' fill='#666'>10k</text><line x1='44' y1='46.7' x2='630' y2='46.7' stroke='#ddd'/><text x='40' y='49.7' font-size='10' text-anchor='end' fill='#666'>0 dB</text><line x1='44' y1='120.0' x2='630' y2='120.0' stroke='#ddd'/><text x='40' y='123.0' font-size='10' text-anchor='end' fill='#666'>-10 dB</text><line x1='44' y1='193.3' x2='630' y2='193.3' stroke='#ddd'/><text x='40' y='196.3' font-size='10' text-anchor='end' fill='#666'>-20 dB</text><polyline fill='none' stroke='#2f6f8f' stroke-width='2' points='66.7,165.9 78.5,139.9 90.1,106.3 101.9,137.2 113.6,144.6 125.4,140.7 137.1,124.2 148.8,106.5 160.6,84.7 172.3,58.8 184.0,44.6 195.8,46.1 207.5,49.9 219.2,49.1 231.0,55.5 242.7,75.6 254.5,94.6 266.2,101.4 277.9,107.9 289.6,116.7 301.4,120.2 313.1,127.2 324.9,134.3 336.6,135.8 348.3,130.7 360.1,115.8 371.8,94.0 383.5,71.7 395.3,60.3 407.0,72.5 418.8,107.3 430.5,117.3 442.2,98.8 454.0,96.7 465.7,124.4 477.4,147.3 489.2,146.8 500.9,159.1 512.6,167.6 524.4,164.1 536.1,153.9 547.8,139.9 559.6,133.7 571.3,158.5 583.1,147.6 594.8,138.6'/><polyline fill='none' stroke='#9cc3d6' stroke-width='2' points='66.7,172.1 78.5,148.1 90.1,114.6 101.9,146.8 113.6,148.8 125.4,142.9 137.1,126.2 148.8,107.7 160.6,84.7 172.3,59.5 184.0,45.2 195.8,46.3 207.5,49.9 219.2,48.8 231.0,55.1 242.7,75.4 254.5,94.6 266.2,101.1 277.9,108.0 289.6,117.0 301.4,120.6 313.1,127.6 324.9,135.2 336.6,136.6 348.3,131.1 360.1,115.9 371.8,94.4 383.5,71.9 395.3,60.4 407.0,72.4 418.8,107.1 430.5,117.7 442.2,99.2 454.0,96.7 465.7,124.1 477.4,147.9 489.2,147.6 500.9,159.0 512.6,167.2 524.4,163.7 536.1,154.3 547.8,140.1 559.6,134.9 571.3,158.4 583.1,148.0 594.8,138.8'/><text x='52' y='24' font-size='11' fill='#2f6f8f'>asahi-audio, volume 0.45 (run a)</text><text x='52' y='38' font-size='11' fill='#9cc3d6'>asahi-audio, volume 0.45 (run b)</text></svg><div class='table'><table><tr><th>Run</th><th>Volume</th><th>Overall level (dB re mic full scale)</th><th>Noise floor</th></tr>
+<tr><td>a</td><td>0.45</td><td>-38.7</td><td>-53.3</td></tr><tr><td>b</td><td>0.45</td><td>-38.7</td><td>-53.7</td></tr><tr><td>c</td><td>0.25</td><td>-46.2</td><td>-52.6</td></tr></table></div><p>The mic is weak below about 150 Hz, and so are these speakers. Treat that end as a floor, not a measurement.</p>
+
+<h2>The Shorts glitches (T476)</h2>
+<p>T476 found the crackle: when a Short ends, the whole speaker graph idles, and resuming it about 50 ms later triggers an xrun in the ALSA device (106 cases against 2&ndash;4 by chance). beatdrop changes that path by construction. beatdropd holds the speaker PCM open and keeps feeding it until 3 s of silence, and PipeWire's sink is a socket bridge, not an ALSA device, so a 50 ms gap no longer restarts hardware. To check after the reboot: scroll Shorts for a few minutes, and the beatdropd log must show no xruns.</p>
+
+<h2>The Zig port</h2>
+<p>Dropped. In a454 you chose Gravity's Rust daemon with Zig only for new code, and you confirmed that today: Rust only, no Zig AID4 port. The Zig piece is <code>beatdropd-pw</code>, the PipeWire bridge.</p>
+
+<h2>What changed</h2>
+<ul>
+<li><code>modules/engstrand/asahi/beatdrop.scm</code>: <code>%speaker-stack</code> is now <code>'beatdrop</code>; <code>--max-coil-c 120</code>; the state directory is readable.</li>
+<li><code>modules/engstrand/packages/beatdrop.scm</code> and the patch: <code>--max-coil-c</code>, the thermal-limits log line, and two tests.</li>
+<li><code>modules/engstrand/features/agent-control.scm</code>: agents may <code>sudo herd start/stop beatdropd</code> and tail its log, which gives them the emergency stop.</li>
+<li><code>desktop/build/beatdrop/preflight.bb</code>, <code>measure.bb</code> and <code>measure-test.bb</code> (silent), registered in <code>checks.edn</code>.</li>
+</ul>
+</main></body></html>

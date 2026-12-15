@@ -20,8 +20,11 @@
 (define %restartable-services
   '("bluetooth" "roder" "ntpd" "tailscaled" "upower-daemon"))
 
-;; Stopping and starting roder (features/input.scm), as its live checks do.
-(define %swappable-services '("roder"))
+;; Stopping and starting roder (features/input.scm), as its live checks do,
+;; and beatdropd (T492): stopping it is the speakers' emergency stop, since
+;; the kernel mutes the amplifiers without its lease, and its log carries the
+;; thermal limits and faults the bring-up checks read.
+(define %swappable-services '("roder" "beatdropd"))
 
 (define %agent-sudoers
   (simple-service 'familiar-agent-sudoers sudoers-service-type

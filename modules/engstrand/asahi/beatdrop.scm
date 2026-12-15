@@ -29,8 +29,9 @@
             beatdropd-service-type
             home-beatdropd-pw-service-type))
 
-;; Nothing plays through beatdrop until the person allows sound (T492).
-(define %speaker-stack 'asahi)
+;; The person allowed sound (T492, o10834).  Roll back: 'asahi here, then
+;; make switch and reboot (or boot the previous system generation).
+(define %speaker-stack 'beatdrop)
 
 (define (beatdrop?)
   (eq? %speaker-stack 'beatdrop))
@@ -40,6 +41,12 @@
 ;; /proc/device-tree.  No speaker-thiele-small either, so the thermal model
 ;; runs uncalibrated, which Gravity treats as the conservative default.
 (define %beatdrop-acoustic-id 4)
+
+;; The hottest the voice coils may get, in C.  Apple's AID4 tuning allows a
+;; 135 C hard limit; speakersafetyd's j313.conf stops at t_limit 120 with
+;; 15 C of headroom.  beatdropd takes the stricter: transparent to 105 C and
+;; never past 120 C (beatdropd-max-coil-c.patch).
+(define %beatdrop-max-coil-c 120)
 
 (define %beatdrop-state-dir "/var/lib/beatdropd")
 (define %beatdrop-run-dir "/run/beatdropd")
@@ -128,7 +135,9 @@
                     (chown d (passwd:uid user) (passwd:gid user))
                     (chmod d mode))
                   (list #$%beatdrop-state-dir #$%beatdrop-run-dir)
-                  (list #o750 #o755)))))
+                  ;; Readable, so the bring-up checks can watch the coil
+                  ;; temperatures in thermal_state.json; nothing here is secret.
+                  (list #o755 #o755)))))
 
 (define %beatdropd-shepherd-services
   (list
@@ -157,6 +166,7 @@
     (start #~(make-forkexec-constructor
               #$(beatdropd-command
                  "--state-file" (string-append %beatdrop-state-dir "/thermal_state.json")
+                 "--max-coil-c" (number->string %beatdrop-max-coil-c)
                  "--audio-socket" %beatdrop-audio-socket
                  "--control-socket" %beatdrop-control-socket)
               #:user "beatdropd" #:group "beatdropd"

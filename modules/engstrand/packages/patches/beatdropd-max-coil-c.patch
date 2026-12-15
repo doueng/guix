@@ -1,0 +1,238 @@
+diff --git a/src/config.rs b/src/config.rs
+index 4caf0bf..b72c2ec 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -1722,6 +1722,23 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
+     out
+ }
+ 
++/// Cap every driver's coil temperature limits at `max_coil_c`: the hard limit never above
++/// it, and the transparent region ending `headroom_c` below it, as speakersafetyd's
++/// `t_limit` and `t_headroom` do. Applied after hash verification; it only ever lowers
++/// limits, so a cap above the tuning's own limits changes nothing.
++pub fn cap_coil_limits(cfg: &mut DeviceConfig, max_coil_c: f64) -> Result<(), String> {
++    if !max_coil_c.is_finite() || !(60.0..=200.0).contains(&max_coil_c) {
++        return Err(format!("--max-coil-c {max_coil_c} outside 60..=200 C"));
++    }
++    for d in &mut cfg.safety.drivers {
++        let t = &mut d.thermal;
++        t.hard_limit_c = t.hard_limit_c.min(max_coil_c);
++        let onset = max_coil_c - t.headroom_c.clamp(0.0, 20.0);
++        t.soft_limit_c = t.soft_limit_c.min(onset).min(t.hard_limit_c - 1.0);
++    }
++    Ok(())
++}
++
+ /// Load a JSON config from `path`, strictly verify its SHA-256 against `allowlist`,
+ /// verify it matches `hw`, validate all parameters, and merge per-unit ADT `spts`.
+ pub fn load_and_verify_config(
+diff --git a/src/main.rs b/src/main.rs
+index 0d48041..3872169 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -28,7 +28,7 @@ use std::process::ExitCode;
+ 
+ use config::{
+     DEFAULT_CONFIG_DIR, DEFAULT_DT_ROOT, EXPECTED_CONFIG_HASHES, ExpectedHashEntry,
+-    HardwareIdentity, load_and_verify_config,
++    HardwareIdentity, cap_coil_limits, load_and_verify_config,
+ };
+ use dsp::SpeakerPipeline;
+ use runtime::RuntimeOptions;
+@@ -41,7 +41,8 @@ fn usage() {
+                    [--state-file FILE] [--control-dev DEV] [--playback-pcm DEV]\n            \
+                    [--sense-pcm DEV] [--input-pcm DEV] [--audio-socket PATH]\n            \
+                    [--control-socket PATH|none] [--wait-card-secs N]\n            \
+-                   [--mvsc 0.0..1.0] [--period-frames N] [--periods N] [--idle-mute-ms N]\n  \
++                   [--mvsc 0.0..1.0] [--period-frames N] [--periods N] [--idle-mute-ms N]\n            \
++                   [--max-coil-c C]\n  \
+          beatdropd --pipewire-sink [--audio-socket PATH] [--mvsc 0.0..1.0]\n  \
+          beatdropd --render IN.f32 OUT.f32 --config FILE.json --expected-sha256 HEX --acoustic-id N [--speaker-id M] [--mvsc 1.0]\n"
+     );
+@@ -75,6 +76,7 @@ fn main() -> ExitCode {
+     let mut dt_root = PathBuf::from(DEFAULT_DT_ROOT);
+     let mut verify_only = false;
+     let mut pipewire_sink_mode = false;
++    let mut max_coil_c: Option<f64> = None;
+     let mut rt_opts = RuntimeOptions::default();
+ 
+     let mut i = 0;
+@@ -215,6 +217,16 @@ fn main() -> ExitCode {
+                     }
+                 }
+             }
++            "--max-coil-c" => {
++                i += 1;
++                match args.get(i).and_then(|v| v.parse::<f64>().ok()) {
++                    Some(v) => max_coil_c = Some(v),
++                    None => {
++                        error!("--max-coil-c requires a temperature in C");
++                        return ExitCode::FAILURE;
++                    }
++                }
++            }
+             "--pipewire-sink" => pipewire_sink_mode = true,
+             "--verify" => verify_only = true,
+             other => {
+@@ -244,13 +256,30 @@ fn main() -> ExitCode {
+         }
+     };
+     let cfg_path = hw.config_path(&config_dir);
+-    let cfg = match load_and_verify_config(&cfg_path, &hw, EXPECTED_CONFIG_HASHES) {
++    let mut cfg = match load_and_verify_config(&cfg_path, &hw, EXPECTED_CONFIG_HASHES) {
+         Ok(c) => c,
+         Err(e) => {
+             error!("fail-closed: {e}");
+             return ExitCode::FAILURE;
+         }
+     };
++    if let Some(cap) = max_coil_c {
++        if let Err(e) = cap_coil_limits(&mut cfg, cap) {
++            error!("fail-closed: {e}");
++            return ExitCode::FAILURE;
++        }
++    }
++    for d in &cfg.safety.drivers {
++        info!(
++            driver = %d.name,
++            soft_limit_c = d.thermal.soft_limit_c,
++            hard_limit_c = d.thermal.hard_limit_c,
++            ambient_c = d.thermal.ambient_c,
++            volts_full_scale = d.amp.volts_full_scale,
++            sense_mode = ?d.amp.sense_mode,
++            "thermal limits"
++        );
++    }
+ 
+     let mut pipeline = match SpeakerPipeline::new(&cfg) {
+         Ok(p) => p,
+@@ -308,6 +337,7 @@ fn run_render(args: &[String], pos: usize) -> Result<(), String> {
+     let mut speaker_id: Option<u32> = None;
+     let mut mvsc: f64 = 1.0;
+     let mut protection_off = false;
++    let mut max_coil_c: Option<f64> = None;
+     let mut dump_stages_dir: Option<PathBuf> = None;
+ 
+     let mut i = 0;
+@@ -356,6 +386,14 @@ fn run_render(args: &[String], pos: usize) -> Result<(), String> {
+                     .map_err(|e| format!("invalid --mvsc: {e}"))?;
+             }
+             "--protection-off" => protection_off = true,
++            "--max-coil-c" => {
++                i += 1;
++                max_coil_c = Some(
++                    args.get(i)
++                        .and_then(|v| v.parse::<f64>().ok())
++                        .ok_or("--max-coil-c requires a temperature in C")?,
++                );
++            }
+             "--dump-stages" => {
+                 i += 1;
+                 dump_stages_dir = Some(PathBuf::from(
+@@ -382,8 +420,11 @@ fn run_render(args: &[String], pos: usize) -> Result<(), String> {
+         speaker_id,
+         sha256_allowlist: Box::leak(Box::new([leaked_hash])),
+     }];
+-    let cfg = load_and_verify_config(&cfg_path, &hw, &allow)
++    let mut cfg = load_and_verify_config(&cfg_path, &hw, &allow)
+         .map_err(|e| format!("config verification failed: {e}"))?;
++    if let Some(cap) = max_coil_c {
++        cap_coil_limits(&mut cfg, cap)?;
++    }
+     let mut pipeline =
+         SpeakerPipeline::new(&cfg).map_err(|e| format!("pipeline init failed: {e}"))?;
+     if protection_off {
+@@ -2959,4 +3000,93 @@ mod tests {
+             tm.coil_temp_c()
+         );
+     }
++/// The J313's AID4 drivers, with the thermal and amp constants of Apple's tuning
++    /// (the same as speakersafetyd's j313.conf): open loop, Vfs 9 V, R 4.9 ohm.
++    fn j313_config(max_coil_c: Option<f64>) -> DeviceConfig {
++        let mut cfg = sample_device_config(SenseMode::OpenLoop);
++        let mut d = sample_driver("g0_ch0", "spA0", 0, false, SenseMode::OpenLoop);
++        d.spts_key = None;
++        d.link_group = None;
++        d.thermal = ThermalSpec {
++            r_coil_k_per_w: 29.0,
++            tau_coil_s: 2.4,
++            r_magnet_k_per_w: 36.0,
++            tau_magnet_s: 80.0,
++            ambient_c: 50.0,
++            soft_limit_c: 120.0,
++            hard_limit_c: 135.0,
++            alpha_20c: 0.00393,
++            parasitic_r_ohms: 0.0,
++            headroom_c: 15.0,
++            slow_release_s: 20.0,
++            use_back_emf_power: false,
++        };
++        d.amp.volts_full_scale = 9.0;
++        d.amp.r_min_ohms = 4.9;
++        d.mechanical.rdc_ohms = 4.9;
++        d.mechanical.control_displacement = false;
++        d.mechanical.control_velocity = false;
++        d.calibration_bounds.default_r_ref_ohms = 4.9;
++        d.calibration_bounds.uncalibrated_margin_c = 0.0;
++        let mut d1 = d.clone();
++        d1.name = "g0_ch1".to_string();
++        cfg.output_channels = 2;
++        cfg.safety.drivers = vec![d, d1];
++        if let Some(cap) = max_coil_c {
++            cap_coil_limits(&mut cfg, cap).unwrap();
++        }
++        cfg
++    }
++
++    /// Hottest modelled coil temperature over `secs` of full-scale 100 Hz square wave
++    /// (far past what music does), starting at the warm magnet a long loud session leaves.
++    fn j313_peak_coil_c(max_coil_c: Option<f64>, secs: usize) -> f64 {
++        let cfg = j313_config(max_coil_c);
++        let mut eng = SafetyEngine::new(&cfg.safety, 48_000).unwrap();
++        let mut snap = eng.snapshot_with_clean(1000, true);
++        for (_, s) in snap.drivers.iter_mut() {
++            s.dt_magnet_c = 45.0;
++            s.dt_coil_c = 0.0;
++        }
++        eng.restore_snapshot(&snap, 1000);
++        let sq: Vec<f32> = (0..256).map(|k| if (k / 240) % 2 == 0 { 0.98 } else { -0.98 }).collect();
++        let mut peak = f64::MIN;
++        for _ in 0..(secs * 48_000 / 256) {
++            let mut l = sq.clone();
++            let mut r = sq.clone();
++            let mut sl = [l.as_mut_slice(), r.as_mut_slice()];
++            eng.process_planar(&mut sl, None);
++            for t in eng.telemetry() {
++                peak = peak.max(t.thermal.temp_coil_c);
++            }
++        }
++        peak
++    }
++
++    #[test]
++    fn max_coil_c_keeps_j313_coil_at_or_below_cap() {
++        let capped = j313_peak_coil_c(Some(120.0), 60);
++        assert!(capped <= 120.0, "coil reached {capped:.2} C past the 120 C cap");
++        // The cap regulates near its limit rather than muting outright.
++        assert!(capped > 100.0, "coil peaked at only {capped:.2} C");
++        // The same drive without the cap does pass 120 C, so the assertion above can fail.
++        let uncapped = j313_peak_coil_c(None, 60);
++        assert!(uncapped > 120.0, "uncapped coil peaked at {uncapped:.2} C");
++    }
++
++    #[test]
++    fn max_coil_c_only_lowers_limits() {
++        let base = j313_config(None);
++        let loose = j313_config(Some(200.0));
++        let tight = j313_config(Some(120.0));
++        for ((b, l), t) in base.safety.drivers.iter().zip(&loose.safety.drivers).zip(&tight.safety.drivers) {
++            assert_eq!(b.thermal.soft_limit_c, l.thermal.soft_limit_c);
++            assert_eq!(b.thermal.hard_limit_c, l.thermal.hard_limit_c);
++            assert_eq!(t.thermal.hard_limit_c, 120.0);
++            assert_eq!(t.thermal.soft_limit_c, 105.0);
++        }
++        let mut cfg = j313_config(None);
++        assert!(cap_coil_limits(&mut cfg, f64::NAN).is_err());
++        assert!(cap_coil_limits(&mut cfg, 20.0).is_err());
++    }
+ }

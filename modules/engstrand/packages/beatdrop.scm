@@ -32,7 +32,10 @@
                       (commit commit)))
                 (file-name (git-file-name name version))
                 (sha256
-                 (base32 "19wzr8w38qc1817l99n9ddhvhnjm4zf372ngwx12qlr8g6shx87d"))))
+                 (base32 "19wzr8w38qc1817l99n9ddhvhnjm4zf372ngwx12qlr8g6shx87d"))
+                ;; --max-coil-c: cap the coil limits at speakersafetyd's
+                ;; (T492), stricter than Apple's 135 C hard limit.
+                (patches (list (local-file (string-append %repo-dir "/modules/engstrand/packages/patches/beatdropd-max-coil-c.patch"))))))
       (build-system cargo-build-system)
       ;; Without the pipewire feature: the user-session bridge is
       ;; beatdropd-pw (desktop/build/beatdrop/pw), not the daemon's C shim.
