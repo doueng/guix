@@ -9,7 +9,8 @@
 ;; Checks: what an app plays reaches the daemon socket bit for bit (PipeWire
 ;; may insert whole silent periods when the unprivileged test graph underruns;
 ;; nothing may be lost or altered); the desktop volume arrives as mvsc while
-;; the samples stay at unity gain; mute sends muted packets and no samples;
+;; the samples stay at unity gain; the sink reports the volume and mute it was
+;; set to (wpctl and segel's keys step from them); mute sends muted packets and no samples;
 ;; the bridge reconnects when the daemon restarts.
 (ns beatdrop.test
   (:require [babashka.fs :as fs]
@@ -91,6 +92,15 @@ context.objects = [
                        :factory (get-in n [:info :props :factory.name])})))))
 
 (defn node-id [env name] (:id (first (filter #(= name (:name %)) (nodes env)))))
+
+(defn props
+  "The Props a node reports, as wpctl get-volume and the OSD read them."
+  [env id]
+  (let [{:keys [out]} (run env "pw-dump" (str id))]
+    (->> (try (json/parse-string out true) (catch Exception _ []))
+         (filter #(= id (:id %)))
+         first :info :params :Props
+         (some #(when (contains? % :channelVolumes) %)))))
 
 (defn dsp-ports! [env id direction]
   (run env "pw-cli" "s" (str id) "PortConfig"
@@ -177,6 +187,10 @@ context.objects = [
           (check (= want (frames-without-silence (f32s (str dir "/out1.f32")))) "an app's stream reaches the daemon bit for bit")
           (check (every? #(= "1.000000" (:mvsc %)) (log-lines (str dir "/log1"))) "mvsc is 1 at full volume")
           (run env "pw-cli" "s" (str sink) "Props" "{ \"channelVolumes\": [ 0.125, 0.125 ] }")
+          ;; wpctl steps from the volume the node reports, so it must keep it.
+          (Thread/sleep 300)
+          (check (= [0.125 0.125] (:channelVolumes (props env sink)))
+                 "the sink reports the volume it was set to (wpctl steps from it)")
           (let [n (count (log-lines (str dir "/log1"))) b (count (f32s (str dir "/out1.f32")))]
             (play! env input)
             (let [new (drop n (log-lines (str dir "/log1")))]
@@ -185,12 +199,16 @@ context.objects = [
               (check (= want (frames-without-silence (drop b (f32s (str dir "/out1.f32")))))
                      "PipeWire does not scale the samples as well (unity gain)")))
           (run env "pw-cli" "s" (str sink) "Props" "{ \"mute\": true }")
+          (Thread/sleep 300)
+          (check (true? (:mute (props env sink))) "the sink reports mute (wpctl toggles from it)")
           (let [n (count (log-lines (str dir "/log1"))) b (count (f32s (str dir "/out1.f32")))]
             (play! env input)
             (let [new (drop n (log-lines (str dir "/log1")))]
               (check (and (seq new) (every? #(= 3 (:flags %)) (butlast new))) "muted packets carry the muted flag")
               (check (= b (count (f32s (str dir "/out1.f32")))) "no samples reach the daemon while muted")))
           (run env "pw-cli" "s" (str sink) "Props" "{ \"mute\": false }")
+          (Thread/sleep 300)
+          (check (false? (:mute (props env sink))) "the sink reports unmute")
           (stop! m1)
           (Thread/sleep 400)
           (mockd! 2)

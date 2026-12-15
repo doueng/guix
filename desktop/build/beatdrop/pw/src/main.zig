@@ -246,9 +246,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
         "audio.channels", "2",
         "audio.position", "FL,FR",
         // beatdropd applies the volume (as mvsc) inside Apple's loudness
-        // compensated DSP. Locked volumes keep channelVolumes reported but
-        // unapplied here; pinning softVolumes alone still let PipeWire scale.
-        "channelmix.lock-volumes", "true",
+        // compensated DSP, so PipeWire must store and report volume and
+        // mute (wpctl steps and toggles from them) but never apply a gain:
+        // clamping its gain range to [1, 1] keeps the samples at unity even
+        // before pinUnity re-pins softVolumes. (channelmix.lock-volumes
+        // would drop the updates, leaving wpctl stuck at 1.0 and unmuted.)
+        "channelmix.min-volume", "1.0",
+        "channelmix.max-volume", "1.0",
         @as(?[*:0]const u8, null),
     );
     const stream = pw_stream_new_simple(pw_main_loop_get_loop(loop), "Built-in Speakers", props, &events, &ctx_storage) orelse return error.PipeWire;
