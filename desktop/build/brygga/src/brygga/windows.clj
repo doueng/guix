@@ -226,6 +226,14 @@
   (and (identical? c (get-in app [:relays slot]))
        (not= size (get-in app [:sizes slot]))))
 
+(defn drawn-grid
+  "What brygga-panes says of a window's grid after its COLS and ROWS: [CW CH]
+  the cell and PX PY the padding, in pixels, as it draws them. [CW CH PX PY],
+  [CW CH] from a build that sends no padding, nil from one that sends no cell."
+  [[cw ch px py]]
+  (when (and cw ch (pos? cw) (pos? ch))
+    (if (and px py (>= px 0) (>= py 0)) [cw ch px py] [cw ch])))
+
 (defn screen-lines
   "The visible screen in terminal.format's text CONTENT, screen and
   scrollback: its last ROWS lines."
@@ -263,12 +271,27 @@
       (when-not (:ok reply) (throw (ex-info (str "Overlay: " (:error reply)) reply)))
       (:value reply))))
 
+(defn- config-lines
+  "The lines of Ghostty config FILE with each config-file it names read in
+  its place, a relative one from FILE's directory and a ? one optional, as
+  Ghostty and brygga-panes read them (tokens.conf sets the padding, T447)."
+  [file seen]
+  (when (and file (fs/exists? file) (not (contains? seen (str (fs/canonicalize file)))))
+    (let [seen (conj seen (str (fs/canonicalize file)))]
+      (mapcat (fn [l]
+                (if-let [[_ f] (re-matches #"\s*config-file\s*=\s*\"?\??([^\"]+?)\"?\s*" l)]
+                  (config-lines (str (fs/path (fs/parent (fs/absolutize file)) f)) seen)
+                  [l]))
+              (str/split-lines (slurp file))))))
+
 (defn padding
   "The pane windows' padding in points, [x y], as brygga-panes reads it: the
-  person's Ghostty config, then BRYGGA_PANES_CONFIG; 2 each by default."
+  person's Ghostty config and the files it includes, then BRYGGA_PANES_CONFIG;
+  2 each by default. Only for a brygga-panes that reports no padding of its
+  own (brygga.hints/rects)."
   []
   (let [home (or (not-empty (System/getenv "XDG_CONFIG_HOME")) (str (System/getProperty "user.home") "/.config"))
-        lines (mapcat #(when (and % (fs/exists? %)) (str/split-lines (slurp %)))
+        lines (mapcat #(config-lines % #{})
                       [(str home "/ghostty/config") (not-empty (System/getenv "BRYGGA_PANES_CONFIG"))])
         value (fn [k d] (or (some->> lines
                                      (keep #(second (re-matches (re-pattern (str "\\s*" k "\\s*=\\s*([0-9.]+).*")) %)))
@@ -466,8 +489,9 @@
                     c {:ch ch :lock (Object.)
                        :out (DataOutputStream. (java.io.BufferedOutputStream. (Channels/newOutputStream ch) 65536))}
                     [t hello] (read-frame in)
-                    ;; SLOT COLS ROWS, then brygga-panes' cell in pixels, CW CH.
-                    [slot cols rows cw ch] (when (= \h t) (map parse-long (str/split (String. ^bytes hello "UTF-8") #" ")))]
+                    ;; SLOT COLS ROWS, then brygga-panes' cell in pixels, CW CH,
+                    ;; and its padding in pixels, PX PY (o9828).
+                    [slot cols rows & cell] (when (= \h t) (map parse-long (str/split (String. ^bytes hello "UTF-8") #" ")))]
                 (cond
                   (= \R t) (put! [:panes-reload c])
                   (= \D t) (do (put! [:do (String. ^bytes hello "UTF-8")])
@@ -476,7 +500,7 @@
                   (not slot) (.close ch)
                   :else
                   (let [pend (atom (byte-array 0))]
-                    (put! [:hello slot [cols rows] c (when (and cw ch (pos? cw) (pos? ch)) [cw ch])])
+                    (put! [:hello slot [cols rows] c (drawn-grid cell)])
                     (loop []
                       (when-let [[t b] (read-frame in)]
                         (case t
@@ -484,8 +508,8 @@
                                    cut (utf8-cut all (alength all))]
                                (reset! pend (java.util.Arrays/copyOfRange all cut (alength all)))
                                (keys! slot (java.util.Arrays/copyOfRange all 0 cut)))
-                          \s (let [[cols rows cw ch] (map parse-long (str/split (String. ^bytes b "UTF-8") #" "))]
-                               (put! [:size slot [cols rows] c (when (and cw ch (pos? cw) (pos? ch)) [cw ch])]))
+                          \s (let [[cols rows & cell] (map parse-long (str/split (String. ^bytes b "UTF-8") #" "))]
+                               (put! [:size slot [cols rows] c (drawn-grid cell)]))
                           \c (put! [:chord slot (String. ^bytes b "UTF-8")])
                           ;; The compositor asked to close the window: the person closed it (T482).
                           \x (put! [:dismissed slot c])

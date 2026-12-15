@@ -338,3 +338,24 @@
       (is (pair-live/stacked? owner below))
       (is (not (pair-live/stacked? (assoc owner :size [867 962]) beside)) "the side-by-side layout the old segel made")
       (is (empty? (pair-live/pairs wf labels [(assoc owner :size [0 0]) below])) "a pair in a hidden tab is not checked"))))
+
+;; ---- tiny fingers' grid (o9828) ----
+
+(deftest the-hub-places-labels-on-the-grid-brygga-panes-reports
+  (is (= [12 26 17 13] (w/drawn-grid [12 26 17 13])) "cell and padding in pixels")
+  (is (= [12 26 0 0] (w/drawn-grid [12 26 0 0])) "no padding is a padding")
+  (is (= [12 26] (w/drawn-grid [12 26])) "an older build's cell, padding from the config")
+  (is (nil? (w/drawn-grid [0 0])) "no cell yet")
+  (is (nil? (w/drawn-grid nil))))
+
+(deftest the-padding-fallback-reads-the-files-the-config-includes
+  ;; The person's Ghostty config sets it in tokens.conf (T447); read alone it
+  ;; gave 2 pt for their 10 and 8.
+  (let [d (str (fs/create-temp-dir {:prefix "brygga-ghostty-"}))]
+    (try
+      (spit (str d "/tokens.conf") "window-padding-x = 10\nwindow-padding-y = 8\n")
+      (spit (str d "/config") "window-padding-x = 3\nconfig-file = ?tokens.conf\nconfig-file = ?missing.conf\nconfig-file = config\n")
+      (is (= ["window-padding-x = 3" "window-padding-x = 10" "window-padding-y = 8"]
+             (#'w/config-lines (str d "/config") #{}))
+          "in place, an optional missing file skipped, a loop read once")
+      (finally (fs/delete-tree d)))))

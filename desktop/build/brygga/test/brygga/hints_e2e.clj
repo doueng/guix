@@ -7,8 +7,11 @@
   over the pane's window, and typing the URL's label must copy it. Then
   make refresh's handover (o7421): the pane's terminal in brygga-panes and
   Rex's must keep one grid, so the labels land on the rows the window draws.
+  And with the person's padding and wide, combining and emoji characters,
+  each label starts at its token's first cell, measured in pixels (o9828).
 
-    bb verify:hints [--keep]   (BRYGGA_HINTS_SHOT=FILE.png screenshots the labels)"
+    bb verify:hints [--keep]   (BRYGGA_HINTS_SHOT=FILE.png screenshots the labels,
+                                BRYGGA_HINTS_SHOTS=DIR the measured ones)"
   (:require [babashka.classpath :as cp]
             [babashka.fs :as fs]
             [babashka.process :as p]
@@ -133,15 +136,101 @@
     ;; Labelled over the window, the path's label is on the row it shows on.
     ;; (After a handover the hub can lose a tab's window for a while and list
     ;; the hints instead; this checks the rows only when it labels.)
-    (when-let [a (asked root 1)]
+    (when-let [a (asked root 2)]
       (let [label (some (fn [[l t]] (when (= "/tmp/t272/bottom.txt" t) l)) (:texts a))
             r (some #(when (= label (:label %)) %) (:rects a))
-            {wy :y wh :h} (:window a)
-            [_ rows] (:grid a)
-            row (when r (Math/round (/ (- (:y r) wy) (/ (double wh) rows))))]
+            {wy :y scale :scale} (:window a)
+            ;; The grid brygga-panes reports: its cell and padding in pixels.
+            [_ _ _ ch _ pad-y] (:grid a)
+            row (when (and r ch pad-y) (Math/round (/ (- (* (- (:y r) wy) scale) pad-y) (double ch))))]
         (check! "tiny fingers label the path on the row the window draws it on"
                 (and row (= row (row-of shown)))
                 (pr-str {:label-row row :drawn-row (row-of shown) :rect r}))))))
+
+(defn- ppm
+  "grim's PPM screenshot F: {:w :h :px}, PX its RGB bytes."
+  [f]
+  (let [^bytes b (fs/read-all-bytes f)
+        ws? #(Character/isWhitespace (char (aget b %)))
+        [toks at] (loop [i 0 toks []]
+                    (if (= 4 (count toks))
+                      [toks (inc i)]
+                      (let [i (loop [i i] (if (ws? i) (recur (inc i)) i))
+                            j (loop [j i] (if (ws? j) j (recur (inc j))))]
+                        (recur j (conj toks (String. b (int i) (int (- j i)) "US-ASCII"))))))
+        [_ w h] toks]
+    {:w (parse-long w) :h (parse-long h) :px (java.util.Arrays/copyOfRange b (int at) (alength b))}))
+
+(defn- marked
+  "The top left pixel of each band of rows in IMG holding the background the
+  test gives the tokens it measures, rgb(250,0,125): [[x y] ...] top down."
+  [{:keys [w h ^bytes px]}]
+  (let [marked? (fn [x y] (let [i (* 3 (+ x (* y w)))
+                                 r (bit-and 0xff (aget px i)) g (bit-and 0xff (aget px (+ 1 i))) b (bit-and 0xff (aget px (+ 2 i)))]
+                             (and (< (abs (- r 250)) 4) (< g 4) (< (abs (- b 125)) 4))))
+        rows (vec (for [y (range h)] (first (filter #(marked? % y) (range w)))))]
+    (loop [y 0 out [] band nil]
+      (cond (= y h) (cond-> out band (conj band))
+            (rows y) (recur (inc y) out (if band (update band 0 min (rows y)) [(rows y) y]))
+            :else (recur (inc y) (cond-> out band (conj band)) nil)))))
+
+(defn- changed-from
+  "The top left pixel of what changed between screenshots A and B in the
+  rows Y0 to Y1, [x y], or nil: there segel drew a label."
+  [{:keys [w ^bytes px]} {^bytes px2 :px} y0 y1]
+  (let [diff? (fn [x y] (let [i (* 3 (+ x (* y w)))]
+                          (some #(< 24 (abs (- (bit-and 0xff (aget px (+ i %))) (bit-and 0xff (aget px2 (+ i %)))))) [0 1 2])))
+        hits (for [y (range (max 0 y0) y1) :let [x (first (filter #(diff? % y) (range w)))] :when x] [x y])]
+    (when (seq hits) [(reduce min (map first hits)) (reduce min (map second hits))])))
+
+(def ^:private wide-tokens
+  "Tokens after characters whose cells and chars differ (o9828): CJK (one
+  char, two cells), a combining accent (one char, no cell), an emoji (two
+  chars, two cells), each on a row of its own, a blank row between, on a
+  background nothing else draws."
+  [["\\344\\270\\255\\346\\226\\207 " "/tmp/t272/wide.txt"]
+   ["e\\314\\201 ok " "/tmp/t272/mark.txt"]
+   ["\\360\\237\\230\\200 " "/tmp/t272/emoji.txt"]])
+
+(defn- on-cells!
+  "o9828: with the person's padding (Ghostty's config-file, as theirs reads
+  tokens.conf) and characters wider or narrower than one char, each label's
+  rectangle starts at the first pixel the window draws its token on. The
+  pixels are the oracle, in the display's own frame: grim finds each token
+  by its background before the labels, and each label by what it changed."
+  [root s sid block segel n]
+  (ts/rex! s "send" "-s" sid "-b" block
+           (str "clear; printf '"
+                (str/join (for [[pre tok] wide-tokens] (str "\\n\\n" pre "\\033[48;2;250;0;125m" tok "\\033[0m")))
+                "\\n'\r"))
+  (wait-for 5000 #(str/includes? (str (:out (ts/rex! s "capture" "-s" sid "-b" block "--trim"))) "emoji.txt\n"))
+  (Thread/sleep 1200)
+  (let [before (str root "/cells-before.ppm")]
+    (p/sh "test-display" "--name" display "exec" "--" "grim" "-t" "ppm" before)
+    (p/sh "test-display" "--name" display "exec" "--" "grim" (str root "/cells-before.png"))
+    (ts/rex! s "-C" "brygga" "do" "mx.hints.open")
+    (let [a (asked root n)
+          shown (wait-for 8000 #(not-empty (nv/hints segel)))
+          _ (Thread/sleep 500)
+          labels (str root "/cells-labels.ppm")
+          _ (p/sh "test-display" "--name" display "exec" "--" "grim" "-t" "ppm" labels)
+          _ (p/sh "test-display" "--name" display "exec" "--" "grim" (str root "/cells-labels.png"))
+          img (ppm before)
+          drawn (marked img)
+          want (for [[_ tok] wide-tokens] (some (fn [[l t]] (when (= tok t) l)) (:texts a)))
+          ;; Tokens are two rows apart: a row above and one below hold only theirs.
+          got (for [[_ y] drawn] (changed-from img (ppm labels) (- y 24) (+ y 40)))]
+      (when-let [d (not-empty (System/getenv "BRYGGA_HINTS_SHOTS"))]
+        (fs/create-dirs d)
+        (doseq [f ["cells-before.png" "cells-labels.png"]] (fs/copy (str root "/" f) (str d "/" f) {:replace-existing true})))
+      (check! "the window draws each measured token" (= (count wide-tokens) (count drawn)) (pr-str drawn))
+      (doseq [[[_ tok] l g d] (map vector wide-tokens want got drawn)]
+        (check! (str "the label of " tok " starts at its first cell")
+                (and g d (every? #(<= (abs %) 2) (map - g d)))
+                (pr-str {:label l :label-at g :drawn-at d :rect (some #(when (= l (:label %)) %) (:rects a))
+                         :shown (some #(when (= l (:label %)) %) shown)})))
+      (when-let [l (first (remove nil? want))] (nv/type! segel l))
+      (wait-for 3000 #(nil? (nv/hints segel))))))
 
 (defn- fake-relay!
   "A window's relay to the hub on SOCK that only says HELLO (\"SLOT COLS
@@ -182,6 +271,11 @@
         _ (fs/create-sym-link (str bin "/rex") (ts/rex-bin))
         s (ts/start! {:path-prepend bin})
         config (str root "/config.edn")
+        ;; The person's Ghostty config sets the padding in a file it includes
+        ;; (config-file = ?tokens.conf, T447); brygga-panes reads it so (o9828).
+        _ (fs/create-dirs (str (:root s) "/config/ghostty"))
+        _ (fs/copy (str checkout "/desktop/configs/ghostty/tokens.conf") (str (:root s) "/config/ghostty/tokens.conf"))
+        _ (spit (str (:root s) "/config/ghostty/config") "config-file = ?tokens.conf\n")
         _ (v/config! s config [{:label "shell"} {:label "two"} {:label "three"} {:label "four"}])
         ;; The test XDG_RUNTIME_DIR holds the nested segel's socket under its
         ;; own name, where the panes look for it.
@@ -232,6 +326,7 @@
             (check! "typing its label copies the URL" (wait-for 5000 #(= url (slurp clip)))
                     (when (fs/exists? clip) (slurp clip)))
             (check! "the labels are gone after the pick" (wait-for 3000 #(nil? (nv/hints segel)))))
+          (on-cells! root s sid block segel 1)
           (after-handover! root s sid block segel)
           (old-window-sizes! root s sid block)))
       (finally
