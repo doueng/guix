@@ -482,7 +482,7 @@
            "desktop/build/brygga/test/brygga/revive_test.clj" "desktop/build/brygga/test/brygga/keep_test.clj"]
    ;; Generators apart from properties, and no agent round in a ledger that changed a property (T231).
    :lint ["cd desktop/build/pbt && snabb guard"]
-   :checks ["make lint" "cd desktop/build/pbt && snabb test"
+   :checks ["make lint" "cd desktop/build/pbt && snabb test" "cd desktop/build/pbt && snabb mut gate"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]
    :slow ["cd desktop/build/pbt && snabb mbt brygga-connect-mbt --traces 200"]}
   {:name "rex-netem"

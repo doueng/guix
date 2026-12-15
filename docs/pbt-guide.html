@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="One PBT philosophy and setup across all repos: conventions, helpers, the land and nightly gates, what replaces coverage, the bug zoo.">
+<meta name="varv-doc" content="T486">
+<title>Property tests: the shared guide</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Property tests: the shared guide</h1>
+
+<p class='sub'>One way to write, run and judge property tests in every repo. The why and the roadmap are in <a href='pbt-plan.html'>pbt-plan.html</a>, and every property is listed in <a href='pbt-properties.html'>pbt-properties.html</a>. The method is the property-tests skill (/home/engstrand/projects/varv/skills/property-tests/SKILL.md), which folds in Antithesis's skills and Hegel's (https://github.com/hegeldev/hegel-skill).</p>
+
+<h2 id='idea'>1. The idea in four lines</h2>
+<ol>
+<li><b>A property is a promise plus an oracle that is not the code.</b> Write the promise in one sentence. Name its oracle: a model, a differential, a round trip, a metamorphic relation or, weakest, an invariant.</li>
+<li><b>Generators draw the whole contract.</b> Draw from the full domain, with a menu of boundaries mixed in. Test both directions: valid input is answered right, and near-valid input is refused. A narrowed range hid varv's T1000 bug.</li>
+<li><b>Show the risky states happened.</b> A property whose promise depends on a rare state declares it as a reach label (a 'sometimes' claim), and a run that never reaches it fails.</li>
+<li><b>Judge a suite by the bugs it catches, not the lines it runs.</b> Planted mutants and the repo's bug zoo are the yardstick. Line coverage is only a diagnostic.</li>
+</ol>
+
+<h2 id='conventions'>2. The conventions, the same in every repo</h2>
+<div class='table'><table>
+<tr><th>What</th><th>Convention</th></tr>
+<tr><td>Where properties live</td><td>Beside the example tests, in the repo's test tree. Clojure: <code>*_property_test.clj</code>, with each <code>deftest</code> named <code>property-&lt;the promise&gt;</code>. Zig: <code>test "property: &lt;the promise&gt;"</code>. The Python netem suites and Bombadil specs stay where they are.</td></tr>
+<tr><td>The oracle</td><td>A comment or docstring above each property names it: model, differential, round trip, metamorphic or invariant.</td></tr>
+<tr><td>Seeds</td><td>Every run draws a fresh seed. A failure prints it, and <code>PROP_SEED=&lt;seed&gt;</code> replays it, in every language. Randomness comes only from generators: never <code>rand</code> or the clock inside a property.</td></tr>
+<tr><td>How a failure prints</td><td><pre><code>&lt;name&gt; failed with seed S after N trials.
+Smallest input: &lt;shrunk case&gt;
+Replay: PROP_SEED=S &lt;the repo's test command&gt;</code></pre></td></tr>
+<tr><td>Case counts per tier</td><td><b>Land:</b> each property's default trials, a few seconds per file, enough for its reach labels to fire. <b>Nightly:</b> <code>PROPS=full</code>, which runs <code>PROPS_SCALE</code> (20) times as many trials with a new seed.</td></tr>
+<tr><td>'Sometimes' claims</td><td>Clojure: <code>:reach #{:label}</code> with <code>(reached! :label)</code> (varv.props, the reference helper). Zig: a counter per label, asserted greater than 0 at the end of the test.</td></tr>
+<tr><td>Engines</td><td>Clojure on snabb: test.check through the repo's <code>check</code> helper (varv.props is the reference: seed, failure lines, reach). Zig: Hegel through one shared wrapper once libhegel is packaged; until then <code>std.Random</code> seeded from <code>PROP_SEED</code>, and <code>std.testing.fuzz</code> for byte parsers. Python: Hegel. ClojureScript: test.check. Rust: proptest.</td></tr>
+<tr><td>Per-repo PBT files</td><td><code>pbt/gate.edn</code> holds the land gate's command and thresholds. <code>pbt/zoo.edn</code> is the bug zoo. In ~/guix they sit in the component's directory (desktop/build/&lt;component&gt;/pbt/).</td></tr>
+<tr><td>A bug a property found</td><td>Keep its shrunk case as an example test that names the bug (T-number), and add the bug to <code>pbt/zoo.edn</code>.</td></tr>
+</table></div>
+
+<h2 id='gate'>3. The gate</h2>
+<p>One tool, <code>mut</code> (/home/engstrand/guix/desktop/build/pbt/src/pbt/mut.clj), plants small bugs in a throwaway copy of the repo and runs the repo's command. A mutant is <code>{:file :from :to}</code>: the first <code>:from</code> in <code>:file</code> becomes <code>:to</code>. Its operators are those that found T487's bugs: <code>&lt;</code> and <code>&lt;=</code> swapped, negated conditions, swapped connectives, boundaries moved by one and constants flipped. It works on Clojure and Zig, and never touches strings or comments.</p>
+<h3>On every land (the repo's ./check.sh or make test)</h3>
+<ol>
+<li><b>L1 properties:</b> the repo's tests at land size, with a fresh seed that is printed.</li>
+<li><b>L2 reach:</b> a declared label that never fired fails the property.</li>
+<li><b>L3 and L4, <code>mut gate</code>:</b> up to <code>:mutants</code> mutants in the lines the change adds, run against the tests that name the mutated namespace, within <code>:budget</code> seconds on 2 workers. The gate fails when:
+<ul><li>the kill rate is below <code>:min-kill</code>;</li>
+<li>a zoo entry in a touched file is no longer caught or has gone stale;</li>
+<li>a new source file has no test that names it (required properties for new modules).</li></ul>
+A survivor that cannot change behaviour goes under <code>:equivalent</code> in <code>pbt/gate.edn</code>, with a comment saying why.</li>
+<li><b>L5 review:</b> wf review applies the property-tests checklist.</li>
+</ol>
+<h3>Every night (guix-builder): planned, not running yet</h3>
+<p>Once the nightly job is built (see the plan's status table), guix-builder will run:</p>
+<ul>
+<li><code>mut zoo</code>: every zoo entry, with the catch rate recorded.</li>
+<li>A rotating sample of mutants over whole files, with the score recorded per repo.</li>
+<li>All properties at <code>PROPS=full</code>.</li>
+</ul>
+<p>Thresholds ratchet with <code>pbt.mut/ratchet</code>. When the median of the last 7 nights beats the threshold by 5 points, the threshold rises to that median minus 2. It never falls without the person's OK.</p>
+
+<h2 id='answers'>4. Straight answers</h2>
+<dl>
+<dt><b>What replaces coverage?</b></dt>
+<dd>Three numbers per repo:
+<ul>
+<li>the <b>mutation kill rate</b> (on land for the diff, nightly for a sample of whole files);</li>
+<li>the <b>zoo catch rate</b>, which must stay 100%;</li>
+<li><b>reach</b>: no declared label may be zero.</li>
+</ul>
+Line coverage stays a diagnostic. Every mutant that survived in T487 ran its code and still passed.</dd>
+<dt><b>Are bugs found tracked?</b></dt>
+<dd>Yes. Each repo's <code>pbt/zoo.edn</code> is its bug corpus: every real bug a property found or pinned, written as the mutant that reintroduces it, with its T-number and the property that catches it. A failing seed is kept as its shrunk input in an example test, not as a raw seed, because a seed stops meaning anything once the generator changes.</dd>
+</dl>
+
+<h2 id='commands'>5. Commands</h2>
+<pre><code>snabb -cp ~/guix/desktop/build/pbt/src -m pbt.mut gate              # the land gate, in a repo with pbt/gate.edn
+snabb -cp ~/guix/desktop/build/pbt/src -m pbt.mut diff --mutants 20 # just the diff mutants, survivors listed
+snabb -cp ~/guix/desktop/build/pbt/src -m pbt.mut zoo               # every zoo entry: is each bug still caught?
+PROP_SEED=1797335853311 snabb test                                   # replay a failure</code></pre>
+
+</main></body></html>

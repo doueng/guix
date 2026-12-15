@@ -24,7 +24,10 @@
          guard {:doc "make lint's check: generators apart from properties, and no agent round that changed a property."
                 :requires ([pbt.guard :as g])
                 :task (g/-main)}
-         test {:doc "The harness's own tests: coverage rewriting, the verdict, the guard, a short Quint replay."
-               :requires ([clojure.test :as t] [pbt.harness-test])
-               :task (let [{:keys [fail error]} (t/run-tests 'pbt.harness-test)]
+         mut {:doc "Mutation testing (docs/pbt-guide.html): diff, zoo or gate in the repo at --root (default here). Args: diff|zoo|gate [--root DIR] [--rev REV] [--mutants N] [--budget S]."
+              :requires ([pbt.mut])
+              :task (apply pbt.mut/-main *command-line-args*)}
+         test {:doc "The harness's own tests: coverage rewriting, the verdict, the guard, a short Quint replay, and mut's properties."
+               :requires ([clojure.test :as t] [pbt.harness-test] [pbt.mut-property-test])
+               :task (let [{:keys [fail error]} (t/run-tests 'pbt.harness-test 'pbt.mut-property-test)]
                        (System/exit (if (zero? (+ fail error)) 0 1)))}}}

@@ -1,0 +1,7 @@
+;; roder's bug zoo (docs/pbt-guide.html): bugs the tests must keep catching.
+[{:id "T487-suppressed-modifier-stays-swallowed"
+  :file "src/engine.zig"
+  :from "e.supp[m] -= 1;"
+  :to "e.supp[m] -= 0;"
+  :why "restore never lowers e.supp[m], so a suppressed Cmd stays swallowed after its tap"
+  :caught-by "property-keys-are-never-doubled-or-left-down (:engine-not-idle-at-the-end) and the Zig unit tests"}]

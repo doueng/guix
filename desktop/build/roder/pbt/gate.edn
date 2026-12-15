@@ -1,0 +1,5 @@
+;; roder's PBT gate (docs/pbt-guide.html): build, Zig unit tests and the
+;; property suite against each mutant, without the timing gates of check.bb.
+{:cmd "guix shell -L ../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- sh -c 'zig build --release=safe && zig build test' && snabb -cp test -e \"(require 'roder.property-test) (let [{:keys [fail error]} (clojure.test/run-tests 'roder.property-test)] (System/exit (min 1 (+ fail error))))\""
+ :land {:mutants 5 :budget 300 :min-kill 0.6 :seed 1}
+ :zoo-budget 900}
