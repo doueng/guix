@@ -250,14 +250,19 @@
   [c principal {:keys [id args] :as cmd}]
   (let [st @(:state c)
         {:keys [ids source title brief]} (model/accept-plan st (:ids args) (:brief args))
-        last-w (get-in st [:workers (peek (get-in st [:threads source :history]))])
-        thread (or (:thread args)
-                   (:result (run! c principal {:id (str id "-thread") :command :thread! :args {:title title :parent source}})))
-        start (merge (when-not (or (:project args) (:repo args)) (select-keys last-w [:repo :check]))
-                     {:workflow (or (some-> (:workflow args) keyword) :change)}
-                     (select-keys args [:project :repo :check :model :for])
-                     {:thread thread :brief brief :accepts ids})]
-    (assoc (start-worker* c principal (assoc cmd :command :start-worker! :args start)) :thread thread)))
+        ;; What the source thread's last Worker or the named project brings.
+        base (dissoc (resolve-start c (merge (select-keys args [:project :repo :check :model]) {:thread source})) :thread)
+        ;; A change needs a check; with none known, the source's workflow.
+        workflow (or (some-> (:workflow args) keyword) (if (:check base) :change (or (:workflow base) :change)))
+        requires (try (:requires (workflow/load-workflow workflow))
+                      (catch Exception _ (throw (ex-info (str "unknown workflow " (pr-str workflow)) {:error :unknown-workflow}))))]
+    ;; Refused before the thread exists, so a start that cannot run leaves no empty thread.
+    (doseq [flag requires :when (str/blank? (get base flag))]
+      (throw (ex-info (str (name workflow) " needs " flag "; name a :project or pass " flag) {:error :invalid :field flag})))
+    (let [thread (or (:thread args)
+                     (:result (run! c principal {:id (str id "-thread") :command :thread! :args {:title title :parent source}})))
+          start (merge base {:workflow workflow :thread thread :brief brief :accepts ids} (select-keys args [:for]))]
+      (assoc (start-worker* c principal (assoc cmd :command :start-worker! :args start)) :thread thread))))
 
 (defn- reopen!
   "Open resumed Worker WORKER's buffer on its conversation and wf run with

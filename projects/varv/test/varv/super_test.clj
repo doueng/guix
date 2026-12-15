@@ -2577,3 +2577,45 @@
         (is (= ["from the owner"] (mapv :text (:ok (call dir {:token token :command :vents :args {:limit 1}})))) "a Worker reads it too")
         (is (= before (count (:ok (call dir {:command :events :args {:after 0}})))) "it writes no event, so an older controller still folds the log")
         (is (fs/exists? (super/vents-file c)))))))
+
+
+(deftest follow-ups-over-the-socket-from-a-workers-finish-to-the-worker-that-takes-them
+  ;; T495: a Worker's finish names its follow-ups or is refused; they wait in
+  ;; Needs you; accepting one starts a Worker on a new thread linked to it.
+  (with-controller
+    (fn [c dir _]
+      (call dir {:command :thread! :args {:title "Bombadil in CI"}})
+      (let [token (run-worker dir "T1")
+            refused (call dir {:token token :command :finish-worker! :args {:state-after :done}})]
+        (is (= :invalid (:error refused)))
+        (is (str/includes? (:message refused) ":followups") "the refusal says how to finish")
+        (is (= :working (get-in @(:state c) [:workers "W1" :state])) "a refused finish leaves the Worker running")
+        (is (= "f1" (:ok (call dir {:token token :command :file-followup!
+                                     :args {:title "Fuzz the segel socket" :why "no fuzzer covers it" :brief "add one" :severity "medium"}}))))
+        (is (= "W1" (:ok (call dir {:token token :command :finish-worker!
+                                     :args {:state-after :done :followups [{:title "Tern flake after macro replay" :why "1 in 20 runs"
+                                                                            :brief "make it deterministic" :severity :high :evidence "/tmp/flake.log"}]}}))))
+        (let [{:keys [badge needs-you sections]} (:ok (call dir {:command :sections}))]
+          (is (= 2 badge))
+          (is (= ["f2" "f1"] (map :id needs-you)) "most severe first")
+          (is (= :followups (:section (first sections)))))
+        (is (= :unauthorized (:error (call dir {:token token :command :file-followup! :args {:title "late" :why "w" :brief "b" :severity :low}})))
+            "a finished Worker's token files nothing")
+        (is (= ["T1"] (map :id (:ok (call dir {:command :threads})))) "nothing yet")
+        (let [resp (call dir {:command :accept-followups! :args {:ids ["f2"] :brief "Please look at this first"}})
+              _ (is (:ok resp) (pr-str resp))
+              r (:ok resp)
+              t2 (:ok (call dir {:command :thread :args {:id (:thread r)}}))]
+          (is (= "T2" (:thread r)))
+          (is (= "T1" (:parent t2)))
+          (is (= "Tern flake after macro replay" (:title t2)))
+          (is (str/starts-with? (:brief (last (:workers t2))) "Please look at this first"))
+          (is (str/includes? (:brief (last (:workers t2))) "Evidence: /tmp/flake.log"))
+          (is (= {:thread "T2" :worker (:id r)} (get-in @(:state c) [:followups "f2" :into])))
+          (is (= :investigation (:workflow (last (:workers t2)))) "no check known: the source's workflow, not a change that cannot run"))
+        (is (= :invalid (:error (call dir {:command :accept-followups! :args {:ids ["f1"] :workflow :change}}))))
+        (is (= ["T1" "T2"] (map :id (:ok (call dir {:command :threads})))) "a refused accept makes no thread")
+        (is (= :already-triaged (:error (call dir {:command :triage-followups! :args {:ids ["f2"] :to :dismissed :reason "x"}}))))
+        (is (= ["f1"] (:ok (call dir {:command :triage-followups! :args {:ids ["f1"] :to :deferred :after "T2"}}))))
+        (is (empty? (:needs-you (:ok (call dir {:command :sections})))) "deferred, nothing waits")
+        (is (= ["f1"] (map :id (:ok (call dir {:command :followups :args {:state :deferred}})))))))))
