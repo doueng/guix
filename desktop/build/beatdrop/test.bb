@@ -1,0 +1,211 @@
+;; beatdropd-pw end to end, silently: a private PipeWire whose config cannot
+;; load ALSA (no api.alsa spa-lib, a Dummy-Driver clock, no session manager),
+;; the stand-in daemon beatdropd-mockd on a private socket, and pw-cat as the
+;; app. Nothing reaches a sound card or the user's PipeWire.
+;;
+;;   snabb desktop/build/beatdrop/test.bb --guix     (builds beatdropd-pw with Guix)
+;;   snabb desktop/build/beatdrop/test.bb --pw BIN --mockd BIN --pipewire PREFIX
+;;
+;; Checks: what an app plays reaches the daemon socket bit for bit (PipeWire
+;; may insert whole silent periods when the unprivileged test graph underruns;
+;; nothing may be lost or altered); the desktop volume arrives as mvsc while
+;; the samples stay at unity gain; mute sends muted packets and no samples;
+;; the bridge reconnects when the daemon restarts.
+(ns beatdrop.test
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.string :as str]))
+
+(def pw-conf "context.properties = {
+    core.daemon = true
+    core.name = pipewire-0
+    default.clock.rate = 48000
+    default.clock.quantum = 1024
+    support.dbus = false
+}
+context.spa-libs = {
+    audio.convert.* = audioconvert/libspa-audioconvert
+    audio.adapt     = audioconvert/libspa-audioconvert
+    support.*       = support/libspa-support
+}
+context.modules = [
+    { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-metadata }
+    { name = libpipewire-module-spa-node-factory }
+    { name = libpipewire-module-client-node }
+    { name = libpipewire-module-access args = { } }
+    { name = libpipewire-module-adapter }
+    { name = libpipewire-module-link-factory }
+]
+context.objects = [
+    { factory = spa-node-factory
+        args = {
+            factory.name    = support.node.driver
+            node.name       = Dummy-Driver
+            node.group      = pipewire.dummy
+            priority.driver = 20000
+        }
+    }
+]
+")
+
+(def failures (atom []))
+(defn check [ok? what]
+  (println (if ok? "ok  " "FAIL") what)
+  (when-not ok? (swap! failures conj what)))
+
+(defn env-for [dir prefix]
+  {"PATH" (str prefix "/bin")
+   "HOME" (str dir)
+   "XDG_RUNTIME_DIR" (str dir "/rt")
+   "PIPEWIRE_RUNTIME_DIR" (str dir "/rt")
+   "XDG_CONFIG_HOME" (str dir "/cfg")
+   "PIPEWIRE_CONFIG_DIR" (str dir)
+   "SPA_PLUGIN_DIR" (str prefix "/lib/spa-0.2")
+   "PIPEWIRE_MODULE_DIR" (str prefix "/lib/pipewire-0.3")})
+
+(def started (atom []))
+(defn start! [env args & [log]]
+  (let [proc (p/process args {:env env :out (or log :discard) :err (or log :discard)})]
+    (swap! started conj proc)
+    proc))
+(defn stop! [proc] (p/destroy proc) (deref proc 2000 nil))
+
+(defn run [env & args]
+  (let [r (deref (p/process (into ["timeout" "5"] args) {:env env :out :string :err :string}) 6000 nil)]
+    (or r {:exit -1 :out "" :err "timeout"})))
+
+(defn wait-for [what pred]
+  (loop [n 0]
+    (cond (pred) true
+          (> n 100) (do (check false (str "waited 10 s for " what)) false)
+          :else (do (Thread/sleep 100) (recur (inc n))))))
+
+(defn nodes [env]
+  (let [{:keys [out]} (run env "pw-dump")]
+    (->> (try (json/parse-string out true) (catch Exception _ []))
+         (filter #(= "PipeWire:Interface:Node" (:type %)))
+         (map (fn [n] {:id (:id n) :name (get-in n [:info :props :node.name])
+                       :class (get-in n [:info :props :media.class])
+                       :factory (get-in n [:info :props :factory.name])})))))
+
+(defn node-id [env name] (:id (first (filter #(= name (:name %)) (nodes env)))))
+
+(defn dsp-ports! [env id direction]
+  (run env "pw-cli" "s" (str id) "PortConfig"
+       (str "{ \"direction\": \"" direction "\", \"mode\": \"dsp\", \"format\": { \"mediaType\": \"audio\", "
+            "\"mediaSubtype\": \"raw\", \"format\": \"F32P\", \"rate\": 48000, \"channels\": 2, "
+            "\"position\": [ \"FL\", \"FR\" ] } }")))
+
+(defn play!
+  "Play FILE (raw stereo f32) into the bridge's sink; returns when pw-cat ends."
+  [env file]
+  (let [cat (start! env ["pw-cat" "-p" "-a" "--format" "f32" "--rate" "48000" "--channels" "2"
+                         "-P" "{ node.name = beatdrop-test-src node.autoconnect = false }" (str file)])]
+    (when (wait-for "pw-cat's node" #(node-id env "beatdrop-test-src"))
+      (dsp-ports! env (node-id env "beatdrop-test-src") "Output")
+      (Thread/sleep 200)
+      ;; Linking the nodes (not port by port) so both channels start together.
+      (run env "pw-link" "beatdrop-test-src" "beatdropd.speakers")
+      (deref cat 10000 nil)
+      (Thread/sleep 300))))
+
+(defn f32s [path]
+  (let [b (fs/read-all-bytes path)
+        bb (doto (java.nio.ByteBuffer/wrap b) (.order java.nio.ByteOrder/LITTLE_ENDIAN))]
+    (mapv #(.getInt bb (int (* 4 %))) (range (quot (alength b) 4)))))
+
+(defn frames-without-silence
+  "Stereo frames as [L R] bit patterns, all-zero frames dropped."
+  [ints]
+  (->> (partition 2 ints) (remove #(every? (fn [x] (or (zero? x) (= x (unchecked-int 0x80000000)))) %))))
+
+(defn log-lines [path]
+  (when (fs/exists? path)
+    (mapv #(let [[seq flags mvsc frames] (str/split % #" ")]
+             {:seq (parse-long seq) :flags (parse-long flags) :mvsc mvsc :frames (parse-long frames)})
+          (str/split-lines (slurp (str path))))))
+
+(defn guix-args
+  "--pw, --mockd and --pipewire from the Guix packages of this checkout."
+  []
+  (let [modules (str (fs/path (fs/parent *file*) ".." ".." ".." "modules"))
+        {:keys [exit out err]} @(p/process ["guix" "build" "-L" modules
+                                            "-e" "(@ (engstrand packages beatdrop) beatdropd-pw)"
+                                            "-e" "(@ (engstrand asahi sound) asahi-pipewire)"]
+                                           {:out :string :err :string})
+        [pw pipewire] (str/split-lines (str/trim out))]
+    (when-not (zero? exit)
+      (binding [*out* *err*] (println err))
+      (System/exit 1))
+    ["--pw" (str pw "/bin/beatdropd-pw") "--mockd" (str pw "/libexec/bin/beatdropd-mockd") "--pipewire" pipewire]))
+
+(defn -main [& args]
+  (let [args (if (= ["--guix"] args) (guix-args) args)
+        {:strs [--pw --mockd --pipewire]} (apply hash-map args)
+        _ (when-not (and --pw --mockd --pipewire)
+            (binding [*out* *err*] (println "usage: test.bb --pw BIN --mockd BIN --pipewire PREFIX"))
+            (System/exit 2))
+        dir (fs/create-temp-dir {:prefix "beatdrop-test-"})
+        env (env-for dir --pipewire)
+        sock (str dir "/audio.sock")
+        mockd! (fn [n] (start! {} [--mockd "--socket" sock "--out" (str dir "/out" n ".f32")
+                                   "--log" (str dir "/log" n) "--period" "256"]))
+        input (str dir "/in.f32")]
+    (try
+      (fs/create-dirs (fs/path dir "rt"))
+      (fs/create-dirs (fs/path dir "cfg"))
+      (spit (str (fs/path dir "pw.conf")) pw-conf)
+      (fs/copy (str --pipewire "/share/pipewire/client.conf") (str (fs/path dir "client.conf")))
+      (load-file (str (fs/path (fs/parent *file*) "signals.bb")))
+      ((resolve 'beatdrop.signals/-main) (str dir "/sig"))
+      (fs/copy (str dir "/sig/noise.f32") input)
+      (start! env ["pipewire" "-c" (str dir "/pw.conf")] (str dir "/pipewire.log"))
+      (wait-for "the private PipeWire" #(fs/exists? (fs/path dir "rt" "pipewire-0")))
+      (let [m1 (mockd! 1)
+            _ (wait-for "the mock daemon" #(fs/exists? sock))
+            bridge (start! env [--pw "--audio-socket" sock] (str dir "/bridge.log"))
+            _ (wait-for "the sink" #(node-id env "beatdropd.speakers"))
+            sink (node-id env "beatdropd.speakers")
+            all (nodes env)]
+        (check (empty? (filter #(some-> (:factory %) (str/starts-with? "api.alsa")) all)) "no ALSA node exists in the test graph")
+        (check (= ["beatdropd.speakers"] (map :name (filter #(= "Audio/Sink" (:class %)) all))) "the bridge is the only sink")
+        (dsp-ports! env sink "Input")
+        (let [want (frames-without-silence (f32s input))]
+          (play! env input)
+          (check (= want (frames-without-silence (f32s (str dir "/out1.f32")))) "an app's stream reaches the daemon bit for bit")
+          (check (every? #(= "1.000000" (:mvsc %)) (log-lines (str dir "/log1"))) "mvsc is 1 at full volume")
+          (run env "pw-cli" "s" (str sink) "Props" "{ \"channelVolumes\": [ 0.125, 0.125 ] }")
+          (let [n (count (log-lines (str dir "/log1"))) b (count (f32s (str dir "/out1.f32")))]
+            (play! env input)
+            (let [new (drop n (log-lines (str dir "/log1")))]
+              (check (and (seq new) (every? #(= "0.500000" (:mvsc %)) (filter #(= 1 (:flags %)) new)))
+                     "a 0.125 cubic volume arrives as mvsc 0.5")
+              (check (= want (frames-without-silence (drop b (f32s (str dir "/out1.f32")))))
+                     "PipeWire does not scale the samples as well (unity gain)")))
+          (run env "pw-cli" "s" (str sink) "Props" "{ \"mute\": true }")
+          (let [n (count (log-lines (str dir "/log1"))) b (count (f32s (str dir "/out1.f32")))]
+            (play! env input)
+            (let [new (drop n (log-lines (str dir "/log1")))]
+              (check (and (seq new) (every? #(= 3 (:flags %)) (butlast new))) "muted packets carry the muted flag")
+              (check (= b (count (f32s (str dir "/out1.f32")))) "no samples reach the daemon while muted")))
+          (run env "pw-cli" "s" (str sink) "Props" "{ \"mute\": false }")
+          (stop! m1)
+          (Thread/sleep 400)
+          (mockd! 2)
+          (wait-for "the restarted mock" #(fs/exists? sock))
+          (play! env input)
+          (play! env input)
+          (check (pos? (count (frames-without-silence (f32s (str dir "/out2.f32"))))) "the bridge reconnects to a restarted daemon")
+          (check (.isAlive ^Process (:proc bridge)) "the bridge stays up across the restart")))
+      (finally
+        (doseq [proc (reverse @started)] (p/destroy proc))
+        (println "logs and captures in" (str dir))))
+    (when (seq @failures)
+      (println (count @failures) "failed")
+      (System/exit 1))
+    (println "all passed")))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))
