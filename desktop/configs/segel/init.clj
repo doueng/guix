@@ -290,6 +290,10 @@
 
 (defn- sh! [cmd] (defaults/spawn! "sh" "-c" cmd))
 
+;; Open Rex: what make rex runs (desktop/bin/brygga, through mux-terminal),
+;; which starts the windows hub or, when one runs, focuses Rex's window.
+(defn- open-rex! [] (sh! "BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal"))
+
 (swap! vm/keyreg
        (fn [r]
          (-> r
@@ -298,7 +302,7 @@
              (keys/register-bind "SUPER+SHIFT+U" {:label "Workspace 3" :on-press #(vm/switch-workspace! 3)})
              (keys/register-bind "SUPER+E" {:label "Rex tab 2" :on-press #(rex-tab! 2)})
              (keys/register-bind "SUPER+G" {:label "jj tab (repos)" :on-press jj-tab!})
-             (keys/register-bind "SUPER+B" {:label "Mux terminal" :on-press #(sh! "BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal")})
+             (keys/register-bind "SUPER+B" {:label "Open Rex" :on-press open-rex!})
              (keys/register-bind "SUPER+I" {:label "varv popup" :on-press #(sh! "~/.local/bin/varv-popup")})
              (keys/register-bind "SUPER+Y" {:label "Copy visible text by hint" :on-press (rex-do "mx.hints.open")})
              (keys/register-bind "SUPER+COMMA" {:label "Edit segel config" :on-press #(sh! "ghostty -e tern ~/.config/segel/init.clj")})
@@ -371,7 +375,12 @@
 
 (defn app-entries []
   (let [chrome (executable "chrome-unified")]
-    [{:label "Open Ghostty"
+    [{:label "Open Rex"
+      :keys "Cmd+B"
+      :shortcut "rex"
+      :source "app"
+      :on-select open-rex!}
+     {:label "Open Ghostty"
       :keys "ghostty"
       :shortcut "ghostty"
       :source "app"
@@ -526,7 +535,10 @@
 (defonce ^:private base-palette-entries (deref (var vm/default-palette-entries)))
 
 (defn palette-entries []
-  (let [others (remove #(= "win" (:source %)) (base-palette-entries))
+  (let [apps (set (map :label (app-entries)))
+        ;; segel's rows, less the windows and the chords an app row runs already (Open Rex).
+        others (remove #(or (= "win" (:source %)) (and (= "segel" (:source %)) (apps (:label %))))
+                       (base-palette-entries))
         chrome (chrome-entries (chrome-focused?) true)]
     (if (chrome-focused?)
       (concat chrome (palette-windows) (app-entries) others)

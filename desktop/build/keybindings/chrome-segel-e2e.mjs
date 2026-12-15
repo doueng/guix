@@ -2,7 +2,7 @@
 // with this checkout's init.clj and palette.edn, a headed Chrome inside it with the ext-reload helper
 // loaded over CDP, and a hub on a spare port. The palettes open, are typed into and picked from as
 // segel's own keys would, and each pick must change Chrome: a page, a chrome.* action, a shortcut.
-// Cmd+Space must list no Rex pane and no Chrome window (o7573, o7575). Nothing touches your screen,
+// Cmd+Space must list no Rex pane and no Chrome window (o7573, o7575), and rex finds Open Rex (T496). Nothing touches your screen,
 // your Chrome, your segel or your hub.
 //
 //   node desktop/build/keybindings/chrome-segel-e2e.mjs [--keep] [--shots DIR]   (VKBD: segel's build/vkbd_hold)
@@ -157,6 +157,13 @@ try {
   check('Cmd+Space still lists other windows', wins.some((l) => l.includes('plain-terminal')), JSON.stringify(wins));
   check('Cmd+Space lists Chrome\'s actions, first while Chrome has focus', all[0]?.[1] === 'chrome' && all.some(([l]) => l === 'Chrome: Bookmark manager'), JSON.stringify(all.slice(0, 3)));
   check('with Chrome focused, Cmd+Space has the Vimium keys too', all.some(([l]) => l === 'Chrome: Link hints: follow a link'));
+  // Open Rex (T496): one row, Cmd+B's, which typing rex ranks first; it runs make rex's attach-or-start.
+  check('Cmd+Space lists Open Rex once', all.filter(([l]) => l === 'Open Rex').length === 1, JSON.stringify(all.filter(([l]) => /rex/i.test(l))));
+  typeIn('rex');
+  const rexRows = launcher()?.rows;
+  check('typing rex ranks Open Rex first, with its Cmd+B', rexRows?.[0]?.[0] === 'Open Rex' && rexRows[0][1] === 'Cmd+B', JSON.stringify(rexRows?.slice(0, 3)));
+  const rexCmd = ctlJson('(let [got (atom nil)] (with-redefs [user.config/sh! #(reset! got %)] (#\'segel.main/handle-launcher-key! {:key "enter" :pressed? true})) @got)');
+  check('picking it runs mux-terminal, which runs desktop/bin/brygga as make rex does', /mux-terminal$/.test(rexCmd ?? ''), rexCmd);
 
   // Alt+Space Space in Chrome: the leader key's action opens Chrome's own palette.
   ctl('(segel.main/close-overlays!)');
