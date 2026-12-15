@@ -1,0 +1,7 @@
+;; FNV-1a over the low byte of a counter, 100 million rounds: wrapping u64
+;; multiply and xor in a tight loop. bench/fnv.zig is the same by hand.
+(defn ^u64 main []
+  (loop [i 0u64 ^u64 h 14695981039346656037]
+    (if (< i 100000000)
+      (recur (+ i 1) (*% (bit-xor h (bit-and i 255)) 1099511628211))
+      h)))

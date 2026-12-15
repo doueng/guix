@@ -1,0 +1,27 @@
+;; A tour of the prototype's subset. Expect: 111076
+;; malm run examples/tour.malm       interpret
+;; malm build examples/tour.malm     compile with Zig, then ./examples/tour
+
+;; A macro is Clojure, run by snabb at compile time on the code as data.
+(defmacro unless [c a b] (list 'if c b a))
+
+;; Typed parameters and result; loop/recur compile to a while loop.
+(defn ^u32 collatz-steps [^u64 n]
+  (loop [n n ^u32 steps 0]
+    (if (= n 1)
+      steps
+      (recur (if (= (rem n 2) 0) (quot n 2) (+ (* 3 n) 1)) (+ steps 1)))))
+
+;; block/break: a labelled early exit, here out of a loop.
+(defn ^i32 first-square-over [^i32 limit]
+  (block :found
+    (loop [i 0i32]
+      (unless (> (* i i) limit) (recur (+ i 1)) (break :found i)))))
+
+;; No implicit conversions: as checks the value fits (and traps if not),
+;; trunc keeps the low bits.
+(defn ^i64 main []
+  (let [a (as i64 (collatz-steps 27u64))
+        b (as i64 (first-square-over 1000i32))
+        c (trunc i8 300i32)]
+    (+ (* a 1000) (+ b (as i64 c)))))

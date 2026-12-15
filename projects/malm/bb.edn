@@ -1,0 +1,5 @@
+{:paths ["src" "test"]
+ :tasks {test {:doc "All property and example tests (MALM_ZIG names Zig 0.17)"
+               :task (load-file "test/run.clj")}
+         bench {:doc "Malm against hand-written Zig: run time, size, compile time (results/bench.edn)"
+                :task (load-file "bench/run.clj")}}}

@@ -1,0 +1,77 @@
+;; Phase 1: macros. A top-level (defmacro name [args] body...) is Clojure,
+;; compiled by snabb's eval into a function on plain data. A call to it gets
+;; its arguments as data (lists, vectors, symbols, keywords, integers; a
+;; suffixed integer such as 42u32 arrives as the symbol 42u32) and returns data,
+;; which becomes nodes again. Each node the macro made keeps the call site's
+;; span and names the macro in :from, so errors point at both.
+(ns malm.expand
+  (:require [malm.read :as r]))
+
+(def max-expansions
+  "Expansions per top-level form, a bound on runaway macros."
+  1000)
+
+(defn node->data [n]
+  (let [d (case (:k n)
+            :list (apply list (map node->data (:items n)))
+            :vec (mapv node->data (:items n))
+            :sym (symbol (:v n))
+            :kw (keyword (:v n))
+            :bool (:v n)
+            :int (if (:ty n) (symbol (str (:v n) (name (:ty n)))) (:v n)))]
+    (if-let [t (:tag n)] (with-meta d {:tag (symbol t)}) d)))
+
+(defn data->node [d span from]
+  (let [base {:span span :from from}
+        n (cond
+            (or (seq? d) (list? d)) (assoc base :k :list :items (mapv #(data->node % span from) d))
+            (vector? d) (assoc base :k :vec :items (mapv #(data->node % span from) d))
+            (boolean? d) (assoc base :k :bool :v d)
+            (integer? d) (assoc base :k :int :v d)
+            (keyword? d) (assoc base :k :kw :v (name d))
+            (symbol? d) (if-let [{:keys [v ty]} (r/parse-int (str d))]
+                          (assoc base :k :int :v v :ty ty)
+                          (assoc base :k :sym :v (str d)))
+            :else (r/fail :E108 (str "macro returned " (pr-str d) ", which Malm cannot express") span))
+        t (some-> (meta d) :tag str)]
+    (cond-> n t (assoc :tag t))))
+
+(defn head [n]
+  (when (and (= :list (:k n)) (= :sym (:k (first (:items n)))))
+    (:v (first (:items n)))))
+
+(defn define-macro
+  "The function a defmacro node defines."
+  [n]
+  (let [[_ nm args & body] (:items n)]
+    (when-not (and (= :sym (:k nm)) (= :vec (:k args)))
+      (r/fail :E109 "defmacro wants a name and an argument vector" (:span n)))
+    {:name (:v nm)
+     :span (:span n)
+     :f (eval (list* 'fn (node->data args) (map node->data body)))}))
+
+(defn expand
+  "n with every macro call expanded, outermost first."
+  [macros n budget]
+  (let [h (head n)]
+    (cond
+      (and h (macros h))
+      (do (when (<= @budget 0) (r/fail :E110 (str "more than " max-expansions " expansions") (:span n)))
+          (swap! budget dec)
+          (let [{:keys [f span]} (macros h)
+                out (try (apply f (map node->data (rest (:items n))))
+                         (catch Exception e
+                           (r/fail :E111 (str "macro " h " threw: " (ex-message e)) (:span n))))]
+            (recur macros (data->node out (:span n) {:macro h :span span}) budget)))
+      (#{:list :vec} (:k n)) (update n :items (fn [xs] (mapv #(expand macros % budget) xs)))
+      :else n)))
+
+(defn expand-all
+  "The program's forms without its defmacros, every macro call expanded."
+  [forms]
+  (loop [forms forms macros {} out []]
+    (if-let [[f & more] (seq forms)]
+      (if (= "defmacro" (head f))
+        (let [m (define-macro f)] (recur more (assoc macros (:name m) m) out))
+        (recur more macros (conj out (expand macros f (atom max-expansions)))))
+      out)))

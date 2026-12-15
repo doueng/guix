@@ -1,0 +1,184 @@
+;; Random Malm programs for the differential test. Each case first draws a
+;; policy (swarm testing): which forms are on, which integer types appear,
+;; how deep expressions go, how many helper functions there are, and how
+;; often a literal is made ill-typed on purpose. Literals come from a
+;; boundary menu of each type (0, 1, -1, min, max and their neighbours).
+;; Loops are always bounded: the counter is unique, every recur adds 1 to it,
+;; and the exit branch cannot recur, so every generated program terminates.
+(ns malm.gen
+  (:require [clojure.string :as str]
+            [clojure.test.check.generators :as gen]
+            [malm.check :as c]
+            [malm.expand :as x]
+            [malm.interp :as i]
+            [malm.read :as r]))
+
+(def int-types [:i8 :i16 :i32 :i64 :u8 :u16 :u32 :u64])
+(def forms [:lit :local :cast :arith :if :let :loop :block :call :do])
+(def arith-ops ["+" "-" "*" "+%" "-%" "*%" "quot" "rem" "bit-and" "bit-or" "bit-xor"])
+(def pool '[a b c d])
+
+(defn menu
+  "The boundary values of type t."
+  [t]
+  (let [[lo hi] (c/int-range t)]
+    (vec (distinct (filter #(c/fits? t %) [0 1 2 -1 -2 3 -7 7 10 -100 lo (inc' lo) hi (dec' hi) (quot hi 2) (inc' (quot hi 2)) 255 256 65535 65536 2147483647 2147483648])))))
+
+(defn lit-value [t]
+  (gen/frequency [[4 (gen/elements (menu t))]
+                  [1 (gen/fmap #(i/wrap t %) gen/large-integer)]]))
+
+(defn suffixed [v t] (symbol (str v (name t))))
+
+(defn gen-lit
+  "A literal of type t; unsuffixed only where the checker knows the type.
+  With the policy's :bad rate it is a literal of another type instead."
+  [p t known?]
+  (gen/let [bad (gen/frequency [[(- 1000 (:bad p)) (gen/return false)] [(max 1 (:bad p)) (gen/return true)]])
+            other (gen/elements (remove #{t} int-types))
+            v (lit-value t)
+            v2 (lit-value other)
+            plain gen/boolean]
+    (cond bad (suffixed v2 other)
+          (and known? plain) v
+          :else (suffixed v t))))
+
+(defn fresh [st prefix] (symbol (str prefix (swap! st inc))))
+
+(declare gx gbool)
+
+(defn plain-leaf [p env t known?]
+  (let [locals (for [[s ty] (:locals env) :when (= ty t)] s)]
+    (if (and (seq locals) (contains? (:on p) :local))
+      (gen/one-of [(gen-lit p t known?) (gen/elements locals)])
+      (gen-lit p t known?))))
+
+(defn leaf
+  "A literal or local, or with the policy's arith weight an operation on two,
+  so arithmetic is dense even where the depth budget has run out."
+  [p env t known?]
+  (if (and (contains? (:on p) :arith) (not= t :bool))
+    (gen/frequency [[3 (plain-leaf p env t known?)]
+                    [(get (:weights p) :arith 1)
+                     (gen/let [op (gen/elements (:arith p)) a (plain-leaf p env t known?) b (plain-leaf p env t true)]
+                       (list (symbol op) a b))]])
+    (plain-leaf p env t known?)))
+
+(defn tail-jumps
+  "recur and break forms allowed at this tail position for type t."
+  [p env t]
+  (let [lp (get-in env [:tail :loop])
+        blocks (get-in env [:tail :blocks])]
+    (concat
+     (when lp
+       [(gen/let [vs (apply gen/tuple (gen/return 0) (for [[_ ty] (:vars lp)] (gx p (dissoc env :tail) ty 1 true)))]
+          (apply list 'recur (list '+ (:counter lp) 1) (rest vs)))])
+     (for [[lbl bt] blocks]
+       (gen/fmap #(list 'break lbl %) (gx p (dissoc env :tail) bt 1 true))))))
+
+(defn bind-local [env s t] (update env :locals #(conj (vec (remove (fn [[s2]] (= s2 s)) %)) [s t])))
+
+(defn compound
+  "[weight generator] pairs of the compound forms of type t that the policy
+  has on, weighted by the policy."
+  [p env t d known?]
+  (let [on (:on p)
+        sub (fn [ty k?] (gx p (dissoc env :tail) ty (dec d) k?))
+        same (fn [env2] (gx p env2 t (dec d) known?))
+        w (fn [form g] [(get (:weights p) form 1) g])]
+    (cond-> []
+      (and (on :arith) (not= t :bool))
+      (conj (w :arith (gen/let [op (gen/elements (:arith p)) a (sub t known?) b (sub t known?)] (list (symbol op) a b))))
+      (on :if)
+      (conj (w :if (gen/let [cnd (gbool p (dissoc env :tail) (dec d)) a (same env) b (same env)] (list 'if cnd a b))))
+      (and (on :cast) (not= t :bool))
+      (conj (w :cast (gen/let [from (gen/elements (:types p)) op (gen/elements ['as 'trunc]) e (sub from false)]
+                      (if (and (= op 'trunc) (<= (c/int-bits t) (c/int-bits from))) (list 'trunc (symbol (name t)) e) (list 'as (symbol (name t)) e)))))
+      (on :let)
+      (conj (w :let (gen/let [s (gen/elements pool) ty (gen/elements (conj (:types p) :bool)) tag? gen/boolean
+                              init (if (= ty :bool) (gbool p (dissoc env :tail) (dec d)) (sub ty tag?))
+                              body (same (bind-local env s ty))]
+                     (list 'let [(if tag? (with-meta s {:tag (symbol (name ty))}) s) init] body))))
+      (on :do)
+      (conj (w :do (gen/let [ty (gen/elements (:types p)) s (sub ty false) e (same env)] (list 'do s e))))
+      (on :block)
+      (conj (w :block (gen/let [lbl (gen/fmap (fn [_] (keyword (str "b" (swap! (:st p) inc)))) (gen/return 0))
+                                body (gx p (update-in env [:tail :blocks] (fnil conj []) [lbl t]) t (dec d) known?)]
+                       (list 'block lbl body))))
+      (on :call)
+      (into (for [f (:fns env) :when (= t (:ret f))]
+              (w :call (gen/fmap #(apply list (:name f) (rest %)) (apply gen/tuple (gen/return nil) (for [pt (:params f)] (if (= pt :bool) (gbool p (dissoc env :tail) (dec d)) (sub pt true))))))))
+      (on :loop)
+      (conj (w :loop (gen/let [ctype (gen/elements [:i32 :u8 :i64 :u16])
+                               n (gen/elements [0 1 2 5 17])
+                      ;; distinct loop names: a repeated name would be one variable
+                               vars (gen/fmap #(vec (vals (into {} (map (fn [[s ty]] [s [s ty]]) %))))
+                                              (gen/vector (gen/tuple (gen/elements pool) (gen/elements (:types p))) 0 2))]
+                      (let [i (symbol (str "i" (swap! (:st p) inc)))
+                            env2 (reduce (fn [e [s ty]] (bind-local e s ty)) (bind-local env i ctype) vars)]
+                        (gen/let [inits (apply gen/tuple (gen/return nil) (for [[_ ty] vars] (sub ty true)))
+                                  body (gx p (assoc-in env2 [:tail :loop] {:counter i :vars vars}) t (dec d) known?)
+                                  exit (gx p (update env2 :tail dissoc :loop) t (dec d) known?)]
+                          (list 'loop (into [i (suffixed 0 ctype)] (mapcat (fn [[s ty] init] [(with-meta s {:tag (symbol (name ty))}) init]) vars (rest inits)))
+                                (list 'if (list '< i (suffixed n ctype)) body exit))))))))))
+
+(defn gbool [p env d]
+  (let [ints (fn [] (gen/let [t (gen/elements (:types p))
+                               op (gen/elements ['< '<= '> '>= '= 'not=])
+                               a (gx p env t (dec d) false) b (gx p env t (dec d) true)]
+                      (list op a b)))]
+    (if (<= d 0)
+      (gen/one-of (cons (gen/elements [true false])
+                        (for [[s ty] (:locals env) :when (= ty :bool)] (gen/return s))))
+      (gen/frequency [[1 (gen/elements [true false])]
+                      [4 (ints)]
+                      [1 (gen/let [op (gen/elements ['and 'or]) a (gbool p env (dec d)) b (gbool p env (dec d))] (list op a b))]
+                      [1 (gen/fmap #(list 'not %) (gbool p env (dec d)))]]))))
+
+(defn gx
+  "A form of type t at depth budget d."
+  [p env t d known?]
+  (if (= t :bool)
+    (let [jumps (tail-jumps p env :bool)]
+      (if (seq jumps) (gen/frequency [[3 (gbool p env d)] [1 (gen/one-of jumps)]]) (gbool p env d)))
+    (let [jumps (tail-jumps p env t)
+          cs (when (pos? d) (compound p env t d known?))]
+      (gen/frequency (cond-> [[2 (leaf p env t known?)]]
+                       (seq cs) (conj [(* 2 (count cs)) (gen/frequency cs)])
+                       (seq jumps) (conj [2 (gen/one-of jumps)]))))))
+
+(def gen-policy
+  (gen/let [on (gen/fmap set (gen/vector (gen/elements forms) 1 (count forms)))
+            ;; Half the policies force a signed type and rem/quot in: mixed-sign
+            ;; division is where truncating and flooring disagree (reach claim
+            ;; :rem-mixed-signs), and uniform draws reached it too rarely.
+            aim gen/boolean
+            signed (gen/elements [:i8 :i16 :i32 :i64])
+            types (gen/fmap #(vec (distinct %)) (gen/vector (gen/elements int-types) 1 4))
+            arith (gen/fmap #(vec (distinct %)) (gen/vector (gen/elements arith-ops) 1 6))
+            depth (gen/frequency [[2 (gen/choose 1 2)] [3 (gen/choose 3 4)] [1 (gen/return 6)]])
+            weights (gen/fmap #(zipmap forms %) (gen/vector (gen/choose 1 6) (count forms)))
+            nfns (gen/choose 0 3)
+            bad (gen/frequency [[3 (gen/return 0)] [1 (gen/elements [5 30 150])]])]
+    {:on (if aim (conj on :arith) on) :weights weights
+     :types (if aim (vec (distinct (conj types signed))) types)
+     :arith (if aim (vec (distinct (into arith ["rem" "quot"]))) arith) :depth depth :nfns nfns :bad bad :st (atom 0)}))
+
+(defn gen-fn [p fns nm max-params]
+  (gen/let [params (gen/vector (gen/tuple (gen/elements pool) (gen/elements (conj (:types p) :bool))) 0 max-params)
+            ret (gen/elements (:types p))
+            body (gx p (reduce (fn [e [s t]] (bind-local e s t)) {:fns fns :locals []} params) ret (:depth p) true)]
+    {:name nm :params (mapv second params) :ret ret
+     :form (list 'defn (with-meta nm {:tag (symbol (name ret))})
+                 (mapv (fn [[s t]] (with-meta s {:tag (symbol (name t))})) params) body)}))
+
+(defn data->text [d] (r/print-node (x/data->node d nil nil)))
+
+(def gen-program
+  "Malm source text of one program, ending in main."
+  (gen/bind gen-policy
+            (fn [p]
+              (gen/let [fns (reduce (fn [g k] (gen/bind g (fn [fns] (gen/fmap #(conj fns %) (gen-fn p fns (symbol (str "f" k)) 3)))))
+                                    (gen/return []) (range (:nfns p)))
+                        main (gen-fn p fns 'main 0)]
+                (str/join "\n" (map (comp data->text :form) (conj fns main)))))))

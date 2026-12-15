@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Review of the Malm language design and a prototype that compiles a Clojure-style Lisp to Zig, measured against hand-written Zig">
+<meta name="varv-doc" content="T500">
+<title>Malm: design review and prototype</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Malm: design review and prototype</h1>
+
+<p class="lede"><b>Outcome:</b> the doc describes a programming language, not a video player. Its riskiest claim holds in a prototype. Clojure-style Lisp with Clojure macros compiles to code that runs as fast as hand-written Zig: within ±4%, with the same instruction count to within 0.0001%, and identical 4.9 KB binaries. The prototype emits Zig source and lets Zig compile it. That replaces about two thirds of the doc's 16-week plan: the custom IR, the LLVM backend, the C header translator, and the reason for a JIT.</p>
+
+<h2>1. What the doc is</h2>
+<p>/home/engstrand/.gemini/antigravity-cli/brain/a9db128f-4f91-4fb4-bc68-246dbcd7dce3/malm-design-doc.md is <i>Malm: Language Design &amp; Compiler Architecture</i>, Draft v0.1. Malm is meant to be a statically typed, ahead-of-time compiled, Clojure-style Lisp that replaces Zig for segel, snabb and media kernels. The design has two phases:</p>
+<ul>
+<li><b>Compile time:</b> macros and <code>comptime</code> run in a snabb-class Clojure VM over EDN data.</li>
+<li><b>Run time:</b> unboxed, GC-free code with Zig's type system (optionals, error unions, SIMD vectors) and effect checks (<code>^:no-alloc</code>, <code>^:linear</code>).</li>
+</ul>
+<p>Around this it plans a custom SSA IR, an LLVM backend, a single-pass ARM64 JIT with hot-swap trampolines, a Salsa-style incremental database, live struct migration and Perceus-RC persistent collections, in 4 phases over 16 weeks.</p>
+
+<h2>2. Review</h2>
+<h3>What's strong</h3>
+<ul>
+<li>The core split is right. A dynamic Clojure VM at compile time and static code at run time give you Clojure's macro power without making the runtime pay for it.</li>
+<li>Hermetic compile-time evaluation fits Guix.</li>
+<li>Spans and macro provenance from day one, so errors name both the call site and the macro.</li>
+<li>Honest non-goals: no JVM compatibility, no borrow checker, no C++.</li>
+<li>Every phase has a measurable exit gate. It asks for Quint models and differential fuzzing.</li>
+</ul>
+<h3>What's risky or missing</h3>
+<ul>
+<li><b>Scope.</b> A new IR, an LLVM backend, a JIT, a Salsa database, Perceus reuse, live schema migration and a C header translator are each a project in their own right. Sixteen weeks is not credible.</li>
+<li><b>The key claim comes too late.</b> "Within 5% of Zig" is only tested at the Phase 1 exit, after most of the work is done. The prototype tests it first.</li>
+<li><b>Two backends double the correctness work.</b> A baseline JIT and LLVM must agree bit for bit, which needs the 100k-program differential fuzzer the doc itself calls for.</li>
+<li><b>Dot-chain sugar is ambiguous.</b> <code>a.b.c</code> clashes with namespaces and floats, and the doc's own table contradicts itself ("is a valid symbol only if unresolvable? <b>No:</b>").</li>
+<li><b>Pinning a register for <code>__alloc</code></b> fights LLVM for no measured gain. The doc's open question 2 already leans toward a plain hidden last argument.</li>
+<li><b>Compile time evaluation is not yet sandboxed.</b> The prototype's macros run with all of snabb's <code>eval</code>, which can touch files and the network.</li>
+</ul>
+<h3>Conflicts with your setup and rules</h3>
+<ul>
+<li><b>TigerStyle:</b> the doc has no assert-density rule, no bound on every loop, and no rule that allocation is static after start. <code>^:no-alloc</code> could enforce the last; make it the default for <code>:release</code> rather than opt-in.</li>
+<li><b>Guix:</b> a REPL daemon linking libLLVM (about 100 MB) is heavy to package. Zig is already packaged for this setup (snabb's zig.scm).</li>
+<li><b>Idle power (T461, T467):</b> a resident REPL daemon with background <code>-O3</code> tier-up and QSBR epochs works against the idle budget. Compiling on demand costs nothing while idle.</li>
+<li><b>PBT standard and quality gate (T486):</b> the doc names fuzzing but no promises, oracles, reach claims or check.sh. The prototype has all four.</li>
+<li><b>snabb rather than bb:</b> fits. The doc bootstraps on snabb, and so does the prototype (snabb-only passes).</li>
+<li><b>Design tokens (T447) and speaker safety</b> don't apply to a compiler. The prototype plays no sound.</li>
+</ul>
+<h3>What I'd change</h3>
+<ol>
+<li><b>Emit Zig source; build no IR or backend.</b> Zig already provides LLVM codegen, safety modes, <code>@cImport</code>, tail calls, SIMD vectors and error unions. Malm becomes a front end (reader, macros, types, effects) that lowers to Zig. That removes Malm-IR, the LLVM binding, <code>c-import</code>'s translator, the ABI harness and the DWARF work.</li>
+<li><b>Leave the JIT, live struct migration and Perceus</b> until the language has users. A 0.5 to 1 s Zig rebuild already keeps an edit, build and run loop interactive.</li>
+<li><b>Use <code>(. a :b)</code>, with no dot-chain sugar.</b> The prototype rejects dots in symbols with error E101.</li>
+<li><b>Require explicit error types in v0.1</b> (open question 6), and pass <code>__alloc</code> as a plain last argument (open question 2).</li>
+<li><b>Order by risk.</b> Next come structs and slices lowered to Zig, then <code>^:no-alloc</code> as an effect check, then <code>c-import</code> through Zig, then a sandboxed macro VM.</li>
+</ol>
+<p><b>Is a smaller first prototype better?</b> Yes, and this is that prototype: integers, booleans, functions, <code>let</code>/<code>if</code>/<code>loop</code>/<code>block</code>, checked casts and Clojure macros, about 700 lines of snabb.</p>
+
+<h2>3. The prototype</h2>
+<p>/home/engstrand/projects/malm (jj, colocated git). The pipeline is:</p>
+<svg viewBox="0 0 760 70" width="100%" role="img" aria-label="pipeline">
+<g font-family="sans-serif" font-size="13" text-anchor="middle">
+<g fill="none" stroke="currentColor"><rect x="5" y="15" width="100" height="40" rx="6"/><rect x="135" y="15" width="120" height="40" rx="6"/><rect x="285" y="15" width="130" height="40" rx="6"/><rect x="445" y="15" width="110" height="40" rx="6"/><rect x="585" y="15" width="170" height="40" rx="6"/></g>
+<g fill="currentColor"><text x="55" y="40">read (spans)</text><text x="195" y="40">macros (snabb)</text><text x="350" y="40">type check</text><text x="500" y="40">emit Zig</text><text x="670" y="40">zig build-exe</text></g>
+<g stroke="currentColor"><line x1="105" y1="35" x2="135" y2="35"/><line x1="255" y1="35" x2="285" y2="35"/><line x1="415" y1="35" x2="445" y2="35"/><line x1="555" y1="35" x2="585" y2="35"/></g>
+</g></svg>
+<ul>
+<li><b>The subset:</b> i8 to u64 and bool; <code>defn</code>, <code>defmacro</code>, <code>let</code>, <code>if</code>, <code>do</code>, <code>loop</code>/<code>recur</code>, <code>block</code>/<code>break</code>; trapping and wrapping (<code>+%</code>) arithmetic, <code>quot</code>, <code>rem</code>, bit operations and comparisons; <code>(as T x)</code> converts and traps when the value doesn't fit; <code>(trunc T x)</code> keeps the low bits.</li>
+<li><b>Type rules:</b> the check is bidirectional, with no implicit widening. An unsuffixed literal takes the type expected at that spot and must fit it.</li>
+<li><b>Jumps:</b> <code>recur</code> and <code>break</code> may only stand in tail position. They lower to Zig's <code>continue</code> and labelled <code>break</code>.</li>
+<li><b>The oracle:</b> <code>malm.interp</code> is a reference interpreter written from the rules, not from the Zig output. It is what the tests check against.</li>
+</ul>
+
+<h2>4. Measurements</h2>
+<p>Run time is the median of 15 hyperfine runs pinned to performance core 4, compared with the same kernel written by hand in Zig (bench/*.zig). Both are compiled by Zig 0.17.1. The raw data is in /home/engstrand/projects/malm/results/bench.edn.</p>
+<table>
+<tr><th>Kernel</th><th>Mode</th><th>Malm ms</th><th>Zig ms</th><th>Ratio</th><th>Instructions, Malm / Zig</th></tr>
+<tr><td>collatz (1e6)</td><td>ReleaseFast</td><td>366.9</td><td>365.2</td><td>1.005</td><td>936,420,100 / 936,420,143</td></tr>
+<tr><td>collatz</td><td>ReleaseSafe</td><td>506.2</td><td>527.3</td><td>0.960</td><td>1,242,286,310 / 1,242,286,197</td></tr>
+<tr><td>fnv (1e8)</td><td>ReleaseFast</td><td>354.0</td><td>352.9</td><td>1.003</td><td>606,380,370 / 606,380,370</td></tr>
+<tr><td>fnv</td><td>ReleaseSafe</td><td>364.0</td><td>355.1</td><td>1.025</td><td>606,380,477 / 606,380,498</td></tr>
+</table>
+<p>Malm wraps every literal in a <code>rt()</code> call so that Zig cannot fold traps at compile time. Since the instruction counts match, LLVM inlines those calls away completely.</p>
+<table>
+<tr><th>Doc budget</th><th>Measured</th><th>Verdict</th></tr>
+<tr><td>Within ±5% of Zig ReleaseFast</td><td>+0.3% and +0.5%</td><td>met</td></tr>
+<tr><td>Hello world under 32 KB (<code>:small</code>)</td><td>4,912 bytes stripped, the same as hand-written Zig</td><td>met</td></tr>
+<tr><td>Hot swap under 2 ms p99</td><td>front end 0.20 to 0.45 ms (median, warm); Zig compile 455 to 957 ms</td><td>not met through Zig; good enough for edit, build, run</td></tr>
+<tr><td>Peak memory of the result</td><td>1.0 to 1.6 MB RSS, the same for Malm and Zig</td><td>the same</td></tr>
+</table>
+<p>The current alternative is writing Zig by hand. Malm's generated code costs nothing at run time and adds under 0.5 ms of front end per compile. Zig's own compile time dominates.</p>
+
+<h2>5. Testing</h2>
+<ul>
+<li><b>Differential property</b> (test/malm/diff_test.clj).
+<ul>
+<li><i>Promise:</i> every program the checker accepts compiles under Zig. Its ReleaseSafe binary gives the interpreter's value or the same trap (overflow, division by zero, a cast that doesn't fit). Its ReleaseFast binary gives the same value whenever nothing traps. A rejected program gets a Malm error and never a crash.</li>
+<li><i>Generators</i> draw a swarm policy per case: which forms are on and their weights, which types appear, depth, helper count, and a rate of deliberately ill-typed literals. Literals come from boundary menus. Loops are bounded by construction.</li>
+<li><i>Reach claims:</i> value, each trap kind, rejected, a break out of a loop, a u64 result beyond i64, and <code>rem</code> with mixed signs.</li>
+<li><i>Cost:</i> the gate runs 12 batches of up to 40 programs in about 45 s. The 10× soak (120 batches, about 2,400 programs) passed.</li>
+</ul></li>
+<li><b>Reader properties:</b> print/read round trip; every node's span re-reads to that node; random text never crashes the reader.</li>
+<li><b>Examples:</b> 11 error-message examples (code, line:col, macro provenance) and 2 programs, each checked through the interpreter and the binary.</li>
+</ul>
+<h3>Bugs the tests found</h3>
+<ul>
+<li><b>Emitter:</b> Zig rejects an unused <code>while</code> label. Found on the first run and shrunk to 3 lines. Fixed.</li>
+<li><b>snabb:</b> BigInt throws <code>BigInteger would overflow supported range</code> past 128 bits, while bb's is unbounded. For example, <code>(*' 18446744073709551615N 18446744073709551615N)</code> fails. This is a snabb/bb divergence worth a snabb thread. Malm's interpreter now splits u64 products.</li>
+</ul>
+<h3>Planted bugs (can the property fail?)</h3>
+<table>
+<tr><th>Plant</th><th>Result</th></tr>
+<tr><td>Reader: a tagged node's span starts after the <code>^</code></td><td>caught on trial 1; shrunk to <code>^u8 a</code></td></tr>
+<tr><td>Emitter: a narrowing <code>as</code> wraps instead of trapping</td><td>caught on trial 2; shrunk to a one-line program, <code>(as i8 -32768i16)</code>: interpreter <code>trap cast</code>, native 0</td></tr>
+<tr><td>Emitter: <code>rem</code> lowered to <code>@mod</code></td><td>missed by the first gate's generator (it changes about 0.7% of programs). After aiming the generator (half the policies force a signed type and <code>rem</code>/<code>quot</code>), the plain gate catches it on trial 4, shrunk to <code>(+ (rem -1i8 127i8) 0i8)</code>: interpreter -1, native 126. Before that, the 10× soak had caught it on trial 3.</td></tr>
+</table>
+
+<h2>6. Other findings</h2>
+<ul>
+<li><b>Zig's default panic handler is the compile-time cost.</b> Its stack-trace machinery made a ReleaseSafe build of a 20-line program take 33 s. A two-line custom panic handler, with segfault handler and stack tracing off, brings it to 0.9 s. Malm should always emit this.</li>
+<li><b>Zig turns traps it can see at compile time into compile errors</b> (for example <code>@as(i32, 1) &lt;&lt; 40</code>). A language lowering to Zig must pick one rule. The prototype folds nothing, so every trap happens at run time.</li>
+<li><b>Zig's self-hosted aarch64 backend (<code>-fno-llvm</code>)</b> did not finish a 20-line program within 70 s, so a fast Debug loop through it isn't available yet.</li>
+</ul>
+
+<h2>7. Not proven yet</h2>
+<p>Structs, slices, pointers, optionals and error unions; <code>^:no-alloc</code> and <code>^:linear</code> checks; SIMD; <code>c-import</code>; sandboxed and hygienic macros; incremental builds; a REPL. Each of these lowers to an existing Zig feature, which is why the risk now sits in the type checker rather than in code generation.</p>
+
+<h2>8. Try it</h2>
+<pre>cd /home/engstrand/projects/malm
+bin/malm run examples/tour.malm          # 111076
+bin/malm emit examples/tour.malm         # the Zig it becomes
+./check.sh                               # all gates, about 1 min (finds Zig through ../snabb/zig.scm)
+MALM_ZIG=&lt;path check.sh prints&gt; bin/malm build examples/tour.malm --mode fast &amp;&amp; ./examples/tour
+MALM_ZIG=... snabb bench                 # the measurements, on a quiet machine</pre>
+<p>Nothing is wired into your live setup or Guix.</p>
+
+</main></body></html>
