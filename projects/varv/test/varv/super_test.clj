@@ -438,7 +438,14 @@
                                    {:seq 6 :kind :outbox-acked :thread "T1" :data {:id "o1"}}
                                    {:seq 7 :kind :reply-answered :thread "T1" :data {:id "r1"}}) 7)))
     (is (= :archived (section (conj base {:seq 3 :kind :thread-resolved :thread "T1" :data {}}) 3)))
-    (is (= 2 (model/badge [{:section :stopped :threads [1]} {:section :waiting :threads [2]} {:section :working :threads [3 4]}])))))
+    ;; T495: the badge counts what waits on the person, items not threads: each open ask and each follow-up to triage.
+    (is (= 4 (model/badge [{:section :stopped :threads [{:id "T1" :asks [{:id "a1" :stopped true :seq 3} {:id "a2" :seq 4}]}]}
+                           {:section :followups :threads [{:id "T2" :followups [{:id "f1" :severity :low :seq 5} {:id "f2" :severity :high :seq 6}]}]}
+                           {:section :working :threads [{:id "T3"} {:id "T4"}]}])))
+    (is (= ["a1" "a2" "f2" "f1"]
+           (map :id (model/needs-you [{:section :waiting :threads [{:id "T1" :asks [{:id "a2" :seq 4} {:id "a1" :stopped true :seq 9}]}]}
+                                      {:section :followups :threads [{:id "T2" :followups [{:id "f1" :severity :low :seq 5} {:id "f2" :severity :high :seq 6}]}]}])))
+        "stopped asks first, then asks oldest first, then follow-ups most severe first")))
 
 (deftest the-inbox-outline-heads-each-thread-and-ask-with-its-id
   (let [sections {:badge 1
@@ -1786,13 +1793,13 @@
         "superseded by one that does")
     (is (= [:cancelling :cancelling :working] (shown [[:owner {:id "c1" :command :cancel! :args {:thread "T1" :reason "stop"}}]]))
         "a cancel wins")
-    (is (= [:done :done :done] (shown [[[:worker "W1"] {:id "f1" :command :finish-worker! :args {:state-after :done}}]])))))
+    (is (= [:done :done :done] (shown [[[:worker "W1"] {:id "f1" :command :finish-worker! :args {:state-after :done :followups []}}]])))))
 
 (deftest a-finished-workers-open-asks-are-superseded
   (let [{:keys [state]} (run-commands [[:owner {:id "t1" :command :thread! :args {:title "a"}}]
                                        (start-cmd "a1" "T1") (running "W1")
                                                [[:worker "W1"] {:id "k1" :command :ask! :args {:kind :review :text "ok?" :revision "abc" :evidence-sha "none"}}]
-                                               [[:worker "W1"] {:id "f1" :command :finish-worker! :args {:state-after :failed}}]])]
+                                               [[:worker "W1"] {:id "f1" :command :finish-worker! :args {:state-after :failed :followups []}}]])]
     (is (= :superseded (get-in state [:asks "a1" :state])))
     (is (empty? (filter #(= :open (:state %)) (vals (:asks state)))))))
 

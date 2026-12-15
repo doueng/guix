@@ -240,6 +240,25 @@
       (launch! c w t))
     (merge (:result r) (select-keys (get-in @(:state c) [:workers (:id (:result r))]) [:state :workspace :buffer :conversation :wf-run]))))
 
+(defn- accept*
+  "Accept follow-ups for PRINCIPAL: one Worker takes the items CMD's :ids
+  name, on :thread or else a new thread linked to the one they came from,
+  with a brief built from them (model/accept-plan). Its repo and check come
+  from the source thread's last Worker unless :project or :repo say otherwise.
+  The start records the items accepted in the same commit, so a refused start
+  accepts nothing. Returns the start's result with its :thread."
+  [c principal {:keys [id args] :as cmd}]
+  (let [st @(:state c)
+        {:keys [ids source title brief]} (model/accept-plan st (:ids args) (:brief args))
+        last-w (get-in st [:workers (peek (get-in st [:threads source :history]))])
+        thread (or (:thread args)
+                   (:result (run! c principal {:id (str id "-thread") :command :thread! :args {:title title :parent source}})))
+        start (merge (when-not (or (:project args) (:repo args)) (select-keys last-w [:repo :check]))
+                     {:workflow (or (some-> (:workflow args) keyword) :change)}
+                     (select-keys args [:project :repo :check :model :for])
+                     {:thread thread :brief brief :accepts ids})]
+    (assoc (start-worker* c principal (assoc cmd :command :start-worker! :args start)) :thread thread)))
+
 (defn- reopen!
   "Open resumed Worker WORKER's buffer on its conversation and wf run with
   its new TOKEN, for the command with id ID. A buffer that does not open is an
@@ -349,7 +368,9 @@
       :thread (let [{:keys [id]} args
                     t (some->> (get-in st [:threads id]) (model/thread-view st))
                     of (fn [kind order] (vec (sort-by order (keep #(when (= id (:thread %)) (model/linked st kind (:id %))) (vals (kind st))))))]
-                (when t (assoc (with-final c st true t) :asks (of :asks :seq) :replies (of :replies :seq) :workers (of :workers :generation))))
+                (when t (assoc (with-final c st true t) :asks (of :asks :seq) :replies (of :replies :seq) :workers (of :workers :generation)
+                               :followups (model/followups-view st {:thread id :now ((:now c))}))))
+      :followups (model/followups-view st (assoc args :now ((:now c))))
       :events (store/events db (or (:after args) 0) (:thread args))
       :ask (model/linked st :asks (:id args))
       :reply (model/linked st :replies (:id args))
@@ -360,6 +381,7 @@
       :sections (let [sections (model/sections st ((:now c)))
                       {held :sections fresh :fresh} (when (:shown args) (model/hold (:shown args) sections))]
                   {:sections (sections-with-final c st (or held sections) (:final args)) :badge (model/badge sections) :machine @(:machine c)
+                   :needs-you (model/needs-you sections)
                    :order (model/order sections) :fresh (or fresh 0) :router (model/router-view st)})
       ::unknown)))
 
@@ -474,6 +496,9 @@
   again. Then settle! runs what its end owes and a queued Worker may take its
   slot."
   [c principal {:keys [args] :as cmd}]
+  ;; A Worker's finish without its follow-up list is refused before
+  ;; landing, so it lands nothing.
+  (model/finish-followups! principal args)
   (let [r (if (= :done (keyword (:state-after args)))
             (locking land-lock
               (let [l (land-worker! c principal cmd)]
@@ -516,6 +541,10 @@
                     r (run! c principal (assoc cmd :token-hash (sha256 t)))]
                 {:ok (cond-> (:result r) (not (:repeat? r)) (assoc :token t))})
               :start-worker! {:ok (start-worker* c principal cmd)}
+              :accept-followups!
+              (if (#{:owner :router} principal)
+                {:ok (accept* c principal cmd)}
+                {:error :forbidden :message "only the person or the Router accepts follow-ups"})
               :resume! {:ok (resume* c principal cmd)}
               :steer! {:ok (steer* c principal cmd)}
               :cancel!

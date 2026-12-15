@@ -19,7 +19,9 @@
                  :doc "Report a problem with the harness itself, not the task: a held slot, a tool that misbehaves, a rule that got in the way. It goes to a log the person reviews (super-vents) and does not stop you."}
    'super-close-vent! {:command :close-vent! :args [:id :status] :options #{:by :of :link :note}
                        :doc "Close vent ID (v12) with STATUS: \"addressed\" with :by what resolved it (\"skill property-tests\", a commit), \"wontfix\", \"duplicate\" with :of the other vent's id, or \"open\" to reopen it. :link (a path or URL) and :note are optional."}
-   'super-thread {:command :thread :args [:id] :doc "Thread ID with its asks, replies and Workers."}
+   'super-thread {:command :thread :args [:id] :doc "Thread ID with its asks, replies, Workers and follow-ups."}
+   'super-followups {:command :followups :map #{:thread :state} :defaults {:state :open}
+                     :doc "Follow-ups Workers left, oldest first: by default those that wait on the person (proposed, or deferred and due again); {:thread \"T12\"} for one thread's, {:state :all} or :accepted, :deferred, :dismissed."}
    'super-thread! {:command :thread! :args [:title] :doc "A new thread titled TITLE; returns its handle."}
    'super-start! {:command :start-worker! :args [:thread :brief] :options #{:for :workflow :project :repo :check :bench :repro :replaces :model}
                   :doc "Start a Worker on THREAD with BRIEF. Options: :workflow :project :repo
@@ -47,7 +49,15 @@
           'super-resume! {:command :pause-ended! :args [:subject] :fixed {:how :now}
                           :doc "Resume now THREAD's Worker that a usage limit paused, which otherwise resumes after the reset. THREAD may be the Worker's id."}
           'super-note! {:command :note! :args [:thread :text] :doc "Set THREAD's summary line."}
-          'super-milestone! {:command :milestone! :args [:thread :text] :doc "Mark progress on THREAD worth the person's notice: it shows in the summary line but does not make the thread unread."}}))
+          'super-milestone! {:command :milestone! :args [:thread :text] :doc "Mark progress on THREAD worth the person's notice: it shows in the summary line but does not make the thread unread."}
+          'super-accept! {:command :accept-followups! :args [:ids] :options #{:for :thread :brief :project :workflow :repo :check :model}
+                          :doc "Accept follow-ups IDS (\"f12\" or a vector) as the person asked: one Worker takes them all, on a new thread linked to the first one's (or :thread, an existing one), its brief built from the items, with :brief, the person's words, first. Repo and check come from that thread's last Worker unless :project or :repo name others. Returns {:thread :id :state}."}
+          'super-defer! {:command :triage-followups! :args [:ids] :options #{:until :after :for} :fixed {:to :deferred}
+                         :doc "Defer follow-ups IDS until a date (:until \"2026-12-20\") or until thread :after's Worker finishes (:after \"T12\"); then they wait on the person again."}
+          'super-dismiss! {:command :triage-followups! :args [:ids :reason] :options #{:for} :fixed {:to :dismissed}
+                           :doc "Dismiss follow-ups IDS, saying REASON, which is kept so the item is not suggested again."}
+          'super-file-followup! {:command :file-followup! :map #{:thread :title :why :brief :severity :evidence}
+                                 :doc "File a follow-up on :thread ({:thread :title :why :brief :severity :evidence}), as when the person pastes leftovers no open item covers."}}))
 
 (def worker
   "A Worker's verbs. It acts on its own thread and itself, which its token names."
@@ -57,13 +67,17 @@
           'super-answered! {:command :answered! :args [:reply] :doc "Record that reply ID has been acted on."}
           'super-note! {:command :note! :args [:text] :doc "Set the thread's summary line."}
           'super-milestone! {:command :milestone! :args [:text] :doc "Mark progress worth the person's notice: it shows in the summary line but does not make the thread unread."}
-          'super-done! {:command :finish-worker! :options #{:onto} :fixed {:state-after :done}
-                        :doc "End this Worker as done. The controller first rebases its revision onto the
+          'super-followup! {:command :file-followup! :map #{:title :why :brief :severity :evidence}
+                            :doc "File a follow-up the person triages: work you leave that a Worker could take ({:title \"one line\" :why \"why it matters\" :brief \"what to do\" :severity :low|:medium|:high :evidence \"/abs\"}). Returns its id."}
+          'super-done! {:command :finish-worker! :options #{:onto :followups} :fixed {:state-after :done}
+                        :doc "End this Worker as done. :followups is required: a vector of follow-ups
+  ({:title :why :brief :severity}, as super-followup! takes) for what is left,
+  or [] when nothing is. The controller first rebases its revision onto the
   tip of the line; :onto commit-id names the tip when the line has two.
   When the rebase leaves conflicts it returns {:conflicts :todo} instead and
   the Worker keeps running: resolve them, then call it again."}
-          'super-failed! {:command :finish-worker! :args [:reason] :fixed {:state-after :failed}
-                          :doc "End this Worker as failed, saying REASON."}}))
+          'super-failed! {:command :finish-worker! :args [:reason] :options #{:followups} :fixed {:state-after :failed}
+                          :doc "End this Worker as failed, saying REASON; :followups as for super-done! is required."}}))
 
 (defn- refuse [sym message]
   (throw (ex-info (str "varv super: " sym " " message) {:error :invalid})))

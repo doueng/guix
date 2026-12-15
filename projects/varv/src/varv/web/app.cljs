@@ -547,7 +547,7 @@
 (def glyphs {"on-you" "●" "working" "◐" "stuck" "✖" "done" "✓" "archived" "▪" "quiet" "·"})
 
 ;; As varv.super.model/badge: a stuck thread (Needs attention) is not on you (web_test).
-(def needs-you #{"stopped" "waiting"})
+(def needs-you #{"stopped" "waiting" "followups"})
 
 (defn age-text [iso]
   (when iso

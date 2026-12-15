@@ -5,6 +5,9 @@
   :invariants ["visitsWithinCap"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
  {:file "workflow.qnt" :main "change" :states 30207
   :invariants ["visitsWithinCap"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
+ {:file "followups.qnt" :main "lifecycle" :states 52447
+  :invariants ["noneLost" "shownUntilTriaged" "deferHasWayBack" "acceptTraced" "refusedChangesNothing"]
+  :properties ["onlyPersonTriages" "filedStays" "everyItemTriaged"]}
  {:file "effects.qnt" :main "finish" :states 16
   :invariants ["changedOnce" "recordedWasPerformed" "inOrder"]
   :properties ["recordsGrow"]}

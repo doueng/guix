@@ -157,6 +157,17 @@ A Worker whose session ended keeps its state, holds no slot and shows why under 
 
 A Claude Code usage limit (`You've hit your 5-hour limit · resets 3:20pm (Europe/London)`, the weekly and Opus limits, `usage limit reached`) ends the session's turn instead of failing it: `varv.limits/classify` reads the window and the reset, with the zone the text names, a date or weekday for a weekly limit, else the used-up window of Claude Code's `rate_limit_event`. The transcript says `[varv] Paused at the 5-hour limit until 15:20`, and agent.json carries the limit. A 429, 529 or overloaded API is not a limit: the session retries the turn after 15 s, 1 min and 4 min. Every pass the controller reads agent.json and commits `:limit-hit!`, so the Router or the working Worker is paused (`:session-paused`, with its `:resume-at` in the log, which a restart keeps). While paused, nothing but a cancel goes to its mailbox: the person's messages to the Router, replies, steering and job exits stay pending, in order. The Inbox line reads `paused until 15:20, 5-hour limit`, and the Inbox header and the phone say so for the Router. A minute after the reset, or 15 minutes after the limit when no reset parsed, a timer ends the pause (`:pause-ended!` `:timer`) and the session gets the held mail with a `[Resumed]` message that asks it to continue its interrupted turn. The Router goes first, each Worker waits 45 s more than the one paused before it, with up to 30 s jitter, and the timers end at most one pause per 45 s. `u` in the Inbox (`varv inbox resume T`) or `varv inbox resume router` resumes at once; `varv inbox unpause T|router` lifts the pause without the `[Resumed]` message. A limit hit again after resuming pauses again. `super.qnt`'s `pause` model checks the hold, the order, cancels and the resume.
 
+### Follow-up lifecycle (T495)
+
+```
+filed (super-followup!, or :followups on super-done!/super-failed!) ─> proposed
+proposed ─accept (a)─> accepted   (one start-worker! :accepts; names the thread and Worker that took it)
+proposed ─defer (d)──> deferred ─(its date comes, or the thread it waits for has a Worker finish)─> due, back in Needs you
+proposed ─dismiss (x, with a reason)─> dismissed
+```
+
+A follow-up is work a Worker leaves that another Worker could take: `{:title :why :brief :severity :evidence}`, stored per thread as `followup-filed` and `followup-triaged` events. A Worker's finish must name its follow-ups in `:followups`, `[]` when there are none, and the controller refuses it before landing otherwise, so nothing hides in a last message's prose. Only the person, or the Router acting for one of their messages (`:for`), triages one; finishing, archiving and compaction never touch them. Needs you is every open ask and every follow-up that is proposed or due; the badge counts them, and a thread with one shows under Follow-ups, ahead of Archived. Accepting starts one Worker, by default on a new thread whose `:parent` is the follow-ups' thread, its brief built from the items. `verify/quint/followups.qnt` checks that none is lost, and `test/varv/followups_mbt_test.clj` replays its traces on the model.
+
 ### Three dimensions, one derived section
 
 Execution state, attention state and read state are independent facts. The section is derived from them and never stored.

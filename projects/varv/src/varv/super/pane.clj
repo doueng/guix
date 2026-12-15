@@ -85,6 +85,17 @@
                       ["*** Answer"]
                       [(if (str/blank? answer) "" (indent "    " answer))]))))
 
+(defn- org-followup
+  "The org subtree of follow-up F that waits on the person: its title, then
+  why, and its brief and evidence folded under Details."
+  [{:keys [id title severity why brief evidence due by imported]}]
+  (str/join "\n"
+            (concat [(str "** " id " " title "  [follow-up · " (name severity) (when due " · due again") (when imported " · imported") "]")
+                     (str "   Why: " (first-line why) "  (from " by ")  a accept  d defer  x dismiss")
+                     "*** Details"
+                     (indent "    " brief)]
+                    (when evidence [(str "    " (if (str/starts-with? evidence "/") (str "[[file:" evidence "][" evidence "]]") evidence))]))))
+
 (defn- org-final
   "The org subtree of the last message W wrote, TEXT whole or else its
   PREVIEW. Indented, so no line of it reads as a heading."
@@ -98,15 +109,15 @@
   [{:keys [sections]}]
   (str/join "\n"
             (for [{:keys [section threads]} sections
-                  {:keys [id title line came-back updated-at execution asks draft model final final-from final-preview]} threads]
+                  {:keys [id title line came-back updated-at execution asks followups draft model final final-from final-preview]} threads]
               (str/join "\n"
                         (concat [(str "* " (str/upper-case (name section)) " " id " " title
                                       (if came-back " (came back)" "")
                                       (if model (str " [" model "]") "")
                                       (let [tail (str/join " · " (remove str/blank? [(when-not (contains? #{nil :none} execution) (name execution)) (age updated-at)]))]
                                         (when-not (str/blank? tail) (str "  " tail))))]
-                                (if (seq asks)
-                                  (map #(org-ask % draft) asks)
+                                (if (or (seq asks) (seq followups))
+                                  (concat (map #(org-ask % draft) asks) (map org-followup followups))
                                   (when-let [l (some-> line first-line not-empty)] [(str "  " l)]))
                                 (when-let [n (not-empty (:note draft))] [(str "  note: " n)])
                                 (when (and final-from (or final final-preview)) [(org-final final-from final final-preview)]))))))
@@ -114,7 +125,7 @@
 (defn header
   "The Inbox's first line: what needs you, a paused Router, the processes on older code, then the keys."
   [{:keys [badge router]} stale]
-  (format "varv inbox · %d need you%s%s   1-9 pick  . recommended  i answer/note  s/C-n send  S send all  TAB fold  RET open  A approve  r/m read  M all read  U unread  D dismiss  a archive  x cancel  R router  J jjui (q closes)  gJ close jjui  gr reload  g? help" badge
+  (format "varv inbox · %d need you%s%s   1-9 pick  . recommended  i answer/note  s/C-n send  S send all  TAB fold  RET open  A approve  r/m read  M all read  U unread  D dismiss  a archive  x cancel  on a follow-up: a accept  d defer  x dismiss  R router  J jjui (q closes)  gJ close jjui  gr reload  g? help" badge
           (if-let [l (:line router)] (str " · " l) "")
           (if (seq stale) (str " · old code: " (str/join ", " stale)) "")))
 
@@ -213,6 +224,29 @@
   (let [{:keys [asks]} (thread id)]
     (when-let [a (last (sort-by :seq (filter #(and (= :open (:state %)) (= :review (:kind %)) (or (nil? ask) (= ask (:id %)))) asks)))]
       (call! {:command :approve! :args {:thread id :ask (:id a) :revision (:revision a) :evidence-sha (:evidence-sha a)}}))))
+
+(defn accept!
+  "Accept follow-ups IDS: one Worker takes them, on a new thread linked to
+  theirs. Returns {:thread :id :state}."
+  [ids]
+  (call! {:command :accept-followups! :args {:ids (vec ids)}}))
+
+(defn defer!
+  "Defer follow-ups IDS until WHEN: a date (2026-12-20), tomorrow, next week,
+  or a thread (T12) whose Worker must finish first."
+  [ids when]
+  (let [w (str/trim (str when))
+        today (java.time.LocalDate/now)
+        args (cond (re-matches #"(?i)t\d+" w) {:after (str/upper-case w)}
+                   (= "tomorrow" w) {:until (str (.plusDays today 1))}
+                   (= "next week" w) {:until (str (.plusDays today 7))}
+                   :else {:until w})]
+    (call! {:command :triage-followups! :args (merge {:ids (vec ids) :to :deferred} args)})))
+
+(defn dismiss!
+  "Dismiss follow-ups IDS, saying REASON."
+  [ids reason]
+  (call! {:command :triage-followups! :args {:ids (vec ids) :to :dismissed :reason reason}}))
 
 (defn note!
   "Save LINE as the note of thread ID's draft."

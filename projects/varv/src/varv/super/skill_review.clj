@@ -201,7 +201,7 @@ Steps:
 3. Raise one ask per proposal, not stopped except the last:
    (super-ask! {:kind :question :text \"Skill <name>: <one line>\" :options [{:id \"accept\" :label \"Accept\"} {:id \"defer\" :label \"Defer\"} {:id \"dismiss\" :label \"Dismiss\"}] :recommended \"accept\" :evidence \"<evidence dir>/proposal-<n>.md\" :details \"Evidence: vents v3, v9; sessions super-W685 ...\\nEffect: ...\\nRetire when: ...\"})
    The controller refuses an ask without those three lines or options, and any past the %dth.
-4. Land only what the person accepts: apply it, run the check, commit, then close the vents it addresses with (super-close-vent! \"v3\" \"addressed\" :by \"skill <name>\" :link \"<commit>\"). Leave deferred ones' vents open. Close a vent as wontfix or duplicate only when the person's reply says so. Then `wf attest` and (super-done!). If nothing was accepted, (super-done!) with no change.")
+4. Land only what the person accepts: apply it, run the check, commit, then close the vents it addresses with (super-close-vent! \"v3\" \"addressed\" :by \"skill <name>\" :link \"<commit>\"). Leave deferred ones' vents open. Close a vent as wontfix or duplicate only when the person's reply says so. Then `wf attest` and (super-done! {:followups [...]}), with a follow-up for each change the person deferred (its :brief the change, its :why the vents), or []. If nothing was accepted, finish the same way with no change.")
 
 (defn- vent-line [conversation-of {:keys [id at from thread text]}]
   (let [conv (some-> from conversation-of)]

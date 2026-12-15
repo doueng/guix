@@ -26,9 +26,7 @@
   ;; (Needs attention) that the badge, Tern and Emacs do not.
   (let [src (slurp app-cljs)
         page (set (re-seq #"[a-z-]+" (second (re-find #"\(def needs-you #\{([^}]*)\}\)" src))))
-        badge (set (for [s @(requiring-resolve 'varv.super.model/section-order)
-                         :when (= 1 ((requiring-resolve 'varv.super.model/badge) [{:section s :threads [:t]}]))]
-                     (name s)))]
+        badge (set (map name @(requiring-resolve 'varv.super.model/needs-you-sections)))]
     (is (seq badge))
     (is (= badge page))))
 
