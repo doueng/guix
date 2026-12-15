@@ -33,7 +33,8 @@
 (defn outcome
   "What running bin with args gave: {:value text}, {:trap kind} or {:other ...}."
   [bin & args]
-  (let [{:keys [exit out err]} (apply sh/sh bin args)]
+  ;; timeout: a hang is an outcome too (T500: rem MIN -1 spun forever)
+  (let [{:keys [exit out err]} (apply sh/sh "timeout" "10" bin args)]
     (cond (zero? exit) {:value (str/trim out)}
           (= 70 exit) (if-let [k (some (fn [[msg k]] (when (str/includes? err msg) k)) trap-kinds)]
                         {:trap k} {:other err :exit exit})

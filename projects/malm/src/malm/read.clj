@@ -85,6 +85,7 @@
         \^ (let [[tag j] (read-form s (inc i))
                  _ (when-not (= :sym (:k tag)) (fail :E106 "^ wants a type name" (:span tag)))
                  [n k] (read-form s j)]
+             (when (:tag n) (fail :E106 (str "two type tags, ^" (:v tag) " and ^" (:tag n) ": give one") [i (second (:span n))]))
              [(assoc n :tag (:v tag) :span [i (second (:span n))]) k])
         (if (delims c)
           (fail :E107 (str "unsupported syntax " c " in this prototype") [i (inc i)])

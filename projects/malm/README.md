@@ -20,6 +20,8 @@ measurements and the recommendation.
     ./examples/tour
     bin/malm emit examples/tour.malm           # the Zig it lowers to
     ./check.sh                                 # every gate (~1 min)
+    MALM_PROPS=full PROPS_SCALE=20 snabb test  # the soak (MALM_ZIG set; ~15 min)
+    MALM_PROP_SEED=<seed> snabb test           # replay a failure
 
 Without Zig on PATH, check.sh gets Zig 0.17.1 from ../snabb/zig.scm through
 guix shell. For build, set MALM_ZIG to the path that check.sh prints.
@@ -33,7 +35,10 @@ quot rem, bit-and bit-or bit-xor, < <= > >= = not=, and or not, (as T x)
 recur and break may only stand in tail position. There is no dot-chain sugar
 (a.b.c is error E101). A literal with no suffix takes the type the checker
 expects there, and must fit it. Malm folds no constants, so every trap
-happens at run time.
+happens at run time. rem is exact: (rem MIN -1) is 0, while (quot MIN -1)
+traps. A program needs a main that takes no arguments (E304). A type tag ^T
+stands only on a defn name, a parameter or a let or loop binding name (E218
+elsewhere); to convert, use (as T x).
 
 ## Layout
 

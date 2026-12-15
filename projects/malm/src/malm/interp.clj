@@ -44,6 +44,7 @@
     "-%" (wrap t (-' a b))
     "*%" (mul-wrap t a b)
     "quot" (if (zero? b) (trap :div-zero) (in-range t (quot a b)))
+    ;; exact, so (rem MIN -1) is 0 and fits; emit's mrem keeps Zig to that (T500)
     "rem" (if (zero? b) (trap :div-zero) (rem a b))
     ;; bitwise on the two's complement pattern, read back in t
     "bit-and" (wrap t (bit-and (mod a (modulus t)) (mod b (modulus t))))
@@ -53,7 +54,8 @@
 (declare ev)
 
 (def ^:dynamic *observe*
-  "nil, or a function the tests give to see each arithmetic step: (f op type a b)."
+  "nil, or a function the tests give to see each arithmetic step, (f op type
+  a b), and each cast, (f \"as\"|\"trunc\" to-type value from-type)."
   nil)
 
 (defn recur-signal? [x] (and (map? x) (contains? x ::recur)))
@@ -77,8 +79,12 @@
                 (catch clojure.lang.ExceptionInfo x
                   (if (= (:label e) (::break (ex-data x))) (::v (ex-data x)) (throw x))))
     :break (throw (ex-info "break" {::break (:label e) ::v (ev fns env (:v e))}))
-    :as (let [v (ev fns env (:e e))] (if (c/fits? (:ty e) v) v (trap :cast)))
-    :trunc (wrap (:ty e) (ev fns env (:e e)))
+    :as (let [v (ev fns env (:e e))]
+          (when *observe* (*observe* "as" (:ty e) v (:ty (:e e))))
+          (if (c/fits? (:ty e) v) v (trap :cast)))
+    :trunc (let [v (ev fns env (:e e))]
+             (when *observe* (*observe* "trunc" (:ty e) v (:ty (:e e))))
+             (wrap (:ty e) v))
     :call (let [f (fns (:fn e))
                 args (mapv #(ev fns env %) (:args e))]
             (ev fns (zipmap (map first (:params f)) args) (:body f)))

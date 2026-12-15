@@ -28,10 +28,17 @@
             (vector? d) (assoc base :k :vec :items (mapv #(data->node % span from) d))
             (boolean? d) (assoc base :k :bool :v d)
             (integer? d) (assoc base :k :int :v d)
-            (keyword? d) (assoc base :k :kw :v (name d))
-            (symbol? d) (if-let [{:keys [v ty]} (r/parse-int (str d))]
-                          (assoc base :k :int :v v :ty ty)
-                          (assoc base :k :sym :v (str d)))
+            ;; symbols and keywords a macro builds pass the reader's checks
+            ;; (E101 dots, E102 bad keywords, E103 numbers), so a macro can
+            ;; produce nothing the reader would refuse (T500)
+            (or (keyword? d) (symbol? d))
+            (let [tok (if (keyword? d) (str ":" (subs (str d) 1)) (str d))]
+              (when-not (and (seq tok) (= (count tok) (r/token-end tok 0)))
+                (r/fail :E108 (str "macro returned " (pr-str d) ", which Malm cannot read back") span))
+              (merge (try (r/atom-node tok span)
+                          (catch clojure.lang.ExceptionInfo x
+                            (throw (ex-info (ex-message x) (assoc (ex-data x) :from from)))))
+                     base))
             :else (r/fail :E108 (str "macro returned " (pr-str d) ", which Malm cannot express") span))
         t (some-> (meta d) :tag str)]
     (cond-> n t (assoc :tag t))))
@@ -48,7 +55,10 @@
       (r/fail :E109 "defmacro wants a name and an argument vector" (:span n)))
     {:name (:v nm)
      :span (:span n)
-     :f (eval (list* 'fn (node->data args) (map node->data body)))}))
+     ;; a body the host cannot compile is the macro's error, at its span (T500)
+     :f (try (eval (list* 'fn (node->data args) (map node->data body)))
+             (catch Exception e
+               (r/fail :E109 (str "defmacro " (:v nm) " does not compile: " (ex-message e)) (:span n))))}))
 
 (defn expand
   "n with every macro call expanded, outermost first."

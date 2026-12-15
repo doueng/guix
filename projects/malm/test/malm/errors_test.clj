@@ -15,15 +15,51 @@
    ["(defn ^u8 main [] (trunc i8 1u16))" "error E203: expected u8, found i8"]
    ["(defn ^u16 main [] (trunc u16 1u8))" "error E215"]
    ["(defmacro twice [x] (list '+ x x))\n(defn ^u8 main []\n  (twice 300))" "3:3: error E201: 300 does not fit u8 (in the expansion of macro twice defined at x.malm:1:1)"]
-   ["(defn ^i32 f [] 1)\n(defn ^i32 f [] 2)" "2:1: error E303"]])
+   ["(defn ^i32 f [] 1)\n(defn ^i32 f [] 2)" "2:1: error E303"]
+   ;; T500 review
+   ["(defn ^i32 f [] 1)" "1:1: error E304: no main"]
+   ["" "1:1: error E304: no main"]
+   ["(defn ^i32 main [^i32 x] x)" "1:17: error E304: main takes no arguments"]
+   ["(defmacro m [x] (undefined-fn x))\n(defn ^i32 main [] (m 1i32))" "1:1: error E109: defmacro m does not compile"]
+   ["(defmacro m [1] 1)\n(defn ^i32 main [] 1i32)" "1:1: error E109"]
+   ["(defmacro m [] (symbol (apply str (map char [97 46 98]))))\n(defn ^i32 main [] (let [a 1i32] (m)))" "2:34: error E101: dot inside symbol a.b"]
+   ["(defmacro m [] (list 'block (keyword (apply str (map char [97 58 98]))) 1))\n(defn ^i32 main [] (m))" "2:20: error E102: bad keyword :a:b"]
+   ["(defn ^i32 main [] (+ ^u8 1i32 2i32))" "1:23: error E218"]
+   ["(defn ^i32 main [] (let [x 1i32] (as u8 ^i32 x)))" "error E218"]
+   ["(defn ^i32 main [] (loop ^i32 [i 0i32] i))" "error E218"]
+   ["(defn ^i32 main [] (let [x ^i32 1] x))" "error E218"]
+   ["(defn ^i32 main [] (let [^u8 ^i32 x 1] x))" "1:26: error E106: two type tags"]
+   ["(defn ^i32 f [^i32 a ^i32 a] a)\n(defn ^i32 main [] (f 1 2))" "1:22: error E219: parameter a named twice"]
+   ["(defn ^i32 main [] (let [x (block :b (if true (break :b 1) 2))] x))" "1:60: error E202"]
+   ["(defn ^i32 main [] (let [x (block :b (if true (break :b 1) 2i64))] x))" "error E203: expected i32, found i64"]])
+
+(def accepted
+  "Programs the T500 fixes must keep accepting: tags where they belong, and
+  blocks whose type comes from a later break or the fallthrough."
+  ["(defn ^i32 main [] (let [^i32 x 1 y 2i32] (+ x y)))"
+   "(defn ^i32 main [] (loop [^i32 i 0 ^u8 n 1] (if (< i 3) (recur (+ i 1) n) i)))"
+   "(defn ^i32 f [^i32 a ^i32 b] (- a b))\n(defn ^i32 main [] (f 1 2))"
+   "(defn ^i32 main [] (let [x (block :b (if true (break :b 1) 2i32))] x))"
+   "(defn ^i32 main [] (let [x (block :b (if false 2i32 (break :b 1)))] x))"
+   "(defn ^i32 main [] (let [x (block :b (if true (break :b 1) (break :b 2i32)))] x))"
+   "(defmacro m [] (list '+ '1i32 (symbol (apply str (map char [120])))))\n(defn ^i32 main [] (let [x 2i32] (m)))"])
+
+(defn outcome [src]
+  (try (m/checked src) "accepted"
+       (catch clojure.lang.ExceptionInfo x
+         (if (:malm/error (ex-data x)) (m/explain "x.malm" src x) (str "crash: " (ex-message x))))
+       (catch Exception x (str "crash: " x))))
 
 (defn -main []
-  (let [bad (for [[src want] cases
-                  :let [got (try (m/checked src) "accepted"
-                                 (catch clojure.lang.ExceptionInfo x
-                                   (if (:malm/error (ex-data x)) (m/explain "x.malm" src x) (str "crash: " (ex-message x)))))]
-                  :when (not (str/includes? got want))]
-              (str "  " (pr-str src) "\n    want " want "\n    got  " got))]
+  (let [bad (concat
+             (for [[src want] cases
+                   :let [got (outcome src)]
+                   :when (not (str/includes? got want))]
+               (str "  " (pr-str src) "\n    want " want "\n    got  " got))
+             (for [src accepted
+                   :let [got (outcome src)]
+                   :when (not= got "accepted")]
+               (str "  " (pr-str src) "\n    want accepted\n    got  " got)))]
     (if (seq bad)
       (do (println "FAIL error messages:") (run! println bad) false)
-      (do (println (str "ok   error messages: " (count cases) " cases")) true))))
+      (do (println (str "ok   error messages: " (count cases) " rejected, " (count accepted) " accepted")) true))))

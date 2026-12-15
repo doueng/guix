@@ -118,11 +118,13 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ul>
 <li><i>Promise:</i> every program the checker accepts compiles under Zig. Its ReleaseSafe binary gives the interpreter's value or the same trap (overflow, division by zero, a cast that doesn't fit). Its ReleaseFast binary gives the same value whenever nothing traps. A rejected program gets a Malm error and never a crash.</li>
 <li><i>Generators</i> draw a swarm policy per case: which forms are on and their weights, which types appear, depth, helper count, and a rate of deliberately ill-typed literals. Literals come from boundary menus. Loops are bounded by construction.</li>
-<li><i>Reach claims:</i> value, each trap kind, rejected, a break out of a loop, a u64 result beyond i64, and <code>rem</code> with mixed signs.</li>
-<li><i>Cost:</i> the gate runs 12 batches of up to 40 programs in about 45 s. The 10× soak (120 batches, about 2,400 programs) passed.</li>
+<li><i>Reach claims:</i> value, each trap kind, rejected, a break out of a loop, a u64 result beyond i64, and <code>rem</code> with mixed signs. Since the T500 review, also every arithmetic boundary: <code>rem</code> and <code>quot</code> of MIN by -1, <code>*</code> of MIN by -1, MAX + 1, MIN - 1, bit operations on MIN and MAX, and casts from MIN and from MAX.</li>
+<li><i>Boundary aim (T500):</i> literals draw MIN, MAX, -1, 0 or 1 two times in seven. A per-case <code>:edge</code> weight (0, 2, 4 or 8) adds arithmetic on boundary pairs, mostly each operator's own breaking pair (op-edges in test/malm/gen.clj). Casts often take MIN or MAX of the source, preferring a value the target cannot hold. With the edge weight at 0, some policies keep exploring the plain menu. In 30 simulated gate runs, every new claim fired every time and the <code>:cast</code> trap fired in 29.</li>
+<li><i>Seed corpus</i> (test/malm/corpus.clj): 16 programs from the bugs found, checked in safe and fast mode before any random batch. Native runs now have a 10 s timeout, so a hang is reported as a failure and does not stall the run.</li>
+<li><i>Cost:</i> the gate runs 12 batches of up to 40 programs in about 45 s. The 10× soak (120 batches, about 2,400 programs) passed, and again after the T500 fixes: 120 batches in 98 s, with all 16 reach claims fired.</li>
 </ul></li>
 <li><b>Reader properties:</b> print/read round trip; every node's span re-reads to that node; random text never crashes the reader.</li>
-<li><b>Examples:</b> 11 error-message examples (code, line:col, macro provenance) and 2 programs, each checked through the interpreter and the binary.</li>
+<li><b>Examples:</b> 26 error-message examples (code, line:col, macro provenance), 7 programs that must stay accepted, 9 bad command lines that must give the usage message (test/malm/cli_test.clj), and 2 programs, each checked through the interpreter and the binary.</li>
 </ul>
 <h3>Bugs the tests found</h3>
 <ul>
@@ -135,7 +137,25 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>Reader: a tagged node's span starts after the <code>^</code></td><td>caught on trial 1; shrunk to <code>^u8 a</code></td></tr>
 <tr><td>Emitter: a narrowing <code>as</code> wraps instead of trapping</td><td>caught on trial 2; shrunk to a one-line program, <code>(as i8 -32768i16)</code>: interpreter <code>trap cast</code>, native 0</td></tr>
 <tr><td>Emitter: <code>rem</code> lowered to <code>@mod</code></td><td>missed by the first gate's generator (it changes about 0.7% of programs). After aiming the generator (half the policies force a signed type and <code>rem</code>/<code>quot</code>), the plain gate catches it on trial 4, shrunk to <code>(+ (rem -1i8 127i8) 0i8)</code>: interpreter -1, native 126. Before that, the 10× soak had caught it on trial 3.</td></tr>
+<tr><td>Emitter: <code>rem</code> back to plain <code>@rem</code> (the T500 bug)</td><td>with the corpus off, the property alone fails on trial 4, shrunk to <code>(+% -128i8 (loop … (rem -128i8 -1i8) …))</code>: interpreter -128, native 0 (ReleaseSafe). The corpus catches it before any random batch.</td></tr>
 </table>
+
+<h2>5b. External review (T500): findings and fixes</h2>
+<p>Another agent reviewed the prototype. Each finding was first reproduced through <code>bin/malm</code>. The repro script and its before and after output are in the T500 workflow's evidence directory, /home/engstrand/.local/state/varv/workflows/20261215-165103-945-bug-fix/evidence (repro.sh, repro-before.txt, repro-assert-after.txt).</p>
+<table>
+<tr><th>Finding</th><th>Cause</th><th>Fix and test</th></tr>
+<tr><td><b>Critical:</b> <code>(rem MIN -1)</code> printed garbage in i8 and hung in i32 (ReleaseSafe and ReleaseFast); the interpreter said 0</td><td>The emitter lowered <code>rem</code> to Zig's <code>@rem</code>. srem(MIN, -1) is undefined in LLVM, and Zig's safety check covers only a zero divisor. A one-line swap to a guarded helper turned the hang into 0.</td><td>Malm's <code>rem</code> is exact, so <code>(rem MIN -1)</code> is 0 and fits. No trap is due, unlike <code>quot</code>, whose result does not fit. The emitter calls a prelude <code>mrem</code> that returns 0 when a signed divisor is -1 and uses <code>@rem</code> otherwise. Tests: the corpus (every signed width, through literals, parameters, let and loop) and the <code>:rem-min-neg1</code> claim.</td></tr>
+<tr><td>Audit of the other operators</td><td><code>+ - *</code>: both sides trap on overflow. <code>+% -% *%</code>: both wrap. <code>quot</code> MIN -1: both trap in ReleaseSafe; it is undefined in ReleaseFast, which the property compares only on programs that do not trap. Bit operations: total. <code>as</code>: both trap when the value does not fit. <code>trunc</code>: bit casts, total. Malm has no shifts, negation or abs yet.</td><td>A reach claim for each boundary (section 5). Adding shifts, negation or abs must bring claims for a shift by the width or more, <code>(- MIN)</code> and <code>(abs MIN)</code>.</td></tr>
+<tr><td>A missing <code>main</code>, or <code>main</code> with parameters, passed <code>check</code>, then crashed <code>run</code> and emitted invalid Zig</td><td>check-program never looked for main</td><td>E304. errors_test</td></tr>
+<tr><td>A defmacro whose body does not compile leaked a raw host exception</td><td>The macro body's <code>eval</code> ran outside any try</td><td>E109 at the defmacro, with the host's message. errors_test</td></tr>
+<tr><td>Macro-built <code>a.b</code> and <code>:a:b</code> got past the reader's rules</td><td>data-&gt;node built symbol and keyword nodes directly</td><td>Each symbol and keyword a macro returns goes through the reader's atom check: E101, E102 and E103, with macro provenance. A token the reader could not read back gets E108. errors_test</td></tr>
+<tr><td><code>^T</code> on an expression was silently ignored, and a second tag silently replaced the first</td><td>The reader tags any form, and the checker reads tags only on names</td><td>A tag is now allowed only on a defn name, a parameter or a let or loop binding name; anywhere else it is E218, which suggests <code>(as T x)</code>. A double tag is E106 in the reader. I chose rejection over a checked ascription: <code>as</code> already converts, and <code>(let [^T x e] x)</code> already ascribes.</td></tr>
+<tr><td>Duplicate parameter names were accepted, and the last one won</td><td>The signature check did not compare names</td><td>E219. errors_test</td></tr>
+<tr><td><code>(block :b (if true (break :b 1) 2i32))</code> failed E202</td><td>The block's type came from whichever break the checker saw first</td><td>A block now unifies all its breaks and its fallthrough. With no expected type, an untyped literal broken out before the type is known is deferred, and the body is checked again against the type the other paths give. Tests: errors_test (accepted and rejected cases) and the corpus.</td></tr>
+<tr><td>The <code>:used</code> set in the checker was dead</td><td>The emitter counts uses itself</td><td>Removed</td></tr>
+<tr><td><code>malm build f.malm --mode</code> threw a host exception</td><td><code>(apply hash-map more)</code> on an odd argument count</td><td>The options are parsed explicitly; anything else gets the usage message and exit 2. cli_test</td></tr>
+</table>
+<p>Why the soak missed the critical bug: two independent menu draws pair MIN with -1 about once in 300 operations, and no claim asked for the pair. The generator now draws such pairs on purpose, and the planted <code>@rem</code> is caught on trial 4 (section 5).</p>
 
 <h2>6. Other findings</h2>
 <ul>
@@ -152,6 +172,8 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 bin/malm run examples/tour.malm          # 111076
 bin/malm emit examples/tour.malm         # the Zig it becomes
 ./check.sh                               # all gates, about 1 min (finds Zig through ../snabb/zig.scm)
+MALM_ZIG=... MALM_PROPS=full PROPS_SCALE=20 snabb test   # the soak: 240 batches, about 15 min
+MALM_ZIG=... MALM_PROP_SEED=&lt;seed&gt; snabb test           # replay a failing seed
 MALM_ZIG=&lt;path check.sh prints&gt; bin/malm build examples/tour.malm --mode fast &amp;&amp; ./examples/tour
 MALM_ZIG=... snabb bench                 # the measurements, on a quiet machine</pre>
 <p>Nothing is wired into your live setup or Guix.</p>

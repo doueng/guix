@@ -11,23 +11,39 @@
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [malm.check :as c]
             [malm.core :as m]
             [malm.emit :as e]
+            [malm.corpus :as corpus]
             [malm.gen :as g]
             [malm.props :as props]
             [malm.zig :as z]))
+
+(defn observe
+  "Reach claims at the arithmetic boundaries where Malm's meaning and Zig's
+  lowering can part (T500): each marks the precondition, never the bug."
+  [f t a b]
+  (if (#{"as" "trunc"} f)
+    (let [[lo hi] (c/int-range b)]
+      (props/reached! :cast-from-min (and (c/signed? b) (= a lo)))
+      (props/reached! :cast-from-max (= a hi)))
+    (let [[lo hi] (c/int-range t)
+          s? (c/signed? t)
+          pair? (fn [x y] (or (and (= a x) (= b y)) (and (= a y) (= b x))))]
+      (props/reached! :rem-mixed-signs (and (= "rem" f) (not (zero? b)) (not (zero? (rem a b))) (not= (neg? a) (neg? b))))
+      (props/reached! :rem-min-neg1 (and (= "rem" f) s? (= a lo) (= b -1)))
+      (props/reached! :quot-min-neg1 (and (= "quot" f) s? (= a lo) (= b -1)))
+      (props/reached! :mul-min-neg1 (and (#{"*" "*%"} f) s? (pair? lo -1)))
+      (props/reached! :add-max-1 (and (#{"+" "+%"} f) (pair? hi 1)))
+      (props/reached! :sub-min-1 (and (#{"-" "-%"} f) (= a lo) (= b 1)))
+      (props/reached! :bit-op-extremes (and (#{"bit-and" "bit-or" "bit-xor"} f) (#{lo hi} a) (#{lo hi} b))))))
 
 (defn classify
   "{:rejected code}, {:checked typed :expect outcome}, or {:crash msg}."
   [text]
   (try
     (let [t (m/checked text)]
-      {:checked t :expect (let [r (binding [malm.interp/*observe*
-                                            (fn [f _ a b]
-                                              (props/reached! :rem-mixed-signs
-                                                              (and (= "rem" f) (not (zero? b))
-                                                                   (not (zero? (rem a b))) (not= (neg? a) (neg? b)))))]
-                                    (malm.interp/run t))]
+      {:checked t :expect (let [r (binding [malm.interp/*observe* observe] (malm.interp/run t))]
                             (if (:trap r) r {:value (str (:value r))}))})
     (catch clojure.lang.ExceptionInfo x
       (if-let [code (:malm/error (ex-data x))] {:rejected code} {:crash (ex-message x)}))
@@ -92,7 +108,21 @@
 
 (defn explain [texts] (run-batch texts))
 
+(def reach
+  #{:value :overflow :div-zero :cast :rejected :break-out-of-loop :beyond-i64 :rem-mixed-signs
+    :rem-min-neg1 :quot-min-neg1 :mul-min-neg1 :add-max-1 :sub-min-1 :bit-op-extremes
+    :cast-from-min :cast-from-max})
+
+(defn corpus-ok?
+  "The seed corpus (test/malm/corpus.clj), the bugs found so far, agrees
+  first and on every run."
+  []
+  (if-let [why (run-batch corpus/programs)]
+    (do (println "FAIL seed corpus:" (pr-str why)) false)
+    (do (println (str "ok   seed corpus: " (count corpus/programs) " programs, safe and fast")) true)))
+
 (defn -main []
-  (props/check "compiled programs agree with the interpreter" 12 prop-agree
-               :explain explain
-               :reach #{:value :overflow :div-zero :cast :rejected :break-out-of-loop :beyond-i64 :rem-mixed-signs}))
+  (and (corpus-ok?)
+       (props/check "compiled programs agree with the interpreter" 12 prop-agree
+                    :explain explain
+                    :reach reach)))

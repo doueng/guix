@@ -147,23 +147,41 @@
       (= op "block")
       (let [lbl (first args)]
         (when-not (= :kw (:k lbl)) (fail :E213 "block wants a :label" n))
+        ;; The block's type unifies every break value and the fallthrough.
+        ;; With no expected type, an untyped literal broken out before the
+        ;; type is known is deferred (break, below); once a typed break or
+        ;; the fallthrough gives the type, the body is checked again
+        ;; against it (T500: order-sensitive E202).
         (let [z (zig-ident ctx (:v lbl))
-              ty (atom expected)
-              hit (atom false)
-              env2 (assoc-in env [:tail :blocks (:v lbl)] {:z z :ty ty :hit hit})
-              b (body ctx env2 n (rest args) expected)
-              t (join n (cond-> [b] @hit (conj {:ty @ty})))]
-          {:op :block :label z :body b :ty t}))
+              pass (fn [exp]
+                     (let [st {:z z :ty (atom exp) :hit (atom false) :deferred (atom [])}
+                           env2 (assoc-in env [:tail :blocks (:v lbl)] st)
+                           r (try {:b (body ctx env2 n (rest args) exp)}
+                                  (catch clojure.lang.ExceptionInfo x
+                                    (if (and (nil? exp) (= :E202 (:malm/error (ex-data x)))) {:error x} (throw x))))]
+                       (assoc r :ty @(:ty st) :hit @(:hit st) :deferred @(:deferred st))))
+              r1 (pass expected)
+              known (or (:ty r1) (when-not (:error r1) (let [t (:ty (:b r1))] (when (not= :never t) t))))
+              {:keys [b ty hit]}
+              (cond (not (or (:error r1) (seq (:deferred r1)))) r1
+                    (nil? known) (if (:error r1) (throw (:error r1))
+                                     (fail :E202 "an integer here needs a type: add a suffix such as 1i32" (first (:deferred r1))))
+                    :else (try (pass known)
+                               (catch clojure.lang.ExceptionInfo x (throw (or (:error r1) x)))))]
+          {:op :block :label z :body b :ty (join n (cond-> [b] hit (conj {:ty ty})))}))
 
       (= op "break")
       (let [_ (arity n 2)
             lbl (first args)
             blk (when (= :kw (:k lbl)) (get-in env [:tail :blocks (:v lbl)]))]
         (when-not blk (fail :E214 (str "break outside the tail of block " (r/print-node lbl)) n))
-        (let [v (nontail ctx env (second args) @(:ty blk))]
-          (when-not @(:ty blk) (reset! (:ty blk) (:ty v)))
-          (reset! (:hit blk) true)
-          {:op :break :label (:z blk) :v v :ty :never}))
+        (if (and (nil? @(:ty blk)) (untyped-lit? (second args)))
+          (do (swap! (:deferred blk) conj (second args))
+              {:op :break :label (:z blk) :v nil :ty :never})
+          (let [v (nontail ctx env (second args) @(:ty blk))]
+            (when-not @(:ty blk) (reset! (:ty blk) (:ty v)))
+            (reset! (:hit blk) true)
+            {:op :break :label (:z blk) :v v :ty :never})))
 
       (#{"as" "trunc"} op)
       (do (arity n 2)
@@ -208,7 +226,6 @@
     :bool (expect n {:op :lit :v (:v n) :ty :bool} expected)
     :sym (let [l (get-in env [:locals (:v n)])]
            (when-not l (fail :E302 (str "unknown name " (:v n)) n))
-           (swap! (:used ctx) conj (:z l))
            (expect n {:op :local :z (:z l) :ty (:ty l)} expected))
     :list (infer-list ctx env n expected)
     (fail :E216 (str "a " (name (:k n)) " is not an expression") n)))
@@ -221,18 +238,48 @@
     (when (empty? body) (fail :E208 "empty body" n))
     (doseq [p (:items params)]
       (when-not (and (= :sym (:k p)) (:tag p)) (fail :E204 "parameters want ^Type name" p)))
+    (doseq [[_ ps] (group-by :v (:items params)) :when (> (count ps) 1)]
+      (fail :E219 (str "parameter " (:v (first ps)) " named twice") (second ps)))
     {:name (:v nm) :z (str "m_" (zig-ident ctx (:v nm)))
      :ret (parse-type (:tag nm) nm)
      :params (mapv #(parse-type (:tag %) %) (:items params))
      :node n}))
 
+(defn check-tags
+  "A type tag stands only on a defn's name and parameters and on let and
+  loop binding names; anywhere else it would be silently ignored (T500), so
+  it is E218. ok? says whether n is at such a place."
+  [n ok?]
+  (when (and (:tag n) (not ok?))
+    (fail :E218 (str "a type tag belongs on a defn name, parameter or binding name, not here: write (as " (:tag n) " x) to convert") n))
+  (let [binds? (and (= :list (:k n)) (#{"let" "loop"} (:v (first (:items n)))))]
+    (doseq [[i c] (map-indexed vector (:items n))]
+      (if (and binds? (= i 1) (= :vec (:k c)))
+        (do (check-tags (dissoc c :items) false)
+            (doseq [[j x] (map-indexed vector (:items c))] (check-tags x (even? j))))
+        (check-tags c false)))))
+
+(defn check-main
+  "The program needs main, and main takes no arguments: E304."
+  [forms sigs]
+  (let [m (first (filter #(= "main" (:name %)) sigs))]
+    (cond (nil? m) (fail :E304 "no main: define (defn ^T main [] ...)" (or (last forms) {:span [0 0]}))
+          (seq (:params m)) (fail :E304 "main takes no arguments" (nth (:items (:node m)) 2)))))
+
 (defn check-program
   "Typed functions of the expanded top-level forms, in source order."
   [forms]
-  (let [ctx {:counter (atom 0) :used (atom #{})}
+  (let [ctx {:counter (atom 0)}
         sigs (mapv #(signature ctx %) forms)
         _ (doseq [[nm ss] (group-by :name sigs)]
             (when (> (count ss) 1) (fail :E303 (str "defined twice: " nm) (:node (second ss)))))
+        _ (check-main forms sigs)
+        _ (doseq [{:keys [node]} sigs
+                  :let [[_ nm pv & body] (:items node)]]
+            (check-tags (dissoc node :items) false)
+            (check-tags (dissoc pv :items) false)
+            (doseq [p (:items pv)] (check-tags p true))
+            (doseq [b body] (check-tags b false)))
         fns (into {} (map (juxt :name identity) sigs))
         typed (mapv (fn [{:keys [node params ret] :as sig}]
                       (let [[_ _ pv & forms] (:items node)
@@ -244,4 +291,4 @@
                         {:name (:name sig) :z (:z sig) :ret ret
                          :params (mapv (fn [[z t]] [z t]) ps) :body b}))
                     sigs)]
-    {:fns typed :used @(:used ctx)}))
+    {:fns typed}))

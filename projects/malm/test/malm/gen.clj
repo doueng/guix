@@ -24,11 +24,55 @@
   (let [[lo hi] (c/int-range t)]
     (vec (distinct (filter #(c/fits? t %) [0 1 2 -1 -2 3 -7 7 10 -100 lo (inc' lo) hi (dec' hi) (quot hi 2) (inc' (quot hi 2)) 255 256 65535 65536 2147483647 2147483648])))))
 
+(defn extremes
+  "The values where a type's arithmetic changes behaviour: MIN, MAX, -1, 0, 1."
+  [t]
+  (let [[lo hi] (c/int-range t)] (vec (distinct (filter #(c/fits? t %) [lo hi -1 0 1])))))
+
 (defn lit-value [t]
-  (gen/frequency [[4 (gen/elements (menu t))]
+  (gen/frequency [[2 (gen/elements (extremes t))]
+                  [4 (gen/elements (menu t))]
                   [1 (gen/fmap #(i/wrap t %) gen/large-integer)]]))
 
 (defn suffixed [v t] (symbol (str v (name t))))
+
+(defn edge-pairs
+  "Operand pairs at the boundaries of t, so (rem MIN -1), (quot MIN -1),
+  (* MIN -1), (+ MAX 1) and friends are drawn on purpose, not by luck: two
+  independent menu draws pair MIN with -1 about once in 300 (T500)."
+  [t]
+  (let [[lo hi] (c/int-range t)]
+    (vec (distinct (filter (fn [[a b]] (and (c/fits? t a) (c/fits? t b)))
+                           [[lo -1] [lo 1] [lo 2] [lo lo] [lo hi] [hi lo] [hi 1] [hi -1] [hi 2] [hi hi]
+                            [-1 lo] [-1 -1] [0 hi] [0 lo] [1 hi] [-1 hi]])))))
+
+(defn op-edges
+  "The boundary pair where op itself breaks in t: MIN by -1 for division and
+  multiplication, MAX + 1, MIN - 1, and the extremes for bit operations."
+  [op t]
+  (let [[lo hi] (c/int-range t)
+        s? (c/signed? t)]
+    (case op
+      ;; MIN by 3 and MAX by -2 leave remainders of mixed sign (:rem-mixed-signs)
+      ("quot" "rem") (if s? [[lo -1] [lo -1] [lo 3] [hi -2]] [[hi 1] [0 hi] [hi 2]])
+      ("*" "*%") (if s? [[lo -1] [-1 lo]] [[hi 2] [hi hi]])
+      ("+" "+%") [[hi 1] [1 hi]]
+      ("-" "-%") [[lo 1]]
+      [[lo hi] [hi hi] [lo lo]])))
+
+(defn edge-arith
+  "(op a b) with a boundary pair of t as typed literals, or with a bound
+  through let so the value reaches the operation through a variable. Three
+  in four pairs are op's own edge (op-edges), the rest any boundary pair."
+  [p t]
+  (gen/let [op (gen/elements (:arith p))
+            [a b] (gen/frequency [[3 (gen/elements (op-edges op t))] [1 (gen/elements (edge-pairs t))]])
+            via-let gen/boolean
+            s (gen/elements pool)]
+    (if via-let
+      (list 'let [(with-meta s {:tag (symbol (name t))}) (suffixed a t)] (list (symbol op) s (suffixed b t)))
+      (list (symbol op) (suffixed a t) (suffixed b t)))))
+
 
 (defn gen-lit
   "A literal of type t; unsuffixed only where the checker knows the type.
@@ -58,10 +102,12 @@
   so arithmetic is dense even where the depth budget has run out."
   [p env t known?]
   (if (and (contains? (:on p) :arith) (not= t :bool))
-    (gen/frequency [[3 (plain-leaf p env t known?)]
-                    [(get (:weights p) :arith 1)
-                     (gen/let [op (gen/elements (:arith p)) a (plain-leaf p env t known?) b (plain-leaf p env t true)]
-                       (list (symbol op) a b))]])
+    (gen/frequency
+     (cond-> [[3 (plain-leaf p env t known?)]
+              [(get (:weights p) :arith 1)
+               (gen/let [op (gen/elements (:arith p)) a (plain-leaf p env t known?) b (plain-leaf p env t true)]
+                 (list (symbol op) a b))]]
+             (pos? (:edge p)) (conj [(:edge p) (edge-arith p t)])))
     (plain-leaf p env t known?)))
 
 (defn tail-jumps
@@ -92,7 +138,14 @@
       (on :if)
       (conj (w :if (gen/let [cnd (gbool p (dissoc env :tail) (dec d)) a (same env) b (same env)] (list 'if cnd a b))))
       (and (on :cast) (not= t :bool))
-      (conj (w :cast (gen/let [from (gen/elements (:types p)) op (gen/elements ['as 'trunc]) e (sub from false)]
+      (conj (w :cast (gen/let [from (gen/elements (:types p)) op (gen/elements ['as 'trunc])
+                             ;; with the edge policy, often MIN or MAX of the source
+                             ;; type: the values a narrowing or sign change breaks
+                               e (if (pos? (:edge p))
+                                   (let [misfits (vec (remove #(c/fits? t %) (extremes from)))]
+                                     (gen/frequency (cond-> [[2 (sub from false)] [1 (gen/fmap #(suffixed % from) (gen/elements (extremes from)))]]
+                                                      (seq misfits) (conj [2 (gen/fmap #(suffixed % from) (gen/elements misfits))]))))
+                                   (sub from false))]
                       (if (and (= op 'trunc) (<= (c/int-bits t) (c/int-bits from))) (list 'trunc (symbol (name t)) e) (list 'as (symbol (name t)) e)))))
       (on :let)
       (conj (w :let (gen/let [s (gen/elements pool) ty (gen/elements (conj (:types p) :bool)) tag? gen/boolean
@@ -159,10 +212,13 @@
             depth (gen/frequency [[2 (gen/choose 1 2)] [3 (gen/choose 3 4)] [1 (gen/return 6)]])
             weights (gen/fmap #(zipmap forms %) (gen/vector (gen/choose 1 6) (count forms)))
             nfns (gen/choose 0 3)
-            bad (gen/frequency [[3 (gen/return 0)] [1 (gen/elements [5 30 150])]])]
+            bad (gen/frequency [[3 (gen/return 0)] [1 (gen/elements [5 30 150])]])
+            ;; weight of boundary pairs in arithmetic leaves; 0 in some policies
+            ;; so the plain menu keeps being explored too
+            edge (gen/elements [0 2 4 8])]
     {:on (if aim (conj on :arith) on) :weights weights
      :types (if aim (vec (distinct (conj types signed))) types)
-     :arith (if aim (vec (distinct (into arith ["rem" "quot"]))) arith) :depth depth :nfns nfns :bad bad :st (atom 0)}))
+     :arith (if aim (vec (distinct (into arith ["rem" "quot"]))) arith) :depth depth :nfns nfns :bad bad :edge edge :st (atom 0)}))
 
 (defn gen-fn [p fns nm max-params]
   (gen/let [params (gen/vector (gen/tuple (gen/elements pool) (gen/elements (conj (:types p) :bool))) 0 max-params)

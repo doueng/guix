@@ -65,7 +65,7 @@
             (case (:f e)
               "not" (str "!" a)
               "quot" (str "@divTrunc(" a ", " b ")")
-              "rem" (str "@rem(" a ", " b ")")
+              "rem" (str "mrem(" a ", " b ")")
               (str "(" a " " (zig-op (:f e)) " " b ")")))
     :as (str "@as(" (zty (:ty e)) ", @intCast(" (expr (:e e)) "))")
     :trunc (let [s (:ty (:e e)) d (:ty e)]
@@ -120,6 +120,15 @@ fn trap(msg: []const u8, _: ?usize) noreturn {
     _ = std.os.linux.write(2, msg.ptr, msg.len);
     _ = std.os.linux.write(2, \"\\n\".ptr, 1);
     std.os.linux.exit_group(70);
+}
+/// Malm's rem is total apart from a zero divisor: a signed divisor of -1
+/// gives 0. Zig's @rem(MIN, -1) is LLVM srem's undefined case, which
+/// ReleaseSafe does not check (T500: it printed garbage or hung).
+fn mrem(a: anytype, b: @TypeOf(a)) @TypeOf(a) {
+    if (comptime @typeInfo(@TypeOf(a)).int.signedness == .signed) {
+        if (b == -1) return 0;
+    }
+    return @rem(a, b);
 }
 fn out(v: anytype) void {
     var buf: [32]u8 = undefined;

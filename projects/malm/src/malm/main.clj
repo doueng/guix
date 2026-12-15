@@ -15,6 +15,14 @@
   (println "usage: malm check|emit|run FILE | malm build FILE [-o OUT] [--mode safe|fast|small]")
   2)
 
+(defn options
+  "build's flags as a map, or nil when they are not -o OUT and --mode M pairs."
+  [args]
+  (when (even? (count args))
+    (let [pairs (partition 2 args)]
+      (when (and (every? #{"-o" "--mode"} (map first pairs)) (apply distinct? "" (map first pairs)))
+        (into {} (map vec pairs))))))
+
 (defn build [file s opts]
   (let [out (get opts "-o" (str/replace file #"\.malm$" ""))
         mode (modes (get opts "--mode" "safe"))
@@ -28,7 +36,8 @@
             (if (zero? exit) (do (println out) 0) (do (binding [*out* *err*] (print err)) 1)))))))
 
 (defn -main [& [cmd file & more]]
-  (if-not (and file (#{"check" "emit" "run" "build"} cmd))
+  (if-not (and file (#{"check" "emit" "run" "build"} cmd)
+               (if (= cmd "build") (options more) (empty? more)))
     (usage)
     (let [s (slurp file)]
       (try
@@ -38,7 +47,7 @@
           "run" (let [r (m/interpret s)]
                   (if (contains? r :value) (do (println (str (:value r))) 0)
                       (do (binding [*out* *err*] (println (str "malm trap: " (name (:trap r))))) 70)))
-          "build" (build file s (apply hash-map more)))
+          "build" (build file s (options more)))
         (catch clojure.lang.ExceptionInfo x
           (if (:malm/error (ex-data x))
             (do (binding [*out* *err*] (println (m/explain file s x))) 1)
