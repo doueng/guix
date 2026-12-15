@@ -41,6 +41,14 @@
     (run! #(println "  " %) missing))
   (System/exit 1))
 
+;; Home's links point into the main checkout; stowing from a Worker's jj
+;; workspace, where .jj/repo is a file, conflicts with every one of them (T492).
+(when (and (not= "--check" (first *command-line-args*))
+           (fs/regular-file? (fs/path repo ".." ".jj" "repo")))
+  (binding [*out* *err*]
+    (println "stow-home: this is a jj workspace, not the main checkout; run it from ~/guix."))
+  (System/exit 2))
+
 (when (= "--check" (first *command-line-args*))
   (println "stow-home:" (count packages) "packages present")
   (System/exit 0))

@@ -431,7 +431,21 @@
     (step "survive" #(when-not (survivors/report! running (survivors/await-problems running))
                        (die "the switch took down work in progress (above)")))))
 
+(defn secondary-workspace?
+  "Whether DIR is a jj workspace other than the repo's own checkout: there
+  .jj/repo is a file naming the shared store, not the store itself."
+  [dir]
+  (fs/regular-file? (fs/path dir ".jj" "repo")))
+
 (when (= *file* (System/getProperty "babashka.file"))
+  ;; A switch from a Worker's workspace (T492) built and activated that
+  ;; workspace's config, then stow refused the links ~/guix owns, leaving
+  ;; Home half switched.  Land the change and switch from the main checkout.
+  (when (secondary-workspace? repo)
+    (binding [*out* *err*]
+      (println (str "switch: " repo " is a jj workspace (a varv Worker's?), not the main checkout."))
+      (println "switch: land its change, then run make switch in the main checkout (~/guix)."))
+    (System/exit 2))
   ;; Marked open first, so a run killed before its end is recorded as
   ;; incomplete (no duration) by the next run or obs trace, not lost.
   (span/open! span-name {:trace trace :id root-id})
