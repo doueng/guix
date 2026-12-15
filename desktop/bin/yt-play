@@ -367,7 +367,7 @@ mp.register_event('shutdown', function() run({yt_play, '_closed'}) end)
 
 (defn from-chrome! [{:keys [dry-run] :as opts}]
   (if-not (devtools/held? (devtools-dir))
-    (notify! "Chrome's DevTools pipe is closed: restart Chrome through chrome-unified.")
+    (notify! "Chrome has no DevTools pipe: Chrome refuses one on its default profile (T494).")
     (let [probes (for [t (youtube-tabs)] (merge t (eval-in! (:targetId t) probe-js)))
           tab (pick-tab probes (chrome-title))
           watch? (some-> tab :url parse-url)

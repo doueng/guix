@@ -1,8 +1,10 @@
 #!/usr/bin/env snabb
 ;; ext-reload: build an unpacked Chrome extension of yours, activate or reload it in the running
 ;; Flatpak Chrome and reload the tabs its content scripts match. The extensions are the lines of
-;; desktop/build/chrome/extensions.edn. No DevTools port and no clicks: chrome-unified starts Chrome with
-;; its DevTools pipe on FIFOs (desktop/lib/chrome_devtools.clj) and runs autoload, which loads them all.
+;; desktop/build/chrome/extensions.edn. Your own Chrome keeps them loaded in its profile (ext-reload load,
+;; one click each). A Chrome chrome-unified starts on its own --user-data-dir with CHROME_DEVTOOLS_DIR gets
+;; its DevTools pipe on FIFOs (desktop/lib/chrome_devtools.clj) and autoload, which loads them all with no
+;; click; Chrome refuses the pipe on its default profile (T494).
 ;;
 ;;   ext-reload NAME [--no-build] [--tabs all|active|none]   build, reload, reload tabs
 ;;   ext-reload load NAME...                                  load now from this repo, retire old copies
@@ -164,15 +166,15 @@
       (die "The hub is not running. Start it with: herd start ext-reload"))))
 
 (def setup-hint
-  (str "Chrome loads the helper when chrome-unified starts it: quit Chrome and start it again from the launcher.\n"
-       "Without chrome-unified: chrome://extensions, Developer mode on, Load unpacked, then pick\n  " reloader-dir))
+  (str "Your own Chrome (its default profile) gets no DevTools pipe, so load the helper once:\n"
+       "chrome://extensions, Developer mode on, Load unpacked, then pick\n  " reloader-dir))
 
 (defn explain [{:keys [error name stale]} nm]
   (case error
     "helper-not-connected" (die (str "Chrome's ext-reload helper is not connected (is Chrome running?).\n" setup-hint))
     "not-installed" (die (str "Chrome has not loaded " (pr-str name) " from this repo"
                               (when (seq stale) (str " (it has " (count stale) " copy from elsewhere)"))
-                              ". Load it with: ext-reload load " nm " (chrome-unified loads it into each Chrome it starts)"))
+                              ". Load it with: ext-reload load " nm " (once; Chrome keeps it in your profile)"))
     "did-not-load" (die "Chrome would not load the rebuilt extension; chrome://extensions shows its error.")
     "nothing-closed" (die "Chrome has no closed tab to reopen.")
     "no-tab" (die "Chrome has no window with a tab.")

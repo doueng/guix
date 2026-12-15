@@ -11,10 +11,15 @@
 ;; stale portal so the new Chrome gets its documents; else run without the
 ;; portal, which a hand-off to the running Chrome never needs.
 ;;
-;; A new Chrome gets its DevTools pipe on FIFOs (desktop/lib/chrome_devtools.clj),
-;; and ext-reload autoload then loads the extensions in
-;; desktop/build/chrome/extensions.edn into it: branded Chrome ignores
-;; --load-extension, and an extension loaded over the pipe lasts one session (T471).
+;; A new Chrome on its own --user-data-dir with CHROME_DEVTOOLS_DIR set gets its
+;; DevTools pipe on FIFOs (desktop/lib/chrome_devtools.clj), and ext-reload
+;; autoload then loads the extensions in desktop/build/chrome/extensions.edn
+;; into it: branded Chrome ignores --load-extension, and an extension loaded
+;; over the pipe lasts one session (T471). Your own Chrome, on the default
+;; data dir, gets no pipe: Chrome refuses one there ("DevTools remote debugging
+;; requires a non-default data directory"), yet the flag alone still marks every
+;; page as automated (navigator.webdriver), and Cloudflare's Turnstile then
+;; loops on its checkbox (T494).
 
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
@@ -42,7 +47,8 @@
   (println "  chrome-unified --help             - Show this help")
   (println "  chrome-unified [other-flags]      - Launch with custom flags")
   (println)
-  (println "A new Chrome gets the extensions in desktop/build/chrome/extensions.edn (ext-reload autoload).")
+  (println "A new Chrome on its own --user-data-dir with CHROME_DEVTOOLS_DIR set gets the extensions in")
+  (println "desktop/build/chrome/extensions.edn (ext-reload autoload); Chrome refuses the pipe on its default profile.")
   (println "CHROME_UNIFIED_ARGS adds space-separated Chrome flags, such as a test's --user-data-dir."))
 
 (defn portal-plan
@@ -99,12 +105,13 @@
       plan)))
 
 (defn pipe-dir
-  "Where a new Chrome gets its DevTools FIFOs: CHROME_DEVTOOLS_DIR, else the default
-  dir for your own profile, and none for a test's Chrome (an --user-data-dir in EXTRA),
-  which must neither take your FIFOs nor get your extensions."
-  [extra]
-  (or (System/getenv "CHROME_DEVTOOLS_DIR")
-      (when-not (some #(str/starts-with? % "--user-data-dir") extra) (devtools/dir))))
+  "Where a new Chrome gets its DevTools FIFOs: CHROME_DEVTOOLS_DIR, for a Chrome on its
+  own --user-data-dir (in FLAGS). None for the default data dir, where Chrome refuses the
+  pipe but still marks pages as automated (T494), and none without CHROME_DEVTOOLS_DIR,
+  so a test's Chrome never takes your FIFOs."
+  [flags]
+  (when (some #(str/starts-with? % "--user-data-dir") flags)
+    (System/getenv "CHROME_DEVTOOLS_DIR")))
 
 (defn notify! [message]
   (p/sh "notify-send" "-a" "Chrome" "Chrome did not start" message))
@@ -116,7 +123,7 @@
           extra (some-> (System/getenv "CHROME_UNIFIED_ARGS") str/trim not-empty (str/split #"\s+"))
           ;; Unless a Chrome already holds the pipe's FIFOs, this may start a new one: give it the pipe.
           ;; A hand-off to a running Chrome gets them too and exits, which leaves no trace.
-          pipe (when-let [d (pipe-dir extra)] (when-not (devtools/held? d) (devtools/prepare! d) d))
+          pipe (when-let [d (pipe-dir (concat extra args))] (when-not (devtools/held? d) (devtools/prepare! d) d))
           argv (cond-> (command args {:plan plan
                                       :hwdec? (not= "1" (System/getenv "CHROME_NO_HWDEC"))
                                       :devtools? (some? pipe)

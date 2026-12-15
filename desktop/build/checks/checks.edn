@@ -207,13 +207,15 @@
    :checks ["make lint" "snabb desktop/build/jobhunt/test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages ntn) ntn)'" "desktop/bin/jobhunt scan --dry-run"]}
   ;; ext-reload, and chrome-unified loading every extension in extensions.edn over Chrome's
-  ;; DevTools pipe (T471): units on a stand-in Chrome, then a headless and a windowed one.
+  ;; DevTools pipe (T471): units on a stand-in Chrome, then a headless and a windowed one, and
+  ;; your default-profile Chrome must not look automated (navigator.webdriver; Turnstile, T494).
   {:name "ext-reload"
    :paths ["desktop/bin/{ext-reload,chrome-unified}" "desktop/lib/chrome_devtools.clj" "desktop/build/chrome/extensions.edn"
            "desktop/build/chrome/ext-reload/**" "modules/engstrand/features/chrome-extensions.scm"]
    :checks ["make lint" "node desktop/build/chrome/ext-reload/test.mjs" "snabb desktop/build/chrome/ext-reload/autoload-e2e.bb --unit"]
    :slow ["snabb desktop/build/chrome/ext-reload/autoload-e2e.bb"
-          "desktop/bin/test-display --name autoload -- snabb desktop/build/chrome/ext-reload/autoload-e2e.bb --headful"]}
+          "desktop/bin/test-display --name autoload -- snabb desktop/build/chrome/ext-reload/autoload-e2e.bb --headful"
+          "desktop/bin/test-display --name webdriver --no-unshare -- snabb desktop/build/chrome/ext-reload/webdriver-e2e.bb"]}
   {:name "vimium-cljs"
    :paths ["desktop/build/chrome/vimium-cljs/**"]
    :lint ["cd desktop/build/chrome/vimium-cljs && snabb test"]}

@@ -65,12 +65,14 @@
 ;; another id, as a caller that timed out would leave.
 (load-file (str root "/desktop/bin/chrome-unified"))
 (let [on (command [] {:plan :ok :devtools? true}) off (command [] {:plan :ok})]
-  (check "a Chrome with the pipe gets --remote-debugging-pipe and --enable-unsafe-extension-debugging"
+  (check "a Chrome with the pipe gets --remote-debugging-pipe, --enable-unsafe-extension-debugging and AutomationControlled off"
          (every? (set on) devtools/flags) (pr-str on))
   (check "a Chrome without it gets neither" (not-any? (set off) devtools/flags) (pr-str off)))
 (when-not (System/getenv "CHROME_DEVTOOLS_DIR")
-  (check "a test's Chrome (its own --user-data-dir) gets no pipe" (nil? (pipe-dir ["--user-data-dir=/tmp/x"])))
-  (check "your Chrome gets the default pipe dir" (= (devtools/dir) (pipe-dir ["--no-first-run"]))))
+  (check "a test's Chrome (its own --user-data-dir) gets no pipe without CHROME_DEVTOOLS_DIR" (nil? (pipe-dir ["--user-data-dir=/tmp/x"]))))
+;; Your Chrome, on the default data dir, gets no pipe: Chrome refuses it there and
+;; the flag alone sets navigator.webdriver, which loops Turnstile (T494).
+(check "your Chrome (the default data dir) gets no pipe" (nil? (pipe-dir ["--no-first-run"])))
 (let [d (str (fs/create-temp-dir {:prefix "autoload-unit-"}))
       _ (devtools/prepare! d)
       fake (p/process (devtools/wrap ["bash" "-c" stand-in] d))]
@@ -155,6 +157,12 @@
     (doseq [[nm _] registry
             :let [id (manifest-id (str tmp "/ext/" nm)) x (get xs id)]]
       (check (str nm " is loaded and enabled, id " id) (and x (:enabled x)) (pr-str xs))))
+  ;; The pipe must not mark pages as automated: Turnstile loops on navigator.webdriver (T494).
+  (let [t (get-in (call "Target.createTarget" {:url "about:blank" :background true}) [:result :targetId])
+        s (get-in (call "Target.attachToTarget" {:targetId t :flatten true}) [:result :sessionId])
+        r (call "Runtime.evaluate" {:expression "navigator.webdriver" :returnByValue true} :session s)]
+    (call "Target.closeTarget" {:targetId t})
+    (check "a page in it has navigator.webdriver false" (false? (get-in r [:result :result :value])) (pr-str r)))
   (let [r (launch (str bin "/chrome-unified"))]
     (check "a second chrome-unified hands off" (zero? (:exit r)) (:err r))
     (check "the pipe still answers after the hand-off" (some? (call "Browser.getVersion" {} :timeout-ms 5000))))

@@ -1,4 +1,6 @@
-;; Chrome's DevTools pipe on two FIFOs (T471). chrome-unified starts Chrome with
+;; Chrome's DevTools pipe on two FIFOs (T471). Chrome only honours it on a
+;; non-default --user-data-dir (Chrome 136+), so chrome-unified gives it only to
+;; such a Chrome when CHROME_DEVTOOLS_DIR is set (T494). chrome-unified starts it with
 ;; --remote-debugging-pipe and its fds 3 and 4 on DIR/in and DIR/out, opened
 ;; read-write so Chrome itself holds both ends: it never reads EOF, so it does
 ;; not quit when a caller goes, and any later process can open the FIFOs, send
@@ -12,7 +14,13 @@
             [cheshire.core :as json]
             [clojure.string :as str]))
 
-(def flags ["--remote-debugging-pipe" "--enable-unsafe-extension-debugging"])
+;; --remote-debugging-pipe alone makes navigator.webdriver true on every page, as
+;; for a browser under automation, and Cloudflare's Turnstile then hands the
+;; checkbox back on each click, forever (T494). AutomationControlled is that
+;; signal, and switching it off keeps the pipe. Chrome shows an "unsupported
+;; command-line flag" bar for it once per start.
+(def flags ["--remote-debugging-pipe" "--enable-unsafe-extension-debugging"
+            "--disable-blink-features=AutomationControlled"])
 
 (defn dir []
   (or (System/getenv "CHROME_DEVTOOLS_DIR")
