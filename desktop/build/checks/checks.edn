@@ -137,11 +137,13 @@
    ;; T492: GravityLinux's speaker daemon, its tuning extractor and our PipeWire bridge.
    ;; The bridge's unit tests, then it end to end in a private PipeWire that cannot reach ALSA.
    :paths ["desktop/build/beatdrop/**" "modules/engstrand/packages/beatdrop.scm"
-           "modules/engstrand/packages/beatdrop-crates.scm" "modules/engstrand/asahi/patches/macaudio/**"]
+           "modules/engstrand/packages/beatdrop-crates.scm" "modules/engstrand/asahi/patches/macaudio/**"
+           "modules/engstrand/asahi/beatdrop.scm"]
    :checks ["make lint" "cd desktop/build/beatdrop/pw && guix shell -L ../../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
             "snabb desktop/build/beatdrop/test.bb --guix"]
    :slow ["guix build -L modules -e '(@ (engstrand packages beatdrop) beatdropd)' -e '(@ (engstrand packages beatdrop) gravity-beatdrop-extract)'"
-          "guix build -L modules -e '(@ (engstrand asahi kernel) linux-asahi-macaudio)'"]}
+          "guix build -L modules -e '(@ (engstrand asahi kernel) linux-asahi-macaudio)'"
+          "snabb desktop/build/beatdrop/config-test.bb"]}
   {:name "root helper"
    :paths ["desktop/build/root-helper/**" "modules/engstrand/system/asahi.scm" "modules/engstrand/packages/root-helper.scm"]
    ;; src/main.zig's unit tests (the request grammar, protection, log rules), then the binary on a fixture tree.

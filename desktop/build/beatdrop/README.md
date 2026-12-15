@@ -2,8 +2,13 @@
 
 Apple's own speaker tuning and a thermal and excursion safety engine for the
 J313's internal speakers, from [GravityLinux](https://github.com/GravityLinux)
-(T492). Off unless the system's speaker stack is `'beatdrop`; asahi-audio and
-speakersafetyd stay the default.
+(T492). Off unless `%speaker-stack` in `modules/engstrand/asahi/beatdrop.scm`
+is `'beatdrop`; asahi-audio and speakersafetyd stay the default. That one
+line drives both the system and Home: with `'beatdrop`, beatdropd replaces
+speakersafetyd, `linux-asahi-macaudio` (Gravity's macaudio with the 50 ms
+speaker lease, `modules/engstrand/asahi/kernel.scm`) replaces the kernel's,
+the Home service `beatdropd-pw` runs, and a WirePlumber rule hides the raw
+speaker and V/I sense PCMs.
 
 - `beatdropd` (Rust, GravityLinux/beatdropd, packaged in
   `modules/engstrand/packages/beatdrop.scm`) owns the speaker PCM and the
@@ -23,5 +28,6 @@ Tests, none of which make a sound:
     cd pw && zig build test                    # unit tests
     snabb test.bb --guix                       # private PipeWire, no ALSA, mock daemon
     snabb signals.bb DIR                       # test signals for offline renders
+    snabb config-test.bb                       # the tuning fetcher, on a scratch dir (network)
 
 `beatdropd --render IN.f32 OUT.f32 --config AID4.json ...` renders offline.

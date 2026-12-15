@@ -1,4 +1,5 @@
 (define-module (engstrand features desktop)
+  #:use-module (engstrand asahi beatdrop)
   #:use-module (engstrand asahi home-sound)
   #:use-module (engstrand features packages)
   #:use-module (engstrand features shepherd)
@@ -159,14 +160,19 @@ MimeType=text/markdown;text/x-markdown;
    #:system-packages %desktop-system-packages
    #:system-services (list (service bluetooth-service-type
                                     (bluetooth-configuration (auto-enable? #t))))
-   #:home-services (list (service home-dbus-service-type)
-                         (service home-pipewire-service-type
-                                  (home-pipewire-configuration
-                                   (pipewire-debug "W")
-                                   (wireplumber-debug "W")))
-                         %home-mime-service
-                         %home-desktop-entries
-                         %home-user-dirs-service
-                         %clipboard-history-service
-                         %ane-d-service
-                         %chrome-fontconfig-service)))
+   #:home-services (append
+                    (list (service home-dbus-service-type)
+                          (service home-pipewire-service-type
+                                   (home-pipewire-configuration
+                                    (pipewire-debug "W")
+                                    (wireplumber-debug "W")))
+                          %home-mime-service
+                          %home-desktop-entries
+                          %home-user-dirs-service
+                          %clipboard-history-service
+                          %ane-d-service
+                          %chrome-fontconfig-service)
+                    ;; The speaker sink in front of beatdropd (T492).
+                    (if (beatdrop?)
+                        (list (service home-beatdropd-pw-service-type))
+                        '()))))

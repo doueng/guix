@@ -1,4 +1,5 @@
 (define-module (engstrand system asahi)
+  #:use-module (engstrand asahi beatdrop)
   #:use-module (engstrand asahi kernel)
   #:use-module (engstrand asahi services)
   #:use-module ((engstrand asahi sound) #:prefix asahi:)
@@ -250,7 +251,10 @@ chown \"$2\" \"$f\"
     ;; updates/, which depmod ranks first), with the omarchy-m1-video fixes
     ;; (T478).  Back to stock: drop it and make switch, or for one boot
     ;; sudo rmmod apple_avd && sudo insmod the kernel's apple-avd.ko.zst.
-    (kernel-loadable-modules (list linux-asahi-ane linux-asahi-vkms linux-asahi-avd))
+    ;; The beatdrop speaker stack (T492) also swaps in Gravity's macaudio,
+    ;; whose speaker lease beatdropd holds; see (engstrand asahi beatdrop).
+    (kernel-loadable-modules (append (list linux-asahi-ane linux-asahi-vkms linux-asahi-avd)
+                                     (if (beatdrop?) (list linux-asahi-macaudio) '())))
     (kernel-arguments (cons* "net.ifnames=0" (append %vkms-kernel-arguments %default-kernel-arguments)))
     (host-name "asahi-guix")
     (timezone "Europe/London")
@@ -332,14 +336,16 @@ chown \"$2\" \"$f\"
                       (prefer-regexp
                        "^(java|chromium|headless_shell)$")
                       (avoid-regexp
-                       "^(segel|sway|Xwayland|greetd|roder|rex|shepherd|pipewire.*|wireplumber|elogind|dbus-daemon|guix-daemon)$")
+                       "^(segel|sway|Xwayland|greetd|roder|rex|shepherd|pipewire.*|wireplumber|beatdropd.*|elogind|dbus-daemon|guix-daemon)$")
                       (memory-report-interval 60)
                       (send-notification-command %earlyoom-kill-hook)))
             (service btrfs-scrub-service-type
                      (btrfs-scrub-configuration
                       (schedule "0 12 * * *")))
             (service asahi:alsa-service-type)
-            (service speakersafetyd-service-type)
+            (if (beatdrop?)
+                (service beatdropd-service-type)
+                (service speakersafetyd-service-type))
             (service rtkit-service-type)
             (service elogind-service-type)
             (service dbus-root-service-type)

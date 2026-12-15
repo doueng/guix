@@ -5,6 +5,7 @@
 (define-module (engstrand asahi home-sound)
   #:use-module ((gnu packages audio) #:prefix audio:)
   #:use-module ((gnu packages linux) #:prefix linux:)
+  #:use-module (engstrand asahi beatdrop)
   #:use-module (engstrand asahi sound)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu home services xdg)
@@ -209,8 +210,15 @@ e.g. @code{\"2,spa.bluez5*:5\"}."))
   (let ((asahi-audio (home-pipewire-configuration-asahi-audio config))
         (wireplumber (home-pipewire-configuration-wireplumber config)))
     (directory-union "wireplumber-config"
-                     (list (file-append wireplumber "/share/wireplumber")
-                           (file-append asahi-audio "/share/wireplumber")))))
+                     (append
+                      (list (file-append wireplumber "/share/wireplumber")
+                            (file-append asahi-audio "/share/wireplumber"))
+                      ;; Hide the speaker and sense PCMs beatdropd owns (T492).
+                      (if (beatdrop?)
+                          (list (file-union "beatdrop-wireplumber"
+                                            `(("wireplumber.conf.d/99-beatdropd.conf"
+                                               ,%beatdrop-wireplumber-conf))))
+                          '())))))
 
 (define home-pipewire-disable-pulseaudio-auto-start
   (plain-file "client.conf" "autospawn = no"))
