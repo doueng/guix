@@ -19,7 +19,7 @@ CHECKS := $(BB) desktop/build/checks/affected.bb
 OBS := $(BB) desktop/bin/obs
 REV ?= @
 
-.PHONY: help lint perf test verify build switch system home status refresh doctor queue pull gc prebuild builder
+.PHONY: help lint perf test verify build switch system home status refresh doctor queue rex pull gc prebuild builder
 
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
@@ -34,6 +34,7 @@ help:
 	@echo 'perf          the timing budgets make lint leaves out, since a machine loaded by other work misses them: vimium-cljs rank latency; run by hand on a quiet machine'
 	@echo 'test          lint, then the checks.edn checks covering files changed in REV (default @); ONLY=name[,name] picks rules by name prefix, ALL=1 every rule, LIST=1 only lists, NOCACHE=1 ignores stamps'
 	@echo 'verify        test, plus the slow and live checks of the same rules'
+	@echo 'rex           start the Rex client (the brygga windows hub, a window per pane) in this terminal, as the session autostart does; says so and exits if it runs already'
 	@echo 'pull          update the user Guix profile from $(CHANNELS)'
 	@echo 'gc            delete generations older than $(GC_AGE) but the $(GC_KEEP) newest, rewrite the boot menu, then collect garbage; DRY=1 shows what it would delete and builds the menu, without sudo'
 	@echo 'prebuild      push @ to the builder and build system, Home and pull there'
@@ -45,6 +46,12 @@ CHANNELS_CURRENT = pinned=$$(grep -o '(commit "[0-9a-f]*")' "$(CHANNELS)" | sort
 
 lint:
 	$(BB) desktop/build/checks/lint.bb
+
+# The session autostart's command (segel's init.clj runs mux-terminal, which
+# execs this). The env -u keeps make's variables out of a Rex server the hub
+# starts, whose panes would otherwise inherit MAKELEVEL and MAKEFLAGS.
+rex:
+	env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS desktop/bin/brygga
 
 perf:
 	cd desktop/build/chrome/vimium-cljs && $(BB) perf
