@@ -1,0 +1,43 @@
+--- a/macaudio.c	2026-12-15 11:13:17.687845503 +0000
++++ b/macaudio.c	2026-12-15 11:13:17.693845374 +0000
+@@ -39,11 +39,15 @@
+ #include <sound/soc-jack.h>
+ #include <uapi/linux/input-event-codes.h>
+ 
+-#include "../codecs/tas2764.h"
+-#include "../codecs/tas2770.h"
++/* Built out of tree: the codec headers sit next to this file. */
++#include "tas2764.h"
++#include "tas2770.h"
++/* From Gravity's tas2764.h; only the t8132 AOP path uses it. */
++#define TAS2764_TDM_CFG0_CLASSD_SYNC	BIT(6)
+ #include "mca.h"
+ #include "speaker_safety.h"
+-#if IS_REACHABLE(CONFIG_SND_SOC_APPLE_AOP_AUDIO)
++/* t8103 has no AOP speaker DAI, and asahi-7.3.7 no aop_dai.h. */
++#if 0
+ #include "aop_dai.h"
+ #else
+ static inline void apple_aop_dai_bind_safety(struct snd_soc_dai *cpu_dai,
+@@ -572,7 +574,9 @@
+ static void macaudio_reset_all_tas2764(struct macaudio_snd_data *ma,
+ 				       bool cache_mute_dvc)
+ {
+-#if IS_REACHABLE(CONFIG_SND_SOC_TAS2764)
++/* SN012776 (TAS2764) only, never the J313's TAS5770; asahi-7.3.7's
++ * tas2764 lacks tas2764_external_reset/_restore. */
++#if 0
+ 	struct snd_soc_pcm_runtime *rtd;
+ 	struct snd_soc_dai *dai;
+ 	int i;
+@@ -800,7 +804,9 @@
+ 		usleep_range(1000, 2000);
+ 
+ 		if (ma->cfg->amp == AMP_SN012776) {
+-#if IS_REACHABLE(CONFIG_SND_SOC_TAS2764)
++/* SN012776 (TAS2764) only, never the J313's TAS5770; asahi-7.3.7's
++ * tas2764 lacks tas2764_external_reset/_restore. */
++#if 0
+ 			for_each_card_rtds(&ma->card, rtd) {
+ 				if (!ma->link_props[rtd->dai_link->id].is_speakers)
+ 					continue;

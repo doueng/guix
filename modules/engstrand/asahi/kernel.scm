@@ -13,6 +13,7 @@
   #:use-module (guix build-system)
   #:use-module (guix build-system gnu)
   #:use-module (guix build-system linux-module)
+  #:use-module (guix download)
   #:use-module (guix gexp)
   #:use-module (guix git-download)
   #:use-module ((guix licenses) #:prefix license:)
@@ -24,6 +25,7 @@
             linux-asahi
             linux-asahi-vkms
             linux-asahi-avd
+            linux-asahi-macaudio
             %asahi-initrd-modules))
 
 ;; Bump by changing these three and building on guix-builder; tags are listed
@@ -413,6 +415,85 @@ planes, for testing compositors without real display hardware.")
     (synopsis "Apple video decoder driver for linux-asahi, with fixes")
     (description "The @code{apple_avd} V4L2 stateless decoder module for the
 Apple Video Decoder, with the omarchy-m1-video robustness fixes.")
+    (license license:gpl2)))
+
+;; GravityLinux's macaudio, MCA and speaker-safety modules (T492): the
+;; kernel half of its beatdrop speaker stack.  speaker_safety leases the
+;; speaker PCM to beatdropd, the userspace DSP and thermal model, and mutes
+;; the amps unless beatdropd keeps its heartbeat.  Built out of tree from
+;; Gravity's files at a pinned commit plus our tas2764.h and tas2770.h, it
+;; installs to updates/ and so replaces the kernel's own snd-soc-macaudio
+;; once loaded.  Only a system with beatdropd running may install it, since
+;; without the heartbeat the speakers stay muted.  The patch drops the
+;; t8132 AOP DAI and the TAS2764 external reset, which the J313 (TAS5770)
+;; never uses and asahi-7.3.7 does not export.
+(define %gravity-linux-commit "810ccf5f039687122d810b4e40e27db6b295c252")
+
+(define (gravity-sound-file name hash)
+  (origin
+    (method url-fetch)
+    (uri (string-append "https://raw.githubusercontent.com/GravityLinux/linux/"
+                        %gravity-linux-commit "/sound/soc/apple/" name))
+    (file-name (string-append "gravity-linux-" name))
+    (sha256 (base32 hash))))
+
+(define %macaudio-source
+  (computed-file
+   "linux-asahi-macaudio-source"
+   (with-imported-modules '((guix build utils))
+     #~(begin
+         (use-modules (guix build utils))
+         (mkdir-p #$output)
+         (for-each (lambda (pair)
+                     (copy-file (cdr pair)
+                                (string-append #$output "/" (car pair))))
+                   `(("macaudio.c" . #$(gravity-sound-file "macaudio.c" "1z1hqm7252kz70bhk1l1y8yn5xlb7xcs3ix34yg3dzq43qzcbjcx"))
+                     ("mca.c" . #$(gravity-sound-file "mca.c" "1vhf9gxqslqw89nni6xdpvn9d0f17gfhrbvm17447ykw1f8g9aq6"))
+                     ("mca.h" . #$(gravity-sound-file "mca.h" "1zh8skhppv70xjdngfvhhyq1adivg3jr34sgpnpga6bg2w1w5g4a"))
+                     ("speaker_safety.c" . #$(gravity-sound-file "speaker_safety.c" "1pa33f1g80fk7r0hsqg51n8iwcv0fwgwb3b7ln4zl8989s5957y9"))
+                     ("speaker_safety.h" . #$(gravity-sound-file "speaker_safety.h" "01h0dfcs3aynx6pg0fhk7v014vs6mbjkdjv3bq018y503ff8ln38"))
+                     ("tas2764.h" . #$(file-append %source "/sound/soc/codecs/tas2764.h"))
+                     ("tas2770.h" . #$(file-append %source "/sound/soc/codecs/tas2770.h"))))
+         (call-with-output-file (string-append #$output "/Makefile")
+           (lambda (port)
+             ;; Kbuild turns a make-line CONFIG_ into an object list, not a
+             ;; macro, and the kernel's autoconf.h lacks this new symbol.
+             (display "ccflags-y += -DCONFIG_SND_SOC_APPLE_SPEAKER_SAFETY_MODULE=1
+snd-soc-apple-mca-y := mca.o
+snd-soc-apple-speaker-safety-y := speaker_safety.o
+snd-soc-macaudio-y := macaudio.o
+obj-m += snd-soc-apple-mca.o snd-soc-apple-speaker-safety.o snd-soc-macaudio.o
+" port)))))))
+
+(define linux-asahi-macaudio
+  (package
+    (name "linux-asahi-macaudio")
+    (version (string-append (package-version linux-asahi) "-gravity-"
+                            (string-take %gravity-linux-commit 7)))
+    (source %macaudio-source)
+    (build-system asahi-module-build-system)
+    (arguments
+     (list #:linux linux-asahi
+           #:tests? #f
+           #:make-flags #~'("CONFIG_SND_SOC_APPLE_MCA=m"
+                            "CONFIG_SND_SOC_APPLE_SPEAKER_SAFETY=m"
+                            "CONFIG_SND_SOC_APPLE_MACAUDIO=m")
+           #:phases
+           #~(modify-phases %standard-phases
+               (add-after 'unpack 'apply-patches
+                 (lambda _
+                   (invoke "patch" "-p1" "--fuzz=0" "--no-backup-if-mismatch"
+                           "-i" #$(local-file
+                                    (canonicalize-path
+                                     (search-path
+                                      %load-path
+                                      "engstrand/asahi/patches/macaudio/0001-macaudio-build-for-t8103-out-of-tree.patch")))))))))
+    (supported-systems '("aarch64-linux"))
+    (home-page "https://github.com/GravityLinux/linux")
+    (synopsis "GravityLinux's Apple speaker-safety sound modules for linux-asahi")
+    (description "The @code{snd-soc-macaudio}, @code{snd-soc-apple-mca} and
+@code{snd-soc-apple-speaker-safety} modules from GravityLinux, which lease the
+speaker PCM to beatdropd and mute the amplifiers when its heartbeat stops.")
     (license license:gpl2)))
 
 (define %asahi-initrd-modules
