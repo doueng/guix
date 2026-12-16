@@ -14,7 +14,8 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [varv.runs :as runs]))
 
 (def defaults
   "The budget and cadence, which policy.edn's :skill-review overrides key by
@@ -68,9 +69,8 @@
 (defn token-equivalents
   "What usage record U (varv's :input :cached :written :output) costs in
   token-equivalents."
-  [{:keys [input cached written output]}]
-  (let [input (or input 0) cached (or cached 0) written (or written 0)]
-    (+ (max 0 (- input cached written)) (* 0.05 cached) (* 2 written) (* 5 (or output 0)))))
+  [u]
+  (runs/token-equivalents u))
 
 (defn spend
   "What the runs.jsonl records in conversation DIRS add up to: :tokens, in

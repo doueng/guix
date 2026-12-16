@@ -57,15 +57,18 @@
   varv.super.sandbox instead of the REPL's own namespace and keeps no checkpoint. The REPL keeps its port file in DIR even after /resume
   moves the transcript, so a front end finds it under the id it started with."
   [{:keys [dir init cwd model make-engine emit notes env sandbox?]}]
-  (atom {:dir dir :repl-dir dir :init init :cwd (or cwd (str (fs/cwd))) :env env :sandbox? (boolean sandbox?)
-         :model model :make-engine make-engine :engine (make-engine model)
-         :emit (or emit (fn [_])) :notes (vec notes)
-         :messages (transcript/load-messages dir)
-         :interrupted false :evaluating false :cancel nil
-         :manifest repl/defaults :repl nil :spent 0.0 :limits nil
-         :context-size nil :last-input nil :turn-usage nil
-         :born-ms (System/currentTimeMillis) :resources-at (System/currentTimeMillis)
-         :code-lock (Object.) :taken {}}))
+  (let [messages (transcript/load-messages dir)
+        {:keys [input at-ms]} (when (seq messages) (runs/last-llm dir))
+        chain-teq (if (seq messages) (runs/chain-teq dir) 0.0)]
+    (atom {:dir dir :repl-dir dir :init init :cwd (or cwd (str (fs/cwd))) :env env :sandbox? (boolean sandbox?)
+           :model model :make-engine make-engine :engine (make-engine model)
+           :emit (or emit (fn [_])) :notes (vec notes)
+           :messages messages
+           :interrupted false :evaluating false :cancel nil
+           :manifest repl/defaults :repl nil :spent 0.0 :limits nil
+           :context-size nil :last-input input :last-request-ms at-ms :chain-teq chain-teq :turn-usage nil
+           :born-ms (System/currentTimeMillis) :resources-at (System/currentTimeMillis)
+           :code-lock (Object.) :taken {}})))
 
 (defn mail-root
   "The directory whose mailbox/ holds S's mail: the rollover root of the
@@ -315,7 +318,8 @@
         st (swap! s #(cond-> (-> % (update :spent + (or cost 0))
                                  (update-in [:turn-usage :cost] (fnil + 0) (or cost 0)))
                        size (assoc :context-size size)
-                       request (-> (assoc :last-input input)
+                       request (-> (assoc :last-input input :last-request-ms (System/currentTimeMillis))
+                                   (update :chain-teq (fnil + 0.0) (runs/token-equivalents report))
                                    (update :turn-usage add-request request))))]
     (emit! s {:type :usage :used (:last-input st) :size (:context-size st) :spent (:spent st)
               :request request})))
@@ -384,12 +388,19 @@
   (let [m (quot (max 0 ms) 60000)]
     (if (< m 60) (str m "m") (format "%dh%02dm" (quot m 60) (rem m 60)))))
 
+(def window-teq
+  "Approximate Opus input-token equivalents in one 5-hour subscription window (T416)."
+  22000000.0)
+
 (defn resources-line
   "The [varv] line on what session ST has used at NOW (epoch ms): time since
   it started, context against the continuation threshold (rollover-due?'s),
-  and the usage windows Claude Code last reported, with a sentence on pace."
-  [{:keys [born-ms last-input context-size manifest limits]} now]
+  cumulative thread spend in token-equivalents, and the usage windows Claude
+  Code last reported."
+  [{:keys [born-ms last-input context-size manifest limits chain-teq]} now]
   (let [limit (cond-> (:rollover-at-tokens manifest) context-size (min (long (* 0.8 context-size))))
+        teq (double (or chain-teq 0.0))
+        pct (when (pos? teq) (Math/round (* 100.0 (/ teq window-teq))))
         windows (for [[k {:keys [utilization resetsAt]}] (sort-by key limits)
                       :when (number? utilization)
                       :let [reset (when (number? resetsAt) (cond-> (long resetsAt) (< resetsAt 100000000000) (* 1000)))]]
@@ -398,8 +409,12 @@
     (str "[varv] Resources: " (dur (- now born-ms)) " since this session started"
          (when (and last-input limit)
            (str "; context " (quot last-input 1000) "k of " (quot limit 1000) "k tokens before a continuation session"))
+         (when (pos? teq)
+           (str "; thread spent " (format "%.1fM" (/ teq 1e6)) " teq (" pct "% of a 5h window)"))
          (when (seq windows) (str "; " (str/join ", " windows)))
-         ". No deadline: take the time the work needs; a usage limit pauses you and resumes you after its reset.")))
+         (if (and pct (>= pct 50))
+           ". Over half a 5h window spent on this thread: wrap up soon or ask the person before spending more."
+           ". Keep context lean; a usage limit pauses you and resumes you after its reset."))))
 
 (defn run-code!
   "Evaluate CODE for tool call ID, healing a truncated form or extra trailing
@@ -479,6 +494,19 @@
          (>= last-input (cond-> (:rollover-at-tokens manifest)
                           context-size (min (long (* 0.8 context-size))))))))
 
+(defn cold-wake?
+  "Whether session S has been idle past :cold-wake-minutes with at least
+  :cold-wake-tokens in context, so waking it would rewrite a cold 1-hour
+  prompt cache at 2x instead of starting fresh."
+  ([s] (cold-wake? s (System/currentTimeMillis)))
+  ([s now]
+   (let [{:keys [last-input last-request-ms manifest interrupted]} @s
+         mins (:cold-wake-minutes manifest)
+         tokens (:cold-wake-tokens manifest)]
+     (boolean (and last-input last-request-ms (not interrupted) mins tokens
+                   (>= last-input tokens)
+                   (>= (- now last-request-ms) (* 60000 (long mins))))))))
+
 (defn- last-user-message
   "The text of the last user message of MESSAGES that is not one of varv's own
   notes, clipped to N characters."
@@ -491,29 +519,36 @@
 
 (defn- roll-over!
   "Move S to a new conversation that links back to this one, keeping the REPL.
-  Returns the notice for the model. A SANDBOX? session, the Router, cannot read
-  the old transcript, so its notice points at the event log instead and quotes
-  its last user message."
-  [s]
-  (let [{:keys [dir messages last-input sandbox?]} @s
-        id (transcript/new-id)]
-    (stop-engine! s)
-    (let [new-dir (conversation/continue! dir id)
-          checkpoint (checkpoint-path s)]
-      (when (fs/exists? checkpoint) (fs/copy checkpoint (conversation/file new-dir :checkpoint)))
-      (swap! s assoc :dir new-dir :messages [] :last-input nil :turn-from 0))
-    (note! s (str "Context reached " (or last-input "the model's limit of") " tokens, so this continues in conversation " id "."))
-    (str "This is a continuation session. The previous session ended because its context filled up. "
-         (if sandbox?
-           (str "Your sandbox cannot read its transcript, so get context as you need it from (super-events {:after seq}), "
-                "(super-threads) and (super-thread id), rather than all up front. ")
-           (str "Its transcript has " (count messages) " messages, one JSON object per line with role, content and tool_calls, in "
-                (conversation/file dir :messages) ". "
-                "Get context from it only as you need it, during the session, rather than reading it all up front. "
-                "It can start with a link to an earlier session. "))
-         "The REPL kept running, so live definitions remain."
-         (when-let [m (and sandbox? (last-user-message messages 1500))]
-           (str "\n\nYour last user message, copied from the old transcript: " m)))))
+  Returns the notice for the model. WHY is :context (default) or :cold-wake.
+  A SANDBOX? session, the Router, cannot read the old transcript, so its notice
+  points at the event log instead and quotes its last user message."
+  ([s] (roll-over! s :context))
+  ([s why]
+   (let [{:keys [dir messages last-input sandbox?]} @s
+         id (transcript/new-id)
+         cold? (= :cold-wake why)]
+     (stop-engine! s)
+     (let [new-dir (conversation/continue! dir id)
+           checkpoint (checkpoint-path s)]
+       (when (fs/exists? checkpoint) (fs/copy checkpoint (conversation/file new-dir :checkpoint)))
+       (swap! s assoc :dir new-dir :messages [] :last-input nil :last-request-ms nil :turn-from 0))
+     (note! s (if cold?
+                (str "Prompt cache went cold while idle (" last-input " tokens), so this continues fresh in conversation " id ".")
+                (str "Context reached " (or last-input "the model's limit of") " tokens, so this continues in conversation " id ".")))
+     (str "This is a continuation session. "
+          (if cold?
+            "The previous session's prompt cache expired while idle, so varv started fresh instead of rewriting it. "
+            "The previous session ended because its context filled up. ")
+          (if sandbox?
+            (str "Your sandbox cannot read its transcript, so get context as you need it from (super-events {:after seq}), "
+                 "(super-threads) and (super-thread id), rather than all up front. ")
+            (str "Its transcript has " (count messages) " messages, one JSON object per line with role, content and tool_calls, in "
+                 (conversation/file dir :messages) ". "
+                 "Get context from it only as you need it, during the session, rather than reading it all up front. "
+                 "It can start with a link to an earlier session. "))
+          "The REPL kept running, so live definitions remain."
+          (when-let [m (and sandbox? (last-user-message messages 1500))]
+            (str "\n\nYour last user message, copied from the old transcript: " m))))))
 
 (defn continue-mid-turn!
   "Roll over during a turn, leaving a user message that resumes the work."
@@ -663,8 +698,9 @@
       "No such conversation. /resume lists them."
       (let [dir (conversation/continuation (conversation/dir (str (fs/parent (fs/path (:dir @s)))) id))
             messages (transcript/load-messages dir)
+            {:keys [input at-ms]} (when (seq messages) (runs/last-llm dir))
             _ (stop-engine! s)
-            _ (swap! s assoc :dir dir :messages messages :last-input nil)
+            _ (swap! s assoc :dir dir :messages messages :last-input input :last-request-ms at-ms :chain-teq (runs/chain-teq dir))
             problem (restart-repl! s)
             _ (swap! s assoc :notes [(str "This conversation resumed in a new REPL, so " (after-restart s))])]
         (str problem)))))
@@ -791,7 +827,10 @@
           (throw (ex-info (str "Unknown command " (first (str/split text #"\s")) ". /help lists commands.") {}))
 
           :else
-          (let [_ (when (rollover-due? s) (swap! s update :notes conj (roll-over! s)))
+          (let [_ (when (:last-input @s)
+                    (swap! s assoc :manifest (:manifest (repl/manifest (:repl @s)))))
+                _ (when-let [why (cond (rollover-due? s) :context (cold-wake? s) :cold-wake)]
+                    (swap! s update :notes conj (roll-over! s why)))
                 notes (take-notes! s)
                 start (System/currentTimeMillis)
                 _ (swap! s assoc :trace (str (random-uuid)) :turn-from (count (:messages @s)))

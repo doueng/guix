@@ -752,18 +752,37 @@
         s (:s h)]
     (session/prompt! s "first")
     (swap! s assoc :resources-at (- (System/currentTimeMillis) session/resources-every-ms 1000)
-           :born-ms (- (System/currentTimeMillis) (* 75 60000)) :last-input 120000 :context-size nil
+           :born-ms (- (System/currentTimeMillis) (* 75 60000)) :last-input 120000 :context-size nil :chain-teq 2200000.0
            :limits {:five_hour {:utilization 0.43 :resetsAt (quot (+ (System/currentTimeMillis) (* 125 60000)) 1000)}})
     (session/prompt! s "second")
     (session/prompt! s "third")
     (stop! h)
     (let [[a b c] (tool-results h)]
       (is (= "=> 1" a) "a fresh session waits a quarter hour before the first line")
-      (is (re-find #"(?s)=> 2\n\n\[varv\] Resources: 1h15m since this session started; context 120k of \d+k tokens before a continuation session; 5h window 43% used, resets in 2h0\dm\. No deadline" b) b)
+      (is (re-find #"(?s)=> 2\n\n\[varv\] Resources: 1h15m since this session started; context 120k of \d+k tokens before a continuation session; thread spent 2\.2M teq \(10% of a 5h window\); 5h window 43% used, resets in 2h0\dm\. Keep context lean" b) b)
       (is (= "=> 3" c) "then not again until the next quarter hour"))))
 
 (deftest the-resources-line-leaves-out-what-is-unknown
-  (is (= "[varv] Resources: 5m since this session started. No deadline: take the time the work needs; a usage limit pauses you and resumes you after its reset."
-         (session/resources-line {:born-ms 0 :manifest {:rollover-at-tokens 350000}} 300000)))
-  (is (re-find #"context 100k of 160k tokens" (session/resources-line {:born-ms 0 :last-input 100000 :context-size 200000 :manifest {:rollover-at-tokens 350000}} 0))
-      "a small model window lowers the threshold, as rollover-due? does"))
+  (is (= "[varv] Resources: 5m since this session started. Keep context lean; a usage limit pauses you and resumes you after its reset."
+         (session/resources-line {:born-ms 0 :manifest {:rollover-at-tokens 200000}} 300000)))
+  (is (re-find #"context 100k of 160k tokens" (session/resources-line {:born-ms 0 :last-input 100000 :context-size 200000 :manifest {:rollover-at-tokens 200000}} 0))
+      "a small model window lowers the threshold, as rollover-due? does")
+  (is (re-find #"Over half a 5h window" (session/resources-line {:born-ms 0 :chain-teq 12000000.0 :manifest {:rollover-at-tokens 200000}} 0))
+      "warns once thread spend crosses half a 5h window"))
+
+(deftest cold-wake-rolls-over-instead-of-rewriting-a-cold-cache
+  (let [h (harness "(ns varv.env) (def manifest {:rollover-at-tokens 200000 :cold-wake-minutes 55 :cold-wake-tokens 60000})"
+                   [{:say "first" :usage {:input 80000 :cached 0 :written 80000 :output 100}}
+                    "second"])
+        s (:s h)
+        first-dir (:dir @s)]
+    (try
+      (session/prompt! s "hello")
+      (is (not (session/cold-wake? s)) "fresh cache does not trigger cold-wake")
+      ;; Simulate 60 minutes idle with 80k in context.
+      (swap! s assoc :last-request-ms (- (System/currentTimeMillis) (* 60 60000)))
+      (is (session/cold-wake? s) "idle past 55m with >=60k triggers cold-wake")
+      (session/prompt! s "after idle")
+      (is (not= first-dir (:dir @s)) "prompt! rolled over to a fresh continuation")
+      (is (re-find #"prompt cache expired while idle" (get-in @(:requests h) [1 :messages 1 :content])))
+      (finally (stop! h)))))

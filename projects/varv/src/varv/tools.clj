@@ -103,7 +103,7 @@
              (catch Exception e (str "error: " (ex-message e))))
         20000))
 
-(def delegate-model "claude/claude-opus-5-5")
+(def delegate-model "claude/claude-sonnet-5-5")
 
 (defn- openrouter-delegate [model brief max-turns]
   (let [sample (llm/openrouter model)]

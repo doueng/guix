@@ -19,8 +19,10 @@
 (def default-policy
   "What policy.edn says when it is absent: the Worker cap, how long a live
   Worker may leave a delivery in its mailbox before it needs you (a reply waits
-  for the current turn, which can include a 10 minute job-wait)."
-  {:workers 10 :stale-delivery-minutes 30 :worker-models []})
+  for the current turn, which can include a 10 minute job-wait), the Router's
+  model, and the per-thread soft spend warning threshold in token-equivalents."
+  {:workers 10 :stale-delivery-minutes 30 :worker-models [] :router-model "claude/claude-sonnet-5-5"
+   :worker-budget-tokens 10000000})
 
 (defn authorize
   "Throw unless PRINCIPAL may run COMMAND on STATE. A Worker acts on its own

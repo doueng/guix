@@ -205,16 +205,18 @@ Prefer these helpers to shell commands for files: their output is capped and pag
 - Everything else, such as jj, wf, builds and tests: ($ \"cmd\") to see the result, (sh \"cmd\") when code needs {:exit :out :err}, (job-wait (job \"cmd\")) when it may be slow.")
 
 (defn manifest []
-  (cond-> {:system (if (= "router" (System/getenv "VARV_ROLE"))
-                    (str router-helpers "\n\n" copyable-refs)
-                    (str base-prompt "\n- " copyable-refs
-                         "\n\n" helper-reference
-                         (when (System/getenv "VARV_SUPER_TOKEN") (str "\n\n" super-helpers))
-                         "\n\nWorking directory: " (fs/cwd)
-                         (some->> (skill-index) (str "\n\n"))
-                         (when-let [p (project-instructions)]
-                           (str "\n\n# Project instructions\n\n" p))))}
-    (not= "router" (System/getenv "VARV_ROLE")) (assoc :tool-description tool-description)))
+  (if (= "router" (System/getenv "VARV_ROLE"))
+    {:system (str router-helpers "\n\n" copyable-refs)
+     :rollover-at-tokens 80000
+     :cold-wake-tokens 30000}
+    {:system (str base-prompt "\n- " copyable-refs
+                  "\n\n" helper-reference
+                  (when (System/getenv "VARV_SUPER_TOKEN") (str "\n\n" super-helpers))
+                  "\n\nWorking directory: " (fs/cwd)
+                  (some->> (skill-index) (str "\n\n"))
+                  (when-let [p (project-instructions)]
+                    (str "\n\n# Project instructions\n\n" p)))
+     :tool-description tool-description}))
 
 (defn commands
   "Slash commands expand-prompt handles, for agent-shell's completion."

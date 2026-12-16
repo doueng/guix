@@ -198,7 +198,11 @@
    :effort "medium"
    :deadline-ms 120000
    :max-output-chars 16000
-   :rollover-at-tokens 350000
+   :rollover-at-tokens 200000
+   ;; When idle past :cold-wake-minutes with at least :cold-wake-tokens in context,
+   ;; start a continuation instead of rewriting a cold 1-hour prompt cache at 2x.
+   :cold-wake-minutes 55
+   :cold-wake-tokens 60000
    ;; Read when the REPL (re)starts, so a change applies from the next restart.
    :repl-heap "256m"
    ;; Claude Code ends after this long without a turn and resumes on the next.
@@ -212,6 +216,8 @@
    :deadline-ms [pos-int? "a positive integer"]
    :max-output-chars [pos-int? "a positive integer"]
    :rollover-at-tokens [pos-int? "a positive integer"]
+   :cold-wake-minutes [pos-int? "a positive integer"]
+   :cold-wake-tokens [pos-int? "a positive integer"]
    :repl-heap [#(and (string? %) (re-matches #"\d+[kmg]" %)) "a heap size such as \"512m\""]
    :claude-idle-ms [pos-int? "a positive integer"]})
 

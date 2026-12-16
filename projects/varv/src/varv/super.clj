@@ -7,6 +7,7 @@
             [babashka.fs :as fs]
             [varv.inbox :as inbox]
             [varv.conversation :as conversation]
+            [varv.runs :as runs]
             [varv.super.client :as client :refer [call! data-dir new-id super-dir]]
             [varv.super.final :as final]
             [varv.super.host :as host]
@@ -871,7 +872,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         (reset! (:router-tried c) now)
         (let [t (new-token)]
           (run! c :controller {:id (new-id) :command :register-router! :token-hash (sha256 t) :args {:conversation conversation}})
-          ((:open-router! launch) {:conversation conversation :token t}))))))
+          ((:open-router! launch) {:conversation conversation :token t :model (:router-model (policy c))}))))))
 
 (def router-restart-file
   "The file in the super directory that asks the controller to restart the
@@ -910,7 +911,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                       (reset! (:router-tried c) now)
                       (println "varv super: restarting the idle Router on the current code")
                       (run! c :controller {:id (new-id) :command :register-router! :token-hash (sha256 t) :args {:conversation conversation}})
-                      ((:open-router! launch) {:conversation conversation :token t})
+                      ((:open-router! launch) {:conversation conversation :token t :model (:router-model (policy c))})
                       (fs/delete-if-exists f)
                       :restarted))))))
 
@@ -1073,6 +1074,29 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                          (binding [*out* *err*] (println "varv super: starting a skill review failed:" (ex-message e) (pr-str (ex-data e))))))
                   (:blocked d) (reset! (:review-at c) (+ (System/currentTimeMillis) 3600000)))))))))
 
+(defn- check-budgets!
+  "Warn a working Worker once via steering when its conversation chain passes
+  policy's :worker-budget-tokens (default 10M teq, ~half a 5h window), so
+  runaway threads wrap up or ask the person before burning a full window."
+  [{:keys [state dir budget-warned] :as c}]
+  (when-let [cap (:worker-budget-tokens (policy c))]
+    (when (pos? cap)
+      (let [review-worker (:worker (skill-review/live-run (skill-review/runs dir)))]
+        (doseq [w (vals (:workers @state))
+                :when (and (= :working (:state w))
+                           (:conversation w)
+                           (not= (:id w) review-worker)
+                           (not (contains? @budget-warned (:id w))))
+                :let [teq (runs/chain-teq (conversation-root c (:conversation w)))]
+                :when (>= teq cap)]
+          (swap! budget-warned conj (:id w))
+          (try (run! c :owner {:id (str "budget-" (:id w)) :command :steer!
+                               :args {:thread (:thread w)
+                                      :text (format "[Budget] This thread has spent %.1fM token-equivalents (~%d%% of a 5h window, over the %.1fM warning threshold). Wrap up and finish if you are close, or use (super-ask! {:kind :question :stopped true ...}) before spending more."
+                                                    (/ teq 1e6) (Math/round (* 100.0 (/ teq 22000000.0))) (/ (double cap) 1e6))}})
+               (catch Exception e
+                 (binding [*out* *err*] (println "varv super: budget steer for" (:id w) "failed:" (ex-message e))))))))))
+
 (defn- pass!
   "One dispatcher pass of C. EVERY is its cadence: the health pass runs every
   health-ms, and while a Worker is cancelling; the machine is observed every
@@ -1081,7 +1105,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   (when (or (some (fn [w] (= :cancelling (:state w))) (vals (:workers @(:state c))))
             (>= (- (System/currentTimeMillis) @(:last-health c)) health-ms))
     (reset! (:last-health c) (System/currentTimeMillis))
-    (reconcile! c) (settle! c) (promote-all! c))
+    (reconcile! c) (settle! c) (promote-all! c) (check-budgets! c))
   (when (>= (- (System/currentTimeMillis) @(:last-machine c)) (if every health-ms machine-ms))
     (reset! (:last-machine c) (System/currentTimeMillis))
     (try (observe-machine! c)
@@ -1142,7 +1166,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :scan-ms scan-ms :health-ms health-ms :machine-ms machine-ms :wake (wake/waker)
            :boot-at (System/currentTimeMillis) :now now :recovery-lock (Object.) :restart-grace-ms restart-grace-ms :last-health (atom 0) :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom (store/replay db)) :server server :lock channel :stopped (atom false) :dispatcher (atom nil)
-           :in-flight (atom 0) :skill-review skill-review :review-at (atom 0) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
+           :in-flight (atom 0) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
            :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
     (ensure-owner-token! c)
     (some-> (:notifier c) (notify/resume! @(:state c) (now)))

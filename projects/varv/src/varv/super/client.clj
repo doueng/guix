@@ -90,11 +90,15 @@
       (when line (println (str "       " line))))))
 
 (defn open-router!
-  "The Router session of CONVERSATION with TOKEN and VARV_ROLE=router, named
-  Router, in the headless host (T258); Tern shows it and the Inbox."
-  [{:keys [conversation token]}]
-  (let [spec {:conversation conversation :dir (System/getProperty "user.home") :title "Router"
-              :env {"VARV_SUPER_TOKEN" token "VARV_ROLE" "router"}}]
+  "The Router session of CONVERSATION with TOKEN, MODEL (default Sonnet 5.5)
+  and VARV_ROLE=router, named Router, in the headless host (T258); Tern shows
+  it and the Inbox. Respects an explicit VARV_MODEL in the environment (such
+  as a test script)."
+  [{:keys [conversation token model]}]
+  (let [model (when-not (sysenv/getenv "VARV_MODEL") (or model "claude/claude-sonnet-5-5"))
+        spec {:conversation conversation :dir (System/getProperty "user.home") :title "Router"
+              :env (cond-> {"VARV_SUPER_TOKEN" token "VARV_ROLE" "router"}
+                     model (assoc "VARV_MODEL" model))}]
     {:router ((requiring-resolve 'varv.super.host/call!) :open spec)}))
 
 (defn start-router!
