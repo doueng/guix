@@ -1,0 +1,114 @@
+;; Pure verified tab ordering, MRU focus, close-heir semantics (right neighbour
+;; else left), and close-confirmation guard for kaj.
+;; Mirrors brygga/verify/quint/tabs.qnt natively in Malm.
+
+(defconst ^usize max-tabs 64)
+
+;; Agent/editor protection state for close-confirmation guards:
+;; 0 = idle (safe to close), 1 = live editor, 2 = working agent, 3 = blocked agent.
+(defn ^bool needs-close-confirm [^u8 guard-state]
+  (> guard-state 0))
+
+;; Given a list of `count` tabs and closing index `idx`, returns the heir index
+;; in the post-close list (count - 1): right neighbour (same index `idx`) if one
+;; exists, else left neighbour (`idx - 1`), or 0 when the list becomes empty.
+(defn ^usize close-heir-index [^usize count ^usize idx]
+  (if (<= count 1)
+    0
+    (if (< idx (- count 1))
+      idx
+      (- count 2))))
+
+;; Next tab index wrapping around [0, count).
+(defn ^usize next-tab-index [^usize count ^usize cur]
+  (if (<= count 1)
+    0
+    (rem (+ cur 1) count)))
+
+;; Previous tab index wrapping around [0, count).
+(defn ^usize prev-tab-index [^usize count ^usize cur]
+  (if (<= count 1)
+    0
+    (if (= cur 0)
+      (- count 1)
+      (- cur 1))))
+
+;; Clamp a 1-based user shortcut (Ctrl+1..9) to a 0-based tab index, or count if out of range.
+(defn ^usize select-slot-index [^usize count ^usize one-based]
+  (if (or (= one-based 0) (> one-based count))
+    count
+    (- one-based 1)))
+
+(defarray PaneIdArr max-tabs u32)
+(defarray GuardArr max-tabs u8)
+
+;; Pure fixed-capacity tab strip state with invariant checks.
+(defstruct TabStrip
+  [^PaneIdArr pane-ids
+   ^GuardArr guards
+   ^usize count
+   ^usize active]
+  {:invariant [(<= count max-tabs)
+               (or (= count 0) (< active count))]
+   :defaults {:pane-ids (zeroes PaneIdArr)
+              :guards (zeroes GuardArr)
+              :count 0usize
+              :active 0usize}})
+
+(defn ^bool strip-open [^(&mut TabStrip) s ^u32 pane-id ^u8 guard]
+  (if (>= (. s :count) max-tabs)
+    false
+    (let [^usize idx (. s :count)]
+      (set! (aget (. s :pane-ids) idx) pane-id)
+      (set! (aget (. s :guards) idx) guard)
+      (set! (. s :count) (+ idx 1))
+      (set! (. s :active) idx)
+      true)))
+
+(defn ^bool strip-close [^(&mut TabStrip) s ^usize idx ^bool force]
+  (if (>= idx (. s :count))
+    false
+    (if (and (not force) (needs-close-confirm (aget (. s :guards) idx)))
+      false
+      (let [^usize old-count (. s :count)
+            ^usize old-active (. s :active)]
+        (loop [^usize i idx] {:bound (- old-count i)}
+          (if (< (+ i 1) old-count)
+            (do (set! (aget (. s :pane-ids) i) (aget (. s :pane-ids) (+ i 1)))
+                (set! (aget (. s :guards) i) (aget (. s :guards) (+ i 1)))
+                (recur (+ i 1)))
+            true))
+        (set! (. s :count) (- old-count 1))
+        (if (= (. s :count) 0)
+          (set! (. s :active) 0)
+          (if (= old-active idx)
+            (set! (. s :active) (close-heir-index old-count idx))
+            (if (> old-active idx)
+              (set! (. s :active) (- old-active 1))
+              (set! (. s :active) old-active))))
+        true))))
+
+(defn ^bool strip-move [^(&mut TabStrip) s ^usize from ^usize to]
+  (if (or (>= from (. s :count)) (>= to (. s :count)) (= from to))
+    false
+    (let [^u32 pid (aget (. s :pane-ids) from)
+          ^u8 grd (aget (. s :guards) from)]
+      (if (< from to)
+        (loop [^usize i from] {:bound (- to i)}
+          (if (< i to)
+            (do (set! (aget (. s :pane-ids) i) (aget (. s :pane-ids) (+ i 1)))
+                (set! (aget (. s :guards) i) (aget (. s :guards) (+ i 1)))
+                (recur (+ i 1)))
+            true))
+        (loop [^usize i from] {:bound (- i to)}
+          (if (> i to)
+            (do (set! (aget (. s :pane-ids) i) (aget (. s :pane-ids) (- i 1)))
+                (set! (aget (. s :guards) i) (aget (. s :guards) (- i 1)))
+                (recur (- i 1)))
+            true)))
+      (set! (aget (. s :pane-ids) to) pid)
+      (set! (aget (. s :guards) to) grd)
+      (if (= (. s :active) from)
+        (set! (. s :active) to)
+        (set! (. s :active) (. s :active)))
+      true)))
