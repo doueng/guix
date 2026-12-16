@@ -24,13 +24,13 @@
                 (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files)))]
     (doall
      (for [cmd cmds
-           :let [cacheable? (and (not no-cache?) (not= cmd "make lint"))
+           :let [cacheable? (and (not no-cache?) (c/cacheable? rules cmd))
                  stamp-name (when cacheable? (command-stamp rules files cmd))
                  cached? (and stamp-name (fs/exists? (c/stamp-path stamp-name)))]
            :when (if cached?
                    (do (println (str "\n==> " cmd " (cached)")) false)
                    (do (println (str "\n==> " cmd))
-                       (let [{:keys [exit]} (p/shell {:dir c/root :continue true} "sh" "-c" cmd)]
+                       (let [{:keys [exit]} (p/shell {:dir c/root :env (c/hermetic-env) :continue true} "sh" "-c" cmd)]
                          (if (zero? exit)
                            (do (when stamp-name (c/write-stamp! stamp-name "test-" 200)) false)
                            true))))]
@@ -61,7 +61,7 @@
     (println (str (if changed (str (count changed) " file(s) changed in " rev "; rules: ") "Rules: ")
                   (str/join ", " (map (comp slug :name) hits))))
     (println "Checks:")
-    (doseq [cmd checks] (println "  " cmd))
+    (doseq [cmd (distinct (cons "make lint" checks))] (println "  " cmd))
     (when (seq slow)
       (println (if slow? "Slow checks:" "Slow checks (make verify):"))
       (doseq [cmd slow] (println "  " cmd)))

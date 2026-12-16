@@ -64,15 +64,15 @@
   ;; up (fs/which \"bb\"). Data such as [\"aa\" \"bb\"] is none of these.
   (let [w (str "(" bb-word "|" py-word ")")]
     (re-pattern (str "[\"'](?:\\S*/)?" w "\\s+-?[\\w./$-][^\"']*[\"']"
-                     "|(?:[\\[(]|\\}\\s|\\b(?:sh|shell|process|exec|execl|invoke)\\s+)[\"'](?:\\S*/)?" w "[\"']\\s+[\"'(]"
+                     "|(?:[\\[(]|\\}\\s|\\b(?:sh|shell|process|exec|execl|invoke|step!)\\s+)[\"'](?:\\S*/)?" w "[\"']\\s+[\"'(]"
                      "|[\"'][^\"'\\s]*/(?:bin|sbin)/" w "[\"']"
                      "|which\\s+[\"']" w "[\"']"))))
 
 (def ^:private code-shell
-  ;; A shell command inside a string of code: after && or || or a pipe,
-  ;; $( or a backquote, or a word that runs the next (\"cd x && bb test\",
-  ;; \"test-display -- bb e2e.bb\").
-  (re-pattern (str "(?:&&|\\|\\||[|`]|\\$\\(|\\b(?:exec|env|xargs|then|do|nohup|(?i:usage|with|run|try):)\\s|\\s--\\s)\\s*+(?:\\w+=\\S*+\\s++)*+" word "(?=\\s++[^|\\s]|\"|$)")))
+  ;; A shell command inside a string of code: at the string's start after VAR=val
+  ;; assignments, or after &&, ||, a pipe, $(, a backquote, or a word that runs the
+  ;; next ("cd x && bb test", "test-display -- bb e2e.bb", "X=$(foo) bb y").
+  (re-pattern (str "(?:(?:^|(?<=\"))(?:\\w+=(?:\\$\\([^)]*\\)|\\S)*+\\s++)++|(?:&&|\\|\\||[|`]|\\$\\(|\\b(?:exec|env|xargs|then|do|nohup|(?i:usage|with|run|try):)\\s|\\s--\\s)\\s*+(?:\\w+=(?:\\$\\([^)]*\\)|\\S)*+\\s++)*+)" word "(?=\\s++[^|\\s]|\"|$)")))
 
 (defn- string-spans
   "The [start end) spans of LINE inside double-quoted strings (a string

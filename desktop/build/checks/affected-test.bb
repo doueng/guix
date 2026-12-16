@@ -36,7 +36,12 @@
                     ["no-cache bypasses the stamp and runs the command again"
                      (and (empty? f3) (= 2 n3) (not (str/includes? r3 "(cached)")))]
                     ["failing commands are never cached"
-                     (and (= [fail-cmd] ff1) (= [fail-cmd] ff2) (= 4 n4))]]]
+                     (and (= [fail-cmd] ff1) (= [fail-cmd] ff2) (= 4 n4))]
+                    ["external/live commands and :cache false rules are never cached"
+                     (and (not (c/cacheable? rules "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test"))
+                          (not (c/cacheable? rules "snabb desktop/build/rexctl/test.bb --live"))
+                          (not (c/cacheable? [{:name "x" :cache false :checks ["echo hi"]}] "echo hi"))
+                          (c/cacheable? rules ok-cmd))]]]
         (doseq [[label ok] checks] (println (if ok "ok  " "FAIL") label))
         (when-not (every? second checks) (System/exit 1))))
     (finally

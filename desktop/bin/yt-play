@@ -333,8 +333,8 @@ end)
   app window; --mute-audio makes sure the page never sounds."
   []
   {"CHROME_UNIFIED_ARGS" (str/join " " [(str "--user-data-dir=" (browser-profile))
-                                         "--app=https://www.youtube.com" "--mute-audio" "--test-type"
-                                         "--no-first-run" "--no-default-browser-check"])
+                                        "--app=https://www.youtube.com" "--mute-audio" "--test-type"
+                                        "--no-first-run" "--no-default-browser-check"])
    "CHROME_DEVTOOLS_DIR" (browser-pipe)
    "EXT_RELOAD_PROFILE" "youtube"})
 
@@ -405,7 +405,7 @@ end)
   (loop [[a & more] args pos [] m {}]
     (cond (nil? a) [pos m]
           (= a "--start") (recur (rest more) pos (assoc m :start (or (parse-time (first more))
-                                                                       (throw (ex-info (str "bad --start " (first more)) {})))))
+                                                                     (throw (ex-info (str "bad --start " (first more)) {})))))
           (= a "--hovered") (recur (rest more) pos (assoc m :hovered (first more)))
           (= a "--fullscreen") (recur more pos (assoc m :fullscreen true))
           (= a "--queue") (recur more pos (assoc m :queue true))

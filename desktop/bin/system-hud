@@ -101,7 +101,7 @@
   "Push DATA to HUD opening GEN; true while it is open."
   [gen data]
   (= "true" (try (segel-ipc/ctl (list 'segel.main/hud-update! gen data))
-                  (catch Exception _ "false"))))
+                 (catch Exception _ "false"))))
 
 (defn feed! [gen]
   ;; The live sources first, at once; varv and make status in the background,

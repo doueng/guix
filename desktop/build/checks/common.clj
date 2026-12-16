@@ -98,10 +98,11 @@
     (str "checks.edn rule " name ": " glob " matches no tracked file")))
 
 (defn uncovered-code
-  "Code among FILES (scripts, libraries, tests and Scheme) that no checks.edn
-  rule covers, so make test never runs a check for a change to it."
+  "Code among FILES (scripts, libraries, tests and Scheme) that no behavioral
+  checks.edn rule covers (excluding the catch-all `lint` rule), so make test
+  never runs a check for a change to it."
   [files]
-  (let [rs (rules)]
+  (let [rs (remove #(= "lint" (:name %)) (rules))]
     (->> files
          (filter #(and (re-find #"^(modules|desktop/(bin|lib|build))/|^desktop/[^/]+\.scm$" %)
                        (not (re-find #"\.(md|html|txt|png|svg|jpg)$" %))))
@@ -142,14 +143,31 @@
   (str "test-" (files-key (apply str cmd (map pr-str (filter #(some #{cmd} (rule-commands %)) rules)))
                           (command-files rules files cmd))))
 
+(def ^:private uncacheable-cmd-rx
+  "Commands that depend on external checkouts, live machine state or network
+  answers not captured by tracked files in this repo."
+  #"(\$\{?(VARV_CHECKOUT|SEGEL_DIR|PI_SCI)|\$HOME/projects/|~/\.guix-home|--live\b|make builder\b|pq/check\.bb|second-brain-push\b|jobhunt scan\b|update\.bb --check|survive\.bb\b|desktop/bin/doctor\b)")
+
+(defn cacheable?
+  "Whether CMD's pass can be content-addressed cached from tracked repo files."
+  [rules cmd]
+  (let [owners (filter #(some #{cmd} (rule-commands %)) rules)]
+    (and (not= cmd "make lint")
+         (not (re-find uncacheable-cmd-rx cmd))
+         (every? #(not (false? (:cache %))) owners))))
+
+(def ^:private stamp-lock (Object.))
+
 (defn write-stamp!
   "Record stamp NAME under cache-dir and prune older entries matching PREFIX past KEEP."
-  [name prefix keep]
-  (let [p (stamp-path name)
-        dir (fs/parent p)]
-    (fs/create-dirs dir)
-    (spit (str p) "")
-    (when keep
-      (let [matching (filter #(str/starts-with? (str (fs/file-name %)) prefix) (fs/list-dir dir))]
-        (doseq [old (drop keep (sort-by #(- (.toMillis (fs/last-modified-time %))) matching))]
-          (fs/delete-if-exists old))))))
+  [name prefix keep-n]
+  (locking stamp-lock
+    (let [p (stamp-path name)
+          dir (fs/parent p)]
+      (fs/create-dirs dir)
+      (spit (str p) "")
+      (when keep-n
+        (let [matching (filter #(str/starts-with? (str (fs/file-name %)) prefix) (fs/list-dir dir))
+              with-time (keep (fn [f] (try [f (.toMillis (fs/last-modified-time f))] (catch Exception _ nil))) matching)]
+          (doseq [[old _] (drop keep-n (sort-by (comp - second) with-time))]
+            (try (fs/delete-if-exists old) (catch Exception _ nil))))))))

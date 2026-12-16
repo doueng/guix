@@ -165,7 +165,9 @@
 ;; Every step runs at once, but the tests (chrome's rebuild each extension's
 ;; tracked ext/) start after the steps that read tracked files: they
 ;; would otherwise read a file deleted mid-rebuild (FileNotFoundException).
-(def ^:private reads-tree #{"babashka" "no-shell" "json" "edn" "hazards"})
+(def ^:private reads-tree
+  #{"babashka" "no-shell" "json" "edn" "hazards" "resolve" "parinfer"
+    "snabb-only" "ext-reload" "scheme" "build-output" "design"})
 
 (let [readers (into {} (for [[n f] steps :when (reads-tree n)] [n (future (doall (f)))]))
       start (fn [[n f]] [n (or (readers n)

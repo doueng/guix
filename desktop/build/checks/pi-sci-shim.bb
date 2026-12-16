@@ -3,7 +3,7 @@
 ;; pi-sci checkout (T355): run one program through the installed pi with only
 ;; that shim and pi-sci's fixture provider, in a throwaway agent directory.
 ;; pi-sci's own ./check.sh covers the extension itself.
-(require '[babashka.fs :as fs] '[babashka.process :as p] '[cheshire.core :as json])
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[cheshire.core :as json] '[clojure.string :as str])
 
 (def repo (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))))))
 (def checkout (or (System/getenv "PI_SCI_DIR") (str (fs/home) "/projects/pi-sci")))

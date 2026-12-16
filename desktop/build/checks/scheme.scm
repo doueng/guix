@@ -24,9 +24,24 @@
               '((guix channels) (guix profiles) (gnu)))
     m))
 
+(define (module-name-of file)
+  (let ((form (call-with-input-file file read)))
+    (and (pair? form) (eq? (car form) 'define-module) (pair? (cdr form)) (cadr form))))
+
 (define (module-file? file)
   (let ((form (call-with-input-file file read)))
     (and (pair? form) (memq (car form) '(define-module use-modules)))))
+
+(define (check-exports file mod-name out port)
+  (let* ((iface (resolve-interface mod-name))
+         (exports (module-map (lambda (sym var) (cons sym var)) iface)))
+    (when (any (lambda (p) (not (variable-bound? (cdr p)))) exports)
+      (save-module-excursion (lambda () (load-compiled out))))
+    (for-each
+     (lambda (p)
+       (unless (variable-bound? (cdr p))
+         (format port "~a: exported symbol `~a' is unbound in ~a~%" file (car p) mod-name)))
+     exports)))
 
 ;; Every file compiles in this one process, and a module whose load throws
 ;; stays registered half-built, so a later file that imports it fails too, as
@@ -38,10 +53,14 @@
          (ok? (catch #t
                 (lambda ()
                   (parameterize ((current-warning-port port))
-                    (compile-file file
-                                  #:output-file (string-append out-dir "/" (basename file) ".go")
-                                  #:env (if (module-file? file) (make-fresh-user-module) (script-env))
-                                  #:opts '(#:warnings (unbound-variable arity-mismatch format))))
+                    (let ((out (string-append out-dir "/" file ".go")))
+                      (mkdir-p (dirname out))
+                      (compile-file file
+                                    #:output-file out
+                                    #:env (if (module-file? file) (make-fresh-user-module) (script-env))
+                                    #:opts '(#:warnings (unbound-variable arity-mismatch format)))
+                      (let ((mod (module-name-of file)))
+                        (when mod (check-exports file mod out port)))))
                   #t)
                 (lambda (key . args)
                   (unless first-throw (set! first-throw file))

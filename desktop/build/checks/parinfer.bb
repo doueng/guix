@@ -15,7 +15,7 @@
   (let [ext (second (re-find #"\.([a-z]+)$" (str (fs/file-name path))))]
     (cond (#{"clj" "cljs" "cljc" "bb" "edn" "el" "fnl" "kbd"} ext) plain
           (#{"scm" "sls" "ss"} ext) scheme
-          (and (nil? ext) (fs/regular-file? path) (re-find #"^#!.*\bbb\b" (first-line path))) plain)))
+          (and (nil? ext) (fs/regular-file? path) (re-find #"^#!.*\b(bb|snabb)\b" (first-line path))) plain)))
 
 (defn parinfer [text flags mode]
   (let [{:keys [exit out err]} (apply p/shell {:in text :out :string :err :string :continue true}

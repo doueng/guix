@@ -17,7 +17,7 @@
             firmware-device
             firmware-directory
             firmware-esp-uuid
-            firmware-mount
+            firmware-device-mount
             firmware?
             make-firmware
             setup-firmware))

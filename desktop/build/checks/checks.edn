@@ -8,12 +8,15 @@
            "**/*.clj" "**/*.cljs"]
    :checks ["make lint"]}
   {:name "checks runner"
-   :paths ["desktop/build/checks/{affected,common,lint}.*" "desktop/build/checks/affected-test.bb" "Makefile"]
-   :checks ["make lint" "snabb desktop/build/checks/affected-test.bb"]}
+   :paths ["desktop/build/checks/{affected,common,lint,parinfer}.*" "desktop/build/checks/affected-test.bb"
+           "desktop/build/checks/checks.edn" "desktop/build/checks/scheme.scm" "Makefile"]
+   :checks ["snabb desktop/build/checks/affected-test.bb"]}
   {:name "guix system"
-   :paths ["modules/**" "desktop/system.scm" "desktop/system-facts.scm" "channels.scm"]
-   :checks ["make lint"]
+   :paths ["modules/**" "desktop/system.scm" "desktop/system-facts.scm" "channels.scm" "checkouts.lock"]
    :slow ["make build"]}
+  {:name "bootstrap"
+   :paths ["desktop/bootstrap.scm" "channels.scm" "checkouts.lock"]
+   :slow ["guix repl -- desktop/bootstrap.scm --dry-run"]}
   {:name "make gc"
    ;; A dry run resolves the bootloader from desktop/system.scm and builds the boot menu (T367).
    :paths ["desktop/gc-generations.scm" "desktop/system.scm" "modules/engstrand/system/**" "Makefile"]
@@ -22,7 +25,7 @@
    ;; The daily cache and generation pruning (T458); make gc DRY=1 covers the generations script.
    :paths ["desktop/bin/disk-prune" "desktop/lib/disk_prune.clj" "desktop/build/disk-prune/**"
            "modules/engstrand/features/disk.scm" "modules/engstrand/system/asahi.scm"]
-   :checks ["make lint" "snabb desktop/build/disk-prune/test.bb"]
+   :checks ["snabb desktop/build/disk-prune/test.bb"]
    ;; Builds the system's core handler and runs it as the kernel would.
    :slow ["snabb desktop/build/disk-prune/core-handler-test.bb"]}
   {:name "segel session"
@@ -50,14 +53,16 @@
    ;; This init.clj on segel's own OSD test: volume and brightness keys show the real
    ;; level, on a private PipeWire dummy sink (T340). Uses the installed segel.
    :paths ["desktop/configs/segel/init.clj"]
-   :checks ["SEGEL_INIT=desktop/configs/segel/init.clj SEGEL_BIN=$(command -v segel) bb ${SEGEL_DIR:-$HOME/projects/segel}/test/osd_e2e.bb"]}
+   :checks ["SEGEL_INIT=desktop/configs/segel/init.clj SEGEL_BIN=$(command -v segel) snabb ${SEGEL_DIR:-$HOME/projects/segel}/test/osd_e2e.bb"]}
   {:name "segel bombadil"
    ;; Bombadil drives a headless segel with random windows, clients, keys, layouts and outputs (T317).
    :paths ["desktop/build/segel/bombadil/**" "modules/engstrand/packages/segel.scm" "modules/engstrand/packages/bombadil.scm"]
    :checks ["snabb desktop/build/segel/bombadil/build.bb"]
    :slow ["snabb desktop/build/segel/bombadil/run.bb --time 120"]}
   {:name "guix home"
-   :paths ["modules/engstrand/features/**" "desktop/home.scm"]
+   :paths ["modules/engstrand/features/**" "modules/engstrand/packages/**"
+           "modules/engstrand/asahi/{home-sound,beatdrop,sound,video}.scm"
+           "modules/engstrand/config.scm" "desktop/home.scm" "channels.scm" "checkouts.lock"]
    :slow ["make build NAME=home"]}
   {:name "chrome fonts"
    ;; Chrome's sandbox fontconfig rejects the system profile's fonts/web/ files (T337).
@@ -91,34 +96,32 @@
    ;; The installed Home, or GUIX_HOME_DIR's; needs make home.
    :paths ["modules/engstrand/features/dotfiles.scm" "modules/engstrand/features/shell.scm"
            "desktop/build/home/session-path-test.bb"]
-   :checks ["make lint"]
    :slow ["snabb desktop/build/home/session-path-test.bb"]}
   {:name "rex skal"
    ;; A Rex tab that names no shell (the phone app, rex new, rex api) starts
    ;; the login bash, whose profile runs skal (T328).
    :paths ["desktop/build/home/rex-skal.bash_profile" "desktop/build/home/rex-skal-test.bb"
            "modules/engstrand/features/shell.scm" "desktop/build/brygga/test/brygga/shell_verify.clj"]
-   :checks ["make lint" "snabb desktop/build/home/rex-skal-test.bb"]
+   :checks ["snabb desktop/build/home/rex-skal-test.bb"]
    ;; The client on the hidden display; and the installed Home, after make home.
    :slow ["cd desktop/build/brygga && snabb verify:shell" "snabb desktop/build/home/rex-skal-test.bb --live"]}
   {:name "home shepherd check"
    :paths ["desktop/build/home/**" "modules/engstrand/features/shepherd.scm" "modules/engstrand/features/desktop.scm"
            "desktop/bin/home-shepherd-restart"]
    ;; home-shepherd-restart on a throwaway Shepherd: the old one gone, a new one running its service (T465).
-   :checks ["make lint" "snabb desktop/build/home/check-shepherd.bb ~/.guix-home" "snabb desktop/build/home/home-shepherd-restart-test.bb"]
+   :checks ["snabb desktop/build/home/check-shepherd.bb ~/.guix-home" "snabb desktop/build/home/home-shepherd-restart-test.bb"]
    :slow ["make build NAME=home"]}
   {:name "remote builder"
    :paths ["modules/engstrand/system/builder.scm" "modules/engstrand/system/builder-keys.scm" "modules/engstrand/builder/**"
-           "desktop/builder.scm" "desktop/bootloader.scm" "desktop/bin/builder-prebuild" "desktop/build/builder/**"
+           "desktop/builder.scm" "desktop/bootloader.scm" "desktop/bin/builder-prebuild" "desktop/lib/builder.clj" "desktop/build/builder/**"
            "modules/engstrand/features/builder-alert.scm" "modules/engstrand/system/reader.scm"
            "desktop/bin/reader-push"]
-   :checks ["make lint" "snabb desktop/build/builder/test.bb" "guix build -L modules -d -f desktop/bootloader.scm"]
+   :checks ["snabb desktop/build/builder/test.bb" "guix build -L modules -d -f desktop/bootloader.scm"]
    :slow ["make builder"]}
   {:name "post-quantum"
    :paths ["desktop/build/pq/**" "modules/engstrand/packages/tailscale.scm" "modules/engstrand/features/tailscale.scm"
            "modules/engstrand/features/remote-access.scm" "modules/engstrand/system/builder.scm"
            "docs/post-quantum.html"]
-   :checks ["make lint"]
    ;; Live: SSH and TLS handshakes to every endpoint we run negotiate ML-KEM (T296).
    :slow ["snabb desktop/build/pq/check.bb"]}
   {:name "obs"
@@ -126,13 +129,13 @@
            "desktop/build/obs-sampler/**" "modules/engstrand/packages/obs-sampler.scm"
            "desktop/pi/agent/skills/obs/**"]
    ;; The sampler's unit tests (labels, scrubbing, counters), then obs on samples it took.
-   :checks ["make lint" "snabb desktop/build/obs-sampler/built.clj test" "snabb desktop/build/obs/test.bb" "snabb desktop/build/obs/triage-test.bb"]
+   :checks ["snabb desktop/build/obs-sampler/built.clj test" "snabb desktop/build/obs/test.bb" "snabb desktop/build/obs/triage-test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages obs-sampler) obs-sampler)'"]}
   {:name "system hud"
    ;; segel's System HUD feed (T462): the sections from fixture readings, and a feed
    ;; that pushes for its generation and exits when segel says the HUD closed.
    :paths ["desktop/bin/system-hud" "desktop/lib/system_hud.clj" "desktop/build/system-hud/**"]
-   :checks ["make lint" "snabb desktop/build/system-hud/test.bb"]}
+   :checks ["snabb desktop/build/system-hud/test.bb"]}
   {:name "beatdrop"
    ;; T492: GravityLinux's speaker daemon, its tuning extractor and our PipeWire bridge.
    ;; The bridge's unit tests, then it end to end in a private PipeWire that cannot reach ALSA.
@@ -140,7 +143,7 @@
            "modules/engstrand/packages/beatdrop-crates.scm" "modules/engstrand/asahi/patches/macaudio/**"
            "modules/engstrand/asahi/beatdrop.scm" "modules/engstrand/packages/patches/beatdropd-max-coil-c.patch"]
    ;; measure-test: the bring-up tools' analysis and safety-gate parsing, silently.
-   :checks ["make lint" "cd desktop/build/beatdrop/pw && guix shell -L ../../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
+   :checks ["cd desktop/build/beatdrop/pw && guix shell -L ../../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
             "snabb desktop/build/beatdrop/test.bb --guix" "snabb desktop/build/beatdrop/measure-test.bb"
             "snabb desktop/build/beatdrop/preflight-test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages beatdrop) beatdropd)' -e '(@ (engstrand packages beatdrop) gravity-beatdrop-extract)'"
@@ -149,47 +152,45 @@
   {:name "root helper"
    :paths ["desktop/build/root-helper/**" "modules/engstrand/system/asahi.scm" "modules/engstrand/packages/root-helper.scm"]
    ;; src/main.zig's unit tests (the request grammar, protection, log rules), then the binary on a fixture tree.
-   :checks ["make lint" "cd desktop/build/root-helper && guix shell -L ../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
+   :checks ["cd desktop/build/root-helper && guix shell -L ../../../modules -e '(@ (engstrand packages zig) zig-0.17)' -- zig build test"
             "snabb desktop/build/root-helper/test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages root-helper) root-helper)'"]}
   {:name "checkouts"
    ;; The pinned sibling repos (T463): line tips, the lock, landing a bump, the loader's hash.
    :paths ["checkouts.lock" "desktop/bin/checkouts" "desktop/lib/checkouts.clj" "desktop/build/checkouts/**"
            "modules/engstrand/packages/assets.scm"]
-   :checks ["make lint" "snabb desktop/build/checkouts/test.bb"]
+   :checks ["snabb desktop/build/checkouts/test.bb"]
    ;; Live: Home evaluates from the pins alone.
    :slow ["guix home build -d -L modules desktop/home.scm"]}
   {:name "switch"
    :paths ["desktop/build/switch/**" "modules/engstrand/system/activate.scm" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj"]
-   :checks ["make lint" "snabb desktop/build/switch/test.bb" "snabb desktop/build/switch/activate-test.bb"]
+   :checks ["snabb desktop/build/switch/test.bb" "snabb desktop/build/switch/activate-test.bb"]
    ;; Live: a real make home (no sudo), failing when it took down varv, Rex, a Tern editor or roder (T292).
    :slow ["snabb desktop/build/switch/survive.bb -- make home"]}
   ;; make doctor (T464): stale, jj-tidy, disk, core dumps, checks drift and obs
   ;; alerts in one view; live: the real report has every section.
   {:name "doctor"
    :paths ["desktop/bin/doctor" "desktop/lib/doctor.clj" "desktop/build/doctor/**" "desktop/build/checks/common.clj"]
-   :checks ["make lint" "snabb desktop/build/doctor/test.bb"]
+   :checks ["snabb desktop/build/doctor/test.bb"]
    :slow ["snabb desktop/bin/doctor --edn"]}
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**"
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean" "desktop/lib/rex_snapshot.clj"]
    :lint ["snabb desktop/build/stale/test.bb"]
-   :checks ["make lint" "snabb desktop/build/stale/rex-restart-test.bb" "snabb desktop/build/stale/rex-autostart-test.bb"
+   :checks ["snabb desktop/build/stale/rex-restart-test.bb" "snabb desktop/build/stale/rex-autostart-test.bb"
             "snabb desktop/build/stale/rex-snapshot-test.bb"]
    :slow ["cd desktop/build/brygga && snabb verify:panes-reload"]}
   ;; The Zig projects' performance tools (T394, docs/zig-perf-tooling.html).
   {:name "zig perf tools"
    :paths ["modules/engstrand/packages/zig-perf.scm" "modules/engstrand/packages/patches/poop-hybrid-pmu.patch"
            "manifests/zig-perf.scm" "docs/zig-perf-tooling.html"]
-   :checks ["make lint"]
    :slow ["guix build -L modules -m manifests/zig-perf.scm"]}
   ;; The hotspot heatmap of a perf recording (T412, docs/zig-hotspots.html).
   {:name "heatmap"
    :paths ["desktop/build/heatmap/**" "docs/zig-hotspots.html"]
-   :checks ["make lint" "snabb desktop/build/heatmap/heatmap_test.bb"]}
+   :checks ["snabb desktop/build/heatmap/heatmap_test.bb"]}
   {:name "snabb"
    :paths ["desktop/build/snabb/**" "modules/engstrand/packages/snabb.scm"]
-   :checks ["make lint"]
    :slow ["make build NAME=home"]}
   ;; The fallback session the greeter offers beside segel (T341).
   {:name "sway fallback"
@@ -197,27 +198,24 @@
    :checks ["WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WAYLAND_DISPLAY= sway -C -c desktop/configs/sway/config"]}
   {:name "segel"
    :paths ["modules/engstrand/packages/segel.scm" "desktop/configs/segel/**"]
-   :checks ["make lint"]
    :slow ["guix build -L modules -e '(@ (engstrand packages segel) segel)'"]}
   {:name "antigravity cli"
    :paths ["modules/engstrand/packages/antigravity-cli.scm" "desktop/build/antigravity/**"]
-   :checks ["make lint"]
    :slow ["snabb desktop/build/antigravity/update.bb --check"
           "guix build -L modules -e '(@ (engstrand packages antigravity-cli) antigravity-cli)'"]}
   ;; Google's Colab CLI for the Google AI Pro compute units (T485).
   {:name "colab cli"
    :paths ["modules/engstrand/packages/colab-cli.scm" "docs/colab-cli.html"]
-   :checks ["make lint"]
    :slow ["guix build -L modules -e '(@ (engstrand packages colab-cli) colab-cli)'"
           "$(guix build -L modules -e '(@ (engstrand packages colab-cli) colab-cli)')/bin/colab version"]}
   {:name "updates"
    :paths ["desktop/bin/updates" "desktop/build/updates/**"]
-   :checks ["make lint" "snabb desktop/build/updates/test.bb"]}
+   :checks ["snabb desktop/build/updates/test.bb"]}
   {:name "jobhunt"
    ;; The Job Hunt HQ in Notion (T313): offline tests; live, a dry-run scan of the job boards.
    :paths ["desktop/bin/jobhunt" "desktop/lib/jobhunt/**" "desktop/build/jobhunt/**"
            "modules/engstrand/features/jobhunt.scm" "modules/engstrand/packages/ntn.scm" "docs/jobhunt.html"]
-   :checks ["make lint" "snabb desktop/build/jobhunt/test.bb"]
+   :checks ["snabb desktop/build/jobhunt/test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages ntn) ntn)'" "desktop/bin/jobhunt scan --dry-run"]}
   ;; ext-reload, and chrome-unified loading every extension in extensions.edn over Chrome's
   ;; DevTools pipe (T471): units on a stand-in Chrome, then a headless and a windowed one, and
@@ -225,7 +223,7 @@
   {:name "ext-reload"
    :paths ["desktop/bin/{ext-reload,chrome-unified}" "desktop/lib/chrome_devtools.clj" "desktop/build/chrome/extensions.edn"
            "desktop/build/chrome/ext-reload/**" "modules/engstrand/features/chrome-extensions.scm"]
-   :checks ["make lint" "node desktop/build/chrome/ext-reload/test.mjs" "snabb desktop/build/chrome/ext-reload/autoload-e2e.bb --unit"]
+   :checks ["node desktop/build/chrome/ext-reload/test.mjs" "snabb desktop/build/chrome/ext-reload/autoload-e2e.bb --unit"]
    :slow ["snabb desktop/build/chrome/ext-reload/autoload-e2e.bb"
           "desktop/bin/test-display --name autoload -- snabb desktop/build/chrome/ext-reload/autoload-e2e.bb --headful"
           "desktop/bin/test-display --name webdriver --no-unshare -- snabb desktop/build/chrome/ext-reload/webdriver-e2e.bb"]}
@@ -237,17 +235,16 @@
    :lint ["cd desktop/build/chrome/cookie-autoaccept && snabb test"]}
   {:name "chrome extensions"
    :paths ["desktop/build/chrome/vimium-cljs/**" "desktop/build/chrome/cookie-autoaccept/**"]
-   :checks ["make lint"]
    :slow ["for d in desktop/build/chrome/*/bb.edn; do (cd \"$(dirname \"$d\")\" && snabb e2e) || exit 1; done"
           "cd desktop/build/chrome/vimium-cljs && snabb backdrop"]}
   {:name "rexmux"
    :paths ["desktop/build/rexmux/**" "modules/engstrand/packages/rex.scm" "modules/engstrand/packages/quint.scm" "desktop/build/quint/src/**"
            "desktop/configs/brygga/config.edn"]
    :lint ["cd desktop/build/rexmux && snabb test"]
-   :checks ["make lint" "cd desktop/build/rexmux && snabb verify:quint"]
+   :checks ["cd desktop/build/rexmux && snabb verify:quint"]
    :slow ["cd desktop/build/rexmux && snabb verify:quint-mc" "cd desktop/build/rexmux && snabb test:live"]}
   {:name "brygga"
-   :paths ["desktop/build/brygga/**" "desktop/bin/brygga" "desktop/configs/brygga/**"
+   :paths ["desktop/build/brygga/**" "desktop/bin/brygga" "desktop/bin/rexmux-scrollback" "desktop/configs/brygga/**"
            "modules/engstrand/packages/ghostty.scm" "modules/engstrand/features/terminal-mux.scm"
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj"
            "desktop/build/rexmux/src/**" "desktop/lib/obs/span.clj"]
@@ -276,38 +273,36 @@
    :paths ["desktop/build/resume/**" "desktop/lib/resume.clj" "desktop/bin/{jjui,rex-ssh}"
            "desktop/pi/agent/extensions/rex-resume.ts" "desktop/configs/rex/**"
            "modules/engstrand/packages/rex.scm"]
-   :checks ["make lint" "cd desktop/build/resume && snabb test"]
+   :checks ["cd desktop/build/resume && snabb test"]
    :slow ["cd desktop/build/resume && snabb e2e" "cd desktop/build/resume && snabb tern-e2e"]}
   ;; Chrome as a Rex pane (T240): rex-chrome's plan, then a throwaway Rex
   ;; server with a fake Chrome helper, then a real Chrome in the test display.
   {:name "rex-chrome"
    :paths ["desktop/build/rex-chrome/**" "desktop/lib/rex_chrome.clj" "desktop/bin/rex-chrome"
            "desktop/build/chrome/ext-reload/reloader/**" "desktop/configs/rex/**"]
-   :checks ["make lint" "cd desktop/build/rex-chrome && snabb test"]
+   :checks ["cd desktop/build/rex-chrome && snabb test"]
    :slow ["cd desktop/build/rex-chrome && snabb e2e"
           "desktop/bin/test-display --name rex-chrome -- node desktop/build/rex-chrome/test/live.mjs"
           "cd desktop/build/brygga && snabb verify:chrome"]}
   {:name "view"
    :paths ["desktop/bin/view" "desktop/build/view/**" "modules/engstrand/features/view.scm"]
-   :lint ["snabb desktop/build/view/test.bb"]
-   :checks ["make lint"]}
+   :lint ["snabb desktop/build/view/test.bb"]}
   {:name "second brain"
    :paths ["modules/engstrand/system/second-brain.scm" "modules/engstrand/packages/second-brain.scm"
            "modules/engstrand/features/second-brain.scm" "desktop/bin/second-brain-push"
            "desktop/build/second-brain/**"]
-   :checks ["make lint" "snabb desktop/build/second-brain/test.bb"]
+   :checks ["snabb desktop/build/second-brain/test.bb"]
    :slow ["desktop/bin/second-brain-push status"]}
   {:name "asahi kernel and boot chain"
    :paths ["modules/engstrand/asahi/**" "modules/engstrand/build/**"
            "modules/engstrand/system/bootloader.scm" "desktop/build/asahi/**"]
-   :checks ["make lint"]
    :slow ["snabb desktop/build/asahi/check-kernel.bb"]}
   {:name "apple neural engine"
    :paths ["modules/engstrand/packages/omarchy-ane.scm" "modules/engstrand/system/bootloader.scm"
            "modules/engstrand/system/asahi.scm" "desktop/build/ane/**"]
    :slow ["snabb desktop/build/ane/check-packages.bb" "snabb desktop/build/ane/check-system.bb"]}
   {:name "keybindings"
-   :paths ["desktop/build/keybindings/**" "desktop/lib/**"
+   :paths ["desktop/build/keybindings/**" "desktop/lib/{keylog,mux,picker,segel_ipc}.clj"
            "desktop/configs/{keybindings,vimium,ghostty,brygga}/**" "desktop/pi/agent/skills/keybindings/**"
            "desktop/bin/{keyleader,keyguide,keylog,palette,winhint}" "desktop/build/checks/common.clj"]
    ;; The leader grammar, the launcher's rows and runners (T208), on this checkout's registries.
@@ -316,8 +311,6 @@
           "KEYLOG_FILE=/dev/null KEYGUIDE_CONFIG=desktop/configs/keybindings/bindings.edn KEYLEADER_CONFIG=desktop/configs/keybindings/leader.edn snabb desktop/build/keybindings/review-test.clj"
           "snabb desktop/build/keybindings/generate.bb --check"]
    :checks ["snabb desktop/build/keybindings/check.bb"]}
-  ;; Cmd+F inside Ghostty (T273): picking a Tern buffer and varv's Router on
-  ;; the hidden display. Needs a Tern with tern.control (TERN_BIN picks one).
   ;; The YouTube workspace (T489): desktop/bin/yt-play's units and youtube-quiet's, then end to
   ;; end in a nested segel (Cmd+O's workspace 5, the browser a third and mpv two thirds, glass
   ;; off, hwdec vaapi, dmabuf-wayland, one mpv reused) and through a test hub from a headless,
@@ -352,7 +345,7 @@
    :paths ["desktop/build/chrome-guard/**" "desktop/build/keybindings/chrome-*"
            "desktop/build/chrome/ext-reload/test.mjs" "desktop/build/chrome/*/bb.edn" "desktop/build/rex-chrome/test/**"
            "desktop/build/brygga/test/brygga/{chrome_verify,placement_e2e}.clj"]
-   :checks ["make lint" "snabb desktop/build/chrome-guard/guard.bb --self-test"]
+   :checks ["snabb desktop/build/chrome-guard/guard.bb --self-test"]
    :slow ["snabb desktop/build/chrome-guard/guard.bb"]}
   {:name "chrome launch"
    :paths ["desktop/bin/{chrome-unified,palette,keyleader}" "desktop/configs/keybindings/{leader,bindings}.edn"
@@ -376,14 +369,12 @@
           "snabb desktop/build/keybindings/chrome-video-e2e.bb"]}
   {:name "test display"
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
-   :checks ["make lint"]
    :slow ["desktop/bin/test-display check"]}
   ;; Touchpad scroll speed (T434): Ghostty's mouse-scroll-multiplier, which
   ;; brygga-panes reads too.
   {:name "touchpad scroll"
    :paths ["desktop/configs/ghostty/config" "desktop/build/brygga/csrc/brygga-panes.c"
            "desktop/build/brygga/test/brygga/{scroll_e2e.clj,scroll_reporter.bb}"]
-   :checks ["make lint"]
    :slow ["cd desktop/build/brygga && snabb verify:scroll"]}
   {:name "clipboard e2e"
    :paths ["desktop/configs/keybindings/remap.edn" "desktop/configs/ghostty/config" "desktop/configs/brygga/ghostty"
@@ -391,46 +382,46 @@
    :slow ["desktop/bin/test-display --name clipboard-e2e -- snabb desktop/build/clipboard/e2e.bb"]}
   {:name "clipboard history"
    :paths ["desktop/bin/clipboard-history" "desktop/lib/session.clj" "desktop/build/clipboard/history-test.bb"]
-   :checks ["make lint" "snabb desktop/build/clipboard/history-test.bb"]}
+   :checks ["snabb desktop/build/clipboard/history-test.bb"]}
   {:name "dns-fallback"
    :paths ["desktop/bin/dns-fallback" "desktop/build/dns-fallback/**"]
-   :checks ["make lint" "snabb desktop/build/dns-fallback/test.bb"]}
-  ;; jj-tidy (T387): plan, apply, land and undo on throwaway jj repos, jjws's
-  ;; workspace verdicts through skal, and a property that tidying never loses a
-  ;; non-empty change.
+   :checks ["snabb desktop/build/dns-fallback/test.bb"]}
   ;; resolve (T413): make lint analyses every snabb script for symbols nothing
   ;; defines; its test, on a script with T404's leftover bb.
   {:name "resolve"
    :paths ["desktop/build/checks/resolve.bb" "desktop/build/checks/resolve-test.bb"]
-   :checks ["make lint" "snabb desktop/build/checks/resolve-test.bb"]}
+   :checks ["snabb desktop/build/checks/resolve-test.bb"]}
   ;; snabb-only (T404): the lint make lint runs, on throwaway git repos.
   {:name "snabb-only"
    :paths ["desktop/bin/snabb-only" "desktop/lib/snabb_only.clj" "desktop/build/snabb-only/**" ".snabb-only"]
-   :checks ["make lint" "snabb desktop/build/snabb-only/test.clj"]}
+   :checks ["snabb desktop/build/snabb-only/test.clj"]}
+  ;; jj-tidy (T387): plan, apply, land and undo on throwaway jj repos, jjws's
+  ;; workspace verdicts through skal, and a property that tidying never loses a
+  ;; non-empty change.
   {:name "jj-tidy"
    :paths ["desktop/bin/jj-tidy" "desktop/lib/jj_tidy.clj" "desktop/lib/repos.clj" "desktop/configs/skal/init.clj"
            "desktop/build/jj-tidy/**" "desktop/pi/agent/skills/jj-tidy/**" "modules/engstrand/features/jj-tidy.scm"]
-   :checks ["make lint" "snabb desktop/build/jj-tidy/test.bb"
+   :checks ["snabb desktop/build/jj-tidy/test.bb"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/jj-tidy"]}
   ;; repos (T365): status of throwaway jj repos, and the jj tab's jjui switching
   ;; between them with its w, ] and [ keys, in a throwaway Rex server.
   {:name "repos"
    :paths ["desktop/bin/repos" "desktop/lib/repos.clj" "desktop/lib/rexctl.clj" "desktop/build/repos/**"
            "desktop/configs/jjui/**"]
-   :checks ["make lint" "snabb desktop/build/repos/test.bb"]}
+   :checks ["snabb desktop/build/repos/test.bb"]}
   ;; rex-jjui (T378): run from skal in a throwaway Rex pane, it finds its
   ;; session through REX_BLOCK and opens and closes the jjui layer.
   {:name "rex-jjui"
    :paths ["desktop/bin/rex-jjui" "desktop/lib/mux.clj" "desktop/lib/rexctl.clj" "desktop/build/rex-jjui/**"]
-   :checks ["make lint" "snabb desktop/build/rex-jjui/test.bb"]}
+   :checks ["snabb desktop/build/rex-jjui/test.bb"]}
   {:name "tailnet-index"
    ;; The index of tailnet sites (T481): the page carries every site, the probe writes a code for each.
    :paths ["modules/engstrand/features/tailnet-index*" "desktop/build/tailnet-index/**"]
-   :checks ["make lint" "snabb desktop/build/tailnet-index/test.bb"]}
+   :checks ["snabb desktop/build/tailnet-index/test.bb"]}
   {:name "taildrop"
    :paths ["desktop/bin/taildrop" "desktop/lib/session.clj" "desktop/build/taildrop/**"
            "modules/engstrand/features/tailscale.scm"]
-   :checks ["make lint" "snabb desktop/build/taildrop/test.bb"]}
+   :checks ["snabb desktop/build/taildrop/test.bb"]}
   ;; varv runs from ~/projects/varv (T359), which has its own ./check.sh. What
   ;; stays here is the wiring, and the e2e tests of the pieces guix provides.
   {:name "varv wiring"
@@ -460,7 +451,7 @@
    :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/skill-diet && snabb desktop/build/skill-diet/adapter-test.bb"]}
   {:name "rexctl"
    :paths ["desktop/bin/rexctl" "desktop/bin/rex-sandbox" "desktop/build/rexmux/test/rexmux/testserver.clj" "desktop/lib/rexctl.clj" "desktop/build/rexctl/**" "desktop/pi/agent/skills/rexmux/**"]
-   :checks ["make lint" "snabb desktop/build/rexctl/test.bb" "snabb desktop/build/rexctl/test.bb --live" "snabb desktop/build/rexctl/sandbox-test.bb"
+   :checks ["snabb desktop/build/rexctl/test.bb" "snabb desktop/build/rexctl/test.bb --live" "snabb desktop/build/rexctl/sandbox-test.bb"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/rexmux"]}
   ;; roder (T259): the M1's key remapper and synthetic input, a Zig daemon.
   ;; check builds it, runs its unit tests, its chord cases and the property tests.
@@ -481,7 +472,7 @@
            "desktop/build/brygga/test/brygga/revive_test.clj" "desktop/build/brygga/test/brygga/keep_test.clj"]
    ;; Generators apart from properties, and no agent round in a ledger that changed a property (T231).
    :lint ["cd desktop/build/pbt && snabb guard"]
-   :checks ["make lint" "cd desktop/build/pbt && snabb test" "cd desktop/build/pbt && snabb mut gate"
+   :checks ["cd desktop/build/pbt && snabb test" "cd desktop/build/pbt && snabb mut gate"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/agentic-pbt"]
    :slow ["cd desktop/build/pbt && snabb mbt brygga-connect-mbt --traces 200"]}
   {:name "rex-netem"

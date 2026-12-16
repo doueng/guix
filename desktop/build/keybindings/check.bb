@@ -18,4 +18,4 @@
 
 (step! "snabb" "desktop/build/keybindings/generate.bb" "--check")
 (doseq [t ["test" "leader-test" "review-test" "palette-test" "winhint-test" "usage-test" "chrome-table-test"]]
-  (step! "bb" (str "desktop/build/keybindings/" t ".clj")))
+  (step! "snabb" (str "desktop/build/keybindings/" t ".clj")))
