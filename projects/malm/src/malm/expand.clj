@@ -5,7 +5,10 @@
 ;; which becomes nodes again. Each node the macro made keeps the call site's
 ;; span and names the macro in :from, so errors point at both.
 (ns malm.expand
-  (:require [malm.read :as r]))
+  (:require [clojure.string :as str]
+            [malm.read :as r]))
+
+(declare compile-sq-inner)
 
 (def max-expansions
   "Expansions per top-level form, a bound on runaway macros."
@@ -62,6 +65,83 @@
       t (assoc :tag t)
       (seq fls) (assoc :flags fls))))
 
+(defn- sq-form?
+  [d op]
+  (and (seq? d) (= op (first d)) (= 2 (count d))))
+
+(defn syntax-quote
+  "Clojure code that builds form d, a syntax-quote's body: unquote ~x is x,
+  ~@xs splices xs into the list or vector around it, name# is a fresh symbol
+  (one per name in this syntax-quote, each time the code runs), and any other
+  symbol stands for itself, unqualified, since Malm has no namespaces. A
+  tag such as ^i32 on a symbol or list stays on it."
+  [d]
+  (let [gens (atom {})
+        walk (fn walk [d]
+               (let [code (cond
+                            (sq-form? d 'unquote) (second d)
+                            (sq-form? d 'unquote-splicing)
+                            (throw (ex-info "~@ splices only inside a list or vector" {}))
+                            (sq-form? d 'syntax-quote)
+                            (throw (ex-info "a syntax-quote inside a syntax-quote is not supported" {}))
+                            (and (symbol? d) (str/ends-with? (name d) "#"))
+                            (or (@gens d)
+                                (let [g (gensym "sqg")]
+                                  (swap! gens assoc d g)
+                                  g))
+                            (symbol? d) (list 'quote d)
+                            (or (seq? d) (vector? d) (map? d))
+                            (let [items (if (map? d) (mapcat identity d) d)
+                                  parts (mapv (fn [x] (if (sq-form? x 'unquote-splicing)
+                                                       (second x)
+                                                       (list 'list (walk x))))
+                                             items)
+                                  cat (cons 'concat parts)]
+                              (cond (seq? d) (list 'apply 'list cat)
+                                    (vector? d) (list 'vec cat)
+                                    :else (list 'apply 'array-map cat)))
+                            :else d)
+                     m (dissoc (meta d) :line :column :end-line :end-column)]
+                 (cond (empty? m) code
+                       ;; ^i32 ~name: the tag goes on the name's value
+                       (sq-form? d 'unquote) (list 'vary-meta code 'merge (list 'quote m))
+                       :else (list 'with-meta code (list 'quote m)))))
+        body (walk d)]
+    (if (seq @gens)
+      (list 'let (vec (mapcat (fn [[s g]] [g (list 'symbol (list 'str (subs (name s) 0 (dec (count (name s))))
+                                                                  "__" (list 'swap! 'malm.expand/gensym-counter 'inc)))])
+                              @gens))
+            body)
+      body)))
+
+(def gensym-counter
+  "Fresh numbers for name# symbols (and gensym), counted per process: no
+  two expansions share one."
+  (atom 0))
+
+(defn compile-sq
+  "Macro body data d with each syntax-quote replaced by the code that builds it."
+  [d]
+  (cond
+    (sq-form? d 'syntax-quote) (syntax-quote (compile-sq-inner (second d)))
+    (or (sq-form? d 'unquote) (sq-form? d 'unquote-splicing))
+    (throw (ex-info "~ and ~@ stand only inside a syntax-quote `" {}))
+    (seq? d) (with-meta (apply list (map compile-sq d)) (meta d))
+    (vector? d) (with-meta (mapv compile-sq d) (meta d))
+    (map? d) (with-meta (into {} (map (fn [[k v]] [(compile-sq k) (compile-sq v)]) d)) (meta d))
+    :else d))
+
+(defn compile-sq-inner
+  "A syntax-quote's body with the syntax-quotes inside its unquotes compiled."
+  [d]
+  (cond
+    (or (sq-form? d 'unquote) (sq-form? d 'unquote-splicing))
+    (with-meta (list (first d) (compile-sq (second d))) (meta d))
+    (seq? d) (with-meta (apply list (map compile-sq-inner d)) (meta d))
+    (vector? d) (with-meta (mapv compile-sq-inner d) (meta d))
+    (map? d) (with-meta (into {} (map (fn [[k v]] [(compile-sq-inner k) (compile-sq-inner v)]) d)) (meta d))
+    :else d))
+
 (defn head [n]
   (when (and (= :list (:k n)) (= :sym (:k (first (:items n)))))
     (:v (first (:items n)))))
@@ -75,9 +155,100 @@
     {:name (:v nm)
      :span (:span n)
      ;; a body the host cannot compile is the macro's error, at its span (T500)
-     :f (try (eval (list* 'fn (node->data args) (map node->data body)))
+     :f (try (eval (list* 'fn (node->data args) (map (comp compile-sq node->data) body)))
              (catch Exception e
                (r/fail :E109 (str "defmacro " (:v nm) " does not compile: " (ex-message e)) (:span n))))}))
+
+(defn- mk
+  "A list node of items at n's span, as if the person had written it there."
+  [n items]
+  (cond-> {:k :list :items (vec items) :span (:span n)} (:from n) (assoc :from (:from n))))
+
+(defn- sym-node [n s] (cond-> {:k :sym :v s :span (:span n)} (:from n) (assoc :from (:from n))))
+
+(defn- kw? [n v] (and (= :kw (:k n)) (= v (:v n))))
+
+(defn- binding-vec
+  "The [name expr] vector of a :some or :let clause, or E112."
+  [what clause-kw b]
+  (when-not (and (= :vec (:k b)) (= 2 (count (:items b))) (= :sym (:k (first (:items b)))))
+    (r/fail :E112 (str what " :" clause-kw " wants [name expr]") (:span b)))
+  b)
+
+(defn- clauses
+  "The clauses of cond's or guard!'s items: {:test n :then n} | {:some vec
+  :then n} | {:let vec} | {:else n}; E112 for a malformed one."
+  [what items]
+  (loop [xs items out []]
+    (if-let [[a & more] (seq xs)]
+      (cond
+        (kw? a "let") (let [[b & more] more] (recur more (conj out {:let (binding-vec what "let" (or b a))})))
+        (kw? a "some") (let [[b t & more] more]
+                          (when-not t (r/fail :E112 (str what " :some wants [name expr] and a value") (:span a)))
+                          (recur more (conj out {:some (binding-vec what "some" b) :then t})))
+        (kw? a "else") (let [[t & more] more]
+                          (when-not t (r/fail :E112 (str what " :else wants a value") (:span a)))
+                          (when (seq more) (r/fail :E112 (str what " :else must be the last clause") (:span (first more))))
+                          (recur more (conj out {:else t})))
+        :else (let [[t & more] more]
+                (when-not t (r/fail :E112 (str what " wants a test and a value") (:span a)))
+                (recur more (conj out {:test a :then t}))))
+      out)))
+
+(defn- sugar-andor
+  "(and a b c ...) as (and a (and b c ...)): Malm's and and or take two."
+  [n]
+  (let [[h & args] (:items n)]
+    (when (> (count args) 2)
+      (mk n [h (first args) (mk n (cons h (rest args)))]))))
+
+(defn- sugar-cond
+  "(cond test v ... :else d): nested ifs. A :some [x e] v clause is if-some,
+  a :let [x e] clause binds x for the clauses after it. An :else comes last."
+  [n]
+  (let [cs (clauses "cond" (rest (:items n)))]
+    (when-not (:else (last cs))
+      (r/fail :E112 "cond wants an :else clause last (Malm's if has two branches)" (:span n)))
+    (reduce (fn [acc c]
+              (cond (:let c) (mk n [(sym-node n "let") (:let c) acc])
+                    (:some c) (mk n [(sym-node n "if-some") (:some c) (:then c) acc])
+                    (:test c) (mk n [(sym-node n "if") (:test c) (:then c) acc])
+                    :else (r/fail :E112 "cond's :else must be the last clause" (:span n))))
+            (:else (last cs))
+            (reverse (butlast cs)))))
+
+(defn- sugar-guard
+  "(guard! [test else ...] body...): each test must hold, else the guard! is
+  that clause's else value; a :some [x e] else clause binds x to e's value
+  when e is some, and a :let [x e] clause binds x. Then the body, flat,
+  instead of nested ifs and if-somes."
+  [n]
+  (let [[_ cv & body] (:items n)]
+    (when-not (and cv (= :vec (:k cv)) (seq body))
+      (r/fail :E112 "guard! wants a clause vector and a body" (:span n)))
+    (let [cs (clauses "guard!" (:items cv))
+          tail (if (= 1 (count body)) (first body) (mk n (cons (sym-node n "do") body)))]
+      (reduce (fn [acc c]
+                (cond (:let c) (mk n [(sym-node n "let") (:let c) acc])
+                      (:some c) (mk n [(sym-node n "if-some") (:some c) acc (:then c)])
+                      (:test c) (mk n [(sym-node n "if") (:test c) acc (:then c)])
+                      :else (r/fail :E112 "guard! has no :else clause: each test has its own else value" (:span n))))
+              tail
+              (reverse cs)))))
+
+(defn- sugar-arith
+  "(+ a b c ...) as (+ (+ a b) c) ...: the operations run left to right, each
+  checked for overflow at its own type, as two-operand calls would."
+  [n]
+  (let [[h & args] (:items n)]
+    (when (> (count args) 2)
+      (mk n [h (mk n (cons h (butlast args))) (last args)]))))
+
+(def sugar
+  "Built-in forms that rewrite to core forms before the checker: a node, or
+  nil when the form is core already. A defmacro of the same name wins."
+  {"and" sugar-andor "or" sugar-andor "cond" sugar-cond "guard!" sugar-guard
+   "+" sugar-arith "-" sugar-arith "*" sugar-arith})
 
 (defn expand
   "n with every macro call expanded, outermost first."
@@ -92,6 +263,10 @@
                          (catch Exception e
                            (r/fail :E111 (str "macro " h " threw: " (ex-message e)) (:span n))))]
             (recur macros (data->node out (:span n) {:macro h :span span}) budget)))
+      (and h (sugar h) ((sugar h) n))
+      (do (when (<= @budget 0) (r/fail :E110 (str "more than " max-expansions " expansions") (:span n)))
+          (swap! budget dec)
+          (recur macros ((sugar h) n) budget))
       (#{:list :vec :map} (:k n)) (update n :items (fn [xs] (mapv #(expand macros % budget) xs)))
       :else n)))
 

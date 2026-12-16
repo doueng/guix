@@ -1724,7 +1724,7 @@
                             (when-not (and (= :sym (:k nm)) (= :vec (:k args)))
                               (fail :E109 "defcomptime wants a name and argument vector" n))
                             (conj acc (symbol (:v nm))
-                                  (list* 'fn (x/node->data args) (map x/node->data body)))))
+                                  (list* 'fn (x/node->data args) (map (comp x/compile-sq x/node->data) body)))))
                         ['type-info 'malm.check/type-info] ct-defs)]
           (vec
            (mapcat
@@ -1732,7 +1732,7 @@
               (let [[_ expr & extra] (:items n)]
                 (when (or (nil? expr) (seq extra))
                   (fail :E207 "comptime wants one expression" n))
-                (let [out (try (eval (list 'let bindings (x/node->data expr)))
+                (let [out (try (eval (list 'let bindings (x/compile-sq (x/node->data expr))))
                                (catch Exception e
                                  (fail :E111 (str "comptime threw: " (ex-message e)) n)))
                       node (x/data->node out (:span n) {:macro "comptime" :span (:span n)})]

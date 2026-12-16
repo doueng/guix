@@ -151,6 +151,14 @@
         (\) \] \}) (fail :E105 (str "unexpected " c) [i (inc i)])
         \' (let [[n j] (read-form s (inc i))]
              [{:k :list :items [{:k :sym :v "quote" :span [i (inc i)]} n] :span [i (second (:span n))]} j])
+        ;; syntax-quote, unquote and unquote-splicing, for defmacro bodies
+        ;; (malm.expand turns them into list-building code)
+        \` (let [[n j] (read-form s (inc i))]
+             [{:k :list :items [{:k :sym :v "syntax-quote" :span [i (inc i)]} n] :span [i (second (:span n))]} j])
+        \~ (let [splice? (and (< (inc i) (count s)) (= \@ (.charAt s (inc i))))
+                 k (if splice? (+ i 2) (inc i))
+                 [n j] (read-form s k)]
+             [{:k :list :items [{:k :sym :v (if splice? "unquote-splicing" "unquote") :span [i k]} n] :span [i (second (:span n))]} j])
         \^ (let [[tag j] (read-form s (inc i))]
              (if (= :kw (:k tag))
                ;; ^:flag (as ^:alloc on a defn name): a flag, beside any tag
@@ -164,8 +172,12 @@
                  [(assoc n :tag tv :span [i (second (:span n))]) k])))
         (if (delims c)
           (fail :E107 (str "unsupported syntax " c " in this prototype") [i (inc i)])
-          (let [j (token-end s i)]
-            [(atom-node (subs s i j) [i j]) j]))))))
+          (let [j (token-end s i)
+                n (atom-node (subs s i j) [i j])]
+            ;; name# in a syntax-quote: a fresh symbol per expansion
+            (if (and (= :sym (:k n)) (< j (count s)) (= \# (.charAt s j)))
+              [(assoc n :v (str (:v n) "#") :span [i (inc j)]) (inc j)]
+              [n j])))))))
 
 (defn read-all
   "Every top-level form of the source text s."

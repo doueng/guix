@@ -60,6 +60,17 @@ variable is a cell whose values merge where paths join, a &mut parameter is
 the caller's cell. An (uninit A) element is any value there, and the read
 before a write that the interpreter traps as :uninit is not encoded.
 
+Sugar (T519), rewritten to core forms before the checker (a defmacro of
+the same name wins): + - * and and or take any number of operands, + - *
+left to right, each step checked at its type; (cond test v ... :else d)
+with :let [x e] clauses that bind for the clauses after them and :some
+[x e] v clauses that are if-some (E112 without a last :else, as if has two
+branches); (guard! [test else ... :some [x e] else :let [x e]] body...)
+gives the first failing clause's else value or the body, flat instead of
+nested ifs. A defmacro body may syntax-quote: `(f ~x ~@xs) builds the list,
+name# is a fresh symbol each expansion, and a tag such as ^i32 ~name stays
+on the value.
+
 Generics and allocation (T511): (defgeneric G [T ^usize n] {:requires
 [...]} (defstruct G [...]) defn ...) lowers to a Zig function
 `fn G(comptime T: type, comptime n: usize) type` returning G's struct, with
