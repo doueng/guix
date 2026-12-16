@@ -232,8 +232,7 @@ document.getElementById('v').srcObject = c.captureStream(25);
                                (call "Input.dispatchKeyEvent" (cond-> {:type t :key k :code (str "Key" (str/upper-case k))
                                                                          :windowsVirtualKeyCode (int (first (str/upper-case k)))
                                                                          :modifiers (if (= k (str/upper-case k)) 8 0)}
-                                                                  (= t "keyDown") (assoc :text k)) :session sid)))
-]
+                                                                  (= t "keyDown") (assoc :text k)) :session sid)))]
         (try
           (check "the test Chrome answers on its pipe" (wait-for 30000 #(call "Browser.getVersion" {} :timeout-ms 3000)))
           (let [vim (devtools/load-unpacked! pipe (str root "/desktop/build/chrome/vimium-cljs/ext"))

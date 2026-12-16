@@ -6,7 +6,7 @@
  ;;   :chord  Chrome's own keyboard shortcut, sent to Chrome by segel; a vector is steps:
  ;;           chords, {:text "..."} typed and {:wait ms}
  ;;   :type   Vimium keys typed into the page (listed only while Chrome has focus)
- ;;   :bin    a program from desktop/bin and its arguments, as ["yt-play" "from-chrome"]
+ ;;   :bin    a program from desktop/bin and its arguments, as ["yt-play" "pause"]
  ;; :url, :api, :bin and :chord rows run from any window; a :chord row focuses Chrome first.
  ;; :keys is the direct key, which the palette shows. desktop/bin/palette reads the table too.
  :chrome
@@ -63,12 +63,10 @@
   {:label "Bookmark this tab" :keys "Ctrl+D" :api "bookmark"}
   {:label "Bookmark all tabs (into a new folder)" :keys "Ctrl+Shift+D" :api "bookmark-all-tabs"}
   {:label "Add to reading list" :api "reading-list"}
-  ;; YouTube in mpv (T489, desktop/bin/yt-play): the tab's video, or the feed's hovered one,
-  ;; on the AVD decoder and the overlay plane; the keys are Alt+Space v in Chrome or the player.
-  {:label "YouTube: play in mpv beside Chrome" :keys "Alt+Space v v" :bin ["yt-play" "from-chrome"]}
-  {:label "YouTube: play in mpv fullscreen, or toggle its fullscreen" :keys "Alt+Space v f" :bin ["yt-play" "toggle-fullscreen"]}
-  {:label "YouTube: queue in mpv" :keys "Alt+Space v q" :bin ["yt-play" "from-chrome" "--queue"]}
-  {:label "YouTube: mpv split 50/50 or 35/65" :keys "Alt+Space v w" :bin ["yt-play" "layout" "toggle"]}
+  ;; The YouTube workspace (T489, desktop/bin/yt-play): Cmd+O shows it; in its browser
+  ;; vimium-cljs's M and gm send a video to its mpv; Alt+Space v in the browser or mpv drives it.
+  {:label "YouTube workspace: browser and mpv" :keys "Cmd+O" :bin ["yt-play" "workspace"]}
+  {:label "YouTube: mpv fullscreen or back" :keys "Alt+Space v f" :bin ["yt-play" "fullscreen"]}
   {:label "YouTube: mpv play or pause" :keys "Alt+Space v Space" :bin ["yt-play" "pause"]}
   {:label "YouTube: mpv back 10 s" :keys "Alt+Space v h" :bin ["yt-play" "seek" "-10"]}
   {:label "YouTube: mpv forward 10 s" :keys "Alt+Space v l" :bin ["yt-play" "seek" "10"]}

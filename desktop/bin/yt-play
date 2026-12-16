@@ -351,9 +351,10 @@ end)
                {:extra-env (browser-env) :in "" :out :write :out-file (fs/file log) :err :out})))
 
 (defn workspace!
-  "Cmd+O: start the browser and an idle player when they are not running, then
-  lay them out (segel's rules already put both on the workspace)."
+  "Cmd+O: show the workspace, start the browser and an idle player when they are
+  not running, then lay them out (segel's rules already put both there)."
   []
+  (when (segel?) (segel/ctl (list 'segel.main/switch-workspace! workspace)))
   (let [browser? (browser-running?)]
     (when-not browser? (start-browser!))
     (when-not (running?) (start-player! nil {}))

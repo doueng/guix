@@ -318,15 +318,18 @@
    :checks ["snabb desktop/build/keybindings/check.bb"]}
   ;; Cmd+F inside Ghostty (T273): picking a Tern buffer and varv's Router on
   ;; the hidden display. Needs a Tern with tern.control (TERN_BIN picks one).
-  ;; YouTube in mpv (T489): desktop/bin/yt-play's units, then end to end in a nested segel
-  ;; (split, glass off, hwdec vaapi, dmabuf-wayland, reuse, fullscreen and split round trips)
-  ;; and on a headless throwaway Chrome (from-chrome, the feed's hovered link, history sync).
-  ;; SEGEL_BIN=<T477's segel> for the :video-plane counter; planes need DRM, so nested SKIPs it.
+  ;; The YouTube workspace (T489): desktop/bin/yt-play's units and youtube-quiet's, then end to
+  ;; end in a nested segel (Cmd+O's workspace 5, the browser a third and mpv two thirds, glass
+  ;; off, hwdec vaapi, dmabuf-wayland, one mpv reused) and through a test hub from a headless,
+  ;; muted Chrome (vimium-cljs's M on a watch page and over a link, gm), silent throughout.
+  ;; snabb desktop/build/yt-play/live.bb --shots DIR does the same on the real youtube.com
+  ;; (network). SEGEL_BIN=<T477's segel> for the :video-plane counter; nested SKIPs it.
   {:name "yt-play"
    :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,segel_ipc}.clj"
+           "desktop/build/chrome/youtube-quiet/**" "desktop/build/chrome/vimium-cljs/src/vimium_cljs/video.cljs"
            "modules/engstrand/features/video.scm" "docs/yt-play.html"]
-   :checks ["snabb desktop/build/yt-play/test.clj"]
-   :slow ["snabb desktop/build/yt-play/e2e.bb"
+   :checks ["snabb desktop/build/yt-play/test.clj" "node desktop/build/chrome/youtube-quiet/test.mjs"]
+   :slow ["snabb desktop/build/yt-play/e2e.bb" "node desktop/build/chrome/youtube-quiet/test.mjs --e2e"
           "guix build -L modules -e '(@ (engstrand features video) mpv-unpropagated)'"]}
   {:name "winhint inner targets"
    :paths ["desktop/bin/winhint" "desktop/build/keybindings/winhint-e2e.bb" "desktop/lib/picker.clj"]

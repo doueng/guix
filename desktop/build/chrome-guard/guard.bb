@@ -30,7 +30,7 @@
    {:name "unified-mem" :cmd "cd desktop/build/brygga && snabb verify:unified-mem"}
    {:name "ext-reload" :cmd "node desktop/build/chrome/ext-reload/test.mjs"}
    {:name "autoload" :cmd "snabb desktop/build/chrome/ext-reload/autoload-e2e.bb"}
-   {:name "yt-play" :cmd "snabb desktop/build/yt-play/e2e.bb chrome"}
+   {:name "yt-play" :cmd "snabb desktop/build/yt-play/e2e.bb chain"}
    {:name "vimium-cljs-e2e" :cmd "cd desktop/build/chrome/vimium-cljs && snabb e2e"}
    {:name "vimium-cljs-backdrop" :cmd "cd desktop/build/chrome/vimium-cljs && snabb backdrop"}
    {:name "cookie-autoaccept-e2e" :cmd "cd desktop/build/chrome/cookie-autoaccept && snabb e2e"}
