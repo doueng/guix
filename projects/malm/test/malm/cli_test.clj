@@ -112,7 +112,8 @@
           put! (fn [f s] (.mkdirs (.getParentFile (java.io.File. (str d "/" f)))) (spit (str d "/" f) s) (str d "/" f))
           _ (put! "src/limits.malm" "(ns seg.limits)\n(defstruct Box [^i32 x ^i32 w])\n(defn ^i32 right [^Box b] (+ (. b :x) (. b :w)))\n")
           _ (put! "src/render/clip.malm" "(ns seg.render.clip (:require [seg.limits :as lim]))\n(defn ^i32 wid [^lim/Box b] (- (lim/right b) (. b :x)))\n(defn ^lim/Box mk [^i32 w] (lim/Box 1i32 w))\n(defn ^i32 v [^i32 x] x)\n")
-          f (put! "src/input/router.malm" "(ns seg.input.router (:require [seg.render.clip :as clip] [seg.limits :as l]))\n(defn ^i32 main [] (let [b (l/Box 2i32 7i32) c (clip/mk 4i32)] (+ (clip/wid b) (clip/v (l/right c)))))\n")
+          _ (put! "src/render/ui_motion.malm" "(ns seg.render.ui-motion)\n(defn ^i32 speed [] 3i32)\n")
+          f (put! "src/input/router.malm" "(ns seg.input.router (:require [seg.render.clip :as clip] [seg.limits :as l] [seg.render.ui-motion :as um]))\n(defn ^i32 main [] (let [b (l/Box 2i32 7i32) c (clip/mk 4i32)] (+ (clip/wid b) (clip/v (l/right c)) (um/speed))))\n")
           _ (put! "src/bad.malm" "(ns seg.bad)\n(defn ^i32 f [] 1i32)\n(defenum E)\n")
           fb (put! "src/input/usebad.malm" "(ns seg.input.usebad (:require [seg.bad :as b]))\n(defn ^i32 main [] (b/f))\n")
           bin (str d "/router")
@@ -126,10 +127,10 @@
           ;; a bare file name, run from the file's own directory
           r6 (sh/sh (.getAbsolutePath (java.io.File. "bin/malm")) "run" "router.malm" :dir (str d "/src/input"))]
       (check! "shared module: run, verify and build agree on one type"
-              (and (= [0 "12\n"] (take 2 r1))
+              (and (= [0 "15\n"] (take 2 r1))
                    (= 0 (first r2)) (str/includes? (second r2) "PROVED  main")
-                   (or (not zig?) (and (= 0 (first r3)) (= "12\n" r4)))
-                   (= [0 "12\n"] [(:exit r6) (:out r6)]))
+                   (or (not zig?) (and (= 0 (first r3)) (= "15\n" r4)))
+                   (= [0 "15\n"] [(:exit r6) (:out r6)]))
               [r1 r2 r3 r4 r6])
       (check! "an error inside a required module points into it"
               (and (= 1 c5) (re-find #"(^|/)bad\.malm:3:1: error E207" e5))

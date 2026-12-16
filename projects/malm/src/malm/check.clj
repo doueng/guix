@@ -1722,8 +1722,10 @@
                               (= :sym (:k al)) (empty? more))
                  (fail :E207 "a :require wants [other.name :as alias]" spec))
                (let [ss (segs (:v nm))
-                     cands (for [r roots, parts [(rest ss) ss] :when (seq parts)]
-                             (str (apply fs/path r (concat (butlast parts) [(str (last parts) ".malm")]))))
+                     cands (for [r roots, parts [(rest ss) ss] :when (seq parts)
+                                 ;; as Clojure: ui-motion is ui_motion.malm (then ui-motion.malm)
+                                 f [#(str/replace % "-" "_") identity]]
+                             (str (apply fs/path r (map f (concat (butlast parts) [(str (last parts) ".malm")])))))
                      hit (first (filter fs/exists? cands))
                      _ (when-not hit
                          (fail :E301 (str "cannot find module " (:v nm) " (looked for " (str/join ", " (distinct cands)) ")") nm))
