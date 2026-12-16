@@ -43,7 +43,7 @@
   (let [app (site (fs/create-temp-dir))
         gz {"accept-encoding" "gzip, deflate, br"}
         html (page app)
-        blocking (for [[path v] (named-files html) :when (not (#{"/highlights.js" "/jj.cljs"} path))] [path v])
+        blocking (for [[path v] (named-files html) :when (not (#{"/highlights.js" "/jj.cljs" "/term.cljs"} path))] [path v])
         sizes (into {"/" (count (.readAllBytes ^java.io.InputStream (:body (get! app "/" gz))))}
                     (for [[path v] blocking]
                       [path (count (.readAllBytes ^java.io.InputStream (:body (get! app path gz (str "v=" v)))))]))]
@@ -55,9 +55,11 @@
       (is (< (reduce + (vals sizes)) (* 300 1024)) (pr-str sizes)))
     (testing "highlights.js does not hold up the first view"
       (is (re-find #"<script async src=\"/highlights.js\?v=" html)))
-    (testing "the jj tab is named by its version but neither inlined nor fetched (T260)"
+    (testing "the jj and term tabs are named by version but neither inlined nor fetched (T260)"
       (is (re-find #"<link rel=\"x-varv-lazy\" data-name=\"jj\" href=\"/jj.cljs\?v=" html))
-      (is (not (str/includes? html "(ns jj"))))))
+      (is (not (str/includes? html "(ns jj")))
+      (is (re-find #"<link rel=\"x-varv-lazy\" data-name=\"term\" href=\"/term.cljs\?v=" html))
+      (is (not (str/includes? html "(ns varv.web.term"))))))
 
 (deftest a-file-the-page-names-is-kept-for-good-and-the-page-is-asked-again
   (let [app (site (fs/create-temp-dir))

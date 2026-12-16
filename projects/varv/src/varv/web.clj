@@ -9,6 +9,7 @@
             [varv.docs :as docs]
             [varv.inbox :as inbox]
             [varv.jj :as jj]
+            [varv.kaj :as kaj]
             [varv.machine :as machine]
             [varv.super.client :as super]
             [varv.super.host :as host]
@@ -596,6 +597,55 @@
             :else (json-response 200 (assoc (jj/act! repo body) :ok true)))
       (catch clojure.lang.ExceptionInfo e (jj-error e)))))
 
+(defn- kaj-api
+  "/api/kaj/*: authenticated Tailscale proxy to the local `kaj` Unix socket
+  (status, binary delta frames, structured skal tables, and control actions)."
+  [{:keys [uri request-method] :as request}]
+  (cond
+    (and (= uri "/api/kaj/status") (= :get request-method))
+    (json-response 200 (kaj/status))
+
+    (and (= uri "/api/kaj/ws") (= :get request-method))
+    (let [pane-id (or (some-> (:query-string request)
+                              (->> (re-find #"pane=(\d+)"))
+                              second)
+                      "1")]
+      (server/as-channel request
+        {:on-open (fn [ch]
+                    (if (server/websocket? ch)
+                      (server/send! ch (json/generate-string (kaj/pane-frame pane-id)))
+                      (do
+                        (server/send! ch {:status 200
+                                          :headers {"content-type" "text/event-stream"
+                                                    "cache-control" "no-cache"}} false)
+                        (server/send! ch (str "event: frame\ndata: "
+                                              (json/generate-string (kaj/pane-frame pane-id))
+                                              "\n\n") false))))
+         :on-receive (fn [ch msg]
+                       (try
+                         (let [req (json/parse-string (str msg) true)]
+                           (cond
+                             (= "frame" (:type req))
+                             (server/send! ch (json/generate-string (kaj/pane-frame (or (:pane_id req) pane-id))))
+                             (= "ctl" (:type req))
+                             (server/send! ch (json/generate-string (kaj/ctl! req)))))
+                         (catch Throwable _ nil)))}))
+
+    (and (re-matches #"/api/kaj/pane/\d+/frame" uri) (= :get request-method))
+    (let [[_ pid] (re-matches #"/api/kaj/pane/(\d+)/frame" uri)]
+      (json-response 200 (kaj/pane-frame pid)))
+
+    (= uri "/api/kaj/ctl")
+    (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+          (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+          :else (let [body (try (json/parse-string (slurp (:body request)) true)
+                                (catch Exception _ nil))]
+                  (if (map? body)
+                    (json-response 200 (kaj/ctl! body))
+                    (json-response 400 {:error "Invalid JSON body"}))))
+
+    :else (json-response 404 {:error "Not found"})))
+
 (defn- machine-api
   "/api/machine: which boot the laptop is in, and /api/machine/reboot, a
   reboot asked for from the page (T444)."
@@ -630,6 +680,7 @@
                                         (json-response 405 {:error "Method not allowed"}))
                 (= uri "/docs/view") (doc-page (doc-roots) request)
                 (str/starts-with? uri "/api/jj/") (jj-api repos request)
+                (str/starts-with? uri "/api/kaj/") (kaj-api request)
                 (str/starts-with? uri "/api/machine") (machine-api request)
                 (str/starts-with? uri "/api/") (api conversations super-dir request)
                 :else (or (asset request) (json-response 404 {:error "Not found"}))))

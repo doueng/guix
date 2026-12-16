@@ -22,6 +22,7 @@
    "/sw.js" ["sw.js" "text/javascript"]
    "/app.cljs" ["app.cljs" "text/plain"]
    "/jj.cljs" ["jj.cljs" "text/plain"]
+   "/term.cljs" ["term.cljs" "text/plain"]
    "/conversation.cljc" ["conversation.cljc" "text/plain"]
    "/markdown.cljc" ["markdown.cljc" "text/plain"]})
 

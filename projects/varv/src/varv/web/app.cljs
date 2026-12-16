@@ -360,6 +360,7 @@
           (= h "router") [:router]
           (str/starts-with? h "s/") [:session (subs h 2)]
           (re-matches #"jj(/.*)?" h) [:jj (subs h 2)]
+          (re-matches #"term(/.*)?" h) [:term (subs h 4)]
           (= h "docs") [:docs]
           (= h "laptop") [:laptop]
           (str/starts-with? h "doc/") [:doc (js/decodeURIComponent (subs h 4))]
@@ -729,6 +730,7 @@
       [:a.link {:href "#router" :on {:click (fn [e] (.preventDefault e) (go! "#router"))}} "Router"]
       [:a.link {:href "#docs" :on {:click (fn [e] (.preventDefault e) (go! "#docs"))}} "Docs"]
       [:a.link {:href "#jj" :on {:click (fn [e] (.preventDefault e) (go! "#jj"))}} "jj"]
+      [:a.link {:href "#term" :on {:click (fn [e] (.preventDefault e) (go! "#term"))}} "Term"]
       [:a.link {:href "#laptop" :on {:click (fn [e] (.preventDefault e) (go! "#laptop"))}} "Laptop"]
       (live-view live)]
      [:div.chips (chip f "all" "All") (chip f "you" "Needs you") (chip f "backlog" "Backlog") (chip f "archived" "Archived")]
@@ -1110,6 +1112,7 @@
     :session (session-view s)
     :router (router-view s)
     :jj (lazy-view s :jj "jj")
+    :term (lazy-view s :term "Term")
     :docs (docs-view s)
     :doc (doc-view s (second view))
     :laptop (laptop-view s)
@@ -1220,6 +1223,7 @@
       :laptop (sync-machine!)
       :doc (when-not (:docs @state) (sync-docs!))
       :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))
+      :term (if-let [f (get-in @lazy [:term :route!])] (f (second view)) (load-lazy! :term))
       nil)))
 
 (defn- near-bottom? []
