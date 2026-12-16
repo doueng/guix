@@ -22,7 +22,13 @@
     (binding [c/*source-dir* parent
               c/*load-module* load-imported-module
               c/*loading-paths* (conj c/*loading-paths* p)]
-      (-> s r/read-all x/expand-all (c/check-program {:require-main? false :module? true :counter counter})))))
+      (try (-> s r/read-all x/expand-all (c/check-program {:require-main? false :module? true :counter counter}))
+           ;; an error inside the module points into the module, not at its importer
+           (catch clojure.lang.ExceptionInfo x
+             (let [d (ex-data x)]
+               (throw (if (and (:malm/error d) (not (:malm/file d)))
+                        (ex-info (ex-message x) (assoc d :malm/file p :malm/source s) x)
+                        x))))))))
 
 (defn checked
   "The typed program for source text s; throws ex-info with :malm/error."
@@ -67,7 +73,9 @@
   "The compile errors of ex (source s at file) as data, in source order:
   one per broken defn when check got that far, else the one."
   [file s ex]
-  (let [d (ex-data ex)]
+  (let [d (ex-data ex)
+        file (:malm/file d file)
+        s (:malm/source d s)]
     (vec (for [e (or (:malm/errors d) [(assoc d :message (ex-message ex))])
                :let [{:keys [malm/error span from]} e
                      [l col] (r/line-col s (first span))]]
@@ -79,7 +87,7 @@
 (defn explain
   "One line per compile error of source s at file."
   [file s ex]
-  (str/join "\n" (for [{:keys [code message line col from]} (errors file s ex)]
+  (str/join "\n" (for [{:keys [code message file line col from]} (errors file s ex)]
                     (str file ":" line ":" col ": error " (name code) ": " message
                          (when from
                            (str " (in the expansion of macro " (:macro from) " defined at " file ":" (:line from) ":" (:col from) ")"))))))

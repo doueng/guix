@@ -4,6 +4,7 @@
 ;; --edn results, every broken defn in one check, expand, map.
 (ns malm.cli-test
   (:require [clojure.edn :as edn]
+            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [malm.core :as m]
             [malm.main :as main]))
@@ -104,6 +105,32 @@
                    (= [0 "42\n"] [c2 o2])
                    (= 0 c3) (= [{:alias "ex" :path "../lib/util/extra.malm"}] (:uses (edn/read-string o3))))
               [c1 e1 c2 o2 o3]))
+    ;; two modules that require one third agree on its types (the review's
+    ;; case: clip takes a lim/Box, router builds an l/Box and passes it), in
+    ;; run, verify and build; and an error inside a module points into it
+    (let [d (str (System/getProperty "java.io.tmpdir") "/malm-cli-shared")
+          put! (fn [f s] (.mkdirs (.getParentFile (java.io.File. (str d "/" f)))) (spit (str d "/" f) s) (str d "/" f))
+          _ (put! "src/limits.malm" "(ns seg.limits)\n(defstruct Box [^i32 x ^i32 w])\n(defn ^i32 right [^Box b] (+ (. b :x) (. b :w)))\n")
+          _ (put! "src/render/clip.malm" "(ns seg.render.clip (:require [seg.limits :as lim]))\n(defn ^i32 wid [^lim/Box b] (- (lim/right b) (. b :x)))\n(defn ^lim/Box mk [^i32 w] (lim/Box 1i32 w))\n")
+          f (put! "src/input/router.malm" "(ns seg.input.router (:require [seg.render.clip :as clip] [seg.limits :as l]))\n(defn ^i32 main [] (let [b (l/Box 2i32 7i32) c (clip/mk 4i32)] (+ (clip/wid b) (l/right c))))\n")
+          _ (put! "src/bad.malm" "(ns seg.bad)\n(defn ^i32 f [] 1i32)\n(defenum E)\n")
+          fb (put! "src/input/usebad.malm" "(ns seg.input.usebad (:require [seg.bad :as b]))\n(defn ^i32 main [] (b/f))\n")
+          bin (str d "/router")
+          _ (.delete (java.io.File. bin))
+          zig? (main/zig-fmt "")
+          r1 (run-main "run" f)
+          r2 (run-main "verify" f)
+          r3 (when zig? (run-main "build" f "-o" bin))
+          r4 (when zig? (:out (sh/sh bin)))
+          [c5 _ e5] (run-main "check" fb)]
+      (check! "shared module: run, verify and build agree on one type"
+              (and (= [0 "12\n"] (take 2 r1))
+                   (= 0 (first r2)) (str/includes? (second r2) "PROVED  main")
+                   (or (not zig?) (and (= 0 (first r3)) (= "12\n" r4))))
+              [r1 r2 r3 r4])
+      (check! "an error inside a required module points into it"
+              (and (= 1 c5) (re-find #"(^|/)bad\.malm:3:1: error E207" e5))
+              e5))
     ;; --fmt only lays out: the same Zig once whitespace is dropped
     (let [[c plain] (run-main "emit" pf)
           [cf fmt err] (run-main "emit" pf "--fmt")

@@ -78,14 +78,65 @@
   (or (zig-fmt z)
       (throw (ex-info "--fmt needs zig fmt: set MALM_ZIG or put zig on PATH" {:malm/error :E400 :span [0 0]}))))
 
+(defn zig-files
+  "The .zig files a file at abs path p zig-imports, {abs-path text}: a
+  staged build copies them (a named module such as \"segel_c\" comes from
+  the build, not from here)."
+  [p imports]
+  (into {} (for [i imports
+                 :when (and (not (:abs i)) (str/ends-with? (str (:zig-path i)) ".zig"))
+                 :let [f (str (fs/normalize (fs/path (fs/parent p) (:zig-path i))))]
+                 :when (fs/regular-file? f)]
+             [f (slurp f)])))
+
+(defn module-files
+  "Every .malm file the program at abs path main requires, directly or
+  through another module, with its Zig module text: {abs-path zig}."
+  [main imports]
+  (loop [todo (keep :abs imports), seen {}]
+    (if-let [p (first todo)]
+      (if (or (seen p) (= p main))
+        (recur (rest todo) seen)
+        (let [s (slurp p)
+              chk (m/checked-module s (file-dir p))]
+          (recur (concat (rest todo) (keep :abs (:imports chk)))
+                 (-> seen
+                     (assoc p (e/emit-module chk (fs-name p) nil))
+                     (into (zig-files p (:imports chk)))))))
+      seen)))
+
+(defn staged-root
+  "A program that requires modules builds from a scratch tree: each module's
+  file_malm.zig where its .malm is, relative to the files' common directory,
+  the program beside its source and a root.zig at the top that re-exports
+  main (Zig will not import a file above the root file's directory)."
+  [file z imports]
+  (let [main (str (fs/normalize (fs/absolutize file)))
+        mods (merge (zig-files main imports) (module-files main imports))
+        dirs (map #(str/split (str (fs/parent %)) #"/") (cons main (keys mods)))
+        common (str/join "/" (map first (take-while #(apply = %) (apply map vector dirs))))
+        rel #(subs % (inc (count common)))
+        stage (str (fs/create-temp-dir {:prefix "malm-build-"}))
+        put! (fn [r text] (let [f (str stage "/" r)] (fs/create-dirs (fs/parent f)) (spit f text)))
+        main-rel (str/replace (rel main) #"\.malm$" ".zig")]
+    (doseq [[p mz] mods] (put! (str/replace (rel p) #"\.malm$" "_malm.zig") mz))
+    (put! main-rel z)
+    (put! "root.zig" (str "const app = @import(\"" main-rel "\");\n"
+                          "pub const panic = app.panic;\npub const std_options = app.std_options;\npub const main = app.main;\n"))
+    (str stage "/root.zig")))
+
 (defn build [file s opts]
   (let [out (get opts "-o" (str/replace file #"\.malm$" ""))
         mode (modes (get opts "--mode" "safe"))
-        zig-src (str out ".zig")]
-    (spit zig-src (let [z (m/zig s (file-dir file))] (or (zig-fmt z) z)))
+        zig-src (str out ".zig")
+        chk (m/checked s (file-dir file))
+        z (e/emit-program chk)
+        root (if (some :abs (:imports chk)) (staged-root file z (:imports chk)) zig-src)]
+    (spit zig-src (or (zig-fmt z) z))
     (let [{:keys [exit err]} (apply sh/sh (zig-cmd) "build-exe" (str "-O" mode)
-                                    (str "-femit-bin=" out)
-                                    (concat (when (= mode "ReleaseSmall") ["-fstrip"]) [zig-src]))]
+                                    (str "-femit-bin=" (fs/absolutize out))
+                                    (concat (when (= mode "ReleaseSmall") ["-fstrip"]) [root]))]
+      (when (not= root zig-src) (fs/delete-tree (fs/parent root)))
       (if (zero? exit)
         (do (out! out) [0 {:out out}])
         (do (when-not *edn* (binding [*out* *err*] (print err))) [1 {:zig-error err}])))))

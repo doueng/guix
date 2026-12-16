@@ -1654,14 +1654,26 @@
     (assoc gi :fns (into {} (map (juxt :name identity) sigs)))))
 
 (defn qualify-type
-  "Rewrites local type keywords from an imported module under alias."
-  [alias local-types t]
-  (cond (and (keyword? t) (contains? local-types t)) (keyword alias (name t))
-        (vector? t) (let [h (first t)]
-                      (if (and (= :inst h) (contains? local-types (keyword (second t))))
-                        [:inst (str alias "/" (second t)) (mapv #(if (integer? %) % (qualify-type alias local-types %)) (nth t 2))]
-                        (mapv #(if (integer? %) % (qualify-type alias local-types %)) t)))
-        :else t))
+  "Rewrites type keywords from an imported module into the importer's
+  names: a local type goes under alias, and a type the module took from a
+  third module (inner/T) goes under the importer's own alias for that file
+  (rename maps inner alias to it), so two modules that require one third
+  module agree on its types."
+  ([alias local-types t] (qualify-type alias local-types {} t))
+  ([alias local-types rename t]
+   (let [q #(if (integer? %) % (qualify-type alias local-types rename %))
+         re (fn [s] (if-let [[_ a n] (re-matches #"([^/]+)/(.+)" s)]
+                      (if-let [b (rename a)] (str b "/" n) s)
+                      s))]
+     (cond (and (keyword? t) (contains? local-types t)) (keyword alias (name t))
+           (and (keyword? t) (namespace t) (rename (namespace t))) (keyword (rename (namespace t)) (name t))
+           (vector? t) (let [h (first t)]
+                         (cond (and (= :inst h) (contains? local-types (keyword (second t))))
+                               [:inst (str alias "/" (second t)) (mapv q (nth t 2))]
+                               (and (= :inst h) (string? (second t)))
+                               [:inst (re (second t)) (mapv q (nth t 2))]
+                               :else (mapv q t)))
+           :else t))))
 
 (defn parse-use-form [n]
   (let [[_ path-n & opts] (:items n)]
@@ -1728,57 +1740,65 @@
     (do
       (when-not *load-module*
         (fail :E220 "use requires a module loader (use malm.core)" (first use-forms)))
-      (reduce
-       (fn [[ctx imps imp-fns imp-fn-list] uform]
-         (let [{:keys [path alias zig-alias zig-path node]} (if (:path uform) uform (parse-use-form uform))
-               mod-chk (*load-module* *source-dir* path (:counter ctx))
-               local-tys (set (concat (keys (:struct-map mod-chk))
-                                      (keys (:array-map mod-chk))
-                                      (keys (:enum-map mod-chk))
-                                      (keys (:union-map mod-chk))
-                                      (map keyword (keys (:generic-map mod-chk)))))
-               qt #(qualify-type alias local-tys %)
-               new-structs (into {} (for [[t st] (:struct-map mod-chk) :when (not (:imported? st))]
-                                      (let [nt (keyword alias (name t))
-                                            nf (mapv (fn [[fnm fz fty]] [fnm fz (qt fty)]) (:fields st))]
-                                        [nt (assoc st :ty nt :z (str zig-alias "." (:z st)) :imported? true
-                                                   :fields nf
-                                                   :field-map (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) nf)))])))
-               new-arrays (into {} (for [[t ar] (:array-map mod-chk) :when (not (:imported? ar))]
+      (let [uses (mapv #(if (:path %) % (parse-use-form %)) use-forms)
+            abs-of #(str (fs/normalize (fs/absolutize (fs/path %1 %2))))
+            own (into {} (for [u uses] [(abs-of *source-dir* (:path u)) (:alias u)]))]
+       (reduce
+        (fn [[ctx imps imp-fns imp-fn-list] {:keys [path alias zig-alias zig-path node]}]
+          (let [mod-chk (*load-module* *source-dir* path (:counter ctx))
+                ;; the module's alias for a file this module requires too -> ours
+                rename (into {} (for [i (:imports mod-chk)
+                                      :let [b (own (:abs i))]
+                                      :when (and (:malm-alias i) b)]
+                                  [(:malm-alias i) b]))
+                local-tys (set (for [m [:struct-map :array-map :enum-map :union-map]
+                                     [k v] (m mod-chk) :when (not (:imported? v))]
+                                 k))
+                local-tys (into local-tys (map keyword (keys (:generic-map mod-chk))))
+                qt #(qualify-type alias local-tys rename %)
+                ours? (fn [k] (and (namespace k) (rename (namespace k))))
+                new-structs (into {} (for [[t st] (:struct-map mod-chk) :when (not (:imported? st))]
+                                       (let [nt (keyword alias (name t))
+                                             nf (mapv (fn [[fnm fz fty]] [fnm fz (qt fty)]) (:fields st))]
+                                         [nt (assoc st :ty nt :z (str zig-alias "." (:z st)) :imported? true
+                                                    :fields nf
+                                                    :field-map (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) nf)))])))
+                new-arrays (into {} (for [[t ar] (:array-map mod-chk) :when (not (:imported? ar))]
+                                      (let [nt (keyword alias (name t))]
+                                        [nt (assoc ar :ty nt :z (str zig-alias "." (:z ar)) :elem (qt (:elem ar)) :imported? true)])))
+                new-enums (into {} (for [[t en] (:enum-map mod-chk) :when (not (:imported? en))]
                                      (let [nt (keyword alias (name t))]
-                                       [nt (assoc ar :ty nt :z (str zig-alias "." (:z ar)) :elem (qt (:elem ar)) :imported? true)])))
-               new-enums (into {} (for [[t en] (:enum-map mod-chk) :when (not (:imported? en))]
-                                    (let [nt (keyword alias (name t))]
-                                      [nt (assoc en :ty nt :z (str zig-alias "." (:z en)) :imported? true)])))
-               new-unions (into {} (for [[t un] (:union-map mod-chk) :when (not (:imported? un))]
-                                     (let [nt (keyword alias (name t))]
-                                       [nt (assoc un :ty nt :z (str zig-alias "." (:z un)) :imported? true
-                                                  :payload (into {} (for [[v pt] (:payload un)] [v (qt pt)])))])))
-               new-consts (into {} (for [k (:consts mod-chk)]
-                                     [(str alias "/" (:name k))
-                                      (assoc k :ty (qt (:ty k)) :zig-const (str zig-alias "." (:const k)))]))
-               new-fns (into {} (for [f (:fns mod-chk) :when (:pub f)]
-                                  [(str alias "/" (:name f))
-                                   {:name (str alias "/" (:name f))
-                                    :z (:z f)
-                                    :zig-fn (str zig-alias "." (:pub f))
-                                    :ret (qt (:ret f))
-                                    :params (mapv #(qt (second %)) (:params f))
-                                    :refs (:refs f)
-                                    :crefs (:crefs f)
-                                    :alloc (:alloc f)
-                                    :imported? true}]))
-                mark-imp (fn [m] (into {} (for [[k v] m] [k (assoc v :imported? true)])))]
-            [(-> ctx
-                 (update :structs merge (mark-imp (:struct-map mod-chk)) new-structs)
-                 (update :arrays merge (mark-imp (:array-map mod-chk)) new-arrays)
-                 (update :enums merge (mark-imp (:enum-map mod-chk)) new-enums)
-                 (update :unions merge (mark-imp (:union-map mod-chk)) new-unions)
-                 (update :consts merge new-consts))
-             (conj imps {:alias zig-alias :zig-path zig-path :malm-path path})
-             (merge imp-fns new-fns)
-             (into imp-fn-list (concat (:imported-fns mod-chk) (:fns mod-chk)))]))
-       [ctx0 [] {} []] use-forms))))
+                                       [nt (assoc en :ty nt :z (str zig-alias "." (:z en)) :imported? true)])))
+                new-unions (into {} (for [[t un] (:union-map mod-chk) :when (not (:imported? un))]
+                                      (let [nt (keyword alias (name t))]
+                                        [nt (assoc un :ty nt :z (str zig-alias "." (:z un)) :imported? true
+                                                   :payload (into {} (for [[v pt] (:payload un)] [v (qt pt)])))])))
+                new-consts (into {} (for [k (:consts mod-chk)]
+                                      [(str alias "/" (:name k))
+                                       (assoc k :ty (qt (:ty k)) :zig-const (str zig-alias "." (:const k)))]))
+                new-fns (into {} (for [f (:fns mod-chk) :when (:pub f)]
+                                   [(str alias "/" (:name f))
+                                    {:name (str alias "/" (:name f))
+                                     :z (:z f)
+                                     :zig-fn (str zig-alias "." (:pub f))
+                                     :ret (qt (:ret f))
+                                     :params (mapv #(qt (second %)) (:params f))
+                                     :refs (:refs f)
+                                     :crefs (:crefs f)
+                                     :alloc (:alloc f)
+                                     :imported? true}]))
+                 ;; what the module took from a file we require as well comes from our own import of it
+                 mark-imp (fn [m] (into {} (for [[k v] m :when (not (and (:imported? v) (ours? k)))] [k (assoc v :imported? true)])))]
+             [(-> ctx
+                  (update :structs merge (mark-imp (:struct-map mod-chk)) new-structs)
+                  (update :arrays merge (mark-imp (:array-map mod-chk)) new-arrays)
+                  (update :enums merge (mark-imp (:enum-map mod-chk)) new-enums)
+                  (update :unions merge (mark-imp (:union-map mod-chk)) new-unions)
+                  (update :consts merge new-consts))
+              (conj imps {:alias zig-alias :zig-path zig-path :malm-path path :malm-alias alias :abs (abs-of *source-dir* path)})
+              (merge imp-fns new-fns)
+              (into imp-fn-list (concat (:imported-fns mod-chk) (:fns mod-chk)))]))
+        [ctx0 [] {} []] uses)))))
 
 (def ^:dynamic *comptime-ctx* nil)
 
