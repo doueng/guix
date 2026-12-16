@@ -213,11 +213,26 @@
       (check-struct-inv prog env ty (get-through new (subvec keys 0 (dec k)))))
     v))
 
+(defn zero-val [prog t]
+  (cond (= t :bool) false
+        (c/int-type? t) 0
+        (c/float-type? t) 0.0
+        (c/opt? t) nil
+        (c/vec? t) (vec (repeat (second t) (zero-val prog (nth t 2))))
+        (contains? (:struct-map prog) t)
+        (into {} (for [[_ fz fty] (:fields (get (:struct-map prog) t))] [fz (zero-val prog fty)]))
+        (contains? (:array-map prog) t)
+        (let [ai (get (:array-map prog) t)] (vec (repeat (:len ai) (zero-val prog (:elem ai)))))
+        :else nil))
+
 (defn ev
   "e's value in env (zig name -> value). A tail recur returns a signal map."
   [prog env e]
   (case (:op e)
     :lit (:v e)
+    :zeroes (zero-val prog (:ty e))
+    (:extern-const :addr :addr-mut :deref :ptr-cast :container-of :zig-expr)
+    (throw (ex-info (str "FFI op " (name (:op e)) " is not supported in the interpreter") {:op (:op e)}))
     :str-lit (mapv #(bit-and (int %) 0xff) (:v e))
     :nan Double/NaN
     :nan? (Double/isNaN (double (ev prog env (:e e))))

@@ -12,6 +12,7 @@
 ;; defstruct accepts {:invariant [...]}; loop accepts {:max N :bound expr}.
 (ns malm.check
   (:require [clojure.string :as str]
+            [malm.expand :as x]
             [malm.read :as r]))
 
 (def int-bits {:i8 8 :i16 16 :i32 32 :i64 64 :u8 8 :u16 16 :u32 32 :u64 64 :usize 64})
@@ -83,6 +84,8 @@
                "nan" "nan?" "defer" "on-err"
                "simd-splat" "simd-vec" "simd-lane" "simd-fma" "simd-hadd" "simd-shuffle"
                "defn" "defn-" "defstruct" "defarray" "defmachine" "defenum" "defconst" "use" "quote"
+               "zig-import" "defopaque" "defextern" "defextern-const" "defcomptime" "comptime"
+               "addr" "addr-mut" "deref" "ptr-cast" "container-of" "zeroes" "zig-expr"
                "." "with" "array-repeat" "aget" "aset" "let-mut" "set!" "uninit"
                "some" "if-some" "or-else" "match" "subslice" "len"
                "defgeneric" "empty-buf" "alloc" "free!"
@@ -94,6 +97,7 @@
 (defn slice? [t] (and (vector? t) (= :slice (first t))))
 (defn buf? [t] (and (vector? t) (= :buf (first t))))
 (defn vec? [t] (and (vector? t) (= :vec (first t))))
+(defn ptr-type? [t] (and (vector? t) (#{:ptr :ptr-mut :c-ptr :c-ptr-mut} (first t))))
 (defn tparam? [t] (and (vector? t) (= :tparam (first t))))
 (defn cparam? [t] (and (vector? t) (= :cparam (first t))))
 (defn inst? [t] (and (vector? t) (= :inst (first t))))
@@ -114,6 +118,7 @@
         (slice? t) (str "(slice " (tname (second t)) ")")
         (buf? t) (str "(buf " (tname (second t)) ")")
         (vec? t) (str "(vec " (second t) " " (tname (nth t 2)) ")")
+        (ptr-type? t) (str "(" (name (first t)) " " (tname (second t)) ")")
         (or (tparam? t) (cparam? t)) (nth t 2)
         (inst? t) (str "(" (second t) (apply str (map #(str " " (if (integer? %) % (tname %))) (nth t 2))) ")")
         (err-union? t) (str "(! " (tname (second t)) " " (tname (nth t 2)) ")")
@@ -191,11 +196,12 @@
     (case (:k tn)
       :sym (let [t (keyword (:v tn))
                  gp (when gs (first (filter #(= (:v tn) (:name %)) (:params gs))))]
-             (cond (or (int-type? t) (float-type? t) (= t :bool) (= t :cstr)) t
+             (cond (or (int-type? t) (float-type? t) (= t :bool) (= t :cstr) (= t :anyopaque)) t
                    (and gp (= :type (:kind gp))) (:var gp)
                    (and gs (= (:v tn) (:name gs))) (self-inst gs)
                    (and ctx (or (contains? (:structs ctx) t) (contains? (:arrays ctx) t)
-                                (contains? (:enums ctx) t) (contains? (:unions ctx) t))) t
+                                (contains? (:enums ctx) t) (contains? (:unions ctx) t)
+                                (contains? (:opaques ctx) t))) t
                    (get (:generics ctx) (:v tn)) (fail :E206 (str (:v tn) " is generic: name an instance, such as (" (:v tn) " ...)") n)
                    :else (fail :E206 (str "unknown type " (:v tn)) n)))
       :list (let [[h a & more] (:items tn)
@@ -246,6 +252,10 @@
                       (when-not (or (int-type? e) (float-type? e) (= e :bool))
                         (fail :E206 (str "(vec N T) wants an int, float or bool lane type, not " (tname e)) n))
                       [:vec (:v a) e]))
+                  (and (= :sym (:k h)) (#{"ptr" "ptr-mut" "c-ptr" "c-ptr-mut"} (:v h)))
+                  (do (when (or (nil? a) (seq more))
+                        (fail :E206 (str "(" (:v h) " T) wants one type") n))
+                      [(keyword (:v h)) (parse-type-node ctx a n)])
                   :else
                   (do (when (or (nil? a) (seq more) (not= :sym (:k h)) (not (#{"?" "slice" "buf"} (:v h))))
                         (fail :E206 (str "unknown type " (r/print-node tn)) n))
@@ -794,6 +804,53 @@
               (fail :E215 (str "trunc cannot widen " (tname (:ty e)) " to " (tname t) ": use as") n))
             (expect n {:op (keyword op) :e e :ty t} expected)))
 
+      (= op "addr")
+      (do (arity n 1)
+          (let [e (nontail ctx env (first args) nil)]
+            (expect n {:op :addr :e e :ty [:ptr (:ty e)]} expected)))
+
+      (= op "addr-mut")
+      (do (arity n 1)
+          (let [pl (place ctx env (first args))]
+            (expect n (assoc pl :op :addr-mut :ty [:ptr-mut (:ty pl)]) expected)))
+
+      (= op "deref")
+      (do (arity n 1)
+          (let [p (nontail ctx env (first args) nil)]
+            (when-not (ptr-type? (:ty p)) (fail :E203 (str "deref wants a pointer, found " (tname (:ty p))) (first args)))
+            (expect n {:op :deref :e p :ty (second (:ty p))} expected)))
+
+      (= op "ptr-cast")
+      (do (arity n 2)
+          (let [t (parse-type-node ctx (first args) (first args))
+                p (nontail ctx env (second args) nil)]
+            (expect n {:op :ptr-cast :e p :ty t} expected)))
+
+      (= op "container-of")
+      (do (arity n 3)
+          (let [ot (parse-type-node ctx (first args) (first args))
+                st (struct-of ctx ot)
+                fk (second args)
+                p (nontail ctx env (nth args 2) nil)]
+            (when-not st (fail :E203 "container-of wants a struct type" (first args)))
+            (when-not (= :kw (:k fk)) (fail :E221 "container-of wants a :field keyword" fk))
+            (let [fld (get (:field-map st) (:v fk))]
+              (when-not fld (fail :E221 (str "struct " (:name st) " has no field :" (:v fk)) fk))
+              (expect n {:op :container-of :owner ot :oz (:z st) :fz (:z fld) :fty (:ty fld) :p p :ty [:ptr-mut ot]} expected))))
+
+      (= op "zeroes")
+      (do (arity n 1)
+          (let [t (parse-type-node ctx (first args) (first args))]
+            (expect n {:op :zeroes :ty t} expected)))
+
+      (= op "zig-expr")
+      (do (when (< (count args) 2) (fail :E209 "zig-expr wants a type, a Zig code string, and optional args" n))
+          (let [t (if (and (= :sym (:k (first args))) (= "void" (:v (first args)))) :void (parse-type-node ctx (first args) (first args)))
+                code-n (second args)
+                _ (when-not (= :str (:k code-n)) (fail :E207 "zig-expr wants a string template" code-n))
+                targs (mapv #(nontail ctx env % nil) (drop 2 args))]
+            (expect n {:op :zig-expr :code (:v code-n) :args targs :ty t} expected)))
+
       (= op "nan")
       (do (arity n 1)
           (let [t (parse-type-node ctx (first args) (first args))]
@@ -1112,7 +1169,7 @@
   check at run time)."
   [e]
   (case (:op e)
-    (:lit :str-lit :nan :enum-lit :union-lit :none :uninit :empty-buf) true
+    (:lit :str-lit :nan :zeroes :enum-lit :union-lit :none :uninit :empty-buf) true
     :arr-repeat (const-default? (:v e))
     :simd-splat (const-default? (:v e))
     :simd-vec (every? const-default? (:args e))
@@ -1247,13 +1304,14 @@
       (when-not (and (= :sym (:k p)) (:tag p)) (fail :E204 "parameters want ^Type name" p)))
     (doseq [[_ ps] (group-by :v (:items params)) :when (> (count ps) 1)]
       (fail :E219 (str "parameter " (:v (first ps)) " named twice") (second ps)))
-    (doseq [fl (:flags nm) :when (not= "alloc" fl)]
-      (fail :E220 (str "unknown flag ^:" fl ": a defn takes ^:alloc") nm))
+    (doseq [fl (:flags nm) :when (not (#{"alloc" "cc/c"} fl))]
+      (fail :E220 (str "unknown flag ^:" fl ": a defn takes ^:alloc or ^:cc/c") nm))
     (let [refs (set (keep-indexed (fn [i p] (when (re-matches #"\(&mut .+\)" (:tag p)) i)) (:items params)))
           crefs (set (keep-indexed (fn [i p] (when (re-matches #"\(& .+\)" (:tag p)) i)) (:items params)))]
       {:name (:v nm) :z (str "m_" (zig-ident ctx (:v nm)))
        ;; ^:alloc: it takes the caller's allocator, so it may alloc and free!
        :alloc (boolean (some #{"alloc"} (:flags nm)))
+       :cc-c (boolean (some #{"cc/c"} (:flags nm)))
        :private (= "defn-" (:v h))
        ;; a module's defn is public under its Zig name; defn- is not
        :pub (when (and (:module? ctx) (= "defn" (:v h))) (public-name (:v nm) nm))
@@ -1384,7 +1442,7 @@
                                    (fail :E226 (str "method " (:v kn) " has a field's name") kn))
                                  (when-not f (fail :E301 (str "unknown function " (r/print-node fnn)) fnn))
                                  [z (:z f)])))))]
-      (assoc st :invariant invs :defaults defaults :methods methods))
+      (assoc st :invariant invs :defaults defaults :methods methods :extern (boolean (when-let [en (get m "extern")] (:v en)))))
     (assoc st :invariant [])))
 
 (defn check-fn
@@ -1419,6 +1477,7 @@
              :requires reqs :ensures enss :reach reaches
              :body b}
       (:alloc sig) (assoc :alloc true)
+      (:cc-c sig) (assoc :cc-c true)
       (:generic sig) (assoc :generic (:generic sig)))))
 
 (defn tag-check-fn
@@ -1566,13 +1625,118 @@
             (into imp-fn-list (concat (:imported-fns mod-chk) (:fns mod-chk)))]))
        [ctx0 [] {} []] use-forms))))
 
+(def ^:dynamic *comptime-ctx* nil)
+
+(defn type-info
+  "Phase-2 comptime reflection: returns an EDN schema map for any resolved
+  defstruct, defenum, defunion, or defarray in the current compilation context."
+  [t]
+  (let [ctx *comptime-ctx*
+        tk (if (keyword? t) t (keyword (str t)))]
+    (cond
+      (contains? (:structs ctx) tk)
+      (let [st (get (:structs ctx) tk)]
+        {:kind :struct :name (:name st) :z (:z st)
+         :fields (mapv (fn [[fnm fz fty]]
+                         {:name (keyword fnm) :z fz :type fty})
+                       (:fields st))})
+      (contains? (:enums ctx) tk)
+      (let [en (get (:enums ctx) tk)]
+        (cond-> {:kind (if (:error? en) :error :enum) :name (:name en) :z (:z en)
+                 :variants (mapv keyword (:variants en))}
+          (:backing en) (assoc :backing (:backing en))))
+      (contains? (:unions ctx) tk)
+      (let [un (get (:unions ctx) tk)]
+        {:kind :union :name (:name un) :z (:z un)
+         :variants (mapv keyword (:variants un))
+         :payload (into {} (for [[v pt] (:payload un)] [(keyword v) pt]))})
+      (contains? (:arrays ctx) tk)
+      (let [ar (get (:arrays ctx) tk)]
+        {:kind :array :name (:name ar) :z (:z ar) :len (:len ar) :elem (:elem ar)})
+      :else (throw (ex-info (str "type-info: unknown type " t) {:malm/error :E206 :span [0 0]})))))
+
+(defn parse-zig-import [n]
+  (let [[_ path-n as-kw alias-n & extra] (:items n)]
+    (when-not (and (= :str (:k path-n)) (= :kw (:k as-kw)) (= "as" (:v as-kw)) (= :sym (:k alias-n)) (empty? extra))
+      (fail :E207 "zig-import wants (zig-import \"module\" :as alias)" n))
+    {:alias (public-name (:v alias-n) alias-n) :zig-path (:v path-n) :node n}))
+
+(defn parse-defopaque [n]
+  (let [[_ nm zig-n & extra] (:items n)]
+    (when-not (and (= :sym (:k nm)) (= :str (:k zig-n)) (empty? extra))
+      (fail :E207 "defopaque wants (defopaque Name \"c.zig_type\")" n))
+    {:name (:v nm) :ty (keyword (:v nm)) :z (:v zig-n) :node n}))
+
+(defn parse-defextern [ctx n]
+  (let [[_ nm zig-n params & extra] (:items n)]
+    (when-not (and (= :sym (:k nm)) (:tag nm) (= :str (:k zig-n)) (= :vec (:k params)) (empty? extra))
+      (fail :E207 "defextern wants (defextern ^Ret name \"c.fn\" [^T1 a ...])" n))
+    (doseq [p (:items params)]
+      (when-not (and (= :sym (:k p)) (:tag p)) (fail :E204 "defextern parameters want ^Type name" p)))
+    (let [refs (set (keep-indexed (fn [i p] (when (re-matches #"\(&mut .+\)" (:tag p)) i)) (:items params)))
+          crefs (set (keep-indexed (fn [i p] (when (re-matches #"\(& .+\)" (:tag p)) i)) (:items params)))]
+      {:name (:v nm)
+       :z (str "ext_" (zig-ident ctx (:v nm)))
+       :zig-fn (:v zig-n)
+       :extern? true
+       :ret (if (= "void" (:tag nm)) :void (parse-type ctx (:tag nm) nm))
+       :params (mapv (fn [i p]
+                       (cond (refs i) (parse-type ctx (second (re-matches #"\(&mut (.+)\)" (:tag p))) p)
+                             (crefs i) (parse-type ctx (second (re-matches #"\(& (.+)\)" (:tag p))) p)
+                             :else (parse-type ctx (:tag p) p)))
+                     (range) (:items params))
+       :refs refs
+       :crefs crefs
+       :node n})))
+
+(defn parse-defextern-const [ctx n]
+  (let [[_ nm zig-n & extra] (:items n)]
+    (when-not (and (= :sym (:k nm)) (:tag nm) (= :str (:k zig-n)) (empty? extra))
+      (fail :E207 "defextern-const wants (defextern-const ^Type name \"c.CONST\")" n))
+    [(:v nm) {:op :extern-const :zig-ref (:v zig-n) :ty (parse-type ctx (:tag nm) nm) :name (:v nm)}]))
+
+(defn run-comptime-forms
+  "Phase-2 comptime expansion: evaluates (defcomptime ...) and (comptime ...)
+  with type-info bound to the resolved Pass-2 schemas, returning newly spliced AST forms."
+  [ctx forms]
+  (let [ct-defs (filter #(and (= :list (:k %)) (= "defcomptime" (:v (first (:items %))))) forms)
+        ct-calls (filter #(and (= :list (:k %)) (= "comptime" (:v (first (:items %))))) forms)]
+    (if (empty? ct-calls)
+      []
+      (binding [*comptime-ctx* ctx]
+        (let [bindings (reduce
+                        (fn [acc n]
+                          (let [[_ nm args & body] (:items n)]
+                            (when-not (and (= :sym (:k nm)) (= :vec (:k args)))
+                              (fail :E109 "defcomptime wants a name and argument vector" n))
+                            (conj acc (symbol (:v nm))
+                                  (list* 'fn (x/node->data args) (map x/node->data body)))))
+                        ['type-info 'malm.check/type-info] ct-defs)]
+          (vec
+           (mapcat
+            (fn [n]
+              (let [[_ expr & extra] (:items n)]
+                (when (or (nil? expr) (seq extra))
+                  (fail :E207 "comptime wants one expression" n))
+                (let [out (try (eval (list 'let bindings (x/node->data expr)))
+                               (catch Exception e
+                                 (fail :E111 (str "comptime threw: " (ex-message e)) n)))
+                      node (x/data->node out (:span n) {:macro "comptime" :span (:span n)})]
+                  (x/splice-do node))))
+            ct-calls)))))))
+
 (defn check-program
   "Typed program of the expanded top-level forms, in source order."
   ([forms] (check-program forms {:require-main? true}))
   ([forms {:keys [require-main? module? counter] :or {require-main? true}}]
-   (let [ctx0 {:counter (or counter (atom 0)) :structs {} :arrays {} :enums {} :unions {} :consts {} :generics {} :module? module?}
+   (let [ctx0 {:counter (or counter (atom 0)) :structs {} :arrays {} :enums {} :unions {} :consts {} :generics {} :opaques {} :module? module?}
          use-forms (filter #(and (= :list (:k %)) (= "use" (:v (first (:items %))))) forms)
-         [ctx0 imports imported-fn-sigs imported-fn-defs] (load-uses ctx0 use-forms)
+         zig-imp-forms (filter #(and (= :list (:k %)) (= "zig-import" (:v (first (:items %))))) forms)
+         zig-imps (mapv parse-zig-import zig-imp-forms)
+         opaque-forms (filter #(and (= :list (:k %)) (= "defopaque" (:v (first (:items %))))) forms)
+         opaques (into {} (map (fn [n] (let [o (parse-defopaque n)] [(:ty o) o])) opaque-forms))
+         [ctx0 imports imported-fn-sigs imported-fn-defs] (load-uses (assoc ctx0 :opaques opaques) use-forms)
+         imports (into imports zig-imps)
          ;; Pass 1: collect type shells (defstruct / defarray / defenum / defunion / defgeneric)
          shells (keep #(when (= :list (:k %)) (register-type-shell ctx0 %)) forms)
          _ (doseq [[nm ss] (group-by :name shells)]
@@ -1584,7 +1748,9 @@
                       ctx0 shells)
          ;; a generic's :requires first: naming an instance checks them
          ctx1 (reduce (fn [c [g gi]] (assoc-in c [:generics g] (generic-requires c gi))) ctx1 (:generics ctx1))
-         ;; Resolve defconst before defarray lengths so arrays can use constant sizes
+         ;; Resolve defconst + defextern-const before defarray lengths
+         ext-const-forms (filter #(and (= :list (:k %)) (= "defextern-const" (:v (first (:items %))))) forms)
+         ext-consts (into {} (map #(parse-defextern-const ctx1 %) ext-const-forms))
          const-forms (filter #(and (= :list (:k %)) (= "defconst" (:v (first (:items %))))) forms)
          consts (reduce (fn [m n]
                           (let [[_ nm v & extra] (:items n)]
@@ -1599,18 +1765,18 @@
                               (fail :E303 (str "defined twice: " (:v nm)) n))
                             (let [t (parse-type ctx1 (:tag nm) nm)
                                   e (cond (#{:int :float :bool :kw :str} (:k v))
-                                          (nontail (assoc ctx1 :consts (merge (:consts ctx1) m)) {:fns {} :locals {}} v t)
+                                          (nontail (assoc ctx1 :consts (merge (:consts ctx1) ext-consts m)) {:fns {} :locals {}} v t)
                                           (and (= :list (:k v)) (= :sym (:k (first (:items v)))) (= "nan" (:v (first (:items v)))))
                                           (nontail ctx1 {:fns {} :locals {}} v t)
                                           (and (= :list (:k v)) (int-type? t))
-                                          (let [x (nontail (assoc ctx1 :consts (merge (:consts ctx1) m)) {:fns {} :locals {}} (binarize v) t)
+                                          (let [x (nontail (assoc ctx1 :consts (merge (:consts ctx1) ext-consts m)) {:fns {} :locals {}} (binarize v) t)
                                                 n (fold-const x v)]
                                             (when-not (fits? t n) (fail :E201 (str n " does not fit " (tname t)) v))
                                             {:op :lit :v n :ty t})
                                           :else (fail :E220 "defconst wants a literal, or + - * of literals and constants" v))]
                               (assoc m (:v nm) (assoc e :name (:v nm) :const (if module? (public-name (:v nm) nm) (:v nm)))))))
                         {} const-forms)
-         all-consts (merge (:consts ctx1) consts)
+         all-consts (merge (:consts ctx1) ext-consts consts)
          ctx1 (assoc ctx1 :consts all-consts)
          ;; Pass 2: resolve field and array element types (and const array lengths)
          structs (into {} (for [[t sh] (:structs ctx1)]
@@ -1635,6 +1801,50 @@
                                                               [v (no-slice (parse-type ctx1 (r/type-text tn) tn) "a payload" tn)])))])))
          _ (check-type-cycles structs arrays unions)
          ctx (assoc ctx1 :structs structs :arrays arrays :unions unions)
+         ;; Phase-2 comptime evaluation: can inspect resolved types via (type-info T) and emit new defs!
+         ct-generated (run-comptime-forms ctx forms)
+         ;; Register any structs/enums/unions/arrays/consts emitted by (comptime ...)
+         ct-shells (keep #(when (= :list (:k %)) (register-type-shell ctx %)) ct-generated)
+         shells (into (vec shells) ct-shells)
+         ctx (reduce (fn [c sh]
+                       (case (:kind sh)
+                         :enum (assoc-in c [:enums (:ty sh)] sh)
+                         :array (let [ln (or (:len sh)
+                                             (let [k (get (:consts c) (:v (:len-node sh)))]
+                                               (when-not (and k (= :lit (:op k)) (int-type? (:ty k)) (<= 1 (:v k) 1048576))
+                                                 (fail :E207 (str "defarray length " (:v (:len-node sh)) " must be an integer constant in 1..1048576") (:len-node sh)))
+                                               (:v k)))]
+                                  (assoc-in c [:arrays (:ty sh)]
+                                            (assoc sh :len ln :elem (no-slice (parse-type c (r/type-text (:elem-node sh)) (:elem-node sh)) "an element" (:elem-node sh)))))
+                         :union (assoc-in c [:unions (:ty sh)]
+                                          (assoc sh :payload (into {} (for [[v tn] (:payload-nodes sh)]
+                                                                        [v (no-slice (parse-type c (r/type-text tn) tn) "a payload" tn)]))))
+                         :struct (let [fields (resolve-fields c sh)
+                                       fmap (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) fields))]
+                                   (assoc-in c [:structs (:ty sh)] (assoc sh :fields fields :field-map fmap)))
+                         c))
+                     ctx ct-shells)
+         structs (:structs ctx)
+         arrays (:arrays ctx)
+         unions (:unions ctx)
+         ct-ext-consts (into {} (map #(parse-defextern-const ctx %)
+                                     (filter #(and (= :list (:k %)) (= "defextern-const" (:v (first (:items %))))) ct-generated)))
+         ctx (update ctx :consts merge ct-ext-consts)
+         ct-const-forms (filter #(and (= :list (:k %)) (= "defconst" (:v (first (:items %))))) ct-generated)
+         consts (reduce (fn [m n]
+                          (let [[_ nm v] (:items n)
+                                t (parse-type ctx (:tag nm) nm)
+                                e (cond (#{:int :float :bool :kw :str} (:k v))
+                                        (nontail (update ctx :consts merge m) {:fns {} :locals {}} v t)
+                                        (and (= :list (:k v)) (int-type? t))
+                                        (let [x (nontail (update ctx :consts merge m) {:fns {} :locals {}} (binarize v) t)
+                                              nv (fold-const x v)]
+                                          {:op :lit :v nv :ty t})
+                                        :else (nontail (update ctx :consts merge m) {:fns {} :locals {}} v t))]
+                            (assoc m (:v nm) (assoc e :name (:v nm) :const (if module? (public-name (:v nm) nm) (:v nm))))))
+                        consts ct-const-forms)
+         const-forms (concat const-forms ct-const-forms)
+         ctx (assoc ctx :consts (merge (:consts ctx) consts))
          ctx (reduce (fn [c [g gi]] (if (:imported? gi) c (assoc-in c [:generics g] (generic-struct c gi)))) ctx (:generics ctx))
          ;; Check tags on local defstruct forms
          _ (doseq [[_ st] structs :when (not (:imported? st))
@@ -1643,8 +1853,15 @@
              (check-tags (dissoc (:fvec st) :items) false)
              (doseq [f (:items (:fvec st))] (check-tags f true))
              (when (:opt st) (check-tags (:opt st) false)))
-         machine-forms (filter #(and (= :list (:k %)) (= "defmachine" (:v (first (:items %))))) forms)
-         fn-forms (remove #(and (= :list (:k %)) (#{"defstruct" "defarray" "defenum" "deferror" "defunion" "defconst" "defmachine" "defgeneric" "use"} (:v (first (:items %))))) forms)
+         all-forms (concat forms ct-generated)
+         ext-fn-forms (filter #(and (= :list (:k %)) (= "defextern" (:v (first (:items %))))) all-forms)
+         ext-fn-sigs (into {} (map (fn [n] (let [s (parse-defextern ctx n)] [(:name s) s])) ext-fn-forms))
+         machine-forms (filter #(and (= :list (:k %)) (= "defmachine" (:v (first (:items %))))) all-forms)
+         fn-forms (remove #(and (= :list (:k %))
+                                (#{"defstruct" "defarray" "defenum" "deferror" "defunion" "defconst" "defmachine" "defgeneric"
+                                   "use" "zig-import" "defopaque" "defextern" "defextern-const" "defcomptime" "comptime"}
+                                 (:v (first (:items %)))))
+                          all-forms)
          sigs (mapv #(signature ctx %) fn-forms)
          _ (doseq [[nm ss] (group-by :name sigs)]
              (when (> (count ss) 1) (fail :E303 (str "defined twice: " nm) (:node (second ss)))))
@@ -1654,7 +1871,7 @@
                        (contains? consts (:name s))
                        (contains? (:generics ctx) (:name s)))
                (fail :E303 (str "defined twice: " (:name s)) (:node s))))
-         _ (when require-main? (check-main forms sigs))
+         _ (when require-main? (check-main all-forms sigs))
          ctx (reduce (fn [c [g gi]] (if (:imported? gi) c (assoc-in c [:generics g] (generic-sigs c gi)))) ctx (:generics ctx))
          ;; a module's public Zig names: structs, enums, arrays, constants, defns, generics
          _ (when module?
@@ -1667,14 +1884,14 @@
                (fail :E226 (str "two definitions are " z " in Zig") (let [x (second (second ds))] (if (map? x) x {:span [0 0]})))))
          _ (doseq [s sigs] (tag-check-fn s))
          _ (doseq [gi (remove :imported? (vals (:generics ctx))) s (vals (:fns gi))] (tag-check-fn s))
-         fns (merge imported-fn-sigs (into {} (map (juxt :name identity) sigs)))
+         fns (merge imported-fn-sigs ext-fn-sigs (into {} (map (juxt :name identity) sigs)))
          machines (mapv #(check-machine ctx fns structs %) machine-forms)
          _ (doseq [m machine-forms] (check-tags m false))
          ;; Pass 3: check struct invariants (with fns in scope)
          structs-checked (into {} (for [[t st] structs]
                                     [t (if (:imported? st)
                                          st
-                                         (check-struct-opts ctx fns st #{"invariant" "defaults" "methods"}))]))
+                                         (check-struct-opts ctx fns st #{"invariant" "defaults" "methods" "extern"}))]))
          ctx (assoc ctx :structs structs-checked)
          ctx (reduce (fn [c [g gi]]
                        (if (:imported? gi)
@@ -1693,6 +1910,7 @@
      {:fns typed
       :imported-fns imported-fn-defs
       :imports imports
+      :opaques opaques
       :enums (vec (keep #(when (= :enum (:kind %)) %) shells))
       :enum-map (:enums ctx)
       :unions (vec (keep #(when (= :union (:kind %)) (unions (:ty %))) shells))

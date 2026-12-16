@@ -431,7 +431,7 @@
                         b (enc-expr st prog env pc (:b e))
                         n (:n e)]
                     (mapv #(if (< % n) (nth a %) (nth b (- % n))) (:mask e)))
-    (:str-lit :nan :nan? :defer :on-err :simd-fma)
+    (:str-lit :nan :nan? :defer :on-err :simd-fma :extern-const :addr :addr-mut :deref :ptr-cast :container-of :zeroes :zig-expr)
     (throw (ex-info (str (name (:op e)) " is not encoded for Z3: not proved") {:op (:op e)}))
     :enum-lit (bv-lit 8 (enum-idx prog (:ty e) (:v e)))
     :union-lit (assoc (dummy-val prog (:ty e)) ::tag (bv-lit 8 (union-idx prog (:ty e) (:tag e))))

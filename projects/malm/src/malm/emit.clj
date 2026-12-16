@@ -7,7 +7,7 @@
   (:require [clojure.string :as str]
             [malm.check :as c]))
 
-(def ^:dynamic *types* {:struct-map {} :array-map {} :enum-map {} :generic-map {} :union-map {}})
+(def ^:dynamic *types* {:struct-map {} :array-map {} :enum-map {} :generic-map {} :union-map {} :opaques {}})
 (def ^:dynamic *self*
   "Inside a generic's struct: its own instance, which Zig names @This()."
   nil)
@@ -39,6 +39,8 @@
     (.append sb \")
     (.toString sb)))
 
+(declare zty)
+
 (defn const-expr
   "A struct field default: a comptime value, as Zig wants there (no rt)."
   [e]
@@ -46,6 +48,8 @@
     :uninit "undefined"
     :none "null"
     :nan (str "std.math.nan(" (name (:ty e)) ")")
+    :zeroes (str "std.mem.zeroes(" (zty (:ty e)) ")")
+    :extern-const (:zig-ref e)
     :str-lit (zig-str (:v e))
     :enum-lit (str "." (:vz e))
     :empty-buf "&.{}"
@@ -61,6 +65,9 @@
         (c/slice? t) (str "[]const " (zty (second t)))
         (c/buf? t) (str "[]" (zty (second t)))
         (c/vec? t) (str "@Vector(" (second t) ", " (zty (nth t 2)) ")")
+        (c/ptr-type? t) (str ({:ptr "*const " :ptr-mut "*" :c-ptr "[*c]const " :c-ptr-mut "[*c]"} (first t))
+                             (zty (second t)))
+        (= t :anyopaque) "anyopaque"
         (= t :cstr) "[:0]const u8"
         (or (c/tparam? t) (c/cparam? t)) (c/gparam-z (second t) (nth t 2))
         (integer? t) (str t)
@@ -69,6 +76,7 @@
                       (str (:z (get (:generic-map *types*) (second t))) "(" (str/join ", " (map zty (nth t 2))) ")"))
         (c/err-union? t) (str (zty (nth t 2)) "!" (zty (second t)))
         (= t :bool) "bool"
+        (contains? (:opaques *types*) t) (:z (get (:opaques *types*) t))
         (contains? (:enum-map *types*) t) (:z (get (:enum-map *types*) t))
         (contains? (:union-map *types*) t) (:z (get (:union-map *types*) t))
         (or (c/int-type? t) (c/float-type? t)) (name t)
@@ -84,8 +92,11 @@
 
 (defn children [e]
   (case (:op e)
-    (:lit :str-lit :nan :local :ref :uninit :enum-lit :none :cparam :empty-buf :union-lit) []
-    (:cref :nan?) [(:e e)]
+    (:lit :str-lit :nan :local :ref :uninit :enum-lit :none :cparam :empty-buf :union-lit :extern-const :zeroes) []
+    (:cref :nan? :addr :deref :ptr-cast) [(:e e)]
+    :addr-mut (vec (keep :idx (:path e)))
+    :container-of [(:p e)]
+    :zig-expr (:args e)
     (:defer :on-err) [(:body e)]
     :simd-splat [(:v e)]
     (:simd-vec :simd-fma) (:args e)
@@ -123,7 +134,7 @@
   "How often each local is read in runtime code, leaving out dropped statements."
   [e]
   (let [kids (if (= :do (:op e)) (conj (vec (remove discarded? (:stmts e))) (:ret e)) (children e))]
-    (apply merge-with + (cond (#{:local :ref} (:op e)) {(:z e) 1} (= :set (:op e)) {(:root e) 1} :else {}) (map use-counts kids))))
+    (apply merge-with + (cond (#{:local :ref} (:op e)) {(:z e) 1} (#{:set :addr-mut} (:op e)) {(:root e) 1} :else {}) (map use-counts kids))))
 
 (defn label [] (str "blk" (swap! *labels* inc)))
 
@@ -277,10 +288,48 @@
                        (str (inv-fn ty "inv") "(&" (prefix (dec k)) "); ")))
           (if stmt? "}" (str "break :" l " " v "; }"))))))
 
+(defn addr-mut-place [e]
+  (let [l (label)
+        steps (:path e)
+        is (into {} (keep-indexed (fn [j s] (when (:idx s) [j (str "i" l "_" j)])) steps))
+        prefix (fn [n] (reduce (fn [acc j]
+                                 (let [s (nth steps j)]
+                                   (if (:idx s)
+                                     (str acc "[@as(usize, @intCast(" (is j) "))]")
+                                     (str acc "." (:field s)))))
+                               (if (:ptr e) (str (:root e) ".*") (:root e)) (range n)))]
+    (if (empty? is)
+      (str "&" (prefix (count steps)))
+      (str l ": { "
+           (apply str (for [[j s] (map-indexed vector steps) :when (:idx s)]
+                        (str "const " (is j) ": " (zty (:ty (:idx s))) " = " (expr (:idx s)) "; ")))
+           "if (comptime safe_mode) { "
+           (apply str (for [[j s] (map-indexed vector steps) :when (:idx s)]
+                        (str "if (mneg(" (is j) ") or " (is j) " >= " (if (:buf s) (str "(" (prefix j) ").len") (:len s)) ") @panic(\"index out of bounds\"); ")))
+           "} break :" l " &" (prefix (count steps)) "; }"))))
+
+(defn subst-zig-expr [code args]
+  (let [rendered (mapv expr args)]
+    (loop [s code i (dec (count rendered))]
+      (if (neg? i)
+        s
+        (recur (str/replace s (str "$" i) (nth rendered i)) (dec i))))))
+
 (defn expr [e]
   (case (:op e)
     :set (set-place e)
     :lit (str "rt(" (zty (:ty e)) ", " (:v e) ")")
+    :extern-const (:zig-ref e)
+    :zeroes (str "std.mem.zeroes(" (zty (:ty e)) ")")
+    :addr (let [sub (:e e)]
+            (cond (and (= :local (:op sub)) (or (:ptr sub) (:cptr sub))) (:z sub)
+                  (= :local (:op sub)) (str "&" (:z sub))
+                  :else (str "&(" (expr sub) ")")))
+    :addr-mut (addr-mut-place e)
+    :deref (str "(" (expr (:e e)) ").*")
+    :ptr-cast (str "@as(" (zty (:ty e)) ", @ptrCast(@alignCast(" (expr (:e e)) ")))")
+    :container-of (str "@as(*" (:oz e) ", @fieldParentPtr(\"" (:fz e) "\", @as(*" (zty (:fty e)) ", @ptrCast(@alignCast(" (expr (:p e)) ")))))")
+    :zig-expr (subst-zig-expr (:code e) (:args e))
     :str-lit (if (= [:slice :u8] (:ty e))
                (str "@as([]const u8, " (zig-str (:v e)) ")")
                (str "@as([:0]const u8, " (zig-str (:v e)) ")"))
@@ -318,14 +367,16 @@
                          "shr" (str "mshr(" a ", " b ")")
                          "min" (str "@min(" a ", " b ")")
                          "max" (str "@max(" a ", " b ")")
-                         "=" (cond (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node)))
+                         "=" (cond (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node))
+                                       (c/ptr-type? (:ty a-node)) (and (c/opt? (:ty a-node)) (c/ptr-type? (second (:ty a-node)))))
                                    (str "(" a " == " b ")")
                                    (or (= :cstr (:ty a-node)) (= [:slice :u8] (:ty a-node)))
                                    (str "std.mem.eql(u8, " a ", " b ")")
                                    (c/vec? (:ty a-node))
                                    (str "@reduce(.And, " a " == " b ")")
                                    :else (str "std.meta.eql(" a ", " b ")"))
-                         "not=" (cond (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node)))
+                         "not=" (cond (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node))
+                                          (c/ptr-type? (:ty a-node)) (and (c/opt? (:ty a-node)) (c/ptr-type? (second (:ty a-node)))))
                                       (str "(" a " != " b ")")
                                       (or (= :cstr (:ty a-node)) (= [:slice :u8] (:ty a-node)))
                                       (str "(!std.mem.eql(u8, " a ", " b "))")
@@ -482,9 +533,9 @@
    (when *module?*
      (apply str (for [k consts] (str "pub const " (:const k) ": " (zty (:ty k)) " = " (const-expr k) ";\n"))))
    (apply str
-          (for [{:keys [z fields invariant defaults methods]} structs
+          (for [{:keys [z fields invariant defaults methods extern]} structs
                 :let [dflt (into {} defaults)]]
-            (str (when *module?* "pub ") "const " z " = struct {\n"
+            (str (when *module?* "pub ") "const " z " = " (if extern "extern struct" "struct") " {\n"
                  (apply str (for [[_ fz fty] fields]
                               (str "    " fz ": " (zty fty) (when-let [d (dflt fz)] (str " = " (const-expr d))) ",\n")))
                  (apply str (for [[mz fz] methods] (str "\n    pub const " mz " = " fz ";\n")))
@@ -500,7 +551,7 @@
   (boolean (some #(or (#{:alloc :free} (:op %)) (and (= :call (:op %)) (:alloc %)))
                  (tree-seq (comp seq children) children e))))
 
-(defn emit-fn [{:keys [z ret params ret-z requires ensures body refs crefs alloc]}]
+(defn emit-fn [{:keys [z ret params ret-z requires ensures body refs crefs alloc cc-c]}]
   (binding [*uses* (use-counts body)]
     (let [req-code (when (seq requires)
                      (str "if (comptime safe_mode) {\n"
@@ -522,7 +573,7 @@
                                                                              :else "")
                                                                        (zty t))) params))
                                            alloc (conj "__alloc: std.mem.Allocator")))
-           ") " (zty ret) " {\n    "
+           ") " (when cc-c "callconv(.c) ") (zty ret) " {\n    "
            (apply str (keep (fn [[p t]] (unused p t)) params))
            (when (and alloc (not (some uses-alloc? (concat [body] requires ensures)))) "_ = __alloc; ")
            req-code
@@ -560,7 +611,7 @@
   [p]
   {:struct-map (or (:struct-map p) {}) :array-map (or (:array-map p) {})
    :enum-map (or (:enum-map p) {}) :union-map (or (:union-map p) {})
-   :generic-map (or (:generic-map p) {})})
+   :generic-map (or (:generic-map p) {}) :opaques (or (:opaques p) {})})
 
 (defn call-main
   "The call of a program's main: an ^:alloc main gets the page allocator."
