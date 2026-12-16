@@ -11,7 +11,9 @@
 ;; sound modules) or 'beatdrop.  Switching is this one line, then make switch
 ;; and make home; rolling back is the line again, or the previous generation.
 (define-module (engstrand asahi beatdrop)
+  #:use-module (srfi srfi-1)
   #:use-module (engstrand asahi kernel)
+  #:use-module (engstrand asahi sound)
   #:use-module (engstrand packages beatdrop)
   #:use-module (gnu home services)
   #:use-module (gnu home services shepherd)
@@ -21,12 +23,15 @@
   #:use-module (gnu services shepherd)
   #:use-module (gnu system shadow)
   #:use-module (guix gexp)
+  #:use-module (guix packages)
+  #:use-module (guix utils)
   #:export (%speaker-stack
             beatdrop?
             %beatdrop-acoustic-id
             %beatdrop-audio-socket
             %beatdrop-wireplumber-conf
             %beatdropd-ensure-config
+            asahi-alsa-ucm-conf/beatdrop
             beatdropd-service-type
             home-beatdropd-pw-service-type))
 
@@ -209,11 +214,52 @@
    (default-value #f)
    (description "Run GravityLinux's beatdropd speaker daemon in place of speakersafetyd.")))
 
+;; Gravity's macaudio locks 'Speaker Playback Mux' and 'Speaker Switch'
+;; read-only in lease_only mode, and beatdropd owns hw:AppleJ313,1 exclusively.
+;; Stock asahi-alsa-ucm-conf tries to cset both in HiFi's EnableSequence and
+;; exposes SectionDevice."Speaker", which makes ALSA UCM reject the entire HiFi
+;; verb and drops card 0 (the 3.5 mm headphone jack and headset mic) from
+;; PipeWire.  Replace the J313 UCM entry with a headphones-only HiFi verb.
+(define asahi-alsa-ucm-conf/beatdrop
+  (package
+    (inherit asahi-alsa-ucm-conf)
+    (name "asahi-alsa-ucm-conf-beatdrop")
+    (arguments
+     (substitute-keyword-arguments (package-arguments asahi-alsa-ucm-conf)
+       ((#:phases phases '%standard-phases)
+        #~(modify-phases #$phases
+            (add-after 'add-alsa-ucm-conf 'beatdrop-j313-ucm
+              (lambda* (#:key outputs #:allow-other-keys)
+                (let* ((out (assoc-ref outputs "out"))
+                       (base (string-append out "/share/alsa/ucm2/conf.d/macaudio")))
+                  (call-with-output-file (string-append base "/laptops/HiFi-beatdrop.conf")
+                    (lambda (port)
+                      (display "# beatdrop owns the speakers and locks Speaker Playback Mux / Speaker Switch\n" port)
+                      (display "# read-only (T492), so expose only the headphone jack and headset mic on hw:0.\n" port)
+                      (display "SectionVerb {\n" port)
+                      (display "\tEnableSequence [\n" port)
+                      (display "\t\tcset \"name='Headphone Playback Mux' 'Primary'\"\n" port)
+                      (display "\t]\n\n" port)
+                      (display "\tValue {\n" port)
+                      (display "\t\tTQ \"HiFi\"\n" port)
+                      (display "\t}\n" port)
+                      (display "}\n\n" port)
+                      (display "Include.hp.File \"/conf.d/macaudio/cs42l83/Headphones.conf\"\n" port)))
+                  (call-with-output-file (string-append base "/MacBook Air J313.conf")
+                    (lambda (port)
+                      (display "Syntax 6\n\n" port)
+                      (display "SectionUseCase.\"HiFi\" {\n" port)
+                      (display "\tComment \"Default\"\n" port)
+                      (display "\tDefine.JackDevice \"0\"\n" port)
+                      (display "\tFile \"/conf.d/macaudio/laptops/HiFi-beatdrop.conf\"\n" port)
+                      (display "}\n" port))))))))))))
+
 ;; Gravity's 99-beatdropd.conf matches alsa.name ~ speaker/sense, but our
 ;; kernel leaves alsa.name empty, so match the J313's PCMs by path as
 ;; asahi-audio does: device 1 is the speakers, device 2 the V/I sense.
-;; Hiding the speaker node also keeps asahi-audio's speaker filter from
-;; being created; its microphone filter and the headphone jack stay.
+;; Belt-and-suspenders alongside asahi-alsa-ucm-conf/beatdrop: keeps raw
+;; speaker/sense nodes hidden and asahi-audio's speaker filter off while
+;; the microphone filter and the headphone jack stay.
 (define %beatdrop-wireplumber-conf
   (plain-file "99-beatdropd.conf"
               "# beatdropd owns these PCMs; beatdropd-pw is the speaker sink (T492).

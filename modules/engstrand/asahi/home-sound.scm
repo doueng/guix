@@ -26,7 +26,7 @@
 
 (define-configuration/no-serialization home-pipewire-configuration
   (alsa-ucm-conf
-   (file-like asahi-alsa-ucm-conf)
+   (file-like (if (beatdrop?) asahi-alsa-ucm-conf/beatdrop asahi-alsa-ucm-conf))
    "The Alsa Use Case Manager to use.")
   (asahi-audio
    (file-like asahi-audio)

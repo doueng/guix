@@ -20,7 +20,8 @@
   #:use-module (guix gexp)
   #:use-module (guix git-download)
   #:use-module (guix packages)
-  #:use-module (guix records))
+  #:use-module (guix records)
+  #:export (alsa-configuration))
 
 (define-public asahi-alsa-ucm-conf
   (package

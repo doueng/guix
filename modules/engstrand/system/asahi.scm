@@ -342,7 +342,11 @@ chown \"$2\" \"$f\"
             (service btrfs-scrub-service-type
                      (btrfs-scrub-configuration
                       (schedule "0 12 * * *")))
-            (service asahi:alsa-service-type)
+            (service asahi:alsa-service-type
+                     (asahi:alsa-configuration
+                      (alsa-ucm-conf (if (beatdrop?)
+                                         asahi-alsa-ucm-conf/beatdrop
+                                         asahi:asahi-alsa-ucm-conf))))
             (if (beatdrop?)
                 (service beatdropd-service-type)
                 (service speakersafetyd-service-type))
