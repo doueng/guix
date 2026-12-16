@@ -33,7 +33,7 @@
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit-module FILE [-o OUT] [--rt malm_rt.zig] [--edn] | malm emit-rt [-o OUT]")
+  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit[-module] FILE [-o OUT] [--rt malm_rt.zig] [--fmt] [--edn] | malm emit-rt [-o OUT]")
   2)
 
 (defn options
@@ -61,12 +61,27 @@
   [& lines]
   (when-not *edn* (doseq [l lines] (println l))))
 
+(defn zig-cmd [] (or (System/getenv "MALM_ZIG") "zig"))
+
+(defn zig-fmt
+  "z laid out by zig fmt, one statement per line (generated Zig is one line
+  per function otherwise); nil when zig fmt is not there or fails."
+  [z]
+  (let [r (try (sh/sh (zig-cmd) "fmt" "--stdin" :in z) (catch Exception _ nil))]
+    (when (and r (zero? (:exit r))) (:out r))))
+
+(defn fmt!
+  "--fmt: z through zig fmt, or a compile-style error when it can't be."
+  [z]
+  (or (zig-fmt z)
+      (throw (ex-info "--fmt needs zig fmt: set MALM_ZIG or put zig on PATH" {:malm/error :E400 :span [0 0]}))))
+
 (defn build [file s opts]
   (let [out (get opts "-o" (str/replace file #"\.malm$" ""))
         mode (modes (get opts "--mode" "safe"))
         zig-src (str out ".zig")]
-    (spit zig-src (m/zig s (file-dir file)))
-    (let [{:keys [exit err]} (apply sh/sh (or (System/getenv "MALM_ZIG") "zig") "build-exe" (str "-O" mode)
+    (spit zig-src (let [z (m/zig s (file-dir file))] (or (zig-fmt z) z)))
+    (let [{:keys [exit err]} (apply sh/sh (zig-cmd) "build-exe" (str "-O" mode)
                                     (str "-femit-bin=" out)
                                     (concat (when (= mode "ReleaseSmall") ["-fstrip"]) [zig-src]))]
       (if (zero? exit)
@@ -152,9 +167,10 @@
   [cmd file s dir more flags]
   (case cmd
     "check" (do (m/checked s dir) (out! (str file ": ok")) [0 {:ok true}])
-    "emit" (let [z (m/zig s dir)] (when-not *edn* (print z) (flush)) [0 {:zig z}])
+    "emit" (let [z (cond-> (m/zig s dir) (flags "--fmt") fmt!)] (when-not *edn* (print z) (flush)) [0 {:zig z}])
     "emit-module" (let [opts (module-options more)
-                        z (m/zig-module s (fs-name file) dir (when-let [rt (opts "--rt")] {:rt rt}))]
+                        z (cond-> (m/zig-module s (fs-name file) dir (when-let [rt (opts "--rt")] {:rt rt}))
+                            (flags "--fmt") fmt!)]
                     (if-let [o (opts "-o")]
                       (do (spit o z) [0 {:out o}])
                       (do (when-not *edn* (print z) (flush)) [0 {:zig z}])))
@@ -172,6 +188,8 @@
     "map" (run-map file s dir (flags "--with-verify"))
     "build" (build file s (options more))))
 
+(def flag-words #{"--edn" "--with-verify" "--fmt"})
+
 (def commands #{"check" "emit" "run" "verify" "pbt" "quint" "build" "emit-module" "expand" "map"})
 
 (defn emit-rt
@@ -184,13 +202,14 @@
 (defn -main [& [cmd file & args]]
   (if (= cmd "emit-rt")
     (emit-rt (remove nil? (cons file args)))
-   (let [flags (set (filter #{"--edn" "--with-verify"} args))
-         more (vec (remove #{"--edn" "--with-verify"} args))
+   (let [flags (set (filter flag-words args))
+         more (vec (remove flag-words args))
          edn? (or (= cmd "map") (contains? flags "--edn"))]
      (if-not (and file (commands cmd) (args-ok? cmd more)
-                  (= (count flags) (count (filter #{"--edn" "--with-verify"} args)))
+                  (= (count flags) (count (filter flag-words args)))
                   (or (not (flags "--with-verify")) (= cmd "map"))
-                  (or (not= cmd "build") (modes (get (options more) "--mode" "safe"))))
+                 (or (not (flags "--fmt")) (#{"emit" "emit-module"} cmd))
+                 (or (not= cmd "build") (modes (get (options more) "--mode" "safe"))))
        (usage)
        (let [s (slurp file)
              dir (file-dir file)

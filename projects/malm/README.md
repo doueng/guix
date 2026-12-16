@@ -128,6 +128,8 @@ Modules share one runtime with --rt (T519): malm emit-rt -o malm_rt.zig
 writes the helpers (index and shift checks, rem, invariant checks) once, and
 malm emit-module FILE --rt malm_rt.zig makes the module import them instead
 of carrying its own ~120-line copy. Without --rt a module stays standalone.
+emit and emit-module take --fmt to lay the Zig out with zig fmt, one
+statement per line (E400 without zig); build always writes its .zig so.
 
 Modules (M2, T503): malm emit-module FILE -o OUT.zig writes a Zig module with
 no main: its structs are pub under their own names, with :defaults (what Zig's

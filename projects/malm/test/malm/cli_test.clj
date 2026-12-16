@@ -14,7 +14,7 @@
    ["build" "f.malm" "--mode" "turbo"] ["emit-module" "f.malm" "-o"]
    ["emit-module" "f.malm" "extra"] ["emit-module" "f.malm" "-x" "out"]
    ["run" "f.malm" "--edn" "--edn"] ["check" "f.malm" "--with-verify"] ["map" "f.malm" "extra"]
-   ["expand"] ["emit-module" "f.malm" "--rt"] ["emit-module" "f.malm" "--rt" "a" "--rt" "b"] ["emit-rt" "x"]])
+   ["expand"] ["emit-module" "f.malm" "--rt"] ["emit-module" "f.malm" "--rt" "a" "--rt" "b"] ["emit-rt" "x"] ["run" "f.malm" "--fmt"]])
 
 (defn tmp [name src]
   (let [f (str (System/getProperty "java.io.tmpdir") "/" name)] (spit f src) f))
@@ -89,6 +89,17 @@
                    (not (contains? (fns "main") :verify))
                    (= o (second (run-main "map" pf))))
               o))
+    ;; --fmt only lays out: the same Zig once whitespace is dropped
+    (let [[c plain] (run-main "emit" pf)
+          [cf fmt err] (run-main "emit" pf "--fmt")
+          squash #(str/replace % #"\s+" "")]
+      (check! "emit --fmt: one statement per line, the same code"
+              (if (main/zig-fmt "")
+                (and (= 0 c cf) (= (squash plain) (squash fmt))
+                     (> (count (str/split-lines fmt)) (count (str/split-lines plain)))
+                     (every? #(< (count %) 200) (str/split-lines fmt)))
+                (and (= 1 cf) (str/includes? err "E400")))
+              [cf err]))
     (let [[c o] (run-main "map" pf "--with-verify")
           st (into {} (map (juxt :name :verify) (:fns (edn/read-string o))))]
       (check! "map --with-verify adds each defn's Z3 status"
