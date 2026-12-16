@@ -24,7 +24,7 @@ ytd-watch-flexy #primary-inner {
 }
 
 ytd-watch-flexy #primary-inner::before {
-  content: "Plays in mpv: M sends this video at its time, gm a hinted link";
+  content: "Playing in mpv automatically (M resends, gm hints a video link)";
   display: block;
   margin: 12px 0;
   padding: 10px 14px;

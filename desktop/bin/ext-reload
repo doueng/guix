@@ -145,7 +145,7 @@
 
 (defn- yt-max-height []
   (or (:max-height (try (edn/read-string (slurp (str (or (not-empty (System/getenv "XDG_CONFIG_HOME")) (str home "/.config"))
-                                                      "/yt-play/config.edn")))
+                                                     "/yt-play/config.edn")))
                         (catch Exception _ nil)))
       1440))
 

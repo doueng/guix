@@ -257,10 +257,10 @@
           "snabb desktop/build/keybindings/generate.bb --check"]
    :checks ["snabb desktop/build/keybindings/check.bb"]}
   {:name "yt-play"
-   :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,segel_ipc}.clj"
+   :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,segel_ipc}.clj" "desktop/lib/yt_resolve.py"
            "desktop/build/chrome/youtube-quiet/**" "desktop/build/chrome/vimium-cljs/src/vimium_cljs/video.cljs"
            "modules/engstrand/features/video.scm" "docs/yt-play.html"]
-   :checks ["snabb desktop/build/yt-play/test.clj" "node desktop/build/chrome/youtube-quiet/test.mjs"]
+   :checks ["snabb desktop/build/yt-play/test.clj" "python3 desktop/build/yt-play/resolve_test.py" "node desktop/build/chrome/youtube-quiet/test.mjs"]
    :slow ["snabb desktop/build/yt-play/e2e.bb" "node desktop/build/chrome/youtube-quiet/test.mjs --e2e"
           "guix build -L modules -e '(@ (engstrand features video) mpv-unpropagated)'"]}
   {:name "winhint inner targets"

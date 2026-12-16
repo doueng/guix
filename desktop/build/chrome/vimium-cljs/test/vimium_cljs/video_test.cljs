@@ -20,7 +20,14 @@
                "https://www.youtube.com/feed/subscriptions" "https://www.youtube.com/watch?v=short"
                "https://example.com/watch?v=aqz-KE-bpKQ" "https://notyoutube.com/watch?v=aqz-KE-bpKQ"
                "javascript:void(0)"]]
-      (is (not (video/video-href? u)) (pr-str u)))))
+      (is (not (video/video-href? u)) (pr-str u))))
+  (testing "video-id extracts the 11-char id for auto-play"
+    (is (= "aqz-KE-bpKQ" (video/video-id "https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=30s")))
+    (is (= "aqz-KE-bpKQ" (video/video-id "https://www.youtube.com/shorts/aqz-KE-bpKQ")))
+    (is (= "aqz-KE-bpKQ" (video/video-id "https://youtu.be/aqz-KE-bpKQ")))
+    (is (= "AAAAAAAAAAA" (video/video-id "http://127.0.0.1:12345/watch?v=AAAAAAAAAAA")))
+    (is (nil? (video/video-id "https://www.youtube.com/feed/history")))
+    (is (nil? (video/video-id "https://example.com/watch?v=aqz-KE-bpKQ")))))
 
 (deftest page-time
   (is (= 754 (video/page-time [754.9])) "whole seconds")

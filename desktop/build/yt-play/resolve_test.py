@@ -104,7 +104,8 @@ class YtResolveTest(unittest.TestCase):
                 self.assertEqual(fake_fb.extract_info.call_count, 1)
 
                 # resolved.json was written atomically for hook.lua.
-                on_disk = json.load(open(resolved_path))
+                with open(resolved_path, encoding="utf-8") as f:
+                    on_disk = json.load(f)
                 self.assertIn("https://www.youtube.com/watch?v=dQw4w9WgXcQ", on_disk)
                 self.assertEqual(on_disk["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]["title"], "Never Gonna Give You Up")
             r.close()

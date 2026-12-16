@@ -129,6 +129,25 @@
       "mpv" (let [ls (links)] (or (not-empty (filterv (fn [[el]] (video/video-href? (dom/link-href el))) ls)) ls))
       all)))
 
+(defonce ^:private last-autoplayed (atom nil))
+
+(defn- maybe-auto-play!
+  "In the YouTube workspace browser (youtube-quiet sets data-yt-quiet=\"on\"),
+  automatically send any opened video page to mpv without waiting for Shift+M.
+  Deduplicates by video id until navigating away to a non-video page."
+  []
+  (when (and top? (yt-quiet?))
+    (let [href (.-href js/location)
+          id (video/video-id href)]
+      (if-not id
+        (reset! last-autoplayed nil)
+        (when (not= id @last-autoplayed)
+          (reset! last-autoplayed id)
+          (-> (send! {:type "play-in-mpv" :body (video/request href nil nil)})
+              (.then (fn [^js r]
+                       (when (or (nil? r) (not (.-ok r)))
+                         (hud! (or (some-> r .-message) "No answer from ext-reload's hub: herd status ext-reload")))))))))))
+
 (defn play-in-mpv!
   "Send BODY (video/request) to the YouTube workspace's mpv, through the service worker, and
   show what it answered."
@@ -653,7 +672,7 @@
     "focus-frame" (do (.focus js/window) (dom/flash! (.-documentElement js/document)) false)
     "scroll-to" (do (jump-to! {:x (.-x msg) :y (.-y msg)}) false)
     "ping" (do (respond true) false)
-    "url-changed" (do (scroll/url-changed!) false)
+    "url-changed" (do (scroll/url-changed!) (maybe-auto-play!) false)
     false))
 
 (defn- on-window-message [^js e]
@@ -704,14 +723,16 @@
     (listen! js/window "focus" on-window-focus false)
     (when top?
       (ui/watch-frame! (fn [kind] (swap! indicator-state assoc :frame kind) (draw-indicator!) (when-not kind (js/setTimeout #(refresh-indicator! true) 0))))
-      (listen! js/window "mousemove" (fn [^js e] (ui/pointer-at! (.-clientX e) (.-clientY e))) true))
+      (listen! js/window "mousemove" (fn [^js e] (ui/pointer-at! (.-clientX e) (.-clientY e))) true)
+      (listen! js/window "popstate" (fn [_] (maybe-auto-play!)) false)
+      (listen! js/window "yt-navigate-finish" (fn [_] (maybe-auto-play!)) false))
     (scroll/install!)
     (listen! js/window "message" on-window-message false)
     (.addEventListener js/document "DOMContentLoaded" mark-ready!)
     (js/chrome.runtime.onMessage.addListener on-message)
     (ui/set-user-css! config/link-hint-css)
     (when-not (= "loading" (.-readyState js/document)) (mark-ready!))
-    (let [start #(do (when top? (draw-indicator!)) (refresh-indicator! true))]
+    (let [start #(do (when top? (draw-indicator!) (maybe-auto-play!)) (refresh-indicator! true))]
       (if (= "loading" (.-readyState js/document))
         (.addEventListener js/document "DOMContentLoaded" start)
         (start)))

@@ -292,6 +292,12 @@ document.getElementById('v').srcObject = c.captureStream(25);
                 (check "gm hints the links" (every? (set (map first hints)) ["/watch?v=BBBBBBBBBBB" "/watch?v=CCCCCCCCCCC"]) (pr-str hints))
                 (doseq [c (second (first (filter #(= "/watch?v=CCCCCCCCCCC" (first %)) hints)))] (key! f (str c)))
                 (check "gm and its hint: mpv plays the hinted video" (playing "CCCCCCCCCCC") (slurp (str tmp "/hub.log"))))
+              ;; Auto-play in the YouTube workspace (data-yt-quiet="on"): SPA navigation to a
+              ;; watch URL starts playing in mpv automatically without pressing Shift+M.
+              (js f "history.pushState({}, '', '/watch?v=AAAAAAAAAAA')")
+              (check "in YouTube browser, navigating to a video auto-plays in mpv without Shift+M"
+                     (playing "AAAAAAAAAAA") (slurp (str tmp "/hub.log")))
+              (js f "history.pushState({}, '', '/feed')")
               ;; Unified keys in the YouTube browser (data-yt-quiet="on"): Space pauses mpv
               ;; without scrolling, h/l scrub mpv (tested while paused so playback drift
               ;; cannot mask seeks), j/k/d/u scroll Chrome, f starts hints, and typing in an

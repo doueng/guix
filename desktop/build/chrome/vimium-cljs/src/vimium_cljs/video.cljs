@@ -25,6 +25,15 @@
   (boolean (and (string? href)
                 (re-find #"^https?://(?:[\w-]+\.)*(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|live/)|youtu\.be/)[\w-]{11}" href))))
 
+(defn video-id
+  "The 11-character YouTube video id in HREF (watch, shorts, live, youtu.be), or nil.
+  Also matches 127.0.0.1/watch?v=... for local yt-quiet e2e fixtures."
+  [href]
+  (when (string? href)
+    (second (or (re-find #"^https?://(?:[\w-]+\.)*youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|live/)([\w-]{11})" href)
+                (re-find #"^https?://youtu\.be/([\w-]{11})" href)
+                (re-find #"^https?://127\.0\.0\.1(?::\d+)?/(?:watch\?(?:[^#]*&)?v=|shorts/|live/)([\w-]{11})" href)))))
+
 (defn page-time
   "The time to start from, in whole seconds, from TIMES: the currentTime of the
   page's video elements, the main one first. nil when none has moved off 0 (a
