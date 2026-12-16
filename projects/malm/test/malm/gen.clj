@@ -54,7 +54,7 @@
         s? (c/signed? t)]
     (case op
       ;; MIN by 3 and MAX by -2 leave remainders of mixed sign (:rem-mixed-signs)
-      ("quot" "rem") (if s? [[lo -1] [lo -1] [lo 3] [hi -2]] [[hi 1] [0 hi] [hi 2]])
+      ("quot" "rem") (if s? [[lo -1] [lo -1] [lo -1] [lo 3] [hi -2]] [[hi 1] [0 hi] [hi 2]])
       ("*" "*%") (if s? [[lo -1] [-1 lo]] [[hi 2] [hi hi]])
       ("+" "+%") [[hi 1] [1 hi]]
       ("-" "-%") [[lo 1]]
@@ -65,7 +65,10 @@
   through let so the value reaches the operation through a variable. Three
   in four pairs are op's own edge (op-edges), the rest any boundary pair."
   [p t]
-  (gen/let [op (gen/elements (:arith p))
+  ;; with :aim-div, half the ops are rem or quot: MIN by -1 is their edge
+  (gen/let [op (if (:aim-div p)
+                (gen/one-of [(gen/elements (:arith p)) (gen/elements ["rem" "quot"])])
+                (gen/elements (:arith p)))
             [a b] (gen/frequency [[3 (gen/elements (op-edges op t))] [1 (gen/elements (edge-pairs t))]])
             via-let gen/boolean
             s (gen/elements pool)]
@@ -97,6 +100,18 @@
       (gen/one-of [(gen-lit p t known?) (gen/elements locals)])
       (gen-lit p t known?))))
 
+(defn later-operand
+  "A literal or local, or now and then (set! s v) for a let-mut s of type t:
+  a write after a read of s in the same operation (reach :set-in-later-operand,
+  the case emit/hoist exists for, came from compound forms alone in about 3%
+  of programs, T507)."
+  [p env t]
+  (let [muts (for [[s ty] (:locals env) :when (and (= ty t) (contains? (:muts env) s))] s)]
+    (if (and (seq muts) (contains? (:on p) :set))
+      (gen/frequency [[2 (plain-leaf p env t true)]
+                      [1 (gen/let [s (gen/elements muts) v (plain-leaf p env t true)] (list 'set! s v))]])
+      (plain-leaf p env t true))))
+
 (defn leaf
   "A literal or local, or with the policy's arith weight an operation on two,
   so arithmetic is dense even where the depth budget has run out."
@@ -105,7 +120,7 @@
     (gen/frequency
      (cond-> [[3 (plain-leaf p env t known?)]
               [(get (:weights p) :arith 1)
-               (gen/let [op (gen/elements (:arith p)) a (plain-leaf p env t known?) b (plain-leaf p env t true)]
+               (gen/let [op (gen/elements (:arith p)) a (plain-leaf p env t known?) b (later-operand p env t)]
                  (list (symbol op) a b))]]
              (pos? (:edge p)) (conj [(:edge p) (edge-arith p t)])))
     (plain-leaf p env t known?)))
@@ -224,10 +239,17 @@
             ;; division is where truncating and flooring disagree (reach claim
             ;; :rem-mixed-signs), and uniform draws reached it too rarely.
             aim gen/boolean
-            ;; a third of the policies force mutation, loops and arithmetic on
+            ;; half the policies force mutation, loops and arithmetic on
             ;; together: writes inside loops and in later operands (reach
             ;; :set-in-loop, :set-in-later-operand) need all three
-            aim-mut (gen/frequency [[2 (gen/return false)] [1 (gen/return true)]])
+            aim-mut gen/boolean
+            ;; a third force casts with edge values from a signed type (reach
+            ;; :cast-from-min), a third loops inside blocks (:break-out-of-loop),
+            ;; a quarter a main that returns u64 (:beyond-i64): each was
+            ;; under 2% of programs and missed in 12 trials about 1 run in 12 (T507)
+            aim-cast (gen/frequency [[2 (gen/return false)] [1 (gen/return true)]])
+            aim-break (gen/frequency [[2 (gen/return false)] [1 (gen/return true)]])
+            aim-u64 (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]])
             signed (gen/elements [:i8 :i16 :i32 :i64])
             types (gen/fmap #(vec (distinct %)) (gen/vector (gen/elements int-types) 1 4))
             arith (gen/fmap #(vec (distinct %)) (gen/vector (gen/elements arith-ops) 1 6))
@@ -236,16 +258,23 @@
             nfns (gen/choose 0 3)
             bad (gen/frequency [[3 (gen/return 0)] [1 (gen/elements [5 30 150])]])
             ;; weight of boundary pairs in arithmetic leaves; 0 in some policies
-            ;; so the plain menu keeps being explored too
+            ;; so the plain menu keeps being explored too (about 1 in 12 once
+            ;; aim and aim-cast raise it)
             edge (gen/elements [0 2 4 8])]
-    {:on (cond-> on aim (conj :arith) aim-mut (into [:let-mut :set :loop :arith]))
-     :weights (cond-> weights aim-mut (assoc :set 6 :let-mut 5))
-     :types (if aim (vec (distinct (conj types signed))) types)
-     :arith (if aim (vec (distinct (into arith ["rem" "quot"]))) arith) :depth depth :nfns nfns :bad bad :edge edge :st (atom 0)}))
+    {:on (cond-> on aim (conj :arith) aim-mut (into [:let-mut :set :loop :arith])
+           aim-cast (conj :cast) aim-break (into [:loop :block]))
+     :weights (cond-> weights aim-mut (assoc :set 10 :let-mut 5) aim-cast (assoc :cast 6) aim-break (assoc :loop 5 :block 5))
+     :types (cond-> types (or aim aim-cast) (conj signed) aim-u64 (conj :u64) true (-> distinct vec))
+     :arith (if aim (vec (distinct (into arith ["rem" "quot"]))) arith) :depth depth :nfns nfns :bad bad
+     :edge (cond aim-cast (max edge 4) aim (max edge 2) :else edge) :aim-u64 aim-u64 :aim-div aim :st (atom 0)}))
 
-(defn gen-fn [p fns nm max-params]
-  (gen/let [params (gen/vector (gen/tuple (gen/elements pool) (gen/elements (conj (:types p) :bool))) 0 max-params)
-            ret (gen/elements (:types p))
+(defn gen-fn [p fns nm max-params ret]
+  ;; distinct parameter names: a repeated one is E219, and drawn freely from
+  ;; the pool it rejected 30% of the programs meant to be valid (T507); :bad
+  ;; is where invalid programs come from
+  (gen/let [ret ret
+            params (gen/fmap #(vec (vals (into {} (map (fn [[s ty]] [s [s ty]]) %))))
+                             (gen/vector (gen/tuple (gen/elements pool) (gen/elements (conj (:types p) :bool))) 0 max-params))
             body (gx p (reduce (fn [e [s t]] (bind-local e s t)) {:fns fns :locals []} params) ret (:depth p) true)]
     {:name nm :params (mapv second params) :ret ret
      :form (list 'defn (with-meta nm {:tag (symbol (name ret))})
@@ -257,7 +286,7 @@
   "Malm source text of one program, ending in main."
   (gen/bind gen-policy
             (fn [p]
-              (gen/let [fns (reduce (fn [g k] (gen/bind g (fn [fns] (gen/fmap #(conj fns %) (gen-fn p fns (symbol (str "f" k)) 3)))))
+              (gen/let [fns (reduce (fn [g k] (gen/bind g (fn [fns] (gen/fmap #(conj fns %) (gen-fn p fns (symbol (str "f" k)) 3 (gen/elements (:types p)))))))
                                     (gen/return []) (range (:nfns p)))
-                        main (gen-fn p fns 'main 0)]
+                        main (gen-fn p fns 'main 0 (if (:aim-u64 p) (gen/return :u64) (gen/elements (:types p))))]
                 (str/join "\n" (map (comp data->text :form) (conj fns main)))))))
