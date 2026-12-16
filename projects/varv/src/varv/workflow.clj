@@ -7,6 +7,7 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [varv.conversation :as conversation]
+            [varv.heavy :as heavy]
             [varv.models :as models]
             [varv.session :as session]
             [clojure.string :as str]))
@@ -189,11 +190,21 @@
 
 (def default-timeout-seconds 600)
 
+(defn- shell-quote [s]
+  (str "'" (str/replace (str s) "'" "'\\''") "'"))
+
 (defn- run-command [id st phase visit i gate]
   (if-let [cmd (command-text st (:cmd gate))]
     (let [limit (get gate :timeout default-timeout-seconds)
-          {:keys [exit out err]} (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
-                                          "timeout" (str limit) "sh" "-c" cmd)
+          ;; Run heavy check commands under the machine-wide heavy-job slot so
+          ;; concurrent Workers' wf attest gates serialize instead of thrashing
+          ;; the laptop, and time only the check itself, not queue wait.
+          heavy? (and (= :heavy (heavy/slot-kind cmd)) (not (heavy/held?)))
+          {:keys [exit out err]} (if heavy?
+                                   (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
+                                            "bash" "-c" (heavy/wrap (str "timeout " limit " sh -c " (shell-quote cmd))))
+                                   (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
+                                            "timeout" (str limit) "sh" "-c" cmd))
           timed-out? (= 124 exit)
           text (str out err (when timed-out? (str "\ntimed out after " limit "s")))
           evidence (str (evidence-dir id) "/" (name phase) "-" visit "-" i ".txt")]
