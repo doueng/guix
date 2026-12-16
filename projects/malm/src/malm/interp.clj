@@ -302,6 +302,14 @@
                     (recur env' next-iters next-b))
                   r))))
     :recur {::recur (:id e) ::args (mapv #(ev prog env %) (:args e))}
+    :for (let [lo (ev prog env (:lo e))
+               hi (ev prog env (:hi e))]
+           (when (and (:max e) (> (- hi lo) (:max e))) (trap :bound))
+           (loop [i lo]
+             (when (< i hi)
+               (ev prog (assoc env (:z e) i) (:body e))
+               (recur (inc i))))
+           nil)
     :block (try (ev prog env (:body e))
                 (catch clojure.lang.ExceptionInfo x
                   (if (= (:label e) (::break (ex-data x))) (::v (ex-data x)) (throw x))))

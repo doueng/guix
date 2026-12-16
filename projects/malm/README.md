@@ -60,6 +60,12 @@ variable is a cell whose values merge where paths join, a &mut parameter is
 the caller's cell. An (uninit A) element is any value there, and the read
 before a write that the interpreter traps as :uninit is not encoded.
 
+(for-range [i start end] {:max M} body...) runs body with i from start up to
+end (evaluated once; empty when end <= start) as a plain counted while, no
+per-iteration bound; :max M claims end - start <= M, checked once (:bound).
+Z3 unrolls it to its :max (or its literal bounds), each iteration on its
+condition; one with neither is skipped.
+
 Sugar (T519), rewritten to core forms before the checker (a defmacro of
 the same name wins): + - * and and or take any number of operands, + - *
 left to right, each step checked at its type; (cond test v ... :else d)

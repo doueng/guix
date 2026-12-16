@@ -120,6 +120,7 @@
     :if [(:c e) (:a e) (:b e)]
     :do (conj (:stmts e) (:ret e))
     :loop (conj (mapv #(nth % 2) (:binds e)) (:body e))
+    :for [(:lo e) (:hi e) (:body e)]
     (:recur :prim :call :struct-lit :arr-lit) (:args e)
     :block [(:body e)]
     :break [(:v e)]
@@ -461,8 +462,29 @@
       (str "{ " (tail e {}) " }")
       (let [l (label)] (str l ": { " (tail e {:break l}) " }")))))
 
+(defn for-stmt
+  "A for-range as a Zig statement: i counts up from lo to hi (evaluated once,
+  after lo), with no check per iteration. Its :max is one check before the
+  loop, in safe builds."
+  [e]
+  (let [id (:id e)
+        z (:z e)
+        t (zty (:ty (:lo e)))
+        hz (str "_hi" id)
+        b (:body e)
+        l (label)]
+    (str "{ var " z ": " t " = " (expr (:lo e)) "; const " hz ": " t " = " (expr (:hi e)) "; "
+         (when-let [mx (:max e)]
+           (str "if (comptime safe_mode) { if (" hz " > " z " and @as(i128, " hz ") - @as(i128, " z ") > " mx ") @panic(\"loop bound exceeded\"); } "))
+         "while (" z " < " hz ") : (" z " += 1) { "
+         (if (= :never (:ty b))
+           (str "{ " (tail b {}) " }")
+           (str "_ = " l ": { " (tail b {:break l}) " };"))
+         " } }")))
+
 (defn tail [e k]
   (case (:op e)
+    :for (str (for-stmt e) " " (deliver k "{}"))
     :if-some (str "if (" (expr (:e e)) ") |" (capture (:z e)) "| { " (tail (:a e) k) " } else { " (tail (:b e) k) " }")
     :match (if (= :err-union (:kind e))
              (let [[a b ca cb] (err-cases e)]
@@ -476,6 +498,7 @@
     :do (str (apply str (for [s (:stmts e) :when (not (discarded? s))]
                           (case (:op s)
                             :set (str (set-place s true) " ")
+                            :for (str (for-stmt s) " ")
                             :defer (let [l (label)] (str "defer { _ = " l ": { " (tail (:body s) {:break l}) " }; } "))
                             :on-err (let [l (label)] (str "errdefer { _ = " l ": { " (tail (:body s) {:break l}) " }; } "))
                             (str "_ = " (expr s) "; "))))

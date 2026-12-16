@@ -2,9 +2,13 @@
 ;; interpreter and as a ReleaseSafe binary, and both give the value it names.
 (ns malm.p1-test
   (:require [clojure.string :as str]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [malm.core :as core]
             [malm.emit :as emit]
             [malm.interp :as interp]
+            [malm.props :as props]
+            [malm.smt :as smt]
             [malm.zig :as z]))
 
 (def fails (atom 0))
@@ -64,8 +68,94 @@
   (agree! "cond, guard!, variadic and/or, syntax-quote, name#" "p1_sugar" sugar-src
           (+ 7000 8 98 5)))
 
+(def for-src "(defarray A 8 i32)\n(defn ^i32 sum [^A a ^u32 n]\n  (let-mut [s 0i32]\n    (for-range [i 0u32 n] {:max 8}\n      (set! s (+ s (aget a i))))\n    s))\n(defn ^i32 firstneg [^A a]\n  (block :found\n    (for-range [i 0u32 8u32]\n      (if (< (aget a i) 0i32) (break :found (as i32 i)) 0i32))\n    -1i32))\n(defn ^void fill [^(&mut A) a ^i32 v]\n  (for-range [i 2u32 5u32] (set! (aget a i) v)))\n(defn ^i32 main []\n  (let-mut [a (array A 1i32 2i32 3i32 -4i32 5i32 6i32 7i32 8i32)]\n    (let [s (sum a 8u32) f (firstneg a)]\n      (fill a 10i32)\n      (for-range [j 5i32 2i32] (set! (aget a 0u32) 99i32))\n      (+ (* 100i32 s) (+ (* 10i32 f) (aget a 3u32))))))")
+
+(defn test-for-range []
+  ;; sum 28, first negative at 3, a[3] filled with 10; 5..2 runs no times
+  (let [z (agree! "for-range: sum, break out, &mut fill, empty range" "p1_for" for-src 2840)]
+    (check! "for-range is a plain counted while, no per-iteration bound"
+            (and (str/includes? z " += 1) { ") (not (str/includes? z "_bd"))) z))
+  (agree! "for-range :max traps past its claim" "p1_for_max"
+          "(defn ^i32 main [] (let-mut [s 0i32] (for-range [i 0i32 10i32] {:max 4} (set! s (+ s i))) s))"
+          :bound))
+
+(def mut-vars '[a b c])
+
+(def gen-lit (gen/fmap #(symbol (str % "i32")) (gen/elements [0 1 2 -1 7 2147483647 -2147483648])))
+
+(def gen-operand (gen/one-of [gen-lit (gen/elements mut-vars)]))
+
+(def gen-val
+  ;; wrapping, trapping (overflow, division by zero) and plain values
+  (gen/one-of [gen-operand
+               (gen/let [op (gen/elements ['+% '-% '+ '- 'quot 'bit-xor]) x gen-operand y gen-operand]
+                 (list op x y))]))
+
+(def gen-cond
+  (gen/one-of [(gen/elements [true false])
+               (gen/let [op (gen/elements ['< '= 'not=]) x gen-operand y gen-operand] (list op x y))]))
+
+(def gen-set (gen/let [x (gen/elements mut-vars) v gen-val] (list 'set! x v)))
+
+(def gen-stmt
+  ;; a write on a path that may not run: under an if, or in a for-range of
+  ;; up to 5 iterations (a literal bound, or a variable's value) against a
+  ;; claim of 4
+  (gen/one-of [gen-set
+               (gen/let [c gen-cond t gen-set e gen-set] (list 'if c t e))
+               (gen/let [hi (gen/one-of [(gen/fmap #(symbol (str % "i32")) (gen/choose -1 5)) (gen/elements mut-vars)])
+                         s gen-set]
+                 (list 'for-range ['i (symbol "0i32") hi] {:max 4} s))]))
+
+(def gen-mut-program
+  ;; main mutates three locals along branches and loops, then returns them
+  ;; all, so a write that lands on the wrong path changes the value
+  (gen/let [inits (gen/vector gen-lit 3) stmts (gen/vector gen-stmt 1 6)]
+    (str "(defn ^i32 main [] "
+         (pr-str (list 'let-mut (vec (interleave mut-vars inits))
+                       (reduce (fn [acc s] (list 'do s acc)) '(bit-xor a (bit-xor b c)) (reverse stmts))))
+         ")")))
+
+(defn pin
+  "src with main promising to return v: an :ensures the verifier must prove
+  or refute, so a verdict covers main's value as well as its traps."
+  [src v]
+  (let [[hdr t] (re-find #"\(defn \^(\S+) main \[\]" src)]
+    (str/replace-first src hdr (str hdr " {:ensures [(= % " v t ")]}"))))
+
+(defn verdict [src]
+  (:status (smt/verify-fn (core/checked src) "main" {:timeout-ms 10000})))
+
+(def z3-agrees
+  ;; The promise of malm verify (as malm.verify-diff-test, T510) on what
+  ;; its generator does not draw: writes on a path that may not run, under
+  ;; an if or in a for-range iteration past its end. main has one run,
+  ;; which the interpreter makes. Pinned to the value that run returns Z3
+  ;; must prove it, pinned to any other (its low bit flipped) refute it; a
+  ;; trapping run must be refuted.
+  (prop/for-all [src gen-mut-program]
+    (let [r (interp/run (core/checked src))
+          sym-for? (boolean (re-find #"for-range \[i 0i32 [abc]\]" src))]
+      (if-let [[_ v] (find r :value)]
+        (let [right (verdict (pin src v))
+              wrong (verdict (pin src (if (even? v) (inc' v) (dec' v))))]
+          (when (= [:proved :counterexample] [right wrong])
+            (props/reached! :value-branch-write (boolean (re-find #"\(if " src)))
+            (props/reached! :value-symbolic-for sym-for?))
+          (and (= :proved right) (= :counterexample wrong)))
+        (let [s (verdict src)]
+          (props/reached! :caught-past-max (and sym-for? (= {:trap :bound} r) (= :counterexample s)))
+          (= :counterexample s))))))
+
+(defn test-z3-agrees []
+  (let [ok (props/check "Z3 verdict on main agrees with the interpreter (writes under if and for-range)" 60 z3-agrees
+                        :reach #{:value-branch-write :value-symbolic-for :caught-past-max})]
+    (when-not ok (swap! fails inc))))
+
 (defn -main [& _]
   (reset! fails 0)
   (println "p1_test:")
   (test-sugar)
+  (test-for-range)
+  (test-z3-agrees)
   (zero? @fails))

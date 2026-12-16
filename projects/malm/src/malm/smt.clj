@@ -672,6 +672,36 @@
       (check-struct-inv! st prog ty (get-path st prog new (take (dec k) path) ivs) pc))
     v))
 
+(defn enc-for
+  "A for-range unrolled: up to :max iterations, or end - start when both
+  are literals (else skipped). Iteration k runs when start + k < end; the
+  store after it is the body's on that condition, the one before otherwise."
+  [st prog env pc e]
+  (let [lo (enc-expr st prog env pc (:lo e))
+        hi (enc-expr st prog env pc (:hi e))
+        t (:ty (:lo e))
+        bits (c/int-bits t)
+        w (+ 2 bits)
+        ext #(widen w t %)
+        lits? (and (= :lit (:op (:lo e))) (= :lit (:op (:hi e))))
+        n (cond lits? (max 0 (- (:v (:hi e)) (:v (:lo e))))
+                (:max e) (:max e)
+                :else (throw (ex-info "for-range needs {:max N} (or literal bounds) for Z3: not proved" {})))]
+    (when (and (:max e) (not lits?))
+      (add-trap! st :bound pc (str "(bvsgt (bvsub " (ext hi) " " (ext lo) ") " (bv-lit w (:max e)) ")")))
+    (when (and (:max e) lits? (> n (:max e)))
+      (add-trap! st :bound pc "true"))
+    (dotimes [k (min n (or (:max e) n))]
+      (if lits?
+        (enc-expr st prog (assoc env (:z e) (bv-lit bits (+ (:v (:lo e)) k))) (live st pc) (:body e))
+        (let [cv (define-bool st "fit" (str "(bvslt (bvadd " (ext lo) " " (bv-lit w k) ") " (ext hi) ")"))
+              pc-k (define-bool st "fpc" (smt-and [(live st pc) cv]))
+              i (define-var! st "fi" (scalar-sort t) (str "(bvadd " lo " " (bv-lit bits k) ")"))
+              s0 (snap st)]
+          (enc-expr st prog (assoc env (:z e) i) pc-k (:body e))
+          (join-store! st prog [[cv (snap st)] ["true" s0]]))))
+    nil))
+
 (defn as-slice
   "A slice's value, or an array's as a slice of all of it."
   [prog t v]
@@ -816,6 +846,7 @@
   (case (:op e)
     :let-mut (:val (enc-tail st prog env pc e))
     :set (enc-set st prog env pc e)
+    :for (enc-for st prog env pc e)
     ;; a &mut argument: the variable's cell, which the callee shares
     :ref (let [cl (get env (:z e))] (assert (cell? cl) (:z e)) cl)
     :uninit (fresh-val st prog (:ty e))

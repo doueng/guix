@@ -89,7 +89,7 @@
                "." "with" "array" "array-repeat" "aget" "aset" "let-mut" "set!" "uninit"
                "some" "if-some" "or-else" "match" "subslice" "len"
                "defgeneric" "empty-buf" "alloc" "free!"
-               "defunion" "deferror" "ok" "err" "try!"})
+               "defunion" "deferror" "ok" "err" "try!" "for-range"})
 
 (defn fail [code msg n] (throw (ex-info msg {:malm/error code :span (:span n) :from (:from n)})))
 
@@ -539,6 +539,39 @@
         (cond-> {:op :loop :id id :binds binds :body b :ty (:ty b)}
           (:max opts) (assoc :max (:max opts))
           (:bound opts) (assoc :bound (:bound opts))))
+
+      ;; (for-range [i start end] {:max M} body...): i from start up to end,
+      ;; end evaluated once; the body's value is dropped. A counted loop
+      ;; needs no :bound (it ends by construction), so it costs nothing per
+      ;; iteration; :max M claims end - start <= M, checked once (safe
+      ;; builds, the interpreter) and what Z3 unrolls to.
+      (= op "for-range")
+      (let [[bv & more] args
+            _ (when-not (and bv (= :vec (:k bv)) (= 3 (count (:items bv))) (= :sym (:k (first (:items bv)))))
+                (fail :E207 "for-range wants [name start end] and a body" n))
+            [s lo-n hi-n] (:items bv)
+            t (some-> (:tag s) (as-> tg (parse-type ctx tg s)))
+            [lo hi] (pair ctx (dissoc env :tail) lo-n hi-n t)
+            _ (when-not (int-type? (:ty lo))
+                (fail :E203 (str "for-range wants integer bounds, found " (tname (:ty lo))) lo-n))
+            [mx forms] (if (and (> (count more) 1) (= :map (:k (first more))))
+                         (let [m (parse-map (first more) #{"max"})
+                               mn (get m "max")]
+                           (when-not (and mn (= :int (:k mn)) (nil? (:ty mn)) (<= 1 (:v mn) 1000000))
+                             (fail :E220 ":max wants an integer between 1 and 1000000" (or mn (first more))))
+                           [(:v mn) (rest more)])
+                         [nil more])
+            _ (when (empty? forms) (fail :E208 "for-range wants a body" n))
+            z (zig-ident ctx (:v s))
+            blocks (get-in env [:tail :blocks])
+            env2 (cond-> (assoc-in (dissoc env :tail) [:locals (:v s)] {:z z :ty (:ty lo)})
+                   blocks (assoc :tail {:blocks (update-vals blocks #(assoc % :crossed true))}))
+            b (body ctx env2 n forms nil)]
+        (when (or (err-union? (:ty b)) (error-set? ctx (:ty b)))
+          (fail :E233 "an error union is not dropped: try! it or match it" (last forms)))
+        (expect n (cond-> {:op :for :id (swap! (:counter ctx) inc) :z z :lo lo :hi hi :body b :ty :void}
+                    mx (assoc :max mx))
+                expected))
 
       (= op "recur")
       (let [lp (get-in env [:tail :loop])]
