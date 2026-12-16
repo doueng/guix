@@ -218,6 +218,26 @@
   [prog env e]
   (case (:op e)
     :lit (:v e)
+    :str-lit (mapv #(bit-and (int %) 0xff) (:v e))
+    :nan Double/NaN
+    :nan? (Double/isNaN (double (ev prog env (:e e))))
+    :cref (ev prog env (:e e))
+    :simd-splat (vec (repeat (:n e) (ev prog env (:v e))))
+    :simd-vec (mapv #(ev prog env %) (:args e))
+    :simd-lane (let [v (ev prog env (:v e))
+                     i (ev prog env (:idx e))]
+                 (when (or (< i 0) (>= i (:n e))) (trap :bounds))
+                 (nth v i))
+    :simd-fma (let [[a b c] (mapv #(ev prog env %) (:args e))
+                    et (nth (:ty e) 2)]
+                (mapv (fn [x y z] (float-arith "+" et (float-arith "*" et x y) z)) a b c))
+    :simd-hadd (let [v (ev prog env (:v e))
+                     et (:ty e)]
+                 (reduce (fn [acc x] (if (c/float-type? et) (float-arith "+" et acc x) (arith "+" et acc x))) v))
+    :simd-shuffle (let [a (ev prog env (:a e))
+                        b (ev prog env (:b e))
+                        n (:n e)]
+                    (mapv #(if (< % n) (nth a %) (nth b (- % n))) (:mask e)))
     :local (let [v (get env (:z e) ::none)] (assert (not= v ::none) (:z e)) (if (cell? v) @(::cell v) v))
     :let-mut (ev prog (reduce (fn [env [z _ init]] (assoc env z {::cell (atom (ev prog env init))})) env (:binds e)) (:body e))
     :set (set-place! prog env e)
@@ -225,7 +245,24 @@
     :ref (let [c (get env (:z e))] (assert (cell? c) (:z e)) c)
     :let (ev prog (reduce (fn [env [z _ init]] (assoc env z (ev prog env init))) env (:binds e)) (:body e))
     :if (if (ev prog env (:c e)) (ev prog env (:a e)) (ev prog env (:b e)))
-    :do (do (doseq [s (:stmts e)] (ev prog env s)) (ev prog env (:ret e)))
+    :do (let [defers (atom [])
+              err-defers (atom [])]
+          (try
+            (doseq [s (:stmts e)]
+              (case (:op s)
+                :defer (swap! defers conj (:body s))
+                :on-err (swap! err-defers conj (:body s))
+                (ev prog env s)))
+            (let [r (ev prog env (:ret e))]
+              (when (and (map? r) (contains? r ::err))
+                (doseq [d (reverse @err-defers)] (ev prog env d)))
+              r)
+            (catch clojure.lang.ExceptionInfo x
+              (when (::propagate (ex-data x))
+                (doseq [d (reverse @err-defers)] (ev prog env d)))
+              (throw x))
+            (finally
+              (doseq [d (reverse @defers)] (ev prog env d)))))
     :loop (let [env0 (reduce (fn [env [z _ init]] (assoc env z (ev prog env init))) env (:binds e))
                 mx (:max e)
                 bd (:bound e)
@@ -351,8 +388,13 @@
                   ;; IEEE: NaN is unequal to itself, -0.0 equals 0.0
                   "=" (if (c/float-type? t) (== a b) (= a b))
                   "not=" (if (c/float-type? t) (not (== a b)) (not= a b))
-                  (if (c/float-type? (:ty e))
+                  (cond
+                    (c/vec? (:ty e))
+                    (let [et (nth (:ty e) 2)]
+                      (mapv (fn [x y] (if (c/float-type? et) (float-arith f et x y) (arith f et x y))) a b))
+                    (c/float-type? (:ty e))
                     (float-arith f (:ty e) a b)
+                    :else
                     (do (when *observe* (*observe* f (:ty e) a b))
                         (arith f (:ty e) a b)))))))))
 
@@ -376,7 +418,7 @@
           res)))))
 
 (defn prepare [checked]
-  (assoc checked :by-z (into {} (map (juxt :z identity) (concat (:fns checked) (mapcat :fns (:generics checked)))))))
+  (assoc checked :by-z (into {} (map (juxt :z identity) (concat (:imported-fns checked) (:fns checked) (mapcat :fns (:generics checked)))))))
 
 (defn call-fn
   "Calls named function in checked program with args. Returns {:value v} or {:trap k}."

@@ -98,6 +98,45 @@
                 [{:k kind :items items :span [start (inc i)]} (inc i)])
             :else (let [[n j] (read-form s i)] (recur j (conj items n)))))))
 
+(defn read-str [^String s i]
+  (let [n (count s)
+        sb (StringBuilder.)]
+    (loop [j (inc i)]
+      (when (>= j n) (fail :E104 "unclosed string" [i j]))
+      (let [c (.charAt s j)]
+        (cond
+          (= c \") [{:k :str :v (.toString sb) :span [i (inc j)]} (inc j)]
+          (= c \\)
+          (do (when (>= (inc j) n) (fail :E104 "unclosed string" [i (inc j)]))
+              (let [e (.charAt s (inc j))]
+                (case e
+                  \\ (.append sb \\)
+                  \" (.append sb \")
+                  \n (.append sb \newline)
+                  \r (.append sb \return)
+                  \t (.append sb \tab)
+                  \0 (.append sb (char 0))
+                  (fail :E107 (str "unsupported string escape \\" e) [j (+ j 2)]))
+                (recur (+ j 2))))
+          :else (do (.append sb c) (recur (inc j))))))))
+
+(defn escape-str [^String s]
+  (let [sb (StringBuilder.)]
+    (.append sb \")
+    (dotimes [i (count s)]
+      (let [c (.charAt s i)]
+        (case c
+          \\ (.append sb "\\\\")
+          \" (.append sb "\\\"")
+          \newline (.append sb "\\n")
+          \return (.append sb "\\r")
+          \tab (.append sb "\\t")
+          (if (= 0 (int c))
+            (.append sb "\\0")
+            (.append sb c)))))
+    (.append sb \")
+    (.toString sb)))
+
 (defn read-form
   "Reads one form at or after i: [node next-index]."
   [^String s i]
@@ -108,6 +147,7 @@
         \( (read-seq s (inc i) \) :list i)
         \[ (read-seq s (inc i) \] :vec i)
         \{ (read-seq s (inc i) \} :map i)
+        \" (read-str s i)
         (\) \] \}) (fail :E105 (str "unexpected " c) [i (inc i)])
         \' (let [[n j] (read-form s (inc i))]
              [{:k :list :items [{:k :sym :v "quote" :span [i (inc i)]} n] :span [i (second (:span n))]} j])
@@ -154,7 +194,8 @@
          :kw (str ":" (:v n))
          :bool (str (:v n))
          :int (str (:v n) (some-> (:ty n) name))
-         :float (str (:text n) (some-> (:ty n) name)))))
+         :float (str (:text n) (some-> (:ty n) name))
+         :str (escape-str (:v n)))))
 
 (defn line-col
   "1-based line and column of offset i in s."

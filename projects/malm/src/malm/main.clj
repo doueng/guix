@@ -11,7 +11,8 @@
 ;;   malm build FILE [-o OUT] [--mode safe|fast|small]
 ;;                                compile with Zig (MALM_ZIG or zig on PATH)
 (ns malm.main
-  (:require [clojure.java.shell :as sh]
+  (:require [babashka.fs :as fs]
+            [clojure.java.shell :as sh]
             [clojure.string :as str]
             [malm.core :as m]
             [malm.pbt :as pbt]
@@ -38,20 +39,22 @@
   [file]
   (last (str/split file #"/")))
 
+(defn file-dir [file] (str (or (fs/parent file) ".")))
+
 (defn build [file s opts]
   (let [out (get opts "-o" (str/replace file #"\.malm$" ""))
         mode (modes (get opts "--mode" "safe"))
         zig-src (str out ".zig")]
     (if-not mode
       (usage)
-      (do (spit zig-src (m/zig s))
+      (do (spit zig-src (m/zig s (file-dir file)))
           (let [{:keys [exit err]} (apply sh/sh (or (System/getenv "MALM_ZIG") "zig") "build-exe" (str "-O" mode)
                                           (str "-femit-bin=" out)
                                           (concat (when (= mode "ReleaseSmall") ["-fstrip"]) [zig-src]))]
             (if (zero? exit) (do (println out) 0) (do (binding [*out* *err*] (print err)) 1)))))))
 
-(defn run-verify [s]
-  (let [chk (m/checked-library s)
+(defn run-verify [s dir]
+  (let [chk (m/checked-library s dir)
         rs (smt/verify-program chk)]
     (doseq [{:keys [fn status ms checks args replay reason]} rs]
       (case status
@@ -63,8 +66,8 @@
       (println (format "SKIPPED %-22s (a generic's defns are not encoded for Z3 yet: not proved)" (str (:name g) "/" (:name f)))))
     (if (some #(= :counterexample (:status %)) rs) 1 0)))
 
-(defn run-pbt [s]
-  (let [chk (m/checked-library s)
+(defn run-pbt [s dir]
+  (let [chk (m/checked-library s dir)
         rs (mapv #(pbt/test-fn chk (:name %) {:trials 100 :solve-reach? true}) (:fns chk))]
     (doseq [{:keys [fn pass? tested reached total-reach smt-witnesses unreachable fail]} rs]
       (if pass?
@@ -76,8 +79,8 @@
         (println (format "  WARN  %-22s unreachable :reach indices %s" fn (pr-str unreachable)))))
     (if (every? :pass? rs) 0 1)))
 
-(defn run-quint [s]
-  (let [chk (m/checked s)]
+(defn run-quint [s dir]
+  (let [chk (m/checked s dir)]
     (if (empty? (:machines chk))
       (do (println "no defmachine in file") 1)
       (let [rs (mapv (fn [mach]
@@ -102,20 +105,21 @@
                  "emit-module" (or (empty? more) (= ["-o"] (butlast more)))
                  (empty? more)))
     (usage)
-    (let [s (slurp file)]
+    (let [s (slurp file)
+          dir (file-dir file)]
       (try
         (case cmd
-          "check" (do (m/checked s) (println (str file ": ok")) 0)
-          "emit" (do (print (m/zig s)) (flush) 0)
-          "emit-module" (let [z (m/zig-module s (fs-name file))]
+          "check" (do (m/checked s dir) (println (str file ": ok")) 0)
+          "emit" (do (print (m/zig s dir)) (flush) 0)
+          "emit-module" (let [z (m/zig-module s (fs-name file) dir)]
                           (if-let [out (second more)] (spit out z) (do (print z) (flush)))
                           0)
-          "run" (let [r (m/interpret s)]
+          "run" (let [r (m/interpret s dir)]
                   (if (contains? r :value) (do (println (str (:value r))) 0)
                       (do (binding [*out* *err*] (println (str "malm trap: " (name (:trap r))))) 70)))
-          "verify" (run-verify s)
-          "pbt" (run-pbt s)
-          "quint" (run-quint s)
+          "verify" (run-verify s dir)
+          "pbt" (run-pbt s dir)
+          "quint" (run-quint s dir)
           "build" (build file s (options more)))
         (catch clojure.lang.ExceptionInfo x
           (if (:malm/error (ex-data x))

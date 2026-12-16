@@ -20,8 +20,12 @@
             :kw (keyword (:v n))
             :bool (:v n)
             :int (if (:ty n) (symbol (str (:v n) (name (:ty n)))) (:v n))
-            :float (if (:ty n) (symbol (str (:text n) (name (:ty n)))) (:v n)))]
-    (if-let [t (:tag n)] (with-meta d {:tag (symbol t)}) d)))
+            :float (if (:ty n) (symbol (str (:text n) (name (:ty n)))) (:v n))
+            :str (:v n))
+        m (cond-> {}
+            (:tag n) (assoc :tag (symbol (:tag n)))
+            (seq (:flags n)) (assoc :malm/flags (:flags n)))]
+    (if (seq m) (with-meta d m) d)))
 
 (defn data->node [d span from]
   (let [base {:span span :from from}
@@ -31,6 +35,7 @@
             (map? d) (assoc base :k :map :items (vec (mapcat (fn [[k v]] [(data->node k span from) (data->node v span from)]) d)))
             (boolean? d) (assoc base :k :bool :v d)
             (integer? d) (assoc base :k :int :v d)
+            (string? d) (assoc base :k :str :v d)
             ;; a double a macro computed: its shortest printed form, which
             ;; reads back to the same double
             (and (double? d) (r/parse-float (str d))) (assoc base :k :float :v d :text (str d))
@@ -46,8 +51,11 @@
                             (throw (ex-info (ex-message x) (assoc (ex-data x) :from from)))))
                      base))
             :else (r/fail :E108 (str "macro returned " (pr-str d) ", which Malm cannot express") span))
-        t (some-> (meta d) :tag str)]
-    (cond-> n t (assoc :tag t))))
+        t (some-> (meta d) :tag str)
+        fls (:malm/flags (meta d))]
+    (cond-> n
+      t (assoc :tag t)
+      (seq fls) (assoc :flags (vec fls)))))
 
 (defn head [n]
   (when (and (= :list (:k n)) (= :sym (:k (first (:items n)))))
@@ -82,12 +90,21 @@
       (#{:list :vec :map} (:k n)) (update n :items (fn [xs] (mapv #(expand macros % budget) xs)))
       :else n)))
 
+(defn splice-do [n]
+  (if (= "do" (head n))
+    (mapcat splice-do (rest (:items n)))
+    [n]))
+
 (defn expand-all
-  "The program's forms without its defmacros, every macro call expanded."
+  "The program's forms without its defmacros, every macro call expanded.
+  A top-level (do ...) produced by a macro splices into top-level forms."
   [forms]
   (loop [forms forms macros {} out []]
     (if-let [[f & more] (seq forms)]
       (if (= "defmacro" (head f))
         (let [m (define-macro f)] (recur more (assoc macros (:name m) m) out))
-        (recur more macros (conj out (expand macros f (atom max-expansions)))))
+        (let [e (expand macros f (atom max-expansions))]
+          (if (= "do" (head e))
+            (recur (concat (splice-do e) more) macros out)
+            (recur more macros (conj out e)))))
       out)))

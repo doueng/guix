@@ -22,16 +22,37 @@
   "Emitting a module (emit-module): its structs are pub, and it has no main."
   false)
 
+(defn zig-str [^String s]
+  (let [sb (StringBuilder.)]
+    (.append sb \")
+    (dotimes [i (count s)]
+      (let [c (.charAt s i)]
+        (case c
+          \\ (.append sb "\\\\")
+          \" (.append sb "\\\"")
+          \newline (.append sb "\\n")
+          \return (.append sb "\\r")
+          \tab (.append sb "\\t")
+          (if (= 0 (int c))
+            (.append sb "\\x00")
+            (.append sb c)))))
+    (.append sb \")
+    (.toString sb)))
+
 (defn const-expr
   "A struct field default: a comptime value, as Zig wants there (no rt)."
   [e]
   (case (:op e)
     :uninit "undefined"
     :none "null"
+    :nan (str "std.math.nan(" (name (:ty e)) ")")
+    :str-lit (zig-str (:v e))
     :enum-lit (str "." (:vz e))
     :empty-buf "&.{}"
     :union-lit (str "." (:vz e))
     :arr-repeat (str "@splat(" (const-expr (:v e)) ")")
+    :simd-splat (str "@splat(" (const-expr (:v e)) ")")
+    :simd-vec (str ".{ " (str/join ", " (map const-expr (:args e))) " }")
     :struct-lit (str ".{ " (str/join ", " (map (fn [fz a] (str "." fz " = " (const-expr a))) (:fzs e) (:args e))) " }")
     :lit (str (:v e))))
 
@@ -39,6 +60,8 @@
   (cond (c/opt? t) (str "?" (zty (second t)))
         (c/slice? t) (str "[]const " (zty (second t)))
         (c/buf? t) (str "[]" (zty (second t)))
+        (c/vec? t) (str "@Vector(" (second t) ", " (zty (nth t 2)) ")")
+        (= t :cstr) "[:0]const u8"
         (or (c/tparam? t) (c/cparam? t)) (c/gparam-z (second t) (nth t 2))
         (integer? t) (str t)
         (c/inst? t) (if (= t *self*)
@@ -61,7 +84,14 @@
 
 (defn children [e]
   (case (:op e)
-    (:lit :local :ref :uninit :enum-lit :none :cparam :empty-buf :union-lit) []
+    (:lit :str-lit :nan :local :ref :uninit :enum-lit :none :cparam :empty-buf :union-lit) []
+    (:cref :nan?) [(:e e)]
+    (:defer :on-err) [(:body e)]
+    :simd-splat [(:v e)]
+    (:simd-vec :simd-fma) (:args e)
+    :simd-lane [(:v e) (:idx e)]
+    :simd-hadd [(:v e)]
+    :simd-shuffle [(:a e) (:b e)]
     :alloc [(:n e)]
     :free [(:e e)]
     (:some :union-val :err) [(:v e)]
@@ -251,8 +281,28 @@
   (case (:op e)
     :set (set-place e)
     :lit (str "rt(" (zty (:ty e)) ", " (:v e) ")")
-    :local (if (:ptr e) (str (:z e) ".*") (:z e))
+    :str-lit (if (= [:slice :u8] (:ty e))
+               (str "@as([]const u8, " (zig-str (:v e)) ")")
+               (str "@as([:0]const u8, " (zig-str (:v e)) ")"))
+    :nan (str "std.math.nan(" (name (:ty e)) ")")
+    :nan? (str "std.math.isNan(" (expr (:e e)) ")")
+    :simd-splat (str "@as(" (zty (:ty e)) ", @splat(" (expr (:v e)) "))")
+    :simd-vec (str (zty (:ty e)) "{ " (str/join ", " (map expr (:args e))) " }")
+    :simd-lane (if (= :lit (:op (:idx e)))
+                 (str "(" (expr (:v e)) ")[" (:v (:idx e)) "]")
+                 (str "maget(&(@as([" (:n e) "]" (zty (:ty e)) ", " (expr (:v e)) ")), " (expr (:idx e)) ")"))
+    :simd-fma (str "@mulAdd(" (zty (:ty e)) ", " (str/join ", " (map expr (:args e))) ")")
+    :simd-hadd (str "@reduce(.Add, " (expr (:v e)) ")")
+    :simd-shuffle (let [n (:n e)
+                        ms (map #(if (< % n) % (- -1 (- % n))) (:mask e))]
+                    (str "@shuffle(" (zty (:elem e)) ", " (expr (:a e)) ", " (expr (:b e))
+                         ", [" (count ms) "]i32{ " (str/join ", " ms) " })"))
+    :local (if (or (:ptr e) (:cptr e)) (str (:z e) ".*") (:z e))
     :ref (if (:ptr e) (:z e) (str "&" (:z e)))
+    :cref (let [sub (:e e)]
+            (cond (and (= :local (:op sub)) (or (:ptr sub) (:cptr sub))) (:z sub)
+                  (= :local (:op sub)) (str "&" (:z sub))
+                  :else (str "&(" (expr sub) ")")))
     :prim (let [[a-node b-node] (:args e)
                 f (:f e)]
             (case f
@@ -268,12 +318,20 @@
                          "shr" (str "mshr(" a ", " b ")")
                          "min" (str "@min(" a ", " b ")")
                          "max" (str "@max(" a ", " b ")")
-                         "=" (if (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node)))
-                               (str "(" a " == " b ")")
-                               (str "std.meta.eql(" a ", " b ")"))
-                         "not=" (if (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node)))
-                                  (str "(" a " != " b ")")
-                                  (str "(!std.meta.eql(" a ", " b "))"))
+                         "=" (cond (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node)))
+                                   (str "(" a " == " b ")")
+                                   (or (= :cstr (:ty a-node)) (= [:slice :u8] (:ty a-node)))
+                                   (str "std.mem.eql(u8, " a ", " b ")")
+                                   (c/vec? (:ty a-node))
+                                   (str "@reduce(.And, " a " == " b ")")
+                                   :else (str "std.meta.eql(" a ", " b ")"))
+                         "not=" (cond (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node)))
+                                      (str "(" a " != " b ")")
+                                      (or (= :cstr (:ty a-node)) (= [:slice :u8] (:ty a-node)))
+                                      (str "(!std.mem.eql(u8, " a ", " b "))")
+                                      (c/vec? (:ty a-node))
+                                      (str "(!@reduce(.And, " a " == " b "))")
+                                      :else (str "(!std.meta.eql(" a ", " b "))"))
                          (str "(" a " " (zig-op f) " " b ")"))))))
     :as (let [to (:ty e) from (:ty (:e e))
               conv (cond (and (c/float-type? to) (c/float-type? from)) "@floatCast"
@@ -326,7 +384,7 @@
     :aset (hoist [(:arr e) (:idx e) (:v e)] (fn [[a i v]] (str "maset(" a ", " i ", " v ")")))
     ;; a generic's defn is a declaration of its instance's struct; an
     ;; ^:alloc one takes the caller's allocator last
-    :call (hoist (:args e) (fn [as] (str (when-let [o (:owner e)] (str (zty o) ".")) (:fn e)
+    :call (hoist (:args e) (fn [as] (str (when-let [o (:owner e)] (str (zty o) ".")) (or (:zig-fn e) (:fn e))
                                          "(" (str/join ", " (cond-> (vec as) (:alloc e) (conj "__alloc"))) ")")))
     :cparam (:z e)
     :empty-buf (str "@as(" (zty (:ty e)) ", &.{})")
@@ -357,7 +415,11 @@
     :let-mut (str "{ " (decls (:binds e) "var") (tail (:body e) k) " }")
     :if (str "if (" (expr (:c e)) ") { " (tail (:a e) k) " } else { " (tail (:b e) k) " }")
     :do (str (apply str (for [s (:stmts e) :when (not (discarded? s))]
-                          (if (= :set (:op s)) (str (set-place s true) " ") (str "_ = " (expr s) "; "))))
+                          (case (:op s)
+                            :set (str (set-place s true) " ")
+                            :defer (let [l (label)] (str "defer { _ = " l ": { " (tail (:body s) {:break l}) " }; } "))
+                            :on-err (let [l (label)] (str "errdefer { _ = " l ": { " (tail (:body s) {:break l}) " }; } "))
+                            (str "_ = " (expr s) "; "))))
              (tail (:ret e) k))
     :loop (let [id (:id e)
                 mx (:max e)
@@ -430,7 +492,7 @@
                  (when (seq invariant) (inv-fns z z fields invariant)))))
    (apply str
           (for [{:keys [z len elem]} arrays]
-            (str "const " z " = [" len "]" (zty elem) ";\n")))))
+            (str (when *module?* "pub ") "const " z " = [" len "]" (zty elem) ";\n")))))
 
 (defn uses-alloc?
   "e allocates, frees or calls an ^:alloc defn: it reads __alloc."
@@ -438,7 +500,7 @@
   (boolean (some #(or (#{:alloc :free} (:op %)) (and (= :call (:op %)) (:alloc %)))
                  (tree-seq (comp seq children) children e))))
 
-(defn emit-fn [{:keys [z ret params ret-z requires ensures body refs alloc]}]
+(defn emit-fn [{:keys [z ret params ret-z requires ensures body refs crefs alloc]}]
   (binding [*uses* (use-counts body)]
     (let [req-code (when (seq requires)
                      (str "if (comptime safe_mode) {\n"
@@ -453,7 +515,12 @@
                       (if (= :void ret)
                         (let [l (label)] (str "_ = " l ": { " (tail body {:break l}) " };"))
                         (tail body {:return true})))]
-      (str "fn " z "(" (str/join ", " (cond-> (vec (map-indexed (fn [i [p t]] (str p ": " (when (contains? refs i) "*") (zty t))) params))
+      (str "fn " z "(" (str/join ", " (cond-> (vec (map-indexed (fn [i [p t]]
+                                                                  (str p ": "
+                                                                       (cond (contains? refs i) "*"
+                                                                             (contains? crefs i) "*const "
+                                                                             :else "")
+                                                                       (zty t))) params))
                                            alloc (conj "__alloc: std.mem.Allocator")))
            ") " (zty ret) " {\n    "
            (apply str (keep (fn [[p t]] (unused p t)) params))
@@ -600,12 +667,17 @@ fn out(v: anytype) void {
 
 (defn main-fn [fns] (:z (first (filter #(= "main" (:name %)) fns))))
 
+(defn emit-imports [{:keys [imports]}]
+  (apply str (for [{:keys [alias zig-path]} imports]
+               (str "const " alias " = @import(\"" zig-path "\");\n"))))
+
 (defn emit-program
   "Zig source for one checked program: its main's value goes to stdout."
   [{:keys [fns generics] :as prog}]
   (binding [*labels* (atom 0)
             *types* (types-of prog)]
     (str prelude
+         (emit-imports prog)
          (emit-type-decls prog)
          (apply str (map emit-generic generics))
          (apply str (map emit-fn fns))
@@ -623,6 +695,7 @@ fn out(v: anytype) void {
             *types* (types-of prog)]
     (str "//! Generated by malm emit-module from " source ". Do not edit: change the .malm.\n"
          helpers
+         (emit-imports prog)
          (emit-type-decls prog)
          (apply str (map emit-generic generics))
          (apply str (map emit-fn fns))

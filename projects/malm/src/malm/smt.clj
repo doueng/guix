@@ -143,6 +143,7 @@
         (contains? (:struct-map prog) t)
         (let [sd (get (:struct-map prog) t)]
           (into {} (for [[_ fz fty] (:fields sd)] [fz (dummy-val prog fty)])))
+        (c/vec? t) (vec (repeat (second t) (dummy-val prog (nth t 2))))
         (contains? (:array-map prog) t)
         (let [ai (get (:array-map prog) t)]
           (vec (repeat (:len ai) (dummy-val prog (:elem ai)))))
@@ -171,6 +172,7 @@
         (let [sd (get (:struct-map prog) t)]
           (into {} (for [[_ fz fty] (:fields sd)]
                      [fz (smt-ite st prog fty c (get a fz) (get b fz))])))
+        (c/vec? t) (mapv #(smt-ite st prog (nth t 2) c %1 %2) a b)
         (contains? (:array-map prog) t)
         (let [elem (:elem (get (:array-map prog) t))]
           (mapv #(smt-ite st prog elem c %1 %2) a b))
@@ -191,6 +193,7 @@
         (contains? (:struct-map prog) t)
         (let [sd (get (:struct-map prog) t)]
           (smt-and (for [[_ fz fty] (:fields sd)] (smt-eq prog fty (get a fz) (get b fz)))))
+        (c/vec? t) (smt-and (map #(smt-eq prog (nth t 2) %1 %2) a b))
         (contains? (:array-map prog) t)
         (let [elem (:elem (get (:array-map prog) t))]
           (smt-and (map #(smt-eq prog elem %1 %2) a b)))
@@ -405,6 +408,31 @@
     (:let-mut :set :ref :uninit) (unsupported-mutation e)
     (:subslice :len :sget)
     (throw (ex-info "slices are not encoded for Z3 yet (malm M3): not proved" {:op (:op e)}))
+    :cref (enc-expr st prog env pc (:e e))
+    :simd-splat (vec (repeat (:n e) (enc-expr st prog env pc (:v e))))
+    :simd-vec (mapv #(enc-expr st prog env pc %) (:args e))
+    :simd-lane (let [vv (enc-expr st prog env pc (:v e))
+                     in (:idx e)
+                     iv (enc-expr st prog env pc in)
+                     it (:ty in)
+                     n (:n e)]
+                 (add-trap! st :bounds pc (idx-oob-pred it iv n))
+                 (if (and (= :lit (:op in)) (<= 0 (:v in)) (< (:v in) n))
+                   (nth vv (:v in))
+                   (let [bits (c/int-bits it)]
+                     (reduce (fn [acc k]
+                               (smt-ite st prog (:ty e) (str "(= " iv " " (bv-lit bits k) ")") (nth vv k) acc))
+                             (nth vv (dec n))
+                             (range (- n 2) -1 -1)))))
+    :simd-hadd (let [vv (enc-expr st prog env pc (:v e))
+                     et (:ty e)]
+                 (reduce (fn [acc x] (enc-arith st "+" et acc x pc)) vv))
+    :simd-shuffle (let [a (enc-expr st prog env pc (:a e))
+                        b (enc-expr st prog env pc (:b e))
+                        n (:n e)]
+                    (mapv #(if (< % n) (nth a %) (nth b (- % n))) (:mask e)))
+    (:str-lit :nan :nan? :defer :on-err :simd-fma)
+    (throw (ex-info (str (name (:op e)) " is not encoded for Z3: not proved") {:op (:op e)}))
     :enum-lit (bv-lit 8 (enum-idx prog (:ty e) (:v e)))
     :union-lit (assoc (dummy-val prog (:ty e)) ::tag (bv-lit 8 (union-idx prog (:ty e) (:tag e))))
     :union-val (-> (dummy-val prog (:ty e))
@@ -491,7 +519,9 @@
                   ">=" (bv-ge t a b)
                   "=" (smt-eq prog t a b)
                   "not=" (str "(not " (smt-eq prog t a b) ")")
-                  (enc-arith st f t a b pc)))))
+                  (if (c/vec? t)
+                    (mapv #(enc-arith st f (nth t 2) %1 %2 pc) a b)
+                    (enc-arith st f t a b pc))))))
     ;; a form with a tail inside an expression: a break in it to a block
     ;; outside leaves the expression too
     (let [r (enc-tail st prog env pc e)]
@@ -549,6 +579,8 @@
     (let [sd (get (:struct-map prog) t)]
       (into {} (for [[fnm fz fty] (:fields sd)]
                  [fz (declare-param-val st prog (str prefix "_" fnm) fty leaves)])))
+    (c/vec? t)
+    (mapv #(declare-param-val st prog (str prefix "_l" %) (nth t 2) leaves) (range (second t)))
     (contains? (:array-map prog) t)
     (let [ai (get (:array-map prog) t)]
       (mapv #(declare-param-val st prog (str prefix "_" %) (:elem ai) leaves) (range (:len ai))))
@@ -630,6 +662,8 @@
     (let [sd (get (:struct-map prog) t)]
       (into {} (for [[_ fz fty] (:fields sd)]
                  [fz (materialize-sym prog fty (get sym-val fz) by-name)])))
+    (c/vec? t)
+    (mapv #(materialize-sym prog (nth t 2) % by-name) sym-val)
     (contains? (:array-map prog) t)
     (let [elem (:elem (get (:array-map prog) t))]
       (mapv #(materialize-sym prog elem % by-name) sym-val))
