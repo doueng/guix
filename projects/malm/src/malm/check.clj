@@ -403,6 +403,47 @@
     (cond (nil? m) (fail :E304 "no main: define (defn ^T main [] ...)" (or (last forms) {:span [0 0]}))
           (seq (:params m)) (fail :E304 "main takes no arguments" (nth (:items (:node m)) 2)))))
 
+(defn check-machine [ctx fns structs n]
+  (let [[_ nm opt & extra] (:items n)]
+    (when (or (not= :sym (:k nm)) (nil? opt) (not= :map (:k opt)) (seq extra))
+      (fail :E207 "defmachine wants (defmachine Name {:state ... :init ... :invariant ... :actions {...}})" n))
+    (let [m (parse-map opt #{"state" "init" "invariant" "actions" "domains"})
+          st-n (or (get m "state") (fail :E220 "defmachine requires :state" opt))
+          init-n (or (get m "init") (fail :E220 "defmachine requires :init" opt))
+          inv-n (or (get m "invariant") (fail :E220 "defmachine requires :invariant" opt))
+          acts-n (or (get m "actions") (fail :E220 "defmachine requires :actions" opt))
+          st-ty (parse-type ctx (:v st-n) st-n)
+          _ (when-not (contains? structs st-ty) (fail :E203 "defmachine :state must be a defstruct" st-n))
+          init-fn (get fns (:v init-n))
+          _ (when-not (and init-fn (empty? (:params init-fn)) (= st-ty (:ret init-fn)))
+              (fail :E203 (str "defmachine :init must be a 0-arg fn returning " (tname st-ty)) init-n))
+          inv-nodes (if (= :vec (:k inv-n)) (:items inv-n) [inv-n])
+          inv-names (mapv (fn [in]
+                            (let [f (get fns (:v in))]
+                              (when-not (and f (= [st-ty] (:params f)) (= :bool (:ret f)))
+                                (fail :E203 (str "defmachine :invariant must take " (tname st-ty) " and return bool") in))
+                              (:v in)))
+                          inv-nodes)
+          _ (when-not (= :map (:k acts-n)) (fail :E220 ":actions must be a map of :name fn" acts-n))
+          actions (mapv (fn [[kn fn-n]]
+                          (when-not (= :kw (:k kn)) (fail :E220 "action keys must be keywords" kn))
+                          (let [f (get fns (:v fn-n))]
+                            (when-not (and f (seq (:params f)) (= st-ty (first (:params f))) (= st-ty (:ret f)))
+                              (fail :E203 (str "action " (:v fn-n) " must take " (tname st-ty) " first and return " (tname st-ty)) fn-n))
+                            {:action (:v kn) :fn (:v fn-n) :param-tys (vec (rest (:params f)))}))
+                        (partition 2 (:items acts-n)))
+          domains (when-let [dn (get m "domains")]
+                    (when-not (= :map (:k dn)) (fail :E220 ":domains must be a map of :action [[vals...] ...]" dn))
+                    (into {} (for [[kn vn] (partition 2 (:items dn))]
+                               (do (when-not (= :kw (:k kn)) (fail :E220 "domain keys must be keywords" kn))
+                                   (when-not (= :vec (:k vn)) (fail :E220 "domain value must be a vector of value vectors" vn))
+                                   [(:v kn) (mapv (fn [arg-vec]
+                                                    (when-not (= :vec (:k arg-vec))
+                                                      (fail :E220 "each parameter domain must be a vector of literals" arg-vec))
+                                                    (mapv :v (:items arg-vec)))
+                                                  (:items vn))]))))]
+      {:name (:v nm) :state st-ty :init (:v init-n) :invariants inv-names :actions actions :domains (or domains {}) :node n})))
+
 (defn check-program
   "Typed program of the expanded top-level forms, in source order."
   ([forms] (check-program forms {:require-main? true}))
@@ -434,7 +475,8 @@
              (check-tags (dissoc (:fvec st) :items) false)
              (doseq [f (:items (:fvec st))] (check-tags f true))
              (when (:opt st) (check-tags (:opt st) false)))
-         fn-forms (remove #(and (= :list (:k %)) (#{"defstruct" "defarray"} (:v (first (:items %))))) forms)
+         machine-forms (filter #(and (= :list (:k %)) (= "defmachine" (:v (first (:items %))))) forms)
+         fn-forms (remove #(and (= :list (:k %)) (#{"defstruct" "defarray" "defmachine"} (:v (first (:items %))))) forms)
          sigs (mapv #(signature ctx %) fn-forms)
          _ (doseq [[nm ss] (group-by :name sigs)]
              (when (> (count ss) 1) (fail :E303 (str "defined twice: " nm) (:node (second ss)))))
@@ -449,6 +491,8 @@
              (doseq [p (:items pv)] (check-tags p true))
              (doseq [b body] (check-tags b false)))
          fns (into {} (map (juxt :name identity) sigs))
+         machines (mapv #(check-machine ctx fns structs %) machine-forms)
+         _ (doseq [m machine-forms] (check-tags m false))
          ;; Pass 3: check struct invariants (with fns in scope)
          structs-checked
          (into {} (for [[t st] structs]
@@ -487,5 +531,6 @@
      {:fns typed
       :structs struct-order
       :arrays array-order
+      :machines machines
       :struct-map structs-checked
       :array-map arrays})))

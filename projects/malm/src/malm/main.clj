@@ -4,6 +4,7 @@
 ;;   malm run FILE                interpret main (the reference semantics)
 ;;   malm verify FILE             prove contracts & trap-freedom with Z3 (SMT)
 ;;   malm pbt FILE                auto-derived PBT + Z3 reach solving
+;;   malm quint FILE              export defmachine to Quint (.qnt) and check it
 ;;   malm build FILE [-o OUT] [--mode safe|fast|small]
 ;;                                compile with Zig (MALM_ZIG or zig on PATH)
 (ns malm.main
@@ -11,12 +12,13 @@
             [clojure.string :as str]
             [malm.core :as m]
             [malm.pbt :as pbt]
+            [malm.quint :as q]
             [malm.smt :as smt]))
 
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt FILE | malm build FILE [-o OUT] [--mode safe|fast|small]")
+  (println "usage: malm check|emit|run|verify|pbt|quint FILE | malm build FILE [-o OUT] [--mode safe|fast|small]")
   2)
 
 (defn options
@@ -63,8 +65,27 @@
         (println (format "  WARN  %-22s unreachable :reach indices %s" fn (pr-str unreachable)))))
     (if (every? :pass? rs) 0 1)))
 
+(defn run-quint [s]
+  (let [chk (m/checked s)]
+    (if (empty? (:machines chk))
+      (do (println "no defmachine in file") 1)
+      (let [rs (mapv (fn [mach]
+                       (let [qr (q/run-quint chk {:machine mach :samples 1000 :steps 20})
+                             sr (q/verify-machine-smt chk {:machine mach})
+                             pr (q/test-machine-pbt chk {:machine mach :trials 100 :max-steps 20})]
+                         (println (format "MACHINE %-20s quint:%s smt-inductive:%s pbt:%s (%s)"
+                                          (:name mach)
+                                          (if (:ok? qr) "OK" (str "FAIL(" (name (:stage qr)) ")"))
+                                          (if (:proved? sr) "PROVED" "FAIL")
+                                          (if (:pass? pr) "PASS" "FAIL")
+                                          (:qnt qr)))
+                         (when-not (:ok? qr) (println (:err qr) (:out qr)))
+                         (and (:ok? qr) (:proved? sr) (:pass? pr))))
+                     (:machines chk))]
+        (if (every? true? rs) 0 1)))))
+
 (defn -main [& [cmd file & more]]
-  (if-not (and file (#{"check" "emit" "run" "verify" "pbt" "build"} cmd)
+  (if-not (and file (#{"check" "emit" "run" "verify" "pbt" "quint" "build"} cmd)
                (if (= cmd "build") (options more) (empty? more)))
     (usage)
     (let [s (slurp file)]
@@ -77,6 +98,7 @@
                       (do (binding [*out* *err*] (println (str "malm trap: " (name (:trap r))))) 70)))
           "verify" (run-verify s)
           "pbt" (run-pbt s)
+          "quint" (run-quint s)
           "build" (build file s (options more)))
         (catch clojure.lang.ExceptionInfo x
           (if (:malm/error (ex-data x))
