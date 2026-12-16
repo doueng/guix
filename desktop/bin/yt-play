@@ -21,6 +21,7 @@
 ;;                         what M sends: URL's video at S (the page's time), else
 ;;                         the video LINK points at; exits 1 when neither is one
 ;;   yt-play open URL [--start S] [--fullscreen] [--queue]
+;;   yt-play goto history|home|watch-later
 ;;   yt-play pause | seek ±N | speed N | next | fullscreen | stop
 ;;   yt-play status        EDN: title, time, codec, hwdec, vo, segel's plane counters
 ;;   yt-play update-ytdlp  the latest yt-dlp into ~/.local/share/yt-play, used
@@ -137,6 +138,39 @@
   [id]
   (format (or (env "YT_PLAY_WATCH_URL") "https://www.youtube.com/watch?v=%s") id))
 
+(def section-paths
+  "YouTube sections yt-play goto opens in the YouTube workspace's browser."
+  {"history" "/feed/history"
+   "home" "/"
+   "recommendations" "/"
+   "watch-later" "/playlist?list=WL"})
+
+(defn youtube-origin
+  "Origin for section-url; YT_PLAY_ORIGIN stands in for a test server."
+  []
+  (or (env "YT_PLAY_ORIGIN") "https://www.youtube.com"))
+
+(defn section-url
+  "URL for a YouTube section name (history, home, recommendations, watch-later),
+  or a full URL on a YouTube host; nil otherwise."
+  [target]
+  (when (string? target)
+    (let [t (str/trim target)]
+      (if-let [path (get section-paths (str/lower-case t))]
+        (str (youtube-origin) path)
+        (when-let [u (try (URI. t) (catch Exception _ nil))]
+          (when ((youtube-hosts) (some-> (.getHost u) str/lower-case)) t))))))
+
+(defn pick-page-target
+  "The YouTube page target from DevTools Target.getTargets: a page on a YouTube
+  host first, else any http(s) page, else any non-extension page."
+  [targets]
+  (let [pages (filter #(= "page" (:type %)) targets)
+        host-of (fn [t] (try (some-> (URI. (str (:url t))) .getHost str/lower-case) (catch Exception _ nil)))]
+    (or (first (filter #((youtube-hosts) (host-of %)) pages))
+        (first (filter #(re-find #"^https?://" (str (:url %))) pages))
+        (first (remove #(str/starts-with? (str (:url %)) "chrome-extension://") pages)))))
+
 ;; -------------------------------------------------------------- mpv argv
 
 (defn format-string
@@ -170,9 +204,14 @@
 end)
 ")
 
+(defn input-conf
+  "mpv's YouTube workspace keys: h and l scrub 10 s, Space pauses or resumes."
+  []
+  "h seek -10\nl seek 10\nSPACE cycle pause\n")
+
 (defn mpv-argv
   "mpv's argv for a new player: playing URL from START, or idle without one."
-  [{:keys [mpv socket hook ytdlp max-height url start fullscreen]}]
+  [{:keys [mpv socket hook input-conf ytdlp max-height url start fullscreen]}]
   (cond-> [mpv
            (str "--wayland-app-id=" app-id)
            "--vo=dmabuf-wayland" "--hwdec=vaapi" "--vaapi-device=/dev/dri/renderD128"
@@ -185,6 +224,7 @@ end)
            ;; the solver, which the release yt-dlp bundles and Guix's fetches.
            (str "--ytdl-raw-options=js-runtimes=node" (when-not ytdlp ",remote-components=ejs:github"))]
     hook (conj (str "--script=" hook))
+    input-conf (conj (str "--input-conf=" input-conf))
     (and url start) (conj (str "--start=" start))
     fullscreen (conj "--fullscreen")
     url (conj "--" url)))
@@ -270,12 +310,14 @@ end)
   [url opts]
   (fs/create-dirs (state-dir))
   (let [hook (str (state-dir) "/hook.lua")
+        ic (str (state-dir) "/input.conf")
         log (str (or (env "XDG_STATE_HOME") (str home "/.local/state")) "/yt-play/mpv.log")]
     (spit hook (hook-lua))
+    (spit ic (input-conf))
     (fs/create-dirs (fs/parent log))
     (fs/delete-if-exists (socket-path))
     (p/process (into ["setsid" "-f"]
-                     (mpv-argv (assoc opts :mpv (mpv-bin) :socket (socket-path) :hook hook
+                     (mpv-argv (assoc opts :mpv (mpv-bin) :socket (socket-path) :hook hook :input-conf ic
                                       :ytdlp (ytdlp-path) :max-height (:max-height (config)) :url url)))
                {:in "" :out :write :out-file (fs/file log) :err :out})
     (or (wait-for 8000 running?)
@@ -350,6 +392,29 @@ end)
     (p/process [(or (env "YT_PLAY_CHROME") (str bin-dir "/chrome-unified"))]
                {:extra-env (browser-env) :in "" :out :write :out-file (fs/file log) :err :out})))
 
+(defn goto!
+  "Navigate the YouTube workspace's browser to TARGET (history, home,
+  recommendations, watch-later, or a YouTube URL) over its DevTools pipe."
+  [target]
+  (let [url (or (section-url target)
+                (throw (ex-info (str "unknown YouTube section: " target) {})))
+        pipe (browser-pipe)]
+    (if-not (browser-running?)
+      (do (notify! "YouTube browser is not running.") false)
+      (let [targets (get-in (devtools/call! pipe "Target.getTargets" {} :timeout-ms 5000) [:result :targetInfos])
+            page (pick-page-target targets)]
+        (if-not page
+          (do (notify! "No YouTube page found.") false)
+          (when-let [sid (get-in (devtools/call! pipe "Target.attachToTarget"
+                                                 {:targetId (:targetId page) :flatten true} :timeout-ms 5000)
+                                 [:result :sessionId])]
+            (try
+              (let [r (devtools/call! pipe "Page.navigate" {:url url} :session sid :timeout-ms 5000)]
+                (boolean (and r (nil? (:error r)))))
+              (finally
+                (try (devtools/call! pipe "Target.detachFromTarget" {:sessionId sid} :timeout-ms 2000)
+                     (catch Exception _ nil))))))))))
+
 (defn workspace!
   "Cmd+O: show the workspace, start the browser and an idle player when they are
   not running, then lay them out (segel's rules already put both there)."
@@ -419,7 +484,7 @@ end)
 
 (defn usage []
   (println "yt-play workspace | send URL [--start S] [--hovered LINK] | open URL [--start S] [--fullscreen] [--queue]")
-  (println "        pause | seek ±N | speed N | next | fullscreen | stop | status | update-ytdlp"))
+  (println "        goto history|home|watch-later | pause | seek ±N | speed N | next | fullscreen | stop | status | update-ytdlp"))
 
 (defn main [& args]
   (let [[[cmd a] opts] (parse-opts args)]
@@ -429,6 +494,7 @@ end)
                (println message)
                (System/exit (if ok 0 1)))
       "open" (if a (open! a opts) (usage))
+      "goto" (if a (when-not (goto! a) (System/exit 1)) (usage))
       "pause" (player! ["cycle" "pause"])
       "seek" (player! ["seek" (number a) "relative"])
       "speed" (player! ["set_property" "speed" (number a)])

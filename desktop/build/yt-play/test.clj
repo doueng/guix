@@ -55,14 +55,14 @@
       (is (= 1440 (:max-height (y/config)))))))
 
 (deftest argv
-  (let [a (y/mpv-argv {:mpv "mpv" :socket "/run/s.sock" :hook "/run/h.lua" :ytdlp "/d/yt-dlp"
+  (let [a (y/mpv-argv {:mpv "mpv" :socket "/run/s.sock" :hook "/run/h.lua" :input-conf "/run/input.conf" :ytdlp "/d/yt-dlp"
                        :max-height 1440 :url "https://www.youtube.com/watch?v=dQw4w9WgXcQ" :start 12.5 :fullscreen true})]
     (doseq [flag ["--wayland-app-id=dev.engstrand.YtPlayer" "--vo=dmabuf-wayland" "--hwdec=vaapi"
                   "--vaapi-device=/dev/dri/renderD128" "--input-ipc-server=/run/s.sock" "--keep-open=yes"
                   "--osd-duration=1000" "--save-position-on-quit" "--ytdl-raw-options=js-runtimes=node"
                   "--script-opts=osc-hidetimeout=1000,ytdl_hook-ytdl_path=/d/yt-dlp"
                   (str "--ytdl-format=" (y/format-string 1440))
-                  "--script=/run/h.lua" "--start=12.5" "--fullscreen"]]
+                  "--script=/run/h.lua" "--input-conf=/run/input.conf" "--start=12.5" "--fullscreen"]]
       (is (some #{flag} a) flag))
     (is (= ["--" "https://www.youtube.com/watch?v=dQw4w9WgXcQ"] (take-last 2 a)) "the URL comes last, after --"))
   (let [a (y/mpv-argv {:mpv "mpv" :socket "s" :max-height 1080 :url "u"})]
@@ -91,6 +91,28 @@
   (let [lua (y/hook-lua)]
     (is (str/includes? lua "'on_unload'"))
     (is (str/includes? lua "write-watch-later-config") "each video keeps its place when another replaces it")))
+
+(deftest mpv-input-conf
+  (let [conf (y/input-conf)]
+    (is (str/includes? conf "h seek -10\n"))
+    (is (str/includes? conf "l seek 10\n"))
+    (is (str/includes? conf "SPACE cycle pause\n"))))
+
+(deftest sections
+  (is (= "https://www.youtube.com/feed/history" (y/section-url "history")))
+  (is (= "https://www.youtube.com/" (y/section-url "home")))
+  (is (= "https://www.youtube.com/" (y/section-url "recommendations")))
+  (is (= "https://www.youtube.com/playlist?list=WL" (y/section-url "watch-later")))
+  (is (= "https://www.youtube.com/feed/subscriptions" (y/section-url "https://www.youtube.com/feed/subscriptions")))
+  (is (nil? (y/section-url "unknown")))
+  (is (nil? (y/section-url "https://evil.example/")))
+  (testing "pick-page-target prefers a YouTube page over extensions and service workers"
+    (let [ts [{:type "service_worker" :targetId "sw" :url "chrome-extension://abc/bg.js"}
+              {:type "page" :targetId "ext" :url "chrome-extension://abc/ui.html"}
+              {:type "page" :targetId "other" :url "https://example.com/"}
+              {:type "page" :targetId "yt" :url "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}]]
+      (is (= "yt" (:targetId (y/pick-page-target ts))))
+      (is (= "other" (:targetId (y/pick-page-target (butlast ts))))))))
 
 (def watch "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30s")
 (def feed "https://www.youtube.com/feed/subscriptions")
