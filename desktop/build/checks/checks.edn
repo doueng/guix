@@ -84,7 +84,7 @@
    :slow ["make build NAME=home"]}
   {:name "remote builder"
    :paths ["modules/engstrand/system/builder.scm" "modules/engstrand/system/builder-keys.scm" "modules/engstrand/builder/**"
-           "desktop/builder.scm" "desktop/bootloader.scm" "desktop/bin/builder-prebuild" "desktop/lib/builder.clj" "desktop/build/builder/**"
+           "desktop/builder.scm" "desktop/bootloader.scm" "desktop/prebuild.scm" "desktop/bin/builder-prebuild" "desktop/lib/builder.clj" "desktop/build/builder/**"
            "modules/engstrand/features/builder-alert.scm" "modules/engstrand/system/reader.scm"
            "desktop/bin/reader-push"]
    :checks ["snabb desktop/build/builder/test.bb" "guix build -L modules -d -f desktop/bootloader.scm"]
