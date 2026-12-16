@@ -10,10 +10,11 @@
       shell ["guix" "shell" "-L" "modules" "gcc-toolchain" "pkg-config" "wayland" "wayland-protocols"
              "libxkbcommon" "freetype" "fontconfig" "libpng" "wlr-protocols"
              "-e" "(@ (engstrand packages ghostty) libghostty-vt)" "--"]
-      ;; brygga-panes speaks xdg-shell, fractional-scale, viewporter, activation and linux-dmabuf;
+      ;; brygga-panes speaks xdg-shell, fractional-scale, viewporter, activation, toplevel-tag and linux-dmabuf;
       ;; their C glue comes from wayland-scanner and the protocols' XML.
       protocols ["stable/xdg-shell/xdg-shell.xml" "staging/fractional-scale/fractional-scale-v1.xml"
                  "stable/viewporter/viewporter.xml" "staging/xdg-activation/xdg-activation-v1.xml"
+                 "staging/xdg-toplevel-tag/xdg-toplevel-tag-v1.xml"
                  "unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml"]
       script (str "set -e; d=$(pkg-config --variable=pkgdatadir wayland-protocols); cd " target "; "
                   (apply str (for [x protocols :let [n (fs/strip-ext (fs/file-name x))]]

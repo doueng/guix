@@ -86,16 +86,47 @@
 (defn- segel-socket []
   (or (not-empty (System/getenv "SEGEL_SOCKET")) "/tmp/segel.sock"))
 
+(defonce ^:private segel-conn (atom nil))
+(defonce ^:private segel-lock (Object.))
+(defonce ^:private segel-tag-map (atom {}))
+(defonce ^:private segel-tag-waiters (atom {}))
+
+(defn- close-segel-conn! []
+  (when-let [{:keys [ch]} @segel-conn]
+    (try (.close ^java.io.Closeable ch) (catch Exception _ nil)))
+  (reset! segel-conn nil))
+
+(defn- open-segel-conn! [sock]
+  (let [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of sock))
+        out (java.nio.channels.Channels/newOutputStream ch)
+        in (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch) "UTF-8"))
+        c {:path sock :ch ch :out out :in in}]
+    (reset! segel-conn c)
+    c))
+
 (defn- segel-ctl
-  "Send one EDN/Clojure expression to segel's IPC socket and return its trimmed reply."
+  "Send one EDN/Clojure expression to segel's IPC socket over a persistent
+  connection (reconnecting transparently on EOF/error) and return its trimmed reply."
   [expr]
-  (with-open [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (segel-socket)))]
-    (let [out (java.nio.channels.Channels/newOutputStream ch)
-          in (java.io.BufferedReader. (java.io.InputStreamReader. (java.nio.channels.Channels/newInputStream ch) "UTF-8"))]
-      (.write out (.getBytes (str expr "\n") "UTF-8"))
-      (.flush out)
-      (.shutdownOutput ch)
-      (str/trim (or (.readLine in) "")))))
+  (locking segel-lock
+    (let [sock (segel-socket)
+          payload (.getBytes (str expr "\n") "UTF-8")
+          try-once (fn []
+                     (let [{:keys [path ch out in] :as cur} @segel-conn
+                           {:keys [out in]} (if (and cur (= path sock) (.isOpen ^java.nio.channels.Channel ch))
+                                              cur
+                                              (do (close-segel-conn!) (open-segel-conn! sock)))]
+                       (.write ^java.io.OutputStream out payload)
+                       (.flush ^java.io.OutputStream out)
+                       (let [line (.readLine ^java.io.BufferedReader in)]
+                         (if (nil? line)
+                           (do (close-segel-conn!) ::eof)
+                           (str/trim line)))))]
+      (let [res (try (try-once) (catch Exception _ (close-segel-conn!) ::eof))]
+        (if (= res ::eof)
+          (let [res2 (try-once)]
+            (if (= res2 ::eof) "" res2))
+          res)))))
 
 (defn- segel-id [w]
   (cond
@@ -107,7 +138,8 @@
 
 (defn- segel-clients []
   (into {} (for [c (json/parse-string (segel-ctl "[:hyprctl \"clients\"]") true)]
-             [(:address c) {:class (:class c) :title (:title c) :workspace (get-in c [:workspace :id])
+             [(:address c) {:class (:class c) :title (:title c) :tag (:tag c)
+                            :workspace (get-in c [:workspace :id])
                             :ws-name (get-in c [:workspace :name])}])))
 
 ;; ---- sway, for the hidden test display ----
@@ -131,17 +163,41 @@
 
 ;; ---- the interface brygga.windows uses ----
 
+(defn- find-segel-window
+  "Event-driven window discovery for segel: matches xdg-toplevel-tag or title,
+  waking immediately on :window-map events instead of sleeping 200 ms per poll."
+  [class title]
+  (let [lookup (fn []
+                 (or (get @segel-tag-map title)
+                     (some (fn [[a c]]
+                             (when (and (= class (:class c))
+                                        (or (= title (:tag c)) (= title (:title c))))
+                               a))
+                           (segel-clients))))
+        p (promise)]
+    (swap! segel-tag-waiters update title (fnil conj #{}) p)
+    (try
+      (loop [i 0]
+        (let [w (try (lookup) (catch Exception _ nil))]
+          (or w
+              (when (< i 25)
+                (or (deref p 200 nil)
+                    (recur (inc i)))))))
+      (finally
+        (swap! segel-tag-waiters update title disj p)))))
+
 (defn find-window
   "The window of CLASS titled TITLE, waiting up to 5 s for it to map."
   [wm class title]
-  (loop [i 0]
-    (let [w (try (case (:kind wm)
-                   :segel (some (fn [[a c]] (when (and (= class (:class c)) (= title (:title c))) a)) (segel-clients))
-                   :sway (some #(when (and (= class (:app_id %)) (= title (:name %))) (str (:id %))) (sway-windows))
-                   :fake (get @(:titles wm) title)
-                   nil)
-                 (catch Exception _ nil))]
-      (or w (when (< i 25) (Thread/sleep 200) (recur (inc i)))))))
+  (if (= :segel (:kind wm))
+    (find-segel-window class title)
+    (loop [i 0]
+      (let [w (try (case (:kind wm)
+                     :sway (some #(when (and (= class (:app_id %)) (= title (:name %))) (str (:id %))) (sway-windows))
+                     :fake (get @(:titles wm) title)
+                     nil)
+                   (catch Exception _ nil))]
+        (or w (when (< i 25) (Thread/sleep 200) (recur (inc i))))))))
 
 (defn- special? [ws] (str/starts-with? (str ws) "special"))
 
@@ -259,13 +315,17 @@
           sway-re (str "^" class "$")]
       (case (:kind wm)
         :segel (when-let [ws (parse-long (str home))]
-                 (try (segel-ctl (pr-str (list 'segel.main/set-rule!
-                                              {:name "brygga-home" :class re :workspace ws :no-focus true})))
-                      ;; A window still titled by its relay is one the hub has
-                      ;; not placed: it waits hidden for reconcile-rex!, not
-                      ;; tiled beside the tabs for a frame (T440).
-                      (segel-ctl (pr-str (list 'segel.main/set-rule!
-                                              {:name "brygga-await" :class re :title "^brygga-slot " :await-place true})))
+                 (try (segel-ctl
+                       (pr-str (list 'do
+                                     (list 'segel.main/set-rule!
+                                           {:name "brygga-home" :class re :workspace ws :no-focus true})
+                                     ;; A window tagged or still titled by its relay is one the hub has
+                                     ;; not placed: it waits hidden for reconcile-rex!, not
+                                     ;; tiled beside the tabs for a frame (T440).
+                                     (list 'segel.main/set-rule!
+                                           {:name "brygga-await" :class re :title "^brygga-slot " :await-place true})
+                                     (list 'segel.main/set-rule!
+                                           {:name "brygga-await-tag" :class re :tag "^brygga-slot " :await-place true}))))
                       (catch Exception _ nil)))
         :sway (do (sway-msg! (str "assign [app_id=\"" sway-re "\"] workspace " home))
                   (sway-msg! (str "no_focus [app_id=\"" sway-re "\"]")))
@@ -282,9 +342,9 @@
 
 (defn below-px [rows] (long (Math/ceil (+ pane-pad-px (* cell-px rows)))))
 
-(defn- arrange-segel
-  "Declaratively reconcile Rex tabs and tiled panes in segel via one IPC call."
-  [wm full prev wins ours remembered raise?]
+(defn- arrange-segel-legacy
+  "Fallback for older segel builds without reconcile-rex-auto!."
+  [wm full prev wins ours remembered raise? base-spec]
   (let [ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
         known (into (set (:group prev)) (concat (:tiled prev) (:hidden prev)))
         shown (vec (concat (:group full) (:tiled full)))
@@ -295,29 +355,7 @@
                  (shown-workspace wm)
                  "1")
         ws (or (parse-long (str home)) 1)
-        spec {:workspace ws
-              :tabs (vec (keep segel-id (:group full)))
-              :active (some-> (:active full) segel-id)
-              :tiled (vec (keep segel-id (:tiled full)))
-              :hidden (vec (keep segel-id (concat (:hidden full) (:closing full))))
-              :focus (some-> (:focus full) segel-id)
-              :below (when-let [{:keys [window rows]} (:below full)]
-                       (when-let [id (segel-id window)] {:window id :px (below-px rows)}))
-              :tab-layouts (into {}
-                                 (for [[pw {:keys [tiled below]}] (:tab-layouts full)
-                                       :let [pid (segel-id pw)]
-                                       :when pid
-                                       :let [tids (vec (keep segel-id tiled))
-                                             b (when-let [{:keys [window rows]} below]
-                                                 (when-let [bid (segel-id window)]
-                                                   {:window bid :px (below-px rows)}))]]
-                                   [pid (cond-> {:tiled tids} b (assoc :below b))]))
-              ;; What each tab's pill reads, numbered in this order, so
-              ;; segel changes the tabs, the active one and the numbers in
-              ;; one commit (T440).
-              :labels (into {} (for [[w l] (:labels full) :let [id (segel-id w)] :when id] [id l]))
-              :ours? (boolean ours?)
-              :raise? (boolean raise?)}
+        spec (assoc base-spec :workspace ws :ours? (boolean ours?))
         ok? (try
               (let [reply (segel-ctl (pr-str (list 'segel.main/reconcile-rex! spec)))
                     parsed (try (edn/read-string reply) (catch Exception _ nil))]
@@ -332,6 +370,64 @@
     (if ok?
       (with-meta full {:home (str ws) :retry false})
       (with-meta (or prev {}) {:home (str ws) :retry true}))))
+
+(defn- arrange-segel
+  "Declaratively reconcile Rex tabs and tiled panes in segel via a single
+  atomic IPC round-trip (reconcile-rex-auto!, resolving workspace & focus
+  ownership inside segel with zero TOCTOU queries)."
+  [wm full prev wins ours remembered raise?]
+  (let [known (into (set (:group prev)) (concat (:tiled prev) (:hidden prev)))
+        base-spec {:tabs (vec (keep segel-id (:group full)))
+                   :active (some-> (:active full) segel-id)
+                   :tiled (vec (keep segel-id (:tiled full)))
+                   :hidden (vec (keep segel-id (concat (:hidden full) (:closing full))))
+                   :focus (some-> (:focus full) segel-id)
+                   :below (when-let [{:keys [window rows]} (:below full)]
+                            (when-let [id (segel-id window)] {:window id :px (below-px rows)}))
+                   :tab-layouts (into {}
+                                      (for [[pw {:keys [tiled below]}] (:tab-layouts full)
+                                            :let [pid (segel-id pw)]
+                                            :when pid
+                                            :let [tids (vec (keep segel-id tiled))
+                                                  b (when-let [{:keys [window rows]} below]
+                                                      (when-let [bid (segel-id window)]
+                                                        {:window bid :px (below-px rows)}))]]
+                                        [pid (cond-> {:tiled tids} b (assoc :below b))]))
+                   ;; What each tab's pill reads, numbered in this order, so
+                   ;; segel changes the tabs, the active one and the numbers in
+                   ;; one commit (T440).
+                   :labels (into {} (for [[w l] (:labels full) :let [id (segel-id w)] :when id] [id l]))
+                   :raise? (boolean raise?)}
+        auto-spec (assoc base-spec
+                         :known (vec (keep segel-id known))
+                         :ours (vec (keep segel-id (concat (vals wins) ours)))
+                         :remembered remembered)
+        res (try
+              (let [reply (segel-ctl (pr-str (list 'segel.main/reconcile-rex-auto! auto-spec)))
+                    parsed (try (edn/read-string reply) (catch Exception _ nil))]
+                (cond
+                  (and (map? parsed) (:ok parsed))
+                  (do (when-let [log (:log-fn wm)] (log "wm" (pr-str [:reconcile-rex-auto! auto-spec]) "ok"))
+                      {:ok true :home (str (or (:home parsed) remembered "1"))})
+
+                  (and (map? parsed) (string? (:error parsed))
+                       (str/includes? (:error parsed) "reconcile-rex-auto!"))
+                  ::legacy
+
+                  (and (map? parsed) (:error parsed))
+                  (do (when-let [log (:log-fn wm)] (log "wm" (pr-str [:reconcile-rex-auto! auto-spec]) (:error parsed)))
+                      {:ok false})
+
+                  :else
+                  (do (when-let [log (:log-fn wm)] (log "wm" (pr-str [:reconcile-rex-auto! auto-spec]) "ok"))
+                      {:ok true :home (str (or remembered "1"))})))
+              (catch Exception e
+                (when-let [log (:log-fn wm)] (log "wm" (pr-str [:reconcile-rex-auto! auto-spec]) (ex-message e)))
+                {:ok false}))]
+    (cond
+      (= res ::legacy) (arrange-segel-legacy wm full prev wins ours remembered raise? base-spec)
+      (:ok res) (with-meta full {:home (:home res) :retry false})
+      :else (with-meta (or prev {}) {:home (str (or remembered "1")) :retry true}))))
 
 (defn- arrange-simple
   "Move newly shown windows to the session's workspace and update focus under
@@ -434,6 +530,21 @@
                          (case (:event ev)
                            :window-focus (when-let [id (:id ev)] (on-focus (format "0x%x" id)))
                            :window-move (when-let [id (:id ev)] (on-move (format "0x%x" id)))
+                           :window-map
+                           (when-let [id (:id ev)]
+                             (let [addr (format "0x%x" id)
+                                   keys-to-wake (keep identity [(:tag ev)
+                                                                (when (and (string? (:title ev))
+                                                                           (str/starts-with? (:title ev) "brygga-slot "))
+                                                                  (:title ev))])]
+                               (doseq [k keys-to-wake]
+                                 (swap! segel-tag-map assoc k addr)
+                                 (doseq [p (get @segel-tag-waiters k)]
+                                   (deliver p addr)))))
+                           :window-unmap
+                           (when-let [id (:id ev)]
+                             (let [addr (format "0x%x" id)]
+                               (swap! segel-tag-map (fn [m] (into {} (remove #(= addr (val %)) m))))))
                            nil)))
                      (recur)))))
              (catch Exception _ nil))

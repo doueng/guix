@@ -40,6 +40,7 @@
                                  "staging/fractional-scale/fractional-scale-v1.xml"
                                  "stable/viewporter/viewporter.xml"
                                  "staging/xdg-activation/xdg-activation-v1.xml"
+                                 "staging/xdg-toplevel-tag/xdg-toplevel-tag-v1.xml"
                                  "unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml")))
                 (for-each
                  (lambda (x)

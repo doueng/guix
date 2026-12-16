@@ -39,6 +39,7 @@
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
+#include "xdg-toplevel-tag-v1-client-protocol.h"
 #include "linux-dmabuf-unstable-v1-client-protocol.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -418,6 +419,7 @@ static struct wp_fractional_scale_manager_v1 *frac_mgr;
 static struct wp_viewporter *viewporter;
 static struct wl_data_device_manager *ddm;
 static struct xdg_activation_v1 *activation;
+static struct xdg_toplevel_tag_manager_v1 *tag_mgr;
 static struct wl_data_device *data_device;
 static struct wl_data_offer *selection_offer; static bool selection_text;
 static const char *app_id = "dev.engstrand.RexPane";  // BRYGGA_PANES_CLASS, the hub's window class
@@ -497,6 +499,10 @@ typedef struct Win {
   bool sync_held, snap_fresh;  // snap_fresh: rs_snap has a screen not shown yet
   double sync_until;         // now_us() deadline of the hold
   GhosttyRenderState rs_last;  // the render state that last took the terminal's dirty marks
+  // Content-ready first map + SIGWINCH/DEC-2026 resize settle (Phase 3a).
+  double opened_at;
+  bool resize_waiting, resize_got_bytes, resize_saw_sync;
+  double resize_deadline, resize_quiet_until;
 } Win;
 static Win *wins;
 static Win *kbd_focus, *ptr_focus;
@@ -602,10 +608,22 @@ static void on_render_hold(GhosttyTerminal t, void *u, bool held) {
   Win *w = u;
   if (held) {
     w->sync_held = true; w->sync_until = now_us() + SYNC_HOLD_MS * 1000.0;
+    if (w->resize_waiting) {
+      w->resize_saw_sync = true;
+      double ext = now_us() + 70000.0;
+      if (ext > w->resize_deadline) w->resize_deadline = ext;
+    }
     rs_update(w, &w->rs_snap, t);
     w->snap_fresh = true;
   } else {
     w->sync_held = false;
+    // If a TUI finished a DEC-2026 synchronized resize redraw, release the
+    // resize barrier immediately so ack_configure + first post-resize frame
+    // commit atomically.
+    if (w->resize_waiting) {
+      w->resize_waiting = false;
+      w->resize_quiet_until = 0;
+    }
   }
   w->news = true;
 }
@@ -788,7 +806,16 @@ static void *reader(void *arg) {
         size_t batch = 0; bool news = false;
         pthread_mutex_lock(&w->mu);
         for (;;) {
-          if (w->term) { if (!w->news) w->news_at = now_us(); ghostty_terminal_vt_write(w->term, p, n); w->news = news = true; }
+          if (w->term) {
+            if (!w->news) w->news_at = now_us();
+            ghostty_terminal_vt_write(w->term, p, n);
+            w->news = news = true;
+            if (w->resize_waiting) {
+              double tnow = now_us();
+              w->resize_got_bytes = true;
+              w->resize_quiet_until = tnow + 4000.0;
+            }
+          }
           batch += n;
           while (!conn_ready(&c) && (c.start == c.end || c.b[c.start] == 'd') && batch < DRAIN_MAX && fd_readable(c.fd)) {
             pthread_mutex_unlock(&w->mu);
@@ -1437,11 +1464,18 @@ static const struct wl_callback_listener frame_listener = { frame_done };
 
 static int font_px(int scale120) { return (int)lround(cfg.points * 96.0 / 72.0 * scale120 / 120.0); }
 
+static bool map_blank_mode(void) {
+  static int v = -1;
+  if (v < 0) { const char *e = getenv("BRYGGA_PANES_MAP_BLANK"); v = (e && !strcmp(e, "1")) ? 1 : 0; }
+  return v == 1;
+}
+
 // Size the canvas and grid for the window's logical size and scale. Returns
 // true only when geometry or font actually changed: a pure state configure
 // (ACTIVATED / SUSPENDED) keeps existing buffers and dirty state intact so
 // switching to an unchanged tab commits zero-copy with zero redraws.
-static bool layout(Win *w) {
+static bool layout(Win *w, bool *out_grid_changed) {
+  if (out_grid_changed) *out_grid_changed = false;
   Font *nf = font_for(font_px(w->scale120));
   int pw = (int)lround(w->lw * w->scale120 / 120.0), ph = (int)lround(w->lh * w->scale120 / 120.0);
   if (pw < 1) pw = 1;
@@ -1487,6 +1521,7 @@ static bool layout(Win *w) {
     pthread_cond_broadcast(&w->cv);
   }
   pthread_mutex_unlock(&w->mu);
+  if (out_grid_changed) *out_grid_changed = (!first && changed);
   // A new scale moves the cells and the padding even when the grid stays.
   if (!first) {
     char s[64]; int n = snprintf(s, sizeof s, "%d %d %d %d %d %d", cols, rows, w->font->cw, w->font->ch, pad_x(w), pad_y(w));
@@ -1503,6 +1538,20 @@ static bool render(Win *w) {
   w->want_frame = false;
   double news_at = 0, t_start = now_us();
   pthread_mutex_lock(&w->mu);
+  // Content-ready first map: hold back the first buffer commit until the hub's
+  // snapshot arrives (with a 1500 ms fallback so a stalled hub never hangs).
+  if (!w->term && !w->has_committed && !map_blank_mode() && (t_start - w->opened_at) < 1500000.0) {
+    pthread_mutex_unlock(&w->mu);
+    w->want_frame = true;
+    return false;
+  }
+  // Synchronized resize settle: hold rendering while waiting for SIGWINCH /
+  // DEC-2026 redraw to complete.
+  if (w->resize_waiting && !w->suspended) {
+    pthread_mutex_unlock(&w->mu);
+    w->want_frame = true;
+    return false;
+  }
   GhosttyTerminal term = w->term;
   bool had_news = w->news;
   news_at = w->news_at;
@@ -1748,17 +1797,38 @@ static void flush_wayland_batch(void) {
   for (Win *w = wins; w; w = w->next) {
     if (!w->pending_configure && !w->pending_layout && !w->pending_render) continue;
     if (w->pending_configure || w->pending_layout) {
-      bool geom_changed = layout(w);
-      bool had_ack = w->pending_ack;
-      if (had_ack) {
-        xdg_surface_ack_configure(w->xsurf, w->pending_serial);
-        w->pending_ack = false;
-      }
+      bool grid_changed = false;
+      bool geom_changed = layout(w, &grid_changed);
       w->pending_configure = false;
       w->pending_layout = false;
       bool exited_susp = w->suspended_exited;
       w->suspended_exited = false;
       w->pending_render = false;
+
+      // Defer the very first ack+commit until the hub's snapshot populates w->term
+      // so the window maps directly with real terminal content (zero blank frame).
+      pthread_mutex_lock(&w->mu);
+      bool wait_initial = !w->has_committed && !w->term && !map_blank_mode() &&
+                          (now_us() - w->opened_at) < 1500000.0;
+      bool arm_settle = false;
+      if (!wait_initial && !w->suspended && w->has_committed && w->term && grid_changed && w->pending_ack) {
+        double now = now_us();
+        w->resize_waiting = true;
+        w->resize_got_bytes = false;
+        w->resize_saw_sync = false;
+        w->resize_deadline = now + 35000.0;  // 35 ms idle cap; extended to 70 ms on DEC-2026
+        w->resize_quiet_until = 0;
+        arm_settle = true;
+      }
+      bool still_settling = w->resize_waiting && !w->suspended;
+      pthread_mutex_unlock(&w->mu);
+      if (wait_initial || arm_settle || still_settling) continue;
+
+      bool had_ack = w->pending_ack;
+      if (had_ack) {
+        xdg_surface_ack_configure(w->xsurf, w->pending_serial);
+        w->pending_ack = false;
+      }
       if (w->suspended) {
         bool want_keep = any_shown && keep_hidden() > 0 && !w->suspend_attached;
         if (want_keep && (!w->has_committed || geom_changed)) {
@@ -1829,6 +1899,10 @@ static void top_configure(void *data, struct xdg_toplevel *t, int32_t width, int
     w->suspended = susp;
     if (susp) {
       w->suspended_exited = false;
+      pthread_mutex_lock(&w->mu);
+      w->resize_waiting = false;
+      w->resize_quiet_until = 0;
+      pthread_mutex_unlock(&w->mu);
       if (w->frame_cb) { wl_callback_destroy(w->frame_cb); w->frame_cb = NULL; }
       for (int i = 0; i < 3; i++) if (w->buf[i].wb && !w->buf[i].busy) buf_free(&w->buf[i]);
       say("slot %s: suspended (releasing buffers)\n", w->slot);
@@ -1887,6 +1961,7 @@ static Win *open_win(const char *sock, const char *slot) {
   snprintf(w->slot, sizeof w->slot, "%s", slot);
   pthread_mutex_init(&w->mu, NULL); pthread_mutex_init(&w->send_mu, NULL); pthread_cond_init(&w->cv, NULL);
   w->fd = -1; w->scale120 = 120; w->cur_x = w->cur_y = -1;
+  w->opened_at = now_us();
   for (int i = 0; i < 3; i++) w->buf[i].dmabuf_fd = -1;
   ghostty_render_state_new(NULL, &w->rs); ghostty_render_state_new(NULL, &w->rs_snap);
   ghostty_render_state_row_iterator_new(NULL, &w->it);
@@ -1904,9 +1979,10 @@ static Win *open_win(const char *sock, const char *slot) {
   w->top = xdg_surface_get_toplevel(w->xsurf);
   xdg_toplevel_add_listener(w->top, &top_listener, w);
   xdg_toplevel_set_app_id(w->top, app_id);
-  // The hub finds a window it did not open by this title, until it names it.
+  // The hub finds a window it did not open by this tag or title, until it names it.
   char t[96]; snprintf(t, sizeof t, "brygga-slot %s", slot);
   xdg_toplevel_set_title(w->top, t);
+  if (tag_mgr) xdg_toplevel_tag_manager_v1_set_toplevel_tag(tag_mgr, w->top, t);
   wl_surface_commit(w->surf);
   w->next = wins; wins = w;
   pthread_create(&w->th, NULL, reader, w); w->th_started = true;
@@ -2519,6 +2595,7 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
   else if (!strcmp(iface, wp_fractional_scale_manager_v1_interface.name)) frac_mgr = wl_registry_bind(r, name, &wp_fractional_scale_manager_v1_interface, 1);
   else if (!strcmp(iface, wp_viewporter_interface.name)) viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
   else if (!strcmp(iface, xdg_activation_v1_interface.name)) activation = wl_registry_bind(r, name, &xdg_activation_v1_interface, 1);
+  else if (!strcmp(iface, xdg_toplevel_tag_manager_v1_interface.name)) tag_mgr = wl_registry_bind(r, name, &xdg_toplevel_tag_manager_v1_interface, 1);
   else if (!strcmp(iface, wl_data_device_manager_interface.name)) ddm = wl_registry_bind(r, name, &wl_data_device_manager_interface, ver < 3 ? ver : 3);
 }
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
@@ -2695,6 +2772,19 @@ static void ring(Win *w) {
   say("slot %s: bell\n", w->slot);
 }
 
+// Commit a deferred configure ack (from wait-for-snapshot or resize settle)
+// atomically with the fresh rendered frame.
+static void commit_deferred_ack_and_render(Win *w) {
+  if (w->pending_ack) {
+    xdg_surface_ack_configure(w->xsurf, w->pending_serial);
+    w->pending_ack = false;
+    if (w->frame_cb) { wl_callback_destroy(w->frame_cb); w->frame_cb = NULL; }
+  }
+  if (!render(w) && !w->suspended && w->has_committed) {
+    wl_surface_commit(w->surf);
+  }
+}
+
 // The news from reader threads: new bytes, titles, bells, closed windows.
 static void on_wake(void) {
   uint64_t v; ssize_t r = read(wake_fd, &v, 8); (void)r;
@@ -2702,20 +2792,33 @@ static void on_wake(void) {
     next = w->next;
     pthread_mutex_lock(&w->mu);
     bool closing = w->closing, news = w->news, tnew = w->title_new, bell = w->bell;
+    bool has_term = w->term != NULL;
+    bool waiting_resize = w->resize_waiting;
     char *title = tnew ? strdup(w->title ? w->title : "") : NULL;
     w->title_new = false; w->bell = false;
     pthread_mutex_unlock(&w->mu);
     if (closing) { free(title); destroy_win(w); continue; }
     if (title) { xdg_toplevel_set_title(w->top, title); free(title); }
     if (bell) ring(w);
-    if (news) render(w);
+    if (w->configured && !waiting_resize && w->pending_ack && has_term) {
+      if (w->suspended) {
+        // Hidden window got its initial snapshot: prewarm or ack cleanly.
+        w->pending_configure = true;
+        flush_wayland_batch();
+      } else {
+        commit_deferred_ack_and_render(w);
+      }
+    } else if (news && !waiting_resize) {
+      render(w);
+    }
   }
   wl_display_flush(dpy);
 }
 
 // A hold past its deadline ends, and its window draws what the program
 // left: serve()'s poll wakes for the soonest one (sync_wait), so a program
-// that crashed mid-frame never leaves its pane frozen.
+// that crashed mid-frame never leaves its pane frozen. Also wakes for
+// initial snapshot fallback and SIGWINCH resize-settle deadlines.
 static int sync_wait(void) {
   int ms = -1; double now = now_us();
   for (Win *w = wins; w; w = w->next) {
@@ -2725,19 +2828,57 @@ static int sync_wait(void) {
       int m = left <= 0 ? 0 : (int)ceil(left);
       if (ms < 0 || m < ms) ms = m;
     }
+    if (w->resize_waiting && !w->suspended) {
+      double dl = w->resize_deadline;
+      if (!w->sync_held && w->resize_got_bytes && w->resize_quiet_until > 0 && w->resize_quiet_until < dl)
+        dl = w->resize_quiet_until;
+      double left = (dl - now) / 1000.0;
+      int m = left <= 0 ? 0 : (int)ceil(left);
+      if (ms < 0 || m < ms) ms = m;
+    }
+    if (w->configured && !w->has_committed && !w->term && !map_blank_mode()) {
+      double left = (w->opened_at + 1500000.0 - now) / 1000.0;
+      int m = left <= 0 ? 0 : (int)ceil(left);
+      if (ms < 0 || m < ms) ms = m;
+    }
     pthread_mutex_unlock(&w->mu);
   }
   return ms;
 }
 static void sync_expire(void) {
   double now = now_us();
+  bool any_commit = false;
   for (Win *w = wins; w; w = w->next) {
     pthread_mutex_lock(&w->mu);
     bool due = w->sync_held && now >= w->sync_until;
     if (due) { sync_release(w); say("slot %s: hold timed out\n", w->slot); }
+    bool settle_done = false;
+    if (w->resize_waiting && !w->suspended) {
+      double dl = w->resize_deadline;
+      if (!w->sync_held && w->resize_got_bytes && w->resize_quiet_until > 0 && w->resize_quiet_until < dl)
+        dl = w->resize_quiet_until;
+      if (now >= dl) {
+        w->resize_waiting = false;
+        w->resize_quiet_until = 0;
+        settle_done = true;
+      }
+    }
+    bool init_fallback = w->configured && !w->has_committed && !w->term && !map_blank_mode() &&
+                         (now - w->opened_at) >= 1500000.0;
     pthread_mutex_unlock(&w->mu);
-    if (due) render(w);
+    if (settle_done) {
+      commit_deferred_ack_and_render(w);
+      any_commit = true;
+    } else if (init_fallback) {
+      w->pending_configure = true;
+      flush_wayland_batch();
+      any_commit = true;
+    } else if (due) {
+      render(w);
+      any_commit = true;
+    }
   }
+  if (any_commit) wl_display_flush(dpy);
 }
 
 static int serve(const char *first_sock, const char *first_slot) {

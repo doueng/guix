@@ -185,13 +185,27 @@
     (with-redefs [place/workspaces (constantly {"0x1" "2" "0x2" "2" "0x3" "2" "0x4" "2"})
                   place/focused-window (constantly "0x2")
                   place/shown-workspace (constantly "2")
-                  place/segel-ctl (fn [expr] (swap! sent conj expr) ":ok")]
+                  place/segel-ctl (fn [expr] (swap! sent conj expr) "{:ok true :home \"2\"}")]
       (let [pl (place/arrange {:kind :segel} view v-wins "b" nil {:remembered "2"})]
         (is (= (place/placement view v-wins "b") pl))
         (is (= "2" (:home (meta pl))))
         (is (false? (:retry (meta pl))))
         (is (= 1 (count @sent)))
-        (is (str/includes? (first @sent) "segel.main/reconcile-rex!"))))
+        (is (str/includes? (first @sent) "segel.main/reconcile-rex-auto!"))))
+    (let [legacy-sent (atom [])]
+      (with-redefs [place/workspaces (constantly {"0x1" "2" "0x2" "2" "0x3" "2" "0x4" "2"})
+                    place/focused-window (constantly "0x2")
+                    place/shown-workspace (constantly "2")
+                    place/segel-ctl (fn [expr]
+                                      (swap! legacy-sent conj expr)
+                                      (if (str/includes? expr "reconcile-rex-auto!")
+                                        "{:error \"Unable to resolve symbol: reconcile-rex-auto!\"}"
+                                        ":ok"))]
+        (let [pl (place/arrange {:kind :segel} view v-wins "b" nil {:remembered "2"})]
+          (is (= "2" (:home (meta pl))))
+          (is (false? (:retry (meta pl))))
+          (is (= 2 (count @legacy-sent)))
+          (is (str/includes? (second @legacy-sent) "segel.main/reconcile-rex!")))))
     (with-redefs [place/workspaces (constantly {"0x1" "2"})
                   place/focused-window (constantly "0x2")
                   place/shown-workspace (constantly "2")

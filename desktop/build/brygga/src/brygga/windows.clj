@@ -614,7 +614,8 @@
                       (log "slot" k slot block)
                       (case k
                         :open (open-window! slot)
-                        :assign (when (get-in @app [:found slot]) (bind! slot block))
+                        :assign (when (or (get-in @app [:found slot]) (get-in @app [:relays slot]))
+                                  (bind! slot block))
                         ;; Its window goes once the placement below has dropped
                         ;; its tab and hidden it, so segel never shows the tabs
                         ;; without it but numbered as before (T440).
@@ -848,11 +849,14 @@
                          (swap! app #(-> % (assoc-in [:relays slot] c) (assoc-in [:sizes slot] size) (assoc-in [:cells slot] cell)
                                          (update :titles dissoc slot)
                                          (update :slots slots/adopt slot)))
-                         ;; The window manager finds the window by the title its
-                         ;; relay gave it, before the pane's own title replaces it.
-                         ;; A window that outlived the last hub (M-x Client: reload)
-                         ;; has its pane's title: name it so again, or this hub never
-                         ;; knows where it is and places none of the session (T277).
+                         ;; Bind immediately on hello so Rex sizes the pane and
+                         ;; streams the snapshot BEFORE brygga-panes attaches its
+                         ;; first Wayland buffer (eliminates blank-tab flash!).
+                         (when-let [block (get-in @app [:slots :slots slot :block])]
+                           (bind! slot block))
+                         ;; The window manager finds the window by xdg-toplevel-tag
+                         ;; or its relay title. Re-send relay title for reload
+                         ;; handovers of already-mapped windows (T277).
                          (when wm (send! c \w (title-bytes (str "brygga-slot " slot))))
                          (if wm
                            (future (put! [:win slot c (place/find-window wm class (str "brygga-slot " slot))]))
@@ -861,7 +865,8 @@
                        (when (= c (get-in @app [:relays slot]))
                          (swap! app #(cond-> (assoc-in % [:found slot] true) w (assoc-in [:wins slot] w)))
                          (when-let [block (get-in @app [:slots :slots slot :block])]
-                           (bind! slot block))
+                           (when (not= block (get-in @routes [:slot slot]))
+                             (bind! slot block)))
                          ;; A handover's new window: once all are here, the
                          ;; next pass closes the old ones, after reconcile!
                          ;; has placed the new ones.
