@@ -371,15 +371,9 @@
            "desktop/build/avd/**"
            "modules/engstrand/asahi/patches/apple-avd/**"]
    :checks ["snabb desktop/build/avd/bench.bb --unit"]
-   :slow ["guix build -L modules -e '(@ (engstrand asahi kernel) linux-asahi-avd)'"
+   :slow ["guix build -L modules -e '(@ (engstrand asahi video) libva-v4l2-request-avd)'"
+          "guix build -L modules -e '(@ (engstrand asahi kernel) linux-asahi-avd)'"
           "snabb desktop/build/keybindings/chrome-video-e2e.bb"]}
-  ;; AV1 on the M1 (T479): the driver package now builds m1-av1 (its own
-  ;; ./check.sh runs the conformance suite); its build runs the driver's
-  ;; tests, the m1-av1 unit tests among them.
-  {:name "m1-av1 driver"
-   :paths ["modules/engstrand/asahi/video.scm"]
-   :checks ["guix build -L modules -e '(@ (engstrand asahi video) libva-v4l2-request-avd)'"]
-   :slow ["sh -c 'M1AV1_NO_GUIX_BUILD=1 \"$HOME/projects/m1-av1/check.sh\"'"]}
   {:name "test display"
    :paths ["desktop/bin/test-display" "modules/engstrand/features/agent-control.scm"]
    :checks ["make lint"]
