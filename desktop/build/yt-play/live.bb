@@ -122,7 +122,9 @@
     (let [page (wait-for 20000 #(first (filter (fn [t] (and (= "page" (:type t)) (str/includes? (:url t) "youtube.com"))) (targets))))
           sid (attach (:targetId page))
           vim (wait-for 10000 #(first (filter (fn [t] (and (= "service_worker" (:type t)) (str/includes? (:url t) "ceeiidnmpnfgpgccdchgcladeoldljem"))) (targets))))]
-      (js (attach (:targetId vim)) (str "chrome.storage.local.set({hubPort: " hub-port "}).then(() => 'ok')"))
+      (when-not (check "vimium-cljs points at the test hub (hubPort), so M never reaches yours"
+                       (wait-for 30000 #(= hub-port (js (attach (:targetId vim)) (str "chrome.storage.local.set({hubPort: " hub-port "}).then(() => chrome.storage.local.get('hubPort')).then(r => r.hubPort)")))))
+        (throw (ex-info "no hubPort; no key pressed" {})))
       (check "navigator.webdriver is false in the app window (T494)" (false? (js sid "navigator.webdriver")))
       (Thread/sleep 8000)
       (shot! "workspace-empty")

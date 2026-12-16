@@ -238,9 +238,12 @@ document.getElementById('v').srcObject = c.captureStream(25);
           (let [vim (devtools/load-unpacked! pipe (str root "/desktop/build/chrome/vimium-cljs/ext"))
                 quiet (devtools/load-unpacked! pipe (str root "/desktop/build/chrome/youtube-quiet"))]
             (check "vimium-cljs and youtube-quiet load" (and (:id vim) (:id quiet)) (pr-str [vim quiet]))
-            (let [sw (wait-for 10000 #(first (filter (fn [t] (and (= "service_worker" (:type t)) (str/includes? (:url t) (:id vim)))) (targets))))
-                  sid (attach (:targetId sw))]
-              (js sid (str "chrome.storage.local.set({hubPort: " hub-port "}).then(() => 'ok')"))))
+            ;; Until hubPort is set, M would go to your hub on 7357: no key is pressed before it is.
+            (check "vimium-cljs points at the test hub (hubPort)"
+                   (wait-for 30000 #(when-let [sw (first (filter (fn [t] (and (= "service_worker" (:type t)) (str/includes? (:url t) (:id vim)))) (targets)))]
+                                      (= hub-port (js (attach (:targetId sw))
+                                                      (str "chrome.storage.local.set({hubPort: " hub-port "}).then(() => chrome.storage.local.get('hubPort')).then(r => r.hubPort)")))))))
+          (when (pos? @failures) (throw (ex-info "chain: not set up; no key pressed" {})))
           (check "the test hub listens" (wait-for 15000 #(str/includes? (slurp (str tmp "/hub.log")) "hub on")))
           (let [page! (fn [path]
                         (let [tid (get-in (call "Target.createTarget" {:url (str origin path)}) [:result :targetId])
