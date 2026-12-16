@@ -42,7 +42,8 @@
 
 (define %prebuild-lib
   (file-union "prebuild-lib"
-              `(("builder.clj" ,(package-asset "desktop/lib/builder.clj")))))
+              `(("builder.clj" ,(package-asset "desktop/lib/builder.clj"))
+                ("checkouts.clj" ,(package-asset "desktop/lib/checkouts.clj")))))
 
 (define %prebuild-command
   (program-file "prebuild"
@@ -90,6 +91,9 @@
 (define %prebuild-jobs
   (list #~(job "0 3 * * *"
                #$(file-append %prebuild-command " nightly")
+               #:user "prebuild")
+        #~(job "0 4 * * *"
+               #$(file-append %prebuild-command " green-train")
                #:user "prebuild")
         #~(job "0 * * * *" "guix gc --free-space=40G")))
 
@@ -159,7 +163,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                        (guix-publish-configuration
                         (host "0.0.0.0")
                         (port 8080)
-                        (compression '(("zstd" 9)))
+                        (compression '(("zstd" 3)))
                         (cache "/var/cache/guix/publish")
                         (cache-bypass-threshold (* 100 1024 1024))
                         (ttl (* 7 24 3600))

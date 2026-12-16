@@ -13,12 +13,10 @@
            '("~/.local/bin/builder-prebuild" "alert" "--notify")
            "Notify when the builder's prebuild has failed for 3 hours, stopped, or the builder is unreachable for 2; push the line's newest commit for the nightly when the last one failed or is a day old."
            #:max-duration 300)
-          (home-timer-service
+          (home-forkexec-service
            'builder-ci
-           "*/10 * * * *"
-           '("~/.local/bin/builder-prebuild" "ci-push")
-           "Pin sibling repos whose line moved (checkouts bump --land), push the line's newest commit to guix-builder, which builds it at once, and notify when its build fails or recovers."
-           #:max-duration 300))))
+           '("~/.local/bin/builder-prebuild" "watch")
+           "Watch ~/guix and sibling repo op_heads, debounce quiet periods, push live sibling pins to guix-builder without committing to master, and notify when builds fail or recover."))))
 
 (define (feature-familiar-builder-alert)
   (feature-package-set

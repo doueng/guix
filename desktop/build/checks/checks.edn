@@ -124,7 +124,7 @@
    :checks ["snabb desktop/build/checkouts/test.bb"]
    :slow ["guix home build -d -L modules desktop/home.scm"]}
   {:name "switch"
-   :paths ["desktop/build/switch/**" "modules/engstrand/system/activate.scm" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj"]
+   :paths ["desktop/build/switch/**" "modules/engstrand/system/activate.scm" "Makefile" "modules/engstrand/packages/assets.scm" "desktop/lib/survivors.clj" "desktop/lib/stale.clj" "desktop/lib/checkouts.clj" "desktop/lib/builder.clj"]
    :checks ["snabb desktop/build/switch/test.bb" "snabb desktop/build/switch/activate-test.bb"]
    :slow ["snabb desktop/build/switch/survive.bb -- make home"]}
   {:name "doctor"
