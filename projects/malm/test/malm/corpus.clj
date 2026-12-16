@@ -55,6 +55,24 @@
    "(defn ^i64 main [] (as i64 (* (as f32 16777217i32) 1.0f32)))"
    "(defn ^i32 main [] (as i32 4294967296.0f32))"
    "(defn ^i32 main [] (if (< (floor -1.5f32) (- 0.0f32 1.5f32)) 1 0))"
+   ;; T503 wave 1: rounded f32 literals (0.1 is the f32 nearest it), float
+   ;; min and max (a NaN operand gives the other; -0.0 is below 0.0), abs and
+   ;; sqrt (exact: compared bit for bit), and exp, sin and cos coarsened to
+   ;; thousandths, since Zig's libm and fdlibm may differ in the last bit
+   "(defn ^i64 main [] (as i64 (* (+ 0.1f32 0.2f32) 1000000000.0f32)))"
+   "(defn ^i32 main [] (let [^f32 n (/ 0.0f32 0.0f32)] (as i32 (+ (* 10.0f32 (max n 2.5f32)) (min 1.5f32 n)))))"
+   "(defn ^i32 main [] (as i32 (* 1000.0f32 (+ (min -2.25f32 3.0f32) (max -2.25f32 3.0f32)))))"
+   "(defn ^i32 main [] (if (< (/ 1.0f32 (min 0.0f32 (* -1.0f32 0.0f32))) 0.0f32) 1 0))"
+   "(defn ^i64 main [] (as i64 (* 100000000.0f32 (sqrt 2.0f32))))"
+   "(defn ^i64 main [] (as i64 (* 1000000000000.0f64 (sqrt 2.0f64))))"
+   "(defn ^i32 main [] (as i32 (* 1000.0f32 (abs -3.25f32))))"
+   ;; round: halves away from zero (2.5 -> 3, -2.5 -> -3), and the double
+   ;; just below a half rounds down
+   "(defn ^i32 main [] (+ (* 100 (as i32 (round 2.5f32))) (+ (* 10 (as i32 (round -2.5f32))) (as i32 (round 0.49999997f32)))))"
+   "(defn ^i64 main [] (as i64 (round (* 1.6f32 1201.0f32))))"
+   "(defn ^i64 main [] (as i64 (round -0.49999999999999994f64)))"
+   "(defn ^i32 main [] (as i32 (floor (* 1000.0f32 (+ (exp 1.0f32) (+ (sin 1.0f32) (cos 1.0f32)))))))"
+   "(defn ^i32 main [] (as i32 (floor (* 1000.0f64 (- (exp -0.5f64) (sin 2.0f64))))))"
    ;; T503: a let-mut struct literal with uninit fields starts undefined and
    ;; has its other fields assigned in order (emit/decls); a later field's
    ;; write lands after the earlier fields are taken

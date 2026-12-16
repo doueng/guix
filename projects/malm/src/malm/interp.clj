@@ -71,13 +71,50 @@
     "min" (if (< a b) a b)
     "max" (if (> a b) a b)))
 
+(defn- neg-zero? [x] (and (zero? x) (neg? (/ 1.0 (double x)))))
+
+(defn fmin-max
+  "IEEE minNum (better? <) or maxNum (>), as Zig's @min and @max on aarch64
+  (fminnm, fmaxnm): a NaN operand gives the other, and -0.0 is below 0.0.
+  Spelled out: snabb's Math/min does not order the zeros."
+  [a b better?]
+  (let [a (double a) b (double b)]
+    (cond (Double/isNaN a) b
+          (Double/isNaN b) a
+          (better? a b) a
+          (better? b a) b
+          ;; equal: they differ only in a zero's sign
+          (= (neg-zero? a) (= better? <)) a
+          :else b)))
+
 (defn float-arith
   "IEEE arithmetic in t: f64 is the host's double, f32 rounds each result."
   [f t a b]
   (let [r (case f "+" (+ a b) "-" (- a b) "*" (* a b)
                 ;; the host divides doubles as IEEE does: x/0.0 is an infinity, 0.0/0.0 NaN
-                "/" (/ (double a) (double b)))]
+                "/" (/ (double a) (double b))
+                ;; Zig's @min and @max are IEEE minNum and maxNum: a NaN
+                ;; operand gives the other one; -0.0 is below 0.0 (as aarch64's
+                ;; fminnm and Java's Math/min have it)
+                "min" (fmin-max a b <)
+                "max" (fmin-max a b >))]
     (if (= t :f32) (c/f32-round r) (double r))))
+
+(defn float-fn
+  "(f x) in t. floor, ceil, round, abs and sqrt are exact in a double and rounded
+  once to t, so they are IEEE's. exp, sin and cos are StrictMath's (fdlibm)
+  rounded to t: Zig's @exp, @sin and @cos come from its own libm and may
+  differ in the last bit, so differential tests compare them to Zig, not here."
+  [f t x]
+  (let [x (double x)
+        r (case f
+            "floor" (Math/floor x) "ceil" (Math/ceil x) "abs" (Math/abs x)
+            ;; halves away from zero, as Zig's @round; |x| - floor|x| is exact
+            "round" (let [a (Math/abs x) f (Math/floor a) r (if (>= (- a f) 0.5) (+ f 1.0) f)]
+                      (if (neg? x) (- r) r))
+            "sqrt" (Math/sqrt x) "exp" (StrictMath/exp x)
+            "sin" (StrictMath/sin x) "cos" (StrictMath/cos x))]
+    (if (= t :f32) (c/f32-round r) r)))
 
 (declare ev invoke-fn)
 
@@ -237,8 +274,7 @@
               "and" (and (ev prog env (first (:args e))) (ev prog env (second (:args e))))
               "or" (or (ev prog env (first (:args e))) (ev prog env (second (:args e))))
               "not" (not (ev prog env (first (:args e))))
-              "floor" (Math/floor (ev prog env (first (:args e))))
-              "ceil" (Math/ceil (ev prog env (first (:args e))))
+              ("floor" "ceil" "round" "abs" "sqrt" "exp" "sin" "cos") (float-fn f (:ty e) (ev prog env (first (:args e))))
               (let [[a b] (mapv #(ev prog env %) (:args e))
                     t (:ty (first (:args e)))]
                 (case f

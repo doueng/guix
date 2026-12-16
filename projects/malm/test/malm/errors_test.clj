@@ -46,7 +46,11 @@
    ["(defn ^void main [] 1i32)" "error E304: main returns a value"]
    ["(defn ^i32 main [] (uninit i32))" "error E206: uninit wants an array type"]
    ;; T503: f32 and struct :defaults / :methods
-   ["(defn ^i32 main [] (as i32 (floor 0.1f32)))" "1:35: error E201: 0.1 is not exactly an f32"]
+   ["(defn ^i32 main [] (as i32 (floor 1.000000059604644775390625f32)))" "1:35: error E201: 1.000000059604644775390625 lies halfway between two f32s"]
+   ["(defn ^i32 main [] (as i32 (floor 3.5e38f32)))" "error E201: 3.5e38 is past the largest f32"]
+   ["(defn ^i32 main [] (as i32 (sqrt 4)))" "error E202"]
+   ["(defn ^i32 main [] (sqrt 4i32))" "error E203: sqrt wants a float, found i32"]
+   ["(defn ^i32 main [] (as i32 (min 1.0f32 2.0f64)))" "error E203"]
    ["(defn ^i32 main [] (as i32 (floor 1.5)))" "error E202: a float here needs a type"]
    ["(defn ^i32 main [] (quot 3.0f32 2.0f32))" "error E203"]
    ["(defn ^i32 main [] (/ 3 2))" "error E203: / wants floats, found i32: use quot"]
@@ -79,7 +83,10 @@
    ["(defarray A 2 i32)\n(defn ^i32 f [^A a] (set! (aget (subslice a 0 1) 0) 1))\n(defn ^i32 main [] 1)" "error E223"]
    ["(defn ^usize main [] (len 1i32))" "error E203: len wants a slice or an array"]
    ["(defconst ^u8 K 256)\n(defn ^u8 main [] K)" "1:17: error E201: 256 does not fit u8"]
-   ["(defconst ^u8 K (+ 1 2))\n(defn ^u8 main [] K)" "error E220: defconst wants a literal"]
+   ["(defconst ^u8 K (quot 4 2))\n(defn ^u8 main [] K)" "error E220: a constant expression takes + - *, not quot"]
+   ["(defconst ^u8 K (* 16 16))\n(defn ^u8 main [] K)" "error E201: 256 does not fit u8"]
+   ["(defconst ^u8 K (+ 1 x))\n(defn ^u8 main [] K)" "error E302"]
+   ["(defconst ^f32 K (+ 1.0 2.0))\n(defn ^u8 main [] 1)" "error E220: defconst wants a literal, or + - *"]
    ["(defconst ^u8 K 1)\n(defn ^u8 K [] 2)\n(defn ^u8 main [] K)" "error E303: defined twice: K"]
    ["(defarray Ss 2 (? S))\n(defstruct S [^Ss next])\n(defn ^i32 main [] 1)" "error E222: cyclic value type"]])
 
@@ -98,6 +105,9 @@
    ;; T505: a variant or nil takes its type from the other operand or branch
    "(defenum C [:a :b])\n(defn ^bool f [^C c] (= :a c))\n(defn ^i32 main [] 1)"
    "(defn ^bool f [^(? i32) x] (= nil x))\n(defn ^i32 main [] 1)"
+   ;; T503 wave 1 (limits, ui_motion): rounded f32 literals and folded constants
+   "(defconst ^f32 K 0.1)\n(defn ^i32 main [] (as i32 (* K 10.0f32)))"
+   "(defconst ^u64 K (* 64 1024 1024))\n(defconst ^u64 J (- (+ K 1) 2))\n(defn ^u64 main [] J)"
    "(defn ^(? i32) f [^bool b] (if b nil (some 1i32)))\n(defn ^i32 main [] 1)"
    "(defenum C [:a :b])\n(defn ^C f [^C c] (match c :a :b :b (if true :a :b)))\n(defn ^i32 main [] 1)"
    "(defstruct B [^i32 x])\n(defarray Os 2 (? B))\n(defn ^i32 f [^(slice (? B)) s] (if-some [b (aget s 0)] (. b :x) 0))\n(defn ^i32 g [^Os o] (f (subslice o 0 2)))\n(defn ^i32 main [] 1)"])

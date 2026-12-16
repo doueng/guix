@@ -14,7 +14,10 @@
 (def int-bits {:i8 8 :i16 16 :i32 32 :i64 64 :u8 8 :u16 16 :u32 32 :u64 64 :usize 64})
 (def int-type? (set (keys int-bits)))
 (def float-type? #{:f32 :f64})
-(def float-arith #{"+" "-" "*" "/"})
+(def float-arith #{"+" "-" "*" "/" "min" "max"})
+(def float-fns
+  "One-float functions: (floor x) and so on, each Zig's builtin of that name."
+  #{"floor" "ceil" "round" "abs" "sqrt" "exp" "sin" "cos"})
 
 (defn f32-round
   "The f32 nearest double d, ties to even, as a double: IEEE binary32 on a
@@ -34,6 +37,20 @@
                 v (* n q)
                 v (if (>= v 3.4028235677973366E38) Double/POSITIVE_INFINITY v)]
             (if (neg? d) (- v) v)))))
+
+(defn f32-literal
+  "The f32 nearest decimal text, or nil when its double lies halfway between
+  two f32s: there rounding the double can differ from rounding the decimal
+  (as Zig does), so such a literal must be written exactly."
+  [text]
+  (let [d (Double/parseDouble text)
+        a (Math/abs d)]
+    (if (or (zero? a) (infinite? a) (>= a 3.4028235677973366E38))
+      (f32-round d)
+      (let [q (Math/scalb 1.0 (- (max (Math/getExponent a) -126) 23))
+            m (/ a q)]
+        (when-not (= 0.5 (- m (Math/floor m)))
+          (f32-round d))))))
 
 (defn float-fits?
   "A float literal of type t can be d exactly: an f32 one must be an f32
@@ -55,7 +72,7 @@
 (def compare-ops #{"<" "<=" ">" ">="})
 (def eq-ops #{"=" "not="})
 (def logic #{"and" "or"})
-(def special #{"let" "if" "do" "loop" "recur" "block" "break" "as" "trunc" "not" "floor" "ceil"
+(def special #{"let" "if" "do" "loop" "recur" "block" "break" "as" "trunc" "not" "floor" "ceil" "round" "abs" "sqrt" "exp" "sin" "cos"
                "defn" "defn-" "defstruct" "defarray" "defmachine" "defenum" "defconst" "quote"
                "." "with" "array-repeat" "aget" "aset" "let-mut" "set!" "uninit"
                "some" "if-some" "or-else" "match" "subslice" "len"})
@@ -99,6 +116,33 @@
   [t what n]
   (when (slice? t) (fail :E227 (str what " cannot be a slice: a slice lives only in the call that made it") n))
   t)
+
+(defn binarize
+  "Reader form n with each (op a b c ...) of + - * as ((op a b) c) ...: Malm's
+  arithmetic takes two operands, a constant's may take more."
+  [n]
+  (if (= :list (:k n))
+    (let [[h & args] (map binarize (:items n))]
+      (if (and (= :sym (:k h)) (#{"+" "-" "*"} (:v h)) (> (count args) 2))
+        (reduce (fn [acc a] (assoc n :items [h acc a]))
+                (assoc n :items [h (first args) (second args)])
+                (drop 2 args))
+        (assoc n :items (vec (cons h args)))))
+    n))
+
+(defn fold-const
+  "The value of typed constant expression e, of + - * over integer literals
+  (a defconst is its literal by now), checked against its type at each step
+  as the running program would; n is the form, for errors."
+  [e n]
+  (case (:op e)
+    :lit (if (integer? (:v e)) (:v e) (fail :E220 "a constant expression takes integers" n))
+    :prim (if-let [f ({"+" +' "-" -' "*" *'} (:f e))]
+            (let [v (apply f (map #(fold-const % n) (:args e)))]
+              (when-not (fits? (:ty e) v) (fail :E201 (str v " does not fit " (tname (:ty e))) n))
+              v)
+            (fail :E220 (str "a constant expression takes + - *, not " (:f e)) n))
+    (fail :E220 "a constant expression takes literals, constants and + - *" n)))
 
 (defn zig-ident
   "A Zig identifier for Malm name s, made unique by the counter."
@@ -526,7 +570,7 @@
               (fail :E215 (str "trunc cannot widen " (tname (:ty e)) " to " (tname t) ": use as") n))
             (expect n {:op (keyword op) :e e :ty t} expected)))
 
-      (#{"floor" "ceil"} op)
+      (float-fns op)
       (do (arity n 1)
           (let [a (nontail ctx env (first args) expected)]
             (when-not (float-type? (:ty a)) (fail :E203 (str op " wants a float, found " (tname (:ty a))) n))
@@ -598,8 +642,15 @@
     :float (let [t (or (:ty n) expected)]
              (cond (nil? t) (fail :E202 "a float here needs a type: add a suffix such as 1.5f32" n)
                    (not (float-type? t)) (fail :E203 (str "expected " (tname t) ", found a float") n)
-                   (not (float-fits? t (:v n))) (fail :E201 (str (:text n) " is not exactly an " (tname t) ": write a value it can hold") n)
-                   :else (expect n {:op :lit :v (double (:v n)) :ty t} expected)))
+                   :else
+                   ;; the value nearest the decimal, as Zig takes 0.05 for an
+                   ;; f32 (Java's parseFloat rounds once, from the text)
+                   (let [v (if (= t :f32) (f32-literal (:text n)) (double (:v n)))]
+                     (when (nil? v)
+                       (fail :E201 (str (:text n) " lies halfway between two f32s: write the one you mean") n))
+                     (when (infinite? v)
+                       (fail :E201 (str (:text n) " is past the largest " (tname t)) n))
+                     (expect n {:op :lit :v v :ty t} expected))))
     :int (let [t (or (:ty n) expected)]
            (cond (nil? t) (fail :E202 "an integer here needs a type: add a suffix such as 1i32" n)
                  ;; an unsuffixed integer where a float is expected is that float
@@ -828,9 +879,16 @@
                                       (contains? (:arrays ctx) (keyword (:v nm))) (contains? (:enums ctx) (keyword (:v nm))))
                               (fail :E303 (str "defined twice: " (:v nm)) n))
                             (let [t (parse-type ctx (:tag nm) nm)
-                                  e (if (#{:int :float :bool :kw} (:k v))
-                                      (nontail ctx {:fns {} :locals {}} v t)
-                                      (fail :E220 "defconst wants a literal" v))]
+                                  e (cond (#{:int :float :bool :kw} (:k v))
+                                          (nontail ctx {:fns {} :locals {}} v t)
+                                          ;; (* 64 1024 1024): integer + - * of
+                                          ;; literals and earlier constants, folded
+                                          (and (= :list (:k v)) (int-type? t))
+                                          (let [x (nontail (assoc ctx :consts m) {:fns {} :locals {}} (binarize v) t)
+                                                n (fold-const x v)]
+                                            (when-not (fits? t n) (fail :E201 (str n " does not fit " (tname t)) v))
+                                            {:op :lit :v n :ty t})
+                                          :else (fail :E220 "defconst wants a literal, or + - * of literals and constants" v))]
                               (assoc m (:v nm) (assoc e :const (if module? (public-name (:v nm) nm) (:v nm)))))))
                         {} const-forms)
          ctx (assoc ctx :consts consts)
