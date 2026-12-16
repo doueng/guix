@@ -28,7 +28,8 @@ guix shell. For build, set MALM_ZIG to the path that check.sh prints.
 
 ## The subset
 
-Types: i8 i16 i32 i64 u8 u16 u32 u64 bool. Forms: defn (typed), defmacro,
+Types: i8 i16 i32 i64 u8 u16 u32 u64 usize bool f32 f64, defstruct, defarray,
+defenum, (? T) and (slice T). Forms: defn (typed), defmacro,
 let, if, do, loop/recur, block/break, + - * (trapping), +% -% *% (wrapping),
 quot rem, bit-and bit-or bit-xor, < <= > >= = not=, and or not, (as T x)
 (checked conversion), (trunc T x) (keep the low bits), and calls.
@@ -52,6 +53,26 @@ not set yet, as Zig's undefined: reading one first is undefined behaviour,
 which the interpreter traps as :uninit and compiled code does not check.
 Z3 (malm verify) and Quint do not encode mutation yet: a function that uses it
 is reported skipped, never proved.
+
+Modules (M2, T503): malm emit-module FILE -o OUT.zig writes a Zig module with
+no main: its structs are pub under their own names, with :defaults (what Zig's
+.{} leaves out) and :methods (Zig methods), and (T505) each defn is pub under
+its Zig name (dashes become underscores) while defn- stays private.
+
+Enums, optionals, slices (M3, T505). (defenum Name [:a :b]) is a Zig enum; a
+variant :a is a value of the enum expected where it stands (E202 without one,
+E228 for no such variant), and (match e :a x :b y) takes every variant once
+(E229), in tail position too. ^(? T) is an optional: nil, (some v),
+(or-else e fallback) (fallback evaluated only when e is nil) and
+(if-some [x e] then else); no optional holds another. ^(slice T) is a read-only
+view: (subslice s lo hi) of a slice or of an array parameter (not a local: a
+parameter outlives every slice of it and is never written), (len s) a usize,
+(aget s i); lo <= hi <= len and i < len are checked in safe builds (:bounds).
+A slice is no return value, field, element or payload (E227), so none
+dangles. usize is a 64-bit unsigned integer (suffix 1usize).
+(defconst ^T NAME literal) names a value, inlined where used and pub in a
+module. Z3 encodes enums (a byte index) and optionals (a flag and a payload);
+slices are not encoded yet, and Quint exports none of the three.
 
 ## Layout
 

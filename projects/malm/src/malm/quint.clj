@@ -56,6 +56,8 @@
 (defn qloop-step [prog lp e]
   (case (:op e)
     (:let-mut :set :ref :uninit) (throw (ex-info "let-mut, set!, &mut and uninit have no Quint export yet (malm M1)" {:op (:op e)}))
+    (:enum-lit :none :some :or-else :if-some :match :subslice :len :sget)
+    (throw (ex-info "enums, optionals and slices have no Quint export yet (malm M3)" {:op (:op e)}))
     :let (str "{ " (str/join " " (for [[z _ init] (:binds e)] (str "val " z " = " (qexpr prog init) ";")))
               " " (qloop-step prog lp (:body e)) " }")
     :do (qloop-step prog lp (:ret e))
@@ -72,6 +74,8 @@
     (throw (ex-info "floats have no Quint export" {:op (:op e)})))
   (case (:op e)
     (:let-mut :set :ref :uninit) (throw (ex-info "let-mut, set!, &mut and uninit have no Quint export yet (malm M1)" {:op (:op e)}))
+    (:enum-lit :none :some :or-else :if-some :match :subslice :len :sget)
+    (throw (ex-info "enums, optionals and slices have no Quint export yet (malm M3)" {:op (:op e)}))
     :lit (if (= :bool (:ty e)) (if (:v e) "true" "false") (str (:v e)))
     :local (:z e)
     :let (str "{ " (str/join " " (for [[z _ init] (:binds e)] (str "val " z " = " (qexpr prog init) ";")))

@@ -6,10 +6,10 @@
 (ns malm.read
   (:require [clojure.string :as str]))
 
-(def int-types ["u8" "u16" "u32" "u64" "i8" "i16" "i32" "i64"])
+(def int-types ["u8" "u16" "u32" "u64" "usize" "i8" "i16" "i32" "i64"])
 
 (def int-re
-  #"([-+]?)(0x[0-9a-fA-F]+|0b[01]+|[0-9]+)(u8|u16|u32|u64|i8|i16|i32|i64)?")
+  #"([-+]?)(0x[0-9a-fA-F]+|0b[01]+|[0-9]+)(u8|u16|u32|u64|usize|i8|i16|i32|i64)?")
 
 (defn fail [code msg span]
   (throw (ex-info msg {:malm/error code :span span})))
@@ -76,6 +76,15 @@
 
 (declare read-form)
 
+(defn type-text
+  "A tag's text: a type name, or a compound type such as (&mut Boxes) or
+  (slice (? Box)), lists of names; nil for anything else."
+  [n]
+  (cond (= :sym (:k n)) (:v n)
+        (and (= :list (:k n)) (seq (:items n)))
+        (let [ts (map type-text (:items n))]
+          (when (every? some? ts) (str "(" (str/join " " ts) ")")))))
+
 (defn read-seq [s i close kind start]
   (loop [i i items []]
     (let [i (skip-ws s i)]
@@ -102,10 +111,7 @@
         \^ (let [[tag j] (read-form s (inc i))
                  ;; a type name, or a compound type such as (&mut Boxes),
                  ;; kept as its printed text
-                 tv (cond (= :sym (:k tag)) (:v tag)
-                          (and (= :list (:k tag)) (seq (:items tag)) (every? #(= :sym (:k %)) (:items tag)))
-                          (str "(" (str/join " " (map :v (:items tag))) ")")
-                          :else (fail :E106 "^ wants a type name" (:span tag)))
+                 tv (or (type-text tag) (fail :E106 "^ wants a type name" (:span tag)))
                  [n k] (read-form s j)]
              (when (:tag n) (fail :E106 (str "two type tags, ^" tv " and ^" (:tag n) ": give one") [i (second (:span n))]))
              [(assoc n :tag tv :span [i (second (:span n))]) k])

@@ -62,4 +62,25 @@
    "(defarray A 4 i32)\n(defstruct T [^i32 x ^A a ^i32 y])\n(defn ^i32 main [] (let-mut [^i32 v 1 t (T v (uninit A) (do (set! v 7) v))] (- (. t :y) (. t :x))))"
    "(defarray A 4 i32)\n(defstruct S [^A a ^u32 n])\n(defn ^i32 main [] (let-mut [s (S (uninit A) 2)] (aget (. s :a) 1)))"
    ;; a break out of a loop that wrote a variable first
-   "(defn ^i32 main [] (let-mut [^i32 acc 0] (block :out (loop [^i32 i 0] {:max 20} (set! acc (+ acc i)) (if (> acc 10) (break :out acc) (recur (+ i 1)))))))"])
+   "(defn ^i32 main [] (let-mut [^i32 acc 0] (block :out (loop [^i32 i 0] {:max 20} (set! acc (+ acc i)) (if (> acc 10) (break :out acc) (recur (+ i 1)))))))"
+   ;; T505 (M3): enums and match, in and out of tail position
+   "(defenum C [:red :green :blue])\n(defn ^i32 f [^C c] (match c :red 1 :green 2 :blue 3))\n(defn ^i32 main [] (+ (f :green) (* 10 (f :blue))))"
+   "(defenum C [:a :b])\n(defn ^i32 main [] (loop [^C c :a ^i32 n 0] {:max 5} (match c :a (recur :b (+ n 1)) :b (+ n 10))))"
+   "(defenum C [:a :b])\n(defstruct P [^C c ^(? i32) v])\n(defn ^i32 main [] (if (and (= (P :a (some 1)) (P :a (some 1))) (and (not= (P :a nil) (P :b nil)) (not= (P :a nil) (P :a (some 0))))) 1 0))"
+   ;; optionals: or-else runs its fallback only on nil, if-some binds
+   "(defn ^u32 f [^(? u32) x] (or-else x 7))\n(defn ^u32 main [] (+ (f nil) (* 100 (f (some 5)))))"
+   "(defn ^i32 main [] (let-mut [^i32 n 0] (let [^(? i32) x (some 3)] (+ (or-else x (set! n 9)) n))))"
+   "(defn ^u32 main [] (loop [^(? u32) x (some 3u32) ^u32 n 0] {:max 9} (if-some [v x] (recur (if (= v 0) nil (some (- v 1))) (+ n v)) n)))"
+   "(defn ^u8 main [] (let [^(? u8) x (some 255u8)] (if-some [v x] (+ v 1) 0)))"
+   ;; slices of array parameters: len, aget, a slice of a slice, bounds
+   "(defarray A 4 i32)\n(defn ^i32 sum [^(slice i32) s] (loop [^usize i 0 ^i32 acc 0] {:bound (- (len s) i)} (if (< i (len s)) (recur (+ i 1) (+ acc (aget s i))) acc)))\n(defn ^i32 f [^A a] (+ (sum (subslice a 1 3)) (sum (subslice (subslice a 0 4) 2 2))))\n(defn ^i32 main [] (f (aset (array-repeat A 5) 2 100)))"
+   "(defarray A 4 i32)\n(defn ^i32 f [^A a] (aget (subslice a 1 3) 2))\n(defn ^i32 main [] (f (array-repeat A 5)))"
+   "(defarray A 4 i32)\n(defn ^usize f [^A a ^usize lo] (len (subslice (subslice a 1 4) lo 2)))\n(defn ^usize main [] (f (array-repeat A 1) 3))"
+   "(defarray A 4 i32)\n(defn ^usize f [^A a ^i32 lo] (len (subslice a lo 2)))\n(defn ^usize main [] (f (array-repeat A 1) -1))"
+   "(defarray A 4 i32)\n(defn ^usize f [^A a] (len (subslice a 0 5)))\n(defn ^usize main [] (f (array-repeat A 1)))"
+   "(defstruct B [^i32 x])\n(defarray Os 3 (? B))\n(defn ^i32 f [^(slice (? B)) s] (loop [^usize i 0 ^i32 n 0] {:max 4} (if (< i (len s)) (recur (+ i 1) (if-some [b (aget s i)] (+ n (. b :x)) (- n 100))) n)))\n(defn ^i32 g [^Os o] (f (subslice o 0 3)))\n(defn ^i32 main [] (g (aset (array-repeat Os nil) 1 (some (B 7)))))"
+   ;; usize: 64-bit unsigned, wrapping and trapping like u64; a constant
+   "(defn ^usize main [] (*% 18446744073709551615usize 3usize))"
+   "(defn ^usize main [] (* 4294967296usize 4294967296usize))"
+   "(defn ^u8 main [] (trunc u8 300usize))"
+   "(defconst ^u32 K 0x110)\n(defconst ^bool ON true)\n(defn ^u32 main [] (if ON (+ K 1) 0))"])

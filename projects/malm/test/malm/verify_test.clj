@@ -70,6 +70,34 @@
       (do (println "ok   SMT & hybrid PBT: proved safe-rem, box-intersect, subtract-one; caught buggy-quot (-128/-1); solved :reach") true)
       (do (println "FAIL SMT & hybrid PBT:" {:safe r-safe :bug r-bug :pbt r-pbt :clip-int r-clip-int :clip-sub r-clip-sub :clip-pbt r-clip-pbt}) false))))
 
+(defn test-smt-m3
+  "T505: Z3 encodes enums (a byte index, below the variant count) and
+  optionals (a flag and a payload); a counterexample decodes back to a
+  variant and a value or nil, and the interpreter replays it. Slices are
+  skipped, not proved."
+  []
+  (let [src "
+(defenum C [:a :b :c])
+(defn ^u8 pick [^(? u8) x ^C c] (match c :a (or-else x 0) :b (+ (or-else x 0) 1) :c 7))
+(defn ^u8 pick-safe [^(? u8) x ^C c]
+  {:ensures [(<= % 128)]}
+  (match c :a (min (or-else x 0) 128) :b (if-some [v x] (quot v 2) 1) :c 7))
+(defn ^C next-c [^C c] {:ensures [(not= % c)]} (match c :a :b :b :c :c :a))
+(defn ^bool same [^(? u8) a] {:ensures [%]} (= a a))
+(defn ^(? u8) none-past [^u8 v] {:ensures [(= (= % nil) (> v 9))]} (if (> v 9) nil (some v)))
+(defn ^usize size [^(slice u8) s] (len s))
+"
+        chk (m/checked-library src)
+        r (into {} (map (juxt :fn identity) (smt/verify-program chk)))
+        ok? (and (= :counterexample (get-in r ["pick" :status]))
+                 (= {"x" 255 "c" "b"} (get-in r ["pick" :args]))
+                 (= {:trap :overflow} (get-in r ["pick" :replay]))
+                 (every? #(= :proved (get-in r [% :status])) ["pick-safe" "next-c" "same" "none-past"])
+                 (= :skipped (get-in r ["size" :status])))]
+    (if ok?
+      (do (println "ok   SMT enums and optionals: proved 4, caught pick (:b, 255), skipped the slice") true)
+      (do (println "FAIL SMT enums and optionals:" r) false))))
+
 (defn test-machines []
   (let [r-chk (m/checked (slurp "examples/segel_router.malm"))
         qr (q/run-quint r-chk {:samples 400 :steps 20})
@@ -95,4 +123,4 @@
       (do (println "FAIL defmachine:" {:qr (select-keys qr [:ok? :stage :err]) :sr sr :pr pr :b-sr b-sr :b-qr (:ok? b-qr)}) false))))
 
 (defn -main []
-  (and (test-traps) (test-smt) (test-machines)))
+  (and (test-traps) (test-smt) (test-smt-m3) (test-machines)))

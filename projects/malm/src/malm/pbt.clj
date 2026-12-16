@@ -85,6 +85,10 @@
     (contains? (:array-map checked) t)
     (let [ai (get (:array-map checked) t)]
       (gen/vector (gen-for-type checked (:elem ai)) (:len ai)))
+    (contains? (:enum-map checked) t) (gen/elements (:variants (get (:enum-map checked) t)))
+    ;; nil a quarter of the time
+    (c/opt? t) (gen/frequency [[1 (gen/return nil)] [3 (gen-for-type checked (second t))]])
+    (c/slice? t) (gen/vector (gen-for-type checked (second t)) 0 8)
     :else (throw (ex-info (str "cannot derive generator for " t) {:type t}))))
 
 (defn test-fn

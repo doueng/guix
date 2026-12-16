@@ -25,17 +25,21 @@
 
 (def two-32 4294967296)
 
+(def wide?
+  "The 64-bit unsigned types, whose products can need 128 bits."
+  #{:u64 :usize})
+
 (defn mul-wrap
   "a*b reduced to t. snabb's BigInt stops at 128 bits, and a u64 product
   can need 128 unsigned, so b is split in 32-bit halves."
   [t a b]
-  (if (= t :u64)
+  (if (wide? t)
     (let [lo (mod b two-32) hi (quot b two-32)]
       (wrap t (+' (*' a lo) (*' (wrap t (*' a hi)) two-32))))
     (wrap t (*' a b))))
 
 (defn mul-checked [t a b]
-  (if (= t :u64)
+  (if (wide? t)
     (if (or (zero? a) (<= b (quot (second (c/int-range t)) a))) (*' a b) (trap :overflow))
     (in-range t (*' a b))))
 
@@ -56,7 +60,7 @@
     "bit-or" (wrap t (bit-or (mod a (modulus t)) (mod b (modulus t))))
     "bit-xor" (wrap t (bit-xor (mod a (modulus t)) (mod b (modulus t))))
     "shl" (do (shift-check t b)
-              (if (= t :u64)
+              (if (wide? t)
                 (mul-wrap t a (pow2 b))
                 (wrap t (*' a (pow2 b)))))
     "shr" (do (shift-check t b)
@@ -187,6 +191,26 @@
             (check-struct-inv prog (:struct e) (assoc s (:fz e) v)))
     :arr-repeat (vec (repeat (:len e) (ev prog env (:v e))))
     :uninit (vec (repeat (:len e) ::uninit))
+    ;; an enum value is its variant's name; nil is no value, and a value
+    ;; is itself (no optional holds another, so nil is never ambiguous)
+    :enum-lit (:v e)
+    :none nil
+    :some (ev prog env (:v e))
+    :or-else (let [v (ev prog env (:e e))] (if (nil? v) (ev prog env (:v e)) v))
+    :if-some (let [v (ev prog env (:e e))]
+               (if (nil? v) (ev prog env (:b e)) (ev prog (assoc env (:z e) v) (:a e))))
+    :match (let [v (ev prog env (:e e))]
+             (ev prog env (some (fn [[k b]] (when (= k v) b)) (:cases e))))
+    :len (count (ev prog env (:e e)))
+    :subslice (let [s (ev prog env (:s e))
+                    lo (ev prog env (:lo e))
+                    hi (ev prog env (:hi e))]
+                (when-not (and (<= 0 lo) (<= lo hi) (<= hi (count s))) (trap :bounds))
+                (subvec s lo hi))
+    :sget (let [s (ev prog env (:arr e))
+                i (ev prog env (:idx e))]
+            (when (or (< i 0) (>= i (count s))) (trap :bounds))
+            (let [x (nth s i)] (if (= ::uninit x) (trap :uninit) x)))
     :aget (let [a (ev prog env (:arr e))
                 i (ev prog env (:idx e))]
             (when (or (< i 0) (>= i (:len e))) (trap :bounds))

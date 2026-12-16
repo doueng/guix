@@ -54,7 +54,34 @@
    ["(defstruct P [^i32 a] {:defaults {:b 1}})\n(defn ^i32 main [] 1)" "error E221: struct P has no field :b"]
    ["(defstruct P [^i32 a] {:defaults {:a (+ 1 2)}})\n(defn ^i32 main [] 1)" "error E220: a default is a literal or (uninit A)"]
    ["(defstruct P [^i32 a] {:methods {:go nope}})\n(defn ^i32 main [] 1)" "error E301: unknown function nope"]
-   ["(defstruct P [^i32 a] {:methods {:a f}})\n(defn ^i32 f [^P p] 1)\n(defn ^i32 main [] 1)" "error E226: method a has a field's name"]])
+   ["(defstruct P [^i32 a] {:methods {:a f}})\n(defn ^i32 f [^P p] 1)\n(defn ^i32 main [] 1)" "error E226: method a has a field's name"]
+   ;; T505 (M3): enums, optionals, slices, usize and constants
+   ["(defenum C [:a :b])\n(defn ^i32 main [] (let [x :a] 1))" "2:28: error E202: an enum variant here needs a type"]
+   ["(defenum C [:a :b])\n(defn ^i32 main [] (let [^C x :z] 1))" "2:31: error E228: enum C has no variant :z"]
+   ["(defenum C [:a :b])\n(defn ^i32 main [] (let [^i32 x :a] x))" "error E203: expected i32, found :a"]
+   ["(defenum C [:a :b])\n(defn ^i32 main [] (let [^C c :a] (match c :a 1)))" "2:35: error E229: match misses :b"]
+   ["(defenum C [:a :b])\n(defn ^i32 main [] (let [^C c :a] (match c :a 1 :b 2 :a 3)))" "error E229: match names :a twice"]
+   ["(defenum C [:a :b])\n(defn ^i32 main [] (let [^C c :a] (match c :a 1 :q 2)))" "error E228"]
+   ["(defn ^i32 main [] (match 1i32 :a 1))" "error E203: match wants an enum, found i32"]
+   ["(defenum C [:a :a])\n(defn ^i32 main [] 1)" "1:16: error E219: variant :a named twice"]
+   ["(defenum C [a])\n(defn ^i32 main [] 1)" "error E207: defenum wants"]
+   ["(defn ^i32 main [] (let [x nil] 1))" "error E202: nil here needs a type"]
+   ["(defn ^i32 main [] (let [^i32 x nil] x))" "error E203: expected i32, found nil"]
+   ["(defn ^i32 main [] (let [^(? i32) x 1i32] 1))" "error E203: expected (? i32), found i32"]
+   ["(defn ^i32 main [] (or-else 1i32 2i32))" "error E203: or-else wants an optional"]
+   ["(defn ^i32 main [] (if-some [x 1i32] x 0))" "error E203: if-some wants an optional"]
+   ["(defn ^i32 main [] (let [^(? (? i32)) x nil] 1))" "error E206"]
+   ["(defstruct S [^(slice i32) s])\n(defn ^i32 main [] 1)" "1:15: error E227: a field cannot be a slice"]
+   ["(defarray A 2 i32)\n(defn ^(slice i32) f [^A a] (subslice a 0 1))\n(defn ^i32 main [] 1)" "2:7: error E227: a return value cannot be a slice"]
+   ["(defarray A 2 i32)\n(defn ^usize main [] (let [a (array-repeat A 1i32)] (len (subslice a 0 1))))" "2:68: error E227: subslice takes an array parameter or a slice, not the local a"]
+   ["(defarray A 2 i32)\n(defn ^void f [^(&mut A) a] (len (subslice a 0 1)))\n(defn ^i32 main [] 1)" "error E227: subslice cannot take a"]
+   ["(defarray A 2 i32)\n(defn ^bool f [^A a] (= (subslice a 0 1) (subslice a 0 1)))\n(defn ^i32 main [] 1)" "error E203: = cannot compare slices"]
+   ["(defarray A 2 i32)\n(defn ^i32 f [^A a] (set! (aget (subslice a 0 1) 0) 1))\n(defn ^i32 main [] 1)" "error E223"]
+   ["(defn ^usize main [] (len 1i32))" "error E203: len wants a slice or an array"]
+   ["(defconst ^u8 K 256)\n(defn ^u8 main [] K)" "1:17: error E201: 256 does not fit u8"]
+   ["(defconst ^u8 K (+ 1 2))\n(defn ^u8 main [] K)" "error E220: defconst wants a literal"]
+   ["(defconst ^u8 K 1)\n(defn ^u8 K [] 2)\n(defn ^u8 main [] K)" "error E303: defined twice: K"]
+   ["(defarray Ss 2 (? S))\n(defstruct S [^Ss next])\n(defn ^i32 main [] 1)" "error E222: cyclic value type"]])
 
 (def accepted
   "Programs the T500 fixes must keep accepting: tags where they belong, and
@@ -67,7 +94,13 @@
    "(defn ^i32 main [] (let [x (block :b (if true (break :b 1) (break :b 2i32)))] x))"
    "(defmacro m [] (list '+ '1i32 (symbol (apply str (map char [120])))))\n(defn ^i32 main [] (let [x 2i32] (m)))"
    "(defn ^void f [^(&mut i32) a] (set! a 1))\n(defn ^void g [^(&mut i32) b] (f b))\n(defn ^i32 main [] (let-mut [x 0i32] (g x) x))"
-   "(defn ^i32 h [^(&mut i32) a ^i32 b] (set! a b))\n(defn ^i32 main [] (let-mut [x 1i32 y 2i32] (h x (+ y 1))))"])
+   "(defn ^i32 h [^(&mut i32) a ^i32 b] (set! a b))\n(defn ^i32 main [] (let-mut [x 1i32 y 2i32] (h x (+ y 1))))"
+   ;; T505: a variant or nil takes its type from the other operand or branch
+   "(defenum C [:a :b])\n(defn ^bool f [^C c] (= :a c))\n(defn ^i32 main [] 1)"
+   "(defn ^bool f [^(? i32) x] (= nil x))\n(defn ^i32 main [] 1)"
+   "(defn ^(? i32) f [^bool b] (if b nil (some 1i32)))\n(defn ^i32 main [] 1)"
+   "(defenum C [:a :b])\n(defn ^C f [^C c] (match c :a :b :b (if true :a :b)))\n(defn ^i32 main [] 1)"
+   "(defstruct B [^i32 x])\n(defarray Os 2 (? B))\n(defn ^i32 f [^(slice (? B)) s] (if-some [b (aget s 0)] (. b :x) 0))\n(defn ^i32 g [^Os o] (f (subslice o 0 2)))\n(defn ^i32 main [] 1)"])
 
 (defn outcome [src]
   (try (m/checked src) "accepted"

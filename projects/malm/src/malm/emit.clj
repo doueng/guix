@@ -7,7 +7,7 @@
   (:require [clojure.string :as str]
             [malm.check :as c]))
 
-(def ^:dynamic *types* {:struct-map {} :array-map {}})
+(def ^:dynamic *types* {:struct-map {} :array-map {} :enum-map {}})
 (def ^:dynamic *uses* {})
 (def ^:dynamic *labels* nil)
 (def ^:dynamic *module?*
@@ -19,10 +19,15 @@
   [e]
   (case (:op e)
     :uninit "undefined"
+    :none "null"
+    :enum-lit (str "." (:vz e))
     :lit (str (:v e))))
 
 (defn zty [t]
-  (cond (= t :bool) "bool"
+  (cond (c/opt? t) (str "?" (zty (second t)))
+        (c/slice? t) (str "[]const " (zty (second t)))
+        (= t :bool) "bool"
+        (contains? (:enum-map *types*) t) (:z (get (:enum-map *types*) t))
         (or (c/int-type? t) (c/float-type? t)) (name t)
         (contains? (:struct-map *types*) t) (:z (get (:struct-map *types*) t))
         (contains? (:array-map *types*) t) (:z (get (:array-map *types*) t))
@@ -36,7 +41,14 @@
 
 (defn children [e]
   (case (:op e)
-    (:lit :local :ref :uninit) []
+    (:lit :local :ref :uninit :enum-lit :none) []
+    :some [(:v e)]
+    :or-else [(:e e) (:v e)]
+    :if-some [(:e e) (:a e) (:b e)]
+    :match (into [(:e e)] (map second (:cases e)))
+    :subslice [(:s e) (:lo e) (:hi e)]
+    :len [(:e e)]
+    :sget [(:arr e) (:idx e)]
     (:let :let-mut) (conj (mapv #(nth % 2) (:binds e)) (:body e))
     :set (conj (vec (keep :idx (:path e))) (:v e))
     :if [(:c e) (:a e) (:b e)]
@@ -62,6 +74,16 @@
 (defn label [] (str "blk" (swap! *labels* inc)))
 
 (defn unused [z] (when-not (pos? (get *uses* z 0)) (str " _ = " z ";")))
+
+(defn capture
+  "An if-some's payload capture: _ when the body never reads it."
+  [z]
+  (if (pos? (get *uses* z 0)) z "_"))
+
+(defn variant-z
+  "The Zig name of variant v of the enum match e switches on."
+  [e v]
+  (get-in *types* [:enum-map (:ty (:e e)) :vz v]))
 
 (declare expr tail struct-has-inv?)
 
@@ -208,6 +230,22 @@
     :uninit (str "@as(" (zty (:ty e)) ", undefined)")
     :arr-repeat (str "@as(" (:z e) ", @splat(" (expr (:v e)) "))")
     :aget (hoist [(:arr e) (:idx e)] (fn [[a i]] (str "maget(&(" a "), " i ")")))
+    :sget (hoist [(:arr e) (:idx e)] (fn [[a i]] (str "msget(" a ", " i ")")))
+    ;; an array parameter is sliced in place (&a): it lives for the whole
+    ;; call, where a copy in a hoisted const would not
+    :subslice (let [el (zty (second (:ty e)))]
+                (if (:array? e)
+                  (hoist [(:lo e) (:hi e)] (fn [[lo hi]] (str "msub(" el ", &" (expr (:s e)) ", " lo ", " hi ")")))
+                  (hoist [(:s e) (:lo e) (:hi e)] (fn [[s lo hi]] (str "msub(" el ", " s ", " lo ", " hi ")")))))
+    :len (str "@as(usize, (" (expr (:e e)) ").len)")
+    :enum-lit (str (:z e) "." (:vz e))
+    :none (str "@as(" (zty (:ty e)) ", null)")
+    :some (str "@as(" (zty (:ty e)) ", " (expr (:v e)) ")")
+    :or-else (str "((" (expr (:e e)) ") orelse (" (expr (:v e)) "))")
+    :if-some (str "(if (" (expr (:e e)) ") |" (capture (:z e)) "| " (expr (:a e)) " else " (expr (:b e)) ")")
+    :match (str "(switch (" (expr (:e e)) ") { "
+                (str/join ", " (for [[v b] (:cases e)] (str "." (variant-z e v) " => " (expr b))))
+                " })")
     :aset (hoist [(:arr e) (:idx e) (:v e)] (fn [[a i v]] (str "maset(" a ", " i ", " v ")")))
     :call (hoist (:args e) (fn [as] (str (:fn e) "(" (str/join ", " as) ")")))
     :if (str "(if (" (expr (:c e)) ") " (expr (:a e)) " else " (expr (:b e)) ")")
@@ -216,6 +254,10 @@
 
 (defn tail [e k]
   (case (:op e)
+    :if-some (str "if (" (expr (:e e)) ") |" (capture (:z e)) "| { " (tail (:a e) k) " } else { " (tail (:b e) k) " }")
+    :match (str "switch (" (expr (:e e)) ") { "
+                (apply str (for [[v b] (:cases e)] (str "." (variant-z e v) " => { " (tail b k) " }, ")))
+                "}")
     :let (str "{ " (decls (:binds e) "const") (tail (:body e) k) " }")
     :let-mut (str "{ " (decls (:binds e) "var") (tail (:body e) k) " }")
     :if (str "if (" (expr (:c e)) ") { " (tail (:a e) k) " } else { " (tail (:b e) k) " }")
@@ -250,8 +292,15 @@
                (str "break :" (:label e) " " (expr (:v e)) ";")))
     (deliver k (expr e))))
 
-(defn emit-type-decls [{:keys [structs arrays]}]
+(defn emit-type-decls [{:keys [structs arrays enums consts]}]
   (str
+   (apply str
+          (for [{:keys [z variants vz]} enums]
+            (str (when *module?* "pub ") "const " z " = enum { " (str/join ", " (map vz variants)) " };\n")))
+   ;; a module names its constants for the Zig that imports it; Malm code
+   ;; has each one's value inlined
+   (when *module?*
+     (apply str (for [k consts] (str "pub const " (:const k) ": " (zty (:ty k)) " = " (const-expr k) ";\n"))))
    (apply str
           (for [{:keys [z fields invariant defaults methods]} structs
                 :let [dflt (into {} defaults)]]
@@ -344,6 +393,20 @@ inline fn maget(a: anytype, idx: anytype) @typeInfo(@typeInfo(@TypeOf(a)).pointe
     }
     return a[@as(usize, @intCast(idx))];
 }
+/// A slice's element at idx: Malm's index check, under safe_mode only.
+inline fn msget(s: anytype, idx: anytype) @typeInfo(@TypeOf(s)).pointer.child {
+    if (comptime safe_mode) {
+        if (mneg(idx) or idx >= s.len) @panic(\"index out of bounds\");
+    }
+    return s[@as(usize, @intCast(idx))];
+}
+/// Elements lo up to hi of s: lo <= hi <= s.len, checked under safe_mode.
+inline fn msub(comptime T: type, s: []const T, lo: anytype, hi: anytype) []const T {
+    if (comptime safe_mode) {
+        if (mneg(lo) or mneg(hi) or lo > hi or hi > s.len) @panic(\"index out of bounds\");
+    }
+    return s[@as(usize, @intCast(lo))..@as(usize, @intCast(hi))];
+}
 inline fn maset(a: anytype, idx: anytype, v: @typeInfo(@TypeOf(a)).array.child) @TypeOf(a) {
     if (comptime safe_mode) {
         if (mneg(idx) or idx >= a.len) @panic(\"index out of bounds\");
@@ -386,9 +449,9 @@ fn out(v: anytype) void {
 
 (defn emit-program
   "Zig source for one checked program: its main's value goes to stdout."
-  [{:keys [fns struct-map array-map] :as prog}]
+  [{:keys [fns struct-map array-map enum-map] :as prog}]
   (binding [*labels* (atom 0)
-            *types* {:struct-map (or struct-map {}) :array-map (or array-map {})}]
+            *types* {:struct-map (or struct-map {}) :array-map (or array-map {}) :enum-map (or enum-map {})}]
     (str prelude
          (emit-type-decls prog)
          (apply str (map emit-fn fns))
@@ -400,14 +463,15 @@ fn out(v: anytype) void {
   its functions, reached through the methods. No main, panic handler or
   output: the program that imports it has its own. Its checks follow that
   program's build mode (safe_mode)."
-  [{:keys [fns struct-map array-map] :as prog} source]
+  [{:keys [fns struct-map array-map enum-map] :as prog} source]
   (binding [*labels* (atom 0)
             *module?* true
-            *types* {:struct-map (or struct-map {}) :array-map (or array-map {})}]
+            *types* {:struct-map (or struct-map {}) :array-map (or array-map {}) :enum-map (or enum-map {})}]
     (str "//! Generated by malm emit-module from " source ". Do not edit: change the .malm.\n"
          helpers
          (emit-type-decls prog)
-         (apply str (map emit-fn fns)))))
+         (apply str (map emit-fn fns))
+         (apply str (for [f fns :when (:pub f)] (str "pub const " (:pub f) " = " (:z f) ";\n"))))))
 
 (defn emit-batch
   "Zig source for many checked programs in one binary: argv[1] picks one.
@@ -419,7 +483,7 @@ fn out(v: anytype) void {
          (apply str
                 (map-indexed
                  (fn [i p]
-                   (binding [*types* {:struct-map (or (:struct-map p) {}) :array-map (or (:array-map p) {})}]
+                   (binding [*types* {:struct-map (or (:struct-map p) {}) :array-map (or (:array-map p) {}) :enum-map (or (:enum-map p) {})}]
                      (str "const c" i " = struct {\n"
                           (emit-type-decls p)
                           (apply str (map emit-fn (:fns p)))

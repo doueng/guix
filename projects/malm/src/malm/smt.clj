@@ -101,9 +101,19 @@
 (defn bv-ge [t a b] (str "(" (if (c/signed? t) "bvsge " "bvuge ") a " " b ")"))
 
 ;; SROA value helpers: structs are {fz sym-val}, arrays are [sym-val ...]
+(def enum-sort
+  "An enum value is its variant's index, a byte."
+  "(_ BitVec 8)")
+
+(defn enum-idx [prog t v] (.indexOf ^java.util.List (:variants (get (:enum-map prog) t)) v))
+
 (defn dummy-val [prog t]
   (cond (= t :bool) "false"
         (c/int-type? t) (bv-lit (c/int-bits t) 0)
+        (contains? (:enum-map prog) t) (bv-lit 8 0)
+        ;; an optional is a flag and a payload, which means nothing when the
+        ;; flag is false
+        (c/opt? t) {::some "false" ::v (dummy-val prog (second t))}
         (contains? (:struct-map prog) t)
         (let [sd (get (:struct-map prog) t)]
           (into {} (for [[_ fz fty] (:fields sd)] [fz (dummy-val prog fty)])))
@@ -118,6 +128,11 @@
         (= a b) a
         (or (= t :bool) (c/int-type? t))
         (define-var! st "ite" (scalar-sort t) (str "(ite " c " " a " " b ")"))
+        (contains? (:enum-map prog) t)
+        (define-var! st "ite" enum-sort (str "(ite " c " " a " " b ")"))
+        (c/opt? t)
+        {::some (smt-ite st prog :bool c (::some a) (::some b))
+         ::v (smt-ite st prog (second t) c (::v a) (::v b))}
         (contains? (:struct-map prog) t)
         (let [sd (get (:struct-map prog) t)]
           (into {} (for [[_ fz fty] (:fields sd)]
@@ -128,7 +143,10 @@
         :else (throw (ex-info (str "ite unsupported for " t) {:type t}))))
 
 (defn smt-eq [prog t a b]
-  (cond (or (= t :bool) (c/int-type? t)) (str "(= " a " " b ")")
+  (cond (or (= t :bool) (c/int-type? t) (contains? (:enum-map prog) t)) (str "(= " a " " b ")")
+        (c/opt? t)
+        (smt-or [(smt-and [(str "(not " (::some a) ")") (str "(not " (::some b) ")")])
+                 (smt-and [(::some a) (::some b) (smt-eq prog (second t) (::v a) (::v b))])])
         (contains? (:struct-map prog) t)
         (let [sd (get (:struct-map prog) t)]
           (smt-and (for [[_ fz fty] (:fields sd)] (smt-eq prog fty (get a fz) (get b fz)))))
@@ -258,6 +276,23 @@
                            nb))]
             (recur (inc iter) next-env next-pc next-b exits all-breaks)))))))
 
+(defn enc-if
+  "Two tail branches under condition cv: fa and fb take their path
+  condition and give enc-tail's result."
+  [st prog pc cv ty fa fb]
+  (let [pc-t (define-var! st "pct" "Bool" (smt-and [pc cv]))
+        pc-f (define-var! st "pcf" "Bool" (smt-and [pc (str "(not " cv ")")]))
+        ra (fa pc-t)
+        rb (fb pc-f)
+        ex (smt-or [(:exit-pc ra) (:exit-pc rb)])
+        v (cond (= :never ty) (dummy-val prog :bool)
+                (= "false" (:exit-pc ra)) (:val rb)
+                (= "false" (:exit-pc rb)) (:val ra)
+                :else (smt-ite st prog ty cv (:val ra) (:val rb)))]
+    {:val v :exit-pc ex
+     :recurs (into (:recurs ra) (:recurs rb))
+     :breaks (merge-breaks (:breaks ra) (:breaks rb))}))
+
 (defn unsupported-mutation [e]
   (throw (ex-info "let-mut, set!, &mut and uninit are not encoded for Z3 yet (malm M1): not proved" {:op (:op e)})))
 
@@ -268,19 +303,24 @@
            (enc-tail st prog env2 pc (:body e)))
     :do (do (doseq [s (:stmts e)] (enc-expr st prog env pc s))
             (enc-tail st prog env pc (:ret e)))
-    :if (let [cv (enc-expr st prog env pc (:c e))
-              pc-t (define-var! st "pct" "Bool" (smt-and [pc cv]))
-              pc-f (define-var! st "pcf" "Bool" (smt-and [pc (str "(not " cv ")")]))
-              ra (enc-tail st prog env pc-t (:a e))
-              rb (enc-tail st prog env pc-f (:b e))
-              ex (smt-or [(:exit-pc ra) (:exit-pc rb)])
-              v (cond (= :never (:ty e)) (dummy-val prog :bool)
-                      (= "false" (:exit-pc ra)) (:val rb)
-                      (= "false" (:exit-pc rb)) (:val ra)
-                      :else (smt-ite st prog (:ty e) cv (:val ra) (:val rb)))]
-          {:val v :exit-pc ex
-           :recurs (into (:recurs ra) (:recurs rb))
-           :breaks (merge-breaks (:breaks ra) (:breaks rb))})
+    :if (enc-if st prog pc (enc-expr st prog env pc (:c e)) (:ty e)
+                #(enc-tail st prog env % (:a e))
+                #(enc-tail st prog env % (:b e)))
+    :if-some (let [ov (enc-expr st prog env pc (:e e))]
+               (enc-if st prog pc (::some ov) (:ty e)
+                       #(enc-tail st prog (assoc env (:z e) (::v ov)) % (:a e))
+                       #(enc-tail st prog env % (:b e))))
+    ;; a match is a chain of ifs on the variant, the last case the else
+    :match (let [v (enc-expr st prog env pc (:e e))
+                 et (:ty (:e e))]
+             ((fn chain [pc cases]
+                (let [[[k b] & more] cases]
+                  (if (empty? more)
+                    (enc-tail st prog env pc b)
+                    (enc-if st prog pc (str "(= " v " " (bv-lit 8 (enum-idx prog et k)) ")") (:ty e)
+                            #(enc-tail st prog env % b)
+                            #(chain % more)))))
+              pc (:cases e)))
     :loop (enc-loop st prog env pc e)
     :recur {:val nil :exit-pc "false"
             :recurs [{:id (:id e) :pc pc :args (mapv #(enc-expr st prog env pc %) (:args e))}]
@@ -306,6 +346,15 @@
     (throw (ex-info "floats are not encoded for Z3 (QF_BV only): not proved" {:op (:op e)})))
   (case (:op e)
     (:let-mut :set :ref :uninit) (unsupported-mutation e)
+    (:subslice :len :sget)
+    (throw (ex-info "slices are not encoded for Z3 yet (malm M3): not proved" {:op (:op e)}))
+    :enum-lit (bv-lit 8 (enum-idx prog (:ty e) (:v e)))
+    :none (dummy-val prog (:ty e))
+    :some {::some "true" ::v (enc-expr st prog env pc (:v e))}
+    ;; the fallback runs, and can trap, only when e is nil
+    :or-else (let [ov (enc-expr st prog env pc (:e e))
+                   fb (enc-expr st prog env (smt-and [pc (str "(not " (::some ov) ")")]) (:v e))]
+               (smt-ite st prog (:ty e) (::some ov) (::v ov) fb))
     :lit (if (= :bool (:ty e)) (if (:v e) "true" "false") (bv-lit (c/int-bits (:ty e)) (:v e)))
     :local (get env (:z e))
     :as (let [av (enc-expr st prog env pc (:e e))
@@ -406,6 +455,15 @@
       (emit-decl! st (str "(declare-const " sv " " (scalar-sort t) ")"))
       (swap! leaves conj [sv t])
       sv)
+    (contains? (:enum-map prog) t)
+    (let [sv (fresh st prefix)]
+      (emit-decl! st (str "(declare-const " sv " " enum-sort ")"))
+      (emit-decl! st (str "(assert (bvult " sv " " (bv-lit 8 (count (:variants (get (:enum-map prog) t)))) "))"))
+      (swap! leaves conj [sv t])
+      sv)
+    (c/opt? t)
+    {::some (declare-param-val st prog (str prefix "_some") :bool leaves)
+     ::v (declare-param-val st prog (str prefix "_v") (second t) leaves)}
     (contains? (:struct-map prog) t)
     (let [sd (get (:struct-map prog) t)]
       (into {} (for [[fnm fz fty] (:fields sd)]
@@ -413,10 +471,11 @@
     (contains? (:array-map prog) t)
     (let [ai (get (:array-map prog) t)]
       (mapv #(declare-param-val st prog (str prefix "_" %) (:elem ai) leaves) (range (:len ai))))
-    :else (throw (ex-info (str "unsupported param type " t) {:type t}))))
+    :else (throw (ex-info (str "unsupported param type " (c/tname t)) {:type t}))))
 
 (defn assume-type-invs! [st prog ty sym-val]
   (cond
+    (c/opt? ty) (assume-type-invs! st prog (second ty) (::v sym-val))
     (contains? (:struct-map prog) ty)
     (let [sd (get (:struct-map prog) ty)]
       (doseq [inv (:invariant sd)]
@@ -470,6 +529,9 @@
 (defn materialize-sym [prog t sym-val by-name]
   (cond
     (or (= t :bool) (c/int-type? t)) (decode-scalar t (get by-name sym-val))
+    (contains? (:enum-map prog) t) (nth (:variants (get (:enum-map prog) t)) (decode-scalar :u8 (get by-name sym-val)))
+    (c/opt? t) (when (materialize-sym prog :bool (::some sym-val) by-name)
+                 (materialize-sym prog (second t) (::v sym-val) by-name))
     (contains? (:struct-map prog) t)
     (let [sd (get (:struct-map prog) t)]
       (into {} (for [[_ fz fty] (:fields sd)]

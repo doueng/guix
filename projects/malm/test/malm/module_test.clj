@@ -43,6 +43,46 @@ test \"the module's structs are Zig structs with defaults and methods\" {
 }
 ")
 
+(def source-m3
+  "T505 (M3): what segel's touchpad and presence modules use."
+  "(defconst ^u32 BTN_LEFT 0x110)
+(defenum Map [:lrm :lmr])
+(defstruct Config [^bool tap ^Map map] {:defaults {:tap true :map :lrm} :methods {:button button}})
+(defn ^(? u32) button [^Config c ^u32 fingers]
+  (if (and (. c :tap) (= fingers 1)) (some BTN_LEFT) nil))
+(defstruct Box [^i32 x ^i32 w])
+(defn ^i32 widest [^(slice (? Box)) bs]
+  (loop [^usize i 0 ^i32 m 0] {:bound (- (len bs) i)}
+    (if (< i (len bs))
+      (recur (+ i 1) (if-some [b (aget bs i)] (max m (. b :w)) m))
+      m)))
+(defn- ^i32 hidden [^i32 x] x)")
+
+(def zig-test-m3
+  "const std = @import(\"std\");
+const m = @import(\"cfg_malm.zig\");
+test \"enums, optionals, slices, constants and public defns from Zig\" {
+    const c = m.Config{};
+    try std.testing.expectEqual(m.Map.lrm, c.map);
+    try std.testing.expectEqual(@as(?u32, m.BTN_LEFT), c.button(1));
+    try std.testing.expectEqual(@as(?u32, null), m.button(.{ .tap = false, .map = .lmr }, 1));
+    const bs = [_]?m.Box{ .{ .x = 0, .w = 3 }, null, .{ .x = 1, .w = 9 } };
+    try std.testing.expectEqual(@as(i32, 9), m.widest(&bs));
+    try std.testing.expectEqual(@as(i32, 3), m.widest(bs[0..2]));
+    try std.testing.expect(!@hasDecl(m, \"hidden\"));
+}
+")
+
+(defn m3-problems []
+  (let [mod (m/zig-module source-m3 "cfg.malm")
+        dir (z/work-dir)
+        _ (spit (str dir "/cfg_malm.zig") mod)
+        _ (spit (str dir "/cfg_test.zig") zig-test-m3)
+        {:keys [exit err]} (sh/sh (z/zig-bin) "test" "-OReleaseSafe" "cfg_test.zig" :dir dir)]
+    (cond-> []
+      (not (str/includes? mod "pub const Map = enum { lrm, lmr };")) (conj "Map is not a pub enum")
+      (not (zero? exit)) (conj (str "zig test (M3) failed:\n" err)))))
+
 (defn -main []
   (let [mod (m/zig-module source "stack.malm")
         dir (z/work-dir)
@@ -57,7 +97,7 @@ test \"the module's structs are Zig structs with defaults and methods\" {
         _ (spit (str dir "/stack_malm.zig") mod)
         _ (spit (str dir "/stack_test.zig") zig-test)
         {:keys [exit err]} (sh/sh (z/zig-bin) "test" "-OReleaseSafe" "stack_test.zig" :dir dir)
-        problems (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err)))]
+        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (m3-problems))]
     (if (seq problems)
       (do (println "FAIL emit-module:") (run! #(println " " %) problems) false)
-      (do (println "ok   emit-module: a Zig test uses its defaults and methods (ReleaseSafe)") true))))
+      (do (println "ok   emit-module: Zig tests use its defaults, methods, enums, optionals, slices, constants and public defns (ReleaseSafe)") true))))
