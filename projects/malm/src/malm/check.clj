@@ -2027,7 +2027,18 @@
                                    (check-struct-opts (assoc c :gscope gi) (merge fns (:fns gi)) (:struct gi) #{"invariant" "defaults"}))))
                      ctx (:generics ctx))
          ;; Pass 4: check function contracts and bodies
-         typed (mapv #(check-fn ctx fns %) sigs)
+         ;; one error per broken defn, all of them (malm check reports each)
+         typed (let [rs (mapv (fn [s]
+                                (try [(check-fn ctx fns s)]
+                                     (catch clojure.lang.ExceptionInfo x
+                                       (if (:malm/error (ex-data x))
+                                         [nil (assoc (ex-data x) :message (ex-message x) :fn (:name s))]
+                                         (throw x)))))
+                              sigs)
+                     errs (keep second rs)]
+                 (when (seq errs)
+                   (throw (ex-info (:message (first errs)) (assoc (first errs) :malm/errors (vec errs)))))
+                 (mapv first rs))
          generics (vec (for [sh shells :when (= :generic (:kind sh))
                              :let [gi (get (:generics ctx) (:name sh))]]
                          (assoc gi :fns (mapv #(check-fn (assoc ctx :gscope gi) (merge fns (:fns gi)) %)

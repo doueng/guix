@@ -10,11 +10,18 @@
 ;;   malm quint FILE              export defmachine to Quint (.qnt) and check it
 ;;   malm build FILE [-o OUT] [--mode safe|fast|small]
 ;;                                compile with Zig (MALM_ZIG or zig on PATH)
+;;   malm expand FILE             the macro-expanded core forms, one per line
+;;   malm map FILE [--with-verify]
+;;                                an EDN ledger: types, fns (signatures,
+;;                                effects, calls), machines
+;; --edn after FILE, on any command: one EDN map on stdout instead of text,
+;; compile errors included (shape: the T519 evidence shape.md, README).
 (ns malm.main
   (:require [babashka.fs :as fs]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
             [malm.core :as m]
+            [malm.ledger :as ledger]
             [malm.pbt :as pbt]
             [malm.quint :as q]
             [malm.smt :as smt]))
@@ -22,7 +29,7 @@
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt|quint FILE | malm build FILE [-o OUT] [--mode safe|fast|small] | malm emit-module FILE [-o OUT]")
+  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit-module FILE [-o OUT] [--edn]")
   2)
 
 (defn options
@@ -41,88 +48,137 @@
 
 (defn file-dir [file] (str (or (fs/parent file) ".")))
 
+(def ^:dynamic *edn*
+  "True under --edn: a command returns its result as data, printed once."
+  false)
+
+(defn out!
+  "Prints text lines unless *edn*."
+  [& lines]
+  (when-not *edn* (doseq [l lines] (println l))))
+
 (defn build [file s opts]
   (let [out (get opts "-o" (str/replace file #"\.malm$" ""))
         mode (modes (get opts "--mode" "safe"))
         zig-src (str out ".zig")]
-    (if-not mode
-      (usage)
-      (do (spit zig-src (m/zig s (file-dir file)))
-          (let [{:keys [exit err]} (apply sh/sh (or (System/getenv "MALM_ZIG") "zig") "build-exe" (str "-O" mode)
-                                          (str "-femit-bin=" out)
-                                          (concat (when (= mode "ReleaseSmall") ["-fstrip"]) [zig-src]))]
-            (if (zero? exit) (do (println out) 0) (do (binding [*out* *err*] (print err)) 1)))))))
+    (spit zig-src (m/zig s (file-dir file)))
+    (let [{:keys [exit err]} (apply sh/sh (or (System/getenv "MALM_ZIG") "zig") "build-exe" (str "-O" mode)
+                                    (str "-femit-bin=" out)
+                                    (concat (when (= mode "ReleaseSmall") ["-fstrip"]) [zig-src]))]
+      (if (zero? exit)
+        (do (out! out) [0 {:out out}])
+        (do (when-not *edn* (binding [*out* *err*] (print err))) [1 {:zig-error err}])))))
+
+(defn verify-results [chk]
+  (let [rs (smt/verify-program chk)]
+    (into (mapv #(select-keys % [:fn :status :ms :checks :args :replay :reason :slice-max]) rs)
+          (for [g (:generics chk) f (:fns g)]
+            {:fn (str (:name g) "/" (:name f)) :status :skipped
+             :reason "a generic's defns are not encoded for Z3 yet: not proved"}))))
 
 (defn run-verify [s dir]
-  (let [chk (m/checked-library s dir)
-        rs (smt/verify-program chk)]
+  (let [rs (verify-results (m/checked-library s dir))]
     (doseq [{:keys [fn status ms checks args replay reason slice-max]} rs]
-      (case status
-        :proved (println (format "PROVED  %-22s (%d checks, %.1f ms%s)" fn checks ms
-                                 (if slice-max (str ", slices up to " slice-max) "")))
-        :counterexample (println (format "FAILED  %-22s counterexample %s -> %s (%.1f ms)" fn (pr-str args) (pr-str replay) ms))
-        :skipped (println (format "SKIPPED %-22s (%s)" fn reason))
-        (println (format "UNKNOWN %-22s (%s, %.1f ms)" fn reason ms))))
-    (doseq [g (:generics chk) f (:fns g)]
-      (println (format "SKIPPED %-22s (a generic's defns are not encoded for Z3 yet: not proved)" (str (:name g) "/" (:name f)))))
-    (if (some #(= :counterexample (:status %)) rs) 1 0)))
+      (out! (case status
+              :proved (format "PROVED  %-22s (%d checks, %.1f ms%s)" fn checks ms
+                              (if slice-max (str ", slices up to " slice-max) ""))
+              :counterexample (format "FAILED  %-22s counterexample %s -> %s (%.1f ms)" fn (pr-str args) (pr-str replay) ms)
+              :skipped (format "SKIPPED %-22s (%s)" fn reason)
+              (format "UNKNOWN %-22s (%s, %.1f ms)" fn reason ms))))
+    [(if (some #(= :counterexample (:status %)) rs) 1 0) {:results rs}]))
 
 (defn run-pbt [s dir]
   (let [chk (m/checked-library s dir)
         rs (mapv #(pbt/test-fn chk (:name %) {:trials 100 :solve-reach? true}) (:fns chk))]
     (doseq [{:keys [fn pass? tested reached total-reach smt-witnesses unreachable fail]} rs]
       (if pass?
-        (println (format "PASS    %-22s (%d tested, reach %d/%d%s)"
-                         fn tested reached total-reach
-                         (if (seq smt-witnesses) (str ", smt-solved " (count smt-witnesses)) "")))
-        (println (format "FAIL    %-22s %s" fn (pr-str fail))))
+        (out! (format "PASS    %-22s (%d tested, reach %d/%d%s)"
+                      fn tested reached total-reach
+                      (if (seq smt-witnesses) (str ", smt-solved " (count smt-witnesses)) "")))
+        (out! (format "FAIL    %-22s %s" fn (pr-str fail))))
       (when (seq unreachable)
-        (println (format "  WARN  %-22s unreachable :reach indices %s" fn (pr-str unreachable)))))
-    (if (every? :pass? rs) 0 1)))
+        (out! (format "  WARN  %-22s unreachable :reach indices %s" fn (pr-str unreachable)))))
+    [(if (every? :pass? rs) 0 1)
+     {:results (mapv #(select-keys % [:fn :pass? :tested :reached :total-reach :fail :unreachable]) rs)}]))
 
 (defn run-quint [s dir]
   (let [chk (m/checked s dir)]
     (if (empty? (:machines chk))
-      (do (println "no defmachine in file") 1)
+      (do (out! "no defmachine in file") [1 {:machines []}])
       (let [rs (mapv (fn [mach]
                        (let [qr (q/run-quint chk {:machine mach :samples 1000 :steps 20})
                              sr (q/verify-machine-smt chk {:machine mach})
                              pr (q/test-machine-pbt chk {:machine mach :trials 100 :max-steps 20})]
-                         (println (format "MACHINE %-20s quint:%s smt-inductive:%s pbt:%s (%s)"
-                                          (:name mach)
-                                          (if (:ok? qr) "OK" (str "FAIL(" (name (:stage qr)) ")"))
-                                          (if (:proved? sr) "PROVED" "FAIL")
-                                          (if (:pass? pr) "PASS" "FAIL")
-                                          (:qnt qr)))
-                         (when-not (:ok? qr) (println (:err qr) (:out qr)))
-                         (and (:ok? qr) (:proved? sr) (:pass? pr))))
+                         (out! (format "MACHINE %-20s quint:%s smt-inductive:%s pbt:%s (%s)"
+                                       (:name mach)
+                                       (if (:ok? qr) "OK" (str "FAIL(" (name (:stage qr)) ")"))
+                                       (if (:proved? sr) "PROVED" "FAIL")
+                                       (if (:pass? pr) "PASS" "FAIL")
+                                       (:qnt qr)))
+                         (when-not (:ok? qr) (out! (str (:err qr) " " (:out qr))))
+                         (cond-> {:name (:name mach) :quint-ok? (boolean (:ok? qr)) :smt-proved? (boolean (:proved? sr))
+                                  :pbt-pass? (boolean (:pass? pr)) :qnt (:qnt qr)}
+                           (not (:ok? qr)) (assoc :stage (:stage qr)))))
                      (:machines chk))]
-        (if (every? true? rs) 0 1)))))
+        [(if (every? #(and (:quint-ok? %) (:smt-proved? %) (:pbt-pass? %)) rs) 0 1) {:machines rs}]))))
 
-(defn -main [& [cmd file & more]]
-  (if-not (and file (#{"check" "emit" "run" "verify" "pbt" "quint" "build" "emit-module"} cmd)
-               (case cmd
-                 "build" (options more)
-                 "emit-module" (or (empty? more) (= ["-o"] (butlast more)))
-                 (empty? more)))
-    (usage)
-    (let [s (slurp file)
-          dir (file-dir file)]
-      (try
-        (case cmd
-          "check" (do (m/checked s dir) (println (str file ": ok")) 0)
-          "emit" (do (print (m/zig s dir)) (flush) 0)
-          "emit-module" (let [z (m/zig-module s (fs-name file) dir)]
-                          (if-let [out (second more)] (spit out z) (do (print z) (flush)))
-                          0)
-          "run" (let [r (m/interpret s dir)]
-                  (if (contains? r :value) (do (println (str (:value r))) 0)
-                      (do (binding [*out* *err*] (println (str "malm trap: " (name (:trap r))))) 70)))
-          "verify" (run-verify s dir)
-          "pbt" (run-pbt s dir)
-          "quint" (run-quint s dir)
-          "build" (build file s (options more)))
-        (catch clojure.lang.ExceptionInfo x
-          (if (:malm/error (ex-data x))
-            (do (binding [*out* *err*] (println (m/explain file s x))) 1)
-            (throw x)))))))
+(defn run-map [file s dir with-verify?]
+  (let [chk (m/checked-library s dir)
+        v (when with-verify? (into {} (map (juxt :fn :status) (verify-results chk))))]
+    [0 (ledger/ledger file chk v)]))
+
+(defn args-ok?
+  "Whether cmd takes the arguments after FILE (flags already removed)."
+  [cmd more]
+  (case cmd
+    "build" (some? (options more))
+    "emit-module" (or (empty? more) (= ["-o"] (butlast more)))
+    (empty? more)))
+
+(defn command
+  "Runs cmd on file: [exit-code result-map]."
+  [cmd file s dir more flags]
+  (case cmd
+    "check" (do (m/checked s dir) (out! (str file ": ok")) [0 {:ok true}])
+    "emit" (let [z (m/zig s dir)] (when-not *edn* (print z) (flush)) [0 {:zig z}])
+    "emit-module" (let [z (m/zig-module s (fs-name file) dir)]
+                    (if-let [o (second more)]
+                      (do (spit o z) [0 {:out o}])
+                      (do (when-not *edn* (print z) (flush)) [0 {:zig z}])))
+    "run" (let [r (m/interpret s dir)]
+            (if (contains? r :value)
+              (do (out! (str (:value r))) [0 {:value (str (:value r))}])
+              (do (when-not *edn* (binding [*out* *err*] (println (str "malm trap: " (name (:trap r))))))
+                  [70 {:trap (:trap r)}])))
+    "verify" (run-verify s dir)
+    "pbt" (run-pbt s dir)
+    "quint" (run-quint s dir)
+    "expand" (let [fs (m/expanded s)]
+               (apply out! (map m/source-str fs))
+               [0 {:forms (mapv m/source-str fs)}])
+    "map" (run-map file s dir (flags "--with-verify"))
+    "build" (build file s (options more))))
+
+(def commands #{"check" "emit" "run" "verify" "pbt" "quint" "build" "emit-module" "expand" "map"})
+
+(defn -main [& [cmd file & args]]
+  (let [flags (set (filter #{"--edn" "--with-verify"} args))
+        more (vec (remove #{"--edn" "--with-verify"} args))
+        edn? (or (= cmd "map") (contains? flags "--edn"))]
+    (if-not (and file (commands cmd) (args-ok? cmd more)
+                 (= (count flags) (count (filter #{"--edn" "--with-verify"} args)))
+                 (or (not (flags "--with-verify")) (= cmd "map"))
+                 (or (not= cmd "build") (modes (get (options more) "--mode" "safe"))))
+      (usage)
+      (let [s (slurp file)
+            dir (file-dir file)
+            [code res] (binding [*edn* edn?]
+                         (try
+                           (command cmd file s dir more flags)
+                           (catch clojure.lang.ExceptionInfo x
+                             (if (:malm/error (ex-data x))
+                               (do (when-not edn? (binding [*out* *err*] (println (m/explain file s x))))
+                                   [1 {:ok false :errors (m/errors file s x)}])
+                               (throw x)))))]
+        (when edn? (prn (if (:file res) res (apply array-map :file file (mapcat identity res)))))
+        code))))

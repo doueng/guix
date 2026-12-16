@@ -1,6 +1,7 @@
 ;; The pipeline: text -> nodes -> expanded nodes -> typed tree -> Zig.
 (ns malm.core
   (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [malm.read :as r]
             [malm.expand :as x]
             [malm.check :as c]
@@ -60,12 +61,41 @@
   ([s] (interpret s "."))
   ([s dir] (i/run (checked s dir))))
 
-(defn explain
-  "A one-line message for a compile error of source s at file."
+(defn errors
+  "The compile errors of ex (source s at file) as data, in source order:
+  one per broken defn when check got that far, else the one."
   [file s ex]
-  (let [{:keys [malm/error span from]} (ex-data ex)
-        [l col] (r/line-col s (first span))]
-    (str file ":" l ":" col ": error " (name error) ": " (ex-message ex)
-         (when from
-           (let [[ml mc] (r/line-col s (first (:span from)))]
-             (str " (in the expansion of macro " (:macro from) " defined at " file ":" ml ":" mc ")"))))))
+  (let [d (ex-data ex)]
+    (vec (for [e (or (:malm/errors d) [(assoc d :message (ex-message ex))])
+               :let [{:keys [malm/error span from]} e
+                     [l col] (r/line-col s (first span))]]
+           (cond-> {:code error :message (:message e) :file file :line l :col col :span span}
+             (:fn e) (assoc :fn (:fn e))
+             from (assoc :from (let [[ml mc] (r/line-col s (first (:span from)))]
+                                 {:macro (:macro from) :line ml :col mc})))))))
+
+(defn explain
+  "One line per compile error of source s at file."
+  [file s ex]
+  (str/join "\n" (for [{:keys [code message line col from]} (errors file s ex)]
+                    (str file ":" line ":" col ": error " (name code) ": " message
+                         (when from
+                           (str " (in the expansion of macro " (:macro from) " defined at " file ":" (:line from) ":" (:col from) ")"))))))
+
+(defn expanded
+  "The macro-expanded top-level forms of s, as data (tags and flags in
+  metadata)."
+  [s]
+  (mapv x/node->data (-> s r/read-all x/expand-all)))
+
+(defn source-str
+  "Malm source text for form d from expanded: tags as ^T, flags as ^:f."
+  [d]
+  (let [{:keys [tag malm/flags]} (meta d)
+        pre (str (apply str (for [f flags] (str "^:" (name f) " ")))
+                 (when tag (str "^" tag " ")))
+        body (cond (seq? d) (str "(" (str/join " " (map source-str d)) ")")
+                   (vector? d) (str "[" (str/join " " (map source-str d)) "]")
+                   (map? d) (str "{" (str/join " " (map (fn [[k v]] (str (source-str k) " " (source-str v))) d)) "}")
+                   :else (pr-str d))]
+    (str pre body)))

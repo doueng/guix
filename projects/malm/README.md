@@ -19,9 +19,22 @@ measurements and the recommendation.
     MALM_ZIG=$(which zig) bin/malm build examples/tour.malm --mode fast
     ./examples/tour
     bin/malm emit examples/tour.malm           # the Zig it lowers to
+    bin/malm expand examples/tour.malm         # the core forms after macros and sugar
+    bin/malm map examples/tour.malm            # EDN ledger: types, fns, effects, calls
+    bin/malm check examples/tour.malm --edn    # any command: one EDN map on stdout
     ./check.sh                                 # every gate (~1 min)
     MALM_PROPS=full PROPS_SCALE=20 snabb test  # the soak (MALM_ZIG set; ~15 min)
     MALM_PROP_SEED=<seed> snabb test           # replay a failure
+
+For agents (T519): --edn after FILE makes any command print one EDN map
+({:file f ...} with :ok, :value or :trap, :results, :machines, :out, :zig)
+in place of text, exit codes unchanged. A compile error is {:code :E203
+:message :file :line :col :span :fn :from}, and check reports one per broken
+defn, all of them in one run (text: one line each). malm map FILE
+[--with-verify] prints the ledger: :uses :consts :structs (fields, invariant
+count, methods) :arrays :enums :unions :fns (params with :value, :ref or
+:mut-ref, ret, :effects #{:mut-params :alloc}, :calls, contract counts, and
+with --with-verify the Z3 :verify status) :generics :machines.
 
 Without Zig on PATH, check.sh gets Zig 0.17.1 from ../snabb/zig.scm through
 guix shell. For build, set MALM_ZIG to the path that check.sh prints.
