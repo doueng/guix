@@ -64,9 +64,27 @@
           (= 1 (count xs)) (first xs)
           :else (str "(or " (str/join " " xs) ")"))))
 
+(defn new-st
+  "An encoding's state. :left holds the breaks that have left an expression
+  for an enclosing block, [label pc value] each, until that block ends."
+  []
+  {:id (atom 0) :decls (atom []) :traps (atom []) :left (atom []) :depth 0})
+
+(defn live
+  "pc less the paths that have left by a break from inside an expression:
+  what follows such an expression runs only on the rest."
+  [st pc]
+  (let [gone (map second @(:left st))]
+    (if (or (empty? gone) (= "false" pc))
+      pc
+      ;; a named Bool: the next break's pc holds this one, and as text
+      ;; each would hold all the earlier ones
+      (define-var! st "live" "Bool" (smt-and [pc (str "(not " (smt-or gone) ")")])))))
+
 (defn add-trap! [st kind pc cond-expr]
   (when (and (not= pc "false") (not= cond-expr "false"))
-    (swap! (:traps st) conj [kind (smt-and [pc cond-expr])])))
+    (let [pc (live st pc)]
+      (swap! (:traps st) conj [kind (smt-and [pc cond-expr])]))))
 
 (defn coerce-bv [from-t to-t expr]
   (let [fb (c/int-bits from-t)
@@ -322,12 +340,17 @@
                             #(chain % more)))))
               pc (:cases e)))
     :loop (enc-loop st prog env pc e)
-    :recur {:val nil :exit-pc "false"
-            :recurs [{:id (:id e) :pc pc :args (mapv #(enc-expr st prog env pc %) (:args e))}]
-            :breaks {}}
-    :block (let [{:keys [val exit-pc recurs breaks]} (enc-tail st prog env pc (:body e))
+    :recur (let [args (mapv #(enc-expr st prog env pc %) (:args e))]
+             {:val nil :exit-pc "false"
+              :recurs [{:id (:id e) :pc (live st pc) :args args}]
+              :breaks {}})
+    ;; breaks to this block from inside an expression come back here
+    :block (let [n0 (count @(:left st))
+                 {:keys [val exit-pc recurs breaks]} (enc-tail st prog env pc (:body e))
                  lbl (:label e)
-                 my-breaks (get breaks lbl [])
+                 [before since] (split-at n0 @(:left st))
+                 _ (reset! (:left st) (into (vec before) (remove #(= lbl (first %)) since)))
+                 my-breaks (into (get breaks lbl []) (keep (fn [[l p v]] (when (= l lbl) [p v])) since))
                  rem-breaks (dissoc breaks lbl)
                  exits (cond-> my-breaks (not= exit-pc "false") (conj [exit-pc val]))
                  tot-pc (smt-or (map first exits))]
@@ -335,9 +358,11 @@
               :exit-pc tot-pc
               :recurs recurs
               :breaks rem-breaks})
-    :break {:val nil :exit-pc "false" :recurs []
-            :breaks {(:label e) [[pc (enc-expr st prog env pc (:v e))]]}}
-    {:val (enc-expr st prog env pc e) :exit-pc pc :recurs [] :breaks {}}))
+    :break (let [v (enc-expr st prog env pc (:v e))]
+             {:val nil :exit-pc "false" :recurs []
+              :breaks {(:label e) [[(live st pc) v]]}})
+    (let [v (enc-expr st prog env pc e)]
+      {:val v :exit-pc (live st pc) :recurs [] :breaks {}})))
 
 (defn enc-expr [st prog env pc e]
   (when (or (c/float-type? (:ty e))
@@ -428,7 +453,11 @@
                   "=" (smt-eq prog t a b)
                   "not=" (str "(not " (smt-eq prog t a b) ")")
                   (enc-arith st f t a b pc)))))
-    (:val (enc-tail st prog env pc e))))
+    ;; a form with a tail inside an expression: a break in it to a block
+    ;; outside leaves the expression too
+    (let [r (enc-tail st prog env pc e)]
+      (swap! (:left st) into (for [[l ps] (:breaks r) [p v] ps] [l p v]))
+      (:val r))))
 
 (defn enc-call [st prog callee args pc]
   (when (> (:depth st) 12)
@@ -571,7 +600,7 @@
          f (first (filter #(= fn-name (:name %)) (:fns prog)))
          t0 (System/nanoTime)]
      (try
-       (let [st {:id (atom 0) :decls (atom []) :traps (atom []) :depth 0}
+       (let [st (new-st)
              {:keys [pnames env leaves]} (build-param-setup st prog f)
              {:keys [val exit-pc]} (enc-tail st prog env "true" (:body f))
              ens-env (assoc env (:ret-z f) val)
@@ -607,7 +636,7 @@
    (let [prog (interp/prepare checked)
          f (first (filter #(= fn-name (:name %)) (:fns prog)))
          r (nth (:reach f) reach-idx)
-         st {:id (atom 0) :decls (atom []) :traps (atom []) :depth 0}
+         st (new-st)
          {:keys [pnames env leaves]} (build-param-setup st prog f)
          rv (enc-expr st prog env "true" r)
          script (str "(set-option :produce-models true)\n"

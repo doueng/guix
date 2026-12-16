@@ -21,8 +21,9 @@
 
 (defn observe
   "Reach claims at the arithmetic boundaries where Malm's meaning and Zig's
-  lowering can part (T500), and at the optional and slice steps where they
-  branch or trap (M3): each marks the precondition, never the bug."
+  lowering can part (T500), at the optional and slice steps where they
+  branch or trap (M3), and at a break out of an expression (T512): each
+  marks the precondition, never the bug."
   [f t a b]
   (case f
     ("as" "trunc")
@@ -33,6 +34,8 @@
     "if-some" (props/reached! (if (nil? a) :if-some-nil :if-some-bound))
     "subslice" (let [[lo hi] a] (props/reached! :subslice-bounds-trap (not (<= 0 lo hi b))))
     "sget" (props/reached! (if (< -1 a b) :slice-read :slice-index-trap))
+    ;; a break that leaves an expression, not only a block, ran
+    "break" (props/reached! :break-in-expression a)
     (let [[lo hi] (c/int-range t)
           s? (c/signed? t)
           pair? (fn [x y] (or (and (= a x) (= b y)) (and (= a y) (= b x))))]
@@ -97,7 +100,13 @@
         (let [ns (mapcat (comp nodes :body) (:fns (:checked c)))]
           (props/reached! :match-in-tail (some #(and (= :match (:op %)) (some (fn [[_ b]] (#{:recur :break} (:op b))) (:cases %))) ns))
           (props/reached! :subslice-of-slice (some #(and (= :subslice (:op %)) (not (:array? %))) ns))
-          (props/reached! :slice-param (some #(and (= :call (:op %)) (some (fn [x] (c/slice? (:ty x))) (:args %))) ns)))
+          (props/reached! :slice-param (some #(and (= :call (:op %)) (some (fn [x] (c/slice? (:ty x))) (:args %))) ns))
+          ;; a break out of an expression through a block it does not
+          ;; target: the emitter must jump past that block's Zig label
+          (props/reached! :break-across-block
+                          (some (fn [b] (and (= :block (:op b))
+                                             (some #(and (= :break (:op %)) (:escape %) (not= (:label b) (:label %))) (nodes (:body b)))))
+                                ns)))
         (props/reached! :beyond-i64 (some-> (get-in c [:expect :value]) bigint (> Long/MAX_VALUE)))))
     (if crash
       {:crash crash}
@@ -137,7 +146,8 @@
     :rem-min-neg1 :quot-min-neg1 :mul-min-neg1 :add-max-1 :sub-min-1 :bit-op-extremes
     :cast-from-min :cast-from-max :set :set-in-later-operand :set-in-loop
     :match-in-tail :subslice-of-slice :slice-param :or-else-fallback-runs :or-else-value
-    :if-some-nil :if-some-bound :subslice-bounds-trap :slice-read :slice-index-trap})
+    :if-some-nil :if-some-bound :subslice-bounds-trap :slice-read :slice-index-trap
+    :break-in-expression :break-across-block})
 
 (defn corpus-ok?
   "The seed corpus (test/malm/corpus.clj), the bugs found so far, agrees

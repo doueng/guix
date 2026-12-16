@@ -100,6 +100,38 @@
       (do (println "ok   SMT enums and optionals: proved 4, caught pick (:b, 255), skipped the slice") true)
       (do (println "FAIL SMT enums and optionals:" r) false))))
 
+(defn test-smt-break
+  "T512: a break out of an expression. What follows it runs only on the
+  paths that did not leave, so a trap there is no counterexample when the
+  break guards it (f, s), and still one when it does not (g, s3); the
+  value a block gives is the break's on the paths that left (h2). u breaks
+  from an expression in each of 64 unrolled iterations: as text each break's
+  path condition held all the earlier ones (out of memory), now each is a
+  named Bool."
+  []
+  (let [src "
+(defn ^i8 f [^i8 x] (block :b (do (if (= x 127i8) (break :b 0i8) 0i8) (+ x 1i8))))
+(defn ^i8 g [^i8 x] (block :b (do (if (= x 126i8) (break :b 0i8) 0i8) (+ x 1i8))))
+(defn ^i8 h [^i8 x] {:ensures [(< % 100i8)]} (block :b (let [y (if (> x 50i8) (break :b 0i8) x)] y)))
+(defn ^i8 h2 [^i8 x] {:ensures [(= % x)]} (block :b (let [y (if (> x 50i8) (break :b 0i8) x)] y)))
+(defn ^i32 s [^i32 n] {:requires [(>= n 0) (<= n 8)] :ensures [(= % (quot (* n (- n 1)) 2))]}
+  (block :d (loop [^i32 i 0 ^i32 acc 0] {:max 10} (let [t (if (>= i n) (break :d acc) (+ acc i))] (recur (+ i 1) t)))))
+(defn ^i32 s3 [^i32 n] {:requires [(>= n 0) (<= n 8)] :ensures [(= % (quot (* n (+ n 1)) 2))]}
+  (block :d (loop [^i32 i 0 ^i32 acc 0] {:max 10} (let [t (if (>= i n) (break :d acc) (+ acc i))] (recur (+ i 1) t)))))
+(defn ^i32 u [^i32 n ^i32 stop] {:requires [(>= n 0) (<= n 60)]}
+  (block :done (loop [^i32 i 0 ^i32 acc 0] {:max 64} (if (< i n) (recur (+ i 1) (+% acc (if (= i stop) (break :done (-% 0 acc)) i))) acc))))
+"
+        r (into {} (map (juxt :fn identity) (smt/verify-program (m/checked-library src))))
+        ok? (and (every? #(= :proved (get-in r [% :status])) ["f" "h" "s" "u"])
+                 (= {"x" 127} (get-in r ["g" :args]))
+                 (= {:trap :overflow} (get-in r ["g" :replay]))
+                 (= :counterexample (get-in r ["h2" :status]))
+                 (= {:trap :postcondition} (get-in r ["h2" :replay]))
+                 (= {:trap :postcondition} (get-in r ["s3" :replay])))]
+    (if ok?
+      (do (println "ok   SMT break out of an expression: proved f, h, s, u; caught g, h2, s3") true)
+      (do (println "FAIL SMT break out of an expression:" r) false))))
+
 (defn test-machines []
   (let [r-chk (m/checked (slurp "examples/segel_router.malm"))
         qr (q/run-quint r-chk {:samples 400 :steps 20})
@@ -125,4 +157,4 @@
       (do (println "FAIL defmachine:" {:qr (select-keys qr [:ok? :stage :err]) :sr sr :pr pr :b-sr b-sr :b-qr (:ok? b-qr)}) false))))
 
 (defn -main []
-  (and (test-traps) (test-smt) (test-smt-m3) (test-machines)))
+  (and (test-traps) (test-smt) (test-smt-m3) (test-smt-break) (test-machines)))

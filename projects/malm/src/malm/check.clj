@@ -342,9 +342,16 @@
       (bad))))
 
 (defn nontail
-  "Infers n outside tail position: no jumps, and it must have a value."
+  "Infers n outside tail position: it must have a value, and recur may not
+  stand in it. A break may, inside a branch (if c (break :b v) x): it leaves
+  the expression and the block at once, as Zig's labelled break does."
   [ctx env n expected]
-  (let [e (infer ctx (dissoc env :tail) n expected)]
+  (let [blocks (get-in env [:tail :blocks])
+        ;; a break that reaches a block through here leaves an expression
+        env (if blocks
+              (assoc env :tail {:blocks (update-vals blocks #(assoc % :crossed true))})
+              (dissoc env :tail))
+        e (infer ctx env n expected)]
     (when (= :never (:ty e)) (fail :E205 "this expression never returns a value here" n))
     e))
 
@@ -415,7 +422,7 @@
                (fail :E220 ":max wants an integer between 1 and 1000000" mn))
              (:v mn))
         bd (when-let [bn (get m "bound")]
-             (let [e (nontail ctx env2 bn nil)]
+             (let [e (nontail ctx (dissoc env2 :tail) bn nil)]
                (when-not (int-type? (:ty e))
                  (fail :E203 (str ":bound wants an integer expression, found " (tname (:ty e))) bn))
                ;; ReleaseFast drops the bound, and with it any write in it
@@ -504,14 +511,14 @@
       (let [_ (arity n 2)
             lbl (first args)
             blk (when (= :kw (:k lbl)) (get-in env [:tail :blocks (:v lbl)]))]
-        (when-not blk (fail :E214 (str "break outside the tail of block " (r/print-node lbl)) n))
+        (when-not blk (fail :E214 (str "break outside block " (r/print-node lbl)) n))
         (if (and (nil? @(:ty blk)) (untyped-lit? (second args)))
           (do (swap! (:deferred blk) conj (second args))
-              {:op :break :label (:z blk) :v nil :ty :never})
+              (cond-> {:op :break :label (:z blk) :v nil :ty :never} (:crossed blk) (assoc :escape true)))
           (let [v (nontail ctx env (second args) @(:ty blk))]
             (when-not @(:ty blk) (reset! (:ty blk) (:ty v)))
             (reset! (:hit blk) true)
-            {:op :break :label (:z blk) :v v :ty :never})))
+            (cond-> {:op :break :label (:z blk) :v v :ty :never} (:crossed blk) (assoc :escape true)))))
 
       (= op ".")
       (do (arity n 2)

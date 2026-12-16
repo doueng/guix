@@ -13,6 +13,11 @@
   nil)
 (def ^:dynamic *uses* {})
 (def ^:dynamic *labels* nil)
+(def ^:dynamic *blocks*
+  "Where a break to each enclosing block goes, by label: a continuation k
+  ({:return true} or {:break zig-label}). A block in tail position has no
+  Zig label of its own, its breaks hand their value straight to its k."
+  {})
 (def ^:dynamic *module?*
   "Emitting a module (emit-module): its structs are pub, and it has no main."
   false)
@@ -123,10 +128,16 @@
                  (str kw " " z ": " (zty t) " = " (expr init) ";"
                       (if (= kw "var") (str " _ = &" z ";") (unused z)) " ")))))
 
-(defn deliver
-  "Statements that hand v to k: {:return true} or {:break label}."
+(defn jump
+  "The Zig expression (of type noreturn) that hands v to k: {:return true}
+  or {:break label}."
   [k v]
-  (if (:return k) (str "return " v ";") (str "break :" (:break k) " " v ";")))
+  (if (:return k) (str "return " v) (str "break :" (:break k) " " v)))
+
+(defn deliver
+  "The statement that hands v to k."
+  [k v]
+  (str (jump k v) ";"))
 
 (defn struct-info
   "The checked struct type t is: a defstruct, or a generic's struct."
@@ -282,8 +293,16 @@
     :alloc (str "(__alloc.alloc(" (zty (:elem e)) ", " (expr (:n e)) ") catch null)")
     :free (str "__alloc.free(" (expr (:e e)) ")")
     :if (str "(if (" (expr (:c e)) ") " (expr (:a e)) " else " (expr (:b e)) ")")
-    :block (let [l (:label e)] (str l ": { " (tail (:body e) {:break l}) " }"))
-    (let [l (label)] (str l ": { " (tail e {:break l}) " }"))))
+    :block (let [l (:label e)]
+             (binding [*blocks* (assoc *blocks* l {:break l})]
+               (str l ": { " (tail (:body e) {:break l}) " }")))
+    ;; a break inside an expression, as a branch of an if or match
+    :break (jump (get *blocks* (:label e)) (expr (:v e)))
+    ;; a branch that always jumps away gives its block no value: Zig wants
+    ;; no label then, and the block is noreturn
+    (if (= :never (:ty e))
+      (str "{ " (tail e {}) " }")
+      (let [l (label)] (str l ": { " (tail e {:break l}) " }")))))
 
 (defn tail [e k]
   (case (:op e)
@@ -318,11 +337,9 @@
                   (when-let [bd (:bound lp)]
                     (str "if (comptime safe_mode) { const _nb" id " = " (expr bd) "; if (mneg(_nb" id ") or _nb" id " >= _bd" id ") @panic(\"loop bound exceeded\"); _bd" id " = _nb" id "; } "))
                   "continue :lp" id "; }"))
-    :block (tail (:body e) (assoc-in k [::remap (:label e)] k))
-    :break (let [target (get-in k [::remap (:label e)])]
-             (if target
-               (deliver target (expr (:v e)))
-               (str "break :" (:label e) " " (expr (:v e)) ";")))
+    :block (binding [*blocks* (assoc *blocks* (:label e) k)]
+             (tail (:body e) k))
+    :break (deliver (get *blocks* (:label e)) (expr (:v e)))
     (deliver k (expr e))))
 
 (defn inv-fns

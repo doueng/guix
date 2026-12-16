@@ -126,7 +126,8 @@
   a b), and each optional, slice and slice index taken: (f \"or-else\" type v
   nil) and (f \"if-some\" type v nil) with the optional's value v (nil when
   none), (f \"subslice\" nil [lo hi] n) and (f \"sget\" nil i n) for a slice of
-  n elements, before the bounds are checked."
+  n elements, before the bounds are checked; (f \"break\" nil escape? nil) as a
+  break leaves, escape? when it leaves an expression too."
   nil)
 
 (def ^:dynamic *observe-reach*
@@ -248,7 +249,9 @@
     :block (try (ev prog env (:body e))
                 (catch clojure.lang.ExceptionInfo x
                   (if (= (:label e) (::break (ex-data x))) (::v (ex-data x)) (throw x))))
-    :break (throw (ex-info "break" {::break (:label e) ::v (ev prog env (:v e))}))
+    :break (let [v (ev prog env (:v e))]
+             (when *observe* (*observe* "break" nil (boolean (:escape e)) nil))
+             (throw (ex-info "break" {::break (:label e) ::v v})))
     :as (let [v (ev prog env (:e e))
               to (:ty e)
               from (:ty (:e e))]

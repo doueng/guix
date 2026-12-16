@@ -33,7 +33,11 @@ defenum, (? T) and (slice T). Forms: defn (typed), defmacro,
 let, if, do, loop/recur, block/break, + - * (trapping), +% -% *% (wrapping),
 quot rem, bit-and bit-or bit-xor, < <= > >= = not=, and or not, (as T x)
 (checked conversion), (trunc T x) (keep the low bits), and calls.
-recur and break may only stand in tail position. There is no dot-chain sugar
+recur may only stand in tail position. break may also stand inside an
+expression, as a branch: (+ 1 (if full (break :b 0) n)) leaves the
+expression and its block at once, as Zig's labelled break does; a bare
+break where a value is wanted is E205, and a loop's :bound cannot break
+(E214). There is no dot-chain sugar
 (a.b.c is error E101). A literal with no suffix takes the type the checker
 expects there, and must fit it. Malm folds no constants, so every trap
 happens at run time. rem is exact: (rem MIN -1) is 0, while (quot MIN -1)

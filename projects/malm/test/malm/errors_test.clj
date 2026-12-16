@@ -10,7 +10,11 @@
    ["(defn ^i32 main [] (+ 1i32 1i64))" "error E203"]
    ["(defn ^i32 main [] (let [p a.b] 1))" "1:28: error E101"]
    ["(defn ^i32 main [] (do (recur) 1))" "error E212"]
-   ["(defn ^i32 main [] (block :b (let [x (break :b 1)] x)))" "error E214"]
+   ;; T512: a break may leave an expression from inside a branch, but a
+   ;; bare one there gives the expression no value
+   ["(defn ^i32 main [] (block :b (let [x (break :b 1)] x)))" "error E205"]
+   ["(defn ^i32 main [] (block :b (let [x (if true (break :c 1) 2i32)] x)))" "error E214: break outside block :c"]
+   ["(defn ^i32 main [] (block :b (loop [^i32 i 0] {:bound (if true (break :b 1) 2i32)} (if (< i 2) (recur (+ i 1)) i))))" "error E214"]
    ["(defn ^i32 main [] (loop [i 0i32] (let [x (loop [] (recur))] x)))" "error E205"]
    ["(defn ^u8 main [] (trunc i8 1u16))" "error E203: expected u8, found i8"]
    ["(defn ^u16 main [] (trunc u16 1u8))" "error E215"]

@@ -20,7 +20,7 @@
             [malm.read :as r]))
 
 (def int-types [:i8 :i16 :i32 :i64 :u8 :u16 :u32 :u64 :usize])
-(def forms [:lit :local :cast :arith :if :let :loop :block :call :do :let-mut :set :match :opt :slice])
+(def forms [:lit :local :cast :arith :if :let :loop :block :escape :call :do :let-mut :set :match :opt :slice])
 (def variant-names [:a :b :c :d])
 
 ;; Types the generator draws: an integer keyword or :bool; :E, the policy's
@@ -255,6 +255,33 @@
 
 (defn bind-mut [env s t] (-> (bind-local env s t) (update :muts (fnil conj #{}) s)))
 
+(defn gescape
+  "A break out of an expression: (if c (break :b v) x) of type t, to any
+  enclosing block (:escapes outlives the tail), so anywhere an operand, a
+  binding or a statement stands (reach :break-in-expression,
+  :break-across-block). The break arm is now and then a do or let that ends
+  in one: a branch with no value of its own (emit gives it no Zig label).
+  Half take the break for sure, so it runs."
+  [p env t d known?]
+  (let [env- (dissoc env :tail)
+        sub (fn [ty k?] (gx p env- ty (dec d) k?))]
+    (gen/let [[lbl bt] (gen/elements (:escapes env))
+              cnd (gbool p env- (dec d))
+              sure gen/boolean
+              v (gx p env- bt 1 true)
+              x (sub t known?)
+              ty (gen/elements (:types p))
+              s (sub ty false)
+              arm (gen/elements [:bare :bare :do :let])
+              flip gen/boolean]
+      (let [brk (list 'break lbl v)
+            brk (case arm
+                  :bare brk
+                  :do (list 'do s brk)
+                  :let (list 'let [(tagged 'e ty) s] brk))
+            cnd (if sure (not flip) cnd)]
+        (if flip (list 'if cnd x brk) (list 'if cnd brk x))))))
+
 (defn compound
   "[weight generator] pairs of the compound forms of type t that the policy
   has on, weighted by the policy."
@@ -300,9 +327,21 @@
       ;; a block of unknown type would need its breaks typed: an enum
       ;; variant or nil there is E202
       (and (on :block) (or known? (int-t? t)))
-      (conj (w :block (gen/let [lbl (gen/fmap (fn [_] (keyword (str "b" (swap! (:st p) inc)))) (gen/return 0))
-                                body (gx p (update-in env [:tail :blocks] (fnil conj []) [lbl t]) t (dec d) known?)]
-                       (list 'block lbl body))))
+      ;; with :escape on, half the blocks open with a statement that may
+      ;; break out of it (reach :break-in-expression)
+      (conj (w :block (gen/bind (gen/fmap (fn [_] (keyword (str "b" (swap! (:st p) inc)))) (gen/return 0))
+                                (fn [lbl]
+                                  (let [env2 (-> env
+                                                 (update-in [:tail :blocks] (fnil conj []) [lbl t])
+                                                 (update :escapes (fnil conj []) [lbl t]))]
+                                    (gen/let [pre (if (on :escape)
+                                                    (gen/one-of [(gen/return nil)
+                                                                 (gen/bind (gen/elements (:types p)) #(gescape p (dissoc env2 :tail) % (dec d) false))])
+                                                    (gen/return nil))
+                                              body (gx p env2 t (dec d) known?)]
+                                      (list 'block lbl (if pre (list 'do pre body) body))))))))
+      (and (on :escape) (seq (:escapes env)))
+      (conj (w :escape (gescape p env t d known?)))
       (on :call)
       (into (for [f (:fns env) :when (and (= t (:ret f)) (every? #(can-gen? p env %) (:params f)))]
               (w :call (gcall p env f d))))
@@ -427,7 +466,7 @@
             ;; aim and aim-cast raise it)
             edge (gen/elements [0 2 4 8])]
     (let [on (cond-> on aim (conj :arith) aim-mut (into [:let-mut :set :loop :arith])
-               aim-cast (conj :cast) aim-break (into [:loop :block]) aim-m3 (into [:match :opt :slice :call :cast]))
+               aim-cast (conj :cast) aim-break (into [:loop :block :escape]) aim-m3 (into [:match :opt :slice :call :cast]))
           types (cond-> types (or aim aim-cast) (conj signed) aim-u64 (conj :u64) true (-> distinct vec))
           elem (first types)
           payloads (cond-> (vec (take 2 types)) (on :match) (conj :E))
@@ -436,7 +475,7 @@
           vtypes (cond-> types (on :match) (conj :E) (on :opt) (into (map #(vector :opt %) payloads)))
           stypes (if (on :slice) [[:slice elem]] [])]
       {:on on
-       :weights (cond-> weights aim-mut (assoc :set 10 :let-mut 5) aim-cast (assoc :cast 6) aim-break (assoc :loop 5 :block 5)
+       :weights (cond-> weights aim-mut (assoc :set 10 :let-mut 5) aim-cast (assoc :cast 6) aim-break (assoc :loop 5 :block 5 :escape 8)
                   aim-m3 (assoc :match 4 :opt 4 :slice 4 :call 4))
        :types types :vtypes vtypes :stypes stypes :payloads payloads
        :ptypes (cond-> (conj vtypes :bool) (on :slice) (into [:A :A [:slice elem]]))

@@ -89,7 +89,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <ul>
 <li><b>The subset:</b> i8 to u64 and bool; <code>defn</code>, <code>defmacro</code>, <code>let</code>, <code>if</code>, <code>do</code>, <code>loop</code>/<code>recur</code>, <code>block</code>/<code>break</code>; trapping and wrapping (<code>+%</code>) arithmetic, <code>quot</code>, <code>rem</code>, bit operations and comparisons; <code>(as T x)</code> converts and traps when the value doesn't fit; <code>(trunc T x)</code> keeps the low bits.</li>
 <li><b>Type rules:</b> the check is bidirectional, with no implicit widening. An unsuffixed literal takes the type expected at that spot and must fit it.</li>
-<li><b>Jumps:</b> <code>recur</code> and <code>break</code> may only stand in tail position. They lower to Zig's <code>continue</code> and labelled <code>break</code>.</li>
+<li><b>Jumps:</b> <code>recur</code> may only stand in tail position; <code>break</code> may also stand as a branch inside an expression (T512), leaving the expression and its block at once. They lower to Zig's <code>continue</code> and labelled <code>break</code> (or <code>return</code>).</li>
 <li><b>The oracle:</b> <code>malm.interp</code> is a reference interpreter written from the rules, not from the Zig output. It is what the tests check against.</li>
 </ul>
 
