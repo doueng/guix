@@ -266,14 +266,37 @@
 ;; yt-play keeps a minimal YouTube browser (a Chrome --app window of its own
 ;; profile, class youtube-class) on the left third and one mpv window
 ;; (dev.engstrand.YtPlayer), on the AVD decoder and the display's overlay
-;; plane, on the right. vimium-cljs's M and gm in the browser send a video to
-;; mpv. Alt+Space v in either window drives the player; palette.edn lists the
-;; same actions.
+;; plane, on the right. Unified keys work from either window: f/j/k/u/d drive
+;; Vimium in the browser (focusing it from mpv), h/l seek mpv 10 s and Space
+;; pauses it (directly in mpv, and via vimium-cljs + ext-reload in the browser
+;; normal mode), and Ctrl+H/R/W jump YouTube to History, Recommendations and
+;; Watch Later. vimium-cljs's M and gm send a video to mpv; Alt+Space v drives
+;; the player too.
 (def ^:private youtube-ws 5)
 (def ^:private youtube-class "chrome-www.youtube.com__-Default")
+(def ^:private yt-player-class "dev.engstrand.YtPlayer")
 
 (defn- yt-play! [& args]
-  (apply defaults/spawn! (str (System/getenv "HOME") "/.local/bin/yt-play") args))
+  (apply defaults/spawn!
+         (or (not-empty (System/getenv "YT_PLAY_BIN"))
+             (str (System/getenv "HOME") "/.local/bin/yt-play"))
+         args))
+
+(defn- yt-browser-window
+  "The YouTube workspace's Chrome window id, or nil."
+  []
+  (some #(when (= youtube-class (:class %)) (:id %)) (vm/windows)))
+
+(defn- yt-chrome-key!
+  "From the YouTube workspace's mpv: focus the YouTube browser, ensure Vimium
+  is in normal mode (Escape), and send CHORD (F, J, K, U, D)."
+  [chord]
+  (when-let [id (yt-browser-window)]
+    (when (not= id (vm/focused)) (vm/focus! id))
+    (let [{esc-mods :mods esc-code :keycode} (keys/parse-chord "ESCAPE")
+          {:keys [mods keycode]} (keys/parse-chord chord)]
+      (core/send-key! esc-mods esc-code)
+      (core/send-key! mods keycode))))
 
 (defn- youtube-workspace!
   "Cmd+O: the workspace at once, then yt-play starts what is missing and lays it out."
@@ -355,7 +378,21 @@
              (as-> r (reduce (fn [r n] (keys/register-app-route r {:class pane-class :chord (str "CTRL+" n) :label (str "Rex tab " n)
                                                                    :fn #(show-tab! n)}))
                              r (range 1 10)))
-             (keys/register-app-route {:class "dev.engstrand.YtPlayer" :chord "ALT+SPACE" :leader :local-yt})
+             (keys/register-app-route {:class yt-player-class :chord "ALT+SPACE" :leader :local-yt})
+             ;; Unified YouTube workspace keys in mpv: f/j/k/u/d jump to the YouTube
+             ;; browser's Vimium, Ctrl+H/R/W jump YouTube sections; h/l/Space stay in mpv.
+             (as-> r (reduce (fn [r [k lbl]]
+                               (keys/register-app-route r {:class yt-player-class :chord k
+                                                           :label (str "YouTube: " lbl)
+                                                           :fn #(yt-chrome-key! k)}))
+                             r [["F" "Vimium link hints"] ["J" "scroll down"] ["K" "scroll up"]
+                                ["U" "half page up"] ["D" "half page down"]]))
+             (as-> r (reduce (fn [r cls]
+                               (-> r
+                                   (keys/register-app-route {:class cls :chord "CTRL+H" :label "YouTube: history" :fn #(yt-play! "goto" "history")})
+                                   (keys/register-app-route {:class cls :chord "CTRL+R" :label "YouTube: recommendations" :fn #(yt-play! "goto" "home")})
+                                   (keys/register-app-route {:class cls :chord "CTRL+W" :label "YouTube: watch later" :fn #(yt-play! "goto" "watch-later")})))
+                             r [yt-player-class youtube-class]))
              ;; The YouTube browser: the player's keys, and Ctrl+L for the Vomnibar as in Chrome.
              (keys/register-app-route {:class youtube-class :chord "ALT+SPACE" :leader :local-yt})
              (keys/register-app-route {:class youtube-class :chord "CTRL+L" :remap "CTRL+SHIFT+H"})

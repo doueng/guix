@@ -57,7 +57,7 @@
              {:id "c" :label "New tab" :chord "Alt+Space t n" :tip "Alt+Space t n opens a tab in Rex and Chrome. Ctrl+1 through Ctrl+9 select Rex tabs directly."}
              {:id "a" :label "Find agent" :chord "Alt+Space a" :tip "Find an agent by name instead of scanning panes. Alt+Space u jumps to the next blocked one."}
              {:id "b" :label "Find workspace" :chord "Alt+Space ." :tip "Alt+Space . picks an open session. Alt+Space p p opens a project, and Alt+Space TAB ` returns to the last one."}
-             {:id "v" :label "YouTube workspace's mpv" :chord "Alt+Space v" :tip "In the YouTube workspace's browser or mpv (Cmd+O): v f fullscreen, v Space pauses, v h and v l seek 10 s, v d closes. M in the browser sends a video. Ctrl+Alt+h and l move between them."}
+             {:id "v" :label "YouTube workspace (Cmd+O)" :chord "f / j k u d / h l Space / Ctrl+H R W" :tip "Unified in both the YouTube browser and mpv (Cmd+O): f hints in Chrome, j/k and u/d scroll Chrome, h/l scrub mpv 10 s, Space pauses mpv, Ctrl+H history, Ctrl+R recommendations, Ctrl+W watch later. M/gm send a video; Alt+Space v f toggles fullscreen and v d closes mpv."}
              {:id "f" :label "Copy visible text by hint" :chord "Cmd+Y / Alt+Space s l" :tip "Cmd+Y from any window, or Alt+Space s l in the Rex window, opens tiny-fingers. Alt+Space e edits the scrollback."}]}
   {:id "p" :label "Power"
    :entries [{:id "s" :label "Suspend" :command ["loginctl" "suspend"] :confirm true}

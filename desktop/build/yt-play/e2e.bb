@@ -83,18 +83,28 @@ document.getElementById('v').srcObject = c.captureStream(25);
 </script>")
 
 (def feed-html
-  "<!doctype html><meta name=vimium-cljs-test><title>Subscriptions - YouTube</title>
+  "<!doctype html><html data-yt-quiet=on><meta name=vimium-cljs-test><title>Subscriptions - YouTube</title>
+<body style='height:4000px;margin:0'>
 <a id=one href=/watch?v=BBBBBBBBBBB style='display:block;width:400px;height:150px'>a thumbnail</a>
 <a id=two href=/watch?v=CCCCCCCCCCC style='display:block;width:400px;height:150px'>another</a>
-<a href=/feed/history>History</a>")
+<a href=/feed/history>History</a>
+<input id=search type=text style='display:block;margin:20px'>
+</body></html>")
+
+(def section-html
+  (fn [title]
+    (str "<!doctype html><html data-yt-quiet=on><meta name=vimium-cljs-test><title>" title " - YouTube</title><body><h1>" title "</h1></body></html>")))
 
 (defn serve!
   "The fake YouTube pages, on 127.0.0.1, which YT_PLAY_HOSTS makes YouTube."
   []
   (let [html (fn [body] {:status 200 :headers {"Content-Type" "text/html"} :body body})
-        s (httpkit/run-server (fn [{:keys [uri]}]
+        s (httpkit/run-server (fn [{:keys [uri query-string]}]
                                 (cond (= uri "/watch") (html watch-html)
                                       (= uri "/feed") (html feed-html)
+                                      (= uri "/") (html (section-html "Home"))
+                                      (= uri "/feed/history") (html (section-html "History"))
+                                      (and (= uri "/playlist") (= query-string "list=WL")) (html (section-html "Watch later"))
                                       :else {:status 404 :body ""}))
                               {:ip "127.0.0.1" :port 0 :legacy-return-value? false})]
     {:stop #(httpkit/server-stop! s) :origin (str "http://127.0.0.1:" (httpkit/server-port s))}))
@@ -110,7 +120,13 @@ document.getElementById('v').srcObject = c.captureStream(25);
 (let [tmp (str (fs/create-temp-dir {:prefix "yt-e2e-"}))
       display (str "yt-e2e-" pid)
       _ (p/sh "test-display" "--name" display "--size" "1600x1000" "start")
-      v (nested/start! tmp display (str root "/desktop/configs/segel") {"HOME" home "SEGEL_NO_AUTOSTART" "1"})
+      v (nested/start! tmp display (str root "/desktop/configs/segel") {"HOME" home "SEGEL_NO_AUTOSTART" "1"
+                                                                        "YT_PLAY_BIN" (str root "/desktop/bin/yt-play")})
+      vkbd-bin (or (not-empty (System/getenv "VKBD")) (str home "/projects/segel/build/vkbd_hold"))
+      vkbd (when (fs/executable? vkbd-bin)
+             (let [proc (p/process [vkbd-bin] {:extra-env (nested/env v true) :in :pipe :out :pipe :err :inherit})
+                   rd (java.io.BufferedReader. (java.io.InputStreamReader. (:out proc)))]
+               (when (= "ready" (.readLine rd)) proc)))
       {:keys [origin stop]} (serve!)
       ;; What yt-play's watch URL for a video becomes here: the clip, under the video's id.
       vids (str tmp "/v")
@@ -174,6 +190,41 @@ document.getElementById('v').srcObject = c.captureStream(25);
             s (playing "AAAAAAAAAAA")]
         (check "send plays the video in that mpv, its window and process" (and s (= idle-pid (:pid s))) (pr-str [idle-pid s (:out r) (:err r)]))
         (check "from the time sent" (and s (>= (:time s) 2.9)) (pr-str (:time s)))
+        ;; Unified YouTube workspace keys from mpv: Space pauses, l/h seek, f/j/k/u/d jump to browser.
+        (let [routes (ctl '(mapv (fn [r] [(:class r) (:mods r) (:keycode r)]) (:app-routes @segel.main/keyreg)))
+              has-route? (fn [cls mods code] (some #{[cls mods code]} routes))]
+          (check "segel routes f/j/k/u/d and Ctrl+H/R/W on mpv and Ctrl+H/R/W on YouTube browser"
+                 (and (every? #(has-route? player-class 0 %) [33 36 37 22 32])
+                      (every? #(has-route? player-class 2 %) [35 19 17])
+                      (every? #(has-route? browser-class 2 %) [35 19 17]))
+                 (pr-str routes)))
+        (let [focus-win! (fn [c] (ctl (list 'segel.main/focus! (segel/id (:address c)))))
+              tap! (fn [mods code]
+                     (ctl (list 'segel.core/inject-key! mods code true))
+                     (ctl (list 'segel.core/inject-key! mods code false)))]
+          (focus-win! (player))
+          (wait-for 3000 #(= (segel/id (:address (player))) (ctl '(segel.main/focused))))
+          (if vkbd
+            (do
+              (tap! 0 57) ; SPACE -> pause mpv
+              (check "in mpv, Space pauses playback" (wait-for 3000 #(true? (:paused (status)))) (pr-str (status)))
+              ;; Test l/h seeks while paused so playback drift cannot mask them.
+              (let [t0 (:time (status))]
+                (tap! 0 38) ; l -> seek +10
+                (check "in mpv, l scrubs forward" (wait-for 3000 #(> (:time (status)) (+ t0 7.0))) (pr-str [t0 (:time (status))]))
+                (let [t1 (:time (status))]
+                  (tap! 0 35) ; h -> seek -10
+                  (check "in mpv, h scrubs backward" (wait-for 3000 #(< (:time (status)) (- t1 7.0))) (pr-str [t1 (:time (status))]))))
+              (tap! 0 57) ; SPACE -> resume mpv
+              (check "in mpv, Space resumes playback" (wait-for 3000 #(false? (:paused (status)))) (pr-str (status))))
+            (skip "in mpv, Space/h/l key input" (str "no " vkbd-bin)))
+          (doseq [[nm code] [["f" 33] ["j" 36] ["k" 37] ["u" 22] ["d" 32]]]
+            (focus-win! (player))
+            (wait-for 2000 #(= (segel/id (:address (player))) (ctl '(segel.main/focused))))
+            (tap! 0 code)
+            (check (str "in mpv, " nm " focuses the YouTube browser")
+                   (wait-for 2000 #(= (segel/id (:address (browser))) (ctl '(segel.main/focused))))
+                   (pr-str [(ctl '(segel.main/focused)) (segel/id (:address (browser)))]))))
         (let [s (wait-for 10000 #(let [s (status)] (when (= "vaapi" (:hwdec s)) s)))]
           (check "on the AVD (hwdec vaapi), into dmabuf-wayland" (and (= "vaapi" (:hwdec s)) (= "vp9" (:codec s)) (= "dmabuf-wayland" (:vo s))) (pr-str s)))
         (skip "the overlay plane" (str "a nested segel has no DRM planes; :video-plane " (pr-str (ctl '(:video-plane (segel.main/perf))))))
@@ -228,11 +279,15 @@ document.getElementById('v').srcObject = c.captureStream(25);
             attach (fn [tid] (get-in (call "Target.attachToTarget" {:targetId tid :flatten true}) [:result :sessionId]))
             js (fn [sid expr] (get-in (call "Runtime.evaluate" {:expression expr :returnByValue true :awaitPromise true} :session sid)
                                       [:result :result :value]))
-            key! (fn [sid k] (doseq [t ["keyDown" "keyUp"]]
-                               (call "Input.dispatchKeyEvent" (cond-> {:type t :key k :code (str "Key" (str/upper-case k))
-                                                                         :windowsVirtualKeyCode (int (first (str/upper-case k)))
-                                                                         :modifiers (if (= k (str/upper-case k)) 8 0)}
-                                                                  (= t "keyDown") (assoc :text k)) :session sid)))]
+            key! (fn [sid k]
+                   (let [space? (= k " ")
+                         code (if space? "Space" (str "Key" (str/upper-case k)))
+                         vk (if space? 32 (int (first (str/upper-case k))))
+                         mods (if (and (not space?) (= k (str/upper-case k))) 8 0)]
+                     (doseq [t ["keyDown" "keyUp"]]
+                       (call "Input.dispatchKeyEvent" (cond-> {:type t :key k :code code
+                                                               :windowsVirtualKeyCode vk :modifiers mods}
+                                                        (= t "keyDown") (assoc :text k)) :session sid))))]
         (try
           (check "the test Chrome answers on its pipe" (wait-for 30000 #(call "Browser.getVersion" {} :timeout-ms 3000)))
           (let [vim (devtools/load-unpacked! pipe (str root "/desktop/build/chrome/vimium-cljs/ext"))
@@ -251,14 +306,15 @@ document.getElementById('v').srcObject = c.captureStream(25);
                           (call "Page.bringToFront" {} :session sid)
                           (wait-for 10000 #(= "complete" (js sid "document.readyState")))
                           (Thread/sleep 1500)
-                          sid))
-                w (page! "/watch?v=DDDDDDDDDDD&t=1")
+                          {:tid tid :sid sid}))
+                {wtid :tid w :sid} (page! "/watch?v=DDDDDDDDDDD&t=1")
                 t (js w "document.getElementById('v').currentTime")]
             (key! w "M")
             (let [s (playing "DDDDDDDDDDD")]
               (check "watch page, M: mpv plays the page's video" s (slurp (str tmp "/hub.log")))
               (check "from the page's time" (and s (number? t) (> t 0.5) (>= (:time s) (- (Math/floor t) 0.1))) (pr-str [t (:time s)])))
-            (let [f (page! "/feed")]
+            (call "Target.closeTarget" {:targetId wtid})
+            (let [{f :sid} (page! "/feed")]
               (call "Input.dispatchMouseEvent" {:type "mouseMoved" :x 100 :y 60} :session f)
               (Thread/sleep 300)
               (key! f "M")
@@ -272,6 +328,61 @@ document.getElementById('v').srcObject = c.captureStream(25);
                 (check "gm hints the links" (every? (set (map first hints)) ["/watch?v=BBBBBBBBBBB" "/watch?v=CCCCCCCCCCC"]) (pr-str hints))
                 (doseq [c (second (first (filter #(= "/watch?v=CCCCCCCCCCC" (first %)) hints)))] (key! f (str c)))
                 (check "gm and its hint: mpv plays the hinted video" (playing "CCCCCCCCCCC") (slurp (str tmp "/hub.log"))))
+              ;; Unified keys in the YouTube browser (data-yt-quiet="on"): Space pauses mpv
+              ;; without scrolling, h/l scrub mpv (tested while paused so playback drift
+              ;; cannot mask seeks), j/k/d/u scroll Chrome, f starts hints, and typing in an
+              ;; input still receives h/l/Space untouched.
+              (let [y0 (js f "window.scrollY")]
+                (key! f " ")
+                (check "in YouTube browser, Space pauses mpv without scrolling Chrome"
+                       (and (wait-for 5000 #(true? (:paused (status)))) (= y0 (js f "window.scrollY")))
+                       (pr-str [(status) (js f "window.scrollY")]))
+                (let [t0 (:time (status))]
+                  (key! f "l")
+                  (check "in YouTube browser, l scrubs mpv forward" (wait-for 5000 #(> (:time (status)) (+ t0 7.0)))
+                         (pr-str [t0 (:time (status))]))
+                  (let [t1 (:time (status))]
+                    (key! f "h")
+                    (check "in YouTube browser, h scrubs mpv backward" (wait-for 5000 #(< (:time (status)) (- t1 7.0)))
+                           (pr-str [t1 (:time (status))]))))
+                (key! f " ")
+                (check "in YouTube browser, Space resumes mpv" (wait-for 5000 #(false? (:paused (status)))) (pr-str (status))))
+              (key! f "j")
+              (let [yj (wait-for 3000 #(let [y (js f "window.scrollY")] (when (> y 0) y)))]
+                (check "in YouTube browser, j scrolls down" (and yj (> yj 0)) (pr-str yj))
+                (key! f "d")
+                (let [yd (wait-for 3000 #(let [y (js f "window.scrollY")] (when (> y (+ (or yj 0) 100)) y)))]
+                  (check "in YouTube browser, d scrolls down more than j" (and yd (> yd (+ (or yj 0) 100))) (pr-str [yj yd]))
+                  (key! f "u")
+                  (check "in YouTube browser, u scrolls back up"
+                         (wait-for 3000 #(< (js f "window.scrollY") (- (or yd 0) 100))) (pr-str [(js f "window.scrollY") yd])))
+                (key! f "k")
+                (check "in YouTube browser, k scrolls up"
+                       (wait-for 3000 #(= 0 (js f "window.scrollY"))) (pr-str (js f "window.scrollY"))))
+              (key! f "f")
+              (check "in YouTube browser, f activates Vimium link hints"
+                     (wait-for 3000 #(pos? (js f "document.querySelectorAll('[data-vimium-cljs-hint]').length"))))
+              (call "Input.dispatchKeyEvent" {:type "keyDown" :key "Escape" :code "Escape" :windowsVirtualKeyCode 27} :session f)
+              (call "Input.dispatchKeyEvent" {:type "keyUp" :key "Escape" :code "Escape" :windowsVirtualKeyCode 27} :session f)
+              ;; Typing in a text field must NOT trigger mpv pause/seek.
+              (js f "document.getElementById('search').focus()")
+              (let [paused0 (:paused (status))]
+                (doseq [ch "hl "] (key! f (str ch)))
+                (check "in a text field, h/l/Space type text and leave mpv alone"
+                       (and (= "hl " (js f "document.getElementById('search').value"))
+                            (= paused0 (:paused (status))))
+                       (pr-str [(js f "document.getElementById('search').value") (:paused (status))])))
+              ;; yt-play goto history / home / watch-later over the browser's DevTools pipe.
+              (let [goto! (fn [sec]
+                            (p/sh {:continue true
+                                   :extra-env (merge yenv {"YT_PLAY_BROWSER_PIPE" pipe "YT_PLAY_ORIGIN" origin})}
+                                  (str root "/desktop/bin/yt-play") "goto" sec))
+                    href (fn [] (js f "location.pathname + location.search"))]
+                (doseq [[sec expected] [["history" "/feed/history"] ["home" "/"] ["watch-later" "/playlist?list=WL"]]]
+                  (let [r (goto! sec)]
+                    (check (str "yt-play goto " sec " navigates to " expected)
+                           (and (zero? (:exit r)) (wait-for 5000 #(= expected (href))))
+                           (pr-str [(:exit r) (:err r) (href)])))))
               (Thread/sleep 1000)
               (shot! "chain-playing")))
           (finally
@@ -282,6 +393,7 @@ document.getElementById('v').srcObject = c.captureStream(25);
             (Thread/sleep 500)
             (fs/delete-tree chrome-tmp)))))
     (finally
+      (when vkbd (try (p/destroy-tree vkbd) (catch Exception _ nil)))
       (try (yt "stop") (catch Exception _ nil))
       (doseq [ph (own-pids tmp)] (.destroy ph))
       (stop)

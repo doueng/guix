@@ -67,9 +67,12 @@
   ;; vimium-cljs's M and gm send a video to its mpv; Alt+Space v in the browser or mpv drives it.
   {:label "YouTube workspace: browser and mpv" :keys "Cmd+O" :bin ["yt-play" "workspace"]}
   {:label "YouTube: mpv fullscreen or back" :keys "Alt+Space v f" :bin ["yt-play" "fullscreen"]}
-  {:label "YouTube: mpv play or pause" :keys "Alt+Space v Space" :bin ["yt-play" "pause"]}
-  {:label "YouTube: mpv back 10 s" :keys "Alt+Space v h" :bin ["yt-play" "seek" "-10"]}
-  {:label "YouTube: mpv forward 10 s" :keys "Alt+Space v l" :bin ["yt-play" "seek" "10"]}
+  {:label "YouTube: mpv play or pause" :keys "Space / Alt+Space v Space" :bin ["yt-play" "pause"]}
+  {:label "YouTube: mpv back 10 s" :keys "h / Alt+Space v h" :bin ["yt-play" "seek" "-10"]}
+  {:label "YouTube: mpv forward 10 s" :keys "l / Alt+Space v l" :bin ["yt-play" "seek" "10"]}
+  {:label "YouTube: history" :keys "Ctrl+H" :bin ["yt-play" "goto" "history"]}
+  {:label "YouTube: recommendations (home)" :keys "Ctrl+R" :bin ["yt-play" "goto" "home"]}
+  {:label "YouTube: watch later" :keys "Ctrl+W" :bin ["yt-play" "goto" "watch-later"]}
   {:label "YouTube: mpv next in its queue" :bin ["yt-play" "next"]}
   {:label "YouTube: close mpv" :keys "Alt+Space v d" :bin ["yt-play" "stop"]}
   ;; Chrome's keyboard shortcuts
