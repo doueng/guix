@@ -11,6 +11,10 @@
 ;; (subslice, len, aget) are policy forms like the rest. Half the policies
 ;; aim at them: every helper takes an A and each function first calls the
 ;; one before it, so slice code runs and slices reach slice parameters.
+;; Generics and allocation (T518): a third of the policies declare a
+;; (defgeneric G [T ^usize n ^K k]) holding a (buf T) and an ^:alloc helper
+;; hbuf, and main, ^:alloc, calls G/make, G/put, G/at, G/score and
+;; G/release at an instance drawn per case (gen-generic, gen-alloc-main).
 (ns malm.gen
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]
@@ -452,6 +456,10 @@
             ;; casts, which they otherwise crowd out (a :cast trap fell from
             ;; 6% of programs to 2%)
             aim-m3 gen/boolean
+            ;; a third declare a generic G with a buf, an ^:alloc helper, and
+            ;; a main that calls G/f at an instance (reach :generic-call,
+            ;; :buf-write, :alloc-nil-never, :free-empty)
+            aim-gen (gen/frequency [[2 (gen/return false)] [1 (gen/return true)]])
             nvariants (gen/choose 1 4)
             arr-len (gen/elements [1 2 3 4])
             signed (gen/elements [:i8 :i16 :i32 :i64])
@@ -482,7 +490,7 @@
        :enum (subvec variant-names 0 nvariants) :array {:len arr-len :elem elem}
        :arith (if aim (vec (distinct (into arith ["rem" "quot"]))) arith) :depth depth
        :nfns (if aim-m3 (max nfns 2) nfns) :bad bad
-       :edge (cond aim-cast (max edge 4) aim (max edge 2) :else edge) :aim-u64 aim-u64 :aim-div aim :aim-m3 aim-m3 :st (atom 0)})))
+       :edge (cond aim-cast (max edge 4) aim (max edge 2) :else edge) :aim-u64 aim-u64 :aim-div aim :aim-m3 aim-m3 :aim-gen aim-gen :st (atom 0)})))
 
 (defn gen-fn [p fns nm max-params ret & [first-param ptypes]]
   ;; distinct parameter names: a repeated one is E219, and drawn freely from
@@ -520,19 +528,149 @@
                             (into (:ptypes p) (repeat 3 [:slice (get-in p [:array :elem])])))))
       (gen-fn p fns nm 3 (gen/elements (:vtypes p))))))
 
-(defn data->text [d] (r/print-node (x/data->node d nil nil)))
+(defn usize-lit [v] (suffixed v :usize))
 
-(def gen-program
-  "Malm source text of one program, ending in main."
+(defn gen-generic
+  "With :aim-gen, a (defgeneric G [T ^usize n ^K k]) whose struct holds a
+  (buf T): make allocates n elements and writes its argument to each (an
+  ^:alloc defn returning (? G)), at reads one, put writes one through a
+  &mut G, score is a random K expression of the value parameters, the buf's
+  length and its argument, and release frees the buf. The instance (G T nv
+  kv) is drawn: T and K from the policy's types, nv from 0 to 4 (0 frees no
+  elements, reach :free-empty) and kv from K's boundary menu (a type takes
+  no negative literal). The :requires is drawn too, so an instance now and
+  then breaks it (E231)."
+  [p]
+  (gen/let [t (gen/elements (:types p))
+            k (gen/elements (:types p))
+            nv (gen/frequency [[1 (gen/return 0)] [4 (gen/choose 1 3)] [1 (gen/return 4)]])
+            kv (gen/elements (filter #(>= % 0) (menu k)))
+            req (gen/elements [nil '(<= n 3) '(> n 0) (list 'not= 'k (suffixed 0 k))])
+            score (gx p {:fns [] :locals [['n :usize] ['k k] ['m :usize] ['a k]]} k (min 3 (:depth p)) true)
+            ;; half fold the buf's length into the result, so a wrong len shows
+            with-m gen/boolean]
+    {:t t :k k :n nv :kv kv
+     :form (concat (list 'defgeneric 'G ['T (tagged 'n :usize) (tagged 'k k)])
+                   (when req [{:requires [req]}])
+                   [(list 'defstruct 'G [(with-meta 'items {:tag '(buf T)}) (with-meta 'seed {:tag 'T})])
+                    (list 'defn (with-meta 'make {:alloc true :tag '(? G)}) [(with-meta 'x {:tag 'T})]
+                          (list 'if-some ['b '(alloc T n)]
+                                (list 'let-mut ['items 'b]
+                                      (list 'loop [(tagged 'i :usize) 0] {:bound '(- n i)}
+                                            '(if (< i n) (do (set! (aget items i) x) (recur (+ i 1))) true))
+                                      '(some (G items x)))
+                                (symbol "nil")))
+                    (list 'defn (with-meta 'at {:tag 'T}) [(with-meta 'g {:tag 'G}) (tagged 'i :usize)] '(aget (. g :items) i))
+                    (list 'defn (with-meta 'put {:tag 'void}) [(with-meta 'g {:tag '(&mut G)}) (tagged 'i :usize) (with-meta 'v {:tag 'T})]
+                          '(set! (aget (. g :items) i) v))
+                    (list 'defn (tagged 'score k) [(with-meta 'g {:tag 'G}) (tagged 'a k)]
+                          (list 'let [(tagged 'm :usize) '(len (. g :items))]
+                                (if with-m (list 'bit-xor (list 'trunc (tag k) 'm) score) score)))
+                    (list 'defn (with-meta 'release {:alloc true :tag 'void}) [(with-meta 'g {:tag '(&mut G)})] '(free! (. g :items)))])}))
+
+(defn gen-hbuf
+  "An ^:alloc helper outside any generic, (hbuf m v) of type u: alloc m
+  elements, write a random u expression of v and i to each, read one at a
+  drawn index (0, m - 1, which overflows when m is 0, or m, past the end),
+  free! the buf and return the element; v when alloc gives nil."
+  [p]
+  (gen/let [u (gen/elements (:types p))
+            w (gx p {:fns [] :locals [['v u] ['i :usize]]} u (min 2 (:depth p)) true)
+            j (gen/frequency [[3 (gen/return 0)] [3 (gen/return '(- m 1))] [1 (gen/return 'm)]])
+            guard (gen/frequency [[3 (gen/return true)] [1 (gen/return false)]])]
+    ;; j is 0 or m - 1 mostly; with m 0 (main draws it now and then) both
+    ;; trap, as m always does, unless the read is guarded by (< j (len x)),
+    ;; so the buf of no elements gets to free! (reach :free-empty)
+    {:u u
+     :form (list 'defn (with-meta 'hbuf {:alloc true :tag (tag u)}) [(tagged 'm :usize) (tagged 'v u)]
+                 (list 'if-some ['b (list 'alloc (tag u) 'm)]
+                       (list 'let-mut ['x 'b]
+                             (list 'loop [(tagged 'i :usize) 0] {:bound '(- m i)}
+                                   (list 'if '(< i m) (list 'do (list 'set! '(aget x i) w) '(recur (+ i 1))) true))
+                             (list 'let [(tagged 'r u) (if guard (list 'if (list '< j '(len x)) (list 'aget 'x j) 'v) (list 'aget 'x j))]
+                                   '(free! x) 'r))
+                       'v))}))
+
+(defn gen-alloc-main
+  "main for an :aim-gen policy, ^:alloc: (G/make x) at an expected type that
+  names the instance, then on a buf 0 to 2 puts and an at at indices around
+  its length nv, a score, a call of hbuf, release at the end (or never, or
+  before the reads: a read after free! is not compared), and a body of the
+  policy's kind with r1, r2 and r3 in scope."
+  [p fns g h]
+  (let [{:keys [t k n kv]} g
+        u (:u h)
+        ;; mostly in range, so most runs get as far as release; now and
+        ;; then n or n + 1, past the end
+        idx (gen/fmap usize-lit (gen/frequency (cond-> [[1 (gen/elements [n (inc n)])]]
+                                                 (pos? n) (conj [6 (gen/choose 0 (dec n))]))))
+        env {:fns fns :locals []}]
+    (gen/let [ret (if (:aim-u64 p) (gen/return :u64) (gen/elements (:types p)))
+              x (leaf p env t false)
+              ;; with n 0 every index is past the end: half have no put and
+              ;; two in three read the seed, so release frees no elements
+              puts (gen/frequency [[(if (zero? n) 3 0) (gen/return [])]
+                                   [2 (gen/vector (gen/let [i idx v (leaf p env t false)] (list 'G/put 'g i v)) 0 2)]])
+              i2 idx
+              seed? (if (zero? n) (gen/frequency [[2 (gen/return true)] [1 (gen/return false)]]) (gen/return false))
+              a (leaf p env k false)
+              hm (gen/frequency [[1 (gen/return 0)] [1 (gen/elements [1 2 3 5])]])
+              hv (leaf p env u false)
+              free-at (gen/frequency [[6 (gen/return :end)] [2 (gen/return :never)] [1 (gen/return :early)]])
+              body (gx p (-> env (bind-local 'r1 t) (bind-local 'r2 k) (bind-local 'r3 u)) ret (:depth p) true)
+              fallback (gx p env ret 1 true)
+              ;; half xor in r1, r2 and r3 where of main's type, so what G and
+              ;; hbuf computed reaches the outcome
+              mix gen/boolean]
+      (let [rel (list 'G/release 'g)
+            ;; hbuf first: its free! of no elements is not cut short by a trap in G
+            inner (list 'let [(tagged 'r3 u) (list 'hbuf (usize-lit hm) hv)
+                              (tagged 'r1 t) (if seed? '(. g :seed) (list 'G/at 'g i2)) (tagged 'r2 k) (list 'G/score 'g a)]
+                        (let [rs (for [[r ty] [['r1 t] ['r2 k] ['r3 u]] :when (= ty ret)] r)
+                              body (if (and mix (seq rs)) (reduce #(list 'bit-xor %1 %2) body rs) body)]
+                          (if (= free-at :end) (list 'do rel body) body)))]
+        {:name 'main :params [] :ret ret
+         :form (list 'defn (with-meta 'main {:alloc true :tag (tag ret)}) []
+                     (list 'let [(with-meta 'o {:tag (list '? (list 'G (tag t) n (symbol (str kv))))}) (list 'G/make x)]
+                           (list 'if-some ['g0 'o]
+                                 (concat (list 'let-mut ['g 'g0]) puts (when (= free-at :early) [rel]) [inner])
+                                 fallback)))}))))
+
+(defn flag-node
+  "node n, which x/data->node made of d, with ^:alloc where d's metadata
+  says so: a macro's data carries type tags only."
+  [d n]
+  (let [n (cond (or (seq? d) (vector? d)) (update n :items #(mapv flag-node d %))
+                (map? d) (update n :items #(mapv flag-node (mapcat identity d) %))
+                :else n)]
+    (cond-> n (:alloc (meta d)) (assoc :flags ["alloc"]))))
+
+(defn data->text [d] (r/print-node (flag-node d (x/data->node d nil nil))))
+
+(defn programs
+  "Malm source text of one program, ending in main; with alloc? false,
+  never a generic or an alloc (malm verify encodes neither)."
+  [alloc?]
   (gen/bind gen-policy
             (fn [p]
-              (gen/let [fns (reduce (fn [g k] (gen/bind g (fn [fns] (gen/fmap #(conj fns %) (helper p fns k)))))
+              (gen/let [p (gen/return (cond-> p (not alloc?) (assoc :aim-gen false)))
+                        gh (if (:aim-gen p) (gen/tuple (gen-generic p) (gen-hbuf p)) (gen/return nil))
+                        fns (reduce (fn [g k] (gen/bind g (fn [fns] (gen/fmap #(conj fns %) (helper p fns k)))))
                                     (gen/return []) (range (:nfns p)))
                         ;; with :aim-m3, main returns what the last helper does
                         ;; (when an integer), so a call to it can stand anywhere
-                        main (gen-fn p fns 'main 0 (cond (:aim-u64 p) (gen/return :u64)
-                                                         (and (:aim-m3 p) (int-t? (:ret (peek fns)))) (gen/return (:ret (peek fns)))
-                                                         :else (gen/elements (:types p))))]
+                        main (if gh
+                               (gen-alloc-main p fns (first gh) (second gh))
+                               (gen-fn p fns 'main 0 (cond (:aim-u64 p) (gen/return :u64)
+                                                           (and (:aim-m3 p) (int-t? (:ret (peek fns)))) (gen/return (:ret (peek fns)))
+                                                           :else (gen/elements (:types p)))))]
                 (str/join "\n" (map data->text (concat [(list 'defenum 'E (:enum p))
                                                         (list 'defarray 'A (get-in p [:array :len]) (tag (get-in p [:array :elem])))]
+                                                       (map :form gh)
                                                        (map :form (conj fns main)))))))))
+
+(def gen-program (programs true))
+
+(def gen-encodable-program
+  "A program of forms malm verify encodes for Z3: no generic, buf or alloc."
+  (programs false))

@@ -22,8 +22,9 @@
 (defn observe
   "Reach claims at the arithmetic boundaries where Malm's meaning and Zig's
   lowering can part (T500), at the optional and slice steps where they
-  branch or trap (M3), and at a break out of an expression (T512): each
-  marks the precondition, never the bug."
+  branch or trap (M3), at a break out of an expression (T512), and at
+  allocation, a write to a buf, free! and a call of a generic's defn from
+  outside it (T518): each marks the precondition, never the bug."
   [f t a b]
   (case f
     ("as" "trunc")
@@ -36,6 +37,13 @@
     "sget" (props/reached! (if (< -1 a b) :slice-read :slice-index-trap))
     ;; a break that leaves an expression, not only a block, ran
     "break" (props/reached! :break-in-expression a)
+    ;; G/f from outside G: its parameters inferred from expected types
+    "call" (props/reached! :generic-call (str/includes? a "/"))
+    ;; the interpreter's alloc never gives nil: the native one must not either
+    "alloc" (props/reached! (if (pos? a) :alloc-nil-never :alloc-empty))
+    "buf-set" (props/reached! :buf-write)
+    ;; freeing no elements does nothing, as Zig's Allocator.free
+    "free!" (props/reached! (if (zero? a) :free-empty :free-full))
     (let [[lo hi] (c/int-range t)
           s? (c/signed? t)
           pair? (fn [x y] (or (and (= a x) (= b y)) (and (= a y) (= b x))))]
@@ -147,7 +155,8 @@
     :cast-from-min :cast-from-max :set :set-in-later-operand :set-in-loop
     :match-in-tail :subslice-of-slice :slice-param :or-else-fallback-runs :or-else-value
     :if-some-nil :if-some-bound :subslice-bounds-trap :slice-read :slice-index-trap
-    :break-in-expression :break-across-block})
+    :break-in-expression :break-across-block
+    :generic-call :buf-write :alloc-nil-never :free-empty})
 
 (defn corpus-ok?
   "The seed corpus (test/malm/corpus.clj), the bugs found so far, agrees

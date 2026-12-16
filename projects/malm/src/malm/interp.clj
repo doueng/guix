@@ -127,7 +127,10 @@
   nil) and (f \"if-some\" type v nil) with the optional's value v (nil when
   none), (f \"subslice\" nil [lo hi] n) and (f \"sget\" nil i n) for a slice of
   n elements, before the bounds are checked; (f \"break\" nil escape? nil) as a
-  break leaves, escape? when it leaves an expression too."
+  break leaves, escape? when it leaves an expression too; (f \"alloc\" nil n
+  nil) and (f \"free!\" nil n nil) for a buf of n elements, (f \"buf-set\" nil
+  i n) as a write at i to a buf of n elements passes its bounds check, and
+  (f \"call\" nil name nil) as a generic's defn is called."
   nil)
 
 (def ^:dynamic *observe-reach*
@@ -198,6 +201,7 @@
                        (conj ks (if (:idx step)
                                   (let [n (if (:buf step) (count (elems (get-through @cell ks))) (:len step))]
                                     (when (or (< i 0) (>= i n)) (trap :bounds))
+                                    (when (and *observe* (:buf step)) (*observe* "buf-set" nil i n))
                                     i)
                                   (:field step))))
                      [] (map vector (:path e) idxs))
@@ -364,9 +368,12 @@
     :cparam (let [v (get env (:z e))] (assert (some? v) (:z e)) v)
     :empty-buf {::buf (atom [])}
     ;; allocation never fails in the interpreter
-    :alloc {::buf (atom (vec (repeat (ev prog env (:n e)) ::uninit)))}
+    :alloc (let [n (ev prog env (:n e))]
+             (when *observe* (*observe* "alloc" nil n nil))
+             {::buf (atom (vec (repeat n ::uninit)))})
     ;; freeing no elements does nothing, as Zig's Allocator.free
     :free (let [b (ev prog env (:e e))]
+            (when *observe* (*observe* "free!" nil (count (elems b)) nil))
             (when (seq (elems b)) (reset! (::buf b) ::freed))
             nil)
     :subslice (let [s (elems (ev prog env (:s e)))
@@ -391,6 +398,7 @@
             (assoc a i v))
     :call (let [f (get (:by-z prog) (:fn e))
                 args (mapv #(ev prog env %) (:args e))]
+            (when (and *observe* (:owner e)) (*observe* "call" nil (:name e) nil))
             ;; a generic's defn sees the instance's value parameters
             (invoke-fn prog f args (into {} (for [[z a] (:cbind e)] [z (cparam-val env a)]))))
     :prim (let [f (:f e)]

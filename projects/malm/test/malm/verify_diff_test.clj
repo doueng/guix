@@ -252,7 +252,7 @@
 (def prop-verdicts
   (prop/for-all [fold gen/boolean
                  long? gen/boolean
-                 [kind text] (gen/frequency [[2 (gen/tuple (gen/return :diff) g/gen-program)]
+                 [kind text] (gen/frequency [[2 (gen/tuple (gen/return :diff) g/gen-encodable-program)]
                                              [2 (gen/tuple (gen/return :float) gen-float-program)]
                                              [3 (gen/tuple (gen/return :mut) gen-mut-program)]])]
     (binding [smt/*fold* fold *opts* (opts-for fold kind long?)]
