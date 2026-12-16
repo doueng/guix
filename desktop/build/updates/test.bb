@@ -1,124 +1,321 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs] '[clojure.string :as str] '[clojure.test :refer [deftest is run-tests]])
-(load-file (str (fs/path (fs/parent *file*) "../../bin/updates")))
-(alias 'u 'updates)
+(ns updates-test
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is run-tests testing]]))
 
-(def now (java.time.Instant/parse "2026-11-10T12:00:00Z"))
-(def a (apply str (repeat 40 "a")))
-(def b (apply str (repeat 40 "b")))
-(def c (apply str (repeat 40 "c")))
+(def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." ".."))))
+(classpath/add-classpath (str repo "/desktop/lib"))
 
-(deftest compare-links-run-from-current-to-latest
-  (is (= "https://github.com/o/r/compare/aaa...bbb" (u/compare-url "https://github.com/o/r.git" "aaa" "bbb")))
-  (is (= "https://git.sr.ht/~o/r/log/bbb" (u/compare-url "https://git.sr.ht/~o/r" "aaa" "bbb")))
-  (is (= "https://github.com/o/r/compare/aaa...bbb"
-         (u/changelog {:compare "https://github.com/o/r" :current "aaa" :latest "bbb"})))
-  (is (= "https://x/notes" (u/changelog {:changelog "https://x/notes" :current "1" :latest "2"}))))
+(require '[updates.apply :as ap]
+         '[updates.cache :as cache]
+         '[updates.check :as check]
+         '[updates.cli :as cli]
+         '[updates.pins :as pins]
+         '[updates.version :as ver])
 
-(deftest a-row-links-the-installed-commit-even-after-the-cache-was-written
-  (let [cache {:refreshed {"upstream" "2026-11-10T11:00:00Z"}
-               :latest {["upstream" "p"] {:latest b :compare "https://github.com/o/p.git" :current a}}}
-        [item] (u/with-latest cache [{:source "upstream" :name "p" :current c}])
-        [[_ _ current latest url]] (u/table-rows [item])]
-    (is (= [(subs c 0 12) (subs b 0 12)] [current latest]))
-    (is (= (str "https://github.com/o/p/compare/" c "..." b) url))
-    (is (not= (subs c 0 12) latest) "a shown row never compares a commit with itself")
-    (is (= {"upstream" "pins changed"} (u/stale-sources cache [item] now)))))
+(def now (java.time.Instant/parse "2026-12-16T12:00:00Z"))
+(def sha-a (apply str (repeat 40 "a")))
+(def sha-b (apply str (repeat 40 "b")))
+(def sha-c (apply str (repeat 40 "c")))
+(def fake-hash-0 (apply str (repeat 52 "0")))
+(def fake-hash-1 (apply str (repeat 52 "1")))
 
-(deftest an-up-to-date-row-shows-no-link
-  (let [[[_ _ _ latest url]] (u/table-rows (u/with-latest {:latest {["skills" "d"] {:latest a :compare "https://github.com/d/d" :current a}}}
-                                                          [{:source "skills" :name "d" :current a}]))]
-    (is (= ["=" ""] [latest url]))))
+;; --- updates.version ---
 
-(deftest the-cache-says-when-it-needs-a-refresh
-  (let [items [{:source "pi" :name "x" :current "1"} {:source "skills" :name "d" :current a}]
-        fresh {:refreshed {"pi" "2026-11-10T11:00:00Z" "skills" "2026-11-10T11:00:00Z"}
-               :latest {["pi" "x"] {:latest "2" :current "1"} ["skills" "d"] {:latest b :current a}}}]
-    (is (= {} (u/stale-sources fresh items now)))
-    (is (= {"pi" "cached 1d 2h ago"}
-           (u/stale-sources (assoc-in fresh [:refreshed "pi"] "2026-11-09T10:00:00Z") items now)))
-    (is (= {"pi" "failed last time"} (u/stale-sources (assoc-in fresh [:latest ["pi" "x"] :error] "boom") items now)))
-    (is (= {"skills" "new items"} (u/stale-sources (update fresh :latest dissoc ["skills" "d"]) items now)))
-    (is (= {"skills" "cached by an older updates"}
-           (u/stale-sources (update-in fresh [:latest ["skills" "d"]] dissoc :current) items now)))
-    (is (= {"skills" "never refreshed" "pi" "never refreshed"} (u/stale-sources {:latest {}} items now)))
-    (is (= {} (u/stale-sources {:latest {}} [{:source "pi" :name "?" :error "boom"}] now))
-        "a source whose inventory failed is not refreshed")
-    (is (= "2026-11-09T10:00:00Z" (u/cached-at {:refreshed-at "2026-11-09T10:00:00Z"} "pi")) "an old cache's stamp")))
+(deftest version-comparison-handles-prereleases-calver-and-large-numbers
+  (is (neg? (ver/version-compare "1.0.0-rc1" "1.0.0")) "prerelease sorts below final")
+  (is (neg? (ver/version-compare "1.0-alpha.1" "1.0-beta.1")))
+  (is (neg? (ver/version-compare "1.0-beta.1" "1.0-rc.1")))
+  (is (neg? (ver/version-compare "1.0.0-rc.1" "1.0.0-rc.2")))
+  (is (zero? (ver/version-compare "1.2" "1.2.0")))
+  (is (neg? (ver/version-compare "2.0.2" "2.0.10")))
+  (is (neg? (ver/version-compare "2026-12-01" "2026-12-16")))
+  (is (neg? (ver/version-compare "1.99999999999999999999" "1.100000000000000000000")))
+  (is (not (ver/newer? "1.0.0-rc1" "1.0.0")))
+  (is (ver/newer? "1.0.0" "1.0.0-rc1"))
+  (is (not (ver/newer? "1.4.0" "1.5.0")) "never downgrades")
+  (is (ver/newer? sha-b sha-a)))
 
-(deftest ages-read-at-a-glance
-  (is (= "7m" (u/age "2026-11-10T11:53:00Z" now)))
-  (is (= "1h 28m" (u/age "2026-11-10T10:32:00Z" now)))
-  (is (= "2d 0h" (u/age "2026-11-08T12:00:00Z" now))))
+(deftest tag-parsing-anchors-prefixes-and-handles-monorepo-tags
+  (is (= "1.4.4" (ver/tag->version "bun-v1.4.4" "bun-v")))
+  (is (nil? (ver/tag->version "rust-v1.2.3" "v")) "anchored to start, not middle")
+  (is (nil? (ver/tag->version "evaluator/v0.8.0" "v")))
+  (is (= "0.34.0" (ver/tag->version "v0.34.0" "v")))
+  (is (= "3.14" (ver/tag->version "3.14" "")))
+  (is (= "1.4.4" (ver/tag->version "bun-v1.4.4")))
+  (is (= "0.13.1" (ver/tag->version "samply-v0.13.1")))
+  (is (= "2026-12-01" (ver/tag->version "release-2026-12-01")))
+  (is (= "1.2.3-rc1" (ver/tag->version "v1.2.3-rc1")))
+  (is (= "1.2.3" (ver/tag->version "v1_2_3"))))
 
-(deftest a-hand-updated-package-reads-its-own-version
-  (is (= "1.4.0" (u/hand-version "(define-public zig\n (package (version \"0.17.0\")))\n(define-public ghostty\n  (package\n    (name \"ghostty\")\n    (version \"1.4.0\")))" "ghostty")))
-  (is (re-matches #"\d+(\.\d+)+" (:current (first (u/hand-items)))) "ghostty.scm as checked in"))
+;; --- updates.pins ---
 
-(deftest a-file-with-several-release-downloads-is-not-bumped-blind
-  (let [file (str (fs/create-temp-file {:suffix ".scm"}))]
-    (spit file (str "(define tool-evaluator-version \"v0.8.0\")\n"
-                    "(uri \"https://github.com/o/tool/releases/download/evaluator%2F\" v)\n"
-                    "(define-public dep (package (uri \"https://github.com/o/dep/releases/download/v\")))\n"
-                    "(define-public tool (package (version \"0.34.0\") (uri \"https://github.com/o/tool/releases/download/v\")))\n"))
-    (is (nil? (u/github-item file)))
-    (fs/delete file))
-  (is (not-any? (comp #{"quint" "zig-perf"} :name) (u/github-items)) "quint.scm and zig-perf.scm as checked in")
-  (is (= "0.34.0" (:current (first (filter #(= "quint" (:name %)) (u/hand-items)))))
-      "quint still reports new releases, for a bump by hand"))
+(deftest pins-lock-round-trips-cleanly
+  (let [raw (slurp (str repo "/pins.lock"))
+        parsed (pins/parse-pins raw)
+        rendered (pins/render-pins parsed)
+        reparsed (pins/parse-pins rendered)]
+    (is (= parsed reparsed))
+    (is (>= (count (:packages parsed)) 25))
+    (is (some #(= "rex" (:name %)) (:packages parsed)))
+    (is (some #(= "antigravity-cli" (:name %)) (:packages parsed)))
+    (is (some #(= "ntn" (:name %)) (:packages parsed)))
+    (is (some #(= "ghostty" (:name %)) (:packages parsed)))
+    (is (= "btop" (:var (first (filter #(= "btop" (:name %)) (:overrides parsed)))))
+        "override var never eats closing parens")))
 
-(deftest a-vendor-pin-reads-its-channel-version-commit-and-hash
-  (let [{:keys [channel current commit hash]} (:rex (into {} (map (juxt (comp keyword :name) identity)) (u/vendor-items)))]
-    (is (= "stable" channel) "rex.scm follows the channel install.sh installs")
-    (is (re-matches #"\d+\.\d+\.\d+.*" current))
-    (is (re-matches #"[0-9a-f]{40}" commit))
-    (is (re-matches #"[0-9a-z]{52}" hash))))
+(deftest pins-mutations-are-pure-and-deterministic
+  (let [p0 (pins/parse-pins (slurp (str repo "/pins.lock")))
+        p1 (pins/update-package p0 "fd" #(assoc % :version "99.0.0" :hash fake-hash-1))
+        p2 (pins/remove-overrides p1 ["btop"])
+        p3 (pins/add-override p2 {:name "ripgrep" :version "15.0.0" :hash fake-hash-1
+                                  :repo "BurntSushi/ripgrep" :module "(gnu packages rust-apps)" :var "ripgrep"})]
+    (is (= "99.0.0" (:version (first (filter #(= "fd" (:name %)) (:packages p1))))))
+    (is (not-any? #(= "btop" (:name %)) (:overrides p2)))
+    (is (some #(= "ripgrep" (:name %)) (:overrides p3)))
+    (is (thrown? Exception (pins/add-override p3 {:name "ripgrep"})))))
 
-(deftest a-vendor-bump-checks-the-published-sha256-before-it-pins
-  (let [dir (fs/create-temp-dir)
-        file (str (fs/path dir "rex.scm"))
-        text (str "(define rex-version \"1.0.0\")\n(define rex-commit \"" a "\")\n#:hash \"" (apply str (repeat 52 "0")) "\"\n")
-        item (merge (u/vendor-pin text "rex") {:name "rex" :file file})
-        bytes "the artifact"
-        bump! (fn [sha256]
-                (with-redefs [u/in-repo identity
-                              u/vendor-release (fn [_] {:latest "1.0.1" :latest-commit b :url "u" :sha256 sha256})
-                              u/download! (fn [_ path] (spit path bytes))
-                              u/guix-hash (fn [_] (apply str (repeat 52 "1")))]
-                  (u/vendor-bump! item)))]
-    (spit file text)
-    (is (thrown-with-msg? Exception #"does not match" (bump! (apply str (repeat 64 "0")))))
-    (is (= text (slurp file)) "a mismatched download pins nothing")
-    (let [tmp (str (fs/path dir "x"))] (spit tmp bytes) (bump! (u/sha256-hex tmp)))
-    (is (= (str "(define rex-version \"1.0.1\")\n(define rex-commit \"" b "\")\n#:hash \"" (apply str (repeat 52 "1")) "\"\n")
-           (slurp file)))
-    (fs/delete-tree dir)))
+(deftest channels-sexp-parser-and-scoped-bumper
+  (let [text (str ";; header comment\n"
+                  "(list\n"
+                  " (channel\n"
+                  "  (commit \"" sha-a "\")\n"
+                  "  (branch \"main\")\n"
+                  "  (url \"https://example.org/a\")\n"
+                  "  (name 'alpha))\n"
+                  " (channel\n"
+                  "  (name 'beta)\n"
+                  "  (url \"https://example.org/b\")\n"
+                  "  (branch \"master\")\n"
+                  "  (introduction (make-channel-introduction \"x\" (openpgp-fingerprint \"Y\")))\n"
+                  "  (commit \"" sha-a "\")))\n")
+        parsed (vec (pins/parse-channels text))
+        bumped (pins/bump-channels text [{:name "beta" :latest sha-b}])]
+    (is (= ["alpha" "beta"] (mapv :name parsed)))
+    (is (= sha-a (:commit (first (pins/parse-channels bumped)))) "alpha untouched despite identical SHA")
+    (is (= sha-b (:commit (second (pins/parse-channels bumped)))) "beta bumped cleanly")
+    (is (str/includes? bumped ";; header comment"))))
 
-(deftest a-release-that-does-not-build-is-left-as-it-was-and-the-rest-go-on
-  (let [file (str (fs/create-temp-file {:suffix ".scm"}))
-        built (atom [])]
-    (spit file "before")
-    (with-redefs [u/latest-file file
-                  u/latest-build! (fn [name]
-                                    (swap! built conj name)
-                                    (when (= name "bad") (throw (ex-info "bad does not build" {}))))]
-      (let [e (try (u/each-latest! (fn [{:keys [name]}] (spit file (str (slurp file) " " name)))
-                                   [{:name "good"} {:name "bad"} {:name "also"}])
-                   nil
-                   (catch Exception e e))]
-        (is (= ["good" "bad" "also"] @built))
-        (is (= "before good also" (slurp file)) "bad's edit is undone, the others stay")
-        (is (str/includes? (ex-message e) "bad") "the failure names the package")
-        (is (:partial (ex-data e)) "the prebuild still runs for the others")))
-    (fs/delete file)))
+;; --- updates.cache ---
+
+(deftest cache-tracks-per-item-staleness-and-prunes-dead-sources
+  (let [items [{:source "package" :name "fd" :current "10.5.2"}
+               {:source "package" :name "fzf" :current "0.75.0"}
+               {:source "pi" :name "x" :current "1.0"}]
+        fresh {:schema cache/schema-version
+               :refreshed {"package" "2026-12-16T11:00:00Z" "pi" "2026-12-16T11:00:00Z" "nixpkgs" "2026-12-01T00:00:00Z"}
+               :latest {["package" "fd"] {:latest "10.5.2" :current "10.5.2" :refreshed-at "2026-12-16T11:00:00Z"}
+                        ["package" "fzf"] {:latest "0.75.0" :current "0.75.0" :refreshed-at "2026-12-16T11:00:00Z"}
+                        ["pi" "x"] {:latest "1.1" :current "1.0" :refreshed-at "2026-12-16T11:00:00Z"}
+                        ["nixpkgs" "old"] {:latest "1" :current "1"}
+                        ["package" "removed-pkg"] {:latest "1" :current "1"}}}
+        part-pin-changed (cache/partition-stale fresh
+                                                (assoc-in items [0 :current] "10.6.0")
+                                                now)
+        merged (cache/merge-results fresh
+                                    [{:source "package" :name "fd" :current "10.6.0" :latest "10.6.0"}]
+                                    "2026-12-16T12:00:00Z"
+                                    {:prune-sources {"package" #{"fd" "fzf"}}
+                                     :valid-sources cli/valid-sources})
+        applied (cache/record-applied fresh [{:source "pi" :name "x" :latest "1.1"}] "2026-12-16T12:00:00Z")]
+    (is (empty? (:stale (cache/partition-stale fresh items now))))
+    (is (= ["fd"] (mapv :name (:stale part-pin-changed))) "only the changed pin refreshes, not all packages")
+    (is (not (contains? (:latest merged) ["nixpkgs" "old"])) "dead source pruned")
+    (is (not (contains? (:latest merged) ["package" "removed-pkg"])) "removed item pruned")
+    (is (not (contains? (:refreshed merged) "nixpkgs")))
+    (is (= "1.1" (get-in applied [:latest ["pi" "x"] :current])))))
 
 (deftest corrupt-cache-falls-back-cleanly
   (let [f (str (fs/create-temp-file {:prefix "updates-bad-cache-" :suffix ".edn"}))]
     (try
       (spit f "{:latest {")
-      (with-redefs [u/cache-file f]
-        (is (= {:latest {}} (u/read-cache))))
+      (is (= (cache/empty-cache) (cache/read-cache f)))
+      (spit f "{:schema 1 :latest {[\"old\" \"x\"] {:latest \"1\"}}}")
+      (is (= (cache/empty-cache) (cache/read-cache f)) "old schema resets cleanly")
       (finally (fs/delete-if-exists f)))))
+
+;; --- updates.check ---
+
+(deftest github-picker-handles-monorepos-prereleases-tags-and-no-downgrade
+  (let [monorepo {:latestRelease {:tagName "evaluator/v0.9.0" :url "https://gh/eval" :isDraft false :isPrerelease false}
+                  :releases {:nodes [{:tagName "evaluator/v0.9.0" :url "https://gh/eval" :isDraft false :isPrerelease false}
+                                     {:tagName "v0.35.0-rc1" :url "https://gh/rc" :isDraft false :isPrerelease true}
+                                     {:tagName "v0.35.0" :url "https://gh/0.35" :isDraft false :isPrerelease false}
+                                     {:tagName "v0.34.0" :url "https://gh/0.34" :isDraft false :isPrerelease false}]}}
+        backport {:latestRelease {:tagName "v1.4.9" :url "https://gh/1.4.9" :isDraft false :isPrerelease false}
+                  :releases {:nodes [{:tagName "v1.4.9" :url "https://gh/1.4.9" :isDraft false :isPrerelease false}]}}
+        tags-only {:latestRelease nil
+                   :releases {:nodes []}
+                   :refs {:nodes [{:name "v2.0.0-rc1"} {:name "v1.9.0"} {:name "v1.10.0"}]}}]
+    (is (= {:latest "0.35.0" :changelog "https://gh/0.35"}
+           (check/pick-github-release monorepo {:repo "quint-co/quint" :prefix "v" :current "0.34.0"})))
+    (is (= {:latest "2.0.0" :changelog "https://gh/1.4.9"}
+           (check/pick-github-release backport {:repo "o/r" :prefix "v" :current "2.0.0"}))
+        "backport marked latest does not downgrade 2.0.0 to 1.4.9")
+    (is (= {:latest "1.10.0" :changelog "https://github.com/o/t/releases/tag/v1.10.0"}
+           (check/pick-github-release tags-only {:repo "o/t" :prefix "v" :current "1.8.0"}))
+        "tags fallback skips prerelease and picks semver max")))
+
+(deftest graphql-partial-errors-isolate-broken-repo
+  (let [[a->r q] (check/build-graphql-query ["good/repo" "gone/repo"])
+        parsed (check/parse-graphql-response
+                a->r
+                {:data {:r0 {:latestRelease {:tagName "v2.0.0" :url "https://gh/2" :isDraft false :isPrerelease false}}
+                        :r1 nil}
+                 :errors [{:path ["r1"] :message "Could not resolve to a Repository"}]})]
+    (is (str/includes? q "repository(owner: \"good\", name: \"repo\")"))
+    (is (contains? (:repos parsed) "good/repo"))
+    (is (= "Could not resolve to a Repository" (get-in parsed [:errors "gone/repo"])))))
+
+(deftest github-repo-url-parser-keeps-dots-in-repo-names
+  (is (= "owner/foo.nvim" (check/github-repo-from-url "git+https://github.com/owner/foo.nvim.git")))
+  (is (= "owner/bar.js" (check/github-repo-from-url "https://github.com/owner/bar.js")))
+  (is (= "owner/baz" (check/github-repo-from-url "git@github.com:owner/baz.git"))))
+
+(deftest json-manifest-parsers-cover-rex-and-antigravity
+  (let [rex (check/parse-json-manifest
+             {:format "rex" :url "https://rex/stable" :artifact "rex-linux-arm64.tar.gz" :changelog "https://rex/cl"}
+             {:version "1.0.2" :commit sha-b
+              :artifacts [{:filename "rex-linux-arm64.tar.gz" :downloadUrl "https://rex/dl" :sha256 "abc"}]})
+        agy-sha (apply str (repeat 128 "f"))
+        agy (check/parse-json-manifest
+             {:format "antigravity" :url "https://agy/manifest"}
+             {:version "1.6.0"
+              :url "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.0-99999/linux-arm/cli_linux_arm64.tar.gz"
+              :sha512 agy-sha})]
+    (is (= {:latest "1.0.2" :latest-commit sha-b :download-url "https://rex/dl"
+            :verify-algo :sha256 :verify-digest "abc" :changelog "https://rex/cl"}
+           rex))
+    (is (= {:latest "1.6.0" :latest-build "99999" :verify-algo :sha512 :verify-digest agy-sha}
+           (select-keys agy [:latest :latest-build :verify-algo :verify-digest])))))
+
+;; --- updates.apply ---
+
+(deftest hash-url-verifies-sha256-and-sha512
+  (let [tmp (fs/create-temp-file)
+        payload "verified artifact bytes"]
+    (try
+      (spit (str tmp) payload)
+      (let [s256 (ap/digest-hex :sha256 tmp)
+            s512 (ap/digest-hex :sha512 tmp)]
+        (with-redefs [ap/download-file! (fn [_ path] (spit path payload))
+                      ap/guix-hash (fn [_ _] fake-hash-1)]
+          (is (= fake-hash-1 (ap/hash-url! {:guix "guix"}
+                                           {:name "x" :download-url "u" :verify-algo :sha256 :verify-digest s256})))
+          (is (= fake-hash-1 (ap/hash-url! {:guix "guix"}
+                                           {:name "x" :download-url "u" :verify-algo :sha512 :verify-digest s512})))
+          (is (thrown-with-msg? Exception #"failed sha256 verification"
+                                (ap/hash-url! {:guix "guix"}
+                                              {:name "x" :download-url "u" :verify-algo :sha256
+                                               :verify-digest (apply str (repeat 64 "0"))})))))
+      (finally (fs/delete-if-exists tmp)))))
+
+(deftest apply-each-preserves-partial-updates-and-rolls-back-failed-package
+  (let [dir (fs/create-temp-dir {:prefix "updates-apply-test-"})
+        pf (str (fs/path dir "pins.lock"))
+        initial (pins/render-pins
+                 {:packages [{:kind :package :name "good" :version "1.0.0" :hash fake-hash-0
+                              :apply :pin :hash-mode :url :rebuild ["home"]
+                              :check {:type :github-release :repo "o/good" :prefix "v"}}
+                             {:kind :package :name "bad" :version "1.0.0" :hash fake-hash-0
+                              :apply :pin :hash-mode :url :rebuild ["home"]
+                              :check {:type :github-release :repo "o/bad" :prefix "v"}}]
+                  :overrides [] :vendored []})]
+    (try
+      (spit pf initial)
+      (with-redefs [ap/package-source-uri (fn [_ item] (str "https://example/" (:name item)))
+                    check/sh (fn [& _] fake-hash-1)
+                    ap/build-expr! (fn [_ name _]
+                                     (when (= name "bad")
+                                       (throw (ex-info "bad failed build" {}))))]
+        (let [ctx {:pins-file pf :guix "guix" :repo (str dir) :no-build? false}
+              res (ap/apply-each! (partial ap/apply-package! ctx)
+                                  [{:name "good" :latest "1.1.0" :apply :pin :hash-mode :url}
+                                   {:name "bad" :latest "1.1.0" :apply :pin :hash-mode :url}]
+                                  nil)
+              final-pins (pins/read-pins pf)]
+          (is (= ["good"] (mapv :name (:updated res))))
+          (is (= ["bad"] (mapv #(get-in % [:item :name]) (:failed res))))
+          (is (= "1.1.0" (:version (first (filter #(= "good" (:name %)) (:packages final-pins))))))
+          (is (= "1.0.0" (:version (first (filter #(= "bad" (:name %)) (:packages final-pins)))))
+              "failed package rolled back while successful sibling stayed")))
+      (finally (fs/delete-tree dir)))))
+
+(deftest vendored-merge-refuses-to-advance-commit-on-conflict
+  (let [dir (fs/create-temp-dir {:prefix "updates-vendored-test-"})
+        upstream-git (str (fs/path dir "upstream.git"))
+        local-repo (str (fs/path dir "repo"))
+        pf (str (fs/path local-repo "pins.lock"))
+        local-sub (str (fs/path local-repo "desktop/sub"))
+        git (fn [& args] (str/trim (:out (apply p/shell {:dir upstream-git :out :string :err :string} "git" args))))]
+    (try
+      (fs/create-dirs upstream-git)
+      (fs/create-dirs local-sub)
+      (git "init" "-q")
+      (git "config" "user.email" "test@example.com")
+      (git "config" "user.name" "Test")
+      (spit (str upstream-git "/a.txt") "line1\nline2\n")
+      (git "add" "a.txt")
+      (git "commit" "-q" "-m" "base")
+      (let [c1 (git "rev-parse" "HEAD")]
+        (spit (str upstream-git "/a.txt") "line1\nupstream-change\n")
+        (git "add" "a.txt")
+        (git "commit" "-q" "-m" "upstream")
+        (let [c2 (git "rev-parse" "HEAD")]
+          ;; Local conflicting edit
+          (spit (str local-sub "/a.txt") "line1\nlocal-change\n")
+          (pins/write-pins! pf {:packages [] :overrides []
+                                :vendored [{:kind :vendored :dir "sub" :name "sub"
+                                            :repo "o/r" :commit c1 :apply :merge}]})
+          (with-redefs [check/checkout! (fn [_ _] upstream-git)]
+            (let [res (ap/apply-vendored! {:home (str dir) :repo local-repo :pins-file pf}
+                                          {:name "sub" :dir "sub" :repo "o/r"
+                                           :current c1 :latest c2 :apply :merge})]
+              (is (= :conflict (:status res)))
+              (is (= ["desktop/sub/a.txt"] (:conflicts res)))
+              (is (= c1 (:commit (first (:vendored (pins/read-pins pf)))))
+                  "commit MUST NOT advance when conflicts exist"))
+            ;; Clean merge advances commit
+            (spit (str local-sub "/a.txt") "line1\nline2\n")
+            (let [res2 (ap/apply-vendored! {:home (str dir) :repo local-repo :pins-file pf}
+                                           {:name "sub" :dir "sub" :repo "o/r"
+                                            :current c1 :latest c2 :apply :merge})]
+              (is (= :updated (:status res2)))
+              (is (= c2 (:commit (first (:vendored (pins/read-pins pf))))))
+              (is (= "line1\nupstream-change\n" (slurp (str local-sub "/a.txt"))))))))
+      (finally (fs/delete-tree dir)))))
+
+;; --- updates.cli ---
+
+(deftest cli-validates-selectors-aliases-and-plan-filtering
+  (is (thrown-with-msg? Exception #"unknown source" (cli/parse-args ["status" "githbu"])))
+  (is (thrown-with-msg? Exception #"cannot combine" (cli/parse-args ["--refresh" "--cached"])))
+  (is (:help (cli/parse-args ["--help"])))
+  (let [parsed (cli/parse-args ["apply" "github/fd" "latest/btop" "upstream/retro" "guix"])]
+    (is (= [["package" "fd"] ["override" "btop"] ["vendored" "retro"] ["channel" nil]]
+           (mapv (juxt :source :name) (:selectors parsed)))))
+  (let [items [{:source "package" :name "fd" :current "1" :latest "2" :apply :pin}
+               {:source "package" :name "ghostty" :current "1" :latest "2" :apply :manual}
+               {:source "release" :name "ripgrep" :current "1" :latest "2"}
+               {:source "package" :name "broken" :current "1" :latest "2" :error "timeout"}]]
+    (is (= ["fd"] (mapv :name (cli/plan-apply items [])))
+        "bare apply skips manual, opt-in release, and errored items")
+    (is (= ["ghostty" "ripgrep"]
+           (mapv :name (cli/plan-apply items [(cli/normalize-selector "package/ghostty")
+                                              (cli/normalize-selector "release/ripgrep")])))
+        "explicit selectors include manual and opt-in items"))
+  (let [ctx (cli/make-context repo)
+        {:keys [items]} (cli/inventory ctx [(cli/normalize-selector "package/rex")
+                                            (cli/normalize-selector "package/beatdropd")]
+                                       (cache/empty-cache))
+        by-name (into {} (map (juxt :name identity) items))]
+    (is (re-matches #"\d+\.\d+.*" (:current (by-name "rex")))
+        "json-manifest package with commit still uses version as :current")
+    (is (ver/sha? (:current (by-name "beatdropd")))
+        "git-head package uses commit SHA as :current")))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

@@ -1,7 +1,7 @@
 {:rules
  [
   {:name "lint"
-   :paths ["Makefile" "AGENTS.md" "channels.scm" "desktop/build/checks/**"
+   :paths ["Makefile" "AGENTS.md" "channels.scm" "pins.lock" "desktop/build/checks/**"
            "**/*.scm" "**/*.json" "**/*.edn" "**/*.bb" "desktop/bin/*"
            "**/*.clj" "**/*.cljs"]
    :checks ["make lint"]}
@@ -10,7 +10,7 @@
            "desktop/build/checks/checks.edn" "desktop/build/checks/scheme.scm" "Makefile"]
    :checks ["snabb desktop/build/checks/affected-test.bb"]}
   {:name "guix system"
-   :paths ["modules/**" "desktop/system.scm" "desktop/system-facts.scm" "channels.scm" "checkouts.lock"]
+   :paths ["modules/**" "desktop/system.scm" "desktop/system-facts.scm" "channels.scm" "checkouts.lock" "pins.lock"]
    :slow ["make build"]}
   {:name "bootstrap"
    :paths ["desktop/bootstrap.scm" "channels.scm" "checkouts.lock"]
@@ -47,7 +47,7 @@
   {:name "guix home"
    :paths ["modules/engstrand/features/**" "modules/engstrand/packages/**"
            "modules/engstrand/asahi/{home-sound,beatdrop,sound,video}.scm"
-           "modules/engstrand/config.scm" "desktop/home.scm" "channels.scm" "checkouts.lock"]
+           "modules/engstrand/config.scm" "desktop/home.scm" "channels.scm" "checkouts.lock" "pins.lock"]
    :slow ["make build NAME=home"]}
   {:name "chrome fonts"
    :paths ["desktop/build/home/chrome-fonts.conf" "desktop/build/home/chrome-fonts-test.bb"]
@@ -163,7 +163,8 @@
    :slow ["guix build -L modules -e '(@ (engstrand packages colab-cli) colab-cli)'"
           "$(guix build -L modules -e '(@ (engstrand packages colab-cli) colab-cli)')/bin/colab version"]}
   {:name "updates"
-   :paths ["desktop/bin/updates" "desktop/build/updates/**"]
+   :paths ["pins.lock" "modules/engstrand/packages/pins.scm" "modules/engstrand/packages/latest.scm"
+           "desktop/bin/updates" "desktop/lib/updates/**" "desktop/build/updates/**"]
    :checks ["snabb desktop/build/updates/test.bb"]}
   {:name "jobhunt"
    :paths ["desktop/bin/jobhunt" "desktop/lib/jobhunt/**" "desktop/build/jobhunt/**"

@@ -1,55 +1,26 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs]
-         '[babashka.process :as p]
-         '[cheshire.core :as json]
-         '[clojure.string :as str])
+(ns antigravity-update
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]))
 
-(def manifest-url
-  "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json")
-(def url-re
-  #"^https://storage\.googleapis\.com/antigravity-public/antigravity-cli/([0-9.]+)-([0-9]+)/linux-arm/cli_linux_arm64\.tar\.gz$")
-(def repo (-> *file* fs/absolutize fs/parent fs/parent fs/parent fs/parent str))
-(def package-file (str repo "/modules/engstrand/packages/antigravity-cli.scm"))
+(def repo (-> *file* fs/real-path fs/parent fs/parent fs/parent fs/parent str))
+(classpath/add-classpath (str repo "/desktop/lib"))
+(require '[updates.apply :as ap]
+         '[updates.check :as check]
+         '[updates.cli :as cli]
+         '[updates.pins :as pins])
 
-(defn curl [& args]
-  (:out (apply p/shell {:out :string} "curl" "-fsSL" "--proto" "=https" "-m" "600" args)))
-
-(defn latest []
-  (let [{:keys [version url sha512]} (json/parse-string (curl manifest-url) true)
-        [_ url-version build] (some->> url (re-find url-re))]
-    (when-not (and url-version (= version url-version) (re-matches #"[0-9a-f]{128}" (str sha512)))
-      (throw (ex-info "unexpected manifest" {:version version :url url})))
-    {:version version :build build :url url :sha512 sha512}))
-
-(defn current [text]
-  {:version (second (re-find #"%antigravity-cli-version \"([^\"]+)\"" text))
-   :build (second (re-find #"%antigravity-cli-build \"([^\"]+)\"" text))
-   :hash (second (re-find #"\(base32 \"([0-9a-z]+)\"\)" text))})
-
-(defn fetch-hash [{:keys [url sha512]}]
-  (let [dir (str (fs/create-temp-dir {:prefix "antigravity-cli-"}))
-        file (str dir "/cli_linux_arm64.tar.gz")]
-    (try
-      (curl "-o" file url)
-      (let [got (first (str/split (:out (p/shell {:out :string} "sha512sum" file)) #"\s"))]
-        (when (not= got sha512)
-          (throw (ex-info "sha512 mismatch" {:want sha512 :got got}))))
-      (str/trim (:out (p/shell {:out :string} "guix" "hash" file)))
-      (finally (fs/delete-tree dir)))))
-
-(let [text (slurp package-file)
-      now (current text)
-      new (latest)
-      check? (some #{"--check"} *command-line-args*)]
-  (println "antigravity-cli" (:version now) "->" (:version new))
+(let [check? (some #{"--check"} *command-line-args*)
+      ctx (cli/make-context repo {:no-build? true})
+      pkg (some #(when (= "antigravity-cli" (:name %)) %) (:packages (pins/read-pins (:pins-file ctx))))
+      checked (check/check-json-manifest (assoc pkg :source "package" :current (:version pkg)))]
+  (when (:error checked)
+    (binding [*out* *err*] (println "antigravity-cli check failed:" (:error checked)))
+    (System/exit 1))
+  (println "antigravity-cli" (:current checked) "->" (:latest checked))
   (cond
-    (= [(:version now) (:build now)] [(:version new) (:build new)]) (println "up to date")
+    (not (cli/outdated? checked)) (println "up to date")
     check? (System/exit 1)
     :else
-    (let [hash (fetch-hash new)]
-      (spit package-file
-            (-> text
-                (str/replace (str "\"" (:version now) "\"") (str "\"" (:version new) "\""))
-                (str/replace (str "\"" (:build now) "\"") (str "\"" (:build new) "\""))
-                (str/replace (:hash now) hash)))
-      (println "updated" package-file "; build with make build NAME=home"))))
+    (do (ap/apply-package! ctx checked)
+        (println "updated pins.lock; build with make build NAME=home"))))

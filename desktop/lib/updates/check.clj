@@ -1,0 +1,525 @@
+(ns updates.check
+  (:require [babashka.fs :as fs]
+            [babashka.http-client :as http]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.string :as str]
+            [updates.pins :as pins]
+            [updates.version :as ver])
+  (:import [java.net URLEncoder]
+           [java.security MessageDigest]
+           [java.util.concurrent Executors]))
+
+(def http-timeout-ms 15000)
+(def max-rest-concurrency 6)
+(def graphql-chunk-size 30)
+
+(defn last-line [text]
+  (last (remove str/blank? (str/split (str/trim (str text)) #"[\r\n]+"))))
+
+(defn sh [& args]
+  (let [[opts args] (if (map? (first args)) [(first args) (rest args)] [{} args])]
+    (str/trim (:out (apply p/shell (assoc opts :out :string) args)))))
+
+(defn http-json [url]
+  (let [resp (http/get url {:timeout http-timeout-ms})]
+    (json/parse-string (:body resp) true)))
+
+(defn compare-url [url from to]
+  (let [base (str/replace (str url) #"\.git$" "")]
+    (if (str/includes? base "git.sr.ht")
+      (str base "/log/" to)
+      (str base "/compare/" from "..." to))))
+
+(defn changelog-of [{:keys [compare current latest] :as item}]
+  (if (and compare current latest)
+    (compare-url compare current latest)
+    (:changelog item)))
+
+(defn map-bounded
+  "Apply f to coll with at most n concurrent threads, preserving order."
+  [n f coll]
+  (let [items (vec coll)]
+    (if (<= (count items) 1)
+      (mapv f items)
+      (let [pool (Executors/newFixedThreadPool (min n (count items)))]
+        (try
+          (let [futs (mapv #(.submit pool ^Callable (fn [] (f %))) items)]
+            (mapv #(.get %) futs))
+          (finally
+            (.shutdown pool)))))))
+
+;; --- Per-repo locked git checkout cache ---
+
+(def ^:private repo-locks (atom {}))
+(def ^:private fetched-repos (atom #{}))
+
+(defn- repo-lock [repo]
+  (or (get @repo-locks repo)
+      (let [o (Object.)]
+        (get (swap! repo-locks (fn [m] (if (contains? m repo) m (assoc m repo o)))) repo))))
+
+(defn reset-checkout-session! []
+  (reset! fetched-repos #{}))
+
+(defn checkout! [home repo]
+  (let [dir (str home "/.cache/checkouts/github.com/" repo)]
+    (locking (repo-lock repo)
+      (when-not (contains? @fetched-repos dir)
+        (if (fs/exists? dir)
+          (do (sh "git" "-C" dir "fetch" "-q" "origin")
+              (let [{:keys [exit]} (p/shell {:continue true :out :string :err :string}
+                                            "git" "-C" dir "symbolic-ref" "-q" "refs/remotes/origin/HEAD")]
+                (when-not (zero? exit)
+                  (p/shell {:continue true :out :string :err :string}
+                           "git" "-C" dir "remote" "set-head" "origin" "-a"))))
+          (do (fs/create-dirs (fs/parent dir))
+              (sh "git" "clone" "-q" "--filter=blob:none" (str "https://github.com/" repo) dir)))
+        (swap! fetched-repos conj dir)))
+    dir))
+
+;; --- GitHub release picking (pure, tested independently) ---
+
+(defn pick-github-release
+  "Choose the best release/tag from GitHub GraphQL repository data for item.
+  Never downgrades current; ignores draft/prerelease unless current is prerelease."
+  [repo-data {:keys [repo prefix current]}]
+  (let [allow-pre? (ver/prerelease? current)
+        parse (fn [tag]
+                (when-let [v (ver/tag->version tag prefix)]
+                  (when (or allow-pre? (not (ver/prerelease? v)))
+                    v)))
+        release-candidates
+        (->> (concat (when-let [lr (:latestRelease repo-data)] [lr])
+                     (get-in repo-data [:releases :nodes]))
+             (remove #(or (:isDraft %) (and (:isPrerelease %) (not allow-pre?))))
+             (keep (fn [{:keys [tagName url]}]
+                     (when-let [v (parse tagName)]
+                       {:version v :url url}))))
+        tag-candidates
+        (->> (get-in repo-data [:refs :nodes])
+             (keep (fn [{:keys [name]}]
+                     (when-let [v (parse name)]
+                       {:version v :url (str "https://github.com/" repo "/releases/tag/" name)}))))
+        best (or (last (sort-by :version ver/version-compare release-candidates))
+                 (last (sort-by :version ver/version-compare tag-candidates)))]
+    (if best
+      {:latest (if (ver/newer? (:version best) current) (:version best) current)
+       :changelog (:url best)}
+      {:latest nil :error (str "no matching release/tag for " repo
+                               (when (seq prefix) (str " (prefix " prefix ")")))})))
+
+(defn build-graphql-query [repos]
+  (let [aliases (map-indexed (fn [idx r] [(str "r" idx) r]) repos)
+        body (str/join "\n"
+                       (for [[a repo] aliases
+                             :let [[owner rname] (str/split repo #"/" 2)]]
+                         (str "  " a ": repository(owner: " (pr-str owner) ", name: " (pr-str rname) ") {\n"
+                              "    latestRelease { tagName url isDraft isPrerelease }\n"
+                              "    releases(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {\n"
+                              "      nodes { tagName url isDraft isPrerelease }\n"
+                              "    }\n"
+                              "    refs(refPrefix: \"refs/tags/\", first: 30, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) {\n"
+                              "      nodes { name }\n"
+                              "    }\n"
+                              "  }")))]
+    [(into {} aliases) (str "query {\n" body "\n}")]))
+
+(defn parse-graphql-response
+  "Return {:repos {repo data} :errors {repo msg}} from a GraphQL JSON map."
+  [alias->repo resp]
+  (let [data (:data resp)
+        errs (reduce (fn [m err]
+                       (if-let [a (first (:path err))]
+                         (if-let [r (get alias->repo a)]
+                           (assoc m r (:message err))
+                           m)
+                         m))
+                     {}
+                     (:errors resp))
+        repos (into {}
+                    (for [[a repo] alias->repo
+                          :let [v (get data (keyword a))]
+                          :when v]
+                      [repo v]))]
+    {:repos repos :errors errs}))
+
+(defn- rest-github-release [{:keys [repo prefix current] :as item}]
+  (try
+    (let [r (p/shell {:continue true :out :string :err :string}
+                     "gh" "api" (str "repos/" repo "/releases?per_page=10"))]
+      (if (zero? (:exit r))
+        (let [releases (json/parse-string (:out r) true)
+              data {:releases {:nodes (for [rel releases]
+                                        {:tagName (:tag_name rel)
+                                         :url (:html_url rel)
+                                         :isDraft (:draft rel)
+                                         :isPrerelease (:prerelease rel)})}}
+              picked (pick-github-release data item)]
+          (if (:latest picked)
+            (merge item picked)
+            (let [tr (p/shell {:continue true :out :string :err :string}
+                              "gh" "api" (str "repos/" repo "/tags?per_page=50"))]
+              (if (zero? (:exit tr))
+                (let [tags (json/parse-string (:out tr) true)]
+                  (merge item (pick-github-release {:refs {:nodes (map #(select-keys % [:name]) tags)}} item)))
+                (assoc item :error (last-line (:err tr)))))))
+        (assoc item :error (last-line (:err r)))))
+    (catch Exception e
+      (assoc item :error (last-line (ex-message e))))))
+
+(defn check-github-batch
+  "Batch-check GitHub release items using GraphQL, falling back to REST only if
+  GraphQL fails. Isolates errors per item."
+  [items]
+  (let [repos (vec (distinct (keep #(or (get-in % [:check :repo]) (:repo %)) items)))
+        fetched (reduce
+                 (fn [acc chunk]
+                   (let [[alias->repo q] (build-graphql-query chunk)
+                         res (p/shell {:continue true :out :string :err :string}
+                                      "gh" "api" "graphql" "-f" (str "query=" q))]
+                     (if (and (zero? (:exit res)) (seq (:out res)))
+                       (let [{:keys [repos errors]} (parse-graphql-response alias->repo (json/parse-string (:out res) true))]
+                         (-> acc
+                             (update :repos merge repos)
+                             (update :errors merge errors)))
+                       (update acc :fallback into chunk))))
+                 {:repos {} :errors {} :fallback #{}}
+                 (partition-all graphql-chunk-size repos))
+        fallback-items (filter #(contains? (:fallback fetched) (or (get-in % [:check :repo]) (:repo %))) items)
+        fallback-by-key (into {}
+                              (map (juxt (juxt :source :name) identity)
+                                   (map-bounded max-rest-concurrency rest-github-release fallback-items)))]
+    (mapv (fn [item]
+            (let [repo (or (get-in item [:check :repo]) (:repo item))
+                  prefix (if (contains? (:check item) :prefix)
+                           (get-in item [:check :prefix])
+                           (:prefix item))
+                  spec {:repo repo :prefix prefix :current (:current item)}]
+              (cond
+                (contains? (:fallback fetched) repo)
+                (get fallback-by-key [(:source item) (:name item)])
+
+                (contains? (:errors fetched) repo)
+                (assoc item :error (get-in fetched [:errors repo]))
+
+                (contains? (:repos fetched) repo)
+                (merge item (pick-github-release (get-in fetched [:repos repo]) spec))
+
+                :else
+                (assoc item :error (str "GitHub repository not found: " repo)))))
+          items)))
+
+;; --- Other Checkers ---
+
+(defn head-commit [url ref]
+  (let [out (sh "git" "ls-remote" url ref)]
+    (when (seq out)
+      (first (str/split out #"\s")))))
+
+(defn check-git-head [{:keys [check url branch] :as item}]
+  (try
+    (let [u (or (:url check) url)
+          b (or (:branch check) branch)
+          ref (if b (str "refs/heads/" b) "HEAD")
+          latest (head-commit u ref)]
+      (if latest
+        (assoc item :latest latest :compare u)
+        (assoc item :error (str "no ref " ref " at " u))))
+    (catch Exception e
+      (assoc item :error (last-line (ex-message e))))))
+
+(defn check-git-tree [home {:keys [repo path current] :as item}]
+  (try
+    (let [git-dir (checkout! home repo)
+          tree-oid #(sh "git" "-C" git-dir "rev-parse" (str % ":" (or path "")))
+          newest (sh "git" "-C" git-dir "log" "-1" "--format=%H" "origin/HEAD" "--" (or path "."))
+          latest (if (= (tree-oid current) (tree-oid newest)) current newest)]
+      (if path
+        (assoc item :latest latest :changelog (str "https://github.com/" repo "/commits/" latest "/" path))
+        (assoc item :latest latest :compare (str "https://github.com/" repo))))
+    (catch Exception e
+      (assoc item :error (last-line (ex-message e))))))
+
+(defn github-repo-from-url [url]
+  (when url
+    (second (re-find #"github\.com[/:]([^/]+/[^/#?]+?)(?:\.git)?(?:/|#|\?|$)" (str url)))))
+
+(defn check-npm [{:keys [check name current] :as item}]
+  (try
+    (let [pkg (or (:package check) name)
+          encoded (str/replace (URLEncoder/encode pkg "UTF-8") "%40" "@")
+          doc (http-json (str "https://registry.npmjs.org/" encoded))
+          version (get-in doc [:dist-tags :latest])
+          repo (github-repo-from-url (get-in doc [:repository :url]))]
+      (if version
+        (assoc item
+               :latest (if (ver/newer? version current) version current)
+               :changelog (if repo
+                            (str "https://github.com/" repo "/releases")
+                            (str "https://www.npmjs.com/package/" pkg)))
+        (assoc item :error (str "npm registry returned no latest tag for " pkg))))
+    (catch Exception e
+      (assoc item :error (last-line (ex-message e))))))
+
+(def ^:private antigravity-url-re
+  #"^https://storage\.googleapis\.com/antigravity-public/antigravity-cli/([0-9.]+)-([0-9]+)/linux-arm/cli_linux_arm64\.tar\.gz$")
+
+(defn parse-json-manifest [{:keys [format url artifact changelog]} body]
+  (case format
+    "rex"
+    (let [{:keys [version commit artifacts]} body
+          found (first (filter #(= artifact (:filename %)) artifacts))]
+      (when-not (and version found)
+        (throw (ex-info (str url " lists no " artifact) {})))
+      {:latest version
+       :latest-commit commit
+       :download-url (:downloadUrl found)
+       :verify-algo :sha256
+       :verify-digest (:sha256 found)
+       :changelog changelog})
+
+    "antigravity"
+    (let [{:keys [version sha512] dl-url :url} body
+          [_ url-ver build] (some->> dl-url (re-find antigravity-url-re))]
+      (when-not (and url-ver (= version url-ver) (re-matches #"[0-9a-f]{128}" (str sha512)))
+        (throw (ex-info (str "unexpected antigravity manifest at " url) {:version version :url dl-url})))
+      {:latest version
+       :latest-build build
+       :download-url dl-url
+       :verify-algo :sha512
+       :verify-digest sha512
+       :changelog "https://antigravity.google/"})
+
+    (throw (ex-info (str "unsupported json-manifest format: " format) {:format format}))))
+
+(defn check-json-manifest [{:keys [check current build commit] :as item}]
+  (try
+    (let [info (parse-json-manifest check (http-json (:url check)))
+          changed? (or (ver/newer? (:latest info) current)
+                       (and (:latest-build info) (= (:latest info) current) (not= (:latest-build info) build))
+                       (and (:latest-commit info) (= (:latest info) current) (not= (:latest-commit info) commit)))]
+      (merge item info {:latest (if changed? (:latest info) current)}))
+    (catch Exception e
+      (assoc item :error (last-line (ex-message e))))))
+
+(defn flatpak-installed []
+  (let [{:keys [exit out]} (p/shell {:continue true :out :string :err :string}
+                                    "flatpak" "list" "--app" "--columns=application,version")]
+    (if (zero? exit)
+      (vec (for [line (remove str/blank? (str/split-lines out))
+                 :let [[id version] (str/split line #"\t")]]
+             {:source "flatpak" :name id :current (or version "")}))
+      [])))
+
+(defn check-flatpak [items]
+  (try
+    (let [{:keys [exit out err]} (p/shell {:continue true :out :string :err :string}
+                                          "flatpak" "remote-ls" "--updates" "--app" "--columns=application,version")]
+      (if-not (zero? exit)
+        (mapv #(assoc % :error (last-line err)) items)
+        (let [updates (into {}
+                            (for [line (remove str/blank? (str/split-lines out))
+                                  :let [[id version] (str/split line #"\t")]]
+                              [id (if (str/blank? version) "update" version)]))]
+          (mapv (fn [{:keys [name current] :as item}]
+                  (if-let [latest (get updates name)]
+                    (assoc item :latest latest :changelog (str "https://flathub.org/apps/" name))
+                    (assoc item :latest current)))
+                items))))
+    (catch Exception e
+      (mapv #(assoc % :error (last-line (ex-message e))) items))))
+
+(defn folder-hash [dir]
+  (let [files (->> (file-seq (fs/file dir))
+                   (filter #(.isFile %))
+                   (map #(str (fs/relativize dir %)))
+                   (remove #(re-find #"(^|/)(\.git|node_modules)/" %))
+                   (sort-by (juxt str/lower-case identity)))
+        digest (MessageDigest/getInstance "SHA-256")]
+    (doseq [file files]
+      (.update digest (.getBytes file "UTF-8"))
+      (.update digest (fs/read-all-bytes (fs/path dir file))))
+    (apply str (map #(format "%02x" %) (.digest digest)))))
+
+(defn check-skill [home {:keys [repo path] :as item}]
+  (let [tmp (fs/create-temp-dir {:prefix "updates-skill-"})
+        tar-path (str tmp "/archive.tar")]
+    (try
+      (let [git-dir (checkout! home repo)
+            target (if (str/blank? path) "." path)]
+        (sh "git" "-C" git-dir "archive" "--format=tar" "-o" tar-path "origin/HEAD" target)
+        (sh "tar" "-xf" tar-path "-C" (str tmp))
+        (let [dir (if (str/blank? path) (str tmp) (str (fs/path tmp path)))]
+          (assoc item
+                 :latest (folder-hash dir)
+                 :changelog (str "https://github.com/" repo "/commits/HEAD"
+                                 (when (seq path) (str "/" path))))))
+      (catch Exception e
+        (assoc item :error (last-line (ex-message e))))
+      (finally (fs/delete-tree tmp)))))
+
+;; --- Guile introspection for Guix channels & upstream releases ---
+
+(def guix-versions-script
+  "(use-modules (gnu packages) (guix packages) (ice-9 match) (ice-9 rdelim))
+(call-with-input-file (cadr (command-line))
+  (lambda (port)
+    (let loop ()
+      (match (read-line port)
+        ((? eof-object?) #t)
+        (name
+         (match (find-packages-by-name name)
+           ((package . _)
+            (format #t \"~a\\t~a\\t~a~%\" name (package-version package)
+                    (or (package-home-page package) \"\")))
+           (() #t))
+         (loop))))))")
+
+(def guix-introspect-script
+  "(use-modules (gnu packages) (guix packages) (guix diagnostics) (guix git-download) (ice-9 match)
+             (ice-9 rdelim) (ice-9 regex) (srfi srfi-1) (srfi srfi-26))
+(define (github-repo package)
+  (let* ((source (package-source package))
+         (uris (if (origin? source)
+                   (match (origin-uri source)
+                     ((? string? uri) (list uri))
+                     ((? git-reference? ref) (list (git-reference-url ref)))
+                     ((? list? uris) (filter string? uris))
+                     (_ '()))
+                   '()))
+         (found (any (cut string-match \"github\\\\.com/([^/]+/[^/#?]+)\" <>)
+                     (append uris (list (or (package-home-page package) \"\"))))))
+    (and found
+         (let ((m (match:substring found 1)))
+           (if (string-suffix? \".git\" m) (string-drop-right m 4) m)))))
+(define (module-map-find package module)
+  (false-if-exception
+   (any (match-lambda ((name . var) (and (eq? (variable-ref var) package) name)))
+        (module-map cons (resolve-interface module)))))
+(call-with-input-file (cadr (command-line))
+  (lambda (port)
+    (let loop ()
+      (match (read-line port)
+        ((? eof-object?) #t)
+        (name
+         (match (find-packages-by-name name)
+           ((package . _)
+            (let* ((loc (package-location package))
+                   (file (and loc (location-file loc)))
+                   (custom? (and file (string-prefix? \"engstrand/\" file)))
+                   (repo (and (not custom?) (github-repo package)))
+                   (module (and file (string-suffix? \".scm\" file)
+                                (map string->symbol (string-split (string-drop-right file 4) #\\/))))
+                   (variable (or (and module (module-map-find package module)) '?)))
+              (format #t \"~a\\t~a\\t~a\\t~a\\t~s\\t~a~%\"
+                      name (package-version package) (if custom? \"1\" \"0\")
+                      (or repo \"\") (or module '()) variable)))
+           (() #t))
+         (loop))))))")
+
+(defn installed-guix-packages [guix home]
+  (let [profiles [(str home "/.guix-home/profile") "/run/current-system/profile"]]
+    (->> profiles
+         (filter fs/exists?)
+         (mapcat (fn [prof]
+                   (let [{:keys [exit out]} (p/shell {:continue true :out :string :err :string}
+                                                     guix "package" "-p" prof "-I")]
+                     (when (zero? exit)
+                       (for [line (remove str/blank? (str/split-lines out))
+                             :let [[n v] (map str/trim (str/split line #"\t"))]]
+                         {:name n :current v})))))
+         (group-by :name)
+         vals
+         (map first)
+         (sort-by :name)
+         vec)))
+
+(defn introspect-guix-packages
+  "Query Guile once for installed packages' version, custom-ness, GitHub repo, module, and var."
+  [guix repo names]
+  (if (empty? names)
+    {}
+    (let [dir (fs/create-temp-dir {:prefix "updates-introspect-"})
+          script (str (fs/path dir "introspect.scm"))
+          names-file (str (fs/path dir "names"))]
+      (try
+        (spit script guix-introspect-script)
+        (spit names-file (str/join "\n" names))
+        (let [out (sh {:dir repo :err :string} guix "repl" "-L" "modules" "--" script names-file)]
+          (into {}
+                (for [line (remove str/blank? (str/split-lines out))
+                      :let [[n v custom? gh mod var-name] (str/split line #"\t")]]
+                  [n {:version v
+                      :custom? (= custom? "1")
+                      :repo (when (seq gh) gh)
+                      :module (when (and (seq mod) (not= mod "()")) mod)
+                      :var var-name}])))
+        (finally (fs/delete-tree dir))))))
+
+(defn build-failure-summary [message]
+  (let [log (second (re-find #"View build log at '([^']+)'" (str message)))
+        lines (when log (try (str/split-lines (sh "zcat" log)) (catch Exception _ nil)))
+        module (last (keep #(second (re-find #"^In ((?!ice-9/|unknown file|guix/|gnu/packages\.scm|srfi/)\S+):$" (str/trim %)))
+                           lines))
+        exception (last (filter #(str/starts-with? % "(exception ") lines))]
+    (str/join "; " (remove nil? [(last-line message)
+                                 (some->> module (str "in "))
+                                 exception
+                                 (some->> log (str "build log: "))]))))
+
+(defn check-channels
+  "Check channel commits and (when any channel moved) evaluate package-level impact
+  and prunable overrides via guix time-machine in one coherent step."
+  [{:keys [guix repo home channels-file pins-data builder-flags warn!]} items]
+  (let [checked (mapv check-git-head items)
+        moved? (some #(and (:latest %) (not= (:current %) (:latest %))) checked)]
+    (if-not moved?
+      checked
+      (let [installed (installed-guix-packages guix home)
+            pin-names (into (set (map :name (:packages pins-data)))
+                            (map :name (:overrides pins-data)))
+            info (introspect-guix-packages guix repo (map :name installed))
+            upstream-pkgs (remove #(or (pin-names (:name %)) (get-in info [(:name %) :custom?])) installed)
+            override-names (map :name (:overrides pins-data))
+            all-names (distinct (concat (map :name upstream-pkgs) override-names))
+            dir (fs/create-temp-dir {:prefix "updates-channel-"})
+            script (str (fs/path dir "versions.scm"))
+            names-file (str (fs/path dir "names"))
+            bumped-file (str (fs/path dir "channels.scm"))
+            versions (fn [& cmd]
+                       (let [out (apply sh {:err :string} cmd)]
+                         (into {}
+                               (for [line (remove str/blank? (str/split-lines out))
+                                     :let [[n v hp] (str/split line #"\t")]]
+                                 [n {:version v :home-page hp}]))))]
+        (try
+          (spit script guix-versions-script)
+          (spit names-file (str/join "\n" all-names))
+          (spit bumped-file (pins/bump-channels (slurp channels-file) checked))
+          (when warn!
+            (warn! "channel: evaluating bumped channels for package impact (first run per bump takes minutes)..."))
+          (let [now-vers (versions guix "repl" "--" script names-file)
+                later-vers (try
+                             (apply versions guix "time-machine" "-C" bumped-file
+                                    (concat (builder-flags) ["--" "repl" "--" script names-file]))
+                             (catch Exception e
+                               {:__error (str "time-machine failed: " (build-failure-summary (ex-message e)))}))]
+            (if (:__error later-vers)
+              (mapv #(assoc % :error (:__error later-vers)) checked)
+              (let [impact (into (sorted-map)
+                                 (for [{:keys [name]} upstream-pkgs
+                                       :let [b (:version (now-vers name))
+                                             a (:version (later-vers name))]
+                                       :when (and b (not= b a))]
+                                   [name {:before b
+                                          :after (or a "removed")
+                                          :home-page (:home-page (later-vers name))}]))
+                    prunable (vec (for [{:keys [name version]} (:overrides pins-data)
+                                        :let [a (:version (later-vers name))]
+                                        :when (and a (not (ver/newer? version a)))]
+                                    {:name name :override version :guix a}))]
+                (mapv #(assoc % :impact impact :prunable prunable) checked))))
+          (catch Exception e
+            (mapv #(assoc % :error (last-line (ex-message e))) checked))
+          (finally (fs/delete-tree dir)))))))

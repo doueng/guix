@@ -35,8 +35,10 @@
     (str f ": " problem)))
 
 (defn checkout-recipes []
-  (let [lock (fs/path c/root "checkouts.lock")]
-    (into [(when (fs/exists? lock) (c/sha256 (fs/read-all-bytes lock)))]
+  (let [lock (fs/path c/root "checkouts.lock")
+        pins (fs/path c/root "pins.lock")]
+    (into [(when (fs/exists? lock) (c/sha256 (fs/read-all-bytes lock)))
+           (when (fs/exists? pins) (c/sha256 (fs/read-all-bytes pins)))]
           (->> (fs/glob (str c/root "/modules") "**.scm")
                (mapcat #(re-seq #"\(checkout-dir\s+\"([A-Z_]+)\"" (slurp (str %))))
                (keep (fn [[_ var]] (System/getenv var)))

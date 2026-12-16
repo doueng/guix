@@ -1,8 +1,0 @@
-{"pi/agent/extensions/pi-vent"
- {:repo "IgorWarzocha/pi-vent" :path "extensions" :commit "866555a83c975bfe2b1c37390517e963aaad935f" :manual true}
- "pi/agent/skills/librarian"
- {:repo "mitsuhiko/agent-stuff" :path "skills/librarian" :commit "0ad04e3302f30198bf31d4c8b4ba7b5d1d5f6714"}
- "pi/agent/skills/retro"
- {:repo "mattpocock/skills" :path "skills/engineering/retro" :commit "a7d038f6bf7f01b516408e95e2fb56e0b338fa6f"}
- "pi/agent/skills/skill-diet"
- {:repo "nicobailon/skill-diet" :commit "5f41df1220eb5759c413390206f1b9e6c63be754" :manual true}}

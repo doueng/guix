@@ -270,7 +270,7 @@
    "desktop/configs/keybindings/remap.edn" "desktop/configs/design/tokens.edn"
    "desktop/configs/segel/wallpaper.jpg"
    "desktop/build/{greeter,roder,root-helper,segel}/**"
-   "desktop/system.scm" "channels.scm" "checkouts.lock"])
+   "desktop/system.scm" "channels.scm" "checkouts.lock" "pins.lock"])
 
 (def home-config-globs
   ["modules/engstrand/features/**" "modules/engstrand/packages/**"
@@ -278,7 +278,7 @@
    "modules/engstrand/config.scm"
    "desktop/build/home/{chrome-fonts.conf,rex-skal.bash_profile}"
    "desktop/build/{beatdrop/pw,obs-sampler,brygga/csrc}/**"
-   "desktop/home.scm" "channels.scm" "checkouts.lock"])
+   "desktop/home.scm" "channels.scm" "checkouts.lock" "pins.lock"])
 
 (defn facts [ctx]
   (let [system-link (path ctx "var/guix/profiles/system")
