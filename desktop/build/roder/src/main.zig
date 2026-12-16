@@ -1,13 +1,3 @@
-//! roder: the M1's key remapper and synthetic input, one process.
-//!   roder run [-c remap.edn] [--fallback FILE] [--socket PATH] [--owner UID:GID]   the daemon (root)
-//!   roder sim [-c remap.edn] [--trace] [--time] [FILE]   kanata-sim's format, for the tests
-//!   roder check [-c remap.edn]          compile the config and report
-//!   roder key 29:1 46:1 46:0 29:0       synthetic keys, through the remaps
-//!   roder raw 29:1 ...                  synthetic keys, past the remaps
-//!   roder chord ctrl+shift+t | type TEXT | focus CLASS | app NAME | state
-//!   roder move DX DY | click left|right|middle | wheel N | backlight [N|+N|-N]
-//!   roder grab | ungrab | reload | attach BENCH-DEVICE
-//!   roder bench [N]                     added latency of the live remapper (root)
 const std = @import("std");
 const config = @import("config.zig");
 const edn = @import("edn.zig");
@@ -20,7 +10,6 @@ const sys = @import("sys.zig");
 
 pub const default_config = "/etc/roder/remap.edn";
 
-/// The parsed file and compiled tables are static: one of each per process.
 var doc: edn.Doc = .{ .src = "" };
 var cfg: config.Config = .{};
 var eng: engine.Engine = undefined;
@@ -78,8 +67,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         try load(path);
         std.debug.print("{s}: {d} layers, {d} apps, {d} actions, {d} window classes\n", .{ path, cfg.layer_count, cfg.app_count, cfg.action_count, cfg.class_count });
     } else if (std.mem.eql(u8, cmd, "run")) {
-        // --fallback FILE: the config to run when PATH fails to load, so a typo in
-        // the user's remap.edn leaves the shipped remaps, not none.
         var fallback: ?[]const u8 = null;
         var run_args: [64][]const u8 = undefined;
         var run_len: usize = 0;
@@ -111,14 +98,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
     }
 }
 
-/// Map PATH, parse it in place and compile it into cfg; exits on error.
 fn load(path: []const u8) !void {
     if (tryLoad(path)) |msg| return fatal("{s}", .{msg});
 }
 
 var load_msg: [512]u8 = undefined;
 
-/// As load, but returns why it failed instead of exiting.
 fn tryLoad(path: []const u8) ?[]const u8 {
     const src = mapFile(path) catch |err|
         return std.fmt.bufPrint(&load_msg, "{s}: {s}", .{ path, @errorName(err) }) catch path;

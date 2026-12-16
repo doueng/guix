@@ -1,21 +1,6 @@
-;; segel-greeter: what greetd runs as its greeter (T370). It runs segel's
-;; greeter and, when segel cannot show it, the fallback instead, so a broken
-;; segel never locks the person out.
-;;
-;; usage: guile --no-auto-compile segel-greeter.scm LOG TIMEOUT SEGEL CONFIG -- FALLBACK [ARG...]
-;;
-;; SEGEL runs as `SEGEL --greeter CONFIG`, its stderr appended to LOG (which
-;; starts over past 1 MiB). It prints `segel-greeter: ready` once its first
-;; frame is drawn. Then:
-;;   - no ready line within TIMEOUT seconds: segel is killed, FALLBACK runs;
-;;   - segel exits before it is ready, or exits non-zero after: FALLBACK runs;
-;;   - segel exits 0 after it was ready (the person logged in): exit 0, and
-;;     greetd starts the session.
-;; FALLBACK (tuigreet) replaces this process, on the VT greetd gave it.
 (use-modules (ice-9 match) (ice-9 rdelim))
 
 (define (since-boot)
-  ;; Seconds since power-on, for the log: how long boot took to show the card.
   (catch #t
     (lambda () (call-with-input-file "/proc/uptime" read))
     (lambda _ "?")))

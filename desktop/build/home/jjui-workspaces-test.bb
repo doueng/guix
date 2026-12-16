@@ -1,13 +1,3 @@
-;; jjui's workspace marks and X (T380) on a throwaway jj repo, in a jjui
-;; driven through a throwaway Rex server (rex-sandbox): the log marks ws1 and
-;; ws2 ⌂ name; X on the default workspace's @ refuses, X on ws2 (unsaved,
-;; undescribed) asks and skip keeps it, X on ws1 (described, under /tmp)
-;; offers delete and removes it.
-;;
-;;   bb desktop/build/home/jjui-workspaces-test.bb
-;;
-;; Runs this checkout's jj, jjui and skal config (JJ_CONFIG, XDG_CONFIG_HOME)
-;; with the installed jjui and skal.
 (require '[babashka.fs :as fs]
          '[babashka.process :as proc]
          '[clojure.string :as str])
@@ -35,7 +25,6 @@
 
 (defn press [& keys] (doseq [k keys] (rexctl "send" pane k)))
 
-;; The packaged jjui, not desktop/bin's resume wrapper in ~/.local/bin.
 (def jjui (->> (str/split (System/getenv "PATH") #":")
                (remove #(str/includes? % "/.local/bin"))
                (map #(str % "/jjui")) (filter fs/executable?) first))

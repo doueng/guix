@@ -1,5 +1,3 @@
-"""Actions on a throwaway varv, the invariants checked after the network
-heals, and the case format repro.py replays."""
 import json
 import os
 import random
@@ -18,7 +16,6 @@ from varv_netem.world import (CALL_TIMEOUT, SETTLE_S, CallError, Controller, Fak
 WEB_PORT = 18766
 KEEP = os.environ.get('VARV_NETEM_KEEP') == '1'
 
-
 class World:
     def __init__(self, seed=0, turn_ms=50):
         self.seed = seed
@@ -27,7 +24,7 @@ class World:
         self.conversations = os.path.join(self.root, 'data', 'varv', 'conversations')
         self.turn_ms = turn_ms
         self.log = []
-        self.findings = []           # (kind, detail): what the checks found
+        self.findings = []
         self.ctl = Controller(self.root, WEB_PORT).start()
         self.ctl_link = TcpLink(lambda: self.ctl.ctl_port, seed=seed, name='ctl')
         self.web = TcpLink(lambda: WEB_PORT, seed=seed + 1, name='web')
@@ -37,9 +34,9 @@ class World:
         self.stalls = []
         self.views = []
         self.k = 0
-        self.ops = []                # every mutating op: {op, tag, retry, attempts, ok, result}
+        self.ops = []
         self.thread_ids = []
-        self.worker_of = {}          # thread -> worker id (latest)
+        self.worker_of = {}
         self.jobs = 0
         self.stop_flag = False
         threading.Thread(target=self._watch_sessions, daemon=True).start()
@@ -48,7 +45,6 @@ class World:
         self._announce('router')
         self.baseline = self._resources()
 
-    # -- plumbing ---------------------------------------------------------
     def _watch_sessions(self):
         while not self.stop_flag:
             try:
@@ -60,8 +56,6 @@ class World:
             time.sleep(0.05)
 
     def _announce(self, conversation):
-        """agent.json for CONVERSATION naming this process, as a live session
-        writes it, so the website lists it and takes the phone's messages."""
         d = os.path.join(self.conversations, conversation)
         os.makedirs(d, exist_ok=True)
         s = open('/proc/self/stat').read()
@@ -88,10 +82,6 @@ class World:
         return 'c-%d-%04x' % (int(time.time() * 1000), self.rng.randrange(0x10000))
 
     def _call(self, op, tag, command, args, retry='none', token=None):
-        """A mutating command as a CLI or Worker sends it, retried as RETRY
-        says when the call fails: none, same (the same command id) or new (a
-        fresh call!, which is what a Router or Worker does when varv super
-        fails, since call! names every call anew)."""
         rec = {'op': op, 'tag': tag, 'retry': retry, 'attempts': [], 'ok': False, 'result': None}
         self.ops.append(rec)
         cid = self._new_id()
@@ -123,7 +113,6 @@ class World:
         return {'fds': self.ctl.fds(), 'rss_kb': self.ctl.rss_kb(), 'jvm_threads': s.get(':jvm-threads'),
                 'in_flight': s.get(':in-flight'), 'streams': s.get(':streams')}
 
-    # -- actions ----------------------------------------------------------
     def act(self, a):
         self.log.append(list(a) if not isinstance(a[-1], Profile) else list(a[:-1]) + [asdict(a[-1])])
         getattr(self, 'do_' + a[0])(*a[1:])
@@ -193,9 +182,6 @@ class World:
             s.mode = mode
 
     def do_say(self, retry):
-        """The phone's Inbox composer: a POST with an id the page makes once
-        per tap. retry same is a resend of that body; new is the person
-        tapping Send again after an error, which makes a new id."""
         tag = self._tag('say')
         rec = {'op': 'say', 'tag': tag, 'retry': retry, 'attempts': [], 'ok': False, 'result': None}
         self.ops.append(rec)
@@ -218,8 +204,6 @@ class World:
             time.sleep(0.3)
 
     def do_post(self, retry):
-        """The phone's composer on a session's tab (the Router's here): a POST
-        with no id, sent again when the person taps Send after an error."""
         tag = self._tag('post')
         rec = {'op': 'post', 'tag': tag, 'retry': retry, 'attempts': [], 'ok': False, 'result': None}
         self.ops.append(rec)
@@ -283,7 +267,6 @@ class World:
             self.clients[ci % len(self.clients)].paused = paused
 
     def do_burst(self, n):
-        """N quick commits, as a busy afternoon of notes and milestones makes."""
         for k in range(n):
             self._call('burst', None, 'read!', {':threads': [self._thread(k)], ':read': k % 2 == 0}, 'same')
 
@@ -295,7 +278,6 @@ class World:
             self.views[vi % len(self.views)].busy = busy
 
     def do_stall(self, nbytes):
-        """A client that connects to the controller and sends part of a line."""
         try:
             s = socket.create_connection(('127.0.0.1', self.ctl_link.port), timeout=2)
             s.sendall(b'{:command :threads :token "'[:nbytes])
@@ -308,7 +290,6 @@ class World:
         self.ctl.start()
 
     def do_crash_mid(self, op, after_ms):
-        """Kill -9 the controller AFTER_MS into OP, then start it again."""
         t = threading.Thread(target=lambda: self.act(op), daemon=True)
         t.start()
         time.sleep(after_ms / 1000.0)
@@ -328,7 +309,6 @@ class World:
             l.partition(ms)
 
     def do_flaky(self, which, pct):
-        """Lose PCT% of replies: the client is reset after its request went through."""
         for l in self._link(which):
             l.cut_reply_pct = pct
 
@@ -343,7 +323,6 @@ class World:
         for a in actions:
             self.act(a)
 
-    # -- heal and check ---------------------------------------------------
     def heal(self):
         for l in (self.ctl_link, self.web):
             l.heal()
@@ -405,7 +384,6 @@ class World:
             s = self.sessions.get(conv)
             if state == ':done' and s and o.get(':message') not in s.seen:
                 self.findings.append(('acked-but-not-delivered', f"{o[':id']} ({o.get(':message')}) to {conv}"))
-        # Exactly once in effect: each tag the harness sent reaches its session in one message.
         for conv, s in list(self.sessions.items()):
             per_tag = {}
             for mid, text in s.taken:
@@ -446,7 +424,6 @@ class World:
                     self.findings.append(('lost-' + op['op'], f"{tag} {op['attempts']}"))
 
     def check_responsive(self):
-        """Once healed, a command answers on a clean link within 2 s."""
         t0 = time.monotonic()
         try:
             call(self.ctl.ctl_port, self.token, 'thread!', {':title': 'probe'}, 'probe-after-heal', timeout=30)
@@ -464,7 +441,7 @@ class World:
     def check_clients(self):
         if not self.clients:
             return
-        time.sleep(3.5)   # past the stream's retry and one fallback poll
+        time.sleep(3.5)
         try:
             st, body = web_request(self.web.port, 'GET', '/api/super/threads')
         except CallError as e:
@@ -502,18 +479,15 @@ class World:
         if not KEEP:
             shutil.rmtree(self.root, ignore_errors=True)
 
-
 def _tags(text):
     import re
     return re.findall(r'\b(?:steer|say|brief|reply|title|post)-\d{3}\b', text or '')
-
 
 def dump_case(path, prop, seed, actions, error):
     def enc(a):
         return [asdict(x) if isinstance(x, Profile) else (enc(x) if isinstance(x, (list, tuple)) else x) for x in a]
     with open(path, 'w') as f:
         json.dump({'property': prop, 'seed': seed, 'actions': [enc(a) for a in actions], 'error': str(error)[:4000]}, f, indent=1)
-
 
 def load_case(path):
     case = json.load(open(path))

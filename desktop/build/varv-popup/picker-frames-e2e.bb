@@ -1,19 +1,4 @@
 #!/usr/bin/env snabb
-;; Cmd+Shift+I's region picker, frame by frame (T375). Pressing the key used to
-;; wash the screen white and outline the window under the pointer before any
-;; click or drag. This runs the picker varv-popup runs (--print-picker) over
-;; headless segel at the laptop's 2560x1600 and scale 1.6, with a window's box on
-;; stdin and the pointer inside it, and judges every frame from the keypress on:
-;;
-;; - no frame brightens the screen: the picker dims it, never washes it white;
-;; - until input, the overlay is one flat colour: no box;
-;; - a drag draws a box, and slurp prints the region dragged;
-;; - a click without a drag takes the window under the pointer.
-;;
-;;   snabb desktop/build/varv-popup/picker-frames-e2e.bb [--keep]
-;;
-;; segel: VARV_SEGEL, else segel on PATH, else the system's. Frames are kept,
-;; as PPM, when a step fails or with --keep.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
 
 (def repo (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
@@ -33,7 +18,6 @@
     (edn/read-string out)))
 
 (defn read-ppm
-  "{:w :h :px :off} of a binary PPM (P6, maxval 255)."
   [path]
   (let [bs (fs/read-all-bytes path)
         [tokens end] (loop [i 0 toks [] cur (StringBuilder.)]
@@ -45,7 +29,6 @@
     {:w (parse-long (tokens 1)) :h (parse-long (tokens 2)) :px bs :off end}))
 
 (defn samples
-  "Pixels [r g b] on a grid every 16 pixels, row by row."
   [{:keys [w h px off]}]
   (vec (for [y (range 4 h 16) x (range 4 w 16)]
          (let [i (+ off (* 3 (+ x (* y w))))]
@@ -55,9 +38,6 @@
 (defn- same? [a b] (every? #(<= (abs %) 3) (map - a b)))
 
 (defn judge
-  "What is wrong with frame S (samples) next to BEFORE: :brightened when the
-  picker lifts the screen toward white, :box when the overlay is up but not
-  one flat colour. Empty when it is right."
   [before s]
   (let [up? (some (complement true?) (map same? before s))]
     (cond-> #{}

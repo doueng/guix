@@ -1,6 +1,3 @@
-;; The sampler's binary for a test: OBS_SAMPLER when set, else this
-;; checkout's, built with the Guix Zig against Guix's SQLite source.
-;; `snabb desktop/build/obs-sampler/built.clj test` runs its unit tests.
 (ns obs-sampler.built
   (:require [babashka.fs :as fs]
             [babashka.process :as p]

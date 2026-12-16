@@ -1,14 +1,4 @@
 (ns pbt.harness
-  "Runs a property suite under a fixed budget and measures what its generator
-  explores. A suite (suites.edn) names a generator var, a property (CHECK:
-  input -> problems, empty when it holds) and an observer (OBSERVE: input ->
-  {:steps [{:state :action}] :labels #{}}); the last two are human-owned.
-
-  Inputs are a pure function of the generator and the budget: trial i of seed
-  s draws from (random/make-random (+ (* s 1000003) i)) at size (mod i
-  max-size), so a baseline and a candidate generator meet the same seeds. A
-  failing input is shrunk greedily through its rose tree, keeping its
-  signature, and saved as a regression case that is replayed first."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
@@ -20,7 +10,6 @@
             [pbt.cover :as cover]))
 
 (def root
-  "desktop/build/pbt"
   (str (fs/parent (fs/absolutize (or (System/getProperty "babashka.config") "desktop/build/pbt/bb.edn")))))
 
 (def repo (str (fs/parent (fs/parent (fs/parent root)))))
@@ -34,10 +23,7 @@
 
 (defn- var-of [sym] @(requiring-resolve sym))
 
-;; Running
-
 (defn signature
-  "What tells one failure from another: the kinds of its problems."
   [problems]
   (vec (sort (distinct (map #(if (sequential? %) (first %) %) problems)))))
 
@@ -46,8 +32,6 @@
        (catch Throwable e [[:exception (.getName (class e)) (ex-message e)]])))
 
 (defn- shrink
-  "The smallest value in ROSE's tree that still fails CHECK with signature
-  SIG, and the steps taken: depth first, the first failing child each time."
   [check sig rose]
   (loop [r rose steps 0]
     (if-let [c (and (< steps 2000)
@@ -56,7 +40,6 @@
       [(rose/root r) steps])))
 
 (defn- draws
-  "[seed trial rose] for every trial of BUDGET, lazily."
   [g {:keys [seeds trials max-size] :or {max-size 200}}]
   (for [s seeds i (range trials)]
     [s i (gen/call-gen g (random/make-random (+ (* s 1000003) i)) (mod i max-size))]))
@@ -67,8 +50,6 @@
   (let [f (regressions-file s)] (if (fs/exists? f) (edn/read-string (slurp f)) [])))
 
 (defn- explore
-  "Run CHECK over every draw of G under BUDGET, collecting up to MAX-FAILURES
-  distinct failures, each shrunk. Returns {:ms :trials :failures}."
   [g check budget & {:keys [max-failures] :or {max-failures 5}}]
   (let [t0 (System/nanoTime)
         {:keys [trials failures]}
@@ -88,9 +69,6 @@
     {:ms (quot (- (System/nanoTime) t0) 1000000) :trials trials :failures failures}))
 
 (defn- behaviour
-  "Distinct abstract states, actions, transitions [s a s'], action 3-grams
-  and whole action histories over OBSERVATIONS, and how often each label came
-  up."
   [observations]
   (let [steps (map :steps observations)
         trans (for [ss steps [x y] (partition 2 1 ss)] [(:state x) (:action y) (:state y)])
@@ -103,9 +81,6 @@
      :labels (into (sorted-map) (frequencies (mapcat :labels observations)))}))
 
 (defn- observe-all
-  "Coverage of the suite's :cover namespaces and the behaviour OBSERVE sees,
-  over the same draws, with the code under test instrumented for this pass
-  only."
   [{:keys [cover]} g check observe budget]
   (let [nss (keys cover)]
     (doseq [n nss] (cover/instrument! n))
@@ -124,21 +99,15 @@
       (finally (cover/restore! nss)))))
 
 (defn measure
-  "One measurement of suite S with its generator as now loaded: regression
-  replays, then the budget's draws (timed, uninstrumented), then coverage and
-  behaviour over the same draws."
   [s]
   (let [{:keys [gen check observe budget]} s
         g (var-of gen) chk (var-of check) obs (var-of observe)
         replays (vec (for [r (regressions s)]
                        {:signature (:signature r) :still-fails? (boolean (seq (problems-of chk (:input r))))}))
         run (explore g chk budget)
-        ;; The faster of two timings, so one slow run does not decide a verdict.
         run (update run :ms min (:ms (explore g chk budget)))
         seen (observe-all s g chk obs budget)]
     (merge {:budget budget :replays replays} run seen)))
-
-;; Generators, properties and the ledger
 
 (defn sha [text]
   (let [md (java.security.MessageDigest/getInstance "SHA-256")]
@@ -147,7 +116,6 @@
 (defn- abs-path [f] (str (fs/path repo f)))
 
 (defn property-sha
-  "One hash over suite S's human-owned files."
   [s]
   (sha (str/join "\n" (map #(str % "\n" (slurp (abs-path %))) (sort (:properties s))))))
 
@@ -177,7 +145,6 @@
     (sha src)))
 
 (defn- save-failures!
-  "Add FAILURES whose signature is not saved yet to S's regression cases."
   [s failures]
   (let [old (regressions s)
         known (set (map :signature old))
@@ -194,7 +161,6 @@
     (when-not (resolve g) (throw (ex-info (str "generator source defines no " g) {:gen g})))))
 
 (defn summary
-  "The numbers a round is judged on."
   [m]
   {:coverage (get-in m [:coverage :hit]) :coverage-total (get-in m [:coverage :total])
    :transitions (get-in m [:behaviour :transitions]) :states (get-in m [:behaviour :states])
@@ -202,25 +168,18 @@
    :labels (vec (sort (keys (get-in m [:behaviour :labels]))))
    :ms (:ms m) :trials (:trials m) :failures (mapv :signature (:failures m))})
 
-;; The guard
-
 (defn changed-files
-  "Files the working copy changed since revision BASE, relative to the repo."
   [base]
   (let [{:keys [out exit err]} (p/sh {:dir repo} "jj" "diff" "--name-only" "--from" base "--to" "@")]
     (when-not (zero? exit) (throw (ex-info (str "jj diff failed: " err) {})))
     (vec (remove str/blank? (str/split-lines out)))))
 
 (defn allowlist
-  "What an agent may change for suite S: its generator file, its ledger and
-  its regression cases."
   [s]
   (let [rel #(str (fs/relativize repo %))]
     (into (set (:generators s)) [(rel (ledger-file s)) (rel (regressions-file s))])))
 
 (defn guard-problems
-  "Why an agent's change for suite S is refused: a changed file outside the
-  allowlist, or property files that differ from the last accepted round."
   [s changed]
   (let [allowed (allowlist s)
         snap (str (fs/relativize repo (str root "/ledger/" (name (:id s)))))
@@ -231,17 +190,10 @@
      (when (and base (not= (:property-sha base) (property-sha s)))
        [[:properties-changed (:property-sha base) (property-sha s)]]))))
 
-;; Acceptance
-
 (def slack
-  "How much slower a candidate may run: 25% plus 20 ms of noise."
   {:factor 1.25 :ms 20})
 
 (defn judge
-  "The verdict on candidate measurement CAND against baseline BASE: accepted
-  when coverage hits or transitions rise, or a new failure signature appears;
-  and none of coverage, transitions and action 3-grams falls, no label the
-  baseline reached is lost, and the time stays within slack."
   [base cand]
   (let [b (summary base) c (summary cand)
         worse (filter #(< (c %) (b %)) [:coverage :transitions :ngrams])
@@ -257,8 +209,6 @@
           :else {:verdict :rejected :reason "no primary metric rose"})))
 
 (defn baseline!
-  "Record the current generator and properties of suite S as the baseline,
-  measured. A human does this, at the start and after changing properties."
   [s & {:keys [note by] :or {by :human}}]
   (let [src (generator-source s)
         _ (load-generator! s src)
@@ -269,9 +219,6 @@
                 :metrics (summary m)})))
 
 (defn try!
-  "Judge the working copy's generator of suite S against the last accepted
-  one, on the same code, properties, seeds and trials, and record the
-  verdict. BASE is the revision the agent started from."
   [s & {:keys [base note tokens minutes] :or {base "@-"}}]
   (let [prev (or (accepted s) (throw (ex-info (str "no baseline for " (name (:id s)) "; a human runs bb baseline first") {})))
         guard (vec (guard-problems s (changed-files base)))
@@ -290,10 +237,7 @@
         (record! s (merge round v {:metrics (summary c) :baseline-metrics (summary b)
                                    :new-regressions (mapv :signature saved)}))))))
 
-;; Reports
-
 (defn report
-  "Text for measurement M of suite S."
   [s m]
   (let [{:keys [coverage behaviour failures replays uncovered]} m]
     (str/join

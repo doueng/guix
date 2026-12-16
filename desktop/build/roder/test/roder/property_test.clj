@@ -66,8 +66,6 @@
   (let [steps (run input)]
     (loop [[s & ss] steps app #{} phys #{} problems []]
       (if-not s
-        ;; Every key is up and 600 ms have passed: the engine itself must be idle too, as roder.qnt's
-        ;; noStuckKeys says, or a suppressed modifier would swallow the next press of that key.
         (let [{:keys [pending layer unmods] :as st} (:state (last steps))]
           (cond-> problems
             (seq app) (conj [:left-down app])

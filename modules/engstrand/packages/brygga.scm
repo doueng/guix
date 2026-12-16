@@ -11,8 +11,6 @@
   #:use-module (guix packages)
   #:export (brygga-panes))
 
-;; The windows hub's pane windows (T232 step 4): one Wayland client
-;; draws every Rex pane as a window of its own from libghostty-vt.
 (define brygga-panes
   (package
     (name "brygga-panes")

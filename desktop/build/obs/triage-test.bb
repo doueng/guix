@@ -1,6 +1,4 @@
 #!/usr/bin/env snabb
-;; obs auto-triage (T464): which anomalies it sees, what its gate files, holds
-;; or drops, and a run that writes evidence and files into a stand-in varv.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.test :refer [deftest is testing run-tests]]
          '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
@@ -9,7 +7,6 @@
 
 (def today "2026-12-13")
 (def hour 3600000)
-;; 2026-12-13 12:00 local time.
 (def noon (.toEpochMilli (.toInstant (.atZone (java.time.LocalDateTime/parse "2026-12-13T12:00:00") (java.time.ZoneId/systemDefault)))))
 
 (deftest a-spinning-daemon-is-high-a-busy-browser-is-nothing

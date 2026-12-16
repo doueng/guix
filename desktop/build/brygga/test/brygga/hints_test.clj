@@ -1,5 +1,4 @@
 (ns brygga.hints-test
-  "rexmux's hints.rs tests, ported."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [clojure.test.check :as tc]
@@ -30,8 +29,6 @@
     (is (= :none (h/step t "zz")))))
 
 (deftest labels-sit-on-the-tokens-cells-in-the-window
-  ;; The laptop: a 1582x960 window at 1.6, so 2531x1536 pixels; 2 pt padding
-  ;; is 4 pixels; 11x22 pixel cells make a 229x69 grid.
   (let [win {:x 9 :y 31 :w 1582 :h 960 :scale 1.6}
         t [{:row 2 :col 10 :text "/tmp/a" :hint "a"} {:row 0 :col 225 :text "https://x.org" :hint "s"}
            {:row 70 :col 0 :text "/off/screen" :hint "d"}]
@@ -50,38 +47,22 @@
     (is (= [0 5] ((juxt :row :col) (first t))) "rows and columns stay each pane's own")))
 
 (deftest a-short-pane-uses-the-cells-brygga-panes-reports
-  ;; The Inbox list under varv's details (T272): 291 pixels tall at 1.6 hold
-  ;; ten 26-pixel rows with 23 left over at the bottom, not ten of 28.
   (let [win {:x 9 :y 434 :w 982 :h 182 :scale 1.6}
         t [{:row 8 :col 0 :text "RO" :hint "e"}]]
     (is (= 567 (:y (first (h/rects t win [130 10 12 26])))) "4 + 8 x 26 pixels, 132.5 points, down")
     (is (= 577 (:y (first (h/rects t win [130 10])))) "without the cell, 28-pixel rows drift")))
 
-;; o9828: labels sat a cell or more off their tokens after wide or
-;; combining characters, and off by the padding brygga-panes draws.
-;; The model is a terminal row built from glyphs whose cells are declared
-;; here, as Ghostty gives them, not computed by brygga.cells: a token's
-;; first cell is the sum of the glyphs before it.
-
 (def glyphs
-  "[text cells]: what Rex's text holds for one terminal glyph, and the cells
-  the window draws it in. None can join a token: no hex run, no k-z run, no
-  slash, no word character before a token's leading space."
   [[" " 1] ["A" 1] ["·" 1] ["─" 1] ["▀" 1] ["│" 1] ["↑" 1] ["Ω" 1]
    ["e\u0301" 1] ["A\u0308\u0301" 1] ["漢" 2] ["タ" 2] ["한" 2] ["中" 2]
    ["🎉" 2] ["😀" 2] ["✅" 2] ["⭐" 2] ["\uD840\uDC0B" 2]])
 
 (def gen-filler
-  "A run of glyphs, swarm style: each case draws which glyphs it uses, so
-  some screens are all CJK, some all marks, some plain."
   (gen/let [pool (gen/not-empty (gen/set (gen/elements glyphs)))
             n (gen/frequency [[3 (gen/choose 0 4)] [2 (gen/choose 5 30)]])]
     (gen/vector (gen/elements (vec pool)) n)))
 
 (def gen-screen
-  "Rows of filler with tokens between, each token a space either side;
-  every row narrower than the grid, so none soft-wraps. Returns {:lines
-  :tokens [{:text :row :col}] :cols}."
   (gen/let [rows (gen/vector (gen/vector gen-filler 1 4) 1 12)]
     (let [built (for [[r segs] (map-indexed vector rows)]
                   (loop [segs segs i 0 sb (StringBuilder.) col 0 toks []]
@@ -98,8 +79,6 @@
        :cols (inc (reduce max 0 (map second built)))})))
 
 (def gen-grid
-  "How a window draws the grid: scale, cell and padding in pixels (Ghostty's
-  2, 8 and 10 pt at the panel's scales among them), and where it sits."
   (gen/let [scale (gen/elements [1.0 1.25 1.5 1.6 1.600000023841858 2.0])
             cw (gen/frequency [[3 (gen/elements [7 8 12 15])] [1 (gen/choose 5 30)]])
             ch (gen/frequency [[3 (gen/elements [16 22 26 32])] [1 (gen/choose 10 60)]])
@@ -117,13 +96,11 @@
              (let [cols (+ cols cols-extra) rows (count lines)
                    ts (h/targets lines cols)
                    win {:x x :y y :w (/ (+ (* 2 px) (* cols cw)) scale) :h (/ (+ (* 2 py) (* rows ch)) scale) :scale scale}
-                   ;; The config's padding is wrong on purpose: the window's own wins.
                    rs (h/rects ts win [cols rows cw ch px py] [2 2])
                    by-text (zipmap (map :text ts) rs)]
                (and (= (set (map :text tokens)) (set (map :text ts)))
                     (every? (fn [{:keys [text row col]}]
                               (let [r (by-text text)
-                                    ;; The token's first cell, in the monitor's logical pixels.
                                     left (+ x (/ (+ px (* col cw)) scale))
                                     top (+ y (/ (+ py (* row ch)) scale))]
                                 (and (<= (abs (- (:x r) left)) 0.5)
@@ -133,8 +110,6 @@
     (is (:pass? r) (pr-str (select-keys r [:seed :shrunk])))))
 
 (deftest a-soft-wrap-is-a-full-row-of-cells-not-of-chars
-  ;; 漢字https: is 8 chars but 10 cells: it fills a 10-cell row and the URL
-  ;; goes on in the next.
   (is (= ["https://a.org/b"] (map :text (h/targets ["漢字https:" "//a.org/b"] 10))))
   (is (= ["/a.org/b"] (map :text (h/targets ["漢字https:" "//a.org/b"] 12)))
       "10 cells of a 12-cell row end there"))

@@ -1,5 +1,4 @@
 (ns brygga.latency-test
-  "Key-to-output timing: one measurement per key, flushed as one obs span."
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is]]
             [obs.span :as span]

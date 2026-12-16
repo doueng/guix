@@ -1,5 +1,3 @@
-// node --test desktop/build/resume/test/pi-extension.test.ts: Pi's OSC 7577 reports
-// against the protocol's examples.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resumeArgv, resumeSequence } from "../../../pi/agent/extensions/rex-resume.ts";

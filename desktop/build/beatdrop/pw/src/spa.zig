@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The few PipeWire and SPA types beatdropd-pw touches, declared by hand
-//! instead of @cImport, because SPA's pod API is static inline functions and
-//! variadic macros. Layouts and constants are PipeWire 1.6's (checked by the
-//! golden pod bytes below, which the C SPA builder produced).
+// Hand-declared PipeWire 1.6 / SPA pod ABI (@cImport fails on SPA static inline / variadic macros).
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -82,7 +79,6 @@ comptime {
     assert(@sizeOf(Hook) == 48);
 }
 
-/// Writes pods into a fixed buffer; 8-byte aligned like spa_pod_builder.
 pub const Builder = struct {
     buf: []align(8) u8,
     len: usize = 0,
@@ -95,7 +91,6 @@ pub const Builder = struct {
     fn pad(self: *Builder) void {
         while (self.len % 8 != 0) self.put(0);
     }
-    /// Starts an object; returns the offset to pass to endObject.
     pub fn beginObject(self: *Builder, object_type: u32, id: u32) usize {
         assert(self.len % 8 == 0);
         const at = self.len;
@@ -139,7 +134,6 @@ pub const Builder = struct {
     }
 };
 
-/// EnumFormat: raw F32 audio at `rate`, stereo FL FR.
 pub fn buildFormat(b: *Builder, rate: u32) *const Pod {
     const at = b.beginObject(object_format, param_enum_format);
     b.propId(format_media_type, media_type_audio);
@@ -151,7 +145,6 @@ pub fn buildFormat(b: *Builder, rate: u32) *const Pod {
     return b.endObject(at);
 }
 
-/// Props that pin PipeWire's own volume to unity: softMute false, softVolumes 1, 1.
 pub fn buildUnity(b: *Builder) *const Pod {
     const at = b.beginObject(object_props, param_props);
     b.propBool(prop_soft_mute, false);
@@ -166,7 +159,6 @@ pub const Props = struct {
     volumes_len: usize = 0,
     saw_volumes: bool = false,
     volume: ?f32 = null,
-    /// softVolumes not at unity or softMute on: PipeWire would scale again.
     soft_not_unity: bool = false,
 
     pub fn volumes(self: *const Props) []const f32 {
@@ -178,8 +170,6 @@ fn rd(bytes: []const u8, at: usize) u32 {
     return std.mem.readInt(u32, bytes[at..][0..4], .little);
 }
 
-/// Parse a Props object. Malformed or truncated input yields what was read
-/// before the damage; nothing is trusted beyond the pod's own size.
 pub fn parseProps(pod: []const u8) Props {
     var p = Props{};
     if (pod.len < 16 or rd(pod, 4) != type_object) return p;
@@ -269,11 +259,11 @@ test "props: volumes, mute and soft volume" {
 test "props: truncated and hostile pods read nothing past their end" {
     const t = std.testing;
     var bytes = golden_unity;
-    std.mem.writeInt(u32, bytes[0..4], 0xffff_ffff, .little); // claims 4 GiB
+    std.mem.writeInt(u32, bytes[0..4], 0xffff_ffff, .little);
     _ = parseProps(&bytes);
     _ = parseProps(golden_unity[0..20]);
     _ = parseProps(&.{});
     var odd = golden_unity;
-    std.mem.writeInt(u32, odd[24..28], 0xffff_fff0, .little); // a prop value larger than the pod
+    std.mem.writeInt(u32, odd[24..28], 0xffff_fff0, .little);
     try t.expect(!parseProps(&odd).soft_not_unity);
 }

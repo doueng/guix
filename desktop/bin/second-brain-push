@@ -24,16 +24,12 @@
   (apply str (map #(format "%02x" %)
                   (.digest (java.security.MessageDigest/getInstance "SHA-256") bytes))))
 
-(defn push!
-  "Send BYTES to the builder's importer as KIND; return ssh's exit code."
-  [kind bytes]
+(defn push! [kind bytes]
   (:exit @(p/process (ssh push-key "second-brain" kind)
                      {:in (java.io.ByteArrayInputStream. bytes) :out :inherit :err :inherit})))
 
-(defn chrome-file
-  "Chrome keeps bookmarks in AccountBookmarks when they live in the Google
-  account and in Bookmarks when they are local."
-  []
+;; Chrome stores synced bookmarks in AccountBookmarks and local ones in Bookmarks.
+(defn chrome-file []
   (first (filter fs/exists? [(str profile "AccountBookmarks") (str profile "Bookmarks")])))
 
 (defn chrome []

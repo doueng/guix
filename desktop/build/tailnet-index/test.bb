@@ -1,8 +1,3 @@
-;; The tailnet index (T481): build the page and the probe from
-;; modules/engstrand/features/tailnet-index.scm, check the page carries every
-;; site, then run the probe into a temp dir and check it wrote a code for
-;; each site's URL. Needs the tailnet up for the codes to be 200s, but only
-;; checks that each URL got an answer slot.
 (require '[babashka.process :refer [shell]]
          '[babashka.fs :as fs]
          '[cheshire.core :as json]

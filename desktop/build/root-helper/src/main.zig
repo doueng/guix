@@ -1,32 +1,3 @@
-//! root-helper (T322, rewritten event-driven in T465): the few things the
-//! desktop needs root for, done for one user only, from the store.
-//!
-//!   - Protect varv's controller and Router from earlyoom (oom_score_adj -500),
-//!     checked once at start and then on each exec (the proc connector).
-//!   - Move a heavy job into its own child of the heavy cgroup, whose
-//!     memory.max caps every heavy job together; an emptied job cgroup is
-//!     removed when its cgroup.events says so (inotify).
-//!   - Copy the lines of root-only logs about offload, DNS and earlyoom into
-//!     /var/log/root-helper/system.log, as they are written (inotify).
-//!   - Snapshot dma-buf and KMS state from debugfs for the user (T361).
-//!   - Reboot with a one-shot auto-login token, at most once per
-//!     --reboot-interval seconds (T444).
-//!   - Cap the battery's charge at 80 or 100 % (T462); the kernel resets it
-//!     at boot, when this starts and puts it back. Not on power_supply
-//!     uevents: the battery sends about four a second.
-//!
-//! Requests, one grammar for both ways in: heavy-PID, reboot, dmabuf-snapshot,
-//! charge-limit-N. Either an empty file of that name in /run/root-helper/requests
-//! (the user's, mode 0700; the file's owner must be the user), or a line on
-//! the socket /run/root-helper/socket, whose peer must be the user
-//! (SO_PEERCRED); "heavy" alone there means the peer itself. The socket
-//! answers "ok" or "refused: WHY". Nothing polls: the loop sleeps in
-//! epoll_wait until one of these files, sockets or logs has news.
-//!
-//! root-helper [--once] [--root DIR] [--user NAME | --uid N] [--heavy-max BYTES]
-//!             [--heavy-swap-max BYTES] [--reboot-command PROGRAM] [--reboot-interval S]
-//! --root prefixes every path (desktop/build/root-helper/test.bb); --once does
-//! the start-up pass (protect, requests, sweep, charge cap, logs) and exits.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -36,8 +7,6 @@ const file_max = 1 << 20;
 const name_max = 32;
 const leaves_max = 64;
 const pid_max = 4194304;
-
-// ---------------------------------------------------------------- config
 
 const Config = struct {
     root: []const u8 = "",
@@ -80,14 +49,13 @@ fn parseArgs(args: []const []const u8) !void {
         } else if (std.mem.eql(u8, a, "--reboot-interval")) {
             cfg.reboot_interval = try std.fmt.parseInt(i64, v, 10);
         } else if (std.mem.eql(u8, a, "--interval")) {
-            // The Guile helper's poll interval; nothing polls now.
         } else return error.Usage;
     }
     if (cfg.root.len > 200) return error.Usage;
     if (user) |name| cfg.uid = uidOf(name) orelse return error.NoSuchUser;
 }
 
-/// NAME's uid from /etc/passwd (a static binary has no NSS).
+// Static musl binary has no NSS.
 fn uidOf(name: []const u8) ?u32 {
     var buf: [64 * 1024]u8 = undefined;
     const text = readFile("/etc/passwd", &buf) orelse return null;
@@ -103,9 +71,6 @@ fn uidOf(name: []const u8) ?u32 {
     return null;
 }
 
-// ---------------------------------------------------------------- files
-
-/// ROOT ++ PATH as a C string in BUF.
 fn at(buf: *[path_max]u8, comptime fmt: []const u8, args: anytype) [:0]const u8 {
     const prefix = std.fmt.bufPrint(buf, "{s}", .{cfg.root}) catch unreachable;
     const rest = std.fmt.bufPrintSentinel(buf[prefix.len..], fmt, args, 0) catch {
@@ -129,7 +94,6 @@ fn close(fd: i32) void {
     _ = linux.close(fd);
 }
 
-/// The whole of FD from offset 0 into BUF (truncated at BUF's size).
 fn readAll(fd: i32, buf: []u8) []u8 {
     var n: usize = 0;
     while (n < buf.len) {
@@ -156,8 +120,6 @@ fn writeAll(fd: i32, data: []const u8) bool {
     return true;
 }
 
-/// Write DATA over PATH, an existing file (a cgroup, proc or sysfs knob); a
-/// fixture tree (--root) gets the file made.
 fn writeFile(path: [*:0]const u8, data: []const u8) bool {
     const flags: linux.O = .{ .ACCMODE = .WRONLY, .CLOEXEC = true, .NOFOLLOW = true, .CREAT = cfg.root.len > 0, .TRUNC = cfg.root.len > 0 };
     const fd = openZ(path, flags, 0o644) orelse {
@@ -168,8 +130,6 @@ fn writeFile(path: [*:0]const u8, data: []const u8) bool {
     return writeAll(fd, data);
 }
 
-/// Write DATA to a new file at PATH (mode MODE, then owned by OWNER), through
-/// PATH.tmp renamed over it, so no other file or link is ever written through.
 fn writePrivate(path: [:0]const u8, data: []const u8, mode: linux.mode_t, owner: ?u32) bool {
     var tmp_buf: [path_max]u8 = undefined;
     const tmp = std.fmt.bufPrintSentinel(&tmp_buf, "{s}.tmp", .{path}, 0) catch return false;
@@ -211,7 +171,6 @@ fn ownerOf(path: [*:0]const u8) ?u32 {
     return st.uid;
 }
 
-/// Call F(ctx, name) for each entry of DIR but . and ..; at most 4096 entries.
 fn eachEntry(dir: [*:0]const u8, ctx: anytype, comptime f: fn (@TypeOf(ctx), []const u8) void) void {
     const fd = openZ(dir, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0) orelse return;
     defer close(fd);
@@ -238,13 +197,10 @@ fn now() i64 {
     return ts.sec;
 }
 
-// ---------------------------------------------------------------- output
-
 fn say(comptime fmt: []const u8, args: anytype) void {
     std.debug.print(fmt ++ "\n", args);
 }
 
-/// "2026-12-13T09:41:00Z" for epoch seconds S (UTC, marked, so obs reads it right).
 fn isoTime(buf: *[24]u8, s: i64) []const u8 {
     const es = std.time.epoch.EpochSeconds{ .secs = @intCast(@max(s, 0)) };
     const yd = es.getEpochDay().calculateYearDay();
@@ -255,8 +211,6 @@ fn isoTime(buf: *[24]u8, s: i64) []const u8 {
     }) catch unreachable;
 }
 
-/// Append LINES (each ending in a newline) to the user's log, each after a
-/// timestamp and PREFIX; past 5 MB the log moves to system.log.1 first.
 fn appendLog(prefix: []const u8, lines: []const []const u8) void {
     var dir_buf: [path_max]u8 = undefined;
     mkdirP(at(&dir_buf, "/var/log/root-helper", .{}));
@@ -286,8 +240,6 @@ fn logLine(comptime fmt: []const u8, args: anytype) void {
     appendLog("root-helper: ", &.{line});
 }
 
-// ---------------------------------------------------------------- requests
-
 pub const Request = union(enum) {
     heavy: i32,
     heavy_self,
@@ -296,7 +248,6 @@ pub const Request = union(enum) {
     charge_limit: u8,
 };
 
-/// NAME as a request, or null: the whole grammar, nothing else is accepted.
 pub fn parseRequest(name: []const u8) ?Request {
     if (name.len == 0 or name.len > name_max) return null;
     for (name) |c| if (!(std.ascii.isLower(c) or std.ascii.isDigit(c) or c == '-')) return null;
@@ -322,8 +273,6 @@ fn number(name: []const u8, prefix: []const u8) ?u32 {
     return std.fmt.parseInt(u32, digits, 10) catch null;
 }
 
-/// Carry out REQ for the user; PEER is the socket peer's pid, if any. Returns
-/// null when done, else why not.
 fn handle(req: Request, peer: ?i32) ?[]const u8 {
     switch (req) {
         .heavy => |pid| return heavy(pid),
@@ -339,7 +288,6 @@ fn serveFile(_: void, name: []const u8) void {
     const p = at(&p_buf, "/run/root-helper/requests/{s}", .{name});
     if (p.len == 0) return;
     const owner = ownerOf(p);
-    // Consumed first, so a request that reboots or fails is not taken again.
     _ = linux.unlink(p);
     if (owner != cfg.uid) return;
     const req = parseRequest(name) orelse return;
@@ -362,8 +310,6 @@ fn setupRequests() void {
     }
 }
 
-// ---------------------------------------------------------------- protection
-
 const protected_adj = -500;
 
 fn has(argv: []const u8, seq: []const []const u8) bool {
@@ -378,8 +324,6 @@ fn has(argv: []const u8, seq: []const []const u8) bool {
     return false;
 }
 
-/// Whether a process with ARGV and ENV (NUL-separated) is the controller or
-/// the Router: varv super serve, or the Router's varv acp and Claude Code.
 pub fn protectWanted(argv: []const u8, env: []const u8) bool {
     if (has(argv, &.{ "super", "serve" })) {
         if (has(argv, &.{"varv.main"})) return true;
@@ -431,8 +375,6 @@ fn protectAll() void {
     eachEntry(at(&p_buf, "/proc", .{}), {}, protectEntry);
 }
 
-// ---------------------------------------------------------------- heavy jobs
-
 fn enableMemory() void {
     var p_buf: [path_max]u8 = undefined;
     mkdirP(at(&p_buf, "/sys/fs/cgroup/heavy", .{}));
@@ -450,9 +392,6 @@ fn enableMemory() void {
     }
 }
 
-/// Move PID, a process of the user's, into its own job cgroup under heavy.
-/// A pidfd pins it while its owner is checked; one that exits before the
-/// move only gets an empty cgroup, which the sweep removes.
 fn heavy(pid: i32) ?[]const u8 {
     assert(pid > 0);
     const pidfd_rc = linux.pidfd_open(pid, 0);
@@ -465,7 +404,6 @@ fn heavy(pid: i32) ?[]const u8 {
     const leaf = at(&p_buf, "/sys/fs/cgroup/heavy/job-{d}", .{pid});
     _ = linux.mkdir(leaf, 0o755);
     var f_buf: [path_max]u8 = undefined;
-    // One job's OOM kills the whole job, not one of its processes.
     _ = writeFile(at(&f_buf, "/sys/fs/cgroup/heavy/job-{d}/memory.oom.group", .{pid}), "1");
     var n_buf: [16]u8 = undefined;
     const text = std.fmt.bufPrint(&n_buf, "{d}", .{pid}) catch unreachable;
@@ -492,8 +430,6 @@ fn sweepLeaves() void {
     var p_buf: [path_max]u8 = undefined;
     eachEntry(at(&p_buf, "/sys/fs/cgroup/heavy", .{}), {}, sweepLeaf);
 }
-
-// ---------------------------------------------------------------- charge cap
 
 var charge_refused: u8 = 0;
 
@@ -525,8 +461,6 @@ fn readNumber(path: [*:0]const u8) ?u32 {
     return std.fmt.parseInt(u32, std.mem.trim(u8, t, " \n"), 10) catch null;
 }
 
-/// Write the kept limit to the knob when they differ (after a boot, or a
-/// request just taken). A refusal is logged once per limit.
 fn applyChargeLimit() void {
     var p_buf: [path_max]u8 = undefined;
     const want = readNumber(at(&p_buf, "/var/lib/root-helper/charge-limit", .{})) orelse return;
@@ -557,13 +491,8 @@ fn chargeLimit(n: u8) ?[]const u8 {
     return null;
 }
 
-// ---------------------------------------------------------------- dma-buf
-
 var snap_buf: [file_max]u8 = undefined;
 
-/// Copy debugfs's dma-buf list and each DRM device's atomic state into
-/// /run/root-helper/out/dmabuf-snapshot.txt, the user's alone (0600). out/ is
-/// root's, so the user cannot plant a link there.
 fn dmabufSnapshot() ?[]const u8 {
     var d_buf: [path_max]u8 = undefined;
     const out = at(&d_buf, "/run/root-helper/out", .{});
@@ -598,8 +527,6 @@ fn dmabufSnapshot() ?[]const u8 {
     return null;
 }
 
-// ---------------------------------------------------------------- reboot
-
 fn reboot() ?[]const u8 {
     var d_buf: [path_max]u8 = undefined;
     const t = now();
@@ -628,7 +555,6 @@ fn reboot() ?[]const u8 {
     logLine("reboot requested: auto-login armed, rebooting", .{});
     linux.sync();
     const status = run(cfg.reboot_command);
-    // Rebooting stops this service, so returning means it failed.
     if (status != 0) {
         _ = linux.unlink(autologin);
         logLine("reboot failed ({d}); auto-login disarmed", .{status});
@@ -637,7 +563,6 @@ fn reboot() ?[]const u8 {
     return null;
 }
 
-/// Run PROGRAM with no arguments and an empty environment; its exit status.
 fn run(program: []const u8) i32 {
     var p_buf: [path_max:0]u8 = undefined;
     if (program.len >= p_buf.len) return -1;
@@ -662,9 +587,6 @@ fn run(program: []const u8) i32 {
     return 128 + @as(i32, @intCast(@intFromEnum(linux.W.TERMSIG(status))));
 }
 
-// ---------------------------------------------------------------- logs
-
-/// A rule matches a line holding its first word, then (later) any of the rest.
 const Rule = struct { first: []const u8, then: []const []const u8 = &.{} };
 const Source = struct { path: []const u8, rules: []const Rule };
 
@@ -703,8 +625,6 @@ pub fn worthCopying(src: Source, line: []const u8) bool {
 
 var offsets: [sources.len]?u64 = @splat(null);
 
-/// Offsets kept across restarts, in the Guile helper's format:
-/// (("/var/log/messages" . 123) ...).
 fn readOffsets() void {
     var p_buf: [path_max]u8 = undefined;
     var buf: [4096]u8 = undefined;
@@ -737,8 +657,6 @@ fn writeOffsets() void {
 
 var chunk: [file_max]u8 = undefined;
 
-/// Copy SRC's new whole lines worth keeping; at most 1 MB a call, the rest the
-/// next time (the next inotify event, or the loop's catch-up).
 fn copySource(i: usize) bool {
     const src = sources[i];
     var p_buf: [path_max]u8 = undefined;
@@ -747,7 +665,6 @@ fn copySource(i: usize) bool {
         offsets[i] = 0;
         return false;
     };
-    // First sight: the last 256 kB. A shorter file was rotated: from its start.
     var from = offsets[i] orelse (if (st.size > 262144) st.size - 262144 else 0);
     if (st.size < from) from = 0;
     if (st.size == from) {
@@ -799,8 +716,6 @@ fn copyLogs() void {
     }
     if (changed) writeOffsets();
 }
-
-// ---------------------------------------------------------------- events
 
 var epfd: i32 = -1;
 var inotify: i32 = -1;
@@ -875,8 +790,6 @@ fn onInotify() void {
     }
 }
 
-// The proc connector: exec events, filtered in the kernel by a classic BPF
-// program so forks and exits never wake the loop.
 const CN_IDX_PROC = 1;
 const CN_VAL_PROC = 1;
 const PROC_CN_MCAST_LISTEN = 1;
@@ -887,7 +800,7 @@ const cn_len = 20;
 var proc_sock: i32 = -1;
 
 fn startProcConnector() void {
-    const s_rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 11); // NETLINK_CONNECTOR
+    const s_rc = linux.socket(linux.AF.NETLINK, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 11);
     if (!ok(s_rc)) return;
     const s: i32 = @intCast(s_rc);
     var addr = linux.sockaddr.nl{ .pid = 0, .groups = CN_IDX_PROC };
@@ -896,19 +809,19 @@ fn startProcConnector() void {
         close(s);
         return;
     }
-    // what: u32 at nlmsghdr + cn_msg; BPF loads are big-endian.
+    // cBPF loads are big-endian.
     const filter = [_]SockFilter{
-        .{ .code = 0x20, .jt = 0, .jf = 0, .k = nlmsg_len + cn_len }, // ld [36]
-        .{ .code = 0x15, .jt = 0, .jf = 1, .k = std.mem.nativeToBig(u32, PROC_EVENT_EXEC) }, // jeq exec
-        .{ .code = 0x06, .jt = 0, .jf = 0, .k = 0xffff }, // ret all
-        .{ .code = 0x06, .jt = 0, .jf = 0, .k = 0 }, // ret drop
+        .{ .code = 0x20, .jt = 0, .jf = 0, .k = nlmsg_len + cn_len },
+        .{ .code = 0x15, .jt = 0, .jf = 1, .k = std.mem.nativeToBig(u32, PROC_EVENT_EXEC) },
+        .{ .code = 0x06, .jt = 0, .jf = 0, .k = 0xffff },
+        .{ .code = 0x06, .jt = 0, .jf = 0, .k = 0 },
     };
     const prog = SockFprog{ .len = filter.len, .filter = &filter };
     _ = linux.setsockopt(s, linux.SOL.SOCKET, linux.SO.ATTACH_FILTER, @ptrCast(&prog), @sizeOf(SockFprog));
     var msg: extern struct { nl: [nlmsg_len]u8, cn: [cn_len]u8, op: u32 } = undefined;
     @memset(std.mem.asBytes(&msg), 0);
     std.mem.writeInt(u32, msg.nl[0..4], @sizeOf(@TypeOf(msg)), .little);
-    std.mem.writeInt(u16, msg.nl[4..6], 3, .little); // NLMSG_DONE
+    std.mem.writeInt(u16, msg.nl[4..6], 3, .little);
     std.mem.writeInt(u32, msg.nl[12..16], @intCast(linux.getpid()), .little);
     std.mem.writeInt(u32, msg.cn[0..4], CN_IDX_PROC, .little);
     std.mem.writeInt(u32, msg.cn[4..8], CN_VAL_PROC, .little);
@@ -931,7 +844,6 @@ fn onProc() void {
         const rc = linux.recvfrom(proc_sock, &buf, buf.len, 0, null, null);
         if (!ok(rc)) return;
         const base = nlmsg_len + cn_len;
-        // proc_event: what u32, cpu u32, timestamp u64, exec: pid, tgid.
         if (rc < base + 24) continue;
         if (std.mem.readInt(u32, buf[base..][0..4], .little) != PROC_EVENT_EXEC) continue;
         const tgid = std.mem.readInt(u32, buf[base + 20 ..][0..4], .little);
@@ -939,7 +851,6 @@ fn onProc() void {
     }
 }
 
-// The socket: one request line from the user, one answer.
 var listen_sock: i32 = -1;
 
 fn startSocket() void {
@@ -957,7 +868,6 @@ fn startSocket() void {
         close(s);
         return;
     }
-    // Anyone may connect; only the user is served (SO_PEERCRED).
     _ = linux.chmod(p, 0o666);
     listen_sock = s;
 }
@@ -982,7 +892,6 @@ fn serveConnection(c: i32) []const u8 {
     var len: linux.socklen_t = @sizeOf(Ucred);
     if (!ok(linux.getsockopt(c, linux.SOL.SOCKET, linux.SO.PEERCRED, @ptrCast(&cred), &len))) return "refused: no credentials\n";
     if (cred.uid != cfg.uid) return "refused: not the user\n";
-    // A blocking read, bounded by a timeout: only the user gets this far.
     const tv = linux.timeval{ .sec = 1, .usec = 0 };
     _ = linux.setsockopt(c, linux.SOL.SOCKET, linux.SO.RCVTIMEO, @ptrCast(&tv), @sizeOf(linux.timeval));
     var buf: [name_max + 2]u8 = undefined;
@@ -1028,26 +937,16 @@ fn loop() noreturn {
     }
 }
 
-// Least privilege: once the netlink sockets are bound, keep only the
-// capabilities the work needs, for this process and anything it runs (the
-// reboot command), and never gain more (no_new_privs).
-const keep_caps = [_]u5{
-    0, // CHOWN: the snapshot becomes the user's
-    1, // DAC_OVERRIDE: write the user's /proc/PID/oom_score_adj
-    2, // DAC_READ_SEARCH: read root-only logs and debugfs
-    3, // FOWNER: chmod the requests directory
-    19, // SYS_PTRACE: read another uid's /proc/PID/environ
-    24, // SYS_RESOURCE: lower oom_score_adj below 0
-};
+const keep_caps = [_]u5{ 0, 1, 2, 3, 19, 24 };
 
 fn dropPrivileges() void {
     if (linux.getuid() != 0) return;
-    _ = linux.prctl(38, 1, 0, 0, 0); // PR_SET_NO_NEW_PRIVS
+    _ = linux.prctl(38, 1, 0, 0, 0);
     var mask: u64 = 0;
     for (keep_caps) |c| mask |= @as(u64, 1) << c;
     var cap: u6 = 0;
     while (cap < 41) : (cap += 1) {
-        if (mask & (@as(u64, 1) << cap) == 0) _ = linux.prctl(24, cap, 0, 0, 0); // PR_CAPBSET_DROP
+        if (mask & (@as(u64, 1) << cap) == 0) _ = linux.prctl(24, cap, 0, 0, 0);
     }
     var hdr = linux.cap_user_header_t{ .version = 0x20080522, .pid = 0 };
     const lo: u32 = @truncate(mask);

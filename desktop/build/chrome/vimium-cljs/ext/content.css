@@ -1,5 +1,4 @@
 ::highlight(vimium-cljs-find) { background-color: #cba6f7; color: #11111b; }
 ::highlight(vimium-cljs-find-current) { background-color: #89b4fa; color: #11111b; }
 vimium-cljs-ui { all: initial; }
-/* Insert mode shows no caret (T223); refresh-indicator! sets the attribute. */
 :root[data-vimium-cljs-insert], :root[data-vimium-cljs-insert] * { caret-color: transparent !important; }

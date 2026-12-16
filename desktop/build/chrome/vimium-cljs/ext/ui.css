@@ -1,12 +1,9 @@
 :root {
-  color-scheme: light dark;  /* the frame element's too (content/ui.cljs); a mismatch paints the frame opaque */
+  color-scheme: light dark;  /* must match iframe color-scheme or Chrome paints an opaque backdrop */
   --page: #f1f3f4;
   --bg: #ffffff; --fg: #1f1f1f; --muted: #6b6f76; --line: rgba(0,0,0,.08); --sel: #e8f0fe; --accent: #1a66d6;
   --mark: #1a66d6; --chip: #f1f3f4; --shadow: 0 10px 28px rgba(0,0,0,.16), 0 1px 4px rgba(0,0,0,.10);
 }
-/* Dark: the desktop's design tokens (T447, ~/guix desktop/configs/design/tokens.edn):
-   bg, text, text-dim, raised for the selection, current for the mode chip and
-   accent for the matched letters. */
 @media (prefers-color-scheme: dark) {
   :root { --page: #11111b; --bg: #1e1e2e; --fg: #cdd6f4; --muted: #a6adc8; --sel: #313244;
           --accent: #89b4fa; --mark: #cba6f7; --chip: #313244; --line: #45475a; --shadow: 0 10px 28px rgba(0,0,0,.45), 0 1px 4px rgba(0,0,0,.3); }
@@ -47,7 +44,7 @@ body.popup #list { flex: 1 1 auto; max-height: none; }
 body.popup #list:empty { display: block; }
 body.newtab { min-height: 100vh; }
 body.newtab #vomnibar { width: min(900px, calc(100vw - 64px)); margin: 70px auto 0; box-sizing: border-box; }
-#help { color: #222; color-scheme: light; }  /* help is light in both schemes */
+#help { color: #222; color-scheme: light; }
 #help { background: #fff; border: 1px solid #aaa; border-radius: 8px; box-shadow: 0 6px 30px rgba(0,0,0,.35); padding: 12px 18px; height: calc(100vh - 28px); overflow: auto; box-sizing: border-box; }
 #help header { display: flex; justify-content: space-between; align-items: center; }
 #help h1 { font-size: 20px; margin: 0; }

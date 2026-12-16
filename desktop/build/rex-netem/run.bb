@@ -1,11 +1,4 @@
 #!/usr/bin/env snabb
-;; Rex under netem, driven by Hegel properties. See README.md.
-;;   bb run.bb [--cases N] [-k EXPR] [--backend shaper|kernel|auto] [--out DIR]
-;;   bb run.bb repro CASE.json [--times N] [--keep]
-;;   bb run.bb self-test        quick: 3 cases of test_smoke, which Rex passes today
-;; Everything runs in a fresh user and network namespace (unshare -rn), with a
-;; throwaway Rex server in a scratch directory; the person's Rex is never touched.
-;; The shaper, kernel netem backend, venv and repro format are ../netem's.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])

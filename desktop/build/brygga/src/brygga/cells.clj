@@ -1,14 +1,7 @@
 (ns brygga.cells
-  "How many terminal cells text takes, as brygga-render lays the chrome out
-  (cp_width in csrc/brygga-render.c, the same table; cells-test checks they
-  agree): 2 for wide characters (CJK, emoji), 0 for combining marks,
-  variation selectors and zero-width format characters, else 1. The chrome
-  is measured, cut and padded in cells, never in chars, so a label never
-  draws past its place (T365)."
   (:require [clojure.string :as str]))
 
 (def ranges
-  "[first last width] of the code points not 1 cell wide, sorted."
   [[0x0300 0x036F 0] [0x0483 0x0489 0] [0x0591 0x05BD 0] [0x0610 0x061A 0]
    [0x064B 0x065F 0] [0x1100 0x115F 2] [0x1AB0 0x1AFF 0] [0x1DC0 0x1DFF 0]
    [0x200B 0x200F 0] [0x202A 0x202E 0] [0x2060 0x2064 0] [0x20D0 0x20FF 0]
@@ -28,9 +21,7 @@
    [0x1F200 0x1F251 2] [0x1F300 0x1F64F 2] [0x1F680 0x1F6FF 2] [0x1F7E0 0x1F7EB 2]
    [0x1F90C 0x1F9FF 2] [0x1FA70 0x1FAFF 2] [0x20000 0x3FFFD 2] [0xE0100 0xE01EF 0]])
 
-(defn width
-  "Cells code point CP takes."
-  [cp]
+(defn width [cp]
   (loop [lo 0 hi (dec (count ranges))]
     (if (> lo hi)
       1
@@ -47,14 +38,11 @@
         (let [cp (.codePointAt s (int i))] (recur (+ i (Character/charCount cp)) (conj! out cp)))
         (persistent! out)))))
 
-(defn cells "Cells S takes." [s] (reduce + 0 (map width (code-points s))))
+(defn cells [s] (reduce + 0 (map width (code-points s))))
 
 (defn- cp-str [cp] (String. (Character/toChars cp)))
 
-(defn take-cells
-  "The longest start of S within N cells, with the marks that follow its
-  last character."
-  [s n]
+(defn take-cells [s n]
   (loop [cps (code-points s) used 0 out (StringBuilder.)]
     (let [[cp & more] cps
           w (some-> cp width)]
@@ -62,10 +50,7 @@
         (str out)
         (recur more (+ used w) (.append out (cp-str cp)))))))
 
-(defn drop-cells
-  "S without its first N cells; a wide character cut in two leaves a space
-  for its second half."
-  [s n]
+(defn drop-cells [s n]
   (loop [cps (code-points s) used 0]
     (let [[cp & more] cps]
       (cond (nil? cp) ""
@@ -73,15 +58,11 @@
             (> (+ used (width cp)) n) (apply str " " (map cp-str more))
             :else (recur more (+ used (width cp)))))))
 
-(defn fit
-  "S within N cells: whole when it fits, else cut and ending in an ellipsis."
-  [s n]
+(defn fit [s n]
   (let [s (str s)]
     (cond (<= (cells s) n) s
           (pos? n) (str (take-cells s (dec n)) "…")
           :else "")))
 
-(defn pad
-  "S fitted to N cells and filled out to them with spaces."
-  [s n]
+(defn pad [s n]
   (let [t (fit s n)] (str t (str/join (repeat (- n (cells t)) " ")))))

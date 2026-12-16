@@ -6,16 +6,8 @@
   #:use-module (guix gexp)
   #:export (%firewall-service))
 
-;; The laptop's inbound firewall (T457): default deny on Wi-Fi and Ethernet,
-;; everything on tailscale0, so sshd and anything else listening on 0.0.0.0
-;; answer only over the tailnet.  The rules are firewall-ipv{4,6}.rules beside
-;; this file.  Asahi's kernel lacks nf_tables' ip, ip6 and inet families, so
-;; this is legacy iptables, which tailscaled also uses.  It loads the rules
-;; with --noflush into the chain familiar-input and jumps to it from INPUT, so
-;; tailscaled's own ts-input chain survives a restart of either service.
-;; `herd stop familiar-firewall' unloads it; `herd restart' reloads it.
-;; desktop/build/firewall/firewall.bb repeats these steps in its test.
-
+;; Legacy iptables: Asahi's kernel lacks nf_tables ip/ip6/inet families.
+;; --noflush into a dedicated chain preserves tailscaled's ts-input across restarts.
 (define %chain "familiar-input")
 
 (define (firewall-steps)

@@ -9,9 +9,7 @@
 (defn first-line [f]
   (with-open [r (clojure.java.io/reader (str f))] (or (.readLine r) "")))
 
-(defn options
-  "parinfer-rust flags for path, or nil when it is not Lisp."
-  [path]
+(defn options [path]
   (let [ext (second (re-find #"\.([a-z]+)$" (str (fs/file-name path))))]
     (cond (#{"clj" "cljs" "cljc" "bb" "edn" "el" "fnl" "kbd"} ext) plain
           (#{"scm" "sls" "ss"} ext) scheme
@@ -33,9 +31,7 @@
                                 (map vector a b)))
            (when (str/ends-with? after "\n") "\n")))))
 
-(defn problem
-  "nil when path is parinfer-stable, else why not."
-  [path]
+(defn problem [path]
   (let [flags (options path) text (slurp (str path))]
     (try (cond (not= text (parinfer text flags "paren")) "paren mode would reindent it"
                (not= text (parinfer text flags "indent")) "indent mode would move its parens")

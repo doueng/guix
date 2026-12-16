@@ -1,14 +1,4 @@
 (ns brygga.scroll-e2e
-  "Touchpad scrolling (T434), end to end on the hidden test display: a nested
-  segel of this checkout's config, a Ghostty window and the windows mode's
-  brygga-panes pane window, each running scroll_reporter.bb, which asks for
-  mouse reports. The same two-finger swipe goes in on segel's cursor
-  (segel.core/scroll!, the path libinput feeds), once with Ghostty's default
-  mouse-scroll-multiplier and once with this checkout's Ghostty config.
-  Checked: the checkout's precision scrolls that many times the lines, and
-  brygga-panes scrolls as many lines as Ghostty for the same swipe.
-
-    bb verify:scroll [--keep]"
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -51,15 +41,11 @@
                "test-display" "--name" display "exec" "--" "dbus-run-session" "--" f)))
 
 (defn- kill-ours!
-  "Every process whose command line names ROOT: this run's Ghostty,
-  brygga-panes and helpers, never the person's."
   [root]
   (doseq [pid (keep #(parse-long (str/trim %)) (str/split-lines (str (:out (p/sh "pgrep" "-f" "--" root)))))]
     (p/sh "kill" (str pid))))
 
 (defn- ghostty-config
-  "This checkout's Ghostty config with MULTIPLIER (nil keeps its own), no
-  theme (its themes are not in the test HOME) and no skal."
   [multiplier]
   (cond-> (-> (slurp (str checkout "/desktop/configs/ghostty/config"))
               (str/replace #"(?m)^theme = .*$" "")
@@ -70,8 +56,6 @@
 (defn- lines-of [f] (if (fs/exists? f) (count (remove str/blank? (str/split-lines (slurp f)))) 0))
 
 (defn- swipe!
-  "Move the pointer to the middle of the window of CLASS and swipe down: 30
-  steps of 2 libinput units, then the stop. The lines FILE gained."
   [segel class file]
   (let [id (some #(when (= class (:class %)) (:id %)) (nv/ctl segel '(vec (segel.main/windows))))
         r (some #(when (= id (:id %)) %) (nv/ctl segel '(vec (segel.core/scene-windows))))
@@ -85,8 +69,6 @@
       (- (lines-of file) before))))
 
 (defn- measure!
-  "One round with MULTIPLIER (nil: the checkout's): Ghostty and the hub's
-  pane window up side by side, both swiped. {:ghostty n :panes n}."
   [root segel s env tag multiplier]
   (let [gdir (str (:root s) "/config/ghostty")
         conf (str gdir "/config")

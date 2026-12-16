@@ -12,7 +12,7 @@ const b = await launch();
 const { server, port } = await startServer(async () => null);
 try {
   let w = await workerSession(b.cdp, b.extensionId);
-  // The worker can restart once just after the extension loads; wait for the one that stays.
+  // MV3 service worker may restart right after load; wait for a live one.
   for (let i = 0; i < 40 && await evaluate(b.cdp, w, 'typeof chrome?.history').catch(() => 'gone') !== 'object'; i++) {
     await sleep(250);
     w = await workerSession(b.cdp, b.extensionId);
@@ -53,7 +53,7 @@ try {
     }
     if (process.env.DEBUG) console.log('frame before esc', (await b.cdp('Target.getTargets')).targetInfos.filter((t) => t.url.includes('ui.html')).map((t) => t.url),
       await evaluate(b.cdp, vs, 'document.hasFocus() + " " + document.getElementById("query").value').catch(String));
-    // Escape removes the frame on keydown, so its keyup has no session left.
+    // Escape removes the iframe on keydown, invalidating the CDP session before keyup.
     await keys(b, vs, '<esc>', 0).catch(() => {});
     await sleep(500);
     if (process.env.DEBUG) console.log(JSON.stringify((await b.cdp('Target.getTargets')).targetInfos.filter((t) => !t.url.includes('notes.html')).map((t) => [t.type, t.url, t.targetId === targetId])));

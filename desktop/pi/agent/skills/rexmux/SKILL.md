@@ -5,148 +5,33 @@ description: "Drive Rex sessions/panes/brygga via rexctl, or e2e-test TUIs/shell
 
 # Rex panes with rexctl
 
-Rex is the terminal server behind the brygga window. It holds
-sessions; a session holds tabs (Rex calls them windows); a tab holds panes (Rex
-calls them blocks). `rexctl` wraps the `rex` CLI in stable verbs that print JSON
-(`--edn` for EDN; `read` prints text). Its usage is the authority for flags:
+`rexctl` wraps `rex` (sessions → tabs/windows → panes/blocks) and outputs JSON (`--edn` for EDN; `read` prints text; errors exit 1, usage exit 2; `rexctl --help` is authoritative). Never starts/stops Rex.
 
+## Inspect & read
 ```bash
-rexctl --help
+rexctl whoami                                        # in_rex, pane ($REX_BLOCK), session
+rexctl ls [-s SESSION] [--all-servers]               # pane IDs (block:<uuid>), fg, at_prompt, status, focused, viewed
+rexctl read block:... [--lines 400|--visible|--format html]
 ```
+Outside Rex, name panes explicitly (`tab` needs `-s SESSION`). Full-screen TUIs only show `--visible`.
 
-Errors are JSON on stderr with exit 1; usage errors exit 2. rexctl never starts,
-stops or restarts a Rex server.
-
-## Where you are
-
+## Run & interact
 ```bash
-rexctl whoami
-```
-
-`in_rex` true means you run in a Rex pane: `pane` (`$REX_BLOCK`) is yours and
-`session` the session holding it, and verbs default to them. False means
-you run elsewhere, such as a varv Worker or an Emacs shell: name every pane, and
-`tab` needs `-s SESSION` when several sessions exist.
-
-```bash
-rexctl ls                  # every terminal pane, every session
-rexctl ls -s main          # one session
-```
-
-Each pane row has `session`/`session_label`, `tab`/`tab_index`/`tab_label`,
-`pane` (a full `block:<uuid>` ID), `label`, `cwd`, `fg` (the foreground program),
-`at_prompt` (its shell is in the foreground), `exited` (exit code of a finished
-pane), `status` (an agent's OSC 7501 report: `blocked`, `error`, `done`, `working`
-or `idle`, with `app`, `kind`, `msg`), `self`, `focused` (the active tab's focused
-pane) and `viewed` (a Rex app shows the session).
-
-Name panes by the full ID from a reply. A label or ID suffix also works when it is
-unique; rex lists the matches when it is not. IDs belong to one server, and
-they stay the same however the app draws the session.
-
-## Read a pane
-
-```bash
-rexctl read block:...                 # last 80 lines, soft wraps joined
-rexctl read block:... --lines 400     # more scrollback
-rexctl read block:... --visible       # just the screen as drawn
-rexctl read block:... --format html   # colors as evidence (or vt)
-```
-
-`--visible` is the screen alone, as the person sees it. A full-screen program
-(an editor, pi, jjui) keeps only its current screen; earlier ones are not in
-scrollback.
-
-## Run something and read its output
-
-A command with a result you need: `exec` opens a pane beside yours (or `--tab`),
-waits, and returns the command's `exit` code (rexctl itself exits 0) and its
-`output`. The pane stays open for the person. Pass the command as separate words;
-shell syntax needs `-- sh -c '...'`. Outside Rex, anchor it with `--anchor block:...`.
-
-```bash
-rexctl exec --dir below --label tests -- make test
-```
-
-A shell you keep: split beside a pane (yours when you name none), then `run`
-at its prompt.
-
-```bash
-rexctl split block:... --dir right --cwd "$PWD" --label work   # -> {"pane": "block:..."}
-rexctl run block:... 'jj log -n 5' --wait               # -> {"ok": true, "output": "..."}
-rexctl run block:... 'make serve'                        # no --wait for servers
-rexctl wait block:... --match 'listening on' --new --timeout 60000
-```
-
-Without `--dir`, a split goes right in a wide pane and below in a tall one.
-New panes and tabs keep the person's focus unless you pass `--focus`. `run`
-types the command and Enter, and refuses when the pane's shell is not at its
-prompt; read the pane first. Its `output` starts at the echoed command line. `wait --new` ignores matches already on screen, such
-as the echo of the command you typed; a plain `--match` can hit that echo.
-`wait --prompt` waits for a shell's command to end, `--exit` for a pane's program.
-
-## Type into a program
-
-```bash
-rexctl send block:... 'some text'          # literal text, no Enter
-rexctl keys block:... enter                # keys: enter, ctrl+c, escape, up, shift+tab ...
-```
-
-## Watch an agent
-
-A program that reports OSC 7501 status shows it here (varv's agent-shell does).
-Many agents report nothing: then `fg` names the program, and reading the pane
-tells you whether it waits.
-
-```bash
-rexctl status block:...
+rexctl exec --dir below --label tests -- make test   # new pane, waits, returns exit+output (use -- sh -c for shell syntax; --anchor outside Rex)
+rexctl split block:... --dir right --cwd "$PWD" --label work
+rexctl run block:... 'jj log -n 5' --wait            # refuses unless at_prompt; drop --wait for servers
+rexctl wait block:... --match 'listening' --new --timeout 60000  # --new skips echoed command; also --prompt, --exit
+rexctl send block:... 'literal text'                 # no Enter
+rexctl keys block:... enter                          # enter, ctrl+c, escape, up, shift+tab
+rexctl status block:...                              # OSC 7501 status (blocked/error/done/working/idle)
 rexctl wait block:... --status done,idle,blocked,error --timeout 600000
+rexctl snapshot | servers | -S HOST ls | mx [--grep X | CMD]
 ```
+Read pane before typing into an agent (`blocked` needs user input; agents without OSC 7501 still show dialogs).
+Raw API when `rexctl` lacks a verb: `rex skill show`, `rex api list`, `rex api describe`, `rex block inspect/call`, `rex events -s SESSION --json`.
 
-`blocked` means it waits for a person, often an approval; tell the person rather
-than answering it yourself unless they asked you to. `done` and `idle` mean ready
-for input, though an approval dialog the agent did not report can still be up:
-read the pane before typing.
-
-## Snapshot, servers, the app
-
-```bash
-rexctl snapshot                       # every pane's text and the layout, written under a temp dir
-rexctl servers                        # this machine's server and your Rex hosts
-rexctl -S studio ls                   # any verb on another server (label or address)
-rexctl ls --all-servers               # every server's panes, each tagged with server
-rexctl mx --grep split                # the brygga window's M-x commands
-rexctl mx mx.tab.select_2             # do one in the person's window
-```
-
-`mx` actions act on what the person sees: switching tabs or sessions, closing,
-reloading the client. Run them only when the person asks for that.
-
-## Beyond the verbs
-
-`rex skill show` prints Rex's own guide to the raw CLI. `rex api list`,
-`rex api describe METHOD --json`, `rex block inspect BLOCK --json` (a pane's methods
-and events) and `rex api call` / `rex block call` cover what rexctl does not, such as
-floating layers, resizing and renaming. `rex events -s SESSION --json` streams
-events; stop it when done.
-
-## Safety rules
-
-- Type only into panes you created or the person named. `send`, `keys`, `run`
-  and `close` refuse your own pane and any pane that is both `focused` and
-  `viewed`, where the person may be typing, even at a prompt. Pass `--force` only when the person
-  told you to act there.
-- Keep focus: never pass `--focus` or run `mx` actions unless the person asked to
-  see the result.
-- Close only panes you created (`rexctl close block:...`), and tabs only with
-  the person's say-so. Never close a session or kill Rex.
-- Never run `rex server stop` or restart, and never kill the rex process: it ends
-  every program in every pane. Only `rex-restart`, which make refresh runs,
-  restarts it and checks each pane came back. `rex server status`/`stop` ignore `REX_SERVER` and
-  act on the real server.
-- Experiments and e2e tests go to a throwaway server, never the person's:
-  `rex-sandbox run -- CMD` starts one, runs CMD with `REX_SERVER` and
-  `REX_SANDBOX_PANE` set, and stops it; `rex-sandbox start`/`stop` keep one
-  across calls. Wait with `rexctl wait --match --new` or `--prompt`, not sleeps.
-  Test code can use `desktop/build/rexmux/test/rexmux/testserver.clj`.
-- A timed-out create may have worked: `rexctl ls` before you retry.
+## Safety & testing
+- Only type into panes you created or the user named. `send`/`keys`/`run`/`close` refuse your own pane and any `focused`+`viewed` pane unless `--force` (user-requested only).
+- Never pass `--focus` or run `mx` unless asked. Close only panes you created; never close sessions or kill/stop Rex (`rex server status`/`stop` ignore `REX_SERVER` and hit the real server; only `rex-restart` restarts it).
+- Always run experiments/e2e tests in a throwaway server: `rex-sandbox run -- CMD` (sets `REX_SERVER` + `REX_SANDBOX_PANE`), `rex-sandbox start`/`stop`, or `desktop/build/rexmux/test/rexmux/testserver.clj`. Use `rexctl wait --match --new` / `--prompt`, never sleeps.
+- If a create times out, check `rexctl ls` before retrying.

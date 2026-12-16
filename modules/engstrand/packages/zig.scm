@@ -1,9 +1,3 @@
-;; Zig 0.17.1, upstream's static aarch64 release: Guix packages Zig only up
-;; to 0.16. zig-0.17 is snabb's zig.scm, the one Zig that snabb, Tern, segel
-;; and roder build with (T388): two copies made two store items, so two
-;; build-runner caches and two of everything Zig-built. zig-cache is that
-;; Zig's build runner, compiled once (snabb's zig-cache.scm). Ghostty builds
-;; with zig-0.17-env, the same release patched to find glibc.
 (define-module (engstrand packages zig)
   #:use-module (engstrand packages assets)
   #:use-module (guix build-system copy)
@@ -19,9 +13,8 @@
 (define zig-0.17 (primitive-load (string-append %snabb-dir "/zig.scm")))
 (define zig-cache (primitive-load (string-append %snabb-dir "/zig-cache.scm")))
 
-;; Static zig finds glibc via /usr/bin/env's ELF header, absent in the build
-;; container, else targets musl; /tmp/zig-env (same length) is patched in.
-;; Ghostty's builds link /tmp/zig-env to the store's env.
+;; Static zig inspects /usr/bin/env's ELF header to detect glibc (absent in Guix's sandbox);
+;; patch in same-length /tmp/zig-env.
 (define zig-0.17-env
   (package
     (name "zig")
@@ -30,8 +23,6 @@
               (method url-fetch)
               (uri (string-append "https://ziglang.org/download/" version
                                   "/zig-aarch64-linux-" version ".tar.xz"))
-              ;; sha256 a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
-              ;; in https://ziglang.org/download/index.json
               (sha256 (base32 "15bpzv9iwypf43vww2dcks40wakndg53arldj4vl867b8rb6sm51"))))
     (build-system copy-build-system)
     (supported-systems '("aarch64-linux"))
@@ -50,8 +41,6 @@
             (lambda _
               (mkdir-p (string-append #$output "/bin"))
               (symlink "../lib/zig/zig" (string-append #$output "/bin/zig")))))))
-    ;; As Guix's zig: C headers and libraries of the profile, and Zig
-    ;; packages for zig-build-system.
     (native-search-paths
      (list $C_INCLUDE_PATH
            $CPLUS_INCLUDE_PATH

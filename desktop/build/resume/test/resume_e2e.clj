@@ -1,17 +1,4 @@
 (ns resume-e2e
-  "Program resume (OSC 7577, T234) end to end on a throwaway Rex server
-  (rexmux.testserver: its own HOME and socket, never yours) with this
-  checkout's desktop/configs/rex/init.lua. Panes run the real launchers and
-  reporters: Pi with desktop/pi/agent/extensions/rex-resume.ts on a session
-  file, desktop/bin/jjui on real jjui, skal, varv inbox (the Rex startup varv
-  tab, which execs Tern) and rex-ssh over stub tern and ssh binaries. Then:
-  - a power cut (the server dies first, then its programs): each comes back
-    in its pane and directory and reports again, the Inbox in Tern;
-  - rex server stop and start: each comes back again, a second generation;
-  - a Pi whose session file is gone, an ssh the user quit and a jjui whose
-    directory is gone come back as a plain shell.
-
-    bb e2e    (from desktop/build/resume)"
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -33,8 +20,6 @@
         (when (< t ms) (Thread/sleep 250) (recur (+ t 250))))))
 
 (defn- stub!
-  "A binary at PATH that prints its argv and waits: a launcher that execs it
-  under another argv[0] keeps that name, which a script would lose."
   [path]
   (let [c (str path ".c")]
     (spit c "#include <stdio.h>\n#include <unistd.h>\nint main(int c,char**v){printf(\"STUB\");for(int i=0;i<c;i++)printf(\" %s\",v[i]);printf(\"\\n\");fflush(stdout);for(;;)pause();}\n")
@@ -42,13 +27,9 @@
     (fs/delete c)))
 
 (def ^:private skal-bin
-  "skal's launcher: SKAL_BIN, else the checkout's bin (T247)."
   (or (System/getenv "SKAL_BIN") (str (System/getProperty "user.home") "/projects/skal/bin")))
 
 (defn- home!
-  "The test HOME: bash's login PATH as Home sets it (stubs first, then this
-  checkout's desktop/bin), Pi's agent dir with the extension and a session,
-  a varv conversation, and a jj repo to run jjui in."
   [root]
   (let [stubs (str root "/stubs")
         proj (str root "/proj")
@@ -66,7 +47,6 @@
     (spit (str root "/.bash_profile")
           (str "export PATH=" stubs ":" checkout "/desktop/bin:" skal-bin ":" (System/getenv "PATH") "\n"
                "export VARV_FRONTEND=tern\n"
-               ;; varv lives in its own repo (T359) and finds resume.clj here.
                "export VARV_DESKTOP_LIB=" checkout "/desktop/lib\n"))
     {:proj proj :sess sess :conv conv :jj (str root "/jj")}))
 
@@ -87,7 +67,6 @@
     b))
 
 (def programs
-  "Each pane: what it runs, and the command Rex should hold for it."
   [{:label "pi" :line (fn [h] (str "pi --session " (:sess h))) :want (fn [h] ["pi" "--session" (:sess h)])}
    {:label "jjui" :dir :jj :line (fn [_] "jjui") :want (fn [_] ["jjui"])}
    {:label "inbox" :line (fn [_] "varv inbox") :want (fn [_] ["varv" "inbox"])}
@@ -113,7 +92,6 @@
         (check! "after a power cut each program is back in its pane and directory, and reported again"
                 (wait-for 20000 #(all-back? @s reporting h)) (pr-str (map #(vector (trusted @s (:block %)) (cwd @s (:block %))) reporting)))
         (check! "after a power cut the varv inbox is back in Tern"
-                ;; Tern runs as varv with no arguments.
                 (wait-for 10000 #(some #{"STUB varv"} (map str/trim (str/split-lines (screen @s (:block (nth panes 2)))))))
                 (screen @s (:block (nth panes 2))))
         (ts/rex! @s "server" "stop")
@@ -121,7 +99,6 @@
         (reset! s (start! root))
         (check! "after rex server stop and start they are back again, a second generation"
                 (wait-for 20000 #(all-back? @s reporting h)) (pr-str (map #(trusted @s (:block %)) reporting)))
-        ;; Gone state: each pane must come back as a plain shell.
         (let [[pi jj _ ssh] panes]
           (fs/delete (:sess h))
           (fs/delete-tree (:jj h))

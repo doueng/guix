@@ -48,7 +48,6 @@
 
 (defn- report-key [tab-id] (str "tab:" tab-id))
 
-;; Reports change from many frames at once; chain the updates per tab so none is lost.
 (def ^:private pending (atom {}))
 (defn- update-report
   "Applies f (report or nil -> report, or a promise of one) to the tab's stored report. Writes and sets the badge
@@ -86,7 +85,6 @@
   "One message; a promise of the answer (nil for none)."
   [{:keys [type] :as msg} ^js sender]
   (if (= type "applySettings")
-    ;; From the popup: the tab it reloads next must already get the new early script.
     (-> (js/chrome.storage.local.set #js {:settings (clj->js (p/normalize-settings (:settings msg)))})
         (.then apply-settings)
         (.then (constantly true)))
@@ -125,7 +123,6 @@
                       (.then (constantly nil))))))
 
             (= type "eval")
-            ;; Only vendored snippet functions run in the page; a bare code string is refused.
             (let [f (when-let [id (:snippetId msg)] (unchecked-get evalSnippets id))]
               (-> (if f
                     (-> (js/chrome.scripting.executeScript #js {:target #js {:tabId tab-id :frameIds #js [frame-id]}
@@ -186,7 +183,6 @@
    (fn [raw sender send-response]
      (let [msg (->clj raw)
            msg (if (map? msg) msg {})]
-       ;; Through a promise, so that a throw anywhere in handle is a rejection, as in an async function.
        (let [answer (.then (js/Promise.resolve) #(handle msg sender))]
          (if (answered (:type msg))
            (do (.then answer #(send-response (clj->js %)) #(send-response nil))

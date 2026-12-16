@@ -1,21 +1,4 @@
 (ns brygga.panes-reload-e2e
-  "make refresh replaces a stale brygga-panes without losing a pane (T218,
-  W384), end to end on the hidden test display (test-display's sway, T200):
-  the windows-mode hub with brygga-panes against a throwaway Rex server, its
-  brygga-panes reached through a link that stands in for Home's profile.
-
-  Two handovers, each through stale.panes/reload!, what make refresh runs:
-  1. From Home's installed brygga-panes, a build from before retire, to this
-     checkout's, with a Rex window focused: every pane gets a new window on
-     workspace 2, the focus stays on Rex's focused pane, typing reaches the
-     pane, and the old process, left windowless, is stopped by its pid.
-  2. From that build to another copy of it, with Chrome focused on
-     workspace 1: the retired process exits by itself, the focus stays on
-     Chrome and workspace 1 stays shown.
-  Each time no window of the old process is left and none of a pane is
-  missing: the windows' titles, tab by tab, are what they were.
-
-    bb verify:panes-reload [--keep]"
   (:require [babashka.classpath :as cp]
             [babashka.fs :as fs]
             [babashka.process :as p]
@@ -48,15 +31,12 @@
 (defn- focused [wm] (some #(when (:focused %) %) ((:windows wm))))
 
 (defn- sway-titles
-  "Each Rex window's title, from sway's tree: {con-id title}."
   []
   (let [t (json/parse-string (:out (p/sh "test-display" "--name" pe/display "exec" "--" "swaymsg" "-t" "get_tree")) true)]
     (into {} (for [n (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) t) :when (= class (:app_id n))]
                [(str (:id n)) (:name n)]))))
 
 (defn- panes-pids
-  "The brygga-panes processes serving SOCK, the test hub: found by their
-  command line, which names it. Only ever stopped by pid."
   [sock]
   (set (keep parse-long (str/split-lines (:out (p/sh "pgrep" "-f" (str "brygga-panes --open " sock)))))))
 
@@ -67,8 +47,6 @@
 (defn- exe [pid] (try (str (fs/read-link (str "/proc/" pid "/exe"))) (catch Exception _ nil)))
 
 (defn- hand-over!
-  "What make refresh does for the stale brygga-panes PID; returns reload!'s
-  answer and whether it stopped the process by pid."
   [pid env]
   (let [stopped (atom false)
         argv (vec (remove str/blank? (str/split (slurp (java.io.FileReader. (str "/proc/" pid "/cmdline"))) #"\x00")))
@@ -77,14 +55,11 @@
     (assoc r :stopped @stopped)))
 
 (defn- painted-slots
-  "The slots brygga-panes' log says got a snapshot painted, after offset FROM."
   [log from]
   (let [s (if (fs/exists? log) (slurp log) "")]
     (set (map second (re-seq #"slot (\d+): painted [1-9]\d* bytes" (subs s (min from (count s))))))))
 
 (defn- round!
-  "One handover from the build LINK points at to NEW-BUILD; WHO is what has
-  the focus: :rex or :chrome."
   [wm sock link new-build who env tag]
   (let [log (get env "BRYGGA_PANES_LOG")
         from (if (fs/exists? log) (count (slurp log)) 0)
@@ -130,7 +105,6 @@
     (println "panes reload run in" root)
     (fs/copy built copy)
     (fs/create-dirs (fs/parent link))
-    ;; The old build: Home's when installed, which predates retire; else this one.
     (fs/create-sym-link link (or installed built))
     (let [bin (ts/stubs! (str root "/stubs"))
           s (ts/start! {:root (str root "/srv") :restore true :path-prepend bin})
@@ -151,18 +125,14 @@
         (doseq [w (rex-windows wm)] ((:move! wm) w 2))
         ((:show-ws! wm) 2)
         (check! "Rex's windows are on workspace 2" (wait-for 5000 #(every? (fn [w] (= "2" (:ws w))) (rex-windows wm))))
-        ;; sway tells the hub nothing of focus (segel does), so the person's
-        ;; window is the one of Rex's focused pane, the first tab's.
         ((:focus! wm) (some (fn [[id t]] (when (str/starts-with? t "1 ") {:id id})) (sway-titles)))
         (wait-for 5000 #(= class (:class (focused wm))))
         (Thread/sleep 1000)
         (round! wm sock link built :rex env (str "installed -> this build (" (if installed "Home's" "none installed") ")"))
-        ;; Typing reaches the pane through the new window.
         (p/sh "test-display" "--name" pe/display "exec" "--" "wtype" "echo handed-over-ok\n")
         (check! "typing in the new window reaches the pane"
                 (wait-for 10000 #(str/includes? (:out (ts/rex! s "capture")) "handed-over-ok"))
                 (:out (ts/rex! s "capture")))
-        ;; Chrome on workspace 1 has the focus; then the second handover.
         ((:show-ws! wm) 1)
         (reset! chrome-proc ((:spawn wm) ["ghostty" "--gtk-single-instance=false" (str "--class=" chrome) "-e" "sleep" "100000"] {}))
         (check! "Chrome is focused on workspace 1" (wait-for 15000 #(= chrome (:class (focused wm)))))

@@ -1,10 +1,3 @@
-;; beatdrop (T492): Apple's own per-model speaker tuning and a thermal and
-;; excursion safety engine for the internal speakers, from GravityLinux.
-;; beatdropd is the Rust daemon that owns the speaker PCM and the kernel's
-;; Speaker Volume Unlock lease; gravity-beatdrop-extract fetches this model's
-;; tuning (AID4 on the J313) from Apple's OTA CDN and compiles it into the
-;; hash-verified AID4.json beatdropd loads.  Nothing here is enabled unless
-;; the system's speaker stack is 'beatdrop (modules/engstrand/system/asahi.scm).
 (define-module (engstrand packages beatdrop)
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (engstrand asahi sound)
@@ -34,12 +27,8 @@
                 (file-name (git-file-name name version))
                 (sha256
                  (base32 "19wzr8w38qc1817l99n9ddhvhnjm4zf372ngwx12qlr8g6shx87d"))
-                ;; --max-coil-c: cap the coil limits at speakersafetyd's
-                ;; (T492), stricter than Apple's 135 C hard limit.
                 (patches (list (package-asset "modules/engstrand/packages/patches/beatdropd-max-coil-c.patch")))))
       (build-system cargo-build-system)
-      ;; Without the pipewire feature: the user-session bridge is
-      ;; beatdropd-pw (desktop/build/beatdrop/pw), not the daemon's C shim.
       (arguments (list #:install-source? #f))
       (inputs (cargo-inputs 'beatdropd #:module '(engstrand packages beatdrop-crates)))
       (supported-systems '("aarch64-linux"))
@@ -52,9 +41,6 @@ real-time thermal and excursion protection, and holds the kernel's speaker
 watchdog lease so the amplifiers mute if it stops.")
       (license license:gpl2+))))
 
-;; beatdropd-pw, the user-session PipeWire sink that feeds beatdropd
-;; (desktop/build/beatdrop/pw), and beatdropd-mockd, the stand-in daemon its
-;; silent test talks to.
 (define-public beatdropd-pw
   (package
     (name "beatdropd-pw")
@@ -106,8 +92,6 @@ the volume inside the speaker tuning.")
         #:phases
         #~(modify-phases %standard-phases
             (add-after 'install 'wrap
-              ;; The extractor is one standard-library module; run it isolated
-              ;; (-I) so no user site-packages or PYTHONPATH reach it.
               (lambda _
                 (let ((bin (string-append #$output "/bin"))
                       (py (string-append #$output "/libexec/beatdrop/beatdrop.py")))

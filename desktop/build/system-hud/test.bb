@@ -1,14 +1,4 @@
 #!/usr/bin/env snabb
-;; The System HUD's feed (T462): desktop/lib/system_hud.clj shapes readings
-;; into the sections segel draws, and desktop/bin/system-hud feeds segel only
-;; while the HUD is open.
-;;
-;;   snabb desktop/build/system-hud/test.bb
-;;
-;; 1. Shaping: fixture readings give the rows and tones a glance needs.
-;; 2. The feed against a stand-in for segel's socket, a fixture obs.db,
-;;    battery and varv/stale: it pushes for its generation and exits once
-;;    segel answers false (the HUD closed), so nothing runs while hidden.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -28,8 +18,6 @@
 
 (defn section [data id] (first (filter #(= id (:id %)) (:sections data))))
 (defn row [sec label] (first (filter #(= label (:label %)) (:rows sec))))
-
-;; ---------------------------------------------------------------- 1. Shaping
 
 (def host {:at 1000000 :mem-total-kb 16000000 :mem-avail-kb 800000 :swap-used-kb 2000000
            :zram-orig-kb 2000000 :zram-used-kb 500000 :psi-some-ms 3000 :psi-full-ms 6600
@@ -83,11 +71,7 @@
        (= [:varv :stale] (mapv :id (:sections (hud/hud-data {:now 0 :varv nil :stale nil})))))
 (check "the toggle: 100 -> 80, 80 -> 100" (= [80 100 80] (mapv hud/next-cap [100 80 nil])))
 
-;; ---------------------------------------------------------------- 2. The feed
-
 (defn serve!
-  "A stand-in for segel's socket at PATH: reads one form per connection and
-  answers true for the first N, false after. Returns an atom of the forms."
   [path n]
   (let [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)
         forms (atom [])]

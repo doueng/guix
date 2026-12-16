@@ -1,9 +1,3 @@
-// node test.mjs          unit: quiet.js against stand-in media elements
-// node test.mjs --e2e    also: a headless flatpak Chrome (its own profile, muted) loads the
-//                        extension over the DevTools pipe and opens youtube.com pages served
-//                        from Fetch, with a <video> that autoplays a canvas stream: there it
-//                        stays paused and play() is refused, the player takes no room, and
-//                        the same page elsewhere plays (control).
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';

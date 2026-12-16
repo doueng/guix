@@ -1,22 +1,4 @@
 (ns brygga.unified-mem-e2e
-  "Multi-app unified-memory integration test on a hidden test-display:
-   nested segel (real Mesa AGX renderD128) + throwaway Rex server + brygga-panes
-   (2 terminal tabs on workspace 1) + isolated Flatpak Chrome (AVD hardware H.264
-   video decode on workspace 2).
-
-   Verifies all four unified-memory improvements working together:
-     1. brygga-panes uses zero-copy zwp_linux_dmabuf_v1 (0 memfd:brygga-panes fds,
-        shared dmabuf kernel inodes with segel, low Private_Dirty without w->canvas)
-        and drops buffers when suspended on an inactive workspace.
-     2. segel frees its CPU wallpaper buffer (:wp-cpu-bytes = 0), tracks partial
-        damage (:partial-damage > 0), applies :smart-gaps for solo Chrome, and
-        shares dmabuf kernel inodes zero-copy with Chrome GPU.
-     3. Chrome opens apple_avd (/dev/video*) via chrome-unified's default VA-API
-        zero-copy flags and decodes H.264 frames smoothly.
-     4. Complete isolation: kills only PIDs scoped to its own throwaway profile
-        and temp dir, leaving the user's live segel and browser untouched.
-
-     cd desktop/build/brygga && bb verify:unified-mem [--keep]"
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -166,7 +148,6 @@
                "setInterval(()=>{const q=v.getVideoPlaybackQuality?v.getVideoPlaybackQuality():{};"
                "document.title='UPLAY '+(q.totalVideoFrames||0)+' '+v.currentTime.toFixed(2);},200);</script></body></html>"))
 
-    ;; Minimal segel init.clj with real wallpaper + :smart-gaps disabled initially.
     (let [cfg-dir (str root "/segel-cfg")
           wp-src (str checkout "/desktop/configs/segel/wallpaper.jpg")]
       (fs/create-dirs cfg-dir)
@@ -206,21 +187,17 @@
                 _ (reset! hub (start-in-display! display root "hub" [(str (fs/which "snabb")) "-Xmx32m" "windows"] env))
                 panes-wins #(filter (fn [w] (= pane-class (:class w))) (nv/ctl sg '(vec (segel.main/windows))))]
 
-            ;; Wait for both Rex tabs to open as brygga-panes windows in nested segel.
             (check! "both brygga-panes windows mapped inside nested segel"
                     (boolean (wait-for 20000 #(>= (count (panes-wins)) 2)))
                     (str "count=" (count (panes-wins))))
 
-            ;; Wait a moment for frames + wallpaper upload.
             (Thread/sleep 600)
 
-            ;; 1. Verify segel freed wallpaper CPU copy after GLES upload.
             (let [pf (nv/ctl sg '(segel.core/perf))]
               (check! "segel freed CPU wallpaper copy after GPU upload (:wp-cpu-bytes = 0)"
                       (= 0 (:wp-cpu-bytes pf))
                       (pr-str (select-keys pf [:wp-cpu-bytes :frames :partial-damage :full-damage]))))
 
-            ;; 2. Inspect brygga-panes zero-copy dmabuf + no w->canvas + shared inodes with segel!
             (let [panes-sock (str run-dir "/brygga-panes-" (:wayland sg) ".sock")
                   st (wait-for 5000 #(let [x (panes-stats panes-sock)] (when (and x (str/includes? x "dmabuf=")) x)))
                   panes-pid (first (filter (fn [pid]
@@ -244,7 +221,6 @@
                       (and pdirty (< pdirty 25.0))
                       (format "Private_Dirty=%.1f MiB" (double (or pdirty -1))))
 
-              ;; Trigger partial damage by typing into the active pane via virtual keyboard (wtype).
               (let [p0 (:partial-damage (nv/ctl sg '(segel.core/perf)) 0)
                     denv0 (into {} (keep #(let [[k v] (str/split % #"=" 2)] (when v [k v]))
                                          (str/split-lines (:out (p/sh "test-display" "--name" display "exec" "--" "env")))))]
@@ -257,7 +233,6 @@
                           (> p1 p0)
                           (str "partial-damage " p0 " -> " p1 " full-damage=" (:full-damage pf1)))))
 
-              ;; 3. Switch segel to workspace 2 -> workspace 1's brygga-panes must suspend & drop buffers!
               (nv/ctl sg '(segel.main/switch-workspace! 2))
               (let [st-susp (wait-for 6000 #(let [x (panes-stats panes-sock)]
                                               (when (and x
@@ -269,7 +244,6 @@
                         (some? st-susp)
                         (str/replace (str (or st-susp (panes-stats panes-sock))) "\n" " | ")))
 
-              ;; 4. Launch isolated Flatpak Chrome inside nested segel on workspace 2 with H.264 clip!
               (let [port (free-port)
                     denv (into {} (keep #(let [[k v] (str/split % #"=" 2)] (when v [k v]))
                                         (str/split-lines (:out (p/sh "test-display" "--name" display "exec" "--" "env")))))
@@ -292,7 +266,6 @@
                         (some? pages)
                         (str (some #(when (str/starts-with? (str (:title %)) "UPLAY ") (:title %)) pages)))
                 (Thread/sleep 1500)
-                ;; Enable :smart-gaps true and verify solo Chrome gets [0 0 vw vh] radius 0!
                 (nv/ctl sg '(do (swap! segel.main/wm assoc-in [:opts :smart-gaps] true)
                                 (segel.main/resync!)))
                 (Thread/sleep 400)
@@ -319,7 +292,6 @@
                           (boolean (seq c-shared))
                           (str "shared-dmabufs=" (count c-shared)))))
 
-              ;; 5. Switch back to workspace 1 -> brygga-panes must resume & allocate dmabuf cleanly!
               (nv/ctl sg '(segel.main/switch-workspace! 1))
               (let [st-res (wait-for 6000 #(let [x (panes-stats panes-sock)]
                                              (when (and x (re-find #"suspended=0" x) (re-find #"dmabuf=[1-9]" x)) x)))]

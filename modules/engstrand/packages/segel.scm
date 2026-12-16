@@ -5,15 +5,8 @@
   #:use-module (guix gexp)
   #:use-module (guix packages))
 
-;; segel, the Zig Wayland compositor with snabb embedded. Built from its
-;; checkout like Tern: its guix.scm defines the package and takes snabb from
-;; the checkout's deps/snabb link, else SNABB_DIR, else ../snabb.
 (define segel-build (checkout-package "segel" (checkout-dir "SEGEL_DIR" "segel")))
 
-;; The installed segel: the build, except that its login session runs through
-;; bin/segel-session (desktop/build/segel/segel-session.scm), which records how
-;; segel ended, its stderr and any core in ~/.local/state/segel (T311: a login
-;; ended when Chrome started and left no trace).
 (define-public segel
   (package
     (name "segel")

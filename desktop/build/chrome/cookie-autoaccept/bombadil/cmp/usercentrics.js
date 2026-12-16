@@ -7,7 +7,7 @@
   const cmp = (window.__cmp = { name: 'usercentrics', loaded: true, uiBuilt: false, stored: null });
   if (localStorage.getItem('uc_user_interaction') === 'true') {
     const tc = localStorage.getItem('euconsent-v2') || '';
-    // Purpose 1 is the first bit after 132 bits of header: char 22 of the base64url string holds it.
+    // TCF v2: Purpose 1 is bit 132 (char 22 of base64url).
     const b64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
     const bits = [...tc].map((c) => b64.indexOf(c).toString(2).padStart(6, '0')).join('');
     cmp.stored = tc.startsWith('user-') ? tc.slice(5) : bits[152] === '1' ? 'accepted' : 'rejected';

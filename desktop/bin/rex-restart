@@ -1,20 +1,4 @@
 #!/usr/bin/env snabb
-;; rex-restart: restart the local Rex server without losing a pane (T219).
-;; make refresh runs it when the server lacks the Guix session env, such as
-;; SSL_CERT_FILE, or runs an old Rex.
-;;
-;;   rex-restart            save, stop, start with the session env, check
-;;   rex-restart --dry-run  print what it would keep and the env it would pass
-;;
-;; rex server stop is a clean shutdown: Rex saves every session, window and
-;; pane, and the next server restores them and starts each pane's program
-;; again through the resume rules in ~/.config/rex/init.lua. A plain shell pane
-;; comes back as a new shell in the same place and directory. The new server
-;; gets the environment of the running brygga client, or else of the
-;; compositor, minus what describes one terminal, as brygga.main/start-local!
-;; passes it. Then every session and pane must be back, each program running
-;; again and SSL_CERT_FILE in the server's env, or it exits 1 saying what is
-;; missing.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -26,8 +10,6 @@
 (def rex (or (System/getenv "REX_RESTART_REX") "rex"))
 
 (def own-rex-env
-  "Where this rex CLI finds its server, kept when a call replaces the env:
-  REX_RUNTIME_DIR and REX_HOME point a test at a throwaway server."
   (into {} (filter (comp #{"REX_RUNTIME_DIR" "REX_HOME" "REX_CONFIG"} key)) (System/getenv)))
 
 (defn run [& args]
@@ -40,9 +22,8 @@
   (let [{:keys [exit out]} (apply run args)]
     (when (zero? exit) (json/parse-string out true))))
 
-(defn rd
-  "A /proc file's text; slurp reads its size, which /proc reports as 0, and fails."
-  [path]
+;; /proc files report size 0, so read bytes directly instead of slurp.
+(defn rd [path]
   (String. (java.nio.file.Files/readAllBytes (fs/path path))))
 
 (defn environ [pid]
@@ -60,18 +41,12 @@
         :when (seq argv)]
     {:pid pid :ppid ppid :argv (vec argv) :name (-> (first argv) (str/replace #".*/" "") (str/replace #"^-" ""))}))
 
-(defn server-env?
-  "The variables a new server gets: brygga.main/server-env?, kept in step."
-  [k]
+(defn server-env? [k]
   (not (or (#{"TERM" "TERMINFO" "TERM_PROGRAM" "TERM_PROGRAM_VERSION" "PWD" "OLDPWD"
               "SHLVL" "_" "INSIDE_EMACS"} k)
            (re-find #"^(REX_|BRYGGA_|GHOSTTY_)" k))))
 
-(defn session-env
-  "[where env] for the new server: the env of a brygga client holding
-  SSL_CERT_FILE, else of segel, with the live Wayland display and
-  segel socket. With REX_RESTART_OWN_ENV set, a test's, its own."
-  [ps]
+(defn session-env [ps]
   (let [ok #(when (get % "SSL_CERT_FILE") %)
         own (when (System/getenv "REX_RESTART_OWN_ENV") (some->> (ok (into {} (System/getenv))) (vector "this process")))
         client (some #(when (some (fn [a] (str/ends-with? a "build/brygga/bb.edn")) (:argv %))
@@ -83,11 +58,7 @@
     (when-let [[where env] (or own client wm)]
       [where (into {} (filter (comp server-env? key)) (merge env (session/wayland-env)))])))
 
-(defn programs
-  "What runs in the server's panes: each child's name, and for a shell its
-  children's, as a count by name. An idle shell counts as shell, since a
-  restored pane may start another one than it ran."
-  [ps pid]
+(defn programs [ps pid]
   (let [kids (group-by :ppid ps)]
     (frequencies
      (for [c (get kids pid)
@@ -110,9 +81,7 @@
     (or (try (f) (catch Exception _ nil))
         (when (< t ms) (Thread/sleep 250) (recur (+ t 250))))))
 
-(defn missing
-  "What BEFORE had that AFTER lacks, as lines."
-  [before after]
+(defn missing [before after]
   (concat
    (for [[l n] (:sessions before) :let [m (get-in after [:sessions l] 0)] :when (< m n)]
      (str "session " l ": " m " of " n " panes"))
@@ -138,8 +107,6 @@
         (fail "server " old " still runs 15 s after rex server stop"))
     (doseq [{:keys [db changed error]} (rex-snapshot/migrate-shells!)]
       (println (str "snapshot " db ": " (or error (str changed " saved shells renamed")))))
-    ;; The brygga client starts it too as soon as it sees it gone, from
-    ;; the same env; rex server start does nothing when one already answers.
     (let [{:keys [exit err]} (apply run {:env env} "server" "start" (mapcat #(vector "--env" %) (sort (keys env))))]
       (when-not (zero? exit) (fail "rex server start: " (str/trim err))))
     (let [after (wait-for (or (some-> (System/getenv "REX_RESTART_WAIT_MS") parse-long) 30000) #(let [s (snapshot)] (when (and s (empty? (missing before s))) s)))

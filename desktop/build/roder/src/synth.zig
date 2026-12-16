@@ -1,7 +1,3 @@
-//! Synthetic input requests from the socket: what ydotool did, in roder.
-//! `key` events go through the remaps, as ydotool's did through kanata; `raw`
-//! events go straight to the virtual keyboard. Every request lands in one
-//! bounded queue, paced at one keystroke per millisecond.
 const std = @import("std");
 const assert = std.debug.assert;
 const config = @import("config.zig");
@@ -18,7 +14,6 @@ pub const Queue = struct {
     buf: [capacity]Event = undefined,
     head: u16 = 0,
     len: u16 = 0,
-    /// When the last queued event is due, and how many share that millisecond.
     tail_due: u64 = 0,
     tail_n: u8 = 0,
 
@@ -41,7 +36,6 @@ pub const Queue = struct {
             q.tail_due = now;
             q.tail_n = 0;
         }
-        // Two events (a press and a release) per millisecond.
         if (q.tail_n == 2) {
             q.tail_due += 1;
             q.tail_n = 0;
@@ -57,7 +51,6 @@ pub const Queue = struct {
     }
 };
 
-/// Queue one request. Nothing is queued when it fails.
 pub fn parse(q: *Queue, verb: []const u8, arg: []const u8, now: u64) Error!void {
     if (std.mem.eql(u8, verb, "key") or std.mem.eql(u8, verb, "raw")) {
         const kind: Kind = if (verb[0] == 'k') .key else .raw;
@@ -116,7 +109,6 @@ pub fn parse(q: *Queue, verb: []const u8, arg: []const u8, now: u64) Error!void 
 
 const Typed = struct { code: u16, shift: bool };
 
-/// The key for CH on a US layout, the M1's.
 pub fn typeable(ch: u8) ?Typed {
     const plain = "1234567890-=qwertyuiop[]asdfghjkl;'`\\zxcvbnm,./";
     const shifted = "!@#$%^&*()_+QWERTYUIOP{}ASDFGHJKL:\"~|ZXCVBNM<>?";
@@ -132,7 +124,6 @@ pub fn typeable(ch: u8) ?Typed {
     };
 }
 
-/// Pointer events for `move DX DY`, `click BUTTON` and `wheel N`.
 pub fn pointer(verb: []const u8, arg: []const u8, out: *[8]sys.InputEvent) Error!usize {
     const syn: sys.InputEvent = .{ .type = sys.EV_SYN, .code = sys.SYN_REPORT, .value = 0 };
     var it = std.mem.tokenizeScalar(u8, arg, ' ');

@@ -1,28 +1,4 @@
 #!/usr/bin/env snabb
-;; The launcher's Chrome rows, Open Chrome (guide a c) and Cmd+Space o n (Open
-;; Chrome incognito), end to end on the hidden test display, the way the
-;; launcher runs them on the real desktop: `palette run` with the
-;; environment segel gives the launcher, the
-;; leader.edn row's argv, and the flatpak Chrome against the document portal
-;; as the user's session has it right now, which T208 found stale.
-;;
-;; 1. Chrome closed: o n opens an incognito window.
-;; 2. Chrome closed: Open Chrome opens a normal window. Then, Chrome running,
-;;    o n hands off to it, the new process exits, and the running Chrome opens
-;;    an incognito window.
-;;
-;; Both need the session bus, which flatpak's sandbox joins: before elogind
-;; linger (T465), a quick re-login's previous dbus-daemon deleted its socket,
-;; and both rows failed (T311).
-;;
-;; Chrome gets a throwaway profile through CHROME_UNIFIED_ARGS, so the hand-off
-;; goes to the test's Chrome and never to yours.
-;;
-;;   bb desktop/build/keybindings/chrome-launch-e2e.bb [--script PATH] [--own-bus] [--keep]
-;;
-;; --script runs another chrome-unified, such as the one before the fix.
-;; --own-bus gives the test a session bus of its own instead of the session's,
-;; to check the rest while the session's bus is broken.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -52,7 +28,6 @@
 (defn sh [& args] (apply p/sh args))
 (defn td [& args] (apply sh "test-display" "--name" display args))
 
-;; The pure core of chrome-unified.
 (load-file (str root "/desktop/bin/chrome-unified"))
 (check "a healthy portal runs Chrome as usual" (= :ok (portal-plan {:docs-mounted? true :instances ["1"]})))
 (check "a stale portal with no flatpak app running is restarted" (= :restart (portal-plan {:docs-mounted? false :instances []})))
@@ -61,7 +36,6 @@
        (= ["flatpak" "run" "--no-documents-portal" "com.google.Chrome"] (take 4 (command ["--incognito"] {:plan :skip}))))
 (check "--incognito reaches Chrome" (= "--incognito" (last (command ["--incognito"] {:plan :ok}))))
 
-;; The row as the launcher runs it.
 (def row (some #(when (= ["o" "n"] (:keys %)) %)
                (:bindings (edn/read-string (slurp (str root "/desktop/configs/keybindings/leader.edn"))))))
 (check "leader.edn's o n row runs ~/.local/bin/chrome-unified --incognito"
@@ -70,7 +44,6 @@
   (check "~/.local/bin/chrome-unified is the repo's script"
          (and (fs/exists? link) (str/ends-with? (str (fs/real-path link)) "/desktop/bin/chrome-unified"))
          (when (fs/exists? link) (str (fs/real-path link)))))
-;; The same row, pointed at the script under test.
 (def leader (str tmp "/leader.edn"))
 (fs/copy (str root "/desktop/configs/keybindings/palette.edn") tmp)
 (spit leader (str/replace (slurp (str root "/desktop/configs/keybindings/leader.edn"))
@@ -82,10 +55,7 @@
   (check "bindings.edn's Applications c row, Open Chrome, runs ~/.local/bin/chrome-unified" (str/includes? text row))
   (spit guide (str/replace text row (str "{:id \"c\" :label \"Open Chrome\" :command [" (pr-str script) "]}"))))
 
-(defn session-env
-  "The environment segel gives what it starts, read from a live child of the
-  session's segel (the oldest), else this one's."
-  []
+(defn session-env []
   (let [segel (some-> (sh "pgrep" "-o" "-x" "segel") :out str/split-lines first str/trim not-empty)
         child (when segel (some-> (sh "pgrep" "-P" segel) :out str/split-lines first str/trim not-empty))
         f (when child (fs/file "/proc" child "environ"))]
@@ -97,9 +67,7 @@
   (into {} (keep #(let [[k v] (str/split % #"=" 2)] (when v [k v]))
                  (str/split-lines (:out (td "exec" "--" "env"))))))
 
-(defn windows
-  "The test display's windows as [app_id title]."
-  []
+(defn windows []
   (let [tree (json/parse-string (:out (td "exec" "--" "swaymsg" "-t" "get_tree")) true)]
     (->> (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) tree)
          (filter :app_id)
@@ -119,10 +87,8 @@
 
 (def before (instances))
 
-(defn kill-test-chrome!
-  "Stop the test profile's Chrome. Its sandbox's bwrap, PID 1 there, ignores
-  SIGTERM from outside, so the signal goes to Chrome itself."
-  []
+;; Flatpak's bwrap (PID 1 in sandbox) ignores external SIGTERM, so signal Chrome directly.
+(defn kill-test-chrome! []
   (wait-for #(do (sh "pkill" "-TERM" "-f" (str "^/app/extra/chrome .*--user-data-dir=" profile))
                  (Thread/sleep 1000)
                  (and (empty? (windows)) (= before (instances))))
@@ -159,14 +125,12 @@
         doc-dir (str (or (get env "XDG_RUNTIME_DIR") "/run/user/1000") "/doc/by-app/com.google.Chrome")]
     (println (str "document portal for Chrome: " (if (fs/exists? doc-dir) "mounted" "missing (stale portal)")))
 
-    ;; 1. Chrome closed.
     (let [r (choose-o-n!)
           w (wait-for #(seq (filter incognito? (windows))) 20000)]
       (check "Chrome closed: o n opens an incognito window" w (pr-str (windows)))
       (when-not w (println (slurp log))))
     (check "the test Chrome stops before the next case" (kill-test-chrome!) (pr-str (windows)))
 
-    ;; 2. Open Chrome, then o n with Chrome running.
     (let [_ (choose! "desktop:guide:a/c")
           w (wait-for #(seq (windows)) 20000)]
       (check "Chrome closed: Open Chrome opens a normal window" (and w (not-any? incognito? (windows))) (pr-str (windows)))

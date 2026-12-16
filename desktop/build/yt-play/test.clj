@@ -1,7 +1,4 @@
 (ns yt-play-test
-  "desktop/bin/yt-play's pure parts (T489): YouTube URLs and times, the ytdl
-  format, mpv's argv and IPC lines, what M's page sends plays, the workspace's
-  layout and how the YouTube browser starts."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing run-tests]]))

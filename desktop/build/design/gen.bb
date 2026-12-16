@@ -1,11 +1,4 @@
 #!/usr/bin/env snabb
-;; Write the files that cannot read desktop/configs/design/tokens.edn
-;; themselves (T447): Ghostty's tokens.conf, which Ghostty, Rex's panes
-;; (brygga-panes), the Cmd+I popup and so skal and jjui include, and jjui's
-;; colours for its choose dialog. segel (init.clj) and Tern read the EDN.
-;;
-;;   snabb desktop/build/design/gen.bb          write them
-;;   snabb desktop/build/design/gen.bb --check  fail when one is stale (make lint)
 (ns design.gen
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -19,10 +12,7 @@
 
 (defn- fmt-num [n] (if (== n (long n)) (str (long n)) (str n)))
 
-(defn ghostty-conf
-  "Ghostty's lines for the terminals: font, weights, glass, cursor,
-  selection and padding."
-  [{:keys [color font glass space]}]
+(defn ghostty-conf [{:keys [color font glass space]}]
   (let [{:keys [regular bold italic bold-italic]} (:terminal-style font)
         [px py] (:terminal space)]
     (str "# " banner "\n"
@@ -42,10 +32,7 @@
 (def jjui-begin "# BEGIN design tokens")
 (def jjui-end "# END design tokens")
 
-(defn jjui-block
-  "jjui's [ui.colors] for its choose dialog (the w repo picker): an outline
-  border, a dim bold title and the accent on the chosen row."
-  [{:keys [color]}]
+(defn jjui-block [{:keys [color]}]
   (str jjui-begin " (" banner ")\n"
        "[ui.colors]\n"
        "\"choose border\" = { fg = \"" (:outline color) "\" }\n"
@@ -53,18 +40,14 @@
        "\"choose:selected\" = { fg = \"" (:bg-deep color) "\", bg = \"" (:accent color) "\", bold = true }\n"
        jjui-end "\n"))
 
-(defn with-block
-  "TEXT with its generated block replaced by BLOCK, or BLOCK appended."
-  [text block]
+(defn with-block [text block]
   (let [a (str/index-of text jjui-begin)
         b (some-> (str/index-of text jjui-end) (+ (count jjui-end) 1))]
     (if (and a b)
       (str (subs text 0 a) block (subs text (min b (count text))))
       (str (str/trimr text) "\n\n" block))))
 
-(defn outputs
-  "Each generated file and the text it should have."
-  [tokens]
+(defn outputs [tokens]
   (let [jjui (path "desktop/configs/jjui/config.toml")]
     {(path "desktop/configs/ghostty/tokens.conf") (ghostty-conf tokens)
      jjui (with-block (slurp jjui) (jjui-block tokens))}))

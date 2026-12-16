@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; Tests for content-addressed check caching in desktop/build/checks/affected.bb.
 (require '[babashka.fs :as fs] '[clojure.string :as str])
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))

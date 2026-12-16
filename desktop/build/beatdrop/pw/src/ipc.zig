@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The client side of beatdropd's audio socket (/run/beatdropd/audio.sock),
-//! byte for byte as GravityLinux beatdropd's src/ipc.rs speaks it:
-//!
-//!   daemon -> client  hello  16 bytes: "BDRH", version u32, rate u32, period u32
-//!   client -> daemon  frame  24-byte header "BDRF", flags u32, mvsc f32,
-//!                            frames u32, seq u64, then frames x 2 f32 (L, R)
-//!   daemon -> client  pace   16 bytes: "BDRP", flags u32, seq u64
-//!
-//! All integers and floats are little-endian. The daemon trusts nothing it
-//! reads, but the client still sends only finite samples and mvsc in [0, 1].
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -19,7 +9,6 @@ pub const flag_muted: u32 = 1 << 1;
 pub const hello_bytes = 16;
 pub const header_bytes = 24;
 pub const pace_bytes = 16;
-/// The daemon rejects packets with more frames than this.
 pub const max_frames = 2048;
 
 pub const Hello = struct {
@@ -47,7 +36,6 @@ pub fn encodeHello(h: Hello) [hello_bytes]u8 {
     return buf;
 }
 
-/// mvsc as the daemon wants it: finite and within [0, 1].
 pub fn cleanMvsc(mvsc: f32) f32 {
     if (!std.math.isFinite(mvsc)) return 0.0;
     return std.math.clamp(mvsc, 0.0, 1.0);
@@ -59,8 +47,6 @@ pub const Packet = struct {
     seq: u64,
 };
 
-/// Encode one packet into `out`, whose length must be header_bytes plus
-/// 8 bytes per frame of `samples` (interleaved L, R). Returns the bytes used.
 pub fn encodePacket(out: []u8, p: Packet, samples: []const f32) usize {
     assert(samples.len % 2 == 0);
     const frames = samples.len / 2;
@@ -87,8 +73,6 @@ pub const Decoded = struct {
     seq: u64,
 };
 
-/// Decode a packet header as the daemon does (used by the tests and the mock
-/// daemon): mvsc is clamped, an oversized frame count is an error.
 pub fn decodeHeader(buf: *const [header_bytes]u8) error{ BadMagic, TooManyFrames }!Decoded {
     if (!std.mem.eql(u8, buf[0..4], "BDRF")) return error.BadMagic;
     const frames = std.mem.readInt(u32, buf[12..16], .little);
@@ -109,9 +93,6 @@ pub fn encodePace(seq: u64) [pace_bytes]u8 {
     return buf;
 }
 
-// ---------------------------------------------------------------------------
-// The socket.
-
 fn ok(rc: usize) bool {
     return linux.errno(rc) == .SUCCESS;
 }
@@ -121,7 +102,6 @@ fn setTimeout(fd: i32, opt: u32, ms: u32) void {
     _ = linux.setsockopt(fd, linux.SOL.SOCKET, opt, std.mem.asBytes(&tv), @sizeOf(linux.timeval));
 }
 
-/// Read exactly `buf.len` bytes; false on EOF, error or timeout.
 pub fn readAll(fd: i32, buf: []u8) bool {
     var n: usize = 0;
     while (n < buf.len) {
@@ -149,8 +129,6 @@ pub fn writeAll(fd: i32, buf: []const u8) bool {
     return true;
 }
 
-/// writeAll for sockets: MSG_NOSIGNAL, so a daemon that went away is an
-/// error to reconnect from, not a SIGPIPE that kills the bridge.
 pub fn sendAll(fd: i32, buf: []const u8) bool {
     var n: usize = 0;
     while (n < buf.len) {
@@ -170,12 +148,10 @@ pub const Client = struct {
     seq: u64 = 0,
     buf: [header_bytes + max_frames * 8]u8 = undefined,
 
-    /// Connect and read the daemon's hello (2 s timeout, like ipc.rs).
     pub fn connect(path: []const u8) ?Client {
         return connectTimeout(path, 2000);
     }
 
-    /// Connect and read the daemon's hello with a bounded receive timeout.
     pub fn connectTimeout(path: []const u8, rcv_timeout_ms: u32) ?Client {
         var addr = linux.sockaddr.un{ .family = linux.AF.UNIX, .path = undefined };
         if (path.len >= addr.path.len) return null;
@@ -204,8 +180,6 @@ pub const Client = struct {
         self.fd = -1;
     }
 
-    /// Send one packet, then drain pace acks without blocking. False when
-    /// the daemon has gone; the caller reconnects.
     pub fn send(self: *Client, samples: []const f32, mvsc: f32, active: bool, muted: bool) bool {
         assert(self.fd >= 0);
         self.seq +%= 1;
@@ -218,8 +192,8 @@ pub const Client = struct {
         var drained: u32 = 0;
         while (drained < 64) : (drained += 1) {
             const rc = linux.recvfrom(self.fd, &pace, pace.len, linux.MSG.DONTWAIT, null, null);
-            if (!ok(rc)) break; // EAGAIN: nothing pending
-            if (rc == 0) return false; // the daemon closed the socket
+            if (!ok(rc)) break;
+            if (rc == 0) return false;
         }
         return true;
     }
@@ -253,7 +227,6 @@ test "a packet carries exactly the ipc.rs bytes" {
     try t.expectEqual(@as(u64, 7), std.mem.readInt(u64, out[16..24], .little));
     try t.expectEqual(@as(u32, 0x3e800000), std.mem.readInt(u32, out[24..28], .little));
     try t.expectEqual(@as(u32, 0xbf000000), std.mem.readInt(u32, out[28..32], .little));
-    // Non-finite samples go out as silence.
     try t.expectEqual(@as(u32, 0), std.mem.readInt(u32, out[32..36], .little));
     try t.expectEqual(@as(u32, 0), std.mem.readInt(u32, out[36..40], .little));
     const d = try decodeHeader(out[0..header_bytes]);

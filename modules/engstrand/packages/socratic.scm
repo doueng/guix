@@ -1,8 +1,3 @@
-;; Socratic (T266): a Socratic tutor with FSRS spaced repetition, served to
-;; the phone. Built from the checkout, like second-brain and skal: the
-;; server's Clojure, the subjects, and release/, the phone app and parameter
-;; optimiser that `bb build` compiles there. The optimiser's npm runtime
-;; (fsrs-rs as WebAssembly and its loader) comes from the npm registry by hash.
 (define-module (engstrand packages socratic)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages snabb)
@@ -19,7 +14,6 @@
 
 (define %checkout (checkout-dir "SOCRATIC_DIR" "socratic"))
 
-;; What the server needs, never ./data, where the store and sessions live.
 (define (source-file? file stat)
   (let ((rel (if (string-prefix? %checkout file)
                  (string-drop file (string-length %checkout))
@@ -38,8 +32,6 @@
     (uri (string-append "https://registry.npmjs.org/" name "/-/" file "-" version ".tgz"))
     (sha256 (base32 hash))))
 
-;; The optimiser's runtime: @open-spaced-repetition/binding (fsrs-rs for
-;; WASI, MIT) and what its loader requires, at package-lock.json's versions.
 (define %optimiser-modules
   `(("@open-spaced-repetition/binding"
      ,(npm "@open-spaced-repetition/binding" "0.6.3" "binding"
@@ -87,7 +79,7 @@
       #~(modify-phases %standard-phases
           (add-before 'install 'run-tests
             (lambda* (#:key tests? #:allow-other-keys)
-              ;; The pure tests; the server and e2e tests need curl, Claude's stand-in and a display.
+              ;; Pure tests only; server/e2e tests need a display and network.
               (when tests?
                 (setenv "HOME" (getcwd))
                 (setenv "SOCRATIC_SQLITE_LIB" #$(file-append sqlite "/lib/libsqlite3.so.0"))

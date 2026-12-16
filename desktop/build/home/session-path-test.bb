@@ -1,19 +1,4 @@
 #!/usr/bin/env snabb
-;; desktop/bin's scripts run from a new skal in a Rex tab (T376).
-;;
-;;   bb desktop/build/home/session-path-test.bb
-;;
-;; A login's environment is /etc/profile then Home's setup-environment,
-;; which greetd's ~/.profile sources before segel starts, so segel, Home Shepherd, Rex and
-;; skal all inherit it. This takes it from the installed Home
-;; (~/.guix-home), or GUIX_HOME_DIR's, such as a make build NAME=home result,
-;; with HOME set to a throwaway Rex server's root, whose ~/.local/bin links to
-;; yours (desktop/stow-home's links into desktop/bin). Then, in a tab of that
-;; server, a skal with exactly that environment
-;; - runs obs, a desktop/bin script, by name;
-;; - runs a command that appeared in a PATH directory after it looked the name
-;;   up and missed (no stale cache).
-;; Needs make home after a change to the session env or to skal.
 (require '[babashka.classpath :as cp]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -25,9 +10,7 @@
 
 (def home-dir (or (System/getenv "GUIX_HOME_DIR") (str (fs/home) "/.guix-home")))
 
-(defn session-env
-  "The environment a login with HOME gets from /etc/profile and Home's setup-environment."
-  [home]
+(defn session-env [home]
   (let [{:keys [out]} (p/sh {:in ""} "env" "-i" (str "HOME=" home) (str "HOME_ENVIRONMENT=" home-dir)
                             (str (fs/which "bash")) "-c"
                             ". /etc/profile >/dev/null 2>&1; . \"$HOME_ENVIRONMENT/setup-environment\" >/dev/null 2>&1; unset HOME_ENVIRONMENT; env -0")]
@@ -46,8 +29,6 @@
           later (str tmp "/bin")
           mk (str tmp "/mk")]
       (fs/create-dirs later)
-      ;; mk, run by path, adds later-cmd to LATER. The screen waits look for
-      ;; what the programs compute, never for text the steps type.
       (spit mk (str "#!/bin/sh\nprintf '#!/bin/sh\\necho later-$((40+2))\\n' > " later "/later-cmd\n"
                     "chmod +x " later "/later-cmd\necho made-$((1+1))\n"))
       (fs/set-posix-file-permissions mk "rwxr-xr-x")

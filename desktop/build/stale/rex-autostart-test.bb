@@ -1,10 +1,4 @@
 #!/usr/bin/env snabb
-;; A rex command in the Guix session env must never start a Rex server
-;; without SSL_CERT_FILE (T219). Rex autostart passes only an allowlist of the
-;; env, so the Home environment (modules/engstrand/features/dotfiles.scm) sets
-;; REX_AUTOSTART=false. This runs plain `rex ls` against a throwaway runtime
-;; dir with this process's env, SSL_CERT_FILE and Home's variables, as after a
-;; login, and checks that no server started, or that one holds SSL_CERT_FILE.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (def home-vars

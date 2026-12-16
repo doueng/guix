@@ -8,13 +8,6 @@
   #:use-module (guix gexp)
   #:export (feature-familiar-input))
 
-;;; The keyboard's remaps and synthetic input (T259): roder grabs the
-;;; internal keyboard, applies desktop/configs/keybindings/remap.edn and types
-;;; for Workers and tests over /run/roder.sock.
-
-;; roder reads the user's remap.edn in place (stowed from the repo), so an edit
-;; applies with `roder reload`; /etc's copy from the last switch runs when that
-;; file is missing or fails to compile.
 (define %roder-service
   (simple-service 'familiar-roder shepherd-root-service-type
     (list (shepherd-service

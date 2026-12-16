@@ -1,11 +1,3 @@
-;; Chrome playback of the AVD bench streams (T478): an isolated Flatpak Chrome
-;; (its own profile, started through chrome-unified) on a hidden test-display
-;; plays each stream from ~/.cache/avd-bench (make them with `bench.bb streams`)
-;; and reports the decoder Chrome picked, dropped frames, Chrome's CPU and system
-;; power.  --sw runs the same with software decode, the before case.
-;; Kills only the processes of its own profile, never your Chrome.
-;;
-;;   snabb desktop/build/avd/chrome-play.bb [--sw] [--seconds 15] [NAME..]
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -42,9 +34,7 @@
               ppid (some-> (re-find #"\) \S+ (\d+)" stat) second parse-long)]]
     {:pid pid :ppid ppid :cmd cmd :stat stat}))
 
-(defn test-procs
-  "Processes of this run's profile and their descendants, never the user's Chrome."
-  []
+(defn test-procs []
   (let [all (all-procs) roots (set (map :pid (filter #(str/includes? (:cmd %) profile) all)))]
     (loop [seen roots]
       (let [nxt (into seen (map :pid (filter #(contains? seen (:ppid %)) all)))]

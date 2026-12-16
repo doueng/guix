@@ -12,7 +12,6 @@
 
 (define %checkout (checkout-dir "SECOND_BRAIN_DIR" "second-brain"))
 
-;; Only what the app needs, so personal data in data/ never enters the store.
 (define (source-file? file stat)
   (let ((rel (if (string-prefix? %checkout file)
                  (string-drop file (string-length %checkout))

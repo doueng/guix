@@ -1,6 +1,4 @@
-(ns pbt.fixture
-  "Code for pbt.harness-test to instrument: each kind of branch the
-  coverage rewriting counts, with recur in tail positions.")
+(ns pbt.fixture)
 
 (defmulti shape (fn [x] (if (vector? x) :vec :other)))
 (defmethod shape :vec [x] (count x))

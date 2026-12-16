@@ -1,33 +1,8 @@
 #!/usr/bin/env snabb
-;; obs: what the machine and our programs did, for agents (T243). EDN on stdout,
-;; --json for JSON. The obs skill (desktop/pi/agent/skills/obs/SKILL.md) teaches it.
-;;
-;;   obs now                       a live sample: host figures and the top processes
-;;   obs mem [--top N] [--since 1d] [--by group] [--label L [--bucket 1h]]
-;;   obs cpu [--top N] [--since 1h] [--by group]
-;;   obs host [--since 1d] [--bucket 1h]
-;;   obs logs                      every log source, its files and whether we may read them
-;;   obs logs --source S [--since 10m] [--grep RE] [-n 200]
-;;   obs events [--since 1h] [--kind RE] [--thread T] [-n 50]   varv super's event log
-;;   obs trace [--name RE] [--since 1d] [--slow MS] [-n 20] [--summary] [--id TRACE]
-;;   obs kills [--since 1w] [--list [-n 50]]   earlyoom's kills by day and label, with memory at the time
-;;   obs crashes [--since 1w]      Home Shepherd services that crashed or were disabled, per day
-;;   obs pressure [--since 1d] [--bucket 1h]   memory pressure: swap traffic, faults, reclaim stalls, PSI, kills
-;;   obs cmdline [--label L | --pid P] [--since 1w] [-n 20]   command lines the collector saw (scrubbed, 120 chars)
-;;   obs alert [--list [-n 20]]    notify about kills, crash loops and low disk (obs-collector, every 5 min); --list what it sent
-;;   obs triage [--file|--state]   auto-triage (T464): the anomalies it sees and what it would file into varv;
-;;                                 --file files them (obs alert does, every 5 min); --state its state and config
-;;   obs status                    the collector: last sample, its cost, the store
-;;   obs collect                   one sample into the store now (obs-collector, the resident
-;;                                 obs-sampler, takes one each minute)
-;;   obs begin NAME | obs end NAME [--status ok|error] [--attr k=v]...
-;;   obs run NAME -- CMD...        run CMD as a span
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
 (def varv-src
-  ;; varv's source (obs reads super.db through varv.sqlite): beside the bin/
-  ;; ~/.local/bin/varv links into, ~/projects/varv since T359.
   (some-> (fs/path (fs/home) ".local/bin/varv") (#(when (fs/exists? %) (fs/real-path %)))
           fs/parent fs/parent (fs/path "src") str))
 (classpath/add-classpath (str here "/desktop/lib" (some->> varv-src (str ":"))))

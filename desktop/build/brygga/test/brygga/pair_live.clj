@@ -1,12 +1,3 @@
-;; The live session, after a reconfigure or a login: every Tern pair Rex has
-;; (a pane labelled tern-pair:ROWS:OWNER, T415) shows as a window stacked
-;; under its owner's in the running segel, the same column, not beside it.
-;; Also checks that the running segel takes reconcile-rex!'s :below at all: a
-;; segel built from a checkout that lacked it lays the pair out side by side
-;; (T415 W592: make system built segel from ~/projects/segel files older than
-;; main). Read-only: it asks segel, Rex and the hub's windows file.
-;;
-;;   bb verify:pair-live      exit 0 when every check passes
 (ns brygga.pair-live
   (:require [babashka.process :as p]
             [cheshire.core :as json]
@@ -29,23 +20,17 @@
       (str/trim (or (.readLine in) "")))))
 
 (defn- labels
-  "{block label} of Rex session SESSION."
   [session]
   (let [{:keys [exit out]} (p/sh "rex" "--autostart=false" "block" "ls" "--json" "-s" session)]
     (when (zero? exit)
       (into {} (for [b (:blocks (json/parse-string out true))] [(:block_id b) (:label b)])))))
 
 (defn stacked?
-  "Whether window BOTTOM ({:at [x y] :size [w h]}) is under window TOP in one
-  column: the same left edge and width, its top at or below TOP's bottom."
   [top bottom]
   (let [[tx ty] (:at top) [tw th] (:size top) [bx by] (:at bottom) [bw _] (:size bottom)]
     (and (= tx bx) (= tw bw) (>= by (+ ty th)))))
 
 (defn pairs
-  "[{:owner window :pair window}] for every Tern pair the hub shows, from its
-  windows file WF ({:wins {block window}}), Rex's LABELS and segel's CLIENTS
-  by address; only pairs whose owner window is on screen (its tab active)."
   [wf labels clients]
   (let [by-addr (into {} (map (juxt :address identity)) clients)
         shown? #(some-> % :size first pos?)]

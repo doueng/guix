@@ -1,9 +1,6 @@
-"""Just enough EDN for the controller's line protocol: write requests, read
-responses. Keywords read as ':name' strings so they compare as plain data."""
 import re
 
 _TOKEN = re.compile(r'''\s*(?:(,)|(;[^\n]*)|(\#\{)|([\[\]{}()])|("(?:[^"\\]|\\.)*")|([^\s,\[\]{}()"]+))''', re.S)
-
 
 def dumps(x):
     if x is None:
@@ -26,7 +23,6 @@ def dumps(x):
         return '#{' + ' '.join(dumps(v) for v in x) + '}'
     raise TypeError(type(x))
 
-
 def _atom(t):
     if t == 'nil':
         return None
@@ -38,12 +34,10 @@ def _atom(t):
         return int(t.rstrip('N'))
     if re.fullmatch(r'[-+]?\d+\.\d*(?:[eE][-+]?\d+)?M?|[-+]?\d+[eE][-+]?\d+', t):
         return float(t.rstrip('M'))
-    return t  # keyword (':x'), symbol, char, tagged literal: kept as text
-
+    return t
 
 def _unescape(s):
     return re.sub(r'\\(.)', lambda m: {'n': '\n', 't': '\t', 'r': '\r'}.get(m.group(1), m.group(1)), s)
-
 
 def loads(text):
     toks = []
@@ -66,7 +60,7 @@ def loads(text):
         if t[0] == 'str':
             return t[1]
         if t[0] == 'at':
-            if t[1].startswith('#') and t[1] != '#':  # tagged literal: read the form after it
+            if t[1].startswith('#') and t[1] != '#':
                 v = read()
                 return v
             return _atom(t[1])
@@ -89,7 +83,6 @@ def loads(text):
         return out
 
     return read()
-
 
 def _hashable(v):
     if isinstance(v, list):

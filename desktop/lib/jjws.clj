@@ -1,7 +1,4 @@
 (ns jjws
-  "jj workspace inspection and safe cleanup (T362, T380). Shared by
-  desktop/configs/skal/init.clj (interactive jjws command + fzf picker) and
-  desktop/lib/jj_tidy.clj (programmatic planning and safe removal)."
   (:require [babashka.fs :as fs]
             [babashka.process :as proc]
             [clojure.edn :as edn]
@@ -10,10 +7,7 @@
 (defn- env-map [env] (or env (into {} (System/getenv))))
 (defn- env-get [env k] (get (env-map env) k))
 
-(defn data-dirs
-  "Where varv may keep its super dir: XDG_DATA_HOME, then ~/.local/share by HOME
-  and by the account's home, as a sandbox can move both."
-  [& [env]]
+(defn data-dirs [& [env]]
   (let [e (env-map env)]
     (distinct (remove nil? [(get e "XDG_DATA_HOME")
                             (some-> (get e "HOME") (str "/.local/share"))
@@ -22,16 +16,14 @@
 (defn varv-ws-dirs [& [env]]
   (vec (for [d (data-dirs env) app ["varv" "bbh"]] (str d "/" app "/super/workspaces"))))
 
-(defn jj! "Runs jj in dir; {:exit :out :err}." [env dir & args]
+(defn jj! [env dir & args]
   (apply proc/sh {:dir (str dir) :env (env-map env) :continue true} "jj" "--no-pager" "--color=never" args))
 
 (defn- under? [p dir] (and p (str/starts-with? (str p) (str dir "/"))))
 
 (defn canon [p] (str (if (fs/exists? p) (fs/real-path p) (fs/absolutize p))))
 
-(defn varv-live
-  "{:orphans #{dir} :workers {thread worker}} from varv super, nil when it does not answer."
-  [& [env]]
+(defn varv-live [& [env]]
   (let [e (env-map env)
         call (fn [data cmd]
                (try (let [sub-env (assoc (dissoc e "VARV_SUPER_TOKEN" "VARV_ROLE") "XDG_DATA_HOME" data)
@@ -47,9 +39,7 @@
                    :workers (into {} (keep #(when (:worker %) [(:id %) (:worker %)])) threads)})))
             (data-dirs e)))))
 
-(defn main-checkout
-  "The main checkout of the repo that the jj workspace at dir belongs to, nil outside jj."
-  [dir & [env]]
+(defn main-checkout [dir & [env]]
   (let [r (jj! env dir "--ignore-working-copy" "root")]
     (when (zero? (:exit r))
       (let [root (str/trim (:out r)) ptr (fs/path root ".jj" "repo")]
@@ -74,7 +64,6 @@
         varv-dir (some #(under? p (canon %)) (varv-ws-dirs env))
         thread (re-find #"^T\d+" base)
         worker (when live (get-in live [:workers thread]))]
-    ;; Default and main checkout are filtered from the listing; kept here as a safety net.
     (cond (= "default" name) ["default workspace" nil]
           (= p main) ["main checkout" nil]
           (= p here) ["the workspace you are in" nil]
@@ -83,8 +72,6 @@
           (and varv-dir (fs/directory? p) (not ((:orphans live) p))) ["varv keeps it" nil])))
 
 (defn workspaces
-  "The jj workspaces of REPOS (main checkouts) as rows, without each repo's
-  default workspace or main checkout. OPTS may specify :cwd and :env."
   ([repos] (workspaces repos {}))
   ([repos {:keys [cwd env]}]
    (let [e (env-map env)
@@ -103,17 +90,13 @@
                        :modified (java.time.Instant/ofEpochSecond (parse-long secs))
                        :path path :repo repo))))))
 
-(defn- wc-state
-  "Snapshots the workspace at path and returns {:empty :described}, nil when jj cannot."
-  [env path]
+(defn- wc-state [env path]
   (let [r (jj! env path "log" "--no-graph" "-r" "@" "-T" "empty ++ \"\\t\" ++ description")]
     (when (zero? (:exit r))
       (let [[e d] (str/split (:out r) #"\t" 2)]
         {:empty (= "true" e) :described (not (str/blank? d))}))))
 
 (defn decide
-  "What removing the workspace row may do, snapshotting its working copy first:
-  {:keep why}, {:act :forget|:delete :why why} or {:ask why}."
   ([ws] (decide ws nil))
   ([{:keys [path keep exists]} env]
    (if keep
@@ -128,9 +111,7 @@
                                (not clean) "unsaved, undescribed changes"
                                :else "outside varv's workspaces and /tmp")})))))
 
-(defn settle
-  "decision with an {:ask} resolved by answer (:forget, :delete or nil/:skip)."
-  [decision answer]
+(defn settle [decision answer]
   (if-let [why (:ask decision)]
     (case answer
       :delete {:act :delete :why why}
@@ -149,9 +130,6 @@
                          (= :delete act) (do (fs/delete-tree (canon path)) (row :forgot+deleted why))
                          :else (row :forgot why)))))))
 
-(defn named
-  "REPO's workspace row called NAME, or a {:keep} row when it is the default
-  workspace, the main checkout or not a workspace."
-  [repo name & [opts]]
+(defn named [repo name & [opts]]
   (or (some #(when (= name (:name %)) %) (workspaces [repo] (or opts {})))
       {:name name :repo repo :path "" :keep (str "not a removable workspace of " repo)}))

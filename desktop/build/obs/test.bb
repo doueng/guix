@@ -1,11 +1,7 @@
 #!/usr/bin/env snabb
-;; obs (desktop/bin/obs, desktop/lib/obs): labels, a sample of a made-up /proc
-;; and /sys, the store's answers, spans, logs and traces, then the CLI on a
-;; scratch store against this machine.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p]
          '[cheshire.core :as json] '[clojure.edn :as edn] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
-;; obs.store reads through varv.sqlite, from varv's checkout (T359).
 (def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")))
 (classpath/add-classpath (str root "/desktop/lib:" varv-checkout "/src"))
 (require '[obs.store :as store] '[obs.span :as span]
@@ -15,7 +11,6 @@
 (def tmp (str (fs/create-temp-dir {:prefix "obs-test"})))
 (defn put! [rel s] (let [f (str tmp "/" rel)] (fs/create-dirs (fs/parent f)) (spit f s) f))
 
-;; A made-up machine: 16 kB pages, two processes, a battery and one sensor.
 (defn proc! [pid argv comm ticks rss-pages pss-kb]
   (put! (str "m/proc/" pid "/cmdline") (str (str/join "\u0000" argv) "\u0000"))
   (put! (str "m/proc/" pid "/stat") (str pid " (" comm ") S 1 0 0 0 0 0 0 0 0 0 " ticks " 0 0 0 0 0 0 0 500 0"))
@@ -40,8 +35,6 @@
 (put! "m/proc/pressure/memory" "some avg10=0.00 avg60=0.00 avg300=0.00 total=1000000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=500000\n")
 (put! "m/sys/block/zram0/mm_stat" "4194304000 1811606708 2097152000 0 2664153088 4982 239233 66507 129281\n")
 
-;; The sampler (desktop/build/obs-sampler) takes each sample into a store, as
-;; its service does each minute; a sample reads back as {:host {...} :procs [...]}.
 (load-file (str root "/desktop/build/obs-sampler/built.clj"))
 (def sampler (obs-sampler.built/binary))
 (def db-file (str tmp "/obs.db"))
@@ -53,7 +46,6 @@
           :procs (store/q db "select * from proc where at = ?" at)}
          (finally (store/close! db)))))
 (def s1 (sample! db-file (str tmp "/state") 1000))
-;; A minute later: varv used 2 s of CPU, chrome none, the machine 30% busy.
 (put! "m/proc/10/stat" "10 (bb) S 1 0 0 0 0 0 0 0 0 0 300 0 0 0 0 0 0 0 500 0")
 (put! "m/proc/stat" "cpu  130 0 100 870 0 0 0 0\n")
 (put! "m/proc/vmstat" "pswpin 110\npswpout 260\npgmajfault 80\nallocstall_dma 1\nallocstall_normal 5\npgscan_direct 900\nworkingset_refault_anon 30\nworkingset_refault_file 5\noom_kill 1\n")
@@ -72,7 +64,6 @@
   (span/begin! "make-home")
   (span/begin! "make-home")
   (span/end! "make-home" "ok" {})
-  ;; make switch: one run killed mid-step (its pid gone), then one that ends.
   (put! "spans/open/make-switch.999999999.edn" (pr-str {:name "make-switch" :start 5000 :pid 999999999 :trace "t9" :id "r9" :step "home-build"}))
   (span/open! "make-switch" {:trace "t10" :id "r10"})
   (span/step! "make-switch" "reconfigure")
@@ -119,7 +110,6 @@
 (obs "collect")
 
 (def results
-  ;; Labels and scrubbing are the sampler's unit tests (src/label.zig).
   [["the stat fields count from the comm's last ')'" (= 500 (:start (by-label s2 "varv acp W7")))]
    ["the first sample has no CPU figures; the next reports CPU over the interval"
     (and (nil? (get-in s1 [:host :cpu-pct])) (= 30.0 (get-in s2 [:host :cpu-pct]))

@@ -1,11 +1,3 @@
-// The Vomnibar draws no white outside its box, from the first frame on (T179).
-// Headed Chrome in a test display (desktop/bin/test-display): for each color scheme (light, dark, forced dark) and
-// page (light, dark, dark with color-scheme: dark, light dark, one that styles every iframe white), it opens the
-// Vomnibar by every route (o O T b keys, the vomnibar, vomnibar-new-tab and vomnibar-tabs commands; the popup on a
-// chrome:// page; the new tab page) and grabs the screen with grim as fast as it can for the first ~800 ms.
-// A pixel fails when it is white, was clearly darker before the Vomnibar opened, and lies in the frame but outside
-// the box and its shadow (anywhere, for the popup and the new tab page).
-// node test/e2e/backdrop.mjs [OUT-DIR]   (OUT-DIR keeps the failing shots as PPM)
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,8 +13,7 @@ if (!process.env.TEST_DISPLAY) {
 const out = process.argv[2] || null;
 if (out) mkdirSync(out, { recursive: true });
 const run = (cmd, ...a) => execFileSync(cmd, a, { maxBuffer: 64 << 20 });
-// Each wtype adds a virtual keyboard and removes it on exit; with none left Chrome loses focus, so one wtype that
-// sleeps keeps the seat's keyboard for the run (as in scripts/gdocs-live.mjs).
+// Keep a seat keyboard alive: wtype drops its virtual keyboard on exit, blurring Chrome.
 const keeper = spawn('wtype', ['-s', '3600000', '-k', 'Shift_L'], { stdio: 'ignore' });
 
 function grab() {
@@ -33,7 +24,6 @@ function grab() {
   const w = +tok(), h = +tok(); tok(); i++;
   return { w, h, px: buf.subarray(i), raw: buf };
 }
-// A PPM grab as PNG, so the failing shots open anywhere.
 function png(img) {
   const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
   const crc = (b) => { let c = ~0; for (const x of b) c = crcT[(c ^ x) & 255] ^ (c >>> 8); return (~c) >>> 0; };
@@ -44,11 +34,8 @@ function png(img) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
 }
 const WHITE = 247;
-// Was the pixel clearly darker before? Near-white that turns white (a page's hover highlight leaving) is no backdrop.
 const darker = (img, x, y) => { const o = (y * img.w + x) * 3, p = img.px; return Math.min(p[o], p[o + 1], p[o + 2]) < 230; };
 const white = (img, x, y) => { const o = (y * img.w + x) * 3, p = img.px; return p[o] >= WHITE && p[o + 1] >= WHITE && p[o + 2] >= WHITE; };
-// White pixels in IMG that were clearly darker in BASE, inside rectangle AREA (else the whole grab) and outside
-// rectangle SKIP; returns the count and a bounding box.
 function newWhite(img, base, { area, skip } = {}) {
   let n = 0, box = null;
   const a = area || { x0: 0, y0: 0, x1: img.w, y1: img.h };
@@ -61,7 +48,6 @@ function newWhite(img, base, { area, skip } = {}) {
   }
   return { n, box };
 }
-// Up to MS of screen grabs, as fast as grim goes.
 async function burst(ms = 800) {
   const shots = [], t0 = Date.now();
   while (Date.now() - t0 < ms) shots.push({ t: Date.now() - t0, img: grab() });
@@ -72,18 +58,15 @@ const schemes = {
   light: ['--blink-settings=preferredColorScheme=1'],
   dark: ['--blink-settings=preferredColorScheme=0'],
   forced: ['--blink-settings=preferredColorScheme=0', '--enable-features=WebContentsForceDark'],
-  // Dark, in an incognito window (split mode: its own worker, so keys only), and its new tab page by Ctrl+T.
   incognito: ['--blink-settings=preferredColorScheme=0'],
 };
 let pageRe = null;
-// PAGES=name=url,... checks those pages instead: real sites, or /fixture.html from test/fixtures.
 const pages = process.env.PAGES ? Object.fromEntries(process.env.PAGES.split(',').map((p) => p.split(/=(.*)/s).slice(0, 2))) : {
   light: 'bg=%23dcdcdc',
   dark: 'bg=%23111',
   'scheme-dark': 'bg=%23111&scheme=dark',
   'scheme-light-dark': 'bg=Canvas&scheme=light%20dark',
   iframes: 'bg=%23111&iframes=1',
-  // As GitHub does: a color-scheme meta, which also sets what color-scheme: normal means in this page.
   'meta-light-dark': 'bg=Canvas&meta=light%20dark',
   'meta-dark': 'bg=%23111&meta=dark',
 };
@@ -111,7 +94,6 @@ try {
           await sleep(200);
         }
         if (process.env.DEBUG) console.log('incognito worker ready');
-        // One full-screen incognito window: open it, then close the normal one.
         await evaluate(b.cdp, w, `chrome.windows.getAll().then(async (ws) => { await chrome.windows.create({ incognito: true, url: 'about:blank' }); for (const x of ws) await chrome.windows.remove(x.id); return true; })`);
         await sleep(1500);
         if (process.env.DEBUG) console.log('incognito window', (await b.cdp('Target.getTargets')).targetInfos.filter((t) => t.type === 'page').map((t) => t.url));
@@ -151,7 +133,6 @@ try {
         await close();
         await sleep(400);
       };
-      // The frame and the box in screen pixels, the box grown by its shadow; the page's viewport sits at the bottom of the full-screen window.
       const frameBox = async () => {
         const ps = await target(pageRe);
         const vh = await evaluate(b.cdp, ps, 'innerHeight');
@@ -159,7 +140,6 @@ try {
         const r = await evaluate(b.cdp, fs, `(() => { const r = document.getElementById('vomnibar').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom, innerWidth]; })()`);
         const vw = await evaluate(b.cdp, ps, 'innerWidth');
         const fx = (vw - r[4]) / 2, fy = 54, oy = H - vh, g = 40;
-        // AREA is the frame (600 px tall, as content/ui.cljs sizes it); SKIP the box and its shadow.
         return { area: { x0: Math.floor(fx), y0: oy + fy, x1: Math.ceil(fx + r[4]), y1: oy + fy + 600 },
           skip: { x0: Math.floor(fx + r[0] - g), y0: Math.floor(oy + fy + r[1] - g), x1: Math.ceil(fx + r[2] + g), y1: Math.ceil(oy + fy + r[3] + g) } };
       };
@@ -184,7 +164,6 @@ try {
           await check(`${scheme}/${page}/${route}`, open, frameBox, escape);
         }
       }
-      // Pages the content script can't reach: the popup window (light schemes draw it white on purpose) and the new tab page.
       if (scheme === 'incognito') {
         const tabs = async () => (await b.cdp('Target.getTargets')).targetInfos.filter((t) => t.type === 'page');
         await check(`${scheme}/newtab`, async () => run('wtype', '-M', 'ctrl', 't', '-m', 'ctrl'), async () => null,

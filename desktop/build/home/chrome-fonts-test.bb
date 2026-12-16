@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; Chrome's sandbox fontconfig must not offer the system profile's fonts/web/
-;; files (docs/fonts.html). Copies a font into a throwaway fonts/web/ and a
-;; fonts/truetype/ directory, then asks fc-list with and without
-;; desktop/build/home/chrome-fonts.conf: the rule must drop the web/ copy only.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (def conf (str root "/desktop/build/home/chrome-fonts.conf"))

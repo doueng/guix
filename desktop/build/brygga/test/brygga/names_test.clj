@@ -1,6 +1,4 @@
 (ns brygga.names-test
-  "Tabs name themselves from what runs in them, and no Rex IDs reach window
-  titles or session labels (T210)."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [brygga.model :as m]
@@ -18,8 +16,6 @@
 (defn- rex-view [label windows] {:session_id sid :label label :revision 1 :active_window_id (:window_id (first windows)) :windows windows})
 
 (defn- shown
-  "A model on one server (or SERVERS) showing VIEW, every pane's process
-  told as a login fish in /home/u."
   [view & {:keys [servers startup]}]
   (let [[mm outs] (m/set-view (m/new-model (or servers [{:label "local"}]) {:env {"HOME" "/home/u"} :startup startup})
                               0 (m/view-of view))]
@@ -75,7 +71,6 @@
     (is (= "A very long pag…" (names/pane-name (assoc info :title "A very long page title") "/home/u")))))
 
 (deftest skal-is-named-by-its-directory
-  ;; skal (T274) runs as snabb with argv0 skal, as Rex reports it.
   (is (= "guix" (names/pane-name {:fg {:name "snabb" :argv0 "skal" :cwd "/home/u/guix"}} "/home/u"))))
 
 (deftest ssh-is-named-by-its-host

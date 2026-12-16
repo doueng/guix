@@ -6,7 +6,6 @@
 (load-file "desktop/bin/keyleader")
 (require '[segel-ipc :as segel])
 
-;; This checkout's tables, not the ones linked into ~/.config.
 (alter-var-root #'keyleader/config-path (constantly (constantly "desktop/configs/keybindings/leader.edn")))
 (alter-var-root #'keyguide/config-path (constantly (constantly "desktop/configs/keybindings/bindings.edn")))
 (def leader-grammar (keyleader/load-grammar))

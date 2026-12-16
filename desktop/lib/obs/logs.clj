@@ -1,21 +1,14 @@
-;; Every log on the machine an agent may want, as one catalog of sources read
-;; in place: no copies, no daemon. A source names files and how their lines
-;; carry time; reading tails the newest file and keeps lines since a time.
 (ns obs.logs
   (:require [babashka.fs :as fs]
             [clojure.string :as str]))
 
 (def ts-formats
-  "Timestamp at the start of a line: a regex and how to read its match."
   {:shepherd {:re #"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)" :fmt "yyyy-MM-dd HH:mm:ss"}
    :slash {:re #"^(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d)" :fmt "yyyy/MM/dd HH:mm:ss"}
    :syslog {:re #"^([A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d)" :fmt "MMM ppd HH:mm:ss"}
-   ;; A trailing Z marks UTC (the root helper's lines since T465); without it, local time.
    :iso {:re #"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ?)" :fmt "yyyy-MM-dd'T'HH:mm:ss"}})
 
-(defn catalog
-  "Sources as {:name :files :ts :what}. ENV has :home, :runtime-dir and :data-dir."
-  [{:keys [home runtime-dir data-dir]}]
+(defn catalog [{:keys [home runtime-dir data-dir]}]
   (let [st (str home "/.local/state")
         g (fn [root pat] (when (fs/exists? root) (sort-by #(- (fs/file-time->millis (fs/last-modified-time %))) (map str (fs/glob root pat)))))]
     (concat
@@ -41,17 +34,12 @@
        {:name (str "system:" (str/replace n #"\.log$" "")) :what "syslog and system daemons (root only)" :ts :syslog
         :files [(str "/var/log/" n)]}))))
 
-(defn describe
-  "A source with each file's size, time and whether we may read it."
-  [src]
+(defn describe [src]
   (assoc (select-keys src [:name :what])
          :files (vec (for [f (:files src) :when (fs/exists? f)]
                        {:path f :bytes (fs/size f) :modified (str (fs/last-modified-time f)) :readable (fs/readable? f)}))))
 
-(defn line-ms
-  "Epoch ms of LINE's leading timestamp in format TS (local time, or UTC when
-  it ends in Z), or nil."
-  [ts line year]
+(defn line-ms [ts line year]
   (when-let [{:keys [re fmt]} (ts-formats ts)]
     (when-let [[_ s] (re-find re line)]
       (try
@@ -62,20 +50,14 @@
           (.toEpochMilli (.toInstant (.atZone ldt (if utc? java.time.ZoneOffset/UTC (java.time.ZoneId/systemDefault))))))
         (catch Exception _ nil)))))
 
-(defn tail-lines
-  "The last lines of file F, reading at most MAX-BYTES from its end."
-  [f max-bytes]
+(defn tail-lines [f max-bytes]
   (with-open [raf (java.io.RandomAccessFile. (str f) "r")]
     (let [len (.length raf) start (max 0 (- len max-bytes)) buf (byte-array (- len start))]
       (.seek raf start)
       (.readFully raf buf)
       (cond-> (str/split-lines (String. buf "UTF-8")) (pos? start) rest))))
 
-(defn read-source
-  "Lines of SRC: {:source :file :at :line}, newest last. SINCE-MS keeps lines at
-  or after it (lines without a time inherit the one before; a file without
-  timestamps counts only when modified since). GREP is a regex string. At most N."
-  [src {:keys [since-ms grep n max-bytes] :or {n 200 max-bytes (* 4 1024 1024)}}]
+(defn read-source [src {:keys [since-ms grep n max-bytes] :or {n 200 max-bytes (* 4 1024 1024)}}]
   (let [re (some-> grep re-pattern)
         year (.getYear (java.time.LocalDate/now))]
     (->> (for [f (:files src)

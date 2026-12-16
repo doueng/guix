@@ -48,12 +48,7 @@
              (chmod key #o600)
              (chmod (string-append key ".pub") #o644)))))))
 
-;; T309: some networks' resolvers (IBMGuest's OpenDNS) sinkhole tailscale.com,
-;; so tailscaled cannot reach its control server, logs out, and MagicDNS names
-;; such as the offload builder stop resolving.  The dns-fallback Home service
-;; pins all DNS to Cloudflare while Cloudflare answers.  When it is held on the
-;; network's resolver, or not running, NetworkManager's dnsmasq still sends
-;; Tailscale's own domains to public resolvers.
+;; Bypass captive/corporate resolvers that sinkhole tailscale.{com,io}.
 (define %tailscale-control-dns
   (plain-file "tailscale-control.conf"
               (string-append
@@ -62,8 +57,6 @@
                "server=/tailscale.io/1.1.1.1\n"
                "server=/tailscale.io/9.9.9.9\n")))
 
-;; Lets dns-fallback, running as the user, set NetworkManager's global DNS
-;; without a password prompt.  It grants only that action.
 (define %global-dns-polkit
   (file-union
    "polkit-nm-global-dns"
@@ -91,13 +84,10 @@
                (user "offload")
                (host-key #$%builder-host-key)
                (private-key "/etc/guix/offload/id_ed25519")
-               ;; guix-builder's --max-jobs (system/builder.scm), so a
-               ;; Worker's build no longer queues the person's switch.
                (parallel-builds 2)
                (overload-threshold 0.8)))
       '()))
 
-;; Offload to guix-builder when configured; allow local builds otherwise.
 (define %local-max-jobs (if %builder? "0" "2"))
 
 (define %earlyoom-kills-log "/var/log/earlyoom-kills.log")
@@ -122,21 +112,10 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
         (close-port (open-file log "a"))
         (chmod log #o644))))
 
-;; Disk headroom (T458).  Hourly, like guix-builder's job (system/builder.scm)
-;; but at 25G: guix gc does nothing while 25G is free, and otherwise deletes
-;; dead store items until it is.  It frees what old generations no longer hold:
-;; disk-prune (features/disk.scm) drops Home and Guix generations older than
-;; a week but the newest ten, and make gc the system's, since that rewrites the
-;; boot menu.  obs alert warns below 15G or 15% free.
 (define %store-gc-jobs
   (list #~(job "23 * * * *" "guix gc --free-space=25G")))
 
-;; Core dumps go through this handler, never to the crashing program's working
-;; directory (T458: a 6.9G vela core sat in ~/guix).  The kernel pipes every
-;; dump here whatever the core limit, so it honors the soft limit itself (%c;
-;; 0 by default, raised only in segel's session by segel-session.scm), keeps
-;; the newest five in /var/lib/cores, writes nothing while / has under 20G
-;; free, and stops at 8G, sparse, owned by the crashing user.
+;; Kernel ignores RLIMIT_CORE when piping core_pattern, so check %c in the handler.
 (define %core-dir "/var/lib/cores")
 
 (define %core-handler
@@ -182,13 +161,6 @@ chown \"$2\" \"$f\"
             (lambda (port)
               (display (string-append "|" #$%core-handler " %P %u %c %t %e") port)))))))
 
-;; Root work for the desktop, from the store (T322): oom_score_adj -500 for
-;; the varv super controller and Router, the heavy-job slot's memory cap
-;; (requests under /run/root-helper/requests from varv.heavy), and a copy of the
-;; offload, DNS and earlyoom lines of root-only logs in
-;; /var/log/root-helper/system.log, which obs logs reads; also the remote
-;; reboot (T444) and the battery's charge cap (T462).  It waits on events, not
-;; a timer (T465).  See desktop/build/root-helper/src/main.zig.
 (define %root-helper-service
   (simple-service 'familiar-root-helper shepherd-root-service-type
     (list (shepherd-service
@@ -202,13 +174,7 @@ chown \"$2\" \"$f\"
            (stop #~(make-kill-destructor))
            (respawn? #t)))))
 
-;; elogind linger for engstrand (T315, T465): /run/user/1000 lives from boot to
-;; shutdown, so the first login's Home Shepherd stays the only one and later
-;; logins reuse it, instead of a quick re-login racing the previous login's
-;; Shepherd for sockets and locks (docs/shepherd-multi-login.html).  Guix's
-;; elogind-configuration has no linger field yet (PR 12720); elogind reads this
-;; file, and creates the runtime directory for it at boot.  Restart the Home
-;; Shepherd with home-shepherd-restart, since a re-login no longer does.
+;; Guix's elogind-configuration lacks a linger field (PR 12720); create linger file directly.
 (define %elogind-linger-activation
   (simple-service 'familiar-elogind-linger activation-service-type
     #~(let ((dir "/var/lib/elogind/linger"))
@@ -216,20 +182,11 @@ chown \"$2\" \"$f\"
                   (list "/var/lib/elogind" dir))
         (close-port (open-file (string-append dir "/engstrand") "a")))))
 
-;; vkms, the virtual KMS card segel's DRM tests drive (T361), built out of tree
-;; as linux-asahi-vkms (modules/engstrand/asahi/kernel.scm).  Loaded by hand
-;; with sudo modprobe vkms, it takes the Apple DCP's kind of planes from the
-;; kernel arguments: a primary plane, overlay planes (eight; the DCP has one)
-;; and no cursor plane, so segel's software cursor goes on an overlay.  (kmod reads module options
-;; from /proc/cmdline for every modprobe; Guix's plain modprobe skips
-;; /etc/modprobe.d.)  The udev rule moves the card off seat0 (before elogind's
-;; 73-seat-late.rules), since the live segel, through wlroots, opens every seat0
-;; card hot-plugged and would show an invisible output on it, and a display
-;; manager would start a greeter on a new master-of-seat seat.  The card stays root:video 0660,
-;; so a test segel opens it with LIBSEAT_BACKEND=noop.
+;; Pass vkms options via /proc/cmdline: Guix's modprobe ignores /etc/modprobe.d.
 (define %vkms-kernel-arguments
   '("vkms.enable_overlay=1" "vkms.enable_cursor=0" "vkms.enable_writeback=0"))
 
+;; Move vkms off seat0 before elogind's 73-seat-late.rules so live wlroots ignores it.
 (define %vkms-seat-service
   (udev-rules-service 'vkms-seat
                       (udev-rule "72-vkms-seat.rules"
@@ -237,9 +194,6 @@ chown \"$2\" \"$f\"
                                   "SUBSYSTEM==\"drm\", KERNEL==\"card[0-9]*\", KERNELS==\"vkms\", "
                                   "ENV{ID_SEAT}=\"seat-vkms\", TAG-=\"seat\", TAG-=\"master-of-seat\", TAG-=\"uaccess\"\n"))))
 
-;; Guix's defaults that nothing here runs (T379): EDITOR is Tern, man stays
-;; and Info goes, NetworkManager and iwd do Wi-Fi and DHCP, and Guix unpacks
-;; .lz itself.  See docs/default-packages.html.
 (define %unused-base-packages
   '("nano" "mg" "nvi" "info-reader" "wireless-tools" "dhcpcd" "lzip"))
 
@@ -248,12 +202,6 @@ chown \"$2\" \"$f\"
     (error "Supply root/ESP UUIDs and pinned channels"))
   (operating-system
     (kernel linux-asahi)
-    ;; linux-asahi-avd replaces the kernel's own apple_avd (it installs to
-    ;; updates/, which depmod ranks first), with the omarchy-m1-video fixes
-    ;; (T478).  Back to stock: drop it and make switch, or for one boot
-    ;; sudo rmmod apple_avd && sudo insmod the kernel's apple-avd.ko.zst.
-    ;; The beatdrop speaker stack (T492) also swaps in Gravity's macaudio,
-    ;; whose speaker lease beatdropd holds; see (engstrand asahi beatdrop).
     (kernel-loadable-modules (append (list linux-asahi-ane linux-asahi-vkms linux-asahi-avd)
                                      (if (beatdrop?) (list linux-asahi-macaudio) '())))
     (kernel-arguments (cons* "net.ifnames=0" (append %vkms-kernel-arguments %default-kernel-arguments)))
@@ -308,14 +256,11 @@ chown \"$2\" \"$f\"
             (udev-rules-service 'ane-accel
                                 (udev-rule "70-ane-accel.rules"
                                            "SUBSYSTEM==\"accel\", GROUP=\"video\", MODE=\"0660\"\n"))
-            ;; greetd with segel's Brygga greeter, tuigreet if segel fails (T370).
             %segel-greeter-service
             (service kernel-module-loader-service-type '("asahi" "appledrm"))
             (service zram-device-service-type
                      (zram-device-configuration
                       (size "8G")
-                      ;; zstd stores the same pages in about a third less RAM than
-                      ;; lzo-rle (docs/kernel-tuning.html).
                       (compression-algorithm 'zstd)
                       (priority 100)))
             (simple-service 'familiar-zram-sysctl sysctl-service-type
@@ -325,11 +270,6 @@ chown \"$2\" \"$f\"
                      (earlyoom-configuration
                       (minimum-available-memory 10)
                       (minimum-free-swap 40)
-                      ;; Only programs that hold real memory.  bb and Claude Code
-                      ;; (ld-linux-aarch6, its loader's name) are many small
-                      ;; processes, so preferring them kills dozens and spares the
-                      ;; hog.  The controller and Router get oom_score_adj -500
-                      ;; from %root-helper-service.
                       (prefer-regexp
                        "^(java|chromium|headless_shell)$")
                       (avoid-regexp
@@ -360,8 +300,6 @@ chown \"$2\" \"$f\"
             (service x11-socket-directory-service-type))
       (modify-services (cons* %udev-mtd-by-name-service
                               (service asahi-firmware-service-type)
-                              ;; Prefer 5 GHz over 2.4 GHz when both bands are
-                              ;; visible (e.g., dual-band SSIDs and roaming).
                               (service iwd-service-type
                                        (iwd-configuration
                                         (config

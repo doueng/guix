@@ -1,20 +1,4 @@
 #!/usr/bin/env snabb
-;; dns-fallback (T309): Cloudflare DNS by default, this network's resolver only
-;; when Cloudflare cannot be reached, with a notification at each switch.
-;;
-;; Some networks' resolvers block names (IBMGuest's OpenDNS sinkholes
-;; tailscale.com, so Tailscale logs out and the offload builder stops
-;; resolving). Pinning NetworkManager's global DNS to 1.1.1.1 and 1.0.0.1 steps
-;; around that. A captive portal or a network that blocks outside DNS would then
-;; leave no DNS at all, so every few seconds this asks Cloudflare a question only
-;; Cloudflare answers (whoami.cloudflare, class CH), over TCP since bb has no
-;; UDP. Two misses in a row drop the pin, so lookups go to the network's
-;; servers; one answer restores it.
-;;
-;;   dns-fallback run       the Home service's loop
-;;   dns-fallback status    the mode, since when and why
-;;   dns-fallback network   hold the network's resolver (a portal that needs it)
-;;   dns-fallback auto      end the hold; Cloudflare again when it answers
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -32,27 +16,17 @@
 
 (defn sh [& args] (apply p/sh {:continue true :in ""} args))
 
-;; DNS over TCP
-
-(defn query-bytes
-  "A DNS query for NAME of QTYPE and QCLASS, length-prefixed for TCP."
-  [name qtype qclass]
+(defn query-bytes [name qtype qclass]
   (let [q (concat [0x42 0x42 1 0 0 1 0 0 0 0 0 0]
                   (mapcat (fn [l] (cons (count l) (map int l))) (str/split name #"\."))
                   [0 0 qtype 0 qclass])]
     (byte-array (map unchecked-byte (concat [(quot (count q) 256) (rem (count q) 256)] q)))))
 
-(defn reply-header
-  "The response code and answer count of reply bytes B."
-  [b]
+(defn reply-header [b]
   (let [u (mapv #(bit-and % 0xff) b)]
     {:rcode (bit-and (u 3) 0xf) :answers (+ (* 256 (u 6)) (u 7))}))
 
-(defn ask
-  "Ask SERVER whoami.cloudflare CH TXT: :ok when it answers, :refused when
-  something answers without the record (an interceptor), :silent when nothing
-  answers in time."
-  [server]
+(defn ask [server]
   (let [s (java.net.Socket.)]
     (try (.connect s (java.net.InetSocketAddress. ^String server (int 53)) (int 1500))
          (.setSoTimeout s (int 1500))
@@ -65,18 +39,11 @@
          (catch Exception _ :silent)
          (finally (.close s)))))
 
-(defn probe
-  "How Cloudflare answers now: :ok if either server does, else the first one's failure."
-  []
+(defn probe []
   (let [rs (map ask cloudflare)]
     (if (some #{:ok} rs) :ok (first rs))))
 
-;; Deciding
-
-(defn step
-  "The next state from STATE and PROBE (:ok, :refused or :silent): the mode
-  wanted, :cloudflare or :network, and the misses in a row."
-  [{:keys [mode misses hold?] :or {misses 0} :as state} probe]
+(defn step [{:keys [mode misses hold?] :or {misses 0} :as state} probe]
   (let [misses (if (= :ok probe) 0 (inc misses))
         mode' (cond hold? :network
                     (= :ok probe) :cloudflare
@@ -91,9 +58,7 @@
     :silent "1.1.1.1 and 1.0.0.1 do not answer; the network blocks outside DNS or is a portal you have not signed in to"
     "Held by dns-fallback network"))
 
-(defn message
-  "The notification for a switch to MODE: [title body]."
-  [mode {:keys [why hold? network servers]}]
+(defn message [mode {:keys [why hold? network servers]}]
   (let [where (if network (str " on " network) "")]
     (if (= :cloudflare mode)
       ["DNS: back on Cloudflare" (str "1.1.1.1 answers again" where ".")]
@@ -103,23 +68,17 @@
             ", which may block names such as tailscale.com. "
             (if hold? "dns-fallback auto returns to Cloudflare." "Cloudflare comes back by itself when it answers."))])))
 
-;; NetworkManager
-
 (def nm ["org.freedesktop.NetworkManager" "/org/freedesktop/NetworkManager" "org.freedesktop.NetworkManager" "GlobalDnsConfiguration"])
 
-(defn pinned?
-  "Whether NetworkManager's global DNS is Cloudflare."
-  []
+(defn pinned? []
   (str/includes? (:out (apply sh "busctl" "get-property" nm)) (str "\"" (first cloudflare) "\"")))
 
 (defn pin! [mode]
   (let [args (if (= :cloudflare mode)
                (concat ["a{sv}" "1" "domains" "a{sv}" "1" "*" "a{sv}" "1" "servers" "as" (str (count cloudflare))] cloudflare)
                ["a{sv}" "0"])
-        ;; Never a password prompt: polkit allows this without one, else it fails.
         r (apply sh "busctl" "--allow-interactive-authorization=false" "set-property" (concat nm args))]
-    ;; Clearing exits 1 with no message though NetworkManager clears it, so
-    ;; check the result instead of the exit code.
+    ;; Clearing exits 1 with no message even though NetworkManager clears it; check the result instead.
     (when-not (= (= :cloudflare mode) (pinned?))
       (throw (ex-info (str "could not set NetworkManager's global DNS: " (str/trim (str (:err r)))) {})))))
 
@@ -140,10 +99,7 @@
   (fs/create-dirs (fs/parent (state-file)))
   (spit (state-file) (pr-str (select-keys state [:mode :since :why :hold? :misses]))))
 
-(defn apply!
-  "Make NetworkManager match STATE's mode; notify when that changes the mode
-  STATE was in before, PREV."
-  [prev state]
+(defn apply! [prev state]
   (let [want (:mode state)
         have (if (pinned?) :cloudflare :network)
         state (cond-> state (not= want (:mode prev)) (assoc :since (System/currentTimeMillis)))]

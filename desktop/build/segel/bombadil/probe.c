@@ -1,18 +1,3 @@
-/* A Wayland test client for the segel Bombadil harness (T317).
- *
- * Usage: probe <app_id> <title> <hex_rrggbb>
- *
- * One xdg toplevel that draws a solid SHM buffer at whatever size segel
- * configures. It reports on stdout, one line each:
- *   configure W H [fullscreen] [maximized] [activated]
- *   kbd enter | kbd leave | key CODE STATE
- *   ptr enter X Y | ptr leave | ptr button CODE STATE
- *   popup configure X Y W H | popup done | closed
- * and takes commands on stdin, one per line:
- *   fs | unfs | max | unmax | popup | popdown | min W H | title T
- *   quit (clean disconnect) | abort (dies at once, as a crashing client does)
- *   grow (commits a buffer bigger than configured, as a lagging client does)
- */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <poll.h>

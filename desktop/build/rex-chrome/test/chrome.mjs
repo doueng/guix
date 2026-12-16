@@ -1,7 +1,4 @@
-// A throwaway flatpak Chrome with an unpacked extension loaded, for tests in the test display:
-//   node chrome.mjs PROFILE-DIR EXTENSION-DIR
-// prints READY once Chrome took the extension, and quits Chrome when its stdin closes. Chrome only loads an unpacked
-// extension from the command line through DevTools (--load-extension no longer works), hence the pipe.
+// Chrome removed --load-extension; load unpacked extension over DevTools pipe.
 import { spawn } from 'node:child_process';
 import { dirname } from 'node:path';
 

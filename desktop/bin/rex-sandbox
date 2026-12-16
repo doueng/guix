@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; rex-sandbox: a throwaway Rex server for agents and tests (T356), so terminal
-;; e2e work never touches the person's Rex and needs no hand-rolled server or
-;; fixed sleeps. Each sandbox lives under /tmp/rex-sandbox-*, with its own HOME,
-;; socket and state (rexmux.testserver), and records itself in sandbox.edn;
-;; stop acts only on recorded sandboxes and stops their server with -S.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs])
 (def repo (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." "..")))
 (classpath/add-classpath (str (fs/path repo "desktop" "build" "rexmux" "test")))

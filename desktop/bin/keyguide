@@ -69,24 +69,17 @@
       (str (or (System/getenv "XDG_CONFIG_HOME") (str (fs/home) "/.config"))
            "/keybindings/bindings.edn")))
 
-(defn execute!
-  "Run ARGV and wait, with no stdin or stdout."
-  [argv]
+(defn execute! [argv]
   (let [result @(p/process argv {:in "" :out :discard :err :inherit})]
     (when-not (zero? (:exit result))
       (throw (ex-info (str "Action failed: " (str/join " " argv)) {:exit (:exit result)})))))
 
-(defn run-entry!
-  "Run ENTRY. Every menu that runs guide entries goes through here."
-  [entry]
+(defn run-entry! [entry]
   (if-let [d (dispatcher entry)]
     (segel/dispatch! d)
     (execute! (argv entry))))
 
-(defn choose
-  "Show ITEMS in segel's pick list under PROMPT and return the chosen one, or
-  nil when cancelled."
-  [prompt items]
+(defn choose [prompt items]
   (let [entries (mapv (fn [it] {:label (line it) :value (line it) :source "guide"}) items)
         req [:request {:op :request :name :palette
                        :args {:prompt prompt :source "Keyguide" :entries entries}}]

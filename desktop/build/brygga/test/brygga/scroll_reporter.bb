@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; verify:scroll's program in a terminal: asks for SGR mouse reports and
-;; appends each wheel report (button 64 up, 65 down, then column and row) to
-;; the file in argv, one a line: a report is a line scrolled.
 (require '[babashka.process :as p])
 (def out (first *command-line-args*))
 (p/shell {:in (java.io.File. "/dev/tty")} "stty" "raw" "-echo")

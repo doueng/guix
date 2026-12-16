@@ -1,13 +1,4 @@
 #!/usr/bin/env snabb
-;; Bump modules/engstrand/packages/antigravity-cli.scm to the latest
-;; Antigravity CLI for linux arm64.
-;;
-;;   bb desktop/build/antigravity/update.bb          bump if a newer release exists
-;;   bb desktop/build/antigravity/update.bb --check  print current and latest, change nothing
-;;
-;; The manifest is the one the Antigravity updater itself reads. The tarball is
-;; untrusted: it goes into a fresh empty directory, is checked against the
-;; manifest's sha512 and is never run here.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]

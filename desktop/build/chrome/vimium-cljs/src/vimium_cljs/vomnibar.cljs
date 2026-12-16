@@ -56,11 +56,6 @@
                         (rank/rank query (:pool cands) now picks)
                         max-rows)))))
 
-;; The view: what is typed (:query), the rows (:items) and the text they were ranked for
-;; (:for), the highlighted row (:selected), the candidates of the latest read (:cands, from
-;; read :gen; :stale once they replace the ones the rows came from), and :ended, :picked or
-;; :closed, after which nothing the user sees changes until a :reset.
-
 (def initial {:query "" :for nil :items [] :selected 0 :cands nil :stale false :gen 0 :ended nil})
 
 (defn picked
@@ -72,7 +67,6 @@
   (cond
     (or (nil? cands) (and (= query for) (not stale))) v
     (not= query for) (assoc v :for query :stale false :selected 0 :items (rows-fn cands query))
-    ;; Same text, more candidates: keep the highlight on the row it was on.
     :else (let [url (:url (get items selected))
                 rows (rows-fn cands query)
                 i (or (first (keep-indexed (fn [i r] (when (= url (:url r)) i)) rows)) 0)]

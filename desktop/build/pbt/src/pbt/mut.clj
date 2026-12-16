@@ -1,27 +1,11 @@
 (ns pbt.mut
-  "Mutation testing for every repo: plant one small bug at a time in a copy of
-  the repo, run the repo's chosen command and count the bugs it catches.
-
-  A mutant is {:file :from :to}: the first occurrence of :from in :file
-  (after :line when given) becomes :to. The bug zoo (pbt/zoo.edn in a
-  project) holds real and planted bugs in the same shape, each with :id and
-  :why; a zoo entry whose :from no longer occurs is :stale, not caught.
-
-  `mut diff` plants mutants in the lines a change added (jj diff), `mut zoo`
-  applies every zoo entry, `mut gate` is the land gate: diff mutants under a
-  time budget plus the zoo entries in touched files, against the thresholds in
-  pbt/gate.edn. See docs/pbt-guide.html."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.pprint :as pp]
             [clojure.string :as str]))
 
-;; ---------------------------------------------------------------- operators
-
 (def clojure-ops
-  "Text rewrites that found T487's bugs: comparisons off by one, negated
-  conditions, swapped connectives, boundaries moved by one, constants flipped."
   [["(< " "(<= "] ["(<= " "(< "] ["(> " "(>= "] ["(>= " "(> "]
    ["(= " "(not= "] ["(not= " "(= "]
    ["(when " "(when-not "] ["(when-not " "(when "] ["(if " "(if-not "] ["(if-not " "(if "]
@@ -44,9 +28,6 @@
         (str/ends-with? file ".zig") :zig))
 
 (defn- in-string?
-  "Whether index I of LINE sits inside a string literal that starts on LINE.
-  A backslash escapes the next character inside a string, and outside one it
-  starts a char literal (\\\" is no quote), so \"\\\\\" closes its string."
   [line i]
   (loop [j 0 in? false]
     (if (>= j i)
@@ -60,8 +41,6 @@
   (re-find #"^\s*(;|//)" line))
 
 (defn code-lines
-  "The line numbers of TEXT (a LANG file) that start outside a string, so a
-  docstring's or multi-line string's inner lines are never mutated."
   [lang text]
   (let [comment (case lang :zig "//" ";")]
     (loop [i 0 line 1 in-str? false at-start? true acc (sorted-set)]
@@ -84,7 +63,6 @@
     (loop [acc []] (if (.find m) (recur (conj acc [(.start m 1) (.group m 1)])) acc))))
 
 (defn- int-mutants
-  "Moved boundaries: each small integer literal of LINE, plus and minus one."
   [line]
   (for [m (re-seq-pos #"(?<![\w.$-])(\d{1,4})(?![\w.])" line)
         :let [[i s] m n (parse-long s)]
@@ -93,7 +71,6 @@
     {:col i :from s :to (str to) :op (str s "->" to)}))
 
 (defn- comment-start
-  "Where LINE's trailing comment starts (outside a string), or its length."
   [lang line]
   (let [marker (case lang :zig "//" ";")
         ;; a Zig line string (\\ to the end of the line) is text, like a comment
@@ -105,8 +82,6 @@
              (count line))))))
 
 (defn line-mutants
-  "Every mutant of LINE (text) in a file of LANG, as {:col :from :to :op}.
-  Nothing inside a string or a comment."
   [lang line]
   (when-not (comment-line? line)
     (let [ops (case lang :clojure clojure-ops :zig zig-ops nil)
@@ -124,8 +99,6 @@
 (defn- line-at [text line] (nth (str/split-lines text) (dec line) nil))
 
 (defn apply-mutant
-  "TEXT with mutant M applied, or nil when its :from does not occur (where
-  :line and :col say, else anywhere)."
   [text {:keys [from to line col]}]
   (if line
     (let [start (loop [off 0 n 1] (cond (= n line) off
@@ -138,12 +111,7 @@
     (when-let [i (str/index-of text from)]
       (str (subs text 0 i) to (subs text (+ i (count from)))))))
 
-;; ---------------------------------------------------------------- the diff
-
 (defn added-lines
-  "{file [line ...]} of the lines a unified diff (git format) adds. Each hunk's
-  lines are counted from its @@ header, so content that looks like a header
-  (++ x) is still content, and \\ No newline markers count as no line."
   [diff]
   (loop [[l & more :as ls] (str/split-lines diff) file nil n 0 old-left 0 new-left 0 acc {}]
     (cond (empty? ls) acc
@@ -160,12 +128,9 @@
           :else (recur more file n old-left new-left acc))))
 
 (def default-skip
-  "Files whose mutants say nothing: tests, generators, fixtures, docs."
   #"(^|/)(test|tests|verify|bench|eval|docs)/|_test\.|_props\.|property|/gens/|\.md$|\.html$")
 
 (defn sample
-  "At most N of MUTANTS, spread over their lines: one from each line before a
-  second from any, in an order SEED fixes, so a gate run is reproducible."
   [mutants n seed]
   (let [mix #(hash [seed %])
         lines (->> (group-by (juxt :file :line) mutants)
@@ -175,7 +140,6 @@
     (vec (take n (for [k (range depth) ms lines :when (< k (count ms))] (nth ms k))))))
 
 (defn diff-mutants
-  "Mutants on the lines DIFF adds, in files of a known language not matching SKIP."
   [root diff skip]
   (vec (for [[file lines] (added-lines diff)
              :let [lang (language file)]
@@ -189,17 +153,13 @@
              m (line-mutants lang l)]
          (assoc m :file file :line line))))
 
-;; ---------------------------------------------------------------- running
-
 (defn- repo-top
-  "The jj repo ROOT sits in, and ROOT's path inside it (\"\" at the top)."
   [root]
   (let [r (p/shell {:dir root :out :string :err :string :continue true} "jj" "root")
         top (if (zero? (:exit r)) (str/trim (:out r)) root)]
     [top (str (fs/relativize (fs/real-path top) (fs/real-path root)))]))
 
 (defn- copy-repo!
-  "A copy of ROOT's working copy without VCS state or build output."
   [root]
   (let [dir (str (fs/create-temp-dir {:prefix "mut-"}))]
     (p/shell {:out :string :err :string} "bash" "-c"
@@ -209,7 +169,6 @@
     dir))
 
 (defn- run-cmd
-  "Run CMD (a shell string) in DIR, killed after SECS. {:exit :secs :timeout?}."
   [dir cmd secs env]
   (let [t0 (System/nanoTime)
         proc (p/process {:dir dir :out :string :err :out :extra-env (merge {"MUT" "1"} env)} "setsid" "bash" "-c" cmd)
@@ -222,10 +181,6 @@
       {:exit (:exit done) :secs secs :out (:out done)})))
 
 (defn run-mutants
-  "Run CMD in a copy of ROOT once unmutated, then once per mutant within
-  BUDGET seconds in all. Each mutant comes back with :status :killed,
-  :survived, :timeout (counted as killed), :stale (its :from is gone) or
-  :not-run (over budget). Throws when the unmutated run fails."
   [root cmd mutants {:keys [budget timeout env] :or {budget 90}}]
   (let [[top prefix] (repo-top root)
         copy (copy-repo! top)
@@ -253,8 +208,6 @@
       (finally (fs/delete-tree copy)))))
 
 (defn score
-  "{:run :killed :survived :stale :not-run :kill-rate} of judged mutants;
-  a timeout counts as killed, and :kill-rate is nil when none ran."
   [results]
   (let [f (frequencies (map :status results))
         killed (+ (f :killed 0) (f :timeout 0))
@@ -262,12 +215,7 @@
     {:run run :killed killed :survived (f :survived 0) :stale (f :stale 0) :not-run (f :not-run 0)
      :kill-rate (when (pos? run) (/ (Math/round (* 1000.0 (/ killed run))) 1000.0))}))
 
-;; ---------------------------------------------------------------- ratchet
-
 (defn ratchet
-  "The next threshold from the current one and a history of nightly scores
-  (oldest first): when the median of the last 7 beats THRESHOLD by 0.05 or
-  more it rises to that median - 0.02, else it stays. It never falls."
   [threshold scores]
   (let [pct #(Math/round (* 100.0 %)) ; whole percents: 0.15 - 0.10 is 0.0499... in doubles
         last7 (map pct (take-last 7 (remove nil? scores)))
@@ -277,14 +225,7 @@
       (let [m (nth (sort last7) 3)]
         (if (>= (- m t) 5) (/ (max t (- m 2)) 100.0) threshold)))))
 
-;; ---------------------------------------------------------------- config
-
 (defn config
-  "ROOT's pbt/gate.edn, the land and nightly settings of its gate:
-  :cmd (shell, run in a copy of ROOT; {tests} becomes the test files that
-  name the mutated file's namespace or base name, from :tests),
-  :land {:mutants :budget :min-kill :seed}, :skip (regex of files never
-  mutated) and :equivalent (survivors a review judged harmless)."
   [root]
   (let [f (fs/path root "pbt" "gate.edn")]
     (let [own (when (fs/exists? f) (edn/read-string (slurp (str f))))
@@ -292,7 +233,6 @@
       (merge {:tests "test/**.clj"} own {:land (merge land (:land own))}))))
 
 (defn zoo
-  "ROOT's bug zoo, pbt/zoo.edn: [{:id :file :from :to :why :bug} ...]."
   [root]
   (let [f (fs/path root "pbt" "zoo.edn")]
     (if (fs/exists? f) (edn/read-string (slurp (str f))) [])))
@@ -302,8 +242,6 @@
     (some->> (slurp (str (fs/path root file))) (re-find #"\(ns\s+([^\s)]+)") second)))
 
 (defn tests-for
-  "The test files under ROOT matching GLOB that name FILE's namespace (or,
-  for a file without one, its base name)."
   [root glob file]
   (let [needle (or (file-ns root file) (str (fs/strip-ext (fs/file-name file))))]
     (vec (sort (for [t (fs/glob root glob)
@@ -321,11 +259,7 @@
               (= (:text %) (some-> (line-at (slurp (str (fs/path root (:file m)))) (:line m)) str/trim)))
         (:equivalent cfg)))
 
-;; ---------------------------------------------------------------- commands
-
 (defn local-diff
-  "The sections of git DIFF under PREFIX (a directory relative to the repo
-  root, \"\" for all), with paths relative to it."
   [diff prefix]
   (if (str/blank? prefix)
     diff
@@ -336,11 +270,8 @@
            (str/join "\n")))))
 
 (defn- diff-text
-  "The git diff of REV (else @, or @- when @ is empty) for ROOT, which may be
-  a directory inside the repo: paths come relative to ROOT."
   [root rev]
   (let [jj? (zero? (:exit (p/shell {:dir root :out :string :err :string :continue true} "jj" "root")))
-        ;; a git-only checkout (the builder's): REV is a git revision, default HEAD
         d (if jj?
             #(:out (p/shell {:dir root :out :string :err :string} "jj" "diff" "--git" "-r" %))
             #(:out (p/shell {:dir root :out :string :err :string} "git" "show" "--format=" (case % "@" "HEAD" "@-" "HEAD~1" %))))
@@ -351,9 +282,6 @@
     (local-diff (if rev (d rev) (let [w (d "@")] (if (str/blank? w) (d "@-") w))) prefix)))
 
 (defn- run-each
-  "Run MUTANTS, each with its own command (a {tests} command differs per file),
-  grouping by command so each group's unmutated run happens once, on :jobs
-  workers (default 2), each in its own copy of ROOT."
   [root cfg mutants opts]
   (let [t0 (System/nanoTime)
         jobs (max 1 (or (:jobs cfg) 2))]
@@ -380,7 +308,6 @@
     s))
 
 (defn parse-opts
-  "{:key value} of --key value pairs in ARGS, with any other words under :args."
   [args]
   (loop [[k v & more :as args] args acc {}]
     (cond (empty? args) acc
@@ -388,7 +315,6 @@
           :else (recur (rest args) (update acc :args (fnil conj []) k)))))
 
 (defn diff-run
-  "Land gate L4 for ROOT: up to :mutants mutants in the lines REV adds."
   [root cfg {:keys [rev]}]
   (let [land (:land cfg)
         skip (if (:skip cfg) (re-pattern (str default-skip "|" (:skip cfg))) default-skip)
@@ -396,13 +322,11 @@
     (run-each root cfg (sample all (:mutants land) (:seed land)) {:budget (:budget land) :timeout (:timeout land)})))
 
 (defn zoo-run
-  "Every zoo entry of ROOT, or those in FILES."
   [root cfg files]
   (let [entries (cond->> (zoo root) files (filter #((set files) (:file %))))]
     (run-each root cfg entries {:budget (or (:zoo-budget cfg) 1800) :timeout (:timeout (:land cfg))})))
 
 (defn- new-modules
-  "Source files REV adds (not tests) that no test file names."
   [root cfg rev]
   (let [d (diff-text root rev)]
     (for [[_ file] (re-seq #"(?m)^diff --git a/\S+ b/(\S+)\nnew file" d)
@@ -412,10 +336,6 @@
       file)))
 
 (defn gate
-  "The land gate for ROOT: new modules have a test, diff mutants are killed
-  at :min-kill or better, and every zoo entry in a touched file is caught.
-  CFG defaults to ROOT's pbt/gate.edn. Returns the problems (empty when it
-  passes)."
   [root {:keys [rev cfg]}]
   (let [cfg (or cfg (config root))
         fresh (new-modules root cfg rev)

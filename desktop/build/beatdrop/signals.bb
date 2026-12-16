@@ -1,8 +1,3 @@
-;; Deterministic stereo f32 test signals for beatdropd parity renders.
-;; snabb desktop/build/beatdrop/signals.bb OUT-DIR
-;; Writes interleaved little-endian float32 stereo at 48 kHz, 2 s each:
-;; impulse, sweep, noise, bass (kick-like transients) and hot (+6 dBFS
-;; clipped square bursts with NaN and Inf samples, to exercise NFP).
 (ns beatdrop.signals
   (:require [babashka.fs :as fs]))
 

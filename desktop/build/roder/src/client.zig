@@ -1,4 +1,3 @@
-//! The command line's side of the socket: one request line, one reply line.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
@@ -7,7 +6,6 @@ pub fn socketPath() []const u8 {
     return sys.getenv("RODER_SOCKET") orelse "/run/roder.sock";
 }
 
-/// Send VERB and ARGS joined by spaces; print the reply. Exit status 0 on ok.
 pub fn run(verb: []const u8, args: []const []const u8) u8 {
     var line: [2048]u8 = undefined;
     var n: usize = 0;

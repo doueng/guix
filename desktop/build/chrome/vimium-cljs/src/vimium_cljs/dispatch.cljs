@@ -1,13 +1,5 @@
-;; Which part of the extension a keydown goes to, decided from the frame's focus and mode.
-;; Pure, so test.check drives it (test/vimium_cljs/dispatch_test.cljs).
-;;
-;; Google Docs draws the document itself and reads keys from a contenteditable in an iframe
-;; nobody sees (docs-texteventtarget-iframe, 1px tall); Sheets from a contenteditable it
-;; places at top -9998px (#waffle-rich-text-editor) until a cell is edited. Focus there is
-;; always "typing" by the DOM's account, so, as SheetKeys does for Sheets' always-focused cell editor
-;; (https://github.com/philc/sheetkeys, MIT, Copyright (c) Phil Crosby), the mode over such
-;; an editor is the extension's own state: Escape suspends typing without blurring, and
-;; i or a click resumes it. Docs refocusing its editor (after a menu, say) does not.
+;; Google Docs (1px iframe) and Sheets (-9998px editor) keep a hidden contenteditable focused.
+;; Mode-over-catcher follows SheetKeys (https://github.com/philc/sheetkeys, MIT, Copyright (c) Phil Crosby).
 (ns vimium-cljs.dispatch
   (:require [clojure.string :as str]
             [vimium-cljs.keys :as keys]))
@@ -85,7 +77,6 @@
           :pending {:state st :effect [:pending]}
           :reset {:state st :effect [:reset]}
           :pass (cond esc? {:state st :effect [:escape]}
-                      ;; an exclusion's pass keys go to the page even here
                       (and suspended text? (not (and (seq pass-keys) (str/includes? pass-keys ks))))
                       {:state st :effect [:swallow]}
                       :else {:state st :effect [:pass]}))))))

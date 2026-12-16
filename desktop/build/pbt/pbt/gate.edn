@@ -1,11 +1,8 @@
-;; The land gate of the pbt tools themselves (docs/pbt-guide.html): mutants in
-;; the lines a change adds to src/ must fail mut's own properties.
 {:cmd "snabb -cp src:test ./run-tests.bb {tests}"
  :tests "test/pbt/*_test.clj"
  :land {:mutants 10 :budget 120 :min-kill 0.6 :seed 1}
  :equivalent
- [;; T486, measured by mut on itself: starting points and limits no input
-  ;; reaches, a message's length, and timing factors that change no verdict.
+ [
   {:file "src/pbt/mut.clj" :op "0->1" :text "(loop [from 0]"}
   {:file "src/pbt/mut.clj" :op "0->1" :text "depth (reduce max 0 (map count lines))]"}
   {:file "src/pbt/mut.clj" :op "2000->2001" :text "(clip-tail (:out base) 2000))"}

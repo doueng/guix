@@ -1,9 +1,3 @@
-// Chrome's commands in the Cmd+Space launcher, end to end on the hidden test display:
-// a headed Chrome in test-display with the ext-reload helper loaded over CDP and a hub on a
-// spare port, then `palette run` for rows of palette.edn's :chrome table, the way choosing
-// them in the launcher runs them. Nothing touches your screen, your Chrome or your hub.
-//
-//   node desktop/build/keybindings/chrome-palette-e2e.mjs [--keep]
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +16,6 @@ const check = (name, ok, detail = '') => {
 };
 const td = (...args) => spawnSync('test-display', ['--name', DISPLAY, ...args], { encoding: 'utf8' });
 
-// The helper as the hub installs it, pointed at this run's port.
 const helperSrc = join(tmp, 'helper-src');
 cpSync(join(ROOT, 'desktop/build/chrome/ext-reload/reloader'), helperSrc, { recursive: true });
 const bg = join(helperSrc, 'bg.js');
@@ -30,7 +23,6 @@ writeFileSync(bg, readFileSync(bg, 'utf8').replace('127.0.0.1:7357', `127.0.0.1:
 const helperDir = join(tmp, 'helper');
 const env = { ...process.env, EXT_RELOAD_PORT: String(PORT), EXT_RELOAD_HELPER_SRC: helperSrc, EXT_RELOAD_HELPER_DIR: helperDir };
 
-// Row indexes by label, as the launcher's chrome:N values name them.
 const rows = JSON.parse(spawnSync('bb', ['-e', `(println (cheshire.core/generate-string (into {} (map-indexed (fn [i e] [(:label e) i]) (:chrome (clojure.edn/read-string (slurp "${ROOT}/desktop/configs/keybindings/palette.edn")))))))`], { encoding: 'utf8' }).stdout);
 const palette = (label) => spawnSync('bb', [join(ROOT, 'desktop/bin/palette'), 'run', `chrome:${rows[label]}`], {
   encoding: 'utf8',
@@ -44,7 +36,6 @@ const hub = spawn('bb', [join(ROOT, 'desktop/bin/ext-reload'), 'serve'], { env, 
 let chrome;
 try {
   if (td('--size', '1280x800', 'start').status !== 0) throw new Error('test-display would not start');
-  // The display's environment, so Chrome draws there and test-display stop finds it.
   const denv = Object.fromEntries(td('exec', '--', 'env').stdout.split('\n').map((l) => l.split(/=(.*)/s)).filter((kv) => kv.length > 1));
   for (let i = 0; i < 100 && !existsSync(join(helperDir, 'manifest.json')); i++) await sleep(100);
   const profile = join(tmp, 'profile');
@@ -80,7 +71,6 @@ try {
   const opened = async (prefix) => {
     for (let i = 0; i < 50; i++) { const p = (await pages()).find((u) => u.startsWith(prefix)); if (p) return p; await sleep(200); }
   };
-  // The active tab as the helper sees it.
   const activeTab = async () => {
     const sw = (await cdp('Target.getTargets')).targetInfos.find((t) => t.type === 'service_worker' && t.url.includes(helperId));
     const { sessionId } = await cdp('Target.attachToTarget', { targetId: sw.targetId, flatten: true });

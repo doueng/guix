@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; Tests desktop/build/greeter/greetd-start.scm, greetd's start (T444): a
-;; remote reboot's token logs in once, and every other token (missing, used,
-;; expired, from this boot or the future, malformed, a link, someone else's
-;; to write) leaves the greeter.  The valid token is the one the root
-;; helper's reboot request writes, so the two agree on its format.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -37,9 +32,7 @@
 
 (defn now [] (quot (System/currentTimeMillis) 1000))
 
-(defn start!
-  "Run greetd-start; {:config :log :exit}."
-  [& args]
+(defn start! [& args]
   (let [out (str dir "/greetd.toml")
         _ (fs/delete-if-exists out)
         {:keys [exit out err]} (apply p/sh guile "--no-auto-compile" script
@@ -55,7 +48,6 @@
   (check! (and (zero? (:exit r)) (= base (:config r))) (str what ": the greeter, config unchanged") (:log r))
   (check! (not (fs/exists? token)) (str what ": the token is gone")))
 
-;; The valid token: the one a reboot request makes, in the boot before.
 (let [rh (str dir "/rh")]
   (put (str rh "/proc/sys/kernel/random/boot_id") (str boot-before "\n"))
   (put (str rh "/run/root-helper/requests/reboot") "")

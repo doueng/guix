@@ -1,17 +1,4 @@
 (ns brygga.placement-e2e
-  "Rex's windows come back where they were (T225, W377), end to end: the
-  windows-mode hub with brygga-panes against a throwaway Rex server, on the
-  hidden test display (test-display's headless sway, T200).
-
-  The day: Rex's windows on workspace 2, a stand-in for Chrome focused on
-  workspace 1. Then Rex restarts twice while the person stays on Chrome:
-  - restart: the hub and the pane windows die and the hub starts again;
-  - reboot: the Rex server dies too and comes back on its saved state
-    (Program Resume, T234), then the hub.
-  After each, every Rex window is on workspace 2, the focus is still on
-  Chrome and workspace 1 is still shown.
-
-    bb verify:placement [--keep]"
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -38,12 +25,9 @@
 
 (defn- out [{:keys [out err]}] (str/trim (str out err)))
 
-;; ---- the window manager ----
-
 (defn- in-display [& argv] (apply p/sh "test-display" "--name" display "exec" "--" argv))
 
 (defn- sway-wm
-  "test-display's sway: each window is {:id :class :ws :focused}."
   []
   (in-display "true")
   (let [wd (str/trim (:out (in-display "sh" "-c" "printf %s \"$WAYLAND_DISPLAY\"")))
@@ -69,22 +53,17 @@
 (defn- focused [wm] (some #(when (:focused %) %) ((:windows wm))))
 
 (defn- start-hub!
-  "The hub as Super+Return starts it: bb windows from this
-  checkout, its brygga-panes drawing the windows."
   [wm root env]
   ((:spawn wm) [(str (fs/which "snabb")) "--config" (str here "/bb.edn") "-Xmx32m" "windows"]
                (assoc env "BRYGGA_LOG" (str root "/hub-" (:name wm) ".log") "PLACEMENT_ERR" (str root "/hub-" (:name wm) ".err"))))
 
 (defn- stop-hub!
-  "The hub and its pane windows die, as at a crash or logout."
   [hub sock]
   (p/destroy-tree hub)
   (p/sh "pkill" "-f" (str "brygga-panes --open " sock))
-  ;; Gone before the next hub asks: a dying one would take its first window.
   (wait-for 5000 #(not (zero? (:exit (p/sh "pgrep" "-f" (str "brygga-panes --open " sock)))))))
 
 (defn- placed?
-  "N Rex windows, shown or hidden."
   [wm n]
   (let [ws (all-rex wm)] (when (<= n (count ws)) ws)))
 
@@ -93,7 +72,6 @@
         f (focused wm)
         tag (str (:name wm) ": after " what)]
     (check! (str tag ", the three startup tabs have windows again") ws (pr-str (map (juxt :class :ws) (all-rex wm))))
-    ;; Let the hub place them; a move after the windows map would show here.
     (Thread/sleep 2500)
     (let [ws (rex-windows wm)]
       (check! (str tag ", every shown Rex window is back on workspace 2")
@@ -121,23 +99,19 @@
       (check! (str (:name wm) ": the hub opens a window per startup tab") (wait-for 30000 #(placed? wm 3))
               (pr-str ((:windows wm))))
       (Thread/sleep 1500)
-      ;; Rex goes to workspace 2, by hand, as the person keeps it.
       (doseq [w (rex-windows wm)] ((:move! wm) w 2))
       (check! (str (:name wm) ": Rex's windows moved to workspace 2")
               (wait-for 5000 #(let [ws (rex-windows wm)] (and (seq ws) (every? (fn [w] (= "2" (:ws w))) ws)))) (pr-str (map (juxt :id :ws) (rex-windows wm))))
-      ;; Chrome, focused on workspace 1.
       ((:show-ws! wm) 1)
       (reset! chrome-proc ((:spawn wm) ["ghostty" "--gtk-single-instance=false" (str "--class=" chrome) "-e" "sleep" "100000"] {}))
       (check! (str (:name wm) ": Chrome is focused on workspace 1")
               (wait-for 15000 #(let [f (focused wm)] (and (= chrome (:class f)) (= "1" (:ws f)))))
               (pr-str (focused wm)))
       (Thread/sleep 1500)
-      ;; A restart: the hub and its windows die, a new hub starts.
       (stop-hub! @hub sock)
       (wait-for 10000 #(empty? (all-rex wm)))
       (reset! hub (start-hub! wm root (env)))
       (check-back! wm "a restart")
-      ;; A reboot: the server dies too and comes back on its state.
       (stop-hub! @hub sock)
       (ts/kill! @s)
       (wait-for 10000 #(empty? (all-rex wm)))

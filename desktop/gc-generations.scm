@@ -1,25 +1,5 @@
-;; make gc (T367): delete profile generations older than a duration.
-;;
-;;   guix repl -L modules -- desktop/gc-generations.scm [--keep N] [--dry-run] system PATTERN
-;;   guix repl -L modules -- desktop/gc-generations.scm [--keep N] [--dry-run] profile PROFILE PATTERN
-;;
-;; --keep N spares the N newest generations however old they are, so a rollback
-;; survives a quiet month (T458: make gc's GC_KEEP, and disk-prune's ten).
-;;
-;; `system` replaces `guix system delete-generations`. That command deletes the
-;; generations and then rewrites the boot menu with a bootloader it looks up by
-;; the name in the system's parameters (lookup-bootloader-by-name). The lookup
-;; scans only the modules of the pulled channels, not -L, and our bootloader is
-;; an efi-bootloader-chain from modules/, so it failed after the generations
-;; were gone. Here the boot menu comes from desktop/system.scm's bootloader
-;; configuration, the one guix system reconfigure installs (with its keymap). It
-;; is built before anything is deleted and written after. Like delete-generations,
-;; this writes only the menu file and doesn't run the bootloader installer.
-;;
-;; Both commands succeed when no generation matches, where guix's own commands
-;; stop with "no matching generation". --dry-run builds the menu and prints
-;; what would be deleted, without deleting or writing anything.
-
+;; guix system delete-generations looks up the bootloader only in pulled channels
+;; (not -L), which fails for custom bootloaders from modules/.
 (use-modules (engstrand system bootloader)
              (gnu bootloader)
              (gnu system)
@@ -40,13 +20,9 @@
   ;; As guix system defines it, without exporting it.
   (string-append %state-directory "/profiles/system"))
 
-(define %keep
-  ;; --keep N: how many of the newest generations to spare whatever their age.
-  0)
+(define %keep 0)
 
 (define (old-generations profile pattern)
-  "The generations of PROFILE that PATTERN matches, without the current one or
-the %keep newest."
   (let* ((numbers (sort (generation-numbers profile) >))
          (spared (cons (generation-number profile)
                        (list-head numbers (min %keep (length numbers))))))
@@ -58,7 +34,6 @@ the %keep newest."
           (if (null? numbers) "nothing" numbers)))
 
 (define (local-eval exp)
-  "Evaluate EXP, a G-expression, in place (as guix system does)."
   (mlet* %store-monad ((lowered (lower-gexp exp))
                        (_ (built-derivations (lowered-gexp-inputs lowered))))
     (let ((path %load-path)
@@ -73,9 +48,6 @@ the %keep newest."
           (set! %load-compiled-path compiled))))))
 
 (define (system-bootloader-configuration)
-  "The system's bootloader configuration from (engstrand system bootloader),
-checked against the current system's parameters (without evaluating Home or
-checkouts.lock)."
   (let* ((bootloader-config %familiar-bootloader-config)
          (name (bootloader-name (bootloader-configuration-bootloader bootloader-config)))
          (current (boot-parameters-bootloader-name
@@ -86,8 +58,6 @@ checkouts.lock)."
     bootloader-config))
 
 (define (boot-menu bootloader-config kept)
-  "A monadic value: the boot menu file for the current system generation, with
-the generations KEPT as old entries."
   (let* ((bootloader (bootloader-configuration-bootloader bootloader-config))
          (params (first (profile-boot-parameters %system-profile
                                                  (list (generation-number %system-profile))))))

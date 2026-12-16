@@ -23,7 +23,7 @@
 
 (defn- popup? [] (= "1" (.get (second (params)) "popup")))
 (defn- target-tab [] (some-> (.get (second (params)) "tabId") js/Number))
-;; Chrome keeps a new tab page's focus in the address bar, so the new tab page reopens as ui.html?newtab in its own tab to get page focus.
+;; Chrome forces address-bar focus on NTP; reopening ui.html?newtab gives page focus.
 (defn- new-tab-page? [] (= "?newtab" (.-search js/location)))
 
 (declare reset-query!)
@@ -152,7 +152,6 @@
         new (swap! vstate #(reduce (fn [v e] (vomnibar/step v e rows)) % events))]
     (when (not= (mapv old [:items :selected :for]) (mapv new [:items :selected :for]))
       (render!)
-      ;; Which text the rows are for, for the tests that time them.
       (set! (.. ($ "#list") -dataset -for) (:for new)))
     new))
 
@@ -170,8 +169,7 @@
   [mode]
   (let [gen (:gen (dispatch! [:reload]))
         got (fn [c] (dispatch! [:cands gen c]) (refresh!) c)
-        ;; One after the other: Chrome answers history queries in turn, so the small one
-        ;; would wait behind the big one.
+        ;; Serialize queries: Chrome queues chrome.history calls, so a concurrent full search blocks the 40-item one.
         full (-> (load-candidates mode 40)
                  (.then got)
                  (.then #(load-candidates mode 3000))
@@ -269,8 +267,6 @@
                                (-> (js/chrome.tabs.remove (:tabId t)) (.then #(reload! (:mode @vstate)))))))))
     (when-not (new-tab-page?)
       (.addEventListener js/window "blur" (fn [_] (js/setTimeout #(when-not (.hasFocus js/document) (close!)) 50))))
-    ;; The page focuses the frame when it loads, which can drop the input's focus without
-    ;; the window losing it; take focus back, and type a key that landed outside the input.
     (.addEventListener js/window "focus" (fn [_] (.focus input)))
     (.addEventListener input "blur" (fn [_] (js/setTimeout #(when (.hasFocus js/document) (.focus input)) 0)))
     (.addEventListener js/document "keydown"
@@ -295,7 +291,6 @@
                                (when (.-enter d) (open! new-tab))))))
       (.postMessage (.-parent js/window) "vimium-cljs:ready" "*"))
     (when (new-tab-page?)
-      ;; Back on a new tab page that was left frozen by a pick: start over.
       (.addEventListener js/window "pageshow" (fn [_] (when (:ended @vstate) (reset-query!))))
       (.addEventListener js/document "visibilitychange"
                          (fn [_] (when (and (= "visible" (.-visibilityState js/document)) (:ended @vstate)) (reset-query!))))

@@ -225,10 +225,6 @@ unpacks them.")
 
 (define libghostty-vt-version "1.0.1")
 
-;; libghostty-vt alone, for the brygga client's compositor (T207): the
-;; terminal emulator library brygga-panes links, at the
-;; release whose headers they build against. Its deps tarball is the --system directory zig reads, so the
-;; build fetches nothing (PACKAGING-LIBGHOSTTY.md in the source).
 (define-public libghostty-vt
   (package
     (name "libghostty-vt")

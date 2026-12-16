@@ -1,6 +1,4 @@
 (define-module (engstrand packages zig-helpers)
-  ;; Shared source-filtering and warm-cache phases for in-repo Zig packages
-  ;; (roder, root-helper, obs-sampler, beatdropd-pw).
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages zig)
   #:use-module (guix gexp)
@@ -26,7 +24,6 @@ libc/musl) and pre-warm /tmp/zig-cache from zig-cache."
   #~(modify-phases %standard-phases
       (add-after 'configure 'use-zig-libc
         (lambda _ (unsetenv "ZIG_LIBC")))
-      ;; Zig's build runner, compiled once, instead of 150 s per build.
       (add-after 'configure 'warm-zig-cache
         (lambda _
           (copy-recursively #$zig-cache "/tmp/zig-cache" #:log (%make-void-port "w"))

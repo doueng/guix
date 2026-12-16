@@ -1,41 +1,4 @@
 (ns brygga.verify
-  "brygga end to end: the client in a real Ghostty on the hidden test
-  display (test-display, a headless sway: nothing reaches your screen)
-  against a throwaway Rex server (rexmux.testserver: its own HOME and
-  socket, never /run/user/UID/rex), then Bombadil over the client.
-
-    bb verify [--keep] [--no-bombadil] [--time 60]
-
-  It checks the parity list (docs/rex-parity.html):
-  - startup: beside a stray session the shipped config's :startup session
-    appears, its tabs in order (shell, varv, jjui) running their programs
-    (stubs named varv and jjui) in the configured shell;
-  - Super+G: rex -C brygga do mx.tab.select_3 shows tab 3;
-  - Ctrl+b binds nothing, so the shell in a pane gets it;
-  - tiny fingers: Alt+Space s l labels a URL and a path, a label copies (and a
-    web URL opens), Shift and a label pastes into the pane;
-  - mouse, through the client in a script(1) pty, since the headless display
-    has no pointer: a drag copies a line, the wheel scrolls into history;
-  - rename, split in the pane's directory, resize, copy mode and search
-    (the scrollback in a stub $EDITOR), Ghostty's Ctrl+Shift+V paste,
-    project sessions (Alt+Space p p) and Alt+Space TAB ` back;
-  - jjui and varv's inbox float over the panes and close when they exit,
-    M-x varv: tell runs varv say --from rex, Alt+Space TAB r renames the session, and
-    a blocked agent in another tab sends one desktop notification (stubs
-    record notify-send and varv);
-  - persistence: after the server dies with its programs, as in a reboot,
-    Rex resumes pi, in a tab opened beside the startup ones, on the session
-    it reported (OSC 7577, T234) and the client leaves that pane alone, while each other startup tab gets its
-    program back from the client;
-  - tabs (Bombadil, test/bombadil/tabs.ts, W615): every tab key against
-    tabs.qnt's rules on the rendered bar (also snabb bombadil:tabs).
-  - tab names (Bombadil, test/bombadil/names.ts): cd, a program and Alt+Space
-    t r rename a tab, a cleared name hands it back, and no Rex ID shows (T210);
-  - switch timing (switch-timing!, also bb switch-timing): a pi tab whose
-    pane holds a 24 MB image paints within 300 ms of a project switch.
-  Copies and opened URLs go to files (BRYGGA_CLIPBOARD_FILE, BRYGGA_OPEN_FILE),
-  and a screenshot of each step lands in the run's directory, which a
-  passing run removes unless --keep."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -59,7 +22,6 @@
   ok)
 
 (defn- wait-for
-  "Poll F every 200 ms for up to MS; its first truthy value, else nil."
   [ms f]
   (loop [t 0]
     (or (try (f) (catch Exception _ nil))
@@ -69,9 +31,6 @@
 (defn- in-display [& argv] (apply td "exec" "--" argv))
 
 (defn- keys!
-  "Type KS with one wtype in the test display: strings are text, [:ctrl
-  \"b\"] a chord, [:key \"Return\"] a named key. A new wtype's first key can
-  be lost while the window takes its keymap, so a bare Shift goes first."
   [& ks]
   (apply in-display "wtype" "-k" "Shift_L" "-s" "150"
          (mapcat (fn [k]
@@ -96,14 +55,10 @@
 (defn- session [s label] (some #(when (= label (:label %)) %) (:sessions (api s "session.list"))))
 (defn- view [s sid] (api s "session.view" {:session_id sid}))
 (defn- foreground
-  "The program in BLOCK's foreground as a person names it (brygga.names/program):
-  skal by its argv0, since Rex's name for it is snabb (T274)."
   [s sid block]
   (names/program (:foreground (api s "block.method" {:session_id sid :block_id block :method "process"}))))
 (defn- capture [s sid block] (:out (ts/rex! s "capture" "-s" sid "-b" block "--trim")))
 (defn visible-rows
-  "The last ROWS lines of CAP, a capture with --format vt: the screen without
-  the scrollback, where a shell's Ctrl+L leaves what it cleared."
   [cap rows]
   (let [lines (str/split (str/replace (str cap) #"\u001b\[[0-9;?]*[A-Za-z]" "") #"\r?\n" -1)]
     (vec (take-last rows (if (= "" (last lines)) (butlast lines) lines)))))
@@ -114,8 +69,6 @@
 (defn- slurp? [f] (when (fs/exists? f) (slurp f)))
 
 (defn render-bin
-  "BRYGGA_PANES, else the target/ build of make build NAME=brygga, made first
-  when missing or older than csrc/."
   []
   (or (System/getenv "BRYGGA_PANES")
       (let [bin (str (fs/path here "target" "brygga-panes"))]
@@ -125,37 +78,26 @@
         bin)))
 
 (defn config!
-  "The shipped config, pointed at server S, whose HOME gets a bash profile
-  that puts the stubs first on PATH. WINDOWS, when given, replaces the
-  startup tabs, for a check that needs a program the shipped ones lack."
   [s file & [windows]]
   (ts/home! s)
   (let [shipped (cond-> (edn/read-string (slurp (str (fs/path checkout "desktop" "configs" "brygga" "config.edn"))))
                   windows (assoc-in [:startup :windows] windows))]
-    ;; This checkout's leader.edn, not the one linked into ~/.config.
     (spit file (pr-str (assoc shipped :servers [{:label "test" :address (:address s)}]
                               :leader-file (str (fs/path checkout "desktop" "configs" "keybindings" "leader.edn"))
                               :startup (assoc (:startup shipped) :cwd (:root s)))))
     shipped))
 
 (defn session-path
-  "PATH as a window the compositor opens has it: no ~/.local/bin, where make refresh
-  links keyleader and varv, and no varv shims. The client must find its
-  helpers without them (Ctrl+L failed with keyleader not found, T207)."
   [path]
   (str/join ":" (remove #(or (= % (str (fs/path (fs/home) ".local" "bin"))) (str/includes? % "/varv/shims"))
                          (str/split (str path) #":"))))
 
 (defn- display-socket
-  "The test display's Wayland socket as a full path."
   []
   (let [w (str/trim (str (:out (in-display "sh" "-c" "printf %s \"$WAYLAND_DISPLAY\""))))]
     (if (str/starts-with? w "/") w (str (System/getenv "XDG_RUNTIME_DIR") "/" w))))
 
 (defn client-env
-  "The client's environment against server S: the test HOME, the config,
-  the compositor's PATH, the checkout's leader.edn, and files in place of the
-  clipboard and the browser."
   [s root config]
   (merge (ts/env s)
          {"PATH" (session-path (get (ts/env s) "PATH"))
@@ -163,19 +105,13 @@
           "BRYGGA_CONFIG" config "BRYGGA_RENDER" (render-bin)
           "BRYGGA_LOG" (str root "/client.log")
           "BRYGGA_CLIPBOARD_FILE" (str root "/clipboard") "BRYGGA_OPEN_FILE" (str root "/opened")
-          ;; The test XDG_RUNTIME_DIR has no Wayland socket; a pop-out's Ghostty
-          ;; finds the test display by its full path.
           "WAYLAND_DISPLAY" (display-socket)}
-         ;; BRYGGA_TRACE=FILE keeps what brygga-render wrote, to read a failure's frames.
          (some->> (System/getenv "BRYGGA_TRACE") (hash-map "BRYGGA_TRACE"))))
 
 (defn attach-script!
-  "A script that runs `snabb attach` in CLIENT-ENV; Ghostty runs it, so the
-  window itself keeps the display's environment."
   [s root config]
   (let [f (str root "/attach.sh")]
     (spit f (str "#!/bin/sh\n"
-                 ;; The heap cap the launcher desktop/bin/brygga gives the client.
                  (str/join "\n" (for [[k v] (client-env s root config)] (str "export " k "='" v "'")))
                  "\ncd '" here "' && exec '" (fs/which "snabb") "' -Xmx32m attach \"$@\" 2>>'" root "/client.err'\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")
@@ -199,26 +135,16 @@
     (some #(when (= app-id (:app_id %)) (:rect %)) nodes)))
 
 (defn- tty-client!
-  "The client in a 120x30 pty made by script(1), so raw mode and SGR mouse
-  reports work; returns {:proc :in}."
   [s root config sid]
   (let [proc (p/process {:env (client-env s root config) :dir here :out :string :err (str root "/tty.log")}
                         "script" "-qfec" (str "stty cols 120 rows 30; exec " (fs/which "snabb") " attach --session " sid " 2>>" root "/tty.log") "/dev/null")]
     {:proc proc :in (:in proc)}))
 
 (defn- blocks-of
-  "Every block of session SID's view, floating layers too."
   [s sid]
   (set (keep :block_id (tree-seq coll? seq (:windows (view s sid))))))
 
 (defn- resume-stubs!
-  "The pi stub as the real Pi with its rex-resume extension: it reports
-  (OSC 7577) how Rex brings its session back, pi --session FILE, which
-  desktop/configs/rex/init.lua trusts. A launcher reports after it execs, so
-  Rex sees a program named pi: here a binary, real/pi, that prints what a
-  stub prints.
-  Rex resumes through bash -l, whose PATH the test HOME's .bash_profile gives
-  the stubs (T234)."
   [dir home]
   (let [c (str dir "/pi.c")
         sess (str home "/.pi/agent/sessions/--stub--/2026-11-26T10-00-00-000Z_stub.jsonl")]
@@ -240,8 +166,6 @@
 (defn- rules [] (slurp (str (fs/path checkout "desktop" "configs" "rex" "init.lua"))))
 
 (defn- desktop-stubs!
-  "Stand-ins that record what the client asks of the desktop: notify-send
-  and varv (inbox waits like a TUI; say writes its arguments)."
   [dir root]
   (doseq [[n body] [["notify-send" (str "(spit \"" root "/notified\" (str (clojure.string/join \" \" *command-line-args*) \"\\n\") :append true)")]
                     ["varv" (str "(if (= \"inbox\" (first *command-line-args*)) (do (println \"STUB varv inbox\") (Thread/sleep 100000000))"
@@ -251,7 +175,6 @@
       (fs/set-posix-file-permissions f "rwxr-xr-x"))))
 
 (defn- new-block!
-  "Wait for a block of SID that BEFORE lacks and whose screen shows TEXT."
   [s sid before text]
   (wait-for 8000 #(some (fn [b] (when (str/includes? (str (capture s sid b)) text) b)) (remove before (blocks-of s sid)))))
 
@@ -259,21 +182,14 @@
 (defn- stop-tty! [{:keys [proc]}] (p/destroy-tree proc) (str (:out (deref proc 3000 {}))))
 
 (defn- launch!
-  "Open the launcher (desktop/bin/palette) as Cmd+Space would with the Rex
-  window focused, in the nested segel V, type QUERY and return the rows shown,
-  then press KEY, Return to run the first or Escape to close. It runs on a
-  D-Bus session of its own, so a Ghostty it starts opens here."
   [s root v query key]
   (let [proc (p/process {:out (str root "/palette.log") :err (str root "/palette.log")
-                         ;; Only a local command needs the test server; a Ghostty
-                         ;; given REX_SERVER would attach to it as a stray tab.
                          :extra-env (merge (when (= "new tab" query) (select-keys (ts/env s) ["REX_SERVER"]))
                                            {"PALETTE_WINDOW" (json/generate-string {:class "dev.engstrand.Rex"})
                                             "KEYLEADER_CONFIG" (str checkout "/desktop/configs/keybindings/leader.edn")
                                             "KEYGUIDE_CONFIG" (str checkout "/desktop/configs/keybindings/bindings.edn")
                                             "XDG_STATE_HOME" (str root "/state")
                                             "KEYLOG_FILE" (str root "/keys.tsv")})}
-                        ;; test-display drops SEGEL_SOCKET from what it passes on.
                         "test-display" "--name" display "exec" "--" "env" (str "SEGEL_SOCKET=" (:socket v))
                         "dbus-run-session" "--" (str checkout "/desktop/bin/palette"))
         opened (wait-for 10000 #(nv/launcher v))]
@@ -294,9 +210,6 @@
   (Thread/sleep 300))
 
 (defn- local-prefix-checks!
-  "T208: Alt+Space is the window's local prefix (the compositor passes it to this
-  class), and Cmd+Space's launcher lists the window's commands first and the
-  global ones after."
   [s sid root]
   (let [n (count (:windows (view s sid)))]
     (alt-space! "t" "n")
@@ -341,8 +254,6 @@
              (:clients (api s "client.list")))))
 
 (defn- reload-round!
-  "One reload. The caller hears the answer before the exec, as make refresh
-  needs to count it done (T218)."
   [s root sid round]
   (let [before (client-ids s)
         quits #(count (re-seq #"quit reload" (slurp? (str root "/client.log"))))
@@ -360,27 +271,17 @@
     (Thread/sleep 1500)))
 
 (defn- reload-checks!
-  "The quick reload (T210): rex -C brygga do mx.client.reload, which
-  make refresh runs, starts the client anew in the same window on the same
-  session; twice, since the second runs the reloaded client."
   [s root sid]
   (dotimes [round 2]
     (reload-round! s root sid round)))
 
 (defn- cursor-shown?
-  "Whether the client's last frame in OUT, its tty output, shows the text
-  cursor: brygga-render hides it at a frame's start and shows it at the end
-  only when the focused pane's own cursor is visible. The renderer's exit
-  restores the terminal, cursor shown, when the kill reaches it in time,
-  which it did under Babashka (T261): that tail is no frame."
   [out]
   (let [out (subs out 0 (or (str/last-index-of out "\u001b[<u\u001b[?2004l") (count out)))
         i (str/last-index-of out "\u001b[?25l")]
     (boolean (and i (str/includes? (subs out i) "\u001b[?25h")))))
 
 (defn- cursor-checks!
-  "DECTCEM (T210): a pane that hides its cursor with ESC [ ?25 l has no
-  cursor drawn; a plain one has."
   [s root config]
   (doseq [[label script want] [["cursor-vis" "printf 'visible here'; exec sleep 100000" true]
                                ["cursor-hid" "printf 'hidden here'; printf '\\033[?25l'; exec sleep 100000" false]]]
@@ -399,11 +300,6 @@
   (let [r (api s "block.method" {:session_id sid :block_id block :method "size"})] [(:columns r) (:rows r)]))
 
 (defn- pop-out-checks!
-  "M-x Pane: pop out: the shell pane in a Ghostty window of
-  its own on the test display. Typing there reaches the pane, Ghostty's
-  answer to the pane's question is not typed into it a second time, the
-  main window leaves the pane's size alone, and when the window closes the
-  main window sizes the pane again."
   [s root sid v shell]
   (api s "session.focus_window" {:session_id sid :window_id (get-in v [:windows 0 :window_id])})
   (Thread/sleep 800)
@@ -414,15 +310,12 @@
                     (tree-seq map? (fn [n] (concat (:nodes n) (:floating_nodes n))) (json/parse-string (:out (in-display "swaymsg" "-t" "get_tree")) true)))]
     (check! "pop out: rex -C brygga do mx.pane.pop_out answers ok" (zero? exit) err)
     (check! "pop out: the pane opens in a Ghostty window of class dev.engstrand.RexPane" (wait-for 15000 rect))
-    ;; Floating at a fixed size, so sway's tiling changes neither window.
     (in-display "swaymsg" (str "[app_id=\"" app "\"] floating enable, resize set 900 px 500 px, focus"))
     (Thread/sleep 2500)
     (let [popped (block-size s sid shell)]
       (check! "pop out: the pane takes the new window's size" (not= before popped) (pr-str [before popped]))
       (keys! "printf popped-%s%s 4 2" [:key "Return"])
       (check! "pop out: typing in its window reaches the pane" (wait-for 5000 #(str/includes? (capture s sid shell) "popped-42")))
-      ;; The pane asks DA1 and reads one answer; Rex gives it. Ghostty's own
-      ;; answer must not reach the pane as typed text.
       (keys! "bash --norc -c 'printf \"\\033[c\"; read -rs -d c r; sleep 1; echo da-answered'" [:key "Return"])
       (wait-for 6000 #(str/includes? (capture s sid shell) "da-answered"))
       (Thread/sleep 800)
@@ -430,13 +323,11 @@
         (check! "pop out: Ghostty's answer to the pane's question is not typed into it"
                 (and (str/includes? (capture s sid shell) "da-answered") (not (re-find #"\d;\d+c|\?6" tail))) (pr-str tail)))
       (shot! root "03b-pop-out")
-      ;; What a pop-out costs: its window in the shared Ghostty, and its relay.
       (let [pss (fn [pid] (some->> (when pid (:out (p/sh "cat" (str "/proc/" pid "/smaps_rollup"))))
                                    (re-find #"(?m)^Pss:\s+(\d+)") second parse-long))
             pid (fn [pat] (some-> (re-find #"\d+" (str (:out (p/sh "pgrep" "-f" "--" pat)))) parse-long))]
         (println "MEASURE :pop-out-pss-kb" (pr-str {:ghostty (pss (pid (str "--class=" app " --gtk-single-instance=true")))
                                                      :relay (pss (pid "snabb -Xmx32m --config .* pane "))})))
-      ;; The main window shows another tab and back: it lays the pane out again.
       (api s "session.focus_window" {:session_id sid :window_id (get-in v [:windows 1 :window_id])})
       (Thread/sleep 500)
       (api s "session.focus_window" {:session_id sid :window_id (get-in v [:windows 0 :window_id])})
@@ -448,7 +339,6 @@
               (wait-for 8000 #(= before (block-size s sid shell))) (pr-str [before (block-size s sid shell)])))))
 
 (defn e2e!
-  "The window checks; returns the run directory."
   [root]
   (let [bin (doto (ts/stubs! (str root "/stubs")) (desktop-stubs! root))
         s (ts/start! {:root (str root "/srv") :restore true :path-prepend bin :config (rules)})
@@ -458,7 +348,6 @@
         labels (mapv :label (get-in shipped [:startup :windows]))]
     (td "--size" "1400x900" "start")
     (try
-      ;; A stray session whose shell has exited.
       (ts/rex! s "new" "w242" "--keep-open" "--shell" "none" "--" "sh" "-c" "exit 0")
       (let [win (start-window! s root config)
             main (wait-for 20000 #(session s "main"))
@@ -478,18 +367,14 @@
         (check! "the window is a Ghostty of class dev.engstrand.Rex" (wait-for 15000 window-rect))
         (Thread/sleep 1000)
         (shot! root "01-startup")
-        ;; Super+G: mux-tab runs this.
         (let [{:keys [exit err]} (ts/rex! s "-C" "brygga" "do" "mx.tab.select_3")]
           (check! "rex -C brygga do mx.tab.select_3 (Super+G) shows the jjui tab"
                   (and (zero? exit) (wait-for 3000 #(= (get-in v [:windows 2 :window_id]) (:active_window_id (view s sid)))))
                   (str exit " " err)))
         (local-prefix-checks! s sid root)
-        ;; Before any tty client: they also call themselves brygga, and
-        ;; rex -C brygga refuses an ambiguous target.
         (reload-checks! s root sid)
         (pop-out-checks! s root sid v shell)
         (cursor-checks! s root config)
-        ;; Tiny fingers on the shell tab.
         (api s "session.focus_window" {:session_id sid :window_id (get-in v [:windows 0 :window_id])})
         (Thread/sleep 500)
         (ts/rex! s "send" "-s" sid "-b" shell "clear; printf 'see https://example.com/e2e and /tmp/e2e-path\\n'\r")
@@ -507,7 +392,6 @@
         (ts/rex! s "send" "-s" sid "-b" shell "\u0015clear; echo mouse-drag-line\r")
         (wait-for 5000 #(str/includes? (capture s sid shell) "mouse-drag-line"))
         (Thread/sleep 800)
-        ;; Mouse: the tabs row, the pane's title, then its first line on row 3.
         (spit (str root "/clipboard") "")
         (let [tty (tty-client! s root config sid)]
           (Thread/sleep 4000)
@@ -519,7 +403,6 @@
           (Thread/sleep 1000)
           (check! "mouse: the wheel scrolls the pane into its history" (str/includes? (stop-tty! tty) "↑ history")))
         (shot! root "03-mouse")
-        ;; Rename the tab and split, then move the border.
         (keys! [:alt-space] "t" "r" "logs" [:key "Return"])
         (check! "Alt+Space t r renames the tab" (wait-for 3000 #(= "logs" (get-in (view s sid) [:windows 0 :label]))))
         (ts/rex! s "send" "-s" sid "-b" shell "cd /tmp\r")
@@ -532,8 +415,6 @@
         (check! "Alt+Space w L moves the border"
                 (wait-for 3000 #(> (get-in (view s sid) [:windows 0 :layers 0 :layout :split :ratio] 0.5) 0.5))
                 (get-in (view s sid) [:windows 0 :layers 0 :layout :split :ratio]))
-        ;; Bare Ctrl+h/j/k/l as in Herdr: Ctrl+h moves to the left pane, and
-        ;; the shell keeps Ctrl+L, so it clears the screen and focus stays.
         (let [focused #(get-in (view s sid) [:windows 0 :focused_block_id])]
           (keys! [:ctrl "h"])
           (check! "Ctrl+h focuses the left pane" (wait-for 5000 #(= shell (focused))) (focused))
@@ -544,14 +425,11 @@
                   (wait-for 8000 #(and (not-any? (fn [l] (str/includes? l "before-ctrl-l")) (screen s sid shell))
                                        (= shell (focused))))
                   (pr-str (take 4 (screen s sid shell))))
-          ;; Ctrl+b goes to the shell, which moves back a character.
           (keys! "echo ctrlb-ab" [:ctrl "b"] "X" [:key "Return"])
           (check! "Ctrl+b reaches the shell (it moves back a character): ctrlb-aXb"
                   (wait-for 5000 #(some (fn [l] (= "ctrlb-aXb" (str/trim l))) (screen s sid shell)))
                   (pr-str (take-last 4 (remove str/blank? (screen s sid shell))))))
         (shot! root "04-rename-resize")
-        ;; Copy mode and search: the scrollback in a stub $EDITOR that
-        ;; records its arguments and the file it was given.
         (keys! [:alt-space] "t" "1")
         (Thread/sleep 500)
         (let [focused (get-in (view s sid) [:windows 0 :focused_block_id])]
@@ -563,11 +441,9 @@
                 (slurp? (str root "/editor-args")))
         (fs/delete-if-exists (str root "/editor-args"))
         (keys! [:alt-space] "s" "b" "e2e-path" [:key "Return"])
-        ;; Tern takes no search argument, so the search opens the scrollback.
         (check! "Alt+Space s b opens the scrollback to search"
                 (wait-for 8000 #(slurp? (str root "/editor-args")))
                 (slurp? (str root "/editor-args")))
-        ;; Paste: Ghostty's Ctrl+Shift+V pastes the Wayland clipboard.
         (keys! [:alt-space] "d")
         (wait-for 3000 #(nil? (get-in (view s sid) [:windows 0 :layers 0 :layout :split])))
         (in-display "sh" "-c" "printf pasted-from-clipboard | wl-copy >/dev/null 2>&1")
@@ -577,7 +453,6 @@
                 (wait-for 3000 #(some (fn [b] (str/includes? (capture s sid b) "pasted-from-clipboard"))
                                       (map (fn [w] (get-in w [:layers 0 :layout :block_id])) (:windows (view s sid))))))
         (keys! [:ctrl "u"])
-        ;; Projects: Alt+Space p p picks a directory and makes its session; Alt+Space TAB ` returns.
         (keys! [:alt-space] "p" "p" "demo" [:key "Return"])
         (let [demo (wait-for 8000 #(session s "demo"))]
           (check! "Alt+Space p p opens a project session with the startup tabs"
@@ -595,11 +470,9 @@
                   (wait-for 3000 #(= "back" (get-in (view s sid) [:windows 0 :label])))
                   (get-in (view s sid) [:windows 0 :label]))
           (keys! [:alt-space] "t" "r" "logs" [:key "Return"])
-          ;; The reboot check wants the first tab split in two.
           (when-not (get-in (view s sid) [:windows 0 :layers 0 :layout :split])
             (keys! [:alt-space] "w" "v")
             (wait-for 3000 #(get-in (view s sid) [:windows 0 :layers 0 :layout :split]))))
-        ;; jjui and varv's inbox float over the panes; Ctrl+C ends each, and its layer closes.
         (doseq [[ks text name] [[["o" "g"] "STUB jjui" "Alt+Space o g floats jjui over the panes"]
                                 [["i"] "STUB varv inbox" "Alt+Space i floats varv's inbox over the panes"]]]
           (let [before (blocks-of s sid)]
@@ -610,18 +483,15 @@
               (when b
                 (ts/rex! s "send" "-s" sid "-b" b "\u0003")
                 (check! (str name ", and closes when it exits") (wait-for 5000 #(not ((blocks-of s sid) b))))))))
-        ;; varv routing: M-x varv: tell sends varv say with the rex origin.
         (keys! [:alt "x"] "varv: tell" [:key "Return"])
         (Thread/sleep 500)
         (keys! "T207 hello from brygga" [:key "Return"])
         (check! "M-x varv: tell runs varv say --from rex"
                 (wait-for 5000 #(= ["say" "--from" "rex" "T207 hello from brygga"] (some-> (slurp? (str root "/varv-args")) edn/read-string)))
                 (slurp? (str root "/varv-args")))
-        ;; Session rename, then back.
         (keys! [:alt-space] [:key "Tab"] "r" "renamed" [:key "Return"])
         (check! "Alt+Space TAB r renames the session" (wait-for 3000 #(= "renamed" (:label (view s sid)))) (:label (view s sid)))
         (keys! [:alt-space] [:key "Tab"] "r" "main" [:key "Return"])
-        ;; Notifications: an agent that turns blocked in a tab you are not on.
         (let [before-windows (set (map :window_id (:windows (view s sid))))]
           (api s "session.new_window"
                {:session_id sid :focus false
@@ -632,26 +502,20 @@
                   (slurp? (str root "/notified")))
           (Thread/sleep 1500)
           (check! "the notification is sent once" (= 1 (count (re-seq #"needs you" (str (slurp? (str root "/notified")))))))
-          ;; The status comes over the client's own events connection.
           (let [cmds (map #(str/replace (str (slurp? (str "/proc/" % "/cmdline"))) "\u0000" " ") (client-pids root))]
             (check! "agent status needs no rex events process" (not-any? #(str/includes? % "events --all") cmds) (pr-str cmds)))
           (shot! root "08-blocked")
           (when-let [agent-w (first (remove before-windows (map :window_id (:windows (view s sid)))))]
             (api s "session.close_window" {:session_id sid :window_id agent-w})))
-        ;; A pi a person opened beside the startup tabs, which reports its
-        ;; session (resume-stubs!), for the reboot to bring back.
         (api s "session.new_window" (assoc (model/startup-window-request {:cwd (:root s)} {:label "pi" :command ["pi"]} (str (fs/which (:shell shipped))))
                                            :session_id sid :focus false))
         (wait-for 15000 #(some (fn [w] (when (= "pi" (:label w)) w)) (:windows (view s sid))))
         (Thread/sleep 1500)
-        ;; Persistence: the server dies with its programs, as in a reboot.
         (stop-window! win)
         (ts/kill! s)
         (let [s2 (ts/start! {:root (:root s) :restore true :path-prepend bin :config (rules)})
               win2 (start-window! s2 root config)
               v2 (wait-for 15000 #(view s2 sid))
-              ;; The client replaces each restored bash block with a new one,
-              ;; so block ids change: read the view again each time.
               tab-blocks (fn [i] (->> (get-in (view s2 sid) [:windows i :layers 0 :layout])
                                       (tree-seq map? (comp (juxt :before :after) :split))
                                       (keep :block_id)))
@@ -686,8 +550,6 @@
         (try (ts/stop! s) (catch Exception _))))))
 
 (defn- client-pids
-  "The pids of the e2e window's bb client and its brygga-render, found by the
-  BRYGGA_LOG under ROOT in their environment, never a live window's."
   [root]
   (let [mark (str "BRYGGA_LOG=" root "/client.log")]
     (vec (for [d (fs/list-dir "/proc")
@@ -700,10 +562,6 @@
 (defn- alive? [pid] (fs/exists? (str "/proc/" pid)))
 
 (defn- switch-checks!
-  "A switch under an open window (T210): its server stops, as when a test or
-  a Home activation stopped the live one, and a server from another build,
-  the same rex at another store path, takes over. The window says it is not
-  connected and comes back on its own, with no kill. Returns the new server."
   [s2 root sid]
   (let [bin2 (str root "/other-build/bin/rex")]
     (fs/create-dirs (fs/parent bin2))
@@ -719,7 +577,6 @@
                              (tree-seq map? (comp (juxt :before :after) :split))
                              (keep :block_id))]
       (check! "switch: the window reconnects to a server from another build by itself"
-              ;; The label exactly: the events connection is brygga-events.
               (wait-for 20000 #(re-find #":label \"brygga\"" (pr-str (api s3 "client.list")))))
       (Thread/sleep 1500)
       (api s3 "session.focus_window" {:session_id sid :window_id (get-in (view s3 sid) [:windows 0 :window_id])})
@@ -731,8 +588,6 @@
       s3)))
 
 (defn- term-checks!
-  "SIGTERM ends the window's bb client and brygga-render, so closing it, or a
-  pkill without -9, is enough (T210)."
   [root]
   (let [pids (client-pids root)]
     (check! "the e2e window's client and renderer are found" (<= 2 (count pids)) (pr-str pids))
@@ -742,9 +597,6 @@
             (pr-str (filter alive? pids)))))
 
 (defn- pty-output
-  "Collect PROC's stdout with the time each chunk came. Returns {:now :size
-  :wait}: (wait t0 pos needle ms) is the ms after T0 when the chunk holding
-  NEEDLE, the first after byte POS, came; nil when none came within MS."
   [proc]
   (let [out (java.io.ByteArrayOutputStream.)
         marks (atom [])
@@ -757,7 +609,6 @@
     {:now now
      :size #(locking out (.size out))
      :wait (fn [t0 pos needle ms]
-             ;; The time the chunk holding NEEDLE came, else nil after MS.
              (loop []
                (let [b (locking out (.toByteArray out))
                      t (String. ^bytes b (int pos) (int (- (alength ^bytes b) pos)) "ISO-8859-1")
@@ -767,13 +618,6 @@
                        :else (do (Thread/sleep 5) (recur))))))}))
 
 (defn switch-timing!
-  "How long a project switch takes to paint (T210), in the client in a
-  120x30 pty against a throwaway server, timing the renderer's own output:
-  pi tabs whose pane holds a 24 MB Kitty image (test/brygga/image_pi.bb), as
-  the real pi's held 51 MB on personal-site and showed nothing for 10 s.
-  The first look at such a pane paints within 300 ms (its screen, else the
-  loading placeholder) and is whole within 3 s; going back and forth between
-  two open projects paints within 300 ms each time."
   [root]
   (let [dir (str root "/switch-timing")
         bin (ts/stubs! (str dir "/stubs"))
@@ -786,8 +630,6 @@
         proc (p/process {:env (client-env s dir config) :dir here :err (str dir "/tty.log")}
                         "script" "-qfec" (str "stty cols 120 rows 30; exec " (fs/which "snabb") " attach 2>>" dir "/tty.log") "/dev/null")
         {:keys [now size wait]} (pty-output proc)
-        ;; The stub prints its directory's first letter twenty times: brygga-render
-        ;; rewrites only changed cells, so the two panes' marks differ in each.
         mark #(apply str (repeat 20 %))
         pi-done (fn [label] (wait-for 30000 #(let [sid (:session_id (session s label))
                                                    w (some (fn [w] (when (= "pi" (:label w)) w)) (:windows (view s sid)))]
@@ -798,8 +640,6 @@
                        (do! "mx.tab.select_2")
                        (let [any (wait t0 pos (str (mark letter)) 300)
                              any (or any (wait t0 pos "loading this pane" 300))
-                             ;; Wait past the budget, so a slow build shows its time
-                             ;; instead of switching away mid-decode.
                              whole (wait t0 pos (mark letter) 15000)]
                          (check! (str "switch timing: the first look at " what "'s pi tab paints within 300 ms") (and any (<= any 300)) (str any " ms"))
                          (check! (str "switch timing: it is whole within 3 s") (and whole (<= whole 3000)) (str whole " ms")))))]
@@ -826,7 +666,6 @@
         (try (ts/stop! s) (catch Exception _))))))
 
 (defn switch-timing-main
-  "snabb switch-timing: only the switch timing checks; exits 1 when one fails."
   [& _]
   (let [root (str (fs/create-temp-dir {:prefix "brygga-switch-"}))]
     (try (switch-timing! root) (catch Throwable e (check! "switch timing" false (ex-message e))))
@@ -837,7 +676,6 @@
       (System/exit (if (empty? failed) 0 1)))))
 
 (defn- png
-  "A W x H PNG of (F x y) => [r g b], written with no image library."
   ^bytes [w h f]
   (let [out (java.io.ByteArrayOutputStream.)
         u32 (fn [^java.io.OutputStream o n] (doseq [s [24 16 8 0]] (.write o (int (bit-and 0xff (bit-shift-right n s))))))
@@ -860,7 +698,6 @@
     (.toByteArray out)))
 
 (defn- red-pixels
-  "How many pixels of PPM (grim -t ppm) are strongly red."
   [^bytes ppm]
   (let [s (String. ppm "ISO-8859-1")
         [_ w h mx] (re-find #"^P6\s+(\d+)\s+(\d+)\s+(\d+)\s" s)
@@ -879,8 +716,6 @@
         (str (fs/path (last (str/split-lines (str/trim out))) "bin" "bombadil")))))
 
 (defn- fixture!
-  "rexmux.ts's session: a shell, a blocked agent (OSC 7501 state=blocked,
-  app=pi) in its own tab and a working one, so attention crosses tabs."
   [s]
   (ts/rex! s "new" "work" "--keep-open" "--shell" "none" "--" "sh")
   (doseq [[label state app] [["blocked" "blocked" "pi"] ["busy" "working" "claude"]]]
@@ -891,7 +726,6 @@
                                 :options {:command ["sh" "-c" (str "printf '\\033]7501;state=" state ":app=" app "\\033\\\\'; exec sleep 100000")]}}}}))))
 
 (defn- cursor-fixture!
-  "cursor.ts's session: modal.bb in tabs 1 and 2."
   [s]
   (let [modal [(str (fs/which "snabb")) (str (fs/path here "test" "brygga" "modal.bb"))]]
     (apply ts/rex! s "new" "cur" "--keep-open" "--shell" "none" "--" modal)
@@ -902,14 +736,9 @@
                  :layout {:block {:flavor "com.superlogical.terminal.shell" :options {:command cmd}}}})))))
 
 (def ^:private specs
-  "rexmux's Bombadil specs, which read the screen model this client shares
-  (tabs on row 0, ▶ on the focused pane's title, the status line, the echo
-  or minibuffer line). Each: the spec file, its setup, the session to show."
-  {;; T223: the drawn cursor against each program's mode (brygga's own spec).
+  {
    "cursor" {:file "cursor.ts"
              :dir (str (fs/path here "test" "bombadil"))
-             ;; Synchronized frames: Bombadil judges every frame brygga-render
-             ;; draws, so a frame that mixes two views is caught.
              :sync true
              :setup (fn [s config]
                       (cursor-fixture! s)
@@ -918,7 +747,6 @@
                                             :leader-prefix ["alt+space"]}))
                       "cur")}
    "tabs" {:file "rexmux.ts"
-           ;; Alt+Space, Rex's only prefix, comes from leader.edn.
            :setup (fn [s config]
                     (fixture! s)
                     (spit config (pr-str {:servers [{:label "test" :address (:address s)}]
@@ -931,9 +759,6 @@
                        (spit (str (fs/path (:root s) ".bash_profile"))
                              "echo 'see https://example.com/shell and /tmp/stub-shell'\n" :append true)
                        nil)}
-    ;; startup.ts again on the startup session after a reboot: Rex brings its
-    ;; tabs back as bare shells, the one each was made with since Rex 1.0 (skal)
-    ;; and bash before, and no tab may show a typed exec line (T210, T357).
    "restored" {:file "startup.ts"
                :restore true
                :setup (fn [s config]
@@ -942,8 +767,6 @@
                           (spit (str (fs/path (:root s) ".bash_profile"))
                                 "echo 'see https://example.com/shell and /tmp/stub-shell'\n" :append true)
                           (api s "session.create" (model/startup-request startup (str (fs/which (:shell shipped)))))
-                          ;; Rex saves each block a moment later; a kill before that
-                          ;; restores nothing.
                           (wait-for 20000 #(<= (count (:windows startup))
                                                (count (fs/glob (:root s) "state/**/snapshot/blocks/*"))))
                           (Thread/sleep 1500)
@@ -953,11 +776,7 @@
                                 fgs #(for [w (:windows (view s2 sid))] (foreground s2 sid (get-in w [:layers 0 :layout :block_id])))]
                             (check! "restored spec: Rex brings the startup tabs back as bare shells"
                                     (wait-for 10000 #(every? #{"bash" "skal"} (fgs))) (pr-str (fgs)))
-                            ;; No --session: the client finds main as its startup
-                            ;; session, which is what revives its tabs.
                             {:session nil :server s2})))}
-   ;; tabs.ts (W615): tabs a, b and c, driven through every tab key and
-   ;; checked against tabs.qnt's fixed module on the rendered bar.
    "tabs-model" {:file "tabs.ts"
                  :dir (str (fs/path here "test" "bombadil"))
                  :setup (fn [s config]
@@ -966,8 +785,6 @@
                                                                             :windows [{:label "a"} {:label "b"} {:label "c"}]}
                                                                            (str (fs/which (:shell shipped)))))
                             "tabs"))}
-   ;; names.ts (T210): two tabs Rex made without labels, each a shell in the
-   ;; test HOME, where cd, a program and Alt+Space t r rename them.
    "names" {:file "names.ts"
             :dir (str (fs/path here "test" "bombadil"))
             :setup (fn [s config]
@@ -977,8 +794,6 @@
                        "names"))}})
 
 (defn bombadil!
-  "Bombadil types into the client on a throwaway server for TIME seconds and
-  checks SPEC on every screen; true when no property broke."
   [root spec time]
   (let [{:keys [file setup restore sync dir] :or {dir (str (fs/path checkout "desktop" "build" "rexmux" "test" "bombadil"))}} (specs spec)
         spec-file (str (fs/path dir file))
@@ -992,9 +807,7 @@
             session (if (map? r) (:session r) r)
             s (if (map? r) (:server r) s)
             _ (when (map? r) (vreset! restarted s))
-            ;; Unsynchronized frames: Bombadil 0.8 samples at each finished
-            ;; synchronized frame, and the renderer draws pane output on its own
-            ;; clock, so a frame can predate bb handling the key.
+            ;; Bombadil 0.8 samples on finished sync frames; BRYGGA_SYNC=0 lets it wait for quiescence.
             env (assoc (client-env s dir config) "BRYGGA_SYNC" (if sync "1" "0"))
             cmd [(bombadil-bin) "terminal" "test"
                  "--specification" spec-file
@@ -1009,8 +822,6 @@
       (finally (try (ts/stop! (or @restarted s)) (catch Exception _))))))
 
 (defn spec-main
-  "snabb bombadil:SPEC [--time N] [--runs N] [--keep]: only SPEC, RUNS times
-  (each on a new server), every run passing."
   [spec & args]
   (let [arg (fn [flag] (some-> (second (drop-while #(not= flag %) args)) parse-long))
         time (or (arg "--time") 60)
@@ -1024,7 +835,6 @@
     (System/exit (if (every? true? oks) 0 1))))
 
 (defn cursor-main
-  "snabb bombadil:cursor [--time N] [--keep]: only the cursor spec."
   [& args]
   (apply spec-main "cursor" args))
 
@@ -1035,7 +845,6 @@
     (println "e2e run in" root)
     (e2e! root)
     (try (switch-timing! root) (catch Throwable e (check! "switch timing" false (ex-message e))))
-    ;; The windows mode (T225), on a display of its own.
     (let [{:keys [exit out]} (p/sh {:dir here} (str (fs/which "snabb")) "verify:windows")]
       (print out)
       (check! "the windows mode's checks (bb verify:windows)" (zero? exit) (last (str/split-lines (str out)))))
@@ -1046,6 +855,5 @@
     (let [failed (remove :ok @results)]
       (spit (str root "/results.edn") (pr-str @results))
       (println (format "e2e: %d checks, %d failed; screenshots and logs in %s" (count @results) (count failed) root))
-      ;; A passing run leaves nothing behind (each Bombadil trace is ~90 MB) unless --keep.
       (when (and (empty? failed) (not keep?)) (fs/delete-tree root) (println "removed" root))
       (System/exit (if (empty? failed) 0 1)))))

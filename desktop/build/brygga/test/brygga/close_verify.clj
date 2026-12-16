@@ -1,16 +1,4 @@
 (ns brygga.close-verify
-  "Closing in the windows mode (T438), on the hidden display against a
-  throwaway Rex server (restored across a restart, as the real one is).
-
-  Alt+W in a pane window runs Tabs: close (segel's app route, mx.tab.close):
-  the tab goes from Rex and from its saved session, every program in it ends,
-  one that ignores SIGHUP too, the tab to its right takes the focus and the
-  tabs number 1..N again. A tab running an editor or a working agent asks
-  first; Keep leaves it. A window closed by the compositor rather than Alt+W
-  closes its tab the same way, asking first for the editor and opening the
-  window again on Keep (T482), so no program runs on without a window;
-  windows lost when brygga-panes dies close no tab and open again. Alt+Space w d (Panes: close,
-  mx.leader.w_d) closes one pane with no error notification (o7535)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -45,14 +33,12 @@
 (defn- slurp? [f] (try (slurp f) (catch Exception _ "")))
 
 (defn- errors
-  "The echoes since FROM that read as Rex errors: a call that failed."
   [echo from]
   (filterv #(re-find #"\((not_found|bad_request|conflict)\)|not found|not in the session" %)
            (str/split-lines (subs (slurp? echo) (min from (count (slurp? echo)))))))
 
 (defn run! [root]
   (let [bin (ts/stubs! (str root "/stubs"))
-        ;; An editor in the foreground: a sleep named nvim.
         _ (fs/copy (fs/which "sleep") (str bin "/nvim") {:replace-existing true})
         s (ts/start! {:path-prepend bin :restore true})
         config (str root "/config.edn")
@@ -81,9 +67,7 @@
             [t1 t2 t3] (tab-ids s sid)
             focus-tab! (fn [w] (api s "session.focus_window" {:session_id sid :window_id w}) (Thread/sleep 600))]
         (check! "the startup tabs open three windows" (= 3 (count (windows))) (pr-str (map :title (windows))))
-        ;; Tab 1 gets two more panes; one runs a program that ignores SIGHUP.
         (focus-tab! t1)
-        ;; The hub refuses commands until its engine has loaded them.
         (doseq [n [2 3]]
           (wait-for 20000 #(or (= n (count (blocks-of s sid t1)))
                                (do (do! "mx.pane.split_right") (wait-for 3000 (fn [] (= n (count (blocks-of s sid t1)))))))))
@@ -93,7 +77,6 @@
               pidf (str root "/hup.pid")]
           (ts/rex! s "send" "-s" sid "-b" b2 (str "sh -c 'trap \"\" HUP; echo $$ > " pidf "; while :; do sleep 1; done'\r"))
           (wait-for 8000 #(fs/exists? pidf))
-          ;; Alt+Space w d closes the focused pane, b3, with no error notification.
           (Thread/sleep 1500)
           (let [from (count (slurp? echo))]
             (api s "session.focus_block" {:session_id sid :block_id b3})
@@ -102,7 +85,6 @@
             (check! "Alt+Space w d closes the focused pane" (wait-for 8000 #(= [b1 b2] (blocks-of s sid t1))) (pr-str (blocks-of s sid t1)))
             (Thread/sleep 3000)
             (check! "and no error notification follows (o7535)" (empty? (errors echo from)) (pr-str (subs (slurp? echo) (min from (count (slurp? echo)))))))
-          ;; Alt+W: segel's route runs mx.tab.close in the focused pane's tab.
           (let [pid (parse-long (str/trim (slurp pidf)))
                 from (count (slurp? echo))]
             (check! "the HUP-ignoring program runs" (alive? pid))
@@ -119,7 +101,6 @@
                     (pr-str (map :title (windows))))
             (Thread/sleep 2000)
             (check! "and no error notification follows" (empty? (errors echo from)) (pr-str (subs (slurp? echo) (min from (count (slurp? echo))))))))
-        ;; A new tab running an editor asks first.
         (do! "mx.tab.new")
         (let [t4 (wait-for 8000 #(let [ids (tab-ids s sid)] (when (= 3 (count ids)) (last ids))))
               b (first (blocks-of s sid t4))
@@ -135,7 +116,6 @@
                   (wait-for 5000 #(str/includes? (slurp? (str root "/picks.edn")) "end nvim")) (slurp? (str root "/picks.edn")))
           (Thread/sleep 1500)
           (check! "Keep leaves the tab and its editor" (and (= [t2 t3 t4] (tab-ids s sid)) (= "nvim" (fg))) (pr-str (tab-ids s sid)))
-          ;; T482: the window closed by the compositor, not Alt+W, asks the same.
           (let [asked (count (re-seq #"end nvim" (slurp? (str root "/picks.edn"))))]
             (in-display "swaymsg" "[title=\"^3 \"] kill")
             (check! "a closed window whose tab runs an editor asks first"
@@ -147,18 +127,14 @@
           (spit answer "Close")
           (do! "mx.tab.close")
           (check! "Close it closes the tab" (wait-for 8000 #(= [t2 t3] (tab-ids s sid))) (pr-str (tab-ids s sid))))
-        ;; T482: windows lost without the person closing them (brygga-panes killed)
-        ;; close no tab: they open again.
         (Thread/sleep 1500)
         (p/sh "pkill" "-KILL" "-f" (str "brygga-panes --open " root "/hub.sock"))
         (check! "brygga-panes killed: no tab closes" (do (Thread/sleep 2000) (= [t2 t3] (tab-ids s sid))) (pr-str (tab-ids s sid)))
         (check! "and both windows open again" (wait-for 15000 #(= 2 (count (windows)))) (pr-str (map :title (windows))))
-        ;; T482: a window closed by the compositor closes its tab; nothing runs on unseen.
         (Thread/sleep 1500)
         (in-display "swaymsg" "[title=\"^2 \"] kill")
         (check! "a closed window closes its tab in Rex" (wait-for 8000 #(= [t2] (tab-ids s sid))) (pr-str (tab-ids s sid)))
         (check! "and its window stays closed" (do (Thread/sleep 1500) (= 1 (count (windows)))) (pr-str (map :title (windows))))
-        ;; The closed tabs stay closed after Rex restarts.
         (p/destroy-tree hub)
         (ts/rex! s "server" "stop")
         (let [s2 (ts/start! {:root (:root s) :path-prepend bin :restore true})]

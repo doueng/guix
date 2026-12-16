@@ -1,11 +1,4 @@
 (ns quint.checks
-  "Check a directory of Quint models against its checks.edn: typecheck every
-  .qnt file, run each model's tests and a fixed-seed simulation of its
-  invariants, then (unless quick) TLC over every state of each model, one rule
-  per run. checks.edn is a vector of models, each {:file :main :states
-  :invariants :properties}; :states is the number of distinct states the
-  model has, so a change to the state space fails until :states is updated
-  with it."
   (:refer-clojure :exclude [test])
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -13,8 +6,6 @@
             [quint.core :as quint]))
 
 (defn models
-  "The models of DIR's checks.edn, each with :path, those whose :main is in
-  ONLY when ONLY is not empty."
   [dir only]
   (cond->> (map #(assoc % :path (str (fs/path dir (:file %)))) (edn/read-string (slurp (str (fs/path dir "checks.edn")))))
     (seq only) (filter #(contains? (set only) (:main %)))))
@@ -45,8 +36,6 @@
                      (when trace [(str "  ended in " (pr-str (last trace)))]))}))
 
 (defn quick
-  "Typecheck, test and simulate MODELS, in parallel since each quint call
-  starts slowly: [{:check :ok? :report [line ...]}]."
   [models]
   (->> (concat (for [path (distinct (map :path models))] #(typecheck path))
                (for [{:keys [path main]} (distinct (map #(select-keys % [:path :main]) models))] #(test path main))
@@ -55,13 +44,9 @@
        (mapv deref)))
 
 (defn model-check
-  "TLC over every state of MODELS, each rule checked and its state count
-  compared with :states: [{:check :model-check ...}]."
   [models]
   (for [[{:keys [path main states] :as m} tla]
-        ;; Each compile starts an Apalache JVM, so they run in parallel, a few
-        ;; at a time (QUINT_COMPILE_JOBS, default 3): nine at once failed with
-        ;; gRPC RST_STREAM when swap was full (T256).
+        ;; Each compile starts an Apalache JVM; cap concurrency to avoid OOM/gRPC RST_STREAM.
         (map vector models
              (let [jobs (max 1 (or (some-> (System/getenv "QUINT_COMPILE_JOBS") parse-long) 3))
                    compile #(future (quint/compile-tla (:path %) (:main %) (concat (:invariants %) (:properties %))))]
@@ -78,15 +63,11 @@
                            (when (:trace r) [(pr-str (:trace r))])))))
 
 (defn -main
-  "bb verify:quint [--quick] [--mc] [MAIN...] in a project, with DIR its
-  verify/quint. --quick skips TLC, --mc runs only TLC. Exits 1 when a check
-  fails."
   [dir & args]
   (let [flags (set (filter #(str/starts-with? % "--") args))
         ms (models dir (remove #(str/starts-with? % "--") args))
         report! (fn [results] (doseq [r results l (:report r)] (println l)) results)
         results (concat (when-not (flags "--mc") (report! (quick ms)))
-                        ;; An entry with no rules is there for its tests only.
                         (when-not (flags "--quick")
                           (doall (map #(first (report! [%])) (model-check (filter #(seq (concat (:invariants %) (:properties %))) ms))))))]
     (System/exit (if (every? :ok? results) 0 1))))

@@ -7,12 +7,6 @@
   #:use-module (guix gexp)
   #:export (feature-familiar-obs))
 
-;; obs-sampler (desktop/build/obs-sampler, T465) samples memory, CPU, power and
-;; temperature once a minute into ~/.local/state/obs/obs.db, for agents to
-;; query with desktop/bin/obs (T243), and every five minutes runs obs alert,
-;; which notifies about earlyoom's kills and crash-looping services.  It stays
-;; resident (about 2 MB) and sleeps between samples, where a bash loop used to
-;; start bb for each one.
 (define %obs-collector-service
   (simple-service 'familiar-obs-collector home-shepherd-service-type
     (list (home-forkexec-service

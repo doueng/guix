@@ -9,7 +9,7 @@ const back = process.env.BACK || regression;
 const height = Number(process.env.HEIGHT || 600);
 const b = await launch({ width: 1400, height });
 try {
-  // Skip YouTube's cookie-consent interstitial (SOCS=CAI is "reject all").
+  // YouTube consent cookie (SOCS=CAI = reject all).
   await b.cdp('Storage.setCookies', { cookies: [{ name: 'SOCS', value: 'CAI', domain: '.youtube.com', path: '/', secure: true }] });
   const { targetId } = await b.cdp('Target.createTarget', { url });
   const s = (await b.cdp('Target.attachToTarget', { targetId, flatten: true })).sessionId;

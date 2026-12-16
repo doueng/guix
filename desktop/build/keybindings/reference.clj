@@ -1,5 +1,4 @@
 (ns keybindings-reference
-  "Builds keybindings/reference.html from the binding sources."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
@@ -8,10 +7,7 @@
 (defn ghostty-keys [text]
   (for [[_ chord action] (re-seq #"(?m)^keybind = (.+?)=(.+)$" text)] [chord action]))
 
-(defn alignment
-  "How binding B compares with Doom's binding at the same keys, as leader.edn
-  records it in :doom-match, or :doom-free."
-  [b]
+(defn alignment [b]
   (or (:doom-match b) :doom-free))
 
 (def contexts [:desktop :rex :chrome :idea])
@@ -126,9 +122,7 @@ document.getElementById('filter').addEventListener('input', e => {
         (table ["Chord" "Action"] (for [[c a] ghostty] [[:code c] [:code a]]))
         [:script (h/raw js)]]]))))
 
-(defn sources
-  "Read every input from the repository root ROOT."
-  [root grammar]
+(defn sources [root grammar]
   (let [slurp-root #(slurp (str root "/" %))]
     {:grammar grammar
      :guide (edn/read-string (slurp-root "desktop/configs/keybindings/bindings.edn"))

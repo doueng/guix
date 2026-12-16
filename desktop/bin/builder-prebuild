@@ -29,36 +29,24 @@
                 text)]
     [name path commit]))
 
-(defn pins-of
-  "[[name commit]] that checkouts.lock pins at REV of the repo, or none
-  before the lock existed."
-  [jj rev]
+(defn pins-of [jj rev]
   (let [{:keys [exit out]} (apply p/shell {:dir @repo :out :string :err :string :continue true}
                                   (concat jj ["file" "show" "-r" rev "root-file:checkouts.lock"]))]
     (when (zero? exit)
       (map (juxt :name :commit) ((requiring-resolve 'checkouts/parse) out)))))
 
-(defn channels-of
-  "channels.scm's text at REV, falling back to the working tree."
-  [jj rev]
+(defn channels-of [jj rev]
   (let [{:keys [exit out]} (apply p/shell {:dir @repo :out :string :err :string :continue true}
                                   (concat jj ["file" "show" "-r" rev "root-file:channels.scm"]))]
     (if (zero? exit) out (slurp (str @repo "/channels.scm")))))
 
-(defn sibling-git-dir
-  "Git dir of checkout NAME under CHECKOUTS_PROJECTS (default ~/projects)."
-  [jj name]
+(defn sibling-git-dir [jj name]
   (let [projects (or (System/getenv "CHECKOUTS_PROJECTS") (str home "/projects"))
         src (str projects "/" name)
         r (apply p/shell {:dir src :out :string :err :string :continue true} (concat jj ["git" "root"]))]
     (if (zero? (:exit r)) (str/trim (:out r)) (str src "/.git"))))
 
-(defn push!
-  "Push REVSET (default @) to the builder as its prebuild ref, with the local
-  channels and the sibling commits its checkouts.lock pins, as
-  checkout-NAME refs the builder's evaluation reads them from; returns the
-  commit. QUIET? (from a timer) leaves working copies unsnapshotted."
-  [& [revset quiet?]]
+(defn push! [& [revset quiet?]]
   (let [jj (if quiet? ["jj" "--ignore-working-copy"] ["jj"])
         rev (apply out {:dir @repo} (concat jj ["log" "--no-graph" "-r" (or revset "@") "-T" "commit_id"]))
         git-dir (apply out {:dir @repo} (concat jj ["git" "root"]))
@@ -73,15 +61,11 @@
             :let [gdir (sibling-git-dir jj name)]]
       (println "checkout" name (subs commit 0 12) "from" gdir)
       (push gdir (str commit ":refs/heads/checkout-" name)))
-    ;; Last: guix.git's hook builds the prebuild ref at once, and its
-    ;; evaluation reads the channels and pins pushed above.
     (println "prebuild" rev "on" host)
     (push git-dir (str rev ":refs/heads/prebuild"))
     rev))
 
-(defn push-and-build
-  "push! REVSET, then build it on the builder now."
-  [& [revset]]
+(defn push-and-build [& [revset]]
   (let [rev (push! revset)]
     (let [{:keys [exit]} (apply p/shell {:continue true}
                                 (ssh-prebuild "prebuild" "run" rev))]
@@ -131,9 +115,7 @@
 (defn- hours-since [now t]
   (when t (/ (.toMinutes (java.time.Duration/between (java.time.Instant/parse t) now)) 60.0)))
 
-(defn alert
-  "One line naming what is wrong with STATUS at the Instant NOW, or nil."
-  [status now]
+(defn alert [status now]
   (let [{:keys [rev state ok? started finished checked error log]} status
         short (some-> rev (subs 0 (min 12 (count rev))))
         last-run (last (sort (remove nil? [started finished checked])))]
@@ -146,9 +128,7 @@
       (> (or (hours-since now last-run) 0) stale-hours)
       (str "builder prebuild: the nightly has not run since " last-run))))
 
-(defn ok-line
-  "The one line for a STATUS alert found nothing wrong with at the Instant NOW."
-  [{:keys [rev state started finished checked]} now]
+(defn ok-line [{:keys [rev state started finished checked]} now]
   (let [short (some-> rev (subs 0 (min 12 (count rev))))
         ago #(let [h (hours-since now %)] (if (< h 1) "<1h ago" (str (Math/round h) "h ago")))]
     (if (= state :running)
@@ -159,32 +139,21 @@
 (def builder-disk-path "guix-builder:/")
 
 (def builder-disk
-  "guix-builder's headroom (T491): its builds run in /tmp on the 75 GB root,
-  and a rust sysroot or a kernel needs about 25 GB of build tree, so warn
-  below 30 GB and go critical below 20 GB."
   {:low-gb 30 :critical-gb 20
    :hint "guix gc --free-space=40G cannot free it: CI roots and their build inputs hold the store. ssh root@ the builder and compare du -sh /var/cache/guix/publish with guix gc --list-live."})
 
-(def min-build-gb
-  "A prebuild refuses to start with less than this free in the daemon's /tmp."
-  25)
+(def min-build-gb 25)
 
-(defn disk-full-error
-  "The error a prebuild stops with when FREE bytes is below min-build-gb, or nil."
-  [free]
+(defn disk-full-error [free]
   (when (< free (* min-build-gb 1000000000))
     (format "builder disk full: %.1f GB free in /tmp, a prebuild needs %d GB (guix gc --free-space=40G could not free more; see mcron.log)"
             (/ free 1e9) min-build-gb)))
 
-(defn parse-df
-  "df -B1 --output=avail,size's output as {:free :total} in bytes, or nil."
-  [text]
+(defn parse-df [text]
   (when-let [[_ avail size] (re-find #"(?m)^\s*(\d+)\s+(\d+)\s*$" (str text))]
     {:free (parse-long avail) :total (parse-long size)}))
 
-(defn remote-disk
-  "The builder's root filesystem as {:path :free :total}, or nil unreachable."
-  []
+(defn remote-disk []
   (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
                                   (builder/ssh builder/deploy-key "root" "df" "-B1" "--output=avail,size" "/"))]
     (when (zero? exit)
@@ -195,26 +164,12 @@
                                   (ssh-prebuild "prebuild" "status"))]
     (if (zero? exit) {:status (parse-status out)} {:unreachable true})))
 
-(def notify-after-hours
-  "A failed prebuild notifies once it has stayed failed this long: the next
-  hourly check after a fix or a newer push often clears it first."
-  3)
+(def notify-after-hours 3)
+(def unreachable-hours 2)
+(def advance-after-hours 24)
+(def renotify-ms (* 6 3600000))
 
-(def unreachable-hours "The builder unreachable this long notifies." 2)
-
-(def advance-after-hours
-  "A good build older than this gives way to the line's newest commit."
-  24)
-
-(def renotify-ms "The same builder alert at most this often." (* 6 3600000))
-
-(defn plan
-  "What the hourly check does about STATUS at the Instant NOW, given
-  UNREACHABLE-SINCE (an ISO instant, or nil when the builder answered) and TIP,
-  the newest commit of the person's line: {:line, :notify? and :advance?, to
-  push TIP as the next prebuild rather than retry a broken commit or keep an
-  old one.}"
-  [status now {:keys [unreachable-since tip]}]
+(defn plan [status now {:keys [unreachable-since tip]}]
   (if unreachable-since
     {:line (str "builder prebuild: builder unreachable at " host " since " unreachable-since)
      :notify? (>= (hours-since now unreachable-since) unreachable-hours)}
@@ -226,19 +181,12 @@
        :advance? (boolean (and tip status (not= tip rev) (not= state :running)
                                (or failed? (>= (or (hours-since now finished) 0) advance-after-hours))))})))
 
-(defn resolved-keys
-  "The obs alert keys the hourly check closes (T480): the builder's being
-  unreachable once it answers, and a failed prebuild once STATUS shows a good
-  build, so doctor stops listing an alert a later build fixed."
-  [status unreachable?]
+(defn resolved-keys [status unreachable?]
   (cond-> []
     (not unreachable?) (conj :builder-unreachable)
     (and (not unreachable?) (:ok? status) (= :ok (:state status))) (conj :prebuild)))
 
-(defn line-tip
-  "The newest commit of the person's line: @- of the main checkout, read
-  without snapshotting its working copy."
-  []
+(defn line-tip []
   (try (out {:dir @repo} "jj" "--ignore-working-copy" "log" "--no-graph" "-r" "@-" "-T" "commit_id")
        (catch Exception _ nil)))
 
@@ -278,16 +226,9 @@
                (System/exit (if unreachable 2 1)))
       :else (println (ok-line status now)))))
 
-;;; Every push (T463): the laptop's builder-ci timer
-
 (def ci-state (str home "/.cache/builder-prebuild"))
 
-(defn ci-transition
-  "What to tell the person about the build of REV, whose status is STATUS,
-  given LAST, the [rev state] told before: {:told [rev state] :line :notify?},
-  or nil when nothing changed. A failure notifies; so does the first success
-  after one; a success after a success only logs."
-  [rev status last]
+(defn ci-transition [rev status last]
   (let [state (:state status)
         told [rev state]]
     (when (and (#{:ok :failed} state) (not= told last))
@@ -299,21 +240,13 @@
          :notify? (or (= :failed state) (= :failed (second last)))}))))
 
 (def pin-cooldown-minutes
-  "Minimum minutes between automated [checkouts] pin commits from builder-ci,
-  batching rapid sibling pushes into fewer lock-bump commits."
   (or (some-> (System/getenv "BUILDER_CI_PIN_COOLDOWN_MINUTES") parse-long) 60))
 
-(defn pin-due?
-  "Whether automated pin bumping may run at Instant NOW given LAST-PIN-MS (or nil)."
-  [last-pin-ms now]
+(defn pin-due? [last-pin-ms now]
   (or (nil? last-pin-ms)
       (>= (- (.toEpochMilli now) last-pin-ms) (* pin-cooldown-minutes 60 1000))))
 
-(defn ci-push
-  "Land a bump of any sibling whose line moved (checkouts bump --land), push
-  the line's tip when it is new, which guix.git's hook builds at once, and tell
-  the person when the last push's build failed or recovered."
-  []
+(defn ci-push []
   (fs/create-dirs ci-state)
   (let [pin-file (str ci-state "/last-pin-ms")
         now (java.time.Instant/now)
@@ -350,7 +283,6 @@
           ((resolve 'obs.span/record!) "builder.ci" (System/currentTimeMillis) 0
            {:status (if (= :ok (second told)) "ok" "error") :attrs {:rev rev :line line}})
           (require 'obs.alert)
-          ;; A good build closes the failures told before it (T480).
           (when (= :ok (second told))
             ((resolve 'obs.alert/resolve!) #(and (vector? %) (= :builder-ci (first %)) (= :failed (last %)))))
           (when notify?
@@ -361,15 +293,11 @@
 (def status-file (str state "/status.edn"))
 (def keep-revisions 3)
 
-(defn error-line
-  "The last line of LOG-TEXT that says what went wrong, for the status."
-  [log-text]
+(defn error-line [log-text]
   (last (filter #(re-find #"(?i)\berror\b|unbound variable|failed|no such file" %)
                 (remove #(str/starts-with? % "$ ") (str/split-lines (or log-text ""))))))
 
 (defn sh!
-  "Run ARGS in the work tree, their output both here (mcron's log) and in LOG.
-  Throws with :cmd and :error-line when they fail."
   ([log & args]
    (let [[extra-env args] (if (map? (first args)) [(first args) (rest args)] [{} args])]
      (println "$" (str/join " " args))
@@ -386,10 +314,8 @@
 
 (declare rev-status)
 
-;; By the links' own times: the store items they point at all date from 1970.
+;; By the links' own times: Guix store items all have epoch-0 mtimes.
 (defn prune-roots
-  "Keep the roots of the newest keep-revisions revisions in DIR and of the
-  newest one OK? holds for, the build a switch downloads, and delete the rest."
   ([] (prune-roots (str state "/roots") #(:ok? (rev-status %))))
   ([dir] (prune-roots dir (constantly false)))
   ([dir ok?]
@@ -410,9 +336,7 @@
 
 (defn rev-status-file [rev] (str state "/status/" rev ".edn"))
 
-(defn rev-status
-  "The status of REV's own run: per commit, so a newer push does not hide it."
-  [rev]
+(defn rev-status [rev]
   (let [f (rev-status-file rev)] (when (fs/exists? f) (parse-status (slurp f)))))
 
 (defn write-status! [s]
@@ -420,10 +344,7 @@
   (fs/create-dirs (str state "/status"))
   (spit (rev-status-file (:rev s)) (pr-str s)))
 
-(defn run-prebuild
-  "Build REV: system, Home and the manifests, and warm guix publish's cache
-  with their closure. Throws {:die true} when it fails or another runs."
-  [rev]
+(defn run-prebuild [rev]
   (when-not (re-matches #"[0-9a-f]{40}" (str rev)) (die "usage: prebuild run COMMIT"))
   (with-open [lock-ch (java.nio.channels.FileChannel/open
                        (fs/path state "lock")
@@ -445,26 +366,20 @@
           (try
             (sh! log "git" "fetch" "--quiet" "origin" "+refs/heads/*:refs/remotes/origin/*")
             (sh! log "git" "checkout" "--quiet" "--detach" rev)
-            ;; A rerun of the same commit (after a failure or a dropped ssh)
-            ;; finds its old roots, and guix refuses -r onto an existing link.
+            ;; guix refuses -r onto an existing symlink.
             (doseq [old (fs/glob (str state "/roots") (str "*-" rev))] (fs/delete old))
-            ;; Before the build too, so a run of failures frees their roots, and
-            ;; before the disk check, which then sees what gc can reach (T491).
             (prune-roots)
             (sh! log (str bin "/guix") "gc" "--free-space=40G")
             (when-let [err (disk-full-error (.getUsableSpace (java.io.File. "/tmp")))]
               (spit log (str err "\n") :append true)
               (throw (ex-info err {:cmd ["disk check"] :error-line err})))
-            ;; The pinned sibling commits are checkout-NAME refs of guix.git,
-            ;; where assets.scm's loader finds them.
             (let [c-env {"CHECKOUTS_GIT" (str state "/guix.git")}]
               (spit channels (str/replace (slurp (str work "/channels.scm"))
                                           #"\(url \"file://[^\"]+\"\)"
                                           (str "(url \"file://" state "/guix.git\")")))
               (apply sh! log c-env (concat tm ["describe"]))
               (apply sh! log c-env (concat tm ["system" "build" "-L" "modules" "desktop/system.scm" "-r" (root "system")]))
-              ;; system build leaves out the bootloader, so a switch compiled m1n1's
-              ;; rust sysroot itself (T491); its absence from older commits is no error.
+              ;; guix system build omits the bootloader derivation.
               (when (fs/exists? (str work "/desktop/bootloader.scm"))
                 (apply sh! log c-env (concat tm ["build" "-L" "modules" "-f" "desktop/bootloader.scm" "-r" (root "bootloader")])))
               ;; guix home build has no --root; guix build lowers the home environment the same way.
@@ -492,11 +407,8 @@
                               {:die true})))))
         (finally (.release fl))))))
 
-(defn restart-services
-  "Restart SERVICES on the builder as root. guix deploy leaves running Shepherd
-  services on their old code, and an mcron left on its old jobs kept a 20G gc
-  where builder.scm asks for 40G, so the disk filled mid kernel build (T450)."
-  [services]
+;; guix deploy does not restart already-running Shepherd services.
+(defn restart-services [services]
   (when (empty? services) (die "usage: builder-prebuild restart SERVICE..."))
   (doseq [s services]
     (apply p/shell (builder/ssh builder/deploy-key "root" "herd" "restart" s))))
@@ -505,12 +417,7 @@
   (str/trim (:out (p/shell {:out :string :err :string :continue true}
                            "git" (str "--git-dir=" state "/guix.git") "rev-parse" "--verify" "-q" "prebuild"))))
 
-(defn ci
-  "Build every push (T463): guix.git's post-receive hook starts this, detached.
-  One runs at a time and builds the newest pushed commit until the newest one
-  has been tried, so pushes during a build coalesce into one more build. A
-  nightly holding the build lock is waited out."
-  []
+(defn ci []
   (let [ch (java.nio.channels.FileChannel/open
             (fs/path state "ci.lock")
             (into-array java.nio.file.OpenOption
@@ -526,7 +433,6 @@
                      (when (:busy (ex-data e)) (Thread/sleep 60000))))
               (recur))))
         (.release l)
-        ;; A push between the last check and the release found the lock held.
         (let [rev (pushed-rev)]
           (when (and (re-matches #"[0-9a-f]{40}" rev) (not (rev-status rev))) (recur)))))))
 

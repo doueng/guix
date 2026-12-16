@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; make switch's snapshot and skip rule (desktop/build/switch/switch.bb) on a
-;; made-up repo, survive's guard (desktop/lib/survivors.clj)
-;; on a made-up /proc, and when sudo may ask; nothing here runs guix or sudo.
 (require '[babashka.fs :as fs] '[clojure.string :as str])
 (load-file (str (fs/parent (fs/real-path *file*)) "/switch.bb"))
 
@@ -25,8 +22,6 @@
     (proc! d 14 (conj varv "acp" "--id" "super-W1") 100)
     (proc! d 15 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///run/user/1000/rex/server.sock"] 100)
     (proc! d 16 ["/gnu/store/x-rex/bin/rex" "server" "run" "--listen" "unix:///tmp/t/rex.sock" "--state-dir" "/tmp/t"] 100)
-    ;; Tern (T433): 17 is the person's editor; varv's Inbox (20), its pair
-    ;; pane (21) and a test's Tern on a throwaway config (22) hold no work.
     (let [reg (fn [pid m] (spit (str d "/tern/" pid ".edn") (pr-str (assoc m :pid pid))))]
       (fs/create-dirs (str d "/tern"))
       (proc! d 17 ["/gnu/store/x-tern/bin/tern" "notes.org"] 100 "/gnu/store/x-tern/bin/tern")
@@ -93,20 +88,14 @@
              ["a build that is the running system and the newest generation needs no activation"
               (and (not (activate? "/gnu/store/a-system" "/gnu/store/a-system" "/gnu/store/a-system"))
                    (activate? "/gnu/store/b-system" "/gnu/store/a-system" "/gnu/store/a-system")
-                   ;; rolled back: running a but the newest generation is b
                    (activate? "/gnu/store/a-system" "/gnu/store/a-system" "/gnu/store/b-system")
                    (activate? "/gnu/store/a-system" nil nil))]]]
       (fs/delete-tree d)
       r)))
 
-;; sudo (T331): the run below is switch itself with every command recorded
-;; instead of run. The only sudo that may prompt is sudo -v, and it must come
-;; before the first long step; a no-op or Home-only run must not run sudo.
 (def long-steps #{"build" "reconfigure" "home-build" "home-check" "home-reconfigure" "stow" "refresh" "survive"})
 
 (defn run-switch
-  "Events of a recorded switch in MODE: [:step name] and [:cmd argv].
-  ON-BUILD, if given, runs inside each build with :system or :home."
   [mode force? planned & [on-build]]
   (let [log (atom []) running "/gnu/store/r-system" home-built "/gnu/store/h-home"
         cmd! (fn [argv] (swap! log conj [:cmd (vec argv)]))
@@ -124,7 +113,6 @@
                                (some #{"/gnu/store/x-system.drv"} argv) (do (on-build :system) (str planned "\n/gnu/store/x-activate"))
                                :else (do (on-build :home) home-built)))
                   drv-output (fn [drv] (if (str/includes? drv "activate") "/gnu/store/x-activate" planned))
-                  ;; Home changed too whenever the system did.
                   real (fn [p] (if (str/includes? p "guix-home") (if (= planned running) home-built "/gnu/store/o-home") running))
                   keep-sudo! (fn [] (cmd! ["keep-alive"]) (fn []))
                   channels-current! (fn [])
@@ -184,8 +172,6 @@
      ["switch.bb has one sudo that may prompt, sudo -v"
       (= ["\"sudo\" \"-v\""] (remove #(str/includes? % "-n") (re-seq #"\"sudo\"\s+[^\s)]+" source)))]]))
 
-;; T388: the system and Home build at once, so the builder's two slots
-;; overlap them; both activate only after both are built, the system first.
 (def parallel-results
   (let [started {:system (promise) :home (promise)}
         overlapped (atom #{})
@@ -199,7 +185,6 @@
      ["the system reconfigures, then Home activates, both after both builds"
       (< (max (at "build") (at "home-build") (at "home-check")) (at "reconfigure") (at "stow"))]]))
 
-;; T450: a url-fetch origin that is gone fails the switch before any build.
 (def sources-results
   (let [status {"https://a/ok" 200 "https://a/gone" 404 "https://a/slow" :error "https://a/old" 410}
         log (run-switch :both false "/gnu/store/n-system")

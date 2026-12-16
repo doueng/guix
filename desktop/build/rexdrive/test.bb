@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; rexdrive's own checks, on a throwaway Rex server: each step passes when
-;; its state holds and fails when it does not, keys reach the program
-;; as Rex encodes them, goldens are waits, scenarios run in parallel, and
-;; events! sees a tab shown for no time at all.
-;;   bb desktop/build/rexdrive/test.bb
 (require '[babashka.classpath :as cp]
          '[babashka.fs :as fs]
          '[cheshire.core :as json]
@@ -26,7 +21,6 @@
 (spit (str tmp "/golden/bad.prompt.txt") "not this screen\n")
 
 (def cases
-  ;; [scenario should-pass?]
   [[(sc "screen" [[:type "echo hi-there"] [:key "enter"] [:screen "\nhi-there"]]) true]
    [(sc "screen-miss" [[:screen "never printed"]]) false]
    [(sc "screen-re" [[:type "echo n=42"] [:key "enter"] [:screen-re "\nn=%d+"]]) true]
@@ -41,7 +35,6 @@
    [(sc "bad" [[:expect "prompt"]] :golden (str tmp "/golden")) false]
    [(sc "closed" [[:type "exit"] [:key "enter"] [:closed]] :close-on-exit true) true]
    [(sc "closed-miss" [[:closed]] :close-on-exit true) false]
-   ;; Keys as Rex encodes them, read back by cat -v.
    [(sc "keys" [[:type "cat -v"] [:key "enter"] [:fg "cat"]
                  [:key "alt+x"] [:key "up"] [:key "ctrl+a"] [:key "enter"]
                  [:screen "\n^[x^[[A^A\n"] [:key "ctrl+d"] [:fg "bash"]]) true]])
@@ -57,7 +50,6 @@
     (check "a golden wait leaves the screen it matched" (= (slurp (str tmp "/golden/g.prompt.txt"))
                                                          (get-in (nth results 10) [:snaps :prompt])))
     (println (str "  " (count cases) " scenarios, 8 at a time: " ms " ms")))
-  ;; events! sees a tab that is active for no time at all.
   (let [made (json/parse-string (:out (rd/rex! srv "new" "tabs" "--json" "--" "sleep" "60")) true)
         sid (:session_id made)
         _ (rd/rex! srv "window" "new" "-s" sid "--" "sleep" "60")

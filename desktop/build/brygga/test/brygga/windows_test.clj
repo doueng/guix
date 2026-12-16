@@ -1,7 +1,4 @@
 (ns brygga.windows-test
-  "The windows mode's pure parts: which window shows which pane (brygga.slots),
-  where the compositor puts them (brygga.place), the relay's frames and the model's
-  :all-panes streams."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -15,13 +12,9 @@
             [brygga.windows :as w]
             [brygga.pair-live :as pair-live]))
 
-;; ---- slots ----
-
 (defn- shown [st] (into {} (for [[id s] (:slots st) :when (:block s)] [id (:block s)])))
 
 (defn- ok-plan?
-  "After a plan every wanted pane has one slot, no slot two panes, and no
-  slot a pane not wanted."
   [st want]
   (let [bs (vals (shown st))]
     (and (= (set want) (set bs)) (= (count bs) (count (distinct bs))))))
@@ -71,8 +64,6 @@
                     (and (ok-plan? st2 want) (recur st2 want more)))))))]
     (is (:pass? r) (pr-str (:shrunk r)))))
 
-;; ---- placement ----
-
 (def view
   {:session "s" :active "w2"
    :windows [{:id "w1" :tiles [{:block "a"} {:block "a2"}]}
@@ -89,7 +80,6 @@
     (is (= "0xb2" (:focus pl)))))
 
 (deftest a-tern-pair-stacks-under-its-owner-and-closes-with-it
-  ;; T415: tern-pair:ROWS:OWNER marks the pane a Tern draws its bottom into.
   (let [v (assoc view :labels {"b2" "tern-pair:11:b" "a2" "tern-pair:4:a"})
         pl (place/placement v wins "b")]
     (is (= {:window "0xb2" :rows 11} (:below pl)) "the active tab's pair, at its rows")
@@ -107,8 +97,6 @@
     (is (= #{"c"} (m/pair-blocks v "c")))))
 
 (deftest a-placement-carries-the-tab-labels-and-the-closing-windows
-  ;; T440: segel draws the bar from the labels of the reconcile that sets
-  ;; its tabs, and keeps a closing tab's window hidden till it goes.
   (let [wm {:kind :fake :log (atom []) :home 2}
         pl (place/arrange wm view wins "b" nil {:labels {"0xa" "1 x"} :hide ["0xgone"]})]
     (is (= {"0xa" "1 x"} (:labels pl)))
@@ -125,14 +113,10 @@
     (place/arrange wm view wins "b" placed)
     (is (empty? @(:log wm)) "the same plan again sends nothing")))
 
-;; ---- where the windows come back (W377) ----
-
 (defn- moves [log] (filter #(= :move (first %)) log))
 (defn- focuses [log] (filter #(= :focus (first %)) log))
 
 (deftest a-restart-puts-new-windows-on-the-remembered-workspace
-  ;; The hub starts again: every window is new and mapped on workspace 1,
-  ;; where the person is; Rex was on 2.
   (let [wm {:kind :fake :log (atom []) :workspaces (atom (zipmap (vals wins) (repeat "1"))) :focused "0xchrome"}
         placed (place/arrange wm view wins "b" nil {:remembered "2"})]
     (is (= #{"0xa" "0xb" "0xc" "0xb2"} (set (map second (moves @(:log wm)))))
@@ -142,7 +126,6 @@
     (is (= "1" (:home (meta placed))) "home reads the windows' workspace as they were when asked")))
 
 (deftest a-window-new-to-a-placed-session-joins-it-where-it-is
-  ;; A split while the session sits on 3: the new window mapped on 1 goes to 3.
   (let [p1 (place/placement view (dissoc wins "b2") "b")
         wm {:kind :fake :log (atom []) :workspaces (atom (assoc (zipmap (vals wins) (repeat "3")) "0xb2" "1"))}]
     (place/arrange wm view wins "b2" p1 {:remembered "2"})
@@ -163,7 +146,6 @@
     (is (= [[:focus "0xb"]] (focuses @(:log away))) "BRYGGA_FOCUS: one focus, even from elsewhere")))
 
 (deftest no-focus-on-rexs-workspace-counts-as-rexs
-  ;; A project switch can close the focused window, leaving none focused.
   (is (place/focused-ours? {:kind :fake :focused nil :shown "2" :workspaces (atom {"0xa" "2"})} ["0xa"]))
   (is (not (place/focused-ours? {:kind :fake :focused nil :shown "3" :workspaces (atom {"0xa" "2"})} ["0xa"]))
       "on another workspace with nothing focused, a focus would pull the person over")
@@ -213,8 +195,6 @@
       (let [pl (place/arrange {:kind :segel} view v-wins "b" nil {:remembered "2"})]
         (is (true? (:retry (meta pl))) "failed IPC asks the hub to retry")))))
 
-;; ---- relay frames and titles ----
-
 (deftest frames-round-trip
   (let [b (w/frame-bytes \d (.getBytes "héllo" "UTF-8"))
         in (java.io.DataInputStream. (java.io.ByteArrayInputStream. b))
@@ -225,8 +205,6 @@
 
 (deftest a-title-has-no-control-characters
   (is (= "\u001b]2;1 a b\u0007" (String. (w/title-bytes "1 a\u001bb") "UTF-8"))))
-
-;; ---- the model with :all-panes ----
 
 (deftest the-windows-mode-streams-every-pane
   (let [mm (-> (m/new-model [{:label "t" :address nil}])
@@ -249,8 +227,6 @@
     (is (= "pane" (w/window-title mm "c")) "a split before Rex tells its program")))
 
 (deftest a-closed-window-closes-its-tab
-  ;; T482: no pane runs on without a window. A closed window's tab closes as
-  ;; Tabs: close does; one holding an editor asks first and opens again.
   (let [vj {:session_id "s" :active_window_id "w2" :label "main" :revision 1
             :windows [{:window_id "w1" :layers [{:kind "tiled" :layout {:block_id "a"}}]}
                       {:window_id "w2" :layers [{:kind "tiled" :layout {:split {:before {:block_id "b"} :after {:block_id "b2"}}}}]}]}
@@ -274,8 +250,6 @@
         (is (= ["nvim"] (get-in inv [:ctx :window-live])))
         (is (empty? (:blocks m2)))
         (is (some #(and (= "data.connect" (nth % 2 nil)) (= "b" (get-in % [3 :block_id]))) outs))))))
-
-;; ---- what the panes cannot show ----
 
 (deftest tiny-fingers-become-a-pick-list-and-a-pick-copies
   (let [mm (m/open-hints (m/new-model [{:label "local" :address nil}] {:all-panes true}) "b1"
@@ -319,8 +293,6 @@
     (is (:free (m/overlay m2)))))
 
 (deftest only-the-slots-own-relay-sizes-its-pane
-  ;; make refresh's handover (T272): the new window's hello took the slot;
-  ;; the old window, squeezed beside it, still reports sizes.
   (let [old (Object.) new (Object.)
         app {:relays {"7" new} :sizes {"7" [97 31]}}]
     (is (w/new-size? app "7" [120 40] new))
@@ -332,16 +304,12 @@
   (is (= ["c" "d"] (w/screen-lines "a\nb\nc\nd\n" 2)))
   (is (= ["a"] (w/screen-lines "a" 5))))
 
-;; ---- utf8-cut ----
-
 (deftest utf8-cut-keeps-whole-characters
   (let [bs (.getBytes "aé€" "UTF-8")]
     (is (= 1 (w/utf8-cut bs 2)) "2-byte character cut in half waits")
     (is (= 3 (w/utf8-cut bs 3)))
     (is (= 3 (w/utf8-cut bs 5)) "3-byte character cut short waits")
     (is (= 6 (w/utf8-cut bs 6)))))
-
-;; ---- keymap chords from a pane window (T225) ----
 
 (deftest a-pane-windows-chord-is-the-key-the-model-matches
   (doseq [n (range 1 10) :let [ch (str "ctrl+" n)]]
@@ -363,8 +331,6 @@
       (is (not (pair-live/stacked? (assoc owner :size [867 962]) beside)) "the side-by-side layout the old segel made")
       (is (empty? (pair-live/pairs wf labels [(assoc owner :size [0 0]) below])) "a pair in a hidden tab is not checked"))))
 
-;; ---- tiny fingers' grid (o9828) ----
-
 (deftest the-hub-places-labels-on-the-grid-brygga-panes-reports
   (is (= [12 26 17 13] (w/drawn-grid [12 26 17 13])) "cell and padding in pixels")
   (is (= [12 26 0 0] (w/drawn-grid [12 26 0 0])) "no padding is a padding")
@@ -373,8 +339,6 @@
   (is (nil? (w/drawn-grid nil))))
 
 (deftest the-padding-fallback-reads-the-files-the-config-includes
-  ;; The person's Ghostty config sets it in tokens.conf (T447); read alone it
-  ;; gave 2 pt for their 10 and 8.
   (let [d (str (fs/create-temp-dir {:prefix "brygga-ghostty-"}))]
     (try
       (spit (str d "/tokens.conf") "window-padding-x = 10\nwindow-padding-y = 8\n")

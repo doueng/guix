@@ -15,8 +15,7 @@
    "new.reddit.com" "#overlayScrollContainer"
    "www.reddit.com" "#overlayScrollContainer"
    "web.telegram.org" ".MessageList"
-   ;; Google Docs scrolls this div; in an edit-mode doc its wrappers have no box, so the search below never reaches it.
-   ;; Sheets draws its grid and scrolls it from .native-scrollbar-y, which is no ancestor of a clicked cell.
+   ;; Google Docs edit-mode wrappers have no layout box; Sheets .native-scrollbar-y isn't an ancestor of cells.
    "docs.google.com" [".kix-appview-editor" ".native-scrollbar-y"]})
 
 (defn scrolling-element []

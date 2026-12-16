@@ -1,4 +1,3 @@
-// Google Docs, as test/fixtures/docs.html reproduces it: keys go to a contenteditable in a 1px iframe.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, available, sleep, evaluate } from '../lib/chrome.mjs';

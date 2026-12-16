@@ -1,24 +1,4 @@
 (ns brygga.windows-verify
-  "The windows mode end to end (brygga.windows, T225): the hub on the
-  hidden test display (a headless sway) against a throwaway Rex server, one
-  Ghostty process holding a window per pane. bb verify runs it after the
-  one-window checks; bb verify:windows runs it alone.
-
-  Checks: the startup tabs open one window each in one Ghostty process,
-  each pane sized to its window and named after its tab; typing in a window
-  reaches its pane, and Ghostty's answer to the pane's question does not;
-  Super+G's rex -C brygga do mx.tab.select_3 focuses tab 3's window; a
-  split opens a window (closing is close_verify's); a project switch
-  repoints the windows; M-x Client: reload keeps them; a Kitty graphics
-  image reaches the window; tiny fingers and a prompt for text go to the
-  launcher (BRYGGA_PICK_CMD stands in for segel) and echoes to notifications;
-  an agent blocked in an unfocused pane makes its window urgent; switching
-  back to a session takes under 300 ms; Cmd+F (desktop/bin/winhint) lists a
-  hidden session's pane and picking it shows that session and focuses its
-  window (T273); a hub started before Rex answers
-  rex api list (the login race, T259) still runs Cmd+Return's mx.tab.select_1
-  once Rex is up. Measured: echo and first paint through a relay
-  in a pty, the switch's paint time, and memory per window."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -30,15 +10,11 @@
 (def display "brygga-windows")
 (def class "dev.engstrand.RexPane")
 (def results (atom []))
-;; bb verify:panes: the same checks with brygga-panes drawing the windows (T232
-;; step 4) in place of the shared Ghostty and its relays.
 (defn- panes? [] (or (= "own" (System/getProperty "brygga.panes")) (= "own" (System/getenv "BRYGGA_PANES_MODE"))))
 (def measured (atom {}))
 (def ^:private green-png
-  "A 4 by 4 green PNG."
   "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAP0lEQVR4AQE0AMv/AAD/AAD/AAD/AAD/AAAA/wAA/wAA/wAA/wAAAP8AAP8AAP8AAP8AAAD/AAD/AAD/AAD/AJ6jD/EEPA7HAAAAAElFTkSuQmCC")
 (def ^:private placeholder
-  "U+10EEEE, the cell a Kitty image's virtual placement is drawn in."
   (String. (Character/toChars 0x10EEEE)))
 
 (defn- check! [name ok & [detail]]
@@ -56,8 +32,6 @@
 (defn- in-display [& argv] (apply p/sh "test-display" "--name" display "exec" "--" argv))
 
 (defn- vpointer
-  "target/vpointer, the virtual mouse (test/brygga/vpointer.c): the hidden
-  display's seat has no pointer, so sway's cursor commands reach no client."
   []
   (let [vp (str (fs/path (fs/parent (v/render-bin)) "vpointer"))]
     (when-not (fs/exists? vp) @(p/process {:dir here :inherit true} "snabb" "build"))
@@ -83,7 +57,6 @@
   (get-in (api s "block.method" {:session_id sid :block_id block :method "process"}) [:foreground :name]))
 
 (defn- windows
-  "The pane windows on the display: {:id :title :focused :rect}."
   []
   (let [t (json/parse-string (:out (in-display "swaymsg" "-t" "get_tree")) true)]
     (vec (for [n (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) t) :when (= class (:app_id n))]
@@ -92,7 +65,6 @@
 (defn- window-titled [prefix] (some #(when (str/starts-with? (str (:title %)) prefix) %) (windows)))
 
 (defn- pss
-  "PSS in kB of PID, from smaps_rollup."
   [pid]
   (some->> (when pid (:out (p/sh "cat" (str "/proc/" pid "/smaps_rollup"))))
            (re-find #"(?m)^Pss:\s+(\d+)") second parse-long))
@@ -102,8 +74,6 @@
         (str/split-lines (str (:out (p/sh "pgrep" "-f" "--" pattern))))))
 
 (defn- pty-relay!
-  "brygga-render --relay as slot SLOT in a COLSxROWS pty made by script(1), as
-  a window would run it, collecting what it writes with times."
   [env sock slot cols rows]
   (let [proc (p/process {:env env :err :discard}
                         "script" "-qfec" (str "stty cols " cols " rows " rows "; exec " (get env "BRYGGA_RENDER") " --relay " sock " " slot) "/dev/null")
@@ -133,14 +103,12 @@
 (defn- pct [xs q] (when (seq xs) (nth (sort xs) (min (dec (count xs)) (int (* q (count xs)))))))
 
 (defn- echo-times
-  "Type N letters into the relay's pty one at a time and time each echo."
   [{:keys [now size wait] :as r} n]
   (vec (for [i (range n)
              :let [c (str (char (+ 97 (mod i 26)))) t0 (now) pos (size)]]
          (do (type! r c) (wait t0 pos c 2000)))))
 
 (defn- pixel
-  "The [r g b] at X Y on the display."
   [x y]
   (let [f (str (fs/create-temp-file {:suffix ".ppm"}))]
     (in-display "grim" "-t" "ppm" "-g" (str x "," y " 1x1") f)
@@ -152,17 +120,12 @@
   (let [f (str root "/hub.sh")]
     (spit f (str "#!/bin/sh\n" (str/join "\n" (for [[k x] env] (str "export " k "='" x "'")))
                  "\ncd '" here "' && '" (fs/which "snabb") "' -Xmx32m windows 2>>'" root "/hub.err'\n"
-                 ;; The session bus lives on after a reload, which starts a new hub.
                  "sleep 100000\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")
     (p/process {:out (str root "/hub.out") :err (str root "/hub.out")}
                "test-display" "--name" display "exec" "--" "dbus-run-session" "--" f)))
 
-
 (defn- echo-phase!
-  "Echo and first paint through the relay, timed in a pty: a second hub on
-  a session of one shell tab, which opens no window (BRYGGA_OPEN=none),
-  so the relay started by hand for its slot 1 shows the pane."
   [root s env check!]
   (let [{:keys [session_id]} (api s "session.create" {:label "echo" :initial_windows [{:window_label "sh" :layout {:block {:flavor "com.superlogical.terminal.shell" :options {:command ["bash" "--norc" "--noprofile"] :cwd (:root s)}}}}]})
         sock2 (str root "/hub2.sock")
@@ -187,11 +150,6 @@
       (finally (p/destroy-tree hub2)))))
 
 (defn- login-race-phase!
-  "T259: at login the hub started while the Rex server was still coming up;
-  its engine's rex api list failed, and from then on every rex -C brygga
-  do (Cmd+Return, Cmd+E, Alt+Space) answered no action. A hub whose rex api
-  list fails until a flag file exists must still perform mx.tab.select_N, and
-  pick up Rex's own commands once Rex answers."
   [root s env check!]
   (let [flag (str root "/rex-up")
         stub (str root "/late-rex")
@@ -212,7 +170,6 @@
               (wait-for 20000 #(str/includes? (slurp log) "rex api list failed")))
       (let [before (wait-for 10000 #(let [n (actions)] (when (pos? n) n)))]
         (check! "login race: the hub still declares its own commands" before)
-        ;; Rex is up: the very first Cmd+Return works, with no hub restart.
         (spit flag "")
         (let [{:keys [exit err]} (ts/rex! s "-C" label "do" "mx.tab.select_1")]
           (check! "login race: once Rex is up, the first rex -C brygga do mx.tab.select_1 (Cmd+Return) works"
@@ -222,17 +179,12 @@
       (finally (p/destroy-tree hub3)))))
 
 (defn- log-ms
-  "The times of brygga-panes' latency lines KIND in LOG past offset FROM."
   [log from kind]
   (let [t (try (slurp log) (catch Exception _ ""))]
     (vec (keep #(some-> (re-find (re-pattern (str "^lat " kind " ([0-9.]+) ms")) %) second parse-double)
                (str/split-lines (subs t (min from (count t))))))))
 
 (defn- panes-echo-phase!
-  "Our part of a keypress in brygga-panes, from its own log: a key's way from
-  Wayland to the hub's socket, and Rex's bytes' way from the socket to a
-  committed frame; and the whole round trip through Rex. Typed with wtype
-  into tab 1's window, one letter at a time."
   [root s env]
   (let [log (str root "/panes.log")
         from (count (try (slurp log) (catch Exception _ "")))
@@ -249,8 +201,6 @@
                  (vec (keep #(when-let [[_ w d v] (re-find #"^lat out wait ([0-9.]+) draw ([0-9.]+) vsync (\d)" %)]
                                {:wait (parse-double w) :draw (parse-double d) :vsync (= v "1")})
                             (str/split-lines (subs t (min from (count t)))))))
-          ;; The wait counts only for frames that did not wait for the
-          ;; compositor's frame callback: that wait is the display's, not ours.
           wake (mapv :wait (remove :vsync outs)) draw (mapv :draw outs)
           sw (when (and (seq in) (seq wake) (seq draw)) (+ (median in) (median wake) (median draw)))]
       (measure! :panes-latency-ms {:key-in {:median (median in) :p90 (pct in 0.9) :n (count in)}
@@ -262,7 +212,6 @@
       (check! "brygga-panes: our part of a keypress is under 3 ms at the median (gate 3a)" (and sw (< sw 3.0)) (str sw " ms")))))
 
 (defn run!
-  "The windows checks, logs and screenshots in ROOT."
   [root]
   (let [bin (ts/stubs! (str root "/stubs"))
         s (ts/start! {:path-prepend bin})
@@ -272,9 +221,6 @@
         wd (str/trim (:out (in-display "sh" "-c" "printf %s \"$WAYLAND_DISPLAY\"")))
         wd (if (str/starts-with? wd "/") wd (str (System/getenv "XDG_RUNTIME_DIR") "/" wd))
         sock (str root "/hub.sock")
-        ;; The launcher stands in: it logs each question and picks the URL (by
-        ;; its label when tiny fingers label the window), else types t225-name
-        ;; into a prompt for text, else takes the first row.
         pick (str root "/pick.bb")
         _ (spit pick (str "(require '[clojure.edn :as edn] '[clojure.string :as str])\n"
                           "(let [o (edn/read-string (slurp *in*))]\n"
@@ -316,12 +262,9 @@
                 (wait-for 15000 #(every? (fn [{:keys [block]}] (let [[c r] (block-size s sid block)] (and (< c 80) (> r 24)))) ts))
                 (pr-str (map #(block-size s sid (:block %)) ts)))
         (shot! "01-startup")
-        ;; Typing into tab 1's window.
         (in-display "swaymsg" "[title=\"^1 \"] focus")
         (Thread/sleep 500)
         (let [shell (:block (first ts))]
-          ;; printf runs alike in skal (the shipped shell, T274), fish and bash, and
-          ;; only its output holds win-42.
           (keys! "printf win-%s%s 4 2" [:key "Return"])
           (check! "typing in a window reaches its pane" (wait-for 5000 #(str/includes? (capture s sid shell) "win-42"))
                   (pr-str (take-last 3 (str/split-lines (str (capture s sid shell))))))
@@ -331,7 +274,6 @@
           (let [tail (last (str/split-lines (capture s sid shell)))]
             (check! "Ghostty's answer to the pane's question is not typed into it"
                     (and (str/includes? (capture s sid shell) "da-answered") (not (re-find #"\d;\d+c|\?6" tail))) (pr-str tail)))
-          ;; Kitty graphics pass straight through: a 40x40 red square at the top left.
           (ts/rex! s "send" "-s" sid "-b" shell "clear; printf '\\033_Ga=T,f=24,s=1,v=1,c=8,r=4;/wAA\\033\\\\'; sleep 5\r")
           (Thread/sleep 1500)
           (shot! "02-kitty-image")
@@ -339,8 +281,6 @@
                 px (pixel (+ x 12) (+ y 12))]
             (check! "a Kitty graphics image reaches the window (pictures pass through)" (and (> (first px) 200) (< (second px) 60)) (pr-str px)))
           (Thread/sleep 4000)
-          ;; As varv's Emacs shows a picture: a PNG file in a virtual placement,
-          ;; drawn where the pane prints its placeholder cells (4 by 2).
           (let [png (str root "/green.png")
                 _ (fs/write-bytes png (.decode (java.util.Base64/getDecoder) ^String green-png))
                 path64 (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String png "UTF-8"))
@@ -356,9 +296,6 @@
                   px (pixel (+ x 12) (+ y 12))]
               (check! "a PNG file in placeholder cells shows in the window (varv's inline images)" (and (> (second px) 200) (< (first px) 60) (< (nth px 2) 60)) (pr-str px)))
             (Thread/sleep 4000))
-          ;; Mouse selection in brygga-panes: a double click selects a word, Cmd+C
-          ;; (Ctrl+Insert from roder) copies it, and Shift+Insert pastes it at
-          ;; the prompt. (Ghostty's windows select by Ghostty's own code.)
           (when (panes?)
             (ts/rex! s "send" "-s" sid "-b" shell "clear; echo copy-me-t225 rest\r")
             (Thread/sleep 1000)
@@ -366,19 +303,16 @@
               (in-display (vpointer) "at" (str (+ x 25)) (str (+ y 10)) "click" "2")
               (Thread/sleep 300)
               (shot! "02-selection")
-              ;; A first Shift lets the new virtual keyboard settle, as in keys!.
+              ;; Initial Shift lets wtype's new virtual keyboard settle before the chord.
               (in-display "wtype" "-k" "Shift_L" "-s" "150" "-M" "ctrl" "-k" "Insert" "-m" "ctrl")
               (Thread/sleep 300)
               (in-display "wtype" "-k" "Shift_L" "-s" "150" "-M" "shift" "-k" "Insert" "-m" "shift")
               (Thread/sleep 800)
-              ;; The prompt line may wrap in a narrow window.
               (let [text (str/replace (str (capture s sid shell)) #"\r?\n" "")]
                 (check! "a double click selects a word, Cmd+C copies it and Shift+Insert pastes it"
-                        ;; The pasted word follows the echo's output at the prompt, whatever skal's prompt prints.
                         (re-find #"copy-me-t225 rest.*copy-me-t225\s*$" text) (pr-str (subs text (max 0 (- (count text) 60))))))
               (in-display "wtype" "-k" "Shift_L" "-s" "150" "-M" "ctrl" "u" "-m" "ctrl")
               (Thread/sleep 300)))
-          ;; Tiny fingers: the hub reads the pane's text from Rex and asks the launcher.
           (ts/rex! s "send" "-s" sid "-b" shell "clear; echo https://example.com/t225\r")
           (Thread/sleep 800)
           (do! "mx.hints.open")
@@ -386,26 +320,21 @@
                   (wait-for 5000 #(str/includes? (slurp? (str root "/picks.edn")) "https://example.com/t225")))
           (check! "picking it copies it" (wait-for 5000 #(= "https://example.com/t225" (slurp? (str root "/clipboard.txt")))))
           (check! "the echo line shows as a notification" (wait-for 3000 #(str/includes? (slurp? (str root "/echo.txt")) "Copied")))
-          ;; A command that needs an argument, as Alt+Space TAB r or the launcher run it.
           (do! "mx.tab.rename")
           (check! "a prompt for text opens in the launcher and its answer renames the tab"
                   (wait-for 6000 #(= "t225-name" (:label (first (tabs s sid)))))
                   (pr-str (map :label (tabs s sid))))
           (check! "the renamed tab's window is titled after it" (wait-for 5000 #(window-titled "1 t225-name")))
-          ;; Super+G.
           (do! "mx.tab.select_3")
           (check! "rex -C brygga do mx.tab.select_3 focuses tab 3's window"
                   (wait-for 5000 #(str/starts-with? (str (:title (some (fn [w] (when (:focused w) w)) (windows)))) "3 jjui"))
                   (pr-str (map (juxt :title :focused) (windows))))
-          ;; An agent in an unfocused pane starts wanting the person: its window turns urgent.
           (ts/rex! s "send" "-s" sid "-b" shell "sh -c \"printf '\\033]7501;state=blocked:app=pi\\033\\\\'; sleep 6\"\r")
           (check! "an agent blocked in an unfocused pane rings its window"
                   (wait-for 6000 #(str/includes? (slurp? (str root "/hub.log")) (str "attention " shell))))
           (check! "and the compositor (here sway) marks that window urgent"
                   (wait-for 4000 #(:urgent (window-titled "! 1 "))) (pr-str (map (juxt :title :urgent) (windows))))
-          ;; Rex forgets the status when its program ends.
           (wait-for 10000 #(window-titled "1 "))
-          ;; A split opens a window.
           (api s "session.focus_window" {:session_id sid :window_id (:id (first ts))})
           (Thread/sleep 400)
           (do! "mx.pane.split_right")
@@ -421,7 +350,6 @@
               (do (measure! :pss-kb {:hub (pss hub-pid) :ghostty (pss gh) :relays (mapv pss relays) :windows (count (windows))})
                   (check! "each relay stays under 3 MB" (every? #(< (or (pss %) 0) 3072) relays) (pr-str (mapv pss relays))))))
           (shot! "03-split")
-          ;; The hub reloads; the windows stay and work.
           (let [before (set (map :id (windows)))]
             (do! "mx.client.reload")
             (Thread/sleep 6000)
@@ -431,7 +359,6 @@
             (keys! "printf after-%s%s 4 2" [:key "Return"])
             (check! "typing works after the reload" (wait-for 5000 #(str/includes? (capture s sid shell) "after-42"))
                     (pr-str (take-last 3 (str/split-lines (str (capture s sid shell)))))))
-          ;; A project switch repoints the windows.
           (let [project (str (:root s) "/projects/demo")
                 _ (fs/create-dirs project)
                 t0 (System/currentTimeMillis)]
@@ -447,13 +374,9 @@
                 (do! "mx.session.last")
                 (check! "Alt+Space TAB ` goes back" (wait-for 10000 #(window-titled "1 t225-name"))
                         (pr-str (map :title (windows))))
-                ;; Back to a session that exists: the switch the 300 ms budget is for
-                ;; (the one above also makes the session and starts its programs).
                 (measure! :switch-back-ms (- (System/currentTimeMillis) t1))
                 (check! "switching back to an existing session repaints within 300 ms" (< (:switch-back-ms @measured) 300)
                         (str (:switch-back-ms @measured) " ms")))
-              ;; Cmd+F (T273): the demo session's panes have no window now, so
-              ;; winhint lists them; picking one shows its session and focuses it.
               (let [winhint (fn [& args]
                               (apply in-display "env" (concat (for [[k x] (merge env {"XDG_STATE_HOME" (str root "/state")
                                                                                       "XDG_DATA_HOME" (str root "/data")})]

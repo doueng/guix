@@ -7,7 +7,6 @@
 (cp/add-classpath "desktop/build/rexmux/src")
 (require '[rexmux.registry :as reg])
 
-;; This checkout's tables, not the ones linked into ~/.config.
 (alter-var-root #'keyleader/config-path (constantly (constantly "desktop/configs/keybindings/leader.edn")))
 (alter-var-root #'keyguide/config-path (constantly (constantly "desktop/configs/keybindings/bindings.edn")))
 (def grammar (keyleader/load-grammar))

@@ -28,7 +28,6 @@
       (finally (cover/restore! ['pbt.fixture])))))
 
 (def ^:private seven-suite
-  "A suite whose property fails on any vector holding 7."
   {:id :seven})
 
 (defn seven-check [xs] (if (some #{7} xs) [[:has-seven]] []))

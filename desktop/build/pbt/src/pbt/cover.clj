@@ -1,17 +1,9 @@
 (ns pbt.cover
-  "Branch coverage under babashka. cloverage does not load in bb (riddley
-  needs clojure.lang.Compiler internals), so this reads a namespace's source
-  with edamame, wraps each branch arm and fn body in a counter, and evaluates
-  the result in place of the namespace. A site is one arm of an if, when,
-  cond, case, and or or (both arms, also the one the source leaves implicit),
-  or the body of a fn, defn arity or defmethod."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [edamame.core :as e]))
 
 (def sites
-  "id -> {:ns :in :line :kind}, :in the top-level def it sits in; an id is
-  :<ns>/<n>."
   (atom {}))
 (def ^:private counts (atom {}))
 
@@ -31,7 +23,6 @@
   (when (and (seq? form) (symbol? (first form))) (symbol (name (first form)))))
 
 (defn- fn-tail
-  "([params] body...) with the body counted, keeping a leading condition map."
   [ctx kind [params & body]]
   (let [cond-map? (and (map? (first body)) (next body))
         [pre body] (if cond-map? [[(first body)] (rest body)] [[] body])
@@ -39,7 +30,6 @@
     (concat [params] pre [(list 'pbt.cover/hit! id)] (map #(instr ctx %) body))))
 
 (defn- fn-arities
-  "The arities of a fn-like tail, counted: [params] body... or ([params] body...)..."
   [ctx kind tail]
   (if (vector? (first tail))
     (fn-tail ctx kind tail)
@@ -81,7 +71,6 @@
         (with-meta (apply list (map i form)) (meta form))))))
 
 (defn instr
-  "FORM with its branch arms and fn bodies counted; CTX names its namespace."
   [ctx form]
   (cond (seq? form) (if (empty? form) form (instr-seq ctx form))
         (vector? form) (with-meta (mapv #(instr ctx %) form) (meta form))
@@ -90,8 +79,6 @@
         :else form))
 
 (defn- top-name
-  "The name a top-level form defines: foo for (defn foo ..), \"m :k\" for
-  (defmethod m :k ..)."
   [f]
   (when (and (seq? f) (symbol? (second f)))
     (case (head f)
@@ -104,8 +91,6 @@
     (some #(io/resource (str base %)) [".clj" ".cljc" ".bb"])))
 
 (defn instrument!
-  "Evaluate namespace NS-SYM from its source with every site counted. Returns
-  its number of sites."
   [ns-sym]
   (let [src (slurp (or (source-of ns-sym) (throw (ex-info (str "no source for " ns-sym) {:ns ns-sym}))))
         forms (e/parse-string-all src {:all true :row-key :line :col-key :column :auto-resolve-ns true
@@ -119,16 +104,12 @@
     @(:n ctx)))
 
 (defn restore!
-  "Reload namespaces NSS from their own source, without counters."
   [nss]
   (doseq [n nss] (require n :reload)))
 
 (defn reset-counts! [] (reset! counts {}))
 
 (defn selected?
-  "Whether site S is in COVER: {ns :all} or {ns #{name ...}}, a name being a
-  def's symbol (every method of a multimethod) or one method's
-  \"multi :dispatch\"."
   [cover {:keys [ns in]}]
   (let [sel (get cover ns)]
     (or (= :all sel)
@@ -136,9 +117,6 @@
                             (and (string? in) (contains? sel (symbol (first (str/split in #" "))))))))))
 
 (defn snapshot
-  "The counts since reset-counts!, as {:hit n :total n :fraction f :by-ns
-  {ns {:hit :total}} :counts {id n}} over the sites COVER selects:
-  {ns :all} or {ns #{def-name ...}}."
   [cover]
   (let [ids (keep (fn [[id s]] (when (selected? cover s) id)) @sites)
         c @counts

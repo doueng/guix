@@ -1,17 +1,4 @@
 (ns brygga.hints-e2e
-  "Tiny fingers in the windows mode (T272), end to end on the hidden test
-  display (T200): a throwaway Rex server, the hub with brygga-panes drawing a
-  window per pane inside a nested segel of this checkout's config (T341), as
-  under the person's segel. A pane prints a URL, a path and a hash;
-  mx.hints.open, what segel's Super+Y runs, must have segel label each token
-  over the pane's window, and typing the URL's label must copy it. Then
-  make refresh's handover (o7421): the pane's terminal in brygga-panes and
-  Rex's must keep one grid, so the labels land on the rows the window draws.
-  And with the person's padding and wide, combining and emoji characters,
-  each label starts at its token's first cell, measured in pixels (o9828).
-
-    bb verify:hints [--keep]   (BRYGGA_HINTS_SHOT=FILE.png screenshots the labels,
-                                BRYGGA_HINTS_SHOTS=DIR the measured ones)"
   (:require [babashka.classpath :as cp]
             [babashka.fs :as fs]
             [babashka.process :as p]
@@ -57,26 +44,20 @@
                "test-display" "--name" display "exec" "--" "dbus-run-session" "--" f)))
 
 (defn- kill-ours!
-  "Every process whose command line names ROOT: this run's brygga-panes and
-  helpers, never the person's."
   [root]
   (doseq [pid (keep #(parse-long (str/trim %)) (str/split-lines (str (:out (p/sh "pgrep" "-f" "--" root)))))]
     (p/sh "kill" (str pid))))
 
 (defn- asked
-  "The tiny fingers the hub asked for, {:rects :texts :window :grid}, from its
-  log's Nth hints line."
   [root n]
   (some-> (wait-for 8000 #(nth (filter (fn [l] (str/starts-with? l "hints ")) (str/split-lines (slurp (str root "/hub.log")))) n nil))
           (subs (count "hints ")) edn/read-string))
 
 (defn- panes-pid
-  "The brygga-panes this run started, found by its command line (ROOT)."
   [root]
   (some #(parse-long (str/trim %)) (str/split-lines (str (:out (p/sh "pgrep" "-f" (str "brygga-panes --open " root)))))))
 
 (defn- panes-ask
-  "LINE's answer from brygga-panes PID's control socket."
   [pid line]
   (let [env (into {} (keep #(let [[k v] (str/split % #"=" 2)] (when v [k v])))
                   (str/split (slurp (java.io.FileReader. (str "/proc/" pid "/environ"))) #"\x00"))
@@ -89,29 +70,20 @@
         (slurp (java.nio.channels.Channels/newInputStream ch))))))
 
 (defn- first-slot
-  "The first tab's window, whose title the hub sets to \"1 ...\"."
   [root]
   (last (keep #(second (re-matches #"title (\d+) 1 .*" %)) (str/split-lines (slurp (str root "/hub.log"))))))
 
 (defn- drawn
-  "The rows the first tab's window draws: brygga-panes' own terminal, which
-  can differ from Rex's."
   [root]
   (str/split-lines (panes-ask (panes-pid root) (str "screen " (first-slot root)))))
 
 (defn- grid
-  "The first tab's window's grid, [cols rows], as brygga-panes lists it."
   [root]
   (let [slot (first-slot root)]
     (some #(let [[s _ g] (str/split % #" ")] (when (= s slot) (mapv parse-long (str/split g #"x"))))
           (str/split-lines (panes-ask (panes-pid root) "list")))))
 
 (defn- after-handover!
-  "The bad state of T272's o7421: make refresh hands the pane to a new
-  brygga-panes while its window shares the screen with the old one, so the
-  new window starts half as tall and grows while the snapshot's long history
-  is still decoding. Its terminal must still show Rex's screen, and tiny
-  fingers must label a path on the row the window shows it on."
   [root s sid block segel]
   (ts/rex! s "send" "-s" sid "-b" block (str "seq -f 'history line %g of a long scrollback that fills the rows' 1 3000; echo /tmp/t272/bottom.txt\r"))
   (wait-for 20000 #(str/includes? (str (:out (ts/rex! s "capture" "-s" sid "-b" block "--trim"))) "bottom.txt\n"))
@@ -129,18 +101,13 @@
     (check! "after the handover Rex's terminal has the window's grid"
             (= rex (grid root))
             (pr-str {:rex rex :window (grid root) :list (panes-ask (panes-pid root) "list")}))
-    ;; Super+Y labels the focused pane, which the handover may have moved.
     (api s "session.focus_block" {:session_id sid :block_id block})
     (Thread/sleep 1500)
     (ts/rex! s "-C" "brygga" "do" "mx.hints.open")
-    ;; Labelled over the window, the path's label is on the row it shows on.
-    ;; (After a handover the hub can lose a tab's window for a while and list
-    ;; the hints instead; this checks the rows only when it labels.)
     (when-let [a (asked root 2)]
       (let [label (some (fn [[l t]] (when (= "/tmp/t272/bottom.txt" t) l)) (:texts a))
             r (some #(when (= label (:label %)) %) (:rects a))
             {wy :y scale :scale} (:window a)
-            ;; The grid brygga-panes reports: its cell and padding in pixels.
             [_ _ _ ch _ pad-y] (:grid a)
             row (when (and r ch pad-y) (Math/round (/ (- (* (- (:y r) wy) scale) pad-y) (double ch))))]
         (check! "tiny fingers label the path on the row the window draws it on"
@@ -148,7 +115,6 @@
                 (pr-str {:label-row row :drawn-row (row-of shown) :rect r}))))))
 
 (defn- ppm
-  "grim's PPM screenshot F: {:w :h :px}, PX its RGB bytes."
   [f]
   (let [^bytes b (fs/read-all-bytes f)
         ws? #(Character/isWhitespace (char (aget b %)))
@@ -162,8 +128,6 @@
     {:w (parse-long w) :h (parse-long h) :px (java.util.Arrays/copyOfRange b (int at) (alength b))}))
 
 (defn- marked
-  "The top left pixel of each band of rows in IMG holding the background the
-  test gives the tokens it measures, rgb(250,0,125): [[x y] ...] top down."
   [{:keys [w h ^bytes px]}]
   (let [marked? (fn [x y] (let [i (* 3 (+ x (* y w)))
                                  r (bit-and 0xff (aget px i)) g (bit-and 0xff (aget px (+ 1 i))) b (bit-and 0xff (aget px (+ 2 i)))]
@@ -175,8 +139,6 @@
             :else (recur (inc y) (cond-> out band (conj band)) nil)))))
 
 (defn- changed-from
-  "The top left pixel of what changed between screenshots A and B in the
-  rows Y0 to Y1, [x y], or nil: there segel drew a label."
   [{:keys [w ^bytes px]} {^bytes px2 :px} y0 y1]
   (let [diff? (fn [x y] (let [i (* 3 (+ x (* y w)))]
                           (some #(< 24 (abs (- (bit-and 0xff (aget px (+ i %))) (bit-and 0xff (aget px2 (+ i %)))))) [0 1 2])))
@@ -184,20 +146,11 @@
     (when (seq hits) [(reduce min (map first hits)) (reduce min (map second hits))])))
 
 (def ^:private wide-tokens
-  "Tokens after characters whose cells and chars differ (o9828): CJK (one
-  char, two cells), a combining accent (one char, no cell), an emoji (two
-  chars, two cells), each on a row of its own, a blank row between, on a
-  background nothing else draws."
   [["\\344\\270\\255\\346\\226\\207 " "/tmp/t272/wide.txt"]
    ["e\\314\\201 ok " "/tmp/t272/mark.txt"]
    ["\\360\\237\\230\\200 " "/tmp/t272/emoji.txt"]])
 
 (defn- on-cells!
-  "o9828: with the person's padding (Ghostty's config-file, as theirs reads
-  tokens.conf) and characters wider or narrower than one char, each label's
-  rectangle starts at the first pixel the window draws its token on. The
-  pixels are the oracle, in the display's own frame: grim finds each token
-  by its background before the labels, and each label by what it changed."
   [root s sid block segel n]
   (ts/rex! s "send" "-s" sid "-b" block
            (str "clear; printf '"
@@ -218,7 +171,6 @@
           img (ppm before)
           drawn (marked img)
           want (for [[_ tok] wide-tokens] (some (fn [[l t]] (when (= tok t) l)) (:texts a)))
-          ;; Tokens are two rows apart: a row above and one below hold only theirs.
           got (for [[_ y] drawn] (changed-from img (ppm labels) (- y 24) (+ y 40)))]
       (when-let [d (not-empty (System/getenv "BRYGGA_HINTS_SHOTS"))]
         (fs/create-dirs d)
@@ -233,8 +185,6 @@
       (wait-for 3000 #(nil? (nv/hints segel))))))
 
 (defn- fake-relay!
-  "A window's relay to the hub on SOCK that only says HELLO (\"SLOT COLS
-  ROWS\") and drains what the hub sends: {:send (fn [type text]) :close (fn [])}."
   [sock hello]
   (let [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of sock))
         ^java.io.OutputStream out (java.nio.channels.Channels/newOutputStream ch)
@@ -247,9 +197,6 @@
     {:send send :close #(.close ch)}))
 
 (defn- old-window-sizes!
-  "Deterministically, what a handover does by chance: two relays for the
-  first tab's slot, the new one's hello last, then a size from the old
-  one. Rex must keep the new window's grid."
   [root s sid block]
   (let [slot (first-slot root)
         size #(let [{:keys [columns rows]} (json/parse-string (:out (ts/rex! s "block" "call" "-s" sid "-b" block "size" "{}")) true)] [columns rows])
@@ -271,14 +218,10 @@
         _ (fs/create-sym-link (str bin "/rex") (ts/rex-bin))
         s (ts/start! {:path-prepend bin})
         config (str root "/config.edn")
-        ;; The person's Ghostty config sets the padding in a file it includes
-        ;; (config-file = ?tokens.conf, T447); brygga-panes reads it so (o9828).
         _ (fs/create-dirs (str (:root s) "/config/ghostty"))
         _ (fs/copy (str checkout "/desktop/configs/ghostty/tokens.conf") (str (:root s) "/config/ghostty/tokens.conf"))
         _ (spit (str (:root s) "/config/ghostty/config") "config-file = ?tokens.conf\n")
         _ (v/config! s config [{:label "shell"} {:label "two"} {:label "three"} {:label "four"}])
-        ;; The test XDG_RUNTIME_DIR holds the nested segel's socket under its
-        ;; own name, where the panes look for it.
         env0 (with-redefs [v/display display] (v/client-env s root config))
         run-dir (str (:root s) "/run")
         wd (str (fs/path (fs/parent (fs/path (get env0 "WAYLAND_DISPLAY"))) (:wayland segel)))
@@ -306,7 +249,6 @@
           (ts/rex! s "send" "-s" sid "-b" block (str "clear; printf '\\n%s\\n/tmp/t272/notes.txt  1a2b3c4d5e6f\\n' " url "\r"))
           (wait-for 5000 #(str/includes? (str (:out (ts/rex! s "capture" "-s" sid "-b" block "--trim"))) "1a2b3c4d5e6f"))
           (Thread/sleep 1200)
-          ;; What Super+Y runs, against this test's server rather than the person's.
           (ts/rex! s "-C" "brygga" "do" "mx.hints.open")
           (let [a (asked root 0)
                 label (some (fn [[l t]] (when (= url t) l)) (:texts a))
@@ -318,7 +260,6 @@
             (check! "segel draws the URL's label at its place in the pane's window"
                     (and target (pos? (:w target)) (pos? (:h target)))
                     (pr-str {:shown shown :label label}))
-            ;; BRYGGA_HINTS_SHOT=FILE.png: the display with the labels up.
             (when-let [f (not-empty (System/getenv "BRYGGA_HINTS_SHOT"))]
               (Thread/sleep 300)
               (p/sh "test-display" "--name" display "exec" "--" "grim" f))

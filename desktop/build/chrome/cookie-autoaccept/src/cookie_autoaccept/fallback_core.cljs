@@ -22,7 +22,6 @@
         n (.-length t)]
     (and (js/Boolean overlay)
          (> buttons 0)
-         ;; A cookie notice never asks you to type: a field means a sign-up, login or contact form.
          (not (> fields 0))
          (<= min-text n max-text)
          (or (.test cookieish t) (and (.test consent t) (.test partners t)))

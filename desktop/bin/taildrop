@@ -14,10 +14,7 @@
 
 (defn sh [& args] (apply p/sh {:continue true} args))
 
-(defn notify!
-  "Show a notification; with ACTIONS, pairs of id and label, wait up to ten
-  minutes for a click and return the id clicked, else nil."
-  [title body & {:keys [icon actions]}]
+(defn notify! [title body & {:keys [icon actions]}]
   (let [argv (cond-> ["notify-send" "-a" "Taildrop"]
                icon (into ["-i" icon])
                true (into (mapcat (fn [[id label]] ["-A" (str id "=" label)]) actions))
@@ -70,10 +67,7 @@
             (Thread/sleep (min 60000 (* 2000 (inc failures))))
             (recur (inc failures)))))))
 
-(defn targets
-  "Devices that accept files, as maps of :name :online?, phones and tablets
-  first, then online ones."
-  []
+(defn targets []
   (let [r (sh "tailscale" "file" "cp" "--targets")]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "tailscale file cp --targets: " (str/trim (str (:out r) (:err r)))) {})))
@@ -102,9 +96,7 @@
 
 (defn stamp [] (.format (java.time.LocalDateTime/now) (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss")))
 
-(defn clipboard-files
-  "Files for the clipboard, and a temporary directory to remove afterwards."
-  []
+(defn clipboard-files []
   (let [types (clipboard-types)
         image (first (filter #(str/starts-with? % "image/") (sort types)))]
     (cond

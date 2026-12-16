@@ -1,7 +1,3 @@
-"""A small WebSocket client over a Unix socket, enough to speak Rex's control
-and data protocols and to break them on purpose. One reader thread per
-connection puts whole messages on a queue, answers pings, and records how the
-connection ended. Frames are masked as RFC 6455 asks of a client."""
 import base64
 import os
 import queue
@@ -10,10 +6,8 @@ import struct
 import threading
 import time
 
-
 class Closed(Exception):
     pass
-
 
 def frame(opcode, payload, fin=True, mask=True, rsv=0):
     b0 = (0x80 if fin else 0) | (rsv << 4) | opcode
@@ -28,11 +22,9 @@ def frame(opcode, payload, fin=True, mask=True, rsv=0):
     if not mask:
         return hdr + payload
     key = os.urandom(4)
-    # XOR by whole words: payloads reach megabytes in the flood actions.
     k = (key * (n // 4 + 1))[:n]
     body = (int.from_bytes(payload, 'big') ^ int.from_bytes(k, 'big')).to_bytes(n, 'big') if n else b''
     return hdr + key + body
-
 
 def upgrade_request(resource, subprotocol, key=None):
     key = key or base64.b64encode(os.urandom(16)).decode()
@@ -42,17 +34,13 @@ def upgrade_request(resource, subprotocol, key=None):
         lines.append(f'Sec-WebSocket-Protocol: {subprotocol}')
     return ('\r\n'.join(lines) + '\r\n\r\n').encode()
 
-
 def open_unix(path, timeout=5.0):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     s.connect(path)
     return s
 
-
 class WS:
-    """One WebSocket. recv() returns (opcode, bytes) of whole messages:
-    1 text, 2 binary, 8 close (payload: status and reason)."""
 
     def __init__(self, path, resource, subprotocol, timeout=5.0, read=True):
         self.sock = open_unix(path, timeout)
@@ -80,12 +68,11 @@ class WS:
             self.sock.close()
             raise Closed(f'upgrade of {resource} refused: {head[:200]!r}')
         self.sock.settimeout(None)
-        self.paused = threading.Event()   # set: the reader stops reading (a slow reader)
+        self.paused = threading.Event()
         if read:
             self.t = threading.Thread(target=self._run, daemon=True)
             self.t.start()
 
-    # -- sending ------------------------------------------------------------
     def send_raw(self, data):
         with self.lock:
             try:
@@ -103,7 +90,6 @@ class WS:
     def send_binary(self, b):
         self.send(2, b)
 
-    # -- reading ------------------------------------------------------------
     def _read_exact(self, n):
         out = bytearray()
         if self.rest:
@@ -130,7 +116,7 @@ class WS:
                 elif n == 127:
                     n = struct.unpack('!Q', self._read_exact(8))[0]
                 if b1 & 0x80:
-                    self._read_exact(4)   # servers do not mask; tolerate it
+                    self._read_exact(4)
                 payload = self._read_exact(n)
                 fin, opcode = b0 & 0x80, b0 & 0x0f
                 if opcode == 9:
@@ -169,9 +155,7 @@ class WS:
             raise Closed(f'connection ended: {self.close_reason}')
         return m
 
-    # -- ending -------------------------------------------------------------
     def close(self, code=1000):
-        """A clean close: a close frame, then the socket."""
         try:
             self.send(8, struct.pack('!H', code))
         except Closed:
@@ -179,7 +163,6 @@ class WS:
         self.drop()
 
     def drop(self):
-        """Vanish without a close frame, as a phone losing its network."""
         self.closed = True
         try:
             self.sock.shutdown(socket.SHUT_RDWR)

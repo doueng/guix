@@ -1,21 +1,5 @@
-;; The login screen (T370): greetd on vt7 running segel's greeter mode, in
-;; place of SDDM and its Xorg server.  It looks like the desktop: the
-;; desktop's wallpaper, a Liquid Glass panel and pills drawn from the design
-;; tokens (desktop/configs/design/tokens.edn, T447) in JetBrains Mono.
-;;
-;; This is greetd without Guix's greetd-service-type, which also puts
-;; pam_mount on greetd's and login's PAM stacks to mount a fresh tmpfs on
-;; /run/user/UID at each login and unmount it at logout.  elogind already
-;; makes that directory, and T315's linger keeps it for the whole boot; a
-;; second tmpfs over it would hide the Home Shepherd's socket from the next
-;; login (T311).  So: a greeter account, the greetd PAM service, a config file
-;; and the Shepherd service, nothing else.
-;;
-;; No lockout: the launcher (desktop/build/greeter/segel-greeter.scm) waits
-;; 15 s for segel to say it is ready, and if segel fails to start, hangs
-;; before its first frame or exits non-zero, this round of the greeter is
-;; tuigreet on the same VT instead.
-;; tty1-tty6 keep their text logins (Ctrl+Alt+F1..F6, the card says so).
+;; Avoids Guix's greetd-service-type, which adds pam_mount over /run/user/UID
+;; and hides elogind's lingered runtime directory and Home Shepherd socket.
 (define-module (engstrand system greeter)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages segel)
@@ -40,16 +24,9 @@
             segel-greeter-configuration
             %segel-greeter-service))
 
-;; The desktop's face, as segel's cards use it.
 (define (jetbrains-mono weight)
   (file-append font-jetbrains-mono "/share/fonts/truetype/JetBrainsMono-" weight ".ttf"))
 
-;; The wallpaper: the desktop's own (desktop/configs/segel/wallpaper.jpg,
-;; tracked, so every checkout builds it), copied into the store, since the
-;; greeter user cannot read a home directory.  It is scaled once at build
-;; time to cover the panel's 2560x1600, centred, as segel draws it on the
-;; desktop, and written as a baseline JPEG, so segel decodes it once at the
-;; panel's size.  The greeter's glass blurs it live, as the panes do.
 (define %wallpaper
   (computed-file
    "greeter-wallpaper.jpg"
@@ -61,7 +38,6 @@
                              (string-append "jpeg:" #$output)))
        (error "convert failed"))))
 
-;; The desktop's design tokens, which segel's greeter draws with.
 (define %tokens (package-asset "desktop/configs/design/tokens.edn"))
 
 (define %state-dir "/var/lib/segel-greeter")
@@ -70,28 +46,16 @@
 (define-record-type* <segel-greeter-configuration>
   segel-greeter-configuration make-segel-greeter-configuration
   segel-greeter-configuration?
-  (user segel-greeter-user (default "engstrand"))        ; prefilled on the card
+  (user segel-greeter-user (default "engstrand"))
   (vt segel-greeter-vt (default "7"))
-  ;; Seconds segel may take to draw its first frame before tuigreet runs
-  ;; instead; it takes about 0.1 s on the panel.
   (ready-timeout segel-greeter-ready-timeout (default 15))
-  ;; A JPEG at the panel's 2560x1600, so segel only decodes it once; #f for
-  ;; none.
   (wallpaper segel-greeter-wallpaper (default %wallpaper))
-  ;; After a reboot asked for from the phone (T444), log in once without a
-  ;; password, into a session that locks itself first with swaylock; see
-  ;; desktop/build/greeter/greetd-start.scm.  Off, the token is still used up
-  ;; and the greeter shows.  Off until segel handles ext-session-lock-v1: it
-  ;; offers the protocol but ignores a lock, so swaylock would lock nothing.
   (autologin? segel-greeter-autologin? (default #f)))
 
-;; The one-shot token the root helper writes before a remote reboot, and how
-;; old it may be when greetd starts.
 (define %autologin-token "/var/lib/remote-reboot/autologin")
 (define %autologin-max-age 900)
 
 (define (greeter-edn config)
-  ;; EDN written by Guile: a map of keywords to strings and string vectors.
   (mixed-text-file
    "segel-greeter.edn"
    "{:user \"" (segel-greeter-user config) "\"\n"
@@ -99,7 +63,6 @@
    " :sessions-dir \"" %sessions-dir "\"\n"
    " :session-order [\"segel\" \"sway\"]\n"
    " :state-dir \"" %state-dir "\"\n"
-   ;; :wallpaper nil leaves segel's plain background.
    (if (segel-greeter-wallpaper config) " :wallpaper \"" " :wallpaper nil")
    (or (segel-greeter-wallpaper config) "")
    (if (segel-greeter-wallpaper config) "\"\n" "\n")
@@ -110,8 +73,6 @@
    " :reboot [\"" elogind "/bin/loginctl\" \"reboot\"]}\n"))
 
 (define (greeter-launcher config)
-  ;; desktop/build/greeter/segel-greeter.scm with the desktop's font and cursor;
-  ;; it falls back to tuigreet when segel cannot show the card.
   (program-file
    "segel-greeter"
    #~(begin
@@ -133,12 +94,10 @@
    #:guile guile-3.0))
 
 (define (greetd-config config)
-  ;; The greeter alone; greetd-start adds the one-shot [initial_session].
   (mixed-text-file
    "greetd.toml"
    "[terminal]\n"
    "vt = " (segel-greeter-vt config) "\n"
-   ;; Show vt7 at boot, as SDDM did.
    "switch = true\n"
    "[general]\n"
    "source_profile = true\n"
@@ -147,14 +106,10 @@
    "command = \"" (greeter-launcher config) "\"\n"))
 
 (define (autologin-command config)
-  ;; segel's session, told to lock the screen before anything else starts
-  ;; (desktop/configs/segel/init.clj).
   #~(string-append #$(file-append coreutils "/bin/env") " SEGEL_LOCK_ON_START=1 "
                    #$(file-append segel "/bin/segel-session")))
 
 (define tailscale-ready
-  ;; Exits 0 once tailscaled is up and logged in, so the session's services
-  ;; (varv on :8443) answer the phone as soon as they start.
   (program-file
    "tailscale-ready"
    #~(exit (zero? (system (string-append #$(file-append coreutils "/bin/timeout") " 5 "
@@ -174,9 +129,6 @@
          (shell (file-append shadow "/sbin/nologin")))))
 
 (define (greeter-pam config)
-  ;; pam_elogind joins it from elogind-service-type, so the greeter and each
-  ;; session are elogind sessions on seat0.  swaylock checks the password the
-  ;; auto-login's lock is opened with.
   (cons (unix-pam-service "greetd" #:login-uid? #t)
         (if (segel-greeter-autologin? config) (list (unix-pam-service "swaylock")) '())))
 
@@ -224,8 +176,6 @@
           (service-extension shepherd-root-service-type greeter-shepherd)
           (service-extension profile-service-type
                              (lambda (config) (if (segel-greeter-autologin? config) (list swaylock) '())))
-          ;; tuigreet, the fallback, reads at the panel's size in Terminus 32,
-          ;; as tty1-tty6 do.
           (service-extension console-font-service-type
                              (lambda (config)
                                `((,(string-append "tty" (segel-greeter-vt config))

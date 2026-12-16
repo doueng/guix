@@ -5,77 +5,31 @@ description: Optimize test.check generators in rounds with desktop/build/pbt (co
 
 # Agentic generator optimisation
 
-People own correctness: the properties, the invariants and the observer that
-says what a state is. You own exploration: the generator. A deterministic
-harness, not you, judges each change. The background and numbers are in
-/home/engstrand/guix/docs/agentic-pbt.html
-
-Everything runs from `desktop/build/pbt`:
+Run from `desktop/build/pbt` (background: `/home/engstrand/guix/docs/agentic-pbt.html`):
 
 ```bash
 cd desktop/build/pbt
-snabb list                      # the suites in suites.edn
-snabb measure SUITE             # coverage, behaviour, failures, never-reached arms
-snabb try SUITE --note "why" --tokens N --minutes M   # judge your change, record it
-snabb ledger SUITE              # every round so far
-snabb mbt SUITE                 # replay quint run --mbt traces on the real code
+snabb list                                          # suites in suites.edn
+snabb measure SUITE                                 # coverage, behaviour, failures, never-reached arms
+snabb try SUITE --note "why" --tokens N --minutes M # judge change, record in ledger (needs jj)
+snabb ledger SUITE                                  # round history
+snabb mbt SUITE                                     # replay quint run --mbt traces
 ```
 
-## The rule that does not bend
+## Hard rule
 
-Edit only the suite's `:generators` file (suites.edn). Never edit its
-`:properties` files, suites.edn, the harness, or the code under test, and
-never weaken a property to get a pass. `snabb try` refuses a working copy that
-changed any other file since `--base` (default `@-`), or whose property
-files differ from the last accepted round, and `make lint` (`snabb guard`)
-refuses generator files that assert and property files that generate.
+Edit ONLY the suite's `:generators` file (`suites.edn`). Never edit `:properties`, `suites.edn`, the harness, or the code under test. `snabb try` rejects changes outside `:generators` since `--base` (default `@-`) or property drift; `make lint` (`snabb guard`) enforces generator/property separation.
 
-## The loop
+## Loop
 
-1. **Read** the suite's entry in suites.edn, its property file (`check`,
-   `observe`) and, for an `-mbt` suite, the Quint spec it names. Note what
-   the property promises and which labels `observe` reports.
-2. **Run** `snabb measure SUITE`. If it fails, go to step 7 first.
-3. **Read the numbers**: coverage (branch arms hit of the `:cover`
-   definitions), states, transitions, 3-grams, histories, labels.
-4. **Find what is unexplored**: the never-reached list (file, definition,
-   line, arm), labels that are rare or zero, actions that never follow each
-   other. Pick one gap.
-5. **Change the generator** to reach it: new choices, weights, sizes,
-   orderings, or a mode that builds the hard case on purpose (valid by
-   construction, not filtered). One idea per round.
-6. **Judge it**: `snabb try SUITE --note "<the gap you aimed at>" --tokens N
-   --minutes M`, with your token and time spend for the round if you know
-   them. It measures the last accepted generator and yours on the same code,
-   seeds and trial budget, and accepts only if coverage or transitions rose
-   (or a new failure appeared), none of coverage, transitions and 3-grams
-   fell, no label the old one reached is lost, and the faster of two runs
-   took at most 1.25x + 20 ms. Exit 0 accepted, 3 rejected. A rejected change: revert the
-   generator file (`jj restore <file>`) and try another gap.
-7. **A failure** is shrunk and saved to `regressions/SUITE.edn`, replayed
-   first on every run (`snabb replay SUITE`). Triage it as STARTUP.md of Ephyra
-   says: real bug (quote the rule it breaks), test bug, intended, or
-   environment. Do not fix the code under test or the property yourself; report it.
-8. **Stop** after the round budget you were given, or after two rejected
-   rounds in a row with nothing new reached. Commit (`jj commit -m '[T..]
-   pbt: SUITE round N: ...'`) and report the ledger table, failures and verdicts.
+1. Read the suite in `suites.edn`, its property file (`check`, `observe`), and any Quint spec (`-mbt`).
+2. Run `snabb measure SUITE`. If it fails, jump to step 6.
+3. Inspect never-reached arms, rare/zero labels, and missing transitions. Prefer transition/label gaps over raw branch coverage on concurrent code.
+4. Edit the generator for one gap (valid by construction, not filtered).
+5. Judge: `snabb try SUITE --note "<gap>" --tokens N --minutes M`. Accepts (exit 0) iff coverage or transitions rise (or a new failure appears), none of coverage/transitions/3-grams fall, no label is lost, and best-of-2 time ≤ 1.25x + 20 ms. On reject (exit 3), `jj restore <file>` and try another gap.
+6. Failures shrink into `regressions/SUITE.edn` (replayed first by `snabb replay SUITE`). Triage as real bug (quote broken rule), test bug, intended, or environment. Do not fix SUT or properties; report it.
+7. Stop at round budget or after 2 consecutive rejects. Commit (`jj commit -m '[T..] pbt: SUITE round N: ...'`) and report ledger, failures, verdicts. Call out reward hacking if a rising metric tests nothing new.
 
-Coverage is a weak objective for concurrent code: prefer gaps in
-transitions and labels (recoveries, orderings, late answers) over raw arms.
-A rising number that tests nothing new is reward hacking; say so if you see it.
+## Adding a suite (human-owned / reviewed)
 
-## Adding a suite (a person's job, or with their review)
-
-Split the generators into `<component>/test/<ns>/gens/<name>.clj`; the test
-file keeps the deftest and exposes `check` (input -> problems, [] when it
-holds) and `observe` (input -> `{:steps [{:state :action}] :labels #{}}`).
-Add the entry to suites.edn and run `snabb baseline SUITE`. A model-based suite
-also names `:mbt {:file :main :replay}`: a driver that performs each Quint
-action on the real code and compares an abstraction of the real state with
-the trace's.
-
-## Under a varv Worker, Pi or Claude Code
-
-The commands are the same everywhere. A varv Worker commits its rounds in its
-workspace and asks for review of the ledger; Pi and Claude Code run them in a
-checkout. `snabb try` needs jj for the allowlist.
+Put generators in `<component>/test/<ns>/gens/<name>.clj`; keep `deftest`, `check` (`input -> problems`), and `observe` (`input -> {:steps [{:state :action}] :labels #{}}`) in the test file. Register in `suites.edn` (with `:mbt {:file :main :replay}` for Quint MBT) and run `snabb baseline SUITE`.

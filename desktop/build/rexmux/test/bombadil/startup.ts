@@ -1,16 +1,10 @@
-// Bombadil over `rexmux tty` started on an empty Rex server with the shipped
-// config (bb test:bombadil --spec startup): the :startup session's tabs and
-// tiny fingers. Stubs stand in for varv (the Inbox) and jjui; each prints
-// "STUB <name>" and a line with a URL and a path, as the shell tab's fish does.
 import { always, eventually, next, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 
 const ESC = "\x1b";
-// Alt+Space, the local prefix, as a terminal sends it.
 const AS = "\x1b ";
 const STARTUP = ["shell", "varv", "jjui"];
 const PROGRAM: Record<string, string> = { varv: "varv inbox", jjui: "jjui" };
-// hints.rs ALPHABET: with at most 26 targets, target i has letter i.
 const ALPHABET = "asdfqwerzxcvjklmiuopghtybn";
 
 type View = {
@@ -25,7 +19,6 @@ type View = {
   commandsLoading: boolean;
 };
 
-// Tab 1 runs no program: rexmux shows its label, brygga its directory.
 function appeared(labels: string[]): boolean {
   return labels.length === STARTUP.length && (labels[0] === "shell" || labels[0] === "~") &&
     labels.slice(1).join(",") === STARTUP.slice(1).join(",");
@@ -72,26 +65,18 @@ const view = extract((s): View => {
 
 const v = () => view.current as View;
 
-// Startup: an empty server gets the three tabs: shell, varv, jjui.
 export const startupTabsAppear = eventually(() => appeared(v().labels)).within(30, "seconds");
 
-// Once there, they stay: nothing the client does drops or reorders them.
-// brygga names a tab by its pane while no startup program runs in it
-// (T210): ~, the test HOME, for the shell tab, and for a tab a revive is
-// still bringing back.
 export const startupTabsStay = always(() => !v().allSeen || stays(v().labels));
 
-// Each program tab shows its program running.
 const runs = (tab: string) => () => v().active !== tab || v().hints > 0 || v().text.includes("STUB " + PROGRAM[tab]);
 export const varvRunsTheInbox = always(now(() => v().active === "varv").implies(eventually(runs("varv")).within(20, "seconds")));
 export const jjuiRunsJjui = always(now(() => v().active === "jjui").implies(eventually(runs("jjui")).within(20, "seconds")));
 
-// Tiny fingers: Alt+Space s l on a pane showing a URL labels at least it.
 export const tinyFingersLabelsTargets = always(
   now(() => v().key === AS + "sl" && v().wasHints === 0 && /https:\/\/example\.com\/\S+/.test(v().text))
     .implies(eventually(() => v().hints > 0).within(3, "seconds")));
 
-// A label picks its target: lowercase copies, Shift pastes, and hints close.
 const picked = (k: string | null) => k !== null && k.length === 1 && ALPHABET.indexOf(k.toLowerCase()) >= 0 &&
   ALPHABET.indexOf(k.toLowerCase()) < v().wasHints && v().wasHints <= ALPHABET.length;
 export const aLabelCopies = always(
@@ -101,13 +86,10 @@ export const shiftLabelPastes = always(
   now(() => v().wasHints > 0 && picked(v().key) && v().key !== v().key!.toLowerCase())
     .implies(() => v().hints === 0 && v().last.startsWith("Pasted: ")));
 
-// Escape always leaves tiny fingers.
 export const escapeLeavesTinyFingers = always(() => !(v().wasHints > 0 && v().key === ESC) || v().hints === 0);
 
 export const commandsStayLoaded = always(() => !v().commandsLoading);
 
-// No tab shows a shell command the client typed to start fish or a program
-// in it (T210): restored tabs get them as Rex block commands instead.
 export const noTypedExecLine = always(() => !/exec \S*(bash|skal) -l/.test(v().text));
 
 const key = (k: string) => ({ TypeText: { Regexp: k.replace(/[.\[\]()?*+|^$\\]/g, (c) => "\\" + c) } });

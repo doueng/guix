@@ -1,6 +1,3 @@
-;; snabb-only (T404) on a throwaway git repo: what it finds, what
-;; .snabb-only allows, and what --fix rewrites.
-;;   snabb desktop/build/snabb-only/test.clj
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -21,11 +18,9 @@
    "Makefile" "lint:\n\tbb lint.clj\n"
    "src/x.clj" "(p/sh \"bb\" \"-e\" \"1\")\n(def data [\"aa\" \"bb\"])\n(fs/which \"python3\")\n(shell \"bb run x\")\n(is (= \"| a | bb |\" row))\n(println \"usage: bb import-x FILE\")\n(println \"Fix with: bb x.bb --fix\")\n#(p/sh \"bb\" \"-e\" %)\n(require '[babashka.fs :as fs])\n(step! \"bb\" (str \"x.clj\"))\n\"X=1 Y=$(command -v segel) bb test.bb\"\n"
    "svc.scm" "(execl #$(file-append babashka \"/bin/bb\") \"bb\")\n"
-   ;; Docs are prose: a command they show runs nowhere (T404 false positives).
    "README.md" "Run `bb test`. bb is fast.\n\n```\n$ bb run x\npython3 -m venv ft\n```\n\n    X=1 bb serve\n"
    "docs/x.html" "<pre><code>bb verify\n</code></pre><p>babashka is a runtime.</p>\n<li><code>python3 -m venv ft &amp;&amp; . ft/bin/activate</code></li>\n"
    "notes.txt" "$ python3 tool.py\n"
-   ;; The shebang's interpreter decides, not the extension.
    "ok.bb" "#!/usr/bin/env snabb\n#(p/sh \"snabb\" %)\n"
    "py.bb" "#!/usr/bin/env python3\nprint(1)\n"
    "sh.bb" "#!/bin/sh\n# bb here is a comment\nexec bb run x\n"

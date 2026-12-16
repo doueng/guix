@@ -1,14 +1,4 @@
 #!/usr/bin/env snabb
-;; The laptop's inbound firewall (T457): modules/engstrand/system/firewall-ipv{4,6}.rules,
-;; loaded by the familiar-firewall service (modules/engstrand/system/firewall.scm).
-;;
-;;   snabb desktop/build/firewall/firewall.bb test
-;;     Unprivileged: in a user and network namespace, a veth pair named wlan0 and one
-;;     named tailscale0 face a second namespace. It loads the rules the way the
-;;     service does, probes from outside and unloads them again.
-;;   sudo setsid -f snabb desktop/build/firewall/firewall.bb trial [SECONDS]
-;;     On the real host: load the rules, wait SECONDS (default 300), unload them.
-;;     A reboot unloads them too. Refuses while the service already holds them.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -28,7 +18,6 @@
 (defn run [& args] (apply p/sh args))
 (defn ok? [& args] (zero? (:exit (apply run args))))
 
-;; The same steps as firewall.scm's start and stop.
 (defn load! [bin]
   (doseq [{:keys [iptables rules]} families]
     (let [t (str bin "/" iptables)]
@@ -43,8 +32,6 @@
       (while (ok? t "-w" "-D" "INPUT" "-j" chain))
       (run t "-w" "-F" chain)
       (run t "-w" "-X" chain))))
-
-;; ---- probes, run inside a namespace by a fresh snabb
 
 (defn tcp-open? [host port]
   (try (with-open [s (Socket.)] (.connect s (InetSocketAddress. ^String host (int port)) 700) true)
@@ -72,8 +59,6 @@
                           (sendto s buf (cdr r) 0 (car r)))
                         (loop)))")]))
 
-;; ---- test
-
 (def failures (atom 0))
 (defn check! [pass? what]
   (println (str (if pass? "  ok   " "  FAIL ") what))
@@ -96,7 +81,6 @@
 (defn ip! [& args] (let [r (apply run "ip" args)] (when-not (zero? (:exit r)) (throw (ex-info (str "ip " (str/join " " args) ": " (:err r)) {})))))
 
 (defn inside-test [bin]
-  ;; We are root of a fresh user and network namespace.  The outside peer gets its own netns.
   (let [peer (p/process ["unshare" "-n" "sleep" "120"])
         pid (.pid (:proc peer))
         out (fn [& args] (let [r (apply run "nsenter" "-t" (str pid) "-n" "ip" args)]
@@ -115,12 +99,10 @@
     (serve-tcp! "::" 22)
     (serve-udp! 41641)
     (serve-udp! 9999)
-    ;; An outside server the laptop dials, for return traffic.
     (p/process ["nsenter" "-t" (str pid) "-n" snabb "-e"
                 (str "(let [s (java.net.ServerSocket.)] (.bind s (java.net.InetSocketAddress. \"::\" 8000)) (while true (.close (.accept s))))")])
     (Thread/sleep 1500)
     (let [wlan ["192.168.50.1" "fd50::1"] ts ["100.100.0.1" "fd7a::1"]
-          ;; [what passes? description]; with the rules loaded, pass? must hold.
           cases (concat
                  (for [h wlan
                        c [[#(probe pid :tcp h 22) false "ssh on wlan0 "]
@@ -133,7 +115,6 @@
           expect (fn [label]
                    (doseq [[f pass? what] cases]
                      (check! (= pass? (f)) (str label what (if pass? " passes" " is dropped")))))]
-      ;; Every probe passes without the rules, so a drop below is the rules' doing.
       (doseq [[f _ what] cases] (check! (f) (str "without the rules, " what " passes")))
       (load! bin)
       (expect "")

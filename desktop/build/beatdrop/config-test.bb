@@ -1,15 +1,8 @@
-;; beatdropd-ensure-config (modules/engstrand/asahi/beatdrop.scm) on a scratch
-;; directory: it fetches AID4's tuning from Apple's CDN into an empty one, keeps
-;; a config that verifies without fetching again, and replaces a tampered one.
-;; Needs the network; makes no sound (nothing opens a sound card).
-;;
-;;   snabb desktop/build/beatdrop/config-test.bb
 (ns beatdrop.config-test
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]))
 
-;; Gravity's pinned AID4.json (beatdropd's EXPECTED_CONFIG_HASHES).
 (def aid4-sha "10dbc79a6855bf0fdb0ffbb4e8d8a4a82197c84b3507a0aadfd8f0d80b157bd1")
 
 (def failures (atom []))

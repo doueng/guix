@@ -1,11 +1,3 @@
-//! `roder bench [N] [roder|kanata]`, as root: the latency the live remapper
-//! adds, roder's by default. It creates a virtual keyboard: roder-bench, which
-//! roder takes on `attach` and kanata's config excludes, or kanata-bench, which
-//! kanata takes by itself (it watches /dev/input), so both can run while one is
-//! measured. Then it times F23 from
-//! the write into roder-bench to the event on the remapper's own virtual
-//! keyboard. F23 is bound nowhere, so the focused window ignores it. The held
-//! case holds F22 first, the state in which kanata polls every millisecond.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
@@ -23,8 +15,7 @@ pub fn run(args: []const []const u8) !void {
     const target: []const u8 = if (args.len > 1) args[1] else "roder";
     if (!std.mem.eql(u8, target, "roder") and !std.mem.eql(u8, target, "kanata")) return report("bench [N] [roder|kanata]");
     const bench_name: []const u8 = if (target[1] == 'e') "roder-bench" else "kanata-bench";
-    // kanata takes only devices that look like keyboards, so kanata-bench
-    // declares every key; roder attaches its own by name.
+    // kanata only grabs devices that look like keyboards.
     var all: [768]u16 = undefined;
     const codes: []const u16 = if (bench_name[1] == 'e') &.{ f22, f23 } else sys.keyboardCodes(&all);
     const src = sys.createUinput(bench_name, .{ .bustype = sys.BUS_VIRTUAL, .vendor = 0x6b77, .product = 3, .version = 1 }, codes, false) catch {
@@ -76,12 +67,6 @@ pub fn run(args: []const []const u8) !void {
     print(out_name, "F22 held", held[0..n]);
 }
 
-/// `roder bench keys CODE...`: press and release each key code on a roder-bench
-/// keyboard attached to roder and print what roder's virtual keyboard emits for
-/// it, one line per code: `CODE -> C:V C:V ...`. The live check compares this with
-/// `roder sim`, for the M1's Fn, media, brightness and backlight keys.
-/// `roder bench chord CODE...` presses them all, then releases them in reverse,
-/// and prints one line: the escape chord's check.
 fn keys(args: []const []const u8, chord: bool) !void {
     var codes: [64]u16 = undefined;
     if (args.len == 0 or args.len > codes.len) return report("bench keys CODE... (1 to 64 codes)");
@@ -151,9 +136,6 @@ fn keys(args: []const []const u8, chord: bool) !void {
     }
 }
 
-/// `roder bench synth`: the socket's synthetic keys come out of roder's virtual
-/// keyboard: `key` (through the remaps) as F23 and `raw` (past them) as F24, keys
-/// bound nowhere. Prints each with its latency from the request.
 fn synthCheck() !void {
     var name_buf: [80]u8 = undefined;
     var out: i32 = -1;
@@ -170,7 +152,6 @@ fn synthCheck() !void {
         const t0 = sys.nowUs();
         const got = client.request(req, &reply) catch return report("roder's socket refused");
         if (!std.mem.startsWith(u8, got, "ok")) return report(got);
-        // The release can arrive in the same read as the press, so one wait sees both.
         const t1 = waitPressRelease(out, code) catch return report("a synthetic key or its release did not come out within a second");
         std.debug.print("synth {s}: {d} out after {d}us\n", .{ req[0..3], code, t1 -| t0 });
     }
@@ -189,7 +170,6 @@ fn key(src: i32, code: u16, value: i32) !void {
     try sys.writeAll(src, std.mem.sliceAsBytes(&evs));
 }
 
-/// Press and release F23 for each sample; the sample is the press's latency in us.
 fn measure(src: i32, out: i32, samples: []u64) !void {
     for (samples) |*s| {
         for ([_]i32{ 1, 0 }) |v| {
@@ -202,7 +182,6 @@ fn measure(src: i32, out: i32, samples: []u64) !void {
     }
 }
 
-/// The time of CODE's press, once its release has come out too.
 fn waitPressRelease(out: i32, code: u16) !u64 {
     var pfd = [_]linux.pollfd{.{ .fd = out, .events = linux.POLL.IN, .revents = 0 }};
     var buf: [16]sys.InputEvent = undefined;

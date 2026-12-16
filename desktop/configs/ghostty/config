@@ -1,9 +1,3 @@
-# The design tokens (T447): JetBrains Mono at 9.375 pt in SemiBold, bold text
-# in ExtraBold, background-opacity 0.55 for segel's Liquid Glass (T403; with
-# segel's glass off, raise it to 0.9), the accent cursor, the selection and
-# the padding, from desktop/configs/design/tokens.edn by
-# desktop/build/design/gen.bb. Not the Nerd Font, which is not installed;
-# Ghostty has the Nerd symbols built in. font-thicken is macOS only.
 config-file = ?tokens.conf
 font-feature = -calt, -liga, -dlig
 
@@ -13,15 +7,8 @@ cursor-style = underline
 cursor-style-blink = false
 mouse-hide-while-typing = true
 
-# Scroll speed (T434): precision scales the touchpad, discrete is the wheel's
-# lines per notch; Ghostty's defaults are 1 and 3. segel halves every scroll
-# delta, as Hyprland's touchpad scroll_factor 0.5 did, so 1 felt slow. Rex
-# follows it: brygga scrolls a line per line Ghostty reports, and brygga-panes
-# reads this line (verify:scroll). Tune precision in steps of 0.5;
-# Shift+Ctrl+Alt+R reloads Ghostty, and make refresh reloads brygga-panes.
 mouse-scroll-multiplier = precision:4,discrete:3
 
-# skal (T274).
 command = skal
 shell-integration = none
 shell-integration-features = no-cursor,no-sudo
@@ -43,9 +30,7 @@ confirm-close-surface = false
 gtk-titlebar = false
 gtk-single-instance = desktop
 
-# roder sends Ctrl+Insert for Cmd+C. Copy Ghostty's own selection; with none,
-# performable: hands the key to the program, so Emacs and Neovim copy theirs.
-# Ghostty 1.4 keeps the default's consuming binding unless it is unbound first.
+# Ghostty 1.4 keeps default consuming ctrl+insert unless unbound first.
 keybind = ctrl+insert=unbind
 keybind = performable:ctrl+insert=copy_to_clipboard
 keybind = shift+insert=paste_from_clipboard

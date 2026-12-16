@@ -1,5 +1,3 @@
-//! SQLite, declared by hand (build.zig compiles the amalgamation in), and the
-//! store's schema: the one desktop/lib/obs/store.clj reads.
 const std = @import("std");
 
 pub const Handle = opaque {};
@@ -50,7 +48,6 @@ pub const Db = struct {
         }
     }
 
-    /// Run SQL with VALUES bound to its ?s, ignoring rows.
     pub fn run(db: Db, sql: []const u8, values: []const Value) !void {
         var s: ?*Stmt = null;
         if (sqlite3_prepare_v2(db.h, sql.ptr, @intCast(sql.len), &s, null) != 0) {
@@ -72,7 +69,6 @@ pub const Db = struct {
         }
     }
 
-    /// Host columns added after the first stores (store.clj's pressure-cols).
     fn addPressureColumns(db: Db) !void {
         var s: ?*Stmt = null;
         const q = "pragma table_info(host)";
@@ -121,9 +117,6 @@ pub const cmd_insert = "insert or ignore into cmd (pid, start, at, label, argv) 
 const hour_ms: i64 = 3600000;
 const day_ms: i64 = 86400000;
 
-/// store.clj's prune!: fold process rows older than two days into one row per
-/// label per hour (pid -1), then drop rows past the retention (14 days of
-/// processes, 90 of host).
 pub fn prune(db: Db, now_ms: i64) !void {
     const cut = hour_ms * @divFloor(now_ms - 2 * day_ms, hour_ms);
     try db.exec("begin");

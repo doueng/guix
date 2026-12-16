@@ -1,24 +1,4 @@
 (ns brygga.restore-verify
-  "Restore after a reboot, a crash or a power cut, end to end (T234): the
-  client in a real Ghostty on the hidden test display (test-display) against
-  a throwaway Rex server (rexmux.testserver, never yours). The day: the
-  shipped startup session, a split of its shell tab made with Alt+Space w v
-  and moved to a project directory, and a project session opened with
-  Alt+Space p p. Then ends, each followed by a new server on the same state
-  and a new client:
-  - shutdown: SIGTERM reaches the panes' programs before the server, as when
-    the system's last kill races Rex's final save;
-  - power cut: everything dies by SIGKILL, the server first. Rex fsyncs its
-    WAL after every change, so nothing it saved is unsynced; the files stay
-    as the kill left them;
-  - crash: kill -9 of the client and the server only, mid-use;
-  - shutdown with rex-save (modules/engstrand/features/terminal-mux.scm),
-    after an agent opened a pane through Rex's API, which the client did
-    not make and so is not kept open: Rex gets its SIGTERM first.
-  After each, every session, tab and pane is back in its place and
-  directory, and each startup tab runs its program again.
-
-    bb verify:restore [--keep]"
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -52,14 +32,11 @@
 (defn- sessions [s] (:sessions (api s "session.list")))
 
 (defn- panes
-  "Each tiled pane of window W: [label cwd]."
   [s sid w]
   (vec (for [b (get-in w [:layers 0 :blocks])]
          [(:label b) (get-in (api s "block.method" {:session_id sid :block_id (:block_id b) :method "process"}) [:child :cwd])])))
 
 (defn shape
-  "What must come back: each session's label, its tabs in order, each tab's
-  label, split direction and panes with their directories."
   [s]
   (into (sorted-map)
         (for [{sid :session_id label :label} (sessions s)
@@ -71,7 +48,6 @@
   (some #(when (= label (:label %)) (get-in % [:layers 0 :blocks 0 :block_id])) (:windows (view s sid))))
 
 (defn- programs-back?
-  "Whether each startup tab with a :command shows its program."
   [s startup]
   (let [sid (:session_id (some #(when (= "main" (:label %)) %) (sessions s)))]
     (every? (fn [{:keys [label command]}]
@@ -81,14 +57,12 @@
             (:windows startup))))
 
 (defn- program-pids
-  "The pids of every program server S runs."
   [s]
   (mapv #(.pid ^java.lang.ProcessHandle %) (.toArray (.descendants (.toHandle ^Process (:proc (:proc s)))))))
 
 (defn- sig! [sig pids] (when (seq pids) (apply p/sh "kill" (str "-" sig) (map str pids))))
 
 (defn- shutdown!
-  "The system's last kill, the programs' SIGTERM landing first."
   [s]
   (sig! "TERM" (program-pids s))
   (Thread/sleep 1000)
@@ -96,19 +70,15 @@
   (deref (:proc s) 10000 nil))
 
 (defn- power-cut!
-  "SIGKILL for all, the server first."
   [s]
   (ts/kill! s))
 
 (defn- crash!
-  "kill -9 of the server alone; its programs lose their terminals."
   [s]
   (sig! "KILL" [(.pid ^Process (:proc (:proc s)))])
   (deref (:proc s) 10000 nil))
 
 (defn- rex-save-shutdown!
-  "rex-save's stop, then the system's last kill: SIGTERM to the server, which
-  saves and exits, and only then to what is left."
   [s]
   (let [progs (program-pids s)]
     (sig! "TERM" [(.pid ^Process (:proc (:proc s)))])
@@ -116,8 +86,6 @@
     (sig! "TERM" progs)))
 
 (defn- setup!
-  "The user's day, through the client: a split of the startup session's
-  shell tab, moved to the project directory DEMO, and the project session."
   [s demo]
   (let [sid (:session_id (wait-for 20000 #(some (fn [x] (when (= "main" (:label x)) x)) (sessions s))))
         shell (wait-for 10000 #(tab-block s sid "shell"))
@@ -136,7 +104,6 @@
     sid))
 
 (defn- agent-pane!
-  "A pane an agent opens through Rex's API: Rex's default exit option."
   [s demo]
   (let [sid (:session_id (some #(when (= "main" (:label %)) %) (sessions s)))]
     (api s "session.new_window" {:session_id sid :window_label "agent" :focus false
@@ -159,7 +126,6 @@
       (reset! win (start-window! @s root config))
       (setup! @s demo)
       (check! "before: every startup tab runs its program" (wait-for 20000 #(programs-back? @s startup)))
-      ;; Long enough for anything that keeps the layout to see it.
       (Thread/sleep 6000)
       (doseq [[what end! before!] [["a shutdown that kills the programs first" shutdown!]
                                    ["a power cut" power-cut!]

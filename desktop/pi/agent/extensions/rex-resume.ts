@@ -1,8 +1,3 @@
-// Rex's Program Resume Protocol (OSC 7577): tell the Rex pane Pi runs in how
-// to bring this conversation back after the Rex server or the machine
-// restarts, as `pi --session FILE` in the session's directory, and `pi` there
-// until the session has a file. desktop/configs/rex/init.lua trusts both;
-// desktop/lib/resume.clj is the same encoder for bb launchers (T234).
 // https://www.superlogical.com/rex/docs/build/program-resume
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
@@ -13,7 +8,6 @@ export type Report = { pid: number; time: number; argv?: string[]; cwd?: string;
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
 const reportable = (s: string) => !/[\u0000-\u001f\u007f-\u009f]/.test(s);
 
-/** The whole OSC 7577 sequence of REPORT signed with TOKEN, or undefined when it cannot be reported. */
 export function resumeSequence(report: Report, token: string): string | undefined {
   const { pid, time, argv = [], cwd, clear } = report;
   let body: string;
@@ -30,14 +24,11 @@ export function resumeSequence(report: Report, token: string): string | undefine
   return Buffer.byteLength(seq) <= 2048 ? seq : undefined;
 }
 
-/** The command that resumes the session in CTX: its file once it has one, else a new Pi. */
 export function resumeArgv(sessionFile: string | undefined, exists: (f: string) => boolean = existsSync): string[] {
   return sessionFile && exists(sessionFile) ? ["pi", "--session", sessionFile] : ["pi"];
 }
 
-// Taken from the environment at the first load, so Pi's tools never see it: a
-// command a tool runs could otherwise register what Rex runs after a restart.
-// Kept on globalThis, since Pi loads extensions again for a new session.
+// Pop token from env on first load (hiding it from tools) and stash on globalThis across Pi's per-session reloads.
 const g = globalThis as { rexResumeToken?: string };
 g.rexResumeToken ??= process.env.OSC7577_TOKEN;
 delete process.env.OSC7577_TOKEN;
@@ -59,7 +50,6 @@ export default function (pi: ExtensionAPI) {
       last = key;
     } catch {}
   };
-  // Again at each turn's end: a new session's file appears with its first message.
   pi.on("session_start", async (_event, ctx) => report(ctx));
   pi.on("agent_end", async (_event, ctx) => report(ctx));
 }

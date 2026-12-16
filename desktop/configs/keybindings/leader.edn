@@ -2,15 +2,8 @@
                     ["^pi$" "jkl"]
                     ["^fzf$" "jk"]
                     ["^(bash|zsh)$" "l"]
-                    ;; skal (T247) runs as bb; Rex's argv[0] names it.
                     ["^skal$" "l"]]}
- ;; Where Alt+Space, the local prefix, goes for each window class (T208).
- ;; :pass hands the key to the window, whose own keymap binds it; a chord
- ;; vector is sent instead; :submap opens segel's leader tree for the
- ;; :context's bindings. Every other class opens the launcher.
  :apps [{:class "dev.engstrand.Rex" :alt-space :pass}
-        ;; brygga's windows mode: a pane window's keys go to its program,
-        ;; so Alt+Space opens the Rex leader as segel's leader tree (T225).
         {:class "dev.engstrand.RexPane" :alt-space :submap :context :rex}
         {:class "google-chrome" :alt-space :submap :context :chrome}
         {:class "com.mitchellh.ghostty" :alt-space :pass}]

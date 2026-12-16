@@ -11,8 +11,6 @@
       (str/replace #"^www\." "")
       (str/replace #"/$" "")))
 
-;; Hot path (every keystroke, up to 3000 items): works on char codes, lower-cases once.
-
 (defn- alnum-at? [s i]
   (let [c (.charCodeAt s i)]
     (or (<= 48 c 57) (<= 65 c 90) (<= 97 c 122) (> c 127))))

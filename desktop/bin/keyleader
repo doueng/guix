@@ -11,9 +11,6 @@
          '[mux]
          '[segel-ipc :as segel])
 
-;; Cmd+Space opens the launcher (desktop/bin/palette); the old desktop leader
-;; sequences are its shortcuts. Alt+Space is the local prefix, routed by
-;; window class from leader.edn's :apps (T208).
 (def desktop-leader "Cmd+Space")
 (def local-prefix "Alt+Space")
 
@@ -34,7 +31,6 @@
 (def doom-matches #{:exact :analogous :differs})
 
 (def keycodes
-  "Linux key codes for roder key, by the names chords use."
   (merge (zipmap (map str "1234567890") [2 3 4 5 6 7 8 9 10 11])
          (zipmap (map str "qwertyuiop") (range 16 26))
          (zipmap (map str "asdfghjkl") (range 30 39))
@@ -45,9 +41,7 @@
          (zipmap (map #(str "f" %) (range 1 11)) (range 59 69))
          {"f11" 87 "f12" 88}))
 
-(defn chord-events
-  "roder key events for CHORD, such as \"ctrl+shift+t\": press in order, release in reverse."
-  [chord]
+(defn chord-events [chord]
   (let [codes (mapv #(or (keycodes %) (throw (ex-info (str "No keycode for " %) {:chord chord})))
                     (str/split chord #"\+"))]
     (concat (map #(str % ":1") codes) (map #(str % ":0") (rseq codes)))))
@@ -57,9 +51,7 @@
 (defn- text? [v] (and (string? v) (not (str/blank? v))))
 (defn- argv? [v] (and (vector? v) (seq v) (every? string? v)))
 
-(defn binding-problem
-  "Why binding B cannot run in every context it claims, or nil."
-  [b]
+(defn binding-problem [b]
   (let [has? #(contains? b %)]
     (cond
       (seq (remove binding-fields (keys b))) (str "unknown fields " (vec (remove binding-fields (keys b))))
@@ -80,9 +72,7 @@
       (and (has? :doom-match) (not (doom-matches (:doom-match b))))
       (str "doom-match must be one of " (sort doom-matches)))))
 
-(defn app-problem
-  "Why the :apps entry A cannot route Alt+Space, or nil."
-  [a]
+(defn app-problem [a]
   (let [route (:alt-space a)]
     (cond
       (not (text? (:class a))) "each app needs a :class, the window class"
@@ -130,14 +120,10 @@
 (defn in-context [grammar context]
   (filter (contexts context) (:bindings grammar)))
 
-(defn label-in
-  "B's label in CONTEXT: :desktop-label on the desktop when the desktop action differs."
-  [context b]
+(defn label-in [context b]
   (or (when (= :desktop context) (:desktop-label b)) (:label b)))
 
-(defn menu
-  "Rows shown after the leader, or after a group key, in CONTEXT."
-  [grammar context group]
+(defn menu [grammar context group]
   (let [bs (in-context grammar context)
         grouped (filter #(= 2 (count (:keys %))) bs)]
     (if group
@@ -158,17 +144,10 @@
 
 (defn expand-home [argv] (mapv #(str/replace % #"^~/" (str (fs/home) "/")) argv))
 
-(defn spawn!
-  "Start a desktop program, detached from this one's stdin and stdout."
-  [argv]
+(defn spawn! [argv]
   (p/process (expand-home argv) {:in "" :out :discard :err :inherit}))
 
-(defn pane
-  "The terminal pane the caller runs in, from ENV, a map of environment
-  variables: [:rex block] when Rex is the innermost terminal, and nil in
-  Ghostty or on the desktop. Only the command line
-  reads the real environment; nav! and term-nav! take this as a parameter."
-  [env]
+(defn pane [env]
   (when-let [block (mux/rex-block env)]
     [:rex block]))
 
@@ -176,13 +155,7 @@
   (segel/dispatch! ["focus" {:direction direction}])
   (keylog/log! "action" "desktop" keys (str "Focus " direction " window")))
 
-(defn nav!
-  "Focus DIRECTION in the innermost layer that has a neighbor: HERE, the
-  Rex pane containing the caller (see pane), then the compositor. Editors
-  call this at their own edge. Inside a multiplexer, focus leaves the
-  terminal only at the edge of its layout. A zoomed pane fills the terminal,
-  so focus leaves it for the compositor."
-  [here direction & [keys]]
+(defn nav! [here direction & [keys]]
   (let [keys (or keys (str "focus " direction))
         [kind id] here]
     (case kind
@@ -193,19 +166,13 @@
 
 (def nav-keys {"left" "h" "down" "j" "up" "k" "right" "l"})
 
-(defn keeper
-  "The first of PROGRAMS that keeps Ctrl+KEY under the :terminal :keeps RULES."
-  [rules key programs]
+(defn keeper [rules key programs]
   (first (for [program programs
                [regex ks] rules
                :when (and (str/includes? ks key) (re-find (re-pattern regex) (str/lower-case (str program))))]
            program)))
 
-(defn term-nav!
-  "Bare Ctrl+h/j/k/l in the Rex pane HERE (see pane). A program that keeps
-  the key under :terminal :keeps gets it; elsewhere focus moves like
-  Alt+Space w h/j/k/l."
-  [grammar here direction]
+(defn term-nav! [grammar here direction]
   (let [[_ block] here
         key (str "ctrl+" (nav-keys direction))
         keys (str "Ctrl+" (nav-keys direction))
@@ -215,10 +182,7 @@
           (keylog/log! "forward" "rex" keys (str "Forwarded to " (keylog/program-id program))))
       (nav! here direction keys))))
 
-(defn submap-panel
-  "The which-key panel for leader submap NAME, local-CONTEXT or
-  local-CONTEXT-GROUP, or nil when no local submap is active."
-  [grammar name]
+(defn submap-panel [grammar name]
   (when-let [[_ context group] (re-matches #"local-([a-z]+)(?:-(.+))?" (str name))]
     (let [context (keyword context)]
       (when (contexts context)
@@ -231,16 +195,10 @@
                                                  {:label (:title c) :source (:class c) :value (:address c)}))]
       (segel/focus! address))))
 
-(defn shortcut
-  "What to type in the launcher to rank the binding at KEYS first: the keys
-  without spaces, TAB as tab. Cmd+Space b b becomes Cmd+Space bb Enter."
-  [keys]
+(defn shortcut [keys]
   (apply str (map #(if (= "TAB" %) "tab" %) keys)))
 
-(defn leader-entries
-  "Palette entries for the leader bindings of CONTEXT, entered with LEADER.
-  Each :value is \"leader:\" and the keys."
-  [grammar context leader source]
+(defn leader-entries [grammar context leader source]
   (for [b (in-context grammar context) :when (not (:nav b)) :let [keys (str/join " " (:keys b))]]
     {:label (label-in context b) :keys (str leader " " keys) :source source :value (str "leader:" keys)
      :shortcut (shortcut (:keys b))}))
@@ -260,9 +218,7 @@
   (concat (leader-entries grammar :desktop desktop-leader "Desktop")
           (map :palette (guide-entries))))
 
-(defn run-desktop-entry!
-  "Run the desktop palette entry whose :value is VALUE."
-  [grammar value]
+(defn run-desktop-entry! [grammar value]
   (if-let [keys (leader-keys value)]
     (run-desktop! grammar keys)
     (when-let [entry (some #(when (= value (get-in % [:palette :value])) %) (guide-entries))]

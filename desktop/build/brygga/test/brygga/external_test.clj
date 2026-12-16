@@ -1,7 +1,4 @@
 (ns brygga.external-test
-  "Chrome panes in the windows mode (T240): which panes get no Ghostty window,
-  the claims that name their windows, and that placement treats a claimed
-  window as any pane's."
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is testing]]
             [brygga.external :as ext]

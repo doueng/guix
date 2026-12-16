@@ -1,13 +1,4 @@
 #!/usr/bin/env snabb
-;; stale: what runs old code or config after a change in ~/guix, and the command
-;; that refreshes it (T218). make status and make refresh call it; make switch
-;; and make home end with a refresh.
-;;
-;;   stale            the stale components, with why and the fix, then the fresh ones
-;;   stale --all      every component in a table
-;;   stale refresh    run every fix that is safe unattended, then list what needs you
-;;   stale refresh ID...  only the rows whose id starts with one of the IDs, as tern:
-;;   stale --edn      the facts and rows, for debugging
 (require '[babashka.classpath :as classpath]
          '[bencode.core :as bencode]
          '[babashka.fs :as fs]
@@ -18,8 +9,6 @@
          '[clojure.string :as str])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
 (classpath/add-classpath (str here "/desktop/lib"))
-;; The checkout Home links to, which the running processes and the last switch
-;; came from, even when this script runs from a Worker's workspace.
 (def repo (or (System/getenv "STALE_REPO")
               (some-> (try (fs/real-path (fs/path (System/getenv "HOME") ".local/bin/stale")) (catch Exception _ nil))
                       fs/parent fs/parent fs/parent str)
@@ -39,7 +28,6 @@
    :user (or (System/getenv "USER") (System/getProperty "user.name"))
    :stamps (str (session/runtime-dir) "/stale")
    :tern-run (str (session/runtime-dir) "/tern")
-   ;; varv's data dir, or bbh's while only that exists (varv.sysenv/app-dir).
    :super-dir (let [data (or (System/getenv "XDG_DATA_HOME") (str (System/getenv "HOME") "/.local/share"))]
                 (str (if (and (not (fs/exists? (str data "/varv"))) (fs/exists? (str data "/bbh"))) (str data "/bbh") (str data "/varv"))
                      "/super"))
@@ -61,11 +49,7 @@
   (let [v (try (clojure.edn/read-string (str s)) (catch Exception _ nil))]
     (when (and (map? v) (:core v)) v)))
 
-(defn segel-builds
-  "The build ids (segel --build-info) of the session's segel, over its control
-  socket, and of the system profile's. An older segel has none: it would take
-  --build-info for a session to start, so the binary must name the flag."
-  []
+(defn segel-builds []
   (when (fs/exists? segel-bin)
     {:profile (when (zero? (:exit (run ["grep" "-qaF" "-e" "--build-info" segel-bin])))
                 (edn-map (:err (run [segel-bin "--build-info"]))))
@@ -104,10 +88,7 @@
 (defn- ere-quote [s]
   (str/replace s #"([.\\^$*+?()\[\]{}|])" "\\\\$1"))
 
-(defn respawn!
-  "Stop PID, if any, and start ARGV detached in the segel session; fail unless
-  it still runs two seconds later."
-  [pid argv]
+(defn respawn! [pid argv]
   (let [argv (mapv #(str/replace-first % #"^~/" (str (System/getenv "HOME") "/")) argv)
         pat (ere-quote (str/join " " argv))
         running #(set (remove str/blank? (str/split-lines (:out (run ["pgrep" "-fx" pat])))))
@@ -127,9 +108,7 @@
             {:exit 0}
             {:exit 1 :err (str "it exited at once: " (str/join " " argv))})))))
 
-(defn rex-clients
-  "IDs of the brygga clients connected to Rex."
-  []
+(defn rex-clients []
   (let [{:keys [exit out]} (run ["rex" "--autostart=false" "client" "ls" "--json"])]
     (if-not (zero? exit)
       #{}
@@ -137,11 +116,7 @@
                     (get % "client_id"))
                  (get (json/parse-string out) "clients"))))))
 
-(defn rex-client-reload!
-  "Reload the brygga client. One that predates T218 execs before Rex passes
-  on its answer, so the caller hears a lost connection: count that as done once a
-  new client has attached."
-  []
+(defn rex-client-reload! []
   (let [before (rex-clients)
         r (run ["rex" "--autostart=false" "-C" "brygga" "do" "mx.client.reload"] {:extra-env env})]
     (if (or (zero? (:exit r)) (not (str/includes? (str (:err r) (:out r)) "lost its connection")))
@@ -151,10 +126,7 @@
               (< n 30) (do (Thread/sleep 500) (recur (inc n)))
               :else r)))))
 
-(defn nrepl-eval
-  "Evaluate CODE in the nREPL server whose port PORT-FILE holds, as a request
-  of its own beside any eval the session's agent runs. Returns {:exit :out :err}."
-  [port-file code]
+(defn nrepl-eval [port-file code]
   (try
     (with-open [sock (doto (java.net.Socket. "127.0.0.1" (parse-long (str/trim (slurp port-file)))) (.setSoTimeout 60000))]
       (let [out (java.io.PushbackInputStream. (.getInputStream sock))
@@ -171,41 +143,29 @@
             (if (status "done") acc (recur acc))))))
     (catch Exception e {:exit 1 :out "" :err (str "nREPL at " port-file ": " (ex-message e))})))
 
-(defn reload-form
-  "Reload each namespace in NSS that the REPL has loaded, in order, and nothing
-  it depends on."
-  [nss]
+(defn reload-form [nss]
   (str "(doseq [n '" (pr-str (vec nss)) "] (when (find-ns n) (require n :reload)))"))
 
-(defn request-router-restart!
-  "Ask the controller to restart the Router once it is idle: it watches this
-  file, drains the Router and reopens it on its conversation."
-  [why]
+(defn request-router-restart! [why]
   (let [f (str (:super-dir ctx) "/restart-router")]
     (if-not (fs/exists? (:super-dir ctx))
       {:exit 1 :err (str "no super-agent directory " (:super-dir ctx))}
       (do (spit f (pr-str {:requested-at (System/currentTimeMillis) :by "make refresh" :why why}))
           {:exit 0 :scheduled "scheduled: the controller restarts the Router once it is idle"}))))
 
-(defn kill-leftover!
-  "TERM PID if it is still the process that started at START-MS."
-  [pid start-ms]
+(defn kill-leftover! [pid start-ms]
   (if (not= start-ms (:start-ms (some #(when (= pid (:pid %)) %) (collect/procs ctx))))
     {:exit 0}
     (run ["kill" (str pid)])))
 
-(defn- proc-env
-  "The environment PID runs with, as a map."
-  [pid]
+(defn- proc-env [pid]
   (into {} (keep #(let [i (str/index-of % "=")] (when (and i (pos? i)) [(subs % 0 i) (subs % (inc i))])))
         (str/split (try (slurp (java.io.FileReader. (str "/proc/" pid "/environ"))) (catch Exception _ "")) #"\x00")))
 
 (defn- proc-argv [pid]
   (vec (remove str/blank? (str/split (try (slurp (java.io.FileReader. (str "/proc/" pid "/cmdline"))) (catch Exception _ "")) #"\x00"))))
 
-(defn- alive?
-  "Whether PID runs: a zombie its parent has yet to reap does not."
-  [pid]
+(defn- alive? [pid]
   (let [stat (try (slurp (java.io.FileReader. (str "/proc/" pid "/stat"))) (catch Exception _ nil))]
     (boolean (and stat (not (re-find #"\) Z " stat))))))
 
@@ -220,13 +180,8 @@
 
 (def tern-asked (atom {}))
 
-(defn tern-ask!
-  "Ask every running Tern to OP (:reload its config, or :refresh: reload and
-  restart in place on a new build) through request.edn, which each Tern polls
-  (T252), unless this refresh asked for OP already. Returns the request's id."
-  [op]
+(defn tern-ask! [op]
   (or (get @tern-asked op)
-      ;; A refresh reloads the config too.
       (get @tern-asked :refresh)
       (let [dir (:tern-run ctx)
             id (str (System/currentTimeMillis) "-stale")
@@ -240,10 +195,7 @@
 (defn- tern-reg [pid]
   (try (clojure.edn/read-string (slurp (str (:tern-run ctx) "/" pid ".edn"))) (catch Exception _ nil)))
 
-(defn tern-restart!
-  "Have the Tern PID restart on the new build in place: done once /proc/PID/exe
-  is Home's tern, failed with its reason when it refused."
-  [pid]
+(defn tern-restart! [pid]
   (let [t0 (System/currentTimeMillis)
         want (str (fs/real-path (fs/path (System/getenv "HOME") ".guix-home/profile/bin/tern")))
         _ (tern-ask! :refresh)
@@ -256,20 +208,14 @@
           (:refused done) {:exit 1 :err (str "it refused: " (:refused done) "; SPC q r in it restarts it")}
           :else {:exit 1 :err "it did not restart within 15 s"})))
 
-(defn tern-reload!
-  "Have the Tern PID load its init.clj again; fail with the error and line when
-  the file does not load (Tern keeps the config before it)."
-  [pid]
+(defn tern-reload! [pid]
   (let [id (tern-ask! :reload)
         r (wait-until 5000 #(let [r (tern-reg pid)] (when (= id (:handled r)) r)))]
     (cond (nil? r) {:exit 1 :err "it did not answer within 5 s"}
           (get-in r [:config :ok?]) {:exit 0}
           :else {:exit 1 :err (str (get-in r [:config :error]) "; it kept the config before")})))
 
-(defn perform!
-  "Run one fix's :run; return {:exit :out :err}, with :scheduled when it only
-  asked something else to do the work later."
-  [[op & args]]
+(defn perform! [[op & args]]
   (case op
     :herd (let [[scope name] args]
             (run (if (= scope :system) ["sudo" "-n" herd-bin "restart" name] ["herd" "restart" name])))
@@ -294,19 +240,11 @@
     :kill (apply kill-leftover! args)
     :tern-restart (tern-restart! (first args))
     :tern-reload (tern-reload! (first args))
-    ;; The system's segel sends its Clojure into the session's, which keeps
-    ;; its windows; a namespace that fails leaves a partial id, so the row
-    ;; stays stale and says so.
     :segel-reload (run [segel-bin "reload"] {:extra-env env})))
 
-(def only
-  "Row id prefixes stale refresh ID... limits itself to, or nil for every row."
-  (seq (rest *command-line-args*)))
+(def only (seq (rest *command-line-args*)))
 
-(defn refresh-pass!
-  "Run the fix of each auto row not in TRIED, stamping the ones that work; return
-  [{:id :ok?}]."
-  [tried]
+(defn refresh-pass! [tried]
   (let [{:keys [auto]} (stale/summary (stale/assess (collect/facts ctx)))]
     (doall
      (for [r auto :when (and (not (tried (:id r))) (or (not only) (some #(str/starts-with? (:id r) %) only)))]
@@ -320,10 +258,7 @@
                :else (do (collect/stamp! ctx (or (get-in r [:fix :stamp]) (:id r)) t0) (println "ok")))
          {:id (:id r) :ok? (zero? exit)})))))
 
-(defn refresh!
-  "Two passes, since one fix can stale another row. Then recheck everything.
-  Exits 1 when any attempted fix failed."
-  []
+(defn refresh! []
   (let [first-runs (refresh-pass! #{})
         first-ids (set (map :id first-runs))
         all-runs (concat first-runs (refresh-pass! first-ids))

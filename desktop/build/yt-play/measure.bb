@@ -1,16 +1,4 @@
 #!/usr/bin/env snabb
-;; Power of YouTube-style VP9 playback (T489): yt-play's mpv (AVD decode, the
-;; overlay plane) against Chrome (AVD decode, composed by the GPU), split and
-;; fullscreen, on your display, as only your display has the DCP planes. Run
-;; it on battery from a terminal in your session, with nothing else playing:
-;;
-;;   snabb desktop/build/yt-play/measure.bb [--seconds 30] [--only mpv|chrome] [STREAM..]
-;;
-;; STREAMs are ~/.cache/avd-bench names, vp9-1080p60 and vp9-1440p60 by
-;; default. Each run plays the clip looped; Chrome's is a throwaway profile
-;; (its own --user-data-dir) whose processes alone are stopped, never yours.
-;; It prints a table (system watts above idle, dropped frames, segel's overlay
-;; plane frames per second) and writes it to ~/.local/state/yt-play/.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.java.io :as io]
@@ -45,7 +33,6 @@
   (loop [t 0] (or (try (f) (catch Exception _ nil)) (when (< t ms) (Thread/sleep 250) (recur (+ t 250))))))
 
 (defn sample
-  "Mean watts over SECONDS, with segel's plane frames and READ's dropped frames over them."
   [seconds dropped]
   (let [p0 (:video-plane (y/plane-counters)) d0 (dropped) t0 (System/nanoTime)
         ws (doall (for [_ (range (* 4 seconds))] (do (Thread/sleep 250) (watts))))
@@ -55,8 +42,6 @@
      :plane-fps (when-let [p1 (:video-plane (y/plane-counters))] (when p0 (/ (- p1 p0) secs)))
      :dropped (when-let [d1 (dropped)] (when d0 (- d1 d0)))}))
 
-;; ---- mpv
-
 (defn mpv-run [file mode]
   (y/open! (str file) {:fullscreen (= mode :fullscreen)})
   (try
@@ -65,8 +50,6 @@
     (Thread/sleep 3000)
     (merge {:hwdec (y/prop "hwdec-current")} (sample (:seconds opts) #(y/prop "frame-drop-count")))
     (finally (y/ipc! ["quit"]) (wait-for 5000 #(not (y/running?))))))
-
-;; ---- Chrome, a throwaway profile
 
 (defn own-procs []
   (let [all (for [f (.listFiles (io/file "/proc")) :when (re-matches #"\d+" (.getName f))

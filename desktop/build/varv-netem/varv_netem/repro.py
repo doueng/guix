@@ -1,8 +1,6 @@
-"""Replay a dumped case: python -m varv_netem.repro CASE.json [--times N]."""
 import sys
 
 from varv_netem.actions import World, load_case
-
 
 def main(argv):
     path = argv[0]
@@ -13,7 +11,7 @@ def main(argv):
         w = World(seed=case['seed'])
         try:
             w.run(case['actions'])
-            if case.get('property') == 'views':   # as test_busy_views_never_block_commands
+            if case.get('property') == 'views':
                 for op in w.ops:
                     if 'timeout' in op['attempts']:
                         w.findings.append(('command-blocked', f"{op['op']} {op['attempts']} with views busy"))
@@ -28,7 +26,6 @@ def main(argv):
             w.close()
     print(f'{fails}/{times} failed')
     sys.exit(1 if fails else 0)
-
 
 if __name__ == '__main__':
     main(sys.argv[1:])

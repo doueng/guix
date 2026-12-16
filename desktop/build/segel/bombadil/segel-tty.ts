@@ -1,7 +1,3 @@
-// Bombadil drives a headless segel through segel-tty.bb (T317): each key is one
-// action on segel or its clients, and the screen shows what segel says after it,
-// with a BAD line for each rule broken at that moment. The first line is
-// SEGEL UP, SEGEL HUNG (segel ctl got no answer) or SEGEL DOWN (segel exited).
 import { always, eventually, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 
@@ -19,15 +15,12 @@ const v = () => view.current as View;
 const has = (kind: string) => v().bad.some((b) => b.startsWith(`"${kind}"`));
 const started = () => v().head !== "";
 
-// segel never exits or panics, and always answers segel ctl.
 export const segelStaysUp = always(() => !/^SEGEL DOWN/.test(v().head));
 export const segelAnswers = always(() => !/^SEGEL HUNG/.test(v().head));
 export const segelStarts = eventually(() => /^SEGEL UP/.test(v().head)).within(20, "seconds");
 
-// Frames keep coming: the frame count moves within 1.5 s.
 export const framesKeepComing = always(() => !has("frames-stalled"));
 
-// Rules that hold at every moment segel-tty looks.
 export const focusExists = always(() => !has("focus-missing"));
 export const noZeroSize = always(() => !has("zero-size"));
 export const eachWindowInOneWorkspace = always(() => !has("ws-lost") && !has("ws-order") && !has("ws-ghost"));
@@ -40,10 +33,8 @@ export const noProtocolErrors = always(() => !has("protocol-error"));
 export const noSegelErrors = always(() => !has("segel-error"));
 export const noWallpaperCpuLeak = always(() => !has("wp-cpu-leak"));
 export const noBufferFdLeak = always(() => !has("fd-leak"));
-// Only with segel-tty --strict (run.bb --strict): a key release segel kept the press of.
 export const noStrayKeyRelease = always(() => !has("stray-release"));
 
-// Rules that may lag an action by a moment, as configures and unmaps do.
 const settles = (kind: string, secs: number) =>
   always(now(() => has(kind)).implies(eventually(() => !has(kind)).within(secs, "seconds")));
 export const focusOnActiveWorkspace = settles("focus-other-ws", 2);
@@ -78,8 +69,6 @@ export const drive = weighted([
   [2, keys("rG")],
   [1, keys("R")],
   [1, keys(".")],
-  // Outputs come and go only where segel has add-headless-output!, and real
-  // clients start only when segel-tty has some (--real); else these do nothing.
   [1, keys("+-")],
   [1, keys("sS")],
 ]).when(started);

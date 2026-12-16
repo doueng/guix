@@ -1,6 +1,4 @@
-;; Command table and default key mappings. The names, descriptions and
-;; defaults follow Vimium 2.4 (background_scripts/all_commands.js and
-;; commands.js, MIT, Copyright (c) Phil Crosby and Ilya Sukhar).
+;; Ported from Vimium 2.4 (MIT, Copyright (c) Phil Crosby and Ilya Sukhar).
 (ns vimium-cljs.commands)
 
 (def groups

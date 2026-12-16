@@ -7,10 +7,6 @@
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:))
 
-;; skal, a Clojure shell on bb that passes data like Nushell (T247).
-;; Built from the checkout, like second-brain. It is the shell new Rex and
-;; Ghostty terminals open (T274), not the login shell: skal -c takes
-;; Clojure, and scripts, ssh and services expect POSIX from the login shell.
 (define %checkout (checkout-dir "SKAL_DIR" "skal"))
 
 (define (source-file? file stat)
@@ -42,7 +38,7 @@
       #~(modify-phases %standard-phases
           (add-before 'install 'run-tests
             (lambda* (#:key tests? #:allow-other-keys)
-              ;; The pure tests; the process tests need a terminal and /proc.
+              ;; Pure tests only; process tests require a TTY.
               (when tests?
                 (setenv "HOME" (getcwd))
                 (invoke #$(file-append %bb "/bin/snabb") "-cp" "src:test"
@@ -55,8 +51,6 @@
             (lambda _
               (let ((bin (string-append #$output "/bin/skal")))
                 (mkdir-p (dirname bin))
-                ;; skal runs on %bb, snabb, since it has its own line editor
-                ;; (T269); bash's exec -a keeps argv[0] skal.
                 (call-with-output-file bin
                   (lambda (port)
                     (format port "#!~a/bin/bash

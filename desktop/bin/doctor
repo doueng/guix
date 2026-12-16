@@ -1,13 +1,4 @@
 #!/usr/bin/env snabb
-;; doctor (T464): what needs care on this laptop, in one view, with a fix each.
-;; make doctor calls it; see desktop/lib/doctor.clj for what it reconciles.
-;;
-;;   doctor          the view: disk, core dumps, stale components, Shepherd
-;;                   services, workspaces, checks.edn drift, obs triage's
-;;                   anomalies and obs alerts
-;;   doctor --fix    run the fixes marked [auto] (stale refresh, jj-tidy
-;;                   --apply --yes --all), then show the view again
-;;   doctor --edn    the report as EDN, for the HUD and obs triage
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
@@ -25,9 +16,7 @@
 
 (def snabb (or (some-> (fs/which "snabb") str) "snabb"))
 
-(defn- edn-of
-  "The EDN a sibling script prints for ARGS as {:ok val} or {:error msg}."
-  [script & args]
+(defn- edn-of [script & args]
   (let [{:keys [exit out err]} (apply p/sh {:continue true :in ""} snabb (str here "/desktop/bin/" script) args)]
     (if (zero? exit)
       (try {:ok (edn/read-string out)}
@@ -39,9 +28,7 @@
         (binding [*out* *err*] (println "doctor:" msg))
         {:error msg}))))
 
-(defn- core-file?
-  "Whether F is an ELF core file (e_type 4)."
-  [f]
+(defn- core-file? [f]
   (try (with-open [in (java.io.FileInputStream. (str f))]
          (let [b (byte-array 18)]
            (and (= 18 (.read in b))
@@ -53,16 +40,9 @@
   (let [{:keys [out]} (p/sh {:continue true} "file" "-b" (str f))]
     (second (re-find #"from '([^']*)'" (or out "")))))
 
-(def core-dir
-  "Where T458's core handler keeps the newest dumps; before it, core_pattern
-  `core` left them in the crashing process's directory."
-  "/var/lib/cores")
+(def core-dir "/var/lib/cores")
 
-(defn cores
-  "Core dumps: T458's core-dir, and where core_pattern `core` leaves them, the
-  crashing process's directory: home, ~/guix, each project, Worker workspaces
-  and /tmp."
-  []
+(defn cores []
   (let [h (str (fs/home))
         data (or (System/getenv "XDG_DATA_HOME") (str h "/.local/share"))
         dirs (concat [h (str h "/guix") here "/tmp"]

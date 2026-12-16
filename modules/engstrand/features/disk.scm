@@ -5,12 +5,6 @@
   #:use-module (gnu services)
   #:export (feature-familiar-disk))
 
-;; Disk headroom (T458): daily, disk-prune wipes Zig caches over 4G and drops
-;; ~/.cache entries idle for 30 days, librarian checkouts unfetched for 60, and
-;; Home and Guix generations older than a week but the newest ten
-;; (desktop/lib/disk_prune.clj).  The system's hourly guix gc then frees their
-;; store items while / has under 25G free (system/asahi.scm), and obs alert
-;; warns below 15G or 15%.  disk-prune -n shows what it would free.
 (define %disk-prune-service
   (simple-service 'familiar-disk-prune home-shepherd-service-type
     (list (home-timer-service

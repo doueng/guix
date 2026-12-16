@@ -1,8 +1,3 @@
-// Google Docs and Sheets in a real Chrome window on the test display: keys typed with wtype, screenshots
-// with grim, clicks through CDP (trusted events; headless sway has no pointer device).
-//   GDOC_URL=... GSHEET_URL=... node scripts/gdocs-live.mjs [out-dir] [docs|sheets|docs-fixture|sheets-fixture ...]
-// The Doc and Sheet must be yours to type into (shared: anyone with the link can edit); without the
-// variables only the fixtures run. Never point it at someone else's document: typed keys are saved there.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,14 +12,12 @@ if (!process.env.TEST_DISPLAY) {
   process.exit(r.status ?? 1);
 }
 const run = (cmd, ...a) => execFileSync(cmd, a).toString().trim();
-// Each wtype adds a virtual keyboard and removes it on exit, and with no keyboard left Chrome loses
-// focus and Docs closes its menus. One wtype that sleeps keeps the seat's keyboard for the run.
+// Keep a seat keyboard alive: wtype drops its virtual keyboard on exit, blurring Chrome.
 const keeper = spawn('wtype', ['-s', '3600000', '-k', 'Shift_L'], { stdio: 'ignore' });
 process.on('exit', () => keeper.kill());
 const type = async (text) => { run('wtype', '-s', '150', '-d', '60', text); await sleep(700); };
 const key = async (k) => { run('wtype', '-s', '150', '-k', k); await sleep(700); };
 
-// What vimium and the app see, from the top page.
 const STATE = `(() => {
   const desc = (el) => el ? el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') : null;
   const f = document.querySelector('.docs-texteventtarget-iframe'), fd = f && f.contentDocument;
@@ -61,7 +54,6 @@ try {
     const sheet = name.startsWith('sheets');
     const r = (report[name] = []);
     const shot = (n) => { const f = join(out, `${name}-${n}.png`); run('grim', f); return f; };
-    // BADGE: the mode badge this step should show at the bottom left
     const check = (n, what, ok, st, badge) => {
       const good = !!ok && (!badge || st.badge === badge);
       const say = badge ? `${what}; the badge says ${badge.toUpperCase()}` : what;
@@ -72,9 +64,7 @@ try {
     const s = (await b.cdp('Target.attachToTarget', { targetId, flatten: true })).sessionId;
     await b.cdp('Page.bringToFront', {}, s);
     await sleep(p.wait);
-    // Mirror hints into attributes, as on the fixtures.
     await evaluate(b.cdp, s, `(() => { if (!document.querySelector('meta[name=vimium-cljs-test]')) { const m = document.createElement('meta'); m.name = 'vimium-cljs-test'; document.head.appendChild(m); } })()`);
-    // and have the frame with the keyboard report its mode again, now that the badge mirrors into an attribute
     await evaluate(b.cdp, s, `[window, ...[...document.querySelectorAll('iframe')].map((f) => f.contentWindow)].forEach((w) => { try { w.dispatchEvent(new FocusEvent('focus')); } catch {} })`);
     await sleep(300);
     const st = () => evaluate(b.cdp, s, STATE);
@@ -85,7 +75,7 @@ try {
     const center = (sel) => evaluate(b.cdp, s, `(() => { const r = document.querySelector('${sel}').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
     let a = await st();
     if (name === 'docs' && await evaluate(b.cdp, s, `(() => { const e = document.querySelector('.kix-appview-editor'); return e.scrollHeight < e.clientHeight * 2; })()`)) {
-      await click(p.click);  // a scratch Doc too short to scroll gets blank lines first
+      await click(p.click);
       for (let i = 0; i < 6; i++) run('wtype', '-s', '100', '-k', 'Return', '-k', 'Return', '-k', 'Return', '-k', 'Return', '-k', 'Return', '-k', 'Return', '-k', 'Return', '-k', 'Return');
       run('wtype', '-M', 'ctrl', '-k', 'Home', '-m', 'ctrl');
       await sleep(1500);
@@ -146,7 +136,6 @@ try {
       a = await st();
       check('12-formula-escape', 'Escape in the formula bar is the Sheet\'s: the grid keeps the keyboard', a.active === 'div#waffle-rich-text-editor' && !a.suspended, a, 'insert');
     }
-    // The badge in the other modes: visual (where the frame with the keyboard has text) and the Vomnibar.
     await key('Escape');
     a = await st();
     check('13-normal', 'Escape: normal mode again', a.suspended, a, 'normal');

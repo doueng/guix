@@ -1,24 +1,3 @@
-"""Network impairment between a client and segel.
-
-A netem profile is what `tc qdisc ... netem` takes: delay, jitter, loss,
-reorder, duplication, corruption and rate. Two backends apply it:
-
-* KernelNetem: the client side and segel side are joined by a veth pair
-  between two network namespaces, with `tc qdisc netem` on both ends, and the
-  Unix stream is relayed over TCP across it. It needs a kernel built with
-  CONFIG_NET_SCH_NETEM; only byte streams cross it, so it carries the IPC
-  socket ($SEGEL_SOCKET) but not Wayland, whose messages carry fds.
-
-* Shaper: a userspace proxy between two Unix sockets that applies the same
-  profile to the byte stream as TCP would present it to the application:
-  loss becomes a retransmission stall, reorder and duplication are absorbed
-  (TCP reassembles), rate limits throughput, delay and jitter hold each
-  chunk, and writes are cut at arbitrary byte boundaries. It passes
-  SCM_RIGHTS fds along with the bytes that carry them, which is what a
-  Wayland proxy such as waypipe has to do, so Wayland clients can sit behind
-  it. On top it can do what no healthy TCP does: partition (black hole, then
-  heal), reset, half-close, and truncate.
-"""
 import array
 import os
 import random
@@ -38,8 +17,8 @@ class Profile:
     reorder_pct: float = 0.0
     dup_pct: float = 0.0
     corrupt_pct: float = 0.0
-    rate_kbit: int = 0          # 0 = unlimited
-    fragment: bool = False      # cut writes at random byte boundaries
+    rate_kbit: int = 0
+    fragment: bool = False
 
     def tc_args(self):
         a = ['netem']
@@ -68,7 +47,6 @@ CLEAN = Profile()
 
 
 def kernel_netem_available():
-    """True when this kernel can attach a netem qdisc in a fresh netns."""
     r = subprocess.run(['unshare', '-rn', 'sh', '-c',
                         'ip link set lo up && tc qdisc add dev lo root netem delay 1ms'],
                        capture_output=True, text=True)
@@ -76,24 +54,16 @@ def kernel_netem_available():
 
 
 class _Pipe:
-    """One direction of a shaped connection."""
-
     def __init__(self, shaper, src, dst):
         self.shaper = shaper
         self.src, self.dst = src, dst
-        self.queue = []         # (due, bytes, fds)
+        self.queue = []
         self.eof = False
-        self.next_free = 0.0    # rate limiter: when the link is free again
+        self.next_free = 0.0
         self.bytes = 0
 
 
 class Shaper:
-    """Userspace netem between clients and one Unix socket of segel's.
-
-    listen_path is what clients connect to; target_path is segel's socket.
-    profile may be swapped at any time (set_profile), as can a partition.
-    """
-
     def __init__(self, listen_path, target_path, profile=CLEAN, seed=0):
         self.listen_path = listen_path
         self.target_path = target_path
@@ -101,10 +71,10 @@ class Shaper:
         self.rng = random.Random(seed)
         self.partitioned_until = 0.0
         self.pipes = []
-        self.conns = []         # (client_sock, segel_sock)
+        self.conns = []
         self.lock = threading.Lock()
         self.stop_flag = False
-        self.truncate_next = 0  # bytes after which to cut the next client->segel chunk
+        self.truncate_next = 0
         try:
             os.unlink(listen_path)
         except FileNotFoundError:
@@ -121,13 +91,10 @@ class Shaper:
             self.profile = p
 
     def partition(self, ms):
-        """Black-hole every connection for ms, then deliver what was held."""
         with self.lock:
             self.partitioned_until = time.monotonic() + ms / 1000.0
 
     def heal(self):
-        """Back to a clean link: what is still queued goes out now, as a
-        backlog drains at full speed once the bottleneck is gone."""
         with self.lock:
             self.profile = CLEAN
             self.partitioned_until = 0.0
@@ -137,7 +104,6 @@ class Shaper:
                 p.next_free = now
 
     def reset_all(self):
-        """Drop every proxied connection with RST on both sides."""
         with self.lock:
             for a, b in self.conns:
                 for s in (a, b):
@@ -163,11 +129,8 @@ class Shaper:
         except FileNotFoundError:
             pass
 
-    # -- the loop ---------------------------------------------------------
     def _delay(self, p):
         d = p.delay_ms + (self.rng.gauss(0, p.jitter_ms) if p.jitter_ms else 0)
-        # A lost segment costs TCP one retransmission timeout (200 ms minimum);
-        # each further loss of the retransmission doubles it.
         rto = 0.0
         while p.loss_pct and self.rng.random() * 100 < p.loss_pct and rto < 3.2:
             rto = 0.2 if rto == 0 else rto * 2
@@ -225,7 +188,6 @@ class Shaper:
                 start = max(now, pipe.next_free)
                 pipe.next_free = start + tx
                 d += pipe.next_free - now
-            # TCP preserves order: a chunk never overtakes the one before it.
             due = max(due, now + d)
             pipe.queue.append((due, ch, fds if i == 0 else []))
         pipe.bytes += len(data)
@@ -300,17 +262,9 @@ class Shaper:
 
 
 class KernelNetem:
-    """tc netem on a veth pair between this netns and a child netns.
-
-    The caller runs inside `unshare -rn` (or as root in a scratch netns).
-    A relay in the child netns accepts on listen_path and forwards over TCP to
-    10.77.0.1:port, where a relay in this netns forwards to target_path.
-    Changing the profile is `tc qdisc change` on both ends."""
-
     def __init__(self, listen_path, target_path, profile=CLEAN, port=7701):
         self.listen_path, self.target_path, self.port = listen_path, target_path, port
         sh = lambda *a: subprocess.run(a, check=True, capture_output=True)
-        # A child netns, held open by a sleeping process we can nsenter.
         self.holder = subprocess.Popen(['unshare', '-n', 'sleep', 'infinity'])
         time.sleep(0.1)
         self.ns = ['nsenter', '-t', str(self.holder.pid), '-n']

@@ -6,8 +6,6 @@
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:))
 
-;; roder (T259), the M1's key remapper and synthetic input, built from
-;; desktop/build/roder as a static aarch64 musl binary.
 (define-public roder
   (package
     (name "roder")

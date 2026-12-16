@@ -1,7 +1,4 @@
-;; System services for Apple Silicon.  Copied, with names shortened, from the
-;; asahi-guix channel (https://codeberg.org/asahi-guix/channel, b9132769:
-;; services/firmware.scm, udev.scm, systems/desktop.scm, build/modules.scm),
-;; GPL-3.0-or-later.
+;; Derived from asahi-guix channel (https://codeberg.org/asahi-guix/channel, b9132769), GPL-3.0-or-later.
 (define-module (engstrand asahi services)
   #:use-module (gnu packages cpio)
   #:use-module (gnu packages fonts)
@@ -31,8 +28,6 @@ modules, minus those that need guile-git, guile-json or gcrypt."
                              (guix channels)
                              (guix swh))))))
 
-;; Unpacks the firmware the Asahi installer left in /boot/efi/vendorfw into
-;; /run/asahi-guix/firmware and points the kernel's firmware path there.
 (define asahi-firmware-service-type
   (service-type
    (name 'asahi-firmware)
@@ -77,7 +72,7 @@ modules, minus those that need guile-git, guile-json or gcrypt."
      "ACTION==\"add\", SUBSYSTEM==\"backlight\", "
      "RUN+=\"/run/current-system/profile/bin/chmod g+w /sys/class/backlight/%k/brightness\""))))
 
-;; /dev/mtd/by-name links, as in eudev and systemd upstream (eudev PR 267).
+;; Missing from Guix's eudev; matches upstream eudev PR 267 / systemd.
 (define %udev-mtd-by-name-service
   (udev-rules-service
    'mtd-by-name

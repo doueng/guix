@@ -1,15 +1,3 @@
-;; beatdrop (T492), GravityLinux's speaker stack, as Guix services: the
-;; beatdropd system daemon, which owns the speaker PCM and the kernel's 50 ms
-;; speaker lease; a one-shot that fetches and verifies this model's Apple
-;; tuning; the beatdropd-pw Home service, the PipeWire "Built-in Speakers"
-;; sink that feeds it; and the WirePlumber rule that hides the raw speaker
-;; and V/I sense nodes from everything else.  Adapted from
-;; GravityLinux/beatdropd's deploy/ systemd units.
-;;
-;; %speaker-stack picks the stack for both the system and Home, so the two
-;; cannot disagree: 'asahi (asahi-audio, speakersafetyd, the stock kernel
-;; sound modules) or 'beatdrop.  Switching is this one line, then make switch
-;; and make home; rolling back is the line again, or the previous generation.
 (define-module (engstrand asahi beatdrop)
   #:use-module (srfi srfi-1)
   #:use-module (engstrand asahi sound)
@@ -34,23 +22,15 @@
             beatdropd-service-type
             home-beatdropd-pw-service-type))
 
-;; The person allowed sound (T492, o10834).  Roll back: 'asahi here, then
-;; make switch and reboot (or boot the previous system generation).
 (define %speaker-stack 'beatdrop)
 
 (define (beatdrop?)
   (eq? %speaker-stack 'beatdrop))
 
-;; The J313's AcousticID.  Our m1n1 passes no chosen/apple,acoustic-id to
-;; Linux, so beatdropd reads it from %beatdrop-dt-root instead of
-;; /proc/device-tree.  No speaker-thiele-small either, so the thermal model
-;; runs uncalibrated, which Gravity treats as the conservative default.
+;; J313 AcousticID; m1n1 omits chosen/apple,acoustic-id from DT, so beatdropd reads %beatdrop-dt-root.
 (define %beatdrop-acoustic-id 4)
 
-;; The hottest the voice coils may get, in C.  Apple's AID4 tuning allows a
-;; 135 C hard limit; speakersafetyd's j313.conf stops at t_limit 120 with
-;; 15 C of headroom.  beatdropd takes the stricter: transparent to 105 C and
-;; never past 120 C (beatdropd-max-coil-c.patch).
+;; Voice-coil hard limit (C); matches speakersafetyd j313.conf (stricter than Apple AID4's 135 C).
 (define %beatdrop-max-coil-c 120)
 
 (define %beatdrop-state-dir "/var/lib/beatdropd")
@@ -78,17 +58,11 @@
           "--dt-root" #$%beatdrop-dt-root
           #$@args))
 
-;; Gravity's beatdropd-ensure-config, minus its ESP and macOS-volume tiers
-;; (this laptop has neither): keep a config that verifies, else fetch AID4's
-;; tuning from Apple's CDN into a staging directory, verify it there, and only
-;; then move it in.  Runs as beatdropd, which owns the state directory.
-;; Exported so desktop/build/beatdrop/test.bb can run it on a scratch one.
 (define %beatdropd-ensure-config
   (program-file
    "beatdropd-ensure-config"
    #~(begin
        (use-modules (ice-9 ftw) (ice-9 match))
-       ;; The state directory, or another one for a test.
        (define dir (match (command-line) ((_ d) d) (_ #$%beatdrop-state-dir)))
        (define stage (string-append dir "/stage"))
        (define (config? name)
@@ -97,7 +71,6 @@
        (define (configs d) (or (scandir d config?) '()))
        (define (verified? d)
          (and (pair? (configs d))
-              ;; eqv?, since a signal leaves no exit value.
               (eqv? 0 (status:exit-val
                        (system* #$(file-append beatdropd "/bin/beatdropd")
                                 "--config-dir" d
@@ -140,8 +113,6 @@
                     (chown d (passwd:uid user) (passwd:gid user))
                     (chmod d mode))
                   (list #$%beatdrop-state-dir #$%beatdrop-run-dir)
-                  ;; Readable, so the bring-up checks can watch the coil
-                  ;; temperatures in thermal_state.json; nothing here is secret.
                   (list #o755 #o755)))))
 
 (define %beatdropd-shepherd-services
@@ -155,7 +126,6 @@
                (eqv? 0 (status:exit-val
                         (spawn-command (list #$%beatdropd-ensure-config)
                                        #:user "beatdropd" #:group "beatdropd"
-                                       ;; The extractor fetches from Apple over HTTPS.
                                        #:environment-variables
                                        '("SSL_CERT_DIR=/etc/ssl/certs"
                                          "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt")
@@ -164,17 +134,9 @@
     (provision '(beatdropd))
     (requirement '(beatdropd-config udev user-processes))
     (documentation "beatdropd: Apple's speaker tuning and the speaker safety lease.")
-    ;; Respawn, as Gravity's Restart=on-failure: while it is down the kernel
-    ;; module keeps the amplifiers muted.
     (respawn? #t)
     (respawn-delay 5)
-    ;; Gravity's macaudio hands the speaker lease only to a CAP_SYS_RAWIO
-    ;; process, so capsh drops to beatdropd (and its groups, audio among
-    ;; them) keeping that one capability, as Gravity's unit does with
-    ;; AmbientCapabilities, CapabilityBoundingSet and NoNewPrivileges.  It
-    ;; drops every other capability the kernel knows, CAP_SYS_RAWIO being 17,
-    ;; from the bounding set first, while it still may.  (Guix's util-linux
-    ;; has no setpriv.)
+    ;; macaudio requires CAP_SYS_RAWIO (17) for the speaker lease; Guix's util-linux lacks setpriv.
     (start #~(make-forkexec-constructor
               (let ((command #$(beatdropd-command
                                 "--state-file" (string-append %beatdrop-state-dir "/thermal_state.json")
@@ -213,12 +175,8 @@
    (default-value #f)
    (description "Run GravityLinux's beatdropd speaker daemon in place of speakersafetyd.")))
 
-;; Gravity's macaudio locks 'Speaker Playback Mux' and 'Speaker Switch'
-;; read-only in lease_only mode, and beatdropd owns hw:AppleJ313,1 exclusively.
-;; Stock asahi-alsa-ucm-conf tries to cset both in HiFi's EnableSequence and
-;; exposes SectionDevice."Speaker", which makes ALSA UCM reject the entire HiFi
-;; verb and drops card 0 (the 3.5 mm headphone jack and headset mic) from
-;; PipeWire.  Replace the J313 UCM entry with a headphones-only HiFi verb.
+;; macaudio lease_only locks Speaker Playback Mux/Switch read-only, making stock
+;; HiFi UCM fail and drop card 0 (headphone jack).
 (define asahi-alsa-ucm-conf/beatdrop
   (package
     (inherit asahi-alsa-ucm-conf)
@@ -253,12 +211,7 @@
                       (display "\tFile \"/conf.d/macaudio/laptops/HiFi-beatdrop.conf\"\n" port)
                       (display "}\n" port))))))))))))
 
-;; Gravity's 99-beatdropd.conf matches alsa.name ~ speaker/sense, but our
-;; kernel leaves alsa.name empty, so match the J313's PCMs by path as
-;; asahi-audio does: device 1 is the speakers, device 2 the V/I sense.
-;; Belt-and-suspenders alongside asahi-alsa-ucm-conf/beatdrop: keeps raw
-;; speaker/sense nodes hidden and asahi-audio's speaker filter off while
-;; the microphone filter and the headphone jack stay.
+;; Kernel leaves alsa.name empty; match J313 speaker (1) and V/I sense (2) PCMs by path.
 (define %beatdrop-wireplumber-conf
   (plain-file "99-beatdropd.conf"
               "# beatdropd owns these PCMs; beatdropd-pw is the speaker sink (T492).

@@ -10,18 +10,7 @@
   #:use-module (guix gexp)
   #:export (feature-familiar-terminal-mux))
 
-;; The terminal multiplexer: Rex sessions driven by the bb brygga hub
-;; (T207, T236). The hub starts the local Rex server itself, with the session's
-;; environment; brygga-panes draws every Rex pane as its own Wayland window
-;; using libghostty-vt (T232 step 4); jjui and jj run in its startup tabs.
-
-;; A reboot or power-off ends with one SIGTERM to every process (the stop of
-;; user-processes). Rex closes a pane whose program exits, so a program that
-;; died before Rex's final save took its pane along, and the boot after came
-;; back with fewer tabs (T234). Stopping Rex first, while its programs still
-;; run, saves every pane: rex-save is stopped before user-processes, and its
-;; stop sends each Rex server SIGTERM and waits up to 5 s for it to save and
-;; exit. The client also keeps its own panes open when their programs exit.
+;; Stop Rex before user-processes SIGTERMs its children, or Rex drops panes as children exit.
 (define %rex-server-pattern "/bin/rex server run")
 
 (define %rex-save-service

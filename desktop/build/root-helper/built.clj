@@ -1,5 +1,3 @@
-;; The root helper's binary for a test: ROOT_HELPER when set, else this
-;; checkout's, built with the Guix Zig (desktop/build/root-helper/build.zig).
 (ns root-helper.built
   (:require [babashka.fs :as fs]
             [babashka.process :as p]))

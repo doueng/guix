@@ -1,6 +1,4 @@
 (ns brygga.start-local-test
-  "brygga.main/start-local!'s reading of a failed rex server start (T225): the
-  server holding the saved sessions, and whether it is one to stop."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.test :refer [deftest is]]
@@ -27,8 +25,7 @@
   (let [d (str (fs/create-temp-dir))
         rex (str d "/rex")
         _ (fs/create-sym-link rex (fs/which "sh"))
-        ;; A process whose argv reads "…/rex -c 'sleep 30; :' server run"; the
-        ;; second command keeps sh from exec'ing sleep in its place.
+        ;; Trailing ": " prevents sh from exec'ing sleep so /proc/pid/cmdline keeps ".../rex".
         srv (p/process [rex "-c" "sleep 30; :" "server" "run"])
         pid (.pid ^Process (:proc srv))
         now (System/currentTimeMillis)

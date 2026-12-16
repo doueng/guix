@@ -1,15 +1,4 @@
 #!/usr/bin/env snabb
-;; checkouts: the sibling repos this repo builds from, pinned in
-;; checkouts.lock (T463).
-;;
-;;   checkouts                     each pin, its line's tip, and whether it lags
-;;   checkouts bump [NAME[@REV]...]  pin each NAME (default: every pin) to its
-;;                                 line's tip, or REV, in this checkout's lock
-;;   checkouts bump --land [...]   the same, committed on the tip of the line of
-;;                                 the repo Home links to, as a Worker lands
-;;
-;; A pin's tree goes into the store at once, through the loader in
-;; modules/engstrand/packages/assets.scm, so a bad hash fails here, not mid-switch.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
 (classpath/add-classpath (str here "/desktop/lib"))
@@ -18,7 +7,6 @@
 (def home (System/getProperty "user.home"))
 (def guix (or (System/getenv "GUIX") (str home "/.config/guix/current/bin/guix")))
 (def projects (or (System/getenv "CHECKOUTS_PROJECTS") (str home "/projects")))
-;; The checkout Home links to, even when this runs from a Worker's workspace.
 (def main-repo (or (System/getenv "CHECKOUTS_REPO")
                    (some-> (try (fs/real-path (fs/path home ".local/bin/checkouts")) (catch Exception _ nil))
                            fs/parent fs/parent fs/parent str)
@@ -28,17 +16,12 @@
 
 (defn sibling [name] (str projects "/" name))
 
-(defn targets
-  "[[name commit]] for ARGS (NAME or NAME@REV), or every pin of PINS."
-  [pins args]
+(defn targets [pins args]
   (for [a (or (seq args) (map :name pins))
         :let [[name rev] (str/split a #"@" 2)]]
     [name (if rev (checkouts/resolve-rev (sibling name) rev) (checkouts/line-tip (sibling name)))]))
 
-(defn add-to-store!
-  "Put each pin in PINS (subset whose :name is in NAMES) into the store through
-  assets.scm, which checks its hash; their store paths."
-  [repo pins names]
+(defn add-to-store! [repo pins names]
   (let [wanted (set names)
         entries (for [{:keys [name commit sha256]} pins :when (wanted name)] [name commit sha256])
         script (str (fs/create-temp-file {:prefix "checkouts-" :suffix ".scm"}))]
@@ -54,15 +37,11 @@
         (str/split-lines (str/trim out)))
       (finally (fs/delete-if-exists script)))))
 
-(defn bump-lock!
-  "Bump the lock in REPO to TARGETS; the description of the move, or nil."
-  [repo args]
+(defn bump-lock! [repo args]
   (let [pins (checkouts/read-lock repo)
         {:keys [pins moved]} (checkouts/bump pins (targets pins args)
                                              (fn [name commit] (checkouts/tree-hash guix (sibling name) commit)))]
     (when (seq moved)
-      ;; Validate and load into the store before writing checkouts.lock so a failed
-      ;; hash or store load never leaves a broken lock on disk.
       (run! println (add-to-store! repo pins (map first moved)))
       (spit (str repo "/" checkouts/lock-name) (checkouts/render pins))
       (checkouts/describe-moves moved))))

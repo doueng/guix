@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! What the bridge does with each PipeWire buffer, apart from PipeWire:
-//! cut the stream into the daemon's period-sized packets, send silence
-//! packets while paused or muted, reconnect (at most every 250 ms) when the
-//! daemon goes away, and map the desktop volume slider to mvsc.
-//! Mirrors SinkState in GravityLinux beatdropd's src/pw_sink.rs, with a
-//! fixed buffer instead of a growing Vec.
 const std = @import("std");
 const ipc = @import("ipc.zig");
 const assert = std.debug.assert;
 
-/// PipeWire's channelVolumes are cubic (gain = slider^3); mvsc is the slider.
-/// The average over channels, like the C shim; NaN or negative entries count as 0.
+// PipeWire channelVolumes are cubic (gain = slider^3); mvsc is linear slider.
 pub fn mvscFromVolumes(vols: []const f32) ?f32 {
     if (vols.len == 0) return null;
     var sum: f32 = 0;
@@ -24,8 +17,6 @@ pub fn mvscFromVolumes(vols: []const f32) ?f32 {
 
 pub const reconnect_ms: u64 = 250;
 
-/// Transport is a type with `connect() ?Hello`, `send(samples, mvsc, active,
-/// muted) bool` and `close()`, so the tests can stand in for the daemon.
 pub fn Sink(comptime Transport: type) type {
     return struct {
         const Self = @This();
@@ -66,7 +57,6 @@ pub fn Sink(comptime Transport: type) type {
             self.sent_packets += 1;
         }
 
-        /// One PipeWire buffer: interleaved stereo f32, possibly empty.
         pub fn push(self: *Self, now_ms: u64, samples: []const f32, mvsc: f32, active: bool, muted: bool) void {
             assert(samples.len % 2 == 0);
             if (!self.ensureConnected(now_ms)) return;
@@ -136,11 +126,11 @@ test "buffers of any size become period-sized packets, in order" {
     s.transport = &fake;
     var samples: [2 * 11]f32 = undefined;
     for (&samples, 0..) |*x, i| x.* = @floatFromInt(i);
-    s.push(0, samples[0..6], 1, true, false); // 3 frames: nothing yet
+    s.push(0, samples[0..6], 1, true, false);
     try t.expectEqual(@as(u32, 0), fake.packets);
-    s.push(0, samples[6..22], 1, true, false); // 8 more: 11 frames = 2 packets + 3 left
+    s.push(0, samples[6..22], 1, true, false);
     try t.expectEqual(@as(u32, 2), fake.packets);
-    try t.expectEqual(@as(f32, 8), fake.last_first); // packet 2 starts at frame 4
+    try t.expectEqual(@as(f32, 8), fake.last_first);
     try t.expectEqual(@as(usize, 6), s.accum_len);
 }
 
@@ -163,7 +153,7 @@ test "a lost daemon is retried no more than every 250 ms" {
     var fake = Fake{ .fail_after = 1 };
     var s = Sink(*Fake){ .transport = &fake };
     s.push(0, &.{ 1, 1, 1, 1, 1, 1, 1, 1 }, 1, true, false);
-    s.push(1, &.{ 1, 1, 1, 1, 1, 1, 1, 1 }, 1, true, false); // fails: drops
+    s.push(1, &.{ 1, 1, 1, 1, 1, 1, 1, 1 }, 1, true, false);
     try t.expect(!s.connected);
     fake.fail_after = null;
     s.push(100, &.{ 1, 1, 1, 1, 1, 1, 1, 1 }, 1, true, false);

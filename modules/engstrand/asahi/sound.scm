@@ -1,15 +1,10 @@
-;; Sound for Apple Silicon: the Asahi UCM profiles, PipeWire with LV2, the
-;; speaker DSP (asahi-audio, triforce) and the ALSA service.  Copied from the
-;; asahi-guix channel (https://codeberg.org/asahi-guix/channel, b9132769,
-;; packages/linux.scm, packages/audio.scm and services/sound.scm),
-;; GPL-3.0-or-later.
+;; Derived from asahi-guix channel (https://codeberg.org/asahi-guix/channel, b9132769), GPL-3.0-or-later.
 (define-module (engstrand asahi sound)
   #:use-module ((gnu packages linux) #:prefix linux:)
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (engstrand packages assets)
   #:use-module (gnu packages audio)
-  ;; srfi-1 first, so its delete replaces core's and (gnu services)'s re-export of
-  ;; it is no override: interpreted loads warned about one.
+  ;; Import (srfi srfi-1) before (gnu services) to avoid Guile's duplicate-binding warning on delete.
   #:use-module (srfi srfi-1)
   #:use-module (gnu services)
   #:use-module (gnu system pam)

@@ -9,10 +9,6 @@
   #:use-module (ice-9 match)
   #:export (%tailnet-sites feature-familiar-tailnet-index))
 
-;; Every site served over Tailscale, the one list the index page at
-;; https://asahi-guix.tailbf68ad.ts.net/ is built from (T481): name, URL,
-;; one line on what it is, and what serves it.  Add a site's line here when
-;; you add its `tailscale serve'.
 (define %tailnet-sites
   '(("varv" "https://asahi-guix.tailbf68ad.ts.net:8443/"
      "The agents website and phone app: a tab per session, its conversation and a composer."
@@ -59,7 +55,6 @@
     ",")
    "]"))
 
-;; The page with the list inlined, so it draws at once from one request.
 (define %index-html
   (computed-file "tailnet-index.html"
     #~(begin
@@ -74,9 +69,6 @@
               (display (substring template (+ at (string-length "@SITES@"))) port)))))
     #:options '(#:local-build? #t)))
 
-;; Write DIRECTORY/status.json, {"checked": epoch seconds, "codes": {url: HTTP code}},
-;; from one parallel curl; 0 means no answer.  The page counts 2xx to 4xx
-;; as up, so tailscale serve's 502 for a stopped backend reads as down.
 (define %probe
   (program-file "tailnet-index-probe"
     #~(begin
@@ -137,8 +129,7 @@
               #:wait-for-termination? #t))
     (stop #~(make-timer-destructor))
     (actions (list shepherd-trigger-action)))
-   ;; A root one-shot: tailscaled denies `tailscale serve' to a non-operator
-   ;; user (T466).  serve, never funnel, keeps it on the tailnet.
+   ;; tailscaled denies `tailscale serve` to non-operator users.
    (tailscale-one-shot
     'tailnet-index-serve
     "Publish the index of tailnet sites at the laptop's root over HTTPS."

@@ -1,7 +1,3 @@
-//! zig build -Dsqlite=DIR   -> zig-out/bin/obs-sampler (ReleaseSafe, static musl)
-//! zig build test -Dsqlite=DIR
-//! DIR holds SQLite's amalgamation, sqlite3.c and sqlite3.h (Guix's sqlite
-//! source; the package unpacks it, a test does too).
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {

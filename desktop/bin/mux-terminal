@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; The terminal multiplexer's window: Ghostty with the brygga client
-;; (T207, T236). segel, mux-tab and the launcher open it through this one
-;; name. brygga is this script's sibling, run by path: the compositor's PATH
-;; has the Guix Home profile but not ~/.local/bin. MUX_TERMINAL_DRY_RUN=1
-;; prints the argv instead.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p])
 (def here (fs/parent (fs/real-path *file*)))

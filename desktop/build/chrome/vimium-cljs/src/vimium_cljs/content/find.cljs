@@ -132,7 +132,7 @@
     (when-let [r (get (:ranges @state) (:current @state))] (select! r))))
 
 (defn- cmp [^js r anchor]
-  ;; Ranges in another tree (a shadow root) cannot be compared; they count as after.
+  ;; compareBoundaryPoints throws across shadow roots.
   (try (.compareBoundaryPoints r js/Range.START_TO_START anchor) (catch :default _ 1)))
 
 (defn step!

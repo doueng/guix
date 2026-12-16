@@ -1,5 +1,4 @@
-;; After Vimium's background_scripts (MIT). State that must survive the worker
-;; sleeping lives in chrome.storage.session.
+;; After Vimium's background_scripts (MIT).
 (ns vimium-cljs.bg.main
   (:require [clojure.string :as str]
             [vimium-cljs.hints :as hints]
@@ -154,8 +153,6 @@
       (.then (fn [ids] (doseq [f ids] (to-frame tab-id f {:type "hints-exit"}))))))
 
 (defn hints-start! [tab-id from-frame mode]
-  ;; A start that Escape (or a newer start) overtakes while frames are still
-  ;; counting their links is dropped instead of shown.
   (let [n (swap! starts inc)]
     (swap! sessions assoc tab-id {:pending n})
    (-> (frame-ids tab-id)
@@ -184,8 +181,6 @@
 
 (defn hints-key! [tab-id key]
   (when (= key "Escape")
-    ;; Clear every frame even without a session: the worker may have restarted,
-    ;; or a start may still be counting.
     (swap! sessions dissoc tab-id)
     (exit-all-frames! tab-id))
   (when-let [{:keys [typed all mode frames]} (let [s (get @sessions tab-id)] (when (:all s) s))]
@@ -274,9 +269,6 @@
                                                             tabs))]
                                     (activate-tab! t)
                                     (open-url! tab url {:new-tab new-tab :active true}))))))))))))
-
-;; The command arrives even with focus in the address bar, which the page cannot take back, and tabs
-;; without our content script have no page UI: both get the Vomnibar in a popup acting on that tab.
 
 (defn- target-tab
   "The tab a Vomnibar message acts on: the one it names (a popup Vomnibar) or the sender's."
@@ -437,8 +429,7 @@
   (js/chrome.tabs.onUpdated.addListener (fn [id ^js info ^js tab]
                                           (when (= "loading" (.-status info)) (swap! sessions dissoc id))
                                           (when (.-url info) (swap-incognito-new-tab! tab))))
-  ;; Split incognito mode: this worker serves only incognito windows there, and a new window's first tab can
-  ;; exist before the worker starts.
+  ;; Split incognito: first tab can exist before the incognito worker starts.
   (js/chrome.tabs.onCreated.addListener swap-incognito-new-tab!)
   (when (.-inIncognitoContext js/chrome.extension)
     (-> (js/chrome.tabs.query #js {}) (.then #(run! swap-incognito-new-tab! %))))

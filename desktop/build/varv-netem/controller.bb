@@ -1,13 +1,3 @@
-;; A throwaway varv super controller for varv-netem, run inside the harness's
-;; private user and network namespace:
-;;   bb --config ~/projects/varv/bb.edn controller.bb ROOT WEB-PORT
-;; The real controller (varv.super/start!) and website (varv.web/serve!) on
-;; ROOT's own state dir, with a launch that opens no session, runs no wf, jj or
-;; Emacs, and records each Worker's token in ROOT/opened.ednl, so the harness's
-;; fake Workers can act as them. The sessions io ends and kills nothing, so a
-;; Worker that finishes never reaches the host or a process of the person's.
-;; It prints READY once it listens, and serves its state on a second loopback
-;; port (ROOT/inspect-port) for the harness's invariant checks.
 (require '[babashka.fs :as fs]
          '[varv.super :as super]
          '[varv.super.model :as model]
@@ -58,7 +48,6 @@
                          (catch Exception e (binding [*out* *err*] (println "inspect:" (ex-message e)))))))
     (.setDaemon true) (.start))
   (.addShutdownHook (Runtime/getRuntime) (Thread. #(try (super/stop! c) (catch Exception _))))
-  ;; The web server starts on its own thread; READY waits for it.
   (loop [n 0] (when (and (nil? @(:web c)) (< n 200)) (Thread/sleep 25) (recur (inc n))))
   (println "READY" (slurp (str (fs/path dir "port"))) web-port (.pid (ProcessHandle/current)))
   (flush)

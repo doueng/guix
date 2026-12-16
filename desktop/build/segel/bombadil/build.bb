@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; Builds the harness's Wayland clients, probe and vkbd, into
-;; ~/.cache/segel-bombadil/<hash of their sources>/ and prints that directory.
-;; Needs Guix: the compiler, Wayland and xkbcommon come from guix shell, and
-;; the virtual keyboard protocol from wtype's source.
 
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]

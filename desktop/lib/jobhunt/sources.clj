@@ -1,9 +1,4 @@
 (ns jobhunt.sources
-  "Where new roles come from. Public job-board APIs and RSS only: each
-  company's Greenhouse, Lever or Ashby board, Remotive, We Work Remotely, and
-  Hacker News' monthly Who is hiring thread through the Algolia HN API.
-  Each parse-* function turns one response into roles:
-  {:company :role :url :location :remote? :pay :text :posted :source}."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -11,8 +6,6 @@
             [clojure.java.io :as io]
             [clojure.string :as str]))
 
-;; curl, not babashka.http-client: snabb's client aborts on some Ashby
-;; boards (T313).
 (defn fetch [url]
   (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true :in ""}
                                         "curl" "-fsSL" "--compressed" "--max-time" "40"
@@ -28,10 +21,8 @@
       (str/replace #"&(amp|lt|gt|quot|apos|nbsp|#39|#x27|#x2F);" #(get entities (first %) (first %)))
       (str/replace #"&#(\d+);" #(str (char (parse-long (second %)))))))
 
-(defn html->text
-  "Plain text from HTML: block ends become line breaks, tags go, entities
-  are decoded. Greenhouse escapes its HTML once more, so unescape first."
-  [html]
+;; Greenhouse double-escapes HTML, so unescape before and after stripping tags.
+(defn html->text [html]
   (-> (str html)
       unescape
       (str/replace #"(?i)<\s*(br|p|/p|/li|/h\d|/div)(\s[^>]*)?\s*/?>" "\n")
@@ -45,10 +36,7 @@
 
 (def pay-re #"(?:[£$€]\s?\d[\d,.]*\s?[kK]?(?:\s?(?:-|–|to)\s?[£$€]?\s?\d[\d,.]*\s?[kK]?)?)")
 
-(defn find-pay
-  "The first salary in a text that reads as a year's pay, such as £90k–£120k
-  or $150,000; an hourly rate or a stray $130 is not one."
-  [text]
+(defn find-pay [text]
   (some->> (re-seq pay-re (str text))
            (filter #(re-find #"\d{2,3}\s?[kK]\b|\d{2,3},\d{3}|\d{5,}" %))
            first str/trim))
@@ -115,9 +103,7 @@
   (some-> (re-find (re-pattern (str "(?s)<" t "[^>]*>(.*?)</" t ">")) item) second
           (str/replace #"(?s)^<!\[CDATA\[(.*)\]\]>$" "$1") str/trim))
 
-(defn parse-rss
-  "We Work Remotely's RSS: titles read Company: Role."
-  [xml]
+(defn parse-rss [xml]
   (for [[item] (re-seq #"(?s)<item>(.*?)</item>" xml)
         :let [title (unescape (tag item "title"))
               [company role] (let [[c r] (str/split title #":\s*" 2)] (if r [c r] [nil c]))
@@ -135,11 +121,7 @@
 (defn hn-first-line [text]
   (first (str/split (html->text text) #"\n")))
 
-(defn parse-hn-comment
-  "One Who is hiring comment, by the thread's convention
-  Company | Role | Location | REMOTE | Pay | URL, or nil when the first line
-  does not follow it."
-  [{:keys [id text created_at]}]
+(defn parse-hn-comment [{:keys [id text created_at]}]
   (when text
     (let [line (hn-first-line text)
           parts (map str/trim (str/split line #"\s*\|\s*"))]
@@ -157,9 +139,7 @@
            :posted (some-> created_at (subs 0 10))
            :source "HN Who is hiring"})))))
 
-(defn hn-thread-id
-  "The newest Who is hiring thread, from Algolia's search of whoishiring's stories."
-  [search]
+(defn hn-thread-id [search]
   (some #(when (re-find #"(?i)who is hiring" (str (:title %))) (:objectID %)) (:hits search)))
 
 (defn parse-hn [item]
@@ -175,17 +155,11 @@
 (defn parse-board-call [ats company board]
   ((parse-board ats) company (fetch-json ((board-url ats) board))))
 
-(defn load-config
-  "jobhunt/sources.edn on the classpath, or ~/.config/jobhunt/sources.edn
-  when the person keeps their own."
-  []
+(defn load-config []
   (let [own (fs/expand-home "~/.config/jobhunt/sources.edn")]
     (edn/read-string (slurp (if (fs/exists? own) (str own) (io/resource "jobhunt/sources.edn"))))))
 
-(defn collect
-  "Every role from every source in the config. A source that fails is
-  reported in :errors and skipped, so one dead board does not stop the rest."
-  [{:keys [boards remotive wwr hn]}]
+(defn collect [{:keys [boards remotive wwr hn]}]
   (let [jobs (concat
               (for [{:keys [company ats board]} boards]
                 [company #(parse-board-call ats company board)])

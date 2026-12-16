@@ -1,8 +1,4 @@
 (ns rexmux.schema
-  "The part of JSON Schema that Rex's help document uses for method inputs:
-  type (one or several), enum, required, properties, additionalProperties,
-  minimum, maximum and items. Enough to refuse a bad call before it reaches
-  Rex and to turn missing required arguments into prompts."
   (:require [clojure.string :as str]))
 
 (defn- types [schema]
@@ -16,7 +12,6 @@
   (or (nil? ts) (contains? ts (type-of v)) (and (contains? ts "number") (integer? v))))
 
 (defn errors
-  "A vector of {:path [..] :error text} for V against SCHEMA; empty when valid."
   ([schema v] (errors schema v []))
   ([schema v path]
    (let [ts (types schema)]
@@ -49,10 +44,7 @@
 
        :else []))))
 
-(defn arg-specs
-  "Argument specs of an object SCHEMA, in its property order:
-  [{:name kw :type .. :enum .. :required bool :doc ..}]."
-  [schema]
+(defn arg-specs [schema]
   (let [req (set (map keyword (:required schema)))]
     (vec (for [[k s] (:properties schema)]
            (cond-> {:name k :required (contains? req k)}
@@ -60,9 +52,7 @@
              (:enum s) (assoc :enum (vec (:enum s)))
              (:description s) (assoc :doc (:description s)))))))
 
-(defn coerce
-  "Read TEXT, as typed in the minibuffer, as a value of the arg SPEC's type."
-  [spec text]
+(defn coerce [spec text]
   (let [ts (types spec) t (str/trim (str text))]
     (cond (and (contains? ts "integer") (re-matches #"-?\d+" t)) (parse-long t)
           (and (contains? ts "number") (re-matches #"-?\d+(\.\d+)?" t)) (parse-double t)

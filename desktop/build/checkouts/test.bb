@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; checkouts.lock (T463): which commit a sibling's line pins, the lock's
-;; format, landing a bump as a Worker lands, and the loader in
-;; modules/engstrand/packages/assets.scm agreeing with the bump's hash, on
-;; made-up jj repos. Needs jj, git and guix; touches no real checkout.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." ".."))))
 (classpath/add-classpath (str repo "/desktop/lib"))
@@ -31,19 +27,16 @@
     (jj! segel "commit" "-m" "old")
     (jj! segel "bookmark" "set" "main" "-r" "@-")
     (let [old (rev segel "@-")
-          ;; Unfinished work in the person's working copy:
           _ (mk segel "layout.clj" "half-done JIT")
           wip-tip (checkouts/line-tip segel)
           _ (jj! segel "describe" "-m" "described but still in progress")
           described-tip (checkouts/line-tip segel)
-          ;; T415: a Worker lands on main from a workspace of its own.
           _ (jj! segel "workspace" "add" "--name" "worker" "-r" "main" ws)
           _ (mk ws "layout.clj" "vsplit below")
           _ (jj! ws "commit" "-m" "below")
           _ (jj! ws "bookmark" "set" "main" "-r" "@-")
           landed (rev ws "@-")
           lag-tip (checkouts/line-tip segel)
-          ;; The person commits on the old main too: two heads.
           _ (jj! segel "commit" "-m" "mine")]
       [["the working-copy change is never pinned, described or not" (= old wip-tip described-tip)]
        ["a checkout lagging main after a Worker landed pins main (T415)" (= landed lag-tip)]
@@ -67,10 +60,7 @@
       (and (= [["tern" (apply str (repeat 40 "a")) "c"]] (:moved moved)) (= ["tern"] @hashed)
            (= "[checkouts] pin tern aaaaaaaa->c" (str/replace (checkouts/describe-moves [["tern" (apply str (repeat 40 "a")) "cccccccc"]]) "cccccccc" "c")))]]))
 
-(defn land-results
-  "Landing a bump on a repo whose trunk is the bookmark TRUNK: guix's is master
-(T474: a bump that only knew main never moved it and was left beside it)."
-  [trunk]
+(defn land-results [trunk]
   (let [g (new-repo d (str "guix-" trunk))
         _ (mk g "checkouts.lock" "old")
         _ (jj! g "commit" "-m" "base")
@@ -78,12 +68,9 @@
         c1 (checkouts/land! g (fn [ws] (spit (str ws "/checkouts.lock") "one") "[checkouts] pin one"))
         moved? (and (= c1 (rev g "@-")) (= c1 (rev g trunk)))
         on-disk (slurp (str g "/checkouts.lock"))
-        ;; The person is mid-edit: their change stays put, the trunk still moves.
         _ (mk g "notes.txt" "editing")
         c2 (checkouts/land! g (fn [ws] (spit (str ws "/checkouts.lock") "two") "[checkouts] pin two"))
         after-c2 [(rev g trunk) (rev g "@-")]
-        ;; The trunk moves past the person's @- (another Worker landed): the next
-        ;; bump goes on the trunk, not beside it on the stale @-.
         _ (let [ws (str d "/other-" trunk)]
             (jj! g "workspace" "add" "--name" "other" "-r" trunk ws)
             (mk ws "other.txt" "x")

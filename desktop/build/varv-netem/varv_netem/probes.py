@@ -1,7 +1,3 @@
-"""Deterministic probes of one throwaway controller, for what a random
-search reaches slowly: what clients see across a restart, what stalled
-connections hold, and what a frozen controller does to its callers. Each
-returns a dict of measurements."""
 import os
 import signal
 import socket
@@ -10,7 +6,6 @@ import time
 
 from varv_netem.actions import World
 from varv_netem.world import CallError, call
-
 
 def _hammer(port_of, token, stop, out, command='threads', args=None, mutate=False):
     n = 0
@@ -26,11 +21,7 @@ def _hammer(port_of, token, stop, out, command='threads', args=None, mutate=Fals
             out.append(e.kind)
         time.sleep(0.005)
 
-
 def restart_window(graceful=True, clients=8, mutate=False):
-    """CLIENTS call the controller in a loop, as Workers and the Router do,
-    straight at the port file's port (call! reads it per call), while it is
-    stopped (SIGTERM, as on a code change, or SIGKILL) and started again."""
     w = World()
     try:
         port_file = os.path.join(w.ctl.dir, 'port')
@@ -65,16 +56,12 @@ def restart_window(graceful=True, clients=8, mutate=False):
         if mutate:
             st = w.ctl.inspect()
             res['threads_committed'] = len(st[':threads'])
-            res['ok_replies'] = kinds.get('ok', 0) + 1   # + the prelude-free world's none
+            res['ok_replies'] = kinds.get('ok', 0) + 1
         return res
     finally:
         w.close()
 
-
 def stalled_connections(n=200, hold_s=3.0):
-    """N clients connect and send half a request, then hold: what the
-    controller's thread per connection keeps, and whether a well-behaved
-    caller still gets through."""
     w = World()
     try:
         before = w._resources()
@@ -95,7 +82,6 @@ def stalled_connections(n=200, hold_s=3.0):
         except CallError as e:
             ok_s = e.kind
         time.sleep(hold_s)
-        # A trickle: one byte every 8 s keeps a connection past the 10 s read timeout.
         trickle = socket.create_connection(('127.0.0.1', w.ctl.ctl_port), timeout=2)
         for _ in range(3):
             trickle.sendall(b' ')
@@ -111,11 +97,7 @@ def stalled_connections(n=200, hold_s=3.0):
     finally:
         w.close()
 
-
 def frozen_controller(freeze_s=8.0):
-    """SIGSTOP the controller (a swap storm or a stuck GC does the same) and
-    see what a caller with call!'s settings, no connect or read timeout,
-    gets: here bounded at 30 s."""
     w = World()
     try:
         os.kill(w.ctl.proc.pid, signal.SIGSTOP)
@@ -136,11 +118,7 @@ def frozen_controller(freeze_s=8.0):
     finally:
         w.close()
 
-
 def frozen_view(commands=12, backlog=1, call_timeout=60):
-    """An Inbox view (the Emacs varv-super daemon, Tern) that registered its
-    port and is now busy: it listens but does not accept. Every commit tells
-    it to reload by connecting to that port, inside the command."""
     w = World()
     try:
         view = socket.socket()
@@ -173,7 +151,6 @@ def frozen_view(commands=12, backlog=1, call_timeout=60):
                 'read_after_s': read_s, 'listener_still_registered': bool(left)}
     finally:
         w.close()
-
 
 if __name__ == '__main__':
     import json

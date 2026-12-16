@@ -1,17 +1,4 @@
 (ns rex-chrome-e2e
-  "A Chrome pane end to end on a throwaway Rex server (rexmux.testserver, its
-  own HOME and socket) with this checkout's desktop/configs/rex/init.lua, and
-  a fake ext-reload hub standing in for Chrome's helper (no browser, no window
-  manager). The pane runs the real desktop/bin/rex-chrome. Then:
-  - it opens a window with its URL, titles the pane with the page, claims the
-    window for its block and is trusted for resume;
-  - a new tab and page reach its state file and title;
-  - after a power cut it is back and adopts the same window, opening none;
-  - after Chrome restarts it adopts the window Chrome restored with its tabs;
-  - closing the window ends the pane and forgets its state; closing the pane
-    closes its window.
-
-    bb e2e    (from desktop/build/rex-chrome)"
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -32,8 +19,6 @@
   (loop [t 0]
     (or (try (f) (catch Exception _ nil))
         (when (< t ms) (Thread/sleep 250) (recur (+ t 250))))))
-
-;; ---- the fake helper: Chrome's windows, and every op it was asked ----
 
 (def chrome (atom {:windows [] :next 100 :ops []}))
 
@@ -58,8 +43,6 @@
                    {:ip "127.0.0.1" :port 0 :legacy-return-value? false}))
 
 (defn- opens [] (count (filter #(= "window-open" (first %)) (:ops @chrome))))
-
-;; ---- the Rex side ----
 
 (defn- home! [root port]
   (spit (str root "/.bash_profile")
@@ -102,7 +85,6 @@
         (check! "Rex trusts its resume command"
                 (wait-for 10000 #(let [c (trusted @s b)] (and (= ["rex-chrome" "--resume"] (take 2 c)) (str/starts-with? (nth c 2) (str root "/.local/state/rex-chrome/")))))
                 (pr-str (call @s b "program_resume_records")))
-        ;; The person opens a tab and goes to it.
         (swap! chrome update :windows (fn [ws] (mapv #(if (= (:id w) (:id %)) (assoc % :tabs [(tab "https://example.test/a") (tab "https://example.test/b" true)]) %) ws)))
         (check! "a new tab reaches the state file" (wait-for 8000 #(= ["https://example.test/a" "https://example.test/b"] (:urls (state root)))) (pr-str (state root)))
         (check! "and the title" (wait-for 8000 #(= "Page b" (title @s b))))
@@ -112,16 +94,13 @@
                 (wait-for 20000 #(and (= (:id w) (:window (claim root b))) (= "Page b" (title @s b))))
                 (pr-str [(:ops @chrome) (try (claim root b) (catch Exception e (ex-message e)))]))
         (check! "no second window opened" (= 1 (opens)) (pr-str (:ops @chrome)))
-        ;; Chrome restarts: its windows are new ones, restored with their tabs.
         (swap! chrome (fn [c] (assoc c :windows (mapv #(assoc % :id 7) (:windows c)))))
         (check! "after Chrome restarts it adopts the restored window" (wait-for 10000 #(= 7 (:window (claim root b)))) (pr-str (claim root b)))
         (check! "still without opening one" (= 1 (opens)))
-        ;; The person closes the window.
         (check! "the block list names the pane" ((blocks @s) b) (pr-str (blocks @s)))
         (swap! chrome assoc :windows [])
         (check! "closing the window ends the pane" (wait-for 10000 #(not ((blocks @s) b))) (pr-str [(screen @s b) (call @s b "process")]))
         (check! "and forgets its state" (empty? (states root)) (pr-str (states root)))
-        ;; A second pane, which the person closes.
         (let [b2 (pane! @s "web2" "rex-chrome https://example.test/c")
               w2 (wait-for 15000 #(first (:windows @chrome)))]
           (wait-for 5000 #(claim root b2))

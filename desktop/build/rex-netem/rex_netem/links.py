@@ -1,11 +1,3 @@
-"""netem's shaper with backpressure.
-
-netem.shaper.Shaper reads its source as fast as it can and queues what
-the profile holds back, so behind it a slow link or a client that stops
-reading never pushes back on the server: the shaper takes the backlog. A Rex
-data stream is mostly server to client, so here each direction stops reading
-once CAP bytes wait in it, as a TCP window would fill. The kernel backend
-needs nothing of this: its relay writes with blocking sends."""
 import dataclasses
 import select
 import subprocess
@@ -14,7 +6,6 @@ import time
 from netem.shaper import CLEAN, KernelNetem, Shaper
 
 CAP = 256 * 1024
-
 
 class BoundedShaper(Shaper):
     def _queued(self, p):
@@ -58,21 +49,15 @@ class BoundedShaper(Shaper):
                 if self.lsock in r:
                     self._accept()
 
-
 class KernelLink(KernelNetem):
-    """netem's kernel netem link, healed by replacing the qdisc: tc
-    qdisc change keeps the packets netem already holds on their old schedule,
-    so a 64 kbit backlog would take minutes to drain after healing. Deleting
-    the qdisc drops them, and TCP resends them at once over the clean link."""
-
     def set_profile(self, p):
-        # tc refuses reorder with no base delay, so jitter alone becomes
-        # the delay.
+        # tc refuses reorder with no base delay.
         if p is not None and p.reorder_pct and not p.delay_ms:
             p = dataclasses.replace(p, delay_ms=max(1, p.jitter_ms))
         super().set_profile(p)
 
     def heal(self):
+        # tc qdisc change keeps already-queued packets on the old schedule; deleting drops them so TCP resends immediately.
         for pre, dev in (([], 'vn0'), (self.ns, 'vn1')):
             subprocess.run(pre + ['tc', 'qdisc', 'del', 'dev', dev, 'root'], capture_output=True)
         self.profile = None

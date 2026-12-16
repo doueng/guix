@@ -1,26 +1,4 @@
 (ns brygga.place
-  "Where the windows hub's pane windows go (brygga.windows): the compositor
-  does the layout, this only tells it the Rex session's shape.
-
-  - Tabs are one tab bar: the first pane of each Rex tab is in it, on the
-    session's workspace, in tab order, and its shown window is Rex's active
-    tab.
-  - The other panes of the active tab tile beside it; those of the other
-    tabs are hidden.
-  - Focus follows Rex's focused pane, and the compositor's focus goes back
-    to Rex (events!), so either side can move it.
-
-  - Where they live is remembered (W377): the session's workspace is kept in
-    $XDG_STATE_HOME/brygga/placement.edn, and windows the hub opens
-    later (a restart, a reboot, a pane made again) map there without focus
-    (open-rule!), so Rex comes back where it was and never takes the focus
-    from the window the person is in. The hub moves focus only while one of
-    its windows has it, or once when asked to (BRYGGA_FOCUS=1).
-
-  placement is the plan, pure; arrange sends it to the window manager:
-  {:kind :segel} reconciles the session in one declarative call (arrange-segel),
-  {:kind :sway} (the hidden test display and fallback session) handles
-  workspace moves and focus, and {:kind :fake} (tests) records actions in :log."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -28,22 +6,14 @@
             [clojure.string :as str]
             [brygga.model :refer [pair-label]]))
 
-(defn detect
-  "The window manager this process runs under, or nil. BRYGGA_WM=none
-  turns placement off."
-  []
+(defn detect []
   (let [want (System/getenv "BRYGGA_WM")]
     (cond (= "none" want) nil
           (or (= "segel" want) (and (nil? want) (not-empty (System/getenv "SEGEL_SOCKET")))) {:kind :segel}
           (or (= "sway" want) (and (nil? want) (not-empty (System/getenv "SWAYSOCK")))) {:kind :sway}
           :else nil)))
 
-;; ---- the plan ----
-
-(defn- below-of
-  "A Tern pair's bottom pane in tab T (T415): stacked under its owner (T's
-  first pane), at the rows it asks for; nil when none."
-  [view wins t]
+(defn- below-of [view wins t]
   (let [owner (some-> t :tiles first :block)]
     (first (for [{:keys [block]} (rest (:tiles t))
                  :let [{:keys [rows owner-b]} (let [p (pair-label (get-in view [:labels block]))]
@@ -51,17 +21,8 @@
                  :when (and rows (wins block) (= owner-b owner))]
              {:window (wins block) :rows rows}))))
 
-(defn placement
-  "Where each window goes for VIEW (brygga.model/view-of) with WINS, block to
-  window, and FOCUS, the focused block: {:group [win ..] in tab order, :tiled
-  #{win} beside it, :hidden #{win}, :active win (the group's shown member),
-  :focus win, :tab-layouts {primary-win {:tiled [win ..] :below ...}}}. A pane
-  without a window is left out."
-  [view wins focus]
+(defn placement [view wins focus]
   (let [tabs (:windows view)
-        ;; Rex's active tab may have no window yet (a new tab) or no more
-        ;; (a closing one): :active is then nil, and segel keeps what shows,
-        ;; or its heir (T440).
         active (or (some #(when (= (:id %) (:active view)) %) tabs) (first tabs))
         firsts (keep #(some-> % :tiles first :block) tabs)
         rest-of (fn [t] (keep #(wins (:block %)) (rest (:tiles t))))
@@ -80,8 +41,6 @@
              :focus (or (wins focus) (some-> active :tiles first :block wins))
              :tab-layouts tab-layouts}
       below (assoc :below below))))
-
-;; ---- segel, via its Unix domain control socket ($SEGEL_SOCKET) ----
 
 (defn- segel-socket []
   (or (not-empty (System/getenv "SEGEL_SOCKET")) "/tmp/segel.sock"))
@@ -104,10 +63,7 @@
     (reset! segel-conn c)
     c))
 
-(defn- segel-ctl
-  "Send one EDN/Clojure expression to segel's IPC socket over a persistent
-  connection (reconnecting transparently on EOF/error) and return its trimmed reply."
-  [expr]
+(defn- segel-ctl [expr]
   (locking segel-lock
     (let [sock (segel-socket)
           payload (.getBytes (str expr "\n") "UTF-8")
@@ -142,17 +98,13 @@
                             :workspace (get-in c [:workspace :id])
                             :ws-name (get-in c [:workspace :name])}])))
 
-;; ---- sway, for the hidden test display ----
-
 (defn- sway-tree []
   (json/parse-string (:out (p/sh "swaymsg" "-t" "get_tree")) true))
 
 (defn- sway-windows []
   (filter :app_id (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) (sway-tree))))
 
-(defn- sway-workspaces
-  "Each sway window's workspace: {con-id-string workspace-name}."
-  []
+(defn- sway-workspaces []
   (into {} (for [ws (tree-seq map? :nodes (sway-tree)) :when (= "workspace" (:type ws))
                  n (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) ws) :when (:app_id n)]
              [(str (:id n)) (:name ws)])))
@@ -161,12 +113,7 @@
   (let [{:keys [out]} (p/sh "swaymsg" cmd)]
     (not (str/includes? (str out) "\"success\": false"))))
 
-;; ---- the interface brygga.windows uses ----
-
-(defn- find-segel-window
-  "Event-driven window discovery for segel: matches xdg-toplevel-tag or title,
-  waking immediately on :window-map events instead of sleeping 200 ms per poll."
-  [class title]
+(defn- find-segel-window [class title]
   (let [lookup (fn []
                  (or (get @segel-tag-map title)
                      (some (fn [[a c]]
@@ -186,9 +133,7 @@
       (finally
         (swap! segel-tag-waiters update title disj p)))))
 
-(defn find-window
-  "The window of CLASS titled TITLE, waiting up to 5 s for it to map."
-  [wm class title]
+(defn find-window [wm class title]
   (if (= :segel (:kind wm))
     (find-segel-window class title)
     (loop [i 0]
@@ -201,9 +146,7 @@
 
 (defn- special? [ws] (str/starts-with? (str ws) "special"))
 
-(defn workspaces
-  "The workspace name of each window: {window name}; {} when unknown."
-  [wm]
+(defn workspaces [wm]
   (try (case (:kind wm)
          :segel (into {} (for [[a c] (segel-clients)] [a (:ws-name c)]))
          :sway (sway-workspaces)
@@ -212,9 +155,6 @@
        (catch Exception _ {})))
 
 (defn home-workspace
-  "The workspace of the session's windows: the one most of WINS are on,
-  leaving out special ones, as a name such as \"2\"; on a tie, that of the
-  earliest. WSM is workspaces' map, read when not given."
   ([wm wins] (home-workspace wm wins nil))
   ([wm wins wsm]
    (let [wsm (or wsm (workspaces wm))
@@ -223,9 +163,7 @@
      (or (when (seq names) (reduce (fn [best n] (if (> (counts n) (counts best)) n best)) names))
          (when (= :fake (:kind wm)) (some-> (:home wm) str))))))
 
-(defn focused-window
-  "The window that has the focus: an address, a sway con id, or :fake's :focused."
-  [wm]
+(defn focused-window [wm]
   (try (case (:kind wm)
          :segel (:address (json/parse-string (segel-ctl "[:hyprctl \"activewindow\"]") true))
          :sway (some #(when (:focused %) (str (:id %))) (sway-windows))
@@ -233,21 +171,14 @@
          nil)
        (catch Exception _ nil)))
 
-(defn shown-workspace
-  "The name of the workspace the compositor shows, or nil."
-  [wm]
+(defn shown-workspace [wm]
   (try (case (:kind wm)
          :segel (:name (json/parse-string (segel-ctl "[:hyprctl \"activeworkspace\"]") true))
          :fake (:shown wm)
          nil)
        (catch Exception _ nil)))
 
-(defn focused-ours?
-  "Whether one of WINS has the focus, or no window has it and one of WINS
-  is on the workspace shown (as after the focused window closed in a
-  project switch): focusing it then pulls the person nowhere. A fake window
-  manager with no :focused counts as focused, as tests of the plan assume."
-  [wm wins]
+(defn focused-ours? [wm wins]
   (if (and (= :fake (:kind wm)) (not (contains? wm :focused)))
     true
     (let [f (focused-window wm)]
@@ -267,11 +198,7 @@
              {:x (+ (- (:x r) ox) (:x wr 0)) :y (+ (- (:y r) oy) (:y wr 0))
               :w (:width wr (:width r)) :h (:height wr (:height r)) :scale (get scales (:name out) 1)}))))
 
-(defn window-rect
-  "Where window W shows: {:x :y :w :h :scale}, logical pixels relative to its
-  monitor, and that monitor's scale; nil when unknown. Tiny fingers place
-  their labels by it (brygga.hints/rects)."
-  [wm w]
+(defn window-rect [wm w]
   (try (case (:kind wm)
          :segel (let [c (some #(when (= w (:address %)) %) (json/parse-string (segel-ctl "[:hyprctl \"clients\"]") true))
                       m (first (json/parse-string (segel-ctl "[:hyprctl \"monitors\"]") true))]
@@ -283,19 +210,13 @@
          nil)
        (catch Exception _ nil)))
 
-;; ---- where the session lives, across restarts ----
-
 (defn memory-file []
   (str (fs/path (or (System/getenv "XDG_STATE_HOME") (str (fs/home) "/.local/state")) "brygga" "placement.edn")))
 
-(defn remembered
-  "What remember! kept for the hub LABEL: {:workspace name}, or nil."
-  [label]
+(defn remembered [label]
   (get (try (edn/read-string (slurp (memory-file))) (catch Exception _ nil)) label))
 
-(defn remember!
-  "Keep PLACE ({:workspace name}) for the hub LABEL, for the next start."
-  [label place]
+(defn remember! [label place]
   (let [f (memory-file)
         all (or (try (edn/read-string (slurp f)) (catch Exception _ nil)) {})]
     (when (not= place (get all label))
@@ -304,12 +225,7 @@
         (spit tmp (pr-str (assoc all label place)))
         (fs/move tmp f {:replace-existing true :atomic-move true})))))
 
-(defn open-rule!
-  "Before the hub opens a window of CLASS: make it map on workspace HOME
-  without taking the focus. segel: one named window rule, replaced each time
-  (a window's title is set after it maps, so the rule matches the class).
-  sway: an assign and a no_focus, which sway keeps until it exits."
-  [wm class home]
+(defn open-rule! [wm class home]
   (when home
     (let [re (str "^" (str/replace class "." "\\.") "$")
           sway-re (str "^" class "$")]
@@ -319,9 +235,6 @@
                        (pr-str (list 'do
                                      (list 'segel.main/set-rule!
                                            {:name "brygga-home" :class re :workspace ws :no-focus true})
-                                     ;; A window tagged or still titled by its relay is one the hub has
-                                     ;; not placed: it waits hidden for reconcile-rex!, not
-                                     ;; tiled beside the tabs for a frame (T440).
                                      (list 'segel.main/set-rule!
                                            {:name "brygga-await" :class re :title "^brygga-slot " :await-place true})
                                      (list 'segel.main/set-rule!
@@ -332,19 +245,12 @@
         :fake (swap! (:log wm) conj [:open-rule home])
         nil))))
 
-(def cell-px
-  "A terminal row in segel's logical px, and a pane window's padding, top
-  and bottom together: a pair's bottom pane of ROWS rows is rows x cell +
-  pad high. Ghostty's 9.375 pt JetBrains Mono at scale 1.6; BRYGGA_CELL_PX
-  and BRYGGA_PANE_PAD_PX change them."
-  (or (some-> (System/getenv "BRYGGA_CELL_PX") parse-double) 16.0))
+(def cell-px (or (some-> (System/getenv "BRYGGA_CELL_PX") parse-double) 16.0))
 (def pane-pad-px (or (some-> (System/getenv "BRYGGA_PANE_PAD_PX") parse-double) 6.0))
 
 (defn below-px [rows] (long (Math/ceil (+ pane-pad-px (* cell-px rows)))))
 
-(defn- arrange-segel-legacy
-  "Fallback for older segel builds without reconcile-rex-auto!."
-  [wm full prev wins ours remembered raise? base-spec]
+(defn- arrange-segel-legacy [wm full prev wins ours remembered raise? base-spec]
   (let [ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
         known (into (set (:group prev)) (concat (:tiled prev) (:hidden prev)))
         shown (vec (concat (:group full) (:tiled full)))
@@ -371,11 +277,7 @@
       (with-meta full {:home (str ws) :retry false})
       (with-meta (or prev {}) {:home (str ws) :retry true}))))
 
-(defn- arrange-segel
-  "Declaratively reconcile Rex tabs and tiled panes in segel via a single
-  atomic IPC round-trip (reconcile-rex-auto!, resolving workspace & focus
-  ownership inside segel with zero TOCTOU queries)."
-  [wm full prev wins ours remembered raise?]
+(defn- arrange-segel [wm full prev wins ours remembered raise?]
   (let [known (into (set (:group prev)) (concat (:tiled prev) (:hidden prev)))
         base-spec {:tabs (vec (keep segel-id (:group full)))
                    :active (some-> (:active full) segel-id)
@@ -393,9 +295,6 @@
                                                       (when-let [bid (segel-id window)]
                                                         {:window bid :px (below-px rows)}))]]
                                         [pid (cond-> {:tiled tids} b (assoc :below b))]))
-                   ;; What each tab's pill reads, numbered in this order, so
-                   ;; segel changes the tabs, the active one and the numbers in
-                   ;; one commit (T440).
                    :labels (into {} (for [[w l] (:labels full) :let [id (segel-id w)] :when id] [id l]))
                    :raise? (boolean raise?)}
         auto-spec (assoc base-spec
@@ -429,10 +328,7 @@
       (:ok res) (with-meta full {:home (:home res) :retry false})
       :else (with-meta (or prev {}) {:home (str (or remembered "1")) :retry true}))))
 
-(defn- arrange-simple
-  "Move newly shown windows to the session's workspace and update focus under
-  sway (test-display / fallback) or :fake (tests)."
-  [wm full prev wins ours remembered raise?]
+(defn- arrange-simple [wm full prev wins ours remembered raise?]
   (let [ours? (or raise? (focused-ours? wm (concat (vals wins) ours)))
         known (into (set (:group prev)) (concat (:tiled prev) (:hidden prev)))
         shown (vec (concat (:group full) (:tiled full)))
@@ -458,22 +354,10 @@
     (with-meta full {:home (or (home-workspace wm shown) home) :retry false})))
 
 (defn arrange
-  "Place the windows for VIEW, WINS (block to window) and FOCUS, given the
-  last placement PREV; returns the new placement, whose metadata's :home is
-  the workspace the shown windows are on. OPTS: :remembered, the workspace
-  of the last run, for when no window placed before is shown; :raise?, focus
-  the session even when another window has the focus (once, when asked);
-  :ours, more windows that count as the session's for the focus (the old
-  windows of a brygga-panes handover).
-
-  A window that is new to the plan goes to the session's workspace, moved
-  without following, wherever the compositor mapped it. Focus moves only while one
-  of the session's windows has it, so a restart never pulls the person away."
   ([wm view wins focus prev] (arrange wm view wins focus prev nil))
   ([wm view wins focus prev {:keys [remembered raise? ours labels hide]}]
    (let [full (cond-> (placement view wins focus)
                 (seq labels) (assoc :labels labels)
-                ;; Windows about to close: hidden till they go (T440).
                 (seq hide) (assoc :closing (vec hide)))]
      (cond
        (and (= full prev) (not raise?)) prev
@@ -481,16 +365,12 @@
        :else (arrange-simple wm full prev wins ours remembered raise?)))))
 
 (defn events!
-  "Call (on-focus window) from a thread whenever the compositor focuses a
-  window, so a click or its own focus keys move Rex's focus too, and
-  (on-move window) when a window moves to another workspace, so the hub
-  remembers where the person put Rex (sway too: the hidden test display)."
   ([wm on-focus] (events! wm on-focus (fn [_])))
   ([wm on-focus on-move]
    (when (= :sway (:kind wm))
      (future
        (try
-         ;; sway's IPC itself: swaymsg -m holds its events in a pipe's buffer.
+         ;; Direct sway IPC socket: swaymsg -m buffers events in its stdout pipe.
          (let [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (System/getenv "SWAYSOCK")))
                out (java.nio.channels.Channels/newOutputStream ch)
                in (java.io.DataInputStream. (java.nio.channels.Channels/newInputStream ch))

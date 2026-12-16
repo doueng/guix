@@ -5,55 +5,24 @@ description: Choose, place, verify, and discover keybindings across roder, segel
 
 # Keybindings
 
-Read `desktop/configs/keybindings/README.md` for ownership and the current families.
-Read `references/decisions.md` before reusing a disputed shortcut.
+Read `desktop/configs/keybindings/README.md` (ownership/families) and `references/decisions.md` before reusing disputed chords.
 
-## Inventory first
+## Workflow
+1. Inventory: `snabb <skill-dir>/scripts/inventory.bb <repo-root>` (partial — also check owning files, `keyguide --list`, and upstream defaults like `ghostty +list-keybinds`).
+2. Cross-app actions belong in `desktop/configs/keybindings/leader.edn` with shared keys (1 key for frequent actions; record `:doom-match` when matching Doom). Desktop window/workspace binds live in `desktop/configs/segel/init.clj` + `bindings.edn`; regenerate reference with `snabb desktop/build/keybindings/generate.bb` (never hand-edit `reference.html`). Keep native browser/shell/mux actions in their native configs.
+3. Trace ≥3 candidates through `desktop/configs/keybindings/remap.edn` (`echo 'd:lmet t:10 d:c t:10 u:c t:10 u:lmet' | roder sim -c desktop/configs/keybindings/remap.edn`), then check segel (`segel ctl '(mapv (juxt :chord :label) (:bindings @segel.main/keyreg))'`) and verify with `roder key`. Every changed roder chord needs a case in `desktop/build/roder/chords.bb`.
+4. Run `make test ONLY=keybindings` + affected app checks, then reload (`roder reload`) and verify live (record blocked checks).
 
-Run `snabb <skill-dir>/scripts/inventory.bb <repo-root>`. Rows whose layer starts with `leader` come from `leader.edn`, one per context, with the leader entry key and the file that applies the binding.
-The parser is a partial inventory, not proof that a chord is free.
-Inspect the owning file and upstream defaults as well.
-Use `keyguide --list` for the curated discovery menu.
-
-## Choose the owner
-
-1. Name the action's scope and frequency. If the action exists in more than one of IntelliJ, Chrome, Rex, and the desktop, it belongs in `desktop/configs/keybindings/leader.edn`. Give it the same leader keys in every context that has it. The most frequent actions take one key after the leader, as Doom's `,` `` ` `` and `.` do. Rarer ones go under the group for their object. Record `:doom-match` when Doom binds the same sequence.
-2. Check at least three candidate chords in the relevant family.
-3. Trace candidates through `desktop/configs/keybindings/remap.edn` (roder), including the app its `:apps` picks for the focused window, before checking segel and the application. `roder sim` replays a chord: `echo 'd:lmet t:10 d:c t:10 u:c t:10 u:lmet' | roder sim -c desktop/configs/keybindings/remap.edn`.
-4. Inspect segel's bindings (`segel ctl '(mapv (juxt :chord :label) (:bindings @segel.main/keyreg))'`) and exercise the chord through `roder key` (Linux key codes) before declaring it reachable.
-5. Bind desktop window and workspace actions in `desktop/configs/segel/init.clj`, list them for Cmd+/ in `bindings.edn`, and regenerate with `snabb desktop/build/keybindings/generate.bb`.
-6. Keep browser, shell, and multiplexer actions in their native configuration.
-7. Run `make test ONLY=keybindings` and the affected application's checks.
-8. Reload and verify the real application. Record blocked checks rather than calling them passes.
-
-Consistency 35. Ergonomics 25, weighted toward frequent actions. Conflict avoidance 20. Memorability 15. Portability 5.
-Hard constraints override the score.
+Weights: Consistency 35, Ergonomics 25, Conflict avoidance 20, Memorability 15, Portability 5. Hard constraints override score.
 
 ## Hard constraints
-
-- Ctrl+Alt is desktop control. Add Shift for the corresponding move action.
-- Plain Alt belongs to applications. The exceptions are Alt+Space, the local prefix, Alt+W, which closes a window (a Rex tab and its programs in a Rex pane window), Alt+E, which toggles Chrome's tab list and reaches every other window unchanged (a segel app route), and Alt and Alt+Shift digits, which focus and move to workspaces by request.
-- Cmd is partly rewritten by roder's `remap.edn`. Cmd+S becomes Ctrl+S and Cmd+L becomes Right. Do not assume physical Cmd means Super. In Ghostty and the Rex window the `terminal` layer sends nothing for Cmd+Z, Cmd+Shift+Z, Cmd+W and Cmd+T, because their Ctrl chords suspend or edit there. roder rereads `remap.edn` on `roder reload`.
-- The Rex window runs in the Ghostty class `dev.engstrand.Rex`, started by `desktop/bin/mux-terminal`. Target it by that class, never by `com.mitchellh.ghostty`, which every other Ghostty window shares.
-- Check upstream defaults on the real surface. `ghostty +list-keybinds` lists what Ghostty consumes before a program sees it.
-- Caps held is Ctrl. Caps tapped is Escape. Keep that escape path available.
-- Never make a bare Space the leader where Space can type text. The Rex window and Chrome use Alt+Space, and the desktop uses Cmd+Space. Space after a leader opens the palette, so no leader group may use Space.
-- Bare Ctrl+h/j/k/l is window focus in every layer. Rex forwards a key to the foreground program when `leader.edn`'s `:terminal :keeps` gives that program the key, and moves focus otherwise. Do not give Ctrl+h/j/k/l another meaning in a shell or TUI without adding a `:keeps` rule for it.
-- Window focus falls through from Rex to segel through `keyleader nav`. Keep Alt+Space w h/j/k/l on that path.
-- Write window actions as data, such as `["focus" {:direction "left"}]`, and run them with `desktop/lib/segel_ipc.clj`.
-- Do not hand-edit `keybindings/reference.html`. Edit `leader.edn` or `bindings.edn` and run the generator.
-- Application layers change Cmd chords only, and only by window class. Programs inside a terminal share its class, so no layer can target them. Every changed chord needs a case in `desktop/build/roder/chords.bb`.
-- Ctrl belongs to applications. Rex has no Ctrl+b prefix: put a Rex action in `leader.edn` with `:rex`, and it runs under Alt+Space.
-- One chord has one action in each context. Name any replaced binding and its reason.
-- Keep paired operations consistent. Rare commands use mnemonic prefix sequences rather than another global modifier chord.
-- Chrome native shortcuts and Vimium page-mode mappings are separate contexts. Use the installed extension's command names when editing `desktop/configs/vimium/keybindings.txt`.
-- Never edit live Chrome LevelDB or commit a private settings export. A blob URL is not a portable backup.
-
-## Discovery
-
-Cmd+Space opens segel's palette for the focused window. The README's Command palette section explains it. Add IntelliJ actions as `:idea` in `leader.edn` or to `keybindings/palette.edn`, and Chrome commands to `palette.edn`. Test it in a nested segel (`desktop/build/brygga/test/brygga/nested_segel.clj`), not with `roder key` on the live desktop.
-
-Cmd+/ opens `desktop/bin/keyguide`. Entries marked `guide` explain native shortcuts without injecting input.
-The Rex window shows which-key after Alt+Space. Vimium uses ? on supported pages.
-Do not describe the global picker as automatic prefix detection.
-Do not add a global keystroke logger.
+- **Ctrl+Alt**: desktop control (+Shift = move).
+- **Plain Alt**: apps, EXCEPT `Alt+Space` (local leader), `Alt+W` (close window/Rex tab), `Alt+E` (Chrome tab list; passthrough elsewhere), `Alt` / `Alt+Shift` + digits (workspaces).
+- **Cmd**: partially remapped by `remap.edn` (`Cmd+S` → `Ctrl+S`, `Cmd+L` → `Right`; `terminal` layer suppresses `Cmd+Z/Shift+Z/W/T`). App layers alter Cmd chords only, by window class. Target Rex by `dev.engstrand.Rex`, never `com.mitchellh.ghostty`.
+- **Caps**: hold = Ctrl, tap = Escape. Never break this.
+- **Leaders**: never bare Space where typing occurs. Rex/Chrome = `Alt+Space`, desktop = `Cmd+Space`. Space after leader = palette (reserved). Rex has no `Ctrl+b`; put Rex actions in `leader.edn` (`:rex`).
+- **Ctrl+h/j/k/l**: universal window focus (falls through Rex → segel via `keyleader nav`). Any TUI/shell keeping them needs a `:terminal :keeps` entry in `leader.edn`. Keep `Alt+Space w h/j/k/l` on that path.
+- Write window actions as data (`["focus" {:direction "left"}]`) via `desktop/lib/segel_ipc.clj`.
+- Chrome native shortcuts ≠ Vimium page-mode (`desktop/configs/vimium/keybindings.txt`). Never edit live Chrome LevelDB or commit private exports/blob URLs.
+- Add IntelliJ actions as `:idea` in `leader.edn` or `palette.edn`, Chrome commands in `palette.edn`. Test Cmd+Space palette in a nested segel (`desktop/build/brygga/test/brygga/nested_segel.clj`), not live `roder key`.
+- Cmd+/ opens `keyguide` (`guide` entries document without injecting input). No global keystroke logger; do not claim automatic prefix detection.

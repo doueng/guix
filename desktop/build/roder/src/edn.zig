@@ -1,7 +1,3 @@
-//! A zero-copy reader for the EDN subset remap.edn uses: maps, vectors, lists,
-//! keywords, strings, integers, symbols, comments. Nodes point into the source
-//! bytes, which stay mapped; nothing is copied or unescaped. The node pool is
-//! fixed, so a file too large for it is an error, not an allocation.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -11,13 +7,11 @@ pub const none: u16 = std.math.maxInt(u16);
 
 pub const Node = struct {
     kind: Kind,
-    /// Source slice: the token's text without its sigil or quotes.
     text: []const u8,
     int: i64 = 0,
     first: u16 = none,
     next: u16 = none,
     count: u16 = 0,
-    /// Byte offset of the token, for error messages.
     at: u32,
 };
 
@@ -31,7 +25,6 @@ pub const Doc = struct {
     nodes: [max_nodes]Node = undefined,
     len: u16 = 0,
     root: u16 = none,
-    /// Where parsing failed, for the message.
     err_at: u32 = 0,
 
     pub fn parse(doc: *Doc, src: []const u8) Error!void {
@@ -51,7 +44,6 @@ pub const Doc = struct {
         return &doc.nodes[i];
     }
 
-    /// The value under keyword KEY in map M, or none.
     pub fn get(doc: *const Doc, m: u16, key: []const u8) u16 {
         assert(doc.node(m).kind == .map);
         var it = doc.node(m).first;

@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; make doctor's report (T464): from facts to sections, fixes and text.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.test :refer [deftest is testing run-tests]]
          '[clojure.string :as str])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/absolutize *file*)) "../../lib")))

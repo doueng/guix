@@ -1,11 +1,3 @@
-;; roder's remaps in a real application on the hidden test display (T200): each
-;; physical chord goes through `roder sim` with remap.edn, and what roder would
-;; emit is typed with wtype into a Chrome textarea, since the test display's
-;; headless sway reads no evdev device. So this checks that remap.edn's chords do
-;; what the person means in Chrome: Cmd+Backspace deletes to the line start,
-;; Cmd+A and Cmd+C copy, Cmd+V pastes, Caps held is Ctrl. A tapped Shift (Shift+9)
-;; is left to diff.bb: wtype's keymap has one keysym per key, so it types 9. The daemon's own path (evdev, uinput) needs root; see README.
-;; Run: test-display -- bb desktop/build/roder/e2e.bb   (make verify ONLY=roder)
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -70,8 +62,7 @@
                     "+" "%20")))
 
 (defn chrome-argv [profile]
-  ;; Flatpak binds --filesystem only for a path that exists; else Chrome makes the
-  ;; profile in its private /tmp on the runtime tmpfs, past our cleanup (T259).
+  ;; Flatpak only binds --filesystem if the path already exists.
   (fs/create-dirs profile)
   (let [flags ["--ozone-platform=wayland" (str "--user-data-dir=" profile) "--no-first-run"
                "--no-default-browser-check" "--disable-sync" "--class=roder.chrome" page]]

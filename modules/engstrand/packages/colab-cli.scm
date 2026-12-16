@@ -1,5 +1,3 @@
-;; Google's Colab CLI: provisions Colab CPU/GPU/TPU runtimes and runs local
-;; scripts and notebooks on them from the terminal (T485).
 (define-module (engstrand packages colab-cli)
   #:use-module (guix packages)
   #:use-module (guix gexp)
@@ -15,11 +13,8 @@
   #:use-module (gnu packages python-xyz)
   #:export (colab-cli))
 
-;; Guix's jupyter-mimetypes and jupyter-kernel-client have no aarch64
-;; substitutes, and their test inputs pull in pytorch and pyarrow, so these
-;; variants build them without tests.  kernel-client also imports
-;; jupyter_mimetypes at runtime, which upstream Guix only lists as a native
-;; input, and needs jupyter-client 8 where Guix propagates 7.
+;; Guix's jupyter-mimetypes/kernel-client lack aarch64 substitutes (test inputs
+;; pull pytorch/pyarrow); kernel-client also needs jupyter-client 8 and runtime jupyter_mimetypes.
 (define python-jupyter-mimetypes/lean
   (package
     (inherit python-jupyter-mimetypes)
@@ -28,8 +23,6 @@
       #:tests? #f
       #:phases
       #~(modify-phases %standard-phases
-          ;; pyarrow is only imported to move pandas frames, which upstream
-          ;; 0.3.0 made an optional extra too.
           (add-after 'unpack 'drop-pyarrow
             (lambda _
               (substitute* "pyproject.toml"
@@ -45,11 +38,7 @@
        (append python-jupyter-client-8 python-jupyter-mimetypes/lean)))
     (native-inputs (list python-hatchling))))
 
-;; colab-cli needs google-auth-oauthlib 1.3: from 1.3.0 on,
-;; Flow.from_client_config generates a PKCE verifier by default.  1.2.4, which
-;; Guix ships, sends no code_challenge, and Google rejects the CLI's sign-in URL
-;; with "Error 400: redirect_uri_mismatch" (T485).  Upstream tags stop at
-;; 1.2.4, so this uses the PyPI release.
+;; colab-cli requires PKCE from google-auth-oauthlib >= 1.3 (Guix ships 1.2.4; upstream git tags stop at 1.2.4).
 (define python-google-auth-oauthlib-1.3
   (package
     (inherit python-google-auth-oauthlib)
@@ -77,16 +66,14 @@
     (build-system pyproject-build-system)
     (arguments
      (list
-      ;; The notices tool tests drive a maintainer script through git, and the
-      ;; timeout test talks to a Secret Service over D-Bus.
+      ;; test_notices_tool requires git; timeout test requires a D-Bus Secret Service.
       #:test-flags
       #~(list "--ignore=tests/test_notices_tool.py"
               "--deselect=tests/test_auth.py::test_clear_oauth_token_timeout_does_not_delete_after_timeout")
       #:phases
       #~(modify-phases %standard-phases
           (add-after 'unpack 'relax-requirements
-            ;; Guix ships slightly older html2text and prompt-toolkit; the CLI
-            ;; only uses APIs they already have.
+            ;; Guix ships older html2text and prompt-toolkit.
             (lambda _
               (substitute* "pyproject.toml"
                 (("html2text>=2024.2.26") "html2text")
@@ -95,17 +82,13 @@
             (lambda _
               (setenv "HOME" "/tmp")))
           (add-after 'wrap 'wrap-keyring
-            ;; No Secret Service runs on this desktop, so keyring would fail and
-            ;; the CLI would ask for a fresh sign-in on every command.  Store the
-            ;; OAuth token in keyrings.alt's file instead.
+            ;; No D-Bus Secret Service runs; store OAuth tokens via PlaintextKeyring.
             (lambda _
               (wrap-program (string-append #$output "/bin/colab")
                 '("PYTHON_KEYRING_BACKEND" =
                   ("keyrings.alt.file.PlaintextKeyring"))))))))
     (native-inputs
      (list python-hatch-vcs python-hatchling python-pytest python-pytest-mock))
-    ;; Plain inputs, not propagated: the wrapper puts them on GUIX_PYTHONPATH,
-    ;; so they stay out of the Home profile's python.
     (inputs
      (list python-click
            python-filelock

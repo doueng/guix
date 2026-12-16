@@ -1,15 +1,8 @@
-//! zig build -Dpipewire=DIR -Dglibc=DIR  -> zig-out/bin/beatdropd-pw (ReleaseSafe)
-//! zig build test                          -> unit tests (no PipeWire needed)
-//! zig build mockd                         -> zig-out/bin/beatdropd-mockd, a stand-in
-//!                                            daemon for the silent end-to-end test
-//! beatdropd-pw links glibc (Zig's own stubs at build time) and libpipewire-0.3
-//! from -Dpipewire; -Dglibc names the glibc whose loader and libc it runs on.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
-    // Accepted for zig-build-system's -Dtarget; the sink's target is fixed below
-    // because it names its glibc loader.
+    // Accepted for Guix zig-build-system -Dtarget; sink target is fixed below for its glibc loader.
     _ = b.standardTargetOptions(.{});
     const pipewire = b.option([]const u8, "pipewire", "PipeWire prefix (has lib/libpipewire-0.3.so)");
     const glibc = b.option([]const u8, "glibc", "glibc prefix (has lib/ld-linux-aarch64.so.1)");

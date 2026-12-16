@@ -1,24 +1,3 @@
-"""One throwaway varv super per test case, its fake Workers and clients.
-
-Layout under a scratch ROOT (inside the harness's private user and network
-namespace, so nothing here can reach the person's controller on loopback):
-
-  ROOT/data/varv/super          the controller's dir: super.db, port, token, lock
-  ROOT/data/varv/conversations  each Worker's and the Router's conversation dir,
-                               whose mailbox/ the dispatcher writes
-  ROOT/opened.ednl             each Worker's token, as the stub launch saw it
-
-The controller is the real one (controller.bb runs varv.super/start! and the
-website). The model side is fake: a FakeSession plays the Worker's Emacs
-session, taking mailbox files and acking them after a turn, as agent-shell
-does, and the Worker's own commands (ask!, note!, finish-worker!) come from
-the harness with the Worker's token. No model is called and no session runs.
-
-Two impaired links sit in front of it, as in the person's setup:
-  ctl  the controller's EDN line socket, which the CLI, the Router, Workers and
-       Emacs use (varv.super.client/call!: one request per connection)
-  web  the website, which the phone reaches through tailscale serve
-"""
 import http.client
 import json
 import os
@@ -33,18 +12,15 @@ from varv_netem import edn
 from varv_netem.links import CLEAN, TcpLink
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# varv's own checkout (T359).
 VARV = os.environ.get('VARV_CHECKOUT') or os.path.expanduser('~/projects/varv')
 CONTROLLER = os.path.join(HERE, 'controller.bb')
 CALL_TIMEOUT = float(os.environ.get('VARV_NETEM_CALL_TIMEOUT', '6'))
 SETTLE_S = float(os.environ.get('VARV_NETEM_SETTLE_S', '12'))
 
-
 class CallError(Exception):
     def __init__(self, kind, detail=''):
         super().__init__(f'{kind} {detail}'.strip())
         self.kind = kind
-
 
 def scrubbed_env(root):
     keep = {k: v for k, v in os.environ.items()
@@ -57,9 +33,7 @@ def scrubbed_env(root):
     os.chmod(os.path.join(root, 'run'), 0o700)
     return keep
 
-
 class Controller:
-    """The controller process. ctl_port is None while it is down."""
 
     def __init__(self, root, web_port):
         self.root, self.web_port = root, web_port
@@ -156,8 +130,6 @@ class Controller:
             return ''
 
     def errors(self):
-        """Log lines that say the controller or its website failed, minus the
-        ones a test's own connection drops cause."""
         try:
             lines = open(self.log_path).read().splitlines()
         except OSError:
@@ -166,9 +138,7 @@ class Controller:
         benign = re.compile(r'Broken pipe|Connection reset|Read timed out|Socket closed|inspect:|warming')
         return [l for l in lines if bad.search(l) and not benign.search(l)]
 
-
 def call(port, token, command, args, cid, timeout=CALL_TIMEOUT):
-    """varv.super.client/call! over PORT: one EDN line out, one in."""
     if not port:
         raise CallError('refused')
     req = {':token': token, ':command': ':' + command, ':args': args}
@@ -194,9 +164,7 @@ def call(port, token, command, args, cid, timeout=CALL_TIMEOUT):
         raise CallError('oserror', str(e))
     return edn.loads(buf.decode())
 
-
 def web_request(port, method, path, body=None, timeout=CALL_TIMEOUT):
-    """One request to the website as the phone makes it through tailscale serve."""
     if not port:
         raise CallError('refused')
     try:
@@ -223,21 +191,16 @@ def web_request(port, method, path, body=None, timeout=CALL_TIMEOUT):
     except ValueError:
         return r.status, text
 
-
 class FakeSession:
-    """A Worker's or the Router's session: it takes its mailbox's messages,
-    oldest first, and acks each (deletes its file) once a turn of TURN_MS
-    holds it, as agent-shell does. MODE ok takes and acks, stalled takes
-    nothing (a long turn, or a model call that hangs), dead is gone."""
 
     def __init__(self, root, conversation, turn_ms=50):
         self.conversation = conversation
         self.mailbox = os.path.join(root, conversation, 'mailbox')
         self.turn_ms = turn_ms
         self.mode = 'ok'
-        self.taken = []          # (message id, text)
+        self.taken = []
         self.seen = set()
-        self.retaken = []        # ids written again after this session acked them
+        self.retaken = []
         self.acked = set()
         self.stop_flag = False
         self.thread = threading.Thread(target=self._run, daemon=True, name='session-' + conversation)
@@ -272,13 +235,7 @@ class FakeSession:
     def close(self):
         self.stop_flag = True
 
-
 class SseClient:
-    """The phone page's EventSource on /api/super/stream: on open and on each
-    `changed` it refetches /api/super/threads (after 250 ms, as app.cljs does);
-    after a network error it reconnects in 3 s (the stream's retry); after a
-    non-200 answer it stays closed, as EventSource does, and the page falls
-    back to polling every 2 s."""
 
     def __init__(self, world, name):
         self.world, self.name = world, name
@@ -289,7 +246,7 @@ class SseClient:
         self.view_at = 0.0
         self.pending_fetch = 0.0
         self.stop_flag = False
-        self.paused = False      # a slow reader: stops reading the stream
+        self.paused = False
         self.events = 0
         self.opens = 0
         self.thread = threading.Thread(target=self._run, daemon=True, name='sse-' + name)
@@ -340,7 +297,7 @@ class SseClient:
                         buf = self._connect()
                     except (CallError, OSError):
                         next_try = now + 3.0
-                if now - last_poll >= 2.0:       # the page's fallback poll
+                if now - last_poll >= 2.0:
                     last_poll = now
                     self._fetch()
                 time.sleep(0.05)
@@ -371,7 +328,6 @@ class SseClient:
                 next_try = time.monotonic() + 3.0
 
     def drop(self):
-        """The phone closes the tab or loses the network with a reset."""
         if self.sock:
             try:
                 self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b'\x01\0\0\0\0\0\0\0')
@@ -383,12 +339,7 @@ class SseClient:
         self.stop_flag = True
         self.drop()
 
-
 class FakeView:
-    """An Inbox view (Tern, the Emacs Inbox) registered in <dir>/listeners:
-    the controller connects and POSTs `changed` after each commit that changes
-    what views show. BUSY stops accepting, as a view does while its single
-    thread is busy; it listens with Tern's backlog of 50."""
 
     def __init__(self, controller_dir, backlog=50):
         self.sock = socket.socket()
@@ -428,10 +379,7 @@ class FakeView:
         self.stop_flag = True
         self.sock.close()
 
-
 def normalize(body):
-    """What a view of /api/super/threads must agree on: each thread's id,
-    section and status, and the badge."""
     if not isinstance(body, dict):
         return None
     rows = []

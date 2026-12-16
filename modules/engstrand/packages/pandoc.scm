@@ -2,8 +2,7 @@
   #:use-module (engstrand packages release-binary)
   #:use-module ((guix licenses) #:prefix license:))
 
-;; Upstream's static build (T379): Guix's pandoc keeps GHC, 4.7 GB, at run
-;; time; this is 174 MB and needs nothing else.
+;; Upstream static build: Guix's pandoc retains a 4.7 GB GHC runtime closure.
 (define pandoc-version "3.14")
 
 (define-public pandoc

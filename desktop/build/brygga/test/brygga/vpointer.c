@@ -1,12 +1,3 @@
-// vpointer: a virtual mouse for tests on the hidden display, whose sway
-// seat has no pointer of its own (swaymsg's cursor commands reach no
-// client then). It makes a pointer with wlr-virtual-pointer and runs its
-// arguments in order:
-//   at X Y        move to X,Y in the output's pixels
-//   click N       N clicks of the left button, 60 ms apart
-//   down / up     press or release the left button
-//   wait MS       sleep
-// e.g. vpointer at 25 10 click 2. bb build compiles it into target/.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,7 +47,7 @@ int main(int argc, char **argv) {
   if (!mgr || !seat || !out_w) { fprintf(stderr, "vpointer: no virtual pointer, seat or output\n"); return 1; }
   struct zwlr_virtual_pointer_v1 *p = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(mgr, seat);
   wl_display_roundtrip(dpy);
-  usleep(200000);  // clients bind the new pointer
+  usleep(200000);
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "at") && i + 2 < argc) {
       zwlr_virtual_pointer_v1_motion_absolute(p, now_ms(), (uint32_t)atoi(argv[i + 1]), (uint32_t)atoi(argv[i + 2]), (uint32_t)out_w, (uint32_t)out_h);

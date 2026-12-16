@@ -1,11 +1,3 @@
-// Chrome's actions in segel's palettes (T441), end to end on the hidden test display: a nested segel
-// with this checkout's init.clj and palette.edn, a headed Chrome inside it with the ext-reload helper
-// loaded over CDP, and a hub on a spare port. The palettes open, are typed into and picked from as
-// segel's own keys would, and each pick must change Chrome: a page, a chrome.* action, a shortcut.
-// Cmd+Space must list no Rex pane and no Chrome window (o7573, o7575), and rex finds Open Rex (T496). Nothing touches your screen,
-// your Chrome, your segel or your hub.
-//
-//   node desktop/build/keybindings/chrome-segel-e2e.mjs [--keep] [--shots DIR]   (VKBD: segel's build/vkbd_hold)
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,7 +21,6 @@ const until = async (f, ms = 8000) => {
   return await f();
 };
 
-// The helper as the hub installs it, pointed at this run's port.
 const helperSrc = join(tmp, 'helper-src');
 cpSync(join(ROOT, 'desktop/build/chrome/ext-reload/reloader'), helperSrc, { recursive: true });
 const bg = join(helperSrc, 'bg.js');
@@ -37,7 +28,6 @@ writeFileSync(bg, readFileSync(bg, 'utf8').replace('127.0.0.1:7357', `127.0.0.1:
 const helperDir = join(tmp, 'helper');
 const hubEnv = { ...process.env, EXT_RELOAD_PORT: String(PORT), EXT_RELOAD_HELPER_SRC: helperSrc, EXT_RELOAD_HELPER_DIR: helperDir };
 
-// segel's config: this checkout's init.clj and palette.edn, as ~/.config links them.
 const sdir = join(tmp, 'segel');
 const cfg = join(sdir, 'config');
 mkdirSync(join(cfg, 'segel'), { recursive: true });
@@ -50,7 +40,6 @@ const segelBin = process.env.SEGEL_BIN || spawnSync('sh', ['-c', 'command -v seg
 const script = join(sdir, 'start.sh');
 const VKBD = process.env.VKBD || join(process.env.HOME, 'projects/segel/build/vkbd_hold');
 if (!existsSync(VKBD)) { console.log(`chrome-segel-e2e: skipped, no ${VKBD} (build segel's test/vkbd_hold.c, or set VKBD)`); process.exit(77); }
-// What segel starts finds this checkout's ext-reload first and talks to this run's hub.
 writeFileSync(script, `#!/bin/sh
 export XDG_CONFIG_HOME='${cfg}' XDG_STATE_HOME='${sdir}/state' SEGEL_LISTEN_SOCKET='${socket}' RODER_SOCKET='${sdir}/roder.sock'
 export PATH='${ROOT}/desktop/bin':"$PATH" EXT_RELOAD_PORT='${PORT}'
@@ -94,14 +83,11 @@ try {
   check('the nested segel starts with this init.clj', wayland && ctl('(some? (resolve (quote user.config/open-chrome-palette!)))') === 'true', readFileSync(segelOut, 'utf8').slice(-400));
   const clientEnv = { ...process.env, WAYLAND_DISPLAY: wayland, XDG_RUNTIME_DIR: denv.XDG_RUNTIME_DIR, TEST_DISPLAY: denv.TEST_DISPLAY };
 
-  // A keyboard on the nested segel's seat, as a session always has: segel sends Chrome's shortcuts
-  // through it. segel's vkbd_hold attaches a virtual one with a US keymap and holds it until its stdin closes.
-  // (wtype would not do: its keymap is its own, so segel's evdev codes would mean other keys.)
+  // wtype uses a custom keymap, breaking segel's evdev codes; vkbd_hold provides a US keymap.
   kbd = spawn(VKBD, [], { env: clientEnv, stdio: ['pipe', 'pipe', 'inherit'] });
   const kbdReady = await new Promise((res) => { kbd.stdout.once('data', (d) => res(String(d).trim())); setTimeout(() => res('timeout'), 5000); });
   check('the nested segel\'s seat has a keyboard (vkbd_hold)', kbdReady === 'ready', kbdReady);
 
-  // Two terminals: one a Rex pane window by its class, one a plain window Cmd+Space should list.
   term = [spawn('ghostty', ['--class=dev.engstrand.RexPane', '--title=rex-pane-window'], { env: clientEnv, stdio: 'ignore' }),
           spawn('ghostty', ['--class=com.mitchellh.ghostty', '--title=plain-terminal'], { env: clientEnv, stdio: 'ignore' })];
 
@@ -143,12 +129,10 @@ try {
   ctl(`(segel.main/focus! ${chromeWin.id})`);
   await sleep(500);
 
-  // HOLD=FILE keeps the run up here, for poking at it by hand, until FILE is removed.
   if (process.env.HOLD) {
     writeFileSync(process.env.HOLD, JSON.stringify({ socket, display: DISPLAY, chrome: chromeWin.id, tmp }));
     while (existsSync(process.env.HOLD)) await sleep(500);
   }
-  // Cmd+Space: Chrome's actions, no Rex pane, no Chrome window.
   ctl('(segel.main/open-palette!)');
   const all = ctlJson('(mapv (juxt :label :source) (:items (:launcher @segel.main/ui-state)))');
   const wins = all.filter(([, s]) => s === 'win').map(([l]) => l);
@@ -157,7 +141,6 @@ try {
   check('Cmd+Space still lists other windows', wins.some((l) => l.includes('plain-terminal')), JSON.stringify(wins));
   check('Cmd+Space lists Chrome\'s actions, first while Chrome has focus', all[0]?.[1] === 'chrome' && all.some(([l]) => l === 'Chrome: Bookmark manager'), JSON.stringify(all.slice(0, 3)));
   check('with Chrome focused, Cmd+Space has the Vimium keys too', all.some(([l]) => l === 'Chrome: Link hints: follow a link'));
-  // Open Rex (T496): one row, Cmd+B's, which typing rex ranks first; it runs make rex's attach-or-start.
   check('Cmd+Space lists Open Rex once', all.filter(([l]) => l === 'Open Rex').length === 1, JSON.stringify(all.filter(([l]) => /rex/i.test(l))));
   typeIn('rex');
   const rexRows = launcher()?.rows;
@@ -165,19 +148,16 @@ try {
   const rexCmd = ctlJson('(let [got (atom nil)] (with-redefs [user.config/sh! #(reset! got %)] (#\'segel.main/handle-launcher-key! {:key "enter" :pressed? true})) @got)');
   check('picking it runs mux-terminal, which runs desktop/bin/brygga as make rex does', /mux-terminal$/.test(rexCmd ?? ''), rexCmd);
 
-  // Alt+Space Space in Chrome: the leader key's action opens Chrome's own palette.
   ctl('(segel.main/close-overlays!)');
   ctl(`(let [f (some (fn [[k v]] (when (= k "SPC") (:fn v))) (:keys @#'user.config/chrome-leader))] (f))`);
   let l = launcher();
   check('Alt+Space Space in Chrome opens a palette of Chrome\'s actions alone', l?.prompt === 'Chrome' && l.rows.every((r) => r[2] === 'chrome'), JSON.stringify(l));
   if (SHOTS) shot('chrome-palette');
 
-  // :url — History through the helper.
   await pick('history', 'History');
   check('History opens chrome://history as the active tab', await until(async () => (await activeTab())?.url?.startsWith('chrome://history')), JSON.stringify(await activeTab()));
   if (SHOTS) shot('history');
 
-  // :api from Cmd+Space while another window has focus: zoom, bookmark, reopen.
   const plain = windows().find((w) => w.title?.includes('plain-terminal'));
   const back = async () => {
     const t = (await targets()).find((x) => x.type === 'page' && x.url.startsWith('data:'));
@@ -210,7 +190,6 @@ try {
   await pick('chrome reopen closed tab', 'Chrome: Reopen closed tab');
   check('Reopen closed tab brings the history tab back', await until(async () => (await targets()).some((t) => t.type === 'page' && t.url.startsWith('chrome://history'))));
 
-  // :chord from Cmd+Space in another window: segel focuses Chrome and sends the shortcut.
   await back();
   if (plain) ctl(`(segel.main/focus! ${plain.id})`);
   await sleep(300);
@@ -235,11 +214,10 @@ try {
   ctl('(user.config/open-chrome-palette!)');
   await pick('find in page', 'Find in page');
   await sleep(800);
-  typeIn; // the find bar has the keyboard now
+  typeIn;
   if (SHOTS) shot('find-in-page');
-  ctl(`(user.config/send-steps! [${'{:mods 0 :keycode 1}'}])`); // Escape closes the find bar
-  // Menu items with no shortcut, through Chrome's menu keys: the bubbles are Chrome's own views, which CDP
-  // cannot see, so the screenshots are the evidence.
+  ctl(`(user.config/send-steps! [${'{:mods 0 :keycode 1}'}])`);
+  // Chrome's native menu bubbles are invisible to CDP, so screenshots verify them.
   for (const [q, label, name] of [['translate page', 'Translate page', 'translate'], ['cast this tab', 'Cast this tab (Chromecast, cast to a device)', 'cast']]) {
     ctl('(user.config/open-chrome-palette!)');
     await pick(q, label);
@@ -249,7 +227,6 @@ try {
     await sleep(500);
   }
 
-  // Last, as the new window takes the focus.
   ctl('(segel.main/open-palette!)');
   const chromeWins = () => windows().filter((w) => w.class === 'google-chrome').length;
   const before = chromeWins();

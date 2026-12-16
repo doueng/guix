@@ -8,11 +8,7 @@
 (def grammar
   (keyleader/validate! (edn/read-string (slurp "desktop/configs/keybindings/leader.edn"))))
 
-(defn term-nav-with
-  "What term-nav! does in Rex block:9 for DIRECTION while PROGRAM runs there
-  (a name, or the names mux/program-names gives): [:send KEY] when the
-  program keeps the key, else [:nav DIRECTION]."
-  [program direction]
+(defn term-nav-with [program direction]
   (let [calls (atom [])]
     (with-redefs [mux/rex-foreground-names (constantly (if (string? program) [program] program))
                   mux/rex-send-key! (fn [_ k] (swap! calls conj [:send k]))
@@ -21,8 +17,6 @@
       (keyleader/term-nav! grammar [:rex "block:9"] direction))
     @calls))
 
-;; Each terminal context on purpose: keyleader reads the environment only on
-;; its command line, so a test run from a Rex pane cannot steer these.
 (deftest the-pane-comes-from-the-innermost-terminal
   (is (nil? (keyleader/pane {})) "a plain shell or the desktop")
   (is (nil? (keyleader/pane {"TERM_PROGRAM" "ghostty"})) "Ghostty without a multiplexer")
@@ -31,10 +25,7 @@
       "a REX_BLOCK inherited from an outer Rex does not count once another terminal sets TERM_PROGRAM")
   (is (nil? (keyleader/pane {"TERM_PROGRAM" "rex" "REX_BLOCK" ""}))))
 
-(defn rex-nav-with
-  "The calls nav! or term-nav! (F) makes in Rex block:9, where focus moves
-  when MOVED and PROGRAM runs in the foreground."
-  [f moved program]
+(defn rex-nav-with [f moved program]
   (let [calls (atom [])]
     (with-redefs [mux/rex-focus! (fn [d] (swap! calls conj [:rex-focus d]) moved)
                   mux/rex-foreground-names (fn [b] (swap! calls conj [:rex-foreground b]) (some-> program vector))

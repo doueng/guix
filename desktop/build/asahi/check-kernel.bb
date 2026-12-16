@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; Compare linux-asahi (modules/engstrand/asahi/kernel.scm) with the booted
-;; kernel: its .config against /proc/config.gz and its module list against
-;; /run/booted-system/kernel.  Exits 1 when they differ, which is expected
-;; after a deliberate config change or bump until you switch and reboot.
-;; Usage: bb desktop/build/asahi/check-kernel.bb [KERNEL-STORE-PATH]
 (require '[babashka.fs :as fs]
          '[babashka.process :refer [shell]]
          '[clojure.set :as set]

@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; A stand-in for pi in brygga's switch timing check (verify.clj): a
-;; 24 MB Kitty graphics image, as pi shows screenshots inline, then a line
-;; marking its directory, then it waits. Rex keeps the image, so the pane's
-;; snapshot is as large as the real pi's (51 MB on personal-site, T210).
 (let [w 2048 h 3072
       px (byte-array (* w h 4))
       _ (java.util.Arrays/fill px (unchecked-byte 0x7f))
@@ -17,7 +13,5 @@
         (recur j false))))
   (put "\r\n")
   (.flush out)
-  ;; The directory's first letter twenty times: brygga-render rewrites only the
-  ;; cells that change, so a marker must differ from the other pane's in each.
   (println (apply str (repeat 20 (first (.getName (java.io.File. (System/getProperty "user.dir")))))))
   (Thread/sleep 100000000))

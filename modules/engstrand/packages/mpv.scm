@@ -6,11 +6,6 @@
   #:use-module (guix packages)
   #:export (mpv-unpropagated))
 
-;; mpv and yt-dlp for desktop/bin/yt-play (T489), as links to their store
-;; binaries: mpv propagates lua 5.2, which would clash with the profile's lua,
-;; and a link carries no propagated inputs.  mpv's ytdl hook already names
-;; Guix's yt-dlp by its store path; yt-play prefers a newer one from
-;; ~/.local/share/yt-play (yt-play update-ytdlp).
 (define mpv-unpropagated
   (package
     (name "mpv-unpropagated")

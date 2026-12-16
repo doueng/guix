@@ -1,11 +1,3 @@
-;; Rex, the terminal session server the brygga client talks to (T194, T207).
-;; Upstream publishes no license yet, so this is for private use on this
-;; machine. It is a Go binary linked against glibc. The pin follows Rex's
-;; stable channel, the one https://www.superlogical.com/rex/docs/linux/installation
-;; installs: updates refresh reads its release list (rex-channel below) and
-;; updates apply rex bumps rex-version, rex-commit and the hash (T357).
-;; Like install.sh, it adds rex-open, a link that runs rex as `rex open`, since
-;; Rex sets BROWSER=rex-open in new terminals.
 (define-module (engstrand packages rex)
   #:use-module (engstrand packages release-binary)
   #:use-module (guix gexp)
@@ -39,5 +31,6 @@
        ((#:phases phases)
         #~(modify-phases #$phases
             (add-after 'patch-interpreter 'link-rex-open
+              ;; Rex sets BROWSER=rex-open in new terminals.
               (lambda _
                 (symlink "rex" (string-append #$output "/bin/rex-open"))))))))))

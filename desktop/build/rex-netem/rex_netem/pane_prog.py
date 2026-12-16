@@ -1,13 +1,3 @@
-"""The program in every test pane. Echo is off, so the screen shows only what
-it prints. Each input line is one command:
-
-  t<TAG>          print @TAG@ (one typed or pasted token)
-  f<TAG> <N>      print about N bytes of filler lines, then @TAG@ (a big output)
-  g<TAG> <N>      send a Kitty graphics image of N payload bytes, then @TAG@
-
-Every line it reads goes to the log file named by argv[1], so the harness
-knows exactly what input arrived, once and in order, whatever the screen
-or the streams show."""
 import base64
 import os
 import sys

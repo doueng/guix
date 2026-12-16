@@ -1,16 +1,3 @@
-// -*- mode: quint; -*-
-// roder's remapping engine (desktop/build/roder/src/engine.zig) on five
-// physical keys, enough for every rule remap.edn uses:
-//   T  a tap-hold: tapped it types E, held it is the modifier C (Caps: Esc/Ctrl)
-//   S  a second tap-hold: tap P, hold H (Shift: parenthesis/Shift)
-//   M  holds the modifier G and the layer L while held (Cmd)
-//   X  in L an unmod: G up, C and X down, G back on release (Cmd+C); else X
-//   A  types A
-// Another key's press, a trackpad touch or the timeout makes a pending tap-hold
-// hold. Output keys carry a press count and an unmod count; applications see a
-// key down when it is pressed and no unmod holds it up. The engine emits only
-// changes, so applications never see a key pressed twice or released unpressed,
-// and once every physical key is up nothing is left down.
 module roder {
   type Leaf = Up | Pend | Own | Hold | Layer | Unmod
 
@@ -21,8 +8,8 @@ module roder {
 
   var phys: Set[str]
   var leaf: str -> Leaf
-  var pending: str      // "" when no tap-hold decides
-  var layer: bool       // L held
+  var pending: str
+  var layer: bool
   var out: Out
 
   pure def emit(o: Out, k: str, down: bool): Out =
@@ -58,7 +45,6 @@ module roder {
   pure def holdKey(k: str): str = if (k == "T") "C" else "H"
   pure def isTapHold(k: str): bool = k == "T" or k == "S"
 
-  // What applications see as a key down.
   def seen(o: Out): Set[str] = outKeys.filter(k => o.count.get(k) > 0 and o.supp.get(k) == 0)
 
   action init = all {
@@ -69,7 +55,6 @@ module roder {
     out' = { count: outKeys.mapBy(_ => 0), supp: outKeys.mapBy(_ => 0), app: Set(), bad: false },
   }
 
-  // The pending tap-hold holds: by another press, a touch or the timeout.
   pure def resolved(p: str, lf: str -> Leaf, o: Out): (str -> Leaf, Out) =
     if (p == "") (lf, o) else (lf.set(p, Hold), press(o, holdKey(p)))
 
@@ -105,7 +90,6 @@ module roder {
     },
   }
 
-  // The timeout or a trackpad touch: the same step for the engine.
   action decide = all {
     pending != "",
     val r = resolved(pending, leaf, out)
@@ -124,18 +108,14 @@ module roder {
   val vars = (phys, leaf, pending, layer, out)
 
   val typeOK = phys.subseteq(physKeys) and (pending == "" or isTapHold(pending))
-  // Applications never see a key pressed twice or released while up.
   val noDoubleEmit = not(out.bad)
-  // What was emitted is exactly what the counts say is down.
   val emittedMatchesCounts = out.app == seen(out)
-  // Every physical key up: nothing is left down and nothing decides.
   val noStuckKeys = phys == Set() implies (out.app == Set() and pending == "")
   val pendingIsHeld = pending != "" implies (phys.contains(pending) and leaf.get(pending) == Pend)
   val onePending = physKeys.filter(k => leaf.get(k) == Pend).size() <= 1
   val layerWhileM = layer == (leaf.get("M") == Layer)
   val upWhileUnmod = (out.supp.get("G") > 0) == (leaf.get("X") == Unmod)
 
-  // A pending tap-hold is decided once it may be: by its release, or the timeout.
   temporal decides = (weakFair(decide, vars)) implies always(pending != "" implies eventually(pending == ""))
 }
 

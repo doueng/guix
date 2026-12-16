@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; resolve.bb's own test (T413): a script with T404's leftover, a def renamed
-;; to snabb and a use still named bb, fails; the same script fixed passes, and
-;; a top-level side effect never runs.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def resolve-bb (str (fs/path (fs/parent (fs/real-path *file*)) "resolve.bb")))

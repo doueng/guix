@@ -1,33 +1,3 @@
-;; greetd's start (T444): write greetd's config, with a one-shot auto-login
-;; when a remote reboot armed one, then exec greetd on it.
-;;
-;; The root helper (desktop/build/root-helper/src/main.zig) arms the
-;; auto-login before a reboot that the phone or SSH asked for: it writes
-;; TOKEN, root's and mode 0600, holding "SECONDS BOOT-ID": when it was
-;; written and the boot it was written in.  This uses it up: it is deleted
-;; before anything else, and the config gets greetd's [initial_session], a
-;; login without a password, only when the token was
-;;
-;;   - a regular file (not a link) owned by this process's user, writable by
-;;     no one else;
-;;   - written in an earlier boot, so a greetd restart after a failed reboot
-;;     never logs in;
-;;   - at most MAX-AGE seconds old and not from the future, so a stale token
-;;     or a wrong clock falls back to the greeter;
-;;   - deleted, so it is used once: a respawn, a crash or the next boot gets
-;;     the greeter.
-;;
-;; Anything else, or --autologin off, writes BASE unchanged: the greeter.
-;; With a valid token it first waits up to READY-TIMEOUT seconds for
-;; READY-COMMAND (Tailscale up) to succeed, so the session's services start
-;; reachable, and logs in either way.
-;;
-;; guile greetd-start.scm --base TOML --out TOML --token FILE --max-age S
-;;       --user NAME --command CMD [--autologin on/off] [--root DIR]
-;;       [--ready-timeout S] [--ready-command PROGRAM] [-- GREETD]
-;; --root prefixes /proc for tests; without `-- GREETD` it only writes OUT.
-;; GREETD runs as `GREETD -c OUT`, or `GREETD -c BASE` when this fails.
-
 (use-modules (ice-9 rdelim)
              (ice-9 regex)
              (ice-9 textual-ports)
@@ -65,8 +35,6 @@
   (and=> (read-file (string-append root "/proc/sys/kernel/random/boot_id")) string-trim-both))
 
 (define (token-verdict)
-  "Use up TOKEN: delete it and say whether it allows one auto-login, as
-(ok . why)."
   (let ((st (catch #t (lambda () (lstat token)) (const #f))))
     (cond
      ((not st) '(#f . "no token"))
@@ -112,7 +80,6 @@
     (chmod tmp #o600)
     (rename-file tmp out)))
 
-;; Any failure here still starts greetd, on BASE: never no login screen.
 (define config
   (catch #t
     (lambda ()

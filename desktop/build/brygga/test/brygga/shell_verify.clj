@@ -1,20 +1,4 @@
 (ns brygga.shell-verify
-  "Every new Rex tab and pane runs skal (T328), on the hidden test display
-  (test-display, a headless sway) against a throwaway Rex server whose HOME
-  has the login profile Guix Home ships: its PATH, then
-  desktop/build/home/rex-skal.bash_profile, which modules/engstrand/features/
-  shell.scm adds to ~/.bash_profile.
-
-  Rex starts a tab that asks for no shell in the account's login shell, bash,
-  whatever its $SHELL says; brygga asks for its :shell, skal, but the
-  Rex phone app, rex new and rex api do not. Checks, with the shipped config's
-  windows-mode hub on the display: the startup shell tab, a new tab (Alt+Space
-  t n, rex -C brygga do mx.leader.t_n), a split (Alt+Space w v), a tab
-  that rex api's session.new_window opens in the shown session without a
-  shell, as the phone app does, and which the hub opens a window for, and a
-  session that rex new makes, each run skal.
-
-    bb verify:shell [--keep]"
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -50,8 +34,6 @@
 (defn- blocks [s sid]
   (set (keep :block_id (tree-seq coll? seq (:windows (api s "session.view" {:session_id sid}))))))
 (defn- program
-  "The program in BLOCK's foreground as a person names it: skal by its
-  argv0, since Rex's name for it is snabb."
   [s sid block]
   (names/program (:foreground (api s "block.method" {:session_id sid :block_id block :method "process"}))))
 
@@ -63,9 +45,6 @@
 (def fragment (str (fs/path checkout "desktop" "build" "home" "rex-skal.bash_profile")))
 
 (defn home-profile!
-  "Server S's HOME gets the login profile Home ships: PATH with the stubs and
-  the Home profile's bin (where skal is), then the Rex fragment when this
-  checkout has it."
   [s]
   (let [bin (str (fs/parent (fs/which "skal")))]
     (spit (str (fs/path (:root s) ".bash_profile"))
@@ -73,7 +52,6 @@
                (when (fs/exists? fragment) (slurp fragment))))))
 
 (defn- new-block
-  "The block of session SID that BEFORE lacks, once it runs a program."
   [s sid before]
   (wait-for 10000 #(first (remove before (blocks s sid)))))
 
@@ -117,7 +95,6 @@
           (runs-skal! "a split (Alt+Space w v)" s sid (new-block s sid before)))
         (let [before (blocks s sid)
               n (count (windows))]
-          ;; As the Rex phone app opens a tab: a shell block with no options.
           (api s "session.new_window" {:session_id sid :label "phone"
                                         :layout {:block {:flavor "com.superlogical.terminal.shell"}}})
           (runs-skal! "a tab rex api opens with no shell, as the phone app does" s sid (new-block s sid before))

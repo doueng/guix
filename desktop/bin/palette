@@ -1,8 +1,5 @@
 #!/usr/bin/env snabb
 (ns palette
-  "The launcher (T208). Cmd+Space opens one list: the focused program's
-  commands first, then the global ones, each with its keys. Typing an old
-  Cmd+Space sequence, such as bb, ranks its row first."
   (:require [babashka.classpath :as cp]
             [babashka.fs :as fs]
             [babashka.process :as p]
@@ -32,7 +29,6 @@
    "jetbrains-idea" :idea})
 
 (def rex-clients
-  "The rex -C label of each Rex window class."
   {"dev.engstrand.Rex" "brygga"
    "dev.engstrand.RexPane" "brygga"})
 
@@ -48,10 +44,7 @@
 (defn rex-json [& args]
   (some-> (apply sh-out "rex" args) (json/parse-string true)))
 
-(defn rex-focus
-  "What the Rex CLIENT shows: its session, the focused block and that block's
-  foreground program, and the actions the client declares."
-  [client]
+(defn rex-focus [client]
   (let [info (rex-json "client" "inspect" client "--json")
         sid (first (get-in info [:client :session_ids]))
         view (when sid (rex-json "api" "call" "-s" sid "session.view" "{}"))
@@ -63,16 +56,10 @@
     {:client client :session sid :block block :actions (:actions info)
      :program (when fg (program-of [fg]))}))
 
-(defn rex-action
-  "The action brygga's command engine declares for the leader.edn binding at KEYS
-  (rexmux.registry/leader-commands)."
-  [keys]
+(defn rex-action [keys]
   (rexmux/action-name (rexmux/leader-id keys)))
 
-(defn active-window
-  "segel's focused window. PALETTE_WINDOW, its JSON, stands in for tests
-  on a display without segel."
-  []
+(defn active-window []
   (if-let [w (not-empty (System/getenv "PALETTE_WINDOW"))]
     (json/parse-string w true)
     (segel/active-window)))
@@ -90,16 +77,12 @@
   (for [e (config :jjui)]
     {:label (:label e) :keys (:type e) :source "jjui" :value (str "text:" (:type e))}))
 
-(defn chrome-leader-entries
-  "Chrome's Alt+Space map from leader.edn, run by sending each chord."
-  [grammar]
+(defn chrome-leader-entries [grammar]
   (for [b (keyleader/in-context grammar :chrome)]
     {:label (:label b) :keys (str keyleader/local-prefix " " (str/join " " (:keys b)))
      :shortcut (keyleader/shortcut (:keys b)) :source "Chrome" :value (str "chord:" (:chrome b))}))
 
 (defn chrome-entries
-  "palette.edn's Chrome rows; with GLOBAL only those that need no focused
-  Chrome: pages it opens (:url), its chrome.* actions (:api) and programs (:bin)."
   ([] (chrome-entries false))
   ([global]
    (for [[i e] (map-indexed vector (config :chrome))
@@ -114,30 +97,18 @@
     (for [e (concat from-leader (config :idea))]
       (assoc (select-keys e [:label :keys]) :source "IntelliJ" :value (str "idea:" (:action e))))))
 
-
-(defn await-keyboard!
-  "Give segel a moment to close its pick list and return the keyboard to the
-  window: it replies before it redraws."
-  []
+(defn await-keyboard! []
   (Thread/sleep 50))
 
-(defn synthetic
-  "The command that types for us: roder (T259), as `key CODE:VALUE ...` or
-  `type TEXT`."
-  [& args]
+(defn synthetic [& args]
   (into ["roder"] args))
 
-(defn type-keys!
-  "Send keys to the focused window."
-  [{:keys [type chord]}]
+(defn type-keys! [{:keys [type chord]}]
   (await-keyboard!)
   (cond chord @(p/process (apply synthetic "key" (keyleader/chord-events chord)))
         type @(p/process (synthetic "type" type))))
 
-(defn rex-entries
-  "The Rex window's commands: leader.edn's, under Alt+Space, then every other
-  action the client declares (its M-x), run with rex -C CLIENT do."
-  [grammar {:keys [actions]}]
+(defn rex-entries [grammar {:keys [actions]}]
   (let [declared (set (map :name actions))
         leader (for [b (keyleader/in-context grammar :rex)
                      :when (not (:nav b))
@@ -150,13 +121,9 @@
               {:label (:title a) :source "Rex" :value (str "rex:" (:name a))}))))
 
 (def ext-reload
-  "The ext-reload helper beside this script; a window the compositor starts may have no ~/.local/bin on PATH."
   (str (fs/path (fs/parent (fs/real-path *file*)) "ext-reload")))
 
-(defn run-chrome!
-  "Run palette.edn's Chrome row E: open its page or run its chrome.* action
-  through the ext-reload helper, else send its keys to the focused Chrome."
-  [e]
+(defn run-chrome! [e]
   (cond (:url e) (keyleader/run! [ext-reload "open" (:url e)])
         (:api e) (keyleader/run! [ext-reload "do" (:api e)])
         (:bin e) (keyleader/run! (into [(str (fs/path (fs/parent (fs/real-path *file*)) (first (:bin e))))] (rest (:bin e))))
@@ -186,9 +153,7 @@
 (defn tagged [runner entries]
   (map #(update % :value (fn [v] (str runner ":" v))) entries))
 
-(defn local-entries
-  "The focused program's rows: the program in the focused pane, then its window's."
-  [grammar {:keys [kind program] :as ctx}]
+(defn local-entries [grammar {:keys [kind program] :as ctx}]
   (concat
    (when (= :rex kind)
      (case (:id program)
@@ -201,26 +166,17 @@
      nil)))
 
 (def rex-global
-  "Rex rows that run from any window, in brygga: a Chrome pane beside
-  the focused pane (T240). A Rex window lists them among its own."
   [{:label "Chrome pane" :source "Rex" :value "brygga:mx.pane.chrome"}])
 
-(defn global-entries
-  "Rows that run from any window: the desktop's, then Chrome pages and tab
-  actions, which Chrome's own rows already hold while it has focus, then Rex's."
-  [grammar ctx]
+(defn global-entries [grammar ctx]
   (concat (tagged "desktop" (keyleader/desktop-entries grammar))
           (when-not (= :chrome (:kind ctx)) (chrome-entries true))
           (when-not (= :rex (:kind ctx)) rex-global)))
 
-(defn history-key
-  "Where this context's choices are remembered."
-  [{:keys [kind program]}]
+(defn history-key [{:keys [kind program]}]
   (keyword (str "global-" (name (or (:id program) kind)))))
 
-(defn launcher-entries
-  "Local rows, then global rows, each with the recent choices first."
-  [grammar ctx]
+(defn launcher-entries [grammar ctx]
   (let [k (history-key ctx)]
     (concat (picker/by-history k (local-entries grammar ctx))
             (picker/by-history k (global-entries grammar ctx)))))
@@ -242,9 +198,7 @@
             (run-entry! grammar ctx value)))
       (keylog/log! "cancel" "palette" "Cmd+Space" "Closed the launcher"))))
 
-(defn run-value!
-  "Run the launcher row VALUE, as the launcher would."
-  [value]
+(defn run-value! [value]
   (let [grammar (keyleader/load-grammar)
         ctx (context)]
     (picker/remember! (history-key ctx) value)

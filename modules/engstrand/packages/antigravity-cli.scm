@@ -7,7 +7,6 @@
   #:use-module (guix packages)
   #:export (antigravity-cli))
 
-;; desktop/build/antigravity/update.bb bumps these from Google's update manifest.
 (define %antigravity-cli-version "1.5.23")
 (define %antigravity-cli-build "4790387785728000")
 
@@ -45,7 +44,6 @@
                         #$(file-append glibc "/lib/ld-linux-aarch64.so.1")
                         real)
                 (mkdir-p bin)
-                ;; The store is read-only, so updates come from Guix.
                 (call-with-output-file wrapper
                   (lambda (port)
                     (format port "#!/bin/sh

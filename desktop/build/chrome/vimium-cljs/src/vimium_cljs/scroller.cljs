@@ -1,5 +1,4 @@
-;; Ported from Vimium's content_scripts/scroller.js (MIT). :does-scroll really scrolls
-;; the element and puts it back, since scrollHeight and overflow lie.
+;; Ported from Vimium's scroller.js (MIT). Test-scrolls elements because scrollHeight/overflow lie.
 (ns vimium-cljs.scroller)
 
 (defn sign [x] (cond (or (nil? x) (js/isNaN x) (zero? x)) 0 (neg? x) -1 :else 1))

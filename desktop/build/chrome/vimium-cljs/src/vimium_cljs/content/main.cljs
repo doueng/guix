@@ -22,7 +22,6 @@
 (defonce hints (atom nil))
 (defonce previous-position (atom nil))
 (defonce hints-requested (atom false))
-;; Escape was pressed over a key catcher (see dispatch) and typing has not resumed.
 (defonce typing-suspended (atom false))
 
 (defn hidden-frame?
@@ -495,10 +494,6 @@
           (and top? (.querySelector js/document app-catchers)) :app-field
           :else :field)))
 
-;; The mode badge. The frame that holds the keyboard knows the mode (in Google Docs that is a
-;; frame nobody sees), so it reports to the top frame, which draws the one badge and shows the
-;; Vomnibar over whatever was reported while its frame is open.
-
 (defonce ^:private reported (atom nil))
 (defonce ^:private indicator-state (atom {:reported "normal" :frame nil}))
 
@@ -532,9 +527,7 @@
      (let [{m :name line :line} @mode
            v (dispatch/indicator {:mode m :line line :suspended @typing-suspended :focus (focus-kind nil)
                                   :hints? @hints-requested :enabled (:enabled (rule))})]
-       ;; insert mode has no caret, as in the person's editors (T223; content.css)
        (.toggleAttribute (.-documentElement js/document) "data-vimium-cljs-insert" (= v "insert"))
-       ;; the top frame draws the badge child frames report to, so it always redraws it
        (cond top? (show-indicator! v)
              (or force (not= v @reported)) (do (reset! reported v) (send! {:type "indicator" :mode v})))))))
 
@@ -557,9 +550,6 @@
       :else false)))
 
 (defn on-keydown [^js e]
-  ;; A key consumed here has its keypress and keyup suppressed until that keyup. When the keyup
-  ;; went elsewhere (focus moved into the Vomnibar between down and up), this new keydown says
-  ;; so: forget it, or the key's next keypress in a field would be dropped.
   (when (.-isTrusted e) (swap! suppressed disj (.-code e)))
   (when (and (.-isTrusted e) (not (own-ui? e))
              (not (and (or @forwarding (ui/typing-ahead?)) (type-ahead-key! e))))
@@ -637,7 +627,6 @@
   [^js e]
   (when (.-isTrusted e)
     (reset! user-acted true)
-    ;; a click on the page closes the Vomnibar or help, as in Vimium (a click in them stays in their frame)
     (when (and top? (ui/frame-kind)) (ui/close-frame! false))
     (set-suspended! false)
     (js/setTimeout refresh-indicator! 0)
@@ -656,11 +645,10 @@
     "hints-activate" (do (hints-activate! (.-index msg) (.-mode msg)) false)
     "hints-exit" (do (hints-exit!) false)
     "hud" (do (hud! (.-text msg)) false)
-    ;; a report from a frame comes through the worker, so it can come after the focus moved here
     "indicator" (do (when top? (if (keyboard-here?) (refresh-indicator!) (show-indicator! (.-mode msg)))) false)
     "top-command" (do (when-let [f (local-commands (.-name msg))] (f (or (.-count msg) 1))) false)
     "vomnibar-keys" (do (ui/more-keys! (.-text msg) (.-enter msg)) false)
-    ;; A page without focus (the address bar has it) cannot take it back; answering false makes the worker open the popup.
+    ;; Unfocused page (e.g. address bar) cannot steal focus; worker opens popup instead.
     "vomnibar" (let [ok (.hasFocus js/document)] (when ok (vomnibar! (or (.-mode msg) "omni") (.-newTab msg))) (respond ok) false)
     "focus-frame" (do (.focus js/window) (dom/flash! (.-documentElement js/document)) false)
     "scroll-to" (do (jump-to! {:x (.-x msg) :y (.-y msg)}) false)
@@ -682,9 +670,7 @@
   (when (test-page?)
     (.setAttribute (.-documentElement js/document) "data-vimium-cljs-ready" "1")))
 
-;; On extension reload Chrome leaves the old script running, cut off from the worker, which injects a new one.
-;; The orphan must step aside, or it swallows keys in the capture phase before the new script sees them.
-
+;; Chrome leaves orphaned content scripts running on reload; retire them so they don't swallow keys.
 (defonce ^:private listening (js/AbortController.))
 
 (defn orphaned?
@@ -704,7 +690,6 @@
   (.addEventListener target type f #js {:capture capture? :signal (.-signal listening)}))
 
 (defn init []
-  ;; Tell an orphan to retire (synchronously, so its window flag is gone before we look).
   (.dispatchEvent js/window (js/Event. takeover-event))
   (when-not (.-__vimiumCljs js/window)
     (set! (.-__vimiumCljs js/window) listening)
@@ -714,7 +699,6 @@
     (listen! js/window "keypress" on-keyup true)
     (listen! js/window "focus" on-focus true)
     (listen! js/window "mousedown" on-mousedown true)
-    ;; focus moving between fields, or into this frame, changes what keys do
     (listen! js/window "focusin" (fn [e] (note-catcher-focus! e) (refresh-indicator!)) true)
     (listen! js/window "focusout" (fn [_] (js/setTimeout refresh-indicator! 0)) true)
     (listen! js/window "focus" on-window-focus false)

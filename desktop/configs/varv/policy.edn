@@ -21,7 +21,6 @@
                             :about "LangGraph research agent, the `lab` CLI with SQLite datarooms"}
             "c-editor" {:repo "~/src/c-editor" :check "make test"
                         :about "small raw-mode terminal text editor in C"}
-            ;; A fresh Worker workspace has no vendor/zed (gitignored): vendor-gpui puts it there.
             "oilfm" {:repo "~/projects/oilfm"
                      :check "[ -d vendor/zed ] || scripts/vendor-gpui; scripts/cargo test --workspace --features oilfm/ui-tests"
                      :about "oilfm, a GPUI file manager in Rust edited as oil.nvim: core property tests, the vim editor, headless window tests"}

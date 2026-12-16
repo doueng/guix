@@ -1,37 +1,25 @@
 (ns jobhunt.brief
-  "The morning brief: from the Shortlist, Offer Inbox and Content Calendar
-  rows, the three roles to apply for, who to reply to and what to post,
-  as Notion Markdown and as a one-notification summary."
   (:require [clojure.string :as str]))
 
 (def open-statuses #{"New" "To apply" "Drafted"})
 
-(defn top-roles
-  "Three open roles at three companies: drafted applications first, since
-  they are nearly sent, then the best fit, then the newest."
-  [shortlist]
+(defn top-roles [shortlist]
   (->> shortlist
        (filter #(open-statuses (get % "Status")))
        (sort-by #(str (get % "Found")) #(compare %2 %1))
-       ;; sort-by is stable, so the newest stays first among equals.
        (sort-by (juxt #(if (= "Drafted" (get % "Status")) 0 1)
                       #(- (or (get % "Fit") 0))))
        (reduce (fn [acc r] (if (some #(= (get % "Company") (get r "Company")) acc) acc (conj acc r))) [])
        (take 3)
        vec))
 
-(defn replies
-  "Offer Inbox rows that need a reply, oldest first."
-  [offers]
+(defn replies [offers]
   (->> offers
        (filter #(= "Needs reply" (get % "Status")))
        (sort-by #(or (get % "Due") (get % "Received") "9999"))
        vec))
 
-(defn to-post
-  "Posts due today or overdue and not posted; when none, the next planned
-  one; when the calendar is empty, an idea for the day."
-  [content today ideas]
+(defn to-post [content today ideas]
   (let [open (remove #(= "Posted" (get % "Status")) content)
         due (filter #(when-let [d (get % "Date")] (<= (compare (subs d 0 10) today) 0)) open)
         next-up (first (sort-by #(or (get % "Date") "9999") open))]
@@ -68,9 +56,7 @@
     (when new-count ["" (str "The morning scan added " new-count " new role" (when (not= 1 new-count) "s") " to the Shortlist.")])
     (when (seq errors) [(str "Sources that failed today: " (str/join "; " errors))]))))
 
-(defn summary
-  "The notification's body: one line per section."
-  [{:keys [roles replies post]}]
+(defn summary [{:keys [roles replies post]}]
   (str/join "\n"
             [(str "Apply: " (if (seq roles) (str/join ", " (map #(str (get % "Company") " (" (get % "Fit") ")") roles)) "nothing open"))
              (str "Reply: " (if (seq replies) (str/join ", " (map #(get % "Who") replies)) "nobody"))

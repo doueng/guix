@@ -1,23 +1,4 @@
 #!/usr/bin/env snabb
-;; segel-tty: the program Bombadil drives to test segel (T317).
-;;
-;; It starts its own headless segel, in a scratch directory with its own
-;; runtime dir, sockets, HOME and state, and never the person's session. Each
-;; key Bombadil types is one action on segel (keys below); after it the screen
-;; shows what segel and its clients say, and BAD lines for anything that breaks
-;; a rule. segel-tty.ts judges the screen.
-;;
-;;   bb segel-tty.bb --segel BIN --bin DIR --root DIR [--seed N] [--real ghostty,chrome]
-;;
-;; DIR holds probe and vkbd, which build.bb builds.
-;;
-;; Keys: n open a probe client, q a probe quits, X kill one, A one aborts,
-;; x close focused, 1-4 workspace, !@#$ move focused there, hjkl focus,
-;; HJKL move, f fullscreen, F probe asks fullscreen, U unfullscreen, m
-;; maximize, t float, p popup, P popdown, g oversize buffer, z huge min size,
-;; c click somewhere, a b d e y type a key, w window hints, Y a bound chord, o
-;; palette, ESC close overlays, r layout, G Rex tabs, R reload config, s start a real
-;; client, S stop one, + add an output, - remove one, . just look.
 
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -32,7 +13,6 @@
 (def bin-dir (or (arg "--bin") (System/getenv "SEGEL_TTY_BIN")))
 (def probe-bin (str bin-dir "/probe"))
 (def vkbd-bin (str bin-dir "/vkbd"))
-;; Each start gets its own directory under --root, as a shrink replays many times.
 (def root (let [parent (str (fs/absolutize (or (arg "--root") (str (fs/create-temp-dir {:prefix "segel-tty-"})))))]
             (fs/create-dirs parent)
             (str (fs/create-temp-dir {:dir parent :prefix "run-"}))))
@@ -49,20 +29,15 @@
     (.write logf (str (System/currentTimeMillis) " " (str/join " " xs) "\n"))
     (.flush logf)))
 
-;; Bombadil may kill this harness outright, so every process it starts is
-;; listed in pids, and run.bb kills them after Bombadil exits.
 (defn own! [proc]
   (locking logf (spit (str root "/pids") (str (.pid ^Process (:proc proc)) "\n") :append true))
   proc)
-
-;; ------------------------------------------------------------ environment
 
 (def runtime (str root "/run"))
 (def home (str root "/home"))
 (def shim (str root "/shim"))
 (def sock (str runtime "/segel.sock"))
 
-;; segel's default binds run these; in a test they must not touch the machine.
 (def shimmed ["wpctl" "brightnessctl" "eko" "rex" "varv" "grim" "slurp" "wl-copy" "ghostty" "tern"
               "flatpak" "notify-send" "loginctl" "systemctl" "herd" "shutdown" "reboot"])
 
@@ -73,8 +48,6 @@
     (let [f (str shim "/" t)]
       (spit f (str "#!/bin/sh\necho \"$(date +%s) " t " $*\" >> " root "/shim.log\nexit 0\n"))
       (fs/set-posix-file-permissions f "rwxr-xr-x")))
-  ;; chrome-unified would restart the person's document portal when no
-  ;; flatpak app runs; as in session-test.bb, its pkill and busctl do nothing.
   (doseq [t ["pkill" "busctl"]]
     (let [f (str root "/real-shim/" t)]
       (fs/create-dirs (fs/parent f))
@@ -98,8 +71,6 @@
 
 (def client-env (assoc base-env "WAYLAND_DISPLAY" "wayland-0"))
 
-;; ------------------------------------------------------------ segel
-
 (def segel (atom nil))
 (def segel-exit (atom nil))
 
@@ -117,7 +88,6 @@
         (recur (inc i))))))
 
 (defn ctl
-  "Evaluate EXPR in segel; the reply read as EDN, or {:ctl-error ...}."
   [expr]
   (if-not (and @segel (p/alive? @segel))
     {:ctl-error :down}
@@ -131,9 +101,6 @@
 (defn signal-name [exit]
   (when (and exit (> exit 128)) (get {134 "SIGABRT" 139 "SIGSEGV" 137 "SIGKILL" 143 "SIGTERM" 133 "SIGTRAP" 135 "SIGBUS"} exit (str "signal " (- exit 128)))))
 
-;; ------------------------------------------------------------ clients
-
-;; Probes by number: {:proc :lines (atom [...]) :class "probe.N" :dead-at ms}.
 (def probes (atom (sorted-map)))
 (def next-probe (atom 0))
 
@@ -164,8 +131,6 @@
 
 (defn class->probe [cls] (some (fn [[n v]] (when (= cls (:class v)) n)) @probes))
 
-;; Real clients, each with its own private bus, so none hands its window to
-;; one already running on the person's session.
 (def reals (atom {}))
 
 (defn start-real! []
@@ -177,8 +142,7 @@
                          {:out :discard :err :discard}))
           _ (loop [i 0] (when (and (< i 50) (not (fs/exists? (str dir "/bus")))) (Thread/sleep 50) (recur (inc i))))
           real-home (System/getProperty "user.home")
-          ;; The person's runtime dir, as the flatpak portal on the private bus
-          ;; looks up instances there, and segel's socket by its full path.
+          ;; Flatpak portal looks up instances in the real XDG_RUNTIME_DIR; pass segel's socket by full path.
           env (assoc client-env
                      "XDG_RUNTIME_DIR" (System/getenv "XDG_RUNTIME_DIR")
                      "WAYLAND_DISPLAY" (str runtime "/wayland-0")
@@ -214,12 +178,8 @@
     (swap! reals dissoc id)
     (str "stop " id)))
 
-;; ------------------------------------------------------------ input
-
-;; The last typed key, who had focus and the probes' line counts before it.
 (def typed (atom nil))
 
-;; One virtual keyboard for the whole run (vkbd.c), fed evdev codes.
 (def vkbd (atom nil))
 (def vkbd-replies (java.util.concurrent.LinkedBlockingQueue.))
 
@@ -244,7 +204,6 @@
 (def modkey {"shift" [42 1] "ctrl" [29 4] "alt" [56 8] "logo" [125 64]})
 
 (defn chord!
-  "Press MODS and KEY as the laptop's keyboard does, then release all."
   [mods key]
   (let [mask (reduce + 0 (map (comp second modkey) mods))
         k (keycode key)]
@@ -263,13 +222,10 @@
     (reset! typed {:ch ch :before before :focus focus :class cls :overlay overlay :at (System/currentTimeMillis)})
     (str "type " ch)))
 
-;; segel's default binds that only move windows and open its own UI.
 (def chords
   [[["alt"] "1"] [["alt"] "2"] [["alt" "shift"] "3"] [["ctrl" "alt"] "l"] [["ctrl" "alt"] "h"]
    [["ctrl" "alt"] "f"] [["ctrl" "alt"] "v"] [["alt"] "w"] [["logo"] "space"] [["logo"] "f"]
    [["alt"] "space"] [[] "esc"] [[] "enter"] [[] "down"] [["ctrl" "alt" "shift"] "l"]])
-
-;; ------------------------------------------------------------ outputs
 
 (def outputs-supported (atom nil))
 (def outputs (atom 1))
@@ -283,8 +239,6 @@
                    "(segel.core/remove-output! -1)"))]
       (when (true? r) (swap! outputs (if (= op :add) inc dec)))
       (str (name op) "-output " (pr-str r) " outputs=" @outputs))))
-
-;; ------------------------------------------------------------ actions
 
 (def moves (atom nil))
 
@@ -341,8 +295,6 @@
       \+ (output-op! :add)
       \- (output-op! :remove)
       nil)))
-
-;; ------------------------------------------------------------ the screen
 
 (def snap-expr
   (pr-str '(let [w @segel.main/wm
@@ -406,17 +358,13 @@
     (when (not= (set raw) (set (keys by-id))) (conj! bad ["zig-clj-split" (sort raw) (sort (keys by-id))]))
     (when-let [{:keys [id ws got]} @moves]
       (when (and (by-id id) (not= ws got)) (conj! bad ["move-failed" id ws got])))
-    ;; Clients: a probe that mapped is a window, one that died is not.
     (let [classes (set (map :class wins))]
       (doseq [[n {:keys [class dead-at born exit] :as pr}] @probes
               :let [st (probe-state pr)]]
         (when (and (not dead-at) (:cfg st) (> (- now born) 1500) (not (classes class))) (conj! bad ["client-unmapped" class]))
         (when (and dead-at (> (- now dead-at) 1500) (classes class)) (conj! bad ["window-leak" class]))
         (when (:proto-error st) (conj! bad ["protocol-error" class (:proto-error st)]))
-        ;; A release whose press segel kept (a bind, the palette, hints) still
-        ;; reaches the client: known, so only --strict shows it.
         (when (and strict (seq (:stray st))) (conj! bad ["stray-release" class (:stray st)]))
-        ;; The keyboard is on the window segel calls focused, and on no other.
         (when (and (not dead-at) (:kbd st) (> (- now (or (:acted @last-frames) 0)) 600)
                    (not= class (:class (by-id focused))))
           (conj! bad ["keyboard-elsewhere" class :focus focused]))
@@ -442,8 +390,6 @@
               (conj! bad ["input-misrouted" ch :focus focus :want want :got (vec got)]))
             (reset! typed nil)))))
     (when (:error s) (conj! bad ["segel-error" (:error s)]))
-    ;; Unified memory invariants: wallpaper CPU copy is freed after GPU upload
-    ;; and segel's dmabuf/memfd fd count never leaks unboundedly across churn.
     (when (and (pos? (or (:frames s) 0)) (pos? (or (:wp-cpu-bytes s) 0)))
       (conj! bad ["wp-cpu-leak" (:wp-cpu-bytes s)]))
     (when-let [spid (when @segel (.pid ^Process (:proc @segel)))]
@@ -479,7 +425,6 @@
         :else
         (let [{:keys [frames]} s
               prev @last-frames
-              ;; No output, no frames: only a stall with one counts.
               stalled (and prev (pos? @outputs) (= frames (:frames prev)) (> (- now (:at prev)) 1500))]
           (when (or (nil? prev) (not= frames (:frames prev))) (swap! last-frames assoc :frames frames :at now))
           (conj! lines (str "SEGEL UP" (when stalled " STALLED") " outputs=" @outputs " ws=" (:ws s) " focus=" (:focused s)
@@ -495,15 +440,11 @@
                               (if floating " float" "") (if fullscreen " fs" ""))))))
       (conj! lines (str "ACT " @last-action))
       (let [out (persistent! lines)]
-        ;; Only a change is drawn, so Bombadil sees the screen settle and a
-        ;; replay sees the same screens.
         (when (not= out @last-screen)
           (reset! last-screen out)
           (when (some #(str/starts-with? % "BAD") out) (log! "screen" (pr-str out)))
           (print (str "\u001b[H\u001b[2J" (str/join "\r\n" out) "\r\n"))
           (flush))))))
-
-;; ------------------------------------------------------------ main
 
 (defn cleanup! []
   (doseq [id (keys @reals)] (try (stop-real! id) (catch Exception _ nil)))

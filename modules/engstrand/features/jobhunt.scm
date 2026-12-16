@@ -6,9 +6,6 @@
   #:use-module (gnu services)
   #:export (feature-familiar-jobhunt))
 
-;; The Job Hunt HQ in Notion (T313, docs/jobhunt.html). ntn is Notion's CLI;
-;; desktop/bin/jobhunt drives it. Its token and the HQ's ids live in
-;; ~/.config/jobhunt, outside the repo.
 (define %jobhunt-services
   (simple-service 'familiar-jobhunt home-shepherd-service-type
     (list (home-timer-service

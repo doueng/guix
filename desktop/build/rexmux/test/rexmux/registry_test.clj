@@ -1,7 +1,4 @@
 (ns rexmux.registry-test
-  "The registry against a real help document (Rex preview.21, API revision
-  18, saved in test/fixtures), so a new Rex revision that breaks command
-  generation fails here first."
   (:require [cheshire.core :as json]
             [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
@@ -25,9 +22,7 @@
   (is (contains? registry :rex/session.new_split))
   (is (contains? registry :rex/com.superlogical.terminal.write)))
 
-(defn gen-value
-  "A generator of values valid for SCHEMA (the subset Rex uses)."
-  [{:keys [type enum minimum maximum]}]
+(defn gen-value [{:keys [type enum minimum maximum]}]
   (let [t (if (sequential? type) (first (remove #{"null"} type)) type)]
     (cond enum (gen/elements enum)
           (= t "integer") (gen/choose (or minimum 0) (or maximum 1000))
@@ -37,10 +32,7 @@
           (= t "array") (gen/return [])
           :else (gen/return {}))))
 
-(defn gen-args
-  "Generator of valid argument maps for CMD: every required non-context
-  argument, and some of the optional ones."
-  [cmd]
+(defn gen-args [cmd]
   (let [props (get-in cmd [:schema :properties])
         req (set (map keyword (get-in cmd [:schema :required])))
         own (vec (remove #(contains? reg/ctx-args (key %)) props))]
@@ -50,8 +42,6 @@
                      (map vector own (rest vals) chosen))))))
 
 (def simple-api
-  "API commands whose arguments the generator can fill: no object-typed
-  arguments, whose shape the schema leaves open."
   (filter (fn [c] (every? (fn [[_ s]] (not (some #{"object"} (flatten [(:type s)])))) (get-in c [:schema :properties]))) api))
 
 (defn- call-ok? [cmd [kind method call-args]]

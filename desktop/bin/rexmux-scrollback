@@ -1,16 +1,7 @@
 #!/usr/bin/env snabb
-;; A Rex pane's scrollback in $EDITOR, for rexmux's copy mode and search
-;; (Alt+Space e and Alt+Space s s), as Herdr's edit_scrollback opened it.
-;; rexmux runs it in a floating layer over the pane:
-;;   rexmux-scrollback SESSION BLOCK [TEXT]
-;; $EDITOR, Tern by default, opens it at the top: Tern takes no line or
-;; search argument, so TEXT is unused. The layer closes with
-;; the editor.
 (require '[babashka.fs :as fs] '[babashka.process :as p])
 
-(defn prune-stale-files!
-  "Remove orphaned /tmp/rexmux-scrollback-*.txt files older than an hour."
-  []
+(defn prune-stale-files! []
   (let [cutoff (- (System/currentTimeMillis) (* 60 60 1000))]
     (doseq [f (try (fs/glob "/tmp" "rexmux-scrollback-*.txt") (catch Exception _ []))
             :when (< (.toMillis (fs/last-modified-time f)) cutoff)]

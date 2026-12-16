@@ -24,8 +24,7 @@ if (process.argv.includes('--test')) {
   process.exit(0);
 }
 
-// Empty ext/ rather than remove it: Chrome's Flatpak sandbox, or the document portal, holds ext/ itself, and a
-// new directory at the same path would not be the one Chrome loaded.
+// Empty ext/ in place: Flatpak sandbox/document portal pins the directory inode.
 mkdirSync(OUT, { recursive: true });
 for (const f of readdirSync(OUT)) rmSync(join(OUT, f), { recursive: true, force: true });
 mkdirSync(join(OUT, 'js'), { recursive: true });

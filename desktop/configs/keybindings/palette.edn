@@ -1,17 +1,5 @@
-{;; Chrome's actions, for segel's palettes (desktop/configs/segel/init.clj): Alt+Space Space in
- ;; Chrome lists them all, and Cmd+Space lists them everywhere, first while Chrome has focus.
- ;; Each row runs one way, the most reliable Chrome offers for it:
- ;;   :url    a page, chrome:// ones too, opened in a new tab by the ext-reload helper
- ;;   :api    a chrome.* call in the ext-reload helper (ext-reload do ACTION; bg.js chromeAction)
- ;;   :chord  Chrome's own keyboard shortcut, sent to Chrome by segel; a vector is steps:
- ;;           chords, {:text "..."} typed and {:wait ms}
- ;;   :type   Vimium keys typed into the page (listed only while Chrome has focus)
- ;;   :bin    a program from desktop/bin and its arguments, as ["yt-play" "pause"]
- ;; :url, :api, :bin and :chord rows run from any window; a :chord row focuses Chrome first.
- ;; :keys is the direct key, which the palette shows. desktop/bin/palette reads the table too.
- :chrome
- [;; Pages
-  {:label "History" :keys "Ctrl+H" :url "chrome://history"}
+{:chrome
+ [{:label "History" :keys "Ctrl+H" :url "chrome://history"}
   {:label "Recent tabs from other devices" :url "chrome://history/syncedTabs"}
   {:label "Downloads" :keys "Ctrl+J" :url "chrome://downloads"}
   {:label "Bookmark manager" :keys "Ctrl+Shift+O" :url "chrome://bookmarks"}
@@ -43,7 +31,6 @@
   {:label "Managed by policy (chrome://policy)" :url "chrome://policy"}
   {:label "All chrome:// pages" :url "chrome://chrome-urls"}
   {:label "Chrome help center" :keys "F1" :url "https://support.google.com/chrome"}
-  ;; Tabs and windows, through Chrome's API
   {:label "New tab" :api "new-tab"}
   {:label "New window" :keys "Ctrl+N" :api "new-window"}
   {:label "New incognito window" :keys "Ctrl+Shift+N" :api "new-incognito-window"}
@@ -63,8 +50,6 @@
   {:label "Bookmark this tab" :keys "Ctrl+D" :api "bookmark"}
   {:label "Bookmark all tabs (into a new folder)" :keys "Ctrl+Shift+D" :api "bookmark-all-tabs"}
   {:label "Add to reading list" :api "reading-list"}
-  ;; The YouTube workspace (T489, desktop/bin/yt-play): Cmd+O shows it; in its browser
-  ;; vimium-cljs's M and gm send a video to its mpv; Alt+Space v in the browser or mpv drives it.
   {:label "YouTube workspace: browser and mpv" :keys "Cmd+O" :bin ["yt-play" "workspace"]}
   {:label "YouTube: mpv fullscreen or back" :keys "Alt+Space v f" :bin ["yt-play" "fullscreen"]}
   {:label "YouTube: mpv play or pause" :keys "Space / Alt+Space v Space" :bin ["yt-play" "pause"]}
@@ -75,12 +60,10 @@
   {:label "YouTube: watch later" :keys "Ctrl+W" :bin ["yt-play" "goto" "watch-later"]}
   {:label "YouTube: mpv next in its queue" :bin ["yt-play" "next"]}
   {:label "YouTube: close mpv" :keys "Alt+Space v d" :bin ["yt-play" "stop"]}
-  ;; Chrome's keyboard shortcuts
   {:label "DevTools: open or close (developer tools, inspector)" :keys "Ctrl+Shift+I" :chord "ctrl+shift+i"}
   {:label "DevTools: inspect element (Elements)" :keys "Ctrl+Shift+C" :chord "ctrl+shift+c"}
   {:label "DevTools: console" :keys "Ctrl+Shift+J" :chord "ctrl+shift+j"}
-  ;; A DevTools panel: Ctrl+Shift+C twice opens DevTools, or keeps it open (Ctrl+Shift+I and J
-  ;; would close it), and leaves the keyboard there; its command menu then shows the panel.
+  ;; Chrome: Ctrl+Shift+C twice keeps DevTools open and focused (I/J toggle it closed).
   {:label "DevTools: network" :chord ["ctrl+shift+c" {:wait 1500} "ctrl+shift+c" {:wait 500} "ctrl+shift+p" {:wait 800} {:text "show network"} {:wait 800} "enter"]}
   {:label "DevTools: sources (debugger)" :chord ["ctrl+shift+c" {:wait 1500} "ctrl+shift+c" {:wait 500} "ctrl+shift+p" {:wait 800} {:text "show sources"} {:wait 800} "enter"]}
   {:label "DevTools: application (storage, cookies, service workers)" :chord ["ctrl+shift+c" {:wait 1500} "ctrl+shift+c" {:wait 500} "ctrl+shift+p" {:wait 800} {:text "show application"} {:wait 800} "enter"]}
@@ -97,19 +80,16 @@
   {:label "Address bar" :keys "Alt+D" :chord "alt+d"}
   {:label "Caret browsing" :keys "F7" :chord "f7"}
   {:label "Report an issue" :keys "Alt+Shift+I" :chord "alt+shift+i"}
-  ;; Items with neither shortcut, URL nor API, through Chrome's menu (⋮, Alt+F) by its keys: an
-  ;; underlined letter, or counted up from Exit, the last item (Chrome 159).
+  ;; Chrome 159 ⋮ menu (Alt+F): no shortcut/API; counted up from Exit.
   {:label "Chrome menu (⋮)" :keys "Alt+F" :chord "alt+f"}
   {:label "Translate page" :chord ["alt+f" {:wait 600} "r"]}
   {:label "Cast this tab (Chromecast, cast to a device)" :chord ["alt+f" {:wait 600} "up" "up" "up" "up" "up" "right" {:wait 400} "c"]}
   {:label "Create a QR code for this page" :chord ["alt+f" {:wait 600} "up" "up" "up" "up" "up" "right" {:wait 400} "q"]}
   {:label "Search this tab with Google Lens" :chord ["alt+f" {:wait 600} "up" "up" "up" "up" "up" "up" "up" "up" "enter"]}
-  ;; vimium-cljs's commands, by the keys its manifest suggests
   {:label "Vertical tabs: the tab list in the side panel" :keys "Alt+E" :chord "ctrl+shift+e"}
   {:label "Vomnibar: open a URL, bookmark or history here" :keys "Ctrl+L" :chord "ctrl+shift+h"}
   {:label "Vomnibar: open in a new tab" :keys "Cmd+T" :chord "ctrl+shift+y"}
   {:label "Tab selector: search open tabs" :keys "T" :chord "ctrl+shift+k"}
-  ;; Vimium keys in the page
   {:label "Link hints: follow a link" :keys "f" :type "f"}
   {:label "Link hints: open a link in a new tab" :keys "F" :type "F"}
   {:label "Open URL, bookmark or history" :keys "o" :type "o"}
@@ -139,7 +119,6 @@
   {:label "Project tool window" :keys "palette (Alt+1 is workspace 1)" :action "ActivateProjectToolWindow"}
   {:label "Comment line" :keys "Ctrl+/" :action "CommentByLineComment"}
   {:label "Go to implementation" :keys "gi" :action "GotoImplementation"}]
- ;; jjui's default keys (jjui 0.10), typed into its pane.
  :jjui
  [{:label "New change" :type "n"}
   {:label "Describe in editor" :type "D"}

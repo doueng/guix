@@ -1,18 +1,4 @@
 (ns tern-e2e
-  "Tern resumed by Rex (OSC 7577, T483) on a throwaway Rex server
-  (rexmux.testserver: its own HOME and socket, never yours) with this
-  checkout's desktop/configs/rex/init.lua and a real Tern (TERN_BIN, else
-  tern on PATH):
-  - Tern on two files reports tern --resume FILE in its directory, and Rex
-    trusts it; a Tern whose state file lies outside ~/.local/state/tern/resume
-    is recorded but not trusted;
-  - a power cut (the server dies first, then its programs): the trusted Tern
-    comes back in its pane and directory on the same files, the file it was
-    in current at the line it was on, and reports again; the untrusted one
-    comes back as a plain shell;
-  - :q drops the record, so the next power cut brings back a shell.
-
-    snabb tern-e2e    (from desktop/build/resume; TERN_BIN=path for a build)"
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.edn :as edn]
@@ -36,8 +22,6 @@
   (or (not-empty (System/getenv "TERN_BIN")) (some-> (fs/which "tern") str)))
 
 (defn- home!
-  "The test HOME: Tern first on PATH (as tern, so its argv0 names it), the
-  state directory Home has, and a project with two files."
   [root]
   (let [bin (str root "/bin") proj (str root "/proj")]
     (fs/create-dirs bin) (fs/create-dirs proj)
@@ -88,7 +72,6 @@
           (check! "a Tern whose state file is elsewhere is recorded but not trusted"
                   (wait-for 10000 #(and (seq (records @s u)) (nil? (trusted @s u))))
                   (pr-str (records @s u)))
-          ;; In b.txt (the last opened), on its third line.
           (ts/rex! @s "send" "-b" b "jj")
           (check! "Tern's state file follows its cursor"
                   (wait-for 8000 #(let [ss (session f)]
@@ -109,7 +92,6 @@
           (check! "both files are open again" (= 2 (count (:files (session f)))) (pr-str (session f)))
           (check! "the untrusted Tern comes back as a plain shell" (wait-for 8000 #(bare-shell? @s u))
                   (pr-str (call @s u "process")))
-          ;; :q is the user ending Tern: the record and the state file go.
           (ts/rex! @s "send" "-b" b "\u001b")
           (Thread/sleep 300)
           (ts/rex! @s "send" "-b" b ":qa!\r")

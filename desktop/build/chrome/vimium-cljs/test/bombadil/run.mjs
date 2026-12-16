@@ -7,10 +7,10 @@ import { startServer, controller } from '../lib/server.mjs';
 
 const arg = (name, dflt) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : dflt; };
 const time = arg('--time', '3m');
-const page = arg('--page', ''); // a fixture to start on, as docs.html
+const page = arg('--page', '');
 const out = arg('--output', mkdtempSync(join(tmpdir(), 'vimium-cljs-bombadil-')));
 mkdirSync(out, { recursive: true });
-const trace = join(out, 'trace.bin'); // Bombadil 0.8 writes one binary trace file; read it with bombadil trace
+const trace = join(out, 'trace.bin');
 
 function bombadilBin() {
   if (process.env.BOMBADIL) return process.env.BOMBADIL;

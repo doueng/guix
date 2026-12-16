@@ -1,11 +1,4 @@
 #!/usr/bin/env snabb
-;; The system's core handler (%core-handler, modules/engstrand/system/asahi.scm,
-;; T458), built, then run as the kernel would with its directory and free-space
-;; floor swapped for a temp dir and 1 byte (a copy; the store file is untouched).
-;;
-;;   snabb desktop/build/disk-prune/core-handler-test.bb [HANDLER [FLOOR]]
-;;
-;; HANDLER defaults to a guix build of it; FLOOR, when given, checks the drop.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (def store-handler

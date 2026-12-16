@@ -1,18 +1,3 @@
-;; Opening and closing a Rex tab in the windows mode shows each change at
-;; once, with no in-between frame (T440): no layout that tiles a new pane
-;; window beside the tab group before it becomes a tab, no tab that shows
-;; between a closed one and its right neighbour, and a tab bar that changes
-;; with its window, not a frame before or after it. On the hidden test
-;; display: a throwaway Rex server, the hub with brygga-panes drawing a
-;; window per pane in a nested segel of this checkout's config.
-;;
-;;   snabb verify:tabflicker [--keep] [--shots]
-;;
-;; It records in the nested segel every layout segel solves (the windows it
-;; shows and its tab bars) and every layout and tab bar it hands the GPU,
-;; with the frame count at that moment; --shots also grabs the test display
-;; with grim as fast as it can while each change runs (FLICKER_OUT keeps
-;; them). Fails on any in-between state.
 (ns brygga.tabflicker-e2e
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -41,8 +26,6 @@
                "test-display" "--name" display "exec" "--" "dbus-run-session" "--" f)))
 
 (defn- kill-ours!
-  "Every process whose command line names ROOT: this run's brygga-panes and
-  helpers, never the person's."
   [root]
   (doseq [pid (keep #(parse-long (str/trim %)) (str/split-lines (str (:out (p/sh "pgrep" "-f" "--" root)))))]
     (p/sh "kill" (str pid))))
@@ -53,12 +36,7 @@
     (json/parse-string out true)))
 
 (def record-form
-  ;; In the nested segel: each layout it solves when its state changes (what
-  ;; shows and the tab bars), and each layout and UI tree sync-scene! hands
-  ;; the GPU, with the frames drawn so far.
   '(let [log (atom [])
-         ;; The pill labels as sync-scene! draws them: a reconcile's labels,
-         ;; else the window's title.
          snap (fn [st] (let [s (segel.state/solve-active st)
                              labels (apply merge (vals (:ws-tab-labels st)))]
                          {:wins (mapv :id (:windows s))
@@ -93,19 +71,12 @@
   (filter #(= pane-class (:class %)) (nv/ctl segel '(vec (segel.main/windows)))))
 
 (defn misnumbered?
-  "Whether a state's tab pills do not read 1..n in order (T431), or one
-  still shows a relay's placeholder title."
   [{:keys [labels]}]
   (and (seq labels)
        (not= (map #(some->> (re-find #"^(?:\S+ )?(\d+)(?: |$)" (str %)) second parse-long) labels)
              (range 1 (inc (count labels))))))
 
 (defn in-between
-  "The states (the recorder's :state entries, the first where the change
-  began) that are neither where it began nor where it ended: a layout
-  showing more than the tab's one window, a tab bar whose members are not
-  the start's or the end's, an active tab that is neither, or pills not
-  numbered 1..n (one Rex group: the bar is the first)."
   [states]
   (let [s0 (first states) s1 (last states)]
     (vec (for [s (rest states)
@@ -118,8 +89,6 @@
            s))))
 
 (defn- shots!
-  "Grab the test display with grim as fast as it can into DIR until the
-  returned function is called; then the files."
   [dir]
   (fs/create-dirs dir)
   (let [script (str dir "/grab.sh")]
@@ -131,8 +100,6 @@
         (sort (map str (fs/glob dir "*.ppm")))))))
 
 (defn- step!
-  "Run F (the change) with the recorder's log cleared; what segel did until
-  it settled."
   [segel tag shots-dir f settle?]
   (Thread/sleep 1500)
   (let [stop (when shots-dir (shots! (str shots-dir "/" tag)))
@@ -190,7 +157,6 @@
         (throw (ex-info "three pane windows did not come up" {:windows (panes segel)})))
       (Thread/sleep 2000)
       (nv/ctl segel record-form)
-      ;; The hub refuses commands until its engine has loaded them.
       (wait-for 20000 #(zero? (:exit (do! "mx.tab.select_1"))))
       (let [open (step! segel "open" shots-dir #(do! "mx.tab.new")
                         #(and (= 4 (tabs)) (= 4 (bar-n))))
@@ -200,8 +166,6 @@
             close (step! segel "close" shots-dir #(do! "mx.tab.close")
                          #(and (= 3 (tabs)) (= 3 (bar-n))))
             bar (fn [s] (first (:bars s)))]
-        ;; Where each change must end: the new tab shows; tab 2 shows on switch;
-        ;; a closed tab's right neighbour shows (T438).
         [(assoc open :end-ok (let [[s0 s1] ((juxt first last) (:states open))]
                                (= (:active (bar s1)) (first (remove (set (:members (bar s0))) (:members (bar s1)))))))
          (assoc sw :end-ok (let [s1 (last (:states sw))]

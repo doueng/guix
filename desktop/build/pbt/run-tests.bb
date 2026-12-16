@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; run-tests.bb FILE...: run the clojure.test namespaces of test FILES and exit
-;; 1 when any test fails, the command mut runs per mutant in a Clojure repo
-;; ({tests} in pbt/gate.edn). Give the repo's classpath with -cp.
 (require '[clojure.string :as str] '[clojure.test :as t])
 
 (def nss

@@ -1,8 +1,3 @@
-;; preflight.bb's reading of beatdropd's log, offline: it must judge only the
-;; last start, see through the ANSI colours beatdropd writes, and fail every
-;; log check when the log is unreadable rather than pass on nothing.
-;;
-;;   snabb desktop/build/beatdrop/preflight-test.bb
 (load-file (str (babashka.fs/parent *file*) "/preflight.bb"))
 (ns beatdrop.preflight-test
   (:require [beatdrop.preflight :as pf]
@@ -54,8 +49,6 @@
                "the built-in headphone jack device (AppleJ313) is present in PipeWire"]]
       (check (not (by-name n)) (str "unreadable log/pw fails: " n)))))
 
-;; PipeWire graph checks: exact ALSA paths, Bluetooth speaker doesn't false-fail,
-;; and a missing AppleJ313 device (broken UCM / missing headphone jack) is caught.
 (let [sink {"type" "PipeWire:Interface:Node"
             "info" {"props" {"node.name" "beatdropd.speakers" "media.class" "Audio/Sink"}}}
       bt-spk {"type" "PipeWire:Interface:Node"

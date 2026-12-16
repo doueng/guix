@@ -1,16 +1,4 @@
 (ns brygga.chrome-verify
-  "A Chrome pane in the windows mode end to end (T240), on the hidden test
-  display: the hub (brygga.windows) against a throwaway Rex server, a throwaway
-  flatpak Chrome with the ext-reload helper on a test port, and M-x Chrome:
-  new pane, which splits the focused pane with desktop/bin/rex-chrome.
-
-  Checks: the pane gets a Chrome window and no Ghostty window; its claim names
-  that window; the pane is titled with the page; Rex focusing the pane focuses
-  the Chrome window, and focusing another tab's pane leaves it; closing the
-  Chrome window closes the pane. Screenshots in the run's directory. Sway only
-  focuses (brygga.place); placement in tab bars is brygga.external-test's.
-
-    bb verify:chrome [--keep]   (from desktop/build/brygga)"
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -65,7 +53,6 @@
                "test-display" "--name" display "exec" "--" "dbus-run-session" "--" f)))
 
 (defn- helper!
-  "The ext-reload helper, pointed at PORT, and its hub; returns [dir hub]."
   [root port]
   (let [src (str root "/helper-src") dir (str root "/helper")]
     (fs/copy-tree (str checkout "/desktop/build/chrome/ext-reload/reloader") src)
@@ -122,7 +109,6 @@
           (check! "no slot ever opened for it" (not (re-find (re-pattern (str "slot :(open|assign) \\d+ " block)) (slurp (str root "/hub.log")))) block)
           (check! "the pane is titled with the page" (wait-for 10000 #(= "New Tab" (title s sid block))) (title s sid block))
           (shot! "01-chrome-pane")
-          ;; Focus: Rex to the Chrome window and away.
           (ts/rex! s "focus" "-s" sid block)
           (check! "Rex focusing the pane focuses its Chrome window" (wait-for 5000 #(= (:id win) (:id (focused)))) (pr-str (focused)))
           (do! "mx.tab.select_2")
@@ -131,7 +117,6 @@
           (ts/rex! s "focus" "-s" sid block)
           (check! "and back" (wait-for 5000 #(= (:id win) (:id (focused)))) (pr-str (focused)))
           (shot! "02-chrome-focused")
-          ;; The person closes the Chrome window.
           (in-display "swaymsg" (str "[con_id=" (:id win) "] kill"))
           (check! "closing the Chrome window closes the pane" (wait-for 15000 #(not ((blocks s sid) block))) (pr-str (blocks s sid)))
           (check! "the other panes keep their windows" (= 4 (count (panes))) (pr-str (map :title (panes))))

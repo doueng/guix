@@ -1,25 +1,3 @@
-// brygga-panes: one program that draws every Rex pane as a window of its own
-// (T232 step 4, docs/own-compositor.html). It takes the place of the windows
-// mode's shared Ghostty process and its brygga-render --relay children: each
-// window speaks the relay protocol to the hub (brygga.windows) itself, keeps
-// the pane's one libghostty-vt terminal, decoded from Rex's snapshot and fed
-// the live bytes, and draws it with FreeType directly into a zero-copy
-// zwp_linux_dmabuf_v1 linear DRM dumb buffer (via kernel ioctls, zero Mesa/LLVM
-// overhead; falling back to wl_shm when no dumb-buffer DRM card or linear
-// dmabuf support is available), with a single shared row-band scratch buffer
-// and buffer release while suspended. So on our
-// side a pane has one parser and no outer terminal, and a key goes from
-// Wayland to the hub's socket without Ghostty or a pty in between.
-//
-//   brygga-panes --open HUB-SOCKET SLOT   ask the running brygga-panes for a
-//                                       window (starting it when none runs)
-//   brygga-panes --serve                  run it in the foreground
-//
-// Threads: the main thread owns Wayland, drawing and input. Each window has
-// a reader thread for its hub connection, which decodes the snapshot and
-// writes the live bytes into the terminal under the window's mutex, then
-// wakes the main thread. Drawing copies the terminal into a render state
-// under the mutex and paints the rows libghostty marks dirty outside it.
 #define _GNU_SOURCE
 #include <ghostty/vt.h>
 #include <ft2build.h>
@@ -84,7 +62,6 @@ static bool write_all(int fd, const void *p, size_t n) {
   return true;
 }
 
-// ---- settings: the person's Ghostty config, so a pane looks as it did ----
 typedef struct { uint8_t r, g, b; } Rgb;
 static struct {
   char family[256];
@@ -94,11 +71,11 @@ static struct {
   Rgb bg, fg, cursor, cursor_text, sel_bg, sel_fg; bool has_cursor, has_cursor_text, has_sel, has_sel_fg;
   Rgb palette[256];
   GhosttyCursorStyle cursor_style;
-  double pad_x, pad_y;  // points
-  char style[4][64];  // font-style, -bold, -italic, -bold-italic: a face's style name, or empty for its weight
+  double pad_x, pad_y;
+  char style[4][64];
   char theme[128];
-  uint64_t image_limit;  // bytes of Kitty images per pane (image-storage-limit)
-  double scroll_precision, scroll_discrete;  // mouse-scroll-multiplier: touchpad, wheel
+  uint64_t image_limit;
+  double scroll_precision, scroll_discrete;
 } cfg = { "monospace", 12, false, 1.0, {0x28,0x2c,0x34}, {0xff,0xff,0xff}, {0}, {0}, {0}, {0}, false, false, false, false, {{0}},
           GHOSTTY_CURSOR_STYLE_BLOCK, 2, 2, {"", "", "", ""}, "", 320000000, 1, 3 };
 
@@ -109,8 +86,6 @@ static bool parse_rgb(const char *s, Rgb *c) {
   c->r = (uint8_t)(v >> 16); c->g = (uint8_t)(v >> 8); c->b = (uint8_t)v;
   return true;
 }
-// Ghostty's mouse-scroll-multiplier: N for both, or precision:N and
-// discrete:N, comma-separated; clamped as Ghostty does.
 static void parse_scroll(char *v) {
   for (char *s = strtok(v, ","); s; s = strtok(NULL, ",")) {
     while (*s == ' ') s++;
@@ -130,7 +105,7 @@ static void xterm_palette(void) {
   for (int i = 0; i < 24; i++) { uint8_t v = (uint8_t)(8 + i * 10); cfg.palette[232 + i] = (Rgb){ v, v, v }; }
 }
 static void read_config(const char *path, bool theme);
-static char config_dir[512];  // the directory of the file being read, for a relative config-file
+static char config_dir[512];
 static void config_line(char *line, bool theme) {
   char *h = strchr(line, '#'); if (h && (h == line || h[-1] == ' ') && !strstr(line, "= #") && !strstr(line, "=#")) *h = 0;
   char *eq = strchr(line, '='); if (!eq) return;
@@ -170,7 +145,6 @@ static void config_line(char *line, bool theme) {
     if (c && i >= 0 && i < 256) parse_rgb(c + 1, &cfg.palette[i]);
   }
   else if (!strcmp(k, "config-file") && !theme) {
-    // As in Ghostty: a relative path is from the including file's directory.
     char *p = v; if (*p == '?') p++;
     char full[1024];
     if (*p != '/' && config_dir[0]) { snprintf(full, sizeof full, "%s/%s", config_dir, p); p = full; }
@@ -187,8 +161,6 @@ static void read_config(const char *path, bool theme) {
   fclose(f);
   snprintf(config_dir, sizeof config_dir, "%s", saved);
 }
-// Ghostty's themes: a name as written, or with dashes for spaces in any case
-// (catppuccin-mocha is Catppuccin Mocha), in its share/ghostty/themes.
 static bool theme_name_eq(const char *a, const char *b) {
   for (; *a && *b; a++, b++) {
     char x = (char)tolower((unsigned char)*a), y = (char)tolower((unsigned char)*b);
@@ -201,7 +173,6 @@ static void load_theme(void) {
   if (!cfg.theme[0]) return;
   char *t = cfg.theme, *dark = strstr(t, "dark:");
   if (dark) { t = dark + 5; char *c = strchr(t, ','); if (c) *c = 0; }
-  // Ghostty's order: the config directory's themes, then its own.
   char dirs[9][512]; int nd = 0;
   const char *xch = getenv("XDG_CONFIG_HOME");
   if (xch && *xch) snprintf(dirs[nd++], 512, "%s/ghostty/themes", xch);
@@ -227,22 +198,20 @@ static void load_config(void) {
   char p[1024];
   if (xdg && *xdg) snprintf(p, sizeof p, "%s/ghostty/config", xdg); else snprintf(p, sizeof p, "%s/.config/ghostty/config", home ? home : "");
   read_config(p, false);
-  const char *extra = getenv("BRYGGA_PANES_CONFIG");  // the pane config, as for Ghostty's --config-file
+  const char *extra = getenv("BRYGGA_PANES_CONFIG");
   if (extra && *extra) read_config(extra, false);
   load_theme();
-  // The theme sets colors; the person's own lines win over it, as in Ghostty.
   read_config(p, false);
   if (extra && *extra) read_config(extra, false);
 }
 
-// ---- fonts: FreeType faces from fontconfig, one glyph cache per size ----
 typedef struct { uint32_t cp; uint8_t style; uint8_t color; int16_t w, h, l, t; uint8_t *px; bool used; } Glyph;
 #define GCAP 8192
 typedef struct Font {
-  int px;              // pixel size
-  FT_Face face[4];     // regular, bold, italic, bold italic
-  FT_Face fb[16]; int nfb;  // fallbacks, found as needed
-  int cw, ch, asc, ul_pos, ul_th, st_pos, st_th;  // underline and strikethrough: top row from the cell's top, thickness
+  int px;
+  FT_Face face[4];
+  FT_Face fb[16]; int nfb;
+  int cw, ch, asc, ul_pos, ul_th, st_pos, st_th;
   Glyph *cache;
   struct Font *next;
 } Font;
@@ -256,13 +225,10 @@ static void find_faces(void) {
   static const int weights[4] = { FC_WEIGHT_REGULAR, FC_WEIGHT_BOLD, FC_WEIGHT_REGULAR, FC_WEIGHT_BOLD };
   static const int slants[4] = { FC_SLANT_ROMAN, FC_SLANT_ROMAN, FC_SLANT_ITALIC, FC_SLANT_ITALIC };
   FcInit();
-  // A family that is not installed gets fontconfig's choice, as in Ghostty.
   const char *family = cfg.family;
   for (int i = 0; i < 4; i++) {
     FcPattern *pat = FcPatternCreate();
     FcPatternAddString(pat, FC_FAMILY, (const FcChar8 *)family);
-    // A named style (Ghostty's font-style, as "Bold" for the regular text)
-    // picks that face; otherwise the weight and slant do.
     if (cfg.style[i][0]) FcPatternAddString(pat, FC_STYLE, (const FcChar8 *)cfg.style[i]);
     else {
       FcPatternAddInteger(pat, FC_WEIGHT, weights[i]);
@@ -302,8 +268,6 @@ static Font *font_for(int px) {
   f->cw = 0;
   if (FT_Load_Char(r, 'M', FT_LOAD_DEFAULT) == 0) f->cw = (int)((r->glyph->advance.x + 32) >> 6);
   if (f->cw <= 0) f->cw = (int)((r->size->metrics.max_advance + 32) >> 6);
-  // Ghostty's cell: the font's unrounded ascent, descent and line gap,
-  // rounded once, with the baseline placed from the bottom.
   double a, d, g;
   if (FT_IS_SCALABLE(r)) {
     double ys = r->size->metrics.y_scale / 65536.0 / 64.0;
@@ -315,14 +279,11 @@ static Font *font_for(int px) {
   f->asc = f->ch - from_bottom;
   if (FT_IS_SCALABLE(r)) {
     double scale = r->size->metrics.y_scale / 65536.0;
-    // The font gives the underline's center; the cell wants its top row.
     double pos = r->underline_position * scale / 64.0, th = r->underline_thickness * scale / 64.0;
     f->ul_pos = (int)lround(f->asc - pos - th / 2);
     f->ul_th = (int)lround(th);
   } else { f->ul_pos = f->asc + 1; f->ul_th = 1; }
   if (f->ul_th < 1) f->ul_th = 1;
-  // Strikethrough where the font puts it (OS/2), else a third of the way up
-  // from the baseline, as Ghostty does.
   TT_OS2 *os2 = FT_IS_SCALABLE(r) ? FT_Get_Sfnt_Table(r, FT_SFNT_OS2) : NULL;
   if (os2 && os2->yStrikeoutSize > 0) {
     double scale = r->size->metrics.y_scale / 65536.0 / 64.0;
@@ -354,8 +315,6 @@ static FT_Face fallback_face(Font *f, uint32_t cp) {
   }
   return NULL;
 }
-// The glyph for CP in STYLE (0 to 3), its coverage or, for color emoji, its
-// premultiplied BGRA pixels, scaled to the cell height.
 static Glyph *glyph(Font *f, uint32_t cp, int style) {
   uint32_t hsh = (cp * 2654435761u) ^ (uint32_t)style;
   for (int probe = 0; probe < 8; probe++) {
@@ -375,13 +334,12 @@ static Glyph *glyph(Font *f, uint32_t cp, int style) {
   FT_Int32 flags = FT_LOAD_TARGET_LIGHT | FT_LOAD_COLOR;
   if (FT_Load_Char(face, cp, flags)) return g;
   FT_GlyphSlot s = face->glyph;
-  static int thicken_px = -1;  // BRYGGA_PANES_THICKEN, in 1/64 px, for tuning against Ghostty
+  static int thicken_px = -1;
   if (thicken_px < 0) thicken_px = getenv("BRYGGA_PANES_THICKEN") ? atoi(getenv("BRYGGA_PANES_THICKEN")) : 0;
   if (s->format == FT_GLYPH_FORMAT_OUTLINE && cfg.thicken && thicken_px) FT_Outline_EmboldenXY(&s->outline, thicken_px, 0);
   if (FT_Render_Glyph(s, FT_RENDER_MODE_LIGHT)) return g;
   FT_Bitmap *b = &s->bitmap;
   if (b->pixel_mode == FT_PIXEL_MODE_BGRA) {
-    // Scale a bitmap emoji to the cell height, two cells wide at most.
     double sc = (double)f->ch / (double)(b->rows ? b->rows : 1);
     int w = (int)lround(b->width * sc), h = (int)lround(b->rows * sc);
     if (w > 2 * f->cw) { sc = (double)(2 * f->cw) / b->width; w = 2 * f->cw; h = (int)lround(b->rows * sc); }
@@ -402,7 +360,6 @@ static Glyph *glyph(Font *f, uint32_t cp, int style) {
   return g;
 }
 
-// ---- Wayland ----
 static struct wl_display *dpy;
 static struct wl_registry *registry;
 static struct wl_compositor *compositor;
@@ -424,8 +381,8 @@ static struct xdg_activation_v1 *activation;
 static struct xdg_toplevel_tag_manager_v1 *tag_mgr;
 static struct wl_data_device *data_device;
 static struct wl_data_offer *selection_offer; static bool selection_text;
-static const char *app_id = "dev.engstrand.RexPane";  // BRYGGA_PANES_CLASS, the hub's window class
-static int wake_fd = -1;  // an eventfd: a reader thread has news
+static const char *app_id = "dev.engstrand.RexPane";
+static int wake_fd = -1;
 static void wake(void) { uint64_t one = 1; ssize_t r = write(wake_fd, &one, 8); (void)r; }
 
 typedef struct {
@@ -442,8 +399,7 @@ typedef struct {
   void *owner;
 } Buf;
 
-// ---- SGTG v1: compositor-direct lock-free shared-memory terminal cell grid ----
-// Matches segel/src/render/termgrid.zig byte-for-byte.
+// ABI must match segel/src/render/termgrid.zig byte-for-byte.
 #define SGTG_MAGIC 0x53475447u
 #define SGTG_VERSION 1u
 #define SGTG_MAX_CELLS 32768u
@@ -517,8 +473,6 @@ typedef struct {
 } TermGridShm;
 _Static_assert(offsetof(TermGridShm, buf) == 128, "TermGridShm.buf offset must be 128");
 
-// 0 = disabled (BRYGGA_GRID=0), 1 = hybrid (default: export shm + dmabuf),
-// 2 = pure zero-dmabuf GPU grid mode (BRYGGA_GRID=1 / "pure").
 static int grid_mode(void) {
   static int m = -1;
   if (m < 0) {
@@ -532,71 +486,60 @@ static int grid_mode(void) {
 static inline uint32_t rgba_pack(GhosttyColorRgb c, uint8_t a) {
   return ((uint32_t)c.r << 24) | ((uint32_t)c.g << 16) | ((uint32_t)c.b << 8) | (uint32_t)a;
 }
-
-// One hub connection's frames: a type byte, a 4-byte big-endian length and
-// the payload (brygga-render.c --relay has the protocol).
 typedef struct { int fd; uint8_t *b; size_t start, end, cap; } Conn;
 
 typedef struct Win {
   struct Win *next;
   char slot[64], sock[512];
-  // the hub side, shared with the reader thread under mu
   pthread_mutex_t mu, send_mu;
   pthread_cond_t cv;
   pthread_t th; bool th_started;
-  int fd;                    // the hub connection, -1 between connects
-  GhosttyTerminal term;      // the pane, from its snapshot on
-  bool news;                 // the terminal changed since the last frame
-  bool closing;              // q from the hub, or the hub is gone
+  int fd;
+  GhosttyTerminal term;
+  bool news;
+  bool closing;
   char *title; bool title_new;
   bool bell;
-  int cols, rows;            // the grid the window shows, 0 until configured
-  // the main thread's side
+  int cols, rows;
   GhosttyRenderState rs; GhosttyRenderStateRowIterator it; GhosttyRenderStateRowCells cells;
   GhosttyRenderStateImageIterator iit;
-  uint64_t img_key;          // the placements and image generations last drawn
-  GhosttySelectionGesture gesture;  // the mouse's selection, under mu (it tracks the terminal)
-  bool selecting;            // the left button is down on a selection
+  uint64_t img_key;
+  GhosttySelectionGesture gesture;
+  bool selecting;
   struct wl_surface *surf; struct xdg_surface *xsurf; struct xdg_toplevel *top;
   struct wp_fractional_scale_v1 *frac; struct wp_viewport *vp;
   struct wl_callback *frame_cb;
-  int scale120;              // the preferred scale in 120ths
-  int lw, lh;                // logical size
-  int pw, ph;                // buffer size in pixels
-  int geom_lw, geom_lh, geom_scale120;  // last geometry applied by layout()
+  int scale120;
+  int lw, lh;
+  int pw, ph;
+  int geom_lw, geom_lh, geom_scale120;
   bool geom_valid;
   bool configured, want_frame, full, suspended, has_committed, suspend_attached;
   bool pending_ack, pending_configure, pending_layout, pending_render;
   bool suspended_exited;
   uint32_t pending_serial;
   Font *font;
-  uint32_t *draw_buf;        // active row-band scratch slice for paint_row
-  int draw_y0, draw_h;       // scanline range [draw_y0, draw_y0 + draw_h) mapped to draw_buf
+  uint32_t *draw_buf;
+  int draw_y0, draw_h;
   Buf buf[3];
   bool focused, cur_focused_drawn;
-  int cur_x, cur_y; bool cur_drawn;  // where the cursor was drawn
-  double key_at;             // when the last key went out, for the latency log
-  double news_at;            // when the first bytes since the last frame came
-  bool vsync;                // this frame waited for the compositor's frame callback
-  double resumed_at;         // when the compositor showed it again (a tab switch), until its first frame
-  double alloc_ms;           // buffer allocation since then, for the switch log
-  uint64_t kept;             // hidden with its last frame kept, in hiding order (T421); 0 when not
-  bool prewarm;              // drawing once while hidden, never shown yet
-  GhosttyCursorStyle cur_style_drawn; GhosttyColorRgb cur_color_drawn;  // the cursor as last drawn
-  // Synchronized output (mode 2026, T468), under mu. libghostty-vt's render
-  // state ignores the mode: while a program holds the screen (on_render_hold)
-  // the window shows rs_snap, the screen as it was when the hold began, and
-  // draws again when the hold ends, the person scrolls or selects, or
-  // sync_until (SYNC_HOLD_MS) passes for a program that never lets go.
+  int cur_x, cur_y; bool cur_drawn;
+  double key_at;
+  double news_at;
+  bool vsync;
+  double resumed_at;
+  double alloc_ms;
+  uint64_t kept;
+  bool prewarm;
+  GhosttyCursorStyle cur_style_drawn; GhosttyColorRgb cur_color_drawn;
+  // libghostty-vt render state ignores mode 2026; snapshot into rs_snap on hold.
   GhosttyRenderState rs_snap;
-  bool sync_held, snap_fresh;  // snap_fresh: rs_snap has a screen not shown yet
-  double sync_until;         // now_us() deadline of the hold
-  GhosttyRenderState rs_last;  // the render state that last took the terminal's dirty marks
-  // Content-ready first map + SIGWINCH/DEC-2026 resize settle (Phase 3a).
+  bool sync_held, snap_fresh;
+  double sync_until;
+  GhosttyRenderState rs_last;
   double opened_at;
   bool resize_waiting, resize_got_bytes, resize_saw_sync;
   double resize_deadline, resize_quiet_until;
-  // Compositor-direct SGTG v1 shared-memory cell grid (Phase 3b).
   TermGridShm *grid;
   char grid_path[512];
 } Win;
@@ -639,7 +582,6 @@ static bool conn_frame(Conn *c, char *type, uint8_t **p, size_t *n) {
   c->start += 5 + len;
   return true;
 }
-// A whole frame is buffered.
 static bool conn_ready(Conn *c) {
   if (c->end - c->start < 5) return false;
   uint8_t *h = c->b + c->start;
@@ -661,8 +603,6 @@ static bool conn_read(Conn *c) {
   return true;
 }
 
-// The w frames are bytes for the terminal as they are: a title (OSC 2) the
-// hub names the window by, or a bell.
 static void hub_w(Win *w, const uint8_t *p, size_t n) {
   for (size_t i = 0; i < n; i++) {
     if (p[i] == 0x07) { w->bell = true; continue; }
@@ -675,15 +615,9 @@ static void hub_w(Win *w, const uint8_t *p, size_t n) {
   }
 }
 
-// A bell, from the program or from the hub (an agent wants the person),
-// asks for attention, as Ghostty's bell-features = attention does. Called
-// inside vt_write, under the window's mutex.
 static void on_bell(GhosttyTerminal t, void *u) { (void)t; ((Win *)u)->bell = true; }
 
-// Every render state updated from a terminal takes its dirty marks: libghostty
-// has one consumer in mind (render.zig), so a state another one updated after
-// it would keep rows it never saw change. Such a state starts over, which
-// rebuilds every row. Under mu.
+// libghostty-vt consumes terminal dirty marks per update; recreate rs on consumer switch.
 static void rs_update(Win *w, GhosttyRenderState *s, GhosttyTerminal t) {
   if (w->rs_last != *s) {
     GhosttyRenderState n = NULL;
@@ -692,14 +626,7 @@ static void rs_update(Win *w, GhosttyRenderState *s, GhosttyTerminal t) {
   ghostty_render_state_update(*s, t);
   w->rs_last = *s;
 }
-// A hold that lasts past this shows the screen anyway, as Ghostty's
-// synchronized output does after its timeout: a program that crashed or
-// lost a byte mid-frame never freezes its pane.
 #define SYNC_HOLD_MS 1000
-// The program set (held) or reset mode 2026, inside vt_write or a resize,
-// under mu. The screen at the start of a hold is the last whole frame: keep
-// it, so a hold that follows a finished frame in the same read still shows
-// that frame, and never the half-drawn one after it.
 static void on_render_hold(GhosttyTerminal t, void *u, bool held) {
   Win *w = u;
   if (held) {
@@ -723,8 +650,6 @@ static void on_render_hold(GhosttyTerminal t, void *u, bool held) {
   }
   w->news = true;
 }
-// End a hold early, under mu: the mode goes off as if the program had reset
-// it, so its next 2026h starts a new hold.
 static void sync_release(Win *w) {
   if (!w->sync_held) return;
   GhosttyTerminalModeConfig mc = { GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, false };
@@ -743,16 +668,12 @@ static void apply_defaults(Win *w, GhosttyTerminal t) {
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, pal);
   if (cfg.has_cursor) { GhosttyColorRgb c = { cfg.cursor.r, cfg.cursor.g, cfg.cursor.b }; ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &c); }
   GhosttyCursorStyle cs = cfg.cursor_style; ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &cs);
-  // Kitty graphics as Ghostty takes them: up to image-storage-limit per
-  // pane, and from files as well as inline (Rex runs on this machine).
   uint64_t limit = cfg.image_limit; bool yes = true;
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &limit);
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE, &yes);
 }
 
-// A snapshot's bytes come from the hub's d frames; a new p starts over, q or
-// a lost hub ends it.
-typedef struct { Win *w; Conn *c; uint8_t *fed; size_t len, cap, given; int stop; } Rd;  // stop: 1 restart, 2 quit, 3 lost
+typedef struct { Win *w; Conn *c; uint8_t *fed; size_t len, cap, given; int stop; } Rd;
 static bool rd_fill(Rd *r) {
   for (;;) {
     char t; uint8_t *p; size_t n;
@@ -778,12 +699,10 @@ static bool rd_read(void *u, uint8_t *buf, size_t cap, size_t *out) {
 }
 static void set_term(Win *w, GhosttyTerminal t) {
   pthread_mutex_lock(&w->mu);
-  // A selection belongs to the terminal it was made in.
   if (w->gesture) { ghostty_selection_gesture_free(w->gesture, w->term); w->gesture = NULL; }
   w->selecting = false;
   if (w->term) ghostty_terminal_free(w->term);
   w->term = t; w->news = true;
-  // A new terminal: no render state has its marks, and a hold is its own.
   w->rs_last = NULL; w->snap_fresh = false;
   GhosttyTerminalModeConfig mc = { GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, false };
   bool sync = t && ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MODE, &mc) == GHOSTTY_SUCCESS && mc.value;
@@ -792,9 +711,6 @@ static void set_term(Win *w, GhosttyTerminal t) {
   pthread_mutex_unlock(&w->mu);
   wake();
 }
-// Decode one stream's snapshot into a terminal that then gets the live
-// bytes: 0 on to live bytes, else Rd.stop. The screen shows as soon as the
-// decoder is ready; history pages follow, each under the mutex.
 static int paint(Win *w, Conn *c, Rd *r) {
   GhosttySnapshotDecoder dec = NULL; GhosttyTerminal term = NULL;
   GhosttyReader reader = { rd_read, r };
@@ -805,15 +721,12 @@ static int paint(Win *w, Conn *c, Rd *r) {
       ghostty_snapshot_decoder_ready(dec, &term) != GHOSTTY_SUCCESS) {
     if (dec) ghostty_snapshot_decoder_free(dec);
     if (r->stop) return r->stop;
-    // Not a snapshot: the stream shows as it came, in a fresh terminal.
     say("slot %s: no snapshot, plain VT\n", w->slot);
     if (ghostty_terminal_new(NULL, &term, (uint16_t)(w->cols ? w->cols : 80), (uint16_t)(w->rows ? w->rows : 24)) != GHOSTTY_SUCCESS) return 3;
     apply_defaults(w, term);
-    // The cell's size in pixels, which sizes Kitty images given in cells.
     pthread_mutex_lock(&w->mu);
     if (w->cols > 0 && w->font) ghostty_terminal_resize(term, (uint16_t)w->cols, (uint16_t)w->rows, (uint32_t)w->font->cw, (uint32_t)w->font->ch);
     pthread_mutex_unlock(&w->mu);
-    // Under mu: a hold in these bytes calls on_render_hold, which keeps its screen in the window.
     pthread_mutex_lock(&w->mu);
     ghostty_terminal_vt_write(term, (const uint8_t *)"\x1b[0 q", 5);
     ghostty_terminal_vt_write(term, r->fed, r->len);
@@ -823,8 +736,6 @@ static int paint(Win *w, Conn *c, Rd *r) {
     return 0;
   }
   apply_defaults(w, term);
-  // Rex's terminal starts with a block cursor; a pane no program gave a
-  // cursor shape gets the person's (cursor-style), as in Ghostty.
   if (cfg.cursor_style != GHOSTTY_CURSOR_STYLE_BLOCK) {
     GhosttyRenderState s = NULL; GhosttyRenderStateCursor cur = GHOSTTY_INIT_SIZED(GhosttyRenderStateCursor);
     if (ghostty_render_state_new(NULL, &s) == GHOSTTY_SUCCESS) {
@@ -849,8 +760,6 @@ static int paint(Win *w, Conn *c, Rd *r) {
     return r->stop ? r->stop : 3;
   }
   ghostty_snapshot_decoder_free(dec);
-  // The snapshot is at the size the hub gave Rex, which is this window's
-  // size when it was sent; a resize since then applies now.
   pthread_mutex_lock(&w->mu);
   if (w->cols > 0 && w->font) ghostty_terminal_resize(w->term, (uint16_t)w->cols, (uint16_t)w->rows, (uint32_t)w->font->cw, (uint32_t)w->font->ch);
   if (off < r->len) ghostty_terminal_vt_write(w->term, r->fed + off, r->len - off);
@@ -867,7 +776,6 @@ static void *reader(void *arg) {
   Win *w = arg;
   Conn c = { -1, NULL, 0, 0, 0 };
   long lost = 0;
-  // The hello needs the window's grid, known after its first configure.
   pthread_mutex_lock(&w->mu);
   while (!w->cols && !w->closing) pthread_cond_wait(&w->cv, &w->mu);
   pthread_mutex_unlock(&w->mu);
@@ -885,9 +793,6 @@ static void *reader(void *arg) {
       lost = 0; c.start = c.end = 0;
       pthread_mutex_lock(&w->send_mu); w->fd = c.fd; pthread_mutex_unlock(&w->send_mu);
       pthread_mutex_lock(&w->mu); int cols = w->cols, rows = w->rows; pthread_mutex_unlock(&w->mu);
-      // Then the cell's size and the padding in pixels: the grid need not fill
-      // the window, and the hub places tiny fingers' labels on this grid, the
-      // one drawn, rather than on a reading of the config of its own (T272).
       char h[192]; int hn = snprintf(h, sizeof h, "%s %d %d %d %d %d %d", w->slot, cols, rows, w->font ? w->font->cw : 0, w->font ? w->font->ch : 0, pad_x(w), pad_y(w));
       send_frame(w, 'h', h, (size_t)hn);
       say("slot %s: hello %dx%d\n", w->slot, cols, rows);
@@ -896,9 +801,6 @@ static void *reader(void *arg) {
     bool gone = false, quit = false;
     while (!gone && !quit && conn_frame(&c, &t, &p, &n)) {
       if (t == 'd') {
-        // A burst, one wake: every d frame already read or waiting on the
-        // socket (up to DRAIN_MAX bytes) goes in before the window draws, so
-        // a large frame of Tern's never shows half written.
         size_t batch = 0; bool news = false;
         pthread_mutex_lock(&w->mu);
         for (;;) {
@@ -942,7 +844,6 @@ static void *reader(void *arg) {
     }
     if (quit) break;
     if (!gone && conn_read(&c)) continue;
-    // The hub went away (a reload): connect again for 20 s.
     pthread_mutex_lock(&w->send_mu); w->fd = -1; pthread_mutex_unlock(&w->send_mu);
     close(c.fd); c.fd = -1;
   }
@@ -953,8 +854,6 @@ static void *reader(void *arg) {
   return NULL;
 }
 
-// ---- drawing ----
-// Exact unsigned x / 255 for x in [0, 65025] (255*255), with no division.
 static inline unsigned div255(unsigned x) { return (x + 1u + (x >> 8)) >> 8; }
 static inline uint32_t argb(GhosttyColorRgb c, uint8_t a) {
   if (a == 255) return 0xff000000u | ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b;
@@ -1012,14 +911,11 @@ static void fill_blend(Win *w, int x0, int y0, int x1, int y1, GhosttyColorRgb c
 static int pad_x(Win *w) { return (int)lround(cfg.pad_x * 96.0 / 72.0 * w->scale120 / 120.0); }
 static int pad_y(Win *w) { return (int)lround(cfg.pad_y * 96.0 / 72.0 * w->scale120 / 120.0); }
 
-// Box drawing and block elements are drawn, not taken from the font, so
-// lines meet across cells whatever the font's line gap (as Ghostty does).
 static bool draw_box(Win *w, uint32_t cp, int x0, int y0, int cw, int ch, GhosttyColorRgb fg, int ylo, int yhi) {
   int t = w->font->ul_th > 1 ? w->font->ul_th : 1, T = t * 2;
   int cx = x0 + (cw - t) / 2, cy = y0 + (ch - t) / 2, Cx = x0 + (cw - T) / 2, Cy = y0 + (ch - T) / 2;
   int xe = x0 + cw, ye = y0 + ch;
   #define FB(a,b,c,d) do { int _y0 = (b) < ylo ? ylo : (b), _y1 = (d) > yhi ? yhi : (d); fill_blend(w, (a), _y0, (c), _y1, fg, 255); } while (0)
-  // up, down, left, right: 0 none, 1 light, 2 heavy
   int u = 0, d = 0, l = 0, r = 0;
   switch (cp) {
   case 0x2500: l = r = 1; break;            case 0x2501: l = r = 2; break;
@@ -1029,13 +925,11 @@ static bool draw_box(Win *w, uint32_t cp, int x0, int y0, int cw, int ch, Ghostt
   case 0x2514: u = r = 1; break; case 0x2517: u = r = 2; break;
   case 0x2518: u = l = 1; break; case 0x251B: u = l = 2; break;
   case 0x256D: case 0x256E: case 0x256F: case 0x2570: {
-    // Rounded corners: a quarter circle from the middle of one edge to the
-    // middle of the other, centered on the cell's corner it bends toward.
     double ccx = cp == 0x256D || cp == 0x2570 ? x0 + cw / 2.0 + cw / 2.0 : x0 + cw / 2.0 - cw / 2.0;
     double ccy = cp == 0x256D || cp == 0x256E ? y0 + ch / 2.0 + ch / 2.0 : y0 + ch / 2.0 - ch / 2.0;
     double rx = cw / 2.0, ry = ch / 2.0;
     (void)rx; (void)ry;
-    double rr = cw / 2.0;  // radius: half a cell wide; straight lines fill the rest of the height
+    double rr = cw / 2.0;
     double ax = cp == 0x256D || cp == 0x2570 ? x0 + cw / 2.0 + rr : x0 + cw / 2.0 - rr;
     double ay = cp == 0x256D || cp == 0x256E ? y0 + ch / 2.0 + rr : y0 + ch / 2.0 - rr;
     (void)ccx; (void)ccy;
@@ -1048,7 +942,6 @@ static bool draw_box(Win *w, uint32_t cp, int x0, int y0, int cw, int ch, Ghostt
         double dist = fabs(hypot(fx - ax, fy - ay) - rr);
         cov = t / 2.0 + 0.5 - dist; if (cov > 1) cov = 1;
       }
-      // the straight run along the vertical edge, beyond the arc
       bool vert = (cp == 0x256D || cp == 0x256E ? fy > ay : fy < ay) && fx >= cx && fx < cx + t;
       if (vert) cov = 1;
       if (cov > 0) { uint32_t *row = draw_row(w, py); if (row && px >= 0 && px < w->pw && py < w->ph) row[px] = blend(row[px], fg, (unsigned)(cov * 255)); }
@@ -1104,7 +997,7 @@ static void draw_glyph(Win *w, uint32_t cp, int style, int x0, int y0, int cells
     for (int y = gy0; y < gy1; y++, drow += w->pw) {
       const uint8_t *srow = g->px + (size_t)y * g->w * 4;
       for (int x = gx0; x < gx1; x++) {
-        const uint8_t *s = srow + (size_t)x * 4;  // premultiplied BGRA
+        const uint8_t *s = srow + (size_t)x * 4;
         unsigned a = s[3]; if (!a) continue;
         uint32_t d = drow[x]; unsigned ia = 255u - a;
         drow[x] = (div255(a * 255u + (d >> 24) * ia) << 24) |
@@ -1142,8 +1035,6 @@ static void draw_underline(Win *w, int kind, int x0, int x1, int y0, GhosttyColo
 }
 
 typedef struct { uint32_t cp; GhosttyColorRgb fg, bg; bool bg_default; int style; GhosttyStyle st; int wide; } CellInfo;
-// Faint text is the color halfway to the background in linear light, as
-// Ghostty draws it at half opacity with linear blending (table-driven: 0 pow calls per frame).
 static float lin_lut[256];
 static uint8_t srgb_lut[4096];
 static bool faint_lut_ready;
@@ -1170,10 +1061,6 @@ static GhosttyColorRgb faint(GhosttyColorRgb f, GhosttyColorRgb b) {
 }
 static CellInfo *ci; static int ci_cap;
 
-// ---- Kitty graphics images ----
-// The placements libghostty lists for the frame, sorted bottom-up, with
-// their pixels read in place: render() holds the window's mutex while it
-// draws a frame that has any, since the pixels belong to the terminal.
 typedef struct {
   int layer, z, col, row;
   uint32_t offx, offy, dw, dh, sx, sy, sw, sh, iw, ih, bpp;
@@ -1184,8 +1071,6 @@ static int img_cmp(const void *a, const void *b) {
   const Img *x = a, *y = b;
   return x->layer != y->layer ? x->layer - y->layer : (x->z > y->z) - (x->z < y->z);
 }
-// List the placements of W's last render state update; returns a key that
-// changes whenever the list or any image's pixels do.
 static uint64_t collect_images(Win *w, GhosttyTerminal term) {
   nimg = 0;
   uint64_t key = 0;
@@ -1234,7 +1119,6 @@ static uint64_t collect_images(Win *w, GhosttyTerminal term) {
   qsort(imgs, (size_t)nimg, sizeof *imgs, img_cmp);
   return key;
 }
-// One image pixel as premultiplied RGBA.
 static inline void texel(const Img *m, uint32_t x, uint32_t y, unsigned o[4]) {
   const uint8_t *p = m->px + ((size_t)y * m->iw + x) * m->bpp;
   unsigned r, g, b, a;
@@ -1246,8 +1130,6 @@ static inline void texel(const Img *m, uint32_t x, uint32_t y, unsigned o[4]) {
   }
   o[0] = r * a / 255; o[1] = g * a / 255; o[2] = b * a / 255; o[3] = a;
 }
-// Draw the images of LAYER over the canvas band YLO..YHI, scaled from their
-// source rectangle (bilinear, or 1:1 copies when the sizes match).
 static void draw_images(Win *w, int layer, int ylo, int yhi) {
   Font *f = w->font;
   int ox = pad_x(w), oy = pad_y(w);
@@ -1289,7 +1171,6 @@ static void draw_images(Win *w, int layer, int ylo, int yhi) {
     }
   }
 }
-// PNG images (f=100) arrive as file bytes; libghostty asks us for pixels.
 static bool decode_png(void *u, const GhosttyAllocator *al, const uint8_t *data, size_t len, GhosttySysImage *out) {
   (void)u;
   png_image im; memset(&im, 0, sizeof im); im.version = PNG_IMAGE_VERSION;
@@ -1303,8 +1184,6 @@ static bool decode_png(void *u, const GhosttyAllocator *al, const uint8_t *data,
   return true;
 }
 
-// Paint row Y of the render state the iterator points at into the shared L1
-// scratch band, then stream-write the completed scanlines once into DST.
 static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cur_x, bool cur_here, GhosttyCursorStyle cur_style, GhosttyColorRgb cur_color,
                       uint8_t *dst_base, uint32_t dst_stride) {
   Font *f = w->font;
@@ -1341,7 +1220,6 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
     if (c->st.flags & GHOSTTY_STYLE_FLAG_FAINT) c->fg = faint(c->fg, c->bg);
     c->style = ((c->st.flags & GHOSTTY_STYLE_FLAG_BOLD) ? 1 : 0) | ((c->st.flags & GHOSTTY_STYLE_FLAG_ITALIC) ? 2 : 0);
   }
-  // Selected cells in selection-background and -foreground, else swapped, as in Ghostty.
   GhosttyRenderStateRowSelection sel = GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
   if (ghostty_render_state_row_get(w->it, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS)
     for (int x = sel.start_x; x <= sel.end_x && x < n; x++) {
@@ -1352,7 +1230,6 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
       c->bg_default = false;
     }
   bool block = cur_here && (cur_style == GHOSTTY_CURSOR_STYLE_BLOCK) && w->focused;
-  // Backgrounds: the whole band, then each cell's own.
   uint32_t defbg = argb(col->background, alpha);
   fill(w, 0, y0, w->pw, y1, defbg);
   if (nimg) draw_images(w, GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND, y0, y1);
@@ -1365,14 +1242,13 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
     fill(w, ox + cur_x * f->cw, y0, ox + (cur_x + cells) * f->cw, y1, argb(cur_color, 255));
   }
   if (nimg) draw_images(w, GHOSTTY_IMAGE_LAYER_BELOW_TEXT, y0, y1);
-  // Text, decorations.
   for (int x = 0; x < n; x++) {
     CellInfo *c = &ci[x];
     if (c->wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || c->wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) continue;
     int cells = c->wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1;
     GhosttyColorRgb fg = c->fg;
     if (block && x == cur_x) fg = cfg.has_cursor_text ? (GhosttyColorRgb){ cfg.cursor_text.r, cfg.cursor_text.g, cfg.cursor_text.b } : col->background;
-    // U+10EEEE marks a cell of a Kitty image's virtual placement: the image, not a glyph.
+    // U+10EEEE is a Kitty graphics virtual placement placeholder cell.
     if (c->cp && c->cp != ' ' && c->cp != 0x10EEEE && !(c->st.flags & GHOSTTY_STYLE_FLAG_INVISIBLE))
       draw_glyph(w, c->cp, c->style, ox + x * f->cw, y0, cells, fg, y0, y1);
     int ul = GHOSTTY_STYLE_UNDERLINE(c->st);
@@ -1388,8 +1264,7 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
   if (nimg) draw_images(w, GHOSTTY_IMAGE_LAYER_ABOVE_TEXT, y0, y1);
   if (cur_here && !block) {
     int cx0 = ox + cur_x * f->cw, cx1 = cx0 + f->cw;
-    int th = f->ul_th;  // Ghostty's bar and underline cursors are as thick as an underline
-    // Unfocused, a block cursor turns hollow; a bar or an underline stays (as in Ghostty).
+    int th = f->ul_th;
     if (cur_style == GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW || cur_style == GHOSTTY_CURSOR_STYLE_BLOCK) {
       int b = th / 2 > 1 ? th / 2 : 1;
       fill(w, cx0, y0, cx1, y0 + b, argb(cur_color, 255)); fill(w, cx0, y1 - b, cx1, y1, argb(cur_color, 255));
@@ -1397,8 +1272,7 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
     } else if (cur_style == GHOSTTY_CURSOR_STYLE_BAR) fill(w, cx0, y0, cx0 + th, y1, argb(cur_color, 255));
     else fill(w, cx0, y0 + f->ul_pos, cx1, y0 + f->ul_pos + th, argb(cur_color, 255));
   }
-  // Stream-write the finished band sequentially into the destination buffer
-  // (important on Apple AGX write-combined BOs: zero readback from GPU memory).
+  // Sequential stream-write avoids readback from Apple AGX write-combined BOs.
   for (int dy = 0; dy < band_h; dy++) {
     memcpy(dst_base + (size_t)(y0 + dy) * dst_stride, scratch + (size_t)dy * w->pw, (size_t)w->pw * 4);
   }
@@ -1412,8 +1286,6 @@ static void grid_open(Win *w) {
   const char *wd = getenv("WAYLAND_DISPLAY");
   const char *rt_use = (rt && *rt) ? rt : "/tmp";
   const char *wd_use = (wd && *wd) ? wd : "wayland-0";
-  // Resolve symlinked Wayland sockets (e.g. nested test-display setups) so the
-  // shm grid lands in segel's exact runtime directory under its real socket name.
   char sock_path[512], resolved[PATH_MAX];
   char dir_base[400], d[256];
   if (wd_use[0] == '/') snprintf(sock_path, sizeof sock_path, "%s", wd_use);
@@ -1589,8 +1461,6 @@ static void export_termgrid(Win *w, const GhosttyRenderStateColors *col, int cx,
   uint64_t next_gen = atomic_load_explicit(&g->hdr.gen, memory_order_relaxed) + 1ull;
   atomic_store_explicit(&g->hdr.gen, next_gen, memory_order_release);
 }
-
-// ---- buffers and frames ----
 static bool render(Win *w);
 static bool is_opaque(void) { return cfg.opacity >= 0.999; }
 static bool dmabuf_ready(bool opaque) {
@@ -1609,9 +1479,6 @@ static void buf_free(Buf *b) {
   memset(b, 0, sizeof *b);
   b->dmabuf_fd = -1;
 }
-// A frame that found every buffer busy waits for one; a suspended window or
-// a buffer whose dimensions no longer match the window drops as soon as the
-// compositor releases it so hidden panes pin 0 RAM and resize never frees a busy buffer.
 static void buf_release(void *data, struct wl_buffer *wb) {
   (void)wb; Buf *b = data; b->busy = false;
   Win *w = b->owner;
@@ -1625,7 +1492,7 @@ static const struct wl_buffer_listener buf_listener = { buf_release };
 
 static bool buf_make_dmabuf(Buf *b, int w, int h, bool opaque) {
   uint32_t fmt = opaque ? DRM_FORMAT_XRGB8888 : DRM_FORMAT_ARGB8888;
-  uint32_t alloc_w = ((uint32_t)w + 15u) & ~15u;  // >= 64-byte pitch alignment for AGX GLES2 & DCP
+  uint32_t alloc_w = ((uint32_t)w + 15u) & ~15u;  // >= 64-byte pitch alignment for Apple AGX GLES2 & DCP
   struct drm_mode_create_dumb creq = { .width = alloc_w, .height = (uint32_t)h, .bpp = 32 };
   if (ioctl(drm_fd, DRM_IOCTL_MODE_CREATE_DUMB, &creq) < 0) return false;
   struct drm_mode_map_dumb mreq = { .handle = creq.handle };
@@ -1666,9 +1533,7 @@ static bool buf_make_dmabuf(Buf *b, int w, int h, bool opaque) {
   return true;
 }
 
-// A single shared 1x1 solid-background wl_shm buffer attached when a window is
-// suspended (with wp_viewport keeping its logical size), so the compositor
-// immediately releases the window's full-size pinned dma-buf GPU allocation.
+// Attach 1x1 wl_shm (wp_viewport keeps logical size) so compositor releases full dma-buf RAM.
 static struct wl_buffer *suspend_buf;
 static struct wl_buffer *ensure_suspend_buf(void) {
   if (suspend_buf || !shm) return suspend_buf;
@@ -1751,10 +1616,6 @@ static bool map_blank_mode(void) {
   return v == 1;
 }
 
-// Size the canvas and grid for the window's logical size and scale. Returns
-// true only when geometry or font actually changed: a pure state configure
-// (ACTIVATED / SUSPENDED) keeps existing buffers and dirty state intact so
-// switching to an unchanged tab commits zero-copy with zero redraws.
 static bool layout(Win *w, bool *out_grid_changed) {
   if (out_grid_changed) *out_grid_changed = false;
   Font *nf = font_for(font_px(w->scale120));
@@ -1767,7 +1628,6 @@ static bool layout(Win *w, bool *out_grid_changed) {
   w->font = nf;
   if (!geom_changed) return false;
   if (pw != w->pw || ph != w->ph) {
-    // Only free non-busy buffers; busy mismatched buffers free in buf_release.
     for (int i = 0; i < 3; i++) if (w->buf[i].wb && !w->buf[i].busy) buf_free(&w->buf[i]);
     w->pw = pw; w->ph = ph;
   }
@@ -1803,7 +1663,6 @@ static bool layout(Win *w, bool *out_grid_changed) {
   }
   pthread_mutex_unlock(&w->mu);
   if (out_grid_changed) *out_grid_changed = (!first && changed);
-  // A new scale moves the cells and the padding even when the grid stays.
   if (!first) {
     char s[64]; int n = snprintf(s, sizeof s, "%d %d %d %d %d %d", cols, rows, w->font->cw, w->font->ch, pad_x(w), pad_y(w));
     send_frame(w, 's', s, (size_t)n);
@@ -1839,9 +1698,6 @@ static bool render(Win *w) {
   w->news = false;
   nimg = 0;
   if (term) {
-    // A hold ends early for a selection, which must follow the pointer, or
-    // after SYNC_HOLD_MS. While it lasts the window shows the screen from
-    // the hold's start once, then nothing new.
     if (w->sync_held && (w->selecting || now_us() >= w->sync_until)) sync_release(w);
     if (w->sync_held) {
       if (w->snap_fresh) {
@@ -1852,11 +1708,9 @@ static bool render(Win *w) {
       w->snap_fresh = false;
       rs_update(w, &w->rs, term);
     }
-    // A new image, a moved one or new pixels repaint the whole window.
     uint64_t key = collect_images(w, term);
     if (key != w->img_key) { w->img_key = key; w->full = true; }
   }
-  // Image pixels belong to the terminal: the reader waits while they are drawn.
   bool held = nimg > 0;
   if (!held) pthread_mutex_unlock(&w->mu);
   Font *f = w->font;
@@ -1889,9 +1743,7 @@ static bool render(Win *w) {
     cy = show ? cur.viewport_y : -1;
     cur_style = cur.visual_style;
     cur_color = col.cursor_has_value ? col.cursor : cfg.has_cursor ? (GhosttyColorRgb){ cfg.cursor.r, cfg.cursor.g, cfg.cursor.b } : col.foreground;
-    // A block cursor changes between solid and hollow on focus; bar/underline stay identical.
     bool focus_vis_changed = show && cur_style == GHOSTTY_CURSOR_STYLE_BLOCK && w->focused != w->cur_focused_drawn;
-    // A cursor that only changed shape, colour or block-focus redraws its row only.
     bool cur_new = cur_style != w->cur_style_drawn || memcmp(&cur_color, &w->cur_color_drawn, sizeof cur_color) || focus_vis_changed;
     if (dirty != GHOSTTY_RENDER_STATE_DIRTY_FALSE || full || cx != w->cur_x || cy != w->cur_y || cur_new) {
       ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &w->it);
@@ -1913,9 +1765,6 @@ static bool render(Win *w) {
   }
   w->full = false;
 
-  // Export lock-free SGTG v1 shared-memory cell grid for compositor-direct AGX
-  // GPU rendering. In pure Grid Mode (BRYGGA_GRID=1) without Kitty images, commit
-  // a 1x1 dummy buffer with wp_viewport and skip 16+ MB dma-buf allocation completely!
   if (term && w->grid && (any || !w->has_committed || w->suspend_attached)) {
     export_termgrid(w, &col, cx, cy, cur_style, cur_color, nimg > 0);
     if (grid_mode() == 2 && nimg == 0 && w->vp) {
@@ -1943,8 +1792,6 @@ static bool render(Win *w) {
       return false;
     }
   }
-
-  // Pick a free matching-size buffer, or allocate one on demand only when something changed.
   Buf *b = NULL;
   for (int i = 0; i < 3; i++)
     if (!w->buf[i].busy && w->buf[i].wb && w->buf[i].w == w->pw && w->buf[i].h == w->ph) { b = &w->buf[i]; break; }
@@ -2024,22 +1871,18 @@ static bool render(Win *w) {
   w->suspend_attached = false;
   if (hi >= lo) wl_surface_damage_buffer(w->surf, 0, lo, w->pw, hi - lo + 1);
   b->busy = true;
-  // A hidden surface gets no frame callback: the next frame waits for none.
+  // Hidden Wayland surfaces receive no frame callbacks.
   if (!w->suspended) {
     w->frame_cb = wl_surface_frame(w->surf);
     wl_callback_add_listener(w->frame_cb, &frame_listener, w);
   }
   wl_surface_commit(w->surf);
   wl_display_flush(dpy);
-  // A shown tab's first frame (T421): how long it showed only its background.
   if (w->resumed_at > 0) {
     say("slot %s: switch frame %.3f ms after resume (alloc %.3f, draw %.3f)\n", w->slot,
         (now_us() - w->resumed_at) / 1000.0, w->alloc_ms, (now_us() - t_start) / 1000.0);
     w->resumed_at = 0; w->alloc_ms = 0;
   }
-  // Our part of the way out: bytes read to drawing started (the wake), and
-  // drawing to commit; a frame that waited for the compositor's callback
-  // shows that wait in the first number, marked vsync 1.
   if (had_news && news_at > 0) say("lat out wait %.3f draw %.3f vsync %d\n", (t_start - news_at) / 1000.0, (now_us() - t_start) / 1000.0, w->vsync ? 1 : 0);
   if (had_news && w->key_at > 0) {
     double ms = (now_us() - w->key_at) / 1000.0;
@@ -2055,11 +1898,7 @@ static void frame_done(void *data, struct wl_callback *cb, uint32_t t) {
   if (w->want_frame) { w->vsync = true; render(w); w->vsync = false; }
 }
 
-// ---- windows ----
 static void destroy_win(Win *w);
-// Replace the compositor's pinned full-size dma-buf with a 1x1 shared
-// background pixel (wp_viewport preserves lw x lh), causing wl_buffer.release
-// to fire immediately and free 100% of the hidden window's GPU buffer RAM.
 static void drop_frame(Win *w) {
   w->kept = 0;
   if (w->vp && w->has_committed && !w->suspend_attached) {
@@ -2072,23 +1911,15 @@ static void drop_frame(Win *w) {
     }
   }
 }
-// While a pane window shows, the most recently hidden ones keep their last
-// frame (T421), so a tab switched back to shows at once instead of its
-// background until it draws again: BRYGGA_PANES_KEEP_HIDDEN of them (default
-// 16, enough for every tab + split/pair in a session); older ones drop to the
-// 1x1 pixel, and when no pane shows (e.g. switched to Chrome) ALL drop to 0 RAM.
 static int keep_hidden(void) {
   static int n = -1;
   if (n < 0) { const char *e = getenv("BRYGGA_PANES_KEEP_HIDDEN"); n = e && *e ? atoi(e) : 16; if (n < 0) n = 0; }
   return n;
 }
 static uint64_t kept_seq;
-static bool kept_over;  // a window was hidden: trim to keep_hidden() once the events are in
+static bool kept_over;
 static void keep_frame(Win *w) { w->kept = ++kept_seq; kept_over = true; }
-// Run after a batch of events: a switch hides the old tab before it shows the
-// new one, so trimming at once would drop the very frame about to show.
-// With no pane window showing (Rex's workspace is hidden) none keeps one:
-// hidden panes pin no GPU RAM then (verify:unified-mem).
+// Run after event batch: compositor sends suspend before showing the next tab.
 static void trim_kept(void) {
   kept_over = false;
   bool shown = false;
@@ -2155,24 +1986,20 @@ static void flush_wayland_batch(void) {
             if (had_ack) { wl_surface_commit(w->surf); need_flush = true; }
           } else {
             drop_frame(w);
-            // drop_frame already committed if it attached suspend_buf; else ack now.
             if (had_ack && !w->suspend_attached) { wl_surface_commit(w->surf); need_flush = true; }
           }
         } else if (had_ack) {
-          // Already kept or suspend_attached: commit the configure ack (and updated viewport).
           wl_surface_commit(w->surf);
           need_flush = true;
         }
       } else {
-        // Never let a stale frame_cb deadlock a resize or resume configure barrier.
+        // Do not let a stale wl_surface.frame callback deadlock configure acks.
         if (had_ack && (geom_changed || exited_susp) && w->frame_cb) {
           wl_callback_destroy(w->frame_cb);
           w->frame_cb = NULL;
         }
         bool committed = render(w);
         if (!committed && had_ack) {
-          // Clean kept resume or no-op configure: reuse the compositor's existing buffer
-          // and commit the configure ack immediately (0 allocs, 0 pixels drawn).
           wl_surface_commit(w->surf);
           need_flush = true;
           if (w->resumed_at > 0) {
@@ -2221,8 +2048,6 @@ static void top_configure(void *data, struct xdg_toplevel *t, int32_t width, int
     } else {
       w->suspended_exited = true;
       if (w->suspend_attached || !w->has_committed) w->full = true;
-      // Until it draws again the compositor shows its kept frame, else the
-      // background: what the bench counts as a blank switch.
       say("slot %s: resumed %s\n", w->slot, w->kept ? "showing its kept frame" : (w->has_committed && !w->suspend_attached) ? "showing its last frame" : "blank");
       w->kept = 0;
       w->resumed_at = now_us(); w->alloc_ms = 0;
@@ -2237,9 +2062,6 @@ static void top_configure(void *data, struct xdg_toplevel *t, int32_t width, int
 }
 static void top_close(void *data, struct xdg_toplevel *t) {
   (void)t; Win *w = data;
-  // The person closed the window: the x frame tells the hub to close its Rex
-  // tab (T482); then it sees the connection end. A window lost any other way
-  // sends none, and the hub opens it again.
   send_frame(w, 'x', NULL, 0);
   pthread_mutex_lock(&w->mu); w->closing = true; pthread_cond_broadcast(&w->cv); pthread_mutex_unlock(&w->mu);
   wake();
@@ -2258,7 +2080,7 @@ static void surf_enter(void *d, struct wl_surface *s, struct wl_output *o) { (vo
 static void surf_leave(void *d, struct wl_surface *s, struct wl_output *o) { (void)d; (void)s; (void)o; }
 static void surf_scale(void *data, struct wl_surface *s, int32_t factor) {
   (void)s; Win *w = data;
-  if (w->frac || factor * 120 == w->scale120) return;  // fractional scale wins
+  if (w->frac || factor * 120 == w->scale120) return;
   w->scale120 = factor * 120;
   wl_surface_set_buffer_scale(w->surf, 1);
   if (w->configured) { w->pending_layout = true; w->pending_render = true; }
@@ -2292,7 +2114,6 @@ static Win *open_win(const char *sock, const char *slot) {
   w->top = xdg_surface_get_toplevel(w->xsurf);
   xdg_toplevel_add_listener(w->top, &top_listener, w);
   xdg_toplevel_set_app_id(w->top, app_id);
-  // The hub finds a window it did not open by this tag or title, until it names it.
   char t[96]; snprintf(t, sizeof t, "brygga-slot %s", slot);
   xdg_toplevel_set_title(w->top, t);
   if (tag_mgr) xdg_toplevel_tag_manager_v1_set_toplevel_tag(tag_mgr, w->top, t);
@@ -2326,13 +2147,12 @@ static void destroy_win(Win *w) {
 }
 static Win *win_of(struct wl_surface *s) { for (Win *w = wins; w; w = w->next) if (w->surf == s) return w; return NULL; }
 
-// ---- keys ----
 static struct xkb_context *xkb;
 static struct xkb_keymap *keymap;
 static struct xkb_state *xkb_st;
 static int repeat_rate = 25, repeat_delay = 600;
 static int repeat_fd = -1; static uint32_t repeat_key; static Win *repeat_win;
-static uint32_t input_serial;  // the last key or button, which a clipboard offer names
+static uint32_t input_serial;
 static bool copy_selection(Win *w);
 static void clear_selection(Win *w);
 static GhosttyKeyEncoder kenc; static GhosttyKeyEvent kev;
@@ -2368,9 +2188,7 @@ static GhosttyKey key_of(uint32_t k) {
   for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (map[i].ev == k) return (GhosttyKey)map[i].gk;
   return GHOSTTY_KEY_UNIDENTIFIED;
 }
-// The key a keysym names: function keys by keysym, letters and digits by
-// the unshifted keysym, so a layout or a virtual keyboard's own keymap
-// (wtype's) gives the right key whatever the keycode.
+// Match letters/digits by unshifted keysym so virtual keyboards (wtype) with custom keymaps work.
 static GhosttyKey key_of_sym(xkb_keysym_t s) {
   if (s >= XKB_KEY_a && s <= XKB_KEY_z) return (GhosttyKey)(GHOSTTY_KEY_A + (int)(s - XKB_KEY_a));
   if (s >= XKB_KEY_A && s <= XKB_KEY_Z) return (GhosttyKey)(GHOSTTY_KEY_A + (int)(s - XKB_KEY_A));
@@ -2416,7 +2234,7 @@ static void scroll_view(Win *w, GhosttyTerminalScrollViewportTag tag, intptr_t d
     GhosttyTerminalScrollViewport b = { .tag = tag };
     if (tag == GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT) b.value.delta_prompt = delta; else b.value.delta = delta;
     ghostty_terminal_scroll_viewport(w->term, b);
-    sync_release(w);  // the person scrolls: the screen follows at once
+    sync_release(w);
     w->news = true;
   }
   pthread_mutex_unlock(&w->mu);
@@ -2432,14 +2250,10 @@ static void send_keys(Win *w, const void *b, size_t n) {
   w->key_at = now_us();
   send_frame(w, 'k', b, n);
 }
-// Ctrl+1 to Ctrl+9 (Cmd+N through roder) are Rex keymap chords, tab N and
-// the last tab (T225): the hub, not the program, gets them, as a 'c' frame
-// naming the chord, and runs what the keymap binds to it.
 static bool tab_chord(GhosttyKey key, GhosttyMods m) {
   GhosttyMods mm = m & (GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER);
   return mm == GHOSTTY_MODS_CTRL && key >= GHOSTTY_KEY_DIGIT_1 && key <= GHOSTTY_KEY_DIGIT_9;
 }
-// The person's Ghostty keybinds that act in the window, not the program.
 static bool binding(Win *w, GhosttyKey key, GhosttyMods m) {
   GhosttyMods mm = m & (GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER);
   if (tab_chord(key, m)) {
@@ -2449,8 +2263,6 @@ static bool binding(Win *w, GhosttyKey key, GhosttyMods m) {
     return true;
   }
   if ((key == GHOSTTY_KEY_INSERT && mm == GHOSTTY_MODS_SHIFT) || (key == GHOSTTY_KEY_V && mm == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT))) { paste(w); return true; }
-  // Cmd+C (roder sends Ctrl+Insert) copies the selection; with none, the
-  // program gets the key (Ghostty's performable:), so Emacs copies its own.
   if ((key == GHOSTTY_KEY_INSERT && mm == GHOSTTY_MODS_CTRL) || (key == GHOSTTY_KEY_C && mm == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT)))
     { bool c = copy_selection(w); say("slot %s: copy key, %s\n", w->slot, c ? "copied" : "no selection"); return c; }
   if (key == GHOSTTY_KEY_ARROW_LEFT && mm == GHOSTTY_MODS_SUPER) { send_keys(w, "\x01", 1); return true; }
@@ -2470,7 +2282,6 @@ static void key_event(Win *w, uint32_t key, GhosttyKeyAction action) {
   xkb_keycode_t kc = key + 8;
   char utf8[64] = {0};
   if (action != GHOSTTY_KEY_ACTION_RELEASE) xkb_state_key_get_utf8(xkb_st, kc, utf8, sizeof utf8);
-  // Control characters are the encoder's to make from the key and mods.
   if ((unsigned char)utf8[0] < 0x20 || (unsigned char)utf8[0] == 0x7f) utf8[0] = 0;
   GhosttyMods consumed = 0;
   xkb_mod_mask_t cm = xkb_state_key_get_consumed_mods2(xkb_st, kc, XKB_CONSUMED_MODE_GTK);
@@ -2503,9 +2314,8 @@ static void key_event(Win *w, uint32_t key, GhosttyKeyAction action) {
   pthread_mutex_unlock(&w->mu);
   if (ok && n) {
     send_keys(w, out, n);
-    if (action == GHOSTTY_KEY_ACTION_PRESS) clear_selection(w);  // as Ghostty's selection-clear-on-typing
+    if (action == GHOSTTY_KEY_ACTION_PRESS) clear_selection(w);
     say("lat key-in %.3f ms\n", (now_us() - t0) / 1000.0);
-    // A key scrolls a pane back to the bottom, as in Ghostty.
     pthread_mutex_lock(&w->mu);
     bool scrolled = false;
     if (w->term) {
@@ -2545,7 +2355,6 @@ static void kb_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_
   if (w) {
     bool was = w->focused;
     w->focused = true;
-    // Only a block cursor changes appearance on focus; render() updates its row alone.
     if (!was && w->cur_style_drawn == GHOSTTY_CURSOR_STYLE_BLOCK) w->pending_render = true;
   }
 }
@@ -2580,8 +2389,7 @@ static void kb_mods(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t de
 static void kb_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay) { (void)d; (void)k; repeat_rate = rate; repeat_delay = delay; }
 static const struct wl_keyboard_listener kb_listener = { kb_keymap, kb_enter, kb_leave, kb_key, kb_mods, kb_repeat };
 
-// ---- paste: the clipboard's text, framed as the program asked (mode 2004) ----
-static struct wl_data_source *copy_src; static char *copy_text; static size_t copy_len;  // what we copied, while it is the clipboard
+static struct wl_data_source *copy_src; static char *copy_text; static size_t copy_len;
 static void offer_mime(void *d, struct wl_data_offer *o, const char *mime) {
   (void)d;
   if (!strcmp(mime, "text/plain;charset=utf-8") || !strcmp(mime, "text/plain") || !strcmp(mime, "UTF8_STRING"))
@@ -2605,8 +2413,7 @@ static const struct wl_data_device_listener dd_listener = { dd_offer, dd_enter, 
 static void paste(Win *w) {
   char *data = NULL; size_t len = 0, cap = 0;
   if (copy_src && copy_text) {
-    // The clipboard is ours: reading it through the compositor would wait
-    // on this very loop to answer.
+    // Self-owned Wayland clipboard: reading via compositor deadlocks this event loop.
     len = copy_len; data = malloc(len + 1); memcpy(data, copy_text, len);
     goto encode;
   }
@@ -2637,11 +2444,9 @@ encode:
   free(out); free(data);
 }
 
-// ---- the pointer: the wheel scrolls, or goes to a program that asked for the mouse ----
 static void set_cursor(struct wl_pointer *p, uint32_t serial, Win *w);
 static GhosttyMouseEncoder menc; static GhosttyMouseEvent mev;
 static double ptr_x, ptr_y, wheel_acc; static uint32_t ptr_buttons;
-// This frame's axis source and wheel notches (wl_pointer v5 sends both before the axis).
 static uint32_t axis_src = WL_POINTER_AXIS_SOURCE_FINGER; static int32_t axis_notches;
 static void mouse_send(Win *w, GhosttyMouseAction a, GhosttyMouseButton b) {
   uint8_t out[64]; size_t n = 0; bool ok = false;
@@ -2671,13 +2476,7 @@ static bool tracking(Win *w) {
   return t;
 }
 
-// ---- selecting with the mouse, and copying it ----
-// The left button selects (a click a cell, two a word, three a line), unless
-// the program asked for the mouse; Shift selects even then, as in Ghostty.
-// libghostty's gesture turns the presses and drags into a selection, which
-// the terminal keeps and the render state reports row by row.
 static GhosttySelectionGestureEvent sev_press, sev_drag, sev_release;
-// The cell under the pointer, clamped to the grid. Under w->mu.
 static bool pointer_ref(Win *w, GhosttyGridRef *ref, GhosttySurfacePosition *pos) {
   if (!w->term || !w->font || w->cols < 1) return false;
   double px = ptr_x * w->scale120 / 120.0, py = ptr_y * w->scale120 / 120.0;
@@ -2694,7 +2493,6 @@ static bool has_selection(Win *w) {
   GhosttySelection s = { 0 };
   return w->term && ghostty_terminal_get(w->term, GHOSTTY_TERMINAL_DATA_SELECTION, &s) == GHOSTTY_SUCCESS;
 }
-// Make SEL the terminal's selection, or clear it. Under w->mu.
 static void set_selection(Win *w, GhosttyResult r, GhosttySelection *sel) {
   ghostty_terminal_set(w->term, GHOSTTY_TERMINAL_OPT_SELECTION, r == GHOSTTY_SUCCESS ? (const void *)sel : NULL);
   w->news = true; w->full = true;
@@ -2740,8 +2538,6 @@ static void src_cancelled(void *d, struct wl_data_source *s) { (void)d; wl_data_
 static void src_dnd(void *d, struct wl_data_source *s) { (void)d; (void)s; }
 static void src_action(void *d, struct wl_data_source *s, uint32_t a) { (void)d; (void)s; (void)a; }
 static const struct wl_data_source_listener src_listener = { src_target, src_send, src_cancelled, src_dnd, src_dnd, src_action };
-// Copy the selection to the clipboard, as Ghostty does (unwrapped, trailing
-// spaces trimmed): false when there is none, so the key goes to the program.
 static bool copy_selection(Win *w) {
   if (!ddm || !data_device) return false;
   uint8_t *text = NULL; size_t len = 0;
@@ -2806,16 +2602,11 @@ static void pt_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl
   (void)d; (void)p; (void)t;
   Win *w = ptr_focus;
   if (!w || axis != WL_POINTER_AXIS_VERTICAL_SCROLL || !w->font) return;
-  // As Ghostty's GTK runtime: a wheel scrolls its notches (axis_discrete)
-  // times the discrete multiplier and ignores the in-between values of a
-  // high-resolution wheel; a touchpad its distance times 10, in cells, times
-  // the precision multiplier (verify:scroll checks the two agree).
+  // Match Ghostty GTK scroll math (wheel notches vs touchpad distance*10) and truncation.
   if (axis_src == WL_POINTER_AXIS_SOURCE_WHEEL) { wheel_acc += axis_notches * cfg.scroll_discrete; axis_notches = 0; }
   else wheel_acc += wl_fixed_to_double(value) * 10.0 * w->scale120 / 120.0 / w->font->ch * cfg.scroll_precision;
   int lines = (int)wheel_acc;
   if (!lines) return;
-  // Ghostty drops the rest of a line once it scrolls; so do we, so a swipe
-  // scrolls the same lines in a pane window as in Ghostty.
   wheel_acc = 0;
   if (tracking(w)) {
     for (int i = 0; i < abs(lines); i++) {
@@ -2828,7 +2619,6 @@ static void pt_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl
   bool app = mode_on(w, GHOSTTY_MODE_CURSOR_KEYS);
   pthread_mutex_unlock(&w->mu);
   if (alt) {
-    // Alternate scroll: the wheel is arrow keys, for less and the like.
     for (int i = 0; i < abs(lines); i++) send_frame(w, 'k', lines < 0 ? (app ? "\x1bOA" : "\x1b[A") : (app ? "\x1bOB" : "\x1b[B"), 3);
     return;
   }
@@ -2842,8 +2632,7 @@ static const struct wl_pointer_listener pt_listener = { pt_enter, pt_leave, pt_m
 
 static void seat_caps(void *d, struct wl_seat *s, uint32_t caps) {
   (void)d;
-  // A seat can lose its keyboard and get one back (a virtual keyboard such
-  // as wtype's comes and goes): the old object then hears nothing more.
+  // Wayland seat capabilities can drop/re-add wl_keyboard (e.g. wtype virtual keyboards).
   if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard) { keyboard = wl_seat_get_keyboard(s); wl_keyboard_add_listener(keyboard, &kb_listener, NULL); }
   else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && keyboard) { wl_keyboard_release(keyboard); keyboard = NULL; kbd_focus = NULL; arm_repeat(0, NULL); }
   if ((caps & WL_SEAT_CAPABILITY_POINTER) && !pointer) { pointer = wl_seat_get_pointer(s); wl_pointer_add_listener(pointer, &pt_listener, NULL); }
@@ -2915,7 +2704,6 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
 static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
 
-// ---- the pointer's image ----
 static struct wl_cursor_theme *cursor_theme; static struct wl_surface *cursor_surf; static int cursor_scale;
 static void set_cursor(struct wl_pointer *p, uint32_t serial, Win *w) {
   int sc = w ? (w->scale120 + 119) / 120 : 1;
@@ -2939,15 +2727,12 @@ static void set_cursor(struct wl_pointer *p, uint32_t serial, Win *w) {
   wl_pointer_set_cursor(p, serial, cursor_surf, (int32_t)img->hotspot_x / sc, (int32_t)img->hotspot_y / sc);
 }
 
-// ---- the control socket: brygga-panes --open asks the running one ----
 static void control_path(char *out, size_t n) {
   const char *rt = getenv("XDG_RUNTIME_DIR"); const char *wd = getenv("WAYLAND_DISPLAY");
   char d[256]; snprintf(d, sizeof d, "%s", wd && *wd ? wd : "wayland-0");
-  for (char *c = d; *c; c++) if (*c == '/') *c = '_';  // a display named by its full path
+  for (char *c = d; *c; c++) if (*c == '/') *c = '_';
   snprintf(out, n, "%s/brygga-panes-%s.sock", rt && *rt ? rt : "/tmp", d);
 }
-// The control socket's file as bound, so this process removes only its own:
-// a retired one (make refresh's handover) leaves the path to its successor.
 static dev_t ctl_dev; static ino_t ctl_ino;
 static bool retired;
 static void unlink_own_control(void) {
@@ -2958,16 +2743,12 @@ static void unlink_own_control(void) {
 }
 static int control_listen(void) {
   char path[512]; control_path(path, sizeof path);
-  // Starters take turns (W377): several --open at once after a restart found
-  // the last run's stale file, and one removed the socket another had just
-  // bound, so its first window was never opened.
   char lpath[530]; snprintf(lpath, sizeof lpath, "%s.lock", path);
   int lk = open(lpath, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
   if (lk >= 0) flock(lk, LOCK_EX);
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   struct sockaddr_un a; memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; strncpy(a.sun_path, path, sizeof a.sun_path - 1);
   if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
-    // One already answers there: this process is not needed. A stale file goes.
     int c = relay_connect(path);
     if (c >= 0) { close(c); close(fd); if (lk >= 0) close(lk); return -2; }
     unlink(path);
@@ -3002,7 +2783,7 @@ static void screen_text(Win *w, int fd) {
   ghostty_render_state_row_cells_new(NULL, &cells);
   pthread_mutex_lock(&w->mu);
   bool ok = w->term && ghostty_render_state_update(s, w->term) == GHOSTTY_SUCCESS;
-  w->rs_last = NULL;  // s took the dirty marks: the window's state starts over
+  w->rs_last = NULL;  // libghostty-vt dirty marks were consumed by s
   pthread_mutex_unlock(&w->mu);
   if (ok && ghostty_render_state_get(s, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &it) == GHOSTTY_SUCCESS)
     while (ghostty_render_state_row_iterator_next(it)) {
@@ -3039,9 +2820,6 @@ static void control_accept(int *lfd) {
   char sock[512], slot[64];
   if (sscanf(line, "open %511s %63s", sock, slot) == 2) { open_win(sock, slot); write_all(c, "ok\n", 3); }
   else if (!strncmp(line, "retire", 6)) {
-    // make refresh hands the windows to a new build (brygga.windows' handover):
-    // stop taking windows, free the path for the next --open, and exit once
-    // the hub has closed the last one.
     unlink_own_control(); close(*lfd); *lfd = -1; retired = true;
     char o[64]; int n = snprintf(o, sizeof o, "ok %d\n", (int)getpid()); write_all(c, o, (size_t)n);
     say("retired\n");
@@ -3050,8 +2828,6 @@ static void control_accept(int *lfd) {
     for (Win *w = wins; w; w = w->next) { char o[700]; int n = snprintf(o, sizeof o, "%s %s %dx%d\n", w->slot, w->sock, w->cols, w->rows); write_all(c, o, (size_t)n); }
   }
   else if (sscanf(line, "screen %63s", slot) == 1) {
-    // What SLOT's window shows, a line per row, read from its terminal by a
-    // render state of its own: tests compare it with Rex's screen (T272).
     for (Win *w = wins; w; w = w->next) if (!strcmp(w->slot, slot)) { screen_text(w, c); break; }
   }
   else if (!strncmp(line, "stats", 5)) {
@@ -3074,9 +2850,7 @@ static void control_accept(int *lfd) {
   close(c);
 }
 
-// A bell asks for attention: an activation request with a token no input
-// event backs, which the compositor shows as an urgent window, not a focus
-// change (sway does so).
+// Unbacked xdg_activation token signals urgency without stealing focus on sway/segel.
 static void token_done(void *data, struct xdg_activation_token_v1 *t, const char *token) {
   Win *w = data;
   for (Win *o = wins; o; o = o->next) if (o == w) { xdg_activation_v1_activate(activation, token, w->surf); break; }
@@ -3092,8 +2866,6 @@ static void ring(Win *w) {
   say("slot %s: bell\n", w->slot);
 }
 
-// Commit a deferred configure ack (from wait-for-snapshot or resize settle)
-// atomically with the fresh rendered frame.
 static void commit_deferred_ack_and_render(Win *w) {
   if (w->pending_ack) {
     xdg_surface_ack_configure(w->xsurf, w->pending_serial);
@@ -3104,8 +2876,6 @@ static void commit_deferred_ack_and_render(Win *w) {
     wl_surface_commit(w->surf);
   }
 }
-
-// The news from reader threads: new bytes, titles, bells, closed windows.
 static void on_wake(void) {
   uint64_t v; ssize_t r = read(wake_fd, &v, 8); (void)r;
   for (Win *w = wins, *next; w; w = next) {
@@ -3135,10 +2905,6 @@ static void on_wake(void) {
   wl_display_flush(dpy);
 }
 
-// A hold past its deadline ends, and its window draws what the program
-// left: serve()'s poll wakes for the soonest one (sync_wait), so a program
-// that crashed mid-frame never leaves its pane frozen. Also wakes for
-// initial snapshot fallback and SIGWINCH resize-settle deadlines.
 static int sync_wait(void) {
   int ms = -1; double now = now_us();
   for (Win *w = wins; w; w = w->next) {
@@ -3208,7 +2974,6 @@ static int serve(const char *first_sock, const char *first_slot) {
   if (getenv("BRYGGA_PANES_CLASS") && *getenv("BRYGGA_PANES_CLASS")) app_id = getenv("BRYGGA_PANES_CLASS");
   int lfd = control_listen();
   if (lfd == -2) {
-    // Another brygga-panes runs: hand it the window.
     if (first_sock) return ask_open(first_sock, first_slot) ? 0 : 1;
     return 0;
   }
@@ -3260,8 +3025,6 @@ static int serve(const char *first_sock, const char *first_slot) {
         for (uint64_t i = 0; i < n && i < 4; i++) key_event(kbd_focus, repeat_key, GHOSTTY_KEY_ACTION_REPEAT);
     }
   }
-  // The display went away (the session ended), or a retired process closed
-  // its last window: the panes stay in Rex.
   unlink_own_control();
   return 0;
 }
@@ -3269,11 +3032,9 @@ static int serve(const char *first_sock, const char *first_slot) {
 int main(int argc, char **argv) {
   if (argc > 3 && !strcmp(argv[1], "--open")) {
     if (ask_open(argv[2], argv[3])) return 0;
-    // None runs: become it, in the background, so the caller returns.
     pid_t pid = fork();
     if (pid < 0) return 1;
     if (pid > 0) {
-      // Wait until it answers, so a second --open right after finds it.
       char path[512]; control_path(path, sizeof path);
       for (int i = 0; i < 60; i++) { int c = relay_connect(path); if (c >= 0) { close(c); return 0; } usleep(50000); }
       return 0;

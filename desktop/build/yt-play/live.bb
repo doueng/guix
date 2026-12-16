@@ -1,17 +1,4 @@
 #!/usr/bin/env snabb
-;; The YouTube workspace on the real youtube.com (T489), for screenshots and a
-;; look at what e2e.bb's stand-ins cannot show: the real Chrome --app window, its
-;; extensions loaded the way chrome-unified loads them (ext-reload autoload with
-;; EXT_RELOAD_PROFILE=youtube), youtube-quiet on YouTube's own pages, and M on a
-;; real watch page reaching mpv. Needs the network. Never your Chrome, segel, hub
-;; or speakers: a nested segel in a test-display, a throwaway browser profile
-;; (signed out), a test hub on its own port, --mute-audio, and mpv on --ao=null
-;; playing a local clip in place of the video (YT_PLAY_WATCH_URL).
-;;
-;;   snabb desktop/build/yt-play/live.bb --shots DIR
-;;
-;; DIR gets workspace-empty, browsing, watch-quiet and playing .png and live.edn. The test
-;; display is the M1 Air's 2560x1600, which segel's 1.6 scale makes 1600 wide, as yours.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -64,8 +51,6 @@
       bpipe (str tmp "/browser-pipe")
       quiet-mpv (script! (str tmp "/mpv") (str "exec " mpv " --ao=null --mute=yes \"$@\""))
       vids (str tmp "/v")
-      ;; chrome-unified, as yt-play workspace runs it, but with this checkout's extensions readable
-      ;; in the sandbox (Home grants ~/guix's) and no document portal.
       chrome-clj (str tmp "/chrome.clj")
       _ (spit chrome-clj
               (str "(load-file " (pr-str (str root "/desktop/bin/chrome-unified")) ")\n"

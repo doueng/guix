@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; jobhunt: the Job Hunt HQ in Notion, through ntn (T313). docs/jobhunt.html
-;; explains it; desktop/lib/jobhunt holds the code. Run with no arguments for
-;; its commands. Home Shepherd runs `jobhunt morning` at 07:30 and
-;; `jobhunt diary-window` at 21:30 (modules/engstrand/features/jobhunt.scm).
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".."))))

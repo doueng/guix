@@ -1,13 +1,10 @@
 (ns pbt.guard
-  "What make lint checks of the property suites: generators and properties
-  live apart, and the ledger shows no agent round that changed a property."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [edamame.core :as e]
             [pbt.harness :as h]))
 
 (defn- requires
-  "The namespaces FILE's ns form requires."
   [file]
   (let [[_ _ & clauses] (first (e/parse-string-all (slurp file) {:all true :auto-resolve name :readers (fn [_] identity)}))]
     (set (for [c clauses :when (and (seq? c) (= :require (first c)))
@@ -17,10 +14,6 @@
 (def ^:private test-nss '#{clojure.test clojure.test.check clojure.test.check.properties})
 
 (defn separation-problems
-  "A generator file that requires a test or property namespace or defines a
-  test, and a property file that requires test.check's generators: an agent
-  that may edit the first must not be able to change what the second
-  asserts."
   [suites]
   (concat
    (for [[id s] suites f (:generators s)
@@ -41,8 +34,6 @@
      (str (name id) ": " problem))))
 
 (defn ledger-problems
-  "Rounds an agent recorded with properties other than the accepted
-  round's before it, and accepted generators whose source was not kept."
   [suites]
   (for [[id s] suites
         :let [rounds (h/ledger (assoc s :id id))

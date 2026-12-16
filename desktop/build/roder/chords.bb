@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; The keyboard's chords through `roder sim` with remap.edn: each case's key
-;; events, 10 ms apart, must come out as written (T259). The cases began as
-;; kanata.kbd's chord tests.
-;; Usage: bb desktop/build/roder/chords.bb RODER
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -103,9 +99,6 @@
    ["Cmd+Z outside terminals still undoes" "d:lmet d:z u:z u:lmet"
     "↓LGui ↑LGui ↓LCtrl ↓Z ↑LCtrl ↑Z ↓LGui ↑LGui"]])
 
-;; The Cmd chords segel binds as Super (T259): each must reach it as Super
-;; held around the key, from both remappers, in every app layer. Cmd+Space is
-;; the launcher, Cmd+Return, E, D and G the terminal's tabs, Cmd+B and Y Rex.
 (def cmd-chords
   (for [layer ["base" "terminal" "intellij"]
         [meta gui] [["lmet" "LGui"] ["rmet" "RGui"]]

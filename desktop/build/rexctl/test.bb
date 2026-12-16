@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; rexctl's rules on made-up Rex replies, then (with --live) the CLI end to end
-;; against a throwaway Rex server on a private socket, as an agent would use it.
-;; The live part never touches your Rex: REX_SERVER names the temp socket, and
-;; rexctl passes --autostart=false.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p]
          '[cheshire.core :as json] '[clojure.string :as str] '[clojure.test :as t :refer [deftest is testing]])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
@@ -74,8 +70,6 @@
   (is (= "$ make\nok\n$" (r/since-command "$ ls\nx\n$ make\nok\n$" "make" 40)))
   (is (= "right" (r/split-direction {:columns 200 :rows 50 :cell_width_px 8 :cell_height_px 16})))
   (is (= "below" (r/split-direction {:columns 80 :rows 60 :cell_width_px 8 :cell_height_px 16}))))
-
-;; Live
 
 (def ^:dynamic *env* nil)
 

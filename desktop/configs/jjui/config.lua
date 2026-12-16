@@ -1,14 +1,3 @@
--- repos (T365): the jj tab's jjui shows one repo at a time and switches in
--- place, through desktop/bin/repos (run with jj util exec, so it sees the
--- shown repo as JJ_WORKSPACE_ROOT): w picks a repo by its trunk status,
--- ] and [ go to the next and previous one, and f12 takes the switch that
--- repos show (skal's repos) left pending.
---
--- workspaces (T380): the log marks another workspace's working copy ⌂ name
--- (jj's templates.log); X on it removes that workspace through skal's jjws,
--- which keeps the default one, the one shown, a live varv Worker's, and asks
--- before deleting unsaved, undescribed work.
-
 local function fail(err) flash({ text = tostring(err), error = true }) end
 
 local function show(dir)
@@ -24,10 +13,6 @@ local function go(spec)
   show((out:gsub("%s+$", "")))
 end
 
--- repos ls --tsv prints an aligned table (T380): the header (an empty DIR)
--- joins the title, whose "Repo" is as wide as choose's "N. " and padding, so
--- its columns sit over the rows'. Rows past the ninth get no number from
--- choose, so they take spaces in its place.
 local function pick()
   local out, err = jj("util", "exec", "--", "repos", "ls", "--tsv")
   if not out then return fail(err) end
@@ -37,6 +22,7 @@ local function pick()
     if dir == "" then
       title = "Repo" .. label
     elseif dir then
+      -- jjui choose(ordered=true) only numbers rows 1-9.
       if #labels >= 9 then label = "   " .. label end
       table.insert(labels, label)
       dirs[label] = dir
@@ -79,8 +65,6 @@ local function remove_workspace()
   local title = "Remove workspace " .. name .. ((why ~= "") and (": " .. why) or "")
   local answer = answers[choose({ options = offers[verdict] or offers.ask, title = title, ordered = true }) or ""]
   if not answer then return end
-  -- Only an ask takes the answer: should the workspace gain unsaved work after
-  -- a plain delete was offered, safe makes jjws skip it instead.
   if verdict ~= "ask" then answer = "safe" end
   local removed, rwhy = jjws("rm", name, answer)
   if not removed then return fail(rwhy) end

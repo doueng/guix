@@ -1,29 +1,4 @@
 #!/usr/bin/env snabb
-;; The YouTube workspace end to end (T489), never on your Chrome, segel, hub or
-;; speakers: every mpv runs with --ao=null, every Chrome with --mute-audio, and
-;; the videos are local clips (~/.cache/avd-bench/vp9-1080p.webm).
-;;
-;; workspace  a nested segel in its own test-display with your segel config.
-;;            A stand-in browser (an mpv with the YouTube app's app id, holding
-;;            the browser's FIFOs as Chrome would) stands for the real one, which
-;;            needs the network. yt-play workspace starts it and an idle mpv,
-;;            both land on workspace 5, the browser a third on the left and mpv
-;;            two thirds on the right, both without glass; yt-play send plays a
-;;            video in that mpv (same process and window) on the AVD (hwdec
-;;            vaapi) into dmabuf-wayland, the next one replaces it and the first
-;;            keeps its place (watch later), a page with no video plays nothing,
-;;            a second workspace starts nothing new, and once mpv quits a send
-;;            starts it again in its place.
-;; chain      the same segel, a test hub (ext-reload serve on its own port and
-;;            helper dir) and a headless, muted Chrome of its own with vimium-cljs
-;;            and youtube-quiet loaded over its DevTools pipe. On a watch page M
-;;            plays the page's video in mpv from the page's time; on a feed page M
-;;            plays the hovered link; gm then a hint plays the hinted link.
-;;            vimium-cljs's hubPort points it at the test hub.
-;;
-;;   snabb desktop/build/yt-play/e2e.bb [workspace|chain]... [--shots DIR]
-;;
-;; SEGEL_BIN picks the segel (T477's for the plane counter); YT_PLAY_MPV the mpv.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -96,7 +71,6 @@ document.getElementById('v').srcObject = c.captureStream(25);
     (str "<!doctype html><html data-yt-quiet=on><meta name=vimium-cljs-test><title>" title " - YouTube</title><body><h1>" title "</h1></body></html>")))
 
 (defn serve!
-  "The fake YouTube pages, on 127.0.0.1, which YT_PLAY_HOSTS makes YouTube."
   []
   (let [html (fn [body] {:status 200 :headers {"Content-Type" "text/html"} :body body})
         s (httpkit/run-server (fn [{:keys [uri query-string]}]
@@ -110,12 +84,9 @@ document.getElementById('v').srcObject = c.captureStream(25);
     {:stop #(httpkit/server-stop! s) :origin (str "http://127.0.0.1:" (httpkit/server-port s))}))
 
 (defn own-pids
-  "The processes whose command line names DIR: this test's, never yours."
   [dir]
   (filter #(str/includes? (str/join " " (.orElse (.arguments (.info %)) (into-array String []))) dir)
           (iterator-seq (.iterator (java.lang.ProcessHandle/allProcesses)))))
-
-;; ------------------------------------------------------------------ setup
 
 (let [tmp (str (fs/create-temp-dir {:prefix "yt-e2e-"}))
       display (str "yt-e2e-" pid)
@@ -128,7 +99,6 @@ document.getElementById('v').srcObject = c.captureStream(25);
                    rd (java.io.BufferedReader. (java.io.InputStreamReader. (:out proc)))]
                (when (= "ready" (.readLine rd)) proc)))
       {:keys [origin stop]} (serve!)
-      ;; What yt-play's watch URL for a video becomes here: the clip, under the video's id.
       vids (str tmp "/v")
       _ (do (fs/create-dirs vids)
             (doseq [id ["AAAAAAAAAAA" "BBBBBBBBBBB" "CCCCCCCCCCC" "DDDDDDDDDDD"]]
@@ -166,8 +136,6 @@ document.getElementById('v').srcObject = c.captureStream(25);
                         (near? (/ (double (width b)) (+ (width b) (width p))) (/ 1.0 3) 0.02))))
       playing (fn [id] (wait-for 15000 #(let [s (status)] (when (and (str/includes? (str (:path s)) (str "/v/" id)) (number? (:time s))) s))))]
   (try
-    ;; ---------------------------------------------------------------- workspace
-    ;; Cmd+O shows workspace 5, then runs yt-play workspace (your installed one, so here by hand).
     (let [label (ctl '(some #(when (= "SUPER+O" (:chord %)) (:label %)) (:bindings @segel.main/keyreg)))]
       (check "Cmd+O is bound to the YouTube workspace" (= "Workspace 5 (YouTube)" label) (pr-str label)))
     (ctl '(segel.main/switch-workspace! 5))
@@ -252,7 +220,6 @@ document.getElementById('v').srcObject = c.captureStream(25);
       (yt "send" "https://www.youtube.com/watch?v=AAAAAAAAAAA")
       (check "a send with no player starts one, back in its place" (and (playing "AAAAAAAAAAA") (wait-for 8000 split?))
              (pr-str {:browser (select-keys (browser) [:at :size]) :player (select-keys (player) [:at :size])})))
-    ;; ---------------------------------------------------------------- chain
     (when (parts "chain")
       (when-not (player) (yt "workspace") (wait-for 15000 player))
       (when-not (and (fs/exists? (str root "/desktop/build/chrome/vimium-cljs/ext/js/bg.js")))
@@ -293,7 +260,6 @@ document.getElementById('v').srcObject = c.captureStream(25);
           (let [vim (devtools/load-unpacked! pipe (str root "/desktop/build/chrome/vimium-cljs/ext"))
                 quiet (devtools/load-unpacked! pipe (str root "/desktop/build/chrome/youtube-quiet"))]
             (check "vimium-cljs and youtube-quiet load" (and (:id vim) (:id quiet)) (pr-str [vim quiet]))
-            ;; Until hubPort is set, M would go to your hub on 7357: no key is pressed before it is.
             (check "vimium-cljs points at the test hub (hubPort)"
                    (wait-for 30000 #(when-let [sw (first (filter (fn [t] (and (= "service_worker" (:type t)) (str/includes? (:url t) (:id vim)))) (targets)))]
                                       (= hub-port (js (attach (:targetId sw))
@@ -323,8 +289,6 @@ document.getElementById('v').srcObject = c.captureStream(25);
               (call "Input.dispatchMouseEvent" {:type "mouseMoved" :x 900 :y 700} :session f)
               (key! f "g") (key! f "m")
               (let [hints (wait-for 5000 #(not-empty (js f "[...document.querySelectorAll('[data-vimium-cljs-hint]')].map(a => [a.getAttribute('href'), a.getAttribute('data-vimium-cljs-hint')])")))]
-                ;; 127.0.0.1 is no YouTube host to vimium-cljs, so it hints every link here; on
-                ;; YouTube only the video links (video_test.cljs).
                 (check "gm hints the links" (every? (set (map first hints)) ["/watch?v=BBBBBBBBBBB" "/watch?v=CCCCCCCCCCC"]) (pr-str hints))
                 (doseq [c (second (first (filter #(= "/watch?v=CCCCCCCCCCC" (first %)) hints)))] (key! f (str c)))
                 (check "gm and its hint: mpv plays the hinted video" (playing "CCCCCCCCCCC") (slurp (str tmp "/hub.log"))))

@@ -1,18 +1,3 @@
-;; One command from a fresh Guix System on the MacBook to this configuration
-;; (T463). Run it from a clone of this repo, as the user, not root:
-;;
-;;   guix shell git -- git clone https://github.com/doueng/guix ~/guix
-;;   guix repl -- ~/guix/desktop/bootstrap.scm          # or --dry-run first
-;;
-;; Guile rather than babashka: a fresh Guix has guile, and neither bb nor snabb.
-;; It authorises guix-builder's signing key, then reconfigures the system and
-;; Home at channels.scm's Guix with guix-builder as the first substitute server,
-;; so the kernel, segel, snabb, Tern and the rest download instead of
-;; building. The sibling repos need no clones: checkouts.lock pins their trees
-;; and guix-builder publishes them (modules/engstrand/packages/assets.scm).
-;; It needs the tailnet for that; without it, it stops and says how. sudo asks
-;; once. docs/reproducible-guix.html has the steps around it (Asahi install,
-;; first login).
 (use-modules (ice-9 match) (ice-9 popen) (ice-9 rdelim) (ice-9 textual-ports)
              (srfi srfi-1) (web client) (web response))
 
@@ -31,8 +16,6 @@
     (exit 1)))
 
 (define (as-dry-run argv)
-  "ARGV with sudo dropped and reconfigure made build --dry-run: --dry-run evaluates
-the system and Home for real, and activates and authorises nothing."
   (append-map (match-lambda ("reconfigure" '("build" "--dry-run")) ("--no-kexec" '()) (a (list a)))
               (if (equal? "sudo" (car argv)) (cdr argv) argv)))
 
@@ -48,8 +31,7 @@ the system and Home for real, and activates and authorises nothing."
                 (string-append "--substitute-urls=" %urls) "--")
           args))
 
-;; The time-machine Guix would leave .go files built against its own records
-;; in ~/.cache/guile, which the pulled Guix then rejects (record ABI mismatch).
+;; Prevent time-machine .go files in ~/.cache/guile from causing Guile record ABI mismatches.
 (setenv "GUILE_AUTO_COMPILE" "0")
 (chdir %repo)
 (when (zero? (getuid))
@@ -68,8 +50,6 @@ the system and Home for real, and activates and authorises nothing."
     (close-pipe port)
     (and (string? line) (string-trim-both line))))
 
-;; The partitions are this machine's identity, so modules/engstrand/config.scm
-;; names them; a fresh install has new ones, which belong in a commit.
 (define (defined-uuid config var)
   (let ((needle (string-append "(define " var " \"")))
     (and=> (string-contains config needle)
@@ -107,8 +87,6 @@ the system and Home for real, and activates and authorises nothing."
 (apply step! (time-machine "home" "reconfigure" "-L" "modules" "desktop/home.scm"
                           (string-append "--substitute-urls=" %urls)))
 (unless %dry-run?
-  ;; Pull channels.scm so `make switch` does not immediately fail on channel mismatch,
-  ;; and link stowed configs (~/.config/segel/init.clj, ~/.local/bin/*) before login.
   (run! "guix" "pull" "-C" (string-append %repo "/channels.scm")
         (string-append "--substitute-urls=" %urls))
   (run! (string-append (getenv "HOME") "/.guix-home/profile/bin/snabb")

@@ -9,8 +9,6 @@
             [rexmux.props :refer [trials]]))
 
 (deftest a-real-rex-event-becomes-a-blocked-agent
-  ;; Captured from rex events --all --json: a pane printed
-  ;; OSC 7501 ; state=blocked:kind=question:app=pi:msg=Which file?
   (let [evs (map #(json/parse-string % true) (remove str/blank? (str/split-lines (slurp "test/fixtures/events-blocked.ndjson"))))
         s (reduce a/report a/empty-state (keep a/from-event evs))
         [row] (a/attention s)]
@@ -42,13 +40,12 @@
                  (let [{:keys [state focus]} (reduce apply-step {:state a/empty-state :focus nil} steps)
                        bl (blocked state)
                        att (a/attention state)
-                       ;; press next-blocked as many times as there are blocked agents
                        visited (loop [cur focus n (count bl) seen #{}]
                                  (if (zero? n) seen
                                      (let [nb (a/next-blocked state cur)] (recur (:block nb) (dec n) (conj seen (:block nb))))))]
-                   (and (every? (set (map :block att)) bl)                 ; never hidden by focus
-                        (= bl (disj visited nil))                          ; cycling visits each blocked one
-                        (= (sort-by a/rank (map :state att)) (map :state att)) ; most urgent first
+                   (and (every? (set (map :block att)) bl)
+                        (= bl (disj visited nil))
+                        (= (sort-by a/rank (map :state att)) (map :state att))
                         (every? #(not= "idle" (:state %)) att))))))))
 
 (deftest focusing-done-marks-it-seen-but-blocked-stays

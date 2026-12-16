@@ -1,6 +1,4 @@
 #!/usr/bin/env snabb
-;; make status's staleness rules (desktop/lib/stale.clj) on made-up facts, and its
-;; collector (desktop/lib/stale/collect.clj) on a made-up /proc, profiles and herd.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (classpath/add-classpath (str root "/desktop/lib"))
@@ -33,10 +31,6 @@
 (defn varv-proc [pid ppid & args] {:pid pid :ppid ppid :start-ms 1000 :exe (str new-bb "/bin/snabb") :files {} :argv (into ["snabb" "--config" varv-edn] args)})
 
 (defn varv-facts
-  "A super-agent: the controller under Shepherd, the Router and Worker W9 in the
-  host, each an acp, its REPL, a claude and its MCP server, and an MCP server
-  whose claude died. CHANGED maps source files to when they changed; every
-  process started at 1000."
   [changed]
   (-> base
       (update :services conj {:scope :home :name "varv-super" :pid 200 :command "snabb varv super serve"})
@@ -279,10 +273,6 @@
     (let [s (stale/summary (stale/assess (-> (with-service base :home "view" :exe old-bb)
                                              (assoc-in [:boot :current :kernel] "k2"))))]
       (and (= 2 (:stale s)) (= ["home:view"] (map :id (:auto s))) (= ["boot"] (map :id (:manual s)))))]
-   ;; segel builds from its own checkout (T363): a change there after segel
-   ;; started and after the system generation (5000) needs make system first,
-   ;; though the profile still runs it; one the generation has needs segel's
-   ;; own fix (restart here: this segel names no build).
    ["segel is stale when its checkout changed after it started, and the fix names make system until the system has the change"
     (let [p {:pid 50 :start-ms 1000 :exe "/gnu/store/x-segel/bin/segel" :argv ["/gnu/store/x-segel/bin/segel"] :files {}}
           at (fn [t] (row (-> base (update :procs conj p) (assoc-in [:sources "segel"] ["/h/projects/segel/src/main.zig" t])) "segel"))
@@ -291,9 +281,6 @@
            (str/includes? (get-in r [:fix :cmd]) "make system")
            (= "segel restart" (get-in (at 2000) [:fix :cmd]))
            (not (stale? (at 500)))))]
-   ;; T391: the build ids of the session's segel and the system's pick the
-   ;; fix: segel reload (auto) for Clojure, segel restart for the rest, never
-   ;; a re-login.
    ["a segel the system replaced is reloaded when only its Clojure differs, restarted otherwise, and fresh once it runs the system's build"
     (let [old (str (str/replace (item "segel-0.1.0") "aaaa" "dddd") "/bin/segel")
           p {:pid 50 :start-ms 1000 :exe old :argv [old] :files {}}
@@ -312,11 +299,8 @@
            (stale? unknown) (= "segel restart" (get-in unknown [:fix :cmd]))
            (every? no-login [reload restart unknown])
            (not (stale? (at same)))
-           ;; A checkout change the system generation (5000) already has
-           ;; needs nothing more; a later one needs make system first.
            (not (stale? (at same 3000)))
            (str/includes? (get-in (at same 6000) [:fix :cmd]) "make system")))]
-   ;; brygga-panes (T218, W384): one process draws every Rex pane window.
    ["brygga-panes on an older build than Home's is stale, and refresh hands its windows over through the hub, naming the process"
     (let [old (str (str/replace (item "brygga-panes-0.1.0") "aaaa" "cccc") "/bin/brygga-panes")
           new (str (item "brygga-panes-0.1.0") "/bin/brygga-panes")
@@ -327,7 +311,6 @@
           r (at old)]
       (and (stale? r) (= [:brygga-panes-reload 70 1000 argv] (get-in r [:fix :run]))
            (not (stale? (at new)))
-           ;; A test build outside the store is not Home's to replace.
            (not (stale? (at "/r/desktop/build/brygga/target/brygga-panes")))))]
    ["brygga-panes is stale when the Ghostty or pane config it read at start changed"
     (let [p {:pid 70 :start-ms 1000 :exe "/x/brygga-panes" :argv ["brygga-panes" "--serve"] :files {}}]
@@ -372,7 +355,6 @@
           r (row f "varv:host")]
       (and (stale? r) (not (auto? r)) (nil? (row f "home:varv-host"))))]])
 
-;; The collector on a made-up root; argv paths are relative to it, as /proc shows them.
 (def fake (str (fs/create-temp-dir {:prefix "stale-test"})))
 (def repo (str fake "/repo"))
 (defn put! [p s] (fs/create-dirs (fs/parent p)) (spit p s))
@@ -406,7 +388,6 @@
 (put! (str fake "/proc/50/environ") "SSL_CERT_FILE=/c.crt\u0000REX_AUTOSTART=false\u0000")
 (doseq [f ["desktop/lib/stale.clj" "desktop/configs/keybindings/leader.edn" "desktop/bin/keyleader"]]
   (put! (str repo "/" f) ""))
-;; varv in its own checkout (T359): ~/.local/bin/varv links to CHECKOUT/bin/varv.
 (def checkout (str fake "/projects/varv"))
 (def varv-init (str fake "/home/me/.config/varv/init.clj"))
 (put! (str checkout "/bb.edn") "{:paths [\"src\"]}")
@@ -505,8 +486,6 @@
         (fs/create-sym-link link (str checkout "/bin/varv"))
         (and (nil? root) (not-any? #(str/starts-with? % checkout) (keys (:src v))) (empty? (:controller (:loads v))))))]])
 
-;; stale.panes against a stand-in hub: a socket that reads one frame and
-;; answers with ANSWER, an R frame, or closes when ANSWER is nil.
 (defn fake-hub! [sock answer]
   (let [ss (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
              (.bind (java.net.UnixDomainSocketAddress/of sock)))

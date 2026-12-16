@@ -1,17 +1,3 @@
-;; beatdropd-pw end to end, silently: a private PipeWire whose config cannot
-;; load ALSA (no api.alsa spa-lib, a Dummy-Driver clock, no session manager),
-;; the stand-in daemon beatdropd-mockd on a private socket, and pw-cat as the
-;; app. Nothing reaches a sound card or the user's PipeWire.
-;;
-;;   snabb desktop/build/beatdrop/test.bb --guix     (builds beatdropd-pw with Guix)
-;;   snabb desktop/build/beatdrop/test.bb --pw BIN --mockd BIN --pipewire PREFIX
-;;
-;; Checks: what an app plays reaches the daemon socket bit for bit (PipeWire
-;; may insert whole silent periods when the unprivileged test graph underruns;
-;; nothing may be lost or altered); the desktop volume arrives as mvsc while
-;; the samples stay at unity gain; the sink reports the volume and mute it was
-;; set to (wpctl and segel's keys step from them); mute sends muted packets and no samples;
-;; the bridge reconnects when the daemon restarts.
 (ns beatdrop.test
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -116,7 +102,7 @@ context.objects = [
     (when (wait-for "pw-cat's node" #(node-id env "beatdrop-test-src"))
       (dsp-ports! env (node-id env "beatdrop-test-src") "Output")
       (Thread/sleep 200)
-      ;; Linking the nodes (not port by port) so both channels start together.
+      ;; Link nodes (not ports) so both channels start together.
       (run env "pw-link" "beatdrop-test-src" "beatdropd.speakers")
       (deref cat 10000 nil)
       (Thread/sleep 300))))
@@ -187,7 +173,6 @@ context.objects = [
           (check (= want (frames-without-silence (f32s (str dir "/out1.f32")))) "an app's stream reaches the daemon bit for bit")
           (check (every? #(= "1.000000" (:mvsc %)) (log-lines (str dir "/log1"))) "mvsc is 1 at full volume")
           (run env "pw-cli" "s" (str sink) "Props" "{ \"channelVolumes\": [ 0.125, 0.125 ] }")
-          ;; wpctl steps from the volume the node reports, so it must keep it.
           (Thread/sleep 300)
           (check (= [0.125 0.125] (:channelVolumes (props env sink)))
                  "the sink reports the volume it was set to (wpctl steps from it)")

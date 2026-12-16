@@ -1,15 +1,4 @@
 #!/usr/bin/env snabb
-;; brygga, the Rex windows hub (T207, T225, desktop/build/brygga).
-;;   brygga [ARGS]          start the windows hub (a window per pane, drawn by
-;;                          brygga-panes, segel tiling them). If one runs
-;;                          already, attach: focus the window of Rex's focused
-;;                          pane, and a hub left with no windows (its
-;;                          brygga-panes died with a segel restart) reloads so it
-;;                          opens them again (T496).
-;;   brygga windows [ARGS]  same as bare brygga.
-;; The hub runs bb from this checkout, so an edit takes effect on the next start
-;; or M-x Client: reload. brygga-panes is BRYGGA_PANES, else on PATH, else the
-;; target/ build of make build NAME=brygga.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs])
 
 (def here (fs/parent (fs/real-path *file*)))
@@ -31,13 +20,9 @@
        (catch Exception _))
   (System/exit 1))
 
-(defn bb-task
-  "Run bb.edn's TASK in this terminal with ARGS."
-  [task args]
+(defn bb-task [task args]
   (let [pbin (or (panes-bin) (fail! "brygga: brygga-panes is missing: make build NAME=brygga, or make home"))]
     (apply p/exec {:extra-env {"BRYGGA_PANES" pbin}}
-           ;; The heap cap keeps the client near 35 MB: uncapped, bb grows to its
-           ;; peak and keeps it (docs/brygga-lean.html step 9).
            (or (some-> (fs/which "snabb") str) "snabb") "-Xmx32m" "--config" (str build "/bb.edn") task args)))
 
 (defn hub-socket []
@@ -45,15 +30,11 @@
       (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir"))
            "/brygga-windows-" (str/replace (or (System/getenv "WAYLAND_DISPLAY") "wayland-0") "/" "_") ".sock")))
 
-(defn hub-up?
-  "Whether a windows-mode hub answers on its socket."
-  []
+(defn hub-up? []
   (try (with-open [_ (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of (hub-socket)))] true)
        (catch Exception _ false)))
 
-(defn sway?
-  "Under sway (the hidden test display, BRYGGA_WM=sway as for the hub); else segel."
-  []
+(defn sway? []
   (or (= "sway" (System/getenv "BRYGGA_WM"))
       (and (System/getenv "SWAYSOCK") (not= "segel" (System/getenv "BRYGGA_WM")))))
 
@@ -62,9 +43,7 @@
     (p/shell {:out :string :err :string} "swaymsg" (str "[con_id=" w "] focus"))
     (segel/focus! w)))
 
-(defn hub-window
-  "The window to attach to: Rex's focused pane's, else any of the hub's."
-  []
+(defn hub-window []
   (let [{:keys [focus wins]} (mux/hub-windows)]
     (or focus (first (vals wins)))))
 
@@ -73,11 +52,8 @@
     (or (hub-window)
         (when (pos? left) (Thread/sleep 250) (recur (- left 250))))))
 
-(defn hub-client
-  "The hub's Rex client for rex -C: by id, since Rex lists a hub that went
-  away (a reload, a restart) under the same label until it forgets it, which
-  makes the label ambiguous. The connected one showing the hub's session."
-  []
+;; Rex keeps stale clients under the same label after reload/restart, making -C label ambiguous.
+(defn hub-client []
   (let [label (or (not-empty (System/getenv "BRYGGA_LABEL")) mux/rex-client)
         {:keys [exit out]} (p/shell {:continue true :out :string :err :string}
                                     "rex" "--autostart=false" "client" "ls" "--json")
@@ -88,11 +64,7 @@
     (or (:client_id (or (some #(when (some #{session} (:session_ids %)) %) live) (first live)))
         label)))
 
-(defn attach!
-  "A hub runs: show its session. Its windows are the client, so attaching
-  focuses them; a hub with none reloads (M-x Client: reload), and the new hub
-  opens a window per pane."
-  []
+(defn attach! []
   (if-let [w (hub-window)]
     (do (focus-window! w)
         (println "brygga: attached to the running hub (focused Rex's window)"))
@@ -105,9 +77,7 @@
             (println "brygga: the running hub had no windows; reloaded it and focused Rex"))
         (fail! "brygga: the hub runs but opened no windows after a reload; see docs/brygga-dev.html")))))
 
-(defn windows!
-  "Start the windows hub, or attach to the one that runs already."
-  [args]
+(defn windows! [args]
   (if (hub-up?)
     (attach!)
     (bb-task "windows" args)))

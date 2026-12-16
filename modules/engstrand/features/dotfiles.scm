@@ -7,31 +7,19 @@
 
 (define %home-environment-service
   (simple-service 'familiar-environment home-environment-variables-service-type
-    `(;; desktop/bin's scripts, which desktop/stow-home links into
-      ;; ~/.local/bin, for the whole session: greetd sources ~/.profile, so
-      ;; segel, Home Shepherd, Rex and the skal in each tab inherit it, not
-      ;; only login bash (T376). desktop/build/home/session-path-test.bb checks it.
-      ("PATH" . "$HOME/.local/bin:$PATH")
-      ;; Tern (features/editor.scm), for git, jj, sudoedit and the rest.
+    `(("PATH" . "$HOME/.local/bin:$PATH")
       ("EDITOR" . "tern") ("VISUAL" . "tern")
       ("CC" . "gcc")
       ("COLORTERM" . "truecolor")
       ("XCURSOR_THEME" . "Adwaita")
       ("XCURSOR_SIZE" . "20")
       ("GTK_THEME" . "Adwaita:dark")
-      ;; Trust the system nss-certs bundle instead of the roots node and uv
-      ;; bundle, which still trusted the compromised eMudhra intermediates.
+      ;; Use system nss-certs instead of node/uv bundled CAs.
       ("NODE_OPTIONS" . "--use-openssl-ca")
       ("UV_SYSTEM_CERTS" . "1")
-      ;; A rex command finding no server starts one with Rex's allowlist of
-      ;; the env, without SSL_CERT_FILE, so git and jj in its panes failed
-      ;; certificate checks (T219). Only brygga and rex-restart start it,
-      ;; with the whole session env.
+      ;; Rex autostart strips env (including SSL_CERT_FILE); let brygga start it with the session env.
       ("REX_AUTOSTART" . "false")
-      ;; nmtui's theme. In the session env, not fish's conf.d, so skal, Rex
-      ;; and launchers see it too (T295). Newt takes slang colour names, not
-      ;; lightcyan or lightblue, and ignores NEWT_COLORS_FILE;
-      ;; desktop/build/home/newt-colors-test.bb checks it.
+      ;; Newt ignores NEWT_COLORS_FILE and only accepts slang color names.
       ("NEWT_COLORS"
        . ,(string-join
            '("root=lightgray,black"

@@ -1,10 +1,4 @@
 #!/usr/bin/env snabb
-;; The root helper (src/main.zig) against a fixture tree under --root, as the
-;; user, so every file is the user's own: one start-up pass (--once), then the
-;; daemon itself, served by inotify and its socket. ROOT_HELPER names a built
-;; binary; otherwise this builds one with the Guix Zig.
-;;
-;;   snabb desktop/build/root-helper/test.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -31,7 +25,6 @@
 
 (defn adj [root pid] (str/trim (slurp (str root "/proc/" pid "/oom_score_adj"))))
 
-;; A heavy job is a real process of the user's: the helper pins it with a pidfd.
 (def job (p/process "sleep" "60"))
 (def job-pid (str (.pid (:proc job))))
 
@@ -106,8 +99,6 @@
              (str/includes? (slurp (str root "/var/log/root-helper/system.log")) "after rotation"))))
   (fs/delete-tree root))
 
-;; Reboot (T444): a request arms the auto-login token and runs the reboot
-;; command, here a script that counts its runs, at most once per interval.
 (let [root (str (fs/create-temp-dir {:prefix "root-helper-reboot-"}))
       ran (str root "/rebooted")
       ok-cmd (str root "/reboot-ok")
@@ -141,9 +132,6 @@
   (check "a reboot that fails disarms the token" (not (fs/exists? token)))
   (fs/delete-tree root))
 
-;; Charge limit (T462): a request writes the battery's end threshold and keeps
-;; it, a later pass puts it back after the kernel reset it (a boot), and a
-;; limit other than 80 or 100 is refused.
 (let [root (str (fs/create-temp-dir {:prefix "root-helper-charge-"}))
       knob (str root "/sys/class/power_supply/macsmc-battery/charge_control_end_threshold")
       kept (str root "/var/lib/root-helper/charge-limit")
@@ -171,7 +159,6 @@
          (str/includes? (slurp (str root "/var/log/root-helper/system.log")) "charge limit 100 %"))
   (fs/delete-tree root))
 
-;; The daemon (T465): nothing polls, so each of these is the event's doing.
 (defn ask
   "Send LINE on the helper's socket under ROOT; its answer."
   [root line]

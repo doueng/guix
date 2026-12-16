@@ -1,6 +1,3 @@
-"""Byte relay used by KernelNetem: unix2tcp LISTEN_PATH HOST:PORT or
-tcp2unix HOST:PORT TARGET_PATH. One thread pair per connection; half-close
-and reset are passed through."""
 import os
 import socket
 import sys

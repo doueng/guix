@@ -1,8 +1,3 @@
-//! `roder sim`: kanata-sim's text format, so the differential test feeds the same
-//! file to both. Input tokens: d:KEY u:KEY t:MS ls:APP and, roder's own, tp (a
-//! trackpad touch). Output: out:↓Name and out:↑Name, with t:Nms lines for time
-//! passing between outputs, in kanata-sim's spelling. With trace, a line
-//! st:PENDING LAYER APP DOWN UNMODS follows each input, for the property tests.
 const std = @import("std");
 const config = @import("config.zig");
 const engine = @import("engine.zig");
@@ -11,7 +6,6 @@ const sys = @import("sys.zig");
 
 pub const Error = error{BadToken} || std.Io.Writer.Error;
 
-/// Nanoseconds spent in the engine and the events it took, for --time.
 pub var engine_ns: u64 = 0;
 pub var engine_events: u64 = 0;
 

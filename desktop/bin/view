@@ -1,9 +1,5 @@
 #!/usr/bin/env snabb
 (ns view
-  "Render Markdown or Org with pandoc, or take an HTML file as it is, and show it in
-  Chrome with live reload, in a terminal pane, or in the phone's varv Docs list.
-  A PDF, an image or an SVG opens in Chrome as it is, served the same way, so
-  Chrome's flatpak never needs to read the path itself."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -23,10 +19,7 @@
 (defn sha1 [s]
   (apply str (map #(format "%02x" %) (.digest (MessageDigest/getInstance "SHA-1") (.getBytes (str s) "UTF-8")))))
 
-(def version
-  "The script's own source, hashed, so a client can tell a server still running an
-  older view from one running this file."
-  (delay (subs (sha1 (slurp script)) 0 12)))
+(def version (delay (subs (sha1 (slurp script)) 0 12)))
 
 (def css "
 :root{color-scheme:light dark;--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--link:#2f6f8f;--code:#ece9e1;
@@ -76,17 +69,13 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
 (defn doc? [path] (boolean (and path (input-format path) (fs/regular-file? path))))
 
 (def raw-types
-  "What the server hands Chrome as it is, by extension: a PDF for Chrome's own viewer,
-  images and SVG."
   {"pdf" "application/pdf" "png" "image/png" "jpg" "image/jpeg" "jpeg" "image/jpeg"
    "gif" "image/gif" "webp" "image/webp" "svg" "image/svg+xml" "avif" "image/avif"
    "bmp" "image/bmp" "ico" "image/x-icon"})
 
 (defn raw-type [path] (raw-types (str/lower-case (str (fs/extension (str path))))))
 
-(defn raw?
-  "A file the server hands Chrome as it is."
-  [path]
+(defn raw? [path]
   (boolean (and path (raw-type path) (fs/regular-file? path))))
 
 (defn ->path [arg]
@@ -119,10 +108,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
 
 (defn view-url [path] (str "/view?path=" (URLEncoder/encode (str path) "UTF-8")))
 
-(defn inline-stylesheets
-  "Inline relative <link rel=\"stylesheet\" href=\"...css\"> tags as <style>
-  blocks so served and --phone HTML pages remain completely self-contained."
-  [html dir]
+(defn inline-stylesheets [html dir]
   (str/replace html #"(?i)<link\s+[^>]*rel=[\"']?stylesheet[\"']?[^>]*>"
                (fn [tag]
                  (if-let [[_ href] (re-find #"(?i)href=[\"']([^\"']+)[\"']" tag)]
@@ -135,10 +121,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
                        tag))
                    tag))))
 
-(defn rewrite
-  "Inline relative stylesheets and images and point relative links at LINK-DOC
-  for a Markdown or Org file, else at a file:// URL."
-  [html dir link-doc]
+(defn rewrite [html dir link-doc]
   (str/replace (inline-stylesheets html dir) #"(href|src)=\"([^\"]*)\""
                (fn [[whole attr url]]
                  (let [url (str/replace url "&amp;" "&")]
@@ -152,29 +135,19 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
                          (doc? path) (str "href=\"" (escape (str (link-doc (fs/canonicalize path)) frag)) "\"")
                          :else (str "href=\"" (escape (str (file-uri path) frag)) "\""))))))))
 
-(defn insert-before
-  "Put MARKUP before the first TAG in HTML, matched without case, else at FALLBACK
-  (:start or :end)."
-  [html tag markup fallback]
+(defn insert-before [html tag markup fallback]
   (let [m (re-matcher (re-pattern (str "(?i)" tag)) html)]
     (cond
       (.find m) (str (subs html 0 (.start m)) markup (subs html (.start m)))
       (= fallback :start) (str markup html)
       :else (str html markup))))
 
-(defn html-page
-  "An HTML file as it is, with relative images inlined and relative links rewritten
-  like a rendered page's, HEAD added to <head> and the reload poller before </body>."
-  [src {:keys [link-doc head live?]}]
+(defn html-page [src {:keys [link-doc head live?]}]
   (cond-> (rewrite (slurp (str src)) (fs/parent src) link-doc)
     head (insert-before "</head>" head :start)
     live? (insert-before "</body>" (str "<script>" live-js "</script>") :end)))
 
-(defn page
-  "SRC as one self-contained HTML page. LINK-DOC maps a linked document's path to
-  its href; HEAD is extra markup for <head>; LIVE? adds the reload poller. HTML
-  stays as it is, without pandoc or this viewer's style."
-  [src {:keys [link-doc head live?] :or {link-doc file-uri} :as opts}]
+(defn page [src {:keys [link-doc head live?] :or {link-doc file-uri} :as opts}]
   (if (html? src)
     (html-page src (assoc opts :link-doc link-doc))
     (str "<!doctype html>\n<html><head><meta charset=utf-8>"
@@ -191,10 +164,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
     (let [s (URLDecoder/decode v "UTF-8")]
       (when (str/starts-with? s "/") (fs/canonicalize s)))))
 
-(defn handler
-  "Serve only Markdown, Org, HTML, PDF, image and SVG files, and only to a page this server's own
-  origin named, so a web page cannot read files through a rebound DNS name."
-  [{:keys [uri query-string headers]}]
+(defn handler [{:keys [uri query-string headers]}]
   (let [path (query-path query-string)
         text (fn [status body] {:status status :headers {"content-type" "text/plain; charset=utf-8"} :body body})]
     (cond
@@ -213,17 +183,13 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
   (println "view serving" origin)
   @(promise))
 
-(defn health
-  "The running server's /health body, as \"view VERSION\", or nil when none answers."
-  []
+(defn health []
   (let [{:keys [status body]} @(client/get (str origin "/health") {:timeout 300 :as :text})]
     (when (= 200 status) (str body))))
 
 (defn current? [] (= (str "view " @version) (health)))
 
-(defn listener-pid
-  "The pid of this user's process listening on the port, from ss."
-  []
+(defn listener-pid []
   (let [ss (str (or (fs/which "ss") "/run/current-system/profile/sbin/ss"))
         {:keys [out]} (p/shell {:out :string :err :string :continue true} ss "-ltnpH" (str "sport = :" port))]
     (some->> out (re-find #"pid=(\d+)") second)))
@@ -233,7 +199,6 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
     (apply p/shell {:out :string :err :string :continue true} "herd" args)))
 
 (defn wait-until
-  "Whether PRED holds within MS (5 s by default), checked every 100 ms."
   ([pred] (wait-until pred 5000))
   ([pred ms]
    (let [end (+ (System/currentTimeMillis) ms)]
@@ -242,10 +207,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
              (> (System/currentTimeMillis) end) false
              :else (do (Thread/sleep 100) (recur)))))))
 
-(defn stop-stale!
-  "Stop a server that runs another version of this script, such as one started
-  before the script changed: through the Home service when it owns it, else by pid."
-  []
+(defn stop-stale! []
   (when (some-> (health) (str/starts-with? "view"))
     (if (and (= origin "http://127.0.0.1:7341")
              (some->> (herd "status" "view") :out (re-find #"It is running")))
@@ -254,11 +216,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
         (p/shell {:continue true :err :string} "kill" pid)
         (wait-until #(nil? (health)))))))
 
-(defn ensure-server!
-  "Make sure a server running this version of the script answers: restart one
-  running an older version, then start the Home service or, without one, a server
-  of our own."
-  []
+(defn ensure-server! []
   (when-not (current?)
     (when (health) (stop-stale!))
     (when (and (not (current?)) (= origin "http://127.0.0.1:7341"))
@@ -270,18 +228,13 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
         (fs/create-dirs (fs/parent log))
         (p/process {:out :append :err :append :out-file (fs/file log) :err-file (fs/file log)}
                    "setsid" "-f" script "serve" (str port))
-        ;; A loaded machine (make lint runs every check at once) can take
-        ;; more than 5 s to start one; printing the URL of none failed
-        ;; T260's lint as a page with no status.
         (wait-until current? 30000)))
     (when-not (current?)
       (binding [*out* *err*]
         (println "view: no server of this version answers on" origin "- see ~/.local/state/view.log"))
       (System/exit 1))))
 
-(defn phone!
-  "Write SRC where the varv Docs list finds it and return the path."
-  [src]
+(defn phone! [src]
   (let [out (fs/path (or (System/getenv "VIEW_PHONE_DIR") "/tmp")
                      (str "view-" (str/replace (fs/strip-ext (fs/file-name src)) #"[^\w.-]" "_")
                           "-" (subs (sha1 src) 0 8) ".html"))]
@@ -312,11 +265,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
                  [indent])
          (str/join "\n"))))
 
-(defn html->text
-  "HTML as readable text, without pandoc: headings, list items, paragraphs and
-  preformatted blocks keep their shape, with bold headings when ANSI? and lines
-  wrapped at COLS."
-  [html cols ansi?]
+(defn html->text [html cols ansi?]
   (let [bold (fn [s] (if ansi? (str "\u001b[1m" s "\u001b[0m") s))
         pres (atom [])
         stash (fn [[_ body]] (swap! pres conj (unescape (str/replace body #"(?s)<[^>]*>" "")))
@@ -346,9 +295,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
          str/trim
          (#(str % "\n")))))
 
-(defn as-text
-  "SRC as text COLS wide: pandoc for Markdown and Org, html->text for HTML."
-  [src cols ansi?]
+(defn as-text [src cols ansi?]
   (if (html? src)
     (html->text (slurp (str src)) cols ansi?)
     (pandoc! src (if ansi? "--to=ansi" "--to=plain") (str "--columns=" cols))))
@@ -357,10 +304,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
   (let [{:keys [out]} (p/shell {:in (fs/file "/dev/tty") :out :string :err :string :continue true} "stty" "size")]
     (or (some-> (re-find #"\d+ (\d+)" (str out)) second parse-long) 100)))
 
-(defn term!
-  "Show SRC as styled text. In a terminal, page it with less and rewrite the page on
-  save, so R in less shows the new text; piped, print plain text."
-  [src]
+(defn term! [src]
   (if-not (System/console)
     (print (as-text src 100 false))
     (let [cols (min 100 (- (columns) 2))
@@ -375,9 +319,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
       (try (p/shell {:continue true} "less" "-R" "-Psview ?e(END) .R reloads, q quits" (str out))
            (finally (future-cancel watcher) (fs/delete-if-exists out))))))
 
-(defn problem
-  "Why view cannot show the file at ARG in MODE, or nil when it can."
-  [arg mode]
+(defn problem [arg mode]
   (let [path (try (->path arg) (catch Exception _ nil))]
     (cond
       (or (nil? path) (not (fs/exists? path))) (str "no such file: " arg)
@@ -393,10 +335,7 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
     (println "       view serve [PORT]"))
   (System/exit 2))
 
-(defn open!
-  "Hand URLS to Chrome's launcher, which opens each as a tab in the running Chrome,
-  saying so when it cannot."
-  [urls]
+(defn open! [urls]
   (let [chrome (or (System/getenv "VIEW_CHROME") (str home "/.local/bin/chrome-unified"))]
     (when-not (fs/executable? chrome)
       (binding [*out* *err*]

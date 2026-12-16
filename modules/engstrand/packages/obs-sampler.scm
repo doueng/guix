@@ -8,9 +8,6 @@
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:))
 
-;; obs's resident sampler (T465), from desktop/build/obs-sampler as a static
-;; aarch64 musl binary with SQLite's amalgamation, from Guix's sqlite source,
-;; compiled in.
 (define-public obs-sampler
   (package
     (name "obs-sampler")
@@ -25,7 +22,6 @@
       #:install-source? #f
       #:phases
       #~(modify-phases #$(zig-warm-cache-phases)
-          ;; build.zig compiles sqlite/sqlite3.c by default.
           (add-after 'unpack 'unpack-sqlite
             (lambda _
               (mkdir "sqlite")

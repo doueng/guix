@@ -87,15 +87,12 @@
             (run mode cs evs))))
 
 (defspec nothing-changes-after-a-pick-or-escape 200
-  ;; The bug: on the new tab page a pick cleared the query and drew the unfiltered rows.
   (prop/for-all [[mode cs evs] gen-run]
     (every? (fn [[[k] s s']]
               (or (not (:ended s)) (= k :reset) (= (mapv s seen) (mapv s' seen))))
             (run mode cs evs))))
 
 (defspec rows-are-always-for-their-text 200
-  ;; Whatever the order of keys, frames and reads (old ones arriving late included), the
-  ;; rows are the ranking of read candidates for :for, and after a pick :for is what was typed.
   (prop/for-all [[mode cs evs] gen-run]
     (let [rows (rows-fn mode)]
       (every? (fn [[[k] s {:keys [items for query ended] :as s'}]]
@@ -123,7 +120,6 @@
             (run mode cs evs))))
 
 (defspec a-frame-catches-up-with-the-typing 200
-  ;; Unless a pick or Escape ended it, the next frame shows the latest read for the typed text.
   (prop/for-all [[mode cs evs] gen-run]
     (let [{:keys [cands query ended] :as s} (v/step (last (last (cons [nil nil v/initial] (run mode cs evs)))) [:show] (rows-fn mode))]
       (or ended (nil? cands)
@@ -139,7 +135,6 @@
                (every? #(or (= % typed) (number? (:relevance %))) rows))))))
 
 (deftest a-pick-freezes-the-rows
-  ;; The new tab page cleared its query after a pick and drew the unfiltered rows.
   (let [c (v/candidates {:history [{:type "history" :title "Notes" :url "https://notes.example/" :time now :visits 3}
                                    {:type "history" :title "Mail" :url "https://mail.example/" :time now :visits 3}]})
         go #(reduce (fn [s e] (v/step s e (rows-fn "omni"))) %1 %2)

@@ -1,13 +1,4 @@
 #!/usr/bin/env snabb
-;; snabb-only (T404): fails when a repo has a script that is not snabb's:
-;; a tracked .py file, a python or bb shebang, or a bb, babashka or python
-;; invocation. The repo's .snabb-only allows a few, each with a reason (see
-;; desktop/lib/snabb_only.clj). Each repo's check.sh and guix's make lint
-;; run it; jj-tidy reports it.
-;;   snabb-only [DIR]        DIR's repo (default: here); exit 1 on a finding
-;;   snabb-only --all        every repo (~/guix and ~/projects/*)
-;;   snabb-only --edn [DIR]  the findings as EDN
-;;   snabb-only --fix [DIR]  rewrite bb shebangs and invocations to snabb (not python)
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))

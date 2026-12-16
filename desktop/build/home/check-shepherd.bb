@@ -1,15 +1,4 @@
 #!/usr/bin/env snabb
-;; Load a built Home's user Shepherd config the way shepherd does at login,
-;; without starting anything, and fail if it or any service file throws.
-;;
-;; T216: a service that read %user-log-dir without importing (shepherd
-;; support) made shepherd.conf die with "Unbound variable", so no user
-;; service (dbus, pipewire) started and the session exited back to the greeter.
-;;
-;; Usage: bb desktop/build/home/check-shepherd.bb PATH...
-;; PATH is a Home (it has on-first-login) or a system, whose closure is
-;; searched for the Home that guix-home-service activates.
-
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -25,9 +14,7 @@
       (->> (str/split-lines (:out (p/shell {:out :string} "guix" "gc" "-R" path)))
            (filter #(and (str/ends-with? % "-home") (home? %)))))))
 
-(defn shepherd-parts
-  "The shepherd script and config that the Home's on-first-login runs."
-  [home]
+(defn shepherd-parts [home]
   (let [refs (re-seq store-re (slurp (str home "/on-first-login")))
         shepherd (first (filter #(str/ends-with? % "/bin/shepherd") refs))
         conf (first (filter #(str/ends-with? % "-shepherd.conf") refs))]
@@ -35,9 +22,7 @@
       (throw (ex-info (str home "/on-first-login names no shepherd and config") {})))
     {:shepherd shepherd :conf conf}))
 
-(defn guile-and-paths
-  "The guile and the load-path forms of a shepherd launcher script."
-  [shepherd]
+(defn guile-and-paths [shepherd]
   (let [text (slurp shepherd)
         guile (second (re-find #"^#!(\S+)" text))
         sets (re-seq #"(?s)\(set! %load(?:-compiled)?-path.*?%load(?:-compiled)?-path\)\)" text)]
@@ -45,8 +30,6 @@
       (throw (ex-info (str "cannot read the load paths of " shepherd) {})))
     {:guile guile :paths (str/join "\n" sets)}))
 
-;; Evaluate shepherd.conf in a module where registering, daemonizing and
-;; starting only record what they were given.
 (defn program [paths conf]
   (str paths "
 (use-modules (shepherd service) (ice-9 match))

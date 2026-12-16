@@ -1,22 +1,7 @@
-;; roder's remaps for the M1's keyboard (desktop/build/roder), ported from kanata's
-;; config (T259). desktop/build/roder/chords.bb checks
-;; what applications receive for each chord.
-;;
-;; An action is a key keyword, :none, a vector of keys pressed together, or
-;;   [:tap-hold TAP HOLD]        TAP when released alone within :hold-ms, else HOLD.
-;;                               Another key's press or a trackpad touch means HOLD.
-;;   [:while-held KEY LAYER]     hold KEY and look keys up in LAYER first
-;;   [:unmod MODS KEY ...]       release the held MODS, press the keys, restore MODS
-;;   [:fork A B MODS]            B when any of MODS is held, else A
-;;   [:app {APP ACTION ...} A]   the focused app's ACTION, else A
-;;   [:macro STEP ...]           tap each step in turn; a number pauses that many ms
-;; Keys a layer leaves out fall through to :base, then to themselves.
 {:device "/dev/input/by-path/platform-23510c000.spi-event-kbd"
  :trackpad "/dev/input/by-path/platform-23510c000.spi-event-mouse"
- ;; Holding Left Ctrl, Space and Escape together frees the keyboard.
  :escape [:lctl :spc :esc]
  :hold-ms 200
- ;; Window classes, which segel sends roder on each focus change, to app layers.
  :apps {"jetbrains-idea" :intellij
         "com.mitchellh.ghostty" :terminal
         "dev.engstrand.Rex" :terminal}
@@ -34,10 +19,7 @@
          :lmet [:while-held :lmet :cmd]
          :rmet [:while-held :rmet :cmd]
          :sleep :micmute}
-  ;; The app is read when the key is pressed, so Cmd held from a terminal into
-  ;; Chrome still gives Ctrl+T. In terminals Ctrl+Z would suspend the job.
   :cmd {:c [:unmod :meta :lctl :ins]
-        ;; Cmd+Caps+V stays Super+Ctrl+V for segel: clipboard history.
         :v [:fork [:unmod :meta :lsft :ins] :v :ctrl]
         :x [:unmod :meta :lsft :del]
         :z [:app {:terminal :none
@@ -45,20 +27,15 @@
             [:fork [:unmod :meta :lctl :z] [:unmod :meta+shift :lctl :y] :shift]]
         :a [:unmod :meta :lctl :a]
         :s [:unmod :meta :lctl :s]
-        ;; f stays Super+F, segel's window hints. Ctrl+F (Caps+F) still finds.
         :w [:app {:terminal :none} [:unmod :meta :lctl :w]]
         :q [:unmod :meta :lctl :q]
         :n [:unmod :meta :lctl :n]
         :t [:app {:terminal :none} [:unmod :meta :lctl :t]]
         :r [:unmod :meta :lctl :r]
-        ;; Shells ignore Shift+Home, so terminals delete to the line start with Ctrl+U,
-        ;; which skal, bash and Pi share.
         :bspc [:app {:terminal [:unmod :meta :lctl :u]}
                [:macro [:unmod :meta :lsft :home] 40 [:unmod :meta :bspc]]]
         :1 [:unmod :meta :lctl :1]
         :2 [:unmod :meta :lctl :2]
-        ;; Cmd+Shift+3 and Cmd+Shift+4 take screenshots as on macOS, through Print
-        ;; rather than a Ctrl chord that applications own.
         :3 [:fork [:unmod :meta :lctl :3] [:unmod :meta+shift :prnt] :shift]
         :4 [:fork [:unmod :meta :lctl :4] [:unmod :meta :prnt] :shift]
         :5 [:unmod :meta :lctl :5]

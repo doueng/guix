@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; rexctl: read and drive Rex panes from an agent, with stable verbs that print
-;; JSON (T229). The rexmux skill (desktop/pi/agent/skills/rexmux/SKILL.md) teaches it;
-;; the code is desktop/lib/rexctl.clj.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs])
 (classpath/add-classpath (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." "lib"))))
 (require '[rexctl :as r] '[cheshire.core :as json] '[clojure.pprint :as pprint] '[clojure.string :as str])
@@ -30,9 +27,7 @@ PANE is a full block ID, an ID suffix or a label; omitted, it is your own pane (
 (def valued #{"-S" "-s" "--lines" "--format" "--timeout" "--dir" "--ratio" "--cwd" "--label"
               "--name" "--anchor" "--match" "--regex" "--status" "--client" "--grep"})
 
-(defn parse
-  "{:opts {kw value-or-true} :args [positional] :cmd [after --]}."
-  [argv]
+(defn parse [argv]
   (loop [[a & more :as xs] argv opts {} args []]
     (cond (empty? xs) {:opts opts :args args :cmd []}
           (= "--" a) {:opts opts :args args :cmd (vec more)}
@@ -47,9 +42,7 @@ PANE is a full block ID, an ID suffix or a label; omitted, it is your own pane (
 (def key-order [:server :session :session_label :tab :tab_index :tab_label :tab_active :pane :label :self :focused :viewed
                 :floating :fg :at_prompt :cwd :exited :status :state :app :msg :kind :ok :exit :elapsed_ms :error])
 
-(defn ordered
-  "V with each map's keys in key-order, then the rest by name, so output reads the same every run."
-  [v]
+(defn ordered [v]
   (cond (map? v) (let [rank (zipmap key-order (range))
                        ks (sort-by (fn [k] [(rank k 999) (str k)]) (keys v))]
                    (apply array-map (mapcat (fn [k] [k (ordered (get v k))]) ks)))

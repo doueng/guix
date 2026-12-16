@@ -1,13 +1,4 @@
 #!/usr/bin/env snabb
-;; Bombadil against a headless segel (T317): random windows, clients, keys,
-;; clicks, workspaces and layouts, judged by segel-tty.ts. See README.md.
-;;
-;;   bb desktop/build/segel/bombadil/run.bb [--time S] [--seed N] [--real ghostty,chrome] [--strict] [--keep]
-;;   bb desktop/build/segel/bombadil/run.bb --reproduce TRACE [--seed N]
-;;   bb desktop/build/segel/bombadil/run.bb --shrink TRACE [--property NAME] [--time S]
-;;
-;; segel is SEGEL_BIN, else the guix build of (engstrand packages segel). It runs
-;; headless in a scratch directory, never on the person's session.
 
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -42,8 +33,6 @@
            (take-last n)))))
 
 (defn kill-leftovers!
-  "Kill what the harness started under ROOT: the pids it listed, then anything
-  whose command line names ROOT (Chrome's profile, the private buses)."
   [root]
   (doseq [pf (fs/glob root "**/pids")
           pid (str/split-lines (slurp (str pf)))

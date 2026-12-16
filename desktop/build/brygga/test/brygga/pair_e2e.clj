@@ -1,18 +1,4 @@
 (ns brygga.pair-e2e
-  "varv's views as two glass panes (T415), end to end on the hidden test
-  display: a nested segel with this checkout's config (Liquid Glass on), a
-  throwaway Rex server, the hub with brygga-panes drawing a window per pane,
-  and Tern on a fake Inbox in the startup tab. Tern splits a pane under its
-  own and draws the thread list there (tern.pair); the hub reads its label
-  tern-pair:ROWS:OWNER and segel stacks it under the tab group. Checked:
-  two glass windows in one column with segel's gap between them, the
-  details on top and the list under, the bottom's height from its rows,
-  focus moving between them with TAB and C-j as Rex and segel follow, the
-  details following the list's selection, and closing one window closing
-  both. Screenshots go to PAIR_SHOTS (default ROOT/shots).
-
-    bb verify:pair [--keep]   (TERN_BIN: the Tern to run; SEGEL_SRC: a segel
-                               checkout whose layout and state load first)"
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -56,7 +42,6 @@
     f))
 
 (def fake-inbox
-  "Tern's init.clj: the Inbox on three fake threads, each with details only it has."
   "(ns user.config (:require [tern.api :as t] [tern.mod.varv :as varv]))
 (def ids [\"T1\" \"T2\" \"T3\"])
 (defn- thread [id] {:id id :title (str \"thread \" id \" title /tmp/t272/list-\" id) :status :on-you :milestone-seq 1 :read-seq 1})
@@ -92,8 +77,6 @@
                                                         (str "TERN_VARV_SRC=" (or (System/getenv "TERN_VARV_SRC") (str (fs/home) "/projects/varv/src")))
                                                         (str "XDG_CONFIG_HOME=" tcfg) (tern-bin)]}])
         env0 (with-redefs [v/display display] (v/client-env s root config))
-        ;; The shipped Ghostty config, whose translucent background lets the
-        ;; glass show, as on the person's desktop.
         _ (let [xdg (or (get env0 "XDG_CONFIG_HOME") (str (get env0 "HOME") "/.config"))]
             (fs/create-dirs (str xdg "/ghostty"))
             (fs/copy (str checkout "/desktop/configs/ghostty/config") (str xdg "/ghostty/config") {:replace-existing true}))
@@ -136,7 +119,6 @@
                     (and (str/includes? (capture sid own) "Details of T1") (not (str/includes? (capture sid own) "thread T2 title"))
                          (str/includes? (capture sid pair-b) "thread T2 title"))
                     (pr-str [(capture sid own) (capture sid pair-b)]))
-            ;; The list is Tern's current window: a key in its pane moves the selection.
             (ts/rex! s "send" "-s" sid "-b" pair-b "j")
             (check! "selection: j in the list shows T2's details on top" (wait-for 5000 #(str/includes? (capture sid own) "Details of T2")) (capture sid own))
             (shot! shots "2-selected-T2")
@@ -147,8 +129,6 @@
             (check! "C-j from the details: Rex focuses the list's pane" (wait-for 5000 #(= pair-b (focus-b))))
             (check! "and segel focuses the bottom window" (wait-for 5000 #(= (:id bottom) (focused))) (pr-str [(focused) bottom]))
             (shot! shots "3-focus-list")
-            ;; Cmd+Y in the list labels the details above it too (T272),
-            ;; each label over its own window, and picks act on either.
             (ts/rex! s "-C" "brygga" "do" "mx.hints.open")
             (let [a (wait-for 8000 #(some->> (str/split-lines (slurp (str root "/hub.log")))
                                             (filter (fn [l] (str/starts-with? l "hints "))) first
@@ -167,7 +147,6 @@
               (check! "typing the details' label from the list opens its URL"
                       (wait-for 5000 #(= url (slurp (str root "/opened")))))
               (check! "and copies it" (wait-for 5000 #(= url (slurp (str root "/clipboard"))))))
-            ;; Cmd+F's chooser: the pair is one entry, its top window.
             (let [listed (:out (p/sh (concat ["test-display" "--name" display "exec" "--" "env"]
                                              (for [[k x] (merge env {"XDG_STATE_HOME" (str root "/state")})] (str k "=" x))
                                              [(str (fs/which "snabb")) (str checkout "/desktop/bin/winhint") "--list"])))

@@ -1,62 +1,33 @@
-;; The desktop's design tokens (T447): one named value for each design
-;; decision, by role, so every surface draws from the same few colours, sizes,
-;; radii, glass materials and motion. docs/design-tokens.html explains them.
-;;
-;; Who reads this file:
-;;   segel        ~/.config/design/tokens.edn, live, from desktop/configs/segel/init.clj
-;;                (save init.clj, or this file and then init.clj, to apply)
-;;   Ghostty, jjui
-;;                files that desktop/build/design/gen.bb writes from this one
-;;                (desktop/configs/ghostty/tokens.conf and desktop/configs/jjui/config.toml;
-;;                committed, make lint fails when they are stale)
-;;   the login screen  segel --greeter, a store copy of this file
-;;                (modules/engstrand/system/greeter.scm; make system applies it)
-;;
-;; Change a value here, run `snabb desktop/build/design/gen.bb`, then see
-;; docs/design-tokens.html for what to refresh.
-{:color {:bg "#1e1e2e"         ; pane and card base, under a glass alpha
-         :bg-deep "#11111b"    ; behind the wallpaper; text on an accent fill
-         :raised "#313244"     ; query fields, selection background
-         :outline "#45475a"    ; 1 px card and popup borders
-         :text "#cdd6f4"       ; body text everywhere
-         :text-dim "#a6adc8"   ; secondary text: notification bodies, keys
-         :text-faint "#6c7086" ; comments, hints such as "Esc  Cancel"
-         :accent "#cba6f7"     ; where you are choosing: selection, hints, focus, cursor
-         :current "#89b4fa"    ; where you are: the active tab, a mode pill
+{:color {:bg "#1e1e2e"
+         :bg-deep "#11111b"
+         :raised "#313244"
+         :outline "#45475a"
+         :text "#cdd6f4"
+         :text-dim "#a6adc8"
+         :text-faint "#6c7086"
+         :accent "#cba6f7"
+         :current "#89b4fa"
          :danger "#f38ba8"
          :warn "#f9e2af"
          :ok "#a6e3a1"}
  :font {:mono "JetBrains Mono"
         :serif "EB Garamond"
-        ;; Logical px. :sm is the terminal's own size (9.375 pt at 96 dpi).
         :size {:xs 11 :sm 12.5 :md 14 :lg 18 :display 36}
         :terminal-pt 9.375
-        ;; The terminals' weights: text in SemiBold, a heavier look, and bold
-        ;; text in ExtraBold, two steps up, so bold still stands out (Bold
-        ;; over ExtraBold was too close to tell apart). Ghostty's font-style,
-        ;; which brygga-panes reads too.
         :terminal-style {:regular "SemiBold" :bold "ExtraBold"
                          :italic "SemiBold Italic" :bold-italic "ExtraBold Italic"}}
- ;; Logical px: a ladder of 2, 4, 6, 8, 12 and 16, plus named layout gaps.
  :space {:1 2 :2 4 :3 6 :4 8 :6 12 :8 16
          :window-in 5 :window-out 9 :tab 6
-         :card 12                ; padding inside a card
-         :overlay 12             ; from the screen edge to an overlay card
-         :terminal [10 8]}       ; terminal padding, x and y
- ;; :lg for windows and cards, :md for rows inside a card, :sm for chips,
- ;; pills are fully round (half their height).
+         :card 12
+         :overlay 12
+         :terminal [10 8]}
  :radius {:lg 11 :md 7 :sm 4}
- ;; Three materials: the panes' see-through glass, cards, and solid cards
- ;; that must be read at once. Each card picks one; no new alphas.
  :glass {:pane {:alpha 0.55 :bezel 24 :refraction 11 :sharp 0.6 :tint-alpha 0.12 :levels 2}
          :card {:alpha 0.85}
          :solid {:alpha 0.95}
-         :wash {:alpha 0.25}     ; over a window under window hints
-         :tint {:alpha 0.16}     ; an accent wash over a hinted token
+         :wash {:alpha 0.25}
+         :tint {:alpha 0.16}
          :lens {:popup {:bezel 28 :tint-alpha 0.2}
                 :pill {:bezel 6 :refraction 2 :sharp 0}}}
  :border {:card 1 :focus 2}
- ;; Window and pane resizes glide over :resize-ms, easing out; tab pills
- ;; spring to their new places over :tab-ms, a little past and back (T440);
- ;; overlays still appear at once. :reduce true turns every animation off.
  :motion {:resize-ms 150 :ease :out :tab-ms 200 :reduce false}}

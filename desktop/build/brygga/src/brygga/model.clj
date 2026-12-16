@@ -1,21 +1,8 @@
 (ns brygga.model
-  "The brygga hub's state and rules, with no I/O: keys, engine messages and
-  Rex results go in, outs come back for brygga.windows to perform.
-
-  Outs: [:engine msg] [:rex server method payload tag] [:open-stream server
-  block ticket] [:close-stream block] [:clipboard text] [:open url]
-  [:paste server session block text] [:read-text what block] [:quit] [:reload].
-  A [:read-text] answer comes back to text-read with WHAT.
-  Tags: [:view s] [:effect] [:created s] [:ticket s block] [:sessions s]
-  [:revive s block window confirmed?] [:revive-records s block window] [:replaced s block focus?] [:project s label cwd]
-  [:refilled s before-window] [:close s blocks]
-  [:reload-after] [:ignore]."
   (:require [clojure.string :as str]
             [brygga.hints :as hints]
             [brygga.keys :as keys]
             [brygga.names :as names]))
-
-;; ---- views ----
 
 (defn- leaves [node floating]
   (cond (nil? node) []
@@ -25,17 +12,14 @@
         :else []))
 
 (defn view-of
-  "The view in a session.view or session.attach result."
   [v]
   (let [v (or (:view v) v)]
     {:session (str (:session_id v)) :label (str (:label v)) :revision (or (:revision v) 0)
      :active (:active_window_id v)
-     ;; Each block's label, which marks a passing float (passing-float?).
      :labels (into {} (for [w (:windows v) l (:layers w) b (:blocks l) :when (:block_id b)] [(:block_id b) (:label b)]))
      :windows (vec (for [w (:windows v)]
                      {:id (str (:window_id w)) :label (str (:label w))
                       :block-labels (set (keep :label (mapcat :blocks (:layers w))))
-                      ;; Every block in the window, floats and minimized ones too.
                       :blocks (vec (keep :block_id (mapcat :blocks (:layers w))))
                       :focused (:focused_block_id w) :zoomed (:zoomed_block_id w)
                       :layout (some #(when (= "tiled" (:kind %)) (:layout %)) (:layers w))
@@ -44,31 +28,21 @@
                                           (:layers w)))}))}))
 
 (def float-prefix
-  "The label prefix of a passing float (layer/float): copy mode, the jj or
-  varv float. Each closes with its program, and a restart that cannot bring
-  the program back closes it (revive, T414)."
   "float:")
 
 (defn passing-float?
-  "Whether BLOCK of view V is a passing float."
   [v block]
   (str/starts-with? (str (get-in v [:labels block])) float-prefix))
 
 (def pair-prefix
-  "The label prefix of a Tern pair's bottom pane (T415): tern-pair:ROWS:OWNER,
-  the rows it wants and the block of the Tern that draws it. segel stacks
-  it under its owner."
   "tern-pair:")
 
 (defn pair-label
-  "{:rows :owner} of a tern-pair label, or nil."
   [label]
   (when-let [[_ rows owner] (re-find #"^tern-pair:(\d+):(.+)$" (str label))]
     {:rows (parse-long rows) :owner owner}))
 
 (defn pair-blocks
-  "BLOCK with its Tern pair partners in view V: the pane a pair's owner
-  draws into, or the owner of a pair's pane; just BLOCK when it has none."
   [v block]
   (into #{block}
         (for [[b l] (:labels v)
@@ -79,9 +53,6 @@
           x)))
 
 (defn hint-panes
-  "The panes tiny fingers label when BLOCK of view V has focus: BLOCK with
-  its Tern pair partners, the owner (details, on top) before the panes it
-  draws under it (the list), so labels run top to bottom (T272)."
   [v block]
   (vec (sort-by (fn [b] [(boolean (pair-label (get-in v [:labels b]))) (str b)]) (pair-blocks v block))))
 
@@ -89,14 +60,11 @@
   (or (some #(when (= (:id %) (:active view)) %) (:windows view)) (first (:windows view))))
 
 (defn visible
-  "The tiles to draw: the zoomed block alone, else every tile."
   [view]
   (when-let [w (active-window view)]
     (if-let [z (:zoomed w)] [{:block z :rect [0 0 1 1] :floating false}] (:tiles w))))
 
 (defn resize-request
-  "The session.resize_pane payload (less session_id) that moves the border
-  nearest BLOCK of the split DIRECTION crosses by DELTA."
   [layout block direction delta]
   (when-let [[orient sign] ({"left" ["horizontal" -1] "right" ["horizontal" 1]
                              "up" ["vertical" -1] "down" ["vertical" 1]} direction)]
@@ -113,11 +81,7 @@
             {:direction orient :before_block_id b :after_block_id a
              :ratio (-> (+ (or (:ratio sp) 0.5) (* sign delta)) (max 0.1) (min 0.9))}))))))
 
-;; ---- the model ----
-
 (defn new-model
-  "SERVERS as [{:label .. :address ..}]; OPTS :startup :shell :prefer-session
-  and :env, the environment the client was started in ({\"REX_SERVER\" ..})."
   [servers & [opts]]
   (merge {:servers (mapv #(assoc % :client-id "" :view nil :sessions []) servers)
           :current 0 :catalogue [] :bindings [] :keymap-layer nil :keymap-actions nil
@@ -137,7 +101,6 @@
 (defn home [m info] (or (:home info) (get-in m [:env "HOME"])))
 
 (defn pane-info
-  "What Rex told about BLOCK, with the app an agent in it reported."
   [m block]
   (when-let [info (get (procs m) block)]
     (if-let [app (some #(when (= block (:block %)) (:app %)) (:agents m))]
@@ -145,33 +108,26 @@
       info)))
 
 (defn tab-label
-  "What tab WIN shows after its number (brygga.names/tab-name), or nil."
   [m win]
   (let [info (pane-info m (or (:focused win) (:block (first (:tiles win)))))]
     (names/tab-name win info (home m info) (get-in m [:startup :windows]))))
 
 (defn pane-title
-  "BLOCK's program and directory, or nil before Rex told them."
   [m block]
   (when-let [info (pane-info m block)]
     (names/pane-title info (home m info))))
 
 (defn session-label
-  "The shown session's name: its label, else session N."
   [m]
   (when-let [v (view m)]
     (names/session-name (:session v) (:label v) (:sessions (server m)))))
 
 (def editors
-  "Foreground programs whose pane may hold unsaved work."
   #{"tern" "emacs" "vim" "nvim" "vi" "nano" "hx" "kak" "micro"})
 
 (defn window-blocks [w] (distinct (concat (:blocks w) (map :block (:tiles w)))))
 
 (defn live-work
-  "What closing tab W would end that the person may still want, one name a
-  pane: an agent working or waiting for them (OSC 7501), as \"pi (working)\",
-  or an editor in the foreground. Empty when the tab can close at once."
   [m w]
   (vec (distinct (for [b (window-blocks w)
                        :let [agent (some #(when (= b (:block %)) %) (:agents m))
@@ -191,7 +147,6 @@
       (seq (:client-id (server m))) (assoc :client-id (:client-id (server m))))))
 
 (defn with-options
-  "V with each new shell block's options given OPTS where it lacks them."
   [v opts]
   (cond
     (map? v) (let [v (if (and (= "com.superlogical.terminal.shell" (:flavor v)) (seq opts))
@@ -201,13 +156,8 @@
     (sequential? v) (mapv #(with-options % opts) v)
     :else v))
 
+;; Rex drops blocks whose process exits before reboot SIGTERM save unless exit.on_completion is false.
 (def keep-open
-  "The exit option of every shell block the client makes: Rex keeps the
-  block when its program exits. A reboot or a power-off ends with one
-  SIGTERM to every process, and Rex closed each block whose program died
-  first, before its final save, so those panes were gone after the boot
-  (T234). The client closes a pane whose program exits normally itself
-  (child-exited)."
   {:on_completion false})
 
 (defn block-options [m] (cond-> {:exit keep-open} (:shell m) (assoc :shell (:shell m))))
@@ -225,8 +175,6 @@
    [:ignore]])
 
 (defn startup-window-request
-  "The window of startup tab W of :startup SPEC: a shell block running its
-  command, or a login shell when it has none, kept when its program exits."
   [spec w shell]
   (let [opts (cond-> {:exit keep-open}
                (vector? (:command w)) (assoc :command (:command w))
@@ -237,7 +185,6 @@
                        (:label w) (assoc :label (:label w)))}}))
 
 (defn startup-request
-  "session.create's payload for a :startup SPEC: one window per entry."
   [spec shell]
   {:label (or (:label spec) "main")
    :initial_windows (mapv #(startup-window-request spec % shell) (:windows spec))})
@@ -250,7 +197,6 @@
 (defn icon [state] (get {"blocked" "!" "error" "✗" "done" "✓" "working" "●" "idle" "○"} state "?"))
 
 (defn fuzzy
-  "Fuzzy score of QUERY in TEXT, or nil when it does not match."
   [query text]
   (if (str/blank? query)
     0
@@ -277,8 +223,6 @@
    :doc (str (:doc v)) :choices (mapv str (:enum v))
    :kind (let [t (:type v)] (if (sequential? t) (or (first (remove #{"null"} t)) "string") (or t "string")))})
 
-;; ---- engine link ----
-
 (defn- ctx-changed [m]
   (let [ctx (context m)]
     (if (or (= ctx (:last-ctx m)) (not (:engine-up m)))
@@ -290,7 +234,6 @@
    [[:engine {:op :hello :client-id (:client-id (server m)) :ctx (context m)}]]])
 
 (defn invoke
-  "Run command ID with ARGS in the engine, in the context of M (or CTX)."
   [m id args origin & [ctx]]
   (if-not (:engine-up m)
     [(assoc m :echo "commands are still loading")
@@ -300,10 +243,6 @@
        [[:engine {:op :commands/invoke :id n :command id :args (or args {}) :ctx (or ctx (context m))}]]])))
 
 (defn select-tab-now
-  "For ACTION mx.tab.select_N, the view shows tab N at once (the last for 9
-  or past the end, as Rex does), on the pane Rex remembers for it, before
-  Rex says so: the hub places its windows without waiting for the round trip
-  (T421). Rex's next view confirms it. Any other action leaves M as it is."
   [m action]
   (let [n (some-> (re-find #"^mx\.tab\.select_([1-9])$" (str action)) second parse-long)
         ws (some-> (view m) :windows vec)]
@@ -312,9 +251,6 @@
       m)))
 
 (defn perform-action
-  "Run the command named ACTION (mx.tab.select_3), as rex -C brygga do asks
-  for it, or as segel's keys do through the windows hub's socket (T421).
-  ORIGIN, [srv request], is answered; nil for a caller that waits for none."
   [m action args origin]
   (if-let [id (some #(when (= action (:action %)) (:id %)) (:catalogue m))]
     (invoke (select-tab-now m action) id (or args {}) origin)
@@ -352,13 +288,10 @@
           (let [[m outs] (apply-effects (update m :invoked dissoc id) (:effects msg))
                 answer (when origin (perform-reply (first origin) (second origin) {:ok {}}))]
             (if (and answer (some #{[:reload]} outs))
-              ;; The reload's exec drops the connection, and with it a caller's
-              ;; answer still in flight, as for make refresh: reload once Rex has it.
               [m (conj (vec (remove #{[:reload]} outs)) (assoc answer 4 [:reload-after]))]
               [m (cond-> outs answer (conj answer))])))))))
 
 (defn engine
-  "One message from the engine."
   [m msg]
   (case (:op msg)
     :ready (hello m)
@@ -374,8 +307,6 @@
     :log [(assoc m :echo (str (:text msg))) []]
     [m []]))
 
-;; ---- effects ----
-
 (defn attach [m srv session]
   (if (str/blank? session)
     [m []]
@@ -386,22 +317,13 @@
 (declare view-blocks)
 
 (def streamless
-  "Block states that need no stream: a revive is still checking it
-  (:checking), its program exited and the pane is going (:closing, T490), or
-  the client closed it (:closed)."
   #{:checking :closing :closed})
 
 (defn streamed
-  "The blocks that need a stream: every pane of the session except the
-  streamless. Rex ends a closed pane's stream before the view without it
-  arrives, and a stream asked again was refused as not_found (T438): the
-  scrollback float, gone with its editor, showed that as a popup (T490)."
   [m v]
   (remove #(streamless (get-in m [:blocks %])) (view-blocks v)))
 
 (defn refresh-streams
-  "Open a stream for each visible pane that has none and close the rest, so a
-  pane never has two streams (verify/quint/rexmux.qnt, oneStreamPerPane)."
   [m]
   (if-let [v (view m)]
     (let [want (streamed m v)
@@ -427,14 +349,8 @@
 (defn startup-window [m label]
   (some #(when (= label (:label %)) %) (get-in m [:startup :windows])))
 
+;; Rex 1.0.1 focuses MRU tab on close; focus right/left neighbour first.
 (defn close-calls
-  "The Rex calls, [[method payload] ...], that close window WINDOW, or block
-  BLOCK, of view V. A tab that closes with focus hands it to its right
-  neighbour, else its left (tabs.qnt's fixed module, T431): Rex 1.0.1 gives
-  it back to the tab focused before, though its notes promise the
-  neighbour, so the neighbour gets focus first and the tab closes after,
-  with no other tab shown between. A block closes its tab when it is the
-  window's only one, floats counted. With no tab beside it, Rex picks."
   [v {:keys [window block]}]
   (let [ws (:windows v)
         w (if window
@@ -453,17 +369,13 @@
               true (conj ["session.close_window" {:session_id sid :window_id (:id w)}])))))
 
 (defn closing-blocks
-  "The blocks closing WINDOW, or BLOCK, of view V ends."
   [v {:keys [window block]}]
   (if block
     #{block}
     (set (some #(when (= window (:id %)) (window-blocks %)) (:windows v)))))
 
+;; Rex rejects block.close when window_id is also passed; strip it via close-calls.
 (defn- close-call?
-  "Whether Rex call METHOD with PAYLOAD closes a tab or a pane of the shown
-  session, which close-calls makes instead. A block.close from M-x (Panes:
-  close) has the window's id too, filled from context, which Rex refuses
-  beside the block's (T431); close-calls sends the block's alone."
   [m method payload]
   (and (view m) (= (:session_id payload) (session-id m))
        (or (and (= "block.close" method) (:block_id payload))
@@ -507,7 +419,6 @@
                           label (str float-prefix (or (:label arg) (last (str/split (str (first (:argv arg))) #"/"))))
                           opts (cond-> {:command argv}
                                  (:cwd arg) (assoc :cwd (:cwd arg))
-                                 ;; A float is a passing tool: it closes with its program.
                                  true (assoc :exit {:on_completion true}))]
                       [m [(rex m "session.new_layer"
                                {:session_id sid :bounds [(/ (- 1 w) 2) (/ (- 1 h) 2) w h] :focus true
@@ -548,24 +459,15 @@
 (defn apply-effects [m effects]
   (reduce (fn [[m outs] e] (let [[m o] (apply-effect m e)] [m (into outs o)])) [m []] effects))
 
-;; ---- Rex ----
-
 (defn passing-floats
-  "The passing floats of view V, which revive-checks looks at."
   [v]
   (vec (for [w (:windows v) t (:tiles w) :when (and (:floating t) (passing-float? v (:block t)))] (:block t))))
 
 (defn pair-pane?
-  "Whether BLOCK of view V is a Tern pair's bottom pane (T415). Its program,
-  tern --attach, attaches to a socket of the Tern that split it, so no
-  restart can bring it back: a restored one is a leftover (T414, o7555)."
   [v block]
   (some? (pair-label (get-in v [:labels block]))))
 
 (defn passing-tools
-  "The blocks of view V that close with their program, a passing float or a
-  Tern pair's bottom pane: after a restart each shows no window until a
-  revive keeps it (:checking), and one left a bare shell closes."
   [v]
   (into (passing-floats v)
         (for [w (:windows v) t (:tiles w) :when (and (not (:floating t)) (pair-pane? v (:block t)))] (:block t))))
@@ -582,33 +484,17 @@
     []))
 
 (defn- settled
-  "BLOCK checked and kept: it shows again."
   [m block]
   (if (= :checking (get-in m [:blocks block]))
     (refresh-streams (update m :blocks dissoc block))
     [m []]))
 
 (def revive-recheck-ms
-  "How long a bare shell must stay bare before a revive replaces it. Rex
-  resumes a program that reported OSC 7577 at its shell's first prompt, so a
-  pane can look bare while its login shell starts; replacing it then would
-  end the program Rex is bringing back."
   2500)
 
 (defn- revive-pane
-  "After a restart Rex brings each block back as the shell it was made with
-  (since Rex 1.0; before, the account's login shell, bash), without the command
-  it was made with, running the program it held when that program reported how to resume it
-  (OSC 7577, desktop/configs/rex/init.lua). A startup tab left a bare shell
-  gets its :command again, and any other bare pane the configured shell, once
-  a second look CONFIRMED, revive-recheck-ms later, finds it still bare. Typing
-  exec into the old shell would echo the line on screen, so a new block
-  running the program in the configured shell takes the old one's place: a
-  split beside it, labelled as it was, in its directory, and then the old
-  block closes."
   [m srv block window process confirmed]
   (let [spec (startup-window m window)
-        ;; By argv0 too: skal runs as snabb (T274).
         fg (or (names/program (:foreground process)) "")
         bare (or (nil? (get-in process [:child :pid])) (= (get-in process [:child :pid]) (get-in process [:foreground :pid])))
         shell (or (:shell m) "bash")
@@ -636,11 +522,6 @@
          [:replaced srv block focus?]]]])))
 
 (defn- revive-float
-  "A passing float or a Tern pair's bottom pane (passing-tools) closes with
-  its program, so one Rex brought back as a bare shell, the command it was
-  made with dropped, closes once a second look CONFIRMED finds it still bare
-  (T414). Else it shows again. Replacing it as revive-pane does would map an
-  empty shell beside its owner (o7555)."
   [m srv block process confirmed]
   (let [fg (or (names/program (:foreground process)) "")
         bare (or (nil? (get-in process [:child :pid])) (= (get-in process [:child :pid]) (get-in process [:foreground :pid])))
@@ -648,13 +529,9 @@
     (cond
       (not (and (names/shells fg) bare sid)) (settled m block)
       (not confirmed) [m [[:after revive-recheck-ms [:revive-again srv block ""]]]]
-      ;; It stays in :checking, so no window opens before Rex's view drops it.
       :else [m [[:rex srv "block.close" {:session_id sid :block_id block} [:effect]]]])))
 
 (defn revive
-  "Bring back a restored BLOCK (revive-pane), or close a passing tool that
-  lost its program, a float or a Tern pair's pane (revive-float); either
-  shows no window while it is checked (:checking)."
   ([m srv block window process] (revive m srv block window process true))
   ([m srv block window process confirmed]
    (if (let [v (get-in m [:servers srv :view])] (or (passing-float? v block) (pair-pane? v block)))
@@ -662,21 +539,14 @@
      (revive-pane m srv block window process confirmed))))
 
 (defn revive-again
-  "Look again at BLOCK, which looked bare revive-recheck-ms ago: first at the
-  OSC 7577 records of its programs, since Rex runs a resumed program in its
-  shell's process group, where the pane can still look like a bare shell."
   [m srv block window]
   (if-let [sid (get-in m [:servers srv :view :session])]
     [m [[:rex srv "block.method" {:session_id sid :block_id block :method "program_resume_records"}
          [:revive-records srv block window]]]]
     [m []]))
 
+;; Rex 1.0 also records the block's shell in OSC 7577; a shell-only record is not a resumed program.
 (defn revive-records
-  "BLOCK's resume RECORDS: a program that reported runs there, so the pane
-  stays; with none, or none to read (nil: Rex wants API revision 24 for
-  them), its process decides as at the first look. Rex 1.0 also records the
-  shell a block was made with, such as skal, so that it comes back as that
-  shell; a record of a shell alone is no program (T357)."
   [m srv block window records]
   (let [sid (get-in m [:servers srv :view :session])
         programs (remove #(names/shells (:program %)) (:records records))]
@@ -685,8 +555,6 @@
       [m [[:rex srv "block.method" {:session_id sid :block_id block :method "process"} [:revive srv block window true]]]])))
 
 (defn replaced
-  "The new block of a revive is up: close the old one, and focus the new one
-  when the old had the active window's focus."
   [m srv old focus? result]
   (let [sid (get-in m [:servers srv :view :session])
         new (first (:block_ids result))]
@@ -696,14 +564,9 @@
            (and focus? new) (conj [:rex srv "session.focus_block" {:session_id sid :block_id new} [:effect]]))]
       [m []])))
 
-;; ---- what runs in each pane (T210) ----
-
 (defn view-blocks [v] (distinct (mapcat #(map :block (:tiles %)) (:windows v))))
 
 (defn- ask-procs
-  "Keep SRV's :procs to the blocks of view V, and ask Rex what runs in each
-  new one: its foreground process, title and OSC 7 directory. Events keep
-  them current after that (proc-event)."
   [m srv v]
   (let [blocks (view-blocks v)
         procs (select-keys (get-in m [:servers srv :procs]) blocks)
@@ -713,8 +576,6 @@
             [:rex srv "block.method" {:session_id (:session v) :block_id b :method method} [:proc srv b method]]))]))
 
 (defn- proc-fields
-  "The :procs fields in a block.method process, title or pwd result, or the
-  payload of a process_changed, title_changed or pwd_changed event."
   [what r]
   (case what
     "process" (cond-> {:fg (select-keys (:foreground r) [:name :argv0 :script :cwd :pid])}
@@ -726,9 +587,6 @@
 (declare child-exited)
 
 (defn proc-answer
-  "Rex's answer about BLOCK of SRV: it fills what no event has told since.
-  A process answer with no child and a last exit is a pane whose program
-  exited while no stream or event told the client (child-exited)."
   [m srv block what r]
   (if (contains? (get-in m [:servers srv :procs]) block)
     (let [[m outs] (ctx-changed (update-in m [:servers srv :procs block] #(merge (proc-fields what r) %)))]
@@ -739,8 +597,6 @@
     [m []]))
 
 (defn proc-event
-  "A block_event of the shown session: what runs in a pane changed, or its
-  program exited (child-exited)."
   [m srv {:keys [block_id name payload]}]
   (let [what ({"process_changed" "process" "title_changed" "title" "pwd_changed" "pwd"} name)]
     (cond
@@ -752,13 +608,8 @@
 (defn procs [m] (:procs (server m)))
 
 (defn refill-startup
-  "The startup tabs view V of SRV lacks, when V is the startup session: each
-  made again with its program, after the tab that comes before it in the
-  startup order ([:refilled srv before], then session.move_window). Tabs
-  made before T234 closed with their programs, so a reboot could take them."
   [m srv v]
   (let [{:keys [label windows] :as spec} (:startup m)
-        ;; A renamed tab keeps its block's label.
         have (into (set (map :label (:windows v))) (mapcat :block-labels (:windows v)))]
     (if (and spec (= (or label "main") (:label v)))
       (vec (for [[i w] (map-indexed vector windows)
@@ -776,9 +627,7 @@
       [m []]
       (let [present (set (view-blocks v))
             m (cond-> (assoc-in m [:servers srv :view] v)
-                ;; Passing tools show no window until a revive keeps them.
                 (:revive-pending m) (update :blocks #(reduce (fn [bs b] (assoc bs b :checking)) (or % {}) (passing-tools v)))
-                ;; A closed block is forgotten once a view of its session lacks it.
                 (and (seq (:blocks m)) (= srv (:current m)))
                 (update :blocks #(into {} (remove (fn [[b st]] (and (= :closed st) (not (present b))))) %)))
             [m o0] (ask-procs m srv v)
@@ -793,23 +642,14 @@
         [m (vec (concat o0 o1 o2 o3 o4))]))))
 
 (defn local-server?
-  "Whether SRV is the account's local Rex server, which the client starts
-  when it does not answer: no address and no REX_SERVER in :env."
   [m srv]
   (and (nil? (get-in m [:servers srv :address])) (nil? (get-in m [:env "REX_SERVER"]))))
 
 (defn- current?
-  "Whether GEN is SRV's current attempt and SRV is in state CONN. Every
-  answer about a connection names its attempt, so a late one, from a try
-  that lost or a connection already replaced, changes nothing."
   [m srv gen conn]
   (and (= gen (get-in m [:servers srv :gen])) (= conn (get-in m [:servers srv :conn]))))
 
 (defn connect
-  "Try SRV's control connection unless it is up or a try is under way: a
-  new attempt GEN. brygga.main performs [:connect srv gen] and answers with
-  [:connected srv gen client], [:connect-failed srv gen why], and later
-  [:rex srv gen msg] from that connection."
   [m srv]
   (if (#{:up :connecting} (get-in m [:servers srv :conn]))
     [m []]
@@ -817,8 +657,6 @@
       [(update-in m [:servers srv] assoc :conn :connecting :gen gen) [[:connect srv gen]]])))
 
 (defn connected
-  "Attempt GEN of SRV connected as CLIENT-ID. The current attempt is
-  adopted ([:conn/adopt srv gen]); any other is closed ([:conn/close srv gen])."
   [m srv gen client-id]
   (if-not (current? m srv gen :connecting)
     [m [[:conn/close srv gen]]]
@@ -831,8 +669,6 @@
                (filter #(= srv (second %)) (send-keymap m)))])))
 
 (defn- down
-  "SRV is not connected: forget its client id and view but keep its session
-  to attach again, and close the current server's streams."
   [m srv]
   (let [v (get-in m [:servers srv :view])
         cur? (= srv (:current m))
@@ -843,15 +679,10 @@
      (if cur? (mapv #(vector :close-stream %) (keys (:streams m))) [])]))
 
 (defn- reason
-  "WHY for the status line: a close that gave none says so (T225: the echo
-  read 'local not connected: ; starting the server')."
   [why]
   (if (str/blank? (str why)) "the server closed the connection" why))
 
 (defn disconnected
-  "SRV's control connection is gone, or could not be made (WHY): it is down,
-  and the status line says when the next try is (IN-MS); connect-failed
-  asks for that try."
   [m srv why in-ms]
   (let [s (get-in m [:servers srv])
         [m outs] (down m srv)]
@@ -862,17 +693,10 @@
      outs]))
 
 (defn retry-ms
-  "The wait before connect attempt N (0 is the first retry): 250 ms,
-  doubling to at most 4 s."
   [n]
   (min 4000 (* 250 (bit-shift-left 1 (min n 4)))))
 
 (defn- failed
-  "SRV is down after WHY. The local server is started, as the rex CLI does,
-  so it runs with this window's environment, and tried again at once; rex
-  server start is idempotent and replaces a socket a dead one left. The
-  status line says so, as it says when the next try is otherwise, after
-  model/retry-ms."
   [m srv why]
   (if (and (local-server? m srv) (not (get-in m [:servers srv :started])))
     (let [[m outs] (connect (-> m
@@ -886,40 +710,27 @@
       [(update-in m [:servers srv] dissoc :started) (conj outs [:after ms [:connect srv]])])))
 
 (defn connect-failed
-  "Attempt GEN of SRV did not connect (WHY): see failed. An attempt that is
-  not the one under way changes nothing."
   [m srv gen why]
   (if (current? m srv gen :connecting) (failed m srv why) [m []]))
 
 (defn closed
-  "The connection of attempt GEN of SRV closed (WHY), such as when its
-  server stopped: it is dropped ([:conn/drop srv gen]) and SRV goes the way
-  of a failed connect, so the client always reattaches. The close of a
-  connection that is neither SRV's live one nor its try changes nothing."
   [m srv gen why]
   (cond
     (current? m srv gen :up)
     (let [[m outs] (down m srv)
           [m more] (failed m srv why)]
       [m (-> [[:conn/drop srv gen]] (into outs) (into more))])
-    ;; Its reader saw the close before brygga.main queued [:connected]: the
-    ;; attempt failed, and that late [:connected] is closed as stale.
     (current? m srv gen :connecting) (failed m srv why)
     :else [m []]))
 
 (defn rex-response [m [tk srv & more :as tag] result]
   (cond
     (= tk :reload-after) [m [[:reload]]]
-    ;; A block that is not a terminal has no process; its tab keeps its number.
     (= tk :proc) (if (contains? result :error) [m []] (apply proc-answer m srv (concat more [(:ok result)])))
-    ;; A connection below API revision 24 may not read the records: the process decides.
     (= tk :revive-records) (revive-records m srv (first more) (second more) (when-not (contains? result :error) (:ok result)))
-    ;; Rex refused a close: its blocks are shown again.
     (and (= tk :close) (contains? result :error))
     (refresh-streams (-> m (update :blocks #(apply dissoc % (first more))) (assoc :echo (:error result))))
     (contains? result :error)
-    ;; A late request for a block a revive replaced, the client closed, or
-    ;; whose program exited (Rex closes a float with it, T490) is no news.
     (let [stale (some (fn [[b st]] (and (#{:closing :closed} st) (str/includes? (str (:error result)) b))) (:blocks m))]
       [(cond-> m
          (not stale) (assoc :echo (:error result))
@@ -933,7 +744,6 @@
                         m (assoc-in m [:servers srv :sessions] lst)]
                     (if (and (nil? (get-in m [:servers srv :view])) (= srv (:current m)))
                       (let [match (fn [want] (when want (some (fn [[id l :as e]] (when (or (= id want) (= l want) (str/ends-with? id want)) e)) lst)))
-                            ;; After a reconnect, the session shown before it.
                             found (or (match (:prefer-session m)) (match (get-in m [:servers srv :reattach]))
                                       (when-not (:prefer-session m) (match (get-in m [:startup :label]))))
                             startup-missing (and (nil? (:prefer-session m)) (nil? found))]
@@ -982,12 +792,7 @@
       "client_perform_requested" (perform-action m (:action payload) (:args payload) [srv (str (:call_id payload))])
       [m []])))
 
-;; ---- hints, overlays & keys ----
-
 (defn open-hints
-  "Tiny fingers with BLOCK focused, over SCREENS, [[block lines width] ...]:
-  each pane's screen as LINES soft-wrapping at WIDTH, labelled as one set in
-  that order. Each target names its :block; Shift pastes into BLOCK."
   ([m block lines width] (open-hints m block [[block lines width]]))
   ([m block screens]
    (let [ts (hints/pane-targets screens)]
@@ -997,8 +802,6 @@
               :hints {:block block :session (session-id m) :targets ts :input ""})))))
 
 (defn- hint-screen
-  "A pane's screen for tiny fingers, read: once every pane asked for is,
-  they open over them all. A screen from an older ask is dropped."
   [m block lines width]
   (let [{:keys [panes read] :as r} (:hints-reading m)]
     (if-not (some #{block} panes)
@@ -1027,7 +830,6 @@
                (cond-> [[:clipboard text]] (hints/web-url? text) (conj [:open text]))])))))))
 
 (defn candidates
-  "The minibuffer's candidates, [label value], best first."
   [m]
   (if-let [mb (:minibuffer m)]
     (let [mode (:mode mb)
@@ -1080,10 +882,6 @@
                   :else (invoke m (:command mode) (assoc (:partial mode) (keyword (:name spec)) value) nil))))))
 
 (defn overlay
-  "What the windows hub (brygga.windows) shows outside the panes for M: the
-  minibuffer or tiny fingers as a pick list for segel's launcher, or nil.
-  :token names the question, so an answer to an older one is dropped; :free
-  asks for typed text rather than a choice."
   [m]
   (cond
     (:hints m) (let [h (:hints m)]
@@ -1099,8 +897,6 @@
                                                       (candidates (assoc-in m [:minibuffer :input] "")))))})))
 
 (defn overlay-answer
-  "The person's ANSWER to the overlay named TOKEN: an entry's :value, the typed
-  text when it was :free, or nil when they cancelled."
   [m token answer]
   (let [o (overlay m)]
     (cond
@@ -1119,18 +915,9 @@
       :else (mini-accept (update m :minibuffer assoc :input "" :selected (or (parse-long answer) 0))))))
 
 (def close-exited-ms
-  "How long after a pane's program exits normally the client closes the
-  pane. At a reboot the system's last SIGTERM ends the client within this
-  time, so a program that exits in that same kill leaves its pane for the
-  next boot."
   500)
 
 (defn child-exited
-  "Pane BLOCK's program on SRV (the current server when not given) exited
-  with CODE, as its stream or a block event says. Its block is kept open
-  (keep-open), so the client closes it close-exited-ms later when CODE is
-  an exit status. A program a signal ended (CODE -1) leaves its pane,
-  except in a passing float, which Rex closes with its program (T490)."
   ([m block code] (child-exited m (:current m) block code))
   ([m srv block code]
    (cond
@@ -1141,8 +928,6 @@
      :else [(assoc m :echo "A pane's program was ended by a signal; Alt+Space w d closes the pane.") []])))
 
 (defn close-exited
-  "Close BLOCK, whose program exited close-exited-ms ago, if SRV's view
-  still holds it."
   [m srv block]
   (let [v (get-in m [:servers srv :view])]
     (if (and v (some #{block} (view-blocks v)))
@@ -1151,10 +936,6 @@
       [(update m :blocks dissoc block) []])))
 
 (defn window-closed
-  "The person closed BLOCK's window in the windows mode, by segel's close
-  rather than Alt+W's route: its tab closes as Tabs: close does (T482), so no
-  program goes on with no window. A tab running an editor or a live agent
-  asks first, its window open again meanwhile; kept, it stays."
   [m block]
   (let [v (view m)
         w (some #(when (some #{block} (window-blocks %)) %) (:windows v))
@@ -1168,15 +949,12 @@
     [m (into outs more)]))
 
 (defn text-read
-  "Rex's answer to [:read-text WHAT block]: BLOCK's screen as LINES,
-  soft-wrapping at COLS. Tiny fingers open on it."
   [m [what & args] lines cols]
   (case what
     :hints [(hint-screen m (first args) lines cols) []]
     [m []]))
 
 (defn key
-  "One key chord K (e.g. Ctrl+1..9 forwarded by brygga-panes, or a hint key)."
   [m k]
   (let [ch (keys/chord k)]
     (cond

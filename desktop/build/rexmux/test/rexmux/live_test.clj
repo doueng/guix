@@ -1,8 +1,4 @@
 (ns rexmux.live-test
-  "The engine against a real Rex server (testserver), run in-process as brygga
-  runs it: it loads the help document, numbers its messages, picks up a
-  pane's OSC 7501 status from Rex, and the effects it returns work when
-  applied to Rex, as the window would."
   (:require [cheshire.core :as json]
             [clojure.test :as t :refer [deftest is]]
             [rexmux.rex :as rex]
@@ -11,11 +7,7 @@
 
 (def ^:dynamic *srv* nil)
 
-(defn engine!
-  "An engine on *srv*, driven as brygga drives it; returns {:send! :sent}.
-  (send! MSG) numbers MSG, hands it to the engine and returns what came back
-  for the window; sent holds everything the window got so far."
-  []
+(defn engine! []
   (let [config (engine/read-config nil)
         config (assoc config :servers [{:label "test" :address (:address *srv*)}])
         io (assoc (engine/make-io config "rexmux-test") :notify (fn [_ _]))
@@ -29,16 +21,12 @@
     {:sent sent
      :send! (fn [m] (step! #(engine/handle % io m)))}))
 
-(defn apply-effect!
-  "Do what the window does for a :rex/call effect, through the rex CLI."
-  [[kind method args]]
+(defn apply-effect! [[kind method args]]
   (when (= :rex/call kind)
     (let [{:keys [exit out err]} (ts/rex! *srv* "api" "call" method (json/generate-string args))]
       (if (zero? exit) (json/parse-string out true) (throw (ex-info err {:method method}))))))
 
-(defn- wait-for-status
-  "Rex's OSC 7501 records on *srv* once one is there, within MS."
-  [ms]
+(defn- wait-for-status [ms]
   (let [deadline (+ (System/currentTimeMillis) ms)]
     (loop []
       (let [rs (rex/program-statuses {:address (:address *srv*)})]
@@ -76,7 +64,6 @@
 (defn -main [& _]
   (let [srv (ts/start!)]
     (try
-      ;; The engine's rex calls use the server's own rex, as brygga's use Home's.
       (with-redefs [rex/bin (:bin srv)]
         (binding [*srv* srv]
           (let [{:keys [fail error]} (t/run-tests 'rexmux.live-test)]

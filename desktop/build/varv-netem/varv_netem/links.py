@@ -1,17 +1,9 @@
-"""Impaired TCP links in front of the throwaway controller.
-
-rex-netem's BoundedShaper (netem's shaper with a 256 KB window per
-direction) moved from Unix sockets to loopback TCP. The target is a function,
-since a restarted controller listens on a new port. While the target refuses,
-an accepted client is reset at once, which the client reads as the connection
-refused or reset errors the person sees while varv super restarts."""
 import socket
 
 from rex_netem.links import BoundedShaper
-from netem.shaper import CLEAN, Profile  # noqa: F401  (re-exported)
+from netem.shaper import CLEAN, Profile  # noqa: F401
 import random
 import threading
-
 
 class TcpLink(BoundedShaper):
     def __init__(self, target_port, profile=CLEAN, seed=0, name='link'):
@@ -27,7 +19,7 @@ class TcpLink(BoundedShaper):
         self.truncate_next = 0
         self.accepted = 0
         self.refused = 0
-        self.cut_reply_pct = 0.0  # chance a reply is lost: the client is reset instead
+        self.cut_reply_pct = 0.0
         self.cut = 0
         self.lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -84,9 +76,6 @@ class TcpLink(BoundedShaper):
         return super()._write(pipe, now)
 
     def vanish(self, client_sock):
-        """The phone behind CLIENT_SOCK goes away without a FIN or a reset (it
-        sleeps, or leaves coverage): its connection is cut here and the server
-        side is held open, unread, for good."""
         try:
             name = client_sock.getsockname()
         except OSError:

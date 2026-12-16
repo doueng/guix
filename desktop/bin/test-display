@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; Run live tests in a headless sway that has its own Wayland socket, seat, focus and
-;; output, so their windows, keys and screenshots never touch the user's segel.
-;; See /home/engstrand/guix/docs/test-display.html for why.
 (ns test-display
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -45,10 +42,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 
 (defn runtime-dir [] (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u"))))))
 
-(defn tool-bin
-  "The directory holding sway, swaymsg, grim and wtype: PATH's when sway is installed,
-  else a cached guix shell profile."
-  []
+(defn tool-bin []
   (if-let [sway (fs/which "sway")]
     (str (fs/parent sway))
     (let [r (p/sh ["guix" "shell" "sway" "grim" "wtype" "--" "sh" "-c" "dirname \"$(command -v sway)\""])]
@@ -65,9 +59,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
       (let [s (json/parse-string (slurp f) true)]
         (when (and (alive? (:pid s)) (fs/exists? (str (runtime-dir) "/" (:wayland s)))) s)))))
 
-(defn env-of
-  "The environment a test runs in: the test display's, nothing of the user's session."
-  [{:keys [wayland swaysock bin name dir]}]
+(defn env-of [{:keys [wayland swaysock bin name dir]}]
   {"WAYLAND_DISPLAY" wayland "SWAYSOCK" swaysock "TEST_DISPLAY" name "XDG_SESSION_TYPE" "wayland"
    "PATH" (str dir "/shim:" bin ":" (System/getenv "PATH"))})
 
@@ -76,8 +68,6 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 (defn child-env [s] (merge (apply dissoc (into {} (System/getenv)) dropped) (env-of s)))
 
 (def roder-shim
-  "roder's sim and check only compute; every other command types or clicks on the
-  user's seat, so the shim refuses it."
   "#!/usr/bin/env snabb
 (if (#{\"sim\" \"check\" \"help\"} (first *command-line-args*))
   (System/exit (:exit @(babashka.process/process (into [\"/run/current-system/profile/bin/roder\"] *command-line-args*) {:inherit true})))
@@ -86,18 +76,11 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
       (System/exit 2)))
 ")
 
-(defn portal-service?
-  "Whether a D-Bus service file starts an xdg-desktop-portal. xdg-desktop-portal
-  starts the document portal, which mounts $XDG_RUNTIME_DIR/doc. A second one on
-  a test's bus takes that shared mount over and removes it when it exits, which
-  leaves the user's portal without a mount and every new flatpak app unable to
-  start (T208)."
-  [file-name]
+;; A second xdg-desktop-portal on a test D-Bus steals and unmounts the user's $XDG_RUNTIME_DIR/doc FUSE mount.
+(defn portal-service? [file-name]
   (boolean (re-matches #"org\.freedesktop\.(impl\.)?portal\..*\.service" file-name)))
 
-(defn session-services
-  "The session bus's service files by name, first in XDG_DATA_DIRS winning."
-  []
+(defn session-services []
   (let [dirs (str/split (or (System/getenv "XDG_DATA_DIRS") "/usr/local/share:/usr/share") #":")]
     (reduce (fn [m f] (let [n (str (fs/file-name f))] (if (contains? m n) m (assoc m n (str f)))))
             (sorted-map)
@@ -132,10 +115,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
          (if (some #(.startsWith ^String % \"--config-file\") args) args (cons " (pr-str (str "--config-file=" config)) " args))))
 "))
 
-(defn write-dbus-shim!
-  "Put a dbus-run-session in DIR/shim that runs the real one on a bus without
-  the portals, when the real one is on PATH."
-  [dir]
+(defn write-dbus-shim! [dir]
   (when-let [real (fs/which "dbus-run-session")]
     (let [services (str dir "/dbus/services")
           config (str dir "/dbus/session.conf")]
@@ -147,9 +127,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
       (spit (str dir "/shim/dbus-run-session") (dbus-run-session-shim (str real) config))
       (fs/set-posix-file-permissions (str dir "/shim/dbus-run-session") "rwxr-xr-x"))))
 
-(defn start!
-  "Start display NAME and return its state once sway has its socket."
-  [{:keys [name size]}]
+(defn start! [{:keys [name size]}]
   (let [dir (state-dir name)
         ready (str dir "/ready")
         bin (tool-bin)]
@@ -180,10 +158,8 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
                (str/join "\n" (take-last 10 (str/split-lines (slurp (str dir "/sway.log"))))))
           :else (do (Thread/sleep 100) (recur (inc n))))))))
 
-(defn tagged-pids
-  "Pids whose environment carries TEST_DISPLAY=NAME. Sandboxed Chrome outlives a lost
-  compositor and escapes the process tree through bwrap, but keeps its environment."
-  [name]
+;; Sandboxed Chrome escapes the process tree via bwrap and outlives sway, but retains TEST_DISPLAY in environ.
+(defn tagged-pids [name]
   (let [tag (str "TEST_DISPLAY=" name)]
     (for [d (fs/list-dir "/proc")
           :let [pid (str (fs/file-name d))]
@@ -206,9 +182,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
     (when (alive? pid) (p/sh "kill" "-9" (str pid))))
   (when dir (fs/delete-tree dir)))
 
-(defn resolve-cmd
-  "CMD with its program looked up on the test display's PATH, so the roder shim wins."
-  [env [prog & args :as cmd]]
+(defn resolve-cmd [env [prog & args :as cmd]]
   (if-let [hit (and prog (not (str/includes? prog "/"))
                     (some #(let [f (fs/file % prog)] (when (fs/executable? f) (str f)))
                           (str/split (get env "PATH") #":")))]
@@ -216,7 +190,6 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
     cmd))
 
 (defn run-in [s cmd]
-  ;; A display an older test-display started has no dbus-run-session shim yet.
   (when (and (:dir s) (fs/directory? (str (:dir s) "/shim")) (not (fs/exists? (str (:dir s) "/shim/dbus-run-session"))))
     (write-dbus-shim! (:dir s)))
   (let [env (child-env s)]
@@ -226,11 +199,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
   (println (str "unset " (str/join " " dropped)))
   (doseq [[k v] (env-of s)] (println (str "export " k "=" (pr-str v)))))
 
-;;; check: the proof that a headed test leaves the user's session alone.
-
-(defn user-segel
-  "Env reaching the user's live segel, or nil: its Wayland display and socket."
-  []
+(defn user-segel []
   (let [env (session/wayland-env)]
     (when (get env "SEGEL_SOCKET") env)))
 
@@ -245,8 +214,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
     (filter :app_id (tree-seq map? #(concat (:nodes %) (:floating_nodes %)) tree))))
 
 (defn chrome-argv [profile url]
-  ;; Flatpak binds --filesystem only for a path that exists; else Chrome makes the
-  ;; profile in its private /tmp on the runtime tmpfs, past our cleanup (T259).
+  ;; Flatpak ignores --filesystem for paths that do not exist yet, falling back to private /tmp.
   (fs/create-dirs profile)
   (let [flags ["--ozone-platform=wayland" (str "--user-data-dir=" profile) "--no-first-run"
                "--no-default-browser-check" "--disable-sync" url]]
@@ -300,11 +268,7 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
     (Thread/sleep 1600)
     (if (seq @failures) (do (println "FAILED:" (count @failures)) 1) (do (println "test-display check passed") 0))))
 
-(defn run-isolated!
-  "Re-run this script in a rootless user+PID+mount namespace with a private
-  XDG_RUNTIME_DIR so the test display, its Wayland/Flatpak sockets, and every
-  child process are isolated from the user's session and reaped atomically on exit."
-  [args]
+(defn run-isolated! [args]
   (let [unshare (str (fs/which "unshare"))
         rt (str (fs/create-temp-dir {:prefix "test-display-ns-"}))]
     (fs/set-posix-file-permissions rt "rwx------")

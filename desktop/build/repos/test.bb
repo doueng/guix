@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; repos (T365): status rows of throwaway jj repos, clean and dirty in each
-;; way the picker reports, repo discovery, and the one jj tab whose jjui
-;; switches repo in place, in a throwaway Rex server (rex-sandbox).
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p]
          '[cheshire.core :as json] '[clojure.edn :as edn] '[clojure.string :as str])
 (def root (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." "..")))
@@ -16,9 +13,6 @@
 (def tmp (str (fs/create-temp-dir {:prefix "repos-test-"})))
 (def jj-config (str tmp "/jj.toml"))
 (spit jj-config "[user]\nname = \"t\"\nemail = \"t@example.com\"\n[remotes.origin]\nauto-track-bookmarks = \"main\"\n[revset-aliases]\n'log' = 'all()'\n")
-;; A plain environment: no Rex, segel or user jj config; HOME, so repos
-;; discovers only the test's repos, and a runtime dir (the cache) of its own;
-;; a segel socket that does not exist; no sway, so mux-tab cannot reach one.
 (def env (merge (into {} (remove (fn [[k _]] (re-matches #"^(REX_.*|SEGEL_.*|BRYGGA_.*|TERM_PROGRAM.*|JJ_.*|JJUI_.*|SWAYSOCK|WAYLAND_DISPLAY)$" k))) (System/getenv))
                 {"HOME" tmp "JJ_CONFIG" jj-config "XDG_RUNTIME_DIR" tmp "SEGEL_SOCKET" (str tmp "/no-segel.sock")}))
 
@@ -28,14 +22,10 @@
     (:out r)))
 
 (defn status [dir]
-  ;; repos/status runs jj in the test's process, so JJ_CONFIG must reach it:
-  ;; run it through bb with env.
   (edn/read-string (:out (p/sh {:env env} "snabb" "-cp" (str root "/desktop/lib") "-e"
                                (str "(require 'repos) (prn (repos/status (repos/repo " (pr-str (str dir)) ")))")))))
 
 (defn repo!
-  "A jj repo NAME under DIR with a.txt on main, pushed to its own bare
-  origin unless ORIGIN is false, and an empty @ on top."
   [dir name & {:keys [origin] :or {origin true}}]
   (let [d (str (fs/path dir name))]
     (fs/create-dirs dir)
@@ -75,7 +65,6 @@
       _ (jj d "bookmark" "set" "main" "-r" "@-")
       s (status d)]
   (check "main ahead of origin counts as unpushed" (and (not (:clean s)) (= 1 (:unpushed s))) s)
-  ;; trunk() is main@origin here; local main is the trunk the person sees (T387).
   (check "a change on local main but not on origin is not off trunk" (= 0 (:off s)) s))
 
 (let [d (repo! base "conflict")
@@ -98,8 +87,6 @@
       s (status d)]
   (check "without an origin remote, unpushed is not counted" (nil? (:unpushed s)) s))
 
-;; Discovery: the guix checkout, then jj repos with build.zig, or named as
-;; varv is, by name.
 (let [projects (str tmp "/projects")
       guix (repo! tmp "guix" :origin false)]
   (doseq [n ["zeta" "alpha"]] (spit (str (repo! projects n :origin false) "/build.zig") ""))
@@ -108,11 +95,8 @@
   (fs/create-dirs (str projects "/nojj")) (spit (str projects "/nojj/build.zig") "")
   (let [found (repos/discover guix projects)]
     (check "discover lists guix, then the jj Zig projects and varv by name" (= ["guix" "alpha" "varv" "zeta"] (map :name found)) found))
-  ;; The jjui runs below cycle over guix, alpha and zeta.
   (fs/delete-tree (str projects "/varv")))
 
-;; The jj tab's model: cycling over the repos, which windows are the jj tab,
-;; and its title.
 (let [rs [(repos/repo "/r/guix") (repos/repo "/p/alpha") (repos/repo "/p/zeta")]]
   (check "step goes on and round both ends"
          (= ["/p/alpha" "/r/guix" "/p/zeta" "/r/guix"]
@@ -124,9 +108,6 @@
   (check "the jj tab is titled plainly jjui, no repo or mark (T439), and is found by it"
          (and (= "jjui" repos/title) (repos/jj-tab? {:label repos/title}))))
 
-;; The table jjui's w lists (T380): columns line up whatever the names and
-;; counts, a zero leaves its cell blank, and a column only some rows need
-;; (conflicted, @) shows only then.
 (let [z {:off 0 :conflicts 0 :added 0 :removed 0 :workspaces 0 :unpushed 0}
       rows [(merge z {:name "guix" :off 3 :workspaces 2 :unpushed 14})
             (merge z {:name "segel" :off 1 :workspaces 1 :unpushed 3})
@@ -159,12 +140,7 @@
            t)
     (check "no line ends in spaces" (not-any? #(re-find #"\s$" %) (cons (:header t) (:lines t))) t)))
 
-;; Rex: the jj tab in a throwaway Rex server, running the real jjui with
-;; desktop/configs/jjui (its w, ] and [ keys) over the repos discovery found
-;; under the test's HOME, each @ described here-NAME to tell them apart.
 (defn fake-segel!
-  "A stand-in for segel's control socket at PATH: it records each request
-  and answers a palette with {:ok true :value PICK} and a window query with []."
   [path pick]
   (let [requests (atom [])
         server (doto (java.nio.channels.ServerSocketChannel/open java.net.StandardProtocolFamily/UNIX)
@@ -201,7 +177,6 @@
           jj-tabs (fn [] (filter #(repos/jj-tab? {:label (:tab_label %)}) (tabs)))
           screen (fn [pane] (:out (p/sh {:env renv} rexctl "read" pane "--visible")))
           shows? (fn [n]
-                   ;; Until the jj tab's jjui shows repo N alone, for up to 8 s.
                    (let [end (+ (System/currentTimeMillis) 8000)]
                      (loop []
                        (let [t (first (jj-tabs))
@@ -213,10 +188,6 @@
                                :else false)))))
           titled? (fn [] (= ["jjui"] (map :tab_label (jj-tabs))))
           press (fn [& ks] (apply p/sh {:env renv} rexctl "keys" (:pane (first (jj-tabs))) (concat ks ["--force"])))]
-      ;; Panes start in a login shell under the sandbox's HOME: give it the
-      ;; test's HOME, runtime dir and jj config, jjui's config from the
-      ;; checkout, and the real jjui (not desktop/bin's launcher) before
-      ;; desktop/bin (repos).
       (fs/create-dirs links)
       (fs/create-sym-link (str links "/jjui") real-jjui)
       (spit (str (:root rec) "/.bash_profile")
@@ -248,7 +219,6 @@
                (and (= 3 (count rows)) (every? some? cols) (apply = cols)) [cols s]))
       (press "j" "enter")
       (check "picking a repo in the list shows it" (shows? "alpha") (some-> (first (jj-tabs)) :pane screen))
-      ;; Leave the jj tab, then come back to it.
       (let [other (some #(when-not (repos/jj-tab? {:label (:tab_label %)}) %) (tabs))]
         (p/sh {:env renv} "rex" "--autostart=false" "api" "call" "-s" (:session other) "session.focus_window"
               (json/generate-string {:session_id (:session other) :window_id (:tab other)})))
@@ -261,7 +231,6 @@
             r (repos "show" "zeta")]
         (check "repos show switches the running jjui, in the same pane"
                (and (zero? (:exit r)) (shows? "zeta") (= [before] (map :pane (jj-tabs)))) [(:err r) before (jj-tabs)]))
-      ;; skal's repos: segel's palette, here a stand-in that picks guix.
       (spit (str tmp "/projects/alpha/build.zig") "// edited\n")
       (let [{:keys [requests stop]} (fake-segel! (str tmp "/segel.sock") (dirs "guix"))
             r (p/sh {:env (assoc renv "SEGEL_SOCKET" (str tmp "/segel.sock"))} bin)
@@ -272,7 +241,6 @@
                     (some #(and (= (dirs "alpha") (:value %)) (str/starts-with? (:label %) "● alpha")) entries))
                [entries (:err r)])
         (check "picking in it shows the pick in the jj tab" (and (zero? (:exit r)) (shows? "guix")) (:err r)))
-      ;; With jjui quit, repos show makes the tab again.
       (press "q")
       (Thread/sleep 500)
       (let [r (repos "show" "alpha")]

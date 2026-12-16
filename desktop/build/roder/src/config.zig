@@ -1,6 +1,3 @@
-//! Compiles remap.edn, read in place by edn.zig, into fixed tables the engine
-//! indexes per key. Slices (device paths, layer and app names, window classes)
-//! still point into the mapped file.
 const std = @import("std");
 const assert = std.debug.assert;
 const edn = @import("edn.zig");
@@ -23,25 +20,18 @@ pub const Span = struct { start: u16 = 0, len: u16 = 0 };
 
 pub const Action = struct {
     tag: Tag,
-    /// .key, and the key .while_held holds.
     key: u16 = 0,
-    /// .chord and .unmod keys (pool), .app cases, .macro steps.
     list: Span = .{},
-    /// .unmod and .fork modifiers (pool), at most max_mod_keys.
     mods: Span = .{},
-    /// .tap_hold tap and hold, .fork without and with the modifiers, .app default.
     a: u16 = 0,
     b: u16 = 0,
     layer: u8 = 0,
 };
 
 pub const Case = struct { app: u8, action: u16 };
-/// A macro step: an action to tap, or a pause when ms > 0.
 pub const Step = struct { action: u16 = 0, ms: u16 = 0 };
 pub const Class = struct { class: []const u8, app: u8 };
 
-/// Action 0 does nothing. In a layer table it means unmapped: the key falls
-/// through to the base layer, then to itself.
 pub const unmapped: u16 = 0;
 
 pub const Config = struct {
@@ -67,7 +57,6 @@ pub const Config = struct {
     escape: Span = .{},
     device: []const u8 = "",
     trackpad: []const u8 = "",
-    /// Why compile failed, and the byte offset in the file.
     err: [160]u8 = undefined,
     err_len: u8 = 0,
     err_at: u32 = 0,
@@ -151,7 +140,6 @@ const Compiler = struct {
         c.cfg.pool_len += 1;
     }
 
-    /// Keys from node FIRST and its siblings into the pool.
     fn keyList(c: *Compiler, first: u16) CompileError!Span {
         const start = c.cfg.pool_len;
         var it = first;
@@ -188,12 +176,8 @@ const Compiler = struct {
         if (c.n(v).count != want) return c.fail(c.n(v).at, "[:{s} ...] takes {d} arguments", .{ form, want - 1 });
     }
 
-    /// Where an action sits: a key's own, a fork or app branch of one, or a
-    /// tap-hold branch or macro step, which only press and release keys.
     const Ctx = enum { top, choice, leaf };
 
-    /// An action. DEPTH bounds nesting; CTX forbids tap-hold below the top and
-    /// macros inside tap-holds and macros.
     fn act(c: *Compiler, i: u16, depth: u8, ctx: Ctx) CompileError!u16 {
         const node = c.n(i);
         if (depth > 6) return c.fail(node.at, "actions nest too deep", .{});
@@ -283,13 +267,11 @@ const Compiler = struct {
             c.cfg.step_count += count;
             return c.push(node.at, .{ .tag = .macro, .list = .{ .start = start, .len = count } });
         }
-        // A vector of keys is a chord.
         const list = try c.keyList(node.first);
         return c.push(node.at, .{ .tag = .chord, .list = list });
     }
 };
 
-/// Compile DOC into CFG. On error.Invalid, cfg.errorMessage() says why.
 pub fn compile(cfg: *Config, doc: *const edn.Doc) CompileError!void {
     cfg.* = .{};
     var c: Compiler = .{ .cfg = cfg, .doc = doc };
@@ -347,7 +329,6 @@ pub fn compile(cfg: *Config, doc: *const edn.Doc) CompileError!void {
 
     const layers = field(doc, root, "layers", .map) orelse return c.fail(0, "no :layers map", .{});
     if (doc.get(layers, "base") == edn.none) return c.fail(doc.node(layers).at, "no :base layer", .{});
-    // Names first, so :while-held can name a later layer; base is layer 0.
     cfg.layer_names[0] = "base";
     cfg.layer_count = 1;
     var it = doc.node(layers).first;

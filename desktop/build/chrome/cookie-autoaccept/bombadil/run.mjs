@@ -194,7 +194,6 @@ function harness(cdp, extensionId, site) {
   }
   async function setSettings(s) {
     await evaluate(await worker(), `chrome.storage.local.set({ settings: ${JSON.stringify(s)} }).then(() => true)`);
-    // Pages must not load before the worker has re-registered the early script for the new settings.
     const want = `js/early-${s.mode}.js`;
     for (let i = 0; i < 50; i++) {
       const js = await evaluate(await worker(), "chrome.scripting.getRegisteredContentScripts({ ids: ['early'] }).then(([e]) => e ? e.js[0] + ' ' + JSON.stringify(e.excludeMatches ?? []) : '')");
@@ -249,7 +248,6 @@ const html = (res, s) => res.writeHead(200, { 'content-type': 'text/html; charse
 async function main() {
   const o = options(process.argv.slice(2));
   if (o.headed && !process.env.TEST_DISPLAY) {
-    // A headed Chrome runs only inside desktop/bin/test-display, never on the user's screen.
     const r = spawnSync('test-display', ['--', process.execPath, import.meta.filename, ...process.argv.slice(2)], { stdio: 'inherit' });
     process.exit(r.status ?? 1);
   }

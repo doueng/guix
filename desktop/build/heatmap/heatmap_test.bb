@@ -1,6 +1,4 @@
 #!/usr/bin/env snabb
-;; heatmap.bb's parsing and ranking on synthetic stacks (no perf needed):
-;;   snabb desktop/build/heatmap/heatmap_test.bb
 (require '[clojure.string :as str])
 (load-file (str (babashka.fs/parent *file*) "/heatmap.bb"))
 
@@ -9,7 +7,6 @@
   (println (if ok? "ok  " "FAIL") what)
   (when-not ok? (swap! failures inc)))
 
-;; Two stacks as perf-script's awk gives them: period, then frames leaf first.
 (def collapsed
   (str "300\t\t  401000 leaf (/nonexistent/prog)\u001f\t  402000 mid (/nonexistent/prog)\u001f\t  403000 main (/nonexistent/prog)\n"
        "100\t\t  402000 mid (/nonexistent/prog)\u001f\t  403000 main (/nonexistent/prog)\n"

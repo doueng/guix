@@ -1,19 +1,10 @@
 (ns brygga.tailnet-check
-  "Live: the Rex phone app's endpoint answers (T282). The local Rex server
-  serves its API on the tailnet as an embedded node, rex.<tailnet>.ts.net,
-  which rex server tailscale on starts and a server restart stops; the client
-  turns it on at each connect (brygga.main/tailnet-on!). This fails when the
-  config asks for it and the node is not running, or when its /api/control
-  does not answer over HTTPS: 426, the WebSocket upgrade it wants, means the
-  phone can connect. Changes nothing, so a failure says what to run."
   (:require [babashka.http-client :as http]
             [babashka.process :as p]
             [clojure.string :as str]
             [brygga.main :as main]))
 
 (defn node-host
-  "The tailnet name in rex whoami's OUT, as in tailscale: running · rex.x.ts.net,
-  else nil."
   [out]
   (second (re-find #"(?m)^tailscale: running\S*\s+\S+\s+(\S+\.ts\.net)" (str out))))
 

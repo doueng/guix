@@ -25,7 +25,6 @@
          (map specification->package
               '("clojure-tools"
                 "curl"
-                ;; drm-info and perf inspect and profile segel's DRM planes (T361).
                 "drm-info"
                 "file"
                 "python"

@@ -17,7 +17,7 @@
   (js-array (for [{:keys [name hosts prehide]} (cmps)]
               `(cljs.core/js-obj "name" ~name "hosts" ~(js-array hosts) "prehide" ~(js-array prehide)))))
 
-;; Copied from content.bundle.js 18.5.0, where these prehideSelectors are code, not data.
+;; From autoconsent 18.5.0 content.bundle.js (defined in code, not data).
 (def ^:private built-in
   [".trustarc-banner-container" ".truste_popframe" ".truste_overlay" ".truste_box_overlay" "#truste-consent-track"
    "#CybotCookiebotDialog" "#CybotCookiebotDialogBodyUnderlay" "#dtcookie-container" "#cookiebanner" "#cb-cookieoverlay"

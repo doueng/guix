@@ -1,50 +1,23 @@
 (ns rexmux.registry
-  "The command registry behind M-x and the keymap. A command is data:
-
-    {:id :agent/next-blocked :title .. :category .. :doc ..
-     :keys [[\"ctrl+b\" \"n\"]]      ; key sequences, Rex key names
-     :when (fn [ctx] ..)            ; nil means always
-     :args [{:name :agent :type .. :enum .. :required .. :complete :block}]
-     :needs #{:session-id}          ; context the command cannot run without
-     :source :rex-api|:leader|:local|:ext
-     :run (fn [ctx args] effects)}
-
-  Commands come from Rex's help document (one per method and block method),
-  from leader.edn entries with a :rex implementation, and from local
-  namespaces. Invoking fills context arguments, checks the rest against the
-  schema, and answers with effects, a prompt for what is missing, or errors."
   (:require [clojure.string :as str]
             [rexmux.schema :as schema]))
 
-;; ---- context ----
-
 (def ctx-args
-  "Rex argument names the client fills from its context."
   {:session_id :session-id :block_id :block-id :window_id :window-id :client_id :client-id})
 
 (def arg-defaults
-  "Values for arguments M-x would otherwise ask for or leave out: a new
-  block is a shell, and a block the user makes gets focus."
   {:layout {:block {:flavor "com.superlogical.terminal.shell"}}
    :focus true})
 
 (defn has [& ks] (fn [ctx] (every? #(some? (get ctx %)) ks)))
 
-(defn enabled?
-  "True when CMD can run in CTX: its :needs are present and :when allows it."
-  [cmd ctx]
+(defn enabled? [cmd ctx]
   (and (every? #(some? (get ctx %)) (:needs cmd))
        (if-let [w (:when cmd)] (boolean (w ctx)) true)))
 
-;; ---- ids, titles and action names ----
-
 (defn id-str [id] (if (keyword? id) (subs (str id) 1) (str id)))
 
-(defn action-name
-  "The Rex action name this client declares for command ID, such as
-  mx.agent.next_blocked for :agent/next-blocked. Rex names are lower case with
-  dots, so / and - become . and _."
-  [id]
+(defn action-name [id]
   (str "mx." (-> (id-str id) (str/replace "/" ".") (str/replace "-" "_") str/lower-case)))
 
 (defn humanize [method]
@@ -52,15 +25,11 @@
         words (str/replace (str/join " " (or (seq more) [group])) "_" " ")]
     (str (str/capitalize group) ": " words)))
 
-;; ---- commands from Rex's help document ----
-
 (defn- needs-of [schema]
   (let [req (set (map keyword (:required schema)))]
     (set (keep (fn [[k c]] (when (req k) c)) ctx-args))))
 
-(defn api-command
-  "The command for one server method of the help document."
-  [{:keys [name description input_schema request_example validation_notes]}]
+(defn api-command [{:keys [name description input_schema request_example validation_notes]}]
   (let [schema (or input_schema {:type "object" :properties {}})]
     {:id (keyword "rex" name)
      :title (humanize name)
@@ -74,10 +43,7 @@
      :source :rex-api
      :run (fn [_ctx args] [[:rex/call name args]])}))
 
-(defn block-method-command
-  "The command for a block type's method: a block.method call on the focused
-  block, whose own arguments are checked against the method's schema."
-  [creator {:keys [name description args_schema request_example] :as m}]
+(defn block-method-command [creator {:keys [name description args_schema request_example] :as m}]
   (let [full (or (get-in m [:invoke :method]) (str creator "." name))
         schema (or args_schema {:type "object" :properties {}})]
     {:id (keyword "rex" full)
@@ -94,57 +60,34 @@
             [[:rex/call "block.method" {:session_id (:session-id ctx) :block_id (:block-id ctx)
                                          :method name :args args}]])}))
 
-(defn api-commands
-  "Every command of HELP, the parsed output of rex api list --json."
-  [help]
+(defn api-commands [help]
   (vec (concat (map api-command (:methods help))
                (for [{:keys [creator methods]} (:block_types help) m methods]
                  (block-method-command creator m)))))
 
-;; ---- commands from leader.edn ----
-
-(defn binding->rex
-  "The command for a leader.edn binding: its :rex, else pane/focus-DIR for a
-  :nav binding, which moves through editors and panes alike; nil otherwise."
-  [{:keys [rex nav]}]
+(defn binding->rex [{:keys [rex nav]}]
   (or rex (when nav (keyword "pane" (str "focus-" nav)))))
 
-(defn- chord-of
-  "A leader.edn key as rexmux names it: TAB is tab, SPC space, D shift+d."
-  [k]
+(defn- chord-of [k]
   (cond (= "TAB" k) "tab"
         (= "SPC" k) "space"
         (re-matches #"[A-Z]" k) (str "shift+" (str/lower-case k))
         :else k))
 
 (def ^:private symbol-names
-  "Words for the symbols a leader.edn key may be, so , . and ? name distinct
-  actions."
   {"," "comma" "." "period" "`" "grave" "?" "question" "=" "equal" "/" "slash"
    "-" "minus" ";" "semicolon" "'" "quote" "[" "lbracket" "]" "rbracket" "\\" "backslash"})
 
-(defn- key-word
-  "A leader.edn key as part of an action name: D is shift_d, , is comma."
-  [k]
+(defn- key-word [k]
   (cond (re-matches #"[A-Z]" k) (str "shift_" (str/lower-case k))
         (symbol-names k) (symbol-names k)
         :else (str/replace k #"[^A-Za-z0-9_]" "_")))
 
-(defn leader-id
-  "The command id of the leader.edn binding at KEYS, such as :leader/t-shift_h
-  for t H. Action names are lower case, so an upper-case key is shift_ and the
-  letter. desktop/bin/palette names the same action from it."
-  [keys]
+(defn leader-id [keys]
   (keyword "leader" (str/join "-" (map key-word keys))))
 
-(defn leader-commands
-  "Commands for leader.edn bindings with a :rex implementation or a :nav one: a command id keyword (an alias of another
-  command, run with no arguments), or [method args] for a direct Rex call.
-  With a PREFIX, such as [\"alt+space\"], the leader's keys are bound
-  under it; without one, keyleader reaches them through rex do."
-  [leader prefix]
+(defn leader-commands [leader prefix]
   (vec (concat
-        ;; The prefix and Space open M-x, as Space after every leader opens its palette.
         (when prefix
           [{:id :leader/palette :title "Leader: command palette (M-x)" :category "leader"
             :doc "M-x, the list of every command" :keys [(conj (vec prefix) "space")] :source :leader
@@ -159,35 +102,22 @@
              :source :leader
              :alias (when (keyword? rex) rex)
              :run (if (keyword? rex)
-                    ;; With the arguments a prompt for the aliased command gathered.
                     (fn [_ args] [[:invoke rex (or args {})]])
-                    ;; Through the API command, so context, defaults and the
-                    ;; schema check apply as they do in M-x.
                     (let [[m a] rex] (fn [_ _] [[:invoke (keyword "rex" m) (or a {})]])))})))))
-
-;; ---- the registry ----
 
 (defn index [cmds] (into {} (map (juxt :id identity)) cmds))
 
-(defn merge-sources
-  "One registry map from command lists; later sources win on the same id."
-  [& sources]
+(defn merge-sources [& sources]
   (reduce merge {} (map index sources)))
 
-(defn catalogue
-  "What the window lists in M-x: plain data, no functions, with :enabled
-  computed for CTX. Sorted by category then title."
-  [registry ctx]
+(defn catalogue [registry ctx]
   (->> (vals registry)
        (map (fn [c] (-> (select-keys c [:id :title :category :doc :keys :args :source])
                         (assoc :action (action-name (:id c)) :enabled (enabled? c ctx)))))
        (sort-by (juxt :category :title))
        vec))
 
-(defn keymap-layer
-  "The client.keymap defaults layer named mx: one binding per key sequence of
-  every command, and the actions list declaring each command."
-  [registry]
+(defn keymap-layer [registry]
   (let [cmds (sort-by (comp id-str :id) (vals registry))]
     {:layer {:name "mx"
              :bindings (vec (for [c cmds ks (:keys c)] {:keys (vec ks) :action (action-name (:id c))}))}
@@ -196,10 +126,7 @@
                        (:category c) (assoc :category (str (:category c)))
                        (:doc c) (assoc :description (first (str/split-lines (str (:doc c))))))))}))
 
-(defn key-conflicts
-  "Key sequences bound to more than one command, and sequences that are a
-  strict prefix of another (a key cannot both run and start a sequence)."
-  [registry]
+(defn key-conflicts [registry]
   (let [pairs (for [c (vals registry) ks (:keys c)] [(vec ks) (:id c)])
         by-keys (group-by first pairs)
         seqs (set (keys by-keys))]
@@ -211,12 +138,7 @@
 
 (defn by-action [registry action] (some #(when (= action (action-name (:id %))) %) (vals registry)))
 
-;; ---- invoking ----
-
-(defn fill
-  "ARGS with context arguments filled in from CTX where the command takes
-  them, and absent arguments from arg-defaults."
-  [cmd ctx args]
+(defn fill [cmd ctx args]
   (reduce (fn [a {:keys [name]}]
             (let [ck (ctx-args name)]
               (cond (contains? a name) a
@@ -226,10 +148,7 @@
           (or args {}) (:args cmd)))
 
 (defn invoke
-  "Run command ID of REGISTRY in CTX with ARGS. One of:
-    {:effects [..]}                       done
-    {:prompt [specs] :partial args}       required arguments are missing
-    {:error text :invalid [..]}           unknown id, missing context, or bad args"
+  "Returns {:effects [...]}, {:prompt [specs] :partial args}, or {:error text :invalid [...]}."
   [registry ctx id args]
   (if-let [cmd (get registry id)]
     (let [missing-ctx (remove #(some? (get ctx %)) (:needs cmd))
@@ -248,9 +167,7 @@
                       {:effects (vec effects)}))))
     {:error (str "no command " (id-str id)) :invalid []}))
 
-(defn describe
-  "Help text for command ID: title, doc, keys, arguments and Rex's notes."
-  [registry id]
+(defn describe [registry id]
   (when-let [c (get registry id)]
     (str/join "\n"
               (concat [(str (id-str (:id c)) "  (" (name (:source c)) ")") (:title c) "" (str (:doc c))]

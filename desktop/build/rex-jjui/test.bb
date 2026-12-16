@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; rex-jjui from skal in a Rex pane (T378): in a throwaway Rex server, skal
-;; inherits the pane's REX_* variables and rex-jjui, run from it, finds its
-;; pane, opens the jjui layer and closes it again. Rex sets REX_BLOCK in a
-;; pane, never REX_SESSION.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[cheshire.core :as json] '[clojure.string :as str])
 (def bin (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." "bin"))))
 (def fails (atom 0))
@@ -21,7 +17,6 @@
 (try
   (let [pane (:pane sbx)
         skal (str (fs/which "skal"))
-        ;; The sandbox's home has no profile: give skal this PATH, with jjui.
         path (str bin ":" (System/getenv "PATH"))]
     (p/sh {:dir repo} "jj" "git" "init")
     (rexctl "run" pane (str "export PATH='" path "'; exec " skal))

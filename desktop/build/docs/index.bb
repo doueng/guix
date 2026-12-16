@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; Generate docs/index.html from docs/*.html and docs/archive/*.html.
-;; Run with --check to fail when docs/index.html is out of date.
-
 (ns docs-index
   (:require [babashka.fs :as fs]
             [clojure.string :as str]))

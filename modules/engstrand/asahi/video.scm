@@ -1,9 +1,3 @@
-;; Video on Apple Silicon, userspace only: the open firmware for the Apple
-;; Video Decoder (AVD), the VA-API driver that drives it through the kernel's
-;; apple_avd V4L2 stateless decoder, and Aurora Silicon's camera denoiser.
-;; Nothing decodes on the AVD until a player asks VA-API for it: Chrome does
-;; by default through desktop/bin/chrome-unified (see the comment on
-;; libva-v4l2-request-avd).
 (define-module (engstrand asahi video)
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (gnu packages linux)
@@ -20,10 +14,7 @@
   #:use-module (guix packages)
   #:use-module (guix utils))
 
-;; Asahi's own release, not Aurora's fork: Aurora's avd-fw speaks the queue
-;; ABI of Aurora's kernel driver, and lacks the config block the asahi-7.2.15
-;; apple_avd driver checks for ("Too old or incompatible firmware without
-;; config").  The M1 (T8103) loads apple/avd-fw-v2-t0.bin.
+;; Must be Asahi's avd-fw, not Aurora's fork: asahi's apple_avd requires its config block ABI.
 (define-public asahi-avd-firmware
   (package
     (name "asahi-avd-firmware")
@@ -39,20 +30,17 @@
     (build-system gnu-build-system)
     (arguments
      (list
-      #:tests? #f                       ;no tests in this release
+      #:tests? #f
       #:phases
       #~(modify-phases %standard-phases
           (add-after 'unpack 'set-version
-            ;; version.sh asks git, and the checkout has no .git.
             (lambda _
               (substitute* "meson.build"
                 (("run_command\\('version.sh', 'get-vcs'.*\\)\\.stdout\\(\\)\\.strip\\(\\)")
                  (string-append "'" #$version "'")))))
           (replace 'configure
             (lambda _
-              ;; -O2 without -g, as Asahi's Makefile built it.  H.264 and
-              ;; HEVC are off by default for distributions' patent lawyers;
-              ;; the M1's decoder has no AV1, so without them it does VP9 only.
+              ;; H.264/HEVC default off upstream; M1 AVD lacks AV1.
               (invoke "meson" "setup" "--cross-file=llvm.ini"
                       (string-append "--prefix=" #$output)
                       "-Doptimization=2" "-Ddebug=false"
@@ -69,13 +57,6 @@ that the Linux @code{apple_avd} driver loads into the Apple Video Decoder of
 Apple Silicon Macs, as @file{lib/firmware/apple/avd-fw-*.bin}.")
     (license license:expat)))
 
-;; The fork Aurora Silicon packages (the nixos-aurora pin, 1.3.r11): megi's
-;; libva-v4l2-request with sofus13's AVD support and Chromium and robustness
-;; fixes.  libva picks its driver from the render node's DRM driver, asahi,
-;; so the asahi_drv_video.so link makes it the default without
-;; LIBVA_DRIVER_NAME.  Players use it when asked: mpv with --hwdec=vaapi,
-;; Chrome with the VA-API features chrome-unified passes (H.264, HEVC, VP9;
-;; the M1 has no AV1, which stays on software decode).
 (define-public libva-v4l2-request-avd
   (package
     (name "libva-v4l2-request-avd")
@@ -93,28 +74,17 @@ Apple Silicon Macs, as @file{lib/firmware/apple/avd-fw-*.bin}.")
      (list
       #:configure-flags
       #~(list (string-append "-Ddriverdir=" #$output "/lib/dri")
-              ;; Fail the build if the kernel headers lack a codec the M1
-              ;; decodes, rather than quietly leaving it out.
               "-Dcodec_h264=enabled" "-Dcodec_hevc=enabled"
               "-Dcodec_vp9=enabled")
       #:phases
       #~(modify-phases %standard-phases
           (add-after 'unpack 'skip-harness-self-tests
-            ;; Two self-tests of the test harness, not of the driver, fail
-            ;; in the build container: the ThreadSanitizer probe needs a
-            ;; libtsan GCC lacks here, and the fuzz runner's 1 s CPU limit
-            ;; races its own wall clock.  The TSan pass itself still runs.
+            ;; Harness self-tests fail in Guix's container (no libtsan; 1s fuzz timer races wall clock).
             (lambda _
               (substitute* "tests/meson.build"
                 (("^test\\('(concurrent-tsan-probe|fuzz-campaign-runner)'.*") ""))))
           (add-after 'unpack 'export-oldest-init-name
-            ;; libva 2.N tries __vaDriverInit_1_N down to __vaDriverInit_1_0,
-            ;; and the driver exports only the name of the libva it was built
-            ;; against (1_24).  The flatpak Chrome's runtime ships an older
-            ;; libva (2.22), which then finds no init function and Chrome
-            ;; falls back to software decode.  Export 1_0 as Mesa does: the
-            ;; driver fills only vtable slots older than libva 2.0, and libva
-            ;; checks no version after init.
+            ;; Flatpak Chrome's older libva (2.22) cannot find __vaDriverInit_1_24; export 1_0 as Mesa does.
             (lambda _
               (let ((port (open-file "src/driver.c" "a")))
                 (display "
@@ -130,11 +100,7 @@ VAStatus __vaDriverInit_1_0(VADriverContextP va_ctx)
 " port)
                 (close-port port))))
           (add-after 'unpack 'cap-avd-h264-at-1440p
-            ;; 4K H.264 on the AVD failed in 3 of 21 runs in Chrome ("decoder
-            ;; reported an error for surface", then the video stops); 1080p
-            ;; and 1440p H.264 and 4K VP9 never did (T460).  Report H.264 on
-            ;; the AVD up to 2560 pixels a side, so Chrome decodes larger H.264
-            ;; in software.  YouTube serves H.264 only up to 1080p.
+            ;; M1 AVD errors intermittently on 4K H.264; cap reported H.264 at 2560px so Chrome falls back to SW.
             (lambda _
               (substitute* "src/context.c"
                 (("uint32_t ceiling = avd_vp9 \\? V4L2R_AVD_VP9_MAX_DIMENSION : 65536;")
@@ -145,6 +111,7 @@ VAStatus __vaDriverInit_1_0(VADriverContextP va_ctx)
             ;; The ThreadSanitizer pass compiles with $CC, else cc.
             (lambda _ (setenv "CC" #$(cc-for-target))))
           (add-after 'install 'link-asahi-driver-name
+            ;; libva resolves <drm-driver>_drv_video.so by default.
             (lambda _
               (with-directory-excursion (string-append #$output "/lib/dri")
                 (symlink "v4l2_request_drv_video.so"
@@ -179,7 +146,6 @@ VP9 on an M1.")
        (list
         #:configure-flags
         #~(list "-Ddaemon=enabled"
-                ;; The Vulkan backend is opt-in and costs more energy.
                 "-Dgpu=disabled"
                 (string-append "-Dsystemduserunitdir=" #$output
                                "/lib/systemd/user"))))

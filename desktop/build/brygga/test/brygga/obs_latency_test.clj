@@ -1,6 +1,4 @@
 (ns brygga.obs-latency-test
-  "brygga-panes's key latency spans (csrc/obs-latency.h, T322): a minute of keys
-  becomes one brygga.key-to-frame span in obs's format."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]

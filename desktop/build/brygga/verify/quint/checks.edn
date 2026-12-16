@@ -1,32 +1,17 @@
-;; bb verify:quint (make test) typechecks, tests and simulates these models;
-;; bb verify:quint-mc (make verify) checks each with TLC over every state.
-;; :states is the number of distinct states TLC finds in the model; update it
-;; when you change a model's state space.
-[;; Program resume across server restarts and the client's revive (T234).
- {:file "resume.qnt" :main "fixed" :states 50
+[{:file "resume.qnt" :main "fixed" :states 50
   :invariants ["typeOK" "noKilledResume" "noLostResume"]}
- ;; The client before T234, and a resumed program that does not report again:
- ;; only their tests, each a trace that breaks a rule.
  {:file "resume.qnt" :main "before"}
  {:file "resume.qnt" :main "silent"}
- ;; Panes through a day and a reboot (T234): kept open, closed by the client.
  {:file "restore.qnt" :main "fixed" :states 126
   :invariants ["typeOK" "noLostPane" "noLingering" "signalKeeps"]}
  {:file "restore.qnt" :main "before"}
- ;; The client at API revision 18, which cannot read the records (T234).
  {:file "resume.qnt" :main "rev18"}
- ;; The windows mode: paint at the window's size; a reload keeps the windows.
  {:file "windows.qnt" :main "fixed" :states 18
   :invariants ["typeOK" "keepWindows" "paintFits"]}
  {:file "windows.qnt" :main "before"}
- ;; Rex's tabs (T431): order, numbers, focus, names, panes and moves.
- ;; test/brygga/tabs_mbt.clj replays
- ;; fixed's traces against a real Rex.
  {:file "tabs.qnt" :main "fixed" :states 157073
   :invariants ["typeOK" "focusValid" "distinct" "panesValid" "recentValid" "numbersReach"]
   :properties ["closeFocusesHeir" "otherCloseKeepsFocus" "closeKeepsOrder" "newTabIsLastAndFocused"
                "moveKeepsFocus" "renameFocusedOnly" "lastTabReachable"]}
- ;; Rex 1.0.1 alone, which gives a closed tab's focus back to the tab before.
  {:file "tabs.qnt" :main "rex"}
- ;; Next, previous and move wrapping round the ends: not chosen.
  {:file "tabs.qnt" :main "wrapping"}]

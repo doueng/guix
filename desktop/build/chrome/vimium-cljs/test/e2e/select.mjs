@@ -1,4 +1,3 @@
-// After a pick the Vomnibar draws nothing more: the new tab page used to clear its query on Enter and show the unfiltered rows until the tab navigated.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, available, sleep, evaluate, workerSession } from '../lib/chrome.mjs';
@@ -24,7 +23,6 @@ async function until(f, ms = 5000) {
   return v;
 }
 
-// Types TEXT into the Vomnibar, waits for its rows, then records what it draws from the pick on.
 async function typeThenWatch(text, q = {}) {
   assert.ok(await until(async () => (await ctl()('vomnibar', q)).items.length > 0), 'rows shown');
   await ctl()('keys', { seq: text, gap: 0 });
@@ -36,7 +34,6 @@ const drawn = async () => (await ctl()('vomnibar-draws')).filter((d) => d.what =
 
 async function newTabPage() {
   const w = await workerSession(b.cdp, b.extensionId);
-  // The worker may not have run yet in a fresh browser.
   assert.ok(await until(() => evaluate(b.cdp, w, 'chrome.tabs.create({}).then(() => true)')), 'new tab');
   const t = await until(async () => (await b.cdp('Target.getTargets')).targetInfos.find((t) => t.url.endsWith('/ui.html?newtab')));
   assert.ok(t, 'new tab page');

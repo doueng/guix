@@ -1,14 +1,3 @@
-"""A throwaway Rex server and the clients that talk to it.
-
-RexServer runs `rex server run` in a scratch directory with its own HOME,
-runtime dir, socket, state and config, --restore=false, so it never sees the
-person's Rex (whose socket is under /run/user/UID/rex). The harness runs it
-inside `unshare -rn`, a fresh user and network namespace.
-
-Control is one control connection (/api/control, rex.control.v1); Stream is
-one data connection (/api/data, rex.data.terminal.v1) that counts its bytes so
-it can RESUME, and finds Rex's APC messages and the pane program's @TAG@
-markers in what follows the snapshot."""
 import base64
 import ctypes
 import itertools
@@ -29,10 +18,8 @@ API_REVISION = 24
 PANE_PROG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pane_prog.py')
 FLAVOR = 'com.superlogical.terminal.shell'
 
-
 def _die_with_parent():
     ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)
-
 
 def rex_binary():
     for c in (os.environ.get('REX_BIN'), shutil.which('rex')):
@@ -40,20 +27,15 @@ def rex_binary():
             return c
     raise RuntimeError('no rex binary: set REX_BIN')
 
-
 class RexError(Exception):
     def __init__(self, code, message):
         super().__init__(f'{code}: {message}')
         self.code = code
 
-
 class Timeout(Exception):
     pass
 
-
 class Control:
-    """A control connection. request() waits for the response; send()
-    does not. Events land in .events (seq, payload)."""
 
     def __init__(self, path, label='netem', kind='app', platform='linux', token=None,
                  timeout=5.0, name='rex-netem'):
@@ -80,7 +62,7 @@ class Control:
         self.token = cl.get('reconnect_token')
         self.resumed = cl.get('resumed', False)
         self.ids = itertools.count(1)
-        self.pending = {}           # id -> [Event, response]
+        self.pending = {}
         self.events = []
         self.lock = threading.Lock()
         self.t = threading.Thread(target=self._run, daemon=True)
@@ -152,21 +134,16 @@ class Control:
     def drop(self):
         self.ws.drop()
 
-
 class Feed:
-    """What a terminal stream has shown, parsed as it arrives and not kept:
-    the byte count (for RESUME), Rex's messages, and the @TAG@ markers the
-    pane program printed after the snapshot. One Feed spans every
-    connection of a stream, across resumes."""
 
     PART = re.compile(rb'\x1b_rex1;(\d+);(.*?)\x1b\\|@([A-Za-z0-9.:_-]+)@', re.S)
-    KEEP = 8192     # longer than any Rex message or tag, so none is cut
+    KEEP = 8192
 
     def __init__(self, nonce):
         self.nonce = str(nonce).encode()
         self.count = 0
         self.tail = b''
-        self.live = False      # past the snapshot (the first Rex message)
+        self.live = False
         self.tags = []
         self.msgs = []
 
@@ -187,10 +164,7 @@ class Feed:
             end = m.end()
         self.tail = buf[max(end, len(buf) - self.KEEP):]
 
-
 class Stream:
-    """A terminal data connection. Its Feed (.feed) counts and parses what
-    arrives; pass the old stream's Feed with resume= to continue it."""
 
     def __init__(self, path, ticket=None, resume=None, timeout=5.0, feed=None):
         self.path = path
@@ -260,7 +234,6 @@ class Stream:
 
     def drop(self):
         self.ws.drop()
-
 
 class RexServer:
     def __init__(self, keep=False, limits=None):
@@ -369,7 +342,6 @@ class RexServer:
         return -1
 
     def children(self):
-        """Live processes in the server's session other than the server."""
         n = 0
         for p in os.listdir('/proc'):
             if not p.isdigit() or int(p) == self.pid:
@@ -383,7 +355,6 @@ class RexServer:
         return n
 
     def cli(self, *args, path=None, timeout=10):
-        """The rex CLI against this server (or the socket at path)."""
         return subprocess.run([self.bin, '--autostart=false', '-S', 'unix://' + (path or self.sock)] + list(args),
                               env=self.env, capture_output=True, text=True, timeout=timeout)
 

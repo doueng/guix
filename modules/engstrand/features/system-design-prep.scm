@@ -5,8 +5,6 @@
   #:use-module (gnu services shepherd)
   #:export (feature-familiar-system-design-prep))
 
-;; Serve the static flashcard PWA directly from tailscaled on port 8444, with
-;; no resident python3 http.server daemon. Runs as a system one-shot because
 ;; `tailscale serve` requires root for filesystem targets.
 (define %system-design-prep-service
   (simple-service 'familiar-system-design-prep shepherd-root-service-type

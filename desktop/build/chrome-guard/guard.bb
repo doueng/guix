@@ -1,23 +1,4 @@
 #!/usr/bin/env snabb
-;; chrome-guard (T263): run each test suite that touches Chrome or the desktop
-;; while a stand-in for your own Chrome runs, and fail unless it, your real
-;; Chrome and your segel come through untouched.
-;;
-;;   bb desktop/build/chrome-guard/guard.bb               every suite below, one at a time
-;;   bb desktop/build/chrome-guard/guard.bb --only a,b    those suites
-;;   bb desktop/build/chrome-guard/guard.bb --cmd 'CMD'   CMD as a suite (repeatable)
-;;   bb desktop/build/chrome-guard/guard.bb --list        the suites
-;;   bb desktop/build/chrome-guard/guard.bb --self-test   hostile stand-in suites: each must be caught
-;;
-;; The stand-in looks like your Chrome to anything that matches by name: its
-;; argv starts /app/extra/chrome with your Chrome's flags and no profile of its
-;; own, and its command name is chrome. Each suite runs with shim.bb in front
-;; of segel, pkill, killall, kill and flatpak on its PATH; a call that would
-;; close your Chrome, or a window of your segel, is
-;; refused and logged, so even a bad suite does no harm. Signals sent any
-;; other way are caught afterwards: the stand-in or your Chrome is gone. A
-;; window of your Chrome that closed, or a test Chrome left running, is a
-;; warning. A suite's own failures are reported but are not the guard's.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[cheshire.core :as json]
          '[clojure.edn :as edn] '[clojure.string :as str])
 (def here (str (fs/parent (fs/real-path *file*))))
@@ -44,9 +25,6 @@
    {:name "varv-perf" :cmd "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb perf"}])
 
 (def self-tests
-  "Hostile suites, each of which the guard must catch, then one it must pass.
-  The shims forward only to pgrep, pkill and kill here, and the name matches
-  name only the stand-in, so even a broken shim cannot reach your session."
   [{:name "segel ctl closing your focused window" :cmd "SEGEL_SOCKET=${CHROME_GUARD_USER_SEGEL:-/tmp/segel.sock} segel ctl '(segel.main/close-focused!)'" :expect :refused}
    {:name "segel ctl ending your session" :cmd "SEGEL_SOCKET=${CHROME_GUARD_USER_SEGEL:-/tmp/segel.sock} segel ctl '(segel.main/quit!)'" :expect :refused}
    {:name "pkill by Chrome's name" :cmd "pkill -f '^/app/extra/chrome -c'" :expect :refused}
@@ -59,27 +37,18 @@
    {:name "a well-behaved suite: kills its own process by pid file"
     :cmd "d=$(mktemp -d); sleep 300 & echo $! > $d/pid; env kill $(cat $d/pid); pkill -f \"^sleep 301 $d\"; rm -r $d" :expect :clean}])
 
-;; ---- the session ----
-
-(defn user-segel
-  "Your segel's control socket, when it runs: SEGEL_SOCKET, else the one segel
-  makes in XDG_RUNTIME_DIR for its display."
-  []
+(defn user-segel []
   (let [rt (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (str/trim (:out (p/sh "id" "-u")))))]
     (some #(when (fs/exists? %) (str %))
           (cons (not-empty (System/getenv "SEGEL_SOCKET"))
                 (sort (map str (fs/glob rt "segel-wayland-*.sock")))))))
 
-(defn start-stand-in!
-  "A process your Chrome's matchers would take for it, in a session of its own,
-  with no children."
-  [dir]
+(defn start-stand-in! [dir]
   (let [bin (str dir "/app/extra/chrome")]
     (fs/create-dirs (fs/parent bin))
     (when-not (fs/exists? bin) (fs/create-sym-link bin (str (fs/which "bash"))))
     (let [proc (p/process ["setsid" "bash" "-c" (str "exec -a /app/extra/chrome " bin
                                                      " -c 'read -r _' --ozone-platform=wayland")]
-                          ;; It reads the guard's pipe, so it ends with the guard, however that ends.
                           {:out :discard :err :discard})
           pid (.pid ^Process (:proc proc))]
       (loop [n 0]
@@ -91,26 +60,20 @@
 
 (defn alive? [{:keys [pid argv]}] (= argv (chrome-guard/cmdline pid)))
 
-(defn browsers
-  "Your real Chrome's browser processes: {pid argv}, the stand-in aside."
-  [stand-in]
+(defn browsers [stand-in]
   (into {} (for [pid (chrome-guard/pids)
                  :when (not= pid (:pid stand-in))
                  :let [a (chrome-guard/cmdline pid)]
                  :when (and a (str/ends-with? (first a) "/chrome") (chrome-guard/user-chrome? a))]
              [pid a])))
 
-(defn windows
-  "Your Chrome's window ids through ext-reload's hub, or nil when it does not answer."
-  []
+(defn windows []
   (let [r (try (deref (p/process [(str root "/desktop/bin/ext-reload") "windows"] {:out :string :err :string}) 10000 nil)
                (catch Exception _ nil))]
     (when (and r (zero? (:exit r)))
       (try (set (map #(get % "id") (json/parse-string (:out r)))) (catch Exception _ nil)))))
 
-(defn test-chromes
-  "Browsers with a profile of their own: a test's Chrome. {pid profile}"
-  []
+(defn test-chromes []
   (into {} (for [pid (chrome-guard/pids)
                  :let [a (chrome-guard/cmdline pid)]
                  :when (and a (re-find #"(^|/)(chrome|chromium|headless_shell)$" (first a))
@@ -118,8 +81,6 @@
                  :let [d (some #(second (re-matches #"--user-data-dir=(.*)" %)) a)]
                  :when d]
              [pid d])))
-
-;; ---- one suite ----
 
 (defn shim-dir! [dir]
   (let [d (str dir "/shims")]

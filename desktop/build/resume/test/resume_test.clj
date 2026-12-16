@@ -1,8 +1,4 @@
 (ns resume-test
-  "desktop/lib/resume.clj's OSC 7577 reports: the protocol's own examples
-  (https://www.superlogical.com/rex/docs/build/program-resume), what it must
-  not report, and, for any command, a report Rex can verify and decode back
-  to that command."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check :as tc]
@@ -50,8 +46,6 @@
     (is (str/starts-with? (slurp f) "\u001b]7577;pid=1:time="))))
 
 (deftest a-report-reaches-a-real-terminal
-  ;; snabb's spit cannot write to a pty ("write failed: /dev/pts/N"), which
-  ;; for a while silently stopped jjui's, the Inbox's and ssh's reports.
   (let [lib (str (babashka.fs/canonicalize "../../lib"))
         p ((requiring-resolve 'snabb.pty/spawn)
            ["snabb" "-cp" lib "-e" "(require 'resume) (resume/report! {:pid 1 :argv [\"pi\"]})"]
@@ -63,8 +57,6 @@
     (is (str/includes? out "\u001b]7577;pid=1:time=") out)))
 
 (deftest a-launcher-skips-other-launchers
-  ;; Another checkout's copy of desktop/bin/jjui ahead on PATH (a Worker's
-  ;; workspace beside ~/.local/bin) would exec this one back, for ever.
   (let [d (babashka.fs/create-temp-dir)
         mk (fn [dir body] (babashka.fs/create-dirs dir)
              (let [f (str dir "/jjui")] (spit f body) (babashka.fs/set-posix-file-permissions f "rwx------") f))
@@ -74,7 +66,6 @@
     (is (= real (resume/program "jjui" self (str d "/a:" d "/b:" d "/c"))))
     (babashka.fs/delete-tree d)))
 
-;; What Rex does with a report: check the mac, then decode each key.
 (defn- sha [^String s]
   (apply str (map #(format "%02x" (bit-and % 0xff)) (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8")))))
 (defn- unb64 [s] (String. (.decode (Base64/getDecoder) ^String s) "UTF-8"))

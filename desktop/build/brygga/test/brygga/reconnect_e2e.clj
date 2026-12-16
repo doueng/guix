@@ -1,16 +1,3 @@
-;; bb verify:reconnect: the windows hub reconnects on its own, with what
-;; happened on its echo line, against a throwaway Rex server under a temp
-;; HOME and runtime dir (never yours). No display: the hub opens no windows
-;; (BRYGGA_OPEN=none, BRYGGA_WM=none) and its echoes go to a file.
-;;
-;; 1. The server stops under the hub: it says not connected, starts a server
-;;    and is connected again.
-;; 2. A logout (T225, o4729): the runtime dir goes, as elogind removes
-;;    /run/user/UID, but the server lives on, holding the saved sessions with
-;;    no socket. Before the fix every new server failed on its lock until that
-;;    one died, minutes later, and the hub said not connected all along. Now
-;;    the next hub stops it, starts a server that restores the session, and
-;;    says so.
 (ns brygga.reconnect-e2e
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -34,19 +21,15 @@
   {"HOME" root "PATH" (System/getenv "PATH") "SHELL" "bash" "TERM" "xterm-256color"
    "XDG_RUNTIME_DIR" (str root "/run") "XDG_CONFIG_HOME" (str root "/config")
    "XDG_STATE_HOME" (str root "/state") "XDG_DATA_HOME" (str root "/data")
-   ;; The hub looks for XDG_RUNTIME_DIR/rex/server.sock, where this puts it.
    "REX_RUNTIME_DIR" (str root "/run/rex") "REX_HOME" (str root "/rex")})
 
 (defn- address [root] (str "unix://" root "/run/rex/server.sock"))
 
 (defn- rex
-  "The rex CLI on the test's server only: -S names it, since rex server stop
-  and status otherwise act on the account's own server, yours (T210)."
   [root & args]
   (apply p/sh {:env (env root) :continue true :in ""} "rex" "--autostart=false" "-S" (address root) args))
 
 (defn- server-pid
-  "The test server's pid, only when its status names the test's socket."
   [root]
   (let [out (:out (rex root "server" "status"))]
     (when (str/includes? out (str "endpoint: " (address root)))
@@ -87,7 +70,6 @@
     (try
       (check! "the hub connects and makes the startup session"
               (wait-for 20000 #(and (hub-connected? root) (has-session? root "main"))))
-      ;; 1. The server stops under the hub.
       (let [old (server-pid root)]
         (when old (rex root "server" "stop"))
         (check! "after rex server stop the hub starts a server and reconnects"
@@ -97,7 +79,6 @@
                                   (and (str/includes? e "not connected") (str/includes? e "connected again"))))
                 (pr-str (echoes root))))
       (finally (p/destroy-tree hub) (deref hub 5000 nil))))
-  ;; 2. A logout: the hub and the runtime dir go, the server stays.
   (let [orphan (server-pid root)
         _ (fs/delete-tree (str root "/run"))
         _ (fs/create-dirs (str root "/run"))
@@ -115,7 +96,6 @@
               (pr-str (echoes root)))
       (finally
         (p/destroy-tree hub) (deref hub 5000 nil)
-        ;; Without the fix the orphan lives on, and has no socket to stop it by.
         (when (and orphan (fs/exists? (str "/proc/" orphan))) (p/sh "kill" "-TERM" (str orphan)))))))
 
 (defn -main [& args]

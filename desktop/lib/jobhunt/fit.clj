@@ -1,11 +1,6 @@
 (ns jobhunt.fit
-  "How well a role fits the CV: a score out of 10, the two CV lines that
-  prove it, the gaps, and whether the role is one to show at all. Plain
-  keyword rules, so a score can be explained and argued with."
   (:require [clojure.string :as str]))
 
-;; Each topic: what it looks like in a posting, and how much a match is worth
-;; when the CV has it too. A topic the posting asks for and the CV lacks is a gap.
 (def topics
   [{:id :payments :label "payments" :re #"\bpayments?\b|\bcard[- ]?(issuing|acquiring|data)\b|\bacquir(ing|er)\b|\bcheckout\b|\bpsp\b" :weight 1.5}
    {:id :fintech :label "fintech or banking" :re #"\bfintech\b|\bbank(ing)?\b|\bfinancial services\b|\bledger\b" :weight 0.5}
@@ -21,7 +16,6 @@
    {:id :oncall :label "on-call and reliability" :re #"\bon-?call\b|\bincident\w*|\breliability\b|\bobservability\b" :weight 0.5}
    {:id :security :label "security" :re #"\bsecurity\b|\bencrypt\w*|\btokeni[sz]ation\b" :weight 0.5}
    {:id :mentoring :label "mentoring" :re #"\bmentor\w*|\bonboard\w*" :weight 0.25}
-   ;; Asked for often; absent from the CV, so they show as gaps.
    {:id :kotlin :label "Kotlin" :re #"\bkotlin\b"}
    {:id :scala :label "Scala" :re #"\bscala\b"}
    {:id :rust :label "Rust" :re #"\brust\b"}
@@ -32,14 +26,12 @@
    {:id :php :label "PHP" :re #"\bphp\b"}
    {:id :typescript :label "TypeScript (professional)" :re #"\btypescript\b|\bnode\.?js\b"}
    {:id :frontend :label "front-end (React)" :re #"\breact\b|\bfront[- ]?end\b|\bfull[- ]?stack\b"}
-   ;; Tools learnt on the job cost less than a missing language.
    {:id :kubernetes :label "Kubernetes" :re #"\bkubernetes\b|\bk8s\b" :gap 0.25}
    {:id :gcp :label "GCP" :re #"\bgcp\b|\bgoogle cloud\b" :gap 0.25}
    {:id :kafka :label "Kafka" :re #"\bkafka\b" :gap 0.25}
    {:id :ml :label "ML research (PyTorch)" :re #"\bpytorch\b|\btensorflow\b|\bmachine learning research\b|\bphd\b"}
    {:id :healthtech :label "health-tech" :re #"\bhealth\s?tech\b|\bmedical devices?\b|\bclinical\b"}])
 
-;; What the CV has to show for each topic, judged from its text.
 (def cv-evidence
   {:payments #"payment" :fintech #"payment|pci" :compliance #"compliance|regulat|pci"
    :clojure #"clojure" :java #"\bjava\b" :go #"\bgo\b" :python #"python"
@@ -69,15 +61,9 @@
 (def elsewhere-only #"(?i)\b(us|usa|u\.s\.|united states|north america|americas|canada|latam|apac)[- ](only|based|residents? only)\b|\bmust (be )?(located|based|reside) in the (us|usa|u\.s\.|united states)\b|\bauthori[sz]ed to work in the (us|u\.s\.|united states)\b")
 
 (def other-country-title
-  "A title written for one country, as in Senior Developer - Canada."
   #"\b(Canada|US|USA|United States|LATAM|APAC|India|Brazil|Mexico|Australia|Singapore|Germany|France|Spain|Poland)\b")
 
-(defn location-ok?
-  "London, the UK, or remote work open to someone in London: remote in the
-  UK, Europe or anywhere. A remote role whose location names no place counts
-  unless its advert limits it to another region; one that names only other
-  places does not."
-  [{:keys [role location remote? text]}]
+(defn location-ok? [{:keys [role location remote? text]}]
   (let [loc (str location)
         places (str/trim (str/replace loc #"(?i)remote|fully|hybrid|on-?site|[-:,;()|/]" " "))]
     (cond
@@ -92,10 +78,7 @@
 
 (def stop (words "the and for with that this from have has our your you are was were will into over under their them they its not but all any can more than such also used using built building who what when where which while about across team teams work worked working services service engineer engineers years year"))
 
-(defn proof
-  "The two CV lines that best match the role: shared topics first, then
-  shared words."
-  [cv role-text]
+(defn proof [cv role-text]
   (let [want (mentions role-text)
         rw (apply disj (words role-text) stop)
         score (fn [b] (+ (* 3 (count (filter want (mentions b))))
@@ -111,17 +94,10 @@
        (filter #((mentions role-text) (:id %)))
        (remove #(cv-has? cv (:id %)))))
 
-(defn gaps
-  "Labels of what the role asks for and the CV lacks."
-  [cv role-text]
+(defn gaps [cv role-text]
   (mapv :label (gap-topics cv role-text)))
 
-(defn score
-  "A fit out of 10: 3 to start; plus the topics the role and the CV share,
-  by weight, at most 4; plus 1 for a backend, platform or payments title and
-  0.5 for a senior one; plus 1 for London; minus 0.75 for each gap (0.25 for a
-  tool such as Kafka), at most 3. Rounded and kept within 1 to 10."
-  [cv {:keys [role location text]}]
+(defn score [cv {:keys [role location text]}]
   (let [all (str role " " text)
         shared (filter #(and ((mentions all) (:id %)) (:weight %) (cv-has? cv (:id %))) topics)
         gap-cost (reduce + 0 (map #(:gap % 0.75) (gap-topics cv all)))
@@ -138,10 +114,7 @@
        (map str/trim)
        (remove str/blank?)))
 
-(defn wants
-  "What the role asks for, in at most three short lines: the sentences
-  that name experience, skills or a requirement."
-  [text]
+(defn wants [text]
   (let [hits (->> (sentences text)
                   (map #(str/replace % #"^[\s•·*–-]+" ""))
                   (remove #(str/ends-with? % ":"))
@@ -151,9 +124,7 @@
                   (take 3))]
     (str/join "\n" (map #(str "• " %) hits))))
 
-(defn assess
-  "A role with its fit, proof, gaps and what it wants filled in."
-  [cv role]
+(defn assess [cv role]
   (let [all (str (:role role) " " (:text role))]
     (assoc role
            :fit (score cv role)

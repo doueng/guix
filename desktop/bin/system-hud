@@ -1,16 +1,4 @@
 #!/usr/bin/env snabb
-;; system-hud: the feed behind segel's System HUD (T462, Cmd+D) and its
-;; charge-cap toggle. segel starts the feed when the HUD opens; it pushes the
-;; readings until segel says the HUD closed, so nothing runs while it is hidden.
-;;
-;;   system-hud feed --gen N    push to segel's HUD opening N until it closes
-;;   system-hud show            print the data once (EDN), for a look or a test
-;;   system-hud cap 80|100|toggle   ask root-helper for the battery's charge limit
-;;
-;; Sources: obs.db's latest host row (read-only), the battery's sysfs, the
-;; free space of /, varv super sections (every 10 s) and stale --edn, what
-;; make status prints (on open, then every minute). desktop/lib/system_hud.clj
-;; shapes them; shape.md of T462 describes the boundary.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -30,18 +18,13 @@
 (def requests (or (System/getenv "SYSTEM_HUD_REQUESTS") "/run/root-helper/requests"))
 (def bin-dir (or (System/getenv "SYSTEM_HUD_BIN_DIR") (str home "/.local/bin")))
 
-;; ------------------------------------------------------------ readings
-
 (defn- read-num [f]
   (try (parse-long (str/trim (slurp f))) (catch Exception _ nil)))
 
 (defn- read-str [f]
   (try (str/trim (slurp f)) (catch Exception _ nil)))
 
-(defn cap-asked
-  "The charge limit a request still waits for: a charge-limit-N file root-helper
-  has not taken yet."
-  []
+(defn cap-asked []
   (some->> (try (fs/list-dir requests) (catch Exception _ nil))
            (keep #(second (re-matches #"charge-limit-(\d+)" (str (fs/file-name %)))))
            first parse-long))
@@ -64,8 +47,6 @@
              :when (pos? total)]
          {:mount m :free-bytes (.getUsableSpace f) :total-bytes total})))
 
-;; obs.db: one read-only connection for the feed's life, the latest host row
-;; by its primary key, so a read is one index step however long the store.
 (def db (delay (when (and varv-src (fs/exists? obs-db))
                  (try ((requiring-resolve 'varv.sqlite/open) obs-db {:read-only true})
                       (catch Exception _ nil)))))
@@ -95,24 +76,18 @@
 
 (defn live [] {:now (System/currentTimeMillis) :host (host) :bat (bat) :disks (disks)})
 
-;; ------------------------------------------------------------ the feed
-
-(defn push!
-  "Push DATA to HUD opening GEN; true while it is open."
-  [gen data]
+(defn push! [gen data]
   (= "true" (try (segel-ipc/ctl (list 'segel.main/hud-update! gen data))
                  (catch Exception _ "false"))))
 
 (defn feed! [gen]
-  ;; The live sources first, at once; varv and make status in the background,
-  ;; each pushed as its section when it comes.
   (let [slow (atom {:varv nil :stale nil})
         due (atom {:varv 0 :stale 0})
         open? (atom true)
         refresh! (fn [k f every-ms]
                    (let [now (System/currentTimeMillis)]
                      (when (>= now (get @due k))
-                       (swap! due assoc k (+ now every-ms 3600000)) ; not again until it lands
+                       (swap! due assoc k (+ now every-ms 3600000))
                        (future
                          (let [v (f)]
                            (swap! slow assoc k v)
@@ -126,8 +101,6 @@
         (recur))))
   (shutdown-agents)
   (System/exit 0))
-
-;; ------------------------------------------------------------ the cap
 
 (defn cap! [arg]
   (let [now (read-num (str battery "/charge_control_end_threshold"))

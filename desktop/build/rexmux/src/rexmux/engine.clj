@@ -1,13 +1,4 @@
 (ns rexmux.engine
-  "brygga's command engine, a library both brygga modes run in-process on
-  their own thread: the command registry, the keymap layer, the agents'
-  status and every command's logic. brygga (the window) owns panes, keys and
-  drawing and never waits on it for a key. The two exchange numbered
-  messages (rexmux.proto) as plain function calls.
-
-  handle is pure apart from the read-only :io calls it is given, so tests
-  drive it with fake Rex calls. What it starts or shows on the desktop comes
-  back as local-ops, which perform! does; make-io gives it the rex CLI."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
@@ -15,8 +6,6 @@
             [rexmux.commands :as commands]
             [rexmux.registry :as reg]
             [rexmux.rex :as rex]))
-
-;; ---- configuration ----
 
 (defn config-path []
   (or (System/getenv "REXMUX_CONFIG")
@@ -36,10 +25,7 @@
       (update :leader-file expand-home)
       (update :extensions-dir expand-home)))
 
-(defn load-extensions
-  "Commands from every .clj file in DIR; each file's last form is a vector of
-  command maps. A file that fails to load is reported, not fatal."
-  [dir]
+(defn load-extensions [dir]
   (if (and dir (fs/directory? dir))
     (reduce (fn [{:keys [cmds errors]} f]
               (try {:cmds (into cmds (let [v (load-file (str f))] (when (vector? v) v))) :errors errors}
@@ -47,30 +33,22 @@
             {:cmds [] :errors []} (sort (map str (fs/glob dir "*.clj"))))
     {:cmds [] :errors []}))
 
-(defn build-registry
-  "The registry from the help document, leader.edn, local and extension commands."
-  [help config]
+(defn build-registry [help config]
   (let [leader (when-let [f (:leader-file config)] (when (fs/exists? f) (edn/read-string (slurp f))))
         ext (load-extensions (:extensions-dir config))]
     {:registry (reg/merge-sources (reg/api-commands help)
                                   (reg/leader-commands leader (:leader-prefix config))
                                   commands/all
                                   (when (:term-nav config) commands/term-nav-commands)
-                                  ;; A client's own commands, such as brygga's reload.
                                   (:extra-commands config)
                                   (:cmds ext))
      :errors (:errors ext)}))
-
-;; ---- state and handling ----
 
 (defn initial-state [config]
   {:ctx {} :config config
    :servers (:servers config) :agents agents/empty-state :registry {} :enabled nil})
 
-(def local-ops
-  "Ops the engine performs itself with perform!, never sent to the
-  window: start a program, notify the desktop, make a jj workspace."
-  #{:spawn :notify :workspace/create})
+(def local-ops #{:spawn :notify :workspace/create})
 
 (defn- enabled-ids [registry ctx]
   (set (keep #(when (reg/enabled? % ctx) (:id %)) (vals registry))))
@@ -95,12 +73,7 @@
     (cond-> (assoc state :ctx ctx)
       (and blk (not= old blk)) (update :agents agents/focused blk))))
 
-(defn- run-command
-  "{:reply :reload? :spawns} for an invoke: the reply carries the effects for
-  the window; a :engine/reload and the local ops (programs to start, a
-  workspace to make) are the engine's. A workspace's invoke is answered
-  when its result comes back (:workspace/created), so :reply is nil then."
-  [state io {:keys [id command args ctx]}]
+(defn- run-command [state io {:keys [id command args ctx]}]
   (let [ctx (or ctx (:ctx state))
         cid (if (keyword? command) command (keyword (str/replace (str command) #"^:" "")))
         res (reg/invoke (:registry state) (assoc ctx :world (world state io)) cid args)
@@ -111,11 +84,7 @@
     {:reply (when-not (some #(= :workspace/create (:op %)) ops) (merge {:op :reply :id id} res))
      :reload? reload? :spawns ops}))
 
-(defn attention-notes
-  "A desktop notification, {:op :notify :summary :body}, for each agent that
-  newly wants the person (blocked, failed or done) in a pane they are not
-  looking at (CTX), as Herdr's system toasts did."
-  [ctx before after]
+(defn attention-notes [ctx before after]
   (let [old (set (map :block (agents/attention before)))]
     (vec (for [{:keys [block state app msg] :as row} (agents/attention after)
                :when (and (not (old block)) (not= block (:block-id ctx)))]
@@ -123,22 +92,13 @@
             :summary (str (or app "agent") " " ({"blocked" "needs you" "error" "failed" "done" "is done"} state state))
             :body (str (when-not (str/blank? msg) (str msg "\n")) "Alt+Space u goes there: " (agents/line row))}))))
 
-(defn- try-help
-  "Rex's help document, or nil when Rex cannot give it yet: at login the
-  client starts before the Rex server is up (T259), and a hello that threw
-  left the client with no commands at all, so every rex do failed until it
-  restarted."
-  [io state]
+(defn- try-help [io state]
   (try ((:load-help io) (first (:servers state)))
        (catch Exception e
          (when-let [log (:log io)] (log (str "rex api list failed, retrying later: " (ex-message e))))
          nil)))
 
-(defn- retry-help
-  "[state' msgs] after loading the help a hello could not: the registry
-  rebuilt with Rex's commands and the catalogue sent again, or STATE as it was
-  while Rex still cannot answer."
-  [state io]
+(defn- retry-help [state io]
   (if-not (:help-missing state)
     [state []]
     (if-let [help (try-help io state)]
@@ -148,13 +108,7 @@
         [s [(catalogue-msg s)]])
       [state []])))
 
-(defn deliver
-  "[state' outgoing-msgs] for one MSG already accepted. IO holds :load-help
-  (fn [server]) and :rex, the read-only calls commands may make. Rex events
-  arrive here as {:op :rex/event :event .. :server label}. The outgoing
-  messages include local-ops, which perform! does and drops; the rest are
-  for the window."
-  [state io msg]
+(defn deliver [state io msg]
   (let [[state early] (if (= :hello (:op msg)) [state []] (retry-help state io))
         [state msgs]
         (case (:op msg)
@@ -183,7 +137,6 @@
                                              (catalogue-msg s)]
                                             (for [e errors] {:op :log :level :error :text e}))])
                                [state (cond-> spawns reply (conj reply))]))
-          ;; perform!'s result of a [:workspace/create], which answers its invoke.
           :workspace/created [state [(if (:error msg)
                                        {:op :reply :id (:for msg) :error (:error msg)}
                                        {:op :reply :id (:for msg) :effects (commands/workspace-window msg)})]]
@@ -200,53 +153,27 @@
           [state [{:op :log :level :warn :text (str "unknown op " (:op msg))}]])]
     [state (into early msgs)]))
 
-(defn handle
-  "[state' outgoing-msgs] for one MSG from the window."
-  [state io msg]
+(defn handle [state io msg]
   (deliver state io msg))
 
-;; ---- I/O ----
-
-(defn spawn-env
-  "The environment a command the engine spawns gets on top of its own: ENV,
-  REX_SERVER when ADDRESS is set, and desktop/bin last on PATH. The window
-  inherits the compositor's PATH, which lacks ~/.local/bin, so a bare keyleader or
-  varv was not found and Ctrl+L showed an error instead of clearing (T207).
-  Last, so what PATH already has, such as a test's stubs, comes first."
-  [env address path]
+(defn spawn-env [env address path]
   (cond-> (assoc env "PATH" (str (when-not (str/blank? path) (str path ":")) commands/bin-dir))
     address (assoc "REX_SERVER" address)))
 
-(defn resolve-argv
-  "ARGV with a bare program name found on the PATH of ENV, as spawn-env
-  makes it. The JVM looks the program up on its own PATH, not the child's."
-  [[program & args :as argv] env]
+;; JVM ProcessBuilder resolves bare executables on parent PATH, not child env PATH.
+(defn resolve-argv [[program & args :as argv] env]
   (if-let [found (and (not (str/includes? program "/"))
                       (fs/which program {:paths (str/split (get env "PATH" "") #":")}))]
     (into [(str found)] args)
     argv))
 
-(defn spawn-spec
-  "The argv and env a {:server :argv :env} spawn runs with, given the servers
-  of CONFIG and the engine's own PATH: spawn-env's environment, REX_SERVER
-  of the named server (else the first), and the program found on the
-  child's PATH."
-  [config {:keys [server argv env]} path]
+(defn spawn-spec [config {:keys [server argv env]} path]
   (let [address (:address (or (some #(when (= server (:label %)) %) (:servers config))
                               (first (:servers config))))
         env (spawn-env (or env {}) address path)]
     {:argv (resolve-argv argv env) :env env}))
 
-(defn perform!
-  "Do the local-ops among MSGS with IO (:spawn!, :notify and :workspace!) and
-  return [window results]: the rest of MSGS, for the window, in order, and
-  the messages to deliver back, a :workspace/created for each workspace. It
-  never throws: a local op that fails, such as a program that is not found,
-  is logged with (:log io), and the reply to the invoke a failed spawn came
-  from (its :for) becomes an error, keeping its :seq, so the window still
-  gets every message, numbered without a gap, and a failed command does not
-  report success."
-  [io msgs]
+(defn perform! [io msgs]
   (let [[failed results]
         (reduce (fn [[failed results] m]
                   (try
@@ -270,10 +197,7 @@
               m)))
      results]))
 
-(defn settle!
-  "[state' window-msgs] for (F STATE), a handle or deliver: its local ops
-  performed, and their results delivered back, until none is left."
-  [io state f]
+(defn settle! [io state f]
   (loop [[s msgs] (f state) acc []]
     (let [[window results] (perform! io msgs)
           acc (into acc window)]
@@ -281,10 +205,7 @@
         (recur (reduce (fn [[s out] r] (let [[s o] (deliver s io r)] [s (into out o)])) [s []] results) acc)
         [s acc]))))
 
-(defn make-io
-  "The :io map handle gets in brygga: Rex through the rex CLI, desktop
-  notifications as APP, and programs started as spawn-spec says."
-  [config app]
+(defn make-io [config app]
   {:load-help rex/help
    :log (fn [text] (binding [*out* *err*] (println (str app " engine: " text))))
    :notify (fn [summary body]

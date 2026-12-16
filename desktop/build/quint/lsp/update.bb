@@ -1,11 +1,4 @@
 #!/usr/bin/env snabb
-;; Regenerate modules/engstrand/packages/quint-language-server.scm from
-;; package-lock.json here: one origin per npm tarball, hashed with the sha512
-;; npm records, laid out at its lock path under node_modules.
-;;
-;; To update: set the version in package.json, run
-;;   npm install --package-lock-only --omit=dev --ignore-scripts
-;; in this directory, then bb update.bb.
 (require '[babashka.fs :as fs]
          '[cheshire.core :as json]
          '[clojure.string :as str])
@@ -16,7 +9,6 @@
 (def alphabet "0123456789abcdfghijklmnpqrsvwxyz")
 
 (defn nix-base32
-  "Guix's (Nix's) base32 of the bytes BS."
   [^bytes bs]
   (let [n (alength bs)
         len (long (Math/ceil (/ (* n 8) 5.0)))]

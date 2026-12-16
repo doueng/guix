@@ -1,12 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! beatdropd-mockd: a stand-in for beatdropd's audio socket, for testing
-//! beatdropd-pw without the daemon or any audio device. It sends the hello,
-//! acks each packet with a pace, appends the active, unmuted samples to
-//! OUT (interleaved f32) and one line per packet to LOG:
-//! "seq flags mvsc frames". It serves one client, then exits after
-//! --packets packets or when the client goes.
-//!
-//!   beatdropd-mockd --socket PATH --out FILE --log FILE [--period N] [--packets N]
 const std = @import("std");
 const linux = std.os.linux;
 const ipc = @import("ipc.zig");
@@ -46,7 +38,6 @@ fn parseArgs(argv: []const [:0]const u8) ?Args {
     return a;
 }
 
-/// Serve one client on `fd`; returns the packets read.
 pub fn serve(fd: i32, period: u32, max_packets: u64, out_fd: i32, log_fd: i32) u64 {
     if (!ipc.writeAll(fd, &ipc.encodeHello(.{ .rate = 48000, .period = period }))) return 0;
     var n: u64 = 0;
@@ -107,7 +98,6 @@ test "the mock serves what the client sends" {
     var pipe_log: [2]i32 = undefined;
     try t.expect(ok(linux.pipe2(&pipe_out, .{})));
     try t.expect(ok(linux.pipe2(&pipe_log, .{})));
-    // The client side: hello first, then two packets (one muted).
     var hb: [ipc.hello_bytes]u8 = undefined;
     var c = ipc.Client{ .fd = fds[0], .hello = .{ .rate = 48000, .period = 2 } };
     const Srv = struct {

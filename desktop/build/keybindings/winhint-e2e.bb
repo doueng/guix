@@ -1,13 +1,4 @@
 #!/usr/bin/env snabb
-;; Cmd+F reaches inside Ghostty (T273), on the hidden test display: a Ghostty
-;; window runs Tern as varv's frontend (TERN_VARV=router) on two files, beside
-;; another Ghostty that has the focus. winhint --pick, which takes what the
-;; overlay would, picks Tern's hidden file buffer, then varv's Router; each
-;; time sway's focus must be on Tern's window and Tern's current buffer the
-;; one picked. Tern, Rex and varv are its own: a temporary runtime, data and
-;; state directory, and no Rex server.
-;;   test-display --name winhint -- bb desktop/build/keybindings/winhint-e2e.bb
-;; TERN_BIN picks the Tern (default: tern on PATH); it needs tern.control.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[cheshire.core :as json]
          '[clojure.edn :as edn] '[clojure.string :as str])
 
@@ -25,7 +16,6 @@
 (spit a-file "alpha\n")
 (spit b-file "beta\n")
 
-;; What winhint and Tern see: their own directories; sway's socket stays.
 (def inner-env {"XDG_RUNTIME_DIR" run-dir "XDG_DATA_HOME" (str work "/data") "XDG_STATE_HOME" (str work "/state")
                 "XDG_CONFIG_HOME" (str work "/config") "REX_SERVER" (str work "/no-rex.sock")})
 

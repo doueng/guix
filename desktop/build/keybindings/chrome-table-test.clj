@@ -1,33 +1,24 @@
 (ns chrome-table-test
-  "palette.edn's :chrome table (T441) against what runs its rows: each row has
-  one way to run, every :api action is one ext-reload do and the helper know,
-  and every key a :chord or :type row sends is in segel's key table."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing run-tests]]))
 
 (def rows (:chrome (edn/read-string (slurp "desktop/configs/keybindings/palette.edn"))))
 
-(defn source-def
-  "The value of (def NAME ...) in the Clojure file PATH, read, not run."
-  [path nm]
+(defn source-def [path nm]
   (let [forms (binding [*read-eval* false]
                 (read-string (str "[" (str/replace (slurp path) #"^#!.*" "") "]")))]
     (some #(when (and (seq? %) (= 'def (first %)) (= nm (second %))) (last %)) forms)))
 
 (def ext-reload-actions
-  "ext-reload's chrome-actions set."
   (source-def "desktop/bin/ext-reload" 'chrome-actions))
 
 (def helper-actions
-  "The actions the helper's chromeAction switch handles."
   (let [js (slurp "desktop/build/chrome/ext-reload/reloader/bg.js")]
     (into (set (map second (re-seq #"case '([a-z-]+)'" js)))
           (map second (re-seq #"action === '([a-z-]+)'" js)))))
 
 (def segel-keys
-  "segel's key names (segel.keys/keycodes and mod-bits), read from its source:
-  the segel checkout beside this one, else the installed package's."
   (let [src (or (System/getenv "SEGEL_KEYS")
                 (str (System/getenv "HOME") "/projects/segel/src/clj/segel/keys.clj"))
         table (partial source-def src)]

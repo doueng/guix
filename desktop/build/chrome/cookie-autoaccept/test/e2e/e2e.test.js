@@ -114,7 +114,6 @@ before(async () => {
 
 after(async () => {
   for (const s of browser?.stdio ?? []) s?.destroy();
-  // Chrome writes to its profile while it exits; remove the profile after that.
   if (browser && browser.exitCode === null) await new Promise((ok) => { browser.once('exit', ok); browser.kill(); setTimeout(ok, 5000); });
   server?.close();
   if (profile) rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -140,7 +139,6 @@ test('leaves a newsletter box alone', { skip }, async () => {
   assert.ok(!ok, 'newsletter box was hidden');
 });
 
-// Hiding it in the next animation frame is too late: earlier callbacks in that frame, or a paint after a ResizeObserver, see it.
 test('a banner added after the prehide release is hidden before the adding task ends', { skip }, async () => {
   const { targetId } = await cdp('Target.createTarget', { url: `http://localhost:${port}/none.html` });
   const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });

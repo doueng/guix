@@ -1,12 +1,4 @@
 (ns rexmux.commands
-  "Local commands: agents, sessions, servers, layers and help. Each :run gets
-  the context the window sent plus what the engine knows, under :world:
-  {:agents agents-state :servers [..] :server label :registry reg :rex fns}.
-  :rex holds the read-only calls a command may make itself, so tests can
-  replace them. A program to start is the effect [:spawn {:server :argv :env}],
-  and a jj workspace to make [:workspace/create {:cwd :name :command
-  :session}], which engine/perform! does; the workspace's result comes back
-  to workspace-window."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [rexmux.agents :as agents]
@@ -75,10 +67,7 @@
     :run (fn [ctx {:keys [name command]}]
            [[:workspace/create {:cwd (:cwd ctx) :name name :command command :session (:session-id ctx)}]])}])
 
-(defn workspace-window
-  "The effects that open a window running COMMAND in the jj workspace DIR
-  that [:workspace/create] made."
-  [{:keys [session name command dir]}]
+(defn workspace-window [{:keys [session name command dir]}]
   [[:rex/call "session.new_window" {:session_id session :label name
                                      :layout {:block {:flavor "com.superlogical.terminal.shell"
                                                       :label name
@@ -110,10 +99,7 @@
    {:id :layer/jjui :title "Layers: jjui over the panes" :category "layer" :source :local :needs #{:session-id}
     :run (fn [ctx _] [[:layer/float {:argv ["jjui"] :cwd (:cwd ctx) :size [0.9 0.85] :close-on-exit true}]])}])
 
-(defn- focused-cwd
-  "The focused pane's working directory, for Herdr's new_cwd = follow; nil
-  when Rex cannot say."
-  [ctx]
+(defn- focused-cwd [ctx]
   (when (:block-id ctx)
     (try (not-empty (rex ctx :cwd (:session-id ctx) (:block-id ctx))) (catch Exception _ nil))))
 
@@ -121,28 +107,17 @@
   {:block (cond-> {:flavor "com.superlogical.terminal.shell"}
             (focused-cwd ctx) (assoc :options {:cwd (focused-cwd ctx)}))})
 
-(defn- follow-cmd
-  "A command running Rex METHOD with ARGS and a new shell in the focused
-  pane's directory, as Herdr's new_cwd = follow opened them."
-  [id title method args]
+(defn- follow-cmd [id title method args]
   {:id id :title title :category (namespace id) :source :local
    :needs #{:session-id}
    :run (fn [ctx _] [[:invoke (keyword "rex" method) (assoc args :layout (shell-here ctx))]])})
 
-(defn- rex-cmd
-  "A command that runs Rex API METHOD with ARGS, through the API command so
-  context, defaults and the schema check apply."
-  [id title method args]
+(defn- rex-cmd [id title method args]
   {:id id :title title :category (namespace id) :source :local
    :needs #{:session-id}
    :run (fn [_ _] [[:invoke (keyword "rex" method) args]])})
 
-(defn step-tab
-  "Effects that focus the tab DELTA places from the focused one in the
-  context's :window-ids, the tabs the bar shows, stopping at the ends as
-  Rex does. With
-  the focused tab not in the list, Rex's METHOD steps in its own order."
-  [{:keys [window-ids window-id]} delta method]
+(defn step-tab [{:keys [window-ids window-id]} delta method]
   (let [ws (vec window-ids)
         i (.indexOf ws window-id)]
     (cond
@@ -151,9 +126,6 @@
       :else [])))
 
 (def pane-commands
-  "Panes and tabs. Their keys are leader.edn's, under Alt+Space, and
-  Ctrl+1..8 picks a tab and Ctrl+9 the last, as in browsers (T225). A
-  number past the last tab shows the last one, with no message (T385)."
   (vec (concat
         [(follow-cmd :pane/split-right "Panes: split right" "session.new_split" {:direction "horizontal" :side "after"})
          (follow-cmd :pane/split-down "Panes: split down" "session.new_split" {:direction "vertical" :side "after"})
@@ -206,9 +178,6 @@
                       [[:invoke :rex/session.focus_window {:window_id w}]])))}))))
 
 (def term-nav-commands
-  "Bare Ctrl+h/j/k/l as in Herdr (config :term-nav true): keyleader term-nav
-  gives the key to Vim, Emacs and friends, and otherwise moves focus, leaving
-  the window for the compositor at the layout's edge."
   (vec (for [[d k] [["left" "h"] ["down" "j"] ["up" "k"] ["right" "l"]]]
          {:id (keyword "pane" (str "term-nav-" d)) :title (str "Panes: " d ", or the key to an editor")
           :category "pane" :source :local :keys [[(str "ctrl+" k)]] :needs #{:session-id :block-id}
@@ -217,7 +186,6 @@
                            :env {"REX_BLOCK" (:block-id ctx) "REX_SESSION" (:session-id ctx) "TERM_PROGRAM" "rex"}}]])})))
 
 (def varv-commands
-  "varv from rexmux, as Herdr's prefix t popup and typed messages had it."
   [{:id :varv/inbox :title "varv: inbox, the threads that need you" :category "varv" :source :local :needs #{:session-id}
     :run (fn [_ _] [[:layer/float {:argv ["varv" "inbox"] :size [0.85 0.8] :close-on-exit true}]])}
    {:id :varv/say :title "varv: tell the Router, or a thread as T12 ..." :category "varv" :source :local
@@ -230,25 +198,18 @@ Router sees it as [routed to T12 W3 from rex]."
             [:ui/message (str "Sent: " text)]])}])
 
 (def bin-dir
-  "desktop/bin beside this checkout, so new helpers work before make refresh links them."
   (str (fs/normalize (fs/absolutize (fs/path (fs/parent *file*) ".." ".." ".." ".." "bin")))))
 
 (defn- scrollback [ctx text]
   [[:layer/float {:argv (cond-> [(str bin-dir "/rexmux-scrollback") (:session-id ctx) (:block-id ctx)] text (conj text))
                   :size [0.96 0.92] :close-on-exit true}]])
 
-(defn project-dirs
-  "Directories the project picker offers, as Herdr's sesh did: ~/guix and
-  each directory under ~/projects."
-  [home]
+(defn project-dirs [home]
   (let [guix (fs/path home "guix") projects (fs/path home "projects")]
     (vec (concat (when (fs/directory? guix) [(str guix)])
                  (when (fs/directory? projects) (sort (map str (filter fs/directory? (fs/list-dir projects)))))))))
 
-(defn move-tab
-  "Effects that move the focused tab DELTA places, -1 left or 1 right, with
-  Rex's session.move_window, which places a window before another or last."
-  [{:keys [window-ids window-id]} delta]
+(defn move-tab [{:keys [window-ids window-id]} delta]
   (let [ws (vec window-ids)
         i (.indexOf ws window-id)
         j (+ i delta)]
@@ -256,27 +217,17 @@ Router sees it as [routed to T12 W3 from rex]."
       [[:ui/message "No room to move the tab"]]
       [[:invoke :rex/session.move_window
         (cond-> {:window_id window-id}
-          ;; Left: before the tab now left of it. Right: before the tab two along, or last.
           (< j (dec (count ws))) (assoc :before_window_id (ws (if (neg? delta) j (inc j)))))]])))
 
-(defn chrome-pane
-  "The session.new_split arguments for a Chrome pane right of the focused one
-  (T240): desktop/bin/rex-chrome, which owns one Chrome window, with this
-  client's display, which the Rex server may lack. ENV is the client's."
-  [env]
+(defn chrome-pane [env]
   {:direction "horizontal" :side "after"
    :layout {:block {:flavor "com.superlogical.terminal.shell"
-                    ;; rex-chrome first, not env, so the windows hub knows
-                    ;; it at once and opens no Ghostty window for it.
                     :options {:command (into [(str bin-dir "/rex-chrome")]
-                                             ;; With a test's helper port and claims.
                                              (mapcat (fn [[k v]] ["--env" (str k "=" v)]))
                                              (for [[k v] (sort (into {} env))
                                                    :when (or (#{"WAYLAND_DISPLAY" "SEGEL_SOCKET" "SWAYSOCK" "EXT_RELOAD_PORT"} k)
                                                              (str/starts-with? k "REX_CHROME_"))]
                                                [k v]))
-                              ;; Kept when rex-chrome ends, so a reboot's SIGTERM cannot
-                              ;; close it; the client closes it when its window closes (T234).
                               :exit {:on_completion false}}}}})
 
 (def chrome-commands
@@ -285,10 +236,6 @@ Router sees it as [routed to T12 W3 from rex]."
     :run (fn [_ _] [[:invoke :rex/session.new_split (chrome-pane (System/getenv))]])}])
 
 (def parity-commands
-  "What Herdr gave besides panes and tabs, which this client kept when it
-  replaced Herdr (docs/rex-parity.html):
-  tiny fingers, copy mode and search over the scrollback, renaming, resizing,
-  paste, and project sessions."
   [{:id :hints/open :title "Copy: tiny fingers, hints over the pane" :category "copy" :source :local
     :doc "Label each URL, path, hash, UUID, jj change and [bookmark] the focused pane shows; type a label to copy it (a web URL also opens), or Shift and the label to paste it. Alt+Space y, as Super+Y, and Herdr's Ctrl+b f." :needs #{:session-id :block-id}
     :run (fn [_ _] [[:hints/open {}]])}
@@ -342,7 +289,6 @@ Router sees it as [routed to T12 W3 from rex]."
     :run (fn [_ _] [[:engine/reload {}]])}])
 
 (def resize-commands
-  "Alt+Space w H J K L move the focused pane's border, five cells at a time."
   (vec (for [[d k] [["left" "h"] ["down" "j"] ["up" "k"] ["right" "l"]]]
          {:id (keyword "pane" (str "resize-" d)) :title (str "Panes: grow " d) :category "pane" :source :local :needs #{:session-id :block-id}
           :run (fn [_ _] [[:pane/resize {:direction d :cells 5}]])})))

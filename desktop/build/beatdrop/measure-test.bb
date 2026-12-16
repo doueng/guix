@@ -1,7 +1,3 @@
-;; Silent tests for the bring-up tools (T492): measure.bb's analysis on
-;; synthetic recordings with a known response, and preflight.bb's reading
-;; of beatdropd's thermal limits.  Plays nothing.
-;;   snabb desktop/build/beatdrop/measure-test.bb
 (ns beatdrop.measure-test
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is run-tests]]))
@@ -41,7 +37,6 @@
       (is (< (Math/abs d) 0.5) (str f " Hz reads " d " dB")))))
 
 (deftest known-response-is-recovered
-  ;; -6 dB and a one-pole at 2 kHz: -3 dB there, -7 dB at 4 kHz.
   (let [res (m/analyse (recording {:offset-s 0.53 :gain 0.5 :fc 2000.0 :seed 2}) -18.0)]
     (is (< (Math/abs (- (at res 250.0) -6.1)) 0.5))
     (is (< (Math/abs (- (- (at res 2000.0) (at res 250.0)) -3.0)) 0.7))
@@ -55,7 +50,6 @@ INFO beatdropd: thermal limits driver=g1_ch1 soft_limit_c=105.0 hard_limit_c=120
 
 (deftest preflight-accepts-only-the-capped-limits
   (is (safe? verified-log))
-  ;; Apple's own AID4 limits, without --max-coil-c.
   (is (not (safe? (-> verified-log
                       (.replace "soft_limit_c=105.0" "soft_limit_c=120.0")
                       (.replace "hard_limit_c=120.0" "hard_limit_c=135.0")))))

@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; desktop/bin/rex-restart against a throwaway Rex server (its own HOME,
-;; state and runtime dir, never yours): sessions and panes come back, the new
-;; server holds SSL_CERT_FILE, and a program with no resume rule that does not
-;; come back fails the restart.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (def tmp (str (fs/create-temp-dir {:prefix "rex-restart-test-"})))

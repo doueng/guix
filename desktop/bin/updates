@@ -96,9 +96,7 @@
   (delay (zero? (:exit (p/shell {:continue true :out :string :err :string}
                                 "curl" "-fsS" "--max-time" "10" (str builder-publish "/nix-cache-info"))))))
 
-(defn builder-flags
-  "Build options that keep builds off the laptop while the builder answers."
-  []
+(defn builder-flags []
   (if @builder-up?
     ["--max-jobs=0" (str "--substitute-urls=" builder/substitute-urls)]
     (do (warn "builder unreachable at " builder-publish "; building on the laptop") [])))
@@ -150,12 +148,7 @@
 
 (def github-repos {"tailscale" {:repo "tailscale/tailscale" :prefix "v"}})
 
-(defn github-item
-  "FILE's single package and its GitHub source, or nil when FILE pins several
-packages or release downloads: the first version, hash and URL would then belong
-to different origins (T450: quint.scm got quint's tag and Apalache's hash on its
-evaluator), so those are bumped by hand."
-  [file]
+(defn github-item [file]
   (let [text (slurp file)
         name (fs/strip-ext (fs/file-name file))
         [_ repo prefix] (re-find #"github\.com/([^/]+/[^/]+)/releases/download/([^\"]*)\"" text)
@@ -229,10 +222,7 @@ evaluator), so those are bumped by hand."
               (assoc item :latest latest :compare (str "https://github.com/" repo)))))
         items))
 
-(defn merge-upstream!
-  "Three-way merge the upstream changes from :current to :latest into the local
-copy; return the files left with conflict markers."
-  [{:keys [repo path dir current latest]}]
+(defn merge-upstream! [{:keys [repo path dir current latest]}]
   (let [git-dir (checkout repo)
         local (in-repo (str "desktop/" dir))
         prefix (if path (str path "/") "")
@@ -286,9 +276,7 @@ copy; return the files left with conflict markers."
 
 (def skills-lock (in-repo "skills-lock.json"))
 
-(defn folder-hash
-  "Hash DIR the way the skills CLI's computeSkillFolderHash does."
-  [dir]
+(defn folder-hash [dir]
   (let [files (->> (file-seq (fs/file dir))
                    (filter #(.isFile %))
                    (map #(str (fs/relativize dir %)))
@@ -359,7 +347,6 @@ copy; return the files left with conflict markers."
   (doseq [{:keys [name latest]} items]
     (run! "pi" "install" (str "npm:" name "@" latest))))
 
-
 (defn version-parts [v] (mapv #(or (parse-long %) %) (re-seq #"\d+|[a-z]+" (str/lower-case v))))
 
 (defn version-compare [a b]
@@ -373,10 +360,7 @@ copy; return the files left with conflict markers."
   (some-> (re-matches #"(?i)(?:v|version-|release-|[a-z0-9_]+-)?(\d+(?:[._]\d+)*)" (str tag))
           second (str/replace "_" ".")))
 
-(defn upstream-release
-  "The newest GitHub release of REPO, else its newest version tag.  :latest is
-CURRENT unless upstream sorts newer, and nil when no tag reads as a version."
-  [{:keys [repo current]}]
+(defn upstream-release [{:keys [repo current]}]
   (let [found? #(zero? (:exit %))
         release (p/shell {:continue true :out :string :err :string} "gh" "api" (str "repos/" repo "/releases/latest"))
         [version url] (if (found? release)
@@ -465,9 +449,7 @@ CURRENT unless upstream sorts newer, and nil when no tag reads as a version."
 
 (defn latest-refresh [items] (pmap #(merge % (upstream-release %)) items))
 
-(defn source-hash
-  "Build NAME's opted-in source with a placeholder hash; the mismatch names the real one."
-  [name]
+(defn source-hash [name]
   (let [{:keys [exit err]} (p/shell {:dir repo :continue true :out :string :err :string}
                                     guix "build" "-L" "modules" "--source" "-e"
                                     (str "(assoc-ref (@ (engstrand packages latest) %latest-packages) \"" name "\")"))]
@@ -483,9 +465,7 @@ CURRENT unless upstream sorts newer, and nil when no tag reads as a version."
            (spit latest-file (str/replace text form (str/replace pending placeholder-hash hash))))
          (catch Exception e (spit latest-file text) (throw e)))))
 
-(defn latest-build!
-  "Build NAME's opted-in release alone, on the builder while it answers."
-  [name]
+(defn latest-build! [name]
   (println (str "  building " name " on the builder..."))
   (let [{:keys [exit err]} (apply p/shell {:dir repo :continue true :out :string :err :string}
                                   guix "build" "-L" "modules"
@@ -494,10 +474,7 @@ CURRENT unless upstream sorts newer, and nil when no tag reads as a version."
     (when-not (zero? exit)
       (throw (ex-info (str name " does not build: " (build-failure err)) {})))))
 
-(defn each-latest!
-  "Run (F ITEM) for every item and build it; restore latest.scm for an item
-that fails and go on, then throw naming the failures."
-  [f items]
+(defn each-latest! [f items]
   (let [failed (doall (for [{:keys [name] :as item} items
                             :let [text (slurp latest-file)
                                   error (try (f item) (latest-build! name) nil
@@ -514,12 +491,9 @@ that fails and go on, then throw naming the failures."
 
 (def hand-packages
   {"ghostty" {:repo "ghostty-org/ghostty" :file "modules/engstrand/packages/ghostty.scm"}
-   ;; quint pins its evaluator and Apalache too, at the versions its release expects.
    "quint" {:repo "quint-co/quint" :file "modules/engstrand/packages/quint.scm"}})
 
-(defn hand-version
-  "The version of the package TEXT's (define-public NAME ...) form declares."
-  [text name]
+(defn hand-version [text name]
   (when-let [m (re-find (re-pattern (str "\\(define-public\\s+" (java.util.regex.Pattern/quote name) "(?=[\\s)])[\\s\\S]*?\\(version \"([^\"]+)\"\\)")) text)]
     (second m)))
 
@@ -535,17 +509,12 @@ that fails and go on, then throw naming the failures."
                   " in " file " as its header comment says"))))
 
 (def vendor-packages
-  "Binaries pinned from a vendor's release list rather than GitHub (T357).
-:releases is the list's URL, which ends in the channel the package file's
-(define NAME-channel ...) names; :artifact the file this machine installs."
   {"rex" {:file "modules/engstrand/packages/rex.scm"
           :releases "https://blob.superlogical.com/api/releases/rex/"
           :artifact "rex-linux-arm64.tar.gz"
           :changelog "https://www.superlogical.com/rex/changelog"}})
 
-(defn vendor-pin
-  "The channel, version, commit and hash that package TEXT pins for NAME."
-  [text name]
+(defn vendor-pin [text name]
   (let [field #(second (re-find (re-pattern (str "\\(define " name "-" % " \"([^\"]+)\"\\)")) text))]
     {:channel (field "channel") :current (field "version") :commit (field "commit")
      :hash (second (re-find #"#:hash \"([0-9a-z]+)\"" text))}))
@@ -554,9 +523,7 @@ that fails and go on, then throw naming the failures."
   (for [[name {:keys [file] :as entry}] (sort-by key vendor-packages)]
     (merge {:name name} entry (vendor-pin (slurp (in-repo file)) name))))
 
-(defn vendor-release
-  "The newest release on ITEM's channel: its version, commit and artifact."
-  [{:keys [releases channel artifact]}]
+(defn vendor-release [{:keys [releases channel artifact]}]
   (let [{:keys [version commit artifacts]} (http-json (str releases channel))
         found (first (filter #(= artifact (:filename %)) artifacts))]
     (when-not (and version found)
@@ -574,10 +541,7 @@ that fails and go on, then throw naming the failures."
 
 (defn guix-hash [path] (last (str/split-lines (sh guix "hash" path))))
 
-(defn vendor-bump!
-  "Download ITEM's newest artifact into an empty directory, check it against the
-sha256 its release list publishes, and pin its version, commit and Guix hash."
-  [{:keys [name file current commit hash] :as item}]
+(defn vendor-bump! [{:keys [name file current commit hash] :as item}]
   (let [{:keys [latest latest-commit url sha256]} (vendor-release item)
         dir (fs/create-temp-dir {:prefix (str "updates-" name "-")})
         path (str (fs/path dir "artifact"))
@@ -626,7 +590,6 @@ sha256 its release list publishes, and pin its version, commit and Guix hash."
            :then #{"make prebuild" "make pull" "make home" "make switch"}}
    "github" {:items github-items :refresh github-refresh :apply! github-apply!
              :then #{"make prebuild" "make home" "make switch"}}
-   ;; desktop/upstream.edn tracks files under desktop/pi/agent/, which stow links.
    "upstream" {:items upstream-items :refresh upstream-refresh :apply! upstream-apply!
                :then #{"snabb desktop/stow-home"}}
    "skills" {:items skills-items :refresh skills-refresh :apply! skills-apply!}
@@ -674,25 +637,18 @@ sha256 its release list publishes, and pin its version, commit and Guix hash."
 
 (def max-age-hours (or (some-> (System/getenv "UPDATES_MAX_AGE_HOURS") parse-double) 24.0))
 
-(defn cached-at
-  "When SOURCE was last refreshed in CACHE, as an Instant string, or nil."
-  [cache source]
+(defn cached-at [cache source]
   (or (get-in cache [:refreshed source]) (:refreshed-at cache)))
 
 (defn hours-between [from to]
   (/ (.toMinutes (java.time.Duration/between (java.time.Instant/parse from) to)) 60.0))
 
-(defn age
-  "How long ago FROM was at the Instant NOW, as 3d 4h, 5h 12m or 7m."
-  [from now]
+(defn age [from now]
   (let [m (max 0 (.toMinutes (java.time.Duration/between (java.time.Instant/parse from) now)))
         [d h mm] [(quot m 1440) (quot (mod m 1440) 60) (mod m 60)]]
     (cond (pos? d) (str d "d " h "h") (pos? h) (str h "h " mm "m") (pos? mm) (str mm "m") :else "<1m")))
 
-(defn stale-sources
-  "A map of each source among ITEMS whose cached latest versions need a
-refresh at the Instant NOW to why."
-  [cache items now]
+(defn stale-sources [cache items now]
   (into (sorted-map)
         (for [[source group] (group-by :source (remove :error items))
               :let [at (cached-at cache source)
@@ -707,10 +663,7 @@ refresh at the Instant NOW to why."
               :when why]
           [source why])))
 
-(defn refresh!
-  "Look up the latest versions of ITEMS' sources and cache them; return ITEMS
-with them."
-  [items]
+(defn refresh! [items]
   (let [fresh (apply concat
                      (pmap (fn [[source group]]
                              (try (doall ((get-in sources [source :refresh]) group))
@@ -732,11 +685,7 @@ with them."
       (fs/move tmp cache-file {:replace-existing true :atomic-move true}))
     (with-latest (read-cache) items)))
 
-(defn latest!
-  "ITEMS with their latest versions, refreshing the sources MODE asks for:
-:all, :none, or :stale, those stale-sources names.  Prints which, and how
-old the rest of the cache is, in one line."
-  [items mode]
+(defn latest! [items mode]
   (let [now (java.time.Instant/now)
         cache (read-cache)
         stale (case mode
@@ -761,9 +710,7 @@ old the rest of the cache is, in one line."
 
 (defn short [v] (if (and v (re-matches #"[0-9a-f]{40,64}" v)) (subs v 0 12) (or v "")))
 
-(defn table-rows
-  "The rows of print-table: SOURCE NAME CURRENT LATEST CHANGELOG."
-  [items]
+(defn table-rows [items]
   (for [{:keys [source name current latest changelog error] :as item} items]
     [source name (str (some-> (:via item) (str " ")) (short current))
      (cond error "error" (nil? latest) "?" (outdated? item) (short latest) :else "=")

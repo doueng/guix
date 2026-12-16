@@ -1,12 +1,7 @@
-// Bombadil over `rexmux tty` on a throwaway Rex server (bb test:bombadil).
-// The tty frontend draws the same screen model as the window: row 0 the
-// tabs, then pane title rows (▶ on the focused pane, ! before a blocked
-// agent), the status line, and the echo or minibuffer line.
 import { always, eventually, next, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 
 const ESC = "\x1b";
-// Alt+Space, the local prefix, as a terminal sends it: Escape then Space.
 const AS = "\x1b ";
 const MX = "\x1bx";
 
@@ -45,15 +40,11 @@ const view = extract((s): View => {
   for (let i = 0; i < n; i++) lines.push(s.grid.rowText(i));
   const status = lines[n - 2] ?? "";
   const last = (lines[n - 1] ?? "").trimEnd();
-  // A pane's title: rexmux's short block ID, or brygga's program and
-  // directory (T210), then an agent's state, as ▶ fish ~/guix ! pi ───.
   const titles = lines.slice(1, n - 2).flatMap((l) => [...l.matchAll(/([▶─]) ([^─│┌┐└┘]*[^─│┌┐└┘ ])(?= *(?:─|│|$))/g)]);
   const marked = titles.filter((m) => m[1] === "▶");
   const nameOf = (t: string) => t.replace(/ ↑ history.*$/, "").replace(/ [!●○✓✗?] .*$/, "");
-  // The tty frontend puts the cursor on the last row only while the minibuffer is open.
   const mb = s.cursor.position.row === n - 1;
   const cands = lines.slice(1, n - 2).filter((l) => /^[> ] \S/.test(l));
-  // rexmux says focus ID; brygga names the pane just before agents.
   const fields = status.trim().split(" │ ");
   const fm = status.match(/focus (\S+)/) ??
     [null, fields[fields.findIndex((f) => f.startsWith("agents ")) - 1] ?? "-"];
@@ -87,34 +78,26 @@ const view = extract((s): View => {
 
 const v = () => view.current as View;
 
-// Pane focus: one focused pane, and the status line names it.
 export const oneFocusedPane = always(() => v().markers <= 1);
-// A narrow pane cuts its title, so the status line's name may run on.
 const focusDisagrees = () => v().marked !== null && v().focus !== null && !v().focus!.startsWith(v().marked!);
 export const statusNamesTheFocusedPane = always(
   now(focusDisagrees).implies(eventually(() => !focusDisagrees()).within(2, "seconds")));
 
-// M-x: a list with candidates has exactly one selected.
 export const mxSelectsOneCandidate = always(() => !v().mx || v().candidates === 0 || v().selected === 1);
 
-// Escape and C-g always leave the minibuffer.
 export const escapeLeavesTheMinibuffer = always(
   () => !(v().wasMinibuffer && (v().key === ESC || v().key === "\x07")) || !v().minibuffer);
 
-// Keymaps: Alt+Space starts a prefix and shows what can follow it.
 export const prefixShowsItsKeys = always(
   () => !(v().key === AS && !v().wasPrefix && !v().wasMinibuffer) || (v().prefix && v().whichKey > 0));
 
-// Agent attention: with a blocked agent anywhere, Alt+Space u reaches one.
 export const nextBlockedReachesABlockedAgent = always(
   now(() => v().key === AS + "u" && v().blocked > 0 && !v().wasMinibuffer && !v().wasPrefix)
     .implies(eventually(() => v().markedBlocked).within(3, "seconds")));
 
-// Ctrl+b goes to the shell: it opens no prefix and no which-key.
 export const ctrlBIsNoPrefix = always(
   () => !(v().key === "\x02" && !v().wasPrefix && !v().wasMinibuffer) || !v().prefix);
 
-// A blocked agent is never hidden: the status line keeps counting it.
 export const blockedAgentStaysCounted = always(
   now(() => v().blocked > 0).implies(next(() => v().blocked > 0 || v().minibuffer || v().focus === null)));
 
@@ -135,7 +118,6 @@ export const normal = weighted([
   [2, actions(() => [key(AS)])],
   [3, actions(() => [key(MX)])],
   [1, actions(() => [key(AS + ".")])],
-  // Ctrl+b goes to the shell.
   [1, actions(() => [key("\x02")])],
   [1, actions(() => [key("ls\r")])],
 ]).when(() => !v().minibuffer && !v().prefix);
@@ -151,7 +133,6 @@ export const inMx = weighted([
   [2, actions(() => [key("\x7f"), key("\x15")])],
   [3, actions(() => [key("\x1b[B"), key("\x1b[A")])],
   [3, actions(() => [key(ESC), key("\x07")])],
-  // Enter only on commands that are safe on the test server.
   [3, actions(() => SAFE_MX.map((c) => key("\x15" + c + "\r")))],
 ]).when(() => v().mx);
 

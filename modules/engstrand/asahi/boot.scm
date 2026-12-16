@@ -1,8 +1,4 @@
-;; m1n1, U-Boot and the Guix boot logo for the Apple Silicon boot chain.
-;; Copied unchanged from the asahi-guix channel
-;; (https://codeberg.org/asahi-guix/channel, b9132769, packages/bootloader.scm
-;; and packages/rust.scm), GPL-3.0-or-later, so the store paths match what
-;; boots today.  Bump a version by editing its version and hash.
+;; Derived from asahi-guix channel (https://codeberg.org/asahi-guix/channel, b9132769), GPL-3.0-or-later.
 (define-module (engstrand asahi boot)
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (gnu packages base)
@@ -20,9 +16,6 @@
   #:use-module (guix utils))
 
 (define-public rust-sysroot-for-aarch64-unknown-none-softfloat
-  ;; Precompiled core and alloc for the bare-metal target m1n1 uses, built
-  ;; from the same sources as rust itself.  This is what rustup's
-  ;; rust-std component and Fedora's rust-std-static package provide.
   (package
     (inherit rust-sysroot-for-wasm32-unknown-unknown)
     (name "rust-sysroot-for-aarch64-unknown-none-softfloat")
@@ -117,8 +110,6 @@ ar = \"" (which "ar") "\"
       #~(modify-phases %standard-phases
           (add-after 'unpack 'prepare-rust-source
             (lambda _
-              ;; Use the vendored fatfs checkout instead of its git source,
-              ;; so that Cargo can resolve offline.
               (substitute* "rust/Cargo.toml"
                 (("fatfs = \\{ git = [^,]+, rev = [^,]+, ")
                  (string-append "fatfs = { path = "
@@ -138,23 +129,18 @@ ar = \"" (which "ar") "\"
                            (delete-file target)
                            (copy-file source target))))
                      (list 48 128 256))
-                    ;; m1n1 >= 1.9 uses ImageMagick 7's "magick"; Guix
-                    ;; currently ships ImageMagick 6, where the command is
-                    ;; called "convert".
+                    ;; m1n1 >= 1.9 invokes ImageMagick 7 "magick"; Guix ships ImageMagick 6 "convert".
                     (substitute* "makelogo.sh"
                       (("magick ") "convert "))
                     (invoke "sh" "makelogo.sh")
                     (chdir ".."))))))
           (add-after 'patch-cargo-checksums 'configure-cargo
             (lambda _
-              ;; Guix's vendored crates carry no checksums, so regenerate
-              ;; m1n1's lock file against them.  The Makefile needs it.
+              ;; Guix's vendored crates lack checksums; regenerate Cargo.lock for the Makefile.
               (delete-file "rust/Cargo.lock")
               (invoke "cargo" "generate-lockfile" "--offline"
                       "--manifest-path" "rust/Cargo.toml")
-              ;; Use the precompiled core and alloc for the target.  With
-              ;; --target, RUSTFLAGS does not apply to build scripts, so
-              ;; they still use the host sysroot.
+              ;; With --target, RUSTFLAGS skips build scripts so they keep the host sysroot.
               (setenv "RUSTFLAGS"
                       (string-append
                        "--sysroot "

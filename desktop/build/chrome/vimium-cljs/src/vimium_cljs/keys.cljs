@@ -1,7 +1,4 @@
-;; Key names, key-mapping text and the normal-mode key state machine.
-;; Ported from Vimium (lib/keyboard_utils.js, background_scripts/commands.js,
-;; content_scripts/mode_key_handler.js; MIT, Copyright (c) Phil Crosby and
-;; Ilya Sukhar). Everything here is pure, so cljs.test covers it on node.
+;; Ported from Vimium (MIT, Copyright (c) Phil Crosby and Ilya Sukhar).
 (ns vimium-cljs.keys
   (:require [clojure.string :as str]
             [vimium-cljs.commands :as commands]))

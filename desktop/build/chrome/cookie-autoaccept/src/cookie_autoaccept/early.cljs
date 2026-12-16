@@ -61,7 +61,6 @@
                               (when (pos? (aget wrote 0))
                                 (-> (js/chrome.runtime.sendMessage #js {:type "preanswered" :cmp (.-name cmp)})
                                     (.catch (fn [_]))))))))))
-        ;; Observer callbacks run as a microtask of the adding task, so a re-added banner hides before any paint.
         new-banner? (fn [^js n]
                       (or (and (.matches n selector) (not (.has released n)))
                           (.some (js/Array.from (.querySelectorAll n selector)) #(not (.has released %)))))

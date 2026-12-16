@@ -1,15 +1,3 @@
-//! obs-sampler (T465): the machine sampled into ~/.local/state/obs/obs.db by one
-//! resident process, instead of a bash loop starting snabb each minute. Same
-//! schema as before (desktop/lib/obs/store.clj reads it): a host row each
-//! minute, and every 5 s while memory stalls or the CPU is pegged; the
-//! processes worth keeping each minute; obs alert every five minutes.
-//!
-//!   obs-sampler [--db PATH] [--root DIR] [--state FILE] [--at MS] [--once] [--now]
-//!               [--alert PROGRAM]
-//! --root reads /proc and /sys under DIR (desktop/build/obs/test.bb's
-//! fixtures); --once takes one sample, carrying the counters in --state, at
-//! --at MS if given;
-//! --now prints a sample over one second as JSON, for obs now.
 const std = @import("std");
 const linux = std.os.linux;
 const mem = std.mem;
@@ -24,8 +12,6 @@ const minute_ms = 60_000;
 const fast_ms = 5_000;
 
 var root: []const u8 = "";
-
-// ---------------------------------------------------------------- files
 
 fn at(buf: *[path_max]u8, comptime fmt: []const u8, args: anytype) [:0]const u8 {
     const prefix = std.fmt.bufPrint(buf, "{s}", .{root}) catch unreachable;
@@ -63,7 +49,6 @@ fn parseU(s: []const u8) ?u64 {
     return std.fmt.parseInt(u64, mem.trim(u8, s, " \n\t"), 10) catch null;
 }
 
-/// The kB value of NAME in `Name:   123 kB` lines.
 fn kvKb(text: []const u8, name: []const u8) ?u64 {
     var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |l| {
@@ -74,7 +59,6 @@ fn kvKb(text: []const u8, name: []const u8) ?u64 {
     return null;
 }
 
-/// Call F(ctx, name) for each entry of DIR but . and ..
 fn eachEntry(dir: [*:0]const u8, ctx: anytype, comptime f: fn (@TypeOf(ctx), []const u8) void) void {
     const rc = linux.open(dir, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
     if (!ok(rc)) return;
@@ -108,10 +92,6 @@ fn monoNs() i64 {
     return @as(i64, ts.sec) * 1_000_000_000 + @as(i64, ts.nsec);
 }
 
-// ---------------------------------------------------------------- counters
-
-/// Counters carried from one sample to the next (and across --once runs in
-/// --state), so rates cover the interval between samples.
 const vm_keys = [_][]const u8{ "pswpin", "pswpout", "pgmajfault", "allocstall", "pgscan_direct", "workingset_refault", "oom_kill" };
 const Counters = struct {
     busy: ?u64 = null,
@@ -169,8 +149,6 @@ fn delta(before: ?u64, after: ?u64) ?u64 {
     if (a < b) return null;
     return a - b;
 }
-
-// ---------------------------------------------------------------- host
 
 const Host = struct {
     vals: [sql.host_cols.len]sql.Value = @splat(.null),
@@ -274,7 +252,6 @@ fn sampleHost(h: *Host, page: u64) void {
         cur.psi_some = psiTotal(p, "some");
         cur.psi_full = if (cur.psi_some != null) psiTotal(p, "full") else null;
     }
-    // Pressure over the interval: swap in kB, the rest as counts, PSI in ms.
     if (host_prev.vm[0] != null or host_prev.vm[2] != null) {
         h.int("swap_in_kb", if (delta(host_prev.vm[0], cur.vm[0])) |d| d * page else null);
         h.int("swap_out_kb", if (delta(host_prev.vm[1], cur.vm[1])) |d| d * page else null);
@@ -314,8 +291,6 @@ fn sampleHost(h: *Host, page: u64) void {
     var sb: [4096]u8 = undefined;
     h.int("collector_rss_kb", kvKb(readAt(&sb, "/proc/self/status", .{}) orelse "", "VmRSS"));
 }
-
-// ---------------------------------------------------------------- processes
 
 const Proc = struct {
     pid: u32,
@@ -374,8 +349,6 @@ fn bySize(_: void, a: Proc, b: Proc) bool {
     return a.size() > b.size();
 }
 
-/// The rows worth storing: resident at least 20 MB or busy at least 100 ms
-/// in the interval, largest first, at most N; they are moved to the front.
 fn keepProcs(rows: []Proc, n: usize) []Proc {
     var k: usize = 0;
     for (rows) |r| if (r.size() >= 20480 or (r.cpu_ms orelse 0) >= 100) {
@@ -397,11 +370,9 @@ fn sampleProcs(page: u64) []Proc {
     for (procs[0..procs_len]) |*r| if (prevTicks(r.pid, r.start)) |before| {
         r.cpu_ms = if (r.ticks >= before) tick_ms * (r.ticks - before) else 0;
     };
-    // Remember every process's ticks for the next interval.
     for (procs[0..procs_len], 0..) |r, i| ticks_prev[i] = .{ .pid = r.pid, .start = r.start, .ticks = r.ticks };
     ticks_prev_len = procs_len;
     std.sort.pdq(Tick, ticks_prev[0..ticks_prev_len], {}, byPid);
-    // PSS only where cheap: the 60 candidates by RSS or CPU.
     const candidates = keepProcs(procs[0..procs_len], 60);
     for (candidates) |*r| {
         const roll = readAt(&big, "/proc/{d}/smaps_rollup", .{r.pid}) orelse continue;
@@ -427,8 +398,6 @@ fn argvOf(pid: u32, buf: []u8, out: *[label.args_max][]const u8) [][]const u8 {
     return out[0..n];
 }
 
-// ---------------------------------------------------------------- writing
-
 fn writeSample(db: sql.Db, at_ms: i64, h: *Host, kept: ?[]Proc) !void {
     h.set("at", .{ .int = at_ms });
     try db.exec("begin");
@@ -451,8 +420,6 @@ fn writeSample(db: sql.Db, at_ms: i64, h: *Host, kept: ?[]Proc) !void {
     };
     try db.exec("commit");
 }
-
-// ---------------------------------------------------------------- state
 
 fn loadState(path: [*:0]const u8) void {
     const text = readFile(path, &big) orelse return;
@@ -500,9 +467,6 @@ fn saveState(path: [*:0]const u8) void {
     _ = linux.close(@intCast(rc));
 }
 
-// ---------------------------------------------------------------- main
-
-/// The sample's time: now, or --at's (a test's clock).
 var at_override: ?i64 = null;
 
 fn sampleOnce(db: sql.Db, with_procs: bool) !Host {
@@ -539,7 +503,6 @@ fn sleepUntilMono(deadline_ns: i64) void {
     }
 }
 
-/// Stalls or a pegged CPU: sample the host every 5 s until it calms.
 fn stressed(h: Host, interval_ms: i64) bool {
     if (h.psi_some_ms) |ms| if (@as(i64, @intCast(ms)) * 100 > interval_ms) return true;
     if (h.cpu_pct) |pct| if (pct >= 90.0) return true;
@@ -547,7 +510,6 @@ fn stressed(h: Host, interval_ms: i64) bool {
 }
 
 fn serve(db: sql.Db, alert: ?[:0]const u8) noreturn {
-    // Children (obs alert) are reaped by the kernel.
     var sa = linux.Sigaction{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
     _ = linux.sigaction(.CHLD, &sa, null);
     var minutes: u64 = 0;
@@ -555,7 +517,6 @@ fn serve(db: sql.Db, alert: ?[:0]const u8) noreturn {
     var interval_ms: i64 = minute_ms;
     _ = sampleOnce(db, true) catch null;
     while (true) {
-        // Wake on the minute (wall clock), or 5 s on while stressed.
         const now = nowMs();
         const next_minute = @divFloor(now, minute_ms) * minute_ms + minute_ms;
         const wake = if (interval_ms == fast_ms) @min(now + fast_ms, next_minute) else next_minute;
@@ -582,7 +543,6 @@ fn jsonOut(comptime fmt: []const u8, args: anytype) void {
     json_len += s.len;
 }
 
-/// S as a JSON string: quotes, backslashes and control characters escaped.
 fn jsonStr(s: []const u8) void {
     jsonOut("\"", .{});
     for (s) |ch| switch (ch) {

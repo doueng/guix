@@ -1,41 +1,24 @@
-;; rexctl: stable verbs over the rex CLI for agents (T229). The rex skill
-;; (desktop/pi/agent/skills/rexmux/SKILL.md) teaches them; desktop/bin/rexctl is the
-;; entry point and desktop/build/rexctl/test.bb the tests.
 (ns rexctl
-  "Panes are Rex terminal blocks, named by full ID (block:<uuid>), an ID suffix or
-  a label. Every pane verb resolves its target with rex block inspect, so it needs
-  no session and does not depend on how a client draws the session. Results are
-  maps; the CLI prints them as JSON or EDN."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]))
 
-(def ^:dynamic *server*
-  "The server rex -S names, or nil for rex's own default (REX_SERVER, else the
-  local socket)."
-  nil)
+(def ^:dynamic *server* nil)
 
-(defn bin
-  "REXCTL_REX, else Home's rex, which matches the server Home runs (a stray
-  rex earlier on PATH, such as an old one in ~/.local/bin, may not), else rex."
-  []
+(defn bin []
   (or (System/getenv "REXCTL_REX")
       (let [home (str (fs/home) "/.guix-home/profile/bin/rex")] (when (fs/executable? home) home))
       "rex"))
 
-(defn rex
-  "Run rex with ARGS against *server*; {:exit :out :err}. Never starts a server."
-  [& args]
+(defn rex [& args]
   (let [[opts args] (if (map? (first args)) [(first args) (rest args)] [{} args])]
     (apply p/sh (merge {:continue true} opts)
            (concat [(bin) "--autostart=false"] (when *server* ["-S" *server*]) args))))
 
 (defn fail! [msg data] (throw (ex-info msg (assoc data :rexctl true))))
 
-(defn rexj
-  "The parsed JSON rex prints for ARGS, or throws with rex's error."
-  [& args]
+(defn rexj [& args]
   (let [{:keys [exit out err]} (apply rex args)]
     (if (zero? exit)
       (when-not (str/blank? out) (json/parse-string out true))
@@ -44,15 +27,10 @@
 (defn block-call [pane method args]
   (rexj "block" "call" "-b" pane method (json/generate-string (or args {}))))
 
-;; Pure parts
-
 (def states ["blocked" "error" "done" "working" "idle"])
 (def rank (zipmap states (range)))
 
-(defn status-of
-  "The most urgent OSC 7501 record of RECORDS, as {:state :app :msg :kind :title},
-  or nil. An unknown state counts as idle, as the protocol says."
-  [records]
+(defn status-of [records]
   (when-let [r (first (sort-by #(rank (:state %) (rank "idle")) records))]
     (cond-> (select-keys r [:state :kind :msg :title :progress :updated_at])
       (or (:effective_app r) (:app r)) (assoc :app (or (:effective_app r) (:app r)))
@@ -60,26 +38,14 @@
 
 (def shells #{"bash" "fish" "zsh" "sh" "dash" "ksh" "mksh" "tcsh" "csh" "nu" "elvish" "xonsh" "ash" "skal"})
 
-(defn shell?
-  "Whether process P (a block process's :foreground or :child) is a shell, by
-  its name or by its argv0: skal (T274) runs as snabb or bb with argv0 skal."
-  [{:keys [name argv0]}]
+(defn shell? [{:keys [name argv0]}]
   (boolean (some #(shells (str/replace (str (last (str/split (str %) #"/"))) #"^-" "")) [name argv0])))
 
-(defn at-prompt?
-  "True when PROCESS (the result of a block's process method) shows a shell
-  in the foreground with nothing started from it: no command, editor or agent
-  runs in it. A pane whose own program is not a shell has no prompt."
-  [{:keys [child foreground]}]
+(defn at-prompt? [{:keys [child foreground]}]
   (boolean (and child foreground (= (:pid child) (:pid foreground))
                 (shell? foreground))))
 
-(defn session-panes
-  "The panes of INSPECT, a session inspect result, in tab order, without the
-  per-block facts. :focused marks each active tab's focused pane, and :viewed a
-  session an app client is attached to, so its focused pane may take the
-  person's keys."
-  [inspect]
+(defn session-panes [inspect]
   (let [viewed (boolean (some #(and (= "app" (get-in % [:info :kind]))
                                     (= "connected" (:connection_state %)))
                               (:clients inspect)))]
@@ -96,10 +62,7 @@
                           (= (:block_id b) (:focused_block_id w)))
             :viewed viewed}))))
 
-(defn guard
-  "Why typing into or closing PANE needs the person's say-so, or nil. SELF is
-  the caller's own block (REX_BLOCK)."
-  [{:keys [pane focused viewed]} self]
+(defn guard [{:keys [pane focused viewed]} self]
   (cond (and self (= pane self)) "it is your own pane"
         (and focused viewed) "it is the focused pane of a session an app shows, so the person may be typing there"))
 
@@ -107,42 +70,28 @@
   (let [ls (str/split-lines (str text))]
     (str/join "\n" (if (and n (pos? n)) (take-last n ls) ls))))
 
-(defn matcher
-  "A predicate on text from :match (a literal) or :regex."
-  [{:keys [match regex]}]
+(defn matcher [{:keys [match regex]}]
   (cond match #(str/includes? % match)
         regex (let [re (re-pattern regex)] #(boolean (re-find re %)))))
 
-(defn hits
-  "The lines of TEXT that PRED holds for."
-  [pred text]
+(defn hits [pred text]
   (filterv pred (str/split-lines (str text))))
 
-(defn since-command
-  "The lines of TEXT from the last one that echoes CMD on, or its last N lines
-  when no line does."
-  [text cmd n]
+(defn since-command [text cmd n]
   (let [ls (str/split-lines (str text))
         first-line (first (str/split-lines cmd))
         i (last (keep-indexed #(when (str/includes? %2 first-line) %1) ls))]
     (if i (str/join "\n" (drop i ls)) (tail-lines text n))))
 
-(defn split-direction
-  "right for a pane wider than tall on screen, else below (Herdr's rule)."
-  [{:keys [columns rows cell_width_px cell_height_px]}]
+(defn split-direction [{:keys [columns rows cell_width_px cell_height_px]}]
   (let [w (* (or columns 80) (or cell_width_px 8)) h (* (or rows 24) (or cell_height_px 16))]
     (if (>= w (* 1.2 h)) "right" "below")))
-
-;; Server facts
 
 (defn sessions [] (:sessions (rexj "ls" "--json")))
 
 (defn inspect-session [s] (rexj "session" "inspect" s "--json"))
 
-(defn pane-facts
-  "PANE with its foreground process, cwd, whether its shell is at a prompt and
-  its agent status."
-  [{:keys [pane] :as row}]
+(defn pane-facts [{:keys [pane] :as row}]
   (let [proc (try (block-call pane "process" {}) (catch Exception _ nil))
         recs (try (:records (block-call pane "program_status" {})) (catch Exception _ nil))]
     (assoc row
@@ -154,17 +103,13 @@
 
 (defn self-pane [] (System/getenv "REX_BLOCK"))
 
-(defn self-session
-  "The caller's Rex session: REX_SESSION when set, else the session holding
-  its pane. Rex since 0.1.0-preview.25 sets only REX_BLOCK (T378)."
-  []
+;; Rex >= 0.1.0-preview.25 only sets REX_BLOCK in panes, not REX_SESSION.
+(defn self-session []
   (or (not-empty (System/getenv "REX_SESSION"))
       (when-let [pane (self-pane)]
         (try (:session_id (rexj "block" "inspect" pane "--json")) (catch Exception _ nil)))))
 
-(defn ls
-  "Every terminal pane of SESSION, or of every session, with its facts."
-  [{:keys [session]}]
+(defn ls [{:keys [session]}]
   (let [ids (if session [session] (map :session_id (sessions)))
         self (self-pane)]
     (->> ids
@@ -174,34 +119,24 @@
          (map #(cond-> % *server* (assoc :server *server*)))
          vec)))
 
-(defn resolve-pane
-  "The pane row of TARGET (an ID, suffix or label), or REX_BLOCK when TARGET is
-  nil. Throws when it names no terminal."
-  [target]
+(defn resolve-pane [target]
   (let [target (or target (self-pane) (fail! "name a pane: rexctl is not running inside Rex (REX_BLOCK is unset)" {}))
         {:keys [session_id block]} (rexj "block" "inspect" target "--json")
         rows (session-panes (inspect-session session_id))]
     (or (some #(when (= (:block_id block) (:pane %)) %) rows)
         (fail! (str target " is not a terminal pane in a tab") {:pane (:block_id block)}))))
 
-(defn checked
-  "ROW, or throws when FORCE is false and guard objects."
-  [row force]
+(defn checked [row force]
   (if-let [why (and (not force) (guard row (self-pane)))]
     (fail! (str "refusing " (:pane row) ": " why "; pass --force only when the person asked for it") {:pane (:pane row)})
     row))
-
-;; Verbs
 
 (defn whoami []
   (let [w (rexj "whoami" "--json")]
     {:in_rex (some? (self-pane)) :session (self-session) :pane (self-pane)
      :server (or *server* (System/getenv "REX_SERVER")) :whoami w}))
 
-(defn read-pane
-  "The text of PANE: its last LINES lines of screen and scrollback with soft
-  wraps joined, or the visible screen with :visible."
-  [target {:keys [lines visible format]}]
+(defn read-pane [target {:keys [lines visible format]}]
   (let [{:keys [pane]} (resolve-pane target)
         fmt (or format "text")
         {:keys [exit out err]} (apply rex (concat ["capture" "-b" pane "--format" fmt]
@@ -225,10 +160,7 @@
 
 (defn now [] (System/currentTimeMillis))
 
-(defn poll
-  "Call (f) every 200 ms until it returns a truthy value or TIMEOUT ms pass
-  (nil waits forever); the value, or nil on timeout."
-  [timeout f]
+(defn poll [timeout f]
   (let [end (when timeout (+ (now) timeout))]
     (loop []
       (or (f)
@@ -236,13 +168,7 @@
             (Thread/sleep 200)
             (recur))))))
 
-(defn wait-pane
-  "Wait until PANE shows text (:match or :regex in its last :lines lines), its
-  shell is back at a prompt (:prompt), its agent reports one of :status, or its
-  program exits (:exit). With :new, a text match counts only beyond the lines
-  that matched when the wait began, such as the echo of the command typed.
-  {:pane :ok :elapsed_ms ...}; :ok false on timeout."
-  [target {:keys [timeout lines prompt status exit new] :as o}]
+(defn wait-pane [target {:keys [timeout lines prompt status exit new] :as o}]
   (let [{:keys [pane]} (resolve-pane target)
         t0 (now)
         pred (matcher o)
@@ -259,11 +185,7 @@
                           :else (fail! "wait needs --match, --regex, --prompt, --status or --exit" {}))))]
     (merge {:pane pane :ok (some? hit) :elapsed_ms (- (now) t0)} hit)))
 
-(defn run-in
-  "Type CMD and Enter into PANE, whose shell must be at a prompt. With :wait,
-  wait for the prompt to come back (after the command was seen running, or the
-  screen settled) and return the output's tail."
-  [target cmd {:keys [force wait timeout lines]}]
+(defn run-in [target cmd {:keys [force wait timeout lines]}]
   (let [row (checked (resolve-pane target) force)
         pane (:pane row)]
     (when-not (or force (at-prompt? (block-call pane "process" {})))
@@ -288,11 +210,7 @@
   (concat (when cwd ["-c" cwd]) (when label ["--label" label])
           [(str "--focus=" (boolean focus))] (when keep-open ["--keep-open"])))
 
-(defn split-pane
-  "A new pane beside TARGET (REX_BLOCK by default), running CMD or a shell.
-  DIR is right, left, above, below (down and up too), or chosen from the
-  pane's shape. It takes focus only with :focus."
-  [target {:keys [dir ratio cmd] :as o}]
+(defn split-pane [target {:keys [dir ratio cmd] :as o}]
   (let [{:keys [pane session tab]} (resolve-pane target)
         dir (case dir "down" "below" "up" "above" nil (split-direction (block-call pane "size" {})) dir)
         r (apply rexj (concat ["split" "-b" pane (str "--split=" dir) "--json"]
@@ -300,10 +218,7 @@
                               (when (seq cmd) (cons "--" cmd))))]
     {:pane (first (:block_ids r)) :anchor pane :session session :tab tab :dir dir}))
 
-(defn new-tab
-  "A new tab (Rex window) in SESSION (the caller's, else the only one) running
-  CMD or a shell, without focus unless :focus."
-  [{:keys [session name cmd] :as o}]
+(defn new-tab [{:keys [session name cmd] :as o}]
   (let [session (or session (self-session)
                     (let [ss (sessions)] (when (= 1 (count ss)) (:session_id (first ss))))
                     (fail! "name a session with -s: several exist and rexctl is not running inside Rex" {}))
@@ -316,10 +231,7 @@
         (when-not (zero? exit) (fail! (str/trim err) {:pane pane}))))
     {:pane pane :tab (:window_id r) :session session}))
 
-(defn exec-cmd
-  "Run CMD in a new pane that stays open (a split beside :anchor, or a new tab
-  with :tab), wait for it to exit and return its exit code and output's tail."
-  [{:keys [anchor tab lines timeout] :as o}]
+(defn exec-cmd [{:keys [anchor tab lines timeout] :as o}]
   (let [o (assoc o :keep-open true)
         created (if tab (new-tab o) (split-pane anchor o))
         w (wait-pane (:pane created) {:exit true :timeout (or timeout 600000)})]
@@ -337,9 +249,7 @@
         recs (:records (block-call pane "program_status" {}))]
     {:pane pane :status (status-of recs) :records recs}))
 
-(defn snapshot
-  "Write every pane's text and each session's layout under DIR; the paths."
-  [{:keys [session dir lines]}]
+(defn snapshot [{:keys [session dir lines]}]
   (let [dir (str (or dir (fs/create-temp-dir {:prefix "rexctl-snapshot-"})))
         panes (ls {:session session})]
     (fs/create-dirs dir)
@@ -354,22 +264,14 @@
       {:dir dir :layout (str dir "/panes.json")
        :panes (mapv #(select-keys % [:pane :label :tab_label :file]) rows)})))
 
-(defn servers
-  "This machine's server and your Rex hosts, each {:label :endpoint ...}; pass
-  either to -S. When the host list is out of reach, just the connected server."
-  []
+(defn servers []
   (try (let [h (rexj "hosts" "list" "--json")]
          (vec (cons (assoc (:home h) :label (or (not-empty (get-in h [:home :label])) "home"))
                     (:hosts h))))
        (catch Exception e
          [{:label "current" :endpoint (:endpoint (rexj "whoami" "--json")) :hosts_error (ex-message e)}])))
 
-(defn pick-app
-  "The one connected app among CLIENTS (client ls's rows), by label. An app
-  may hold several connections from one process, as brygga's control
-  and events connections: they count as one app, driven through the
-  connection labelled with the app's name."
-  [clients]
+(defn pick-app [clients]
   (let [apps (filter #(and (= "app" (:kind %)) (= "connected" (:connection_state %)))
                      (map #(merge % (:info %)) clients))
         procs (vals (group-by #(or (get-in % [:principal :pid]) (:client_id %)) apps))]
@@ -380,14 +282,10 @@
       0 (fail! "no Rex app is connected" {})
       (fail! "several Rex apps are connected; pick one with --client" {:apps (map :client_id apps)}))))
 
-(defn app-client
-  "The client to drive: CLIENT, else the only connected app."
-  [client]
+(defn app-client [client]
   (or client (pick-app (:clients (rexj "client" "ls" "--json")))))
 
-(defn mx
-  "List CLIENT's actions (matching QUERY), or do action NAME with KVS."
-  [{:keys [client name query kvs]}]
+(defn mx [{:keys [client name query kvs]}]
   (let [c (app-client client)]
     (if name
       (let [{:keys [exit out err]} (apply rex "-C" c "do" name kvs)]

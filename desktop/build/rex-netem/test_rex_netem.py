@@ -1,24 +1,3 @@
-"""Hegel properties: Rex under random client actions and random netem.
-
-Each case boots a throwaway Rex server (rex_netem.rex.RexServer), puts a lan
-link (the laptop's) and a wan link (the phone's, over Tailscale) in front of
-its socket, plays a drawn netem profile and a drawn list of actions, then
-heals the links and checks that Rex
-
-  * never exits or logs a panic (after every action),
-  * answers a clean-path request, and echoes a clean-path keystroke to a
-    clean-path stream, within RESPONSIVE_S, whatever slow or stalled clients
-    do (after every action),
-  * loses, repeats and reorders no input (the pane program logs every line),
-  * gives every client a stream with exactly what the program printed from
-    its snapshot on, once healed, across drops and resumes,
-  * keeps a pane a laptop shows at the laptop's size whatever a phone does (T248),
-  * lets every client reconnect, resuming when it dropped,
-  * lets go of every client, fd and most memory once they leave.
-
-A failing case is shrunk by Hegel and the shrunk one is written to
-$REX_NETEM_OUT/<name>.json, which rex_netem.repro replays.
-"""
 import os
 
 import hegel
@@ -86,7 +65,6 @@ MALFORMED = ['hold_upgrade', 'hold_nohello', 'http_garbage', 'bad_ticket', 'bad_
              'event_hog', 'stream_hog']
 malformed_actions = gs.tuples(gs.just('malformed'), gs.sampled_from(MALFORMED), gs.integers(0, 400))
 
-
 def play(tc, name, actions_gen, max_actions):
     profile = tc.draw(profiles, name='profile')
     actions = tc.draw(gs.lists(actions_gen, max_size=max_actions), name='actions')
@@ -102,9 +80,6 @@ def play(tc, name, actions_gen, max_actions):
         tc.note(f'worst clean path {w.worst * 1000:.0f} ms; notes: {w.notes[-8:]}\nrex log tail:\n{w.rex.tail(10)}')
         w.close()
 
-
-# What Rex survives today: the harness self-test, so known findings do not
-# fail it. A failure here is new.
 smoke_actions = gs.one_of(
     gs.tuples(gs.just('type'), ci, gs.integers(1, 5)),
     gs.tuples(gs.just('paste'), ci, gs.integers(1, 10), gs.booleans()),
@@ -113,20 +88,16 @@ smoke_actions = gs.one_of(
     gs.tuples(gs.just('sleep'), gs.sampled_from([20, 200])),
 )
 
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_smoke(tc):
     play(tc, 'smoke', smoke_actions, 5)
-
 
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_clients_under_netem(tc):
     play(tc, 'clients', gs.one_of(client_actions, network_actions), 14)
 
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_reconnect_under_netem(tc):
-    """Drops, resets, partitions and resumes, with output on the way."""
     acts = gs.one_of(
         gs.tuples(gs.just('reconnect'), ci, gs.sampled_from([0, 512, 4096])),
         gs.tuples(gs.just('drop'), ci),
@@ -136,10 +107,8 @@ def test_reconnect_under_netem(tc):
     )
     play(tc, 'reconnect', acts, 10)
 
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_sizes_under_netem(tc):
-    """T248: phones come and go at their sizes; the laptop's panes keep its size."""
     acts = gs.one_of(
         gs.tuples(gs.just('connect'), gs.just('phone'), gs.integers(20, 60), gs.integers(20, 100)),
         gs.tuples(gs.just('resize'), ci, gs.integers(1, 300), gs.integers(1, 120)),
@@ -153,10 +122,8 @@ def test_sizes_under_netem(tc):
     )
     play(tc, 'sizes', acts, 10)
 
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_slow_clients_block_nobody(tc):
-    """Stalled readers, hogs and big outputs: the clean path stays quick."""
     acts = gs.one_of(
         gs.tuples(gs.just('stall'), ci),
         gs.tuples(gs.just('flood'), ci, gs.sampled_from([256, 2048, 8192, 65536])),
@@ -168,23 +135,13 @@ def test_slow_clients_block_nobody(tc):
     )
     play(tc, 'slow', acts, 10)
 
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_malformed_peers(tc):
     play(tc, 'malformed', gs.one_of(malformed_actions, network_actions,
                                     gs.tuples(gs.just('type'), ci, gs.integers(1, 5))), 8)
 
-
-
-# -- focused properties: one knob each, so Hegel shrinks to a threshold ------
-# The default cast is laptop0 on the lan and phone1 on the wan, both showing
-# block 0, which the probe floods on the clean path.
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_stalled_reader_memory(tc):
-    """The phone's link stops draining (it stops reading, or a slow cellular
-    link) while block 0 prints: Rex's memory stays within REX_NETEM_PEAK_MB
-    (default 256) of where it started."""
     mb = tc.draw(gs.integers(1, 384), name='output_mb')
     how = tc.draw(gs.sampled_from(['stall', 'slow_link']), name='how')
     acts = [('stall', 1)] if how == 'stall' else [('profile', 'wan', Profile(rate_kbit=64, delay_ms=150))]
@@ -199,12 +156,8 @@ def test_stalled_reader_memory(tc):
         tc.note(f'peak rss {getattr(w, "peak_rss", 0) // 1024} MB from {w.base_rss // 1024} MB')
         w.close()
 
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_resume_after_output(tc):
-    """The phone drops, block 0 prints kb kilobytes, and the phone resumes
-    within seconds: Rex takes the RESUME, as llms.txt (Resuming a Data
-    Connection) says it keeps the stream 60 seconds and holds on to its output."""
     kb = tc.draw(gs.integers(1, 8192), name='kb_while_away')
     w = World(backend=BACKEND)
     try:
@@ -215,13 +168,8 @@ def test_resume_after_output(tc):
     finally:
         w.close()
 
-
 @hegel.test(test_cases=CASES, suppress_health_check=SLOW)
 def test_resume_mid_output(tc):
-    """The phone's link is slow, block 0 prints kb kilobytes, and the link
-    resets while some of it is still on its way: the phone RESUMEs at the
-    count it got and Rex replays the rest. This is the drop RESUME exists
-    for (a phone changing networks while a pane prints)."""
     kb = tc.draw(gs.integers(1, 1024), name='kb')
     rate = tc.draw(gs.sampled_from([64, 512, 4000]), name='rate_kbit')
     acts = [('profile', 'wan', Profile(rate_kbit=rate)), ('probe_flood', kb), ('reset', 'wan'), ('resume', 1)]
@@ -234,12 +182,8 @@ def test_resume_mid_output(tc):
     finally:
         w.close()
 
-
 @hegel.test(test_cases=max(3, CASES // 3), suppress_health_check=SLOW)
 def test_no_growth_over_laps(tc):
-    """The same drawn actions six times over, everyone leaving and the extra
-    panes closing after each: fds, threads and RSS level off (no slot,
-    socket or client record leaks)."""
     profile = tc.draw(profiles, name='profile')
     acts = tc.draw(gs.lists(gs.one_of(
         kinds,

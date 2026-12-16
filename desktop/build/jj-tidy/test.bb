@@ -1,16 +1,4 @@
 #!/usr/bin/env snabb
-;; jj-tidy (desktop/bin/jj-tidy, T387) on throwaway jj repos, through its CLI:
-;; empty changes go, trunk moves only after its check passes, a varv
-;; workspace's changes stay, jjws's workspace verdicts hold, every flag shows,
-;; land rebases and lands or reverts, undo brings an abandoned change back,
-;; a repo without a git remote is skipped unless forced, and a property:
-;; tidying random histories never loses or alters a non-empty
-;; change.
-;;
-;;   bb desktop/build/jj-tidy/test.bb [TRIALS]
-;;
-;; Runs the installed skal with this checkout's init.clj via XDG_CONFIG_HOME,
-;; with HOME, XDG_DATA_HOME and XDG_STATE_HOME inside a temp dir.
 (require '[babashka.fs :as fs]
          '[babashka.process :as proc]
          '[clojure.edn :as edn]
@@ -73,7 +61,6 @@
   (fs/create-sym-link (str tmp "/config/skal/init.clj") (str root "/desktop/configs/skal/init.clj"))
   (spit (str tmp "/jj.toml") "[user]\nname = 'Test'\nemail = 'test@example.com'\n[snapshot]\nmax-new-file-size = '20MiB'\n")
 
-  ;; Empty changes go, trunk moves along described changes after check.sh.
   (scenario
     (let [d (repo! "basic" 0)
           b (commit! d "b" "b" "B")
@@ -100,7 +87,6 @@
         (when ab (apply sh! tmp {} (str/split (:undo ab) #" ")))
         (check "its undo brings C back" (visible? d c)))))
 
-  ;; A needless diamond: a merge of B and B's own parent drops the redundant parent.
   (scenario
     (let [d (repo! "diamond" 0)
           b (commit! d "b" "b" "B")
@@ -112,7 +98,6 @@
       (tidy d "--apply" "--yes")
       (check "after apply M has one parent, B" (= [b] (ids d (str "change_id(" m ")-") "change_id")))))
 
-  ;; A failing check leaves trunk where it was.
   (scenario
     (let [d (repo! "failing" 1)
           before (trunk-change d "main")]
@@ -122,8 +107,6 @@
       (check "and leaves no check workspace" (= 1 (count (ids d "working_copies()" "commit_id"))))
       (check "nor the file its check wrote" (empty? (ids d "files('built')" "commit_id")))))
 
-  ;; No main: one is made at the end of the described line, once check.sh passes;
-  ;; without a check.sh trunk stays and the plan says so.
   (scenario
     (let [d (str tmp "/nomain")]
       (jj tmp "git" "init" "nomain")
@@ -139,7 +122,6 @@
           (tidy d "--apply" "--yes")
           (check "a repo without trunk gets main at its last described change" (= c (trunk-change d "main")))))))
 
-  ;; snabb-only (T404): Python and bb are flagged per file, until ported or allowed.
   (scenario
     (let [d (repo! "python" 0)]
       (commit! d "tool.py" "print(1)\n" "P, a Python file")
@@ -152,7 +134,6 @@
       (commit! d ".snabb-only" "tool.py  # a fixture\nrun  # a fixture\n" "S, allow them")
       (check "allowed in .snabb-only, they are not" (not (contains? (flags (tidy-edn d)) :not-snabb)))))
 
-  ;; Workspaces: a varv one keeps its changes, a clean one goes, a dirty one is asked about.
   (scenario
     (let [d (repo! "ws" 0)
           vw (str varv-ws "/T1-1")
@@ -182,7 +163,6 @@
         (check "the clean folder is gone, the dirty one stays"
                (and (not (fs/exists? (str tmp "/ws-clean"))) (fs/exists? (str tmp "/ws-dirty/unsaved")))))))
 
-  ;; Flags: conflict, divergent, undescribed, build output, large file, bookmarks.
   (scenario
     (let [d (repo! "flags" 0)
           _ (fs/create-dirs (str d "/out"))
@@ -211,7 +191,6 @@
       (check "the merged bookmark is deleted" (some #(and (= :delete-bookmark (:act %)) (= "merged" (:name %))) (:actions plan)))
       (check "undescribed work is flagged, not abandoned" (not (contains? (acts plan :change) u)))))
 
-  ;; land: a side change lands, a conflicting one is reverted.
   (scenario
     (let [d (repo! "land" 0)
           b (commit! d "b" "b" "B")
@@ -231,7 +210,6 @@
                (and (not (zero? (:exit r))) (= b (trunk-change d "main"))
                     (= (change-of d (str "change_id(" b ")--")) (change-of d (str "change_id(" c ")-")))) r))))
 
-  ;; No git remote: skipped and said so, named or in --all, unless --force.
   (scenario
     (let [d (str tmp "/home/projects/local")]
       (fs/create-dirs (fs/parent d))
@@ -250,8 +228,6 @@
         (check "--force tidies it anyway" (not (visible? d e))))
       (fs/delete-tree d)))
 
-  ;; --notify (the daily timer): a desktop notification for new items only,
-  ;; and none for a repo without a remote.
   (scenario
     (let [proj (str tmp "/home/projects")
           bin (str tmp "/bin")
@@ -273,7 +249,6 @@
         (sh! tmp path tidy-bin "--notify")
         (check "and stays quiet when nothing is new" (not (fs/exists? sent))))))
 
-  ;; Property: tidying random histories never loses or alters a non-empty change.
   (scenario
     (let [n (atom 0)
           op (gen/one-of [(gen/tuple (gen/return :commit) gen/nat gen/boolean)

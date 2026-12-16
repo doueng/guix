@@ -1,8 +1,4 @@
 (ns rexmux.testserver
-  "A throwaway Rex server for tests: its own HOME, state and socket under a
-  temp root, started with --restore=false, so it never touches your Rex at
-  /run/user/UID/rex. The rex binary is REXMUX_REX, else the pinned Guix
-  package (modules/engstrand/packages/rex.scm)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]))
@@ -15,21 +11,14 @@
         (when-not (zero? exit) (throw (ex-info (str "building rex failed: " err) {})))
         (str (last (str/split-lines (str/trim out))) "/bin/rex"))))
 
-(defn env
-  "The environment of server S and of clients under test. S's :path-prepend,
-  a directory, goes first on PATH, so stubs stand in for real programs."
-  [{:keys [root address bin path-prepend]}]
+(defn env [{:keys [root address bin path-prepend]}]
   {"HOME" root "XDG_RUNTIME_DIR" (str root "/run") "XDG_CONFIG_HOME" (str root "/config")
    "XDG_STATE_HOME" (str root "/state") "XDG_DATA_HOME" (str root "/data")
    "PATH" (str (when path-prepend (str path-prepend ":")) (System/getenv "PATH"))
    "TERM" "xterm-256color" "REX_SERVER" address "REXMUX_REX" bin})
 
-(defn rex!
-  "Run the rex CLI against server S; returns {:exit :out :err}. -S names S:
-  rex server status and stop ignore REX_SERVER and act on the account's own
-  server (found through /run/user/UID/rex/servers), so without it a test's
-  cleanup stopped the live Rex server (T210)."
-  [s & args]
+;; -S required: rex server status/stop ignore REX_SERVER and target /run/user/UID/rex/servers.
+(defn rex! [s & args]
   (apply p/sh {:env (env s)} (:bin s) "--autostart=false" "-S" (:address s) args))
 
 (defn- wait-up [s]
@@ -39,11 +28,6 @@
           :else (do (Thread/sleep 100) (recur (inc n))))))
 
 (defn start!
-  "Start a server; returns {:root :address :bin :proc} once it answers.
-  :root reuses a directory, :restore true keeps sessions across restarts
-  (as the real server does), :path-prepend puts a directory first on PATH,
-  :bin runs that rex instead of rex-bin's, :config is its init.lua (default
-  empty), such as resume rules (T234)."
   ([] (start! {}))
   ([{:keys [root restore path-prepend bin config]}]
    (let [root (str (or root (fs/create-temp-dir {:prefix "rexmux-test-"})))
@@ -58,14 +42,9 @@
                                         bin "server" "run" "--listen" (:address s) "--state-dir" (str root "/state/srv")
                                         (str "--restore=" (boolean restore)) "--config" (str root "/config/rex/init.lua")))))))
 
-(defn kill!
-  "Kill server S and every program it runs, as a reboot would, keeping its
-  state directory so a new start! with :restore brings the sessions back."
-  [{:keys [proc]}]
+(defn kill! [{:keys [proc]}]
   (when proc
-    ;; The server dies first and uncleanly, as at a power cut, so it saves
-    ;; nothing more; its programs follow. Killing them first would close
-    ;; their blocks and save a session with no tabs.
+    ;; Kill server before descendants so Rex cannot save empty sessions as blocks close.
     (let [handle (.toHandle ^Process (:proc proc))
           kids (vec (.toArray (.descendants handle)))]
       (.destroyForcibly handle)
@@ -79,12 +58,7 @@
     (when proc (p/destroy-tree proc) (deref proc 5000 nil))
     (fs/delete-tree root)))
 
-(defn stubs!
-  "Stand-ins for the startup programs in DIR: varv (as in varv inbox), jjui, and
-  emacs-varv and pi for tests that open them, each print their name and
-  arguments, then wait, so no test starts the real Tern; nvim records the
-  file it edits."
-  [dir]
+(defn stubs! [dir]
   (fs/create-dirs dir)
   (let [f (str (fs/path dir "tern"))
         root (str (fs/parent dir))]
@@ -97,11 +71,8 @@
       (fs/set-posix-file-permissions f "rwxr-xr-x")))
   dir)
 
-(defn home!
-  "Server S's HOME for a client test: Rex starts blocks with a login
-  environment, which drops the stubs from PATH, so its bash profile puts them
-  back first; and a project directory for the project picker."
-  [s]
+;; Rex starts blocks in a login env that drops PATH stubs; restore via .bash_profile.
+(defn home! [s]
   (let [profile (str (fs/path (:root s) ".bash_profile"))]
     (spit profile (str "export PATH=" (:path-prepend s) ":$PATH\nexport EDITOR=tern\n"))
     (fs/create-dirs (fs/path (:root s) "projects" "demo"))))

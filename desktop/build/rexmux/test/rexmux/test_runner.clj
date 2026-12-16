@@ -1,6 +1,4 @@
 (ns rexmux.test-runner
-  "Runs every rexmux.*-test namespace except the live one. PROPS_SCALE
-  multiplies property trials (default 1)."
   (:require [clojure.test :as t]))
 
 (def namespaces '[rexmux.schema-test rexmux.registry-test rexmux.agents-test rexmux.engine-test])

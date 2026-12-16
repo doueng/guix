@@ -157,7 +157,6 @@
   (fs/with-temp-dir [d {}]
     (let [stale-port (+ 40000 (rand-int 20000))
           stale-origin (str "http://127.0.0.1:" stale-port)
-          ;; The server view 1 left behind: healthy, but no HTML.
           stale (p/process {:out :string :err :string} "snabb" "-e"
                            (str "(require '[org.httpkit.server :as s])"
                                 "(s/run-server (fn [{:keys [uri]}] (if (= uri \"/health\") {:status 200 :body \"view\"}"
@@ -179,7 +178,6 @@
                   (->> (remove str/blank?) (run! #(p/shell {:continue true} "kill" %)))))))))
 
 (deftest opens-a-pdf-in-chrome-through-the-server
-  ;; Through the server, as Chrome's flatpak cannot read most of home by file://.
   (fs/with-temp-dir [d {}]
     (let [pdf (fs/path (fs/canonicalize d) "CV Scarlet.pdf")
           chrome (fs/path d "chrome")
@@ -201,7 +199,6 @@
       (is (= 2 (:exit (run {} "--phone" (str pdf))))))))
 
 (defn fake-chrome
-  "A launcher in DIR that writes the URLs it gets to DIR/chrome-args."
   [dir]
   (let [chrome (fs/path dir "chrome")]
     (spit (str chrome) (str "#!/bin/sh\nprintf '%s\\n' \"$@\" > " (fs/path dir "chrome-args") "\n"))
@@ -209,8 +206,6 @@
     (str chrome)))
 
 (deftest opens-images-and-svg-from-a-dot-directory-in-chrome
-  ;; T377: a jj workspace's docs live under ~/guix/.jj-workspaces, which
-  ;; Chrome's flatpak cannot read; the server reads them instead.
   (fs/with-temp-dir [d {}]
     (let [dir (fs/canonicalize d)
           ws (fs/create-dirs (fs/path dir ".jj-workspaces" "w" "docs"))

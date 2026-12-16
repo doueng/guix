@@ -20,16 +20,13 @@
 (defn stamp [] (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss") (java.time.LocalDateTime/now)))
 
 (defn remote
-  "Run the shell SCRIPT on the builder as root, with IN on its stdin."
   ([script] (remote script nil))
   ([script in]
    (let [r @(apply p/process (cond-> {:out :inherit :err :inherit} in (assoc :in in))
                        (conj ssh script))]
      (when-not (zero? (:exit r)) (die "reader-push: failed on the builder:" script)))))
 
-(defn tar-to-builder
-  "Stream DIR's entries, minus EXCLUDES, into the builder's SCRIPT."
-  [dir excludes script]
+(defn tar-to-builder [dir excludes script]
   (let [tar (apply p/process {:dir dir :err :inherit}
                    "tar" "-c" (concat (map #(str "--exclude=" %) excludes) ["."]))]
     (remote script (:out tar))

@@ -6,7 +6,6 @@ import { startServer } from '../test/lib/server.mjs';
 
 const out = process.argv[2] || '/tmp/vomnibar-live';
 mkdirSync(out, { recursive: true });
-// Runs only inside desktop/bin/test-display: wtype, swaymsg and grim act on its headless sway.
 if (!process.env.TEST_DISPLAY) {
   const r = spawnSync('test-display', ['--size', '1280x800', '--', process.execPath, import.meta.filename, ...process.argv.slice(2)], { stdio: 'inherit' });
   process.exit(r.status ?? 1);

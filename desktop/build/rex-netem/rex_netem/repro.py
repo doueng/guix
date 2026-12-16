@@ -1,13 +1,8 @@
-"""Replay a shrunk case: python -m rex_netem.repro CASE.json [--times N] [--keep]
-
-Prints PASS or the broken invariant for each replay, so a flaky failure shows
-its rate. --keep leaves the server's scratch dir (log, pane logs) for a look."""
 import argparse
 import sys
 import time
 
 from .actions import InvariantBroken, World, load_case
-
 
 def main():
     ap = argparse.ArgumentParser()
@@ -40,7 +35,6 @@ def main():
             w.close()
     print(f'{fails}/{a.times} failed')
     sys.exit(1 if fails else 0)
-
 
 if __name__ == '__main__':
     main()

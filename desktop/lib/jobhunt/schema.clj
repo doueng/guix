@@ -1,7 +1,4 @@
 (ns jobhunt.schema
-  "The Job Hunt HQ's five databases, their properties and their views, and
-  setup!, which creates them under the HQ page once and records their ids in
-  ~/.config/jobhunt/hq.edn."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
@@ -23,7 +20,6 @@
   {:open ["New" "To apply" "Drafted"] :active ["Applied" "Interviewing" "Offer"] :closed ["Rejected" "Not for me"]})
 
 (def databases
-  "In the order they appear on the HQ page."
   [{:key :brief :title "Daily Brief" :icon "☀️"
     :description "Written at 07:30 each morning: the top 3 roles to apply for, who to reply to and what to post."
     :properties {"Brief" {:type "title" :title {}} "Date" date}
@@ -84,9 +80,7 @@
   (let [f (hq-file)]
     (when (fs/exists? f) (edn/read-string (slurp f)))))
 
-(defn page-id
-  "The 32-hex id at the end of a Notion page link, or the id itself."
-  [s]
+(defn page-id [s]
   (let [hex (re-find #"[0-9a-f]{32}" (str/replace (str/lower-case (str s)) #"-" ""))]
     (or hex (throw (ex-info (str "Not a Notion page link or id: " s) {})))))
 
@@ -113,14 +107,11 @@
         props (:properties (n/api :get (str "v1/data_sources/" ds-id)))
         default-views (:results (n/api :get (str "v1/views?database_id=" db-id)))]
     (doseq [v views] (n/api :post "v1/views" (view-body db-id ds-id props v)))
-    ;; Notion's own table would come first on the HQ page; ours replace it.
+    ;; Delete Notion's auto-created default view after adding ours.
     (doseq [v default-views] (n/api :delete (str "v1/views/" (:id v))))
     {:database db-id :data-source ds-id :url (:url db)}))
 
-(defn setup!
-  "Create the five databases under the HQ page, unless hq.edn says they
-  exist. Returns the HQ map it saved."
-  [hq-link]
+(defn setup! [hq-link]
   (or (load-hq)
       (let [hq-page (page-id hq-link)
             dbs (into {} (for [d databases] [(:key d) (create-database! hq-page d)]))
@@ -131,7 +122,5 @@
 
 (defn ds [hq k] (or (get-in hq [:dbs k :data-source]) (throw (ex-info "Run jobhunt setup first." {}))))
 
-(defn rows
-  "Every row of database k with all its properties."
-  [hq k]
+(defn rows [hq k]
   (n/query-all (ds hq k) (keys (:properties (first (filter #(= k (:key %)) databases))))))

@@ -56,8 +56,6 @@
   (is (re-matches #"\d+(\.\d+)+" (:current (first (u/hand-items)))) "ghostty.scm as checked in"))
 
 (deftest a-file-with-several-release-downloads-is-not-bumped-blind
-  ;; T450: quint.scm pins quint, its evaluator and Apalache.  github-item bumped the
-  ;; evaluator to quint's release tag and wrote Apalache's hash over the evaluator's.
   (let [file (str (fs/create-temp-file {:suffix ".scm"}))]
     (spit file (str "(define tool-evaluator-version \"v0.8.0\")\n"
                     "(uri \"https://github.com/o/tool/releases/download/evaluator%2F\" v)\n"

@@ -1,7 +1,3 @@
-;; Play in mpv (T489): M and gm send a video to the YouTube workspace's mpv. The service
-;; worker posts it to ext-reload's hub on this machine, which lets in only this extension's
-;; origin and runs yt-play send; yt-play decides what is a video, so this side only gathers
-;; what the page shows. Pure, so the tests can read it.
 (ns vimium-cljs.video
   (:require [clojure.string :as str]))
 

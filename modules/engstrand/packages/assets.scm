@@ -18,14 +18,6 @@
 (define (owner-home)
   (passwd:dir (getpwuid (stat:uid (stat %repo-dir)))))
 
-;;; Pinned checkouts (T463)
-
-;; checkouts.lock pins each sibling repo the modules build from to a
-;; commit and the sha256 of its tree, the nar hash of `git archive COMMIT`,
-;; so a commit of this repo names every source it builds.  The tree's store
-;; path follows from its name and hash alone, as a fixed-output download's
-;; does, so once any evaluation (or a substitute) has put it in the store,
-;; evaluating needs no checkout at all.
 (define %lock-file (string-append %repo-dir "/checkouts.lock"))
 
 (define %lock-cache (make-hash-table))
@@ -50,9 +42,6 @@
 (define (checkout-store-name name) (string-append name "-checkout"))
 
 (define (git-dir name)
-  "Where the commits of checkout NAME are: CHECKOUTS_GIT, one repository that
-holds every pinned commit (guix-builder's prebuild repo), else the owner's
-~/projects/NAME."
   (or (getenv "CHECKOUTS_GIT")
       (string-append (owner-home) "/projects/" name)))
 
@@ -70,8 +59,6 @@ holds every pinned commit (guix-builder's prebuild repo), else the owner's
                        (string-append commit "^{commit}")))))
 
 (define (export-tree name commit)
-  "`git archive COMMIT` of checkout NAME, extracted into a new temporary
-directory, which is returned. Cleans up temp files on error."
   (let* ((dir (mkdtemp (string-append (or (getenv "TMPDIR") "/tmp") "/checkout-XXXXXX")))
          (tar (string-append dir ".tar"))
          (ok? #f))
@@ -93,14 +80,9 @@ directory, which is returned. Cleans up temp files on error."
   (system* (program "rm") "-rf" dir))
 
 (define (substitute! store path)
-  "Whether PATH could be fetched from a substitute server: guix-builder
-publishes every pinned tree its builds evaluated, so a machine with no
-checkouts, a fresh install, still evaluates."
   (false-if-exception (begin (ensure-path store path) #t)))
 
 (define (keep! store name path)
-  "Keep PATH from the garbage collector while it is NAME's pin, by an indirect
-root under ~/.local/state/guix-checkouts; root and HOME=/var/empty skip it."
   (unless (zero? (getuid))
     (let* ((home (getenv "HOME"))
            (state (or (getenv "XDG_STATE_HOME")
@@ -120,9 +102,8 @@ root under ~/.local/state/guix-checkouts; root and HOME=/var/empty skip it."
 (define %pinned-cache (make-hash-table))
 
 (define (pinned-checkout name commit hash)
-  "The store path of checkout NAME at COMMIT, whose tree has nar sha256 HASH
-(nix-base32): from the store, else from local git if it has COMMIT, else from
-a substitute server. Memoized per process to avoid repeated store connections."
+  "Return the store path of checkout NAME at COMMIT with nar sha256 HASH
+(nix-base32), importing from local git or a substitute if absent."
   (let ((key (list name commit hash)))
     (or (hash-ref %pinned-cache key)
         (let ((path (fixed-output-path (checkout-store-name name)
@@ -150,8 +131,7 @@ rerun desktop/bin/checkouts bump ~a" name commit added path name)))))
           path))))
 
 (define (checkout-dir var name)
-  "Checkout NAME as checkouts.lock pins it, or the live checkout VAR names
-when set: SEGEL_DIR=~/projects/segel make home builds segel's working copy."
+  "Return env VAR if set, else checkout NAME pinned in checkouts.lock."
   (or (getenv var)
       (match (assoc name (read-checkouts-lock))
         ((_ commit hash) (pinned-checkout name commit hash))

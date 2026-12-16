@@ -1,5 +1,3 @@
-;; Roles jobhunt seed puts on the Shortlist before the first scan (T313):
-;; the applications already under way in ~/projects/cv.
 [{:company "Scarlet"
   :role "Software Engineer"
   :url "https://jobs.ashbyhq.com/scarlet/e62ddb46-0fa6-4050-baa5-fa1860ef898c"

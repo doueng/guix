@@ -48,7 +48,6 @@
                 (sha256 (base32 hash)))))))
 
 (define (skip-go-test file test)
-  "A phase that skips TEST in FILE, a Go test the build sandbox can't run."
   #~(lambda _
       (substitute* #$file
         (((string-append "func " #$test "\\(t \\*testing\\.T\\) \\{") all)
@@ -69,9 +68,7 @@
                          "src/github.com/direnv/direnv/internal/cmd/self_path_test.go"
                          "TestBashHookEscapesSelfPath")))))))))))
 
-;; A pin applies only while it is newer than Guix's own package: once a pull
-;; catches up, NAME@VERSION would rewrite to itself and recurse until memory
-;; runs out (T448), and once Guix is ahead the pin would downgrade.
+;; Guard against package-input-rewriting/spec infinite recursion once Guix matches or passes the pin.
 (define %bumped
   (filter-map (match-lambda
                 (('latest name version hash _ module variable)

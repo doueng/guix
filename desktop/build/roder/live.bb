@@ -1,15 +1,4 @@
 #!/usr/bin/env snabb
-;; roder on the live system (T259), through the sudo rules in
-;; modules/engstrand/features/agent-control.scm. Each step prints what it saw and
-;; appends an EDN line to $RODER_LIVE_LOG (default /tmp/roder-live.edn).
-;;
-;;   bb live.bb status      the services, roder's state and its log's tail
-;;   bb live.bb measure     latency, idle CPU, M1 keys, synthetic keys
-;;   bb live.bb crash       roder dies mid-typing (watchdog); Shepherd brings it back, grabbed, no key held
-;;   bb live.bb escape      the escape chord frees the keyboard; roder grab takes it back
-;;   bb live.bb soak [MIN]  sample roder's state every 10 s: held keys while idle, drops, layer;
-;;                          each minute is a roder.soak span (obs trace --name roder.soak)
-;;                          with roder's own real-use latency: kernel timestamp to output write
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))) "lib")))
 (require '[obs.span :as span])
@@ -32,7 +21,6 @@
     (when (zero? exit)
       (into {} (for [[_ k v] (re-seq #"(\w+)=(\S+)" out)] [(keyword k) v])))))
 
-;; The synthetic key through the remaps came out; raw is reported but not required.
 (defn synth-ok? [s] (boolean (re-find #"synth key: \d+ out" s)))
 
 (defn running? [svc] (str/includes? (:out (herd "status" svc)) "It is running"))
@@ -64,10 +52,6 @@
     (Thread/sleep (* 1000 secs))
     (into {} (for [[k p] pids :when p] [k (double (/ (* 3600 (/ (- (cpu-ticks p) (t0 k)) 100.0)) secs))]))))
 
-;; The M1's keys past the remaps, each pressed and released: Fn (Globe), brightness
-;; up and down, keyboard backlight up and down, mute twice, volume up and down,
-;; play twice, and F-row sleep, which remap.edn makes mic mute (twice, so it ends
-;; as it began). Pairs leave the machine as it was.
 (def m1-keys {464 [464] 225 [225] 224 [224] 230 [230] 229 [229] 113 [113] 115 [115] 114 [114] 164 [164] 142 [248]})
 (def m1-order [464 225 224 230 229 113 113 115 114 164 164 142 142])
 
@@ -90,7 +74,6 @@
 
 (defn crash! []
   (let [before (pid "roder")
-        ;; 200 F23 events queue at one a millisecond; the stall lands mid-way.
         _ (kw "key" (str/join " " (repeat 100 "193:1 193:0")))
         _ (Thread/sleep 50)
         _ (future (kw "stall" "1500"))

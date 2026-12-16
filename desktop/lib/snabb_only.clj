@@ -1,15 +1,4 @@
 (ns snabb-only
-  "snabb only (T404): every script in the person's repos runs on snabb.
-  findings lists what is not: a tracked .py file, a python or bb shebang,
-  and a bb, babashka or python invocation (in shell code, a string a program
-  runs, or a command in docs). A repo's .snabb-only file allows a few, one
-  per line, each with its reason:
-
-    GLOB [RULE...]  # why
-
-  GLOB matches repo-relative paths (babashka.fs glob syntax); with no RULE
-  it allows every rule there. An entry that allows nothing is a finding too,
-  so the file stays short."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]))
@@ -25,43 +14,27 @@
    :unused-allow "an .snabb-only entry that allows nothing"
    :bad-allow "an .snabb-only entry without a reason or with an unknown rule"})
 
-;; Files
-
-(defn tracked
-  "DIR's tracked files, repo-relative: jj's, else git's."
-  [dir]
+(defn tracked [dir]
   (let [r (p/sh {:dir (str dir) :continue true} "jj" "--no-pager" "file" "list")
         r (if (zero? (:exit r)) r (p/sh {:dir (str dir) :continue true} "git" "ls-files"))]
     (when-not (zero? (:exit r)) (throw (ex-info (str "not a jj or git repo: " dir) {:dir dir})))
     (vec (remove str/blank? (str/split-lines (:out r))))))
 
-(defn- text
-  "The file's text, or nil when it is large or binary."
-  [path]
+(defn- text [path]
   (when (and (fs/regular-file? path) (< (fs/size path) 2000000))
     (let [s (slurp (str path))]
       (when-not (str/includes? s "\u0000") s))))
 
-;; Rules
-
 (def ^:private bb-word "(?:bb|babashka)")
 (def ^:private py-word "python[23]?(?:\\.\\d+)?")
 (def ^:private word (str "(?:/[\\w./-]*/)?(" bb-word "|" py-word ")"))
-;; Ends the program's name: not .edn, not babashka.fs, not bb-foo.
 (def ^:private end "(?=$|[\\s'\")`;|&])")
 
 (def ^:private shell-cmd
-  ;; In command position: the line's start, after a separator or $( or a
-  ;; backquote, or after a word that runs the next (exec, env, then, ...),
-  ;; and after VAR=value assignments.
   (re-pattern (str "(?:^|[;|&(`{]|\\$\\(|\\b(?:exec|if|while|until|then|do|else|time|env|xargs|nice|command|sudo|nohup|timeout\\s+\\S+|-a\\s+\\S+|--)|!)\\s*+(?:\\w+=\\S*+\\s++)*+"
                    word end)))
 
 (def ^:private string-cmd
-  ;; A string a program runs: a command line (\"bb -cp src ...\"), the
-  ;; program of an argv (\"python3\" \"-I\" ..., \"bb\" \"x.clj\"), a path to one
-  ;; (\"/bin/bb\", as Scheme's (file-append babashka \"/bin/bb\")), or one looked
-  ;; up (fs/which \"bb\"). Data such as [\"aa\" \"bb\"] is none of these.
   (let [w (str "(" bb-word "|" py-word ")")]
     (re-pattern (str "[\"'](?:\\S*/)?" w "\\s+-?[\\w./$-][^\"']*[\"']"
                      "|(?:[\\[(]|\\}\\s|\\b(?:sh|shell|process|exec|execl|invoke|step!)\\s+)[\"'](?:\\S*/)?" w "[\"']\\s+[\"'(]"
@@ -69,15 +42,9 @@
                      "|which\\s+[\"']" w "[\"']"))))
 
 (def ^:private code-shell
-  ;; A shell command inside a string of code: at the string's start after VAR=val
-  ;; assignments, or after &&, ||, a pipe, $(, a backquote, or a word that runs the
-  ;; next ("cd x && bb test", "test-display -- bb e2e.bb", "X=$(foo) bb y").
   (re-pattern (str "(?:(?:^|(?<=\"))(?:\\w+=(?:\\$\\([^)]*\\)|\\S)*+\\s++)++|(?:&&|\\|\\||[|`]|\\$\\(|\\b(?:exec|env|xargs|then|do|nohup|(?i:usage|with|run|try):)\\s|\\s--\\s)\\s*+(?:\\w+=(?:\\$\\([^)]*\\)|\\S)*+\\s++)*+)" word "(?=\\s++[^|\\s]|\"|$)")))
 
-(defn- string-spans
-  "The [start end) spans of LINE inside double-quoted strings (a string
-  open at the line's end runs to it)."
-  [line]
+(defn- string-spans [line]
   (loop [i 0 open nil out []]
     (if (>= i (count line))
       (if open (conj out [open i]) out)
@@ -86,11 +53,7 @@
               (= c \") (if open (recur (inc i) nil (conj out [open i])) (recur (inc i) (inc i) out))
               :else (recur (inc i) open out))))))
 
-(defn- in-string-find
-  "The first match of RX in LINE that starts inside a string, as re-find
-  gives it."
-  [rx line]
-  ;; A line this long is generated or minified, not a command.
+(defn- in-string-find [rx line]
   (when (< (count line) 2000)
     (let [spans (string-spans line) m (re-matcher rx line)]
      (loop []
@@ -101,15 +64,9 @@
 
 (def ^:private doc-exts #{"md" "markdown" "html" "htm" "txt" "org" "rst" "adoc"})
 
-(def ^:private lisp-exts
-  "Where # starts a form (#(...), #{...}, #_), not a comment."
-  #{"clj" "cljs" "cljc" "bb" "edn" "scm"})
+(def ^:private lisp-exts #{"clj" "cljs" "cljc" "bb" "edn" "scm"})
 
-(defn kind
-  "What PATH holds, :doc, :shell, :lisp or :code (S is its text). A
-  shebang names the interpreter that runs it, so it decides over the
-  extension; without one the name does."
-  [path s]
+(defn kind [path s]
   (let [n (str (fs/file-name path)) ext (fs/extension path)
         shebang (re-find #"^#!.*" (or s ""))]
     (cond (and shebang (re-find #"^#!\S*(?:/|\s)(?:ba|da|z)?sh\b" shebang)) :shell
@@ -128,10 +85,7 @@
       :code (or (str/starts-with? t ";") (str/starts-with? t "//") (str/starts-with? t "*") (str/starts-with? t "#"))
       false)))
 
-(defn- fix-line
-  "LINE with each bb or babashka it runs named snabb instead, only
-  within strings in code; python is left for a person to port."
-  [k line rule]
+(defn- fix-line [k line rule]
   (case rule
     :bb-shebang (str/replace line (re-pattern (str "(?<=[\\s/])" bb-word end)) "snabb")
     :bb-call (let [rx (re-pattern (str "(?<=^|[\\s;|&(`{\"'/=>]|\\$\\()" bb-word end))]
@@ -144,10 +98,7 @@
 
 (defn- call-rule [w] (if (str/starts-with? w "python") :python-call :bb-call))
 
-(defn file-findings
-  "The findings in one file: [{:path :line :rule :text}]. A doc has none:
-  it may show a .py file's name or a bb command, but it runs neither."
-  [path s]
+(defn file-findings [path s]
   (let [lines (str/split-lines s)
         k (kind path s)
         first-line (first lines)
@@ -167,11 +118,7 @@
            :when m]
        (hit (inc i) (call-rule (some identity (rest m))) line)))))
 
-;; Allowlist
-
-(defn allowlist
-  "DIR's .snabb-only as [{:line :glob :rules :why}]."
-  [dir]
+(defn allowlist [dir]
   (let [f (fs/path dir allow-file)]
     (when (fs/exists? f)
       (vec (for [[i l] (map-indexed vector (str/split-lines (slurp (str f))))
@@ -186,9 +133,7 @@
            (.matches (.getPathMatcher (java.nio.file.FileSystems/getDefault) (str "glob:" glob))
                      (fs/path path)))))
 
-(defn findings
-  "DIR's findings, the allowed ones dropped, with the allowlist's own."
-  [dir]
+(defn findings [dir]
   (let [files (tracked dir)
         all (vec (mapcat (fn [f] (if-let [s (text (fs/path dir f))]
                                    (file-findings f s)
@@ -204,10 +149,7 @@
                 :when (not-any? #(allows? a %) all)]
             {:path allow-file :line line :rule :unused-allow :text glob})))))
 
-(defn fix!
-  "Rewrites DIR's bb shebangs and invocations to snabb, in the lines the
-  findings name; returns the findings it fixed."
-  [dir findings]
+(defn fix! [dir findings]
   (let [fixable (filter #(#{:bb-shebang :bb-call} (:rule %)) findings)]
     (doseq [[path fs] (group-by :path fixable)
             :let [f (str (fs/path dir path))

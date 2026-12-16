@@ -1,14 +1,4 @@
 #!/usr/bin/env snabb
-;; resolve.bb [FILE...]: analyse every snabb script without running it, so a
-;; symbol nothing defines fails make lint (lint.bb step resolve). T404's bb ->
-;; snabb rewrite renamed (def bb ...) to (def snabb ...) but left the uses, and
-;; make switch died with Unable to resolve symbol: bb (T413).
-;;
-;; Each script is checked in its own snabb process: forms that set up names
-;; (ns, require, defmacro, defrecord, ...) and defs of paths built from *file*
-;; are evaluated, as are add-classpath calls with such paths; every other top-level form is analysed as the body of a fn
-;; that never runs, which resolves its symbols. A script's classpath is the
-;; :paths of the nearest bb.edn, else desktop/lib, plus what the script adds.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn]
          '[clojure.java.io :as io] '[clojure.string :as str] '[clojure.walk :as walk])
 
@@ -19,7 +9,6 @@
      definterface extend-protocol extend-type extend defmulti defmethod declare comment})
 
 (def pure
-  "Symbols a def may use and still be evaluated: path arithmetic over *file*."
   '#{str fs/path fs/parent fs/real-path fs/normalize fs/absolutize fs/file fs/canonicalize fs/home
      io/file *file* System/getProperty System/getenv or some-> -> ->> babashka.fs/parent babashka.fs/path})
 
@@ -56,9 +45,7 @@
 (defn tracked []
   (str/split-lines (:out (p/sh {:dir root} "jj" "file" "list"))))
 
-(defn allowed-elsewhere
-  "Globs .snabb-only keeps on other runtimes (a line with no RULE)."
-  []
+(defn allowed-elsewhere []
   (for [l (str/split-lines (slurp (str root "/.snabb-only")))
         :let [[glob & rules] (str/split (str/trim (first (str/split l #"#" 2))) #"\s+")]
         :when (and (seq glob) (empty? rules))]

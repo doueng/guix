@@ -1,7 +1,3 @@
-// Incognito: the manifest's split mode runs a second worker for incognito windows, which turns Chrome's own
-// incognito new tab page (no extension may override it) into ours, and the content script runs on pages there.
-// Chrome must allow the extension in incognito; Extensions.loadUnpacked's enableInIncognito does what the
-// Allow in Incognito toggle does.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, available, sleep, evaluate } from '../lib/chrome.mjs';
@@ -38,7 +34,6 @@ async function press(s, seq) {
   }
 }
 
-// The worker for normal windows, which starts first; the incognito one has the same URL in another context.
 const normalWorker = () => until(async () => {
   const sw = (await targets()).find((t) => t.type === 'service_worker' && t.url.includes(b.extensionId));
   const s = sw && await attach(sw);

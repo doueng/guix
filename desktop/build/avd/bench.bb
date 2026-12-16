@@ -1,17 +1,3 @@
-;; AVD decode bench (T478): reproducible streams, decoded through VA-API on the
-;; M1's Apple Video Decoder, checked bit-exact against software decoding, with
-;; CPU, system power and kernel errors per stream.  Run it before and after a
-;; driver change (stock apple_avd, then the patched one) and compare.
-;;
-;;   snabb desktop/build/avd/bench.bb streams            make the streams (once, cached)
-;;   snabb desktop/build/avd/bench.bb run LABEL [NAME..]  decode them (a NAME twice runs it twice), write results-LABEL.edn
-;;   snabb desktop/build/avd/bench.bb stress ROUNDS NAME..  decode NAME.. at once on the AVD, ROUNDS times
-;;   snabb desktop/build/avd/bench.bb compare A B         print two runs side by side
-;;   snabb desktop/build/avd/bench.bb --unit              the parsing and verdict logic only
-;;
-;; Streams and results live in ~/.cache/avd-bench.  ffmpeg comes from
-;; `guix shell ffmpeg`; VA-API uses the Home profile's driver (LIBVA_DRIVERS_PATH),
-;; or another one when LIBVA_DRIVERS_PATH says so.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -20,10 +6,6 @@
 
 (def dir (str (fs/home) "/.cache/avd-bench"))
 
-;; Each stream: what it exercises, and the ffmpeg arguments that make it from
-;; testsrc2 (deterministic).  Parts are encoded alone and joined without
-;; re-encoding, so the resolution changes at a keyframe mid-stream, as when a
-;; player switches bitrate.
 (def streams
   [{:name "h264-1080p" :why "H.264 High 1080p30, the common case"
     :make [["-f" "lavfi" "-i" "testsrc2=size=1920x1080:rate=30:duration=20" "-c:v" "libx264" "-profile:v" "high" "-preset" "fast" "-b:v" "6M" "-pix_fmt" "yuv420p"]] :ext "mp4"}
@@ -69,8 +51,6 @@
           (fs/delete lst)))
       (println "made" (path s)))))
 
-;; --- measurement ---------------------------------------------------------
-
 (def power-file
   (delay (some (fn [h] (let [l (str h "/power1_label")]
                          (when (and (fs/exists? l) (= "Total System Power" (str/trim (slurp l))))
@@ -79,9 +59,7 @@
 
 (defn watts [] (when-let [f @power-file] (/ (parse-long (str/trim (slurp f))) 1e6)))
 
-(defn sample-power
-  "Start sampling system power every 250 ms; returns a fn that stops and gives the mean."
-  []
+(defn sample-power []
   (let [acc (atom []) run (atom true)
         t (future (while @run (when-let [w (watts)] (swap! acc conj w)) (Thread/sleep 250)))]
     (fn [] (reset! run false) @t (let [xs @acc] (when (seq xs) (/ (reduce + xs) (count xs)))))))
@@ -90,21 +68,14 @@
 
 (defn dmesg-lines [] (str/split-lines (:out (p/sh "dmesg"))))
 
-(defn new-kernel-lines
-  "Kernel lines after the first BEFORE lines that look like decoder trouble."
-  [before after]
+(defn new-kernel-lines [before after]
   (->> (drop (count before) after) (filter #(re-find kernel-bad %)) vec))
 
-(defn child-cpu-seconds
-  "cutime + cstime of /proc/PID/stat text, in seconds (fields 16 and 17, after the comm)."
-  [stat hz]
+(defn child-cpu-seconds [stat hz]
   (let [fields (str/split (str/trim (subs stat (inc (str/last-index-of stat ")")))) #" ")]
     (/ (+ (parse-long (nth fields 13)) (parse-long (nth fields 14))) (double hz))))
 
-(defn timed
-  "Run ffmpeg ARGS under a shell that prints its own stat after waiting, so the
-  children's CPU time is exact.  Returns {:exit :err :cpu-s :wall-s}."
-  [args]
+(defn timed [args]
   (let [t0 (System/nanoTime)
         r (apply p/sh "sh" "-c" "\"$@\" 2>/tmp/avd-bench-err.$$; s=$?; cat /proc/$$/stat; cat /tmp/avd-bench-err.$$ >&2; rm -f /tmp/avd-bench-err.$$; exit $s"
                  "sh" @ffmpeg-bin "-hide_banner" "-nostdin" args)
@@ -123,9 +94,7 @@
         r (apply ffmpeg (concat (when hw? hw-in) ["-i" file] (if hw? hw-vf sw-vf) ["-an" "-f" "framemd5" out]))]
     {:exit (:exit r) :err (:err r) :md5 (when (fs/exists? out) (md5s (slurp out)))}))
 
-(defn verdict
-  "Compare hardware frame hashes with software ones."
-  [sw hw]
+(defn verdict [sw hw]
   (let [n (count sw) m (count hw)
         bad (count (filter false? (map = sw hw)))]
     {:frames n :hw-frames m :mismatched bad :missing (max 0 (- n m))
@@ -140,7 +109,6 @@
         idle (do (Thread/sleep 2000) (let [stop (sample-power)] (Thread/sleep 6000) (stop)))
         play (fn [hw?]
                (let [stop (sample-power)
-                     ;; Frames stay in VA surfaces, as in Chrome's zero-copy path: no readback.
                      r (timed (concat (when hw? hw-in) ["-re" "-i" file "-an" "-f" "null" "-"]))
                      w (stop)]
                  (merge (select-keys r [:exit :cpu-s :wall-s])
@@ -157,11 +125,7 @@
     (pprint (dissoc result :why))
     result))
 
-(defn stress
-  "Decode every stream in NAMES at the same time on the AVD, ROUNDS times, each
-  checked bit-exact against software.  Concurrent contexts are what the
-  job-state race and allocation failures need."
-  [rounds names by-name]
+(defn stress [rounds names by-name]
   (let [sw (into {} (for [n (distinct names)] [n (:md5 (frame-md5 false (path (by-name n))))]))
         before (dmesg-lines)
         runs (doall

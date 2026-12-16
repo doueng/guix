@@ -1,10 +1,4 @@
 (ns repos
-  "The repos picker (T365): the guix checkout and the Zig projects and varv beside it,
-  each with how clean its trunk is, and jjui in a Rex tab named after the
-  repo. A status row is {:name :dir :off :conflicts :added :removed
-  :workspaces :unpushed :clean}: changes off trunk (local main or master, else trunk(); empty, undescribed working
-  copies aside), conflicted ones, @'s diff in lines, workspaces beyond
-  default, and trunk changes origin lacks (nil without an origin remote)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -12,19 +6,11 @@
             [clojure.string :as str]
             [rexctl]))
 
-;; Repos
-
 (defn repo [dir] {:name (str (fs/file-name dir)) :dir (str dir)})
 
-(def named
-  "Projects shown though they have no build.zig: varv, the agent harness
-  (T380)."
-  #{"varv"})
+(def named #{"varv"})
 
 (defn discover
-  "GUIX and every jj repo under PROJECTS with a build.zig or in named, by
-  name; by default ~/guix and ~/projects, from HOME so a test's HOME keeps
-  it off the person's repos."
   ([] (let [home (or (not-empty (System/getenv "HOME")) (str (fs/home)))]
         (discover (str home "/guix") (str home "/projects"))))
   ([guix projects]
@@ -36,7 +22,6 @@
               (sort-by :name)))))
 
 (defn discover-jj
-  "GUIX and every jj repo under PROJECTS, Zig or not (jj-tidy, T387)."
   ([] (let [home (or (not-empty (System/getenv "HOME")) (str (fs/home)))]
         (discover-jj (str home "/guix") (str home "/projects"))))
   ([guix projects]
@@ -46,25 +31,17 @@
               (map repo)
               (sort-by :name)))))
 
-(defn origin?
-  "Whether DIR's git store has a remote named origin, read from its git
-  config rather than through jj, to save a process."
-  [dir]
+(defn origin? [dir]
   (let [store (fs/path dir ".jj" "repo" "store")
         target (fs/path store "git_target")
         git (when (fs/exists? target) (fs/path store (str/trim (slurp (str target)))))
         config (some-> git (fs/path "config") str)]
     (boolean (and config (fs/exists? config) (str/includes? (slurp config) "[remote \"origin\"]")))))
 
-;; Status
-
 (def trunks "trunk() | bookmarks(exact:\"main\") | bookmarks(exact:\"master\")")
 (def unpushed-revset (str "(::(" trunks ") ~ ::remote_bookmarks(remote=exact:\"origin\"))"))
 
-(defn log-args
-  "jj log printing one line of flags per change: wc:ADDED:REMOVED for @,
-  off, conflict and, with ORIGIN, unpushed."
-  [origin]
+(defn log-args [origin]
   ["log" "--no-graph" "--color=never"
    "-r" (str "(mutable() ~ ::(" trunks ")) | @" (when origin (str " | " unpushed-revset)))
    "-T" (str "separate(\" \","
@@ -74,11 +51,7 @@
              (when origin (str ", if(self.contained_in(" (pr-str unpushed-revset) "), \"unpushed\")"))
              ") ++ \"\\n\"")])
 
-(defn row
-  "The status row of REPO from FLAGS, jj log's output for log-args, and
-  WORKSPACES, the names jj workspace list prints; ORIGIN says whether
-  unpushed counts."
-  [repo flags workspaces origin]
+(defn row [repo flags workspaces origin]
   (let [lines (map #(str/split % #" ") (remove str/blank? (str/split-lines flags)))
         has (fn [flag] (count (filter #(some #{flag} %) lines)))
         [_ a r] (some #(some (fn [w] (when (str/starts-with? w "wc:") (str/split w #":"))) %) lines)
@@ -93,10 +66,7 @@
   (let [{:keys [exit out err]} (apply p/sh {:dir dir :continue true} "jj" args)]
     (if (zero? exit) out (throw (ex-info (str/trim err) {:dir dir})))))
 
-(defn status
-  "REPO's status row; {:error msg} in it when jj fails. jj log snapshots,
-  so the working copy is current; the workspace list need not."
-  [{:keys [dir] :as repo}]
+(defn status [{:keys [dir] :as repo}]
   (try
     (let [origin (origin? dir)
           flags (future (apply jj dir (log-args origin)))
@@ -111,10 +81,7 @@
 (defn cache-file []
   (str (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir")) "/repos-status.edn"))
 
-(defn cached-statuses
-  "statuses of REPOS, reused from the cache file when under TTL-MS old and
-  for the same repos."
-  [repos]
+(defn cached-statuses [repos]
   (let [f (cache-file)
         c (try (edn/read-string (slurp f)) (catch Exception _ nil))
         now (System/currentTimeMillis)]
@@ -124,9 +91,7 @@
         (spit f (pr-str {:at now :rows rows}))
         rows))))
 
-(defn summary
-  "One line for row S: clean, or what is dirty."
-  [{:keys [error off conflicts added removed workspaces unpushed clean]}]
+(defn summary [{:keys [error off conflicts added removed workspaces unpushed clean]}]
   (cond
     error (str "error: " (first (str/split-lines error)))
     clean "clean"
@@ -139,9 +104,6 @@
 (defn line [s] (str (if (:clean s) "✓ " "● ") (:name s) "  " (summary s)))
 
 (def ^:private columns
-  "The count columns of a table, in order: header and cell of a row, the cell
-  empty when there is nothing to count. :always columns stay when every row
-  is empty there; the others show only when some row needs them."
   [{:head "off-trunk" :cell #(when (pos? (:off % 0)) (str (:off %))) :always true}
    {:head "conflicted" :cell #(when (pos? (:conflicts % 0)) (str (:conflicts %)))}
    {:head "@" :cell #(when (pos? (+ (:added % 0) (:removed % 0))) (str "+" (:added %) " -" (:removed %)))}
@@ -151,13 +113,7 @@
 (defn- pad-left [s w] (str (apply str (repeat (- w (count s)) \space)) s))
 (defn- pad-right [s w] (str s (apply str (repeat (- w (count s)) \space))))
 
-(defn table
-  "ROWS as aligned lines: {:header line :lines [line ...]}, a line per row in
-  order. Each line holds the mark (✓ clean, ● dirty, ! unreadable), the name
-  padded to the longest, a right-aligned cell per count column (blank when
-  zero), and clean or the error last. The header names the columns over the
-  same widths. Widths come from the content, and no line ends in spaces."
-  [rows]
+(defn table [rows]
   (let [cols (filter #(or (:always %) (some (:cell %) rows)) columns)
         name-w (apply max 4 (map (comp count :name) rows))
         widths (for [c cols] (apply max (count (:head c)) (map (comp count str (:cell c)) rows)))
@@ -174,12 +130,7 @@
                                  (:clean r) "clean"
                                  :else ""))))}))
 
-;; Rex
-
-(defn viewed-session
-  "The caller's session inside Rex, else the session a Rex app (brygga) shows, else
-  the first session."
-  []
+(defn viewed-session []
   (or (rexctl/self-session)
       (let [ids (map :session_id (rexctl/sessions))]
         (or (some (fn [id]
@@ -193,37 +144,24 @@
 (defn- api [session method params]
   (rexctl/rexj "api" "call" "-s" session method (json/generate-string params)))
 
-(defn step
-  "The dir after CURRENT among REPOS, DELTA places on and round the end; from a
-  dir not among them, the first (forward) or the last."
-  [repos current delta]
+(defn step [repos current delta]
   (let [dirs (mapv :dir repos)
         i (.indexOf dirs current)]
     (when (seq dirs)
       (nth dirs (mod (if (neg? i) (if (pos? delta) 0 -1) (+ i delta)) (count dirs))))))
 
-(defn jj-tab?
-  "Whether a Rex window is the jj tab: labelled jjui, or jj with a repo after
-  it as tabs were titled before T439."
-  [window]
+(defn jj-tab? [window]
   (boolean (re-find #"^jj(ui)?( |$)" (str (:label window)))))
 
-(def title
-  "The jj tab's title: just the program (T439), as jjui names the repo it
-  shows and the picker how clean each is."
-  "jjui")
+(def title "jjui")
 
 (defn- block-ids [window] (for [l (:layers window) b (:blocks l)] (:block_id b)))
 
-(defn jj-tab
-  "SESSION's jj tab, as session inspect gives a window, and its position from 1."
-  [session]
+(defn jj-tab [session]
   (first (keep-indexed (fn [i w] (when (jj-tab? w) (assoc w :position (inc i))))
                        (:windows (rexctl/inspect-session session)))))
 
-(defn new-tab!
-  "A jj tab in SESSION running jjui in DIR, made active."
-  [session dir]
+(defn new-tab! [session dir]
   (api session "session.new_window"
        {:session_id session :window_label title
         :layout {:block {:flavor "com.superlogical.terminal.shell" :label "jjui"
@@ -236,10 +174,7 @@
 (defn close-tab! [session window]
   (api session "session.close_window" {:session_id session :window_id (:window_id window)}))
 
-(defn set-title!
-  "Label WINDOW of SESSION jjui, as a tab titled before T439 may still read
-  jj guix ●."
-  [session window]
+(defn set-title! [session window]
   (when (not= title (:label window))
     (api session "session.set_window_label" {:session_id session :window_id (:window_id window) :label title})))
 

@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; rex-sandbox end to end (T356): run starts a throwaway Rex server, the command
-;; drives its pane with rexctl, and the server and its directory are gone after;
-;; stop refuses anything it did not start, such as the person's socket.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[cheshire.core :as json] '[clojure.string :as str])
 (def bin (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." "bin"))))
 (def sandbox (str bin "/rex-sandbox"))

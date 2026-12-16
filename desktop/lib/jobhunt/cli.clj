@@ -1,5 +1,4 @@
 (ns jobhunt.cli
-  "jobhunt: the Job Hunt HQ in Notion (T313). See docs/jobhunt.html."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
@@ -32,8 +31,6 @@
 
 (defn hq [] (or (schema/load-hq) (throw (ex-info "No HQ yet: run jobhunt setup HQ-PAGE-LINK first." {}))))
 
-;; Dedupe: a role is known by its link and by company and title.
-
 (defn norm-url [u]
   (when-not (str/blank? u)
     (-> (str/lower-case (str/trim u))
@@ -60,11 +57,7 @@
 (defn shortlist-keys [rows]
   (into #{} (mapcat #(role-keys {:company (get % "Company") :role (get % "Role") :url (get % "Link")})) rows))
 
-(defn pick-new
-  "From scanned roles: the ones worth showing (an engineering title, a place
-  the person can work, at least min-fit) that are not known yet, best first,
-  at most max-new, two per company, one per company and title."
-  [cv roles known {:keys [min-fit max-new]}]
+(defn pick-new [cv roles known {:keys [min-fit max-new]}]
   (->> roles
        (filter #(fit/title-ok? (:role %)))
        (filter fit/location-ok?)
@@ -170,9 +163,7 @@
           (n/create-row! ds {"Day" [:title (day-title d)] "Date" [:date d] "Entry" [:text line]}))
         (println "Saved to the Diary.")))))
 
-(defn desktop-env
-  "The person's Wayland session, for a timer that runs without it."
-  []
+(defn desktop-env []
   (if (System/getenv "WAYLAND_DISPLAY")
     {}
     (or (session/wayland-env) {})))

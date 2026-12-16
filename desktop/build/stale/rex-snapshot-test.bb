@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; desktop/lib/rex_snapshot.clj against a throwaway Rex server (its own HOME,
-;; state and runtime dir, never yours): a pane saved with the shell
-;; .../bin/cljsh, a path that no longer exists, comes back after the migration
-;; running .../bin/skal in its own folder, where without it Rex restores the
-;; pane with default options; a snapshot a live process holds is left alone.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (classpath/add-classpath (str root "/desktop/lib"))
@@ -16,7 +11,6 @@
 (def pane-dir (str tmp "/work"))
 (doseq [d ["/run" "/config/rex" "/bin" "/work"]] (fs/create-dirs (str tmp d)))
 (spit (str tmp "/config/rex/init.lua") "")
-;; skal's stand-in; bin/cljsh, its old name, is gone, as after the switch.
 (fs/create-sym-link (str tmp "/bin/skal") (str (fs/which "bash")))
 (def state (str tmp "/state/rex"))
 (def old-shell (str tmp "/bin/cljsh"))
@@ -33,7 +27,6 @@
 (defn saved-shells [db]
   (re-seq #"\"shell\":\"[^\"]*\"" (str (sqlite db "select layout from sessions") (sqlite db "select cast(options as text) from blocks"))))
 (defn shell-children
-  "The argv0 of each process the server PID started."
   [pid]
   (for [d (fs/list-dir "/proc") :let [c (parse-long (str (fs/file-name d)))] :when c
         :let [st (try (slurp (str d "/status")) (catch Exception _ ""))]
@@ -49,7 +42,6 @@
     (stop)
     (let [db (first (dbs))
           lock (str (fs/path (fs/parent (fs/parent db)) "snapshot.lock"))
-          ;; A pane brygga opened before the rename: its block names cljsh.
           _ (sqlite db (str "update sessions set layout = replace(layout, '\"options\":{', '\"options\":{\"shell\":\"" old-shell "\",');"
                             "update blocks set options = cast(replace(cast(options as text), '{\"cwd', '{\"shell\":\"" old-shell "\",\"cwd') as blob);"))
           before (saved-shells db)

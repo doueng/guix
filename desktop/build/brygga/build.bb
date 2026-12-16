@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; make build NAME=brygga: compile brygga-panes and vpointer into target/
-;; against the repo's libghostty-vt package, for working on the C half. The
-;; installed client uses the brygga-panes Guix package instead
-;; (modules/engstrand/packages/ghostty.scm).
 (require '[babashka.fs :as fs] '[babashka.process :as p])
 (let [here (str (fs/parent (fs/absolutize *file*)))
       repo (str (fs/canonicalize (fs/path here ".." ".." "..")))
@@ -10,8 +6,6 @@
       shell ["guix" "shell" "-L" "modules" "gcc-toolchain" "pkg-config" "wayland" "wayland-protocols"
              "libxkbcommon" "freetype" "fontconfig" "libpng" "wlr-protocols"
              "-e" "(@ (engstrand packages ghostty) libghostty-vt)" "--"]
-      ;; brygga-panes speaks xdg-shell, fractional-scale, viewporter, activation, toplevel-tag and linux-dmabuf;
-      ;; their C glue comes from wayland-scanner and the protocols' XML.
       protocols ["stable/xdg-shell/xdg-shell.xml" "staging/fractional-scale/fractional-scale-v1.xml"
                  "stable/viewporter/viewporter.xml" "staging/xdg-activation/xdg-activation-v1.xml"
                  "staging/xdg-toplevel-tag/xdg-toplevel-tag-v1.xml"
@@ -20,7 +14,6 @@
                   (apply str (for [x protocols :let [n (fs/strip-ext (fs/file-name x))]]
                                (str "wayland-scanner client-header $d/" x " " n "-client-protocol.h; "
                                     "wayland-scanner private-code $d/" x " " n "-protocol.c; ")))
-                  ;; vpointer, a virtual mouse for the live tests (test/brygga/vpointer.c).
                   "w=$(pkg-config --variable=pkgdatadir wlr-protocols)/unstable/wlr-virtual-pointer-unstable-v1.xml; "
                   "wayland-scanner client-header $w wlr-virtual-pointer-unstable-v1-client-protocol.h; "
                   "wayland-scanner private-code $w wlr-virtual-pointer-unstable-v1-protocol.c; "

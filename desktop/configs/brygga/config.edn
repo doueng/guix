@@ -1,33 +1,11 @@
-;; The brygga Rex client (desktop/build/brygga). make refresh links
-;; this file to ~/.config/brygga/config.edn; the client reads it at start,
-;; its command engine again on M-x Help: reload.
-{;; Rex servers, the first shown at start. A nil address is the local server,
- ;; which the client starts when it is not running.
- :servers [{:label "local" :address nil}]
- ;; Serve the local server on the tailnet for the Rex phone app, at
- ;; https://rex.tailbf68ad.ts.net: the client runs rex server tailscale on at
- ;; each connect, since that lasts only until the server restarts (T282).
+{:servers [{:label "local" :address nil}]
  :tailscale true
- ;; leader.edn's :rex and :nav actions run the matching command under Alt+Space, the local prefix (T208), which
- ;; segel passes to this window; Alt+Space Space opens M-x.
  :leader-file "~/.config/keybindings/leader.edn"
  :leader-prefix ["alt+space"]
- ;; Bare Ctrl+h/j/k/l through keyleader term-nav, through Vim and pi.
  :term-nav true
- ;; The shell every block this client makes runs: skal (T274). BRYGGA_SHELL=bash
- ;; brygga, or "bash" here, falls back to bash. Without one Rex starts the
- ;; login shell, bash, whatever $SHELL says; a tab of the phone app, rex new or
- ;; rex api gets skal from desktop/build/home/rex-skal.bash_profile (T328).
  :shell "skal"
- ;; The session shown, made when the server lacks it. Super+Return and E
- ;; pick its tabs 1 and 2 (mux-tab N); Super+G its jjui tab, which repos
- ;; (T365) takes over as the jj tab.
  :startup {:label "main"
            :cwd "~/guix"
            :windows [{:label "shell"}
-                     ;; After a restart Rex runs again what each program last
-                     ;; reported (OSC 7577, ~/.config/rex/init.lua): Tern on
-                     ;; the Inbox reports varv inbox, jjui itself. A tab left a
-                     ;; bare shell gets its :command again.
                      {:label "varv" :command ["varv" "inbox"]}
                      {:label "jjui" :command ["jjui"]}]}}

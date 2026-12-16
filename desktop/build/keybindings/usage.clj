@@ -11,9 +11,7 @@
 (def k-seconds 0.28)
 (def m-seconds 1.35)
 
-(defn presses
-  "Physical key presses in KEYS, such as 3 for \"Alt+Space w\"."
-  [keys]
+(defn presses [keys]
   (reduce + 0 (for [step (str/split (str/trim keys) #" +") :when (seq step)]
                 (count (str/split step #"\+")))))
 
@@ -21,13 +19,9 @@
 
 (def leaders [["Cmd+Space" (constantly :desktop)]
               ["Alt+Space" (constantly :desktop)]
-              ;; Doom and Neovim, which older usage rows record.
               ["Space" {"emacs" :doom "neovim" :nvim}]])
 
-(defn leader-binding
-  "[context keys] when ROW ran a leader binding by its keys, such as
-  [:doom [\"w\" \"h\"]] for Emacs's Space w h."
-  [row]
+(defn leader-binding [row]
   (some (fn [[prefix context-of]]
           (when (str/starts-with? (:keys row) (str prefix " "))
             (let [ks (mapv #(get {"Space" "SPC"} % %) (str/split (subs (:keys row) (inc (count prefix))) #" "))
@@ -35,11 +29,7 @@
               (when (and context (not= ["SPC"] ks)) [context ks]))))
         leaders))
 
-(defn read-rows
-  "The current keylog rows in PATH (keylog/read-log) from SINCE until UNTIL,
-  dates as YYYY-MM-DD, with the counts of older rows skipped and of
-  unreadable lines."
-  [path since until]
+(defn read-rows [path since until]
   (let [{:keys [rows old unreadable]} (keylog/read-log path)
         in? #(and (or (nil? since) (>= (compare (:time %) since) 0))
                   (or (nil? until) (neg? (compare (subs (:time %) 0 10) until))))]
@@ -51,14 +41,10 @@
   (let [ps (map (comp presses :keys) actions)]
     {:actions (count actions) :presses-per-action (mean ps) :klm-seconds (some-> (mean ps) klm-seconds)}))
 
-(defn binding-uses
-  "How often each leader.edn binding ran, by keys, per context."
-  [rows]
+(defn binding-uses [rows]
   (frequencies (keep #(when (= "action" (:kind %)) (leader-binding %)) rows)))
 
-(defn report
-  "The usage report for ROWS against GRAMMAR, as data. TOP limits lists."
-  [rows grammar {:keys [top] :or {top 15}}]
+(defn report [rows grammar {:keys [top] :or {top 15}}]
   (let [actions (filter #(= "action" (:kind %)) rows)
         uses (binding-uses rows)
         bindings (:bindings grammar)

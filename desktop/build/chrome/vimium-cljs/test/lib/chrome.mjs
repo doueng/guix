@@ -9,7 +9,6 @@ const flatpak = spawnSync('flatpak', ['info', 'com.google.Chrome'], { stdio: 'ig
 const chromeBin = process.env.CHROME || (flatpak ? null : ['chromium', 'chromium-browser'].find((c) => spawnSync('which', [c]).status === 0));
 export const available = !!(flatpak || chromeBin);
 
-// headed: a real window, only inside desktop/bin/test-display so it never reaches the user's screen.
 export async function launch({ port, width = 1024, height = 768, ext = join(ROOT, 'ext'), headed = false, gpu = false, flags: extra = [] } = {}) {
   if (headed && !process.env.TEST_DISPLAY) throw new Error('headed Chrome runs only inside a test display: test-display -- node ...');
   const profile = mkdtempSync(join(tmpdir(), 'vimium-cljs-e2e-'));

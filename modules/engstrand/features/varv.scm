@@ -7,8 +7,6 @@
   #:use-module (guix gexp)
   #:export (feature-familiar-varv))
 
-;; varv's super-agent: the controller, and the host of its Router and Worker
-;; sessions (T258). Tern's varv module shows them (features/editor.scm).
 (define (feature-familiar-varv)
   (feature-package-set
    'familiar-varv
@@ -18,9 +16,6 @@
                   'varv-super
                   '("~/.local/bin/varv" "super" "serve")
                   "The varv super-agent controller, its SQLite store and the website."
-                  ;; A crash loop retries every 5 s and is never disabled, since
-                  ;; the whole agent system stops with it; a start waits for or
-                  ;; takes over the old holder's lock (varv.super.lock).
                   #:respawn-delay 5
                   #:respawn-limit #~'(20 . 60))
                  (home-forkexec-service

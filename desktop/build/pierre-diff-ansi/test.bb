@@ -2,7 +2,6 @@
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def here (str (fs/parent (fs/absolutize *file*))))
-;; varv's checkout (T359), whose web page loads the bundle.
 (def varv (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")))
 (def diff "diff --git a/x.clj b/x.clj
 index 1111111..2222222 100644

@@ -1,10 +1,4 @@
 #!/usr/bin/env snabb
-;; The greeter in a VM (T370): the real greetd, PAM, elogind and segel --greeter
-;; on virtio-gpu, under qemu TCG on guix-builder, never the live login.
-;; Builds the image from vm.scm here (no offload) unless one is given.
-;;
-;; usage: bb desktop/build/greeter/vm-test.bb [IMAGE.qcow2] [OUTDIR]
-;; Run from the repo root; SEGEL_DIR picks the segel checkout as for make.
 (require '[babashka.process :as p] '[clojure.string :as str] '[babashka.fs :as fs])
 (import '[java.net Socket])
 
@@ -23,7 +17,6 @@
 (def results (atom []))
 (defn check [name ok? & [detail]] (swap! results conj [name ok?]) (log (if ok? "ok  " "FAIL") name (or detail "")))
 
-;; 1. qemu on the builder: snapshot drive, so the image stays pristine.
 (log "copying image" image)
 (p/shell "ssh" "-o" "BatchMode=yes" host (str "rm -rf " rdir "; mkdir -p " rdir))
 (p/shell "scp" "-q" image (str host ":" rdir "/disk.qcow2"))
@@ -51,9 +44,7 @@
 (defn monitor [cmd] (.write mon-out (.getBytes (str cmd "\n"))) (.flush mon-out) (Thread/sleep 250))
 
 (def marker (atom 0))
-(defn sh-vm
-  "Run CMD as root on ttyAMA0, return its output."
-  [cmd & [ms]]
+(defn sh-vm [cmd & [ms]]
   ;; The end marker is computed by the shell, so the echoed command line never
   ;; contains it.
   (let [n (+ 1000 (swap! marker inc)) tag (str "ZZ" (inc n) "ZZ")
@@ -67,9 +58,7 @@
                 (> (System/currentTimeMillis) end) (str "TIMEOUT " cmd)
                 :else (do (Thread/sleep 300) (recur))))))))
 
-(defn shot
-  "Screendump NAME.png into OUT; returns the raw P6 PPM's path, for pixels."
-  [name]
+(defn shot [name]
   (monitor (str "screendump " rdir "/" name ".ppm"))
   (Thread/sleep 2000)
   (ssh (str "cd " rdir " && guix shell netpbm -- pnmtopng " name ".ppm > " name ".png 2>/dev/null"))
@@ -77,18 +66,14 @@
   (p/shell {:continue true} "scp" "-q" (str host ":" rdir "/" name ".ppm") (str out "/" name ".ppm"))
   (str out "/" name ".ppm"))
 
-(defn pixels
-  "[w h rgb-bytes] of the P6 PPM at PATH (qemu's screendump), or nil."
-  [path]
+(defn pixels [path]
   (when (fs/exists? path)
     (let [bs (fs/read-all-bytes path)
           hdr (loop [i 0 nl 0] (if (= nl 3) i (recur (inc i) (if (= 10 (aget bs i)) (inc nl) nl))))
           [w h] (map parse-long (rest (re-find #"P6\s+(\d+)\s+(\d+)" (String. bs 0 (int hdr)))))]
       [w h (java.util.Arrays/copyOfRange bs (int hdr) (alength bs))])))
 
-(defn count-px
-  "Pixels of PPM in the box [x0 y0 x1 y1) for which (pred r g b)."
-  [[w _ rgb] [x0 y0 x1 y1] pred]
+(defn count-px [[w _ rgb] [x0 y0 x1 y1] pred]
   (let [px (fn [i] (bit-and 0xff (aget ^bytes rgb i)))]
     (reduce (fn [n y]
               (reduce (fn [n x]
@@ -107,17 +92,12 @@
   (check "VM booted to a root shell on ttyAMA0" (wait-serial #"(?m)root@greetvm.*[#] ?$" 1500000))
   (sh-vm "stty -echo; bind 'set enable-bracketed-paste off'; export PS1='# '")
   (log "uptime" (sh-vm "cat /proc/uptime"))
-  ;; 2. greeter visible: segel --greeter wrote its ready line.
   (let [ready (loop [i 0] (let [s (sh-vm "cat /var/lib/segel-greeter/greeter.log 2>/dev/null")] (if (or (re-find #"(?i)ready" s) (> i 120)) s (do (Thread/sleep 5000) (recur (inc i))))))]
     (log "greeter.log:" ready)
     (check "segel --greeter reported ready" (boolean (re-find #"(?i)ready" ready))))
   (log "greetd.log:" (sh-vm "tail -20 /var/log/greetd.log"))
   (log "procs:" (sh-vm "ps -eo user,pid,etimes,args | grep -E 'greetd|segel|tuigreet' | grep -v grep"))
   (log "boot to ready: uptime" (sh-vm "cat /proc/uptime") "stat greeter.log" (sh-vm "stat -c %Y /var/lib/segel-greeter/greeter.log; date +%s"))
-  ;; The look (Liquid Glass, the design tokens): the glass panel in the
-  ;; centre, its avatar and focused field in the :accent #cba6f7, none in the
-  ;; lower left where design B's card was; the desktop's wallpaper behind,
-  ;; not segel's plain #11111b.
   (let [[w h :as ppm] (pixels (shot "01-card"))
         accent (near [203 166 247])]
     (check "the glass panel stands in the centre"
@@ -125,33 +105,27 @@
                 (< (count-px ppm [0 (* 3 (quot h 4)) (quot w 4) h] accent) 200)))
     (check "the wallpaper shows"
            (and ppm (< (count-px ppm [0 0 w h] (near [17 17 27])) (* 0.5 w h)))))
-  ;; 3. wrong password
   (type! "wrong") (key! "ret") (Thread/sleep 15000)
   (shot "02-wrong")
   (check "wrong password: greeter still up, no alice session"
          (let [s (sh-vm "loginctl list-sessions --no-legend; pgrep -u alice . | wc -l")] (log s) (str/ends-with? (str/trim s) "0")))
-  ;; 4. caps lock hint
   (key! "caps_lock") (type! "x") (Thread/sleep 4000)
   (shot "03-caps")
   (key! "ctrl-u") (key! "caps_lock") (Thread/sleep 2000)
-  ;; 5. greetd restart: the greeter comes back
   (log "restart greetd:" (sh-vm "herd restart greetd 2>&1 | tail -2"))
   (Thread/sleep 30000)
   (log "procs after restart:" (sh-vm "ps -eo user,pid,etimes,args | grep -E 'greetd|segel|tuigreet' | grep -v grep"))
   (check "greeter back after greetd restart" (re-find #"segel" (sh-vm "pgrep -u greeter -a segel")))
   (shot "04-after-restart")
-  ;; 6. right password: alice's segel session starts
   (type! "test") (key! "ret") (Thread/sleep 45000)
   (let [s (sh-vm "loginctl list-sessions --no-legend; ps -u alice -o pid,args | head")]
     (log s)
     (check "right password: alice's session runs segel" (boolean (re-find #"segel" s))))
   (shot "05-session")
-  ;; 7. logout: quit alice's segel, the greeter returns
   (sh-vm "pkill -TERM -u alice -x segel")
   (Thread/sleep 40000)
   (check "logout returns to the greeter" (re-find #"segel" (sh-vm "pgrep -u greeter -a segel")))
   (shot "06-after-logout")
-  ;; 8. segel greeter crashes: the launcher falls back to tuigreet
   (sh-vm "pkill -SEGV -u greeter -x segel")
   (Thread/sleep 30000)
   (let [s (sh-vm "ps -eo user,args | grep -E 'tuigreet|segel' | grep -v grep; tail -5 /var/lib/segel-greeter/greeter.log")]

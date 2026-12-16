@@ -1,13 +1,3 @@
-;; The speaker safety gate for beatdrop (T492): checks, without making a
-;; sound, that every layer of protection is in place before anything plays.
-;;
-;;   snabb desktop/build/beatdrop/preflight.bb [--json]
-;;
-;; Exits 0 only when every check passes.  Each check is one layer:
-;; Gravity's kernel modules and their lease watchdog, beatdropd running with
-;; the verified AID4 tuning and the 120 C coil cap, the amplifier gain cap,
-;; no latched fault, speakersafetyd not fighting for the lease, the coil
-;; model's temperature, and the PipeWire sink in front of it all.
 (ns beatdrop.preflight
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -16,8 +6,7 @@
 
 (def max-coil-c 120.0)
 (def onset-c 105.0)
-;; The J313's TAS5770 analog gain cap in macaudio (step 10 = 16 dBV, 8.9 Vpk),
-;; which AID4's volts_full_scale of 9 V assumes.
+;; J313 TAS5770 analog gain cap in macaudio (step 10 = 8.9 Vpk for AID4 9 V full-scale).
 (def amp-gain-cap 10)
 
 (defn- sh [& args] (apply p/sh {:continue true} args))
@@ -167,8 +156,6 @@
      ["speakersafetyd is not running (beatdropd owns the lease)"
       (not (str/includes? (out "ps" "-eo" "comm") "speakersafetyd"))]
      ["beatdropd is running" (str/includes? (or (herd-status "beatdropd") "") "It is running")]
-     ;; A one-shot reads as stopped once done; beatdropd requires it, and
-     ;; the next check reads beatdropd's own verification of the file.
      ["beatdropd-config left AID4.json in /var/lib/beatdropd"
       (and (fs/exists? "/var/lib/beatdropd/AID4.json")
            (not (re-find #"(?i)fail" cfg-status)))

@@ -1,4 +1,3 @@
-//! Linux input plumbing: raw syscalls, evdev and uinput ioctls, input_event.
 const std = @import("std");
 const linux = std.os.linux;
 
@@ -33,7 +32,6 @@ pub const REL_Y = 1;
 pub const REL_WHEEL = 8;
 pub const BUS_VIRTUAL = 0x06;
 
-/// struct input_event on 64-bit Linux.
 pub const InputEvent = extern struct {
     sec: i64 = 0,
     usec: i64 = 0,
@@ -84,8 +82,7 @@ pub fn ioctl(f: i32, req: u32, arg: usize) Error!void {
     _ = try check(linux.ioctl(f, req, arg));
 }
 
-/// Stamp F's events with CLOCK_MONOTONIC, the engine's clock. evdev reads the
-/// clock id through a pointer: passed as a value it fails with EFAULT.
+// evdev EVIOCSCLOCKID expects a pointer to clockid (value causes EFAULT).
 pub fn setClockMonotonic(f: i32) Error!void {
     var clk: c_int = @backingInt(linux.CLOCK.MONOTONIC);
     try ioctl(f, EVIOCSCLOCKID, @intFromPtr(&clk));
@@ -95,8 +92,7 @@ pub fn open(path: []const u8, write: bool) Error!i32 {
     return openFlags(path, .{ .ACCMODE = if (write) .WRONLY else .RDONLY, .NONBLOCK = true, .CLOEXEC = true });
 }
 
-/// Open without O_NONBLOCK so io_uring IORING_OP_READ arms kernel poll instead
-/// of completing immediately with -EAGAIN.
+// Omit O_NONBLOCK so io_uring READ arms kernel poll instead of returning -EAGAIN.
 pub fn openBlocking(path: []const u8, write: bool) Error!i32 {
     return openFlags(path, .{ .ACCMODE = if (write) .WRONLY else .RDONLY, .CLOEXEC = true });
 }
@@ -129,25 +125,21 @@ pub fn nowNs() u64 {
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
-/// Sleep NS nanoseconds (std.Thread.sleep wants an Io since Zig 0.16).
 pub fn sleepNs(ns: u64) void {
     var ts: linux.timespec = .{ .sec = @intCast(ns / std.time.ns_per_s), .nsec = @intCast(ns % std.time.ns_per_s) };
     while (linux.errno(linux.nanosleep(&ts, &ts)) == .INTR) {}
 }
 
-/// The environment main was started with: Zig 0.17 hands it to main.
 pub var environ: std.process.Environ = .empty;
 
 pub fn getenv(key: []const u8) ?[:0]const u8 {
     return environ.getPosix(key);
 }
 
-/// An Io for std's buffered stdout writer: blocking, single threaded.
 pub fn io() std.Io {
     return std.Io.Threaded.global_single_threaded.io();
 }
 
-/// Read F into BUF until BUF is full or F ends; the count read.
 pub fn readAll(f: i32, buf: []u8) Error!usize {
     var n: usize = 0;
     while (n < buf.len) {
@@ -158,7 +150,6 @@ pub fn readAll(f: i32, buf: []u8) Error!usize {
     return n;
 }
 
-/// Read up to BUF.len events; 0 when none are waiting.
 pub fn readEvents(f: i32, buf: []InputEvent) Error!usize {
     const rc = linux.read(f, @ptrCast(buf.ptr), buf.len * @sizeOf(InputEvent));
     const e = linux.errno(rc);
@@ -176,7 +167,6 @@ pub fn writeAll(f: i32, bytes: []const u8) Error!void {
     }
 }
 
-/// A uinput device: keyboard keys from KEYS, plus pointer buttons and motion when POINTER.
 pub fn createUinput(name: []const u8, id: InputId, keys: []const u16, pointer: bool) Error!i32 {
     const f = try open("/dev/uinput", true);
     errdefer close(f);
@@ -195,8 +185,7 @@ pub fn createUinput(name: []const u8, id: InputId, keys: []const u16, pointer: b
     return f;
 }
 
-/// The keyboard codes a virtual keyboard declares: every key below 768 except
-/// the mouse, joystick and gamepad button ranges, so libinput sees a keyboard.
+// Exclude mouse/joystick/gamepad button ranges (<768) so libinput classifies uinput as a keyboard.
 pub fn keyboardCodes(out: *[768]u16) []const u16 {
     var n: usize = 0;
     for (1..768) |c| {

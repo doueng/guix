@@ -1,6 +1,4 @@
 (ns rex-chrome-test
-  "desktop/lib/rex_chrome.clj's plan: which Chrome window a pane adopts, which
-  window manager address a new window got, and what the pane shows."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [rex-chrome :as rc]))

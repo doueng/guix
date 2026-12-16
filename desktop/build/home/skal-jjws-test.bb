@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; skal's jjws (desktop/configs/skal/init.clj, T362) on a throwaway jj repo
-;; with a default workspace and two more: the listing and jjws rm's fzf leave
-;; the default workspace out, and jjws rm (fzf --filter picks every row it is
-;; shown) forgets and deletes the others while the default stays.
-;;
-;;   bb desktop/build/home/skal-jjws-test.bb
-;;
-;; Runs the installed skal with this checkout's init.clj via XDG_CONFIG_HOME.
 (require '[babashka.fs :as fs]
          '[babashka.process :as proc]
          '[clojure.string :as str])
@@ -34,7 +26,6 @@
   (run tmp {} "jj" "git" "init" "repo")
   (run repo {} "jj" "workspace" "add" "../ws1")
   (run repo {} "jj" "workspace" "add" "../ws2")
-  ;; jjws plan NAME and jjws rm NAME ANSWER, which jjui's X drives (T380).
   (run repo {} "jj" "workspace" "add" "../ws3")
   (run repo {} "jj" "workspace" "add" "../ws4")
   (spit (str tmp "/ws3/work.txt") "unsaved")

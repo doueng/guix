@@ -1,17 +1,14 @@
 # Antigravity global rules
 
-## Jujutsu (`jj`) workspaces and changes
+## Jujutsu (`jj`) workspaces & changes
 
-In any repository using `jj` (`.jj` present at the repository root):
+In any repo with `.jj`:
 
-- **Never edit the `default` `jj` workspace directly** and never rewrite, describe, squash, or abandon `default@`.
-- Before editing files, check which `jj` workspace you are in (`jj workspace list` / current root). If you are in the `default` workspace, create a dedicated workspace inside the repository under `.jj-workspaces/` (globally ignored via `~/.config/git/ignore`, so `default@` will not snapshot it):
+- **Never edit `default`** or rewrite/describe/squash/abandon `default@`.
+- Check `jj workspace list` first. If in `default`, create an isolated workspace under `.jj-workspaces/` (globally ignored via `~/.config/git/ignore`):
   ```sh
   jj workspace add --name agy-<short-slug> -r @ .jj-workspaces/agy-<short-slug>
   ```
-  Do all file reads/edits of your working changes and all commands inside that workspace directory.
-- **Use separate `jj` changes for your work:**
-  - Describe the workspace's working-copy change (`jj describe -m "..."`) with a clear summary.
-  - Start a new change (`jj new -m "..."`) before beginning each distinct logical unit of work, or `jj split` if edits mix unrelated concerns.
-  - Do not leave undescribed non-empty changes behind when finishing.
-- When you finish, report the `jj` workspace name, workspace path, and change ID(s) so the user can review, rebase, or squash them (and clean up with `jj workspace forget <name>` and removing the workspace directory).
+  Run all reads, edits, and commands inside that workspace.
+- **Separate `jj` changes:** `jj describe -m "..."` the working change; `jj new -m "..."` per logical unit (or `jj split`). Leave no undescribed non-empty changes.
+- On completion, report workspace name, path, change ID(s), and cleanup (`jj workspace forget <name>` + delete directory).

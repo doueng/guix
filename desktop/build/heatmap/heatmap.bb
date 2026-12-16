@@ -1,28 +1,11 @@
 #!/usr/bin/env snabb
-;; heatmap: a hotspot heatmap of a perf recording, as one self-contained HTML
-;; page. Functions are ranked by self and total cycles; source lines are
-;; coloured by the cycles sampled on them, per file, with a strip of the whole
-;; file beside the hot regions. (T412, docs/zig-hotspots.html)
-;;
-;;   heatmap.bb [--title T] [--out heat.html] [--json heat.json] [--top N] [--comm C] [--fragment] perf.data
-;;
-;; --fragment writes the heatmap as a div to embed in another page.
-;; --comm keeps the samples of the processes named C (perf's comm), such as
-;; the compositor without its test clients.
-;;
-;; Record on a pinned P-core with frame pointers, as virke's profile step does:
-;;   taskset -c 7 perf record -e apple_firestorm_pmu/cycles/u -F 4000 \
-;;     --call-graph fp --user-callchains -o perf.data -- ./prog
-;; perf and llvm-symbolizer must be on PATH (manifests/zig-perf.scm).
 (ns heatmap
   (:require [babashka.process :as p]
             [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.string :as str]))
 
-(defn- parse-block
-  "One sample's lines -> {:period n :frames [{:ip :sym :dso}]}, leaf first."
-  [lines]
+(defn- parse-block [lines]
   (let [[head & frames] lines
                      period (some->> head (re-find #"(\d+)\s*$") second parse-long)
                      fr (keep #(when-let [[_ ip sym dso] (re-find #"^\s*([0-9a-f]+) (.*?) \((.*)\)\s*$" %)]
@@ -32,36 +15,25 @@
                               frames)]
     (when (and period (seq fr)) {:period period :frames (vec fr)})))
 
-(defn- blocks
-  "Lines -> lazy seq of each sample's non-blank lines."
-  [lines]
+(defn- blocks [lines]
   (->> lines (partition-by str/blank?) (remove #(str/blank? (first %)))))
 
-(defn parse-samples
-  "perf script text -> samples, as parse-block gives them."
-  [text]
+(defn parse-samples [text]
   (keep parse-block (blocks (str/split-lines text))))
 
-(defn- perf-script
-  "perf script's samples of data, identical stacks summed by awk on the way
-  (a long recording's text passes 1 GB): \"period<TAB>frame<US>frame...\" lines."
-  [data comm]
+(defn- perf-script [data comm]
   (:out (apply p/sh "sh" "-c"
                (str "perf script \"$@\" 2>/dev/null | awk 'BEGIN { RS = \"\"; FS = \"\\n\" }"
                     " { k = $2; for (i = 3; i <= NF; i++) k = k \"\\037\" $i; s[k] += $1 }"
                     " END { for (k in s) print s[k] \"\\t\" k }'")
                "_" "-i" data "-F" "period,ip,sym,dso" "--no-inline" (when comm ["--comms" comm]))))
 
-(defn collapsed-samples
-  "perf-script's lines -> samples, as parse-block gives them."
-  [text]
+(defn collapsed-samples [text]
   (keep (fn [l] (let [[period stack] (str/split l #"\t" 2)]
                   (when stack (parse-block (cons period (str/split stack #"\u001f"))))))
         (str/split-lines text)))
 
-(defn- symbolize
-  "ips in an ELF dso -> {ip [file line]} via llvm-symbolizer."
-  [dso ips]
+(defn- symbolize [dso ips]
   (if (or (empty? ips) (not (fs/regular-file? dso)) (re-find #"\.so(\.|$)" dso))
     {}
     (let [ips (vec ips)
@@ -73,10 +45,7 @@
                          (when (and (not= f "??") (pos? (parse-long l))) [ip [f (parse-long l)]])))
                      (map vector ips recs))))))
 
-(defn analyse
-  "Samples -> {:total :funcs [{:sym :dso :self :total}] :lines {file {line cycles}}},
-  in one pass, so a recording larger than memory streams through."
-  [samples]
+(defn analyse [samples]
   (let [{:keys [total self incl leaf-ips]}
         (reduce (fn [acc {:keys [period frames]}]
                   (let [{:keys [sym dso ip]} (first frames)]
@@ -98,14 +67,10 @@
                  vec)
      :lines lines}))
 
-;; HTML
-
 (defn- esc [s] (-> (str s) (str/replace "&" "&amp;") (str/replace "<" "&lt;") (str/replace ">" "&gt;")))
 (defn- pct [n total] (if (pos? total) (* 100.0 (/ n total)) 0.0))
 (defn- fmt [x] (format "%.1f" (double x)))
-(defn- heat
-  "A background for a share of the hottest value: cold paper to hot red, sqrt-scaled."
-  [frac]
+(defn- heat [frac]
   (if (<= frac 0) "transparent"
       (let [t (Math/sqrt (min 1.0 frac))]
         (format "hsla(%d,90%%,55%%,%.2f)" (int (- 50 (* 50 t))) (+ 0.12 (* 0.78 t))))))
@@ -117,9 +82,7 @@
 
 (defn- file-lines [f] (when (fs/readable? f) (str/split-lines (slurp f))))
 
-(defn- regions
-  "Hot lines -> merged [from to] windows of +-ctx lines, at most max-lines in total."
-  [hot ctx]
+(defn- regions [hot ctx]
   (->> (sort hot)
        (reduce (fn [acc l] (let [[a b] (peek acc)]
                              (if (and b (<= (- l ctx) (inc b))) (conj (pop acc) [a (+ l ctx)]) (conj acc [(max 1 (- l ctx)) (+ l ctx)]))))
@@ -166,9 +129,7 @@
 .heatmap .gap td{color:#aaa}
 ")
 
-(defn fragment
-  "The heatmap as an HTML fragment (a div with its own style), for embedding."
-  [{:keys [total funcs lines]} {:keys [title top top-files top-lines] :or {top-files 6 top-lines 12}}]
+(defn fragment [{:keys [total funcs lines]} {:keys [title top top-files top-lines] :or {top-files 6 top-lines 12}}]
   (let [hottest (apply max 1 (mapcat vals (vals lines)))
         files (->> lines (sort-by (comp - #(reduce + (vals %)) val)) (take top-files))
         top (or top 30)
@@ -188,9 +149,7 @@
   (str "<!doctype html><html><head><meta charset=utf-8><title>" (esc title) "</title></head><body style='margin:2em auto;max-width:1100px'>"
        (fragment a opts) "</body></html>"))
 
-(defn summary
-  "The hottest functions and lines, as data."
-  [{:keys [total funcs lines]} n]
+(defn summary [{:keys [total funcs lines]} n]
   {:total-cycles total
    :functions (vec (for [{:keys [sym dso self] ftotal :total} (take n funcs)]
                      {:sym sym :dso dso :self-pct (pct self total) :total-pct (pct ftotal total)}))

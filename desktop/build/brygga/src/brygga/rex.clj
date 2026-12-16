@@ -1,34 +1,21 @@
 (ns brygga.rex
-  "Rex for the brygga client: the control connection (requests,
-  responses and events as JSON over a WebSocket at /api/control) and each
-  pane's data stream (/api/data). A port of rexmux's rex.rs and stream.rs;
-  the stream's Ghostty snapshot is decoded by brygga-render, not here."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [brygga.ws :as ws])
   (:import [java.util Base64]))
 
-;; 24 reads the OSC 7577 resume records (block.method program_resume_records),
-;; without which revive replaced programs Rex was resuming (T234).
+;; Revision 24 is required for block.method program_resume_records (OSC 7577).
 (def api-revision 24)
 (def api-min-revision 14)
 
-(defn socket-path
-  "The socket of a server ADDRESS: unix:///path or a bare path; nil means
-  REX_SERVER, else rex/server.sock under XDG_RUNTIME_DIR."
-  [address]
+(defn socket-path [address]
   (let [a (or address (System/getenv "REX_SERVER")
               (str (or (not-empty (System/getenv "XDG_RUNTIME_DIR"))
                        (str "/run/user/" (str/trim (:out (babashka.process/sh "id" "-u")))))
                    "/rex/server.sock"))]
     (str/replace a #"^unix://" "")))
 
-(defn connect!
-  "Connect to the server at SOCK as a client labelled LABEL. Calls
-  (on-msg [:response id result-or-{:error ..}]), (on-msg [:event payload]) and
-  (on-msg [:closed why]) from a reader thread. Returns {:ws :client-id
-  :api-revision :send! (fn [method payload] id)}."
-  [sock label on-msg]
+(defn connect! [sock label on-msg]
   (let [c (ws/connect sock "/api/control" "rex.control.v1")
         _ (ws/send-text c (json/generate-string {:type "hello" :api_revision api-revision :api_min_revision api-min-revision
                                                   :client {:kind "app" :platform "linux" :name "brygga"
@@ -62,15 +49,9 @@
                 (ws/send-text c (json/generate-string {:type "request" :id id :method method :payload payload}))
                 id))}))
 
-;; ---- data streams ----
-
 (def ^:private latin1 java.nio.charset.StandardCharsets/ISO_8859_1)
 
-(defn splitter
-  "A splitter for Rex's APC messages (ESC _ rex1;NONCE;JSON ESC \\) in a pane's
-  bytes, across chunks: (feed! s bytes) returns the chunk's parts in stream
-  order, each VT bytes or a message."
-  [nonce]
+(defn splitter [nonce]
   {:marker (str "\u001b_rex1;" nonce ";") :pending (atom "")})
 
 (defn- partial-suffix [^String hay ^String marker]
@@ -83,9 +64,6 @@
   (let [vt (fn [parts ^String t] (cond-> parts (seq t) (conj (.getBytes t latin1))))
         s0 (str @pending (String. input latin1))]
     (if (and (= "" @pending) (pos? (alength input)) (nil? (str/index-of s0 marker)) (zero? (partial-suffix s0 marker)))
-      ;; Most chunks, a snapshot's 64 KB pieces among them, hold no message:
-      ;; the chunk itself is the VT, with no copy back from the string
-      ;; (under snabb that copy cost 2 ms a piece, T261).
       [input]
       (loop [s s0 parts []]
        (let [i (str/index-of s marker)]
@@ -100,12 +78,7 @@
              (reset! pending (subs s cut))
              (vt parts (subs s 0 cut)))))))))
 
-(defn stream-out
-  "Where pane BLOCK's reader thread sends PART, one of feed!'s parts, so
-  that brygga-render gets the pane's bytes and sizes in stream order:
-  [\\d bytes] the VT as a 'd' frame's payload, [\\r text] a resize as an 'r'
-  frame's, [:msg m] any other message of Rex's for the main queue."
-  [block part]
+(defn stream-out [block part]
   (cond (not (map? part))
         (let [^bytes b part
               prefix (.getBytes (str block "\u0000") "UTF-8")
@@ -116,12 +89,7 @@
         (= "resize" (:type part)) [\r (str block " " (:cols part 80) " " (:rows part 24))]
         :else [:msg part]))
 
-(defn open-stream!
-  "Open the data stream for TICKET (from data.connect) on SOCK. Calls (on-data
-  bytes) with the snapshot and the VT that follows, (on-msg m) for Rex's own
-  messages, both from one reader thread in stream order, and (on-close why)
-  once. Returns a function that closes it."
-  [sock ticket on-data on-msg on-close]
+(defn open-stream! [sock ticket on-data on-msg on-close]
   (let [raw (.decode (Base64/getUrlDecoder) ^String ticket)
         d (ws/connect sock "/api/data" "rex.data.terminal.v1")
         stopped (atom false)]

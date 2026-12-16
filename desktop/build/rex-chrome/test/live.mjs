@@ -1,12 +1,3 @@
-// rex-chrome with a real Chrome window, in the hidden test display (test-display, T200), never on your screen:
-// a throwaway flatpak Chrome profile with the ext-reload helper, the hub on a test port, and rex-chrome as a pane
-// would run it (REX_BLOCK set, its claims and state in a temp dir). Checks, with screenshots in OUT:
-// - it opens a window with its URL, finds the window's sway id, claims it, and titles itself with the page;
-// - its state file follows a new tab;
-// - killed (a power cut) and run again with --resume, it adopts the same window and opens none;
-// - a hangup while Rex answers (the pane closed) closes the window;
-// - closing the window ends it and forgets its state.
-//   test-display -- node desktop/build/rex-chrome/test/live.mjs [OUT]
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -32,7 +23,6 @@ const until = async (what, f, ms = 20000) => {
 };
 const shot = (name) => spawnSync('grim', [join(OUT, `${name}.png`)]);
 
-// The helper, pointed at the test hub.
 const helperSrc = join(tmp, 'helper-src');
 cpSync(join(REPO, 'desktop/build/chrome/ext-reload/reloader'), helperSrc, { recursive: true });
 const bg = join(helperSrc, 'bg.js');
@@ -44,7 +34,6 @@ const hub = spawn('bb', [join(REPO, 'desktop/bin/ext-reload'), 'serve'], { env, 
 const web = createServer((req, res) => res.end(`<title>page ${req.url.slice(1)}</title><body style="background:#2f6f8f;color:white;font:40px sans-serif">page ${req.url.slice(1)}`)).listen(0, '127.0.0.1');
 await new Promise((r) => web.once('listening', r));
 const page = (p) => `http://127.0.0.1:${web.address().port}/${p}`;
-// Rex's socket, as far as rex-chrome's hangup check goes: it answers while this listens.
 const rexSock = join(tmp, 'rex.sock');
 const rex = netServer().listen(rexSock);
 
@@ -118,7 +107,7 @@ try {
 
   rc.kill('SIGHUP');
   await until('the hangup closes the window', () => chromeWins().length === 1);
-  await sleep(700); // the display repaints after the tree changes
+  await sleep(700);
   shot('3-pane-closed');
   console.log('PASS a hangup while Rex answers closes the window');
 

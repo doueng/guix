@@ -72,19 +72,16 @@
   (newline))
 
 (define (firmware-read-esp-uuid)
-  "Read the chosen EFI system partition UUID of FIRMWARE."
   (let ((path %current-efi-system-partition-uuid-path))
     (and (file-exists? path) (read-uuid path))))
 
 (define (firmware-probe-device firmware)
-  "Find the block device of the chosen ESP of FIRMWARE."
   (let ((uuid (firmware-read-esp-uuid)))
     (find (lambda (block-device)
             (equal? uuid (block-device-partuuid block-device)))
           (block-devices #:blkid (firmware-blkid firmware)))))
 
 (define (firmware-probe-device-mount firmware)
-  "Find the current mount of the chosen ESP of FIRMWARE."
   (let ((device (or (firmware-device firmware)
                     (firmware-probe-device firmware))))
     (when (block-device? device)

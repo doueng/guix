@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; desktop/bin/home-shepherd-restart on a throwaway Home Shepherd (T465): its
-;; own runtime directory and HOME, an on-first-login that does what Guix Home's
-;; does (claim the flag, start Shepherd unless its socket exists), and one
-;; service. The restart must leave a new Shepherd answering, running that
-;; service, and the old one gone. Kills only the Shepherds it started, by pid.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
@@ -30,9 +25,7 @@
       (p/shell \"shepherd\" \"--silent\" \"--config\" " (pr-str conf) "))))
 "))
 (fs/set-posix-file-permissions first-login "rwx------")
-;; Every XDG directory too: Shepherd logs to $XDG_STATE_HOME/shepherd, and the
-;; person's real log is what obs reads for crashes (T475: a run here wrote its
-;; Shepherds' lines, and a sandboxed Home's 28 exits, into it).
+;; Isolate XDG dirs so Shepherd logs stay out of the real $XDG_STATE_HOME/shepherd.
 (def state-dir (str home "/.local/state"))
 (def env {"XDG_RUNTIME_DIR" run-dir "HOME" home "XDG_STATE_HOME" state-dir
           "XDG_CONFIG_HOME" (str home "/.config") "XDG_DATA_HOME" (str home "/.local/share")

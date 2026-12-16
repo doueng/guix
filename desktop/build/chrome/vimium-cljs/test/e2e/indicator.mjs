@@ -1,4 +1,3 @@
-// The mode badge on the Docs and Sheets fixtures: it names the mode keys are in, after each step.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, mkdirSync } from 'node:fs';
@@ -7,7 +6,7 @@ import { startServer, controller } from '../lib/server.mjs';
 
 const skip = available ? false : 'no headless Chrome (install the com.google.Chrome flatpak or set CHROME)';
 const T = { skip, timeout: 60000 };
-const shots = process.env.INDICATOR_SHOTS; // a directory to save a screenshot of each mode into
+const shots = process.env.INDICATOR_SHOTS;
 
 let b, srv, port, page;
 const ctl = () => controller(b.cdp, async () => page, b.extensionId);

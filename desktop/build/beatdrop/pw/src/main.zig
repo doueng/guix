@@ -1,13 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! beatdropd-pw: the user-session half of beatdrop. A PipeWire Audio/Sink
-//! named "Built-in Speakers" that forwards what apps play, untouched, plus
-//! the desktop volume (as mvsc) and mute, to the privileged beatdropd over
-//! /run/beatdropd/audio.sock. beatdropd applies the volume inside Apple's
-//! loudness-compensated DSP, so this sink pins PipeWire's own software
-//! volume to unity. Replaces GravityLinux beatdropd's --pipewire-sink mode
-//! (src/pw_sink.rs and src/pw_sink_shim.c) so the daemon needs no PipeWire.
-//!
-//!   beatdropd-pw [--audio-socket PATH] [--mvsc 0..1] [--node-name NAME]
 const std = @import("std");
 const linux = std.os.linux;
 const ipc = @import("ipc.zig");
@@ -89,8 +80,6 @@ const Ctx = struct {
     loop: *MainLoop,
     stream: ?*Stream = null,
     sink: sink.Sink(*Socket),
-    /// Guards `sink`: PipeWire's data thread pushes audio, the main loop
-    /// sends the pause packet. The data thread only tries the lock.
     lock: SpinLock = .{},
     mvsc: std.atomic.Value(u32),
     muted: std.atomic.Value(bool) = .init(false),
@@ -217,8 +206,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         linux.exit_group(2);
     };
     socket_storage = .{ .path = args.socket };
-    // Learn the daemon's rate and period first (2 s), as pw_sink.rs does;
-    // without it start at 48 kHz and 256 frames and reconnect later.
     var rate: u32 = 48000;
     var period: u32 = 256;
     var tries: u32 = 0;
@@ -232,7 +219,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         _ = linux.nanosleep(&ts, null);
     }
     if (socket_storage.client == null) say("{s} is not up yet; will keep trying", .{args.socket});
-    // Bound runtime reconnect handshake so the RT audio thread never stalls for 2 s.
+    // Bound reconnect handshake on PipeWire RT audio thread.
     socket_storage.rcv_timeout_ms = 50;
 
     pw_init(null, null);
@@ -245,8 +232,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .mvsc = .init(@bitCast(args.mvsc)),
     };
     const pw_loop = pw_main_loop_get_loop(loop);
-    _ = pw_loop_add_signal(pw_loop, 2, onSignal, &ctx_storage); // SIGINT
-    _ = pw_loop_add_signal(pw_loop, 15, onSignal, &ctx_storage); // SIGTERM
+    _ = pw_loop_add_signal(pw_loop, 2, onSignal, &ctx_storage);
+    _ = pw_loop_add_signal(pw_loop, 15, onSignal, &ctx_storage);
     var latency: [32]u8 = undefined;
     var rate_s: [16]u8 = undefined;
     const lat = try std.fmt.bufPrintSentinel(&latency, "{d}/{d}", .{ period, rate }, 0);
@@ -266,12 +253,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         "audio.rate", rs.ptr,
         "audio.channels", "2",
         "audio.position", "FL,FR",
-        // beatdropd applies the volume (as mvsc) inside Apple's loudness
-        // compensated DSP, so PipeWire must store and report volume and
-        // mute (wpctl steps and toggles from them) but never apply a gain:
-        // clamping its gain range to [1, 1] keeps the samples at unity even
-        // before pinUnity re-pins softVolumes. (channelmix.lock-volumes
-        // would drop the updates, leaving wpctl stuck at 1.0 and unmuted.)
+        // Clamp PipeWire gain to [1, 1] so volume/mute still update for wpctl without scaling (channelmix.lock-volumes drops updates).
         "channelmix.min-volume", "1.0",
         "channelmix.max-volume", "1.0",
         @as(?[*:0]const u8, null),

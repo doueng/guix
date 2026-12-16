@@ -6,8 +6,6 @@
   #:export (home-forkexec-service
             home-timer-service))
 
-;; Expand a leading "~/" against HOME at Shepherd runtime; leave store paths
-;; and plain strings untouched.
 (define (expand-home-gexp item)
   #~(let ((s #$item))
       (if (string-prefix? "~/" s)
@@ -46,15 +44,13 @@
                                 (directory #f)
                                 (create-directory? #f))
   "Return a Home Shepherd service for NAME running COMMAND with Home and system
-profiles on PATH and logs at ~/.local/state/NAME.log. ALIASES are further names
-it provides, such as a renamed service's old name, so that the running old
-service is replaced when it stops."
+profiles on PATH and logs at ~/.local/state/NAME.log.  ALIASES are extra
+provisioned names."
   (let ((log (string-append "~/.local/state/" (symbol->string name) ".log")))
     (shepherd-service
      (provision (cons name aliases))
      (requirement requirement)
      (documentation documentation)
-     ;; env-gexp's filter calls SRFI-1 any when the service file loads (T303).
      (modules (cons '(srfi srfi-1) %default-modules))
      (auto-start? auto-start?)
      (respawn? respawn?)

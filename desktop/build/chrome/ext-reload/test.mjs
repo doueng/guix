@@ -33,8 +33,7 @@ const manifest = (version, extra) => JSON.stringify({
   background: { service_worker: 'bg.js' },
   content_scripts: [{ matches: ['http://127.0.0.1/*'], js: ['cs.js'] }], permissions: ['storage'], ...extra,
 });
-// reread-manifest! as vimium-cljs and cookie-autoaccept carry it: disable and enable keep the manifest Chrome first
-// loaded, so the extension reloads itself once when manifest.json on disk differs.
+// Chrome setEnabled(false/true) keeps cached manifest; extension must self-reload on diff.
 const hook = `const canon = (v) => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort()) : x);
 fetch(chrome.runtime.getURL('manifest.json')).then((r) => r.text()).then(async (text) => {
   if (canon(JSON.parse(text)) === canon(chrome.runtime.getManifest())) return;
@@ -45,7 +44,6 @@ fetch(chrome.runtime.getURL('manifest.json')).then((r) => r.text()).then(async (
 writeFileSync(join(proj, 'ext/manifest.json'), manifest('1.0'));
 writeFileSync(join(proj, 'ext/bg.js'), `self.MARK = 'one';\n${hook}`);
 writeFileSync(join(proj, 'ext/cs.js'), '');
-// The rebuild adds a command with a suggested key, as T197's vomnibar-new-tab did.
 writeFileSync(join(proj, 'build.json'), JSON.stringify({
   'ext/bg.js': `self.MARK = 'two';\n${hook}`,
   'ext/manifest.json': manifest('1.1', { incognito: 'split', commands: { go: { description: 'go', suggested_key: { default: 'Ctrl+Shift+Y' } } } }),
@@ -54,13 +52,11 @@ const config = join(tmp, 'extensions.edn');
 writeFileSync(config, `{"target" {:dir "${proj}" :ext "ext" :play true :build ["snabb" "-e" "(doseq [[f s] (cheshire.core/parse-string (slurp \\"build.json\\"))] (spit f s))"]}
  "missing" {:dir "${proj}" :ext "ext2"}
  "quiet" {:dir "${proj}" :ext "ext2" :profiles ["youtube"]}}`);
-// yt-play's stand-in for /play (T489): prints its argv, fails for a URL with "novideo".
 const ytPlay = join(tmp, 'yt-play');
 writeFileSync(ytPlay, '#!/usr/bin/env bash\nprintf "%s|" "$@"; echo; [[ $2 != *novideo* ]]\n');
 spawnSync('chmod', ['+x', ytPlay]);
 mkdirSync(join(proj, 'ext2'));
 writeFileSync(join(proj, 'ext2/manifest.json'), JSON.stringify({ manifest_version: 3, name: 'never loaded', version: '1' }));
-// Chrome's Preferences as ext-reload reads them: the target is loaded and Allow in Incognito is off.
 const prefs = join(tmp, 'Preferences');
 writeFileSync(prefs, JSON.stringify({ extensions: { settings: { [keyId]: { location: 4 } } } }));
 const mpvSock = join(tmp, 'mpv.sock');
@@ -78,7 +74,6 @@ try {
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /helper is not connected/, 'says so when Chrome has no helper');
 
-  // /play (T489): vimium-cljs's M posts a video; only an extension listed with :play gets in.
   const play = (origin, body) => new Promise((res, rej) => {
     const req = request({ host: '127.0.0.1', port: PORT, path: '/play', method: 'POST',
                           headers: { 'content-type': 'application/json', ...(origin && { origin }) } },
@@ -181,7 +176,7 @@ try {
       if (sw) {
         const { sessionId } = await cdp('Target.attachToTarget', { targetId: sw.targetId, flatten: true });
         const v = (await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)).result.value;
-        if (v) return v; // a just-started worker may not have run bg.js yet
+        if (v) return v;
       }
       await sleep(200);
     }
@@ -218,7 +213,6 @@ try {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /ext-reload test target/);
 
-  // rex-chrome's window ops (T240): open a window with tabs, see it in the list, close it.
   const page = (p) => `http://127.0.0.1:${webPort}/${p}`;
   r = cli('window', 'open', page('a'), page('b'));
   assert.equal(r.status, 0, r.stderr);
@@ -231,8 +225,6 @@ try {
   assert.equal(r.status, 0, r.stderr);
   for (let i = 0; i < 30 && JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id); i++) await sleep(100);
   assert.ok(!JSON.parse(cli('windows').stdout).some((w) => w.id === opened.id), 'window close closes it');
-  // Chrome actions through the helper's chrome.* calls (T441): a message for the notification, and an
-  // unknown action refused before it reaches Chrome.
   await cdp('Target.createTarget', { url: page('zoom') });
   await sleep(500);
   r = cli('do', 'zoom-in');
@@ -246,8 +238,7 @@ try {
   assert.match(r.stderr, /unknown action "frob"; one of bookmark, /);
   console.log('ext-reload test: ok');
 } finally {
-  // Close this test's Chrome through its own debugging pipe: SIGTERM reaches only flatpak, and the
-  // sandbox's bwrap ignores it, so the headless Chrome would outlive the test (T263).
+  // Close via CDP Browser.close: Flatpak bwrap ignores SIGTERM from flatpak parent.
   try { chrome?.stdio[3].write(JSON.stringify({ id: 1e9, method: 'Browser.close' }) + '\0'); } catch {}
   chrome?.kill('SIGTERM');
   hub.kill('SIGTERM');

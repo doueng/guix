@@ -56,8 +56,6 @@
 (define %grub-keyboard-layout
   (keyboard-layout "us" #:options '("caps:ctrl_modifier" "terminate:ctrl_alt_bksp")))
 
-;; Shared by system/asahi.scm, desktop/bootloader.scm and desktop/gc-generations.scm,
-;; so gc and bootloader builds need not evaluate Home features or checkouts.lock.
 (define-public %familiar-bootloader-config
   (bootloader-configuration
    (bootloader m1n1-u-boot-grub-bootloader-os-prepare)

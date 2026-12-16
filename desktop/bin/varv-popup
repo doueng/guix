@@ -1,26 +1,4 @@
 #!/usr/bin/env snabb
-;; Cmd+I, anywhere (T298): a small window to write to varv's Router, in Tern.
-;; Ghostty runs Tern on its popup view (TERN_VARV=popup, tern.mod.varv): C-n,
-;; or RET in Normal state, sends what you wrote through varv's say! as
-;; [popup] and closes; ESC in Normal state closes and keeps the draft, which
-;; the next popup opens with. segel's rule for the class floats it and
-;; centres it on the focused monitor, in the colours below. A popup already
-;; open is focused, not doubled. When the popup closes, the window that had focus before it opened gets it back
-;; (T336): segel would otherwise pick the last window mapped, which is the
-;; last Rex tab.
-;;
-;; Cmd+Shift+I (T353) opens it with a screenshot: varv-popup --shot pick
-;; lets you drag a region or click a window (slurp, over segel's layer
-;; shell), --shot window takes the focused window and --shot screen the whole
-;; screen (grim, over segel's wlr-screencopy). The PNG goes in varv's state
-;; directory, private to you, and Tern's popup shows it above the box: what
-;; you send goes with it, and closing without sending deletes it. Escape in
-;; the picker takes nothing. Shots older than 30 days are deleted.
-;;
-;;   varv-popup                         open it, or focus the open one
-;;   varv-popup --shot pick|window|screen  the same with a screenshot
-;;   varv-popup --print                 print the command it would run
-;;   varv-popup --print-picker          print slurp's command line, as EDN
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -30,14 +8,7 @@
 
 (def class "dev.engstrand.VarvPopup")
 
-;; Ghostty's own config (desktop/configs/ghostty/config) styles it: the theme
-;; and the design tokens' glass, accent cursor, selection and padding
-;; (tokens.conf, T447), which Rex reads too, so the popup is the same glass as
-;; varv's Inbox (T426: Tern writes the box on the terminal's background).
-
 (defn tern []
-  ;; VARV_POPUP_TERN for tests. The compositor's PATH may lack Home's
-  ;; profile when it started before it.
   (or (System/getenv "VARV_POPUP_TERN")
       (some-> (fs/which "tern") str)
       (let [t (str (fs/expand-home "~/.guix-home/profile/bin/tern"))] (when (fs/executable? t) t))
@@ -50,73 +21,48 @@
 
 (defn- quietly [f] (try (f) (catch Exception _ nil)))
 
-(defn open-popup
-  "The open popup's address, when segel runs one."
-  []
+(defn open-popup []
   (quietly #(some (fn [c] (when (= class (:class c)) (:address c))) (segel/clients))))
 
-(defn focused-window
-  "The window that has focus now, segel's id."
-  []
+(defn focused-window []
   (quietly #(parse-long (segel/ctl '(segel.main/focused)))))
 
-(defn refocus!
-  "Give focus back to WIN, from focused-window, if it still exists."
-  [win]
+(defn refocus! [win]
   (when win (quietly #(segel/focus! win))))
 
 (defn focus-popup! [addr]
   (quietly #(segel/focus! addr)))
 
-(defn shot-dir
-  "Where screenshots for the Router go: varv's state directory."
-  []
+(defn shot-dir []
   (str (fs/path (or (not-empty (System/getenv "XDG_STATE_HOME")) (fs/path (fs/home) ".local" "state"))
                 "varv" "screenshots")))
 
-(defn- tool
-  "Program NAME: on PATH, else the system's, which the compositor's PATH may lack."
-  [name]
+(defn- tool [name]
   (or (some-> (fs/which name) str)
       (let [t (str "/run/current-system/profile/bin/" name)] (when (fs/executable? t) t))
       name))
 
-(defn geometry
-  "A window's \"x,y wxh\" in layout pixels, as grim and slurp write them."
-  [{[x y] :at [w h] :size}]
+(defn geometry [{[x y] :at [w h] :size}]
   (format "%d,%d %dx%d" (long x) (long y) (long w) (long h)))
 
+;; slurp's -B defaults to a 25% white wash regardless of -b; set both explicitly.
 (def picker-colours
-  "slurp's colours (T375): its defaults wash the screen 25% white, and its
-  window boxes (-B) default to that white whatever -b says. Dim instead; a
-  drag shows its region undimmed with a mauve border."
   {"-b" "#00000066" "-B" "#00000066" "-s" "#00000000" "-c" "#cba6f7ff" "-w" "2"})
 
-(defn picker
-  "slurp's command line for --shot pick. desktop/build/varv-popup/picker-frames-e2e.bb
-  runs it (varv-popup --print-picker) over headless segel and checks its first frames."
-  []
+(defn picker []
   (into [(tool "slurp")] cat (sort picker-colours)))
 
-(defn pick!
-  "The region to take, from slurp: a drag, or a click on a window shown now.
-  nil when it is cancelled with Escape."
-  []
+(defn pick! []
   (let [boxes (->> (quietly segel/clients) (remove :hidden) (filter #(every? pos? (:size %))) (map geometry))
         {:keys [exit out]} @(apply p/process {:in (str/join "\n" boxes) :out :string :err :inherit} (picker))]
     (when (zero? exit) (not-empty (str/trim out)))))
 
-(defn- prune!
-  "Delete screenshots in DIR older than 30 days."
-  [dir]
+(defn- prune! [dir]
   (let [old (- (System/currentTimeMillis) (* 30 24 3600 1000))]
     (doseq [f (fs/glob dir "*.png") :when (< (.toMillis (fs/last-modified-time f)) old)]
       (fs/delete-if-exists f))))
 
-(defn shoot!
-  "Take a screenshot for MODE, :pick, :window or :screen, into shot-dir,
-  readable only by you. Returns its path, or nil when there is nothing to take."
-  [mode]
+(defn shoot! [mode]
   (let [region (case mode
                  :pick (or (pick!) ::none)
                  :window (or (some-> (quietly segel/active-window) not-empty geometry) ::none)
@@ -133,9 +79,7 @@
           (fs/set-posix-file-permissions path "rw-------")
           path)))))
 
-(defn shot-mode
-  "The --shot mode ARGS ask for, or nil."
-  [args]
+(defn shot-mode [args]
   (when-let [m (second (drop-while #(not= "--shot" %) args))]
     (or (#{:pick :window :screen} (keyword m))
         (do (binding [*out* *err*] (println "varv-popup: --shot takes pick, window or screen, not" m))
@@ -148,7 +92,6 @@
   (some #{"--print-picker"} *command-line-args*) (prn (picker))
   :else
   (if-let [a (open-popup)]
-    ;; One popup at a time: a shot taken now would have nowhere to go.
     (do (focus-popup! a)
         (when mode (quietly #(segel/notify! "varv" "Send or close the open popup first, then take the screenshot."))))
     (let [before (focused-window)

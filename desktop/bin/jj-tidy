@@ -1,18 +1,4 @@
 #!/usr/bin/env snabb
-;; jj-tidy (T387): tidy jj repos. A dry run by default: it prints each repo's
-;; plan (what it would do) and what needs a look (for you or an agent, see
-;; the jj-tidy skill). Every change it makes is logged with the jj operation
-;; that undoes it, in ~/.local/state/jj-tidy/log.edn.
-;;   jj-tidy [DIR|--all] [--edn]        the plan for this repo, DIR's, or every
-;;                                      repo (~/guix and ~/projects/*)
-;;   --force                            also a repo with no git remote, which
-;;                                      jj-tidy otherwise skips and says so
-;;   jj-tidy --apply [--yes] [DIR|--all]  apply the plan after asking (--yes: without)
-;;   jj-tidy land REV [DIR]             rebase REV's changes onto trunk, run the
-;;                                      repo's check, move trunk to REV
-;;   jj-tidy log [N]                    the last N undo entries (default 20)
-;;   jj-tidy --notify                   dry run of every repo; a desktop
-;;                                      notification only when something is new
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
@@ -25,14 +11,9 @@
 (defn- fail! [msg] (binding [*out* *err*] (println "jj-tidy:" msg)) (System/exit 1))
 
 (defn- remote? [dir]
-  ;; A repo jj cannot read passes, so its plan shows the error.
   (try (boolean (seq (tidy/remotes dir))) (catch Exception _ true)))
 
-(defn- targets
-  "The repos to tidy as {:repos [dir] :skipped [dir]}: every repo with --all,
-  else this one or DIR's, and of those only the ones with a git remote unless
-  FORCE."
-  [all? dir force]
+(defn- targets [all? dir force]
   (let [dirs (if all?
                (map :dir (repos/discover-jj))
                [(or (tidy/main-checkout (or dir ".")) (fail! (str "not in a jj repo: " (or dir ".") " (--all for every repo)")))])

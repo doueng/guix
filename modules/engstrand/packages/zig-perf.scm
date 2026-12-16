@@ -1,8 +1,3 @@
-;; Performance tools for the Zig projects (T394, docs/zig-perf-tooling.html):
-;; poop fixed for the M1's two PMUs, samply, Tracy 0.15's headless tools to
-;; match ztracy's client, and ztracy and zprof as Zig packages for
-;; zig-build-system. manifests/zig-perf.scm gathers them with what Guix
-;; already packages.
 (define-module (engstrand packages zig-perf)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages release-binary)
@@ -19,10 +14,7 @@
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:))
 
-;; Guix's poop 0.5.0 panics here: it opens generic hardware events, which
-;; on the M1 count only on one cluster's PMU, and dies on the cache events
-;; the M1 lacks. Upstream's latest (Zig 0.16) with a patch that names the
-;; PMU of the core poop runs on and reads a missing counter as 0.
+;; M1 hybrid PMU lacks generic cache events and needs explicit cluster PMU selection.
 (define-public poop
   (let ((commit "e1a802d19a4b8267e2fa79c3ede15c09357b31c9")
         (revision "0"))
@@ -44,8 +36,6 @@
              #:tests? #f
              #:zig-release-type "safe")))))
 
-;; samply's own aarch64 release (cargo-dist): a sampling profiler that
-;; records with perf_event_open and opens the Firefox Profiler on the result.
 (define-public samply
   (release-binary
    #:name "samply"
@@ -65,7 +55,6 @@
     (file-name (git-file-name (basename repo) tag))
     (sha256 (base32 hash))))
 
-;; The sources Tracy's CPM would download for its tools.
 (define %tracy-capstone
   (github-source "capstone-engine/capstone" "6.0.0-Alpha11"
                  "08sjjczqr5y1y3zjxqdr7n110lkbjqjpmqyzzrvr1k714209262a"))
@@ -79,11 +68,7 @@
   (github-source "nlohmann/json" "v3.12.0"
                  "09nqq56ighr3lghhn3fs399lkllghz717j0xyp87x0giw86ayh3h"))
 
-;; Tracy 0.15's command-line tools: tracy-capture records a client's zones
-;; to a .tracy file, tracy-csvexport prints every zone's count and times,
-;; tracy-update converts older captures. They match ztracy's client (0.15);
-;; Guix's tracy 0.10 cannot read it. The viewer is the GUI or the web build.
-;; The sources CPM would download are inputs instead.
+;; Matches ztracy's 0.15 wire protocol (Guix ships 0.10).
 (define-public tracy-tools
   (package
     (name "tracy-tools")
@@ -124,8 +109,7 @@ endfunction()
                        (zstd (src tool "zstd" #$%tracy-zstd))
                        (ppqsort (src tool "PPQSort" #$%tracy-ppqsort))
                        (json (src tool "json" #$%tracy-json)))
-                   ;; PPQSort is headers; its CMakeLists downloads CPM and
-                   ;; PackageProject.cmake to install them, so a plain target.
+                   ;; PPQSort's CMakeLists downloads CPM/PackageProject.cmake; replace with a minimal INTERFACE target.
                    (call-with-output-file (string-append ppqsort "/CMakeLists.txt")
                      (lambda (port)
                        (display "cmake_minimum_required(VERSION 3.14)
@@ -140,7 +124,6 @@ target_link_libraries(PPQSort INTERFACE Threads::Threads)
                            "-DCMAKE_BUILD_TYPE=Release"
                            "-DNO_ISA_EXTENSIONS=ON" "-DNO_LTO=ON" "-DNO_CCACHE=ON"
                            "-DNO_MOLD_LINKER=ON"
-                           ;; No checkout to name: GitRef.hpp says unknown.
                            "-DCMAKE_DISABLE_FIND_PACKAGE_Git=TRUE"
                            "-DCPM_USE_LOCAL_PACKAGES=OFF"
                            (string-append "-DCPM_capstone_SOURCE=" capstone)
@@ -165,9 +148,6 @@ tracy-csvexport prints a capture's zone statistics as CSV; tracy-update
 converts a capture from an older Tracy.")
     (license license:bsd-3)))
 
-;; Zig packages, installed under src/zig/ where zig-build-system's
-;; unpack-dependencies finds them (GUIX_ZIG_PACKAGE_PATH). Nothing is
-;; built: the consumer compiles them.
 (define (zig-source-package name version source synopsis home-page)
   (package
     (name name)
@@ -185,8 +165,6 @@ converts a capture from an older Tracy.")
     (description synopsis)
     (license license:expat)))
 
-;; Tracy's client (0.15) and Zig bindings; virke's trace module uses it
-;; with -Dtracy=true.
 (define-public zig-ztracy
   (let ((commit "bdfdda4a26efa0313b2a946ea6e20b17ca662610"))
     (zig-source-package
@@ -199,7 +177,6 @@ converts a capture from an older Tracy.")
      "Tracy profiler client with Zig bindings"
      "https://github.com/zig-gamedev/ztracy")))
 
-;; An allocator profiler: per-allocator counts, leaks and logging.
 (define-public zig-zprof
   (zig-source-package
    "zprof" "5.0.0"

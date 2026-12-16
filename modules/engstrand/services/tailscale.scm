@@ -1,8 +1,4 @@
 (define-module (engstrand services tailscale)
-  ;; System-level Tailscale Shepherd services shared by both the laptop
-  ;; (features/tailscale.scm) and headless builder/servers (system/builder.scm,
-  ;; system/reader.scm, system/second-brain.scm), without dragging Home
-  ;; Shepherd or user feature modules into server OS definitions.
   #:use-module (engstrand packages tailscale)
   #:use-module (engstrand topology)
   #:use-module (gnu packages base)
@@ -18,10 +14,8 @@
             tailscale-one-shot))
 
 (define* (tailscale-service #:key port (firewall-mode "iptables"))
-  "Return the tailscaled service.  PORT pins the WireGuard UDP port; without it
-tailscaled picks a random one, which a host firewall that admits only that port
-then never opens (T384).  FIREWALL-MODE sets TS_DEBUG_FIREWALL_MODE (default
-\"iptables\" for the Asahi kernel; pass #f on hosts running nftables)."
+  "Return the tailscaled service.  PORT pins the WireGuard UDP port;
+FIREWALL-MODE sets TS_DEBUG_FIREWALL_MODE (#f for nftables hosts)."
   (simple-service 'familiar-tailscale shepherd-root-service-type
     (list (shepherd-service
            (provision '(tailscaled))
@@ -33,15 +27,11 @@ then never opens (T384).  FIREWALL-MODE sets TS_DEBUG_FIREWALL_MODE (default
                       (apply (make-forkexec-constructor
                               (list #$(file-append tailscale "/bin/tailscaled")
                                     "--state=/var/lib/tailscale.state"
-                                    ;; Without it serve fails every TLS handshake: tailscaled derives the cert dir only from a
-                                    ;; state file inside a directory named tailscale.
+                                    ;; tailscaled only derives its TLS cert dir when --statedir is set or state is under .../tailscale/.
                                     "--statedir=/var/lib/tailscale"
                                     #$@(if port (list (string-append "--port=" (number->string port))) '()))
-                              ;; Without resolvconf on PATH, tailscaled overwrites
-                              ;; /etc/resolv.conf directly; openresolv then refuses
-                              ;; NetworkManager's DNS for every new network.  Tailscale
-                              ;; SSH finds the login shell with getent; without it the
-                              ;; session is a bare /bin/sh with a Debian PATH.
+                              ;; tailscaled needs resolvconf on PATH to avoid clobbering /etc/resolv.conf,
+                              ;; and getent for Tailscale SSH login shells.
                               #:environment-variables
                               (append
                                '#$(if firewall-mode
@@ -61,10 +51,9 @@ then never opens (T384).  FIREWALL-MODE sets TS_DEBUG_FIREWALL_MODE (default
 (define %tailscale-service (tailscale-service #:port %tailscale-port))
 
 (define (tailscale-one-shot name documentation . arguments)
-  "Return a one-shot Shepherd service NAME that runs `tailscale ARGUMENTS...'
-once tailscaled answers, for settings such as `set --ssh' or `serve' that
-tailscaled keeps in its state and that this restates at boot and deploy.
-Pass #:requirement REQ before the arguments to override '(tailscaled)."
+  "Return a one-shot Shepherd service NAME running `tailscale ARGUMENTS...` once
+tailscaled responds.  Pass #:requirement REQ before ARGUMENTS to override
+'(tailscaled)."
   (match arguments
     ((#:requirement requirement . args)
      (shepherd-service

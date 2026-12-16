@@ -1,4 +1,3 @@
-// Google Sheets, as test/fixtures/sheets.html reproduces it: keys go to a cell editor kept above the page.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, available, sleep, evaluate } from '../lib/chrome.mjs';

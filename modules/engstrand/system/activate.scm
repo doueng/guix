@@ -1,7 +1,4 @@
 (define-module (engstrand system activate)
-  ;; What guix system reconfigure does after its build, as programs make
-  ;; switch builds beside the system and runs with sudo (T465,
-  ;; desktop/build/switch/plan.scm), so the config is evaluated once.
   #:use-module (gnu bootloader)
   #:use-module (gnu services)
   #:use-module (gnu services shepherd)
@@ -13,10 +10,8 @@
             activate-program))
 
 (define (services-program services)
-  "A program that upgrades PID 1 to SERVICES, a list of <shepherd-service>,
-as upgrade-shepherd-services does: load their files, unload the live services
-that are gone (with all their dependents, never root, shepherd or a transient
-one) and start the auto-start ones that are not running."
+  "Return a program that upgrades PID 1 Shepherd to SERVICES (a list of
+<shepherd-service>)."
   (program-file
    "upgrade-shepherd-services.scm"
    (with-imported-modules '((gnu services herd))
@@ -26,7 +21,6 @@ one) and start the auto-start ones that are not running."
          (define auto-start
            '#$(map shepherd-service-canonical-name
                    (filter shepherd-service-auto-start? services)))
-         ;; SHEPHERD_SOCKET points it at a test's own shepherd (activate-test.bb).
          (define socket (or (getenv "SHEPHERD_SOCKET") (%shepherd-socket-file)))
          (define live (parameterize ((%shepherd-socket-file socket)) (or (current-services) '())))
          (define (canonical s) (first (live-service-provision s)))
@@ -55,9 +49,8 @@ one) and start the auto-start ones that are not running."
            (format #t "shepherd: unloaded ~a~%" to-unload))))))
 
 (define (activate-program os bootcfg generations)
-  "The program switch.bb runs as root: refuse unless the system generations
-are still GENERATIONS, whose entries BOOTCFG lists, then switch to OS, install
-the bootloader and upgrade the Shepherd services, in reconfigure's order."
+  "Return a root program that verifies system generations match GENERATIONS,
+switches to OS, installs BOOTCFG, and upgrades Shepherd services."
   (let* ((config (operating-system-bootloader os))
          (bootloader (bootloader-configuration-bootloader config)))
     (program-file

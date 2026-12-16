@@ -1,10 +1,4 @@
 #!/usr/bin/env snabb
-;; Writes src/keys.zig, roder's key names, from the sources kanata and the kernel
-;; use, so remap.edn takes kanata's names and `roder sim` prints kanata-sim's:
-;;   names  kanata 1.11's default mappings and str_to_oscode (parser/src/keys/mod.rs)
-;;   codes  linux/input-event-codes.h from Guix's linux-libre-headers
-;;   output keyberon's KeyCode variants (keyberon/src/key_code.rs), indexed by code
-;; Run: bb desktop/build/roder/keys.bb ~/.cache/kanata-sim/1.11.0
 (require '[babashka.fs :as fs] '[clojure.string :as str])
 
 (def kanata (or (first *command-line-args*) (str (fs/home) "/.cache/kanata-sim/1.11.0")))
@@ -18,7 +12,6 @@
 
 (def kmod (slurp (str kanata "/parser/src/keys/mod.rs")))
 
-;; add_default_str_osc_mappings, which kanata looks up before str_to_oscode.
 (def defaults
   (for [[_ n k] (re-seq #"\(\"([^\"]+)\", OsCode::(KEY_\w+)\)" kmod)] [k [n]]))
 
@@ -27,7 +20,6 @@
                             kmod)]
     [k (map second (re-seq #"\"([^\"]+)\"" names))]))
 
-;; Names keyleader's chords use, which kanata spells differently.
 (def extra {"ctrl" 29 "shift" 42 "space" 57 "pageup" 104 "pagedown" 109 "/" 53 "-" 12 "=" 13
             "super" 125 "meta" 125 "micmute" 248})
 

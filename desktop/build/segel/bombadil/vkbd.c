@@ -1,14 +1,4 @@
-/* A long-lived virtual keyboard for the segel Bombadil harness (T317).
- *
- * wtype makes a keyboard per call with its own keymap, so segel's key router
- * sees made-up keycodes and every call ends in a keyboard leave. This one
- * stays for the run and sends evdev codes under a US keymap, as the laptop's
- * keyboard does. Commands on stdin, one per line:
- *   k CODE 1|0   press or release an evdev key code
- *   m MASK       set the depressed modifier mask (shift 1, ctrl 4, alt 8, logo 64)
- * It prints "ready" once segel has the keyboard, and "sent" after each
- * command once segel has read it.
- */
+/* Long-lived virtual keyboard with US keymap; wtype creates a per-call keyboard with a custom keymap. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; plan.scm's Shepherd upgrade on a throwaway shepherd of this user (T465):
-;; what guix system reconfigure's upgrade-shepherd-services does, minus the
-;; second evaluation. Before: a (running), b (running, needs a), c (stopped),
-;; old (running). Target: a and d auto-start, e not.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def here (str (fs/parent (fs/real-path *file*))))
@@ -19,7 +15,6 @@
 (for-each start-service (map lookup-service '(a b old)))")
 
 (defn status
-  "{service running?} from herd status, which lists Started and Stopped services."
   []
   (let [out (herd "status")]
     (into {} (for [[_ mark name] (re-seq #"(?m)^ ([+-]) (\S+)" out)] [name (= "+" mark)]))))

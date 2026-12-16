@@ -1,6 +1,3 @@
-;; Rust crates for beatdropd (GravityLinux), generated from its Cargo.lock
-;; with `guix import crate --lockfile=Cargo.lock beatdropd`.  Regenerate them
-;; when modules/engstrand/packages/beatdrop.scm moves to a new commit.
 (define-module (engstrand packages beatdrop-crates)
   #:use-module (guix build-system cargo)
   #:use-module (guix packages)

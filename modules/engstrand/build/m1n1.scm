@@ -39,8 +39,7 @@
   (let ((new-file (string-append target ".new"))
         (old-file (string-append target ".old")))
     (write-m1n1 m1n1 new-file #:dtbs dtbs #:u-boot u-boot)
-    ;; Keep a backup copy without moving TARGET away first, so TARGET is
-    ;; replaced atomically by rename-file with zero power-loss window.
+    ;; Copy backup before atomic rename so boot.bin has no power-loss window.
     (when (file-exists? target)
       (copy-file target old-file))
     (rename-file new-file target)))
@@ -55,42 +54,22 @@
          (u-boot (string-append bootloader "/libexec/u-boot-nodtb.bin")))
     (update-m1n1 m1n1 target-bin #:dtbs dtbs #:u-boot u-boot)))
 
-;; TODO: Howto re-use this function from the grub bootloader module?
 (define (install-grub-efi-removable bootloader efi-dir mount-point)
-  ;; NOTE: mount-point is /mnt in guix system init /etc/config.scm /mnt/point
-  ;; NOTE: efi-dir comes from target list of booloader configuration
-  ;; There is nothing useful to do when called in the context of a disk
-  ;; image generation.
   (when efi-dir
-    ;; Install GRUB onto the EFI partition mounted at EFI-DIR, for the
-    ;; system whose root is mounted at MOUNT-POINT.
     (let ((grub-install (string-append bootloader "/sbin/grub-install"))
           (install-dir (string-append mount-point "/boot"))
-          ;; When installing Guix, it's common to mount EFI-DIR below
-          ;; MOUNT-POINT rather than /boot/efi on the live image.
           (target-esp (if (file-exists? (string-append mount-point efi-dir))
                           (string-append mount-point efi-dir)
                           efi-dir)))
-      ;; Tell 'grub-install' that there might be a LUKS-encrypted /boot or
-      ;; root partition.
       (setenv "GRUB_ENABLE_CRYPTODISK" "y")
       (invoke/quiet grub-install "--boot-directory" install-dir
                     "--removable"
-                    ;; "--no-nvram"
                     "--bootloader-id=Guix"
                     "--efi-directory" target-esp))))
 
 (define (install-m1n1-u-boot bootloader efi-dir mount-point)
-  ;; NOTE: mount-point is /mnt in guix system init /etc/config.scm /mnt/point
-  ;; NOTE: efi-dir comes from target list of booloader configuration
-  ;; There is nothing useful to do when called in the context of a disk
-  ;; image generation.
   (when efi-dir
-    ;; Install M1N1 onto the EFI partition mounted at EFI-DIR, for the
-    ;; system whose root is mounted at MOUNT-POINT.
-    (let* ( ;; When installing Guix, it's common to mount EFI-DIR below
-           ;; MOUNT-POINT rather than /boot/efi on the live image.
-           (target-esp (if (file-exists? (string-append mount-point efi-dir))
+    (let* ((target-esp (if (file-exists? (string-append mount-point efi-dir))
                            (string-append mount-point efi-dir)
                            efi-dir)))
       (install-bootloader-to-esp bootloader target-esp))))

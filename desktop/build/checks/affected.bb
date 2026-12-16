@@ -1,25 +1,16 @@
 #!/usr/bin/env snabb
-;; make test and make verify: the checks.edn rules covering files changed in a
-;; revision, or the rules named with --only, or all with --all; --run runs their
-;; checks after lint, --slow adds the slow and live ones. Passing checks are
-;; content-addressed cached by the tracked files their rules cover (--no-cache
-;; or NOCACHE=1 bypasses the cache).
 (load-file (str (babashka.fs/parent *file*) "/common.clj"))
 (require '[checks.common :as c] '[babashka.fs :as fs] '[clojure.string :as str] '[babashka.process :as p])
 
 (defn slug [name] (str/replace (str/lower-case name) #"\s+" "-"))
 
-(defn named
-  "The rules whose dashed name starts with one of the comma-separated NAMES."
-  [rules names]
+(defn named [rules names]
   (let [wanted (map slug (str/split names #","))]
     (filter (fn [r] (some #(str/starts-with? (slug (:name r)) %) wanted)) rules)))
 
 (def command-stamp c/command-stamp)
 
-(defn run-checks!
-  "The commands in CMDS that failed; each runs unless its stamp says it passed on these files."
-  [rules cmds {:keys [no-cache?]}]
+(defn run-checks! [rules cmds {:keys [no-cache?]}]
   (let [files (when-not no-cache?
                 (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files)))]
     (doall

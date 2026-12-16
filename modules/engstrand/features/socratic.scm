@@ -9,9 +9,6 @@
   #:use-module (guix gexp)
   #:export (feature-familiar-socratic))
 
-;; Socratic (T266) on loopback, published on the tailnet at
-;; https://asahi-guix.tailbf68ad.ts.net:8445/ . It runs as the user because
-;; its tutor is Claude Code on the user's own login (~/.local/bin/claude).
 (define %port 8796)
 (define %https-port 8445)
 
@@ -28,9 +25,7 @@
                          ("SOCRATIC_PORT" . ,(number->string %port)))
            #:strip-prefixes '("SOCRATIC_")))))
 
-;; A root one-shot: tailscaled denies `tailscale serve' to a non-operator
-;; user, so as a Home service it failed at every login (T466). The proxy
-;; needs no backend up, so it requires only tailscaled.
+;; tailscaled denies `tailscale serve` to non-operator users, so run as root.
 (define %socratic-serve-service
   (simple-service 'familiar-socratic-serve shepherd-root-service-type
     (list (tailscale-one-shot

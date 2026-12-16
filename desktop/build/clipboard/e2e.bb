@@ -1,7 +1,3 @@
-;; Copy and paste right after a focus switch, in Chrome and Ghostty, on the
-;; hidden test display. Keys are what roder sends: Cmd+C is Ctrl+Insert,
-;; Cmd+V Shift+Insert (desktop/configs/keybindings/remap.edn). Run it as make verify ONLY=clipboard-e2e, which
-;; wraps it in test-display; see docs/clipboard.html.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -49,10 +45,8 @@
 (defn token [what] (str what "-" (System/nanoTime)))
 (defn clipboard-is [t] (wait-for 3000 #(= t (clipboard))))
 
-;; Each step first focuses another window, as a switch from it would.
 (defn switch-to! [app] (focus! "clip.other") (Thread/sleep 150) (focus! app))
 
-;; Chrome: a textarea whose text the title mirrors.
 (def page
   (str "data:text/html,"
        (str/replace (java.net.URLEncoder/encode
@@ -64,7 +58,7 @@
 
 (defn chrome-argv [profile]
   ;; Flatpak binds --filesystem only for a path that exists; else Chrome makes the
-  ;; profile in its private /tmp on the runtime tmpfs, past our cleanup (T259).
+  ;; profile in its private /tmp on the runtime tmpfs, past our cleanup.
   (fs/create-dirs profile)
   (let [flags ["--ozone-platform=wayland" (str "--user-data-dir=" profile) "--no-first-run"
                "--no-default-browser-check" "--disable-sync" "--class=clip.chrome" page]]
@@ -78,8 +72,6 @@
                              (as-> s (when (str/starts-with? s "v:") (subs s 2)))))
 (defn chrome-app [] (some #(when (str/includes? (str (:app_id %)) "chrome") (:app_id %)) (windows)))
 
-;; Ghostty with the repo's configs. :rex adds the brygga window's config,
-;; whose keybind = clear drops Ghostty's defaults.
 (defn ghostty! [class rex? & cmd]
   (apply spawn! (concat ["ghostty" "--gtk-single-instance=false" "--config-default-files=false"
                          (str "--config-file=" root "/desktop/configs/ghostty/config")]

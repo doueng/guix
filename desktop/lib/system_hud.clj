@@ -1,7 +1,3 @@
-;; The System HUD's data (T462): the readings a feed gathers, shaped into the
-;; sections segel's HUD draws (segel.main/hud-update!). Pure, so
-;; desktop/build/system-hud/test.bb checks the shaping without a machine.
-;; desktop/bin/system-hud reads the sources and pushes the result.
 (ns system-hud
   (:require [clojure.string :as str]))
 
@@ -9,10 +5,7 @@
 
 (defn- fmt [pattern & xs] (apply format pattern xs))
 
-(defn- tone
-  "The tone of V against WARN and DANGER, higher being worse (or lower,
-  with :low? true)."
-  [v warn danger & {:keys [low?]}]
+(defn- tone [v warn danger & {:keys [low?]}]
   (when (some? v)
     (let [worse? (if low? <= >=)]
       (cond (worse? v danger) :danger (worse? v warn) :warn :else :ok))))
@@ -22,13 +15,7 @@
                       (< ms 5400000) (str (quot ms 60000) " min ago")
                       :else (str (quot ms 3600000) " h ago")))
 
-;; ---------------------------------------------------------------- Power
-
-(defn power-section
-  "BAT: the battery's sysfs, read live: {:power-uw :capacity :status
-  :end-threshold :time-to-empty-s :time-to-full-s :cap-asked}, where :cap-asked
-  is the charge limit a request still waits for root-helper to apply."
-  [{:keys [power-uw capacity status end-threshold time-to-empty-s time-to-full-s cap-asked]}]
+(defn power-section [{:keys [power-uw capacity status end-threshold time-to-empty-s time-to-full-s cap-asked]}]
   (let [w (some-> power-uw Math/abs (/ 1e6))
         charging? (= "Charging" status)
         capped? (and end-threshold (< end-threshold 100))]
@@ -52,15 +39,9 @@
                                   :tone (when capped? :ok)
                                   :note "C toggles 80 %"}))}))
 
-;; ---------------------------------------------------------------- obs.db
-
-(defn memory-section
-  "HOST: obs.db's latest host row (its columns as keywords, _ for -),
-  sampled over the minute before :at."
-  [{:keys [mem-total-kb mem-avail-kb swap-used-kb zram-orig-kb zram-used-kb psi-some-ms psi-full-ms] :as host}]
+(defn memory-section [{:keys [mem-total-kb mem-avail-kb swap-used-kb zram-orig-kb zram-used-kb psi-some-ms psi-full-ms] :as host}]
   (when host
     (let [used (when (and mem-total-kb mem-avail-kb) (/ (double (- mem-total-kb mem-avail-kb)) mem-total-kb))
-          ;; PSI over the collector's minute, as the share of time stalled.
           pct #(when % (/ (double %) 600.0))
           some-p (pct psi-some-ms) full-p (pct psi-full-ms)]
       {:id :memory :title "Memory"
@@ -90,12 +71,7 @@
              temp-max-c (conj {:label "Temperature" :value (fmt "%.0f °C" (double temp-max-c))
                                :tone (tone temp-max-c 75 90)}))}))
 
-;; ---------------------------------------------------------------- Disk
-
-(defn disk-section
-  "DISKS: [{:mount \"/\" :free-bytes :total-bytes}]. Headroom is what the
-  disk alert (T458) guards: under 15 % free warns, under 5 % is danger."
-  [disks]
+(defn disk-section [disks]
   (when (seq disks)
     {:id :disk :title "Disk"
      :rows (vec (for [{:keys [mount free-bytes total-bytes]} disks
@@ -107,15 +83,9 @@
                    :tone (tone free 0.15 0.05 :low? true)
                    :note (fmt "of %.0f GiB, %.0f %% used" (/ total-bytes gib) (* 100 (- 1.0 free)))}))}))
 
-;; ---------------------------------------------------------------- varv
+(def on-you-sections #{:stopped :holding-up :waiting})
 
-(def on-you-sections
-  "varv's sections whose threads wait on the person (varv.super.model)."
-  #{:stopped :holding-up :waiting})
-
-(defn varv-section
-  "SECTIONS: varv super sections' :sections, or {:error msg}."
-  [sections]
+(defn varv-section [sections]
   (cond
     (nil? sections) {:id :varv :title "varv" :rows [{:label "Workers" :value "…"} {:label "On you" :value "…"}]}
     (:error sections) {:id :varv :title "varv" :rows [{:label "Queue" :value "unreachable" :tone :warn :note (:error sections)}]}
@@ -132,20 +102,13 @@
                    (for [t (take 3 on-you)]
                      {:label (str "  " (:id t)) :value (str (:title t)) :tone nil}))})))
 
-;; ---------------------------------------------------------------- make status
-
-(defn- fix-of
-  "What a stale row asks for: what you must do (re-login, make system) or
-  make refresh."
-  [{:keys [fix]}]
+(defn- fix-of [{:keys [fix]}]
   (cond (:run fix) "make refresh"
         (str/includes? (str (:manual fix)) "re-login") "re-login"
         (str/starts-with? (str (:manual fix)) "make ") (first (str/split (:manual fix) #" \("))
         :else (str/join " " (take 3 (str/split (str (:cmd fix)) #" ")))))
 
-(defn stale-section
-  "ROWS: stale --edn's :rows (make status), or {:error msg}."
-  [rows]
+(defn stale-section [rows]
   (cond
     (nil? rows) {:id :stale :title "make status" :rows [{:label "Checking" :value "…"}]}
     (:error rows) {:id :stale :title "make status" :rows [{:label "Status" :value "failed" :tone :warn :note (:error rows)}]}
@@ -160,13 +123,7 @@
                         :tone (when-not (get-in r [:fix :run]) :warn)
                         :note (fix-of r)})))})))
 
-;; ---------------------------------------------------------------- The whole
-
-(defn hud-data
-  "The HUD's data from the readings: {:now ms :host obs-row :bat sysfs :disks
-  [...] :varv sections :stale rows}; a key left out leaves its section out,
-  so the feed may push a part."
-  [{:keys [now host bat disks] :as r}]
+(defn hud-data [{:keys [now host bat disks] :as r}]
   (let [cap? (some-> bat :end-threshold (< 100))]
     {:title "System"
      :note (str "obs " (age (when (:at host) (- now (:at host)))))
@@ -179,7 +136,5 @@
                            (when (contains? r :stale) (stale-section (:stale r)))]))
      :keys [["C" (if cap? "Charge to 100 %" "Cap at 80 %")] ["Esc" "Close"]]}))
 
-(defn next-cap
-  "The charge limit a toggle asks for from the knob's value now."
-  [end-threshold]
+(defn next-cap [end-threshold]
   (if (and end-threshold (< end-threshold 100)) 100 80))

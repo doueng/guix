@@ -1,11 +1,4 @@
 #!/usr/bin/env snabb
-;; Live check (T296): every SSH and TLS endpoint we run, and the ones we depend
-;; on that offer it, negotiates a hybrid post-quantum key exchange; Tailscale is
-;; new enough for ML-KEM in WireGuard. It only performs handshakes: no logins,
-;; no writes. docs/post-quantum.html explains each row.
-;;
-;;   bb desktop/build/pq/check.bb          probe everything, exit 1 on a classical row
-;;   bb desktop/build/pq/check.bb --list   print the probes only
 (require '[babashka.process :as p]
          '[clojure.string :as str])
 
@@ -15,14 +8,12 @@
 (def min-tailscale [1 106 3])
 
 (def ssh-probes
-  ;; [label host port]: KEX is settled before authentication, so a refused login still tells.
   [["laptop sshd" "localhost" 22]
    ["builder OpenSSH" builder 2222]
    ["builder Tailscale SSH" builder 22]
    ["GitHub git over SSH" "github.com" 22]])
 
 (def tls-probes
-  ;; [label host:port expect-pq?]
   [["varv web (tailscale serve)" (str laptop ":8443") true]
    ["system-design-prep" (str laptop ":8444") true]
    ["Socratic" (str laptop ":8445") true]
@@ -40,7 +31,6 @@
   (apply p/shell {:out :string :err :string :continue true :in ""} args))
 
 (defn ssh-handshake
-  "The KEX and host key algorithm ssh negotiates with HOST:PORT, after EXTRA options."
   [host port & extra]
   (let [{:keys [out err]} (apply run "timeout" "25" "ssh" "-vv" "-p" (str port)
                                  "-o" "BatchMode=yes" "-o" "ConnectTimeout=10"
@@ -53,8 +43,6 @@
 (def mldsa "ssh-mldsa44-ed25519@openssh.com")
 
 (defn ssh-mldsa-offered
-  "The host key algorithm HOST:PORT signs with when the client asks only for the
-  ML-DSA hybrid; a throwaway known_hosts, so ~/.ssh/known_hosts is untouched."
   [host port]
   (:host-key (ssh-handshake host port "-o" (str "HostKeyAlgorithms=" mldsa)
                             "-o" "UserKnownHostsFile=/dev/null" "-o" "StrictHostKeyChecking=no")))
@@ -74,7 +62,6 @@
         (second (re-find #"(?:Peer|Server) Temp Key: ([^,\s]+)" text)))))
 
 (defn curl-kex
-  "The key exchange Guix's curl (GnuTLS) gets from Cloudflare's trace page."
   []
   (second (re-find #"kex=(\S+)" (:out (run "curl" "-s" "--max-time" "15" "https://www.cloudflare.com/cdn-cgi/trace")))))
 

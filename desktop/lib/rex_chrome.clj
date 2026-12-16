@@ -1,20 +1,4 @@
 (ns rex-chrome
-  "A Chrome window as a Rex pane (T240). The pane runs this program, which
-  owns one window of the person's Chrome through the ext-reload helper
-  (desktop/bin/ext-reload, its op window-open, windows, window-focus and
-  window-close): it opens or adopts the window, writes a claim the brygga
-  windows hub reads to put that window where the pane's window goes, titles
-  the pane with the page, and keeps the window's URLs in a state file that
-  `rex-chrome --resume FILE` opens again after a Rex restart or a reboot
-  (OSC 7577, desktop/configs/rex/init.lua trusts it).
-
-  The window closing ends the program, so Rex closes the pane. The pane
-  closing (a hangup while the Rex server still answers) closes the window; a
-  hangup because the server stops leaves both the window and the state, which
-  the resumed program adopts again.
-
-  Claim: $XDG_RUNTIME_DIR/rex-chrome/BLOCK.edn {:block :pid :window :address}.
-  State: ~/.local/state/rex-chrome/ID.edn {:urls [..] :window :address}."
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
             [babashka.process :as p]
@@ -26,22 +10,14 @@
 
 (def program "rex-chrome")
 
-;; ---- paths ----
-
 (defn runtime-dir [] (or (System/getenv "XDG_RUNTIME_DIR") (System/getProperty "java.io.tmpdir")))
 
 (defn claims-dir [] (or (System/getenv "REX_CHROME_CLAIMS") (str (runtime-dir) "/rex-chrome")))
 
-(defn state-dir
-  "Where the panes' state files live: under ~/.local/state, which the resume
-  rule in desktop/configs/rex/init.lua names, whatever XDG_STATE_HOME says."
-  []
+(defn state-dir []
   (or (System/getenv "REX_CHROME_STATE") (str (System/getenv "HOME") "/.local/state/rex-chrome")))
 
-(defn claim-file
-  "Where the claim of BLOCK lives in DIR: the block id with characters a file
-  name cannot hold made safe."
-  [dir block]
+(defn claim-file [dir block]
   (str dir "/" (str/replace (str block) #"[^A-Za-z0-9_.:-]" "_") ".edn"))
 
 (defn new-state-file [] (str (state-dir) "/" (quot (System/currentTimeMillis) 1000) "-" (rand-int 100000) ".edn"))
@@ -56,33 +32,20 @@
 
 (defn alive? [pid] (boolean (some-> pid long (java.lang.ProcessHandle/of) (.orElse nil) (.isAlive))))
 
-(defn claims
-  "Every live claim in DIR, a block's map each."
-  [dir]
+(defn claims [dir]
   (if (fs/exists? dir)
     (vec (for [f (fs/glob dir "*.edn") :let [c (read-edn (str f))] :when (and (map? c) (alive? (:pid c)))] c))
     []))
 
-;; ---- the plan, pure ----
-
 (defn urls-of [w] (mapv :url (:tabs w)))
 
-(defn adoptable
-  "The window of WINDOWS (the helper's list) to adopt for SAVED, the state
-  file's map, when no live claim in CLAIMED (window ids) holds it: the one it
-  had, while Chrome still runs, else one Chrome restored with the same tabs.
-  Never an incognito window."
-  [windows claimed saved]
+(defn adoptable [windows claimed saved]
   (let [free (remove #(or (:incognito %) (claimed (:id %)) (not= "normal" (:type % "normal"))) windows)]
     (or (some #(when (= (:window saved) (:id %)) %) free)
         (when (seq (:urls saved))
           (some #(when (= (:urls saved) (urls-of %)) %) free)))))
 
-(defn new-address
-  "The address of the Chrome window that opened, from the window manager's
-  Chrome windows BEFORE and AFTER ([{:address :title :focused}]), or nil when
-  none or several did; TITLE, the page's, settles a tie."
-  [before after title]
+(defn new-address [before after title]
   (let [old (set (map :address before))
         fresh (remove #(old (:address %)) after)]
     (cond (= 1 (count fresh)) (:address (first fresh))
@@ -91,18 +54,13 @@
 
 (defn active-title [w] (or (some #(when (:active %) (:title %)) (:tabs w)) ""))
 
-(defn pane-title
-  "What the pane is titled for window W: its page, else Chrome."
-  [w]
+(defn pane-title [w]
   (let [t (str/trim (str/replace (active-title w) #"[\x00-\x1f\x7f]" ""))]
     (if (str/blank? t) "Chrome" (subs t 0 (min 120 (count t))))))
 
 (defn osc-title [t] (str "\u001b]2;" t "\u001b\\"))
 
-(defn screen
-  "What the pane's terminal shows: in windows mode no one sees it, in the
-  one-window client it says where the page is."
-  [{:keys [status window]}]
+(defn screen [{:keys [status window]}]
   (str "\u001b[H\u001b[2J"
        "Chrome pane (rex-chrome)\r\n\r\n"
        (case status
@@ -114,14 +72,9 @@
          (str status))
        "\r\n"))
 
-;; ---- I/O ----
-
 (def hub-port (parse-long (or (System/getenv "EXT_RELOAD_PORT") "7357")))
 
-(defn hub!
-  "The ext-reload helper's answer to M, or nil when the hub or the helper is
-  not there."
-  [m]
+(defn hub! [m]
   (try (let [r (-> (http/post (str "http://127.0.0.1:" hub-port "/command")
                               {:headers {"x-ext-reload" "1" "content-type" "application/json"}
                                :body (json/generate-string m) :timeout 10000})
@@ -131,10 +84,7 @@
 
 (defn chrome-windows [] (:windows (hub! {:op "windows"})))
 
-(defn session-env
-  "The desktop's variables, filled from the runtime directory when this runs
-  without them, as a pane Rex resumes does under the server's environment."
-  []
+(defn session-env []
   (let [env (into {} (System/getenv))
         found (when-not (or (get env "SEGEL_SOCKET") (get env "SWAYSOCK"))
                 (session/wayland-env))]
@@ -145,10 +95,7 @@
 
 (def env (delay (session-env)))
 
-(defn wm-kind
-  "The window manager to ask for Chrome's windows; REX_CHROME_WM=none (tests)
-  asks none."
-  []
+(defn wm-kind []
   (cond (= "none" (System/getenv "REX_CHROME_WM")) nil
         (get @env "SWAYSOCK") :sway
         (get @env "SEGEL_SOCKET") :segel))
@@ -160,9 +107,7 @@
     (mapcat sway-leaves (concat (:nodes n) (:floating_nodes n)))
     [n]))
 
-(defn wm-chrome-windows
-  "Chrome's windows as the window manager has them: [{:address :title :focused}]."
-  []
+(defn wm-chrome-windows []
   (try
     (case (wm-kind)
       :segel (binding [segel/*socket* (get @env "SEGEL_SOCKET")]
@@ -184,9 +129,7 @@
       nil)
     (catch Exception _ nil)))
 
-(defn start-chrome!
-  "Start Chrome when its helper does not answer, and wait up to 30 s for it."
-  []
+(defn start-chrome! []
   (when-not (chrome-windows)
     (p/process [(or (System/getenv "REX_CHROME_LAUNCHER") "chrome-unified")] {:out :discard :err :discard :extra-env @env})
     (loop [i 0]
@@ -194,19 +137,13 @@
         (Thread/sleep 200)
         (recur (inc i))))))
 
-(defn rex-up?
-  "Whether the Rex server this pane belongs to still answers."
-  []
+(defn rex-up? []
   (let [addr (or (not-empty (System/getenv "REX_SERVER")) (str (runtime-dir) "/rex/server.sock"))
         path (str/replace addr #"^unix://" "")]
     (try (with-open [_ (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of path))] true)
          (catch Exception _ false))))
 
-(defn address-of!
-  "The window manager's address of Chrome window W, given the Chrome windows
-  BEFORE it opened: the one that appeared, else the focused one after the
-  helper focuses W."
-  [w before]
+(defn address-of! [w before]
   (when (wm-kind)
    (or (loop [i 0]
         (or (new-address before (wm-chrome-windows) (active-title w))
@@ -216,12 +153,7 @@
             (Thread/sleep 150)
             (or (wm-focused-chrome) (when (< i 10) (recur (inc i)))))))))
 
-;; ---- the program ----
-
-(defn open!
-  "Adopt or open the window for SAVED, starting Chrome first when START?;
-  returns [window address], or nil when Chrome's helper does not answer."
-  [saved start?]
+(defn open! [saved start?]
   (when start? (start-chrome!))
   (when-let [ws (chrome-windows)]
     (let [claimed (set (keep :window (claims (claims-dir))))
@@ -254,15 +186,13 @@
         block (System/getenv "REX_BLOCK")
         claim (when block (claim-file (claims-dir) block))
         out (fn [s] (print s) (flush))
-        ;; :status :opening, :open, :no-chrome; :window the helper's map.
         cur (atom {:status :opening})
         ask (atom nil)
         done (atom false)
         show! (fn [m] (when (not= m @cur) (reset! cur m) (out (screen m))))
         forget! (fn [] (fs/delete-if-exists state) (some-> claim fs/delete-if-exists))]
     (out (str (osc-title "Chrome") (screen @cur)))
-    ;; A hangup: the pane closed, so close the window too, unless the Rex
-    ;; server is going away, when the resumed pane adopts the window again.
+    ;; Wait briefly before probing rex-up?: Rex sends SIGHUP on both pane close and server stop.
     (.addShutdownHook (Runtime/getRuntime)
                       (Thread. (fn []
                                  (when-not @done
@@ -286,17 +216,12 @@
         (let [ws (chrome-windows)
               now (some #(when (= (:id w) (:id %)) %) ws)]
           (cond
-            ;; Chrome went away: wait for it, then adopt or open again.
             (nil? ws) (recur (assoc s :w nil :start? false))
-            ;; Gone, but Chrome restarted between two looks and restored it
-            ;; with its tabs under a new id: adopt that one.
             (and (nil? now) (adoptable ws (set (keep :window (claims (claims-dir)))) (assoc saved :window nil)))
             (recur (assoc s :w nil :start? false))
-            ;; The helper answers and the window is gone: the person closed it.
             (nil? now) (do (log "window closed" (:id w))
                            (reset! done true)
                            (forget!)
-                           ;; A resumed pane runs this from a shell, which would stay.
                            (when block (p/sh "rex" "--autostart=false" "--timeout" "3s" "block" "close" block))
                            (System/exit 0))
             :else

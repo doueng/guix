@@ -4,15 +4,8 @@
   #:use-module (guix gexp)
   #:use-module (guix packages))
 
-;; snabb (T249), the Babashka replacement. It is built from its checkout,
-;; like skal: its own guix.scm defines the package (a static aarch64 Zig
-;; build), so the recipe lives with the code it builds.
 (define-public snabb (checkout-package "snabb" (checkout-dir "SNABB_DIR" "snabb")))
 
-;; bb as snabb (T256, stage 5): bin/bb and bin/snabb are links to
-;; snabb's binary. The bb
-;; link is named bb, so its processes are called bb as Babashka's
-;; were (earlyoom's prefer-regexp, obs and stale read that name).
 (define-public snabb-bb
   (package
     (name "snabb-bb")
@@ -36,7 +29,4 @@ scripting runtime.")
     (home-page "file:///home/engstrand/guix/desktop/build/snabb")
     (license #f)))
 
-;; The bb that Home's profile and skal run. Babashka is off the profiles;
-;; (engstrand packages babashka) stays only as the oracle of
-;; snabb's own checks (T404: the builder and second-brain run snabb).
 (define-public %bb snabb-bb)

@@ -8,7 +8,6 @@
             [vimium-cljs.dispatch :as d]
             [vimium-cljs.keys :as k]))
 
-;; The key map the content script uses: Vimium's defaults with config/key-mappings over them.
 (def mappings (k/effective-mappings (k/mappings-text config/key-mappings)))
 (def trie (k/trie mappings))
 (def ctx {:trie trie :pass-keys "" :enabled true})
@@ -65,7 +64,6 @@
       (and (= :normal (:mode state)) (k/reset-state? (:keys state))
            (case focus
              :field (or (= [:blur] effect) (not= :normal (:mode st)))
-             ;; the app ends the edit and focuses its catcher, where typing goes on
              :app-field (or (= [:pass] effect) (not= :normal (:mode st)))
              :catcher (:suspended state)
              true)))))
@@ -77,8 +75,6 @@
       (and (= [:suspend] effect) (:suspended st) (d/consume? effect)))))
 
 (defspec an-app-field-gives-every-key-to-the-app 300
-  ;; A Sheets cell or formula bar: typing and Escape alike are Sheets', which ends the edit
-  ;; on Escape and focuses its catcher again, so a second Escape gives normal mode.
   (prop/for-all [evs (gen/vector gen-event 1 20)]
     (let [steps (run d/initial (map vector (repeat :app-field) evs))
           [st effect] (first (run (first (last steps)) [[:catcher {:key "Escape"}]]))]
@@ -90,7 +86,6 @@
                  evs (gen/vector (gen/such-that #(:text? (key-of %)) gen-event 100) 1 20)]
     (let [st (assoc st :mode :normal :suspended true)]
       (every? (fn [[_ effect]] (d/consume? effect))
-              ;; i (focusInput) resumes typing, after which text belongs to the editor
               (take-while (fn [[_ effect]] (not= [:resume] effect))
                           (run st (map vector (repeat :catcher) evs)))))))
 
@@ -117,9 +112,8 @@
            (case where
              :bg (boolean (:bg info))
              :top (not (:bg info))
-             ;; only commands about the keyboard itself stay in the frame that has it
-              :here (boolean (or (#{"enterVisualMode" "enterVisualLineMode"} name)
-                                 (re-find #"^LinkHints\." name))))))))
+             :here (boolean (or (#{"enterVisualMode" "enterVisualLineMode"} name)
+                                (re-find #"^LinkHints\." name))))))))
 
 (deftest docs-scrolls-the-top-frame
   (is (= :top (d/command-frame "scrollDown" (commands/by-name "scrollDown") false true)))
@@ -149,8 +143,6 @@
     (is (d/edits-text? {:key "Enter"}))
     (is (not (d/edits-text? {:key "a" :ctrl true})))
     (is (not (d/edits-text? {:key "ArrowLeft"})))))
-
-;; The mode badge (d/indicator) against what keys really do.
 
 (defn badge [st focus] (d/indicator {:mode (:mode st) :suspended (:suspended st) :focus focus}))
 

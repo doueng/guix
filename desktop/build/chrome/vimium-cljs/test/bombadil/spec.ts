@@ -1,10 +1,8 @@
-// Key presses go through /__ctl/keys (trusted events over the DevTools pipe): the extension ignores synthetic events.
 import { always } from "@antithesishq/bombadil";
 import { actions, extract, registerCustomAction, weighted } from "@antithesishq/bombadil/browser";
 import { back, clicks, scroll, waitOnce } from "@antithesishq/bombadil/browser/defaults/actions";
 
 type Link = { id: string; visible: boolean; hint: string | null };
-// docs.html, the Google Docs fixture: text in its 1px key-catcher frame and the mode the content script keeps there.
 type Docs = { text: string; editorTop: number; typingFocus: boolean; frameMode: string; suspended: boolean; hints: [string, string][] };
 type Sheet = { cells: Record<string, string>; active: string; editing: string | null; editorText: string; top: number;
   editorFocused: boolean; formulaFocused: boolean; suspended: boolean; hints: [string, string][] };
@@ -15,8 +13,6 @@ type Facts = {
   frames: Record<string, Facts>;
   docs: null | Docs;
   sheet: null | Sheet;
-  // the badge (data-vimium-cljs-indicator) and the one the DOM says it should be (probe.js), with how long
-  // the probe has seen that expectation hold
   indicator: string | null; expected: string | null; expectedMs: number;
   last: null | { kind: string; seq: string; before: Facts; after: Facts; field?: string };
 };
@@ -29,7 +25,6 @@ const f = () => facts.current as Facts | null;
 
 export const hintsCoverVisibleLinks = always(() => {
   const x = f();
-  // Markers are drawn once; links scrolled into view later are not hinted, as in Vimium.
   if (!x || x.mode !== "hints" || x.hintsMs < 600 || x.scrollY !== x.hintsScrollY) return true;
   const frames = Object.values(x.frames || {}).filter((fr) => fr.mode === "hints");
   const all = [x, ...frames];
@@ -38,8 +33,6 @@ export const hintsCoverVisibleLinks = always(() => {
   return new Set(hints).size === hints.length && hints.every((h) => hints.every((o) => o === h || !o.startsWith(h)));
 });
 
-// The badge names the mode of the frame with the keyboard. It follows through the service worker from a frame
-// nobody sees (Docs), so a change gets a second before it counts.
 const badgeOf = (m: string | null) => m === "visual-line" ? "visual" : m;
 const badgeAgrees = (x: { indicator: string | null; expected: string | null } | null | undefined) =>
   !x || x.expected === null || x.expected === undefined || badgeOf(x.indicator) === x.expected;
@@ -49,7 +42,6 @@ export const badgeMatchesTheMode = always(() => {
   return !x || x.expectedMs < 1000 || badgeAgrees(x);
 });
 
-// After each key or click action has settled, the badge shows its mode at once.
 export const badgeSettlesWithTheMode = always(() => {
   const l = f()?.last as any;
   return !l || !l.after || l.kind === "vomnibar" || l.kind === "newtab" || badgeAgrees(l.after);
@@ -113,13 +105,11 @@ export const vomnibarEscapeCloses = always(() => {
   return !l || l.end !== "esc" || (!l.closed.open && l.pageFocused && l.after.active === l.before.active);
 });
 
-// The rows on screen are the ranking for the typed text, also after Tab moved the highlight.
 export const vomnibarRowsForTypedText = always(() => {
   const l = vl();
   return !l || [l.typed, l.moved].every((v) => !v || (v.for === v.value && v.items.filter((i) => i.selected).length <= 1));
 });
 
-// Enter or Escape ends it: nothing is drawn after, and the typed text stays (the new tab page once cleared it and showed every row).
 export const vomnibarStillAfterEnd = always(() => {
   const l = vl();
   return !l || l.drawnAfterEnd.every((d) => d.what !== "rows" && d.query === l.typed.value);
@@ -143,7 +133,6 @@ export const vomnibarNoDuplicateTabs = always(() => {
 
 export const findHighlightsMatches = always(() => {
   const l = f()?.last;
-  // the badge says whether / reaches vimium-cljs or types in an editor
   if (!l || l.kind !== "find" || l.before.indicator === "insert") return true;
   return l.after.findHighlights === l.after.needles && l.after.findCurrent === (l.after.needles ? 1 : 0);
 });
@@ -152,8 +141,6 @@ const settle = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ctl = (path: string) => fetch(path).then((r) => r.json());
 const probeOf = (w: any) => w.__probeFacts ? w.__probeFacts(false) : null;
 
-// Escape until the badge says normal mode: one leaves hints, typing or a field; a Sheets cell takes two,
-// since its first Escape is the sheet's.
 async function toNormal(w: any) {
   for (let i = 0; i < 3; i++) {
     await ctl(`/__ctl/keys?seq=${encodeURIComponent("<esc>")}`);
@@ -245,7 +232,6 @@ const vomnibar = registerCustomAction("vomnibar", async (_d, window, key: string
     closed, pageFocused, before, after: probeOf(w), tabsBefore, tabsAfter, drawnAfterEnd, seq: text };
 });
 
-// A pick on the new tab page: it stays put while the tab navigates or switches.
 const newTabPick = registerCustomAction("newTabPick", async (_d, window, what: string) => {
   const w = window as any;
   const text = what === "url" ? `${w.location.host}/frame.html?ntp` : what;
@@ -287,9 +273,6 @@ const keyActions = weighted([
     ["jkf", "gg/x", "Fd u", "hello j"].map((t) => typeInto(id, t))))],
 ]);
 
-// Google Docs: random key runs over the docs.html fixture. A run with no Escape, typed while the editor takes text,
-// must all land in the document; a run while typing is suspended, without i or f (whose hints can click back into
-// the document), must type nothing; a run ending in Escape must end in normal mode with no hints.
 const docsKeys = registerCustomAction("docsKeys", async (_d, window, seq: string) => {
   const w = window as any;
   if (!w.__docsFacts) return;
@@ -328,8 +311,6 @@ export const docsEscapeEndsInNormalMode = always(() => {
   return l.after.docs.frameMode === "normal" && l.after.docs.hints.length === 0;
 });
 
-// The badge against what keys do in the Docs editor: INSERT means plain keys land in the document,
-// NORMAL means they type nothing (bar i and f, whose hints can click back into it).
 export const docsBadgeInsertTypes = always(() => {
   const l = dl();
   if (!l || l.before.indicator !== "insert" || !l.before.docs.typingFocus || l.seq.includes("<")) return true;
@@ -349,7 +330,6 @@ export const docsEscapeEndsWithNormalBadge = always(() => {
   return l.after.indicator === "normal";
 });
 
-// Google Sheets: the same over sheets.html, whose cell editor sits off the page until a cell is edited.
 const sheetKeys = registerCustomAction("sheetKeys", async (_d, window, seq: string) => {
   const w = window as any;
   if (!w.__sheetFacts) return;
@@ -371,7 +351,6 @@ export const sheetBadgeInsertTypes = always(() => {
   const b = l.before.sheet, a = l.after.sheet;
   // a contenteditable keeps a trailing space as a no-break space
   const text = (s: string) => s.replace(/\u00a0/g, " ");
-  // the run lands where the caret is, all of it
   const was = text(b.editing ? b.editorText : ""), now = text(a.editorText);
   return now.length === was.length + l.seq.length && now.includes(text(l.seq)) && a.top === b.top && a.hints.length === 0;
 });
@@ -383,7 +362,6 @@ export const sheetBadgeNormalNeverTypes = always(() => {
   return !a.editing && JSON.stringify(a.cells) === JSON.stringify(b.cells);
 });
 
-// Escape is the sheet's while a cell or the formula bar is edited; a second one always reaches normal mode.
 export const sheetEscapeTwiceEndsWithNormalBadge = always(() => {
   const l = sl();
   if (!l || !l.seq.endsWith("<esc><esc>") || !l.after.sheet.editorFocused) return true;

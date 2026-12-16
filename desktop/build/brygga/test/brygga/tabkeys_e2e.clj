@@ -1,18 +1,4 @@
 (ns brygga.tabkeys-e2e
-  "Cmd+1 to Cmd+9 pick Rex's tabs, Cmd+9 the last, as in Chrome (T225).
-  Each Cmd+N goes through roder's remaps (roder sim with remap.edn, as
-  desktop/build/roder/e2e.bb does), which make it Ctrl+N, and what roder
-  would emit is typed with wtype into the focused Rex window on the hidden
-  test display (T200), against a throwaway Rex server with four tabs. The
-  engine's tab/select-N takes Ctrl+N. Checked in the one-window mode, a
-  Ghostty running bb attach, and in the windows mode, the hub with brygga-panes
-  drawing a window per pane, where the tab's window must take the focus too.
-  There, Super+Return (desktop/bin/mux-tab 1) from another app must go back
-  to the tab left with no other tab focused or active on the way, a trace of
-  sway's focus events and Rex's active_window_changed events, which hold
-  every change however brief, and select tab 1 from Rex (T301).
-
-    bb verify:tabkeys [--keep]"
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -51,8 +37,6 @@
 (defn- active [s sid] (:active_window_id (view s sid)))
 
 (defn- roder-bin
-  "This checkout's roder build, else the installed one; sim reads the remap
-  file it is given, so either checks this checkout's remap.edn."
   []
   (let [local (str (fs/path checkout "desktop" "build" "roder" "zig-out" "bin" "roder"))]
     (if (fs/exists? local) local (some-> (fs/which "roder") str))))
@@ -61,8 +45,6 @@
                           "LAlt" "alt" "RAlt" "altgr" "LGui" "logo" "RGui" "logo"})
 
 (defn emitted
-  "What roder emits for the physical EVENTS (kanata-sim's text), as wtype
-  arguments."
   [events]
   (let [{:keys [out err exit]} @(p/process [(roder-bin) "sim" "-c" (str checkout "/desktop/configs/keybindings/remap.edn")]
                                            {:in events :out :string :err :string})]
@@ -77,7 +59,6 @@
                  (str/split-lines out)))))
 
 (defn- cmd!
-  "Press Cmd+N on the keyboard, as roder would pass it on. Returns the wtype args."
   [n]
   (let [args (emitted (str "d:lmet t:10 d:" n " t:10 u:" n " t:10 u:lmet t:100"))]
     (apply in-display "wtype" "-k" "Shift_L" "-s" "150" args)
@@ -91,8 +72,6 @@
 (defn- focused [] (some #(when (:focused %) %) (sway-windows)))
 
 (defn- presses!
-  "Cmd+2, Cmd+4, Cmd+2 and Cmd+9 with four tabs; each must show its tab, and
-  WINDOW?, when given, must hold for the tab's number and the focused window."
   [s sid mode window?]
   (let [ids (tab-ids s sid)]
     (check! (str mode ": the session has four tabs") (= 4 (count ids)) (pr-str ids))
@@ -105,10 +84,6 @@
                 (pr-str {:roder args :active (active s sid) :want (get ids (dec want)) :focused (:title (focused))}))))))
 
 (defn- moves!
-  "Alt+Space t H and t L (T293): the Rex leader tree runs rex -C
-  brygga do mx.leader.t_shift_h or t_shift_l, which must move the shown
-  tab one place in Rex's order, keep it shown, and leave the windows' tab
-  numbers in order: the moved tab's window is numbered by its new place."
   [s sid]
   (let [[a b c d] (tab-ids s sid)
         do! (fn [action] (let [{:keys [exit err]} (ts/rex! s "-C" "brygga" "do" action)]
@@ -131,9 +106,6 @@
                          :focused (:title (focused)) :numbers (numbers)}))))))
 
 (defn- focus-trace!
-  "Record sway's window focus events on the test display, in order, into
-  an atom; returns [atom stop!]. Read from sway's IPC socket itself, as
-  brygga.place/events! does: swaymsg -m holds its events in a pipe's buffer."
   []
   (let [sock (str/trim (:out (in-display "printenv" "SWAYSOCK")))
         ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of sock))
@@ -163,18 +135,12 @@
     [seen #(.close ch)]))
 
 (defn- active-trace!
-  "Record each tab Rex makes active, from its active_window_changed
-  events, in order, however briefly: polling session.view misses a short
-  flash of another tab. Returns [derefable stop!]; the trace starts with
-  the tab active now."
   [s sid]
   (let [{:keys [events stop!]} (rd/events! s sid)
         now (active s sid)]
     [(delay (vec (dedupe (cons now (rd/active-windows @events))))) stop!]))
 
 (defn- mux-tab!
-  "Run desktop/bin/mux-tab N on the test display, as Super+Return (N 1)
-  does, against server S and the hub's windows file beside SOCK."
   [s root n]
   (let [bin (str root "/mux-tab-bin")]
     (fs/create-dirs bin)
@@ -185,10 +151,6 @@
            [(str (fs/which "snabb")) (str checkout "/desktop/bin/mux-tab") (str n)])))
 
 (defn- super-return!
-  "Super+Return from another app (T301): with tab 2 shown and another app
-  focused, mux-tab 1 goes back to tab 2 in one step. Rex's active tab must
-  stay tab 2 throughout and every pane window that takes the focus must be
-  tab 2's: a flash of tab 1 fails. Pressed again in Rex, it shows tab 1."
   [s sid root]
   (let [ids (tab-ids s sid)
         tab? (fn [n w] (and (= pane-class (:app w)) (str/starts-with? (str (:title w)) (str n " "))))
@@ -229,10 +191,6 @@
         (in-display "pkill" "-f" (str "class=" other-app))))))
 
 (defn- past-the-end!
-  "With the three startup tabs, tab 5 (rex do mx.tab.select_5, as Cmd+5
-  and Alt+Space t 5 run it, then mux-tab 5) shows tab 3, the last, and
-  focuses its window, with no notification: the hub writes what it would
-  notify to BRYGGA_ECHO_FILE (T385)."
   [s sid root]
   (let [ids (tab-ids s sid)
         echo (str root "/echo.txt")
@@ -319,8 +277,6 @@
         (in-display "pkill" "-f" "brygga-panes --open")))))
 
 (defn- phase!
-  "Run F with a Rex server of its own, logs in ROOT/TAG: a client that went
-  stays in Rex's client list a while, and rex -C brygga then names two."
   [root tag f]
   (let [dir (str root "/" tag)
         _ (fs/create-dirs dir)

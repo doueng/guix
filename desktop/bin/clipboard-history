@@ -36,9 +36,7 @@
                   (or (re-find secret-class-re (str (:class w)))
                       (re-find secret-title-re (str (:title w))))))))
 
-(defn read-capped
-  "Bytes from IN, or nil when there are more than LIMIT."
-  [^java.io.InputStream in limit]
+(defn read-capped [^java.io.InputStream in limit]
   (let [buf (.readNBytes in (int (inc limit)))]
     (when (<= (alength buf) limit) buf)))
 
@@ -54,8 +52,6 @@
               (log "skipped an entry over" max-bytes "bytes")))))
 
 (defn paste! []
-  ;; segel replies before it closes its pick list, so give the window a moment to
-  ;; get the keyboard back. Shift+Insert is what roder sends for Cmd+V.
   (Thread/sleep 50)
   (p/sh {:continue true} "wtype" "-M" "shift" "-k" "Insert" "-m" "shift"))
 

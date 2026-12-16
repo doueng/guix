@@ -1,11 +1,4 @@
 (ns brygga.scrollback-verify
-  "Alt+Space e, the pane's scrollback in the editor, closes silently (T490),
-  in the windows mode on the hidden display against a throwaway Rex server.
-
-  The scrollback opens in a float that closes with its editor. Closing it,
-  with the text unchanged and with it edited, leaves the pane's tab as it
-  was, its text untouched, and sends no error notification: before T490 each
-  close showed 'block not found: block:<the float> (not_found)'."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -40,9 +33,6 @@
   (let [t (slurp? echo)] (subs t (min from (count t)))))
 
 (defn- editor-stub!
-  "A tern in BIN that records the file it was given, holds the float open
-  until ROOT/editor-quit appears, and appends a line first when ROOT/edit
-  exists, as an edit the person made."
   [bin root]
   (let [f (str bin "/tern")]
     (spit f (str "#!" (fs/which "snabb") "\n"
@@ -85,7 +75,6 @@
           (fs/delete-if-exists (str root "/editor-file"))
           (if edit? (spit (str root "/edit") "") (fs/delete-if-exists (str root "/edit")))
           (let [from (count (slurp? echo))]
-            ;; The hub refuses commands until its engine has loaded them.
             (wait-for 20000 #(or (fs/exists? (str root "/editor-file"))
                                  (do (do! "mx.leader.e") (wait-for 3000 (fn [] (fs/exists? (str root "/editor-file")))))))
             (check! (str "Alt+Space e opens the scrollback in the editor (" what ")")

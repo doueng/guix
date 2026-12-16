@@ -5,8 +5,6 @@
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:))
 
-;; The root helper (T322, T465), from desktop/build/root-helper as a static
-;; aarch64 musl binary.
 (define-public root-helper
   (package
     (name "root-helper")

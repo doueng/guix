@@ -1,18 +1,4 @@
 #!/usr/bin/env snabb
-;; Tests desktop/build/segel/segel-session.scm, segel's SDDM session wrapper (T311).
-;;
-;;   bb desktop/build/segel/session-test.bb          stand-ins for segel: exit status,
-;;                                                  stderr, abort with core, SIGTERM
-;;   bb desktop/build/segel/session-test.bb --e2e [SEGEL-PKG]
-;;       the built package's bin/segel-session (default: guix build of
-;;       modules/engstrand/packages/segel.scm) runs segel --nested on a hidden
-;;       test display with a private bus; segel spawns chrome-unified as the
-;;       launcher's Open Chrome row does, Chrome maps and segel stays up; then
-;;       segel is aborted and session.log names SIGABRT and keeps its core.
-;;
-;; Nothing reaches the user's session: the display is test-display's, the bus,
-;; state and roder socket are temporary, Chrome gets its own profile, and only
-;; processes this test started are killed, by pid.
 
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -28,8 +14,6 @@
 
 (defn session-log [dir] (let [f (str dir "/state/segel/session.log")] (if (fs/exists? f) (slurp f) "")))
 (defn cores [dir] (map str (fs/glob (str dir "/state/segel") "core-*")))
-;; Whether the kernel pipes cores to the system's handler (T458), which keeps
-;; them in /var/lib/cores; else they land in the working directory.
 (def piped? (str/starts-with? (str/trim (slurp "/proc/sys/kernel/core_pattern")) "|"))
 (defn core-kept? [dir log]
   (if piped?
@@ -49,9 +33,7 @@
                    (p/process (concat ["guile" "--no-auto-compile" script] args)
                               {:dir dir :extra-env (merge {"XDG_STATE_HOME" (str dir "/state")} env)
                                :out :string :err :string}))
-        ;; The abort cases below are about a session that ends; restarts have their own.
         wrap (fn [& args] (apply wrap-env {"SEGEL_SESSION_RESTARTS" "0"} args))
-        ;; A stand-in segel that notes each start in starts.txt, then runs BODY.
         stand-in (fn [name body]
                    (let [f (str dir "/" name)]
                      (spit f (str "#!" (fs/which "sh") "\necho \"" name " ${SEGEL_RESTARTED:-first}\" >> " dir "/starts.txt\n" body "\n"))
@@ -74,7 +56,6 @@
           (check "session.log names SIGABRT and the core" (str/includes? log "killed by SIGABRT, core dumped") log)
           (check (if piped? "session.log names the handler's core" "the core moves to the state directory")
                  (core-kept? dir log) (pr-str (cores dir)))))
-      ;; segel restart: status 75 starts the newest segel, which says why.
       (let [old (stand-in "old" "exit 75")
             new (stand-in "new" "exit 0")
             r @(wrap-env {"SEGEL_RESTART_BIN" new} old)]
@@ -82,13 +63,11 @@
                (and (= 0 (:exit r)) (= ["old first" "new upgrade"] (starts))) (pr-str (starts) (:err r)))
         (check "session.log says segel asked to restart" (str/includes? (session-log dir) "segel asked to restart: starting ") (session-log dir)))
       (fs/delete (str dir "/starts.txt"))
-      ;; A crash starts segel again, until the third within a minute.
       (let [crasher (stand-in "crasher" "kill -SEGV $$")
             r @(wrap-env {"SEGEL_RESTART_BIN" crasher} crasher)]
         (check "crashes restart segel, and the third in a minute ends the session as it did"
                (and (= 139 (:exit r)) (= ["crasher first" "crasher crash" "crasher crash"] (starts))) (pr-str (:exit r) (starts)))
         (check "session.log says segel crashed and starts again" (str/includes? (session-log dir) "segel crashed: starting ") (session-log dir)))
-      ;; A new build that fails before it is healthy: the old one comes back.
       (doseq [[what body] [["crashes" "kill -SEGV $$"] ["exits 1" "exit 1"]]]
         (fs/delete-if-exists (str dir "/starts.txt"))
         (let [old (stand-in "old" "if [ -z \"$SEGEL_RESTARTED\" ]; then sleep 1.3; exit 75; fi; exit 0")
@@ -97,14 +76,12 @@
           (check (str "a new segel that " what " at start: the old one runs again, the login stays")
                  (and (= 0 (:exit r)) (= ["old first" "new upgrade" "old crash"] (starts))) (pr-str (:exit r) (starts)))
           (check "session.log says it rolled back" (str/includes? (session-log dir) "rolling back to ") (session-log dir))))
-      ;; The reviewer's case: the old segel restarts at once, the new one segfaults.
       (fs/delete-if-exists (str dir "/starts.txt"))
       (let [old (stand-in "old" "if [ -z \"$SEGEL_RESTARTED\" ]; then exit 75; fi; exit 0")
             new (stand-in "new" "kill -SEGV $$")
             r @(wrap-env {"SEGEL_RESTART_BIN" new} old)]
         (check "a segel that served segel restart counts as good: a crashing new one falls back to it"
                (and (= 0 (:exit r)) (= ["old first" "new upgrade" "old crash"] (starts))) (pr-str (:exit r) (starts))))
-      ;; Ending the session never restarts segel.
       (let [w (wrap-env {} sleep-bin "30")
             child (wait-for #(first (children (.pid (:proc w)))) 5000)
             t0 (System/currentTimeMillis)]
@@ -142,13 +119,9 @@
                            "SEGEL_SOCKET" (str dir "/segel.sock")
                            "DBUS_SESSION_BUS_ADDRESS" (str "unix:path=" dir "/bus")
                            "SEGEL_NO_AUTOSTART" "1" "SEGEL_LOG" "1"
-                           ;; The abort below ends the session: no restart of the system's segel.
                            "SEGEL_SESSION_RESTARTS" "0"
                            "XDG_STATE_HOME" (str dir "/state")
                            "CHROME_UNIFIED_ARGS" (str "--user-data-dir=" profile " --no-first-run --no-default-browser-check")
-                           ;; chrome-unified would restart the user's document portal when no
-                           ;; flatpak app runs: a missing doc dir and no-op pkill and busctl
-                           ;; make it start Chrome without the portal instead.
                            "CHROME_UNIFIED_DOC_DIR" (str dir "/no-doc")
                            "PATH" (str dir "/shim:" (System/getenv "PATH"))))
             _ (doseq [tool ["pkill" "busctl"]]

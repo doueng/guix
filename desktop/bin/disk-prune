@@ -1,14 +1,4 @@
 #!/usr/bin/env snabb
-;; disk-prune: free the caches that only grow, and drop old Home and Guix
-;; generations (T458). The disk-prune Home timer runs it daily; the hourly
-;; system guix gc (system/asahi.scm) then frees the store items they held,
-;; whenever / has under 25 GB free. Rules: desktop/lib/disk_prune.clj.
-;;
-;;   disk-prune         free them, printing each and the total
-;;   disk-prune -n      only list what it would free (generations too)
-;;   disk-prune --no-generations   caches only
-;;
-;; System generations stay with make gc, which rewrites the boot menu.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p]
          '[clojure.string :as str])
 (def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
@@ -25,13 +15,10 @@
 (doseq [{:keys [path action bytes why error]} done]
   (println (str (if dry? "would " "") (name action) " " path " (" (gbs bytes) "): " why
                 (when error (str " FAILED: " error)))))
-;; du counts bytes before btrfs's zstd compression, so the disk gains less
-;; (about a fifth, for Zig caches); df shows what it did.
 (println (str (if dry? "would free " "freed ")
               (gbs (reduce + 0 (map :bytes (remove :error done)))) " (before compression) in "
               (count (remove :error done)) " cache(s)"))
 
-;; Generations: older than a week, but always the newest ten (rollback).
 (def guix (str home "/.config/guix/current/bin/guix"))
 (def per-user (str "/var/guix/profiles/per-user/" (System/getProperty "user.name")))
 (def gen-failed? (atom false))

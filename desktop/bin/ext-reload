@@ -44,10 +44,7 @@
                       (str home "/.var/app/com.google.Chrome/data/ext-reload/reloader")))
 (def reloader-id "hhphiidacaejhbolcnboolfapncammkf")
 
-(def ^:dynamic *notify*
-  "With --notify, a failure or an action's message also goes to a desktop notification, for a caller with no
-  terminal (segel's palette)."
-  false)
+(def ^:dynamic *notify* false)
 
 (defn notify! [summary body]
   (when *notify*
@@ -60,9 +57,7 @@
   (System/exit 1))
 (defn expand [path] (str/replace-first path #"^~(?=/|$)" home))
 
-(defn registry
-  "The extensions in config-file (desktop/build/chrome/extensions.edn), by name; :dir resolved against its folder."
-  []
+(defn registry []
   (into (sorted-map)
         (update-vals (edn/read-string (slurp config-file))
                      #(update % :dir (fn [d] (str (fs/normalize (fs/path (fs/parent (fs/absolutize config-file)) (expand d)))))))))
@@ -72,9 +67,8 @@
 (defn manifest [entry]
   (json/parse-string (slurp (str (fs/path (ext-dir entry) "manifest.json"))) true))
 
-(defn key->id
-  "Chrome's id for an extension whose manifest has KEY: the SHA-256 of the key, first 32 hex digits as a-p."
-  [k]
+;; Chrome extension ID: SHA-256 of manifest key, first 32 nibbles mapped to a-p.
+(defn key->id [k]
   (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256") (.decode (java.util.Base64/getDecoder) ^String k))]
     (apply str (for [b (take 16 d) n [(bit-and (bit-shift-right b 4) 15) (bit-and b 15)]] (char (+ 97 n))))))
 
@@ -84,9 +78,7 @@
   (when (fs/exists? (fs/path dir "manifest.json"))
     (:version (json/parse-string (slurp (str (fs/path dir "manifest.json"))) true))))
 
-(defn install-helper!
-  "Copies the helper extension into reloader-dir when it differs; returns true when it changed."
-  []
+(defn install-helper! []
   (let [files (map #(str (fs/relativize reloader-src %)) (fs/glob reloader-src "**" {:hidden false}))
         same? (every? #(and (fs/exists? (fs/path reloader-dir %))
                             (= (slurp (str (fs/path reloader-src %))) (slurp (str (fs/path reloader-dir %)))))
@@ -131,19 +123,13 @@
         r))
     {:ok false :error "helper-not-connected"}))
 
-(defn play-origins
-  "The origins that may post /play: the extensions whose extensions.edn line has :play."
-  []
+(defn play-origins []
   (set (for [[_ e] (registry) :when (:play e) :let [id (manifest-id (manifest e))] :when id]
          (str "chrome-extension://" id))))
 
 (def yt-play (or (System/getenv "EXT_RELOAD_YT_PLAY") (str (fs/path bin-dir "yt-play"))))
 
-(defn play!
-  "vimium-cljs's M and gm (T489): yt-play send plays what the page points at in the YouTube
-  workspace's mpv. The hub runs as a service, outside the desktop session, so the session's
-  WAYLAND_DISPLAY and SEGEL_SOCKET go with it, for a player it has to start."
-  [{:keys [url start hovered]}]
+(defn play! [{:keys [url start hovered]}]
   (if-not (string? url)
     {:ok false :message "no url"}
     (let [argv (cond-> [yt-play "send" url]
@@ -222,8 +208,7 @@
 (defn serve []
   (when (install-helper!)
     (log "installed helper at" reloader-dir))
-  ;; Another hub (a second Home Shepherd, a test) may hold the port: wait for it
-  ;; rather than exit, so Shepherd does not respawn us into a disabled loop.
+  ;; Wait for the port rather than exiting, so Shepherd does not disable the service on respawn limit.
   (loop [warned? false]
     (when-not (try (server/run-server api-handler {:ip "127.0.0.1" :port port})
                    (catch java.net.BindException _ nil))
@@ -231,7 +216,7 @@
       (Thread/sleep 10000)
       (recur true)))
   (log (str "hub on 127.0.0.1:" port))
-  ;; A message at least every 30 s keeps the helper's service worker alive.
+  ;; Chrome MV3 terminates idle service workers after 30 s.
   (future (loop [] (Thread/sleep 20000) (doseq [ch @clients] (send-json! ch {:op "ping"})) (recur)))
   @(promise))
 
@@ -268,9 +253,7 @@
 (defn entry-of [nm]
   (or (get (registry) nm) (die "Unknown extension" nm "- known:" (str/join ", " (keys (registry))))))
 
-(defn yours
-  "NAME's entry, for your own Chrome: one limited to :profiles dies here."
-  [nm]
+(defn yours [nm]
   (let [entry (entry-of nm)]
     (when (:profiles entry)
       (die (str "ext-reload: " nm " is for " (str/join ", " (:profiles entry)) "'s Chrome only, which loads it"
@@ -278,7 +261,6 @@
     entry))
 
 (def chrome-actions
-  "What ext-reload do runs through the helper's chrome.* calls (reloader/bg.js chromeAction)."
   #{"new-tab" "new-window" "new-incognito-window" "reopen-tab" "pin" "mute" "duplicate" "detach"
     "reload" "hard-reload" "close-tab" "close-other-tabs" "zoom-in" "zoom-out" "zoom-reset"
     "fullscreen" "bookmark" "bookmark-all-tabs" "reading-list"})
@@ -286,10 +268,8 @@
 (def chrome-prefs (or (System/getenv "EXT_RELOAD_CHROME_PREFS")
                       (str home "/.var/app/com.google.Chrome/config/google-chrome/Default/Preferences")))
 
-(defn incognito-hint
-  "When manifest M asks for incognito (its \"incognito\" key) and Chrome's profile shows Allow in Incognito off for ID,
-  the one click that turns it on. No API, flag or policy sets it for an unpacked extension; Chrome keeps it per id."
-  [m id]
+;; Chrome has no API, flag, or policy to enable incognito for unpacked extensions.
+(defn incognito-hint [m id]
   (when (and (:incognito m) id (fs/exists? chrome-prefs))
     (let [s (try (get-in (json/parse-string (slurp chrome-prefs)) ["extensions" "settings" id]) (catch Exception _ nil))]
       (when (and s (not (get s "incognito")))
@@ -317,33 +297,20 @@
           (< n 300) (do (Thread/sleep 1000) (recur (inc n)))
           :else (die (str "ext-reload: gave up after 5 minutes waiting for " what "; run the command again.")))))
 
-(defn pipe-live?
-  "Whether a Chrome holds the DevTools FIFOs chrome-unified gave it, and answers on them."
-  []
+(defn pipe-live? []
   (and (devtools/held? (devtools/dir)) (some? (devtools/call! (devtools/dir) "Browser.getVersion" {} :timeout-ms 5000))))
 
-(defn pipe-load!
-  "Loads the unpacked extension in DIR into the Chrome on the pipe; its id, or a die."
-  [label dir]
+(defn pipe-load! [label dir]
   (let [r (devtools/load-unpacked! (devtools/dir) dir)]
     (cond (:id r) (do (println "ext-reload: Chrome loaded" label (str "(" (:id r) ")")) (:id r))
           (:error r) (die "ext-reload: Chrome would not load" label "from" (str dir ":") (:error r))
           :else (die "ext-reload: Chrome did not answer on" (devtools/dir)))))
 
-(defn for-profile
-  "The registry's entries for a Chrome of PROFILE (EXT_RELOAD_PROFILE, nil for none): a line with
-  :profiles goes only to those, one without goes to every Chrome."
-  [reg profile]
+(defn for-profile [reg profile]
   (into (sorted-map) (filter (fn [[_ e]] (or (nil? (:profiles e)) (contains? (set (:profiles e)) profile)))) reg))
 
-(defn autoload
-  "What chrome-unified runs beside a new Chrome: waits for it on the pipe, then loads the helper and every
-  extension in the registry, as built (ext-reload NAME builds). Loaded this way they last until Chrome quits,
-  so each launch does it again. A Chrome with EXT_RELOAD_PROFILE (yt-play's YouTube browser) gets that
-  profile's extensions and no helper: the hub drives one helper, your own Chrome's."
-  []
+(defn autoload []
   (install-helper!)
-  ;; chrome-unified starts this beside Chrome, which may not hold the FIFOs yet.
   (when-not (and (loop [n 0] (or (devtools/held? (devtools/dir)) (when (< n 30) (Thread/sleep 1000) (recur (inc n)))))
                  (devtools/call! (devtools/dir) "Browser.getVersion" {} :timeout-ms 60000))
     (die "ext-reload autoload: no Chrome answers on" (devtools/dir) "- this Chrome was not started by chrome-unified"))
@@ -355,13 +322,7 @@
         (println (str "ext-reload: " nm " " (if (:id r) (str "loaded (" (:id r) ")") (str "failed: " (or (:error r) "no answer"))))))
       (println (str "ext-reload: " nm " skipped: " (ext-dir entry) " has no manifest.json; build it with ext-reload " nm))))))
 
-(defn load!
-  "Has Chrome load NAME from this repo, then reloads NAME's tabs. A Chrome that chrome-unified started takes it
-  over the DevTools pipe, with no click. Any other Chrome needs one: copies of the same name loaded from
-  elsewhere (an old folder) go first, since their keyboard shortcuts would keep the new copy from getting its
-  suggested keys; then this opens chrome://extensions, puts the folder on the clipboard and waits for Load
-  unpacked. The manifest key gives the extension the same id either way."
-  [nm opts]
+(defn load! [nm opts]
   (let [entry (yours nm)
         _ (when-not (:no-build opts) (build! nm entry))
         m (manifest entry)

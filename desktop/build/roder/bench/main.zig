@@ -1,10 +1,3 @@
-//! roder's microbenchmarks: the engine's work per key event, which the
-//! daemon does between reading evdev and writing uinput, with the user's
-//! remap.edn, on a P-core with counters (virke's bench harness;
-//! docs/zig-perf-tooling.html). `roder bench`, as root, stays the
-//! end-to-end latency through the kernel.
-//!
-//!   zig build bench [-- --long]   zig build perf   zig build check-allocations
 const std = @import("std");
 const bench = @import("bench");
 const roder = @import("roder");
@@ -15,7 +8,7 @@ const caps = 58;
 const lmet = 125;
 const key_c = 46;
 const key_t = 20;
-const word = [_]u16{ 20, 18, 31, 20 }; // t e s t
+const word = [_]u16{ 20, 18, 31, 20 };
 
 const Keys = struct {
     e: engine.Engine,
@@ -28,19 +21,16 @@ const Keys = struct {
         k.e.feed(code, false, k.t);
     }
 
-    /// Plain typing: each key falls through to itself.
     fn typing(k: *Keys) void {
         for (word) |c| k.tap(c);
         bench.keep(k.e.drain().len);
     }
 
-    /// Caps tapped: the tap-hold resolves to Escape on release.
     fn tapHold(k: *Keys) void {
         k.tap(caps);
         bench.keep(k.e.drain().len);
     }
 
-    /// Cmd+C: the cmd layer while Cmd is held, Ctrl+Insert out.
     fn chord(k: *Keys) void {
         k.t += 30;
         k.e.feed(lmet, true, k.t);
@@ -52,7 +42,6 @@ const Keys = struct {
     }
 };
 
-/// remap.edn read and compiled, as `roder reload` does.
 const Compile = struct {
     doc: roder.edn.Doc = .{ .src = "" },
     cfg: roder.config.Config = .{},

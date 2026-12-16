@@ -1,15 +1,3 @@
-;; Auto-triage (T464): when obs sees an anomaly worth a look, bundle the
-;; evidence (the obs window, the process tree, the logs) into a file and file a
-;; report into varv through its intake (varv say --from obs, the path the
-;; person's messages take), tagged automatic. The Router starts an
-;; investigation; its Worker asks the person to approve any fix.
-;;
-;; Guards against noise and token spend, in gate: a severity threshold and one
-;; report per signature per quiet period. ~/.config/obs/triage.edn overrides
-;; defaults; {:mode :off} stops it.
-;;
-;; detect and gate are pure; run! does the I/O. obs alert (the obs-collector
-;; loop, every five minutes) calls run! after its own checks.
 (ns obs.triage
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -19,43 +7,28 @@
             [obs.span :as span]))
 
 (def defaults
-  {:mode :immediate          ; :immediate or :off
-   :min-severity :medium     ; :low, :medium or :high
-   :quiet-days 7             ; a signature files again only after this many days
-   :auto-fix false})         ; true lets the Router start a :change, not only an investigation
+  {:mode :immediate
+   :min-severity :medium
+   :quiet-days 7
+   :auto-fix false})
 
 (def severity-rank {:low 0 :medium 1 :high 2})
 
 (def day-ms 86400000)
 
-;;; Detection: pure, each giving anomalies
-;;; {:signature :severity :title :subject {:service|:label} :fix}.
-
 (def idle-daemons
-  "Labels of daemons that should sit near idle; one that spins is stuck (the
-  perf audit's wireplumber at 35% of a core)."
   #{"wireplumber" "pipewire" "pipewire-pulse" "dbus-daemon" "NetworkManager" "upowerd" "polkitd"
     "tailscaled" "elogind" "udevd" "nscd" "earlyoom" "speakersafetyd" "shepherd" "roder"
     "xdg-desktop-portal" "xdg-desktop-portal-gtk" "xdg-document-portal" "iwd" "ntpd"})
 
-(defn cpu-anomalies
-  "Idle daemons in CPU-TOP (obs.store/cpu-top rows {:name :core-pct} over the
-  last 30 minutes) at 25% of a core or more."
-  [cpu-top]
+(defn cpu-anomalies [cpu-top]
   (for [{:keys [name core-pct]} cpu-top
         :when (and (idle-daemons name) (>= (or core-pct 0) 25))]
     {:signature (str "cpu:" name) :severity :high :subject {:label name}
      :title (format "%s at %.0f%% of a core for 30 minutes" name (double core-pct))
      :fix (str "restart it (herd restart " name " when a Home service runs it, else kill it and let its parent respawn it), then find what it spins on")}))
 
-(defn crash-anomalies
-  "From obs.incidents/crashes and start-failures rows of the last week, with
-  TODAY (yyyy-MM-dd): a service Shepherd disabled today or that crashed 5 or
-  more times today is high; one that crashed or failed to start on 3 or more
-  days of the week (failing at every login) is medium. A service in RECOVERED
-  (obs.incidents/recovered) has run again since, so its failures are history
-  (T475)."
-  [crashes start-failures today & [recovered]]
+(defn crash-anomalies [crashes start-failures today & [recovered]]
   (let [live? #(not (contains? (set recovered) (:service %)))
         crashes (filter live? crashes)
         by-svc (group-by :service (concat crashes (filter live? start-failures)))]
@@ -74,27 +47,17 @@
                     (when (some :failures rows) " (could not be started)"))
         :fix (str "read why it fails at start (herd status " service ", its log); fix its dependency or drop it from the session")}))))
 
-(defn disk-anomalies
-  "obs.alert's disk check (T458), when present: critical is high."
-  [disk-alerts]
+(defn disk-anomalies [disk-alerts]
   (for [{:keys [key urgency title]} disk-alerts :when (= :critical urgency)]
     {:signature (str "disk:" (second key)) :severity :high :subject {:path (second key)}
      :title title :fix "make doctor lists the core dumps and caches; make gc DRY=1 the old generations"}))
 
-(defn detect
-  "Every anomaly in FACTS, worst first."
-  [{:keys [cpu-top crashes start-failures today recovered disk-alerts]}]
+(defn detect [{:keys [cpu-top crashes start-failures today recovered disk-alerts]}]
   (->> (concat (cpu-anomalies cpu-top) (crash-anomalies crashes start-failures today recovered) (disk-anomalies disk-alerts))
        (sort-by (comp - severity-rank :severity))
        vec))
 
-;;; The gate: pure.
-
-(defn gate
-  "What to do with ANOMALIES at NOW under CFG and STATE ({:filed {sig ms}}):
-  {:file [anomaly], :dropped [{:signature :why}], :state} where state is the
-  new state, assuming every message is sent."
-  [anomalies {:keys [min-severity quiet-days]} state now]
+(defn gate [anomalies {:keys [min-severity quiet-days]} state now]
   (let [{:keys [filed]} state
         quiet? #(when-let [at (get filed (:signature %))] (< (- now at) (* quiet-days day-ms)))
         {keep true low false} (group-by #(>= (severity-rank (:severity %)) (severity-rank min-severity)) anomalies)
@@ -104,16 +67,10 @@
     {:file (vec fresh) :dropped (vec dropped)
      :state (assoc state :filed (reduce #(assoc %1 (:signature %2) now) (or filed {}) fresh))}))
 
-;;; Words
-
-(defn message
-  "The report for one ANOMALY with its EVIDENCE file."
-  [{:keys [signature severity title fix]} evidence {:keys [auto-fix]}]
+(defn message [{:keys [signature severity title fix]} evidence {:keys [auto-fix]}]
   (str "auto-triage (" (name severity) ", " signature "): " title
        ". Evidence: " evidence ". Suggested fix: " fix
        ". auto-fix: " (if auto-fix "on" "off") " (investigate and ask the person to approve the fix)."))
-
-;;; I/O
 
 (defn config-file [] (str (or (System/getenv "XDG_CONFIG_HOME") (str (System/getProperty "user.home") "/.config")) "/obs/triage.edn"))
 (defn state-file [] (str (span/state-dir) "/triage.edn"))
@@ -131,10 +88,7 @@
 
 (defn- cut [s] (if (> (count s) 200) (str (subs s 0 199) "…") s))
 
-(defn process-tree
-  "ps's forest lines that name SUBJECT (a label or service name), with ps's
-  header; when none does, a line saying so and the 25 busiest processes."
-  [subject]
+(defn process-tree [subject]
   (let [lines (str/split-lines (or (sh-out "ps" "-eo" "pid,ppid,etimes,pcpu,rss,args" "--forest") ""))
         hits (when subject (filter #(str/includes? % subject) (rest lines)))]
     (if (seq hits)
@@ -142,11 +96,7 @@
       (str "(no running process names " subject "; the 25 busiest)\n"
            (str/join "\n" (map cut (take 26 (str/split-lines (or (sh-out "ps" "-eo" "pid,ppid,etimes,pcpu,rss,args" "--sort=-pcpu") "")))))))))
 
-(defn evidence!
-  "Write ANOMALY's evidence: the obs window (WINDOW, a map of what obs knew
-  over the last hour), the process tree and the log lines that name its
-  subject. Returns the file."
-  [{:keys [signature subject] :as anomaly} window log-lines now]
+(defn evidence! [{:keys [signature subject] :as anomaly} window log-lines now]
   (let [who (or (:service subject) (:label subject))
         f (str (evidence-dir) "/" (str/replace (str (java.time.Instant/ofEpochMilli now)) #"[:.]" "") "-"
                (str/replace signature #"[^A-Za-z0-9_-]+" "-") ".txt")]
@@ -160,33 +110,22 @@
                  "\n"))
     f))
 
-(defn prune-evidence!
-  "Delete evidence files older than 30 days."
-  [now]
+(defn prune-evidence! [now]
   (doseq [f (when (fs/directory? (evidence-dir)) (fs/list-dir (evidence-dir)))
           :when (< (.toMillis (fs/last-modified-time f)) (- now (* 30 day-ms)))]
     (fs/delete-if-exists f)))
 
-(defn file!
-  "Send TEXT to varv's intake, tagged :obs. Returns nil, or the error."
-  [text]
+(defn file! [text]
   (let [varv (str (System/getProperty "user.home") "/.local/bin/varv")
         {:keys [exit out err]} (try (p/sh {:continue true :in ""} varv "say" "--from" "obs" text)
                                     (catch Exception e {:exit 1 :err (ex-message e)}))]
     (when-not (zero? exit) (str/trim (str err out)))))
 
-(defn run!
-  "Detect over FACTS, gate, write evidence and file into varv. OPTS: :now,
-  :window (the obs window for evidence), :log-lines, :dry-run, and for tests
-  :file! and :config (over the config file's).
-  Returns {:filed [signature] :dropped :recovered :error}, :recovered being
-  FACTS' services that ran again since they failed."
-  [facts {:keys [now window log-lines dry-run] send! :file! :or {send! file!} :as opts}]
+(defn run! [facts {:keys [now window log-lines dry-run] send! :file! :or {send! file!} :as opts}]
   (let [cfg (merge (config) (:config opts))]
     (let [state (read-state)]
       (cond
         (= :off (:mode cfg)) {:off true}
-        ;; varv refused or was down: try again in an hour, not every five minutes.
         (and (not dry-run) (:error-at state) (< (- now (:error-at state)) 3600000)) {:backoff (:error state)}
         :else
         (let [anomalies (detect facts)
@@ -201,7 +140,6 @@
           (when-not dry-run (prune-evidence! now))
           (cond
             dry-run nil
-            ;; What was sent counts as filed; what was not is seen again after backoff.
             (seq errors) (write-state! (assoc state :error (first errors) :error-at now
                                               :filed (reduce #(assoc %1 (:signature %2) now) (or (:filed state) {}) sent-ok)))
             :else (write-state! (dissoc new-state :error :error-at)))

@@ -1,17 +1,3 @@
-//! `roder run`: one thread reads the keyboard (grabbed), the trackpad (not
-//! grabbed, only touches) and the socket via io_uring; the engine's output goes
-//! to a uinput keyboard. Nothing allocates after start, and an idle keyboard
-//! costs no wakeups.
-//!
-//! Hot path: proactive IORING_OP_READs stay armed on evdev and IORING_OP_WRITE
-//! submits uinput output together with the re-armed read and any deadline
-//! (IORING_ENTER_EXT_ARG), collapsing a keystroke to a single io_uring_enter.
-//!
-//! Failure safety. A crash closes the keyboard's fd (and the io_uring fd),
-//! which ends the grab, so the raw keyboard types again. A hang is caught by
-//! the watchdog thread, which ends the grab when one batch of events takes
-//! over 500 ms. The escape chord (:escape, Left Ctrl+Space+Escape) ends the
-//! grab from the keyboard itself, and pressing it again takes the keyboard back.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -34,7 +20,6 @@ const max_clients = 4;
 const max_line = 2048;
 const max_sources = 2;
 
-// Registered fixed-file indices for hot input/output fds.
 const fix_out: i32 = 0;
 const fix_src0: i32 = 1;
 const fix_src1: i32 = 2;
@@ -98,34 +83,25 @@ const State = struct {
     tp_buf: [64]sys.InputEvent = undefined,
     sources: [max_sources]Source = @splat(.{}),
     clients: [max_clients]Client = @splat(.{}),
-    /// The user wants the keyboard grabbed; it is, once no key is down.
     want_grab: bool = true,
     queue: synth.Queue = .{},
-    /// A reloaded config waiting for every key to be released.
     spare_ready: bool = false,
-    /// Monotonic ms of the last physical key from the keyboard, 0 before any.
     last_key_ms: u64 = 0,
     socket_path: []const u8,
-    /// Staging buffer for uinput output emitted during the current tick.
     batch: [512]sys.InputEvent = undefined,
     batch_len: u16 = 0,
-    /// Buffer owned by the kernel while an async uinput WRITE SQE is in flight.
     tx_buf: [512]sys.InputEvent = undefined,
     tx_len: u16 = 0,
     tx_inflight: bool = false,
 };
 
-/// The spare config a reload compiles into, swapped in when the engine is idle.
 var spare_doc: edn.Doc = .{ .src = "" };
 var spare_cfg: config.Config = .{};
 var live_src: []const u8 = "";
 var spare_src: []const u8 = "";
 
-/// Microsecond time the current batch started, 0 when idle; the watchdog reads it.
 var busy_since = std.atomic.Value(u64).init(0);
 
-/// The startup step under way, so a failure names it: main prints it with the
-/// error and errno instead of a bare `error: Sys`.
 pub var stage: []const u8 = "arguments";
 var watched_fd = std.atomic.Value(i32).init(-1);
 
@@ -137,8 +113,6 @@ fn initRing(entries: u16) !linux.IoUring {
     };
 }
 
-/// Submit pending SQEs and wait for at least `min_complete` CQEs, or until
-/// `timeout` elapses (null waits indefinitely). Timeout and EINTR return normally.
 fn enterWait(ring: *linux.IoUring, to_submit: u32, min_complete: u32, timeout: ?*const linux.kernel_timespec) sys.Error!void {
     if (to_submit == 0 and min_complete == 0) return;
     var flags: u32 = if (min_complete > 0 or ring.cq_ring_needs_flush()) linux.IORING_ENTER_GETEVENTS else 0;
@@ -201,7 +175,6 @@ pub fn run(o: Options) !void {
     } else |_| {}
 
     stage = "signals";
-    // Signals arrive as io_uring reads, so a stop releases every key before exit.
     var mask = linux.sigemptyset();
     linux.sigaddset(&mask, linux.SIG.TERM);
     linux.sigaddset(&mask, linux.SIG.INT);
@@ -217,9 +190,7 @@ pub fn run(o: Options) !void {
     try sys.ioctl(kbd, sys.EVIOCGID, @intFromPtr(&id));
     st.sources[0] = .{ .fd = kbd, .path = cfg.device, .gen = 1 };
 
-    // The virtual keyboard keeps the internal keyboard's bus and ids, so libinput's
-    // Apple SPI quirk tags it internal and disable-while-typing still pairs it
-    // with the trackpad.
+    // Keep internal bus/ids so libinput Apple SPI quirk pairs uinput with trackpad for DWT.
     var codes: [768]u16 = undefined;
     st.out = sys.createUinput("roder", id, sys.keyboardCodes(&codes), false) catch
         return main.fatal("/dev/uinput: {s}", .{@tagName(sys.last_errno)});
@@ -429,7 +400,6 @@ fn listenOn(path: []const u8, owner: ?[2]u32) !i32 {
     @memcpy(addr.path[0..path.len], path);
     _ = linux.unlink(@ptrCast(&addr.path));
     _ = try sys.check(linux.bind(s, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)));
-    // Only the owner may connect: any process that can may type as the user.
     _ = try sys.check(linux.chmod(@ptrCast(&addr.path), 0o600));
     if (owner) |ow| {
         const at_fdcwd: usize = @bitCast(@as(isize, linux.AT.FDCWD));
@@ -456,8 +426,7 @@ fn tryGrab(st: *State) void {
     if (!st.want_grab) return;
     for (&st.sources) |*s| {
         if (s.fd < 0 or s.grabbed) continue;
-        // Grabbing while a key is down would keep its release from the compositor,
-        // which would repeat it forever.
+        // Grabbing while a key is down orphans its release in the compositor (infinite repeat).
         var bits: [96]u8 = undefined;
         sys.keysDown(s.fd, &bits) catch continue;
         if (sys.anyDown(&bits)) continue;
@@ -515,8 +484,6 @@ fn handleSource(st: *State, i: u8, gen: u16, res: i32) void {
         if (ev.type != sys.EV_KEY or ev.value == 2) continue;
         if (i == 0) st.last_key_ms = sys.nowMs();
         if (!s.grabbed) {
-            // Ungrabbed, keys reach the compositor raw; roder only watches for
-            // the escape chord, which takes the keyboard back.
             watchEscape(st, ev.code, ev.value == 1);
             continue;
         }
@@ -527,7 +494,6 @@ fn handleSource(st: *State, i: u8, gen: u16, res: i32) void {
             st.o.eng.escaped = false;
             st.want_grab = false;
             ungrab(st, "escape chord");
-            // Forget the chord's own keys: their releases go to the compositor.
             st.o.eng.phys = @TypeOf(st.o.eng.phys).empty;
             escape_down = @TypeOf(escape_down).empty;
         }
@@ -535,10 +501,7 @@ fn handleSource(st: *State, i: u8, gen: u16, res: i32) void {
     if (!s.grabbed) tryGrab(st);
 }
 
-/// From each grabbed key's kernel timestamp to its output's write, in real use:
-/// what roder adds, read back by `roder state` for the soak (T259).
 const Latency = struct {
-    /// Bucket i counts samples under 2^i us.
     buckets: [24]u32 = @splat(0),
     n: u32 = 0,
     max: u64 = 0,
@@ -550,7 +513,6 @@ const Latency = struct {
         l.max = @max(l.max, us);
     }
 
-    /// The bucket bound under which Q percent of the samples fall, in us.
     fn quantile(l: *const Latency, q: u32) u64 {
         if (l.n == 0) return 0;
         var seen: u64 = 0;
@@ -563,7 +525,6 @@ const Latency = struct {
 };
 var lat: Latency = .{};
 
-/// Physical keys seen while ungrabbed, for the escape chord.
 var escape_down = std.StaticBitSet(config.max_key).empty;
 
 fn watchEscape(st: *State, code: u16, down: bool) void {
@@ -577,7 +538,6 @@ fn watchEscape(st: *State, code: u16, down: bool) void {
     }
 }
 
-/// The kernel dropped events: release what is no longer down.
 fn resync(st: *State, f: i32, t: u64) void {
     var bits: [96]u8 = undefined;
     sys.keysDown(f, &bits) catch return;
@@ -611,15 +571,12 @@ fn handleTrackpad(st: *State, res: i32) void {
     }
 }
 
-/// Drain the engine's output into the uinput batch; queueTx submits it in the
-/// loop's single io_uring_enter.
 fn flush(st: *State) void {
     for (st.o.eng.drain()) |o| {
         emitKey(st, o.code, o.down);
     }
 }
 
-/// Flush all pending engine output synchronously (used before ungrab/destroy).
 fn flushSync(st: *State) void {
     flush(st);
     writeBatchSync(st);
@@ -645,8 +602,6 @@ fn pointerEvents(st: *State, evs: []const sys.InputEvent) void {
         log("roder: pointer write: {s}", .{@tagName(sys.last_errno)});
 }
 
-/// Run synthetic events that are due: one keystroke per millisecond, so the
-/// compositor's evdev buffer never overflows on a long `type`.
 fn pump(st: *State, now: u64) void {
     while (st.queue.next(now)) |ev| {
         switch (ev.kind) {
@@ -705,7 +660,6 @@ fn reload(st: *State, msg: []u8) []const u8 {
     return if (st.spare_ready) "ok: reload waits for every key to be released" else "ok: reloaded";
 }
 
-/// Swap the live and spare config; the old one becomes the next spare.
 fn swap(st: *State) void {
     assert(st.o.eng.idle());
     const app = st.o.eng.app;
@@ -770,7 +724,6 @@ fn reply(f: i32, text: []const u8) void {
     _ = linux.write(f, "\n", 1);
 }
 
-/// One request line; returns the reply.
 fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
     const sp = std.mem.indexOfScalar(u8, line, ' ') orelse line.len;
     const verb = line[0..sp];
@@ -787,8 +740,6 @@ fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
     }
     if (std.mem.eql(u8, verb, "state")) {
         const top = if (eng.stack_len > 0) cfg.layer_names[eng.stack[eng.stack_len - 1].layer] else "base";
-        // idle_ms: since the last physical key, so a caller can pick a moment the
-        // person is not typing; -1 before any.
         const idle: i64 = if (st.last_key_ms == 0) -1 else @intCast(sys.nowMs() -| st.last_key_ms);
         return std.fmt.bufPrint(msg, "ok app={s} layer={s} held={d} grabbed={} queued={d} dropped={d} trackpad={} idle_ms={d} keys={d} lat_p50_us={d} lat_p99_us={d} lat_max_us={d}", .{
             cfg.app_names[eng.app], top,              eng.phys.count(), st.sources[0].grabbed, st.queue.len, eng.dropped, st.trackpad >= 0, idle,
@@ -808,8 +759,6 @@ fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
     }
     if (std.mem.eql(u8, verb, "reload")) return reload(st, msg);
     if (std.mem.eql(u8, verb, "stall")) {
-        // Block the event loop for N ms (at most 2000): the crash-safety check
-        // that the watchdog lets go of the keyboard when a batch hangs.
         const ms = std.fmt.parseInt(u64, std.mem.trim(u8, arg, " "), 10) catch return "error: stall MS";
         sys.sleepNs(@as(u64, @min(ms, 2000)) * std.time.ns_per_ms);
         return "ok";
@@ -830,8 +779,6 @@ fn request(st: *State, line: []const u8, msg: []u8) []const u8 {
 
 const led = "/sys/class/leds/kbd_backlight/";
 
-/// `backlight N`, `+N` or `-N`: the keyboard backlight, 0 to its maximum (255 on
-/// the M1 Air), which only root may write.
 fn backlight(arg: []const u8, msg: []u8) []const u8 {
     const max = readNumber(led ++ "max_brightness") orelse return "error: no keyboard backlight";
     const now = readNumber(led ++ "brightness") orelse return "error: no keyboard backlight";
@@ -857,7 +804,6 @@ fn readNumber(path: []const u8) ?i64 {
     return std.fmt.parseInt(i64, std.mem.trim(u8, buf[0..rc], " \n"), 10) catch null;
 }
 
-/// Take a bench keyboard (roder bench) as a second source, so its latency is roder's.
 fn attach(st: *State, path: []const u8) []const u8 {
     const f = sys.openBlocking(path, false) catch return "error: open";
     var nb: [80]u8 = undefined;
@@ -891,7 +837,6 @@ fn attach(st: *State, path: []const u8) []const u8 {
             st.fixed_files = false;
         };
     }
-    // Its own grab: the bench keyboard is roder's alone.
     sys.ioctl(f, sys.EVIOCGRAB, 1) catch return "error: grab";
     st.sources[slot].grabbed = true;
     return "ok";
@@ -913,7 +858,6 @@ test "io_uring proactive read, fixed files, batched write, and ext-arg timeout" 
     var ring = try initRing(32);
     defer ring.deinit();
 
-    // Pipe simulating evdev -> uinput round-trip in a single io_uring_enter.
     var p_in: [2]i32 = undefined;
     var p_out: [2]i32 = undefined;
     try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.pipe2(&p_in, .{ .CLOEXEC = true })));
@@ -927,12 +871,10 @@ test "io_uring proactive read, fixed files, batched write, and ext-arg timeout" 
         sys.close(p_out[1]);
     }
 
-    // Exercise fixed file registration as daemon.run does for kbd/uinput.
     try ring.register_files_sparse(2);
     const fds = [_]linux.fd_t{ p_out[1], p_in[0] };
     try ring.register_files_update(0, &fds);
 
-    // Arm a read on fixed fd 1 (p_in[0]) and verify timeout fires with 0 CQEs.
     var rbuf: [16]u8 = undefined;
     const sqe0 = try ring.get_sqe();
     sqe0.prep_read(1, &rbuf, 0);
@@ -942,7 +884,6 @@ test "io_uring proactive read, fixed files, batched write, and ext-arg timeout" 
     try enterWait(&ring, ring.flush_sq(), 1, &ts);
     try std.testing.expectEqual(@as(u32, 0), ring.cq_ready());
 
-    // Now write input; the already-armed read completes immediately.
     const msg = "key!";
     try std.testing.expectEqual(@as(usize, msg.len), linux.write(p_in[1], msg.ptr, msg.len));
     try enterWait(&ring, 0, 1, null);
@@ -952,8 +893,6 @@ test "io_uring proactive read, fixed files, batched write, and ext-arg timeout" 
     try std.testing.expectEqual(@as(i32, msg.len), cqes[0].res);
     try std.testing.expectEqualStrings(msg, rbuf[0..@intCast(cqes[0].res)]);
 
-    // Submit WRITE(p_out) + re-armed READ(p_in) with min_complete=2 and a short timeout:
-    // WRITE completes inline while READ waits until timeout expires (single syscall).
     const sqe_w = try ring.get_sqe();
     sqe_w.prep_write(0, msg, 0);
     sqe_w.flags |= linux.IOSQE_FIXED_FILE;

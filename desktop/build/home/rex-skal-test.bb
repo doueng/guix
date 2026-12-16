@@ -1,21 +1,4 @@
 #!/usr/bin/env snabb
-;; desktop/build/home/rex-skal.bash_profile against throwaway Rex servers
-;; with their own HOME and socket (T328): a tab that names no shell, as the Rex
-;; phone app's, rex new's and rex api's do, runs skal and closes when skal
-;; exits; a skal that fails as it starts, or is missing, leaves bash with a
-;; message instead of a dead tab; a login bash Rex runs a program through, as
-;; after a named shell exits, stays bash.
-;;
-;;   bb desktop/build/home/rex-skal-test.bb [--live [BASH_PROFILE]]
-;;
-;; --live tests the installed Home instead: its ~/.bash_profile, or the built
-;; BASH_PROFILE, with ~/.profile, ~/.bashrc and ~/.guix-home linked into the
-;; throwaway HOME (needs make home).
-;; desktop/build/brygga's bb verify:shell checks the same through the
-;; client on the hidden display.
-;;
-;; Each case is a rexdrive scenario (desktop/build/rexdrive), run inside Rex
-;; with event waits; the three HOMEs get a server each, started at once.
 (require '[babashka.classpath :as cp]
          '[babashka.fs :as fs])
 
@@ -29,11 +12,7 @@
                       (str (fs/path (fs/home) ".bash_profile"))))
 (def skal-dir (str (fs/parent (fs/which "skal"))))
 
-(defn home!
-  "HOME's login profile: the installed one with --live, else PATH (with
-  STUBS first, where a stand-in skal can shadow the real one, and the Home
-  profile's bin unless WITHOUT-SKAL) then the fragment."
-  [home {:keys [stubs without-skal]}]
+(defn home! [home {:keys [stubs without-skal]}]
   ;; Home's ~/.profile (--live) would start a Home Shepherd and its services
   ;; for this HOME, which hold the tab's terminal open.
   (fs/create-dirs (str home "/run"))
@@ -47,26 +26,18 @@
                (if without-skal "/run/current-system/profile/bin" (str skal-dir ":$PATH")) "\n"
                (slurp fragment)))))
 
-(defn with-server
-  "Start a throwaway server with HOME set up by OPTS, run SCENARIOS on it at
-  once, stop it; returns their results."
-  [opts scenarios]
+(defn with-server [opts scenarios]
   (let [srv (rd/server!)]
     (try (home! (:root srv) opts)
          (rd/run-all! srv scenarios :parallel (count scenarios))
          (finally (rd/stop! srv)))))
 
 (def skal-tab
-  ;; No :cmd: the login shell a tab that names none starts.
   {:name "a tab that names no shell runs skal, and exiting skal closes it, with no bash left over"
    :close-on-exit true :timeout 15
    :steps [[:fg "skal"] [:raw] [:type "exit"] [:key "enter"] [:closed]]})
 
 (def bash-l
-  ;; A login bash Rex runs a program through: here bash -l itself, as the
-  ;; login bash Rex falls back to after a named shell such as skal exits. Its
-  ;; prompt, read in raw mode, comes after the whole profile ran, so bash
-  ;; there has stayed bash.
   {:name "a bash Rex runs a program through stays bash" :cmd ["bash" "-l"] :shell :default
    :steps [[:fg "bash"] [:raw] [:screen-re "[$#] *$"] [:fg "bash" 0]]})
 

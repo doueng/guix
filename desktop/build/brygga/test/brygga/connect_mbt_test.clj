@@ -1,13 +1,4 @@
 (ns brygga.connect-mbt-test
-  "Model-based tests of the control connection against rexmux.qnt's connect
-  module (desktop/build/rexmux/verify/quint). A driver performs each Quint
-  action on the real brygga.model, with a simulated server and brygga.main's
-  outs performed as main performs them, and ABSTRACT maps what results to
-  Quint's ctrl record. Two uses: replay-trace follows a `quint run --mbt`
-  trace and compares the two states after every step; check runs generated
-  action sequences in the same vocabulary and checks the spec's invariants
-  (neverStranded, upIsLive, noLeak) after each, and serverUpAttaches at the
-  end."
   (:require [clojure.set :as set]
             [clojure.test :refer [deftest is]]
             [clojure.test.check :as tc]
@@ -15,33 +6,25 @@
             [brygga.gens.connect-actions :as gens]
             [brygga.model :as m]))
 
-;; The driver
-
-(def max-gen "rexmux.qnt's connect instance: attempt ids 1..2." 2)
+(def max-gen 2)
 (def no-conn (inc max-gen))
 
 (defn world
-  "The client before anything happened: Quint's init with UP (the server
-  answers) and LOCAL (the client may start it)."
   [up local]
   {:mod (m/new-model [{:label "local" :address (when-not local "far.example:7000")}] {:env {}})
    :up up :local local
-   :next [:event]        ; what the client performs next: [:event] (a [:connect 0] it will handle), [:timer], or outs
-   :outs []              ; outs brygga.main has not performed yet: [:start-local-server 0] then [:connect 0 g]
+   :next [:event]
+   :outs []
    :inflight #{} :open #{} :answers #{} :live nil :lates 0 :losses 0
-   :ids {}               ; real attempt -> Quint id
+   :ids {}
    :waits []})
 
 (defn- close-socks
-  "W with sockets SOCKS closed; each open one reports its close."
   [w socks]
   (let [closing (set/intersection (set socks) (:open w))]
     (-> w (update :open set/difference closing) (update :answers into (map #(vector :Closed %) closing)))))
 
 (defn- perform
-  "W after brygga.main performs OUTS. A start of the local server and the
-  attempt that follows it wait for startLocal and tryConnect, as Quint
-  splits them; the rest happen at once."
   [w outs]
   (reduce (fn [w [kind a x]]
             (case kind
@@ -61,7 +44,6 @@
 (defn- server [w] (get-in w [:mod :servers 0]))
 
 (defn try-of
-  "Quint's try: the out the client performs next."
   [w]
   (cond (= :start-local-server (ffirst (:outs w))) :ToStart
         (seq (:outs w)) :ToConnect
@@ -70,13 +52,10 @@
         :else :Nothing))
 
 (defn conn-of
-  "Quint's conn: down while an attempt waits to be performed."
   [w]
   (if (seq (:outs w)) :Down ({:down :Down :connecting :Connecting :up :Up nil :Down} (:conn (server w)) :Down)))
 
 (defn enabled?
-  "Whether Quint's action [NAME ARG] can happen in W (ARG an attempt for
-  answer and the deliveries, a flag for startLocal and hangup)."
   [w [name arg]]
   (case name
     :tryConnect (and (= :ToConnect (try-of w)) (= :Down (conn-of w)))
@@ -92,8 +71,6 @@
     :serverStarts (not (:up w))))
 
 (defn step
-  "W after Quint action [NAME ARG], which must be enabled. ARG names a real
-  attempt; 0 stands for an earlier one, as in the spec."
   [w [name arg]]
   (case name
     :tryConnect (if (seq (:outs w))
@@ -113,8 +90,6 @@
     :serverStarts (assoc w :up true)))
 
 (defn abstract
-  "W as rexmux.qnt's ctrl record, attempts renamed through IDS (real ->
-  Quint; identity when nil, with :none for no connection)."
   [w & [ids]]
   (let [q (fn [g] (cond (nil? g) (if ids no-conn :none) (zero? g) 0 ids (get ids g [:unmapped g]) :else g))
         conn (conn-of w)]
@@ -124,12 +99,9 @@
      :live (q (:live w)) :inflight (set (map q (:inflight w))) :open (set (map q (:open w)))
      :answers (set (map (fn [[k g]] [k (q g)]) (:answers w)))}))
 
-;; The spec's rules, on the abstraction
-
 (defn- named [c g] (some #(= g (second %)) (:answers c)))
 
 (defn rule-problems
-  "Which of rexmux.qnt's invariants ctrl record C breaks."
   [c]
   (cond-> []
     (not (and (or (not= :Down (:conn c)) (not= :Nothing (:try c)))
@@ -142,8 +114,6 @@
     (conj [:noLeak c])))
 
 (defn- settle
-  "W after the server starts and stays up and the client runs every step
-  the spec's fairness promises, until nothing is left to do."
   [w]
   (loop [w (cond-> w (not (:up w)) (step [:serverStarts])) n 0]
     (let [moves (concat [[:tryConnect] [:startLocal true] [:timer]]
@@ -153,8 +123,6 @@
       (if (or (nil? mv) (> n 200)) w (recur (step w mv) (inc n))))))
 
 (defn- resolve-action
-  "Generated action [NAME I] made concrete in W: I picks among the attempts
-  in flight or the answers queued."
   [w [name i]]
   (let [pick #(when (seq %) (nth (vec (sort %)) (mod (or i 0) (count %))))]
     (case name
@@ -163,8 +131,6 @@
       [name i])))
 
 (defn run-actions
-  "[world-after-each action-taken] for generated input {:up :local :actions},
-  skipping actions the state does not enable."
   [{:keys [up local actions]}]
   (reductions (fn [[w] a]
                 (let [a (resolve-action w a)]
@@ -173,9 +139,6 @@
               actions))
 
 (defn check
-  "What a generated action sequence breaks: the spec's invariants after
-  every step, then, with the server up for good, the client must attach on
-  exactly one socket (serverUpAttaches, noLeak)."
   [input]
   (let [ws (map first (run-actions input))
         end (settle (last ws))
@@ -185,9 +148,6 @@
                  (when (not= #{(:live c)} (:open c)) [[:leaked c]])))))
 
 (defn observe
-  "The abstract ctrl after each action taken, and labels for paths the spec
-  calls out: a late answer, a close before connected, a retry after a wait,
-  starting the local server, the id of an attempt reused."
   [input]
   (let [steps (remove (comp nil? second) (run-actions input))
         shape (fn [w] (let [c (abstract w)]
@@ -205,11 +165,7 @@
                               nil)))
                         (partition 2 1 steps)))}))
 
-;; Replaying Quint traces
-
 (defn- quint-action
-  "The driver action for trace state ST, whose action Quint took from PREV.
-  Quint ids are mapped to real attempts through IDS."
   [ids prev st]
   (let [name (keyword (:action st))
         g (get-in st [:picks :g])
@@ -217,14 +173,10 @@
     (case name
       (:answer :connected :connectFailed :closed) [name (real g)]
       :hangup [name (get-in st [:picks :dies])]
-      ;; startLocal(ok) has no pick: ok shows in whether the server came up.
       :startLocal [name (and (not (get-in prev [:ctrl :srvUp])) (get-in st [:ctrl :srvUp]))]
       [name])))
 
 (defn replay-trace
-  "Follow STATES, a quint run --mbt trace of the connect module as
-  [{:action :picks :ctrl}], on the real code. Returns nil when every state
-  agrees, else where they first differ."
   [states]
   (let [{:keys [ctrl]} (first states)]
     (loop [w (world (:srvUp ctrl) (:local ctrl)) ids {} [st & more] (rest states) prev (first states) i 1]

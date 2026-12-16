@@ -16,9 +16,7 @@
                :capture (constantly "line")}})
 (def ctx {:session-id "session:1" :block-id "block:9"})
 
-(defn run
-  "Feed MSGS (already numbered) to a fresh engine; [state outgoing]."
-  [msgs]
+(defn run [msgs]
   (reduce (fn [[s out] m] (let [[s o] (if (= :rex/event (:op m)) (sc/deliver s io m) (sc/handle s io m))] [s (into out o)]))
           [(sc/initial-state sc/default-config) []] msgs))
 
@@ -33,9 +31,6 @@
     (is (every? #(proto/op-ok? :to-client (:op %)) out))))
 
 (deftest hello-before-rex-is-up-still-declares-the-local-commands
-  ;; T259: at login the windows hub said hello before the Rex server was up; rex
-  ;; api list threw, the hello was lost, and every rex -C brygga do (Cmd+Return,
-  ;; Cmd+E, Alt+Space) failed with no action until the hub restarted.
   (let [up? (atom false)
         io (assoc io :load-help (fn [_] (if @up? help (throw (ex-info "no server" {})))))
         step (fn [[s out] m] (let [[s o] (sc/handle s io m)] [s (into out o)]))
@@ -63,7 +58,6 @@
     (is (= :ui/pick (ffirst (:effects (second replies)))))))
 
 (deftest tabs-close-asks-only-for-live-work
-  ;; T438: Alt+W runs Tabs: close; a tab running an editor or a live agent asks.
   (let [effects (fn [c] (:effects (first (filter #(= :reply (:op %))
                                                 (second (run (numbered [{:op :hello :ctx c}
                                                                         {:op :commands/invoke :id 1 :command :tab/close :args {} :ctx c}])))))))]
@@ -90,7 +84,6 @@
     (is (= "local" (:server (second (first (:effects reply))))))))
 
 (deftest hello-reads-the-agents-rex-already-has
-  ;; An engine that starts must agree with Rex before it reports (TLA SidecarAgrees).
   (let [io (assoc io :resync (constantly [{:session "s" :block "b7" :server "local" :record {:state "blocked" :app "pi"}}]))
         [_ out] (reduce (fn [[s o] m] (let [[s o2] (sc/handle s io m)] [s (into o o2)]))
                         [(sc/initial-state sc/default-config) []] (numbered [{:op :hello :ctx ctx}]))
@@ -114,7 +107,6 @@
                (prop/for-all [ops (gen/vector (gen/elements [:ping :context :invoke :say :event]) 0 25)]
                  (let [msgs (window-msgs ops)
                        [_ out] (run msgs)
-                       ;; spawns and notifications stay in the engine
                        out (remove #(sc/local-ops (:op %)) out)
                        invokes (keep #(when (= :commands/invoke (:op %)) (:id %)) msgs)]
                    (= invokes (keep #(when (= :reply (:op %)) (:id %)) out))))))))
@@ -125,7 +117,6 @@
                                     (sc/build-registry help (sc/read-config "../../configs/brygga/config.edn")))]
     (is (str/ends-with? (:leader-file config) "/.config/keybindings/leader.edn") "~ is expanded")
     (is (:term-nav config))
-    ;; The guix workspace's tabs, in order, so Super+Return E G match 1 2 3.
     (is (= ["shell" "varv" "jjui"] (map :label (get-in config [:startup :windows]))))
     (is (= ["varv" "inbox"] (get-in config [:startup :windows 1 :command])) "the varv tab is the Inbox, in Tern")
     (is (= "skal" (:shell config)) "blocks run skal (T274)")
@@ -137,8 +128,6 @@
     (is (contains? registry :pane/term-nav-left))))
 
 (deftest spawned-helpers-are-found-on-the-compositors-path
-  ;; A window the compositor opens has no ~/.local/bin on PATH, so a bare keyleader
-  ;; (bare Ctrl+h/j/k/l, Ctrl+L in a shell) was not found (T207).
   (let [hypr "/gnu/profile/bin:/run/current-system/profile/bin"
         env (sc/spawn-env {"TERM_PROGRAM" "rex"} "unix:///tmp/r.sock" hypr)]
     (is (= (str hypr ":" rexmux.commands/bin-dir) (get env "PATH")))
@@ -173,10 +162,7 @@
         (is (not-any? #(sc/local-ops (:op %)) window))
         (is (every? #(proto/op-ok? :to-client (:op %)) window))))))
 
-(defn- invoke-spawns
-  "The spawn messages, and the window's reply, of invoking COMMAND with ARGS
-  in CTX on an engine whose config turns term-nav on."
-  [command args ctx]
+(defn- invoke-spawns [command args ctx]
   (let [s (first (sc/handle (sc/initial-state (assoc sc/default-config :term-nav true)) io {:op :hello :seq 1 :ctx ctx}))
         [_ out] (sc/handle s io {:op :commands/invoke :seq 2 :id 5 :command command :args args :ctx ctx})]
     [(filterv #(= :spawn (:op %)) out) (first (filter #(= :reply (:op %)) out))]))

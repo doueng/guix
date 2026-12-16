@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; Tests desktop/build/greeter/segel-greeter.scm, what greetd runs as its
-;; greeter (T370): with stand-ins for segel and tuigreet, a login ends it
-;; with exit 0, and every way segel can fail to show the card (no ready line
-;; in time, a crash before or after it, a missing binary) runs the fallback
-;; instead, with the reason in the log.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -22,9 +17,7 @@
     (fs/set-posix-file-permissions f "rwxr-xr-x")
     f))
 
-(defn run-launcher
-  "Run the launcher with a segel stand-in running BODY; {:exit :ms :fallback :log :argv}."
-  [body & {:keys [timeout segel] :or {timeout 3}}]
+(defn run-launcher [body & {:keys [timeout segel] :or {timeout 3}}]
   (let [dir (str (fs/create-temp-dir {:prefix "segel-greeter-test-"}))
         seg (or segel (stand-in dir "segel" (str "echo \"$@\" > " dir "/argv\n" body)))
         fb (stand-in dir "tuigreet" (str "echo \"$@\" > " dir "/fallback"))

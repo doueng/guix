@@ -1,26 +1,4 @@
 #!/usr/bin/env snabb
-;; chrome-unified loads every extension in desktop/build/chrome/extensions.edn into
-;; a new Chrome with no click (T471), end to end on a headless flatpak Chrome with
-;; a throwaway profile:
-;;
-;; 1. chrome-unified starts Chrome with its DevTools pipe on FIFOs and runs
-;;    ext-reload autoload, which loads the ext-reload helper and each extension.
-;; 2. Chrome's chrome.management (asked in the helper's service worker) lists
-;;    each one enabled, under the id its manifest key gives.
-;; 3. A second chrome-unified hands off, and the pipe still answers.
-;; 4. ext-reload cookie-autoaccept --no-build reloads it through this test's hub,
-;;    and ext-reload load cookie-autoaccept loads it again over the pipe, no click.
-;;
-;; The extensions are copied under ~/.var/app/com.google.Chrome, which the sandbox
-;; sees, and the helper talks to this test's hub on its own port, never to yours.
-;; Kills only the Chrome it started, by pid.
-;;
-;;   snabb desktop/build/chrome/ext-reload/autoload-e2e.bb --unit    the launcher's argv and the
-;;                                                                   FIFO protocol, on a stand-in Chrome
-;;   snabb desktop/build/chrome/ext-reload/autoload-e2e.bb [--keep]
-;;   test-display -- snabb desktop/build/chrome/ext-reload/autoload-e2e.bb --headful
-;;
-;; --headful runs a windowed Chrome, as yours is.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.http-client :as http]
@@ -43,7 +21,6 @@
 (def failures (atom 0))
 (def headful? (some #{"--headful"} *command-line-args*))
 
-
 (defn check [name ok & [detail]]
   (when-not ok (swap! failures inc))
   (println (str (if ok "PASS " "FAIL ") name (when (and detail (not ok)) (str " - " detail))))
@@ -60,9 +37,6 @@
   "A Chrome stand-in: answers each command on fd 3 with {:echo true} on fd 4, after an answer to id 7."
   "while IFS= read -r -d '' m <&3; do [[ $m =~ \\\"id\\\":([0-9]+) ]] && id=${BASH_REMATCH[1]}; printf '%s\\0' '{\"id\":7}' >&4; printf '%s\\0' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"echo\\\":true}}\" >&4; done")
 
-;; 0. Units: chrome-unified's argv, and chrome_devtools.clj against a stand-in
-;; Chrome (bash on the same fds) that answers each command after an answer to
-;; another id, as a caller that timed out would leave.
 (load-file (str root "/desktop/bin/chrome-unified"))
 (let [on (command [] {:plan :ok :devtools? true}) off (command [] {:plan :ok})]
   (check "a Chrome with the pipe gets --remote-debugging-pipe, --enable-unsafe-extension-debugging and AutomationControlled off"
@@ -70,11 +44,7 @@
   (check "a Chrome without it gets neither" (not-any? (set off) devtools/flags) (pr-str off)))
 (when-not (System/getenv "CHROME_DEVTOOLS_DIR")
   (check "a test's Chrome (its own --user-data-dir) gets no pipe without CHROME_DEVTOOLS_DIR" (nil? (pipe-dir ["--user-data-dir=/tmp/x"]))))
-;; Your Chrome, on the default data dir, gets no pipe: Chrome refuses it there and
-;; the flag alone sets navigator.webdriver, which loops Turnstile (T494).
 (check "your Chrome (the default data dir) gets no pipe" (nil? (pipe-dir ["--no-first-run"])))
-;; A line with :profiles goes only to a Chrome started with that EXT_RELOAD_PROFILE (T489):
-;; youtube-quiet to yt-play's YouTube browser, never to another Chrome.
 (load-file (str root "/desktop/bin/ext-reload"))
 (let [reg {"a" {} "q" {:profiles ["youtube"]}}]
   (check "a Chrome of no profile gets the lines without :profiles" (= ["a"] (keys (ext-reload/for-profile reg nil))))
@@ -97,7 +67,6 @@
   (println (if (zero? @failures) "autoload-e2e --unit: all passed" (str "autoload-e2e --unit: " @failures " failed")))
   (System/exit (if (zero? @failures) 0 1)))
 
-;; The registry's extensions, copied where the sandbox sees them, as built.
 (def registry (edn/read-string (slurp (str root "/desktop/build/chrome/extensions.edn"))))
 (defn ext-src [{:keys [dir ext]}] (str (fs/normalize (fs/path root "desktop/build/chrome" dir (or ext "ext")))))
 (fs/create-dirs (str tmp "/ext"))
@@ -122,7 +91,7 @@
           "CHROME_UNIFIED_ARGS" (str (when-not headful? "--headless=new ") "--user-data-dir=" profile
                                      " --no-first-run --no-default-browser-check --disable-sync")})
 (defn run [& args] (apply p/sh {:extra-env env :in "" :continue true} args))
-;; Output to a file: the Chrome chrome-unified starts keeps the pipes it was given.
+;; Redirect output to file: launched Chrome inherits and holds stdout/stderr pipes.
 (defn launch [& args]
   (let [out (str tmp "/launch.log")
         r @(apply p/process {:extra-env env :in "" :out :append :out-file (fs/file out) :err :append :err-file (fs/file out)} args)]
@@ -166,7 +135,6 @@
     (doseq [[nm _] registry
             :let [id (manifest-id (str tmp "/ext/" nm)) x (get xs id)]]
       (check (str nm " is loaded and enabled, id " id) (and x (:enabled x)) (pr-str xs))))
-  ;; The pipe must not mark pages as automated: Turnstile loops on navigator.webdriver (T494).
   (let [t (get-in (call "Target.createTarget" {:url "about:blank" :background true}) [:result :targetId])
         s (get-in (call "Target.attachToTarget" {:targetId t :flatten true}) [:result :sessionId])
         r (call "Runtime.evaluate" {:expression "navigator.webdriver" :returnByValue true} :session s)]

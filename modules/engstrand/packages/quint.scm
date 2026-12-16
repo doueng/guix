@@ -1,6 +1,3 @@
-;; Quint, the specification language on TLA+'s logic, with the two tools it
-;; would otherwise download into ~/.quint on first use: its Rust evaluator
-;; (quint run and test) and Apalache (quint verify, on a Guix JDK).
 (define-module (engstrand packages quint)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
@@ -18,8 +15,7 @@
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:))
 
-;; quint 0.34.0 looks for exactly these versions under $QUINT_HOME.  updates
-;; lists quint under hand: bump all three together from the release notes.
+;; quint 0.34.0 expects these exact versions under $QUINT_HOME.
 (define quint-evaluator-version "v0.8.0")
 (define quint-apalache-version "0.62.4")
 
@@ -103,14 +99,12 @@ installs the upstream JVM release and runs it on Guix's OpenJDK.")
                      (bin (string-append #$output "/bin"))
                      (wrapper (string-append bin "/quint")))
                 (chmod real #o755)
-                ;; Changing this single-file JS executable's RPATH corrupts its
-                ;; embedded payload, as with Bun and Pi: set the interpreter only.
+                ;; patchelf RPATH corrupts single-file JS binary; set interpreter only.
                 (invoke #$(file-append patchelf "/bin/patchelf") "--set-interpreter" ld real)
                 (mkdir-p eval-dir)
                 (invoke "tar" "xzf" #$quint-evaluator-source "-C" eval-dir)
                 (invoke #$(file-append patchelf "/bin/patchelf") "--set-interpreter" ld
                         "--set-rpath" #$(file-append glibc "/lib") evaluator)
-                ;; quint verify runs $QUINT_HOME/apalache-dist-V/apalache/bin/apalache-mc.
                 (mkdir-p dist)
                 (symlink #$(file-append (this-package-input "apalache") "/share/apalache")
                          (string-append dist "/apalache"))
@@ -157,7 +151,6 @@ time.")
                 (wrapper (string-append #$output "/bin/quint-language-server")))
             (setenv "PATH" (string-append #$(this-package-native-input "gzip") "/bin:"
                                            #$(this-package-native-input "coreutils") "/bin"))
-            ;; Each npm tarball unpacks to its lock path, as npm would.
             (for-each (lambda (entry)
                         (let ((dir (string-append lib "/" (car entry))))
                           (mkdir-p dir)

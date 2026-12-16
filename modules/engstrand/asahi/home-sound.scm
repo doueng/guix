@@ -1,7 +1,4 @@
-;; PipeWire and WirePlumber as Home services, with the Asahi speaker DSP
-;; (asahi-audio) and LV2 plugins.  Copied from the asahi-guix channel
-;; (https://codeberg.org/asahi-guix/channel, b9132769, home/services/sound.scm),
-;; GPL-3.0-or-later.
+;; Derived from asahi-guix channel (https://codeberg.org/asahi-guix/channel, b9132769), GPL-3.0-or-later.
 (define-module (engstrand asahi home-sound)
   #:use-module ((gnu packages audio) #:prefix audio:)
   #:use-module ((gnu packages linux) #:prefix linux:)
@@ -18,11 +15,6 @@
   #:use-module (srfi srfi-1)
   #:export (home-pipewire-configuration
             home-pipewire-service-type))
-
-
-;;;
-;;; PipeWire support.
-;;;
 
 (define-configuration/no-serialization home-pipewire-configuration
   (alsa-ucm-conf
@@ -213,7 +205,6 @@ e.g. @code{\"2,spa.bluez5*:5\"}."))
                      (append
                       (list (file-append wireplumber "/share/wireplumber")
                             (file-append asahi-audio "/share/wireplumber"))
-                      ;; Hide the speaker and sense PCMs beatdropd owns (T492).
                       (if (beatdrop?)
                           (list (file-union "beatdrop-wireplumber"
                                             `(("wireplumber.conf.d/99-beatdropd.conf"

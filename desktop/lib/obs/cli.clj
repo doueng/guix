@@ -14,20 +14,14 @@
 (defn db-path [] (str (span/state-dir) "/obs.db"))
 (defn- super-db [] (str (data-dir) "/varv/super/super.db"))
 
-(defn since-ms
-  "Epoch ms for an age such as 30s, 10m, 2h, 1d or 1w before NOW-MS, or
-  `today` for local midnight. nil for nil."
-  [s now-ms]
+(defn since-ms [s now-ms]
   (when s
     (if (= s "today")
       (.toEpochMilli (.toInstant (.atStartOfDay (java.time.LocalDate/now) (java.time.ZoneId/systemDefault))))
       (let [[_ n u] (or (re-matches #"(\d+)([smhdw])" s) (throw (ex-info (str "not an age: " s " (use 30s, 10m, 2h, 1d, 1w or today)") {})))]
         (- now-ms (* (parse-long n) ({"s" 1000 "m" 60000 "h" 3600000 "d" 86400000 "w" 604800000} u)))))))
 
-(defn parse-args
-  "[positional {flag value}] from ARGS; a flag without a value is true. Repeated
-  --attr flags collect into a vector. Everything after -- is :cmd."
-  [args]
+(defn parse-args [args]
   (let [[before after] (split-with #(not= "--" %) args)]
     (loop [[a & more :as xs] before pos [] opts (cond-> {} (seq after) (assoc :cmd (vec (rest after))))]
       (cond
@@ -41,9 +35,7 @@
 
 (defn- iso [ms] (when ms (str (java.time.Instant/ofEpochMilli ms))))
 
-(defn- readable-times
-  "Epoch-ms values under keys ending in -at, and :at, as ISO instants."
-  [x]
+(defn- readable-times [x]
   (clojure.walk/postwalk
    (fn [v] (if (map-entry? v)
              (let [[k x] v]
@@ -67,10 +59,7 @@
 (defn- n-of [opts default] (or (some-> (:n opts) str parse-long) (some-> (:top opts) str parse-long)
                                (some-> (:last opts) str parse-long) default))
 
-(defn sampler
-  "The resident sampler's program (desktop/build/obs-sampler): OBS_SAMPLER, else
-  obs-sampler on PATH."
-  []
+(defn sampler []
   (or (System/getenv "OBS_SAMPLER") "obs-sampler"))
 
 (defn cmd-now [opts]
@@ -150,9 +139,7 @@
       :else (trace/select spans {:name (:name opts) :since-ms since :n (n-of opts 20)
                                  :slow-ms (some-> (:slow opts) str parse-long)}))))
 
-(defn cmd-pressure
-  "Memory pressure per bucket, with earlyoom's kills in each."
-  [opts now]
+(defn cmd-pressure [opts now]
   (require 'obs.incidents)
   (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))
         bucket (- now (or (since-ms (:bucket opts) now) (since-ms "1h" now)))
@@ -165,9 +152,7 @@
          :series (mapv #(let [k (kills (:at %))] (cond-> % k (assoc :earlyoom-kills k)))
                        ((store-fn "pressure-series") db since bucket))}))))
 
-(defn cmd-cmdline
-  "Command lines the collector saw, for a label or a pid."
-  [opts now]
+(defn cmd-cmdline [opts now]
   (let [since (or (since-ms (:since opts) now) (since-ms "1w" now))]
     (with-store
       #((store-fn "cmds") % since {:label (:label opts) :pid (some-> (:pid opts) str parse-long) :n (n-of opts 20)}))))
@@ -175,11 +160,7 @@
 (defn- shepherd-log []
   (or (System/getenv "OBS_SHEPHERD_LOG") (str (home) "/.local/state/shepherd/shepherd.log")))
 
-(defn triage-facts
-  "What obs.triage/detect reads, from the store DB and the Shepherd log LINES:
-  the last 30 minutes' CPU, the week's crashes and start failures, the services
-  that ran again 10 minutes or more ago since their last failure, and the disk check (obs.alert/disk-alerts, T458) when there is one."
-  [db now lines]
+(defn triage-facts [db now lines]
   (require 'obs.incidents)
   (let [local #(.format (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli %) (java.time.ZoneId/systemDefault))
                         (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss"))
@@ -193,9 +174,7 @@
      :today (subs (local now) 0 10)
      :disk-alerts (when (and disk-alerts disk-usage) (disk-alerts (disk-usage "/")))}))
 
-(defn triage!
-  "Run obs.triage over this machine's facts; OPTS go to obs.triage/run!."
-  [db now opts]
+(defn triage! [db now opts]
   (require 'obs.triage)
   (let [lines (when (fs/exists? (shepherd-log)) ((requiring-resolve 'obs.logs/tail-lines) (shepherd-log) (* 4 1024 1024)))
         hour (- now 3600000)]
@@ -207,10 +186,7 @@
                       :mem ((store-fn "mem-top") db hour {:n 10})}}
             opts))))
 
-(defn cmd-alert
-  "Check earlyoom's kills and service crash loops and notify; the obs-collector
-  loop runs this every five minutes. With --list, the alerts sent lately instead."
-  [opts now]
+(defn cmd-alert [opts now]
   (require 'obs.alert 'obs.incidents)
   (if (:list opts)
     (let [f ((resolve 'obs.alert/log-file))]
@@ -223,17 +199,12 @@
                     {:kills-log (or (System/getenv "OBS_KILLS_LOG") @(resolve 'obs.incidents/kills-log))
                      :shepherd-log (shepherd-log)
                      :db db :now now})]
-          ;; Auto-triage (T464) after the alerts; its failure never costs them.
           (try (triage! db now {})
                (catch Exception e (binding [*out* *err*] (println "obs: triage failed:" (ex-message e)))))
           sent)
         (finally (some-> db ((store-fn "close!"))))))))
 
-(defn cmd-triage
-  "obs triage: the anomalies auto-triage sees now and what its gate would do,
-  without filing (--dry-run, the default); --file files for real, as obs alert
-  does every five minutes; --state shows its state and config."
-  [opts now]
+(defn cmd-triage [opts now]
   (require 'obs.triage)
   (if (:state opts)
     {:config ((resolve 'obs.triage/config)) :state ((resolve 'obs.triage/read-state))}
@@ -273,16 +244,10 @@
                  :host-rows (:host-rows st) :proc-rows (:proc-rows st) :first-at (:first-at st)}
          :spans {:path (span/spans-file) :bytes (size (span/spans-file))}}))))
 
-(defn prev-file
-  "The counters `obs collect` carries between samples, kept in the runtime
-  directory: tmpfs, gone at reboot with the PIDs they name."
-  []
+(defn prev-file []
   (str (or (System/getenv "OBS_RUNTIME_DIR") (:runtime-dir (env))) "/obs-sampler.state"))
 
-(defn cmd-collect
-  "Take one sample into the store now, as the resident obs-collector does each
-  minute."
-  []
+(defn cmd-collect []
   (fs/create-dirs (fs/parent (db-path)))
   (:exit @(p/process [(sampler) "--once" "--db" (db-path) "--state" (prev-file)] {:inherit true})))
 

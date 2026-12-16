@@ -1,23 +1,3 @@
-;; Measure a speaker stack at a safe, low level with the built-in microphone
-;; (T492): a 1 kHz marker and 4 s of pink noise, played to SINK at desktop
-;; volume VOL while SOURCE records.  Prints the response in 1/6-octave bands
-;; (recorded band level minus the signal's own, in dB, so the pink tilt
-;; cancels) and the overall level, and writes them as EDN beside the
-;; recording.  Band levels need only rough timing, which the marker gives.
-;;
-;;   snabb desktop/build/beatdrop/measure.bb OUT-DIR SINK SOURCE [opts]
-;;     --level-db  signal peak in dBFS, at most -12 (default -24)
-;;     --volume    sink volume while playing, at most 0.5 (default 0.3)
-;;     --watch SERVICE  stop playback at once if the system service's log
-;;                 (sudo herd status) gains a WARN, ERROR, fault, clip, xrun
-;;                 or thermal line, or beatdropd's coil model passes 100 C
-;;                 With beatdropd, preflight.bb must pass first.
-;;     --emergency-stop  then also stop SERVICE (beatdropd: the kernel
-;;                 mutes the amplifiers without it)
-;;     --short     only half a second of 440 Hz: the first sound
-;;
-;; The sink's own volume is restored afterwards.  `analyse` re-reads a
-;; recording: measure.bb analyse OUT-DIR.
 (ns beatdrop.measure
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -25,7 +5,6 @@
             [clojure.edn :as edn]
             [clojure.string :as str]))
 
-;; *file* is bound only while loading.
 (def here (fs/parent (fs/absolutize *file*)))
 
 (def rate 48000)
@@ -134,8 +113,7 @@
         (recur (inc i) (+ c (* (aget xs i) (Math/cos (* w i)))) (+ s (* (aget xs i) (Math/sin (* w i)))))
         (/ (Math/sqrt (+ (* c c) (* s s))) (- to from) (/ 1 (Math/sqrt 2)))))))
 
-;; The built-in mic's filter chain starts with a burst; playback begins
-;; lead-s in, so the first 0.2 s of a recording are never signal.
+;; Built-in mic filter chain starts with a burst; skip first 0.2 s.
 (def settle (int (* 0.2 rate)))
 
 (defn find-marker
@@ -207,8 +185,6 @@
     (when (zero? exit)
       (alarm-lines out))))
 
-;; Stop when beatdropd's coil model nears the onset of thermal limiting:
-;; a short test signal never should.
 (def coil-alarm-c 100.0)
 
 (defn- hot-coils []
@@ -252,7 +228,6 @@
 (defn measure! [out sink source {:keys [level-db volume-to watch emergency-stop short]}]
   (assert (<= level-db -12) "level above -12 dBFS")
   (assert (<= 0 volume-to 0.5) "volume above 0.5")
-  ;; Into beatdrop, only through the safety gate.
   (when (= watch "beatdropd")
     (let [{:keys [exit out]} (p/sh "snabb" (str (fs/path here "preflight.bb")))]
       (when-not (zero? exit)
@@ -285,7 +260,6 @@
                         (> (- (System/currentTimeMillis) t0) (* 1000 (+ 2 play-s))) ["timeout"]
                         :else (do (Thread/sleep 50) (recur))))))
             (finally
-              ;; Silence first, then the recorder and the person's volume.
               (some-> @play p/destroy-tree)
               (Thread/sleep 400)
               (p/destroy recp)
@@ -303,7 +277,6 @@
 
 (defn- opts [args]
   (loop [[k v & more] args o {:level-db -24.0 :volume-to 0.3}]
-    ;; A flag takes no value: `v` goes back into the rest.
     (case k
       nil o
       "--level-db" (recur more (assoc o :level-db (parse-double v)))

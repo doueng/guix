@@ -1,22 +1,8 @@
-// Bombadil over the brygga client (snabb bombadil:tabs, W615): Rex's tabs
-// as the person drives them, checked on the rendered tab bar against
-// verify/quint/tabs.qnt's fixed module. The session starts with tabs a, b
-// and c (labels given by hand, so the bar shows them). Keys are leader.edn's
-// under Alt+Space: t n new, t d close, t l / t h next and previous, t N
-// select, t H / t L move, t r rename.
-//
-// The spec keeps tabs.qnt's model of the bar in step with the keys it types
-// and checks the bar against it. A tab key is typed only once the bar
-// agrees with the model, so no key races the last one's round trip to Rex
-// and a slow machine only makes the run slower. There are no time budgets:
-// the one bound below is a liveness timeout, generous on purpose.
 import { always, eventually, now } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 
 const AS = "\x1b ";
 const MAX = 5;
-// How long the bar may take to show a key's result. Not a performance
-// budget (T436): a client that never catches up fails, a slow one passes.
 const SETTLE = 20;
 const NAMES = ["p", "q", "r", "s"];
 
@@ -39,16 +25,11 @@ function typed(a: any): string | null {
   return typeof a.TypeText === "string" ? a.TypeText : (a.TypeText.text ?? null);
 }
 
-// tabs.qnt's fixed module over the bar: each tab's name given by hand (the
-// fixture's a, b, c, or a rename), null for a tab the bar names after what
-// runs in it, and the focused index. Taken from the first bar drawn.
 let model: (string | null)[] = [];
 let active = -1;
 let started = false;
 let lastPrompt = false;
 let pendingName: number | null = null;
-// The tab keys typed so far, newest last, for the close-open-move scenario,
-// and where in them the scenario's t2 was typed (from three tabs or more).
 const history: string[] = [];
 let scenarioAt = -1;
 
@@ -91,7 +72,6 @@ const view = extract((s): View => {
       pendingName = null;
     } else if (key.startsWith(AS)) apply(key.slice(AS.length));
   }
-  // Start once the client's commands are in: a key before that is dropped.
   const status = lines[n - 2] ?? "";
   if (!started && tabs.length >= 3 && tabs.some((t) => t.active) && / agents \d/.test(status) && !/commands loading/.test(status)) {
     model = tabs.map((t) => (/^[abc]$/.test(t.name) ? t.name : null));
@@ -105,18 +85,11 @@ const view = extract((s): View => {
 
 const v = () => view.current as View;
 
-// numbersDense: the bar's numbers are 1..n in order.
 export const numbersDense = always(() => v().tabs.every((t, i) => t.n === i + 1));
-// focusValid: exactly one tab is focused while any are shown.
 export const oneFocusedTab = always(() => v().tabs.length === 0 || v().tabs.filter((t) => t.active).length === 1);
-// Every step of tabs.qnt (new, close and its neighbour, next, previous,
-// select N with 9 the last, move, rename) shows on the bar as the model
-// says: the same tabs in the same order, the same one focused.
 export const barFollowsTheModel = always(
   now(() => v().started && !v().matches && !v().minibuffer && !v().prefix).implies(eventually(() => v().matches).within(SETTLE, "seconds")));
 
-// o7509: close tab 2, open a new tab, move it left: once it is the second
-// tab it shows as 2, focused, with the numbers 1..n.
 const scenario = (h: string[]) => {
   if (h[0] !== "t2") return null;
   const rest = h.slice(1);
@@ -147,7 +120,6 @@ export const normal = weighted([
   [3, actions(() => ["1", "2", "3", "4", "5", "9"].map((d) => key(AS + "t" + d)))],
   [3, actions(() => [key(AS + "tH"), key(AS + "tL")])],
   [1, actions(() => [key(AS + "tr")])],
-  // The scenario's start: tab 2 of three or more.
   [2, actions(() => [key(AS + "t2")]).when(() => v().model.length >= 3)],
 ]).when(() => settled() && (scenario(v().scenario) === null
   || (scenario(v().scenario) === "tH" && v().active <= 1)
@@ -157,8 +129,7 @@ export const inRename = weighted([
   [1, actions(() => NAMES.map((nm) => key(nm + "\r")))],
 ]).when(() => v().prompt);
 
-// While the bar catches up (or before it is drawn), a resize to the same
-// size: Bombadil needs an action, and this one touches nothing.
+// Bombadil requires an action; a same-size resize is a no-op while waiting.
 export const waiting = weighted([
   [1, actions(() => [{ Resize: { columns: 110, rows: 30 } }])],
 ]).when(() => !settled() && !v().minibuffer && !v().prefix);

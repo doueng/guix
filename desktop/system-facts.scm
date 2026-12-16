@@ -1,6 +1,4 @@
-;; guix repl does not auto-compile, so a .go that guix build left in ~/.cache/guile
-;; for a module changed since then only earns a "newer than compiled" note.  Skip
-;; that cache and interpret the modules: Guix's own come compiled from the store.
+;; guix repl does not auto-compile; skip stale ~/.cache/guile .go files from guix build.
 (set! %fresh-auto-compile #t)
 
 (use-modules (engstrand config)
@@ -41,9 +39,6 @@
                     (folded shepherd-root-service-type)))
               string<?))
 
-;; A #f in a profile, such as an (and cond pkg) or a package whose checkout
-;; is missing, fails deep in gexp lowering as struct-vtable #f.  Name it here.
-;; make runs this with HOME=/var/empty, catching accidental $HOME assumptions.
 (define (profile-errors where packages)
   (filter-map
    (lambda (entry index)
@@ -58,7 +53,6 @@
   (append
    (profile-errors "Home" %familiar-home-packages)
    (profile-errors "system" (operating-system-packages os))
-   ;; Features add #:system-packages via profile-service-type, not operating-system-packages.
    (profile-errors "system-profile" (folded profile-service-type))
    (filter-map
     (lambda (fs)

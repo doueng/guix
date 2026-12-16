@@ -1,10 +1,6 @@
-;; Hint markers keep Vimium's class names so userDefinedLinkHintCss from a Vimium export still applies.
 (ns vimium-cljs.content.ui
   (:require [clojure.string :as str]))
 
-;; The desktop's design tokens (T447, ~/guix desktop/configs/design/tokens.edn):
-;; the HUD is a card of the desktop's, and link hints are accent chips like
-;; segel's token hints (Cmd+Y), in JetBrains Mono.
 (def base-css "
 :host { all: initial; }
 .hud { position: fixed; right: 12px; bottom: 8px; z-index: 2147483647; max-width: 60vw;
@@ -96,7 +92,6 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
    (when-not (some-> ^js (:hud @state) .-classList (.contains "find"))
      (hide-hud!)
      (let [^js h (el "div" "hud" text)]
-       ;; beside the mode badge when that sits in the bottom right corner
        (when-let [^js b (:mode @state)]
          (when (.contains (.-classList b) "right")
            (set! (.. h -style -right) (str (+ 16 (.-width (.getBoundingClientRect b))) "px"))))
@@ -185,7 +180,6 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
   (let [^js f (el "iframe" (str "ui " kind))]
     (set! (.-src f) (str (js/chrome.runtime.getURL "ui.html") "#" kind (when (seq query) (str "?" query))))
     (.setAttribute f "allow" "clipboard-write")
-    ;; The page inside focuses its own input; refocusing the frame would drop keys typed meanwhile.
     (.addEventListener f "load" (fn [_] (when-not (identical? f (.-activeElement js/document)) (.focus f))))
     (.appendChild (attach!) f)
     (swap! state assoc :frame f :frame-kind kind :typed {:text "" :enter false})
@@ -237,8 +231,6 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
       (swap! state assoc :shown mode)
       (set! (.-className b) (str "mode " mode (when (:near @state) " near") (when (:right @state) " right")))
       (set! (.-textContent b) (get mode-labels mode mode)))
-    ;; the page can grow a button under it after it was placed (Sheets draws its bar late), so
-    ;; look again on later draws too, at most once a second
     (let [now (js/Date.now)]
       (when (> now (+ 1000 (or (:placed @state) 0)))
         (swap! state assoc :placed now :mode-size nil)
@@ -267,8 +259,6 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
   "Calls F with the kind of the frame over the page (or nil) whenever it changes."
   [f]
   (add-watch state ::frame (fn [_ _ o n] (when (not= (:frame-kind o) (:frame-kind n)) (f (:frame-kind n))))))
-
-;; Keys typed before the Vomnibar frame loads reach the page; keep them (:typed) and hand them over when it is ready.
 
 (defn typing-ahead?
   "Whether keys should be kept for a frame that is still loading."

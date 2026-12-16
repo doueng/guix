@@ -10,7 +10,6 @@ const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript' };
 const vomnibarState = `(() => {
   const q = document.getElementById('query'), v = document.getElementById('vomnibar');
   const l = document.getElementById('list'), sel = l && l.querySelector('li.selected');
-  // An element shows a scrollbar when it overflows and its scrollbar takes room.
   const scrollbars = [document.documentElement, document.body, l].filter((e) => e && e.scrollHeight > e.clientHeight + 1
     && getComputedStyle(e).overflowY !== 'hidden' && (e === document.documentElement ? innerWidth > e.clientWidth : e.offsetWidth - e.clientWidth > (parseFloat(getComputedStyle(e).borderLeftWidth) || 0) * 2)).map((e) => e.id || e.tagName);
   const r = sel && sel.getBoundingClientRect(), lr = l && l.getBoundingClientRect();
@@ -40,10 +39,9 @@ export function startServer(control) {
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok({ server, port: server.address().port })));
 }
 
-// Input events to a frame the event removes (Escape closing the Vomnibar) are never acknowledged, so give up after a second.
+// CDP never acks input events that destroy the target frame (e.g. Escape closing Vomnibar).
 const within = (p, ms) => Promise.race([p, sleep(ms)]);
 
-// Reports each redraw of the rows, and each change of the typed text, through a binding: the page may be gone when they are read.
 const drawRecorder = `(() => {
   const l = document.getElementById('list'), q = document.getElementById('query');
   if (!l || window.__vomWatching) return !!l;
@@ -55,7 +53,6 @@ const drawRecorder = `(() => {
   return true;
 })()`;
 
-// ON-EVENT (b.onEvent) lets vomnibar-watch record redraws; q.newtab picks the new tab page over the in-page Vomnibar.
 export function controller(cdp, session, extensionId, onEvent) {
   const frames = globalThis.__vomFrames ??= new Map();
   const draws = globalThis.__vomDraws ??= new Map();
@@ -85,7 +82,6 @@ export function controller(cdp, session, extensionId, onEvent) {
       if (!s) return { open: false, focused: false, value: '', items: [] };
       return evaluate(cdp, s, vomnibarState).catch(() => ({ open: false, focused: false, value: '', items: [] }));
     }
-    // Starts recording what the Vomnibar draws from now on; vomnibar-draws returns it and stops.
     if (op === 'vomnibar-watch') {
       const s = await vomnibarSession(q);
       if (!s || !onEvent) return false;
@@ -94,7 +90,6 @@ export function controller(cdp, session, extensionId, onEvent) {
       await cdp('Runtime.addBinding', { name: '__vomDraw' }, s);
       return evaluate(cdp, s, drawRecorder).catch(() => false);
     }
-    // Opens a new tab page, types q.text, picks with Enter and returns what it showed and drew from then on, then closes that tab.
     if (op === 'newtab-pick') {
       const w = await workerSession(cdp, extensionId);
       const known = new Set((await cdp('Target.getTargets')).targetInfos.map((t) => t.targetId));

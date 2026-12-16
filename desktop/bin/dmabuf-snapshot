@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; Print a snapshot of every dma-buf (debugfs dma_buf/bufinfo: size, exporter,
-;; attached devices, each buffer's holders) and each DRM device's atomic
-;; state (dri/*/state: which framebuffer each plane shows), both root-only.
-;; The root helper copies them on request (desktop/build/root-helper,
-;; T361); this files the request and waits up to 10 s for the copy.
-;;
-;;   dmabuf-snapshot            print it
-;;   dmabuf-snapshot --path     print only the snapshot's path
 (require '[babashka.fs :as fs])
 
 (def request "/run/root-helper/requests/dmabuf-snapshot")

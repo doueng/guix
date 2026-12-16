@@ -1,8 +1,4 @@
 (ns brygga.hints
-  "Tiny fingers: hints over what a pane shows, as Herdr's tiny-fingers plugin
-  had them (Ctrl+b f, Super+Y). URLs, UUIDs, hashes, paths, jj change IDs and
-  [bookmarks] get a label from the home row; typing one copies it, a web URL
-  also opens, Shift and the label pastes. A port of rexmux's hints.rs."
   (:require [brygga.cells :as cells]
             [clojure.string :as str]))
 
@@ -13,16 +9,10 @@
    {:re #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" :wrap true}
    {:re #"[0-9a-f]{7,128}" :wrap true}
    {:re #"(?:[.\w~$@-]+)?(?:/[.\w@-]+)+/?" :wrap true}
-   ;; Jujutsu change IDs use the letters k to z, unlike commit hashes.
    {:re #"[k-z]{8,32}" :alone true}
    {:re #"\[([^\[\]\r\n]+)\]" :group true}])
 
-(defn cell-cols
-  "The cell column each char of LINE starts in. Rex's text writes a wide
-  character (CJK, emoji) once though it takes two cells, and a combining mark
-  as a char of its own that takes none, so a char's index is not its column
-  (o9828); brygga.cells has the widths brygga-panes draws."
-  [^String line]
+(defn cell-cols [^String line]
   (let [n (count line)]
     (loop [i 0 col 0 out (transient [])]
       (if (< i n)
@@ -30,11 +20,7 @@
           (recur (+ i k) (+ col (cells/width cp)) (reduce conj! out (repeat k col))))
         (persistent! out)))))
 
-(defn- flatten-lines
-  "[text positions]: LINES with rows that fill WIDTH cells joined to the next
-  (a soft wrap); positions holds each character's [row cell-column index],
-  INDEX its char in the row, nil for a newline."
-  [lines width]
+(defn- flatten-lines [lines width]
   (loop [rows (map-indexed vector lines) sb (StringBuilder.) pos (transient [])]
     (if-let [[row line] (first rows)]
       (let [join (and (pos? row) (>= (cells/cells (nth lines (dec row))) width))]
@@ -75,51 +61,24 @@
     (loop [i (dec digits) n n s (vec (repeat digits \space))]
       (if (neg? i) (apply str s) (recur (dec i) (quot n a) (assoc s i (.charAt alphabet (mod n a))))))))
 
-(defn- found
-  "The tokens on a screen of LINES soft-wrapping at WIDTH, in screen order,
-  a match inside an earlier longer one dropped: [{:row :col :text}]."
-  [lines width]
+(defn- found [lines width]
   (let [hs (sort-by (juxt :index (comp - :len)) (hits lines width))]
     (mapv #(select-keys % [:row :col :text])
           (reduce (fn [kept h] (if (some #(and (<= (:index %) (:index h)) (< (:index h) (+ (:index %) (:len %)))) kept) kept (conj kept h)))
                   [] hs))))
 
-(defn- labelled
-  "TARGETS, each with its :hint, as many letters as the count needs."
-  [targets]
+(defn- labelled [targets]
   (let [n (count targets)
         digits (loop [d 1 cap (count alphabet)] (if (< cap n) (recur (inc d) (* cap (count alphabet))) d))]
     (vec (map-indexed (fn [i t] (assoc t :hint (hint i digits))) targets))))
 
-(defn targets
-  "Every target on a screen of LINES soft-wrapping at WIDTH, in screen order,
-  a match inside an earlier longer one dropped, each with its :hint."
-  [lines width]
+(defn targets [lines width]
   (labelled (found lines width)))
 
-(defn pane-targets
-  "The targets of several panes labelled as one set, so no two share a hint:
-  SCREENS is [[block lines width] ...] in the order to label them, and each
-  target names its pane's :block."
-  [screens]
+(defn pane-targets [screens]
   (labelled (vec (for [[block lines width] screens t (found lines width)] (assoc t :block block)))))
 
 (defn rects
-  "Where each of TARGETS shows in its pane's window, for labels drawn over
-  them (segel's :window-hints, windows mode): [{:label :x :y :w :h :cw}] in
-  the window's monitor's logical pixels, :cw a cell's width, so a label can
-  cover as many cells as it has letters. WIN is the window's {:x :y :w :h :scale},
-  logical and relative to its monitor; GRID is [COLS ROWS CW CH PX PY], CW
-  and CH the cell and PX and PY the padding in physical pixels, as
-  brygga-panes reports the grid it draws (o9828). It fits as many whole font
-  cells as the window holds inside the padding from the top left, leaving
-  any remainder at the bottom and right, so a short pane's rows are not the
-  window's height over its rows (T272). A build that reports no padding
-  leaves PAD, the padding in points as [x y] (Ghostty's window-padding-x and
-  -y), padded at 96 dpi; without CW and CH the cell is the rest floored by
-  the grid. A target's :col is its first cell, and a label covers as many
-  cells as its text takes; a target that wraps gets the rest of its first
-  row."
   ([targets win grid] (rects targets win grid [2 2]))
   ([targets {:keys [x y w h scale]} [cols rows cell-w cell-h pad-px pad-py] [pad-x pad-y]]
    (let [scale (double (or scale 1))
@@ -140,10 +99,7 @@
 
 (defn web-url? [text] (boolean (re-matches #"https?://[^\s'\"()]+" text)))
 
-(defn step
-  "What typing INPUT picks among TARGETS: the target when exactly one hint
-  equals it, :more while more could follow, :none when nothing matches."
-  [targets input]
+(defn step [targets input]
   (let [ms (filter #(str/starts-with? (:hint %) input) targets)]
     (cond (empty? ms) :none
           (and (= 1 (count ms)) (= input (:hint (first ms)))) (first ms)

@@ -14,7 +14,6 @@
 (defn die [& msg] (binding [*out* *err*] (apply println msg)) (System/exit 1))
 
 (defn owner-login
-  "The login that owns this node, from `tailscale status --json', or nil."
   [status]
   (let [uid (get-in status ["Self" "UserID"])]
     (get-in status ["User" (str uid) "LoginName"])))
@@ -40,8 +39,6 @@
    "x-export" {:file "x-export.json" :args ["import-x" "export"]}})
 
 (defn parse-command
-  "The import that SSH_ORIGINAL_COMMAND asks for, or nil: {:file :args}, with
-  the file last in :args."
   [command]
   (let [[kind source & more] (str/split (str/trim (str command)) #"\s+")
         {:keys [file args source?]} (kinds kind)]

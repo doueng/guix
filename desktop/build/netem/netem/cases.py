@@ -1,13 +1,9 @@
-"""The repro case format rex-netem and varv-netem share: a netem profile, the
-action list and the error, as JSON. segel's own harness (test/netem in the
-segel repo) writes the same format."""
 import json
 
 from .shaper import Profile
 
 
 def dump_case(path, profile, actions, error):
-    """Write a test case as JSON so a repro.py can replay it."""
     def enc(x):
         if isinstance(x, Profile):
             return {'profile': x.__dict__}

@@ -1,32 +1,14 @@
 # rexmux
 
-The command engine of the [Rex](https://rex.superlogical.com) client brygga
-(desktop/build/brygga/README.md), a library brygga runs in-process (T194
-design: docs/rex-client-design.html; T207 build). It began as the bb sidecar
-process of the rexmux window, a Rust client removed with Herdr in T236; it has
-no process, service or launcher of its own, and brygga is the only terminal
-multiplexer.
-
-- **Engine** (Babashka, `src/rexmux/`, `rexmux.engine`): the command registry (generated
-  from Rex's `rex api list --json`, leader.edn entries with `:rex`, local
-  commands, extensions), the `mx` keymap layer, M-x, agent status from OSC
-  7501, and workflows. Nothing per key goes through it.
+In-process command engine for brygga (`src/rexmux/`, `rexmux.engine`): command registry (`rex api list --json`, `leader.edn`, local commands, extensions), `mx` keymap layer, M-x, and OSC 7501 agent state.
 
 ## Protocol
 
-brygga and the engine pass EDN maps as function calls, each with `:op` and
-`:seq`. Each direction numbers its
-messages from 1; the receiver drops repeats and reports gaps. A request's
-`:id` gets exactly one `:reply`. See `src/rexmux/proto.clj`.
+Exchanges EDN maps with `:op` and `:seq` as in-process calls (`src/rexmux/proto.clj`). Each request `:id` gets one `:reply`.
 
 ## Checks
 
-| Command | What |
+| Command | Runs |
 | --- | --- |
-| `make test ONLY=rexmux` | engine unit and property tests (in `make lint`) |
-| `make test ONLY=rexmux` | `snabb verify:quint`: typecheck, `quint test` and a fixed-seed `quint run` of each model in `verify/quint/rexmux.qnt` (link, streams, agents, connect) |
-| `make verify ONLY=rexmux` | `snabb verify:quint-mc`: TLC over every state of each model, safety and liveness, one rule per run (`verify/quint/checks.edn`; desktop/build/quint/README.md) |
-| `make verify ONLY=rexmux` | `snabb test:live`: the engine, in-process as brygga runs it, on a throwaway Rex server (private socket) |
-
-Tests never touch your Rex at /run/user/UID/rex: `test/rexmux/testserver.clj`
-starts its own server with `--listen` on a temp socket and `--restore=false`.
+| `make test ONLY=rexmux` | `snabb test` (unit/property) + `snabb verify:quint` (typecheck, `quint test`, seeded `quint run`) |
+| `make verify ONLY=rexmux` | `snabb verify:quint-mc` (TLC) + `snabb test:live` (throwaway Rex server) |

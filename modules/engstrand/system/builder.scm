@@ -51,14 +51,10 @@
                          #$(package-asset "desktop/bin/builder-prebuild")
                          (cdr (command-line)))))
 
-;; Build every push (T463): guix.git's post-receive hook starts prebuild ci
-;; detached, so the laptop's push returns at once; ci coalesces pushes that
-;; land during a build.
 (define %prebuild-post-receive
   (program-file "prebuild-post-receive"
                 #~(begin
-                    ;; receive-pack sets GIT_DIR=. and friends for hooks;
-                    ;; the build's own git commands must not see them.
+                    ;; git-receive-pack sets GIT_DIR=. for hooks; clear GIT_* for child git calls.
                     (for-each (lambda (var)
                                 (let ((name (car (string-split var #\=))))
                                   (when (string-prefix? "GIT_" name) (unsetenv name))))
@@ -95,10 +91,6 @@
   (list #~(job "0 3 * * *"
                #$(file-append %prebuild-command " nightly")
                #:user "prebuild")
-        ;; 40G: a linux-asahi build with full debug info and BTF needs about
-        ;; 20G of build tree, and 15G free ran out mid-build (T332).  Hourly:
-        ;; a kernel round leaves ~9G of garbage, so a pull day outran a daily
-        ;; gc (T450); with 40G free it only scans the roots.
         #~(job "0 * * * *" "guix gc --free-space=40G")))
 
 (define %tailscale-ssh-service
@@ -108,9 +100,8 @@
                               "set" "--ssh"))))
 
 (define* (make-builder-os #:key bootstrap?)
-  "Return the builder's operating system.  BOOTSTRAP? also admits public ssh,
-for the first deploy before Tailscale is up; the Cloud Firewall then limits it
-to your address."
+  "Return the builder's operating system.  When BOOTSTRAP? is true, also admit
+public SSH on port 22 for initial deploy before Tailscale is up."
   (let ((base (make-hetzner-os %builder-server-type)))
     (operating-system
       (inherit base)
@@ -134,8 +125,6 @@ to your address."
                     %base-user-accounts))
       (packages (cons* git curl snabb sqlite tailscale (operating-system-packages base)))
       (services
-       ;; The Cloud Firewall and nftables admit only 41641/udp, so pin it: a random
-       ;; port leaves both closed and a peer behind hard NAT falls back to DERP (T384).
        (cons* (tailscale-service #:port %tailscale-port #:firewall-mode #f)
               %tailscale-ssh-service
               (service openssh-service-type
@@ -144,7 +133,6 @@ to your address."
                         (port-number (if bootstrap? 22 %builder-ssh-port))
                         (permit-root-login 'prohibit-password)
                         (password-authentication? #f)
-                        ;; Also offer the hybrid ML-DSA-44+Ed25519 host key (T296).
                         (extra-content "ClientAliveInterval 30\nClientAliveCountMax 4\nHostKeyAlgorithms +ssh-mldsa44-ed25519@openssh.com\n")
                         (authorized-keys
                          (append (authorized '(("root" "deploy.pub")
@@ -174,17 +162,12 @@ to your address."
                         (compression '(("zstd" 9)))
                         (cache "/var/cache/guix/publish")
                         (cache-bypass-threshold (* 100 1024 1024))
-                        ;; 7 days, not 30: the cache held 11G and crowded out the build tree (T491).
                         (ttl (* 7 24 3600))
                         (negative-ttl 60)))
               (service zram-device-service-type
                        (zram-device-configuration
                         (size "8G")
                         (compression-algorithm 'zstd)))
-              ;; The builder is the sender for substitutes and offload results, 41 ms
-              ;; from the laptop: BBR took ssh downloads from 83-89 to 116-121 Mbit/s and
-              ;; four parallel nars from 69-91 to 138-142 (T384, docs/tailscale-speed.html).
-              ;; Setting it autoloads tcp_bbr.
               (simple-service 'tcp-bbr sysctl-service-type
                               '(("net.ipv4.tcp_congestion_control" . "bbr")))
               (simple-service 'prebuild-activation activation-service-type
@@ -203,14 +186,6 @@ to your address."
                              (append (filter-map builder-key-file
                                                  '("laptop-signing.pub"))
                                      (guix-configuration-authorized-keys config)))
-                            ;; Two builds at once (T388): a Zig compile is one LLVM
-                            ;; thread, and three ReleaseSafe ones ran 2.5x faster side
-                            ;; by side, peaking at 5.9 of 7.7 GB. Two leave room for
-                            ;; a kernel beside a Zig build; the laptop's offload
-                            ;; sends two (parallel-builds in system/asahi.scm).
-                            ;; No --gc-keep-outputs (T491): it kept every CI build's
-                            ;; inputs live, 43G of a 75G disk, so gc --free-space=40G
-                            ;; freed nothing and m1n1's rust sysroot ran out of /tmp.
                             (extra-options '("--max-jobs=2" "--cores=4"
                                              "--timeout=21600"
                                              "--max-silent-time=3600")))))))))))

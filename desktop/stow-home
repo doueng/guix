@@ -12,17 +12,12 @@
 (def home (or (System/getenv "HOME") (throw (ex-info "HOME is not set" {}))))
 (def stow-bin (or (System/getenv "STOW") (str home "/.guix-home/profile/bin/stow")))
 
-;; varv runs from its own checkout (T359): its bin/varv and bin/wf go to
-;; ~/.local/bin and its config/init.clj to ~/.config/varv.
 (def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str home "/projects/varv")))
 
 (def check? (= "--check" (first *command-line-args*)))
 
-;; Every package to link comes from desktop/lib/stow.clj (shared with stale).
 (def all-packages (stow/packages repo home varv-checkout))
 
-;; Repo-owned packages must always exist; external checkouts (varv) are linked
-;; when present, so make lint works even on a fresh checkout without ~/projects/varv.
 (def missing-repo
   (for [{:keys [dir package external?]} all-packages
         :when (and (not external?) (not (fs/directory? (fs/path dir package))))]
@@ -39,7 +34,6 @@
              (or (not external?) (fs/directory? (fs/path dir package))))
            all-packages))
 
-;; Detect file collisions when multiple packages share a target (e.g. ~/.local/bin).
 (def collisions
   (let [entries (for [{:keys [dir target package]} packages
                       :let [src (fs/path dir package)]
@@ -57,8 +51,6 @@
       (println "  " dst "<-" srcs)))
   (System/exit 1))
 
-;; Home's links point into the main checkout; stowing from a Worker's jj
-;; workspace, where .jj/repo is a file, conflicts with every one of them (T492).
 (when (and (not check?)
            (fs/regular-file? (fs/path repo ".." ".jj" "repo")))
   (binding [*out* *err*]

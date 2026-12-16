@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; varv super under netem, driven by Hegel properties. See README.md.
-;;   bb run.bb [--cases N] [-k EXPR] [--out DIR]
-;;   bb run.bb repro CASE.json [--times N] [--keep]
-;;   bb run.bb self-test        quick: 2 cases of test_smoke
-;; Everything runs in a fresh user and network namespace (unshare -rn) with a
-;; throwaway controller in a scratch dir and HOME, so the person's varv super,
-;; its loopback port, Emacs and sessions are out of reach. The shaper, venv and
-;; case format are ../netem's and ../rex-netem's.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p])
 

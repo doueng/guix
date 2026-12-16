@@ -1,4 +1,3 @@
-// Chrome does not re-inject content scripts into open tabs on reload/update; the orphaned old script must not swallow commands.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -64,14 +63,14 @@ async function reloadArrow() {
   const { targetId } = await b.cdp('Target.createTarget', { url: 'chrome://extensions', background: true });
   const s = (await b.cdp('Target.attachToTarget', { targetId, flatten: true })).sessionId;
   await until(() => evaluate(b.cdp, s, '!!(window.chrome && chrome.developerPrivate)'));
-  // Developer mode, as in the user's Chrome; without it Chrome disables the reloaded unpacked extension.
+  // Chrome disables reloaded unpacked extensions unless developer mode is enabled.
   await evaluate(b.cdp, s, 'chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: true})');
   await evaluate(b.cdp, s, `chrome.developerPrivate.reload('${b.extensionId}', {failQuietly: true})`);
   await b.cdp('Target.closeTarget', { targetId });
   await newWorker(old);
 }
 
-/** An update: load the same unpacked path again (chrome.runtime.reload() would unload a CDP-loaded extension for good). */
+// chrome.runtime.reload() permanently unloads a CDP-loaded extension; re-call loadUnpacked.
 async function reloadUpdate() {
   const old = await workerId();
   const { id } = await b.cdp('Extensions.loadUnpacked', { path: join(ROOT, 'ext') });
@@ -106,7 +105,7 @@ test('w and e switch tabs from a tab that was open before an update', T, async (
 test('after the reload arrow at chrome://extensions, every kind of binding works in tabs open before it', T, async () => {
   await open('/?c', { background: true });
   await reloadArrow();
-  await reloadArrow(); // twice: the second orphan is a script the first reload injected
+  await reloadArrow();
   await tabKeys('after the reload arrow');
 
   page = sessions['/?a'];

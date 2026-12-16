@@ -1,6 +1,3 @@
-// -*- mode: quint; -*-
-// A fixture for quint.core's tests: a counter that may reset, a flag and a
-// sum type, with one rule of each kind that holds and one that breaks.
 module counter {
   const Max: int
   type Mode = Idle | Busy(int)

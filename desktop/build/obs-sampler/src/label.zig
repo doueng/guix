@@ -1,13 +1,9 @@
-//! The name a process is known by, and its command line scrubbed of secrets:
-//! the rules desktop/lib/obs/proc.clj had (T243, T453), now the sampler's alone.
 const std = @import("std");
 const mem = std.mem;
 
 pub const argv_max = 120;
 pub const args_max = 256;
 
-/// The name after the last /, without a store hash, a leading dot, -real or
-/// -VERSION.
 pub fn base(s: []const u8) []const u8 {
     var b = s[if (mem.lastIndexOfScalar(u8, s, '/')) |i| i + 1 else 0..];
     if (b.len > 33 and b[32] == '-') {
@@ -18,7 +14,6 @@ pub fn base(s: []const u8) []const u8 {
     }
     if (b.len > 0 and b[0] == '.') b = b[1..];
     if (mem.endsWith(u8, b, "-real")) b = b[0 .. b.len - 5];
-    // -[0-9][0-9.]* at the end
     var i = b.len;
     while (i > 0 and (std.ascii.isDigit(b[i - 1]) or b[i - 1] == '.')) i -= 1;
     if (i > 0 and i < b.len and b[i - 1] == '-' and std.ascii.isDigit(b[i])) b = b[0 .. i - 1];
@@ -40,7 +35,6 @@ fn firstPlain(argv: []const []const u8) ?[]const u8 {
     return null;
 }
 
-/// guix itself: bin/guix, run by guile.
 fn guixBin(s: []const u8) bool {
     return mem.eql(u8, s, "bin/guix") or mem.endsWith(u8, s, "/bin/guix");
 }
@@ -99,8 +93,6 @@ fn bbLabel(o: *Out, prog: []const u8, args: []const []const u8) []const u8 {
     return o.words(&.{prog});
 }
 
-/// A short, stable name for the process ARGV runs: `varv acp W330`, `chrome
-/// renderer`, `emacs varv-super`; [COMM] for a kernel thread.
 pub fn label(buf: []u8, argv_in: []const []const u8, comm: []const u8) []const u8 {
     var o = Out{ .buf = buf };
     var split: [args_max][]const u8 = undefined;
@@ -147,9 +139,7 @@ pub fn label(buf: []u8, argv_in: []const []const u8, comm: []const u8) []const u
         return o.words(&.{ "emacs", kind });
     }
     if (mem.eql(u8, prog, "node") or mem.eql(u8, prog, "python3") or mem.eql(u8, prog, "python") or mem.eql(u8, prog, "guile")) {
-        // guix's commands run as guile on bin/guix; the daemon's offload hook
-        // passes a lone \ before it. The subcommand tells a 12 GB `guix home`
-        // evaluation from an idle `guix offload` (T453).
+        // Guix offload hook passes a lone \ before bin/guix under guile.
         if (mem.eql(u8, prog, "guile")) for (args, 0..) |a, i| if (guixBin(a)) {
             return o.words(&.{ "guix", firstPlain(args[i + 1 ..]) });
         };
@@ -171,12 +161,9 @@ pub fn label(buf: []u8, argv_in: []const []const u8, comm: []const u8) []const u
     return o.words(&.{prog});
 }
 
-/// The first word of a label: varv, chrome, emacs.
 pub fn group(l: []const u8) []const u8 {
     return l[0 .. mem.indexOfScalar(u8, l, ' ') orelse l.len];
 }
-
-// ---------------------------------------------------------------- scrub
 
 fn isWord(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_';
@@ -193,9 +180,6 @@ fn endsWithAnyIgnoreCase(s: []const u8, words: []const []const u8) bool {
     return false;
 }
 
-/// Whether FLAG (a word starting with -, up to any =) names a secret: it ends
-/// in token, password, secret, api-key, cookie, credential or private-key
-/// (an s allowed), or holds auth followed by word characters only.
 fn secretFlag(flag: []const u8) bool {
     if (flag.len < 2 or flag[0] != '-') return false;
     if (endsWithAnyIgnoreCase(flag, &secret_flags)) return true;
@@ -231,14 +215,11 @@ fn opaqueRun(w: []const u8) bool {
     return false;
 }
 
-/// ARGV as one line of at most argv_max characters, with what looks like a
-/// secret replaced by ***.
 pub fn scrub(buf: *[argv_max * 2]u8, argv: []const []const u8) []const u8 {
     var o = Out{ .buf = buf };
     var mask_next = false;
     for (argv, 0..) |arg_raw, ai| {
         if (ai > 0) o.add(" ");
-        // Words of the argument, as the line would split them.
         var it = mem.tokenizeAny(u8, arg_raw, " \n\r\t");
         var first_word = true;
         while (it.next()) |w| {
@@ -288,7 +269,6 @@ pub fn scrub(buf: *[argv_max * 2]u8, argv: []const []const u8) []const u8 {
     }
     const line = o.buf[0..o.len];
     if (std.unicode.utf8CountCodepoints(line) catch line.len <= argv_max) return line;
-    // Cut to argv_max - 1 characters and an ellipsis.
     var cps: usize = 0;
     var i: usize = 0;
     while (i < line.len and cps < argv_max - 1) : (cps += 1) i += std.unicode.utf8ByteSequenceLength(line[i]) catch 1;
@@ -311,7 +291,6 @@ test "labels" {
         .{ "emacs varv-super", &[_][]const u8{ "/p/bin/.emacs-31.1-real", "--fg-daemon=varv-super" }, "emacs" },
         .{ "[kworker/0]", &[_][]const u8{}, "kworker/0" },
         .{ "snabb stale", &[_][]const u8{ "snabb", "/home/me/.local/bin/stale", "--all" }, "snabb" },
-        // guix by subcommand, the Shepherd by its script, store scripts without their hash (T453).
         .{ "guix home", &[_][]const u8{ "/gnu/store/x-guile-wrapper/bin/guile", "--no-auto-compile", "/home/me/.config/guix/current/bin/guix", "home", "build", "-L", "/r/modules", "/r/shepherd.scm" }, "guix" },
         .{ "guix offload", &[_][]const u8{ "/gnu/store/x-guix-1.5.0/libexec/guix/guile", "\\", "/gnu/store/x-guix-1.5.0/bin/guix", "offload", "aarch64-linux" }, "guile" },
         .{ "guix", &[_][]const u8{ "guile", "/c/bin/guix" }, "guile" },

@@ -13,9 +13,6 @@
            '("~/.local/bin/builder-prebuild" "alert" "--notify")
            "Notify when the builder's prebuild has failed for 3 hours, stopped, or the builder is unreachable for 2; push the line's newest commit for the nightly when the last one failed or is a day old."
            #:max-duration 300)
-           ;; T463: every push builds. Lands a pin bump when a sibling's line
-           ;; moved, pushes the line's tip when it is new (guix-builder's hook
-           ;; builds it at once) and tells a failure or a recovery.
           (home-timer-service
            'builder-ci
            "*/10 * * * *"

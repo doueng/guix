@@ -67,9 +67,6 @@
 (define %familiar-home-packages
   (features->home-packages %features))
 
-;; Guix System and Guix Home are decoupled: `make home` activates user packages
-;; and services without sudo and survives reboots; `make switch` handles only
-;; system-level changes (kernel, bootloader, udev, sudoers, system daemons).
 (define %familiar-os
   (let ((base (make-base-os #:root-uuid %root-uuid
                             #:esp-uuid %esp-uuid
@@ -77,7 +74,6 @@
                                         (string-append %repo-dir "/channels.scm")))))
     (operating-system
       (inherit base)
-      ;; Managed via sudoers-service-type so features can extend /etc/sudoers.
       (sudoers-file #f)
       (users
        (cons (user-account

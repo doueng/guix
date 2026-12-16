@@ -97,5 +97,3 @@
 (define* (block-devices #:key (blkid "blkid"))
   (let ((output (execute-command blkid "--output" "export")))
     (map alist->block-device (parse-export-output output))))
-
-;; (pretty-print (block-devices))

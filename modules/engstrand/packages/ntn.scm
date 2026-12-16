@@ -1,7 +1,3 @@
-;; ntn, Notion's own CLI (makenotion/cli), for the Job Hunt HQ (T313). npm
-;; ships every platform's static binary in one tarball; we install the
-;; aarch64 one. `ntn update` cannot replace a store file: bump the version
-;; and hash here instead (guix hash on the tarball).
 (define-module (engstrand packages ntn)
   #:use-module (guix build-system copy)
   #:use-module (guix download)
@@ -23,7 +19,6 @@
     (supported-systems '("aarch64-linux"))
     (arguments
      (list #:install-plan #~'(("dist/ntn-linux-arm64/ntn" "bin/ntn"))
-           ;; The binary is static; leave it as Notion built it.
            #:strip-binaries? #f))
     (synopsis "Notion's command-line interface")
     (description "ntn calls Notion's public API, edits pages as Markdown, queries

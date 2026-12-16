@@ -1,11 +1,4 @@
 (ns quint.core
-  "Quint from Babashka. typecheck, test, run and verify run the quint CLI and
-  return EDN; model-check runs TLC over every state, one rule at a time, and
-  reports each broken rule with its shortest counterexample. Traces are
-  vectors of states, each a map from variable keyword to a Clojure value:
-  sets are sets, maps are maps, tuples and lists vectors, records maps with
-  keyword keys, and a sum type's value is a keyword such as :Up or, with a
-  payload, a vector such as [:EnterEvent [:Implement 2]]."
   (:refer-clojure :exclude [test])
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -13,7 +6,6 @@
             [clojure.string :as str]))
 
 (def modules
-  "This repo's Guix modules, for the quint package when Home has none."
   (str (fs/normalize (fs/path (fs/parent (fs/absolutize *file*)) ".." ".." ".." ".." ".." "modules"))))
 
 (defn- guix-build [pkg]
@@ -37,9 +29,6 @@
   (with-open [s (java.net.ServerSocket. 0)] (.getLocalPort s)))
 
 (defn- quint!
-  "Run quint ARGS in a scratch directory, where Apalache writes its
-  _apalache-out. FILES, a map of option to file name, name files the call
-  writes there; returns {:exit :out :files {option text}}."
   [args & {:keys [files]}]
   (let [dir (fs/create-temp-dir {:prefix "quint-"})]
     (try
@@ -55,12 +44,9 @@
                                       (fs/exists? path) (slurp path))]))})
       (finally (fs/delete-tree dir)))))
 
-;; Values
-
 (defn- unit? [v] (or (= v {"#tup" []}) (= v {"tag" "UNIT"})))
 
 (defn itf-value
-  "A Clojure value of an ITF value."
   [v]
   (cond (map? v)
         (let [[k x] (first v)]
@@ -79,17 +65,13 @@
         :else v))
 
 (defn- short-name
-  "status of change::workflow::status."
   [s]
   (keyword (last (str/split s #"::"))))
 
 (defn itf-trace
-  "[state ...] of ITF trace TEXT, each state {var value}."
   [text]
   (let [{:strs [states]} (json/parse-string text)]
     (mapv (fn [st] (into {} (for [[k v] (dissoc st "#meta")] [(short-name k) (itf-value v)]))) states)))
-
-;; quint typecheck, test, run, verify
 
 (defn- errors [json-text]
   (vec (for [{:strs [explanation locs]} (get (json/parse-string json-text) "errors")
@@ -106,16 +88,12 @@
           opts))
 
 (defn typecheck
-  "{:ok? :errors [{:message :file :line :col}]} of quint typecheck FILE."
   [file]
   (let [{:keys [exit files out]} (quint! ["typecheck" (str (fs/absolutize file))] :files {"--out" "out.json"})
         errs (some-> (files "--out") errors)]
     {:ok? (zero? exit) :errors (or errs (when-not (zero? exit) [{:message out}]))}))
 
 (defn test
-  "quint test FILE with OPTS such as {:main \"connect3\" :match \"close\" :seed
-  \"0x1\"}: {:ok? :passed [names] :failed [names] :errors :traces {name trace}},
-  with a trace for each failed test."
   [file & [opts]]
   (let [{:keys [exit files out]} (quint! (concat ["test" (str (fs/absolutize file))] (opts->args opts))
                                          :files {"--out" "out.json" "--out-itf" "{test}_{seq}.itf.json"})
@@ -132,9 +110,6 @@
                         [t (itf-trace text)]))}))
 
 (defn run
-  "quint run FILE, a random simulation, with OPTS such as {:main :invariant
-  :invariants :seed :max-samples :max-steps}: {:ok? :status :seed :trace},
-  :status :ok, :violation or :error, and the violating trace."
   [file & [opts]]
   (let [{:keys [exit files out]} (quint! (concat ["run" (str (fs/absolutize file))] (opts->args opts))
                                          :files {"--out" "out.json" "--out-itf" "trace.itf.json"})
@@ -145,9 +120,6 @@
       (= :error status) (assoc :errors (or (some-> (files "--out") errors not-empty) [{:message out}])))))
 
 (defn verify
-  "quint verify FILE through Apalache, a bounded symbolic check, with OPTS
-  such as {:main :invariant :max-steps}: {:ok? :trace :out}. Each call
-  starts its own Apalache server, so parallel calls do not share one."
   [file & [opts]]
   (let [{:keys [exit files out]} (quint! (concat ["verify" (str (fs/absolutize file))
                                                   "--server-endpoint" (str "localhost:" (free-port))]
@@ -156,11 +128,8 @@
     (cond-> {:ok? (zero? exit) :out out}
       (files "--out-itf") (assoc :trace (itf-trace (files "--out-itf"))))))
 
-;; TLC over every state
-
+;; Quint prints always(orKeep(A, v)) as []([A]_v), which TLC refuses.
 (defn unparen-box
-  "TLA+ text with each []([A]_v) written [][A]_v. Quint prints an action
-  property always(orKeep(A, v)) with the parentheses, which TLC refuses."
   [tla]
   (loop [s tla]
     (if-let [i (str/index-of s "[]([")]
@@ -174,8 +143,6 @@
       s)))
 
 (defn compile-tla
-  "The TLA+ module that quint compiles MAIN of FILE to, for TLC, with RULES
-  (definition names) kept in it."
   [file main rules]
   (let [{:keys [exit out]} (quint! ["compile" "--target" "tlaplus" "--main" main
                                     "--temporal" (str/join "," rules)
@@ -186,15 +153,11 @@
     (unparen-box (subs out start))))
 
 (defn- tla-name
-  "The name quint gave definition N in TLA text, such as change_workflow_N."
   [tla n]
   (or (second (re-find (re-pattern (str "(?m)^(\\w*?" n ")(?:\\(| ==)")) tla))
       (throw (ex-info (str "no definition " n " in the compiled module") {:name n}))))
 
-;; TLC's text traces
-
 (defn- tla-reader
-  "A reader of the TLA+ values TLC prints in a trace."
   [^String s]
   (let [pos (volatile! 0)
         ws! (fn [] (while (and (< @pos (count s)) (Character/isWhitespace (.charAt s @pos))) (vswap! pos inc)))
@@ -235,15 +198,10 @@
       (let [v (value)] (ws!) v))))
 
 (defn tla-value
-  "The Clojure value of a TLA+ value TLC printed, read as Quint wrote it:
-  Apalache's encoding of a sum type back to a keyword or [tag payload]."
   [text]
   (tla-reader text))
 
 (defn tlc-trace
-  "{:states [state ...] :loop i} of the counterexample in TLC output TEXT,
-  each state {var value} with variable names unprefixed by PREFIX; :loop is
-  the index the lasso of a liveness counterexample goes back to."
   [text prefix]
   (let [lines (->> (str/split-lines text)
                    (drop-while #(not (re-find #"^State \d+:" %)))
@@ -265,7 +223,6 @@
       loop-to (assoc :loop (dec loop-to)))))
 
 (defn- tlc!
-  "TLC on TLA text with config CFG in a scratch directory: {:text :trace}."
   [tla cfg prefix]
   (let [dir (fs/create-temp-dir {:prefix "quint-tlc-"})
         {:keys [java jar]} @tools]
@@ -285,14 +242,6 @@
   (some->> (re-seq #"([\d,]+) distinct states found" text) last second (remove #{\,}) (apply str) parse-long))
 
 (defn model-check
-  "TLC over every reachable state of MAIN in FILE, from init by step.
-  INVARIANTS and PROPERTIES are definition names; a property is a temporal
-  definition, such as always(orKeep(next(x) >= x, x)) for an action
-  property, or fairness implies eventually(...) for liveness. TLC stops at
-  the first broken rule, so it runs again without it until none breaks.
-  Returns [{:rule :kind :ok? :states :trace :out}], :states the distinct
-  states TLC found, :trace the shortest counterexample as data and :out its
-  text. :tla is the module compile-tla made, to skip compiling again."
   [file main {:keys [invariants properties tla]}]
   (let [rules (concat (map vector (repeat :invariant) invariants) (map vector (repeat :property) properties))
         tla (or tla (compile-tla file main (concat invariants properties)))
@@ -326,10 +275,7 @@
                 (into acc (for [[k r] left] {:rule r :kind k :ok? true :states (states-of text)}))
                 :else (conj acc {:rule "TLC" :ok? false :out text})))))))
 
-;; quint repl
-
 (defn- read-to-prompt
-  "What the REPL printed up to its next >>> prompt, or nil after TIMEOUT-MS."
   [^java.io.Reader in timeout-ms]
   (let [read (future (let [sb (StringBuilder.)]
                        (loop []
@@ -344,8 +290,6 @@
     (deref read timeout-ms nil)))
 
 (defn repl
-  "A quint repl session with module MAIN of FILE loaded, or an empty one
-  without FILE. Evaluate with repl-eval and end it with repl-stop."
   ([] (repl nil nil))
   ([file main]
    (let [proc (p/process (cond-> [(:quint @tools) "repl"]
@@ -359,9 +303,6 @@
      {:proc proc :in in :banner banner})))
 
 (defn repl-eval
-  "Evaluate Quint INPUT, an expression, definition, action or .command, in
-  session R: {:ok? :out}, :out what the REPL printed. Running an action shows
-  the state change as old => new. INPUT goes in as one line."
   [{:keys [proc in]} input & {:keys [timeout-ms] :or {timeout-ms 60000}}]
   (doto ^java.io.OutputStream (:in proc)
     (.write (.getBytes (str (str/replace input #"\s*\n\s*" " ") "\n") "UTF-8"))

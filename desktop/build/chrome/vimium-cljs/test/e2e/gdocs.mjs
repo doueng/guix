@@ -1,7 +1,3 @@
-// The Google Docs checks on a real Doc, in headless Chrome: node test/e2e/gdocs.mjs <doc-url>, or GDOC_URL.
-// It types into the Doc, so use a scratch Doc of your own that anyone with the link can edit: a stranger's public
-// Doc that allows suggestions keeps the typed keys as anonymous suggestions. Docs' key catcher is a contenteditable
-// in a 1px iframe, and its editor div scrolls; this shows the focus, scrolling and hint behaviour.
 import { launch, sleep, evaluate } from '../lib/chrome.mjs';
 import { controller } from '../lib/server.mjs';
 
@@ -20,7 +16,6 @@ try {
   await b.cdp('Page.enable', {}, s);
   await b.cdp('Page.bringToFront', {}, s);
   await sleep(Number(process.env.WAIT || 10000));
-  // Mirror hints into attributes, as on the fixtures.
   await evaluate(b.cdp, s, `(() => { const m = document.createElement('meta'); m.name = 'vimium-cljs-test'; document.head.appendChild(m); })()`);
   const state = () => evaluate(b.cdp, s, `(() => {
     const f = document.querySelector('.docs-texteventtarget-iframe'), fd = f && f.contentDocument, a = fd && fd.activeElement;

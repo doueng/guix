@@ -1,8 +1,3 @@
-;; Print "NAME\tURL\tCACHED" for each url-fetch origin the (engstrand ...) modules
-;; define, as package sources or as origins of their own (quint's evaluator).
-;; CACHED is "cached" when the fixed-output item is already in the local store,
-;; "uncached" otherwise, so switch.bb only probes uncached URLs over HTTP.
-;; Run as: guix repl -L MODULES -- sources.scm MODULES; switch.bb checks them.
 (use-modules (guix discovery) (guix download) (guix packages) (guix store)
              (ice-9 match) (srfi srfi-1))
 
@@ -31,9 +26,6 @@
 (define seen (make-hash-table))
 
 (define (origins label value)
-  "(LABEL . ORIGIN) for the origins VALUE carries: itself, a package's source
-(labelled by the package), or those of a list or alist of them, as in
-(engstrand packages latest)'s %latest-packages."
   (cond ((origin? value) (list (cons label value)))
         ((and (package? value) (origin? (package-source value)))
          (list (cons (package-name value) (package-source value))))
@@ -50,7 +42,6 @@
         (for-each
          (match-lambda
            ((label . o)
-            ;; Mirrors are alternatives: the first must answer.
             (match (origin-urls o)
               ((u . _) (unless (hash-ref seen u)
                          (hash-set! seen u #t)

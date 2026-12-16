@@ -1,5 +1,4 @@
 (ns brygga.model-test
-  "rexmux's model.rs tests, ported: the brygga model keeps the same rules."
   (:require [babashka.process :as p]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -122,8 +121,6 @@
     (is (= [[:after m/close-exited-ms [:close-exited 0 "block:a"]]] outs))))
 
 (deftest the-scrollback-float-closes-silently
-  ;; T490: Alt+Space e's editor exits, Rex closes its float and ends its
-  ;; stream; the client asked for a stream again and showed Rex's not_found.
   (let [rex-view {:session_id "session:p" :active_window_id "w1"
                   :windows [{:window_id "w1" :focused_block_id "block:f"
                              :layers [{:kind "tiled" :layout {:block_id "block:a"} :blocks [{:block_id "block:a" :label "shell"}]}
@@ -157,7 +154,6 @@
     (is (= "7" (:call_id payload)))))
 
 (deftest a-segel-key-runs-a-command-by-its-action-name-with-no-one-to-answer
-  ;; segel's keys reach the hub as a D frame, with no Rex call to answer (T421).
   (let [m (assoc (m/new-model [{:label "t"}]) :engine-up true
                  :catalogue [{:id "tab/select-2" :action "mx.tab.select_2"}])
         [m2 outs] (m/perform-action m "mx.tab.select_2" {} nil)]
@@ -213,8 +209,6 @@
       (is (nil? (:hints h3)) "Escape leaves tiny fingers"))))
 
 (deftest tiny-fingers-in-a-tern-pair-label-both-panes
-  ;; T272: focus in varv's Inbox list (a Tern pair's bottom pane); Cmd+Y
-  ;; reads the details above too and labels both as one set.
   (let [model (-> (with-view (m/new-model [{:label "t"}]) "session:a")
                   (update-in [:servers 0 :view] assoc :active "w"
                              :labels {"block:top" "varv" "block:list" "tern-pair:11:block:top" "block:other" "shell"}
@@ -268,8 +262,6 @@
       (is (some #(= [:close-stream "b1"] %) outs3) "a pane no longer shown closes its stream"))))
 
 (deftest a-closing-tab-hands-its-focus-to-its-neighbour
-  ;; tabs.qnt's fixed module (T431): right neighbour, else left; Rex alone
-  ;; would focus the tab focused before.
   (let [v {:session "s" :active "w2"
            :windows [{:id "w1" :blocks ["b1"]} {:id "w2" :blocks ["b2"]} {:id "w3" :blocks ["b3" "f3"]}]}]
     (is (= [["session.focus_window" {:session_id "s" :window_id "w3"}]
@@ -290,8 +282,6 @@
         "the only tab closes, leaving none")))
 
 (deftest a-closed-pane-is-never-streamed-again-nor-its-late-errors-echoed
-  ;; o7535: Rex ends the closed pane's stream before the view without it
-  ;; arrives; the stream asked again was refused as not_found and echoed.
   (let [v {:session "s" :active "w1" :revision 1
            :windows [{:id "w1" :blocks ["b1" "b2"] :tiles [{:block "b1"} {:block "b2"}] :focused "b2"}]}
         m0 (-> (m/new-model [{:label "t" :address nil}] {:all-panes true})

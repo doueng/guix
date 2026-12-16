@@ -33,20 +33,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const dev = async () => (await chrome.management.getAll()).filter((x) => x.installType === 'development' && x.id !== chrome.runtime.id);
 const brief = (x) => ({ id: x.id, name: x.name, version: x.version, enabled: x.enabled });
 
-// An extension is named by its id when its manifest has a key (the id is then the same wherever it was
-// loaded from), else by its name. Copies with the same name and another id are stale, as from an old folder.
-// Chrome's zoom levels, as its menu and Ctrl+= step through them.
 const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
 const zoomStep = (z, dir) => (dir > 0 ? ZOOMS.find((x) => x > z + 0.001) : [...ZOOMS].reverse().find((x) => x < z - 0.001)) ?? z;
 
-// The folder Ctrl+D files into: the bookmarks bar, the first folder of the tree.
 const bookmarksBar = async () => (await chrome.bookmarks.getTree())[0].children[0];
 const otherBookmarks = async () => (await chrome.bookmarks.getTree())[0].children[1];
 const stamp = () => new Date().toISOString().slice(0, 16).replace('T', ' ');
 
-// Actions on Chrome through its own APIs (ext-reload do ACTION). The tab is the active one of the window
-// last focused, which is Chrome's own even while another app, such as the palette, has focus. A reply's
-// message says what happened, for the notification.
 async function chromeAction(action) {
   if (action === 'new-window') { await chrome.windows.create({ focused: true }); return { ok: true }; }
   if (action === 'new-incognito-window') { await chrome.windows.create({ incognito: true, focused: true }); return { ok: true }; }
@@ -104,7 +97,6 @@ async function chromeAction(action) {
   return { ok: true };
 }
 
-// Chrome's windows with their tabs, for rex-chrome (T240), which keeps one window as a Rex pane.
 const windowBrief = (w) => ({ id: w.id, incognito: w.incognito, focused: w.focused, type: w.type,
   tabs: (w.tabs ?? []).map((t) => ({ url: t.pendingUrl || t.url, title: t.title, active: t.active })) });
 
@@ -119,7 +111,7 @@ async function windowOp({ op, urls, windowId }) {
     return { ok: true };
   }
   if (op === 'window-close') {
-    try { await chrome.windows.remove(windowId); } catch { /* already gone */ }
+    try { await chrome.windows.remove(windowId); } catch {}
     return { ok: true };
   }
   return null;

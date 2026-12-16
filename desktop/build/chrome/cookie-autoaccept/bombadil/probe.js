@@ -42,7 +42,6 @@
 
   let lastFrameClick = null;
   if (isTop) {
-    // Registered before the fixture's own listeners, so they never see the probe's messages.
     addEventListener('message', (e) => {
       if (!e.data || !e.data.__probe) return;
       e.stopImmediatePropagation();
@@ -184,7 +183,7 @@
       popup: state.popup,
     };
   }
-  // Bombadil samples only settled states, missing briefly shown banners, so count every frame one is visible.
+  // Bombadil samples only settled states; count visible banner frames via rAF.
   let cmpFrames = 0;
   const tick = () => {
     if (everywhere('[data-consent-ui="cmp"]').some(shown)) cmpFrames++;

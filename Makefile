@@ -11,11 +11,9 @@ BB := $(HOME)/.guix-home/profile/bin/snabb
 JOBS ?=
 JOBS_FLAG = $(if $(JOBS),--max-jobs=$(JOBS))
 COMMON := -L "$(MODULES)"
-# Fails when a built Home's user shepherd.conf would not load at login (T216).
 CHECK_SHEPHERD := $(BB) desktop/build/home/check-shepherd.bb
 STALE := $(BB) desktop/bin/stale
 CHECKS := $(BB) desktop/build/checks/affected.bb
-# Spans for agents to time switches and refreshes (obs trace --name make).
 OBS := $(BB) desktop/bin/obs
 REV ?= @
 
@@ -47,11 +45,6 @@ CHANNELS_CURRENT = pinned=$$(grep -o '(commit "[0-9a-f]*")' "$(CHANNELS)" | sort
 lint:
 	$(BB) desktop/build/checks/lint.bb
 
-# The session autostart's command (segel's init.clj runs mux-terminal, which
-# execs this): starts the Rex windows hub in this terminal, or, when one runs,
-# attaches to it by focusing Rex's window (reloading a hub left with no
-# windows). The env -u keeps make's variables out of a Rex server the hub
-# starts, whose panes would otherwise inherit MAKELEVEL and MAKEFLAGS.
 rex:
 	env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS desktop/bin/brygga
 
@@ -76,8 +69,6 @@ HOME_BUILD = $(CHANNELS_CURRENT) && \
 	out=$$("$(GUIX)" home build $(JOBS_FLAG) $(COMMON) "$(HOME_CONFIG)") && echo "$$out" && \
 	  $(CHECK_SHEPHERD) "$$out"
 
-# SCI codemode for Pi lives in its own checkout (T355); the extension shim in
-# desktop/pi/agent/extensions/sci-codemode loads it from there.
 PI_SCI ?= $(or $(PI_SCI_DIR),$(HOME)/projects/pi-sci)
 ifeq ($(wildcard $(PI_SCI)/build.bb),)
 ifneq ($(filter switch home build,$(MAKECMDGOALS)),)
@@ -101,7 +92,6 @@ $(PIERRE_DIFF)/node_modules: $(PIERRE_DIFF)/package.json $(PIERRE_DIFF)/bun.lock
 	touch $@
 
 OILFM ?= $(HOME)/projects/oilfm
-# varv's own checkout (T359); make build NAME=varv-web-highlights writes into it.
 VARV ?= $(or $(VARV_CHECKOUT),$(HOME)/projects/varv)
 
 build:
@@ -131,7 +121,6 @@ else
 	@echo 'No component $(NAME); make help lists them' >&2; exit 2
 endif
 
-# Builds from a snapshot, checks, and activates only what changed; see switch.bb.
 SWITCH_ENV = GUIX="$(GUIX)" BB="$(BB)" CONFIG="$(CONFIG)" HOME_CONFIG="$(HOME_CONFIG)" \
 	MODULES="$(MODULES)" JOBS="$(JOBS)" FORCE="$(FORCE)"
 
@@ -156,8 +145,7 @@ doctor:
 queue:
 	@$(BB) $(HOME)/.local/bin/varv queue $(if $(WATCH),--watch)
 
-# Not guix system delete-generations: it can't find our bootloader to rewrite
-# the boot menu (T367); see desktop/gc-generations.scm.
+# guix system delete-generations cannot find this bootloader to rewrite the boot menu.
 GC_GENERATIONS = "$(GUIX)" repl -L "$(MODULES)" -- desktop/gc-generations.scm --keep $(GC_KEEP) $(if $(DRY),--dry-run)
 PER_USER := /var/guix/profiles/per-user/$(USER)
 

@@ -1,16 +1,4 @@
 (ns brygga.keep-test
-  "Panes through a day and a reboot (T234). Every shell block the client
-  makes is kept by Rex when its program exits (brygga.model/keep-open); the
-  client closes a pane itself close-exited-ms after its program exits with a
-  status (child-exited, close-exited). A reboot ends with one SIGTERM to
-  every process, programs and client alike. Against a simulated Rex that
-  saves whatever blocks remain:
-  - a program a signal ended never closes its pane;
-  - a pane whose program exits after the client is gone, or less than
-    close-exited-ms before, is in Rex's final save;
-  - a program that exits during the day, with the client up long enough,
-    has its pane closed, so exited panes do not linger.
-  restore.qnt models the same."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.test.check :as tc]
             [clojure.test.check.properties :as prop]
@@ -25,8 +13,6 @@
              :windows [{:id "w" :label "shell" :tiles (mapv (fn [b] {:block b}) (sort blocks))}]}))
 
 (defn- step
-  "Apply model function F to the simulated world W at time T: the outs'
-  timers are queued and block.close removes the block from Rex."
   [w t f & args]
   (let [[model outs] (apply f (:model w) args)]
     (reduce (fn [w [kind a b & more :as o]]
@@ -44,7 +30,6 @@
                         (assoc-in [:servers 0 :procs] (zipmap (:rex w) (repeat {}))))))
 
 (defn- fire
-  "Run the client's timers due by T, if it is up."
   [w t]
   (let [due (sort-by first (filter #(<= (first %) t) (:timers w)))
         w (update w :timers #(remove (set due) %))]
@@ -55,8 +40,6 @@
       w)))
 
 (defn- exit!
-  "Pane I's program ends with CODE at T. Rex keeps the block (keep-open);
-  the client, when up, hears it as HEARD says."
   [w t i code heard]
   (let [b (block i)]
     (if (or (not ((:rex w) b)) ((:dead w) b))
@@ -70,7 +53,6 @@
           w)))))
 
 (defn run-case
-  "The world after CASE: {:rex blocks at the final save, :day-closed, ...}."
   [{:keys [panes day shutdown client-dies]}]
   (let [blocks (set (map block (range panes)))
         w0 (sync-view {:model (m/new-model [{:label "t" :address nil}]) :rex blocks :dead #{} :timers [] :client-up true})
@@ -79,11 +61,9 @@
                                  :tick (let [t (+ t a)] [(fire w t) t exited])
                                  :exit [(exit! w t a code heard) t (if ((:dead w) (block a)) exited (conj exited [(block a) code t]))]))
                              [w0 0 []] day)
-        ;; Let the day's timers run out before the reboot.
         t (+ t 1000)
         w (fire w t)
         at-shutdown (:rex w)
-        ;; The reboot: exits and the client's death, in time order.
         evs (sort-by first (concat [[client-dies :client-dies]]
                                    (for [[i [dt code heard]] (map-indexed vector shutdown)] [dt :exit i code heard])))
         w (reduce (fn [w [dt kind i code heard]]
@@ -96,7 +76,6 @@
     {:saved (:rex w) :at-shutdown at-shutdown :exited exited :t t}))
 
 (defn check
-  "What CASE breaks, [] when nothing."
   [{:keys [shutdown client-dies] :as c}]
   (let [{:keys [saved at-shutdown exited]} (run-case c)]
     (vec (concat
@@ -109,7 +88,6 @@
             [:lost-at-reboot b])))))
 
 (defn observe
-  "CASE as the harness sees it, with labels for the paths that matter."
   [{:keys [shutdown client-dies] :as c}]
   (let [{:keys [saved at-shutdown exited]} (run-case c)]
     {:steps (for [[b code] exited] {:state [(boolean (saved b)) (neg? code)] :action :exit})
@@ -125,7 +103,6 @@
     (is (:pass? r) (pr-str (:shrunk r)))))
 
 (defn- shell-blocks
-  "Every shell block in PAYLOAD."
   [payload]
   (filter #(and (map? %) (= "com.superlogical.terminal.shell" (:flavor %))) (tree-seq coll? seq payload)))
 

@@ -1,6 +1,3 @@
-// Screenshots a headed Chrome on an Xvfb while xdotool, a real keyboard to Chrome, opens an incognito
-// window with Ctrl+Shift+N and types at once: the incognito new tab page is the Vomnibar, and keys work on a
-// page there. Nothing reaches your desktop. DISPLAY=:99 node scripts/incognito-live.mjs DIR
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

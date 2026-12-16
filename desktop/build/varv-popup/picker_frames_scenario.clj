@@ -1,10 +1,4 @@
 (ns picker-frames-scenario
-  "Runs inside `segel --headless-eval` for desktop/build/varv-popup/picker-frames-e2e.bb: Cmd+Shift+I's
-  region picker (T375) over headless segel. The pointer rests inside a window's
-  box, as it does when the person presses the key; the picker starts with
-  PICKER_ARGV (varv-popup --print-picker) and that box on stdin, and every
-  frame of its first FRAMES_MS is saved before any input. Then a drag, saved
-  mid-way, then a click on the window. Writes PICKER_OUT/facts.edn and the frames as PPM."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
@@ -34,7 +28,6 @@
     path))
 
 (pump! 200)
-;; Where the pointer is when the key is pressed: inside the window's box.
 (core/inject-pointer! 400.0 300.0)
 (pump! 100)
 (def before (shot! "before"))
@@ -46,7 +39,6 @@
     (if (< (- (System/currentTimeMillis) t0) frames-ms)
       (recur (inc i) (conj acc [(shot! (format "f%03d" i)) (- (System/currentTimeMillis) t0)]))
       acc)))
-;; A drag: the box it draws is the one the picker should show.
 (core/inject-pointer! 100.0 100.0)
 (pump! 50)
 (core/inject-button! 272 true)
@@ -60,7 +52,6 @@
   (while (and (p/alive? proc) (< (System/currentTimeMillis) deadline)) (pump! 50)))
 (when (p/alive? proc) (p/destroy proc))
 (def r (deref proc 2000 nil))
-;; Again, and a click without a drag: it takes the window under the pointer.
 (def click
   (let [proc (p/process argv {:in boxes :out :string :err :string
                               :extra-env {"WAYLAND_DISPLAY" (core/socket-name)}})]

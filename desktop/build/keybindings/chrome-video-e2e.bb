@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; End-to-end test of Chrome AVD hardware video decode and zero-copy GL path
-;; (libva-v4l2-request -> apple_avd -> NV12 dma-buf -> AGX GLES) in an isolated
-;; Flatpak Chrome on a hidden test-display. Never touches the user's own Chrome:
-;; uses a unique --user-data-dir under ~/.var/app/com.google.Chrome/ and kills
-;; only the PIDs whose cmdline names that directory.
-;;
-;;   bb desktop/build/keybindings/chrome-video-e2e.bb [--features LIST] [--keep]
-
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -29,7 +21,6 @@
 
 (defn sh [& args] (apply p/sh args))
 
-;; 1. Pure unit checks of chrome-unified's flag assembly.
 (load-file (str root "/desktop/bin/chrome-unified"))
 (let [argv (command [] {:plan :ok})
       arg-str (str/join " " argv)]
@@ -49,7 +40,6 @@
 (when (:unit opts)
   (System/exit (if (zero? @failures) 0 1)))
 
-;; 2. Live isolated hardware video decode verification.
 (let [va (sh "vainfo" "--display" "drm")]
   (check "vainfo --display drm reports H264 + VP9 profiles"
          (and (zero? (:exit va))
@@ -78,10 +68,7 @@
             (pos? left) (do (Thread/sleep 250) (recur (- left 250)))
             :else nil))))
 
-(defn test-chrome-pids
-  "Find PIDs belonging strictly to this test's throwaway profile (or its direct
-  sandbox children), never the user's Chrome."
-  []
+(defn test-chrome-pids []
   (let [all (for [f (.listFiles (io/file "/proc"))
                   :when (re-matches #"\d+" (.getName f))
                   :let [pid (parse-long (.getName f))
@@ -108,11 +95,7 @@
       (when (zero? (:exit r)) (json/parse-string (:out r) true)))
     (catch Exception _ nil)))
 
-(defn cdp-media-decoder
-  "The video decoder Chrome's media pipeline picked for the page at WS-URL,
-  read from the DevTools Media domain (what chrome://media-internals shows as
-  kVideoDecoderName), or nil."
-  [ws-url]
+(defn cdp-media-decoder [ws-url]
   (let [props (atom {})
         buf (StringBuilder.)
         listener (reify java.net.http.WebSocket$Listener
@@ -199,7 +182,6 @@
                         20000)
         play-page (first (filter #(str/starts-with? (str (:title %)) "PLAY ") pages))]
     (check "isolated Chrome started and played H.264 test clip" (some? play-page) (str (:title play-page)))
-    ;; Let playback run briefly so frames decode and GPU process populates dma-bufs.
     (Thread/sleep 2000)
     (let [pages2 (cdp-get port "/json/list")
           play2 (first (filter #(str/starts-with? (str (:title %)) "PLAY ") pages2))

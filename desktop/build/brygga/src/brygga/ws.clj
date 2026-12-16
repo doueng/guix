@@ -1,7 +1,4 @@
 (ns brygga.ws
-  "A WebSocket client over a Unix socket, enough for Rex: handshake with a
-  subprotocol, masked client frames, fragmented reads, ping and pong. From
-  W256's spike (rexws.clj)."
   (:require [clojure.string :as str])
   (:import [java.net UnixDomainSocketAddress StandardProtocolFamily]
            [java.nio.channels SocketChannel Channels]
@@ -51,9 +48,7 @@
     (.readFully in buf)
     [(bit-and b0 0x80) (bit-and b0 0x0f) buf]))
 
-(defn read-msg
-  "The next message as [:text s], [:binary bytes] or [:close bytes]."
-  [ws]
+(defn read-msg [ws]
   (loop [op nil acc (java.io.ByteArrayOutputStream.)]
     (let [[fin opcode buf] (read-raw ws)]
       (case (int opcode)

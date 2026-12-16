@@ -1,4 +1,3 @@
-;; roder's bug zoo (docs/pbt-guide.html): bugs the tests must keep catching.
 [{:id "T487-suppressed-modifier-stays-swallowed"
   :file "src/engine.zig"
   :from "e.supp[m] -= 1;"

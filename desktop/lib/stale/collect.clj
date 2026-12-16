@@ -1,6 +1,3 @@
-;; The facts desktop/lib/stale.clj judges, read from the running system. Every
-;; path hangs off (:root ctx) and every command goes through ctx, so a test can
-;; point it at a made-up /proc, profiles and herd.
 (ns stale.collect
   (:require [babashka.fs :as fs]
             [clojure.edn]
@@ -14,16 +11,13 @@
 
 (defn- real [p] (try (str (fs/real-path p)) (catch Exception _ nil)))
 
-(defn- slurp-or
-  "P's text, or DFLT. A FileReader, since slurp of a path fails on /proc/stat."
-  [p dflt]
+;; Use FileReader: slurp on a path fails on zero-size /proc files.
+(defn- slurp-or [p dflt]
   (try (slurp (java.io.FileReader. (str p))) (catch Exception _ dflt)))
 
 (defn- expand [ctx p] (str/replace-first p #"^~(?=/)" (:home ctx)))
 
-(defn newest
-  "[path ms] of the newest regular file the repo GLOBS match, or nil."
-  [repo globs]
+(defn newest [repo globs]
   (->> globs
        (mapcat (fn [g] (if (str/includes? g "*") (fs/glob repo g) (let [p (fs/path repo g)] (when (fs/exists? p) [p])))))
        (filter fs/regular-file?)
@@ -37,9 +31,7 @@
      :initrd (second (re-find #"\(initrd \"([^\"]+)\"\)" s))
      :args (second (re-find #"\(kernel-arguments \(([^)]*)\)\)" s))}))
 
-(defn- start-ms
-  "When PID started, from field 22 of /proc/PID/stat in clock ticks after boot."
-  [ctx btime pid]
+(defn- start-ms [ctx btime pid]
   (let [stat (slurp-or (path ctx "proc" (str pid) "stat") nil)
         fields (some-> stat (subs (inc (str/last-index-of stat ")"))) str/trim (str/split #" "))]
     (when (and btime (> (count fields) 19))
@@ -47,11 +39,7 @@
 
 (def interpreters #{"snabb" "bb" "guile" "python3" "node" "bash"})
 
-(defn- repo-files
-  "{realpath ms} of the program ARGV runs when it lives in the repo: argv0, or the
-  script an interpreter runs. A script given as an argument, as to wl-paste
-  --watch, runs anew each time, so it does not count."
-  [ctx argv]
+(defn- repo-files [ctx argv]
   (into {} (for [a (if (interpreters (str/replace (first argv) #".*/" "")) (take 1 (rest argv)) (take 1 argv))
                  :when (str/starts-with? a "/")
                  :let [r (real (path ctx a))]
@@ -72,10 +60,7 @@
              exe (assoc :exe (str/replace exe #" \(deleted\)$" ""))
              (and exe (str/ends-with? exe " (deleted)")) (assoc :deleted? true))))))
 
-(defn ca-env
-  "For each process stale/env-holder names whose environ we may read, whether it
-  holds SSL_CERT_FILE, and whether it sets REX_AUTOSTART=false."
-  [ctx procs]
+(defn ca-env [ctx procs]
   (vec (for [{:keys [pid argv]} procs
              :let [label (stale/env-holder argv)]
              :when label
@@ -84,9 +69,7 @@
          {:label label :pid pid :ok? (boolean (re-find #"(^|\x00)SSL_CERT_FILE=" env))
           :autostart-off? (boolean (re-find #"(^|\x00)REX_AUTOSTART=false(\x00|$)" env))})))
 
-(defn parse-exits
-  "Timestamped exits under 'Latest exits:' in `herd status NAME`, oldest first."
-  [out]
+(defn parse-exits [out]
   (when-let [block (second (re-find #"(?s)Latest exits:\n((?:    - .*\n?)*)" (or out "")))]
     (let [fmt (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss")
           zone (java.time.ZoneId/systemDefault)]
@@ -97,10 +80,7 @@
                  :when ms]
              {:at ms :reason (str/trim reason)})))))
 
-(defn services
-  "Shepherd services across :system and :home: running ones with a PID (plus
-  recent exits) and stopped ones (with :stopped? and :disabled?)."
-  [ctx]
+(defn services [ctx]
   (vec (for [scope [:system :home]
              :let [herd (fn [& args] (apply (:herd ctx) scope args))
                    status (herd "status")
@@ -125,9 +105,7 @@
                         (seq exits) (assoc :exits exits))))]
          entry)))
 
-(defn obs
-  "When the obs collector last wrote its store, or nil when it never has."
-  [ctx]
+(defn obs [ctx]
   (let [dir (path ctx (:home ctx) ".local/state/obs")
         ts (keep mtime [(str dir "/obs.db") (str dir "/obs.db-wal")])]
     (when (seq ts) {:last-ms (apply max ts)})))
@@ -136,21 +114,15 @@
   (and (re-find #"^\.?ghostty(-real)?$" (str/replace (str (first argv)) #".*/" ""))
        (not-any? #(str/starts-with? % "+") (rest argv))))
 
-(defn- catches-usr2?
-  "Whether PID handles SIGUSR2, bit 12 of SigCgt: Ghostty reloads its config on
-  it, and a process that does not would die of it."
-  [ctx pid]
+;; Bit 11 of /proc/PID/status SigCgt is SIGUSR2 (12); uncaught SIGUSR2 kills the process.
+(defn- catches-usr2? [ctx pid]
   (boolean (some-> (slurp-or (path ctx "proc" (str pid) "status") "")
                    (->> (re-find #"SigCgt:\s*([0-9a-fA-F]+)")) second (BigInteger. 16) (.testBit 11))))
 
 (defn- ghostty-snapshot-file [ctx pid start-ms ext]
   (str (fs/path (:stamps ctx) "ghostty" (str pid "-" start-ms "." ext))))
 
-(defn ghostty
-  "Each Ghostty process: its config files with the time each last changed, the
-  link followed to the repo, their text, and what make refresh saved when it last
-  reloaded it."
-  [ctx procs]
+(defn ghostty [ctx procs]
   (vec (for [{:keys [pid argv start-ms] :as p} procs
              :when (ghostty? p)
              :let [opt (fn [k] (some #(second (re-find (re-pattern (str "^--" k "=(.*)$")) %)) argv))
@@ -172,24 +144,16 @@
           :snapshot (slurp-or snap nil)
           :pending (some-> (slurp-or (ghostty-snapshot-file ctx pid start-ms "pending") nil) str/split-lines (->> (remove str/blank?)) vec)})))
 
-(defn ghostty-reloaded!
-  "Record that Ghostty PID took TEXT now, with PENDING the settings its open
-  windows still lack."
-  [ctx pid start-ms text pending]
+(defn ghostty-reloaded! [ctx pid start-ms text pending]
   (fs/create-dirs (fs/path (:stamps ctx) "ghostty"))
   (spit (ghostty-snapshot-file ctx pid start-ms "conf") text)
   (spit (ghostty-snapshot-file ctx pid start-ms "pending") (str/join "\n" pending)))
 
-(defn ghostty-seed!
-  "Save what each fresh Ghostty without a snapshot runs, so a later reload can
-  tell which settings changed."
-  [ctx ghosts]
+(defn ghostty-seed! [ctx ghosts]
   (doseq [{:keys [pid start-ms text snapshot]} ghosts :when (nil? snapshot)]
     (ghostty-reloaded! ctx pid start-ms text [])))
 
-(defn extensions
-  "The Chrome extensions ext-reload serves: newest source change and newest build output."
-  [ctx]
+(defn extensions [ctx]
   (let [root (fs/path (:repo ctx) "desktop/build/chrome")]
     (vec (for [d (when (fs/exists? root) (sort (fs/list-dir root)))
                :when (and (fs/exists? (fs/path d "bb.edn")) (fs/exists? (fs/path d "ext/manifest.json")))
@@ -199,15 +163,11 @@
             :built-ms (last (sort (keep mtime (fs/glob (str d "/ext") "**.js"))))}))))
 
 (def stow-ignored
-  "Files GNU Stow skips by default, so they never get a link."
   #"(^|/)(\.git|\.gitignore|node_modules)(/|$)|~$|(^|/)\.?#|^(README|LICENSE|COPYING)[^/]*$")
 
 (declare varv-root)
 
-(defn links
-  "Repo files desktop/stow-home would link (from shared desktop/lib/stow.clj)
-  that have no link in Home yet."
-  [ctx]
+(defn links [ctx]
   (let [repo (:repo ctx)
         varv (when-let [r (varv-root ctx)]
                (when (fs/directory? r) r))]
@@ -226,36 +186,24 @@
                    :when (fs/regular-file? f)]
                [(str/replace (str (fs/file-name f)) "__" ":") (mtime f)]))))
 
-(defn stamp!
-  "Record that ID took its sources at MS, by default now: the file's mtime. A
-  refresh passes the time it started, so a change made while it ran stays newer."
-  [ctx id & [ms]]
+(defn stamp! [ctx id & [ms]]
   (fs/create-dirs (:stamps ctx))
   (let [f (str (fs/path (:stamps ctx) (str/replace id ":" "__")))]
     (spit f (str (or ms (System/currentTimeMillis)) "\n"))
     (when ms (fs/set-last-modified-time f (java.nio.file.attribute.FileTime/fromMillis ms)))))
 
-(defn restartable
-  "System services sudo restarts without a password: %restartable-services in
-  modules/engstrand/features/agent-control.scm."
-  [repo]
+(defn restartable [repo]
   (some->> (slurp-or (str repo "/modules/engstrand/features/agent-control.scm") nil)
            (re-find #"(?s)\(define %restartable-services\s+'\(([^)]*)\)") second
            (re-seq #"\"([^\"]+)\"") (map second) set))
 
 (def varv-unsafe
-  "Text that marks a varv namespace as holding state or types a reload would
-  replace under the code that uses them: such a namespace is never hot-reloaded."
   #"\(defonce|\(atom[\s)]|\(volatile!|\(defrecord|\(deftype|\(defprotocol|\(defmulti|\(Thread\.|\(future[\s)]|\(promise\)|\(agent |\(ref |\(Object\.\)|\(start[\w-]*!")
 
 (defn- file-ns [rel]
   (some-> (re-find #"src/(.+)\.clj$" rel) second (str/replace "/" ".") (str/replace "_" "-") symbol))
 
-(defn- ns-deps
-  "The varv namespaces TEXT requires: those in its ns form and any it quotes, as
-  requiring-resolve does, or names first in a vector, as a require spread over
-  lines does."
-  [text known]
+(defn- ns-deps [text known]
   (let [form (try (read-string text) (catch Exception _ nil))
         listed (when (and (seq? form) (= 'ns (first form)))
                  (for [clause (rest form) :when (and (seq? clause) (= :require (first clause)))
@@ -264,21 +212,11 @@
         quoted (map (comp symbol second) (re-seq #"['\[](varv(?:\.[\w-]+)+)" text))]
     (set (filter known (concat listed quoted)))))
 
-(defn varv-root
-  "varv's checkout: the directory holding bb.edn above the real bin/ of
-  ~/.local/bin/varv (~/projects/varv since T359), or nil."
-  [ctx]
+(defn varv-root [ctx]
   (some-> (real (path ctx (:home ctx) ".local/bin/varv")) fs/parent fs/parent
           (#(when (fs/exists? (fs/path % "bb.edn")) (str %)))))
 
-(defn varv
-  "What varv code each kind of varv process loads, read from the source:
-  {:src {file ms} :ns {file ns} :reloadable #{file} :loads {role #{file}}
-  :ports {pid port-file} :router-request {...}}. The controller and every
-  session's acp run varv.main, the MCP server varv.mcp, and a session's REPL
-  loads init.clj and what it requires. Files in the repo are named relative to
-  it, others (a varv checkout outside it) by absolute path."
-  [ctx procs]
+(defn varv [ctx procs]
   (let [root (varv-root ctx)
         rel #(let [p (str %)] (if (str/starts-with? p (str (:repo ctx) "/")) (str (fs/relativize (:repo ctx) p)) p))
         abs #(if (fs/absolute? %) % (str (fs/path (:repo ctx) %)))
@@ -316,11 +254,7 @@
      :router-request (some-> (:super-dir ctx) (fs/path "restart-router") str (slurp-or nil)
                              (#(try (read-string %) (catch Exception _ {}))))}))
 
-(defn tern
-  "{pid PID.edn} of each running Tern (T252), from $XDG_RUNTIME_DIR/tern, each
-  with :init-ms, when its init.clj last changed (followed through links, as
-  Tern reads it)."
-  [ctx]
+(defn tern [ctx]
   (when-let [dir (:tern-run ctx)]
     (into {} (for [f (when (fs/directory? dir) (fs/glob dir "*.edn"))
                    :let [m (try (clojure.edn/read-string (slurp (str f))) (catch Exception _ nil))]
@@ -329,7 +263,6 @@
                                              (let [i (java.io.File. (str (:init m)))] (when (.exists i) (.lastModified i)))))]))))
 
 (def system-config-globs
-  "What make switch builds into the system."
   ["modules/engstrand/system/**" "modules/engstrand/asahi/**" "modules/engstrand/build/**"
    "modules/engstrand/packages/**" "modules/engstrand/config.scm"
    "modules/engstrand/features/{agent-control,desktop,input,packages,remote-access,socratic,system-design-prep,tailnet-index,tailscale,terminal-mux,video}.scm"
@@ -340,7 +273,6 @@
    "desktop/system.scm" "channels.scm" "checkouts.lock"])
 
 (def home-config-globs
-  "What make home builds into Home."
   ["modules/engstrand/features/**" "modules/engstrand/packages/**"
    "modules/engstrand/asahi/{home-sound,beatdrop,sound,video}.scm"
    "modules/engstrand/config.scm"
@@ -366,7 +298,6 @@
      :system (let [verified (path ctx (:home ctx) ".local/state/guix-switch/system-verified")]
                {:current current :latest (real system-link)
                 :generation-ms (when gen (mtime (str (fs/path (fs/parent system-link) gen))))
-                ;; make switch found the config builds the running system (T288).
                 :verified-ms (when (and current (= current (str/trim (slurp-or verified ""))))
                                (mtime verified))})
      :config (newest (:repo ctx) system-config-globs)
@@ -395,8 +326,6 @@
                              :when hit]
                          [id hit]))
      :stamps (stamps ctx)
-     ;; What Home's profile runs of each program a component names: a process
-     ;; whose store executable differs runs an old build.
      :profile-bins (into {} (for [b (distinct (keep :profile-bin stale/components))
                                   :let [r (real (path ctx (:home ctx) ".guix-home/profile/bin" b))]
                                   :when r]
@@ -406,7 +335,6 @@
      :obs (obs ctx)
      :extensions (extensions ctx)
      :runtime (when-let [f (:runtime ctx)] (f))
-     ;; {:running :profile} build ids of the session's segel and the system's.
      :segel (when-let [f (:segel-builds ctx)] (f))
      :varv (varv ctx @procs)
      :tern (tern ctx)}))

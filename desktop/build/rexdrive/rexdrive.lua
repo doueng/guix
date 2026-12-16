@@ -1,16 +1,6 @@
--- rexdrive: run one terminal test scenario inside Rex's Lua engine.
---   rex do rexdrive.lua --args @scenario.json
--- The scenario is {name, cmd, cwd, size={cols,rows}, steps=[...], keep}; each
--- step is a list such as {"key","ctrl+c"}. It makes its own session, runs
--- the steps, returns {ok, steps, snaps, ms, failed}, and destroys the session.
--- Every wait is a Rex event or a 10 ms in-process poll of Rex's own screen,
--- never a fixed sleep. See README.md for the step list.
 local T = 'com.superlogical.terminal'
 local A = rex.args
 local size = A.size or { 100, 30 }
--- cmd: the program, run directly unless shell is 'default' (through the
--- login shell, as rex new does). No cmd: the account's login shell, as a tab
--- that names none (the phone app's, rex new's) starts.
 local opts = { size = { columns = size[1], rows = size[2] } }
 if A.cmd then opts.command = A.cmd end
 if A.cmd and A.shell ~= 'default' then opts.shell = 'none' end
@@ -24,7 +14,7 @@ local created, err = rex.call('session.create', {
 if err then error('session.create: ' .. err, 0) end
 local sid = created.session_id
 local b = created.initial_windows[1].block_ids[1]
--- Block methods and events need this connection attached to the session.
+-- Rex requires session.attach before block methods and events.
 local _, aerr = rex.call('session.attach', { session_id = sid })
 if aerr then error('session.attach: ' .. aerr, 0) end
 
@@ -32,8 +22,6 @@ local function call(method, args)
   return rex.call('block.method', { session_id = sid, block_id = b, method = method, args = args or {} })
 end
 
--- Keys: named as in rex send-key (ctrl+c, alt+space, shift+enter, up), sent
--- as key events so Rex's own encoder turns them into bytes, as for the app.
 local named = {
   enter = 'enter', ['return'] = 'enter', tab = 'tab', escape = 'escape', esc = 'escape',
   backspace = 'backspace', space = 'space', delete = 'delete', home = 'home', ['end'] = 'end',
@@ -83,8 +71,6 @@ local function screen_text()
   return r.content
 end
 
--- The visible screen: the last ROWS lines of screen and scrollback, plus the
--- cursor as {row, col} (1-based) from the vt format's cursor report.
 local function visible()
   local r = call('format', { format = 'vt', extra_cursor = true })
   local row, col = 1, 1
@@ -124,14 +110,12 @@ local function fg_name()
   local p = call('process', {})
   local f = p and p.foreground
   if not f then return nil, p end
-  -- argv0 names skal (whose binary is snabb); a login shell's starts with -.
   local n = (f.argv0 and f.argv0:match('[^/]+$') or f.name):gsub('^%-', '')
   return n, p
 end
 
 local function wait_fg(name, timeout)
-  -- Wake on Rex's process_changed event, but recheck at least every 50 ms:
-  -- the change can land between a check and the wait that would hear it.
+  -- Recheck every 50ms: rex.wait misses events emitted before subscribe.
   local deadline = os.time() + timeout
   repeat
     if fg_name() == name then return true, name end
@@ -143,8 +127,7 @@ end
 local steps, snaps, failed = {}, {}, nil
 local timeout = A.timeout or 10
 
--- Lua here has no millisecond clock (os.clock is CPU time), so read the
--- wall clock from date: a quarter millisecond a call.
+-- Rex Lua lacks a ms wall clock (os.clock is CPU time).
 local function hr() return tonumber(rex.exec({ 'date', '+%s%3N' }).stdout) end
 local base = hr()
 
@@ -189,7 +172,6 @@ for i, s in ipairs(A.steps or {}) do
       ok = code == a1
       detail = 'exit ' .. tostring(code)
     elseif op == 'settle' then
-      -- Until the screen and cursor stay the same for A1 ms (default 50).
       local quiet, last, since = (a1 or 50) / 1000, nil, hr()
       ok, detail = poll(a2 or timeout, function()
         local s = snap_text()
@@ -198,7 +180,6 @@ for i, s in ipairs(A.steps or {}) do
       end)
     elseif op == 'snap' then snaps[a1] = snap_text()
     elseif op == 'closed' then
-      -- Until the block is gone, as when its program ends a tab.
       local deadline = os.time() + (a1 or timeout)
       ok = false
       repeat
@@ -208,7 +189,6 @@ for i, s in ipairs(A.steps or {}) do
       until os.time() > deadline
       detail = ok and nil or 'block still open'
     elseif op == 'file' then
-      -- Until file A1 holds exactly A2, as after an editor's :w.
       ok, detail = poll(s[4] or timeout, function()
         local f = io.open(a1, 'rb')
         local t = f and f:read('*a')
@@ -216,9 +196,6 @@ for i, s in ipairs(A.steps or {}) do
         return t == a2, tostring(t)
       end)
     elseif op == 'expect' then
-      -- A golden screen as a wait: until the screen and cursor equal A2, and
-      -- still do 30 ms later, so a late redraw (noise) fails. Without A2 (no
-      -- golden yet) the screen is recorded once it settles.
       if a2 == nil then
         local quiet, last, since = 0.08, nil, hr()
         poll(timeout, function()

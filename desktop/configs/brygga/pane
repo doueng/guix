@@ -1,11 +1,3 @@
-# The windows mode's pane windows (desktop/build/brygga, brygga.windows):
-# one Ghostty process of class dev.engstrand.RexPane, loaded after your own
-# Ghostty config. A closed window opens again while its pane lives (Alt+W
-# closes the tab), so Ghostty need not ask.
 confirm-close-surface = false
-# A bell asks the compositor for attention (the window turns urgent), without the
-# bell icon Ghostty would add to the title: the tab bar and mux-tab read it.
-# The hub rings it when an agent in an unfocused pane starts wanting you.
 bell-features = no-system,no-audio,attention,no-title,no-border
-# A project switch resizes every window; the hub, not you, did it.
 resize-overlay = never

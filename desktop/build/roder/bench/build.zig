@@ -1,10 +1,3 @@
-//! roder's microbenchmarks (main.zig), a package of their own so roder's
-//! build and its Guix package need no dependency: virke's benchSteps give
-//!
-//!   zig build bench [-- --long --save-baseline]   zig build perf
-//!   zig build check-allocations                   zig build profile
-//!
-//! run from this directory; baseline.json is the gate's baseline.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {

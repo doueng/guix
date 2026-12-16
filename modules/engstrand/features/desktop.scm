@@ -22,9 +22,7 @@
 
 (define %desktop-home-packages
   (append (list bluetui
-                ;; eko: push-to-talk dictation behind SUPER+M (T446).
                 eko
-                ;; ane-d on PATH too: ane-d status, and eko's check.sh.
                 ane-d
                 ghostty)
           (map specification->package
@@ -32,7 +30,6 @@
                  "xdg-utils"
                  "xdg-desktop-portal"
                  "xdg-desktop-portal-gtk"
-                 ;; Screen sharing under segel, which serves wlr-screencopy.
                  "xdg-desktop-portal-wlr"
                  "wlr-randr"
                  "wl-clipboard"
@@ -40,13 +37,10 @@
                  "wtype"))))
 
 (define %desktop-system-packages
-  ;; slurp, Cmd+Shift+I's region picker, with no box until a drag (T375).
   (cons* segel
          slurp/quiet-hover
          (map specification->package
              '("bluez"
-               ;; The fallback session, for when segel will not run (T341):
-               ;; the greeter offers it beside segel; desktop/configs/sway/config.
                "sway"
                "polkit-gnome"
                "grim"
@@ -116,11 +110,6 @@ MimeType=text/markdown;text/x-markdown;
       (templates "$HOME")
       (videos "$HOME"))))
 
-;; ane-d (T459): eko's encoder on the M1 Neural Engine. eko asks it to load
-;; at the key press and uses the CPU when it is down or not yet loaded, so
-;; this service only makes dictation faster. It needs /dev/accel/accel0 (the
-;; ane module; the video group, config.scm); without it ane-d exits and the
-;; respawn limit stops it. The model pins 1169 MiB until 60 s unused.
 (define %ane-d-service
   (simple-service 'familiar-ane-d home-shepherd-service-type
     (list (home-forkexec-service
@@ -137,8 +126,7 @@ MimeType=text/markdown;text/x-markdown;
            "Record the Wayland clipboard history with cliphist."
            #:respawn-delay 5))))
 
-;; Chrome's sandbox fontconfig rejects the system profile's web fonts
-;; (docs/fonts.html). A copy, not a link: the sandbox cannot see the store.
+;; Flatpak Chrome sandbox cannot read /gnu/store symlinks, so copy fonts.conf.
 (define %chrome-fontconfig-service
   (simple-service 'familiar-chrome-fontconfig home-activation-service-type
     #~(let* ((dir (string-append (getenv "HOME")
@@ -172,7 +160,6 @@ MimeType=text/markdown;text/x-markdown;
                           %clipboard-history-service
                           %ane-d-service
                           %chrome-fontconfig-service)
-                    ;; The speaker sink in front of beatdropd (T492).
                     (if (beatdrop?)
                         (list (service home-beatdropd-pw-service-type))
                         '()))))

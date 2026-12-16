@@ -1,7 +1,4 @@
-;; The greeter in a throwaway VM (T370): greetd with segel's greeter on
-;; virtio-gpu, user alice with password test, and root logged in on hvc0 (the
-;; virtio console) for vm-test.bb to drive.  Never the live login.  The
-;; watchdog is 600 s because segel draws with llvmpipe under qemu TCG.
+;; Watchdog is 600 s because segel draws with llvmpipe under qemu TCG.
 (use-modules (gnu) (gnu system) (gnu services base) (gnu services desktop)
              (gnu services dbus) (gnu packages window-management) (gnu packages admin)
              (engstrand system greeter) (engstrand packages segel))
