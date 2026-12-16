@@ -86,9 +86,11 @@
   (max (or start-ms 0) (get-in facts [:stamps id] 0)))
 
 (defn- old-items
-  "Store items the process runs that the current system and Home no longer hold."
+  "Store items the process runs that the current system and Home no longer hold.
+  Returns nil when closure could not be read (e.g. guix-daemon unreachable)."
   [facts proc]
-  (sort (remove (:closure facts) (store-items (str (:exe proc) " " (str/join " " (:argv proc)))))))
+  (when-let [closure (:closure facts)]
+    (sort (remove closure (store-items (str (:exe proc) " " (str/join " " (:argv proc))))))))
 
 (defn- newer
   "[path ms] of the newest source changed after MS, or nil."
@@ -306,7 +308,8 @@
       ;; A change the system's segel already has needs no make system.
       (and path (not (and built-ms (< t built-ms))))
       (assoc r :state :stale :why (str path " changed after it started")
-             :fix {:cmd "make system, then make refresh" :manual "make system (sudo)"})
+             :fix {:cmd "checkouts bump segel && make system, then make refresh (or SEGEL_DIR=~/projects/segel make system)"
+                   :manual "bump segel pin and make system (sudo)"})
       fix (assoc r :state :stale :why why :fix fix)
       :else (assoc r :running (str (:running r) ", running the system's build")))))
 
@@ -549,8 +552,9 @@
                                                :else (recur (some-> (pids (:ppid q)) (#(assoc % :role (varv-role (:argv %))))) (inc n)))))
         changed (fn [p since] (sort (filter #(> (or (get src %) 0) since) (get loads (:role p)))))
         since (fn [p] (max (or (:start-ms p) 0) (get stamps (str "varv-repl:" (:pid p)) 0)))
-        why-of (fn [p] (or (when-let [old (seq (sort (remove (:closure facts) (store-items (:exe p)))))]
-                             (str "runs " (str/join ", " (map short-name old)) ", gone from the current generation"))
+        why-of (fn [p] (or (when-let [closure (:closure facts)]
+                             (when-let [old (seq (sort (remove closure (store-items (:exe p)))))]
+                               (str "runs " (str/join ", " (map short-name old)) ", gone from the current generation")))
                            (when-let [f (first (changed p (since p)))] (str f " changed after it started"))))
         pending (fn [m text cmd] (assoc m :state :pending :fix {:pending text :cmd cmd}))
         leftover? (fn [p] (and (#{:acp :repl :mcp} (:role p)) (:ppid p) (or (nil? (pids (:ppid p))) (shepherd? p))))

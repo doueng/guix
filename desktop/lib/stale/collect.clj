@@ -5,7 +5,8 @@
   (:require [babashka.fs :as fs]
             [clojure.edn]
             [clojure.string :as str]
-            [stale]))
+            [stale]
+            [stow]))
 
 (defn- path [ctx & parts] (str (apply fs/path (:root ctx "/") (map #(str/replace % #"^/" "") parts))))
 
@@ -155,8 +156,9 @@
              :let [opt (fn [k] (some #(second (re-find (re-pattern (str "^--" k "=(.*)$")) %)) argv))
                    default? (not= "false" (opt "config-default-files"))
                    home-cfg (str (:home ctx) "/.config/ghostty")
-                   paths (concat (when default? (cons (str home-cfg "/config")
-                                                      (map str (fs/glob (path ctx home-cfg "themes") "*"))))
+                   paths (concat (when default? (concat [(str home-cfg "/config")
+                                                         (str home-cfg "/tokens.conf")]
+                                                        (map str (fs/glob (path ctx home-cfg "themes") "*"))))
                                  (keep #(second (re-find #"^--config-file=(.*)$" %)) argv))
                    files (for [f (distinct paths)
                                :let [f (expand ctx f)
@@ -200,32 +202,23 @@
   "Files GNU Stow skips by default, so they never get a link."
   #"(^|/)(\.git|\.gitignore|node_modules)(/|$)|~$|(^|/)\.?#|^(README|LICENSE|COPYING)[^/]*$")
 
-(def stowed
-  "[repo dir, Home dir] pairs desktop/stow-home links file by file."
-  [["desktop/bin" ".local/bin"] ["desktop/pi/agent" ".pi/agent"]])
-
-(def config-targets
-  "Apps in desktop/configs that desktop/stow-home links somewhere other than
-  ~/.config/APP."
-  {"antigravity" ".gemini/config"})
+(declare varv-root)
 
 (defn links
-  "Repo files desktop/stow-home would link that have no link in Home yet."
+  "Repo files desktop/stow-home would link (from shared desktop/lib/stow.clj)
+  that have no link in Home yet."
   [ctx]
   (let [repo (:repo ctx)
-        configs (fs/path repo "desktop/configs")
-        apps (for [d (when (fs/directory? configs) (fs/list-dir configs))
-                   :let [app (str (fs/file-name d))]
-                   :when (fs/directory? d)]
-               [(str "desktop/configs/" app) (get config-targets app (str ".config/" app))])]
-    {:missing (vec (sort (for [[src dst] (concat stowed apps)
-                               :let [dir (fs/path repo src)]
+        varv (when-let [r (varv-root ctx)]
+               (when (fs/directory? r) r))]
+    {:missing (vec (sort (for [[src dst label] (stow/link-pairs repo varv)
+                               :let [dir (fs/path src)]
                                :when (fs/directory? dir)
                                f (fs/glob dir "**" {:hidden true})
                                :let [rel (str (fs/relativize dir f))]
                                :when (and (fs/regular-file? f) (not (re-find stow-ignored rel))
                                           (not (fs/exists? (path ctx (:home ctx) dst rel))))]
-                           (str src "/" rel))))}))
+                           (str label "/" rel))))}))
 
 (defn stamps [ctx]
   (let [dir (:stamps ctx)]
@@ -338,13 +331,22 @@
 (def system-config-globs
   "What make switch builds into the system."
   ["modules/engstrand/system/**" "modules/engstrand/asahi/**" "modules/engstrand/build/**"
-   "modules/engstrand/config.scm" "modules/engstrand/features/{agent-control,desktop,input,packages,remote-access,system-design-prep,tailscale,terminal-mux,video}.scm"
-   "desktop/system.scm" "channels.scm"])
+   "modules/engstrand/packages/**" "modules/engstrand/config.scm"
+   "modules/engstrand/features/{agent-control,desktop,input,packages,remote-access,socratic,system-design-prep,tailnet-index,tailscale,terminal-mux,video}.scm"
+   "modules/engstrand/features/tailnet-index.html"
+   "desktop/configs/keybindings/remap.edn" "desktop/configs/design/tokens.edn"
+   "desktop/configs/segel/wallpaper.jpg"
+   "desktop/build/{greeter,roder,root-helper,segel}/**"
+   "desktop/system.scm" "channels.scm" "checkouts.lock"])
 
 (def home-config-globs
   "What make home builds into Home."
-  ["modules/engstrand/features/**" "modules/engstrand/packages/**" "modules/engstrand/asahi/home-sound.scm"
-   "modules/engstrand/config.scm" "desktop/home.scm" "channels.scm"])
+  ["modules/engstrand/features/**" "modules/engstrand/packages/**"
+   "modules/engstrand/asahi/{home-sound,beatdrop,sound,video}.scm"
+   "modules/engstrand/config.scm"
+   "desktop/build/home/{chrome-fonts.conf,rex-skal.bash_profile}"
+   "desktop/build/{beatdrop/pw,obs-sampler,brygga/csrc}/**"
+   "desktop/home.scm" "channels.scm" "checkouts.lock"])
 
 (defn facts [ctx]
   (let [system-link (path ctx "var/guix/profiles/system")
@@ -355,8 +357,10 @@
         home-active (real (path ctx (:home ctx) ".guix-home"))
         procs (future (procs ctx))
         services (future (services ctx))
-        system-closure (future (set (some-> current ((:requisites ctx)))))
-        closure (future (into @system-closure (some-> home-active ((:requisites ctx)))))]
+        system-closure (future (some-> current ((:requisites ctx)) set))
+        closure (future (let [sc @system-closure
+                              hc (some-> home-active ((:requisites ctx)))]
+                          (when (or sc hc) (into (or sc #{}) hc))))]
     {:now-ms (System/currentTimeMillis)
      :boot {:current (boot-params ctx "current-system") :booted (boot-params ctx "booted-system")}
      :system (let [verified (path ctx (:home ctx) ".local/state/guix-switch/system-verified")]

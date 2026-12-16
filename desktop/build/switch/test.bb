@@ -66,6 +66,7 @@
         src (str d "/repo") dst (str d "/snap/repo")]
     (mk src "src/main.zig" "x")
     (mk src ".jj/repo/store" "vcs")
+    (mk src ".jj-workspaces/agy-tmp/foo" "agent workspace")
     (mk src "zig-out/bin/tern" "built")
     (mk src "local/secret" "top-level only")
     (fs/create-dirs (fs/path src "empty/inner"))
@@ -84,6 +85,7 @@
                    (fs/exists? (str dst "/local/secret"))
                    (= "src/main.zig" (str (fs/read-link (str dst "/rel-link"))))
                    (not (fs/exists? (str dst "/.jj")))
+                   (not (fs/exists? (str dst "/.jj-workspaces")))
                    (not (fs/exists? (str dst "/zig-out"))))]
              ["TOP-SKIP drops a top-level entry only"
               (let [d2 (str d "/snap2")] (copy-tree! src d2 #{"local" "main.zig"})
@@ -111,6 +113,7 @@
         on-build (or on-build (fn [_]))]
     (with-redefs [user/mode mode
                   user/force? force?
+                  with-switch-lock (fn [f] (f))
                   span/step! (fn [_ name] (swap! log conj [:step name]))
                   span/record! (fn [& _])
                   sh! (fn [_ & argv] (cmd! argv))
@@ -201,9 +204,11 @@
   (let [status {"https://a/ok" 200 "https://a/gone" 404 "https://a/slow" :error "https://a/old" 410}
         log (run-switch :both false "/gnu/store/n-system")
         at #(.indexOf log [:step %])]
-    [["only 404 and 410 count as gone, with the origin's name"
+    [["only 404 and 410 count as gone, with the origin's name, and cached store items are skipped"
       (= [["b" "https://a/gone" 404] ["d" "https://a/old" 410]]
-         (missing-sources ["a\thttps://a/ok" "b\thttps://a/gone" "c\thttps://a/slow" "d\thttps://a/old" ""] status))]
+         (missing-sources ["a\thttps://a/ok\tuncached" "b\thttps://a/gone\tuncached"
+                           "c\thttps://a/slow\tuncached" "d\thttps://a/old"
+                           "e\thttps://a/gone\tcached" ""] status))]
      ["the sources step runs before either build"
       (< -1 (at "sources") (min (at "build") (at "home-build")))]]))
 

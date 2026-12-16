@@ -15,12 +15,19 @@ target/
 node_modules/
 .shadow-cljs/
 .cpcache/
+**/.lsp/.cache/
+**/.clj-kondo/.cache/
 .pytest_cache/
 .mypy_cache/
 .venv/
 dist/
+/build/
 /result
 /result-*
+.DS_Store
+
+# Antigravity jj workspaces (created inside repos to stay within the sandbox)
+.jj-workspaces/
 
 .nrepl-port
 _apalache-out/

@@ -67,7 +67,10 @@
 (def user-name (System/getProperty "user.name"))
 ;; desktop/lib/stale/collect.clj reads system-verified here.
 (def state-dir (str home "/.local/state/guix-switch"))
-(def snapshot-dir (str (env "XDG_CACHE_HOME" (str home "/.cache")) "/guix-switch/snapshot"))
+(def cache-root (str (env "XDG_CACHE_HOME" (str home "/.cache")) "/guix-switch"))
+(def lock-file (str cache-root "/lock"))
+(def snapshot-dir (str cache-root "/snapshot-" (.pid (java.lang.ProcessHandle/current))))
+(def skip-sources? (some? (env "SKIP_SOURCES" nil)))
 
 ;;; Spans
 
@@ -112,8 +115,8 @@
 ;;; Snapshot
 
 (def skipped-names
-  "Never read by the evaluation: VCS state, build outputs and caches."
-  #{".jj" ".git" ".zig-cache" "zig-out" "node_modules" "target" ".cpcache" "__pycache__"})
+  "Never read by the evaluation: VCS state, agent workspaces, build outputs and caches."
+  #{".jj" ".jj-workspaces" ".git" ".zig-cache" "zig-out" "node_modules" "target" ".cpcache" "__pycache__"})
 
 (defn dev-overrides
   "{VAR dir} of each checkout-dir VAR of MODULES-DIR set in ENV: a live checkout
@@ -361,35 +364,46 @@
          (catch Exception _ :error))))
 
 (defn missing-sources
-  "[name url status] of LINES (\"NAME\\tURL\" from sources.scm) whose URL is gone.
-  Only 404 and 410 count: a timeout or a flaky mirror shouldn't block a switch,
-  and Guix's mirrors may still have what an origin's own server lost."
+  "[name url status] of LINES (\"NAME\\tURL[\\tCACHED]\" from sources.scm) whose
+  uncached URL is gone. Only 404 and 410 count: a timeout or a flaky mirror
+  shouldn't block a switch, and already-cached store items need no network."
   [lines status-of]
   (->> lines
-       (keep #(let [[name url] (str/split % #"\t" 2)] (when url [name url])))
+       (keep #(let [[name url cached] (str/split % #"\t" 3)]
+                (when (and url (not= cached "cached")) [name url])))
        (pmap (fn [[name url]] [name url (status-of url)]))
        (filter (fn [[_ _ s]] (#{404 410} s)))
        vec))
 
 (defn sources!
-  "Fail before any build when a url-fetch origin of our modules is gone (T450):
-  updates once bumped quint's evaluator to a tag that doesn't exist, and the
-  Home build failed only after the system's hour-long build."
+  "Fail before any build when an uncached url-fetch origin of our modules is
+  gone (T450): updates once bumped quint's evaluator to a tag that doesn't exist,
+  and the Home build failed only after the system's hour-long build.
+  Set SKIP_SOURCES=1 when switching offline."
   [snap snap-modules eval-env]
-  (let [lines (str/split-lines (out! {:dir snap :extra-env eval-env} guix "repl" "-L" snap-modules "--"
-                                     (str repo "/desktop/build/switch/sources.scm") snap-modules))
-        missing (missing-sources lines source-status)]
-    (when (seq missing)
-      (doseq [[name url status] missing]
-        (binding [*out* *err*] (println (str "switch: " name ": " url " answers " status))))
-      (die "source URLs are gone (above); fix their versions before switching"))
-    {:checked (count lines)}))
+  (if skip-sources?
+    {:checked 0 :skipped true}
+    (let [lines (str/split-lines (out! {:dir snap :extra-env eval-env} guix "repl" "-L" snap-modules "--"
+                                       (str repo "/desktop/build/switch/sources.scm") snap-modules))
+          missing (missing-sources lines source-status)]
+      (when (seq missing)
+        (doseq [[name url status] missing]
+          (binding [*out* *err*] (println (str "switch: " name ": " url " answers " status))))
+        (die "source URLs are gone (above); fix their versions before switching"))
+      {:checked (count lines)})))
 
 (defn both
   "Run F and G at once; their results, or the first one's exception."
   [f g]
   (let [later (future (g))
-        now (try (f) (catch Throwable e (try @later (catch Throwable _)) (throw e)))]
+        now (try (f)
+                 (catch Throwable e
+                   (let [g-err (try @later nil
+                                    (catch java.util.concurrent.ExecutionException ge (.getCause ge))
+                                    (catch Throwable ge ge))]
+                     (when g-err
+                       (binding [*out* *err*] (println "switch: parallel step also failed:" (ex-message g-err))))
+                     (throw e))))]
     [now (try @later (catch java.util.concurrent.ExecutionException e (throw (.getCause e))))]))
 
 (declare switch)
@@ -399,11 +413,26 @@
     (when-not (zero? exit)
       (binding [*out* *err*] (println "switch: stale refresh exited" exit)))))
 
+(defn with-switch-lock
+  "Acquire an exclusive lock on lock-file while running F, so two switches
+  never race over snapshots or activations."
+  [f]
+  (fs/create-dirs cache-root)
+  (with-open [ch (java.nio.channels.FileChannel/open
+                  (fs/path lock-file)
+                  (into-array java.nio.file.OpenOption
+                              [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))]
+    (let [fl (.tryLock ch)]
+      (when-not fl (die "another make switch/home/system is already running (" lock-file ")"))
+      (try (f) (finally (.release fl))))))
+
 (defn main []
-  (try (switch)
-       (finally
-         (when-let [stop @sudo-stop] (stop) (reset! sudo-stop nil))
-         (when (fs/exists? snapshot-dir) (fs/delete-tree snapshot-dir)))))
+  (with-switch-lock
+    (fn []
+      (try (switch)
+           (finally
+             (when-let [stop @sudo-stop] (stop) (reset! sudo-stop nil))
+             (when (fs/exists? snapshot-dir) (fs/delete-tree snapshot-dir)))))))
 
 (defn switch []
   (when-not (#{:both :system :home} mode)
@@ -456,7 +485,10 @@
                       (if (:die (ex-data e))
                         (do (binding [*out* *err*] (println "switch:" (ex-message e))) "error")
                         (do (span/close! span-name "error" {:failed-step @failed-step :error (ex-message e)})
-                            (throw e)))))]
+                            (throw e))))
+                    (catch Throwable e
+                      (span/close! span-name "error" {:failed-step @failed-step :error (or (ex-message e) (str e))})
+                      (throw e)))]
     (span/close! span-name status
                  (when-let [e @error]
                    (cond-> {:error (ex-message e)}

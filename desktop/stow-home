@@ -1,72 +1,91 @@
 #!/usr/bin/env snabb
 (ns stow-home
-  (:require [babashka.fs :as fs]
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
             [babashka.process :as process]
             [clojure.java.io :as io]))
 
 (def repo (-> *file* io/file .getCanonicalFile .getParentFile .getPath))
+(classpath/add-classpath (str repo "/lib"))
+(require '[stow])
+
 (def home (or (System/getenv "HOME") (throw (ex-info "HOME is not set" {}))))
-(def stow (or (System/getenv "STOW") (str home "/.guix-home/profile/bin/stow")))
+(def stow-bin (or (System/getenv "STOW") (str home "/.guix-home/profile/bin/stow")))
 
 ;; varv runs from its own checkout (T359): its bin/varv and bin/wf go to
 ;; ~/.local/bin and its config/init.clj to ~/.config/varv.
 (def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str home "/projects/varv")))
 
-;; Every package to link: [stow dir, target, package & ignores], each ignore a
-;; regex stow leaves out (ending a path). Removing an app's
-;; configs/ directory means removing it here too; `stow-home --check`, run by
-;; make lint, fails on a package whose directory is gone (T303).
-(def packages
-  (concat
-   (for [app ["varv" "skal" "ghostty" "brygga" "git" "jj" "jjui"
-              "keybindings" "rex" "sway" "segel" "vimium" "design"]]
-     [(str repo "/configs") (str home "/.config/" app) app])
-   [[repo (str home "/.local/bin") "bin"]
-    [varv-checkout (str home "/.local/bin") "bin"]
-    [varv-checkout (str home "/.config/varv") "config"]
-    [(str repo "/pi") (str home "/.pi/agent") "agent"]
-    ;; Antigravity-only global config (~/.gemini/config/AGENTS.md).
-    [(str repo "/configs") (str home "/.gemini/config") "antigravity"]]
-   ;; Claude Code reads ~/.claude/skills; Pi and varv already see every skill above.
-   (for [skill ["explain" "rexmux"]]
-     [(str repo "/pi/agent/skills") (str home "/.claude/skills/" skill) skill])))
+(def check? (= "--check" (first *command-line-args*)))
 
-(def missing
-  (for [[dir _ package] packages :when (not (fs/directory? (fs/path dir package)))]
+;; Every package to link comes from desktop/lib/stow.clj (shared with stale).
+(def all-packages (stow/packages repo home varv-checkout))
+
+;; Repo-owned packages must always exist; external checkouts (varv) are linked
+;; when present, so make lint works even on a fresh checkout without ~/projects/varv.
+(def missing-repo
+  (for [{:keys [dir package external?]} all-packages
+        :when (and (not external?) (not (fs/directory? (fs/path dir package))))]
     (str dir "/" package)))
 
-(when (seq missing)
+(when (seq missing-repo)
   (binding [*out* *err*]
-    (println "stow-home: no such package directory, so drop it from desktop/stow-home:")
-    (run! #(println "  " %) missing))
+    (println "stow-home: no such package directory, so drop it from desktop/lib/stow.clj:")
+    (run! #(println "  " %) missing-repo))
+  (System/exit 1))
+
+(def packages
+  (filterv (fn [{:keys [dir package external?]}]
+             (or (not external?) (fs/directory? (fs/path dir package))))
+           all-packages))
+
+;; Detect file collisions when multiple packages share a target (e.g. ~/.local/bin).
+(def collisions
+  (let [entries (for [{:keys [dir target package]} packages
+                      :let [src (fs/path dir package)]
+                      f (fs/glob src "**" {:hidden true})
+                      :when (fs/regular-file? f)
+                      :let [rel (str (fs/relativize src f))]]
+                  [(str target "/" rel) (str dir "/" package "/" rel)])]
+    (for [[dst srcs] (group-by first entries) :when (> (count srcs) 1)]
+      [dst (mapv second srcs)])))
+
+(when (seq collisions)
+  (binding [*out* *err*]
+    (println "stow-home: target collision between stow packages:")
+    (doseq [[dst srcs] collisions]
+      (println "  " dst "<-" srcs)))
   (System/exit 1))
 
 ;; Home's links point into the main checkout; stowing from a Worker's jj
 ;; workspace, where .jj/repo is a file, conflicts with every one of them (T492).
-(when (and (not= "--check" (first *command-line-args*))
+(when (and (not check?)
            (fs/regular-file? (fs/path repo ".." ".jj" "repo")))
   (binding [*out* *err*]
     (println "stow-home: this is a jj workspace, not the main checkout; run it from ~/guix."))
   (System/exit 2))
 
-(when (= "--check" (first *command-line-args*))
+(when check?
   (println "stow-home:" (count packages) "packages present")
   (System/exit 0))
 
-(defn stow-package! [dir target package ignores]
+(defn stow-package! [{:keys [dir target package ignores]}]
   (fs/create-dirs target)
-  (apply process/shell {:inherit true} stow (str "--dir=" dir)
+  (apply process/shell {:inherit true} stow-bin (str "--dir=" dir)
          (str "--target=" target) "--no-folding" "--ignore=node_modules"
          (concat (for [i ignores] (str "--ignore=" i)) ["--restow" package])))
 
-(doseq [[dir target package & ignores] packages]
-  (stow-package! dir target package ignores))
+(doseq [pkg packages]
+  (stow-package! pkg))
+
+(def owned-roots
+  (filterv some? [(fs/path repo) (when (fs/directory? varv-checkout) (fs/path varv-checkout))]))
 
 (defn dangling-repo-link? [path]
   (and (fs/sym-link? path)
        (not (fs/exists? path))
        (let [target (fs/normalize (fs/path (fs/parent path) (fs/read-link path)))]
-         (.startsWith target (fs/path repo)))))
+         (some #(.startsWith target %) owned-roots))))
 
 (defn prune! [root recursive?]
   (when (fs/directory? root)

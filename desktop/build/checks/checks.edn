@@ -174,7 +174,7 @@
    :checks ["snabb desktop/build/doctor/test.bb"]
    :slow ["snabb desktop/bin/doctor --edn"]}
   {:name "stale"
-   :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/build/stale/**"
+   :paths ["desktop/bin/stale" "desktop/bin/rex-restart" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/lib/stow.clj" "desktop/stow-home" "desktop/build/stale/**"
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean" "desktop/lib/rex_snapshot.clj"]
    :lint ["snabb desktop/build/stale/test.bb"]
    :checks ["snabb desktop/build/stale/rex-restart-test.bb" "snabb desktop/build/stale/rex-autostart-test.bb"

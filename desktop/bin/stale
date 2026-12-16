@@ -48,7 +48,10 @@
              (when (zero? exit) out)))
    :runtime (fn [] ((requiring-resolve 'runtime-dir/facts)))
    :segel-builds (fn [] (segel-builds))
-   :requisites (fn [item] (str/split-lines (:out (run ["guix" "gc" "-R" item]))))})
+   :requisites (fn [item]
+                 (let [guix (or (System/getenv "GUIX") (str (System/getenv "HOME") "/.config/guix/current/bin/guix"))
+                       {:keys [exit out]} (run [guix "gc" "-R" item])]
+                   (when (zero? exit) (remove str/blank? (str/split-lines out)))))})
 
 (def env (or (session/wayland-env) {}))
 
@@ -98,18 +101,26 @@
     (println (format "%-6s %-30s %-34s %s" (name (:state r)) (shown (:label r) 30) (shown (:running r) 34)
                      (or (get-in r [:fix :cmd]) "")))))
 
+(defn- ere-quote [s]
+  (str/replace s #"([.\\^$*+?()\[\]{}|])" "\\\\$1"))
+
 (defn respawn!
   "Stop PID, if any, and start ARGV detached in the segel session; fail unless
   it still runs two seconds later."
   [pid argv]
   (let [argv (mapv #(str/replace-first % #"^~/" (str (System/getenv "HOME") "/")) argv)
-        running #(set (str/split-lines (:out (run ["pgrep" "-fx" (str/join " " argv)]))))
+        pat (ere-quote (str/join " " argv))
+        running #(set (remove str/blank? (str/split-lines (:out (run ["pgrep" "-fx" pat])))))
         before (running)]
     (when pid
       (run ["kill" (str pid)])
       (loop [n 0] (when (and (< n 30) (fs/exists? (str "/proc/" pid))) (Thread/sleep 100) (recur (inc n)))))
-    (if-not (get env "WAYLAND_DISPLAY")
+    (cond
+      (and pid (fs/exists? (str "/proc/" pid)))
+      {:exit 1 :err (str "pid " pid " did not exit within 3 s; not spawning duplicate")}
+      (not (get env "WAYLAND_DISPLAY"))
       {:exit 1 :err "no live segel session to start it in"}
+      :else
       (do @(p/process (into ["setsid" "-f"] argv) {:extra-env env :out :discard :err :discard :in ""})
           (Thread/sleep 2000)
           (if (seq (remove (disj before (str pid)) (running)))
@@ -294,7 +305,7 @@
 
 (defn refresh-pass!
   "Run the fix of each auto row not in TRIED, stamping the ones that work; return
-  the ids it ran."
+  [{:id :ok?}]."
   [tried]
   (let [{:keys [auto]} (stale/summary (stale/assess (collect/facts ctx)))]
     (doall
@@ -307,19 +318,22 @@
          (cond (not (zero? exit)) (println (str "failed: " (str/trim (str err out))))
                scheduled (println scheduled)
                :else (do (collect/stamp! ctx (or (get-in r [:fix :stamp]) (:id r)) t0) (println "ok")))
-         (:id r))))))
+         {:id (:id r) :ok? (zero? exit)})))))
 
 (defn refresh!
-  "Two passes, since one fix can stale another row. Then recheck everything."
+  "Two passes, since one fix can stale another row. Then recheck everything.
+  Exits 1 when any attempted fix failed."
   []
-  (let [first-ids (set (refresh-pass! #{}))
-        ids (into first-ids (refresh-pass! first-ids))
+  (let [first-runs (refresh-pass! #{})
+        first-ids (set (map :id first-runs))
+        all-runs (concat first-runs (refresh-pass! first-ids))
         facts (collect/facts ctx)
         rows (stale/assess facts)
         fresh (set (keep #(when (= :fresh (:state %)) (:id %)) rows))]
     (collect/ghostty-seed! ctx (filter #(fresh (str "ghostty:" (:pid %))) (:ghostty facts)))
-    (when (seq ids) (println))
-    (print-stale rows)))
+    (when (seq all-runs) (println))
+    (print-stale rows)
+    (when (some (complement :ok?) all-runs) (System/exit 1))))
 
 (case (first *command-line-args*)
   nil (print-stale (stale/assess (collect/facts ctx)))

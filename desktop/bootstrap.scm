@@ -13,7 +13,8 @@
 ;; It needs the tailnet for that; without it, it stops and says how. sudo asks
 ;; once. docs/reproducible-guix.html has the steps around it (Asahi install,
 ;; first login).
-(use-modules (ice-9 match) (ice-9 popen) (ice-9 rdelim) (srfi srfi-1) (web client) (web response))
+(use-modules (ice-9 match) (ice-9 popen) (ice-9 rdelim) (ice-9 textual-ports)
+             (srfi srfi-1) (web client) (web response))
 
 (define %repo (dirname (dirname (canonicalize-path (car (command-line))))))
 (define %dry-run? (member "--dry-run" (command-line)))
@@ -69,22 +70,47 @@ the system and Home for real, and activates and authorises nothing."
 
 ;; The partitions are this machine's identity, so modules/engstrand/config.scm
 ;; names them; a fresh install has new ones, which belong in a commit.
-(let ((config (call-with-input-file (string-append %repo "/modules/engstrand/config.scm") read-string)))
+(define (defined-uuid config var)
+  (let ((needle (string-append "(define " var " \"")))
+    (and=> (string-contains config needle)
+           (lambda (i)
+             (let* ((start (+ i (string-length needle)))
+                    (end (string-index config #\" start)))
+               (and end (substring config start end)))))))
+
+(let ((config (call-with-input-file (string-append %repo "/modules/engstrand/config.scm") get-string-all)))
   (for-each
    (match-lambda
      ((var mount-point)
-      (let ((actual (mounted-uuid mount-point)))
-        (when (and actual (not (string-contains config (string-append "\"" actual "\""))))
-          (say "bootstrap:" mount-point "is UUID" actual "but modules/engstrand/config.scm's" var "is not;")
+      (let ((actual (mounted-uuid mount-point))
+            (configured (defined-uuid config var)))
+        (when (and actual (not (equal? actual configured)))
+          (say "bootstrap:" mount-point "is UUID" actual "but modules/engstrand/config.scm's" var "is" (or configured "missing") ";")
           (say "  set it there, commit, and run this again")
           (exit 1)))))
    '(("%root-uuid" "/") ("%esp-uuid" "/boot/efi"))))
 
+(define (authorize-key! key-file)
+  (say "$" "sudo guix archive --authorize <" key-file)
+  (let* ((key (call-with-input-file key-file get-string-all))
+         (port (open-pipe* OPEN_WRITE "sudo" "guix" "archive" "--authorize")))
+    (display key port)
+    (unless (zero? (status:exit-val (close-pipe port)))
+      (say "bootstrap: failed to authorize" key-file)
+      (exit 1))))
+
 (when (and (file-exists? %key) (not %dry-run?))
-  (run! "sudo" "sh" "-c" (string-append "guix archive --authorize < " %key)))
+  (authorize-key! %key))
 (apply step! "sudo"
        (time-machine "system" "reconfigure" "--no-kexec" "-L" "modules" "desktop/system.scm"
                      (string-append "--substitute-urls=" %urls)))
 (apply step! (time-machine "home" "reconfigure" "-L" "modules" "desktop/home.scm"
                           (string-append "--substitute-urls=" %urls)))
+(unless %dry-run?
+  ;; Pull channels.scm so `make switch` does not immediately fail on channel mismatch,
+  ;; and link stowed configs (~/.config/segel/init.clj, ~/.local/bin/*) before login.
+  (run! "guix" "pull" "-C" (string-append %repo "/channels.scm")
+        (string-append "--substitute-urls=" %urls))
+  (run! (string-append (getenv "HOME") "/.guix-home/profile/bin/snabb")
+        (string-append %repo "/desktop/stow-home")))
 (say (if %dry-run? "bootstrap: the system and Home evaluate; run it without --dry-run to install." "bootstrap: done. Log out and in (greetd starts segel), then make switch keeps it current."))
