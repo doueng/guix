@@ -1,5 +1,8 @@
-{:workers 10
- :worker-models ["claude/claude-fable-5-2"]
+{:workers 5
+ :router-model "claude/claude-sonnet-5-5"
+ :quick-model "claude/claude-sonnet-5-5"
+ :worker-models ["claude/claude-fable-5-2" "claude/claude-sonnet-5-5"]
+ :worker-budget-tokens 10000000
  :projects {"guix" {:repo "~/guix" :check "make lint"
                     :about "this Guix system and Home config: desktop, Tern, Rex (brygga), roder, and varv's wiring (its services, policy, popup and links)"}
             "varv" {:repo "~/projects/varv" :check "./check.sh"
