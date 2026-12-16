@@ -1,0 +1,638 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Architectural design for turning ane-d into an OS-wide 11-TOPS M1 Neural Engine coprocessor: DMA-BUF import, slab residency under 480 MiB, ANE2 multi-client scheduling, semantic Super+Space, local varv front-end, pixel winhint OCR, and private Voice OS">
+<title>ane-d as an OS-Wide 11-TOPS Coprocessor: Design</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0}@media(max-width:700px){.kpis{grid-template-columns:1fr 1fr}}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.kpi .v{font-size:20px;font-weight:700;line-height:1.15}.kpi .l{font-size:12px;color:var(--mut);margin-top:3px}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:14px 0}
+.fig .cap{font-size:12.5px;color:var(--mut);margin-top:8px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+</style></head>
+<body><main>
+<h1>ane-d as an OS-Wide 11-TOPS Coprocessor</h1>
+<p class="sub">Architectural design for the J313 M1 MacBook Air (15.3&nbsp;GiB visible LPDDR4X, H13 ANE under Asahi Linux &amp; GNU Guix): breaking the 1169&nbsp;MiB residency wall, upgrading <code>ane-d</code> to multi-client <code>ANE2</code>, and wiring four desktop consumers. Provenance tags: <span class="tag measured">M</span> measured on this laptop, <span class="tag inferred">I</span> derived from measured data &amp; code, <span class="tag guess">G</span> design estimate awaiting hardware validation.</p>
+
+<nav><details open><summary>Contents</summary><ol>
+<li><a href="#s1">Executive Summary &amp; Hardware Envelope</a></li>
+<li><a href="#s2">Breaking the 1169&nbsp;MiB Residency Wall</a></li>
+<li><a href="#s3">ANE2 Protocol, Template Zoo &amp; Priority Scheduler</a></li>
+<li><a href="#s4">Four Concrete OS Consumers</a></li>
+<li><a href="#s5">Security, Isolation &amp; Failure Modes</a></li>
+<li><a href="#s6">Benchmarks, Verification Gates &amp; Phased Rollout</a></li>
+<li><a href="#s7">Open Questions</a></li>
+</ol></details></nav>
+
+<h2 id="s1">1. Executive Summary &amp; Hardware Envelope</h2>
+<p>Today, <code>~/projects/ane-d</code> is a single-purpose Zig daemon serving one client: <code>eko</code>'s Parakeet 0.6B FastConformer encoder linears. On this 13-inch M1 MacBook Air, moving those 360 matmuls from NEON to <code>/dev/accel/accel0</code> cut live stop-to-text dictation latency from <b>1250–1551&nbsp;ms</b> to <b>397–600&nbsp;ms</b> (~2.9×), cut CPU time from <b>3.65&nbsp;s</b> to <b>0.80&nbsp;s</b> (4.6×), and cut energy above idle from <b>8.2&nbsp;J</b> to <b>2.1&nbsp;J</b> (3.9×) at <b>2.3–3.8&nbsp;TMAC/s</b> (4.6–7.6&nbsp;TFLOP/s effective fp16) <span class="tag measured">M</span> <span class="cite">~/projects/ane-d/docs/report.html</span>. Yet 99% of the day the H13 Neural Engine sits dark because <code>ane-d</code> holds at most one model slot, exposes four <code>M=256</code> matmul shapes (<code>K,N ∈ {1024,2048}</code>), and pins <b>1169&nbsp;MiB</b> of unevictable shmem while resident <span class="tag measured">M</span>.</p>
+
+<p>This document designs the promotion of <code>ane-d</code> into a shared, low-wattage, zero-CPU-contention OS coprocessor serving four latency- and quota-sensitive desktop workloads concurrently—while cutting pinned ANE memory below <b>480&nbsp;MiB</b> across all active models combined <span class="tag guess">G</span>:</p>
+
+<div class="kpis">
+  <div class="kpi"><div class="v">1169 → &lt;480&nbsp;MiB</div><div class="l">Pinned unevictable RAM: 1 model today vs. 4-consumer slab + int8 budget <span class="tag guess">G</span></div></div>
+  <div class="kpi"><div class="v">≤0.3&nbsp;ms</div><div class="l">P0 preemption latency (step boundary of 0.11–0.29&nbsp;ms ANE matmuls) <span class="tag inferred">I</span></div></div>
+  <div class="kpi"><div class="v">~10–15%</div><div class="l">Target Claude 5h-window relief via local router, log distiller &amp; triage <span class="tag guess">G</span></div></div>
+  <div class="kpi"><div class="v">0&nbsp;MiB</div><div class="l">Idle pinned footprint under memory pressure or battery &lt;20% <span class="tag inferred">I</span></div></div>
+</div>
+
+<div class="table"><table>
+<tr><th>J313 M1 Resource</th><th>Measured / Physical Envelope</th><th>Design Constraint for OS-Wide ANE</th></tr>
+<tr><td>Unified LPDDR4X</td><td>15.3&nbsp;GiB visible to Linux (<code>16,025,728&nbsp;kB</code>), 16&nbsp;KiB pages, 8&nbsp;GiB zstd zram (3.4:1), no disk swap <span class="tag measured">M</span> <span class="cite">docs/unified-memory.html</span></td><td>Pinned ANE BOs are <code>Unevictable</code> and compete directly with the ~1.75&nbsp;GiB Asahi GPU baseline and <code>earlyoom -m 10 -s 40</code> (~1.5&nbsp;GiB floor). Hard cap: <b>480&nbsp;MiB</b> pinned.</td></tr>
+<tr><td>Memory Bus &amp; SLC</td><td>68.3&nbsp;GB/s shared LPDDR4X (128-bit @ 4266&nbsp;MT/s); ~8&nbsp;MB shared System Level Cache <span class="tag measured">M</span> <span class="cite">docs/unified-memory.html</span></td><td>Screen scanout uses ~1&nbsp;GB/s. ANE fp16 matmuls fit weights in bursts; int8 halves bus pressure so background indexing never starves <code>segel</code> or Zig builds.</td></tr>
+<tr><td>H13 Neural Engine</td><td>16-core, 11&nbsp;TOPS peak; <code>omarchy-ane</code> v0.5.6 DRM accel ABI 1; 26&nbsp;µs trivial op, 0.11–0.28&nbsp;ms matmuls <span class="tag measured">M</span> <span class="cite">ane-d/docs/report.html</span></td><td>Synchronous single-queue execution (<code>fifo_nid = 0x40</code>), 32-bit DART IOVA space, 32 tile channels. High efficiency requires batched <code>M ∈ {64, 256}</code> prefill/encoder ops, never <code>M=1</code> decode.</td></tr>
+<tr><td>Thermal &amp; Power</td><td>Fanless J313 Air; idle 6–16&nbsp;W with desktop; ANE dictation draws 6.9&nbsp;W above idle (mostly CPU glue) vs. 8.9&nbsp;W NEON <span class="tag measured">M</span> <span class="cite">ane-d/docs/report.html</span></td><td>SMC exposes Total System Power and Heatpipe Power (no die sensor). Bulk indexing (P3) must duty-cycle when heatpipe &gt;12&nbsp;W or on battery.</td></tr>
+<tr><td>CPU Cores</td><td>4 P-cores (cores 4–7, 12&nbsp;MB L2) + 4 E-cores (cores 0–3, 4&nbsp;MB L2) <span class="tag measured">M</span> <span class="cite">virke/README.md</span></td><td>Keep packing/decompression on E-cores during P3; reserve P-cores for interactive NEON vector scan, attention, and token decode.</td></tr>
+</table></div>
+
+<h2 id="s2">2. Breaking the 1169&nbsp;MiB Residency Wall</h2>
+<p>In <code>ane-d/src/model.zig</code>, loading <code>eko</code>'s Parakeet encoder raises <code>Unevictable</code> and <code>Shmem</code> in <code>/proc/meminfo</code> by <b>1169&nbsp;MiB</b> while <code>ane-d</code>'s own RSS stays 3&nbsp;MiB <span class="tag measured">M</span>. Anatomy of those bytes <span class="tag inferred">I</span>:</p>
+<ul>
+<li><b>1152.0&nbsp;MiB</b>: 24 blocks × 15 matrices dequantized from GGUF Q8_0 (one scale per 32 weights) into fp16 interleaved weight regions inside 360 separate <code>p.code</code> BOs.</li>
+<li><b>5.6&nbsp;MiB</b>: 360 separate 16&nbsp;KiB <code>p.btsp</code> bootstrap BOs—even though <code>template.writeBootstrap(t, &amp;btsp)</code> in <code>ane-d/src/template.zig:95</code> depends <em>only</em> on the 4 shapes, not the weights.</li>
+<li><b>10.4&nbsp;MiB</b>: 360 copies of task-stream prefixes rounded to 16&nbsp;KiB pages, plus 7 I/O buffers (5.0&nbsp;MiB) and 1&nbsp;MiB shared <code>scratch</code> tile.</li>
+<li><b>728 IOMMU mappings</b>: <code>omarchy-ane</code> allocates and pins 2 BOs per matrix plus scratch and I/O in the engine's 32-bit DART IOVA table.</li>
+</ul>
+
+<div class="card warn"><b>Why <code>DMA_BUF_IMPORT</code> alone does not shrink fp16 weights.</b> As noted in <code>ane-d/docs/report.html</code> Stage 5, the H13 engine executes weights in its private <code>packMatvecInterleave</code> layout, not row-major GGUF Q8_0. Even with kernel import, pages must be pinned while the DART maps them. Breaking 1169&nbsp;MiB therefore combines <b>three orthogonal mechanisms</b>: (1) slab-based layer streaming backed by evictable page cache, (2) <code>omarchy-ane</code> ABI 2 <code>DMA_BUF</code> import/export + slab sub-allocation, and (3) H13 native int8 weights.</div>
+
+<h3>2.1 Lever A — Zero-Kernel-Change Slab Streaming (Works on ABI 1 Today)</h3>
+<p>Today's <code>ane-d</code> pins all 24 Parakeet blocks at once even though the encoder executes strictly layer 0 → layer 23 in sequence. Instead of 360 pinned <code>code</code> BOs, <code>ane-d</code> can allocate a <b>double-buffered pinned slab ring</b> of 2 × 15 template-sized BOs (or 2 × 48&nbsp;MiB = <b>96&nbsp;MiB</b> pinned) plus <b>4 shared bootstrap BOs</b> (64&nbsp;KiB total, saving 5.6&nbsp;MiB immediately) <span class="tag inferred">I</span>:</p>
+<ul>
+<li><b>Evictable pre-packed cache (<code>.anep</code>):</b> On first load of a model, <code>ane-d</code> writes packed H13 weight payloads into <code>$XDG_CACHE_HOME/ane-d/&lt;key&gt;.anep</code> (or streams directly from Q8_0 GGUF when disk space is tight). Because <code>.anep</code> lives in the ordinary Linux page cache, the kernel keeps it hot when RAM is free and evicts it cleanly before <code>zram</code> or <code>earlyoom</code> ever activate <span class="tag inferred">I</span>.</li>
+<li><b>Overlap math:</b> One Parakeet block is 48&nbsp;MiB of packed fp16 weights. Copying 48&nbsp;MiB from page cache into the next ping-pong pinned BO at ~25&nbsp;GB/s memcpy bandwidth takes <b>~1.9&nbsp;ms</b> (or ~14&nbsp;ms if unpacking Q8_0 on 4 threads, extrapolated from the measured 0.34&nbsp;s / 24 blocks <span class="tag measured">M</span>). Meanwhile, executing block <code>i</code> takes ~3.5&nbsp;ms of ANE matmuls plus ~8&nbsp;ms of NEON attention/conv/norms = <b>~11.5&nbsp;ms</b> <span class="tag inferred">I</span>. With <code>.anep</code> page-cache copies overlapped on 1 thread, streaming adds <b>&lt;1&nbsp;ms</b> wall time per clip while slashing Parakeet's <code>Unevictable</code> RAM from <b>1169&nbsp;MiB → 96&nbsp;MiB</b> (12.2× reduction) <span class="tag guess">G</span>.</li>
+</ul>
+
+<h3>2.2 Lever B — <code>omarchy-ane</code> ABI 2: <code>DMA_BUF</code> Import/Export &amp; Batch Submit</h3>
+<p>The current driver in <code>modules/engstrand/packages/omarchy-ane.scm</code> (v0.5.6) exposes only three ioctls: <code>BO_INIT</code> (<code>0xc0186441</code>), <code>BO_FREE</code> (<code>0xc0086442</code>), and synchronous <code>SUBMIT</code> (<code>0xc0986443</code>) <span class="tag measured">M</span> <span class="cite">ane-d/src/drm.zig</span>. Adding four backwards-compatible ABI 2 ioctls (checked via <code>DRM_IOCTL_VERSION</code> minor &ge; 1, keeping ABI 1 intact) unlocks inter-device zero-copy and per-client isolation:</p>
+
+<pre><code>/* Proposed patch to omarchy-ane/ane/uapi/ane_accel.h (ABI 1.1 / 2.0) */
+#define DRM_ANE_BO_IMPORT_DMABUF  0x04  /* _IOWR('d', 0x44, struct drm_ane_bo_import) */
+#define DRM_ANE_BO_EXPORT_DMABUF  0x05  /* _IOWR('d', 0x45, struct drm_ane_bo_export) */
+#define DRM_ANE_SUBMIT_BATCH      0x06  /* _IOWR('d', 0x46, struct drm_ane_submit_batch) */
+#define DRM_ANE_INFO              0x07  /* _IOWR('d', 0x47, struct drm_ane_info) */
+
+struct drm_ane_bo_import {
+    __s32 fd;           /* in:  dma-buf fd (Asahi GPU, segel screencopy, or memfd-udmabuf) */
+    __u32 flags;        /* in:  ANE_BO_RDONLY (1) | ANE_BO_CACHED (2) */
+    __u32 handle;       /* out: GEM handle mapped into 32-bit ANE DART IOVA */
+    __u32 pad;
+    __u64 size;         /* out: 16 KiB-aligned imported size */
+};
+
+struct drm_ane_bo_export {
+    __u32 handle;       /* in:  BO handle owned by ane-d */
+    __u32 flags;        /* in:  O_CLOEXEC | O_RDWR */
+    __s32 fd;           /* out: dma-buf fd handed to one client via SCM_RIGHTS */
+    __u32 pad;
+};
+
+struct drm_ane_submit_batch {
+    __u64 submits_ptr;  /* in:  user pointer to drm_ane_submit[count] */
+    __u32 count;        /* in:  1..64 programs run back-to-back in kernel without ring trip */
+    __u32 completed;    /* out: number of programs finished before error/preempt */
+    __s32 in_syncobj;   /* in:  optional drm_syncobj wait (e.g., GPU render/screencopy fence) */
+    __s32 out_syncobj;  /* in:  optional drm_syncobj signal on batch completion */
+};</code></pre>
+
+<ul>
+<li><b>Zero-copy GPU/compositor handoff:</b> <code>segel</code> exports a 15.6&nbsp;MiB screen framebuffer dma-buf (already pinned by <code>asahi</code>); <code>ane-d</code> imports it with <code>ANE_BO_IMPORT_DMABUF</code> (calling <code>drm_gem_prime_fd_to_handle</code> + DART <code>iommu_map_sgtable</code>) and reads pixels directly with zero CPU copy and zero additional pinned RAM <span class="tag inferred">I</span>.</li>
+<li><b>Eliminating the <code>ANE1</code> security flaw:</b> With <code>ANE_BO_EXPORT_DMABUF</code>, <code>ane-d</code> never sends its raw <code>/dev/accel/accel0</code> fd to clients. Each client receives only the dma-buf fds of its own I/O buffers.</li>
+<li><b>Batch submit latency:</b> Chaining 15 matmuls of a transformer block inside <code>DRM_ANE_SUBMIT_BATCH</code> removes 14 user/kernel round-trips and allows <code>in_syncobj</code> synchronization with AGX GPU shaders.</li>
+<li><b>DART 32-bit IOVA hygiene:</b> Reusing fixed-size slab BOs eliminates repeated DART TLB invalidations and avoids fragmenting the 4&nbsp;GiB 32-bit engine address space.</li>
+</ul>
+
+<h3>2.3 Lever C — H13 Native Int8 &amp; Palettized Weights</h3>
+<p><code>omarchy-ane</code>'s own Qwen packages prove the M1 H13 engine executes <b>int8 weights with one fp16 scale per output row</b> faster than fp16 <span class="tag measured">M</span> <span class="cite">ane-d/docs/report.html Stage 5</span>, because halving weight bytes relieves the 68.3&nbsp;GB/s LPDDR4X bus. Today <code>mil-hwx-compiler</code> refuses <code>constexpr_affine_dequantize</code> on H13 <span class="tag measured">M</span>. Our path forward is concrete and low-risk:</p>
+<ol>
+<li><b>Template decoding (one-time offline task):</b> Compile two minimal <code>y[256,1024] = x[256,1024] · W_i8^T</code> programs (one zero weights + unit scale, one deterministic pattern) using Apple's CoreML compiler on a macOS host (or inspect an existing MIT/open <code>omarchy-ane</code> H13 int8 <code>.anec</code>), diff the task stream against our fp16 template, and implement <code>packInt8Interleave</code> in <code>ane-d/src/pack.zig</code> with a SHA-256 byte-parity unit test just like <code>pack.zig:110</code> <span class="tag inferred">I</span>.</li>
+<li><b>Accuracy gate:</b> Because Parakeet's GGUF is Q8_0 (1 scale per 32 elements) while H13 int8 uses per-row scales (1 per <code>K</code>), requantizing requires either SmoothQuant activation scaling or AWQ/GPTQ calibration checked against <code>eko</code>'s golden clips (<code>jfk.wav</code>, <code>fleurs-en</code>). If WER degrades, Parakeet keeps fp16 slab streaming (96&nbsp;MiB) while new models (bi-encoder, 0.5B/1.5B router/distiller, Kokoro-82M) use GPTQ-calibrated H13 int8 <span class="tag guess">G</span>.</li>
+<li><b>4-bit palettized weights (stretch):</b> H13 supports LUT-based palettization in hardware; if decoded later, a 1.5B model shrinks from 1.5&nbsp;GiB int8 to ~750&nbsp;MiB (or 64&nbsp;MiB double-buffered slab). Not required for Stage 1–3 budgets.</li>
+</ol>
+
+<div class="fig">
+<svg viewBox="0 0 860 270" role="img" aria-label="Memory residency before and after DMA_BUF_IMPORT, slab streaming, and int8 packing on the 15.3 GiB M1">
+  <defs>
+    <marker id="arr1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L7,4 L0,7" fill="none" stroke="#5d6678" stroke-width="1.4"/></marker>
+  </defs>
+  <rect x="0" y="0" width="860" height="270" rx="8" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="16" y="24" font-size="14" font-weight="700" fill="#1c2230">Figure 1 — Pinned Unevictable ANE Memory on J313 M1 (15.3 GiB Pool; 1.75 GiB GPU Baseline)</text>
+
+  <!-- BEFORE -->
+  <text x="16" y="54" font-size="13" font-weight="700" fill="#b3382c">TODAY (ANE1, ABI 1): 1,169 MiB pinned for 1 model</text>
+  <rect x="16" y="64" width="760" height="36" rx="4" fill="#f8e3e0" stroke="#b3382c" stroke-width="1.5"/>
+  <rect x="16" y="64" width="738" height="36" rx="4" fill="#d96b62"/>
+  <rect x="754" y="64" width="22" height="36" rx="2" fill="#8a6a1f"/>
+  <text x="385" y="87" font-size="12.5" font-weight="700" fill="#fff" text-anchor="middle">eko Parakeet 24×15 fp16 weights: 1,152 MiB (360 code BOs, all pinned simultaneously)</text>
+  <text x="784" y="86" font-size="11" fill="#8a6a1f">17 MiB pad/btsp/IO</text>
+  <text x="16" y="116" font-size="11.5" fill="#5d6678">Cannot co-reside with a 2nd model • Raises Unevictable +1.14 GiB (total ~2.9 GiB with GPU) • Drops after 60 s idle</text>
+
+  <!-- AFTER -->
+  <text x="16" y="148" font-size="13" font-weight="700" fill="#2e7d4f">TARGET (ANE2, Slab Streaming + ABI 2 DMA-BUF + H13 int8): ≤440 MiB pinned for 4 OS consumers</text>
+  <!-- Scale: 760px = 1169 MiB => 0.65 px/MiB -->
+  <!-- Total 440 MiB = 286 px -->
+  <rect x="16" y="158" width="62" height="38" rx="3" fill="#2f6f8f"/>
+  <text x="47" y="175" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">Slab A/B</text>
+  <text x="47" y="189" font-size="10" fill="#e6f0f5" text-anchor="middle">96 MiB</text>
+
+  <rect x="80" y="158" width="59" height="38" rx="3" fill="#2e7d4f"/>
+  <text x="109" y="175" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">Embed</text>
+  <text x="109" y="189" font-size="10" fill="#e4f3ea" text-anchor="middle">90 MiB</text>
+
+  <rect x="141" y="158" width="56" height="38" rx="3" fill="#7a4fa0"/>
+  <text x="169" y="175" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">Kokoro</text>
+  <text x="169" y="189" font-size="10" fill="#f0e9f6" text-anchor="middle">86 MiB</text>
+
+  <rect x="199" y="158" width="30" height="38" rx="3" fill="#8a6a1f"/>
+  <text x="214" y="175" font-size="10" font-weight="700" fill="#fff" text-anchor="middle">OCR</text>
+  <text x="214" y="189" font-size="9.5" fill="#f7efdc" text-anchor="middle">45</text>
+
+  <rect x="231" y="158" width="60" height="38" rx="3" fill="#476c85"/>
+  <text x="261" y="175" font-size="10.5" font-weight="700" fill="#fff" text-anchor="middle">LLM Slab</text>
+  <text x="261" y="189" font-size="10" fill="#e6f0f5" text-anchor="middle">92 MiB</text>
+
+  <rect x="293" y="158" width="21" height="38" rx="3" fill="#5d6678"/>
+  <text x="303" y="181" font-size="9" fill="#fff" text-anchor="middle">IO</text>
+
+  <!-- Free / Reclaimed region -->
+  <rect x="320" y="158" width="456" height="38" rx="4" fill="#e4f3ea" stroke="#2e7d4f" stroke-dasharray="5 3"/>
+  <text x="548" y="175" font-size="12.5" font-weight="700" fill="#2e7d4f" text-anchor="middle">~729 MiB Pinned RAM Reclaimed (stays evictable)</text>
+  <text x="548" y="190" font-size="11" fill="#2e7d4f" text-anchor="middle">Page cache holds .anep files freely; Linux drops before zram/earlyoom</text>
+
+  <!-- Annotations below -->
+  <line x1="47" y1="196" x2="47" y2="218" stroke="#5d6678" marker-end="url(#arr1)"/>
+  <text x="16" y="232" font-size="11" fill="#1c2230"><tspan font-weight="700">96 MiB</tspan> shared ping-pong slab streams Parakeet (2×48 MiB) from evictable .anep</text>
+  <text x="16" y="248" font-size="11" fill="#1c2230"><tspan font-weight="700">90+86+45 MiB</tspan> hot resident int8/fp16 small models (384d embed, Kokoro-82M, PP-OCRv4) • <tspan font-weight="700">92 MiB</tspan> varv 0.5B–1.5B prefill slab • <tspan font-weight="700">31 MiB</tspan> scratch+IO</text>
+  <text x="16" y="263" font-size="10.5" fill="#5d6678">Total worst-case all-active pinned = 440 MiB (typical warm desktop = 180–260 MiB; PSI&gt;15% emergency = 0 MiB). Screen OCR imports segel dma-buf (0 extra MiB).</text>
+</svg>
+<div class="cap">Scale: horizontal bar widths are proportional to MiB (1169&nbsp;MiB full width). Today's <code>eko</code>-only <code>ANE1</code> footprint <span class="tag measured">M</span> vs. <code>ANE2</code> multi-consumer budget <span class="tag guess">G</span>.</div>
+</div>
+
+<h2 id="s3">3. ANE2 Protocol, Template Zoo &amp; Priority Scheduler</h2>
+<p><code>ane-d</code>'s core design philosophy—static fixed tables, zero heap allocation in the daemon loop, pre-minted H13 templates with no runtime compiler, and a static musl binary built via <code>guix.scm</code> <span class="tag measured">M</span> <span class="cite">ane-d/README.md</span>—scales cleanly if we lift three hardcoded limits in <code>proto.zig</code>, <code>model.zig</code>, and <code>server.zig</code>: (1) single resident <code>Model</code> struct → <b>8 resident model slots + 2 streaming slab rings</b>, (2) 4 matmul shapes → <b>a curated Template Zoo</b>, and (3) FIFO client polling → <b>4-tier priority scheduling with step-level preemption</b>.</p>
+
+<h3>3.1 The H13 Template Zoo</h3>
+<p><code>mil-hwx-compiler</code>'s <code>apple-parity-matvec</code> encoder emits single-program H13 matmuls on specific decoded shape grids: <code>M=64</code> (<code>K,N</code> up to <code>4096×2048</code>), <code>M=256</code> (<code>K,N ∈ {1024,2048}</code>), and <code>M=512</code> (<code>1024²</code>), plus 1×1 and 3×3 convolutions, softmax, and non-affine LayerNorm <span class="tag measured">M</span> <span class="cite">ane-d/docs/report.html</span>. Rather than embedding hundreds of templates, <code>ane-d</code> ships a compact <b>~24-template zoo</b> (~1.8&nbsp;MiB embedded in the static binary) and pads/tiles non-grid dimensions cleanly at the client boundary:</p>
+
+<div class="table"><table>
+<tr><th>Family</th><th>Shapes (<code>M × K × N</code> or Conv)</th><th>Primary Consumers</th><th>Notes &amp; Padding Strategy</th></tr>
+<tr><td>Conformer / Medium Transformer</td><td><code>M=256</code>: <code>{1024,2048} × {1024,2048}</code> (existing 4)</td><td><code>eko</code> Parakeet 0.6B, <code>varv</code> 0.5B–1.5B prefill</td><td>Already byte-verified in <code>ane-d/src/pack.zig</code> <span class="tag measured">M</span>. Larger <code>d_ff</code> (e.g. 4096, 4864) split into 2–3 K/N blocks exactly as <code>eko</code> splits <code>FF=4096</code> today.</td></tr>
+<tr><td>Small Transformer / Bi-Encoder</td><td><code>M=64</code>: <code>K,N ∈ {384, 512, 768, 1024, 1536, 2048, 3072}</code></td><td><code>Super+Space</code> embeddings, <code>varv</code> short prompts, Kokoro text encoder</td><td>For single-query palette search (<code>L≤64</code> tokens), <code>M=64</code> runs 4× less wasted padding than <code>M=256</code>; <code>384</code> maps natively or pads into <code>512</code> (+33% compute, still &lt;4&nbsp;ms <span class="tag guess">G</span>).</td></tr>
+<tr><td>LLM Prefill Wide-MLP</td><td><code>M=256</code>: <code>{896→1024, 1536→2048}</code> padded; <code>M=64</code>: <code>4096×1024</code>, <code>1024×4096</code></td><td>Qwen2.5-0.5B (<code>d=896, ff=4864</code>) / Qwen2.5-1.5B (<code>d=1536, ff=8960</code>)</td><td>Zero-padding 896→1024 (14% overhead) or 1536→2048 (25% overhead) avoids minting exotic shapes while keeping 2–3.5&nbsp;TMAC/s <span class="tag inferred">I</span>.</td></tr>
+<tr><td>Vision / OCR Conv</td><td><code>Conv3x3</code> &amp; <code>Conv1x1</code> tiles at <code>H×W ∈ {320×200, 160×100, 80×50}</code>, <code>C ∈ {32,64,128,256}</code></td><td><code>winhint</code> PP-OCRv4 detector + SVTR-tiny recognizer</td><td><code>mil-hwx-compiler</code> already supports H13 <code>conv</code> with kernel 1 and 3 <span class="tag measured">M</span>. Batched text-crop recognition packs up to 64 crops into <code>M=64</code>/<code>M=256</code>.</td></tr>
+<tr><td>TTS Acoustic / Vocoder</td><td><code>M=64, 256</code> linears + <code>Conv1x1</code> / <code>Conv3x1</code> (as <code>3×1</code> 2D conv)</td><td>Kokoro-82M (StyleTTS2 + ISTFTNet)</td><td>82M weights fit in ~86&nbsp;MiB int8 (or ~164&nbsp;MiB fp16); ISTFT phase/overlap-add stays on NEON (&lt;2&nbsp;ms per 2&nbsp;s chunk <span class="tag guess">G</span>).</td></tr>
+</table></div>
+
+<h3>3.2 The <code>ANE2</code> Wire Protocol (<code>src/proto2.zig</code>)</h3>
+<p><code>ane-d</code> keeps accepting <code>magic = "ANE1"</code> (<code>0x31454e41</code>) on the same <code>SOCK_SEQPACKET</code> socket (<code>$XDG_RUNTIME_DIR/ane-d.sock</code>, mode <code>0600</code>) so existing <code>eko</code> binaries never break during upgrades. New clients speak <code>magic = "ANE2"</code> (<code>0x32454e41</code>) with model handles, priority classes, explicit slab-stream flags, and per-client <code>SCM_RIGHTS</code> dma-buf fd replies:</p>
+
+<pre><code>// Proposed ane-d/src/proto2.zig — fixed-size little-endian records, no heap
+pub const magic_v2: u32 = 0x32454e41; // "ANE2"
+pub const max_models = 8;
+pub const max_clients = 16;
+pub const max_mats_per_model = 1024;  // supports 32-layer models &amp; OCR/TTS graphs
+pub const max_bufs_per_client = 16;
+pub const max_steps = 64;
+
+pub const Priority = enum(u8) {
+    realtime = 0,     // eko live dictation, Kokoro TTS active audio chunk
+    interactive = 1,  // segel Super+Space query, winhint screen OCR
+    foreground = 2,   // varv local jev-classify-task, log distiller, obs triage
+    background = 3,   // second-brain / docs / transcript semantic indexer
+};
+
+pub const Residency = enum(u8) {
+    resident = 0,     // keep all BOs pinned until idle_s or PSI eviction
+    slab_stream = 1,  // keep 2x layer slab pinned; stream weights from .anep / GGUF
+    ephemeral = 2,    // drop immediately after last client closes
+};
+
+pub const WeightKind = enum(u8) { f16 = 0, q8_0 = 1, h13_i8_row = 2, anep_prepacked = 3 };
+
+pub const Op = enum(u16) {
+    register_model = 1, // load or attach to model key; replies with model_id + client IO dma-buf fds
+    release_model  = 2, // decrement refcount; eligible for idle/PSI eviction
+    import_io_buf  = 3, // client passes external dma-buf fd (e.g. segel screencopy) via SCM_RIGHTS
+    run            = 4, // execute up to 64 steps on model_id with priority + deadline_ms
+    status         = 5, // per-model residency, queue depth, PSI/thermal state, total pinned bytes
+    evict          = 6, // explicit unload of model_id (or all when model_id == 0xffff)
+};
+
+pub const Header = extern struct {
+    magic: u32 = magic_v2,
+    op: Op,
+    priority: Priority = .interactive,
+    flags: u8 = 0,          // bit 0: non_blocking_load, bit 1: yield_after_4_steps
+    seq: u32 = 0,           // client correlation id
+    model_id: u16 = 0,
+    pad: u16 = 0,
+};
+
+pub const Run = extern struct {
+    header: Header = .{ .op = .run },
+    deadline_ms: u32 = 0,   // 0 = none; expired P2/P3 requests fail fast with .timeout
+    n_steps: u16,
+    slab_group: u16 = 0,    // for slab_stream models: layer index to prefetch (slab_group + 1)
+    steps: [max_steps]Step, // Step = { mat: u16, in: u16, out: u16, flags: u16 }
+};
+
+pub const Reply = extern struct {
+    magic: u32 = magic_v2,
+    status: Status,         // ok, bad_request, no_model, busy, timeout, no_memory, thermal_throttled, device
+    seq: u32 = 0,
+    model_id: u16 = 0,
+    n_bufs: u16 = 0,        // SCM_RIGHTS carries exactly n_bufs dma-buf fds (NEVER dev_fd!)
+    engine_ns: u64 = 0,
+    queue_wait_ns: u64 = 0,
+    pinned_bytes_total: u64 = 0,
+    buf_bytes: [max_bufs_per_client]u64 = @splat(0),
+};</code></pre>
+
+<h3>3.3 Priority Scheduling, Step-Boundary Preemption &amp; Thermal/PSI Governor</h3>
+<p>Because the H13 hardware executes one program at a time on <code>fifo_nid = 0x40</code> and each individual matmul takes <b>0.11–0.29&nbsp;ms</b> <span class="tag measured">M</span>, <code>ane-d</code> achieves sub-millisecond preemption without kernel scheduler complexity simply by slicing low-priority batches into <b>4-step quanta (~1&nbsp;ms)</b> and re-checking the 4-tier priority queue between quanta <span class="tag inferred">I</span>:</p>
+
+<div class="table"><table>
+<tr><th>Tier</th><th>Consumers</th><th>Quantum</th><th>Idle TTL (AC / Batt)</th><th>Eviction &amp; Throttle Policy</th></tr>
+<tr><td><b>P0 Realtime</b></td><td><code>eko</code> STT, Kokoro TTS active utterance</td><td>Full batch (≤64 steps)</td><td>60&nbsp;s / 30&nbsp;s</td><td>Never throttled; preempts P1–P3 within ≤0.3&nbsp;ms; may evict P2/P3 models to make slab room.</td></tr>
+<tr><td><b>P1 Interactive</b></td><td><code>segel</code> palette query, <code>winhint</code> OCR</td><td>16 steps (~3&nbsp;ms)</td><td>180&nbsp;s / 60&nbsp;s</td><td>Preempts P2/P3; drops immediately if <code>PSI full avg10 &gt; 10%</code>.</td></tr>
+<tr><td><b>P2 Foreground</b></td><td><code>varv</code> <code>jev-classify-task</code>, log distiller, <code>obs</code> triage</td><td>8 steps (~2&nbsp;ms)</td><td>90&nbsp;s / 30&nbsp;s</td><td>Preempts P3; uses streaming slab (92&nbsp;MiB) so large weights stay evictable.</td></tr>
+<tr><td><b>P3 Background</b></td><td><code>second-brain</code>, <code>docs/</code>, transcript embedder</td><td>4 steps (~1&nbsp;ms)</td><td>15&nbsp;s / 5&nbsp;s</td><td>Paused when P0/P1 active, when <code>SMC heatpipe &gt; 12&nbsp;W</code>, when <code>PSI some avg10 &gt; 5%</code>, or when battery &lt;20% discharging.</td></tr>
+</table></div>
+
+<p><b>Governor telemetry loop:</b> Every 2&nbsp;s (only while at least one model is resident—zero wakeups when idle), <code>ane-d</code> reads <code>/proc/pressure/memory</code> (PSI, enabled since T332 <span class="tag measured">M</span>), <code>/sys/class/power_supply/macsmc-battery/{status,capacity}</code>, and SMC heatpipe power via sysfs. If <code>MemAvailable</code> falls below 2.2&nbsp;GiB (700&nbsp;MiB above <code>earlyoom</code>'s 10% / 1.5&nbsp;GiB trigger <span class="tag measured">M</span>), <code>ane-d</code> proactively evicts P3 → P2 → P1 idle models so the daemon <em>never</em> provokes an <code>earlyoom</code> kill of Zig or Chrome.</p>
+
+<div class="fig">
+<svg viewBox="0 0 860 320" role="img" aria-label="ANE2 multi-client coprocessor architecture with priority queues, template zoo, DMA-BUF isolation, and kernel driver">
+  <defs>
+    <marker id="arr2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L7,4 L0,7" fill="none" stroke="#2f6f8f" stroke-width="1.5"/></marker>
+    <marker id="arr2g" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L7,4 L0,7" fill="none" stroke="#2e7d4f" stroke-width="1.5"/></marker>
+  </defs>
+  <rect x="0" y="0" width="860" height="320" rx="8" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="16" y="24" font-size="14" font-weight="700" fill="#1c2230">Figure 2 — ANE2 Multi-Client Coprocessor &amp; Priority Scheduler</text>
+
+  <!-- Left column: Clients -->
+  <text x="16" y="48" font-size="11.5" font-weight="700" fill="#5d6678">OS CONSUMERS (SOCK_SEQPACKET + SCM_RIGHTS dma-buf)</text>
+  <rect x="16" y="56" width="195" height="48" rx="6" fill="#f8e3e0" stroke="#b3382c" stroke-width="1.5"/>
+  <text x="26" y="75" font-size="12" font-weight="700" fill="#b3382c">P0 Realtime</text>
+  <text x="26" y="92" font-size="11" fill="#1c2230">eko STT • Kokoro-82M TTS</text>
+
+  <rect x="16" y="114" width="195" height="48" rx="6" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="26" y="133" font-size="12" font-weight="700" fill="#2f6f8f">P1 Interactive</text>
+  <text x="26" y="150" font-size="11" fill="#1c2230">segel palette • winhint OCR</text>
+
+  <rect x="16" y="172" width="195" height="48" rx="6" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5"/>
+  <text x="26" y="191" font-size="12" font-weight="700" fill="#7a4fa0">P2 Foreground</text>
+  <text x="26" y="208" font-size="11" fill="#1c2230">varv router • distiller • obs</text>
+
+  <rect x="16" y="230" width="195" height="48" rx="6" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.5"/>
+  <text x="26" y="249" font-size="12" font-weight="700" fill="#8a6a1f">P3 Background</text>
+  <text x="26" y="266" font-size="11" fill="#1c2230">second-brain / docs indexer</text>
+
+  <!-- Arrows from clients to daemon -->
+  <line x1="211" y1="80" x2="256" y2="110" stroke="#2f6f8f" stroke-width="1.6" marker-end="url(#arr2)"/>
+  <line x1="211" y1="138" x2="256" y2="138" stroke="#2f6f8f" stroke-width="1.6" marker-end="url(#arr2)"/>
+  <line x1="211" y1="196" x2="256" y2="168" stroke="#2f6f8f" stroke-width="1.6" marker-end="url(#arr2)"/>
+  <line x1="211" y1="254" x2="256" y2="196" stroke="#2f6f8f" stroke-width="1.6" marker-end="url(#arr2)"/>
+
+  <!-- Middle box: ane-d daemon -->
+  <rect x="260" y="48" width="340" height="238" rx="8" fill="#fff" stroke="#1c2230" stroke-width="1.5"/>
+  <text x="274" y="70" font-size="13" font-weight="700" fill="#1c2230">ane-d (Zig, static tables, 0 heap)</text>
+  <text x="274" y="85" font-size="10.5" fill="#5d6678">$XDG_RUNTIME_DIR/ane-d.sock (0600, SO_PEERCRED)</text>
+
+  <rect x="274" y="96" width="152" height="74" rx="5" fill="#e6f0f5" stroke="#2f6f8f"/>
+  <text x="282" y="114" font-size="11.5" font-weight="700" fill="#2f6f8f">Priority Scheduler</text>
+  <text x="282" y="130" font-size="10.5" fill="#1c2230">P0 &gt; P1 &gt; P2 &gt; P3</text>
+  <text x="282" y="145" font-size="10.5" fill="#1c2230">4-step P3 quanta (~1 ms)</text>
+  <text x="282" y="160" font-size="10.5" fill="#1c2230">≤0.3 ms P0 wake latency</text>
+
+  <rect x="436" y="96" width="150" height="74" rx="5" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="444" y="114" font-size="11.5" font-weight="700" fill="#2e7d4f">Template Zoo (~24)</text>
+  <text x="444" y="130" font-size="10.5" fill="#1c2230">M∈{64,256} matmuls</text>
+  <text x="444" y="145" font-size="10.5" fill="#1c2230">Conv1x1 / Conv3x3</text>
+  <text x="444" y="160" font-size="10.5" fill="#1c2230">4 shared bootstrap BOs</text>
+
+  <rect x="274" y="180" width="152" height="92" rx="5" fill="#f7efdc" stroke="#8a6a1f"/>
+  <text x="282" y="198" font-size="11.5" font-weight="700" fill="#8a6a1f">Slab &amp; Slot Manager</text>
+  <text x="282" y="214" font-size="10.5" fill="#1c2230">8 model slots (≤480 MiB)</text>
+  <text x="282" y="229" font-size="10.5" fill="#1c2230">2× ping-pong stream slabs</text>
+  <text x="282" y="244" font-size="10.5" fill="#1c2230">4-thread .anep / Q8 packer</text>
+  <text x="282" y="259" font-size="10.5" fill="#1c2230">Per-client dma-buf export</text>
+
+  <rect x="436" y="180" width="150" height="92" rx="5" fill="#f0e9f6" stroke="#7a4fa0"/>
+  <text x="444" y="198" font-size="11.5" font-weight="700" fill="#7a4fa0">PSI / Thermal Gov.</text>
+  <text x="444" y="214" font-size="10.5" fill="#1c2230">/proc/pressure/memory</text>
+  <text x="444" y="229" font-size="10.5" fill="#1c2230">MemAvail &lt; 2.2 GiB evict</text>
+  <text x="444" y="244" font-size="10.5" fill="#1c2230">SMC heatpipe &gt; 12 W</text>
+  <text x="444" y="259" font-size="10.5" fill="#1c2230">Battery &lt; 20% pause P3</text>
+
+  <!-- Right column: Kernel + Hardware -->
+  <line x1="600" y1="125" x2="638" y2="125" stroke="#2e7d4f" stroke-width="1.8" marker-end="url(#arr2g)"/>
+  <line x1="600" y1="220" x2="638" y2="220" stroke="#2e7d4f" stroke-width="1.8" marker-end="url(#arr2g)"/>
+
+  <rect x="642" y="56" width="202" height="106" rx="6" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.5"/>
+  <text x="652" y="76" font-size="12" font-weight="700" fill="#2e7d4f">omarchy-ane (ABI 2)</text>
+  <text x="652" y="94" font-size="10.5" fill="#1c2230">/dev/accel/accel0 (DART 32b)</text>
+  <text x="652" y="110" font-size="10.5" fill="#1c2230">• BO_IMPORT / EXPORT_DMABUF</text>
+  <text x="652" y="126" font-size="10.5" fill="#1c2230">• SUBMIT_BATCH + syncobj</text>
+  <text x="652" y="142" font-size="10.5" fill="#1c2230">• Hardware queue fifo_nid 0x40</text>
+  <text x="652" y="156" font-size="10" fill="#5d6678">H13 16-core ANE (2.3–3.8 TMAC/s)</text>
+
+  <rect x="642" y="176" width="202" height="106" rx="6" fill="#fff" stroke="#dedad0" stroke-width="1.5"/>
+  <text x="652" y="196" font-size="12" font-weight="700" fill="#1c2230">Unified Memory (15.3 GiB)</text>
+  <text x="652" y="214" font-size="10.5" fill="#1c2230">• Pinned ANE slabs (≤480 MiB)</text>
+  <text x="652" y="230" font-size="10.5" fill="#1c2230">• Evictable .anep page cache</text>
+  <text x="652" y="246" font-size="10.5" fill="#1c2230">• segel/asahi GPU dma-bufs</text>
+  <text x="652" y="262" font-size="10.5" fill="#1c2230">• 8 MB SLC coherent handoff</text>
+  <text x="652" y="276" font-size="10" fill="#5d6678">0 CPU copies across CPU↔GPU↔ANE</text>
+
+  <text x="16" y="308" font-size="10.5" fill="#5d6678">Note: ane-d keeps a single /dev/accel/accel0 fd internally; clients receive isolated per-buffer dma-buf fds and can never mmap another client's BOs.</text>
+</svg>
+<div class="cap"><code>ANE2</code> replaces the single-model poll loop in <code>ane-d/src/server.zig</code> with priority queues, slab reuse, and isolated <code>dma-buf</code> I/O handoffs <span class="tag inferred">I</span>.</div>
+</div>
+
+<h2 id="s4">4. Four Concrete OS Consumers</h2>
+
+<h3>4.1 Consumer 1 — Semantic <code>Super+Space</code> in <code>segel</code></h3>
+<p>Today <code>desktop/bin/palette</code> builds a static list of context-local commands (Rex, Chrome, IntelliJ, jjui) plus global desktop commands, ranks recent choices first via <code>desktop/lib/picker.clj</code> (<code>~/.local/state/palette/*.edn</code>), and asks <code>segel</code> to render <code>{:op :request :name :palette}</code> <span class="tag measured">M</span>. It cannot find a bookmarked article in <code>second-brain</code>, a past <code>varv</code> thread or explainer in <code>docs/</code>, a clipboard snippet in <code>cliphist</code>, or a symbol open in <code>tern</code> by concept.</p>
+
+<p><b>Design:</b> Add a read-only semantic retrieval sidecar (<code>ane-search</code>, a static Zig library/CLI built with <code>virke</code>) plus a background P3 indexer (<code>ane-indexd</code>, Home Shepherd service) backed by a single 16&nbsp;KiB-aligned mmap'd binary index (<code>~/.local/share/ane-index/desktop.vecidx</code>):</p>
+<ul>
+<li><b>Embedding model:</b> <code>bge-small-en-v1.5</code> (33M params, 384d, ~66&nbsp;MiB fp16 / ~35&nbsp;MiB int8) or <code>nomic-embed-text-v1.5</code> (137M, Matryoshka 384d, ~90&nbsp;MiB int8) running on <code>ane-d</code> using the <code>M=64</code> template family (queries) and <code>M=256</code> (P3 batch indexing) <span class="tag guess">G</span>.</li>
+<li><b>Five indexed corpora:</b>
+  <ol>
+    <li><code>second-brain</code>: local synced snapshot of <code>brain.db</code> / <code>data/brain/</code> titles, tags, summaries, and excerpts (synced alongside <code>desktop/bin/second-brain-push</code>).</li>
+    <li><code>varv</code>: thread titles, final outputs (<code>varv.super.final</code>), and HTML explainers under <code>~/.local/state/varv/</code> and <code>~/guix/docs/</code>.</li>
+    <li><code>cliphist</code>: rolling last 2,000 text clipboard entries from the <code>clipboard-history</code> Shepherd service (<code>modules/engstrand/features/desktop.scm:132</code>).</li>
+    <li><code>tern</code>: open buffer paths and top-level symbols polled over Tern's local control port (<code>$XDG_RUNTIME_DIR/tern/*.edn</code>, same discovery as <code>desktop/bin/winhint:129</code>).</li>
+    <li><code>palette</code> commands: command labels and descriptions so typing "record screen" finds the right desktop chord even without knowing its exact name.</li>
+  </ol>
+</li>
+<li><b>Mmap'd vector index format (<code>.vecidx</code>, atomic swap via <code>rename(2)</code>):</b></li>
+</ul>
+
+<pre><code>// desktop.vecidx — 16 KiB page-aligned mmap layout (zero-copy, zero-alloc query path)
+pub const VecIdxHeader = extern struct {
+    magic: [8]u8 = "VECIDX01".*,
+    dim: u16,               // 384 (multiple of 16 for NEON vdotq_s32)
+    quant: u8,              // 1 = symmetric int8 unit-norm (scale per vector in fp16)
+    flags: u8,
+    n_docs: u32,            // e.g. 50,000..150,000 chunks
+    model_hash: [16]u8,     // invalidates index if embedding model changes
+    vecs_off: u64,          // 16 KiB-aligned: [n_docs][dim]i8  (100k × 384 B = 38.4 MiB)
+    scales_off: u64,        // 16 KiB-aligned: [n_docs]f16       (200 KiB)
+    meta_off: u64,          // [n_docs]DocMeta (source: u8, ts: u32, title_off, action_off)
+    strings_off: u64,       // packed UTF-8 titles, snippets, and palette action URIs
+};</code></pre>
+
+<ul>
+<li><b>Query path &amp; latency budget:</b> When the user types &ge;3 characters in <code>segel</code>'s palette (after a 40&nbsp;ms debounce, while exact shortcut/prefix matches already display at 0&nbsp;ms):
+  <ol>
+    <li><code>ane-search</code> embeds the query on <code>ane-d</code> at <b>P1 Interactive</b> (~4–8&nbsp;ms for <code>M=64</code> on H13 <span class="tag guess">G</span>), quantizes the 384d query vector to int8.</li>
+    <li>A 2-thread P-core NEON scan using ARMv8.2-A <code>sdot</code> (<code>vdotq_s32</code>, 16 multiply-adds per instruction) scans <b>100,000 × 384d int8 vectors (38.4&nbsp;MiB)</b> at ~30&nbsp;GB/s effective bandwidth in <b>~1.3–2.0&nbsp;ms</b> <span class="tag inferred">I</span>, maintaining a stack-allocated top-16 min-heap (0 heap allocations, verified by <code>virke</code>'s <code>alloc.Tracking.freeze(.panic)</code> and <code>zig build perf</code> <span class="tag measured">M</span> <span class="cite">virke/README.md</span>).</li>
+    <li>Reciprocal Rank Fusion merges lexical + history + semantic scores and streams top hits into <code>segel</code>'s palette overlay; total query-to-frame time <b>&lt;18&nbsp;ms</b> (one 60&nbsp;Hz frame) <span class="tag guess">G</span>.</li>
+  </ol>
+</li>
+</ul>
+
+<h3>4.2 Consumer 2 — Zero-Quota Local <code>varv</code> Front-End</h3>
+<p><code>docs/varv-token-diet.html</code> (T416, 2,204 Claude Code transcripts over 4 weeks) measured exactly where the 5-hour Claude window goes <span class="tag measured">M</span>:</p>
+<ul>
+<li>One 5-hour window holds <b>~22M Opus token-equivalents</b> (cache read 0.05×, 1h write 2×, output 5×) and runs out at a median <b>3½ hours (209&nbsp;min)</b>.</li>
+<li><b>Workers spend 83%</b> (median 117k context, p90 272k, median 93 requests/session; 44% cache re-read). Mid-sized tool results (2–8k chars) carry <b>62% of tool-result re-reads</b>: <code>grep</code> 9%, shell <code>$/sh</code> 8%, and <code>job-wait/job-status</code> logs 5% (22% of all Worker re-reads combined).</li>
+<li><b>The Router spends 7.1%</b>, of which <b>~70% (44M / 63M token-eq)</b> is cold-cache rewrites after &gt;1&nbsp;h idle (averaging 178k tokens each).</li>
+<li><b>Not worth targeting locally:</b> System prompt/briefs (&lt;1% write), screenshots (0.5% re-reads), or exact file re-reads (0.7%). We do <em>not</em> waste engineering effort there.</li>
+</ul>
+
+<p><b>Why Hybrid ANE Prefill + NEON/AGX Decode?</b> Running a small local model (Qwen2.5-0.5B-Instruct or Qwen2.5-1.5B-Instruct) purely on the ANE fails at autoregressive generation because every generated token has batch <code>M=1</code>, wasting 63/64 or 255/256 of the ANE's matrix array and paying kernel submit overhead per token. Conversely, running 2,000-token log prefill on CPU NEON pegs all P-cores at ~10&nbsp;W and stalls interactive work. The hybrid split plays to each silicon block's measured strength on unified memory <span class="tag inferred">I</span>:</p>
+<ol>
+<li><b>Prefill on <code>ane-d</code> (P2 Foreground):</b> Feed chunks of <code>M=256</code> (or <code>M=64</code>) tokens through the ANE's QKV, O, gate/up/down projections (streamed via the 92&nbsp;MiB double-buffered slab). At 2.5–3.5&nbsp;TMAC/s fp16 (or ~5&nbsp;TMAC/s int8), prefilling a 2,048-token build log through Qwen2.5-0.5B (~1.0&nbsp;GMAC/tok → 2&nbsp;TMAC total) takes <b>~0.4–0.8&nbsp;s</b> on the ANE at low CPU load, writing the resulting KV cache directly into a shared unified-memory buffer <span class="tag guess">G</span>.</li>
+<li><b>Decode on NEON (or AGX GPU):</b> Reading the KV cache in place (zero copy via SLC/LPDDR4X), 4 P-cores running Q8_0/Q4_K_M NEON matvec generate short structured replies (16–128 tokens) at <b>~45–80&nbsp;tok/s</b> for 0.5B (~20–35&nbsp;tok/s for 1.5B) on the 68.3&nbsp;GB/s bus—finishing a 64-token distillation in <b>~0.8–1.5&nbsp;s</b> <span class="tag guess">G</span>.</li>
+</ol>
+
+<div class="fig">
+<svg viewBox="0 0 860 250" role="img" aria-label="Hybrid ANE M=256 prefill and NEON/AGX decode pipeline for local varv front-end">
+  <defs>
+    <marker id="arr3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L7,4 L0,7" fill="none" stroke="#1c2230" stroke-width="1.5"/></marker>
+    <marker id="arr3r" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L7,4 L0,7" fill="none" stroke="#2e7d4f" stroke-width="1.5"/></marker>
+  </defs>
+  <rect x="0" y="0" width="860" height="250" rx="8" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="16" y="24" font-size="14" font-weight="700" fill="#1c2230">Figure 3 — Hybrid ANE Prefill + NEON Decode Pipeline for Local varv Front-End</text>
+
+  <!-- Inputs -->
+  <rect x="16" y="46" width="170" height="44" rx="5" fill="#fff" stroke="#2f6f8f"/>
+  <text x="26" y="64" font-size="11.5" font-weight="700" fill="#2f6f8f">1. jev-classify-task</text>
+  <text x="26" y="80" font-size="10.5" fill="#5d6678">Task text → 9 routes</text>
+
+  <rect x="16" y="100" width="170" height="44" rx="5" fill="#fff" stroke="#7a4fa0"/>
+  <text x="26" y="118" font-size="11.5" font-weight="700" fill="#7a4fa0">2. Log / Grep Distiller</text>
+  <text x="26" y="134" font-size="10.5" fill="#5d6678">2–8k char build/test logs</text>
+
+  <rect x="16" y="154" width="170" height="44" rx="5" fill="#fff" stroke="#8a6a1f"/>
+  <text x="26" y="172" font-size="11.5" font-weight="700" fill="#8a6a1f">3. obs Auto-Triage</text>
+  <text x="26" y="188" font-size="10.5" fill="#5d6678">Crash/CPU/Shepherd logs</text>
+
+  <line x1="186" y1="68" x2="226" y2="108" stroke="#1c2230" stroke-width="1.4" marker-end="url(#arr3)"/>
+  <line x1="186" y1="122" x2="226" y2="122" stroke="#1c2230" stroke-width="1.4" marker-end="url(#arr3)"/>
+  <line x1="186" y1="176" x2="226" y2="136" stroke="#1c2230" stroke-width="1.4" marker-end="url(#arr3)"/>
+
+  <!-- ANE Prefill -->
+  <rect x="230" y="54" width="190" height="136" rx="6" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.8"/>
+  <text x="242" y="75" font-size="12" font-weight="700" fill="#2f6f8f">ANE Prefill (M=64 / 256)</text>
+  <text x="242" y="94" font-size="10.5" fill="#1c2230">• Qwen2.5-0.5B / 1.5B linears</text>
+  <text x="242" y="110" font-size="10.5" fill="#1c2230">• 92 MiB double-buffered slab</text>
+  <text x="242" y="126" font-size="10.5" fill="#1c2230">• 2.5–5.0 TMAC/s (compute-bound)</text>
+  <text x="242" y="142" font-size="10.5" fill="#1c2230">• ~40 ms (classify) / ~0.5 s (2k log)</text>
+  <text x="242" y="160" font-size="10.5" font-weight="700" fill="#2e7d4f">Zero Claude quota spent</text>
+  <text x="242" y="178" font-size="10" fill="#5d6678">Classify exits right after prefill logits!</text>
+
+  <!-- Shared KV cache -->
+  <line x1="420" y1="122" x2="454" y2="122" stroke="#2e7d4f" stroke-width="1.8" marker-end="url(#arr3r)"/>
+  <rect x="458" y="82" width="104" height="80" rx="5" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="510" y="106" font-size="11.5" font-weight="700" fill="#2e7d4f" text-anchor="middle">Unified KV</text>
+  <text x="510" y="124" font-size="10.5" fill="#1c2230" text-anchor="middle">Cache (fp16)</text>
+  <text x="510" y="140" font-size="10" fill="#5d6678" text-anchor="middle">~16–48 MiB</text>
+  <text x="510" y="153" font-size="10" fill="#5d6678" text-anchor="middle">0-copy SLC</text>
+
+  <!-- NEON Decode -->
+  <line x1="562" y1="122" x2="594" y2="122" stroke="#1c2230" stroke-width="1.6" marker-end="url(#arr3)"/>
+  <rect x="598" y="54" width="136" height="136" rx="6" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5"/>
+  <text x="608" y="75" font-size="12" font-weight="700" fill="#7a4fa0">NEON Decode</text>
+  <text x="608" y="94" font-size="10.5" fill="#1c2230">• M=1 matvec (Q4/Q8)</text>
+  <text x="608" y="110" font-size="10.5" fill="#1c2230">• 4 P-cores, 68 GB/s</text>
+  <text x="608" y="126" font-size="10.5" fill="#1c2230">• 45–80 tok/s (0.5B)</text>
+  <text x="608" y="142" font-size="10.5" fill="#1c2230">• 16–128 output toks</text>
+  <text x="608" y="160" font-size="10.5" fill="#1c2230">• Grammar-constrained</text>
+  <text x="608" y="178" font-size="10" fill="#5d6678">No ANE M=1 waste</text>
+
+  <!-- Output to Claude / varv -->
+  <line x1="734" y1="122" x2="758" y2="122" stroke="#2e7d4f" stroke-width="1.8" marker-end="url(#arr3r)"/>
+  <rect x="762" y="54" width="84" height="136" rx="6" fill="#fff" stroke="#2e7d4f" stroke-width="1.5"/>
+  <text x="804" y="84" font-size="11.5" font-weight="700" fill="#2e7d4f" text-anchor="middle">varv</text>
+  <text x="804" y="102" font-size="10.5" fill="#1c2230" text-anchor="middle">Compact</text>
+  <text x="804" y="117" font-size="10.5" fill="#1c2230" text-anchor="middle">Signal</text>
+  <text x="804" y="138" font-size="10" fill="#5d6678" text-anchor="middle">→ 22M</text>
+  <text x="804" y="152" font-size="10" fill="#5d6678" text-anchor="middle">Claude</text>
+  <text x="804" y="166" font-size="10" fill="#5d6678" text-anchor="middle">5h win</text>
+
+  <text x="16" y="220" font-size="11" fill="#1c2230"><tspan font-weight="700">Key insight:</tspan> <tspan class="mono">jev-classify-task</tspan> needs 0 decode steps (1 prefill forward pass → softmax over 9 route label tokens). Log distillation</text>
+  <text x="16" y="236" font-size="11" fill="#5d6678">compresses 4–8k char build/test outputs to ~400 chars + disk pointer, cutting early-session context bloat across ~100 subsequent Worker cache re-reads.</text>
+</svg>
+<div class="cap">Hybrid prefill/decode avoids both CPU prefill burn and ANE <code>M=1</code> inefficiency while keeping raw outputs on disk for exact <code>read-lines</code> recovery <span class="tag inferred">I</span>.</div>
+</div>
+
+<p><b>Three concrete <code>varv</code> integrations:</b></p>
+<ol>
+<li><b>Local <code>jev-classify-task</code> (0 decode tokens):</b> Currently <code>~/projects/varv/config/init.clj:138</code> POSTs to <code>https://api.typesafe.ai/v1/systemone</code> with <code>routes</code> (9 keywords: <code>:investigation</code>, <code>:bug_fix</code>, <code>:feature</code>, <code>:refactor</code>, <code>:review</code>, <code>:pr_workflow</code>, <code>:session_handoff</code>, <code>:skill_work</code>, <code>:other</code>) and a 20&nbsp;s timeout <span class="tag measured">M</span>. Replacing it with a single ANE <code>M=64</code> prefill pass + softmax over the 9 constrained route logits returns the exact same probability distribution string in <b>&lt;45&nbsp;ms</b> offline, with zero API key or cloud latency <span class="tag guess">G</span>. Remote TypeSafe remains a fallback via <code>VARV_JEV_BACKEND=remote</code>.</li>
+<li><b>Opt-in Tool/Job-Log Distillation &amp; Cold-Wake Summaries:</b> Every token added early to a Worker is re-read ~100 times <span class="tag measured">M</span> <span class="cite">docs/varv-token-diet.html</span>. Wrapping verbose <code>job-wait</code> / failing test outputs (&gt;2,500 chars) in a local distiller that extracts failing test names, compiler error file:line spans, and a pointer to the raw log file on disk shrinks the 22% shell/grep/job-log re-read slice by an estimated <b>40–60%</b> (~7–10% of Worker tokens) <span class="tag guess">G</span>. Separately, when the Router wakes after &gt;55&nbsp;min idle with &gt;60k context, a local 0.5B/1.5B pass writes a crisp continuation digest so <code>varv-token-diet.html</code> Change #1 (~7% window saving <span class="tag inferred">I</span>) starts fresh without losing active thread nuance.</li>
+<li><b><code>obs</code> Auto-Triage Pre-Filter:</b> <code>desktop/build/obs</code> detects recurring Shepherd start failures, crash loops, and spinning daemons (<code>desktop/build/obs/triage-test.bb</code> <span class="tag measured">M</span>). Before filing an incident that wakes a <b>1.1M–1.8M token-eq</b> Claude Worker <span class="tag measured">M</span>, a local ANE pass clusters duplicate log traces, checks recent <code>jj log</code> commits, and filters known transient blips—saving 1–2 full Worker invocations per week (~5–15% of a window per avoided false alarm) <span class="tag guess">G</span>.</li>
+</ol>
+
+<h3>4.3 Consumer 3 — Pixel-Level <code>winhint</code> Screen OCR inside <code>segel</code></h3>
+<p><code>desktop/bin/winhint</code> (<code>Cmd+F</code>) collects visible windows from <code>segel</code> plus hidden Rex/Tern/varv targets, assigns prefix-free labels from <code>asdfghjklqwertyuiopzxcvbnm</code>, and sends <code>{:op :request :name :window-hints :args {:targets [...]}}</code> to <code>segel</code> <span class="tag measured">M</span>. It navigates windows and panes, not arbitrary text painted on screen (terminal tracebacks, Chrome URLs, PDFs, screenshots, or Electron UIs).</p>
+
+<p><b>Design (<code>Cmd+Shift+F</code> / <code>winhint --ocr</code>):</b></p>
+<ol>
+<li><b>Zero-copy frame capture:</b> <code>segel</code> already composites the 2560×1600 screen into a 15.6&nbsp;MiB BGRA8888 <code>dma-buf</code> <span class="tag measured">M</span> <span class="cite">docs/unified-memory.html</span>. On <code>{:op :request :name :screen-ocr-hints}</code>, <code>segel</code> passes a read-only dup of the current output's <code>dma-buf</code> fd (or an explicit <code>wlr-screencopy</code> buffer in Stage 0) over its local IPC to <code>ane-ocr</code>, which imports it into <code>ane-d</code> via <code>ANE_BO_IMPORT_DMABUF</code> (0 extra pinned RAM) <span class="tag inferred">I</span>.</li>
+<li><b>Two-stage ANE OCR (P1 Interactive, 45&nbsp;MiB resident):</b>
+  <ul>
+    <li><b>Stage A — Detection:</b> Downscale 2560×1600 → 1280×800 fp16 (via a tiny GLES shader in <code>segel</code> or 2&nbsp;ms NEON box filter) and run PP-OCRv4 MobileNetV3-DBNet (~4.7M params, ~9&nbsp;MiB fp16; <code>Conv3x3</code>/<code>Conv1x1</code> H13 templates) → probability map &amp; bounding boxes in <b>~18–25&nbsp;ms</b> <span class="tag guess">G</span>.</li>
+    <li><b>Stage B — Batched Recognition:</b> Filter to the focused window (or full screen), crop up to 64/128 text regions normalized to <code>48×320</code>, and run SVTR-tiny / PP-OCRv4-rec (~12M params, ~24&nbsp;MiB fp16) in a single batched ANE pass (<b>~22–35&nbsp;ms</b>) + CTC greedy decode on NEON (&lt;1&nbsp;ms) <span class="tag guess">G</span>.</li>
+  </ul>
+</li>
+<li><b>Hint overlay &amp; actions:</b> <code>ane-ocr</code> returns <code>[{:text :x :y :w :h :kind}]</code> (tagging URLs, file paths, hashes, identifiers). <code>winhint</code> assigns prefix-free labels and renders them through <code>segel</code>'s existing <code>:window-hints</code> overlay in <b>&lt;90&nbsp;ms total</b> <span class="tag guess">G</span>. Selecting a hint copies the exact string to the Wayland clipboard (<code>wl-copy</code>), or with Shift sends a synthetic click via <code>segel</code> / opens a detected path in <code>tern</code>—without ever touching Chrome's DOM or running a browser extension.</li>
+</ol>
+
+<h3>4.4 Consumer 4 — Closed-Loop Private Voice OS</h3>
+<p>Half of the Voice OS already ships: <code>varv.super.voice</code> (<code>~/projects/varv/src/varv/super/voice.clj</code>) invokes <code>eko dictation start</code> / <code>stop --print</code>, resolves spoken handles (<code>"T459 option two, send"</code>), and dispatches picks/drafts/messages to the super-agent controller <span class="tag measured">M</span>. What is missing is a fast, private, local voice <em>output</em> path so you can converse with <code>varv super</code> hands-free over AirPods without glancing at Tern or the phone.</p>
+
+<p><b>Design:</b></p>
+<ul>
+<li><b>Local Zig TTS (<code>eko speak</code> / <code>röst</code>) on <code>ane-d</code> (P0 Realtime):</b> Run <b>Kokoro-82M</b> (Apache-2.0, 82M params, StyleTTS2 + ISTFTNet, ~86&nbsp;MiB int8 / ~164&nbsp;MiB fp16). Split the pipeline identically to <code>eko</code>'s Parakeet split: text normalization &amp; lightweight G2P lexicon/rules + ISTFT overlap-add on NEON; BERT/prosody/decoder linears &amp; 1D convs (encoded as <code>1×3</code>/<code>1×1</code> H13 convs) on <code>ane-d</code> at P0. Sentence-chunked streaming targets <b>&lt;120&nbsp;ms time-to-first-audio</b> at <b>&lt;0.15× real-time factor</b> and ~2&nbsp;W above idle <span class="tag guess">G</span>.</li>
+<li><b>PipeWire / AirPods profile choreography:</b> Keeping AirPods permanently in Bluetooth HFP (16&nbsp;kHz mono mSBC) ruins music quality; staying in A2DP blocks the mic. A tiny state machine in <code>varv-voice-bridge</code> listens for two triggers: (a) <b>unsolicited milestone / ask readout</b> plays cleanly over A2DP (ducking <code>beatdropd</code> / media via PipeWire policy, zero profile switch!), and (b) <b>reply window</b> (push-to-talk key or AirPods stem press / explicit voice-session mode) switches PipeWire to HFP for <code>eko</code> capture, then restores A2DP after 15&nbsp;s of silence <span class="tag inferred">I</span>.</li>
+<li><b>Non-negotiable safety invariant (preserved verbatim):</b> <code>varv.super.voice/interpret</code> (lines 57–62) and <code>send-refusal</code> (lines 71–78) explicitly forbid voice from approving <code>:action</code> or <code>:review</code> asks <span class="tag measured">M</span>. The Voice OS keeps that boundary hard-coded in Clojure: when a Worker raises an <code>:action</code> or <code>:review</code> ask, Kokoro announces <em>"Thread T459 needs keyboard approval for an action ask"</em> and refuses any spoken approval. Voice only answers <code>:question</code> asks, sends steers, and queries status.</li>
+</ul>
+
+<h3>4.5 Combined Consumer Memory, Latency &amp; Energy Rollup</h3>
+<div class="table"><table>
+<tr><th>Consumer</th><th>Model &amp; Weight Kind</th><th>Pinned BOs</th><th>Evictable Cache</th><th>Target Latency</th><th>Est. Energy / Op</th><th>Priority</th></tr>
+<tr><td><code>eko</code> STT</td><td>Parakeet 0.6B (fp16 slab stream)</td><td>96&nbsp;MiB (shared slab)</td><td>1.15&nbsp;GiB <code>.anep</code></td><td>400–600&nbsp;ms / 11&nbsp;s <span class="tag measured">M</span></td><td>~2.1&nbsp;J / clip <span class="tag measured">M</span></td><td>P0</td></tr>
+<tr><td>Kokoro TTS</td><td>Kokoro-82M (H13 int8 / fp16)</td><td>86&nbsp;MiB (164 fp16)</td><td>0 (resident)</td><td>&lt;120&nbsp;ms TTFA <span class="tag guess">G</span></td><td>~0.6&nbsp;J / 3&nbsp;s reply <span class="tag guess">G</span></td><td>P0</td></tr>
+<tr><td><code>Super+Space</code></td><td><code>nomic-embed</code> / <code>bge-small</code> (int8) + <code>.vecidx</code></td><td>45–90&nbsp;MiB</td><td>38&nbsp;MiB <code>.vecidx</code></td><td>&lt;18&nbsp;ms query <span class="tag guess">G</span></td><td>&lt;0.04&nbsp;J / query <span class="tag guess">G</span></td><td>P1 / P3</td></tr>
+<tr><td><code>winhint</code> OCR</td><td>PP-OCRv4 DBNet + SVTR-tiny (fp16)</td><td>45&nbsp;MiB (+0 frame)</td><td>0 (resident)</td><td>&lt;90&nbsp;ms full screen <span class="tag guess">G</span></td><td>~0.35&nbsp;J / invoke <span class="tag guess">G</span></td><td>P1</td></tr>
+<tr><td><code>varv</code> Local</td><td>Qwen2.5-0.5B/1.5B (int8 slab + NEON)</td><td>92&nbsp;MiB (slab)</td><td>0.5–1.5&nbsp;GiB</td><td>&lt;45&nbsp;ms route / 1.5&nbsp;s distill <span class="tag guess">G</span></td><td>0.1–3.5&nbsp;J <span class="tag guess">G</span></td><td>P2</td></tr>
+<tr><td>Shared I/O + Scratch</td><td>4 bootstrap BOs + scratch + client rings</td><td>31&nbsp;MiB</td><td>—</td><td>—</td><td>—</td><td>All</td></tr>
+<tr><td><b>Worst-Case Sum</b></td><td><b>All 4 consumers hot simultaneously</b></td><td><b>≤440&nbsp;MiB</b> <span class="tag guess">G</span></td><td><b>≤2.7&nbsp;GiB</b> (evictable)</td><td><b>≤0.3&nbsp;ms P0 preempt</b> <span class="tag inferred">I</span></td><td><b>0&nbsp;W idle</b></td><td><b>P0–P3</b></td></tr>
+</table></div>
+
+<h2 id="s5">5. Security, Isolation &amp; Failure Modes</h2>
+
+<h3>5.1 Closing the <code>ANE1</code> Multi-Client Isolation Hole</h3>
+<div class="card bad"><b>Finding from <code>ane-d/src/server.zig:95</code>:</b> In <code>ANE1</code>, the daemon passes its own <code>/dev/accel/accel0</code> fd to the client via <code>SCM_RIGHTS</code> so the client can <code>mmap()</code> I/O buffers at their DRM fake offsets <span class="tag measured">M</span>. With one trusted client (<code>eko</code>) that is harmless. With four clients sharing <code>ane-d</code>, passing <code>dev.fd</code> allows any client to (a) <code>mmap()</code> another client's I/O buffers (potentially leaking clipboard text, screen OCR frames, or dictated audio embeddings), and (b) issue raw <code>BO_FREE</code> or <code>SUBMIT</code> ioctls directly against the daemon's DRM file instance <span class="tag inferred">I</span>.</div>
+
+<ul>
+<li><b>Fix (<code>ANE2</code> + ABI 2):</b> <code>ane-d</code> keeps <code>/dev/accel/accel0</code> strictly private. On <code>register_model</code>, <code>ane-d</code> calls <code>DRM_ANE_BO_EXPORT_DMABUF</code> on each of that client's I/O buffers and sends <em>only</em> those dma-buf fds over <code>SCM_RIGHTS</code>. Each client can map only its own I/O buffers and cannot invoke ANE ioctls.</li>
+<li><b>Peer &amp; file validation:</b> Socket <code>$XDG_RUNTIME_DIR/ane-d.sock</code> remains <code>0600</code>; <code>ane-d</code> checks <code>SO_PEERCRED</code> (<code>uid == getuid()</code>), rejects symlink escapes or paths outside an allowlisted model directory (<code>~/.local/share/ane-models/</code>, <code>/gnu/store/</code>, or client-passed sealed <code>memfd</code>), and bounds-checks every matrix offset/span exactly as <code>model.zig:76</code> does today <span class="tag measured">M</span>.</li>
+<li><b>Prompt-injection fencing:</b> Untrusted text enters two consumers—scraped bookmarks in <code>second-brain</code> (<code>second-brain/README.md:61</code>) and arbitrary pixels in <code>winhint</code> OCR / build logs in <code>varv</code>. Embedding and OCR models execute no tools; the local <code>varv</code> distiller runs with <b>zero tool access</b>, strict output length cap (&le;128 tokens), and explicit XML data delimiters so injected text inside a build log cannot emit <code>varv</code> verbs.</li>
+</ul>
+
+<h3>5.2 Failure Modes &amp; Automatic Fallbacks</h3>
+<div class="table"><table>
+<tr><th>Failure Mode</th><th>Detection</th><th>Degraded Behavior / Recovery</th></tr>
+<tr><td><code>/dev/accel/accel0</code> absent or kernel driver unbound</td><td><code>Device.open</code> returns <code>NoDevice</code>; Shepherd stops respawning after limit <span class="tag measured">M</span></td><td>Every consumer falls back cleanly: <code>eko</code> → NEON; <code>palette</code> → lexical/history only; <code>varv</code> → remote TypeSafe + raw paged logs; <code>winhint</code> → window/pane hints only; TTS → silent notification.</td></tr>
+<tr><td>ANE hardware hang or DART IOMMU fault</td><td>Kernel <code>SUBMIT</code> timeout (or client <code>SO_RCVTIMEO = 10s</code> as in <code>eko/src/ane.zig:127</code> <span class="tag measured">M</span>)</td><td><code>ane-d</code> logs fault, marks offending model tainted, exits non-zero; Shepherd respawns clean daemon in 5&nbsp;s (<code>desktop.scm:130</code>); client retries once on CPU.</td></tr>
+<tr><td>Non-finite fp16/int8 output (NaN / Inf)</td><td>Client-side output finiteness check (proven in <code>eko</code> <span class="tag measured">M</span>)</td><td>Client immediately discards ANE buffer, reruns step on NEON, and logs anomaly for <code>obs</code>.</td></tr>
+<tr><td>Memory pressure (<code>MemAvailable &lt; 2.2&nbsp;GiB</code> or PSI spike)</td><td><code>ane-d</code> governor polls <code>/proc/pressure/memory</code> every 2&nbsp;s</td><td>Evicts P3 → P2 → P1 models; rejects new P2/P3 loads with <code>Status.no_memory</code>; frees up to 480&nbsp;MiB before <code>earlyoom</code> (1.5&nbsp;GiB floor) ever fires.</td></tr>
+<tr><td>Thermal or battery drain on fanless J313</td><td>SMC heatpipe &gt;12&nbsp;W sustained or battery &lt;20%</td><td>P3 indexing paused; P2/P1 idle TTL halved; P0 dictation/TTS unaffected (short bursts, 2.1&nbsp;J/clip <span class="tag measured">M</span>).</td></tr>
+<tr><td>Global kill switch</td><td><code>ANE_DISABLE=1</code> (generalizing <code>EKO_ANE=0</code>)</td><td>Forces every client onto its CPU/remote path without stopping Shepherd services.</td></tr>
+</table></div>
+
+<h2 id="s6">6. Benchmarks, Verification Gates &amp; Phased Rollout</h2>
+<p>Every stage lands behind automated verification gates in <code>desktop/build/checks/checks.edn</code>, using the repo's existing harnesses: <code>virke</code>'s <code>benchSteps</code> and <code>check-allocations</code> for Zig hot paths, <code>test-display</code> headless sway for <code>segel</code>/<code>winhint</code>/<code>palette</code> UI checks, <code>ane-d/bench/power.sh</code> SMC energy blocks, and <code>varv/eval/token-diet/run-eval.bb</code> for quality regressions.</p>
+
+<div class="table"><table>
+<tr><th>Gate</th><th>Harness / Command</th><th>Pass Criterion</th></tr>
+<tr><td>Packing &amp; numeric parity</td><td><code>ane-d ./check.sh</code> + <code>ane-d probe --socket</code></td><td>SHA-256 byte match against compiler per template; fp16 rel err &le;<code>1e-3</code> (measured <code>3.4e-4</code> <span class="tag measured">M</span>); int8 WER delta = 0 on <code>jfk</code> &amp; <code>fleurs-en</code>.</td></tr>
+<tr><td>Residency &amp; leak gate</td><td><code>/proc/meminfo</code> <code>Unevictable</code> delta before/after multi-client stress</td><td>Peak pinned &le;<b>480&nbsp;MiB</b> across all 4 workloads; <b>0&nbsp;MiB</b> delta after idle TTL or explicit <code>evict</code>.</td></tr>
+<tr><td>Preemption latency</td><td>Synthetic P3 bulk loop + P0 <code>eko</code>/TTS probe</td><td>P0 p99 queue wait &le;<b>2.0&nbsp;ms</b> while P3 indexing saturates the engine <span class="tag guess">G</span>.</td></tr>
+<tr><td>NEON vector scan</td><td><code>virke</code> <code>zig build perf</code> &amp; <code>zig build check-allocations</code></td><td>100k × 384d int8 top-16 scan &le;<b>2.5&nbsp;ms</b> on 2 P-cores; <b>0</b> heap allocations in query path.</td></tr>
+<tr><td>Energy efficiency</td><td><code>ane-d/bench/power.sh</code> (10 cycles × 20&nbsp;s SMC blocks)</td><td>ANE path &ge;<b>2.5× less energy</b> than NEON equivalent on every batch workload (Parakeet, embed, OCR, TTS).</td></tr>
+<tr><td>Desktop UI safety</td><td><code>test-display -- ...</code> (never user's Chrome/segel)</td><td><code>palette</code> semantic hits &lt;25&nbsp;ms; <code>winhint --ocr</code> labels accurate on synthetic PNG in headless sway.</td></tr>
+<tr><td><code>varv</code> route &amp; diet quality</td><td>Labeled route set + <code>eval/token-diet/run-eval.bb</code></td><td>Local <code>jev-classify-task</code> &ge;92% agreement with TypeSafe on 100 historical tasks; distiller preserves <code>wf</code> pass rate with &ge;10% net token reduction.</td></tr>
+</table></div>
+
+<h3>Phased Rollout Plan (Stage 0 → Stage 4)</h3>
+<div class="split">
+<div class="card good">
+<b>Stage 0 — ABI 1 Quick Wins (<code>make home</code> only, no reboot)</b>
+<ul>
+<li>Share 4 bootstrap BOs in <code>ane-d</code> (360 → 4 BOs).</li>
+<li>Implement <code>.anep</code> evictable cache + 96&nbsp;MiB ping-pong slab streaming in <code>ane-d/src/model.zig</code>; verify <code>eko</code> drops from 1169&nbsp;MiB → ~105&nbsp;MiB pinned with &lt;10&nbsp;ms latency delta.</li>
+<li>Add PSI/<code>MemAvailable</code> governor to <code>ane-d</code>.</li>
+<li><b>Rollback:</b> <code>--slab-stream=false</code> flag restores full-resident ABI 1 behavior immediately.</li>
+</ul>
+</div>
+<div class="card">
+<b>Stage 1 — Kernel ABI 2 &amp; <code>ANE2</code> Daemon (1 <code>make switch</code>)</b>
+<ul>
+<li>Patch <code>omarchy-ane</code> (<code>modules/engstrand/packages/omarchy-ane.scm</code>) with <code>BO_IMPORT_DMABUF</code>, <code>BO_EXPORT_DMABUF</code>, <code>SUBMIT_BATCH</code>; keep ABI 1 ioctls untouched.</li>
+<li>Upgrade <code>ane-d</code> to <code>ANE2</code> multi-slot (8 slots), 4-tier priority scheduler, per-client dma-buf export, and <code>M=64</code> + Conv template zoo.</li>
+<li>Decode H13 int8 weight layout from one reference macOS H13 int8 program; ship <code>packInt8Interleave</code> with SHA-256 test.</li>
+<li><b>Rollback:</b> Boot previous Guix system generation; <code>ANE1</code> shim keeps <code>eko</code> working on old kernel.</li>
+</ul>
+</div>
+</div>
+
+<div class="split">
+<div class="card">
+<b>Stage 2 — Semantic <code>Super+Space</code> &amp; Local <code>jev-classify-task</code></b>
+<ul>
+<li>Deploy <code>ane-indexd</code> (P3 Home Shepherd service) indexing <code>second-brain</code>, <code>varv</code>, <code>docs/</code>, <code>cliphist</code>, and <code>tern</code> into <code>desktop.vecidx</code>.</li>
+<li>Wire <code>ane-search</code> (<code>virke</code> NEON top-K) into <code>desktop/bin/palette</code> &amp; <code>segel</code>.</li>
+<li>Ship local <code>jev-classify-task</code> backend (0-decode ANE prefill) in <code>varv/config/init.clj</code> behind <code>VARV_JEV_BACKEND=ane|remote</code>.</li>
+<li><b>Rollback:</b> Env toggles disable semantic rows / revert to TypeSafe API with zero data loss.</li>
+</ul>
+</div>
+<div class="card">
+<b>Stage 3 &amp; 4 — <code>varv</code> Distiller, <code>winhint</code> OCR &amp; Voice OS</b>
+<ul>
+<li><b>Stage 3:</b> Ship hybrid ANE prefill + NEON decode runner for <code>varv</code> log distillation, Router cold-wake digest, and <code>obs</code> pre-triage; gate with <code>run-eval.bb</code>.</li>
+<li><b>Stage 3b:</b> Add <code>segel</code> dma-buf screencopy → <code>ane-ocr</code> → <code>winhint --ocr</code> (<code>Cmd+Shift+F</code>) tested under <code>test-display</code>.</li>
+<li><b>Stage 4:</b> Ship Zig Kokoro-82M TTS on <code>ane-d</code> (P0), PipeWire A2DP/HFP AirPods bridge, and <code>varv.super.voice</code> spoken ask/milestone loop (retaining keyboard-only approval invariant).</li>
+<li><b>Rollback:</b> Each consumer is an independent Home service/binary; disable per service via <code>herd stop</code> or <code>ANE_DISABLE=1</code>.</li>
+</ul>
+</div>
+</div>
+
+<h2 id="s7">7. Open Questions &amp; Hardware Checks Needed</h2>
+<ol>
+<li><b>Source of the reference H13 int8 program:</b> Decoding <code>packInt8Interleave</code> requires inspecting one compiled H13 int8 matmul <code>.anec</code> (either captured once from a macOS M1/M2 host or extracted from an open <code>omarchy-ane</code> Qwen test artifact). If unavailable in Stage 1, can we accept fp16 slab streaming (~96&nbsp;MiB per streamed model) until an upstream <code>mil-hwx-compiler</code> H13 int8 PR lands?</li>
+<li><b>Weight-tile indirection on H13:</b> In current <code>mil-hwx-compiler</code> programs, task stream and weights share tile channel 0 (<code>code</code> BO). Does H13's task descriptor allow pointing weights to a separate tile channel (e.g. tile 1) so the immutable task stream never needs copying during slab streaming? Needs a 1-hour hardware probe on <code>/dev/accel/accel0</code>.</li>
+<li><b><code>omarchy-ane</code> upstream vs. local patch queue:</b> Should ABI 2 (<code>DMA_BUF</code> import/export + <code>SUBMIT_BATCH</code>) be maintained as a Guix patch series in <code>modules/engstrand/packages/patches/</code> and upstreamed to <code>joshuaswarren/omarchy-ane</code>, or gated behind a separate package variant until stabilized?</li>
+<li><b>Kokoro-82M G2P phonemizer in pure Zig/Guix:</b> Kokoro expects IPA phonemes (commonly produced by <code>espeak-ng</code> or <code>misaki</code>). Is linking Guix's <code>espeak-ng</code> C library acceptable inside the TTS client (offline, zero network), or do we prefer a tiny pure-Zig CMUdict + LTS fallback table to preserve a single static musl binary?</li>
+<li><b>AirPods HFP switching latency on Asahi BlueZ/PipeWire:</b> Switching an AirPods link from A2DP to HFP mSBC can take 400–900&nbsp;ms, clipping the first syllable of push-to-talk if unbuffered. Needs a live measurement on this J313 to decide whether <code>eko</code> uses the MacBook's built-in mic while AirPods stay in A2DP output (zero switch latency, lossless TTS audio!) when at the desk, reserving HFP only for away-from-desk hands-free mode.</li>
+<li><b><code>varv</code> distiller evaluation threshold:</b> Before turning on automatic <code>job-wait</code> log distillation by default, run the pre-registered <code>eval/token-diet/run-eval.bb</code> harness (~40–60% of one window) to confirm distillation never hides a subtle stack frame that causes an extra Worker round-trip.</li>
+</ol>
+</main></body></html>

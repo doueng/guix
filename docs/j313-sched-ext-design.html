@@ -1,0 +1,864 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Architectural design for a custom Linux sched_ext BPF scheduler tailored to the fanless Apple M1 MacBook Air (J313, 4E+4P, linux-asahi 7.3.7), driven live via BPF maps by segel, root-helper, and obs-sampler.">
+<title>J313 M1 sched_ext BPF Scheduler: Architecture &amp; Cross-Layer Design</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+figure{margin:14px 0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+figcaption{font-size:13px;color:var(--mut);margin-top:8px}
+.legend{font-size:13px;color:var(--mut);margin:0 0 12px}
+.kpi{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0}
+@media(max-width:700px){.kpi{grid-template-columns:repeat(2,1fr)}}
+.kpi .card{margin:0;padding:10px 12px}.kpi b{display:block;font-size:18px;line-height:1.2}.kpi span{font-size:12px;color:var(--mut)}
+</style></head>
+<body><main>
+<h1>J313 M1 <code>sched_ext</code> BPF Scheduler: Architecture &amp; Cross-Layer Design</h1>
+<p class="sub">A purpose-built Linux <code>sched_ext</code> scheduler for this fanless Apple M1 MacBook Air (J313 / t8103, 4E+4P, <code>linux-asahi 7.3.7</code>), driven live by <code>segel</code>, <code>root-helper</code>, and <code>obs-sampler</code>.</p>
+<p class="legend">Provenance tags: <span class="tag measured">M</span> measured directly from this laptop or checked-in files &nbsp; <span class="tag inferred">I</span> inferred from kernel/source mechanics &nbsp; <span class="tag guess">G</span> design estimate awaiting benchmark.</p>
+
+<nav><details open><summary>Contents</summary><ol>
+<li><a href="#summary">Executive summary &amp; live J313 hardware baseline</a></li>
+<li><a href="#why-not-eevdf">Why EEVDF isn't enough under 5 autonomous <code>varv</code> Workers</a></li>
+<li><a href="#topology">J313 4E+4P dispatch queue (DSQ) topology &amp; BPF algorithm</a></li>
+<li><a href="#map-contract">Live cross-layer BPF map contract (<code>segel</code>, <code>root-helper</code>, <code>obs-sampler</code>)</a></li>
+<li><a href="#thermal-fsm">Thermal, battery &amp; PSI regime state machine</a></li>
+<li><a href="#guix-packaging">Kernel config, Guix packaging &amp; Clang-vs-Zig BPF analysis</a></li>
+<li><a href="#safety">Safety, watchdog &amp; auto-ejection guarantees</a></li>
+<li><a href="#benchmarks">Benchmark suite &amp; target metrics</a></li>
+<li><a href="#roadmap">Phased rollout (Stage 0 → Stage 4) &amp; rollback</a></li>
+<li><a href="#open-questions">Open questions &amp; known subtleties</a></li>
+</ol></details></nav>
+
+<h2 id="summary">1. Executive summary &amp; live J313 hardware baseline</h2>
+
+<div class="card good">
+<p><b>Design thesis.</b> This laptop is not a generic 8-core SMP server. It is a single-user, fanless 16 GB Apple M1 MacBook Air running a custom Wayland compositor (<code>segel</code>), a keyboard remapper (<code>roder</code>), a 50 ms-leased speaker DSP stack (<code>beatdropd</code> + <code>beatdropd-pw</code>), push-to-talk Neural Engine dictation (<code>eko</code> + <code>ane-d</code>), and up to five autonomous <code>varv</code> Workers running builds, tests, and browser tasks concurrently. Instead of tuning a general-purpose scheduler from the outside with <code>nice</code> heuristics, we build a small (~400 LOC) J313-specific <code>sched_ext</code> BPF scheduler (<code>j313_sched</code>) whose dispatch policy is fed live by three daemons we already own: <code>segel</code> (focus + vblank deadline), <code>root-helper</code> (privileged daemon classification + <code>heavy</code> cgroup IDs), and <code>obs-sampler</code> (AC/battery + Heatpipe Power + chassis temperature + PSI).</p>
+<p><b>Key measured surprise <span class="tag measured">M</span>:</b> the booted kernel (<code>7.3.7-asahi</code>) <em>already</em> has <code>CONFIG_SCHED_CLASS_EXT=y</code>, <code>CONFIG_EXT_GROUP_SCHED=y</code>, <code>CONFIG_DEBUG_INFO_BTF=y</code> (<code>/sys/kernel/btf/vmlinux</code> = 4.31 MB), <code>CONFIG_BPF_JIT_ALWAYS_ON=y</code>, <code>CONFIG_PSI=y</code>, <code>CONFIG_UCLAMP_TASK_GROUP=y</code>, and <code>dwarves/parallel</code> enabled. Zero kernel scheduling features are missing. Only two plumbing gaps exist in Guix: <code>/sys/fs/bpf</code> is not mounted as <code>bpffs</code> in <code>asahi.scm</code>, and <code>linux-asahi</code> does not yet export <code>vmlinux.h</code> into its <code>module-builder</code> output for hermetic BPF CO-RE builds.</p>
+</div>
+
+<div class="kpi">
+<div class="card"><b>4E + 4P</b><span>CPUs 0–3 cap 493 · CPUs 4–7 cap 1024 <span class="tag measured">M</span></span></div>
+<div class="card"><b>7.3.7-asahi</b><span><code>sched_ext</code> built-in, state: <code>disabled</code> <span class="tag measured">M</span></span></div>
+<div class="card"><b>4.31 MB</b><span><code>/sys/kernel/btf/vmlinux</code> live <span class="tag measured">M</span></span></div>
+<div class="card"><b>0 fans</b><span>Passive heatspreader; <code>Heatpipe Power</code> proxy <span class="tag measured">M</span></span></div>
+</div>
+
+<p>Before designing queues or thresholds, every assumption about the silicon and booted kernel was verified directly from sysfs, <code>/proc/config.gz</code>, and checked-in source files:</p>
+
+<div class="table"><table>
+<tr><th>Property</th><th>Measured value on this J313</th><th>Source / implication for <code>j313_sched</code></th></tr>
+<tr><td>CPU topology &amp; capacities <span class="tag measured">M</span></td><td><code>cpu0–3</code>: Icestorm E-cores, <code>cpu_capacity=493</code>, shared L2 <code>0-3</code>, 5 OPPs (600–2064 MHz).<br><code>cpu4–7</code>: Firestorm P-cores, <code>cpu_capacity=1024</code>, shared L2 <code>4-7</code>, 12 OPPs (600–2988 MHz).</td><td><code>/sys/devices/system/cpu/cpu*/{cpu_capacity,topology/cluster_cpus_list,cache/index2/shared_cpu_list}</code> and <code>~/projects/virke/src/perf.zig:3-9</code>. Two clean cache/power domains; cross-cluster migration invalidates L2.</td></tr>
+<tr><td>Frequency &amp; idle governors <span class="tag measured">M</span></td><td><code>schedutil</code> on <code>policy0</code> and <code>policy4</code>; <code>sched_energy_aware=1</code>; <code>apple_idle</code> with <code>menu</code> &amp; <code>teo</code> (WFI ~1 µs, CPU PD break-even ~10 ms).</td><td><code>kernel.config:77-87</code>, <code>docs/kernel-tuning.html</code>. Keeping background load off P-cores lets Firestorm cores stay in CPU PD for &gt;10 ms instead of paying power-gating churn.</td></tr>
+<tr><td>Kernel scheduler &amp; BPF readiness <span class="tag measured">M</span></td><td><code>CONFIG_SCHED_CLASS_EXT=y</code>, <code>CONFIG_EXT_GROUP_SCHED=y</code>, <code>CONFIG_PREEMPT_DYNAMIC=y</code> (<code>PREEMPT=y</code>), <code>CONFIG_HZ_1000=y</code>, <code>CONFIG_ARM64_16K_PAGES=y</code>, <code>CONFIG_BPF_SYSCALL=y</code>, <code>CONFIG_BPF_JIT_ALWAYS_ON=y</code>, <code>CONFIG_DEBUG_INFO_BTF=y</code>.</td><td><code>modules/engstrand/asahi/kernel.config:29-70,562-564</code> &amp; live <code>/proc/config.gz</code>. Note: 16 KiB page size means <code>BPF_F_MMAPABLE</code> maps align to 16 KiB pages.</td></tr>
+<tr><td>Missing system plumbing <span class="tag measured">M</span></td><td><code>/sys/fs/bpf</code> is an empty unmounted directory (<code>dr-xr-xr-x</code>); <code>kernel.unprivileged_bpf_disabled=2</code>; <code>CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x0</code>; <code>/sys/fs/cgroup/cgroup.subtree_control</code> enables only <code>memory</code> (not <code>cpu</code>).</td><td><code>mount</code>, <code>/proc/sys/kernel/unprivileged_bpf_disabled</code>, <code>kernel.config:566</code>, <code>root-helper/src/main.zig:436-451</code>. Requires <code>bpffs</code> mount in <code>asahi.scm</code> and careful map DAC permissions.</td></tr>
+<tr><td>Thermal &amp; power sensors <span class="tag measured">M</span></td><td><code>/sys/class/thermal/thermal_zone0</code> is <em>only</em> <code>macsmc-battery</code> (35.5 °C). <code>macsmc_hwmon</code> (<code>hwmon2</code>) exposes <code>Total System Power</code>, <code>AC Input Power</code>, <code>Heatpipe Power</code>, and four board temps (NAND, Battery Hotspot, Charge Regulator, WiFi/BT). <b>No SoC die thermistor is exposed to Linux.</b></td><td>Live <code>/sys/class/hwmon/hwmon2/*</code> and <code>obs-sampler/src/main.zig:205-242</code>. Apple's die thermal throttle runs privately inside the PMP coprocessor (<code>CONFIG_APPLE_PMP=m</code>). <b>Design consequence:</b> use <code>Heatpipe Power</code> EWMA + board <code>temp_max</code> + PSI, not a nonexistent die temp file.</td></tr>
+<tr><td>Privilege &amp; RT layout <span class="tag measured">M</span></td><td><code>beatdropd</code> runs <code>SCHED_FIFO 70</code> + <code>mlockall</code> + <code>CAP_SYS_RAWIO</code>; <code>beatdropd-pw</code>, <code>segel</code>, <code>eko</code>, <code>ane-d</code> run as user <code>engstrand</code>; <code>roder</code> runs as root; <code>root-helper</code> drops all caps except 6 (no <code>CAP_BPF</code>).</td><td><code>asahi/beatdrop.scm:171-202</code>, <code>features/input.scm:18-33</code>, <code>root-helper/src/main.zig:1034-1060</code>. <code>SCHED_FIFO</code> stays above <code>sched_ext</code>; <code>beatdropd-pw</code> &amp; <code>segel</code> are what need <code>sched_ext</code> protection.</td></tr>
+</table></div>
+
+<h2 id="why-not-eevdf">2. Why EEVDF isn't enough under 5 autonomous <code>varv</code> Workers</h2>
+
+<p>Linux 7.3's default scheduler (EEVDF with Energy-Aware Scheduling) is an excellent general-purpose fair scheduler, and on a single-workload desktop it performs well. Its failure modes on this J313 laptop are structural: they come from information the kernel does not have, and from the thermal physics of a fanless chassis.</p>
+
+<div class="split">
+<div class="card bad">
+<h3>What EEVDF cannot see <span class="tag inferred">I</span></h3>
+<ul>
+<li><b>No Wayland focus or vblank awareness.</b> When <code>segel</code> runs <code>onOutputFrame</code> (<code>segel/src/hal/compositor.zig:2262</code>) on a 16.67 ms (60 Hz) or 8.33 ms (120 Hz external DP) cadence, EEVDF treats <code>segel</code>, the focused Ghostty/Tern window, an unfocused Chrome tab running JS timers, and five <code>varv</code> Worker tool subprocesses as peers in <code>SCHED_OTHER</code>. Even with EEVDF's virtual deadline (lag) boost for short sleepers, a compositor frame that spins 3–5 ms submitting Asahi GPU work can be preempted or queued behind runnable build threads.</li>
+<li><b>Audio feeder starvation beneath <code>SCHED_FIFO</code>.</b> <code>beatdropd</code> itself runs at <code>SCHED_FIFO 70</code> (<code>beatdrop.scm:200</code>) to keep the kernel <code>speaker_safety</code> 50 ms lease alive, so EEVDF cannot starve <code>beatdropd</code> directly. However, <code>beatdropd-pw</code> (the PipeWire sink feeding <code>/run/beatdropd/audio.sock</code>) and <code>roder</code> (grabbing the internal keyboard and writing <code>uinput</code>) run in normal scheduling unless promoted. Under a 20-thread compilation storm, wakeup latency spikes on <code>beatdropd-pw</code> cause audible PipeWire XRUNs even while the hardware speaker lease stays green.</li>
+<li><b><code>heavy</code> cgroup isolates RAM, not silicon.</b> <code>root-helper</code> places heavy jobs into <code>/sys/fs/cgroup/heavy/job-&lt;pid&gt;</code> with <code>memory.max</code> and <code>memory.oom.group=1</code> (<code>root-helper/src/main.zig:436-476</code>), which stops OOM storms from killing <code>varv</code> or <code>segel</code>. It does <em>not</em> restrict CPU placement or P-core turbo consumption.</li>
+</ul>
+</div>
+
+<div class="card warn">
+<h3>Why fanless M1 thermal physics punishes fairness <span class="tag inferred">I</span></h3>
+<ul>
+<li><b>EAS migrates batch work onto Firestorm P-cores.</b> Because E-core capacity is <code>493</code> (48% of a P-core's <code>1024</code> <span class="tag measured">M</span>), any single-threaded compiler, Rust/Zig build step, PBT soak, or local Guix fallback derivation quickly drives PELT utilization past EAS's ~80% fit threshold (<code>util &gt; 394</code>). EAS dutifully promotes it to CPUs 4–7 and <code>schedutil</code> ramps <code>policy4</code> to 2.988 GHz.</li>
+<li><b>Shared thermal cliff.</b> On the fanless J313, four Firestorm cores at 2.99 GHz draw ~12–15 W into a passive aluminum heatspreader <span class="tag guess">G</span>. Within 60–90 seconds, the chassis heat-soaks and Apple's PMP firmware throttles the entire P-cluster down across <em>all</em> tasks — penalizing interactive rendering and <code>eko</code> dictation for minutes after a background Worker finishes.</li>
+<li><b>L2 cache eviction across clusters.</b> CPUs 0–3 and 4–7 have separate L2 caches <span class="tag measured">M</span>. Allowing Workers and unfocused Chrome renderers to time-slice on CPUs 4–7 constantly flushes the Firestorm L2 holding <code>segel</code>'s scene graph and the active editor/terminal working set.</li>
+<li><b>Why static <code>uclamp.max</code> alone is insufficient.</b> Setting <code>cpu.uclamp.max=40</code> on <code>/sys/fs/cgroup/heavy</code> (recommended in <code>docs/kernel-tuning.html</code>) is a low-risk Stage 0 baseline that nudges EAS toward E-cores. But <code>uclamp</code> cannot prevent EEVDF from spilling overflow threads onto P-cores when E-cores are saturated, cannot enforce hard cluster walls under thermal pressure, cannot boost the dynamically focused Wayland PID, and cannot preempt a P-core batch task 4 ms before <code>segel</code>'s vblank.</li>
+</ul>
+</div>
+</div>
+
+<h2 id="topology">3. J313 4E+4P dispatch queue (DSQ) topology &amp; BPF algorithm</h2>
+
+<p>Rather than emulating a general-purpose CFS tree inside BPF, <code>j313_sched</code> exploits the fixed 8-core, 2-cluster topology of the J313 (<code>NR_CPUS=8</code> <span class="tag measured">M</span>). Every runnable task is classified into one of five semantic lanes backed by dedicated custom Dispatch Queues (DSQs). The two CPU clusters consume from those DSQs in strictly asymmetric priority orders.</p>
+
+<figure>
+<svg viewBox="0 0 860 400" role="img" aria-label="J313 4E plus 4P sched_ext DSQ topology showing 5 priority lanes feeding Firestorm P-cores 4-7 and Icestorm E-cores 0-3">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#5d6678"/>
+    </marker>
+    <marker id="arr-p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2f6f8f"/>
+    </marker>
+    <marker id="arr-e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2e7d4f"/>
+    </marker>
+    <marker id="arr-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#8a6a1f"/>
+    </marker>
+  </defs>
+
+  <!-- Above sched_ext band -->
+  <rect x="14" y="10" width="832" height="40" rx="7" fill="#f8e3e0" stroke="#b3382c" stroke-width="1.5"/>
+  <text x="26" y="28" font-size="12.5" font-weight="700" fill="#b3382c">Kernel rt_sched_class (ABOVE sched_ext — untouched, always preempts BPF)</text>
+  <text x="26" y="43" font-size="11.5" fill="#1c2230">beatdropd audio thread (SCHED_FIFO 70, mlockall, 50 ms speaker_safety lease) · kernel IRQ threads</text>
+
+  <!-- Classifier box -->
+  <rect x="14" y="66" width="168" height="316" rx="8" fill="#faf9f5" stroke="#dedad0" stroke-width="1.5"/>
+  <text x="98" y="88" font-size="13" font-weight="700" text-anchor="middle" fill="#1c2230">BPF Classifier</text>
+  <text x="98" y="104" font-size="11" text-anchor="middle" fill="#5d6678">select_cpu / enqueue</text>
+  <rect x="26" y="118" width="144" height="44" rx="5" fill="#e6f0f5" stroke="#2f6f8f"/>
+  <text x="98" y="136" font-size="11.5" font-weight="600" text-anchor="middle" fill="#1c2230">1. class_map[tgid]</text>
+  <text x="98" y="152" font-size="10.5" text-anchor="middle" fill="#5d6678">roder, beatdropd-pw, eko</text>
+  <rect x="26" y="172" width="144" height="44" rx="5" fill="#f0e9f6" stroke="#7a4fa0"/>
+  <text x="98" y="190" font-size="11.5" font-weight="600" text-anchor="middle" fill="#1c2230">2. focus_map (mmap)</text>
+  <text x="98" y="206" font-size="10.5" text-anchor="middle" fill="#5d6678">segel + focused tgid</text>
+  <rect x="26" y="226" width="144" height="44" rx="5" fill="#f7efdc" stroke="#8a6a1f"/>
+  <text x="98" y="244" font-size="11.5" font-weight="600" text-anchor="middle" fill="#1c2230">3. cgroup_map[cg_id]</text>
+  <text x="98" y="260" font-size="10.5" text-anchor="middle" fill="#5d6678">/heavy/job-* + Workers</text>
+  <rect x="26" y="280" width="144" height="44" rx="5" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="98" y="298" font-size="11.5" font-weight="600" text-anchor="middle" fill="#1c2230">4. policy_map (mmap)</text>
+  <text x="98" y="314" font-size="10.5" text-anchor="middle" fill="#5d6678">regime, slice, P-spill gate</text>
+  <text x="98" y="346" font-size="10.5" text-anchor="middle" fill="#5d6678">Cached in task_storage</text>
+  <text x="98" y="361" font-size="10.5" text-anchor="middle" fill="#5d6678">(refreshed on gen change)</text>
+
+  <!-- 5 DSQ Lanes -->
+  <rect x="218" y="66" width="276" height="54" rx="7" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.6"/>
+  <text x="230" y="85" font-size="12.5" font-weight="700" fill="#2f6f8f">DSQ 1 · RT_INTERACTIVE (FIFO, 2 ms)</text>
+  <text x="230" y="102" font-size="11" fill="#1c2230">roder, beatdropd-pw, pipewire, eko, ane-d</text>
+  <text x="230" y="114" font-size="10" fill="#5d6678">P-core preferred · immediate SCX_KICK_PREEMPT</text>
+
+  <rect x="218" y="130" width="276" height="54" rx="7" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.6"/>
+  <text x="230" y="149" font-size="12.5" font-weight="700" fill="#7a4fa0">DSQ 2 · COMPOSITOR (vtime=vblank−2ms)</text>
+  <text x="230" y="166" font-size="11" fill="#1c2230">segel, varv super serve, varv Router</text>
+  <text x="230" y="178" font-size="10" fill="#5d6678">3 ms slice · kicks P-core if &lt;4 ms to vblank</text>
+
+  <rect x="218" y="194" width="276" height="54" rx="7" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.4"/>
+  <text x="230" y="213" font-size="12.5" font-weight="700" fill="#2f6f8f">DSQ 3 · FOCUSED (vtime, 4 ms)</text>
+  <text x="230" y="230" font-size="11" fill="#1c2230">Focused Wayland app (Ghostty, Tern, active tab)</text>
+  <text x="230" y="242" font-size="10" fill="#5d6678">P-core lane · keeps Firestorm L2 warm</text>
+
+  <rect x="218" y="258" width="276" height="54" rx="7" fill="#faf9f5" stroke="#5d6678" stroke-width="1.4"/>
+  <text x="230" y="277" font-size="12.5" font-weight="700" fill="#1c2230">DSQ 4 · NORMAL (vtime, 4 ms)</text>
+  <text x="230" y="294" font-size="11" fill="#1c2230">Shells, sshd, tailscaled, unfocused UI helpers</text>
+  <text x="230" y="306" font-size="10" fill="#5d6678">P-cores in COOL_AC · E-cores first in WARM/BAT</text>
+
+  <rect x="218" y="322" width="276" height="60" rx="7" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.6"/>
+  <text x="230" y="341" font-size="12.5" font-weight="700" fill="#8a6a1f">DSQ 5 · BATCH_BG (vtime, 6→2 ms)</text>
+  <text x="230" y="358" font-size="11" fill="#1c2230">5× varv Workers, /heavy/job-*, guix builds, bg Chrome</text>
+  <text x="230" y="372" font-size="10" fill="#8a6a1f">Strictly E-cores 0–3 in BAT/WARM/HOT · 250 ms starve guard</text>
+
+  <!-- Classifier to DSQs arrows -->
+  <path d="M182 140 L216 93 M182 194 L216 157 M182 215 L216 221 M182 252 L216 285 M182 298 L216 352" stroke="#5d6678" stroke-width="1.3" fill="none" marker-end="url(#arr)"/>
+
+  <!-- Firestorm P-cluster -->
+  <rect x="548" y="66" width="298" height="150" rx="8" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="2"/>
+  <text x="562" y="88" font-size="13.5" font-weight="700" fill="#2f6f8f">Firestorm P-Cluster (CPUs 4–7)</text>
+  <text x="562" y="105" font-size="11" fill="#5d6678">cap 1024 · shared L2 · 0.60–2.99 GHz (policy4)</text>
+  <g font-size="11.5" font-weight="600" text-anchor="middle">
+    <rect x="562" y="116" width="60" height="28" rx="4" fill="#fff" stroke="#2f6f8f"/><text x="592" y="134" fill="#1c2230">CPU 4</text>
+    <rect x="630" y="116" width="60" height="28" rx="4" fill="#fff" stroke="#2f6f8f"/><text x="660" y="134" fill="#1c2230">CPU 5</text>
+    <rect x="698" y="116" width="60" height="28" rx="4" fill="#fff" stroke="#2f6f8f"/><text x="728" y="134" fill="#1c2230">CPU 6</text>
+    <rect x="766" y="116" width="60" height="28" rx="4" fill="#fff" stroke="#2f6f8f"/><text x="796" y="134" fill="#1c2230">CPU 7</text>
+  </g>
+  <text x="562" y="164" font-size="11.5" font-weight="600" fill="#1c2230">dispatch() drain order:</text>
+  <text x="562" y="180" font-size="11" fill="#1c2230">DSQ 1 → DSQ 2 → DSQ 3 → DSQ 4 (if cool)</text>
+  <text x="562" y="196" font-size="10.5" fill="#8a6a1f">→ DSQ 5 ONLY if regime == COOL_AC &amp; idle</text>
+  <text x="562" y="210" font-size="10.5" fill="#5d6678">Else enter idle → apple_idle CPU PD (&gt;10 ms)</text>
+
+  <!-- Icestorm E-cluster -->
+  <rect x="548" y="232" width="298" height="150" rx="8" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="2"/>
+  <text x="562" y="254" font-size="13.5" font-weight="700" fill="#2e7d4f">Icestorm E-Cluster (CPUs 0–3)</text>
+  <text x="562" y="271" font-size="11" fill="#5d6678">cap 493 · shared L2 · 0.60–2.06 GHz (policy0)</text>
+  <g font-size="11.5" font-weight="600" text-anchor="middle">
+    <rect x="562" y="282" width="60" height="28" rx="4" fill="#fff" stroke="#2e7d4f"/><text x="592" y="300" fill="#1c2230">CPU 0</text>
+    <rect x="630" y="282" width="60" height="28" rx="4" fill="#fff" stroke="#2e7d4f"/><text x="660" y="300" fill="#1c2230">CPU 1</text>
+    <rect x="698" y="282" width="60" height="28" rx="4" fill="#fff" stroke="#2e7d4f"/><text x="728" y="300" fill="#1c2230">CPU 2</text>
+    <rect x="766" y="282" width="60" height="28" rx="4" fill="#fff" stroke="#2e7d4f"/><text x="796" y="300" fill="#1c2230">CPU 3</text>
+  </g>
+  <text x="562" y="330" font-size="11.5" font-weight="600" fill="#1c2230">dispatch() drain order:</text>
+  <text x="562" y="346" font-size="11" fill="#1c2230">DSQ 1 (overflow) → DSQ 4 → DSQ 5</text>
+  <text x="562" y="362" font-size="10.5" fill="#2e7d4f">Absorbs 100% of Worker/build heat in BAT/WARM/HOT</text>
+  <text x="562" y="376" font-size="10.5" fill="#5d6678">No P-core wakeup → P-cluster stays cold</text>
+
+  <!-- DSQ to Cluster arrows -->
+  <path d="M494 93 L546 115" stroke="#2f6f8f" stroke-width="1.8" fill="none" marker-end="url(#arr-p)"/>
+  <path d="M494 157 L546 140" stroke="#2f6f8f" stroke-width="1.8" fill="none" marker-end="url(#arr-p)"/>
+  <path d="M494 221 L546 165" stroke="#2f6f8f" stroke-width="1.8" fill="none" marker-end="url(#arr-p)"/>
+  <path d="M494 285 L546 188" stroke="#5d6678" stroke-width="1.3" stroke-dasharray="4 3" fill="none" marker-end="url(#arr)"/>
+  <path d="M494 285 L546 310" stroke="#2e7d4f" stroke-width="1.6" fill="none" marker-end="url(#arr-e)"/>
+  <path d="M494 352 L546 340" stroke="#2e7d4f" stroke-width="2" fill="none" marker-end="url(#arr-e)"/>
+  <!-- Conditional spill arrow -->
+  <path d="M494 338 C520 300 520 220 546 202" stroke="#8a6a1f" stroke-width="1.4" stroke-dasharray="5 3" fill="none" marker-end="url(#arr-w)"/>
+  <text x="520" y="254" font-size="9.5" font-weight="700" text-anchor="middle" fill="#8a6a1f" transform="rotate(-70 520 254)">COOL_AC only</text>
+</svg>
+<figcaption>Figure 1: J313 4E+4P DSQ hierarchy. <code>beatdropd</code>'s <code>SCHED_FIFO 70</code> audio loop remains in Linux's RT class above <code>sched_ext</code>. Inside <code>sched_ext</code>, Firestorm P-cores prioritize interactive/frame lanes and go idle rather than pulling <code>BATCH_BG</code> outside <code>COOL_AC</code>.</figcaption>
+</figure>
+
+<h3>Key scheduling mechanics</h3>
+<ul>
+<li><b>Fast-path direct dispatch on idle cores.</b> In <code>j313_select_cpu()</code>, we never fight the kernel's built-in idle tracking (<code>SCX_OPS_KEEP_BUILTIN_IDLE</code>). For Class 0–2 tasks, we first probe <code>scx_bpf_pick_idle_cpu(p_mask, 0)</code> across CPUs 4–7; if a P-core is idle, we insert directly into <code>SCX_DSQ_LOCAL</code> with <code>scx_bpf_dsq_insert()</code>, skipping the global DSQ lock entirely. For Class 4 (<code>BATCH_BG</code>) tasks outside <code>COOL_AC</code>, we probe <em>only</em> <code>e_mask</code> (CPUs 0–3) and never wake a sleeping P-core.</li>
+<li><b>Vblank deadline pacing for <code>segel</code>.</b> When <code>segel</code> wakes on DRM page-flip or damage, <code>focus_map</code> carries <code>next_vblank_ns</code>. Its vtime is set to <code>next_vblank_ns - 2_000_000</code> (2 ms lead time). If <code>next_vblank_ns - now &lt; 4_000_000</code> and no P-core is idle, <code>enqueue()</code> finds any P-core running Class ≥ 3 and fires <code>scx_bpf_kick_cpu(cpu, SCX_KICK_PREEMPT)</code>.</li>
+<li><b>Bounded vtime + anti-starvation floor.</b> Each vtime DSQ maintains a monotonic <code>vtime_now</code>. Sleeping tasks receive at most one slice of lag credit (<code>vtime_now - slice</code>) on wakeup so bursts do not monopolize a cluster. Any <code>BATCH_BG</code> task waiting &gt;250 ms without running gets promoted for one 2 ms slice, guaranteeing forward progress and keeping well clear of the 5 s <code>sched_ext</code> watchdog.</li>
+<li><b>Linux 7.3 kfunc API.</b> Note that Linux 6.13+ renamed <code>scx_bpf_dispatch*</code> / <code>scx_bpf_consume</code> to <code>scx_bpf_dsq_insert*</code> and <code>scx_bpf_dsq_move_to_local</code> <span class="tag measured">M</span>. All BPF code below targets the 7.3.7 kfunc ABI directly.</li>
+</ul>
+
+<h3>Core BPF scheduler skeleton (<code>j313_sched.bpf.c</code>)</h3>
+<pre><code>#include "vmlinux.h"
+#include &lt;bpf/bpf_helpers.h&gt;
+#include &lt;bpf/bpf_tracing.h&gt;
+
+/* Fixed J313 silicon topology (measured: cpu_capacity 493 on 0-3, 1024 on 4-7) */
+#define J313_E_MASK  0x0FULL  /* CPUs 0..3: Icestorm  */
+#define J313_P_MASK  0xF0ULL  /* CPUs 4..7: Firestorm */
+
+enum j313_dsq {
+    DSQ_RT_INTERACTIVE = 1,
+    DSQ_COMPOSITOR     = 2,
+    DSQ_FOCUSED        = 3,
+    DSQ_NORMAL         = 4,
+    DSQ_BATCH_BG       = 5,
+};
+
+enum j313_class {
+    CLS_RT_INTERACTIVE = 0,
+    CLS_COMPOSITOR     = 1,
+    CLS_FOCUSED        = 2,
+    CLS_NORMAL         = 3,
+    CLS_BATCH_BG       = 4,
+};
+
+enum j313_regime {
+    REGIME_COOL_AC    = 0,  /* AC, heatpipe &lt; 6 W, temp &lt; 52 C, PSI low   */
+    REGIME_COOL_BAT   = 1,  /* Battery, cool: no P-core spill for batch   */
+    REGIME_WARM       = 2,  /* Heatpipe &gt;= 6 W or temp &gt;= 52 C: E-only bg */
+    REGIME_HOT_STRESS = 3,  /* Heatpipe &gt;= 9 W, temp &gt;= 58 C, or PSI high */
+};
+
+/* Pinned /sys/fs/bpf/j313_sched/focus_map (ARRAY, 1 elem, BPF_F_MMAPABLE) */
+struct j313_focus {
+    __u32 seq;              /* even = stable, odd = writer in progress     */
+    __u32 compositor_tgid;  /* segel PID                                   */
+    __u32 focused_tgid;     /* focused Wayland client PID (0 = none)       */
+    __u32 focused_aux_tgid; /* optional helper (e.g. focused browser GPU)  */
+    __u64 frame_start_ns;   /* CLOCK_MONOTONIC at onOutputFrame entry      */
+    __u64 next_vblank_ns;   /* expected next vblank deadline               */
+    __u32 refresh_mhz;      /* 60000 or 120000                             */
+    __u32 flags;            /* bit 0: animating (glide/spring/snap active) */
+};
+
+/* Pinned /sys/fs/bpf/j313_sched/policy_map (ARRAY, 1 elem, BPF_F_MMAPABLE) */
+struct j313_policy {
+    __u32 seq;
+    __u32 regime;           /* enum j313_regime                            */
+    __u32 batch_slice_us;   /* 6000 cool, 4000 warm, 2000 hot/stress       */
+    __u32 allow_p_spill;    /* 1 only in REGIME_COOL_AC                    */
+    __u32 p_cap_hint;       /* 0..1024 scx_bpf_cpuperf_set() hint (Stage4) */
+    __u32 flags;            /* bit 0: psi_mem_high, bit 1: on_battery      */
+    __u64 updated_ns;       /* CLOCK_MONOTONIC; &gt;15 s stale =&gt; safe default*/
+};
+
+struct j313_task_ctx {
+    __u64 enqueued_ns;      /* for 250 ms anti-starvation floor            */
+    __u32 cls;
+    __u32 last_cpu;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, __u32);
+    __type(value, struct j313_focus);
+} focus_map SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, __u32);
+    __type(value, struct j313_policy);
+} policy_map SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1024);
+    __type(key, __u32);   /* tgid */
+    __type(value, __u32); /* enum j313_class */
+} class_map SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 256);
+    __type(key, __u64);   /* cgroup v2 inode id (kernfs_node-&gt;id) */
+    __type(value, __u32); /* enum j313_class (CLS_BATCH_BG for /heavy/job-*) */
+} cgroup_map SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __type(key, int);
+    __type(value, struct j313_task_ctx);
+} task_ctx_map SEC(".maps");
+
+static __always_inline bool is_p_core(s32 cpu) { return cpu &gt;= 4 &amp;&amp; cpu &lt; 8; }
+
+static __always_inline __u32 classify_task(struct task_struct *p,
+                                           const struct j313_focus *f,
+                                           __u64 now)
+{
+    __u32 tgid = p-&gt;tgid;
+    __u32 *explicit_cls = bpf_map_lookup_elem(&amp;class_map, &amp;tgid);
+    if (explicit_cls)
+        return *explicit_cls;
+
+    /* Focus/compositor boost only while segel heartbeat is fresh (&lt;500 ms) */
+    if (f &amp;&amp; f-&gt;compositor_tgid &amp;&amp; (now - f-&gt;frame_start_ns) &lt; 500000000ULL) {
+        if (tgid == f-&gt;compositor_tgid)
+            return CLS_COMPOSITOR;
+        if (f-&gt;focused_tgid &amp;&amp; (tgid == f-&gt;focused_tgid || tgid == f-&gt;focused_aux_tgid))
+            return CLS_FOCUSED;
+    }
+
+    /* Check cgroup v2 id (catches every descendant of /sys/fs/cgroup/heavy/job-*) */
+    struct cgroup *cgrp = p-&gt;cgroups-&gt;dfl_cgrp;
+    if (cgrp &amp;&amp; cgrp-&gt;kn) {
+        __u64 cg_id = cgrp-&gt;kn-&gt;id;
+        __u32 *cg_cls = bpf_map_lookup_elem(&amp;cgroup_map, &amp;cg_id);
+        if (cg_cls)
+            return *cg_cls;
+    }
+    return CLS_NORMAL;
+}
+
+s32 BPF_STRUCT_OPS(j313_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wake_flags)
+{
+    __u32 zero = 0;
+    __u64 now = bpf_ktime_get_ns();
+    struct j313_focus *f = bpf_map_lookup_elem(&amp;focus_map, &amp;zero);
+    struct j313_policy *pol = bpf_map_lookup_elem(&amp;policy_map, &amp;zero);
+    __u32 cls = classify_task(p, f, now);
+
+    bool e_only = (cls == CLS_BATCH_BG) &amp;&amp; (!pol || !pol-&gt;allow_p_spill);
+    bool prefer_p = (cls &lt;= CLS_FOCUSED) || (cls == CLS_NORMAL &amp;&amp; pol &amp;&amp; pol-&gt;regime == REGIME_COOL_AC);
+
+    /* Fast path: reuse prev_cpu if it matches cluster policy and is idle */
+    if (prev_cpu &gt;= 0 &amp;&amp; prev_cpu &lt; 8) {
+        bool prev_ok = e_only ? !is_p_core(prev_cpu) : (prefer_p ? is_p_core(prev_cpu) : true);
+        if (prev_ok &amp;&amp; bpf_cpumask_test_cpu(prev_cpu, p-&gt;cpus_ptr) &amp;&amp;
+            scx_bpf_test_and_clear_cpu_idle(prev_cpu)) {
+            scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, 3000000ULL, 0);
+            return prev_cpu;
+        }
+    }
+
+    /* Cluster-scoped idle scan (4-bit unrolled loop; NR_CPUS is fixed at 8) */
+    s32 start = e_only ? 0 : (prefer_p ? 4 : 0);
+    s32 end   = e_only ? 4 : (prefer_p ? 8 : 4);
+    for (s32 cpu = start; cpu &lt; end; cpu++) {
+        if (bpf_cpumask_test_cpu(cpu, p-&gt;cpus_ptr) &amp;&amp;
+            scx_bpf_test_and_clear_cpu_idle(cpu)) {
+            scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, 3000000ULL, 0);
+            return cpu;
+        }
+    }
+    return prev_cpu;
+}
+
+void BPF_STRUCT_OPS(j313_enqueue, struct task_struct *p, u64 enq_flags)
+{
+    __u32 zero = 0;
+    __u64 now = bpf_ktime_get_ns();
+    struct j313_focus *f = bpf_map_lookup_elem(&amp;focus_map, &amp;zero);
+    struct j313_policy *pol = bpf_map_lookup_elem(&amp;policy_map, &amp;zero);
+    __u32 cls = classify_task(p, f, now);
+
+    struct j313_task_ctx *tctx = bpf_task_storage_get(&amp;task_ctx_map, p, 0,
+                                                      BPF_LOCAL_STORAGE_GET_F_CREATE);
+    if (tctx) {
+        tctx-&gt;cls = cls;
+        if (!tctx-&gt;enqueued_ns)
+            tctx-&gt;enqueued_ns = now;
+    }
+
+    /* Affinity safety: if task is pinned exclusively to one cluster (e.g. virke pinFast),
+     * avoid stranding it in a DSQ that its allowed CPUs will not drain. */
+    bool can_e = (p-&gt;cpus_ptr-&gt;bits[0] &amp; J313_E_MASK) != 0;
+    bool can_p = (p-&gt;cpus_ptr-&gt;bits[0] &amp; J313_P_MASK) != 0;
+    if (cls == CLS_BATCH_BG &amp;&amp; !can_e &amp;&amp; can_p) {
+        scx_bpf_dsq_insert(p, SCX_DSQ_GLOBAL, 4000000ULL, enq_flags);
+        return;
+    }
+
+    __u64 slice = 4000000ULL;
+    if (cls == CLS_RT_INTERACTIVE) {
+        scx_bpf_dsq_insert(p, DSQ_RT_INTERACTIVE, 2000000ULL, enq_flags);
+        s32 cpu = scx_bpf_pick_idle_cpu(p-&gt;cpus_ptr, 0);
+        if (cpu &gt;= 0)
+            scx_bpf_kick_cpu(cpu, SCX_KICK_IDLE);
+        else
+            scx_bpf_kick_cpu(4, SCX_KICK_PREEMPT); /* wake P-core 4 for RT audio/input */
+        return;
+    }
+
+    if (cls == CLS_COMPOSITOR) {
+        __u64 vtime = now;
+        if (f &amp;&amp; f-&gt;next_vblank_ns &gt; now) {
+            __u64 lead = f-&gt;next_vblank_ns - now;
+            vtime = (lead &gt; 2000000ULL) ? (f-&gt;next_vblank_ns - 2000000ULL) : now;
+            if (lead &lt; 4000000ULL)
+                scx_bpf_kick_cpu(4, SCX_KICK_PREEMPT); /* &lt;4 ms to vblank: preempt batch/normal */
+        }
+        scx_bpf_dsq_insert_vtime(p, DSQ_COMPOSITOR, 3000000ULL, vtime, enq_flags);
+        return;
+    }
+
+    if (cls == CLS_BATCH_BG) {
+        slice = (pol &amp;&amp; pol-&gt;batch_slice_us &gt;= 1000 &amp;&amp; pol-&gt;batch_slice_us &lt;= 10000)
+                ? (__u64)pol-&gt;batch_slice_us * 1000ULL : 4000000ULL;
+        /* Anti-starvation floor: boost tasks waiting &gt;250 ms so 5 s watchdog never trips */
+        __u64 vtime = p-&gt;scx.dsq_vtime;
+        if (tctx &amp;&amp; (now - tctx-&gt;enqueued_ns) &gt; 250000000ULL)
+            vtime = now - 5000000ULL;
+        scx_bpf_dsq_insert_vtime(p, DSQ_BATCH_BG, slice, vtime, enq_flags);
+        return;
+    }
+
+    __u64 dsq = (cls == CLS_FOCUSED) ? DSQ_FOCUSED : DSQ_NORMAL;
+    scx_bpf_dsq_insert_vtime(p, dsq, slice, p-&gt;scx.dsq_vtime, enq_flags);
+}
+
+void BPF_STRUCT_OPS(j313_dispatch, s32 cpu, struct task_struct *prev)
+{
+    __u32 zero = 0;
+    struct j313_policy *pol = bpf_map_lookup_elem(&amp;policy_map, &amp;zero);
+    bool cool_ac = pol &amp;&amp; pol-&gt;allow_p_spill &amp;&amp;
+                   (bpf_ktime_get_ns() - pol-&gt;updated_ns &lt; 15000000000ULL);
+
+    if (is_p_core(cpu)) {
+        if (scx_bpf_dsq_move_to_local(DSQ_RT_INTERACTIVE)) return;
+        if (scx_bpf_dsq_move_to_local(DSQ_COMPOSITOR))     return;
+        if (scx_bpf_dsq_move_to_local(DSQ_FOCUSED))        return;
+        if (!pol || pol-&gt;regime &lt; REGIME_WARM) {
+            if (scx_bpf_dsq_move_to_local(DSQ_NORMAL))     return;
+        }
+        /* Opportunistic P-core spill ONLY when plugged in &amp; thermally cool */
+        if (cool_ac)
+            scx_bpf_dsq_move_to_local(DSQ_BATCH_BG);
+        return; /* Otherwise let Firestorm core sleep in CPU PD */
+    }
+
+    /* Icestorm E-cores (0..3): handle overflow RT, general work, and all batch */
+    if (scx_bpf_dsq_move_to_local(DSQ_RT_INTERACTIVE)) return;
+    if (scx_bpf_dsq_move_to_local(DSQ_NORMAL))         return;
+    if (scx_bpf_dsq_move_to_local(DSQ_BATCH_BG))       return;
+    if (scx_bpf_dsq_move_to_local(DSQ_FOCUSED))        return;
+    scx_bpf_dsq_move_to_local(DSQ_COMPOSITOR);
+}
+
+SEC(".struct_ops.link")
+struct sched_ext_ops j313_ops = {
+    .select_cpu  = (void *)j313_select_cpu,
+    .enqueue     = (void *)j313_enqueue,
+    .dispatch    = (void *)j313_dispatch,
+    .running     = (void *)j313_running,
+    .stopping    = (void *)j313_stopping,
+    .init        = (void *)j313_init,
+    .exit        = (void *)j313_exit,
+    .flags       = SCX_OPS_KEEP_BUILTIN_IDLE,
+    .timeout_ms  = 5000, /* 5 s watchdog (strict vs 30 s default) */
+    .name        = "j313_sched",
+};</code></pre>
+
+<p class="cite">Note on <code>cpus_ptr</code> pinning: <code>j313_select_cpu</code> always respects <code>bpf_cpumask_test_cpu(cpu, p-&gt;cpus_ptr)</code>, so explicit user pinning (such as <code>virke</code>'s <code>pinFast()</code> pinning benchmark threads to CPU 7 in <code>~/projects/virke/src/perf.zig:235-257</code> <span class="tag measured">M</span>) still lands on its requested core. Inside <code>enqueue()</code>, any task whose <code>cpus_ptr</code> is disjoint from its preferred cluster falls back to <code>SCX_DSQ_GLOBAL</code> or a matching core so it can never strand in a DSQ that no allowed CPU drains.</p>
+
+<h2 id="map-contract">4. Live cross-layer BPF map contract</h2>
+
+<p>The entire userspace-to-kernel boundary is five pinned BPF maps under <code>/sys/fs/bpf/j313_sched/</code>. No daemon calls into another daemon over IPC to schedule tasks; each producer updates only the map it owns, at its natural event cadence, and degrades gracefully if <code>j313-schedd</code> is stopped.</p>
+
+<figure>
+<svg viewBox="0 0 860 330" role="img" aria-label="Control loop from segel, root-helper, and obs-sampler into pinned BPF maps under /sys/fs/bpf/j313_sched and j313_sched BPF scheduler">
+  <defs>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2f6f8f"/>
+    </marker>
+    <marker id="a2g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2e7d4f"/>
+    </marker>
+    <marker id="a2o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#8a6a1f"/>
+    </marker>
+  </defs>
+
+  <!-- Userspace Producers (Left) -->
+  <rect x="14" y="14" width="236" height="86" rx="8" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.6"/>
+  <text x="26" y="34" font-size="13" font-weight="700" fill="#7a4fa0">segel (uid 1000 · Zig)</text>
+  <text x="26" y="51" font-size="11" fill="#1c2230">• focusWindow() → wl_client PID</text>
+  <text x="26" y="66" font-size="11" fill="#1c2230">• onOutputFrame() → next_vblank_ns</text>
+  <text x="26" y="82" font-size="10.5" fill="#5d6678">Cadence: 60/120 Hz · zero-syscall mmap</text>
+
+  <rect x="14" y="114" width="236" height="96" rx="8" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.6"/>
+  <text x="26" y="134" font-size="13" font-weight="700" fill="#2f6f8f">root-helper (uid 0 · 6 caps · Zig)</text>
+  <text x="26" y="151" font-size="11" fill="#1c2230">• PROC_EVENT_EXEC → tag RT/Router/Worker</text>
+  <text x="26" y="166" font-size="11" fill="#1c2230">• heavy(pid) → statx ino → cgroup_map</text>
+  <text x="26" y="181" font-size="11" fill="#1c2230">• inotify sweep → delete empty job cgroup</text>
+  <text x="26" y="197" font-size="10.5" fill="#5d6678">Cadence: event-driven epoll · 0 new caps</text>
+
+  <rect x="14" y="224" width="236" height="90" rx="8" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.6"/>
+  <text x="26" y="244" font-size="13" font-weight="700" fill="#2e7d4f">obs-sampler (uid 1000 · Zig)</text>
+  <text x="26" y="261" font-size="11" fill="#1c2230">• macsmc-ac/online + Heatpipe Power</text>
+  <text x="26" y="276" font-size="11" fill="#1c2230">• hwmon2 temp_max + /proc/pressure/*</text>
+  <text x="26" y="291" font-size="11" fill="#1c2230">• 4-state hysteresis FSM → policy_map</text>
+  <text x="26" y="306" font-size="10.5" fill="#5d6678">Cadence: 2 s active / 10 s idle · mmap</text>
+
+  <!-- Pinned BPF Maps (Center) -->
+  <rect x="304" y="14" width="250" height="300" rx="8" fill="#fff" stroke="#1c2230" stroke-width="1.6"/>
+  <text x="429" y="34" font-size="12.5" font-weight="700" text-anchor="middle" fill="#1c2230">/sys/fs/bpf/j313_sched/</text>
+  <text x="429" y="49" font-size="10.5" text-anchor="middle" fill="#5d6678">Pinned by j313-schedd (Shepherd)</text>
+
+  <rect x="318" y="60" width="222" height="44" rx="5" fill="#f0e9f6" stroke="#7a4fa0"/>
+  <text x="328" y="77" font-size="11.5" font-weight="700" fill="#1c2230">focus_map <tspan font-weight="400" fill="#5d6678">(0660 engstrand)</tspan></text>
+  <text x="328" y="94" font-size="10.5" fill="#5d6678">ARRAY · BPF_F_MMAPABLE · 16 KiB page</text>
+
+  <rect x="318" y="114" width="222" height="44" rx="5" fill="#e6f0f5" stroke="#2f6f8f"/>
+  <text x="328" y="131" font-size="11.5" font-weight="700" fill="#1c2230">class_map <tspan font-weight="400" fill="#5d6678">(0600 root)</tspan></text>
+  <text x="328" y="148" font-size="10.5" fill="#5d6678">HASH[tgid → class] · 1024 entries</text>
+
+  <rect x="318" y="166" width="222" height="44" rx="5" fill="#e6f0f5" stroke="#2f6f8f"/>
+  <text x="328" y="183" font-size="11.5" font-weight="700" fill="#1c2230">cgroup_map <tspan font-weight="400" fill="#5d6678">(0600 root)</tspan></text>
+  <text x="328" y="200" font-size="10.5" fill="#5d6678">HASH[cg_ino → class] · 256 entries</text>
+
+  <rect x="318" y="218" width="222" height="44" rx="5" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="328" y="235" font-size="11.5" font-weight="700" fill="#1c2230">policy_map <tspan font-weight="400" fill="#5d6678">(0660 engstrand)</tspan></text>
+  <text x="328" y="252" font-size="10.5" fill="#5d6678">ARRAY · BPF_F_MMAPABLE · 16 KiB page</text>
+
+  <rect x="318" y="270" width="222" height="34" rx="5" fill="#f7efdc" stroke="#8a6a1f"/>
+  <text x="328" y="291" font-size="11" font-weight="700" fill="#8a6a1f">stats_map <tspan font-weight="400" fill="#5d6678">(0444 PERCPU_ARRAY)</tspan></text>
+
+  <!-- Kernel side (Right) -->
+  <rect x="606" y="14" width="240" height="196" rx="8" fill="#faf9f5" stroke="#2f6f8f" stroke-width="2"/>
+  <text x="726" y="36" font-size="13.5" font-weight="700" text-anchor="middle" fill="#1c2230">Kernel sched_ext</text>
+  <text x="726" y="53" font-size="11" text-anchor="middle" fill="#5d6678">j313_sched.bpf.o (ARM64 JIT)</text>
+  <text x="620" y="78" font-size="11.5" fill="#1c2230">• Reads focus &amp; policy in ~15 ns</text>
+  <text x="620" y="96" font-size="11.5" fill="#1c2230">• O(1) hash lookup for tgid/cgroup</text>
+  <text x="620" y="114" font-size="11.5" fill="#1c2230">• Updates per-CPU latency buckets</text>
+  <text x="620" y="132" font-size="11.5" fill="#1c2230">• Watchdog: 5 s auto-eject → EEVDF</text>
+  <rect x="620" y="148" width="212" height="48" rx="6" fill="#f8e3e0" stroke="#b3382c"/>
+  <text x="726" y="168" font-size="11.5" font-weight="700" text-anchor="middle" fill="#b3382c">Fallback: stock EEVDF + EAS</text>
+  <text x="726" y="185" font-size="10.5" text-anchor="middle" fill="#1c2230">Instant on link close, error, or SysRq-S</text>
+
+  <rect x="606" y="226" width="240" height="88" rx="8" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.5"/>
+  <text x="726" y="246" font-size="12.5" font-weight="700" text-anchor="middle" fill="#8a6a1f">j313-schedd (Shepherd · root)</text>
+  <text x="620" y="265" font-size="11" fill="#1c2230">• Loads BPF via libbpf 1.8.0</text>
+  <text x="620" y="281" font-size="11" fill="#1c2230">• Holds struct_ops link fd</text>
+  <text x="620" y="297" font-size="11" fill="#1c2230">• Exposes status / stats CLI</text>
+
+  <!-- Arrows -->
+  <path d="M250 58 L316 80" stroke="#7a4fa0" stroke-width="1.7" fill="none" marker-end="url(#a2)"/>
+  <path d="M250 150 L316 136" stroke="#2f6f8f" stroke-width="1.7" fill="none" marker-end="url(#a2)"/>
+  <path d="M250 175 L316 188" stroke="#2f6f8f" stroke-width="1.7" fill="none" marker-end="url(#a2)"/>
+  <path d="M250 268 L316 242" stroke="#2e7d4f" stroke-width="1.7" fill="none" marker-end="url(#a2g)"/>
+  <path d="M554 112 L604 112" stroke="#2f6f8f" stroke-width="2" fill="none" marker-end="url(#a2)"/>
+  <path d="M604 286 L542 286" stroke="#8a6a1f" stroke-width="1.5" stroke-dasharray="4 3" fill="none" marker-end="url(#a2o)"/>
+  <path d="M726 226 L726 212" stroke="#8a6a1f" stroke-width="1.5" fill="none" marker-end="url(#a2o)"/>
+</svg>
+<figcaption>Figure 2: Zero-IPC cross-layer contract. <code>segel</code> and <code>obs-sampler</code> write locklessly into <code>BPF_F_MMAPABLE</code> 16 KiB array pages; <code>root-helper</code> updates hash maps on existing <code>epoll</code> events without adding capabilities.</figcaption>
+</figure>
+
+<h3>4.1 <code>segel</code> → <code>focus_map</code> (zero-syscall <code>mmap</code>)</h3>
+<p>In <code>~/projects/segel/src/hal/compositor.zig</code>, two exact sites already own the focus and frame-timing state <span class="tag measured">M</span>:</p>
+<ul>
+<li><code>Compositor.focusWindow(self, win_id)</code> (<code>compositor.zig:1162-1215</code>): right beside <code>self.roder.pushFocus(win.appIdSlice())</code>, <code>segel</code> obtains the focused client's PID via <code>wl_client_get_credentials(tl.*.base.*.surface.*.resource.*.client, &amp;pid, null, null)</code> and writes <code>focused_tgid</code> into the mapped <code>FocusPage</code>. When <code>win_id == 0</code> or an exclusive layer surface (<code>slurp</code>) holds focus, <code>focused_tgid</code> updates to that layer's PID or <code>0</code>.</li>
+<li><code>Compositor.onOutputFrame(listener, _)</code> (<code>compositor.zig:2262-2296</code>): right after <code>self.scene.perf.recordFrameStart(nowUs())</code>, <code>segel</code> reads <code>CLOCK_MONOTONIC</code>, computes <code>next_vblank_ns = now_ns + (1_000_000_000_000 / @max(out.refresh, 60000))</code>, sets <code>flags = @intFromBool(gliding or springing or snapping)</code>, and performs a release-ordered write.</li>
+</ul>
+<p><b>Why <code>BPF_F_MMAPABLE</code> matters <span class="tag inferred">I</span>:</b> calling <code>bpf(BPF_MAP_UPDATE_ELEM)</code> at 60–120 Hz is cheap (~1 µs), but mapping the 1-entry array map once at startup with <code>mmap(PROT_READ | PROT_WRITE, MAP_SHARED)</code> reduces every frame update to three atomic stores (~15 ns) with zero kernel transitions on the render thread. If <code>/sys/fs/bpf/j313_sched/focus_map</code> is absent (scheduler disabled), <code>segel</code> simply leaves its pointer <code>null</code> and does nothing.</p>
+
+<pre><code>// Shared Zig wire struct (desktop/build/j313-sched/src/abi.zig, imported by segel &amp; obs-sampler)
+pub const FocusMap = extern struct {
+    seq: u32 align(64),
+    compositor_tgid: u32,
+    focused_tgid: u32,
+    focused_aux_tgid: u32,
+    frame_start_ns: u64,
+    next_vblank_ns: u64,
+    refresh_mhz: u32,
+    flags: u32,
+
+    pub fn publish(self: *volatile FocusMap, next: FocusMap) void {
+        const s = @atomicLoad(u32, &amp;self.seq, .monotonic);
+        @atomicStore(u32, &amp;self.seq, s +% 1, .release); // odd: writing
+        self.compositor_tgid = next.compositor_tgid;
+        self.focused_tgid = next.focused_tgid;
+        self.focused_aux_tgid = next.focused_aux_tgid;
+        self.frame_start_ns = next.frame_start_ns;
+        self.next_vblank_ns = next.next_vblank_ns;
+        self.refresh_mhz = next.refresh_mhz;
+        self.flags = next.flags;
+        @atomicStore(u32, &amp;self.seq, s +% 2, .release); // even: stable
+    }
+};</code></pre>
+
+<h3>4.2 <code>root-helper</code> → <code>class_map</code> &amp; <code>cgroup_map</code></h3>
+<p><code>desktop/build/root-helper/src/main.zig</code> already runs an event-driven <code>epoll</code> loop with zero polling <span class="tag measured">M</span>: it binds a <code>NETLINK_CONNECTOR</code> socket with an in-kernel classic BPF filter for <code>PROC_EVENT_EXEC</code> (lines 889–940), scans <code>/proc</code> on startup (<code>protectAll()</code>, line 429), moves heavy jobs into <code>/sys/fs/cgroup/heavy/job-&lt;pid&gt;</code> (<code>heavy()</code>, lines 456–476), and removes emptied cgroups via <code>inotify</code> on <code>cgroup.events</code> (lines 861–869).</p>
+<ul>
+<li><b>Daemon &amp; role classification (<code>class_map</code>):</b> Extend <code>protect(pid)</code> (renamed <code>classifyAndProtect(pid)</code>) to inspect the same <code>cmdline</code> + <code>environ</code> buffers it already reads:
+  <ul>
+  <li><code>CLS_RT_INTERACTIVE</code>: <code>roder</code>, <code>beatdropd</code>, <code>beatdropd-pw</code>, <code>pipewire</code>, <code>wireplumber</code>, <code>eko</code>, <code>ane-d</code>.</li>
+  <li><code>CLS_COMPOSITOR</code>: <code>varv super serve</code> and <code>VARV_ROLE=router</code> (the exact processes <code>protectWanted()</code> already protects with <code>oom_score_adj -500</code> at lines 383–398 <span class="tag measured">M</span>).</li>
+  <li><code>CLS_BATCH_BG</code>: any process with <code>VARV_ROLE=worker</code> in its environment, plus <code>guix-daemon</code> build children and Chrome renderer processes (<code>--type=renderer</code>) unless boosted by <code>focus_map</code>.</li>
+  </ul>
+</li>
+<li><b>Heavy cgroup tagging (<code>cgroup_map</code>):</b> Right after <code>mkdir("/sys/fs/cgroup/heavy/job-&lt;pid&gt;")</code> in <code>heavy()</code>, call <code>statx()</code> on the new directory to obtain its 64-bit cgroup v2 inode ID (<code>st.ino</code>, which matches kernel <code>cgrp-&gt;kn-&gt;id</code> on <code>cgroup2</code> <span class="tag inferred">I</span>) and insert <code>{st.ino → CLS_BATCH_BG}</code> into <code>cgroup_map</code>. When <code>onInotify()</code> sees <code>populated 0</code> and calls <code>rmdir()</code>, delete <code>st.ino</code> from <code>cgroup_map</code>. Every subprocess spawned by a heavy job inherits the cgroup automatically with zero further userspace work.</li>
+<li><b>Stale PID cleanup:</b> On <code>j313-schedd</code>'s 30 s housekeeping sweep (or BPF <code>exit_task</code> tracepoint / <code>sched_ext</code> <code>exit_task</code> callback), dead PIDs are evicted from <code>class_map</code> so PID reuse never misclassifies a future process.</li>
+<li><b>Zero capability expansion <span class="tag inferred">I</span>:</b> <code>root-helper</code> drops all capabilities except <code>CHOWN</code>, <code>DAC_OVERRIDE</code>, <code>DAC_READ_SEARCH</code>, <code>FOWNER</code>, <code>SYS_PTRACE</code>, and <code>SYS_RESOURCE</code> (lines 1034–1060 <span class="tag measured">M</span>). Opening an already-pinned map via <code>bpf(BPF_OBJ_GET)</code> and calling <code>BPF_MAP_UPDATE_ELEM</code>/<code>DELETE_ELEM</code> checks VFS inode permissions, not <code>CAP_BPF</code>. Even under <code>kernel.unprivileged_bpf_disabled=2</code>, uid 0 with <code>DAC_OVERRIDE</code> updates <code>0600 root:root</code> maps cleanly — and if a future kernel tightens <code>BPF_MAP_UPDATE_ELEM</code>, <code>j313-schedd</code> can pass the pre-opened map fds over a Unix socket (<code>SO_PEERCRED</code> uid == 0) via <code>SCM_RIGHTS</code>.</li>
+</ul>
+
+<h3>4.3 <code>obs-sampler</code> → <code>policy_map</code></h3>
+<p><code>desktop/build/obs-sampler/src/main.zig</code> already parses every host signal the scheduler needs <span class="tag measured">M</span>: <code>Total System Power</code> and <code>Heatpipe Power</code> from <code>/sys/class/hwmon/*/power*_input</code> (lines 205–228), max temperature across <code>temp</code>/<code>hotspot</code> labels (lines 221–222), battery capacity/status from <code>/sys/class/power_supply/*</code> (lines 230–242), and memory PSI from <code>/proc/pressure/memory</code> (lines 273–291).</p>
+<ul>
+<li><b>Separating DB cadence from scheduler cadence:</b> <code>obs-sampler</code> currently writes SQLite every 60 s (or 5 s while <code>stressed()</code>, lines 543–565 <span class="tag measured">M</span>). A 60 s loop is too slow to catch a sudden 4-core Firestorm thermal ramp. We add a lightweight <b>2 s fast-policy tick</b> (relaxing to 10 s when <code>cpu_pct &lt; 15%</code> and <code>Heatpipe Power &lt; 2 W</code>) that reads only five pre-discovered file descriptors (<code>macsmc-ac/online</code>, <code>hwmon2/power3_input</code>, <code>hwmon2/temp{1..4}_input</code>, <code>/proc/pressure/memory</code>, and <code>/proc/pressure/cpu</code>) using <code>pread(fd, ..., 0)</code> — taking &lt;150 µs <span class="tag guess">G</span> with zero directory scans and zero SQLite I/O — and writes the updated <code>PolicyMap</code> via <code>mmap</code>.</li>
+</ul>
+
+<h2 id="thermal-fsm">5. Thermal, battery &amp; PSI regime state machine</h2>
+
+<p>Because the J313 exposes board temperatures and <code>Heatpipe Power</code> rather than SoC die temperature <span class="tag measured">M</span>, reacting only to board temperature lags the silicon by 20–40 seconds (the thermal inertia of the chassis). <code>obs-sampler</code> therefore feeds a 10-second exponentially weighted moving average (EWMA) of <code>Heatpipe Power</code> alongside chassis <code>temp_max</code> and PSI stall rates into a 4-state hysteresis FSM.</p>
+
+<figure>
+<svg viewBox="0 0 860 300" role="img" aria-label="Four-state thermal, battery, and PSI hysteresis state machine driving j313_sched policy_map">
+  <defs>
+    <marker id="fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#5d6678"/>
+    </marker>
+    <marker id="far" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#b3382c"/>
+    </marker>
+  </defs>
+
+  <!-- State 0: COOL_AC -->
+  <rect x="18" y="24" width="210" height="106" rx="9" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="2"/>
+  <text x="123" y="46" font-size="13.5" font-weight="700" text-anchor="middle" fill="#2e7d4f">0 · COOL_AC</text>
+  <text x="30" y="65" font-size="11" fill="#1c2230">AC online · HP_ewma &lt; 6 W</text>
+  <text x="30" y="80" font-size="11" fill="#1c2230">temp_max &lt; 52 °C · PSI low</text>
+  <text x="30" y="99" font-size="10.5" font-weight="600" fill="#2e7d4f">• BATCH_BG: E + idle P spill</text>
+  <text x="30" y="114" font-size="10.5" font-weight="600" fill="#2e7d4f">• batch_slice = 6 ms</text>
+
+  <!-- State 1: COOL_BAT -->
+  <rect x="18" y="176" width="210" height="106" rx="9" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="2"/>
+  <text x="123" y="198" font-size="13.5" font-weight="700" text-anchor="middle" fill="#2f6f8f">1 · COOL_BAT</text>
+  <text x="30" y="217" font-size="11" fill="#1c2230">On battery · HP_ewma &lt; 5 W</text>
+  <text x="30" y="232" font-size="11" fill="#1c2230">temp_max &lt; 50 °C · PSI low</text>
+  <text x="30" y="251" font-size="10.5" font-weight="600" fill="#2f6f8f">• BATCH_BG: strictly E-cores</text>
+  <text x="30" y="266" font-size="10.5" font-weight="600" fill="#2f6f8f">• batch_slice = 4 ms · P sleeps</text>
+
+  <!-- State 2: WARM -->
+  <rect x="322" y="96" width="214" height="114" rx="9" fill="#f7efdc" stroke="#8a6a1f" stroke-width="2"/>
+  <text x="429" y="118" font-size="13.5" font-weight="700" text-anchor="middle" fill="#8a6a1f">2 · WARM</text>
+  <text x="334" y="137" font-size="11" fill="#1c2230">HP_ewma ≥ 6 W (5 W bat)</text>
+  <text x="334" y="152" font-size="11" fill="#1c2230">or temp_max ≥ 52 °C</text>
+  <text x="334" y="171" font-size="10.5" font-weight="600" fill="#8a6a1f">• BATCH_BG &amp; NORMAL → E-first</text>
+  <text x="334" y="186" font-size="10.5" font-weight="600" fill="#8a6a1f">• P-cores reserved for Cls 0–2</text>
+  <text x="334" y="201" font-size="10.5" font-weight="600" fill="#8a6a1f">• batch_slice = 3 ms</text>
+
+  <!-- State 3: HOT_STRESS -->
+  <rect x="626" y="96" width="216" height="114" rx="9" fill="#f8e3e0" stroke="#b3382c" stroke-width="2"/>
+  <text x="734" y="118" font-size="13.5" font-weight="700" text-anchor="middle" fill="#b3382c">3 · HOT / PSI_STRESS</text>
+  <text x="638" y="137" font-size="11" fill="#1c2230">HP_ewma ≥ 9 W or temp ≥ 58 °C</text>
+  <text x="638" y="152" font-size="11" fill="#1c2230">or mem PSI some &gt; 10% (avg10)</text>
+  <text x="638" y="171" font-size="10.5" font-weight="600" fill="#b3382c">• Strict E-only + batch_slice 2 ms</text>
+  <text x="638" y="186" font-size="10.5" font-weight="600" fill="#b3382c">• Cooldown duty-cap on BATCH_BG</text>
+  <text x="638" y="201" font-size="10.5" font-weight="600" fill="#b3382c">• Protect segel + earlyoom runway</text>
+
+  <!-- AC <-> BAT vertical arrows -->
+  <path d="M98 130 L98 174" stroke="#5d6678" stroke-width="1.5" fill="none" marker-end="url(#fa)"/>
+  <text x="90" y="156" font-size="10" text-anchor="end" fill="#5d6678">unplug</text>
+  <path d="M148 176 L148 132" stroke="#5d6678" stroke-width="1.5" fill="none" marker-end="url(#fa)"/>
+  <text x="156" y="156" font-size="10" fill="#5d6678">AC online</text>
+
+  <!-- COOL_AC <-> WARM -->
+  <path d="M228 62 C276 62 280 120 320 126" stroke="#8a6a1f" stroke-width="1.6" fill="none" marker-end="url(#fa)"/>
+  <text x="275" y="76" font-size="10" text-anchor="middle" fill="#8a6a1f">HP≥6W / ≥52°C</text>
+  <path d="M322 142 C278 142 274 96 230 96" stroke="#2e7d4f" stroke-width="1.4" stroke-dasharray="4 3" fill="none" marker-end="url(#fa)"/>
+  <text x="275" y="114" font-size="9.5" text-anchor="middle" fill="#2e7d4f">HP&lt;4.5W &amp; &lt;48°C (15s)</text>
+
+  <!-- COOL_BAT <-> WARM -->
+  <path d="M228 214 C276 214 282 178 320 176" stroke="#8a6a1f" stroke-width="1.6" fill="none" marker-end="url(#fa)"/>
+  <text x="275" y="206" font-size="10" text-anchor="middle" fill="#8a6a1f">HP≥5W / ≥50°C</text>
+  <path d="M322 194 C280 202 276 244 230 244" stroke="#2f6f8f" stroke-width="1.4" stroke-dasharray="4 3" fill="none" marker-end="url(#fa)"/>
+  <text x="275" y="254" font-size="9.5" text-anchor="middle" fill="#2f6f8f">HP&lt;3.5W &amp; &lt;46°C (15s)</text>
+
+  <!-- WARM <-> HOT -->
+  <path d="M536 136 L624 136" stroke="#b3382c" stroke-width="1.8" fill="none" marker-end="url(#far)"/>
+  <text x="580" y="128" font-size="10" text-anchor="middle" fill="#b3382c">HP≥9W / ≥58°C / PSI</text>
+  <path d="M626 172 L538 172" stroke="#8a6a1f" stroke-width="1.4" stroke-dasharray="4 3" fill="none" marker-end="url(#fa)"/>
+  <text x="580" y="188" font-size="9.5" text-anchor="middle" fill="#8a6a1f">HP&lt;7W &amp; &lt;54°C &amp; PSI&lt;2%</text>
+
+  <!-- Direct PSI jump -->
+  <path d="M228 40 C420 6 620 20 714 94" stroke="#b3382c" stroke-width="1.3" stroke-dasharray="5 3" fill="none" marker-end="url(#far)"/>
+  <text x="485" y="24" font-size="10" text-anchor="middle" fill="#b3382c">Instant jump on memory PSI some &gt; 10% (earlyoom storm protection)</text>
+</svg>
+<figcaption>Figure 3: Four-state hysteresis FSM evaluated in <code>obs-sampler</code>. Solid arrows escalate immediately; dashed arrows require 15 s below the lower threshold so P-core spill never chatters. Exact Watt/°C thresholds are initial estimates <span class="tag guess">G</span> to be calibrated against <code>obs.db</code> history in Stage 4.</figcaption>
+</figure>
+
+<h3>Interaction with <code>schedutil</code>, <code>apple_idle</code>, and memory PSI</h3>
+<ul>
+<li><b>Cooperating with <code>apple_idle</code> (<code>menu</code>/<code>teo</code>):</b> On the J313, powering down a core into <code>CPU PD</code> only breaks even after 10 ms <span class="tag measured">M</span> (<code>docs/kernel-optimizations-explained.html</code>). When EEVDF leaks a 1 ms Worker slice onto a P-core every 5 ms, it keeps all four Firestorm cores hovering in shallow WFI or burning power-gating energy. Pinning <code>BATCH_BG</code> strictly to E-cores in <code>COOL_BAT</code>/<code>WARM</code>/<code>HOT</code> lets unused P-cores sleep undisturbed for tens of milliseconds while <code>schedutil</code> holds <code>policy4</code> at 600 MHz.</li>
+<li><b>Memory PSI fast brake:</b> On this 16 GB machine with 8 GB zstd zram, <code>earlyoom</code> storms happen when five Workers allocate faster than MGLRU + zram can reclaim <span class="tag measured">M</span>. Jumping straight to <code>HOT / PSI_STRESS</code> when <code>/proc/pressure/memory</code> <code>some avg10 &gt; 10%</code> shrinks <code>BATCH_BG</code> slices to 2 ms and yields extra headroom to <code>kswapd0</code>, <code>segel</code>, and <code>earlyoom</code> before interactive UI freezes.</li>
+<li><b>Optional frequency hinting (Stage 4):</b> <code>sched_ext</code> exposes <code>scx_bpf_cpuperf_set(cpu, perf)</code> (0–1024), which feeds directly into <code>schedutil</code>. In <code>COOL_BAT</code>/<code>WARM</code>, capping the <code>sched_ext</code> perf hint on E-cores during <code>BATCH_BG</code> execution (e.g. 768/1024 ≈ 1.7 GHz instead of 2.064 GHz) shaves top-of-curve dynamic voltage/frequency power while still leaving Firestorm cores uncapped for <code>segel</code> and focused apps <span class="tag guess">G</span>.</li>
+</ul>
+
+<h2 id="guix-packaging">6. Kernel config, Guix packaging &amp; Clang-vs-Zig BPF analysis</h2>
+
+<h3>6.1 Exact kernel &amp; system diff (smaller than expected)</h3>
+<p>Auditing <code>modules/engstrand/asahi/kernel.config</code> and the live <code>7.3.7-asahi</code> <code>/proc/config.gz</code> <span class="tag measured">M</span> shows that T332 already enabled every kernel option <code>sched_ext</code> needs: <code>CONFIG_SCHED_CLASS_EXT=y</code> (line 34), <code>CONFIG_EXT_GROUP_SCHED=y</code> (auto-selected), <code>CONFIG_BPF_SYSCALL=y</code> (line 29), <code>CONFIG_BPF_JIT=y</code> (line 30), <code>CONFIG_BPF_JIT_ALWAYS_ON=y</code> (line 31), <code>CONFIG_CGROUP_BPF=y</code> (line 55), <code>CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y</code> (line 562), <code>CONFIG_DEBUG_INFO_BTF=y</code> (line 563), and <code>dwarves/parallel</code> (<code>kernel.scm:44-56</code>). <b>No kernel config rebuild is required to start Stage 1 against the live kernel's <code>/sys/kernel/btf/vmlinux</code>.</b></p>
+
+<p>For a 100% pure, reproducible Guix build on <code>guix-builder</code> (where <code>/sys/kernel/btf/vmlinux</code> does not exist inside the build container), we make three targeted additions:</p>
+
+<pre><code># 1. modules/engstrand/asahi/kernel.config (optional emergency-escape convenience only)
+-CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x0
++CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x1   # or enable live via sysctl kernel.sysrq=1 during bring-up
+
+# 2. modules/engstrand/asahi/kernel.scm (export vmlinux.h into module-builder output)
+# Add bpftool (7.3.8 in Guix) to linux-asahi native-inputs, then in install phase:
+(invoke "sh" "-c"
+        (string-append "bpftool btf dump file vmlinux format c &gt; "
+                       builder-dir "/include/vmlinux.h"))
+# Cost: ~2 MB text header inside module-builder; avoids storing a ~60 MB raw vmlinux ELF.
+
+# 3. modules/engstrand/system/asahi.scm (mount bpffs — currently missing from file-systems!)
+(file-system
+  (device "bpffs")
+  (mount-point "/sys/fs/bpf")
+  (type "bpf")
+  (flags '(no-suid no-dev no-exec))
+  (check? #f))</code></pre>
+
+<h3>6.2 Honest toolchain comparison: Clang 19 BPF vs Zig 0.17 <code>bpfel-freestanding</code></h3>
+<p>This repository builds almost every custom daemon (<code>segel</code>, <code>roder</code>, <code>root-helper</code>, <code>obs-sampler</code>, <code>beatdropd-pw</code>) in Zig 0.17.1 (<code>modules/engstrand/packages/zig.scm</code> <span class="tag measured">M</span>), while <code>kernel.scm</code> already carries <code>clang-19</code> and <code>lld-19</code> (lines 274–275 <span class="tag measured">M</span>) and Guix already packages <code>libbpf 1.8.0</code> and <code>bpftool 7.3.8</code> <span class="tag measured">M</span>. Should the BPF object itself be written in Zig or C?</p>
+
+<div class="table"><table>
+<tr><th>Criterion</th><th>Clang 19 (<code>-target bpf -O2 -g</code>)</th><th>Zig 0.17 (<code>-target bpfel-freestanding</code>)</th></tr>
+<tr><td>CO-RE &amp; <code>preserve_access_index</code></td><td><b>Native, battle-tested.</b> First-class Clang attribute in <code>vmlinux.h</code>; generates exact <code>.BTF.ext</code> field relocations that <code>libbpf 1.8.0</code> and Linux 7.3 expect.</td><td><b>Fragile / incomplete <span class="tag inferred">I</span>.</b> Zig's <code>@cImport</code> cannot preserve Clang's <code>preserve_access_index</code> attribute across nested kernel structs (<code>task_struct-&gt;cgroups-&gt;dfl_cgrp-&gt;kn-&gt;id</code>), forcing fragile hardcoded offsets or manual LLVM intrinsics.</td></tr>
+<tr><td><code>SEC(".struct_ops.link")</code> &amp; kfuncs</td><td><b>Exact upstream path.</b> Every upstream <code>scx_*</code> scheduler and kernel selftest compiles with Clang; <code>__ksym</code> extern kfunc BTF tags work out of the box.</td><td><b>High friction.</b> BTF <code>DATASEC</code>, <code>FUNC_PROTO</code>, and <code>DECL_TAG</code> emission for <code>BPF_PROG_TYPE_STRUCT_OPS</code> and nullable kfunc args frequently fails Linux verifier BTF checks.</td></tr>
+<tr><td>Guix build complexity</td><td><b>Zero new compilers.</b> <code>clang-19</code>, <code>libbpf 1.8.0</code>, and <code>bpftool 7.3.8</code> are already in Guix; single command compiles <code>j313_sched.bpf.c</code> → <code>j313_sched.bpf.o</code> in &lt;2 s.</td><td>Needs custom BTF post-processing and diverges from upstream <code>sched_ext</code> headers on every kernel bump.</td></tr>
+<tr><td>Userspace loader &amp; daemons</td><td>C boilerplate + manual error handling.</td><td><b>Ideal fit.</b> Matches <code>root-helper</code>, <code>obs-sampler</code>, <code>segel</code>; shares <code>abi.zig</code> structs directly across loader and writers.</td></tr>
+</table></div>
+
+<div class="card good">
+<p><b>Decision: hybrid split.</b> Compile the ~350-line kernel scheduler (<code>j313_sched.bpf.c</code>) with <b>Clang 19</b> against <code>linux-asahi</code>'s exported <code>vmlinux.h</code>, and embed the resulting <code>j313_sched.bpf.o</code> directly into a small <b>Zig 0.17.1</b> loader daemon (<code>j313-schedd</code>) linked against Guix's <code>libbpf 1.8.0</code>. One shared C header (<code>j313_abi.h</code>, verified by a compile-time layout test in Zig) guarantees identical struct sizes, offsets, and 64-byte alignment across BPF C and all three Zig daemons.</p>
+</div>
+
+<h3>6.3 Shepherd service &amp; agent-control wiring</h3>
+<p><code>j313-schedd</code> runs as a dedicated root Shepherd service in <code>modules/engstrand/system/asahi.scm</code> and is added to <code>%swappable-services</code> in <code>modules/engstrand/features/agent-control.scm:27</code> (alongside <code>roder</code> and <code>beatdropd</code> <span class="tag measured">M</span>) so agents and benchmarks can toggle <code>sudo herd stop j313-schedd</code> / <code>sudo herd start j313-schedd</code> and inspect <code>/var/log/j313-schedd.log</code> without root-equivalent access:</p>
+
+<pre><code>;; modules/engstrand/system/asahi.scm
+(define %j313-schedd-service
+  (simple-service 'familiar-j313-schedd shepherd-root-service-type
+    (list (shepherd-service
+           (provision '(j313-schedd))
+           (requirement '(file-systems user-processes))
+           (documentation "Load and supervise the J313 M1 sched_ext BPF scheduler.")
+           ;; Never blind-loop on kernel rejection/watchdog eject: Shepherd
+           ;; stops respawning after 3 exits in 60 s and leaves the box on EEVDF.
+           (respawn? #t)
+           (respawn-delay 10)
+           (respawn-limit #~'(3 . 60))
+           (start #~(make-forkexec-constructor
+                     (list #$(file-append j313-sched "/bin/j313-schedd")
+                           "--pin-dir" "/sys/fs/bpf/j313_sched"
+                           "--user-uid" "1000")
+                     #:log-file "/var/log/j313-schedd.log"))
+           ;; SIGTERM triggers clean bpf_link__destroy() + unpin of stale links.
+           (stop #~(make-kill-destructor))))))</code></pre>
+
+<p><b>Startup sequence of <code>j313-schedd</code>:</b> (1) verify <code>/sys/fs/bpf</code> is <code>BPF_FS_MAGIC</code>; (2) create <code>/sys/fs/bpf/j313_sched</code> (<code>0755</code>); (3) load embedded <code>j313_sched.bpf.o</code> via <code>libbpf</code>, attach <code>j313_ops</code> (retaining the <code>struct_ops</code> link fd in memory — <em>not</em> pinned, so crashing <code>j313-schedd</code> immediately closes the fd and unloads the scheduler!); (4) pin the 5 data maps with explicit modes (<code>focus_map</code> &amp; <code>policy_map</code> <code>0660 root:users</code> or uid 1000, <code>class_map</code> &amp; <code>cgroup_map</code> <code>0600 root:root</code>, <code>stats_map</code> <code>0444</code>); (5) drop capabilities to <code>CAP_BPF</code> only (or zero caps after setup if only reading exit info) and sleep on <code>signalfd</code> + <code>inotify</code>/<code>poll</code> waiting for <code>SIGTERM</code> or a <code>sched_ext</code> exit event via <code>ops.exit()</code> ringbuf/UEI.</p>
+
+<h2 id="safety">7. Safety, watchdog &amp; auto-ejection guarantees</h2>
+
+<p>A custom CPU scheduler sits at the heart of the kernel, so its failure contract must be fail-open to EEVDF with zero possibility of wedging the laptop or silencing speaker safety.</p>
+
+<div class="table"><table>
+<tr><th>Failure scenario</th><th>Kernel / daemon mechanism</th><th>Recovery time &amp; user impact</th></tr>
+<tr><td>Verifier rejects BPF program (e.g. after a kernel bump)</td><td><code>bpf_object__load()</code> fails before <code>struct_ops</code> attaches; <code>j313-schedd</code> logs verifier output and exits with code 78 (non-transient).</td><td><b>0 ms disruption.</b> Kernel stays on EEVDF; Shepherd stops respawning after limit; <code>obs alert</code> notifies.</td></tr>
+<tr><td>BPF runtime logic bug (invalid DSQ, null deref guard, bad state)</td><td>Explicit <code>scx_bpf_error("...")</code> inside BPF or kernel internal sanity check immediately aborts <code>j313_ops</code> and writes the reason into <code>ops.exit()</code> / <code>dmesg</code>.</td><td><b>&lt;1 ms auto-eject</b> back to EEVDF <span class="tag inferred">I</span>. All queued tasks are drained by the kernel's bypass path.</td></tr>
+<tr><td>Task starvation or scheduler livelock</td><td>Kernel <code>sched_ext</code> watchdog fires whenever any runnable task waits &gt;<code>ops.timeout_ms</code> (<b>5,000 ms</b>, vs 30,000 ms default).</td><td><b>≤5 s worst-case stall</b>, then automatic kernel ejection to EEVDF. Anti-starvation floor (250 ms) keeps healthy operation 20× below this bound.</td></tr>
+<tr><td><code>j313-schedd</code> killed (<code>SIGKILL</code> / OOM)</td><td>The <code>struct_ops</code> BPF link is <b>intentionally never pinned</b> in <code>bpffs</code>. Process exit closes the link fd; kernel immediately tears down <code>sched_ext</code>.</td><td><b>&lt;1 ms</b> automatic revert to EEVDF. Pinned data maps remain harmless until next start overwrites them.</td></tr>
+<tr><td><code>segel</code>, <code>obs-sampler</code>, or <code>root-helper</code> crashes or stalls</td><td><code>focus_map.frame_start_ns</code> expires after <b>500 ms</b> (disables vblank/focus boost); <code>policy_map.updated_ns</code> expires after <b>15 s</b> (reverts to safe <code>COOL_BAT</code> E-only batch policy).</td><td><b>0 stalls.</b> Missing writers simply degrade the scheduler to a clean static 4E+4P split.</td></tr>
+<tr><td><code>beatdropd</code> 50 ms speaker safety lease</td><td><code>beatdropd</code> runs in Linux <code>rt_sched_class</code> (<code>SCHED_FIFO 70</code> + <code>mlockall</code>, <code>beatdrop.scm:200-201</code> <span class="tag measured">M</span>), strictly <b>above</b> <code>sched_ext</code>.</td><td><b>Zero risk to speaker safety.</b> Even during a worst-case 5 s BPF watchdog stall, <code>beatdropd</code> still runs on time and keeps the amplifiers safe.</td></tr>
+<tr><td>Manual panic / emergency disable</td><td><code>sudo herd stop j313-schedd</code> (normal), or Magic <code>SysRq-S</code> (<code>echo S &gt; /proc/sysrq-trigger</code> — uppercase <code>S</code> is <code>sched_ext</code>'s dedicated reset handler in <code>kernel/sched/ext.c</code> <span class="tag measured">M</span>).</td><td><b>Instant revert</b> to EEVDF without rebooting.</td></tr>
+</table></div>
+
+<p><b>Stage 1 containment with <code>SCX_OPS_SWITCH_PARTIAL</code>:</b> During initial bring-up, setting <code>.flags = SCX_OPS_SWITCH_PARTIAL | SCX_OPS_KEEP_BUILTIN_IDLE</code> keeps the entire OS on EEVDF while letting a test harness opt individual processes into <code>SCHED_EXT</code> via <code>sched_setscheduler(pid, SCHED_EXT, ...)</code>. Only after Stage 1 passes soak tests do we drop <code>SCX_OPS_SWITCH_PARTIAL</code> so <code>/sys/kernel/sched_ext/switch_all</code> transitions to <code>1</code>.</p>
+
+<h2 id="benchmarks">8. Benchmark suite &amp; target metrics</h2>
+
+<p>Every optimization on this laptop must beat a measured baseline on the actual workload—not synthetic <code>hackbench</code> scores. We define a repeatable <b>5-Worker Stress Harness</b> (implemented in snabb, run under <code>test-display</code> or live session) that spawns 5 CPU-bound + allocating workers inside <code>/sys/fs/cgroup/heavy/job-*</code> (2× parallel Rust/Zig builds, 1× PBT soak, 1× headless Chrome page loop, 1× zstd compression burst) while simultaneously measuring interactive responsiveness and thermal trajectory for 15 minutes.</p>
+
+<p>We compare three configurations back-to-back on identical battery/AC starting temperatures (&lt;40 °C chassis):</p>
+<ol>
+<li><b>Baseline A:</b> stock <code>linux-asahi 7.3.7</code> EEVDF + EAS (today's machine).</li>
+<li><b>Baseline B (Stage 0 control):</b> EEVDF + <code>cpu.uclamp.max=40</code> on <code>/sys/fs/cgroup/heavy</code> (must be beaten to justify BPF complexity!).</li>
+<li><b>Candidate C:</b> <code>j313_sched</code> (Stages 2–4).</li>
+</ol>
+
+<div class="table"><table>
+<tr><th>Metric</th><th>How we measure it on this J313</th><th>Baseline A (EEVDF) <span class="tag guess">G</span></th><th>Target C (<code>j313_sched</code>) <span class="tag guess">G</span></th></tr>
+<tr><td><code>segel</code> frame time p99 &amp; missed vblanks</td><td><code>segel</code> built-in <code>scene.perf</code> frame histogram during animated glide/scroll under 5-Worker stress.</td><td>18–32 ms p99; 4–12% missed 60 Hz frames</td><td><b>&lt;12 ms p99; &lt;0.5% missed frames</b></td></tr>
+<tr><td><code>roder</code> keyboard latency p99</td><td><code>sudo roder bench</code> (already in <code>agent-control.scm:58</code> <span class="tag measured">M</span>) via dedicated <code>uinput</code> device during stress.</td><td>1.5–4.0 ms p99 spikes</td><td><b>&lt;0.5 ms p99</b> (near-idle floor)</td></tr>
+<tr><td><code>beatdropd-pw</code> audio XRUNs</td><td>PipeWire sink XRUN counter + <code>/var/log/beatdropd.log</code> underrun count over 15 min playback + stress.</td><td>3–15 XRUNs / 15 min under heavy link/alloc</td><td><b>0 XRUNs</b></td></tr>
+<tr><td><code>eko</code> dictation wake-to-text latency</td><td>Timed <code>eko</code> trigger while 5 Workers saturate CPUs; measures <code>eko</code> + <code>ane-d</code> wakeup jitter.</td><td>+150–400 ms tail jitter</td><td><b>&lt;+30 ms</b> vs idle</td></tr>
+<tr><td>Thermal &amp; power envelope (15 min soak)</td><td><code>obs-sampler</code> SQLite <code>heatpipe_mw</code>, <code>power_mw</code>, <code>temp_max_c</code> on battery.</td><td>11–14 W Heatpipe; &gt;58 °C chassis; PMP P-core throttle</td><td><b>≤6.5 W Heatpipe on bat; ≤52 °C; P-cores unthrottled</b></td></tr>
+<tr><td>Background 5-Worker throughput</td><td>Wall-clock time to complete fixed Zig + Clojure test suite inside <code>/heavy</code>.</td><td>1.00× (reference)</td><td><b>0.90–1.00× on <code>COOL_AC</code>; 0.70–0.85× on <code>COOL_BAT</code>/<code>WARM</code></b> (explicit trade-off)</td></tr>
+</table></div>
+
+<div class="card warn">
+<p><b>Kill criterion (honest engineering gate):</b> If Baseline B (<code>cpu.uclamp.max</code> on <code>/sys/fs/cgroup/heavy</code> alone) already achieves &lt;1% missed <code>segel</code> frames, 0 audio XRUNs, and &lt;1 ms <code>roder bench</code> p99 under the 5-Worker Stress Harness, we keep Stage 0 and pause BPF deployment until a real workload demonstrates a gap that only focus/vblank-aware scheduling closes.</p>
+</div>
+
+<h2 id="roadmap">9. Phased rollout (Stage 0 → Stage 4) &amp; rollback</h2>
+
+<div class="table"><table>
+<tr><th>Stage</th><th>Deliverables &amp; files touched</th><th>Verification gate</th><th>Rollback (1 command)</th></tr>
+<tr><td><b>Stage 0</b><br>Plumbing &amp; <code>uclamp</code> control</td><td>Mount <code>bpffs</code> in <code>asahi.scm</code>; export <code>vmlinux.h</code> in <code>kernel.scm</code>; enable <code>+cpu</code> + <code>cpu.uclamp.max</code> on <code>/sys/fs/cgroup/heavy</code> in <code>root-helper</code>; run 5-Worker Stress Harness for Baselines A &amp; B.</td><td><code>mount | grep bpf</code> shows <code>bpffs</code>; <code>vmlinux.h</code> builds in <code>module-builder</code>; Baselines A &amp; B logged.</td><td>Remove <code>uclamp.max</code> write; previous Guix generation stays in GRUB.</td></tr>
+<tr><td><b>Stage 1</b><br>Skeleton &amp; partial attach</td><td>New <code>desktop/build/j313-sched/</code> (Clang 19 BPF + Zig 0.17 <code>j313-schedd</code> + <code>j313_abi.h</code> layout test); <code>SCX_OPS_SWITCH_PARTIAL</code> pass-through + <code>stats_map</code>; Shepherd service + <code>%swappable-services</code>.</td><td>Verifier passes on <code>7.3.7-asahi</code>; injected stall triggers 5 s watchdog eject cleanly; <code>sudo herd stop j313-schedd</code> restores <code>disabled</code>.</td><td><code>sudo herd stop j313-schedd</code></td></tr>
+<tr><td><b>Stage 2</b><br>Cluster wall + <code>root-helper</code></td><td>Drop <code>SCX_OPS_SWITCH_PARTIAL</code>; wire <code>class_map</code> and <code>cgroup_map</code> in <code>root-helper</code>; enforce 4E+4P DSQs with static AC/bat split.</td><td><code>roder bench</code> p99 &lt;0.5 ms and 0 <code>beatdropd-pw</code> XRUNs under 5-Worker stress; <code>virke</code> <code>pinFast()</code> still runs on CPU 7.</td><td><code>sudo herd stop j313-schedd</code></td></tr>
+<tr><td><b>Stage 3</b><br><code>segel</code> focus + vblank</td><td>Map <code>focus_map</code> in <code>segel</code> (<code>focusWindow</code> + <code>onOutputFrame</code>); enable vblank deadline vtime + <code>SCX_KICK_PREEMPT</code>; test under <code>test-display</code> and live desktop.</td><td><code>segel</code> p99 frame time &lt;12 ms, &lt;0.5% missed vblanks under 5-Worker stress; killing <code>segel</code> cleanly expires heartbeat after 500 ms.</td><td><code>sudo herd stop j313-schedd</code> (<code>segel</code> ignores missing map).</td></tr>
+<tr><td><b>Stage 4</b><br><code>obs-sampler</code> closed loop</td><td>Add 2 s fast-policy tick &amp; 4-state hysteresis FSM in <code>obs-sampler</code> writing <code>policy_map</code>; calibrate Watt/°C thresholds from 1 week of <code>obs.db</code>; add <code>checks.edn</code> rule.</td><td>15-min battery soak holds Heatpipe ≤6.5 W and chassis ≤52 °C with zero FSM chatter; <code>make test</code> green.</td><td><code>sudo herd stop j313-schedd</code> or pin static regime via <code>j313-schedctl --regime</code>.</td></tr>
+</table></div>
+
+<h2 id="open-questions">10. Open questions &amp; known subtleties</h2>
+
+<ol>
+<li><b>Chrome Flatpak multi-process focus gap <span class="tag inferred">I</span>:</b> When Chrome is focused in <code>segel</code>, <code>wl_client_get_credentials()</code> returns the Chrome <em>browser</em> process PID (or xdg-dbus/Flatpak proxy), whereas active-tab JavaScript, layout, and WebGPU/compositing run in separate <code>--type=renderer</code> and <code>--type=gpu-process</code> PIDs. Boosting only the browser PID misses the active tab's renderer; boosting all Chrome PIDs lets 30 background tabs steal Firestorm P-cores. <em>Candidate solution:</em> promote the Chrome <code>gpu-process</code> alongside the browser PID via <code>focused_aux_tgid</code>, and optionally have the existing <code>desktop/build/chrome/</code> extension (or CDP) report the active tab's renderer PID—or let any Chrome renderer with a recent &gt;16 ms wake-to-browser futex/IPC edge inherit a short 50 ms <code>CLS_FOCUSED</code> lease in BPF.</li>
+<li><b><code>CONFIG_SCHED_AUTOGROUP=y</code> &amp; <code>CONFIG_EXT_GROUP_SCHED=y</code> interaction <span class="tag inferred">I</span>:</b> Both are enabled in <code>7.3.7-asahi</code> <span class="tag measured">M</span>. When <code>j313_sched</code> does not implement cgroup-hierarchy bandwidth callbacks (<code>cgroup_init</code>/<code>cgroup_move</code>), <code>sched_ext</code> still lets us read <code>p-&gt;cgroups-&gt;dfl_cgrp-&gt;kn-&gt;id</code> for O(1) <code>cgroup_map</code> lookup, while keeping all queueing in flat DSQs. We should verify during Stage 1 whether <code>CONFIG_SCHED_AUTOGROUP</code> alters <code>p-&gt;scx.weight</code> unexpectedly for interactive terminals inside <code>rexmux</code>/<code>Ghostty</code>.</li>
+<li><b><code>scx_bpf_cpuperf_set()</code> on <code>apple-soc-cpufreq</code> <span class="tag guess">G</span>:</b> Apple Silicon's cpufreq driver (<code>CONFIG_ARM_APPLE_SOC_CPUFREQ=m</code>) uses fast hardware p-state writes via <code>schedutil</code>. Whether <code>scx_bpf_cpuperf_set()</code> meaningfully lowers E-core voltage/frequency under <code>BATCH_BG</code> load—or fights <code>schedutil</code>'s PELT utilization estimate—must be measured on live hardware in Stage 4 before enabling frequency hinting.</li>
+<li><b>Guix-daemon local fallback vs remote offload <span class="tag measured">M</span>:</b> Normally <code>asahi.scm:101</code> sets <code>--max-jobs=0</code> when <code>guix-builder</code> is reachable, offloading builds off the laptop. When disconnected from Tailscale or building locally (<code>--max-jobs=2 --cores=4</code>), <code>guix-daemon</code> spawns <code>guixbuilder*</code> UIDs outside <code>/sys/fs/cgroup/heavy</code>. <code>root-helper</code>'s <code>PROC_EVENT_EXEC</code> hook should classify uids in the <code>guixbuild</code> group as <code>CLS_BATCH_BG</code> automatically so local Guix rebuilds obey the same E-core thermal wall.</li>
+<li><b>Unprivileged <code>BPF_OBJ_GET</code> + <code>mmap</code> under future kernel hardening <span class="tag inferred">I</span>:</b> On Linux 7.3 with <code>kernel.unprivileged_bpf_disabled=2</code>, opening a pinned <code>0660</code> <code>BPF_F_MMAPABLE</code> map by uid 1000 succeeds when VFS permissions match. If an upstream hardening change ever gates <code>BPF_OBJ_GET</code> on <code>CAP_BPF</code>, <code>j313-schedd</code> can expose a minimal <code>/run/j313-sched/sock</code> Unix socket (checked with <code>SO_PEERCRED</code> uid == 1000, mirroring <code>root-helper</code>) that hands out the pre-opened <code>focus_map</code> / <code>policy_map</code> fds via <code>SCM_RIGHTS</code>—zero changes to the <code>mmap</code> write path.</li>
+<li><b>External 120 Hz display &amp; GPU submit threads <span class="tag guess">G</span>:</b> When docked over Type-C DP altmode (<code>CONFIG_TYPEC_DP_ALTMODE=m</code> <span class="tag measured">M</span>) at 120 Hz (8.33 ms budget), the <code>drm_asahi</code> kernel workqueues (<code>kworker</code>) that submit GPU command buffers run as kernel threads. Should <code>j313_sched</code> inspect <code>p-&gt;flags &amp; PF_KTHREAD</code> and give short-running per-CPU kworkers/GPU workqueues <code>CLS_COMPOSITOR</code> priority on P-cores when <code>segel</code> is actively animating, or keep kworkers on their local CPU's <code>SCX_DSQ_LOCAL</code>? Stage 3 tracing with <code>bpftrace</code> will decide.</li>
+</ol>
+
+</main></body></html>

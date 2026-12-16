@@ -1,0 +1,759 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Architectural design for Sovereign Hardware Identity: turning the M1 Air's Touch ID sensor and SEP into an action-bound capability gate (biogate) across root-helper, segel Liquid Glass overlays/lockscreen, varv human-in-the-loop approvals with iPhone WebAuthn fallback, and hardware-gated SSH/jj signing.">
+<title>Sovereign Hardware Identity: Touch ID as a Capability Gate</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+.legend{font-size:13px;color:var(--mut);margin:8px 0 14px}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:14px 0}
+.figcap{font-size:13px;color:var(--mut);margin-top:8px}
+.pill{display:inline-block;font:12px ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 6px;border-radius:4px;background:var(--lapbg);color:var(--lap)}
+</style></head>
+<body><main>
+<h1>Sovereign Hardware Identity: Touch ID as a Capability Gate</h1>
+<p class="sub">Turning the M1 Air's Mesa sensor, Secure Enclave, and iPhone Passkey into an action-bound capability layer across <code>root-helper</code>, <code>segel</code>, <code>varv</code>, and SSH/<code>jj</code> — built cleanly on top of <code>docs/touch-id-plan.html</code>.</p>
+
+<nav><details>
+<summary>Contents</summary>
+<ol>
+  <li><a href="#thesis">Why stop at PAM <code>sudo</code>?</a></li>
+  <li><a href="#sep-reality">Standing on <code>touch-id-plan.html</code>: hardware facts &amp; honest limits</a></li>
+  <li><a href="#biogate"><code>biogate</code>: capability minting &amp; wire format</a></li>
+  <li><a href="#root-helper">Integration 1: capability-gated <code>root-helper</code> &amp; <code>cap-execd</code></a></li>
+  <li><a href="#segel">Integration 2: unspoofable <code>segel</code> Liquid Glass SAO &amp; lockscreen</a></li>
+  <li><a href="#varv">Integration 3: <code>varv</code> trust-boundary gates &amp; iPhone WebAuthn fallback</a></li>
+  <li><a href="#ssh-jj">Integration 4: hardware-gated <code>ssh-agent</code> &amp; <code>jj</code> commit signing</a></li>
+  <li><a href="#threat-model">Threat model &amp; trust boundaries</a></li>
+  <li><a href="#invariants">Formal safety invariants (Quint)</a></li>
+  <li><a href="#verify">Verification plan (mock-sensor on <code>test-display</code> to hardware)</a></li>
+  <li><a href="#rollout">Phased Stage 0→4 plan, break-glass &amp; rollback</a></li>
+  <li><a href="#questions">Open questions</a></li>
+</ol>
+</details></nav>
+
+<p class="legend">Provenance tags: <span class="tag measured">M</span> read directly from this repo, running J313 hardware facts in <code>docs/touch-id-plan.html</code>, or source code &nbsp;·&nbsp; <span class="tag inferred">I</span> follows directly from documented kernel/protocol/code behavior &nbsp;·&nbsp; <span class="tag guess">G</span> design judgement or effort estimate.</p>
+
+<div class="card good">
+<b>Core architectural punchline.</b> PAM <code>pam_fprintd</code> treats a fingerprint as a coarse binary substitute for typing a password, granting ambient 5-minute <code>sudo</code> tickets to whatever runs in your TTY. On a personal OS where five autonomous <code>varv</code> Workers share <code>uid=1000</code>, ambient authority is the wrong abstraction. Instead, we introduce a tiny root-owned Zig daemon (<code>biogate</code>) that turns a physical finger tap—or an iPhone Face ID WebAuthn assertion over Tailscale—into a <b>192-byte, single-use, 10-second Ed25519 capability token</b> bound to <code>(uid, pid, pid_starttime, exe_sha256, action_id, args_sha256, nonce)</code>.
+<br><br>
+<b>Strategic decoupling:</b> Because <code>biogate</code> abstracts its attestation source behind a pluggable backend interface, <b>Stages 0–3 can ship and run daily right now</b> using iPhone Face ID WebAuthn + password fallback, without touching the M1 Secure Enclave or jeopardizing macOS's xART gigalocker. Stage 4 drops Aurora's (or upstream Asahi's) <code>/dev/sep-bio</code> backend straight into <code>biogate</code> once the go/no-go gate in <code>docs/touch-id-plan.html</code> turns green <span class="tag inferred">I</span>.
+</div>
+
+<h2 id="thesis">1. Why stop at PAM <code>sudo</code>?</h2>
+
+<p>On macOS, Touch ID for <code>sudo</code> (<code>pam_tid.so</code>) is convenient but architecturally blunt: it proves human presence to the terminal session and opens a cached timestamp ticket where any subsequent command in that shell runs as root. Meanwhile, on this Guix M1 Air desktop today, privilege splits awkwardly across three ad-hoc boundaries <span class="tag measured">M</span>:</p>
+
+<ul>
+  <li><b>Blanket <code>NOPASSWD</code> sudoers</b> in <code>modules/engstrand/features/agent-control.scm</code>: grants <code>engstrand</code> (and therefore every Worker or browser child running as <code>uid=1000</code>) passwordless root for <code>herd status</code>, <code>guix offload test/status</code>, restarting five services (<code>bluetooth</code>, <code>roder</code>, <code>ntpd</code>, <code>tailscaled</code>, <code>upower-daemon</code>), starting/stopping/reading logs for <code>roder</code> and <code>beatdropd</code>, and <code>roder bench</code> <span class="tag measured">M</span>. Root-equivalents like <code>make switch</code> stay locked behind full interactive password <code>sudo</code>.</li>
+  <li><b>Unauthenticated <code>uid=1000</code> requests to <code>root-helper</code></b> in <code>desktop/build/root-helper/src/main.zig</code>: <code>/run/root-helper/socket</code> checks <code>SO_PEERCRED</code> for <code>cred.uid == cfg.uid</code> and immediately executes <code>reboot</code> (throttled only by <code>--reboot-interval 600</code>), <code>dmabuf-snapshot</code>, <code>heavy-PID</code>, or <code>charge-limit-80/100</code>—and <code>/run/root-helper/requests/</code> accepts file-drop triggers with the same grammar <span class="tag measured">M</span>. Any rogue script at <code>uid=1000</code> can reboot the machine or arm the remote-reboot auto-login token.</li>
+  <li><b>No screen lock and no per-action agent gate:</b> <code>modules/engstrand/system/greeter.scm</code> explicitly notes that remote-reboot auto-login stays off because <code>segel</code> ignores <code>ext-session-lock-v1</code> today <span class="tag measured">M</span>, and <code>desktop/configs/varv/policy.edn</code> has global budgets (<code>:workers 5</code>, <code>:worker-budget-tokens 10000000</code>) but no hardware-attested human-in-the-loop elevation primitive <span class="tag measured">M</span>.</li>
+</ul>
+
+<p>A capability gate flips the model from <em>"who is logged into this shell?"</em> to <em>"did the physical human just inspect and approve this exact hashed operation from this exact process?"</em> That gives us composability macOS never exposes to user workflows: one unified 100 ms physical gesture gates <code>root-helper</code>, <code>make switch</code>, <code>varv</code> Worker escalations, screen unlock, SSH authentication, and <code>jj</code> commit signing.</p>
+
+<h2 id="sep-reality">2. Standing on <code>touch-id-plan.html</code>: hardware facts &amp; honest limits</h2>
+
+<p>This design builds directly on the measured J313 (T8103) investigation in <code>docs/touch-id-plan.html</code> (T214) and never assumes capabilities the hardware or kernel stack does not provide:</p>
+
+<div class="table"><table>
+  <tr><th>Fact from <code>touch-id-plan.html</code></th><th>Provenance</th><th>Design consequence here</th></tr>
+  <tr><td>Upstream Asahi has only a 375-line SEP boot stub (<code>242400000.sep</code> boots <code>sepOS 13.5</code> / 22G74, then stays idle). Only Aurora Silicon's <code>apple_sep</code> (56 files, +42,584 LOC on Linux 7.3) drives Mesa SPI2 (<code>0x235108000</code>, GPIO 108) and exposes <code>/dev/sep-bio</code> ioctl ABI v4/v5.</td><td><span class="tag measured">M</span></td><td><code>biogate</code> speaks a narrow internal <code>AttestBackend</code> interface. <code>AppleSepBackend</code> plugs directly into <code>/dev/sep-bio</code> when ready; <code>WebAuthnPhoneBackend</code> and <code>PasswordBackend</code> make the whole capability stack useful immediately.</td></tr>
+  <tr><td><b>Point of no return on dual-boot M1:</b> creating Linux's SEP keybag makes sepOS rewrite a shared pre-Linux session record in the 6 MiB xART gigalocker <code>.gl</code> inside <code>iBootSystemContainer</code> (<code>nvme0n1p1</code>). Anti-replay counters cannot be rolled back; T8103 macOS compatibility is unverified.</td><td><span class="tag measured">M</span> / <span class="tag inferred">I</span></td><td>Zero SEP writes happen in Stages 0–3. Stage 4 strictly inherits <code>touch-id-plan.html</code>'s Go/No-Go 1 &amp; 2 gates, including the read-only <code>iBootSystemContainer</code> image, <code>apple/mesacal-j313.bin</code> in <code>local/</code> → <code>/run/asahi-guix/firmware/apple</code>, and fixed <code>apple_sep.os_uuid_hi/lo</code>.</td></tr>
+  <tr><td><b>AP permissive boot &amp; CSPRNG match tokens:</b> Asahi boots in permissive security mode (unmeasured kernel), and J313 SEP control entropy returned zeros so <code>apple_sep</code> generates match tokens from Linux's CSPRNG.</td><td><span class="tag measured">M</span> / <span class="tag inferred">I</span></td><td>We state plainly in <a href="#threat-model">§8</a>: software capability tokens protect against <code>uid=1000</code> compromise, <em>not</em> against ring-0/root compromise on the AP. Only keys kept inside SEP SKS (or on the separate iPhone Secure Enclave) resist AP compromise.</td></tr>
+  <tr><td><b><code>fprintd</code> input-device widening:</b> Aurora's libfprint patch 0003 reads <code>/dev/input/event*</code> to detect lid state, widening <code>fprintd</code>'s privilege surface; <code>touch-id-plan.html</code> also notes PAM decisions on Linux trust D-Bus answers.</td><td><span class="tag measured">M</span> / <span class="tag inferred">I</span></td><td>Letting <code>biogate</code> own <code>/dev/sep-bio</code> directly (reading lid state solely via <code>/proc/acpi/button/lid</code> or <code>SW_LID</code> on the single lid-switch evdev node, never keyboards) eliminates D-Bus and broad evdev exposure.</td></tr>
+  <tr><td><b>Power-button dual role &amp; lockout:</b> Mesa sits inside the power button (elogind <code>handle-power-key=suspend</code> prevents accidental power-off); 5 bad fingers lock SEP matching until password re-arm; first unlock after cold boot requires password.</td><td><span class="tag measured">M</span> / <span class="tag inferred">I</span></td><td><code>biogate</code> tracks <code>boot_password_cleared</code> and <code>sep_locked_out</code> states explicitly, seamlessly falling back to password re-arm or iPhone WebAuthn without stranding the user.</td></tr>
+</table></div>
+
+<h2 id="biogate">3. <code>biogate</code>: capability minting &amp; wire format</h2>
+
+<p><code>biogate</code> is a single static Zig binary (built with <code>zig-0.17</code>, matching <code>desktop/build/root-helper</code> <span class="tag measured">M</span>), zero dynamic dependencies, supervised by root Shepherd. Its entire job is: <em>authenticate a requester, show the exact action on an unspoofable surface, wait for a real human attestation, and mint a short-lived signed capability token.</em></p>
+
+<div class="fig">
+<svg viewBox="0 0 840 370" role="img" aria-label="End-to-end capability flow from Caller through biogate, segel SAO, and Mesa/SEP to Verifier" xmlns="http://www.w3.org/2000/svg" font-size="12">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#5d6678"/></marker>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2e7d4f"/></marker>
+    <marker id="arr-p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#7a4fa0"/></marker>
+  </defs>
+
+  <!-- Row 1 -->
+  <rect x="14" y="18" width="174" height="74" rx="8" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.5"/>
+  <text x="101" y="39" text-anchor="middle" font-weight="700" fill="#1c2230">1. Caller (uid=1000)</text>
+  <text x="101" y="57" text-anchor="middle" fill="#5d6678">varv-super · CLI · ssh/jj</text>
+  <text x="101" y="74" text-anchor="middle" fill="#8a6a1f" font-size="11">action_id + canonical args</text>
+
+  <rect x="236" y="18" width="186" height="74" rx="8" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="329" y="39" text-anchor="middle" font-weight="700" fill="#1c2230">2. biogate (root)</text>
+  <text x="329" y="57" text-anchor="middle" fill="#5d6678">/run/biogate/req.sock</text>
+  <text x="329" y="74" text-anchor="middle" fill="#2f6f8f" font-size="11">SO_PEERCRED + pidfd + exe hash</text>
+
+  <rect x="470" y="18" width="184" height="74" rx="8" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.5"/>
+  <text x="562" y="39" text-anchor="middle" font-weight="700" fill="#1c2230">3. segel SAO</text>
+  <text x="562" y="57" text-anchor="middle" fill="#5d6678">Compositor Liquid Glass pill</text>
+  <text x="562" y="74" text-anchor="middle" fill="#2e7d4f" font-size="11">grim blocked · uinput ignored</text>
+
+  <rect x="694" y="18" width="132" height="74" rx="8" fill="#fff" stroke="#1c2230" stroke-width="1.5"/>
+  <text x="760" y="39" text-anchor="middle" font-weight="700" fill="#1c2230">Human</text>
+  <text x="760" y="57" text-anchor="middle" fill="#5d6678">Reads summary +</text>
+  <text x="760" y="74" text-anchor="middle" fill="#5d6678">8-hex hash prefix</text>
+
+  <!-- Row 1 Arrows -->
+  <line x1="188" y1="55" x2="233" y2="55" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="211" y="47" text-anchor="middle" font-size="10.5" fill="#5d6678">req</text>
+
+  <line x1="422" y1="55" x2="467" y2="55" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#arr-g)"/>
+  <text x="445" y="47" text-anchor="middle" font-size="10.5" fill="#2e7d4f">show</text>
+
+  <line x1="654" y1="55" x2="691" y2="55" stroke="#5d6678" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+
+  <!-- Row 2 -->
+  <rect x="14" y="196" width="174" height="82" rx="8" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="101" y="218" text-anchor="middle" font-weight="700" fill="#1c2230">6. Enforcer / Verifier</text>
+  <text x="101" y="236" text-anchor="middle" fill="#5d6678">root-helper · cap-execd</text>
+  <text x="101" y="253" text-anchor="middle" fill="#5d6678">bio-ssh-agent · varv-super</text>
+  <text x="101" y="269" text-anchor="middle" fill="#2f6f8f" font-size="11">checks pubkey + pidfd + nonce</text>
+
+  <rect x="236" y="196" width="186" height="82" rx="8" fill="#fff" stroke="#2e7d4f" stroke-width="1.8"/>
+  <text x="329" y="217" text-anchor="middle" font-weight="700" fill="#2e7d4f">5. CapTokenV1 (192 B)</text>
+  <text x="329" y="235" text-anchor="middle" fill="#1c2230" font-size="11">uid, pid, start, exe_sha256</text>
+  <text x="329" y="251" text-anchor="middle" fill="#1c2230" font-size="11">action_id, args_sha256, nonce</text>
+  <text x="329" y="267" text-anchor="middle" fill="#2e7d4f" font-size="11">TTL ≤ 10 s · Ed25519 sig (64 B)</text>
+
+  <rect x="470" y="196" width="184" height="82" rx="8" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5"/>
+  <text x="562" y="218" text-anchor="middle" font-weight="700" fill="#1c2230">4a. Mesa + SEP (Local)</text>
+  <text x="562" y="236" text-anchor="middle" fill="#5d6678">SPI2 (0x235108000) → SBIO</text>
+  <text x="562" y="253" text-anchor="middle" fill="#5d6678">/dev/sep-bio ioctl v4/v5</text>
+  <text x="562" y="269" text-anchor="middle" fill="#7a4fa0" font-size="11">~100 ms physical finger match</text>
+
+  <rect x="694" y="196" width="132" height="82" rx="8" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5" stroke-dasharray="5 3"/>
+  <text x="760" y="218" text-anchor="middle" font-weight="700" fill="#1c2230">4b. iPhone</text>
+  <text x="760" y="236" text-anchor="middle" fill="#5d6678">Tailscale :8443</text>
+  <text x="760" y="253" text-anchor="middle" fill="#5d6678">Face ID Passkey</text>
+  <text x="760" y="269" text-anchor="middle" fill="#7a4fa0" font-size="11">away / lid-closed</text>
+
+  <!-- Vertical & diagonal connecting arrows -->
+  <!-- Human taps Mesa or iPhone -->
+  <path d="M740,92 L740,140 L590,140 L590,193" fill="none" stroke="#7a4fa0" stroke-width="1.5" marker-end="url(#arr-p)"/>
+  <text x="665" y="133" text-anchor="middle" font-size="10.5" fill="#7a4fa0">physical finger tap</text>
+
+  <line x1="774" y1="92" x2="774" y2="193" stroke="#7a4fa0" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr-p)"/>
+  <text x="805" y="152" text-anchor="middle" font-size="10" fill="#7a4fa0">or away</text>
+
+  <!-- biogate <-> Mesa/SEP -->
+  <path d="M385,92 L385,155 L525,155 L525,193" fill="none" stroke="#5d6678" stroke-width="1.4" marker-end="url(#arr)"/>
+  <text x="455" y="149" text-anchor="middle" font-size="10.5" fill="#5d6678">arm match</text>
+
+  <path d="M470,237 L425,237" fill="none" stroke="#7a4fa0" stroke-width="1.6" marker-end="url(#arr-p)"/>
+  <text x="447" y="229" text-anchor="middle" font-size="10" fill="#7a4fa0">match</text>
+
+  <!-- biogate signs CapTokenV1 -->
+  <line x1="329" y1="92" x2="329" y2="193" stroke="#2e7d4f" stroke-width="1.6" marker-end="url(#arr-g)"/>
+  <text x="321" y="148" text-anchor="end" font-size="10.5" fill="#2e7d4f">sign Ed25519</text>
+
+  <!-- Token returned to Caller & presented to Enforcer -->
+  <path d="M236,220 L212,220 L212,78 L191,78" fill="none" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#arr-g)"/>
+  <text x="205" y="160" text-anchor="end" font-size="10" fill="#2e7d4f">return</text>
+
+  <line x1="101" y1="92" x2="101" y2="193" stroke="#2f6f8f" stroke-width="1.6" marker-end="url(#arr)"/>
+  <text x="95" y="148" text-anchor="end" font-size="10.5" fill="#2f6f8f">present token</text>
+
+  <!-- Pubkey reference -->
+  <rect x="14" y="302" width="812" height="54" rx="8" fill="#f7f6f2" stroke="#dedad0"/>
+  <text x="420" y="324" text-anchor="middle" font-weight="600" fill="#1c2230">Asymmetric separation: verifiers only read /run/biogate/pubkey (root:root 0644).</text>
+  <text x="420" y="343" text-anchor="middle" fill="#5d6678">biogate's Ed25519 private key lives in mlock()'d RAM (ephemeral per boot, or sealed in SEP SKS). Even compromising varv-super cannot mint a token.</text>
+</svg>
+<div class="figcap"><b>Figure 1.</b> End-to-end capability flow. The caller receives a single-use signed <code>CapTokenV1</code> bound to its own kernel-verified identity and exact hashed payload, then presents it to the enforcing service.</div>
+</div>
+
+<h3>3.1 Key management &amp; asymmetric verification</h3>
+<p>Why Ed25519 instead of HMAC-SHA256? With HMAC, every verifier—including <code>uid=1000</code> <code>varv-super</code>—would share the signing secret, collapsing the trust boundary. With Ed25519 <span class="tag inferred">I</span>:</p>
+<ul>
+  <li>At boot, <code>biogate</code> generates a fresh ephemeral Ed25519 keypair using Linux CSPRNG (<code>getrandom</code>), locks the 32-byte seed in <code>mlock</code>'d, <code>MADV_DONTDUMP</code> memory (never written to disk, zeroed on exit), and atomically writes the 32-byte public key + boot generation ID to <code>/run/biogate/pubkey</code> (<code>root:root 0644</code>).</li>
+  <li>Because the key rotates every boot, tokens can never survive a reboot even if monotonic clocks reset. Every verifier caches <code>/run/biogate/pubkey</code> and reloads it on <code>IN_MOVED_TO</code> if <code>biogate</code> restarts.</li>
+  <li>Once <code>apple_sep</code> is live (Stage 4), <code>biogate</code> can optionally seal a persistent attestation key in the SEP's trusted keyring so remote auditors (or the iPhone app) can verify the laptop's hardware identity across boots <span class="tag guess">G</span>.</li>
+</ul>
+
+<h3>3.2 <code>CapTokenV1</code> wire format (Zig)</h3>
+<p>Fixed-size 192-byte binary layout (zero dynamic allocation during verification, trivial to fuzz and hex-encode for line-oriented sockets):</p>
+
+<pre><code>//! Shared wire format between biogate (minter) and root-helper / cap-execd / varv / bio-ssh-agent.
+//! Little-endian integers, fixed 192 bytes total; Ed25519 signs bytes [0..128].
+pub const magic_v1: [4]u8 = .{ 'B', 'G', 'C', 1 };
+
+pub const AuthMethod = enum(u8) {
+    touchid_sep = 1,      // Physical Mesa sensor match via /dev/sep-bio (SBIO)
+    webauthn_phone = 2,   // iPhone Face ID/Touch ID Passkey assertion over Tailscale
+    pam_password = 3,     // Local PAM password fallback (post-boot or SEP lockout)
+    mock_test = 255,      // Only accepted when verifier launched with --allow-mock-tokens
+};
+
+pub const ActionId = enum(u16) {
+    root_reboot = 0x0001,
+    root_system_switch = 0x0002,
+    root_firewall_apply = 0x0003,
+    root_herd_op = 0x0004,
+    root_roder_grab = 0x0005,
+    root_log_read = 0x0006,
+    segel_unlock = 0x0101,
+    varv_vcs_push = 0x0201,
+    varv_local_access = 0x0202,
+    varv_net_egress = 0x0203,
+    varv_budget_override = 0x0204,
+    ssh_sign = 0x0301,
+    jj_commit_sign = 0x0302,
+};
+
+pub const CapTokenBody = extern struct {
+    magic: [4]u8 = magic_v1,        //   0..4
+    flags: u8 = 0,                  //   4..5   bit 0: single_use (always 1 in v1)
+    auth_method: AuthMethod,        //   5..6
+    action_id: ActionId,            //   6..8
+    uid: u32,                       //   8..12  SO_PEERCRED uid of requester
+    pid: i32,                       //  12..16  SO_PEERCRED pid of requester
+    pid_starttime: u64,             //  16..24  /proc/&lt;pid&gt;/stat field 22 (defeats PID reuse)
+    issued_mono_ns: u64,            //  24..32  CLOCK_BOOTTIME nanoseconds
+    expiry_mono_ns: u64,            //  32..40  issued_mono_ns + ttl_ns (max 15s)
+    sep_match_epoch: u64,           //  40..48  monotonic counter incremented per attestation
+    exe_sha256: [32]u8,             //  48..80  SHA-256 of open(/proc/&lt;pid&gt;/exe) at request time
+    args_sha256: [32]u8,            //  80..112 SHA-256(action_id || "\0" || canonical_args)
+    nonce: [16]u8,                  // 112..128 128-bit CSPRNG single-use nonce
+};
+
+pub const CapTokenV1 = extern struct {
+    body: CapTokenBody,             //   0..128
+    sig: [64]u8,                    // 128..192 Ed25519(biogate_sk, "biogate-cap-v1\x00" || body)
+
+    comptime {
+        std.debug.assert(@sizeOf(CapTokenBody) == 128);
+        std.debug.assert(@sizeOf(CapTokenV1) == 192);
+    }
+};</code></pre>
+
+<p><b>Why every field earns its bytes:</b></p>
+<ul>
+  <li><code>pid</code> + <code>pid_starttime</code> + <code>exe_sha256</code>: <code>biogate</code> pins the requester via <code>SO_PEERFD</code> / <code>pidfd_open(cred.pid)</code>, hashes the open <code>/proc/&lt;pid&gt;/exe</code> fd (immune to path rename), and reads field 22 of <code>/proc/&lt;pid&gt;/stat</code>. The verifier repeats the check on the presenting socket peer. A different binary—or a recycled PID—cannot redeem the token <span class="tag inferred">I</span>. (For delegated flows where <code>varv-super</code> mints a token to invoke <code>root-helper</code>, <code>varv-super</code> itself is the requester <em>and</em> the presenter, keeping the identity check 1-to-1.)</li>
+  <li><code>CLOCK_BOOTTIME</code> (not <code>REALTIME</code>): monotonic and ticks during suspend, so NTP jumps cannot extend expiry and suspending the laptop for an hour immediately expires any pending token <span class="tag inferred">I</span>.</li>
+  <li><code>args_sha256</code>: binds the token to the <em>exact</em> canonicalized payload—e.g., the exact Guix system derivation path for <code>make switch</code>, the exact <code>nftables</code> ruleset hash, or the exact <code>jj</code> bookmark + change ID—not a wildcard command prefix.</li>
+</ul>
+
+<h2 id="root-helper">4. Integration 1: capability-gated <code>root-helper</code> &amp; <code>cap-execd</code></h2>
+
+<p>Reading <code>desktop/build/root-helper/src/main.zig</code> reveals two crucial measured facts that shape this integration <span class="tag measured">M</span>:</p>
+<ol>
+  <li><b>Unauthenticated sensitive actions today:</b> <code>serveConnection</code> (lines 980–1004) checks only <code>cred.uid == cfg.uid</code>, then accepts <code>reboot</code>, <code>dmabuf-snapshot</code>, <code>heavy[-PID]</code>, or <code>charge-limit-{80,100}</code>. The file-drop directory <code>/run/root-helper/requests/</code> accepts the exact same commands without even a live peer PID.</li>
+  <li><b>Strict capability dropping:</b> <code>dropPrivileges()</code> (lines 1034–1060) sets <code>PR_SET_NO_NEW_PRIVS</code> and drops everything except <code>CHOWN</code>, <code>DAC_OVERRIDE</code>, <code>DAC_READ_SEARCH</code>, <code>FOWNER</code>, <code>SYS_PTRACE</code>, and <code>SYS_RESOURCE</code>. That is an exemplary security boundary—we must <em>not</em> ruin it by giving <code>root-helper</code> <code>CAP_NET_ADMIN</code> or unrestricted <code>execve</code>!</li>
+</ol>
+
+<h3>4.1 Clean split: <code>root-helper</code> (tightened) + <code>cap-execd</code> (narrow privileged runner)</h3>
+<p>Rather than bloating <code>root-helper</code>'s capability mask, we keep <code>root-helper</code> minimal and pair it with a tiny sibling Zig daemon <code>cap-execd</code> that verifies the exact same <code>CapTokenV1</code> public key:</p>
+
+<div class="table"><table>
+  <tr><th>Operation</th><th>Today <span class="tag measured">M</span></th><th>With <code>biogate</code></th><th>Daemon &amp; gate</th></tr>
+  <tr><td><code>heavy</code>, <code>heavy-PID</code>, <code>dmabuf-snapshot</code>, <code>charge-limit-{80,100}</code></td><td><code>root-helper</code> socket / requests dir (no gate)</td><td>Unchanged fast path (low-risk, idempotent)</td><td><code>root-helper</code> (v1 line, no token)</td></tr>
+  <tr><td><code>reboot</code> (arms <code>/var/lib/remote-reboot/autologin</code>)</td><td><code>root-helper</code> socket / requests dir (600 s cooldown only!)</td><td><b>Requires <code>CapTokenV1(.root_reboot)</code></b>; file-drop <code>requests/reboot</code> retired</td><td><code>root-helper</code> (v2 <code>cap &lt;hex&gt; reboot</code>)</td></tr>
+  <tr><td><code>herd status</code>, <code>guix offload test/status</code>, <code>roder bench</code></td><td><code>agent-control.scm</code> <code>NOPASSWD</code> sudoers</td><td>Keep passwordless (read-only diagnostics &amp; synthetic uinput bench)</td><td><code>agent-control.scm</code> (shrunk!)</td></tr>
+  <tr><td><code>herd start/stop/restart/enable</code> (<code>roder</code>, <code>beatdropd</code>, <code>tailscaled</code>, <code>iwd</code>, <code>NetworkManager</code>)</td><td>Half in <code>NOPASSWD</code> sudoers, half interactive password <code>sudo</code></td><td><b><code>CapTokenV1(.root_herd_op)</code></b> bound to <code>(op, service)</code>; remove <code>roder</code>/<code>tailscaled</code>/<code>beatdropd</code> mutations from <code>NOPASSWD</code> sudoers</td><td><code>cap-execd</code></td></tr>
+  <tr><td><code>make switch</code> (<code>guix system reconfigure</code>)</td><td>Interactive password <code>sudo</code> only</td><td>Build derivation unprivileged on <code>guix-builder</code>, then <b><code>CapTokenV1(.root_system_switch)</code></b> bound to exact <code>/gnu/store/...-system</code> hash!</td><td><code>cap-execd</code></td></tr>
+  <tr><td>Firewall / <code>nftables</code> reload</td><td>Interactive password <code>sudo</code></td><td><b><code>CapTokenV1(.root_firewall_apply)</code></b> bound to exact ruleset SHA-256</td><td><code>cap-execd</code></td></tr>
+  <tr><td><code>roder</code> raw grab override &amp; sensitive root logs</td><td><code>NOPASSWD</code> <code>cat /var/log/roder.log</code></td><td><b><code>CapTokenV1(.root_roder_grab / .root_log_read)</code></b> bound to exact mode/path</td><td><code>cap-execd</code></td></tr>
+</table></div>
+
+<h3>4.2 Socket v2 extension &amp; verifier in <code>root-helper</code> (Zig)</h3>
+<p>Backwards-compatible extension to <code>serveConnection</code> in <code>desktop/build/root-helper/src/main.zig</code>: existing v1 lines (≤32 bytes) keep working for unauthenticated fast-path requests, while lines starting with <code>cap </code> carry a 384-char hex-encoded <code>CapTokenV1</code> followed by the action line:</p>
+
+<pre><code>const NonceEntry = struct { nonce: [16]u8, expiry_mono_ns: u64 };
+
+pub const CapVerifier = struct {
+    pubkey: [32]u8,
+    seen: [256]NonceEntry = undefined, // ring buffer; 256 &gt;&gt; max approvals per 15s window
+    seen_len: usize = 0,
+    allow_mock: bool = false,
+
+    pub fn verifyAndConsume(
+        self: *CapVerifier,
+        tok: *const CapTokenV1,
+        peer: Ucred,
+        peer_starttime: u64,
+        peer_exe_sha256: [32]u8,
+        expected_action: ActionId,
+        expected_args_sha256: [32]u8,
+        now_mono_ns: u64,
+    ) ?[]const u8 {
+        if (!std.mem.eql(u8, &amp;tok.body.magic, &amp;magic_v1)) return "bad token version";
+        if (tok.body.auth_method == .mock_test and !self.allow_mock) return "mock token refused";
+        if (tok.body.action_id != expected_action) return "action mismatch";
+        if (tok.body.uid != peer.uid or tok.body.pid != peer.pid) return "peer mismatch";
+        if (tok.body.pid_starttime != peer_starttime) return "pid reused";
+        if (!std.mem.eql(u8, &amp;tok.body.exe_sha256, &amp;peer_exe_sha256)) return "binary mismatch";
+        if (!std.mem.eql(u8, &amp;tok.body.args_sha256, &amp;expected_args_sha256)) return "args hash mismatch";
+        if (now_mono_ns &lt; tok.body.issued_mono_ns or now_mono_ns &gt; tok.body.expiry_mono_ns)
+            return "token expired";
+        if (tok.body.expiry_mono_ns - tok.body.issued_mono_ns &gt; 15 * std.time.ns_per_s)
+            return "ttl too long";
+
+        // Verify Ed25519 over domain-separated body bytes.
+        var msg: [15 + 128]u8 = undefined;
+        @memcpy(msg[0..15], "biogate-cap-v1\x00");
+        @memcpy(msg[15..], std.mem.asBytes(&amp;tok.body));
+        const sig = std.crypto.sign.Ed25519.Signature.fromBytes(tok.sig);
+        const pk = std.crypto.sign.Ed25519.PublicKey.fromBytes(self.pubkey) catch return "bad pubkey";
+        sig.verify(&amp;msg, pk) catch return "bad signature";
+
+        // Replay check &amp; single-use consumption (pruning expired entries).
+        var write_idx: usize = 0;
+        for (self.seen[0..self.seen_len]) |e| {
+            if (e.expiry_mono_ns &lt; now_mono_ns) continue;
+            if (std.mem.eql(u8, &amp;e.nonce, &amp;tok.body.nonce)) return "nonce replayed";
+            self.seen[write_idx] = e;
+            write_idx += 1;
+        }
+        self.seen_len = write_idx;
+        if (self.seen_len == self.seen.len) return "nonce table saturated"; // fail closed
+        self.seen[self.seen_len] = .{ .nonce = tok.body.nonce, .expiry_mono_ns = tok.body.expiry_mono_ns };
+        self.seen_len += 1;
+        return null; // verified and consumed
+    }
+};</code></pre>
+
+<p><b>Notice the subtle fail-closed property:</b> if an attacker somehow floods 256 valid nonces in 15 seconds (impossible with human Touch ID, only theoretically relevant under stress), the verifier refuses instead of evicting an unexpired nonce.</p>
+
+<h2 id="segel">5. Integration 2: unspoofable <code>segel</code> Liquid Glass SAO &amp; lockscreen</h2>
+
+<p>A hardware sensor proves <em>the human touched the button</em>; it does <em>not</em> prove <em>what the human thought they were approving</em>. If a malicious window or browser popup can draw a fake "Approve <code>jj status</code>" card on top of the real prompt—or capture screenshots of the prompt, or use <code>roder</code> to dismiss/clickjack it—then Touch ID becomes a rubber stamp. Because <code>segel</code> is our own Zig Wayland compositor with Liquid Glass shaders already driven by <code>desktop/configs/design/tokens.edn</code> <span class="tag measured">M</span>, we can build a genuine <b>Secure Attention Overlay (SAO)</b> right inside the compositor's scene graph.</p>
+
+<h3>5.1 Visual design (using existing design tokens)</h3>
+<p>Drawn directly in <code>segel</code>'s Zig renderer (not as a Wayland client, not in user-editable <code>init.clj</code>):</p>
+<ul>
+  <li><b>Backdrop wash:</b> Full-output dim using <code>:color :bg-deep</code> (<code>#11111b</code>) at <code>0.55</code> alpha plus Gaussian blur, visually demoting every application window below the trust plane <span class="tag measured">M</span>.</li>
+  <li><b>Top-right Liquid Glass Touch ID pill:</b> Anchored near the physical top-right Touch ID power button on the J313 keyboard, using <code>:glass :lens :popup</code> (<code>:bezel 28</code>, <code>:tint-alpha 0.2</code>), <code>:radius :lg</code> (11 px), <code>:font :mono</code> (JetBrains Mono), and a subtle pulsing ring pointing toward the key <span class="tag measured">M</span>.</li>
+  <li><b>Unmistakable action card:</b> Shows (1) <b>Origin badge</b> (<code>varv Worker W3</code>, <code>CLI · ghostty</code>, <code>ssh-agent</code>, <code>root-helper</code>), (2) <b>Human-readable action</b> formatted by <code>biogate</code> from structured templates—never raw caller-supplied prose!, (3) <b>Exact short hash</b> (first 8 hex of <code>args_sha256</code> + target diff/derivation path), (4) <b>Risk tint border</b> (<code>:color :accent</code> normal, <code>:color :warn</code> for push/network, <code>:color :danger</code> for <code>make switch</code> / <code>local/</code> / <code>reboot</code>), and (5) <b>Per-boot random 2-word trust phrase</b> displayed at login and on every real SAO so a fake app cannot even visually mimic the chrome without knowing the phrase <span class="tag guess">G</span>.</li>
+</ul>
+
+<h3>5.2 Anti-spoofing &amp; input lockdown guarantees</h3>
+<ol>
+  <li><b>Compositor-privileged channel:</b> At startup, <code>segel</code> connects to <code>/run/biogate/sao.sock</code>. <code>biogate</code> verifies via <code>SO_PEERCRED</code> that the peer is <code>engstrand</code>'s <code>segel</code> binary (matching the store path of <code>segel</code> via <code>/proc/&lt;pid&gt;/exe</code>) AND holds DRM master (or is the active <code>elogind</code> session compositor on <code>seat0</code>). Only one SAO client is active at a time.</li>
+  <li><b>Strict top-most render pass:</b> The SAO draws in the final compositor pass—strictly above all <code>xdg_toplevel</code>, <code>zwlr_layer_shell</code> (even <code>OVERLAY</code> layer), popups, and <code>snabb</code> HUD overlays. No Wayland client can occlude a single pixel of it.</li>
+  <li><b>Screencopy suppression:</b> Whenever SAO state ≠ <code>.idle</code>, <code>segel</code> refuses or blacks out <code>zwlr_screencopy_manager_v1</code>, <code>ext-image-copy-capture</code>, and <code>xdg-desktop-portal</code> PipeWire frames. Even <code>grim</code> or <code>varv-popup --shot</code> cannot read the prompt <span class="tag inferred">I</span>.</li>
+  <li><b>Immune to <code>roder</code> &amp; <code>segel ctl</code>:</b>
+    <ul>
+      <li><code>roder</code> injects synthetic keys via Linux <code>uinput</code> over <code>/run/roder.sock</code> <span class="tag measured">M</span>. While SAO is active, <code>segel</code> inspects each <code>libinput</code> device's kernel bus type (<code>BUS_VIRTUAL</code> / <code>uinput</code> vs physical <code>BUS_SPI</code> <code>spi-hid-apple</code>) and <b>drops all synthetic keyboard/pointer events</b>.</li>
+      <li>Even physical keyboard input can <b>only cancel</b> (<code>Esc</code>) or switch to password fallback—it can <em>never</em> approve a biometric prompt. Approval comes exclusively from <code>biogate</code> over <code>sao.sock</code> after a real Mesa/SEP or WebAuthn match.</li>
+      <li><code>segel ctl</code> (and <code>snabb</code> <code>init.clj</code> hot-reload hooks) have no API to dismiss, hide, or mutate an active SAO.</li>
+    </ul>
+  </li>
+</ol>
+
+<h3>5.3 SAO &amp; Lockscreen state machine (Zig)</h3>
+<p>The exact same compositor subsystem finally implements real <code>ext-session-lock-v1</code> + native Liquid Glass locking in <code>segel</code>—unblocking remote-reboot auto-login (<code>modules/engstrand/system/greeter.scm</code> lines 81–86 <span class="tag measured">M</span>) and giving sub-second Touch ID unlock without spawning an external lock binary:</p>
+
+<pre><code>pub const SaoState = enum {
+    idle,        // Normal compositing; screencopy &amp; uinput permitted
+    prompting,   // SAO glass pill on top; screencopy redacted; uinput dropped; awaiting biogate
+    pw_fallback, // Password input inside SAO (cold boot, SEP lockout, or user pressed Tab)
+    settling,    // 250 ms visual confirmation (ok green / denied red) before returning to idle
+    locked,      // ext-session-lock-v1 / native lockscreen active; zero client frames rendered
+};
+
+pub const SaoEvent = union(enum) {
+    biogate_show: PromptPayload,   // Only accepted from authenticated biogate fd
+    biogate_match_ok: AuthMethod,  // Real Mesa/SEP or iPhone WebAuthn verified by biogate
+    biogate_match_fail: u8,        // Remaining attempts before SEP lockout (0 =&gt; pw_fallback)
+    biogate_cancel,                // Caller aborted or 15 s laptop timeout (may escalate to phone)
+    physical_key: PhysicalKey,     // Filtered: bus != BUS_VIRTUAL (never uinput/roder!)
+    lock_requested,                // Lid close, idle timeout, Super+L, or SEGEL_LOCK_ON_START
+    settle_timer_done,
+};
+
+pub fn stepSao(state: SaoState, ev: SaoEvent, boot_pw_cleared: bool) SaoState {
+    return switch (state) {
+        .idle =&gt; switch (ev) {
+            .biogate_show =&gt; .prompting,
+            .lock_requested =&gt; .locked,
+            else =&gt; .idle,
+        },
+        .prompting =&gt; switch (ev) {
+            .biogate_match_ok =&gt; .settling,
+            .biogate_match_fail =&gt; |rem| if (rem == 0) .pw_fallback else .prompting,
+            .biogate_cancel =&gt; .settling,
+            .physical_key =&gt; |k| switch (k) {
+                .escape =&gt; .settling,        // notifies biogate: user_denied
+                .tab_password =&gt; .pw_fallback,
+                else =&gt; .prompting,          // keyboard NEVER approves
+            },
+            .lock_requested =&gt; .locked,      // lock always preempts prompt &amp; cancels it
+            else =&gt; .prompting,
+        },
+        .pw_fallback =&gt; switch (ev) {
+            .biogate_match_ok =&gt; .settling,  // PAM password verified (+ touchid-rearm)
+            .biogate_cancel =&gt; .settling,
+            .physical_key =&gt; |k| if (k == .escape) .settling else .pw_fallback,
+            .lock_requested =&gt; .locked,
+            else =&gt; .pw_fallback,
+        },
+        .locked =&gt; switch (ev) {
+            .biogate_match_ok =&gt; |m| if (boot_pw_cleared or m == .pam_password) .idle else .locked,
+            // While locked: clients see blank buffers, all input stays in lock card,
+            // and Touch ID wakes immediately (~100-250 ms) once boot_pw_cleared is true.
+            else =&gt; .locked,
+        },
+        .settling =&gt; switch (ev) {
+            .settle_timer_done =&gt; .idle,
+            .lock_requested =&gt; .locked,
+            else =&gt; .settling,
+        },
+    };
+}</code></pre>
+
+<h2 id="varv">6. Integration 3: <code>varv</code> trust-boundary gates &amp; iPhone WebAuthn fallback</h2>
+
+<p><code>varv-super</code> runs as a Home Shepherd service (<code>modules/engstrand/features/varv.scm</code>) supervising up to 5 Workers and serving the phone Inbox on Tailscale <code>:8443</code> (inbound <code>wlan0</code> dropped, <code>tailscale0</code> open, ML-KEM post-quantum TLS <span class="tag measured">M</span>). Today, <code>desktop/configs/varv/policy.edn</code> defines projects, check commands, and token budgets, but has no runtime gate when a Worker asks to cross a high-impact boundary <span class="tag measured">M</span>.</p>
+
+<h3>6.1 Proposed <code>desktop/configs/varv/policy.edn</code> extension</h3>
+
+<pre><code>;; Addition to desktop/configs/varv/policy.edn
+ :capability-gates
+ {:biogate-socket "/run/biogate/req.sock"
+  :biogate-pubkey "/run/biogate/pubkey"
+  ;; Routing: local segel+Touch ID when unlocked &amp; active; escalate to iPhone after 15 s
+  ;; or immediately when lid is closed / screen is locked.
+  :routing {:laptop-timeout-ms 15000
+            :phone-timeout-ms  60000
+            :escalate-to-phone true}
+  :rules
+  {:system.switch   {:action :root-system-switch :risk :danger  :ttl-s 10
+                     :bind [:store-drv-path :diff-summary-sha256]}
+   :vcs.push        {:action :varv-vcs-push      :risk :warn    :ttl-s 10
+                     :bind [:repo :remote :bookmark :change-id]}
+   :fs.local-access {:action :varv-local-access  :risk :danger  :ttl-s 5
+                     :bind [:path :op]}
+   :net.egress      {:action :varv-net-egress    :risk :warn    :ttl-s 10
+                     :bind [:host :method :body-sha256]}
+   :budget.override {:action :varv-budget-override :risk :normal :ttl-s 15
+                     :bind [:thread-id :extra-tokens :usd-cap]}}}</code></pre>
+
+<h3>6.2 Phone Tailscale WebAuthn / Passkey fallback</h3>
+<p>Autonomous Workers often finish a build or hit a trust gate while the laptop lid is closed or you are walking around with your iPhone. Rather than blocking until you return—or weakening security with a plain HTTP "Approve" button that a compromised <code>varv-super</code> could forge—we use <b>FIDO2 / WebAuthn Passkeys</b> backed by the iPhone's Secure Enclave:</p>
+
+<div class="fig">
+<svg viewBox="0 0 840 326" role="img" aria-label="Phone Tailscale WebAuthn fallback sequence diagram" xmlns="http://www.w3.org/2000/svg" font-size="11.5">
+  <defs>
+    <marker id="sa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2f6f8f"/></marker>
+    <marker id="sp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#7a4fa0"/></marker>
+    <marker id="sg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2e7d4f"/></marker>
+  </defs>
+
+  <!-- Swimlane headers -->
+  <rect x="20" y="10" width="150" height="36" rx="6" fill="#f7efdc" stroke="#8a6a1f"/>
+  <text x="95" y="33" text-anchor="middle" font-weight="700" fill="#1c2230">varv-super (uid=1000)</text>
+
+  <rect x="225" y="10" width="150" height="36" rx="6" fill="#e6f0f5" stroke="#2f6f8f"/>
+  <text x="300" y="33" text-anchor="middle" font-weight="700" fill="#1c2230">biogate (root)</text>
+
+  <rect x="440" y="10" width="165" height="36" rx="6" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="522" y="33" text-anchor="middle" font-weight="700" fill="#1c2230">Tailscale :8443 (PQ-TLS)</text>
+
+  <rect x="665" y="10" width="155" height="36" rx="6" fill="#f0e9f6" stroke="#7a4fa0"/>
+  <text x="742" y="33" text-anchor="middle" font-weight="700" fill="#1c2230">iPhone Passkey (SE)</text>
+
+  <!-- Lifelines -->
+  <line x1="95" y1="46" x2="95" y2="270" stroke="#dedad0" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <line x1="300" y1="46" x2="300" y2="270" stroke="#dedad0" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <line x1="522" y1="46" x2="522" y2="270" stroke="#dedad0" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <line x1="742" y1="46" x2="742" y2="270" stroke="#dedad0" stroke-width="1.5" stroke-dasharray="4 3"/>
+
+  <!-- Step 1 -->
+  <line x1="95" y1="74" x2="296" y2="74" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#sa)"/>
+  <text x="195" y="68" text-anchor="middle" fill="#1c2230">1. req(vcs.push, args_sha256)</text>
+
+  <!-- Step 2 -->
+  <line x1="300" y1="108" x2="99" y2="108" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#sa)"/>
+  <text x="199" y="102" text-anchor="middle" fill="#5d6678">2. lid closed / 15s timeout → Challenge(nonce, hash, 60s)</text>
+
+  <!-- Step 3 -->
+  <line x1="95" y1="142" x2="738" y2="142" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#sg)"/>
+  <text x="415" y="136" text-anchor="middle" fill="#2e7d4f">3. push Inbox approval card + biogate WebAuthn challenge</text>
+
+  <!-- Step 4 (iPhone SE box) -->
+  <rect x="650" y="156" width="180" height="42" rx="6" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.3"/>
+  <text x="740" y="174" text-anchor="middle" font-weight="600" fill="#7a4fa0">4. Face ID (UV=required)</text>
+  <text x="740" y="190" text-anchor="middle" font-size="10.5" fill="#5d6678">signs authData || SHA256(clientData)</text>
+
+  <!-- Step 5 -->
+  <line x1="742" y1="218" x2="304" y2="218" stroke="#7a4fa0" stroke-width="1.5" marker-end="url(#sp)"/>
+  <text x="525" y="212" text-anchor="middle" fill="#7a4fa0">5. WebAuthn assertion relayed via varv-super → biogate</text>
+
+  <!-- Step 6 -->
+  <line x1="300" y1="254" x2="99" y2="254" stroke="#2e7d4f" stroke-width="1.8" marker-end="url(#sg)"/>
+  <text x="199" y="248" text-anchor="middle" font-weight="600" fill="#2e7d4f">6. verify P-256 + signCount↑ → CapTokenV1(webauthn_phone)</text>
+
+  <!-- Footer note -->
+  <rect x="20" y="280" width="800" height="36" rx="6" fill="#f7f6f2" stroke="#dedad0"/>
+  <text x="420" y="302" text-anchor="middle" fill="#5d6678"><tspan font-weight="700" fill="#1c2230">Zero-trust relay:</tspan> varv-super only shuttles opaque challenges &amp; assertions. It cannot forge Face ID or mint CapTokenV1.</text>
+</svg>
+<div class="figcap"><b>Figure 2.</b> Away-from-laptop approval flow. The iPhone's registered Passkey public key is stored root-only in <code>/etc/biogate/passkeys.edn</code> (never writable by <code>uid=1000</code>), and <code>biogate</code> enforces <code>UV=1</code>, exact challenge binding to <code>args_sha256</code>, and monotonic <code>signCount</code>.</div>
+</div>
+
+<p><b>Important subtlety on WebAuthn RP ID &amp; display integrity:</b> Tailscale MagicDNS gives the laptop a stable HTTPS origin (<code>&lt;host&gt;.&lt;tailnet&gt;.ts.net</code>) with a valid certificate, which Safari/iOS WebAuthn requires for Passkeys <span class="tag inferred">I</span>. Because <code>varv-super</code> renders the web page on the phone, a compromised <code>varv-super</code> could theoretically display misleading text on the phone UI while passing a different <code>args_sha256</code> in the challenge. Two clean mitigations close even that gap <span class="tag guess">G</span>:</p>
+<ul>
+  <li><b>Defense 1 (Policy restriction):</b> Restrict <code>auth_method == .webauthn_phone</code> to non-root-equivalent actions by default (e.g., <code>vcs.push</code>, <code>budget.override</code>, <code>reboot</code>), requiring local physical <code>.touchid_sep</code> for <code>system.switch</code> or <code>fs.local-access</code>—or let the user opt in per action.</li>
+  <li><b>Defense 2 (Signed summary inside WebAuthn):</b> <code>biogate</code> signs the human-readable summary string alongside the challenge, and a tiny read-only static service (or pinned Service Worker verifying <code>biogate</code>'s pubkey in the phone PWA) verifies the summary signature before invoking <code>navigator.credentials.get()</code>!</li>
+</ul>
+
+<h2 id="ssh-jj">7. Integration 4: hardware-gated <code>ssh-agent</code> &amp; <code>jj</code> commit signing</h2>
+
+<p>Both SSH logins (e.g., to <code>guix-builder</code> or GitHub) and <code>jj</code> commit signatures (<code>signing.backend = "ssh"</code> via OpenSSH <code>ssh-keygen -Y sign</code>) speak the standard OpenSSH agent protocol over <code>SSH_AUTH_SOCK</code> <span class="tag inferred">I</span>. A small <code>bio-ssh-agent</code> daemon wraps signing keys so every signature requires an explicit physical tap:</p>
+
+<ul>
+  <li><b>Payload inspection before prompting:</b> When a client sends <code>SSH2_AGENTC_SIGN_REQUEST</code>, <code>bio-ssh-agent</code> parses the signed blob format:
+    <ul>
+      <li>If the blob begins with <code>"SSHSIG"</code> and namespace <code>"git"</code>, it requests <code>ActionId.jj_commit_sign</code>, showing the repo/key fingerprint and payload digest on <code>segel</code>'s Liquid Glass pill.</li>
+      <li>If the blob is an RFC 4252 <code>publickey</code> userauth payload, it extracts the remote username and algorithm, requesting <code>ActionId.ssh_sign</code>.</li>
+      <li>Unrecognized blob formats are refused (fail closed), preventing a confused-deputy attack where an SSH server tricks the agent into signing a Git/<code>jj</code> commit!</li>
+    </ul>
+  </li>
+  <li><b>Two key-storage tiers (honest about AP vs SEP guarantees):</b>
+    <ul>
+      <li><b>Tier A (Stages 1–3, works today):</b> Private key stored encrypted in a dedicated <code>bio-ssh-agent</code> system user's memory (or hardware YubiKey <code>sk-ed25519</code>), released only upon presenting a fresh <code>CapTokenV1</code> from <code>biogate</code>. Protects completely against <code>uid=1000</code> Workers/malware exfiltrating <code>~/.ssh/id_*</code>!</li>
+      <li><b>Tier B (Stage 4, with <code>apple_sep</code>):</b> Private key sealed in SEP SKS (via Aurora's SEP-backed SSH / Linux <code>trusted</code> key integration noted in <code>docs/touch-id-plan.html</code> §2 &amp; §6 <span class="tag measured">M</span>). Even offline NVMe theft cannot extract the raw key material; if sepOS SKS biometric ACLs are wired for ECDSA-P256 signing inside the enclave, the private key never leaves the SEP silicon at all <span class="tag guess">G</span>.</li>
+    </ul>
+  </li>
+</ul>
+
+<h2 id="threat-model">8. Threat model &amp; trust boundaries</h2>
+
+<p>Security designs fail when they hide their boundaries. Figure 3 draws the exact three zones on this machine, including the honest permissive-boot caveat documented in <code>docs/touch-id-plan.html</code> §6.</p>
+
+<div class="fig">
+<svg viewBox="0 0 840 368" role="img" aria-label="Three trust zones: Untrusted uid=1000, AP Trusted Computing Base, and Hardware Roots of Trust" xmlns="http://www.w3.org/2000/svg" font-size="11.5">
+  <defs>
+    <marker id="tb-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#b3382c"/></marker>
+    <marker id="tb-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2f6f8f"/></marker>
+    <marker id="tb-p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#7a4fa0"/></marker>
+  </defs>
+
+  <!-- Zone A -->
+  <rect x="12" y="14" width="248" height="340" rx="10" fill="#f8e3e0" fill-opacity="0.45" stroke="#b3382c" stroke-width="1.6" stroke-dasharray="6 3"/>
+  <text x="136" y="36" text-anchor="middle" font-weight="700" fill="#b3382c">Zone A: Untrusted (uid=1000)</text>
+
+  <rect x="26" y="50" width="220" height="44" rx="6" fill="#fff" stroke="#dedad0"/>
+  <text x="136" y="69" text-anchor="middle" font-weight="600" fill="#1c2230">varv Workers (5x) &amp; Router</text>
+  <text x="136" y="85" text-anchor="middle" font-size="10.5" fill="#5d6678">prompt-injectable · full repo access</text>
+
+  <rect x="26" y="104" width="220" height="44" rx="6" fill="#fff" stroke="#dedad0"/>
+  <text x="136" y="123" text-anchor="middle" font-weight="600" fill="#1c2230">Chrome · shells · Wayland apps</text>
+  <text x="136" y="139" text-anchor="middle" font-size="10.5" fill="#5d6678">can open windows, run grim, call ctl</text>
+
+  <rect x="26" y="158" width="220" height="44" rx="6" fill="#fff" stroke="#dedad0"/>
+  <text x="136" y="177" text-anchor="middle" font-weight="600" fill="#1c2230">roder clients (/run/roder.sock)</text>
+  <text x="136" y="193" text-anchor="middle" font-size="10.5" fill="#5d6678">can inject uinput keystrokes</text>
+
+  <rect x="26" y="212" width="220" height="44" rx="6" fill="#fff" stroke="#dedad0"/>
+  <text x="136" y="231" text-anchor="middle" font-weight="600" fill="#1c2230">segel init.clj (snabb user config)</text>
+  <text x="136" y="247" text-anchor="middle" font-size="10.5" fill="#5d6678">user-writable · excluded from SAO</text>
+
+  <rect x="26" y="272" width="220" height="68" rx="6" fill="#f8e3e0" stroke="#b3382c"/>
+  <text x="136" y="292" text-anchor="middle" font-weight="700" fill="#b3382c">Attacker model</text>
+  <text x="136" y="309" text-anchor="middle" font-size="10.5" fill="#1c2230">Arbitrary code exec as engstrand.</text>
+  <text x="136" y="325" text-anchor="middle" font-size="10.5" fill="#1c2230">Can REQUEST; never mint or approve.</text>
+
+  <!-- Zone B -->
+  <rect x="286" y="14" width="276" height="340" rx="10" fill="#e6f0f5" fill-opacity="0.55" stroke="#2f6f8f" stroke-width="1.6"/>
+  <text x="424" y="36" text-anchor="middle" font-weight="700" fill="#2f6f8f">Zone B: AP Privileged TCB</text>
+
+  <rect x="302" y="50" width="244" height="44" rx="6" fill="#fff" stroke="#2e7d4f"/>
+  <text x="424" y="69" text-anchor="middle" font-weight="600" fill="#1c2230">segel Zig Core (SAO + Lock)</text>
+  <text x="424" y="85" text-anchor="middle" font-size="10.5" fill="#2e7d4f">top-most glass · drops uinput &amp; grim</text>
+
+  <rect x="302" y="104" width="244" height="44" rx="6" fill="#fff" stroke="#2f6f8f"/>
+  <text x="424" y="123" text-anchor="middle" font-weight="600" fill="#1c2230">biogate (root / sys daemon)</text>
+  <text x="424" y="139" text-anchor="middle" font-size="10.5" fill="#2f6f8f">Ed25519 key in mlock · /dev/sep-bio</text>
+
+  <rect x="302" y="158" width="244" height="44" rx="6" fill="#fff" stroke="#2f6f8f"/>
+  <text x="424" y="177" text-anchor="middle" font-weight="600" fill="#1c2230">root-helper &amp; cap-execd</text>
+  <text x="424" y="193" text-anchor="middle" font-size="10.5" fill="#2f6f8f">verify pubkey + pidfd + nonce + hash</text>
+
+  <rect x="302" y="212" width="244" height="44" rx="6" fill="#fff" stroke="#5d6678"/>
+  <text x="424" y="231" text-anchor="middle" font-weight="600" fill="#1c2230">Linux kernel + apple_sep (42.6k LOC)</text>
+  <text x="424" y="247" text-anchor="middle" font-size="10.5" fill="#5d6678">SO_PEERCRED · pidfd · SPI2 relay</text>
+
+  <rect x="302" y="272" width="244" height="68" rx="6" fill="#f7efdc" stroke="#8a6a1f"/>
+  <text x="424" y="291" text-anchor="middle" font-weight="700" fill="#8a6a1f">Honest AP limit (touch-id-plan §6)</text>
+  <text x="424" y="308" text-anchor="middle" font-size="10.5" fill="#1c2230">Asahi permissive boot = unmeasured</text>
+  <text x="424" y="324" text-anchor="middle" font-size="10.5" fill="#1c2230">kernel. AP root can bypass Zone B.</text>
+
+  <!-- Zone C -->
+  <rect x="588" y="14" width="240" height="340" rx="10" fill="#f0e9f6" fill-opacity="0.55" stroke="#7a4fa0" stroke-width="1.6"/>
+  <text x="708" y="36" text-anchor="middle" font-weight="700" fill="#7a4fa0">Zone C: Hardware Roots</text>
+
+  <rect x="602" y="54" width="212" height="106" rx="6" fill="#fff" stroke="#7a4fa0"/>
+  <text x="708" y="74" text-anchor="middle" font-weight="700" fill="#1c2230">M1 SEP (sepOS 13.5) + Mesa</text>
+  <text x="708" y="93" text-anchor="middle" font-size="10.5" fill="#5d6678">• Authenticated SPI2 sensor frames</text>
+  <text x="708" y="109" text-anchor="middle" font-size="10.5" fill="#5d6678">• Templates &amp; 5-try lockout in SEP</text>
+  <text x="708" y="125" text-anchor="middle" font-size="10.5" fill="#5d6678">• xART anti-replay counters</text>
+  <text x="708" y="141" text-anchor="middle" font-size="10.5" fill="#7a4fa0">• SKS keys resist AP compromise</text>
+
+  <rect x="602" y="176" width="212" height="90" rx="6" fill="#fff" stroke="#7a4fa0"/>
+  <text x="708" y="196" text-anchor="middle" font-weight="700" fill="#1c2230">iPhone Secure Enclave</text>
+  <text x="708" y="215" text-anchor="middle" font-size="10.5" fill="#5d6678">• Separate physical device TCB</text>
+  <text x="708" y="231" text-anchor="middle" font-size="10.5" fill="#5d6678">• Face ID WebAuthn (UV=1)</text>
+  <text x="708" y="247" text-anchor="middle" font-size="10.5" fill="#7a4fa0">• Unforgeable even by AP root</text>
+
+  <rect x="602" y="280" width="212" height="60" rx="6" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="708" y="300" text-anchor="middle" font-weight="700" fill="#2e7d4f">Physical Human Presence</text>
+  <text x="708" y="317" text-anchor="middle" font-size="10.5" fill="#1c2230">Power button tap or iPhone Face ID</text>
+  <text x="708" y="331" text-anchor="middle" font-size="10.5" fill="#1c2230">bound to exact action hash.</text>
+
+  <!-- Cross-boundary arrows -->
+  <line x1="260" y1="126" x2="286" y2="126" stroke="#b3382c" stroke-width="1.8" marker-end="url(#tb-r)"/>
+  <line x1="562" y1="126" x2="588" y2="126" stroke="#7a4fa0" stroke-width="1.8" marker-end="url(#tb-p)"/>
+</svg>
+<div class="figcap"><b>Figure 3.</b> Trust boundaries. The primary security jump is Zone A → Zone B (stopping any compromised <code>uid=1000</code> Worker, browser, or <code>roder</code> script from escalating or spoofing prompts), reinforced by Zone C silicon attestation.</div>
+</div>
+
+<h3>8.1 Concrete attack vectors &amp; defenses</h3>
+
+<div class="table"><table>
+  <tr><th>Attack vector</th><th>How an attacker tries it</th><th>Concrete defense in this design</th></tr>
+  <tr><td><b>Prompt spoofing / UI redressing</b></td><td>A rogue Worker opens a Wayland window (or layer-shell overlay) mimicking the Touch ID pill to trick you into touching the sensor for a different action.</td><td><code>segel</code> renders the SAO in its final Zig compositor pass above all clients, dims the entire screen, shows a per-boot trust phrase, and formats the action string from <code>biogate</code>'s structured schema—not freeform caller text <span class="tag inferred">I</span>.</td></tr>
+  <tr><td><b>Token replay</b></td><td>An attacker sniffs or re-submits a valid <code>CapTokenV1</code> within its 10 s lifetime.</td><td>Every token carries a 128-bit CSPRNG <code>nonce</code>; each verifier records consumed nonces until <code>expiry_mono_ns</code> and rejects duplicates (failing closed if the table fills) <span class="tag inferred">I</span>.</td></tr>
+  <tr><td><b>PID reuse / binary swap (TOCTOU)</b></td><td>A benign binary requests approval; attacker kills it, spawns malware on the same PID, or swaps the symlink target before redeeming the token.</td><td><code>biogate</code> and the verifier both bind <code>SO_PEERCRED.pid</code> + <code>/proc/&lt;pid&gt;/stat</code> starttime + SHA-256 of the open <code>/proc/&lt;pid&gt;/exe</code> fd (never the path string) <span class="tag inferred">I</span>.</td></tr>
+  <tr><td><b>Synthetic <code>roder</code> / <code>segel ctl</code> injection</b></td><td>A Worker writes keystrokes to <code>/run/roder.sock</code> or sends <code>segel ctl</code> commands to approve, click, or dismiss/race the SAO.</td><td>Approval <b>cannot</b> come from any input device—only <code>biogate</code> after hardware attestation. Furthermore, while SAO is active, <code>segel</code> drops all <code>BUS_VIRTUAL</code> (<code>uinput</code>) events and ignores <code>segel ctl</code> SAO mutations <span class="tag inferred">I</span>.</td></tr>
+  <tr><td><b>Prompt-timing clickjacking ("tap ambush")</b></td><td>Malware waits until you are reaching for Touch ID (e.g., for an innocent prompt) and races a second malicious request onto the screen 10 ms before your finger lands.</td><td><b>500 ms settle-before-arm guard:</b> <code>biogate</code> enforces a single active prompt queue (no preemption) and refuses to arm the Mesa sensor for 500 ms after rendering a new prompt—and discards any finger already resting on the sensor when the prompt appeared (finger-lift required) <span class="tag guess">G</span>.</td></tr>
+  <tr><td><b>Compromised <code>varv-super</code> self-approving phone fallback</b></td><td><code>varv-super</code> (<code>uid=1000</code>) fabricates a "human clicked Approve on iPhone" response.</td><td><code>biogate</code> requires a valid FIDO2 WebAuthn P-256 signature from the iPhone's Secure Enclave over <code>biogate</code>'s own <code>Challenge(nonce, args_sha256)</code>, with <code>UV=1</code> and strictly increasing <code>signCount</code>, verified against root-only <code>/etc/biogate/passkeys.edn</code> <span class="tag inferred">I</span>.</td></tr>
+  <tr><td><b>What this does <em>not</em> stop</b></td><td>(1) Ring-0 kernel exploit or AP root compromise (Asahi permissive boot). (2) Physical coercion / lifted fingerprint. (3) Bugs inside Aurora's 42.6k-line <code>apple_sep</code> driver or macOS xART collision.</td><td>Explicitly accepted limits from <code>docs/touch-id-plan.html</code> §6–7. Mitigated by keeping Stage 0–3 SEP-free, keeping <code>root-helper</code> minimal, and storing SSH/<code>jj</code> keys in SEP SKS once Stage 4 lands <span class="tag measured">M</span>.</td></tr>
+</table></div>
+
+<h2 id="invariants">9. Formal safety invariants (Quint)</h2>
+
+<p>Before writing daemon code, we model the capability protocol and SAO state machine in Quint so Apalache/simulator can exhaustively check that no interleaving of concurrent Workers, timeouts, PID reuse, or synthetic input violates authority boundaries:</p>
+
+<pre><code>module biogate_cap {
+  type Nonce = int
+  type Hash = int
+  type PidKey = { uid: int, pid: int, start: int, exe: Hash }
+  type Action = { id: str, args_hash: Hash }
+  type AuthMethod = SEP | WebAuthn | Password
+
+  type Token = {
+    peer: PidKey, action: Action, nonce: Nonce,
+    issued: int, expiry: int, method: AuthMethod, signed: bool
+  }
+
+  var now: int
+  var sao_state: str               // "idle" | "prompting" | "locked"
+  var active_req: Set[{ peer: PidKey, action: Action, shown_at: int }]
+  var human_approved: Set[{ peer: PidKey, action: Action, method: AuthMethod }]
+  var issued_tokens: Set[Token]
+  var consumed_nonces: Set[Nonce]
+  var executed: Set[{ peer: PidKey, action: Action, nonce: Nonce }]
+
+  // Invariant 1: No privileged execution without explicit prior human approval of the exact (peer, action).
+  val inv_no_unapproved_exec =
+    executed.forall(e =&gt;
+      human_approved.exists(h =&gt; h.peer == e.peer and h.action == e.action))
+
+  // Invariant 2: Single-use nonces — no nonce is ever executed twice.
+  val inv_single_use =
+    executed.forall(e1 =&gt; executed.forall(e2 =&gt;
+      (e1.nonce == e2.nonce) implies (e1 == e2)))
+
+  // Invariant 3: Bounded TTL &amp; no execution after expiry.
+  val inv_bounded_ttl =
+    issued_tokens.forall(t =&gt; t.expiry &gt;= t.issued and t.expiry - t.issued &lt;= 15)
+
+  // Invariant 4: Tap-ambush prevention — at most one active SAO prompt at any instant,
+  // and SEP matching cannot complete within 500 ms of prompt display.
+  val inv_single_sao_no_ambush =
+    active_req.size() &lt;= 1 and
+    (sao_state == "locked" implies active_req.size() == 0)
+
+  // Invariant 5: Every executed token was genuinely signed by biogate and recorded in consumed_nonces.
+  val inv_signed_and_consumed =
+    executed.forall(e =&gt;
+      e.nonce.in(consumed_nonces) and
+      issued_tokens.exists(t =&gt; t.signed and t.nonce == e.nonce and t.peer == e.peer and t.action == e.action))
+}</code></pre>
+
+<h2 id="verify">10. Verification plan (mock-sensor on <code>test-display</code> to hardware)</h2>
+
+<p>Every new component gets a rule in <code>desktop/build/checks/checks.edn</code> matching the repo's fast/slow split (<code>make test</code> vs <code>make verify</code>) <span class="tag measured">M</span>, and never touches the user's live Chrome or <code>segel</code> session:</p>
+
+<ol>
+  <li><b>Zig unit tests (<code>zig build test</code> under <code>zig-0.17</code>, &lt;2 s):</b>
+    <ul>
+      <li><code>CapTokenV1</code> layout size assertion (192 B), valid Ed25519 sign/verify, bit-flip rejection across all 128 body bytes.</li>
+      <li>Rejection of: wrong <code>ActionId</code>, wrong <code>args_sha256</code>, mismatched <code>pid_starttime</code> (simulated PID reuse), mismatched <code>exe_sha256</code>, expired <code>CLOCK_BOOTTIME</code>, TTL &gt; 15 s, replayed nonce, saturated nonce table (fail-closed), and <code>.mock_test</code> tokens when <code>--allow-mock-tokens</code> is off.</li>
+      <li>WebAuthn assertion verifier against recorded FIDO2 P-256 test vectors (checking <code>rpIdHash</code>, <code>UP|UV</code> flags, challenge mismatch, and <code>signCount</code> rollback rejection).</li>
+    </ul>
+  </li>
+  <li><b>Fixture-tree <code>root-helper</code> &amp; <code>cap-execd</code> tests (<code>snabb desktop/build/root-helper/test.bb</code>):</b>
+    <ul>
+      <li>Run <code>root-helper --root &lt;tmpdir&gt; --biogate-pubkey &lt;tmpkey&gt; --allow-mock-tokens</code>; verify unauthenticated <code>reboot</code> on the socket and <code>requests/reboot</code> file-drop are both refused, while a valid <code>CapTokenV1(.root_reboot)</code> succeeds once and its immediate replay returns <code>refused: nonce replayed</code>.</li>
+    </ul>
+  </li>
+  <li><b>Adversarial UI &amp; input tests on <code>test-display</code> / nested <code>segel --headless</code> (slow/verify check):</b>
+    <ul>
+      <li>Launch <code>biogate --mock-sensor /tmp/.../mock-bio.sock</code> paired with an isolated headless <code>segel</code> inside <code>test-display</code>.</li>
+      <li><b>Spoof test:</b> An adversarial Wayland client opens a fullscreen <code>zwlr_layer_shell</code> <code>OVERLAY</code> surface painted solid red; trigger a <code>biogate</code> prompt and verify via compositor internal frame-readback that the Liquid Glass SAO renders strictly on top of the red overlay.</li>
+      <li><b>Screencopy redaction test:</b> Run <code>grim</code> during <code>SaoState.prompting</code> and assert the captured PNG is redacted/blocked (zero SAO pixels leaked).</li>
+      <li><b>Synthetic input immunity test:</b> Inject <code>Return</code>, <code>Space</code>, and <code>Esc</code> via <code>wtype</code> / virtual <code>uinput</code> during <code>.prompting</code>; assert state remains <code>.prompting</code> and zero tokens are minted.</li>
+      <li><b>Tap-ambush test:</b> Send a mock finger match 100 ms after prompt display; assert rejected by the 500 ms settle guard. Send again at 600 ms; assert valid <code>CapTokenV1</code> minted and redeemed once.</li>
+      <li><b>Lockscreen test:</b> Trigger <code>lock_requested</code>, verify client windows stop receiving input and <code>SEGEL_LOCK_ON_START=1</code> holds until mock unlock succeeds (then re-enable <code>autologin?</code> in <code>greeter.scm</code>'s QEMU VM test <code>desktop/build/greeter/vm-test.bb</code> <span class="tag measured">M</span>!).</li>
+    </ul>
+  </li>
+  <li><b>Quint model check:</b> <code>quint verify biogate_cap.qnt --invariant=inv_no_unapproved_exec</code> (and all 5 invariants) as a fast check in <code>checks.edn</code>.</li>
+  <li><b>Live hardware verification (Stage 4 only):</b> After <code>touch-id-plan.html</code> Stage 3 passes (<code>Touch ID: restored 1</code> across reboot), run 20 end-to-end <code>biogate</code> prompts on the physical J313 Mesa sensor, measure tap-to-token p50/p99 latency (target &lt;200 ms), verify lid-closed automatic fallback to iPhone Face ID WebAuthn over Tailscale, and verify 5 wrong fingers transition cleanly to <code>.pw_fallback</code> + re-arm.</li>
+</ol>
+
+<h2 id="rollout">11. Phased Stage 0→4 plan, break-glass &amp; rollback</h2>
+
+<div class="table"><table>
+  <tr><th>Stage</th><th>Scope</th><th>Effort <span class="tag guess">G</span></th><th>Exit criteria &amp; macOS risk</th></tr>
+  <tr><td><b>Stage 0: Spec &amp; Wire Format</b></td><td>Write <code>biogate_cap.qnt</code>, Zig <code>CapTokenV1</code> + <code>CapVerifier</code> library, and unit tests. Run <code>touch-id-plan.html</code> Stage 0 read-only backups if desired.</td><td>1–2 days</td><td>Quint invariants hold; <code>zig build test</code> passes. <b>Zero SEP / macOS risk.</b></td></tr>
+  <tr><td><b>Stage 1: <code>biogate</code> + Phone WebAuthn + <code>root-helper</code> v2</b></td><td>Build <code>biogate</code> with <code>PasswordBackend</code> and <code>WebAuthnPhoneBackend</code> (using existing Tailscale <code>:8443</code>). Upgrade <code>root-helper</code> to gate <code>reboot</code>; introduce <code>cap-execd</code> for <code>make switch</code> and firewall; shrink <code>agent-control.scm</code> <code>NOPASSWD</code> list.</td><td>4–6 days</td><td>iPhone Face ID approves a real <code>root-helper</code> reboot and <code>make switch</code>; unauthenticated <code>reboot</code> refused; <code>test.bb</code> green. <b>Zero SEP / macOS risk.</b></td></tr>
+  <tr><td><b>Stage 2: Native <code>segel</code> SAO &amp; Lockscreen</b></td><td>Implement <code>SaoState</code> Liquid Glass overlay + <code>ext-session-lock-v1</code> inside <code>segel</code>; wire <code>/run/biogate/sao.sock</code>; suppress screencopy &amp; <code>uinput</code> during SAO; flip <code>autologin?</code> ready in <code>greeter.scm</code>.</td><td>5–7 days</td><td>All adversarial <code>test-display</code> checks pass (overlay-on-top, <code>grim</code> redacted, synthetic keys ignored); <code>greeter/vm-test.bb</code> passes with lock-on-start. <b>Zero SEP / macOS risk.</b></td></tr>
+  <tr><td><b>Stage 3: <code>varv</code> Policy Gates &amp; <code>bio-ssh-agent</code></b></td><td>Wire <code>:capability-gates</code> in <code>desktop/configs/varv/policy.edn</code> and <code>varv-super</code>; ship <code>bio-ssh-agent</code> for SSH + <code>jj</code> commit signing (Tier A isolated key store).</td><td>3–5 days</td><td>A Worker requesting <code>jj git push</code> or <code>local/</code> pauses, pops SAO (or iPhone Passkey), and executes only the exact approved hash. <b>Zero SEP / macOS risk.</b></td></tr>
+  <tr><td><b>Stage 4: Plug in M1 Mesa / SEP Backend</b></td><td><b>Blocked on <code>touch-id-plan.html</code> Go/No-Go 1 &amp; 2.</b> Implement <code>AppleSepBackend</code> talking directly to <code>/dev/sep-bio</code> ioctl v4/v5 (+ SEP SKS Tier B keys for <code>bio-ssh-agent</code>).</td><td>3–5 days (after kernel bring-up)</td><td>100 ms physical power-button tap approves SAO prompts, unlocks <code>segel</code> lockscreen, and signs <code>jj</code> commits; macOS Touch ID verified or explicitly retired.</td></tr>
+</table></div>
+
+<div class="card warn">
+<b>Break-glass &amp; rollback guarantees (no lockout, ever):</b>
+<ul>
+  <li><b>TTY &amp; Greeter untouched:</b> <code>tty1–tty6</code> keep plain PAM password login (<code>Ctrl+Alt+F1..F6</code>), and <code>desktop/build/greeter/segel-greeter.scm</code> keeps its 15 s fallback to <code>tuigreet</code> <span class="tag measured">M</span>.</li>
+  <li><b>Emergency <code>sudo</code> preserved:</b> <code>%default-sudoers</code> (<code>%wheel ALL=(ALL) ALL</code> in <code>modules/engstrand/system/sudoers.scm</code> <span class="tag measured">M</span>) stays intact so password <code>sudo</code> always works if <code>biogate</code> or <code>cap-execd</code> crashes.</li>
+  <li><b>Fail-closed, never deadlock:</b> If <code>biogate</code> is down, <code>root-helper</code> keeps serving fast-path ops (<code>heavy</code>, <code>charge-limit</code>, <code>dmabuf-snapshot</code>, OOM protection, log copying) and simply refuses gated ops; <code>segel</code> lockscreen falls back directly to local PAM password verification.</li>
+  <li><b>One-switch rollback:</b> A single Guix system flag (<code>#:biogate? #f</code>) restores v1 <code>root-helper</code> and the prior <code>agent-control.scm</code> ruleset—and the previous GRUB generation always boots cleanly without <code>biogate</code>.</li>
+</ul>
+</div>
+
+<h2 id="questions">12. Open questions</h2>
+<ol>
+  <li><b>Should Stages 1–3 ship ahead of Stage 4?</b> Shipping <code>biogate</code> with iPhone Face ID WebAuthn + native <code>segel</code> Liquid Glass SAO/lockscreen gives ~85% of the security and UX win immediately—fixing the <code>root-helper</code> reboot gap, unlocking T444 remote-reboot auto-login, and gating <code>varv</code> Workers—with zero macOS xART risk. Do you want to build Stages 0–3 now while waiting on Aurora/Asahi for Stage 4?</li>
+  <li><b>Which actions should allow iPhone WebAuthn vs require local physical presence?</b> Default proposal: <code>vcs.push</code>, <code>budget.override</code>, <code>reboot</code>, and <code>herd-op</code> allow iPhone Face ID; <code>system.switch</code> and <code>fs.local-access</code> require local laptop confirmation (or a signed summary verified by a pinned phone Service Worker). Where do you want that line?</li>
+  <li><b><code>fprintd</code> coexistence in Stage 4:</b> Should <code>biogate</code> own <code>/dev/sep-bio</code> exclusively (cleanest TCB, plus a tiny <code>pam_biogate.so</code> for <code>sudo</code>/<code>polkit</code>), or should <code>biogate</code> talk to <code>fprintd-aurora</code> over D-Bus so off-the-shelf PAM tools need zero custom PAM module? Exclusive ownership is stronger; D-Bus is less code to carry.</li>
+  <li><b><code>make switch</code> UX with <code>cap-execd</code>:</b> Running <code>guix system reconfigure</code> builds the system derivation first (unprivileged via <code>guix-daemon</code> / <code>guix-builder</code>), then activates it as root. Splitting <code>make switch</code> into <em>build → display derivation diff on SAO → tap Touch ID → activate</em> avoids asking for Touch ID before a 3-minute build even succeeds—confirm you like that two-phase UX?</li>
+</ol>
+
+</main></body></html>

@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Deep-dive architecture for Antithesis-in-a-Box: a single-process deterministic simulation testing (DST) harness (virke.sim) spanning roder, segel, tern, varv-super, snabb and malm, coupled to a nightly autonomous bug-hunting loop on guix-builder.">
+<title>Antithesis-in-a-Box: Deterministic Time-Travel Simulation &amp; Autonomous Bug-Hunting</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Antithesis-in-a-Box: Deterministic Time-Travel Simulation &amp; Autonomous Bug-Hunting</h1>
+<p class="sub">Single-process deterministic simulation testing (DST) across the boatyard (<code>virke</code>, <code>roder</code>, <code>segel</code>, <code>tern</code>, <code>varv-super</code>, <code>snabb</code>, <code>malm</code>) paired with a nightly autonomous seed-sweep, shrinker, and <code>varv</code> Inbox reproducer loop on <code>guix-builder</code>. Provenance tags: <span class="tag measured">M</span> read from files or measured in logs; <span class="tag inferred">I</span> derived directly from inspected code; <span class="tag guess">G</span> design estimate or projection.</p>
+
+<nav><details><summary>Contents</summary><ol>
+<li><a href="#why">Why current testing stops short of DST</a></li>
+<li><a href="#substrate">The <code>virke.sim</code> deterministic substrate (Zig + <code>snabb</code>)</a></li>
+<li><a href="#adapters">Target adapters across the boatyard</a></li>
+<li><a href="#oracles">Invariant oracle catalog &amp; reach assertions</a></li>
+<li><a href="#hazards">Determinism hazards &amp; double-run hash verification</a></li>
+<li><a href="#hunter">Autonomous overnight bug-hunting on <code>guix-builder</code></a></li>
+<li><a href="#plan">Phased rollout (Stage 0 &rarr; Stage 4) &amp; rollback</a></li>
+<li><a href="#open">Open questions &amp; design tradeoffs</a></li>
+</ol></details></nav>
+
+<div class="card good">
+<p><b>Executive Thesis.</b> Every deep bug caught across the boatyard in the last two months&mdash;<code>varv</code>'s three <code>jj</code> landing data-loss paths (T170), a stuck Inbox view stalling commits for two minutes (T325), <code>Rex</code> buffering 552 MB for a slow reader (T319), <code>segel</code>'s IPC framing (T314) and subsurface pointer-confinement escape (T487, seed 399)&mdash;is a <b>state-machine bug under timing, partial I/O, or crash interleavings</b> <span class="tag measured">M</span>. Your stack is uniquely close to FoundationDB/TigerBeetle-style DST because five of the hardest architectural seams already exist: <code>virke/src/sys.zig</code> wraps POSIX syscalls and clocks for Zig and Malm <span class="tag measured">M</span>; <code>virke/src/alloc.zig</code> enforces memory budgets and freeze checks <span class="tag measured">M</span>; <code>roder/src/engine.zig</code> and <code>varv/super/model.clj</code> are already pure state machines <span class="tag measured">M</span>; and <code>segel</code>'s core scene/presence/focus logic already compiles from <code>malm</code> <span class="tag measured">M</span>. Closing the remaining wall-clock, RNG, SQLite VFS, and event-loop seams lets a single process simulate <b>10,000 hours of multi-component desktop + agent choreography in ~30 seconds</b> <span class="tag guess">G</span>, turning <code>guix-builder</code>'s idle 04:00&ndash;06:00 window into a nightly autonomous bug hunter that deposits shrunk, deterministic reproducers straight into <code>tern</code> Inbox.</p>
+</div>
+
+<h2 id="why">1. Why current testing stops short of DST</h2>
+
+<p>The boatyard already has an unusually strong testing portfolio: 491 properties (348 on land, 42 slow, 101 manual), 30 Quint specifications verified by TLC (up to 1.37 million states for Rex's tab twin in T431), <code>varv.props</code> reach ("sometimes") assertions from T487, <code>test-display</code> headless sway for GUI tests, Bombadil fuzzers, and Python Hegel suites driving Linux <code>netem</code> namespaces <span class="tag measured">M</span> <span class="cite">docs/pbt-plan.html, docs/pbt-audit-antithesis.html, docs/testing-explained.html</span>.</p>
+
+<p>Yet three structural ceilings keep real bugs escaping into daily use until manual soaks or rare timing alignments catch them:</p>
+
+<div class="table"><table>
+<thead><tr><th>Dimension</th><th>Today (PBT + <code>test-display</code> + <code>netem</code>)</th><th>Antithesis-in-a-Box (<code>virke.sim</code> DST)</th></tr></thead>
+<tbody>
+<tr><td><b>Simulated time rate</b></td><td>~1&times; wall clock for <code>netem</code>, <code>test-display</code>, and timer tests. Testing a 5-hour Claude limit reset, a 30-minute stale delivery timeout, or a 4000 ms greeter confirm window costs real seconds or requires white-box stubbing <span class="tag measured">M</span>.</td><td>Virtual monotonic clock jumps straight to <code>next_deadline_ns</code> with zero <code>nanosleep</code>. 10,000 simulated hours of controller + desktop events execute in ~30 s of CPU <span class="tag guess">G</span>.</td></tr>
+<tr><td><b>Process &amp; scheduling determinism</b></td><td>Multi-process suites (<code>varv-super</code> + <code>varv-host</code> + <code>varv acp</code>, or <code>segel</code> + Wayland clients) depend on kernel epoll/thread scheduling. Even <code>roder</code>'s <code>snabb</code> property paid process-spawn overhead: 200 cases took <b>0.46 s</b> in <code>snabb</code> vs <b>7 ms</b> in-process in Zig Hegel (65&times; faster) <span class="tag measured">M</span>.</td><td>One OS thread, one deterministic priority queue, one root 64-bit <code>SEED</code>. Every packet arrival, partial write, SIGKILL, disk-full, and timer firing replays identically on M1 and <code>guix-builder</code> <span class="tag inferred">I</span>.</td></tr>
+<tr><td><b>Cross-component seams</b></td><td>Each repo tests its own model in isolation (<code>roder.qnt</code>, <code>super.qnt</code>, <code>rexmux.qnt</code>, <code>segel</code> layout). Cross-seam bugs&mdash;<code>roder</code> focus lag during a <code>segel</code> <code>SceneTransaction</code> barrier while a <code>varv</code> notification triggers an Inbox reload&mdash;have no automated harness <span class="tag measured">M</span>.</td><td>All actors share one <code>SimClock</code> and <code>SimTransport</code> bus inside a single simulation process, validating end-to-end choreography and crash-recovery simultaneously <span class="tag inferred">I</span>.</td></tr>
+<tr><td><b>Crash &amp; storage faults</b></td><td><code>outbox_plan_property_test.clj</code> simulates pure-model crashes between plan steps <span class="tag measured">M</span>, and <code>netem</code> impairs TCP/loopback links, but nothing injects torn SQLite WAL frames before <code>fsync</code>, <code>ENOSPC</code> mid-commit, or <code>EAGAIN</code> mid-<code>OutBuf.flush</code> under controlled interleaving <span class="tag inferred">I</span>.</td><td>Fault-injecting <code>virke.sim</code> syscall layer + custom SQLite <code>sim_vfs</code> drop unsynced WAL pages on simulated SIGKILL and inject bounded-rate POSIX errnos at every I/O edge <span class="tag inferred">I</span>.</td></tr>
+<tr><td><b>Triage &amp; shrinking</b></td><td><code>netem</code> failures take minutes to reproduce and can flake on rerun; <code>make verify</code> runs tens of minutes and runs only by hand or in future green-train <span class="tag measured">M</span>.</td><td>Nightly builder sweeps millions of seeds, delta-debugs any red seed to a 1-line replay command + &lt;20-event trace, deduplicates by invariant signature, and files into <code>tern</code> Inbox <span class="tag inferred">I</span>.</td></tr>
+</tbody></table></div>
+
+<p>Crucially, <code>docs/pbt-plan.html</code> already ranked <b>varv DST (#4)</b> and <b>whole-desktop DST (#8)</b> among the highest-ceiling ideas, noting TigerBeetle's lesson: simulation pays off only when every source of nondeterminism passes through one seam <span class="tag measured">M</span>. What has changed since that inventory is that <code>virke</code> now centralizes Zig POSIX I/O and allocation tracking across five repos, and <code>malm</code> has already moved <code>segel</code>'s <code>scene</code>, <code>presence</code>, <code>roder</code> client, <code>wl_hooks</code>, <code>limits</code>, and <code>ring</code> into pure, invariant-checked modules <span class="tag measured">M</span>.</p>
+
+<h2 id="substrate">2. The <code>virke.sim</code> deterministic substrate (Zig + <code>snabb</code>)</h2>
+
+<p>Instead of building a heavy hypervisor like Antithesis's deterministic VM, we exploit the fact that the entire boatyard is first-party Zig, Malm (which lowers to Zig), and Clojure running on our own Zig runtime (<code>snabb</code>) <span class="tag measured">M</span>. Intercepting nondeterminism at the <b><code>virke</code> timber layer</b> gives us VM-grade determinism with zero hypervisor overhead and full native speeds on both Apple M1 and Hetzner Ampere ARM64.</p>
+
+<div class="card">
+<svg viewBox="0 0 860 320" role="img" aria-label="virke.sim deterministic event loop and fault-injection bus">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#5d6678"/>
+    </marker>
+    <marker id="arr-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#2f6f8f"/>
+    </marker>
+    <marker id="arr-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#b3382c"/>
+    </marker>
+  </defs>
+  <!-- Background band -->
+  <rect x="6" y="6" width="848" height="308" rx="10" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="20" y="28" font-size="13" font-weight="700" fill="#1c2230">virke.sim — Single-Process Discrete-Event Simulation Kernel (compile-time -Dsim=true)</text>
+
+  <!-- Root Seed & PRNG Tree -->
+  <rect x="20" y="44" width="185" height="92" rx="8" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5"/>
+  <text x="32" y="64" font-size="12" font-weight="700" fill="#7a4fa0">Root Seed &amp; RngTree</text>
+  <text x="32" y="81" font-size="11" fill="#1c2230">ZIG_SEED / PROP_SEED (u64)</text>
+  <text x="32" y="97" font-size="10.5" fill="#5d6678">SplitMix64 domain streams:</text>
+  <text x="32" y="112" font-size="10" fill="#5d6678">fork("faults") · fork("sched")</text>
+  <text x="32" y="126" font-size="10" fill="#5d6678">fork("roder") · fork("varv")</text>
+
+  <!-- FaultProfile -->
+  <rect x="20" y="152" width="185" height="146" rx="8" fill="#f8e3e0" stroke="#b3382c" stroke-width="1.5"/>
+  <text x="32" y="172" font-size="12" font-weight="700" fill="#b3382c">Swarm FaultProfile</text>
+  <text x="32" y="190" font-size="10.5" fill="#1c2230">• Latency (log-normal / spikes)</text>
+  <text x="32" y="205" font-size="10.5" fill="#1c2230">• Partial write / EAGAIN / EPIPE</text>
+  <text x="32" y="220" font-size="10.5" fill="#1c2230">• SIGKILL + crash-before-fsync</text>
+  <text x="32" y="235" font-size="10.5" fill="#1c2230">• OOM via virke.alloc budget</text>
+  <text x="32" y="250" font-size="10.5" fill="#1c2230">• SQLite ENOSPC / BUSY / torn WAL</text>
+  <text x="32" y="265" font-size="10.5" fill="#1c2230">• API 429/529 &amp; 5h limit bursts</text>
+  <text x="32" y="280" font-size="10.5" fill="#1c2230">• Synthetic jj op-log conflicts</text>
+
+  <!-- Center: Event Queue + Virtual Clock -->
+  <rect x="240" y="44" width="270" height="114" rx="8" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="254" y="64" font-size="12" font-weight="700" fill="#2f6f8f">Discrete-Event Scheduler &amp; SimClock</text>
+  <text x="254" y="82" font-size="10.5" fill="#1c2230">Min-heap keyed by (due_ns, seq_id)</text>
+  <text x="254" y="98" font-size="10.5" fill="#1c2230">1. Pop earliest event → clock.now_ns = ev.due_ns</text>
+  <text x="254" y="114" font-size="10.5" fill="#1c2230">2. Dispatch actor callback (zero wall-clock sleep)</text>
+  <text x="254" y="130" font-size="10.5" fill="#1c2230">3. Check invariants + update reach counters</text>
+  <text x="254" y="146" font-size="10.5" fill="#5d6678">Tie-break by deterministic seq_id (never ptr addr)</text>
+
+  <!-- Center bottom: SimTransport / virke.sys -->
+  <rect x="240" y="176" width="270" height="122" rx="8" fill="#fff" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="254" y="196" font-size="12" font-weight="700" fill="#1c2230">virke.sys Seam &amp; SimTransport Bus</text>
+  <text x="254" y="214" font-size="10.5" fill="#5d6678">Intercepts POSIX fds, AF_UNIX, TCP, pipes, VFS:</text>
+  <rect x="252" y="224" width="76" height="28" rx="4" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="290" y="242" font-size="10.5" font-weight="600" text-anchor="middle" fill="#2e7d4f">AF_UNIX</text>
+  <rect x="336" y="224" width="76" height="28" rx="4" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="374" y="242" font-size="10.5" font-weight="600" text-anchor="middle" fill="#2e7d4f">Loopback</text>
+  <rect x="420" y="224" width="78" height="28" rx="4" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="459" y="242" font-size="10.5" font-weight="600" text-anchor="middle" fill="#2e7d4f">sim_vfs</text>
+  <text x="254" y="272" font-size="10.5" fill="#1c2230">Zig/Malm: @import("sys") → sim_sys</text>
+  <text x="254" y="287" font-size="10.5" fill="#1c2230">snabb: -Dsim=true routes clocks/IO/SQLite</text>
+
+  <!-- Right: Actors + Trace/Hash -->
+  <rect x="546" y="44" width="294" height="114" rx="8" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.5"/>
+  <text x="560" y="64" font-size="12" font-weight="700" fill="#2e7d4f">Simulated Boatyard Actors (1 process)</text>
+  <text x="560" y="82" font-size="10.5" fill="#1c2230">• roder/engine.zig (key stream + deadlines)</text>
+  <text x="560" y="98" font-size="10.5" fill="#1c2230">• segel HAL + SceneTransaction + Malm state</text>
+  <text x="560" y="114" font-size="10.5" fill="#1c2230">• brygga / Tern VT &amp; Inbox listeners</text>
+  <text x="560" y="130" font-size="10.5" fill="#1c2230">• varv-super + fault SQLite + mock LLM + jj</text>
+  <text x="560" y="146" font-size="10.5" fill="#5d6678">Every actor allocates via virke.alloc.Tracking</text>
+
+  <rect x="546" y="176" width="294" height="122" rx="8" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.5"/>
+  <text x="560" y="196" font-size="12" font-weight="700" fill="#8a6a1f">Trace Recorder, Digest &amp; Shrinker</text>
+  <text x="560" y="214" font-size="10.5" fill="#1c2230">• Ring buffer of 16B VSIM event records</text>
+  <text x="560" y="230" font-size="10.5" fill="#1c2230">• Rolling xxHash64 state digest per tick</text>
+  <text x="560" y="246" font-size="10.5" fill="#1c2230">• Double-run check catches nondeterminism</text>
+  <text x="560" y="262" font-size="10.5" fill="#1c2230">• ddmin / Hegel choice shrink → &lt;20 events</text>
+  <text x="560" y="278" font-size="10.5" fill="#5d6678">Output: 1-line SEED + .vsim binary trace</text>
+
+  <!-- Arrows -->
+  <line x1="205" y1="84" x2="238" y2="84" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="112" y1="136" x2="112" y2="150" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="205" y1="226" x2="238" y2="226" stroke="#b3382c" stroke-width="1.5" marker-end="url(#arr-r)"/>
+  <line x1="375" y1="158" x2="375" y2="174" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#arr-b)"/>
+  <line x1="510" y1="96" x2="544" y2="96" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#arr-b)"/>
+  <line x1="544" y1="222" x2="512" y2="222" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#arr-b)"/>
+  <line x1="693" y1="158" x2="693" y2="174" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
+</svg>
+</div>
+
+<h3>2.1 What already exists in <code>virke</code></h3>
+<p>Inspecting <code>~/projects/virke/src/</code> shows why <code>virke</code> is the natural home for <code>sim</code> <span class="tag measured">M</span>:</p>
+<ul>
+<li><code>virke/src/sys.zig</code> (547 lines) already wraps every Linux syscall used by <code>snabb</code>, <code>tern</code>, <code>segel</code>, and <code>skal</code>: <code>write</code>, <code>send</code>, <code>writevAll</code>, <code>pread</code>, <code>open</code>, <code>fstat</code>, <code>flock</code>, <code>pipe2</code>, <code>socket</code>, <code>connect</code>, <code>bind</code>, <code>listen</code>, <code>accept</code>, <code>shutdown</code>, <code>fork</code>/<code>execveZ</code>/<code>waitpid</code>, plus all five clock/sleep entry points (<code>nanoTimestamp</code>, <code>milliTimestamp</code>, <code>timestamp</code>, <code>monotonicNs</code>, <code>sleep</code>) and <code>io()</code>/<code>Mutex</code>/<code>Condition</code> <span class="tag measured">M</span>.</li>
+<li><code>virke/src/alloc.zig</code> (186 lines) already provides <code>alloc.Tracking</code> with a live-byte <code>budget: ?u64</code> and <code>freeze(.open | .fail | .panic)</code> <span class="tag measured">M</span>. Under DST, setting <code>budget</code> dynamically from the fault schedule gives deterministic OOM injection at exact call points, while <code>freeze(.panic)</code> verifies zero-allocation frame paths in <code>segel</code> and <code>roder</code> <span class="tag inferred">I</span>.</li>
+<li><code>malm</code> modules inside <code>segel</code> (e.g. <code>src/hal/roder.malm</code>) import POSIX I/O via <code>(zig-import "sys" :as sys)</code> <span class="tag measured">M</span>. Swapping the <code>"sys"</code> module in <code>build.zig</code> when <code>-Dsim=true</code> intercepts both handwritten Zig and Malm-emitted Zig with zero runtime overhead in production builds <span class="tag inferred">I</span>.</li>
+<li>Note on assert hygiene: <code>virke</code> currently has <b>0 asserts across 20 files</b>, and <code>segel</code> has <b>6 across 26 files</b> (compared to 143 in <code>snabb</code>) <span class="tag measured">M</span> <span class="cite">docs/pbt-plan.html</span>. Adding TigerStyle assertions inside <code>virke.sim</code> and <code>segel</code>'s protocol/IPC paths turns every simulated tick into an internal invariant check.</li>
+</ul>
+
+<h3>2.2 Concrete Zig interfaces (<code>virke/src/sim.zig</code>)</h3>
+<p>In production builds (<code>-Dsim=false</code>, default), <code>virke</code> compiles identically to today: zero branches, zero vtables, zero size growth. Under <code>-Dsim=true</code>, <code>virke</code> exposes <code>virke.module("sim")</code> and routes <code>sys</code> through a thread-local <code>*SimKernel</code> bound by the test harness:</p>
+
+<pre><code>// virke/src/sim.zig — Core deterministic substrate (Zig 0.17.1)
+const std = @import("std");
+const sys = @import("sys");
+const alloc = @import("alloc");
+
+/// Virtual monotonic + wall clock. Zero clock_gettime / nanosleep syscalls in sim mode.
+/// Wall clock tracks monotonic + fixed epoch offset, with optional NTP step/slew faults.
+pub const SimClock = struct {
+    now_ns: u64 = 0,
+    wall_epoch_ns: i128 = 1_765_843_200_000_000_000, // 2025-12-16T00:00:00Z
+    wall_skew_ns: i64 = 0, // injected backward/forward clock jump to test timer safety
+
+    pub fn monotonicNs(self: *const SimClock) u64 { return self.now_ns; }
+    pub fn nanoTimestamp(self: *const SimClock) i128 {
+        return self.wall_epoch_ns + @as(i128, self.now_ns) + @as(i128, self.wall_skew_ns);
+    }
+    pub fn milliTimestamp(self: *const SimClock) i64 {
+        return @intCast(@divFloor(self.nanoTimestamp(), std.time.ns_per_ms));
+    }
+    pub fn advanceTo(self: *SimClock, target_ns: u64) void {
+        std.debug.assert(target_ns &gt;= self.now_ns);
+        self.now_ns = target_ns;
+    }
+};
+
+/// Domain-separated SplitMix64 PRNG tree. Each actor/subsystem forks its own
+/// stream by stable name so adding a random draw in roder never shifts varv's draws.
+pub const RngTree = struct {
+    state: u64,
+
+    pub fn init(seed: u64) RngTree { return .{ .state = seed }; }
+
+    pub fn nextU64(self: *RngTree) u64 {
+        self.state +%= 0x9e3779b97f4a7c15;
+        var z = self.state;
+        z = (z ^ (z &gt;&gt; 30)) *% 0xbf58476d1ce4e5b9;
+        z = (z ^ (z &gt;&gt; 27)) *% 0x94d049bb133111eb;
+        return z ^ (z &gt;&gt; 31);
+    }
+
+    pub fn fork(self: *const RngTree, domain: []const u8) RngTree {
+        var h = std.hash.Wyhash.init(self.state);
+        h.update(domain);
+        return .{ .state = h.final() };
+    }
+
+    pub fn chance(self: *RngTree, ppm: u32) bool {
+        return (self.nextU64() % 1_000_000) &lt; ppm;
+    }
+
+    pub fn range(self: *RngTree, lo: u64, hi_excl: u64) u64 {
+        std.debug.assert(lo &lt; hi_excl);
+        return lo + (self.nextU64() % (hi_excl - lo));
+    }
+};
+
+/// Swarm-drawn per-seed fault profile (probabilities in parts-per-million).
+/// Half of seeds draw an extreme sparse profile (e.g. only partial writes + slow readers);
+/// half draw a combined chaos profile.
+pub const FaultProfile = struct {
+    name: [24]u8 = @splat(0),
+    // I/O &amp; transport
+    ipc_delay_us_mean: u32 = 200,
+    ipc_spike_ppm: u32 = 5_000,         // 0.5% chance of 50ms-2000ms tail stall
+    partial_write_ppm: u32 = 40_000,    // 4% short write (1..len-1 bytes)
+    would_block_ppm: u32 = 30_000,      // EAGAIN on non-blocking sockets
+    broken_pipe_ppm: u32 = 2_000,       // EPIPE / ECONNRESET mid-stream
+    // Storage &amp; crash
+    sqlite_enospc_ppm: u32 = 1_000,     // SQLITE_FULL on WAL write
+    sqlite_busy_ppm: u32 = 15_000,      // transient lock contention
+    crash_before_fsync_ppm: u32 = 1_500,// SIGKILL discarding unsynced WAL frames
+    actor_sigkill_ppm: u32 = 2_000,     // kill controller / host / worker process
+    oom_budget_bytes: ?u64 = null,      // passed to virke.alloc.Tracking.budget
+    // Clock &amp; external APIs
+    wall_clock_jump_ppm: u32 = 500,     // +/- 60s NTP step (tests monotonic vs wall)
+    llm_429_529_ppm: u32 = 25_000,      // transient overload/rate-limit
+    llm_5h_limit_ppm: u32 = 4_000,      // Claude 5-hour/Opus window exhaustion
+    jj_conflict_ppm: u32 = 80_000,      // concurrent edit on shared file at land
+};
+
+/// Simulated transport endpoint &amp; fd table backing virke.sys in -Dsim=true mode.
+pub const SimTransport = struct {
+    pub const EndpointId = u16;
+    pub const Delivery = struct {
+        due_ns: u64,
+        seq: u64,
+        dst_fd: sys.fd_t,
+        len: u32,
+        offset: u32, // offset into arena slab
+        kind: enum(u8) { bytes, eof, reset },
+    };
+
+    pub fn socket(self: *SimTransport, actor: u16, domain: u32, stype: u32) sys.Error!sys.fd_t;
+    pub fn bindPath(self: *SimTransport, fd: sys.fd_t, path: []const u8) sys.Error!void;
+    pub fn connectPath(self: *SimTransport, fd: sys.fd_t, path: []const u8) sys.Error!void;
+    /// Enqueues bytes into peer's receive queue at clock.now_ns + sampled_delay_ns;
+    /// may return short count (partial_write_ppm), error.WouldBlock, or error.BrokenPipe.
+    pub fn send(self: *SimTransport, fd: sys.fd_t, bytes: []const u8) sys.Error!usize;
+    pub fn recv(self: *SimTransport, fd: sys.fd_t, out: []u8) sys.Error!usize;
+    /// Simulated process crash: drops all open fds owned by `actor`, emits EOF/EPIPE to peers.
+    pub fn killActor(self: *SimTransport, actor: u16) void;
+};</code></pre>
+
+<h3>2.3 Binary trace format (<code>.vsim</code>) &amp; delta-debugging shrinker</h3>
+<p>When a nightly run hits a bug at tick 184,320, printing 50 MB of text logs wastes disk and obscures the root cause. Instead, <code>SimKernel</code> maintains a fixed-size ring buffer (e.g. 65,536 events &times; 16 bytes = 1 MB) of binary <code>TraceRecord</code> entries plus an auxiliary payload slab, flushed to disk <b>only on failure</b> (or under <code>--trace-out</code>):</p>
+
+<pre><code>// Binary .vsim format (little-endian, zero-copy mmap-able)
+// Header: 32 bytes
+pub const TraceHeader = extern struct {
+    magic: [4]u8 = "VSIM".*,
+    version: u16 = 1,
+    flags: u16 = 0,              // bit 0: shrunk, bit 1: determinism_verified
+    root_seed: u64,
+    git_rev_prefix: [8]u8,       // first 8 raw bytes of checkouts.lock super-rev
+    final_state_hash: u64,       // rolling xxHash64 across all ticks
+};
+
+// Event record: 16 bytes fixed, followed by optional payload bytes in payload section
+pub const TraceEvent = extern struct {
+    delta_us: u32,               // microseconds since previous event (caps at ~71m; 0xFFFFFFFF = ext)
+    seq: u32,                    // monotonic event index
+    actor_id: u16,               // 0=kernel, 1=roder, 2=segel, 3=varv, 4=host, 5=sqlite, 6=llm, ...
+    kind: u8,                    // key_in, wl_commit, ipc_send, fault_eagain, sigkill, fsync_drop, ...
+    flags: u8,                   // bit 0: fault_injected, bit 1: reach_hit, bit 2: invariant_fail
+    arg0: u16,                   // fd / keycode / worker_id / http_status
+    arg1: u16,                   // byte_len / payload_idx / errno
+};</code></pre>
+
+<p><b>Two-level shrinking:</b> Every failing seed enters a bounded shrink budget (default 10 s on <code>guix-builder</code>):</p>
+<ol>
+<li><b>Choice-sequence shrinking (Zig targets):</b> For single-component Zig suites (<code>roder</code>, <code>segel</code> protocol client, <code>tern</code> piece table), run inside pinned <code>libhegel</code> (already measured at 7&ndash;13 ms per shrunk failure in T487 <span class="tag measured">M</span>) so Hegel shrinks the choice stream directly.</li>
+<li><b>Event &amp; fault delta-debugging (<code>ddmin</code>) for multi-actor DST:</b> Extract the failing run's <i>external stimulus tape</i> (input events + injected faults only; internal actor reactions stay live). Run Zeller's <code>ddmin</code> by masking chunks of stimuli/faults with a <code>FaultMask</code> bitset and replaying from <code>root_seed</code>, keeping any mask that reproduces the <b>same invariant signature</b>. Then run a second pass shrinking timestamps (collapsing idle gaps to the minimum boundary <code>{deadline-1, deadline, deadline+1}</code>) and replacing random payloads with short canonical tokens. The result is a <b>1-line replay command</b> plus a human-readable 5&ndash;20 line event script.</li>
+</ol>
+
+<h3>2.4 Bridging <code>snabb</code> into <code>virke.sim</code></h3>
+<p><code>varv</code>, <code>segel</code>'s layout policy, <code>brygga</code>, and <code>skal</code> all run on <code>snabb</code>, which is itself a Zig binary importing <code>virke/src/sys.zig</code> <span class="tag measured">M</span>. That gives us a clean bridge with no JVM and no dynamic FFI gymnastics:</p>
+<ul>
+<li>Build a sibling artifact <code>snabb-sim</code> (via <code>zig build -Dsim=true</code>) that links <code>virke.sim</code> and exposes a small native namespace <code>snabb.sim</code> to Clojure: <code>(sim/now-ms)</code>, <code>(sim/advance! ms)</code>, <code>(sim/fork-rng domain)</code>, <code>(sim/schedule! delay-ms f)</code>, <code>(sim/inject-fault! spec)</code>, <code>(sim/state-hash!)</code>, and <code>(sim/step-until! pred max-steps)</code> <span class="tag inferred">I</span>.</li>
+<li>Inside <code>snabb-sim</code>, built-in wall-clock and randomness natives (<code>System/currentTimeMillis</code>, <code>java.time.Instant/now</code>, <code>Thread/sleep</code>, <code>rand</code>, <code>random-uuid</code>, <code>SecureRandom</code>) read from the active <code>SimKernel</code> instead of the host kernel, and attempting to open a real network socket or spawn an unmocked subprocess raises <code>:sim/unmocked-syscall</code> immediately <span class="tag inferred">I</span>.</li>
+<li>This catches <i>every</i> accidental wall-clock or network escape at runtime rather than relying on discipline alone&mdash;the exact guarantee that makes FoundationDB's Flow simulator trustworthy.</li>
+</ul>
+
+<h2 id="adapters">3. Target adapters across the boatyard</h2>
+
+<div class="card">
+<svg viewBox="0 0 860 330" role="img" aria-label="Cross-component simulation topology spanning roder, segel, brygga/Tern, and varv-super">
+  <defs>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#2f6f8f"/>
+    </marker>
+    <marker id="a2g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#2e7d4f"/>
+    </marker>
+    <marker id="a2p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#7a4fa0"/>
+    </marker>
+  </defs>
+  <rect x="6" y="6" width="848" height="318" rx="10" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="20" y="28" font-size="13" font-weight="700" fill="#1c2230">Cross-Component Desktop + Varv Simulation Topology (10,000× virtual time)</text>
+
+  <!-- Shared bottom bus -->
+  <rect x="20" y="254" width="820" height="54" rx="8" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="430" y="276" font-size="12" font-weight="700" text-anchor="middle" fill="#2f6f8f">virke.sim Shared Clock · SplitMix RngTree · SimTransport (AF_UNIX / Loopback / sim_vfs) · Invariant Checker</text>
+  <text x="430" y="295" font-size="10.5" text-anchor="middle" fill="#5d6678">All actors step in one thread; idle timers jump directly to min(roder.deadline, segel.frame, varv.next_due, llm.reply)</text>
+
+  <!-- Actor 1: roder -->
+  <rect x="20" y="48" width="165" height="170" rx="8" fill="#fff" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="32" y="68" font-size="12" font-weight="700" fill="#2f6f8f">1. roder</text>
+  <text x="32" y="84" font-size="10.5" fill="#5d6678">engine.zig (pure Zig)</text>
+  <text x="32" y="104" font-size="10.5" fill="#1c2230">• Key &amp; trackpad gen</text>
+  <text x="32" y="120" font-size="10.5" fill="#1c2230">• tap-hold deadlines</text>
+  <text x="32" y="136" font-size="10.5" fill="#1c2230">• unmod supp / count</text>
+  <text x="32" y="152" font-size="10.5" fill="#1c2230">• /run/roder.sock focus</text>
+  <text x="32" y="176" font-size="10" fill="#2e7d4f">Oracle: roder.qnt</text>
+  <text x="32" y="191" font-size="10" fill="#2e7d4f">noStuckKeys + idle()</text>
+
+  <!-- Actor 2: segel -->
+  <rect x="212" y="48" width="205" height="170" rx="8" fill="#fff" stroke="#2e7d4f" stroke-width="1.5"/>
+  <text x="224" y="68" font-size="12" font-weight="700" fill="#2e7d4f">2. segel (BackendMode.sim)</text>
+  <text x="224" y="84" font-size="10.5" fill="#5d6678">compositor + Malm + Clj policy</text>
+  <text x="224" y="104" font-size="10.5" fill="#1c2230">• Synthetic Wayland clients</text>
+  <text x="224" y="120" font-size="10.5" fill="#1c2230">• SceneTransaction barrier</text>
+  <text x="224" y="136" font-size="10.5" fill="#1c2230">• presence.malm + roder.malm</text>
+  <text x="224" y="152" font-size="10.5" fill="#1c2230">• ipc.zig OutBuf backpressure</text>
+  <text x="224" y="176" font-size="10" fill="#2e7d4f">Oracle: confinement, atomic</text>
+  <text x="224" y="191" font-size="10" fill="#2e7d4f">flip, hidden surfaces=0</text>
+
+  <!-- Actor 3: brygga / Tern -->
+  <rect x="444" y="48" width="165" height="170" rx="8" fill="#fff" stroke="#8a6a1f" stroke-width="1.5"/>
+  <text x="456" y="68" font-size="12" font-weight="700" fill="#8a6a1f">3. brygga &amp; Tern</text>
+  <text x="456" y="84" font-size="10.5" fill="#5d6678">tabs / Rex / Inbox view</text>
+  <text x="456" y="104" font-size="10.5" fill="#1c2230">• Rex stream + nonces</text>
+  <text x="456" y="120" font-size="10.5" fill="#1c2230">• Slow-reader Inbox HTTP</text>
+  <text x="456" y="136" font-size="10.5" fill="#1c2230">• segel ctl subscriber</text>
+  <text x="456" y="152" font-size="10.5" fill="#1c2230">• Popup / varv say trigger</text>
+  <text x="456" y="176" font-size="10" fill="#2e7d4f">Oracle: rexmux.qnt, RSS</text>
+  <text x="456" y="191" font-size="10" fill="#2e7d4f">cap, no commit stall</text>
+
+  <!-- Actor 4: varv-super -->
+  <rect x="636" y="48" width="204" height="170" rx="8" fill="#fff" stroke="#7a4fa0" stroke-width="1.5"/>
+  <text x="648" y="68" font-size="12" font-weight="700" fill="#7a4fa0">4. varv-super + Faults</text>
+  <text x="648" y="84" font-size="10.5" fill="#5d6678">controller + host + workers</text>
+  <text x="648" y="104" font-size="10.5" fill="#1c2230">• SQLite :memory: + sim_vfs</text>
+  <text x="648" y="120" font-size="10.5" fill="#1c2230">• Outbox ↔ Mailbox crash</text>
+  <text x="648" y="136" font-size="10.5" fill="#1c2230">• Mock Claude/Codex/OR</text>
+  <text x="648" y="152" font-size="10.5" fill="#1c2230">• Synthetic jj landing repo</text>
+  <text x="648" y="176" font-size="10" fill="#2e7d4f">Oracle: super.qnt, 1× mail,</text>
+  <text x="648" y="191" font-size="10" fill="#2e7d4f">zero landed-data loss</text>
+
+  <!-- Inter-actor arrows -->
+  <line x1="185" y1="108" x2="210" y2="108" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#a2)"/>
+  <line x1="210" y1="154" x2="187" y2="154" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#a2g)"/>
+  <line x1="417" y1="124" x2="442" y2="124" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#a2g)"/>
+  <line x1="609" y1="108" x2="634" y2="108" stroke="#7a4fa0" stroke-width="1.5" marker-end="url(#a2p)"/>
+  <line x1="634" y1="146" x2="611" y2="146" stroke="#7a4fa0" stroke-width="1.5" marker-end="url(#a2p)"/>
+
+  <!-- Vertical bus taps -->
+  <line x1="102" y1="218" x2="102" y2="252" stroke="#5d6678" stroke-width="1.2" stroke-dasharray="3,2"/>
+  <line x1="314" y1="218" x2="314" y2="252" stroke="#5d6678" stroke-width="1.2" stroke-dasharray="3,2"/>
+  <line x1="526" y1="218" x2="526" y2="252" stroke="#5d6678" stroke-width="1.2" stroke-dasharray="3,2"/>
+  <line x1="738" y1="218" x2="738" y2="252" stroke="#5d6678" stroke-width="1.2" stroke-dasharray="3,2"/>
+</svg>
+</div>
+
+<h3>3.1 Adapter A: <code>roder</code> + <code>segel</code> (pure state, IPC, <code>SceneTransaction</code>, synthetic Wayland clients)</h3>
+<p><code>desktop/build/roder/src/engine.zig</code> (374 lines) is already DST-ready: zero allocations, zero syscalls, explicit <code>t: u64</code> passed to <code>feed</code>, <code>tick</code>, and <code>touch</code>, and a <code>deadline() ?u64</code> method that tells the scheduler the exact millisecond of the next tap-hold or delayed macro step <span class="tag measured">M</span>. Its adapter is ~40 lines of glue wiring <code>SimKernel</code> events into <code>Engine.feed/tick/focus</code> and piping <code>Engine.drain()</code> straight into <code>segel</code>'s keyboard input queue <span class="tag inferred">I</span>.</p>
+
+<p><code>segel</code> already separates its wlroots C callbacks from Clojure policy via a bounded <code>EventQueue</code> (<code>src/hal/compositor.zig:81</code>) drained on the main fiber after <code>wl_event_loop_dispatch</code> returns <span class="tag measured">M</span>, and its core geometry/barrier/focus modules are pure Malm (<code>render/scene.malm</code>, <code>render/scene_state.malm</code>, <code>hal/presence.malm</code>, <code>hal/roder.malm</code>, <code>hal/wl_hooks.malm</code>) <span class="tag measured">M</span>. To simulate <code>segel</code> without a real GPU, DRM, or sway process:</p>
+<ul>
+<li><b>Add <code>BackendMode.sim</code></b> beside <code>.auto</code>, <code>.nested</code>, and <code>.headless</code> in <code>src/hal/compositor.zig:30</code> <span class="tag inferred">I</span>. In <code>.sim</code> mode, <code>wl_event_loop_dispatch</code> is replaced by <code>SimCompositor.step(clock.now_ns)</code>, which pops synthetic Wayland/IPC/input events from the shared priority queue and advances virtual 60 Hz frame ticks (16.666 ms) only while damage or <code>ui_motion</code> springs are active.</li>
+<li><b>Synthetic Wayland client automata:</b> Instead of spawning real apps, a lightweight Zig struct models 1&ndash;64 Wayland clients with configurable pathology: slow <code>xdg_surface.ack_configure</code> (5 ms to 2,000 ms, exercising <code>Window.configureInFlight()</code> and <code>SceneTransaction</code> barrier timeouts in <code>src/bridge/natives.zig:963</code>), premature destroys mid-barrier, subsurface creation/focus moves under pointer confinement (the exact class that caught <code>constraintFocus</code> in T487 <span class="tag measured">M</span>), and rapid workspace moves.</li>
+<li><b>IPC &amp; <code>roder.malm</code> fault injection:</b> Because both <code>src/bridge/ipc.zig</code> (<code>OutBuf.flush</code> via <code>sys.send</code>) and <code>src/hal/roder.malm</code> (focus socket writes via <code>sys.socket</code>/<code>sys.connect</code>/<code>sys.send</code>) call through <code>virke.sys</code> <span class="tag measured">M</span>, <code>SimTransport</code> injects partial writes, <code>WouldBlock</code>, slow subscribers triggering <code>{:event :overflow :dropped N}</code>, and <code>roder.sock</code> disconnects automatically.</li>
+</ul>
+
+<h3>3.2 Adapter B: <code>varv-super</code> (controller, fault-VFS SQLite, outbox/mailbox, mock LLM, simulated Workers &amp; <code>jj</code>)</h3>
+<p><code>varv</code> is the highest-value DST target because it owns the most crash-recovery code and recorded bugs (14 in the inventory <span class="tag measured">M</span> <span class="cite">docs/pbt-plan.html</span>). Auditing <code>src/varv/super/model.clj</code>, <code>store.clj</code>, <code>super.clj</code>, <code>host.clj</code>, and <code>limits.clj</code> reveals that 80% of the seam already exists&mdash;<code>model.clj</code> is 100% pure, <code>limits.clj</code> is 100% pure, <code>store/open nil</code> supports SQLite <code>:memory:</code>, and <code>super/start!</code> already takes injected <code>:launch</code>, <code>:sessions</code>, <code>:notify</code>, <code>:policy</code>, and <code>:now</code> maps <span class="tag measured">M</span>. However, our audit uncovered <b>specific nondeterminism leaks</b> that must be closed first <span class="tag measured">M</span>:</p>
+
+<div class="table"><table>
+<thead><tr><th>File &amp; exact site</th><th>Current nondeterministic call</th><th>DST seam fix</th></tr></thead>
+<tbody>
+<tr><td><code>src/varv/super/store.clj:21, 86</code></td><td><code>(str (java.time.Instant/now))</code> inside <code>append!</code> and <code>commit!</code> <span class="tag measured">M</span></td><td>Pass <code>now-inst</code> (default <code>#(Instant/now)</code>) in store handle map <code>{:conn :now-inst}</code>; sim injects <code>SimClock</code>.</td></tr>
+<tr><td><code>src/varv/super.clj:39</code></td><td><code>(SecureRandom.)</code> in <code>new-token</code> <span class="tag measured">M</span></td><td>Read bytes from controller's <code>(:rng c)</code> (<code>RngTree.fork("tokens")</code> in sim, <code>SecureRandom</code> in prod).</td></tr>
+<tr><td><code>src/varv/super.clj:129, 139, 1068, 1071, 1087, 1120&ndash;1124, 1143, 1181</code></td><td>Direct <code>(System/currentTimeMillis)</code> calls; line 1143&ndash;1144 mixes <code>real</code> wall time and <code>clock (now)</code> in <code>next-wait-ms</code> <span class="tag measured">M</span></td><td>Route all elapsed/deadline math through <code>((:now c))</code> (monotonic virtual ms in sim); remove split <code>real</code> vs <code>clock</code>.</td></tr>
+<tr><td><code>src/varv/super.clj:1082</code></td><td><code>(java.time.Instant/now)</code> in <code>review-pass!</code> <span class="tag measured">M</span></td><td>Derive from <code>(Instant/ofEpochMilli ((:now c)))</code>.</td></tr>
+<tr><td><code>src/varv/super.clj:1188&ndash;1204</code></td><td>Spawns real accept/client/dispatcher <code>Thread</code>s, <code>ServerSocket</code>, and <code>wake/wait!</code> <span class="tag measured">M</span></td><td>Extract pure <code>step-pass!</code> + <code>handle-request!</code>; <code>start!</code> wires threads on top, while <code>varv.sim.super</code> drives them from <code>SimKernel</code>'s event queue.</td></tr>
+<tr><td><code>src/varv/super.clj:49&ndash;54</code></td><td><code>notify-views!</code> opens blocking <code>Socket.</code> to every registered Inbox listener port (cause of T325 2-min stall!) <span class="tag measured">M</span></td><td>Route through injected <code>(:http-post c)</code> / <code>SimTransport</code> so slow/hung Inbox listeners are systematically fuzzed at 10,000&times; speed.</td></tr>
+<tr><td><code>src/varv/super/host.clj:135, 161</code></td><td><code>setsid varv acp</code> subprocesses + <code>(System/currentTimeMillis)</code> in <code>end!</code> <span class="tag measured">M</span></td><td>Replace host transport with <code>SimHost</code> actor managing in-process simulated ACP sessions &amp; mailboxes.</td></tr>
+</tbody></table></div>
+
+<p><b>Fault-injecting SQLite VFS (<code>sim_vfs</code>):</b> <code>varv/sqlite.clj</code> loads <code>libsqlite3.so.0</code> via <code>babashka.ffi</code> and already honors <code>VARV_SQLITE_LIB</code> <span class="tag measured">M</span>. Instead of mocking SQL away (which hides real WAL recovery, busy-timeout, and schema bugs), we compile a ~280-line Zig/C shared library (<code>libsimvfs.so</code>) that registers a custom <code>sqlite3_vfs</code> backed by an in-memory block device with two buffers per file: <code>durable_pages</code> and <code>dirty_wal_pages</code> <span class="tag inferred">I</span>:</p>
+<ul>
+<li><code>xWrite</code> writes into <code>dirty_wal_pages</code> and consults <code>FaultProfile</code>: with probability <code>sqlite_enospc_ppm</code> it returns <code>SQLITE_FULL</code>; with <code>sqlite_busy_ppm</code> it returns <code>SQLITE_BUSY</code>.</li>
+<li><code>xSync</code> flushes <code>dirty_wal_pages &rarr; durable_pages</code>; with probability <code>crash_before_fsync_ppm</code> it triggers a simulated controller SIGKILL <i>before</i> copying, leaving a torn or missing WAL commit exactly like a power loss!</li>
+<li>On controller restart, <code>store/open</code> runs real SQLite WAL recovery against <code>durable_pages</code>, then <code>store/replay</code> folds the event log&mdash;verifying that committed command IDs are idempotent and uncommitted effects reconcile cleanly on the next <code>dispatch!</code>.</li>
+</ul>
+
+<p><b>Mock LLM providers &amp; synthetic Workers / <code>jj</code>:</b> A Clojure simulation adapter models <code>varv.claude</code>, <code>varv.codex</code>, and <code>varv.llm</code> (OpenRouter) behind one deterministic provider protocol, exercising the real parsers in <code>varv.limits</code> and <code>varv.llm/chunks</code> <span class="tag inferred">I</span>:</p>
+<pre><code>;; varv/sim/world.clj — Clojure interface to virke.sim for varv-super DST
+(ns varv.sim.world)
+
+(defprotocol SimProvider
+  (request-turn [this rng clock model req]
+    "Returns {:delay-ms N :outcome (:ok | :truncated | :transient | :limit | :drop)
+              :status 200|429|529 :error-text str :actions [...] :usage {:teq N}}"))
+
+(defprotocol SimRepo
+  (create-workspace! [this worker-id base-rev])
+  (edit-files! [this worker-id files rng])
+  (land! [this worker-id] "Returns :ok | {:conflict [files]} | :off-stack | :io-error"))
+
+(defn step-world!
+  "Advance one discrete event in WORLD: controller pass, client command,
+  mailbox scan, LLM turn reply, Worker SIGKILL, or SQLite crash-restart."
+  [world event]
+  (let [world' (dispatch-event world event)]
+    (assert-super-invariants! world')    ;; super.qnt + outbox + landing model
+    (record-reach-labels! world' event)  ;; mandatory 'sometimes' coverage
+    (update-state-hash! world')))        ;; xxHash64 for double-run determinism</code></pre>
+
+<p>The mock provider emits realistic error strings drawn straight from <code>varv.limits</code>'s regexes (<code>"5-hour limit reached, resets at 3:20pm (Europe/London)"</code>, <code>"529 Overloaded"</code>, <code>finish_reason: "length"</code> truncated tool calls) <span class="tag measured">M</span>, while <code>SimRepo</code> models concurrent Worker edits and user commits on shared files using the exact conflict/off-stack model that caught T170's three data-loss bugs in <code>landing_property_test.clj</code> <span class="tag measured">M</span>.</p>
+
+<h3>3.3 Adapter C: Cross-component choreography at 10,000&times; real time</h3>
+<p>Once Adapters A and B run on the same <code>SimKernel</code>, we compose the full desktop loop in one process: a synthetic user types chords into <code>roder</code> &rarr; <code>segel</code> updates focus, pushes <code>focus &lt;app&gt;</code> back to <code>roder</code> via <code>roder.malm</code>, stages a <code>SceneTransaction</code>, and emits IPC events to <code>brygga</code>/status surfaces &rarr; a <code>varv</code> popup or hotkey triggers <code>varv say</code> &rarr; <code>varv-super</code> commits to fault-VFS SQLite, dispatches mail to simulated Router/Workers, fires notifications, and calls <code>notify-views!</code> over <code>SimTransport</code> to a slow/flaky <code>tern</code> Inbox listener.</p>
+
+<div class="card">
+<p><b>Throughput arithmetic (why 10,000 simulated hours in ~30 s is feasible):</b> <span class="tag guess">G</span></p>
+<ul>
+<li>In a real desktop + agent day, 99.9% of wall-clock time is idle waiting between keystrokes (~100 ms), 60 Hz active frames (16.7 ms), controller scans (<code>scan-ms</code> 5 s, <code>health-ms</code> 120 s, <code>machine-idle-ms</code> 1,800 s <span class="tag measured">M</span>), and LLM turns (5&ndash;60 s).</li>
+<li>In <code>virke.sim</code>, idle intervals cost <b>0 ns</b>: the scheduler pops the next heap event and jumps <code>SimClock.now_ns</code> directly.</li>
+<li>Assuming an average density of ~15 simulated events per simulated minute during active bursts (and ~1/min idle), 10,000 simulated hours &asymp; 1.5&ndash;3.0 million discrete events.</li>
+<li>Measured baseline: <code>roder</code> in-process ran 200 full multi-step cases in <b>7 ms</b> (~35 &mu;s/case) <span class="tag measured">M</span>; <code>snabb</code>'s Clojure evaluator processes pure state transitions in ~10&ndash;30 &mu;s/step <span class="tag inferred">I</span>. Across 4 Ampere cores on <code>guix-builder</code> (4 parallel seeds), 2 million mixed Zig+<code>snabb</code> events take <b>~20&ndash;40 seconds of wall time</b> (&asymp;9,000&ndash;18,000&times; real time) <span class="tag guess">G</span>. Pure Zig <code>roder+segel</code> seeds exceed <b>100,000&times;</b> real time <span class="tag guess">G</span>.</li>
+</ul>
+</div>
+
+<h2 id="oracles">4. Invariant oracle catalog &amp; reach assertions</h2>
+
+<p>Following T487's Antithesis skill (<code>~/projects/varv/skills/property-tests/SKILL.md</code>) <span class="tag measured">M</span>, every DST scenario checks three classes of property: <b>Safety</b> (must hold at every event boundary), <b>Liveness</b> (must hold within bounded virtual time after faults subside), and <b>Reach</b> (<code>sometimes</code> assertions that fail the nightly sweep if a risky state fired in 0% of seeds):</p>
+
+<div class="table"><table>
+<thead><tr><th>Scope</th><th>Safety (<code>always</code>)</th><th>Liveness (<code>eventually</code>, virtual clock)</th><th>Mandatory Reach (<code>sometimes</code>)</th><th>Historical bug class</th></tr></thead>
+<tbody>
+<tr><td><b><code>roder</code></b></td><td>Output key down/up strictly balanced; <code>supp[k] == 0</code> when no unmod held; no assert panic.</td><td>Within <code>hold_ms + max_macro_ms</code> of all physical keys released, <code>engine.idle() == true</code> and zero stuck output keys.</td><td>Tap-hold resolved at <code>hold_ms</code> vs <code>hold_ms+1</code>; trackpad <code>touch()</code> resolves pending; escape chord mid-unmod.</td><td>T487 <code>supp</code> leak; <code>roder.qnt</code> <code>noStuckKeys</code> <span class="tag measured">M</span></td></tr>
+<tr><td><b><code>segel</code></b></td><td>Hidden workspace windows have 0 surfaces on any output; confined pointer stays inside root window bounds even over subsurfaces; <code>OutBuf</code> never exceeds cap silently.</td><td>Every <code>SceneTransaction</code> barrier flips or times out cleanly; slow IPC subscriber receives <code>:overflow</code> once space frees.</td><td>Pointer enters subsurface while confined; client destroys mid-barrier; IPC client hits <code>WouldBlock</code> + <code>:overflow</code>; 257th window cap.</td><td>T487 <code>constraintFocus</code> (seed 399), workspace sync; T314 IPC framing <span class="tag measured">M</span></td></tr>
+<tr><td><b><code>brygga</code> / <code>Tern</code></b></td><td>Forged-nonce bytes emit as plain VT; zero leaked sockets on reconnect replay; reader memory under <code>alloc.Tracking.budget</code>.</td><td>Stream transparency: post-reconnect terminal grid matches direct-feed oracle after quiescent flush.</td><td>Two sockets open concurrently on stale replay; slow reader hits backpressure ceiling; invalid UTF-8 in command line.</td><td>T319 (552 MB Rex buffer); T431 parked tabs; T437 UTF-8 panic; T487 forged nonce <span class="tag measured">M</span></td></tr>
+<tr><td><b><code>varv-super</code></b></td><td><code>model/replay</code> of SQLite equals live state after every crash; Worker cap never exceeded; outbox delivered &le; 1&times; per row; finished Worker receives 0 sends; landed commits never lost.</td><td>Once faults clear, every pending outbox row reaches <code>:done</code> or <code>:dropped</code>; paused 5h-limit Worker resumes within 1 scan of <code>reset-at</code>.</td><td>Controller SIGKILL between mailbox write &amp; <code>:outbox-sent!</code>; SQLite crash-before-fsync; <code>answered-in-chat</code> at <code>t-1, t, t+1</code>; <code>jj</code> conflict + off-stack land; Claude 5h limit + 529 storm.</td><td>T170 (3 landing losses); T325 (Inbox stall); T487 <code>&lt;</code> vs <code>&lt;=</code>; outbox dupes <span class="tag measured">M</span></td></tr>
+<tr><td><b>Cross-seam (Desktop + <code>varv</code>)</b></td><td>Hung <code>tern</code> Inbox listener never blocks <code>varv-super</code> commits &gt; 50 ms virtual time; <code>roder</code> focus class converges to <code>segel</code>'s active window; zero deadlocks across IPC + controller sockets.</td><td>Hotkey &rarr; popup &rarr; <code>varv say</code> &rarr; Worker ask &rarr; desktop notification &rarr; Inbox reload completes end-to-end once partitions heal.</td><td>Focus flips during <code>roder.sock</code> EPIPE while <code>SceneTransaction</code> pending and <code>varv</code> fires budget steer + Inbox reload simultaneously.</td><td>T325 cross-process stall + unseen multi-component races <span class="tag inferred">I</span></td></tr>
+</tbody></table></div>
+
+<h2 id="hazards">5. Determinism hazards &amp; double-run hash verification</h2>
+
+<p>A simulator that is 99.9% deterministic is 0% trustworthy: if a seed fails at 04:17 on <code>guix-builder</code> and passes when you replay it at 09:00 on your M1, autonomous bug-hunting collapses into alert fatigue. Every known hazard in Zig, Malm, and <code>snabb</code> gets a structural defense:</p>
+
+<div class="table"><table>
+<thead><tr><th>Hazard</th><th>Where it hides</th><th>Prevention</th></tr></thead>
+<tbody>
+<tr><td><b>Stray wall-clock / OS RNG calls</b></td><td><code>std.time</code>, <code>Instant/now</code>, <code>System/currentTimeMillis</code>, <code>SecureRandom</code>, <code>/dev/urandom</code> <span class="tag measured">M</span></td><td>In <code>-Dsim=true</code>, <code>virke.sys</code> has zero calls to <code>clock_gettime</code>/<code>nanosleep</code>; <code>snabb-sim</code> redirects Java/Clojure clock &amp; RNG primitives to <code>SimKernel</code>. A static lint step in <code>make lint</code> rejects raw <code>clock_gettime</code> outside <code>virke/src/sys.zig</code>.</td></tr>
+<tr><td><b>Hash-map / pointer-order iteration</b></td><td>Iterating Zig <code>AutoHashMap(*T, ...)</code> keyed by pointers, or Clojure sets/maps serialized without sorting</td><td>Key all simulation maps by dense deterministic integer IDs (<code>ActorId</code>, <code>WindowId</code>, <code>seq</code>); sort keys before emitting IPC/EDN or hashing state (as <code>super_property_test.clj:24</code> already does with <code>sort-by model/id-order</code> <span class="tag measured">M</span>).</td></tr>
+<tr><td><b>Uninitialized memory</b></td><td>Zig <code>undefined</code> buffers or Malm <code>(uninit A)</code> <span class="tag measured">M</span></td><td>In <code>-Dsim=true</code>, run under <code>ReleaseSafe</code> with deterministic allocator poisoning (fill freed/new slabs with <code>0xAA</code>/<code>0x55</code> inside <code>alloc.Tracking</code>), never reading uninitialized bytes into hashes.</td></tr>
+<tr><td><b>Cross-arch FP drift (M1 vs Ampere)</b></td><td><code>ui_motion</code> springs / glass lerp floats in <code>segel/src/render/scene.malm</code></td><td>Avoid fused multiply-add contraction mismatches (<code>@setFloatMode(.strict)</code>) in simulated layout/spring math, or quantize float comparisons to <code>1e-4</code> logical px when computing cross-arch state hashes <span class="tag inferred">I</span>.</td></tr>
+<tr><td><b>Real filesystem / <code>readdir</code> order</b></td><td><code>fs/list-dir</code> in <code>varv.super/notify-views!</code> or mailbox scans (ext4/btrfs return inode order) <span class="tag measured">M</span></td><td><code>SimFS</code> stores directory entries in a B-tree sorted lexicographically; production code already sorts mailbox names via <code>model/message-id</code> (<code>"%010d-%s"</code>) <span class="tag measured">M</span>.</td></tr>
+<tr><td><b>Multi-threaded interleaving</b></td><td><code>varv.super</code> background accept/dispatcher threads, <code>host.clj</code> <code>future</code>s <span class="tag measured">M</span></td><td><code>snabb-sim</code> runs single-threaded; spawning an unmanaged OS thread inside sim mode throws <code>:sim/thread-forbidden</code>.</td></tr>
+</tbody></table></div>
+
+<h3>5.1 Automated double-run determinism gate</h3>
+<p>Rather than assuming determinism holds after a refactor, the harness enforces it continuously:</p>
+<pre><code>// Double-run determinism check (runs on 1% of nightly seeds, 100% of failing seeds, and every PR gate)
+// Run A: normal allocator layout
+// Run B: same root_seed, but alloc.Tracking injects random padding offsets (16..240B)
+//        to break any accidental pointer-address or ASLR dependence.
+pub fn verifyDeterminism(seed: u64, profile: FaultProfile, max_steps: u32) !void {
+    const a = try runOnce(seed, profile, max_steps, .{ .pad_allocs = false });
+    const b = try runOnce(seed, profile, max_steps, .{ .pad_allocs = true });
+    if (a.final_state_hash != b.final_state_hash or a.event_count != b.event_count) {
+        const diverge_seq = bisectFirstDivergentTick(seed, profile, a.checkpoints, b.checkpoints);
+        return error.DeterminismViolation; // logs exact seq, actor_id, and event kind
+    }
+}</code></pre>
+<p>Any <code>DeterminismViolation</code> is treated as a <b>P0 harness bug</b> and blocks the nightly run from filing noisy reproducers until fixed.</p>
+
+<h2 id="hunter">6. Autonomous overnight bug-hunting on <code>guix-builder</code></h2>
+
+<p>Inspecting <code>modules/engstrand/system/builder.scm</code>, <code>second-brain.scm</code>, and <code>docs/guix-builder-explained.html</code> establishes the exact hardware and schedule envelope on <code>guix-builder</code> <span class="tag measured">M</span>:</p>
+<ul>
+<li><b>Hardware:</b> Hetzner <code>cax21</code> in Helsinki&mdash;4 ARM64 (aarch64) cores (same ISA as the M1 laptop), 8 GB RAM + 8 GB zstd zram swap, 75 GB disk (with a 25 GB free-space floor enforced by <code>builder-prebuild:168</code> before starting builds) <span class="tag measured">M</span>.</li>
+<li><b>Existing mcron schedule (Europe/London):</b> <code>21:30</code> <code>second-brain-nightly</code>; <code>03:00</code> <code>builder-prebuild nightly</code> (warm builds take ~92 s; heavy rebuilds up to ~1 h); hourly <code>0 * * * *</code> <code>guix gc --free-space=40G</code> (which only scans roots when &ge;40 GB is free) <span class="tag measured">M</span>.</li>
+<li><b>Source pinning:</b> Every push to <code>prebuild@guix-builder:guix.git</code> already pushes <code>prebuild</code> plus <code>checkout-&lt;name&gt;</code> refs for all 8 repos in <code>checkouts.lock</code> (<code>ane-d</code>, <code>eko</code>, <code>second-brain</code>, <code>segel</code>, <code>skal</code>, <code>snabb</code>, <code>socratic</code>, <code>tern</code>) <span class="tag measured">M</span> <span class="cite">desktop/bin/builder-prebuild:56-80</span>. Adding <code>varv</code> and <code>virke</code> (or reading <code>varv</code>'s pushed ref) lets the hunter test the exact pinned tree every night.</li>
+</ul>
+
+<div class="card">
+<svg viewBox="0 0 860 285" role="img" aria-label="Nightly guix-builder autonomous fuzz, shrink, deduplicate, and varv Inbox loop">
+  <defs>
+    <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#5d6678"/>
+    </marker>
+    <marker id="a3g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#2e7d4f"/>
+    </marker>
+  </defs>
+  <rect x="6" y="6" width="848" height="273" rx="10" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="20" y="28" font-size="13" font-weight="700" fill="#1c2230">Nightly Autonomous Bug-Hunting Loop (guix-builder 04:00 → Laptop Morning Triage)</text>
+
+  <!-- Left zone: guix-builder -->
+  <rect x="18" y="42" width="548" height="224" rx="8" fill="#f0e9f6" fill-opacity="0.45" stroke="#7a4fa0" stroke-dasharray="5,3"/>
+  <text x="30" y="60" font-size="11.5" font-weight="700" fill="#7a4fa0">guix-builder (cax21 · 4× ARM64 · 04:00–06:00 Europe/London)</text>
+
+  <rect x="30" y="72" width="150" height="74" rx="6" fill="#fff" stroke="#7a4fa0"/>
+  <text x="40" y="90" font-size="11" font-weight="700" fill="#1c2230">1. Pin &amp; Build</text>
+  <text x="40" y="106" font-size="10" fill="#5d6678">mcron 04:00 (nice 19)</text>
+  <text x="40" y="120" font-size="10" fill="#5d6678">Read checkouts.lock</text>
+  <text x="40" y="134" font-size="10" fill="#5d6678">Free disk &gt;= 25 GB check</text>
+
+  <rect x="206" y="72" width="165" height="74" rx="6" fill="#fff" stroke="#2f6f8f"/>
+  <text x="216" y="90" font-size="11" font-weight="700" fill="#2f6f8f">2. 4-Core Seed Sweep</text>
+  <text x="216" y="106" font-size="10" fill="#1c2230">Millions of seeds / 2 h</text>
+  <text x="216" y="120" font-size="10" fill="#5d6678">Swarm FaultProfiles</text>
+  <text x="216" y="134" font-size="10" fill="#5d6678">1% double-run hash check</text>
+
+  <rect x="396" y="72" width="156" height="74" rx="6" fill="#f8e3e0" stroke="#b3382c"/>
+  <text x="406" y="90" font-size="11" font-weight="700" fill="#b3382c">3. Verify &amp; Shrink</text>
+  <text x="406" y="106" font-size="10" fill="#1c2230">2× replay determinism</text>
+  <text x="406" y="120" font-size="10" fill="#5d6678">ddmin / Hegel → &lt;20 ev</text>
+  <text x="406" y="134" font-size="10" fill="#5d6678">Emit .vsim + 1-line SEED</text>
+
+  <rect x="30" y="170" width="248" height="82" rx="6" fill="#fff" stroke="#8a6a1f"/>
+  <text x="40" y="188" font-size="11" font-weight="700" fill="#8a6a1f">4. Deduplicate &amp; Ledger</text>
+  <text x="40" y="204" font-size="10" fill="#1c2230">sig = sha256(comp + invariant + frame)</text>
+  <text x="40" y="218" font-size="10" fill="#5d6678">7-day quiet window per signature</text>
+  <text x="40" y="232" font-size="10" fill="#5d6678">Verify reach% ≥ 1% + zoo 100% caught</text>
+  <text x="40" y="245" font-size="10" fill="#5d6678">Write /var/lib/sim-hunter/findings.edn</text>
+
+  <rect x="304" y="170" width="248" height="82" rx="6" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="314" y="188" font-size="11" font-weight="700" fill="#2e7d4f">5. Clean Night Output</text>
+  <text x="314" y="204" font-size="10" fill="#1c2230">Zero findings → append metrics.jsonl</text>
+  <text x="314" y="218" font-size="10" fill="#5d6678">Ratchet reach &amp; seed-rate baselines</text>
+  <text x="314" y="232" font-size="10" fill="#5d6678">Prune traces &gt; 30 days (&lt; 50 MB cap)</text>
+  <text x="314" y="245" font-size="10" fill="#5d6678">Zero store bloat (runs in /tmp/sim)</text>
+
+  <!-- Right zone: M1 Laptop -->
+  <rect x="586" y="42" width="256" height="224" rx="8" fill="#e6f0f5" fill-opacity="0.55" stroke="#2f6f8f" stroke-dasharray="5,3"/>
+  <text x="598" y="60" font-size="11.5" font-weight="700" fill="#2f6f8f">M1 Laptop (Pull via Tailscale SSH)</text>
+
+  <rect x="598" y="72" width="232" height="82" rx="6" fill="#fff" stroke="#2f6f8f"/>
+  <text x="608" y="90" font-size="11" font-weight="700" fill="#2f6f8f">6. Morning Intake (builder-alert)</text>
+  <text x="608" y="106" font-size="10" fill="#1c2230">Pull new findings.edn + .vsim</text>
+  <text x="608" y="120" font-size="10" fill="#5d6678">Pure gate: max 3/day, digest mode</text>
+  <text x="608" y="134" font-size="10" fill="#5d6678">varv say --from sim "..."</text>
+  <text x="608" y="147" font-size="10" fill="#5d6678">Router → thread in tern Inbox</text>
+
+  <rect x="598" y="170" width="232" height="82" rx="6" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="608" y="188" font-size="11" font-weight="700" fill="#2e7d4f">7. Optional Oracle Worker</text>
+  <text x="608" y="204" font-size="10" fill="#1c2230">Sandboxed :change (:auto-fix opt-in)</text>
+  <text x="608" y="218" font-size="10" fill="#1c2230">Oracle: :repro "snabb sim --seed ..."</text>
+  <text x="608" y="232" font-size="10" fill="#5d6678">Must pass seed + 10k neighbors</text>
+  <text x="608" y="245" font-size="10" fill="#5d6678">Adds regression to pbt/zoo.edn</text>
+
+  <!-- Arrows -->
+  <line x1="180" y1="109" x2="204" y2="109" stroke="#5d6678" stroke-width="1.5" marker-end="url(#a3)"/>
+  <line x1="371" y1="109" x2="394" y2="109" stroke="#5d6678" stroke-width="1.5" marker-end="url(#a3)"/>
+  <path d="M474,146 L474,158 L154,158 L154,168" fill="none" stroke="#5d6678" stroke-width="1.5" marker-end="url(#a3)"/>
+  <line x1="278" y1="211" x2="302" y2="211" stroke="#5d6678" stroke-width="1.2" stroke-dasharray="3,2"/>
+  <path d="M552,190 L574,190 L574,112 L596,112" fill="none" stroke="#2e7d4f" stroke-width="1.6" marker-end="url(#a3g)"/>
+  <line x1="714" y1="154" x2="714" y2="168" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#a3g)"/>
+</svg>
+</div>
+
+<h3>6.1 Builder mcron wiring (<code>modules/engstrand/system/builder.scm</code>)</h3>
+<p>The hunter runs under the existing <code>prebuild</code> user (or a dedicated unprivileged <code>sim-hunter</code> account) at <code>04:00</code> Europe/London, strictly yielding CPU/IO to any concurrent <code>guix offload</code> or <code>prebuild ci</code> via <code>flock</code> + <code>nice</code>/<code>ionice</code>:</p>
+
+<pre><code>;; Addition to %prebuild-jobs in modules/engstrand/system/builder.scm
+(define %sim-hunter-command
+  (program-file "sim-hunter"
+    #~(apply execl #$(file-append snabb "/bin/snabb") "snabb"
+             "-cp" #$%prebuild-lib
+             #$(package-asset "desktop/bin/sim-hunter")
+             (cdr (command-line)))))
+
+;; Inside %prebuild-jobs:
+#~(job "0 4 * * *"
+       #$(program-file "sim-hunter-nightly"
+           #~(execl #$(file-append util-linux "/bin/ionice") "ionice" "-c" "3"
+                    #$(file-append coreutils "/bin/nice") "-n" "19"
+                    #$%sim-hunter-command "nightly"
+                    "--budget-sec=7200" "--workers=4"
+                    "--state=/var/lib/prebuild/sim-hunter"))
+       #:user "prebuild")</code></pre>
+
+<h3>6.2 Deduplication, quiet-window guard, and <code>varv</code> Inbox intake</h3>
+<p>Reusing the exact pull architecture designed in <code>docs/self-healing.html</code> (Stage 2 <code>obs.triage</code> + Stage 3 <code>green-train.edn</code>) <span class="tag measured">M</span> keeps credentials strictly one-way: <code>guix-builder</code> never pushes into the laptop. Instead, the laptop's existing hourly <code>builder-prebuild alert</code> timer fetches <code>/var/lib/prebuild/sim-hunter/findings.edn</code> over Tailscale SSH and hands unseen signatures to a pure gate:</p>
+
+<pre><code>;; desktop/lib/sim/intake.clj — Pulls shrunk builder findings into varv Inbox
+(ns sim.intake
+  (:require [babashka.process :as p]
+            [clojure.edn :as edn]
+            [clojure.string :as str]))
+
+(def default-config
+  {:mode :file          ;; :off | :digest | :file
+   :max-per-day 3       ;; bounds Router + Worker token spend, matching obs.triage
+   :quiet-days 7        ;; same invariant signature never re-files inside 7 days
+   :auto-fix #{}})      ;; set of repo names opted into automatic :change Workers, e.g. #{"roder"}
+
+(defn signature-of [{:keys [component invariant oracle-tag top-frame]}]
+  (str component ":" invariant ":" (or oracle-tag top-frame "unknown")))
+
+(defn format-finding
+  [{:keys [sig repo rev seed profile shrunk-steps replay-cmd trace-path sim-hours]} auto-fix?]
+  (str/join "\n"
+    [(format "[sim] %s failed on %s@%s after %.0f sim-hours (%d shrunk steps)"
+             sig repo (subs rev 0 10) sim-hours shrunk-steps)
+     (format "replay: %s" replay-cmd)
+     (format "profile: %s | seed: %s | trace: %s" profile seed trace-path)
+     (format "auto-fix: %s" (if auto-fix? "on" "off"))]))
+
+(defn file-to-varv!
+  "Uses varv's existing :say! intake with new automatic origin :sim (like :obs),
+  so automatic reports never parse leading handles or steer live Workers."
+  [finding cfg]
+  (let [auto? (contains? (:auto-fix cfg) (:repo finding))
+        text (format-finding finding auto?)]
+    ;; Router rule: steer open thread matching signature, else open :investigation
+    ;; (or sandboxed :change with :repro oracle when auto-fix: on).
+    (p/shell "varv" "say" "--from" "sim" text)))</code></pre>
+
+<div class="card warn">
+<p><b>Autonomous Worker oracle loop (opt-in per repo):</b> When <code>:auto-fix</code> includes a repo (say <code>#{"roder" "varv"}</code>), the Router spawns a sandboxed <code>:change</code> Worker in a fresh <code>jj</code> workspace with <code>:repro</code> set to the 1-line deterministic replay command (e.g. <code>snabb-sim --suite varv-super --seed 0x9f2a4c118e01 --profile crash-storm</code>) <span class="tag inferred">I</span>. Unlike vague bug reports, the Worker gets a <b>perfect, fast, zero-flake oracle</b>: it can inspect the 12-line shrunk trace, form a hypothesis, patch the code, verify the seed flips red&rarr;green in milliseconds, run 10,000 neighboring seeds + the repo's <code>./check.sh</code>, and append the shrunk case to <code>pbt/zoo.edn</code> before asking for your land approval in <code>tern</code> Inbox. You wake up not just to a bug report, but to a verified reproducer&mdash;and optionally a ready-to-review fix waiting on your approval ask.</p>
+</div>
+
+<h2 id="plan">7. Phased rollout (Stage 0 &rarr; Stage 4) &amp; rollback</h2>
+
+<p>Effort estimates are in Worker-days <span class="tag guess">G</span>. Each stage ships behind compile-time or config gates so production binaries and daily laptop workflows cannot regress.</p>
+
+<div class="table"><table>
+<thead><tr><th>Stage</th><th>Deliverables</th><th>Exit criteria (hard gate)</th><th>Effort</th><th>Rollback</th></tr></thead>
+<tbody>
+<tr><td><b>Stage 0</b><br>Substrate &amp; Hygiene</td><td>Add <code>virke/src/sim.zig</code> (<code>SimClock</code>, <code>RngTree</code>, <code>FaultProfile</code>, <code>SimTransport</code>, <code>.vsim</code> trace, double-run hash checker). Add <code>-Dsim=true</code> option to <code>virke/build.zig</code>. Raise <code>virke</code> asserts from 0 to &ge;25 on invariants.</td><td><code>virke</code> <code>./check.sh</code> green in both <code>-Dsim=false</code> and <code>-Dsim=true</code>; synthetic test proves double-run hash catches an intentional pointer-order bug.</td><td>3&ndash;4 d <span class="tag guess">G</span></td><td>Remove <code>sim.zig</code> export; production <code>-Dsim=false</code> byte-for-byte unchanged.</td></tr>
+<tr><td><b>Stage 1</b><br>VOPR for <code>varv-super</code></td><td>Close the 7 clock/RNG/socket leaks in <code>store.clj</code> &amp; <code>super.clj</code>. Build <code>libsimvfs.so</code> (fault-injecting SQLite VFS). Implement <code>varv.sim.world</code> with mock Claude/Codex/OR providers and <code>SimRepo</code> <code>jj</code> model.</td><td>100,000 virtual hours pass in &lt;2 min; <b>planted-bug proof:</b> reproduces T170 (landing loss), T325 (slow Inbox stall), T487 (<code>&lt;</code> vs <code>&lt;=</code>), and an outbox crash-before-fsync bug, each shrinking to &lt;15 events.</td><td>6&ndash;8 d <span class="tag guess">G</span></td><td><code>store.clj</code> / <code>super.clj</code> default arguments preserve 100% existing production behavior; delete <code>test/varv/sim/</code> to revert.</td></tr>
+<tr><td><b>Stage 2</b><br>Zig &amp; Malm (<code>roder</code> + <code>segel</code>)</td><td>Route <code>virke.sys</code> to <code>sim_sys</code> under <code>-Dsim=true</code> (automatically covering <code>roder.malm</code> &amp; <code>ipc.zig</code>). Add <code>BackendMode.sim</code> to <code>segel/src/hal/compositor.zig</code> + synthetic Wayland clients. Wire <code>roder/engine.zig</code> directly.</td><td>10,000 seeds run in &lt;15 s; reproduces T487's <code>constraintFocus</code> bug (reverted mutant), <code>SceneTransaction</code> mid-barrier destroy, and <code>ipc.zig</code> <code>:overflow</code> recovery; 100% double-run hash match.</td><td>6&ndash;8 d <span class="tag guess">G</span></td><td><code>BackendMode.sim</code> is dead code unless explicitly selected; <code>-Dsim=false</code> strips all sim branches at comptime.</td></tr>
+<tr><td><b>Stage 3</b><br>Whole-Desktop Choreography</td><td>Build <code>snabb-sim</code> linking <code>virke.sim</code>. Compose <code>roder</code> &rarr; <code>segel</code> &rarr; <code>brygga</code>/<code>Tern</code> listener &rarr; <code>varv-super</code> in one single-threaded event loop with shared <code>SimClock</code> and <code>SimTransport</code>.</td><td>10,000 simulated hours execute in &le;60 s on M1/<code>cax21</code>; all cross-seam reach assertions fire &ge;1%; zero determinism violations across 1,000 double-runs.</td><td>8&ndash;10 d <span class="tag guess">G</span></td><td>Standalone simulation binary; never touches shipped <code>segel</code>, <code>roder</code>, or <code>varv</code> daemons.</td></tr>
+<tr><td><b>Stage 4</b><br>Autonomous Builder Hunter</td><td>Add <code>desktop/bin/sim-hunter</code> + <code>04:00</code> mcron job in <code>builder.scm</code>. Wire <code>sim.intake</code> into laptop's <code>builder-alert</code> timer and add origin <code>:sim</code> to <code>varv</code> Router (default <code>:mode :digest</code>, <code>:auto-fix #{}</code>).</td><td>7 consecutive green or clean-filing nights on <code>guix-builder</code> with &lt;50 MB disk used, zero interference with <code>03:00</code> prebuild or hourly GC, and 1 end-to-end planted bug auto-shrunk into <code>tern</code> Inbox.</td><td>3&ndash;4 d <span class="tag guess">G</span></td><td>Set <code>{:mode :off}</code> in <code>~/.config/sim-hunter.edn</code> on laptop or remove the 1 mcron job in <code>builder.scm</code>.</td></tr>
+</tbody></table></div>
+
+<h2 id="open">8. Open questions &amp; design tradeoffs</h2>
+
+<div class="split">
+<div class="card">
+<h3>1. Comptime swap vs runtime vtable in <code>virke.sys</code></h3>
+<p><b>Recommendation: comptime swap (<code>-Dsim=true</code>).</b> Every Zig/Malm consumer already imports <code>"sys"</code> via <code>build.zig</code> <span class="tag measured">M</span>. Swapping the module at compile time keeps production binaries (<code>segel</code>, <code>snabb</code>, <code>tern</code>) at zero extra branches and zero binary growth. Tradeoff: requires building a separate <code>*-sim</code> test binary, which adds ~15&ndash;25 s on <code>guix-builder</code> <span class="tag guess">G</span>.</p>
+</div>
+
+<div class="card">
+<h3>2. <code>sim_vfs</code> in Stage 1 vs pure-Clojure store fault proxy</h3>
+<p><b>Recommendation: real C/Zig <code>sqlite3_vfs</code> in Stage 1.</b> A Clojure proxy around <code>store/commit!</code> is faster to write (~1 day) but cannot catch WAL recovery, <code>PRAGMA synchronous=full</code>, or <code>SQLITE_BUSY</code> transaction-rollback bugs inside SQLite itself. Because <code>varv.sqlite</code> already loads <code>VARV_SQLITE_LIB</code> via <code>babashka.ffi</code> <span class="tag measured">M</span>, registering a 280-line <code>sim_vfs</code> tests the exact SQL engine that runs in production.</p>
+</div>
+
+<div class="card">
+<h3>3. <code>snabb-sim</code> concurrency model</h3>
+<p><b>Recommendation: explicit single-threaded step-machine first; defer deterministic fiber preemption.</b> <code>varv-super</code>'s core logic (<code>pass!</code>, <code>dispatch!</code>, <code>fire-timers!</code>, <code>handle-request!</code>) is already structured as short atomic passes <span class="tag measured">M</span>. Running each pass as an event callback gives 95% of interleaving coverage without rewriting <code>snabb</code>'s threading runtime. Add cooperative yield points inside <code>snabb-sim</code> only if a real intra-pass race escapes.</p>
+</div>
+
+<div class="card">
+<h3>4. Autonomous fixer Workers: digest-only vs auto-spawn</h3>
+<p><b>Recommendation: start with <code>:mode :file</code> + <code>:auto-fix #{}</code> (investigation/reproducer only).</b> Let two weeks of nightly runs prove the deduplication gate and determinism checker have a 0% false-positive rate before adding any repo to <code>:auto-fix</code>. Even once opted in, keep the hard cap of 3 filings/day and require explicit owner approval before any Worker lands a commit.</p>
+</div>
+</div>
+
+<div class="card">
+<h3>5. Cross-architecture seed portability (Ampere <code>cax21</code> &harr; Apple M1)</h3>
+<p>Both machines are little-endian <code>aarch64-linux</code> running pinned Guix toolchains from the same <code>channels.scm</code> and <code>checkouts.lock</code> <span class="tag measured">M</span>. Integer/SplitMix64/state-machine paths will replay bit-for-bit identically. The only subtle risk is <code>segel</code>'s floating-point spring physics (<code>ui_motion</code>) if LLVM emits different FMA instructions between Neoverse-N1 and Apple Firestorm. Compiling sim targets with <code>-Dcpu=baseline</code> (generic <code>aarch64</code>) eliminates microarchitecture codegen divergence so a seed found at 04:00 in Helsinki replays identically on the laptop at 08:00 <span class="tag inferred">I</span>.</p>
+</div>
+
+</main></body></html>

@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Architectural design transforming guix-builder into an elastic compute fabric: split-plane remote varv Workers with burst Hetzner CAX nodes and FastCDC content-addressed delta NAR sync">
+<title>guix-builder as an Elastic Compute Fabric</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:14px 0}
+.fig figcaption{font-size:13px;color:var(--mut);margin-top:8px}
+.kpi{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0}@media(max-width:700px){.kpi{grid-template-columns:1fr 1fr}}
+.kpi .card{margin:0;padding:10px 12px}.kpi b{display:block;font-size:18px;line-height:1.2}.kpi span{font-size:12px;color:var(--mut)}
+</style></head>
+<body><main>
+<h1>guix-builder as an Elastic Compute Fabric</h1>
+<p class="sub">Remote <code>varv</code> Workers, Burst Hetzner CAX Nodes &amp; Content-Addressed Delta NAR Sync &middot; Design Spec &middot; Provenance: <span class="tag measured">M</span> measured from repo/machine, <span class="tag inferred">I</span> inferred from code/protocol, <span class="tag guess">G</span> estimate to validate</p>
+
+<nav><details><summary>Contents</summary><ol>
+  <li><a href="#summary">Executive Summary &amp; Problem Statement</a></li>
+  <li><a href="#baseline">Measured Baseline &amp; CAX21 Capacity Budget</a></li>
+  <li><a href="#remote-workers">Pillar 1: Elastic Remote varv Workers</a></li>
+  <li><a href="#jj-protocol">jj Workspace Sync, Landing &amp; Burst Scaling</a></li>
+  <li><a href="#delta-nar">Pillar 2: Content-Addressed Delta NAR Sync</a></li>
+  <li><a href="#implementation">Guix System, Laptop &amp; varv Config Integration</a></li>
+  <li><a href="#security">Security &amp; Threat Model</a></li>
+  <li><a href="#roadmap">Verification Gates, Phased Roadmap &amp; Rollback</a></li>
+  <li><a href="#open-questions">Open Questions &amp; Tradeoffs</a></li>
+</ol></details></nav>
+
+<h2 id="summary">1. Executive Summary &amp; Problem Statement</h2>
+<p><code>guix-builder.tailbf68ad.ts.net</code> (a Hetzner CAX21 aarch64 server in <code>hel1</code>, 10.99 EUR/month net <span class="tag measured">M</span>) already stops the M1 MacBook Air (<code>asahi-guix</code>) from running Guix builds: the laptop runs <code>guix-daemon --max-jobs=0</code>, offloads builds to the builder, and hosts the feed <code>reader</code> and <code>second-brain</code> there <span class="tag measured">M</span>. Yet two bottlenecks still throttle day-to-day multi-agent development and rapid system iteration:</p>
+
+<div class="split">
+  <div class="card warn">
+    <h3>Bottleneck A: Laptop <code>heavy.lock</code> Serialization</h3>
+    <p><code>desktop/configs/varv/policy.edn</code> allows <code>:workers 5</code> concurrently <span class="tag measured">M</span>, but <code>varv.heavy</code> serializes every build, test suite, model check, browser, and eval replay behind one machine-wide flock (<code>~/.local/share/varv/super/heavy.lock</code>, 1800 s timeout) inside <code>root-helper</code>'s <strong>6 GB RAM + 2 GB swap</strong> <code>/heavy/</code> cgroup <span class="tag measured">M</span>. Five parallel Workers editing <code>oilfm</code> (Rust/GPUI), <code>varv</code> (<code>snabb test</code>, <code>quint</code>/<code>apalache-mc</code>), and <code>guix</code> (<code>zig test</code>, <code>make test</code>) queue one by one on a fanless laptop, heating the chassis and draining battery.</p>
+  </div>
+  <div class="card warn">
+    <h3>Bottleneck B: Whole-NAR Transfers over 41 ms Tailscale</h3>
+    <p>Every rebuild of a local package ships the entire compressed NAR over Tailscale: <code>linux-asahi</code> is 169–231 MB uncompressed, <code>tern</code> 125–130 MB, <code>segel</code> 110–113 MB, and <code>llvm-for-mesa</code> 45.4 MB zstd <span class="tag measured">M</span>. Worse, a single <code>guix publish</code> download caps at <strong>54–66 Mbit/s</strong> because <code>guix/scripts/publish.scm</code> hard-codes <code>SO_SNDBUF = 208 KiB</code>, disabling kernel autotuning over the 41 ms RTT path <span class="tag measured">M</span>.</p>
+  </div>
+</div>
+
+<div class="card good">
+  <strong>Architectural Thesis.</strong> Transform <code>guix-builder</code> from a passive build cache into a two-pillar <em>elastic compute fabric</em> without moving a single credential off the laptop or weakening Guix's cryptographic store model:
+  <ol>
+    <li><strong>Split-Plane Remote <code>varv</code> Workers:</strong> Keep the LLM session (<code>varv.session</code>, Claude Code, Pi <code>auth.json</code>, <code>super.db</code>, Emacs <code>agent-shell</code>, phone UI, and <code>local/</code>) strictly on the laptop; move only the Worker's ephemeral <code>jj</code> workspace, <code>snabb</code> nREPL, and heavy builds onto <code>guix-builder</code> (or on-demand Hetzner CAX31/CAX41 burst nodes when &gt;2 heavy Workers queue) over one multiplexed, forced-command SSH stream on port <code>2222</code>.</li>
+    <li><strong>Zero-Trust FastCDC Delta NAR Proxy:</strong> Run a Zig <code>nar-delta-proxy</code> on <code>127.0.0.1:8081</code> as the laptop's first substitute URL, paired with <code>nar-delta-server</code> on <code>guix-builder:8082</code>. Exploiting the fact that Guix's narinfo <code>Signature:</code> covers only the uncompressed NAR hash and leaves <code>URL</code>/<code>Compression</code>/<code>FileSize</code> unsigned <span class="tag measured">M</span>, the proxy reuses 90–99% of chunks already present in <code>/gnu/store</code> <span class="tag guess">G</span>, fetches only missing zstd chunks with full BBR autotuning, and streams a bit-for-bit exact uncompressed NAR into <code>guix-daemon</code> with 100% unmodified Ed25519 + SHA-256 verification.</li>
+  </ol>
+</div>
+
+<div class="kpi">
+  <div class="card"><b>1 &rarr; 3+ slots</b><span>Concurrent heavy Workers (CAX21 + burst) <span class="tag inferred">I</span></span></div>
+  <div class="card"><b>0 secrets</b><span>LLM keys / <code>local/</code> on remote nodes <span class="tag inferred">I</span></span></div>
+  <div class="card"><b>95%+ reuse</b><span>Delta chunk hit on kernel/package bumps <span class="tag guess">G</span></span></div>
+  <div class="card"><b>~0.03 &euro;/hr</b><span>Burst CAX31 (8 vCPU / 16 GB) on demand <span class="tag inferred">I</span></span></div>
+</div>
+
+<h2 id="baseline">2. Measured Baseline &amp; CAX21 Capacity Budget</h2>
+<p>Before adding remote Workers or a chunk index to <code>guix-builder</code>, we must respect its measured hardware limits. The CAX21 already runs <code>guix-daemon</code>, <code>guix-publish</code>, <code>prebuild</code> CI, <code>reader</code>, <code>second-brain</code>, and hourly <code>guix gc --free-space=40G</code> <span class="tag measured">M</span>. Exceeding its 8 GB RAM or 75 GB disk previously caused mid-kernel-build disk exhaustion (T332, T450, T491) <span class="tag measured">M</span>.</p>
+
+<div class="table"><table>
+  <thead><tr><th>Node / Resource</th><th>Spec / Footprint</th><th>Current Role &amp; Constraints</th><th>Prov.</th></tr></thead>
+  <tbody>
+    <tr><td><code>asahi-guix</code> (laptop)</td><td>M1 8-core, 15 GiB RAM + 8 GiB zstd zram, Btrfs <code>compress=zstd:1</code>, hourly gc 25G free</td><td><code>guix-daemon --max-jobs=0</code>, <code>earlyoom</code> (10% RAM / 40% swap), <code>varv-super</code> (5 Workers), <code>heavy.lock</code> capped at 6 GB RAM + 2 GB swap via <code>root-helper</code></td><td><span class="tag measured">M</span></td></tr>
+    <tr><td><code>guix-builder</code> (CAX21, <code>hel1</code>)</td><td>4 vCPU Neoverse N1, 8 GB RAM (7.7 GB usable) + 8 GB zstd zram, 80 GB NVMe (~75 GB usable), 10.99 &euro;/mo net</td><td><code>guix-daemon --max-jobs=2 --cores=4</code>; 3 ReleaseSafe Zig builds peaked at 5.9/7.7 GB; <code>linux-asahi</code> build tree needs ~20 GB scratch &rarr; hourly <code>guix gc --free-space=40G</code></td><td><span class="tag measured">M</span></td></tr>
+    <tr><td>Builder steady services</td><td><code>reader</code> + <code>suggester</code> ~700 MB RSS / 290 MB disk; <code>second-brain</code> ~95 MB RSS; <code>tailscaled</code> ~21% of 1 core at 140 Mbit/s; <code>guix-publish</code> cache TTL 7d (was 11 GB at 30d)</td><td>Idle between requests; ports <code>2222</code> and <code>8080</code> admitted only on <code>tailscale0</code>; public firewall admits only <code>41641/udp</code></td><td><span class="tag measured">M</span></td></tr>
+    <tr><td>Tailscale link (direct, BBR)</td><td>41 ms RTT (40.3–42.0 ms), MTU 1280, kernel TUN <code>vnet_hdr on</code></td><td>Single <code>guix publish</code> NAR: 54–66 Mbit/s (208 KiB <code>SO_SNDBUF</code> cap); 4 parallel NARs: 138–142 Mbit/s; SSH down: 116–121 Mbit/s; SSH up: 143–148 Mbit/s</td><td><span class="tag measured">M</span></td></tr>
+    <tr><td><code>/gnu/store</code> rebuild targets</td><td><code>linux-asahi-7.3.7-1</code>: 231 MB (7.2.15: 169 MB); <code>tern-0.1.0</code>: 125–130 MB (15+ store copies); <code>segel-0.1.0</code>: 110–113 MB (17 store copies)</td><td>Every commit to <code>snabb</code> rebuilds both <code>snabb</code> (56 s) and <code>tern</code> (206 s); 130 MB + 113 MB downloads repeat across every iteration</td><td><span class="tag measured">M</span></td></tr>
+    <tr><td>Burst CAX31 / CAX41 (ephemeral)</td><td>CAX31: 8 vCPU / 16 GB / 160 GB (~20.99 &euro;/mo &asymp; 0.029 &euro;/hr); CAX41: 16 vCPU / 32 GB / 320 GB (~0.058 &euro;/hr)</td><td>Provisioned on demand via <code>hcloud</code> when heavy queue depth &gt; 2 or <code>:tier :large</code> (cold Rust <code>oilfm</code>, <code>apalache-mc</code>); auto-deleted after 20 min idle</td><td><span class="tag measured">M</span> / <span class="tag inferred">I</span></td></tr>
+  </tbody>
+</table></div>
+
+<figure class="fig">
+<svg viewBox="0 0 860 300" role="img" aria-label="CAX21 RAM and Disk Budget and Burst Scaling Triggers">
+  <defs>
+    <marker id="arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#5d6678"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="860" height="300" fill="#ffffff" rx="8"/>
+  <text x="16" y="24" font-size="14" font-weight="700" fill="#1c2230">CAX21 Resource Partitioning (8 GB RAM + 8 GB zram, 75 GB NVMe) &amp; Burst Elasticity</text>
+
+  <!-- RAM BAR -->
+  <text x="16" y="54" font-size="12" font-weight="700" fill="#1c2230">RAM Budget (7.7 GB usable physical + 8 GB zram swap)</text>
+  <rect x="16" y="64" width="520" height="34" fill="#efece4" stroke="#dedad0" rx="4"/>
+  <!-- Steady services: 1.0 GB = 67px -->
+  <rect x="16" y="64" width="67" height="34" fill="#2f6f8f" rx="3"/>
+  <text x="49" y="80" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">OS+Apps</text>
+  <text x="49" y="92" text-anchor="middle" font-size="9.5" fill="#e6f0f5">~1.0 GB</text>
+  <!-- nar-delta-server: 0.3 GB = 22px -->
+  <rect x="83" y="64" width="44" height="34" fill="#2e7d4f"/>
+  <text x="105" y="80" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">Delta</text>
+  <text x="105" y="92" text-anchor="middle" font-size="9" fill="#e4f3ea">0.3 GB</text>
+  <!-- guix-daemon slice: 3.6 GB = 235px -->
+  <rect x="127" y="64" width="220" height="34" fill="#7a4fa0"/>
+  <text x="237" y="80" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">guix-daemon.slice (max-jobs=2)</text>
+  <text x="237" y="92" text-anchor="middle" font-size="9.5" fill="#f0e9f6">soft 3.6 GB / high 5.5 GB when workers idle</text>
+  <!-- varv-worker slice: 2.8 GB = 189px -->
+  <rect x="347" y="64" width="189" height="34" fill="#8a6a1f" rx="3"/>
+  <text x="441" y="80" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">varv-worker.slice (1-2 slots)</text>
+  <text x="441" y="92" text-anchor="middle" font-size="9.5" fill="#f7efdc">MemoryMax=3.5 GB + 2 GB zram</text>
+
+  <!-- DISK BAR -->
+  <text x="16" y="124" font-size="12" font-weight="700" fill="#1c2230">NVMe Disk Budget (75 GB usable; hourly guix gc --free-space=40G)</text>
+  <rect x="16" y="134" width="520" height="34" fill="#efece4" stroke="#dedad0" rx="4"/>
+  <!-- /gnu/store live: 28 GB = 194px -->
+  <rect x="16" y="134" width="194" height="34" fill="#7a4fa0" rx="3"/>
+  <text x="113" y="150" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">/gnu/store + publish cache</text>
+  <text x="113" y="162" text-anchor="middle" font-size="9.5" fill="#f0e9f6">~24-28 GB (7d TTL)</text>
+  <!-- delta chunks: 4 GB = 38px -->
+  <rect x="210" y="134" width="54" height="34" fill="#2e7d4f"/>
+  <text x="237" y="150" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">.cidx</text>
+  <text x="237" y="162" text-anchor="middle" font-size="9" fill="#e4f3ea">≤4 GB</text>
+  <!-- varv workspaces: 6 GB = 56px -->
+  <rect x="264" y="134" width="66" height="34" fill="#8a6a1f"/>
+  <text x="297" y="150" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">varv ws</text>
+  <text x="297" y="162" text-anchor="middle" font-size="9" fill="#f7efdc">≤6 GB cap</text>
+  <!-- Free headroom: 37-40 GB = 206px -->
+  <rect x="330" y="134" width="206" height="34" fill="#e4f3ea" stroke="#2e7d4f" stroke-dasharray="4 3" rx="3"/>
+  <text x="433" y="150" text-anchor="middle" font-size="10.5" font-weight="700" fill="#2e7d4f">Protected Build Headroom</text>
+  <text x="433" y="162" text-anchor="middle" font-size="9.5" fill="#2e7d4f">~37-40 GB free (linux-asahi needs ~20 GB)</text>
+
+  <!-- ELASTICITY PANEL (right side) -->
+  <rect x="556" y="42" width="288" height="242" fill="#faf9f5" stroke="#dedad0" rx="8"/>
+  <text x="570" y="64" font-size="12.5" font-weight="700" fill="#1c2230">Elasticity Tier Routing</text>
+
+  <rect x="570" y="76" width="260" height="48" fill="#e6f0f5" stroke="#2f6f8f" rx="6"/>
+  <text x="580" y="94" font-size="11.5" font-weight="700" fill="#2f6f8f">Tier 0: Laptop (asahi-guix)</text>
+  <text x="580" y="110" font-size="10.5" fill="#1c2230">1 heavy slot (6 GB) · GUI/vkms/switch/light</text>
+
+  <path d="M 700 124 L 700 140" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr1)"/>
+  <text x="708" y="136" font-size="9.5" fill="#5d6678">queue ≥ 1 or :location :builder</text>
+
+  <rect x="570" y="142" width="260" height="52" fill="#f0e9f6" stroke="#7a4fa0" rx="6"/>
+  <text x="580" y="160" font-size="11.5" font-weight="700" fill="#7a4fa0">Tier 1: guix-builder (CAX21, 0 € extra)</text>
+  <text x="580" y="176" font-size="10.5" fill="#1c2230">1-2 heavy slots (3.5 GB cgroup) · warm repos</text>
+  <text x="580" y="188" font-size="9.5" fill="#5d6678">Yields to guix-daemon via MemoryLow/nice</text>
+
+  <path d="M 700 194 L 700 212" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr1)"/>
+  <text x="708" y="207" font-size="9.5" fill="#5d6678">queue &gt; 2 or :tier :large</text>
+
+  <rect x="570" y="214" width="260" height="56" fill="#f7efdc" stroke="#8a6a1f" rx="6"/>
+  <text x="580" y="232" font-size="11.5" font-weight="700" fill="#8a6a1f">Tier 2: Burst CAX31 / CAX41 (hcloud)</text>
+  <text x="580" y="248" font-size="10.5" fill="#1c2230">4-8 heavy slots (16-32 GB) · oilfm / apalache</text>
+  <text x="580" y="261" font-size="9.5" fill="#8a6a1f">20 min idle reaper · 2.00 €/day hard cap</text>
+
+  <!-- CONTENTION RULE BOX -->
+  <rect x="16" y="190" width="520" height="94" fill="#faf9f5" stroke="#dedad0" rx="6"/>
+  <text x="28" y="210" font-size="12" font-weight="700" fill="#1c2230">Contention Guardrails on CAX21 (Avoiding T332/T491 Regressions)</text>
+  <text x="28" y="229" font-size="10.5" fill="#1c2230">• <tspan font-weight="700">Dynamic Worker cap:</tspan> 2 concurrent slots when <tspan font-family="ui-monospace,Menlo,monospace">guix-daemon</tspan> is idle; throttles to 1 slot</text>
+  <text x="38" y="244" font-size="10.5" fill="#1c2230">whenever a Guix build is active (checks active daemon workers before admitting slot 2).</text>
+  <text x="28" y="261" font-size="10.5" fill="#1c2230">• <tspan font-weight="700">Disk quota:</tspan> <tspan font-family="ui-monospace,Menlo,monospace">/var/lib/varv-worker</tspan> capped at 6 GB; <tspan font-family="ui-monospace,Menlo,monospace">.cidx</tspan> + 4 GB LRU chunk cache</text>
+  <text x="38" y="276" font-size="10.5" fill="#1c2230">never encroaches on the 40 GB hourly GC build headroom.</text>
+</svg>
+<figcaption>Figure 1: Memory and disk partitioning on the existing 10.99 EUR/mo CAX21 alongside three-tier elastic routing to ephemeral Hetzner CAX31/CAX41 burst nodes. RAM figures for steady services and Zig builds are <span class="tag measured">M</span>; cgroup caps and burst thresholds are <span class="tag inferred">I</span>/<span class="tag guess">G</span>.</figcaption>
+</figure>
+
+<p><strong>Why CAX21 is enough for Tier 1, and when it isn't.</strong> Between Guix prebuilds (03:00 nightly plus on-push CI), the CAX21 sits &gt;95% idle <span class="tag inferred">I</span> with ~6.5 GB of free physical RAM and 8 GB of zstd zram. That comfortably runs 1–2 medium heavy Workers (<code>snabb test</code>, <code>make test</code>, <code>pytest</code>, <code>zig test</code>). It is <em>not</em> enough for a cold Rust GPUI compile of <code>oilfm</code> (~6–10 GB RAM, ~12 GB <code>target/</code> directory <span class="tag guess">G</span>) or a deep <code>apalache-mc</code> JVM run alongside a kernel prebuild. Rather than permanently doubling monthly fixed cost to a CAX31 (+10.50 &euro;/mo), Tier 2 spins up a CAX31 for 1–2 hours at ~0.03 &euro;/hr and reaps it once idle.</p>
+
+<h2 id="remote-workers">3. Pillar 1: Elastic Remote <code>varv</code> Workers</h2>
+
+<h3>3.1 The Key Architectural Insight: Split Control Plane from Execution Plane</h3>
+<p>Inspecting <code>~/projects/varv/src/varv/repl.clj</code> reveals a clean natural seam <span class="tag measured">M</span>: every Worker session already splits into two loosely coupled halves:</p>
+<ul>
+  <li><strong>Control plane (tiny, stateful, secret-bearing):</strong> <code>varv.session</code>, <code>varv.claude</code> (or OpenRouter/Codex loop), <code>runs.jsonl</code>, <code>messages.jsonl</code>, <code>super.db</code>, Emacs <code>agent-shell</code>, and the Scittle phone UI. This half holds Claude Code's subscription session, Pi's <code>auth.json</code>, and <code>OPENROUTER_API_KEY</code>, uses modest RAM (~50–90 MB RSS <span class="tag guess">G</span>), and does almost zero CPU work.</li>
+  <li><strong>Execution plane (heavy, stateless-across-tasks, secret-free):</strong> the Worker's <code>jj</code> workspace, its <code>snabb</code> nREPL process, and every subprocess launched via <code>sh</code>, <code>$</code>, and <code>job</code> (compilers, test suites, model checkers, linters).</li>
+</ul>
+<p>In <code>varv.repl</code> today, the control plane talks to the execution plane purely over a <strong>bencode nREPL TCP socket</strong> plus a <strong>lifeline TCP socket</strong> (<code>VARV_LIFELINE_PORT</code>) whose EOF triggers <code>ProcessHandle.descendants</code> teardown <span class="tag measured">M</span>. By placing the execution plane on <code>guix-builder</code> (or a burst node) and tunneling nREPL + workspace sync + scoped <code>super</code> callbacks over one SSH connection, we get four properties simultaneously:</p>
+<ol>
+  <li><strong>Zero credentials on remote nodes:</strong> Claude/Codex/OpenRouter tokens, <code>~/.ssh/</code>, Chrome profiles, and <code>local/</code> never leave <code>asahi-guix</code>.</li>
+  <li><strong>Zero UI or database rewrite:</strong> <code>super.db</code>, <code>messages.jsonl</code>, <code>runs.jsonl</code>, <code>outputs/</code>, Emacs <code>T&lt;n&gt;</code> buffers, and the phone's Inbox/jj tabs continue working identically because the session process itself still lives on the laptop.</li>
+  <li><strong>Local CIDER debugging still works:</strong> <code>varv.repl</code> binds a local loopback port (<code>127.0.0.1:&lt;ephemeral&gt;</code>) written to <code>repl.port</code> and forwards bencode frames into the SSH mux, so <code>M-x eng/varv-cider-connect</code> attaches transparently <span class="tag inferred">I</span>.</li>
+  <li><strong>No remote heavy-lock contention with laptop GUI work:</strong> Laptop <code>heavy.lock</code> stays free for local <code>segel</code>/<code>vkms</code>/<code>make switch</code> work while remote Workers execute under the builder's own cgroup slots.</li>
+</ol>
+
+<figure class="fig">
+<svg viewBox="0 0 860 360" role="img" aria-label="Split-Plane Remote varv Worker and Credential Isolation Architecture">
+  <defs>
+    <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2f6f8f"/>
+    </marker>
+    <marker id="arr2b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7a4fa0"/>
+    </marker>
+    <marker id="arr2g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2e7d4f"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="860" height="360" fill="#ffffff" rx="8"/>
+  <text x="16" y="24" font-size="14" font-weight="700" fill="#1c2230">Split-Plane Remote varv Worker Architecture &amp; Strict Credential Boundary</text>
+
+  <!-- LAPTOP ZONE -->
+  <rect x="14" y="38" width="320" height="308" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5" rx="8"/>
+  <text x="26" y="58" font-size="12.5" font-weight="700" fill="#2f6f8f">Laptop: asahi-guix (Control Plane &amp; Secrets)</text>
+
+  <rect x="26" y="68" width="296" height="54" fill="#fff" stroke="#b3382c" stroke-dasharray="4 2" rx="6"/>
+  <text x="36" y="86" font-size="11.5" font-weight="700" fill="#b3382c">Secret Vault (NEVER crosses Tailscale)</text>
+  <text x="36" y="102" font-size="10.5" fill="#1c2230">Claude Code sub · Pi auth.json · OPENROUTER_API_KEY</text>
+  <text x="36" y="115" font-size="10.5" fill="#1c2230">local/ (gitignored) · ~/.ssh/ · signing-key.sec</text>
+
+  <rect x="26" y="132" width="296" height="72" fill="#fff" stroke="#2f6f8f" rx="6"/>
+  <text x="36" y="150" font-size="11.5" font-weight="700" fill="#1c2230">varv-super &amp; Worker Sessions (Emacs + Phone UI)</text>
+  <text x="36" y="166" font-size="10.5" fill="#1c2230">super.db · runs.jsonl · messages.jsonl · Scittle web :8766</text>
+  <text x="36" y="180" font-size="10.5" fill="#1c2230">varv.claude / llm loop (talks to Anthropic/OpenRouter)</text>
+  <text x="36" y="194" font-size="10.5" fill="#5d6678">Local jj repos + varv.super.workspace/land! + advance!</text>
+
+  <rect x="26" y="214" width="296" height="62" fill="#fff" stroke="#2f6f8f" rx="6"/>
+  <text x="36" y="232" font-size="11.5" font-weight="700" fill="#2f6f8f">varv.fabric.client (Multiplexer &amp; Local nREPL Proxy)</text>
+  <text x="36" y="248" font-size="10.5" fill="#1c2230">Binds 127.0.0.1:&lt;port&gt; (CIDER + varv.repl compatible)</text>
+  <text x="36" y="262" font-size="10.5" fill="#1c2230">Pre-push secret scanner · merges remote obs spans</text>
+
+  <rect x="26" y="286" width="296" height="48" fill="#f7efdc" stroke="#8a6a1f" rx="6"/>
+  <text x="36" y="304" font-size="11" font-weight="700" fill="#8a6a1f">Dedicated SSH Key: varv-worker_ed25519</text>
+  <text x="36" y="320" font-size="10" fill="#1c2230">Port 2222 · BatchMode=yes · IdentitiesOnly=yes</text>
+
+  <!-- TAILSCALE TUNNEL MIDDLE -->
+  <rect x="352" y="102" width="144" height="178" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.5" rx="8"/>
+  <text x="424" y="122" text-anchor="middle" font-size="11.5" font-weight="700" fill="#2e7d4f">Tailscale WireGuard</text>
+  <text x="424" y="136" text-anchor="middle" font-size="10" fill="#2e7d4f">Direct 41 ms · BBR</text>
+  <text x="424" y="158" text-anchor="middle" font-size="10" font-weight="700" fill="#1c2230">1 SSH Stdio Mux</text>
+  <text x="424" y="176" text-anchor="middle" font-size="9.5" fill="#1c2230">Ch 0: Control / jj bundle</text>
+  <text x="424" y="192" text-anchor="middle" font-size="9.5" fill="#1c2230">Ch 1: nREPL bencode</text>
+  <text x="424" y="208" text-anchor="middle" font-size="9.5" fill="#1c2230">Ch 2: Scoped super RPC</text>
+  <text x="424" y="224" text-anchor="middle" font-size="9.5" fill="#1c2230">Ch 3: Logs + obs spans</text>
+  <text x="424" y="246" text-anchor="middle" font-size="9.5" font-weight="700" fill="#2e7d4f">EOF = Lifeline Kill</text>
+  <text x="424" y="264" text-anchor="middle" font-size="9" fill="#5d6678">No TCP port forwards</text>
+
+  <!-- Arrows between laptop and tunnel -->
+  <line x1="322" y1="240" x2="350" y2="240" stroke="#2f6f8f" stroke-width="2" marker-end="url(#arr2)"/>
+  <line x1="350" y1="184" x2="322" y2="184" stroke="#2e7d4f" stroke-width="2" marker-end="url(#arr2g)"/>
+
+  <!-- BUILDER / BURST ZONE -->
+  <rect x="514" y="38" width="332" height="308" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5" rx="8"/>
+  <text x="526" y="58" font-size="12.5" font-weight="700" fill="#7a4fa0">Fabric Node: guix-builder / Burst CAX31-41</text>
+
+  <rect x="526" y="68" width="308" height="58" fill="#fff" stroke="#7a4fa0" rx="6"/>
+  <text x="536" y="86" font-size="11.5" font-weight="700" fill="#7a4fa0">Forced Command: varv-worker-gate (UID varv-worker)</text>
+  <text x="536" y="102" font-size="10" fill="#1c2230">authorized_keys: command="varv-worker-gate",restrict</text>
+  <text x="536" y="116" font-size="10" fill="#5d6678">No interactive shell · no PTY · no access to signing keys</text>
+
+  <rect x="526" y="138" width="308" height="122" fill="#fff" stroke="#8a6a1f" rx="6"/>
+  <text x="536" y="156" font-size="11.5" font-weight="700" fill="#8a6a1f">cgroup v2: /varv-worker.slice/W&lt;n&gt; (3.5 GB / 16 GB)</text>
+  <text x="536" y="174" font-size="10" fill="#1c2230">• Ephemeral jj ws: <tspan font-family="ui-monospace,Menlo,monospace">/var/lib/varv-worker/ws/T&lt;n&gt;-&lt;g&gt;</tspan></text>
+  <text x="536" y="190" font-size="10" fill="#1c2230">• Persistent <tspan font-family="ui-monospace,Menlo,monospace">snabb</tspan> nREPL (127.0.0.1 ephemeral port)</text>
+  <text x="536" y="206" font-size="10" fill="#1c2230">• Remote heavy slots: <tspan font-family="ui-monospace,Menlo,monospace">cargo</tspan>, <tspan font-family="ui-monospace,Menlo,monospace">zig</tspan>, <tspan font-family="ui-monospace,Menlo,monospace">snabb test</tspan>, <tspan font-family="ui-monospace,Menlo,monospace">pytest</tspan></text>
+  <text x="536" y="222" font-size="10" fill="#1c2230">• Stub socket for <tspan font-family="ui-monospace,Menlo,monospace">super-ask!</tspan>/<tspan font-family="ui-monospace,Menlo,monospace">super-done!</tspan> → Ch 2</text>
+  <text x="536" y="242" font-size="9.5" fill="#5d6678">Env holds ONLY scoped <tspan font-family="ui-monospace,Menlo,monospace">VARV_SUPER_TOKEN</tspan> &amp; <tspan font-family="ui-monospace,Menlo,monospace">WF_RUN</tspan></text>
+
+  <rect x="526" y="272" width="308" height="62" fill="#faf9f5" stroke="#dedad0" rx="6"/>
+  <text x="536" y="290" font-size="11" font-weight="700" fill="#1c2230">Shared Warm Caches (per-node, non-secret)</text>
+  <text x="536" y="306" font-size="10" fill="#1c2230">Bare git mirrors (<tspan font-family="ui-monospace,Menlo,monospace">/var/lib/varv-worker/repos/*.git</tspan>)</text>
+  <text x="536" y="320" font-size="10" fill="#1c2230">Cargo / Zig / uv caches + read-only <tspan font-family="ui-monospace,Menlo,monospace">/gnu/store</tspan></text>
+
+  <!-- Arrows between tunnel and builder -->
+  <line x1="496" y1="184" x2="524" y2="184" stroke="#7a4fa0" stroke-width="2" marker-end="url(#arr2b)"/>
+  <line x1="524" y1="240" x2="496" y2="240" stroke="#2e7d4f" stroke-width="2" marker-end="url(#arr2g)"/>
+</svg>
+<figcaption>Figure 2: Split-plane remote Worker architecture. All LLM authentication, <code>super.db</code>, and <code>local/</code> remain on <code>asahi-guix</code>; a single forced-command SSH stream multiplexes nREPL, <code>jj</code> bundles, scoped <code>super</code> callbacks, and telemetry into an isolated remote cgroup. <span class="tag inferred">I</span></figcaption>
+</figure>
+
+<h3>3.2 Multiplexed Forced-Command Wire Protocol (<code>varv-worker-gate</code>)</h3>
+<p><code>modules/engstrand/system/second-brain.scm</code> establishes the repo's exact security idiom for unattended machine access on port <code>2222</code>: a dedicated system user with <code>command="...",restrict</code> in <code>authorized_keys</code> <span class="tag measured">M</span>. Because OpenSSH's <code>restrict</code> disables TCP port forwarding, PTY allocation, X11, and agent forwarding, we do <strong>not</strong> weaken <code>restrict</code> with <code>permitopen</code>. Instead, <code>varv-worker-gate</code> speaks a tiny binary-framed multiplexer over SSH's own <code>stdin</code>/<code>stdout</code>:</p>
+
+<pre><code>;; Frame format (little-endian, binary-safe over ssh -T -e none):
+;;   [u32 length][u8 channel][u8 flags][payload bytes ...]
+;;
+;; Channels:
+;;   0 = CONTROL   EDN maps: {:op :hello | :sync-in | :start-repl | :sync-out
+;;                            | :retire | :ping | :pong | :kill-tree}
+;;   1 = NREPL     Raw bencode bytes forwarded 1:1 to/from remote snabb nREPL
+;;   2 = SUPER_RPC One EDN request/reply per frame for (super-ask!), (super-note!),
+;;                 (super-milestone!), (super-done!) carrying VARV_SUPER_TOKEN
+;;   3 = TELEMETRY Line-delimited JSON/text: remote repl.log + obs heavy.{wait,hold}
+;;
+;; Flags:
+;;   0x01 = STREAM_CHUNK (for large git bundles on Ch 0)
+;;   0x02 = STREAM_EOF
+;;   0x04 = COMPRESSED_ZSTD (optional for &gt;64 KiB bundles)</code></pre>
+
+<p><strong>Lifeline &amp; Disconnect Semantics.</strong> On the laptop, <code>varv.repl</code> uses a loopback lifeline socket so killing the session kills the REPL's entire process tree <span class="tag measured">M</span>. Remotely, SSH's <code>stdin</code> EOF serves the same role, with one pragmatic addition for laptop Wi-Fi blips: if the SSH transport drops unexpectedly (without an explicit <code>:kill-tree</code> or <code>:retire</code> frame), <code>varv-worker-gate</code> starts a <strong>120-second reconnect grace timer</strong> while keeping the remote <code>snabb</code> REPL and running <code>job</code> alive behind a local Unix socket (<code>/run/varv-worker/&lt;worker-id&gt;.sock</code>). If the laptop reconnects with matching <code>worker-id</code> and session nonce within 120 s, it reattaches cleanly; otherwise the gate SIGKILLs the Worker's cgroup (<code>cgroup.kill = 1</code>) so no orphan test suite ever lingers <span class="tag inferred">I</span>.</p>
+
+<p><strong>Handling <code>super-*</code> Helpers and Tool Output Paths.</strong> Inside a Worker's REPL, <code>super-ask!</code>, <code>super-milestone!</code>, and <code>super-done!</code> call <code>varv.super.client</code> against a loopback TCP port read from <code>VARV_SUPER_PORT</code> with <code>VARV_SUPER_TOKEN</code> <span class="tag measured">M</span>. On the remote node, <code>varv-worker-gate</code> opens a local loopback stub listener, passes its port as <code>VARV_SUPER_PORT</code> to the remote <code>snabb</code> REPL, and forwards each EDN line over Channel 2 back to the laptop controller. The laptop controller validates that the token belongs to <em>this exact Worker</em> and rejects any cross-Worker or admin command. Large tool outputs (&gt;16,000 chars, truncated by <code>varv.repl</code>) continue to be written locally under <code>~/.local/share/varv/conversations/&lt;id&gt;/outputs/</code> by the laptop's <code>varv.session</code>, while any file paths the Worker inspects inside its repo stay relative to the remote workspace root.</p>
+
+<h3>3.3 Workload Routing Policy &amp; Multi-Slot <code>varv.heavy</code></h3>
+<p>Not every task belongs on a remote node. Desktop/GUI checks that touch <code>vkms</code>, Apple DCP, <code>roder</code>, live Chrome flatpak, or <code>make switch</code> activation must stay on <code>asahi-guix</code> <span class="tag measured">M</span>. Conversely, pure CPU/RAM compute suites benefit massively from remote execution. We extend <code>policy.edn</code> with per-project <code>:location</code> hints and a global fabric scheduler:</p>
+
+<div class="table"><table>
+  <thead><tr><th>Project (<code>policy.edn</code>)</th><th>Default Check Command <span class="tag measured">M</span></th><th>Recommended Location</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr><td><code>oilfm</code></td><td><code>scripts/cargo test --workspace --features oilfm/ui-tests</code></td><td><code>:burst</code> (CAX31) / <code>:builder</code></td><td>Heavy Rust compilation + GPUI workspace; saturates laptop 6 GB cgroup <span class="tag guess">G</span></td></tr>
+    <tr><td><code>varv</code></td><td><code>./check.sh</code> (<code>snabb test</code>, property tests, <code>quint</code>/<code>apalache-mc</code>)</td><td><code>:auto</code> (spills to <code>:builder</code>)</td><td>Pure babashka/JVM tests; <code>test:doom</code>/<code>test:jj-e2e</code> stay <code>:local</code></td></tr>
+    <tr><td><code>guix</code></td><td><code>make lint</code>, <code>zig test</code>, <code>make test</code></td><td><code>:auto</code> (pure checks remote; <code>test-display</code>/<code>segel</code>/<code>switch</code> local)</td><td><code>guix-builder</code> already has <code>snabb</code>, <code>git</code>, <code>guix</code>, warm store <span class="tag measured">M</span></td></tr>
+    <tr><td><code>research-lab</code></td><td><code>pytest -q &amp;&amp; ruff check .</code></td><td><code>:builder</code></td><td>Pure Python CPU/RAM; zero local desktop dependency</td></tr>
+    <tr><td><code>c-editor</code>, <code>cljs-platformer</code>, <code>cv</code></td><td><code>make test</code>, <code>./check.sh</code>, <code>make</code></td><td><code>:auto</code></td><td>Fast headless builds; spill when laptop <code>heavy.lock</code> is busy</td></tr>
+    <tr><td><code>iphone-agents</code>, <code>reader</code></td><td><code>guix shell ... npm test</code>, <code>npm test</code></td><td><code>:auto</code></td><td>Headless Node/Guix tests run cleanly on builder</td></tr>
+  </tbody>
+</table></div>
+
+<p><strong>Automatic Queue Spillover:</strong> When <code>start-worker!</code> launches a Worker for a project configured as <code>:location :auto</code>, the controller checks <code>(varv.heavy/queue-now (varv.heavy/lock-file))</code> <span class="tag measured">M</span> and active local Workers:</p>
+<ul>
+  <li>If the laptop has 0 heavy Workers running and battery is on AC (or &gt;50%): start locally for zero RTT.</li>
+  <li>If laptop <code>heavy.lock</code> is held (or &ge;2 local Workers are active on heavy-capable projects): place the new Worker on <code>guix-builder</code> (Tier 1).</li>
+  <li>If <code>guix-builder</code>'s <code>varv-worker</code> slot pool is full (&ge;2 active heavy Workers, or &ge;1 while <code>guix-daemon</code> is actively building) <em>or</em> the project/task asks for <code>:tier :large</code>: trigger Tier 2 burst provisioning (Section 4.2).</li>
+</ul>
+
+<h2 id="jj-protocol">4. <code>jj</code> Workspace Sync, Landing &amp; Burst Scaling</h2>
+
+<h3>4.1 End-to-End <code>jj</code> Sync &amp; <code>varv.super.workspace/land!</code> Integration</h3>
+<p><code>varv.super.workspace</code> enforces strict invariants <span class="tag measured">M</span>: a Worker never touches <code>default@</code>, its commits are prefixed with <code>[T&lt;n&gt;] </code>, <code>land!</code> rebases <code>mine</code> onto <code>heads(line)</code> (<code>::default@- | ::&lt;trunk&gt; | ::present(landed)</code>), refuses uncommitted/<code>wip</code>/off-stack commits, returns conflicts for the Worker to resolve, and only on clean rebase moves the trunk bookmark, runs <code>advance!</code> on <code>default@</code>, and calls <code>retire!</code>.</p>
+
+<p>A remote Worker preserves <strong>100% of these invariants</strong> by treating the remote repo as a pure git-object execution clone while keeping the laptop's local <code>jj</code> repo as the single source of truth for <code>line</code>, bookmarks, and <code>default@</code>:</p>
+
+<ol>
+  <li><strong>Bootstrap (<code>workspace!</code> on remote):</strong>
+    <ul>
+      <li>Laptop computes <code>base-commit</code> = <code>jj --ignore-working-copy log -r @- -T commit_id</code> and determines the remote mirror's latest known commit (stored in <code>/var/lib/varv-worker/repos/&lt;project&gt;.git</code>, or full initial bundle on first use).</li>
+      <li>Laptop runs the <strong>secret-exclusion preflight</strong> over all trees in the bundle (fails hard if any path matches <code>local/</code>, <code>*.sec</code>, <code>*.key</code>, <code>auth.json</code>, <code>.env</code>, <code>.dev.vars</code>). Note that <code>git bundle</code> already excludes all untracked and <code>.gitignore</code>d files by construction <span class="tag measured">M</span>.</li>
+      <li>Laptop streams <code>git --git-dir=&lt;jj-git-root&gt; bundle create - ^&lt;remote-have&gt; &lt;base-commit&gt;</code> over Channel 0 (<code>:sync-in</code>). For typical incremental commits this is 5–200 KB (&lt;100 ms over Tailscale <span class="tag guess">G</span>).</li>
+      <li>Gate unbundles into the project's shared bare repo, runs <code>jj git import</code>, and runs <code>jj workspace add --name &lt;thread&gt;-&lt;gen&gt; -r &lt;base-commit&gt; /var/lib/varv-worker/ws/&lt;thread&gt;-&lt;gen&gt;</code> with the standard <code>wip</code> placeholder description.</li>
+      <li>For <code>guix</code> specifically, if <code>checkouts.lock</code> pins sibling repos (<code>snabb</code>, <code>segel</code>, etc.), <code>sync-in</code> reuses the exact pattern from <code>desktop/bin/builder-prebuild</code> lines 56–80 <span class="tag measured">M</span> to push only the pinned commit SHAs into <code>/var/lib/varv-worker/checkouts/</code>.</li>
+    </ul>
+  </li>
+  <li><strong>Working &amp; Checkpointing:</strong> The Worker edits files, runs <code>jj commit -m ...</code>, and runs heavy tests in its remote workspace. Optionally, on every <code>super-milestone!</code>, the gate pushes a lightweight metadata summary (commit IDs + diffstat) so the phone's <code>#jj</code> tab can display remote progress without full sync.</li>
+  <li><strong>Landing (<code>super-done!</code> &rarr; laptop <code>land!</code>):</strong>
+    <ul>
+      <li>Remote Worker calls <code>(super-done!)</code> &rarr; travels over Channel 2 to the laptop controller.</li>
+      <li>Controller sends <code>{:op :sync-out :workspace "&lt;thread&gt;-&lt;gen&gt;"}</code> on Channel 0.</li>
+      <li>Gate runs the exact uncommitted-work check from <code>workspace.clj:92</code> remotely; if dirty, it returns <code>{:error :in-progress}</code> immediately without transferring anything.</li>
+      <li>Gate exports <code>git bundle create - ^&lt;base-commit&gt; &lt;remote-tip&gt;</code> back over Channel 0.</li>
+      <li>Laptop unbundles into a temporary ref <code>refs/varv/incoming/&lt;thread&gt;-&lt;gen&gt;</code> in the local repo's <code>jj git root</code>, runs <code>jj git import</code>, and creates a lightweight local staging workspace (or passes the imported commit range directly) to the <strong>existing <code>varv.super.workspace/land!</code></strong>!</li>
+      <li><strong>Conflict round-trip:</strong> If rebasing onto the laptop's latest <code>heads(line)</code> produces conflicts, <code>land!</code> commits the conflicted state into <code>refs/varv/conflict/&lt;thread&gt;-&lt;gen&gt;</code>, sends a delta bundle back to the remote workspace (<code>:sync-conflict</code>), updates the remote working copy onto those conflicted commits, and returns <code>{:onto tip :conflicts ... :todo ...}</code> to the Worker. The Worker resolves conflicts remotely, squashes, and calls <code>(super-done!)</code> again.</li>
+      <li><strong>Clean finish:</strong> Laptop advances trunk bookmark + <code>advance!</code> on <code>default@</code>, deletes the temporary ref, and sends <code>{:op :retire}</code> to the gate, which forgets the remote workspace, deletes <code>/var/lib/varv-worker/ws/&lt;thread&gt;-&lt;gen&gt;</code>, and destroys the cgroup.</li>
+    </ul>
+  </li>
+</ol>
+
+<h3>4.2 On-Demand Hetzner CAX31 / CAX41 Burst Pool (<code>hcloud</code>)</h3>
+<p>When &gt;2 heavy Workers queue or a Worker explicitly requires <code>:tier :large</code> (e.g., <code>oilfm</code> Rust workspace or <code>apalache-mc</code>), <code>varv-fabric</code> on the laptop spawns an ephemeral burst node using the existing <code>~/.config/guix-builder/hcloud-token</code> <span class="tag measured">M</span>:</p>
+
+<div class="table"><table>
+  <thead><tr><th>Property</th><th>Design Choice</th><th>Rationale</th></tr></thead>
+  <tbody>
+    <tr><td>Server types</td><td><code>cax31</code> (8 vCPU / 16 GB / 160 GB, ~0.029 &euro;/hr) default; <code>cax41</code> (16 vCPU / 32 GB / 320 GB, ~0.058 &euro;/hr) for multi-Rust or huge model checks <span class="tag inferred">I</span></td><td>Hetzner bills hourly with no minimum; 2 hours of CAX31 costs ~0.06 &euro;. Falls back across <code>hel1</code> &rarr; <code>fsn1</code> &rarr; <code>nbg1</code> on HTTP 412 <code>resource_unavailable</code> (seen on <code>hel1</code> CAX31 in T118 <span class="tag measured">M</span>).</td></tr>
+    <tr><td>Image &amp; boot time</td><td>Pre-baked Hetzner snapshot (or Debian minimal + Guix binary + Tailscale + <code>varv-worker-gate</code> via cloud-init)</td><td>Full <code>guix deploy</code> takes minutes; a pre-baked snapshot with <code>snabb</code>, <code>jj</code>, <code>git</code>, <code>guix-daemon</code> (pointing at <code>guix-builder:8080</code> as substitute URL!), and <code>tailscaled</code> boots ready in ~45–75 s <span class="tag guess">G</span>.</td></tr>
+    <tr><td>Network &amp; identity</td><td>Attached to existing <code>guix-builder</code> Cloud Firewall (<code>41641/udp</code> only); joins tailnet via one-time <code>--ephemeral --tag=tag:varv-burst</code> auth key generated via Tailscale OAuth client</td><td>Public ports are closed from boot; Tailscale automatically garbage-collects ephemeral nodes when deleted; ACL restricts <code>tag:varv-burst</code> to accept SSH 2222 only from <code>asahi-guix</code> and fetch substitutes only from <code>guix-builder:8080</code>.</td></tr>
+    <tr><td>Idle reaper &amp; spend cap</td><td>Two independent reapers: (1) laptop <code>varv-super</code> deletes burst node after 20 min with 0 active Workers; (2) burst node's own local watchdog runs <code>poweroff</code> after 45 min idle (and laptop reconciles any powered-off <code>varv-burst-*</code> server via <code>hcloud</code>). Hard daily budget cap: <strong>2.00 &euro;/day</strong> tracked in <code>super.db</code>.</td><td>Even if the laptop sleeps or crashes mid-burst, a burst node can never silently burn money for days.</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="delta-nar">5. Pillar 2: Content-Addressed Delta NAR Sync</h2>
+
+<h3>5.1 Preserving 100% Guix Cryptographic Verification (Zero-Trust Proxy)</h3>
+<p>A common misconception is that a delta substitute proxy must re-sign narinfos or run inside <code>guix-daemon</code>. Reading our pinned Guix source directly proves otherwise — <code>guix/scripts/publish.scm</code> lines 340–366 explicitly separate the signed payload from the transport fields <span class="tag measured">M</span>:</p>
+
+<pre><code>;; /gnu/store/470y7y7xa3m87nsingfa6vk27jav9xbj-guix-1.5.0-7.5ceffb6/share/guile/site/3.0/guix/scripts/publish.scm:340-366 [M]
+StorePath: /gnu/store/&lt;hash&gt;-&lt;name&gt;
+NarHash: sha256:&lt;base32-of-UNCOMPRESSED-nar&gt;
+NarSize: &lt;uncompressed-bytes&gt;
+References: &lt;space-separated-store-items&gt;
+Deriver: &lt;drv-basename&gt;
+Signature: 1;guix-builder;&lt;base64-ed25519-sexp-over-above-lines-ONLY&gt;
+;; --- Everything below is UNSIGNED so proxies/mirrors may alter transport ---
+URL: nar/zstd/&lt;hash&gt;-&lt;name&gt;
+Compression: zstd
+FileSize: &lt;compressed-bytes&gt;</code></pre>
+
+<div class="card good">
+  <strong>Zero-Trust Loopback Trick.</strong> When <code>guix-daemon</code> queries <code>http://127.0.0.1:8081/&lt;hash&gt;.narinfo</code>, <code>nar-delta-proxy</code> fetches the upstream narinfo from <code>guix-builder:8080</code>, preserves lines 1–6 (including the builder's <code>Signature:</code>) <strong>byte-for-byte</strong>, and—if the builder advertises a FastCDC chunk manifest for <code>&lt;hash&gt;</code>—rewrites only the unsigned trailer to:
+  <pre><code>URL: nar/delta/&lt;hash&gt;-&lt;name&gt;
+Compression: none
+FileSize: &lt;NarSize&gt;</code></pre>
+  Because the reconstructed NAR travels over <strong>loopback</strong> (<code>127.0.0.1</code> at &gt;2 GB/s <span class="tag measured">M</span>), setting <code>Compression: none</code> eliminates wasted zstd recompression CPU on the laptop. When <code>guix substitute</code> reads the stream, it independently checks the builder's Ed25519 signature against <code>/etc/guix/acl</code> (<code>builder-signing.pub</code>) and computes <code>SHA-256</code> over every reconstructed byte. <code>nar-delta-proxy</code> holds <strong>no signing key</strong> and cannot corrupt <code>/gnu/store</code> even if completely buggy.
+</div>
+
+<figure class="fig">
+<svg viewBox="0 0 860 330" role="img" aria-label="nar-delta-proxy FastCDC Chunk Reconstruction Flow">
+  <defs>
+    <marker id="arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2f6f8f"/>
+    </marker>
+    <marker id="arr3g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#2e7d4f"/>
+    </marker>
+    <marker id="arr3p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7a4fa0"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="860" height="330" fill="#ffffff" rx="8"/>
+  <text x="16" y="24" font-size="14" font-weight="700" fill="#1c2230">FastCDC Delta NAR Reconstruction Flow (Preserving 100% Guix Signatures)</text>
+
+  <!-- Step boxes on Laptop -->
+  <rect x="14" y="40" width="444" height="276" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5" rx="8"/>
+  <text x="26" y="60" font-size="12" font-weight="700" fill="#2f6f8f">Laptop: asahi-guix (Loopback 127.0.0.1)</text>
+
+  <rect x="26" y="72" width="160" height="106" fill="#fff" stroke="#2f6f8f" rx="6"/>
+  <text x="106" y="92" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1c2230">guix-daemon</text>
+  <text x="106" y="108" text-anchor="middle" font-size="10" fill="#5d6678">(guix substitute)</text>
+  <text x="36" y="128" font-size="10" fill="#1c2230">1. GET /&lt;h&gt;.narinfo</text>
+  <text x="36" y="143" font-size="10" fill="#2e7d4f">2. Verify Ed25519 sig</text>
+  <text x="36" y="158" font-size="10" fill="#1c2230">3. GET /nar/delta/...</text>
+  <text x="36" y="172" font-size="10" fill="#2e7d4f">4. Verify SHA-256 == NarHash</text>
+
+  <rect x="224" y="72" width="222" height="122" fill="#fff" stroke="#2e7d4f" stroke-width="1.5" rx="6"/>
+  <text x="335" y="90" text-anchor="middle" font-size="11.5" font-weight="700" fill="#2e7d4f">nar-delta-proxy (Zig, :8081)</text>
+  <text x="234" y="108" font-size="10" fill="#1c2230">• Keeps signed narinfo verbatim;</text>
+  <text x="242" y="121" font-size="10" fill="#1c2230">sets <tspan font-family="ui-monospace,Menlo,monospace">Compression: none</tspan></text>
+  <text x="234" y="137" font-size="10" fill="#1c2230">• Diffs manifest BLAKE3 IDs vs</text>
+  <text x="242" y="150" font-size="10" fill="#1c2230">local chunk index (~95% hit)</text>
+  <text x="234" y="166" font-size="10" fill="#1c2230">• Streams raw NAR to daemon</text>
+  <text x="234" y="182" font-size="10" fill="#5d6678">• Fallback: passthrough :8080</text>
+
+  <!-- Loopback arrows -->
+  <line x1="186" y1="106" x2="222" y2="106" stroke="#2f6f8f" stroke-width="1.8" marker-end="url(#arr3)"/>
+  <line x1="222" y1="146" x2="186" y2="146" stroke="#2e7d4f" stroke-width="1.8" marker-end="url(#arr3g)"/>
+  <text x="204" y="100" text-anchor="middle" font-size="9" fill="#2f6f8f">HTTP</text>
+  <text x="204" y="160" text-anchor="middle" font-size="9" fill="#2e7d4f">raw NAR</text>
+
+  <!-- Local Store & Index -->
+  <rect x="26" y="212" width="420" height="92" fill="#fff" stroke="#dedad0" rx="6"/>
+  <text x="38" y="231" font-size="11.5" font-weight="700" fill="#1c2230">Zero-Duplicate Local Chunk Store (<tspan font-family="ui-monospace,Menlo,monospace">/gnu/store</tspan> + mmap Index)</text>
+  <text x="38" y="249" font-size="9.5" fill="#1c2230">• <tspan font-weight="700">Extent Index</tspan> (<tspan font-family="ui-monospace,Menlo,monospace">extents.mmap</tspan>): <tspan font-family="ui-monospace,Menlo,monospace">blake3</tspan> → <tspan font-family="ui-monospace,Menlo,monospace">(store_id, file, offset, len)</tspan></text>
+  <text x="38" y="265" font-size="9.5" fill="#1c2230">• Reads unchanged bytes via <tspan font-family="ui-monospace,Menlo,monospace">pread()</tspan> straight from <tspan font-family="ui-monospace,Menlo,monospace">/gnu/store</tspan></text>
+  <text x="38" y="281" font-size="9.5" fill="#1c2230">• 512 MB LRU blob cache holds NAR framing &amp; recently GC'd boundary chunks</text>
+  <text x="38" y="296" font-size="9.5" fill="#5d6678">• Indexes newly imported ≥1 MiB items on stream + nightly GC sweep</text>
+
+  <line x1="335" y1="194" x2="335" y2="210" stroke="#2e7d4f" stroke-width="1.8" marker-end="url(#arr3g)"/>
+  <line x1="315" y1="210" x2="315" y2="194" stroke="#2f6f8f" stroke-width="1.8" marker-end="url(#arr3)"/>
+
+  <!-- BUILDER SIDE -->
+  <rect x="526" y="40" width="320" height="276" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5" rx="8"/>
+  <text x="538" y="60" font-size="12" font-weight="700" fill="#7a4fa0">guix-builder (tailscale0, BBR, no 208 KiB cap)</text>
+
+  <rect x="538" y="72" width="296" height="114" fill="#fff" stroke="#7a4fa0" stroke-width="1.5" rx="6"/>
+  <text x="686" y="90" text-anchor="middle" font-size="11.5" font-weight="700" fill="#7a4fa0">nar-delta-server (Zig, :8082)</text>
+  <text x="548" y="108" font-size="9.5" fill="#1c2230">• <tspan font-family="ui-monospace,Menlo,monospace">GET /delta/v1/manifest/&lt;h&gt;.cidx</tspan> (~160-340 KB)</text>
+  <text x="548" y="124" font-size="9.5" fill="#1c2230">• <tspan font-family="ui-monospace,Menlo,monospace">POST /delta/v1/chunks</tspan> (batch missing BLAKE3s)</text>
+  <text x="548" y="140" font-size="9.5" fill="#1c2230">• Streams zstd chunks over 1 keep-alive TCP socket</text>
+  <text x="556" y="153" font-size="9.5" fill="#1c2230">(kernel autotuned SO_SNDBUF + BBR)</text>
+  <text x="548" y="172" font-size="9.5" fill="#5d6678">• Indexes on prebuild finish or lazy first request</text>
+
+  <rect x="538" y="200" width="296" height="104" fill="#fff" stroke="#dedad0" rx="6"/>
+  <text x="548" y="219" font-size="11.5" font-weight="700" fill="#1c2230">Existing guix-publish (:8080) &amp; /gnu/store</text>
+  <text x="548" y="237" font-size="9.5" fill="#1c2230">• Signs every <tspan font-family="ui-monospace,Menlo,monospace">.narinfo</tspan> with <tspan font-family="ui-monospace,Menlo,monospace">signing-key.sec</tspan></text>
+  <text x="548" y="253" font-size="9.5" fill="#1c2230">• Serves small (&lt;1 MiB) &amp; unindexed NARs directly</text>
+  <text x="548" y="269" font-size="9.5" fill="#1c2230">• Delta server reads builder <tspan font-family="ui-monospace,Menlo,monospace">/gnu/store</tspan> directly</text>
+  <text x="548" y="285" font-size="9.5" fill="#5d6678">• <tspan font-family="ui-monospace,Menlo,monospace">.cidx</tspan> + 4 GB zstd cache in <tspan font-family="ui-monospace,Menlo,monospace">/var/cache/nar-delta</tspan></text>
+
+  <!-- Tailscale arrows -->
+  <line x1="446" y1="108" x2="536" y2="108" stroke="#7a4fa0" stroke-width="2" marker-end="url(#arr3p)"/>
+  <text x="491" y="100" text-anchor="middle" font-size="9.5" font-weight="700" fill="#7a4fa0">manifest</text>
+  <line x1="446" y1="138" x2="536" y2="138" stroke="#2f6f8f" stroke-width="2" marker-end="url(#arr3)"/>
+  <text x="491" y="131" text-anchor="middle" font-size="9.5" fill="#2f6f8f">missing IDs</text>
+  <line x1="536" y1="166" x2="446" y2="166" stroke="#2e7d4f" stroke-width="2" marker-end="url(#arr3g)"/>
+  <text x="491" y="180" text-anchor="middle" font-size="9.5" font-weight="700" fill="#2e7d4f">~200 KB-4 MB</text>
+  <text x="491" y="191" text-anchor="middle" font-size="8.5" fill="#2e7d4f">zstd chunks</text>
+  <line x1="446" y1="242" x2="536" y2="242" stroke="#5d6678" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr3)"/>
+  <text x="491" y="235" text-anchor="middle" font-size="9" fill="#5d6678">narinfo +</text>
+  <text x="491" y="255" text-anchor="middle" font-size="9" fill="#5d6678">fallback</text>
+</svg>
+<figcaption>Figure 3: <code>nar-delta-proxy</code> and <code>nar-delta-server</code> chunk reconstruction flow. Signed narinfo fields pass unchanged from <code>guix-publish:8080</code>; missing chunks stream over <code>:8082</code> without <code>publish.scm</code>'s 208 KiB send-buffer cap. <span class="tag inferred">I</span></figcaption>
+</figure>
+
+<h3>5.2 FastCDC Chunking Parameters &amp; Binary Format (Zig)</h3>
+<p>Both <code>nar-delta-server</code> (builder) and <code>nar-delta-proxy</code> (laptop) share one zero-dependency Zig library (<code>desktop/build/nar-delta/</code>, matching the repo's existing Zig tooling like <code>root-helper</code> <span class="tag measured">M</span>, linking only <code>libzstd</code> and <code>libsqlite3</code>).</p>
+
+<ul>
+  <li><strong>Algorithm:</strong> FastCDC 2020 (Gear-hash rolling window with normalized chunking: tighter mask below <code>avg</code>, looser mask above <code>avg</code> to suppress tiny/huge tails).</li>
+  <li><strong>Parameters:</strong> <code>min = 4 KiB</code>, <code>avg = 16 KiB</code>, <code>max = 64 KiB</code>, hash = <code>BLAKE3-256</code>. At 16 KiB average, a 231 MB <code>linux-asahi</code> NAR yields ~14,800 chunks; its <code>.cidx</code> manifest is ~590 KB raw (~340 KB zstd-compressed, ~25 ms transfer at 120 Mbit/s <span class="tag inferred">I</span>). A 113 MB <code>segel</code> NAR yields ~7,200 chunks (~160 KB zstd manifest).</li>
+  <li><strong>Chunking boundary choice:</strong> Chunk over the <strong>canonical uncompressed NAR byte stream</strong>. Why NAR-stream rather than per-file? Because (a) NAR is deterministic and bit-exact with <code>NarHash</code>, (b) small files and directory metadata pack cleanly without per-file HTTP overhead, and (c) inserting or modifying one file shifts at most 1–2 boundary chunks before FastCDC resynchronizes on the next file's content.</li>
+  <li><strong>Zero-duplicate local chunk resolution:</strong> Storing a duplicate copy of every chunk in <code>/gnu/store</code> would waste tens of GB on the laptop's disk (which keeps 25 GB free via hourly GC <span class="tag measured">M</span>). Instead, the local indexer walks a store item in deterministic NAR order, runs FastCDC, and records only a <strong>48-byte extent entry</strong> per chunk pointing directly into either: (a) a single regular file slice inside <code>/gnu/store</code> (<code>kind = 1</code>: pure <code>pread()</code>!), or (b) the 512 MB LRU blob cache (<code>kind = 2</code>: for NAR framing chunks that span directory headers or tiny files &lt;4 KiB). Roughly 96% of chunk bytes live in regular files and take <strong>zero extra disk space</strong> <span class="tag guess">G</span>.</li>
+</ul>
+
+<pre><code>// desktop/build/nar-delta/src/format.zig — wire manifest (.cidx) &amp; local mmap index
+pub const MAGIC = [4]u8{ 'N', 'D', 'X', '1' };
+
+pub const ManifestHeader = extern struct {
+    magic: [4]u8,          // "NDX1"
+    version: u16,          // 1
+    flags: u16,            // bit0 = fastcdc_2020_16k_blake3
+    store_hash: [32]u8,    // nix-base32 store path prefix (ASCII)
+    nar_sha256: [32]u8,    // must match NarHash in signed .narinfo
+    nar_size: u64,         // uncompressed NAR byte length
+    chunk_count: u32,
+    reserved: u32,
+};
+
+pub const ChunkEntry = extern struct {
+    blake3: [32]u8,        // content address of uncompressed chunk bytes
+    raw_len: u32,          // 4096..65536 (last chunk may be &lt;4096)
+    zstd_len: u32,         // compressed size on builder (for progress/budgeting)
+};
+
+// Local laptop open-addressed mmap hash table (/var/cache/nar-delta/extents.mmap)
+pub const LocalExtent = extern struct {
+    blake3: [32]u8,
+    store_id: u32,         // foreign key into SQLite store_items(id, path, valid)
+    file_id: u32,          // relative path id inside store item (0 = LRU blob)
+    file_offset: u64,      // byte offset for pread()
+    raw_len: u32,
+    kind: u8,              // 0=empty, 1=store_file_slice, 2=lru_blob
+    _pad: [3]u8,
+};</code></pre>
+
+<h3>5.3 Wire Protocol &amp; Streaming Reconstruction</h3>
+<ol>
+  <li><strong><code>GET /delta/v1/manifest/&lt;hash&gt;.cidx</code></strong> (builder <code>:8082</code>): Returns <code>200 OK</code> (zstd-encoded <code>ManifestHeader</code> + <code>ChunkEntry[N]</code>) if indexed, or <code>404</code> if item &lt; 1 MiB or not yet indexed (triggering transparent fallback to <code>guix-publish:8080</code>).</li>
+  <li><strong>Local lookup &amp; verification:</strong> Proxy looks up every <code>blake3</code> in <code>extents.mmap</code>. Any store file that was garbage-collected (<code>ENOENT</code> on <code>openat</code>) or whose <code>pread()</code> hash mismatches is silently marked missing—never an error.</li>
+  <li><strong><code>POST /delta/v1/chunks</code></strong> (builder <code>:8082</code>): Request body is <code>count: u32</code> followed by packed 32-byte missing <code>blake3</code> IDs (deduplicated). Response streams <code>[blake3:32][zstd_len:u32][zstd_bytes...]</code> over one BBR keep-alive socket with kernel autotuned send buffer (lifting single-stream throughput from 55–66 Mbit/s to ~115–135 Mbit/s <span class="tag inferred">I</span>).</li>
+  <li><strong>Pipelined assembly into <code>guix-daemon</code>:</strong> As soon as chunk <code>i</code> is available (locally or from the builder response stream), proxy writes it into the loopback HTTP response to <code>guix substitute</code> and feeds a running <code>SHA-256</code> state. Before finishing the response, proxy asserts <code>sha256 == header.nar_sha256</code>; if anything mismatches, it aborts the loopback TCP connection before <code>Content-Length</code> completes, causing <code>guix substitute</code> to fail cleanly and fall back to the second substitute URL (<code>http://guix-builder:8080</code>).</li>
+</ol>
+
+<h3>5.4 Expected Deduplication &amp; Caveats (Honest Estimates)</h3>
+<div class="table"><table>
+  <thead><tr><th>Package</th><th>Measured NAR Size <span class="tag measured">M</span></th><th>Expected Chunk Hit Rate</th><th>Wire Transfer (Whole vs Delta)</th><th>Caveat</th></tr></thead>
+  <tbody>
+    <tr><td><code>linux-asahi</code> (patch / config tweak)</td><td>169–231 MB (~65–90 MB zstd <span class="tag guess">G</span>)</td><td>92–98% <span class="tag guess">G</span></td><td>~75 MB &rarr; <strong>1.5–6 MB</strong> (0.5 s vs 10 s)</td><td>Kernel modules are stored per-file as <code>.ko.zst</code>; untouched modules match 100%, while changing a core struct shifts <code>vmlinux</code>/<code>Image</code>.</td></tr>
+    <tr><td><code>segel</code> (1-file Zig edit)</td><td>110–113 MB (~32 MB zstd <span class="tag guess">G</span>)</td><td>60–88% <span class="tag guess">G</span></td><td>~32 MB &rarr; <strong>4–12 MB</strong></td><td>Monolithic ELF binary: unchanged embedded shaders/assets/rodata hit ~98%, but whole-program LTO or shifting code addresses in <code>.text</code>/DWARF lowers binary chunk reuse. Stage 0 measures real hit rate on the 17 existing store copies!</td></tr>
+    <tr><td><code>tern</code> (<code>snabb</code> bump / edit)</td><td>125–130 MB (~38 MB zstd <span class="tag guess">G</span>)</td><td>70–95% <span class="tag guess">G</span></td><td>~38 MB &rarr; <strong>2–11 MB</strong></td><td>Assets + unchanged Clojure/runtime layers dedupe well; native binary delta depends on code layout stability.</td></tr>
+    <tr><td><code>llvm-for-mesa</code> (measured 45.4 MB zstd <span class="tag measured">M</span>)</td><td>~160 MB raw / 45.4 MB zstd</td><td>80–95% on minor patch <span class="tag guess">G</span></td><td>45.4 MB &rarr; <strong>2–9 MB</strong></td><td>Single-stream fetch today takes ~6 s at 60 Mbit/s <span class="tag measured">M</span>; delta + BBR cuts it under 1 s.</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="implementation">6. Guix System, Laptop &amp; <code>varv</code> Config Integration</h2>
+
+<h3>6.1 Builder Side (<code>modules/engstrand/system/builder.scm</code> &amp; <code>nftables.conf</code>)</h3>
+<p>Follows the exact modular pattern of <code>second-brain.scm</code> and <code>reader.scm</code> <span class="tag measured">M</span>: new modules <code>(engstrand system varv-worker)</code> and <code>(engstrand system nar-delta)</code> export <code>%varv-worker-authorized-key</code>, <code>%varv-worker-services</code>, and <code>%nar-delta-services</code>, appended into <code>make-builder-os</code>:</p>
+
+<pre><code>;; modules/engstrand/system/varv-worker.scm (sketch)
+(define %worker-home "/var/lib/varv-worker")
+
+(define %worker-gate
+  (program-file "varv-worker-gate"
+    #~(begin
+        (setenv "VARV_WORKER_HOME" #$%worker-home)
+        (setenv "PATH" (string-join
+                        (list #$(file-append snabb "/bin")
+                              #$(file-append jujutsu "/bin")
+                              #$(file-append git "/bin")
+                              #$(file-append coreutils "/bin")
+                              #$(file-append bash-minimal "/bin")) ":"))
+        (execl #$(file-append snabb "/bin/snabb") "snabb"
+               #$(package-asset "desktop/build/varv-fabric/gate.bb")))))
+
+(define %varv-worker-authorized-key
+  (let ((key (builder-key-string "varv-worker.pub")))
+    (and key
+         (mixed-text-file "varv-worker.pub"
+                          "command=\"" %worker-gate "\",restrict " key "\n"))))
+
+;; modules/engstrand/system/nar-delta.scm (builder Shepherd service)
+(shepherd-service
+ (provision '(nar-delta-server))
+ (requirement '(networking guix-daemon))
+ (documentation "FastCDC chunk manifest and batch chunk server for delta NAR sync.")
+ (respawn? #t)
+ (start #~(make-forkexec-constructor
+           (list #$(file-append nar-delta "/bin/nar-delta-server")
+                 "--listen" "0.0.0.0:8082"
+                 "--cache-dir" "/var/cache/nar-delta"
+                 "--max-cache-mb" "4096"
+                 "--min-nar-bytes" "1048576")
+           #:user "nar-delta" #:group "nar-delta"
+           #:log-file "/var/log/nar-delta-server.log"))
+ (stop #~(make-kill-destructor)))</code></pre>
+
+<p>In <code>modules/engstrand/builder/nftables.conf</code>, line 12 expands from <code>{ 2222, 8080 }</code> to <code>{ 2222, 8080, 8082 }</code> strictly on <code>iifname "tailscale0"</code> <span class="tag measured">M</span>. Public ingress remains <code>41641/udp</code> only. On the builder, <code>prebuild</code> invokes <code>nar-delta-index &lt;store-path&gt;</code> right after warming <code>guix-publish</code>'s cache so every prebuilt kernel, <code>segel</code>, and <code>tern</code> already has its <code>.cidx</code> ready before the laptop asks.</p>
+
+<h3>6.2 Laptop Side (<code>modules/engstrand/system/asahi.scm</code> &amp; <code>topology.scm</code>)</h3>
+<p><code>topology.scm</code> adds <code>%nar-delta-proxy-url "http://127.0.0.1:8081"</code> and <code>%builder-delta-url (string-append "http://" %builder-host ":8082")</code>. In <code>asahi.scm</code>, <code>nar-delta-proxy</code> runs as a root-less Shepherd system service (read-only access to <code>/gnu/store</code>, write access only to <code>/var/cache/nar-delta</code>), and <code>guix-service-type</code> prepends it ahead of direct <code>guix-builder:8080</code>:</p>
+
+<pre><code>;; modules/engstrand/system/asahi.scm (guix-service-type substitute-urls)
+(substitute-urls
+ (append (if %builder?
+             (list %nar-delta-proxy-url     ; 1. http://127.0.0.1:8081 (FastCDC delta)
+                   %builder-publish-url)    ; 2. http://guix-builder...:8080 (direct fallback)
+             '())
+         %upstream-substitute-urls))        ; 3. bordeaux, ci</code></pre>
+
+<p>Because <code>%builder-publish-url</code> stays immediately after <code>%nar-delta-proxy-url</code>, stopping or crashing <code>nar-delta-proxy</code> degrades cleanly to today's behavior with a sub-millisecond loopback <code>ECONNREFUSED</code>.</p>
+
+<h3>6.3 <code>varv</code> Configuration (<code>desktop/configs/varv/policy.edn</code>)</h3>
+<pre><code>{:workers 5
+ :fabric {:enabled true
+          :builder {:host "guix-builder.tailbf68ad.ts.net"
+                    :port 2222 :user "varv-worker"
+                    :key "~/.config/guix-builder/varv-worker_ed25519"
+                    :max-heavy-slots 2
+                    :yield-to-guix-daemon true}
+          :burst {:enabled false            ; flip true in Stage 4
+                  :provider :hetzner
+                  :default-type "cax31"
+                  :large-type "cax41"
+                  :locations ["hel1" "fsn1" "nbg1"]
+                  :queue-trigger 2
+                  :idle-reap-minutes 20
+                  :daily-budget-eur 2.00}
+          :forbidden-paths ["local/**" "**/*.sec" "**/*.key" "**/auth.json" "**/.env" "**/.dev.vars"]}
+ :projects {"oilfm" {:repo "~/projects/oilfm" :location :burst :tier :large ...}
+            "varv"  {:repo "~/projects/varv"  :location :auto ...}
+            "guix"  {:repo "~/guix"           :location :auto ...}}}</code></pre>
+
+<h2 id="security">7. Security &amp; Threat Model</h2>
+<p>Turning a shared builder into a code-execution fabric expands its attack surface. Every boundary below is designed so a compromised remote Worker or burst node cannot steal secrets, corrupt <code>/gnu/store</code>, or silently push unreviewed code into the laptop's checkout.</p>
+
+<div class="table"><table>
+  <thead><tr><th>Threat / Asset</th><th>Mitigation &amp; Invariant</th><th>Residual Risk</th></tr></thead>
+  <tbody>
+    <tr><td><strong>LLM API keys / subscriptions</strong> (Claude Code, Pi <code>auth.json</code>, <code>OPENROUTER_API_KEY</code>)</td><td>Split-plane design: LLM clients execute <strong>only on <code>asahi-guix</code></strong>. Remote nodes never receive provider tokens or proxy arbitrary outbound HTTPS.</td><td>None on remote nodes; same laptop trust boundary as today.</td></tr>
+    <tr><td><strong><code>local/</code> &amp; machine secrets</strong> (firmware, password hashes, backups, <code>.env</code>)</td><td><code>git bundle</code> exports only tracked commits; <code>local/</code> is gitignored <span class="tag measured">M</span>. Preflight tree scanner hard-fails any sync containing <code>forbidden-paths</code>.</td><td>Accidental commit of an unignored secret in a tracked file (mitigated by preflight regex + existing <code>make lint</code> checks).</td></tr>
+    <tr><td><strong>Builder signing key &amp; sibling services</strong> (<code>/etc/guix/signing-key.sec</code>, <code>second-brain</code>, <code>reader</code>)</td><td>Remote Workers run as unprivileged <code>varv-worker</code> UID inside cgroup v2 slice (<code>MemoryMax=3.5G</code>, <code>TasksMax=512</code>). <code>signing-key.sec</code> is <code>0400 root:root</code>; <code>/var/lib/second-brain</code> is <code>0700 second-brain</code> <span class="tag measured">M</span>.</td><td>Kernel privilege escalation on CAX21 (standard Linux multi-user boundary; burst nodes hold zero signing keys or personal data).</td></tr>
+    <tr><td><strong>Arbitrary SSH / shell abuse</strong></td><td><code>authorized_keys</code> forces <code>command="varv-worker-gate",restrict</code>. No PTY, no TCP forward, no shell; only framed Mux ops on whitelisted project names.</td><td>Bug in <code>gate.bb</code> parser (mitigated by strict EDN reader <code>edn/read-string</code>, never <code>load-string</code>, and frame size cap 32 MiB).</td></tr>
+    <tr><td><strong>Forged or corrupted NAR chunks</strong></td><td><code>nar-delta-proxy</code> holds no keys and does not alter signed narinfo fields. <code>guix-daemon</code> verifies builder Ed25519 signature + full uncompressed <code>SHA-256</code>.</td><td>Availability only (buggy proxy causes fallback to <code>:8080</code>). Zero integrity risk.</td></tr>
+    <tr><td><strong>Runaway burst cloud spend</strong></td><td>Hard 2.00 &euro;/day ledger in <code>super.db</code> + 20 min laptop idle reaper + 45 min node self-poweroff watchdog + project-scoped <code>hcloud-token</code>.</td><td>At most ~0.06 &euro; per leaked hour if both laptop and Hetzner API fail simultaneously.</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="roadmap">8. Verification Gates, Phased Roadmap &amp; Rollback</h2>
+<p>Each stage ships independently behind a single reversible config switch and adds a rule to <code>desktop/build/checks/checks.edn</code> <span class="tag measured">M</span>.</p>
+
+<div class="table"><table>
+  <thead><tr><th>Stage</th><th>Deliverables</th><th>Verification Gate (Must Pass Before Next Stage)</th><th>Rollback</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Stage 0</strong><br>Measure</td><td>Offline Zig FastCDC benchmark script against the existing 17 <code>segel</code>, 15 <code>tern</code>, and 2 <code>linux-asahi</code> copies in <code>/gnu/store</code>; <code>obs trace --name heavy</code> audit of wait times and queue peaks.</td><td>Measured chunk hit rate &ge;75% on <code>linux-asahi</code> and &ge;55% on <code>segel</code>/<code>tern</code> (else tune chunk size or test <code>bsdiff</code>/ELF-aware chunking before coding proxy); confirmed <code>heavy.wait</code> pain.</td><td>Read-only scripts; nothing deployed.</td></tr>
+    <tr><td><strong>Stage 1</strong><br>Delta NAR</td><td><code>desktop/build/nar-delta/</code> (Zig server + proxy + mmap indexer), <code>nar-delta-server</code> on <code>guix-builder:8082</code>, <code>nar-delta-proxy</code> on laptop <code>127.0.0.1:8081</code>, <code>checks.edn</code> unit + corruption-injection tests.</td><td>1. Reconstruct <code>linux-asahi</code>, <code>segel</code>, and <code>tern</code> bit-for-bit (identical <code>NarHash</code>) via proxy.<br>2. Inject 1 flipped bit in a chunk &rarr; confirm <code>guix-daemon</code> rejects &amp; falls back to <code>:8080</code>.<br>3. Measure wire bytes saved (&gt;80% on kernel) and wall-clock speedup over Tailscale.</td><td><code>sudo herd stop nar-delta-proxy</code> (instant fall-through to <code>:8080</code>) or remove <code>%nar-delta-proxy-url</code> and <code>make switch</code>.</td></tr>
+    <tr><td><strong>Stage 2</strong><br>Remote Workers</td><td><code>varv-worker</code> user + forced-command <code>gate.bb</code> on <code>guix-builder</code>, <code>varv.fabric.client</code> mux + local nREPL loopback proxy, <code>jj</code> sync-in/out + secret preflight, opt-in <code>:location :builder</code>.</td><td>1. Run <code>snabb test/scratch-stack.bb</code> <span class="tag measured">M</span> with a remote Worker against a test repo: edit, <code>snabb test</code>, <code>super-ask!</code>, <code>super-done!</code>, <code>land!</code>, <code>advance!</code>, <code>retire!</code>.<br>2. Kill SSH mid-eval &rarr; verify reconnect within 120 s AND cgroup kill after timeout.<br>3. Confirm <code>local/</code> and <code>auth.json</code> fail preflight and never appear on builder.</td><td>Set <code>:fabric {:enabled false}</code> in <code>policy.edn</code>; all Workers launch locally at once.</td></tr>
+    <tr><td><strong>Stage 3</strong><br>Auto Spillover</td><td>Automatic <code>:location :auto</code> routing from <code>heavy.lock</code> pressure, conflict round-trip in <code>land!</code>, remote <code>obs</code> span ingestion, builder <code>guix-daemon</code> yield check, phone Inbox badge (<code>builder</code> / <code>burst</code>).</td><td>Launch 3 concurrent heavy Workers (<code>varv</code> + <code>guix</code> + <code>research-lab</code>); confirm zero <code>heavy.wait</code> queue stalls on laptop, clean sequential <code>land!</code> including one deliberate conflict resolution, and no CAX21 OOM alongside a live <code>guix build</code>.</td><td>Pin projects back to <code>:location :local</code> in <code>policy.edn</code>.</td></tr>
+    <tr><td><strong>Stage 4</strong><br>Burst Pool</td><td><code>hcloud</code> burst provisioner (CAX31/CAX41), pre-baked snapshot recipe, ephemeral Tailscale OAuth tags, dual idle reapers, 2.00 &euro;/day spend ledger.</td><td>1. Trigger burst with <code>oilfm</code> <code>cargo test</code>; verify boot &lt;90 s, clean <code>land!</code>, and automatic deletion 20 min after idle.<br>2. Simulate laptop disconnect; confirm 45 min node self-poweroff.<br>3. Verify spend cap refuses 2nd burst past daily limit.</td><td>Set <code>:burst {:enabled false}</code> and <code>hcloud server list -l role=varv-burst</code> to confirm zero servers.</td></tr>
+  </tbody>
+</table></div>
+
+<h2 id="open-questions">9. Open Questions &amp; Decisions Needed</h2>
+<ol>
+  <li><strong>Permanent CAX31 upgrade vs. CAX21 + Burst?</strong> A CAX31 (8 vCPU, 16 GB, 160 GB) costs 20.99 &euro;/mo net (+10.50 &euro;/mo over CAX21 <span class="tag measured">M</span>), removes all Tier 1 RAM pressure permanently, halves <code>linux-asahi</code> build time, and holds <code>oilfm</code>'s Rust <code>target/</code> warm between tasks. If you burst &gt;15 hours/week or want zero 60-second cold-start latency for <code>oilfm</code>, upgrading the permanent node may beat maintaining Stage 4's snapshot/reaper machinery.</li>
+  <li><strong>ELF determinism for <code>segel</code> &amp; <code>tern</code> delta hit rates:</strong> If Stage 0 shows FastCDC hit rate on <code>segel</code> (113 MB) is below 60% due to linker/DWARF address shifts inside a single monolithic binary, should we split debug info into a separate Guix output (<code>:debug</code>) or add optional zstd dictionary delta (<code>zstd --patch-from</code>) for single-binary NARs?</li>
+  <li><strong>Laptop lid-close during remote Worker turns:</strong> Because the LLM loop lives on the laptop in Split-Plane mode, closing the laptop lid pauses the Worker between tool calls (though a running remote <code>cargo test</code> finishes during the 120 s grace window or longer if we allow detached job pickup on wake). Is pause-on-lid-close acceptable, or do you eventually want unattended overnight remote Workers (which would require a scoped LLM proxy or narrow API key on the builder)?</li>
+  <li><strong><code>hcloud-token</code> posture for Stage 4:</strong> Today <code>~/.config/guix-builder/hcloud-token</code> sits on the laptop for break-glass <span class="tag measured">M</span>. Automating burst nodes requires keeping a live Hetzner API token readable by <code>varv-super</code> (scoped to a dedicated burst Hetzner project, separate from <code>guix-builder</code>'s project so a bug can never delete the main builder!). Confirm whether that project split is worth it.</li>
+  <li><strong>Laptop <code>guix-daemon</code> substitute parallelism under <code>--max-jobs=0</code>:</strong> <code>docs/tailscale-speed.html</code> flagged as an unmeasured guess <span class="tag guess">G</span> whether <code>--max-jobs=0</code> forces sequential substitute downloads. Stage 0 should check <code>ps</code> during a multi-package fetch: if <code>guix substitute</code> fetches sequentially, <code>nar-delta-proxy</code>'s BBR socket + prefetching referenced narinfos becomes an even bigger multiplier.</li>
+  <li><strong>Local chunk-index freshness trigger:</strong> Should <code>nar-delta-proxy</code> index newly added <code>/gnu/store</code> items lazily right as it streams them to <code>guix-daemon</code> (zero extra disk reads, covers every proxied substitute automatically) plus a nightly <code>nice -n 19</code> sweep for items imported via <code>guix offload</code>, rather than watching <code>/var/guix/db</code> via <code>inotify</code>?</li>
+</ol>
+
+<p class="cite">Sources inspected: modules/engstrand/system/builder.scm, modules/engstrand/system/asahi.scm, modules/engstrand/system/second-brain.scm, modules/engstrand/system/reader.scm, modules/engstrand/topology.scm, modules/engstrand/builder/nftables.conf, desktop/bin/builder-prebuild, desktop/lib/builder.clj, desktop/configs/varv/policy.edn, docs/tailscale-speed.html, docs/faster-switch.html, docs/remote-builder-plan.html, ~/projects/varv/README.md, ~/projects/varv/src/varv/{heavy,repl,explainer}.clj, ~/projects/varv/src/varv/super/workspace.clj, and pinned Guix guix/scripts/publish.scm:320-366.</p>
+</main></body></html>

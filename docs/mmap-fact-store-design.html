@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Architectural design for virke.facts: a unified, append-only, 16 KB page-aligned mmap'd immutable fact store with zero-deserialization snabb read views, cross-system skal Datalog telemetry, and a Desktop Time Machine with sub-2-second reboot restore on Asahi M1.">
+<title>One Mmap'd Time-Traveling OS Fact Store &amp; Desktop Time Machine</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:14px 0}
+.fig figcaption{font-size:13px;color:var(--mut);margin-top:8px;line-height:1.4}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.legend{font-size:13px;color:var(--mut);margin:8px 0 14px}
+</style></head>
+<body><main>
+<h1>One Mmap'd Time-Traveling OS Fact Store &amp; Desktop Time Machine</h1>
+<p class="sub">Architectural design for <code>virke.facts</code> (Zig) + <code>snabb.facts</code> zero-copy read views, unifying OS telemetry, cross-system Datalog in <code>skal</code>, and sub-2-second desktop state restoration on Apple M1 Asahi Linux.</p>
+
+<p class="legend">Provenance tags: <span class="tag measured">M</span> measured or verified directly in local source/kernel on this M1 Air; <span class="tag inferred">I</span> derived from measured code invariants and hardware limits; <span class="tag guess">G</span> projected latency, size, or unbenchmarked design estimate.</p>
+
+<nav><details open><summary>Contents</summary><ol>
+<li><a href="#summary">Executive Summary &amp; Fragmentation Audit</a></li>
+<li><a href="#engine">Zero-Copy Mmap Storage Engine (<code>virke.facts</code>)</a></li>
+<li><a href="#snabb-interop">Zero-Deserialization <code>snabb</code> Layout Interop</a></li>
+<li><a href="#concurrency">Lock-Free SPSC Ingestion &amp; Crash-Safe Publish Protocol</a></li>
+<li><a href="#indexes">Hybrid Indexes: T-Log, EAVT, AVET &amp; Zone Maps</a></li>
+<li><a href="#telemetry">Unified OS Telemetry &amp; <code>skal</code> Datalog Queries</a></li>
+<li><a href="#timemachine">Desktop Time Machine &amp; Sub-2-Second Reboot Restore</a></li>
+<li><a href="#sqlite-boundary">Honest Boundary: When SQLite WAL Stays vs. Where Mmap Wins</a></li>
+<li><a href="#retention-privacy">Retention, Compaction &amp; Privacy Guardrails</a></li>
+<li><a href="#verification">Verification, Crash-Consistency &amp; Perf Gates</a></li>
+<li><a href="#roadmap">Phased Implementation Plan (Stage 0 → 4) &amp; Rollback</a></li>
+<li><a href="#questions">Open Questions</a></li>
+</ol></details></nav>
+
+<h2 id="summary">1. Executive Summary &amp; Fragmentation Audit</h2>
+
+<div class="card good">
+<p><b>Core thesis.</b> This laptop runs a cohesive Zig + Clojure-on-<code>snabb</code> stack (<code>virke</code>, <code>snabb</code>, <code>segel</code>, <code>tern</code>, <code>skal</code>, <code>roder</code>, <code>obs-sampler</code>, <code>varv</code>) on a fixed 16&nbsp;GB unified-memory M1 pool (15.3&nbsp;GiB visible to Linux, 16&nbsp;KB pages, ~1.75&nbsp;GiB pinned by the Asahi GPU driver) <span class="tag measured">M</span>. Yet operational state is scattered across nine incompatible stores, ad-hoc atomic EDN files, JSONL logs, and point-to-point Unix sockets. Replacing the polling/telemetry/checkpoint half with <b>one append-only, 16&nbsp;KB page-aligned memory-mapped EAVT fact store</b> in <code>virke</code>—storing values directly in <code>snabb</code>'s tagged binary heap format—eliminates deserialization, shares one clean OS page cache across every reader, enables microsecond cross-system Datalog queries in <code>skal</code>, and turns desktop layout and editor restore into a single <code>as-of</code> query.</p>
+</div>
+
+<p>Today's state landscape was measured directly across the repository and sibling project checkouts <span class="tag measured">M</span>:</p>
+
+<div class="table"><table>
+<tr><th>Subsystem</th><th>Current Store / Transport</th><th>Format &amp; Cadence</th><th>Pain Point Today</th></tr>
+<tr><td><code>obs-sampler</code></td><td><code>~/.local/state/obs/obs.db</code> <span class="cite">obs-sampler/src/db.zig</span></td><td>SQLite WAL; host/proc rows every 60 s (5 s under stall), 2 d raw / 14 d hourly / 90 d host</td><td>Isolated from compositor, input, and agent events; every <code>obs</code> query opens SQLite and materializes Clojure maps.</td></tr>
+<tr><td><code>varv super</code></td><td><code>super.db</code> + <code>vents.jsonl</code> + <code>vent-status.jsonl</code> <span class="cite">varv/super/store.clj, vents.clj</span></td><td>SQLite WAL (<code>synchronous=full</code>, EDN strings in <code>data</code> col) + JSONL append</td><td>Authoritative ACID ledger (must stay durable), but cross-correlating Worker holds with PSI stalls requires gluing SQLite + JSONL.</td></tr>
+<tr><td><code>varv runs</code></td><td><code>conversations/*/runs.jsonl</code>, <code>messages.jsonl</code> <span class="cite">varv/runs.clj</span></td><td>Per-conversation JSONL; parsed line-by-line by <code>obs trace</code> &amp; <code>chain-teq</code></td><td>Linear scan and JSON parse across directory trees for cost/latency correlation.</td></tr>
+<tr><td><code>segel</code></td><td>In-memory atom + restart <code>snapshot</code> + <code>$SEGEL_SOCKET</code> <span class="cite">segel/state.clj</span></td><td>Pure Hiccup trees (<code>:ws-trees</code>, <code>:ws-rex-tabs</code>, <code>:ws-order</code>); ephemeral across reboots</td><td>Restart snapshot keeps only <code>[:class :title :ws :floating]</code>—layout trees, split ratios, and tab history vanish on reboot; no historical scrub.</td></tr>
+<tr><td><code>brygga</code></td><td><code>~/.local/state/brygga/placement.edn</code> + <code>brygga-windows-*.edn</code> <span class="cite">brygga/place.clj, windows.clj</span></td><td>Whole-file rewrite + atomic rename; IPC polls <code>[:hyprctl "clients"]</code> as JSON</td><td>Workspace memory is just <code>{label {:workspace ws}}</code>; JSON round-trips over <code>segel.sock</code> on every reconcile.</td></tr>
+<tr><td><code>tern</code></td><td><code>~/.local/state/tern/resume/&lt;16-hex&gt;.edn</code> <span class="cite">tern/resume.clj</span></td><td>EDN rewrite every 1 s when cursor/buffers change + OSC 7577 HMAC escape sequence</td><td>One file per editor instance; only latest cursor survives; no history of open buffers or marks across time.</td></tr>
+<tr><td><code>skal</code></td><td>JLine flat file + optional <code>&lt;history&gt;.db</code> SQLite FTS5 + OSC 7577 <span class="cite">skal/history.clj, resume.clj</span></td><td>Append-only text + SQLite FTS5 via <code>babashka.ffi</code></td><td>Command timings and exit codes live apart from <code>obs</code>/<code>varv</code>/<code>segel</code> state; cwd/env history is not queryable as a timeline.</td></tr>
+<tr><td><code>roder</code></td><td>In-memory <code>io_uring</code> loop + <code>/run/roder.sock</code> <span class="cite">roder/src/daemon.zig</span></td><td>Zero-alloc hot path (45 µs median); receives <code>focus &lt;class&gt;</code> lines from <code>segel</code></td><td>No persistent latency/heatmap telemetry; cannot write to disk or SQLite without blowing its 500 ms watchdog / 45 µs budget.</td></tr>
+<tr><td><code>eko</code> / Chrome</td><td>Shepherd logs + Chrome extensions <span class="cite">desktop/build/chrome/</span></td><td>Unstructured text logs / browser-internal session store</td><td>Dictation ANE loads and Chrome tab sets are invisible to unified timeline queries and reboot orchestration.</td></tr>
+</table></div>
+
+<p>Notice the common pattern: <code>virke</code> already exists specifically as the shared Zig timber for <code>snabb</code>, <code>tern</code>, <code>segel</code>, <code>skal</code>, and <code>roder</code>, with the explicit rule <em>"a module joins only when two or more projects use it"</em> <span class="cite">~/projects/virke/README.md</span> <span class="tag measured">M</span>. Adding a <code>facts</code> module to <code>virke</code> (and a matching <code>snabb.facts</code> builtin namespace in <code>snabb</code>) immediately serves all five Zig projects plus <code>obs-sampler</code> and <code>varv</code>.</p>
+
+<h2 id="engine">2. Zero-Copy Mmap Storage Engine (<code>virke.facts</code>)</h2>
+
+<p>The engine is designed around Apple M1's concrete memory geometry: <b>16&nbsp;KB hardware pages</b> (<code>CONFIG_ARM64_16K_PAGES=y</code>), <b>32&nbsp;MB transparent huge pages</b> (hence explicit <code>MADV_NOHUGEPAGE</code> on every mapping, matching <code>snabb/runtime/heap.zig:118</code>), <b>68&nbsp;GB/s shared LPDDR4X bandwidth</b>, and a <b>tight 15.3&nbsp;GiB pool</b> where clean file-backed page cache is vastly superior to anonymous heap because Linux can reclaim clean pages instantaneously without touching <code>zram</code> <span class="tag measured">M</span> <span class="cite">docs/unified-memory.html</span>.</p>
+
+<figure class="fig">
+<svg viewBox="0 0 860 320" role="img" aria-label="virke.facts multi-producer ingestion to 16KB-aligned mmap segments and zero-copy snabb readers">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1,1 L9,5 L1,9 z" fill="#1c2230"/>
+    </marker>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1,1 L9,5 L1,9 z" fill="#2e7d4f"/>
+    </marker>
+    <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1,1 L9,5 L1,9 z" fill="#2f6f8f"/>
+    </marker>
+  </defs>
+  <!-- Producers -->
+  <rect x="10" y="14" width="168" height="292" rx="8" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="94" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="#1c2230">Producers (Lock-Free)</text>
+
+  <rect x="22" y="46" width="144" height="34" rx="5" fill="#e6f0f5" stroke="#2f6f8f"/>
+  <text x="94" y="61" text-anchor="middle" font-size="12" font-weight="600" fill="#1c2230">segel &amp; roder</text>
+  <text x="94" y="74" text-anchor="middle" font-size="10" fill="#5d6678">SPSC shm ring (~35 ns)</text>
+
+  <rect x="22" y="88" width="144" height="34" rx="5" fill="#e6f0f5" stroke="#2f6f8f"/>
+  <text x="94" y="103" text-anchor="middle" font-size="12" font-weight="600" fill="#1c2230">obs-sampler &amp; eko</text>
+  <text x="94" y="116" text-anchor="middle" font-size="10" fill="#5d6678">SPSC shm ring (PSI/proc)</text>
+
+  <rect x="22" y="130" width="144" height="34" rx="5" fill="#f0e9f6" stroke="#7a4fa0"/>
+  <text x="94" y="145" text-anchor="middle" font-size="12" font-weight="600" fill="#1c2230">tern, skal, Chrome</text>
+  <text x="94" y="158" text-anchor="middle" font-size="10" fill="#5d6678">SPSC ring / state deltas</text>
+
+  <rect x="22" y="182" width="144" height="44" rx="5" fill="#f7efdc" stroke="#8a6a1f"/>
+  <text x="94" y="199" text-anchor="middle" font-size="12" font-weight="600" fill="#1c2230">Durable Commits</text>
+  <text x="94" y="213" text-anchor="middle" font-size="10" fill="#5d6678">varv, pre-reboot ckpt</text>
+  <text x="94" y="223" text-anchor="middle" font-size="9.5" fill="#8a6a1f">factd.sock (fdatasync)</text>
+
+  <rect x="22" y="242" width="144" height="52" rx="5" fill="#f8e3e0" stroke="#b3382c"/>
+  <text x="94" y="258" text-anchor="middle" font-size="11" font-weight="700" fill="#b3382c">Privacy Filter Gate</text>
+  <text x="94" y="272" text-anchor="middle" font-size="9.5" fill="#1c2230">No raw keys / clipboards /</text>
+  <text x="94" y="284" text-anchor="middle" font-size="9.5" fill="#1c2230">cmdlines / secret env vars</text>
+
+  <!-- Single Writer Daemon -->
+  <rect x="218" y="42" width="166" height="190" rx="8" fill="#fff" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="301" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#2f6f8f">factd (Single Writer)</text>
+  <text x="301" y="79" text-anchor="middle" font-size="10.5" fill="#5d6678">Static Zig, ~2.5 MB RSS</text>
+  <line x1="230" y1="88" x2="372" y2="88" stroke="#dedad0"/>
+  <text x="230" y="106" font-size="11" fill="#1c2230">1. Drain SPSC rings (50 ms)</text>
+  <text x="230" y="124" font-size="11" fill="#1c2230">2. Intern attrs + pre-hash</text>
+  <text x="230" y="142" font-size="11" fill="#1c2230">3. Append Hot Segment</text>
+  <text x="230" y="160" font-size="11" fill="#1c2230">4. Advance commit_seq</text>
+  <text x="230" y="178" font-size="11" fill="#1c2230">5. Seal @ 16 MB / 1 h:</text>
+  <text x="238" y="193" font-size="10.5" fill="#5d6678">sort EAVT + AVET + CRC</text>
+  <text x="230" y="213" font-size="11" fill="#1c2230">6. Compact / rollup / GC</text>
+
+  <!-- Arrows producers -> factd -->
+  <line x1="166" y1="63" x2="215" y2="95" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#arr-b)"/>
+  <line x1="166" y1="105" x2="215" y2="115" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#arr-b)"/>
+  <line x1="166" y1="147" x2="215" y2="140" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#arr-b)"/>
+  <line x1="166" y1="204" x2="215" y2="180" stroke="#1c2230" stroke-width="1.5" stroke-dasharray="4 2" marker-end="url(#arr)"/>
+
+  <!-- Shared Page Cache Segments -->
+  <rect x="424" y="14" width="214" height="292" rx="8" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.5"/>
+  <text x="531" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="#2e7d4f">Shared Linux Page Cache</text>
+  <text x="531" y="49" text-anchor="middle" font-size="10.5" fill="#5d6678">16 KB aligned · MADV_NOHUGEPAGE</text>
+
+  <rect x="438" y="60" width="186" height="36" rx="5" fill="#fff" stroke="#2e7d4f"/>
+  <text x="531" y="75" text-anchor="middle" font-size="11.5" font-weight="600" fill="#1c2230">manifest.bin (A/B 16 KB)</text>
+  <text x="531" y="89" text-anchor="middle" font-size="10" fill="#5d6678">gen + CRC32C + segment list</text>
+
+  <rect x="438" y="106" width="186" height="54" rx="5" fill="#f7efdc" stroke="#8a6a1f"/>
+  <text x="531" y="122" text-anchor="middle" font-size="11.5" font-weight="600" fill="#1c2230">seg-0042.hot (append-only)</text>
+  <text x="531" y="136" text-anchor="middle" font-size="10" fill="#5d6678">T-log + leaf arena + hot idx</text>
+  <text x="531" y="150" text-anchor="middle" font-size="9.5" fill="#8a6a1f">atomic commit_seq release</text>
+
+  <rect x="438" y="170" width="186" height="58" rx="5" fill="#fff" stroke="#2e7d4f"/>
+  <text x="531" y="186" text-anchor="middle" font-size="11.5" font-weight="600" fill="#1c2230">seg-0041.sealed (immutable)</text>
+  <text x="531" y="200" text-anchor="middle" font-size="10" fill="#5d6678">T-log + snabb leaves + EAVT/AVET</text>
+  <text x="531" y="214" text-anchor="middle" font-size="9.5" fill="#2e7d4f">zone maps · 0% COW on reads</text>
+
+  <rect x="438" y="238" width="186" height="54" rx="5" fill="#fff" stroke="#dedad0" stroke-dasharray="4 2"/>
+  <text x="531" y="255" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5d6678">seg-0001..0040.sealed</text>
+  <text x="531" y="269" text-anchor="middle" font-size="10" fill="#5d6678">clean file-backed pages;</text>
+  <text x="531" y="282" text-anchor="middle" font-size="10" fill="#5d6678">evicted free under M1 pressure</text>
+
+  <!-- Arrow factd -> segments -->
+  <line x1="384" y1="133" x2="435" y2="133" stroke="#2e7d4f" stroke-width="2" marker-end="url(#arr-g)"/>
+  <line x1="384" y1="185" x2="435" y2="195" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#arr-g)"/>
+
+  <!-- Readers -->
+  <rect x="676" y="14" width="174" height="292" rx="8" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="763" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="#1c2230">Zero-Copy Readers</text>
+  <text x="763" y="49" text-anchor="middle" font-size="10.5" fill="#5d6678">PROT_READ · MAP_SHARED</text>
+
+  <rect x="688" y="64" width="150" height="44" rx="5" fill="#fff" stroke="#2f6f8f"/>
+  <text x="763" y="81" text-anchor="middle" font-size="12" font-weight="600" fill="#1c2230">skal (Datalog REPL)</text>
+  <text x="763" y="96" text-anchor="middle" font-size="10" fill="#5d6678">snabb.facts/q &amp; watch</text>
+
+  <rect x="688" y="118" width="150" height="44" rx="5" fill="#fff" stroke="#2f6f8f"/>
+  <text x="763" y="135" text-anchor="middle" font-size="12" font-weight="600" fill="#1c2230">segel (Time Machine)</text>
+  <text x="763" y="150" text-anchor="middle" font-size="10" fill="#5d6678">as-of layout tree diff</text>
+
+  <rect x="688" y="172" width="150" height="44" rx="5" fill="#fff" stroke="#2f6f8f"/>
+  <text x="763" y="189" text-anchor="middle" font-size="12" font-weight="600" fill="#1c2230">tern &amp; brygga</text>
+  <text x="763" y="204" text-anchor="middle" font-size="10" fill="#5d6678">instant session restore</text>
+
+  <rect x="688" y="226" width="150" height="44" rx="5" fill="#fff" stroke="#2f6f8f"/>
+  <text x="763" y="243" text-anchor="middle" font-size="12" font-weight="600" fill="#1c2230">varv / obs CLI</text>
+  <text x="763" y="258" text-anchor="middle" font-size="10" fill="#5d6678">EDN alerts &amp; cost joins</text>
+
+  <text x="763" y="294" text-anchor="middle" font-size="10" font-weight="600" fill="#2e7d4f">0 JSON parse · 0 GC scan</text>
+
+  <!-- Arrows segments -> readers -->
+  <line x1="638" y1="86" x2="685" y2="86" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#arr-g)"/>
+  <line x1="638" y1="140" x2="685" y2="140" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#arr-g)"/>
+  <line x1="638" y1="194" x2="685" y2="194" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#arr-g)"/>
+  <line x1="638" y1="248" x2="685" y2="248" stroke="#2e7d4f" stroke-width="1.5" marker-end="url(#arr-g)"/>
+</svg>
+<figcaption><b>Figure 1.</b> End-to-end architecture of <code>virke.facts</code>. Hot-path producers emit binary datoms into fixed per-producer SPSC shared-memory rings with zero syscalls; one tiny static Zig daemon (<code>factd</code>) batches, interns, pre-hashes, and appends to 16&nbsp;KB-aligned immutable segments mapped read-only by every <code>snabb</code> consumer.</figcaption>
+</figure>
+
+<h3>Core Data Model: Immutable EAVT Datoms</h3>
+<p>Every fact in the OS—whether a host memory sample, a compositor frame timing, a workspace layout mutation, or an editor cursor checkpoint—is an immutable 5-tuple <code>(e, a, v, t, op)</code>:</p>
+<ul>
+<li><code>e: u64</code> — <b>Entity ID</b>: deterministic 64-bit Wyhash/SipHash key (e.g. <code>entity(:segel/ws, 2)</code>, <code>entity(:proc/label, "chrome renderer")</code>, <code>entity(:tern/pane, block_id)</code>) or monotonic transaction-scoped ID for ephemeral spans.</li>
+<li><code>a: u32</code> — <b>Attribute ID</b>: compact integer indexing the segment's interned keyword table (e.g. <code>:obs/psi-some-ms</code>, <code>:segel/ws-tree</code>, <code>:tern/cursor</code>), resolved once per mapped segment into <code>snabb</code>'s <code>ns.kws</code> pointer table.</li>
+<li><code>v: DatomVal</code> — <b>Typed Immutable Value</b>: either an inline 64-bit <code>snabb.Value</code> immediate (61-bit fixnum, char, <code>nil</code>/<code>true</code>/<code>false</code>) or inline <code>f64</code>, or a 64-bit relative offset into the segment's read-only <code>snabb</code> Leaf Arena or nested <code>FBBFLAT1</code> Blob Arena.</li>
+<li><code>t: i64</code> — <b>Timestamp / Tx</b>: nanoseconds since Unix epoch (<code>CLOCK_REALTIME</code>) paired with a strictly monotonic <code>tx_seq: u64</code> assigned by <code>factd</code>, guaranteeing total causal order even across NTP clock steps.</li>
+<li><code>op: u8</code> — <b>Assert / Retract / Snapshot / Heartbeat</b>: enables Datalog current-state reconstruction, explicit retractions (closed windows, quit editors, privacy tombstones), and periodic state keyframes so historical <code>as-of</code> queries never replay more than one keyframe interval.</li>
+</ul>
+
+<h2 id="snabb-interop">3. Zero-Deserialization <code>snabb</code> Layout Interop</h2>
+
+<p>The key technical leverage comes directly from <code>snabb</code>'s real memory model, inspected in <code>~/projects/snabb/runtime/</code> <span class="tag measured">M</span>:</p>
+
+<div class="split">
+<div class="card">
+<h3>What <code>snabb</code> Already Has <span class="tag measured">M</span></h3>
+<ul>
+<li><b>64-bit tagged <code>Value</code></b> (<span class="cite">value.zig:10-80</span>): low 3 bits encode <code>000</code> heap object pointer, <code>001</code> 61-bit signed fixnum (<code>±2^60</code>), <code>010</code> UTF-21 char, <code>011</code> constants (<code>nil=0b00011</code>, <code>false=0b01011</code>, <code>true=0b10011</code>, <code>unbound=0b11011</code>).</li>
+<li><b>8-byte <code>Obj</code> header</b> (<span class="cite">value.zig:137-145</span>): <code>extern struct { tag: Tag(u8), flags: u8, aux: u16, hash: u32 }</code> where bit 0 of <code>flags</code> is <code>flag_hashed = 1</code>.</li>
+<li><b>Pointer-free leaf types</b> (<span class="cite">value.zig:157-212</span>): <code>Long</code> (16 B), <code>Double</code> (16 B), <code>Ratio</code> (24 B), <code>BigInt</code> (24 B), and <code>Str</code> (16 B header <code>{h, len: u32, units: u32}</code> + trailing UTF-8 bytes).</li>
+<li><b><code>FBBFLAT1</code> leaf segregation</b> (<span class="cite">lib_flat.zig:6-8, 251-276</span>): already separates pointer-free leaves onto a page-aligned trailing region using <code>leaf_tag = 1 &lt;&lt; 63</code> so <code>MAP_PRIVATE</code> relocations never dirty leaf pages via COW.</li>
+<li><b>Conservative non-moving GC</b> (<span class="cite">heap.zig:28-57, gc.zig:1-13</span>): fixed heap at <code>heap_base = 0x1000_0000_0000</code>; only addresses inside <code>[coll_lo, end)</code> are marked/swept.</li>
+</ul>
+</div>
+<div class="card warn">
+<h3>Three Crucial Invariants to Respect <span class="tag inferred">I</span></h3>
+<ol>
+<li><b>Pre-hashed read-only objects:</b> <code>snabb</code> computes <code>Obj.hash</code> lazily and writes it into the object header when first hashed (e.g. map lookup on a <code>Str</code>). If an object lives in a <code>PROT_READ</code> segment without <code>flag_hashed</code> set, hashing it will <b>SIGSEGV</b>! Therefore <code>factd</code> <b>must</b> precompute exact Wyhash/Clojure hashes and set <code>flags = flag_hashed</code> on every leaf object at write time.</li>
+<li><b>No COW for scalar/leaf scans:</b> <code>lib_flat.zig</code>'s <code>relocateAndReturn</code> maps <code>MAP_PRIVATE | PROT_WRITE</code> and rewrites container pointers in place. Doing that for a 16&nbsp;MB fact segment would dirty megabytes per reader. Instead, <code>virke.facts</code> maps segments <code>PROT_READ | MAP_SHARED</code>: inline immediates and pre-hashed leaf pointers (<code>Str</code>, <code>Double</code>, <code>Long</code>) are handed straight to <code>snabb</code> with <b>0% COW and 0 allocations</b>.</li>
+<li><b>Safe GC &amp; unmapping lifetime:</b> Because segment addresses lie outside <code>[heap.coll_lo, heap.end)</code> and contain zero pointers into <code>snabb</code>'s collectable heap, GC ignores them in 0&nbsp;ns. To prevent dangling pointers on compaction, <code>snabb.facts</code> pins open segment mappings via a per-segment epoch/refcount (or explicit <code>with-snapshot</code> / automatic release after major GC finds no references in the segment's VA range).</li>
+</ol>
+</div>
+</div>
+
+<h3>Handling Compound EDN Payloads (<code>ShapeMap</code>, <code>Vector</code>, <code>HashMap</code>)</h3>
+<p>Roughly 90–95% of telemetry datoms are scalars or short strings (<code>fixnum</code>, <code>Double</code>, <code>Str</code>, interned <code>Keyword</code>) <span class="tag inferred">I</span>. The remaining 5–10%—such as a <code>segel</code> declarative layout tree <code>[:hsplit {:ratio 0.55} [:tabs ...] [:dwindle ...]]</code> or a <code>tern</code> buffer vector—are nested EDN values. Storing those in a dedicated <b>Compound Blob Region</b> inside the segment as self-contained <code>FBBFLAT1</code> frames gives us the best of both worlds:</p>
+<ul>
+<li>Scanning 100,000 telemetry datoms never touches the Compound Blob Region and triggers <b>zero</b> COW faults and <b>zero</b> heap allocations.</li>
+<li>When a query actually selects a compound fact (e.g. fetching the latest <code>:segel/ws-tree</code>), <code>snabb.facts</code> maps or copies just that small <code>FBBFLAT1</code> frame (typically 200 B–4 KB) and runs <code>lib_flat.zig</code>'s existing <code>relocateAndReturn</code> (or a tiny slice-relocator that copies only the node prefix into <code>snabb</code>'s Immix heap while keeping pointers directly into the segment's shared <code>PROT_READ</code> leaf pages!). Copying a 256-byte container prefix onto the Immix heap while pointing straight at shared string leaves avoids creating a new kernel VMA per blob (respecting Linux's <code>vm.max_map_count</code>).</li>
+</ul>
+
+<figure class="fig">
+<svg viewBox="0 0 860 280" role="img" aria-label="16 KB page-aligned binary layout of a virke.facts sealed segment">
+  <rect x="10" y="12" width="840" height="256" rx="8" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="24" y="34" font-size="13" font-weight="700" fill="#1c2230">Sealed Segment File Layout (seg-0041.sealed · 16 KB Apple Silicon Page Boundaries)</text>
+
+  <!-- Page 0: Header -->
+  <rect x="24" y="48" width="128" height="128" rx="4" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="88" y="66" text-anchor="middle" font-size="11.5" font-weight="700" fill="#2f6f8f">Page 0 (16 KB)</text>
+  <text x="88" y="82" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1c2230">SegmentHeader</text>
+  <text x="32" y="100" font-size="9.5" class="mono" fill="#1c2230">magic: FBBFACT1</text>
+  <text x="32" y="114" font-size="9.5" class="mono" fill="#1c2230">commit_seq (at)</text>
+  <text x="32" y="128" font-size="9.5" class="mono" fill="#1c2230">min_t / max_t</text>
+  <text x="32" y="142" font-size="9.5" class="mono" fill="#1c2230">section offsets</text>
+  <text x="32" y="156" font-size="9.5" class="mono" fill="#1c2230">zone maps + CRC</text>
+  <text x="32" y="170" font-size="9.5" class="mono" fill="#5d6678">0x0000..0x3FFF</text>
+
+  <!-- T-Log Datoms -->
+  <rect x="160" y="48" width="160" height="128" rx="4" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.5"/>
+  <text x="240" y="66" text-anchor="middle" font-size="11.5" font-weight="700" fill="#8a6a1f">Pages 1..K (16 KB×)</text>
+  <text x="240" y="82" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1c2230">T-Log: Datom[N]</text>
+  <text x="168" y="100" font-size="9.5" class="mono" fill="#1c2230">48 B fixed record:</text>
+  <text x="168" y="114" font-size="9.5" class="mono" fill="#1c2230"> tx_ns:  i64 (8B)</text>
+  <text x="168" y="128" font-size="9.5" class="mono" fill="#1c2230"> entity: u64 (8B)</text>
+  <text x="168" y="142" font-size="9.5" class="mono" fill="#1c2230"> val:    u64 (8B)</text>
+  <text x="168" y="156" font-size="9.5" class="mono" fill="#1c2230"> tx_seq: u64 (8B)</text>
+  <text x="168" y="170" font-size="9.5" class="mono" fill="#1c2230"> attr/kind/flags (16B)</text>
+
+  <!-- Leaf Arena -->
+  <rect x="328" y="48" width="182" height="128" rx="4" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.5"/>
+  <text x="419" y="66" text-anchor="middle" font-size="11.5" font-weight="700" fill="#2e7d4f">Pages K+1..L (16 KB×)</text>
+  <text x="419" y="82" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1c2230">snabb Leaf Arena (RO)</text>
+  <text x="336" y="100" font-size="9.5" class="mono" fill="#1c2230">Exact value.zig structs:</text>
+  <text x="336" y="115" font-size="9.5" class="mono" fill="#2e7d4f"> Str {h|flag_hashed,u8[]}</text>
+  <text x="336" y="130" font-size="9.5" class="mono" fill="#2e7d4f"> Double {h|hashed, f64}</text>
+  <text x="336" y="145" font-size="9.5" class="mono" fill="#2e7d4f"> Long {h|hashed, i64}</text>
+  <text x="336" y="160" font-size="9.5" class="mono" fill="#1c2230">+ FBBFLAT1 compound blobs</text>
+  <text x="336" y="172" font-size="9" fill="#5d6678">0 relocs · 100% shared cache</text>
+
+  <!-- Sym Dict -->
+  <rect x="518" y="48" width="124" height="128" rx="4" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5"/>
+  <text x="580" y="66" text-anchor="middle" font-size="11.5" font-weight="700" fill="#7a4fa0">Pages L+1..M</text>
+  <text x="580" y="82" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1c2230">Attr / Sym Dict</text>
+  <text x="526" y="102" font-size="9.5" class="mono" fill="#1c2230">attr_id → ns/name</text>
+  <text x="526" y="118" font-size="9.5" class="mono" fill="#1c2230">Mapped once on</text>
+  <text x="526" y="132" font-size="9.5" class="mono" fill="#1c2230">open to per-proc</text>
+  <text x="526" y="146" font-size="9.5" class="mono" fill="#1c2230">kw_lut: []Value</text>
+  <text x="526" y="164" font-size="9.5" fill="#7a4fa0">(O(1) keyword ptr)</text>
+
+  <!-- Indexes -->
+  <rect x="650" y="48" width="186" height="128" rx="4" fill="#fff" stroke="#1c2230" stroke-width="1.5"/>
+  <text x="743" y="66" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1c2230">Pages M+1..End (Sealed)</text>
+  <text x="743" y="82" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1c2230">Sorted EAVT &amp; AVET</text>
+  <text x="658" y="100" font-size="9.5" class="mono" fill="#1c2230">EAVT[N]: (e, a, t, idx)</text>
+  <text x="658" y="114" font-size="9.5" class="mono" fill="#1c2230">AVET[N]: (a, v64, t, idx)</text>
+  <text x="658" y="128" font-size="9.5" class="mono" fill="#1c2230">16 KB fence pointers</text>
+  <text x="658" y="142" font-size="9.5" class="mono" fill="#1c2230">Entity 64b Bloom filter</text>
+  <text x="658" y="156" font-size="9.5" class="mono" fill="#1c2230">Trailer: len + CRC32C</text>
+  <text x="658" y="170" font-size="9" fill="#5d6678">Binary search: 1-2 faults</text>
+
+  <!-- Pointer Callouts Bottom -->
+  <rect x="24" y="192" width="812" height="64" rx="5" fill="#fff" stroke="#dedad0"/>
+  <text x="36" y="211" font-size="11.5" font-weight="700" fill="#1c2230">Zero-Copy Value Resolution in snabb (Example: reading :proc/label "chrome renderer"):</text>
+  <text x="36" y="229" font-size="11" class="mono" fill="#2e7d4f">1. Datom.val_kind == .snabb_leaf  →  ptr = seg_base + hdr.leaf_off + datom.val_raw</text>
+  <text x="36" y="246" font-size="11" class="mono" fill="#2f6f8f">2. Return Value.from(@intFromPtr(ptr)) directly!  Header is already value.Str with flags=flag_hashed.</text>
+</svg>
+<figcaption><b>Figure 2.</b> Binary layout of a sealed <code>virke.facts</code> segment. Every section starts on a 16&nbsp;KB Apple Silicon page boundary. Because leaf values carry pre-populated <code>snabb</code> <code>value.Obj</code> headers with <code>flag_hashed</code> set, a reader turns a relative offset into a first-class <code>snabb.Value</code> with one integer addition and zero allocation.</figcaption>
+</figure>
+
+<h3>Concrete Zig Binary Structs (<code>virke/src/facts/format.zig</code>)</h3>
+<p>All on-disk structures are <code>extern struct</code>, little-endian (native AArch64), explicitly padded to 8-byte boundaries, and checked at compile time with <code>@sizeOf</code> assertions:</p>
+
+<pre><code>pub const PAGE_SIZE: usize = 16 * 1024; // Apple Silicon M1 native page size
+pub const SEG_MAGIC = "FBBFACT1".*;
+pub const MANIFEST_MAGIC = "FBBMNF01".*;
+
+pub const ValKind = enum(u8) {
+    snabb_imm  = 0, // raw 64-bit snabb.Value immediate (fixnum, char, nil, true, false)
+    f64_inline = 1, // IEEE-754 f64 bits (boxed into leaf on demand, or unboxed in native agg)
+    kw_id      = 2, // u32 attr/sym dictionary index -> O(1) lookup in reader's kw_lut
+    snabb_leaf = 3, // offset into Leaf Arena -> *value.Str / *value.Double / *value.Long (pre-hashed!)
+    flat_blob  = 4, // offset into Leaf/Blob Arena -> self-contained FBBFLAT1 compound EDN frame
+    entity_ref = 5, // u64 Entity ID (foreign reference for Datalog joins)
+};
+
+pub const OpKind = enum(u8) {
+    assert   = 1,
+    retract  = 2,
+    keyframe = 3, // full state checkpoint for bounded as-of replay
+    tombstone = 4, // privacy scrub marker; triggers compaction rewrite
+};
+
+/// 48 bytes: fits cleanly in M1's 128-byte L1 cache lines (8 datoms per 3 cache lines).
+pub const Datom = extern struct {
+    tx_ns:    i64,     // CLOCK_REALTIME nanoseconds
+    tx_seq:   u64,     // strictly monotonic global transaction sequence
+    entity:   u64,     // deterministic 64-bit entity ID
+    val_raw:  u64,     // immediate Value bits, f64 bits, kw_id, or byte offset in arena
+    attr_id:  u32,     // index into segment's Attr/Sym dictionary
+    val_len:  u32,     // byte length for flat_blob / validation (0 for immediates)
+    val_kind: ValKind,
+    op:       OpKind,
+    producer: u16,     // producer ID (obs=1, segel=2, roder=3, eko=4, varv=5, tern=6, skal=7, chrome=8)
+    flags:    u32,     // reserved (bit 0: redaction-exempt, bit 1: durable-sync)
+};
+comptime { std.debug.assert(@sizeOf(Datom) == 48); }
+
+/// Lives at offset 0 of every segment (padded to 16 KB page 0 with inline zone maps).
+pub const SegmentHeader = extern struct {
+    magic:        [8]u8,
+    version:      u32,
+    state:        u32, // 0 = hot (append-only), 1 = sealed (immutable + indexed)
+    seg_id:       u64,
+    /// Atomic seqlock / publish watermark (odd while header metadata updates; readers acquire).
+    commit_seq:   u64,
+    datom_count:  u64, // valid datoms in [0..datom_count)
+    arena_used:   u64, // valid bytes in Leaf/Blob arena [0..arena_used)
+    dict_count:   u32, // valid entries in Attr/Sym dictionary
+    _pad0:        u32,
+    min_tx_ns:    i64,
+    max_tx_ns:    i64,
+    min_tx_seq:   u64,
+    max_tx_seq:   u64,
+    // Page-aligned section byte offsets (all multiples of 16 KB):
+    tlog_off:     u64,
+    arena_off:    u64,
+    dict_off:     u64,
+    eavt_off:     u64, // 0 while hot; populated on seal
+    avet_off:     u64, // 0 while hot; populated on seal
+    fence_off:    u64, // 16 KB block fence pointers for EAVT & AVET
+    header_crc32: u32,
+    file_crc32:   u32, // whole-segment CRC32C when sealed
+};</code></pre>
+
+<h2 id="concurrency">4. Lock-Free SPSC Ingestion &amp; Crash-Safe Publish Protocol</h2>
+
+<p>Why not allow every process to append directly to the segment file via atomic fetch-add? Two hard systems realities on this laptop rule out multi-writer mmap:</p>
+<ol>
+<li><b>Real-time producer budgets:</b> <code>roder</code>'s <code>io_uring</code> loop runs with a 45&nbsp;µs median keystroke latency and a 500&nbsp;ms stall watchdog (<span class="cite">roder/src/daemon.zig:10-14</span>) <span class="tag measured">M</span>. <code>segel</code>'s frame callback has a 3&nbsp;ms p99 budget (<span class="cite">docs/runtime-explained.html#s11</span>) <span class="tag measured">M</span>. Neither process may ever block on <code>ftruncate()</code>, filesystem journaling, or lock contention.</li>
+<li><b>Index &amp; dictionary coherence:</b> Interning new attribute names, pre-hashing leaf objects, and maintaining strictly monotonic <code>tx_seq</code> ordering are trivial for a single writer and notoriously fragile across untrusted multi-process crashes.</li>
+</ol>
+
+<h3>Two-Tier Write Path</h3>
+<ul>
+<li><b>Tier A — Lock-Free Per-Producer SPSC Ring (Telemetry &amp; Async State):</b> Each producer maps a private 256&nbsp;KB (16 × 16&nbsp;KB pages) SPSC ring file under <code>$XDG_RUNTIME_DIR/virke-facts/rings/&lt;name&gt;.ring</code> (mode <code>0600</code>). The ring header holds cache-line-padded <code>head: atomic u64</code> (written by <code>factd</code>) and <code>tail: atomic u64</code> (written by producer), plus <code>dropped: atomic u64</code>. Emitting a datom writes the 48-byte header + inline payload bytes into the ring and issues one <code>@atomicStore(u64, &amp;ring.tail, next, .release)</code>. Cost: <b>~30–50&nbsp;ns, zero syscalls, zero heap allocations</b> <span class="tag guess">G</span> (provable via <code>virke.alloc.freeze(.panic)</code>). If <code>factd</code> is momentarily busy or restarted, the ring buffers ~2,000–4,000 events and drops overflow while incrementing <code>dropped</code>—never blocking the compositor or keyboard.</li>
+<li><b>Tier B — Synchronous Durable Commit (<code>factd.sock</code>):</b> Checkpoints that must survive an immediate reboot or crash (e.g., pre-reboot desktop snapshot, <code>varv</code> event mirror, <code>tern</code> flush on shutdown) send a framed batch over <code>$XDG_RUNTIME_DIR/virke-facts/factd.sock</code>. <code>factd</code> appends the batch + a 16-byte batch CRC32C footer, calls <code>fdatasync()</code>, advances <code>commit_seq</code>, and replies with the assigned <code>tx_seq</code>.</li>
+</ul>
+
+<h3>Crash-Safe Reader &amp; Publish Protocol</h3>
+<p>Readers never take locks, never write to segment files, and never stall writers:</p>
+<pre><code>// Writer (factd) — appending a batch of M datoms to the Hot Segment:
+// 1. Write pre-hashed leaf bytes to arena[arena_used .. new_arena_used]
+// 2. Write new attr dict entries (if any) to dict[dict_count .. new_dict_count]
+// 3. Write M Datom records to tlog[datom_count .. datom_count + M]
+// 4. Write batch CRC32C record (for crash recovery on restart)
+// 5. Release fence + seqlock bump on SegmentHeader:
+const seq = @atomicLoad(u64, &amp;hdr.commit_seq, .monotonic);
+@atomicStore(u64, &amp;hdr.commit_seq, seq + 1, .release); // odd = updating metadata
+hdr.arena_used  = new_arena_used;
+hdr.dict_count  = new_dict_count;
+hdr.datom_count = new_datom_count;
+hdr.max_tx_ns   = batch_max_ns;
+hdr.max_tx_seq  = batch_max_seq;
+@atomicStore(u64, &amp;hdr.commit_seq, seq + 2, .release); // even = stable snapshot!
+
+// Reader (snabb / skal / segel) — lock-free consistent watermark snapshot:
+pub fn readWatermark(hdr: *const SegmentHeader) Watermark {
+    while (true) {
+        const s1 = @atomicLoad(u64, &amp;hdr.commit_seq, .acquire);
+        if ((s1 &amp; 1) != 0) { std.atomic.spinLoopHint(); continue; }
+        const wm = Watermark{
+            .datom_count = hdr.datom_count,
+            .arena_used  = hdr.arena_used,
+            .dict_count  = hdr.dict_count,
+            .max_tx_seq  = hdr.max_tx_seq,
+        };
+        const s2 = @atomicLoad(u64, &amp;hdr.commit_seq, .acquire);
+        if (s1 == s2) return wm;
+    }
+}</code></pre>
+
+<div class="card">
+<p><b>Why this is tear-free and crash-safe <span class="tag inferred">I</span>:</b></p>
+<ul>
+<li><b>No torn reads:</b> Once <code>commit_seq</code> advances to an even number, every byte in <code>tlog[0..wm.datom_count]</code> and <code>arena[0..wm.arena_used]</code> is strictly write-once immutable. A reader can traverse them for minutes without re-checking the seqlock.</li>
+<li><b>Manifest double-buffering:</b> <code>manifest.bin</code> is 32&nbsp;KB (two alternating 16&nbsp;KB slots A and B), each containing a monotonic <code>gen: u64</code>, the ordered list of sealed segment IDs + time ranges + active hot segment ID, and a trailing CRC32C. When sealing a segment, <code>factd</code> writes <code>seg-N.sealed.tmp</code> → <code>fdatasync</code> → atomic <code>rename</code> → updates the inactive manifest slot → <code>fdatasync</code>. On crash, recovery reads both slots and picks the highest <code>gen</code> with a valid CRC32C.</li>
+<li><b>Hot-segment tail recovery:</b> After a hard power loss or <code>kill -9</code>, <code>factd</code> walks the batch CRC32C chain from the last synced checkpoint in the hot segment, discards any incomplete trailing batch, and resets <code>datom_count</code>/<code>arena_used</code> before accepting new writers.</li>
+</ul>
+</div>
+
+<h2 id="indexes">5. Hybrid Indexes: T-Log, EAVT, AVET &amp; Zone Maps</h2>
+
+<p>A single layout cannot serve both time-range telemetry scans ("what happened in the 5 seconds around a frame drop?") and entity state lookups ("what was workspace 2's layout tree at 14:30?"). Sealed segments (capped at 16&nbsp;MB or 1&nbsp;hour, ~100k–200k datoms each) embed three complementary, zero-pointer index structures:</p>
+
+<div class="table"><table>
+<tr><th>Index</th><th>Entry Layout (24 B)</th><th>Primary Query Pattern</th><th>Expected Cost (16 MB seg) <span class="tag guess">G</span></th></tr>
+<tr><td><b>T-Log</b></td><td>Physical <code>Datom[N]</code> order (48 B)</td><td>Time-window scans (<code>between t1 t2</code>), live tailing, sequential rollups</td><td>~0.8 µs for 100 datoms (sequential prefetch; 68 GB/s M1 bus)</td></tr>
+<tr><td><b>EAVT</b></td><td><code>{entity: u64, attr_id: u32, datom_idx: u32, tx_ns: i64}</code></td><td>Entity point lookup, Desktop Time Machine <code>as-of(t)</code> state reconstruction</td><td>~1–3 µs (fence binary search → 1–2 16 KB page faults)</td></tr>
+<tr><td><b>AVET</b></td><td><code>{attr_id: u32, datom_idx: u32, val_key: u64, tx_ns: i64}</code></td><td>Value range scans (<code>frame_us &gt; 16600</code>, <code>psi_some_ms &gt; 50</code>, <code>proc/label = "chrome"</code>)</td><td>~2–5 µs (range slice on sorted <code>(attr, val_key)</code>)</td></tr>
+<tr><td><b>Zone Maps</b></td><td>Header table: per <code>attr_id</code> <code>{min_v, max_v, count}</code> + 2 KB entity Bloom filter</td><td>Segment pruning across 48 h–90 d history without faulting cold segments</td><td>~20 ns per segment (header page already hot)</td></tr>
+</table></div>
+
+<p><b>Order-preserving <code>val_key: u64</code> for AVET:</b> Signed 64-bit integers flip the sign bit (<code>@as(u64, @bitCast(i)) ^ (1 &lt;&lt; 63)</code>); IEEE-754 <code>f64</code> flips sign bit if positive or all bits if negative (standard total-order float encoding); <code>Str</code> stores its first 8 UTF-8 bytes big-endian (exact range pruning followed by full <code>Str</code> compare on ties). For the single active <b>Hot Segment</b> (at most 16&nbsp;MB / a few thousand recent datoms), <code>factd</code> maintains a tiny append-only sorted delta or readers do a fast backward linear scan over the hot tail (~5–15&nbsp;µs for 2,000 datoms <span class="tag guess">G</span>), completely avoiding mutable B-trees on disk.</p>
+
+<h2 id="telemetry">6. Unified OS Telemetry &amp; <code>skal</code> Datalog Queries</h2>
+
+<p>Because every producer emits into the same monotonic <code>tx_ns</code>/<code>tx_seq</code> timeline, questions that previously required manual shell pipelines across <code>obs.db</code>, <code>runs.jsonl</code>, and Shepherd logs collapse into single-expression queries inside <code>skal</code>.</p>
+
+<h3>Producer Emit Contracts</h3>
+<div class="table"><table>
+<tr><th>Producer</th><th>Key Attributes Emitted</th><th>Cadence &amp; Overhead</th></tr>
+<tr><td><code>obs-sampler</code></td><td><code>:obs/mem-avail-kb</code>, <code>:obs/psi-some-ms</code>, <code>:obs/psi-full-ms</code>, <code>:obs/zram-used-kb</code>, <code>:obs/power-mw</code>, <code>:obs/temp-max-c</code>, <code>:proc/pss-kb</code>, <code>:proc/cpu-ms</code>, <code>:proc/label</code></td><td>60 s normal / 5 s stall (matches existing <code>obs-sampler</code>); ring write &lt;5 µs per sample <span class="tag inferred">I</span></td></tr>
+<tr><td><code>segel</code></td><td><code>:segel/frame-draw-us</code>, <code>:segel/frame-miss?</code>, <code>:segel/direct-scanout?</code>, <code>:segel/active-ws</code>, <code>:segel/focus</code>, <code>:segel/ws-tree</code>, <code>:segel/ws-rex-tabs</code></td><td>Frame summary aggregated 1/s + immediate datom on frame drop (&gt;16.6 ms) or layout mutation; 0 alloc <span class="tag inferred">I</span></td></tr>
+<tr><td><code>roder</code></td><td><code>:roder/latency-p50-us</code>, <code>:roder/latency-p99-us</code>, <code>:roder/key-bucket</code> (non-identifying keycode class counts), <code>:roder/layer</code></td><td>Aggregated 1/10 s flush into SPSC ring; <b>never</b> raw keystrokes or timing per character <span class="tag inferred">I</span></td></tr>
+<tr><td><code>eko</code></td><td><code>:eko/span-ms</code>, <code>:eko/ane-active?</code>, <code>:eko/model</code>, <code>:eko/word-count</code>, <code>:eko/target-class</code></td><td>Per dictation event; 0 audio/text stored by default</td></tr>
+<tr><td><code>varv</code></td><td><code>:varv/turn-ms</code>, <code>:varv/tool-name</code>, <code>:varv/tool-ms</code>, <code>:varv/llm-teq</code>, <code>:varv/heavy-slot-holder</code>, <code>:varv/worker-state</code>, <code>:varv/ask-open?</code></td><td>Mirrored from <code>varv.runs</code> &amp; <code>varv.super</code> commits; links directly to <code>/sys/fs/cgroup/heavy</code></td></tr>
+<tr><td><code>tern</code> &amp; <code>skal</code></td><td><code>:tern/session</code>, <code>:tern/active-file</code>, <code>:tern/cursor</code>, <code>:skal/cmd-exit</code>, <code>:skal/cmd-ms</code>, <code>:skal/cwd</code></td><td>On buffer/cursor idle (500 ms debounce) or command completion</td></tr>
+</table></div>
+
+<h3>Cross-System Datalog &amp; EDN Queries in <code>skal</code></h3>
+<p><code>snabb.facts</code> exposes a compact native query engine (compiled into <code>snabb</code>, zero external deps) supporting both direct index primitives (<code>facts/range</code>, <code>facts/entity</code>) and a declarative Datalog subset (<code>facts/q</code>) evaluated via nested-loop / hash-join directly over mmap'd slices:</p>
+
+<pre><code>;; 1. Correlate segel frame drops (&gt;16.6 ms) in the last 2 hours with memory PSI stalls,
+;;    concurrent varv tool calls, and eko ANE dictations within ±2 seconds:
+(facts/q
+  '{:find  [?t ?draw-us ?psi ?tool ?eko-ms]
+    :since #dur "2h"
+    :where [[?f :segel/frame-draw-us ?draw-us ?t]
+            [(&gt; ?draw-us 16600)]
+            [?h :obs/psi-some-ms ?psi ?th]
+            [(near? ?t ?th 2000)]        ;; ±2000 ms window join on T-log
+            [(&gt; ?psi 20)]
+            [(optional [?v :varv/tool-name ?tool ?tv] [(near? ?t ?tv 2000)])]
+            [(optional [?e :eko/span-ms ?eko-ms ?te]  [(near? ?t ?te 2000)])]]})
+;; =&gt; [{:t 1797458112401, :draw-us 28410, :psi 142, :tool "zig-build", :eko-ms nil}
+;;     {:t 1797459004118, :draw-us 19200, :psi 68,  :tool nil,         :eko-ms 840}]
+
+;; 2. Live reactive watch in skal (wakes via eventfd, zero polling):
+(facts/watch {:attrs #{:segel/frame-miss? :obs/psi-full-ms :varv/heavy-slot-holder}}
+  (fn [{:keys [t a v e]}]
+    (println (fmt-time t) a v)))
+
+;; 3. Time-travel query: what files and cursors did Tern hold on workspace 2 at 14:30?
+(facts/q
+  {:as-of #inst "2026-12-16T14:30:00Z"
+   :find  '[?pane ?cur ?files]
+   :where '[[?ws   :segel/ws-id 2]
+            [?ws   :segel/ws-rex-tabs ?tabs]
+            [?pane :tern/rex-block ?blk]
+            [(in-tabs? ?blk ?tabs)]
+            [?pane :tern/active-file ?cur]
+            [?pane :tern/session ?files]]})</code></pre>
+
+<p>Because the join evaluates directly against pre-sorted AVET (<code>:segel/frame-draw-us &gt; 16600</code>) and T-log binary searches (<code>near?</code> within ±2&nbsp;s), a 2-hour multi-subsystem correlation over 300,000 datoms touches ~6–10 pages and completes in <b>~80–300&nbsp;µs</b> inside <code>skal</code> <span class="tag guess">G</span>—fast enough to power interactive status bars, completion previews, and <code>obs</code> CLI checks without feeling like a database query.</p>
+
+<h2 id="timemachine">7. Desktop Time Machine &amp; Sub-2-Second Reboot Restore</h2>
+
+<p>Most Linux desktop "session managers" fail because they try to serialize opaque X11/Wayland window pixels or guess window identity from transient titles. This stack already owns every layer of the semantic state—<code>segel.state</code> holds pure declarative Hiccup trees <span class="cite">segel/src/clj/segel/layout.clj:4-10</span> <span class="tag measured">M</span>, <code>brygga.place</code> maps Rex blocks to windows <span class="cite">brygga/src/brygga/place.clj:54-82</span> <span class="tag measured">M</span>, <code>tern.resume</code> tracks exact file paths and cursor offsets <span class="cite">tern/src/clj/tern/resume.clj:84-93</span> <span class="tag measured">M</span>, and <code>skal.resume</code> tracks pane cwds <span class="cite">skal/src/skal/resume.clj:40-51</span> <span class="tag measured">M</span>. Recording those semantic facts into <code>virke.facts</code> unlocks two capabilities at once: <b>live historical scrubbing</b> and <b>sub-2-second reboot restore</b>.</p>
+
+<h3>Unified Desktop Checkpoint Schema</h3>
+<div class="table"><table>
+<tr><th>Layer</th><th>Entity &amp; Keyframe Attributes</th><th>Stable Identity Across Reboots</th></tr>
+<tr><td><b>Compositor</b> (<code>segel</code>)</td><td><code>:segel/active-ws</code>, <code>:segel/ws-tree</code> (Hiccup tree using stable slot/app keys instead of ephemeral Wayland IDs!), <code>:segel/ws-rex-tabs</code>, <code>:segel/floats</code>, <code>:segel/focus-slot</code></td><td>Slot ID (<code>rex:block-uuid</code>, <code>chrome:win-1</code>, <code>app:class#idx</code>) replaces ephemeral <code>win-id</code></td></tr>
+<tr><td><b>Terminal Mux</b> (<code>brygga</code> + <code>Rex</code>)</td><td><code>:rex/session</code>, <code>:rex/tab-order</code>, <code>:rex/tab-layout</code> (splits + Tern pair <code>:below-rows</code>), <code>:rex/focused-block</code></td><td>Rex session + stable block UUID (eliminating <code>placement.edn</code> races)</td></tr>
+<tr><td><b>Editor</b> (<code>tern</code>)</td><td><code>:tern/files</code> (<code>[{:path :cursor :top-line :marks}]</code>), <code>:tern/current</code>, <code>:tern/cwd</code>, <code>:tern/dirty-draft-hash</code></td><td>Linked to <code>:tern/rex-block</code> (replaces per-instance <code>resume/&lt;hex&gt;.edn</code>)</td></tr>
+<tr><td><b>Shell</b> (<code>skal</code>)</td><td><code>:skal/cwd</code>, <code>:skal/guix-profile</code>, <code>:skal/last-cmd-seq</code>, <code>:skal/env-allowlist</code></td><td>Linked to <code>:skal/rex-block</code></td></tr>
+<tr><td><b>Agents</b> (<code>varv</code>)</td><td><code>:varv/open-threads</code>, <code>:varv/inbox-filter</code>, <code>:varv/focused-thread</code></td><td>Thread ID (<code>T###</code> / <code>W###</code>)</td></tr>
+<tr><td><b>Browser</b> (Chrome ext)</td><td><code>:chrome/windows</code>, <code>:chrome/tabs</code> (<code>[{:url :title :pinned :group :active}]</code>), <code>:chrome/ws</code></td><td>Existing extension host bridges tab deltas to <code>factd</code></td></tr>
+</table></div>
+
+<h3>Live Time-Travel Scrubbing (2 Hours or 2 Days Back)</h3>
+<p>When you invoke <code>segel scrub</code> (e.g. from the leader tree), <code>segel</code> opens a glass timeline overlay showing keyframes from the last 48&nbsp;h (or any date via EAVT). Scrubbing the slider queries <code>(facts/as-of segel-ws-entities T)</code> in &lt;100&nbsp;µs <span class="tag guess">G</span> and renders a live wireframe preview of the solved Hiccup layout tree plus open <code>tern</code> files and Chrome tab titles at <code>T</code>. Pressing Enter executes a <b>declarative layout diff</b>:</p>
+<ul>
+<li>Existing live windows (matching stable slot IDs) are moved/retiled immediately via <code>segel.state</code>'s pure tree replacement—zero process restarts!</li>
+<li>Closed <code>tern</code> buffers/tabs are reopened via <code>tern --resume-fact &lt;tx_seq&gt;</code> at their exact historical cursor offset; closed Chrome tabs reopen in a restored tab group.</li>
+<li>Because the current state before scrubbing is itself a fact at <code>T_now</code>, scrubbing is <b>100% reversible</b> ("undo scrub" simply jumps back to <code>T_now</code>).</li>
+</ul>
+
+<h3>Honest Feasibility Analysis: <code>kexec</code> on Apple M1 Asahi Linux</h3>
+<div class="card bad">
+<p><b>Measured kernel state <span class="tag measured">M</span>:</b> Inspecting the live M1 kernel (<code>linux-asahi-7.3.7-1</code> via <code>zcat /proc/config.gz</code>) confirms:</p>
+<pre><code># CONFIG_KEXEC is not set
+# CONFIG_KEXEC_FILE is not set
+# CONFIG_KEXEC_HANDOVER is not set
+CONFIG_ARM64_16K_PAGES=y
+CONFIG_EFI_STUB=y</code></pre>
+<p><b>Why <code>kexec</code> is NOT a safe shortcut for sub-2-second M1 reboots today <span class="tag inferred">I</span>:</b></p>
+<ol>
+<li><b>Five-stage boot chain &amp; firmware handoff:</b> On this MacBook Air, power-on runs <code>iBoot → m1n1 → U-Boot → GRUB → linux-asahi</code> (<span class="cite">modules/engstrand/system/bootloader.scm:50-54</span>, <span class="cite">docs/runtime-explained.html#s1</span>) <span class="tag measured">M</span>. Notice that U-Boot carries a custom patch (<code>u-boot-xhci-dwc3-os-prepare.patch</code>) precisely because Apple's USB/PCIe/SoC controllers require specific pre-OS preparation.</li>
+<li><b>Stateful M1 co-processors (DCP, AGX, ANS2, DART):</b> Unlike x86 PCs where PCIe devices reset cleanly, M1 boots live RTKit firmware on the Display Coprocessor (<code>apple-drm</code> / DCP), the AGX GPU (<code>asahi</code>), the NVMe controller (ANS2), and multiple DART IOMMUs. A <code>kexec</code> jump bypasses <code>m1n1</code> and Apple's power-domain resets; if any RTKit endpoint or DART stream fails to quiesce cleanly in its kernel <code>.shutdown()</code> hook, the second kernel either hangs on DCP attach (blank panel) or triggers a DART fault panic.</li>
+<li><b>Practical verdict:</b> Do <b>not</b> couple Desktop Time Machine to <code>kexec</code>. Instead, separate reboot time cleanly into two distinct regimes:
+  <ul>
+  <li><b>New kernel generation (cold reboot):</b> <code>m1n1 → U-Boot → GRUB → linux-asahi</code> takes ~5–8 s <span class="tag guess">G</span> (unavoidable until upstream Asahi certifies <code>kexec</code> across DCP/AGX/ANS2), followed by <b>&lt; 2.0 s userspace desktop restore</b> from login to exact pixel-and-cursor state.</li>
+  <li><b>Userspace / Guix system switch (same kernel):</b> <code>make switch</code> + <code>segel restart</code> (exit code 75 under <code>segel-session</code>, <span class="cite">docs/runtime-explained.html#s5</span>) or soft-reboot skips the kernel completely and restores the entire desktop in <b>&lt; 800 ms</b> <span class="tag guess">G</span>!</li>
+  </ul>
+</li>
+</ol>
+</div>
+
+<figure class="fig">
+<svg viewBox="0 0 860 275" role="img" aria-label="Desktop Time Machine checkpoint and sub-2-second post-login restore timeline">
+  <rect x="10" y="10" width="840" height="255" rx="8" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="24" y="32" font-size="13" font-weight="700" fill="#1c2230">Reboot &amp; Userspace Restore Timeline (Separating Cold Kernel Boot from &lt;2 s Desktop Restore)</text>
+
+  <!-- Cold boot bar -->
+  <text x="24" y="58" font-size="11.5" font-weight="700" fill="#5d6678">Phase A — Kernel Switch (Cold Reboot, ~5–8 s; skipped on userspace-only switch)</text>
+  <rect x="24" y="66" width="110" height="26" rx="4" fill="#ece9e1" stroke="#5d6678"/>
+  <text x="79" y="83" text-anchor="middle" font-size="10.5" fill="#1c2230">Pre-reboot sync</text>
+  <rect x="138" y="66" width="210" height="26" rx="4" fill="#f8e3e0" stroke="#b3382c"/>
+  <text x="243" y="83" text-anchor="middle" font-size="10.5" fill="#b3382c">iBoot → m1n1 → U-Boot → GRUB</text>
+  <rect x="352" y="66" width="190" height="26" rx="4" fill="#f7efdc" stroke="#8a6a1f"/>
+  <text x="447" y="83" text-anchor="middle" font-size="10.5" fill="#8a6a1f">linux-asahi 7.3 + Shepherd</text>
+  <rect x="546" y="66" width="106" height="26" rx="4" fill="#e6f0f5" stroke="#2f6f8f"/>
+  <text x="599" y="83" text-anchor="middle" font-size="10.5" fill="#2f6f8f">greetd login</text>
+  <text x="662" y="83" font-size="10.5" fill="#5d6678">← kexec deferred (DCP/DART)</text>
+
+  <!-- Divider -->
+  <line x1="24" y1="108" x2="836" y2="108" stroke="#dedad0" stroke-dasharray="4 3"/>
+
+  <!-- Phase B: <2s parallel restore -->
+  <text x="24" y="128" font-size="11.5" font-weight="700" fill="#2e7d4f">Phase B — Post-Login Desktop Restore Budget (&lt; 2,000 ms parallel from one mmap'd keyframe)</text>
+
+  <!-- Time ruler -->
+  <line x1="150" y1="142" x2="820" y2="142" stroke="#1c2230" stroke-width="1"/>
+  <text x="150" y="139" font-size="9.5" class="mono" fill="#5d6678">0 ms</text>
+  <text x="317" y="139" font-size="9.5" class="mono" fill="#5d6678">500 ms</text>
+  <text x="485" y="139" font-size="9.5" class="mono" fill="#5d6678">1000 ms</text>
+  <text x="652" y="139" font-size="9.5" class="mono" fill="#5d6678">1500 ms</text>
+  <text x="800" y="139" font-size="9.5" class="mono" fill="#2e7d4f" font-weight="700">2000 ms</text>
+  <line x1="820" y1="142" x2="820" y2="252" stroke="#2e7d4f" stroke-width="1.5" stroke-dasharray="3 2"/>
+
+  <!-- Swimlanes (1 ms = 0.335 px starting at x=150) -->
+  <text x="24" y="162" font-size="11" font-weight="600" fill="#1c2230">factd + segel</text>
+  <rect x="150" y="150" width="24" height="16" rx="3" fill="#2f6f8f"/>
+  <text x="180" y="162" font-size="10" fill="#2f6f8f">0–70 ms: mmap keyframe, pre-solve layout rects &amp; :await-place rules</text>
+
+  <text x="24" y="184" font-size="11" font-weight="600" fill="#1c2230">Rex + brygga</text>
+  <rect x="160" y="172" width="110" height="16" rx="3" fill="#2e7d4f"/>
+  <text x="276" y="184" font-size="10" fill="#2e7d4f">30–360 ms: restore panes at exact final rects (0 resize flicker)</text>
+
+  <text x="24" y="206" font-size="11" font-weight="600" fill="#1c2230">tern + skal</text>
+  <rect x="195" y="194" width="145" height="16" rx="3" fill="#7a4fa0"/>
+  <text x="346" y="206" font-size="10" fill="#7a4fa0">135–570 ms: tern buffers/cursors + skal cwd/env live &amp; typeable</text>
+
+  <text x="24" y="228" font-size="11" font-weight="600" fill="#1c2230">varv threads</text>
+  <rect x="175" y="216" width="180" height="16" rx="3" fill="#8a6a1f"/>
+  <text x="361" y="228" font-size="10" fill="#8a6a1f">75–610 ms: reconnect super.db, rebind active Inbox/Worker views</text>
+
+  <text x="24" y="250" font-size="11" font-weight="600" fill="#1c2230">Chrome tabs</text>
+  <rect x="170" y="238" width="540" height="16" rx="3" fill="#e6f0f5" stroke="#2f6f8f"/>
+  <text x="440" y="250" text-anchor="middle" font-size="10" fill="#1c2230">60–1,680 ms: active tab painted first; background tabs lazy-discarded (0 RAM blowup)</text>
+</svg>
+<figcaption><b>Figure 3.</b> Reboot restore timeline. Pre-solving <code>segel.layout</code> rects from the mmap'd keyframe before windows map lets every <code>brygga-panes</code> and <code>tern</code> window draw its very first Wayland frame at its final size (matching <code>segel.state/predict-window</code>), making terminals and editors typeable in ~570&nbsp;ms and the active Chrome tab painted under 1.7&nbsp;s <span class="tag guess">G</span>.</figcaption>
+</figure>
+
+<p><b>Why background Chrome tabs MUST stay lazy-discarded:</b> On this 16&nbsp;GB M1, 40 live Chrome processes consumed 5.5–6.1&nbsp;GB of PSS plus GPU buffers <span class="tag measured">M</span> <span class="cite">docs/observability.html#s7, docs/unified-memory.html#s13</span>. Restoring 30 tabs eagerly on boot would trigger an immediate <code>zram</code>/<code>earlyoom</code> storm. The Chrome restore extension therefore opens only the <b>active tab per window</b> eagerly and restores all other tabs in Chrome's native <code>discarded: true</code> state—preserving exact tab order, titles, URLs, and groups at ~1&nbsp;MB overhead until clicked.</p>
+
+<h2 id="sqlite-boundary">8. Honest Boundary: When SQLite WAL Stays vs. Where Mmap Wins</h2>
+
+<p>An mmap'd append-only fact store is <b>not</b> a universal SQLite replacement. Pretending otherwise invites brittle re-implementations of ACID transactions and full-text indexing. Here is the honest architectural boundary:</p>
+
+<div class="table"><table>
+<tr><th>Workload / Store</th><th>Winner</th><th>Why</th></tr>
+<tr><td><b>High-frequency telemetry &amp; spans</b> (<code>obs-sampler</code>, <code>segel</code> frames, <code>roder</code> histograms, <code>eko</code>, <code>varv</code> run mirror)</td><td><span class="tag measured">virke.facts</span></td><td>Lock-free ~35 ns SPSC ring ingestion never stalls real-time loops; 0 JSON/SQLite parsing in <code>skal</code>; clean file-backed pages evict free under M1 memory pressure instead of pinning private DB caches.</td></tr>
+<tr><td><b>Desktop Time Machine &amp; cross-app state</b> (<code>segel</code> trees, <code>brygga</code> placement, <code>tern</code> resume, <code>skal</code> session, Chrome tabs)</td><td><span class="tag measured">virke.facts</span></td><td>Eliminates atomic-file rewrite races (<code>placement.edn</code>, 1 s <code>tern/resume/*.edn</code> writes); gives instant <code>as-of</code> historical layout trees and unified pre-reboot keyframes in one read-only map.</td></tr>
+<tr><td><b><code>varv</code> controller ledger</b> (<code>super.db</code>)</td><td><span class="tag inferred">SQLite WAL stays</span></td><td><code>varv.super.store</code> relies on <code>commands (id primary key)</code> idempotency, transactional multi-table <code>commit!</code>, and <code>synchronous=full</code> (<span class="cite">varv/super/store.clj:12-45</span>) <span class="tag measured">M</span>. Keep <code>super.db</code> authoritative and mirror committed events/runs into <code>virke.facts</code> for cross-system Datalog joins.</td></tr>
+<tr><td><b><code>skal</code> command FTS5 search</b> (<code>&lt;history&gt;.db</code>)</td><td><span class="tag inferred">Derived index</span></td><td><code>virke.facts</code> records authoritative command events (<code>cmd</code>, <code>cwd</code>, <code>exit</code>, <code>ms</code>), while FTS5 BM25/trigram search can stay as a small rebuildable SQLite index if lexical substring ranking is needed beyond <code>skal.fuzzy</code>.</td></tr>
+<tr><td><b>Unstructured text logs</b> (Shepherd, Rex, Chrome stderr)</td><td><span class="tag inferred">Stay in place</span></td><td>Copying 575 MB of raw daemon logs into a fact store wastes SSD and RAM (<span class="cite">docs/observability.html#s8</span>) <span class="tag measured">M</span>. Keep <code>obs</code>'s catalog + weekly zstd rotation; emit only structured alert/error pointer facts into <code>virke.facts</code>.</td></tr>
+</table></div>
+
+<h2 id="retention-privacy">9. Retention, Compaction &amp; Privacy Guardrails</h2>
+
+<h3>Tiered Retention &amp; Storage Budget</h3>
+<p>Compaction runs in <code>factd</code> during idle windows (e.g. battery not critical, CPU &lt; 30%, checked hourly) and follows <code>obs-sampler/src/db.zig:124-144</code>'s proven retention discipline <span class="tag measured">M</span>:</p>
+<ul>
+<li><b>Hot Window (0–48 hours):</b> Full-resolution sealed segments (16&nbsp;MB max / 1&nbsp;h each), uncompressed and mmap-ready. At ~50–150 datoms/sec average desktop activity, 48&nbsp;h holds ~8–15&nbsp;M datoms ≈ <b>18–30&nbsp;MB</b> on disk (only active query pages fault into RAM) <span class="tag guess">G</span>.</li>
+<li><b>Warm Window (2–14 days):</b> Compactor folds per-process metrics into hourly peak/sum datoms (matching <code>db.zig:131-138</code>), drops sub-second frame timings (keeping hourly p50/p99/drop-count summaries), and collapses Desktop Time Machine checkpoints to <b>hourly keyframes</b>. Sealed segments older than 48&nbsp;h are compressed on disk with <code>zstd -3</code> (~4–6:1 ratio → ~6–10&nbsp;MB) and decompressed on demand to a bounded tmpfs cache when historical queries span &gt;48&nbsp;h.</li>
+<li><b>Cold Window (14–90 days):</b> Host metrics, daily Desktop Time Machine keyframes, and <code>varv</code> cost/span summaries only (~5–8&nbsp;MB total). Total steady-state footprint stays under <b>~50&nbsp;MB</b> <span class="tag guess">G</span>.</li>
+</ul>
+
+<h3>Non-Negotiable Privacy &amp; Secret Hygiene</h3>
+<div class="card warn">
+<p>A unified OS fact store is a catastrophic privacy footgun if secrets ever enter its append-only log. Enforcement happens at <b>two layers</b> (producer allowlist + <code>factd</code> ingest validator):</p>
+<ol>
+<li><b>No raw keystrokes or clipboard payloads:</b> <code>roder</code> emits only 10-second aggregate latency quantiles and coarse key-category counts (alnum/modifier/nav/chord)—never key sequences, never typed words, and pauses even timing emission while <code>segel</code> reports a password prompt, <code>pinentry</code>, or greeter surface focused. <code>segel.clipboard</code> records only metadata (<code>:clip/mime</code>, <code>:clip/bytes</code>), never clipboard text.</li>
+<li><b>No raw <code>/proc/PID/cmdline</code>:</b> Reuse <code>obs-sampler/src/label.zig</code> strictly—never record <code>argv</code> for arbitrary processes (Claude Code's command line carries the <code>varv</code> bridge token <span class="cite">docs/observability.html#s4</span> <span class="tag measured">M</span>).</li>
+<li><b>Strict environment &amp; URL scrubbing:</b> <code>skal</code> checkpoints only an explicit env allowlist (<code>PWD</code>, <code>GUIX_ENVIRONMENT</code>, <code>TERM</code>, <code>EDITOR</code>, <code>WAYLAND_DISPLAY</code>)—never <code>OSC7577_TOKEN</code>, <code>*_TOKEN</code>, <code>*_KEY</code>, <code>*_SECRET</code>, or <code>*_PASSWORD</code>. Chrome tab checkpoints strip query strings and URL fragments on auth/banking/OAuth hosts (or any URL containing <code>token=</code>, <code>code=</code>, <code>key=</code>, <code>session=</code>).</li>
+<li><b>Permissions &amp; physical redaction:</b> All ring and segment directories are created <code>0700</code> and files <code>0600</code> under <code>$XDG_STATE_HOME/virke-facts/</code> (matching <code>tern.resume/private-dir!</code> <span class="tag measured">M</span>). Running <code>facts forget --entity E</code> appends a <code>.tombstone</code> datom (hiding <code>E</code> immediately in all queries) and schedules an immediate compaction rewrite of every segment touching <code>E</code> so bytes are physically removed from disk.</li>
+</ol>
+</div>
+
+<h2 id="verification">10. Verification, Crash-Consistency &amp; Perf Gates</h2>
+
+<p>Every invariant integrates directly into <code>virke</code>'s existing <code>./check.sh</code> and <code>guix</code>'s <code>desktop/build/checks/checks.edn</code> workflow:</p>
+
+<div class="table"><table>
+<tr><th>Gate</th><th>Mechanism &amp; Exact Tooling</th><th>Pass Criterion</th></tr>
+<tr><td><b>1. Zero-Alloc Hot Path</b></td><td><code>virke.alloc.Tracking</code> with <code>freeze(.panic)</code> via <code>zig build check-allocations</code></td><td>0 heap allocations on SPSC ring emit, 0 allocations on scalar/leaf read &amp; EAVT lookup in <code>snabb.facts</code>.</td></tr>
+<tr><td><b>2. P-Core Perf Gate</b></td><td><code>virke.bench</code> + <code>virke.perf</code> PMU counters on M1 P-cores (4–7)</td><td>Ring write &lt; 60 ns; EAVT point lookup &lt; 3 µs; 2 h multi-attr join (300k datoms) &lt; 500 µs; no Mann-Whitney regression vs baseline.</td></tr>
+<tr><td><b>3. Seqlock &amp; Manifest Formal Spec</b></td><td>Quint model (<code>specs/quint/facts.qnt</code>, mirroring <code>segel.qnt</code>) + multi-thread stress test</td><td>No torn watermarks, no orphaned segments, monotonic <code>tx_seq</code> under concurrent seal + compaction + 4 readers.</td></tr>
+<tr><td><b>4. Crash &amp; Corruption Fault Injection</b></td><td><code>kill -9 factd</code> mid-batch, mid-seal, mid-manifest swap; bit-flip &amp; truncation fuzzing of <code>.hot</code>/<code>.sealed</code> files</td><td>0 lost durable-sync commits; corrupted tail batch truncated cleanly via CRC32C; bad manifest slot falls back to valid A/B peer.</td></tr>
+<tr><td><b>5. <code>snabb</code> GC &amp; Pre-Hash Safety</b></td><td><code>FBB_GC_VERIFY=1</code> + <code>mprotect(..., PROT_READ)</code> read-only mapping test across 10k hashed <code>Str</code>/<code>Double</code> leaves</td><td>0 SIGSEGV on map lookups/hashing of mmap'd leaves; minor/major GC pause unaffected; <code>unmap!</code> leaks 0 VMAs.</td></tr>
+<tr><td><b>6. Desktop Time Machine Live Test</b></td><td>Headless <code>test-display</code> + nested <code>segel</code> (<code>brygga/test/brygga/nested_segel.clj</code>, never touching user's Chrome/segel)</td><td>Checkpoint → kill nested apps → restore from <code>virke.facts</code> keyframe; assert exact window rects, active tab, and <code>tern</code> cursor offset in &lt; 1.0 s (terminal+editor).</td></tr>
+</table></div>
+
+<h2 id="roadmap">11. Phased Implementation Plan (Stage 0 → 4) &amp; Rollback</h2>
+
+<div class="table"><table>
+<tr><th>Stage</th><th>Deliverables</th><th>Exit Gate &amp; Rollback</th></tr>
+<tr><td><b>Stage 0</b><br><span class="sub">Foundation</span></td><td>Add <code>virke.facts</code> (<code>format.zig</code>, SPSC ring, segment writer/sealer, EAVT/AVET binary search, manifest A/B, CRC32C) + <code>snabb</code> <code>snabb.facts</code> builtin with pre-hashed leaf interop.</td><td>All unit, fuzz, crash, <code>FBB_GC_VERIFY=1</code>, and P-core perf gates green.<br><b>Rollback:</b> Pure library code; nothing running on desktop.</td></tr>
+<tr><td><b>Stage 1</b><br><span class="sub">Shadow Telemetry</span></td><td>Ship <code>factd</code> as a user Shepherd service (~2.5 MB RSS); add dual-write SPSC producer to <code>obs-sampler</code> alongside <code>obs.db</code>.</td><td>7-day soak: <code>obs</code> query parity vs <code>obs.db</code> within 1%; <code>factd</code> RSS &lt; 5 MB, 0 earlyoom impact.<br><b>Rollback:</b> <code>herd stop factd</code>; <code>obs.db</code> remains untouched.</td></tr>
+<tr><td><b>Stage 2</b><br><span class="sub">Unified Datalog</span></td><td>Wire <code>segel</code> frame/focus/layout events, <code>roder</code> latency histograms, <code>eko</code> spans, and <code>varv</code> run mirror; expose <code>facts/q</code> &amp; <code>facts/watch</code> in <code>skal</code>.</td><td><code>roder</code> p99 key latency unchanged (&lt; 50 µs); <code>segel</code> p99 frame &lt; 3 ms; cross-system PSI+frame+varv join verified in <code>skal</code>.<br><b>Rollback:</b> Toggle producer env flags off; zero behavioral change.</td></tr>
+<tr><td><b>Stage 3</b><br><span class="sub">Time Machine</span></td><td>Emit stable-slot checkpoints from <code>segel</code>, <code>brygga</code>, <code>tern</code>, <code>skal</code>, and Chrome extension; add <code>segel scrub</code> timeline overlay + declarative layout diff replay.</td><td>Headless <code>test-display</code> + nested <code>segel</code> round-trip restore passes; privacy audit verifies 0 tokens/keystrokes/clipboards in segments.<br><b>Rollback:</b> Keep <code>placement.edn</code> &amp; <code>tern/resume/*.edn</code> active in parallel.</td></tr>
+<tr><td><b>Stage 4</b><br><span class="sub">Sub-2s Restore</span></td><td>Boot/restart orchestrator reading latest keyframe from <code>virke.facts</code>; parallel launch of <code>brygga</code>/<code>tern</code>/<code>skal</code>/Chrome (lazy-discarded tabs); optional isolated <code>kexec</code> R&amp;D spike; retire legacy <code>placement.edn</code> &amp; per-file <code>tern/resume/*.edn</code>.</td><td>Measured post-login restore &lt; 2.0 s across 5 consecutive reboots; userspace-only switch &lt; 800 ms.<br><b>Rollback:</b> Single flag in <code>segel-session</code> reverts to legacy restore path.</td></tr>
+</table></div>
+
+<h2 id="questions">12. Open Questions</h2>
+<ol>
+<li><b>Segment unmap vs. GC pinning in long-lived <code>snabb</code> processes:</b> When <code>factd</code> compacts a 48-hour-old segment, long-lived <code>skal</code> or <code>segel</code> processes may still hold a <code>Value</code> pointing into its read-only leaf pages. Should <code>snabb.facts</code> (a) copy strings out of sealed segments older than the hot window when retained past a <code>with-facts</code> scope, or (b) keep old unlinked fds mapped until a major GC pass confirms zero live pointers in that VA range (zero-copy everywhere, slightly delayed fd release)?</li>
+<li><b><code>varv</code> <code>super.db</code> boundary:</b> Should <code>varv</code> treat <code>virke.facts</code> strictly as a read-optimized mirror of <code>super.db</code> (lowest risk, zero change to transactional command idempotency), or do you want a longer-term Stage 5 design to fold <code>vents.jsonl</code> and <code>runs.jsonl</code> natively into <code>virke.facts</code>?</li>
+<li><b>Chrome tab checkpointing scope:</b> Should Chrome tab restore be opt-in per window/profile (excluding incognito and specific auth domains automatically), and should it extend one of the existing extensions in <code>desktop/build/chrome/</code> or be a tiny dedicated native-messaging bridge?</li>
+<li><b>Cold-reboot vs. soft-reboot priority:</b> Given <code>CONFIG_KEXEC</code> is off and Apple M1 DCP/AGX/DART shutdown paths are risky, do you want Stage 4 to focus first on <b>&lt; 800 ms userspace soft-reboot</b> (for 95% of <code>make switch</code> workflows) + <b>&lt; 2 s post-login cold-reboot restore</b>, leaving kernel <code>kexec</code> as an explicit separate research task?</li>
+</ol>
+
+</main></body></html>

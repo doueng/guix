@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Architectural design for Malm x Snabb x Quint: single-source formal verification via &amp;mut SSA lowering, frame-boundary live native hot-swapping, CPU+GPU unified AGX shaders, and zero-boilerplate snabb FFI.">
+<title>Malm × Snabb × Quint: Single-Source Verification, Live Native Hot-Swap, and Typed AGX Shaders</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+.legend{font-size:13px;color:var(--mut);margin:8px 0 12px}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:14px 0}
+.figcap{font-size:12.5px;color:var(--mut);margin-top:8px}
+pre code{font-size:12px;line-height:1.45}
+</style></head>
+<body><main>
+<h1>Malm × Snabb × Quint: Single-Source Verification, Live Native Hot-Swap, and Typed AGX Shaders</h1>
+<p class="sub">Architectural design doc &middot; Taking <code>~/projects/malm</code> + <code>~/projects/segel</code> (Waves 1–4) and <code>~/projects/tern</code> from a Zig-emitting Lisp frontend to a unified verified systems &amp; graphics platform on Apple M1 (Asahi Linux).</p>
+
+<p class="legend">Provenance tags: <span class="tag measured">M</span> measured or directly inspected in repository sources &nbsp; <span class="tag inferred">I</span> inferred from compiler IR, ABI rules, or measured timings &nbsp; <span class="tag guess">G</span> design projection or unmeasured estimate.</p>
+
+<nav><details open><summary>Contents</summary><ol>
+  <li><a href="#s1">Executive Summary &amp; Current Baseline</a></li>
+  <li><a href="#s2">Pillar 1: Single-Source Formal Verification (&amp;mut SSA &rarr; Zig + Z3 + Quint)</a></li>
+  <li><a href="#s3">Pillar 2: Live Native Hot-Swapping (Lisp-Machine UX at Zig Speed)</a></li>
+  <li><a href="#s4">Pillar 3: CPU+GPU Unified Shaders (Typed Malm &rarr; Zig + GLSL/SPIR-V)</a></li>
+  <li><a href="#s5">Pillar 4: Seamless Snabb &harr; Malm Bridge</a></li>
+  <li><a href="#s6">Safety Analysis, Failure Modes &amp; Verification Gates</a></li>
+  <li><a href="#s7">Phased Implementation Roadmap (Stage 0 &rarr; Stage 4)</a></li>
+  <li><a href="#s8">Open Questions &amp; Design Decisions</a></li>
+</ol></details></nav>
+
+<h2 id="s1">1. Executive Summary &amp; Current Baseline</h2>
+
+<div class="card good">
+<b>Thesis:</b> Malm already proved it matches hand-written Zig 0.17.1 within <code>+0.3%</code> to <code>+0.5%</code> in <code>ReleaseFast</code> with identical 4.9 KB stripped binaries <span class="tag measured">M</span> <span class="cite">~/projects/malm/docs/report.html</span>, and <code>segel</code> already runs 17 migrated <code>.malm</code> modules in production across Waves 1–4 <span class="tag measured">M</span> <span class="cite">~/projects/segel/build.zig#L198-L216</span>. The next leap is <em>not</em> building a custom LLVM backend or ARM64 JIT. It is turning Malm's typed core AST and Phase-2 <code>defcomptime</code> engine into a <b>single source of truth</b> across four seams that are still split today: formal models, live native code updates, GPU shaders, and the <code>snabb</code> Clojure bridge.
+</div>
+
+<p>Inspecting the current repositories shows how close the architecture already is—and precisely where four structural seams still cause duplication, restarts, or runtime failures:</p>
+
+<div class="table"><table>
+<tr><th>Pillar</th><th>Measured Today <span class="tag measured">M</span></th><th>Remaining Seam</th><th>Target Destination</th></tr>
+<tr>
+  <td><b>1. Formal Verification</b></td>
+  <td><code>malm.smt</code> (1,323 LOC) proves contracts/invariants with Z3 QF_BV/QF_FP including <code>let-mut</code> and <code>&amp;mut</code> cells. <code>malm.quint</code> (568 LOC) already has SSA/CPS lowering (<code>q</code>, <code>join</code>, <code>put-path</code>) and 1-step Z3 induction, proven on <code>examples/segel_router.malm</code>.</td>
+  <td><code>check-machine</code> requires pure value-returning actions (<code>State &rarr; State</code>), rejecting <code>^(&amp;mut State) self</code>. <code>roder.qnt</code> is hand-maintained separately from <code>engine.zig</code>. Quint skips floats, <code>try!</code>, slices, and truncates bitops to 16 bits.</td>
+  <td>One <code>.malm</code> state machine with <code>&amp;mut</code> methods compiles directly to zero-alloc Zig, Z3 induction over post-state cells, and typechecked Quint <code>.qnt</code>—covering <code>roder</code>, <code>segel</code>, <code>root-helper</code>, and <code>beatdropd-pw</code>.</td>
+</tr>
+<tr>
+  <td><b>2. Live Native Hot-Swap</b></td>
+  <td><code>segel reload</code> swaps Clojure namespaces live over <code>$SEGEL_SOCKET</code>; <code>tern</code> reloads <code>init.clj</code> on save. Native <code>.malm</code>/Zig edits require <code>segel restart</code> (hashed via <code>core_id</code>).</td>
+  <td>Editing <code>ui_motion.malm</code>, <code>scene_state.malm</code>, or <code>glass.malm</code> tears down the live compositor or editor session, even though state already lives in flat POD structs.</td>
+  <td>On-demand <code>malm swap</code> builds a <code>.so</code> via <code>zig build-lib</code> (~200–350 ms <span class="tag guess">G</span>), gates it with Z3 + schema hash + <code>virke.alloc.freeze</code>, swaps a C-ABI vtable atomically between frames, and rolls back on trap/signal.</td>
+</tr>
+<tr>
+  <td><b>3. Unified AGX Shaders</b></td>
+  <td><code>shaders.malm</code> (169 LOC) and <code>glass.malm</code> (528 LOC) use <code>defcomptime</code> (<code>def-glass-prog</code>) to declare all 19 uniforms once and emit GLSL + <code>Prog</code> + linker calls.</td>
+  <td>Shader bodies are still raw GLSL strings concatenated in Clojure. Typos, type mismatches, and uniform packing bugs fail only at runtime inside <code>glCompileShader</code>; <code>sdRoundBox</code> cannot execute on CPU.</td>
+  <td>Typed <code>defuniform</code> (<code>std140</code> POD) + <code>defshader</code> + <code>^:dual</code> math functions emit byte-identical Zig NEON/scalar code and validated GLSL ES 1.00/3.00 (and SPIR-V) from one AST, hot-swappable live.</td>
+</tr>
+<tr>
+  <td><b>4. Snabb &harr; Malm Bridge</b></td>
+  <td><code>codecs.malm</code> (206 LOC) uses <code>defcomptime</code> + <code>(type-info T)</code> to generate enum parsers and <code>TouchpadConfig</code> / <code>GlassOverride</code> decoders.</td>
+  <td>Still embeds raw <code>zig-expr</code> blocks for <code>snabb.api.value.Value</code> inspection, requires manual wiring in <code>src/bridge/natives.zig</code>, and duplicates per-struct decoder generators.</td>
+  <td>Declarative <code>defbridge</code> / <code>defnative</code> auto-generates bidirectional EDN codecs, <code>natives_malm.zig</code> registration through <code>--dump-image</code>-safe vtable slots, and typed <code>.clj</code> stubs.</td>
+</tr>
+</table></div>
+
+<p>Every design choice below respects the machine's hard constraints <span class="tag measured">M</span> <span class="cite">~/projects/malm/docs/report.html, ~/projects/segel/build.zig, ~/projects/virke/README.md</span>: <b>zero idle power draw</b> (no resident JIT or background tier-up daemon; builds run on demand), <b>Guix hermeticity</b> (Zig 0.17.1 and Z3 already come from Guix; checked-in generated Zig keeps offline store builds Malm-free), <b>TigerStyle bounds</b> (explicit capacities from <code>limits.malm</code>, zero frame-path heap allocation), and <b><code>exe.pie = false</code> compatibility</b> with <code>snabb</code>'s 1 ms <code>--dump-image</code> fast boot.</p>
+
+<h2 id="s2">2. Pillar 1: Single-Source Formal Verification (&amp;mut SSA &rarr; Zig + Z3 + Quint)</h2>
+
+<h3>2.1 Why Spec-to-Code Drift Still Happens Today</h3>
+<p>Malm's compiler already contains two serious verification backends <span class="tag measured">M</span>: <code>malm.smt</code> lowers typed ASTs via Scalar Replacement of Aggregates (SROA) into pure <code>QF_BV</code>/<code>QF_FP</code> SMT-LIB2 (avoiding slow SMT datatype/array theories for 20–100&times; faster proofs), and <code>malm.quint</code> lowers functions into pure Quint modules plus a 1-step Z3 inductive prover (<code>verify-machine-smt</code>) and stateful PBT runner (<code>test-machine-pbt</code>). Crucially, <code>malm.quint</code> <em>already</em> has a continuation-passing SSA transformer (<code>q</code>, <code>join</code>, <code>put-path</code>, <code>q-loop</code>, <code>q-for</code>) that turns <code>let-mut</code>, <code>set!</code>, and <code>&amp;mut</code> parameters into immutable Quint record updates <span class="tag measured">M</span> <span class="cite">~/projects/malm/src/malm/quint.clj#L76-L264,L340-L355</span>.</p>
+
+<p>Yet in practice, production state machines still cannot use <code>defmachine</code> directly because of four concrete blockers found in the current code <span class="tag measured">M</span>:</p>
+<ol>
+  <li><b>Value-only <code>defmachine</code> actions:</b> <code>check-machine</code> (<span class="cite">check.clj#L1493</span>) requires every action to have signature <code>(State, args...) &rarr; State</code>. Real zero-alloc modules—<code>Scene</code> in <code>segel/src/render/scene_state.malm</code>, <code>UiMotion</code> in <code>ui_motion.malm</code>, and <code>roder</code>'s key engine—mutate <code>^(&amp;mut State) self</code> in place and return <code>void</code>, <code>bool</code>, or a <code>Decision</code> enum/union. Consequently, <code>examples/segel_router.malm</code> had to rewrite the router functionally using <code>(with s :field v)</code>, creating a shadow copy instead of verifying <code>segel/src/input/router.malm</code> directly.</li>
+  <li><b>Z3 inductive step ignores <code>&amp;mut</code> post-state cells:</b> <code>verify-machine-smt</code> (<span class="cite">quint.clj#L539-L549</span>) passes the return value <code>val</code> of <code>enc-tail</code> into <code>inv-fns</code>. For a <code>^(&amp;mut State) self</code> action, the post-state lives in parameter 0's mutated SROA cell after <code>enc-tail</code>, not in <code>val</code>.</li>
+  <li><b>Quint encoder gaps on production idioms:</b> <code>quint.clj#L266,L284</code> throws on floats, error unions (<code>:ok</code>, <code>:err</code>, <code>:try</code>), slices (<code>:subslice</code>, <code>:len</code>, <code>:sget</code>), and <code>break</code>; bitwise helpers (<code>m_band</code>, <code>m_bor</code>, <code>m_bxor</code>, <code>m_shl</code>) hard-clamp bit width to <code>(min 16 (c/int-bits t))</code> (<span class="cite">quint.clj#L334-L337</span>), silently truncating 32-bit and 64-bit masks!</li>
+  <li><b>Separate hand-written specs remain:</b> <code>desktop/build/roder/verify/quint/roder.qnt</code> (153 LOC) models <code>engine.zig</code> by hand with string sets (<code>Set("T","S","M","X","A")</code>), so a subtle change in <code>engine.zig</code>'s tap-hold suppression count can diverge from the verified spec without failing any build gate.</li>
+</ol>
+
+<div class="fig">
+<svg viewBox="0 0 860 285" role="img" aria-label="Single-source Malm multi-backend architecture">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="#5d6678"/>
+    </marker>
+  </defs>
+  <!-- Source -->
+  <rect x="10" y="96" width="128" height="84" rx="8" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.6"/>
+  <text x="74" y="122" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1c2230">Single Source</text>
+  <text x="74" y="140" text-anchor="middle" font-size="11" fill="#2f6f8f">*.malm</text>
+  <text x="74" y="157" text-anchor="middle" font-size="10" fill="#5d6678">defstruct · defmachine</text>
+  <text x="74" y="170" text-anchor="middle" font-size="10" fill="#5d6678">defshader · defbridge</text>
+
+  <!-- Frontend -->
+  <rect x="166" y="72" width="166" height="132" rx="8" fill="#fff" stroke="#1c2230" stroke-width="1.5"/>
+  <text x="249" y="95" text-anchor="middle" font-size="12" font-weight="700" fill="#1c2230">Malm Frontend (snabb)</text>
+  <text x="249" y="114" text-anchor="middle" font-size="10.5" fill="#5d6678">1. read.clj (exact spans)</text>
+  <text x="249" y="131" text-anchor="middle" font-size="10.5" fill="#5d6678">2. expand.clj (defmacro)</text>
+  <text x="249" y="148" text-anchor="middle" font-size="10.5" fill="#5d6678">3. check.clj (types + ^:alloc)</text>
+  <text x="249" y="165" text-anchor="middle" font-size="10.5" fill="#7a4fa0" font-weight="600">4. Phase-2 defcomptime</text>
+  <text x="249" y="180" text-anchor="middle" font-size="10" fill="#7a4fa0">(type-info T) · schema-hash</text>
+  <text x="249" y="195" text-anchor="middle" font-size="10" fill="#2e7d4f">0.2–0.5 ms warm [M]</text>
+
+  <!-- Shared IR -->
+  <rect x="362" y="88" width="146" height="100" rx="8" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.6"/>
+  <text x="435" y="113" text-anchor="middle" font-size="12" font-weight="700" fill="#1c2230">Typed Core AST</text>
+  <text x="435" y="131" text-anchor="middle" font-size="10.5" fill="#7a4fa0">+ &amp;mut SSA/CPS Pass</text>
+  <text x="435" y="149" text-anchor="middle" font-size="10" fill="#5d6678">aliasing-free &amp;mut (E225)</text>
+  <text x="435" y="163" text-anchor="middle" font-size="10" fill="#5d6678">bounded loops (:bound/:max)</text>
+  <text x="435" y="177" text-anchor="middle" font-size="10" fill="#5d6678">oracle: malm.interp</text>
+
+  <!-- Four Backends -->
+  <!-- 1: Zig -->
+  <rect x="556" y="12" width="292" height="58" rx="7" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.5"/>
+  <text x="568" y="32" font-size="12" font-weight="700" fill="#2e7d4f">1. Zig Native &amp; Hot-Swap (.zig / .so)</text>
+  <text x="568" y="48" font-size="10.5" fill="#1c2230">Zero-alloc *State mutation, C-ABI vtable, --rt</text>
+  <text x="568" y="62" font-size="10" fill="#5d6678">zig build-lib -dynamic (~200–350 ms) · virke.alloc.freeze</text>
+
+  <!-- 2: Z3 -->
+  <rect x="556" y="80" width="292" height="58" rx="7" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="568" y="100" font-size="12" font-weight="700" fill="#2f6f8f">2. Z3 SMT-LIB2 (malm.smt)</text>
+  <text x="568" y="116" font-size="10.5" fill="#1c2230">SROA QF_BV/QF_FP, cell merges, 1-step induction</text>
+  <text x="568" y="130" font-size="10" fill="#5d6678">Proves trap-freedom + :invariant + :ensures (unsat)</text>
+
+  <!-- 3: Quint -->
+  <rect x="556" y="148" width="292" height="58" rx="7" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.5"/>
+  <text x="568" y="168" font-size="12" font-weight="700" fill="#8a6a1f">3. Quint State Machine (.qnt)</text>
+  <text x="568" y="184" font-size="10.5" fill="#1c2230">SSA pure defs { res, r0 }, multi-step traces, Apalache</text>
+  <text x="568" y="198" font-size="10" fill="#5d6678">Temporal/reachability properties + stateful PBT shrink</text>
+
+  <!-- 4: GLSL / Snabb -->
+  <rect x="556" y="216" width="292" height="58" rx="7" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5"/>
+  <text x="568" y="236" font-size="12" font-weight="700" fill="#7a4fa0">4. Typed AGX Shaders &amp; Snabb Bridge</text>
+  <text x="568" y="252" font-size="10.5" fill="#1c2230">std140 POD + GLSL ES 1.00/3.00 + SPIR-V</text>
+  <text x="568" y="266" font-size="10" fill="#5d6678">natives_malm.zig + EDN codecs + .clj stubs</text>
+
+  <!-- Arrows -->
+  <line x1="138" y1="138" x2="164" y2="138" stroke="#5d6678" stroke-width="1.6" marker-end="url(#arr)"/>
+  <line x1="332" y1="138" x2="360" y2="138" stroke="#5d6678" stroke-width="1.6" marker-end="url(#arr)"/>
+  <path d="M508 112 C532 112, 532 41, 554 41" fill="none" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
+  <path d="M508 128 C532 128, 532 109, 554 109" fill="none" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
+  <path d="M508 148 C532 148, 532 177, 554 177" fill="none" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
+  <path d="M508 164 C532 164, 532 245, 554 245" fill="none" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr)"/>
+</svg>
+<div class="figcap"><b>Figure 1.</b> Unified single-source pipeline. Every downstream artifact—native Zig <code>.so</code>, Z3 proof obligations, Quint state machines, GLSL shaders, and <code>snabb</code> codecs—lowers from the same type-checked, alias-checked core AST.</div>
+</div>
+
+<h3>2.2 Extending <code>defmachine</code> and SSA Lowering for <code>&amp;mut</code></h3>
+<p>Why is Malm uniquely able to lower imperative <code>&amp;mut</code> code cleanly into pure Z3 and Quint without heap modeling? Because Malm <em>already enforces law E225</em> <span class="tag measured">M</span> <span class="cite">~/projects/malm/README.md#L64-L66</span>: a caller may never pass the same <code>let-mut</code> variable twice in one call nor alongside another argument that reads it, and slices/borrows cannot outlive a call or sit in struct fields (E227, E234). That gives Malm strict <b>second-class value-aliasing freedom</b>—every <code>&amp;mut T</code> parameter is semantically identical to a copy-in / copy-out state transformer <code>(T, args...) &rarr; { res: Ret, r0: T }</code> <span class="tag inferred">I</span>.</p>
+
+<p>To unify all three backends over the same <code>&amp;mut</code> action functions, we make four targeted changes:</p>
+<ul>
+  <li><b>Extend <code>check-machine</code> (<span class="cite">check.clj#L1490-L1496</span>):</b> Accept actions whose first parameter is either <code>^State s</code> returning <code>State</code> (legacy functional style) <em>or</em> <code>^(&amp;mut State) self</code> returning any value type <code>Ret</code> (including <code>void</code>, <code>bool</code>, <code>Decision</code>, or <code>(! Ret E)</code>). Record <code>:mut? true</code> and <code>:ret-ty</code> on each action descriptor.</li>
+  <li><b>Lift <code>&amp;mut</code> actions in <code>malm.quint</code>:</b> When <code>:mut?</code> is true, <code>qfn</code> already emits <code>pure def act(self: State, ...): { res: Ret, r0: State }</code> <span class="tag measured">M</span> <span class="cite">quint.clj#L340-L355</span>. <code>emit-quint</code> simply emits <code>state' = act(state, a0, ...).r0</code> (and optionally binds <code>last_res' = r.res</code> when temporal properties inspect outputs such as <code>roder</code>'s emitted key events!).</li>
+  <li><b>Lift <code>&amp;mut</code> post-states in <code>verify-machine-smt</code>:</b> Instead of evaluating invariants on <code>val</code>, read the mutated SROA cell vector for parameter 0 (<code>(smt/read-cell st s-cell)</code>) after <code>enc-tail</code>, assert every <code>defstruct :invariant</code> AND <code>defmachine :invariant</code> on both pre-state and post-state, and check trap-freedom simultaneously.</li>
+  <li><b>Close Quint's feature gaps:</b> (a) Encode <code>(! T E)</code> as <code>{ ok: bool, v: T, err: E }</code> with CPS short-circuiting on <code>try!</code> and <code>break</code> (matching <code>malm.smt</code>'s <code>:left</code> path-condition model); (b) encode bounded slices <code>(slice T)</code> via <code>{ xs: List[T], lo: int, hi: int }</code> up to <code>:slice-max</code>; (c) emit exact bit-width masks for 32/64-bit bitwise ops (using Quint's unbounded bigints, or native power-of-two helper <code>m_band(32, a, b)</code>—never silently clamping to 16 bits); (d) support <code>:abstract-floats</code> mode (fixed-point Q16.16 or uninterpreted/interval projection) for modules that mix discrete state machines with <code>f32</code> coordinates like <code>ui_motion.malm</code> and <code>beatdropd-pw</code>.</li>
+</ul>
+
+<div class="fig">
+<svg viewBox="0 0 860 245" role="img" aria-label="SSA lowering of &amp;mut state transition into Zig, Z3, and Quint">
+  <defs>
+    <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="#5d6678"/>
+    </marker>
+  </defs>
+  <!-- Left box: Malm source -->
+  <rect x="8" y="16" width="248" height="214" rx="8" fill="#faf9f5" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="20" y="37" font-size="12" font-weight="700" fill="#2f6f8f">Malm Source (one file)</text>
+  <text x="20" y="57" font-size="10.5" font-family="ui-monospace,monospace" fill="#1c2230">(defn ^Emit on-press</text>
+  <text x="20" y="72" font-size="10.5" font-family="ui-monospace,monospace" fill="#1c2230">  [^(&amp;mut Roder) s ^u8 k]</text>
+  <text x="20" y="87" font-size="10.5" font-family="ui-monospace,monospace" fill="#1c2230">  (if (not= (. s :pend) 0u8)</text>
+  <text x="20" y="102" font-size="10.5" font-family="ui-monospace,monospace" fill="#1c2230">    (resolve-hold! s)</text>
+  <text x="20" y="117" font-size="10.5" font-family="ui-monospace,monospace" fill="#1c2230">    false)</text>
+  <text x="20" y="132" font-size="10.5" font-family="ui-monospace,monospace" fill="#1c2230">  (set! (aget (. s :leaf) k)</text>
+  <text x="20" y="147" font-size="10.5" font-family="ui-monospace,monospace" fill="#1c2230">        (next-leaf s k))</text>
+  <text x="20" y="162" font-size="10.5" font-family="ui-monospace,monospace" fill="#1c2230">  (emit-diff! s k))</text>
+  <line x1="20" y1="176" x2="244" y2="176" stroke="#dedad0"/>
+  <text x="20" y="194" font-size="10" fill="#5d6678">E225 guarantees s is unaliased.</text>
+  <text x="20" y="209" font-size="10" fill="#5d6678">Struct :invariant checked at return.</text>
+  <text x="20" y="222" font-size="10" fill="#2e7d4f">No ^:alloc → 0 heap allocs static.</text>
+
+  <!-- Middle: SSA/CPS transform -->
+  <rect x="286" y="64" width="160" height="118" rx="8" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5"/>
+  <text x="366" y="86" text-anchor="middle" font-size="11.5" font-weight="700" fill="#7a4fa0">&amp;mut SSA / CPS Pass</text>
+  <text x="366" y="106" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="#1c2230">s0 = param(0)</text>
+  <text x="366" y="122" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="#1c2230">s1 = phi(c, hold(s0), s0)</text>
+  <text x="366" y="138" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="#1c2230">s2 = put(s1, leaf[k], ...)</text>
+  <text x="366" y="154" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="#1c2230">{res, s3} = emit(s2, k)</text>
+  <text x="366" y="172" text-anchor="middle" font-size="9.5" fill="#5d6678">Shared cell graph</text>
+
+  <!-- Right 3 boxes -->
+  <rect x="480" y="10" width="370" height="68" rx="7" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.4"/>
+  <text x="492" y="28" font-size="11.5" font-weight="700" fill="#2e7d4f">Zig (direct in-place mutation, no SSA copies)</text>
+  <text x="492" y="45" font-size="10" font-family="ui-monospace,monospace" fill="#1c2230">pub fn on_press(s: *Roder, k: u8) Emit {</text>
+  <text x="492" y="59" font-size="10" font-family="ui-monospace,monospace" fill="#1c2230">  defer if (safe) chk_inv(s.*); s.leaf[k] = ...; }</text>
+  <text x="492" y="72" font-size="9.5" fill="#5d6678">In-place *Roder pointer; ReleaseFast elides defer</text>
+
+  <rect x="480" y="88" width="370" height="68" rx="7" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.4"/>
+  <text x="492" y="106" font-size="11.5" font-weight="700" fill="#2f6f8f">Z3 QF_BV (SROA scalar cells + ite merges)</text>
+  <text x="492" y="123" font-size="10" font-family="ui-monospace,monospace" fill="#1c2230">(assert (inv s0_pend s0_leaf_0 ... s0_app))</text>
+  <text x="492" y="137" font-size="10" font-family="ui-monospace,monospace" fill="#1c2230">(assert (not (inv s3_pend s3_leaf_0 ... s3_app)))</text>
+  <text x="492" y="150" font-size="9.5" fill="#5d6678">(check-sat) → unsat proves all 2^N reachable states</text>
+
+  <rect x="480" y="166" width="370" height="68" rx="7" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.4"/>
+  <text x="492" y="184" font-size="11.5" font-weight="700" fill="#8a6a1f">Quint .qnt (pure record updates + action step)</text>
+  <text x="492" y="201" font-size="10" font-family="ui-monospace,monospace" fill="#1c2230">val s_q2 = { ...s_q1, leaf: s_q1.leaf.replaceAt(k, v) };</text>
+  <text x="492" y="215" font-size="10" font-family="ui-monospace,monospace" fill="#1c2230">action act_press = { ... state' = on_press(state, a0).r0 }</text>
+  <text x="492" y="228" font-size="9.5" fill="#5d6678">Checks multi-step traces &amp; temporal properties (e.g., allUp)</text>
+
+  <!-- Connectors -->
+  <line x1="256" y1="123" x2="284" y2="123" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <path d="M446 98 C464 98, 464 44, 478 44" fill="none" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <line x1="446" y1="123" x2="478" y2="123" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <path d="M446 148 C464 148, 464 200, 478 200" fill="none" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr2)"/>
+</svg>
+<div class="figcap"><b>Figure 2.</b> One <code>&amp;mut</code> function lowers three ways: Zig mutates the caller's POD struct directly in place, Z3 checks inductive preservation across flattened SROA bit-vector cells, and Quint receives pure SSA record transitions.</div>
+</div>
+
+<h3>2.3 Concrete Example: Single-Source <code>roder</code> Tap-Hold Machine</h3>
+<p>Today <code>desktop/build/roder/verify/quint/roder.qnt</code> verifies five key roles (<code>T</code>, <code>S</code>, <code>M</code>, <code>X</code>, <code>A</code>) and four invariants: applications never see a duplicate press or unmatched release (<code>not(out.bad)</code>), <code>out.app == seen(out)</code>, and once all physical keys are released nothing remains held down <span class="tag measured">M</span> <span class="cite">roder.qnt#L1-L70</span>. With <code>&amp;mut</code> <code>defmachine</code> support, the exact Malm module that compiles into <code>roder</code>'s Zig engine produces both the native code and the Quint/Z3 proofs:</p>
+
+<div class="split">
+<pre><code>;; roder_engine.malm — single source for native Zig + Z3 + Quint
+(defenum Leaf u8 [:up :pend :own :hold :layer :unmod])
+(defconst ^usize NKEYS 8usize)
+(defarray LeafArr NKEYS Leaf)
+(defarray CountArr NKEYS u8)
+
+(defstruct RoderState
+  [^u8 phys-mask          ;; bitset of physically held keys
+   ^LeafArr leaf          ;; per-key state
+   ^(? u8) pending        ;; active tap-hold key, or nil
+   ^bool layer-on
+   ^CountArr press-cnt    ;; output refcounts
+   ^CountArr supp-cnt     ;; unmod suppression counts
+   ^u8 app-mask           ;; what applications currently see
+   ^bool protocol-bad]    ;; set on double-press / stray-release
+  {:extern true
+   :invariant [(not protocol-bad)]})
+
+(defn ^void press-key! [^(&amp;mut RoderState) s ^u8 k]
+  {:requires [(&lt; k 8u8)]}
+  (if (not= (bit-and (. s :phys-mask) (shl 1u8 k)) 0u8)
+    false
+    (do
+      (if-some [p (. s :pending)]
+        (when (not= p k) (resolve-hold! s p))
+        false)
+      (set! (. s :phys-mask) (bit-or (. s :phys-mask) (shl 1u8 k)))
+      (apply-press-rule! s k))))
+
+(defn ^bool all-up-clean [^RoderState s]
+  (or (not= (. s :phys-mask) 0u8) (= (. s :app-mask) 0u8)))
+
+(defmachine RoderMachine
+  {:state RoderState
+   :init roder-init
+   :invariant [no-protocol-bad app-matches-seen all-up-clean]
+   :actions {:press press-key!
+             :release release-key!
+             :timeout on-timeout!
+             :touch on-touchpad!}
+   :domains {:press [[0 1 2 3 4]] :release [[0 1 2 3 4]]}})</code></pre>
+<pre><code>// Emitted Quint (.qnt) — auto-generated from roder_engine.malm
+module RoderMachine {
+  type Leaf = Leaf_up | Leaf_pend | Leaf_own
+            | Leaf_hold | Leaf_layer | Leaf_unmod
+  type RoderState = {
+    phys_mask: int, leaf: List[Leaf],
+    pending: { some: bool, v: int }, layer_on: bool,
+    press_cnt: List[int], supp_cnt: List[int],
+    app_mask: int, protocol_bad: bool
+  }
+
+  pure def press_key_bang(s: RoderState, k: int)
+      : { res: int, r0: RoderState } = {
+    if (m_band(8, s.phys_mask, m_shl(8, 1, k)) != 0)
+      { res: 0, r0: s }
+    else {
+      val t1 = if (s.pending.some and s.pending.v != k)
+        resolve_hold_bang(s, s.pending.v).r0 else s;
+      val s_q2 = { ...t1,
+        phys_mask: m_bor(8, t1.phys_mask, m_shl(8, 1, k)) };
+      apply_press_rule_bang(s_q2, k)
+    }
+  }
+
+  var state: RoderState
+  action init = { state' = roder_init }
+  action act_press = {
+    nondet a0 = oneOf(Set(0, 1, 2, 3, 4))
+    state' = press_key_bang(state, a0).r0
+  }
+  val inv = no_protocol_bad(state)
+        and app_matches_seen(state)
+        and all_up_clean(state)
+}</code></pre>
+</div>
+
+<h3>2.4 Four High-Value Verification Targets Across the Repo</h3>
+<div class="table"><table>
+<tr><th>Target &amp; Current File <span class="tag measured">M</span></th><th>State Machine &amp; Mutating Core</th><th>Machine Invariants Proven by Z3 + Quint</th></tr>
+<tr>
+  <td><b><code>roder</code> tap-hold</b><br><span class="cite">desktop/build/roder/src/engine.zig</span></td>
+  <td>Physical key bitmask, per-key <code>Leaf</code>, single <code>pending</code> tap-hold slot, output press/suppression refcounts.</td>
+  <td>No double press or unpressed release (<code>not protocol-bad</code>); <code>app-mask == seen(press-cnt, supp-cnt)</code>; all physical keys up &rArr; zero stuck output keys.</td>
+</tr>
+<tr>
+  <td><b><code>segel</code> Scene &amp; Barrier</b><br><span class="cite">~/projects/segel/src/render/scene_state.malm</span></td>
+  <td><code>Scene</code>: <code>active-wins</code> / <code>pending-wins</code>, configure-serial <code>barrier</code> (<code>barrier-slots-max = 32</code>), <code>own-damage</code> (<code>own-damage-max = 8</code>), <code>ui-motion</code>.</td>
+  <td><code>active-len &le; 256</code>, <code>barrier-len &le; 32</code>; <code>(not has-pending) &rArr; (= barrier-len 0)</code>; every barrier window ID exists in <code>pending-wins</code>; timeout always clears pending barrier (liveness in Quint).</td>
+</tr>
+<tr>
+  <td><b><code>root-helper</code> Policy</b><br><span class="cite">desktop/build/root-helper/src/main.zig</span></td>
+  <td>Privileged request parser &amp; rate limiter: <code>uid</code> / <code>SO_PEERCRED</code> check, <code>heavy-PID</code> (<code>1 &le; pid &le; 4194304</code>), <code>reboot</code> (cooldown <code>&ge; 600 s</code>), <code>charge-limit-N</code> (<code>{80, 100}</code>).</td>
+  <td>Non-matching peer UID is <em>always</em> refused; <code>reboot</code> never fires within <code>reboot_interval</code> of last reboot; <code>charge-limit</code> only accepts allowlisted percentages; parser never overflows <code>path_max = 512</code>.</td>
+</tr>
+<tr>
+  <td><b><code>beatdropd-pw</code> &amp; Coil Thermal Limit</b><br><span class="cite">desktop/build/beatdrop/pw/src/sink.zig</span> + DSP limiter</td>
+  <td><code>Sink</code> framing (<code>accum_len &le; 2 * period</code>, <code>reconnect_ms = 250</code>, <code>mvsc &isin; [0, 1]</code>) plus fixed-point thermal integrator model for M1 speaker voice-coil protection.</td>
+  <td>Muted or inactive stream <em>always</em> sends zeroed samples; <code>accum_len &le; 2 * period</code> on every buffer push; voice-coil thermal state <code>T_coil &le; T_max</code> (attenuation clamps gain whenever <code>T_coil + P*dt &gt; T_warn</code>).</td>
+</tr>
+</table></div>
+<p><i>Note on <code>beatdropd-pw</code>:</i> Direct inspection shows <code>desktop/build/beatdrop/pw/src/sink.zig</code> is the PipeWire-to-socket bridge (framing, <code>mvscFromVolumes</code>, silence-on-mute, 250 ms reconnect), while the privileged <code>beatdropd</code> daemon performs the loudness-compensated DSP and thermal protection <span class="tag measured">M</span>. Writing both the bridge framing core and the thermal-envelope clamp kernel in Malm lets Z3 prove the coil temperature bound over Q16.16 fixed-point energy steps while keeping the audio callback strictly <code>^:no-alloc</code>.</p>
+
+<h2 id="s3">3. Pillar 2: Live Native Hot-Swapping (Lisp-Machine UX at Zig Speed)</h2>
+
+<h3>3.1 Why <code>zig build-lib -dynamic</code> Beats a Custom JIT Here</h3>
+<p>Malm's prototype report (<span class="cite">~/projects/malm/docs/report.html#L110,L162</span>) measured two pivotal facts <span class="tag measured">M</span>:</p>
+<ul>
+  <li>Malm's own frontend (read + macro-expand + typecheck + emit Zig) runs in <b>0.20–0.45 ms</b> warm.</li>
+  <li>Zig 0.17.1's default stack-trace panic handler caused 33 s builds; replacing it with a 2-line custom panic handler dropped a full <code>ReleaseSafe</code> executable compile to <b>0.45–0.95 s</b>.</li>
+</ul>
+<p>For hot-swapping a single <code>.malm</code> module into a running <code>segel</code> or <code>tern</code> process, we do <em>not</em> link wlroots, Mesa, SQLite, or <code>snabb</code>—we compile a tiny self-contained shared library (<code>zig build-lib -dynamic -OReleaseSafe</code> or <code>-ODebug</code> with Zig's warm <code>.zig-cache</code>) containing only the edited module plus <code>malm_rt.zig</code>. On an M1 P-core with incremental cache warm, compiling a 200–500 LOC leaf module to a <code>.so</code> lands around <b>180–350 ms</b> <span class="tag guess">G</span>—fast enough to feel instantaneous on editor save (<code>:w</code> in <code>tern</code>), while producing full LLVM-optimized ARM64 code, preserving <b>zero idle power</b> (no resident JIT daemon), and avoiding the double-backend correctness hazard warned about in <code>report.html</code>.</p>
+
+<div class="fig">
+<svg viewBox="0 0 860 310" role="img" aria-label="Frame-boundary dlopen vtable hot-swap and rollback sequence">
+  <defs>
+    <marker id="arr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="#5d6678"/>
+    </marker>
+    <marker id="arr-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="#b3382c"/>
+    </marker>
+    <marker id="arr-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="#2e7d4f"/>
+    </marker>
+  </defs>
+
+  <!-- Lifelines -->
+  <rect x="16" y="10" width="136" height="32" rx="6" fill="#e6f0f5" stroke="#2f6f8f"/>
+  <text x="84" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1c2230">Editor / malm swap</text>
+  <line x1="84" y1="42" x2="84" y2="296" stroke="#dedad0" stroke-dasharray="4 3"/>
+
+  <rect x="206" y="10" width="160" height="32" rx="6" fill="#f7efdc" stroke="#8a6a1f"/>
+  <text x="286" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1c2230">Pre-Flight Gate Process</text>
+  <line x1="286" y1="42" x2="286" y2="296" stroke="#dedad0" stroke-dasharray="4 3"/>
+
+  <rect x="424" y="10" width="180" height="32" rx="6" fill="#e4f3ea" stroke="#2e7d4f"/>
+  <text x="514" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1c2230">Running segel / tern</text>
+  <line x1="514" y1="42" x2="514" y2="296" stroke="#dedad0" stroke-dasharray="4 3"/>
+
+  <rect x="664" y="10" width="180" height="32" rx="6" fill="#f0e9f6" stroke="#7a4fa0"/>
+  <text x="754" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1c2230">Caller-Owned POD State</text>
+  <line x1="754" y1="42" x2="754" y2="296" stroke="#dedad0" stroke-dasharray="4 3"/>
+
+  <!-- Step 1 -->
+  <line x1="84" y1="64" x2="282" y2="64" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr3)"/>
+  <text x="183" y="59" text-anchor="middle" font-size="10.5" fill="#1c2230">1. Save .malm → emit .zig → zig build-lib (~250ms)</text>
+
+  <!-- Step 2: Gate box -->
+  <rect x="212" y="76" width="148" height="62" rx="6" fill="#fff" stroke="#8a6a1f" stroke-width="1.3"/>
+  <text x="286" y="92" text-anchor="middle" font-size="10.5" font-weight="700" fill="#8a6a1f">2. Pre-Flight Gates</text>
+  <text x="286" y="106" text-anchor="middle" font-size="9.5" fill="#1c2230">a) Z3 malm verify (unsat)</text>
+  <text x="286" y="119" text-anchor="middle" font-size="9.5" fill="#1c2230">b) ABI schema_hash == host</text>
+  <text x="286" y="132" text-anchor="middle" font-size="9.5" fill="#1c2230">c) virke.alloc.freeze(.fail)</text>
+
+  <!-- Step 3: IPC send -->
+  <line x1="286" y1="154" x2="510" y2="154" stroke="#2e7d4f" stroke-width="1.6" marker-end="url(#arr-ok)"/>
+  <text x="398" y="149" text-anchor="middle" font-size="10.5" fill="#2e7d4f">3. IPC: (swap-mod :ui-motion "/run/.../v42.so")</text>
+
+  <!-- Step 4: Frame boundary -->
+  <rect x="434" y="168" width="160" height="46" rx="6" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.3"/>
+  <text x="514" y="185" text-anchor="middle" font-size="10.5" font-weight="700" fill="#2e7d4f">4. VBlank / Idle Boundary</text>
+  <text x="514" y="198" text-anchor="middle" font-size="9.5" fill="#1c2230">dlopen(RTLD_LOCAL|NOW)</text>
+  <text x="514" y="210" text-anchor="middle" font-size="9.5" fill="#1c2230">prev = cur; cur = new_vt</text>
+
+  <!-- Step 5: Execute frame -->
+  <line x1="514" y1="230" x2="750" y2="230" stroke="#5d6678" stroke-width="1.5" marker-end="url(#arr3)"/>
+  <text x="632" y="225" text-anchor="middle" font-size="10.5" fill="#1c2230">5. Frame N+1 calls cur.tick(&amp;state, now_ms)</text>
+
+  <!-- Step 6: Trap rollback -->
+  <rect x="434" y="244" width="160" height="42" rx="6" fill="#f8e3e0" stroke="#b3382c" stroke-width="1.3"/>
+  <text x="514" y="260" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b3382c">6. On Trap / SIGSEGV:</text>
+  <text x="514" y="274" text-anchor="middle" font-size="9.5" fill="#1c2230">siglongjmp → cur = prev</text>
+  <line x1="754" y1="265" x2="598" y2="265" stroke="#b3382c" stroke-width="1.4" stroke-dasharray="3 2" marker-end="url(#arr-bad)"/>
+  <text x="676" y="259" text-anchor="middle" font-size="9.5" fill="#b3382c">restore snapshot</text>
+  <line x1="434" y1="274" x2="88" y2="274" stroke="#b3382c" stroke-width="1.4" stroke-dasharray="3 2" marker-end="url(#arr-bad)"/>
+  <text x="260" y="269" text-anchor="middle" font-size="9.5" fill="#b3382c">report quarantined .so + frame unaffected</text>
+</svg>
+<div class="figcap"><b>Figure 3.</b> Frame-boundary hot-swap lifecycle. Expensive compilation and verification run out-of-process so the 60 Hz compositor loop only performs a sub-millisecond <code>dlopen</code> + pointer swap between frames.</div>
+</div>
+
+<h3>3.2 Ownership Separation, POD Schema Hash &amp; C-ABI VTable</h3>
+<p>Hot-swapping breaks in traditional C/C++ plugins for two reasons: modules own hidden global state, and struct layouts drift silently across compiles. Malm eliminates both by construction:</p>
+<ol>
+  <li><b>Zero module-owned state:</b> Every hot-swappable module is checked with <code>--hotswap</code>, forbidding mutable module globals and threads. All persistent state (<code>Scene</code>, <code>UiMotion</code>, <code>Router</code>, <code>TernBufferView</code>) lives in <b>caller-owned <code>{:extern true}</code> POD structs</b> inside the host process (<code>segel</code> or <code>tern</code>). Note that Malm <em>already</em> supports <code>{:extern true}</code> on <code>defstruct</code> (<span class="cite">check.clj#L1555</span>) and <code>^:cc/c</code> on <code>defn</code> (<span class="cite">check.clj#L1417</span>) <span class="tag measured">M</span>!</li>
+  <li><b>Deterministic <code>schema_hash</code>:</b> Extend <code>(type-info T)</code> to compute a canonical 64-bit FNV-1a (or BLAKE3-64) hash over every type crossing the vtable boundary: struct name, <code>extern</code> flag, ordered field names, resolved field types, fixed array lengths (resolved from <code>limits.malm</code>), enum backing integer + variant tags, plus exported function signatures. The Zig module also emits comptime <code>@sizeOf</code> and <code>@offsetOf</code> verification assertions.</li>
+  <li><b>Single exported C-ABI symbol:</b> Every hot-swap <code>.so</code> exports exactly one symbol: <code>malm_hotswap_entry_v1() callconv(.c) *const MalmModuleHeader</code>.</li>
+</ol>
+
+<div class="split">
+<pre><code>;; ui_motion.malm — declaring a hot-swappable vtable
+(defhotswap UiMotionVTable
+  {:version 1
+   :state [UiMotion ui/UiTree]
+   :host-callbacks [log-warn]
+   :exports {:active  motion-active
+             :capture motion-capture
+             :start   motion-start
+             :apply   motion-apply}})
+
+;; Compiler checks under --hotswap:
+;;  1. UiMotion and ui/UiTree are {:extern true} POD
+;;     (recursively: no Zig slices, no unpinned layouts)
+;;  2. All :exports are non-^:alloc (zero heap alloc)
+;;  3. All loops carry :bound or :max
+;;  4. Every exported fn passes Z3 `malm verify`
+;;  5. schema_hash covers UiMotion, UiTree, Rect,
+;;     Entry, Seen, and limits/ui-quads-max (2048).</code></pre>
+<pre><code>// Emitted ui_motion_hotswap.zig (compiled via zig build-lib -dynamic)
+pub const MalmModuleHeader = extern struct {
+    magic: u32 = 0x4D4C4D31,          // "MLM1"
+    abi_version: u32 = 1,
+    schema_hash: u64,                 // comptime hash of POD layout
+    vtable_size: u32,
+    module_name: [*:0]const u8,
+    build_seq: u64,
+    vtable_ptr: *const anyopaque,
+};
+
+pub const UiMotionVTable = extern struct {
+    active:  *const fn (*const UiMotion) callconv(.c) bool,
+    capture: *const fn (*UiMotion, *const ui.UiTree) callconv(.c) void,
+    start:   *const fn (*UiMotion, *ui.UiTree) callconv(.c) void,
+    apply:   *const fn (*UiMotion, *ui.UiTree, i64, *Rect) callconv(.c) bool,
+};
+
+// Custom panic hook traps back to host rollback handler, never abort()
+pub const panic = std.debug.FullPanic(malmHostPanic);
+extern fn malm_host_trap_unwind(msg: [*]const u8, len: usize) callconv(.c) noreturn;
+
+export fn malm_hotswap_entry_v1() callconv(.c) *const MalmModuleHeader {
+    return &amp;header;
+}</code></pre>
+</div>
+
+<p>Notice one subtle C-ABI detail visible in <code>apply</code> above <span class="tag inferred">I</span>: Zig optionals (<code>?Rect</code>) have no guaranteed C ABI. When lowering <code>defhotswap</code> exports to <code>callconv(.c)</code> wrappers, the compiler automatically transforms <code>^(? T)</code> returns into <code>(out: *T) callconv(.c) bool</code> and <code>^(slice T)</code> parameters into <code>(ptr: [*]const T, len: usize)</code>—zero manual shim code in user <code>.malm</code> files.</p>
+
+<h3>3.3 Compatibility with <code>segel</code>'s <code>exe.pie = false</code> and <code>--dump-image</code></h3>
+<p>In <code>segel/build.zig#L127-L144</code>, <code>segel</code> sets <code>exe.pie = false</code> so <code>snabb</code>'s pre-booted heap image (<code>segel.img</code>) can store direct pointers to static Zig native functions and map in ~1 ms without relocation fix-ups <span class="tag measured">M</span>. That creates a hard constraint: <b>the <code>snabb</code> heap image must never capture raw function pointers inside a <code>dlopen</code>'d <code>.so</code></b> (whose load address changes on every swap and vanishes on <code>dlclose</code>).</p>
+
+<p>The solution is a single indirection layer inside the static <code>segel</code> executable: a fixed-address table <code>var hot_slots: [MAX_HOT_MODS]HotSlot</code> compiled into <code>segel</code>'s <code>.bss</code>. Every <code>snabb</code> native trampoline and Zig call site reads <code>hot_slots[ID].active_vtable</code> (a single L1-cached pointer load, ~1 ns <span class="tag inferred">I</span>). Because the trampoline function itself lives in the non-PIE executable, <code>--dump-image</code> addresses never change across hot-swaps, and <code>core_id</code> only changes when a POD struct layout or static host code changes.</p>
+
+<h3>3.4 Pre-Flight Gate, Atomic Frame Swap &amp; Rollback</h3>
+<p>Before the running compositor ever touches a new <code>.so</code>, <code>malm swap</code> runs an out-of-process pre-flight harness (<code>malm-preflight</code>) that loads the <code>.so</code> in a child process and enforces four checks:</p>
+<ol>
+  <li><b>Z3 verification gate:</b> <code>malm verify</code> + <code>verify-machine-smt</code> must return <code>:proved</code> (no <code>:counterexample</code>; <code>:unknown</code> rejected on <code>:strict</code> modules).</li>
+  <li><b>ABI handshake:</b> Query the running host's expected <code>schema_hash</code> via IPC (<code>(segel.hotswap/schema :ui-motion)</code>) and require bit-for-bit equality with <code>header.schema_hash</code>. If a developer added or reordered a struct field, the swap is <em>cleanly refused</em> with a clear diff naming the changed field and suggesting <code>segel restart</code>.</li>
+  <li><b>Zero-alloc dynamic proof via <code>virke.alloc.freeze</code>:</b> Call exported smoke/property entrypoints with a <code>virke.alloc.Tracking</code> allocator frozen via <code>freeze(.fail)</code> (plus an interposed <code>malloc</code> counter in the pre-flight child) to guarantee zero heap allocations on hot frame functions <span class="tag inferred">I</span> <span class="cite">~/projects/virke/README.md#L13</span>.</li>
+  <li><b>Frame-boundary swap &amp; signal-guarded rollback:</b> The host installs a lightweight <code>HotGuard</code> around calls into swapped vtables (using thread-local <code>sigsetjmp</code> for <code>SIGSEGV</code>/<code>SIGBUS</code>/<code>SIGILL</code>/<code>SIGTRAP</code> plus the exported <code>malm_host_trap_unwind</code> hook for Malm safety panics). For small states (<code>UiMotion</code>, <code>Router</code>, &le; 32 KB), the host keeps a pre-call shadow copy on the stack/arena; for large states (<code>Scene</code>), rollback restores <code>active_vtable = prev_vtable</code> immediately, marks <code>Scene.full_damage = true</code>, logs the fault to <code>segel.log</code>, and displays an unobtrusive HUD banner—zero dropped compositor session, zero lost client windows.</li>
+</ol>
+
+<p><b>Applying the exact same mechanism to <code>tern</code>:</b> <code>tern</code> already embeds <code>snabb</code> and reloads <code>~/.config/tern/init.clj</code> on save <span class="tag measured">M</span> <span class="cite">~/projects/tern/README.md#L33</span>. Putting <code>tern</code>'s screen-diff renderer, syntax highlighter state machine, and soft-wrap/motion kernels behind <code>HotSlot</code> lets editing a <code>.malm</code> kernel inside <code>tern</code> itself hot-swap the running editor on <code>:w</code> at the next terminal event-loop tick.</p>
+
+<h2 id="s4">4. Pillar 3: CPU+GPU Unified Shaders (Typed Malm &rarr; Zig + GLSL/SPIR-V)</h2>
+
+<h3>4.1 Closing the Gap in <code>shaders.malm</code> and <code>glass.malm</code></h3>
+<p>Waves 2b in <code>segel</code> already proved how valuable compile-time reflection is for shaders: <code>glass.malm</code> (<span class="cite">~/projects/segel/src/render/glass.malm#L42-L63</span>) declares all 19 Liquid Glass uniforms once as EDN data, generating the <code>Prog</code> struct, <code>bind-prog-uniforms</code>, and the GLSL <code>uniform</code> headers <span class="tag measured">M</span>. Yet lines 65–149 of <code>glass.malm</code> and lines 6–169 of <code>shaders.malm</code> still construct shader bodies via <code>(str "void main() { ... }")</code>. Three failure classes slip straight past <code>malm check</code>:</p>
+<ul>
+  <li><b>Uniform type &amp; packing drift:</b> Declaring <code>[:u_tint "vec4"]</code> in GLSL while passing <code>glUniform3fv</code> or mismatched <code>[4]f32</code> stride from Zig compiles silently and corrupts pixels on M1 AGX.</li>
+  <li><b>Untyped shader math &amp; late errors:</b> Typos, precision bugs, or division-by-zero risks (<code>-d / u_bezel</code> when <code>u_bezel == 0</code> in <code>glass.malm:80</code>!) are invisible until <code>glCompileShader</code> runs on the live GPU <span class="tag measured">M</span>.</li>
+  <li><b>Duplicated geometry math:</b> <code>sdRoundBox</code> lives in GLSL strings in <em>both</em> <code>shaders.malm#L6-L10</code> and <code>glass.malm#L18-L21</code>, and cannot be called on CPU for exact rounded-corner hit testing or partial-damage clipping.</li>
+</ul>
+
+<h3>4.2 Typed GPU Subset: <code>defuniform</code>, <code>^:dual</code> Math, and <code>defshader</code></h3>
+<p>Malm already lowers fixed-width SIMD vectors (<code>@Vector(N, T)</code> in <span class="cite">emit.clj#L68</span>) <span class="tag measured">M</span>. Adding a small, closed GPU type &amp; intrinsic layer (<code>vec2</code>, <code>vec3</code>, <code>vec4</code>, <code>mat4</code>, <code>sampler2d</code>, <code>sampler-ext</code>, plus swizzles <code>(.xy p)</code>, <code>mix</code>, <code>smoothstep</code>, <code>clamp</code>, <code>dot</code>, <code>length</code>, <code>normalize</code>, <code>tex2d</code>) unlocks a single AST that targets both Apple M1 NEON and AGX GLSL:</p>
+
+<div class="split">
+<pre><code>;; Unified CPU+GPU shader source (glass_shaders.malm)
+(defuniform GlassEdgeUniforms
+  {:layout :std140 :binding 0}
+  [^vec2  u-size
+   ^f32   u-radius
+   ^f32   u-bezel
+   ^f32   u-refr
+   ^f32   u-sharp-k
+   ^f32   u-spec
+   ^f32   u-opacity
+   ^f32   u-mode
+   ^vec4  u-blur-rect
+   ^vec4  u-sharp-rect
+   ^vec4  u-tint
+   ^vec2  u-light])
+
+;; ^:dual compiles to BOTH Zig (CPU hit-test / Z3) &amp; GLSL!
+(defn ^:dual ^f32 sd-round-box [^vec2 p ^vec2 b ^f32 r]
+  {:requires [(>= (.x b) 0.0f32) (>= (.y b) 0.0f32)
+              (>= r 0.0f32)]}
+  (let [q (+ (- (abs p) b) (vec2 r r))
+        outside (length (max q (vec2 0.0f32 0.0f32)))
+        inside  (min (max (.x q) (.y q)) 0.0f32)]
+    (- (+ inside outside) r)))
+
+(defshader glass-edge-frag
+  {:stage :fragment :target :gles100 :precision :highp
+   :in       [^vec2 v-local]
+   :uniforms GlassEdgeUniforms
+   :samplers [^sampler2d u-blur ^sampler2d u-sharp]}
+  (let [h  (* u-size 0.5f32)
+        p  (- v-local h)
+        r  (min u-radius (min (.x h) (.y h)))
+        d  (sd-round-box p h r)
+        aa (- 1.0f32 (smoothstep -0.5f32 0.5f32 d))]
+    (when (&lt;= aa 0.001f32) (discard!))
+    (let [bz (max u-bezel 0.001f32) ;; Z3-proved non-zero!
+          e  (- 1.0f32 (clamp (/ (- d) bz) 0.0f32 1.0f32))]
+      ...)))</code></pre>
+<pre><code>// 1. Emitted Zig (std140-padded extern struct + comptime checks)
+pub const GlassEdgeUniforms = extern struct {
+    u_size: [2]f32 align(8),
+    u_radius: f32 align(4),
+    u_bezel: f32 align(4),
+    u_refr: f32 align(4),
+    u_sharp_k: f32 align(4),
+    u_spec: f32 align(4),
+    u_opacity: f32 align(4),
+    u_mode: f32 align(4),
+    _pad0: [3]f32 = .{ 0, 0, 0 }, // auto std140 pad to 16B
+    u_blur_rect: [4]f32 align(16),
+    u_sharp_rect: [4]f32 align(16),
+    u_tint: [4]f32 align(16),
+    u_light: [2]f32 align(8),
+    _pad1: [2]f32 = .{ 0, 0 },
+};
+comptime {
+    assert(@offsetOf(GlassEdgeUniforms, "u_blur_rect") == 48);
+    assert(@sizeOf(GlassEdgeUniforms) == 112);
+}
+
+// 2. Emitted GLSL ES 1.00 (or 3.00 UBO when :target :gles300)
+#version 100
+precision highp float;
+varying vec2 v_local;
+uniform vec2 u_size;
+uniform float u_radius;
+uniform float u_bezel;
+// ... exact 1:1 typed uniform declarations + upload fn
+float sd_round_box(vec2 p, vec2 b, float r) {
+  vec2 q = (abs(p) - b) + vec2(r, r);
+  float outside = length(max(q, vec2(0.0, 0.0)));
+  float inside = min(max(q.x, q.y), 0.0);
+  return (inside + outside) - r;
+}</code></pre>
+</div>
+
+<p><b>Why support both <code>:gles100</code> and <code>:gles300</code> / SPIR-V?</b> Today <code>segel</code> targets GLES 2.0 (<code>#version 100</code>) for compatibility with wlroots 0.20's GLES2 renderer, uploading individual uniforms via <code>glUniform*</code> <span class="tag measured">M</span> <span class="cite">glass.malm#L36,L153</span>. Under <code>:target :gles100</code>, <code>defuniform</code> emits typed <code>uploadGlassEdgeUniforms(prog: *const Prog, u: *const GlassEdgeUniforms)</code> calling the exact typed <code>glUniform2fv</code>/<code>glUniform4fv</code>/<code>glUniform1f</code> per field—so CPU code still fills one typed struct while GLES2 gets zero-overhead individual uploads. Switching <code>:target :gles300</code> emits a single <code>layout(std140) uniform GlassEdgeUniforms</code> UBO (or compiles straight to SPIR-V via <code>glslangValidator</code> for future Vulkan/AGX compute passes) with <b>zero source changes</b> <span class="tag inferred">I</span>.</p>
+
+<p><b>Live shader hot-swap:</b> Because <code>defshader</code> embeds the generated GLSL string and uniform upload function inside the module's hot-swap vtable, saving <code>glass.malm</code> triggers a single frame-boundary <code>glCompileShader</code> + <code>glLinkProgram</code>. If AGX's Mesa compiler rejects a shader (or fails offline <code>glslangValidator</code> in pre-flight), the old <code>GLuint</code> program stays bound and untouched—zero black screens, zero flicker.</p>
+
+<h2 id="s5">5. Pillar 4: Seamless Snabb &harr; Malm Bridge</h2>
+
+<h3>5.1 Eliminating <code>zig-expr</code> Glue and Manual <code>natives.zig</code></h3>
+<p><code>segel/src/bridge/codecs.malm</code> already shows the power of Phase-2 <code>(type-info T)</code>, generating 8 enum parsers/printers and 2 struct decoders automatically <span class="tag measured">M</span> <span class="cite">codecs.malm#L161-L170</span>. However, it still has three rough edges: (1) 35 lines of hand-written <code>zig-expr</code> helpers touching <code>snabb.api.value.Value</code> internals (<span class="cite">codecs.malm#L124-L157</span>), (2) bespoke generator macros per struct (<code>gen-touchpad-decoder</code>, <code>gen-glass-override-decoder</code>) instead of one generic recursive schema codec, and (3) manual registration in <code>src/bridge/natives.zig</code> where Clojure function names, arities, and Zig native wrappers can drift out of sync.</p>
+
+<h3>5.2 First-Class <code>malm.snabb</code> Bridge Module</h3>
+<p>We promote the <code>snabb</code> FFI from ad-hoc <code>zig-expr</code> strings to a standard Malm comptime library (<code>malm/lib/snabb_bridge.malm</code>) providing two declarative forms:</p>
+<ul>
+  <li><b><code>(defcodec TypeName {:defaults ... :clamps {...} :aliases {...}})</code>:</b> Recursively walks <code>(type-info TypeName)</code> at compile time to emit both <code>decode-&lt;Type&gt;</code> (EDN <code>Value &rarr; (! Type CodecError)</code>) and <code>encode-&lt;Type&gt;</code> (<code>Type &rarr; (! Value CodecError)</code>). Handles primitives (<code>bool</code>, signed/unsigned ints with range checks, <code>f32</code>/<code>f64</code>), <code>defenum</code> (interned keyword fast-path via cached keyword IDs, avoiding per-call string hashing!), <code>defstruct</code> (nested structs + optional defaults + field clamps like <code>:sharp [0.0 1.0]</code>), <code>defunion</code> (tagged EDN maps <code>{:kind :bind-fire ...}</code>), and bounded <code>defarray</code>.</li>
+  <li><b><code>(defnative ns-sym fn-sym malm-fn)</code>:</b> Reflects on <code>malm-fn</code>'s typed signature via <code>(fn-info malm-fn)</code> to emit: (a) the <code>snabb</code> native trampoline validating arity, decoding each argument via <code>defcodec</code>, calling through <code>HotSlot</code> (so native hot-swaps transparently update Clojure-callable natives without touching <code>--dump-image</code>!), and encoding the return value or raising a structured <code>ex-info</code> on <code>CodecError</code>; (b) a single <code>pub fn registerAll() !void</code> called once from <code>segel/src/main.zig:initImage()</code>; and (c) an optional generated <code>.clj</code> interface file with docstrings and type metadata for <code>tern</code>/REPL discovery.</li>
+</ul>
+
+<div class="split">
+<pre><code>;; Declarative bridge in segel/src/bridge/codecs.malm
+(ns segel.bridge.codecs
+  (:require [malm.snabb :as sb]
+            [segel.input.touchpad :as tp]
+            [segel.render.scene :as sc]
+            [segel.render.ui :as ui]))
+
+;; One line replaces 120 LOC of bespoke decoders + zig-expr!
+(sb/defcodec tp/Config
+  {:defaults {:tap true :tap-map :lrm :natural true
+              :drag-lock :off :dwt true}})
+
+(sb/defcodec sc/GlassOverride
+  {:missing :nan
+   :clamps  {:sharp [0.0f32 1.0f32] :tint-a [0.0f32 1.0f32]}
+   :custom  {:tint ui/color-parse-hex}})
+
+;; Auto-registers into segel.native/* via HotSlot trampoline
+(sb/defnative segel.native/ui-bounds      ui-bounds)
+(sb/defnative segel.native/stage-layout!  sc/stage-layout)
+(sb/defnative segel.native/set-touchpad!  tp/apply-config)</code></pre>
+<pre><code>;; Generated Clojure stub (target/segel/native.clj)
+;; Auto-generated by malm emit-bridge — do not edit.
+(ns segel.native
+  "Verified native hot-path bindings (schema 0x9f3a81c4d201e7b0).")
+
+;; Implemented by HotSlot[:ui-bounds] (zero-alloc, Z3 proved)
+;; Params: [tree :segel.render.ui/UiTree]
+;; Return: (? :segel.render.scene/FRect)
+(declare ui-bounds)
+
+;; Implemented by HotSlot[:scene-state] (Z3 inductive machine)
+;; Params: [rects (vec :segel.render.scene/PlacedWindow)]
+;; Return: :bool
+(declare stage-layout!)
+
+;; Example usage in segel.layout (live-reloaded via segel reload):
+(segel.native/stage-layout!
+  [{:win-id 42 :x 0 :y 0 :w 1280 :h 1600 :glass true}])</code></pre>
+</div>
+
+<p><b>Performance bonus on the hot bridge:</b> Today <code>codecs.malm#L144</code> interns every keyword string on every lookup via <code>snabb.api.ns.kw($1)</code> <span class="tag measured">M</span>. <code>sb/defcodec</code> generates a one-time <code>initKeywordCache()</code> table (populated during <code>initImage()</code>) so EDN map lookups compare pre-interned keyword pointers directly—zero string allocation and O(1) hash lookup on every layout commit <span class="tag inferred">I</span>.</p>
+
+<h2 id="s6">6. Safety Analysis, Failure Modes &amp; Verification Gates</h2>
+
+<p>Hot-swapping native code inside a Wayland compositor (<code>segel</code>) or privileged daemon (<code>root-helper</code>) is unforgiving: a bad pointer crashes the user's entire desktop session. Therefore, <b>hot-swap is strictly opt-in for user-session UI/render/input modules</b> (<code>segel</code>, <code>tern</code>) and <b>never enabled in privileged daemons</b> (<code>root-helper</code>, <code>beatdropd</code>), which get Pillar 1's static verification without dynamic loading. For hot-swapped modules, every failure mode has an explicit, testable barrier:</p>
+
+<div class="table"><table>
+<tr><th>Failure Mode</th><th>Mechanism / Root Cause</th><th>Mandatory Gate &amp; Runtime Mitigation</th></tr>
+<tr>
+  <td><b>1. ABI / POD Layout Drift</b></td>
+  <td>Developer adds, removes, or reorders a field in <code>Scene</code> or changes a <code>limits.malm</code> array capacity.</td>
+  <td><b>Hard reject before <code>dlopen</code>:</b> <code>header.schema_hash != host.schema_hash</code> aborts swap, logs exact diff of <code>(type-info T)</code> fields, and instructs user to run <code>segel restart</code>.</td>
+</tr>
+<tr>
+  <td><b>2. Runtime Trap / Signal</b></td>
+  <td>Unverified branch triggers integer overflow, OOB slice, or FFI <code>SIGSEGV</code> inside swapped <code>.so</code>.</td>
+  <td><b>Same-frame rollback:</b> Custom panic handler + thread-local <code>sigsetjmp</code> unwinds to <code>HotGuard</code>, restores <code>active_vtable = prev_vtable</code>, restores POD shadow snapshot (or triggers <code>markFullDamage</code>), quarantines bad <code>.so</code>.</td>
+</tr>
+<tr>
+  <td><b>3. Non-Termination / Hang</b></td>
+  <td>Infinite or over-budget loop freezes the 60 Hz compositor epoll loop.</td>
+  <td><b>Compile + Z3 gate:</b> <code>--hotswap</code> requires explicit <code>:bound</code> or <code>:max</code> on every loop; Z3 verifies termination/bound (rejects <code>:unknown</code> in strict mode). Pre-flight harness also enforces a 50 ms CPU watchdog.</td>
+</tr>
+<tr>
+  <td><b>4. Hidden Frame Allocation</b></td>
+  <td>Accidental heap allocation inside <code>tickMotion</code> or <code>stageLayout</code> causes GC/allocator jitter or leak across swaps.</td>
+  <td><b>Dual static + dynamic gate:</b> Malm rejects any <code>alloc</code>/<code>free!</code> in non-<code>^:alloc</code> fns (<code>E230</code>); pre-flight child runs module under <code>virke.alloc.freeze(.fail)</code> + libc <code>malloc</code> counter.</td>
+</tr>
+<tr>
+  <td><b>5. <code>dlclose</code> / Dangling Code Ptr</b></td>
+  <td>Unloading a <code>.so</code> while a callback (e.g., wlroots listener) or another thread still references its <code>.text</code> pages.</td>
+  <td><b>2-slot epoch ring + static ban:</b> <code>--hotswap</code> forbids registering raw C callbacks directly to <code>.so</code> functions (<code>wl_hooks.malm</code> stays in static host or dispatches via <code>HotSlot</code>). Keep <code>[active, prev]</code> mapped; only <code>dlclose(epoch - 2)</code> after a full frame fence (or cap slots at 64 in dev sessions if glibc refuses unload).</td>
+</tr>
+<tr>
+  <td><b>6. Verification Model Drift</b></td>
+  <td>A bug in <code>malm.smt</code> or <code>malm.quint</code> accepts an unsound program (like the T500 <code>@rem</code> bug).</td>
+  <td><b>4-way differential test:</b> Extend <code>test/malm/verify_diff_test.clj</code> so every random generated program (including <code>&amp;mut</code>, <code>try!</code>, slices) must agree across <code>malm.interp</code>, ReleaseSafe Zig, Z3 verdict, and Quint simulation.</td>
+</tr>
+<tr>
+  <td><b>7. Shader Compile / AGX Spill</b></td>
+  <td>Generated GLSL fails Mesa Asahi compilation or regresses GPU frame time past 16.6 ms.</td>
+  <td><b>Offline + live check:</b> Pre-flight validates GLSL with <code>glslangValidator</code> (or headless EGL context in <code>test-display</code>); live host keeps previous <code>GLuint</code> program on link error; <code>zig build perf</code> (<code>virke.bench</code>) gates frame cost.</td>
+</tr>
+</table></div>
+
+<div class="card warn">
+<b>Important Honesty Check on State Rollback Size <span class="tag inferred">I</span>:</b> Copying <code>UiMotion</code> (~18 KB) or <code>Router</code> (~12 KB) onto a pre-call scratch buffer takes &lt; 2 &micro;s on M1's unified memory bandwidth (~60 GB/s), making full transactional rollback free. Copying the entire <code>Scene</code> struct (256 <code>PlacedWindow</code> &times; 2 arrays + <code>UiTree</code> with 2,048 quads &amp; 16,384 glyphs &approx; 500 KB–1.2 MB <span class="tag guess">G</span>) on every 60 Hz frame would waste memory bandwidth. Therefore, large state structs use <b>in-place execution with structural invariant recovery</b> (on trap: revert vtable to <code>prev_vtable</code>, reset transient damage/barrier flags, and trigger <code>segel.layout/reapply!</code> from Clojure's immutable authoritative state)—which guarantees full recovery without per-frame memcpy overhead!
+</div>
+
+<h2 id="s7">7. Phased Implementation Roadmap (Stage 0 &rarr; Stage 4)</h2>
+
+<p>Each stage ships an independently useful capability, adds its own <code>checks.edn</code> rule, and leaves the live system working even if later stages pause.</p>
+
+<div class="table"><table>
+<tr><th>Stage</th><th>Scope &amp; Deliverables</th><th>Primary Files Touched</th><th>Exit Gate (Measurable)</th><th>Est. <span class="tag guess">G</span></th></tr>
+<tr>
+  <td><b>Stage 0</b><br>Single-Source <code>&amp;mut</code> Verification</td>
+  <td>Extend <code>defmachine</code> for <code>^(&amp;mut State)</code> actions; fix <code>verify-machine-smt</code> post-state cell extraction; close Quint gaps (full 32/64-bit bitops, <code>try!</code>, bounded slices); port <code>roder</code> tap-hold core to <code>roder_engine.malm</code>.</td>
+  <td><code>malm/src/malm/check.clj</code><br><code>malm/src/malm/quint.clj</code><br><code>malm/test/malm/verify_diff_test.clj</code><br><code>desktop/build/roder/</code></td>
+  <td><code>malm quint</code> + Z3 induction proves <code>roder_engine.malm</code> and <code>segel/src/input/router.malm</code> directly; differential test passes 2,400+ random <code>&amp;mut</code> programs; hand-written <code>roder.qnt</code> retired.</td>
+  <td>1 wk</td>
+</tr>
+<tr>
+  <td><b>Stage 1</b><br>Live Native Hot-Swap MVP</td>
+  <td>Add <code>schema-hash</code> to <code>(type-info T)</code>; add <code>defhotswap</code> + <code>malm emit-dylib</code> + <code>malm swap</code>; add <code>HotSlot</code> + <code>HotGuard</code> rollback in <code>segel</code> &amp; <code>tern</code>; wire <code>virke.alloc.freeze</code> pre-flight gate.</td>
+  <td><code>malm/src/malm/emit.clj</code><br><code>malm/src/malm/main.clj</code><br><code>segel/src/hotswap.zig</code><br><code>tern/src/hotswap.zig</code></td>
+  <td>Save-to-swap latency &lt; 500 ms p95 on M1; planted panic/<code>SIGSEGV</code> in <code>ui_motion.malm</code> rolls back inside 1 frame (&lt; 16.6 ms) in <code>test-display</code> headless sway; schema mismatch cleanly refused; <code>--dump-image</code> hash unchanged.</td>
+  <td>2 wks</td>
+</tr>
+<tr>
+  <td><b>Stage 2</b><br>Typed Unified AGX Shaders</td>
+  <td>Add GPU vector/swizzle types, <code>defuniform</code> (<code>std140</code> + <code>@offsetOf</code>), <code>^:dual</code> functions, and <code>defshader</code> AST &rarr; GLSL ES 1.00/3.00 emitter; migrate <code>shaders.malm</code> &amp; <code>glass.malm</code>; wire live shader swap.</td>
+  <td><code>malm/src/malm/glsl.clj</code> (new)<br><code>malm/src/malm/check.clj</code><br><code>segel/src/render/shaders.malm</code><br><code>segel/src/render/glass.malm</code></td>
+  <td>Zero raw GLSL strings left in <code>shaders.malm</code>/<code>glass.malm</code>; pixel-identical screenshots before/after in <code>test-display</code>; <code>sd-round-box</code> differential test (CPU Zig vs GPU shader); live tweak of Liquid Glass bezel/tint updates running compositor without flicker.</td>
+  <td>2 wks</td>
+</tr>
+<tr>
+  <td><b>Stage 3</b><br>Seamless <code>snabb</code> Bridge</td>
+  <td>Ship <code>malm.snabb</code> <code>defcodec</code> + <code>defnative</code> with pre-interned keyword cache and <code>.clj</code> stub emitter; replace hand-written <code>zig-expr</code> glue in <code>codecs.malm</code> and manual bindings in <code>natives.zig</code>.</td>
+  <td><code>malm/lib/snabb_bridge.malm</code><br><code>segel/src/bridge/codecs.malm</code><br><code>segel/src/bridge/natives.zig</code></td>
+  <td>Zero <code>zig-expr</code> <code>snabb.api.value</code> blocks in <code>codecs.malm</code>; round-trip PBT (<code>EDN &rarr; Struct &rarr; EDN</code>) across all bridged types; <code>virke</code> bench shows equal or lower decode instructions/op.</td>
+  <td>1 wk</td>
+</tr>
+<tr>
+  <td><b>Stage 4</b><br>System-Wide Verification</td>
+  <td>Port <code>root-helper</code> request parser/policy and <code>beatdropd-pw</code> <code>Sink</code> (+ Q16.16 voice-coil thermal limiter contract) to verified <code>.malm</code> modules; wire <code>malm verify</code> + <code>malm quint</code> into <code>make verify</code>.</td>
+  <td><code>desktop/build/root-helper/</code><br><code>desktop/build/beatdrop/pw/</code><br><code>desktop/build/checks/checks.edn</code></td>
+  <td>Z3 proves UID/rate-limit/bounds policies of <code>root-helper</code> and silence-on-mute + thermal ceiling of <code>beatdropd-pw</code>/limiter; <code>make verify</code> gates every commit with zero manual spec files.</td>
+  <td>2 wks</td>
+</tr>
+</table></div>
+
+<h2 id="s8">8. Open Questions &amp; Design Decisions</h2>
+
+<ol>
+  <li><b><code>dlclose</code> policy on glibc aarch64:</b> glibc sometimes refuses to unmap a <code>.so</code> if unique symbols or TLS descriptors are emitted (even when none are intended), or leaks small dynamic-linker metadata per swap. Should Stage 1 enforce strict <code>dlclose(epoch - 2)</code> verified by checking <code>/proc/self/maps</code> in CI, or accept a bounded dev-session cap (e.g., 128 swaps before recommending <code>segel restart</code>)?</li>
+  <li><b>Z3 <code>UNKNOWN</code> policy during live hot-swap:</b> On complex floating-point functions (like <code>spring</code>'s <code>exp</code>/<code>sin</code>/<code>cos</code> in <code>ui_motion.malm:58-67</code>), Z3 <code>QF_FP</code> can time out and return <code>UNKNOWN</code>. Should <code>malm swap</code> block on <code>UNKNOWN</code> globally, or allow per-function <code>^:verify-pbt</code> fallback when transcendentals appear while keeping <code>:strict-z3</code> mandatory for state-machine &amp; bounds functions?</li>
+  <li><b>GLES 2.0 (<code>#version 100</code>) vs GLES 3.0 UBOs on Asahi AGX:</b> wlroots 0.20's built-in GLES2 renderer creates a GLES 2.0 context by default, though Mesa Asahi supports GLES 3.1 natively. Is it worth keeping <code>:gles100</code> individual typed uniform uploads as the default in Stage 2 and gating <code>:gles300</code> UBOs until <code>segel</code> adopts a GLES3/Vulkan backend?</li>
+  <li><b>Transactional rollback for large <code>Scene</code> vs Clojure re-sync:</b> For <code>scene_state.malm</code> (~500 KB+ state), is reverting <code>vtable</code> + asking Clojure's immutable <code>segel.state</code> to re-push the layout sufficient recovery after a trapped hot-swap, or should we split <code>Scene</code> into a small hot-swappable policy header (&le; 16 KB, snapshot-rolled-back) and static bulk arrays?</li>
+  <li><b>Triggering <code>malm swap</code> without violating T461 idle power:</b> Running a persistent file watcher (<code>inotify</code>) is cheap (~0 CPU when idle), whereas an explicit editor hook (<code>tern</code> <code>:w</code> or <code>malm swap FILE</code>) requires zero background process at all. Should we default to editor/CLI-invoked <code>malm swap</code> and make <code>malm watch</code> strictly an opt-in foreground dev command?</li>
+  <li><b>Boundary with upstream <code>beatdropd</code> for coil thermal protection:</b> Today <code>desktop/build/beatdrop/pw</code> is our Zig PipeWire sink bridge, while DSP and speaker safety live inside privileged <code>beatdropd</code> <span class="tag measured">M</span>. Should Stage 4 verify a standalone Malm thermal/excursion limiter C-ABI library linked into <code>beatdropd</code>, or keep Stage 4 scoped to <code>beatdropd-pw</code>'s framing/silence/<code>mvsc</code> invariants until DSP ownership moves in-repo?</li>
+</ol>
+
+</main></body></html>

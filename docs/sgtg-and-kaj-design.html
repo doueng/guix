@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Architectural design for SGTG v2 (shared-memory GPU scene/grid surface protocol in segel for tern and skal) and Kaj (a Zig/Malm session multiplexer with libghostty-vt retiring closed-source Rex, brygga hub, and brygga-panes, with binary delta sync to varv's Scittle phone PWA).">
+<title>SGTG v2 &amp; Kaj: Killing the VT100/PTY Bottleneck and Retiring Rex</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:14px 0}
+.fig figcaption{font-size:13px;color:var(--mut);margin-top:8px}
+.legend{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:13px;color:var(--mut);margin:8px 0 14px}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+</style></head>
+<body><main>
+<h1>SGTG v2 &amp; Kaj: Killing the VT100/PTY Bottleneck and Retiring Rex</h1>
+<p class=sub>Design document for evolving <code>segel</code>'s AGX shared-memory grid renderer into a typed scene/grid surface protocol (Part A) and replacing closed-source <code>rex</code> + <code>brygga</code> hub + <code>brygga-panes</code> with a single Zig/Malm multiplexer daemon <code>kaj</code> (Part B). Target machine: Apple M1 MacBook Air (J313, Asahi Linux, 2560&times;1600 @ 8/5 scale).</p>
+
+<div class=legend>
+  <span><span class="tag measured">M</span> Measured / directly verified in source</span>
+  <span><span class="tag inferred">I</span> Inferred from architecture or byte/memory math</span>
+  <span><span class="tag guess">G</span> Target budget, estimate, or unmeasured projection</span>
+</div>
+
+<nav><details open><summary>Contents</summary><ol>
+  <li><a href="#problem">Why the Current Stack Bleeds Latency, RAM, and Expressiveness</a></li>
+  <li><a href="#sgtg2">Part A: SGTG v2 — Typed Shared-Memory Scene/Grid Surface Protocol</a></li>
+  <li><a href="#native-apps">Native SGTG v2 Backends: <code>tern</code> and <code>skal</code></a></li>
+  <li><a href="#kaj">Part B: <code>kaj</code> — Zig/Malm Multiplexer Retiring Rex, Brygga Hub &amp; Brygga-Panes</a></li>
+  <li><a href="#phone">Phone Delta-Sync over Tailscale in <code>varv</code>'s Scittle PWA</a></li>
+  <li><a href="#persistence">Session Persistence: <code>kaj-save</code>, OSC 7577 &amp; Structured <code>skal</code> Values</a></li>
+  <li><a href="#bounds">TigerStyle Bounds, Failure Modes &amp; Security Model</a></li>
+  <li><a href="#verify">Verification Gates: Quint, PBT, <code>virke</code> &amp; <code>test-display</code></a></li>
+  <li><a href="#plan">Phased Implementation Plan, Stage 0 Spike &amp; Rollback</a></li>
+  <li><a href="#open">Open Questions for Sign-Off</a></li>
+</ol></details></nav>
+
+<h2 id="problem">1. Why the Current Stack Bleeds Latency, RAM, and Expressiveness</h2>
+
+<p>Today, every keystroke and rendered cell in <code>tern</code> (Zig+snabb editor and native <code>varv</code> Inbox) or <code>skal</code> (structured Clojure shell) crosses <strong>six serialization and IPC hops</strong> before pixels reach the Apple M1 AGX GPU <span class="tag measured">M</span>. Both programs already compute structured state in memory—<code>tern</code> holds a packed 128-bit <code>Cell</code> grid <span class=cite>~/projects/tern/src/ui/draw.zig:31-50</span>, and <code>skal</code> holds typed Clojure maps and sequences <span class=cite>~/projects/skal/src/skal/table.clj:107-128</span>—only to flatten them into 1978 VT100 escape streams, push them through a kernel PTY, parse them inside a closed-source Go daemon, tunnel them over a Unix-socket WebSocket into a Babashka hub, relay them over a second Unix socket into C, parse them <em>a second time</em> with <code>libghostty-vt</code>, and either CPU-blit FreeType bitmaps into 16&nbsp;MB linear DRM dumb buffers or copy them into SGTG v1 shared memory <span class="tag measured">M</span>.</p>
+
+<div class="card bad">
+  <strong>Architectural tax paid on every frame today <span class="tag measured">M</span>:</strong>
+  <ul>
+    <li><strong>Double VT parsing &amp; redundant copies:</strong> <code>tern/src/ui/draw.zig:1135-1192</code> formats every changed cell into ANSI SGR strings (<code>\x1b[0;38;2;R;G;B;48;2;R;G;Bm</code>) plus DEC mode 2026 sync markers, writes up to 1&nbsp;MiB to a PTY, where <code>rex</code> (closed-source Go binary <code>1.0.1</code>, <code>modules/engstrand/packages/rex.scm:17-32</code>, <em>no published license</em>) parses it, wraps it in a WebSocket binary stream with inline APC markers (<code>\x1b_rex1;&lt;nonce&gt;;&lt;JSON&gt;\x1b\\</code>), which <code>brygga.rex/feed!</code> scans via ISO-8859-1 string conversion (<code>brygga/src/brygga/rex.clj:81-101</code>), frames into 5-byte-prefixed relay packets (<code>brygga/src/brygga/windows.clj:101-110</code>), and feeds into <code>brygga-panes.c</code>'s <code>libghostty-vt</code> instance (<code>brygga-panes.c:791</code>).</li>
+    <li><strong>CPU rasterization &amp; unified-memory waste:</strong> When images are present or SGTG v1 is off, <code>brygga-panes.c:1318-1359</code> allocates up to 3 linear <code>zwp_linux_dmabuf_v1</code> buffers per window (at 2560&times;1600&times;4&nbsp;B = 16.4&nbsp;MB each, 32–49&nbsp;MB per full-screen pane <span class="tag inferred">I</span>) and CPU-scales Kitty images pixel-by-pixel inside <code>draw_images()</code> while holding the pane mutex (<code>brygga-panes.c:1128-1168, 1530</code>).</li>
+    <li><strong>Expressiveness ceiling of VT100:</strong> <code>tern</code>'s <code>varv-images</code> command encodes images as <code>U+10EEEE</code> Unicode placeholder cells with two combining diacritics per cell (<code>draw.zig:53-63, 1174-1182</code>) and needs a manual <code>varv-image-resend</code> command when a window restarts (<code>tern/src/clj/tern/mod/varv.clj:1390-1393</code>). Prose in <code>*varv inbox*</code> is forced onto a rigid monospace grid with whole-row scrolling. Interactive <code>skal</code> tables are flattened into space-padded text strings, losing types, column widths, and drill-down state across detach or reboot.</li>
+    <li><strong>Split phone experience:</strong> Remote access requires a second phone app talking to Rex's opaque embedded Go tailnet node (<code>rex.tailbf68ad.ts.net</code>, which forgets Tailscale state across restarts so <code>brygga.main/tailnet-on!</code> re-enables it on every connect, <code>brygga/README.md:197-201</code>) and triggers pane-size tug-of-war mitigated by <code>own_block take</code> (<code>owner.qnt</code>).</li>
+  </ul>
+</div>
+
+<figure class=fig>
+<svg viewBox="0 0 880 355" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Today 6-hop VT/PTY/Rex pipeline versus SGTG v2 and Kaj zero-copy direct AGX pipeline">
+  <defs>
+    <marker id="arr-bad" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#b3382c"/></marker>
+    <marker id="arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#2e7d4f"/></marker>
+    <marker id="arr-lap" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#2f6f8f"/></marker>
+  </defs>
+  <!-- Top lane: Today -->
+  <rect x="6" y="6" width="868" height="142" rx="10" fill="#f8e3e0" fill-opacity="0.45" stroke="#b3382c" stroke-dasharray="5,4"/>
+  <text x="18" y="26" font-size="13" font-weight="700" fill="#b3382c">TODAY: 6-Hop VT100 / PTY / Closed-Source Rex Pipeline (double VT parse, 16+ MB dma-bufs on images)</text>
+
+  <g font-size="11.5" text-anchor="middle">
+    <rect x="16" y="42" width="110" height="58" rx="6" fill="#fff" stroke="#1c2230"/>
+    <text x="71" y="62" font-weight="700">tern / skal</text>
+    <text x="71" y="77" fill="#5d6678" font-size="10">Cell grid / Tables</text>
+    <text x="71" y="91" fill="#b3382c" font-size="9.5">→ ANSI + U+10EEEE</text>
+
+    <line x1="126" y1="71" x2="152" y2="71" stroke="#b3382c" stroke-width="1.8" marker-end="url(#arr-bad)"/>
+    <text x="139" y="63" font-size="9" fill="#b3382c">PTY</text>
+
+    <rect x="155" y="42" width="122" height="58" rx="6" fill="#f8e3e0" stroke="#b3382c" stroke-width="1.5"/>
+    <text x="216" y="62" font-weight="700" fill="#b3382c">rex (Go, closed)</text>
+    <text x="216" y="77" fill="#5d6678" font-size="10">VT parse #1 + snap</text>
+    <text x="216" y="91" fill="#5d6678" font-size="9.5">WS + rex1 APC</text>
+
+    <line x1="277" y1="71" x2="305" y2="71" stroke="#b3382c" stroke-width="1.8" marker-end="url(#arr-bad)"/>
+    <text x="291" y="63" font-size="9" fill="#b3382c">WS</text>
+
+    <rect x="308" y="42" width="120" height="58" rx="6" fill="#fff" stroke="#1c2230"/>
+    <text x="368" y="62" font-weight="700">brygga hub (bb)</text>
+    <text x="368" y="77" fill="#5d6678" font-size="10">Latin1 APC split</text>
+    <text x="368" y="91" fill="#5d6678" font-size="9.5">WS mask + 5B frame</text>
+
+    <line x1="428" y1="71" x2="456" y2="71" stroke="#b3382c" stroke-width="1.8" marker-end="url(#arr-bad)"/>
+    <text x="442" y="63" font-size="9" fill="#b3382c">UDS</text>
+
+    <rect x="459" y="42" width="132" height="58" rx="6" fill="#fff" stroke="#1c2230"/>
+    <text x="525" y="62" font-weight="700">brygga-panes (C)</text>
+    <text x="525" y="77" fill="#5d6678" font-size="10">libghostty-vt #2</text>
+    <text x="525" y="91" fill="#5d6678" font-size="9.5">FreeType CPU / SGTG1</text>
+
+    <line x1="591" y1="71" x2="622" y2="71" stroke="#b3382c" stroke-width="1.8" marker-end="url(#arr-bad)"/>
+    <text x="606" y="62" font-size="8.5" fill="#b3382c">wl_buf/</text>
+    <text x="606" y="83" font-size="8.5" fill="#b3382c">shm file</text>
+
+    <rect x="625" y="42" width="114" height="58" rx="6" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5"/>
+    <text x="682" y="62" font-weight="700" fill="#2f6f8f">segel (Zig)</text>
+    <text x="682" y="77" fill="#5d6678" font-size="10">SGTG v1 (no img)</text>
+    <text x="682" y="91" fill="#5d6678" font-size="9.5">or dma-buf tex</text>
+
+    <line x1="739" y1="71" x2="766" y2="71" stroke="#2f6f8f" stroke-width="1.8" marker-end="url(#arr-lap)"/>
+
+    <rect x="769" y="42" width="94" height="58" rx="6" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.5"/>
+    <text x="816" y="66" font-weight="700" fill="#7a4fa0">M1 AGX GPU</text>
+    <text x="816" y="82" fill="#5d6678" font-size="9.5">GLES2 TBDR</text>
+  </g>
+  <text x="18" y="122" font-size="11" fill="#5d6678">Phone path: separate Rex app → embedded Go tailnet node (rex.tailbf68ad.ts.net) → competes for pane ownership/size with laptop.</text>
+  <text x="18" y="138" font-size="11" fill="#5d6678">SGTG v1 (segel/src/render/termgrid.zig) bypasses CPU blit for text-only panes, but still sits behind PTY → Rex → bb → brygga-panes.</text>
+
+  <!-- Bottom lane: Target -->
+  <rect x="6" y="164" width="868" height="184" rx="10" fill="#e4f3ea" fill-opacity="0.55" stroke="#2e7d4f"/>
+  <text x="18" y="184" font-size="13" font-weight="700" fill="#2e7d4f">TARGET: SGTG v2 + Kaj Zero-Copy Direct AGX Pipeline (0 PTY for native apps, 1 VT parser for legacy CLIs)</text>
+
+  <g font-size="11.5" text-anchor="middle">
+    <!-- Native fast path -->
+    <rect x="16" y="198" width="166" height="58" rx="6" fill="#fff" stroke="#2e7d4f" stroke-width="1.8"/>
+    <text x="99" y="217" font-weight="700" fill="#2e7d4f">tern &amp; skal (Native SGTG v2)</text>
+    <text x="99" y="232" fill="#5d6678" font-size="10">Proportional prose + code + tables</text>
+    <text x="99" y="246" fill="#2e7d4f" font-size="9.5">Direct sealed memfd + dmabuf imgs</text>
+
+    <!-- Legacy CLI path -->
+    <rect x="16" y="274" width="166" height="58" rx="6" fill="#fff" stroke="#8a6a1f" stroke-width="1.5"/>
+    <text x="99" y="293" font-weight="700" fill="#8a6a1f">Legacy CLIs (pi, jjui, nvim, ssh)</text>
+    <text x="99" y="308" fill="#5d6678" font-size="10">Standard POSIX PTY</text>
+    <text x="99" y="322" fill="#8a6a1f" font-size="9.5">Unmodified VT100 + Kitty gfx</text>
+
+    <!-- Arrows into Kaj -->
+    <line x1="182" y1="227" x2="262" y2="245" stroke="#2e7d4f" stroke-width="2" marker-end="url(#arr-ok)"/>
+    <text x="220" y="220" font-size="9.5" fill="#2e7d4f">SCM_RIGHTS</text>
+    <text x="220" y="231" font-size="9" fill="#2e7d4f">memfd + eventfd</text>
+
+    <line x1="182" y1="303" x2="262" y2="285" stroke="#8a6a1f" stroke-width="1.8" marker-end="url(#arr-lap)"/>
+    <text x="220" y="309" font-size="9.5" fill="#8a6a1f">PTY master fd</text>
+
+    <!-- Kaj daemon -->
+    <rect x="266" y="198" width="210" height="134" rx="8" fill="#fff" stroke="#2e7d4f" stroke-width="2"/>
+    <text x="371" y="218" font-weight="700" font-size="12.5" fill="#2e7d4f">kaj (Zig + Malm Daemon)</text>
+    <text x="371" y="235" fill="#5d6678" font-size="10.5">Owns sessions, tabs, PTYs &amp; SGTG v2</text>
+    <rect x="278" y="244" width="186" height="24" rx="4" fill="#e4f3ea" stroke="#2e7d4f"/>
+    <text x="371" y="260" font-size="10" fill="#1c2230">Zero-copy SGTG v2 fd pass-through</text>
+    <rect x="278" y="274" width="186" height="24" rx="4" fill="#f7efdc" stroke="#8a6a1f"/>
+    <text x="371" y="290" font-size="10" fill="#1c2230">1× libghostty-vt 1.0.1 → SGTG v2</text>
+    <rect x="278" y="303" width="186" height="22" rx="4" fill="#e6f0f5" stroke="#2f6f8f"/>
+    <text x="371" y="318" font-size="10" fill="#2f6f8f">OSC 7577 + skal value store + deltas</text>
+
+    <!-- Arrow Kaj -> Segel -->
+    <line x1="476" y1="242" x2="584" y2="242" stroke="#2e7d4f" stroke-width="2.2" marker-end="url(#arr-ok)"/>
+    <text x="530" y="231" font-size="9.5" font-weight="600" fill="#2e7d4f">Shared SGTG v2</text>
+    <text x="530" y="256" font-size="9" fill="#5d6678">0-copy memfd + dmabuf</text>
+
+    <!-- Segel -->
+    <rect x="588" y="198" width="144" height="72" rx="6" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.8"/>
+    <text x="660" y="218" font-weight="700" fill="#2f6f8f">segel (AGX GPU)</text>
+    <text x="660" y="234" fill="#5d6678" font-size="10">Batched cells, prose,</text>
+    <text x="660" y="248" fill="#5d6678" font-size="10">tables &amp; GPU images</text>
+    <text x="660" y="262" fill="#2f6f8f" font-size="9.5">Fractional scroll + SDF</text>
+
+    <line x1="732" y1="234" x2="766" y2="234" stroke="#2f6f8f" stroke-width="2" marker-end="url(#arr-lap)"/>
+
+    <rect x="769" y="198" width="94" height="72" rx="6" fill="#f0e9f6" stroke="#7a4fa0" stroke-width="1.8"/>
+    <text x="816" y="229" font-weight="700" fill="#7a4fa0">M1 AGX GPU</text>
+    <text x="816" y="245" fill="#5d6678" font-size="9.5">1 pass / pane</text>
+    <text x="816" y="259" fill="#2e7d4f" font-size="9">0 ms tab switch</text>
+
+    <!-- Arrow Kaj -> varv web -> Phone -->
+    <line x1="476" y1="312" x2="584" y2="312" stroke="#2f6f8f" stroke-width="1.8" marker-end="url(#arr-lap)"/>
+    <text x="530" y="303" font-size="9" fill="#2f6f8f">Binary grid deltas</text>
+    <text x="530" y="325" font-size="9" fill="#5d6678">+ structured tables</text>
+
+    <rect x="588" y="282" width="275" height="50" rx="6" fill="#fff" stroke="#2f6f8f" stroke-width="1.5"/>
+    <text x="725" y="302" font-weight="700" fill="#2f6f8f">varv.web (Tailscale HTTPS) → Phone Scittle PWA</text>
+    <text x="725" y="319" fill="#5d6678" font-size="10">Same tailscale-user-login auth; independent viewport; no Rex app</text>
+  </g>
+</svg>
+<figcaption><strong>Figure 1.</strong> Eliminating four processes and both redundant VT serialization/parse passes for native apps (<code>tern</code>, <code>skal</code>), while collapsing legacy CLI panes from 6 hops to 2 (PTY &rarr; <code>kaj</code>'s single <code>libghostty-vt</code> &rarr; SGTG v2 &rarr; <code>segel</code> AGX GPU). <span class="tag measured">M</span> current hops; <span class="tag inferred">I</span> target hops.</figcaption>
+</figure>
+
+<h3>What SGTG v1 Already Proved—and Where It Stops</h3>
+<p>In <code>segel/.jj-workspaces/agy-zero-flicker/src/render/termgrid.zig</code> <span class="tag measured">M</span>, Phase 3b introduced <strong>SGTG v1</strong> (<code>MAGIC = 0x53475447</code>, 128-byte <code>TermGridHeader</code>, two 32,768-cell buffers of 16-byte <code>TermCell</code>s = 1.0&nbsp;MiB total per pane). <code>segel</code> maps it read-only and renders coalesced background runs, decorations, cursor, and batched FreeType atlas glyph quads in two GLES2 passes inside <code>drawTermGrid()</code> <span class=cite>gpu.zig:2349-2610</span>, with zero heap allocations on the frame path and instant 0&nbsp;ms tab resumes.</p>
+
+<p>Measured directly in <code>termgrid.zig</code> and <code>gpu.zig</code> <span class="tag measured">M</span>, SGTG v1 has six structural limits that block native <code>tern</code>/<code>skal</code> rendering and Rex retirement:</p>
+<ol>
+  <li><strong>Images force full CPU fallback:</strong> <code>Snapshot.isReady()</code> rejects any grid with <code>FLAG_HAS_IMAGES</code> set (<code>termgrid.zig:103-104</code>), dropping the pane back to 16&nbsp;MB <code>brygga-panes</code> dma-bufs and software bilinear scaling.</li>
+  <li><strong>Monospace-only, no italic or proportional spans:</strong> <code>FontAtlas</code> (<code>segel/src/render/font.zig:18-25, 78-82</code>) only tracks <code>regular</code>, <code>bold</code>, and <code>emoji</code> faces (<code>GlyphKey.bold: u8</code>); <code>drawTermGrid</code> places every glyph at integer cell coordinates <code>ox + x * cw</code>, <code>oy + y * ch</code>.</li>
+  <li><strong>No fractional-pixel smooth scroll:</strong> Row Y is fixed to <code>oy + y * ch</code>, so touchpad scroll snaps by whole 24–30&nbsp;px line steps.</li>
+  <li><strong>Double-buffer ABA hazard &amp; unsealed filesystem shm:</strong> <code>readSnapshot()</code> loads <code>gen</code> and <code>active_buf</code> without re-validating <code>gen</code> after reading cells (<code>termgrid.zig:124-150</code>), and opens an unsealed path under <code>$XDG_RUNTIME_DIR/segel-grid-&lt;DISPLAY&gt;/</code> where a truncated file could raise <code>SIGBUS</code> in the compositor <span class="tag inferred">I</span>.</li>
+  <li><strong>Full-grid rescan &amp; Wayland dummy-commit wakeup:</strong> <code>drawTermGrid()</code> scans all <code>rows &times; cols</code> cells twice per frame (pre-rasterize + emit) with no row/tile dirty bitset, and still relies on a Wayland surface commit to trigger <code>checkUpdated()</code>.</li>
+  <li><strong>Still downstream of PTY + Rex + Babashka + C relay:</strong> SGTG v1 speeds up the last 10% of the pipeline while leaving the first 90% intact.</li>
+</ol>
+
+<h2 id="sgtg2">2. Part A: SGTG v2 — Typed Shared-Memory Scene/Grid Surface Protocol</h2>
+
+<p><strong>SGTG v2</strong> evolves SGTG v1 from a monospace terminal dump into a <strong>general-purpose, lock-free, typed GPU surface protocol</strong> spoken directly by <code>kaj</code> (for legacy PTY panes), <code>tern</code> (editor + <code>varv</code> Inbox/Docs/Images), and <code>skal</code> (structured shell &amp; interactive tables). A producer still creates a lightweight Wayland <code>xdg_toplevel</code> (with a 1&times;1 opaque dummy buffer—or <code>kaj</code> creates one on behalf of headless/native panes—so <code>segel</code>'s tiling, focus, window rules, input focus, and <code>FrameAudit</code> stay unified <span class="tag inferred">I</span>), then binds an SGTG v2 slab via <code>SCM_RIGHTS</code> over a dedicated Unix socket <code>$XDG_RUNTIME_DIR/segel-sgtg2-&lt;WAYLAND_DISPLAY&gt;.sock</code>.</p>
+
+<h3>2.1 Connection &amp; FD Handoff (Zero Filesystem Polling, Zero <code>SIGBUS</code>)</h3>
+<p>Instead of parsing window titles (<code>"brygga-slot &lt;slot&gt;"</code>) and polling paths in <code>$XDG_RUNTIME_DIR</code>, a client attaches an SGTG v2 surface by sending a single 32-byte control message + <code>SCM_RIGHTS</code> ancillary fds to <code>segel</code>:</p>
+<ul>
+  <li><strong><code>slab_fd</code>:</strong> Created via <code>memfd_create("sgtg2", MFD_CLOEXEC | MFD_ALLOW_SEALING)</code>, sized once via <code>ftruncate()</code>, and locked with <code>fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)</code> before handoff. <code>segel</code> verifies <code>F_GET_SEALS</code> contains <code>F_SEAL_SHRINK</code> before calling <code>mmap(..., PROT_READ, MAP_SHARED, ...)</code>—making compositor <code>SIGBUS</code> from a malicious or crashing client impossible <span class="tag inferred">I</span>.</li>
+  <li><strong><code>wake_efd</code>:</strong> An <code>eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)</code> added to <code>segel</code>'s main <code>wl_event_loop</code>. When the producer finishes publishing a frame, it writes <code>1</code> to <code>wake_efd</code>, scheduling a compositor repaint directly without fabricating a Wayland commit or <code>wl_buffer</code> round-trip <span class="tag inferred">I</span>.</li>
+  <li><strong><code>input_fd</code> (optional, for native SGTG v2 clients):</strong> A second sealed 64&nbsp;KiB <code>memfd</code> carrying a lock-free SPSC input ring (structured Wayland key events with XKB keysym + UTF-8 + modifiers, touchpad pixel-scroll deltas, pointer clicks with pixel &amp; cell coordinates, and resize/scale notifications), bypassing both PTY escape encoding and <code>wl_keyboard</code> XKB re-decoding in every client <span class="tag inferred">I</span>.</li>
+  <li><strong>Image fds (<code>OP_ATTACH_IMAGE</code>):</strong> Images are never serialized as base64 or Unicode placeholders. A producer sends an image's <code>image_id</code>, dimensions, pixel format (<code>RGBA8888</code>, <code>XRGB8888</code>, or <code>NV12</code>), and either a sealed <code>memfd</code> (uploaded once into a <code>GL_TEXTURE_2D</code>) or a <code>dma_buf</code> fd (imported zero-copy via <code>EGLImageKHR</code> + <code>GL_TEXTURE_EXTERNAL_OES</code>, which <code>segel</code>'s <code>shaders.malm</code> already compiles <span class="tag measured">M</span>).</li>
+</ul>
+
+<h3>2.2 Shared-Memory Layout: Triple-Buffered, Cache-Line Aligned, Zero-Copy</h3>
+<p>To eliminate SGTG v1's double-buffer ABA hazard and enable mixed monospace + proportional prose + interactive tables + GPU images in one pass, an SGTG v2 slab uses <strong>3 frame slots</strong> (triple-buffered so the compositor can read slot <em>R</em> while the producer prepares slot <em>W</em> even if a previous frame <em>P</em> is still latched for <code>resize_morph</code> or <code>close_ghost</code>) <span class="tag inferred">I</span>. Every atomic synchronization header is aligned to <strong>128 bytes</strong> (Apple M1 Firestorm/Icestorm L2 cache-line size) to avoid false sharing between the producer core and <code>segel</code>'s compositor core.</p>
+
+<figure class=fig>
+<svg viewBox="0 0 880 285" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SGTG v2 sealed memfd shared-memory slab byte layout">
+  <rect x="6" y="6" width="868" height="273" rx="10" fill="#faf9f5" stroke="#dedad0"/>
+  <text x="18" y="26" font-size="13" font-weight="700" fill="#1c2230">SGTG v2 Sealed memfd Slab Layout (~2.6 MiB fixed per surface, F_SEAL_SHRINK | F_SEAL_GROW)</text>
+
+  <!-- Header band -->
+  <rect x="18" y="38" width="844" height="52" rx="6" fill="#e6f0f5" stroke="#2f6f8f" stroke-width="1.5"/>
+  <text x="28" y="56" font-size="11.5" font-weight="700" fill="#2f6f8f">Offset 0x0000 (256 B = 2 × 128 B M1 cache lines): Sgtg2SlabHeader</text>
+  <text x="28" y="73" font-size="10.5" fill="#1c2230">Line 0 [0..127]: magic="SGT2" | ver=2 | capabilities | published_slot (atomic u32) | pub_gen (atomic u64) | slot_gen[3] (atomic u64)</text>
+  <text x="28" y="86" font-size="10.5" fill="#5d6678">Line 1 [128..255]: surface_id | phys_w, phys_h | scale_num/den (8/5) | base_font_px | cell_w, cell_h | slot_stride | region offsets</text>
+
+  <!-- 3 Frame Slots -->
+  <g font-size="10.5">
+    <rect x="18" y="102" width="272" height="164" rx="6" fill="#e4f3ea" stroke="#2e7d4f" stroke-width="1.8"/>
+    <text x="28" y="120" font-weight="700" fill="#2e7d4f">Slot 0 — PUBLISHED (Reader: segel)</text>
+    <rect x="28" y="128" width="252" height="24" rx="3" fill="#fff" stroke="#2e7d4f"/>
+    <text x="35" y="144">FrameMeta (256 B): seq, scroll_y_px (f32), cursor</text>
+    <rect x="28" y="156" width="252" height="22" rx="3" fill="#fff" stroke="#2e7d4f"/>
+    <text x="35" y="171">RowDirty[8] (64 B = 512 rows) + DamageRect[8]</text>
+    <rect x="28" y="182" width="252" height="24" rx="3" fill="#fff" stroke="#2e7d4f"/>
+    <text x="35" y="198">CellGrid: up to 32,768 × 16 B = 512 KiB</text>
+    <rect x="28" y="210" width="252" height="24" rx="3" fill="#f0e9f6" stroke="#7a4fa0"/>
+    <text x="35" y="226" fill="#7a4fa0">Prose &amp; Table Arena: 256 KiB (Spans + UTF-8)</text>
+    <rect x="28" y="238" width="252" height="20" rx="3" fill="#f7efdc" stroke="#8a6a1f"/>
+    <text x="35" y="252" fill="#8a6a1f">ImagePlacements[64] (4 KiB) + LayerRects[128]</text>
+
+    <rect x="304" y="102" width="272" height="164" rx="6" fill="#f7efdc" stroke="#8a6a1f" stroke-width="1.5"/>
+    <text x="314" y="120" font-weight="700" fill="#8a6a1f">Slot 1 — WRITING (Producer: kaj/tern/skal)</text>
+    <text x="314" y="144" fill="#5d6678">Same 832 KiB layout.</text>
+    <text x="314" y="162" fill="#5d6678">Writer picks slot != published_slot</text>
+    <text x="314" y="178" fill="#5d6678">and != reader_pinned_slot.</text>
+    <text x="314" y="200" fill="#1c2230">1. store(slot_gen[w], odd)  // lock</text>
+    <text x="314" y="216" fill="#1c2230">2. write dirty rows / spans / imgs</text>
+    <text x="314" y="232" fill="#1c2230">3. store(slot_gen[w], even, .release)</text>
+    <text x="314" y="248" fill="#1c2230">4. store(published_slot, w, .release)</text>
+
+    <rect x="590" y="102" width="272" height="164" rx="6" fill="#fff" stroke="#5d6678" stroke-dasharray="4,3"/>
+    <text x="600" y="120" font-weight="700" fill="#5d6678">Slot 2 — SPARE / PREVIOUS SNAP</text>
+    <text x="600" y="144" fill="#5d6678">Same 832 KiB layout.</text>
+    <text x="600" y="164" fill="#5d6678">Guarantees wait-free progress:</text>
+    <text x="600" y="180" fill="#5d6678">even while segel scans Slot 0 on</text>
+    <text x="600" y="196" fill="#5d6678">one 16.6 ms vblank, producer can</text>
+    <text x="600" y="212" fill="#5d6678">flip Slot 1 ↔ Slot 2 at 240+ Hz</text>
+    <text x="600" y="228" fill="#5d6678">with zero mutex, zero tear, and</text>
+    <text x="600" y="244" fill="#5d6678">zero ABA corruption.</text>
+  </g>
+</svg>
+<figcaption><strong>Figure 2.</strong> SGTG v2 triple-buffered slab layout. Total footprint is ~2.5&nbsp;MiB per active surface (vs. 32–49&nbsp;MB for double/triple-buffered 2560&times;1600 dma-bufs <span class="tag inferred">I</span>); background/hidden panes can shrink to a 1-slot 512&nbsp;KiB cell-only profile or unmap until focused.</figcaption>
+</figure>
+
+<h3>2.3 Exact Zig ABI Structs &amp; Synchronization Protocol</h3>
+<p>Every struct is <code>extern struct</code> with explicit padding and <code>comptime</code> size/offset assertions, mirroring <code>termgrid.zig:85-89</code> <span class="tag measured">M</span> and <code>limits.malm</code> TigerStyle discipline:</p>
+
+<pre><code>// Shared between segel, kaj, tern, and skal via a pinned `virke` module (`virke.sgtg2`).
+pub const MAGIC: u32 = 0x32544753; // "SGT2" little-endian
+pub const VERSION: u32 = 2;
+pub const SLOTS: usize = 3;
+pub const MAX_CELLS: usize = 32768;       // up to 256x128 or 320x102 cells
+pub const MAX_ROWS: usize = 512;          // 512 bits = [8]u64 row-dirty bitset
+pub const MAX_SPANS: usize = 4096;        // proportional/styled text spans per frame
+pub const MAX_UTF8_BYTES: usize = 131072; // 128 KiB UTF-8 arena for prose/table text
+pub const MAX_IMAGES: usize = 64;         // direct GPU image placements per frame
+pub const MAX_RECTS: usize = 128;         // SDF panels, borders, dividers, table headers
+
+pub const FontFaceId = enum(u8) {
+    mono_regular = 0,
+    mono_bold = 1,
+    mono_italic = 2,
+    mono_bold_italic = 3,
+    prose_regular = 4,     // e.g. Inter / Charter / DejaVu Sans
+    prose_bold = 5,
+    prose_italic = 6,
+    prose_bold_italic = 7,
+    emoji_color = 8,
+};
+
+pub const Sgtg2SlabHeader = extern struct {
+    // --- Cache line 0 (0..127): atomics ---
+    magic: u32,
+    version: u32,
+    caps: u32,                 // bit0=GRID, bit1=PROSE_SPANS, bit2=GPU_IMAGES, bit3=TABLES
+    published_slot: u32,       // atomic u32 in {0, 1, 2}
+    pub_gen: u64,              // monotonic global frame counter (atomic u64)
+    slot_seq: [SLOTS]u64,      // seqlock per slot: odd = writing, even = stable (atomic u64)
+    _pad_cl0: [80]u8,          // pads cache line 0 to exactly 128 bytes
+
+    // --- Cache line 1 (128..255): immutable geometry &amp; layout ---
+    surface_id: u64,
+    slot_stride: u32,          // byte stride between FrameSlot[i] and FrameSlot[i+1]
+    phys_w: u32,
+    phys_h: u32,
+    scale_num: u16,            // e.g. 8
+    scale_den: u16,            // e.g. 5 (exact 1.6x on J313)
+    base_font_px: u16,
+    cell_w: u16,
+    cell_h: u16,
+    asc: u16,
+    ul_pos: u16,
+    ul_th: u16,
+    st_pos: u16,
+    st_th: u16,
+    _pad_cl1: [88]u8,
+};
+
+pub const FrameMeta = extern struct {
+    frame_gen: u64,
+    flags: u32,                // READY | FOCUSED | OPAQUE | CURSOR_VIS | FULL_DAMAGE
+    cols: u16,
+    rows: u16,
+    pad_x: u16,
+    pad_y: u16,
+    cursor_x_px: f32,          // sub-pixel cursor X (works in both mono &amp; proportional prose)
+    cursor_y_px: f32,          // sub-pixel cursor Y
+    cursor_w_px: f32,
+    cursor_h_px: f32,
+    cursor_style: u8,          // BLOCK=0, BAR=1, UNDERLINE=2, BLOCK_HOLLOW=3
+    _pad0: [3]u8,
+    scroll_y_px: f32,          // fractional vertical scroll offset in [0, cell_h) for 60Hz glide
+    scroll_x_px: f32,          // fractional horizontal scroll offset
+    bg_rgba: u32,
+    fg_rgba: u32,
+    cursor_rgba: u32,
+    cursor_text_rgba: u32,
+    cell_count: u32,
+    span_count: u32,
+    utf8_len: u32,
+    image_count: u32,
+    rect_count: u32,
+    table_count: u32,
+    row_dirty: [8]u64,         // 512-row dirty bitset relative to previous frame_gen
+    damage_rect_count: u32,
+    damage_rects: [8][4]i16,   // x, y, w, h in physical pixels (for AGX scissor / partial redraw)
+    _pad1: [36]u8,
+};
+
+/// Proportional or monospace text run placed at arbitrary sub-pixel coordinates.
+/// Used by tern (*varv inbox* prose, Org headings, popups) and skal (headers, pills).
+pub const TextSpan = extern struct {
+    x_px: f32,                 // top-left pen X (physical px, before scroll_x_px)
+    y_px: f32,                 // baseline Y (physical px, before scroll_y_px)
+    clip_x: i16, clip_y: i16,  // scissor clip rect (e.g. table column or split pane)
+    clip_w: u16, clip_h: u16,
+    utf8_off: u32,             // offset into FrameSlot.utf8_arena
+    utf8_len: u16,             // byte length
+    font_px: u16,              // e.g. 22 for prose body, 30 for H1, 20 for code
+    face_id: u8,               // FontFaceId (mono / prose / bold / italic)
+    decor: u8,                 // bit0=underline, bit1=curly, bit2=strike, bit3=overline
+    flags: u8,                 // bit0=APPLY_SCROLL, bit1=HARFBUZZ_SHAPE, bit2=ELLIPSIS_CLIP
+    layer: u8,                 // 0=content, 1=sticky-header, 2=popup/overlay
+    fg_rgba: u32,
+    bg_rgba: u32,              // 0 = transparent (no background quad)
+    decor_rgba: u32,
+};
+
+/// Direct GPU-composited image placement (replaces Kitty U+10EEEE placeholders).
+pub const ImagePlacement = extern struct {
+    image_id: u32,             // registered via OP_ATTACH_IMAGE (memfd or dmabuf)
+    layer: u8,                 // 0=below_bg, 1=below_text, 2=above_text
+    flags: u8,                 // bit0=APPLY_SCROLL, bit1=ROUNDED_CLIP, bit2=NEAREST
+    _pad0: u16,
+    z_index: i32,
+    dst_x: f32, dst_y: f32,    // destination rect in surface physical px
+    dst_w: f32, dst_h: f32,
+    src_u0: f32, src_v0: f32,  // normalized crop UVs [0, 1]
+    src_u1: f32, src_v1: f32,
+    radius_px: f32,            // SDF rounded corners on the AGX GPU
+    opacity: f32,
+    tint_rgba: u32,            // 0xFFFFFFFF = untinted; pads struct to 8-byte aligned 56 B
+};
+
+/// Interactive structured table descriptor (for skal tables &amp; skal.explore).
+/// Segel draws sticky header, column dividers, zebra stripes &amp; selection pill directly;
+/// pointer hover/click hit-tests against col_x[] and row_h_px in O(1).
+pub const TableDesc = extern struct {
+    table_id: u32,
+    x_px: f32, y_px: f32,
+    w_px: f32, h_px: f32,
+    row_h_px: f32,
+    header_h_px: f32,
+    col_count: u16,
+    vis_rows: u16,
+    selected_row: i32,         // -1 = none
+    selected_col: i16,
+    sort_col: i16,             // -1 = unsorted
+    sort_desc: u8,
+    flags: u8,                 // bit0=STICKY_HEADER, bit1=ZEBRA, bit2=BORDERED
+    _pad0: u16,
+    total_rows: u32,           // full underlying collection count for scrollbar
+    scroll_row: u32,           // top visible logical row index
+    col_x_px: [32]f32,         // cumulative column right edges for O(1) hit-test &amp; clip
+    _pad1: [3]u32,             // pads struct to 64-byte aligned 192 B
+};
+
+comptime {
+    if (@sizeOf(Sgtg2SlabHeader) != 256) @compileError("Sgtg2SlabHeader != 256");
+    if (@sizeOf(FrameMeta) != 256) @compileError("FrameMeta != 256");
+    if (@sizeOf(TextSpan) != 40) @compileError("TextSpan != 40");
+    if (@sizeOf(ImagePlacement) != 56) @compileError("ImagePlacement != 56");
+    if (@sizeOf(TableDesc) != 192) @compileError("TableDesc != 192");
+}</code></pre>
+
+<div class="card good">
+  <strong>Lock-Free Wait-Free Read Algorithm (Zero Tears, Zero ABA) <span class="tag inferred">I</span>:</strong>
+  <ol>
+    <li><code>segel</code> loads <code>slot = @atomicLoad(u32, &amp;hdr.published_slot, .acquire) % SLOTS</code>.</li>
+    <li>Loads <code>seq0 = @atomicLoad(u64, &amp;hdr.slot_seq[slot], .acquire)</code>. If <code>(seq0 &amp; 1) != 0</code> (writer mid-update), retries once on the previous valid slot or keeps last frame.</li>
+    <li>Copies <code>FrameMeta</code> and generates GPU vertex batches (<code>BgVert</code>, <code>GlyphVert</code>, <code>ImageQuad</code>) into <code>segel</code>'s per-surface cached VBOs (only re-scanning rows set in <code>row_dirty</code> unless <code>FULL_DAMAGE</code> or <code>scroll_y_px</code> changed).</li>
+    <li>After reading the slab, executes <code>seq1 = @atomicLoad(u64, &amp;hdr.slot_seq[slot], .acquire)</code>. If <code>seq1 != seq0</code>, discards the batch and retries (at most 2 tries before falling back to the cached VBO from the previous frame—never blocking the 60&nbsp;Hz vblank).</li>
+  </ol>
+</div>
+
+<h3>2.4 Compositor-Side GPU Changes in <code>segel</code></h3>
+<p>Building directly on <code>segel</code>'s existing GLES2 TBDR pipeline <span class="tag measured">M</span> (<code>shaders.malm</code>, <code>font.zig</code>, <code>gpu.zig</code>):</p>
+<ul>
+  <li><strong>Font Atlas Extension (<code>font.zig</code>):</strong> Expand <code>faces_max</code> from 8 to 16 and change <code>GlyphKey.bold: u8</code> to <code>style: u8</code> encoding <code>FontFaceId</code> (regular, bold, italic, bold-italic for both JetBrains Mono and a proportional UI/prose sans/serif face loaded via fontconfig). Add a HarfBuzz fast-path for <code>TextSpan</code>s flagged <code>HARFBUZZ_SHAPE</code> (already linked in <code>segel</code> for emoji runs, <code>font.zig:8-11</code> <span class="tag measured">M</span>), with a fixed <code>glyph-cache-max = 8192</code> (up from 4096) in a 2048&times;2048 R8 atlas (4&nbsp;MB).</li>
+  <li><strong>Fractional-Pixel Smooth Scroll:</strong> <code>drawTermGridV2()</code> offsets scrollable cells, spans, and images by <code>(-meta.scroll_x_px, -meta.scroll_y_px)</code> in the vertex coordinates while keeping the window's SDF <code>u_clip_rect</code> fixed (and skipping scroll offset for <code>layer >= 1</code> sticky headers and popups). Sub-pixel scrolling costs <strong>zero</strong> extra draw calls or buffer copies on AGX <span class="tag inferred">I</span>.</li>
+  <li><strong>Direct GPU Image Compositing:</strong> Maintain a fixed pool <code>image_textures: [256]ImageTex</code> in <code>GpuRenderer</code> (<code>GL_TEXTURE_2D</code> for <code>memfd</code> RGBA uploads, <code>GL_TEXTURE_EXTERNAL_OES</code> via <code>eglCreateImageKHR</code> for <code>dma_buf</code>). Draw each <code>ImagePlacement</code> sorted by <code>(layer, z_index)</code> using the existing <code>window_2d_frag</code> / <code>window_ext_frag</code> SDF rounded-box shader (<code>shaders.malm:12-41</code> <span class="tag measured">M</span>). Hardware bilinear filtering on AGX replaces <code>brygga-panes.c:1128-1168</code>'s CPU loop completely.</li>
+  <li><strong>Incremental Row Vertex Cache:</strong> Cache one static-sized CPU vertex array per visible surface slot; when <code>frame_gen == prev_gen + 1</code> and <code>FULL_DAMAGE</code> is clear, only rebuild quads for rows whose bit is set in <code>row_dirty[8]</code>. Typing one character updates 1 row instead of scanning 8,000+ cells <span class="tag inferred">I</span>.</li>
+</ul>
+
+<h2 id="native-apps">3. Native SGTG v2 Backends: <code>tern</code> and <code>skal</code></h2>
+
+<p>Both <code>tern</code> and <code>skal</code> detect <code>SGTG2_SOCKET</code> (or <code>KAJ_NATIVE_FD</code> when launched inside a <code>kaj</code> pane) at startup. If absent (e.g., over SSH or in headless tests), they fall back transparently to their existing VT100/PTY backend <span class="tag inferred">I</span>.</p>
+
+<div class=split>
+  <div class=card>
+    <h3><code>tern</code> Native SGTG v2 Backend</h3>
+    <p><code>tern/src/ui/draw.zig:31-50</code> already maintains a 128-bit packed <code>Cell</code> grid with per-row <code>Wyhash</code> diffing <span class="tag measured">M</span>. Instead of calling <code>flushGrid()</code> to format ANSI SGR into <code>out_bufs</code>, the SGTG v2 backend:</p>
+    <ul>
+      <li><strong>Zero-escape grid copy:</strong> Translates changed rows directly into <code>FrameSlot.cells</code> and sets their bits in <code>row_dirty</code>, deleting <code>scrollBands()</code> DECSTBM hacks and DEC 2026 sync wrapping.</li>
+      <li><strong>Proportional prose in <code>*varv inbox*</code> &amp; Org buffers:</strong> <code>tern.varv.view</code> tags prose paragraphs and headings with <code>:face :prose</code>; <code>draw.zig</code> emits <code>TextSpan</code> records with <code>prose_regular</code>/<code>prose_bold</code>/<code>prose_italic</code> at larger heading sizes (e.g. 28&nbsp;px H1, 22&nbsp;px body) while fenced code blocks stay in crisp 20&nbsp;px <code>mono_regular</code> right underneath—in the same buffer and same scroll coordinate space!</li>
+      <li><strong>Native <code>varv-images</code>:</strong> <code>tern.mod.varv</code> decodes each PNG once into a sealed <code>memfd</code> (or caches by mtime/hash), registers it via <code>OP_ATTACH_IMAGE</code>, and emits <code>ImagePlacement</code> rects anchored to document Y coordinates. <code>U+10EEEE</code> placeholders, <code>img_diacritics[128]</code>, and <code>varv-image-resend</code> are retired <span class="tag measured">M</span>.</li>
+      <li><strong>Pixel-smooth touchpad scroll:</strong> Touchpad <code>PointerScroll</code> deltas from <code>input_fd</code> update <code>w.scroll_y_px</code> continuously; when <code>|scroll_y_px| &ge; cell_h</code>, <code>w.top</code> advances by 1 logical line and <code>scroll_y_px</code> wraps modulo <code>cell_h</code>.</li>
+      <li><strong>Native pair panes:</strong> Replaces <code>tern/src/ui/term.zig</code>'s dual-PTY <code>fd_out[0..1]</code> splice with a second SGTG v2 surface fd handed by <code>kaj</code>.</li>
+    </ul>
+  </div>
+
+  <div class=card>
+    <h3><code>skal</code> Native SGTG v2 Backend</h3>
+    <p><code>skal</code> already separates structured values (<code>skal.value</code>), table layout (<code>skal.table</code>), interactive exploration (<code>skal.explore</code>), and prompt drawing (<code>skal.screen</code>) <span class="tag measured">M</span>. Under SGTG v2:</p>
+    <ul>
+      <li><strong>Structured output blocks:</strong> Instead of flattening a seq of maps into ANSI-padded strings via <code>skal.table/render</code>, <code>skal</code> emits a <code>TableDesc</code> + cell <code>TextSpan</code>s clipped to each column's <code>col_x_px</code>, with sticky headers, zebra rows, right-aligned numeric columns, and crisp GPU borders.</li>
+      <li><strong>Zero-flicker inline <code>explore</code>:</strong> Clicking a column header in a rendered <code>skal</code> table (or pressing <code>Alt+E</code>) sorts or drills down <em>in place</em> without switching to an alt-screen VT mode, while still yanking exact Clojure access paths like <code>(-&gt; *1 (nth 3) :size)</code> (<code>skal/src/skal/explore.clj:94-117</code> <span class="tag measured">M</span>).</li>
+      <li><strong>Zero-flicker prompt &amp; pager:</strong> <code>skal.screen/render</code> stops emitting fragile <code>ESC[A</code>/<code>ESC[K</code>/<code>ESC[J</code> cursor-up choreography (<code>skal/src/skal/screen.clj:104-142</code> <span class="tag measured">M</span>) and writes styled prompt spans + completion popup overlays (<code>layer = 2</code>) directly into the frame slot.</li>
+      <li><strong>External command passthrough:</strong> When <code>skal</code> runs a legacy interactive command (<code>git log</code>, <code>nvim</code>, <code>htop</code>), <code>kaj</code> switches the pane's active source to the child's PTY + <code>libghostty-vt</code> generator seamlessly; when the child exits, <code>skal</code> resumes direct SGTG v2 ownership.</li>
+    </ul>
+  </div>
+</div>
+
+<h2 id="kaj">4. Part B: <code>kaj</code> — Zig/Malm Multiplexer Retiring Rex, Brygga Hub &amp; Brygga-Panes</h2>
+
+<p><strong><code>kaj</code></strong> (Swedish for <em>quay</em>—where boats tie up next to <code>segel</code> and <code>virke</code>) is a single, self-contained, MIT-licensed Zig + Malm daemon that replaces <strong>three</strong> current processes:</p>
+
+<div class=table><table>
+  <thead><tr><th>Current Component</th><th>Language / License</th><th>LOC / Artifact</th><th>Replaced in <code>kaj</code> By</th></tr></thead>
+  <tbody>
+    <tr><td><code>rex</code> server (<code>modules/engstrand/packages/rex.scm</code>)</td><td>Closed Go binary, <strong>no license</strong> <span class="tag measured">M</span></td><td>Prebuilt aarch64 blob (1.0.1)</td><td><code>kaj</code> core session/tab/pane supervisor + PTY manager + <code>libghostty-vt 1.0.1</code></td></tr>
+    <tr><td><code>brygga</code> hub (<code>desktop/build/brygga/src/brygga/</code>)</td><td>Babashka Clojure</td><td>~212&nbsp;KB / 13 files <span class="tag measured">M</span></td><td><code>kaj</code> Malm-verified state machine (tabs, focus, names, hints, OSC 7501/7577, <code>reconcile-rex!</code> &rarr; <code>reconcile-kaj!</code>)</td></tr>
+    <tr><td><code>brygga-panes</code> (<code>desktop/build/brygga/csrc/brygga-panes.c</code>)</td><td>C + FreeType + Wayland</td><td>2,827 lines <span class="tag measured">M</span></td><td>Eliminated: <code>kaj</code> emits SGTG v2 directly to <code>segel</code> (and optional thin <code>wl_surface</code> proxy for Wayland tiling)</td></tr>
+  </tbody>
+</table></div>
+
+<h3>4.1 Internal Architecture of <code>kaj</code></h3>
+<p>Following <code>segel</code>'s proven split between pure verified logic in Malm (<code>.malm</code> &rarr; emitted Zig checked by differential tests) and thin POSIX/IO edges in Zig <span class="tag measured">M</span>, <code>kaj</code> runs a single-threaded <code>epoll</code>/<code>io_uring</code> event loop with optional worker threads only for PNG decoding and zstd snapshot compression:</p>
+
+<ul>
+  <li><strong>Pure State Machine in Malm (<code>src/state.malm</code>, <code>src/tabs.malm</code>, <code>src/resume.malm</code>):</strong> Owns sessions, tab ordering, MRU focus, close-heir semantics (right neighbour else left—matching <code>brygga/verify/quint/tabs.qnt</code> natively instead of fighting Rex's "focus previous" behavior <span class="tag measured">M</span>), close-confirmation guards for live editors or working/blocked agents, tab auto-naming from foreground process/cwd/OSC 2, and tiny-finger hint generation (<code>brygga/src/brygga/hints.clj</code> patterns).</li>
+  <li><strong>Dual-Mode Pane Backing (<code>PaneSource</code> union):</strong>
+    <ul>
+      <li><code>.pty_vt</code>: Owns the POSIX PTY master fd (<code>openpty</code>), child process group, and <strong>one</strong> <code>libghostty-vt 1.0.1</code> terminal (MIT, already packaged in <code>modules/engstrand/packages/ghostty.scm:232-280</code> <span class="tag measured">M</span>). On PTY readability, feeds bytes directly into <code>ghostty_terminal_vt_write()</code>, honors DEC mode 2026 via <code>on_render_hold</code> (1000&nbsp;ms timeout, matching <code>brygga-panes.c:596-619</code> <span class="tag measured">M</span>), intercepts OSC 7501 (agent status), OSC 7577 (program resume), and Kitty graphics (decoding PNGs off-thread into sealed <code>memfd</code>s), then writes dirty rows straight into the pane's SGTG v2 slab.</li>
+      <li><code>.native_sgtg2</code>: Spawns <code>tern</code> or <code>skal</code> with <code>KAJ_NATIVE_FD=&lt;socketpair&gt;</code>. The child allocates its own sealed SGTG v2 slab + <code>wake_efd</code> and passes them to <code>kaj</code> via <code>SCM_RIGHTS</code>. <code>kaj</code> forwards the <em>exact same fds</em> to <code>segel</code> (<strong>zero copy</strong> on the local hot path!) while retaining a read-only mapping so <code>kaj</code> can extract text for tiny-finger hints, search, scrollback, and phone delta-sync <span class="tag inferred">I</span>.</li>
+    </ul>
+  </li>
+  <li><strong>Wayland Surface Binding &amp; Declarative Placement:</strong> <code>kaj</code> opens one Wayland connection to <code>segel</code> and registers a minimal 1&times;1 <code>xdg_toplevel</code> (class <code>dev.engstrand.KajPane</code>) per mapped pane, immediately binding its SGTG v2 slab via <code>segel-sgtg2.sock</code>. Because <code>kaj</code> holds both the tab model and the Wayland surface IDs in one process, tab open/close/reorder sends one atomic <code>segel.main/reconcile-kaj!</code> IPC call with zero race window between hub and renderer <span class="tag inferred">I</span>.</li>
+  <li><strong><code>kaj ctl</code> CLI &amp; Leader Integration:</strong> Replaces <code>rex -C brygga do ...</code> and <code>desktop/lib/mux.clj</code> with a fast binary/EDN Unix socket (<code>$XDG_RUNTIME_DIR/kaj/kaj.sock</code>) so <code>segel</code>'s <code>Alt+Space</code> leader tree, <code>Super+Return</code>/<code>Super+B</code>/<code>Super+G</code>, <code>winhint</code> (Cmd+F), and <code>varv say --from kaj</code> work with sub-millisecond dispatch <span class="tag guess">G</span>.</li>
+</ul>
+
+<h3>4.2 Local Control &amp; Binary Wire Framing</h3>
+<pre><code>// Local Unix socket protocol ($XDG_RUNTIME_DIR/kaj/kaj.sock) and Kaj &lt;-&gt; Segel SGTG2 control
+pub const MsgHeader = extern struct {
+    magic: u16 = 0x4B4A,   // "KJ"
+    opcode: u16,           // enum KajOp
+    payload_len: u32,      // bounded &lt;= 4 MiB (TigerStyle)
+    req_id: u64,           // 0 for unsolicited events
+};
+
+pub const KajOp = enum(u16) {
+    // Segel &lt;-&gt; Kaj SGTG v2 handoff (with SCM_RIGHTS fds)
+    attach_surface   = 0x0101, // payload: {wl_surface_id, pane_id} + fds [slab_fd, wake_efd, input_fd?]
+    detach_surface   = 0x0102, // payload: {pane_id}
+    attach_image     = 0x0103, // payload: {pane_id, image_id, w, h, stride, fmt, kind} + fd [memfd|dmabuf]
+    drop_image       = 0x0104, // payload: {pane_id, image_id}
+    // Native app (tern/skal) &lt;-&gt; Kaj
+    native_bind      = 0x0201, // child passes its SGTG2 fds to Kaj
+    native_resume    = 0x0202, // structured resume record (argv, cwd, state_blob_path, mac)
+    native_value_put = 0x0203, // skal publishes *1 structured value snapshot for phone/reboot
+    // Phone PWA &lt;-&gt; varv.web &lt;-&gt; Kaj
+    phone_sub        = 0x0301, // subscribe to pane_id with phone's independent (cols, rows)
+    phone_delta      = 0x0302, // compact binary cell-grid delta or structured TableChunk
+    phone_input      = 0x0303, // UTF-8 bytes, structured key, or table sort/drill action
+    // Multiplexer control (replacing rex -C brygga do)
+    cmd_exec         = 0x0401, // EDN command map {:op :tab/close, ...}
+    hints_query      = 0x0402, // returns tiny-finger targets + physical pixel rects directly
+};</code></pre>
+
+<h2 id="phone">5. Phone Delta-Sync over Tailscale in <code>varv</code>'s Scittle PWA</h2>
+
+<p>Today, <code>varv.web</code> already runs an authenticated, Tailscale-published HTTP/SSE server on <code>127.0.0.1:8766</code> (published via <code>tailscale serve --bg --https=8443</code>, <code>varv/src/varv/web.clj:23-24, 653-660</code> <span class="tag measured">M</span>) serving a zero-build Scittle + Replicant PWA (<code>varv/src/varv/web/{index.html,app.cljs}</code>) with lazy-loaded tabs (<code>&lt;link rel="x-varv-lazy" data-name="jj" href="/jj.cljs"&gt;</code>, <code>index.html:16</code> <span class="tag measured">M</span>). Adding a lazy-loaded <code>/term.cljs</code> tab directly inside <code>varv</code> eliminates the closed-source Rex mobile app and Rex's separate tailnet node entirely.</p>
+
+<h3>5.1 Independent Phone Viewport (Zero Laptop Size Tug-of-War)</h3>
+<p>In Rex, a pane has one canonical size, causing the laptop and phone to fight over <code>own_block</code> (<code>brygga/README.md:87-94</code> <span class="tag measured">M</span>). <code>kaj</code> solves this cleanly by decoupling presentation from ownership:</p>
+<ul>
+  <li><strong>Laptop always owns the PTY size</strong> when any local window is mapped; the phone never sends <code>TIOCSWINSZ</code> to a laptop-visible pane unless the user explicitly taps <em>"Fit to phone"</em> (e.g., when away from the desk with the lid closed) <span class="tag inferred">I</span>.</li>
+  <li><strong>Phone renders two modes natively in <code>term.cljs</code>:</strong>
+    <ol>
+      <li><em>Grid Delta Canvas/DOM mode (legacy CLIs &amp; <code>tern</code>):</em> <code>kaj</code> computes row-level diffs against the last acknowledged phone generation <code>ack_gen</code> and streams compact binary WebSocket frames over <code>/api/kaj/ws</code> (proxied by <code>varv.web</code> after checking <code>tailscale-user-login</code> and <code>same-origin?</code>). At mobile 48–60 cols or pan-zoomed laptop width, <code>term.cljs</code> paints directly to an HTML5 <code>&lt;canvas&gt;</code> (for 60&nbsp;fps scroll/pinch) with an invisible input sink for iOS/Android soft keyboards.</li>
+      <li><em>Structured Card/Table mode (native <code>skal</code> &amp; <code>varv</code>):</em> When a pane's top output is a structured <code>skal</code> value (from <code>native_value_put</code>), <code>kaj</code> pushes the typed JSON/EDN table directly to Replicant—so the phone renders a native touch-sortable, horizontally scrollable card/table instead of microscopic 160-column wrapped terminal text <span class="tag inferred">I</span>!</li>
+    </ol>
+  </li>
+</ul>
+
+<h3>5.2 Compact Binary Cell-Grid Delta Wire Format</h3>
+<p>Every WebSocket binary frame from <code>kaj</code> &rarr; <code>varv.web</code> &rarr; phone carries a tiny header plus only changed rows, RLE-compressed across identical style runs:</p>
+
+<pre><code>// Phone WebSocket binary frame (little-endian, decoded via JS DataView in term.cljs)
+// [0..1]   u16  pane_id
+// [2..9]   u64  gen            (monotonic; phone echoes in ACK frame)
+// [10..11] u16  cols
+// [12..13] u16  rows
+// [14..15] i16  cursor_x
+// [16..17] i16  cursor_y
+// [18]     u8   flags          (bit0=KEYFRAME, bit1=CURSOR_VIS, bit2=DEFLATE, bit3=HAS_STRUCTURED_VAL)
+// [19]     u8   changed_rows   (count of RowDelta records following; 0 = cursor-only update)
+//
+// Repeated `changed_rows` times:
+//   u16 row_idx
+//   u16 run_count
+//   Repeated `run_count` times:
+//     u32 fg_rgba, u32 bg_rgba, u16 attrs, u16 utf8_byte_len, u8[utf8_byte_len] text
+//
+// Typical bandwidth:
+//   - Typing 1 character: 20 B hdr + 1 row (~45–95 B)  [G]
+//   - Full 120×40 keyframe: ~8–18 KiB uncompressed, ~2–4 KiB gzip/deflate  [I]
+//   - Slow/cellular backpressure: if unacked frames &gt; 2, kaj coalesces intermediate
+//     generations and sends one merged delta on the next ACK (never queues stale frames).</code></pre>
+
+<figure class=fig>
+<svg viewBox="0 0 880 265" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Phone binary delta-sync and detach/reboot persistence lifecycle">
+  <defs>
+    <marker id="a1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#2f6f8f"/></marker>
+    <marker id="a2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#2e7d4f"/></marker>
+    <marker id="a3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#7a4fa0"/></marker>
+  </defs>
+  <rect x="6" y="6" width="868" height="253" rx="10" fill="#faf9f5" stroke="#dedad0"/>
+
+  <!-- Left half: Phone Delta-Sync -->
+  <text x="18" y="26" font-size="12.5" font-weight="700" fill="#2f6f8f">A. Phone Delta-Sync (Tailscale HTTPS + varv.web)</text>
+  <rect x="18" y="38" width="414" height="210" rx="8" fill="#fff" stroke="#2f6f8f"/>
+
+  <g font-size="10.5" text-anchor="middle">
+    <rect x="30" y="52" width="110" height="36" rx="5" fill="#e4f3ea" stroke="#2e7d4f"/>
+    <text x="85" y="68" font-weight="700">kaj daemon</text>
+    <text x="85" y="81" font-size="9" fill="#5d6678">SGTG2 + VT state</text>
+
+    <rect x="170" y="52" width="110" height="36" rx="5" fill="#e6f0f5" stroke="#2f6f8f"/>
+    <text x="225" y="68" font-weight="700">varv.web :8766</text>
+    <text x="225" y="81" font-size="9" fill="#5d6678">tailscale-user auth</text>
+
+    <rect x="310" y="52" width="110" height="36" rx="5" fill="#f0e9f6" stroke="#7a4fa0"/>
+    <text x="365" y="68" font-weight="700">Phone Scittle</text>
+    <text x="365" y="81" font-size="9" fill="#5d6678">term.cljs (lazy)</text>
+  </g>
+  <!-- Lifelines -->
+  <line x1="85" y1="88" x2="85" y2="238" stroke="#dedad0" stroke-width="1.5"/>
+  <line x1="225" y1="88" x2="225" y2="238" stroke="#dedad0" stroke-width="1.5"/>
+  <line x1="365" y1="88" x2="365" y2="238" stroke="#dedad0" stroke-width="1.5"/>
+
+  <g font-size="9.5">
+    <line x1="365" y1="108" x2="228" y2="108" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#a1)"/>
+    <text x="296" y="103" text-anchor="middle" fill="#2f6f8f">WSS /api/kaj/ws (last_gen)</text>
+    <line x1="225" y1="122" x2="88" y2="122" stroke="#2f6f8f" stroke-width="1.5" marker-end="url(#a1)"/>
+    <text x="155" y="117" text-anchor="middle" fill="#2f6f8f">auth OK → phone_sub</text>
+
+    <line x1="85" y1="146" x2="362" y2="146" stroke="#2e7d4f" stroke-width="1.7" marker-end="url(#a2)"/>
+    <text x="225" y="141" text-anchor="middle" fill="#2e7d4f">KEYFRAME or RowDelta[gen=42] (~60 B) + TableJSON</text>
+
+    <line x1="365" y1="172" x2="88" y2="172" stroke="#7a4fa0" stroke-width="1.5" marker-end="url(#a3)"/>
+    <text x="225" y="167" text-anchor="middle" fill="#7a4fa0">ACK(gen=42) + phone_input(keys / table sort)</text>
+
+    <rect x="30" y="192" width="390" height="44" rx="5" fill="#f7efdc" stroke="#8a6a1f"/>
+    <text x="40" y="209" font-weight="700" fill="#8a6a1f">Backpressure &amp; Sleep Reconnect:</text>
+    <text x="40" y="224" fill="#1c2230">If phone sleeps / lags (&gt;2 unacked gens), kaj merges dirty rows into 1</text>
+    <text x="40" y="234" fill="#1c2230">delta on reconnect. Laptop pane size is untouched (0 resize flicker).</text>
+  </g>
+
+  <!-- Right half: Detach & Reboot Lifecycle -->
+  <text x="448" y="26" font-size="12.5" font-weight="700" fill="#7a4fa0">B. Detach, Reboot (kaj-save) &amp; Structured Value Resume</text>
+  <rect x="448" y="38" width="414" height="210" rx="8" fill="#fff" stroke="#7a4fa0"/>
+
+  <g font-size="10">
+    <rect x="462" y="52" width="180" height="48" rx="5" fill="#e4f3ea" stroke="#2e7d4f"/>
+    <text x="470" y="68" font-weight="700" fill="#2e7d4f">1. Live Session</text>
+    <text x="470" y="82" fill="#5d6678">OSC 7577 MAC reports (tern/skal/pi)</text>
+    <text x="470" y="94" fill="#5d6678">+ skal *1..*3 values in SQLite/EDN</text>
+
+    <line x1="642" y1="76" x2="668" y2="76" stroke="#7a4fa0" stroke-width="1.6" marker-end="url(#a3)"/>
+
+    <rect x="672" y="52" width="176" height="48" rx="5" fill="#f8e3e0" stroke="#b3382c"/>
+    <text x="680" y="68" font-weight="700" fill="#b3382c">2. Shutdown: kaj-save</text>
+    <text x="680" y="82" fill="#5d6678">Shepherd stops kaj BEFORE</text>
+    <text x="680" y="94" fill="#5d6678">user-processes (SIGTERM, 5s)</text>
+
+    <line x1="760" y1="100" x2="760" y2="122" stroke="#7a4fa0" stroke-width="1.6" marker-end="url(#a3)"/>
+
+    <rect x="462" y="126" width="386" height="46" rx="5" fill="#f0e9f6" stroke="#7a4fa0"/>
+    <text x="470" y="142" font-weight="700" fill="#7a4fa0">3. Atomic Checkpoint (~/.local/state/kaj/checkpoint.bin + values/)</text>
+    <text x="470" y="156" fill="#1c2230">Tabs, layout, placement, scrollback zstd, verified OSC 7577 records,</text>
+    <text x="470" y="167" fill="#1c2230">&amp; skal structured values (up to 4 MiB/pane, mode 0600, fsync + rename).</text>
+
+    <line x1="655" y1="172" x2="655" y2="192" stroke="#2e7d4f" stroke-width="1.6" marker-end="url(#a2)"/>
+
+    <rect x="462" y="196" width="386" height="42" rx="5" fill="#e6f0f5" stroke="#2f6f8f"/>
+    <text x="470" y="212" font-weight="700" fill="#2f6f8f">4. Boot / Reattach: Instant Restore</text>
+    <text x="470" y="226" fill="#1c2230">Paints saved scrollback at 0 ms, respawns trusted argv (tern --resume,</text>
+    <text x="470" y="235" fill="#1c2230">skal --restore-values, pi --resume), places silently via reconcile-kaj!.</text>
+  </g>
+</svg>
+<figcaption><strong>Figure 3.</strong> (A) Phone delta-sync piggybacking on <code>varv.web</code>'s Tailscale auth with coalesced backpressure; (B) clean shutdown and reboot recovery preserving both terminal scrollback and structured <code>skal</code> values.</figcaption>
+</figure>
+
+<h2 id="persistence">6. Session Persistence: <code>kaj-save</code>, OSC 7577 &amp; Structured <code>skal</code> Values</h2>
+
+<p>Guix system shutdown stops <code>user-processes</code> by sending <code>SIGTERM</code> to every user process simultaneously. As documented in <code>modules/engstrand/features/terminal-mux.scm:18-42</code> <span class="tag measured">M</span>, if child shells die before the multiplexer writes its checkpoint, tabs vanish on reboot. <code>kaj</code> inherits and improves that guarantee:</p>
+
+<ul>
+  <li><strong><code>kaj-save</code> Shepherd Service:</strong> Direct replacement for <code>%rex-save-service</code> in <code>terminal-mux.scm</code>. Its <code>requirement</code> is <code>'(user-processes)</code> so Shepherd runs its <code>stop</code> handler <em>before</em> killing user shells: sends <code>SIGTERM</code> to <code>kaj</code> (identified by PID file <code>$XDG_RUNTIME_DIR/kaj/kaj.pid</code> instead of <code>pkill -f</code> substring matching) and waits up to 5&nbsp;s for clean checkpoint + exit.</li>
+  <li><strong>OSC 7577 Wire Compatibility:</strong> <code>kaj</code> injects a 256-bit base64url <code>OSC7577_TOKEN</code> into every pane's environment and validates incoming <code>\x1b]7577;pid=...:time=...:argv=...:cwd=...:mac=&lt;hex-sha256&gt;\x1b\\</code> records using the exact protocol already implemented in <code>tern/src/clj/tern/resume.clj:35-47</code> and <code>skal/src/skal/resume.clj:28-36</code> <span class="tag measured">M</span>. Existing <code>tern</code>, <code>skal</code>, and <code>pi</code> resume logic works unchanged on day one!</li>
+  <li><strong>Structured <code>skal</code> Value Persistence (Beyond VT100):</strong> After each REPL evaluation whose result is a collection or map, <code>skal</code> sends a bounded EDN/Transit snapshot (<code>*1</code>, <code>*2</code>, <code>*3</code>, plus active <code>explore</code> stack and column sort/filter state, capped at 4&nbsp;MiB per pane) over <code>native_value_put</code>. <code>kaj</code> stores it atomically in <code>~/.local/state/kaj/values/&lt;pane-id&gt;.edn.zst</code> (mode <code>0600</code>). Across both detach/reattach and machine reboot, <code>skal --restore-values &lt;path&gt;</code> rehydrates <code>*1</code>..<code>*3</code> and re-emits the interactive <code>TableDesc</code>—so <code>(-&gt; *1 (filter #(&gt; (:size %) 1000)))</code> still works after a reboot <span class="tag inferred">I</span>.</li>
+  <li><strong>Scrollback &amp; Zero-Flash Revival:</strong> On reboot, <code>kaj</code> immediately populates each pane's SGTG v2 slab from its saved zstd-compressed cell snapshot (0&nbsp;ms visual continuity, no empty black pane), spawns the verified OSC 7577 command, and applies <code>placement.edn</code> silently onto its saved workspace via <code>reconcile-kaj!</code> without stealing focus from Chrome (matching <code>brygga/README.md:55-62</code> <span class="tag measured">M</span>).</li>
+</ul>
+
+<h2 id="bounds">7. TigerStyle Bounds, Failure Modes &amp; Security Model</h2>
+
+<p>Every hot-path table in both SGTG v2 and <code>kaj</code> has a compile-time capacity declared in Malm (<code>limits.malm</code>), asserted on read and write, and verified with <code>virke</code>'s <code>alloc.Tracking.freeze(.panic)</code> so the 60&nbsp;Hz compositor frame path performs <strong>zero</strong> heap allocations <span class="tag measured">M</span>.</p>
+
+<h3>7.1 Static Resource Bounds</h3>
+<div class=table><table>
+  <thead><tr><th>Resource</th><th>Hard Bound</th><th>Memory / Budget</th><th>Overflow Behavior</th></tr></thead>
+  <tbody>
+    <tr><td>SGTG v2 surfaces in <code>segel</code></td><td class=num><code>64</code> (up from v1's 32)</td><td>64 &times; ~2.5&nbsp;MiB virtual (resident only for visible/active)</td><td>Refuse attach with <code>ENOSPC</code>; client falls back to Wayland SHM</td></tr>
+    <tr><td>Cells per frame slot</td><td class=num><code>32,768</code> (512 rows max)</td><td>512&nbsp;KiB / slot</td><td>Clamp <code>cols * rows</code>; reject invalid header</td></tr>
+    <tr><td><code>TextSpan</code>s / UTF-8 arena</td><td class=num><code>4,096</code> / <code>128 KiB</code></td><td>160&nbsp;KiB + 128&nbsp;KiB / slot</td><td>Truncate with ellipsis badge; assert in Debug</td></tr>
+    <tr><td>GPU images per surface / global</td><td class=num><code>64</code> / <code>256</code> (320&nbsp;MiB cap)</td><td>LRU eviction matching Ghostty <code>image-storage-limit</code> <span class="tag measured">M</span></td><td>Evict oldest off-screen image texture first</td></tr>
+    <tr><td><code>kaj</code> sessions / panes</td><td class=num><code>16</code> / <code>128</code></td><td>Fixed arena; ~1&nbsp;MiB VT scrollback per pane (zstd compressed)</td><td>Return explicit error on <code>pane/new</code>; never OOM</td></tr>
+    <tr><td><code>skal</code> persisted value blob</td><td class=num><code>4 MiB</code> / pane (uncompressed)</td><td>Bounded disk + restore latency (&lt;15&nbsp;ms <span class="tag guess">G</span>)</td><td>Keep metadata summary + truncated preview; warn user</td></tr>
+    <tr><td>DEC 2026 sync hold timeout</td><td class=num><code>1000 ms</code></td><td>Matches <code>brygga-panes.c:596</code> <span class="tag measured">M</span></td><td>Force-release hold so crashed apps never freeze a pane</td></tr>
+    <tr><td>Phone unacked delta window</td><td class=num><code>2</code> frames in flight</td><td>&le;128&nbsp;KiB queued / client</td><td>Coalesce dirty row bitset until ACK arrives</td></tr>
+  </tbody>
+</table></div>
+
+<h3>7.2 Failure Modes &amp; Containment</h3>
+<div class=table><table>
+  <thead><tr><th>Failure Scenario</th><th>Detection</th><th>Containment &amp; Recovery</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Producer crashes (<code>SIGSEGV</code>/<code>SIGKILL</code>) mid-frame</strong></td><td><code>slot_seq[w]</code> left odd; Wayland/socket EOF</td><td><code>segel</code> never reads an odd <code>slot_seq</code>; keeps last even slot for <code>close_ghost</code>, then unmaps on EOF. <code>kaj</code> marks pane exited and keeps scrollback visible (or re-opens if unexpected).</td></tr>
+    <tr><td><strong>Malicious/buggy client truncates shm</strong></td><td>Blocked at attach time</td><td><code>segel</code> requires <code>F_SEAL_SHRINK | F_SEAL_GROW</code> on every <code>memfd</code> via <code>fcntl(F_GET_SEALS)</code>; refuses unsealed fds. Zero <code>SIGBUS</code> surface <span class="tag inferred">I</span>.</td></tr>
+    <tr><td><strong>Out-of-bounds offset in <code>TextSpan</code> or <code>ImagePlacement</code></strong></td><td>Bounds check on every read in <code>segel</code></td><td>Clamp/reject any span with <code>utf8_off + utf8_len &gt; meta.utf8_len</code> or unknown <code>image_id</code>; increment <code>FrameAudit.sgtg_invalid_frames</code>, never panic compositor.</td></tr>
+    <tr><td><strong><code>kaj</code> daemon crashes or upgrades</strong></td><td><code>segel</code> loses SGTG2 socket; Shepherd/wrapper restarts</td><td><code>kaj</code> reloads last checkpoint + OSC 7577 resume records. (Future optional extension: FD-passing exec reload via <code>SCM_RIGHTS</code> so live PTYs survive a <code>kaj</code> binary upgrade <span class="tag guess">G</span>.)</td></tr>
+    <tr><td><strong>Runaway PTY output (<code>yes</code> / 100&nbsp;MB dump)</strong></td><td><code>DRAIN_MAX = 4 MiB</code> per tick (<code>brygga-panes.c:548</code> <span class="tag measured">M</span>)</td><td><code>kaj</code> drains PTY in bounded chunks, coalesces SGTG v2 publish to display refresh (60&nbsp;Hz), never starves keyboard input or other panes.</td></tr>
+    <tr><td><strong>Phone drops Wi-Fi / Tailscale 502</strong></td><td>WebSocket close / 10&nbsp;s request timeout (<code>app.cljs:70,84</code> <span class="tag measured">M</span>)</td><td><code>term.cljs</code> keeps last painted canvas marked <em>Reconnecting</em>, auto-reconnects on <code>visibilitychange</code>/<code>online</code>, and sends <code>last_gen</code> for incremental catch-up or keyframe.</td></tr>
+  </tbody>
+</table></div>
+
+<h3>7.3 Security Model</h3>
+<ul>
+  <li><strong>Local IPC &amp; FD Capability Discipline:</strong> Both <code>segel-sgtg2.sock</code> and <code>kaj.sock</code> live in <code>0700</code> directories under <code>$XDG_RUNTIME_DIR</code> and verify <code>SO_PEERCRED</code> <code>uid == getuid()</code>. Compositor maps slabs strictly <code>PROT_READ</code>. <code>segel</code> never opens file paths supplied by clients—images must arrive as capability fds (<code>memfd</code>/<code>dmabuf</code>), preventing confused-deputy file disclosure.</li>
+  <li><strong>Remote Tailnet Auth (Zero New Attack Surface):</strong> <code>kaj</code> binds <strong>no</strong> TCP port and embeds <strong>no</strong> tailnet node. Remote phone traffic terminates in <code>varv.web</code> over Tailscale Serve HTTPS, inheriting its existing strict <code>tailscale-user-login == owner</code> header gate and <code>same-origin?</code> WebSocket Origin check (<code>varv/src/varv/web.clj:621-626</code> <span class="tag measured">M</span>).</li>
+  <li><strong>OSC 7577 Resume Hardening:</strong> <code>kaj</code> validates the SHA-256 MAC against the pane's private <code>OSC7577_TOKEN</code>, rejects control characters, relative <code>cwd</code>s, or frames &gt;2048 bytes, and only auto-respawns commands matching an explicit trusted binary allowlist in <code>~/.config/kaj/config.edn</code> (<code>skal</code>, <code>tern</code>, <code>pi</code>, <code>jjui</code>, <code>varv</code>)—preventing untrusted SSH output or malicious <code>cat</code> files from executing arbitrary commands after reboot <span class="tag inferred">I</span>.</li>
+</ul>
+
+<h2 id="verify">8. Verification Gates: Quint, PBT, <code>virke</code> &amp; <code>test-display</code></h2>
+
+<p>No component swaps in until every automated gate below is green in <code>desktop/build/checks/checks.edn</code> and <code>./check.sh</code>:</p>
+
+<div class=table><table>
+  <thead><tr><th>Layer</th><th>Tooling &amp; Suites</th><th>Concrete Invariants &amp; Pass Criteria</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>1. Formal Models</strong></td>
+      <td>Quint + TLC (<code>verify/quint/</code>), extending <code>brygga/verify/quint/{tabs,resume,restore,windows}.qnt</code> <span class="tag measured">M</span></td>
+      <td>
+        <code>sgtg2_triple.qnt</code>: wait-free triple-buffer protocol proves <em>no torn frame</em> and <em>no ABA overwrite</em> across arbitrary interleavings.<br>
+        <code>kaj_tabs.qnt</code> (157k+ states): exact parity on close-heir focus, numbering, and move laws.<br>
+        <code>kaj_resume.qnt</code> &amp; <code>kaj_phone_sync.qnt</code>: no lost resume record across reboot; phone never resizes laptop-owned pane; coalesced deltas converge to server state.
+      </td>
+    </tr>
+    <tr>
+      <td><strong>2. Property-Based &amp; Differential Tests</strong></td>
+      <td><code>desktop/build/pbt</code>, Malm differential tests, <code>segel/test/netem</code> (Hegel)</td>
+      <td>
+        Every <code>.malm</code> module in <code>kaj</code> differentially tested against its reference model.<br>
+        Fuzz SGTG v2 slabs with mutated headers, odd <code>slot_seq</code>, out-of-range <code>utf8_off</code>, and unknown <code>image_id</code> &rarr; <code>segel</code> never crashes or leaks.<br>
+        Impaired-link Hegel tests over <code>netem</code> (packet loss, reordering, reconnects) proving phone delta decoder reconstructs the exact <code>libghostty-vt</code> cell grid.
+      </td>
+    </tr>
+    <tr>
+      <td><strong>3. Perf &amp; Allocation Gates</strong></td>
+      <td><code>virke</code> (<code>zig build check-allocations</code>, <code>zig build perf</code> on M1 P-cores 4–7, <code>virke-guard</code>) <span class="tag measured">M</span></td>
+      <td>
+        <strong>0 heap allocations</strong> on <code>segel</code>'s <code>drawTermGridV2()</code> frame path (<code>alloc.Tracking.freeze(.panic)</code>).<br>
+        <strong>Target budgets <span class="tag guess">G</span>:</strong> key-to-AGX-present latency &lt;2.0&nbsp;ms p99 for native <code>tern</code>/<code>skal</code> (vs. ~6–12&nbsp;ms today through 6 hops <span class="tag guess">G</span>); tab switch &lt;1 frame (0&nbsp;ms blank frames); 10,000-line <code>*varv inbox*</code> scroll at steady 60&nbsp;fps (&lt;2.5&nbsp;ms GPU + CPU frame time); RSS per hidden pane &lt;3&nbsp;MiB (vs. 16–49&nbsp;MB dma-buf).
+      </td>
+    </tr>
+    <tr>
+      <td><strong>4. Headless Display E2E</strong></td>
+      <td><code>test-display</code> + <code>SEGEL_FRAME_AUDIT=1</code> (<code>audit.zig</code> <span class="tag measured">M</span>) + <code>grim</code> pixel checks</td>
+      <td>
+        <code>blank_pane_frames == 0</code>, <code>hole_frames == 0</code>, <code>ui_desync_frames == 0</code>, <code>reversal_frames == 0</code>, <code>grid_frames &gt; 0</code>.<br>
+        Port all existing <code>brygga</code> hidden-display suites: <code>verify:tabs</code>, <code>verify:close</code>, <code>verify:hints</code>, <code>verify:placement</code>, <code>verify:reconnect</code>, <code>verify:sync</code>, <code>verify:tabflicker</code>, plus new <code>verify:sgtg2-images</code> (checking rendered <code>varv-images</code> pixels vs. source PNG) and <code>verify:skal-reboot</code> (verifying <code>*1</code> table survives simulated <code>kaj-save</code> + restart).
+      </td>
+    </tr>
+  </tbody>
+</table></div>
+
+<h2 id="plan">9. Phased Implementation Plan, Stage 0 Spike &amp; Rollback</h2>
+
+<div class="card warn">
+  <strong>Stage 0: Go/No-Go Spike (3–5 days) — Prove SGTG v2 Core on M1 AGX Before Writing <code>kaj</code></strong>
+  <p>Build the minimal <code>virke.sgtg2</code> ABI + <code>segel</code> <code>SCM_RIGHTS</code> sealed-<code>memfd</code> attach + <code>FontFaceId</code> italic/prose atlas + <code>ImagePlacement</code> GLES2 pass, driven by a standalone 300-line Zig test client rendering a mock <code>*varv inbox*</code> (proportional headings, monospace code, 2 embedded PNGs, 60&nbsp;Hz fractional touchpad scroll) inside <code>test-display</code> and on real J313 hardware.</p>
+  <p><strong>Hard Go/No-Go Criteria:</strong> (1) <code>zig build check-allocations</code> = 0 allocs/frame; (2) 60&nbsp;fps smooth scroll with 2 inline 1024&times;1024 PNGs at &lt;3.0&nbsp;ms CPU+GPU frame time <span class="tag guess">G</span>; (3) <code>F_SEAL_SHRINK</code> rejects unsealed fds in unit test; (4) Quint <code>sgtg2_triple.qnt</code> passes TLC with 0 invariant violations. If AGX GLES2 atlas thrashing or HarfBuzz shaping latency exceeds budget, stop and revise the atlas/shaping strategy before touching <code>tern</code>, <code>skal</code>, or <code>rex</code>.</p>
+</div>
+
+<ol>
+  <li><strong>Stage 1 — SGTG v2 in <code>segel</code> &amp; <code>virke.sgtg2</code> (1–2 weeks):</strong> Land sealed-<code>memfd</code> + <code>eventfd</code> transport, triple-buffer seqlock reader, incremental <code>row_dirty</code> VBO cache, proportional + italic atlas faces, fractional <code>scroll_y_px</code>, and <code>ImagePlacement</code> GPU textures in <code>segel</code>. Keep SGTG v1 compatibility behind a version check during migration. <em>Rollback:</em> <code>SEGEL_GRID=0</code> falls back to Wayland buffers instantly.</li>
+  <li><strong>Stage 2 — Native SGTG v2 Backends for <code>tern</code> &amp; <code>skal</code> (2 weeks):</strong> Add <code>ui/sgtg2.zig</code> to <code>tern</code> (zero-PTY draw, proportional <code>*varv inbox*</code> prose, native GPU <code>varv-images</code> retiring <code>U+10EEEE</code>) and <code>skal.sgtg2</code> to <code>skal</code> (native <code>TableDesc</code>, inline click-to-sort/drill <code>explore</code>, flicker-free prompt). Both still work inside <code>rex</code> via PTY fallback when <code>SGTG2_SOCKET</code> is unset. <em>Rollback:</em> unset <code>SGTG2_SOCKET</code> or pass <code>--vt</code>.</li>
+  <li><strong>Stage 3 — <code>kaj</code> Daemon &amp; Full <code>rex</code>/<code>brygga</code> Parity (2–3 weeks):</strong> Build <code>kaj</code> (Zig + Malm + <code>libghostty-vt 1.0.1</code>) with session/tab state machine, PTY + native SGTG v2 pass-through, OSC 7501/7577, <code>skal</code> structured-value checkpointing, tiny-finger hints, <code>reconcile-kaj!</code>, and <code>kaj-save</code> Shepherd service. Run side-by-side with <code>rex</code> via a config toggle (<code>mux-backend :kaj | :rex</code>) until every <code>brygga</code> parity &amp; <code>test-display</code> suite passes against <code>kaj</code>. <em>Rollback:</em> flip <code>mux-backend</code> back to <code>:rex</code> or run <code>guix home roll-back</code>.</li>
+  <li><strong>Stage 4 — Phone Scittle PWA Tab &amp; Retiring Closed-Source <code>rex</code> (1–2 weeks):</strong> Add <code>/api/kaj/ws</code> proxy to <code>varv.web</code> and lazy-loaded <code>/term.cljs</code> canvas + structured-table viewer to <code>varv/src/varv/web/</code>. Verify mobile Tailscale workflow (typing, pinch-scroll, structured <code>skal</code> tables, reconnect after iOS sleep). Once stable for one full week, remove <code>modules/engstrand/packages/rex.scm</code>, <code>brygga-panes</code>, and <code>%rex-save-service</code> in one clean commit.</li>
+</ol>
+
+<h2 id="open">10. Open Questions for Sign-Off</h2>
+
+<ol>
+  <li><strong>Wayland Surface Ownership for Native SGTG v2 Panes:</strong> Should <code>kaj</code> own all <code>xdg_toplevel</code> Wayland surfaces (acting as the single Wayland proxy for both PTY and native <code>tern</code>/<code>skal</code> panes so tab swaps and detach/reattach never destroy/recreate Wayland windows), or should <code>tern</code>/<code>skal</code> open their own <code>xdg_toplevel</code> when launched outside <code>kaj</code>? <em>Recommendation:</em> Both—<code>kaj</code> owns the <code>xdg_toplevel</code> for muxed panes (0&nbsp;ms pane swap, clean detach), while standalone <code>tern</code>/<code>skal</code> can bind SGTG v2 directly to their own <code>xdg_toplevel</code>.</li>
+  <li><strong>Proportional Prose Font Choice &amp; Metrics:</strong> Which proportional font family already in Guix should <code>segel</code> load for <code>prose_regular</code>/<code>bold</code>/<code>italic</code> in <code>*varv inbox*</code> (e.g., Inter, IBM Plex Sans, or ET Book/Charter matching Tufte explainers)?</li>
+  <li><strong>Live <code>kaj</code> Upgrade Without Killing Running Shells:</strong> Is <code>kaj-save</code> + OSC 7577 respawn sufficient for <code>kaj</code> binary upgrades, or do we want an explicit <code>kaj --exec-reload</code> path that serializes open PTY master fds + <code>libghostty-vt</code> snapshots across <code>execve()</code> so long-running builds/SSH sessions survive a <code>kaj</code> code change?</li>
+  <li><strong>Scrollback Storage Limit &amp; Search:</strong> Should <code>kaj</code> keep <code>libghostty-vt</code>'s compressed history pages in RAM (matching Ghostty's 10&nbsp;MB/pane default) and expose <code>Alt+Space e</code> scrollback directly in <code>tern</code> via a read-only <code>memfd</code> (zero temp-file write), rather than spawning a float with piped text?</li>
+  <li><strong><code>varv-images</code> Color Management &amp; Resolution Cap:</strong> On J313 (sRGB/P3 2560&times;1600), should <code>tern</code> decode generated 1536&times;1024 PNGs at full native resolution into GPU textures (6.3&nbsp;MB RGBA each) or downsample to viewport width on decode to stay well within the 320&nbsp;MiB global image pool?</li>
+</ol>
+</main></body></html>
