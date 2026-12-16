@@ -51,7 +51,10 @@
     (try
       (let [ch (lock/acquire! dir (assoc fast :answers? (constantly false) :controller? (constantly true)))]
         (is (some? ch))
-        (is (not (.isAlive (:proc proc))) "the silent holder was stopped")
+        ;; stop! may end with a SIGKILL it does not wait on, and the lock frees
+        ;; before the JVM reaps the child, so wait for the exit, not isAlive.
+        (is (.waitFor ^Process (:proc proc) 10 java.util.concurrent.TimeUnit/SECONDS)
+            "the silent holder was stopped (it would otherwise sleep 60 s)")
         (.close ch))
       (finally (p/destroy-tree proc) (fs/delete-tree dir)))))
 
