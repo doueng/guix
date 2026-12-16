@@ -301,10 +301,11 @@ copy; return the files left with conflict markers."
     (apply str (map #(format "%02x" %) (.digest digest)))))
 
 (defn skills-items []
-  (for [[skill {:keys [source sourceType skillPath computedHash]}]
-        (sort-by key (:skills (json/parse-string (slurp skills-lock) true)))
-        :when (= sourceType "github")]
-    {:name (name skill) :repo source :path (str (fs/parent skillPath)) :current computedHash}))
+  (when (fs/exists? skills-lock)
+    (for [[skill {:keys [source sourceType skillPath computedHash]}]
+          (sort-by key (:skills (json/parse-string (slurp skills-lock) true)))
+          :when (= sourceType "github")]
+      {:name (name skill) :repo source :path (str (fs/parent skillPath)) :current computedHash})))
 
 (defn skills-refresh [items]
   (pmap (fn [{:keys [repo path] :as item}]

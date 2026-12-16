@@ -4,7 +4,7 @@
   ;; :checks run in make test, :slow in make verify.
   {:name "lint"
    :paths ["Makefile" "AGENTS.md" "channels.scm" "desktop/build/checks/**"
-           "**/*.scm" "*.json" "**/*.json" "**/*.edn" "**/*.bb" "desktop/bin/*"
+           "**/*.scm" "**/*.json" "**/*.edn" "**/*.bb" "desktop/bin/*"
            "**/*.clj" "**/*.cljs"]
    :checks ["make lint"]}
   {:name "checks runner"
