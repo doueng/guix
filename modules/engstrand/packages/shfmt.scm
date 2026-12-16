@@ -1,8 +1,9 @@
 (define-module (engstrand packages shfmt)
+  #:use-module (engstrand packages pins)
   #:use-module (engstrand packages release-binary)
   #:use-module ((guix licenses) #:prefix license:))
 
-(define shfmt-version "3.14.1")
+(define shfmt-version (pin 'shfmt 'version))
 
 (define-public shfmt
   (let ((version shfmt-version))
@@ -11,7 +12,7 @@
      #:version version
      #:uri (string-append "https://github.com/mvdan/sh/releases/download/v"
                           version "/" "shfmt_v" version "_linux_arm64")
-     #:hash "12b41jx3mbah0izav8k370w1m4ifccad1gddyx4aiz4imsfv0baz"
+     #:hash (pin 'shfmt 'hash)
      #:file "shfmt"
      #:install-plan (list (list "shfmt" "bin/"))
      #:synopsis "Shell script formatter"

@@ -1,4 +1,5 @@
 (define-module (engstrand packages colab-cli)
+  #:use-module (engstrand packages pins)
   #:use-module (guix packages)
   #:use-module (guix gexp)
   #:use-module (guix git-download)
@@ -49,7 +50,7 @@
        (uri (pypi-uri "google_auth_oauthlib" version))
        (sha256 (base32 "1yjbrj3f841prvvr9vqyvpzmwiirj1048h968jz6vl6k7mxjrhhl"))))))
 
-(define %colab-cli-version "0.8.1")
+(define %colab-cli-version (pin 'colab-cli 'version))
 
 (define colab-cli
   (package
@@ -62,7 +63,7 @@
              (url "https://github.com/googlecolab/google-colab-cli")
              (commit (string-append "v" version))))
        (file-name (git-file-name name version))
-       (sha256 (base32 "08zxs7y2lsq8wzplqv03zzi5kw1y4920s98l5w4gyw6rihdril80"))))
+       (sha256 (base32 (pin 'colab-cli 'hash)))))
     (build-system pyproject-build-system)
     (arguments
      (list

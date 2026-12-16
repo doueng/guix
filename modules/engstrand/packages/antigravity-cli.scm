@@ -1,4 +1,5 @@
 (define-module (engstrand packages antigravity-cli)
+  #:use-module (engstrand packages pins)
   #:use-module (gnu packages base)
   #:use-module (gnu packages elf)
   #:use-module (guix build-system copy)
@@ -7,8 +8,8 @@
   #:use-module (guix packages)
   #:export (antigravity-cli))
 
-(define %antigravity-cli-version "1.5.23")
-(define %antigravity-cli-build "4790387785728000")
+(define %antigravity-cli-version (pin 'antigravity-cli 'version))
+(define %antigravity-cli-build (pin 'antigravity-cli 'build))
 
 (define antigravity-cli
   (package
@@ -22,7 +23,7 @@
              version "-" %antigravity-cli-build "/linux-arm/cli_linux_arm64.tar.gz"))
        (file-name (string-append name "-" version "-linux-arm64.tar.gz"))
        (sha256
-        (base32 "1ncv5q89igksh10ykz4x7nm2p728ahf99kk2ggadaw23zz4zmynx"))))
+        (base32 (pin 'antigravity-cli 'hash)))))
     (build-system copy-build-system)
     (supported-systems '("aarch64-linux"))
     (arguments

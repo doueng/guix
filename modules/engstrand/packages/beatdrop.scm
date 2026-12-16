@@ -2,6 +2,7 @@
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (engstrand asahi sound)
   #:use-module (engstrand packages assets)
+  #:use-module (engstrand packages pins)
   #:use-module (engstrand packages zig)
   #:use-module (engstrand packages zig-helpers)
   #:use-module (gnu packages base)
@@ -14,11 +15,11 @@
   #:use-module (guix packages))
 
 (define-public beatdropd
-  (let ((commit "f872eb0b1ba3c6ee429a5cbe2973b90be13d049f")
+  (let ((commit (pin 'beatdropd 'commit))
         (revision "0"))
     (package
       (name "beatdropd")
-      (version (git-version "0.1.0" revision commit))
+      (version (git-version (pin 'beatdropd 'version) revision commit))
       (source (origin
                 (method git-fetch)
                 (uri (git-reference
@@ -26,7 +27,7 @@
                       (commit commit)))
                 (file-name (git-file-name name version))
                 (sha256
-                 (base32 "19wzr8w38qc1817l99n9ddhvhnjm4zf372ngwx12qlr8g6shx87d"))
+                 (base32 (pin 'beatdropd 'hash)))
                 (patches (list (package-asset "modules/engstrand/packages/patches/beatdropd-max-coil-c.patch")))))
       (build-system cargo-build-system)
       (arguments (list #:install-source? #f))
@@ -72,11 +73,11 @@ the volume inside the speaker tuning.")
     (license license:gpl2+)))
 
 (define-public gravity-beatdrop-extract
-  (let ((commit "6e4b8776141a8b0da13a537cb8ae4147824564fa")
+  (let ((commit (pin 'gravity-beatdrop-extract 'commit))
         (revision "0"))
     (package
       (name "gravity-beatdrop-extract")
-      (version (git-version "0" revision commit))
+      (version (git-version (pin 'gravity-beatdrop-extract 'version) revision commit))
       (source (origin
                 (method git-fetch)
                 (uri (git-reference
@@ -84,7 +85,7 @@ the volume inside the speaker tuning.")
                       (commit commit)))
                 (file-name (git-file-name name version))
                 (sha256
-                 (base32 "1crg4npqb06x0958fqf36a1n3iw3x2d364h3b0qfzjwgg8sk830n"))))
+                 (base32 (pin 'gravity-beatdrop-extract 'hash)))))
       (build-system copy-build-system)
       (arguments
        (list

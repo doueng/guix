@@ -1,4 +1,5 @@
 (define-module (engstrand packages bun)
+  #:use-module (engstrand packages pins)
   #:use-module (gnu packages base)
   #:use-module (gnu packages compression)
   #:use-module (gnu packages elf)
@@ -11,14 +12,14 @@
 (define-public bun
   (package
     (name "bun")
-    (version "1.4.4")
+    (version (pin 'bun 'version))
     (source
      (origin
        (method url-fetch)
        (uri (string-append "https://github.com/oven-sh/bun/releases/download/bun-v"
                            version "/bun-linux-aarch64.zip"))
        (sha256
-        (base32 "03l5qzw8dgwbdrvnsgb79x2xza9qa21fmfq23rb5hvhxylvbp9ms"))))
+        (base32 (pin 'bun 'hash)))))
     (build-system copy-build-system)
     (supported-systems '("aarch64-linux"))
     (native-inputs (list unzip))

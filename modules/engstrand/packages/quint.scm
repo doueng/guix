@@ -1,4 +1,5 @@
 (define-module (engstrand packages quint)
+  #:use-module (engstrand packages pins)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages compression)
@@ -15,9 +16,9 @@
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:))
 
-;; quint 0.34.0 expects these exact versions under $QUINT_HOME.
+;; quint expects these exact versions under $QUINT_HOME.
 (define quint-evaluator-version "v0.8.0")
-(define quint-apalache-version "0.62.4")
+(define quint-apalache-version (pin 'apalache 'version))
 
 (define quint-evaluator-source
   (origin
@@ -36,7 +37,7 @@
        (method url-fetch)
        (uri (string-append "https://github.com/apalache-mc/apalache/releases/download/v"
                            version "/apalache-" version ".tgz"))
-       (sha256 (base32 "1x1fmb3jq56q1030r1bvrdjdqbnww4r06az0q95c3yijp8xvb0dp"))))
+       (sha256 (base32 (pin 'apalache 'hash)))))
     (build-system copy-build-system)
     (inputs (list bash-minimal openjdk))
     (arguments
@@ -64,13 +65,13 @@ installs the upstream JVM release and runs it on Guix's OpenJDK.")
 (define-public quint
   (package
     (name "quint")
-    (version "0.34.0")
+    (version (pin 'quint 'version))
     (source
      (origin
        (method url-fetch)
        (uri (string-append "https://github.com/quint-co/quint/releases/download/v"
                            version "/quint-linux-arm64"))
-       (sha256 (base32 "0qgxrpvripd5c4nsji6rw47zd9ca2g7gy8mkcr2y9a8jv65v0xx0"))))
+       (sha256 (base32 (pin 'quint 'hash)))))
     (build-system copy-build-system)
     (supported-systems '("aarch64-linux"))
     (native-inputs (list tar gzip))

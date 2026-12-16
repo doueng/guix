@@ -1,9 +1,10 @@
 (define-module (engstrand packages pandoc)
+  #:use-module (engstrand packages pins)
   #:use-module (engstrand packages release-binary)
   #:use-module ((guix licenses) #:prefix license:))
 
 ;; Upstream static build: Guix's pandoc retains a 4.7 GB GHC runtime closure.
-(define pandoc-version "3.14")
+(define pandoc-version (pin 'pandoc 'version))
 
 (define-public pandoc
   (let ((version pandoc-version))
@@ -12,7 +13,7 @@
      #:version version
      #:uri (string-append "https://github.com/jgm/pandoc/releases/download/"
                           version "/pandoc-" version "-linux-arm64.tar.gz")
-     #:hash "0zygr2f01x7vhawh28rxyjhxqzps4szbpkf4paxl2ms1ibbz74n6"
+     #:hash (pin 'pandoc 'hash)
      #:install-plan (list (list (string-append "pandoc-" version "/bin/") "bin/")
                           (list (string-append "pandoc-" version "/share/") "share/"))
      #:synopsis "Universal document converter"

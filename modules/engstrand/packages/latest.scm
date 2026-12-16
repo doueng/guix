@@ -1,4 +1,5 @@
 (define-module (engstrand packages latest)
+  #:use-module (engstrand packages pins)
   #:use-module (guix gexp)
   #:use-module (guix git-download)
   #:use-module (guix packages)
@@ -9,14 +10,7 @@
   #:export (%latest-packages
             latest-package))
 
-(define %latest
-  '(;; updates apply release/NAME adds lines here.
-    (latest "hetznercloud-cli" "1.70.2" "01nwzb25w48jqlzvwihavqppg7x4vklcabzl5a101qzyp3irsdch" "hetznercloud/cli" (gnu packages admin) hetznercloud-cli)
-    (latest "direnv" "2.38.2" "1l0nb0pv2700g8xx1g3b4ljqb7vxbg8svcvylc14kan48i1nwdfi" "direnv/direnv" (gnu packages shellutils) direnv)
-    (latest "go-github-com-hetznercloud-hcloud-go-v2" "2.53.0" "05ah1hislqxpv2www5llwxjnd2qc5p34gqsmqmlz5x28jlgrrcn0" "hetznercloud/hcloud-go" (gnu packages golang-web) go-github-com-hetznercloud-hcloud-go-v2)
-    (latest "xxd" "9.2.1316" "0fw922j34wsc0yd7lb85xiqnkdzr62mbdq2nbys3jahrhvrc4b3d" "vim/vim" (gnu packages vim) xxd)
-    (latest "wtype" "0.5" "1klib837nkl9l10ndzc6cq5agydx4v62v7jm7yncns6z2gjzf1ym" "atx/wtype" (gnu packages freedesktop) wtype)
-    (latest "btop" "1.4.8" "1jsdy4k915hzyfqyks516wcb8w7mcj175pq3jw8yfavwlx1z3s1n" "aristocratos/btop" (gnu packages admin) btop)))
+(define %latest (pin-overrides))
 
 (define (replace-version text old new)
   (match (string-contains text old)

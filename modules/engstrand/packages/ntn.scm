@@ -1,4 +1,5 @@
 (define-module (engstrand packages ntn)
+  #:use-module (engstrand packages pins)
   #:use-module (guix build-system copy)
   #:use-module (guix download)
   #:use-module (guix gexp)
@@ -8,13 +9,13 @@
 (define-public ntn
   (package
     (name "ntn")
-    (version "0.23.35")
+    (version (pin 'ntn 'version))
     (source
      (origin
        (method url-fetch)
        (uri (string-append "https://registry.npmjs.org/ntn/-/ntn-" version ".tgz"))
        (sha256
-        (base32 "162503glzivi9jpjqpzjy7g7nywjfl0xdh9vghsnkh1kc9hi0fh3"))))
+        (base32 (pin 'ntn 'hash)))))
     (build-system copy-build-system)
     (supported-systems '("aarch64-linux"))
     (arguments

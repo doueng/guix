@@ -1,8 +1,9 @@
 (define-module (engstrand packages hyperfine)
+  #:use-module (engstrand packages pins)
   #:use-module (engstrand packages release-binary)
   #:use-module ((guix licenses) #:prefix license:))
 
-(define hyperfine-version "2.0.0")
+(define hyperfine-version (pin 'hyperfine 'version))
 
 (define-public hyperfine
   (let ((version hyperfine-version))
@@ -11,7 +12,7 @@
      #:version version
      #:uri (string-append "https://github.com/sharkdp/hyperfine/releases/download/v"
                           version "/" "hyperfine-v" version "-aarch64-unknown-linux-musl.tar.gz")
-     #:hash "1qdjwpzy795rh9f95y9mp5yad6fwjv7pjffj4hk2svznp0n1qngh"
+     #:hash (pin 'hyperfine 'hash)
      #:install-plan (list (list (string-append "hyperfine-v" version "-aarch64-unknown-linux-musl/hyperfine") "bin/")
                           (list (string-append "hyperfine-v" version "-aarch64-unknown-linux-musl/hyperfine.1") "share/man/man1/"))
      #:synopsis "Command-line benchmarking tool"

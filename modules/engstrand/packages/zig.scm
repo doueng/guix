@@ -1,5 +1,6 @@
 (define-module (engstrand packages zig)
   #:use-module (engstrand packages assets)
+  #:use-module (engstrand packages pins)
   #:use-module (guix build-system copy)
   #:use-module (guix search-paths)
   #:use-module (guix download)
@@ -18,12 +19,12 @@
 (define zig-0.17-env
   (package
     (name "zig")
-    (version "0.17.1")
+    (version (pin 'zig 'version))
     (source (origin
               (method url-fetch)
               (uri (string-append "https://ziglang.org/download/" version
                                   "/zig-aarch64-linux-" version ".tar.xz"))
-              (sha256 (base32 "15bpzv9iwypf43vww2dcks40wakndg53arldj4vl867b8rb6sm51"))))
+              (sha256 (base32 (pin 'zig 'hash)))))
     (build-system copy-build-system)
     (supported-systems '("aarch64-linux"))
     (arguments

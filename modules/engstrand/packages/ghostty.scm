@@ -1,5 +1,6 @@
 (define-module (engstrand packages ghostty)
   #:use-module (engstrand packages assets)
+  #:use-module (engstrand packages pins)
   #:use-module (engstrand packages zig)
   #:use-module (gnu packages base)
   #:use-module (gnu packages compression)
@@ -165,7 +166,7 @@
 (define ghostty-zig-deps
   (package
     (name "ghostty-zig-deps")
-    (version "1.4.0")
+    (version (pin 'ghostty 'version))
     (source #f)
     (build-system gnu-build-system)
     (supported-systems '("aarch64-linux"))
@@ -278,12 +279,12 @@ library: VT parsing, screen state, render state and Ghostty snapshots.")
 (define-public ghostty
   (package
     (name "ghostty")
-    (version "1.4.0")
+    (version (pin 'ghostty 'version))
     (source (origin
               (method url-fetch)
               (uri (string-append "https://release.files.ghostty.org/" version
                                   "/ghostty-" version ".tar.gz"))
-              (sha256 (base32 "01ghw0daf940nc75dd9qys3lq40pq3c1bvxzsxgqs9x8qg38l66b"))))
+              (sha256 (base32 (pin 'ghostty 'hash)))))
     (build-system gnu-build-system)
     (supported-systems '("aarch64-linux"))
     (arguments

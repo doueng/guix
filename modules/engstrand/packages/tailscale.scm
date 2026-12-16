@@ -1,4 +1,5 @@
 (define-module (engstrand packages tailscale)
+  #:use-module (engstrand packages pins)
   #:use-module (guix build-system copy)
   #:use-module (guix download)
   #:use-module (guix gexp)
@@ -8,14 +9,14 @@
 (define-public tailscale
   (package
     (name "tailscale")
-    (version "1.106.3")
+    (version (pin 'tailscale 'version))
     (source
      (origin
        (method url-fetch)
        (uri (string-append "https://pkgs.tailscale.com/stable/tailscale_"
                            version "_arm64.tgz"))
        (sha256
-        (base32 "1jzjyhp40pbaplvmk7gqqanha294vc3d807w3h1vd36bkw392bnh"))))
+        (base32 (pin 'tailscale 'hash)))))
     (build-system copy-build-system)
     (supported-systems '("aarch64-linux"))
     (arguments

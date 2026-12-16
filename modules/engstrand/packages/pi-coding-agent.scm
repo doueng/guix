@@ -1,4 +1,5 @@
 (define-module (engstrand packages pi-coding-agent)
+  #:use-module (engstrand packages pins)
   #:use-module (gnu packages base)
   #:use-module (gnu packages elf)
   #:use-module (gnu packages gcc)
@@ -8,7 +9,7 @@
   #:use-module (guix packages)
   #:use-module ((guix licenses) #:prefix license:))
 
-(define pi-version "1.5.2")
+(define pi-version (pin 'pi-coding-agent 'version))
 
 (define-public pi-coding-agent
   (package
@@ -20,7 +21,7 @@
        (uri (string-append "https://github.com/earendil-works/pi/releases/download/v"
                            version "/pi-linux-arm64.tar.gz"))
        (sha256
-        (base32 "0rjnjxv7d3fwdjd1cblm6i8kk17bix7v0mlwzjxzqljrc7amr022"))))
+        (base32 (pin 'pi-coding-agent 'hash)))))
     (build-system copy-build-system)
     (supported-systems '("aarch64-linux"))
     (arguments

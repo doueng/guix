@@ -1,13 +1,14 @@
 (define-module (engstrand packages rex)
+  #:use-module (engstrand packages pins)
   #:use-module (engstrand packages release-binary)
   #:use-module (guix gexp)
   #:use-module (guix packages)
   #:use-module (guix utils)
   #:use-module ((guix licenses) #:prefix license:))
 
-(define rex-channel "stable")
-(define rex-version "1.0.1")
-(define rex-commit "fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0")
+(define rex-channel (pin 'rex 'channel))
+(define rex-version (pin 'rex 'version))
+(define rex-commit (pin 'rex 'commit))
 
 (define rex-binary
   (release-binary
@@ -15,7 +16,7 @@
    #:version rex-version
    #:uri (string-append "https://blob.superlogical.com/download/rex/" rex-channel "/"
                         rex-commit "/rex-linux-arm64.tar.gz")
-   #:hash "1sjws08gq4iy9pmr5g3wmv2j1ffdj3i98c7qdn6f2i64jnlgjs46"
+   #:hash (pin 'rex 'hash)
    #:install-plan '(("rex" "bin/rex"))
    #:dynamic '("bin/rex")
    #:synopsis "Rex terminal session server and CLI"
