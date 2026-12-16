@@ -85,7 +85,10 @@
     (is (not-any? #(str/starts-with? % "--start") a) "and no time without one")))
 
 (deftest hook
-  (let [lua (y/hook-lua)]
+  (let [lua (y/hook-lua "/run/yt/resolved.json")]
+    (is (str/includes? lua "'on_load'"))
+    (is (str/includes? lua "/run/yt/resolved.json"))
+    (is (str/includes? lua "stream-open-filename"))
     (is (str/includes? lua "'on_unload'"))
     (is (str/includes? lua "write-watch-later-config") "each video keeps its place when another replaces it")))
 
