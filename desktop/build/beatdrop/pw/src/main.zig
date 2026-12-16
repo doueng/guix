@@ -18,14 +18,19 @@ const MainLoop = opaque {};
 const Loop = opaque {};
 const Stream = opaque {};
 const Properties = opaque {};
+const Source = opaque {};
 
 extern fn pw_init(argc: ?*c_int, argv: ?*?[*]?[*:0]u8) void;
+extern fn pw_deinit() void;
 extern fn pw_main_loop_new(props: ?*const anyopaque) ?*MainLoop;
+extern fn pw_main_loop_destroy(l: *MainLoop) void;
 extern fn pw_main_loop_get_loop(l: *MainLoop) *Loop;
 extern fn pw_main_loop_run(l: *MainLoop) c_int;
 extern fn pw_main_loop_quit(l: *MainLoop) c_int;
+extern fn pw_loop_add_signal(l: *Loop, signal_number: c_int, func: *const fn (?*anyopaque, c_int) callconv(.c) void, data: ?*anyopaque) ?*Source;
 extern fn pw_properties_new(key: ?[*:0]const u8, ...) ?*Properties;
 extern fn pw_stream_new_simple(loop: *Loop, name: [*:0]const u8, props: ?*Properties, events: *const spa.StreamEvents, data: ?*anyopaque) ?*Stream;
+extern fn pw_stream_destroy(s: *Stream) void;
 extern fn pw_stream_connect(s: *Stream, direction: c_int, target: u32, flags: c_int, params: [*]const *const spa.Pod, n: u32) c_int;
 extern fn pw_stream_dequeue_buffer(s: *Stream) ?*spa.PwBuffer;
 extern fn pw_stream_queue_buffer(s: *Stream, b: *spa.PwBuffer) c_int;
@@ -46,9 +51,10 @@ fn nowMs() u64 {
 const Socket = struct {
     path: []const u8,
     client: ?ipc.Client = null,
+    rcv_timeout_ms: u32 = 2000,
 
     pub fn connect(self: *Socket) ?ipc.Hello {
-        self.client = ipc.Client.connect(self.path);
+        self.client = ipc.Client.connectTimeout(self.path, self.rcv_timeout_ms);
         if (self.client) |c| {
             say("connected to {s}: {d} Hz, {d}-frame periods", .{ self.path, c.hello.rate, c.hello.period });
             return c.hello;
@@ -94,6 +100,12 @@ const Ctx = struct {
         return @bitCast(self.mvsc.load(.monotonic));
     }
 };
+
+fn onSignal(data: ?*anyopaque, sig: c_int) callconv(.c) void {
+    _ = sig;
+    const ctx: *Ctx = @ptrCast(@alignCast(data.?));
+    _ = pw_main_loop_quit(ctx.loop);
+}
 
 fn onStateChanged(data: ?*anyopaque, old: c_int, state: c_int, err: ?[*:0]const u8) callconv(.c) void {
     _ = old;
@@ -148,6 +160,8 @@ fn onProcess(data: ?*anyopaque) callconv(.c) void {
     const frames = chunk.size / 8;
     if (frames == 0) return;
     const bytes: [*]const u8 = @ptrCast(base);
+    const addr = @intFromPtr(bytes + chunk.offset);
+    if (addr % @alignOf(f32) != 0) return;
     const samples: [*]const f32 = @ptrCast(@alignCast(bytes + chunk.offset));
     if (!ctx.lock.tryLock()) return;
     defer ctx.lock.unlock();
@@ -218,14 +232,21 @@ pub fn main(init: std.process.Init.Minimal) !void {
         _ = linux.nanosleep(&ts, null);
     }
     if (socket_storage.client == null) say("{s} is not up yet; will keep trying", .{args.socket});
+    // Bound runtime reconnect handshake so the RT audio thread never stalls for 2 s.
+    socket_storage.rcv_timeout_ms = 50;
 
     pw_init(null, null);
+    defer pw_deinit();
     const loop = pw_main_loop_new(null) orelse return error.PipeWire;
+    defer pw_main_loop_destroy(loop);
     ctx_storage = .{
         .loop = loop,
         .sink = .{ .transport = &socket_storage, .connected = socket_storage.client != null, .period = period },
         .mvsc = .init(@bitCast(args.mvsc)),
     };
+    const pw_loop = pw_main_loop_get_loop(loop);
+    _ = pw_loop_add_signal(pw_loop, 2, onSignal, &ctx_storage); // SIGINT
+    _ = pw_loop_add_signal(pw_loop, 15, onSignal, &ctx_storage); // SIGTERM
     var latency: [32]u8 = undefined;
     var rate_s: [16]u8 = undefined;
     const lat = try std.fmt.bufPrintSentinel(&latency, "{d}/{d}", .{ period, rate }, 0);
@@ -255,7 +276,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
         "channelmix.max-volume", "1.0",
         @as(?[*:0]const u8, null),
     );
-    const stream = pw_stream_new_simple(pw_main_loop_get_loop(loop), "Built-in Speakers", props, &events, &ctx_storage) orelse return error.PipeWire;
+    const stream = pw_stream_new_simple(pw_loop, "Built-in Speakers", props, &events, &ctx_storage) orelse return error.PipeWire;
+    defer {
+        pw_stream_destroy(stream);
+        if (socket_storage.client) |*c| c.close();
+        socket_storage.client = null;
+    }
     ctx_storage.stream = stream;
     var mem: [256]u8 align(8) = undefined;
     var b = spa.Builder{ .buf = &mem };
@@ -263,7 +289,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const rc = pw_stream_connect(stream, spa.direction_input, spa.id_any, spa.stream_flag_map_buffers | spa.stream_flag_rt_process, &params, 1);
     if (rc < 0) {
         say("pw_stream_connect failed: {d}", .{rc});
-        linux.exit_group(1);
+        return error.PipeWire;
     }
     pinUnity(&ctx_storage);
     say("Built-in Speakers sink up ({s}, {d} Hz, {d} frames)", .{ args.node_name, rate, period });

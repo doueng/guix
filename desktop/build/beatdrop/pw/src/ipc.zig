@@ -172,6 +172,11 @@ pub const Client = struct {
 
     /// Connect and read the daemon's hello (2 s timeout, like ipc.rs).
     pub fn connect(path: []const u8) ?Client {
+        return connectTimeout(path, 2000);
+    }
+
+    /// Connect and read the daemon's hello with a bounded receive timeout.
+    pub fn connectTimeout(path: []const u8, rcv_timeout_ms: u32) ?Client {
         var addr = linux.sockaddr.un{ .family = linux.AF.UNIX, .path = undefined };
         if (path.len >= addr.path.len) return null;
         @memset(&addr.path, 0);
@@ -183,7 +188,7 @@ pub const Client = struct {
             _ = linux.close(fd);
             return null;
         }
-        setTimeout(fd, linux.SO.RCVTIMEO, 2000);
+        setTimeout(fd, linux.SO.RCVTIMEO, rcv_timeout_ms);
         setTimeout(fd, linux.SO.SNDTIMEO, 25);
         var hb: [hello_bytes]u8 = undefined;
         const hello = if (readAll(fd, &hb)) parseHello(&hb) catch null else null;

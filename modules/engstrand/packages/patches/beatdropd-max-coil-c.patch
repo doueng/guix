@@ -74,7 +74,7 @@ index 0d48041..3872169 100644
              "--pipewire-sink" => pipewire_sink_mode = true,
              "--verify" => verify_only = true,
              other => {
-@@ -244,13 +256,30 @@ fn main() -> ExitCode {
+@@ -244,13 +256,31 @@ fn main() -> ExitCode {
          }
      };
      let cfg_path = hw.config_path(&config_dir);
@@ -93,10 +93,11 @@ index 0d48041..3872169 100644
 +        }
 +    }
 +    for d in &cfg.safety.drivers {
++        let (soft_limit_c, hard_limit_c) = d.effective_limits_c();
 +        info!(
 +            driver = %d.name,
-+            soft_limit_c = d.thermal.soft_limit_c,
-+            hard_limit_c = d.thermal.hard_limit_c,
++            soft_limit_c,
++            hard_limit_c,
 +            ambient_c = d.thermal.ambient_c,
 +            volts_full_scale = d.amp.volts_full_scale,
 +            sense_mode = ?d.amp.sense_mode,
@@ -106,7 +107,7 @@ index 0d48041..3872169 100644
  
      let mut pipeline = match SpeakerPipeline::new(&cfg) {
          Ok(p) => p,
-@@ -308,6 +337,7 @@ fn run_render(args: &[String], pos: usize) -> Result<(), String> {
+@@ -308,6 +338,7 @@ fn run_render(args: &[String], pos: usize) -> Result<(), String> {
      let mut speaker_id: Option<u32> = None;
      let mut mvsc: f64 = 1.0;
      let mut protection_off = false;
@@ -114,7 +115,7 @@ index 0d48041..3872169 100644
      let mut dump_stages_dir: Option<PathBuf> = None;
  
      let mut i = 0;
-@@ -356,6 +386,14 @@ fn run_render(args: &[String], pos: usize) -> Result<(), String> {
+@@ -356,6 +387,14 @@ fn run_render(args: &[String], pos: usize) -> Result<(), String> {
                      .map_err(|e| format!("invalid --mvsc: {e}"))?;
              }
              "--protection-off" => protection_off = true,
@@ -129,7 +130,7 @@ index 0d48041..3872169 100644
              "--dump-stages" => {
                  i += 1;
                  dump_stages_dir = Some(PathBuf::from(
-@@ -382,8 +420,11 @@ fn run_render(args: &[String], pos: usize) -> Result<(), String> {
+@@ -382,8 +421,11 @@ fn run_render(args: &[String], pos: usize) -> Result<(), String> {
          speaker_id,
          sha256_allowlist: Box::leak(Box::new([leaked_hash])),
      }];
@@ -142,7 +143,7 @@ index 0d48041..3872169 100644
      let mut pipeline =
          SpeakerPipeline::new(&cfg).map_err(|e| format!("pipeline init failed: {e}"))?;
      if protection_off {
-@@ -2959,4 +3000,93 @@ mod tests {
+@@ -2959,4 +3001,93 @@ mod tests {
              tm.coil_temp_c()
          );
      }
