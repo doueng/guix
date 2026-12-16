@@ -77,6 +77,15 @@
       (when-let [x (:expect c)] (props/reached! (or (:trap x) :value)))
       (when (:checked c)
         (props/reached! :break-out-of-loop (break-out-of-loop? (:checked c)))
+        (props/reached! :set (some #(= :set (:op %)) (mapcat (comp nodes :body) (:fns (:checked c)))))
+        ;; a write in a later operand: the case emit/hoist exists for
+        (props/reached! :set-in-later-operand
+                        (some #(and (#{:prim :call :aget :aset :struct-lit} (:op %))
+                                    (some malm.emit/mutates? (rest (malm.emit/children %))))
+                              (mapcat (comp nodes :body) (:fns (:checked c)))))
+        (props/reached! :set-in-loop
+                        (some #(and (= :loop (:op %)) (some (fn [x] (= :set (:op x))) (nodes (:body %))))
+                              (mapcat (comp nodes :body) (:fns (:checked c)))))
         (props/reached! :beyond-i64 (some-> (get-in c [:expect :value]) bigint (> Long/MAX_VALUE)))))
     (if crash
       {:crash crash}
@@ -92,6 +101,9 @@
                              :program (when (and i (>= i 0)) (:text (ok i)))})
                           (first
                            (for [[i c] (map-indexed vector ok)
+                                 ;; reading an uninit element is undefined behaviour that
+                                 ;; only the interpreter sees: nothing to compare
+                                 :when (not= :uninit (:trap (:expect c)))
                                  :when (or (= mode "ReleaseSafe") (:value (:expect c)))
                                  :let [got (z/outcome bin (str i))]
                                  :when (not= got (:expect c))]
@@ -111,7 +123,7 @@
 (def reach
   #{:value :overflow :div-zero :cast :rejected :break-out-of-loop :beyond-i64 :rem-mixed-signs
     :rem-min-neg1 :quot-min-neg1 :mul-min-neg1 :add-max-1 :sub-min-1 :bit-op-extremes
-    :cast-from-min :cast-from-max})
+    :cast-from-min :cast-from-max :set :set-in-later-operand :set-in-loop})
 
 (defn corpus-ok?
   "The seed corpus (test/malm/corpus.clj), the bugs found so far, agrees

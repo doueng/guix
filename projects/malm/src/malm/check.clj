@@ -29,7 +29,7 @@
 (def logic #{"and" "or"})
 (def special #{"let" "if" "do" "loop" "recur" "block" "break" "as" "trunc" "not"
                "defn" "defstruct" "defarray" "defmachine" "quote"
-               "." "with" "array-repeat" "aget" "aset"})
+               "." "with" "array-repeat" "aget" "aset" "let-mut" "set!" "uninit"})
 
 (defn fail [code msg n] (throw (ex-info msg {:malm/error code :span (:span n) :from (:from n)})))
 
@@ -67,7 +67,39 @@
               (assoc m kn v)))
           {} (partition 2 (:items n))))
 
-(declare infer)
+(declare infer nontail)
+
+(defn place
+  "The place a set! writes: a let-mut name, then (. place :field) and
+  (aget place i) steps. {:root z :path [step...] :ty leaf-type}, a step
+  being {:field fz :struct T} or {:idx typed-expr :len n}. Index
+  expressions are evaluated root first, before the value (malm.interp)."
+  [ctx env n]
+  (let [bad #(fail :E223 "set! writes a let-mut name, (. place :field) or (aget place i)" n)]
+    (case (:k n)
+      :sym (let [l (get-in env [:locals (:v n)])]
+             (when-not l (fail :E302 (str "unknown name " (:v n)) n))
+             (when-not (:mut l) (fail :E223 (str (:v n) " is not mutable: bind it with let-mut") n))
+             (cond-> {:root (:z l) :root-ty (:ty l) :path [] :ty (:ty l)} (:ptr l) (assoc :ptr true)))
+      :list (let [[h a b & more] (:items n)
+                  op (when (= :sym (:k h)) (:v h))]
+              (when (or (seq more) (nil? b)) (bad))
+              (case op
+                "." (let [p (place ctx env a)
+                           st (get (:structs ctx) (:ty p))]
+                       (when-not st (fail :E203 (str ". wants a struct, found " (tname (:ty p))) a))
+                       (when-not (= :kw (:k b)) (fail :E221 ". wants a :field keyword" b))
+                       (let [fld (get (:field-map st) (:v b))]
+                         (when-not fld (fail :E221 (str "struct " (:name st) " has no field :" (:v b)) b))
+                         (-> p (update :path conj {:field (:z fld) :struct (:ty p) :ty (:ty fld)}) (assoc :ty (:ty fld)))))
+                "aget" (let [p (place ctx env a)
+                              ai (get (:arrays ctx) (:ty p))]
+                          (when-not ai (fail :E203 (str "aget wants an array, found " (tname (:ty p))) a))
+                          (let [idx (nontail ctx env b (when (untyped-lit? b) :u32))]
+                            (when-not (int-type? (:ty idx)) (fail :E203 (str "aget index wants an integer, found " (tname (:ty idx))) b))
+                            (-> p (update :path conj {:idx idx :len (:len ai) :ty (:elem ai)}) (assoc :ty (:elem ai)))))
+                (bad)))
+      (bad))))
 
 (defn nontail
   "Infers n outside tail position: no jumps, and it must have a value."
@@ -96,8 +128,9 @@
     (or (first ts) :never)))
 
 (defn bindings
-  "Pairs of a let or loop vector, each inferred in the scope of those before."
-  [ctx env n]
+  "Pairs of a let, let-mut or loop vector, each inferred in the scope of
+  those before. mut? marks the names as places set! may write."
+  [ctx env n & [mut?]]
   (let [v (second (:items n))]
     (when-not (and (= :vec (:k v)) (even? (count (:items v))))
       (fail :E207 "bindings want a vector of name, value pairs" n))
@@ -106,7 +139,7 @@
               (let [t (some-> (:tag s) (as-> tg (parse-type ctx tg s)))
                     e (nontail ctx env init t)
                     z (zig-ident ctx (:v s))]
-                [(assoc-in env [:locals (:v s)] {:z z :ty (:ty e)})
+                [(assoc-in env [:locals (:v s)] (cond-> {:z z :ty (:ty e)} mut? (assoc :mut true)))
                  (conj binds [z (:ty e) e])]))
             [env []] (partition 2 (:items v)))))
 
@@ -132,6 +165,9 @@
              (let [e (nontail ctx env2 bn nil)]
                (when-not (int-type? (:ty e))
                  (fail :E203 (str ":bound wants an integer expression, found " (tname (:ty e))) bn))
+               ;; ReleaseFast drops the bound, and with it any write in it
+               (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq e))
+                 (fail :E224 ":bound may not set! a variable: fast builds skip it" bn))
                e))]
     {:max mx :bound bd}))
 
@@ -146,6 +182,17 @@
       (let [[env2 binds] (bindings ctx env n)
             b (body ctx env2 n (drop 2 (:items n)) expected)]
         {:op :let :binds binds :body b :ty (:ty b)})
+
+      (= op "let-mut")
+      (let [[env2 binds] (bindings ctx env n true)
+            b (body ctx env2 n (drop 2 (:items n)) expected)]
+        {:op :let-mut :binds binds :body b :ty (:ty b)})
+
+      (= op "set!")
+      (do (arity n 2)
+          (let [pl (place ctx env (first args))
+                v (nontail ctx env (second args) (:ty pl))]
+            (expect n (assoc pl :op :set :v v :ty (:ty v)) expected)))
 
       (= op "do") (body ctx env n args expected)
 
@@ -245,6 +292,17 @@
             (let [v (nontail ctx env (second args) (:elem ai))]
               (expect n {:op :arr-repeat :arr at :z (:z ai) :len (:len ai) :elem (:elem ai) :v v :ty at} expected))))
 
+      ;; (uninit A): an array whose elements are not set yet (Zig's
+      ;; undefined). Reading an element before writing it is undefined
+      ;; behaviour; malm.interp traps :uninit on it, Zig does not check.
+      (= op "uninit")
+      (do (arity n 1)
+          (when-not (= :sym (:k (first args))) (fail :E206 "uninit wants an array type name" (first args)))
+          (let [at (keyword (:v (first args)))
+                ai (get (:arrays ctx) at)]
+            (when-not ai (fail :E206 (str "uninit wants an array type, not " (:v (first args))) (first args)))
+            (expect n {:op :uninit :len (:len ai) :ty at} expected)))
+
       (= op "aget")
       (do (arity n 2)
           (let [a (nontail ctx env (first args) nil)
@@ -303,7 +361,30 @@
         (when-not f (fail :E301 (str "unknown function " op) n))
         (when-not (= (count args) (count (:params f)))
           (fail :E209 (str op " takes " (count (:params f)) " arguments") n))
-        (expect n {:op :call :fn (:z f) :name op :args (mapv #(nontail ctx env %1 %2) args (:params f)) :ty (:ret f)} expected)))))
+        (let [refs (or (:refs f) #{})
+              targs (mapv (fn [i a t]
+                            (if (refs i)
+                              (let [l (when (= :sym (:k a)) (get-in env [:locals (:v a)]))]
+                                (when-not (and l (:mut l))
+                                  (fail :E225 (str op " borrows argument " (inc i) " as &mut: pass a let-mut name") a))
+                                (when-not (= t (:ty l))
+                                  (fail :E203 (str "expected " (tname t) ", found " (tname (:ty l))) a))
+                                (cond-> {:op :ref :z (:z l) :ty t} (:ptr l) (assoc :ptr true)))
+                              (nontail ctx env a t)))
+                          (range) args (:params f))
+              roots (keep #(when (= :ref (:op %)) (:z %)) targs)
+              mentions (fn [e] (set (keep #(when (map? %) (or (when (#{:local :ref} (:op %)) (:z %)) (:root %)))
+                                          (tree-seq coll? seq e))))]
+          ;; exclusive: a borrowed variable is not borrowed twice nor read by
+          ;; another argument, so the callee sees no alias of it
+          (doseq [[i a] (map-indexed vector targs)
+                  :let [others (set (keep-indexed (fn [j r] (when (and (not= j i) (= :ref (:op r))) (:z r))) targs))
+                        seen (if (= :ref (:op a)) #{(:z a)} (mentions a))]
+                  :when (seq (filter others seen))]
+            (fail :E225 (str op ": an argument borrowed as &mut is also used by another argument") (nth args i)))
+          (when (not= (count roots) (count (set roots)))
+            (fail :E225 (str op ": the same variable is borrowed twice") n))
+          (expect n {:op :call :fn (:z f) :name op :args targs :ty (:ret f)} expected))))))
 
 (defn infer
   "The typed node for n; checked against expected when it is given."
@@ -317,7 +398,7 @@
     :bool (expect n {:op :lit :v (:v n) :ty :bool} expected)
     :sym (let [l (get-in env [:locals (:v n)])]
            (when-not l (fail :E302 (str "unknown name " (:v n)) n))
-           (expect n {:op :local :z (:z l) :ty (:ty l)} expected))
+           (expect n (cond-> {:op :local :z (:z l) :ty (:ty l)} (:ptr l) (assoc :ptr true)) expected))
     :list (infer-list ctx env n expected)
     (fail :E216 (str "a " (name (:k n)) " is not an expression") n)))
 
@@ -378,10 +459,19 @@
       (when-not (and (= :sym (:k p)) (:tag p)) (fail :E204 "parameters want ^Type name" p)))
     (doseq [[_ ps] (group-by :v (:items params)) :when (> (count ps) 1)]
       (fail :E219 (str "parameter " (:v (first ps)) " named twice") (second ps)))
-    {:name (:v nm) :z (str "m_" (zig-ident ctx (:v nm)))
-     :ret (parse-type ctx (:tag nm) nm)
-     :params (mapv #(parse-type ctx (:tag %) %) (:items params))
-     :node n}))
+    (let [refs (set (keep-indexed (fn [i p] (when (re-matches #"\(&mut \S+\)" (:tag p)) i)) (:items params)))]
+      {:name (:v nm) :z (str "m_" (zig-ident ctx (:v nm)))
+       :ret (if (= "void" (:tag nm)) :void (parse-type ctx (:tag nm) nm))
+       ;; ^(&mut T) p: the caller's let-mut variable itself, which the
+       ;; function may set! (a Zig *T); its type is T
+       :params (mapv (fn [i p]
+                       (if (refs i)
+                         (let [t (second (re-matches #"\(&mut (\S+)\)" (:tag p)))]
+                           (parse-type ctx t p))
+                         (parse-type ctx (:tag p) p)))
+                     (range) (:items params))
+       :refs refs
+       :node n})))
 
 (defn check-tags
   "A type tag stands only on a defn's name/params, defstruct fields, and
@@ -389,7 +479,7 @@
   [n ok?]
   (when (and (:tag n) (not ok?))
     (fail :E218 (str "a type tag belongs on a defn name, parameter or binding name, not here: write (as " (:tag n) " x) to convert") n))
-  (let [binds? (and (= :list (:k n)) (#{"let" "loop"} (:v (first (:items n)))))]
+  (let [binds? (and (= :list (:k n)) (#{"let" "let-mut" "loop"} (:v (first (:items n)))))]
     (doseq [[i c] (map-indexed vector (:items n))]
       (if (and binds? (= i 1) (= :vec (:k c)))
         (do (check-tags (dissoc c :items) false)
@@ -401,6 +491,7 @@
   [forms sigs]
   (let [m (first (filter #(= "main" (:name %)) sigs))]
     (cond (nil? m) (fail :E304 "no main: define (defn ^T main [] ...)" (or (last forms) {:span [0 0]}))
+          (= :void (:ret m)) (fail :E304 "main returns a value: not void" (second (:items (:node m))))
           (seq (:params m)) (fail :E304 "main takes no arguments" (nth (:items (:node m)) 2)))))
 
 (defn check-machine [ctx fns structs n]
@@ -508,8 +599,9 @@
          typed (mapv (fn [{:keys [node params ret] :as sig}]
                        (let [[_ _ pv & raw-body] (:items node)
                              ps (mapv (fn [p t] [(zig-ident ctx (:v p)) t (:v p)]) (:items pv) params)
+                             refs (:refs sig)
                              env {:fns fns
-                                  :locals (into {} (map (fn [[z t s]] [s {:z z :ty t}]) ps))
+                                  :locals (into {} (map-indexed (fn [i [z t s]] [s (cond-> {:z z :ty t} (refs i) (assoc :mut true :ptr true))]) ps))
                                   :tail {}}
                              [cmap body-forms] (if (and (> (count raw-body) 1) (= :map (:k (first raw-body))))
                                                  [(parse-map (first raw-body) #{"requires" "ensures" "reach"}) (rest raw-body)]
@@ -519,8 +611,8 @@
                              ret-z (zig-ident ctx "ret")
                              ens-env (assoc-in env [:locals "%"] {:z ret-z :ty ret})
                              enss (if-let [ev (get cmap "ensures")] (check-bool-vec ctx ens-env ev ":ensures") [])
-                             b (body ctx env node body-forms ret)]
-                         {:name (:name sig) :z (:z sig) :ret ret
+                             b (body ctx env node body-forms (when-not (= :void ret) ret))]
+                         {:name (:name sig) :z (:z sig) :ret ret :refs refs
                           :params (mapv (fn [[z t s]] [z t s]) ps)
                           :ret-z ret-z
                           :requires reqs :ensures enss :reach reaches

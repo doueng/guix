@@ -55,6 +55,7 @@
 
 (defn qloop-step [prog lp e]
   (case (:op e)
+    (:let-mut :set :ref :uninit) (throw (ex-info "let-mut, set!, &mut and uninit have no Quint export yet (malm M1)" {:op (:op e)}))
     :let (str "{ " (str/join " " (for [[z _ init] (:binds e)] (str "val " z " = " (qexpr prog init) ";")))
               " " (qloop-step prog lp (:body e)) " }")
     :do (qloop-step prog lp (:ret e))
@@ -68,6 +69,7 @@
 
 (defn qexpr [prog e]
   (case (:op e)
+    (:let-mut :set :ref :uninit) (throw (ex-info "let-mut, set!, &mut and uninit have no Quint export yet (malm M1)" {:op (:op e)}))
     :lit (if (= :bool (:ty e)) (if (:v e) "true" "false") (str (:v e)))
     :local (:z e)
     :let (str "{ " (str/join " " (for [[z _ init] (:binds e)] (str "val " z " = " (qexpr prog init) ";")))

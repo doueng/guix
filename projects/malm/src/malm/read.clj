@@ -87,10 +87,15 @@
         \' (let [[n j] (read-form s (inc i))]
              [{:k :list :items [{:k :sym :v "quote" :span [i (inc i)]} n] :span [i (second (:span n))]} j])
         \^ (let [[tag j] (read-form s (inc i))
-                 _ (when-not (= :sym (:k tag)) (fail :E106 "^ wants a type name" (:span tag)))
+                 ;; a type name, or a compound type such as (&mut Boxes),
+                 ;; kept as its printed text
+                 tv (cond (= :sym (:k tag)) (:v tag)
+                          (and (= :list (:k tag)) (seq (:items tag)) (every? #(= :sym (:k %)) (:items tag)))
+                          (str "(" (str/join " " (map :v (:items tag))) ")")
+                          :else (fail :E106 "^ wants a type name" (:span tag)))
                  [n k] (read-form s j)]
-             (when (:tag n) (fail :E106 (str "two type tags, ^" (:v tag) " and ^" (:tag n) ": give one") [i (second (:span n))]))
-             [(assoc n :tag (:v tag) :span [i (second (:span n))]) k])
+             (when (:tag n) (fail :E106 (str "two type tags, ^" tv " and ^" (:tag n) ": give one") [i (second (:span n))]))
+             [(assoc n :tag tv :span [i (second (:span n))]) k])
         (if (delims c)
           (fail :E107 (str "unsupported syntax " c " in this prototype") [i (inc i)])
           (let [j (token-end s i)]

@@ -2,7 +2,9 @@
 ;; from the language rules and not from the Zig it lowers to. The
 ;; differential test and SMT counterexample replayer hold every compiled
 ;; program to it.
-;; Traps: {:trap :overflow|:div-zero|:cast|:bounds|:precondition|:postcondition|:contract|:bound}.
+;; Traps: {:trap :overflow|:div-zero|:cast|:bounds|:precondition|:postcondition|:contract|:bound|:uninit}.
+;; :uninit is undefined behaviour that only the interpreter catches: a read of
+;; an (uninit A) element before any write. Compiled code does not check it.
 (ns malm.interp
   (:require [malm.check :as c]))
 
@@ -83,12 +85,47 @@
       (when-not (ev prog val inv) (trap :contract))))
   val)
 
+(defn cell?
+  "A let-mut variable's slot in env: a map no struct value can be, since
+  struct values key their fields by Zig field name strings."
+  [v]
+  (and (map? v) (contains? v ::cell)))
+
+(defn set-place!
+  "(set! place v): the index expressions root first, then the value, then
+  the bounds of each index in order; the write; then the invariant of every
+  struct the place passes through, innermost first. Its value is v."
+  [prog env e]
+  (let [idxs (mapv #(when (:idx %) (ev prog env (:idx %))) (:path e))
+        v (ev prog env (:v e))
+        cell (::cell (get env (:root e)))
+        keys (mapv (fn [step i]
+                     (if (:idx step)
+                       (do (when (or (< i 0) (>= i (:len step))) (trap :bounds)) i)
+                       (:field step)))
+                   (:path e) idxs)
+        ;; a field of an element not yet written: the rest of it would
+        ;; stay undefined, so it is the uninit trap too
+        _ (doseq [k (range 1 (count keys))]
+            (when (= ::uninit (get-in @cell (subvec keys 0 k))) (trap :uninit)))
+        new (if (seq keys) (assoc-in @cell keys v) v)
+        tys (cons (:root-ty e) (map :ty (butlast (:path e))))]
+    (reset! (::cell (get env (:root e))) new)
+    (doseq [k (range (count keys) 0 -1)
+            :let [ty (nth tys (dec k))]]
+      (check-struct-inv prog ty (get-in new (subvec keys 0 (dec k)))))
+    v))
+
 (defn ev
   "e's value in env (zig name -> value). A tail recur returns a signal map."
   [prog env e]
   (case (:op e)
     :lit (:v e)
-    :local (let [v (get env (:z e) ::none)] (assert (not= v ::none) (:z e)) v)
+    :local (let [v (get env (:z e) ::none)] (assert (not= v ::none) (:z e)) (if (cell? v) @(::cell v) v))
+    :let-mut (ev prog (reduce (fn [env [z _ init]] (assoc env z {::cell (atom (ev prog env init))})) env (:binds e)) (:body e))
+    :set (set-place! prog env e)
+    ;; a &mut argument: the variable's cell itself, which the callee shares
+    :ref (let [c (get env (:z e))] (assert (cell? c) (:z e)) c)
     :let (ev prog (reduce (fn [env [z _ init]] (assoc env z (ev prog env init))) env (:binds e)) (:body e))
     :if (if (ev prog env (:c e)) (ev prog env (:a e)) (ev prog env (:b e)))
     :do (do (doseq [s (:stmts e)] (ev prog env s)) (ev prog env (:ret e)))
@@ -130,10 +167,11 @@
                 v (ev prog env (:v e))]
             (check-struct-inv prog (:struct e) (assoc s (:fz e) v)))
     :arr-repeat (vec (repeat (:len e) (ev prog env (:v e))))
+    :uninit (vec (repeat (:len e) ::uninit))
     :aget (let [a (ev prog env (:arr e))
                 i (ev prog env (:idx e))]
             (when (or (< i 0) (>= i (:len e))) (trap :bounds))
-            (nth a i))
+            (let [x (nth a i)] (if (= ::uninit x) (trap :uninit) x)))
     :aset (let [a (ev prog env (:arr e))
                 i (ev prog env (:idx e))
                 v (ev prog env (:v e))]

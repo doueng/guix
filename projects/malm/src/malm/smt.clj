@@ -258,8 +258,12 @@
                            nb))]
             (recur (inc iter) next-env next-pc next-b exits all-breaks)))))))
 
+(defn unsupported-mutation [e]
+  (throw (ex-info "let-mut, set!, &mut and uninit are not encoded for Z3 yet (malm M1): not proved" {:op (:op e)})))
+
 (defn enc-tail [st prog env pc e]
   (case (:op e)
+    (:let-mut :set :ref) (unsupported-mutation e)
     :let (let [env2 (reduce (fn [en [z _ init]] (assoc en z (enc-expr st prog en pc init))) env (:binds e))]
            (enc-tail st prog env2 pc (:body e)))
     :do (do (doseq [s (:stmts e)] (enc-expr st prog env pc s))
@@ -297,6 +301,7 @@
 
 (defn enc-expr [st prog env pc e]
   (case (:op e)
+    (:let-mut :set :ref :uninit) (unsupported-mutation e)
     :lit (if (= :bool (:ty e)) (if (:v e) "true" "false") (bv-lit (c/int-bits (:ty e)) (:v e)))
     :local (get env (:z e))
     :as (let [av (enc-expr st prog env pc (:e e))

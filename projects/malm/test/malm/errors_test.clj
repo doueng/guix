@@ -31,7 +31,20 @@
    ["(defn ^i32 main [] (let [^u8 ^i32 x 1] x))" "1:26: error E106: two type tags"]
    ["(defn ^i32 f [^i32 a ^i32 a] a)\n(defn ^i32 main [] (f 1 2))" "1:22: error E219: parameter a named twice"]
    ["(defn ^i32 main [] (let [x (block :b (if true (break :b 1) 2))] x))" "1:60: error E202"]
-   ["(defn ^i32 main [] (let [x (block :b (if true (break :b 1) 2i64))] x))" "error E203: expected i32, found i64"]])
+   ["(defn ^i32 main [] (let [x (block :b (if true (break :b 1) 2i64))] x))" "error E203: expected i32, found i64"]
+   ;; T503 (M1): set! writes only let-mut variables and &mut parameters
+   ["(defn ^i32 main [] (let [x 1i32] (set! x 2)))" "1:40: error E223: x is not mutable"]
+   ["(defn ^i32 f [^i32 a] (set! a 2))\n(defn ^i32 main [] (f 1))" "1:29: error E223: a is not mutable"]
+   ["(defn ^i32 main [] (let-mut [x 1i32] (let [x 2i32] (set! x 3))))" "error E223: x is not mutable"]
+   ["(defn ^i32 main [] (let-mut [x 1i32] (set! (+ x 1) 2)))" "error E223: set! writes a let-mut name"]
+   ["(defn ^i32 main [] (let-mut [x 1i32] (loop [^i32 i 0] {:bound (set! x 3)} i)))" "error E224"]
+   ["(defn ^void f [^(&mut i32) a] (set! a 1))\n(defn ^i32 main [] (let [x 1i32] (f x) x))" "2:37: error E225: f borrows argument 1 as &mut"]
+   ["(defn ^void g [^(&mut i32) a ^(&mut i32) b] (set! a b))\n(defn ^i32 main [] (let-mut [x 1i32] (g x x) x))" "error E225"]
+   ["(defn ^i32 h [^(&mut i32) a ^i32 b] (set! a b))\n(defn ^i32 main [] (let-mut [x 1i32] (h x (+ x 1))))" "error E225: h: an argument borrowed as &mut is also used"]
+   ["(defn ^void f [^(&mut i64) a] (set! a 1))\n(defn ^i32 main [] (let-mut [x 1i32] (f x) x))" "error E203: expected i64, found i32"]
+   ["(defn ^void f [^(&mut Nope) a] 1i32)\n(defn ^i32 main [] 1)" "error E206"]
+   ["(defn ^void main [] 1i32)" "error E304: main returns a value"]
+   ["(defn ^i32 main [] (uninit i32))" "error E206: uninit wants an array type"]])
 
 (def accepted
   "Programs the T500 fixes must keep accepting: tags where they belong, and
@@ -42,7 +55,9 @@
    "(defn ^i32 main [] (let [x (block :b (if true (break :b 1) 2i32))] x))"
    "(defn ^i32 main [] (let [x (block :b (if false 2i32 (break :b 1)))] x))"
    "(defn ^i32 main [] (let [x (block :b (if true (break :b 1) (break :b 2i32)))] x))"
-   "(defmacro m [] (list '+ '1i32 (symbol (apply str (map char [120])))))\n(defn ^i32 main [] (let [x 2i32] (m)))"])
+   "(defmacro m [] (list '+ '1i32 (symbol (apply str (map char [120])))))\n(defn ^i32 main [] (let [x 2i32] (m)))"
+   "(defn ^void f [^(&mut i32) a] (set! a 1))\n(defn ^void g [^(&mut i32) b] (f b))\n(defn ^i32 main [] (let-mut [x 0i32] (g x) x))"
+   "(defn ^i32 h [^(&mut i32) a ^i32 b] (set! a b))\n(defn ^i32 main [] (let-mut [x 1i32 y 2i32] (h x (+ y 1))))"])
 
 (defn outcome [src]
   (try (m/checked src) "accepted"

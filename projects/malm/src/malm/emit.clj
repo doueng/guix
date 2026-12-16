@@ -26,8 +26,9 @@
 
 (defn children [e]
   (case (:op e)
-    (:lit :local) []
-    :let (conj (mapv #(nth % 2) (:binds e)) (:body e))
+    (:lit :local :ref :uninit) []
+    (:let :let-mut) (conj (mapv #(nth % 2) (:binds e)) (:body e))
+    :set (conj (vec (keep :idx (:path e))) (:v e))
     :if [(:c e) (:a e) (:b e)]
     :do (conj (:stmts e) (:ret e))
     :loop (conj (mapv #(nth % 2) (:binds e)) (:body e))
@@ -46,7 +47,7 @@
   "How often each local is read in runtime code, leaving out dropped statements."
   [e]
   (let [kids (if (= :do (:op e)) (conj (vec (remove discarded? (:stmts e))) (:ret e)) (children e))]
-    (apply merge-with + (if (= :local (:op e)) {(:z e) 1} {}) (map use-counts kids))))
+    (apply merge-with + (cond (#{:local :ref} (:op e)) {(:z e) 1} (= :set (:op e)) {(:root e) 1} :else {}) (map use-counts kids))))
 
 (defn label [] (str "blk" (swap! *labels* inc)))
 
@@ -67,46 +68,112 @@
 (defn struct-has-inv? [sty]
   (boolean (seq (:invariant (get (:struct-map *types*) sty)))))
 
+(defn mutates?
+  "e contains a set!: evaluating it can change a let-mut variable."
+  [e]
+  (boolean (some #(#{:set :ref} (:op %)) (tree-seq (comp seq children) children e))))
+
+(defn hoist
+  "Operands ops as Zig expressions handed to k. When an operand after the
+  first writes a let-mut variable, each is first bound to a const in order:
+  Zig may pass a by-value operand by reference (or take its address, as
+  maget does), and the write would show through it, where Malm evaluates
+  operands left to right into values."
+  [ops k]
+  (if (some mutates? (rest ops))
+    (let [l (label)
+          hs (mapv #(str "h" l "_" %) (range (count ops)))]
+      (str l ": { "
+           (apply str (map (fn [h o] (str "const " h ": " (zty (:ty o)) " = " (expr o) "; ")) hs ops))
+           "break :" l " " (k hs) "; }"))
+    (k (mapv expr ops))))
+
+(defn set-place
+  "(set! place v), in the order malm.interp/set-place! gives. As a
+  statement (stmt? true) it is a Zig block with no value, and a whole
+  variable set from another variable is one assignment: no temporary, so
+  no extra copy of a big struct. Any other value goes through a temporary
+  first: Zig builds a value in its result location, and older Zigs read the
+  half-written target in x = S{ .a = x.b, .b = x.a }. Zig 0.17 gets that
+  case right (the corpus has it), so the temporary is defence, not a fix."
+  [e & [stmt?]]
+  (let [l (label)
+        steps (:path e)
+        is (into {} (keep-indexed (fn [j s] (when (:idx s) [j (str "i" l "_" j)])) steps))
+        v (str "v" l)
+        prefix (fn [n] (reduce (fn [acc j]
+                                 (let [s (nth steps j)]
+                                   (if (:idx s)
+                                     (str acc "[@as(usize, @intCast(" (is j) "))]")
+                                     (str acc "." (:field s)))))
+                               (if (:ptr e) (str (:root e) ".*") (:root e)) (range n)))
+        tys (vec (cons (:root-ty e) (map :ty (butlast steps))))]
+    (if (and stmt? (empty? steps) (= :local (:op (:v e))) (not= (:z (:v e)) (:root e)))
+      (str (prefix 0) " = " (expr (:v e)) "; ")
+     (str (if stmt? "{ " (str l ": { "))
+          (apply str (for [[j s] (map-indexed vector steps) :when (:idx s)]
+                       (str "const " (is j) ": " (zty (:ty (:idx s))) " = " (expr (:idx s)) "; ")))
+          "const " v ": " (zty (:ty e)) " = " (expr (:v e)) "; "
+          (when (seq is)
+            (str "if (comptime safe_mode) { "
+                 (apply str (for [[j s] (map-indexed vector steps) :when (:idx s)]
+                              (str "if (mneg(" (is j) ") or " (is j) " >= " (:len s) ") @panic(\"index out of bounds\"); ")))
+                 "} "))
+          (prefix (count steps)) " = " v "; "
+          (apply str (for [k (range (count steps) 0 -1)
+                           :let [ty (nth tys (dec k))]
+                           :when (struct-has-inv? ty)]
+                       (str "inv_" (zty ty) "(&" (prefix (dec k)) "); ")))
+          (if stmt? "}" (str "break :" l " " v "; }"))))))
+
 (defn expr [e]
   (case (:op e)
+    :set (set-place e)
     :lit (str "rt(" (zty (:ty e)) ", " (:v e) ")")
-    :local (:z e)
+    :local (if (:ptr e) (str (:z e) ".*") (:z e))
+    :ref (if (:ptr e) (:z e) (str "&" (:z e)))
     :prim (let [[a-node b-node] (:args e)
-                a (expr a-node)
-                b (when b-node (expr b-node))]
-            (case (:f e)
-              "not" (str "!" a)
-              "quot" (str "@divTrunc(" a ", " b ")")
-              "rem" (str "mrem(" a ", " b ")")
-              "shl" (str "mshl(" a ", " b ")")
-              "shr" (str "mshr(" a ", " b ")")
-              "min" (str "@min(" a ", " b ")")
-              "max" (str "@max(" a ", " b ")")
-              "=" (if (or (c/int-type? (:ty a-node)) (= :bool (:ty a-node)))
-                    (str "(" a " == " b ")")
-                    (str "std.meta.eql(" a ", " b ")"))
-              "not=" (if (or (c/int-type? (:ty a-node)) (= :bool (:ty a-node)))
-                       (str "(" a " != " b ")")
-                       (str "(!std.meta.eql(" a ", " b "))"))
-              (str "(" a " " (zig-op (:f e)) " " b ")")))
+                f (:f e)]
+            (case f
+              ("and" "or") (str "(" (expr a-node) " " (zig-op f) " " (expr b-node) ")")
+              "not" (str "!" (expr a-node))
+              (hoist [a-node b-node]
+                     (fn [[a b]]
+                       (case f
+                         "quot" (str "@divTrunc(" a ", " b ")")
+                         "rem" (str "mrem(" a ", " b ")")
+                         "shl" (str "mshl(" a ", " b ")")
+                         "shr" (str "mshr(" a ", " b ")")
+                         "min" (str "@min(" a ", " b ")")
+                         "max" (str "@max(" a ", " b ")")
+                         "=" (if (or (c/int-type? (:ty a-node)) (= :bool (:ty a-node)))
+                               (str "(" a " == " b ")")
+                               (str "std.meta.eql(" a ", " b ")"))
+                         "not=" (if (or (c/int-type? (:ty a-node)) (= :bool (:ty a-node)))
+                                  (str "(" a " != " b ")")
+                                  (str "(!std.meta.eql(" a ", " b "))"))
+                         (str "(" a " " (zig-op f) " " b ")"))))))
     :as (str "@as(" (zty (:ty e)) ", @intCast(" (expr (:e e)) "))")
     :trunc (let [s (:ty (:e e)) d (:ty e)]
              (str "@as(" (zty d) ", @bitCast(@as(" (uty d) ", @truncate(@as(" (uty s) ", @bitCast(" (expr (:e e)) "))))))"))
-    :struct-lit (let [lit (str (:z e) "{ "
-                               (str/join ", " (map (fn [fz a] (str "." fz " = " (expr a))) (:fzs e) (:args e)))
-                               " }")]
-                  (if (struct-has-inv? (:struct e))
-                    (str "check_" (:z e) "(" lit ")")
-                    lit))
+    :struct-lit (hoist (:args e)
+                       (fn [as]
+                         (let [lit (str (:z e) "{ "
+                                        (str/join ", " (map (fn [fz a] (str "." fz " = " a)) (:fzs e) as))
+                                        " }")]
+                           (if (struct-has-inv? (:struct e))
+                             (str "check_" (:z e) "(" lit ")")
+                             lit))))
     :field (str "(" (expr (:e e)) ")." (:fz e))
     :with (let [l (label)
                 v (str "w_" l)
                 res (if (struct-has-inv? (:struct e)) (str "check_" (:z e) "(" v ")") v)]
             (str l ": { var " v ": " (:z e) " = " (expr (:e e)) "; " v "." (:fz e) " = " (expr (:v e)) "; break :" l " " res "; }"))
+    :uninit (str "@as(" (zty (:ty e)) ", undefined)")
     :arr-repeat (str "@as(" (:z e) ", @splat(" (expr (:v e)) "))")
-    :aget (str "maget(&(" (expr (:arr e)) "), " (expr (:idx e)) ")")
-    :aset (str "maset(" (expr (:arr e)) ", " (expr (:idx e)) ", " (expr (:v e)) ")")
-    :call (str (:fn e) "(" (str/join ", " (map expr (:args e))) ")")
+    :aget (hoist [(:arr e) (:idx e)] (fn [[a i]] (str "maget(&(" a "), " i ")")))
+    :aset (hoist [(:arr e) (:idx e) (:v e)] (fn [[a i v]] (str "maset(" a ", " i ", " v ")")))
+    :call (hoist (:args e) (fn [as] (str (:fn e) "(" (str/join ", " as) ")")))
     :if (str "(if (" (expr (:c e)) ") " (expr (:a e)) " else " (expr (:b e)) ")")
     :block (let [l (:label e)] (str l ": { " (tail (:body e) {:break l}) " }"))
     (let [l (label)] (str l ": { " (tail e {:break l}) " }"))))
@@ -114,8 +181,10 @@
 (defn tail [e k]
   (case (:op e)
     :let (str "{ " (decls (:binds e) "const") (tail (:body e) k) " }")
+    :let-mut (str "{ " (decls (:binds e) "var") (tail (:body e) k) " }")
     :if (str "if (" (expr (:c e)) ") { " (tail (:a e) k) " } else { " (tail (:b e) k) " }")
-    :do (str (apply str (for [s (:stmts e) :when (not (discarded? s))] (str "_ = " (expr s) "; ")))
+    :do (str (apply str (for [s (:stmts e) :when (not (discarded? s))]
+                          (if (= :set (:op s)) (str (set-place s true) " ") (str "_ = " (expr s) "; "))))
              (tail (:ret e) k))
     :loop (let [id (:id e)
                 mx (:max e)
@@ -154,18 +223,24 @@
                  "};\n"
                  (when (seq invariant)
                    (let [used-f (apply merge-with + (map use-counts invariant))]
+                     ;; inv_ reads through a pointer, so a set! inside a big
+                     ;; struct checks it without copying it
                      (str "fn check_" z "(s: " z ") " z " {\n"
+                          "    inv_" z "(&s);\n"
+                          "    return s;\n}\n"
+                          "inline fn inv_" z "(s: *const " z ") void {\n"
                           "    if (comptime safe_mode) {\n"
                           (apply str (for [[_ fz _] fields :when (pos? (get used-f fz 0))]
                                        (str "        const " fz " = s." fz ";\n")))
                           (apply str (for [inv invariant] (str "        if (!(" (expr inv) ")) @panic(\"struct invariant failed\");\n")))
                           "    }\n"
-                          "    return s;\n}\n"))))))
+                          (when-not (some #(pos? (get used-f (second %) 0)) fields) "    _ = s;\n")
+                          "}\n"))))))
    (apply str
           (for [{:keys [z len elem]} arrays]
             (str "const " z " = [" len "]" (zty elem) ";\n")))))
 
-(defn emit-fn [{:keys [z ret params ret-z requires ensures body]}]
+(defn emit-fn [{:keys [z ret params ret-z requires ensures body refs]}]
   (binding [*uses* (use-counts body)]
     (let [req-code (when (seq requires)
                      (str "if (comptime safe_mode) {\n"
@@ -177,8 +252,10 @@
                              "if (comptime safe_mode) {\n"
                              (apply str (for [en ensures] (str "        if (!(" (expr en) ")) @panic(\"postcondition failed\");\n")))
                              "    }\n    return " ret-z ";"))
-                      (tail body {:return true}))]
-      (str "fn " z "(" (str/join ", " (map (fn [[p t]] (str p ": " (zty t))) params)) ") " (zty ret) " {\n    "
+                      (if (= :void ret)
+                        (let [l (label)] (str "_ = " l ": { " (tail body {:break l}) " };"))
+                        (tail body {:return true})))]
+      (str "fn " z "(" (str/join ", " (map-indexed (fn [i [p t]] (str p ": " (when (contains? refs i) "*") (zty t))) params)) ") " (zty ret) " {\n    "
            (apply str (keep (comp unused first) params))
            req-code
            body-code "\n}\n"))))

@@ -40,6 +40,19 @@ traps. A program needs a main that takes no arguments (E304). A type tag ^T
 stands only on a defn name, a parameter or a let or loop binding name (E218
 elsewhere); to convert, use (as T x).
 
+Local mutation (M1, T503): (let-mut [x init ...] body...) binds variables
+that (set! place v) may write; a place is a let-mut name followed by
+(. place :field) and (aget place i) steps, and set! has v's value. A
+parameter ^(&mut T) p is the caller's let-mut variable itself (a Zig *T): the
+caller passes a let-mut name, never twice in one call nor alongside another
+argument that reads it (E225). Anything else set! is E223; a write inside a
+loop's :bound is E224, as fast builds skip the bound. ^void on a defn name:
+it returns nothing (main may not). (uninit A) is an array whose elements are
+not set yet, as Zig's undefined: reading one first is undefined behaviour,
+which the interpreter traps as :uninit and compiled code does not check.
+Z3 (malm verify) and Quint do not encode mutation yet: a function that uses it
+is reported skipped, never proved.
+
 ## Layout
 
     src/malm/read.clj     reader: nodes with spans, numeric suffixes

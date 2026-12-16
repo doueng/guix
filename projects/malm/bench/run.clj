@@ -61,7 +61,7 @@
      :small-bytes {:malm (:bytes (builds [:malm "ReleaseSmall"])) :zig (:bytes (builds [:zig "ReleaseSmall"]))}
      :compile-ms (into {} (for [[[who mode] b] builds] [(str (name who) " " mode) (Math/round (:compile-ms b))]))}))
 
-(let [rs (mapv bench ["collatz" "fnv"])]
+(let [rs (mapv bench ["collatz" "fnv" "clip"])]
   (fs/create-dirs "results")
   (spit "results/bench.edn" (with-out-str (clojure.pprint/pprint rs)))
   (clojure.pprint/pprint rs))

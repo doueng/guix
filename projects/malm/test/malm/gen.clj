@@ -14,7 +14,7 @@
             [malm.read :as r]))
 
 (def int-types [:i8 :i16 :i32 :i64 :u8 :u16 :u32 :u64])
-(def forms [:lit :local :cast :arith :if :let :loop :block :call :do])
+(def forms [:lit :local :cast :arith :if :let :loop :block :call :do :let-mut :set])
 (def arith-ops ["+" "-" "*" "+%" "-%" "*%" "quot" "rem" "bit-and" "bit-or" "bit-xor"])
 (def pool '[a b c d])
 
@@ -122,7 +122,15 @@
      (for [[lbl bt] blocks]
        (gen/fmap #(list 'break lbl %) (gx p (dissoc env :tail) bt 1 true))))))
 
-(defn bind-local [env s t] (update env :locals #(conj (vec (remove (fn [[s2]] (= s2 s)) %)) [s t])))
+(defn bind-local
+  "env with s bound to type t. A let or loop binding shadows a let-mut one of
+  that name, so s is no longer a place set! may write."
+  [env s t]
+  (-> env
+      (update :locals #(conj (vec (remove (fn [[s2]] (= s2 s)) %)) [s t]))
+      (update :muts disj s)))
+
+(defn bind-mut [env s t] (-> (bind-local env s t) (update :muts (fnil conj #{}) s)))
 
 (defn compound
   "[weight generator] pairs of the compound forms of type t that the policy
@@ -152,6 +160,16 @@
                               init (if (= ty :bool) (gbool p (dissoc env :tail) (dec d)) (sub ty tag?))
                               body (same (bind-local env s ty))]
                      (list 'let [(if tag? (with-meta s {:tag (symbol (name ty))}) s) init] body))))
+      (on :let-mut)
+      (conj (w :let-mut (gen/let [s (gen/elements pool) ty (gen/elements (:types p)) tag? gen/boolean
+                                  init (sub ty tag?)
+                                  body (same (bind-mut env s ty))]
+                          (list 'let-mut [(if tag? (with-meta s {:tag (symbol (name ty))}) s) init] body))))
+      ;; (set! s e) is an expression: its value is e's. It lands anywhere an
+      ;; operand can, so a write often happens between reads of s
+      (and (on :set) (not= t :bool))
+      (into (for [[s ty] (:locals env) :when (and (= ty t) (contains? (:muts env) s))]
+              (w :set (gen/fmap #(list 'set! s %) (sub t true)))))
       (on :do)
       (conj (w :do (gen/let [ty (gen/elements (:types p)) s (sub ty false) e (same env)] (list 'do s e))))
       (on :block)
@@ -206,6 +224,10 @@
             ;; division is where truncating and flooring disagree (reach claim
             ;; :rem-mixed-signs), and uniform draws reached it too rarely.
             aim gen/boolean
+            ;; a third of the policies force mutation, loops and arithmetic on
+            ;; together: writes inside loops and in later operands (reach
+            ;; :set-in-loop, :set-in-later-operand) need all three
+            aim-mut (gen/frequency [[2 (gen/return false)] [1 (gen/return true)]])
             signed (gen/elements [:i8 :i16 :i32 :i64])
             types (gen/fmap #(vec (distinct %)) (gen/vector (gen/elements int-types) 1 4))
             arith (gen/fmap #(vec (distinct %)) (gen/vector (gen/elements arith-ops) 1 6))
@@ -216,7 +238,8 @@
             ;; weight of boundary pairs in arithmetic leaves; 0 in some policies
             ;; so the plain menu keeps being explored too
             edge (gen/elements [0 2 4 8])]
-    {:on (if aim (conj on :arith) on) :weights weights
+    {:on (cond-> on aim (conj :arith) aim-mut (into [:let-mut :set :loop :arith]))
+     :weights (cond-> weights aim-mut (assoc :set 6 :let-mut 5))
      :types (if aim (vec (distinct (conj types signed))) types)
      :arith (if aim (vec (distinct (into arith ["rem" "quot"]))) arith) :depth depth :nfns nfns :bad bad :edge edge :st (atom 0)}))
 
