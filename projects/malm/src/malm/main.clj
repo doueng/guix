@@ -56,12 +56,13 @@
 (defn run-verify [s dir]
   (let [chk (m/checked-library s dir)
         rs (smt/verify-program chk)]
-    (doseq [{:keys [fn status ms checks args replay reason]} rs]
+    (doseq [{:keys [fn status ms checks args replay reason slice-max]} rs]
       (case status
-        :proved (println (format "PROVED  %-22s (%d checks, %.1f ms)" fn checks ms))
+        :proved (println (format "PROVED  %-22s (%d checks, %.1f ms%s)" fn checks ms
+                                 (if slice-max (str ", slices up to " slice-max) "")))
         :counterexample (println (format "FAILED  %-22s counterexample %s -> %s (%.1f ms)" fn (pr-str args) (pr-str replay) ms))
         :skipped (println (format "SKIPPED %-22s (%s)" fn reason))
-        (println (format "UNKNOWN %-22s (%.1f ms)" fn ms))))
+        (println (format "UNKNOWN %-22s (%s, %.1f ms)" fn reason ms))))
     (doseq [g (:generics chk) f (:fns g)]
       (println (format "SKIPPED %-22s (a generic's defns are not encoded for Z3 yet: not proved)" (str (:name g) "/" (:name f)))))
     (if (some #(= :counterexample (:status %)) rs) 1 0)))

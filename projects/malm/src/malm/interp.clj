@@ -312,7 +312,9 @@
             (c/float-type? to) (if (= to :f32) (c/f32-round (double v)) (double v))
             ;; float to int: toward zero, a trap when NaN or out of range
             (c/float-type? from)
-            (if (or (Double/isNaN v) (infinite? v)) (trap :cast)
+            ;; past 2^65 no integer type holds it, and snabb's big integers
+            ;; stop at 128 bits (an f64 reaches 2^1024)
+            (if (or (Double/isNaN v) (infinite? v) (>= (Math/abs (double v)) 3.6893488147419103E19)) (trap :cast)
                 (let [i (bigint (if (neg? v) (Math/ceil v) (Math/floor v)))]
                   (if (c/fits? to i) (if (c/fits? :i64 i) (long i) i) (trap :cast))))
             :else
@@ -442,7 +444,9 @@
   (let [prog (prepare checked)
         f (first (filter #(= fn-name (:name %)) (:fns checked)))]
     (assert f (str "unknown function " fn-name))
-    (try {:value (invoke-fn prog f args)}
+    ;; a &mut parameter gets a cell holding its argument, as a caller's
+    ;; let-mut variable would be
+    (try {:value (invoke-fn prog f (map-indexed (fn [i a] (if ((or (:refs f) #{}) i) {::cell (atom a)} a)) args))}
          (catch clojure.lang.ExceptionInfo x
            (if-let [k (::trap (ex-data x))] {:trap k} (throw x))))))
 

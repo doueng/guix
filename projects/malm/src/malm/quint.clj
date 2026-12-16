@@ -272,7 +272,7 @@
          inv-fns (mapv by-name (:invariants m))
          ;; 1. Base case: init() satisfies every invariant
          init-fn (by-name (:init m))
-         base-st (smt/new-st)
+         base-st (smt/new-state)
          s0 (smt/enc-call base-st prog init-fn [] "true")
          _ (doseq [iv inv-fns]
              (let [ok (smt/enc-call base-st prog iv [s0] "true")]
@@ -289,7 +289,7 @@
          (mapv (fn [{:keys [action] act-fn :fn}]
                  (let [t0 (System/nanoTime)
                        afn (by-name act-fn)
-                       st (smt/new-st)
+                       st (smt/new-state)
                        {:keys [pnames env leaves]} (smt/build-param-setup st prog afn)
                        s-var (:smt (first pnames))
                        ;; Assume all machine invariants hold on pre-state s

@@ -55,8 +55,10 @@ loop's :bound is E224, as fast builds skip the bound. ^void on a defn name:
 it returns nothing (main may not). (uninit A) is an array whose elements are
 not set yet, as Zig's undefined: reading one first is undefined behaviour,
 which the interpreter traps as :uninit and compiled code does not check.
-Z3 (malm verify) and Quint do not encode mutation yet: a function that uses it
-is reported skipped, never proved.
+Quint does not encode mutation yet. Z3 (malm verify, T510) does: a let-mut
+variable is a cell whose values merge where paths join, a &mut parameter is
+the caller's cell. An (uninit A) element is any value there, and the read
+before a write that the interpreter traps as :uninit is not encoded.
 
 Generics and allocation (T511): (defgeneric G [T ^usize n] {:requires
 [...]} (defstruct G [...]) defn ...) lowers to a Zig function
@@ -93,8 +95,17 @@ parameter outlives every slice of it and is never written), (len s) a usize,
 A slice is no return value, field, element or payload (E227), so none
 dangles. usize is a 64-bit unsigned integer (suffix 1usize).
 (defconst ^T NAME literal) names a value, inlined where used and pub in a
-module. Z3 encodes enums (a byte index) and optionals (a flag and a payload);
-slices are not encoded yet, and Quint exports none of the three.
+module. Z3 encodes enums (a byte index), optionals (a flag and a payload) and
+slices (a length and elements: a slice parameter has at most :slice-max
+elements, default 8, and a proof over one says so); Quint exports none of
+the three.
+
+Z3 (T510) encodes f32 and f64 in QF_FP (IEEE, ties to even; as to an integer
+traps :cast on NaN, an infinity or a value out of range). A loop without :max
+is unrolled twice, then :unroll times (default 40); when one may run longer
+the verdict is UNKNOWN, never PROVED. Literals are folded and int ranges
+tracked, so a 32-bit value widened to i64 gets no overflow check it cannot
+fail. test/malm/verify_diff_test.clj holds the verdicts to the interpreter.
 
 Unions and errors (M3, T513). (defenum Name u8 [:a :b]) gives an enum an
 integer backing type (Zig enum(u8); E201 when the variants do not fit).

@@ -75,8 +75,8 @@
 (defn test-smt-m3
   "T505: Z3 encodes enums (a byte index, below the variant count) and
   optionals (a flag and a payload); a counterexample decodes back to a
-  variant and a value or nil, and the interpreter replays it. Slices are
-  skipped, not proved."
+  variant and a value or nil, and the interpreter replays it. A slice
+  parameter (T510) is proved for lengths up to :slice-max."
   []
   (let [src "
 (defenum C [:a :b :c])
@@ -95,9 +95,9 @@
                  (= {"x" 255 "c" "b"} (get-in r ["pick" :args]))
                  (= {:trap :overflow} (get-in r ["pick" :replay]))
                  (every? #(= :proved (get-in r [% :status])) ["pick-safe" "next-c" "same" "none-past"])
-                 (= :skipped (get-in r ["size" :status])))]
+                 (= {:status :proved :slice-max 8} (select-keys (get r "size") [:status :slice-max])))]
     (if ok?
-      (do (println "ok   SMT enums and optionals: proved 4, caught pick (:b, 255), skipped the slice") true)
+      (do (println "ok   SMT enums and optionals: proved 4 and the slice's length, caught pick (:b, 255)") true)
       (do (println "FAIL SMT enums and optionals:" r) false))))
 
 (defn test-smt-break
@@ -160,6 +160,52 @@
     (if ok?
       (do (println "ok   SMT unions and error unions: proved 3, caught bump ([:vt 56+]) and code ({:ok 255}), skipped try!") true)
       (do (println "FAIL SMT unions and error unions:" r) false))))
+
+(def m4-src
+  "
+(defarray Slots 4 i32)
+(defstruct Stack [^Slots items ^u32 len] {:invariant [(<= len 4)]})
+(defn ^bool push [^(&mut Stack) s ^i32 v]
+  (if (= (. s :len) 4) false (do (set! (aget (. s :items) (. s :len)) v) (set! (. s :len) (+ (. s :len) 1)) true)))
+(defn ^bool push-late [^(&mut Stack) s ^i32 v]
+  (if (= (. s :len) 5) false (do (set! (aget (. s :items) (. s :len)) v) (set! (. s :len) (+ (. s :len) 1)) true)))
+(defn ^i32 sum [^(slice i8) s]
+  (loop [^usize i 0 ^i32 acc 0] {:bound (- (len s) i)}
+    (if (< i (len s)) (recur (+ i 1) (+ acc (as i32 (aget s i)))) acc)))
+(defn ^i8 sum8 [^(slice i8) s]
+  (loop [^usize i 0 ^i8 acc 0] {:bound (- (len s) i)}
+    (if (< i (len s)) (recur (+ i 1) (+ acc (aget s i))) acc)))
+(defn ^i32 around [^f32 x] (as i32 (floor x)))
+(defn ^i32 around-safe [^f32 x] {:requires [(and (>= x -1000.0f32) (<= x 1000.0f32))]} (as i32 (floor x)))
+(defn ^u32 count-up [^u32 n] (loop [^u32 i 0] (if (< i n) (recur (+ i 1)) i)))
+(defn ^u32 count-short [^u32 n] {:requires [(< n 30)] :ensures [(= % n)]} (loop [^u32 i 0] (if (< i n) (recur (+ i 1)) i)))
+(defn ^i32 after-loop [^i32 n] {:requires [(= n 0)] :ensures [(= % 15)]} (+ 10 (loop [^i32 i n] (if (< i 5) (recur (+ i 1)) i))))
+")
+
+(defn test-smt-m4
+  "T510: Z3 encodes let-mut, set! through fields and elements, &mut (the
+  caller's variable, decoded and replayed as one), slices (a length up to
+  :slice-max and that many elements), f32 (QF_FP), and loops without :max
+  (unrolled; unknown when one may run past :unroll). A loop cut at the
+  unroll ends its path: after-loop, unrolled 3 times without folding, is
+  unknown, not a counterexample made of the cut path's values."
+  []
+  (let [chk (m/checked-library m4-src)
+        r (into {} (map (juxt :fn identity) (smt/verify-program chk)))
+        st #(get-in r [% :status])
+        cut (binding [smt/*fold* false] (smt/verify-fn chk "after-loop" {:unroll 3}))
+        ok? (and (every? #(= :proved (st %)) ["push" "sum" "around-safe" "count-short" "after-loop"])
+                 (= 8 (get-in r ["sum" :slice-max]))
+                 (= {:trap :bounds} (get-in r ["push-late" :replay]))
+                 (= 4 (get-in r ["push-late" :args "s" "f_len"]))
+                 (= {:trap :overflow} (get-in r ["sum8" :replay]))
+                 (= {:trap :cast} (get-in r ["around" :replay]))
+                 (= :unknown (st "count-up"))
+                 (= :unknown (:status cut)))]
+    (if ok?
+      (do (println "ok   SMT mutation, &mut, slices, f32, unrolled loops: proved 5, caught push-late, sum8, around; count-up and a cut loop unknown") true)
+      (do (println "FAIL SMT mutation, &mut, slices, f32, unrolled loops:" (assoc r :cut cut)) false))))
+
 (defn test-machines []
   (let [r-chk (m/checked (slurp "examples/segel_router.malm"))
         qr (q/run-quint r-chk {:samples 400 :steps 20})
@@ -185,4 +231,4 @@
       (do (println "FAIL defmachine:" {:qr (select-keys qr [:ok? :stage :err]) :sr sr :pr pr :b-sr b-sr :b-qr (:ok? b-qr)}) false))))
 
 (defn -main []
-  (and (test-traps) (test-smt) (test-smt-m3) (test-smt-break) (test-smt-unions) (test-machines)))
+  (and (test-traps) (test-smt) (test-smt-m3) (test-smt-break) (test-smt-unions) (test-smt-m4) (test-machines)))

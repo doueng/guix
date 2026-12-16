@@ -1,5 +1,5 @@
 ;; snabb test: every gate of check.sh that runs in snabb, fast ones first.
-(require 'malm.read-test 'malm.errors-test 'malm.cli-test 'malm.module-test 'malm.examples-test 'malm.verify-test 'malm.m4-test 'malm.diff-test)
+(require 'malm.read-test 'malm.errors-test 'malm.cli-test 'malm.module-test 'malm.examples-test 'malm.verify-test 'malm.m4-test 'malm.verify-diff-test 'malm.diff-test)
 
 (let [results [(malm.read-test/-main)
                (malm.errors-test/-main)
@@ -8,5 +8,6 @@
                (malm.examples-test/-main)
                (malm.verify-test/-main)
                (malm.m4-test/-main)
+               (malm.verify-diff-test/-main)
                (malm.diff-test/-main)]]
   (System/exit (if (every? true? results) 0 1)))

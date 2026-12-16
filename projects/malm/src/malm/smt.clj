@@ -22,10 +22,27 @@
         (when (zero? exit) (str/trim out)))
       "z3"))
 
+(defn new-state
+  "The encoder's state: fresh names, declarations, trap conditions, the
+  breaks that have left an expression for an enclosing block ([label pc
+  value store] each, until that block ends), the let-mut cells alive now,
+  the path conditions under which a loop without :max would run past
+  :unroll iterations, and whether floats were used."
+  [& [{:keys [unroll slice-max] :or {unroll 40 slice-max 8}}]]
+  {:id (atom 0) :decls (atom []) :traps (atom []) :left (atom []) :depth 0
+   :cells (atom []) :caps (atom []) :fp (atom false) :slices (atom false)
+   :ranges (atom {})
+   :unroll unroll :slice-max slice-max})
+
+(defn fp-sort [t] (if (= t :f32) "(_ FloatingPoint 8 24)" "(_ FloatingPoint 11 53)"))
+
 (defn scalar-sort [t]
   (cond (= t :bool) "Bool"
         (c/int-type? t) (str "(_ BitVec " (c/int-bits t) ")")
+        (c/float-type? t) (fp-sort t)
         :else (throw (ex-info (str "not a scalar SMT type: " t) {:type t}))))
+
+(defn scalar? [t] (or (= t :bool) (c/int-type? t) (c/float-type? t)))
 
 (defn bv-lit [bits v]
   (let [m (interp/pow2 bits)
@@ -50,6 +67,11 @@
     (emit-decl! st (str "(assert (= " v " " expr "))"))
     v))
 
+(defn define-bool
+  "A Bool var for e, or e itself when it is true or false."
+  [st prefix e]
+  (if (#{"true" "false"} e) e (define-var! st prefix "Bool" e)))
+
 (defn smt-and [xs]
   (let [xs (remove #(= "true" %) xs)]
     (cond (empty? xs) "true"
@@ -63,12 +85,6 @@
           (some #(= "true" %) xs) "true"
           (= 1 (count xs)) (first xs)
           :else (str "(or " (str/join " " xs) ")"))))
-
-(defn new-st
-  "An encoding's state. :left holds the breaks that have left an expression
-  for an enclosing block, [label pc value] each, until that block ends."
-  []
-  {:id (atom 0) :decls (atom []) :traps (atom []) :left (atom []) :depth 0})
 
 (defn live
   "pc less the paths that have left by a break from inside an expression:
@@ -86,7 +102,86 @@
     (let [pc (live st pc)]
       (swap! (:traps st) conj [kind (smt-and [pc cond-expr])]))))
 
+(declare coerce-bv* cast-oob-pred* idx-oob-pred* enc-arith* enc-arith** enc-if*)
+
+;; Constant folding: an operation on literals is done here, so a loop's
+;; counter stays a literal, indices into arrays pick their element, and
+;; conditions known false end paths (a loop stops unrolling where no path
+;; recurs).
+(def ^:dynamic *fold*
+  "Fold literals and use ranges. The tests also verify with it off, so
+  that closed programs, which folding computes outright, go through the
+  symbolic paths, merges and loop cuts too."
+  true)
+
+(defn lit-val
+  "The value of a bit-vector literal of int type t, else nil."
+  [t s]
+  (when-let [[_ u bits] (and *fold* (string? s) (re-matches #"\(_ bv(\d+) (\d+)\)" s))]
+    (when (= (parse-long bits) (c/int-bits t))
+      (let [v (interp/wrap t (r/digits->int u 10))]
+        (if (c/fits? :i64 v) (long v) v)))))
+
+(defn bool-lit [b] (if b "true" "false"))
+
+;; Ranges: what the encoder knows of an int var's value, [lo hi]. A widened
+;; value keeps its narrower type's range, and sums and products of ranged
+;; values that cannot overflow get no overflow check (Z3 found 41 64-bit
+;; products of 32-bit values too hard to prove safe).
+(defn range-of [st t x]
+  (if-let [v (lit-val t x)]
+    [v v]
+    (if-not *fold* (c/int-range t)
+    ;; keyed by signedness too: trunc and as between u64 and i64 keep the
+    ;; same bits, which mean other numbers
+     (or (get @(:ranges st) [x (c/signed? t)]) (c/int-range t)))))
+
+(defn note-range! [st t x r]
+  (when (and (string? x) (not= r (c/int-range t)))
+    (swap! (:ranges st) assoc [x (c/signed? t)] r))
+  x)
+
+(defn within? [[lo hi] [tlo thi]] (and (<= tlo lo) (<= hi thi)))
+
+(defn range-cmp
+  "a f b for a comparison f, true or false when the ranges decide it."
+  [st f t a b]
+  (when (c/int-type? t)
+   (let [[alo ahi] (range-of st t a) [blo bhi] (range-of st t b)]
+    (case f
+      "<" (cond (< ahi blo) "true" (>= alo bhi) "false")
+      "<=" (cond (<= ahi blo) "true" (> alo bhi) "false")
+      ">" (cond (> alo bhi) "true" (<= ahi blo) "false")
+      ">=" (cond (>= alo bhi) "true" (< ahi blo) "false")))))
+
+(defn narrow-range!
+  "Notes that x (of int type t) is known to lie in [lo hi] too."
+  [st t x [lo hi]]
+  (let [[a b] (range-of st t x)]
+    (note-range! st t x [(max a lo) (min b hi)])))
+
+(defn arith-range
+  "The range of a f b over ranges ra and rb, for + - * and min max."
+  [f [alo ahi] [blo bhi]]
+  (case f
+    "+" [(+' alo blo) (+' ahi bhi)]
+    "-" [(-' alo bhi) (-' ahi blo)]
+    ;; the host's big integers stop at 128 bits (malm.interp/mul-wrap)
+    "*" (when (every? #(< (abs %) 9223372036854775807) [alo ahi blo bhi])
+          (let [ps [(*' alo blo) (*' alo bhi) (*' ahi blo) (*' ahi bhi)]] [(apply min ps) (apply max ps)]))
+    "min" [(min alo blo) (min ahi bhi)]
+    "max" [(max alo blo) (max ahi bhi)]
+    nil))
+
+(defn smt-not [x]
+  (case x "true" "false" "false" "true" (str "(not " x ")")))
+
 (defn coerce-bv [from-t to-t expr]
+  (if-let [v (lit-val from-t expr)]
+    (bv-lit (c/int-bits to-t) v)
+    (coerce-bv* from-t to-t expr)))
+
+(defn coerce-bv* [from-t to-t expr]
   (let [fb (c/int-bits from-t)
         tb (c/int-bits to-t)]
     (cond (= fb tb) expr
@@ -96,6 +191,11 @@
           :else (str "((_ extract " (dec tb) " 0) " expr ")"))))
 
 (defn cast-oob-pred [from-t to-t expr]
+  (if-let [v (lit-val from-t expr)]
+    (bool-lit (not (c/fits? to-t v)))
+    (cast-oob-pred* from-t to-t expr)))
+
+(defn cast-oob-pred* [from-t to-t expr]
   (let [fb (c/int-bits from-t)
         tb (c/int-bits to-t)
         w (+ 2 (max fb tb))
@@ -106,6 +206,11 @@
     (str "(or (bvslt " ext " " (bv-lit w lo) ") (bvsgt " ext " " (bv-lit w hi) "))")))
 
 (defn idx-oob-pred [idx-t idx-expr arr-len]
+  (if-let [v (lit-val idx-t idx-expr)]
+    (bool-lit (or (neg? v) (>= v arr-len)))
+    (idx-oob-pred* idx-t idx-expr arr-len)))
+
+(defn idx-oob-pred* [idx-t idx-expr arr-len]
   (let [ib (c/int-bits idx-t)
         w (+ 2 (max ib 32))
         ext (if (c/signed? idx-t)
@@ -113,12 +218,21 @@
               (str "((_ zero_extend " (- w ib) ") " idx-expr ")"))]
     (str "(or (bvslt " ext " " (bv-lit w 0) ") (bvsge " ext " " (bv-lit w arr-len) "))")))
 
-(defn bv-lt [t a b] (str "(" (if (c/signed? t) "bvslt " "bvult ") a " " b ")"))
-(defn bv-le [t a b] (str "(" (if (c/signed? t) "bvsle " "bvule ") a " " b ")"))
-(defn bv-gt [t a b] (str "(" (if (c/signed? t) "bvsgt " "bvugt ") a " " b ")"))
-(defn bv-ge [t a b] (str "(" (if (c/signed? t) "bvsge " "bvuge ") a " " b ")"))
+(defn bv-cmp [f sop uop t a b]
+  (let [x (lit-val t a) y (lit-val t b)]
+    (if (and x y)
+      (bool-lit (f x y))
+      (str "(" (if (c/signed? t) sop uop) " " a " " b ")"))))
 
-;; SROA value helpers: structs are {fz sym-val}, arrays are [sym-val ...]
+(defn bv-lt [t a b] (bv-cmp < "bvslt" "bvult" t a b))
+(defn bv-le [t a b] (bv-cmp <= "bvsle" "bvule" t a b))
+(defn bv-gt [t a b] (bv-cmp > "bvsgt" "bvugt" t a b))
+(defn bv-ge [t a b] (bv-cmp >= "bvsge" "bvuge" t a b))
+
+;; SROA value helpers: structs are {fz sym-val}, arrays are [sym-val ...],
+;; an optional is {::some flag ::v payload}, a slice {::len usize ::elems
+;; [sym-val ...]} whose elements past ::len mean nothing, a float an SMT-LIB
+;; FloatingPoint term.
 (def enum-sort
   "An enum value is its variant's index, a byte."
   "(_ BitVec 8)")
@@ -126,13 +240,23 @@
 (defn enum-idx [prog t v] (.indexOf ^java.util.List (:variants (get (:enum-map prog) t)) v))
 (defn union-idx [prog t v] (.indexOf ^java.util.List (:variants (get (:union-map prog) t)) v))
 
+(defn fp-const
+  "The float d of type t, exactly: its IEEE bits reinterpreted."
+  [t d]
+  (if (= t :f32)
+    (str "((_ to_fp 8 24) " (bv-lit 32 (Float/floatToRawIntBits (float d))) ")")
+    (str "((_ to_fp 11 53) " (bv-lit 64 (Double/doubleToRawLongBits (double d))) ")")))
+
 (defn dummy-val [prog t]
   (cond (= t :bool) "false"
         (c/int-type? t) (bv-lit (c/int-bits t) 0)
+        (c/float-type? t) (fp-const t 0.0)
+        (#{:void :never} t) nil
         (contains? (:enum-map prog) t) (bv-lit 8 0)
         ;; an optional is a flag and a payload, which means nothing when the
         ;; flag is false
         (c/opt? t) {::some "false" ::v (dummy-val prog (second t))}
+        (c/slice? t) {::len (bv-lit 64 0) ::elems []}
         ;; a union is its tag and a payload per variant that has one (SROA);
         ;; an error union a flag, its value and its error's index
         (contains? (:union-map prog) t)
@@ -149,17 +273,34 @@
           (vec (repeat (:len ai) (dummy-val prog (:elem ai)))))
         :else (throw (ex-info (str "no dummy for " t) {:type t}))))
 
+(defn pad-elems
+  "A slice's elements padded to n with values that mean nothing."
+  [prog t es n]
+  (into es (repeat (- n (count es)) (dummy-val prog t))))
+
 (defn smt-ite [st prog t c a b]
   (cond (= c "true") a
         (= c "false") b
         (= a b) a
-        (or (= t :bool) (c/int-type? t))
-        (define-var! st "ite" (scalar-sort t) (str "(ite " c " " a " " b ")"))
+        (#{:void :never} t) a
+        (scalar? t)
+        (do (when (c/float-type? t) (reset! (:fp st) true))
+            (let [v (define-var! st "ite" (scalar-sort t) (str "(ite " c " " a " " b ")"))]
+              (if (c/int-type? t)
+                (let [[alo ahi] (range-of st t a) [blo bhi] (range-of st t b)]
+                  (note-range! st t v [(min alo blo) (max ahi bhi)]))
+                v)))
         (contains? (:enum-map prog) t)
         (define-var! st "ite" enum-sort (str "(ite " c " " a " " b ")"))
         (c/opt? t)
         {::some (smt-ite st prog :bool c (::some a) (::some b))
          ::v (smt-ite st prog (second t) c (::v a) (::v b))}
+        (c/slice? t)
+        (let [n (max (count (::elems a)) (count (::elems b)))
+              et (second t)]
+          {::len (smt-ite st prog :usize c (::len a) (::len b))
+           ::elems (mapv #(smt-ite st prog et c %1 %2)
+                         (pad-elems prog et (::elems a) n) (pad-elems prog et (::elems b) n))})
         (contains? (:union-map prog) t)
         {::tag (define-var! st "ite" enum-sort (str "(ite " c " " (::tag a) " " (::tag b) ")"))
          ::p (into {} (for [[v pt] (:payload (get (:union-map prog) t))]
@@ -179,7 +320,12 @@
         :else (throw (ex-info (str "ite unsupported for " t) {:type t}))))
 
 (defn smt-eq [prog t a b]
-  (cond (or (= t :bool) (c/int-type? t) (contains? (:enum-map prog) t)) (str "(= " a " " b ")")
+  (cond (and (string? a) (= a b) (not (c/float-type? t))) "true"
+        (and (c/int-type? t) (lit-val t a) (lit-val t b)) "false"
+        (and (#{"true" "false"} a) (#{"true" "false"} b)) "false"
+        (or (= t :bool) (c/int-type? t) (contains? (:enum-map prog) t)) (str "(= " a " " b ")")
+        ;; IEEE: NaN is unequal to itself, -0.0 equals 0.0 (malm.interp)
+        (c/float-type? t) (str "(fp.eq " a " " b ")")
         (c/opt? t)
         (smt-or [(smt-and [(str "(not " (::some a) ")") (str "(not " (::some b) ")")])
                  (smt-and [(::some a) (::some b) (smt-eq prog (second t) (::v a) (::v b))])])
@@ -197,7 +343,66 @@
         (contains? (:array-map prog) t)
         (let [elem (:elem (get (:array-map prog) t))]
           (smt-and (map #(smt-eq prog elem %1 %2) a b)))
-        :else (throw (ex-info (str "eq unsupported for " t) {:type t}))))
+        :else (throw (ex-info (str "eq unsupported for " (c/tname t)) {:type t}))))
+
+;; The store: a let-mut variable is a cell {::cell (atom sym-val) ::ty T}
+;; in env, as in malm.interp, and a &mut argument is the caller's cell
+;; itself. Encoding runs every path in turn, so where paths join (if,
+;; match, and/or, or-else, block, loop) each path's snapshot of the live
+;; cells is taken and the cells are set to their values merged under the
+;; paths' conditions: SSA over the places set! writes.
+(defn cell? [v] (and (map? v) (contains? v ::cell)))
+
+(defn new-cell! [st t v]
+  (let [cl {::cell (atom v) ::ty t}]
+    (swap! (:cells st) conj cl)
+    cl))
+
+(defn drop-cells! [st cls]
+  (let [gone (set (map ::cell cls))]
+    (swap! (:cells st) (fn [cs] (filterv #(not (gone (::cell %))) cs)))))
+
+(defn snap [st]
+  (into {} (map (fn [cl] [(::cell cl) @(::cell cl)])) @(:cells st)))
+
+(defn restore! [_st s]
+  (doseq [[a v] s] (reset! a v)))
+
+(declare combine-exits)
+
+(defn join-store!
+  "Sets each live cell to its value merged over exits [[pc snapshot]]."
+  [st prog exits]
+  (let [exits (remove #(= "false" (first %)) exits)]
+    (when (seq exits)
+      (doseq [cl @(:cells st)
+              :let [a (::cell cl)]]
+        (reset! a (combine-exits st prog (::ty cl) (map (fn [[pc s]] [pc (get s a @a)]) exits)))))))
+
+(defn deref-local [v] (if (cell? v) @(::cell v) v))
+
+;; Indices against a length known only symbolically: both widened to w bits.
+(defn widen [w t x]
+  (let [b (c/int-bits t)]
+    (if (= w b) x
+        (str "((_ " (if (c/signed? t) "sign_extend " "zero_extend ") (- w b) ") " x ")"))))
+
+(def wide-bits 66)
+
+(defn select-elem
+  "Element iv (of int type it) of es, an ite chain; the last one when iv
+  is out of range, where a :bounds trap already stands."
+  [st prog et it iv es]
+  (let [n (count es)
+        bits (c/int-bits it)
+        ks (filter #(c/fits? it %) (range (dec n)))
+        k (lit-val it iv)]
+    (cond (zero? n) (dummy-val prog et)
+          k (nth es (if (< -1 k n) k (dec n)))
+          :else (reduce (fn [acc k]
+                          (smt-ite st prog et (str "(= " iv " " (bv-lit bits k) ")") (nth es k) acc))
+                        (nth es (dec n))
+                        (reverse ks)))))
 
 (declare enc-expr enc-tail enc-call)
 
@@ -208,6 +413,27 @@
         (add-trap! st :contract pc (str "(not " iv ")"))))))
 
 (defn enc-arith [st f t a b pc]
+  (let [x (lit-val t a) y (lit-val t b)]
+    (if (and x y)
+      (try (bv-lit (c/int-bits t) (interp/arith f t x y))
+           (catch clojure.lang.ExceptionInfo ex
+             (add-trap! st (::interp/trap (ex-data ex)) pc "true")
+             (bv-lit (c/int-bits t) 0)))
+      (enc-arith* st f t a b pc))))
+
+(defn enc-arith* [st f t a b pc]
+  (let [r (arith-range f (range-of st t a) (range-of st t b))]
+    (if (and r (within? r (c/int-range t)))
+      (note-range! st t (define-var! st "r" (scalar-sort t)
+                          (case f
+                            "+" (str "(bvadd " a " " b ")")
+                            "-" (str "(bvsub " a " " b ")")
+                            "*" (str "(bvmul " a " " b ")")
+                            ("min" "max") (str "(ite " ((if (= f "min") bv-lt bv-gt) t a b) " " a " " b ")")))
+                   r)
+      (enc-arith** st f t a b pc))))
+
+(defn enc-arith** [st f t a b pc]
   (let [bits (c/int-bits t)
         sgn (c/signed? t)]
     (case f
@@ -225,15 +451,10 @@
                   (add-trap! st :overflow pc (str "(not (= ((_ extract " bits " " bits ") " s ") ((_ extract " (dec bits) " " (dec bits) ") " s ")))")))
                 (add-trap! st :overflow pc (str "(bvult " a " " b ")")))
               (define-var! st "r" (str "(_ BitVec " bits ")") (str "(bvsub " a " " b ")")))
-      "*" (let [w2 (* 2 bits)
-                ext (if sgn (str "sign_extend " bits) (str "zero_extend " bits))
-                p (define-var! st "mul" (str "(_ BitVec " w2 ")")
-                               (str "(bvmul ((_ " ext ") " a ") ((_ " ext ") " b "))"))
-                lo (str "((_ extract " (dec bits) " 0) " p ")")]
-            (if sgn
-              (add-trap! st :overflow pc (str "(not (= " p " ((_ sign_extend " bits ") " lo ")))"))
-              (add-trap! st :overflow pc (str "(not (= ((_ extract " (dec w2) " " bits ") " p ") " (bv-lit bits 0) "))")))
-            (define-var! st "r" (str "(_ BitVec " bits ")") lo))
+      ;; Z3's no-overflow predicates: a double-width product per multiply
+      ;; made a loop of them too big to bit-blast (clip's boxes-area)
+      "*" (do (add-trap! st :overflow pc (str "(" (if sgn "bvsmulo " "bvumulo ") a " " b ")"))
+              (define-var! st "r" (str "(_ BitVec " bits ")") (str "(bvmul " a " " b ")")))
       "+%" (define-var! st "r" (str "(_ BitVec " bits ")") (str "(bvadd " a " " b ")"))
       "-%" (define-var! st "r" (str "(_ BitVec " bits ")") (str "(bvsub " a " " b ")"))
       "*%" (define-var! st "r" (str "(_ BitVec " bits ")") (str "(bvmul " a " " b ")"))
@@ -275,8 +496,22 @@
 (defn merge-breaks [b1 b2]
   (merge-with into b1 b2))
 
-(defn enc-loop [st prog env pc e]
-  (let [mx (or (:max e) (throw (ex-info "SMT verification requires bounded loop {:max N}" {:loop (:id e)})))
+(defn exit-result
+  "A form's result from its exits [[pc val store]]: the value and the
+  store merged over them."
+  [st prog ty exits recurs breaks]
+  (join-store! st prog (map (fn [[pc _ s]] [pc s]) exits))
+  {:val (if (= :never ty) (dummy-val prog :bool) (combine-exits st prog ty (map (fn [[pc v]] [pc v]) exits)))
+   :exit-pc (smt-or (map first exits))
+   :recurs recurs
+   :breaks breaks})
+
+(defn enc-loop
+  "Unrolls the loop: up to :max recurs (one more traps :bound) or, without
+  :max, up to the state's :unroll; a path that would recur past those is
+  recorded in :caps, which verify-fn asks Z3 about after the traps."
+  [st prog env pc e]
+  (let [mx (or (:max e) (:unroll st))
         bd (:bound e)
         env0 (reduce (fn [en [z _ init]] (assoc en z (enc-expr st prog en pc init))) env (:binds e))
         b0 (when bd
@@ -287,27 +522,24 @@
                bv))]
     (loop [iter 0 cur-env env0 cur-pc pc prev-b b0 exits [] all-breaks {}]
       (let [{:keys [val exit-pc recurs breaks]} (enc-tail st prog cur-env cur-pc (:body e))
-            exits (if (not= exit-pc "false") (conj exits [exit-pc val]) exits)
+            exits (if (not= exit-pc "false") (conj exits [exit-pc val (snap st)]) exits)
             all-breaks (merge-breaks all-breaks breaks)
             my-recurs (filter #(= (:id e) (:id %)) recurs)
             other-recurs (remove #(= (:id e) (:id %)) recurs)
             rec-pc (smt-or (map :pc my-recurs))]
         (cond
           (= rec-pc "false")
-          {:val (if (= :never (:ty e)) (dummy-val prog :bool) (combine-exits st prog (:ty e) exits))
-           :exit-pc (smt-or (map first exits))
-           :recurs other-recurs
-           :breaks all-breaks}
+          (exit-result st prog (:ty e) exits other-recurs all-breaks)
 
           (>= iter mx)
-          (do (add-trap! st :bound rec-pc "true")
-              {:val (if (= :never (:ty e)) (dummy-val prog :bool) (combine-exits st prog (:ty e) exits))
-               :exit-pc (smt-or (map first exits))
-               :recurs other-recurs
-               :breaks all-breaks})
+          (do (if (:max e)
+                (add-trap! st :bound rec-pc "true")
+                (swap! (:caps st) conj rec-pc))
+              (exit-result st prog (:ty e) exits other-recurs all-breaks))
 
           :else
-          (let [next-pc (define-var! st "lpc" "Bool" rec-pc)
+          (let [next-pc (define-bool st "lpc" rec-pc)
+                _ (join-store! st prog (map (juxt :pc :store) my-recurs))
                 next-env (reduce (fn [en [idx [z ty _]]]
                                    (assoc en z (combine-exits st prog ty (map (fn [r] [(:pc r) (nth (:args r) idx)]) my-recurs))))
                                  cur-env (map-indexed vector (:binds e)))
@@ -322,27 +554,167 @@
 
 (defn enc-if
   "Two tail branches under condition cv: fa and fb take their path
-  condition and give enc-tail's result."
+  condition and give enc-tail's result. Each starts from the store as it
+  is now; after it the store is the two merged."
   [st prog pc cv ty fa fb]
-  (let [pc-t (define-var! st "pct" "Bool" (smt-and [pc cv]))
-        pc-f (define-var! st "pcf" "Bool" (smt-and [pc (str "(not " cv ")")]))
+  (case cv
+    "true" (fa pc)
+    "false" (fb pc)
+    (enc-if* st prog pc cv ty fa fb)))
+
+(defn enc-if* [st prog pc cv ty fa fb]
+  (let [pc-t (define-bool st "pct" (smt-and [pc cv]))
+        pc-f (define-bool st "pcf" (smt-and [pc (smt-not cv)]))
+        s0 (snap st)
         ra (fa pc-t)
+        sa (snap st)
+        _ (restore! st s0)
         rb (fb pc-f)
         ex (smt-or [(:exit-pc ra) (:exit-pc rb)])
         v (cond (= :never ty) (dummy-val prog :bool)
                 (= "false" (:exit-pc ra)) (:val rb)
                 (= "false" (:exit-pc rb)) (:val ra)
                 :else (smt-ite st prog ty cv (:val ra) (:val rb)))]
+    (cond (= "false" (:exit-pc rb)) (restore! st sa)
+          (= "false" (:exit-pc ra)) nil
+          :else (join-store! st prog [[cv sa] ["true" (snap st)]]))
     {:val v :exit-pc ex
      :recurs (into (:recurs ra) (:recurs rb))
      :breaks (merge-breaks (:breaks ra) (:breaks rb))}))
 
-(defn unsupported-mutation [e]
-  (throw (ex-info "let-mut, set!, &mut and uninit are not encoded for Z3 yet (malm M1): not proved" {:op (:op e)})))
+(defn enc-branch
+  "x evaluated only when c holds (and's and or's second operand, or-else's
+  fallback): f gives its value under that path condition; the store after
+  is merged."
+  [st prog pc c f]
+  (let [s0 (snap st)
+        v (f (smt-and [pc c]))]
+    (join-store! st prog [[c (snap st)] ["true" s0]])
+    v))
+
+(defn fresh-val
+  "A value of type t that may be anything: an (uninit A) element, as Zig's
+  undefined."
+  [st prog t]
+  (cond (scalar? t) (let [v (fresh st "undef")]
+                      (when (c/float-type? t) (reset! (:fp st) true))
+                      (emit-decl! st (str "(declare-const " v " " (scalar-sort t) ")"))
+                      v)
+        (contains? (:enum-map prog) t) (let [v (fresh st "undef")]
+                                         (emit-decl! st (str "(declare-const " v " " enum-sort ")"))
+                                         v)
+        (c/opt? t) {::some (fresh-val st prog :bool) ::v (fresh-val st prog (second t))}
+        (contains? (:struct-map prog) t)
+        (into {} (for [[_ fz fty] (:fields (get (:struct-map prog) t))] [fz (fresh-val st prog fty)]))
+        (contains? (:array-map prog) t)
+        (let [ai (get (:array-map prog) t)]
+          (vec (repeatedly (:len ai) #(fresh-val st prog (:elem ai)))))
+        :else (throw (ex-info (str "no value for " (c/tname t)) {:type t}))))
+
+(defn lit-idx
+  "The index a step's value iv is when a literal in range, else nil."
+  [step iv]
+  (when-let [k (lit-val (:ty (:idx step)) iv)]
+    (when (< -1 k (:len step)) k)))
+
+(defn put-path
+  "old with the place under path (steps, their index values ivs) set to v."
+  [st prog old path ivs v]
+  (if (empty? path)
+    v
+    (let [[step & more] path
+          [iv & ivs'] ivs]
+      (if (:field step)
+        (assoc old (:field step) (put-path st prog (get old (:field step)) more ivs' v))
+        (let [k (lit-idx step iv)
+              it (:ty (:idx step))
+              bits (c/int-bits it)]
+          (if k
+            (assoc old k (put-path st prog (nth old k) more ivs' v))
+            (vec (map-indexed (fn [j el]
+                                (if (c/fits? it j)
+                                  (smt-ite st prog (:ty step) (str "(= " iv " " (bv-lit bits j) ")")
+                                           (put-path st prog el more ivs' v) el)
+                                  el))
+                              old))))))))
+
+(defn get-path [st prog val path ivs]
+  (if (empty? path)
+    val
+    (let [[step & more] path
+          [iv & ivs'] ivs]
+      (get-path st prog
+                (if (:field step)
+                  (get val (:field step))
+                  (if-let [k (lit-idx step iv)]
+                    (nth val k)
+                    (select-elem st prog (:ty step) (:ty (:idx step)) iv val)))
+                more ivs'))))
+
+(defn enc-set
+  "(set! place v), in malm.interp's order: the index expressions root
+  first, then the value, then each index's bounds; the write; then the
+  invariant of every struct the place passes through."
+  [st prog env pc e]
+  (let [path (:path e)
+        ivs (mapv #(when (:idx %) (enc-expr st prog env pc (:idx %))) path)
+        v (enc-expr st prog env pc (:v e))
+        cl (get env (:root e))
+        _ (assert (cell? cl) (:root e))
+        _ (doseq [[step iv] (map vector path ivs) :when (:idx step)]
+            (add-trap! st :bounds pc (idx-oob-pred (:ty (:idx step)) iv (:len step))))
+        new (put-path st prog @(::cell cl) path ivs v)
+        tys (cons (:root-ty e) (map :ty (butlast path)))]
+    (reset! (::cell cl) new)
+    (doseq [k (range (count path) 0 -1)
+            :let [ty (nth tys (dec k))]
+            :when (seq (:invariant (get (:struct-map prog) ty)))]
+      (check-struct-inv! st prog ty (get-path st prog new (take (dec k) path) ivs) pc))
+    v))
+
+(defn as-slice
+  "A slice's value, or an array's as a slice of all of it."
+  [prog t v]
+  (if (c/slice? t) v {::len (bv-lit 64 (:len (get (:array-map prog) t))) ::elems v}))
+
+(defn slice-oob
+  "i (of int type it) is not below the slice's length."
+  [it iv len]
+  (let [w wide-bits
+        x (widen w it iv)]
+    (str "(or (bvslt " x " " (bv-lit w 0) ") (bvsge " x " " (widen w :usize len) "))")))
+
+(defn enc-subslice
+  "(subslice s lo hi): :bounds unless 0 <= lo <= hi <= len; element j is
+  s's element lo + j."
+  [st prog env pc e]
+  (let [sv (as-slice prog (:ty (:s e)) (enc-expr st prog env pc (:s e)))
+        lo (enc-expr st prog env pc (:lo e))
+        hi (enc-expr st prog env pc (:hi e))
+        lt (:ty (:lo e)) ht (:ty (:hi e))
+        w wide-bits
+        wlo (widen w lt lo) whi (widen w ht hi)
+        et (second (:ty e))
+        es (::elems sv)
+        n (count es)]
+    (add-trap! st :bounds pc (str "(or (bvslt " wlo " " (bv-lit w 0) ") (bvsgt " wlo " " whi ") (bvsgt " whi " " (widen w :usize (::len sv)) "))"))
+    {::len (narrow-range! st :usize (define-var! st "slen" (scalar-sort :usize) (str "((_ extract 63 0) (bvsub " whi " " wlo "))"))
+                          [0 (second (range-of st :usize (::len sv)))])
+     ::elems (vec (for [j (range n) :when (pos? n)]
+                    (reduce (fn [acc k]
+                              (smt-ite st prog et (str "(= " wlo " " (bv-lit w (- k j)) ")") (nth es k) acc))
+                            (nth es (dec n))
+                            (range (- n 2) (dec j) -1))))}))
 
 (defn enc-tail [st prog env pc e]
   (case (:op e)
-    (:let-mut :set :ref) (unsupported-mutation e)
+    :let-mut (let [[env2 cls] (reduce (fn [[en cls] [z t init]]
+                                        (let [cl (new-cell! st t (enc-expr st prog en pc init))]
+                                          [(assoc en z cl) (conj cls cl)]))
+                                      [env []] (:binds e))
+                   r (enc-tail st prog env2 pc (:body e))]
+               (drop-cells! st cls)
+               r)
     :let (let [env2 (reduce (fn [en [z _ init]] (assoc en z (enc-expr st prog en pc init))) env (:binds e))]
            (enc-tail st prog env2 pc (:body e)))
     :do (do (doseq [s (:stmts e)] (enc-expr st prog env pc s))
@@ -362,7 +734,7 @@
                  (case (:kind e)
                    :union [(fn [k] (str "(= " (::tag v) " " (bv-lit 8 (union-idx prog et k)) ")"))
                            (fn [k] (get (::p v) k))]
-                   :err-union [(fn [k] (if (= k "ok") (::ok v) (str "(not " (::ok v) ")")))
+                   :err-union [(fn [k] (if (= k "ok") (::ok v) (smt-not (::ok v))))
                                (fn [k] (if (= k "ok") (::v v) (::e v)))]
                    [(fn [k] (str "(= " v " " (bv-lit 8 (enum-idx prog et k)) ")")) (constantly nil)])
                  env-of (fn [k] (if-let [z (get (:binds e) k)] (assoc env z (payload-of k)) env))]
@@ -377,7 +749,7 @@
     :loop (enc-loop st prog env pc e)
     :recur (let [args (mapv #(enc-expr st prog env pc %) (:args e))]
              {:val nil :exit-pc "false"
-              :recurs [{:id (:id e) :pc (live st pc) :args args}]
+              :recurs [{:id (:id e) :pc (live st pc) :args args :store (snap st)}]
               :breaks {}})
     ;; breaks to this block from inside an expression come back here
     :block (let [n0 (count @(:left st))
@@ -385,45 +757,77 @@
                  lbl (:label e)
                  [before since] (split-at n0 @(:left st))
                  _ (reset! (:left st) (into (vec before) (remove #(= lbl (first %)) since)))
-                 my-breaks (into (get breaks lbl []) (keep (fn [[l p v]] (when (= l lbl) [p v])) since))
-                 rem-breaks (dissoc breaks lbl)
-                 exits (cond-> my-breaks (not= exit-pc "false") (conj [exit-pc val]))
-                 tot-pc (smt-or (map first exits))]
-             {:val (if (= :never (:ty e)) (dummy-val prog :bool) (combine-exits st prog (:ty e) exits))
-              :exit-pc tot-pc
-              :recurs recurs
-              :breaks rem-breaks})
+                 my-breaks (into (get breaks lbl []) (keep (fn [[l p v s]] (when (= l lbl) [p v s])) since))
+                 exits (cond-> my-breaks (not= exit-pc "false") (conj [exit-pc val (snap st)]))]
+             (exit-result st prog (:ty e) exits recurs (dissoc breaks lbl)))
     :break (let [v (enc-expr st prog env pc (:v e))]
              {:val nil :exit-pc "false" :recurs []
-              :breaks {(:label e) [[(live st pc) v]]}})
+              :breaks {(:label e) [[(live st pc) v (snap st)]]}})
     (let [v (enc-expr st prog env pc e)]
       {:val v :exit-pc (live st pc) :recurs [] :breaks {}})))
 
+(defn enc-float-arith [st f t a b]
+  (reset! (:fp st) true)
+  (define-var! st "fr" (scalar-sort t)
+    (case f
+      ;; IEEE minNum and maxNum as malm.interp has them: a NaN operand gives
+      ;; the other, and -0.0 is below 0.0 (SMT-LIB's fp.min leaves it open)
+      ("min" "max")
+      (let [[lt pick-a-on-tie] (if (= f "min") ["fp.lt" (str "(fp.isNegative " a ")")] ["fp.gt" (str "(not (fp.isNegative " a "))")])]
+        (str "(ite (fp.isNaN " a ") " b " (ite (fp.isNaN " b ") " a
+             " (ite (" lt " " a " " b ") " a " (ite (" lt " " b " " a ") " b
+             " (ite " pick-a-on-tie " " a " " b ")))))"))
+      (str "(" (case f "+" "fp.add" "-" "fp.sub" "*" "fp.mul" "/" "fp.div") " RNE " a " " b ")"))))
+
+(defn enc-as
+  "(as T x): integers as before; float to integer toward zero, :cast when
+  NaN, infinite or out of T's range; integer or float to float the nearest
+  value, ties to even."
+  [st prog env pc e]
+  (let [av (enc-expr st prog env pc (:e e))
+        ft (:ty (:e e))
+        tt (:ty e)]
+    (cond
+      (c/float-type? tt)
+      (do (reset! (:fp st) true)
+          (define-var! st "as" (scalar-sort tt)
+            (let [[eb sb] (if (= tt :f32) [8 24] [11 53])]
+              (cond (c/float-type? ft) (str "((_ to_fp " eb " " sb ") RNE " av ")")
+                    (c/signed? ft) (str "((_ to_fp " eb " " sb ") RNE " av ")")
+                    :else (str "((_ to_fp_unsigned " eb " " sb ") RNE " av ")")))))
+      (c/float-type? ft)
+      (let [[lo hi] (c/int-range tt)
+            tz (define-var! st "tz" (scalar-sort ft) (str "(fp.roundToIntegral RTZ " av ")"))]
+        (reset! (:fp st) true)
+        ;; lo and hi + 1 are 0 or powers of two, exact in any float type
+        (add-trap! st :cast pc (str "(or (fp.isNaN " av ") (fp.isInfinite " av ") (fp.lt " tz " " (fp-const ft (double lo))
+                                    ") (fp.geq " tz " " (fp-const ft (double (inc' hi))) "))"))
+        (define-var! st "as" (scalar-sort tt)
+          (str "((_ " (if (c/signed? tt) "fp.to_sbv " "fp.to_ubv ") (c/int-bits tt) ") RTZ " av ")")))
+      :else
+      (let [r (range-of st ft av)]
+        (if (within? r (c/int-range tt))
+          (let [v (coerce-bv ft tt av)]
+            (if (lit-val tt v) v (note-range! st tt (define-var! st "as" (scalar-sort tt) v) r)))
+          (do (add-trap! st :cast pc (cast-oob-pred ft tt av))
+              (define-var! st "as" (scalar-sort tt) (coerce-bv ft tt av))))))))
+
 (defn enc-expr [st prog env pc e]
-  (when (or (c/float-type? (:ty e))
-            (some #(c/float-type? (:ty %)) (:args e))
-            (c/float-type? (:ty (:e e))))
-    (throw (ex-info "floats are not encoded for Z3 (QF_BV only): not proved" {:op (:op e)})))
   (case (:op e)
-    (:let-mut :set :ref :uninit) (unsupported-mutation e)
-    (:subslice :len :sget)
-    (throw (ex-info "slices are not encoded for Z3 yet (malm M3): not proved" {:op (:op e)}))
+    :let-mut (:val (enc-tail st prog env pc e))
+    :set (enc-set st prog env pc e)
+    ;; a &mut argument: the variable's cell, which the callee shares
+    :ref (let [cl (get env (:z e))] (assert (cell? cl) (:z e)) cl)
+    :uninit (fresh-val st prog (:ty e))
+    :len (::len (as-slice prog (:ty (:e e)) (enc-expr st prog env pc (:e e))))
     :cref (enc-expr st prog env pc (:e e))
     :simd-splat (vec (repeat (:n e) (enc-expr st prog env pc (:v e))))
     :simd-vec (mapv #(enc-expr st prog env pc %) (:args e))
     :simd-lane (let [vv (enc-expr st prog env pc (:v e))
                      in (:idx e)
-                     iv (enc-expr st prog env pc in)
-                     it (:ty in)
-                     n (:n e)]
-                 (add-trap! st :bounds pc (idx-oob-pred it iv n))
-                 (if (and (= :lit (:op in)) (<= 0 (:v in)) (< (:v in) n))
-                   (nth vv (:v in))
-                   (let [bits (c/int-bits it)]
-                     (reduce (fn [acc k]
-                               (smt-ite st prog (:ty e) (str "(= " iv " " (bv-lit bits k) ")") (nth vv k) acc))
-                             (nth vv (dec n))
-                             (range (- n 2) -1 -1)))))
+                     iv (enc-expr st prog env pc in)]
+                 (add-trap! st :bounds pc (idx-oob-pred (:ty in) iv (:n e)))
+                 (select-elem st prog (:ty e) (:ty in) iv vv))
     :simd-hadd (let [vv (enc-expr st prog env pc (:v e))
                      et (:ty e)]
                  (reduce (fn [acc x] (enc-arith st "+" et acc x pc)) vv))
@@ -433,7 +837,6 @@
                     (mapv #(if (< % n) (nth a %) (nth b (- % n))) (:mask e)))
     (:str-lit :nan :nan? :defer :on-err :simd-fma :extern-const :addr :addr-mut :deref :ptr-cast :container-of :zeroes :zig-expr)
     (throw (ex-info (str (name (:op e)) " is not encoded for Z3: not proved") {:op (:op e)}))
-    :enum-lit (bv-lit 8 (enum-idx prog (:ty e) (:v e)))
     :union-lit (assoc (dummy-val prog (:ty e)) ::tag (bv-lit 8 (union-idx prog (:ty e) (:tag e))))
     :union-val (-> (dummy-val prog (:ty e))
                    (assoc ::tag (bv-lit 8 (union-idx prog (:ty e) (:tag e))))
@@ -441,19 +844,25 @@
     :ok (assoc (dummy-val prog (:ty e)) ::ok "true" ::v (when (:v e) (enc-expr st prog env pc (:v e))))
     :err (assoc (dummy-val prog (:ty e)) ::ok "false" ::e (enc-expr st prog env pc (:v e)))
     :try (throw (ex-info "try! is not encoded for Z3 yet: not proved" {:op :try}))
+    :arr-lit (mapv #(enc-expr st prog env pc %) (:args e))
+    :subslice (enc-subslice st prog env pc e)
+    :sget (let [sv (enc-expr st prog env pc (:arr e))
+                in (:idx e)
+                iv (enc-expr st prog env pc in)]
+            (add-trap! st :bounds pc (slice-oob (:ty in) iv (::len sv)))
+            (select-elem st prog (:ty e) (:ty in) iv (::elems sv)))
+    :enum-lit (bv-lit 8 (enum-idx prog (:ty e) (:v e)))
     :none (dummy-val prog (:ty e))
     :some {::some "true" ::v (enc-expr st prog env pc (:v e))}
     ;; the fallback runs, and can trap, only when e is nil
     :or-else (let [ov (enc-expr st prog env pc (:e e))
-                   fb (enc-expr st prog env (smt-and [pc (str "(not " (::some ov) ")")]) (:v e))]
+                   fb (enc-branch st prog pc (str "(not " (::some ov) ")") #(enc-expr st prog env % (:v e)))]
                (smt-ite st prog (:ty e) (::some ov) (::v ov) fb))
-    :lit (if (= :bool (:ty e)) (if (:v e) "true" "false") (bv-lit (c/int-bits (:ty e)) (:v e)))
-    :local (get env (:z e))
-    :as (let [av (enc-expr st prog env pc (:e e))
-              ft (:ty (:e e))
-              tt (:ty e)]
-          (add-trap! st :cast pc (cast-oob-pred ft tt av))
-          (define-var! st "as" (scalar-sort tt) (coerce-bv ft tt av)))
+    :lit (cond (= :bool (:ty e)) (if (:v e) "true" "false")
+               (c/float-type? (:ty e)) (do (reset! (:fp st) true) (fp-const (:ty e) (:v e)))
+               :else (bv-lit (c/int-bits (:ty e)) (:v e)))
+    :local (deref-local (get env (:z e)))
+    :as (enc-as st prog env pc e)
     :trunc (let [av (enc-expr st prog env pc (:e e))
                  ft (:ty (:e e))
                  tt (:ty e)]
@@ -469,20 +878,12 @@
             (check-struct-inv! st prog (:struct e) out pc)
             out)
     :arr-repeat (vec (repeat (:len e) (enc-expr st prog env pc (:v e))))
-    :arr-lit (mapv #(enc-expr st prog env pc %) (:args e))
     :aget (let [av (enc-expr st prog env pc (:arr e))
                 in (:idx e)
                 iv (enc-expr st prog env pc in)
-                it (:ty in)
                 n (:len e)]
-            (add-trap! st :bounds pc (idx-oob-pred it iv n))
-            (if (and (= :lit (:op in)) (<= 0 (:v in)) (< (:v in) n))
-              (nth av (:v in))
-              (let [bits (c/int-bits it)]
-                (reduce (fn [acc k]
-                          (smt-ite st prog (:ty e) (str "(= " iv " " (bv-lit bits k) ")") (nth av k) acc))
-                        (nth av (dec n))
-                        (range (- n 2) -1 -1)))))
+            (add-trap! st :bounds pc (idx-oob-pred (:ty in) iv n))
+            (select-elem st prog (:ty e) (:ty in) iv av))
     :aset (let [av (enc-expr st prog env pc (:arr e))
                 in (:idx e)
                 iv (enc-expr st prog env pc in)
@@ -491,11 +892,13 @@
                 n (:len e)
                 elem (:elem (get (:array-map prog) (:ty e)))]
             (add-trap! st :bounds pc (idx-oob-pred it iv n))
-            (if (and (= :lit (:op in)) (<= 0 (:v in)) (< (:v in) n))
-              (assoc av (:v in) vv)
+            (if-let [k (when-let [k (lit-val it iv)] (when (< -1 k n) k))]
+              (assoc av k vv)
               (let [bits (c/int-bits it)]
                 (mapv (fn [k old]
-                        (smt-ite st prog elem (str "(= " iv " " (bv-lit bits k) ")") vv old))
+                        (if (c/fits? it k)
+                          (smt-ite st prog elem (str "(= " iv " " (bv-lit bits k) ")") vv old)
+                          old))
                       (range n) av))))
     :call (let [callee (get (:by-z prog) (:fn e))
                 args (mapv #(enc-expr st prog env pc %) (:args e))]
@@ -503,33 +906,59 @@
     :prim (let [f (:f e)
                 [a-node b-node] (:args e)]
             (case f
-              "not" (str "(not " (enc-expr st prog env pc a-node) ")")
+              "not" (smt-not (enc-expr st prog env pc a-node))
               "and" (let [a (enc-expr st prog env pc a-node)
-                          b (enc-expr st prog env (smt-and [pc a]) b-node)]
-                      (define-var! st "and" "Bool" (str "(and " a " " b ")")))
+                          b (enc-branch st prog pc a #(enc-expr st prog env % b-node))]
+                      (define-bool st "and" (smt-and [a b])))
               "or" (let [a (enc-expr st prog env pc a-node)
-                         b (enc-expr st prog env (smt-and [pc (str "(not " a ")")]) b-node)]
-                     (define-var! st "or" "Bool" (str "(or " a " " b ")")))
+                         b (enc-branch st prog pc (str "(not " a ")") #(enc-expr st prog env % b-node))]
+                     (define-bool st "or" (smt-or [a b])))
+              ;; exact in IEEE, as malm.interp has them: round halves away
+              ;; from zero (Zig's @round); sqrt rounds once to t
+              ("floor" "ceil" "round" "abs" "sqrt")
+              (let [a (enc-expr st prog env pc a-node)]
+                (reset! (:fp st) true)
+                (define-var! st "fr" (scalar-sort (:ty e))
+                  (case f
+                    "abs" (str "(fp.abs " a ")")
+                    "sqrt" (str "(fp.sqrt RNE " a ")")
+                    (str "(fp.roundToIntegral " ({"floor" "RTN " "ceil" "RTP " "round" "RNA "} f) a ")"))))
+              ("exp" "sin" "cos")
+              (throw (ex-info (str f " is not encoded for Z3 (libm, not IEEE): not proved") {:op :prim :f f}))
               (let [a (enc-expr st prog env pc a-node)
                     b (enc-expr st prog env pc b-node)
                     t (:ty a-node)]
-                (case f
-                  "<" (bv-lt t a b)
-                  "<=" (bv-le t a b)
-                  ">" (bv-gt t a b)
-                  ">=" (bv-ge t a b)
-                  "=" (smt-eq prog t a b)
-                  "not=" (str "(not " (smt-eq prog t a b) ")")
-                  (if (c/vec? t)
-                    (mapv #(enc-arith st f (nth t 2) %1 %2 pc) a b)
-                    (enc-arith st f t a b pc))))))
+                (if (c/float-type? t)
+                  (case f
+                    "<" (str "(fp.lt " a " " b ")")
+                    "<=" (str "(fp.leq " a " " b ")")
+                    ">" (str "(fp.gt " a " " b ")")
+                    ">=" (str "(fp.geq " a " " b ")")
+                    "=" (smt-eq prog t a b)
+                    "not=" (smt-not (smt-eq prog t a b))
+                    (enc-float-arith st f t a b))
+                  (case f
+                    "<" (or (range-cmp st f t a b) (bv-lt t a b))
+                    "<=" (or (range-cmp st f t a b) (bv-le t a b))
+                    ">" (or (range-cmp st f t a b) (bv-gt t a b))
+                    ">=" (or (range-cmp st f t a b) (bv-ge t a b))
+                    "=" (smt-eq prog t a b)
+                    "not=" (smt-not (smt-eq prog t a b))
+                    (if (c/vec? t)
+                      (mapv #(enc-arith st f (nth t 2) %1 %2 pc) a b)
+                      (enc-arith st f t a b pc)))))))
     ;; a form with a tail inside an expression: a break in it to a block
-    ;; outside leaves the expression too
+    ;; outside leaves the expression too, with the store it has there
+    (:let :do :if :if-some :match :loop :recur :block :break)
     (let [r (enc-tail st prog env pc e)]
-      (swap! (:left st) into (for [[l ps] (:breaks r) [p v] ps] [l p v]))
-      (:val r))))
+      (swap! (:left st) into (for [[l ps] (:breaks r) [p v s] ps] [l p v s]))
+      (:val r))
+    (throw (ex-info (str (name (:op e)) " is not encoded for Z3: not proved") {:op (:op e)}))))
 
-(defn enc-call [st prog callee args pc]
+(defn enc-call
+  "f's body inlined on args; a &mut argument is the caller's cell, which
+  the body writes."
+  [st prog callee args pc]
   (when (> (:depth st) 12)
     (throw (ex-info (str "SMT recursion depth exceeded in " (:name callee)) {:fn (:name callee)})))
   (let [cenv (zipmap (map first (:params callee)) args)]
@@ -544,16 +973,28 @@
           (add-trap! st' :postcondition exit-pc (str "(not " ev ")"))))
       val)))
 
-(defn emit-datatypes [_prog]
-  "(set-logic QF_BV)\n")
+(defn emit-datatypes
+  "The script's logic: bit vectors, and floats once st has used them."
+  [_prog & [st]]
+  (if (and st @(:fp st)) "(set-logic QF_FPBV)\n" "(set-logic QF_BV)\n"))
 
 (defn declare-param-val [st prog prefix t leaves]
   (cond
-    (or (= t :bool) (c/int-type? t))
+    (scalar? t)
     (let [sv (fresh st prefix)]
+      (when (c/float-type? t) (reset! (:fp st) true))
       (emit-decl! st (str "(declare-const " sv " " (scalar-sort t) ")"))
       (swap! leaves conj [sv t])
       sv)
+    ;; a slice parameter: a length up to :slice-max and that many elements,
+    ;; so what is proved holds for slices that long
+    (c/slice? t)
+    (let [n (declare-param-val st prog (str prefix "_len") :usize leaves)]
+      (reset! (:slices st) true)
+      (emit-decl! st (str "(assert (bvule " n " " (bv-lit 64 (:slice-max st)) "))"))
+      (narrow-range! st :usize n [0 (:slice-max st)])
+      {::len n
+       ::elems (mapv #(declare-param-val st prog (str prefix "_" %) (second t) leaves) (range (:slice-max st)))})
     (contains? (:enum-map prog) t)
     (let [sv (fresh st prefix)]
       (emit-decl! st (str "(declare-const " sv " " enum-sort ")"))
@@ -587,9 +1028,25 @@
       (mapv #(declare-param-val st prog (str prefix "_" %) (:elem ai) leaves) (range (:len ai))))
     :else (throw (ex-info (str "unsupported param type " (c/tname t)) {:type t}))))
 
+(defn note-inv-range!
+  "An invariant comparing a field with a literal bounds that field's range."
+  [st sd sym-val inv]
+  (when (and (= :prim (:op inv)) (#{"<" "<=" ">" ">="} (:f inv)))
+    (let [[a b] (:args inv)
+          [loc lit f] (cond (and (= :local (:op a)) (= :lit (:op b))) [a b (:f inv)]
+                            (and (= :lit (:op a)) (= :local (:op b)))
+                            [b a ({"<" ">" "<=" ">=" ">" "<" ">=" "<="} (:f inv))])
+          t (:ty loc)]
+      (when (and loc (c/int-type? t) (string? (get sym-val (:z loc))))
+        (let [v (:v lit)
+              [lo hi] (c/int-range t)]
+          (narrow-range! st t (get sym-val (:z loc))
+                         (case f "<" [lo (dec' v)] "<=" [lo v] ">" [(inc' v) hi] ">=" [v hi])))))))
+
 (defn assume-type-invs! [st prog ty sym-val]
   (cond
     (c/opt? ty) (assume-type-invs! st prog (second ty) (::v sym-val))
+    (c/slice? ty) (doseq [el (::elems sym-val)] (assume-type-invs! st prog (second ty) el))
     (contains? (:union-map prog) ty)
     (doseq [[v pt] (:payload (get (:union-map prog) ty))]
       (assume-type-invs! st prog pt (get (::p sym-val) v)))
@@ -598,7 +1055,8 @@
     (let [sd (get (:struct-map prog) ty)]
       (doseq [inv (:invariant sd)]
         (let [iv (enc-expr st prog sym-val "true" inv)]
-          (emit-decl! st (str "(assert " iv ")"))))
+          (emit-decl! st (str "(assert " iv ")"))
+          (note-inv-range! st sd sym-val inv)))
       (doseq [[_ fz fty] (:fields sd)]
         (assume-type-invs! st prog fty (get sym-val fz))))
     (contains? (:array-map prog) ty)
@@ -612,7 +1070,9 @@
                        (let [sv (declare-param-val st prog (str "p_" nm) t leaves)]
                          {:z z :ty t :name nm :smt sv}))
                      (:params f))
-        env (into {} (map (fn [{:keys [z smt]}] [z smt]) pnames))]
+        refs (or (:refs f) #{})
+        ;; a &mut parameter is a cell the body writes
+        env (into {} (map-indexed (fn [i {:keys [z ty smt]}] [z (if (refs i) (new-cell! st ty smt) smt)]) pnames))]
     (doseq [{:keys [ty smt]} pnames]
       (assume-type-invs! st prog ty smt))
     (doseq [req (:requires f)]
@@ -642,11 +1102,41 @@
                   (and (vector? sexp) (= (first sexp) "_") (str/starts-with? (second sexp) "bv"))
                   (r/digits->int (subs (second sexp) 2) 10)
                   :else (throw (ex-info (str "cannot decode bv " (pr-str sexp)) {:sexp sexp})))]
-      (interp/wrap t u))))
+      ;; a long when it fits: malm.interp indexes vectors with it (set!)
+      (let [v (interp/wrap t u)] (if (c/fits? :i64 v) (long v) v)))))
+
+(defn decode-bits [s]
+  (cond (str/starts-with? s "#x") (r/digits->int (subs s 2) 16)
+        (str/starts-with? s "#b") (r/digits->int (subs s 2) 2)
+        :else (throw (ex-info (str "cannot decode bits " s) {:s s}))))
+
+(defn decode-float
+  "A float of type t from Z3's model: (fp sign exponent significand) or
+  (_ +zero|-zero|+oo|-oo|NaN e s). A double, as malm.interp keeps floats."
+  [t sexp]
+  (let [[eb sb] (if (= t :f32) [8 24] [11 53])
+        [h a b2 c] sexp]
+    (cond
+      (= h "fp")
+      (let [bits (+' (*' (decode-bits a) (interp/pow2 (+ eb (dec sb))))
+                     (*' (decode-bits b2) (interp/pow2 (dec sb)))
+                     (decode-bits c))]
+        (if (= t :f32)
+          (double (Float/intBitsToFloat (unchecked-int (long bits))))
+          (Double/longBitsToDouble (.longValue (biginteger bits)))))
+      (= h "_")
+      (case a
+        "+zero" 0.0 "-zero" -0.0
+        "+oo" Double/POSITIVE_INFINITY "-oo" Double/NEGATIVE_INFINITY
+        "NaN" Double/NaN)
+      :else (throw (ex-info (str "cannot decode float " (pr-str sexp)) {:sexp sexp})))))
 
 (defn materialize-sym [prog t sym-val by-name]
   (cond
     (or (= t :bool) (c/int-type? t)) (decode-scalar t (get by-name sym-val))
+    (c/float-type? t) (decode-float t (get by-name sym-val))
+    (c/slice? t) (let [n (decode-scalar :usize (get by-name (::len sym-val)))]
+                   (mapv #(materialize-sym prog (second t) % by-name) (take n (::elems sym-val))))
     (contains? (:enum-map prog) t) (nth (:variants (get (:enum-map prog) t)) (decode-scalar :u8 (get by-name sym-val)))
     (c/opt? t) (when (materialize-sym prog :bool (::some sym-val) by-name)
                  (materialize-sym prog (second t) (::v sym-val) by-name))
@@ -659,12 +1149,12 @@
     (if (materialize-sym prog :bool (::ok sym-val) by-name)
       {:malm.interp/ok (when (not= :void (second t)) (materialize-sym prog (second t) (::v sym-val) by-name))}
       {:malm.interp/err (materialize-sym prog (nth t 2) (::e sym-val) by-name)})
+    (c/vec? t)
+    (mapv #(materialize-sym prog (nth t 2) % by-name) sym-val)
     (contains? (:struct-map prog) t)
     (let [sd (get (:struct-map prog) t)]
       (into {} (for [[_ fz fty] (:fields sd)]
                  [fz (materialize-sym prog fty (get sym-val fz) by-name)])))
-    (c/vec? t)
-    (mapv #(materialize-sym prog (nth t 2) % by-name) sym-val)
     (contains? (:array-map prog) t)
     (let [elem (:elem (get (:array-map prog) t))]
       (mapv #(materialize-sym prog elem % by-name) sym-val))
@@ -691,63 +1181,89 @@
       (throw (ex-info (str "z3 failed: " err " / " out) {:exit exit :err err :out out})))
     out))
 
+(defn z3-script [prog st goal leaves]
+  (str "(set-option :produce-models true)\n"
+       (emit-datatypes prog st)
+       (str/join "\n" @(:decls st)) "\n"
+       "(assert " goal ")\n"
+       "(check-sat)\n"
+       (get-value-cmd leaves)))
+
+(defn first-line [out] (str/trim (first (str/split-lines out))))
+
+(defn verify-once
+  "One Z3 attempt at f with opts' :unroll."
+  [checked prog f opts]
+  (let [{:keys [timeout-ms] :or {timeout-ms 5000}} opts
+        fn-name (:name f)
+        st (new-state opts)
+        {:keys [pnames env leaves]} (build-param-setup st prog f)
+        {:keys [val exit-pc]} (enc-tail st prog env "true" (:body f))
+        ens-env (assoc env (:ret-z f) val)
+        _ (doseq [ens (:ensures f)]
+            (let [ev (enc-expr st prog ens-env exit-pc ens)]
+              (add-trap! st :postcondition exit-pc (str "(not " ev ")"))))
+        ;; a path cut at :unroll goes on with values that mean nothing, so
+        ;; a trap counts only where no loop was cut: under the inputs Z3
+        ;; finds, the encoding is then exact (each cut is on a real path or
+        ;; follows one), and the replay agrees
+        goal (smt-and (cons (smt-or (map second @(:traps st))) (map smt-not @(:caps st))))
+        out (run-z3 (z3-script prog st goal leaves) timeout-ms)]
+    (case (first-line out)
+      "unsat" (let [caps @(:caps st)
+                    cap-out (when (seq caps) (first-line (run-z3 (z3-script prog st (smt-or caps) nil) timeout-ms)))]
+                (if (or (empty? caps) (= "unsat" cap-out))
+                  (cond-> {:fn fn-name :status :proved :checks (count @(:traps st))}
+                    @(:slices st) (assoc :slice-max (:slice-max st)))
+                  {:fn fn-name :status :unknown :capped true
+                   :reason (str "no trap in " (:unroll st) " iterations of each loop without :max, but one may run longer")}))
+      "sat" (let [args (parse-model-args prog pnames out)
+                  replay (interp/call-fn checked fn-name args)]
+              {:fn fn-name :status :counterexample
+               :args (zipmap (map :name pnames) args)
+               :arg-vec args
+               :replay replay})
+      {:fn fn-name :status :unknown :raw out :reason (first-line out)})))
+
 (defn verify-fn
-  "Verifies one function in a checked program with Z3 (pure QF_BV SROA).
+  "Verifies one function in a checked program with Z3 (QF_BV SROA, QF_FPBV
+  once floats appear). opts: :timeout-ms per Z3 query, :slice-max (a
+  slice parameter has at most that many elements, default 8) and :unroll
+  (a loop without :max is unrolled that many times, default 40). Loops are
+  unrolled twice first, which finds shallow counterexamples in a formula a
+  fraction of the size; only when a loop could run longer is the full
+  :unroll tried. When no trap is reachable a second query asks whether
+  such a loop could run past :unroll: then :unknown, never :proved. A
+  :proved result over slice parameters carries :slice-max, the length it
+  holds up to.
   Returns {:fn name :status :proved|:counterexample|:unknown|:skipped ...}."
-  ([checked fn-name] (verify-fn checked fn-name {:timeout-ms 5000}))
-  ([checked fn-name {:keys [timeout-ms] :or {timeout-ms 5000}}]
+  ([checked fn-name] (verify-fn checked fn-name {}))
+  ([checked fn-name opts]
    (let [prog (interp/prepare checked)
          f (first (filter #(= fn-name (:name %)) (:fns prog)))
+         full (:unroll opts 40)
          t0 (System/nanoTime)]
      (try
-       (let [st (new-st)
-             {:keys [pnames env leaves]} (build-param-setup st prog f)
-             {:keys [val exit-pc]} (enc-tail st prog env "true" (:body f))
-             ens-env (assoc env (:ret-z f) val)
-             _ (doseq [ens (:ensures f)]
-                 (let [ev (enc-expr st prog ens-env exit-pc ens)]
-                   (add-trap! st :postcondition exit-pc (str "(not " ev ")"))))
-             fail-cond (smt-or (map second @(:traps st)))
-             script (str "(set-option :produce-models true)\n"
-                         (emit-datatypes prog)
-                         (str/join "\n" @(:decls st)) "\n"
-                         "(assert " fail-cond ")\n"
-                         "(check-sat)\n"
-                         (get-value-cmd leaves))
-             out (run-z3 script timeout-ms)
-             ms (/ (- (System/nanoTime) t0) 1e6)
-             first-line (str/trim (first (str/split-lines out)))]
-         (case first-line
-           "unsat" {:fn fn-name :status :proved :ms ms :checks (count @(:traps st))}
-           "sat" (let [args (parse-model-args prog pnames out)
-                       replay (interp/call-fn checked fn-name args)]
-                   {:fn fn-name :status :counterexample :ms ms
-                    :args (zipmap (map :name pnames) args)
-                    :arg-vec args
-                    :replay replay})
-           {:fn fn-name :status :unknown :ms ms :raw out}))
+       (loop [[u & more] (distinct [(min 2 full) full])]
+         (let [r (verify-once checked prog f (assoc opts :unroll u))]
+           (if (and (:capped r) (seq more))
+             (recur more)
+             (assoc (dissoc r :capped) :ms (/ (- (System/nanoTime) t0) 1e6)))))
        (catch clojure.lang.ExceptionInfo x
          {:fn fn-name :status :skipped :reason (ex-message x)})))))
 
 (defn solve-reach
   "Uses Z3 to find a concrete witness satisfying f's :requires and reach clause idx."
   ([checked fn-name reach-idx] (solve-reach checked fn-name reach-idx {:timeout-ms 3000}))
-  ([checked fn-name reach-idx {:keys [timeout-ms] :or {timeout-ms 3000}}]
+  ([checked fn-name reach-idx {:keys [timeout-ms] :or {timeout-ms 3000} :as opts}]
    (let [prog (interp/prepare checked)
          f (first (filter #(= fn-name (:name %)) (:fns prog)))
          r (nth (:reach f) reach-idx)
-         st (new-st)
+         st (new-state opts)
          {:keys [pnames env leaves]} (build-param-setup st prog f)
          rv (enc-expr st prog env "true" r)
-         script (str "(set-option :produce-models true)\n"
-                     (emit-datatypes prog)
-                     (str/join "\n" @(:decls st)) "\n"
-                     "(assert " rv ")\n"
-                     "(check-sat)\n"
-                     (get-value-cmd leaves))
-         out (run-z3 script timeout-ms)
-         first-line (str/trim (first (str/split-lines out)))]
-     (case first-line
+         out (run-z3 (z3-script prog st rv leaves) timeout-ms)]
+     (case (first-line out)
        "sat" (let [args (parse-model-args prog pnames out)]
                {:status :sat :args args :arg-map (zipmap (map :name pnames) args)})
        "unsat" {:status :unsat}
