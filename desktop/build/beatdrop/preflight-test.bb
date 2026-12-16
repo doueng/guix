@@ -41,14 +41,39 @@
 (check (nil? (pf/last-run "unrelated\nlines")) "a log without a start is no run")
 
 (with-redefs [pf/beatdropd-log (constantly nil)
-              pf/herd-status (constantly nil)]
+              pf/herd-status (constantly nil)
+              pf/pw-objects (constantly nil)]
   (let [by-name (into {} (map (juxt first second) (pf/checks)))]
     (doseq [n ["beatdropd verified AID4 (MacBook Air M1, 2 drivers)"
                "both drivers capped at 105/120 C, 9 V full scale, 50 C ambient"
                "kernel Speaker Channel Map matches AID4"
                "no warnings or errors in beatdropd's log since it started"
-               "beatdropd is running"]]
-      (check (not (by-name n)) (str "unreadable log fails: " n)))))
+               "beatdropd is running"
+               "the Built-in Speakers sink (beatdropd-pw) exists"
+               "the raw speaker and sense PCMs are hidden from PipeWire"
+               "the built-in headphone jack device (AppleJ313) is present in PipeWire"]]
+      (check (not (by-name n)) (str "unreadable log/pw fails: " n)))))
+
+;; PipeWire graph checks: exact ALSA paths, Bluetooth speaker doesn't false-fail,
+;; and a missing AppleJ313 device (broken UCM / missing headphone jack) is caught.
+(let [sink {"type" "PipeWire:Interface:Node"
+            "info" {"props" {"node.name" "beatdropd.speakers" "media.class" "Audio/Sink"}}}
+      bt-spk {"type" "PipeWire:Interface:Node"
+              "info" {"props" {"node.description" "Living Room Speaker" "media.class" "Audio/Sink"}}}
+      raw-spk {"type" "PipeWire:Interface:Node"
+               "info" {"props" {"api.alsa.path" "hw:AppleJ313,1" "media.class" "Audio/Sink"}}}
+      raw-sense {"type" "PipeWire:Interface:Node"
+                 "info" {"props" {"api.alsa.path" "hw:AppleJ313,2" "media.class" "Audio/Source"}}}
+      j313-dev {"type" "PipeWire:Interface:Device"
+                "info" {"props" {"alsa.id" "AppleJ313"}}}
+      mic-dev {"type" "PipeWire:Interface:Device"
+               "info" {"props" {"alsa.id" "AppleJ313HPAI"}}}]
+  (check (pf/pw-beatdrop-sink? [sink bt-spk]) "beatdropd.speakers Audio/Sink is found")
+  (check (empty? (pf/pw-raw-speaker-nodes [sink bt-spk j313-dev])) "a Bluetooth speaker node does not count as the raw speaker PCM")
+  (check (= ["hw:AppleJ313,1" "hw:AppleJ313,2"] (pf/pw-raw-speaker-nodes [sink raw-spk raw-sense]))
+         "exposed raw speaker and sense PCMs are detected")
+  (check (pf/pw-headphone-device? [j313-dev mic-dev]) "AppleJ313 device (headphone jack) is detected")
+  (check (not (pf/pw-headphone-device? [mic-dev])) "missing AppleJ313 device fails the headphone jack check"))
 
 (check (not (pf/kernel-current? "/gnu/store/a-profile" "/gnu/store/b-profile")) "a switch not yet booted fails the kernel check")
 (check (not (pf/kernel-current? nil nil)) "a missing kernel profile fails the kernel check")

@@ -47,8 +47,11 @@
                                    (string-append %herd " stop " service)
                                    ;; Shepherd disables a service that keeps failing.
                                    (string-append %herd " enable " service)
-                                   ;; Root-only logs, read to see why one failed.
-                                   (string-append %bin "tail -n 100 /var/log/" service ".log")))
+                                   ;; Root-only logs, read to see why one failed
+                                   ;; (cat avoids losing beatdropd's start lines after
+                                   ;; 50+ mute/unmute cycles scroll past 100 lines).
+                                   (string-append %bin "tail -n 100 /var/log/" service ".log")
+                                   (string-append %bin "cat /var/log/" service ".log")))
                            %swappable-services)
                ;; roder bench measures the running remapper's added latency
                ;; through a uinput keyboard of its own, not the real one.

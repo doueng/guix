@@ -193,12 +193,19 @@
 
 (def alarm #"(?i)\b(warn|error|fault|clip(ping|ped)?|xrun)|thermal alarm|over.?temp|fail-closed")
 
+(defn alarm-lines
+  "Alarm lines in `text` after stripping ANSI escapes (beatdropd colours
+  ERROR with no leading space, so \\berror would otherwise miss it)."
+  [text]
+  (let [plain (str/replace text #"\x1b\[[0-9;]*m" "")]
+    (set (filter #(re-find alarm %) (str/split-lines plain)))))
+
 (defn- herd-alarms
   "Alarm lines in the recent log of a system service (sudo herd status)."
   [service]
   (let [{:keys [exit out]} (p/sh "sudo" "-n" "herd" "status" service "-n" "60")]
     (when (zero? exit)
-      (set (filter #(re-find alarm %) (str/split-lines out))))))
+      (alarm-lines out))))
 
 ;; Stop when beatdropd's coil model nears the onset of thermal limiting:
 ;; a short test signal never should.
@@ -207,8 +214,8 @@
 (defn- hot-coils []
   (let [f "/var/lib/beatdropd/thermal_state.json"]
     (when (fs/readable? f)
-      (seq (for [[d {:strs [dt_coil_c dt_magnet_c]}] (get (json/parse-string (slurp f)) "drivers")
-                 :let [t (+ 50.0 dt_magnet_c dt_coil_c)]
+      (seq (for [[d {:strs [dt_coil_c dt_magnet_c closed_loop_bias_c]}] (get (json/parse-string (slurp f)) "drivers")
+                 :let [t (+ 50.0 dt_magnet_c dt_coil_c (or closed_loop_bias_c 0.0))]
                  :when (>= t coil-alarm-c)]
              (format "coil %s at %.1f C" d t))))))
 
@@ -222,9 +229,11 @@
                  #{})]
     (fn []
       (when service
-        (seq (concat (or (seq (remove before (herd-alarms service)))
-                         (when-not (herd-alarms service) [(str "lost the " service " log")]))
-                     (hot-coils)))))))
+        (let [now (herd-alarms service)]
+          (seq (concat (if now
+                         (remove before now)
+                         [(str "lost the " service " log")])
+                       (hot-coils))))))))
 
 (defn node-id
   "PipeWire id of the node called `node-name` (wpctl takes only ids)."

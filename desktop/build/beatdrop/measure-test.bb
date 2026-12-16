@@ -63,5 +63,14 @@ INFO beatdropd: thermal limits driver=g1_ch1 soft_limit_c=105.0 hard_limit_c=120
   (is (not (safe? (first (.split verified-log "\n")))) "one driver is not both")
   (is (not (safe? "")) "no log, no sound"))
 
+(deftest watcher-catches-ansi-coloured-errors
+  (let [coloured (str "2026-12-16 10:14:38 \u001b[2m2026-12-16T10:14:38Z\u001b[0m \u001b[32m INFO\u001b[0m beatdropd: ok\n"
+                      "2026-12-16 10:14:39 \u001b[2m2026-12-16T10:14:39Z\u001b[0m \u001b[31mERROR\u001b[0m beatdropd: pcm write aborted\n"
+                      "2026-12-16 10:14:40 \u001b[2m2026-12-16T10:14:40Z\u001b[0m \u001b[33m WARN\u001b[0m beatdropd: slow tick")
+        hits (m/alarm-lines coloured)]
+    (is (= 2 (count hits)) "both ANSI-coloured ERROR (no leading space) and WARN match")
+    (is (some #(clojure.string/includes? % "pcm write aborted") hits))
+    (is (some #(clojure.string/includes? % "slow tick") hits))))
+
 (let [{:keys [fail error]} (run-tests 'beatdrop.measure-test)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

@@ -42,11 +42,16 @@
 
 (defn beatdropd-log
   "beatdropd's log since its last start, via the agent's sudo rule (the
-  file is root's), or nil when unreadable, so every check on it fails."
+  file is root's), or nil when unreadable, so every check on it fails.
+  Reads the whole log via cat so startup lines never scroll past 100 lines,
+  falling back to tail -n 100 before the sudoers update is switched in."
   []
-  (let [{:keys [exit out]} (sh "sudo" "-n" "/run/current-system/profile/bin/tail"
-                               "-n" "100" "/var/log/beatdropd.log")]
-    (when (zero? exit) (last-run out))))
+  (let [read-log (fn [cmd]
+                   (let [{:keys [exit out]} (apply sh "sudo" "-n" cmd)]
+                     (when (zero? exit) out)))
+        raw (or (read-log ["/run/current-system/profile/bin/cat" "/var/log/beatdropd.log"])
+                (read-log ["/run/current-system/profile/bin/tail" "-n" "100" "/var/log/beatdropd.log"]))]
+    (when raw (last-run raw))))
 
 (defn- module-path [m] (str/trim (out "modinfo" "-n" m)))
 
@@ -65,9 +70,9 @@
   (and (some? booted) (= booted current)))
 
 (defn mixer
-  "amixer contents for card 0 as {name [values]}."
+  "amixer contents for AppleJ313 as {name [values]}."
   []
-  (->> (str/split (out "amixer" "-c" "0" "contents") #"(?m)^numid=")
+  (->> (str/split (out "amixer" "-c" "AppleJ313" "contents") #"(?m)^numid=")
        (keep (fn [blk]
                (when-let [n (second (re-find #"name='([^']+)'" blk))]
                  [n (some->> (re-find #"(?m)^\s+: values=(.*)$" blk) second (re-seq #"-?\d+") (mapv parse-long))])))
@@ -75,12 +80,47 @@
 
 (defn coil-temps
   "Modelled coil temperatures (C) from beatdropd's thermal state: ambient
-  50 C (AID4's worst case) plus the magnet and coil rises."
+  50 C (AID4's worst case) plus the magnet, coil and closed-loop bias rises."
   []
   (let [f "/var/lib/beatdropd/thermal_state.json"]
     (when (fs/readable? f)
-      (for [[driver {:strs [dt_coil_c dt_magnet_c]}] (get (json/parse-string (slurp f)) "drivers")]
-        [driver (+ 50.0 dt_magnet_c dt_coil_c)]))))
+      (for [[driver {:strs [dt_coil_c dt_magnet_c closed_loop_bias_c]}] (get (json/parse-string (slurp f)) "drivers")]
+        [driver (+ 50.0 dt_magnet_c dt_coil_c (or closed_loop_bias_c 0.0))]))))
+
+(defn pw-objects
+  "Parsed pw-dump objects, or nil when PipeWire cannot be queried."
+  []
+  (let [{:keys [exit out]} (sh "pw-dump")]
+    (when (zero? exit)
+      (try (json/parse-string out) (catch Exception _ nil)))))
+
+(defn pw-beatdrop-sink?
+  "True when PipeWire has the beatdropd.speakers Audio/Sink node."
+  [objs]
+  (boolean
+   (some (fn [o]
+           (and (= "PipeWire:Interface:Node" (get o "type"))
+                (= "beatdropd.speakers" (get-in o ["info" "props" "node.name"]))
+                (= "Audio/Sink" (get-in o ["info" "props" "media.class"]))))
+         objs)))
+
+(defn pw-raw-speaker-nodes
+  "Any PipeWire nodes exposing the raw J313 speaker or V/I sense PCMs."
+  [objs]
+  (vec (for [o objs
+             :when (= "PipeWire:Interface:Node" (get o "type"))
+             :let [path (get-in o ["info" "props" "api.alsa.path"])]
+             :when (#{"hw:AppleJ313,1" "hw:AppleJ313,2"} path)]
+         path)))
+
+(defn pw-headphone-device?
+  "True when PipeWire still has the AppleJ313 ALSA device (3.5 mm jack / headset mic)."
+  [objs]
+  (boolean
+   (some (fn [o]
+           (and (= "PipeWire:Interface:Device" (get o "type"))
+                (= "AppleJ313" (get-in o ["info" "props" "alsa.id"]))))
+         objs)))
 
 (def alarm #"(?i)\b(WARN|ERROR|fault|clip(ping|ped)?|xrun)|fail-closed")
 
@@ -107,7 +147,11 @@
         cfg-status (or (herd-status "beatdropd-config") "")
         mx (mixer)
         ls (limits log)
-        temps (coil-temps)]
+        temps (coil-temps)
+        pw (pw-objects)
+        raw-spk (when pw (pw-raw-speaker-nodes pw))
+        blow-up-path "/sys/module/snd_soc_macaudio/parameters/please_blow_up_my_speakers"
+        blow-up (when (fs/readable? blow-up-path) (str/trim (slurp blow-up-path)))]
     [["Gravity's speaker-safety module is loaded"
       (fs/exists? "/sys/module/snd_soc_apple_speaker_safety")]
      ["the running kernel and modules are the switched system's (else reboot)"
@@ -118,9 +162,8 @@
            (str/includes? (module-path "snd-soc-macaudio") "/updates/"))
       (module-path "snd-soc-macaudio")]
      ["please_blow_up_my_speakers is 0"
-      (= "0" (str/trim (or (some-> "/sys/module/snd_soc_macaudio/parameters/please_blow_up_my_speakers"
-                                     (#(when (fs/exists? %) (slurp %))))
-                           "0")))]
+      (= "0" blow-up)
+      blow-up]
      ["speakersafetyd is not running (beatdropd owns the lease)"
       (not (str/includes? (out "ps" "-eo" "comm") "speakersafetyd"))]
      ["beatdropd is running" (str/includes? (or (herd-status "beatdropd") "") "It is running")]
@@ -147,13 +190,16 @@
      ["no warnings or errors in beatdropd's log since it started"
       (and (some? log*) (empty? (filter #(re-find alarm %) (str/split-lines log))))
       (vec (take 5 (filter #(re-find alarm %) (str/split-lines log))))]
-     ["coil model readable and below the 105 C onset"
-      (and (seq temps) (every? #(< (second %) onset-c) temps))
+     ["coil model readable for both drivers and below the 105 C onset"
+      (and (= 2 (count temps)) (every? #(< (second %) onset-c) temps))
       (vec temps)]
      ["the Built-in Speakers sink (beatdropd-pw) exists"
-      (str/includes? (out "pw-cli" "ls" "Node") "beatdropd.speakers")]
-     ["the raw speaker PCM is hidden from PipeWire"
-      (not (str/includes? (out "pw-cli" "ls" "Node") "Speaker\""))]]))
+      (and (some? pw) (pw-beatdrop-sink? pw))]
+     ["the raw speaker and sense PCMs are hidden from PipeWire"
+      (and (some? pw) (empty? raw-spk))
+      raw-spk]
+     ["the built-in headphone jack device (AppleJ313) is present in PipeWire"
+      (and (some? pw) (pw-headphone-device? pw))]]))
 
 (defn -main [& args]
   (let [cs (checks)
