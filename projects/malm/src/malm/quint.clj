@@ -17,11 +17,23 @@
 (defn qident [s]
   (str/replace s #"[^A-Za-z0-9_]" "_"))
 
+(defn tz
+  "A type's Quint name: its Zig name without the import alias (lim.S_Box_3
+  is S_Box_3), the same in the module that declares it and in importers."
+  [z]
+  (qident (last (str/split z #"\."))))
+
+(declare variant)
+
 (defn qty [prog t]
   (cond (= t :bool) "bool"
+        (= t :void) "int"
         (c/int-type? t) "int"
-        (contains? (:struct-map prog) t) (:z (get (:struct-map prog) t))
-        (contains? (:array-map prog) t) (:z (get (:array-map prog) t))
+        (c/opt? t) (str "{ some: bool, v: " (qty prog (second t)) " }")
+        (contains? (:struct-map prog) t) (tz (:z (get (:struct-map prog) t)))
+        (contains? (:array-map prog) t) (tz (:z (get (:array-map prog) t)))
+        (contains? (:enum-map prog) t) (tz (:z (get (:enum-map prog) t)))
+        (contains? (:union-map prog) t) (tz (:z (get (:union-map prog) t)))
         :else (qident (name t))))
 
 (defn qdummy [prog t]
@@ -33,6 +45,14 @@
         (contains? (:array-map prog) t)
         (let [ai (get (:array-map prog) t)]
           (str "range(0, " (:len ai) ").foldl([], (_acc, _i) => _acc.append(" (qdummy prog (:elem ai)) "))"))
+        (c/opt? t) (str "{ some: false, v: " (qdummy prog (second t)) " }")
+        (contains? (:enum-map prog) t)
+        (let [en (get (:enum-map prog) t)] (variant (:z en) (first (:variants en))))
+        (contains? (:union-map prog) t)
+        (let [un (get (:union-map prog) t)
+              v (first (:variants un))
+              pt (get (:payload un) v)]
+          (str (variant (:z un) v) (when pt (str "(" (qdummy prog pt) ")"))))
         :else "0"))
 
 (def quint-helpers
@@ -51,35 +71,222 @@
   pure def m_shr(a: int, b: int): int = a / (2 ^ b)
 ")
 
-(declare qexpr)
+(declare qexpr q)
 
-(defn qloop-step [prog lp e]
-  (case (:op e)
-    (:let-mut :set :ref :uninit) (throw (ex-info "let-mut, set!, &mut and uninit have no Quint export yet (malm M1)" {:op (:op e)}))
-    (:enum-lit :none :some :or-else :if-some :match :subslice :len :sget :union-lit :union-val :ok :err :try)
-    (throw (ex-info "enums, unions, error unions, optionals and slices have no Quint export yet (malm M3)" {:op (:op e)}))
-    :let (str "{ " (str/join " " (for [[z _ init] (:binds e)] (str "val " z " = " (qexpr prog init) ";")))
-              " " (qloop-step prog lp (:body e)) " }")
-    :do (qloop-step prog lp (:ret e))
-    :if (str "(if (" (qexpr prog (:c e)) ") " (qloop-step prog lp (:a e)) " else " (qloop-step prog lp (:b e)) ")")
-    :recur (if (= (:id e) (:id lp))
-             (str "{ done: false, res: _st.res, "
-                  (str/join ", " (map (fn [[z _ _] a] (str z ": " (qexpr prog a))) (:binds lp) (:args e)))
-                  " }")
-             (throw (ex-info "nested recur targeting outer loop not yet supported in Quint export" {})))
-    (str "{ ..._st, done: true, res: " (qexpr prog e) " }")))
+(def ^:dynamic *env*
+  "Mutable locals (let-mut, &mut parameters) -> the Quint name that holds
+  their value at this point: each set! binds a fresh name (SSA)."
+  {})
+
+(def ^:dynamic *fresh* nil)
+
+(defn fresh [base] (str (qident base) "_q" (swap! *fresh* inc)))
+
+(defn cur [env z] (get env z z))
+
+(defn ref-args? [e] (and (= :call (:op e)) (some #(= :ref (:op %)) (:args e))))
+
+(defn nodes [e] (filter map? (tree-seq coll? seq e)))
+
+(defn mutating?
+  "Whether e writes a variable: a set!, or a call that takes one as &mut."
+  [e]
+  (boolean (some #(or (= :set (:op %)) (ref-args? %)) (nodes e))))
+
+(defn writes
+  "The variables e writes, sorted."
+  [e]
+  (vec (sort (distinct (concat (keep #(when (= :set (:op %)) (:root %)) (nodes e))
+                               (for [n (nodes e) :when (ref-args? n), a (:args n) :when (= :ref (:op a))] (:z a)))))))
+
+(defn opt-ty [prog t] (str "{ some: bool, v: " (qty prog (second t)) " }"))
+
+(defn variant [z v] (str (tz z) "_" (qident v)))
+
+(defn qrecord [fields] (str "{ " (str/join ", " (for [[k v] fields] (str k ": " v))) " }"))
+
+(defn qval
+  "e's value where nothing in it writes a variable."
+  [prog env e]
+  (binding [*env* env] (qexpr prog e)))
+
+(defn qmatch
+  "A match on an enum or union, each case's body through branch."
+  [prog e scrut branch]
+  (str "match " scrut " { "
+       (str/join " " (for [[tag body] (:cases e)
+                             :let [z (get (:binds e) tag)
+                                   tz (:z (get (if (= :enum (:kind e)) (:enum-map prog) (:union-map prog)) (:ty (:e e))))]]
+                         (str "| " (variant tz tag) (when z (str "(" z ")")) " => " (branch body))))
+       " }"))
+
+(defn join
+  "A branching e (if, if-some, match) whose branches write variables:
+  each branch ends in a record of its value and the written variables'
+  values, and the names after it are that record's fields."
+  [prog env e k]
+  (let [ws (writes e)
+        t (fresh "t")
+        void? (= :void (:ty e))
+        branch (fn [env b] (q prog env b (fn [env v] (qrecord (cons ["v" (if void? "0" v)] (for [w ws] [(qident w) (cur env w)]))))))
+        news (into {} (for [w ws] [w (fresh w)]))
+        tail (fn [env scrut-or-c]
+               (str "{ val " t " = "
+                    (case (:op e)
+                      :if (str "if (" scrut-or-c ") " (branch env (:a e)) " else " (branch env (:b e)))
+                      :if-some (let [o (fresh "o")]
+                                 (str "{ val " o " = " scrut-or-c "; if (" o ".some) { val " (:z e) " = " o ".v; " (branch env (:a e)) " } else " (branch env (:b e)) " }"))
+                      :match (qmatch prog e scrut-or-c #(branch env %)))
+                    "; "
+                    (apply str (for [w ws] (str "val " (news w) " = " t "." (qident w) "; ")))
+                    (k (merge env news) (str t ".v"))
+                    " }"))]
+    (q prog env (case (:op e) :if (:c e) (:e e)) tail)))
+
+(defn put-path
+  "cur with the place along path set to v."
+  [prog env cur path v]
+  (if-let [[step & more] (seq path)]
+    (if (:idx step)
+      (let [i (qval prog env (:idx step))]
+        (str "(" cur ").replaceAt(" i ", " (put-path prog env (str "(" cur ")[" i "]") more v) ")"))
+      (str "{ ..." cur ", " (:field step) ": " (put-path prog env (str "(" cur ")." (:field step)) more v) " }"))
+    v))
+
+(defn q-seq
+  "es in order, then k with the env after them and their values."
+  [prog env es k]
+  (if-let [[e & more] (seq es)]
+    (q prog env e (fn [env v] (q-seq prog env more (fn [env vs] (k env (cons v vs))))))
+    (k env [])))
+
+(defn q-binds [prog env binds k]
+  (if-let [[[z _ init] & more] (seq binds)]
+    (q prog env init (fn [env v] (str "{ val " z " = " v "; " (q-binds prog (dissoc env z) more k) " }")))
+    (k env)))
+
+(defn q-loop
+  "A bounded loop as a fold over a record of its bindings, the variables its
+  body writes and whether it is done; the loop's value is res."
+  [prog env e k]
+  (let [mx (or (:max e) (throw (ex-info "Quint export requires bounded loop {:max N}" {:loop (:id e)})))
+        ws (writes (:body e))
+        st (fresh "st")
+        t (fresh "t")
+        rec (fn [env done res bind-vals]
+              (qrecord (concat [["done" done] ["res" res]]
+                               (map (fn [[z] v] [z v]) (:binds e) bind-vals)
+                               (for [w ws] [(qident w) (cur env w)]))))
+        tail (fn tail [env b]
+               (case (:op b)
+                 :recur (q-seq prog env (:args b) (fn [env vs] (rec env "false" (str st ".res") vs)))
+                 :if (q prog env (:c b) (fn [env c] (str "(if (" c ") " (tail env (:a b)) " else " (tail env (:b b)) ")")))
+                 :let (q-binds prog env (:binds b) #(tail % (:body b)))
+                 :let-mut (q-binds prog env (:binds b) #(tail % (:body b)))
+                 :do (q-seq prog env (:stmts b) (fn [env _] (tail env (:ret b))))
+                 (q prog env b (fn [env v] (rec env "true" v (map (fn [[z]] z) (:binds e)))))))
+        inner (into {} (for [w ws] [w (fresh w)]))
+        news (into {} (for [w ws] [w (fresh w)]))]
+    (q-seq prog env (map #(nth % 2) (:binds e))
+           (fn [env inits]
+             (str "{ val " t " = range(0, " (inc mx) ").foldl(" (rec env "false" (qdummy prog (:ty e)) inits)
+                  ", (" st ", _i) => if (" st ".done) " st " else { "
+                  (apply str (for [[z] (:binds e)] (str "val " z " = " st "." z "; ")))
+                  (apply str (for [w ws] (str "val " (inner w) " = " st "." (qident w) "; ")))
+                  (tail (merge env inner) (:body e))
+                  " }); "
+                  (apply str (for [w ws] (str "val " (news w) " = " t "." (qident w) "; ")))
+                  (k (merge env news) (str t ".res"))
+                  " }")))))
+
+(defn q-for
+  "(for-range [i lo hi] body) as a fold over range(lo, hi) of the variables
+  body writes."
+  [prog env e k]
+  (let [ws (writes (:body e))
+        acc (fresh "acc")
+        t (fresh "t")
+        inner (into {} (for [w ws] [w (fresh w)]))
+        news (into {} (for [w ws] [w (fresh w)]))]
+    (q-seq prog env [(:lo e) (:hi e)]
+           (fn [env [lo hi]]
+             (str "{ val " t " = range(" lo ", m_max(" lo ", " hi ")).foldl("
+                  (qrecord (cons ["q_" "0"] (for [w ws] [(qident w) (cur env w)])))
+                  ", (" acc ", " (:z e) ") => { "
+                  (apply str (for [w ws] (str "val " (inner w) " = " acc "." (qident w) "; ")))
+                  (q prog (merge env inner) (:body e)
+                     (fn [env _] (qrecord (cons ["q_" "0"] (for [w ws] [(qident w) (cur env w)])))))
+                  " }); "
+                  (apply str (for [w ws] (str "val " (news w) " = " t "." (qident w) "; ")))
+                  (k (merge env news) "0")
+                  " }")))))
+
+(defn q
+  "e in continuation-passing form: k gets the env after e (which name
+  holds each written variable) and e's value, and returns the rest."
+  [prog env e k]
+  (if-not (or (mutating? e) (= :loop (:op e)))
+    (k env (qval prog env e))
+    (case (:op e)
+      :set (q prog env (:v e)
+              (fn [env v]
+                (let [nm (fresh (:root e))]
+                  (str "{ val " nm " = " (put-path prog env (cur env (:root e)) (:path e) v) "; "
+                       (k (assoc env (:root e) nm) v) " }"))))
+      (:let :let-mut) (q-binds prog env (:binds e) #(q prog % (:body e) k))
+      :do (q-seq prog env (remove #(#{:defer :on-err} (:op %)) (:stmts e)) (fn [env _] (q prog env (:ret e) k)))
+      (:if :if-some :match) (join prog env e k)
+      :for (q-for prog env e k)
+      :loop (q-loop prog env e k)
+      :call (if-not (ref-args? e) (q-seq prog env (:args e) (fn [env vs] (k env (qval prog env (assoc e :args (mapv (fn [a v] {:op :qraw :s v :ty (:ty a)}) (:args e) vs))))))
+             (q-seq prog env (:args e)
+                    (fn [env vs]
+                      (let [t (fresh "t")
+                            refs (keep-indexed (fn [i a] (when (= :ref (:op a)) [i (:z a)])) (:args e))
+                            news (into {} (for [[_ z] refs] [z (fresh z)]))]
+                        (str "{ val " t " = " (:fn e) "(" (str/join ", " vs) "); "
+                             (apply str (for [[i z] refs] (str "val " (news z) " = " t ".r" i "; ")))
+                             (k (merge env news) (str t ".res")) " }")))))
+      :block (q prog env (:body e) k)
+      ;; operands in order, then the node over their values
+      (cond
+        (and (= :prim (:op e)) (#{"and" "or"} (:f e)))
+        (let [[a b] (:args e)
+              lit #(hash-map :op :lit :v % :ty :bool)]
+          (q prog env (if (= "and" (:f e)) {:op :if :c a :a b :b (lit false) :ty :bool} {:op :if :c a :a (lit true) :b b :ty :bool}) k))
+        (vector? (:args e))
+        (q-seq prog env (:args e)
+               (fn [env vs] (k env (qval prog env (assoc e :args (mapv (fn [a v] {:op :qraw :s v :ty (:ty a)}) (:args e) vs))))))
+        (map? (:e e))
+        (q prog env (:e e) (fn [env v] (k env (qval prog env (assoc e :e {:op :qraw :s v :ty (:ty (:e e))})))))
+        :else
+        (throw (ex-info (str "a write inside " (name (:op e)) " has no Quint export yet") {:op (:op e)}))))))
 
 (defn qexpr [prog e]
   (when (or (c/float-type? (:ty e)) (some #(c/float-type? (:ty %)) (:args e)) (c/float-type? (:ty (:e e))))
     (throw (ex-info "floats have no Quint export" {:op (:op e)})))
   (case (:op e)
-    (:let-mut :set :ref :uninit) (throw (ex-info "let-mut, set!, &mut and uninit have no Quint export yet (malm M1)" {:op (:op e)}))
-    (:enum-lit :none :some :or-else :if-some :match :subslice :len :sget :union-lit :union-val :ok :err :try)
-    (throw (ex-info "enums, unions, error unions, optionals and slices have no Quint export yet (malm M3)" {:op (:op e)}))
+    :set (q prog *env* e (fn [_ v] v))
+    :loop (q-loop prog *env* e (fn [_ v] v))
+    :ref (cur *env* (:z e))
+    :qraw (:s e)
+    (:uninit :zeroes) (qdummy prog (:ty e))
+    (:cref :aget-ref) (qexpr prog (:e e))
+    :enum-lit (variant (:z e) (:v e))
+    :union-lit (variant (:z e) (:tag e))
+    :union-val (str (variant (:z e) (:tag e)) "(" (qexpr prog (:v e)) ")")
+    :none (qdummy prog (:ty e))
+    :some (str "{ some: true, v: " (qexpr prog (:v e)) " }")
+    :or-else (let [o (fresh "o")] (str "{ val " o " = " (qexpr prog (:e e)) "; if (" o ".some) " o ".v else " (qexpr prog (:v e)) " }"))
+    :if-some (let [o (fresh "o")]
+               (str "{ val " o " = " (qexpr prog (:e e)) "; if (" o ".some) { val " (:z e) " = " o ".v; " (qexpr prog (:a e)) " } else " (qexpr prog (:b e)) " }"))
+    :match (qmatch prog e (qexpr prog (:e e)) #(qexpr prog %))
+    (:subslice :len :sget :ok :err :try :break)
+    (throw (ex-info "error unions, slices and break have no Quint export yet" {:op (:op e)}))
     :lit (if (= :bool (:ty e)) (if (:v e) "true" "false") (str (:v e)))
-    :local (:z e)
-    :let (str "{ " (str/join " " (for [[z _ init] (:binds e)] (str "val " z " = " (qexpr prog init) ";")))
-              " " (qexpr prog (:body e)) " }")
+    :local (cur *env* (:z e))
+    (:let :let-mut) (str "{ " (str/join " " (for [[z _ init] (:binds e)] (str "val " z " = " (qexpr prog init) ";")))
+                     " " (qexpr prog (:body e)) " }")
     :do (qexpr prog (:ret e))
     :if (str "(if (" (qexpr prog (:c e)) ") " (qexpr prog (:a e)) " else " (qexpr prog (:b e)) ")")
     :block (qexpr prog (:body e))
@@ -101,14 +308,6 @@
             (if (empty? (:params callee))
               (:fn e)
               (str (:fn e) "(" (str/join ", " (map #(qexpr prog %) (:args e))) ")")))
-    :loop (let [mx (or (:max e) (throw (ex-info "Quint export requires bounded loop {:max N}" {:loop (:id e)})))
-                binds (:binds e)
-                init-rec (str "{ done: false, res: " (qdummy prog (:ty e)) ", "
-                              (str/join ", " (for [[z _ init] binds] (str z ": " (qexpr prog init))))
-                              " }")
-                unpack (str/join " " (for [[z _ _] binds] (str "val " z " = _st." z ";")))]
-            (str "(range(0, " (inc mx) ").foldl(" init-rec ", (_st, _i) => if (_st.done) _st else { "
-                 unpack " " (qloop-step prog e (:body e)) " })).res"))
     :prim (let [f (:f e)
                 [a-node b-node] (:args e)
                 a (qexpr prog a-node)
@@ -124,7 +323,10 @@
               ("+%" "-%" "*%")
               (let [op (subs f 0 1)
                     m (interp/pow2 (c/int-bits t))]
-                (str "((((" a " " op " " b ") % " m ") + " m ") % " m ")"))
+                (if (c/signed? t)
+                  ;; back into the signed range, as Malm's wrapping ops land
+                  (str "{ val _u = ((((" a " " op " " b ") % " m ") + " m ") % " m "); if (_u >= " (quot m 2) ") _u - " m " else _u }")
+                  (str "((((" a " " op " " b ") % " m ") + " m ") % " m ")")))
               "quot" (str "m_quot(" a ", " b ")")
               "rem" (str "m_rem(" a ", " b ")")
               "min" (str "m_min(" a ", " b ")")
@@ -135,6 +337,23 @@
               "shl" (str "m_shl(" (min 16 (c/int-bits t)) ", " a ", " b ")")
               "shr" (str "m_shr(" a ", " b ")")))))
 
+(defn qfn
+  "A pure def for f. A function with &mut parameters returns a record: res
+  is its value and r<i> parameter i's value at the end."
+  [prog f]
+  (let [refs (sort (:refs f))
+        ret (if (seq refs)
+              (qrecord (cons ["res" (qty prog (:ret f))] (for [i refs] [(str "r" i) (qty prog (second (nth (:params f) i)))])))
+              (qty prog (:ret f)))
+        body (q prog {} (:body f)
+                (fn [env v]
+                  (if (seq refs)
+                    (qrecord (cons ["res" (if (= :void (:ret f)) "0" v)] (for [i refs] [(str "r" i) (cur env (first (nth (:params f) i)))])))
+                    v)))]
+    (if (empty? (:params f))
+      (str "  pure val " (:z f) ": " ret " = " body "\n")
+      (str "  pure def " (:z f) "(" (str/join ", " (for [[z t _] (:params f)] (str z ": " (qty prog t)))) "): " ret " = " body "\n"))))
+
 (defn default-domain [t]
   (cond (= t :bool) [true false]
         (c/signed? t) [-1 0 1 2]
@@ -143,59 +362,85 @@
 (defn qlit [v]
   (if (boolean? v) (if v "true" "false") (str v)))
 
+(defn distinct-types
+  "Each type of a type map once: an imported type is there under the
+  importer's key and under the module's own."
+  [m]
+  (vals (into (sorted-map) (for [d (vals m) :when (:z d)] [(tz (:z d)) d]))))
+
+(defn quint-decls
+  "The Quint declarations of prog's types and of fns."
+  [prog fns]
+  (str
+           (apply str
+                  (for [en (distinct-types (:enum-map prog))]
+                    (str "  type " (tz (:z en)) " = " (str/join " | " (map #(variant (:z en) %) (:variants en))) "\n")))
+           (apply str
+                  (for [un (distinct-types (:union-map prog))]
+                    (str "  type " (tz (:z un)) " = "
+                         (str/join " | " (for [v (:variants un) :let [pt (get (:payload un) v)]]
+                                           (str (variant (:z un) v) (when pt (str "(" (qty prog pt) ")")))))
+                         "\n")))
+           (apply str
+                  (for [sd (distinct-types (:struct-map prog))]
+                    (str "  type " (tz (:z sd)) " = { "
+                         (str/join ", " (for [[_ fz fty] (:fields sd)] (str fz ": " (qty prog fty))))
+                         " }\n")))
+           (apply str
+                  (for [ai (distinct-types (:array-map prog))]
+                    (str "  type " (tz (:z ai)) " = List[" (qty prog (:elem ai)) "]\n")))
+           (apply str (map #(qfn prog %) fns))))
+
+(defn emit-quint-fns
+  "A Quint module of the program's types and functions, no machine: what
+  the exporter's differential test evaluates against the interpreter."
+  [checked mod-name]
+  (binding [*fresh* (atom 0)]
+    (let [prog (interp/prepare checked)]
+      (str "module " mod-name " {\n" quint-helpers
+           (quint-decls prog (concat (:imported-fns prog) (:fns prog)))
+           "}\n"))))
+
 (defn emit-quint
   "Emits a complete, typecheckable Quint (.qnt) module for a checked program's defmachine."
   ([checked] (emit-quint checked (first (:machines checked))))
   ([checked machine]
    (assert machine "program has no defmachine")
-   (let [prog (interp/prepare checked)
-         by-name (into {} (map (juxt :name identity) (:fns prog)))
-         mod-name (qident (:name machine))
-         st-ty (qty prog (:state machine))
-         init-z (:z (by-name (:init machine)))
-         inv-zs (mapv #(:z (by-name %)) (:invariants machine))
-         ;; Emit all non-main functions used by the machine (in source order)
-         fns (remove #(= "main" (:name %)) (:fns prog))]
-     (str "// Generated by Malm (Tier 3 Quint exporter) from defmachine " (:name machine) "\n"
-          "module " mod-name " {\n"
-          quint-helpers
-          (apply str
-                 (for [sd (:structs prog)]
-                   (str "  type " (:z sd) " = { "
-                        (str/join ", " (for [[_ fz fty] (:fields sd)] (str fz ": " (qty prog fty))))
-                        " }\n")))
-          (apply str
-                 (for [ai (:arrays prog)]
-                   (str "  type " (:z ai) " = List[" (qty prog (:elem ai)) "]\n")))
-          (apply str
-                 (for [f fns]
-                   (if (empty? (:params f))
-                     (str "  pure val " (:z f) ": " (qty prog (:ret f)) " = " (qexpr prog (:body f)) "\n")
-                     (str "  pure def " (:z f) "("
-                          (str/join ", " (for [[z t _] (:params f)] (str z ": " (qty prog t))))
-                          "): " (qty prog (:ret f)) " = " (qexpr prog (:body f)) "\n"))))
-          "  var state: " st-ty "\n"
-          "  action init = { state' = " init-z " }\n"
-          (apply str
-                 (for [{:keys [action param-tys] act-fn :fn} (:actions machine)
-                       :let [fz (:z (by-name act-fn))
-                             doms (get (:domains machine) action)
-                             aname (str "act_" (qident action))]]
-                   (if (empty? param-tys)
-                     (str "  action " aname " = { state' = " fz "(state) }\n")
-                     (let [arg-vars (map-indexed (fn [i t]
-                                                   (let [vals (or (when doms (nth doms i nil)) (default-domain t))]
-                                                     [(str "a" i) (str "Set(" (str/join ", " (map qlit vals)) ")")]))
-                                                 param-tys)]
-                       (str "  action " aname " = {\n"
-                            (apply str (for [[av dset] arg-vars] (str "    nondet " av " = oneOf(" dset ")\n")))
-                            "    state' = " fz "(state, " (str/join ", " (map first arg-vars)) ")\n"
-                            "  }\n")))))
-          "  action step = any {\n"
-          (apply str (for [{:keys [action]} (:actions machine)] (str "    act_" (qident action) ",\n")))
-          "  }\n"
-          "  val inv = " (str/join " and " (map #(str % "(state)") inv-zs)) "\n"
-          "}\n"))))
+   (binding [*fresh* (atom 0)]
+    (let [prog (interp/prepare checked)
+          by-name (into {} (map (juxt :name identity) (:fns prog)))
+          mod-name (qident (:name machine))
+          st-ty (qty prog (:state machine))
+          init-z (:z (by-name (:init machine)))
+          inv-zs (mapv #(:z (by-name %)) (:invariants machine))
+          ;; Emit all non-main functions used by the machine (in source order)
+          fns (concat (:imported-fns prog) (remove #(= "main" (:name %)) (:fns prog)))]
+      (str "// Generated by Malm (Tier 3 Quint exporter) from defmachine " (:name machine) "\n"
+           "module " mod-name " {\n"
+           quint-helpers
+           (quint-decls prog fns)
+           "  var state: " st-ty "\n"
+           "  action init = { state' = " init-z " }\n"
+           (apply str
+                  (for [{:keys [action param-tys] act-fn :fn} (:actions machine)
+                        :let [fz (:z (by-name act-fn))
+                              doms (get (:domains machine) action)
+                              aname (str "act_" (qident action))]]
+                    (if (empty? param-tys)
+                      (str "  action " aname " = { state' = " fz "(state) }\n")
+                      (let [arg-vars (map-indexed (fn [i t]
+                                                    (let [vals (or (when doms (nth doms i nil)) (default-domain t))]
+                                                      [(str "a" i) (str "Set(" (str/join ", " (map qlit vals)) ")")]))
+                                                  param-tys)]
+                        (str "  action " aname " = {\n"
+                             (apply str (for [[av dset] arg-vars] (str "    nondet " av " = oneOf(" dset ")\n")))
+                             "    state' = " fz "(state, " (str/join ", " (map first arg-vars)) ")\n"
+                             "  }\n")))))
+           "  action step = any {\n"
+           (apply str (for [{:keys [action]} (:actions machine)] (str "    act_" (qident action) ",\n")))
+           "  }\n"
+           "  val inv = " (str/join " and " (map #(str % "(state)") inv-zs)) "\n"
+           "}\n")))))
 
 (defn run-quint
   "Writes .qnt to scratch and runs `quint typecheck` and `quint run --invariant=inv`."
