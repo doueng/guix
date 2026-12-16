@@ -119,11 +119,27 @@ if(s!==null&&t!==s){sessionStorage.setItem(k,scrollY);location.reload()}s=t}catc
 
 (defn view-url [path] (str "/view?path=" (URLEncoder/encode (str path) "UTF-8")))
 
+(defn inline-stylesheets
+  "Inline relative <link rel=\"stylesheet\" href=\"...css\"> tags as <style>
+  blocks so served and --phone HTML pages remain completely self-contained."
+  [html dir]
+  (str/replace html #"(?i)<link\s+[^>]*rel=[\"']?stylesheet[\"']?[^>]*>"
+               (fn [tag]
+                 (if-let [[_ href] (re-find #"(?i)href=[\"']([^\"']+)[\"']" tag)]
+                   (let [href (str/replace href "&amp;" "&")]
+                     (if (relative? href)
+                       (let [p (fs/normalize (fs/path dir (URLDecoder/decode href "UTF-8")))]
+                         (if (and (fs/regular-file? p) (str/ends-with? (str/lower-case (str p)) ".css"))
+                           (str "<style>" (slurp (str p)) "</style>")
+                           tag))
+                       tag))
+                   tag))))
+
 (defn rewrite
-  "Inline relative images and point relative links at LINK-DOC for a Markdown or
-  Org file, else at a file:// URL."
+  "Inline relative stylesheets and images and point relative links at LINK-DOC
+  for a Markdown or Org file, else at a file:// URL."
   [html dir link-doc]
-  (str/replace html #"(href|src)=\"([^\"]*)\""
+  (str/replace (inline-stylesheets html dir) #"(href|src)=\"([^\"]*)\""
                (fn [[whole attr url]]
                  (let [url (str/replace url "&amp;" "&")]
                    (if-not (relative? url)

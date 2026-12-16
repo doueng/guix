@@ -82,7 +82,7 @@
    :slow ["cd desktop/build/brygga && snabb verify:tabkeys"]}
   {:name "skal jjws"
    ;; skal's jjws leaves the default workspace out and removes the rest (T362).
-   :paths ["desktop/configs/skal/init.clj" "desktop/build/home/skal-jjws-test.bb"]
+   :paths ["desktop/configs/skal/init.clj" "desktop/lib/jjws.clj" "desktop/build/home/skal-jjws-test.bb"]
    :checks ["snabb desktop/build/home/skal-jjws-test.bb"]}
   ;; jjui's workspace marks and X (T380): ⌂ name from jj's templates.log, and X
   ;; removing the selected change's workspace through jjws, in a throwaway Rex pane.
@@ -399,7 +399,7 @@
   ;; workspace verdicts through skal, and a property that tidying never loses a
   ;; non-empty change.
   {:name "jj-tidy"
-   :paths ["desktop/bin/jj-tidy" "desktop/lib/jj_tidy.clj" "desktop/lib/repos.clj" "desktop/configs/skal/init.clj"
+   :paths ["desktop/bin/jj-tidy" "desktop/lib/jj_tidy.clj" "desktop/lib/jjws.clj" "desktop/lib/repos.clj" "desktop/configs/skal/init.clj"
            "desktop/build/jj-tidy/**" "desktop/pi/agent/skills/jj-tidy/**" "modules/engstrand/features/jj-tidy.scm"]
    :checks ["snabb desktop/build/jj-tidy/test.bb"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/jj-tidy"]}

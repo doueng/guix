@@ -12,6 +12,7 @@
             [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
+            [jjws]
             [repos]
             [snabb-only]))
 
@@ -92,25 +93,17 @@
 (def ^:private bookmark-tpl
   (tpl "name" "remote" "present" "conflict" "tracked" "if(normal_target, normal_target.commit_id())"))
 
-(defn- skal
-  "skal -c CMD's output in DIR, nil when skal fails."
-  [dir cmd]
-  (try (let [r (p/sh {:dir (str dir) :continue true :in ""} "skal" "-c" cmd)]
-         (when (zero? (:exit r)) (:out r)))
-       (catch Exception _ nil)))
-
-(defn- shq [s] (str "'" (str/replace (str s) "'" "'\\''") "'"))
-
 (defn- jjws-rows
-  "skal's jjws rows for DIR's workspaces (all but default and the main
-  checkout), each with :verdict and :why from jjws plan; nil without skal."
+  "jjws rows for DIR's workspaces (all but default and the main checkout),
+  each with :verdict and :why from jjws/decide."
   [dir]
-  (when-let [out (skal dir "jjws | to edn")]
-    (vec (for [row (edn/read-string {:default (fn [_ v] v)} out)]
-           (if (:keep row)
-             (assoc row :verdict :keep :why (:keep row))
-             (let [[v why] (str/split (str/trim (or (skal dir (str "jjws plan " (shq (:name row)))) "ask")) #"\t" 2)]
-               (assoc row :verdict (keyword v) :why (or why ""))))))))
+  (vec (for [row (jjws/workspaces [dir] {:cwd dir})]
+         (if (:keep row)
+           (assoc row :verdict :keep :why (:keep row))
+           (let [{:keys [keep act why ask]} (jjws/decide row)]
+             (cond keep (assoc row :verdict :keep :why keep)
+                   act (assoc row :verdict act :why (or why ""))
+                   :else (assoc row :verdict :ask :why (or ask ""))))))))
 
 (defn- workspace-facts
   "Every workspace of DIR as {:name :commit :path :verdict :why}, :person on
@@ -427,9 +420,9 @@
   fresh plan still moves it over the same changes."
   [repo {:keys [act name change] :as a}]
   (case act
-    :forget-workspace (let [out (str/trim (or (skal repo (str "jjws rm " (shq name) " safe")) "no\tskal failed"))
-                            [removed why] (str/split out #"\t" 2)]
-                        (if (= "no" removed) {:error why} {:op (op-id repo) :removed removed}))
+    :forget-workspace (let [ws (jjws/named repo name {:cwd repo})
+                            {:keys [removed why]} (jjws/apply-decision! ws (jjws/settle (jjws/decide ws) :skip))]
+                        (if (= :no removed) {:error why} {:op (op-id repo) :removed (clojure.core/name removed)}))
     :abandon (jj-op! repo "abandon" (str "change_id(" change ") & empty() & mutable() ~ working_copies() ~ bookmarks()"))
     :simplify-parents (jj-op! repo "simplify-parents" "-r" (str "change_id(" change ") & mutable()"))
     :delete-bookmark (jj-op! repo "bookmark" "delete" (str "exact:" (lit name)))

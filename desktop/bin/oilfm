@@ -1,6 +1,7 @@
 #!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[babashka.process :as p])
-(let [bin (str (fs/home) "/projects/oilfm/target/release/oilfm")]
+(let [dir (or (System/getenv "OILFM") (str (fs/home) "/projects/oilfm"))
+      bin (str dir "/target/release/oilfm")]
   (when-not (fs/executable? bin)
     (let [msg (str "oilfm is not built (" bin " is missing): run make build NAME=oilfm")]
       (binding [*out* *err*] (println msg))

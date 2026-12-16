@@ -1,4 +1,4 @@
-# The fallback session (T341): pick Sway in SDDM when segel will not start or
+# The fallback session (T341): pick Sway in greetd when segel will not start or
 # keeps crashing. It is small on purpose: Ghostty, Chrome and Rex, workspaces
 # and a clock. roder remaps below the compositor, so Cmd is Super here too.
 # Rex runs as one window (brygga mode window), which draws its own M-x,

@@ -5,10 +5,10 @@
 ;; Who reads this file:
 ;;   segel        ~/.config/design/tokens.edn, live, from desktop/configs/segel/init.clj
 ;;                (save init.clj, or this file and then init.clj, to apply)
-;;   Ghostty, Rex panes, the Cmd+I popup, jjui, vimium-cljs
+;;   Ghostty, jjui
 ;;                files that desktop/build/design/gen.bb writes from this one
-;;                (committed; make lint fails when they are stale)
-;;   Tern         tern.mod.varv's faces (the varv panes), from gen.bb's EDN copy
+;;                (desktop/configs/ghostty/tokens.conf and desktop/configs/jjui/config.toml;
+;;                committed, make lint fails when they are stale)
 ;;   the login screen  segel --greeter, a store copy of this file
 ;;                (modules/engstrand/system/greeter.scm; make system applies it)
 ;;

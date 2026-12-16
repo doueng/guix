@@ -80,7 +80,9 @@ HOME_BUILD = $(CHANNELS_CURRENT) && \
 # desktop/pi/agent/extensions/sci-codemode loads it from there.
 PI_SCI ?= $(or $(PI_SCI_DIR),$(HOME)/projects/pi-sci)
 ifeq ($(wildcard $(PI_SCI)/build.bb),)
+ifneq ($(filter switch home build,$(MAKECMDGOALS)),)
 $(warning No pi-sci checkout at $(PI_SCI), so Pi has no SCI codemode; clone it there or set PI_SCI_DIR)
+endif
 PI_SCI_OUTPUTS :=
 else
 PI_SCI_OUTPUTS := $(PI_SCI)/dist/sci.js $(addprefix $(PI_SCI)/dist/pi-,grep.mjs find.mjs read.mjs)
@@ -178,7 +180,7 @@ else ifeq ($(ACTION),deploy)
 	"$(GUIX)" deploy $(COMMON) desktop/builder.scm
 	desktop/bin/builder-prebuild restart mcron
 else ifeq ($(ACTION),create)
-	test -r "$(BUILDER_TOKEN)" || { echo '$(BUILDER_TOKEN) is missing; see the plan, phase 2' >&2; exit 1; }
+	test -r "$(BUILDER_TOKEN)" || { echo '$(BUILDER_TOKEN) is missing; see docs/remote-builder-plan.html (phase 2)' >&2; exit 1; }
 	GUIX_HETZNER_API_TOKEN="$$(cat "$(BUILDER_TOKEN)")" BUILDER_BOOTSTRAP=1 \
 	  "$(GUIX)" deploy $(COMMON) desktop/builder.scm
 else

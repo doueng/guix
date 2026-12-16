@@ -3,7 +3,7 @@
 ;; ~/projects/varv, which stow-home links in. Checks the links resolve into one
 ;; checkout, the commands start, Tern finds varv's source, and the policy names
 ;; both repos. Reads only; touches no varv state.
-;;   bb desktop/build/checks/varv-wiring.bb
+;;   snabb desktop/build/checks/varv-wiring.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]

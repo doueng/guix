@@ -249,6 +249,22 @@
       (is (str/includes? err "view: no Chrome launcher at"))
       (is (str/includes? err (view (fs/canonicalize (fs/path d "a.html")))) "prints the URL to open by hand"))))
 
+(deftest inlines-relative-stylesheets-for-served-and-phone-html
+  (fs/with-temp-dir [d {}]
+    (let [dir (fs/canonicalize d)
+          assets (fs/create-dirs (fs/path dir "assets"))
+          src (fs/path dir "styled.html")]
+      (spit (str (fs/path assets "shared.css")) ".shared{color:green}")
+      (spit (str src) "<!doctype html><html><head><link rel=\"stylesheet\" href=\"assets/shared.css\"></head><body><p>Hi</p></body></html>")
+      (let [{:keys [out exit]} (run {} "--no-open" (str src))
+            served (:body (GET (str/trim out)))
+            phone-out (:out (run {"VIEW_PHONE_DIR" (str dir)} "--phone" (str src)))
+            phone-html (slurp (str/trim phone-out))]
+        (is (zero? exit))
+        (is (str/includes? served "<style>.shared{color:green}</style>"))
+        (is (not (str/includes? served "href=\"assets/shared.css\"")))
+        (is (str/includes? phone-html "<style>.shared{color:green}</style>"))))))
+
 (let [{:keys [fail error]} (try (run-tests)
                                 (finally (some-> (p/shell {:out :string :continue true} "pgrep" "-f" (str script " serve " port))
                                                  :out str/split-lines

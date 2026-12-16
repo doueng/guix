@@ -11,7 +11,8 @@
               (let [candidate (str directory "/" name)]
                 (when (fs/executable? candidate) candidate)))
             [(str (System/getProperty "user.home") "/.local/bin")
-             (str (System/getProperty "user.home") "/.guix-home/profile/bin")])
+             (str (System/getProperty "user.home") "/.guix-home/profile/bin")
+             "/run/current-system/profile/bin"])
       name))
 
 (let [{:keys [exit err]} @(p/process [(executable "segel") "ctl" "(user.config/open-apps!)"]
