@@ -82,7 +82,11 @@
 (declare ev invoke-fn)
 
 (def ^:dynamic *observe*
-  "nil, or a function the tests give to see each arithmetic step: (f op type a b)."
+  "nil, or a function the tests give to see each arithmetic step, (f op type
+  a b), and each optional, slice and slice index taken: (f \"or-else\" type v
+  nil) and (f \"if-some\" type v nil) with the optional's value v (nil when
+  none), (f \"subslice\" nil [lo hi] n) and (f \"sget\" nil i n) for a slice of
+  n elements, before the bounds are checked."
   nil)
 
 (def ^:dynamic *observe-reach*
@@ -196,8 +200,11 @@
     :enum-lit (:v e)
     :none nil
     :some (ev prog env (:v e))
-    :or-else (let [v (ev prog env (:e e))] (if (nil? v) (ev prog env (:v e)) v))
+    :or-else (let [v (ev prog env (:e e))]
+               (when *observe* (*observe* "or-else" (:ty e) v nil))
+               (if (nil? v) (ev prog env (:v e)) v))
     :if-some (let [v (ev prog env (:e e))]
+               (when *observe* (*observe* "if-some" (:ty e) v nil))
                (if (nil? v) (ev prog env (:b e)) (ev prog (assoc env (:z e) v) (:a e))))
     :match (let [v (ev prog env (:e e))]
              (ev prog env (some (fn [[k b]] (when (= k v) b)) (:cases e))))
@@ -205,10 +212,12 @@
     :subslice (let [s (ev prog env (:s e))
                     lo (ev prog env (:lo e))
                     hi (ev prog env (:hi e))]
+                (when *observe* (*observe* "subslice" nil [lo hi] (count s)))
                 (when-not (and (<= 0 lo) (<= lo hi) (<= hi (count s))) (trap :bounds))
                 (subvec s lo hi))
     :sget (let [s (ev prog env (:arr e))
                 i (ev prog env (:idx e))]
+            (when *observe* (*observe* "sget" nil i (count s)))
             (when (or (< i 0) (>= i (count s))) (trap :bounds))
             (let [x (nth s i)] (if (= ::uninit x) (trap :uninit) x)))
     :aget (let [a (ev prog env (:arr e))

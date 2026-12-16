@@ -21,12 +21,18 @@
 
 (defn observe
   "Reach claims at the arithmetic boundaries where Malm's meaning and Zig's
-  lowering can part (T500): each marks the precondition, never the bug."
+  lowering can part (T500), and at the optional and slice steps where they
+  branch or trap (M3): each marks the precondition, never the bug."
   [f t a b]
-  (if (#{"as" "trunc"} f)
+  (case f
+    ("as" "trunc")
     (let [[lo hi] (c/int-range b)]
       (props/reached! :cast-from-min (and (c/signed? b) (= a lo)))
       (props/reached! :cast-from-max (= a hi)))
+    "or-else" (props/reached! (if (nil? a) :or-else-fallback-runs :or-else-value))
+    "if-some" (props/reached! (if (nil? a) :if-some-nil :if-some-bound))
+    "subslice" (let [[lo hi] a] (props/reached! :subslice-bounds-trap (not (<= 0 lo hi b))))
+    "sget" (props/reached! (if (< -1 a b) :slice-read :slice-index-trap))
     (let [[lo hi] (c/int-range t)
           s? (c/signed? t)
           pair? (fn [x y] (or (and (= a x) (= b y)) (and (= a y) (= b x))))]
@@ -86,6 +92,12 @@
         (props/reached! :set-in-loop
                         (some #(and (= :loop (:op %)) (some (fn [x] (= :set (:op x))) (nodes (:body %))))
                               (mapcat (comp nodes :body) (:fns (:checked c)))))
+        ;; M3: a recur or break as a match arm; a slice of a slice; a slice
+        ;; passed to a function
+        (let [ns (mapcat (comp nodes :body) (:fns (:checked c)))]
+          (props/reached! :match-in-tail (some #(and (= :match (:op %)) (some (fn [[_ b]] (#{:recur :break} (:op b))) (:cases %))) ns))
+          (props/reached! :subslice-of-slice (some #(and (= :subslice (:op %)) (not (:array? %))) ns))
+          (props/reached! :slice-param (some #(and (= :call (:op %)) (some (fn [x] (c/slice? (:ty x))) (:args %))) ns)))
         (props/reached! :beyond-i64 (some-> (get-in c [:expect :value]) bigint (> Long/MAX_VALUE)))))
     (if crash
       {:crash crash}
@@ -123,7 +135,9 @@
 (def reach
   #{:value :overflow :div-zero :cast :rejected :break-out-of-loop :beyond-i64 :rem-mixed-signs
     :rem-min-neg1 :quot-min-neg1 :mul-min-neg1 :add-max-1 :sub-min-1 :bit-op-extremes
-    :cast-from-min :cast-from-max :set :set-in-later-operand :set-in-loop})
+    :cast-from-min :cast-from-max :set :set-in-later-operand :set-in-loop
+    :match-in-tail :subslice-of-slice :slice-param :or-else-fallback-runs :or-else-value
+    :if-some-nil :if-some-bound :subslice-bounds-trap :slice-read :slice-index-trap})
 
 (defn corpus-ok?
   "The seed corpus (test/malm/corpus.clj), the bugs found so far, agrees

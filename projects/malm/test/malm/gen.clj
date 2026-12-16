@@ -4,7 +4,13 @@
 ;; often a literal is made ill-typed on purpose. Literals come from a
 ;; boundary menu of each type (0, 1, -1, min, max and their neighbours).
 ;; Loops are always bounded: the counter is unique, every recur adds 1 to it,
-;; and the exit branch cannot recur, so every generated program terminates.
+;; and the exit branch cannot recur, so every generated program terminates
+;; (a fold over a slice ends at its length).
+;; M3 forms: each program declares an enum E and an array type A; match,
+;; optionals (some, nil, or-else, if-some) and slices of array parameters
+;; (subslice, len, aget) are policy forms like the rest. Half the policies
+;; aim at them: every helper takes an A and each function first calls the
+;; one before it, so slice code runs and slices reach slice parameters.
 (ns malm.gen
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]
@@ -13,8 +19,25 @@
             [malm.interp :as i]
             [malm.read :as r]))
 
-(def int-types [:i8 :i16 :i32 :i64 :u8 :u16 :u32 :u64])
-(def forms [:lit :local :cast :arith :if :let :loop :block :call :do :let-mut :set])
+(def int-types [:i8 :i16 :i32 :i64 :u8 :u16 :u32 :u64 :usize])
+(def forms [:lit :local :cast :arith :if :let :loop :block :call :do :let-mut :set :match :opt :slice])
+(def variant-names [:a :b :c :d])
+
+;; Types the generator draws: an integer keyword or :bool; :E, the policy's
+;; enum; :A, its array (a parameter type only, so every array a subslice
+;; takes is a parameter, as E227 wants); [:opt T]; [:slice T].
+(defn int-t? [t] (boolean (some #{t} int-types)))
+(defn opt-t? [t] (and (vector? t) (= :opt (first t))))
+(defn slice-t? [t] (and (vector? t) (= :slice (first t))))
+
+(defn tag
+  "The Malm type tag of t: i32, E, (? i32), (slice u8)."
+  [t]
+  (cond (keyword? t) (symbol (name t))
+        (opt-t? t) (list '? (tag (second t)))
+        :else (list 'slice (tag (second t)))))
+
+(defn tagged [s t] (with-meta s {:tag (tag t)}))
 (def arith-ops ["+" "-" "*" "+%" "-%" "*%" "quot" "rem" "bit-and" "bit-or" "bit-xor"])
 (def pool '[a b c d])
 
@@ -73,7 +96,7 @@
             via-let gen/boolean
             s (gen/elements pool)]
     (if via-let
-      (list 'let [(with-meta s {:tag (symbol (name t))}) (suffixed a t)] (list (symbol op) s (suffixed b t)))
+      (list 'let [(tagged s t) (suffixed a t)] (list (symbol op) s (suffixed b t)))
       (list (symbol op) (suffixed a t) (suffixed b t)))))
 
 
@@ -92,10 +115,12 @@
 
 (defn fresh [st prefix] (symbol (str prefix (swap! st inc))))
 
-(declare gx gbool)
+(declare gx gbool gcall leaf)
+
+(defn locals-of [env t] (for [[s ty] (:locals env) :when (= ty t)] s))
 
 (defn plain-leaf [p env t known?]
-  (let [locals (for [[s ty] (:locals env) :when (= ty t)] s)]
+  (let [locals (locals-of env t)]
     (if (and (seq locals) (contains? (:on p) :local))
       (gen/one-of [(gen-lit p t known?) (gen/elements locals)])
       (gen-lit p t known?))))
@@ -112,18 +137,101 @@
                       [1 (gen/let [s (gen/elements muts) v (plain-leaf p env t true)] (list 'set! s v))]])
       (plain-leaf p env t true))))
 
+(defn sources
+  "[s n] for each local a slice of u can be taken of: an array parameter
+  (n its length) or a slice (n not known here)."
+  [p env u]
+  (for [[s ty] (:locals env)
+        :when (or (and (= ty :A) (= u (get-in p [:array :elem]))) (= ty [:slice u]))]
+    [s (when (= ty :A) (get-in p [:array :len]))]))
+
+(defn slice-elems
+  "The element types of the slices that can be taken in env."
+  [p env]
+  (distinct (keep (fn [[_ ty]] (cond (= ty :A) (get-in p [:array :elem]) (slice-t? ty) (second ty))) (:locals env))))
+
+(defn can-gen? [p env t] (or (not (slice-t? t)) (boolean (seq (sources p env (second t))))))
+
+(defn gbound
+  "subslice bounds [lo hi] for a source of n elements (nil when not known):
+  mostly in range and not empty (an empty slice has nothing to read), now
+  and then empty, just past the end, reversed, or an expression that may be
+  negative (reach :subslice-bounds-trap)."
+  [p env d n]
+  (let [m (or n 2)]
+    (gen/frequency
+     [[(if (pos? m) 6 0) (gen/let [hi (gen/choose 1 (max 1 m)) lo (gen/choose 0 (dec hi))] [lo hi])]
+      [1 (gen/let [lo (gen/choose 0 m)] [lo lo])]
+      [1 (gen/elements [[0 (inc m)] [m (inc m)] [(inc m) (inc m)] [1 0]])]
+      [1 (gen/let [t (gen/elements (:types p)) lo (gx p env t (min d 1) false) hi (gen/choose 0 m)] [lo hi])]])))
+
+(defn gslice
+  "[form n]: a slice of u and its length n when known: a slice local, a
+  subslice of a source, or with depth left a subslice of a subslice."
+  [p env u d]
+  (let [env (dissoc env :tail)
+        sub (fn [[f n] [lo hi]]
+              [(list 'subslice f lo hi) (when (and n (integer? lo) (<= 0 lo hi n)) (- hi lo))])]
+    (if (pos? d)
+      (gen/frequency
+       [[3 (gslice p env u 0)]
+        [1 (gen/let [[f n] (gslice p env u (dec d)) b (gbound p env d n)] (sub [f n] b))]])
+      (gen/let [[s n] (gen/elements (sources p env u))
+                b (gbound p env d n)
+                whole gen/boolean]
+        (if (and (nil? n) whole) [s nil] (sub [s n] b))))))
+
+(defn gindex
+  "An index into slice f of length n (nil when not known): mostly in
+  range, now and then n itself, (- (len f) 1) (an overflow when f is
+  empty) or an expression of any integer type."
+  [p env d f n]
+  (let [m (or n 2)]
+    (gen/frequency (cond-> [[1 (gen/return m)]
+                            [1 (gen/return (list '- (list 'len f) 1))]
+                            [1 (gen/let [t (gen/elements (:types p))] (gx p env t (min d 1) false))]]
+                     (pos? m) (conj [5 (gen/choose 0 (dec m))])))))
+
+(defn garray
+  "A value of the policy's array type A: (array-repeat A v), now and then
+  with one element set by aset (an index one past the end traps)."
+  [p env]
+  (let [{:keys [len elem]} (:array p)]
+    (gen/let [v (leaf p env elem true) w (leaf p env elem true)
+              i (gen/frequency [[5 (gen/choose 0 (dec len))] [1 (gen/return len)]])
+              set? gen/boolean]
+      (let [base (list 'array-repeat 'A v)] (if set? (list 'aset base i w) base)))))
+
+(defn typed-leaf
+  "A leaf of a type that is not an integer: a local, or a literal of it. A
+  variant or nil only where the checker knows the type; elsewhere it goes
+  through a tagged let."
+  [p env t known?]
+  (let [locals (locals-of env t)
+        lit (cond
+              (= t :bool) (gen/elements [true false])
+              (= t :E) (let [g (gen/elements (:enum p))]
+                         (if known? g (gen/fmap (fn [k] (list 'let [(tagged 'v :E) k] 'v)) g)))
+              (opt-t? t) (gen/frequency [[1 (gen/return (if known? (symbol "nil") (list 'let [(tagged 'v t) (symbol "nil")] 'v)))]
+                                         [2 (gen/fmap #(list 'some %) (leaf p env (second t) known?))]])
+              (= t :A) (garray p env)
+              (slice-t? t) (gen/fmap first (gslice p env (second t) 1)))]
+    (if (and (seq locals) (not (slice-t? t))) (gen/one-of [lit (gen/elements locals)]) lit)))
+
 (defn leaf
   "A literal or local, or with the policy's arith weight an operation on two,
   so arithmetic is dense even where the depth budget has run out."
   [p env t known?]
-  (if (and (contains? (:on p) :arith) (not= t :bool))
+  (cond
+    (not (int-t? t)) (typed-leaf p env t known?)
+    (contains? (:on p) :arith)
     (gen/frequency
      (cond-> [[3 (plain-leaf p env t known?)]
               [(get (:weights p) :arith 1)
                (gen/let [op (gen/elements (:arith p)) a (plain-leaf p env t known?) b (later-operand p env t)]
                  (list (symbol op) a b))]]
              (pos? (:edge p)) (conj [(:edge p) (edge-arith p t)])))
-    (plain-leaf p env t known?)))
+    :else (plain-leaf p env t known?)))
 
 (defn tail-jumps
   "recur and break forms allowed at this tail position for type t."
@@ -154,13 +262,15 @@
   (let [on (:on p)
         sub (fn [ty k?] (gx p (dissoc env :tail) ty (dec d) k?))
         same (fn [env2] (gx p env2 t (dec d) known?))
-        w (fn [form g] [(get (:weights p) form 1) g])]
+        w (fn [form g] [(get (:weights p) form 1) g])
+        env- (dissoc env :tail)
+        payload? (or (int-t? t) (= t :E))]
     (cond-> []
-      (and (on :arith) (not= t :bool))
+      (and (on :arith) (int-t? t))
       (conj (w :arith (gen/let [op (gen/elements (:arith p)) a (sub t known?) b (sub t known?)] (list (symbol op) a b))))
       (on :if)
       (conj (w :if (gen/let [cnd (gbool p (dissoc env :tail) (dec d)) a (same env) b (same env)] (list 'if cnd a b))))
-      (and (on :cast) (not= t :bool))
+      (and (on :cast) (int-t? t))
       (conj (w :cast (gen/let [from (gen/elements (:types p)) op (gen/elements ['as 'trunc])
                              ;; with the edge policy, often MIN or MAX of the source
                              ;; type: the values a narrowing or sign change breaks
@@ -171,42 +281,87 @@
                                    (sub from false))]
                       (if (and (= op 'trunc) (<= (c/int-bits t) (c/int-bits from))) (list 'trunc (symbol (name t)) e) (list 'as (symbol (name t)) e)))))
       (on :let)
-      (conj (w :let (gen/let [s (gen/elements pool) ty (gen/elements (conj (:types p) :bool)) tag? gen/boolean
+      (conj (w :let (gen/let [s (gen/elements pool) ty (gen/elements (into [:bool] (concat (:vtypes p) (filter #(can-gen? p env %) (:stypes p))))) tag? gen/boolean
                               init (if (= ty :bool) (gbool p (dissoc env :tail) (dec d)) (sub ty tag?))
                               body (same (bind-local env s ty))]
-                     (list 'let [(if tag? (with-meta s {:tag (symbol (name ty))}) s) init] body))))
+                     (list 'let [(if tag? (tagged s ty) s) init] body))))
       (on :let-mut)
       (conj (w :let-mut (gen/let [s (gen/elements pool) ty (gen/elements (:types p)) tag? gen/boolean
                                   init (sub ty tag?)
                                   body (same (bind-mut env s ty))]
-                          (list 'let-mut [(if tag? (with-meta s {:tag (symbol (name ty))}) s) init] body))))
+                          (list 'let-mut [(if tag? (tagged s ty) s) init] body))))
       ;; (set! s e) is an expression: its value is e's. It lands anywhere an
       ;; operand can, so a write often happens between reads of s
-      (and (on :set) (not= t :bool))
+      (and (on :set) (int-t? t))
       (into (for [[s ty] (:locals env) :when (and (= ty t) (contains? (:muts env) s))]
               (w :set (gen/fmap #(list 'set! s %) (sub t true)))))
       (on :do)
       (conj (w :do (gen/let [ty (gen/elements (:types p)) s (sub ty false) e (same env)] (list 'do s e))))
-      (on :block)
+      ;; a block of unknown type would need its breaks typed: an enum
+      ;; variant or nil there is E202
+      (and (on :block) (or known? (int-t? t)))
       (conj (w :block (gen/let [lbl (gen/fmap (fn [_] (keyword (str "b" (swap! (:st p) inc)))) (gen/return 0))
                                 body (gx p (update-in env [:tail :blocks] (fnil conj []) [lbl t]) t (dec d) known?)]
                        (list 'block lbl body))))
       (on :call)
-      (into (for [f (:fns env) :when (= t (:ret f))]
-              (w :call (gen/fmap #(apply list (:name f) (rest %)) (apply gen/tuple (gen/return nil) (for [pt (:params f)] (if (= pt :bool) (gbool p (dissoc env :tail) (dec d)) (sub pt true))))))))
+      (into (for [f (:fns env) :when (and (= t (:ret f)) (every? #(can-gen? p env %) (:params f)))]
+              (w :call (gcall p env f d))))
       (on :loop)
       (conj (w :loop (gen/let [ctype (gen/elements [:i32 :u8 :i64 :u16])
                                n (gen/elements [0 1 2 5 17])
                       ;; distinct loop names: a repeated name would be one variable
                                vars (gen/fmap #(vec (vals (into {} (map (fn [[s ty]] [s [s ty]]) %))))
-                                              (gen/vector (gen/tuple (gen/elements pool) (gen/elements (:types p))) 0 2))]
+                                              (gen/vector (gen/tuple (gen/elements pool) (gen/elements (:vtypes p))) 0 2))]
                       (let [i (symbol (str "i" (swap! (:st p) inc)))
                             env2 (reduce (fn [e [s ty]] (bind-local e s ty)) (bind-local env i ctype) vars)]
                         (gen/let [inits (apply gen/tuple (gen/return nil) (for [[_ ty] vars] (sub ty true)))
                                   body (gx p (assoc-in env2 [:tail :loop] {:counter i :vars vars}) t (dec d) known?)
                                   exit (gx p (update env2 :tail dissoc :loop) t (dec d) known?)]
-                          (list 'loop (into [i (suffixed 0 ctype)] (mapcat (fn [[s ty] init] [(with-meta s {:tag (symbol (name ty))}) init]) vars (rest inits)))
-                                (list 'if (list '< i (suffixed n ctype)) body exit))))))))))
+                          (list 'loop (into [i (suffixed 0 ctype)] (mapcat (fn [[s ty] init] [(tagged s ty) init]) vars (rest inits)))
+                                (list 'if (list '< i (suffixed n ctype)) body exit)))))))
+      ;; match arms keep the tail, so a recur or break can stand in one
+      ;; (reach :match-in-tail)
+      (on :match)
+      (conj (w :match (gen/let [e (gx p env- :E (dec d) false)
+                                arms (apply gen/tuple (for [_ (:enum p)] (same env)))]
+                        (apply list 'match e (interleave (:enum p) arms)))))
+      (and (on :opt) payload?)
+      (conj (w :opt (gen/let [o (gx p env- [:opt t] (dec d) false) fb (sub t true)] (list 'or-else o fb))))
+      (on :opt)
+      (conj (w :opt (gen/let [u (gen/elements (:payloads p)) x (gen/elements pool)
+                              o (gx p env- [:opt u] (dec d) false)
+                              a (gx p (bind-local env x u) t (dec d) known?)
+                              b (same env)]
+                      (list 'if-some [x o] a b))))
+      (and (on :slice) (int-t? t) (seq (sources p env t)))
+      (conj (w :slice (gen/let [[f n] (gslice p env- t (min 2 (dec d))) i (gindex p env- (dec d) f n)] (list 'aget f i))))
+      ;; a fold over every element, as segel's slice loops are: each read in
+      ;; bounds (reach :slice-read), mostly with wrapping operations
+      (and (on :slice) (int-t? t) (seq (sources p env t)))
+      (conj (w :slice (gen/let [[f _] (gslice p env- t (min 2 (dec d)))
+                                op (gen/elements ["+%" "-%" "*%" "bit-xor" "+" "bit-or"])
+                                init (sub t true)]
+                        (list 'loop [(tagged 'j :usize) 0 (tagged 'acc t) init]
+                              (list 'if (list '< 'j (list 'len f))
+                                    (list 'recur (list '+ 'j 1) (list (symbol op) 'acc (list 'aget f 'j)))
+                                    'acc)))))
+      ;; an element of another type, converted (may trap :cast)
+      (and (on :slice) (int-t? t) (seq (remove #{t} (slice-elems p env))))
+      (conj [1 (gen/let [u (gen/elements (remove #{t} (slice-elems p env)))
+                         [f n] (gslice p env- u (min 2 (dec d))) i (gindex p env- (dec d) f n)]
+                 (list 'as (tag t) (list 'aget f i)))])
+      (and (on :slice) (int-t? t) (seq (slice-elems p env)))
+      (conj (w :slice (gen/let [u (gen/elements (slice-elems p env)) [f _] (gslice p env- u (min 2 (dec d)))]
+                        (list 'as (tag t) (list 'len f))))))))
+
+(defn gcall
+  "(f args) with an argument of each parameter type; a slice parameter
+  needs a source in env (can-gen?)."
+  [p env f d]
+  (let [env (dissoc env :tail)]
+    (gen/fmap #(apply list (:name f) (rest %))
+              (apply gen/tuple (gen/return nil)
+                     (for [pt (:params f)] (if (= pt :bool) (gbool p env (dec d)) (gx p env pt (dec d) true)))))))
 
 (defn gbool [p env d]
   (let [ints (fn [] (gen/let [t (gen/elements (:types p))
@@ -218,6 +373,8 @@
                         (for [[s ty] (:locals env) :when (= ty :bool)] (gen/return s))))
       (gen/frequency [[1 (gen/elements [true false])]
                       [4 (ints)]
+                      [(if (contains? (:on p) :match) 1 0)
+                       (gen/let [op (gen/elements ['= 'not=]) a (gx p env :E (dec d) false) b (gx p env :E (dec d) true)] (list op a b))]
                       [1 (gen/let [op (gen/elements ['and 'or]) a (gbool p env (dec d)) b (gbool p env (dec d))] (list op a b))]
                       [1 (gen/fmap #(list 'not %) (gbool p env (dec d)))]]))))
 
@@ -228,7 +385,8 @@
     (let [jumps (tail-jumps p env :bool)]
       (if (seq jumps) (gen/frequency [[3 (gbool p env d)] [1 (gen/one-of jumps)]]) (gbool p env d)))
     (let [jumps (tail-jumps p env t)
-          cs (when (pos? d) (compound p env t d known?))]
+          ;; a slice or array is a leaf: a let around one could shadow its source
+          cs (when (and (pos? d) (not (slice-t? t)) (not= t :A)) (compound p env t d known?))]
       (gen/frequency (cond-> [[2 (leaf p env t known?)]]
                        (seq cs) (conj [(* 2 (count cs)) (gen/frequency cs)])
                        (seq jumps) (conj [2 (gen/one-of jumps)]))))))
@@ -250,6 +408,13 @@
             aim-cast (gen/frequency [[2 (gen/return false)] [1 (gen/return true)]])
             aim-break (gen/frequency [[2 (gen/return false)] [1 (gen/return true)]])
             aim-u64 (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]])
+            ;; half force enums, optionals and slices (M3) on, with helper
+            ;; functions, since only a helper takes an array parameter, and
+            ;; casts, which they otherwise crowd out (a :cast trap fell from
+            ;; 6% of programs to 2%)
+            aim-m3 gen/boolean
+            nvariants (gen/choose 1 4)
+            arr-len (gen/elements [1 2 3 4])
             signed (gen/elements [:i8 :i16 :i32 :i64])
             types (gen/fmap #(vec (distinct %)) (gen/vector (gen/elements int-types) 1 4))
             arith (gen/fmap #(vec (distinct %)) (gen/vector (gen/elements arith-ops) 1 6))
@@ -261,24 +426,60 @@
             ;; so the plain menu keeps being explored too (about 1 in 12 once
             ;; aim and aim-cast raise it)
             edge (gen/elements [0 2 4 8])]
-    {:on (cond-> on aim (conj :arith) aim-mut (into [:let-mut :set :loop :arith])
-           aim-cast (conj :cast) aim-break (into [:loop :block]))
-     :weights (cond-> weights aim-mut (assoc :set 10 :let-mut 5) aim-cast (assoc :cast 6) aim-break (assoc :loop 5 :block 5))
-     :types (cond-> types (or aim aim-cast) (conj signed) aim-u64 (conj :u64) true (-> distinct vec))
-     :arith (if aim (vec (distinct (into arith ["rem" "quot"]))) arith) :depth depth :nfns nfns :bad bad
-     :edge (cond aim-cast (max edge 4) aim (max edge 2) :else edge) :aim-u64 aim-u64 :aim-div aim :st (atom 0)}))
+    (let [on (cond-> on aim (conj :arith) aim-mut (into [:let-mut :set :loop :arith])
+               aim-cast (conj :cast) aim-break (into [:loop :block]) aim-m3 (into [:match :opt :slice :call :cast]))
+          types (cond-> types (or aim aim-cast) (conj signed) aim-u64 (conj :u64) true (-> distinct vec))
+          elem (first types)
+          payloads (cond-> (vec (take 2 types)) (on :match) (conj :E))
+          ;; value types: what a let, a loop variable or a helper's result
+          ;; may have; slices only where a source is in scope (:stypes)
+          vtypes (cond-> types (on :match) (conj :E) (on :opt) (into (map #(vector :opt %) payloads)))
+          stypes (if (on :slice) [[:slice elem]] [])]
+      {:on on
+       :weights (cond-> weights aim-mut (assoc :set 10 :let-mut 5) aim-cast (assoc :cast 6) aim-break (assoc :loop 5 :block 5)
+                  aim-m3 (assoc :match 4 :opt 4 :slice 4 :call 4))
+       :types types :vtypes vtypes :stypes stypes :payloads payloads
+       :ptypes (cond-> (conj vtypes :bool) (on :slice) (into [:A :A [:slice elem]]))
+       :enum (subvec variant-names 0 nvariants) :array {:len arr-len :elem elem}
+       :arith (if aim (vec (distinct (into arith ["rem" "quot"]))) arith) :depth depth
+       :nfns (if aim-m3 (max nfns 2) nfns) :bad bad
+       :edge (cond aim-cast (max edge 4) aim (max edge 2) :else edge) :aim-u64 aim-u64 :aim-div aim :aim-m3 aim-m3 :st (atom 0)})))
 
-(defn gen-fn [p fns nm max-params ret]
+(defn gen-fn [p fns nm max-params ret & [first-param ptypes]]
   ;; distinct parameter names: a repeated one is E219, and drawn freely from
   ;; the pool it rejected 30% of the programs meant to be valid (T507); :bad
   ;; is where invalid programs come from
   (gen/let [ret ret
             params (gen/fmap #(vec (vals (into {} (map (fn [[s ty]] [s [s ty]]) %))))
-                             (gen/vector (gen/tuple (gen/elements pool) (gen/elements (conj (:types p) :bool))) 0 max-params))
-            body (gx p (reduce (fn [e [s t]] (bind-local e s t)) {:fns fns :locals []} params) ret (:depth p) true)]
-    {:name nm :params (mapv second params) :ret ret
-     :form (list 'defn (with-meta nm {:tag (symbol (name ret))})
-                 (mapv (fn [[s t]] (with-meta s {:tag (symbol (name t))})) params) body)}))
+                             (gen/fmap #(if first-param (cons first-param (remove (fn [[s]] (= s (first first-param))) %)) %)
+                                       (gen/vector (gen/tuple (gen/elements pool) (gen/elements (or ptypes (:ptypes p)))) 0 max-params)))]
+    (let [env (reduce (fn [e [s t]] (bind-local e s t)) {:fns fns :locals []} params)
+          prev (peek fns)
+          ;; with :aim-m3 each function first calls the one before it, so
+          ;; every helper runs and a slice reaches a slice parameter
+          chain? (and (:aim-m3 p) prev (every? #(can-gen? p env %) (:params prev)))]
+      (gen/let [call (if chain? (gcall p env prev (:depth p)) (gen/return nil))
+                body (gx p (cond-> env chain? (bind-local 'r (:ret prev))) ret (:depth p) true)]
+        {:name nm :params (mapv second params) :ret ret
+         :form (list 'defn (tagged nm ret) (mapv (fn [[s t]] (tagged s t)) params)
+                     (if call (list 'let [(tagged 'r (:ret prev)) call] body) body))}))))
+
+(defn helper
+  "Helper fk. With :aim-m3 and slices on, it takes an array parameter and
+  returns an integer three times in four, half of them the array's element
+  type, which an aget of a slice of it gives: a slice is only taken of an array
+  parameter, and code in a helper runs only when main can call it. The
+  last helper takes no slice, since main has none to pass; the others
+  often do (reach :slice-param)."
+  [p fns k]
+  (let [nm (symbol (str "f" k))]
+    (if (and (:aim-m3 p) (contains? (:on p) :slice))
+      (gen/bind (gen/elements pool)
+                #(gen-fn p fns nm 2 (gen/frequency [[2 (gen/return (get-in p [:array :elem]))] [1 (gen/elements (:types p))] [1 (gen/elements (:vtypes p))]]) [% :A]
+                          (if (= k (dec (:nfns p)))
+                            (vec (remove slice-t? (:ptypes p)))
+                            (into (:ptypes p) (repeat 3 [:slice (get-in p [:array :elem])])))))
+      (gen-fn p fns nm 3 (gen/elements (:vtypes p))))))
 
 (defn data->text [d] (r/print-node (x/data->node d nil nil)))
 
@@ -286,7 +487,13 @@
   "Malm source text of one program, ending in main."
   (gen/bind gen-policy
             (fn [p]
-              (gen/let [fns (reduce (fn [g k] (gen/bind g (fn [fns] (gen/fmap #(conj fns %) (gen-fn p fns (symbol (str "f" k)) 3 (gen/elements (:types p)))))))
+              (gen/let [fns (reduce (fn [g k] (gen/bind g (fn [fns] (gen/fmap #(conj fns %) (helper p fns k)))))
                                     (gen/return []) (range (:nfns p)))
-                        main (gen-fn p fns 'main 0 (if (:aim-u64 p) (gen/return :u64) (gen/elements (:types p))))]
-                (str/join "\n" (map (comp data->text :form) (conj fns main)))))))
+                        ;; with :aim-m3, main returns what the last helper does
+                        ;; (when an integer), so a call to it can stand anywhere
+                        main (gen-fn p fns 'main 0 (cond (:aim-u64 p) (gen/return :u64)
+                                                         (and (:aim-m3 p) (int-t? (:ret (peek fns)))) (gen/return (:ret (peek fns)))
+                                                         :else (gen/elements (:types p))))]
+                (str/join "\n" (map data->text (concat [(list 'defenum 'E (:enum p))
+                                                        (list 'defarray 'A (get-in p [:array :len]) (tag (get-in p [:array :elem])))]
+                                                       (map :form (conj fns main)))))))))
