@@ -15,6 +15,7 @@
   (let [d (case (:k n)
             :list (apply list (map node->data (:items n)))
             :vec (mapv node->data (:items n))
+            :map (apply array-map (map node->data (:items n)))
             :sym (symbol (:v n))
             :kw (keyword (:v n))
             :bool (:v n)
@@ -26,6 +27,7 @@
         n (cond
             (or (seq? d) (list? d)) (assoc base :k :list :items (mapv #(data->node % span from) d))
             (vector? d) (assoc base :k :vec :items (mapv #(data->node % span from) d))
+            (map? d) (assoc base :k :map :items (vec (mapcat (fn [[k v]] [(data->node k span from) (data->node v span from)]) d)))
             (boolean? d) (assoc base :k :bool :v d)
             (integer? d) (assoc base :k :int :v d)
             ;; symbols and keywords a macro builds pass the reader's checks
@@ -73,7 +75,7 @@
                          (catch Exception e
                            (r/fail :E111 (str "macro " h " threw: " (ex-message e)) (:span n))))]
             (recur macros (data->node out (:span n) {:macro h :span span}) budget)))
-      (#{:list :vec} (:k n)) (update n :items (fn [xs] (mapv #(expand macros % budget) xs)))
+      (#{:list :vec :map} (:k n)) (update n :items (fn [xs] (mapv #(expand macros % budget) xs)))
       :else n)))
 
 (defn expand-all

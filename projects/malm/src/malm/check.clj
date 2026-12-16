@@ -1,18 +1,11 @@
-;; Phases 2 and 3 for the prototype's subset: name resolution and a
-;; bidirectional type check, giving a typed tree that the emitter and the
-;; reference interpreter both read.
+;; Phases 2 and 3: name resolution and bidirectional type check, giving a
+;; typed tree that the Zig emitter, reference interpreter, SMT verifier and
+;; Quint exporter all read.
 ;;
-;; Types: :i8 :i16 :i32 :i64 :u8 :u16 :u32 :u64 :bool, and :never for recur
-;; and break. An unsuffixed integer takes the type it is checked against and
-;; must fit it (E201). No implicit conversion: (as T x) converts and traps when
-;; the value does not fit; (trunc T x) keeps the low bits.
-;; recur and break may stand only in tail position, so nothing ever follows a
-;; jump and every non-tail expression has a value (E205).
-;;
-;; Typed nodes: {:op :lit :ty :v} {:op :local :z} {:op :let :binds [[z ty init]] :body}
-;; {:op :if :c :a :b} {:op :do :stmts :ret} {:op :loop :id :binds :body}
-;; {:op :recur :id :args} {:op :block :label :body} {:op :break :label :v}
-;; {:op :prim :f :args} {:op :as|:trunc :e} {:op :call :fn :args}; all carry :ty.
+;; Types: :i8 :i16 :i32 :i64 :u8 :u16 :u32 :u64 :bool, user defstruct and
+;; defarray types, and :never for recur and break.
+;; Contracts: defn accepts {:requires [...] :ensures [...] :reach [...]};
+;; defstruct accepts {:invariant [...]}; loop accepts {:max N :bound expr}.
 (ns malm.check
   (:require [clojure.string :as str]
             [malm.read :as r]))
@@ -30,17 +23,23 @@
 
 (defn fits? [t v] (let [[lo hi] (int-range t)] (and (<= lo v) (<= v hi))))
 
-(def arith #{"+" "-" "*" "+%" "-%" "*%" "quot" "rem" "bit-and" "bit-or" "bit-xor"})
+(def arith #{"+" "-" "*" "+%" "-%" "*%" "quot" "rem" "bit-and" "bit-or" "bit-xor" "shl" "shr" "min" "max"})
 (def compare-ops #{"<" "<=" ">" ">="})
 (def eq-ops #{"=" "not="})
 (def logic #{"and" "or"})
-(def special #{"let" "if" "do" "loop" "recur" "block" "break" "as" "trunc" "not" "defn" "quote"})
+(def special #{"let" "if" "do" "loop" "recur" "block" "break" "as" "trunc" "not"
+               "defn" "defstruct" "defarray" "defmachine" "quote"
+               "." "with" "array-repeat" "aget" "aset"})
 
 (defn fail [code msg n] (throw (ex-info msg {:malm/error code :span (:span n) :from (:from n)})))
 
-(defn parse-type [s n]
-  (let [t (keyword s)]
-    (if (or (int-type? t) (= t :bool)) t (fail :E206 (str "unknown type " s) n))))
+(defn parse-type
+  ([s n] (parse-type nil s n))
+  ([ctx s n]
+   (let [t (keyword s)]
+     (cond (or (int-type? t) (= t :bool)) t
+           (and ctx (or (contains? (:structs ctx) t) (contains? (:arrays ctx) t))) t
+           :else (fail :E206 (str "unknown type " s) n)))))
 
 (defn tname [t] (name t))
 
@@ -49,7 +48,24 @@
   [ctx s]
   (str (str/replace s #"[^A-Za-z0-9_]" "_") "_" (swap! (:counter ctx) inc)))
 
+(defn zig-field
+  "A Zig field identifier for struct field name s (stable within struct)."
+  [s]
+  (str "f_" (str/replace s #"[^A-Za-z0-9_]" "_")))
+
 (defn untyped-lit? [n] (and (= :int (:k n)) (nil? (:ty n))))
+
+(defn parse-map
+  "Turns a :map node into {kw-name val-node}, enforcing allowed keyword keys."
+  [n allowed]
+  (when-not (= :map (:k n)) (fail :E220 "expected a contract/option map" n))
+  (reduce (fn [m [k v]]
+            (when-not (= :kw (:k k)) (fail :E220 "map keys here must be keywords" k))
+            (let [kn (:v k)]
+              (when-not (allowed kn) (fail :E220 (str "unknown key :" kn) k))
+              (when (contains? m kn) (fail :E220 (str "duplicate key :" kn) k))
+              (assoc m kn v)))
+          {} (partition 2 (:items n))))
 
 (declare infer)
 
@@ -87,7 +103,7 @@
       (fail :E207 "bindings want a vector of name, value pairs" n))
     (reduce (fn [[env binds] [s init]]
               (when-not (= :sym (:k s)) (fail :E207 "binding name must be a symbol" s))
-              (let [t (some-> (:tag s) (parse-type s))
+              (let [t (some-> (:tag s) (as-> tg (parse-type ctx tg s)))
                     e (nontail ctx env init t)
                     z (zig-ident ctx (:v s))]
                 [(assoc-in env [:locals (:v s)] {:z z :ty (:ty e)})
@@ -105,6 +121,19 @@
 (defn arity [n k]
   (when-not (= (inc k) (count (:items n)))
     (fail :E209 (str (:v (first (:items n))) " takes " k " argument" (when (not= k 1) "s")) n)))
+
+(defn infer-loop-opts [ctx env2 opt-node]
+  (let [m (parse-map opt-node #{"max" "bound"})
+        mx (when-let [mn (get m "max")]
+             (when-not (and (= :int (:k mn)) (nil? (:ty mn)) (<= 1 (:v mn) 1000000))
+               (fail :E220 ":max wants an integer between 1 and 1000000" mn))
+             (:v mn))
+        bd (when-let [bn (get m "bound")]
+             (let [e (nontail ctx env2 bn nil)]
+               (when-not (int-type? (:ty e))
+                 (fail :E203 (str ":bound wants an integer expression, found " (tname (:ty e))) bn))
+               e))]
+    {:max mx :bound bd}))
 
 (defn infer-list [ctx env n expected]
   (let [[h & args] (:items n)
@@ -132,10 +161,16 @@
 
       (= op "loop")
       (let [[env2 binds] (bindings ctx env n)
+            rest-forms (drop 2 (:items n))
+            [opts body-forms] (if (and (> (count rest-forms) 1) (= :map (:k (first rest-forms))))
+                                [(infer-loop-opts ctx env2 (first rest-forms)) (rest rest-forms)]
+                                [{} rest-forms])
             id (swap! (:counter ctx) inc)
             env3 (assoc-in env2 [:tail :loop] {:id id :tys (mapv second binds)})
-            b (body ctx env3 n (drop 2 (:items n)) expected)]
-        {:op :loop :id id :binds binds :body b :ty (:ty b)})
+            b (body ctx env3 n body-forms expected)]
+        (cond-> {:op :loop :id id :binds binds :body b :ty (:ty b)}
+          (:max opts) (assoc :max (:max opts))
+          (:bound opts) (assoc :bound (:bound opts))))
 
       (= op "recur")
       (let [lp (get-in env [:tail :loop])]
@@ -147,11 +182,6 @@
       (= op "block")
       (let [lbl (first args)]
         (when-not (= :kw (:k lbl)) (fail :E213 "block wants a :label" n))
-        ;; The block's type unifies every break value and the fallthrough.
-        ;; With no expected type, an untyped literal broken out before the
-        ;; type is known is deferred (break, below); once a typed break or
-        ;; the fallthrough gives the type, the body is checked again
-        ;; against it (T500: order-sensitive E202).
         (let [z (zig-ident ctx (:v lbl))
               pass (fn [exp]
                      (let [st {:z z :ty (atom exp) :hit (atom false) :deferred (atom [])}
@@ -183,10 +213,61 @@
             (reset! (:hit blk) true)
             {:op :break :label (:z blk) :v v :ty :never})))
 
+      (= op ".")
+      (do (arity n 2)
+          (let [e (nontail ctx env (first args) nil)
+                fk (second args)
+                st (get (:structs ctx) (:ty e))]
+            (when-not st (fail :E203 (str ". wants a struct, found " (tname (:ty e))) (first args)))
+            (when-not (= :kw (:k fk)) (fail :E221 ". wants a :field keyword" fk))
+            (let [fld (get (:field-map st) (:v fk))]
+              (when-not fld (fail :E221 (str "struct " (:name st) " has no field :" (:v fk)) fk))
+              (expect n {:op :field :e e :struct (:ty e) :field (:v fk) :fz (:z fld) :ty (:ty fld)} expected))))
+
+      (= op "with")
+      (do (arity n 3)
+          (let [e (nontail ctx env (first args) expected)
+                fk (second args)
+                st (get (:structs ctx) (:ty e))]
+            (when-not st (fail :E203 (str "with wants a struct, found " (tname (:ty e))) (first args)))
+            (when-not (= :kw (:k fk)) (fail :E221 "with wants a :field keyword" fk))
+            (let [fld (get (:field-map st) (:v fk))]
+              (when-not fld (fail :E221 (str "struct " (:name st) " has no field :" (:v fk)) fk))
+              (let [v (nontail ctx env (nth args 2) (:ty fld))]
+                (expect n {:op :with :e e :struct (:ty e) :z (:z st) :field (:v fk) :fz (:z fld) :v v :ty (:ty e)} expected)))))
+
+      (= op "array-repeat")
+      (do (arity n 2)
+          (when-not (= :sym (:k (first args))) (fail :E206 "array-repeat wants an array type name" (first args)))
+          (let [at (keyword (:v (first args)))
+                ai (get (:arrays ctx) at)]
+            (when-not ai (fail :E206 (str "unknown array type " (:v (first args))) (first args)))
+            (let [v (nontail ctx env (second args) (:elem ai))]
+              (expect n {:op :arr-repeat :arr at :z (:z ai) :len (:len ai) :elem (:elem ai) :v v :ty at} expected))))
+
+      (= op "aget")
+      (do (arity n 2)
+          (let [a (nontail ctx env (first args) nil)
+                ai (get (:arrays ctx) (:ty a))]
+            (when-not ai (fail :E203 (str "aget wants an array, found " (tname (:ty a))) (first args)))
+            (let [idx (nontail ctx env (second args) (when (untyped-lit? (second args)) :u32))]
+              (when-not (int-type? (:ty idx)) (fail :E203 (str "aget index wants an integer, found " (tname (:ty idx))) (second args)))
+              (expect n {:op :aget :arr a :idx idx :len (:len ai) :ty (:elem ai)} expected))))
+
+      (= op "aset")
+      (do (arity n 3)
+          (let [a (nontail ctx env (first args) expected)
+                ai (get (:arrays ctx) (:ty a))]
+            (when-not ai (fail :E203 (str "aset wants an array, found " (tname (:ty a))) (first args)))
+            (let [idx (nontail ctx env (second args) (when (untyped-lit? (second args)) :u32))]
+              (when-not (int-type? (:ty idx)) (fail :E203 (str "aset index wants an integer, found " (tname (:ty idx))) (second args)))
+              (let [v (nontail ctx env (nth args 2) (:elem ai))]
+                (expect n {:op :aset :arr a :idx idx :v v :len (:len ai) :ty (:ty a)} expected)))))
+
       (#{"as" "trunc"} op)
       (do (arity n 2)
           (when-not (= :sym (:k (first args))) (fail :E206 "cast wants a type" n))
-          (let [t (parse-type (:v (first args)) (first args))
+          (let [t (parse-type ctx (:v (first args)) (first args))
                 e (nontail ctx env (second args) nil)]
             (when-not (and (int-type? t) (int-type? (:ty e))) (fail :E203 "casts are between integer types" n))
             (when (and (= op "trunc") (> (int-bits t) (int-bits (:ty e))))
@@ -207,12 +288,22 @@
 
       (special op) (fail :E216 (str op " is not allowed here") n)
 
+      (get (:structs ctx) (keyword op))
+      (let [st (get (:structs ctx) (keyword op))]
+        (when-not (= (count args) (count (:fields st)))
+          (fail :E209 (str op " takes " (count (:fields st)) " arguments") n))
+        (expect n {:op :struct-lit :struct (:ty st) :z (:z st)
+                   :fields (mapv first (:fields st))
+                   :fzs (mapv second (:fields st))
+                   :args (mapv #(nontail ctx env %1 (nth %2 2)) args (:fields st))
+                   :ty (:ty st)} expected))
+
       :else
       (let [f (get-in env [:fns op])]
         (when-not f (fail :E301 (str "unknown function " op) n))
         (when-not (= (count args) (count (:params f)))
           (fail :E209 (str op " takes " (count (:params f)) " arguments") n))
-        (expect n {:op :call :fn (:z f) :args (mapv #(nontail ctx env %1 %2) args (:params f)) :ty (:ret f)} expected)))))
+        (expect n {:op :call :fn (:z f) :name op :args (mapv #(nontail ctx env %1 %2) args (:params f)) :ty (:ret f)} expected)))))
 
 (defn infer
   "The typed node for n; checked against expected when it is given."
@@ -230,9 +321,56 @@
     :list (infer-list ctx env n expected)
     (fail :E216 (str "a " (name (:k n)) " is not an expression") n)))
 
+(defn check-bool-vec [ctx env vnode label]
+  (when-not (= :vec (:k vnode)) (fail :E220 (str label " wants a vector of boolean expressions") vnode))
+  (mapv #(nontail ctx env % :bool) (:items vnode)))
+
+(defn register-type-shell [ctx n]
+  (let [[h nm & more] (:items n)
+        op (when (= :sym (:k h)) (:v h))]
+    (case op
+      "defstruct"
+      (do (when-not (= :sym (:k nm)) (fail :E207 "defstruct wants a name" n))
+          (let [[fvec opt & extra] more]
+            (when (or (nil? fvec) (not= :vec (:k fvec)) (seq extra))
+              (fail :E207 "defstruct wants [fields] and optional {:invariant [...]}" n))
+            (when (and opt (not= :map (:k opt)))
+              (fail :E220 "defstruct options must be a map" opt))
+            (doseq [f (:items fvec)]
+              (when-not (and (= :sym (:k f)) (:tag f)) (fail :E204 "struct fields want ^Type name" f)))
+            (doseq [[_ fs] (group-by :v (:items fvec)) :when (> (count fs) 1)]
+              (fail :E219 (str "field " (:v (first fs)) " named twice") (second fs)))
+            {:kind :struct :name (:v nm) :ty (keyword (:v nm)) :z (str "S_" (zig-ident ctx (:v nm)))
+             :fvec fvec :opt opt :node n}))
+      "defarray"
+      (do (when-not (and (= 2 (count more)) (= :sym (:k nm)))
+            (fail :E207 "defarray wants (defarray Name Len ElemType)" n))
+          (let [[len-n elem-n] more]
+            (when-not (and (= :int (:k len-n)) (nil? (:ty len-n)) (<= 1 (:v len-n) 4096))
+              (fail :E207 "defarray length wants an integer between 1 and 4096" len-n))
+            (when-not (= :sym (:k elem-n))
+              (fail :E206 "defarray element wants a type name" elem-n))
+            {:kind :array :name (:v nm) :ty (keyword (:v nm)) :z (str "A_" (zig-ident ctx (:v nm)))
+             :len (:v len-n) :elem-node elem-n :node n}))
+      nil)))
+
+(defn check-type-cycles [structs arrays]
+  (let [deps (fn [t]
+               (cond (contains? structs t) (mapv #(nth % 2) (:fields (structs t)))
+                     (contains? arrays t) [(:elem (arrays t))]
+                     :else []))]
+    (letfn [(visit [t path node]
+              (when (contains? path t)
+                (fail :E222 (str "cyclic value type " (tname t)) node))
+              (doseq [d (deps t)]
+                (when (or (contains? structs d) (contains? arrays d))
+                  (visit d (conj path t) node))))]
+      (doseq [[t st] structs] (visit t #{} (:node st)))
+      (doseq [[t ar] arrays] (visit t #{} (:node ar))))))
+
 (defn signature [ctx n]
   (let [[h nm params & body] (:items n)]
-    (when-not (= "defn" (:v h)) (fail :E217 "top level wants defn or defmacro" n))
+    (when-not (= "defn" (:v h)) (fail :E217 "top level wants defn, defstruct, defarray, defmachine or defmacro" n))
     (when-not (and (= :sym (:k nm)) (:tag nm)) (fail :E204 "defn wants ^ReturnType name" n))
     (when-not (= :vec (:k params)) (fail :E207 "defn wants a parameter vector" n))
     (when (empty? body) (fail :E208 "empty body" n))
@@ -241,14 +379,13 @@
     (doseq [[_ ps] (group-by :v (:items params)) :when (> (count ps) 1)]
       (fail :E219 (str "parameter " (:v (first ps)) " named twice") (second ps)))
     {:name (:v nm) :z (str "m_" (zig-ident ctx (:v nm)))
-     :ret (parse-type (:tag nm) nm)
-     :params (mapv #(parse-type (:tag %) %) (:items params))
+     :ret (parse-type ctx (:tag nm) nm)
+     :params (mapv #(parse-type ctx (:tag %) %) (:items params))
      :node n}))
 
 (defn check-tags
-  "A type tag stands only on a defn's name and parameters and on let and
-  loop binding names; anywhere else it would be silently ignored (T500), so
-  it is E218. ok? says whether n is at such a place."
+  "A type tag stands only on a defn's name/params, defstruct fields, and
+  let/loop binding names; anywhere else it is E218."
   [n ok?]
   (when (and (:tag n) (not ok?))
     (fail :E218 (str "a type tag belongs on a defn name, parameter or binding name, not here: write (as " (:tag n) " x) to convert") n))
@@ -267,28 +404,88 @@
           (seq (:params m)) (fail :E304 "main takes no arguments" (nth (:items (:node m)) 2)))))
 
 (defn check-program
-  "Typed functions of the expanded top-level forms, in source order."
-  [forms]
-  (let [ctx {:counter (atom 0)}
-        sigs (mapv #(signature ctx %) forms)
-        _ (doseq [[nm ss] (group-by :name sigs)]
-            (when (> (count ss) 1) (fail :E303 (str "defined twice: " nm) (:node (second ss)))))
-        _ (check-main forms sigs)
-        _ (doseq [{:keys [node]} sigs
-                  :let [[_ nm pv & body] (:items node)]]
-            (check-tags (dissoc node :items) false)
-            (check-tags (dissoc pv :items) false)
-            (doseq [p (:items pv)] (check-tags p true))
-            (doseq [b body] (check-tags b false)))
-        fns (into {} (map (juxt :name identity) sigs))
-        typed (mapv (fn [{:keys [node params ret] :as sig}]
-                      (let [[_ _ pv & forms] (:items node)
-                            ps (mapv (fn [p t] [(zig-ident ctx (:v p)) t (:v p)]) (:items pv) params)
-                            env {:fns fns
-                                 :locals (into {} (map (fn [[z t s]] [s {:z z :ty t}]) ps))
-                                 :tail {}}
-                            b (body ctx env node forms ret)]
-                        {:name (:name sig) :z (:z sig) :ret ret
-                         :params (mapv (fn [[z t]] [z t]) ps) :body b}))
-                    sigs)]
-    {:fns typed}))
+  "Typed program of the expanded top-level forms, in source order."
+  ([forms] (check-program forms {:require-main? true}))
+  ([forms {:keys [require-main?] :or {require-main? true}}]
+   (let [ctx0 {:counter (atom 0) :structs {} :arrays {}}
+         ;; Pass 1: collect type shells (defstruct / defarray)
+         shells (keep #(when (= :list (:k %)) (register-type-shell ctx0 %)) forms)
+         _ (doseq [[nm ss] (group-by :name shells)]
+             (when (> (count ss) 1) (fail :E303 (str "defined twice: " nm) (:node (second ss)))))
+         ctx1 (reduce (fn [c sh]
+                        (if (= :struct (:kind sh))
+                          (assoc-in c [:structs (:ty sh)] sh)
+                          (assoc-in c [:arrays (:ty sh)] sh)))
+                      ctx0 shells)
+         ;; Pass 2: resolve field and array element types
+         structs (into {} (for [[t sh] (:structs ctx1)
+                                :let [fields (mapv (fn [f] [(:v f) (zig-field (:v f)) (parse-type ctx1 (:tag f) f)])
+                                                   (:items (:fvec sh)))
+                                      fmap (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) fields))]]
+                            [t (assoc sh :fields fields :field-map fmap)]))
+         arrays (into {} (for [[t sh] (:arrays ctx1)]
+                           [t (assoc sh :elem (parse-type ctx1 (:v (:elem-node sh)) (:elem-node sh)))]))
+         _ (check-type-cycles structs arrays)
+         ctx (assoc ctx1 :structs structs :arrays arrays)
+         ;; Check tags on defstruct forms
+         _ (doseq [[_ st] structs
+                   :let [nd (:node st)]]
+             (check-tags (dissoc nd :items) false)
+             (check-tags (dissoc (:fvec st) :items) false)
+             (doseq [f (:items (:fvec st))] (check-tags f true))
+             (when (:opt st) (check-tags (:opt st) false)))
+         fn-forms (remove #(and (= :list (:k %)) (#{"defstruct" "defarray"} (:v (first (:items %))))) forms)
+         sigs (mapv #(signature ctx %) fn-forms)
+         _ (doseq [[nm ss] (group-by :name sigs)]
+             (when (> (count ss) 1) (fail :E303 (str "defined twice: " nm) (:node (second ss)))))
+         _ (doseq [s sigs]
+             (when (or (contains? structs (keyword (:name s))) (contains? arrays (keyword (:name s))))
+               (fail :E303 (str "defined twice: " (:name s)) (:node s))))
+         _ (when require-main? (check-main forms sigs))
+         _ (doseq [{:keys [node]} sigs
+                   :let [[_ _ pv & body] (:items node)]]
+             (check-tags (dissoc node :items) false)
+             (check-tags (dissoc pv :items) false)
+             (doseq [p (:items pv)] (check-tags p true))
+             (doseq [b body] (check-tags b false)))
+         fns (into {} (map (juxt :name identity) sigs))
+         ;; Pass 3: check struct invariants (with fns in scope)
+         structs-checked
+         (into {} (for [[t st] structs]
+                    [t (if-let [opt (:opt st)]
+                         (let [m (parse-map opt #{"invariant"})
+                               env {:fns fns
+                                    :locals (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) (:fields st)))}
+                               invs (if-let [iv (get m "invariant")] (check-bool-vec ctx env iv ":invariant") [])]
+                           (assoc st :invariant invs))
+                         (assoc st :invariant []))]))
+         ctx (assoc ctx :structs structs-checked)
+         ;; Pass 4: check function contracts and bodies
+         typed (mapv (fn [{:keys [node params ret] :as sig}]
+                       (let [[_ _ pv & raw-body] (:items node)
+                             ps (mapv (fn [p t] [(zig-ident ctx (:v p)) t (:v p)]) (:items pv) params)
+                             env {:fns fns
+                                  :locals (into {} (map (fn [[z t s]] [s {:z z :ty t}]) ps))
+                                  :tail {}}
+                             [cmap body-forms] (if (and (> (count raw-body) 1) (= :map (:k (first raw-body))))
+                                                 [(parse-map (first raw-body) #{"requires" "ensures" "reach"}) (rest raw-body)]
+                                                 [{} raw-body])
+                             reqs (if-let [rv (get cmap "requires")] (check-bool-vec ctx env rv ":requires") [])
+                             reaches (if-let [rv (get cmap "reach")] (check-bool-vec ctx env rv ":reach") [])
+                             ret-z (zig-ident ctx "ret")
+                             ens-env (assoc-in env [:locals "%"] {:z ret-z :ty ret})
+                             enss (if-let [ev (get cmap "ensures")] (check-bool-vec ctx ens-env ev ":ensures") [])
+                             b (body ctx env node body-forms ret)]
+                         {:name (:name sig) :z (:z sig) :ret ret
+                          :params (mapv (fn [[z t s]] [z t s]) ps)
+                          :ret-z ret-z
+                          :requires reqs :ensures enss :reach reaches
+                          :body b}))
+                     sigs)
+         struct-order (vec (keep #(when (= :struct (:kind %)) (structs-checked (:ty %))) shells))
+         array-order (vec (keep #(when (= :array (:kind %)) (arrays (:ty %))) shells))]
+     {:fns typed
+      :structs struct-order
+      :arrays array-order
+      :struct-map structs-checked
+      :array-map arrays})))

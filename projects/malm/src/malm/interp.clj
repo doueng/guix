@@ -1,8 +1,8 @@
 ;; The reference interpreter: what a checked Malm program means, written
 ;; from the language rules and not from the Zig it lowers to. The
-;; differential test holds every compiled program to it.
-;; Values are exact integers and booleans. A trap is
-;; {:trap :overflow|:div-zero|:cast}; a value is {:value v}.
+;; differential test and SMT counterexample replayer hold every compiled
+;; program to it.
+;; Traps: {:trap :overflow|:div-zero|:cast|:bounds|:precondition|:postcondition|:contract|:bound}.
 (ns malm.interp
   (:require [malm.check :as c]))
 
@@ -11,6 +11,8 @@
 (defn in-range [t v] (if (c/fits? t v) v (trap :overflow)))
 
 (defn modulus [t] (reduce *' 1 (repeat (c/int-bits t) 2)))
+
+(defn pow2 [n] (reduce *' 1 (repeat n 2)))
 
 (defn wrap
   "v reduced to type t's range, two's complement."
@@ -35,6 +37,9 @@
     (if (or (zero? a) (<= b (quot (second (c/int-range t)) a))) (*' a b) (trap :overflow))
     (in-range t (*' a b))))
 
+(defn shift-check [t b]
+  (when (or (< b 0) (>= b (c/int-bits t))) (trap :overflow)))
+
 (defn arith [f t a b]
   (case f
     "+" (in-range t (+' a b))
@@ -44,67 +49,134 @@
     "-%" (wrap t (-' a b))
     "*%" (mul-wrap t a b)
     "quot" (if (zero? b) (trap :div-zero) (in-range t (quot a b)))
-    ;; exact, so (rem MIN -1) is 0 and fits; emit's mrem keeps Zig to that (T500)
     "rem" (if (zero? b) (trap :div-zero) (rem a b))
-    ;; bitwise on the two's complement pattern, read back in t
     "bit-and" (wrap t (bit-and (mod a (modulus t)) (mod b (modulus t))))
     "bit-or" (wrap t (bit-or (mod a (modulus t)) (mod b (modulus t))))
-    "bit-xor" (wrap t (bit-xor (mod a (modulus t)) (mod b (modulus t))))))
+    "bit-xor" (wrap t (bit-xor (mod a (modulus t)) (mod b (modulus t))))
+    "shl" (do (shift-check t b)
+              (if (= t :u64)
+                (mul-wrap t a (pow2 b))
+                (wrap t (*' a (pow2 b)))))
+    "shr" (do (shift-check t b)
+              (let [d (pow2 b)]
+                (if (and (c/signed? t) (neg? a))
+                  (-' (quot (-' (dec' d) a) d))
+                  (quot a d))))
+    "min" (if (< a b) a b)
+    "max" (if (> a b) a b)))
 
-(declare ev)
+(declare ev invoke-fn)
 
 (def ^:dynamic *observe*
-  "nil, or a function the tests give to see each arithmetic step, (f op type
-  a b), and each cast, (f \"as\"|\"trunc\" to-type value from-type)."
+  "nil, or a function the tests give to see each arithmetic step: (f op type a b)."
+  nil)
+
+(def ^:dynamic *observe-reach*
+  "nil, or a function (f fn-name idx hit?) observing :reach clauses."
   nil)
 
 (defn recur-signal? [x] (and (map? x) (contains? x ::recur)))
 
+(defn check-struct-inv [prog sty val]
+  (when-let [st (get (:struct-map prog) sty)]
+    (doseq [inv (:invariant st)]
+      (when-not (ev prog val inv) (trap :contract))))
+  val)
+
 (defn ev
   "e's value in env (zig name -> value). A tail recur returns a signal map."
-  [fns env e]
+  [prog env e]
   (case (:op e)
     :lit (:v e)
     :local (let [v (get env (:z e) ::none)] (assert (not= v ::none) (:z e)) v)
-    :let (ev fns (reduce (fn [env [z _ init]] (assoc env z (ev fns env init))) env (:binds e)) (:body e))
-    :if (if (ev fns env (:c e)) (ev fns env (:a e)) (ev fns env (:b e)))
-    :do (do (doseq [s (:stmts e)] (ev fns env s)) (ev fns env (:ret e)))
-    :loop (loop [env (reduce (fn [env [z _ init]] (assoc env z (ev fns env init))) env (:binds e))]
-            (let [r (ev fns env (:body e))]
-              (if (and (recur-signal? r) (= (:id e) (::recur r)))
-                (recur (into env (map (fn [[z] v] [z v]) (:binds e) (::args r))))
-                r)))
-    :recur {::recur (:id e) ::args (mapv #(ev fns env %) (:args e))}
-    :block (try (ev fns env (:body e))
+    :let (ev prog (reduce (fn [env [z _ init]] (assoc env z (ev prog env init))) env (:binds e)) (:body e))
+    :if (if (ev prog env (:c e)) (ev prog env (:a e)) (ev prog env (:b e)))
+    :do (do (doseq [s (:stmts e)] (ev prog env s)) (ev prog env (:ret e)))
+    :loop (let [env0 (reduce (fn [env [z _ init]] (assoc env z (ev prog env init))) env (:binds e))
+                mx (:max e)
+                bd (:bound e)
+                b0 (when bd
+                     (let [bv (ev prog env0 bd)]
+                       (when (neg? bv) (trap :bound))
+                       bv))]
+            (loop [env env0 iters 0 prev-b b0]
+              (let [r (ev prog env (:body e))]
+                (if (and (recur-signal? r) (= (:id e) (::recur r)))
+                  (let [next-iters (inc iters)
+                        _ (when (and mx (> next-iters mx)) (trap :bound))
+                        env' (into env (map (fn [[z] v] [z v]) (:binds e) (::args r)))
+                        next-b (when bd
+                                 (let [bv (ev prog env' bd)]
+                                   (when (or (neg? bv) (>= bv prev-b)) (trap :bound))
+                                   bv))]
+                    (recur env' next-iters next-b))
+                  r))))
+    :recur {::recur (:id e) ::args (mapv #(ev prog env %) (:args e))}
+    :block (try (ev prog env (:body e))
                 (catch clojure.lang.ExceptionInfo x
                   (if (= (:label e) (::break (ex-data x))) (::v (ex-data x)) (throw x))))
-    :break (throw (ex-info "break" {::break (:label e) ::v (ev fns env (:v e))}))
-    :as (let [v (ev fns env (:e e))]
-          (when *observe* (*observe* "as" (:ty e) v (:ty (:e e))))
-          (if (c/fits? (:ty e) v) v (trap :cast)))
-    :trunc (let [v (ev fns env (:e e))]
-             (when *observe* (*observe* "trunc" (:ty e) v (:ty (:e e))))
-             (wrap (:ty e) v))
-    :call (let [f (fns (:fn e))
-                args (mapv #(ev fns env %) (:args e))]
-            (ev fns (zipmap (map first (:params f)) args) (:body f)))
+    :break (throw (ex-info "break" {::break (:label e) ::v (ev prog env (:v e))}))
+    :as (let [v (ev prog env (:e e))] (if (c/fits? (:ty e) v) v (trap :cast)))
+    :trunc (wrap (:ty e) (ev prog env (:e e)))
+    :struct-lit (let [vals (mapv #(ev prog env %) (:args e))
+                      s (zipmap (:fzs e) vals)]
+                  (check-struct-inv prog (:struct e) s))
+    :field (get (ev prog env (:e e)) (:fz e))
+    :with (let [s (ev prog env (:e e))
+                v (ev prog env (:v e))]
+            (check-struct-inv prog (:struct e) (assoc s (:fz e) v)))
+    :arr-repeat (vec (repeat (:len e) (ev prog env (:v e))))
+    :aget (let [a (ev prog env (:arr e))
+                i (ev prog env (:idx e))]
+            (when (or (< i 0) (>= i (:len e))) (trap :bounds))
+            (nth a i))
+    :aset (let [a (ev prog env (:arr e))
+                i (ev prog env (:idx e))
+                v (ev prog env (:v e))]
+            (when (or (< i 0) (>= i (:len e))) (trap :bounds))
+            (assoc a i v))
+    :call (let [f (get (:by-z prog) (:fn e))
+                args (mapv #(ev prog env %) (:args e))]
+            (invoke-fn prog f args))
     :prim (let [f (:f e)]
             (case f
-              "and" (and (ev fns env (first (:args e))) (ev fns env (second (:args e))))
-              "or" (or (ev fns env (first (:args e))) (ev fns env (second (:args e))))
-              "not" (not (ev fns env (first (:args e))))
-              (let [[a b] (mapv #(ev fns env %) (:args e))]
+              "and" (and (ev prog env (first (:args e))) (ev prog env (second (:args e))))
+              "or" (or (ev prog env (first (:args e))) (ev prog env (second (:args e))))
+              "not" (not (ev prog env (first (:args e))))
+              (let [[a b] (mapv #(ev prog env %) (:args e))]
                 (case f
                   "<" (< a b) "<=" (<= a b) ">" (> a b) ">=" (>= a b)
                   "=" (= a b) "not=" (not= a b)
                   (do (when *observe* (*observe* f (:ty e) a b))
                       (arith f (:ty e) a b))))))))
 
-(defn run
-  "{:value v} or {:trap kind} for the checked program's main."
-  [{:keys [fns]}]
-  (let [by-z (into {} (map (juxt :z identity) fns))
-        main (first (filter #(= "main" (:name %)) fns))]
-    (try {:value (ev by-z {} (:body main))}
+(defn invoke-fn [prog f args]
+  (let [env (zipmap (map first (:params f)) args)]
+    (doseq [req (:requires f)]
+      (when-not (ev prog env req) (trap :precondition)))
+    (when *observe-reach*
+      (doseq [[i r] (map-indexed vector (:reach f))]
+        (*observe-reach* (:name f) i (boolean (ev prog env r)))))
+    (let [res (ev prog env (:body f))
+          ens-env (assoc env (:ret-z f) res)]
+      (doseq [ens (:ensures f)]
+        (when-not (ev prog ens-env ens) (trap :postcondition)))
+      res)))
+
+(defn prepare [checked]
+  (assoc checked :by-z (into {} (map (juxt :z identity) (:fns checked)))))
+
+(defn call-fn
+  "Calls named function in checked program with args. Returns {:value v} or {:trap k}."
+  [checked fn-name args]
+  (let [prog (prepare checked)
+        f (first (filter #(= fn-name (:name %)) (:fns checked)))]
+    (assert f (str "unknown function " fn-name))
+    (try {:value (invoke-fn prog f args)}
          (catch clojure.lang.ExceptionInfo x
            (if-let [k (::trap (ex-data x))] {:trap k} (throw x))))))
+
+(defn run
+  "{:value v} or {:trap kind} for the checked program's main."
+  [checked]
+  (call-fn checked "main" []))

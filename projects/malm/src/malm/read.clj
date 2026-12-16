@@ -1,5 +1,5 @@
 ;; The Malm reader: text to nodes that remember where they came from.
-;; A node is a map {:k kind, :span [start end] ...}; kinds are :list :vec
+;; A node is a map {:k kind, :span [start end] ...}; kinds are :list :vec :map
 ;; :sym :kw :int :bool. ^T before a form sets the form's :tag. Integers may
 ;; carry a type suffix (42u32, -7i16). The design doc's dot-chain sugar
 ;; (a.b.c) is rejected: a dot inside a symbol is error E101 (see the report).
@@ -67,7 +67,10 @@
   (loop [i i items []]
     (let [i (skip-ws s i)]
       (cond (>= i (count s)) (fail :E104 (str "unclosed " (name kind)) [start i])
-            (= (.charAt s i) close) [{:k kind :items items :span [start (inc i)]} (inc i)]
+            (= (.charAt s i) close)
+            (do (when (and (= kind :map) (odd? (count items)))
+                  (fail :E104 "map wants an even number of forms" [start (inc i)]))
+                [{:k kind :items items :span [start (inc i)]} (inc i)])
             :else (let [[n j] (read-form s i)] (recur j (conj items n)))))))
 
 (defn read-form
@@ -79,7 +82,8 @@
       (case c
         \( (read-seq s (inc i) \) :list i)
         \[ (read-seq s (inc i) \] :vec i)
-        (\) \]) (fail :E105 (str "unexpected " c) [i (inc i)])
+        \{ (read-seq s (inc i) \} :map i)
+        (\) \] \}) (fail :E105 (str "unexpected " c) [i (inc i)])
         \' (let [[n j] (read-form s (inc i))]
              [{:k :list :items [{:k :sym :v "quote" :span [i (inc i)]} n] :span [i (second (:span n))]} j])
         \^ (let [[tag j] (read-form s (inc i))
@@ -113,6 +117,7 @@
        (case (:k n)
          :list (str "(" (str/join " " (map print-node (:items n))) ")")
          :vec (str "[" (str/join " " (map print-node (:items n))) "]")
+         :map (str "{" (str/join " " (map print-node (:items n))) "}")
          :sym (:v n)
          :kw (str ":" (:v n))
          :bool (str (:v n))

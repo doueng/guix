@@ -28,7 +28,12 @@
 (def trap-kinds
   {"integer overflow" :overflow
    "division by zero" :div-zero
-   "integer does not fit in destination type" :cast})
+   "integer does not fit in destination type" :cast
+   "index out of bounds" :bounds
+   "precondition failed" :precondition
+   "postcondition failed" :postcondition
+   "struct invariant failed" :contract
+   "loop bound exceeded" :bound})
 
 (defn outcome
   "What running bin with args gave: {:value text}, {:trap kind} or {:other ...}."
