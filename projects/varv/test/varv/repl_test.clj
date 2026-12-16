@@ -84,7 +84,13 @@
 
 (deftest the-test-runner-finds-a-repl-a-test-left-running
   (let [marker (str (random-uuid))
-        proc (p/process {:extra-env {"BB_TEST_RUN" marker}} "bash" "-c" "exec -a 'snabb -e (require (quote [babashka.nrepl.server]))' sleep 30")]
+        proc (p/process {:extra-env {"BB_TEST_RUN" marker}} "bash" "-c" "exec -a 'snabb -e (require (quote [babashka.nrepl.server]))' sleep 30")
+        cmdline (str "/proc/" (.pid (:proc proc)) "/cmdline")]
+    ;; leaked-controllers returns at once when it finds nothing, so wait until bash has exec'd under load.
+    (loop [n 50]
+      (when (and (pos? n) (not (str/includes? (str (try (slurp cmdline) (catch Exception _ ""))) "snabb")))
+        (Thread/sleep 100)
+        (recur (dec n))))
     (try
       (is (= [(.pid (:proc proc))] (map :pid ((requiring-resolve 'varv.test-runner/leaked-controllers) marker))))
       (finally (repl/kill-tree! proc)))))
