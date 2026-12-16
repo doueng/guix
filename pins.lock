@@ -1,0 +1,320 @@
+;; External package, override, and vendored pins managed by desktop/bin/updates.
+;; Read natively by Guile (engstrand packages pins) and Babashka (updates.pins).
+;; Keep pure s-expressions (lists, symbols, strings) so both readers parse it directly.
+
+(package
+  (name "antigravity-cli")
+  (version "1.5.23")
+  (build "4790387785728000")
+  (hash "1ncv5q89igksh10ykz4x7nm2p728ahf99kk2ggadaw23zz4zmynx")
+  (check (json-manifest
+           (url "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json")
+           (format "antigravity")))
+  (rebuild "home"))
+
+(package
+  (name "apalache")
+  (version "0.62.4")
+  (hash "1x1fmb3jq56q1030r1bvrdjdqbnww4r06az0q95c3yijp8xvb0dp")
+  (module (engstrand packages quint))
+  (var apalache)
+  (check (github-release (repo "apalache-mc/apalache") (prefix "v")))
+  (apply manual)
+  (rebuild "home"))
+
+(package
+  (name "babashka")
+  (version "1.13.229")
+  (hash "15lhszid6nhhfd3h8r2q3kx30gwfjjadbwrlnp9qyvgy1qhrannq")
+  (check (github-release (repo "babashka/babashka") (prefix "v")))
+  (rebuild "home" "system"))
+
+(package
+  (name "beatdropd")
+  (version "0.1.0")
+  (commit "f872eb0b1ba3c6ee429a5cbe2973b90be13d049f")
+  (hash "19wzr8w38qc1817l99n9ddhvhnjm4zf372ngwx12qlr8g6shx87d")
+  (module (engstrand packages beatdrop))
+  (var beatdropd)
+  (check (git-head (url "https://github.com/GravityLinux/beatdropd")))
+  (apply manual)
+  (rebuild "home" "system"))
+
+(package
+  (name "bluetui")
+  (version "0.8.2")
+  (hash "0d3dmpagk2mgg4c5rikgzh81hbaam6rwp8h052q52kmgpdhm128i")
+  (check (github-release (repo "pythops/bluetui") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "bombadil")
+  (version "0.8.0")
+  (hash "1ls6s8q2lfvjbvywcllkg6d7nq8hyfx200j82xqfr5ljc1my5ica")
+  (check (github-release (repo "antithesishq/bombadil") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "bun")
+  (version "1.4.4")
+  (hash "03l5qzw8dgwbdrvnsgb79x2xza9qa21fmfq23rb5hvhxylvbp9ms")
+  (check (github-release (repo "oven-sh/bun") (prefix "bun-v")))
+  (rebuild "home"))
+
+(package
+  (name "colab-cli")
+  (version "0.8.1")
+  (hash "08zxs7y2lsq8wzplqv03zzi5kw1y4920s98l5w4gyw6rihdril80")
+  (check (github-release (repo "googlecolab/google-colab-cli") (prefix "v")))
+  (hash-mode source)
+  (rebuild "home"))
+
+(package
+  (name "fd")
+  (version "10.5.2")
+  (hash "0ylhrwa9gbwsaxxz1w2a1iynrwa2smrnvw52xyc6svjq675m5sk3")
+  (check (github-release (repo "sharkdp/fd") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "fzf")
+  (version "0.75.0")
+  (hash "0nadxcx87c5biqsbaxxbnvmdki5a151bjjq1gqw20mkavfx1f1xx")
+  (check (github-release (repo "junegunn/fzf") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "ghostty")
+  (version "1.4.0")
+  (hash "01ghw0daf940nc75dd9qys3lq40pq3c1bvxzsxgqs9x8qg38l66b")
+  (check (github-release (repo "ghostty-org/ghostty") (prefix "v")))
+  (apply manual)
+  (rebuild "home"))
+
+(package
+  (name "github-cli")
+  (version "2.103.3")
+  (hash "0qyf0qrpn7q2fzv253ws6bljhn57kjvb9dkcmigpz1684cixycpf")
+  (check (github-release (repo "cli/cli") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "gravity-beatdrop-extract")
+  (version "0")
+  (commit "6e4b8776141a8b0da13a537cb8ae4147824564fa")
+  (hash "1crg4npqb06x0958fqf36a1n3iw3x2d364h3b0qfzjwgg8sk830n")
+  (module (engstrand packages beatdrop))
+  (var gravity-beatdrop-extract)
+  (check (git-head (url "https://github.com/GravityLinux/scripts")))
+  (apply manual)
+  (rebuild "home" "system"))
+
+(package
+  (name "hyperfine")
+  (version "2.0.0")
+  (hash "1qdjwpzy795rh9f95y9mp5yad6fwjv7pjffj4hk2svznp0n1qngh")
+  (check (github-release (repo "sharkdp/hyperfine") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "jjui")
+  (version "0.10.12")
+  (hash "0zamk4srb5qjhm24iysgkp96scm56a35fkycbsy8i9mhya2i1wmq")
+  (check (github-release (repo "idursun/jjui") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "jujutsu")
+  (version "0.47.1")
+  (hash "1k8vzg0n24558aixjm6glp7ary24ms3hppyym7hap3fyfqahwc0g")
+  (check (github-release (repo "jj-vcs/jj") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "ntn")
+  (version "0.23.35")
+  (hash "162503glzivi9jpjqpzjy7g7nywjfl0xdh9vghsnkh1kc9hi0fh3")
+  (check (npm (package "ntn")))
+  (rebuild "home"))
+
+(package
+  (name "omarchy-ane")
+  (version "0.5.6")
+  (hash "1snwi6plrvcsys7ml1rh066bwnnv7f95wvmfa8r1fv9gspx9gkbw")
+  (check (github-release (repo "joshuaswarren/omarchy-ane") (prefix "v")))
+  (apply manual)
+  (rebuild "system"))
+
+(package
+  (name "pandoc")
+  (version "3.14")
+  (hash "0zygr2f01x7vhawh28rxyjhxqzps4szbpkf4paxl2ms1ibbz74n6")
+  (check (github-release (repo "jgm/pandoc") (prefix "")))
+  (rebuild "home"))
+
+(package
+  (name "pi-coding-agent")
+  (version "1.5.2")
+  (hash "0rjnjxv7d3fwdjd1cblm6i8kk17bix7v0mlwzjxzqljrc7amr022")
+  (check (github-release (repo "earendil-works/pi") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "quint")
+  (version "0.34.0")
+  (hash "0qgxrpvripd5c4nsji6rw47zd9ca2g7gy8mkcr2y9a8jv65v0xx0")
+  (check (github-release (repo "quint-co/quint") (prefix "v")))
+  (apply manual)
+  (rebuild "home"))
+
+(package
+  (name "rex")
+  (channel "stable")
+  (version "1.0.1")
+  (commit "fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0")
+  (hash "1sjws08gq4iy9pmr5g3wmv2j1ffdj3i98c7qdn6f2i64jnlgjs46")
+  (check (json-manifest
+           (url "https://blob.superlogical.com/api/releases/rex/stable")
+           (format "rex")
+           (artifact "rex-linux-arm64.tar.gz")
+           (changelog "https://www.superlogical.com/rex/changelog")))
+  (rebuild "home"))
+
+(package
+  (name "shellcheck")
+  (version "0.11.0")
+  (hash "1225q7ksgsk1w8ik1f4xnrpahmxin43479pw7jqrwsyvsb0k3cqj")
+  (check (github-release (repo "koalaman/shellcheck") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "shfmt")
+  (version "3.14.1")
+  (hash "12b41jx3mbah0izav8k370w1m4ifccad1gddyx4aiz4imsfv0baz")
+  (check (github-release (repo "mvdan/sh") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "tailscale")
+  (version "1.106.3")
+  (hash "1jzjyhp40pbaplvmk7gqqanha294vc3d807w3h1vd36bkw392bnh")
+  (check (github-release (repo "tailscale/tailscale") (prefix "v")))
+  (rebuild "home" "system"))
+
+(package
+  (name "tree-sitter")
+  (version "0.27.2")
+  (hash "0cwdv4b1b6zra33jxmdnjcxb0jcsxfv06nm4l9c21pbvzb2cbz1l")
+  (check (github-release (repo "tree-sitter/tree-sitter") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "ty")
+  (version "0.0.100")
+  (hash "19mzf5hhj2fzdsy054kmlny747jj36b6c0938glqvk0ng9cnm489")
+  (check (github-release (repo "astral-sh/ty") (prefix "")))
+  (rebuild "home"))
+
+(package
+  (name "typst")
+  (version "0.15.1")
+  (hash "1vnw4c6a34z38nkq4wddrca1pvwfgzrw4sm62bm60vlh7m5dga2s")
+  (check (github-release (repo "typst/typst") (prefix "v")))
+  (rebuild "home"))
+
+(package
+  (name "uv")
+  (version "0.13.7")
+  (hash "0ify4dlzpydd8rp0pgm3y52baa081128qhdn1cjyih64l1vc0gid")
+  (check (github-release (repo "astral-sh/uv") (prefix "")))
+  (rebuild "home"))
+
+(package
+  (name "zig")
+  (version "0.17.1")
+  (hash "15bpzv9iwypf43vww2dcks40wakndg53arldj4vl867b8rb6sm51")
+  (module (engstrand packages zig))
+  (var zig-0.17-env)
+  (check (github-release (repo "ziglang/zig") (prefix "")))
+  (apply manual)
+  (rebuild "home" "system"))
+
+(package
+  (name "zoxide")
+  (version "0.10.0")
+  (hash "0hgn7q1wjva1rlxa9glkwi1hwjfqvhffmvby8vp3vmlqc9fnrwgi")
+  (check (github-release (repo "ajeetdsouza/zoxide") (prefix "v")))
+  (rebuild "home"))
+
+(override
+  (name "btop")
+  (version "1.4.8")
+  (hash "1jsdy4k915hzyfqyks516wcb8w7mcj175pq3jw8yfavwlx1z3s1n")
+  (repo "aristocratos/btop")
+  (module (gnu packages admin))
+  (var btop))
+
+(override
+  (name "direnv")
+  (version "2.38.2")
+  (hash "1l0nb0pv2700g8xx1g3b4ljqb7vxbg8svcvylc14kan48i1nwdfi")
+  (repo "direnv/direnv")
+  (module (gnu packages shellutils))
+  (var direnv))
+
+(override
+  (name "go-github-com-hetznercloud-hcloud-go-v2")
+  (version "2.53.0")
+  (hash "05ah1hislqxpv2www5llwxjnd2qc5p34gqsmqmlz5x28jlgrrcn0")
+  (repo "hetznercloud/hcloud-go")
+  (module (gnu packages golang-web))
+  (var go-github-com-hetznercloud-hcloud-go-v2))
+
+(override
+  (name "hetznercloud-cli")
+  (version "1.70.2")
+  (hash "01nwzb25w48jqlzvwihavqppg7x4vklcabzl5a101qzyp3irsdch")
+  (repo "hetznercloud/cli")
+  (module (gnu packages admin))
+  (var hetznercloud-cli))
+
+(override
+  (name "wtype")
+  (version "0.5")
+  (hash "1klib837nkl9l10ndzc6cq5agydx4v62v7jm7yncns6z2gjzf1ym")
+  (repo "atx/wtype")
+  (module (gnu packages freedesktop))
+  (var wtype))
+
+(override
+  (name "xxd")
+  (version "9.2.1316")
+  (hash "0fw922j34wsc0yd7lb85xiqnkdzr62mbdq2nbys3jahrhvrc4b3d")
+  (repo "vim/vim")
+  (module (gnu packages vim))
+  (var xxd))
+
+(vendored
+  (dir "pi/agent/extensions/pi-vent")
+  (repo "IgorWarzocha/pi-vent")
+  (path "extensions")
+  (commit "866555a83c975bfe2b1c37390517e963aaad935f")
+  (apply manual))
+
+(vendored
+  (dir "pi/agent/skills/librarian")
+  (repo "mitsuhiko/agent-stuff")
+  (path "skills/librarian")
+  (commit "0ad04e3302f30198bf31d4c8b4ba7b5d1d5f6714"))
+
+(vendored
+  (dir "pi/agent/skills/retro")
+  (repo "mattpocock/skills")
+  (path "skills/engineering/retro")
+  (commit "a7d038f6bf7f01b516408e95e2fb56e0b338fa6f"))
+
+(vendored
+  (dir "pi/agent/skills/skill-diet")
+  (repo "nicobailon/skill-diet")
+  (commit "5f41df1220eb5759c413390206f1b9e6c63be754")
+  (apply manual))
