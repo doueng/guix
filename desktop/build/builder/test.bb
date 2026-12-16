@@ -128,5 +128,76 @@
   (is (false? (bp/pin-due? (- (.toEpochMilli now) (* 10 60 1000)) now)))
   (is (true? (bp/pin-due? (- (.toEpochMilli now) (* 61 60 1000)) now))))
 
+(deftest stale-remote-refs-finds-only-orphaned-checkouts-and-channels
+  (let [refs ["refs/heads/prebuild"
+              "refs/heads/pins-lock"
+              "refs/heads/checkout-segel"
+              "refs/heads/checkout-vela"
+              "refs/heads/channel-nixpkgs-bridge"
+              "refs/heads/channel-local"]]
+    (is (= ["refs/heads/channel-nixpkgs-bridge" "refs/heads/checkout-vela"]
+           (bp/stale-remote-refs refs ["segel"] ["local"])))))
+
+(deftest warm-candidates-diffs-and-excludes-build-sources
+  (let [prev ["/gnu/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-glibc-2.39"]
+        next-items ["/gnu/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-glibc-2.39"
+                    "/gnu/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-segel-0.1.0"
+                    "/gnu/store/cccccccccccccccccccccccccccccccc-linux-source-asahi-7.3.7-1-checkout"
+                    "/gnu/store/dddddddddddddddddddddddddddddddd-foo-1.0-source"
+                    "/gnu/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-segel-0.1.0"]]
+    (is (= ["/gnu/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-segel-0.1.0"]
+           (bp/warm-candidates prev next-items)))))
+
+(deftest debounce-ready-waits-until-quiet
+  (is (false? (bp/debounce-ready? nil 10000 5000)))
+  (is (false? (bp/debounce-ready? 8000 10000 5000)))
+  (is (true? (bp/debounce-ready? 4000 10000 5000))))
+
+(deftest prune-roots-preserves-hot-input-roots
+  (let [dir (fs/create-temp-dir)
+        target (fs/create-file (fs/path dir "item"))
+        revs (for [i (range 4)] (apply str (repeat 40 (char (+ (int \a) i)))))]
+    (fs/create-sym-link (fs/path dir "hot-linux-source") target)
+    (doseq [[i r] (map-indexed vector revs)]
+      (let [link (fs/create-sym-link (fs/path dir (str "system-" r)) target)]
+        (java.nio.file.Files/setAttribute link "basic:lastModifiedTime"
+                                          (java.nio.file.attribute.FileTime/fromMillis (* (inc i) 100000))
+                                          (into-array java.nio.file.LinkOption [java.nio.file.LinkOption/NOFOLLOW_LINKS]))))
+    (bp/prune-roots (str dir))
+    (is (fs/exists? (fs/path dir "hot-linux-source")) "hot-* roots have no rev suffix and are kept")
+    (is (not (fs/exists? (fs/path dir (str "system-" (first revs))))))
+    (fs/delete-tree dir)))
+
+(deftest stale-files-and-ci-log-rotation
+  (let [now-ms 1000000000000
+        old-ms (- now-ms (* 20 24 3600 1000))
+        fresh-ms (- now-ms (* 2 24 3600 1000))]
+    (is (= ["a"] (bp/stale-files [["a" old-ms] ["b" fresh-ms] ["c" (+ fresh-ms 1000)]] 2 (- now-ms (* 14 24 3600 1000)))))
+    (is (= [] (bp/stale-files [["a" old-ms] ["b" old-ms]] 2 (- now-ms (* 14 24 3600 1000))))
+        "keeps at least keep-min newest even when older than cutoff")))
+
+(deftest record-pins-commit-and-resolve-build-spec
+  (let [d (fs/create-temp-dir)
+        pins-dir (str d "/pins.git")
+        g-rev (apply str (repeat 40 "1"))
+        lock "(checkout (name \"segel\") (commit \"2222222222222222222222222222222222222222\") (sha256 \"0000000000000000000000000000000000000000000000000000\"))\n"
+        id1 (bp/record-pins-commit! g-rev lock ["segel" "tern"] pins-dir)
+        id2 (bp/record-pins-commit! g-rev lock ["tern" "segel"] pins-dir)
+        spec (bp/resolve-build-spec (str pins-dir "/.git") id1)]
+    (is (re-matches #"[0-9a-f]{40}" id1))
+    (is (= id1 id2) "identical content does not create a duplicate pins commit")
+    (is (= g-rev (:guix-rev spec)))
+    (is (= lock (:lock-text spec)))
+    (is (= ["segel" "tern"] (:changed spec)))
+    (fs/delete-tree d)))
+
+(deftest manifests-finds-top-level-manifests-dir
+  (let [d (fs/create-temp-dir)]
+    (fs/create-dirs (fs/path d "manifests"))
+    (spit (str d "/manifests/zig-perf.scm") "()")
+    (is (= ["manifests/zig-perf.scm"] (map str (bp/manifests (str d)))))
+    (is (= "manifest-zig-perf" (bp/manifest-root (first (bp/manifests (str d))))))
+    (fs/delete-tree d)))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
