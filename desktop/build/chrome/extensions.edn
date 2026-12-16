@@ -6,5 +6,4 @@
 ;; YouTube browser is "youtube"); :play lets the extension post a video to the hub's /play (T489).
 {"cookie-autoaccept" {:dir "cookie-autoaccept" :build ["snabb" "build"]}
  "vimium-cljs"       {:dir "vimium-cljs" :build ["snabb" "build"] :play true}
- "no-av1"            {:dir "no-av1" :ext "."}
  "youtube-quiet"     {:dir "youtube-quiet" :ext "." :profiles ["youtube"]}}
