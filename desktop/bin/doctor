@@ -26,12 +26,18 @@
 (def snabb (or (some-> (fs/which "snabb") str) "snabb"))
 
 (defn- edn-of
-  "The EDN a sibling script prints for ARGS, or nil (with a warning) when it fails."
+  "The EDN a sibling script prints for ARGS as {:ok val} or {:error msg}."
   [script & args]
   (let [{:keys [exit out err]} (apply p/sh {:continue true :in ""} snabb (str here "/desktop/bin/" script) args)]
     (if (zero? exit)
-      (edn/read-string out)
-      (binding [*out* *err*] (println (str "doctor: " script " failed: " (str/trim (str err)))) nil))))
+      (try {:ok (edn/read-string out)}
+           (catch Exception e
+             (let [msg (str script " returned unreadable EDN: " (ex-message e))]
+               (binding [*out* *err*] (println "doctor:" msg))
+               {:error msg})))
+      (let [msg (str script " exited " exit (when-not (str/blank? err) (str ": " (str/trim err))))]
+        (binding [*out* *err*] (println "doctor:" msg))
+        {:error msg}))))
 
 (defn- core-file?
   "Whether F is an ELF core file (e_type 4)."
@@ -76,11 +82,14 @@
       (keep #(try (json/parse-string % true) (catch Exception _ nil)) (str/split-lines (slurp f))))))
 
 (defn facts []
-  (let [stale (future (:rows (edn-of "stale" "--edn")))
+  (let [stale (future (edn-of "stale" "--edn"))
         plans (future (edn-of "jj-tidy" "--all" "--edn"))
         triage (future (edn-of "obs" "triage"))
         files (checks/tracked-files)
-        root (java.io.File. "/")]
+        root (java.io.File. "/")
+        stale-res @stale
+        plans-res @plans
+        triage-res @triage]
     {:disk {:path "/" :free (.getUsableSpace root) :total (.getTotalSpace root)}
      :disk-alerts (try (requiring-resolve 'obs.alert/disk-alerts) (catch Exception _ nil))
      :cores (cores)
@@ -89,7 +98,10 @@
      :alerts (alerts)
      :alerts-since (str (.minus (java.time.Instant/now) (java.time.Duration/ofDays 1)))
      :describe-action tidy/describe-action :describe-flag tidy/describe-flag
-     :stale-rows @stale :tidy @plans :anomalies (:anomalies @triage) :recovered (set (:recovered @triage))}))
+     :stale-rows (:rows (:ok stale-res)) :stale-error (:error stale-res)
+     :tidy (:ok plans-res) :tidy-error (:error plans-res)
+     :anomalies (:anomalies (:ok triage-res)) :recovered (set (:recovered (:ok triage-res)))
+     :triage-error (:error triage-res)}))
 
 (def fix-argv
   {:stale-refresh [snabb (str here "/desktop/bin/stale") "refresh"]
@@ -100,15 +112,21 @@
 (case (first *command-line-args*)
   nil (println (doctor/render (view)))
   "--edn" (pprint/pprint (view))
-  "--fix" (let [fixes (doctor/auto-fixes (view))]
+  "--fix" (let [initial (view)
+                fixes (doctor/auto-fixes initial)
+                failed (atom false)]
             (if (empty? fixes)
-              (println "doctor: nothing to fix unattended.")
-              (doseq [k fixes]
-                (println (str "doctor --fix: " (str/join " " (rest (fix-argv k)))))
-                (let [t0 (System/currentTimeMillis)
-                      {:keys [exit]} @(p/process (fix-argv k) {:inherit true})]
-                  (span/record! "doctor.fix" t0 (- (System/currentTimeMillis) t0)
-                                {:status (if (zero? exit) "ok" "error") :attrs {:fix (name k)}}))))
-            (println)
-            (println (doctor/render (view))))
+              (do (println "doctor: nothing to fix unattended.")
+                  (println)
+                  (println (doctor/render initial)))
+              (do (doseq [k fixes]
+                    (println (str "doctor --fix: " (str/join " " (rest (fix-argv k)))))
+                    (let [t0 (System/currentTimeMillis)
+                          {:keys [exit]} @(p/process (fix-argv k) {:inherit true})]
+                      (when-not (zero? exit) (reset! failed true))
+                      (span/record! "doctor.fix" t0 (- (System/currentTimeMillis) t0)
+                                    {:status (if (zero? exit) "ok" "error") :attrs {:fix (name k)}})))
+                  (println)
+                  (println (doctor/render (view)))
+                  (when @failed (System/exit 1)))))
   (do (binding [*out* *err*] (println "usage: doctor [--fix|--edn]")) (System/exit 2)))

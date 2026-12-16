@@ -24,7 +24,7 @@
                            fs/parent fs/parent fs/parent str)
                    here))
 
-(defn die [& msg] (binding [*out* *err*] (println (str/join " " msg))) (System/exit 1))
+(defn die [& msg] (throw (ex-info (str/join " " msg) {:die true})))
 
 (defn sibling [name] (str projects "/" name))
 
@@ -36,15 +36,18 @@
     [name (if rev (checkouts/resolve-rev (sibling name) rev) (checkouts/line-tip (sibling name)))]))
 
 (defn add-to-store!
-  "Put each pin NAMES of the lock in REPO into the store through assets.scm,
-which checks its hash; their store paths."
-  [repo names]
-  (let [script (str (fs/create-temp-file {:prefix "checkouts-" :suffix ".scm"}))]
+  "Put each pin in PINS (subset whose :name is in NAMES) into the store through
+  assets.scm, which checks its hash; their store paths."
+  [repo pins names]
+  (let [wanted (set names)
+        entries (for [{:keys [name commit sha256]} pins :when (wanted name)] [name commit sha256])
+        script (str (fs/create-temp-file {:prefix "checkouts-" :suffix ".scm"}))]
     (try
       (spit script (str "(use-modules (engstrand packages assets) (ice-9 match))\n"
-                        "(for-each (lambda (pin) (match pin ((name commit hash) (when (member name '"
-                        (pr-str (seq names)) ") (format #t \"~a~%\" (pinned-checkout name commit hash))))))"
-                        " (read-checkouts-lock))\n"))
+                        "(for-each (lambda (pin) (match pin ((name commit hash) "
+                        "(format #t \"~a~%\" (pinned-checkout name commit hash))))) '"
+                        (str/join " " (for [[n c h] entries] (str "(" (pr-str n) " " (pr-str c) " " (pr-str h) ")")))
+                        ")\n"))
       (let [{:keys [exit out err]} @(p/process {:dir repo :out :string :err :string}
                                                guix "repl" "-L" (str repo "/modules") "--" script)]
         (when-not (zero? exit) (die "checkouts: loading the pins failed:" (str/trim err)))
@@ -58,8 +61,10 @@ which checks its hash; their store paths."
         {:keys [pins moved]} (checkouts/bump pins (targets pins args)
                                              (fn [name commit] (checkouts/tree-hash guix (sibling name) commit)))]
     (when (seq moved)
+      ;; Validate and load into the store before writing checkouts.lock so a failed
+      ;; hash or store load never leaves a broken lock on disk.
+      (run! println (add-to-store! repo pins (map first moved)))
       (spit (str repo "/" checkouts/lock-name) (checkouts/render pins))
-      (run! println (add-to-store! repo (map first moved)))
       (checkouts/describe-moves moved))))
 
 (defn status []
@@ -70,12 +75,17 @@ which checks its hash; their store paths."
                            (re-matches #"[0-9a-f]{40}" tip) (str "line at " (subs tip 0 12) ": checkouts bump " name)
                            :else tip)))))
 
-(let [[cmd & args] *command-line-args*]
-  (case cmd
-    nil (status)
-    "bump" (if (= "--land" (first args))
-             (if-let [c (checkouts/land! main-repo #(bump-lock! % (rest args)))]
-               (println "checkouts: landed" c "in" main-repo)
-               (println "checkouts: every pin is current"))
-             (println (or (bump-lock! here args) "checkouts: every pin is current")))
-    (die "usage: checkouts [bump [--land] [NAME[@REV]...]]")))
+(try
+  (let [[cmd & args] *command-line-args*]
+    (case cmd
+      nil (status)
+      "bump" (if (= "--land" (first args))
+               (if-let [c (checkouts/land! main-repo #(bump-lock! % (rest args)))]
+                 (println "checkouts: landed" c "in" main-repo)
+                 (println "checkouts: every pin is current"))
+               (println (or (bump-lock! here args) "checkouts: every pin is current")))
+      (die "usage: checkouts [bump [--land] [NAME[@REV]...]]")))
+  (catch clojure.lang.ExceptionInfo e
+    (if (:die (ex-data e))
+      (do (binding [*out* *err*] (println (ex-message e))) (System/exit 1))
+      (throw e))))

@@ -38,6 +38,21 @@
     (when (zero? exit)
       (map (juxt :name :commit) ((requiring-resolve 'checkouts/parse) out)))))
 
+(defn channels-of
+  "channels.scm's text at REV, falling back to the working tree."
+  [jj rev]
+  (let [{:keys [exit out]} (apply p/shell {:dir @repo :out :string :err :string :continue true}
+                                  (concat jj ["file" "show" "-r" rev "root-file:channels.scm"]))]
+    (if (zero? exit) out (slurp (str @repo "/channels.scm")))))
+
+(defn sibling-git-dir
+  "Git dir of checkout NAME under CHECKOUTS_PROJECTS (default ~/projects)."
+  [jj name]
+  (let [projects (or (System/getenv "CHECKOUTS_PROJECTS") (str home "/projects"))
+        src (str projects "/" name)
+        r (apply p/shell {:dir src :out :string :err :string :continue true} (concat jj ["git" "root"]))]
+    (if (zero? (:exit r)) (str/trim (:out r)) (str src "/.git"))))
+
 (defn push!
   "Push REVSET (default @) to the builder as its prebuild ref, with the local
   channels and the sibling commits its checkouts.lock pins, as
@@ -51,13 +66,13 @@
                (p/shell {:extra-env {"GIT_SSH_COMMAND" ssh-cmd}}
                         "git" (str "--git-dir=" git-dir) "push" "--force" "--quiet"
                         (str "prebuild@" host ":guix.git") refspec))]
-    (doseq [[name path commit] (local-channels (slurp (str @repo "/channels.scm")))]
+    (doseq [[name path commit] (local-channels (channels-of jj rev))]
       (println "channel" name commit "from" path)
       (push (apply out {:dir path} (concat jj ["git" "root"])) (str commit ":refs/heads/channel-" name)))
     (doseq [[name commit] (pins-of jj rev)
-            :let [src (str home "/projects/" name)]]
-      (println "checkout" name (subs commit 0 12) "from" src)
-      (push (str src "/.git") (str commit ":refs/heads/checkout-" name)))
+            :let [gdir (sibling-git-dir jj name)]]
+      (println "checkout" name (subs commit 0 12) "from" gdir)
+      (push gdir (str commit ":refs/heads/checkout-" name)))
     ;; Last: guix.git's hook builds the prebuild ref at once, and its
     ;; evaluation reads the channels and pins pushed above.
     (println "prebuild" rev "on" host)
@@ -77,7 +92,7 @@
   (and (fs/exists? drv) (str/includes? (slurp drv) "(\"preferLocalBuild\",\"1\")")))
 
 (defn dry-run-builds [kind config]
-  (let [urls (str "--substitute-urls=" publish " https://bordeaux.guix.gnu.org")
+  (let [urls (str "--substitute-urls=" publish " https://bordeaux.guix.gnu.org https://ci.guix.gnu.org")
         {:keys [exit err]} (p/shell {:dir @repo :err :string :continue true}
                                     guix "time-machine" urls "-C" "channels.scm" "--"
                                     kind "build" "--dry-run" "-L" "modules" config urls)
@@ -283,15 +298,36 @@
                  (str "builder ci: " short " failed: " (:error status) "; log " (:log status)))
          :notify? (or (= :failed state) (= :failed (second last)))}))))
 
+(def pin-cooldown-minutes
+  "Minimum minutes between automated [checkouts] pin commits from builder-ci,
+  batching rapid sibling pushes into fewer lock-bump commits."
+  (or (some-> (System/getenv "BUILDER_CI_PIN_COOLDOWN_MINUTES") parse-long) 60))
+
+(defn pin-due?
+  "Whether automated pin bumping may run at Instant NOW given LAST-PIN-MS (or nil)."
+  [last-pin-ms now]
+  (or (nil? last-pin-ms)
+      (>= (- (.toEpochMilli now) last-pin-ms) (* pin-cooldown-minutes 60 1000))))
+
 (defn ci-push
   "Land a bump of any sibling whose line moved (checkouts bump --land), push
   the line's tip when it is new, which guix.git's hook builds at once, and tell
   the person when the last push's build failed or recovered."
   []
   (fs/create-dirs ci-state)
-  (let [bump (p/shell {:dir @repo :continue true :out :string :err :string}
-                      (str @repo "/desktop/bin/checkouts") "bump" "--land")
-        _ (println (str/trim (str (:out bump) (when-not (zero? (:exit bump)) (:err bump)))))
+  (let [pin-file (str ci-state "/last-pin-ms")
+        now (java.time.Instant/now)
+        last-pin (when (fs/exists? pin-file) (try (parse-long (str/trim (slurp pin-file))) (catch Exception _ nil)))
+        _ (when (pin-due? last-pin now)
+            (let [bump (p/shell {:dir @repo :continue true :out :string :err :string}
+                                (str @repo "/desktop/bin/checkouts") "bump" "--land")
+                  msg (str/trim (str (:out bump) (when-not (zero? (:exit bump)) (str "\n" (:err bump)))))]
+              (when (seq msg) (println msg))
+              (if (zero? (:exit bump))
+                (when (str/includes? (:out bump) "landed")
+                  (spit pin-file (str (.toEpochMilli now))))
+                (binding [*out* *err*]
+                  (println "builder ci: checkouts bump --land exited" (:exit bump))))))
         tip (try (out {:dir @repo} "jj" "--ignore-working-copy" "log" "--no-graph" "-r"
                       "latest(heads(::@- | ::present(bookmarks(exact:\"main\")) | ::present(bookmarks(exact:\"master\"))))" "-T" "commit_id")
                  (catch Exception _ nil))
@@ -389,69 +425,72 @@
   with their closure. Throws {:die true} when it fails or another runs."
   [rev]
   (when-not (re-matches #"[0-9a-f]{40}" (str rev)) (die "usage: prebuild run COMMIT"))
-  (let [lock (java.nio.channels.FileChannel/open
-              (fs/path state "lock")
-              (into-array java.nio.file.OpenOption
-                          [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))]
-    (when-not (.tryLock lock) (throw (ex-info "another prebuild is running" {:die true :busy true})))
-    (let [log (str state "/logs/" rev ".log")
-          work (str state "/work")
-          channels (str state "/channels.scm")
-          tm [(str bin "/guix") "time-machine" "-C" channels "--"]
-          root #(str state "/roots/" % "-" rev)
-          started (str (java.time.Instant/now))
-          checked (:checked (read-status))]
-      (write-status! {:rev rev :state :running :started started :checked checked :log log})
-      (when-not (fs/exists? work)
-        (p/shell "git" "clone" "--quiet" (str state "/guix.git") work))
+  (with-open [lock-ch (java.nio.channels.FileChannel/open
+                       (fs/path state "lock")
+                       (into-array java.nio.file.OpenOption
+                                   [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))]
+    (let [fl (.tryLock lock-ch)]
+      (when-not fl (throw (ex-info "another prebuild is running" {:die true :busy true})))
       (try
-        (sh! log "git" "fetch" "--quiet" "origin" "+refs/heads/*:refs/remotes/origin/*")
-        (sh! log "git" "checkout" "--quiet" "--detach" rev)
-        ;; A rerun of the same commit (after a failure or a dropped ssh)
-        ;; finds its old roots, and guix refuses -r onto an existing link.
-        (doseq [old (fs/glob (str state "/roots") (str "*-" rev))] (fs/delete old))
-        ;; Before the build too, so a run of failures frees their roots, and
-        ;; before the disk check, which then sees what gc can reach (T491).
-        (prune-roots)
-        (sh! log (str bin "/guix") "gc" "--free-space=40G")
-        (when-let [err (disk-full-error (.getUsableSpace (java.io.File. "/tmp")))]
-          (spit log (str err "\n") :append true)
-          (throw (ex-info err {:cmd ["disk check"] :error-line err})))
-        ;; The pinned sibling commits are checkout-NAME refs of guix.git,
-        ;; where assets.scm's loader finds them.
-        (let [c-env {"CHECKOUTS_GIT" (str state "/guix.git")}]
-          (spit channels (str/replace (slurp (str work "/channels.scm"))
-                                      #"\(url \"file://[^\"]+\"\)"
-                                      (str "(url \"file://" state "/guix.git\")")))
-          (apply sh! log c-env (concat tm ["describe"]))
-          (apply sh! log c-env (concat tm ["system" "build" "-L" "modules" "desktop/system.scm" "-r" (root "system")]))
-          ;; system build leaves out the bootloader, so a switch compiled m1n1's
-          ;; rust sysroot itself (T491); its absence from older commits is no error.
-          (when (fs/exists? (str work "/desktop/bootloader.scm"))
-            (apply sh! log c-env (concat tm ["build" "-L" "modules" "-f" "desktop/bootloader.scm" "-r" (root "bootloader")])))
-          ;; guix home build has no --root; guix build lowers the home environment the same way.
-          (apply sh! log c-env (concat tm ["build" "-L" "modules" "-f" "desktop/home.scm" "-r" (root "home")]))
-          (doseq [m (manifests work)]
-            (apply sh! log c-env (concat tm ["shell" "-m" (str m) "-r" (root (manifest-root m)) "--" "true"]))))
-        (let [items (apply out (str bin "/guix") "gc" "-R" (root "system") (root "home")
-                           (concat (filter fs/exists? [(root "bootloader")])
-                                   (map (comp root manifest-root) (manifests work))))]
-          (spit (str state "/items") items)
-          (doseq [item (str/split-lines items)]
-            (p/shell {:continue true :out :string :err :string}
-                     "curl" "-fsS" "-o" "/dev/null"
-                     (str "http://localhost:8080/" (subs (fs/file-name item) 0 32) ".narinfo"))))
-        (prune-roots)
-        (write-status! {:rev rev :state :ok :ok? true :started started :checked checked
-                        :finished (str (java.time.Instant/now)) :log log})
-        (println "prebuild ok" rev)
-        (catch Exception e
-          (write-status! {:rev rev :state :failed :ok? false :started started :checked checked
-                          :finished (str (java.time.Instant/now)) :log log
-                          :error (str (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e))
-                                      (some->> (:error-line (ex-data e)) (str ": ")))})
-          (throw (ex-info (str "prebuild failed: " (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e)) "; log " log)
-                          {:die true})))))))
+        (let [log (str state "/logs/" rev ".log")
+              work (str state "/work")
+              channels (str state "/channels.scm")
+              tm [(str bin "/guix") "time-machine" "-C" channels "--"]
+              root #(str state "/roots/" % "-" rev)
+              started (str (java.time.Instant/now))
+              checked (:checked (read-status))]
+          (write-status! {:rev rev :state :running :started started :checked checked :log log})
+          (when-not (fs/exists? work)
+            (p/shell "git" "clone" "--quiet" (str state "/guix.git") work))
+          (try
+            (sh! log "git" "fetch" "--quiet" "origin" "+refs/heads/*:refs/remotes/origin/*")
+            (sh! log "git" "checkout" "--quiet" "--detach" rev)
+            ;; A rerun of the same commit (after a failure or a dropped ssh)
+            ;; finds its old roots, and guix refuses -r onto an existing link.
+            (doseq [old (fs/glob (str state "/roots") (str "*-" rev))] (fs/delete old))
+            ;; Before the build too, so a run of failures frees their roots, and
+            ;; before the disk check, which then sees what gc can reach (T491).
+            (prune-roots)
+            (sh! log (str bin "/guix") "gc" "--free-space=40G")
+            (when-let [err (disk-full-error (.getUsableSpace (java.io.File. "/tmp")))]
+              (spit log (str err "\n") :append true)
+              (throw (ex-info err {:cmd ["disk check"] :error-line err})))
+            ;; The pinned sibling commits are checkout-NAME refs of guix.git,
+            ;; where assets.scm's loader finds them.
+            (let [c-env {"CHECKOUTS_GIT" (str state "/guix.git")}]
+              (spit channels (str/replace (slurp (str work "/channels.scm"))
+                                          #"\(url \"file://[^\"]+\"\)"
+                                          (str "(url \"file://" state "/guix.git\")")))
+              (apply sh! log c-env (concat tm ["describe"]))
+              (apply sh! log c-env (concat tm ["system" "build" "-L" "modules" "desktop/system.scm" "-r" (root "system")]))
+              ;; system build leaves out the bootloader, so a switch compiled m1n1's
+              ;; rust sysroot itself (T491); its absence from older commits is no error.
+              (when (fs/exists? (str work "/desktop/bootloader.scm"))
+                (apply sh! log c-env (concat tm ["build" "-L" "modules" "-f" "desktop/bootloader.scm" "-r" (root "bootloader")])))
+              ;; guix home build has no --root; guix build lowers the home environment the same way.
+              (apply sh! log c-env (concat tm ["build" "-L" "modules" "-f" "desktop/home.scm" "-r" (root "home")]))
+              (doseq [m (manifests work)]
+                (apply sh! log c-env (concat tm ["shell" "-m" (str m) "-r" (root (manifest-root m)) "--" "true"]))))
+            (let [items (apply out (str bin "/guix") "gc" "-R" (root "system") (root "home")
+                               (concat (filter fs/exists? [(root "bootloader")])
+                                       (map (comp root manifest-root) (manifests work))))]
+              (spit (str state "/items") items)
+              (doseq [item (str/split-lines items)]
+                (p/shell {:continue true :out :string :err :string}
+                         "curl" "-fsS" "-o" "/dev/null"
+                         (str "http://localhost:8080/" (subs (fs/file-name item) 0 32) ".narinfo"))))
+            (prune-roots)
+            (write-status! {:rev rev :state :ok :ok? true :started started :checked checked
+                            :finished (str (java.time.Instant/now)) :log log})
+            (println "prebuild ok" rev)
+            (catch Exception e
+              (write-status! {:rev rev :state :failed :ok? false :started started :checked checked
+                              :finished (str (java.time.Instant/now)) :log log
+                              :error (str (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e))
+                                          (some->> (:error-line (ex-data e)) (str ": ")))})
+              (throw (ex-info (str "prebuild failed: " (or (some->> (:cmd (ex-data e)) (str/join " ")) (ex-message e)) "; log " log)
+                              {:die true})))))
+        (finally (.release fl))))))
 
 (defn restart-services
   "Restart SERVICES on the builder as root. guix deploy leaves running Shepherd

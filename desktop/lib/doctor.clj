@@ -61,11 +61,15 @@
 (defn stale-items
   "[components services] from stale's ROWS: the ones that run old code or config,
   and the Shepherd services that are down, disabled or crash-looping."
-  [rows]
-  (let [bad (filter #(#{:stale :down} (:state %)) rows)
-        {svc true comp false} (group-by service-row? bad)]
-    [(if (seq comp) (mapv stale-item comp) [(item :ok "every component runs the current code and config")])
-     (if (seq svc) (mapv stale-item svc) [(item :ok "every Shepherd service that should run does")])]))
+  ([rows] (stale-items rows nil))
+  ([rows error]
+   (if error
+     (let [it (item :bad (str "stale check failed: " error) {:cmd "desktop/bin/stale --edn"})]
+       [[it] [it]])
+     (let [bad (filter #(#{:stale :down} (:state %)) rows)
+           {svc true comp false} (group-by service-row? bad)]
+       [(if (seq comp) (mapv stale-item comp) [(item :ok "every component runs the current code and config")])
+        (if (seq svc) (mapv stale-item svc) [(item :ok "every Shepherd service that should run does")])]))))
 
 (def tidy-flags
   "jj-tidy flags about workspaces and changes that need a look; the rest (unpushed
@@ -77,17 +81,20 @@
   workspaces of finished Workers, abandoning empty changes) are auto, each
   logged with its undo; its workspace flags need a look. DESCRIBE-ACTION and
   DESCRIBE-FLAG are jj-tidy's words."
-  [plans describe-action describe-flag]
-  (let [xs (for [{:keys [repo actions flags status]} plans
-                 :let [r (last (str/split (str repo) #"/"))]
-                 x (concat
-                    (when-let [e (:error status)] [(item :warn (str r ": jj-tidy could not read it: " e))])
-                    (for [a actions] (item :warn (str r ": " (describe-action a))
-                                           {:cmd (str "jj-tidy --apply " repo) :auto :jj-tidy}))
-                    (for [f flags :when (tidy-flags (:flag f))]
-                      (item :warn (str r ": " (describe-flag f)) {:cmd (str "jj-tidy " repo) :why "see the jj-tidy skill"})))]
-             x)]
-    (if (seq xs) (vec xs) [(item :ok "no stale workspaces or leftover folders")])))
+  ([plans describe-action describe-flag] (tidy-items plans describe-action describe-flag nil))
+  ([plans describe-action describe-flag error]
+   (if error
+     [(item :bad (str "jj-tidy check failed: " error) {:cmd "desktop/bin/jj-tidy --all"})]
+     (let [xs (for [{:keys [repo actions flags status]} plans
+                    :let [r (last (str/split (str repo) #"/"))]
+                    x (concat
+                       (when-let [e (:error status)] [(item :warn (str r ": jj-tidy could not read it: " e))])
+                       (for [a actions] (item :warn (str r ": " (describe-action a))
+                                              {:cmd (str "jj-tidy --apply " repo) :auto :jj-tidy}))
+                       (for [f flags :when (tidy-flags (:flag f))]
+                         (item :warn (str r ": " (describe-flag f)) {:cmd (str "jj-tidy " repo) :why "see the jj-tidy skill"})))]
+                x)]
+       (if (seq xs) (vec xs) [(item :ok "no stale workspaces or leftover folders")])))))
 
 (defn check-items
   "checks.edn drift: PROBLEMS (Makefile, AGENTS.md and checks.edn disagree) and
@@ -128,24 +135,26 @@
 (defn anomaly-items
   "What obs triage sees now (obs triage's :anomalies), each with its fix; the
   triage files them into varv on its own, so doctor only shows them."
-  [anomalies]
-  (if (seq anomalies)
-    (vec (for [{:keys [severity title fix signature]} anomalies]
-           (item (if (= :high severity) :bad :warn) (str title " [" signature "]") {:cmd fix})))
-    [(item :ok "obs triage sees no anomaly")]))
+  ([anomalies] (anomaly-items anomalies nil))
+  ([anomalies error]
+   (cond error [(item :bad (str "obs triage failed: " error) {:cmd "desktop/bin/obs triage"})]
+         (seq anomalies)
+         (vec (for [{:keys [severity title fix signature]} anomalies]
+                (item (if (= :high severity) :bad :warn) (str title " [" signature "]") {:cmd fix})))
+         :else [(item :ok "obs triage sees no anomaly")])))
 
 (defn report
   "Sections [{:section :items}] from FACTS."
-  [{:keys [disk disk-alerts cores stale-rows tidy describe-action describe-flag
-           check-problems uncovered alerts alerts-since anomalies recovered]}]
-  (let [[components services] (stale-items stale-rows)]
+  [{:keys [disk disk-alerts cores stale-rows stale-error tidy tidy-error describe-action describe-flag
+           check-problems uncovered alerts alerts-since anomalies triage-error recovered]}]
+  (let [[components services] (stale-items stale-rows stale-error)]
     [{:section "disk" :items (vec (disk-items disk disk-alerts))}
      {:section "core dumps" :items (vec (core-items cores))}
      {:section "stale" :items components}
      {:section "services" :items services}
-     {:section "workspaces" :items (tidy-items tidy describe-action describe-flag)}
+     {:section "workspaces" :items (tidy-items tidy describe-action describe-flag tidy-error)}
      {:section "checks" :items (check-items check-problems uncovered)}
-     {:section "anomalies" :items (anomaly-items anomalies)}
+     {:section "anomalies" :items (anomaly-items anomalies triage-error)}
      {:section "obs alerts" :items (alert-items alerts alerts-since recovered)}]))
 
 (defn auto-fixes

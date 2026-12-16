@@ -24,6 +24,9 @@
     ;; Zig caches: big and idle, big and busy, small; the global one keeps p/.
     (put! "projects/big/.zig-cache/o/a" 600 1) (put! "projects/big/.zig-cache/h/m" 10 1)
     (doseq [d ["projects/big/.zig-cache/o" "projects/big/.zig-cache/h" "projects/big/.zig-cache"]] (age! d 1))
+    (put! ".local/share/varv/super/workspaces/T1-1/.zig-cache/o/a" 600 1)
+    (doseq [d [".local/share/varv/super/workspaces/T1-1/.zig-cache/o"
+               ".local/share/varv/super/workspaces/T1-1/.zig-cache"]] (age! d 1))
     (put! "projects/busy/.zig-cache/o/a" 600 0)
     (put! "projects/small/.zig-cache/o/a" 10 1) (age! "projects/small/.zig-cache/o" 1) (age! "projects/small/.zig-cache" 1)
     (put! ".cache/zig/o/a" 600 1) (put! ".cache/zig/p/pkg/build.zig" 10 1)
@@ -46,9 +49,10 @@
       steps (dp/plan rules (dp/facts h rules now))
       planned (set (map #(str/replace (:path %) (str h "/") "") steps))]
   (check "it frees the idle zig caches over the cap, an idle ~/.cache entry and an unfetched checkout"
-         (= #{"projects/big/.zig-cache" ".cache/zig" ".cache/old-eval" ".cache/checkouts/github.com/a/old"} planned))
+         (= #{"projects/big/.zig-cache" ".local/share/varv/super/workspaces/T1-1/.zig-cache"
+              ".cache/zig" ".cache/old-eval" ".cache/checkouts/github.com/a/old"} planned))
   (check "zig caches are wiped, the rest deleted"
-         (= {:wipe 2 :delete 2} (frequencies (map :action steps))))
+         (= {:wipe 3 :delete 2} (frequencies (map :action steps))))
   (let [r (p/sh {:extra-env {"HOME" h}} (str root "/desktop/bin/disk-prune") "-n" "--no-generations")]
     (check "-n lists and frees nothing" (and (zero? (:exit r)) (str/includes? (:out r) "would delete")
                                               (fs/exists? (fs/path h ".cache/checkouts/github.com/a/old")))))

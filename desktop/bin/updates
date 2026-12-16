@@ -48,7 +48,8 @@
     (assoc item :latest (head-commit url (str "refs/heads/" branch)) :compare url)))
 
 (defn bumped-channels [items]
-  (reduce (fn [text {:keys [current latest]}] (str/replace text current latest))
+  (reduce (fn [text {:keys [current latest]}]
+            (str/replace text (str "(commit \"" current "\")") (str "(commit \"" latest "\")")))
           (slurp channels-file) items))
 
 (defn channel-apply! [items]
@@ -99,7 +100,7 @@
   "Build options that keep builds off the laptop while the builder answers."
   []
   (if @builder-up?
-    ["--max-jobs=0" (str "--substitute-urls=" builder-publish " https://bordeaux.guix.gnu.org")]
+    ["--max-jobs=0" (str "--substitute-urls=" builder-publish " https://bordeaux.guix.gnu.org https://ci.guix.gnu.org")]
     (do (warn "builder unreachable at " builder-publish "; building on the laptop") [])))
 
 (defn build-failure [message]
@@ -278,7 +279,8 @@ copy; return the files left with conflict markers."
       (let [conflicts (merge-upstream! item)]
         (spit upstream-file
               (str/replace (slurp upstream-file)
-                           (re-pattern (str "(\"" dir "\"\\s*\\{[^}]*:commit \")" current))
+                           (re-pattern (str "(\"" (java.util.regex.Pattern/quote dir) "\"\\s*\\{[^}]*:commit \")"
+                                            (java.util.regex.Pattern/quote current)))
                            (str "$1" latest)))
         (doseq [file conflicts] (println (str "  conflict: " file)))))))
 
@@ -517,10 +519,8 @@ that fails and go on, then throw naming the failures."
 (defn hand-version
   "The version of the package TEXT's (define-public NAME ...) form declares."
   [text name]
-  (some->> (str/index-of text (str "(define-public " name "\n"))
-           (subs text)
-           (re-find #"\(version \"([^\"]+)\"\)")
-           second))
+  (when-let [m (re-find (re-pattern (str "\\(define-public\\s+" (java.util.regex.Pattern/quote name) "(?=[\\s)])[\\s\\S]*?\\(version \"([^\"]+)\"\\)")) text)]
+    (second m)))
 
 (defn hand-items []
   (for [[name {:keys [file] :as entry}] (sort-by key hand-packages)]
@@ -616,7 +616,7 @@ sha256 its release list publishes, and pin its version, commit and Guix hash."
     (try (latest-bump! {:name name :form form :current current :latest latest})
          (catch Exception e (spit latest-file text) (throw e)))))
 
-(def rebuild-steps ["make prebuild" "make pull" "make home" "make switch"])
+(def rebuild-steps ["make prebuild" "make pull" "make home" "make switch" "snabb desktop/stow-home"])
 
 (def sources
   {"channel" {:items channel-items :refresh channel-refresh :apply! channel-apply!
@@ -625,8 +625,9 @@ sha256 its release list publishes, and pin its version, commit and Guix hash."
            :then #{"make prebuild" "make pull" "make home" "make switch"}}
    "github" {:items github-items :refresh github-refresh :apply! github-apply!
              :then #{"make prebuild" "make home" "make switch"}}
+   ;; desktop/upstream.edn tracks files under desktop/pi/agent/, which stow links.
    "upstream" {:items upstream-items :refresh upstream-refresh :apply! upstream-apply!
-               :then #{"make prebuild" "make home"}}
+               :then #{"snabb desktop/stow-home"}}
    "skills" {:items skills-items :refresh skills-refresh :apply! skills-apply!}
    "flatpak" {:items flatpak-items :refresh flatpak-refresh :apply! flatpak-apply!}
    "pi" {:items pi-items :refresh pi-refresh :apply! pi-apply!}
@@ -657,7 +658,13 @@ sha256 its release list publishes, and pin its version, commit and Guix hash."
          (filter #(selected? selectors %)))))
 
 (defn read-cache []
-  (if (fs/exists? cache-file) (edn/read-string (slurp cache-file)) {:latest {}}))
+  (if (fs/exists? cache-file)
+    (try (let [v (edn/read-string (slurp cache-file))]
+           (if (map? v) v {:latest {}}))
+         (catch Exception e
+           (warn "corrupt cache " cache-file " (" (ex-message e) "); ignoring")
+           {:latest {}}))
+    {:latest {}}))
 
 (defn with-latest [cache items]
   (for [{:keys [source name] :as item} items
@@ -714,12 +721,14 @@ with them."
         now (str (java.time.Instant/now))
         cache (read-cache)]
     (fs/create-dirs (fs/parent cache-file))
-    (spit cache-file
-          (pr-str (-> cache
-                      (update :refreshed merge (zipmap (distinct (map :source fresh)) (repeat now)))
-                      (update :latest into
-                              (for [{:keys [source name] :as item} fresh]
-                                [[source name] (select-keys item [:latest :changelog :compare :error :current])])))))
+    (let [tmp (str cache-file ".tmp." (.pid (java.lang.ProcessHandle/current)))]
+      (spit tmp
+            (pr-str (-> cache
+                        (update :refreshed merge (zipmap (distinct (map :source fresh)) (repeat now)))
+                        (update :latest into
+                                (for [{:keys [source name] :as item} fresh]
+                                  [[source name] (select-keys item [:latest :changelog :compare :error :current])])))))
+      (fs/move tmp cache-file {:replace-existing true :atomic-move true}))
     (with-latest (read-cache) items)))
 
 (defn latest!

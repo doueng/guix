@@ -114,5 +114,13 @@
         (is (:partial (ex-data e)) "the prebuild still runs for the others")))
     (fs/delete file)))
 
+(deftest corrupt-cache-falls-back-cleanly
+  (let [f (str (fs/create-temp-file {:prefix "updates-bad-cache-" :suffix ".edn"}))]
+    (try
+      (spit f "{:latest {")
+      (with-redefs [u/cache-file f]
+        (is (= {:latest {}} (u/read-cache))))
+      (finally (fs/delete-if-exists f)))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

@@ -17,6 +17,7 @@
   ;; Sizes are du's, before btrfs compression: a 4 GB Zig cache holds about 1 GB of disk.
   [{:id :zig :why "Zig build cache over 4 GB; the next build rebuilds what it needs"
     :globs [".cache/zig" ".cache/*/*/.zig-cache" "projects/*/.zig-cache"
+            ".local/share/varv/super/workspaces/*/.zig-cache"
             ".local/share/bbh/super/workspaces/*/.zig-cache"]
     :cap (* 4 gb) :idle-days 1/12 :idle :shallow :keep #{"p"}}
    {:id :npm :why "npm's cache over 1 GB; npm never evicts"
@@ -40,8 +41,7 @@
     :shallow (< (newest-shallow path) cutoff-ms)
     :git (let [f (some #(when (fs/exists? %) %) [(fs/path path ".git" "FETCH_HEAD") (fs/path path ".git" "HEAD") (fs/path path)])]
            (< (fs/file-time->millis (fs/last-modified-time f)) cutoff-ms))
-    :deep (let [secs (quot (- (System/currentTimeMillis) cutoff-ms) 1000)
-                r (p/sh "find" (str path) "-xdev" "-newermt" (str "-" secs " seconds") "-print" "-quit")]
+    :deep (let [r (p/sh {:continue true} "find" (str path) "-xdev" "-newermt" (str "@" (quot cutoff-ms 1000)) "-print" "-quit")]
             (and (zero? (:exit r)) (str/blank? (:out r))))))
 
 (defn bytes-on-disk [path]

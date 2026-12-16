@@ -70,14 +70,17 @@
 (defn- check-cmds
   "How DIR proves a trunk: ./check.sh, plus guix build -f guix.scm for a Zig
   repo whose check.sh does not build its Guix recipe (T372); make test
-  without check.sh; nil when it has neither."
+  (with REV=@- when the Makefile defaults REV to @, since the check workspace's
+  @ is an empty change on top of TO) without check.sh; nil when it has neither."
   [dir]
   (let [has #(fs/exists? (fs/path dir %))
-        check (when (has "check.sh") (slurp (str (fs/path dir "check.sh"))))]
+        check (when (has "check.sh") (slurp (str (fs/path dir "check.sh"))))
+        mk (when (and (not check) (has "Makefile")) (slurp (str (fs/path dir "Makefile"))))]
     (cond check (cond-> ["./check.sh"]
                   (and (has "build.zig") (has "guix.scm") (not (str/includes? check "guix build")))
                   (conj "guix build -f guix.scm"))
-          (and (has "Makefile") (re-find #"(?m)^test:" (slurp (str (fs/path dir "Makefile"))))) ["make test"])))
+          (and mk (re-find #"(?m)^test:" mk))
+          [(if (re-find #"(?m)^REV\s*\?=\s*@" mk) "make test REV=@-" "make test")])))
 
 ;; Gather
 
@@ -96,6 +99,8 @@
          (when (zero? (:exit r)) (:out r)))
        (catch Exception _ nil)))
 
+(defn- shq [s] (str "'" (str/replace (str s) "'" "'\\''") "'"))
+
 (defn- jjws-rows
   "skal's jjws rows for DIR's workspaces (all but default and the main
   checkout), each with :verdict and :why from jjws plan; nil without skal."
@@ -104,7 +109,7 @@
     (vec (for [row (edn/read-string {:default (fn [_ v] v)} out)]
            (if (:keep row)
              (assoc row :verdict :keep :why (:keep row))
-             (let [[v why] (str/split (str/trim (or (skal dir (str "jjws plan " (:name row))) "ask")) #"\t" 2)]
+             (let [[v why] (str/split (str/trim (or (skal dir (str "jjws plan " (shq (:name row)))) "ask")) #"\t" 2)]
                (assoc row :verdict (keyword v) :why (or why ""))))))))
 
 (defn- workspace-facts
@@ -422,7 +427,7 @@
   fresh plan still moves it over the same changes."
   [repo {:keys [act name change] :as a}]
   (case act
-    :forget-workspace (let [out (str/trim (or (skal repo (str "jjws rm " name " safe")) "no\tskal failed"))
+    :forget-workspace (let [out (str/trim (or (skal repo (str "jjws rm " (shq name) " safe")) "no\tskal failed"))
                             [removed why] (str/split out #"\t" 2)]
                         (if (= "no" removed) {:error why} {:op (op-id repo) :removed removed}))
     :abandon (jj-op! repo "abandon" (str "change_id(" change ") & empty() & mutable() ~ working_copies() ~ bookmarks()"))

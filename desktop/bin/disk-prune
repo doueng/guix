@@ -34,6 +34,7 @@
 ;; Generations: older than a week, but always the newest ten (rollback).
 (def guix (str home "/.config/guix/current/bin/guix"))
 (def per-user (str "/var/guix/profiles/per-user/" (System/getProperty "user.name")))
+(def gen-failed? (atom false))
 (when-not (args "--no-generations")
   (doseq [profile ["guix-home" "current-guix"]
           :when (fs/exists? (str per-user "/" profile))]
@@ -43,6 +44,7 @@
                            ["profile" (str per-user "/" profile) "1w"]))]
       (print (:out r))
       (when-not (zero? (:exit r))
+        (reset! gen-failed? true)
         (binding [*out* *err*] (println "generations of" profile "failed:" (str/trim (:err r))))))))
 
-(when (some :error done) (System/exit 1))
+(when (or (some :error done) @gen-failed?) (System/exit 1))

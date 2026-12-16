@@ -123,5 +123,10 @@
     (is (every? #(re-matches #"[0-9a-f]{40}" %) (vals pins))))
   (is (empty? (bp/pins-of ["jj" "--ignore-working-copy"] "root()")) "a revision before the lock pins nothing"))
 
+(deftest pin-cooldown-batches-rapid-bumps
+  (is (true? (bp/pin-due? nil now)))
+  (is (false? (bp/pin-due? (- (.toEpochMilli now) (* 10 60 1000)) now)))
+  (is (true? (bp/pin-due? (- (.toEpochMilli now) (* 61 60 1000)) now))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

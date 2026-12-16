@@ -106,4 +106,14 @@
     (is (str/includes? out "fix: rm /a/core"))
     (is (str/includes? out "make doctor FIX=1 runs the [auto] fixes: stale refresh"))))
 
+(deftest subprocess-errors-surface-as-bad-not-ok
+  (let [r (d/report (assoc base :stale-rows nil :stale-error "stale exited 1"
+                           :tidy nil :tidy-error "jj-tidy exited 1"
+                           :anomalies nil :triage-error "obs exited 1"))]
+    (is (= [:bad] (map :level (section r "stale"))))
+    (is (= [:bad] (map :level (section r "services"))))
+    (is (= [:bad] (map :level (section r "workspaces"))))
+    (is (= [:bad] (map :level (section r "anomalies"))))
+    (is (not (str/includes? (d/render r) "All well.")))))
+
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (pos? (+ fail error)) 1 0)))

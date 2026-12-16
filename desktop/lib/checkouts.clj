@@ -128,9 +128,9 @@ the new commit id or nil."
                (str "default@ ~ ::" c " ~ " c ":: & children(::" c ") & empty()") "-d" c)
           c))
       (finally
-        (jj repo "abandon" "-r" (str wname "@ & empty() & ~::default@"))
-        (jj repo "workspace" "forget" wname)
-        (fs/delete-tree ws)))))
+        (try (jj repo "abandon" "-r" (str wname "@ & empty() & ~::default@")) (catch Exception _ nil))
+        (try (jj repo "workspace" "forget" wname) (catch Exception _ nil))
+        (try (fs/delete-tree ws) (catch Exception _ nil))))))
 
 (defn describe-moves
   "The commit description of a bump that MOVED [[name from to]]."

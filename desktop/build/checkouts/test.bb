@@ -92,15 +92,16 @@
             (jj! g "workspace" "forget" "other"))
         tip (rev g trunk)
         c3 (checkouts/land! g (fn [ws] (spit (str ws "/checkouts.lock") "three") "[checkouts] pin three"))
-        nothing (checkouts/land! g (fn [_] nil))]
+        nothing (checkouts/land! g (fn [_] nil))
+        errored (threw? #(checkouts/land! g (fn [_] (throw (ex-info "boom" {:die true})))))]
     [[(str "a bump lands on the line, moves " trunk ", and brings an empty working copy along")
       (and c1 moved? (= "one" on-disk))]
      [(str "a working copy with edits is left where it is; " trunk " still moves")
       (and (= [c2 c1] after-c2) (= "editing" (slurp (str g "/notes.txt"))))]
      [(str "a bump after " trunk " moved past @- lands on " trunk ", not beside it")
       (and c3 (= c3 (rev g trunk)) (= tip (rev g (str c3 "-"))))]
-     ["nothing to bump commits nothing, and no bump workspace is left behind"
-      (and (nil? nothing) (= ["default"] (str/split-lines (jj! g "workspace" "list" "-T" "name ++ \"\\n\""))))]]))
+     ["nothing to bump or an error commits nothing, and no bump workspace is left behind"
+      (and (nil? nothing) errored (= ["default"] (str/split-lines (jj! g "workspace" "list" "-T" "name ++ \"\\n\""))))]]))
 
 (def loader-results
   (let [s (new-repo d "snabb")
