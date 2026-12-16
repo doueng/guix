@@ -69,7 +69,7 @@
              :filter {:property "Status" :status {:equals "Posted"}}
              :sorts [{:property "Views" :direction "descending"}]}]}
    {:key :diary :title "Diary" :icon "📓"
-    :description "One line a night on what happened that day; jobhunt asks at 21:30."
+    :description "One line on what happened that day, added with jobhunt diary."
     :properties {"Day" {:type "title" :title {}} "Date" date "Entry" text}
     :views [{:name "Recent" :type "table" :sorts [{:property "Date" :direction "descending"}]}
             {:name "Calendar" :type "calendar" :date "Date"}]}])

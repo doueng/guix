@@ -13,13 +13,7 @@
            "30 7 * * *"
            '("~/.local/bin/jobhunt" "morning")
            "Scan the job boards into the Notion Shortlist, then write the Daily Brief and notify."
-           #:max-duration 900)
-          (home-timer-service
-           'jobhunt-diary
-           "30 21 * * *"
-           '("~/.local/bin/jobhunt" "diary-window")
-           "Open a small window asking for tonight's one-line diary entry."
-           #:max-duration 60))))
+           #:max-duration 900))))
 
 (define (feature-familiar-jobhunt)
   (feature-package-set

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Your Notion Job Hunt HQ: the five databases, the 07:30 brief and scan, the 21:30 diary prompt, how fit scores work and what could be automated next.">
+<meta name="description" content="Your Notion Job Hunt HQ: the five databases, the 07:30 brief and scan, the diary, how fit scores work and what could be automated next.">
 <meta name="varv-doc" content="T313">
 <title>Job Hunt HQ: how to use it</title>
 <style>
@@ -31,10 +31,10 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <body><main>
 <h1>Job Hunt HQ: how to use it</h1>
 
-<p class="sub">Everything is built. Your Notion page <b>Job Hunt HQ</b> now holds five databases, the Shortlist has 17 roles with fit scores, and today's brief is written. After one <code>make home</code>, it runs every morning and evening without you.</p>
+<p class="sub">Everything is built. Your Notion page <b>Job Hunt HQ</b> now holds five databases, the Shortlist has 17 roles with fit scores, and today's brief is written. After one <code>make home</code>, it runs every morning without you.</p>
 
 <div class="card good"><b>Open it:</b> <a href="https://www.notion.so/42c44564fa038043be21e65ab72d8add">Job Hunt HQ in Notion</a><br>
-<b>One step left:</b> run <code>make home</code> in ~/guix. It installs <code>ntn</code> (Notion's CLI), links <code>jobhunt</code> into ~/.local/bin and starts the two timers. Hyprland picks up the diary window's rule by itself.</div>
+<b>One step left:</b> run <code>make home</code> in ~/guix. It installs <code>ntn</code> (Notion's CLI), links <code>jobhunt</code> into ~/.local/bin and starts the morning timer.</div>
 
 <h2>Your day</h2>
 <svg viewBox="0 0 640 150" role="img" aria-label="Daily rhythm">
@@ -49,16 +49,16 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <text x="320" y="90" text-anchor="middle" font-size="12.5">log DMs in Offer Inbox,</text>
 <text x="320" y="108" text-anchor="middle" font-size="12.5">plan posts in the Calendar</text>
 <rect x="442" y="20" width="190" height="110" rx="10" fill="#f0e9f6" stroke="#7a4fa0"/>
-<text x="537" y="48" text-anchor="middle" font-size="15" font-weight="700" fill="#7a4fa0">21:30 evening</text>
-<text x="537" y="72" text-anchor="middle" font-size="12.5">a small window asks for</text>
-<text x="537" y="90" text-anchor="middle" font-size="12.5">one line about today;</text>
-<text x="537" y="108" text-anchor="middle" font-size="12.5">Enter saves it to the Diary</text>
+<text x="537" y="48" text-anchor="middle" font-size="15" font-weight="700" fill="#7a4fa0">Evening, if you like</text>
+<text x="537" y="72" text-anchor="middle" font-size="12.5">run jobhunt diary</text>
+<text x="537" y="90" text-anchor="middle" font-size="12.5">to add one line</text>
+<text x="537" y="108" text-anchor="middle" font-size="12.5">about today to the Diary</text>
 </svg>
 <ol>
 <li><b>Morning.</b> A notification lists the 3 roles to apply for, who to reply to and what to post. The full brief is the newest page in <b>Daily Brief</b>.</li>
 <li><b>When you act,</b> change a role's <b>Status</b> (New, To apply, Drafted, Applied, Interviewing, Offer, Rejected, Not for me). Only New, To apply and Drafted roles reach the brief, drafted ones first because they are nearly sent.</li>
 <li><b>When someone writes to you,</b> add a row to <b>Offer Inbox</b> with Status <i>Needs reply</i>. It stays in the brief until you set Done or Waiting on them.</li>
-<li><b>Evening.</b> Type one line and press Enter, or press Enter on an empty line to skip. A second entry on the same day is added to the first.</li>
+<li><b>Evening, if you like.</b> Run <code>jobhunt diary "one line"</code>, or <code>jobhunt diary</code> to be asked for it. Nothing prompts you. A second entry on the same day is added to the first.</li>
 </ol>
 
 <h2>The five databases</h2>
@@ -67,7 +67,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <tr><td>Job Shortlist</td><td>Company, Role, Link, Pay, Location, What they want, My proof (two CV lines), My gaps, Fit (out of 10), Status, Source, Found, Notes</td><td>Best fit (open roles by fit), Pipeline (board by Status), All</td><td>the morning scan; you, for Status</td></tr>
 <tr><td>Offer Inbox</td><td>Who, Company, Channel, What they said, Next step, Status, Received, Due, Link</td><td>Needs reply, By status</td><td>you</td></tr>
 <tr><td>Content Calendar</td><td>Post, Link, Date, Views, Saves, Platform, Status (Idea, Drafted, Scheduled, Posted)</td><td>Calendar, Next up, Results (by views)</td><td>you</td></tr>
-<tr><td>Diary</td><td>Day, Date, Entry</td><td>Recent, Calendar</td><td>the 21:30 prompt</td></tr>
+<tr><td>Diary</td><td>Day, Date, Entry</td><td>Recent, Calendar</td><td>you, with <code>jobhunt diary</code></td></tr>
 <tr><td>Daily Brief</td><td>Brief, Date, and the brief as the page's text</td><td>Latest</td><td>the 07:30 timer</td></tr>
 </table></div>
 
@@ -113,7 +113,7 @@ jobhunt brief                write today's brief now (replaces this morning's)
 jobhunt diary "text"         write tonight's line from a terminal
 jobhunt morning              scan and brief, as the 07:30 timer does
 herd trigger jobhunt-morning run the timer's job now</code></pre>
-<p>Logs: ~/.local/state/jobhunt-morning.log and ~/.local/state/jobhunt-diary.log. A board that fails is listed at the end of that day's brief, and the rest still run.</p>
+<p>Log: ~/.local/state/jobhunt-morning.log. A board that fails is listed at the end of that day's brief, and the rest still run.</p>
 
 <h2>Where things live</h2>
 <div class="table"><table>

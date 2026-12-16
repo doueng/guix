@@ -9,8 +9,7 @@
             [jobhunt.fit :as fit]
             [jobhunt.notion :as n]
             [jobhunt.schema :as schema]
-            [jobhunt.sources :as sources]
-            [session]))
+            [jobhunt.sources :as sources]))
 
 (def usage
   "jobhunt: the Job Hunt HQ in Notion (docs/jobhunt.html)
@@ -21,7 +20,6 @@
   jobhunt brief [--no-notify]  write today's Daily Brief page and notify
   jobhunt morning              scan, then brief (the 07:30 timer)
   jobhunt diary [TEXT]         today's diary line; asks for it without TEXT
-  jobhunt diary-window         open a small window that asks for it (the 21:30 timer)
   jobhunt status               the HQ's links and row counts")
 
 (defn today [] (str (java.time.LocalDate/now)))
@@ -163,23 +161,6 @@
           (n/create-row! ds {"Day" [:title (day-title d)] "Date" [:date d] "Entry" [:text line]}))
         (println "Saved to the Diary.")))))
 
-(defn desktop-env []
-  (if (System/getenv "WAYLAND_DISPLAY")
-    {}
-    (or (session/wayland-env) {})))
-
-(defn diary-window! []
-  (let [env (desktop-env)
-        self (str (or (some-> (System/getProperty "babashka.file") fs/real-path)
-                      (fs/expand-home "~/.local/bin/jobhunt")))]
-    (if (or (System/getenv "WAYLAND_DISPLAY") (get env "WAYLAND_DISPLAY"))
-      @(p/process ["setsid" "-f" "ghostty" "--gtk-single-instance=false" "--class=dev.engstrand.JobhuntDiary"
-                   "--title=Diary: one line about today" "--window-decoration=false"
-                   "--confirm-close-surface=false" "--wait-after-command=false"
-                   "-e" self "diary"]
-                  {:extra-env env :out :discard :err :discard :in ""})
-      (notify! "Job Hunt: diary" "One line about today? Run: jobhunt diary \"...\""))))
-
 (defn status! []
   (let [h (hq)]
     (println (str "HQ page: https://www.notion.so/" (:hq-page h)))
@@ -199,7 +180,6 @@
         "brief" (brief! {:no-notify (flag? "--no-notify")})
         "morning" (morning!)
         "diary" (diary! (str/join " " more))
-        "diary-window" (diary-window!)
         "status" (status!)
         (println usage))
       (catch clojure.lang.ExceptionInfo e
