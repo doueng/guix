@@ -20,9 +20,15 @@
 
 (define %lock-file (string-append %repo-dir "/checkouts.lock"))
 
+(define (active-lock-file)
+  (let ((override (getenv "CHECKOUTS_LOCK")))
+    (if (and override (not (string-null? override)))
+        override
+        %lock-file)))
+
 (define %lock-cache (make-hash-table))
 
-(define* (read-checkouts-lock #:optional (file %lock-file))
+(define* (read-checkouts-lock #:optional (file (active-lock-file)))
   "Return ((NAME COMMIT SHA256) ...) of the (checkout ...) forms in FILE."
   (let* ((st (stat file))
          (key (list file (stat:mtime st) (stat:size st))))

@@ -116,7 +116,88 @@
      ["a tree that does not match the pinned hash fails the evaluation"
       (and (not (zero? (:exit bad))) (str/includes? (:err bad) "not the pinned"))]]))
 
-(def all-results (concat line-results lock-results (land-results "main") (land-results "master") loader-results))
+(def switch-batch-results
+  (let [a (apply str (repeat 40 "a"))
+        b (apply str (repeat 40 "b"))
+        c (apply str (repeat 40 "c"))
+        d1 (apply str (repeat 40 "d"))
+        h1 (apply str (repeat 52 "0"))
+        h2 (apply str (repeat 52 "1"))
+        repo-pins [{:name "segel" :commit a :sha256 h1}
+                   {:name "tern" :commit c :sha256 h1}
+                   {:name "snabb" :commit d1 :sha256 h1}]
+        built-pins [{:name "segel" :commit b :sha256 h2}
+                    {:name "tern" :commit a :sha256 h2}
+                    {:name "snabb" :commit d1 :sha256 h1}]
+        merged (checkouts/merge-built-pins repo-pins built-pins (fn [n from to] (= [n from to] ["segel" a b])))
+        ;; land-for-switch! tests
+        g (new-repo d "guix-switch-batch")
+        _ (mk g "checkouts.lock" "old")
+        _ (jj! g "commit" "-m" "base")
+        _ (jj! g "bookmark" "set" "master" "-r" "@-")
+        ;; Non-empty default@ editing another file gets rebased cleanly onto the batched pin commit
+        _ (mk g "notes.txt" "wip-notes")
+        r1 (checkouts/land-for-switch! g (fn [ws] (spit (str ws "/checkouts.lock") "batched") "[checkouts] pin segel, tern"))
+        r1-lock (slurp (str g "/checkouts.lock"))
+        r1-notes (slurp (str g "/notes.txt"))
+        ;; Manual edit to checkouts.lock in default@ is never overwritten
+        _ (mk g "checkouts.lock" "manual-pin")
+        r2 (checkouts/land-for-switch! g (fn [ws] (spit (str ws "/checkouts.lock") "nope") "[checkouts] nope"))
+        ;; compute-live-pins caches hashes and skips bad repos
+        s (new-repo d "live-segel")
+        _ (mk s "a.zig" "v1")
+        _ (jj! s "commit" "-m" "v1")
+        v1 (rev s "@-")
+        _ (mk s "a.zig" "v2")
+        _ (jj! s "commit" "-m" "v2")
+        v2 (rev s "@-")
+        hashed (atom [])
+        live1 (checkouts/compute-live-pins [{:name "segel" :commit v1 :sha256 h1}]
+                                           [{:name "segel" :commit v2 :sha256 h2}]
+                                           (fn [_] s)
+                                           (fn [n k] (swap! hashed conj [n k]) "newhash"))
+        live2 (checkouts/compute-live-pins [{:name "segel" :commit v1 :sha256 h1}]
+                                           []
+                                           (fn [_] s)
+                                           (fn [n k] (swap! hashed conj [n k]) h2))]
+    [["merge-built-pins advances only ancestor-verified pins and keeps manual/diverged pins"
+      (and (= [["segel" a b]] (:moved merged))
+           (= b (:commit (first (:pins merged))))
+           (= c (:commit (second (:pins merged)))))]
+     ["land-for-switch! lands one batched pin commit and rebases non-empty default@ preserving other edits"
+      (and (= :landed (:status r1))
+           (:rebased? r1)
+           (= (:commit r1) (rev g "master"))
+           (= (:commit r1) (rev g "@-"))
+           (= "batched" r1-lock)
+           (= "wip-notes" r1-notes))]
+     ["land-for-switch! refuses to overwrite manual checkouts.lock edits in default@"
+      (and (= :local-edits (:status r2))
+           (= "manual-pin" (slurp (str g "/checkouts.lock"))))]
+     ["compute-live-pins reuses cached hashes and hashes only uncached moves"
+      (and (= [["segel" v1 v2]] (:changed live1))
+           (= h2 (:sha256 (first (:pins live1))))
+           (= [["segel" v2]] @hashed)
+           (= h2 (:sha256 (first (:pins live2)))))]]))
+
+(def override-results
+  (let [alt (str d "/alt-checkouts.lock")
+        s (new-repo d "override-snabb")
+        _ (mk s "x.scm" "ok")
+        _ (jj! s "commit" "-m" "one")
+        commit (rev s "@-")
+        hash (checkouts/tree-hash guix s commit)
+        _ (spit alt (checkouts/render [{:name "snabb" :commit commit :sha256 hash}]))
+        script (str d "/override.scm")
+        _ (spit script "(use-modules (engstrand packages assets)) (display (checkout-dir \"UNUSED_VAR\" \"snabb\"))")
+        res @(p/process {:out :string :err :string
+                         :extra-env {"CHECKOUTS_LOCK" alt "CHECKOUTS_GIT" s "XDG_STATE_HOME" (str d "/state2")}}
+                        guix "repl" "-L" (str repo "/modules") "--" script)]
+    [["CHECKOUTS_LOCK overrides repo checkouts.lock in assets.scm"
+      (and (zero? (:exit res)) (str/ends-with? (str/trim (:out res)) "-snabb-checkout"))]]))
+
+(def all-results (concat line-results lock-results (land-results "main") (land-results "master")
+                         loader-results switch-batch-results override-results))
 (fs/delete-tree d)
 (doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
 (System/exit (if (every? second all-results) 0 1))

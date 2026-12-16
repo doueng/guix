@@ -9,9 +9,10 @@
   ";; The sibling repos the modules build from, each pinned to a commit and the
 ;; nar sha256 of its tree (git archive COMMIT), so a commit of this repo names
 ;; every source it builds (T463). modules/engstrand/packages/assets.scm reads
-;; it. Don't edit by hand: desktop/bin/checkouts bump moves a pin, and the
-;; builder-ci timer lands one when a sibling's line moves. SEGEL_DIR=~/projects/segel
-;; (TERN_DIR, SNABB_DIR, ...) builds a live checkout instead.
+;; it (or CHECKOUTS_LOCK on guix-builder). Don't edit by hand: builder-ci pushes
+;; sibling updates straight to guix-builder without committing here, and make
+;; switch batches the builder's green pins into one jj change.
+;; SEGEL_DIR=~/projects/segel (TERN_DIR, SNABB_DIR, ...) builds a live checkout.
 ")
 
 (defn parse [text]
@@ -103,3 +104,90 @@
   (str "[checkouts] pin "
        (str/join ", " (for [[name from to] moved]
                          (str name " " (if from (str (subs from 0 8) "->") "") (subs to 0 8))))))
+
+(defn git-dir [dir]
+  (let [{:keys [exit out]} @(p/process {:dir (str dir) :out :string :err :string}
+                                       "jj" "--no-pager" "--ignore-working-copy" "git" "root")]
+    (if (zero? exit) (str/trim out) (str dir "/.git"))))
+
+(defn ancestor? [dir from to]
+  (if (= from to)
+    true
+    (let [gdir (git-dir dir)]
+      (zero? (:exit @(p/process {:out :string :err :string}
+                                "git" (str "--git-dir=" gdir) "merge-base" "--is-ancestor" from to))))))
+
+(defn merge-built-pins [repo-pins built-pins ancestor-fn]
+  (let [by-name (into {} (map (juxt :name identity)) built-pins)]
+    (reduce (fn [{:keys [pins moved]} {:keys [name commit] :as cur}]
+              (let [built (by-name name)]
+                (if (and built
+                         (not= commit (:commit built))
+                         (ancestor-fn name commit (:commit built)))
+                  {:pins (conj pins built)
+                   :moved (conj moved [name commit (:commit built)])}
+                  {:pins (conj pins cur)
+                   :moved moved})))
+            {:pins [] :moved []}
+            repo-pins)))
+
+(defn compute-live-pins [base-pins cached-pins sibling-dir-fn hash-of & [{:keys [on-skip]}]]
+  (let [cached-by (into {} (map (juxt :name identity)) cached-pins)]
+    (reduce (fn [{:keys [pins changed]} {:keys [name commit] :as cur}]
+              (let [dir (sibling-dir-fn name)
+                    tip (try (when (fs/exists? dir) (line-tip dir))
+                             (catch Exception e
+                               (when on-skip (on-skip name (ex-message e)))
+                               nil))]
+                (cond
+                  (or (nil? tip) (= tip commit))
+                  {:pins (conj pins cur) :changed changed}
+
+                  (= tip (:commit (cached-by name)))
+                  {:pins (conj pins (cached-by name))
+                   :changed (conj changed [name commit tip])}
+
+                  :else
+                  (let [sha (hash-of name tip)]
+                    {:pins (conj pins {:name name :commit tip :sha256 sha})
+                     :changed (conj changed [name commit tip])}))))
+            {:pins [] :changed []}
+            base-pins)))
+
+(defn lock-modified-in-wc? [repo]
+  (let [{:keys [exit out]} @(p/process {:dir (str repo) :out :string :err :string}
+                                       "jj" "--no-pager" "diff" "-r" "default@" "--name-only"
+                                       (str "root-file:" lock-name))]
+    (and (zero? exit) (not (str/blank? out)))))
+
+(defn land-for-switch! [repo edit!]
+  (if (lock-modified-in-wc? repo)
+    {:status :local-edits}
+    (let [q #(jj repo "log" "--no-graph" "-r" % "-T" "commit_id ++ \"\\n\"")
+          heads (vec (remove str/blank? (str/split-lines (q (str "heads(::default@- | ::(" trunk "))")))))]
+      (if (not= 1 (count heads))
+        {:status :multi-head :heads heads}
+        (let [h (first heads)
+              ws (str (fs/create-temp-dir {:prefix "checkouts-switch-"}))
+              wname (str (fs/file-name ws))]
+          (fs/delete ws)
+          (run repo "jj" "--no-pager" "workspace" "add" "--name" wname "-r" h ws)
+          (try
+            (if-let [message (edit! ws)]
+              (do
+                (run ws "jj" "--no-pager" "commit" "-m" message)
+                (let [c (q (str wname "@-"))
+                      wc-parent (q "default@-")]
+                  (doseq [b ["main" "master"]]
+                    (when-not (str/blank? (q (str "present(bookmarks(exact:\"" b "\")) & ::" c)))
+                      (jj repo "bookmark" "set" b "-r" c)))
+                  ;; Rebase default@ onto c when it sits directly on h (even if non-empty,
+                  ;; since we already verified default@ did not modify checkouts.lock).
+                  (when (= wc-parent h)
+                    (run repo "jj" "--no-pager" "rebase" "-r" "default@" "-d" c))
+                  {:status :landed :commit c :message message :rebased? (= wc-parent h)}))
+              {:status :current})
+            (finally
+              (try (jj repo "abandon" "-r" (str wname "@ & empty() & ~::default@")) (catch Exception _ nil))
+              (try (jj repo "workspace" "forget" wname) (catch Exception _ nil))
+              (try (fs/delete-tree ws) (catch Exception _ nil)))))))))

@@ -1,9 +1,10 @@
 ;; The sibling repos the modules build from, each pinned to a commit and the
 ;; nar sha256 of its tree (git archive COMMIT), so a commit of this repo names
 ;; every source it builds (T463). modules/engstrand/packages/assets.scm reads
-;; it. Don't edit by hand: desktop/bin/checkouts bump moves a pin, and the
-;; builder-ci timer lands one when a sibling's line moves. SEGEL_DIR=~/projects/segel
-;; (TERN_DIR, SNABB_DIR, ...) builds a live checkout instead.
+;; it (or CHECKOUTS_LOCK on guix-builder). Don't edit by hand: builder-ci pushes
+;; sibling updates straight to guix-builder without committing here, and make
+;; switch batches the builder's green pins into one jj change.
+;; SEGEL_DIR=~/projects/segel (TERN_DIR, SNABB_DIR, ...) builds a live checkout.
 (checkout (name "ane-d") (commit "43f5b4baf73feb95fb44c93599208149dbef83a0") (sha256 "0y8g7f5xf4sx7qwxg8chvxqbabav907iwdxl794mzp6kk7zkfvgj"))
 (checkout (name "eko") (commit "8fd66f105c1b1611200347f4d30975a58b2d3c3a") (sha256 "0y38pfvyjaq538vjv748rzkvmp44s4s6b4cxirnv3pggcp1a2a35"))
 (checkout (name "second-brain") (commit "4fce63c2fbcf53fc67287eb6c7339f5728e800e4") (sha256 "08hbcx710iig83qh1z7allrs5pwjny59l1wddyhxgkv7hiw27yra"))

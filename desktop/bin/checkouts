@@ -2,7 +2,7 @@
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
 (classpath/add-classpath (str here "/desktop/lib"))
-(require '[checkouts])
+(require '[builder] '[checkouts])
 
 (def home (System/getProperty "user.home"))
 (def guix (or (System/getenv "GUIX") (str home "/.config/guix/current/bin/guix")))
@@ -46,24 +46,59 @@
       (spit (str repo "/" checkouts/lock-name) (checkouts/render pins))
       (checkouts/describe-moves moved))))
 
+(defn fetch-built-pins []
+  (let [{:keys [exit out]} @(apply p/process {:out :string :err :string}
+                                   (builder/ssh builder/deploy-key "prebuild" "prebuild" "built-pins"))]
+    (when (and (zero? exit) (not (str/blank? out)))
+      (let [parsed (checkouts/parse out)]
+        (when (seq parsed) parsed)))))
+
+(defn sync-built! [repo built-pins & [{:keys [load-store?]}]]
+  (let [res (checkouts/land-for-switch!
+             repo
+             (fn [ws]
+               (let [cur (checkouts/read-lock ws)
+                     {:keys [pins moved]} (checkouts/merge-built-pins
+                                           cur built-pins
+                                           (fn [name from to] (checkouts/ancestor? (sibling name) from to)))]
+                 (when (seq moved)
+                   (when load-store?
+                     (run! println (add-to-store! ws pins (map first moved))))
+                   (spit (str ws "/" checkouts/lock-name) (checkouts/render pins))
+                   (checkouts/describe-moves moved)))))]
+    res))
+
 (defn status []
-  (doseq [{:keys [name commit]} (checkouts/read-lock here)
-          :let [tip (try (checkouts/line-tip (sibling name)) (catch Exception e (ex-message e)))]]
-    (println (format "%-14s %s  %s" name (subs commit 0 12)
-                     (cond (= tip commit) "current"
-                           (re-matches #"[0-9a-f]{40}" tip) (str "line at " (subs tip 0 12) ": checkouts bump " name)
-                           :else tip)))))
+  (let [built (into {} (map (juxt :name :commit)) (or (fetch-built-pins) []))]
+    (doseq [{:keys [name commit]} (checkouts/read-lock here)
+            :let [tip (try (checkouts/line-tip (sibling name)) (catch Exception e (ex-message e)))
+                  b (built name)]]
+      (println (format "%-14s %s  %s%s" name (subs commit 0 12)
+                       (cond (= tip commit) "current"
+                             (re-matches #"[0-9a-f]{40}" tip) (str "line at " (subs tip 0 12) ": checkouts bump " name)
+                             :else tip)
+                       (if (and b (not= b commit))
+                         (str " (builder built " (subs b 0 12) ")")
+                         ""))))))
 
 (try
   (let [[cmd & args] *command-line-args*]
     (case cmd
       nil (status)
+      "sync-built" (if-let [built (fetch-built-pins)]
+                     (let [{:keys [status commit message heads]} (sync-built! main-repo built)]
+                       (case status
+                         :landed (println "checkouts: batched" message "in" main-repo "(" (subs commit 0 12) ")")
+                         :current (println "checkouts: every built pin is current")
+                         :local-edits (println "checkouts: checkouts.lock has local edits; skipped")
+                         :multi-head (die "checkouts: repo line has" (count heads) "heads; resolve first")))
+                     (println "checkouts: no built pins available from builder"))
       "bump" (if (= "--land" (first args))
                (if-let [c (checkouts/land! main-repo #(bump-lock! % (rest args)))]
                  (println "checkouts: landed" c "in" main-repo)
                  (println "checkouts: every pin is current"))
                (println (or (bump-lock! here args) "checkouts: every pin is current")))
-      (die "usage: checkouts [bump [--land] [NAME[@REV]...]]")))
+      (die "usage: checkouts [sync-built|bump [--land] [NAME[@REV]...]]")))
   (catch clojure.lang.ExceptionInfo e
     (if (:die (ex-data e))
       (do (binding [*out* *err*] (println (ex-message e))) (System/exit 1))
