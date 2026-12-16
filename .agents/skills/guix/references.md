@@ -5,7 +5,7 @@
 - [GNU Guix System manual (development version)](https://guix.gnu.org/manual/devel/en/guix.html) — package management, channels, system configuration, services, boot, and command reference.
 - [GNU Guix cookbook](https://guix.gnu.org/cookbook/en/guix-cookbook.html) — practical recipes, including system administration, development environments, and packaging.
 
-The development manual can get ahead of this repository's pinned Guix/Asahi channel. For command or Scheme API details, prefer the installed manual below, which matches the pulled Guix.
+The development manual can get ahead of this repository's pinned Guix commit in `channels.scm`. For command or Scheme API details, prefer the installed manual below, which matches the pulled Guix.
 
 ## Installed documentation
 
@@ -21,4 +21,4 @@ info -f $I/guix.info.gz -n 'Linux Services' -o -
 info -f $I/guix-cookbook.info.gz -n 'Top' -o -
 ```
 
-`zcat $I/guix.info-*.gz | rg -n PATTERN` searches the full text. Asahi channel services are not in the manual; read their sources under `~/.config/guix/current/share/guile/site/3.0/asahi/`.
+`zcat $I/guix.info-*.gz | rg -n PATTERN` searches the full text. Asahi hardware, kernel, firmware, and audio modules live in this repository under `modules/engstrand/asahi/` and `modules/engstrand/build/`.
