@@ -329,6 +329,7 @@
                 v (ev prog env (:v e))]
             (check-struct-inv prog env (:struct e) (assoc s (:fz e) v)))
     :arr-repeat (vec (repeat (:len e) (ev prog env (:v e))))
+    :arr-lit (mapv #(ev prog env %) (:args e))
     :uninit (vec (repeat (:len e) ::uninit))
     ;; an enum value is its variant's name; nil is no value, and a value
     ;; is itself (no optional holds another, so nil is never ambiguous)

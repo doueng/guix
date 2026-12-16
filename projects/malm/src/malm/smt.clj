@@ -469,6 +469,7 @@
             (check-struct-inv! st prog (:struct e) out pc)
             out)
     :arr-repeat (vec (repeat (:len e) (enc-expr st prog env pc (:v e))))
+    :arr-lit (mapv #(enc-expr st prog env pc %) (:args e))
     :aget (let [av (enc-expr st prog env pc (:arr e))
                 in (:idx e)
                 iv (enc-expr st prog env pc in)

@@ -86,7 +86,7 @@
                "defn" "defn-" "defstruct" "defarray" "defmachine" "defenum" "defconst" "use" "quote"
                "zig-import" "defopaque" "defextern" "defextern-const" "defcomptime" "comptime"
                "addr" "addr-mut" "deref" "ptr-cast" "container-of" "zeroes" "zig-expr"
-               "." "with" "array-repeat" "aget" "aset" "let-mut" "set!" "uninit"
+               "." "with" "array" "array-repeat" "aget" "aset" "let-mut" "set!" "uninit"
                "some" "if-some" "or-else" "match" "subslice" "len"
                "defgeneric" "empty-buf" "alloc" "free!"
                "defunion" "deferror" "ok" "err" "try!"})
@@ -603,6 +603,18 @@
               (when-not fld (fail :E221 (str "struct " (:name st) " has no field :" (:v fk)) fk))
               (let [v (nontail ctx env (nth args 2) (:ty fld))]
                 (expect n {:op :with :e e :struct (:ty e) :z (:z st) :field (:v fk) :fz (:z fld) :v v :ty (:ty e)} expected)))))
+
+      (= op "array")
+      (do (when (< (count args) 2) (fail :E209 "array wants an array type name and its elements" n))
+          (when-not (= :sym (:k (first args))) (fail :E206 "array wants an array type name" (first args)))
+          (let [at (keyword (:v (first args)))
+                ai (get (:arrays ctx) at)
+                es (rest args)]
+            (when-not ai (fail :E206 (str "unknown array type " (:v (first args))) (first args)))
+            (when-not (= (count es) (:len ai))
+              (fail :E209 (str (:v (first args)) " wants " (:len ai) " elements, got " (count es)) n))
+            (let [vs (mapv #(nontail ctx env % (:elem ai)) es)]
+              (expect n {:op :arr-lit :arr at :z (:z ai) :len (:len ai) :elem (:elem ai) :args vs :ty at} expected))))
 
       (= op "array-repeat")
       (do (arity n 2)
@@ -1171,6 +1183,7 @@
   (case (:op e)
     (:lit :str-lit :nan :zeroes :enum-lit :union-lit :none :uninit :empty-buf) true
     :arr-repeat (const-default? (:v e))
+    :arr-lit (every? const-default? (:args e))
     :simd-splat (const-default? (:v e))
     :simd-vec (every? const-default? (:args e))
     :struct-lit (every? const-default? (:args e))
@@ -1613,16 +1626,17 @@
                                     :refs (:refs f)
                                     :crefs (:crefs f)
                                     :alloc (:alloc f)
-                                    :imported? true}]))]
-           [(-> ctx
-                (update :structs merge new-structs (:struct-map mod-chk))
-                (update :arrays merge new-arrays (:array-map mod-chk))
-                (update :enums merge new-enums (:enum-map mod-chk))
-                (update :unions merge new-unions (:union-map mod-chk))
-                (update :consts merge new-consts))
-            (conj imps {:alias zig-alias :zig-path zig-path :malm-path path})
-            (merge imp-fns new-fns)
-            (into imp-fn-list (concat (:imported-fns mod-chk) (:fns mod-chk)))]))
+                                    :imported? true}]))
+                mark-imp (fn [m] (into {} (for [[k v] m] [k (assoc v :imported? true)])))]
+            [(-> ctx
+                 (update :structs merge (mark-imp (:struct-map mod-chk)) new-structs)
+                 (update :arrays merge (mark-imp (:array-map mod-chk)) new-arrays)
+                 (update :enums merge (mark-imp (:enum-map mod-chk)) new-enums)
+                 (update :unions merge (mark-imp (:union-map mod-chk)) new-unions)
+                 (update :consts merge new-consts))
+             (conj imps {:alias zig-alias :zig-path zig-path :malm-path path})
+             (merge imp-fns new-fns)
+             (into imp-fn-list (concat (:imported-fns mod-chk) (:fns mod-chk)))]))
        [ctx0 [] {} []] use-forms))))
 
 (def ^:dynamic *comptime-ctx* nil)
@@ -1778,29 +1792,35 @@
                         {} const-forms)
          all-consts (merge (:consts ctx1) ext-consts consts)
          ctx1 (assoc ctx1 :consts all-consts)
-         ;; Pass 2: resolve field and array element types (and const array lengths)
-         structs (into {} (for [[t sh] (:structs ctx1)]
+         ;; Pass 2: resolve field and array element types (deferring structs that
+         ;; reference comptime-generated types until after run-comptime-forms)
+         has-comptime? (boolean (some #(and (= :list (:k %)) (= "comptime" (:v (first (:items %))))) forms))
+         structs0 (into {} (for [[t sh] (:structs ctx1)]
+                             (if (:imported? sh)
+                               [t sh]
+                               (try
+                                 (let [fields (resolve-fields ctx1 sh)
+                                       fmap (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) fields))]
+                                   [t (assoc sh :fields fields :field-map fmap)])
+                                 (catch clojure.lang.ExceptionInfo x
+                                   (if (and has-comptime? (= :E206 (:malm/error (ex-data x))))
+                                     [t (assoc sh :pending? true)]
+                                     (throw x)))))))
+         arrays0 (into {} (for [[t sh] (:arrays ctx1)]
                             (if (:imported? sh)
                               [t sh]
-                              (let [fields (resolve-fields ctx1 sh)
-                                    fmap (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) fields))]
-                                [t (assoc sh :fields fields :field-map fmap)]))))
-         arrays (into {} (for [[t sh] (:arrays ctx1)]
-                           (if (:imported? sh)
-                             [t sh]
-                             (let [ln (or (:len sh)
-                                          (let [k (get all-consts (:v (:len-node sh)))]
-                                            (when-not (and k (= :lit (:op k)) (int-type? (:ty k)) (<= 1 (:v k) 1048576))
-                                              (fail :E207 (str "defarray length " (:v (:len-node sh)) " must be an integer constant in 1..1048576") (:len-node sh)))
-                                            (:v k)))]
-                               [t (assoc sh :len ln :elem (no-slice (parse-type ctx1 (r/type-text (:elem-node sh)) (:elem-node sh)) "an element" (:elem-node sh)))]))))
-         unions (into {} (for [[t sh] (:unions ctx1)]
-                           (if (:imported? sh)
-                             [t sh]
-                             [t (assoc sh :payload (into {} (for [[v tn] (:payload-nodes sh)]
-                                                              [v (no-slice (parse-type ctx1 (r/type-text tn) tn) "a payload" tn)])))])))
-         _ (check-type-cycles structs arrays unions)
-         ctx (assoc ctx1 :structs structs :arrays arrays :unions unions)
+                              (let [ln (or (:len sh)
+                                           (let [k (get all-consts (:v (:len-node sh)))]
+                                             (when-not (and k (= :lit (:op k)) (int-type? (:ty k)) (<= 1 (:v k) 1048576))
+                                               (fail :E207 (str "defarray length " (:v (:len-node sh)) " must be an integer constant in 1..1048576") (:len-node sh)))
+                                             (:v k)))]
+                                [t (assoc sh :len ln :elem (no-slice (parse-type ctx1 (r/type-text (:elem-node sh)) (:elem-node sh)) "an element" (:elem-node sh)))]))))
+         unions0 (into {} (for [[t sh] (:unions ctx1)]
+                            (if (:imported? sh)
+                              [t sh]
+                              [t (assoc sh :payload (into {} (for [[v tn] (:payload-nodes sh)]
+                                                               [v (no-slice (parse-type ctx1 (r/type-text tn) tn) "a payload" tn)])))])))
+         ctx (assoc ctx1 :structs structs0 :arrays arrays0 :unions unions0)
          ;; Phase-2 comptime evaluation: can inspect resolved types via (type-info T) and emit new defs!
          ct-generated (run-comptime-forms ctx forms)
          ;; Register any structs/enums/unions/arrays/consts emitted by (comptime ...)
@@ -1824,9 +1844,17 @@
                                    (assoc-in c [:structs (:ty sh)] (assoc sh :fields fields :field-map fmap)))
                          c))
                      ctx ct-shells)
-         structs (:structs ctx)
+         ;; Now resolve any structs deferred because they referenced comptime-generated types
+         structs (into {} (for [[t sh] (:structs ctx)]
+                            (if (:pending? sh)
+                              (let [fields (resolve-fields ctx sh)
+                                    fmap (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) fields))]
+                                [t (-> sh (dissoc :pending?) (assoc :fields fields :field-map fmap))])
+                              [t sh])))
+         ctx (assoc ctx :structs structs)
          arrays (:arrays ctx)
          unions (:unions ctx)
+         _ (check-type-cycles structs arrays unions)
          ct-ext-consts (into {} (map #(parse-defextern-const ctx %)
                                      (filter #(and (= :list (:k %)) (= "defextern-const" (:v (first (:items %))))) ct-generated)))
          ctx (update ctx :consts merge ct-ext-consts)

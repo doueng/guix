@@ -55,6 +55,7 @@
     :empty-buf "&.{}"
     :union-lit (str "." (:vz e))
     :arr-repeat (str "@splat(" (const-expr (:v e)) ")")
+    :arr-lit (str ".{ " (str/join ", " (map const-expr (:args e))) " }")
     :simd-splat (str "@splat(" (const-expr (:v e)) ")")
     :simd-vec (str ".{ " (str/join ", " (map const-expr (:args e))) " }")
     :struct-lit (str ".{ " (str/join ", " (map (fn [fz a] (str "." fz " = " (const-expr a))) (:fzs e) (:args e))) " }")
@@ -119,7 +120,7 @@
     :if [(:c e) (:a e) (:b e)]
     :do (conj (:stmts e) (:ret e))
     :loop (conj (mapv #(nth % 2) (:binds e)) (:body e))
-    (:recur :prim :call :struct-lit) (:args e)
+    (:recur :prim :call :struct-lit :arr-lit) (:args e)
     :block [(:body e)]
     :break [(:v e)]
     (:as :trunc :field) [(:e e)]
@@ -235,6 +236,12 @@
   [e]
   (boolean (some #(#{:set :ref} (:op %)) (tree-seq (comp seq children) children e))))
 
+(defn hoist-ty [o]
+  (case (:op o)
+    :ref (str "*" (zty (:ty o)))
+    :cref (str "*const " (zty (:ty o)))
+    (zty (:ty o))))
+
 (defn hoist
   "Operands ops as Zig expressions handed to k. When an operand after the
   first writes a let-mut variable, each is first bound to a const in order:
@@ -246,7 +253,7 @@
     (let [l (label)
           hs (mapv #(str "h" l "_" %) (range (count ops)))]
       (str l ": { "
-           (apply str (map (fn [h o] (str "const " h ": " (zty (:ty o)) " = " (expr o) "; ")) hs ops))
+           (apply str (map (fn [h o] (str "const " h ": " (hoist-ty o) " = " (expr o) "; ")) hs ops))
            "break :" l " " (k hs) "; }"))
     (k (mapv expr ops))))
 
@@ -407,6 +414,7 @@
             (str l ": { var " v ": " (zty (:ty e)) " = " (expr (:e e)) "; " v "." (:fz e) " = " (expr (:v e)) "; break :" l " " res "; }"))
     :uninit (str "@as(" (zty (:ty e)) ", undefined)")
     :arr-repeat (str "@as(" (:z e) ", @splat(" (expr (:v e)) "))")
+    :arr-lit (hoist (:args e) (fn [as] (str (:z e) "{ " (str/join ", " as) " }")))
     :aget (hoist [(:arr e) (:idx e)] (fn [[a i]] (str "maget(&(" a "), " i ")")))
     :sget (hoist [(:arr e) (:idx e)] (fn [[a i]] (str "msget(" a ", " i ")")))
     ;; an array parameter is sliced in place (&a): it lives for the whole
@@ -552,7 +560,7 @@
                  (tree-seq (comp seq children) children e))))
 
 (defn emit-fn [{:keys [z ret params ret-z requires ensures body refs crefs alloc cc-c]}]
-  (binding [*uses* (use-counts body)]
+  (binding [*uses* (apply merge-with + (map use-counts (concat [body] requires ensures)))]
     (let [req-code (when (seq requires)
                      (str "if (comptime safe_mode) {\n"
                           (apply str (for [r requires] (str "        if (!(" (expr r) ")) @panic(\"precondition failed\");\n")))

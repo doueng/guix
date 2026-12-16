@@ -51,11 +51,16 @@
                             (throw (ex-info (ex-message x) (assoc (ex-data x) :from from)))))
                      base))
             :else (r/fail :E108 (str "macro returned " (pr-str d) ", which Malm cannot express") span))
-        t (some-> (meta d) :tag str)
-        fls (:malm/flags (meta d))]
+        m (meta d)
+        t (some-> m :tag str)
+        kw-fls (keep (fn [[k v]]
+                       (when (and (true? v) (keyword? k) (not= k :tag) (not= k :malm/flags))
+                         (subs (str k) 1)))
+                     m)
+        fls (vec (distinct (concat (:malm/flags m) kw-fls)))]
     (cond-> n
       t (assoc :tag t)
-      (seq fls) (assoc :flags (vec fls)))))
+      (seq fls) (assoc :flags fls))))
 
 (defn head [n]
   (when (and (= :list (:k n)) (= :sym (:k (first (:items n)))))
