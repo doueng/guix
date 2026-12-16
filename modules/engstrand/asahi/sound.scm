@@ -150,9 +150,7 @@ laptops.")
   (alsa-plugins alsa-configuration-alsa-plugins
                 (default linux:alsa-plugins))
   (pipewire alsa-configuration-pipewire
-            (default asahi-pipewire))
-  (extra-options alsa-configuration-extra-options
-                 (default "")))
+            (default asahi-pipewire)))
 
 (define (alsa-config-ucm2 config)
   (let ((alsa-ucm-conf (alsa-configuration-alsa-ucm-conf config)))
@@ -171,7 +169,7 @@ laptops.")
 
 (define (alsa-etc-service config)
   `(("alsa/conf.d/50-pipewire.conf" ,(alsa-pipewire-config-file config))
-    ("alsa/conf.d/50-pipewire-default.conf" ,(alsa-pipewire-default-config-file config))))
+    ("alsa/conf.d/99-pipewire-default.conf" ,(alsa-pipewire-default-config-file config))))
 
 (define (alsa-profile-entries config)
   (list (alsa-configuration-alsa-plugins config)

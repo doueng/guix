@@ -27,10 +27,12 @@
   (package
     (name "second-brain")
     (version "0.1")
-    (source (and (file-exists? (string-append %checkout "/bb.edn"))
-                 (local-file %checkout "second-brain-checkout"
-                             #:recursive? #t
-                             #:select? source-file?)))
+    (source (begin
+              (unless (file-exists? (string-append %checkout "/bb.edn"))
+                (error "second-brain: missing bb.edn in checkout" %checkout))
+              (local-file %checkout "second-brain-checkout"
+                          #:recursive? #t
+                          #:select? source-file?)))
     (build-system copy-build-system)
     (arguments
      (list

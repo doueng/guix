@@ -28,16 +28,24 @@
 ;; evaluating needs no checkout at all.
 (define %lock-file (string-append %repo-dir "/checkouts.lock"))
 
+(define %lock-cache (make-hash-table))
+
 (define* (read-checkouts-lock #:optional (file %lock-file))
   "Return ((NAME COMMIT SHA256) ...) of the (checkout ...) forms in FILE."
-  (call-with-input-file file
-    (lambda (port)
-      (let loop ((entries '()))
-        (match (read port)
-          ((? eof-object?) (reverse entries))
-          (('checkout ('name name) ('commit commit) ('sha256 hash))
-           (loop (cons (list name commit hash) entries)))
-          (other (error "checkouts.lock: not a (checkout (name) (commit) (sha256)):" other)))))))
+  (let* ((st (stat file))
+         (key (list file (stat:mtime st) (stat:size st))))
+    (or (hash-ref %lock-cache key)
+        (let ((entries
+               (call-with-input-file file
+                 (lambda (port)
+                   (let loop ((entries '()))
+                     (match (read port)
+                       ((? eof-object?) (reverse entries))
+                       (('checkout ('name name) ('commit commit) ('sha256 hash))
+                        (loop (cons (list name commit hash) entries)))
+                       (other (error "checkouts.lock: not a (checkout (name) (commit) (sha256)):" other))))))))
+          (hash-set! %lock-cache key entries)
+          entries))))
 
 (define (checkout-store-name name) (string-append name "-checkout"))
 
@@ -56,18 +64,30 @@ holds every pinned commit (guix-builder's prebuild repo), else the owner's
                        (string-append (owner-home) "/.guix-home/profile/bin"))))
       (error "checkouts: not on PATH:" name)))
 
+(define (git-has-commit? dir commit)
+  (and (file-exists? dir)
+       (zero? (system* (program "git") "-C" dir "cat-file" "-e"
+                       (string-append commit "^{commit}")))))
+
 (define (export-tree name commit)
   "`git archive COMMIT` of checkout NAME, extracted into a new temporary
-directory, which is returned."
+directory, which is returned. Cleans up temp files on error."
   (let* ((dir (mkdtemp (string-append (or (getenv "TMPDIR") "/tmp") "/checkout-XXXXXX")))
-         (tar (string-append dir ".tar")))
-    (unless (zero? (system* (program "git") "-C" (git-dir name) "archive"
-                            "--format=tar" "-o" tar commit))
-      (error (format #f "checkouts: no commit ~a of ~a in ~a" commit name (git-dir name))))
-    (unless (zero? (system* (program "tar") "-xf" tar "-C" dir))
-      (error "checkouts: cannot extract" tar))
-    (delete-file tar)
-    dir))
+         (tar (string-append dir ".tar"))
+         (ok? #f))
+    (dynamic-wind
+      (const #t)
+      (lambda ()
+        (unless (zero? (system* (program "git") "-C" (git-dir name) "archive"
+                                "--format=tar" "-o" tar commit))
+          (error (format #f "checkouts: no commit ~a of ~a in ~a" commit name (git-dir name))))
+        (unless (zero? (system* (program "tar") "-xf" tar "-C" dir))
+          (error "checkouts: cannot extract" tar))
+        (set! ok? #t)
+        dir)
+      (lambda ()
+        (false-if-exception (when (file-exists? tar) (delete-file tar)))
+        (unless ok? (false-if-exception (delete-tree dir)))))))
 
 (define (delete-tree dir)
   (system* (program "rm") "-rf" dir))
@@ -80,38 +100,54 @@ checkouts, a fresh install, still evaluates."
 
 (define (keep! store name path)
   "Keep PATH from the garbage collector while it is NAME's pin, by an indirect
-root under ~/.local/state/guix-checkouts; root, which evaluates after the
-user in make switch, adds none."
+root under ~/.local/state/guix-checkouts; root and HOME=/var/empty skip it."
   (unless (zero? (getuid))
-    (let* ((dir (string-append (or (getenv "XDG_STATE_HOME")
-                                   (string-append (getenv "HOME") "/.local/state"))
-                               "/guix-checkouts"))
-           (link (string-append dir "/" name)))
-      (false-if-exception
-       (begin
-         (unless (file-exists? dir) (system* (program "mkdir") "-p" dir))
-         (unless (equal? path (false-if-exception (readlink link)))
-           (false-if-exception (delete-file link))
-           (symlink path link))
-         (add-indirect-root store link))))))
+    (let* ((home (getenv "HOME"))
+           (state (or (getenv "XDG_STATE_HOME")
+                      (and home (not (string=? home "/var/empty"))
+                           (string-append home "/.local/state")))))
+      (when state
+        (let* ((dir (string-append state "/guix-checkouts"))
+               (link (string-append dir "/" name)))
+          (false-if-exception
+           (begin
+             (unless (file-exists? dir) (system* (program "mkdir") "-p" dir))
+             (unless (equal? path (false-if-exception (readlink link)))
+               (false-if-exception (delete-file link))
+               (symlink path link))
+             (add-indirect-root store link))))))))
+
+(define %pinned-cache (make-hash-table))
 
 (define (pinned-checkout name commit hash)
   "The store path of checkout NAME at COMMIT, whose tree has nar sha256 HASH
-(nix-base32): from the store, else from git, else from a substitute server."
-  (let ((path (fixed-output-path (checkout-store-name name)
-                                 (nix-base32-string->bytevector hash)
-                                 #:recursive? #t)))
-    (with-store store
-      (unless (or (valid-path? store path)
-                  (and (not (file-exists? (git-dir name))) (substitute! store path)))
-        (let* ((tree (export-tree name commit))
-               (added (add-to-store store (checkout-store-name name) #t "sha256" tree)))
-          (delete-tree tree)
-          (unless (string=? added path)
-            (error (format #f "checkouts: ~a at ~a hashes to ~a, not the pinned ~a; \
+(nix-base32): from the store, else from local git if it has COMMIT, else from
+a substitute server. Memoized per process to avoid repeated store connections."
+  (let ((key (list name commit hash)))
+    (or (hash-ref %pinned-cache key)
+        (let ((path (fixed-output-path (checkout-store-name name)
+                                       (nix-base32-string->bytevector hash)
+                                       #:recursive? #t)))
+          (with-store store
+            (unless (valid-path? store path)
+              (cond
+                ((git-has-commit? (git-dir name) commit)
+                 (let* ((tree (export-tree name commit))
+                        (added (dynamic-wind
+                                 (const #t)
+                                 (lambda ()
+                                   (add-to-store store (checkout-store-name name) #t "sha256" tree))
+                                 (lambda () (delete-tree tree)))))
+                   (unless (string=? added path)
+                     (error (format #f "checkouts: ~a at ~a hashes to ~a, not the pinned ~a; \
 rerun desktop/bin/checkouts bump ~a" name commit added path name)))))
-      (keep! store name path))
-    path))
+                ((substitute! store path) #t)
+                (else
+                 (error (format #f "checkouts: commit ~a of ~a not in ~a and no substitute for ~a"
+                                commit name (git-dir name) path)))))
+            (keep! store name path))
+          (hash-set! %pinned-cache key path)
+          path))))
 
 (define (checkout-dir var name)
   "Checkout NAME as checkouts.lock pins it, or the live checkout VAR names

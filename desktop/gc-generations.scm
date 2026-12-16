@@ -132,8 +132,11 @@ the generations KEPT as old entries."
 (define (run args)
   (match args
     (("--keep" n . rest)
-     (set! %keep (string->number n))
-     (run rest))
+     (let ((k (string->number n)))
+       (unless (and (integer? k) (not (negative? k)))
+         (leave (G_ "--keep expects a non-negative integer, got ~s~%") n))
+       (set! %keep k)
+       (run rest)))
     (("--dry-run" . rest)
      (match rest
        (("system" pattern) (delete-system-generations #t pattern))

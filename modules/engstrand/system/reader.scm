@@ -87,6 +87,21 @@
                   (map (lambda (dir) (string-append #$%reader-home dir))
                        '("" "/app" "/state" "/.cache"))))))
 
+(define %reader-launcher
+  (program-file "reader-launch"
+    #~(begin
+        ;; Wait for DNS in the child process instead of blocking PID 1 Shepherd.
+        (let loop ((tries 60))
+          (unless (or (<= tries 1)
+                      (false-if-exception
+                       (getaddrinfo "pyodide-capnp-bin.edgeworker.net" "https")))
+            (sleep 1)
+            (loop (- tries 1))))
+        (execl #$(file-append node "/bin/node") "node"
+               #$(string-append %app "/node_modules/wrangler/bin/wrangler.js")
+               "dev" "--ip" "127.0.0.1" "--port" #$(number->string %reader-port)
+               "--persist-to" #$(string-append %reader-home "/state")))))
+
 (define (reader-shepherd-service provision documentation command log)
   (shepherd-service
    (provision (list provision))
@@ -95,31 +110,20 @@
    (respawn? #t)
    (respawn-limit #~'(5 . 60))
    (respawn-delay 2)
-   (start #~(lambda args
-              (let loop ((tries 60))
-                (unless (or (<= tries 1)
-                            (false-if-exception
-                             (getaddrinfo "pyodide-capnp-bin.edgeworker.net" "https")))
-                  (sleep 1)
-                  (loop (- tries 1))))
-              (apply (make-forkexec-constructor
-                      (list #$@command)
-                      #:user "reader"
-                      #:group "reader"
-                      #:directory #$%app
-                      #:environment-variables #$%environment
-                      #:log-file #$log)
-                     args)))
+   (start #~(make-forkexec-constructor
+             (list #$@command)
+             #:user "reader"
+             #:group "reader"
+             #:directory #$%app
+             #:environment-variables #$%environment
+             #:log-file #$log))
    (stop #~(make-kill-destructor))))
 
 (define %shepherd-services
   (list
    (reader-shepherd-service
     'reader "The feed reader (wrangler dev) on loopback."
-    (list (file-append node "/bin/node")
-          (string-append %app "/node_modules/wrangler/bin/wrangler.js")
-          "dev" "--ip" "127.0.0.1" "--port" (number->string %reader-port)
-          "--persist-to" (string-append %reader-home "/state"))
+    (list %reader-launcher)
     "/var/log/reader.log")
    (shepherd-service
     (inherit (reader-shepherd-service

@@ -25,7 +25,7 @@
 (define %current-efi-system-partition-uuid-path
   "/proc/device-tree/chosen/asahi,efi-system-partition")
 
-(define %sysfs-fimware-parameter-path
+(define %sysfs-firmware-parameter-path
   "/sys/module/firmware_class/parameters/path")
 
 (define-condition-type &firmware-error &condition
@@ -134,12 +134,16 @@
     (mkdir-p (dirname template))
     (let ((device (firmware-device firmware))
           (mount-point (mkdtemp template)))
-      (unmount-directory mount-point)
-      (mkdir-p mount-point)
-      (mount (block-device-name device) mount-point "vfat") ;; TODO: MS_RDONLY
-      (firmware-extract-mounted-esp (firmware-probe firmware))
-      (unmount-directory mount-point)
-      (rmdir mount-point))))
+      (dynamic-wind
+        (const #t)
+        (lambda ()
+          (unmount-directory mount-point)
+          (mkdir-p mount-point)
+          (mount (block-device-name device) mount-point "vfat" MS_RDONLY)
+          (firmware-extract-mounted-esp (firmware-probe firmware)))
+        (lambda ()
+          (false-if-exception (unmount-directory mount-point))
+          (false-if-exception (rmdir mount-point)))))))
 
 (define (copy-installer-firmware firmware)
   (if (firmware-device-mount firmware)
@@ -147,8 +151,8 @@
       (firmware-extract-unmounted-esp firmware)))
 
 (define (copy-system-firmware firmware)
-  (when (file-exists? %sysfs-fimware-parameter-path)
-    (let ((source-dir (read-path %sysfs-fimware-parameter-path))
+  (when (file-exists? %sysfs-firmware-parameter-path)
+    (let ((source-dir (read-path %sysfs-firmware-parameter-path))
           (target-dir (firmware-directory firmware)))
       (when (directory-exists? source-dir)
         (copy-recursively source-dir target-dir

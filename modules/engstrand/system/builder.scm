@@ -135,7 +135,7 @@ to your address."
       (services
        ;; The Cloud Firewall and nftables admit only 41641/udp, so pin it: a random
        ;; port leaves both closed and a peer behind hard NAT falls back to DERP (T384).
-       (cons* (tailscale-service #:port %tailscale-port)
+       (cons* (tailscale-service #:port %tailscale-port #:firewall-mode #f)
               %tailscale-ssh-service
               (service openssh-service-type
                        (openssh-configuration

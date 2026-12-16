@@ -67,10 +67,12 @@
   (package
     (name "socratic")
     (version "0.1.0")
-    (source (and (file-exists? (string-append %checkout "/release/optimise.mjs"))
-                 (local-file %checkout "socratic-checkout"
-                             #:recursive? #t
-                             #:select? source-file?)))
+    (source (begin
+              (unless (file-exists? (string-append %checkout "/release/optimise.mjs"))
+                (error "socratic: missing release/optimise.mjs in checkout" %checkout))
+              (local-file %checkout "socratic-checkout"
+                          #:recursive? #t
+                          #:select? source-file?)))
     (build-system copy-build-system)
     (arguments
      (list

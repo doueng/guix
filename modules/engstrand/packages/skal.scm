@@ -26,10 +26,12 @@
   (package
     (name "skal")
     (version "0.1.0")
-    (source (and (file-exists? (string-append %checkout "/bb.edn"))
-                 (local-file %checkout "skal-checkout"
-                             #:recursive? #t
-                             #:select? source-file?)))
+    (source (begin
+              (unless (file-exists? (string-append %checkout "/bb.edn"))
+                (error "skal: missing bb.edn in checkout" %checkout))
+              (local-file %checkout "skal-checkout"
+                          #:recursive? #t
+                          #:select? source-file?)))
     (build-system copy-build-system)
     (arguments
      (list

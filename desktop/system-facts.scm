@@ -43,7 +43,7 @@
 
 ;; A #f in a profile, such as an (and cond pkg) or a package whose checkout
 ;; is missing, fails deep in gexp lowering as struct-vtable #f.  Name it here.
-;; make runs this with HOME unset, as under sudo, where make switch evaluates.
+;; make runs this with HOME=/var/empty, catching accidental $HOME assumptions.
 (define (profile-errors where packages)
   (filter-map
    (lambda (entry index)
@@ -58,6 +58,8 @@
   (append
    (profile-errors "Home" %familiar-home-packages)
    (profile-errors "system" (operating-system-packages os))
+   ;; Features add #:system-packages via profile-service-type, not operating-system-packages.
+   (profile-errors "system-profile" (folded profile-service-type))
    (filter-map
     (lambda (fs)
       (match (flag-words fs)

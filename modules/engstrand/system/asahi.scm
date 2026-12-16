@@ -96,7 +96,8 @@
                (overload-threshold 0.8)))
       '()))
 
-(define %local-max-jobs "0")
+;; Offload to guix-builder when configured; allow local builds otherwise.
+(define %local-max-jobs (if %builder? "0" "2"))
 
 (define %earlyoom-kills-log "/var/log/earlyoom-kills.log")
 
@@ -171,12 +172,14 @@ chown \"$2\" \"$f\"
 
 (define %core-pattern-activation
   (simple-service 'familiar-core-pattern activation-service-type
-    #~(begin
-        (mkdir-p #$%core-dir)
-        (chmod #$%core-dir #o755)
-        (call-with-output-file "/proc/sys/kernel/core_pattern"
-          (lambda (port)
-            (display (string-append "|" #$%core-handler " %P %u %c %t %e") port))))))
+    (with-imported-modules '((guix build utils))
+      #~(begin
+          (use-modules (guix build utils))
+          (mkdir-p #$%core-dir)
+          (chmod #$%core-dir #o755)
+          (call-with-output-file "/proc/sys/kernel/core_pattern"
+            (lambda (port)
+              (display (string-append "|" #$%core-handler " %P %u %c %t %e") port)))))))
 
 ;; Root work for the desktop, from the store (T322): oom_score_adj -500 for
 ;; the varv super controller and Router, the heavy-job slot's memory cap

@@ -45,11 +45,17 @@ modules, minus those that need guile-git, guile-json or gcrypt."
                                     #:select? import-build-module?)
               #~(begin
                   (use-modules (engstrand build asahi-firmware))
-                  (setup-firmware
-                   (firmware
-                    (cpio #$(file-append cpio "/bin/cpio"))
-                    (blkid #$(file-append util-linux "/sbin/blkid"))))
-                  #t))))
+                  (call-with-values
+                      (lambda ()
+                        (setup-firmware
+                         (firmware
+                          (cpio #$(file-append cpio "/bin/cpio"))
+                          (blkid #$(file-append util-linux "/sbin/blkid")))))
+                    (lambda (ok? result)
+                      (unless ok?
+                        (format (current-error-port)
+                                "asahi-firmware: activation failed: ~s~%" result))
+                      ok?))))))
           (service-extension profile-service-type (const (list util-linux)))))
    (description "Load the Apple Silicon firmware from the ESP at boot.")
    (default-value #f)))

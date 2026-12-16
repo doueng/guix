@@ -32,11 +32,12 @@
            (documentation "Stop Rex before the last kill, so it saves every pane.")
            (start #~(const #t))
            (stop #~(lambda _
-                     (system* #$(file-append procps "/bin/pkill") "-TERM" "-f" #$%rex-server-pattern)
+                     (spawn-command (list #$(file-append procps "/bin/pkill") "-TERM" "-f" #$%rex-server-pattern))
                      (let loop ((i 0))
                        (when (and (< i 50)
-                                  (zero? (system* #$(file-append procps "/bin/pgrep") "-f" #$%rex-server-pattern)))
-                         (usleep 100000)
+                                  (eqv? 0 (status:exit-val
+                                           (spawn-command (list #$(file-append procps "/bin/pgrep") "-f" #$%rex-server-pattern)))))
+                         (sleep 1/10)
                          (loop (+ i 1))))
                      #f))))))
 

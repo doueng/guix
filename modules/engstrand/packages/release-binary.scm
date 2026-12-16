@@ -26,10 +26,16 @@
       #~(modify-phases %standard-phases
           (replace 'unpack
             (lambda* (#:key source #:allow-other-keys)
+              (use-modules (ice-9 popen) (ice-9 binary-ports))
               (cond ((string-contains source ".tar")
                      (invoke "tar" "xf" source))
                     ((string-suffix? ".gz" source)
-                     (invoke "sh" "-c" (string-append "gzip -dc " source " > " #$file)))
+                     (let ((gz (open-pipe* OPEN_READ "gzip" "-dc" source)))
+                       (call-with-output-file #$file
+                         (lambda (out) (dump-port gz out))
+                         #:binary #t)
+                       (unless (zero? (status:exit-val (close-pipe gz)))
+                         (error "gzip failed decompressing" source))))
                     (else (copy-file source #$file)))
               (when #$file (chmod #$file #o755))))
           (delete 'strip)

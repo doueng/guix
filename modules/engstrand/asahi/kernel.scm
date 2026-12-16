@@ -48,7 +48,12 @@
     (source
      (origin
        (inherit (package-source dwarves))
-       (patches '())))))
+       (patches (remove (lambda (p)
+                          (let ((s (if (string? p) p (or (local-file-name p) ""))))
+                            (or (string-contains s "reproducib")
+                                (string-contains s "pahole")
+                                (string-contains s "source-date"))))
+                        (origin-patches (package-source dwarves))))))))
 
 ;; Only kernel.config's option lines reach the derivation, so editing a comment
 ;; or a blank line never rebuilds the kernel.  "# CONFIG_X is not set" is an

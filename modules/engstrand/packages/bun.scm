@@ -42,9 +42,14 @@
                 (mkdir-p bin)
                 (call-with-output-file wrapper
                   (lambda (port)
+                    ;; Invoke glibc's loader directly instead of exporting LD_LIBRARY_PATH,
+                    ;; so child processes spawned by bun/bunx never inherit it.
                     (format port
-                            "#!/bin/sh\nexport LD_LIBRARY_PATH=~a${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\ncase \"$0\" in */bunx) exec ~a x \"$@\";; *) exec ~a \"$@\";; esac\n"
-                            #$(file-append glibc "/lib") real real)))
+                            "#!/bin/sh\ncase \"$0\" in */bunx) exec ~a --library-path ~a ~a x \"$@\";; *) exec ~a --library-path ~a ~a \"$@\";; esac\n"
+                            #$(file-append glibc "/lib/ld-linux-aarch64.so.1")
+                            #$(file-append glibc "/lib") real
+                            #$(file-append glibc "/lib/ld-linux-aarch64.so.1")
+                            #$(file-append glibc "/lib") real)))
                 (chmod wrapper #o555)
                 (patch-shebang wrapper)
                 (symlink "bun" (string-append bin "/bunx"))
