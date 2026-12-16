@@ -340,10 +340,15 @@ end)
 
 (defn browser-running? [] (devtools/held? (browser-pipe)))
 
-(defn start-browser! []
+(defn start-browser!
+  "chrome-unified with browser-env, its output in a log, so Chrome holds no pipe
+  of the caller's (the hub's, a test's) open."
+  []
   (fs/create-dirs (browser-profile))
-  (p/process [(or (env "YT_PLAY_CHROME") (str bin-dir "/chrome-unified"))]
-             {:extra-env (browser-env) :in "" :out :inherit :err :inherit}))
+  (let [log (str (or (env "XDG_STATE_HOME") (str home "/.local/state")) "/yt-play/browser.log")]
+    (fs/create-dirs (fs/parent log))
+    (p/process [(or (env "YT_PLAY_CHROME") (str bin-dir "/chrome-unified"))]
+               {:extra-env (browser-env) :in "" :out :write :out-file (fs/file log) :err :out})))
 
 (defn workspace!
   "Cmd+O: start the browser and an idle player when they are not running, then

@@ -13,6 +13,18 @@ ytd-reel-video-renderer video,
   display: none !important;
 }
 
+/* Without the player the watch page need not be as wide as one: let it fit the pane. */
+ytd-watch-flexy {
+  --ytd-watch-flexy-min-player-width: 0px !important;
+  --ytd-watch-flexy-min-player-height: 0px !important;
+  min-width: 0 !important;
+}
+ytd-watch-flexy #columns,
+ytd-watch-flexy #primary,
+ytd-watch-flexy #primary-inner {
+  min-width: 0 !important;
+}
+
 ytd-watch-flexy #primary-inner::before {
   content: "Plays in mpv: M sends this video at its time, gm a hinted link";
   display: block;
