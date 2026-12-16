@@ -17,7 +17,10 @@
 (deftest a-job-read-while-it-launches-is-starting-not-unidentified
   (let [root (str (fs/create-temp-dir {:prefix "varv-marker"}))
         base (str (fs/path root "jobs" "j"))
-        state #(mapv :state (process/jobs root))]
+        ;; A machine up for an hour, so the backdated .cmd below is after boot
+        ;; whatever this laptop's uptime is.
+        boot (assoc (process/boot) :at-ms (- (System/currentTimeMillis) 3600000))
+        state #(mapv :state (process/jobs root boot))]
     (fs/create-dirs (fs/path root "jobs"))
     (spit (str base ".cmd") "sleep 1")
     (is (= [:starting] (state)) "only .cmd written yet")
