@@ -54,8 +54,10 @@
      (-> s r/read-all x/expand-all (c/check-program {:require-main? false})))))
 
 (defn zig-module
+  "Zig module source for s; opts {:rt path} imports the shared runtime."
   ([s source] (zig-module s source "."))
-  ([s source dir] (e/emit-module (checked-module s dir) source)))
+  ([s source dir] (zig-module s source dir nil))
+  ([s source dir opts] (e/emit-module (checked-module s dir) source opts)))
 
 (defn interpret
   ([s] (interpret s "."))

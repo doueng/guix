@@ -10,6 +10,9 @@
 ;;   malm quint FILE              export defmachine to Quint (.qnt) and check it
 ;;   malm build FILE [-o OUT] [--mode safe|fast|small]
 ;;                                compile with Zig (MALM_ZIG or zig on PATH)
+;;   malm emit-module FILE [-o OUT] --rt malm_rt.zig
+;;                                the module imports the shared runtime
+;;   malm emit-rt [-o OUT]        that runtime, malm_rt.zig
 ;;   malm expand FILE             the macro-expanded core forms, one per line
 ;;   malm map FILE [--with-verify]
 ;;                                an EDN ledger: types, fns (signatures,
@@ -21,6 +24,7 @@
             [clojure.java.shell :as sh]
             [clojure.string :as str]
             [malm.core :as m]
+            [malm.emit :as e]
             [malm.ledger :as ledger]
             [malm.pbt :as pbt]
             [malm.quint :as q]
@@ -29,7 +33,7 @@
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit-module FILE [-o OUT] [--edn]")
+  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit-module FILE [-o OUT] [--rt malm_rt.zig] [--edn] | malm emit-rt [-o OUT]")
   2)
 
 (defn options
@@ -127,12 +131,20 @@
         v (when with-verify? (into {} (map (juxt :fn :status) (verify-results chk))))]
     [0 (ledger/ledger file chk v)]))
 
+(defn module-options
+  "emit-module's flags (-o OUT, --rt PATH) as a map, or nil."
+  [args]
+  (when (even? (count args))
+    (let [pairs (partition 2 args)]
+      (when (and (every? #{"-o" "--rt"} (map first pairs)) (apply distinct? "" (map first pairs)))
+        (into {} (map vec pairs))))))
+
 (defn args-ok?
   "Whether cmd takes the arguments after FILE (flags already removed)."
   [cmd more]
   (case cmd
     "build" (some? (options more))
-    "emit-module" (or (empty? more) (= ["-o"] (butlast more)))
+    "emit-module" (some? (module-options more))
     (empty? more)))
 
 (defn command
@@ -141,8 +153,9 @@
   (case cmd
     "check" (do (m/checked s dir) (out! (str file ": ok")) [0 {:ok true}])
     "emit" (let [z (m/zig s dir)] (when-not *edn* (print z) (flush)) [0 {:zig z}])
-    "emit-module" (let [z (m/zig-module s (fs-name file) dir)]
-                    (if-let [o (second more)]
+    "emit-module" (let [opts (module-options more)
+                        z (m/zig-module s (fs-name file) dir (when-let [rt (opts "--rt")] {:rt rt}))]
+                    (if-let [o (opts "-o")]
                       (do (spit o z) [0 {:out o}])
                       (do (when-not *edn* (print z) (flush)) [0 {:zig z}])))
     "run" (let [r (m/interpret s dir)]
@@ -161,24 +174,33 @@
 
 (def commands #{"check" "emit" "run" "verify" "pbt" "quint" "build" "emit-module" "expand" "map"})
 
+(defn emit-rt
+  "malm emit-rt [-o OUT]: the shared runtime emit-module --rt imports."
+  [args]
+  (cond (empty? args) (do (print e/rt-source) (flush) 0)
+        (and (= 2 (count args)) (= "-o" (first args))) (do (spit (second args) e/rt-source) 0)
+        :else (usage)))
+
 (defn -main [& [cmd file & args]]
-  (let [flags (set (filter #{"--edn" "--with-verify"} args))
-        more (vec (remove #{"--edn" "--with-verify"} args))
-        edn? (or (= cmd "map") (contains? flags "--edn"))]
-    (if-not (and file (commands cmd) (args-ok? cmd more)
-                 (= (count flags) (count (filter #{"--edn" "--with-verify"} args)))
-                 (or (not (flags "--with-verify")) (= cmd "map"))
-                 (or (not= cmd "build") (modes (get (options more) "--mode" "safe"))))
-      (usage)
-      (let [s (slurp file)
-            dir (file-dir file)
-            [code res] (binding [*edn* edn?]
-                         (try
-                           (command cmd file s dir more flags)
-                           (catch clojure.lang.ExceptionInfo x
-                             (if (:malm/error (ex-data x))
-                               (do (when-not edn? (binding [*out* *err*] (println (m/explain file s x))))
-                                   [1 {:ok false :errors (m/errors file s x)}])
-                               (throw x)))))]
-        (when edn? (prn (if (:file res) res (apply array-map :file file (mapcat identity res)))))
-        code))))
+  (if (= cmd "emit-rt")
+    (emit-rt (remove nil? (cons file args)))
+   (let [flags (set (filter #{"--edn" "--with-verify"} args))
+         more (vec (remove #{"--edn" "--with-verify"} args))
+         edn? (or (= cmd "map") (contains? flags "--edn"))]
+     (if-not (and file (commands cmd) (args-ok? cmd more)
+                  (= (count flags) (count (filter #{"--edn" "--with-verify"} args)))
+                  (or (not (flags "--with-verify")) (= cmd "map"))
+                  (or (not= cmd "build") (modes (get (options more) "--mode" "safe"))))
+       (usage)
+       (let [s (slurp file)
+             dir (file-dir file)
+             [code res] (binding [*edn* edn?]
+                          (try
+                            (command cmd file s dir more flags)
+                            (catch clojure.lang.ExceptionInfo x
+                              (if (:malm/error (ex-data x))
+                                (do (when-not edn? (binding [*out* *err*] (println (m/explain file s x))))
+                                    [1 {:ok false :errors (m/errors file s x)}])
+                                (throw x)))))]
+         (when edn? (prn (if (:file res) res (apply array-map :file file (mapcat identity res)))))
+         code)))))

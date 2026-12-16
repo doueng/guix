@@ -14,7 +14,7 @@
    ["build" "f.malm" "--mode" "turbo"] ["emit-module" "f.malm" "-o"]
    ["emit-module" "f.malm" "extra"] ["emit-module" "f.malm" "-x" "out"]
    ["run" "f.malm" "--edn" "--edn"] ["check" "f.malm" "--with-verify"] ["map" "f.malm" "extra"]
-   ["expand"]])
+   ["expand"] ["emit-module" "f.malm" "--rt"] ["emit-module" "f.malm" "--rt" "a" "--rt" "b"] ["emit-rt" "x"]])
 
 (defn tmp [name src]
   (let [f (str (System/getProperty "java.io.tmpdir") "/" name)] (spit f src) f))

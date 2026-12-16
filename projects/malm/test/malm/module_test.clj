@@ -178,6 +178,24 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
       (str/includes? mod "pub const grow") (conj "a defn- is public")
       (not (zero? exit)) (conj (str "zig test (generic) failed:\n" err)))))
 
+(defn shared-rt-problems
+  "The four modules above, emitted with --rt, share one malm_rt.zig and pass
+  their Zig tests together in one ReleaseSafe build."
+  []
+  (let [dir (z/work-dir)
+        mods {"stack" source "cfg" source-m3 "rt" source-m3-rest "ring" source-generic}
+        zs (into {} (for [[stem src] mods] [stem (m/zig-module src (str stem ".malm") "." {:rt "malm_rt.zig"})]))
+        _ (spit (str dir "/malm_rt.zig") (:out (sh/sh "bin/malm" "emit-rt")))
+        _ (doseq [[stem z] zs] (spit (str dir "/" stem "_malm.zig") z))
+        _ (doseq [[f t] {"stack_test.zig" zig-test "cfg_test.zig" zig-test-m3 "rt_test.zig" zig-test-m3-rest "ring_test.zig" zig-test-generic}]
+            (spit (str dir "/" f) t))
+        _ (spit (str dir "/all_test.zig") "test {\n    _ = @import(\"stack_test.zig\");\n    _ = @import(\"cfg_test.zig\");\n    _ = @import(\"rt_test.zig\");\n    _ = @import(\"ring_test.zig\");\n}\n")
+        {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["all_test.zig" :dir dir]))]
+    (cond-> []
+      (some #(str/includes? % "fn maget(") (vals zs)) (conj "a module with --rt still carries its own helpers")
+      (not (every? #(str/includes? % "const _rt = @import(\"malm_rt.zig\");") (vals zs))) (conj "a module with --rt does not import malm_rt.zig")
+      (not (zero? exit)) (conj (str "zig test (shared malm_rt.zig) failed:\n" err)))))
+
 (defn -main []
   (let [mod (m/zig-module source "stack.malm")
         dir (z/work-dir)
@@ -192,7 +210,7 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
         _ (spit (str dir "/stack_malm.zig") mod)
         _ (spit (str dir "/stack_test.zig") zig-test)
         {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["stack_test.zig" :dir dir]))
-        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (concat (m3-problems) (m3-rest-problems) (generic-problems)))]
+        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (concat (m3-problems) (m3-rest-problems) (generic-problems) (shared-rt-problems)))]
     (if (seq problems)
       (do (println "FAIL emit-module:") (run! #(println " " %) problems) false)
-      (do (println "ok   emit-module: Zig tests use its defaults, methods, enums, optionals, slices, constants, public defns, unions, error unions and enum(u8), a generic with ^:alloc defns (ReleaseSafe)") true))))
+      (do (println "ok   emit-module: Zig tests use its defaults, methods, enums, optionals, slices, constants, public defns, unions, error unions and enum(u8), a generic with ^:alloc defns, and all four sharing malm_rt.zig (ReleaseSafe)") true))))

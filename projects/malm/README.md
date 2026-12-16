@@ -124,6 +124,11 @@ std.mem.Allocator last, and a program's ^:alloc main gets the page
 allocator. Using a buf after free! is undefined behaviour, which the
 interpreter traps as :freed. Z3 and Quint skip generics.
 
+Modules share one runtime with --rt (T519): malm emit-rt -o malm_rt.zig
+writes the helpers (index and shift checks, rem, invariant checks) once, and
+malm emit-module FILE --rt malm_rt.zig makes the module import them instead
+of carrying its own ~120-line copy. Without --rt a module stays standalone.
+
 Modules (M2, T503): malm emit-module FILE -o OUT.zig writes a Zig module with
 no main: its structs are pub under their own names, with :defaults (what Zig's
 .{} leaves out) and :methods (Zig methods), and (T505) each defn is pub under
