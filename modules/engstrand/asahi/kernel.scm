@@ -503,7 +503,8 @@ obj-m += snd-soc-apple-mca.o snd-soc-apple-speaker-safety.o snd-soc-macaudio.o
                                        %load-path
                                        (string-append "engstrand/asahi/patches/macaudio/" name)))))
                                   '("0001-macaudio-build-for-t8103-out-of-tree.patch"
-                                    "0002-macaudio-route-speakers-to-secondary-under-lease-only.patch")))))))))
+                                    "0002-macaudio-route-speakers-to-secondary-under-lease-only.patch"
+                                    "0003-macaudio-stop-only-speaker-fes.patch")))))))))
     (supported-systems '("aarch64-linux"))
     (home-page "https://github.com/GravityLinux/linux")
     (synopsis "GravityLinux's Apple speaker-safety sound modules for linux-asahi")
