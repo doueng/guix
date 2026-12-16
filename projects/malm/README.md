@@ -66,6 +66,15 @@ per-iteration bound; :max M claims end - start <= M, checked once (:bound).
 Z3 unrolls it to its :max (or its literal bounds), each iteration on its
 condition; one with neither is skipped.
 
+A defstruct :invariant holds where a value changes hands, not after each
+set! (T519): when a struct is built, when a call gets an argument while a
+let-mut variable or &mut parameter is in scope, and when a function returns,
+on its &mut parameters (on every path, as a Zig defer) and on its value when
+the body could take it from one. Each check covers every struct the value
+holds (fields, elements, payloads). In between, a struct may break it, so a
+two-field update such as (= (bit-and consumed forwarded) 0) needs no order.
+Z3 assumes it of every parameter and proves it at each of those points.
+
 Sugar (T519), rewritten to core forms before the checker (a defmacro of
 the same name wins): + - * and and or take any number of operands, + - *
 left to right, each step checked at its type; (cond test v ... :else d)

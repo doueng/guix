@@ -412,6 +412,34 @@
       (let [iv (enc-expr st prog sv pc inv)]
         (add-trap! st :contract pc (str "(not " iv ")"))))))
 
+(defn check-deep-inv!
+  "Traps (:contract, on pc) unless v of type t keeps the invariant of every
+  struct it holds, as malm.interp/check-deep-inv: payloads on their flag or
+  tag."
+  [st prog t v pc]
+  (when (c/carries-inv? (c/prog-inv-maps prog) t)
+    (cond
+      (c/opt? t) (check-deep-inv! st prog (second t) (::v v) (smt-and [pc (::some v)]))
+      (c/err-union? t) (check-deep-inv! st prog (second t) (::v v) (smt-and [pc (::ok v)]))
+      (contains? (:union-map prog) t)
+      (doseq [[var pt] (:payload (get (:union-map prog) t)) :when pt]
+        (check-deep-inv! st prog pt (get (::p v) var)
+                         (smt-and [pc (str "(= " (::tag v) " " (bv-lit 8 (union-idx prog t var)) ")")])))
+      (contains? (:struct-map prog) t)
+      (do (doseq [[_ fz fty] (:fields (get (:struct-map prog) t))]
+            (check-deep-inv! st prog fty (get v fz) pc))
+          (check-struct-inv! st prog t v pc))
+      (contains? (:array-map prog) t)
+      (doseq [x v] (check-deep-inv! st prog (:elem (get (:array-map prog) t)) x pc)))))
+
+(defn exit-invs!
+  "The struct invariants f keeps on return (malm.check :inv-ret,
+  :inv-refs): its value and its &mut parameters as it leaves them."
+  [st prog f env val exit-pc]
+  (when (:inv-ret f) (check-deep-inv! st prog (:ret f) val exit-pc))
+  (doseq [i (:inv-refs f) :let [[z t] (nth (:params f) i)]]
+    (check-deep-inv! st prog t (deref-local (get env z)) exit-pc)))
+
 (defn enc-arith [st f t a b pc]
   (let [x (lit-val t a) y (lit-val t b)]
     (if (and x y)
@@ -638,23 +666,10 @@
                                   el))
                               old))))))))
 
-(defn get-path [st prog val path ivs]
-  (if (empty? path)
-    val
-    (let [[step & more] path
-          [iv & ivs'] ivs]
-      (get-path st prog
-                (if (:field step)
-                  (get val (:field step))
-                  (if-let [k (lit-idx step iv)]
-                    (nth val k)
-                    (select-elem st prog (:ty step) (:ty (:idx step)) iv val)))
-                more ivs'))))
-
 (defn enc-set
   "(set! place v), in malm.interp's order: the index expressions root
-  first, then the value, then each index's bounds; the write; then the
-  invariant of every struct the place passes through."
+  first, then the value, then each index's bounds; the write. No struct
+  invariant until the next call or return (malm.check :inv-args)."
   [st prog env pc e]
   (let [path (:path e)
         ivs (mapv #(when (:idx %) (enc-expr st prog env pc (:idx %))) path)
@@ -663,13 +678,8 @@
         _ (assert (cell? cl) (:root e))
         _ (doseq [[step iv] (map vector path ivs) :when (:idx step)]
             (add-trap! st :bounds pc (idx-oob-pred (:ty (:idx step)) iv (:len step))))
-        new (put-path st prog @(::cell cl) path ivs v)
-        tys (cons (:root-ty e) (map :ty (butlast path)))]
+        new (put-path st prog @(::cell cl) path ivs v)]
     (reset! (::cell cl) new)
-    (doseq [k (range (count path) 0 -1)
-            :let [ty (nth tys (dec k))]
-            :when (seq (:invariant (get (:struct-map prog) ty)))]
-      (check-struct-inv! st prog ty (get-path st prog new (take (dec k) path) ivs) pc))
     v))
 
 (defn enc-for
@@ -932,7 +942,12 @@
                           old))
                       (range n) av))))
     :call (let [callee (get (:by-z prog) (:fn e))
-                args (mapv #(enc-expr st prog env pc %) (:args e))]
+                args (mapv (fn [i a]
+                             (let [v (enc-expr st prog env pc a)]
+                               (when (contains? (:inv-args e) i)
+                                 (check-deep-inv! st prog (:ty a) (deref-local v) pc))
+                               v))
+                           (range) (:args e))]
             (enc-call st prog callee args pc))
     :prim (let [f (:f e)
                 [a-node b-node] (:args e)]
@@ -1002,6 +1017,7 @@
       (doseq [ens (:ensures callee)]
         (let [ev (enc-expr st' prog ens-env exit-pc ens)]
           (add-trap! st' :postcondition exit-pc (str "(not " ev ")"))))
+      (exit-invs! st' prog callee cenv val exit-pc)
       val)))
 
 (defn emit-datatypes
@@ -1234,6 +1250,7 @@
         _ (doseq [ens (:ensures f)]
             (let [ev (enc-expr st prog ens-env exit-pc ens)]
               (add-trap! st :postcondition exit-pc (str "(not " ev ")"))))
+        _ (exit-invs! st prog f env val exit-pc)
         ;; a path cut at :unroll goes on with values that mean nothing, so
         ;; a trap counts only where no loop was cut: under the inputs Z3
         ;; finds, the encoding is then exact (each cut is on a real path or

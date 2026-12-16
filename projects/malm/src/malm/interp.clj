@@ -188,11 +188,29 @@
         (buf-val? v) (do (swap! (::buf v) (fn [es] (assoc es k (put-through (nth es k) ks x)))) v)
         :else (assoc v k (put-through (get v k) ks x))))
 
+(defn check-deep-inv
+  "v of type t after the invariant of every struct it holds (a field, an
+  element, a payload; an element not yet written holds none), checked
+  innermost first. Where invariants hold between set!s: calls and returns."
+  [prog env t v]
+  (let [m (c/prog-inv-maps prog)]
+    (when (and (not= ::uninit v) (c/carries-inv? m t))
+      (cond (c/opt? t) (when (some? v) (check-deep-inv prog env (second t) v))
+            (c/err-union? t) (when (contains? v ::ok) (check-deep-inv prog env (second t) (::ok v)))
+            (contains? (:unions m) t) (when-let [pt (get (:payload (get (:unions m) t)) (first v))]
+                                        (check-deep-inv prog env pt (second v)))
+            (contains? (:structs m) t) (do (doseq [[_ fz fty] (:fields (get (:structs m) t))]
+                                             (check-deep-inv prog env fty (get v fz)))
+                                           (check-struct-inv prog env t v))
+            (contains? (:arrays m) t) (doseq [x v] (check-deep-inv prog env (:elem (get (:arrays m) t)) x))))
+    v))
+
 (defn set-place!
   "(set! place v): the index expressions root first, then the value, then
   the bounds of each index in order (a buf's length as it is then); the
-  write; then the invariant of every struct the place passes through,
-  innermost first. Its value is v."
+  write. Its value is v. No struct invariant is checked here: a struct may
+  break it between set!s, and it holds again at the next call or return
+  (check-deep-inv)."
   [prog env e]
   (let [idxs (mapv #(when (:idx %) (ev prog env (:idx %))) (:path e))
         v (ev prog env (:v e))
@@ -209,12 +227,8 @@
         ;; stay undefined, so it is the uninit trap too
         _ (doseq [k (range 1 (count keys))]
             (when (= ::uninit (get-through @cell (subvec keys 0 k))) (trap :uninit)))
-        new (put-through @cell keys v)
-        tys (cons (:root-ty e) (map :ty (butlast (:path e))))]
+        new (put-through @cell keys v)]
     (reset! (::cell (get env (:root e))) new)
-    (doseq [k (range (count keys) 0 -1)
-            :let [ty (nth tys (dec k))]]
-      (check-struct-inv prog env ty (get-through new (subvec keys 0 (dec k)))))
     v))
 
 (defn zero-val [prog t]
@@ -405,7 +419,14 @@
             (when (or (< i 0) (>= i (:len e))) (trap :bounds))
             (assoc a i v))
     :call (let [f (get (:by-z prog) (:fn e))
-                args (mapv #(ev prog env %) (:args e))]
+                ;; each argument in turn, then its struct invariants when
+                ;; check marked it (:inv-args)
+                args (vec (map-indexed (fn [i a]
+                                         (let [v (ev prog env a)]
+                                           (when (contains? (:inv-args e) i)
+                                             (check-deep-inv prog env (:ty a) (if (cell? v) @(::cell v) v)))
+                                           v))
+                                       (:args e)))]
             (when (and *observe* (:owner e)) (*observe* "call" nil (:name e) nil))
             ;; a generic's defn sees the instance's value parameters
             (invoke-fn prog f args (into {} (for [[z a] (:cbind e)] [z (cparam-val env a)]))))
@@ -444,12 +465,20 @@
                      (if-let [v (::propagate (ex-data x))] {::propagated v} (throw x))))]
       ;; a try! that failed returns its error as is: Zig's try skips the
       ;; :ensures check too
-      (if (and (map? res) (contains? res ::propagated))
-        (::propagated res)
-        (let [ens-env (assoc env (:ret-z f) res)]
-          (doseq [ens (:ensures f)]
-            (when-not (ev prog ens-env ens) (trap :postcondition)))
-          res)))))
+      ;; struct invariants hold again when the function returns
+      ;; (malm.check :inv-ret, :inv-refs): the value before :ensures, and
+      ;; the &mut parameters as it leaves them last, on every path (Zig's
+      ;; defer)
+      (let [out (if (and (map? res) (contains? res ::propagated))
+                  (::propagated res)
+                  (let [ens-env (assoc env (:ret-z f) res)]
+                    (when (:inv-ret f) (check-deep-inv prog env (:ret f) res))
+                    (doseq [ens (:ensures f)]
+                      (when-not (ev prog ens-env ens) (trap :postcondition)))
+                    res))]
+        (doseq [i (sort (:inv-refs f)) :let [[z t] (nth (:params f) i)]]
+          (check-deep-inv prog env t @(::cell (get env z))))
+        out))))
 
 (defn prepare [checked]
   (assoc checked :by-z (into {} (map (juxt :z identity) (concat (:imported-fns checked) (:fns checked) (mapcat :fns (:generics checked)))))))

@@ -113,6 +113,26 @@
   [t]
   (and (vector? t) (= :err-union (first t))))
 
+(defn carries-inv?
+  "Whether a value of type t holds a struct with an :invariant, in itself, a
+  field, an element or a payload. m has :structs, :arrays and :unions by
+  type. A generic's instance carries none here: its invariant is checked
+  where it is built."
+  [m t]
+  (letfn [(c? [t]
+            (cond (or (opt? t) (err-union? t)) (c? (second t))
+                  (contains? (:unions m) t) (some c? (vals (:payload (get (:unions m) t))))
+                  (contains? (:structs m) t) (let [s (get (:structs m) t)]
+                                               (or (seq (:invariant s)) (some #(c? (nth % 2)) (:fields s))))
+                  (contains? (:arrays m) t) (c? (:elem (get (:arrays m) t)))
+                  :else false))]
+    (boolean (c? t))))
+
+(defn prog-inv-maps
+  "A checked program's types as carries-inv? takes them."
+  [prog]
+  {:structs (:struct-map prog) :arrays (:array-map prog) :unions (:union-map prog)})
+
 (defn tname [t]
   (cond (opt? t) (str "(? " (tname (second t)) ")")
         (slice? t) (str "(slice " (tname (second t)) ")")
@@ -1124,7 +1144,14 @@
             (fail :E225 (str op ": an argument borrowed as &mut is also used by another argument") (nth args i)))
           (when (not= (count roots) (count (set roots)))
             (fail :E225 (str op ": the same variable is borrowed twice") n))
-          (expect n (cond-> {:op :call :fn (:z f) :name op :args targs :ty (subst binds (:ret f))}
+          (expect n (cond-> {:op :call :fn (:z f) :name op :args targs :ty (subst binds (:ret f))
+                             ;; struct invariants hold at calls: an argument
+                             ;; made while a let-mut variable or &mut parameter
+                             ;; is in scope may hold one mid-update, so it is
+                             ;; checked before the call
+                             :inv-args (if (some :mut (vals (:locals env)))
+                                         (set (keep-indexed (fn [i a] (when (carries-inv? ctx (:ty a)) i)) targs))
+                                         #{})}
                       (:zig-fn f) (assoc :zig-fn (:zig-fn f))
                       (:alloc f) (assoc :alloc true)
                       g (assoc :owner (subst binds (self-inst gi))
@@ -1518,6 +1545,12 @@
         body-env (assoc env :ret ret)
         b (body ctx body-env node body-forms (when-not (= :void ret) ret))]
     (cond-> {:name (:name sig) :z (:z sig) :pub (:pub sig) :ret ret :refs refs :crefs crefs
+             ;; struct invariants hold when the function returns: on its
+             ;; &mut parameters, and on the value when the body could take
+             ;; it from a let-mut variable or &mut parameter
+             :inv-refs (set (filter #(carries-inv? ctx (second (nth ps %))) refs))
+             :inv-ret (boolean (and (carries-inv? ctx ret)
+                                    (or (seq refs) (some #(= :let-mut (:op %)) (filter map? (tree-seq coll? seq b))))))
              :params (mapv (fn [[z t s]] [z t s]) ps)
              :ret-z ret-z
              :requires reqs :ensures enss :reach reaches

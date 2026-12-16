@@ -152,10 +152,51 @@
                         :reach #{:value-branch-write :value-symbolic-for :caught-past-max})]
     (when-not ok (swap! fails inc))))
 
+(def inv-base "(defstruct R [^u32 consumed ^u32 forwarded] {:invariant [(= (bit-and consumed forwarded) 0u32)]})
+(defarray Rs 2 R)
+(defn ^void mark [^(&mut R) r ^u32 bit]
+  (set! (. r :consumed) (bit-or (. r :consumed) bit))
+  (set! (. r :forwarded) (bit-and (. r :forwarded) (bit-xor bit 4294967295u32))))
+(defn ^void half [^(&mut R) r ^u32 bit]
+  (set! (. r :consumed) (bit-or (. r :consumed) bit)))
+(defn ^u32 peek [^R r] (. r :consumed))
+(defn ^R swapped [^R r]
+  (let-mut [s r]
+    (set! (. s :consumed) (. r :forwarded))
+    (set! (. s :forwarded) (. r :consumed))
+    s))
+(defn ^Rs both [] (let-mut [a (array Rs (R 0u32 2u32) (R 1u32 0u32))] (set! (. (aget a 1u32) :forwarded) 1u32) a))
+")
+
+(defn test-invariant-timing []
+  ;; a multi-field invariant may break between set!s: mark writes both
+  ;; fields and the invariant holds when it returns (it trapped after the
+  ;; first write before T519)
+  (agree! "invariant holds across a two-field update" "p1_inv_ok"
+          (str inv-base "(defn ^u32 main [] (let-mut [r (R 0u32 2u32)] (mark r 2u32) (+ (peek (swapped r)) (. r :consumed))))")
+          2)
+  ;; it holds again on return from a function that takes it &mut
+  (agree! "invariant checked when a &mut function returns" "p1_inv_ref"
+          (str inv-base "(defn ^u32 main [] (let-mut [r (R 0u32 2u32)] (half r 2u32) (. r :consumed)))")
+          :contract)
+  ;; a let-mut value mid-update is checked when it is passed on
+  (agree! "invariant checked on an argument from a let-mut" "p1_inv_arg"
+          (str inv-base "(defn ^u32 main [] (let-mut [r (R 0u32 2u32)] (set! (. r :consumed) 2u32) (peek r)))")
+          :contract)
+  ;; and on a returned value, inside an array
+  (agree! "invariant checked on a returned array element" "p1_inv_ret"
+          (str inv-base "(defn ^u32 main [] (. (aget (both) 0u32) :consumed))")
+          :contract)
+  (let [r (into {} (map (juxt :fn :status) (smt/verify-program (core/checked (str inv-base "(defn ^u32 main [] 0u32)")))))]
+    (check! "Z3 proves the two-field update, refutes the half one, the swap and the array"
+            (= r {"mark" :proved "half" :counterexample "peek" :proved "swapped" :proved "both" :counterexample "main" :proved})
+            r)))
+
 (defn -main [& _]
   (reset! fails 0)
   (println "p1_test:")
   (test-sugar)
   (test-for-range)
   (test-z3-agrees)
+  (test-invariant-timing)
   (zero? @fails))

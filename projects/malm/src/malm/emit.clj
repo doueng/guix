@@ -108,7 +108,7 @@
     :free [(:e e)]
     (:some :union-val :err) [(:v e)]
     :ok (if (:v e) [(:v e)] [])
-    :try [(:e e)]
+    (:try :inv-chk) [(:e e)]
     :or-else [(:e e) (:v e)]
     :if-some [(:e e) (:a e) (:b e)]
     :match (into [(:e e)] (map second (:cases e)))
@@ -241,6 +241,7 @@
   (case (:op o)
     :ref (str "*" (zty (:ty o)))
     :cref (str "*const " (zty (:ty o)))
+    :inv-chk (hoist-ty (:e o))
     (zty (:ty o))))
 
 (defn hoist
@@ -276,8 +277,7 @@
                                    (if (:idx s)
                                      (str acc "[@as(usize, @intCast(" (is j) "))]")
                                      (str acc "." (:field s)))))
-                               (if (:ptr e) (str (:root e) ".*") (:root e)) (range n)))
-        tys (vec (cons (:root-ty e) (map :ty (butlast steps))))]
+                               (if (:ptr e) (str (:root e) ".*") (:root e)) (range n)))]
     (if (and stmt? (empty? steps) (= :local (:op (:v e))) (not= (:z (:v e)) (:root e)))
       (str (prefix 0) " = " (expr (:v e)) "; ")
      (str (if stmt? "{ " (str l ": { "))
@@ -290,10 +290,6 @@
                                (str "if (mneg(" (is j) ") or " (is j) " >= " (if (:buf s) (str "(" (prefix j) ").len") (:len s)) ") @panic(\"index out of bounds\"); ")))
                  "} "))
           (prefix (count steps)) " = " v "; "
-          (apply str (for [k (range (count steps) 0 -1)
-                           :let [ty (nth tys (dec k))]
-                           :when (struct-has-inv? ty)]
-                       (str (inv-fn ty "inv") "(&" (prefix (dec k)) "); ")))
           (if stmt? "}" (str "break :" l " " v "; }"))))))
 
 (defn addr-mut-place [e]
@@ -444,7 +440,11 @@
     :aset (hoist [(:arr e) (:idx e) (:v e)] (fn [[a i v]] (str "maset(" a ", " i ", " v ")")))
     ;; a generic's defn is a declaration of its instance's struct; an
     ;; ^:alloc one takes the caller's allocator last
-    :call (hoist (:args e) (fn [as] (str (when-let [o (:owner e)] (str (zty o) ".")) (or (:zig-fn e) (:fn e))
+    ;; an argument check marked (:inv-args) has its struct invariants
+    ;; checked as it is passed (mchk, mchkp in helpers)
+    :inv-chk (str (if (#{:ref :cref} (:op (:e e))) "mchkp(" "mchk(") (expr (:e e)) ")")
+    :call (hoist (vec (map-indexed (fn [i a] (if (contains? (:inv-args e) i) {:op :inv-chk :e a :ty (:ty a)} a)) (:args e)))
+                 (fn [as] (str (when-let [o (:owner e)] (str (zty o) ".")) (or (:zig-fn e) (:fn e))
                                          "(" (str/join ", " (cond-> (vec as) (:alloc e) (conj "__alloc"))) ")")))
     :cparam (:z e)
     :empty-buf (str "@as(" (zty (:ty e)) ", &.{})")
@@ -570,6 +570,8 @@
                  (apply str (for [[_ fz fty] fields]
                               (str "    " fz ": " (zty fty) (when-let [d (dflt fz)] (str " = " (const-expr d))) ",\n")))
                  (apply str (for [[mz fz] methods] (str "\n    pub const " mz " = " fz ";\n")))
+                 ;; what mdeep (helpers) checks of a value of this type
+                 (when (seq invariant) (str "    pub const malm_inv = inv_" z ";\n"))
                  "};\n"
                  (when (seq invariant) (inv-fns z z fields invariant)))))
    (apply str
@@ -582,16 +584,24 @@
   (boolean (some #(or (#{:alloc :free} (:op %)) (and (= :call (:op %)) (:alloc %)))
                  (tree-seq (comp seq children) children e))))
 
-(defn emit-fn [{:keys [z ret params ret-z requires ensures body refs crefs alloc cc-c]}]
-  (binding [*uses* (apply merge-with + (map use-counts (concat [body] requires ensures)))]
+(defn emit-fn [{:keys [z ret params ret-z requires ensures body refs crefs alloc cc-c inv-refs inv-ret]}]
+  (binding [*uses* (apply merge-with + (concat (for [i inv-refs] {(first (nth params i)) 1}) (map use-counts (concat [body] requires ensures))))]
     (let [req-code (when (seq requires)
                      (str "if (comptime safe_mode) {\n"
                           (apply str (for [r requires] (str "        if (!(" (expr r) ")) @panic(\"precondition failed\");\n")))
                           "    }\n    "))
-          body-code (if (seq ensures)
+          ;; struct invariants hold again on return (malm.interp/invoke-fn):
+          ;; the value before :ensures, the &mut parameters last, as a defer
+          ;; runs them on every path
+          inv-code (when (seq inv-refs)
+                     (str "defer { if (comptime safe_mode) { "
+                          (apply str (for [i (sort inv-refs)] (str "mdeep(" (first (nth params i)) "); ")))
+                          "} }\n    "))
+          body-code (if (or (seq ensures) inv-ret)
                       (let [l (label)]
                         (str "const " ret-z ": " (zty ret) " = " l ": { " (tail body {:break l}) " };\n    "
                              "if (comptime safe_mode) {\n"
+                             (when inv-ret (str "        mdeep(&" ret-z ");\n"))
                              (apply str (for [en ensures] (str "        if (!(" (expr en) ")) @panic(\"postcondition failed\");\n")))
                              "    }\n    return " ret-z ";"))
                       (if (= :void ret)
@@ -608,6 +618,7 @@
            (apply str (keep (fn [[p t]] (unused p t)) params))
            (when (and alloc (not (some uses-alloc? (concat [body] requires ensures)))) "_ = __alloc; ")
            req-code
+           inv-code
            body-code "\n}\n"))))
 
 (defn emit-generic
@@ -708,6 +719,51 @@ inline fn msub(comptime T: type, s: []const T, lo: anytype, hi: anytype) []const
         if (mneg(lo) or mneg(hi) or lo > hi or hi > s.len) @panic(\"index out of bounds\");
     }
     return s[@as(usize, @intCast(lo))..@as(usize, @intCast(hi))];
+}
+/// Struct invariants of everything *p holds, innermost first: what malm
+/// checks at calls and returns (malm.interp/check-deep-inv). A struct with
+/// an :invariant declares it as malm_inv.
+fn mcarries(comptime T: type) bool {
+    switch (@typeInfo(T)) {
+        .@\"struct\" => |s| {
+            if (@hasDecl(T, \"malm_inv\")) return true;
+            inline for (s.field_types) |ft| if (comptime mcarries(ft)) return true;
+            return false;
+        },
+        .@\"union\" => |u| {
+            inline for (u.field_types) |ft| if (comptime mcarries(ft)) return true;
+            return false;
+        },
+        .array => |a| return mcarries(a.child),
+        .optional => |o| return mcarries(o.child),
+        .error_union => |e| return mcarries(e.payload),
+        else => return false,
+    }
+}
+fn mdeep(p: anytype) void {
+    const T = @TypeOf(p.*);
+    if (comptime !mcarries(T)) return;
+    switch (@typeInfo(T)) {
+        .@\"struct\" => |s| {
+            inline for (s.field_names) |fname| mdeep(&@field(p.*, fname));
+            if (comptime @hasDecl(T, \"malm_inv\")) T.malm_inv(p);
+        },
+        .@\"union\" => switch (p.*) {
+            inline else => |*x| mdeep(x),
+        },
+        .array => for (p) |*x| mdeep(x),
+        .optional => if (p.*) |*x| mdeep(x),
+        .error_union => if (p.*) |*x| mdeep(x) else |_| {},
+        else => {},
+    }
+}
+fn mchk(v: anytype) @TypeOf(v) {
+    if (comptime safe_mode) mdeep(&v);
+    return v;
+}
+fn mchkp(p: anytype) @TypeOf(p) {
+    if (comptime safe_mode) mdeep(p);
+    return p;
 }
 inline fn maset(a: anytype, idx: anytype, v: @typeInfo(@TypeOf(a)).array.child) @TypeOf(a) {
     if (comptime safe_mode) {
