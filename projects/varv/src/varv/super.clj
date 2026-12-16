@@ -253,6 +253,9 @@
   name, on :thread or else a new thread linked to the one they came from,
   with a brief built from them (model/accept-plan). Its repo and check come
   from the source thread's last Worker unless :project or :repo say otherwise.
+  Low/medium follow-ups with a check default to the lightweight :quick workflow
+  (no verify.html or separate Opus review), while :high items default to :change;
+  all-:low accepts also use policy's :quick-model when allowed in :worker-models.
   The start records the items accepted in the same commit, so a refused start
   accepts nothing; a new thread and its start are first decided on a copy of
   the state, so a start the model would refuse makes no empty thread. Returns
@@ -260,12 +263,21 @@
   [c principal {:keys [id args] :as cmd}]
   (let [st @(:state c)
         {:keys [ids source title brief]} (model/accept-plan st (:ids args) (:brief args))
+        fs (map #(get-in st [:followups %]) ids)
+        small? (not-any? #(= :high (:severity %)) fs)
+        all-low? (every? #(= :low (:severity %)) fs)
+        pol (policy c)
+        quick-model (when (and all-low? (nil? (:model args)) (:quick-model pol)
+                               (some #{(:quick-model pol)} (:worker-models pol)))
+                      (:quick-model pol))
         ;; What the source thread's last Worker or the named project brings.
         base (dissoc (resolve-start c (merge (select-keys args [:project :repo :check :model]) {:thread source})) :thread)
-        ;; A change needs a check; with none known, the source's workflow.
-        workflow (or (some-> (:workflow args) keyword) (if (:check base) :change (or (:workflow base) :change)))
+        ;; Low/medium follow-ups with a check take :quick; :high takes :change; without a check, the source's workflow.
+        workflow (or (some-> (:workflow args) keyword)
+                     (if (:check base) (if small? :quick :change) (or (:workflow base) :change)))
         start (fn [thread] (assoc cmd :command :start-worker!
-                                  :args (merge base {:workflow workflow :thread thread :brief brief :accepts ids} (select-keys args [:for]))))
+                                  :args (cond-> (merge base {:workflow workflow :thread thread :brief brief :accepts ids} (select-keys args [:for]))
+                                          quick-model (assoc :model quick-model))))
         thread-cmd {:id (str id "-thread") :command :thread! :args {:title title :parent source}}]
     (when-not (:thread args)
       ;; The seq only orders, so a provisional one past every event will do.

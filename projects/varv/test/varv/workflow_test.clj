@@ -243,7 +243,7 @@
     (is (= ["artifact verify.html"] (:gates (second (:phases j)))))))
 
 (def ^:private shipped
-  [:bug-fix :change :investigation])
+  [:bug-fix :change :investigation :quick])
 
 (deftest review-model-matches-fable-workers
   (is (= wf/default-review-model (wf/review-model nil)))
