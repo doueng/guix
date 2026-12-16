@@ -1,0 +1,25 @@
+/* YouTube quiet (T489): the page's players take no room; mpv plays beside. */
+ytd-watch-flexy #player,
+ytd-watch-flexy #player-container-outer,
+ytd-watch-flexy #full-bleed-container,
+ytd-watch-flexy #player-full-bleed-container,
+ytd-miniplayer,
+ytd-video-preview,
+#video-preview,
+#inline-preview-player,
+ytd-reel-video-renderer #shorts-player,
+ytd-reel-video-renderer video,
+#movie_player video {
+  display: none !important;
+}
+
+ytd-watch-flexy #primary-inner::before {
+  content: "Plays in mpv: M sends this video at its time, gm a hinted link";
+  display: block;
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font: 500 14px/1.4 Roboto, Arial, sans-serif;
+  color: var(--yt-spec-text-secondary, #aaa);
+  background: var(--yt-spec-badge-chip-background, rgba(255, 255, 255, 0.1));
+}

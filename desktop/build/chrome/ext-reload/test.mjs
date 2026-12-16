@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -50,14 +50,19 @@ writeFileSync(join(proj, 'build.json'), JSON.stringify({
   'ext/manifest.json': manifest('1.1', { incognito: 'split', commands: { go: { description: 'go', suggested_key: { default: 'Ctrl+Shift+Y' } } } }),
 }));
 const config = join(tmp, 'extensions.edn');
-writeFileSync(config, `{"target" {:dir "${proj}" :ext "ext" :build ["snabb" "-e" "(doseq [[f s] (cheshire.core/parse-string (slurp \\"build.json\\"))] (spit f s))"]}
- "missing" {:dir "${proj}" :ext "ext2"}}`);
+writeFileSync(config, `{"target" {:dir "${proj}" :ext "ext" :play true :build ["snabb" "-e" "(doseq [[f s] (cheshire.core/parse-string (slurp \\"build.json\\"))] (spit f s))"]}
+ "missing" {:dir "${proj}" :ext "ext2"}
+ "quiet" {:dir "${proj}" :ext "ext2" :profiles ["youtube"]}}`);
+// yt-play's stand-in for /play (T489): prints its argv, fails for a URL with "novideo".
+const ytPlay = join(tmp, 'yt-play');
+writeFileSync(ytPlay, '#!/usr/bin/env bash\nprintf "%s|" "$@"; echo; [[ $2 != *novideo* ]]\n');
+spawnSync('chmod', ['+x', ytPlay]);
 mkdirSync(join(proj, 'ext2'));
 writeFileSync(join(proj, 'ext2/manifest.json'), JSON.stringify({ manifest_version: 3, name: 'never loaded', version: '1' }));
 // Chrome's Preferences as ext-reload reads them: the target is loaded and Allow in Incognito is off.
 const prefs = join(tmp, 'Preferences');
 writeFileSync(prefs, JSON.stringify({ extensions: { settings: { [keyId]: { location: 4 } } } }));
-const env = { ...process.env, EXT_RELOAD_PORT: String(PORT), EXT_RELOAD_CONFIG: config,
+const env = { ...process.env, EXT_RELOAD_PORT: String(PORT), EXT_RELOAD_CONFIG: config, EXT_RELOAD_YT_PLAY: ytPlay,
               EXT_RELOAD_HELPER_SRC: helperSrc, EXT_RELOAD_HELPER_DIR: helperDir, EXT_RELOAD_CHROME_PREFS: prefs };
 const cli = (...args) => spawnSync('bb', [BIN, ...args], { env, encoding: 'utf8' });
 
@@ -69,6 +74,29 @@ try {
   let r = cli('target', '--no-build');
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /helper is not connected/, 'says so when Chrome has no helper');
+
+  // /play (T489): vimium-cljs's M posts a video; only an extension listed with :play gets in.
+  const play = (origin, body) => new Promise((res, rej) => {
+    const req = request({ host: '127.0.0.1', port: PORT, path: '/play', method: 'POST',
+                          headers: { 'content-type': 'application/json', ...(origin && { origin }) } },
+      (resp) => { let s = ''; resp.on('data', (d) => (s += d)); resp.on('end', () => res({ status: resp.statusCode, body: s })); });
+    req.on('error', rej);
+    req.end(JSON.stringify(body));
+  });
+  const video = { url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', start: 75.5, hovered: 'https://www.youtube.com/watch?v=abcdefghijk' };
+  let p = await play(`chrome-extension://${keyId}`, video);
+  assert.equal(p.status, 200, p.body);
+  assert.deepEqual(JSON.parse(p.body), { ok: true, message: `send|${video.url}|--start|75.5|--hovered|${video.hovered}|` },
+    'the listed extension gets yt-play send with the page\'s URL, time and hovered link');
+  p = await play(`chrome-extension://${keyId}`, { url: 'https://www.youtube.com/novideo' });
+  assert.equal(JSON.parse(p.body).ok, false, 'yt-play\'s failure comes back as ok false');
+  for (const origin of [undefined, 'https://evil.example', 'chrome-extension://abcdefghijklmnopabcdefghijklmnop']) {
+    p = await play(origin, video);
+    assert.equal(p.status, 403, `origin ${origin} is refused`);
+  }
+  r = cli('load', 'quiet', '--no-build');
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /quiet is for youtube's Chrome only/, 'a profile\'s extension never goes to your Chrome');
 
   const profile = join(tmp, 'profile');
   // --no-documents-portal: no file chooser here, and a stale portal mount makes bwrap refuse to start.
@@ -147,7 +175,7 @@ try {
 
   r = cli('missing');
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /has not loaded "never loaded" from this repo\. Load it with: ext-reload load missing \(chrome-unified loads it into each Chrome it starts\)/);
+  assert.match(r.stderr, /has not loaded "never loaded" from this repo\. Load it with: ext-reload load missing \(once; Chrome keeps it in your profile\)/);
 
   r = cli('list');
   assert.equal(r.status, 0, r.stderr);

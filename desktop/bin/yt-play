@@ -1,29 +1,37 @@
 #!/usr/bin/env snabb
-;; yt-play (T489): browse YouTube in Chrome, watch in mpv. One mpv, app id
-;; dev.engstrand.YtPlayer, decodes on the AVD (VA-API) and hands its NV12
-;; frames to segel as dma-bufs (--vo=dmabuf-wayland), which puts them on the
-;; display's overlay plane: the GPU composes nothing for the video. segel's
+;; yt-play (T489): the YouTube workspace. Workspace 5 (Cmd+O) holds a minimal
+;; Chrome on YouTube, a third of the width on the left, and one mpv, two thirds
+;; on the right. The browser is an --app window of its own profile
+;; (~/.var/app/com.google.Chrome/data/youtube-app): no tabs, no toolbar, its
+;; own YouTube login, sound off (--mute-audio), and the youtube-quiet extension
+;; (desktop/build/chrome/youtube-quiet), which stops the page from playing or
+;; showing video. vimium-cljs's M (the page's video at its time, or the hovered
+;; link) and gm (a hinted link) post the video to ext-reload's hub, which runs
+;; yt-play send; mpv loads it in place (loadfile replace).
+;;
+;; mpv, app id dev.engstrand.YtPlayer, decodes on the AVD (VA-API) and hands its
+;; NV12 frames to segel as dma-bufs (--vo=dmabuf-wayland), which puts them on
+;; the display's overlay plane: the GPU composes nothing for the video. segel's
 ;; yt-player rule keeps glass off the window, as a glass rim over the video
 ;; would force composition. Every open after the first goes to the same mpv
 ;; over its IPC socket ($XDG_RUNTIME_DIR/yt-mpv.sock), so the window stays.
 ;;
+;;   yt-play workspace     start what is missing (browser, idle player), lay them out
+;;   yt-play send URL [--start S] [--hovered LINK]
+;;                         what M sends: URL's video at S (the page's time), else
+;;                         the video LINK points at; exits 1 when neither is one
 ;;   yt-play open URL [--start S] [--fullscreen] [--queue]
-;;   yt-play from-chrome [--fullscreen] [--queue] [--dry-run]
-;;                         the active YouTube tab's video at its time, paused
-;;                         and kept open, or on a feed page the hovered link
-;;   yt-play toggle-fullscreen   (plays from Chrome, fullscreen, when no player runs)
-;;   yt-play layout split-50|split-65|toggle   mpv's share beside Chrome
-;;   yt-play pause | seek ±N | speed N | next | stop
+;;   yt-play pause | seek ±N | speed N | next | fullscreen | stop
 ;;   yt-play status        EDN: title, time, codec, hwdec, vo, segel's plane counters
 ;;   yt-play update-ytdlp  the latest yt-dlp into ~/.local/share/yt-play, used
 ;;                         before Guix's (which fetches its EJS challenge solver
 ;;                         from GitHub each time, while the release bundles it)
 ;;
-;; History: a video sent from a watch tab is written back to that tab when mpv
-;; unloads it (another video, or quit): the paused tab seeks to mpv's position
-;; and plays a moment muted, so YouTube's own player reports the progress, or
-;; near the end when mpv got past 95 %, so YouTube marks it watched. A video
-;; from a feed page has no tab, so nothing is written back.
+;; Positions: mpv writes its place in a video when it unloads it (another video,
+;; or quit), so the video resumes there next time unless the page gave a time.
+;; Nothing goes back to YouTube's watch history: the browser's page never plays,
+;; and a page Chrome never showed loads no media, so a hidden page cannot play
+;; for it either (docs/yt-play.html).
 ;;
 ;; The ytdl format prefers VP9 SDR (AVD decodes it; capped at :max-height,
 ;; 1440 unless ~/.config/yt-play/config.edn says otherwise), then H.264 at
@@ -45,7 +53,6 @@
          '[segel-ipc :as segel])
 
 (def app-id "dev.engstrand.YtPlayer")
-(def chrome-class "google-chrome")
 (def home (System/getProperty "user.home"))
 
 (defn- env [k] (not-empty (System/getenv k)))
@@ -70,6 +77,15 @@
   []
   (merge {:max-height 1440}
          (try (edn/read-string (slurp (config-file))) (catch Exception _ nil))))
+
+(def workspace
+  "The YouTube workspace's number; desktop/configs/segel/init.clj's rules and
+  Cmd+O name the same one."
+  5)
+
+(def browser-share
+  "The browser's part of the workspace's width; mpv takes the rest."
+  (/ 1.0 3))
 
 ;; ---------------------------------------------------------------- URLs
 
@@ -116,14 +132,10 @@
 
 (defn watch-url
   "The canonical URL mpv plays for video ID: no playlist, no time, so mpv's
-  saved position and the history sync key on the video alone."
+  saved position keys on the video alone. YT_PLAY_WATCH_URL, a format with one
+  %s, stands in for a test (a local clip)."
   [id]
-  (str "https://www.youtube.com/watch?v=" id))
-
-(defn video-id
-  "The video id in mpv's PATH (our canonical URL or any YouTube URL), or nil."
-  [path]
-  (:id (parse-url path)))
+  (format (or (env "YT_PLAY_WATCH_URL") "https://www.youtube.com/watch?v=%s") id))
 
 ;; -------------------------------------------------------------- mpv argv
 
@@ -147,34 +159,25 @@
       (some-> (fs/which "mpv") str)
       (str home "/.guix-home/profile/bin/mpv")))
 
+;; -------------------------------------------------------------- mpv argv
+
 (defn hook-lua
-  "mpv calls back into yt-play: on each unload (another video, quit) with the
-  video's last position, for the history sync, and once at shutdown, to give
-  Chrome its width back. Detached, so mpv neither waits nor kills them."
+  "mpv writes its place in a video whenever it unloads it (another video, or
+  quit), so the video resumes there next time."
   []
-  (str/replace "local yt_play = YT_PLAY
-local function run(args)
-  mp.command_native({name = 'subprocess', args = args, playback_only = false, detach = true})
-end
-mp.add_hook('on_unload', 50, function()
-  local path = mp.get_property('path')
-  local pos = mp.get_property_number('time-pos')
-  if path and pos then
-    run({yt_play, '_unloaded', path, string.format('%.3f', pos),
-         string.format('%.3f', mp.get_property_number('duration') or 0)})
-  end
+  "mp.add_hook('on_unload', 50, function()
+  if mp.get_property_number('time-pos') then mp.command('write-watch-later-config') end
 end)
-mp.register_event('shutdown', function() run({yt_play, '_closed'}) end)
-" "YT_PLAY" (json/generate-string (str (fs/path bin-dir "yt-play")))))
+")
 
 (defn mpv-argv
-  "mpv's argv for a new player playing URL from START."
+  "mpv's argv for a new player: playing URL from START, or idle without one."
   [{:keys [mpv socket hook ytdlp max-height url start fullscreen]}]
   (cond-> [mpv
            (str "--wayland-app-id=" app-id)
            "--vo=dmabuf-wayland" "--hwdec=vaapi" "--vaapi-device=/dev/dri/renderD128"
            (str "--input-ipc-server=" socket)
-           "--keep-open=yes" "--osd-duration=1000" "--save-position-on-quit"
+           "--idle=yes" "--keep-open=yes" "--osd-duration=1000" "--save-position-on-quit"
            "--force-window=immediate"
            (str "--script-opts=osc-hidetimeout=1000" (when ytdlp (str ",ytdl_hook-ytdl_path=" ytdlp)))
            (str "--ytdl-format=" (format-string max-height))
@@ -182,9 +185,9 @@ mp.register_event('shutdown', function() run({yt_play, '_closed'}) end)
            ;; the solver, which the release yt-dlp bundles and Guix's fetches.
            (str "--ytdl-raw-options=js-runtimes=node" (when-not ytdlp ",remote-components=ejs:github"))]
     hook (conj (str "--script=" hook))
-    start (conj (str "--start=" start))
+    (and url start) (conj (str "--start=" start))
     fullscreen (conj "--fullscreen")
-    true (conj "--" url)))
+    url (conj "--" url)))
 
 ;; --------------------------------------------------------------- mpv IPC
 
@@ -224,31 +227,49 @@ mp.register_event('shutdown', function() run({yt_play, '_closed'}) end)
 
 (defn prop [name] (let [r (ipc! ["get_property" name])] (when (= "success" (:error r)) (:data r))))
 
-;; --------------------------------------------------------------- state
-
-(defn- state-file [name] (str (state-dir) "/" name))
-
-(defn read-state [name] (try (edn/read-string (slurp (state-file name))) (catch Exception _ nil)))
-
-(defn write-state! [name v]
-  (fs/create-dirs (state-dir))
-  (spit (state-file name) (pr-str v)))
-
 (defn notify! [msg]
   (binding [*out* *err*] (println "yt-play:" msg))
   (try (p/sh "notify-send" "-a" "YouTube" "yt-play" msg) (catch Exception _ nil)))
 
-;; --------------------------------------------------------------- open
-
 (defn- wait-for [ms f]
   (loop [t 0]
-    (or (f) (when (< t ms) (Thread/sleep 100) (recur (+ t 100))))))
+    (or (try (f) (catch Exception _ nil))
+        (when (< t ms) (Thread/sleep 100) (recur (+ t 100))))))
+
+;; --------------------------------------------------------------- segel
+
+(def browser-class
+  "The Wayland app id Chrome gives an --app window on youtube.com in a profile's
+  Default: chrome-<host>__-<profile directory>."
+  "chrome-www.youtube.com__-Default")
+
+(defn- by-class [c] (first (filter #(= c (:class %)) (segel/clients))))
+(defn- client-id [c] (segel/id (:address c)))
+(defn- ws-of [c] (get-in c [:workspace :id]))
+
+(defn layout-tree
+  "The workspace's layout: BROWSER on the left, PLAYER the rest."
+  [browser player]
+  [:hsplit {:ratio browser-share} [:win browser] [:win player]])
+
+(defn arrange!
+  "Put the browser and the player on the YouTube workspace, side by side, when
+  both are up; a no-op outside segel."
+  []
+  (when (segel?)
+    (let [b (by-class browser-class) pl (by-class app-id)]
+      (doseq [w [b pl] :when (and w (not= workspace (ws-of w)))]
+        (segel/ctl (list 'segel.main/move-window-to-workspace! (client-id w) workspace)))
+      (when (and b pl)
+        (segel/ctl (list 'segel.main/set-layout! workspace (layout-tree (client-id b) (client-id pl))))))))
+
+;; --------------------------------------------------------------- player
 
 (defn start-player!
-  "A new mpv playing URL, detached from this process."
+  "A new mpv, detached from this process: playing URL, or idle without one."
   [url opts]
   (fs/create-dirs (state-dir))
-  (let [hook (state-file "hook.lua")
+  (let [hook (str (state-dir) "/hook.lua")
         log (str (or (env "XDG_STATE_HOME") (str home "/.local/state")) "/yt-play/mpv.log")]
     (spit hook (hook-lua))
     (fs/create-dirs (fs/parent log))
@@ -261,193 +282,86 @@ mp.register_event('shutdown', function() run({yt_play, '_closed'}) end)
         (notify! (str "mpv did not start; see " log)))))
 
 (defn open!
-  "Play URL in the player: the running one (its window reused), else a new one."
-  [url {:keys [queue fullscreen] :as opts}]
+  "Play URL in the player: the running one (its window reused), else a new one
+  laid out beside the browser."
+  [url {:keys [fullscreen] :as opts}]
   (let [parsed (parse-url url)
         url (if parsed (watch-url (:id parsed)) url)
         start (or (:start opts) (:start parsed))
         opts (assoc opts :start start)]
     (if (running?)
       (do (ipc! (loadfile-command url opts))
-          (when-not queue (ipc! ["set_property" "fullscreen" (boolean fullscreen)])))
-      (start-player! url opts))))
-
-;; --------------------------------------------------------------- Chrome
-
-(def probe-js
-  "What a YouTube tab shows, without touching it."
-  "(() => { const h = [...document.querySelectorAll(':hover')].pop();
-  const a = h && h.closest('a[href*=\"/watch\"], a[href*=\"/shorts/\"]');
-  return {url: location.href, title: document.title, focus: document.hasFocus(),
-          visible: document.visibilityState === 'visible', hovered: a ? a.href : null}; })()")
-
-(defn take-js
-  "Where the tab's video is (null during an ad, whose time is the ad's);
-  PAUSE? pauses it too."
-  [pause?]
-  (str "((pause) => { const p = document.getElementById('movie_player');
-  const v = document.querySelector('video.html5-main-video') || [...document.querySelectorAll('video')].find(v => !v.paused) || document.querySelector('video');
-  const ad = !!document.querySelector('.ad-showing');
-  const t = ad || !v ? null : v.currentTime;
-  if (pause) { if (p && p.pauseVideo) p.pauseVideo(); else if (v) v.pause(); }
-  return {t: t}; })(" (boolean pause?) ")"))
-
-(defn sync-js
-  "Seek the paused watch tab to POS and play a moment muted, so YouTube's
-  player reports the progress; near the end when POS is past 95 % of DUR,
-  so it counts as watched (paused before its autoplay starts)."
-  [pos dur]
-  (str "(async (pos, dur) => { const p = document.getElementById('movie_player');
-  const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
-  if (!p || !p.seekTo) { if (!v) return 'no-player'; }
-  const done = dur > 0 && pos >= dur * 0.95;
-  const at = done ? Math.max(0, dur - 3) : pos;
-  const muted = p && p.isMuted ? p.isMuted() : v.muted;
-  if (p && p.mute) p.mute(); else v.muted = true;
-  if (p && p.seekTo) p.seekTo(at, true); else v.currentTime = at;
-  if (p && p.playVideo) p.playVideo(); else await v.play();
-  await new Promise(r => setTimeout(r, done ? 2500 : 1500));
-  if (p && p.pauseVideo) p.pauseVideo(); else v.pause();
-  if (!muted) { if (p && p.unMute) p.unMute(); else v.muted = false; }
-  return done ? 'watched' : 'synced'; })(" pos ", " dur ")"))
-
-(defn devtools-dir [] (devtools/dir))
-
-(defn- call! [method params & opts]
-  (apply devtools/call! (devtools-dir) method params :timeout-ms 10000 opts))
-
-(defn eval-in!
-  "Evaluate JS in the page TARGET-ID and return its value, or nil."
-  [target-id js & {:keys [await]}]
-  (when-let [session (get-in (call! "Target.attachToTarget" {:targetId target-id :flatten true}) [:result :sessionId])]
-    (try
-      (get-in (call! "Runtime.evaluate" {:expression js :returnByValue true :awaitPromise (boolean await)}
-                     :session session)
-              [:result :result :value])
-      (finally (call! "Target.detachFromTarget" {:sessionId session})))))
-
-(defn youtube-tabs
-  "Chrome's pages on a YouTube host: [{:targetId :url :title}]."
-  []
-  (for [t (get-in (call! "Target.getTargets" {}) [:result :targetInfos])
-        :when (= "page" (:type t))
-        :let [host (try (some-> (URI. (:url t)) .getHost str/lower-case) (catch Exception _ nil))]
-        :when ((youtube-hosts) host)]
-    t))
-
-(defn chrome-title
-  "The focused Chrome window's title, else the last focused one's; nil
-  without segel."
-  []
-  (try (when (segel?)
-         (let [cs (filter #(= chrome-class (:class %)) (segel/clients))]
-         (:title (first (sort-by :focusHistoryID cs)))))
-       (catch Exception _ nil)))
-
-(defn pick-tab
-  "The tab the person looks at among PROBES ([{:targetId :focus :visible :title}]):
-  the one with focus, else a visible one titled as the Chrome window WINDOW-TITLE,
-  else the only visible one."
-  [probes window-title]
-  (let [visible (filter :visible probes)]
-    (or (first (filter :focus probes))
-        (when window-title
-          (first (filter #(and (seq (:title %)) (str/starts-with? window-title (:title %))) visible)))
-        (when (= 1 (count visible)) (first visible)))))
+          (when fullscreen (ipc! ["set_property" "fullscreen" true])))
+      (do (start-player! url opts)
+          (wait-for 5000 #(when (segel?) (by-class app-id)))
+          (arrange!)))))
 
 (defn plan
-  "What from-chrome plays for TAB (its probe) and the TAKE from its page:
-  {:url :start :target}, :target the watch tab to sync back to; nil when the
-  tab shows no video and hovers no video link."
-  [tab take]
-  (if-let [{:keys [id start]} (parse-url (:url tab))]
-    {:url (watch-url id) :start (or (:t take) start) :target (:targetId tab) :id id}
-    (when-let [{:keys [id start]} (parse-url (:hovered tab))]
-      {:url (watch-url id) :start start :id id})))
+  "What M sent from a page: {:url :start} for the page URL's video at START
+  (the page's time; 0 or less is none, so mpv's saved place or the URL's t=
+  wins), else for the video HOVERED points at; nil when neither is a video."
+  [{:keys [url start hovered]}]
+  (let [start (when (and start (pos? start)) start)]
+    (if-let [v (parse-url url)]
+      {:url (watch-url (:id v)) :start (or start (:start v))}
+      (when-let [v (parse-url hovered)]
+        {:url (watch-url (:id v)) :start (:start v)}))))
 
-(defn from-chrome! [{:keys [dry-run] :as opts}]
-  (if-not (devtools/held? (devtools-dir))
-    (notify! "Chrome has no DevTools pipe: Chrome refuses one on its default profile (T494).")
-    (let [probes (for [t (youtube-tabs)] (merge t (eval-in! (:targetId t) probe-js)))
-          tab (pick-tab probes (chrome-title))
-          watch? (some-> tab :url parse-url)
-          take (when watch? (eval-in! (:targetId tab) (take-js (not dry-run))))
-          pl (when tab (plan tab take))]
-      (cond (nil? tab) (notify! "No YouTube tab in view.")
-            (nil? pl) (notify! "Not a video: open one, or point at one in the feed.")
-            dry-run (prn pl)
-            :else (do (when (:target pl)
-                        (write-state! "tabs.edn" (assoc (read-state "tabs.edn") (:id pl) {:target (:target pl)})))
-                      (open! (:url pl) (select-keys (merge opts pl) [:start :fullscreen :queue])))))))
+(defn send!
+  "yt-play send: play what PAGE ({:url :start :hovered}) points at; the message
+  for the person, and whether it played."
+  [page]
+  (if-let [{:keys [url start]} (plan page)]
+    (do (open! url {:start start})
+        {:ok true :message (str "Playing in mpv" (when start (format " from %d:%02d" (long (quot start 60)) (long (mod start 60)))))})
+    {:ok false :message "Not a video: open one, point at one, or hint one with gm"}))
 
-(defn unloaded!
-  "mpv left PATH at POS of DUR seconds: write it back to the video's watch tab."
-  [path pos dur]
-  (write-state! "unloaded.edn" {:path path :pos pos :duration dur})
-  (let [id (video-id path)
-        target (:target (get (read-state "tabs.edn") id))]
-    (when (and target (devtools/held? (devtools-dir))
-               (some #(and (= target (:targetId %)) (= id (video-id (:url %)))) (youtube-tabs)))
-      (let [r (eval-in! target (sync-js (parse-double pos) (parse-double dur)) :await true)]
-        (write-state! "synced.edn" {:id id :pos (parse-double pos) :result r})
-        r))))
+;; -------------------------------------------------------------- browser
 
-;; --------------------------------------------------------------- segel
+(defn browser-profile []
+  (or (env "YT_PLAY_BROWSER_PROFILE") (str home "/.var/app/com.google.Chrome/data/youtube-app")))
 
-(defn- ctl-edn [form] (let [s (segel/ctl form)] (try (edn/read-string s) (catch Exception _ s))))
-(defn- client-id [c] (segel/id (:address c)))
-(defn- ws-of [c] (get-in c [:workspace :id]))
-
-(defn player-window [] (first (filter #(= app-id (:class %)) (segel/clients))))
-
-(defn split-tree
-  "The layout with Chrome on the left and the player taking SHARE of the width."
-  [chrome player share]
-  [:hsplit {:ratio (- 1.0 share)} [:win chrome] [:win player]])
-
-(defn ws-tree [ws] (ctl-edn (list 'get-in '@segel.main/wm [:ws-trees ws])))
-
-(defn layout!
-  "split-50 (dwindle's halves), split-65 (the player 65 %), or toggle."
-  [mode]
-  (let [player (when (segel?) (player-window))
-        ws (ws-of player)
-        chrome (first (filter #(and (= chrome-class (:class %)) (= ws (ws-of %))) (segel/clients)))
-        ours (read-state "layout.edn")
-        current (ws-tree ws)
-        mine? (and current (= current (:tree ours)))
-        mode (if (= mode "toggle") (if mine? "split-50" "split-65") mode)]
-    (cond (nil? player) (notify! "No player window.")
-          (and current (not mine?)) (notify! "This workspace has a layout of its own; left as it is.")
-          (= mode "split-50") (do (when mine? (segel/ctl (list 'segel.main/set-layout! ws nil)))
-                                   (fs/delete-if-exists (state-file "layout.edn")))
-          (= mode "split-65") (if-not chrome
-                                 (notify! "No Chrome window beside the player.")
-                                 (let [tree (split-tree (client-id chrome) (client-id player) 0.65)]
-                                   (segel/ctl (list 'segel.main/set-layout! ws tree))
-                                   (write-state! "layout.edn" {:ws ws :tree tree})))
-          :else (notify! (str "unknown layout " mode)))))
-
-(defn ours-after-close?
-  "Whether CURRENT, a workspace's layout once the player closed, is still the
-  split TREE yt-play set: as set, or as segel prunes it when the player's
-  window goes (Chrome alone)."
-  [tree current]
-  (let [[_ _ chrome] tree]
-    (boolean (and current (#{tree chrome} current)))))
-
-(defn closed!
-  "mpv quit: the workspace's layout goes back to dwindle when it is still ours."
+(defn browser-pipe
+  "The browser's DevTools FIFOs: chrome-unified gives it a pipe, as it runs on
+  a profile of its own, and ext-reload autoload loads its extensions there."
   []
-  (when-let [{:keys [ws tree]} (when (segel?) (read-state "layout.edn"))]
-    (fs/delete-if-exists (state-file "layout.edn"))
-    (try (when (ours-after-close? tree (ws-tree ws)) (segel/ctl (list 'segel.main/set-layout! ws nil)))
-         (catch Exception _ nil))))
+  (or (env "YT_PLAY_BROWSER_PIPE") (str (runtime-dir) "/yt-chrome-devtools")))
+
+(defn browser-env
+  "What chrome-unified needs to start the YouTube browser. --test-type keeps
+  Chrome's bar about the pipe's --disable-blink-features flag (T494) out of the
+  app window; --mute-audio makes sure the page never sounds."
+  []
+  {"CHROME_UNIFIED_ARGS" (str/join " " [(str "--user-data-dir=" (browser-profile))
+                                         "--app=https://www.youtube.com" "--mute-audio" "--test-type"
+                                         "--no-first-run" "--no-default-browser-check"])
+   "CHROME_DEVTOOLS_DIR" (browser-pipe)
+   "EXT_RELOAD_PROFILE" "youtube"})
+
+(defn browser-running? [] (devtools/held? (browser-pipe)))
+
+(defn start-browser! []
+  (fs/create-dirs (browser-profile))
+  (p/process [(or (env "YT_PLAY_CHROME") (str bin-dir "/chrome-unified"))]
+             {:extra-env (browser-env) :in "" :out :inherit :err :inherit}))
+
+(defn workspace!
+  "Cmd+O: start the browser and an idle player when they are not running, then
+  lay them out (segel's rules already put both on the workspace)."
+  []
+  (let [browser? (browser-running?)]
+    (when-not browser? (start-browser!))
+    (when-not (running?) (start-player! nil {}))
+    (when (segel?)
+      (wait-for (if browser? 3000 30000) #(and (by-class browser-class) (by-class app-id))))
+    (arrange!)))
+
+;; --------------------------------------------------------------- status
 
 (defn plane-counters
   "segel's overlay-plane counters ({:video-plane n ...}), nil without them."
   []
-  (try (when (segel?) (not-empty (ctl-edn '(select-keys (segel.main/perf) [:video-plane :video-plane-rejected :direct-scanout]))))
+  (try (when (segel?) (not-empty (edn/read-string (segel/ctl '(select-keys (segel.main/perf) [:video-plane :video-plane-rejected :direct-scanout])))))
        (catch Exception _ nil)))
 
 (defn status []
@@ -480,15 +394,15 @@ mp.register_event('shutdown', function() run({yt_play, '_closed'}) end)
 ;; --------------------------------------------------------------- main
 
 (defn parse-opts
-  "ARGS as [positional {:start :fullscreen :queue :dry-run}]."
+  "ARGS as [positional {:start :fullscreen :queue :hovered}]."
   [args]
   (loop [[a & more] args pos [] m {}]
     (cond (nil? a) [pos m]
           (= a "--start") (recur (rest more) pos (assoc m :start (or (parse-time (first more))
                                                                        (throw (ex-info (str "bad --start " (first more)) {})))))
+          (= a "--hovered") (recur (rest more) pos (assoc m :hovered (first more)))
           (= a "--fullscreen") (recur more pos (assoc m :fullscreen true))
           (= a "--queue") (recur more pos (assoc m :queue true))
-          (= a "--dry-run") (recur more pos (assoc m :dry-run true))
           :else (recur more (conj pos a) m))))
 
 (defn- number [s]
@@ -498,26 +412,25 @@ mp.register_event('shutdown', function() run({yt_play, '_closed'}) end)
   (or (ipc! command) (do (notify! "No player running.") nil)))
 
 (defn usage []
-  (println "yt-play open URL [--start S] [--fullscreen] [--queue] | from-chrome [--fullscreen] [--queue] [--dry-run]")
-  (println "        toggle-fullscreen | layout split-50|split-65|toggle | pause | seek ±N | speed N | next | stop")
-  (println "        status | update-ytdlp"))
+  (println "yt-play workspace | send URL [--start S] [--hovered LINK] | open URL [--start S] [--fullscreen] [--queue]")
+  (println "        pause | seek ±N | speed N | next | fullscreen | stop | status | update-ytdlp"))
 
 (defn main [& args]
-  (let [[[cmd a b c] opts] (parse-opts args)]
+  (let [[[cmd a] opts] (parse-opts args)]
     (case cmd
+      "workspace" (workspace!)
+      "send" (let [{:keys [ok message]} (send! (assoc opts :url a))]
+               (println message)
+               (System/exit (if ok 0 1)))
       "open" (if a (open! a opts) (usage))
-      "from-chrome" (from-chrome! opts)
-      "toggle-fullscreen" (if (running?) (ipc! ["cycle" "fullscreen"]) (from-chrome! {:fullscreen true}))
-      "layout" (layout! (or a "toggle"))
       "pause" (player! ["cycle" "pause"])
       "seek" (player! ["seek" (number a) "relative"])
       "speed" (player! ["set_property" "speed" (number a)])
       "next" (player! ["playlist-next" "force"])
+      "fullscreen" (player! ["cycle" "fullscreen"])
       "stop" (player! ["quit"])
       "status" (if-let [s (status)] (pprint s) (do (println "not running") (System/exit 1)))
       "update-ytdlp" (System/exit (update-ytdlp!))
-      "_unloaded" (unloaded! a b c)
-      "_closed" (closed!)
       (do (usage) (System/exit (if (#{"-h" "--help" "help"} cmd) 0 2))))))
 
 (when (= *file* (System/getProperty "babashka.file"))

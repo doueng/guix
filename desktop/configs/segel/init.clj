@@ -262,19 +262,28 @@
 
 (declare open-chrome-palette!)
 
-;; YouTube in mpv (T489): desktop/bin/yt-play takes the video in Chrome's
-;; YouTube tab to one mpv window (dev.engstrand.YtPlayer) beside Chrome, on
-;; the AVD decoder and the display's overlay plane. Alt+Space v in Chrome or
-;; in the player; palette.edn lists the same actions.
+;; The YouTube workspace (T489): Cmd+O shows workspace 5, where desktop/bin/
+;; yt-play keeps a minimal YouTube browser (a Chrome --app window of its own
+;; profile, class youtube-class) on the left third and one mpv window
+;; (dev.engstrand.YtPlayer), on the AVD decoder and the display's overlay
+;; plane, on the right. vimium-cljs's M and gm in the browser send a video to
+;; mpv. Alt+Space v in either window drives the player; palette.edn lists the
+;; same actions.
+(def ^:private youtube-ws 5)
+(def ^:private youtube-class "chrome-www.youtube.com__-Default")
+
 (defn- yt-play! [& args]
   (apply defaults/spawn! (str (System/getenv "HOME") "/.local/bin/yt-play") args))
 
+(defn- youtube-workspace!
+  "Cmd+O: the workspace at once, then yt-play starts what is missing and lays it out."
+  []
+  (vm/switch-workspace! youtube-ws)
+  (yt-play! "workspace"))
+
 (def ^:private video-group
   ["v" {:title "Video in mpv"
-        :keys [["v" {:label "Play beside Chrome" :fn #(yt-play! "from-chrome")}]
-               ["f" {:label "Play fullscreen, or toggle fullscreen" :fn #(yt-play! "toggle-fullscreen")}]
-               ["q" {:label "Queue" :fn #(yt-play! "from-chrome" "--queue")}]
-               ["w" {:label "Split 50/50 or 35/65" :fn #(yt-play! "layout" "toggle")}]
+        :keys [["f" {:label "Toggle fullscreen" :fn #(yt-play! "fullscreen")}]
                ["SPC" {:label "Play or pause" :fn #(yt-play! "pause")}]
                ["h" {:label "Back 10 s" :fn #(yt-play! "seek" "-10")}]
                ["l" {:label "Forward 10 s" :fn #(yt-play! "seek" "10")}]
@@ -283,7 +292,6 @@
 (def ^:private chrome-leader
   {:title "Chrome"
    :keys [["SPC" {:label "Chrome's actions" :fn #(open-chrome-palette!)}]
-          video-group
           ["t"   {:title "Tab"
                   :keys [["n" {:label "New tab" :fn #(core/send-key! 3 21)}]
                          ["l" {:label "Next tab" :fn #(core/send-key! 2 109)}]
@@ -302,6 +310,7 @@
              (keys/register-bind "SUPER+RETURN" {:label "Rex tab 1" :on-press #(rex-tab! 1)})
              (keys/register-bind "SUPER+U" {:label "Workspace 2 (Chrome)" :on-press #(vm/switch-workspace! 2)})
              (keys/register-bind "SUPER+SHIFT+U" {:label "Workspace 3" :on-press #(vm/switch-workspace! 3)})
+             (keys/register-bind "SUPER+O" {:label "Workspace 5 (YouTube)" :on-press youtube-workspace!})
              (keys/register-bind "SUPER+E" {:label "Rex tab 2" :on-press #(rex-tab! 2)})
              (keys/register-bind "SUPER+G" {:label "jj tab (repos)" :on-press jj-tab!})
              (keys/register-bind "SUPER+B" {:label "Open Rex" :on-press open-rex!})
@@ -347,16 +356,21 @@
                                                                    :fn #(show-tab! n)}))
                              r (range 1 10)))
              (keys/register-app-route {:class "dev.engstrand.YtPlayer" :chord "ALT+SPACE" :leader :local-yt})
+             ;; The YouTube browser: the player's keys, and Ctrl+L for the Vomnibar as in Chrome.
+             (keys/register-app-route {:class youtube-class :chord "ALT+SPACE" :leader :local-yt})
+             (keys/register-app-route {:class youtube-class :chord "CTRL+L" :remap "CTRL+SHIFT+H"})
              (keys/register-app-route {:class "google-chrome" :chord "ALT+SPACE" :leader :local-chrome}))))
 
 ;; Window rules; a later rule wins. Liquid Glass under every window, Chrome
-;; left opaque (it paints its own background), yt-play's mpv without glass
-;; (a glass rim over its video would force the GPU to compose the video
-;; instead of the overlay plane, T489), and the varv popup with a deeper
-;; lens and a lighter tint, as it floats over other windows.
+;; left opaque (it paints its own background), the YouTube workspace's browser
+;; and mpv on workspace 5, mpv without glass (a glass rim over its video would
+;; force the GPU to compose the video instead of the overlay plane, T489), and
+;; the varv popup with a deeper lens and a lighter tint, as it floats over
+;; other windows.
 (vm/set-rule! {:name "glass-all" :glass true})
 (vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false})
-(vm/set-rule! {:name "yt-player" :class "^dev\\.engstrand\\.YtPlayer$" :glass false})
+(vm/set-rule! {:name "youtube-browser" :class "^chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false})
+(vm/set-rule! {:name "yt-player" :class "^dev\\.engstrand\\.YtPlayer$" :workspace youtube-ws :glass false})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
                :float true :w 760 :h 300 :center true

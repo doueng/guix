@@ -73,6 +73,15 @@
 ;; Your Chrome, on the default data dir, gets no pipe: Chrome refuses it there and
 ;; the flag alone sets navigator.webdriver, which loops Turnstile (T494).
 (check "your Chrome (the default data dir) gets no pipe" (nil? (pipe-dir ["--no-first-run"])))
+;; A line with :profiles goes only to a Chrome started with that EXT_RELOAD_PROFILE (T489):
+;; youtube-quiet to yt-play's YouTube browser, never to another Chrome.
+(load-file (str root "/desktop/bin/ext-reload"))
+(let [reg {"a" {} "q" {:profiles ["youtube"]}}]
+  (check "a Chrome of no profile gets the lines without :profiles" (= ["a"] (keys (ext-reload/for-profile reg nil))))
+  (check "the youtube browser gets those and its own" (= ["a" "q"] (keys (ext-reload/for-profile reg "youtube"))))
+  (check "another profile's Chrome does not get the youtube line" (= ["a"] (keys (ext-reload/for-profile reg "other")))))
+(check "youtube-quiet is the youtube browser's alone"
+       (= ["youtube"] (:profiles (get (ext-reload/registry) "youtube-quiet"))))
 (let [d (str (fs/create-temp-dir {:prefix "autoload-unit-"}))
       _ (devtools/prepare! d)
       fake (p/process (devtools/wrap ["bash" "-c" stand-in] d))]

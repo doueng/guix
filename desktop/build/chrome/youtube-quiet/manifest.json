@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube quiet",
+  "version": "0.1.0",
+  "description": "In the YouTube workspace's browser only: the page never plays or shows video (mpv plays it beside), while comments, descriptions, search and feeds stay (T489).",
+  "minimum_chrome_version": "111",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoY9CYf6R5YzSi2wclbsmPWaXQ3kYG8bube0uAkSql6BLBXN6G9poVguu4hz5u0bZQXR1fGCgTLXRxEre9Hqt1Agbqzj2hH/F7BDWPeCmqesd6IHYrJggoPClFuEH4CPpxLRUb+MgXu5DunFdHe05aSp2v68aPbqtNv2yO9CnFPR2ms6ddn5+3vKzX+DqWAMeF4REWmPIi03/rOgAWhvlRFt2JdFM4Z/AWrikyaHjcONgbwqZCbdKrYXmiVZW8DavmIwoeXhyZ1JOICtQ/gUUYVg5IgAP8wqcK1oczpGLMj3jMzNEKXA/NC8SqR0tWQciYKI6eMl1Lsduo99AWiVK+QIDAQAB",
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["quiet.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "css": ["quiet.css"],
+      "run_at": "document_start"
+    }
+  ]
+}

@@ -8,7 +8,8 @@
 ;;
 ;;   ext-reload NAME [--no-build] [--tabs all|active|none]   build, reload, reload tabs
 ;;   ext-reload load NAME...                                  load now from this repo, retire old copies
-;;   ext-reload autoload                                      load the helper and every extension (chrome-unified runs it)
+;;   ext-reload autoload                                      load the helper and every extension (chrome-unified runs it);
+;;                                                            with EXT_RELOAD_PROFILE set, that profile's extensions and no helper
 ;;   ext-reload list                                          the extensions and what Chrome has loaded
 ;;   ext-reload serve                                         the hub (the ext-reload Home service)
 ;;   ext-reload setup                                         put the helper extension in place
@@ -27,8 +28,10 @@
             [org.httpkit.server :as server]
             [babashka.classpath :as classpath]))
 
-(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[chrome-devtools :as devtools])
+(def bin-dir (str (fs/parent (fs/real-path *file*))))
+(classpath/add-classpath (str (fs/path bin-dir "../lib")))
+(require '[chrome-devtools :as devtools]
+         '[session])
 
 (def port (parse-long (or (System/getenv "EXT_RELOAD_PORT") "7357")))
 (def home (System/getenv "HOME"))
@@ -126,9 +129,38 @@
         r))
     {:ok false :error "helper-not-connected"}))
 
+(defn play-origins
+  "The origins that may post /play: the extensions whose extensions.edn line has :play."
+  []
+  (set (for [[_ e] (registry) :when (:play e) :let [id (manifest-id (manifest e))] :when id]
+         (str "chrome-extension://" id))))
+
+(def yt-play (or (System/getenv "EXT_RELOAD_YT_PLAY") (str (fs/path bin-dir "yt-play"))))
+
+(defn play!
+  "vimium-cljs's M and gm (T489): yt-play send plays what the page points at in the YouTube
+  workspace's mpv. The hub runs as a service, outside the desktop session, so the session's
+  WAYLAND_DISPLAY and SEGEL_SOCKET go with it, for a player it has to start."
+  [{:keys [url start hovered]}]
+  (if-not (string? url)
+    {:ok false :message "no url"}
+    (let [argv (cond-> [yt-play "send" url]
+                 (number? start) (conj "--start" (str (max 0.0 (double start))))
+                 (string? hovered) (conj "--hovered" hovered))
+          {:keys [exit out err]} (apply process/sh {:extra-env (or (session/wayland-env) {}) :in ""} "timeout" "30" argv)]
+      {:ok (zero? exit)
+       :message (or (not-empty (str/trim (str out))) (last (str/split-lines (str err))) "yt-play failed")})))
+
 (defn api-handler [{:keys [uri request-method headers body] :as req}]
   (cond
     (= uri "/reloader") (ws-handler req)
+    ;; A page cannot forge Origin; only an extension listed with :play gets in.
+    (and (= request-method :post) (= uri "/play"))
+    (if-not ((play-origins) (get headers "origin"))
+      {:status 403 :body "forbidden"}
+      (let [r (play! (json/parse-string (slurp body) true))]
+        (log "play" (pr-str r))
+        {:status 200 :headers {"content-type" "application/json"} :body (json/generate-string r)}))
     ;; The header keeps web pages out: a cross-site request with it needs a CORS preflight, which fails.
     (not= "1" (get headers "x-ext-reload")) {:status 403 :body "forbidden"}
     (and (= request-method :get) (= uri "/status"))
@@ -189,6 +221,15 @@
 (defn entry-of [nm]
   (or (get (registry) nm) (die "Unknown extension" nm "- known:" (str/join ", " (keys (registry))))))
 
+(defn yours
+  "NAME's entry, for your own Chrome: one limited to :profiles dies here."
+  [nm]
+  (let [entry (entry-of nm)]
+    (when (:profiles entry)
+      (die (str "ext-reload: " nm " is for " (str/join ", " (:profiles entry)) "'s Chrome only, which loads it"
+                " at each start (yt-play workspace starts the youtube one), not for yours.")))
+    entry))
+
 (def chrome-actions
   "What ext-reload do runs through the helper's chrome.* calls (reloader/bg.js chromeAction)."
   #{"new-tab" "new-window" "new-incognito-window" "reopen-tab" "pin" "mute" "duplicate" "detach"
@@ -209,7 +250,7 @@
                 (:name m) id)))))
 
 (defn reload [nm opts]
-  (let [entry (entry-of nm)
+  (let [entry (yours nm)
         _ (when-not (:no-build opts) (build! nm entry))
         m (manifest entry)
         matches (vec (distinct (mapcat :matches (:content_scripts m))))
@@ -242,22 +283,30 @@
           (:error r) (die "ext-reload: Chrome would not load" label "from" (str dir ":") (:error r))
           :else (die "ext-reload: Chrome did not answer on" (devtools/dir)))))
 
+(defn for-profile
+  "The registry's entries for a Chrome of PROFILE (EXT_RELOAD_PROFILE, nil for none): a line with
+  :profiles goes only to those, one without goes to every Chrome."
+  [reg profile]
+  (into (sorted-map) (filter (fn [[_ e]] (or (nil? (:profiles e)) (contains? (set (:profiles e)) profile)))) reg))
+
 (defn autoload
   "What chrome-unified runs beside a new Chrome: waits for it on the pipe, then loads the helper and every
   extension in the registry, as built (ext-reload NAME builds). Loaded this way they last until Chrome quits,
-  so each launch does it again."
+  so each launch does it again. A Chrome with EXT_RELOAD_PROFILE (yt-play's YouTube browser) gets that
+  profile's extensions and no helper: the hub drives one helper, your own Chrome's."
   []
   (install-helper!)
   ;; chrome-unified starts this beside Chrome, which may not hold the FIFOs yet.
   (when-not (and (loop [n 0] (or (devtools/held? (devtools/dir)) (when (< n 30) (Thread/sleep 1000) (recur (inc n)))))
                  (devtools/call! (devtools/dir) "Browser.getVersion" {} :timeout-ms 60000))
     (die "ext-reload autoload: no Chrome answers on" (devtools/dir) "- this Chrome was not started by chrome-unified"))
-  (pipe-load! "the ext-reload helper" reloader-dir)
-  (doseq [[nm entry] (registry)]
+  (let [profile (not-empty (System/getenv "EXT_RELOAD_PROFILE"))]
+   (when-not profile (pipe-load! "the ext-reload helper" reloader-dir))
+   (doseq [[nm entry] (for-profile (registry) profile)]
     (if (fs/exists? (fs/path (ext-dir entry) "manifest.json"))
       (let [r (devtools/load-unpacked! (devtools/dir) (ext-dir entry))]
         (println (str "ext-reload: " nm " " (if (:id r) (str "loaded (" (:id r) ")") (str "failed: " (or (:error r) "no answer"))))))
-      (println (str "ext-reload: " nm " skipped: " (ext-dir entry) " has no manifest.json; build it with ext-reload " nm)))))
+      (println (str "ext-reload: " nm " skipped: " (ext-dir entry) " has no manifest.json; build it with ext-reload " nm))))))
 
 (defn load!
   "Has Chrome load NAME from this repo, then reloads NAME's tabs. A Chrome that chrome-unified started takes it
@@ -266,7 +315,7 @@
   suggested keys; then this opens chrome://extensions, puts the folder on the clipboard and waits for Load
   unpacked. The manifest key gives the extension the same id either way."
   [nm opts]
-  (let [entry (entry-of nm)
+  (let [entry (yours nm)
         _ (when-not (:no-build opts) (build! nm entry))
         m (manifest entry)
         id (or (manifest-id m) (die nm "has no key in its manifest, so ext-reload cannot tell its copies apart."))

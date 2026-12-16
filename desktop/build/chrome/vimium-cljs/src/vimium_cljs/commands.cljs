@@ -45,6 +45,7 @@
    ["LinkHints.activateModeToOpenInNewForegroundTab" :hints "Open a link in a new tab & switch to it" {}]
    ["LinkHints.activateModeWithQueue" :hints "Open multiple links in a new tab" {:once true}]
    ["LinkHints.activateModeToCopyLinkUrl" :hints "Copy a link URL to the clipboard" {}]
+   ["LinkHints.activateModeToPlayInMpv" :hints "Play a link's video in mpv (the YouTube workspace)" {}]
    ["Vomnibar.activate" :vomnibar "Open URL, bookmark or history entry" {:top true :once true}]
    ["Vomnibar.activateInNewTab" :vomnibar "Open URL, bookmark or history entry in a new tab" {:top true :once true}]
    ["Vomnibar.activateBookmarks" :vomnibar "Open a bookmark" {:top true :once true}]
@@ -80,6 +81,7 @@
    ["zoomOut" :tabs "Zoom out" {:bg true}]
    ["zoomReset" :tabs "Reset zoom" {:bg true :once true}]
    ["toggleViewSource" :misc "View page source" {:once true}]
+   ["playInMpv" :misc "Play this page's video at its time, or the hovered link's, in mpv" {:top true :once true}]
    ["showHelp" :misc "Show help" {:top true :once true}]])
 
 (def by-name
@@ -112,7 +114,8 @@
    ["W" "moveTabToNewWindow"] ["t" "createTab"] ["yt" "duplicateTab"] ["x" "removeTab"] ["X" "restoreTab"]
    ["<a-p>" "togglePinTab"] ["<a-m>" "toggleMuteTab"] ["zi" "zoomIn"] ["zo" "zoomOut"] ["z0" "zoomReset"]
    ["m" "Marks.activateCreateMode"] ["`" "Marks.activateGotoMode"]
-   ["?" "showHelp"] ["gs" "toggleViewSource"]])
+   ["?" "showHelp"] ["gs" "toggleViewSource"]
+   ["M" "playInMpv"] ["gm" "LinkHints.activateModeToPlayInMpv"]])
 
 (def default-mappings-text
   (apply str (map (fn [[k c]] (str "map " k " " c "\n")) default-mappings)))

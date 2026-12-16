@@ -9,7 +9,8 @@
             [vimium-cljs.dispatch :as dispatch]
             [vimium-cljs.exclusions :as exclusions]
             [vimium-cljs.keys :as keys]
-            [vimium-cljs.config :as config]))
+            [vimium-cljs.config :as config]
+            [vimium-cljs.video :as video]))
 
 (def top? (identical? js/window (.-top js/window)))
 
@@ -108,8 +109,28 @@
   (set-mode! :normal))
 
 (defn- hint-candidates [mode]
-  (let [all (dom/clickables (ui/host))]
-    (if (= mode "copy") (filterv (fn [[el]] (dom/link-href el)) all) all)))
+  (let [all (dom/clickables (ui/host))
+        links #(filterv (fn [[el]] (dom/link-href el)) all)]
+    (case mode
+      "copy" (links)
+      "mpv" (let [ls (links)] (or (not-empty (filterv (fn [[el]] (video/video-href? (dom/link-href el))) ls)) ls))
+      all)))
+
+(defn play-in-mpv!
+  "Send BODY (video/request) to the YouTube workspace's mpv, through the service worker, and
+  show what it answered."
+  [body]
+  (-> (send! {:type "play-in-mpv" :body body})
+      (.then (fn [^js r] (hud! (or (some-> r .-message) "No answer from ext-reload's hub: herd status ext-reload"))))))
+
+(defn- play-page-in-mpv!
+  "M: this page's video from where its main video stands, or the link under the mouse."
+  []
+  (let [main (.querySelector js/document "video.html5-main-video")
+        times (keep (fn [^js v] (some-> v .-currentTime)) (cons main (array-seq (.querySelectorAll js/document "video"))))
+        ^js hovered (some-> (last (array-seq (.querySelectorAll js/document ":hover"))) (.closest "a[href]"))]
+    (play-in-mpv! (video/request (.-href js/location) (video/page-time times)
+                                 (some-> hovered .-href)))))
 
 (defn hints-collect! [mode]
   (let [cands (if (and (> (.-innerWidth js/window) 3) (> (.-innerHeight js/window) 3)) (hint-candidates mode) [])]
@@ -151,6 +172,7 @@
       "copy" (when href
                (send! {:type "clipboard-write" :text href})
                (hud! (str "Yanked " href)))
+      "mpv" (if (and href (not js-href?)) (play-in-mpv! (video/request href nil nil)) (hud! "Not a link"))
       ("newtab" "newtab-fg" "queue")
       (if (and href (not js-href?))
         (send! {:type "open-url" :url href :active (= mode "newtab-fg") :next true})
@@ -361,6 +383,8 @@
    "LinkHints.activateModeToOpenInNewForegroundTab" (fn [_] (request-hints! "newtab-fg"))
    "LinkHints.activateModeWithQueue" (fn [_] (request-hints! "queue"))
    "LinkHints.activateModeToCopyLinkUrl" (fn [_] (request-hints! "copy"))
+   "LinkHints.activateModeToPlayInMpv" (fn [_] (request-hints! "mpv"))
+   "playInMpv" (fn [_] (play-page-in-mpv!))
    "Vomnibar.activate" (fn [_] (vomnibar! "omni" false))
    "Vomnibar.activateInNewTab" (fn [_] (vomnibar! "omni" true))
    "Vomnibar.activateBookmarks" (fn [_] (vomnibar! "bookmarks" false))

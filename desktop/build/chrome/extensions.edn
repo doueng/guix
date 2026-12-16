@@ -2,6 +2,9 @@
 ;; this file, :ext the folder with manifest.json (default "ext"), :build the command that fills it.
 ;; chrome-unified loads every one into a Chrome it starts with a pipe (its own --user-data-dir and
 ;; CHROME_DEVTOOLS_DIR; never your default profile, T494), and ext-reload NAME rebuilds and reloads it.
+;; :profiles limits a line to the Chromes started with one of those EXT_RELOAD_PROFILE names (yt-play's
+;; YouTube browser is "youtube"); :play lets the extension post a video to the hub's /play (T489).
 {"cookie-autoaccept" {:dir "cookie-autoaccept" :build ["snabb" "build"]}
- "vimium-cljs"       {:dir "vimium-cljs" :build ["snabb" "build"]}
- "no-av1"            {:dir "no-av1" :ext "."}}
+ "vimium-cljs"       {:dir "vimium-cljs" :build ["snabb" "build"] :play true}
+ "no-av1"            {:dir "no-av1" :ext "."}
+ "youtube-quiet"     {:dir "youtube-quiet" :ext "." :profiles ["youtube"]}}

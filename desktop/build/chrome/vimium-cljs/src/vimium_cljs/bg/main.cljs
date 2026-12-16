@@ -4,7 +4,8 @@
   (:require [clojure.string :as str]
             [vimium-cljs.hints :as hints]
             [vimium-cljs.rank :as rank]
-            [vimium-cljs.config :as config]))
+            [vimium-cljs.config :as config]
+            [vimium-cljs.video :as video]))
 
 (defn- p [x] (js/Promise.resolve x))
 
@@ -331,6 +332,17 @@
                  (-> (show-in-tab mode tab new-tab)
                      (.then (fn [shown] (when-not shown (vomnibar-popup! mode tab new-tab))))))))))
 
+(defn- play-in-mpv!
+  "Post BODY to ext-reload's hub, which checks this extension's origin and runs yt-play send;
+  resolves to its answer {ok, message}, or nil when no hub listens."
+  [^js body]
+  (-> (js/chrome.storage.local.get "hubPort")
+      (.then (fn [^js s]
+               (js/fetch (video/hub-url (.-hubPort s)) #js {:method "POST" :headers #js {"content-type" "application/json"}
+                                                            :body (js/JSON.stringify body)})))
+      (.then (fn [^js r] (if (.-ok r) (.json r) #js {:ok false :message (str "The hub refused: " (.-status r))})))
+      (.catch (fn [_] nil))))
+
 (defn handle [^js msg ^js sender]
   (let [^js tab (.-tab sender)
         tab-id (some-> tab .-id)
@@ -347,6 +359,7 @@
         "hints-key" (do (hints-key! tab-id (.-key msg)) nil)
         "open-url" (do (open-url! tab (.-url msg) {:new-tab true :active (.-active msg)}) nil)
         "clipboard-write" (do (clipboard-write (.-text msg)) nil)
+        "play-in-mpv" (play-in-mpv! (.-body msg))
         "mark-set-global" (-> (js/chrome.storage.local.get "globalMarks")
                               (.then (fn [^js r]
                                        (let [m (js->clj (or (.-globalMarks r) #js {}))]

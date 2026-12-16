@@ -1,7 +1,7 @@
 (ns yt-play-test
   "desktop/bin/yt-play's pure parts (T489): YouTube URLs and times, the ytdl
-  format, mpv's argv and IPC lines, which Chrome tab and video from-chrome
-  takes, and the split layout."
+  format, mpv's argv and IPC lines, what M's page sends plays, the workspace's
+  layout and how the YouTube browser starts."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing run-tests]]))
@@ -30,8 +30,7 @@
       (is (nil? (y/parse-url u)) (pr-str u))))
   (testing "the canonical URL names the video alone and parses back"
     (is (= "https://www.youtube.com/watch?v=dQw4w9WgXcQ" (y/watch-url "dQw4w9WgXcQ")))
-    (is (= "dQw4w9WgXcQ" (y/video-id (y/watch-url "dQw4w9WgXcQ"))))
-    (is (nil? (y/video-id "/home/me/clip.webm")))))
+    (is (= "dQw4w9WgXcQ" (:id (y/parse-url (y/watch-url "dQw4w9WgXcQ")))))))
 
 (deftest times
   (is (= 90.0 (y/parse-time "90")))
@@ -82,65 +81,69 @@
   (is (= ["loadfile" "u" "replace" -1 "start=61.5"] (y/loadfile-command "u" {:start 61.5}))
       "mpv 0.38+: the index comes before the options"))
 
+(deftest idle
+  (let [a (y/mpv-argv {:mpv "mpv" :socket "s" :max-height 1440 :start 5})]
+    (is (some #{"--idle=yes"} a) "the workspace's player waits for a video")
+    (is (not-any? #{"--"} a) "no URL")
+    (is (not-any? #(str/starts-with? % "--start") a) "and no time without one")))
+
 (deftest hook
   (let [lua (y/hook-lua)]
     (is (str/includes? lua "'on_unload'"))
-    (is (str/includes? lua "'_unloaded'"))
-    (is (str/includes? lua "'_closed'"))
-    (is (str/includes? lua "detach = true") "mpv does not wait for the sync")
-    (is (not (str/includes? lua "YT_PLAY")) "the placeholder is filled")))
+    (is (str/includes? lua "write-watch-later-config") "each video keeps its place when another replaces it")))
 
-(def watch-tab {:targetId "T1" :url "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30s"
-                :title "A video - YouTube" :focus false :visible true :hovered nil})
-(def feed-tab {:targetId "T2" :url "https://www.youtube.com/feed/subscriptions" :title "Subscriptions - YouTube"
-               :focus false :visible true :hovered "https://www.youtube.com/watch?v=abcdefghijk&pp=x"})
-
-(deftest which-tab
-  (is (= "T2" (:targetId (y/pick-tab [watch-tab (assoc feed-tab :focus true)] nil))) "focus wins")
-  (is (= "T1" (:targetId (y/pick-tab [watch-tab feed-tab] "A video - YouTube - Google Chrome")))
-      "else the visible tab Chrome's focused window is titled after")
-  (is (= "T1" (:targetId (y/pick-tab [watch-tab (assoc feed-tab :visible false)] nil))) "else the only visible one")
-  (is (nil? (y/pick-tab [watch-tab feed-tab] nil)) "two visible, no focus, no title: none")
-  (is (nil? (y/pick-tab [] "x"))))
+(def watch "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30s")
+(def feed "https://www.youtube.com/feed/subscriptions")
+(def hovered "https://www.youtube.com/watch?v=abcdefghijk&pp=x")
 
 (deftest what-to-play
-  (testing "a watch tab: its video from where the page was, synced back"
-    (is (= {:url "https://www.youtube.com/watch?v=dQw4w9WgXcQ" :start 75.25 :target "T1" :id "dQw4w9WgXcQ"}
-           (y/plan watch-tab {:t 75.25}))))
-  (testing "during an ad the page's time is the ad's: the URL's t= instead"
-    (is (= 30.0 (:start (y/plan watch-tab {:t nil})))))
-  (testing "a feed: the hovered video from its start, nothing to sync back to"
-    (is (= {:url "https://www.youtube.com/watch?v=abcdefghijk" :start nil :id "abcdefghijk"}
-           (y/plan feed-tab nil))))
-  (testing "a feed with nothing hovered: nothing"
-    (is (nil? (y/plan (assoc feed-tab :hovered nil) nil)))))
-
-(deftest take
-  (is (str/ends-with? (y/take-js true) "})(true)"))
-  (is (str/ends-with? (y/take-js false) "})(false)") "a dry run leaves the video playing"))
-
-(deftest history-sync-js
-  (let [js (y/sync-js 61.5 600.0)]
-    (is (str/ends-with? js "(61.5, 600.0)"))
-    (is (str/includes? js "seekTo"))
-    (is (str/includes? js "pauseVideo"))
-    (is (str/includes? js "dur * 0.95"))))
+  (testing "a watch page: its video from where the page's player stands"
+    (is (= {:url "https://www.youtube.com/watch?v=dQw4w9WgXcQ" :start 75.0}
+           (y/plan {:url watch :start 75.0 :hovered hovered}))
+        "the page's own video wins over a hovered link"))
+  (testing "a player that never moved (youtube-quiet keeps it at 0): the URL's t="
+    (is (= 30.0 (:start (y/plan {:url watch :start 0.0}))))
+    (is (nil? (:start (y/plan {:url "https://www.youtube.com/watch?v=dQw4w9WgXcQ"})))
+        "nor that: mpv's saved place"))
+  (testing "a feed: the hovered video, from its own t= if any"
+    (is (= {:url "https://www.youtube.com/watch?v=abcdefghijk" :start nil}
+           (y/plan {:url feed :start 12.0 :hovered hovered}))))
+  (testing "a hinted link comes as the URL"
+    (is (= "https://www.youtube.com/watch?v=abcdefghijk" (:url (y/plan {:url hovered})))))
+  (testing "neither a video nor pointing at one: nothing"
+    (is (nil? (y/plan {:url feed})))
+    (is (nil? (y/plan {:url feed :hovered "https://www.youtube.com/@channel"})))
+    (is (nil? (y/plan {:url nil}))))
+  (testing "send! says so, and plays nothing"
+    (let [opened (atom nil)]
+      (with-redefs [y/open! (fn [u o] (reset! opened [u o]))]
+        (is (= {:ok false :message "Not a video: open one, point at one, or hint one with gm"} (y/send! {:url feed})))
+        (is (nil? @opened))
+        (is (= {:ok true :message "Playing in mpv from 1:15"} (y/send! {:url watch :start 75.0})))
+        (is (= ["https://www.youtube.com/watch?v=dQw4w9WgXcQ" {:start 75.0}] @opened))))))
 
 (deftest layout
-  (is (= [:hsplit {:ratio 0.35} [:win 3] [:win 9]] (y/split-tree 3 9 0.65))
-      "Chrome left with 35 %, the player right with 65 %"))
+  (is (= [:hsplit {:ratio (/ 1.0 3)} [:win 3] [:win 9]] (y/layout-tree 3 9))
+      "the browser a third on the left, the player two thirds on the right"))
 
-(deftest closing
-  (let [t (y/split-tree 3 9 0.65)]
-    (is (y/ours-after-close? t t) "segel has not pruned it yet")
-    (is (y/ours-after-close? t [:win 3]) "segel pruned the player: Chrome alone")
-    (is (not (y/ours-after-close? t [:win 9])))
-    (is (not (y/ours-after-close? t [:hsplit {:ratio 0.5} [:win 3] [:win 4]])) "someone else's layout")
-    (is (not (y/ours-after-close? t nil)))))
+(deftest browser
+  (with-redefs [y/home "/home/me"
+                y/runtime-dir (constantly "/run/user/7")]
+    (let [e (y/browser-env)
+          args (str/split (get e "CHROME_UNIFIED_ARGS") #" ")]
+      (is (some #{"--user-data-dir=/home/me/.var/app/com.google.Chrome/data/youtube-app"} args)
+          "a profile of its own: chrome-unified then gives it the pipe, never your default profile (T494)")
+      (is (some #{"--app=https://www.youtube.com"} args) "no tabs, no toolbar")
+      (is (some #{"--mute-audio"} args) "never a sound from the page")
+      (is (some #{"--test-type"} args) "no bar about the pipe's flag")
+      (is (= "/run/user/7/yt-chrome-devtools" (get e "CHROME_DEVTOOLS_DIR")))
+      (is (= "youtube" (get e "EXT_RELOAD_PROFILE")) "autoload: youtube-quiet, no helper"))))
 
 (deftest options
   (is (= [["open" "u"] {:start 90.0 :fullscreen true :queue true}]
          (y/parse-opts ["open" "u" "--start" "1m30s" "--fullscreen" "--queue"])))
+  (is (= [["send" "u"] {:start 12.5 :hovered "h"}]
+         (y/parse-opts ["send" "u" "--start" "12.5" "--hovered" "h"])))
   (is (= [["seek" "-10"] {}] (y/parse-opts ["seek" "-10"])) "a negative number is no flag")
   (is (thrown? Exception (y/parse-opts ["open" "u" "--start" "soon"]))))
 
