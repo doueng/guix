@@ -124,6 +124,18 @@ std.mem.Allocator last, and a program's ^:alloc main gets the page
 allocator. Using a buf after free! is undefined behaviour, which the
 interpreter traps as :freed. Z3 and Quint skip generics.
 
+Modules require each other by name (M2, T519): a file starting
+(ns segel.input.router (:require [segel.limits :as lim])) uses lim/MAX,
+lim/Box and lim's public defns as lim/right. A name's first segment is the
+project and the rest a path, so the file's own name places the root
+(segel.input.router in src/input means src) and segel.limits is
+src/limits.malm; -I DIR adds roots (DIR/limits.malm, then
+DIR/segel/limits.malm). The Zig module imports ../limits_malm.zig, the path
+from its own directory, so the code importing both must be rooted above
+them, as segel's src/main.zig is (malm build of such a program is not). A
+dotted name is E101 anywhere but an ns form. The older (use "limits.malm"
+:as lim) still works.
+
 Modules share one runtime with --rt (T519): malm emit-rt -o malm_rt.zig
 writes the helpers (index and shift checks, rem, invariant checks) once, and
 malm emit-module FILE --rt malm_rt.zig makes the module import them instead

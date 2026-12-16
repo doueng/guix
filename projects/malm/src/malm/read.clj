@@ -71,6 +71,10 @@
         (let [{:keys [v text ty]} (parse-float tok)]
           (cond-> {:k :float :v v :text text :span span} ty (assoc :ty ty)))
         (re-matches #"[-+]?[0-9].*" tok) (fail :E103 (str "unsupported number " tok) span)
+        ;; a namespace name (seg.input.router) reads, for ns and :require;
+        ;; malm.expand refuses it anywhere else (E101)
+        (re-matches #"[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+" tok)
+        {:k :sym :v tok :span span :ns-name true}
         (and (str/includes? tok ".") (not= tok "."))
         (fail :E101 (str "dot inside symbol " tok ": write (. x :field), no dot-chain sugar") span)
         :else {:k :sym :v tok :span span}))))

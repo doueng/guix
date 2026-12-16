@@ -17,12 +17,14 @@
 ;;   malm map FILE [--with-verify]
 ;;                                an EDN ledger: types, fns (signatures,
 ;;                                effects, calls), machines
+;; -I DIR after FILE (repeatable): a root (ns ... (:require ...)) looks in.
 ;; --edn after FILE, on any command: one EDN map on stdout instead of text,
 ;; compile errors included (shape: the T519 evidence shape.md, README).
 (ns malm.main
   (:require [babashka.fs :as fs]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
+            [malm.check :as c]
             [malm.core :as m]
             [malm.emit :as e]
             [malm.ledger :as ledger]
@@ -199,27 +201,37 @@
         (and (= 2 (count args)) (= "-o" (first args))) (do (spit (second args) e/rt-source) 0)
         :else (usage)))
 
-(defn -main [& [cmd file & args]]
+(defn split-includes
+  "[dirs rest]: the -I DIR pairs of args and the other args; nil when a -I
+  has no DIR."
+  [args]
+  (loop [as args dirs [] rest []]
+    (cond (empty? as) [dirs rest]
+          (= "-I" (first as)) (when (second as) (recur (drop 2 as) (conj dirs (second as)) rest))
+          :else (recur (next as) dirs (conj rest (first as))))))
+
+(defn -main [& [cmd file & args0]]
   (if (= cmd "emit-rt")
-    (emit-rt (remove nil? (cons file args)))
-   (let [flags (set (filter flag-words args))
-         more (vec (remove flag-words args))
-         edn? (or (= cmd "map") (contains? flags "--edn"))]
-     (if-not (and file (commands cmd) (args-ok? cmd more)
-                  (= (count flags) (count (filter flag-words args)))
-                  (or (not (flags "--with-verify")) (= cmd "map"))
-                 (or (not (flags "--fmt")) (#{"emit" "emit-module"} cmd))
-                 (or (not= cmd "build") (modes (get (options more) "--mode" "safe"))))
-       (usage)
-       (let [s (slurp file)
-             dir (file-dir file)
-             [code res] (binding [*edn* edn?]
-                          (try
-                            (command cmd file s dir more flags)
-                            (catch clojure.lang.ExceptionInfo x
-                              (if (:malm/error (ex-data x))
-                                (do (when-not edn? (binding [*out* *err*] (println (m/explain file s x))))
-                                    [1 {:ok false :errors (m/errors file s x)}])
-                                (throw x)))))]
-         (when edn? (prn (if (:file res) res (apply array-map :file file (mapcat identity res)))))
-         code)))))
+    (emit-rt (remove nil? (cons file args0)))
+    (let [[includes args] (split-includes args0)
+          flags (set (filter flag-words args))
+          more (vec (remove flag-words args))
+          edn? (or (= cmd "map") (contains? flags "--edn"))]
+      (if-not (and file (commands cmd) args (args-ok? cmd more)
+                   (= (count flags) (count (filter flag-words args)))
+                   (or (not (flags "--with-verify")) (= cmd "map"))
+                   (or (not (flags "--fmt")) (#{"emit" "emit-module"} cmd))
+                   (or (not= cmd "build") (modes (get (options more) "--mode" "safe"))))
+        (usage)
+        (let [s (slurp file)
+              dir (file-dir file)
+              [code res] (binding [*edn* edn? c/*include-dirs* includes]
+                           (try
+                             (command cmd file s dir more flags)
+                             (catch clojure.lang.ExceptionInfo x
+                               (if (:malm/error (ex-data x))
+                                 (do (when-not edn? (binding [*out* *err*] (println (m/explain file s x))))
+                                     [1 {:ok false :errors (m/errors file s x)}])
+                                 (throw x)))))]
+          (when edn? (prn (if (:file res) res (apply array-map :file file (mapcat identity res)))))
+          code)))))

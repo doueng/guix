@@ -196,6 +196,28 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
       (not (every? #(str/includes? % "const _rt = @import(\"malm_rt.zig\");") (vals zs))) (conj "a module with --rt does not import malm_rt.zig")
       (not (zero? exit)) (conj (str "zig test (shared malm_rt.zig) failed:\n" err)))))
 
+(defn ns-require-problems
+  "(ns segel.input.router (:require [segel.limits :as lim])) in src/input
+  finds src/limits.malm, and the two emitted modules work from Zig code
+  rooted in src, as segel's build roots them."
+  []
+  (let [dir (z/work-dir)
+        limits "(ns segel.limits)\n(defconst ^u32 MAX 8)\n(defstruct Box [^i32 x ^i32 w])\n(defn ^i32 right [^Box b] (+ (. b :x) (. b :w)))\n"
+        router "(ns segel.input.router (:require [segel.limits :as lim]))\n(defn ^i32 edge [^lim/Box b ^u32 n] (if (< n lim/MAX) (lim/right b) 0i32))\n"
+        _ (doseq [d ["src/input"]] (.mkdirs (java.io.File. (str dir "/" d))))
+        _ (spit (str dir "/src/limits.malm") limits)
+        _ (spit (str dir "/src/input/router.malm") router)
+        lz (m/zig-module limits "limits.malm" (str dir "/src"))
+        rz (m/zig-module router "router.malm" (str dir "/src/input"))
+        _ (spit (str dir "/src/limits_malm.zig") lz)
+        _ (spit (str dir "/src/input/router_malm.zig") rz)
+        _ (spit (str dir "/src/ns_test.zig")
+                "const std = @import(\"std\");\nconst r = @import(\"input/router_malm.zig\");\nconst l = @import(\"limits_malm.zig\");\ntest \"a module that requires another\" {\n    const b = l.Box{ .x = 3, .w = 4 };\n    try std.testing.expectEqual(@as(i32, 7), r.edge(b, 2));\n    try std.testing.expectEqual(@as(i32, 0), r.edge(b, l.MAX));\n}\n")
+        {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["src/ns_test.zig" :dir dir]))]
+    (cond-> []
+      (not (str/includes? rz "const lim = @import(\"../limits_malm.zig\");")) (conj "router does not import ../limits_malm.zig")
+      (not (zero? exit)) (conj (str "zig test (ns :require) failed:\n" err)))))
+
 (defn -main []
   (let [mod (m/zig-module source "stack.malm")
         dir (z/work-dir)
@@ -210,7 +232,7 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
         _ (spit (str dir "/stack_malm.zig") mod)
         _ (spit (str dir "/stack_test.zig") zig-test)
         {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["stack_test.zig" :dir dir]))
-        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (concat (m3-problems) (m3-rest-problems) (generic-problems) (shared-rt-problems)))]
+        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (concat (m3-problems) (m3-rest-problems) (generic-problems) (shared-rt-problems) (ns-require-problems)))]
     (if (seq problems)
       (do (println "FAIL emit-module:") (run! #(println " " %) problems) false)
-      (do (println "ok   emit-module: Zig tests use its defaults, methods, enums, optionals, slices, constants, public defns, unions, error unions and enum(u8), a generic with ^:alloc defns, and all four sharing malm_rt.zig (ReleaseSafe)") true))))
+      (do (println "ok   emit-module: Zig tests use its defaults, methods, enums, optionals, slices, constants, public defns, unions, error unions and enum(u8), a generic with ^:alloc defns, all four sharing malm_rt.zig, and an ns :require of another module (ReleaseSafe)") true))))

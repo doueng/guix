@@ -13,7 +13,8 @@
 (ns malm.check
   (:require [clojure.string :as str]
             [malm.expand :as x]
-            [malm.read :as r]))
+            [malm.read :as r]
+            [babashka.fs :as fs]))
 
 (def int-bits {:i8 8 :i16 16 :i32 32 :i64 64 :u8 8 :u16 16 :u32 32 :u64 64 :usize 64})
 (def int-type? (set (keys int-bits)))
@@ -75,6 +76,9 @@
 (def ^:dynamic *source-dir* ".")
 (def ^:dynamic *load-module* nil)
 (def ^:dynamic *loading-paths* #{})
+(def ^:dynamic *include-dirs*
+  "Extra roots (malm -I DIR) that (ns ... (:require ...)) looks in."
+  [])
 
 (def arith #{"+" "-" "*" "/" "+%" "-%" "*%" "quot" "rem" "bit-and" "bit-or" "bit-xor" "shl" "shr" "min" "max"})
 (def compare-ops #{"<" "<=" ">" ">="})
@@ -83,7 +87,7 @@
 (def special #{"let" "if" "do" "loop" "recur" "block" "break" "as" "trunc" "not" "floor" "ceil" "round" "abs" "sqrt" "exp" "sin" "cos"
                "nan" "nan?" "defer" "on-err"
                "simd-splat" "simd-vec" "simd-lane" "simd-fma" "simd-hadd" "simd-shuffle"
-               "defn" "defn-" "defstruct" "defarray" "defmachine" "defenum" "defconst" "use" "quote"
+               "defn" "defn-" "defstruct" "defarray" "defmachine" "defenum" "defconst" "use" "ns" "quote"
                "zig-import" "defopaque" "defextern" "defextern-const" "defcomptime" "comptime"
                "addr" "addr-mut" "deref" "ptr-cast" "container-of" "zeroes" "zig-expr"
                "." "with" "array" "array-repeat" "aget" "aget-ref" "aset" "let-mut" "set!" "uninit"
@@ -1680,6 +1684,44 @@
        :zig-path (if zig-n (:v zig-n) (str/replace (:v path-n) #"\.malm$" "_malm.zig"))
        :node n})))
 
+(defn ns-uses
+  "The use entries of an (ns own.name (:require [other.name :as a] ...))
+  form. A name's first segment is the project, the rest is a path: the
+  file's own name says where the root is (own.input.router in src/input
+  puts the root at src), and other.limits is root/limits.malm. -I DIRs
+  are roots too, tried after it, each as root/limits.malm then
+  root/other/limits.malm. The Zig module imports other_malm.zig by the
+  path from this file's directory."
+  [n]
+  (let [[_ own & clauses] (:items n)
+        segs #(str/split % #"\.")]
+    (when-not (and own (= :sym (:k own)))
+      (fail :E207 "ns wants (ns name (:require [other.name :as alias] ...))" n))
+    (let [depth (dec (count (segs (:v own))))
+          root (reduce (fn [p _] (or (fs/parent p) p)) (fs/absolutize *source-dir*) (range (dec depth)))
+          roots (cons root (map fs/absolutize *include-dirs*))]
+      (vec (for [c clauses
+                 :let [_ (when-not (and (= :list (:k c)) (= {:k :kw :v "require"} (select-keys (first (:items c)) [:k :v])))
+                           (fail :E207 "ns takes (:require [other.name :as alias] ...) clauses" c))]
+                 spec (rest (:items c))]
+             (let [[nm as al & more] (:items spec)]
+               (when-not (and (= :vec (:k spec)) (= :sym (:k nm)) (= {:k :kw :v "as"} (select-keys as [:k :v]))
+                              (= :sym (:k al)) (empty? more))
+                 (fail :E207 "a :require wants [other.name :as alias]" spec))
+               (let [ss (segs (:v nm))
+                     cands (for [r roots, parts [(rest ss) ss] :when (seq parts)]
+                             (str (apply fs/path r (concat (butlast parts) [(str (last parts) ".malm")]))))
+                     hit (first (filter fs/exists? cands))
+                     _ (when-not hit
+                         (fail :E301 (str "cannot find module " (:v nm) " (looked for " (str/join ", " (distinct cands)) ")") nm))
+                     rel (str (fs/relativize (fs/absolutize *source-dir*) (fs/absolutize hit)))]
+                 {:path rel
+                  :alias (:v al)
+                  :zig-alias (public-name (:v al) al)
+                  :zig-path (str/replace rel #"\.malm$" "_malm.zig")
+                  :node spec
+                  :span (:span spec)})))))))
+
 (defn load-uses [ctx0 use-forms]
   (if (empty? use-forms)
     [ctx0 [] {} []]
@@ -1688,7 +1730,7 @@
         (fail :E220 "use requires a module loader (use malm.core)" (first use-forms)))
       (reduce
        (fn [[ctx imps imp-fns imp-fn-list] uform]
-         (let [{:keys [path alias zig-alias zig-path node]} (parse-use-form uform)
+         (let [{:keys [path alias zig-alias zig-path node]} (if (:path uform) uform (parse-use-form uform))
                mod-chk (*load-module* *source-dir* path (:counter ctx))
                local-tys (set (concat (keys (:struct-map mod-chk))
                                       (keys (:array-map mod-chk))
@@ -1843,7 +1885,10 @@
   ([forms] (check-program forms {:require-main? true}))
   ([forms {:keys [require-main? module? counter] :or {require-main? true}}]
    (let [ctx0 {:counter (or counter (atom 0)) :structs {} :arrays {} :enums {} :unions {} :consts {} :generics {} :opaques {} :module? module?}
-         use-forms (filter #(and (= :list (:k %)) (= "use" (:v (first (:items %))))) forms)
+         ns-forms (filter #(and (= :list (:k %)) (= "ns" (:v (first (:items %))))) forms)
+         _ (when (next ns-forms) (fail :E207 "one ns form per file" (second ns-forms)))
+         use-forms (concat (filter #(and (= :list (:k %)) (= "use" (:v (first (:items %))))) forms)
+                           (mapcat ns-uses ns-forms))
          zig-imp-forms (filter #(and (= :list (:k %)) (= "zig-import" (:v (first (:items %))))) forms)
          zig-imps (mapv parse-zig-import zig-imp-forms)
          opaque-forms (filter #(and (= :list (:k %)) (= "defopaque" (:v (first (:items %))))) forms)
@@ -1986,7 +2031,7 @@
          machine-forms (filter #(and (= :list (:k %)) (= "defmachine" (:v (first (:items %))))) all-forms)
          fn-forms (remove #(and (= :list (:k %))
                                 (#{"defstruct" "defarray" "defenum" "deferror" "defunion" "defconst" "defmachine" "defgeneric"
-                                   "use" "zig-import" "defopaque" "defextern" "defextern-const" "defcomptime" "comptime"}
+                                   "use" "ns" "zig-import" "defopaque" "defextern" "defextern-const" "defcomptime" "comptime"}
                                  (:v (first (:items %)))))
                           all-forms)
          sigs (mapv #(signature ctx %) fn-forms)

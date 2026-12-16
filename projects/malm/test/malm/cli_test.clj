@@ -14,7 +14,7 @@
    ["build" "f.malm" "--mode" "turbo"] ["emit-module" "f.malm" "-o"]
    ["emit-module" "f.malm" "extra"] ["emit-module" "f.malm" "-x" "out"]
    ["run" "f.malm" "--edn" "--edn"] ["check" "f.malm" "--with-verify"] ["map" "f.malm" "extra"]
-   ["expand"] ["emit-module" "f.malm" "--rt"] ["emit-module" "f.malm" "--rt" "a" "--rt" "b"] ["emit-rt" "x"] ["run" "f.malm" "--fmt"]])
+   ["expand"] ["emit-module" "f.malm" "--rt"] ["emit-module" "f.malm" "--rt" "a" "--rt" "b"] ["emit-rt" "x"] ["run" "f.malm" "--fmt"] ["run" "f.malm" "-I"]])
 
 (defn tmp [name src]
   (let [f (str (System/getProperty "java.io.tmpdir") "/" name)] (spit f src) f))
@@ -89,6 +89,21 @@
                    (not (contains? (fns "main") :verify))
                    (= o (second (run-main "map" pf))))
               o))
+    ;; -I adds a root for (ns ... (:require ...)), after the file's own
+    (let [d (str (System/getProperty "java.io.tmpdir") "/malm-cli-ns")
+          _ (.mkdirs (java.io.File. (str d "/app")))
+          _ (.mkdirs (java.io.File. (str d "/lib/util")))
+          _ (spit (str d "/lib/util/extra.malm") "(ns util.extra)\n(defn ^i32 twice [^i32 v] (* 2i32 v))\n")
+          f (str d "/app/main.malm")
+          _ (spit f "(ns app.main (:require [util.extra :as ex]))\n(defn ^i32 main [] (ex/twice 21i32))\n")
+          [c1 _ e1] (run-main "run" f)
+          [c2 o2] (run-main "run" f "-I" (str d "/lib"))
+          [c3 o3] (run-main "map" f "-I" (str d "/lib"))]
+      (check! "-I: a :require found under an extra root"
+              (and (= 1 c1) (str/includes? e1 "E301: cannot find module util.extra")
+                   (= [0 "42\n"] [c2 o2])
+                   (= 0 c3) (= [{:alias "ex" :path "../lib/util/extra.malm"}] (:uses (edn/read-string o3))))
+              [c1 e1 c2 o2 o3]))
     ;; --fmt only lays out: the same Zig once whitespace is dropped
     (let [[c plain] (run-main "emit" pf)
           [cf fmt err] (run-main "emit" pf "--fmt")

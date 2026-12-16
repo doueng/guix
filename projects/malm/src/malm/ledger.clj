@@ -38,7 +38,7 @@
   (let [fn-names (into {} (map (juxt :z :name) (:fns chk)))]
     (array-map
      :file file
-     :uses (vec (for [i (:imports chk) :when (:alias i)] (select-keys i [:alias :path])))
+     :uses (vec (for [i (:imports chk) :when (:malm-path i)] {:alias (:alias i) :path (:malm-path i)}))
      :consts (vec (for [k (:consts chk)] {:name (:name k) :type (c/tname (:ty k)) :value (:v k)}))
      :structs (vec (for [s (:structs chk)]
                      (cond-> {:name (:name s)

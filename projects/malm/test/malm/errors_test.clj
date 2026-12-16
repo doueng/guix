@@ -58,6 +58,13 @@
    ["(defn ^i32 main [] (as i32 (floor 1.5)))" "error E202: a float here needs a type"]
    ["(defn ^i32 main [] (quot 3.0f32 2.0f32))" "error E203"]
    ["(defn ^i32 main [] (/ 3 2))" "error E203: / wants floats, found i32: use quot"]
+   ;; T519: ns and :require; a dotted name only in an ns form
+   ["(defn ^i32 main [] (let [a.b 1i32] a.b))" "error E101: dot inside symbol a.b"]
+   ["(defmacro m [] 'x.y) (defn ^i32 main [] (m))" "error E101: dot inside symbol x.y"]
+   ["(ns app.main (:require [app.nowhere :as n]))\n(defn ^i32 main [] 1i32)" "error E301: cannot find module app.nowhere"]
+   ["(ns app.main (:require [app.nowhere n]))\n(defn ^i32 main [] 1i32)" "error E207: a :require wants [other.name :as alias]"]
+   ["(ns app.main (:use [app.x :as n]))\n(defn ^i32 main [] 1i32)" "error E207: ns takes (:require [other.name :as alias] ...) clauses"]
+   ["(ns app.main)\n(ns app.other)\n(defn ^i32 main [] 1i32)" "error E207: one ns form per file"]
    ;; T519: aget-ref borrows its array's root for the let's scope
    ["(defstruct P [^i32 a]) (defarray A 2 P) (defn ^i32 main [] (let-mut [a (array A (P 1i32) (P 2i32))] (let [p (aget-ref a 1u32)] (set! (aget a 0u32) (P 3i32)) (. p :a))))" "error E234: cannot write here: p borrows an element of it (aget-ref)"]
    ["(defstruct P [^i32 a]) (defarray A 2 P) (defn ^void f [^(&mut A) a] (set! (aget a 0u32) (P 0i32))) (defn ^i32 main [] (let-mut [a (array A (P 1i32) (P 2i32))] (let [p (aget-ref a 1u32)] (f a) (. p :a))))" "error E234: cannot write here: p borrows an element of it (aget-ref)"]
