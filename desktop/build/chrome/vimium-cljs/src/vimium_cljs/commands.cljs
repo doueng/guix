@@ -82,6 +82,9 @@
    ["zoomReset" :tabs "Reset zoom" {:bg true :once true}]
    ["toggleViewSource" :misc "View page source" {:once true}]
    ["playInMpv" :misc "Play this page's video at its time, or the hovered link's, in mpv" {:top true :once true}]
+   ["mpvSeekBack" :misc "Seek mpv back 10 s (YouTube workspace)" {:top true}]
+   ["mpvSeekForward" :misc "Seek mpv forward 10 s (YouTube workspace)" {:top true}]
+   ["mpvTogglePause" :misc "Pause or resume mpv (YouTube workspace)" {:top true :once true}]
    ["showHelp" :misc "Show help" {:top true :once true}]])
 
 (def by-name

@@ -1,5 +1,8 @@
 (ns vimium-cljs.video-test
   (:require [cljs.test :refer [deftest is testing]]
+            [vimium-cljs.config :as config]
+            [vimium-cljs.dispatch :as dispatch]
+            [vimium-cljs.keys :as keys]
             [vimium-cljs.video :as video]))
 
 (deftest video-href
@@ -28,7 +31,28 @@
 
 (deftest hub
   (is (= "http://127.0.0.1:7357/play" (video/hub-url nil)) "ext-reload's hub")
-  (is (= "http://127.0.0.1:18000/play" (video/hub-url 18000)) "or the one hubPort names"))
+  (is (= "http://127.0.0.1:18000/play" (video/hub-url 18000)) "or the one hubPort names")
+  (is (= "http://127.0.0.1:7357/mpv" (video/mpv-url nil)))
+  (is (= "http://127.0.0.1:18000/mpv" (video/mpv-url 18000))))
+
+(deftest yt-workspace-keys
+  (let [base-trie (keys/trie (keys/effective-mappings (keys/mappings-text config/key-mappings)))
+        yt-trie (keys/trie (keys/effective-mappings (keys/mappings-text (concat config/key-mappings video/yt-mappings))))
+        cmd-of (fn [trie ks] (get-in (dispatch/decide {:trie trie} dispatch/initial :page {:ks ks :esc? false :text? true})
+                                     [:effect 1 :command]))]
+    (testing "YouTube workspace maps h/l/Space to mpv while normal Chrome keeps goBack/goForward/pass"
+      (is (= "mpvSeekBack" (cmd-of yt-trie "h")))
+      (is (= "mpvSeekForward" (cmd-of yt-trie "l")))
+      (is (= "mpvTogglePause" (cmd-of yt-trie "<space>")))
+      (is (= "goBack" (cmd-of yt-trie "H")) "Shift+H still goes back")
+      (is (= "goForward" (cmd-of yt-trie "L")) "Shift+L still goes forward")
+      (is (= "goBack" (cmd-of base-trie "h")))
+      (is (= "goForward" (cmd-of base-trie "l")))
+      (is (nil? (cmd-of base-trie "<space>"))))
+    (testing "h/l/Space still type normally in inputs and select hints in hints mode"
+      (doseq [ks ["h" "l" "<space>"]]
+        (is (= [:type] (:effect (dispatch/decide {:trie yt-trie} dispatch/initial :field {:ks ks :esc? false :text? true}))))
+        (is (= [:handler :hints] (:effect (dispatch/decide {:trie yt-trie} (assoc dispatch/initial :mode :hints) :page {:ks ks :esc? false :text? true}))))))))
 
 (deftest request
   (is (= {:url "u"} (video/request "u" nil nil)))

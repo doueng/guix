@@ -332,16 +332,26 @@
                  (-> (show-in-tab mode tab new-tab)
                      (.then (fn [shown] (when-not shown (vomnibar-popup! mode tab new-tab))))))))))
 
+(defn- post-hub!
+  "Post BODY to ext-reload's hub at (URL-FN hubPort); resolves to its JSON answer or nil."
+  [url-fn ^js body]
+  (-> (js/chrome.storage.local.get "hubPort")
+      (.then (fn [^js s]
+               (js/fetch (url-fn (.-hubPort s)) #js {:method "POST" :headers #js {"content-type" "application/json"}
+                                                     :body (js/JSON.stringify body)})))
+      (.then (fn [^js r] (if (.-ok r) (.json r) #js {:ok false :message (str "The hub refused: " (.-status r))})))
+      (.catch (fn [_] nil))))
+
 (defn- play-in-mpv!
   "Post BODY to ext-reload's hub, which checks this extension's origin and runs yt-play send;
   resolves to its answer {ok, message}, or nil when no hub listens."
   [^js body]
-  (-> (js/chrome.storage.local.get "hubPort")
-      (.then (fn [^js s]
-               (js/fetch (video/hub-url (.-hubPort s)) #js {:method "POST" :headers #js {"content-type" "application/json"}
-                                                            :body (js/JSON.stringify body)})))
-      (.then (fn [^js r] (if (.-ok r) (.json r) #js {:ok false :message (str "The hub refused: " (.-status r))})))
-      (.catch (fn [_] nil))))
+  (post-hub! video/hub-url body))
+
+(defn- mpv-control!
+  "Post BODY (pause, seek) to ext-reload's /mpv endpoint."
+  [^js body]
+  (post-hub! video/mpv-url body))
 
 (defn handle [^js msg ^js sender]
   (let [^js tab (.-tab sender)
@@ -360,6 +370,7 @@
         "open-url" (do (open-url! tab (.-url msg) {:new-tab true :active (.-active msg)}) nil)
         "clipboard-write" (do (clipboard-write (.-text msg)) nil)
         "play-in-mpv" (play-in-mpv! (.-body msg))
+        "mpv" (mpv-control! (.-body msg))
         "mark-set-global" (-> (js/chrome.storage.local.get "globalMarks")
                               (.then (fn [^js r]
                                        (let [m (js->clj (or (.-globalMarks r) #js {}))]

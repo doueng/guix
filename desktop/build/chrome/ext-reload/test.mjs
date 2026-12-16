@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer, request } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -62,7 +63,9 @@ writeFileSync(join(proj, 'ext2/manifest.json'), JSON.stringify({ manifest_versio
 // Chrome's Preferences as ext-reload reads them: the target is loaded and Allow in Incognito is off.
 const prefs = join(tmp, 'Preferences');
 writeFileSync(prefs, JSON.stringify({ extensions: { settings: { [keyId]: { location: 4 } } } }));
+const mpvSock = join(tmp, 'mpv.sock');
 const env = { ...process.env, EXT_RELOAD_PORT: String(PORT), EXT_RELOAD_CONFIG: config, EXT_RELOAD_YT_PLAY: ytPlay,
+              YT_PLAY_SOCKET: mpvSock,
               EXT_RELOAD_HELPER_SRC: helperSrc, EXT_RELOAD_HELPER_DIR: helperDir, EXT_RELOAD_CHROME_PREFS: prefs };
 const cli = (...args) => spawnSync('bb', [BIN, ...args], { env, encoding: 'utf8' });
 
@@ -94,6 +97,40 @@ try {
     p = await play(origin, video);
     assert.equal(p.status, 403, `origin ${origin} is refused`);
   }
+  // /mpv: direct IPC to mpv's Unix socket (pause, seek), same origin check.
+  const postMpv = (origin, body) => new Promise((res, rej) => {
+    const req = request({ host: '127.0.0.1', port: PORT, path: '/mpv', method: 'POST',
+                          headers: { 'content-type': 'application/json', ...(origin && { origin }) } },
+      (resp) => { let s = ''; resp.on('data', (d) => (s += d)); resp.on('end', () => res({ status: resp.statusCode, body: s })); });
+    req.on('error', rej);
+    req.end(JSON.stringify(body));
+  });
+  const mpvSeen = [];
+  const mpvServer = createNetServer((c) => {
+    let b = '';
+    c.on('data', (d) => {
+      b += d;
+      for (let i; (i = b.indexOf('\n')) >= 0; b = b.slice(i + 1)) {
+        const msg = JSON.parse(b.slice(0, i));
+        mpvSeen.push(msg.command);
+        c.write(JSON.stringify({ request_id: msg.request_id, error: 'success' }) + '\n');
+      }
+    });
+  });
+  await new Promise((r) => mpvServer.listen(mpvSock, r));
+  try {
+    let m = await postMpv(`chrome-extension://${keyId}`, { action: 'pause' });
+    assert.equal(m.status, 200, m.body);
+    assert.deepEqual(JSON.parse(m.body), { ok: true });
+    m = await postMpv(`chrome-extension://${keyId}`, { action: 'seek', seconds: -10 });
+    assert.equal(m.status, 200, m.body);
+    assert.deepEqual(JSON.parse(m.body), { ok: true });
+    assert.deepEqual(mpvSeen, [['cycle', 'pause'], ['seek', -10.0, 'relative']]);
+    for (const origin of [undefined, 'https://evil.example']) {
+      m = await postMpv(origin, { action: 'pause' });
+      assert.equal(m.status, 403, `/mpv origin ${origin} is refused`);
+    }
+  } finally { mpvServer.close(); }
   r = cli('load', 'quiet', '--no-build');
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /quiet is for youtube's Chrome only/, 'a profile\'s extension never goes to your Chrome');

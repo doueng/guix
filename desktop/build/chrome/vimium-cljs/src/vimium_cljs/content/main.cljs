@@ -52,10 +52,24 @@
 
 (def conf
   (let [m (keys/effective-mappings (keys/mappings-text config/key-mappings))
-        t (keys/trie m)]
-    {:trie t :mapkeys (:mapkeys m)
+        t (keys/trie m)
+        yt-m (keys/effective-mappings (keys/mappings-text (concat config/key-mappings video/yt-mappings)))
+        yt-t (keys/trie yt-m)]
+    {:trie t :yt-trie yt-t :mapkeys (:mapkeys m)
      :vim-escape? (not (contains? t "<c-[>"))
      :ignore-layout config/ignore-keyboard-layout}))
+
+(defn- yt-quiet?
+  "Whether this page is inside the YouTube workspace's browser (youtube-quiet
+  sets documentElement.dataset.ytQuiet = \"on\" at document_start)."
+  []
+  (let [on? (fn [^js doc]
+              (= "on" (when-let [^js el (some-> doc .-documentElement)]
+                        (.getAttribute el "data-yt-quiet"))))]
+    (or (on? js/document)
+        (when-not top?
+          (try (on? (.-document (.-top js/window)))
+               (catch :default _ false))))))
 
 (defn rule
   "{:enabled :pass-keys} for this frame, merging the tab URL's rule."
@@ -122,6 +136,15 @@
   [body]
   (-> (send! {:type "play-in-mpv" :body body})
       (.then (fn [^js r] (hud! (or (some-> r .-message) "No answer from ext-reload's hub: herd status ext-reload"))))))
+
+(defn mpv-action!
+  "Send a fast player control (pause, seek) to the YouTube workspace's mpv via
+  ext-reload's /mpv endpoint. Silent on success (mpv's OSD shows it)."
+  [body]
+  (-> (send! {:type "mpv" :body body})
+      (.then (fn [^js r]
+               (when (or (nil? r) (and (not (.-ok r)) (some-> r .-message)))
+                 (hud! (or (some-> r .-message) "No answer from ext-reload's hub: herd status ext-reload")))))))
 
 (defn- play-page-in-mpv!
   "M: this page's video from where its main video stands, or the link under the mouse."
@@ -385,6 +408,9 @@
    "LinkHints.activateModeToCopyLinkUrl" (fn [_] (request-hints! "copy"))
    "LinkHints.activateModeToPlayInMpv" (fn [_] (request-hints! "mpv"))
    "playInMpv" (fn [_] (play-page-in-mpv!))
+   "mpvSeekBack" (fn [n] (mpv-action! {:action "seek" :seconds (* -10 n)}))
+   "mpvSeekForward" (fn [n] (mpv-action! {:action "seek" :seconds (* 10 n)}))
+   "mpvTogglePause" (fn [_] (mpv-action! {:action "pause"}))
    "Vomnibar.activate" (fn [_] (vomnibar! "omni" false))
    "Vomnibar.activateInNewTab" (fn [_] (vomnibar! "omni" true))
    "Vomnibar.activateBookmarks" (fn [_] (vomnibar! "bookmarks" false))
@@ -544,7 +570,8 @@
           esc? (keys/escape? ev ks vim-escape?)]
       (let [m (:name @mode)
             {:keys [enabled pass-keys]} (rule)
-            {:keys [state effect]} (dispatch/decide {:trie (:trie conf) :pass-keys pass-keys :enabled enabled}
+            trie (if (yt-quiet?) (:yt-trie conf) (:trie conf))
+            {:keys [state effect]} (dispatch/decide {:trie trie :pass-keys pass-keys :enabled enabled}
                                                     {:mode m :keys @key-state :suspended @typing-suspended}
                                                     (focus-kind e)
                                                     {:ks ks :esc? esc? :text? (dispatch/edits-text? ev)})]

@@ -12,6 +12,16 @@
 
 (defn hub-url [port] (str "http://127.0.0.1:" (or port default-port) "/play"))
 
+(defn mpv-url [port] (str "http://127.0.0.1:" (or port default-port) "/mpv"))
+
+(def yt-mappings
+  "Extra mappings applied only inside the YouTube workspace browser (where
+  youtube-quiet sets documentElement.dataset.ytQuiet = \"on\"): h/l scrub mpv,
+  Space pauses or resumes it. Shift+H/L still navigate history."
+  [["h" "mpvSeekBack"]
+   ["l" "mpvSeekForward"]
+   ["<space>" "mpvTogglePause"]])
+
 (defn video-href?
   "Whether HREF looks like a video link: a YouTube watch page, a short, a live
   page or a youtu.be link. gm hints these when the page has any, else every link."

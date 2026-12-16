@@ -26,7 +26,9 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [org.httpkit.server :as server]
-            [babashka.classpath :as classpath]))
+            [babashka.classpath :as classpath])
+  (:import (java.net UnixDomainSocketAddress)
+           (java.nio.channels Channels SocketChannel)))
 
 (def bin-dir (str (fs/parent (fs/real-path *file*))))
 (classpath/add-classpath (str (fs/path bin-dir "../lib")))
@@ -151,6 +153,46 @@
       {:ok (zero? exit)
        :message (or (not-empty (str/trim (str out))) (last (str/split-lines (str err))) "yt-play failed")})))
 
+(defn mpv-socket []
+  (or (not-empty (System/getenv "YT_PLAY_SOCKET"))
+      (str (or (not-empty (System/getenv "XDG_RUNTIME_DIR"))
+               (str "/run/user/" (str/trim (:out (process/sh "id" "-u")))))
+           "/yt-mpv.sock")))
+
+(defn mpv-ipc!
+  "Send COMMAND to the YouTube workspace's mpv over its Unix IPC socket;
+  returns its reply map or nil when no player listens."
+  [command]
+  (let [sock (mpv-socket)]
+    (when (fs/exists? sock)
+      (try
+        (with-open [ch (SocketChannel/open (UnixDomainSocketAddress/of ^String sock))]
+          (let [out (Channels/newOutputStream ch)
+                in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))
+                id (+ 1 (rand-int 1000000))]
+            (.write out (.getBytes ^String (str (json/generate-string {:command command :request_id id}) "\n") "UTF-8"))
+            (.flush out)
+            (loop []
+              (when-let [line (.readLine in)]
+                (let [m (try (json/parse-string line true) (catch Exception _ nil))]
+                  (if (= id (:request_id m)) m (recur)))))))
+        (catch Exception _ nil)))))
+
+(defn mpv!
+  "Fast mpv control for the YouTube workspace browser (h/l seek, Space pause).
+  Talks directly to mpv's IPC socket with no subprocess."
+  [{:keys [action seconds]}]
+  (let [cmd (case action
+              "pause" ["cycle" "pause"]
+              "seek" (when (number? seconds) ["seek" (double seconds) "relative"])
+              nil)]
+    (if-not cmd
+      {:ok false :message "unknown mpv action"}
+      (if-let [r (mpv-ipc! cmd)]
+        (cond-> {:ok (= "success" (:error r))}
+          (not= "success" (:error r)) (assoc :message (:error r)))
+        {:ok false :message "No player running."}))))
+
 (defn api-handler [{:keys [uri request-method headers body] :as req}]
   (cond
     (= uri "/reloader") (ws-handler req)
@@ -160,6 +202,11 @@
       {:status 403 :body "forbidden"}
       (let [r (play! (json/parse-string (slurp body) true))]
         (log "play" (pr-str r))
+        {:status 200 :headers {"content-type" "application/json"} :body (json/generate-string r)}))
+    (and (= request-method :post) (= uri "/mpv"))
+    (if-not ((play-origins) (get headers "origin"))
+      {:status 403 :body "forbidden"}
+      (let [r (mpv! (json/parse-string (slurp body) true))]
         {:status 200 :headers {"content-type" "application/json"} :body (json/generate-string r)}))
     ;; The header keeps web pages out: a cross-site request with it needs a CORS preflight, which fails.
     (not= "1" (get headers "x-ext-reload")) {:status 403 :body "forbidden"}
