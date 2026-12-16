@@ -20,7 +20,8 @@
 ;; stop with "no matching generation". --dry-run builds the menu and prints
 ;; what would be deleted, without deleting or writing anything.
 
-(use-modules (gnu bootloader)
+(use-modules (engstrand system bootloader)
+             (gnu bootloader)
              (gnu system)
              (guix config)
              (guix derivations)
@@ -72,16 +73,16 @@ the %keep newest."
           (set! %load-compiled-path compiled))))))
 
 (define (system-bootloader-configuration)
-  "desktop/system.scm's bootloader configuration, checked against the current
-system's parameters."
-  (let* ((config (canonicalize-path (string-append (dirname (car (command-line))) "/system.scm")))
-         (bootloader-config (operating-system-bootloader (read-operating-system config)))
+  "The system's bootloader configuration from (engstrand system bootloader),
+checked against the current system's parameters (without evaluating Home or
+checkouts.lock)."
+  (let* ((bootloader-config %familiar-bootloader-config)
          (name (bootloader-name (bootloader-configuration-bootloader bootloader-config)))
          (current (boot-parameters-bootloader-name
                    (read-boot-parameters-file %system-profile))))
     (unless (eq? name current)
-      (leave (G_ "~a uses bootloader ~a but the current system uses ~a~%")
-             config name current))
+      (leave (G_ "%familiar-bootloader-config uses bootloader ~a but the current system uses ~a~%")
+             name current))
     bootloader-config))
 
 (define (boot-menu bootloader-config kept)

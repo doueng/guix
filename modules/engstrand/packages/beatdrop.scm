@@ -10,6 +10,7 @@
   #:use-module (engstrand asahi sound)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages zig)
+  #:use-module (engstrand packages zig-helpers)
   #:use-module (gnu packages base)
   #:use-module (gnu packages python)
   #:use-module (guix build-system cargo)
@@ -35,7 +36,7 @@
                  (base32 "19wzr8w38qc1817l99n9ddhvhnjm4zf372ngwx12qlr8g6shx87d"))
                 ;; --max-coil-c: cap the coil limits at speakersafetyd's
                 ;; (T492), stricter than Apple's 135 C hard limit.
-                (patches (list (local-file (string-append %repo-dir "/modules/engstrand/packages/patches/beatdropd-max-coil-c.patch"))))))
+                (patches (list (package-asset "modules/engstrand/packages/patches/beatdropd-max-coil-c.patch")))))
       (build-system cargo-build-system)
       ;; Without the pipewire feature: the user-session bridge is
       ;; beatdropd-pw (desktop/build/beatdrop/pw), not the daemon's C shim.
@@ -53,20 +54,12 @@ watchdog lease so the amplifiers mute if it stops.")
 
 ;; beatdropd-pw, the user-session PipeWire sink that feeds beatdropd
 ;; (desktop/build/beatdrop/pw), and beatdropd-mockd, the stand-in daemon its
-;; silent test talks to.  What the build reads, so a test edit rebuilds nothing.
-(define %pw-dir (string-append %repo-dir "/desktop/build/beatdrop/pw"))
-
-(define (pw-source-file? file stat)
-  (or (string=? file %pw-dir)
-      (let ((rel (string-drop file (+ 1 (string-length %pw-dir)))))
-        (and (member (car (string-split rel #\/)) '("build.zig" "src"))
-             (not (member (basename file) '(".zig-cache" "zig-out")))))))
-
+;; silent test talks to.
 (define-public beatdropd-pw
   (package
     (name "beatdropd-pw")
     (version "0.1.0")
-    (source (local-file %pw-dir "beatdropd-pw-checkout" #:recursive? #t #:select? pw-source-file?))
+    (source (repo-zig-source "desktop/build/beatdrop/pw" "beatdropd-pw-checkout"))
     (build-system zig-build-system)
     (arguments
      (list
@@ -77,14 +70,7 @@ watchdog lease so the amplifiers mute if it stops.")
       #~(list (string-append "-Dpipewire=" #$(this-package-input "asahi-pipewire"))
               (string-append "-Dglibc=" #$(this-package-input "glibc")))
       #:phases
-      #~(modify-phases %standard-phases
-          ;; build.zig links Zig's own glibc stubs and names the loader itself.
-          (add-after 'configure 'use-zig-libc
-            (lambda _ (unsetenv "ZIG_LIBC")))
-          (add-after 'configure 'warm-zig-cache
-            (lambda _
-              (copy-recursively #$zig-cache "/tmp/zig-cache" #:log (%make-void-port "w"))
-              (for-each make-file-writable (find-files "/tmp/zig-cache" #:directories? #t))))
+      #~(modify-phases #$(zig-warm-cache-phases)
           (add-after 'build+install 'install-mockd
             (lambda _
               (invoke "zig" "build" "mockd" "--release=safe"

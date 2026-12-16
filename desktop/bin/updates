@@ -100,7 +100,7 @@
   "Build options that keep builds off the laptop while the builder answers."
   []
   (if @builder-up?
-    ["--max-jobs=0" (str "--substitute-urls=" builder-publish " https://bordeaux.guix.gnu.org https://ci.guix.gnu.org")]
+    ["--max-jobs=0" (str "--substitute-urls=" builder/substitute-urls)]
     (do (warn "builder unreachable at " builder-publish "; building on the laptop") [])))
 
 (defn build-failure [message]

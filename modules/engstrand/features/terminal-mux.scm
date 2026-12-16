@@ -1,6 +1,6 @@
 (define-module (engstrand features terminal-mux)
   #:use-module (engstrand features packages)
-  #:use-module (engstrand packages ghostty)
+  #:use-module (engstrand packages brygga)
   #:use-module (engstrand packages jjui)
   #:use-module (engstrand packages jujutsu)
   #:use-module (engstrand packages rex)

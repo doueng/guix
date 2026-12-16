@@ -1,5 +1,5 @@
 (define-module (engstrand system reader)
-  #:use-module (engstrand features tailscale)
+  #:use-module (engstrand services tailscale)
   #:use-module (gnu packages admin)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)

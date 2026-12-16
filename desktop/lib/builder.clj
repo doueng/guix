@@ -14,6 +14,10 @@
 
 (def publish (or (System/getenv "BUILDER_PUBLISH") (str "http://" host ":8080")))
 
+(def substitute-urls
+  "Builder publish URL followed by upstream Guix substitute servers."
+  (str publish " https://bordeaux.guix.gnu.org https://ci.guix.gnu.org"))
+
 (defn ssh
   "The ssh command, as a vector, that logs in to the builder as USER with KEY
   and runs COMMAND."

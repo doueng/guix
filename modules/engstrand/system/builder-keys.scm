@@ -1,16 +1,13 @@
 (define-module (engstrand system builder-keys)
   #:use-module (engstrand packages assets)
+  #:use-module (engstrand topology)
   #:use-module (guix gexp)
   #:use-module (ice-9 textual-ports)
-  #:export (%builder-host
-            %builder-publish-url
-            %builder-ssh-port
-            builder-key-file
+  #:re-export (%builder-host
+               %builder-publish-url
+               %builder-ssh-port)
+  #:export (builder-key-file
             builder-key-string))
-
-(define %builder-host "guix-builder.tailbf68ad.ts.net")
-(define %builder-publish-url (string-append "http://" %builder-host ":8080"))
-(define %builder-ssh-port 2222)
 
 (define (builder-key-path name)
   (string-append %repo-dir "/modules/engstrand/builder/" name))

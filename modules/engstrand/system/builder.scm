@@ -1,8 +1,9 @@
 (define-module (engstrand system builder)
-  #:use-module (engstrand features tailscale)
+  #:use-module (engstrand services tailscale)
   #:use-module (engstrand system builder-keys)
   #:use-module (engstrand system reader)
   #:use-module (engstrand system second-brain)
+  #:use-module (engstrand topology)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages snabb)
   #:use-module (engstrand packages tailscale)
@@ -116,7 +117,7 @@ to your address."
       (host-name "guix-builder")
       (timezone "Europe/London")
       (users (cons* (user-account
-                     (name "engstrand")
+                     (name %user)
                      (group "users")
                      (comment "Douglas Engstrand"))
                     (user-account
@@ -197,8 +198,7 @@ to your address."
                 (guix-service-type
                  config => (guix-configuration
                             (inherit config)
-                            (substitute-urls '("https://bordeaux.guix.gnu.org"
-                                               "https://ci.guix.gnu.org"))
+                            (substitute-urls %upstream-substitute-urls)
                             (authorized-keys
                              (append (filter-map builder-key-file
                                                  '("laptop-signing.pub"))

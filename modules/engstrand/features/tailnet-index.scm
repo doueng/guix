@@ -1,6 +1,6 @@
 (define-module (engstrand features tailnet-index)
   #:use-module (engstrand features packages)
-  #:use-module (engstrand features tailscale)
+  #:use-module (engstrand services tailscale)
   #:use-module (engstrand packages assets)
   #:use-module (gnu packages curl)
   #:use-module (gnu services)

@@ -9,6 +9,7 @@
   #:use-module (engstrand system firewall)
   #:use-module (engstrand system builder-keys)
   #:use-module (engstrand system greeter)
+  #:use-module (engstrand topology)
   #:use-module (gnu)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
@@ -242,9 +243,6 @@ chown \"$2\" \"$f\"
 (define %unused-base-packages
   '("nano" "mg" "nvi" "info-reader" "wireless-tools" "dhcpcd" "lzip"))
 
-(define %grub-keyboard-layout
-  (keyboard-layout "us" #:options '("caps:ctrl_modifier" "terminate:ctrl_alt_bksp")))
-
 (define* (make-base-os #:key root-uuid esp-uuid channels)
   (unless (and (string? root-uuid) (string? esp-uuid) (pair? channels))
     (error "Supply root/ESP UUIDs and pinned channels"))
@@ -259,15 +257,11 @@ chown \"$2\" \"$f\"
     (kernel-loadable-modules (append (list linux-asahi-ane linux-asahi-vkms linux-asahi-avd)
                                      (if (beatdrop?) (list linux-asahi-macaudio) '())))
     (kernel-arguments (cons* "net.ifnames=0" (append %vkms-kernel-arguments %default-kernel-arguments)))
-    (host-name "asahi-guix")
+    (host-name %laptop-host)
     (timezone "Europe/London")
     (locale "en_US.utf8")
     (keyboard-layout (keyboard-layout "us"))
-    (bootloader
-     (bootloader-configuration
-      (bootloader m1n1-u-boot-grub-bootloader-os-prepare)
-      (targets '("/boot/efi"))
-      (keyboard-layout %grub-keyboard-layout)))
+    (bootloader %familiar-bootloader-config)
     (initrd-modules (cons* "uas" %asahi-initrd-modules))
     (users
      (cons* (user-account
@@ -391,8 +385,7 @@ chown \"$2\" \"$f\"
                      (authorized-keys (append (if %builder? (list %builder-signing-key) '())
                                               (guix-configuration-authorized-keys config)))
                      (substitute-urls (append (if %builder? (list %builder-publish-url) '())
-                                              '("https://bordeaux.guix.gnu.org"
-                                                "https://ci.guix.gnu.org")))
+                                              %upstream-substitute-urls))
                      (build-machines (append %builder-machines
                                              (guix-configuration-build-machines config)))
                      (extra-options (list (string-append "--max-jobs=" %local-max-jobs)

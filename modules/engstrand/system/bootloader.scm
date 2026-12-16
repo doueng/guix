@@ -6,6 +6,7 @@
   #:use-module (engstrand packages omarchy-ane)
   #:use-module (gnu bootloader)
   #:use-module (gnu bootloader grub)
+  #:use-module (gnu system keyboard)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
   #:use-module (gnu packages compression)
@@ -51,3 +52,14 @@
    grub-efi-removable-bootloader
    #:installer m1n1-u-boot-grub-installer
    #:packages (list asahi-dtbs-ane asahi-m1n1 asahi-u-boot-os-prepare)))
+
+(define %grub-keyboard-layout
+  (keyboard-layout "us" #:options '("caps:ctrl_modifier" "terminate:ctrl_alt_bksp")))
+
+;; Shared by system/asahi.scm, desktop/bootloader.scm and desktop/gc-generations.scm,
+;; so gc and bootloader builds need not evaluate Home features or checkouts.lock.
+(define-public %familiar-bootloader-config
+  (bootloader-configuration
+   (bootloader m1n1-u-boot-grub-bootloader-os-prepare)
+   (targets '("/boot/efi"))
+   (keyboard-layout %grub-keyboard-layout)))

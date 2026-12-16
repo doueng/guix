@@ -92,7 +92,7 @@
   (and (fs/exists? drv) (str/includes? (slurp drv) "(\"preferLocalBuild\",\"1\")")))
 
 (defn dry-run-builds [kind config]
-  (let [urls (str "--substitute-urls=" publish " https://bordeaux.guix.gnu.org https://ci.guix.gnu.org")
+  (let [urls (str "--substitute-urls=" builder/substitute-urls)
         {:keys [exit err]} (p/shell {:dir @repo :err :string :continue true}
                                     guix "time-machine" urls "-C" "channels.scm" "--"
                                     kind "build" "--dry-run" "-L" "modules" config urls)

@@ -12,7 +12,6 @@
 ;; and make home; rolling back is the line again, or the previous generation.
 (define-module (engstrand asahi beatdrop)
   #:use-module (srfi srfi-1)
-  #:use-module (engstrand asahi kernel)
   #:use-module (engstrand asahi sound)
   #:use-module (engstrand packages beatdrop)
   #:use-module (gnu home services)

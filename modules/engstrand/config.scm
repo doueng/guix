@@ -15,7 +15,6 @@
   #:use-module (engstrand features packages)
   #:use-module (engstrand features remote-access)
   #:use-module (engstrand features second-brain)
-  #:use-module (engstrand features shepherd)
   #:use-module (engstrand features shell)
   #:use-module (engstrand features socratic)
   #:use-module (engstrand features system-design-prep)
@@ -27,6 +26,7 @@
   #:use-module (engstrand packages assets)
   #:use-module (engstrand system asahi)
   #:use-module (engstrand system sudoers)
+  #:use-module (engstrand topology)
   #:use-module (gnu)
   #:use-module (gnu home)
   #:use-module (gnu home services shepherd)
@@ -81,11 +81,11 @@
       (sudoers-file #f)
       (users
        (cons (user-account
-              (name "engstrand")
+              (name %user)
               (group "users")
               (supplementary-groups '("wheel" "netdev" "audio" "video"))
               (comment "Engstrand")
-              (home-directory "/home/engstrand"))
+              (home-directory %home-dir))
              (operating-system-users base)))
       (services
        (append (list (service sudoers-service-type))

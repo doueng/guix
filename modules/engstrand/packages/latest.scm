@@ -97,7 +97,10 @@
        %bumped))
 
 (define (latest-package item)
-  "Return the opted-in newer release of package ITEM, or ITEM."
-  (or (and (package? item)
-           (assoc-ref %latest-packages (package-name item)))
-      item))
+  "Return the opted-in newer release of package ITEM (or (PKG OUTPUT) spec), or ITEM."
+  (match item
+    ((? package? pkg)
+     (or (assoc-ref %latest-packages (package-name pkg)) pkg))
+    (((? package? pkg) (? string? out))
+     (list (or (assoc-ref %latest-packages (package-name pkg)) pkg) out))
+    (_ item)))

@@ -1,5 +1,5 @@
 (define-module (engstrand system second-brain)
-  #:use-module (engstrand features tailscale)
+  #:use-module (engstrand services tailscale)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages snabb)
   #:use-module (engstrand packages second-brain)
