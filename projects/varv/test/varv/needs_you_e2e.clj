@@ -78,10 +78,10 @@
       (check! "Needs you heads the Inbox" (wait! d "(() => { const l = document.querySelector('.list'); const y = l.querySelector('.needs-you'); const t2 = [...l.querySelectorAll('a.row')].find(r => r.textContent.includes('quiet side')); return !!(y && t2 && (y.compareDocumentPosition(t2) & Node.DOCUMENT_POSITION_FOLLOWING)) })()"))
       ;; T495: no heading or count text, only the items in order.
       (check! "no heading or count text"
-              (= ["varv" ["All" "Needs you" "Archived"] 0 false]
+              (= ["varv" ["All" "Needs you" "Backlog" "Archived"] 0 false]
                  (wait! d "(() => { const l = document.querySelector('.list'); return [l.querySelector('h1').textContent, [...l.querySelectorAll('.chip')].map(c => c.textContent), l.querySelectorAll('.sec, .fold').length, /\\d+ (need you|archived)/i.test(l.innerText)] })()")))
       (check! "it shows the open ask" (wait! d "[...document.querySelectorAll('.row .t')].some(e => e.textContent.includes('Ctrl+Alt+W'))"))
-      (check! "and the three follow-ups, most severe first" (= ["f1" "f3" "f2"] (wait! d (str "(" fu-text ").length === 3 && " fu-text))))
+      (check! "and the high/medium follow-ups, most severe first (low goes to Backlog)" (= ["f1" "f3"] (wait! d (str "(" fu-text ").length === 2 && " fu-text))))
       (shot! "0-needs-you.png")
       (ev "location.hash = '#T1'")
       (check! "T1's page shows its three open follow-ups under the ask"
@@ -106,14 +106,13 @@
       (ev "document.querySelector('.fu form button.send').click()")
       (check! "Defer takes f3 off Needs you" (wait! d (str "!(" fu-text ").includes('f3')")))
       (check! "deferred until 2027-01-04" (hermetic/wait-for #(= [:deferred "2027-01-04"] ((juxt :state :until) (state-of "f3")))))
-      ;; Dismiss f2 with a reason.
+      ;; Switch to Backlog to see low-severity f2, then 1-click Dismiss it.
+      (ev "[...document.querySelectorAll('.chip')].find(c => c.textContent === 'Backlog').click()")
+      (check! "Backlog holds low-severity f2" (= ["f2"] (wait! d (str "(" fu-text ").length === 1 && " fu-text))))
       (ev "document.querySelector('.fu').querySelectorAll('.acts button')[2].click()")
-      (check! "Dismiss asks why" (wait! d "document.querySelector('.fu form input[aria-label=Reason]') !== null"))
-      (ev "(() => { const i = document.querySelector('.fu form input[aria-label=Reason]'); i.value = 'already in the skill'; i.dispatchEvent(new Event('input', {bubbles: true})); return true })()")
-      (shot! "4-dismiss.png")
-      (ev "document.querySelector('.fu form button.send').click()")
-      (check! "Dismiss empties the follow-ups" (wait! d (str "(" fu-text ").length === 0")))
-      (check! "dismissed with the reason" (hermetic/wait-for #(= [:dismissed "already in the skill"] ((juxt :state :reason) (state-of "f2")))))
+      (check! "1-click Dismiss empties Backlog" (wait! d (str "(" fu-text ").length === 0")))
+      (check! "f2 is dismissed" (hermetic/wait-for #(= :dismissed (:state (state-of "f2")))))
+      (ev "[...document.querySelectorAll('.chip')].find(c => c.textContent === 'All').click()")
       (check! "the ask still waits" (wait! d "document.querySelector('.needs-you .row') !== null"))
       (shot! "5-triaged.png")
       @results

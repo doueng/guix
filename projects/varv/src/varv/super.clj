@@ -406,10 +406,12 @@
       :projects (projects c)
       :vents (vents/listing (:dir c) args)
       :machine @(:machine c)
-      :sections (let [sections (model/sections st ((:now c)))
+      :sections (let [now ((:now c))
+                      sections (model/sections st now)
                       {held :sections fresh :fresh} (when (:shown args) (model/hold (:shown args) sections))]
                   {:sections (sections-with-final c st (or held sections) (:final args)) :badge (model/badge sections) :machine @(:machine c)
                    :needs-you (model/needs-you sections)
+                   :backlog (model/backlog-followups st now)
                    :order (model/order sections) :fresh (or fresh 0) :router (model/router-view st)})
       ::unknown)))
 

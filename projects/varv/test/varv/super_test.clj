@@ -438,13 +438,13 @@
                                    {:seq 6 :kind :outbox-acked :thread "T1" :data {:id "o1"}}
                                    {:seq 7 :kind :reply-answered :thread "T1" :data {:id "r1"}}) 7)))
     (is (= :archived (section (conj base {:seq 3 :kind :thread-resolved :thread "T1" :data {}}) 3)))
-    ;; T495: the badge counts what waits on the person, items not threads: each open ask and each follow-up to triage.
+    ;; T495: the badge counts what waits on the person, items not threads: each open ask and each :high/:medium follow-up to triage.
     (is (= 4 (model/badge [{:section :stopped :threads [{:id "T1" :asks [{:id "a1" :stopped true :seq 3} {:id "a2" :seq 4}]}]}
-                           {:section :followups :threads [{:id "T2" :followups [{:id "f1" :severity :low :seq 5} {:id "f2" :severity :high :seq 6}]}]}
+                           {:section :followups :threads [{:id "T2" :followups [{:id "f1" :severity :medium :seq 5} {:id "f2" :severity :high :seq 6}]}]}
                            {:section :working :threads [{:id "T3"} {:id "T4"}]}])))
     (is (= ["a1" "a2" "f2" "f1"]
            (map :id (model/needs-you [{:section :waiting :threads [{:id "T1" :asks [{:id "a2" :seq 4} {:id "a1" :stopped true :seq 9}]}]}
-                                      {:section :followups :threads [{:id "T2" :followups [{:id "f1" :severity :low :seq 5} {:id "f2" :severity :high :seq 6}]}]}])))
+                                      {:section :followups :threads [{:id "T2" :followups [{:id "f1" :severity :medium :seq 5} {:id "f2" :severity :high :seq 6}]}]}])))
         "stopped asks first, then asks oldest first, then follow-ups most severe first")))
 
 (deftest the-inbox-outline-heads-each-thread-and-ask-with-its-id
@@ -2630,3 +2630,68 @@
         (is (= ["f1"] (:ok (call dir {:command :triage-followups! :args {:ids ["f1"] :to :deferred :after "T3"}}))))
         (is (empty? (:needs-you (:ok (call dir {:command :sections})))) "deferred, nothing waits")
         (is (= ["f1"] (map :id (:ok (call dir {:command :followups :args {:state :deferred}})))))))))
+
+(deftest followups-cap-dedup-backlog-optional-dismiss-and-quick-workflow
+  (let [repo (str (fs/create-temp-dir {:prefix "varv-fu-repo"}))
+        pol {:workers 5 :worker-models ["claude/claude-sonnet-5-5"] :quick-model "claude/claude-sonnet-5-5"
+             :projects {"p" {:repo repo :check "true"}}}
+        dir (str (fs/create-temp-dir {:prefix "varv-fu-cap"}))
+        conversations (str (fs/create-temp-dir {:prefix "varv-fu-cap-conv"}))
+        ws (str (fs/create-temp-dir {:prefix "varv-fu-cap-ws"}))
+        opened (atom [])
+        c (super/start! {:dir dir :conversations conversations :scan-ms 10 :policy pol
+                         :launch {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path ws (str (:thread w) "-" (:generation w))))))
+                                  :open! (fn [spec] (swap! opened conj spec) (str "buf-" (:conversation spec)))
+                                  :land! (fn [_] {:landed nil}) :retire! (constantly nil) :release! (constantly nil)}})]
+    (try
+        (call dir {:command :thread! :args {:title "Big change"}})
+        (call dir {:command :start-worker! :args {:thread "T1" :workflow :change :brief "b" :repo repo :check "true"}})
+        (is (wait-for #(seq @opened)))
+        (let [token (:token (first @opened))]
+          (is (= "f1" (:ok (call dir {:token token :command :file-followup!
+                                      :args {:title "Fix nit A" :why "w" :brief "b" :severity :low}}))))
+          ;; Duplicate title (case/whitespace-insensitive) is refused.
+          (is (= :duplicate (:error (call dir {:token token :command :file-followup!
+                                               :args {:title "  fix  nit a " :why "w" :brief "b" :severity :medium}}))))
+          (is (= "f2" (:ok (call dir {:token token :command :file-followup!
+                                      :args {:title "Fix bug B" :why "w" :brief "b" :severity :medium}}))))
+          ;; Finishing with 2 more would exceed cap of 3 (2 + 2 = 4).
+          (is (= :invalid (:error (call dir {:token token :command :finish-worker!
+                                             :args {:state-after :done
+                                                    :followups [{:title "C" :why "w" :brief "b" :severity :high}
+                                                                {:title "D" :why "w" :brief "b" :severity :low}]}}))))
+          ;; Finishing with 1 more reaches 3 and succeeds.
+          (is (= "W1" (:ok (call dir {:token token :command :finish-worker!
+                                      :args {:state-after :done
+                                             :followups [{:title "Fix crash C" :why "w" :brief "b" :severity :high}]}}))))
+          ;; Low-severity f1 sits in :backlog, NOT :needs-you or :badge.
+          (let [{:keys [badge needs-you backlog]} (:ok (call dir {:command :sections}))]
+            (is (= 2 badge) "only :high and :medium count in badge")
+            (is (= ["f3" "f2"] (map :id needs-you)))
+            (is (= ["f1"] (map :id backlog))))
+          ;; Archiving T1 does not surface :low f1 once f2/f3 are triaged.
+          ;; Accepting :medium f2 defaults to :quick workflow when :check is present.
+          (let [resp (call dir {:command :accept-followups! :args {:ids ["f2"]}})
+                _ (is (:ok resp) (pr-str resp))
+                r (:ok resp)
+                w2 (get-in @(:state c) [:workers (:id r)])]
+            (is (= :quick (:workflow w2)))
+            (is (nil? (:model w2))))
+          ;; Accepting :high f3 defaults to :change workflow.
+          (let [resp (call dir {:command :accept-followups! :args {:ids ["f3"]}})
+                _ (is (:ok resp) (pr-str resp))
+                r (:ok resp)
+                w3 (get-in @(:state c) [:workers (:id r)])]
+            (is (= :change (:workflow w3))))
+          ;; Accepting :low f1 defaults to :quick AND policy's :quick-model.
+          (let [resp (call dir {:command :accept-followups! :args {:ids ["f1"]}})
+                _ (is (:ok resp) (pr-str resp))
+                r (:ok resp)
+                w4 (get-in @(:state c) [:workers (:id r)])]
+            (is (= :quick (:workflow w4)))
+            (is (= "claude/claude-sonnet-5-5" (:model w4))))
+          ;; Dismiss without :reason succeeds (1-click dismiss).
+          (call dir {:command :file-followup! :args {:thread "T1" :title "Optional nit" :why "w" :brief "b" :severity :low}})
+          (is (= ["f4"] (:ok (call dir {:command :triage-followups! :args {:ids ["f4"] :to :dismissed}}))))
+          (is (= :dismissed (get-in @(:state c) [:followups "f4" :state]))))
+      (finally (super/stop! c)))))

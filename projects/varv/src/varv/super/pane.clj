@@ -244,9 +244,12 @@
     (call! {:command :triage-followups! :args (merge {:ids (vec ids) :to :deferred} args)})))
 
 (defn dismiss!
-  "Dismiss follow-ups IDS, saying REASON."
-  [ids reason]
-  (call! {:command :triage-followups! :args {:ids (vec ids) :to :dismissed :reason reason}}))
+  "Dismiss follow-ups IDS, optionally saying REASON."
+  ([ids] (dismiss! ids nil))
+  ([ids reason]
+   (call! {:command :triage-followups!
+           :args (cond-> {:ids (vec ids) :to :dismissed}
+                   (not (str/blank? reason)) (assoc :reason reason))})))
 
 (defn note!
   "Save LINE as the note of thread ID's draft."

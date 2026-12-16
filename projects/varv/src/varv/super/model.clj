@@ -506,6 +506,11 @@
        "(super-done! {:followups []}) or (super-failed! \"why\" {:followups [...]}). "
        "A REPL loaded before this rule has no such option; call (super-call! :finish-worker! {:state-after :done :followups []}) instead."))
 
+(def max-worker-followups
+  "The most follow-ups one Worker may file across super-followup! and finish,
+  so Workers bundle related leftovers and skip low-value nits."
+  3)
+
 (defn finish-followups!
   "The follow-ups a finish by PRINCIPAL with ARGS files, checked, or a
   refusal: a Worker's finish names them in :followups, possibly [], so none
@@ -514,7 +519,12 @@
   (when (and (vector? principal) (= :worker (first principal)))
     (when-not (and (contains? args :followups) (sequential? followups))
       (refuse :invalid :field :followups :message finish-needs-followups))
+    (when (> (count followups) max-worker-followups)
+      (refuse :invalid :field :followups
+              :message (str "at most " max-worker-followups " follow-ups per Worker; bundle related items or omit low-value nits")))
     (mapv followup-fields followups)))
+
+(declare check-worker-filings!)
 
 (defmethod decide* :finish-worker! [state {{:keys [worker state-after reason landed followups] :as args} :args :keys [principal]}]
   (let [w (or (get-in state [:workers worker]) (refuse :no-such-worker :worker worker))
@@ -522,8 +532,9 @@
     (when (= :cancelling (:state w)) (refuse :cancelling :worker worker))
     (when-not (#{:done :failed} state-after) (refuse :invalid :field :state-after))
     (when (#{:done :failed :cancelled} (:state w)) (refuse :already-finished :worker worker))
-    (finish-followups! principal args)
-    (let [filed (when by-worker? (filings state (:thread w) worker followups))]
+    (let [checked (finish-followups! principal args)
+          _ (when by-worker? (check-worker-filings! state worker checked))
+          filed (when by-worker? (filings state (:thread w) worker followups))]
       {:events (conj (vec filed)
                      (finished w (cond-> {:state state-after :reason reason} (and landed (= :done state-after)) (assoc :landed landed))))
        :result worker})))
@@ -1041,12 +1052,38 @@
 (defn- principal-label [principal]
   (if (vector? principal) (second principal) (name principal)))
 
+(defn- normalize-title [s]
+  (-> (str s) str/trim str/lower-case (str/replace #"\s+" " ")))
+
+(defn- check-worker-filings!
+  "Refuse when WORKER filing MS would exceed max-worker-followups or duplicate
+  an already-open follow-up's title."
+  [state worker ms]
+  (let [existing (count (filter #(= worker (:worker %)) (vals (:followups state))))]
+    (when (> (+ existing (count ms)) max-worker-followups)
+      (refuse :invalid :field :followups
+              :message (str worker " already filed " existing " follow-up(s); at most " max-worker-followups
+                            " per Worker — bundle related items or omit low-value nits"))))
+  (let [open-by-title (into {} (for [f (vals (:followups state))
+                                     :when (#{:proposed :deferred} (:state f))]
+                                 [(normalize-title (:title f)) f]))]
+    (loop [[m & more] ms seen #{}]
+      (when m
+        (let [k (normalize-title (:title m))]
+          (when-let [dup (get open-by-title k)]
+            (refuse :duplicate :field :title :followup (:id dup)
+                    :message (str "follow-up already open as " (:id dup) " (" (:title dup) ")")))
+          (when (contains? seen k)
+            (refuse :duplicate :field :title :message (str "duplicate follow-up title " (pr-str (:title m)))))
+          (recur more (conj seen k)))))))
+
 (defmethod decide* :file-followup! [state {{:keys [thread imported] :as args} :args :keys [principal]}]
   (let [t (thread-of state thread)]
     (when (vector? principal)
       (let [w (get-in state [:workers (second principal)])]
         (when-not (and (= (:id w) (:worker t)) (#{:starting :working} (:state w)))
-          (refuse :no-active-worker :thread thread :message "only a running Worker files follow-ups on its thread"))))
+          (refuse :no-active-worker :thread thread :message "only a running Worker files follow-ups on its thread"))
+        (check-worker-filings! state (:id w) [(followup-fields args)])))
     (when (and imported (not= :owner principal)) (refuse :forbidden :field :imported))
     (let [events (filings state thread (principal-label principal) [args] :imported imported)]
       {:events events :result (get-in events [0 :data :id])})))
@@ -1080,14 +1117,14 @@
     (when (and (= :router principal) (nil? for))
       (refuse :invalid :field :for :message "the Router triages a follow-up for a message of the person's: pass :for, such as \"o12\""))
     (case to
-      :dismissed (when (str/blank? reason) (refuse :invalid :field :reason :message "say why it is dismissed in :reason"))
+      :dismissed nil
       :deferred (when-not (if until (and (nil? after) (iso-date? until)) (and after (get-in state [:threads after])))
                   (refuse :invalid :field :until
                           :message "defer until a date (:until \"2026-12-20\") or until a thread's Worker finishes (:after \"T12\"), one of them"))
       (refuse :invalid :field :to :message "triage :to :dismissed or :deferred; accepting starts a Worker (accept-followups!)"))
     {:events [{:kind :followup-triaged :thread (get-in state [:followups (first ids) :thread])
                :data (cond-> (merge {:ids ids :to to :by principal} by)
-                       (= :dismissed to) (assoc :reason (str/trim reason))
+                       (and (= :dismissed to) (not (str/blank? reason))) (assoc :reason (str/trim reason))
                        until (assoc :until until)
                        after (assoc :after after))}]
      :result ids}))
@@ -1428,10 +1465,25 @@
                     (when-let [until (:until f)]
                       (not (.isAfter (java.time.LocalDate/parse until) (local-date now))))))))
 
+(def needs-you-severities
+  "Follow-up severities that surface in Needs you and the badge; :low items wait
+  in the backlog without un-archiving threads or bumping the badge."
+  #{:high :medium})
+
 (defn untriaged?
   "Whether follow-up F waits on the person at NOW: proposed, or deferred and due."
   [f now]
   (or (= :proposed (:state f)) (followup-due? f now)))
+
+(defn needs-triage?
+  "Whether follow-up F surfaces in Needs you at NOW: untriaged and high or medium severity."
+  [f now]
+  (and (untriaged? f now) (boolean (needs-you-severities (:severity f)))))
+
+(defn backlog?
+  "Whether follow-up F waits in the low-severity backlog at NOW."
+  [f now]
+  (and (untriaged? f now) (= :low (:severity f))))
 
 (def ^:private severity-rank (zipmap followup-severities (range)))
 
@@ -1439,15 +1491,30 @@
 
 (defn followups-view
   "STATE's follow-ups, oldest first, each with :due when it came back from a
-  deferral; OPTS :thread keeps one thread's, :state one state (or :open, those
-  that wait on the person at NOW)."
+  deferral; OPTS :thread keeps one thread's, :state one state (or :open, every
+  untriaged item, or :backlog, untriaged :low items)."
   [state {:keys [thread now] st :state}]
   (let [now (or now (System/currentTimeMillis))
         st (some-> st name keyword)]
     (vec (for [f (sort-by :seq (vals (:followups state)))
                :when (or (nil? thread) (= thread (:thread f)))
-               :when (case st (nil :all) true :open (untriaged? f now) (= st (:state f)))]
+               :when (case st
+                       (nil :all) true
+                       :open (untriaged? f now)
+                       :backlog (backlog? f now)
+                       (= st (:state f)))]
            (cond-> f (followup-due? f now) (assoc :due true))))))
+
+(defn backlog-followups
+  "Untriaged :low follow-ups across STATE at NOW, newest first, shaped like
+  `needs-you` items so the Backlog tab renders them with the same card."
+  ([state] (backlog-followups state (System/currentTimeMillis)))
+  ([state now]
+   (vec (for [f (sort-by (comp - :seq) (vals (:followups state)))
+              :when (backlog? f now)
+              :let [t (get-in state [:threads (:thread f)])]]
+          {:kind :followup :id (:id f) :thread (:thread f) :thread-title (:title t)
+           :text (:title f) :item (cond-> f (followup-due? f now) (assoc :due true))}))))
 
 (defn- index
   "STATE's Workers, asks and replies grouped by thread, and asks by Worker,
@@ -1460,9 +1527,9 @@
    :worker-asks (group-by :worker (vals (:asks state)))})
 
 (defn- open-followups-in
-  "THREAD-ID's follow-ups that wait on the person at NOW, most severe first."
+  "THREAD-ID's follow-ups that surface in Needs you at NOW (:high/:medium), most severe first."
   [ix thread-id now]
-  (vec (sort-by followup-order (for [f (get-in ix [:followups thread-id]) :when (untriaged? f now)]
+  (vec (sort-by followup-order (for [f (get-in ix [:followups thread-id]) :when (needs-triage? f now)]
                                  (cond-> f (followup-due? f now) (assoc :due true))))))
 
 (defn- execution-in [state ix thread]

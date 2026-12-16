@@ -308,14 +308,17 @@
   [answer]
   (let [row (fn [t] (cond-> (select-keys t row-keys)
                       ;; The row shows its line only while it waits on you or is stuck.
-                      (not (#{:on-you :stuck "on-you" "stuck"} (:status t))) (dissoc :line)))]
+                      (not (#{:on-you :stuck "on-you" "stuck"} (:status t))) (dissoc :line)))
+        trim-items (fn [items]
+                     (mapv (fn [{:keys [item] :as it}]
+                             (assoc (select-keys it [:kind :id :thread :thread-title :text])
+                                    :item (select-keys item [:stopped :severity :why :brief :evidence :due :imported :by])))
+                           items))]
     (-> answer
         (update :sections (fn [ss] (mapv (fn [s] (update s :threads #(mapv row %))) ss)))
         ;; An item carries what its row and buttons show, not the whole ask.
-        (update :needs-you (fn [items] (mapv (fn [{:keys [item] :as it}]
-                                               (assoc (select-keys it [:kind :id :thread :thread-title :text])
-                                                      :item (select-keys item [:stopped :severity :why :brief :evidence :due :imported :by])))
-                                             items))))))
+        (update :needs-you trim-items)
+        (cond-> (contains? answer :backlog) (update :backlog trim-items)))))
 
 (defn- picks?
   "Whether PICKS from JSON is a map of ask id to option id."
@@ -428,20 +431,28 @@
           (if (= :get request-method) (stream dir request) (json-response 405 {:error "Method not allowed"}))
           (and (= uri "/api/super/threads") (= :get request-method))
           (super-call dir {:command :sections :args (cond-> {} (shown request) (assoc :shown (shown request)))} 200 light-list)
-          (re-matches #"/api/super/followups/f\d+/(accept|defer|dismiss)" uri)
-          (let [[_ fid verb] (re-matches #"/api/super/followups/(f\d+)/(accept|defer|dismiss)" uri)]
+          (re-matches #"/api/super/followups/(?:batch|f\d+)/(accept|defer|dismiss)" uri)
+          (let [[_ target verb] (re-matches #"/api/super/followups/(batch|f\d+)/(accept|defer|dismiss)" uri)
+                ids (if (= "batch" target)
+                      (when (and (sequential? (:ids body)) (seq (:ids body)) (every? #(and (string? %) (re-matches #"f\d+" %)) (:ids body)))
+                        (vec (:ids body)))
+                      [target])]
             (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
                   (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
                   (= ::bad body) (json-response 400 {:error "Bad JSON"})
                   (not (string? (:id body))) (json-response 400 {:error (str "A " verb " needs an id")})
+                  (empty? ids) (json-response 400 {:error "Batch triage needs a non-empty list of follow-up ids"})
                   (> (count (str (:reason body) (:brief body))) max-text) (json-response 413 {:error "Too long"})
                   :else (super-call dir {:command (if (= "accept" verb) :accept-followups! :triage-followups!) :id (:id body)
                                          :args (case verb
-                                                 "accept" (cond-> {:ids [fid]} (string? (:brief body)) (assoc :brief (:brief body)))
-                                                 "defer" (cond-> {:ids [fid] :to :deferred}
+                                                 "accept" (cond-> {:ids ids}
+                                                            (string? (:brief body)) (assoc :brief (:brief body))
+                                                            (string? (:workflow body)) (assoc :workflow (keyword (:workflow body))))
+                                                 "defer" (cond-> {:ids ids :to :deferred}
                                                            (string? (:until body)) (assoc :until (:until body))
                                                            (string? (:after body)) (assoc :after (:after body)))
-                                                 "dismiss" {:ids [fid] :to :dismissed :reason (str (:reason body))})}
+                                                 "dismiss" (cond-> {:ids ids :to :dismissed}
+                                                             (not (str/blank? (str (:reason body)))) (assoc :reason (str (:reason body)))))}
                                     202)))
           (= uri "/api/super/say")
           (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})

@@ -540,3 +540,24 @@
         (is (= 202 status))
         (is (= "0b1e5f0a-1111" (:boot-id (json/parse-string body true))) "the boot to wait out")
         (is (fs/exists? (f "requests/reboot")) "the request the root helper acts on")))))
+
+(deftest followups-batch-api-and-low-backlog-work-over-http
+  (with-super
+    (fn [s c _]
+      (varv.super.client/call! (:dir c) {:command :file-followup!
+                                         :args {:thread "T1" :title "Low item 1" :why "w" :brief "b" :severity :low}})
+      (varv.super.client/call! (:dir c) {:command :file-followup!
+                                         :args {:thread "T1" :title "Low item 2" :why "w" :brief "b" :severity :low}})
+      (varv.super.client/call! (:dir c) {:command :file-followup!
+                                         :args {:thread "T1" :title "Med item" :why "w" :brief "b" :severity :medium}})
+      (let [[status body] (get-json s "/api/super/threads")]
+        (is (= 200 status))
+        (is (= ["f3"] (map :id (filter #(= "followup" (:kind %)) (:needs-you body)))))
+        (is (= #{"f1" "f2"} (set (map :id (:backlog body))))))
+      ;; 1-click dismiss without :reason works.
+      (is (= 202 (first (post-super s "/api/super/followups/f3/dismiss" {:id "d-1"} from-page))))
+      ;; Batch dismiss clears multiple low items at once.
+      (is (= 202 (first (post-super s "/api/super/followups/batch/dismiss" {:id "d-batch" :ids ["f1" "f2"]} from-page))))
+      (let [[_ body] (get-json s "/api/super/threads")]
+        (is (empty? (:backlog body)))
+        (is (empty? (filter #(= "followup" (:kind %)) (:needs-you body))))))))
