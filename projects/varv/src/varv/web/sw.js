@@ -3,7 +3,7 @@
 // from the cache. The page itself comes from the cache at once and is fetched
 // again behind it, so the next open has the new one. The API, the stream and
 // the docs always go to the server.
-const CACHE = 'varv-shell-v1';
+const CACHE = 'varv-shell-v2';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));

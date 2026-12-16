@@ -627,11 +627,11 @@
    [:span.age (if (:stopped item) "stopped" id)]])
 
 (defn- needs-you-view
-  "The Needs you group: each open ask, then each follow-up to triage."
+  "What needs you, first in the list and with no heading: each open ask, then
+  each follow-up to triage."
   [s items selected]
   (when (seq items)
-    [:div {:replicant/key "needs-you"}
-     [:div.sec.you "Needs you"]
+    [:div.needs-you {:replicant/key "needs-you"}
      (for [it items]
        (if (= "followup" (name (:kind it))) (followup-item s it) (ask-item selected it)))]))
 
@@ -667,11 +667,9 @@
 (defn- list-view [{:keys [inbox inbox-error live agents] :as s}]
   (let [f (:filter s "all")
         sections (:sections inbox)
-        rows-of (fn [pred] (mapcat :threads (filter #(pred (:section %)) sections)))
         items (:needs-you inbox)
-        n-you (count items)
-        n-archived (count (rows-of #{"archived"}))
-        ;; What needs you shows as items in its own group, not as thread rows.
+        ;; What needs you shows as items ahead of the threads, not as thread rows.
+        ;; No heading or count says so (T495): order and glyphs carry it.
         shown (case f
                 "you" []
                 "archived" (filter #(= "archived" (:section %)) sections)
@@ -679,7 +677,7 @@
         selected (open-thread s)]
     [:section.list
      [:header.lh
-      [:h1 (if (pos? n-you) (str n-you " need you") "varv")]
+      [:h1 "varv"]
       (when (seq agents)
         [:a.link {:href (str "#s/" (:id (first agents)))
                   :on {:click (fn [e] (.preventDefault e) (go! (str "#s/" (or (:current s) (:id (first agents))))))}}
@@ -689,18 +687,15 @@
       [:a.link {:href "#jj" :on {:click (fn [e] (.preventDefault e) (go! "#jj"))}} "jj"]
       [:a.link {:href "#laptop" :on {:click (fn [e] (.preventDefault e) (go! "#laptop"))}} "Laptop"]
       (live-view live)]
-     [:div.chips (chip f "all" "All") (chip f "you" (str "Needs you " n-you)) (chip f "archived" (str "Archived " n-archived))]
+     [:div.chips (chip f "all" "All") (chip f "you" "Needs you") (chip f "archived" "Archived")]
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])
      (cond inbox-error [:p.empty inbox-error]
            (nil? inbox) [:p.empty "Loading"]
            (and (empty? shown) (empty? items)) [:p.empty (if (= f "you") "Nothing needs you" "No threads")])
      (when (not= f "archived") (needs-you-view s items selected))
-     (for [{:keys [section title threads]} shown]
+     (for [{:keys [section threads]} shown]
        [:div {:replicant/key section}
-        [:div.sec {:class (when (needs-you section) "you")} title]
         (map #(row-view selected %) threads)])
-     (when (and (= f "all") (pos? n-archived))
-       [:button.fold {:type "button" :on {:click #(filter! "archived")}} (str "▸ " n-archived " archived")])
      (say-view s)]))
 
 (defonce timers (atom {}))
