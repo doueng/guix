@@ -111,9 +111,9 @@
     (vec (for [s (rest states)
                :when (or (> (count (:wins s)) 1)
                          (misnumbered? s)
-                         (not (#{(set (mapcat :members (:bars s0))) (set (mapcat :members (:bars s1)))}
+                         (not ((set [(set (mapcat :members (:bars s0))) (set (mapcat :members (:bars s1)))])
                                (set (mapcat :members (:bars s)))))
-                         (not (#{(:active (first (:bars s0))) (:active (first (:bars s1)))}
+                         (not ((set [(:active (first (:bars s0))) (:active (first (:bars s1)))])
                                (:active (first (:bars s))))))]
            s))))
 
@@ -138,14 +138,18 @@
   (let [stop (when shots-dir (shots! (str shots-dir "/" tag)))
         _ (Thread/sleep 300)
         t0 (System/currentTimeMillis)
-        s0 (assoc (nv/ctl segel '(do (reset! flick/log []) (flick/snap @segel.main/wm))) :kind :state :at t0)]
+        s0 (assoc (nv/ctl segel '(do (when-let [f (resolve 'segel.core/set-frame-audit!)] ((deref f) true))
+                                     (when-let [f (resolve 'segel.core/reset-frame-audit!)] ((deref f)))
+                                     (reset! flick/log [])
+                                     (flick/snap @segel.main/wm))) :kind :state :at t0)]
     (f)
     (wait-for 15000 settle?)
     (Thread/sleep 1500)
     (let [files (when stop (stop))
           log (log-since segel t0)
+          audit (nv/ctl segel '(when-let [f (resolve 'segel.core/frame-audit)] ((deref f))))
           states (into [s0] (filter #(= :state (:kind %)) log))]
-      {:tag tag :log log :states states :in-between (in-between states) :shots (count files)})))
+      {:tag tag :log log :states states :in-between (in-between states) :audit audit :shots (count files)})))
 
 (defn run! [root shots?]
   (p/sh "test-display" "--name" display "--size" "1600x1000" "start")
@@ -160,18 +164,22 @@
             (fs/create-sym-link (fs/path home ".local" "bin" b) (fs/path checkout "desktop" "bin" b)))
         hub-sock (str root "/hub.sock")
         tenv (ts/env s)
-        segel (nv/start! root display (str checkout "/desktop/configs/segel")
-                         {"HOME" home "REX_SERVER" (get tenv "REX_SERVER") "REXMUX_REX" (get tenv "REXMUX_REX")
-                          "PATH" (get tenv "PATH") "BRYGGA_WINDOWS_SOCKET" hub-sock "BRYGGA_WM" "segel"})
+        segel-bin (or (not-empty (System/getenv "SEGEL_BIN")) (nv/bin))
+        segel (with-redefs [nv/bin (constantly segel-bin)]
+                (nv/start! root display (str checkout "/desktop/configs/segel")
+                           {"HOME" home "REX_SERVER" (get tenv "REX_SERVER") "REXMUX_REX" (get tenv "REXMUX_REX")
+                            "PATH" (get tenv "PATH") "BRYGGA_WINDOWS_SOCKET" hub-sock "BRYGGA_WM" "segel"
+                            "SEGEL_FRAME_AUDIT" "1"}))
         env0 (with-redefs [v/display display] (v/client-env s root config))
         run-dir (str (:root s) "/run")
         wd (str (fs/path (fs/parent (fs/path (get env0 "WAYLAND_DISPLAY"))) (:wayland segel)))
         _ (fs/create-sym-link (str run-dir "/" (:wayland segel)) wd)
-        env (merge env0 (nv/env segel true)
-                   {"BRYGGA_WINDOWS_SOCKET" hub-sock
-                    "BRYGGA_WM" "segel" "BRYGGA_LOG" (str root "/hub.log") "BRYGGA_PANES_MODE" "own"
-                    "BRYGGA_PANES_LOG" (str root "/panes.log")
-                    "BRYGGA_PANES" (or (System/getenv "FLICKER_PANES") (str (fs/path (fs/parent (v/render-bin)) "brygga-panes")))})
+        env (cond-> (merge env0 (nv/env segel true)
+                           {"BRYGGA_WINDOWS_SOCKET" hub-sock
+                            "BRYGGA_WM" "segel" "BRYGGA_LOG" (str root "/hub.log") "BRYGGA_PANES_MODE" "own"
+                            "BRYGGA_PANES_LOG" (str root "/panes.log")
+                            "BRYGGA_PANES" (or (System/getenv "FLICKER_PANES") (str (fs/path (fs/parent (v/render-bin)) "brygga-panes")))})
+              (not-empty (System/getenv "BRYGGA_GRID")) (assoc "BRYGGA_GRID" (System/getenv "BRYGGA_GRID")))
         hub (start! root "hub" [(str (fs/which "snabb")) "-Xmx32m" "windows"] env)
         do! (fn [action] (ts/rex! s "-C" "brygga" "do" action))
         shots-dir (when shots? (or (System/getenv "FLICKER_OUT") (str root "/shots")))
@@ -186,14 +194,18 @@
       (wait-for 20000 #(zero? (:exit (do! "mx.tab.select_1"))))
       (let [open (step! segel "open" shots-dir #(do! "mx.tab.new")
                         #(and (= 4 (tabs)) (= 4 (bar-n))))
-            _ (do! "mx.tab.select_2")
+            sw (step! segel "switch" shots-dir #(do! "mx.tab.select_2")
+                      #(= (:active (first (:bars (nv/ctl segel '(flick/snap @segel.main/wm)))))
+                          (second (:members (first (:bars (nv/ctl segel '(flick/snap @segel.main/wm))))))))
             close (step! segel "close" shots-dir #(do! "mx.tab.close")
                          #(and (= 3 (tabs)) (= 3 (bar-n))))
             bar (fn [s] (first (:bars s)))]
-        ;; Where each change must end: the new tab shows; a closed tab's
-        ;; right neighbour shows (T438).
+        ;; Where each change must end: the new tab shows; tab 2 shows on switch;
+        ;; a closed tab's right neighbour shows (T438).
         [(assoc open :end-ok (let [[s0 s1] ((juxt first last) (:states open))]
                                (= (:active (bar s1)) (first (remove (set (:members (bar s0))) (:members (bar s1)))))))
+         (assoc sw :end-ok (let [s1 (last (:states sw))]
+                             (= (:active (bar s1)) (second (:members (bar s1))))))
          (assoc close :end-ok (let [[s0 s1] ((juxt first last) (:states close))
                                     ms (:members (bar s0))]
                                 (= (:active (bar s1)) (second (drop-while #(not= % (:active (bar s0))) ms)))))])
@@ -209,17 +221,23 @@
         root (str (fs/create-temp-dir {:prefix "brygga-tabflicker-"}))]
     (when-not (try
                 (let [steps (run! root shots?)
-                      bad (filter #(or (seq (:in-between %)) (not (:end-ok %))) steps)]
-                  (doseq [{:keys [tag states in-between shots log]} steps]
+                      audit-bad? (fn [{:keys [audit]}]
+                                   (and (map? audit)
+                                        (some pos? (map #(get audit % 0)
+                                                        [:ui-desync :blank-pane :hole :reversal :mismatch-frames :gap-frames]))))
+                      bad (filter #(or (seq (:in-between %)) (not (:end-ok %)) (audit-bad? %)) steps)]
+                  (doseq [{:keys [tag states in-between audit shots log] :as step} steps]
                     (println tag ":" (count states) "states," (count (filter #(= :layout (:kind %)) log)) "layouts,"
-                             (count (filter #(= :ui (:kind %)) log)) "tab bar commits," shots "shots")
+                             (count (filter #(= :ui (:kind %)) log)) "tab bar commits," shots "shots,"
+                             "audit:" (pr-str audit))
                     (doseq [st states] (println "   " (pr-str st)))
                     (doseq [e log :when (not= :state (:kind e))] (println "     gpu" (pr-str e)))
                     (when (seq in-between) (println "  FAIL in-between states:" (pr-str in-between)))
-                    (when-not (:end-ok (first (filter #(= tag (:tag %)) steps)))
+                    (when (audit-bad? step) (println "  FAIL frame-audit oracle:" (pr-str audit)))
+                    (when-not (:end-ok step)
                       (println "  FAIL it ended on the wrong tab:" (pr-str (last states)))))
                   (if (seq bad)
-                    (do (println "FAIL" (count bad) "changes showed an in-between state or ended on the wrong tab") false)
+                    (do (println "FAIL" (count bad) "changes failed flicker or frame-audit checks") false)
                     (do (println "tabflicker: ok") true)))
                 (finally
                   (p/sh "test-display" "--name" display "stop")
