@@ -130,7 +130,9 @@
     :aget [(:arr e) (:idx e)]
     :aset [(:arr e) (:idx e) (:v e)]))
 
-(defn discarded? [e] (#{:local :lit} (:op e)))
+;; a statement with no effect is dropped: a local, a literal, a generic's
+;; value parameter (Zig rejects _ = p; for a parameter read elsewhere)
+(defn discarded? [e] (#{:local :lit :cparam} (:op e)))
 
 (defn use-counts
   "How often each local is read in runtime code, leaving out dropped statements."

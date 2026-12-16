@@ -154,4 +154,8 @@
    ;; an unread error or error union is discarded by address (emit/unused)
    "(deferror Err [:A])\n(defn ^(! u32 Err) g [] (err :A))\n(defn ^u32 f [^Err e ^(! u32 Err) r] (let [x (g)] 1))\n(defn ^u32 main [] (f :A (ok 2)))"
    ;; an enum backed by u8 behaves as any other
-   "(defenum K u8 [:press :hold])\n(defstruct B [^K k ^u32 id])\n(defn ^u32 main [] (let [b (B :hold 4)] (+ (. b :id) (match (. b :k) :press 10 :hold 20))))"])
+   "(defenum K u8 [:press :hold])\n(defstruct B [^K k ^u32 id])\n(defn ^u32 main [] (let [b (B :hold 4)] (+ (. b :id) (match (. b :k) :press 10 :hold 20))))"
+   ;; T519 (T518's generator, seeds 1797458570846 and 1797458687752): a
+   ;; generic's value parameter as a statement emitted _ = k; which Zig
+   ;; rejects for a parameter also read; such a statement is dropped
+   "(defgeneric G [T ^usize n ^i8 k] (defstruct G [^T v]) (defn ^G mk [^T x] (G x)) (defn ^T get [^G g] k (. g :v)) (defn ^i8 both [^G g] k k))\n(defn ^i8 main [] (let [^(G i8 2 5) g (G/mk 3i8)] (+ (G/get g) (G/both g))))"])
