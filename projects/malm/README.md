@@ -66,6 +66,13 @@ per-iteration bound; :max M claims end - start <= M, checked once (:bound).
 Z3 unrolls it to its :max (or its literal bounds), each iteration on its
 condition; one with neither is skipped.
 
+(let [r (aget-ref a i)] body...) binds r to an element of the array a (a
+local or a field path of one, such as (. router :routes)) in place: a
+*const pointer in Zig, so reading (. r :field) of an 80-byte struct copies
+nothing. The index is checked like aget's. While r is in scope the array's
+root may not be written, by set! or by passing it as &mut (E234); aget-ref
+only binds a let name.
+
 A defstruct :invariant holds where a value changes hands, not after each
 set! (T519): when a struct is built, when a call gets an argument while a
 let-mut variable or &mut parameter is in scope, and when a function returns,

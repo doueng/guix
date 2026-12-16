@@ -192,6 +192,21 @@
             (= r {"mark" :proved "half" :counterexample "peek" :proved "swapped" :proved "both" :counterexample "main" :proved})
             r)))
 
+(def aref-src "(defstruct P [^i32 a ^i32 b]) (defarray A 3 P) (defstruct R [^A ps ^i32 n])\n(defn ^i32 sum-a [^(& R) r] (let-mut [s 0i32] (for-range [i 0u32 3u32] (let [p (aget-ref (. r :ps) i)] (set! s (+ s (. p :a))))) s))\n(defn ^void bump [^(&mut R) r] (set! (. r :n) (let [p (aget-ref (. r :ps) 1u32)] (. p :b))))\n(defn ^i32 main [] (let-mut [r (R (array A (P 1i32 10i32) (P 2i32 20i32) (P 3i32 30i32)) 0i32)] (bump r) (let [q (aget-ref (. r :ps) 2u32) u (aget-ref (. r :ps) 0u32)] (+ (sum-a r) (. q :b) (. u :a) (. r :n)))))")
+
+(defn test-aget-ref []
+  ;; sum 1+2+3, q.b 30, u.a 1, n set to 20 by bump
+  (let [z (agree! "aget-ref reads elements in place, through & and &mut" "p1_aref" aref-src 57)]
+    (check! "aget-ref is a const pointer into the array, not a copy"
+            (and (re-find #": \*const S_P_1 = magetp\(&\(\(r_\d+\)\.f_ps\), " z)
+                 (re-find #"magetp\(&\(\(r_\d+\.\*\)\.f_ps\), " z)) z))
+  (agree! "aget-ref checks its index" "p1_aref_oob"
+          (str/replace aref-src "(aget-ref (. r :ps) 2u32)" "(aget-ref (. r :ps) (+ 2u32 (as u32 (. r :n))))")
+          :bounds)
+  (let [r (into {} (map (juxt :fn :status) (smt/verify-program (core/checked aref-src))))]
+    (check! "Z3 reads through aget-ref: bump and main proved, sum-a overflows"
+            (= r {"sum-a" :counterexample "bump" :proved "main" :proved}) r)))
+
 (defn -main [& _]
   (reset! fails 0)
   (println "p1_test:")
@@ -199,4 +214,5 @@
   (test-for-range)
   (test-z3-agrees)
   (test-invariant-timing)
+  (test-aget-ref)
   (zero? @fails))

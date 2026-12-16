@@ -861,7 +861,7 @@
     :ref (let [cl (get env (:z e))] (assert (cell? cl) (:z e)) cl)
     :uninit (fresh-val st prog (:ty e))
     :len (::len (as-slice prog (:ty (:e e)) (enc-expr st prog env pc (:e e))))
-    :cref (enc-expr st prog env pc (:e e))
+    (:cref :aget-ref) (enc-expr st prog env pc (:e e))
     :simd-splat (vec (repeat (:n e) (enc-expr st prog env pc (:v e))))
     :simd-vec (mapv #(enc-expr st prog env pc %) (:args e))
     :simd-lane (let [vv (enc-expr st prog env pc (:v e))

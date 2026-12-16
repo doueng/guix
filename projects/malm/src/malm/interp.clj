@@ -254,7 +254,7 @@
     :str-lit (mapv #(bit-and (int %) 0xff) (:v e))
     :nan Double/NaN
     :nan? (Double/isNaN (double (ev prog env (:e e))))
-    :cref (ev prog env (:e e))
+    (:cref :aget-ref) (ev prog env (:e e))
     :simd-splat (vec (repeat (:n e) (ev prog env (:v e))))
     :simd-vec (mapv #(ev prog env %) (:args e))
     :simd-lane (let [v (ev prog env (:v e))

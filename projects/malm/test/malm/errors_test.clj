@@ -58,6 +58,12 @@
    ["(defn ^i32 main [] (as i32 (floor 1.5)))" "error E202: a float here needs a type"]
    ["(defn ^i32 main [] (quot 3.0f32 2.0f32))" "error E203"]
    ["(defn ^i32 main [] (/ 3 2))" "error E203: / wants floats, found i32: use quot"]
+   ;; T519: aget-ref borrows its array's root for the let's scope
+   ["(defstruct P [^i32 a]) (defarray A 2 P) (defn ^i32 main [] (let-mut [a (array A (P 1i32) (P 2i32))] (let [p (aget-ref a 1u32)] (set! (aget a 0u32) (P 3i32)) (. p :a))))" "error E234: cannot write here: p borrows an element of it (aget-ref)"]
+   ["(defstruct P [^i32 a]) (defarray A 2 P) (defn ^void f [^(&mut A) a] (set! (aget a 0u32) (P 0i32))) (defn ^i32 main [] (let-mut [a (array A (P 1i32) (P 2i32))] (let [p (aget-ref a 1u32)] (f a) (. p :a))))" "error E234: cannot write here: p borrows an element of it (aget-ref)"]
+   ["(defstruct P [^i32 a]) (defarray A 2 P) (defn ^i32 main [] (let [a (array A (P 1i32) (P 2i32))] (. (aget-ref a 1u32) :a)))" "error E234: aget-ref binds a let name"]
+   ["(defstruct P [^i32 a]) (defarray A 2 P) (defn ^i32 main [] (let-mut [a (array A (P 1i32) (P 2i32)) p (aget-ref a 0u32)] 0i32))" "error E234: aget-ref binds a let name, not a let-mut one"]
+   ["(defstruct P [^i32 a]) (defarray A 2 P) (defn ^A mk [] (array A (P 1i32) (P 2i32))) (defn ^i32 main [] (let [p (aget-ref (mk) 1u32)] (. p :a)))" "error E234: aget-ref wants an array named by a local or its fields"]
    ;; T519: cond, guard! and syntax-quote
    ["(defn ^i32 main []\n  (cond true 1i32))" "2:3: error E112: cond wants an :else clause last"]
    ["(defn ^i32 main [] (cond true 1i32 :else 2i32 false 3i32))" "error E112: cond :else must be the last clause"]

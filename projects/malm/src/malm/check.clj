@@ -86,7 +86,7 @@
                "defn" "defn-" "defstruct" "defarray" "defmachine" "defenum" "defconst" "use" "quote"
                "zig-import" "defopaque" "defextern" "defextern-const" "defcomptime" "comptime"
                "addr" "addr-mut" "deref" "ptr-cast" "container-of" "zeroes" "zig-expr"
-               "." "with" "array" "array-repeat" "aget" "aset" "let-mut" "set!" "uninit"
+               "." "with" "array" "array-repeat" "aget" "aget-ref" "aset" "let-mut" "set!" "uninit"
                "some" "if-some" "or-else" "match" "subslice" "len"
                "defgeneric" "empty-buf" "alloc" "free!"
                "defunion" "deferror" "ok" "err" "try!" "for-range"})
@@ -416,6 +416,30 @@
                 (bad)))
       (bad))))
 
+(defn frozen-check
+  "Fails when the local named z is borrowed by a live aget-ref name."
+  [env z n]
+  (when-let [r (get-in env [:frozen z])]
+    (fail :E234 (str "cannot write here: " r " borrows an element of it (aget-ref)") n)))
+
+(defn aget-ref-init
+  "When init is (aget-ref place i), its typed node and the Zig name of the
+  place's root. The place is a local, or (. place :field) of one; the
+  name bound is a const pointer to the element, so the root may not be
+  written (set! or passed as &mut) while that name is in scope (E234)."
+  [ctx env init expected mut?]
+  (when (and (= :list (:k init)) (= {:k :sym :v "aget-ref"} (select-keys (first (:items init)) [:k :v])))
+    (when mut? (fail :E234 "aget-ref binds a let name, not a let-mut one" init))
+    (when-not (= 3 (count (:items init))) (fail :E209 "aget-ref takes 2 arguments" init))
+    (let [e (nontail ctx env (update init :items #(assoc (vec %) 0 (assoc (first %) :v "aget"))) expected)
+          root (loop [a (:arr e)]
+                 (case (:op a)
+                   :local (:z a)
+                   :field (recur (:e a))
+                   (fail :E234 "aget-ref wants an array named by a local or its fields" (second (:items init)))))]
+      (when-not (= :aget (:op e)) (fail :E234 "aget-ref wants a fixed array (defarray)" (second (:items init))))
+      [{:op :aget-ref :e e :ty (:ty e)} root])))
+
 (defn nontail
   "Infers n outside tail position: it must have a value, and recur may not
   stand in it. A break may, inside a branch (if c (break :b v) x): it leaves
@@ -472,10 +496,15 @@
     (reduce (fn [[env binds] [s init]]
               (when-not (= :sym (:k s)) (fail :E207 "binding name must be a symbol" s))
               (let [t (some-> (:tag s) (as-> tg (parse-type ctx tg s)))
-                    e (nontail ctx env init t)
                     z (zig-ident ctx (:v s))]
-                [(assoc-in env [:locals (:v s)] (cond-> {:z z :ty (:ty e)} mut? (assoc :mut true)))
-                 (conj binds [z (:ty e) e])]))
+                (if-let [[e root] (aget-ref-init ctx env init t mut?)]
+                  [(-> env
+                       (assoc-in [:locals (:v s)] {:z z :ty (:ty e) :cptr true})
+                       (assoc-in [:frozen root] (:v s)))
+                   (conj binds [z (:ty e) e])]
+                  (let [e (nontail ctx env init t)]
+                    [(assoc-in env [:locals (:v s)] (cond-> {:z z :ty (:ty e)} mut? (assoc :mut true)))
+                     (conj binds [z (:ty e) e])]))))
             [env []] (partition 2 (:items v)))))
 
 (defn body
@@ -529,9 +558,12 @@
             b (body ctx env2 n (drop 2 (:items n)) expected)]
         {:op :let-mut :binds binds :body b :ty (:ty b)})
 
+      (= op "aget-ref") (fail :E234 "aget-ref binds a let name: (let [r (aget-ref a i)] ...)" n)
+
       (= op "set!")
       (do (arity n 2)
           (let [pl (place ctx env (first args))
+                _ (frozen-check env (:root pl) (first args))
                 v (nontail ctx env (second args) (:ty pl))]
             (expect n (assoc pl :op :set :v v :ty (:ty v)) expected)))
 
@@ -1102,6 +1134,7 @@
                        (let [l (when (= :sym (:k a)) (get-in env [:locals (:v a)]))]
                          (when-not (and l (:mut l))
                            (fail :E225 (str op " borrows argument " (inc i) " as &mut: pass a let-mut name") a))
+                         (frozen-check env (:z l) a)
                          (let [b2 (if g (unify g b t (:ty l)) (when (= t (:ty l)) b))]
                            (when-not b2 (fail :E203 (str "expected " (tname (subst b t)) ", found " (tname (:ty l))) a))
                            [b2 (cond-> {:op :ref :z (:z l) :ty (:ty l)} (:ptr l) (assoc :ptr true))]))

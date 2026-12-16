@@ -94,7 +94,7 @@
 (defn children [e]
   (case (:op e)
     (:lit :str-lit :nan :local :ref :uninit :enum-lit :none :cparam :empty-buf :union-lit :extern-const :zeroes) []
-    (:cref :nan? :addr :deref :ptr-cast) [(:e e)]
+    (:cref :aget-ref :nan? :addr :deref :ptr-cast) [(:e e)]
     :addr-mut (vec (keep :idx (:path e)))
     :container-of [(:p e)]
     :zig-expr (:args e)
@@ -200,7 +200,7 @@
                       (apply str (for [[fz a] (map vector (:fzs init) (:args init))
                                        :when (not= :uninit (:op a))]
                                    (str z "." fz " = " (expr a) "; "))))
-                 (str kw " " z ": " (zty t) " = " (expr init) ";"
+                 (str kw " " z ": " (if (= :aget-ref (:op init)) (str "*const " (zty t)) (zty t)) " = " (expr init) ";"
                       (if (= kw "var") (str " _ = &" z ";") (unused z t)) " ")))))
 
 (defn jump
@@ -414,6 +414,8 @@
     :arr-lit (hoist (:args e) (fn [as] (str (:z e) "{ " (str/join ", " as) " }")))
     :aget (hoist [(:arr e) (:idx e)] (fn [[a i]] (str "maget(&(" a "), " i ")")))
     :sget (hoist [(:arr e) (:idx e)] (fn [[a i]] (str "msget(" a ", " i ")")))
+    ;; the array is a local or its fields (malm.check), a place to point into
+    :aget-ref (let [g (:e e)] (hoist [(:idx g)] (fn [[i]] (str "magetp(&(" (expr (:arr g)) "), " i ")"))))
     ;; an array parameter is sliced in place (&a): it lives for the whole
     ;; call, where a copy in a hoisted const would not
     :subslice (let [el (zty (second (:ty e)))]
@@ -705,6 +707,13 @@ inline fn maget(a: anytype, idx: anytype) @typeInfo(@typeInfo(@TypeOf(a)).pointe
         if (mneg(idx) or idx >= a.len) @panic(\"index out of bounds\");
     }
     return a[@as(usize, @intCast(idx))];
+}
+/// A pointer to an array's element at idx (aget-ref), index checked as maget.
+inline fn magetp(a: anytype, idx: anytype) *const @typeInfo(@typeInfo(@TypeOf(a)).pointer.child).array.child {
+    if (comptime safe_mode) {
+        if (mneg(idx) or idx >= a.len) @panic(\"index out of bounds\");
+    }
+    return &a[@as(usize, @intCast(idx))];
 }
 /// A slice's element at idx: Malm's index check, under safe_mode only.
 inline fn msget(s: anytype, idx: anytype) @typeInfo(@TypeOf(s)).pointer.child {
