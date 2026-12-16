@@ -78,7 +78,7 @@ test \"enums, optionals, slices, constants and public defns from Zig\" {
         dir (z/work-dir)
         _ (spit (str dir "/cfg_malm.zig") mod)
         _ (spit (str dir "/cfg_test.zig") zig-test-m3)
-        {:keys [exit err]} (sh/sh (z/zig-bin) "test" "-OReleaseSafe" "cfg_test.zig" :dir dir)]
+        {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["cfg_test.zig" :dir dir]))]
     (cond-> []
       (not (str/includes? mod "pub const Map = enum { lrm, lmr };")) (conj "Map is not a pub enum")
       (not (zero? exit)) (conj (str "zig test (M3) failed:\n" err)))))
@@ -96,7 +96,7 @@ test \"enums, optionals, slices, constants and public defns from Zig\" {
                    (conj "malm verify does not see the module's functions"))
         _ (spit (str dir "/stack_malm.zig") mod)
         _ (spit (str dir "/stack_test.zig") zig-test)
-        {:keys [exit err]} (sh/sh (z/zig-bin) "test" "-OReleaseSafe" "stack_test.zig" :dir dir)
+        {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["stack_test.zig" :dir dir]))
         problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (m3-problems))]
     (if (seq problems)
       (do (println "FAIL emit-module:") (run! #(println " " %) problems) false)
