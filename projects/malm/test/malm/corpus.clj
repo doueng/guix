@@ -136,4 +136,22 @@
    "(defn ^i32 f [^(? i32) x] (block :k (* 2 (if-some [v x] v (break :k -1)))))\n(defn ^i32 main [] (+ (f nil) (* 100 (f (some 3)))))"
    "(defn ^i32 main [] (let-mut [^i32 n 1] (+ (block :b (+ n (if (> n 0) (do (set! n 5) (break :b 100)) (set! n 2)))) n)))"
    "(defstruct P [^i32 a ^i32 b])\n(defn ^i32 main [] (block :b (. (P 1 (if true (break :b 8) 2)) :a)))"
-   "(defn ^void bump [^(&mut i32) a] (block :b (do (if (> a 3) (break :b false) false) (set! a (+ a 1)) true)))\n(defn ^i32 main [] (let-mut [^i32 x 3] (bump x) (bump x) x))"])
+   "(defn ^void bump [^(&mut i32) a] (block :b (do (if (> a 3) (break :b false) false) (set! a (+ a 1)) true)))\n(defn ^i32 main [] (let-mut [^i32 x 3] (bump x) (bump x) x))"
+   ;; T513 (M3 rest): unions built and matched in and out of tail position,
+   ;; payloads bound or ignored, compared, in arrays written through set!
+   "(defunion D [:fwd] [:fire u32] [:vt u8])\n(defn ^D dec [^u32 k] (if (= k 0) :fwd (if (< k 10) [:vt (as u8 k)] [:fire k])))\n(defn ^u32 val [^D d] (match d :fwd 1 [:fire x] x [:vt v] (as u32 v)))\n(defn ^u32 main [] (+ (+ (val (dec 0)) (val (dec 7))) (* 100 (val (dec 300)))))"
+   "(defunion D [:fwd] [:fire u32])\n(defn ^bool f [^D a ^D b] (= a b))\n(defn ^u32 main [] (+ (if (f [:fire 3] [:fire 3]) 1u32 0u32) (+ (if (f [:fire 3] [:fire 4]) 10u32 0u32) (+ (if (f :fwd [:fire 0]) 100u32 0u32) (if (not (f :fwd (if false :fwd [:fire 1]))) 1000u32 0u32)))))"
+   "(defstruct K [^u8 mods ^u32 code ^bool down])\n(defunion D [:none] [:key K] [:id (? u16)])\n(defn ^u32 f [^D d] (+ (match d :none 0 [:key k] (+ (as u32 (. k :mods)) (if (. k :down) (. k :code) 0)) [:id i] (or-else (if-some [v i] (some (as u32 v)) nil) 7)) 1))\n(defn ^u32 main [] (+ (f [:key (K 2 40 true)]) (+ (* 100 (f [:id nil])) (* 1000 (f [:id (some 9u16)])))))"
+   "(defunion D [:a] [:b u8])\n(defarray Ds 3 D)\n(defn ^u32 main [] (let-mut [ds (array-repeat Ds :a)] (set! (aget ds 1) [:b 200]) (loop [^u32 i 0 ^u32 n 0] {:max 4} (if (< i 3) (recur (+ i 1) (+ n (match (aget ds i) :a 1 [:b x] (as u32 x)))) n))))"
+   "(defunion D [:a] [:b u8])\n(defn ^u8 f [^D d] (match d :a 0 [:b x] (+ x 100)))\n(defn ^u8 main [] (f [:b 200]))"
+   ;; error unions: try! passes the error up and skips :ensures; ok, err,
+   ;; match on :ok and :err, error sets matched as enums
+   "(deferror Err [:Full :Gone])\n(defn ^(! u32 Err) add [^u32 x] (if (> x 3) (err :Full) (if (= x 0) (err :Gone) (ok (+ x 1)))))\n(defn ^(! u32 Err) twice [^u32 x] (let [y (try! (add x))] (ok (+ y (try! (add y))))))\n(defn ^u32 code [^(! u32 Err) r] (match r [:ok v] v [:err e] (match e :Full 100 :Gone 200)))\n(defn ^u32 main [] (+ (code (twice 1)) (+ (* 1000 (code (twice 3))) (* 10000 (code (twice 0))))))"
+   "(deferror Err [:Full])\n(defn ^(! u32 Err) f [^u32 x] (if (> x 3) (err :Full) (ok x)))\n(defn ^(! u32 Err) g [^u32 x] {:ensures [false]} (ok (try! (f x))))\n(defn ^u32 main [] (match (g 9) :ok 1 :err 2))"
+   "(deferror Err [:Full])\n(defn ^(! u32 Err) f [^u32 x] {:ensures [false]} (if (> x 3) (err :Full) (ok x)))\n(defn ^u32 main [] (match (f 1) :ok 1 :err 2))"
+   "(deferror Err [:Full])\n(defunion D [:a] [:b u8])\n(defarray Ds 4 D)\n(defstruct T [^Ds ds ^usize n])\n(defn ^(! void Err) push [^(&mut T) t ^D d] (if (>= (. t :n) 4) (err :Full) (do (set! (aget (. t :ds) (. t :n)) d) (set! (. t :n) (+ (. t :n) 1)) (ok))))\n(defn ^(! void Err) push3 [^(&mut T) t] (try! (push t :a)) (try! (push t [:b 7])) (push t [:b 9]))\n(defn ^u32 main [] (let-mut [t (T (array-repeat Ds :a) 0)] (let [^u32 a (match (push3 t) :ok 1 [:err e] 2) ^u32 b (match (push3 t) :ok 10 :err 20)] (+ (+ a b) (+ (as u32 (. t :n)) (match (aget (. t :ds) 3) :a 1000 :b 2000))))))"
+   "(deferror Err [:Bad])\n(defn ^(! u8 Err) f [^u8 x] (if (> x 9) (err :Bad) (ok (+ x 250))))\n(defn ^u8 main [] (match (f 8) [:ok v] v :err 0))"
+   ;; an unread error or error union is discarded by address (emit/unused)
+   "(deferror Err [:A])\n(defn ^(! u32 Err) g [] (err :A))\n(defn ^u32 f [^Err e ^(! u32 Err) r] (let [x (g)] 1))\n(defn ^u32 main [] (f :A (ok 2)))"
+   ;; an enum backed by u8 behaves as any other
+   "(defenum K u8 [:press :hold])\n(defstruct B [^K k ^u32 id])\n(defn ^u32 main [] (let [b (B :hold 4)] (+ (. b :id) (match (. b :k) :press 10 :hold 20))))"])

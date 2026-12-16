@@ -73,6 +73,59 @@ test \"enums, optionals, slices, constants and public defns from Zig\" {
 }
 ")
 
+(def source-m3-rest
+  "T513 (M3 rest): what segel's router module uses."
+  "(deferror TableError [:TableFull])
+(defenum Kind u8 [:press :hold])
+(defstruct Hit [^u8 mods ^u32 code])
+(defunion Decision [:forward] [:fire u32] [:remap Hit])
+(defarray Kinds 3 Kind)
+(defstruct Table [^Kinds kinds ^usize len ^(? u16) leader]
+  {:defaults {:kinds (array-repeat Kinds :hold) :len 0 :leader nil}
+   :methods {:add add :decide decide}})
+(defn ^(! void TableError) add [^(&mut Table) t ^Kind k]
+  (if (>= (. t :len) 3)
+    (err :TableFull)
+    (do (set! (aget (. t :kinds) (. t :len)) k) (set! (. t :len) (+ (. t :len) 1)) (ok))))
+(defn ^Decision decide [^Table t ^u32 code]
+  (if (= code 0) :forward (match (aget (. t :kinds) 0) :press [:fire code] :hold [:remap (Hit 4 code)])))
+(defn ^(! u32 TableError) add-two [^(&mut Table) t]
+  (try! (add t :press)) (try! (add t :press)) (ok (as u32 (. t :len))))")
+
+(def zig-test-m3-rest
+  "const std = @import(\"std\");
+const m = @import(\"rt_malm.zig\");
+test \"unions, error sets, error unions and enum(u8) from Zig\" {
+    try std.testing.expectEqual(u8, @typeInfo(m.Kind).@\"enum\".tag_type);
+    var t = m.Table{};
+    try std.testing.expectEqual(m.Kind.hold, t.kinds[2]);
+    try std.testing.expectEqual(m.Decision{ .remap = .{ .mods = 4, .code = 9 } }, t.decide(9));
+    try t.add(.press);
+    try std.testing.expectEqual(m.Decision{ .fire = 9 }, t.decide(9));
+    try std.testing.expectEqual(m.Decision.forward, t.decide(0));
+    try std.testing.expectEqual(@as(u32, 3), try m.add_two(&t));
+    try std.testing.expectError(error.TableFull, t.add(.hold));
+    try std.testing.expectError(error.TableFull, m.add_two(&t));
+    const e: m.TableError = error.TableFull;
+    try std.testing.expect(e == error.TableFull);
+    switch (t.decide(1)) {
+        .forward, .remap => return error.TestUnexpectedResult,
+        .fire => |c| try std.testing.expectEqual(@as(u32, 1), c),
+    }
+}
+")
+
+(defn m3-rest-problems []
+  (let [mod (m/zig-module source-m3-rest "rt.malm")
+        dir (z/work-dir)
+        _ (spit (str dir "/rt_malm.zig") mod)
+        _ (spit (str dir "/rt_test.zig") zig-test-m3-rest)
+        {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["rt_test.zig" :dir dir]))]
+    (cond-> []
+      (not (str/includes? mod "pub const Decision = union(enum) { forward, fire: u32, remap: Hit };")) (conj "Decision is not a pub union(enum)")
+      (not (str/includes? mod "pub const TableError = error { TableFull };")) (conj "TableError is not a pub error set")
+      (not (zero? exit)) (conj (str "zig test (M3 rest) failed:\n" err)))))
+
 (defn m3-problems []
   (let [mod (m/zig-module source-m3 "cfg.malm")
         dir (z/work-dir)
@@ -139,8 +192,7 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
         _ (spit (str dir "/stack_malm.zig") mod)
         _ (spit (str dir "/stack_test.zig") zig-test)
         {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["stack_test.zig" :dir dir]))
-        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (concat (m3-problems) (generic-problems)))]
-
+        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (concat (m3-problems) (m3-rest-problems) (generic-problems)))]
     (if (seq problems)
       (do (println "FAIL emit-module:") (run! #(println " " %) problems) false)
-      (do (println "ok   emit-module: Zig tests use its defaults, methods, enums, optionals, slices, constants and public defns, a generic with ^:alloc defns (ReleaseSafe)") true))))
+      (do (println "ok   emit-module: Zig tests use its defaults, methods, enums, optionals, slices, constants, public defns, unions, error unions and enum(u8), a generic with ^:alloc defns (ReleaseSafe)") true))))

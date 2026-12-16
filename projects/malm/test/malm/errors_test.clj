@@ -60,7 +60,7 @@
    ["(defn ^i32 main [] (/ 3 2))" "error E203: / wants floats, found i32: use quot"]
    ["(defn ^f32 f [^i64 x] (as f32 x))\n(defn ^i32 main [] 1)" "error E203: as f32 takes integers up to 32 bits"]
    ["(defstruct P [^i32 a] {:defaults {:b 1}})\n(defn ^i32 main [] 1)" "error E221: struct P has no field :b"]
-   ["(defstruct P [^i32 a] {:defaults {:a (+ 1 2)}})\n(defn ^i32 main [] 1)" "error E220: a default is a literal, (uninit A) or (empty-buf T)"]
+   ["(defstruct P [^i32 a] {:defaults {:a (+ 1 2)}})\n(defn ^i32 main [] 1)" "error E220: a default is a literal, (uninit A), (empty-buf T)"]
    ["(defstruct P [^i32 a] {:methods {:go nope}})\n(defn ^i32 main [] 1)" "error E301: unknown function nope"]
    ["(defstruct P [^i32 a] {:methods {:a f}})\n(defn ^i32 f [^P p] 1)\n(defn ^i32 main [] 1)" "error E226: method a has a field's name"]
    ;; T505 (M3): enums, optionals, slices, usize and constants
@@ -70,7 +70,7 @@
    ["(defenum C [:a :b])\n(defn ^i32 main [] (let [^C c :a] (match c :a 1)))" "2:35: error E229: match misses :b"]
    ["(defenum C [:a :b])\n(defn ^i32 main [] (let [^C c :a] (match c :a 1 :b 2 :a 3)))" "error E229: match names :a twice"]
    ["(defenum C [:a :b])\n(defn ^i32 main [] (let [^C c :a] (match c :a 1 :q 2)))" "error E228"]
-   ["(defn ^i32 main [] (match 1i32 :a 1))" "error E203: match wants an enum, found i32"]
+   ["(defn ^i32 main [] (match 1i32 :a 1))" "error E203: match wants an enum, a union or an error union, found i32"]
    ["(defenum C [:a :a])\n(defn ^i32 main [] 1)" "1:16: error E219: variant :a named twice"]
    ["(defenum C [a])\n(defn ^i32 main [] 1)" "error E207: defenum wants"]
    ["(defn ^i32 main [] (let [x nil] 1))" "error E202: nil here needs a type"]
@@ -111,7 +111,43 @@
    ["(defgeneric G [T] (defstruct G [^T v]) (defn ^bool same [^G a ^T x] (= (. a :v) x)))\n(defn ^i32 main [] 1)" "error E203: = cannot compare T"]
    ["(defgeneric G [T] (defn ^i32 f [] 1))\n(defn ^i32 main [] 1)" "error E207: defgeneric G wants one (defstruct G ...)"]
    ["(defgeneric G [T ^f32 x] (defstruct G [^T v]))\n(defn ^i32 main [] 1)" "error E204: a value parameter wants an integer type"]
-   ["(defgeneric G [T ^u8 n] {:requires [(> (quot n 2) 0)]} (defstruct G [^T v]))\n(defn ^i32 main [] 1)" "error E220: a generic's :requires"]])
+   ["(defgeneric G [T ^u8 n] {:requires [(> (quot n 2) 0)]} (defstruct G [^T v]))\n(defn ^i32 main [] 1)" "error E220: a generic's :requires"]
+   ;; T513 (M3 rest): unions, error sets and error unions, enum backing
+   ["(defunion U [:a] [:b i32])\n(defn ^U f [] :b)\n(defn ^i32 main [] 1)" "2:15: error E232: :b carries a i32: write [:b value]"]
+   ["(defunion U [:a] [:b i32])\n(defn ^U f [] [:a 1])\n(defn ^i32 main [] 1)" "error E232: :a carries no value"]
+   ["(defunion U [:a] [:b i32])\n(defn ^U f [] [:c 1])\n(defn ^i32 main [] 1)" "error E228: union U has no variant :c"]
+   ["(defunion U [:a] [:b i32])\n(defn ^U f [] [:b 1 2])\n(defn ^i32 main [] 1)" "error E209"]
+   ["(defunion U [:a] [:b i32])\n(defn ^i32 main [] (let [x [:b 1i32]] 1))" "error E202: a union value here needs a type"]
+   ["(defunion U [:a] [:b i32])\n(defn ^i32 f [^U u] (match u [:a x] 1 :b 2))\n(defn ^i32 main [] 1)" "error E232: :a carries no value to bind"]
+   ["(defunion U [:a] [:b i32])\n(defn ^i32 f [^U u] (match u [:b x] x))\n(defn ^i32 main [] 1)" "error E229: match misses :a"]
+   ["(defunion U [:a] [:b i32])\n(defn ^i32 f [^U u] (match u [:b 1] 1 :a 2))\n(defn ^i32 main [] 1)" "error E207: a match pattern is :variant or [:variant name]"]
+   ["(defunion U [:a] [:a i32])\n(defn ^i32 main [] 1)" "error E219: variant :a named twice"]
+   ["(defunion U [:a] [:b (slice i32)])\n(defn ^i32 main [] 1)" "error E227: a payload cannot be a slice"]
+   ["(defunion U [:a] [:b U])\n(defn ^i32 main [] 1)" "error E222: cyclic value type"]
+   ["(defunion U [a])\n(defn ^i32 main [] 1)" "error E207: defunion wants"]
+   ["(defenum K u1 [:a])\n(defn ^i32 main [] 1)" "error E206"]
+   ["(defenum K u8 [:a :b])\n(defenum J bool [:a])\n(defn ^i32 main [] 1)" "error E206: an enum's backing type is an integer type, not bool"]
+   ["(defenum K i8 [:a :b :c :d :e :f :g :h :i :j :k :l :m :n :o :p :q :r :s :t :u :v :w :x :y :z :aa :ab :ac :ad :ae :af :ag :ah :ai :aj :ak :al :am :an :ao :ap :aq :ar :as :at :au :av :aw :ax :ay :az :ba :bb :bc :bd :be :bf :bg :bh :bi :bj :bk :bl :bm :bn :bo :bp :bq :br :bs :bt :bu :bv :bw :bx :by :bz :ca :cb :cc :cd :ce :cf :cg :ch :ci :cj :ck :cl :cm :cn :co :cp :cq :cr :cs :ct :cu :cv :cw :cx :cy :cz :da :db :dc :dd :de :df :dg :dh :di :dj :dk :dl :dm :dn :do :dp :dq :dr :ds :dt :du :dv :dw :dx :dy :dz :ea])\n(defn ^i32 main [] 1)" "error E201: 131 variants do not fit i8"]
+   ["(defenum C [:a])\n(defn ^(! i32 C) f [] (ok 1))\n(defn ^i32 main [] 1)" "error E206: (! T E) wants a deferror for E, not C"]
+   ["(deferror E [:x])\n(defn ^(! (slice i32) E) f [] (ok 1))\n(defn ^i32 main [] 1)" "error E206"]
+   ["(deferror E [:x])\n(defn ^(? (! i32 E)) f [] nil)\n(defn ^i32 main [] 1)" "error E206"]
+   ["(deferror E [:x])\n(defn ^i32 main [] (let [x (ok 1i32)] 1))" "error E202: ok builds an error union"]
+   ["(deferror E [:x])\n(defn ^i32 main [] (err :x))" "error E203: err builds an error union: expected i32"]
+   ["(deferror E [:x])\n(defn ^(! i32 E) f [] (err :y))\n(defn ^i32 main [] 1)" "error E228: enum E has no variant :y"]
+   ["(deferror E [:x])\n(defn ^(! void E) f [] (ok 1))\n(defn ^i32 main [] 1)" "error E209: ok takes 0 arguments"]
+   ["(deferror E [:x])\n(defn ^(! i32 E) f [] (ok 1))\n(defn ^i32 main [] (try! (f)))" "3:20: error E203: try! passes E up: the function must return (! T E)"]
+   ["(deferror E [:x])\n(deferror F [:y])\n(defn ^(! i32 E) f [] (ok 1))\n(defn ^(! i32 F) g [] (ok (try! (f))))\n(defn ^i32 main [] 1)" "error E203: try! passes E up"]
+   ["(deferror E [:x])\n(defn ^(! i32 E) f [] (ok 1))\n(defn ^(! i32 E) g [] {:requires [(= 1 (try! (f)))]} (ok 1))\n(defn ^i32 main [] 1)" "error E203: try! passes E up"]
+   ["(deferror E [:x])\n(defn ^i32 f [] (try! 1i32))\n(defn ^i32 main [] 1)" "error E203: try! wants an error union, found i32"]
+   ["(deferror E [:x])\n(defn ^(! void E) f [] (ok))\n(defn ^i32 main [] (f) 1)" "3:20: error E233: an error union is not dropped: try! it or match it"]
+   ["(deferror E [:x])\n(defn ^(! i32 E) f [] (ok 1))\n(defn ^bool main [] (= (f) (f)))" "error E203: = cannot compare error unions"]
+   ["(deferror E [:x])\n(defn ^(! i32 E) f [] (ok 1))\n(defn ^i32 main [] (match (f) [:ok v] v [:err e] 0 :ok 2))" "error E229: match names :ok twice"]
+   ["(deferror E [:x])\n(defn ^(! void E) f [] (ok))\n(defn ^i32 main [] (match (f) [:ok v] 1 :err 0))" "error E232: :ok carries no value to bind"]
+   ["(deferror E [:x])\n(defn ^E f [] :x)\n(defn ^i32 main [] (f) 1)" "3:20: error E233: an error is not dropped: match it"]
+   ["(defstruct P [^i32 a] {:defaults {:a (rt)}})\n(defn ^i32 rt [] 1)\n(defn ^i32 main [] 1)" "error E220: a default is a literal"]
+   ;; with T511: no error union as a type argument; a union holding a buf is not compared
+   ["(defgeneric G [T] (defstruct G [^T v]))\n(deferror E [:x])\n(defn ^i32 f [^(G (! i32 E)) g] 1)\n(defn ^i32 main [] 1)" "error E206: (! i32 E) cannot be a type argument"]
+   ["(defunion U [:a] [:b (buf u8)])\n(defn ^bool f [^U x] (= x x))\n(defn ^i32 main [] 1)" "error E203: = cannot compare U"]])
 
 (def accepted
   "Programs the T500 fixes must keep accepting: tags where they belong, and
@@ -140,7 +176,13 @@
    "(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^(Box i8 1) f [^i8 v] (Box/mk v))\n(defn ^i8 main [] (Box/get (f -3)))"
    "(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defstruct H [^(Box u8 3) b])\n(defn ^u8 main [] (Box/get (. (H (Box/mk 7)) :b)))"
    "(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^bool f [^(&mut (Box i32 1)) b] true)\n(defn ^i32 main [] 1)"
-   "(defn ^:alloc ^usize main [] (if-some [b (alloc u8 4)] (let-mut [c b] (set! (aget c 0) 1u8) (free! c) 4) 0))"])
+   "(defn ^:alloc ^usize main [] (if-some [b (alloc u8 4)] (let-mut [c b] (set! (aget c 0) 1u8) (free! c) 4) 0))"
+   ;; T513: a union value takes its type from the other operand or branch;
+   ;; constant defaults of arrays and structs
+   "(defunion U [:a] [:b i32])\n(defn ^bool f [^U u] (and (= :a u) (not= [:b 1] u)))\n(defn ^i32 main [] 1)"
+   "(defunion U [:a] [:b i32])\n(defn ^U f [^bool c] (if c [:b 1] :a))\n(defn ^i32 main [] 1)"
+   "(defenum K u8 [:a :b])\n(defstruct P [^K k ^i32 n])\n(defarray Ps 3 P)\n(defstruct Q [^Ps ps ^(? u16) l] {:defaults {:ps (array-repeat Ps (P :b 0)) :l nil}})\n(defn ^i32 main [] 1)"
+   "(deferror E [:x :y])\n(defn ^(! void E) f [^i32 a] (if (> a 0) (ok) (err :y)))\n(defn ^(! i32 E) g [] (try! (f 1)) (ok 2))\n(defn ^i32 main [] (match (g) [:ok v] v [:err e] (match e :x 0 :y 1)))"])
 
 (defn outcome [src]
   (try (m/checked src) "accepted"

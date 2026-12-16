@@ -132,6 +132,34 @@
       (do (println "ok   SMT break out of an expression: proved f, h, s, u; caught g, h2, s3") true)
       (do (println "FAIL SMT break out of an expression:" r) false))))
 
+(defn test-smt-unions
+  "T513: Z3 encodes a union as its tag and a payload per variant (SROA) and
+  an error union as a flag, a value and an error index; counterexamples
+  decode back to [variant payload] and {:ok v} / {:err e}, which the
+  interpreter replays. try! is skipped, not proved."
+  []
+  (let [src "
+(deferror Err [:Full :Gone])
+(defunion D [:fwd] [:fire u32] [:vt u8])
+(defn ^D dec [^u32 k] {:ensures [(not= % [:fire 0])]} (if (= k 0) :fwd (if (< k 10) [:vt (as u8 k)] [:fire k])))
+(defn ^u8 bump [^D d] (match d :fwd 0 :fire 1 [:vt v] (+ v 200)))
+(defn ^bool same [^D a] {:ensures [%]} (= a a))
+(defn ^(! u8 Err) add [^u8 x] {:ensures [(match % [:ok v] (> v x) :err (> x 9))]} (if (> x 9) (err :Full) (ok (+ x 1))))
+(defn ^u8 code [^(! u8 Err) r] (match r [:ok v] (+ v 1) [:err e] (match e :Full 100 :Gone 200)))
+(defn ^(! u8 Err) twice [^u8 x] (ok (try! (add x))))
+"
+        chk (m/checked-library src)
+        r (into {} (map (juxt :fn identity) (smt/verify-program chk)))
+        ok? (and (every? #(= :proved (get-in r [% :status])) ["dec" "same" "add"])
+                 (= :counterexample (get-in r ["bump" :status]))
+                 (= "vt" (first (get-in r ["bump" :args "d"])))
+                 (= {:trap :overflow} (get-in r ["bump" :replay]))
+                 (= {"r" {:malm.interp/ok 255}} (get-in r ["code" :args]))
+                 (= {:trap :overflow} (get-in r ["code" :replay]))
+                 (= :skipped (get-in r ["twice" :status])))]
+    (if ok?
+      (do (println "ok   SMT unions and error unions: proved 3, caught bump ([:vt 56+]) and code ({:ok 255}), skipped try!") true)
+      (do (println "FAIL SMT unions and error unions:" r) false))))
 (defn test-machines []
   (let [r-chk (m/checked (slurp "examples/segel_router.malm"))
         qr (q/run-quint r-chk {:samples 400 :steps 20})
@@ -157,4 +185,4 @@
       (do (println "FAIL defmachine:" {:qr (select-keys qr [:ok? :stage :err]) :sr sr :pr pr :b-sr b-sr :b-qr (:ok? b-qr)}) false))))
 
 (defn -main []
-  (and (test-traps) (test-smt) (test-smt-m3) (test-smt-break) (test-machines)))
+  (and (test-traps) (test-smt) (test-smt-m3) (test-smt-break) (test-smt-unions) (test-machines)))

@@ -124,6 +124,7 @@
   "(_ BitVec 8)")
 
 (defn enum-idx [prog t v] (.indexOf ^java.util.List (:variants (get (:enum-map prog) t)) v))
+(defn union-idx [prog t v] (.indexOf ^java.util.List (:variants (get (:union-map prog) t)) v))
 
 (defn dummy-val [prog t]
   (cond (= t :bool) "false"
@@ -132,6 +133,13 @@
         ;; an optional is a flag and a payload, which means nothing when the
         ;; flag is false
         (c/opt? t) {::some "false" ::v (dummy-val prog (second t))}
+        ;; a union is its tag and a payload per variant that has one (SROA);
+        ;; an error union a flag, its value and its error's index
+        (contains? (:union-map prog) t)
+        {::tag (bv-lit 8 0)
+         ::p (into {} (for [[v pt] (:payload (get (:union-map prog) t))] [v (dummy-val prog pt)]))}
+        (c/err-union? t)
+        {::ok "true" ::v (when (not= :void (second t)) (dummy-val prog (second t))) ::e (bv-lit 8 0)}
         (contains? (:struct-map prog) t)
         (let [sd (get (:struct-map prog) t)]
           (into {} (for [[_ fz fty] (:fields sd)] [fz (dummy-val prog fty)])))
@@ -151,6 +159,14 @@
         (c/opt? t)
         {::some (smt-ite st prog :bool c (::some a) (::some b))
          ::v (smt-ite st prog (second t) c (::v a) (::v b))}
+        (contains? (:union-map prog) t)
+        {::tag (define-var! st "ite" enum-sort (str "(ite " c " " (::tag a) " " (::tag b) ")"))
+         ::p (into {} (for [[v pt] (:payload (get (:union-map prog) t))]
+                        [v (smt-ite st prog pt c (get (::p a) v) (get (::p b) v))]))}
+        (c/err-union? t)
+        {::ok (smt-ite st prog :bool c (::ok a) (::ok b))
+         ::v (when (not= :void (second t)) (smt-ite st prog (second t) c (::v a) (::v b)))
+         ::e (define-var! st "ite" enum-sort (str "(ite " c " " (::e a) " " (::e b) ")"))}
         (contains? (:struct-map prog) t)
         (let [sd (get (:struct-map prog) t)]
           (into {} (for [[_ fz fty] (:fields sd)]
@@ -165,6 +181,13 @@
         (c/opt? t)
         (smt-or [(smt-and [(str "(not " (::some a) ")") (str "(not " (::some b) ")")])
                  (smt-and [(::some a) (::some b) (smt-eq prog (second t) (::v a) (::v b))])])
+        ;; equal tags, and equal payloads where the tag has one
+        (contains? (:union-map prog) t)
+        (let [un (get (:union-map prog) t)]
+          (smt-and (cons (str "(= " (::tag a) " " (::tag b) ")")
+                         (for [[v pt] (:payload un)]
+                           (str "(=> (= " (::tag a) " " (bv-lit 8 (union-idx prog t v)) ") "
+                                (smt-eq prog pt (get (::p a) v) (get (::p b) v)) ")")))))
         (contains? (:struct-map prog) t)
         (let [sd (get (:struct-map prog) t)]
           (smt-and (for [[_ fz fty] (:fields sd)] (smt-eq prog fty (get a fz) (get b fz)))))
@@ -328,15 +351,24 @@
                (enc-if st prog pc (::some ov) (:ty e)
                        #(enc-tail st prog (assoc env (:z e) (::v ov)) % (:a e))
                        #(enc-tail st prog env % (:b e))))
-    ;; a match is a chain of ifs on the variant, the last case the else
+    ;; a match is a chain of ifs on the variant, the last case the else;
+    ;; a bound payload is the variant's own (union) or the value or error
     :match (let [v (enc-expr st prog env pc (:e e))
-                 et (:ty (:e e))]
+                 et (:ty (:e e))
+                 [tag-of payload-of]
+                 (case (:kind e)
+                   :union [(fn [k] (str "(= " (::tag v) " " (bv-lit 8 (union-idx prog et k)) ")"))
+                           (fn [k] (get (::p v) k))]
+                   :err-union [(fn [k] (if (= k "ok") (::ok v) (str "(not " (::ok v) ")")))
+                               (fn [k] (if (= k "ok") (::v v) (::e v)))]
+                   [(fn [k] (str "(= " v " " (bv-lit 8 (enum-idx prog et k)) ")")) (constantly nil)])
+                 env-of (fn [k] (if-let [z (get (:binds e) k)] (assoc env z (payload-of k)) env))]
              ((fn chain [pc cases]
                 (let [[[k b] & more] cases]
                   (if (empty? more)
-                    (enc-tail st prog env pc b)
-                    (enc-if st prog pc (str "(= " v " " (bv-lit 8 (enum-idx prog et k)) ")") (:ty e)
-                            #(enc-tail st prog env % b)
+                    (enc-tail st prog (env-of k) pc b)
+                    (enc-if st prog pc (tag-of k) (:ty e)
+                            #(enc-tail st prog (env-of k) % b)
                             #(chain % more)))))
               pc (:cases e)))
     :loop (enc-loop st prog env pc e)
@@ -374,6 +406,13 @@
     (:subslice :len :sget)
     (throw (ex-info "slices are not encoded for Z3 yet (malm M3): not proved" {:op (:op e)}))
     :enum-lit (bv-lit 8 (enum-idx prog (:ty e) (:v e)))
+    :union-lit (assoc (dummy-val prog (:ty e)) ::tag (bv-lit 8 (union-idx prog (:ty e) (:tag e))))
+    :union-val (-> (dummy-val prog (:ty e))
+                   (assoc ::tag (bv-lit 8 (union-idx prog (:ty e) (:tag e))))
+                   (assoc-in [::p (:tag e)] (enc-expr st prog env pc (:v e))))
+    :ok (assoc (dummy-val prog (:ty e)) ::ok "true" ::v (when (:v e) (enc-expr st prog env pc (:v e))))
+    :err (assoc (dummy-val prog (:ty e)) ::ok "false" ::e (enc-expr st prog env pc (:v e)))
+    :try (throw (ex-info "try! is not encoded for Z3 yet: not proved" {:op :try}))
     :none (dummy-val prog (:ty e))
     :some {::some "true" ::v (enc-expr st prog env pc (:v e))}
     ;; the fallback runs, and can trap, only when e is nil
@@ -493,6 +532,19 @@
     (c/opt? t)
     {::some (declare-param-val st prog (str prefix "_some") :bool leaves)
      ::v (declare-param-val st prog (str prefix "_v") (second t) leaves)}
+    (contains? (:union-map prog) t)
+    (let [un (get (:union-map prog) t)
+          sv (fresh st (str prefix "_tag"))]
+      (emit-decl! st (str "(declare-const " sv " " enum-sort ")"))
+      (emit-decl! st (str "(assert (bvult " sv " " (bv-lit 8 (count (:variants un))) "))"))
+      (swap! leaves conj [sv :u8])
+      {::tag sv
+       ::p (into {} (for [[v pt] (:payload un)]
+                      [v (declare-param-val st prog (str prefix "_" (str/replace v #"[^A-Za-z0-9_]" "_")) pt leaves)]))})
+    (c/err-union? t)
+    {::ok (declare-param-val st prog (str prefix "_ok") :bool leaves)
+     ::v (when (not= :void (second t)) (declare-param-val st prog (str prefix "_v") (second t) leaves))
+     ::e (declare-param-val st prog (str prefix "_e") (nth t 2) leaves)}
     (contains? (:struct-map prog) t)
     (let [sd (get (:struct-map prog) t)]
       (into {} (for [[fnm fz fty] (:fields sd)]
@@ -505,6 +557,10 @@
 (defn assume-type-invs! [st prog ty sym-val]
   (cond
     (c/opt? ty) (assume-type-invs! st prog (second ty) (::v sym-val))
+    (contains? (:union-map prog) ty)
+    (doseq [[v pt] (:payload (get (:union-map prog) ty))]
+      (assume-type-invs! st prog pt (get (::p sym-val) v)))
+    (and (c/err-union? ty) (not= :void (second ty))) (assume-type-invs! st prog (second ty) (::v sym-val))
     (contains? (:struct-map prog) ty)
     (let [sd (get (:struct-map prog) ty)]
       (doseq [inv (:invariant sd)]
@@ -561,6 +617,15 @@
     (contains? (:enum-map prog) t) (nth (:variants (get (:enum-map prog) t)) (decode-scalar :u8 (get by-name sym-val)))
     (c/opt? t) (when (materialize-sym prog :bool (::some sym-val) by-name)
                  (materialize-sym prog (second t) (::v sym-val) by-name))
+    ;; as malm.interp has them: [variant payload], {::ok v} or {::err e}
+    (contains? (:union-map prog) t)
+    (let [un (get (:union-map prog) t)
+          v (nth (:variants un) (decode-scalar :u8 (get by-name (::tag sym-val))))]
+      [v (when-let [pt (get (:payload un) v)] (materialize-sym prog pt (get (::p sym-val) v) by-name))])
+    (c/err-union? t)
+    (if (materialize-sym prog :bool (::ok sym-val) by-name)
+      {:malm.interp/ok (when (not= :void (second t)) (materialize-sym prog (second t) (::v sym-val) by-name))}
+      {:malm.interp/err (materialize-sym prog (nth t 2) (::e sym-val) by-name)})
     (contains? (:struct-map prog) t)
     (let [sd (get (:struct-map prog) t)]
       (into {} (for [[_ fz fty] (:fields sd)]

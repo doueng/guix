@@ -289,8 +289,22 @@
     :if-some (let [v (ev prog env (:e e))]
                (when *observe* (*observe* "if-some" (:ty e) v nil))
                (if (nil? v) (ev prog env (:b e)) (ev prog (assoc env (:z e) v) (:a e))))
-    :match (let [v (ev prog env (:e e))]
-             (ev prog env (some (fn [[k b]] (when (= k v) b)) (:cases e))))
+    ;; a union value is [variant payload]; an error union {::ok v} or
+    ;; {::err variant}
+    :union-lit [(:tag e) nil]
+    :union-val [(:tag e) (ev prog env (:v e))]
+    :ok {::ok (when (:v e) (ev prog env (:v e)))}
+    :err {::err (ev prog env (:v e))}
+    ;; a failed try! leaves its function with the error (invoke-fn)
+    :try (let [v (ev prog env (:e e))]
+           (if (contains? v ::err) (throw (ex-info "try!" {::propagate v})) (::ok v)))
+    :match (let [v (ev prog env (:e e))
+                 [tag payload] (case (:kind e)
+                                 :union v
+                                 :err-union (if (contains? v ::err) ["err" (::err v)] ["ok" (::ok v)])
+                                 [v nil])
+                 z (get (:binds e) tag)]
+             (ev prog (cond-> env z (assoc z payload)) (some (fn [[k b]] (when (= k tag) b)) (:cases e))))
     :len (count (elems (ev prog env (:e e))))
     :cparam (let [v (get env (:z e))] (assert (some? v) (:z e)) v)
     :empty-buf {::buf (atom [])}
@@ -349,11 +363,17 @@
     (when *observe-reach*
       (doseq [[i r] (map-indexed vector (:reach f))]
         (*observe-reach* (:name f) i (boolean (ev prog env r)))))
-    (let [res (ev prog env (:body f))
-          ens-env (assoc env (:ret-z f) res)]
-      (doseq [ens (:ensures f)]
-        (when-not (ev prog ens-env ens) (trap :postcondition)))
-      res)))
+    (let [res (try (ev prog env (:body f))
+                   (catch clojure.lang.ExceptionInfo x
+                     (if-let [v (::propagate (ex-data x))] {::propagated v} (throw x))))]
+      ;; a try! that failed returns its error as is: Zig's try skips the
+      ;; :ensures check too
+      (if (and (map? res) (contains? res ::propagated))
+        (::propagated res)
+        (let [ens-env (assoc env (:ret-z f) res)]
+          (doseq [ens (:ensures f)]
+            (when-not (ev prog ens-env ens) (trap :postcondition)))
+          res)))))
 
 (defn prepare [checked]
   (assoc checked :by-z (into {} (map (juxt :z identity) (concat (:fns checked) (mapcat :fns (:generics checked)))))))

@@ -89,6 +89,18 @@
     ;; nil a quarter of the time
     (c/opt? t) (gen/frequency [[1 (gen/return nil)] [3 (gen-for-type checked (second t))]])
     (c/slice? t) (gen/vector (gen-for-type checked (second t)) 0 8)
+    ;; as malm.interp has them: [variant payload], {::ok v} or {::err e}
+    (contains? (:union-map checked) t)
+    (let [un (get (:union-map checked) t)]
+      (gen/one-of (mapv (fn [v] (if-let [pt (get (:payload un) v)]
+                                  (gen/fmap #(vector v %) (gen-for-type checked pt))
+                                  (gen/return [v nil])))
+                        (:variants un))))
+    (c/err-union? t)
+    (gen/one-of [(if (= :void (second t))
+                   (gen/return {:malm.interp/ok nil})
+                   (gen/fmap #(hash-map :malm.interp/ok %) (gen-for-type checked (second t))))
+                 (gen/fmap #(hash-map :malm.interp/err %) (gen-for-type checked (nth t 2)))])
     :else (throw (ex-info (str "cannot derive generator for " t) {:type t}))))
 
 (defn test-fn

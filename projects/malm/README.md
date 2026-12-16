@@ -29,7 +29,7 @@ guix shell. For build, set MALM_ZIG to the path that check.sh prints.
 ## The subset
 
 Types: i8 i16 i32 i64 u8 u16 u32 u64 usize bool f32 f64, defstruct, defarray,
-defenum, (? T) and (slice T). Forms: defn (typed), defmacro,
+defenum, defunion, deferror, (? T), (slice T) and (! T E). Forms: defn (typed), defmacro,
 let, if, do, loop/recur, block/break, + - * (trapping), +% -% *% (wrapping),
 quot rem, bit-and bit-or bit-xor, < <= > >= = not=, and or not, (as T x)
 (checked conversion), (trunc T x) (keep the low bits), and calls.
@@ -95,6 +95,23 @@ dangles. usize is a 64-bit unsigned integer (suffix 1usize).
 (defconst ^T NAME literal) names a value, inlined where used and pub in a
 module. Z3 encodes enums (a byte index) and optionals (a flag and a payload);
 slices are not encoded yet, and Quint exports none of the three.
+
+Unions and errors (M3, T513). (defenum Name u8 [:a :b]) gives an enum an
+integer backing type (Zig enum(u8); E201 when the variants do not fit).
+(defunion Name [:a] [:b T] ...) is a Zig union(enum): a variant has no payload
+or one of type T (no slice, E227). Where a union is expected, :a is a variant
+without a payload and [:b v] one with (E232 when the payload is missing or
+extra). match takes [:b x] to bind b's payload or :b to ignore it.
+(deferror Name [:A :B]) is a Zig error set, an enum to Malm (variants, match,
+=). ^(! T E) is an error union of T (or void) and the deferror E: (ok v), or
+(ok) for void, and (err :A) build it where it is expected; (match r [:ok x] a
+[:err e] b) takes it apart; (try! r) is r's value or returns r's error from
+the function, which must return (! _ E) for the same E (E203), skipping its
+:ensures as Zig's try does. An error union or error is never dropped as a
+statement (E233) nor compared with = (E203). A struct :defaults also takes
+(array-repeat A d) and (S d ...) of constants. Z3 encodes a union as its tag
+and one payload per variant, an error union as a flag, a value and an error
+index; try! is not encoded yet (skipped), and Quint exports none of them.
 
 ## Layout
 

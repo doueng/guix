@@ -7,7 +7,7 @@
   (:require [clojure.string :as str]
             [malm.check :as c]))
 
-(def ^:dynamic *types* {:struct-map {} :array-map {} :enum-map {} :generic-map {}})
+(def ^:dynamic *types* {:struct-map {} :array-map {} :enum-map {} :generic-map {} :union-map {}})
 (def ^:dynamic *self*
   "Inside a generic's struct: its own instance, which Zig names @This()."
   nil)
@@ -30,6 +30,9 @@
     :none "null"
     :enum-lit (str "." (:vz e))
     :empty-buf "&.{}"
+    :union-lit (str "." (:vz e))
+    :arr-repeat (str "@splat(" (const-expr (:v e)) ")")
+    :struct-lit (str ".{ " (str/join ", " (map (fn [fz a] (str "." fz " = " (const-expr a))) (:fzs e) (:args e))) " }")
     :lit (str (:v e))))
 
 (defn zty [t]
@@ -41,8 +44,10 @@
         (c/inst? t) (if (= t *self*)
                       "@This()"
                       (str (:z (get (:generic-map *types*) (second t))) "(" (str/join ", " (map zty (nth t 2))) ")"))
+        (c/err-union? t) (str (zty (nth t 2)) "!" (zty (second t)))
         (= t :bool) "bool"
         (contains? (:enum-map *types*) t) (:z (get (:enum-map *types*) t))
+        (contains? (:union-map *types*) t) (:z (get (:union-map *types*) t))
         (or (c/int-type? t) (c/float-type? t)) (name t)
         (contains? (:struct-map *types*) t) (:z (get (:struct-map *types*) t))
         (contains? (:array-map *types*) t) (:z (get (:array-map *types*) t))
@@ -56,10 +61,12 @@
 
 (defn children [e]
   (case (:op e)
-    (:lit :local :ref :uninit :enum-lit :none :cparam :empty-buf) []
+    (:lit :local :ref :uninit :enum-lit :none :cparam :empty-buf :union-lit) []
     :alloc [(:n e)]
     :free [(:e e)]
-    :some [(:v e)]
+    (:some :union-val :err) [(:v e)]
+    :ok (if (:v e) [(:v e)] [])
+    :try [(:e e)]
     :or-else [(:e e) (:v e)]
     :if-some [(:e e) (:a e) (:b e)]
     :match (into [(:e e)] (map second (:cases e)))
@@ -90,7 +97,14 @@
 
 (defn label [] (str "blk" (swap! *labels* inc)))
 
-(defn unused [z] (when-not (pos? (get *uses* z 0)) (str " _ = " z ";")))
+(defn unused
+  "Zig's discard of an unread local z of type t. An error or error union
+  can't be discarded as a value, only by its address."
+  [z t]
+  (when-not (pos? (get *uses* z 0))
+    (if (or (c/err-union? t) (get-in *types* [:enum-map t :error?]))
+      (str " _ = &" z ";")
+      (str " _ = " z ";"))))
 
 (defn capture
   "An if-some's payload capture: _ when the body never reads it."
@@ -98,9 +112,27 @@
   (if (pos? (get *uses* z 0)) z "_"))
 
 (defn variant-z
-  "The Zig name of variant v of the enum match e switches on."
+  "The Zig name of variant v of the enum or union match e switches on."
   [e v]
-  (get-in *types* [:enum-map (:ty (:e e)) :vz v]))
+  (let [t (:ty (:e e))]
+    (or (get-in *types* [:enum-map t :vz v]) (get-in *types* [:union-map t :vz v]))))
+
+(defn arm
+  "A switch prong's head for variant v of match e: an error set's errors
+  are Name.v, other variants .v; a bound payload is captured."
+  [e v]
+  (let [en (get-in *types* [:enum-map (:ty (:e e))])
+        z (get (:binds e) v)]
+    (str (if (:error? en) (:z en) "") "." (variant-z e v) " => "
+         ;; Zig refuses |_| in a prong: an unread payload is not captured
+         (when (and z (not= "_" (capture z))) (str "|" z "| ")))))
+
+(defn err-cases
+  "An error-union match's [ok-body err-body], and the captures of each."
+  [e]
+  (let [cs (into {} (:cases e))
+        cap #(if-let [z (get (:binds e) %)] (capture z) "_")]
+    [(cs "ok") (cs "err") (cap "ok") (cap "err")]))
 
 (declare expr tail struct-has-inv?)
 
@@ -126,7 +158,7 @@
                                        :when (not= :uninit (:op a))]
                                    (str z "." fz " = " (expr a) "; "))))
                  (str kw " " z ": " (zty t) " = " (expr init) ";"
-                      (if (= kw "var") (str " _ = &" z ";") (unused z)) " ")))))
+                      (if (= kw "var") (str " _ = &" z ";") (unused z t)) " ")))))
 
 (defn jump
   "The Zig expression (of type noreturn) that hands v to k: {:return true}
@@ -280,9 +312,17 @@
     :some (str "@as(" (zty (:ty e)) ", " (expr (:v e)) ")")
     :or-else (str "((" (expr (:e e)) ") orelse (" (expr (:v e)) "))")
     :if-some (str "(if (" (expr (:e e)) ") |" (capture (:z e)) "| " (expr (:a e)) " else " (expr (:b e)) ")")
-    :match (str "(switch (" (expr (:e e)) ") { "
-                (str/join ", " (for [[v b] (:cases e)] (str "." (variant-z e v) " => " (expr b))))
-                " })")
+    :match (if (= :err-union (:kind e))
+             (let [[a b ca cb] (err-cases e)]
+               (str "(if (" (expr (:e e)) ") |" ca "| " (expr a) " else |" cb "| " (expr b) ")"))
+             (str "(switch (" (expr (:e e)) ") { "
+                  (str/join ", " (for [[v b] (:cases e)] (str (arm e v) (expr b))))
+                  " })"))
+    :union-lit (str "@as(" (:z e) ", ." (:vz e) ")")
+    :union-val (str (:z e) "{ ." (:vz e) " = " (expr (:v e)) " }")
+    :ok (str "@as(" (zty (:ty e)) ", " (if (:v e) (expr (:v e)) "{}") ")")
+    :err (str "@as(" (zty (:ty e)) ", " (expr (:v e)) ")")
+    :try (str "(try " (expr (:e e)) ")")
     :aset (hoist [(:arr e) (:idx e) (:v e)] (fn [[a i v]] (str "maset(" a ", " i ", " v ")")))
     ;; a generic's defn is a declaration of its instance's struct; an
     ;; ^:alloc one takes the caller's allocator last
@@ -307,9 +347,12 @@
 (defn tail [e k]
   (case (:op e)
     :if-some (str "if (" (expr (:e e)) ") |" (capture (:z e)) "| { " (tail (:a e) k) " } else { " (tail (:b e) k) " }")
-    :match (str "switch (" (expr (:e e)) ") { "
-                (apply str (for [[v b] (:cases e)] (str "." (variant-z e v) " => { " (tail b k) " }, ")))
-                "}")
+    :match (if (= :err-union (:kind e))
+             (let [[a b ca cb] (err-cases e)]
+               (str "if (" (expr (:e e)) ") |" ca "| { " (tail a k) " } else |" cb "| { " (tail b k) " }"))
+             (str "switch (" (expr (:e e)) ") { "
+                  (apply str (for [[v b] (:cases e)] (str (arm e v) "{ " (tail b k) " }, ")))
+                  "}"))
     :let (str "{ " (decls (:binds e) "const") (tail (:body e) k) " }")
     :let-mut (str "{ " (decls (:binds e) "var") (tail (:body e) k) " }")
     :if (str "if (" (expr (:c e)) ") { " (tail (:a e) k) " } else { " (tail (:b e) k) " }")
@@ -360,11 +403,18 @@
          (when-not (some #(pos? (get used-f (second %) 0)) fields) "    _ = inv_s;\n")
          "}\n")))
 
-(defn emit-type-decls [{:keys [structs arrays enums consts]}]
+(defn emit-type-decls [{:keys [structs arrays enums unions consts]}]
   (str
    (apply str
-          (for [{:keys [z variants vz]} enums]
-            (str (when *module?* "pub ") "const " z " = enum { " (str/join ", " (map vz variants)) " };\n")))
+          (for [{:keys [z variants vz backing error?]} enums]
+            (str (when *module?* "pub ") "const " z " = "
+                 (cond error? "error" backing (str "enum(" (name backing) ")") :else "enum")
+                 " { " (str/join ", " (map vz variants)) " };\n")))
+   (apply str
+          (for [{:keys [z variants vz payload]} unions]
+            (str (when *module?* "pub ") "const " z " = union(enum) { "
+                 (str/join ", " (map #(str (vz %) (when-let [t (payload %)] (str ": " (zty t)))) variants))
+                 " };\n")))
    ;; a module names its constants for the Zig that imports it; Malm code
    ;; has each one's value inlined
    (when *module?*
@@ -406,7 +456,7 @@
       (str "fn " z "(" (str/join ", " (cond-> (vec (map-indexed (fn [i [p t]] (str p ": " (when (contains? refs i) "*") (zty t))) params))
                                            alloc (conj "__alloc: std.mem.Allocator")))
            ") " (zty ret) " {\n    "
-           (apply str (keep (comp unused first) params))
+           (apply str (keep (fn [[p t]] (unused p t)) params))
            (when (and alloc (not (some uses-alloc? (concat [body] requires ensures)))) "_ = __alloc; ")
            req-code
            body-code "\n}\n"))))
@@ -438,9 +488,12 @@
            req
            "    return struct {\n" inner "    };\n}\n"))))
 
-(defn types-of [p]
+(defn types-of
+  "The type tables emit reads (*types*) of a checked program."
+  [p]
   {:struct-map (or (:struct-map p) {}) :array-map (or (:array-map p) {})
-   :enum-map (or (:enum-map p) {}) :generic-map (or (:generic-map p) {})})
+   :enum-map (or (:enum-map p) {}) :union-map (or (:union-map p) {})
+   :generic-map (or (:generic-map p) {})})
 
 (defn call-main
   "The call of a program's main: an ^:alloc main gets the page allocator."
