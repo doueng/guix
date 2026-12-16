@@ -51,7 +51,9 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -440,6 +442,97 @@ typedef struct {
   void *owner;
 } Buf;
 
+// ---- SGTG v1: compositor-direct lock-free shared-memory terminal cell grid ----
+// Matches segel/src/render/termgrid.zig byte-for-byte.
+#define SGTG_MAGIC 0x53475447u
+#define SGTG_VERSION 1u
+#define SGTG_MAX_CELLS 32768u
+#define SGTG_FLAG_READY      (1u << 0)
+#define SGTG_FLAG_HAS_IMAGES (1u << 1)
+#define SGTG_FLAG_CURSOR_VIS (1u << 2)
+#define SGTG_FLAG_FOCUSED    (1u << 3)
+#define SGTG_FLAG_OPAQUE     (1u << 4)
+#define SGTG_ATTR_BOLD          (1u << 0)
+#define SGTG_ATTR_ITALIC        (1u << 1)
+#define SGTG_ATTR_WIDE          (1u << 2)
+#define SGTG_ATTR_SPACER        (1u << 3)
+#define SGTG_ATTR_BG_CUSTOM     (1u << 4)
+#define SGTG_ATTR_STRIKETHROUGH (1u << 5)
+#define SGTG_ATTR_OVERLINE      (1u << 6)
+#define SGTG_ATTR_UNDERLINE_SHIFT 8u
+#define SGTG_CURSOR_BLOCK        0u
+#define SGTG_CURSOR_BAR          1u
+#define SGTG_CURSOR_UNDERLINE    2u
+#define SGTG_CURSOR_BLOCK_HOLLOW 3u
+
+typedef struct {
+  uint32_t cp;
+  uint32_t fg_rgba;
+  uint32_t bg_rgba;
+  uint32_t attrs;
+} TermCell;
+_Static_assert(sizeof(TermCell) == 16, "TermCell ABI must be 16 bytes");
+
+typedef struct {
+  uint32_t magic;
+  uint32_t version;
+  _Atomic uint32_t active_buf;
+  uint32_t flags;
+  _Atomic uint64_t gen;
+  uint16_t cols;
+  uint16_t rows;
+  uint16_t cell_w;
+  uint16_t cell_h;
+  uint16_t pad_x;
+  uint16_t pad_y;
+  uint16_t font_px;
+  uint16_t asc;
+  uint16_t ul_pos;
+  uint16_t ul_th;
+  uint16_t st_pos;
+  uint16_t st_th;
+  int16_t cursor_x;
+  int16_t cursor_y;
+  uint8_t cursor_style;
+  uint8_t _pad0[3];
+  uint32_t bg_rgba;
+  uint32_t fg_rgba;
+  uint32_t cursor_rgba;
+  uint32_t cursor_text_rgba;
+  uint32_t pw;
+  uint32_t ph;
+  uint16_t buf_cols[2];
+  uint16_t buf_rows[2];
+  uint32_t buf_flags[2];
+  int16_t buf_cursor_x[2];
+  int16_t buf_cursor_y[2];
+  uint8_t buf_cursor_style[2];
+  uint8_t _pad1[22];
+} TermGridHeader;
+_Static_assert(sizeof(TermGridHeader) == 128, "TermGridHeader ABI must be 128 bytes");
+
+typedef struct {
+  TermGridHeader hdr;
+  TermCell buf[2][SGTG_MAX_CELLS];
+} TermGridShm;
+_Static_assert(offsetof(TermGridShm, buf) == 128, "TermGridShm.buf offset must be 128");
+
+// 0 = disabled (BRYGGA_GRID=0), 1 = hybrid (default: export shm + dmabuf),
+// 2 = pure zero-dmabuf GPU grid mode (BRYGGA_GRID=1 / "pure").
+static int grid_mode(void) {
+  static int m = -1;
+  if (m < 0) {
+    const char *e = getenv("BRYGGA_GRID");
+    if (e && !strcmp(e, "0")) m = 0;
+    else if (e && (!strcmp(e, "1") || !strcmp(e, "pure"))) m = 2;
+    else m = 1;
+  }
+  return m;
+}
+static inline uint32_t rgba_pack(GhosttyColorRgb c, uint8_t a) {
+  return ((uint32_t)c.r << 24) | ((uint32_t)c.g << 16) | ((uint32_t)c.b << 8) | (uint32_t)a;
+}
+
 // One hub connection's frames: a type byte, a 4-byte big-endian length and
 // the payload (brygga-render.c --relay has the protocol).
 typedef struct { int fd; uint8_t *b; size_t start, end, cap; } Conn;
@@ -503,6 +596,9 @@ typedef struct Win {
   double opened_at;
   bool resize_waiting, resize_got_bytes, resize_saw_sync;
   double resize_deadline, resize_quiet_until;
+  // Compositor-direct SGTG v1 shared-memory cell grid (Phase 3b).
+  TermGridShm *grid;
+  char grid_path[512];
 } Win;
 static Win *wins;
 static Win *kbd_focus, *ptr_focus;
@@ -1309,6 +1405,191 @@ static void paint_row(Win *w, int y, const GhosttyRenderStateColors *col, int cu
   w->draw_buf = NULL;
 }
 
+static bool is_opaque(void);
+static void grid_open(Win *w) {
+  if (grid_mode() == 0) return;
+  const char *rt = getenv("XDG_RUNTIME_DIR");
+  const char *wd = getenv("WAYLAND_DISPLAY");
+  const char *rt_use = (rt && *rt) ? rt : "/tmp";
+  const char *wd_use = (wd && *wd) ? wd : "wayland-0";
+  // Resolve symlinked Wayland sockets (e.g. nested test-display setups) so the
+  // shm grid lands in segel's exact runtime directory under its real socket name.
+  char sock_path[512], resolved[PATH_MAX];
+  char dir_base[400], d[256];
+  if (wd_use[0] == '/') snprintf(sock_path, sizeof sock_path, "%s", wd_use);
+  else snprintf(sock_path, sizeof sock_path, "%s/%s", rt_use, wd_use);
+  if (realpath(sock_path, resolved)) {
+    char *slash = strrchr(resolved, '/');
+    if (slash && slash > resolved) {
+      size_t dn = (size_t)(slash - resolved);
+      if (dn >= sizeof dir_base) dn = sizeof dir_base - 1;
+      memcpy(dir_base, resolved, dn);
+      dir_base[dn] = 0;
+      snprintf(d, sizeof d, "%s", slash + 1);
+    } else {
+      snprintf(dir_base, sizeof dir_base, "%s", rt_use);
+      snprintf(d, sizeof d, "%s", wd_use);
+    }
+  } else {
+    snprintf(dir_base, sizeof dir_base, "%s", rt_use);
+    snprintf(d, sizeof d, "%s", wd_use);
+  }
+  for (char *c = d; *c; c++) if (*c == '/') *c = '_';
+  char dir[512]; snprintf(dir, sizeof dir, "%s/segel-grid-%s", dir_base, d);
+  mkdir(dir, 0700);
+  snprintf(w->grid_path, sizeof w->grid_path, "%s/slot-%s.shm", dir, w->slot);
+  int fd = open(w->grid_path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+  if (fd < 0) { w->grid_path[0] = 0; return; }
+  if (ftruncate(fd, (off_t)sizeof(TermGridShm)) < 0) { close(fd); unlink(w->grid_path); w->grid_path[0] = 0; return; }
+  void *p = mmap(NULL, sizeof(TermGridShm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  close(fd);
+  if (p == MAP_FAILED) { unlink(w->grid_path); w->grid_path[0] = 0; return; }
+  w->grid = p;
+  w->grid->hdr.magic = SGTG_MAGIC;
+  w->grid->hdr.version = SGTG_VERSION;
+  atomic_store_explicit(&w->grid->hdr.active_buf, 0u, memory_order_relaxed);
+  atomic_store_explicit(&w->grid->hdr.gen, 0ull, memory_order_release);
+}
+static void grid_close(Win *w) {
+  if (w->grid) { munmap(w->grid, sizeof(TermGridShm)); w->grid = NULL; }
+  if (w->grid_path[0]) { unlink(w->grid_path); w->grid_path[0] = 0; }
+}
+static void export_termgrid(Win *w, const GhosttyRenderStateColors *col, int cx, int cy,
+                            GhosttyCursorStyle cur_style, GhosttyColorRgb cur_color, bool has_images) {
+  TermGridShm *g = w->grid;
+  if (!g || !w->font || w->cols <= 0 || w->rows <= 0) return;
+  uint32_t idx = 1u - (atomic_load_explicit(&g->hdr.active_buf, memory_order_relaxed) & 1u);
+  int cols = w->cols, rows = w->rows;
+  if ((size_t)cols * (size_t)rows > SGTG_MAX_CELLS) {
+    rows = (int)(SGTG_MAX_CELLS / (size_t)cols);
+    if (rows < 1) return;
+  }
+  TermCell *dst = g->buf[idx];
+  uint8_t alpha = is_opaque() ? 255u : (uint8_t)lround(cfg.opacity * 255.0);
+  uint32_t def_bg = rgba_pack(col->background, alpha);
+  uint32_t def_fg = rgba_pack(col->foreground, 255u);
+  GhosttyColorRgb cur_txt_rgb = cfg.has_cursor_text
+      ? (GhosttyColorRgb){ cfg.cursor_text.r, cfg.cursor_text.g, cfg.cursor_text.b }
+      : col->background;
+
+  ghostty_render_state_get(w->rs, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &w->it);
+  int y = 0;
+  while (y < rows && ghostty_render_state_row_iterator_next(w->it)) {
+    TermCell *row_dst = dst + (size_t)y * (size_t)cols;
+    GhosttyRenderStateRowSelection sel = GHOSTTY_INIT_SIZED(GhosttyRenderStateRowSelection);
+    bool has_sel = ghostty_render_state_row_get(w->it, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS;
+    ghostty_render_state_row_get(w->it, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &w->cells);
+    int x = 0;
+    while (x < cols && ghostty_render_state_row_cells_next(w->cells)) {
+      GhosttyStyle st; memset(&st, 0, sizeof st);
+      ghostty_render_state_row_cells_get(w->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &st);
+      uint32_t cp = 0, len = 0;
+      ghostty_render_state_row_cells_get(w->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN, &len);
+      if (len) {
+        uint32_t cps[16] = {0};
+        GhosttyCodepointBuffer gb = { .ptr = cps, .cap = 16 };
+        ghostty_render_state_row_cells_get(w->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, &gb);
+        cp = cps[0];
+      }
+      int wide = 0;
+      GhosttyCell raw = 0;
+      if (ghostty_render_state_row_cells_get(w->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw) == GHOSTTY_SUCCESS) {
+        GhosttyCellWide wd = GHOSTTY_CELL_WIDE_NARROW;
+        ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wd);
+        wide = (int)wd;
+      }
+      GhosttyColorRgb fg = col->foreground, bg = col->background;
+      bool bg_def = false;
+      if (ghostty_render_state_row_cells_get(w->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &fg) != GHOSTTY_SUCCESS) fg = col->foreground;
+      if (ghostty_render_state_row_cells_get(w->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &bg) != GHOSTTY_SUCCESS) { bg = col->background; bg_def = true; }
+      if (st.flags & GHOSTTY_STYLE_FLAG_INVERSE) { GhosttyColorRgb t = fg; fg = bg; bg = t; bg_def = false; }
+      if (st.flags & GHOSTTY_STYLE_FLAG_FAINT) fg = faint(fg, bg);
+      if (has_sel && x >= (int)sel.start_x && x <= (int)sel.end_x) {
+        GhosttyColorRgb f0 = fg, b0 = bg;
+        bg = cfg.has_sel ? (GhosttyColorRgb){ cfg.sel_bg.r, cfg.sel_bg.g, cfg.sel_bg.b } : f0;
+        fg = cfg.has_sel_fg ? (GhosttyColorRgb){ cfg.sel_fg.r, cfg.sel_fg.g, cfg.sel_fg.b } : cfg.has_sel ? f0 : b0;
+        bg_def = false;
+      }
+      uint32_t attrs = 0;
+      if (st.flags & GHOSTTY_STYLE_FLAG_BOLD) attrs |= SGTG_ATTR_BOLD;
+      if (st.flags & GHOSTTY_STYLE_FLAG_ITALIC) attrs |= SGTG_ATTR_ITALIC;
+      if (wide == GHOSTTY_CELL_WIDE_WIDE) attrs |= SGTG_ATTR_WIDE;
+      if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) attrs |= SGTG_ATTR_SPACER;
+      if (!bg_def) attrs |= SGTG_ATTR_BG_CUSTOM;
+      if (st.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH) attrs |= SGTG_ATTR_STRIKETHROUGH;
+      if (st.flags & GHOSTTY_STYLE_FLAG_OVERLINE) attrs |= SGTG_ATTR_OVERLINE;
+      uint32_t ul = (uint32_t)(GHOSTTY_STYLE_UNDERLINE(st) & 7);
+      attrs |= (ul << SGTG_ATTR_UNDERLINE_SHIFT);
+      if (st.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) cp = 0;
+      row_dst[x].cp = cp;
+      row_dst[x].fg_rgba = rgba_pack(fg, 255u);
+      row_dst[x].bg_rgba = rgba_pack(bg, 255u);
+      row_dst[x].attrs = attrs;
+      x++;
+    }
+    while (x < cols) {
+      row_dst[x].cp = 0;
+      row_dst[x].fg_rgba = def_fg;
+      row_dst[x].bg_rgba = def_bg;
+      row_dst[x].attrs = 0;
+      x++;
+    }
+    y++;
+  }
+  while (y < rows) {
+    TermCell *row_dst = dst + (size_t)y * (size_t)cols;
+    for (int x = 0; x < cols; x++) {
+      row_dst[x].cp = 0; row_dst[x].fg_rgba = def_fg; row_dst[x].bg_rgba = def_bg; row_dst[x].attrs = 0;
+    }
+    y++;
+  }
+
+  uint8_t cs = SGTG_CURSOR_BLOCK;
+  if (cur_style == GHOSTTY_CURSOR_STYLE_BAR) cs = SGTG_CURSOR_BAR;
+  else if (cur_style == GHOSTTY_CURSOR_STYLE_UNDERLINE) cs = SGTG_CURSOR_UNDERLINE;
+  else if (cur_style == GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW) cs = SGTG_CURSOR_BLOCK_HOLLOW;
+
+  uint32_t flags = SGTG_FLAG_READY;
+  if (has_images) flags |= SGTG_FLAG_HAS_IMAGES;
+  if (cx >= 0 && cy >= 0) flags |= SGTG_FLAG_CURSOR_VIS;
+  if (w->focused) flags |= SGTG_FLAG_FOCUSED;
+  if (is_opaque()) flags |= SGTG_FLAG_OPAQUE;
+
+  Font *f = w->font;
+  g->hdr.cols = (uint16_t)cols;
+  g->hdr.rows = (uint16_t)rows;
+  g->hdr.cell_w = (uint16_t)f->cw;
+  g->hdr.cell_h = (uint16_t)f->ch;
+  g->hdr.pad_x = (uint16_t)pad_x(w);
+  g->hdr.pad_y = (uint16_t)pad_y(w);
+  g->hdr.font_px = (uint16_t)f->px;
+  g->hdr.asc = (uint16_t)f->asc;
+  g->hdr.ul_pos = (uint16_t)f->ul_pos;
+  g->hdr.ul_th = (uint16_t)f->ul_th;
+  g->hdr.st_pos = (uint16_t)f->st_pos;
+  g->hdr.st_th = (uint16_t)f->st_th;
+  g->hdr.cursor_x = (int16_t)cx;
+  g->hdr.cursor_y = (int16_t)cy;
+  g->hdr.cursor_style = cs;
+  g->hdr.bg_rgba = def_bg;
+  g->hdr.fg_rgba = def_fg;
+  g->hdr.cursor_rgba = rgba_pack(cur_color, 255u);
+  g->hdr.cursor_text_rgba = rgba_pack(cur_txt_rgb, 255u);
+  g->hdr.pw = (uint32_t)w->pw;
+  g->hdr.ph = (uint32_t)w->ph;
+  g->hdr.flags = flags;
+  g->hdr.buf_cols[idx] = (uint16_t)cols;
+  g->hdr.buf_rows[idx] = (uint16_t)rows;
+  g->hdr.buf_flags[idx] = flags;
+  g->hdr.buf_cursor_x[idx] = (int16_t)cx;
+  g->hdr.buf_cursor_y[idx] = (int16_t)cy;
+  g->hdr.buf_cursor_style[idx] = cs;
+
+  atomic_store_explicit(&g->hdr.active_buf, idx, memory_order_release);
+  uint64_t next_gen = atomic_load_explicit(&g->hdr.gen, memory_order_relaxed) + 1ull;
+  atomic_store_explicit(&g->hdr.gen, next_gen, memory_order_release);
+}
+
 // ---- buffers and frames ----
 static bool render(Win *w);
 static bool is_opaque(void) { return cfg.opacity >= 0.999; }
@@ -1631,6 +1912,37 @@ static bool render(Win *w) {
     w->cur_x = cx; w->cur_y = cy; w->cur_style_drawn = cur_style; w->cur_color_drawn = cur_color; w->cur_focused_drawn = w->focused;
   }
   w->full = false;
+
+  // Export lock-free SGTG v1 shared-memory cell grid for compositor-direct AGX
+  // GPU rendering. In pure Grid Mode (BRYGGA_GRID=1) without Kitty images, commit
+  // a 1x1 dummy buffer with wp_viewport and skip 16+ MB dma-buf allocation completely!
+  if (term && w->grid && (any || !w->has_committed || w->suspend_attached)) {
+    export_termgrid(w, &col, cx, cy, cur_style, cur_color, nimg > 0);
+    if (grid_mode() == 2 && nimg == 0 && w->vp) {
+      if (held) pthread_mutex_unlock(&w->mu);
+      nimg = 0;
+      struct wl_buffer *gb = ensure_suspend_buf();
+      if (gb) {
+        wl_surface_attach(w->surf, gb, 0, 0);
+        wl_surface_damage_buffer(w->surf, 0, 0, 1, 1);
+        w->has_committed = true;
+        w->suspend_attached = false;
+        if (!w->suspended) {
+          w->frame_cb = wl_surface_frame(w->surf);
+          wl_callback_add_listener(w->frame_cb, &frame_listener, w);
+        }
+        wl_surface_commit(w->surf);
+        wl_display_flush(dpy);
+        if (w->resumed_at > 0) {
+          say("slot %s: switch frame %.3f ms after resume (grid 0-alloc)\n", w->slot,
+              (now_us() - w->resumed_at) / 1000.0);
+          w->resumed_at = 0; w->alloc_ms = 0;
+        }
+        return true;
+      }
+      return false;
+    }
+  }
 
   // Pick a free matching-size buffer, or allocate one on demand only when something changed.
   Buf *b = NULL;
@@ -1968,6 +2280,7 @@ static Win *open_win(const char *sock, const char *slot) {
   ghostty_render_state_row_cells_new(NULL, &w->cells);
   ghostty_render_state_image_iterator_new(NULL, &w->iit);
   w->surf = wl_compositor_create_surface(compositor);
+  grid_open(w);
   wl_surface_add_listener(w->surf, &surf_listener, w);
   if (frac_mgr && viewporter) {
     w->frac = wp_fractional_scale_manager_v1_get_fractional_scale(frac_mgr, w->surf);
@@ -2006,6 +2319,7 @@ static void destroy_win(Win *w) {
   if (w->gesture) ghostty_selection_gesture_free(w->gesture, w->term);
   if (w->term) ghostty_terminal_free(w->term);
   free(w->title);
+  grid_close(w);
   say("closed slot %s\n", w->slot);
   free(w);
   wl_display_flush(dpy);
@@ -2741,13 +3055,19 @@ static void control_accept(int *lfd) {
     for (Win *w = wins; w; w = w->next) if (!strcmp(w->slot, slot)) { screen_text(w, c); break; }
   }
   else if (!strncmp(line, "stats", 5)) {
-    char h[128]; int hn = snprintf(h, sizeof h, "backend %s\n", dmabuf_ready(is_opaque()) ? "dmabuf" : "shm"); write_all(c, h, (size_t)hn);
+    int gm = grid_mode();
+    char h[160];
+    int hn = snprintf(h, sizeof h, "backend %s grid=%s\n",
+                      dmabuf_ready(is_opaque()) ? "dmabuf" : "shm",
+                      gm == 2 ? "pure" : gm == 1 ? "hybrid" : "off");
+    write_all(c, h, (size_t)hn);
     for (Win *w = wins; w; w = w->next) {
       int nb = 0, nbusy = 0, ndma = 0;
       for (int i = 0; i < 3; i++) if (w->buf[i].wb) { nb++; if (w->buf[i].busy) nbusy++; if (w->buf[i].is_dmabuf) ndma++; }
+      uint64_t ggen = w->grid ? atomic_load_explicit(&w->grid->hdr.gen, memory_order_relaxed) : 0;
       char o[256];
-      int n = snprintf(o, sizeof o, "win %s bufs=%d busy=%d dmabuf=%d suspended=%d %dx%d\n",
-                       w->slot, nb, nbusy, ndma, w->suspended ? 1 : 0, w->pw, w->ph);
+      int n = snprintf(o, sizeof o, "win %s bufs=%d busy=%d dmabuf=%d grid_gen=%llu suspended=%d %dx%d\n",
+                       w->slot, nb, nbusy, ndma, (unsigned long long)ggen, w->suspended ? 1 : 0, w->pw, w->ph);
       write_all(c, o, (size_t)n);
     }
   }
