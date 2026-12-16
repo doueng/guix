@@ -52,8 +52,10 @@
         r-bug (smt/verify-fn chk "buggy-quot")
         r-pbt (pbt/test-fn chk "narrow-target" {:trials 40 :solve-reach? true})
         clip-chk (m/checked (slurp "examples/segel_clip.malm"))
-        r-clip-int (smt/verify-fn clip-chk "box-intersect")
-        r-clip-sub (smt/verify-fn clip-chk "subtract-one")
+        ;; 30 s: on a busy machine (load 7 on 8 cores) subtract-one took 6.7 s
+        ;; and the default 5 s gave :unknown (T514)
+        r-clip-int (smt/verify-fn clip-chk "box-intersect" {:timeout-ms 30000})
+        r-clip-sub (smt/verify-fn clip-chk "subtract-one" {:timeout-ms 30000})
         r-clip-pbt (pbt/test-fn clip-chk "box-intersect" {:trials 60 :solve-reach? true})
         ok? (and (= :proved (:status r-safe))
                  (= :counterexample (:status r-bug))
