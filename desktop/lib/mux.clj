@@ -6,7 +6,36 @@
 
 (def window-class "dev.engstrand.Rex")
 (def pane-class "dev.engstrand.RexPane")
+(def kaj-pane-class "dev.engstrand.KajPane")
 (def rex-client "brygga")
+
+(defn mux-backend
+  "Active multiplexer backend toggle (:rex default during migration, :kaj opt-in
+  via MUX_BACKEND=kaj or ~/.config/kaj/config.edn {:mux-backend :kaj})."
+  []
+  (or (some-> (System/getenv "MUX_BACKEND") str/trim not-empty keyword)
+      (try
+        (let [cfg (str (System/getProperty "user.home") "/.config/kaj/config.edn")]
+          (when (.exists (java.io.File. cfg))
+            (:mux-backend (edn/read-string (slurp cfg)))))
+        (catch Exception _ nil))
+      :rex))
+
+(defn kaj-ctl!
+  "Invoke `kaj ctl <cmd>` and parse its JSON response."
+  [& args]
+  (let [{:keys [exit out err]} @(p/process (into ["kaj" "ctl"] args) {:out :string :err :string})]
+    (when-not (zero? exit)
+      (throw (ex-info (str "kaj ctl: " (str/trim (str err))) {:args args :exit exit})))
+    (json/parse-string out true)))
+
+(defn kaj-status
+  "Query running `kaj` daemon status (returns nil if not running)."
+  []
+  (try
+    (let [{:keys [exit out]} @(p/process ["kaj" "status"] {:out :string :err :string})]
+      (when (zero? exit) (json/parse-string out true)))
+    (catch Exception _ nil)))
 
 (defn hub-windows []
   (let [sock (or (not-empty (System/getenv "BRYGGA_WINDOWS_SOCKET"))

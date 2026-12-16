@@ -195,7 +195,8 @@
    :slow ["cd desktop/build/rexmux && snabb verify:quint-mc" "cd desktop/build/rexmux && snabb test:live"]}
   {:name "brygga"
    :paths ["desktop/build/brygga/**" "desktop/bin/brygga" "desktop/bin/rexmux-scrollback" "desktop/configs/brygga/**"
-           "modules/engstrand/packages/ghostty.scm" "modules/engstrand/features/terminal-mux.scm"
+           "modules/engstrand/packages/ghostty.scm" "modules/engstrand/packages/kaj.scm"
+           "modules/engstrand/features/terminal-mux.scm"
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj"
            "desktop/build/rexmux/src/**" "desktop/lib/obs/span.clj"]
    :lint ["cd desktop/build/brygga && snabb test" "cd desktop/build/rexmux && snabb test"]

@@ -40,6 +40,14 @@
     (core/load-wallpaper! wallpaper)))
 
 (def ^:private pane-class "dev.engstrand.RexPane")
+(def ^:private kaj-pane-class "dev.engstrand.KajPane")
+
+(defn- kaj-backend? []
+  (or (= "kaj" (System/getenv "MUX_BACKEND"))
+      (try
+        (let [f (java.io.File. (str (System/getProperty "user.home") "/.config/kaj/config.edn"))]
+          (and (.exists f) (= :kaj (:mux-backend (clojure.edn/read-string (slurp f))))))
+        (catch Exception _ false))))
 
 (defn- hub-socket []
   (or (not-empty (System/getenv "BRYGGA_WINDOWS_SOCKET"))
@@ -70,8 +78,18 @@
     (catch Exception _ :none)))
 
 (defn- rex-run! [action]
-  (when (= :none (hub-do! action))
-    (defaults/spawn! "rex" "-C" "brygga" "do" action)))
+  (if (kaj-backend?)
+    (let [kaj-cmd (case action
+                    "mx.tab.new" ["tab.new"]
+                    "mx.tab.close" ["tab.close"]
+                    "mx.tab.next" ["tab.next"]
+                    "mx.tab.prev" ["tab.prev"]
+                    (if-let [[_ n] (re-matches #"mx\.tab\.select_(\d+)" (str action))]
+                      ["tab.select" n]
+                      [action]))]
+      (apply defaults/spawn! "kaj" "ctl" kaj-cmd))
+    (when (= :none (hub-do! action))
+      (defaults/spawn! "rex" "-C" "brygga" "do" action))))
 
 (defn- rex-do [action] #(rex-run! action))
 
@@ -280,9 +298,14 @@
              (keys/register-app-route {:class "dev.engstrand.Rex" :chord "ALT+SPACE" :pass true})
              (keys/register-app-route {:class "com.mitchellh.ghostty" :chord "ALT+SPACE" :pass true})
              (keys/register-app-route {:class "dev.engstrand.RexPane" :chord "ALT+SPACE" :leader :local-rex})
+             (keys/register-app-route {:class kaj-pane-class :chord "ALT+SPACE" :leader :local-rex})
              (keys/register-app-route {:class pane-class :chord "ALT+W" :label "Close Rex tab" :fn (rex-do "mx.tab.close")})
-             (as-> r (reduce (fn [r n] (keys/register-app-route r {:class pane-class :chord (str "CTRL+" n) :label (str "Rex tab " n)
-                                                                   :fn #(show-tab! n)}))
+             (keys/register-app-route {:class kaj-pane-class :chord "ALT+W" :label "Close Kaj tab" :fn (rex-do "mx.tab.close")})
+             (as-> r (reduce (fn [r n] (-> r
+                                           (keys/register-app-route {:class pane-class :chord (str "CTRL+" n) :label (str "Rex tab " n)
+                                                                     :fn #(show-tab! n)})
+                                           (keys/register-app-route {:class kaj-pane-class :chord (str "CTRL+" n) :label (str "Kaj tab " n)
+                                                                     :fn #(show-tab! n)})))
                              r (range 1 10)))
              (keys/register-app-route {:class yt-player-class :chord "ALT+SPACE" :leader :local-yt})
              (as-> r (reduce (fn [r [k lbl]]
