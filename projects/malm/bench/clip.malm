@@ -1,0 +1,81 @@
+;; Benchmark: 50,000 rounds of segel's Boxes.subtract (5 glass windows cut from
+;; a 2560x1600 M1 screen). Compared head-to-head against bench/clip.zig (copied
+;; directly from segel/src/render/clip.zig).
+(defstruct Box [^i32 x ^i32 y ^i32 w ^i32 h]
+  {:invariant [(>= x -32768) (<= x 32768)
+               (>= y -32768) (<= y 32768)
+               (>= w 0) (<= w 32768)
+               (>= h 0) (<= h 32768)
+               (<= (+ x w) 32768)
+               (<= (+ y h) 32768)]})
+
+(defarray BoxSlots 32 Box)
+(defstruct Boxes [^BoxSlots items ^u32 len] {:invariant [(<= len 32)]})
+
+(defn ^bool box-empty [^Box b]
+  (or (<= (. b :w) 0) (<= (. b :h) 0)))
+
+(defn ^Box box-intersect [^Box a ^Box b]
+  (let [x0 (max (. a :x) (. b :x))
+        y0 (max (. a :y) (. b :y))
+        x1 (min (+ (. a :x) (. a :w)) (+ (. b :x) (. b :w)))
+        y1 (min (+ (. a :y) (. a :h)) (+ (. b :y) (. b :h)))
+        w (max 0 (- x1 x0))
+        h (max 0 (- y1 y0))]
+    (if (or (= w 0) (= h 0)) (Box 0 0 0 0) (Box x0 y0 w h))))
+
+(defn ^Boxes boxes-empty []
+  (Boxes (array-repeat BoxSlots (Box 0 0 0 0)) 0))
+
+(defn ^Boxes boxes-of [^Box b]
+  (let [z (boxes-empty)]
+    (if (box-empty b) z (Boxes (aset (. z :items) 0 b) 1))))
+
+(defn ^Boxes boxes-subtract [^Boxes bs ^Box cut]
+  (if (box-empty cut)
+    bs
+    (block :overflow
+      (loop [^u32 idx 0 ^Boxes out (boxes-empty)]
+        {:max 32 :bound (- (. bs :len) idx)}
+        (if (< idx (. bs :len))
+          (let [a (aget (. bs :items) idx)
+                i (box-intersect a cut)]
+            (if (box-empty i)
+              (if (= (. out :len) 32)
+                (break :overflow bs)
+                (recur (+ idx 1) (Boxes (aset (. out :items) (. out :len) a) (+ (. out :len) 1))))
+              (let [top (Box (. a :x) (. a :y) (. a :w) (- (. i :y) (. a :y)))
+                    bot (Box (. a :x) (+ (. i :y) (. i :h)) (. a :w) (- (+ (. a :y) (. a :h)) (+ (. i :y) (. i :h))))
+                    lft (Box (. a :x) (. i :y) (- (. i :x) (. a :x)) (. i :h))
+                    rgt (Box (+ (. i :x) (. i :w)) (. i :y) (- (+ (. a :x) (. a :w)) (+ (. i :x) (. i :w))) (. i :h))
+                    need (+ (+ (if (box-empty top) 0u32 1) (if (box-empty bot) 0u32 1))
+                            (+ (if (box-empty lft) 0u32 1) (if (box-empty rgt) 0u32 1)))]
+                (if (> (+ (. out :len) need) 32)
+                  (break :overflow bs)
+                  (let [o1 (if (box-empty top) out (Boxes (aset (. out :items) (. out :len) top) (+ (. out :len) 1)))
+                        o2 (if (box-empty bot) o1 (Boxes (aset (. o1 :items) (. o1 :len) bot) (+ (. o1 :len) 1)))
+                        o3 (if (box-empty lft) o2 (Boxes (aset (. o2 :items) (. o2 :len) lft) (+ (. o2 :len) 1)))
+                        o4 (if (box-empty rgt) o3 (Boxes (aset (. o3 :items) (. o3 :len) rgt) (+ (. o3 :len) 1)))]
+                    (recur (+ idx 1) o4))))))
+          out)))))
+
+(defn ^i64 boxes-area [^Boxes bs]
+  (loop [^u32 i 0 ^i64 acc 0]
+    {:max 32 :bound (- (. bs :len) i)}
+    (if (< i (. bs :len))
+      (let [b (aget (. bs :items) i)]
+        (recur (+ i 1) (+ acc (* (as i64 (. b :w)) (as i64 (. b :h))))))
+      acc)))
+
+(defn ^i64 main []
+  (loop [^i32 r 0 ^i64 total 0]
+    (if (< r 50000)
+      (let [off (rem r 200)
+            s0 (boxes-of (Box 0 0 2560 1600))
+            s1 (boxes-subtract s0 (Box (+ 40 off) 40 1100 720))
+            s2 (boxes-subtract s1 (Box (+ 1200 off) 60 1100 720))
+            s3 (boxes-subtract s2 (Box 80 (+ 820 off) 1050 640))
+            s4 (boxes-subtract s3 (Box 1220 (+ 840 off) 1050 640))
+            s5 (boxes-subtract s4 (Box (+ 600 off) (+ 300 off) 900 600))]
+        (recur (+ r 1) (+ total (boxes-area s5))))
+      total)))

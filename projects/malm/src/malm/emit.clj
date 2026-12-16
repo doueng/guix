@@ -104,7 +104,7 @@
                 res (if (struct-has-inv? (:struct e)) (str "check_" (:z e) "(" v ")") v)]
             (str l ": { var " v ": " (:z e) " = " (expr (:e e)) "; " v "." (:fz e) " = " (expr (:v e)) "; break :" l " " res "; }"))
     :arr-repeat (str "@as(" (:z e) ", @splat(" (expr (:v e)) "))")
-    :aget (str "maget(" (expr (:arr e)) ", " (expr (:idx e)) ")")
+    :aget (str "maget(&(" (expr (:arr e)) "), " (expr (:idx e)) ")")
     :aset (str "maset(" (expr (:arr e)) ", " (expr (:idx e)) ", " (expr (:v e)) ")")
     :call (str (:fn e) "(" (str/join ", " (map expr (:args e))) ")")
     :if (str "(if (" (expr (:c e)) ") " (expr (:a e)) " else " (expr (:b e)) ")")
@@ -231,13 +231,13 @@ fn mshr(a: anytype, b: @TypeOf(a)) @TypeOf(a) {
     }
     return a >> @as(std.math.Log2Int(T), @intCast(b));
 }
-fn maget(a: anytype, idx: anytype) @typeInfo(@TypeOf(a)).array.child {
+inline fn maget(a: anytype, idx: anytype) @typeInfo(@typeInfo(@TypeOf(a)).pointer.child).array.child {
     if (comptime safe_mode) {
         if (mneg(idx) or idx >= a.len) @panic(\"index out of bounds\");
     }
     return a[@as(usize, @intCast(idx))];
 }
-fn maset(a: anytype, idx: anytype, v: @typeInfo(@TypeOf(a)).array.child) @TypeOf(a) {
+inline fn maset(a: anytype, idx: anytype, v: @typeInfo(@TypeOf(a)).array.child) @TypeOf(a) {
     if (comptime safe_mode) {
         if (mneg(idx) or idx >= a.len) @panic(\"index out of bounds\");
     }

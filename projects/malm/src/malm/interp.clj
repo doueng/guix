@@ -116,8 +116,12 @@
                 (catch clojure.lang.ExceptionInfo x
                   (if (= (:label e) (::break (ex-data x))) (::v (ex-data x)) (throw x))))
     :break (throw (ex-info "break" {::break (:label e) ::v (ev prog env (:v e))}))
-    :as (let [v (ev prog env (:e e))] (if (c/fits? (:ty e) v) v (trap :cast)))
-    :trunc (wrap (:ty e) (ev prog env (:e e)))
+    :as (let [v (ev prog env (:e e))]
+          (when *observe* (*observe* "as" (:ty e) v (:ty (:e e))))
+          (if (c/fits? (:ty e) v) v (trap :cast)))
+    :trunc (let [v (ev prog env (:e e))]
+             (when *observe* (*observe* "trunc" (:ty e) v (:ty (:e e))))
+             (wrap (:ty e) v))
     :struct-lit (let [vals (mapv #(ev prog env %) (:args e))
                       s (zipmap (:fzs e) vals)]
                   (check-struct-inv prog (:struct e) s))

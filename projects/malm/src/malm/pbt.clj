@@ -18,6 +18,45 @@
                             (quot hi 2) (inc' (quot hi 2))
                             255 256 65535 65536 2147483647 2147483648])))))
 
+(defn extract-field-bounds
+  "Extracts per-field [lo hi] integer bounds from a struct's :invariant AST so
+  auto-derived generators sample inside valid ranges instead of failing such-that."
+  [sd]
+  (let [base (into {} (for [[_ fz fty] (:fields sd) :when (c/int-type? fty)]
+                        [fz (c/int-range fty)]))]
+    (reduce
+     (fn [bnds inv]
+       (if (and (= :prim (:op inv)) (#{"<" "<=" ">" ">="} (:f inv)))
+         (let [[a b] (:args inv)
+               op (:f inv)]
+           (cond
+             (and (= :local (:op a)) (= :lit (:op b)) (contains? bnds (:z a)))
+             (let [[lo hi] (bnds (:z a)) v (:v b)]
+               (case op
+                 ">=" (assoc bnds (:z a) [(max lo v) hi])
+                 ">"  (assoc bnds (:z a) [(max lo (inc' v)) hi])
+                 "<=" (assoc bnds (:z a) [lo (min hi v)])
+                 "<"  (assoc bnds (:z a) [lo (min hi (dec' v))])))
+             (and (= :lit (:op a)) (= :local (:op b)) (contains? bnds (:z b)))
+             (let [[lo hi] (bnds (:z b)) v (:v a)]
+               (case op
+                 "<=" (assoc bnds (:z b) [(max lo v) hi])
+                 "<"  (assoc bnds (:z b) [(max lo (inc' v)) hi])
+                 ">=" (assoc bnds (:z b) [lo (min hi v)])
+                 ">"  (assoc bnds (:z b) [lo (min hi (dec' v))])))
+             :else bnds))
+         bnds))
+     base (:invariant sd))))
+
+(defn gen-int-range [t lo hi]
+  (let [menu (vec (distinct (filter #(and (<= lo %) (<= % hi))
+                                    [lo (inc' lo) hi (dec' hi) 0 1 -1 2 -2
+                                     (quot (+' lo hi) 2) 10 100 255 256])))]
+    (if (= lo hi)
+      (gen/return lo)
+      (gen/frequency [[3 (gen/elements menu)]
+                      [2 (gen/choose (long (max Long/MIN_VALUE lo)) (long (min Long/MAX_VALUE hi)))]]))))
+
 (defn gen-for-type
   "Automatically derives a boundary-aware shrinking generator for any Malm type."
   [checked t]
@@ -29,9 +68,14 @@
     (contains? (:struct-map checked) t)
     (let [sd (get (:struct-map checked) t)
           prog (interp/prepare checked)
+          bnds (extract-field-bounds sd)
           fzs (mapv second (:fields sd))
-          base (gen/fmap #(zipmap fzs %)
-                         (apply gen/tuple (map #(gen-for-type checked (nth % 2)) (:fields sd))))]
+          fgens (mapv (fn [[_ fz fty]]
+                        (if-let [[lo hi] (get bnds fz)]
+                          (gen-int-range fty lo hi)
+                          (gen-for-type checked fty)))
+                      (:fields sd))
+          base (gen/fmap #(zipmap fzs %) (apply gen/tuple fgens))]
       (if (seq (:invariant sd))
         (gen/such-that (fn [s]
                          (try (interp/check-struct-inv prog t s) true

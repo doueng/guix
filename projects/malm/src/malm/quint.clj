@@ -243,9 +243,9 @@
                     (loop [st (:value s0) steps trace]
                       (if-let [[_ fnm args] (first steps)]
                         (let [r (interp/call-fn checked fnm (into [st] args))]
-                          (if (and (contains? r :value) (check-invs (:value r)))
-                            (recur (:value r) (rest steps))
-                            false))
+                          (cond (= :precondition (:trap r)) (recur st (rest steps))
+                                (and (contains? r :value) (check-invs (:value r))) (recur (:value r) (rest steps))
+                                :else false))
                         true)))))
          res (apply tc/quick-check trials p (when seed [:seed seed]))]
      {:machine (:name m)
@@ -282,7 +282,7 @@
                  (let [t0 (System/nanoTime)
                        afn (by-name act-fn)
                        st {:id (atom 0) :decls (atom []) :traps (atom []) :depth 0}
-                       {:keys [pnames env]} (smt/build-param-setup st prog afn)
+                       {:keys [pnames env leaves]} (smt/build-param-setup st prog afn)
                        s-var (:smt (first pnames))
                        ;; Assume all machine invariants hold on pre-state s
                        _ (doseq [iv inv-fns]
@@ -299,7 +299,7 @@
                                    (str/join "\n" @(:decls st)) "\n"
                                    "(assert " (smt/smt-or (map second @(:traps st))) ")\n"
                                    "(check-sat)\n"
-                                   "(get-value (" (str/join " " (map :smt pnames)) "))\n")
+                                   (smt/get-value-cmd leaves))
                        out (smt/run-z3 script timeout-ms)
                        ms (/ (- (System/nanoTime) t0) 1e6)
                        fl (str/trim (first (str/split-lines out)))]

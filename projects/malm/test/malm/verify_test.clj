@@ -1,0 +1,98 @@
+;; Verification ladder gates:
+;;   Tier 0/1: structs, fixed arrays, shl/shr/min/max, contracts & bounded loops
+;;             agree between malm.interp, ReleaseSafe and ReleaseFast.
+;;   Tier 2:   Z3 QF_BV SROA proves trap-freedom & postconditions on segel_clip
+;;             and segel_router, catches counterexamples, and solves :reach.
+;;   Tier 3:   defmachine exports to Quint (typecheck + run), passes Z3 1-step
+;;             inductive proof, and passes stateful PBT (and catches broken invs).
+(ns malm.verify-test
+  (:require [malm.core :as m]
+            [malm.pbt :as pbt]
+            [malm.quint :as q]
+            [malm.smt :as smt]
+            [malm.zig :as z]))
+
+(defn test-traps []
+  (let [cases
+        [["contract"      "(defstruct B [^i32 w] {:invariant [(>= w 0)]}) (defn ^i32 main [] (. (B -1) :w))" :contract]
+         ["precondition"  "(defn ^i32 f [^i32 x] {:requires [(> x 0)]} x) (defn ^i32 main [] (f 0))" :precondition]
+         ["postcondition" "(defn ^i32 f [^i32 x] {:ensures [(> % 10)]} x) (defn ^i32 main [] (f 5))" :postcondition]
+         ["bounds"        "(defarray A 4 i32) (defn ^i32 main [] (aget (array-repeat A 0) 4))" :bounds]
+         ["bound-max"     "(defn ^i32 main [] (loop [^i32 i 0] {:max 3} (if (< i 5) (recur (+ i 1)) i)))" :bound]
+         ["bound-dec"     "(defn ^i32 main [] (loop [^i32 i 0] {:bound 10i32} (if (< i 2) (recur (+ i 1)) i)))" :bound]
+         ["shl-oob"       "(defn ^u8 main [] (shl 1u8 8))" :overflow]]
+        bad (for [[nm src want] cases
+                  :let [ir (m/interpret src)
+                        {:keys [bin error]} (z/build! (m/zig src) (str "vtrap-" nm) "ReleaseSafe")
+                        nat (if error {:error error} (z/outcome bin))]
+                  :when (or (not= {:trap want} ir) (not= {:trap want} nat))]
+              (str "  " nm ": want " {:trap want} ", interp " ir ", native " nat))]
+    (if (seq bad)
+      (do (println "FAIL contract/bound traps:") (run! println bad) false)
+      (do (println (str "ok   contract/bound traps: " (count cases) " cases")) true))))
+
+(defn test-smt []
+  (let [src "
+(defn ^i8 safe-rem [^i8 a ^i8 b]
+  {:requires [(not= b 0)]
+   :ensures [(or (= % 0) (= (< % 0) (< a 0)))]}
+  (rem a b))
+(defn ^i8 buggy-quot [^i8 a ^i8 b]
+  {:requires [(not= b 0)]}
+  (quot a b))
+(defn ^i32 narrow-target [^i32 a ^i32 b]
+  {:requires [(> a 0) (< b 0)]
+   :ensures [(> % 0)]
+   :reach [(and (= a 123456) (= b -77777))]}
+  1)
+(defn ^i32 main [] (narrow-target 1 -1))
+"
+        chk (m/checked src)
+        r-safe (smt/verify-fn chk "safe-rem")
+        r-bug (smt/verify-fn chk "buggy-quot")
+        r-pbt (pbt/test-fn chk "narrow-target" {:trials 40 :solve-reach? true})
+        clip-chk (m/checked (slurp "examples/segel_clip.malm"))
+        r-clip-int (smt/verify-fn clip-chk "box-intersect")
+        r-clip-sub (smt/verify-fn clip-chk "subtract-one")
+        r-clip-pbt (pbt/test-fn clip-chk "box-intersect" {:trials 60 :solve-reach? true})
+        ok? (and (= :proved (:status r-safe))
+                 (= :counterexample (:status r-bug))
+                 (= {"a" -128 "b" -1} (:args r-bug))
+                 (= {:trap :overflow} (:replay r-bug))
+                 (:pass? r-pbt)
+                 (= 1 (:reached r-pbt))
+                 (seq (:smt-witnesses r-pbt))
+                 (= :proved (:status r-clip-int))
+                 (= :proved (:status r-clip-sub))
+                 (:pass? r-clip-pbt)
+                 (= 2 (:reached r-clip-pbt)))]
+    (if ok?
+      (do (println "ok   SMT & hybrid PBT: proved safe-rem, box-intersect, subtract-one; caught buggy-quot (-128/-1); solved :reach") true)
+      (do (println "FAIL SMT & hybrid PBT:" {:safe r-safe :bug r-bug :pbt r-pbt :clip-int r-clip-int :clip-sub r-clip-sub :clip-pbt r-clip-pbt}) false))))
+
+(defn test-machines []
+  (let [r-chk (m/checked (slurp "examples/segel_router.malm"))
+        qr (q/run-quint r-chk {:samples 400 :steps 20})
+        sr (q/verify-machine-smt r-chk)
+        pr (q/test-machine-pbt r-chk {:trials 80 :max-steps 20})
+        ;; Negative test: broken machine invariant must be caught by Z3 induction AND Quint
+        bad-src "
+(defstruct C [^u8 x])
+(defn ^C c-init [] (C 0))
+(defn ^bool c-inv [^C c] (< (. c :x) 3))
+(defn ^C c-inc [^C c] (with c :x (+% (. c :x) 1)))
+(defmachine BadC {:state C :init c-init :invariant c-inv :actions {:inc c-inc}})
+(defn ^u8 main [] 0)
+"
+        b-chk (m/checked bad-src)
+        b-sr (q/verify-machine-smt b-chk)
+        b-qr (q/run-quint b-chk {:samples 50 :steps 10})
+        ok? (and (:ok? qr) (:proved? sr) (:pass? pr)
+                 (not (:proved? b-sr))
+                 (not (:ok? b-qr)))]
+    (if ok?
+      (do (println "ok   defmachine: SegelRouter proved (Quint + Z3 induction + stateful PBT); broken invariant caught") true)
+      (do (println "FAIL defmachine:" {:qr (select-keys qr [:ok? :stage :err]) :sr sr :pr pr :b-sr b-sr :b-qr (:ok? b-qr)}) false))))
+
+(defn -main []
+  (and (test-traps) (test-smt) (test-machines)))
