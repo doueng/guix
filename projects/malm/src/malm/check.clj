@@ -1710,7 +1710,8 @@
     (when-not (and own (= :sym (:k own)))
       (fail :E207 "ns wants (ns name (:require [other.name :as alias] ...))" n))
     (let [depth (dec (count (segs (:v own))))
-          root (reduce (fn [p _] (or (fs/parent p) p)) (fs/absolutize *source-dir*) (range (dec depth)))
+          here (fs/normalize (fs/absolutize *source-dir*))
+          root (reduce (fn [p _] (or (fs/parent p) p)) here (range (dec depth)))
           roots (cons root (map fs/absolutize *include-dirs*))]
       (vec (for [c clauses
                  :let [_ (when-not (and (= :list (:k c)) (= {:k :kw :v "require"} (select-keys (first (:items c)) [:k :v])))
@@ -1726,7 +1727,7 @@
                      hit (first (filter fs/exists? cands))
                      _ (when-not hit
                          (fail :E301 (str "cannot find module " (:v nm) " (looked for " (str/join ", " (distinct cands)) ")") nm))
-                     rel (str (fs/relativize (fs/absolutize *source-dir*) (fs/absolutize hit)))]
+                     rel (str (fs/relativize here (fs/normalize (fs/absolutize hit))))]
                  {:path rel
                   :alias (:v al)
                   :zig-alias (public-name (:v al) al)

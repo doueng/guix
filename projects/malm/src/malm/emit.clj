@@ -670,119 +670,119 @@
   "const std = @import(\"std\");
 const builtin = @import(\"builtin\");
 const safe_mode = builtin.mode == .debug or builtin.mode == .safe;
-fn rt(comptime T: type, v: T) T {
-    var x: T = v;
-    _ = &x;
-    return x;
+fn rt(comptime m__T: type, m__v: m__T) m__T {
+    var m__x: m__T = m__v;
+    _ = &m__x;
+    return m__x;
 }
-fn mneg(v: anytype) bool {
-    if (comptime @typeInfo(@TypeOf(v)).int.signedness == .signed) return v < 0;
+fn mneg(m__v: anytype) bool {
+    if (comptime @typeInfo(@TypeOf(m__v)).int.signedness == .signed) return m__v < 0;
     return false;
 }
 /// Malm's rem is total apart from a zero divisor: a signed divisor of -1
 /// gives 0. Zig's @rem(MIN, -1) is LLVM srem's undefined case, which
 /// ReleaseSafe does not check (T500: it printed garbage or hung).
-fn mrem(a: anytype, b: @TypeOf(a)) @TypeOf(a) {
-    if (comptime @typeInfo(@TypeOf(a)).int.signedness == .signed) {
-        if (b == -1) return 0;
+fn mrem(m__a: anytype, m__b: @TypeOf(m__a)) @TypeOf(m__a) {
+    if (comptime @typeInfo(@TypeOf(m__a)).int.signedness == .signed) {
+        if (m__b == -1) return 0;
     }
-    return @rem(a, b);
+    return @rem(m__a, m__b);
 }
-fn mshl(a: anytype, b: @TypeOf(a)) @TypeOf(a) {
-    const T = @TypeOf(a);
-    const bits = @bitSizeOf(T);
+fn mshl(m__a: anytype, m__b: @TypeOf(m__a)) @TypeOf(m__a) {
+    const m__T = @TypeOf(m__a);
+    const m__bits = @bitSizeOf(m__T);
     if (comptime safe_mode) {
-        if (mneg(b) or b >= bits) @panic(\"integer overflow\");
+        if (mneg(m__b) or m__b >= m__bits) @panic(\"integer overflow\");
     }
-    return a << @as(std.math.Log2Int(T), @intCast(b));
+    return m__a << @as(std.math.Log2Int(m__T), @intCast(m__b));
 }
-fn mshr(a: anytype, b: @TypeOf(a)) @TypeOf(a) {
-    const T = @TypeOf(a);
-    const bits = @bitSizeOf(T);
+fn mshr(m__a: anytype, m__b: @TypeOf(m__a)) @TypeOf(m__a) {
+    const m__T = @TypeOf(m__a);
+    const m__bits = @bitSizeOf(m__T);
     if (comptime safe_mode) {
-        if (mneg(b) or b >= bits) @panic(\"integer overflow\");
+        if (mneg(m__b) or m__b >= m__bits) @panic(\"integer overflow\");
     }
-    return a >> @as(std.math.Log2Int(T), @intCast(b));
+    return m__a >> @as(std.math.Log2Int(m__T), @intCast(m__b));
 }
-inline fn maget(a: anytype, idx: anytype) @typeInfo(@typeInfo(@TypeOf(a)).pointer.child).array.child {
+inline fn maget(m__a: anytype, m__idx: anytype) @typeInfo(@typeInfo(@TypeOf(m__a)).pointer.child).array.child {
     if (comptime safe_mode) {
-        if (mneg(idx) or idx >= a.len) @panic(\"index out of bounds\");
+        if (mneg(m__idx) or m__idx >= m__a.len) @panic(\"index out of bounds\");
     }
-    return a[@as(usize, @intCast(idx))];
+    return m__a[@as(usize, @intCast(m__idx))];
 }
 /// A pointer to an array's element at idx (aget-ref), index checked as maget.
-inline fn magetp(a: anytype, idx: anytype) *const @typeInfo(@typeInfo(@TypeOf(a)).pointer.child).array.child {
+inline fn magetp(m__a: anytype, m__idx: anytype) *const @typeInfo(@typeInfo(@TypeOf(m__a)).pointer.child).array.child {
     if (comptime safe_mode) {
-        if (mneg(idx) or idx >= a.len) @panic(\"index out of bounds\");
+        if (mneg(m__idx) or m__idx >= m__a.len) @panic(\"index out of bounds\");
     }
-    return &a[@as(usize, @intCast(idx))];
+    return &m__a[@as(usize, @intCast(m__idx))];
 }
 /// A slice's element at idx: Malm's index check, under safe_mode only.
-inline fn msget(s: anytype, idx: anytype) @typeInfo(@TypeOf(s)).pointer.child {
+inline fn msget(m__s: anytype, m__idx: anytype) @typeInfo(@TypeOf(m__s)).pointer.child {
     if (comptime safe_mode) {
-        if (mneg(idx) or idx >= s.len) @panic(\"index out of bounds\");
+        if (mneg(m__idx) or m__idx >= m__s.len) @panic(\"index out of bounds\");
     }
-    return s[@as(usize, @intCast(idx))];
+    return m__s[@as(usize, @intCast(m__idx))];
 }
 /// Elements lo up to hi of s: lo <= hi <= s.len, checked under safe_mode.
-inline fn msub(comptime T: type, s: []const T, lo: anytype, hi: anytype) []const T {
+inline fn msub(comptime m__T: type, m__s: []const m__T, m__lo: anytype, m__hi: anytype) []const m__T {
     if (comptime safe_mode) {
-        if (mneg(lo) or mneg(hi) or lo > hi or hi > s.len) @panic(\"index out of bounds\");
+        if (mneg(m__lo) or mneg(m__hi) or m__lo > m__hi or m__hi > m__s.len) @panic(\"index out of bounds\");
     }
-    return s[@as(usize, @intCast(lo))..@as(usize, @intCast(hi))];
+    return m__s[@as(usize, @intCast(m__lo))..@as(usize, @intCast(m__hi))];
 }
 /// Struct invariants of everything *p holds, innermost first: what malm
 /// checks at calls and returns (malm.interp/check-deep-inv). A struct with
 /// an :invariant declares it as malm_inv.
-fn mcarries(comptime T: type) bool {
-    switch (@typeInfo(T)) {
-        .@\"struct\" => |s| {
-            if (@hasDecl(T, \"malm_inv\")) return true;
-            inline for (s.field_types) |ft| if (comptime mcarries(ft)) return true;
+fn mcarries(comptime m__T: type) bool {
+    switch (@typeInfo(m__T)) {
+        .@\"struct\" => |m__s| {
+            if (@hasDecl(m__T, \"malm_inv\")) return true;
+            inline for (m__s.field_types) |m__ft| if (comptime mcarries(m__ft)) return true;
             return false;
         },
-        .@\"union\" => |u| {
-            inline for (u.field_types) |ft| if (comptime mcarries(ft)) return true;
+        .@\"union\" => |m__u| {
+            inline for (m__u.field_types) |m__ft| if (comptime mcarries(m__ft)) return true;
             return false;
         },
-        .array => |a| return mcarries(a.child),
-        .optional => |o| return mcarries(o.child),
-        .error_union => |e| return mcarries(e.payload),
+        .array => |m__a| return mcarries(m__a.child),
+        .optional => |m__o| return mcarries(m__o.child),
+        .error_union => |m__e| return mcarries(m__e.payload),
         else => return false,
     }
 }
-fn mdeep(p: anytype) void {
-    const T = @TypeOf(p.*);
-    if (comptime !mcarries(T)) return;
-    switch (@typeInfo(T)) {
-        .@\"struct\" => |s| {
-            inline for (s.field_names) |fname| mdeep(&@field(p.*, fname));
-            if (comptime @hasDecl(T, \"malm_inv\")) T.malm_inv(p);
+fn mdeep(m__p: anytype) void {
+    const m__T = @TypeOf(m__p.*);
+    if (comptime !mcarries(m__T)) return;
+    switch (@typeInfo(m__T)) {
+        .@\"struct\" => |m__s| {
+            inline for (m__s.field_names) |m__fname| mdeep(&@field(m__p.*, m__fname));
+            if (comptime @hasDecl(m__T, \"malm_inv\")) m__T.malm_inv(m__p);
         },
-        .@\"union\" => switch (p.*) {
-            inline else => |*x| mdeep(x),
+        .@\"union\" => switch (m__p.*) {
+            inline else => |*m__x| mdeep(m__x),
         },
-        .array => for (p) |*x| mdeep(x),
-        .optional => if (p.*) |*x| mdeep(x),
-        .error_union => if (p.*) |*x| mdeep(x) else |_| {},
+        .array => for (m__p) |*m__x| mdeep(m__x),
+        .optional => if (m__p.*) |*m__x| mdeep(m__x),
+        .error_union => if (m__p.*) |*m__x| mdeep(m__x) else |_| {},
         else => {},
     }
 }
-fn mchk(v: anytype) @TypeOf(v) {
-    if (comptime safe_mode) mdeep(&v);
-    return v;
+fn mchk(m__v: anytype) @TypeOf(m__v) {
+    if (comptime safe_mode) mdeep(&m__v);
+    return m__v;
 }
-fn mchkp(p: anytype) @TypeOf(p) {
-    if (comptime safe_mode) mdeep(p);
-    return p;
+fn mchkp(m__p: anytype) @TypeOf(m__p) {
+    if (comptime safe_mode) mdeep(m__p);
+    return m__p;
 }
-inline fn maset(a: anytype, idx: anytype, v: @typeInfo(@TypeOf(a)).array.child) @TypeOf(a) {
+inline fn maset(m__a: anytype, m__idx: anytype, m__v: @typeInfo(@TypeOf(m__a)).array.child) @TypeOf(m__a) {
     if (comptime safe_mode) {
-        if (mneg(idx) or idx >= a.len) @panic(\"index out of bounds\");
+        if (mneg(m__idx) or m__idx >= m__a.len) @panic(\"index out of bounds\");
     }
-    var out_a = a;
-    out_a[@as(usize, @intCast(idx))] = v;
-    return out_a;
+    var m__out_a = m__a;
+    m__out_a[@as(usize, @intCast(m__idx))] = m__v;
+    return m__out_a;
 }
 ")
 
@@ -793,22 +793,22 @@ inline fn maset(a: anytype, idx: anytype, v: @typeInfo(@TypeOf(a)).array.child) 
 /// reader is compiled in (ReleaseSafe builds took 33 s with one).
 pub const panic = std.debug.FullPanic(trap);
 pub const std_options: std.Options = .{ .enable_segfault_handler = false, .allow_stack_tracing = false };
-fn trap(msg: []const u8, _: ?usize) noreturn {
+fn trap(m__msg: []const u8, _: ?usize) noreturn {
     _ = std.os.linux.write(2, \"malm trap: \".ptr, 11);
-    _ = std.os.linux.write(2, msg.ptr, msg.len);
+    _ = std.os.linux.write(2, m__msg.ptr, m__msg.len);
     _ = std.os.linux.write(2, \"\\n\".ptr, 1);
     std.os.linux.exit_group(70);
 }
-fn out(v: anytype) void {
-    var buf: [256]u8 = undefined;
-    const T = @TypeOf(v);
-    const s = if (T == bool)
-        (if (v) \"true\\n\" else \"false\\n\")
-    else if (@typeInfo(T) == .int)
-        std.fmt.bufPrint(&buf, \"{d}\\n\", .{v}) catch unreachable
+fn out(m__v: anytype) void {
+    var m__buf: [256]u8 = undefined;
+    const m__T = @TypeOf(m__v);
+    const m__s = if (m__T == bool)
+        (if (m__v) \"true\\n\" else \"false\\n\")
+    else if (@typeInfo(m__T) == .int)
+        std.fmt.bufPrint(&m__buf, \"{d}\\n\", .{m__v}) catch unreachable
     else
-        std.fmt.bufPrint(&buf, \"{any}\\n\", .{v}) catch unreachable;
-    _ = std.os.linux.write(1, s.ptr, s.len);
+        std.fmt.bufPrint(&m__buf, \"{any}\\n\", .{m__v}) catch unreachable;
+    _ = std.os.linux.write(1, m__s.ptr, m__s.len);
 }
 ")
 
