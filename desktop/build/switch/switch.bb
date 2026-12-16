@@ -7,7 +7,7 @@
 
 (def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." ".."))))
 (classpath/add-classpath (str repo "/desktop/lib"))
-(require '[obs.span :as span] '[survivors])
+(require '[builder] '[checkouts] '[obs.span :as span] '[survivors])
 
 (defn env [k default] (let [v (System/getenv k)] (if (str/blank? v) default v)))
 
@@ -26,6 +26,8 @@
 (def lock-file (str cache-root "/lock"))
 (def snapshot-dir (str cache-root "/snapshot-" (.pid (java.lang.ProcessHandle/current))))
 (def skip-sources? (some? (env "SKIP_SOURCES" nil)))
+(def skip-pin-sync? (some? (env "SKIP_PIN_SYNC" nil)))
+(def projects-dir (env "CHECKOUTS_PROJECTS" (str home "/projects")))
 
 (def trace (span/new-id))
 (def root-id (span/new-id))
@@ -107,12 +109,50 @@
         (println (str "switch: " var "=" dir ": building that live checkout, not its pin"))))
     {:repo repo-copy :env overrides}))
 
+(defn fetch-built-pins []
+  (try
+    (let [{:keys [exit out]} @(apply p/process {:out :string :err :string}
+                                     (builder/ssh builder/deploy-key "prebuild" "prebuild" "built-pins"))]
+      (when (and (zero? exit) (not (str/blank? out)))
+        (let [parsed (checkouts/parse out)]
+          (when (seq parsed) parsed))))
+    (catch Exception _ nil)))
+
+(defn sync-built-pins!
+  "Fetch newest green pins built by guix-builder and batch them into one jj
+  change on master before snapshotting/building. Skips gracefully when offline,
+  when SKIP_PIN_SYNC=1, or when checkouts.lock has local edits in default@."
+  [repo-dir fetch-fn ancestor-fn & [{:keys [skip?]}]]
+  (if skip?
+    {:status :skipped}
+    (if-let [built (fetch-fn)]
+      (checkouts/land-for-switch!
+       repo-dir
+       (fn [ws]
+         (let [cur (checkouts/read-lock ws)
+               {:keys [pins moved]} (checkouts/merge-built-pins cur built ancestor-fn)]
+           (when (seq moved)
+             (spit (str ws "/" checkouts/lock-name) (checkouts/render pins))
+             (checkouts/describe-moves moved)))))
+      {:status :unreachable})))
+
 (defn pins!
   []
-  (let [{:keys [out]} @(p/process {:out :string :err :string} snabb (str repo "/desktop/bin/checkouts"))
-        lagging (filter #(str/includes? % "line at") (str/split-lines (str out)))]
-    (doseq [l lagging] (binding [*out* *err*] (println "switch: pin" (str/replace l #"\s+" " "))))
-    {:lagging (count lagging)}))
+  (let [res (sync-built-pins! repo fetch-built-pins
+                              (fn [name from to] (checkouts/ancestor? (str projects-dir "/" name) from to))
+                              {:skip? skip-pin-sync?})]
+    (case (:status res)
+      :landed (binding [*out* *err*]
+                (println "switch: batched built pins from builder:" (:message res) (str "(" (subs (:commit res) 0 12) ")")))
+      :local-edits (binding [*out* *err*]
+                     (println "switch: checkouts.lock has local edits; skipping builder pin sync"))
+      :multi-head (binding [*out* *err*]
+                    (println "switch: repo line has multiple heads; skipping builder pin sync"))
+      nil)
+    (let [{:keys [out]} @(p/process {:out :string :err :string} snabb (str repo "/desktop/bin/checkouts"))
+          lagging (filter #(str/includes? % "line at") (str/split-lines (str out)))]
+      (doseq [l lagging] (binding [*out* *err*] (println "switch: pin" (str/replace l #"\s+" " "))))
+      (assoc res :lagging (count lagging)))))
 
 (defn channels-current! []
   (let [commits #(sort (re-seq #"\(commit \"[0-9a-f]*\"\)" %))

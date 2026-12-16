@@ -197,7 +197,44 @@
      ["the sources step runs before either build"
       (< -1 (at "sources") (min (at "build") (at "home-build")))]]))
 
+(def pin-sync-results
+  (let [d (str (fs/create-temp-dir {:prefix "switch-pins-test"}))
+        g (str d "/guix")
+        jj! (fn [& args]
+              (let [{:keys [exit out err]} @(apply p/process {:dir g :out :string :err :string} "jj" "--no-pager" args)]
+                (when-not (zero? exit) (throw (ex-info err {})))
+                (str/trim out)))
+        a (apply str (repeat 40 "a"))
+        b (apply str (repeat 40 "b"))
+        c (apply str (repeat 40 "c"))
+        d1 (apply str (repeat 40 "d"))
+        h1 (apply str (repeat 52 "0"))
+        h2 (apply str (repeat 52 "1"))]
+    (fs/create-dirs g)
+    (jj! "git" "init" "--colocate")
+    (mk g "checkouts.lock" (checkouts/render [{:name "segel" :commit a :sha256 h1}
+                                              {:name "tern" :commit c :sha256 h1}]))
+    (jj! "commit" "-m" "base")
+    (jj! "bookmark" "set" "master" "-r" "@-")
+    (let [skipped (sync-built-pins! g (fn [] nil) (constantly true) {:skip? true})
+          offline (sync-built-pins! g (fn [] nil) (constantly true))
+          batched (sync-built-pins! g
+                                    (fn [] [{:name "segel" :commit b :sha256 h2}
+                                            {:name "tern" :commit d1 :sha256 h2}])
+                                    (constantly true))
+          lock-after (checkouts/read-lock g)
+          r [["SKIP_PIN_SYNC skips fetching built pins" (= :skipped (:status skipped))]
+             ["unreachable builder skips gracefully without failing switch" (= :unreachable (:status offline))]
+             ["sync-built-pins! batches all newer green pins into one jj commit on master"
+              (and (= :landed (:status batched))
+                   (str/includes? (:message batched) "segel")
+                   (str/includes? (:message batched) "tern")
+                   (= b (:commit (first lock-after)))
+                   (= d1 (:commit (second lock-after))))]]]
+      (fs/delete-tree d)
+      r)))
+
 (def all-results (concat results survive-results sudo-results parallel-results
-                         sources-results))
+                         sources-results pin-sync-results))
 (doseq [[name ok?] all-results] (println (if ok? "ok  " "FAIL") name))
 (System/exit (if (every? second all-results) 0 1))
