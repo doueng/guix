@@ -2,17 +2,21 @@
 ;;   malm check FILE              type-check; errors as file:line:col
 ;;   malm emit FILE               the Zig source
 ;;   malm run FILE                interpret main (the reference semantics)
+;;   malm verify FILE             prove contracts & trap-freedom with Z3 (SMT)
+;;   malm pbt FILE                auto-derived PBT + Z3 reach solving
 ;;   malm build FILE [-o OUT] [--mode safe|fast|small]
 ;;                                compile with Zig (MALM_ZIG or zig on PATH)
 (ns malm.main
   (:require [clojure.java.shell :as sh]
             [clojure.string :as str]
-            [malm.core :as m]))
+            [malm.core :as m]
+            [malm.pbt :as pbt]
+            [malm.smt :as smt]))
 
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall"})
 
 (defn usage []
-  (println "usage: malm check|emit|run FILE | malm build FILE [-o OUT] [--mode safe|fast|small]")
+  (println "usage: malm check|emit|run|verify|pbt FILE | malm build FILE [-o OUT] [--mode safe|fast|small]")
   2)
 
 (defn options
@@ -35,8 +39,32 @@
                                           (concat (when (= mode "ReleaseSmall") ["-fstrip"]) [zig-src]))]
             (if (zero? exit) (do (println out) 0) (do (binding [*out* *err*] (print err)) 1)))))))
 
+(defn run-verify [s]
+  (let [chk (m/checked s)
+        rs (smt/verify-program chk)]
+    (doseq [{:keys [fn status ms checks args replay reason]} rs]
+      (case status
+        :proved (println (format "PROVED  %-22s (%d checks, %.1f ms)" fn checks ms))
+        :counterexample (println (format "FAILED  %-22s counterexample %s -> %s (%.1f ms)" fn (pr-str args) (pr-str replay) ms))
+        :skipped (println (format "SKIPPED %-22s (%s)" fn reason))
+        (println (format "UNKNOWN %-22s (%.1f ms)" fn ms))))
+    (if (some #(= :counterexample (:status %)) rs) 1 0)))
+
+(defn run-pbt [s]
+  (let [chk (m/checked s)
+        rs (mapv #(pbt/test-fn chk (:name %) {:trials 100 :solve-reach? true}) (:fns chk))]
+    (doseq [{:keys [fn pass? tested reached total-reach smt-witnesses unreachable fail]} rs]
+      (if pass?
+        (println (format "PASS    %-22s (%d tested, reach %d/%d%s)"
+                         fn tested reached total-reach
+                         (if (seq smt-witnesses) (str ", smt-solved " (count smt-witnesses)) "")))
+        (println (format "FAIL    %-22s %s" fn (pr-str fail))))
+      (when (seq unreachable)
+        (println (format "  WARN  %-22s unreachable :reach indices %s" fn (pr-str unreachable)))))
+    (if (every? :pass? rs) 0 1)))
+
 (defn -main [& [cmd file & more]]
-  (if-not (and file (#{"check" "emit" "run" "build"} cmd)
+  (if-not (and file (#{"check" "emit" "run" "verify" "pbt" "build"} cmd)
                (if (= cmd "build") (options more) (empty? more)))
     (usage)
     (let [s (slurp file)]
@@ -47,6 +75,8 @@
           "run" (let [r (m/interpret s)]
                   (if (contains? r :value) (do (println (str (:value r))) 0)
                       (do (binding [*out* *err*] (println (str "malm trap: " (name (:trap r))))) 70)))
+          "verify" (run-verify s)
+          "pbt" (run-pbt s)
           "build" (build file s (options more)))
         (catch clojure.lang.ExceptionInfo x
           (if (:malm/error (ex-data x))
