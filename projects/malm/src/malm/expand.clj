@@ -19,7 +19,8 @@
             :sym (symbol (:v n))
             :kw (keyword (:v n))
             :bool (:v n)
-            :int (if (:ty n) (symbol (str (:v n) (name (:ty n)))) (:v n)))]
+            :int (if (:ty n) (symbol (str (:v n) (name (:ty n)))) (:v n))
+            :float (if (:ty n) (symbol (str (:text n) (name (:ty n)))) (:v n)))]
     (if-let [t (:tag n)] (with-meta d {:tag (symbol t)}) d)))
 
 (defn data->node [d span from]
@@ -30,6 +31,9 @@
             (map? d) (assoc base :k :map :items (vec (mapcat (fn [[k v]] [(data->node k span from) (data->node v span from)]) d)))
             (boolean? d) (assoc base :k :bool :v d)
             (integer? d) (assoc base :k :int :v d)
+            ;; a double a macro computed: its shortest printed form, which
+            ;; reads back to the same double
+            (and (double? d) (r/parse-float (str d))) (assoc base :k :float :v d :text (str d))
             ;; symbols and keywords a macro builds pass the reader's checks
             ;; (E101 dots, E102 bad keywords, E103 numbers), so a macro can
             ;; produce nothing the reader would refuse (T500)

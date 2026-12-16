@@ -13,6 +13,19 @@
 
 (defn zig [s] (e/emit-program (checked s)))
 
+(defn checked-module
+  "The typed module for source text s: no main, public struct names."
+  [s]
+  (-> s r/read-all x/expand-all (c/check-program {:require-main? false :module? true})))
+
+(defn checked-library
+  "The typed program for source text s, main or not: what malm verify and
+  malm pbt check, so they take a module such as segel's clip.malm."
+  [s]
+  (-> s r/read-all x/expand-all (c/check-program {:require-main? false})))
+
+(defn zig-module [s source] (e/emit-module (checked-module s) source))
+
 (defn interpret [s] (i/run (checked s)))
 
 (defn explain

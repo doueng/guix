@@ -68,6 +68,8 @@
     (str "{ ..._st, done: true, res: " (qexpr prog e) " }")))
 
 (defn qexpr [prog e]
+  (when (or (c/float-type? (:ty e)) (some #(c/float-type? (:ty %)) (:args e)) (c/float-type? (:ty (:e e))))
+    (throw (ex-info "floats have no Quint export" {:op (:op e)})))
   (case (:op e)
     (:let-mut :set :ref :uninit) (throw (ex-info "let-mut, set!, &mut and uninit have no Quint export yet (malm M1)" {:op (:op e)}))
     :lit (if (= :bool (:ty e)) (if (:v e) "true" "false") (str (:v e)))

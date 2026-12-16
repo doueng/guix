@@ -47,5 +47,19 @@
    ;; behaviour the interpreter reports and the comparison skips
    "(defarray A 4 i32)\n(defn ^i32 main [] (let-mut [a (uninit A)] (set! (aget a 1) 9) (aget a 1)))"
    "(defarray A 4 i32)\n(defn ^i32 main [] (let-mut [a (uninit A)] (set! (aget a 1) 9) (aget a 2)))"
+   ;; T503: f32, as segel's Box.around has it: floor/ceil, f32 rounding
+   ;; (not f64's), checked conversions to and from integers
+   "(defn ^i32 main [] (as i32 (floor -2.5f32)))"
+   "(defn ^i32 main [] (as i32 (ceil (+ 10.25f32 5.0f32))))"
+   "(defn ^i32 main [] (let [^f32 t (/ 1.0f32 3.0f32)] (as i32 (* (+ t t) 100000000.0f32))))"
+   "(defn ^i64 main [] (as i64 (* (as f32 16777217i32) 1.0f32)))"
+   "(defn ^i32 main [] (as i32 4294967296.0f32))"
+   "(defn ^i32 main [] (if (< (floor -1.5f32) (- 0.0f32 1.5f32)) 1 0))"
+   ;; T503: a let-mut struct literal with uninit fields starts undefined and
+   ;; has its other fields assigned in order (emit/decls); a later field's
+   ;; write lands after the earlier fields are taken
+   "(defarray A 4 i32)\n(defstruct S [^A a ^u32 n])\n(defn ^i32 main [] (let-mut [s (S (uninit A) 2)] (set! (aget (. s :a) 0) 5) (+ (aget (. s :a) 0) (as i32 (. s :n)))))"
+   "(defarray A 4 i32)\n(defstruct T [^i32 x ^A a ^i32 y])\n(defn ^i32 main [] (let-mut [^i32 v 1 t (T v (uninit A) (do (set! v 7) v))] (- (. t :y) (. t :x))))"
+   "(defarray A 4 i32)\n(defstruct S [^A a ^u32 n])\n(defn ^i32 main [] (let-mut [s (S (uninit A) 2)] (aget (. s :a) 1)))"
    ;; a break out of a loop that wrote a variable first
    "(defn ^i32 main [] (let-mut [^i32 acc 0] (block :out (loop [^i32 i 0] {:max 20} (set! acc (+ acc i)) (if (> acc 10) (break :out acc) (recur (+ i 1)))))))"])

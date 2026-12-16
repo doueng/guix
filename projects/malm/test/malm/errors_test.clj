@@ -44,7 +44,17 @@
    ["(defn ^void f [^(&mut i64) a] (set! a 1))\n(defn ^i32 main [] (let-mut [x 1i32] (f x) x))" "error E203: expected i64, found i32"]
    ["(defn ^void f [^(&mut Nope) a] 1i32)\n(defn ^i32 main [] 1)" "error E206"]
    ["(defn ^void main [] 1i32)" "error E304: main returns a value"]
-   ["(defn ^i32 main [] (uninit i32))" "error E206: uninit wants an array type"]])
+   ["(defn ^i32 main [] (uninit i32))" "error E206: uninit wants an array type"]
+   ;; T503: f32 and struct :defaults / :methods
+   ["(defn ^i32 main [] (as i32 (floor 0.1f32)))" "1:35: error E201: 0.1 is not exactly an f32"]
+   ["(defn ^i32 main [] (as i32 (floor 1.5)))" "error E202: a float here needs a type"]
+   ["(defn ^i32 main [] (quot 3.0f32 2.0f32))" "error E203"]
+   ["(defn ^i32 main [] (/ 3 2))" "error E203: / wants floats, found i32: use quot"]
+   ["(defn ^f32 f [^i64 x] (as f32 x))\n(defn ^i32 main [] 1)" "error E203: as f32 takes integers up to 32 bits"]
+   ["(defstruct P [^i32 a] {:defaults {:b 1}})\n(defn ^i32 main [] 1)" "error E221: struct P has no field :b"]
+   ["(defstruct P [^i32 a] {:defaults {:a (+ 1 2)}})\n(defn ^i32 main [] 1)" "error E220: a default is a literal or (uninit A)"]
+   ["(defstruct P [^i32 a] {:methods {:go nope}})\n(defn ^i32 main [] 1)" "error E301: unknown function nope"]
+   ["(defstruct P [^i32 a] {:methods {:a f}})\n(defn ^i32 f [^P p] 1)\n(defn ^i32 main [] 1)" "error E226: method a has a field's name"]])
 
 (def accepted
   "Programs the T500 fixes must keep accepting: tags where they belong, and

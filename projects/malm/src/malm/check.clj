@@ -12,6 +12,33 @@
 
 (def int-bits {:i8 8 :i16 16 :i32 32 :i64 64 :u8 8 :u16 16 :u32 32 :u64 64})
 (def int-type? (set (keys int-bits)))
+(def float-type? #{:f32 :f64})
+(def float-arith #{"+" "-" "*" "/"})
+
+(defn f32-round
+  "The f32 nearest double d, ties to even, as a double: IEEE binary32 on a
+  host with only doubles. Sums, products and quotients of two f32s computed
+  in double and rounded once here are the f32 results (53 >= 2*24+2)."
+  [d]
+  (let [d (double d)]
+    (cond (or (Double/isNaN d) (infinite? d) (zero? d)) d
+          :else
+          (let [a (Math/abs d)
+                e (max (Math/getExponent a) -126)
+                q (Math/scalb 1.0 (- e 23))
+                m (/ a q)
+                f (Math/floor m)
+                r (- m f)
+                n (cond (> r 0.5) (inc f) (< r 0.5) f (even? (long f)) f :else (inc f))
+                v (* n q)
+                v (if (>= v 3.4028235677973366E38) Double/POSITIVE_INFINITY v)]
+            (if (neg? d) (- v) v)))))
+
+(defn float-fits?
+  "A float literal of type t can be d exactly: an f32 one must be an f32
+  value, so the interpreter and Zig's decimal parse agree on it."
+  [t d]
+  (or (= t :f64) (= (f32-round d) (double d))))
 (def signed? #{:i8 :i16 :i32 :i64})
 
 (defn int-range
@@ -23,11 +50,11 @@
 
 (defn fits? [t v] (let [[lo hi] (int-range t)] (and (<= lo v) (<= v hi))))
 
-(def arith #{"+" "-" "*" "+%" "-%" "*%" "quot" "rem" "bit-and" "bit-or" "bit-xor" "shl" "shr" "min" "max"})
+(def arith #{"+" "-" "*" "/" "+%" "-%" "*%" "quot" "rem" "bit-and" "bit-or" "bit-xor" "shl" "shr" "min" "max"})
 (def compare-ops #{"<" "<=" ">" ">="})
 (def eq-ops #{"=" "not="})
 (def logic #{"and" "or"})
-(def special #{"let" "if" "do" "loop" "recur" "block" "break" "as" "trunc" "not"
+(def special #{"let" "if" "do" "loop" "recur" "block" "break" "as" "trunc" "not" "floor" "ceil"
                "defn" "defstruct" "defarray" "defmachine" "quote"
                "." "with" "array-repeat" "aget" "aset" "let-mut" "set!" "uninit"})
 
@@ -37,7 +64,7 @@
   ([s n] (parse-type nil s n))
   ([ctx s n]
    (let [t (keyword s)]
-     (cond (or (int-type? t) (= t :bool)) t
+     (cond (or (int-type? t) (float-type? t) (= t :bool)) t
            (and ctx (or (contains? (:structs ctx) t) (contains? (:arrays ctx) t))) t
            :else (fail :E206 (str "unknown type " s) n)))))
 
@@ -53,7 +80,32 @@
   [s]
   (str "f_" (str/replace s #"[^A-Za-z0-9_]" "_")))
 
-(defn untyped-lit? [n] (and (= :int (:k n)) (nil? (:ty n))))
+(def zig-reserved
+  "Names a module's structs, fields and methods cannot take: Zig keywords,
+  primitive types and the names every emitted file declares (emit/helpers)."
+  #{"addrspace" "align" "allowzero" "and" "anyframe" "anytype" "asm" "break"
+    "callconv" "catch" "comptime" "const" "continue" "defer" "else" "enum"
+    "errdefer" "error" "export" "extern" "fn" "for" "if" "inline" "linksection"
+    "noalias" "noinline" "nosuspend" "opaque" "or" "orelse" "packed" "pub"
+    "resume" "return" "struct" "suspend" "switch" "test" "threadlocal" "try"
+    "union" "unreachable" "var" "volatile" "while" "bool" "void" "type"
+    "anyerror" "anyopaque" "noreturn" "comptime_int" "comptime_float" "isize"
+    "usize" "true" "false" "null" "undefined" "f16" "f32" "f64" "f80" "f128"
+    "std" "builtin" "safe_mode" "rt" "mneg" "mrem" "mshl" "mshr" "maget" "maset"})
+
+(defn public-name
+  "The Zig name a module gives Malm name s (dashes become underscores), or
+  E226 when Zig code could not use it as is."
+  [s n]
+  (let [z (str/replace s "-" "_")]
+    (when (or (not (re-matches #"[A-Za-z_][A-Za-z0-9_]*" z))
+              (zig-reserved z)
+              (re-matches #"[iu][0-9]+|c_.*" z)
+              (re-matches #"(S|A|m|check|inv|fv)_.*" z))
+      (fail :E226 (str s " cannot be a public Zig name in a module") n))
+    z))
+
+(defn untyped-lit? [n] (and (#{:int :float} (:k n)) (nil? (:ty n))))
 
 (defn parse-map
   "Turns a :map node into {kw-name val-node}, enforcing allowed keyword keys."
@@ -327,10 +379,24 @@
           (when-not (= :sym (:k (first args))) (fail :E206 "cast wants a type" n))
           (let [t (parse-type ctx (:v (first args)) (first args))
                 e (nontail ctx env (second args) nil)]
-            (when-not (and (int-type? t) (int-type? (:ty e))) (fail :E203 "casts are between integer types" n))
+            (when (= op "as")
+              (let [s (:ty e)]
+                (when-not (and (or (int-type? t) (float-type? t)) (or (int-type? s) (float-type? s)))
+                  (fail :E203 "as converts between number types" n))
+                ;; a 64-bit integer goes to f32 through no exact double
+                (when (and (= t :f32) (int-type? s) (> (int-bits s) 32))
+                  (fail :E203 (str "as f32 takes integers up to 32 bits, not " (tname s) ": go through f64") n))))
+            (when (and (= op "trunc") (not (and (int-type? t) (int-type? (:ty e)))))
+              (fail :E203 "trunc is between integer types" n))
             (when (and (= op "trunc") (> (int-bits t) (int-bits (:ty e))))
               (fail :E215 (str "trunc cannot widen " (tname (:ty e)) " to " (tname t) ": use as") n))
             (expect n {:op (keyword op) :e e :ty t} expected)))
+
+      (#{"floor" "ceil"} op)
+      (do (arity n 1)
+          (let [a (nontail ctx env (first args) expected)]
+            (when-not (float-type? (:ty a)) (fail :E203 (str op " wants a float, found " (tname (:ty a))) n))
+            (expect n {:op :prim :f op :args [a] :ty (:ty a)} expected)))
 
       (= op "not")
       (do (arity n 1) (expect n {:op :prim :f "not" :args [(nontail ctx env (first args) :bool)] :ty :bool} expected))
@@ -340,8 +406,12 @@
           (let [want (cond (logic op) :bool (arith op) expected)
                 [a b] (pair ctx env (first args) (second args) want)
                 t (:ty a)]
-            (when (and (or (arith op) (compare-ops op)) (not (int-type? t)))
-              (fail :E203 (str op " wants integers, found " (tname t)) n))
+            (cond (float-type? t)
+                  (when (and (arith op) (not (float-arith op)))
+                    (fail :E203 (str op " wants integers, found " (tname t)) n))
+                  (= op "/") (fail :E203 (str "/ wants floats, found " (tname t) ": use quot") n)
+                  (and (or (arith op) (compare-ops op)) (not (int-type? t)))
+                  (fail :E203 (str op " wants integers, found " (tname t)) n))
             (expect n {:op :prim :f op :args [a b] :ty (if (arith op) t :bool)} expected)))
 
       (special op) (fail :E216 (str op " is not allowed here") n)
@@ -390,8 +460,18 @@
   "The typed node for n; checked against expected when it is given."
   [ctx env n expected]
   (case (:k n)
+    :float (let [t (or (:ty n) expected)]
+             (cond (nil? t) (fail :E202 "a float here needs a type: add a suffix such as 1.5f32" n)
+                   (not (float-type? t)) (fail :E203 (str "expected " (tname t) ", found a float") n)
+                   (not (float-fits? t (:v n))) (fail :E201 (str (:text n) " is not exactly an " (tname t) ": write a value it can hold") n)
+                   :else (expect n {:op :lit :v (double (:v n)) :ty t} expected)))
     :int (let [t (or (:ty n) expected)]
            (cond (nil? t) (fail :E202 "an integer here needs a type: add a suffix such as 1i32" n)
+                 ;; an unsuffixed integer where a float is expected is that float
+                 (and (nil? (:ty n)) (float-type? t))
+                 (if (float-fits? t (double (:v n)))
+                   (expect n {:op :lit :v (double (:v n)) :ty t} expected)
+                   (fail :E201 (str (:v n) " is not exactly an " (tname t)) n))
                  (not (int-type? t)) (fail :E203 (str "expected " (tname t) ", found an integer") n)
                  (not (fits? t (:v n))) (fail :E201 (str (:v n) " does not fit " (tname t)) n)
                  :else (expect n {:op :lit :v (:v n) :ty t} expected)))
@@ -414,14 +494,16 @@
       (do (when-not (= :sym (:k nm)) (fail :E207 "defstruct wants a name" n))
           (let [[fvec opt & extra] more]
             (when (or (nil? fvec) (not= :vec (:k fvec)) (seq extra))
-              (fail :E207 "defstruct wants [fields] and optional {:invariant [...]}" n))
+              (fail :E207 "defstruct wants [fields] and optional {:invariant [...] :defaults {...} :methods {...}}" n))
             (when (and opt (not= :map (:k opt)))
               (fail :E220 "defstruct options must be a map" opt))
             (doseq [f (:items fvec)]
               (when-not (and (= :sym (:k f)) (:tag f)) (fail :E204 "struct fields want ^Type name" f)))
             (doseq [[_ fs] (group-by :v (:items fvec)) :when (> (count fs) 1)]
               (fail :E219 (str "field " (:v (first fs)) " named twice") (second fs)))
-            {:kind :struct :name (:v nm) :ty (keyword (:v nm)) :z (str "S_" (zig-ident ctx (:v nm)))
+            {:kind :struct :name (:v nm) :ty (keyword (:v nm))
+             ;; a module's struct is public under its own name
+             :z (if (:module? ctx) (public-name (:v nm) nm) (str "S_" (zig-ident ctx (:v nm))))
              :fvec fvec :opt opt :node n}))
       "defarray"
       (do (when-not (and (= 2 (count more)) (= :sym (:k nm)))
@@ -538,8 +620,8 @@
 (defn check-program
   "Typed program of the expanded top-level forms, in source order."
   ([forms] (check-program forms {:require-main? true}))
-  ([forms {:keys [require-main?] :or {require-main? true}}]
-   (let [ctx0 {:counter (atom 0) :structs {} :arrays {}}
+  ([forms {:keys [require-main? module?] :or {require-main? true}}]
+   (let [ctx0 {:counter (atom 0) :structs {} :arrays {} :module? module?}
          ;; Pass 1: collect type shells (defstruct / defarray)
          shells (keep #(when (= :list (:k %)) (register-type-shell ctx0 %)) forms)
          _ (doseq [[nm ss] (group-by :name shells)]
@@ -551,7 +633,13 @@
                       ctx0 shells)
          ;; Pass 2: resolve field and array element types
          structs (into {} (for [[t sh] (:structs ctx1)
-                                :let [fields (mapv (fn [f] [(:v f) (zig-field (:v f)) (parse-type ctx1 (:tag f) f)])
+                                :let [fields (mapv (fn [f]
+                                                     (let [fz (if module? (public-name (:v f) f) (zig-field (:v f)))]
+                                                       ;; the invariant check binds each field as a local
+                                                       ;; of its own name, which may not shadow a struct
+                                                       (when (and module? (contains? (:structs ctx1) (keyword fz)))
+                                                         (fail :E226 (str (:v f) " cannot be a field: a struct has that name") f))
+                                                       [(:v f) fz (parse-type ctx1 (:tag f) f)]))
                                                    (:items (:fvec sh)))
                                       fmap (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) fields))]]
                             [t (assoc sh :fields fields :field-map fmap)]))
@@ -588,11 +676,35 @@
          structs-checked
          (into {} (for [[t st] structs]
                     [t (if-let [opt (:opt st)]
-                         (let [m (parse-map opt #{"invariant"})
+                         (let [m (parse-map opt #{"invariant" "defaults" "methods"})
                                env {:fns fns
                                     :locals (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) (:fields st)))}
-                               invs (if-let [iv (get m "invariant")] (check-bool-vec ctx env iv ":invariant") [])]
-                           (assoc st :invariant invs))
+                               invs (if-let [iv (get m "invariant")] (check-bool-vec ctx env iv ":invariant") [])
+                               ;; :defaults {:field literal}: what Zig code that builds the
+                               ;; struct with .{ ... } gets for a field it leaves out.
+                               ;; Malm's own (Name a b ...) gives every field.
+                               defaults (when-let [dn (get m "defaults")]
+                                          (when-not (= :map (:k dn)) (fail :E220 ":defaults wants a map of :field value" dn))
+                                          (vec (for [[kn vn] (partition 2 (:items dn))]
+                                                 (let [fld (when (= :kw (:k kn)) (get (:field-map st) (:v kn)))]
+                                                   (when-not fld (fail :E221 (str "struct " (:name st) " has no field " (r/print-node kn)) kn))
+                                                   (when-not (or (#{:int :float :bool} (:k vn))
+                                                                 (and (= :list (:k vn)) (= "uninit" (:v (first (:items vn))))))
+                                                     (fail :E220 "a default is a literal or (uninit A)" vn))
+                                                   [(:z fld) (nontail ctx {:fns fns :locals {}} vn (:ty fld))]))))
+                               ;; :methods {:name fn}: Zig code calls fn as s.name(...) or
+                               ;; Name.name(...), as it would a method of a Zig struct
+                               methods (when-let [mn (get m "methods")]
+                                         (when-not (= :map (:k mn)) (fail :E220 ":methods wants a map of :name fn" mn))
+                                         (vec (for [[kn fnn] (partition 2 (:items mn))]
+                                                (do (when-not (= :kw (:k kn)) (fail :E220 "method names are keywords" kn))
+                                                    (let [z (public-name (:v kn) kn)
+                                                          f (when (= :sym (:k fnn)) (get fns (:v fnn)))]
+                                                      (when (some #(or (= z (second %)) (= (:v kn) (first %))) (:fields st))
+                                                        (fail :E226 (str "method " (:v kn) " has a field's name") kn))
+                                                      (when-not f (fail :E301 (str "unknown function " (r/print-node fnn)) fnn))
+                                                      [z (:z f)])))))]
+                           (assoc st :invariant invs :defaults defaults :methods methods))
                          (assoc st :invariant []))]))
          ctx (assoc ctx :structs structs-checked)
          ;; Pass 4: check function contracts and bodies

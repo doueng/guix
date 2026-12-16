@@ -29,6 +29,16 @@
           n (digits->int digits radix)]
       {:v (if (= sign "-") (-' n) n) :ty (some-> suffix keyword)})))
 
+(def float-re
+  #"([-+]?[0-9]+\.[0-9]+(?:[eE][-+]?[0-9]+)?)(f32|f64)?")
+
+(defn parse-float
+  "A float token's value (a double), text and suffix, or nil. 1.5, -0.25,
+  2.0e3, 1.5f32: digits on both sides of the point."
+  [tok]
+  (when-let [[_ body suffix] (re-matches float-re tok)]
+    {:v (Double/parseDouble body) :text body :ty (some-> suffix keyword)}))
+
 (def delims #{\( \) \[ \] \{ \} \^ \; \" \@ \` \~ \\ \#})
 
 (defn ws? [c] (or (= c \space) (= c \tab) (= c \newline) (= c \return) (= c \,)))
@@ -56,6 +66,9 @@
     (if-let [{:keys [v ty]} (parse-int tok)]
       (cond-> {:k :int :v v :span span} ty (assoc :ty ty))
       (cond
+        (parse-float tok)
+        (let [{:keys [v text ty]} (parse-float tok)]
+          (cond-> {:k :float :v v :text text :span span} ty (assoc :ty ty)))
         (re-matches #"[-+]?[0-9].*" tok) (fail :E103 (str "unsupported number " tok) span)
         (and (str/includes? tok ".") (not= tok "."))
         (fail :E101 (str "dot inside symbol " tok ": write (. x :field), no dot-chain sugar") span)
@@ -126,7 +139,8 @@
          :sym (:v n)
          :kw (str ":" (:v n))
          :bool (str (:v n))
-         :int (str (:v n) (some-> (:ty n) name)))))
+         :int (str (:v n) (some-> (:ty n) name))
+         :float (str (:text n) (some-> (:ty n) name)))))
 
 (defn line-col
   "1-based line and column of offset i in s."

@@ -300,6 +300,10 @@
     {:val (enc-expr st prog env pc e) :exit-pc pc :recurs [] :breaks {}}))
 
 (defn enc-expr [st prog env pc e]
+  (when (or (c/float-type? (:ty e))
+            (some #(c/float-type? (:ty %)) (:args e))
+            (c/float-type? (:ty (:e e))))
+    (throw (ex-info "floats are not encoded for Z3 (QF_BV only): not proved" {:op (:op e)})))
   (case (:op e)
     (:let-mut :set :ref :uninit) (unsupported-mutation e)
     :lit (if (= :bool (:ty e)) (if (:v e) "true" "false") (bv-lit (c/int-bits (:ty e)) (:v e)))

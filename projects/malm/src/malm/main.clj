@@ -1,6 +1,9 @@
 ;; The malm command.
 ;;   malm check FILE              type-check; errors as file:line:col
 ;;   malm emit FILE               the Zig source
+;;   malm emit-module FILE [-o OUT]
+;;                                a Zig module of FILE's structs (pub, with
+;;                                their :defaults and :methods) and functions
 ;;   malm run FILE                interpret main (the reference semantics)
 ;;   malm verify FILE             prove contracts & trap-freedom with Z3 (SMT)
 ;;   malm pbt FILE                auto-derived PBT + Z3 reach solving
@@ -18,7 +21,7 @@
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt|quint FILE | malm build FILE [-o OUT] [--mode safe|fast|small]")
+  (println "usage: malm check|emit|run|verify|pbt|quint FILE | malm build FILE [-o OUT] [--mode safe|fast|small] | malm emit-module FILE [-o OUT]")
   2)
 
 (defn options
@@ -28,6 +31,12 @@
     (let [pairs (partition 2 args)]
       (when (and (every? #{"-o" "--mode"} (map first pairs)) (apply distinct? "" (map first pairs)))
         (into {} (map vec pairs))))))
+
+(defn fs-name
+  "The file name, without the directories: a generated file names its source
+  the same from a checkout or a build sandbox."
+  [file]
+  (last (str/split file #"/")))
 
 (defn build [file s opts]
   (let [out (get opts "-o" (str/replace file #"\.malm$" ""))
@@ -42,7 +51,7 @@
             (if (zero? exit) (do (println out) 0) (do (binding [*out* *err*] (print err)) 1)))))))
 
 (defn run-verify [s]
-  (let [chk (m/checked s)
+  (let [chk (m/checked-library s)
         rs (smt/verify-program chk)]
     (doseq [{:keys [fn status ms checks args replay reason]} rs]
       (case status
@@ -53,7 +62,7 @@
     (if (some #(= :counterexample (:status %)) rs) 1 0)))
 
 (defn run-pbt [s]
-  (let [chk (m/checked s)
+  (let [chk (m/checked-library s)
         rs (mapv #(pbt/test-fn chk (:name %) {:trials 100 :solve-reach? true}) (:fns chk))]
     (doseq [{:keys [fn pass? tested reached total-reach smt-witnesses unreachable fail]} rs]
       (if pass?
@@ -85,14 +94,20 @@
         (if (every? true? rs) 0 1)))))
 
 (defn -main [& [cmd file & more]]
-  (if-not (and file (#{"check" "emit" "run" "verify" "pbt" "quint" "build"} cmd)
-               (if (= cmd "build") (options more) (empty? more)))
+  (if-not (and file (#{"check" "emit" "run" "verify" "pbt" "quint" "build" "emit-module"} cmd)
+               (case cmd
+                 "build" (options more)
+                 "emit-module" (or (empty? more) (= ["-o"] (butlast more)))
+                 (empty? more)))
     (usage)
     (let [s (slurp file)]
       (try
         (case cmd
           "check" (do (m/checked s) (println (str file ": ok")) 0)
           "emit" (do (print (m/zig s)) (flush) 0)
+          "emit-module" (let [z (m/zig-module s (fs-name file))]
+                          (if-let [out (second more)] (spit out z) (do (print z) (flush)))
+                          0)
           "run" (let [r (m/interpret s)]
                   (if (contains? r :value) (do (println (str (:value r))) 0)
                       (do (binding [*out* *err*] (println (str "malm trap: " (name (:trap r))))) 70)))

@@ -67,6 +67,14 @@
     "min" (if (< a b) a b)
     "max" (if (> a b) a b)))
 
+(defn float-arith
+  "IEEE arithmetic in t: f64 is the host's double, f32 rounds each result."
+  [f t a b]
+  (let [r (case f "+" (+ a b) "-" (- a b) "*" (* a b)
+                ;; the host divides doubles as IEEE does: x/0.0 is an infinity, 0.0/0.0 NaN
+                "/" (/ (double a) (double b)))]
+    (if (= t :f32) (c/f32-round r) (double r))))
+
 (declare ev invoke-fn)
 
 (def ^:dynamic *observe*
@@ -153,9 +161,20 @@
                 (catch clojure.lang.ExceptionInfo x
                   (if (= (:label e) (::break (ex-data x))) (::v (ex-data x)) (throw x))))
     :break (throw (ex-info "break" {::break (:label e) ::v (ev prog env (:v e))}))
-    :as (let [v (ev prog env (:e e))]
-          (when *observe* (*observe* "as" (:ty e) v (:ty (:e e))))
-          (if (c/fits? (:ty e) v) v (trap :cast)))
+    :as (let [v (ev prog env (:e e))
+              to (:ty e)
+              from (:ty (:e e))]
+          (cond
+            ;; int or float to float: the nearest value, ties to even
+            (c/float-type? to) (if (= to :f32) (c/f32-round (double v)) (double v))
+            ;; float to int: toward zero, a trap when NaN or out of range
+            (c/float-type? from)
+            (if (or (Double/isNaN v) (infinite? v)) (trap :cast)
+                (let [i (bigint (if (neg? v) (Math/ceil v) (Math/floor v)))]
+                  (if (c/fits? to i) (if (c/fits? :i64 i) (long i) i) (trap :cast))))
+            :else
+            (do (when *observe* (*observe* "as" to v from))
+                (if (c/fits? to v) v (trap :cast)))))
     :trunc (let [v (ev prog env (:e e))]
              (when *observe* (*observe* "trunc" (:ty e) v (:ty (:e e))))
              (wrap (:ty e) v))
@@ -185,12 +204,19 @@
               "and" (and (ev prog env (first (:args e))) (ev prog env (second (:args e))))
               "or" (or (ev prog env (first (:args e))) (ev prog env (second (:args e))))
               "not" (not (ev prog env (first (:args e))))
-              (let [[a b] (mapv #(ev prog env %) (:args e))]
+              "floor" (Math/floor (ev prog env (first (:args e))))
+              "ceil" (Math/ceil (ev prog env (first (:args e))))
+              (let [[a b] (mapv #(ev prog env %) (:args e))
+                    t (:ty (first (:args e)))]
                 (case f
                   "<" (< a b) "<=" (<= a b) ">" (> a b) ">=" (>= a b)
-                  "=" (= a b) "not=" (not= a b)
-                  (do (when *observe* (*observe* f (:ty e) a b))
-                      (arith f (:ty e) a b))))))))
+                  ;; IEEE: NaN is unequal to itself, -0.0 equals 0.0
+                  "=" (if (c/float-type? t) (== a b) (= a b))
+                  "not=" (if (c/float-type? t) (not (== a b)) (not= a b))
+                  (if (c/float-type? (:ty e))
+                    (float-arith f (:ty e) a b)
+                    (do (when *observe* (*observe* f (:ty e) a b))
+                        (arith f (:ty e) a b)))))))))
 
 (defn invoke-fn [prog f args]
   (let [env (zipmap (map first (:params f)) args)]

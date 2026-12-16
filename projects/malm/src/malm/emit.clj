@@ -10,17 +10,27 @@
 (def ^:dynamic *types* {:struct-map {} :array-map {}})
 (def ^:dynamic *uses* {})
 (def ^:dynamic *labels* nil)
+(def ^:dynamic *module?*
+  "Emitting a module (emit-module): its structs are pub, and it has no main."
+  false)
+
+(defn const-expr
+  "A struct field default: a comptime value, as Zig wants there (no rt)."
+  [e]
+  (case (:op e)
+    :uninit "undefined"
+    :lit (str (:v e))))
 
 (defn zty [t]
   (cond (= t :bool) "bool"
-        (c/int-type? t) (name t)
+        (or (c/int-type? t) (c/float-type? t)) (name t)
         (contains? (:struct-map *types*) t) (:z (get (:struct-map *types*) t))
         (contains? (:array-map *types*) t) (:z (get (:array-map *types*) t))
         :else (name t)))
 
 (defn uty [t] (str "u" (subs (name t) 1)))
 
-(def zig-op {"+" "+" "-" "-" "*" "*" "+%" "+%" "-%" "-%" "*%" "*%"
+(def zig-op {"+" "+" "-" "-" "*" "*" "/" "/" "+%" "+%" "-%" "-%" "*%" "*%"
              "bit-and" "&" "bit-or" "|" "bit-xor" "^" "<" "<" "<=" "<="
              ">" ">" ">=" ">=" "=" "==" "not=" "!=" "and" "and" "or" "or"})
 
@@ -53,12 +63,31 @@
 
 (defn unused [z] (when-not (pos? (get *uses* z 0)) (str " _ = " z ";")))
 
-(declare expr tail)
+(declare expr tail struct-has-inv?)
 
-(defn decls [binds kw]
+(defn uninit-lit?
+  "A struct literal with an (uninit A) field and no invariant to check."
+  [e]
+  (and (= :struct-lit (:op e))
+       (some #(= :uninit (:op %)) (:args e))
+       (not (struct-has-inv? (:struct e)))))
+
+(defn decls
+  "A let's (const) or let-mut's (var) bindings. A var bound to a struct
+  literal with uninit fields starts undefined and has its other fields
+  assigned in order: as one literal, Zig 0.17 in ReleaseSafe zeroes the
+  whole struct first (a 516-byte memset per call in segel's Boxes.subtract,
+  T503). The variable is not in scope in its own fields, so the order of
+  their effects stays left to right."
+  [binds kw]
   (apply str (for [[z t init] binds]
-               (str kw " " z ": " (zty t) " = " (expr init) ";"
-                    (if (= kw "var") (str " _ = &" z ";") (unused z)) " "))))
+               (if (and (= kw "var") (uninit-lit? init))
+                 (str "var " z ": " (zty t) " = undefined; _ = &" z "; "
+                      (apply str (for [[fz a] (map vector (:fzs init) (:args init))
+                                       :when (not= :uninit (:op a))]
+                                   (str z "." fz " = " (expr a) "; "))))
+                 (str kw " " z ": " (zty t) " = " (expr init) ";"
+                      (if (= kw "var") (str " _ = &" z ";") (unused z)) " ")))))
 
 (defn deliver
   "Statements that hand v to k: {:return true} or {:break label}."
@@ -137,6 +166,8 @@
             (case f
               ("and" "or") (str "(" (expr a-node) " " (zig-op f) " " (expr b-node) ")")
               "not" (str "!" (expr a-node))
+              "floor" (str "@floor(" (expr a-node) ")")
+              "ceil" (str "@ceil(" (expr a-node) ")")
               (hoist [a-node b-node]
                      (fn [[a b]]
                        (case f
@@ -146,14 +177,19 @@
                          "shr" (str "mshr(" a ", " b ")")
                          "min" (str "@min(" a ", " b ")")
                          "max" (str "@max(" a ", " b ")")
-                         "=" (if (or (c/int-type? (:ty a-node)) (= :bool (:ty a-node)))
+                         "=" (if (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node)))
                                (str "(" a " == " b ")")
                                (str "std.meta.eql(" a ", " b ")"))
-                         "not=" (if (or (c/int-type? (:ty a-node)) (= :bool (:ty a-node)))
+                         "not=" (if (or (c/int-type? (:ty a-node)) (c/float-type? (:ty a-node)) (= :bool (:ty a-node)))
                                   (str "(" a " != " b ")")
                                   (str "(!std.meta.eql(" a ", " b "))"))
                          (str "(" a " " (zig-op f) " " b ")"))))))
-    :as (str "@as(" (zty (:ty e)) ", @intCast(" (expr (:e e)) "))")
+    :as (let [to (:ty e) from (:ty (:e e))
+              conv (cond (and (c/float-type? to) (c/float-type? from)) "@floatCast"
+                         (c/float-type? to) "@floatFromInt"
+                         (c/float-type? from) "@intFromFloat"
+                         :else "@intCast")]
+          (str "@as(" (zty to) ", " conv "(" (expr (:e e)) "))"))
     :trunc (let [s (:ty (:e e)) d (:ty e)]
              (str "@as(" (zty d) ", @bitCast(@as(" (uty d) ", @truncate(@as(" (uty s) ", @bitCast(" (expr (:e e)) "))))))"))
     :struct-lit (hoist (:args e)
@@ -217,24 +253,27 @@
 (defn emit-type-decls [{:keys [structs arrays]}]
   (str
    (apply str
-          (for [{:keys [z fields invariant]} structs]
-            (str "const " z " = struct {\n"
-                 (apply str (for [[_ fz fty] fields] (str "    " fz ": " (zty fty) ",\n")))
+          (for [{:keys [z fields invariant defaults methods]} structs
+                :let [dflt (into {} defaults)]]
+            (str (when *module?* "pub ") "const " z " = struct {\n"
+                 (apply str (for [[_ fz fty] fields]
+                              (str "    " fz ": " (zty fty) (when-let [d (dflt fz)] (str " = " (const-expr d))) ",\n")))
+                 (apply str (for [[mz fz] methods] (str "\n    pub const " mz " = " fz ";\n")))
                  "};\n"
                  (when (seq invariant)
                    (let [used-f (apply merge-with + (map use-counts invariant))]
                      ;; inv_ reads through a pointer, so a set! inside a big
                      ;; struct checks it without copying it
-                     (str "fn check_" z "(s: " z ") " z " {\n"
-                          "    inv_" z "(&s);\n"
-                          "    return s;\n}\n"
-                          "inline fn inv_" z "(s: *const " z ") void {\n"
+                     (str "fn check_" z "(inv_s: " z ") " z " {\n"
+                          "    inv_" z "(&inv_s);\n"
+                          "    return inv_s;\n}\n"
+                          "inline fn inv_" z "(inv_s: *const " z ") void {\n"
                           "    if (comptime safe_mode) {\n"
                           (apply str (for [[_ fz _] fields :when (pos? (get used-f fz 0))]
-                                       (str "        const " fz " = s." fz ";\n")))
+                                       (str "        const " fz " = inv_s." fz ";\n")))
                           (apply str (for [inv invariant] (str "        if (!(" (expr inv) ")) @panic(\"struct invariant failed\");\n")))
                           "    }\n"
-                          (when-not (some #(pos? (get used-f (second %) 0)) fields) "    _ = s;\n")
+                          (when-not (some #(pos? (get used-f (second %) 0)) fields) "    _ = inv_s;\n")
                           "}\n"))))))
    (apply str
           (for [{:keys [z len elem]} arrays]
@@ -260,7 +299,8 @@
            req-code
            body-code "\n}\n"))))
 
-(def prelude
+(def helpers
+  "The runtime helpers every emitted file carries: a program or a module."
   "const std = @import(\"std\");
 const builtin = @import(\"builtin\");
 const safe_mode = builtin.mode == .debug or builtin.mode == .safe;
@@ -268,16 +308,6 @@ fn rt(comptime T: type, v: T) T {
     var x: T = v;
     _ = &x;
     return x;
-}
-/// A trap prints its reason and exits 70: no stack trace, so no debug-info
-/// reader is compiled in (ReleaseSafe builds took 33 s with one).
-pub const panic = std.debug.FullPanic(trap);
-pub const std_options: std.Options = .{ .enable_segfault_handler = false, .allow_stack_tracing = false };
-fn trap(msg: []const u8, _: ?usize) noreturn {
-    _ = std.os.linux.write(2, \"malm trap: \".ptr, 11);
-    _ = std.os.linux.write(2, msg.ptr, msg.len);
-    _ = std.os.linux.write(2, \"\\n\".ptr, 1);
-    std.os.linux.exit_group(70);
 }
 fn mneg(v: anytype) bool {
     if (comptime @typeInfo(@TypeOf(v)).int.signedness == .signed) return v < 0;
@@ -322,6 +352,21 @@ inline fn maset(a: anytype, idx: anytype, v: @typeInfo(@TypeOf(a)).array.child) 
     out_a[@as(usize, @intCast(idx))] = v;
     return out_a;
 }
+")
+
+(def root-decls
+  "What only a program (the root file of a binary) declares: its panic
+  handler and output."
+  "/// A trap prints its reason and exits 70: no stack trace, so no debug-info
+/// reader is compiled in (ReleaseSafe builds took 33 s with one).
+pub const panic = std.debug.FullPanic(trap);
+pub const std_options: std.Options = .{ .enable_segfault_handler = false, .allow_stack_tracing = false };
+fn trap(msg: []const u8, _: ?usize) noreturn {
+    _ = std.os.linux.write(2, \"malm trap: \".ptr, 11);
+    _ = std.os.linux.write(2, msg.ptr, msg.len);
+    _ = std.os.linux.write(2, \"\\n\".ptr, 1);
+    std.os.linux.exit_group(70);
+}
 fn out(v: anytype) void {
     var buf: [256]u8 = undefined;
     const T = @TypeOf(v);
@@ -335,6 +380,8 @@ fn out(v: anytype) void {
 }
 ")
 
+(def prelude (str helpers root-decls))
+
 (defn main-fn [fns] (:z (first (filter #(= "main" (:name %)) fns))))
 
 (defn emit-program
@@ -346,6 +393,21 @@ fn out(v: anytype) void {
          (emit-type-decls prog)
          (apply str (map emit-fn fns))
          "pub fn main() void {\n    out(" (main-fn fns) "());\n}\n")))
+
+(defn emit-module
+  "Zig source for a module (malm emit-module): the helpers, its structs as
+  pub declarations with their fields' own names, defaults and methods, and
+  its functions, reached through the methods. No main, panic handler or
+  output: the program that imports it has its own. Its checks follow that
+  program's build mode (safe_mode)."
+  [{:keys [fns struct-map array-map] :as prog} source]
+  (binding [*labels* (atom 0)
+            *module?* true
+            *types* {:struct-map (or struct-map {}) :array-map (or array-map {})}]
+    (str "//! Generated by malm emit-module from " source ". Do not edit: change the .malm.\n"
+         helpers
+         (emit-type-decls prog)
+         (apply str (map emit-fn fns)))))
 
 (defn emit-batch
   "Zig source for many checked programs in one binary: argv[1] picks one.

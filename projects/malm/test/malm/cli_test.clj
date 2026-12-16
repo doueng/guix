@@ -8,7 +8,8 @@
 (def bad-args
   [[] ["run"] ["frob" "f.malm"] ["build" "f.malm" "--mode"] ["build" "f.malm" "-o"]
    ["build" "f.malm" "--opt" "x"] ["build" "f.malm" "-o" "a" "-o" "b"] ["run" "f.malm" "extra"]
-   ["build" "f.malm" "--mode" "turbo"]])
+   ["build" "f.malm" "--mode" "turbo"] ["emit-module" "f.malm" "-o"]
+   ["emit-module" "f.malm" "extra"] ["emit-module" "f.malm" "-x" "out"]])
 
 (defn -main []
   (let [f (str (System/getProperty "java.io.tmpdir") "/malm-cli-test.malm")

@@ -29,6 +29,7 @@
   {"integer overflow" :overflow
    "division by zero" :div-zero
    "integer does not fit in destination type" :cast
+   "integer part of floating point value out of bounds" :cast
    "index out of bounds" :bounds
    "precondition failed" :precondition
    "postcondition failed" :postcondition
