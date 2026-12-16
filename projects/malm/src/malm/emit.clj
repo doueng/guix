@@ -7,7 +7,10 @@
   (:require [clojure.string :as str]
             [malm.check :as c]))
 
-(def ^:dynamic *types* {:struct-map {} :array-map {} :enum-map {}})
+(def ^:dynamic *types* {:struct-map {} :array-map {} :enum-map {} :generic-map {}})
+(def ^:dynamic *self*
+  "Inside a generic's struct: its own instance, which Zig names @This()."
+  nil)
 (def ^:dynamic *uses* {})
 (def ^:dynamic *labels* nil)
 (def ^:dynamic *module?*
@@ -21,11 +24,18 @@
     :uninit "undefined"
     :none "null"
     :enum-lit (str "." (:vz e))
+    :empty-buf "&.{}"
     :lit (str (:v e))))
 
 (defn zty [t]
   (cond (c/opt? t) (str "?" (zty (second t)))
         (c/slice? t) (str "[]const " (zty (second t)))
+        (c/buf? t) (str "[]" (zty (second t)))
+        (or (c/tparam? t) (c/cparam? t)) (c/gparam-z (second t) (nth t 2))
+        (integer? t) (str t)
+        (c/inst? t) (if (= t *self*)
+                      "@This()"
+                      (str (:z (get (:generic-map *types*) (second t))) "(" (str/join ", " (map zty (nth t 2))) ")"))
         (= t :bool) "bool"
         (contains? (:enum-map *types*) t) (:z (get (:enum-map *types*) t))
         (or (c/int-type? t) (c/float-type? t)) (name t)
@@ -41,7 +51,9 @@
 
 (defn children [e]
   (case (:op e)
-    (:lit :local :ref :uninit :enum-lit :none) []
+    (:lit :local :ref :uninit :enum-lit :none :cparam :empty-buf) []
+    :alloc [(:n e)]
+    :free [(:e e)]
     :some [(:v e)]
     :or-else [(:e e) (:v e)]
     :if-some [(:e e) (:a e) (:b e)]
@@ -116,8 +128,23 @@
   [k v]
   (if (:return k) (str "return " v ";") (str "break :" (:break k) " " v ";")))
 
+(defn struct-info
+  "The checked struct type t is: a defstruct, or a generic's struct."
+  [t]
+  (if (c/inst? t)
+    (:struct (get (:generic-map *types*) (second t)))
+    (get (:struct-map *types*) t)))
+
 (defn struct-has-inv? [sty]
-  (boolean (seq (:invariant (get (:struct-map *types*) sty)))))
+  (boolean (seq (:invariant (struct-info sty)))))
+
+(defn inv-fn
+  "The Zig name of struct type t's check_ (by value) or inv_ (in place)
+  function: a generic's are declarations of its struct."
+  [t kind]
+  (if (c/inst? t)
+    (str (zty t) "." kind "_self")
+    (str kind "_" (zty t))))
 
 (defn mutates?
   "e contains a set!: evaluating it can change a let-mut variable."
@@ -168,13 +195,13 @@
           (when (seq is)
             (str "if (comptime safe_mode) { "
                  (apply str (for [[j s] (map-indexed vector steps) :when (:idx s)]
-                              (str "if (mneg(" (is j) ") or " (is j) " >= " (:len s) ") @panic(\"index out of bounds\"); ")))
+                               (str "if (mneg(" (is j) ") or " (is j) " >= " (if (:buf s) (str "(" (prefix j) ").len") (:len s)) ") @panic(\"index out of bounds\"); ")))
                  "} "))
           (prefix (count steps)) " = " v "; "
           (apply str (for [k (range (count steps) 0 -1)
                            :let [ty (nth tys (dec k))]
                            :when (struct-has-inv? ty)]
-                       (str "inv_" (zty ty) "(&" (prefix (dec k)) "); ")))
+                       (str (inv-fn ty "inv") "(&" (prefix (dec k)) "); ")))
           (if stmt? "}" (str "break :" l " " v "; }"))))))
 
 (defn expr [e]
@@ -215,17 +242,17 @@
              (str "@as(" (zty d) ", @bitCast(@as(" (uty d) ", @truncate(@as(" (uty s) ", @bitCast(" (expr (:e e)) "))))))"))
     :struct-lit (hoist (:args e)
                        (fn [as]
-                         (let [lit (str (:z e) "{ "
+                         (let [lit (str (zty (:ty e)) "{ "
                                         (str/join ", " (map (fn [fz a] (str "." fz " = " a)) (:fzs e) as))
                                         " }")]
                            (if (struct-has-inv? (:struct e))
-                             (str "check_" (:z e) "(" lit ")")
+                             (str (inv-fn (:struct e) "check") "(" lit ")")
                              lit))))
     :field (str "(" (expr (:e e)) ")." (:fz e))
     :with (let [l (label)
                 v (str "w_" l)
-                res (if (struct-has-inv? (:struct e)) (str "check_" (:z e) "(" v ")") v)]
-            (str l ": { var " v ": " (:z e) " = " (expr (:e e)) "; " v "." (:fz e) " = " (expr (:v e)) "; break :" l " " res "; }"))
+                res (if (struct-has-inv? (:struct e)) (str (inv-fn (:struct e) "check") "(" v ")") v)]
+            (str l ": { var " v ": " (zty (:ty e)) " = " (expr (:e e)) "; " v "." (:fz e) " = " (expr (:v e)) "; break :" l " " res "; }"))
     :uninit (str "@as(" (zty (:ty e)) ", undefined)")
     :arr-repeat (str "@as(" (:z e) ", @splat(" (expr (:v e)) "))")
     :aget (hoist [(:arr e) (:idx e)] (fn [[a i]] (str "maget(&(" a "), " i ")")))
@@ -246,7 +273,14 @@
                 (str/join ", " (for [[v b] (:cases e)] (str "." (variant-z e v) " => " (expr b))))
                 " })")
     :aset (hoist [(:arr e) (:idx e) (:v e)] (fn [[a i v]] (str "maset(" a ", " i ", " v ")")))
-    :call (hoist (:args e) (fn [as] (str (:fn e) "(" (str/join ", " as) ")")))
+    ;; a generic's defn is a declaration of its instance's struct; an
+    ;; ^:alloc one takes the caller's allocator last
+    :call (hoist (:args e) (fn [as] (str (when-let [o (:owner e)] (str (zty o) ".")) (:fn e)
+                                         "(" (str/join ", " (cond-> (vec as) (:alloc e) (conj "__alloc"))) ")")))
+    :cparam (:z e)
+    :empty-buf (str "@as(" (zty (:ty e)) ", &.{})")
+    :alloc (str "(__alloc.alloc(" (zty (:elem e)) ", " (expr (:n e)) ") catch null)")
+    :free (str "__alloc.free(" (expr (:e e)) ")")
     :if (str "(if (" (expr (:c e)) ") " (expr (:a e)) " else " (expr (:b e)) ")")
     :block (let [l (:label e)] (str l ": { " (tail (:body e) {:break l}) " }"))
     (let [l (label)] (str l ": { " (tail e {:break l}) " }"))))
@@ -291,6 +325,24 @@
                (str "break :" (:label e) " " (expr (:v e)) ";")))
     (deliver k (expr e))))
 
+(defn inv-fns
+  "A struct's check_ and inv_ functions, named for nm, of Zig type zt."
+  [nm zt fields invariant]
+  (let [used-f (apply merge-with + (map use-counts invariant))]
+    ;; inv_ reads through a pointer, so a set! inside a big
+    ;; struct checks it without copying it
+    (str "fn check_" nm "(inv_s: " zt ") " zt " {\n"
+         "    inv_" nm "(&inv_s);\n"
+         "    return inv_s;\n}\n"
+         "inline fn inv_" nm "(inv_s: *const " zt ") void {\n"
+         "    if (comptime safe_mode) {\n"
+         (apply str (for [[_ fz _] fields :when (pos? (get used-f fz 0))]
+                      (str "        const " fz " = inv_s." fz ";\n")))
+         (apply str (for [inv invariant] (str "        if (!(" (expr inv) ")) @panic(\"struct invariant failed\");\n")))
+         "    }\n"
+         (when-not (some #(pos? (get used-f (second %) 0)) fields) "    _ = inv_s;\n")
+         "}\n")))
+
 (defn emit-type-decls [{:keys [structs arrays enums consts]}]
   (str
    (apply str
@@ -308,26 +360,18 @@
                               (str "    " fz ": " (zty fty) (when-let [d (dflt fz)] (str " = " (const-expr d))) ",\n")))
                  (apply str (for [[mz fz] methods] (str "\n    pub const " mz " = " fz ";\n")))
                  "};\n"
-                 (when (seq invariant)
-                   (let [used-f (apply merge-with + (map use-counts invariant))]
-                     ;; inv_ reads through a pointer, so a set! inside a big
-                     ;; struct checks it without copying it
-                     (str "fn check_" z "(inv_s: " z ") " z " {\n"
-                          "    inv_" z "(&inv_s);\n"
-                          "    return inv_s;\n}\n"
-                          "inline fn inv_" z "(inv_s: *const " z ") void {\n"
-                          "    if (comptime safe_mode) {\n"
-                          (apply str (for [[_ fz _] fields :when (pos? (get used-f fz 0))]
-                                       (str "        const " fz " = inv_s." fz ";\n")))
-                          (apply str (for [inv invariant] (str "        if (!(" (expr inv) ")) @panic(\"struct invariant failed\");\n")))
-                          "    }\n"
-                          (when-not (some #(pos? (get used-f (second %) 0)) fields) "    _ = inv_s;\n")
-                          "}\n"))))))
+                 (when (seq invariant) (inv-fns z z fields invariant)))))
    (apply str
           (for [{:keys [z len elem]} arrays]
             (str "const " z " = [" len "]" (zty elem) ";\n")))))
 
-(defn emit-fn [{:keys [z ret params ret-z requires ensures body refs]}]
+(defn uses-alloc?
+  "e allocates, frees or calls an ^:alloc defn: it reads __alloc."
+  [e]
+  (boolean (some #(or (#{:alloc :free} (:op %)) (and (= :call (:op %)) (:alloc %)))
+                 (tree-seq (comp seq children) children e))))
+
+(defn emit-fn [{:keys [z ret params ret-z requires ensures body refs alloc]}]
   (binding [*uses* (use-counts body)]
     (let [req-code (when (seq requires)
                      (str "if (comptime safe_mode) {\n"
@@ -342,10 +386,50 @@
                       (if (= :void ret)
                         (let [l (label)] (str "_ = " l ": { " (tail body {:break l}) " };"))
                         (tail body {:return true})))]
-      (str "fn " z "(" (str/join ", " (map-indexed (fn [i [p t]] (str p ": " (when (contains? refs i) "*") (zty t))) params)) ") " (zty ret) " {\n    "
+      (str "fn " z "(" (str/join ", " (cond-> (vec (map-indexed (fn [i [p t]] (str p ": " (when (contains? refs i) "*") (zty t))) params))
+                                           alloc (conj "__alloc: std.mem.Allocator")))
+           ") " (zty ret) " {\n    "
            (apply str (keep (comp unused first) params))
+           (when (and alloc (not (some uses-alloc? (concat [body] requires ensures)))) "_ = __alloc; ")
            req-code
            body-code "\n}\n"))))
+
+(defn emit-generic
+  "A generic as a Zig function of its parameters that returns its struct:
+  fields, the struct's invariant functions, and its defns as declarations
+  (pub const name = fn in a module). :requires is a compile-time check, for
+  Zig callers; Malm checks its own instances as it names them (E231)."
+  [{:keys [name z params requires struct fns] :as gi}]
+  (binding [*self* (c/self-inst gi)]
+    (let [{:keys [fields invariant defaults]} struct
+          dflt (into {} defaults)
+          inner (str (apply str (for [[_ fz fty] fields]
+                                  (str "        " fz ": " (zty fty) (when-let [d (dflt fz)] (str " = " (const-expr d))) ",\n")))
+                     (apply str (for [f fns :when (:pub f)] (str "        pub const " (:pub f) " = " (:z f) ";\n")))
+                     (when (seq invariant) (inv-fns "self" "@This()" fields invariant))
+                     (apply str (map emit-fn fns)))
+          req (when (seq requires)
+                (str "    comptime {\n"
+                     (apply str (for [r requires]
+                                  (str "        if (!(" (expr r) ")) @compileError(\"" name ": these arguments break its :requires\");\n")))
+                     "    }\n"))
+          used? (fn [p] (re-find (re-pattern (str "\\b" (:z p) "\\b")) (str inner req)))]
+      (str (when *module?* "pub ") "fn " z "("
+           (str/join ", " (for [p params] (str "comptime " (:z p) ": " (if (= :type (:kind p)) "type" (zty (:ty p))))))
+           ") type {\n"
+           (apply str (for [p params :when (not (used? p))] (str "    _ = " (:z p) ";\n")))
+           req
+           "    return struct {\n" inner "    };\n}\n"))))
+
+(defn types-of [p]
+  {:struct-map (or (:struct-map p) {}) :array-map (or (:array-map p) {})
+   :enum-map (or (:enum-map p) {}) :generic-map (or (:generic-map p) {})})
+
+(defn call-main
+  "The call of a program's main: an ^:alloc main gets the page allocator."
+  [prefix fns]
+  (let [m (first (filter #(= "main" (:name %)) fns))]
+    (str prefix (:z m) "(" (when (:alloc m) "std.heap.page_allocator") ")")))
 
 (def helpers
   "The runtime helpers every emitted file carries: a program or a module."
@@ -448,13 +532,14 @@ fn out(v: anytype) void {
 
 (defn emit-program
   "Zig source for one checked program: its main's value goes to stdout."
-  [{:keys [fns struct-map array-map enum-map] :as prog}]
+  [{:keys [fns generics] :as prog}]
   (binding [*labels* (atom 0)
-            *types* {:struct-map (or struct-map {}) :array-map (or array-map {}) :enum-map (or enum-map {})}]
+            *types* (types-of prog)]
     (str prelude
          (emit-type-decls prog)
+         (apply str (map emit-generic generics))
          (apply str (map emit-fn fns))
-         "pub fn main() void {\n    out(" (main-fn fns) "());\n}\n")))
+         "pub fn main() void {\n    out(" (call-main "" fns) ");\n}\n")))
 
 (defn emit-module
   "Zig source for a module (malm emit-module): the helpers, its structs as
@@ -462,13 +547,14 @@ fn out(v: anytype) void {
   its functions, reached through the methods. No main, panic handler or
   output: the program that imports it has its own. Its checks follow that
   program's build mode (safe_mode)."
-  [{:keys [fns struct-map array-map enum-map] :as prog} source]
+  [{:keys [fns generics] :as prog} source]
   (binding [*labels* (atom 0)
             *module?* true
-            *types* {:struct-map (or struct-map {}) :array-map (or array-map {}) :enum-map (or enum-map {})}]
+            *types* (types-of prog)]
     (str "//! Generated by malm emit-module from " source ". Do not edit: change the .malm.\n"
          helpers
          (emit-type-decls prog)
+         (apply str (map emit-generic generics))
          (apply str (map emit-fn fns))
          (apply str (for [f fns :when (:pub f)] (str "pub const " (:pub f) " = " (:z f) ";\n"))))))
 
@@ -482,9 +568,10 @@ fn out(v: anytype) void {
          (apply str
                 (map-indexed
                  (fn [i p]
-                   (binding [*types* {:struct-map (or (:struct-map p) {}) :array-map (or (:array-map p) {}) :enum-map (or (:enum-map p) {})}]
+                   (binding [*types* (types-of p)]
                      (str "const c" i " = struct {\n"
                           (emit-type-decls p)
+                          (apply str (map emit-generic (:generics p)))
                           (apply str (map emit-fn (:fns p)))
                           "};\n")))
                  programs))
@@ -494,5 +581,5 @@ fn out(v: anytype) void {
     const arg = it.next() orelse return;
     const i = std.fmt.parseInt(usize, arg, 10) catch return;
     switch (i) {\n"
-         (apply str (map-indexed (fn [i p] (str "        " i " => out(c" i "." (main-fn (:fns p)) "()),\n")) programs))
+         (apply str (map-indexed (fn [i p] (str "        " i " => out(" (call-main (str "c" i ".") (:fns p)) "),\n")) programs))
          "        else => {},\n    }\n}\n")))

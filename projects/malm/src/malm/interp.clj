@@ -2,9 +2,12 @@
 ;; from the language rules and not from the Zig it lowers to. The
 ;; differential test and SMT counterexample replayer hold every compiled
 ;; program to it.
-;; Traps: {:trap :overflow|:div-zero|:cast|:bounds|:precondition|:postcondition|:contract|:bound|:uninit}.
+;; Traps: {:trap :overflow|:div-zero|:cast|:bounds|:precondition|:postcondition|:contract|:bound|:uninit|:freed}.
 ;; :uninit is undefined behaviour that only the interpreter catches: a read of
 ;; an (uninit A) element before any write. Compiled code does not check it.
+;; :freed is too: a buf's elements used, or freed again, after free!.
+;; A buf is a reference, as Zig's []T: {::buf (atom elements)}, which every
+;; copy shares; free! swaps in ::freed. Allocation never fails here.
 (ns malm.interp
   (:require [malm.check :as c]))
 
@@ -132,10 +135,33 @@
 
 (defn recur-signal? [x] (and (map? x) (contains? x ::recur)))
 
-(defn check-struct-inv [prog sty val]
-  (when-let [st (get (:struct-map prog) sty)]
-    (doseq [inv (:invariant st)]
-      (when-not (ev prog val inv) (trap :contract))))
+(defn buf-val? [v] (and (map? v) (contains? v ::buf)))
+
+(defn elems
+  "The elements of a buf (its value otherwise); :freed after free!."
+  [v]
+  (if (buf-val? v)
+    (let [x @(::buf v)] (if (= ::freed x) (trap :freed) x))
+    v))
+
+(defn cparam-val
+  "A generic argument's value in env: a literal, or the enclosing
+  generic's value parameter."
+  [env a]
+  (if (c/cparam? a) (get env (c/gparam-z (second a) (nth a 2))) a))
+
+(defn check-struct-inv
+  "val after the invariant of its struct type sty: a generic's sees its
+  value parameters as the instance gives them (read in env)."
+  [prog env sty val]
+  (let [[st vals] (if (c/inst? sty)
+                    (let [gi (get (:generic-map prog) (second sty))]
+                      [(:struct gi) (into {} (for [[p a] (map vector (:params gi) (nth sty 2)) :when (= :value (:kind p))]
+                                               [(:z p) (cparam-val env a)]))])
+                    [(get (:struct-map prog) sty) {}])]
+    (when st
+      (doseq [inv (:invariant st)]
+        (when-not (ev prog (merge vals val) inv) (trap :contract)))))
   val)
 
 (defn cell?
@@ -144,29 +170,46 @@
   [v]
   (and (map? v) (contains? v ::cell)))
 
+(defn get-through
+  "The value at keys in v, reading a buf's elements where the path passes
+  through one."
+  [v keys]
+  (reduce (fn [x k] (get (elems x) k)) v keys))
+
+(defn put-through
+  "v with x at keys: a buf on the path is written in place (it is a
+  reference) and stays the same handle."
+  [v [k & ks] x]
+  (cond (nil? k) x
+        (buf-val? v) (do (swap! (::buf v) (fn [es] (assoc es k (put-through (nth es k) ks x)))) v)
+        :else (assoc v k (put-through (get v k) ks x))))
+
 (defn set-place!
   "(set! place v): the index expressions root first, then the value, then
-  the bounds of each index in order; the write; then the invariant of every
-  struct the place passes through, innermost first. Its value is v."
+  the bounds of each index in order (a buf's length as it is then); the
+  write; then the invariant of every struct the place passes through,
+  innermost first. Its value is v."
   [prog env e]
   (let [idxs (mapv #(when (:idx %) (ev prog env (:idx %))) (:path e))
         v (ev prog env (:v e))
         cell (::cell (get env (:root e)))
-        keys (mapv (fn [step i]
-                     (if (:idx step)
-                       (do (when (or (< i 0) (>= i (:len step))) (trap :bounds)) i)
-                       (:field step)))
-                   (:path e) idxs)
+        keys (reduce (fn [ks [step i]]
+                       (conj ks (if (:idx step)
+                                  (let [n (if (:buf step) (count (elems (get-through @cell ks))) (:len step))]
+                                    (when (or (< i 0) (>= i n)) (trap :bounds))
+                                    i)
+                                  (:field step))))
+                     [] (map vector (:path e) idxs))
         ;; a field of an element not yet written: the rest of it would
         ;; stay undefined, so it is the uninit trap too
         _ (doseq [k (range 1 (count keys))]
-            (when (= ::uninit (get-in @cell (subvec keys 0 k))) (trap :uninit)))
-        new (if (seq keys) (assoc-in @cell keys v) v)
+            (when (= ::uninit (get-through @cell (subvec keys 0 k))) (trap :uninit)))
+        new (put-through @cell keys v)
         tys (cons (:root-ty e) (map :ty (butlast (:path e))))]
     (reset! (::cell (get env (:root e))) new)
     (doseq [k (range (count keys) 0 -1)
             :let [ty (nth tys (dec k))]]
-      (check-struct-inv prog ty (get-in new (subvec keys 0 (dec k)))))
+      (check-struct-inv prog env ty (get-through new (subvec keys 0 (dec k)))))
     v))
 
 (defn ev
@@ -225,11 +268,11 @@
              (wrap (:ty e) v))
     :struct-lit (let [vals (mapv #(ev prog env %) (:args e))
                       s (zipmap (:fzs e) vals)]
-                  (check-struct-inv prog (:struct e) s))
+                  (check-struct-inv prog env (:struct e) s))
     :field (get (ev prog env (:e e)) (:fz e))
     :with (let [s (ev prog env (:e e))
                 v (ev prog env (:v e))]
-            (check-struct-inv prog (:struct e) (assoc s (:fz e) v)))
+            (check-struct-inv prog env (:struct e) (assoc s (:fz e) v)))
     :arr-repeat (vec (repeat (:len e) (ev prog env (:v e))))
     :uninit (vec (repeat (:len e) ::uninit))
     ;; an enum value is its variant's name; nil is no value, and a value
@@ -245,14 +288,22 @@
                (if (nil? v) (ev prog env (:b e)) (ev prog (assoc env (:z e) v) (:a e))))
     :match (let [v (ev prog env (:e e))]
              (ev prog env (some (fn [[k b]] (when (= k v) b)) (:cases e))))
-    :len (count (ev prog env (:e e)))
-    :subslice (let [s (ev prog env (:s e))
+    :len (count (elems (ev prog env (:e e))))
+    :cparam (let [v (get env (:z e))] (assert (some? v) (:z e)) v)
+    :empty-buf {::buf (atom [])}
+    ;; allocation never fails in the interpreter
+    :alloc {::buf (atom (vec (repeat (ev prog env (:n e)) ::uninit)))}
+    ;; freeing no elements does nothing, as Zig's Allocator.free
+    :free (let [b (ev prog env (:e e))]
+            (when (seq (elems b)) (reset! (::buf b) ::freed))
+            nil)
+    :subslice (let [s (elems (ev prog env (:s e)))
                     lo (ev prog env (:lo e))
                     hi (ev prog env (:hi e))]
                 (when *observe* (*observe* "subslice" nil [lo hi] (count s)))
                 (when-not (and (<= 0 lo) (<= lo hi) (<= hi (count s))) (trap :bounds))
                 (subvec s lo hi))
-    :sget (let [s (ev prog env (:arr e))
+    :sget (let [s (elems (ev prog env (:arr e)))
                 i (ev prog env (:idx e))]
             (when *observe* (*observe* "sget" nil i (count s)))
             (when (or (< i 0) (>= i (count s))) (trap :bounds))
@@ -268,7 +319,8 @@
             (assoc a i v))
     :call (let [f (get (:by-z prog) (:fn e))
                 args (mapv #(ev prog env %) (:args e))]
-            (invoke-fn prog f args))
+            ;; a generic's defn sees the instance's value parameters
+            (invoke-fn prog f args (into {} (for [[z a] (:cbind e)] [z (cparam-val env a)]))))
     :prim (let [f (:f e)]
             (case f
               "and" (and (ev prog env (first (:args e))) (ev prog env (second (:args e))))
@@ -287,8 +339,8 @@
                     (do (when *observe* (*observe* f (:ty e) a b))
                         (arith f (:ty e) a b)))))))))
 
-(defn invoke-fn [prog f args]
-  (let [env (zipmap (map first (:params f)) args)]
+(defn invoke-fn [prog f args & [cvals]]
+  (let [env (merge cvals (zipmap (map first (:params f)) args))]
     (doseq [req (:requires f)]
       (when-not (ev prog env req) (trap :precondition)))
     (when *observe-reach*
@@ -301,7 +353,7 @@
       res)))
 
 (defn prepare [checked]
-  (assoc checked :by-z (into {} (map (juxt :z identity) (:fns checked)))))
+  (assoc checked :by-z (into {} (map (juxt :z identity) (concat (:fns checked) (mapcat :fns (:generics checked)))))))
 
 (defn call-fn
   "Calls named function in checked program with args. Returns {:value v} or {:trap k}."

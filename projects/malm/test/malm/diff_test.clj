@@ -113,9 +113,9 @@
                              :program (when (and i (>= i 0)) (:text (ok i)))})
                           (first
                            (for [[i c] (map-indexed vector ok)
-                                 ;; reading an uninit element is undefined behaviour that
-                                 ;; only the interpreter sees: nothing to compare
-                                 :when (not= :uninit (:trap (:expect c)))
+                                 ;; reading an uninit element, or a freed buf's, is undefined
+                                 ;; behaviour that only the interpreter sees: nothing to compare
+                                 :when (not (#{:uninit :freed} (:trap (:expect c))))
                                  :when (or (= mode "ReleaseSafe") (:value (:expect c)))
                                  :let [got (z/outcome bin (str i))]
                                  :when (not= got (:expect c))]

@@ -54,6 +54,24 @@ which the interpreter traps as :uninit and compiled code does not check.
 Z3 (malm verify) and Quint do not encode mutation yet: a function that uses it
 is reported skipped, never proved.
 
+Generics and allocation (T511): (defgeneric G [T ^usize n] {:requires
+[...]} (defstruct G [...]) defn ...) lowers to a Zig function
+`fn G(comptime T: type, comptime n: usize) type` returning G's struct, with
+its defns as declarations (pub in a module). An untagged parameter is a
+type, a tagged one an integer Zig knows at compile time. (G u32 4) names an
+instance anywhere a type goes; inside G, G alone is its own instance.
+Outside, (G/f args) calls defn f (not a defn-); G's parameters come from the
+expected type and the arguments (E241 when they cannot). An instance that
+breaks :requires is E231. A type parameter's values can be moved, stored and
+returned, never compared. (buf T) is heap memory the program owns, Zig's
+[]T: a reference, so copies share elements. (len b), (aget b i),
+(set! (aget place i) v), (empty-buf T); (alloc T n) gives a (? (buf T)),
+nil when out of memory, and (free! b) gives it back. Only an ^:alloc defn
+may alloc, free! or call another ^:alloc defn (E230); it takes the caller's
+std.mem.Allocator last, and a program's ^:alloc main gets the page
+allocator. Using a buf after free! is undefined behaviour, which the
+interpreter traps as :freed. Z3 and Quint skip generics.
+
 Modules (M2, T503): malm emit-module FILE -o OUT.zig writes a Zig module with
 no main: its structs are pub under their own names, with :defaults (what Zig's
 .{} leaves out) and :methods (Zig methods), and (T505) each defn is pub under

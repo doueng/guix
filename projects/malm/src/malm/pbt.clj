@@ -78,7 +78,7 @@
           base (gen/fmap #(zipmap fzs %) (apply gen/tuple fgens))]
       (if (seq (:invariant sd))
         (gen/such-that (fn [s]
-                         (try (interp/check-struct-inv prog t s) true
+                         (try (interp/check-struct-inv prog {} t s) true
                               (catch clojure.lang.ExceptionInfo _ false)))
                        base 200)
         base))

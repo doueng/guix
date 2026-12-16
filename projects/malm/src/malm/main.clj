@@ -59,6 +59,8 @@
         :counterexample (println (format "FAILED  %-22s counterexample %s -> %s (%.1f ms)" fn (pr-str args) (pr-str replay) ms))
         :skipped (println (format "SKIPPED %-22s (%s)" fn reason))
         (println (format "UNKNOWN %-22s (%.1f ms)" fn ms))))
+    (doseq [g (:generics chk) f (:fns g)]
+      (println (format "SKIPPED %-22s (a generic's defns are not encoded for Z3 yet: not proved)" (str (:name g) "/" (:name f)))))
     (if (some #(= :counterexample (:status %)) rs) 1 0)))
 
 (defn run-pbt [s]

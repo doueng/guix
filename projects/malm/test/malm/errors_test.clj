@@ -56,7 +56,7 @@
    ["(defn ^i32 main [] (/ 3 2))" "error E203: / wants floats, found i32: use quot"]
    ["(defn ^f32 f [^i64 x] (as f32 x))\n(defn ^i32 main [] 1)" "error E203: as f32 takes integers up to 32 bits"]
    ["(defstruct P [^i32 a] {:defaults {:b 1}})\n(defn ^i32 main [] 1)" "error E221: struct P has no field :b"]
-   ["(defstruct P [^i32 a] {:defaults {:a (+ 1 2)}})\n(defn ^i32 main [] 1)" "error E220: a default is a literal or (uninit A)"]
+   ["(defstruct P [^i32 a] {:defaults {:a (+ 1 2)}})\n(defn ^i32 main [] 1)" "error E220: a default is a literal, (uninit A) or (empty-buf T)"]
    ["(defstruct P [^i32 a] {:methods {:go nope}})\n(defn ^i32 main [] 1)" "error E301: unknown function nope"]
    ["(defstruct P [^i32 a] {:methods {:a f}})\n(defn ^i32 f [^P p] 1)\n(defn ^i32 main [] 1)" "error E226: method a has a field's name"]
    ;; T505 (M3): enums, optionals, slices, usize and constants
@@ -81,14 +81,33 @@
    ["(defarray A 2 i32)\n(defn ^void f [^(&mut A) a] (len (subslice a 0 1)))\n(defn ^i32 main [] 1)" "error E227: subslice cannot take a"]
    ["(defarray A 2 i32)\n(defn ^bool f [^A a] (= (subslice a 0 1) (subslice a 0 1)))\n(defn ^i32 main [] 1)" "error E203: = cannot compare slices"]
    ["(defarray A 2 i32)\n(defn ^i32 f [^A a] (set! (aget (subslice a 0 1) 0) 1))\n(defn ^i32 main [] 1)" "error E223"]
-   ["(defn ^usize main [] (len 1i32))" "error E203: len wants a slice or an array"]
+   ["(defn ^usize main [] (len 1i32))" "error E203: len wants a slice, a buf or an array"]
    ["(defconst ^u8 K 256)\n(defn ^u8 main [] K)" "1:17: error E201: 256 does not fit u8"]
    ["(defconst ^u8 K (quot 4 2))\n(defn ^u8 main [] K)" "error E220: a constant expression takes + - *, not quot"]
    ["(defconst ^u8 K (* 16 16))\n(defn ^u8 main [] K)" "error E201: 256 does not fit u8"]
    ["(defconst ^u8 K (+ 1 x))\n(defn ^u8 main [] K)" "error E302"]
    ["(defconst ^f32 K (+ 1.0 2.0))\n(defn ^u8 main [] 1)" "error E220: defconst wants a literal, or + - *"]
    ["(defconst ^u8 K 1)\n(defn ^u8 K [] 2)\n(defn ^u8 main [] K)" "error E303: defined twice: K"]
-   ["(defarray Ss 2 (? S))\n(defstruct S [^Ss next])\n(defn ^i32 main [] 1)" "error E222: cyclic value type"]])
+   ["(defarray Ss 2 (? S))\n(defstruct S [^Ss next])\n(defn ^i32 main [] 1)" "error E222: cyclic value type"]
+   ;; T511: allocation is a capability, generics name their instances
+   ["(defn ^usize main [] (if-some [b (alloc u8 4)] (len b) 0))" "1:34: error E230: alloc needs an allocator: mark the defn ^:alloc"]
+   ["(defn ^:alloc ^usize f [] 0)\n(defn ^usize main [] (f))" "2:22: error E230: f allocates: mark the calling defn ^:alloc"]
+   ["(defn ^void f [^(buf u8) b] (free! b))\n(defn ^i32 main [] 1)" "error E230: free! needs an allocator"]
+   ["(defn ^:alloc ^i32 main [] (if-some [b (alloc i32 2)] (do (set! (aget b 0) 1) 0) 1))" "error E223: b is not mutable"]
+   ["(defn ^bool f [^(buf u8) a] (= a a))\n(defn ^i32 main [] 1)" "error E203: = cannot compare (buf u8)"]
+   ["(defn ^:fast ^i32 main [] 1)" "error E220: unknown flag ^:fast"]
+   ["(defn ^i32 f [^:alloc ^i32 x] x)\n(defn ^i32 main [] 1)" "1:15: error E218: ^:alloc belongs on a defn name"]
+   ["(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^i32 main [] (let [^(Box i32 0) x (Box/mk 1)] 1))" "error E231: (Box i32 0) breaks Box's :requires"]
+   ["(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^i32 main [] (let [^(Box i32 300) x (Box/mk 1)] 1))" "error E201: 300 does not fit u8"]
+   ["(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^i32 main [] (let [^(Box (? i32) 1) x (Box/mk nil)] 1))" "error E206: (? i32) cannot be a type argument"]
+   ["(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^i32 f [^Box b] 1)\n(defn ^i32 main [] 1)" "error E206: Box is generic"]
+   ["(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^i32 main [] (Box/hid (Box/mk 1i32)))" "error E301: unknown function Box/hid"]
+   ["(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^i32 main [] (let [x (Box/mk 1)] 1))" "error E241: Box/mk: cannot tell T, n of Box here"]
+   ["(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^i32 main [] (let [^(Box i32 2) x (Box/mk 1)] (Box/get x 1)))" "error E209"]
+   ["(defgeneric G [T] (defstruct G [^T v]) (defn ^bool same [^G a ^T x] (= (. a :v) x)))\n(defn ^i32 main [] 1)" "error E203: = cannot compare T"]
+   ["(defgeneric G [T] (defn ^i32 f [] 1))\n(defn ^i32 main [] 1)" "error E207: defgeneric G wants one (defstruct G ...)"]
+   ["(defgeneric G [T ^f32 x] (defstruct G [^T v]))\n(defn ^i32 main [] 1)" "error E204: a value parameter wants an integer type"]
+   ["(defgeneric G [T ^u8 n] {:requires [(> (quot n 2) 0)]} (defstruct G [^T v]))\n(defn ^i32 main [] 1)" "error E220: a generic's :requires"]])
 
 (def accepted
   "Programs the T500 fixes must keep accepting: tags where they belong, and
@@ -110,7 +129,14 @@
    "(defconst ^u64 K (* 64 1024 1024))\n(defconst ^u64 J (- (+ K 1) 2))\n(defn ^u64 main [] J)"
    "(defn ^(? i32) f [^bool b] (if b nil (some 1i32)))\n(defn ^i32 main [] 1)"
    "(defenum C [:a :b])\n(defn ^C f [^C c] (match c :a :b :b (if true :a :b)))\n(defn ^i32 main [] 1)"
-   "(defstruct B [^i32 x])\n(defarray Os 2 (? B))\n(defn ^i32 f [^(slice (? B)) s] (if-some [b (aget s 0)] (. b :x) 0))\n(defn ^i32 g [^Os o] (f (subslice o 0 2)))\n(defn ^i32 main [] 1)"])
+   "(defstruct B [^i32 x])\n(defarray Os 2 (? B))\n(defn ^i32 f [^(slice (? B)) s] (if-some [b (aget s 0)] (. b :x) 0))\n(defn ^i32 g [^Os o] (f (subslice o 0 2)))\n(defn ^i32 main [] 1)"
+   ;; T511: a generic's parameters come from the expected type, then the
+   ;; arguments; an instance names a type anywhere a type goes
+   "(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^i32 main [] (let [^(Box i32 2) b (Box/mk 5)] (Box/get b)))"
+   "(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^(Box i8 1) f [^i8 v] (Box/mk v))\n(defn ^i8 main [] (Box/get (f -3)))"
+   "(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defstruct H [^(Box u8 3) b])\n(defn ^u8 main [] (Box/get (. (H (Box/mk 7)) :b)))"
+   "(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^bool f [^(&mut (Box i32 1)) b] true)\n(defn ^i32 main [] 1)"
+   "(defn ^:alloc ^usize main [] (if-some [b (alloc u8 4)] (let-mut [c b] (set! (aget c 0) 1u8) (free! c) 4) 0))"])
 
 (defn outcome [src]
   (try (m/checked src) "accepted"

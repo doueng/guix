@@ -83,6 +83,48 @@ test \"enums, optionals, slices, constants and public defns from Zig\" {
       (not (str/includes? mod "pub const Map = enum { lrm, lmr };")) (conj "Map is not a pub enum")
       (not (zero? exit)) (conj (str "zig test (M3) failed:\n" err)))))
 
+(def source-generic
+  "T511: a generic and an ^:alloc defn, as segel's ring.malm has them."
+  "(defgeneric Ring [T ^usize initial ^usize max]\n  {:requires [(> initial 0) (<= initial max)]}\n  (defstruct Ring [^(buf T) items ^usize head ^usize count ^u64 dropped]\n    {:invariant [(<= count (len items)) (<= (len items) max) (or (= (len items) 0) (< head (len items)))]\n     :defaults {:items (empty-buf T) :head 0 :count 0 :dropped 0}})\n  (defn- ^:alloc ^bool grow [^(&mut Ring) self]\n    (let [^usize old (len (. self :items))]\n      (if (>= old max)\n        false\n        (if-some [fresh (alloc T (if (= old 0) initial (min (* old 2) max)))]\n          (let-mut [items fresh]\n            (loop [^usize i 0] {:bound (- (. self :count) i)}\n              (if (< i (. self :count))\n                (do (set! (aget items i) (aget (. self :items) (rem (+ (. self :head) i) old)))\n                    (recur (+ i 1)))\n                true))\n            (free! (. self :items))\n            (set! (. self :items) items)\n            (set! (. self :head) 0)\n            true)\n          false))))\n  (defn ^:alloc ^bool push [^(&mut Ring) self ^T item]\n    (if (and (= (. self :count) (len (. self :items))) (not (grow self)))\n      (do (set! (. self :dropped) (+ (. self :dropped) 1))\n          false)\n      (do (set! (aget (. self :items) (rem (+ (. self :head) (. self :count)) (len (. self :items)))) item)\n          (set! (. self :count) (+ (. self :count) 1))\n          true)))\n  (defn ^(? T) pop [^(&mut Ring) self]\n    (if (= (. self :count) 0)\n      nil\n      (let [item (aget (. self :items) (. self :head))]\n        (set! (. self :head) (rem (+ (. self :head) 1) (len (. self :items))))\n        (set! (. self :count) (- (. self :count) 1))\n        (some item))))\n  (defn ^:alloc ^void deinit [^(&mut Ring) self]\n    (free! (. self :items))\n    (set! self (Ring (empty-buf T) 0 0 0))))\n")
+
+(def zig-test-generic
+  "const std = @import(\"std\");
+const m = @import(\"ring_malm.zig\");
+test \"a generic is a Zig function of its parameters; ^:alloc defns take the allocator\" {
+    const a = std.testing.allocator; // fails the test on a leak
+    var r = m.Ring(u32, 2, 4){};
+    var i: u32 = 0;
+    while (i < 6) : (i += 1) _ = r.push(i, a);
+    try std.testing.expectEqual(@as(u64, 2), r.dropped);
+    try std.testing.expectEqual(@as(usize, 4), r.items.len);
+    try std.testing.expectEqual(@as(?u32, 0), r.pop());
+    try std.testing.expect(r.push(9, a));
+    try std.testing.expectEqual(@as(?u32, 1), r.pop());
+    r.deinit(a);
+    try std.testing.expectEqual(@as(usize, 0), r.items.len);
+    // out of memory: the push is refused and counted, never lost unseen
+    var fa = std.testing.FailingAllocator.init(a, .{ .fail_index = 1 });
+    var s = m.Ring(u8, 1, 8){};
+    try std.testing.expect(s.push(1, fa.allocator()));
+    try std.testing.expect(!s.push(2, fa.allocator()));
+    try std.testing.expectEqual(@as(u64, 1), s.dropped);
+    try std.testing.expectEqual(@as(?u8, 1), s.pop());
+    s.deinit(fa.allocator());
+}
+")
+
+(defn generic-problems []
+  (let [mod (m/zig-module source-generic "ring.malm")
+        dir (z/work-dir)
+        _ (spit (str dir "/ring_malm.zig") mod)
+        _ (spit (str dir "/ring_test.zig") zig-test-generic)
+        {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["ring_test.zig" :dir dir]))]
+    (cond-> []
+      (not (str/includes? mod "pub fn Ring(comptime m_T_Ring: type, comptime m_initial_Ring: usize, comptime m_max_Ring: usize) type {"))
+      (conj "Ring is not a pub Zig function of its parameters")
+      (str/includes? mod "pub const grow") (conj "a defn- is public")
+      (not (zero? exit)) (conj (str "zig test (generic) failed:\n" err)))))
+
 (defn -main []
   (let [mod (m/zig-module source "stack.malm")
         dir (z/work-dir)
@@ -97,7 +139,8 @@ test \"enums, optionals, slices, constants and public defns from Zig\" {
         _ (spit (str dir "/stack_malm.zig") mod)
         _ (spit (str dir "/stack_test.zig") zig-test)
         {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["stack_test.zig" :dir dir]))
-        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (m3-problems))]
+        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (concat (m3-problems) (generic-problems)))]
+
     (if (seq problems)
       (do (println "FAIL emit-module:") (run! #(println " " %) problems) false)
-      (do (println "ok   emit-module: Zig tests use its defaults, methods, enums, optionals, slices, constants and public defns (ReleaseSafe)") true))))
+      (do (println "ok   emit-module: Zig tests use its defaults, methods, enums, optionals, slices, constants and public defns, a generic with ^:alloc defns (ReleaseSafe)") true))))
