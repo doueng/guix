@@ -85,3 +85,36 @@ test "the escape chord releases every key" {
     try std.testing.expectEqual(@as(usize, 3), out.len);
     for (out) |o| try std.testing.expect(!o.down);
 }
+
+test "verified roder_engine_malm tap-hold, layer unmod, and invariants" {
+    const rm = @import("roder_engine_malm.zig");
+    var s = rm.roder_init();
+    // Caps tap: press T -> release T -> clean
+    s.pressKey(rm.key_t);
+    try std.testing.expectEqual(@as(?u8, rm.key_t), s.pending);
+    s.releaseKey(rm.key_t);
+    try std.testing.expect(s.allUpClean());
+    try std.testing.expect(!s.protocol_bad);
+    // Caps + A -> resolves T to hold (C) + A
+    s.pressKey(rm.key_t);
+    s.pressKey(rm.key_a);
+    try std.testing.expectEqual(@as(u8, (1 << rm.out_c) | (1 << rm.out_a)), s.app_mask);
+    s.releaseKey(rm.key_a);
+    s.releaseKey(rm.key_t);
+    try std.testing.expect(s.allUpClean());
+    // Cmd(M) + X -> suppresses G, emits C+X; release X restores G
+    s.pressKey(rm.key_m);
+    s.pressKey(rm.key_x);
+    try std.testing.expectEqual(@as(u8, (1 << rm.out_c) | (1 << rm.out_x)), s.app_mask);
+    s.releaseKey(rm.key_x);
+    try std.testing.expectEqual(@as(u8, (1 << rm.out_g)), s.app_mask);
+    s.releaseKey(rm.key_m);
+    try std.testing.expect(s.allUpClean());
+    // Touchpad resolves pending S to hold H
+    s.pressKey(rm.key_s);
+    s.onTouchpad();
+    try std.testing.expectEqual(@as(u8, (1 << rm.out_h)), s.app_mask);
+    s.releaseKey(rm.key_s);
+    try std.testing.expect(s.allUpClean());
+    try std.testing.expect(rm.roder_structural_inv(s));
+}

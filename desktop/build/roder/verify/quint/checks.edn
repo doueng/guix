@@ -1,4 +1,2 @@
-[{:file "roder.qnt" :main "engine" :states 96
-  :invariants ["typeOK" "noDoubleEmit" "emittedMatchesCounts" "noStuckKeys" "pendingIsHeld"
-               "onePending" "layerWhileM" "upWhileUnmod"]
-  :properties ["decides"]}]
+[{:file "roder.qnt" :main "RoderMachine"
+  :invariants ["inv"]}]

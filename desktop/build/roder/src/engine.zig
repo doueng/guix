@@ -1,6 +1,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const config = @import("config.zig");
+const roder_malm = @import("roder_engine_malm.zig");
 const Config = config.Config;
 const max_key = config.max_key;
 
@@ -143,18 +144,20 @@ pub const Engine = struct {
 
     fn outPress(e: *Engine, k: u16) void {
         assert(e.count[k] < 255);
-        e.count[k] += 1;
-        if (e.count[k] == 1) {
+        const prev = e.count[k];
+        e.count[k] = prev + 1;
+        if (prev == 0) {
             e.clock += 1;
             e.since[k] = e.clock;
-            if (e.supp[k] == 0) e.emit(k, true);
+            if (roder_malm.should_emit_press(prev, e.supp[k])) e.emit(k, true);
         }
     }
 
     fn outRelease(e: *Engine, k: u16) void {
-        if (e.count[k] == 0) return;
-        e.count[k] -= 1;
-        if (e.count[k] == 0 and e.supp[k] == 0) e.emit(k, false);
+        const prev = e.count[k];
+        if (prev == 0) return;
+        e.count[k] = prev - 1;
+        if (roder_malm.should_emit_release(prev, e.supp[k])) e.emit(k, false);
     }
 
     fn anyHeld(e: *const Engine, mods: config.Span) bool {
@@ -263,9 +266,10 @@ pub const Engine = struct {
                 const mods = e.cfg.span(act.mods);
                 for (e.modOrder(mods, &order)) |i| {
                     const m = mods[i];
-                    if (e.count[m] > 0 and e.supp[m] == 0) e.emit(m, false);
-                    assert(e.supp[m] < 255);
-                    e.supp[m] += 1;
+                    const prev_s = e.supp[m];
+                    if (roder_malm.should_emit_suppress(e.count[m], prev_s)) e.emit(m, false);
+                    assert(prev_s < 255);
+                    e.supp[m] = prev_s + 1;
                     mask |= @as(u8, 1) << @intCast(i);
                 }
                 for (e.cfg.span(act.list)) |x| e.outPress(x);
@@ -300,9 +304,10 @@ pub const Engine = struct {
                 for (e.modOrder(mods, &order)) |i| {
                     const m = mods[i];
                     if (mask & (@as(u8, 1) << @intCast(i)) != 0) {
-                        assert(e.supp[m] > 0);
-                        e.supp[m] -= 1;
-                        if (e.supp[m] == 0 and e.count[m] > 0) e.emit(m, true);
+                        const prev_s = e.supp[m];
+                        assert(prev_s > 0);
+                        e.supp[m] = prev_s - 1;
+                        if (roder_malm.should_emit_restore(e.count[m], prev_s)) e.emit(m, true);
                     }
                 }
             },

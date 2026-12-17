@@ -1,0 +1,308 @@
+;; roder_engine.malm — single source of truth for roder's tap-hold, layer,
+;; unmod suppression, and output refcount state machine.
+;; Compiles to zero-alloc Zig (roder_engine_malm.zig), Z3 1-step induction,
+;; Quint (.qnt), and stateful PBT — replacing hand-written roder.qnt.
+
+(defmacro all [& xs]
+  (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
+
+(defenum Leaf u8 [:up :pend :own :hold :layer :unmod])
+
+(defconst ^usize nphys 5usize)
+(defconst ^usize nout 7usize)
+
+;; Physical key indices (matching roder's 5 key roles):
+;;   0 = T (Caps tap-hold: tap -> E, hold -> C)
+;;   1 = S (Space/Shift tap-hold: tap -> P, hold -> H)
+;;   2 = M (Cmd/Layer: while_held -> G + layer)
+;;   3 = X (under layer -> unmod G + C+X, else own X)
+;;   4 = A (regular key -> own A)
+(defconst ^u8 key-t 0u8)
+(defconst ^u8 key-s 1u8)
+(defconst ^u8 key-m 2u8)
+(defconst ^u8 key-x 3u8)
+(defconst ^u8 key-a 4u8)
+
+;; Output key indices:
+;;   0=E, 1=C, 2=P, 3=H, 4=G, 5=X, 6=A
+(defconst ^u8 out-e 0u8)
+(defconst ^u8 out-c 1u8)
+(defconst ^u8 out-p 2u8)
+(defconst ^u8 out-h 3u8)
+(defconst ^u8 out-g 4u8)
+(defconst ^u8 out-x 5u8)
+(defconst ^u8 out-a 6u8)
+
+(defarray LeafArr nphys Leaf)
+(defarray CountArr nout u8)
+
+;; Verified refcount/suppression emission predicates shared with engine.zig.
+(defn ^bool should-emit-press [^u8 prev-count ^u8 supp]
+  (and (= prev-count 0u8) (= supp 0u8)))
+
+(defn ^bool should-emit-release [^u8 prev-count ^u8 supp]
+  (and (= prev-count 1u8) (= supp 0u8)))
+
+(defn ^bool should-emit-suppress [^u8 count ^u8 prev-supp]
+  (and (> count 0u8) (= prev-supp 0u8)))
+
+(defn ^bool should-emit-restore [^u8 count ^u8 prev-supp]
+  (and (> count 0u8) (= prev-supp 1u8)))
+
+(defstruct RoderState
+  [^u8 phys-mask
+   ^LeafArr leaf
+   ^(? u8) pending
+   ^bool layer-on
+   ^CountArr press-cnt
+   ^CountArr supp-cnt
+   ^u8 app-mask
+   ^bool protocol-bad]
+  {:defaults {:phys-mask 0u8
+              :leaf (array-repeat LeafArr :up)
+              :pending nil
+              :layer-on false
+              :press-cnt (array-repeat CountArr 0u8)
+              :supp-cnt (array-repeat CountArr 0u8)
+              :app-mask 0u8
+              :protocol-bad false}
+   :invariant [(not protocol-bad) (< phys-mask 32u8) (< app-mask 128u8)]
+   :methods {:pressKey press-key
+             :releaseKey release-key
+             :onTimeout on-timeout
+             :onTouchpad on-touchpad
+             :allUpClean all-up-clean}})
+
+(defn ^RoderState roder-init []
+  (RoderState 0u8 (array-repeat LeafArr :up) nil false
+              (array-repeat CountArr 0u8) (array-repeat CountArr 0u8) 0u8 false))
+
+(defn- ^u8 bit-of [^u8 k]
+  {:requires [(< k 7u8)]}
+  (shl 1u8 k))
+
+(defn- ^bool bit-is-set [^u8 mask ^u8 k]
+  {:requires [(< k 7u8)]}
+  (not= (bit-and mask (bit-of k)) 0u8))
+
+(defn- ^u8 bit-set [^u8 mask ^u8 k]
+  {:requires [(< k 7u8)]}
+  (bit-or mask (bit-of k)))
+
+(defn- ^u8 bit-clear [^u8 mask ^u8 k]
+  {:requires [(< k 7u8)]}
+  (bit-and mask (bit-xor 255u8 (bit-of k))))
+
+(defn- ^bool emit-out! [^(&mut RoderState) s ^u8 ok ^bool down]
+  {:requires [(< ok 7u8)]}
+  (if down
+    (do (if (bit-is-set (. s :app-mask) ok) (set! (. s :protocol-bad) true) false)
+        (set! (. s :app-mask) (bit-set (. s :app-mask) ok))
+        true)
+    (do (if (not (bit-is-set (. s :app-mask) ok)) (set! (. s :protocol-bad) true) false)
+        (set! (. s :app-mask) (bit-clear (. s :app-mask) ok))
+        true)))
+
+(defn- ^bool out-press! [^(&mut RoderState) s ^u8 ok]
+  {:requires [(< ok 7u8)]}
+  (let [idx (as usize ok)
+        prev (aget (. s :press-cnt) idx)]
+    (if (< prev 255u8)
+      (do (set! (aget (. s :press-cnt) idx) (+ prev 1u8))
+          (if (should-emit-press prev (aget (. s :supp-cnt) idx))
+            (emit-out! s ok true)
+            false))
+      (set! (. s :protocol-bad) true))))
+
+(defn- ^bool out-release! [^(&mut RoderState) s ^u8 ok]
+  {:requires [(< ok 7u8)]}
+  (let [idx (as usize ok)
+        prev (aget (. s :press-cnt) idx)]
+    (if (= prev 0u8)
+      false
+      (do (set! (aget (. s :press-cnt) idx) (- prev 1u8))
+          (if (should-emit-release prev (aget (. s :supp-cnt) idx))
+            (emit-out! s ok false)
+            false)))))
+
+(defn- ^bool out-suppress! [^(&mut RoderState) s ^u8 ok]
+  {:requires [(< ok 7u8)]}
+  (let [idx (as usize ok)
+        prev-s (aget (. s :supp-cnt) idx)
+        c (aget (. s :press-cnt) idx)]
+    (if (< prev-s 255u8)
+      (do (if (should-emit-suppress c prev-s) (emit-out! s ok false) false)
+          (set! (aget (. s :supp-cnt) idx) (+ prev-s 1u8))
+          true)
+      (set! (. s :protocol-bad) true))))
+
+(defn- ^bool out-restore! [^(&mut RoderState) s ^u8 ok]
+  {:requires [(< ok 7u8)]}
+  (let [idx (as usize ok)
+        prev-s (aget (. s :supp-cnt) idx)
+        c (aget (. s :press-cnt) idx)]
+    (if (= prev-s 0u8)
+      (set! (. s :protocol-bad) true)
+      (do (set! (aget (. s :supp-cnt) idx) (- prev-s 1u8))
+          (if (should-emit-restore c prev-s) (emit-out! s ok true) false)))))
+
+(defn- ^u8 tap-out [^u8 k]
+  (if (= k key-t) out-e out-p))
+
+(defn- ^u8 hold-out [^u8 k]
+  (if (= k key-t) out-c out-h))
+
+(defn- ^bool is-tap-hold [^u8 k]
+  (or (= k key-t) (= k key-s)))
+
+(defn- ^bool resolve-hold! [^(&mut RoderState) s]
+  (if-some [p (. s :pending)]
+    (if (< p 5u8)
+      (do (set! (. s :pending) nil)
+          (set! (aget (. s :leaf) (as usize p)) :hold)
+          (out-press! s (hold-out p)))
+      (set! (. s :protocol-bad) true))
+    false))
+
+(defn ^void press-key [^(&mut RoderState) s ^u8 k]
+  {:requires [(< k 5u8)]}
+  (if (bit-is-set (. s :phys-mask) k)
+    false
+    (do
+      (if-some [p (. s :pending)]
+        (if (not= p k) (resolve-hold! s) false)
+        false)
+      (set! (. s :phys-mask) (bit-set (. s :phys-mask) k))
+      (if (is-tap-hold k)
+        (do (set! (aget (. s :leaf) (as usize k)) :pend)
+            (set! (. s :pending) (some k))
+            true)
+        (if (= k key-m)
+          (do (set! (aget (. s :leaf) (as usize k)) :layer)
+              (set! (. s :layer-on) true)
+              (out-press! s out-g))
+          (if (and (= k key-x) (. s :layer-on))
+            (do (set! (aget (. s :leaf) (as usize k)) :unmod)
+                (out-suppress! s out-g)
+                (out-press! s out-c)
+                (out-press! s out-x))
+            (do (set! (aget (. s :leaf) (as usize k)) :own)
+                (out-press! s (if (= k key-x) out-x out-a)))))))))
+
+(defn ^void release-key [^(&mut RoderState) s ^u8 k]
+  {:requires [(< k 5u8)]}
+  (if (not (bit-is-set (. s :phys-mask) k))
+    false
+    (let [lf (aget (. s :leaf) (as usize k))]
+      (set! (. s :phys-mask) (bit-clear (. s :phys-mask) k))
+      (set! (aget (. s :leaf) (as usize k)) :up)
+      (match lf
+        :up false
+        :pend (do (set! (. s :pending) nil)
+                  (out-press! s (tap-out k))
+                  (out-release! s (tap-out k)))
+        :own (out-release! s (if (= k key-x) out-x out-a))
+        :hold (out-release! s (hold-out k))
+        :layer (do (set! (. s :layer-on) false)
+                   (out-release! s out-g))
+        :unmod (do (out-release! s out-x)
+                   (out-release! s out-c)
+                   (out-restore! s out-g))))))
+
+(defn ^void on-timeout [^(&mut RoderState) s]
+  (resolve-hold! s))
+
+(defn ^void on-touchpad [^(&mut RoderState) s]
+  (resolve-hold! s))
+
+;; Derived seen mask: bit ok is 1 iff press-cnt[ok] > 0 && supp-cnt[ok] == 0.
+(defn- ^u8 seen-bit [^RoderState s ^u8 ok]
+  {:requires [(< ok 7u8)]}
+  (if (and (> (aget (. s :press-cnt) (as usize ok)) 0u8)
+           (= (aget (. s :supp-cnt) (as usize ok)) 0u8))
+    (bit-of ok)
+    0u8))
+
+(defn ^u8 seen-mask [^RoderState s]
+  (bit-or (seen-bit s 0u8)
+          (bit-or (seen-bit s 1u8)
+                  (bit-or (seen-bit s 2u8)
+                          (bit-or (seen-bit s 3u8)
+                                  (bit-or (seen-bit s 4u8)
+                                          (bit-or (seen-bit s 5u8)
+                                                  (seen-bit s 6u8))))))))
+
+;; Core safety invariants (matching roder.qnt):
+(defn ^bool no-protocol-bad [^RoderState s]
+  (not (. s :protocol-bad)))
+
+(defn ^bool app-matches-seen [^RoderState s]
+  (= (. s :app-mask) (seen-mask s)))
+
+(defn ^bool all-up-clean [^RoderState s]
+  (or (not= (. s :phys-mask) 0u8)
+      (and (= (. s :app-mask) 0u8) (= (. s :pending) nil))))
+
+(defn- ^u8 b2u [^bool b] (if b 1u8 0u8))
+
+(defn- ^bool pend-eq [^RoderState s ^u8 k]
+  (if-some [p (. s :pending)] (= p k) false))
+
+(defn- ^bool pend-valid [^RoderState s]
+  (if-some [p (. s :pending)] (or (= p 0u8) (= p 1u8)) true))
+
+;; Inductive structural invariant over all 5 physical keys and 7 output keys:
+;; implies typeOK, pendingIsHeld, onePending, layerWhileM, upWhileUnmod, and
+;; exact refcount/suppression accounting so Z3 proves preservation in 1 step.
+(defn ^bool roder-structural-inv [^RoderState s]
+  (let [l0 (aget (. s :leaf) 0usize)
+        l1 (aget (. s :leaf) 1usize)
+        l2 (aget (. s :leaf) 2usize)
+        l3 (aget (. s :leaf) 3usize)
+        l4 (aget (. s :leaf) 4usize)
+        p0 (bit-is-set (. s :phys-mask) 0u8)
+        p1 (bit-is-set (. s :phys-mask) 1u8)
+        p2 (bit-is-set (. s :phys-mask) 2u8)
+        p3 (bit-is-set (. s :phys-mask) 3u8)
+        p4 (bit-is-set (. s :phys-mask) 4u8)]
+    (all (< (. s :phys-mask) 32u8)
+         (< (. s :app-mask) 128u8)
+         (pend-valid s)
+         (= (= l0 :up) (not p0))
+         (or (= l0 :up) (= l0 :pend) (= l0 :hold))
+         (= (= l1 :up) (not p1))
+         (or (= l1 :up) (= l1 :pend) (= l1 :hold))
+         (= (= l2 :up) (not p2))
+         (or (= l2 :up) (= l2 :layer))
+         (= (= l3 :up) (not p3))
+         (or (= l3 :up) (= l3 :own) (= l3 :unmod))
+         (= (= l4 :up) (not p4))
+         (or (= l4 :up) (= l4 :own))
+         (= (= l0 :pend) (pend-eq s 0u8))
+         (= (= l1 :pend) (pend-eq s 1u8))
+         (= (. s :layer-on) (= l2 :layer))
+         (= (aget (. s :press-cnt) 0usize) 0u8)
+         (= (aget (. s :press-cnt) 1usize) (+ (b2u (= l0 :hold)) (b2u (= l3 :unmod))))
+         (= (aget (. s :press-cnt) 2usize) 0u8)
+         (= (aget (. s :press-cnt) 3usize) (b2u (= l1 :hold)))
+         (= (aget (. s :press-cnt) 4usize) (b2u (= l2 :layer)))
+         (= (aget (. s :press-cnt) 5usize) (b2u (or (= l3 :own) (= l3 :unmod))))
+         (= (aget (. s :press-cnt) 6usize) (b2u (= l4 :own)))
+         (= (aget (. s :supp-cnt) 0usize) 0u8)
+         (= (aget (. s :supp-cnt) 1usize) 0u8)
+         (= (aget (. s :supp-cnt) 2usize) 0u8)
+         (= (aget (. s :supp-cnt) 3usize) 0u8)
+         (= (aget (. s :supp-cnt) 4usize) (b2u (= l3 :unmod)))
+         (= (aget (. s :supp-cnt) 5usize) 0u8)
+         (= (aget (. s :supp-cnt) 6usize) 0u8))))
+
+(defmachine RoderMachine
+  {:state RoderState
+   :init roder-init
+   :invariant [no-protocol-bad app-matches-seen all-up-clean roder-structural-inv]
+   :actions {:press press-key
+             :release release-key
+             :timeout on-timeout
+             :touch on-touchpad}
+   :domains {:press [[0 1 2 3 4]]
+             :release [[0 1 2 3 4]]}})
