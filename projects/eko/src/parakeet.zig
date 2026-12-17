@@ -807,7 +807,7 @@ const AneRows = struct {
 
 /// y = x[:, x_col .. x_col + kk] W^T for each target, all reading the same
 /// input, 256 rows per engine run. False when ane-d fails.
-fn aneLinear(pool: *Pool, x: []const f32, ldx: usize, x_col: usize, kk: usize, rows: usize, targets: []const Target) bool {
+fn aneLinear(pool: *Pool, x: []const f32, ldx: usize, x_col: usize, kk: usize, rows: usize, slab_group: u16, targets: []const Target) bool {
     var steps: [4]ane.Step = undefined;
     for (targets, 0..) |t, i| steps[i] = .{ .mat = t.mat, .in = @intFromEnum(ane.inBuf(kk)), .out = @intFromEnum(t.out) };
     var r0: usize = 0;
@@ -815,7 +815,7 @@ fn aneLinear(pool: *Pool, x: []const f32, ldx: usize, x_col: usize, kk: usize, r
         const n = @min(ane.rows, rows - r0);
         const c: AneRows = .{ .x = x, .ldx = ldx, .x_col = x_col, .k = kk, .r0 = r0, .targets = targets };
         pool.each(AneRows, AneRows.toIn, &c, n);
-        if (!ane.run(steps[0..targets.len])) return false;
+        if (!ane.run(steps[0..targets.len], slab_group)) return false;
         pool.each(AneRows, AneRows.fromOut, &c, n);
     }
     return true;
@@ -823,18 +823,20 @@ fn aneLinear(pool: *Pool, x: []const f32, ldx: usize, x_col: usize, kk: usize, r
 
 fn ffAne(pool: *Pool, w: *Work, T: usize, bi: usize, first: AneMat, b1: []const f32, b2: []const f32) bool {
     const up0 = aneId(bi, first);
-    if (!aneLinear(pool, w.xn, D, 0, D, T, &.{
+    const sg: u16 = @intCast(bi);
+    if (!aneLinear(pool, w.xn, D, 0, D, T, sg, &.{
         .{ .mat = up0, .out = .u0, .n = FF / 2, .y = w.h, .ldy = FF, .bias = b1[0 .. FF / 2] },
         .{ .mat = up0 + 1, .out = .u1, .n = FF / 2, .y = w.h, .ldy = FF, .col = FF / 2, .bias = b1[FF / 2 ..] },
     })) return false;
     eachRow(pool, .{ .w = w, .b = undefined, .t = T, .which = .silu }, T);
-    if (!aneLinear(pool, w.h, FF, 0, FF / 2, T, &.{.{ .mat = up0 + 2, .out = .o0, .n = D, .y = w.att, .ldy = D, .bias = b2 }})) return false;
-    if (!aneLinear(pool, w.h, FF, FF / 2, FF / 2, T, &.{.{ .mat = up0 + 3, .out = .o0, .n = D, .y = w.att, .ldy = D, .add = true }})) return false;
+    if (!aneLinear(pool, w.h, FF, 0, FF / 2, T, sg, &.{.{ .mat = up0 + 2, .out = .o0, .n = D, .y = w.att, .ldy = D, .bias = b2 }})) return false;
+    if (!aneLinear(pool, w.h, FF, FF / 2, FF / 2, T, sg, &.{.{ .mat = up0 + 3, .out = .o0, .n = D, .y = w.att, .ldy = D, .add = true }})) return false;
     for (0..T * D) |i| w.x[i] += 0.5 * w.att[i];
     return true;
 }
 
 fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
+    const sg: u16 = @intCast(bi);
     mark = @import("engine.zig").now();
     eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_ff1 }, T);
     lap(.norm);
@@ -843,7 +845,7 @@ fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
 
     eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_attn }, T);
     lap(.norm);
-    if (!aneLinear(pool, w.xn, D, 0, D, T, &.{
+    if (!aneLinear(pool, w.xn, D, 0, D, T, sg, &.{
         .{ .mat = aneId(bi, .q), .out = .o0, .n = D, .y = w.q, .ldy = D, .bias = b.bq },
         .{ .mat = aneId(bi, .k), .out = .o1, .n = D, .y = w.kk, .ldy = D, .bias = b.bk },
         .{ .mat = aneId(bi, .v), .out = .o2, .n = D, .y = w.v, .ldy = D, .bias = b.bv },
@@ -851,7 +853,7 @@ fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
     eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .bias_uv }, T);
     lap(.qkv);
     const P = 2 * T - 1;
-    if (!aneLinear(pool, w.pos, D, 0, D, P, &.{.{ .mat = aneId(bi, .pos), .out = .o0, .n = D, .y = w.p, .ldy = D }})) return false;
+    if (!aneLinear(pool, w.pos, D, 0, D, P, sg, &.{.{ .mat = aneId(bi, .pos), .out = .o0, .n = D, .y = w.p, .ldy = D }})) return false;
     lap(.pos);
     const tr: Transpose = .{ .w = w, .t = T };
     pool.each(Transpose, Transpose.task, &tr, H);
@@ -859,19 +861,19 @@ fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
     const at: Attn = .{ .w = w, .t = T };
     pool.each(Attn, Attn.task, &at, Attn.tasks(T));
     lap(.attn);
-    if (!aneLinear(pool, w.att, D, 0, D, T, &.{.{ .mat = aneId(bi, .o), .out = .o0, .n = D, .y = w.q, .ldy = D, .bias = b.bo }})) return false;
+    if (!aneLinear(pool, w.att, D, 0, D, T, sg, &.{.{ .mat = aneId(bi, .o), .out = .o0, .n = D, .y = w.q, .ldy = D, .bias = b.bo }})) return false;
     for (0..T * D) |i| w.x[i] += w.q[i];
     lap(.out);
 
     eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_conv }, T);
     lap(.norm);
-    if (!aneLinear(pool, w.xn, D, 0, D, T, &.{.{ .mat = aneId(bi, .pw1), .out = .u0, .n = 2 * D, .y = w.h, .ldy = 2 * D, .bias = b.pw1_b }})) return false;
+    if (!aneLinear(pool, w.xn, D, 0, D, T, sg, &.{.{ .mat = aneId(bi, .pw1), .out = .u0, .n = 2 * D, .y = w.h, .ldy = 2 * D, .bias = b.pw1_b }})) return false;
     lap(.conv_pw);
     eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .glu_dw }, T);
     const dwc: DwTime = .{ .w = w, .b = b, .t = T };
     pool.each(DwTime, DwTime.task, &dwc, T);
     lap(.conv_dw);
-    if (!aneLinear(pool, w.xn, D, 0, D, T, &.{.{ .mat = aneId(bi, .pw2), .out = .o0, .n = D, .y = w.q, .ldy = D, .bias = b.pw2_b }})) return false;
+    if (!aneLinear(pool, w.xn, D, 0, D, T, sg, &.{.{ .mat = aneId(bi, .pw2), .out = .o0, .n = D, .y = w.q, .ldy = D, .bias = b.pw2_b }})) return false;
     for (0..T * D) |i| w.x[i] += w.q[i];
     lap(.conv_pw);
 

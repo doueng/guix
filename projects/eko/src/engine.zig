@@ -67,7 +67,7 @@ pub fn load(e: *Engine, path: [*:0]const u8) !void {
 pub fn accelBegin(e: *Engine, path: [*:0]const u8) void {
     assert(e.loaded);
     parakeet.aneMats(&e.model, &e.ane_mats);
-    _ = ane.begin(path, e.file.map.len, &e.ane_mats);
+    _ = ane.begin(path, e.file.map.len, &e.ane_mats, parakeet.ane_per_block);
 }
 
 /// True when the encoder will run on the Neural Engine; waits up to
@@ -75,6 +75,12 @@ pub fn accelBegin(e: *Engine, path: [*:0]const u8) void {
 pub fn accelReady(e: *Engine, timeout_ms: i32) bool {
     _ = e;
     return ane.ready(timeout_ms);
+}
+
+/// Releases eko's ANE2 model attachment and closes I/O mappings cleanly.
+pub fn accelClose(e: *Engine) void {
+    _ = e;
+    ane.close();
 }
 
 /// Faults every page of the model into this process's page tables, so

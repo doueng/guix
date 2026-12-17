@@ -200,6 +200,7 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     Pool.pin(limits.p_core_first);
     // A cold ane-d still loading: the CPU this time, the engine next time.
     _ = engine.accelReady(0);
+    defer engine.accelClose();
     const text = engine.transcribe(pcm[0..samples]);
     const t_done = proc.now();
     var status: Status = if (text.len == 0) .silence else .ok;

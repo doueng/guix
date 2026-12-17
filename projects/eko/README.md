@@ -18,12 +18,13 @@ app. Hold a key, speak, let go: the text is typed into the focused window.
 - **The Neural Engine when ane-d runs.** With ane-d
   (/home/engstrand/projects/ane-d; ~/guix runs it as the Home service
   `ane-d`) serving, the encoder's linears (about 80
-  percent of its work) run on the M1's ANE: eko names where each matrix lives
-  in the GGUF, ane-d keeps them resident until idle, and eko writes and reads
-  the engine's buffers directly (src/ane.zig). Without it, or on any failure,
-  the encoder runs on NEON as before. A dictation asks ane-d to load at the
-  press, so only one released before the load is done (about 0.3 s, 60 s
-  after the last use) runs on NEON. `EKO_ANE=0` forces the CPU.
+  percent of its work) run on the M1's ANE via protocol `ANE2` (P0 realtime
+  priority, double-buffered 15-matrix block slab streaming with per-block
+  prefetch hints, and automatic `ANE1` fallback for older daemons): eko writes
+  and reads the engine's buffers directly (src/ane.zig), keeping pinned ANE RAM
+  under ~100 MiB and cold reloads around ~12 ms once cached. Without it, or on
+  any failure, the encoder runs on NEON as before. `ANE_DISABLE=1` or
+  `EKO_ANE=0` forces the CPU.
 - **HUD only while it is used.** A small pill at the bottom centre, drawn by
   the CPU into shared memory on a layer-shell surface: live microphone bars
   while it listens, dots while it transcribes. The colours come from
