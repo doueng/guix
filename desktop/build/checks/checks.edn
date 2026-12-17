@@ -372,6 +372,12 @@
    :paths ["desktop/bin/rexctl" "desktop/bin/rex-sandbox" "desktop/build/rexmux/test/rexmux/testserver.clj" "desktop/lib/rexctl.clj" "desktop/build/rexctl/**" "desktop/pi/agent/skills/rexmux/**"]
    :checks ["snabb desktop/build/rexctl/test.bb" "snabb desktop/build/rexctl/test.bb --live" "snabb desktop/build/rexctl/sandbox-test.bb"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/rexmux"]}
+  {:name "kaj-skill"
+   :paths ["desktop/pi/agent/skills/kaj/**" ".agents/skills/kaj/**"]
+   :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/kaj"]}
+  {:name "kaj bombadil"
+   :paths ["desktop/build/kaj/bombadil/**" "modules/engstrand/packages/kaj.scm"]
+   :slow ["snabb desktop/build/kaj/bombadil/run.bb --time 90"]}
   {:name "roder"
    :paths ["desktop/build/roder/**" "desktop/configs/keybindings/remap.edn"
            "modules/engstrand/packages/roder.scm" "modules/engstrand/features/input.scm"]

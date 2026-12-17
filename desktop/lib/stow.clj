@@ -5,7 +5,7 @@
   ["varv" "skal" "ghostty" "brygga" "git" "jj" "jjui"
    "keybindings" "rex" "sway" "segel" "vimium" "design"])
 
-(def claude-skills ["explain" "rexmux"])
+(def claude-skills ["explain" "rexmux" "kaj"])
 
 (defn packages [repo-desktop home varv-checkout]
   (vec

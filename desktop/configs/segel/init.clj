@@ -264,6 +264,7 @@
 
 (defn- open-rex! [] (sh! "BRYGGA_FOCUS=1 ~/.local/bin/mux-terminal"))
 (defn- open-kaj! [] (sh! "MUX_BACKEND=kaj KAJ_FOCUS=1 ~/.local/bin/mux-terminal"))
+(defn- restart-segel! [] (sh! "segel restart"))
 (defn- restart-kaj! []
   (sh! (str "kaj ctl checkpoint >/dev/null 2>&1 || true; "
             "pidf=\"${XDG_RUNTIME_DIR:-/tmp}/kaj/kaj.pid\"; "
@@ -364,6 +365,11 @@
       :shortcut "restart-kaj"
       :source "app"
       :on-select restart-kaj!}
+     {:label "Segel Restart"
+      :keys "segel restart"
+      :shortcut "segel-restart"
+      :source "app"
+      :on-select restart-segel!}
      {:label "Open Ghostty"
       :keys "ghostty"
       :shortcut "ghostty"
