@@ -333,7 +333,7 @@
 
 (vm/set-rule! {:name "glass-all" :glass true})
 (vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false})
-(vm/set-rule! {:name "youtube-browser" :class "^chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false})
+(vm/set-rule! {:name "youtube-browser" :class "^chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
                :float true :w 760 :h 300 :center true
